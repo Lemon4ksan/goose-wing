@@ -456,7 +456,7 @@ fn has_cache_no_transform(headers: const http::HeaderMap&) -> bool {
     let cc = http::get_inline(headers, http::WellKnownHeader.CacheControl);
     guard cc.len > 0 else { return false; }
     var tok = core::make_byte_tokenizer(cc, ',');
-    while true {
+    loop {
         let dir, ok = core::token_next(tok);
         if !ok { break; }
         let name, _, _ = dir.trim_lws().split_once_byte('=');

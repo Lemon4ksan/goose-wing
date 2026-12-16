@@ -545,6 +545,7 @@ fn test_alert_390_async_flush_tx_pending_guards(t: lit::T&) {
 fn test_alert_389_rio_tls_slot_pool_no_leak(t: lit::T&) {
     t.run("Alert #389: Saturated RIO TLS reject recycles slot_pool index >= 256") { sub =>
         var srv = server::new_http_server("127.0.0.1", 8080);
+        var wk = server_internal::ReactorWorkerContext { .. };
         var table = server::SoAConnTable { .. };
         var leftover_pool = slice_pool<u8> {};
         var timer_wheel = core::TickTimerWheel { .. };
@@ -568,7 +569,7 @@ fn test_alert_389_rio_tls_slot_pool_no_leak(t: lit::T&) {
             let srv_fd = net::tcp_accept(lis, 1000);
             sub.assert_gt(srv_fd, 0, "loopback server fd accepted");
             server_internal::reactor_accept_rio_tls_fd(
-                srv, srv_fd, -1, table, leftover_pool, slot_pool, timer_wheel, tls_cfg, total_served,
+                wk, srv, srv_fd, -1, table, leftover_pool, slot_pool, timer_wheel, tls_cfg, total_served,
             );
             net::tcp_close(cli);
             sub.assert_eq(net::tcp_getsockname_port(srv_fd), 0 as u16, "rejected fd closed");
@@ -606,6 +607,7 @@ fn test_alert_386_uring_short_tx_requeue(t: lit::T&) {
         net::init_uring_tx_pool(server::g_reactor_accel);
 
         var srv = server::new_http_server("127.0.0.1", 8080);
+        var wk = server_internal::ReactorWorkerContext { .. };
         var table = server::SoAConnTable { .. };
         var leftover_pool = slice_pool<u8> {};
         var slot_pool = server_internal::ReactorSlotPool { .. };
@@ -684,6 +686,7 @@ fn test_alert_385_ktls_partial_and_eagain(t: lit::T&) {
     t.run("Alert #385: kTLS send drains partial writes and transient EAGAIN (-2)") { sub =>
         let slot: i64 = 2;
         defer { server::g_reactor_accel.slot_ktls_rx[slot] = false; }
+        var wk = server_internal::ReactorWorkerContext { .. };
         var table = server::SoAConnTable { .. };
         sub.assert_true(server::soa_table_ensure_slot(table, slot), "slot ensured");
         server::g_reactor_accel.slot_ktls_rx[slot] = true;
@@ -698,7 +701,7 @@ fn test_alert_385_ktls_partial_and_eagain(t: lit::T&) {
         let _ = sender.actions.try_push(10);
 
         sub.assert_true(
-            server_internal::reactor_send_slot_wire(sender, table, slot, 99, wire),
+            server_internal::reactor_send_slot_wire(wk, sender, table, slot, 99, wire),
             "kTLS drain succeeds across partial writes and transient EAGAIN",
         );
         sub.assert_eq(sender.record_type, rfc::TLS_CONTENT_APPLICATION_DATA, "uses TLS app data record");
@@ -708,7 +711,7 @@ fn test_alert_385_ktls_partial_and_eagain(t: lit::T&) {
         let _ = fail_sender.actions.try_push(6);
         let _ = fail_sender.actions.try_push(-5);
         sub.assert_false(
-            server_internal::reactor_send_slot_wire(fail_sender, table, slot, 99, wire),
+            server_internal::reactor_send_slot_wire(wk, fail_sender, table, slot, 99, wire),
             "fatal negative errno fails closed after partial write",
         );
     };
@@ -725,6 +728,7 @@ fn test_alert_381_reactor_proxy_protocol_h2(t: lit::T&) {
         cidr.append("10.0.0.0/8");
         sub.assert_true(srv.proxy_protocol_trusted_cidrs.try_push(cidr), "trusted CIDR pushed");
 
+        var wk = server_internal::ReactorWorkerContext { .. };
         var table = server::SoAConnTable { .. };
         var leftover_pool = slice_pool<u8> {};
         var slot_pool = server_internal::ReactorSlotPool { .. };
@@ -745,7 +749,7 @@ fn test_alert_381_reactor_proxy_protocol_h2(t: lit::T&) {
         chunk.bytes[..h2_preface.len].copy_from(h2_preface);
         chunk.len = h2_preface.len;
         server_internal::reactor_process_slot_plaintext(
-            srv, -1, table, leftover_pool, 0, fd1, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+            wk, srv, -1, table, leftover_pool, 0, fd1, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
         );
         sub.assert_false(table.is_h2[0], "untrusted direct H2 preface blocked");
         sub.assert_false(server_internal::is_active_slot(table, 0), "untrusted peer slot closed");
@@ -762,7 +766,7 @@ fn test_alert_381_reactor_proxy_protocol_h2(t: lit::T&) {
         chunk.bytes[..h2_preface.len].copy_from(h2_preface);
         chunk.len = h2_preface.len;
         server_internal::reactor_process_slot_plaintext(
-            srv, -1, table, leftover_pool, 1, fd2, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+            wk, srv, -1, table, leftover_pool, 1, fd2, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
         );
         sub.assert_false(table.is_h2[1], "trusted peer direct un-proxied H2 preface rejected");
         sub.assert_false(server_internal::is_active_slot(table, 1), "missing PROXY header closes slot");
@@ -778,7 +782,7 @@ fn test_alert_381_reactor_proxy_protocol_h2(t: lit::T&) {
         chunk.bytes[..proxied_h2.len].copy_from(proxied_h2);
         chunk.len = proxied_h2.len;
         server_internal::reactor_process_slot_plaintext(
-            srv, -1, table, leftover_pool, 2, fd3, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+            wk, srv, -1, table, leftover_pool, 2, fd3, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
         );
         sub.assert_true(server_internal::is_active_slot(table, 2), "trusted PROXY + H2 keeps slot open");
         sub.assert_true(table.is_h2[2], "trusted PROXY + H2 enters H2 ingress");
@@ -1059,6 +1063,8 @@ fn test_alert_471_router_no_u16_wrap(t: lit::T&) {
 fn test_alert_476_reactor_tls_hs_over_16k(t: lit::T&) {
     t.run("Alert #476: Reactor stages TLS handshake ingress exceeding 16648 bytes") { sub =>
         var srv = server::new_http_server("127.0.0.1", 8080);
+        var wk = server_internal::ReactorWorkerContext { .. };
+        var wk = server_internal::ReactorWorkerContext { .. };
         var table = server::SoAConnTable { .. };
         var leftover_pool = slice_pool<u8> {};
         var slot_pool = server_internal::ReactorSlotPool { .. };
@@ -1091,16 +1097,16 @@ fn test_alert_476_reactor_tls_hs_over_16k(t: lit::T&) {
         chunk.bytes[6] = 0x00; chunk.bytes[7] = 0x3F; chunk.bytes[8] = 0xF0; // msg_len = 16368
         chunk.len = 16648;
         server_internal::reactor_feed_tls_hs_staged(
-            srv, -1, table, leftover_pool, 0, fd, tls_cfg, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+            wk, srv, -1, table, leftover_pool, 0, fd, tls_cfg, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
         );
         sub.assert_true(server_internal::is_active_slot(table, 0), "16648B partial TLS ClientHello stays active");
 
         chunk.len = 17000;
-        let stage_buf .= server_internal::reactor_tls_hs_stage_scratch();
+        let stage_buf .= wk.tls_hs_stage_buf;
         sub.assert_eq(stage_buf.len, 65536, "lazy TLS handshake staging buffer holds full REACTOR_INGRESS_CAP");
         // Verify oversized 17000B chunk is safely checked without instant abort before feeding (closes only if CT_CAP exceeded on second wave).
         server_internal::reactor_feed_tls_hs_staged(
-            srv, -1, table, leftover_pool, 0, fd, tls_cfg, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+            wk, srv, -1, table, leftover_pool, 0, fd, tls_cfg, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
         );
         sub.assert_eq(chunk.len, 0, "chunk drained into staged handshake buffer");
     };
@@ -1198,17 +1204,17 @@ fn test_alert_474_refused_headers_without_end_advances_last_stream_id(t: lit::T&
 }
 
 fn test_alert_475_stash_parked_request_rejects_over_4k_body(t: lit::T&) {
-    t.run("Alert #475: stash_parked_request fails closed when body exceeds 4096 bytes") { sub =>
+    t.run("Alert #475: stash_parked_request fails closed when body exceeds max async body cap") { sub =>
+        var reactor = server::AsyncServerReactor { .. };
         var src = http::new_request("POST", "/upload");
-        for _ in 5000 {
-            src.body.push('x');
-        }
+        src.body.resize(server_internal::ASYNC_REACTOR_MAX_RX_CAP + 1, 'x');
         var parked = server_internal::ParkedHttpRequest { .. };
         sub.assert_false(
-            server_internal::stash_parked_request(parked, src),
-            "body > 4096 bytes rejected instead of silently truncated",
+            server_internal::stash_parked_request(reactor, parked, src),
+            "oversized body rejected instead of silently truncated",
         );
-        sub.assert_eq(parked.req_body.len, 0, "parked req_body left empty on failure");
+        sub.assert_eq(parked.req_body_len, 0, "parked req_body_len left empty on failure");
+        sub.assert_eq(parked.req_body_cap, 0, "parked req_body_cap left zero on failure");
     };
 }
 
@@ -1278,6 +1284,8 @@ fn test_alert_490_ws_owned_fd_idle_and_lifetime_timeouts(t: lit::T&) {
 fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
     t.run("Staged TLS HS guards deferred close and reloads leftover without duplicating stale chunk") { sub =>
         var srv = server::new_http_server("127.0.0.1", 8080);
+        var wk = server_internal::ReactorWorkerContext { .. };
+        var wk = server_internal::ReactorWorkerContext { .. };
         var table = server::SoAConnTable { .. };
         var leftover_pool = slice_pool<u8> {};
         var slot_pool = server_internal::ReactorSlotPool { .. };
@@ -1302,7 +1310,7 @@ fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
         table.tls_slots[0] = tslot;
         table.tls_hs_map[0] = -1;
 
-        let hs_stage .= server_internal::reactor_tls_hs_stage_scratch();
+        let hs_stage .= wk.tls_hs_stage_buf;
         let rec_hdr: u8[8] = [0x17, 0x03, 0x03, 0x00, 0x20, 0x01, 0x02, 0x03];
         for b, i in rec_hdr {
             hs_stage[i] = b;
@@ -1313,7 +1321,7 @@ fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
         }
         chunk.len = stale.len;
         sub.assert_true(
-            server_internal::reactor_save_leftover(table, leftover_pool, 0, "GET /tail"),
+            server_internal::reactor_save_leftover(wk, table, leftover_pool, 0, "GET /tail"),
             "saved leftover into slice_pool",
         );
 
@@ -1322,7 +1330,7 @@ fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
         var off: i64 = 0;
         sub.assert_false(
             server_internal::reactor_step_tls_hs_chunk(
-                srv, -1, table, leftover_pool, 0, fd, hs_stage, 8, off,
+                wk, srv, -1, table, leftover_pool, 0, fd, hs_stage, 8, off,
                 tls_cfg, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
             ),
             "deferred close stops staged TLS HS chunk immediately",
@@ -1332,7 +1340,7 @@ fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
 
         server::g_reactor_accel.slot_close_after_tx[0] = false;
         let cont = server_internal::reactor_step_tls_hs_chunk(
-            srv, -1, table, leftover_pool, 0, fd, hs_stage, 8, off,
+            wk, srv, -1, table, leftover_pool, 0, fd, hs_stage, 8, off,
             tls_cfg, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
         );
         let _ = cont;
@@ -1357,6 +1365,7 @@ fn test_alert_500_tls_reactor_ignores_decrypted_proxy_protocol(t: lit::T&) {
         cidr.append("10.0.0.0/8");
         sub.assert_true(srv.proxy_protocol_trusted_cidrs.try_push(cidr), "trusted CIDR pushed");
 
+        var wk = server_internal::ReactorWorkerContext { .. };
         var table = server::SoAConnTable { .. };
         var leftover_pool = slice_pool<u8> {};
         var slot_pool = server_internal::ReactorSlotPool { .. };
@@ -1379,7 +1388,7 @@ fn test_alert_500_tls_reactor_ignores_decrypted_proxy_protocol(t: lit::T&) {
         chunk.bytes[..spoof.len].copy_from(spoof);
         chunk.len = spoof.len;
         server_internal::reactor_process_slot_plaintext(
-            srv, -1, table, leftover_pool, 0, fd, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+            wk, srv, -1, table, leftover_pool, 0, fd, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
         );
         sub.assert_eq(table.peer_ips[0][..], "10.0.0.5", "TLS decrypted payload cannot spoof peer_ips");
         sub.assert_false(

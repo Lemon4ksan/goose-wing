@@ -103,7 +103,7 @@ fn feed_http_stream_chunk<Callback: fn(const u8[:], bool)>(
 
     if consumer.content_length >= 0 {
         let chunk_len = clamp(server_internal::feed_fixed_length_http_stream(consumer, incoming), 0, incoming.len);
-        if chunk_len > 0 {
+        if chunk_len > 0 && chunk_len <= incoming.len {
             Callback(incoming[..chunk_len], consumer.is_finished);
         }
         return chunk_len, consumer.is_finished, true;

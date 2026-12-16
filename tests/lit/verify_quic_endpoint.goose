@@ -76,11 +76,11 @@ fn make_rpk_tls_cfg(
     peer_spki:  const u8[44]&,
 ) -> tls::ClientHandshakeConfig {
     var cfg = tls::ClientHandshakeConfig {
+        client_priv_seed: local_seed,
         sni_mode:         tls::TlsSniMode.Omit,
         server_cert_type: tls::CertificateType.RawPublicKey,
         client_cert_type: tls::CertificateType.RawPublicKey,
         verify_mode:      tls::QuicClientVerifyMode.VerifyRawPublicKeyMatch,
-        client_priv_seed: local_seed,
         ..
     };
     assert(cfg.client_cert_der.try_set(local_spki[..]));
@@ -175,7 +175,7 @@ fn verify_peer_identity_and_alpn(
     want_spki: const u8[44]&,
 ) {
     let spki = quic::quic_endpoint_peer_spki(ep, conn_id);
-    assert(spki.len == 44 && core::ct_eq_bytes(spki, want_spki[..]));
+    assert(spki.len == 44 && core::ct_eq_bytes(spki[..], want_spki[..]));
     let alpn = quic::quic_endpoint_negotiated_alpn(ep, conn_id);
     assert(core::ct_eq_bytes(alpn[..], "iroh/p2p"));
     assert(quic::quic_endpoint_peer_tp(ep, conn_id).len > 0);
@@ -534,7 +534,7 @@ fn test_stateless_reset_and_dcid_bounds() {
 
     // Inbound matching peer Stateless Reset closes connection cleanly without bouncing reset
     let raw_tp = quic::quic_endpoint_peer_tp(ep_c, cli_cid);
-    let tp, ok_tp = quic::decode_transport_params(raw_tp, true);
+    let tp, ok_tp = quic::decode_transport_params(raw_tp[..], true);
     assert(ok_tp && tp.has_stateless_reset_token);
     var sr_pkt: u8[..64] = [];
     assert(sr_pkt.try_push(0x41));

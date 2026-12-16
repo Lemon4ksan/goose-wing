@@ -45,6 +45,8 @@ struct Stream {
     declared_content_length:      i64                 = -1,
     received_data_bytes:          i64                 = 0,
     headers_received:             bool                = false,
+    final_headers_received:       bool                = false,
+    response_headers_sent:        bool                = false,
     trailers_received:            bool                = false,
     closed_by_rst:                bool                = false,
     status_code:                  i32                 = 0,
@@ -109,6 +111,12 @@ struct Connection {
         rate_per_sec:   h2_internal::DEFAULT_TINY_DATA_RATE,
         last_refill_ms: 0,
     },
+    priority_update_limiter: core::TokenBucket = core::TokenBucket {
+        tokens:         h2_internal::DEFAULT_PRIORITY_UPDATE_BURST,
+        burst:          h2_internal::DEFAULT_PRIORITY_UPDATE_BURST,
+        rate_per_sec:   h2_internal::DEFAULT_PRIORITY_UPDATE_RATE,
+        last_refill_ms: 0,
+    },
     empty_frame_streak:          u32 = 0,
     pending_control_frames:      u32 = 0,
     concurrency_violations:      u32 = 0,
@@ -156,6 +164,12 @@ fn new_h2_connection(
             tokens:         h2_internal::DEFAULT_TINY_DATA_BURST,
             burst:          h2_internal::DEFAULT_TINY_DATA_BURST,
             rate_per_sec:   h2_internal::DEFAULT_TINY_DATA_RATE,
+            last_refill_ms: now_ms,
+        },
+        priority_update_limiter: core::TokenBucket {
+            tokens:         h2_internal::DEFAULT_PRIORITY_UPDATE_BURST,
+            burst:          h2_internal::DEFAULT_PRIORITY_UPDATE_BURST,
+            rate_per_sec:   h2_internal::DEFAULT_PRIORITY_UPDATE_RATE,
             last_refill_ms: now_ms,
         },
         max_header_list_size: max_header_list,
@@ -253,8 +267,42 @@ fn find_closed_stream_idx(s: const Connection&, stream_id: u32) -> i32, bool {
 
 // ---- frame ingress coordinator & anti-dos barriers -----------------------
 
-// Opens a new stream descriptor with default RFC 9218 priority.
-fn open_stream(s: Connection&, stream_id: u32, end_stream: bool) {
+// Inserts a validated stream descriptor into the active slot bitmap and SWAR table.
+fn insert_stream_descriptor(s: Connection&, new_stream: Stream) -> bool {
+    guard new_stream.stream_id > 0 && (new_stream.stream_id & 0x7FFFFFFF) == new_stream.stream_id else {
+        return false;
+    }
+    let _, existing = find_stream_idx(s, new_stream.stream_id);
+    guard !existing && s.active_stream_count < 128 else { return false; }
+
+    let slot_idx = alloc_active_stream_slot(s, new_stream);
+    guard slot_idx >= 0 else { return false; }
+    let res = core::swar_index_get_or_put(
+        s.stream_ctrl[..],
+        s.stream_keys[..],
+        s.stream_slots[..],
+        s.stream_gens[..],
+        new_stream.stream_id,
+    );
+    if res.found || res.bucket_idx < 0 {
+        release_active_stream_slot(s, slot_idx, new_stream.stream_id);
+        return false;
+    }
+    let _, _ = core::swar_index_commit_put(
+        s.stream_ctrl[..],
+        s.stream_keys[..],
+        s.stream_slots[..],
+        s.stream_gens[..],
+        res.bucket_idx,
+        new_stream.stream_id,
+        slot_idx as u16,
+    );
+    s.active_stream_count = core::add_sat_u64(s.active_stream_count, 1) as u32;
+    return true;
+}
+
+// Opens a new stream descriptor with default RFC 9218 priority. Returns false on overflow or duplicate ID.
+fn try_open_stream(s: Connection&, stream_id: u32, end_stream: bool) -> bool {
     var def_prio = http::PriorityParam {
         urgency: 3,
         // Go 1.27 #75500: default to incremental=true before first client priority signal
@@ -265,7 +313,7 @@ fn open_stream(s: Connection&, stream_id: u32, end_stream: bool) {
         def_prio = idle_prio;
     }
 
-    var new_stream = Stream {
+    let new_stream = Stream {
         stream_id:                    stream_id,
         state:                        if end_stream { StreamState.HalfClosedRemote } else { StreamState.Open },
         send_window:                  s.peer_initial_window_size,
@@ -276,28 +324,68 @@ fn open_stream(s: Connection&, stream_id: u32, end_stream: bool) {
         active:                       true,
         ..
     };
+    return insert_stream_descriptor(s, new_stream);
+}
 
-    let slot_idx = alloc_active_stream_slot(s, new_stream);
-    guard slot_idx >= 0 else { return; }
-    let res = core::swar_index_get_or_put(
-        s.stream_ctrl[..],
-        s.stream_keys[..],
-        s.stream_slots[..],
-        s.stream_gens[..],
-        stream_id,
-    );
-    if !res.found && res.bucket_idx >= 0 {
-        let _, _ = core::swar_index_commit_put(
-            s.stream_ctrl[..],
-            s.stream_keys[..],
-            s.stream_slots[..],
-            s.stream_gens[..],
-            res.bucket_idx,
-            stream_id,
-            slot_idx as u16,
-        );
+// Reserves a server-pushed even stream in ReservedRemote state on a client connection (RFC 9113 Section 6.6).
+fn reserve_push_stream(s: Connection&, promised_stream_id: u32) -> u32 {
+    guard !s.is_server && s.enable_push else { return rfc::H2_ERR_PROTOCOL_ERROR; }
+    guard promised_stream_id > 0 && (promised_stream_id & 1) == 0 else {
+        return rfc::H2_ERR_PROTOCOL_ERROR;
     }
-    s.active_stream_count = core::add_sat_u64(s.active_stream_count, 1) as u32;
+    guard (promised_stream_id & 0x7FFFFFFF) == promised_stream_id else {
+        return rfc::H2_ERR_PROTOCOL_ERROR;
+    }
+    guard !h2_internal::is_closed_stream_id(s, promised_stream_id) else {
+        return rfc::H2_ERR_PROTOCOL_ERROR;
+    }
+    let _, existing = find_stream_idx(s, promised_stream_id);
+    guard !existing else { return rfc::H2_ERR_PROTOCOL_ERROR; }
+    if s.last_peer_stream_id > 0 && (s.last_peer_stream_id & 1) == 0 && promised_stream_id <= s.last_peer_stream_id {
+        return rfc::H2_ERR_PROTOCOL_ERROR;
+    }
+
+    let new_stream = Stream {
+        stream_id:        promised_stream_id,
+        state:            StreamState.ReservedRemote,
+        send_window:      s.peer_initial_window_size,
+        recv_window:      s.local_initial_window_size,
+        headers_received: false,
+        active:           true,
+        ..
+    };
+    guard insert_stream_descriptor(s, new_stream) else {
+        return rfc::H2_ERR_REFUSED_STREAM;
+    }
+    s.last_peer_stream_id = promised_stream_id;
+    return rfc::H2_ERR_NO_ERROR;
+}
+
+// Records decoded :status for an active stream to validate 1xx/final HEADERS (RFC 9113 §8.1).
+fn record_stream_status(s: Connection&, stream_id: u32, status_code: i32) -> u32 {
+    guard status_code >= 100 && status_code <= 599 && status_code != 101 else {
+        return rfc::H2_ERR_PROTOCOL_ERROR;
+    }
+    let s_idx, found = find_stream_idx(s, stream_id);
+    guard found && s_idx >= 0 && s_idx < s.streams.len else {
+        return rfc::H2_ERR_STREAM_CLOSED;
+    }
+    let st .= s.streams[s_idx];
+    st.status_code = status_code;
+    st.headers_received = true;
+    if status_code >= 200 {
+        st.final_headers_received = true;
+    }
+    return rfc::H2_ERR_NO_ERROR;
+}
+
+// Opens a new stream descriptor with default RFC 9218 priority and updates `last_local_stream_id` for local streams.
+fn open_stream(s: Connection&, stream_id: u32, end_stream: bool) {
+    guard try_open_stream(s, stream_id, end_stream) else { return; }
+    let local_parity: u32 = if s.is_server { 0 } else { 1 };
+    if (stream_id & 1) == local_parity && stream_id > s.last_local_stream_id {
+        s.last_local_stream_id = stream_id;
+    }
 }
 
 // Marks the local half of a stream as closed (e.g. after sending END_STREAM).
@@ -486,6 +574,23 @@ fn compute_stream_send_quota(s: const Connection&, stream_id: u32) -> i64 {
     return min(s.conn_send_window, st_win);
 }
 
+inline fn validate_data_stream_state(st: const Stream&) -> u32 {
+    if st.state == StreamState.Idle || st.state == StreamState.ReservedRemote {
+        return rfc::H2_ERR_PROTOCOL_ERROR;
+    }
+    if st.state == StreamState.HalfClosedRemote ||
+       st.state == StreamState.Closed ||
+       st.trailers_received {
+        return rfc::H2_ERR_STREAM_CLOSED;
+    }
+    // RFC 9113 §8.1.1 & §8.8: Status 204, 304, or 1xx MUST NOT contain message body / DATA frames
+    let sc = st.status_code;
+    if sc == 204 || sc == 304 || (sc >= 100 && sc < 200) {
+        return rfc::H2_ERR_PROTOCOL_ERROR;
+    }
+    return rfc::H2_ERR_NO_ERROR;
+}
+
 // RFC 9113 Section 6.1: DATA - Updates connection and stream receive windows on incoming DATA frames.
 fn on_data_frame_received(s: Connection&, hdr: const FrameHeader&, payload_len: u32) -> u32 {
     guard hdr.stream_id != 0 && payload_len <= hdr.length && (hdr.length as i64) <= rfc::H2_MAX_WINDOW_SIZE else {
@@ -508,17 +613,8 @@ fn on_data_frame_received(s: Connection&, hdr: const FrameHeader&, payload_len: 
     }
 
     let st .= s.streams[s_idx];
-    if st.state == StreamState.HalfClosedRemote ||
-       st.state == StreamState.Closed ||
-       st.trailers_received {
-        return rfc::H2_ERR_STREAM_CLOSED;
-    }
-
-    // RFC 9113 §8.1.1 & §8.8: Status 204, 304, or 1xx MUST NOT contain message body / DATA frames
-    let sc = st.status_code;
-    if sc == 204 || sc == 304 || (sc >= 100 && sc < 200) {
-        return rfc::H2_ERR_PROTOCOL_ERROR;
-    }
+    let st_err = validate_data_stream_state(st);
+    guard st_err == rfc::H2_ERR_NO_ERROR else { return st_err; }
 
     st.recv_window -= total_consumed;
     if st.recv_window < 0 {

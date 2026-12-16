@@ -3432,6 +3432,15 @@ fn find_matches(src: const u8[:], rep: u32[3]&, seqs: ZstdSeq[>..]&, lits: u8[>.
     append_lit_span(src, anchor, n, lits);
 }
 
+fn is_uniform_bytes(s: const u8[:]) -> bool {
+    guard s.len > 0 else { return false; }
+    let first = s[0];
+    for b in s {
+        if b != first { return false; }
+    }
+    return true;
+}
+
 fn emit_zstd_u24_le<B>(out_buf: B&, val: u32) -> bool {
     let hdr_bytes: u8[3] = [
         (val & 0xFF) as u8,
@@ -3441,23 +3450,264 @@ fn emit_zstd_u24_le<B>(out_buf: B&, val: u32) -> bool {
     return out_buf.try_append(hdr_bytes[..]);
 }
 
-fn emit_raw_literals_header<B>(n_lit: i64, out_buf: B&) -> bool {
+fn emit_rle_zstd_block<B>(b: u8, block_len: i64, last_bit: u32, out_buf: B&) -> bool {
+    let hdr = last_bit | (ZSTD_BLOCK_TYPE_RLE << 1) | ((block_len as u32) << 3);
+    return emit_zstd_u24_le(out_buf, hdr) && out_buf.try_push(b);
+}
+
+fn emit_literals_header_type<B>(n_lit: i64, lit_type: u32, out_buf: B&) -> bool {
+    let lt = lit_type & 3;
     if n_lit < 32 {
-        return out_buf.try_push((n_lit << 3) as u8);
+        return out_buf.try_push((lt | ((n_lit as u32) << 3)) as u8);
     }
     if n_lit < 4096 {
         let pair: u8[2] = [
-            ((1 << 2) | ((n_lit & 0xF) << 4)) as u8,
+            (lt | (1 << 2) | (((n_lit & 0xF) as u32) << 4)) as u8,
             ((n_lit >> 4) & 0xFF) as u8,
         ];
         return out_buf.try_append(pair[..]);
     }
     let triple: u8[3] = [
-        ((3 << 2) | ((n_lit & 0xF) << 4)) as u8,
+        (lt | (3 << 2) | (((n_lit & 0xF) as u32) << 4)) as u8,
         ((n_lit >> 4) & 0xFF) as u8,
         ((n_lit >> 12) & 0xFF) as u8,
     ];
     return out_buf.try_append(triple[..]);
+}
+
+fn emit_raw_literals_header<B>(n_lit: i64, out_buf: B&) -> bool {
+    return emit_literals_header_type(n_lit, 0, out_buf);
+}
+
+fn raw_literals_encoded_size(n_lit: i64) -> i64 {
+    let hdr_sz: i64 = if n_lit < 32 { 1 } else if n_lit < 4096 { 2 } else { 3 };
+    return hdr_sz + n_lit;
+}
+
+fn collect_zstd_lit_huf_counts(lits: const u8[:], counts: i32[256]&, max_sym: i32&) -> i32 {
+    var distinct: i32 = 0;
+    var ms:       i32 = 0;
+    for b in lits {
+        let bi = b as i64;
+        if counts[bi] == 0 {
+            distinct += 1;
+            if bi as i32 > ms { ms = bi as i32; }
+        }
+        counts[bi] += 1;
+    }
+    max_sym = ms;
+    return distinct;
+}
+
+fn assign_zstd_huf_codes(
+    weights:   const u8[256]&,
+    max_sym:   i32,
+    table_log: i32,
+    codes:     u16[256]&,
+    nbits:     u8[256]&,
+) {
+    var entry_idx: i32 = 0;
+    var w:         i32 = 1;
+    let limit = min(max_sym + 1, 256);
+    while w <= table_log {
+        let rep_len: i32 = (1 as i32) << ((w - 1) as u32);
+        let nb = (table_log + 1 - w) as u8;
+        for s in limit {
+            if weights[s] == w {
+                codes[s] = (entry_idx >> ((w - 1) as u32)) as u16;
+                nbits[s] = nb;
+                entry_idx += rep_len;
+            }
+        }
+        w += 1;
+    }
+}
+
+fn build_zstd_lit_huf_model(
+    lits:     const u8[:],
+    codes:    u16[256]&,
+    nbits:    u8[256]&,
+    weights:  u8[256]&,
+    num_syms: i32&,
+) -> bool {
+    var counts:  i32[256] = [0; 256];
+    var max_sym: i32      = 0;
+    let distinct = collect_zstd_lit_huf_counts(lits, counts, max_sym);
+    guard distinct >= 2 && max_sym > 0 && max_sym <= 128 else { return false; }
+
+    var code_lens:   i32[256] = [0; 256];
+    var dummy_codes: u16[256] = [0; 256];
+    build_huffman_codes(counts[..], 11, code_lens[..], dummy_codes[..]);
+
+    var table_log: i32 = 0;
+    let limit = min(max_sym + 1, 256);
+    for s in limit {
+        if code_lens[s] > table_log { table_log = code_lens[s]; }
+    }
+    guard table_log >= 1 && table_log <= 11 else { return false; }
+    for s in limit {
+        weights[s] = if code_lens[s] > 0 { (table_log + 1 - code_lens[s]) as u8 } else { 0 };
+    }
+    assign_zstd_huf_codes(weights, max_sym, table_log, codes, nbits);
+    num_syms = max_sym;
+    return true;
+}
+
+fn write_direct_huf_weights<B>(weights: const u8[256]&, num_syms: i32, out_buf: B&) -> bool {
+    guard num_syms >= 1 && num_syms <= 128 else { return false; }
+    guard out_buf.try_push((127 + num_syms) as u8) else { return false; }
+    let nbytes = (num_syms + 1) / 2;
+    for k in nbytes {
+        let i0 = k * 2;
+        let i1 = i0 + 1;
+        guard i0 < 256 else { return false; }
+        let w0 = weights[i0] & 0x0F;
+        let w1 = if i1 < num_syms && i1 < 256 { weights[i1] & 0x0F } else { 0 };
+        guard out_buf.try_push(((w0 << 4) | w1) as u8) else { return false; }
+    }
+    return true;
+}
+
+fn encode_huf_stream_backwards<B>(
+    src:     const u8[:],
+    codes:   const u16[256]&,
+    nbits:   const u8[256]&,
+    out_buf: B&,
+) -> bool {
+    var container = 0 as u64;
+    var bit_count: u32 = 0;
+    var i = src.len - 1;
+    while i >= 0 {
+        let b = src[i] as i64;
+        let nb = nbits[b] as u32;
+        guard nb > 0 && bw_put_bits(container, bit_count, codes[b] as u32, nb, out_buf) else {
+            return false;
+        }
+        i -= 1;
+    }
+    return bw_finish_direct(container, bit_count, out_buf);
+}
+
+fn encode_huf_4streams_payload(
+    lits:    const u8[:],
+    codes:   const u16[256]&,
+    nbits:   const u8[256]&,
+    payload: u8[>..]&,
+) -> bool {
+    let n = lits.len;
+    let c1 = (n + 3) / 4;
+    let c2 = c1 * 2;
+    let c3 = c1 * 3;
+    guard c1 > 0 && c1 <= c2 && c2 <= c3 && c3 < n else { return false; }
+
+    let jt_pos = payload.len;
+    let jt_zeros: u8[6] = [0; 6];
+    guard payload.try_append(jt_zeros[..]) else { return false; }
+
+    let p1 = payload.len;
+    guard encode_huf_stream_backwards(lits[0..c1], codes, nbits, payload) else { return false; }
+    let s1 = payload.len - p1;
+
+    let p2 = payload.len;
+    guard encode_huf_stream_backwards(lits[c1..c2], codes, nbits, payload) else { return false; }
+    let s2 = payload.len - p2;
+
+    let p3 = payload.len;
+    guard encode_huf_stream_backwards(lits[c2..c3], codes, nbits, payload) else { return false; }
+    let s3 = payload.len - p3;
+
+    let p4 = payload.len;
+    guard encode_huf_stream_backwards(lits[c3..n], codes, nbits, payload) else { return false; }
+    let s4 = payload.len - p4;
+    guard s1 >= 1 && s2 >= 1 && s3 >= 1 && s4 >= 1 && s1 <= 65535 && s2 <= 65535 && s3 <= 65535 else {
+        return false;
+    }
+    guard jt_pos >= 0 && jt_pos + 6 <= payload.len else { return false; }
+    payload[jt_pos] = (s1 & 0xFF) as u8;
+    payload[jt_pos + 1] = ((s1 >> 8) & 0xFF) as u8;
+    payload[jt_pos + 2] = (s2 & 0xFF) as u8;
+    payload[jt_pos + 3] = ((s2 >> 8) & 0xFF) as u8;
+    payload[jt_pos + 4] = (s3 & 0xFF) as u8;
+    payload[jt_pos + 5] = ((s3 >> 8) & 0xFF) as u8;
+    return true;
+}
+
+fn emit_compressed_literals_header<B>(size_fmt: u32, regen: i64, comp: i64, out_buf: B&) -> bool {
+    let r = regen as u64;
+    let c = comp as u64;
+    if size_fmt <= 1 {
+        let val = (2 as u64) | ((size_fmt as u64) << 2) | ((r & 0x3FF) << 4) | ((c & 0x3FF) << 14);
+        return emit_zstd_u24_le(out_buf, val as u32);
+    }
+    if size_fmt == 2 {
+        let val = (2 as u64) | (2 << 2) | ((r & 0x3FFF) << 4) | ((c & 0x3FFF) << 18);
+        return comp_try_write_le_u32(out_buf, val as u32);
+    }
+    let lo = (2 as u64) | (3 << 2) | ((r & 0x3FFFF) << 4) | ((c & 0x3FF) << 22);
+    let hi = ((c >> 10) & 0xFF) as u8;
+    return comp_try_write_le_u32(out_buf, lo as u32) && out_buf.try_push(hi);
+}
+
+fn encode_huf_literals_body(
+    lits:     const u8[:],
+    codes:    const u16[256]&,
+    nbits:    const u8[256]&,
+    weights:  const u8[256]&,
+    num_syms: i32,
+    payload:  u8[>..]&,
+) -> bool {
+    guard write_direct_huf_weights(weights, num_syms, payload) else { return false; }
+    if lits.len < 1024 {
+        return encode_huf_stream_backwards(lits, codes, nbits, payload);
+    }
+    return encode_huf_4streams_payload(lits, codes, nbits, payload);
+}
+
+fn resolve_huf_literals_format(regen: i64, comp: i64) -> u32, i64, bool {
+    if regen < 1024 {
+        guard comp < 1024 else { return 0, 0, false; }
+        return 0, 3, true;
+    }
+    if regen < 16384 && comp < 16384 {
+        return 2, 4, true;
+    }
+    return 3, 5, true;
+}
+
+fn try_encode_huffman_literals(lits: const u8[:], lit_sec: u8[>..]&) -> bool {
+    guard lits.len >= 32 else { return false; }
+    var codes:    u16[256] = [0; 256];
+    var nbits:    u8[256]  = [0; 256];
+    var weights:  u8[256]  = [0; 256];
+    var num_syms: i32      = 0;
+    guard build_zstd_lit_huf_model(lits, codes, nbits, weights, num_syms) else { return false; }
+
+    var payload: u8[>..] = [];
+    guard encode_huf_literals_body(lits, codes, nbits, weights, num_syms, payload) else {
+        return false;
+    }
+    let c_sz = payload.len;
+    let r_sz = lits.len;
+    let sfmt, hdr_len, ok_fmt = resolve_huf_literals_format(r_sz, c_sz);
+    guard ok_fmt && hdr_len + c_sz < raw_literals_encoded_size(r_sz) else { return false; }
+
+    let mark = lit_sec.len;
+    guard emit_compressed_literals_header(sfmt, r_sz, c_sz, lit_sec) &&
+          lit_sec.try_append(payload[..]) else {
+        lit_sec.resize(mark);
+        return false;
+    }
+    return true;
+}
+
+fn encode_zstd_literals_section(lits: const u8[:], lit_sec: u8[>..]&) -> bool {
+    if lits.len >= 2 && is_uniform_bytes(lits) {
+        return emit_literals_header_type(lits.len, 1, lit_sec) && lit_sec.try_push(lits[0]);
+    }
+    if try_encode_huffman_literals(lits, lit_sec) {
+        return true;
+    }
+    return emit_raw_literals_header(lits.len, lit_sec) && lit_sec.try_append(lits);
 }
 
 struct CodedSmallSeq {
@@ -3683,6 +3933,25 @@ fn emit_raw_zstd_block<B>(chunk: const u8[:], last_bit: u32, out_buf: B&) -> boo
     return emit_zstd_u24_le(out_buf, raw_hdr) && out_buf.try_append(chunk);
 }
 
+fn emit_small_literals_smart<B>(
+    chunk:    const u8[:],
+    seqs:     const CodedSmallSeq[:],
+    nb_seq:   i64,
+    tail_pos: i64,
+    n_lit:    i64,
+    out_buf:  B&,
+) -> bool {
+    if n_lit < 32 {
+        return emit_raw_literals_header(n_lit, out_buf) &&
+               emit_small_literals(chunk, seqs, nb_seq, tail_pos, out_buf);
+    }
+    var lits: u8[>..] = [];
+    guard emit_small_literals(chunk, seqs, nb_seq, tail_pos, lits) else { return false; }
+    var lit_sec: u8[>..] = [];
+    guard encode_zstd_literals_section(lits[..], lit_sec) else { return false; }
+    return out_buf.try_append(lit_sec[..]);
+}
+
 fn compress_block_with_scratch<B>(
     chunk:   const u8[:],
     rep:     u32[3]&,
@@ -3706,14 +3975,18 @@ fn compress_block_with_scratch<B>(
     let last_bit = if is_last { 1 as u32 } else { 0 as u32 };
 
     if nb_seq == 0 {
-        guard emit_raw_zstd_block(chunk, last_bit, out_buf) else { return false; }
+        let ok_blk = if chunk.len >= 4 && is_uniform_bytes(chunk) {
+            emit_rle_zstd_block(chunk[0], chunk.len, last_bit, out_buf)
+        } else {
+            emit_raw_zstd_block(chunk, last_bit, out_buf)
+        };
+        guard ok_blk else { return false; }
         committed = true;
         return true;
     }
 
     guard emit_zstd_u24_le(out_buf, 0) &&
-          emit_raw_literals_header(n_lit, out_buf) &&
-          emit_small_literals(chunk, seqs, nb_seq, tail_pos, out_buf) &&
+          emit_small_literals_smart(chunk, seqs, nb_seq, tail_pos, n_lit, out_buf) &&
           write_nb_seq_header(nb_seq, out_buf) &&
           out_buf.try_push(0 as u8) &&
           encode_small_sequences_direct(seqs, nb_seq, out_buf) else {
@@ -3762,6 +4035,32 @@ fn compress_block_medium<B>(
     return compress_block_with_scratch(chunk, rep, is_last, level, out_buf, table[..], seqs[..]);
 }
 
+fn finalize_zstd_block<B>(
+    chunk:     const u8[:],
+    lit_sec:   const u8[:],
+    seq_sec:   const u8[:],
+    seqs_len:  i64,
+    saved_rep: u32[3],
+    rep:       u32[3]&,
+    is_last:   bool,
+    out_buf:   B&,
+) -> bool {
+    let last_bit = if is_last { 1 as u32 } else { 0 as u32 };
+    if seqs_len == 0 && chunk.len >= 4 && is_uniform_bytes(chunk) {
+        rep = saved_rep;
+        return emit_rle_zstd_block(chunk[0], chunk.len, last_bit, out_buf);
+    }
+    let b_size = lit_sec.len + seq_sec.len;
+    if b_size >= chunk.len {
+        rep = saved_rep;
+        return emit_raw_zstd_block(chunk, last_bit, out_buf);
+    }
+    let hdr_val = last_bit | (2 << 1) | ((b_size as u32) << 3);
+    return emit_zstd_u24_le(out_buf, hdr_val) &&
+           out_buf.try_append(lit_sec) &&
+           out_buf.try_append(seq_sec);
+}
+
 fn compress_block<B>(
     chunk:   const u8[:],
     rep:     u32[3]&,
@@ -3781,45 +4080,186 @@ fn compress_block<B>(
     find_matches(chunk, rep, seqs, lits, level);
 
     var lit_sec: u8[>..] = [];
-    guard emit_raw_literals_header(lits.len, lit_sec) else { return false; }
-    lit_sec.append(lits[..]);
+    guard encode_zstd_literals_section(lits[..], lit_sec) else { return false; }
 
     var seq_sec: u8[>..] = [];
     encode_sequences(seqs[..], saved_rep, seq_sec);
-
-    let last_bit = if is_last { 1 as u32 } else { 0 as u32 };
-    let b_size = lit_sec.len + seq_sec.len;
-    if b_size >= chunk.len {
-        guard emit_raw_zstd_block(chunk, last_bit, out_buf) else { return false; }
-        rep = saved_rep;
-        return true;
-    }
-
-    let hdr_val = last_bit | (2 << 1) | ((b_size as u32) << 3);
-    return emit_zstd_u24_le(out_buf, hdr_val) &&
-           out_buf.try_append(lit_sec[..]) &&
-           out_buf.try_append(seq_sec[..]);
+    return finalize_zstd_block(chunk, lit_sec[..], seq_sec[..], seqs.len, saved_rep, rep, is_last, out_buf);
 }
 
-// Compresses input slice using Zstandard frame container (level 3 by default; level 0: raw blocks).
-fn emit_zstd_frame_header<B>(total: i64, include_checksum: bool, out_buf: B&) -> bool {
-    var fhd: u8 = 0x20; // single segment
-    if include_checksum { fhd |= 0x04; }
+fn preindex_zstd_dict(
+    buf:       const u8[:],
+    dict_len:  i64,
+    hash_log:  i64,
+    hash_mask: u32,
+    table:     i32[65536]&,
+) {
+    var i: i64 = 0;
+    let limit = min(dict_len, buf.len);
+    while i + 4 <= limit {
+        let v4 = read_le_u32(buf, i);
+        let h = (((v4 * 2654435761) >> (32 - hash_log)) & hash_mask) & 65535;
+        table[h as i64] = i as i32;
+        i += 1;
+    }
+}
 
-    if total < 256 {
-        return out_buf.try_push(fhd) && out_buf.try_push(total as u8);
+inline fn is_valid_windowed_match(p: i64, curr: i64, src_base: i64, window_size: i64) -> bool {
+    guard p >= 0 && p < curr else { return false; }
+    if p >= src_base {
+        return (curr - p) <= window_size;
     }
-    if total <= 65535 + 256 {
-        return out_buf.try_push(fhd | 0x40) &&
-               comp_try_write_le_u16(out_buf, (total - 256) as u16);
+    return (curr - src_base) <= window_size;
+}
+
+fn find_windowed_rep0_match(
+    buf:         const u8[:],
+    curr:        i64,
+    block_end:   i64,
+    src_base:    i64,
+    window_size: i64,
+    rep0:        u32,
+    v4:          u32,
+) -> i64, u32 {
+    let r0 = rep0 as i64;
+    guard r0 > 0 else { return 0, 0; }
+    let p_rep = curr - r0;
+    guard is_valid_windowed_match(p_rep, curr, src_base, window_size) else { return 0, 0; }
+    guard read_le_u32(buf, p_rep) == v4 else { return 0, 0; }
+    return count_match_len(buf, p_rep, curr, block_end), rep0;
+}
+
+fn find_windowed_hash_match(
+    buf:         const u8[:],
+    curr:        i64,
+    block_end:   i64,
+    src_base:    i64,
+    window_size: i64,
+    v4:          u32,
+    hash_log:    i64,
+    hash_mask:   u32,
+    table:       i32[65536]&,
+) -> i64, u32 {
+    let h = (((v4 * 2654435761) >> (32 - hash_log)) & hash_mask) & 65535;
+    let p = table[h as i64] as i64;
+    table[h as i64] = curr as i32;
+    guard is_valid_windowed_match(p, curr, src_base, window_size) else { return 0, 0; }
+    guard read_le_u32(buf, p) == v4 else { return 0, 0; }
+    return count_match_len(buf, p, curr, block_end), (curr - p) as u32;
+}
+
+fn find_matches_windowed(
+    buf:         const u8[:],
+    block_start: i64,
+    block_end:   i64,
+    src_base:    i64,
+    window_size: i64,
+    rep:         u32[3]&,
+    table:       i32[65536]&,
+    seqs:        ZstdSeq[>..]&,
+    lits:        u8[>..]&,
+    level:       i32,
+) {
+    seqs.clear();
+    lits.clear();
+    let hash_log = if level <= 1 { 14 } else if level == 2 { 15 } else { 16 };
+    let hash_mask = ((1 << hash_log) - 1) as u32;
+    var anchor = block_start;
+    var curr = block_start;
+
+    while curr + 4 <= block_end {
+        let v4 = read_le_u32(buf, curr);
+        var match_len: i64 = 0;
+        var offset:    u32 = 0;
+        if level >= 3 {
+            match_len, offset = find_windowed_rep0_match(
+                buf, curr, block_end, src_base, window_size, rep[0], v4,
+            );
+        }
+        if match_len == 0 {
+            match_len, offset = find_windowed_hash_match(
+                buf, curr, block_end, src_base, window_size, v4, hash_log, hash_mask, table,
+            );
+        }
+        if match_len >= 4 {
+            let lit_len = (curr - anchor) as u32;
+            append_lit_span(buf, anchor, curr, lits);
+            seqs.push(ZstdSeq { lit_len: lit_len, match_len: match_len as u32, offset: offset });
+            update_match_rep(offset, lit_len, rep);
+            anchor = curr + match_len;
+            curr = anchor;
+        } else {
+            let step = if level <= 1 { 1 + ((curr - anchor) >> 8) } else { 1 };
+            curr += step;
+        }
     }
-    if total <= 4294967295 {
-        return out_buf.try_push(fhd | 0x80) &&
-               comp_try_write_le_u32(out_buf, total as u32);
+    append_lit_span(buf, anchor, block_end, lits);
+}
+
+fn emit_zstd_dict_id_bytes<B>(dict_id: u32, out_buf: B&) -> u8, bool {
+    if dict_id == 0 {
+        return 0, true;
     }
-    guard out_buf.try_push(fhd | 0xC0) && comp_has_room(out_buf, 8) else { return false; }
+    if dict_id <= 0xFF {
+        return 1, out_buf.try_push(dict_id as u8);
+    }
+    if dict_id <= 0xFFFF {
+        return 2, comp_try_write_le_u16(out_buf, dict_id as u16);
+    }
+    return 3, comp_try_write_le_u32(out_buf, dict_id);
+}
+
+fn emit_zstd_fcs_bytes<B>(total: i64, fcs_flag: u8, out_buf: B&) -> bool {
+    if fcs_flag == 0 {
+        return out_buf.try_push(total as u8);
+    }
+    if fcs_flag == 1 {
+        return comp_try_write_le_u16(out_buf, (total - 256) as u16);
+    }
+    if fcs_flag == 2 {
+        return comp_try_write_le_u32(out_buf, total as u32);
+    }
+    guard comp_has_room(out_buf, 8) else { return false; }
     write_le_u64(out_buf, total as u64);
     return true;
+}
+
+// Emits Zstandard frame header with optional `Dictionary_ID` and `Window_Descriptor` (RFC 8878 §3.1.1.1).
+fn emit_zstd_frame_header_ex<B>(
+    total:            i64,
+    include_checksum: bool,
+    dict_id:          u32,
+    out_buf:          B&,
+) -> bool {
+    let single_segment = total <= ZSTD_MAX_WINDOW_SIZE;
+    let dict_id_flag: u8 = if dict_id == 0 {
+        0
+    } else if dict_id <= 0xFF {
+        1
+    } else if dict_id <= 0xFFFF {
+        2
+    } else {
+        3
+    };
+    let fcs_flag: u8 = if total < 256 && single_segment {
+        0
+    } else if total <= 65535 + 256 {
+        1
+    } else if total <= 4294967295 {
+        2
+    } else {
+        3
+    };
+    var fhd: u8 = (fcs_flag << 6) | dict_id_flag;
+    if single_segment { fhd |= 0x20; }
+    if include_checksum { fhd |= 0x04; }
+    guard out_buf.try_push(fhd) else { return false; }
+    if !single_segment {
+        guard out_buf.try_push(0x68 as u8) else { return false; } // 8 MiB Window_Descriptor
+    }
+    let _, ok_did = emit_zstd_dict_id_bytes(dict_id, out_buf);
+    guard ok_did else { return false; }
+    return emit_zstd_fcs_bytes(total, fcs_flag, out_buf);
 }
 
 fn emit_zstd_raw_blocks<B>(src: const u8[:], out_buf: B&) -> bool {
@@ -3840,44 +4280,120 @@ fn emit_zstd_raw_blocks<B>(src: const u8[:], out_buf: B&) -> bool {
     return true;
 }
 
-// level 1: fast compression (hash_log 14, step accelerator)
-// level 2: balanced compression (hash_log 15)
-// level 3: default compression (hash_log 16, rep0 check)
-fn zstd_compress_level<B>(src: const u8[:], out_buf: B&, level: i32 = 3, include_checksum: bool = true) -> bool {
+fn compress_windowed_zstd_blocks<B>(
+    buf:         const u8[:],
+    src_base:    i64,
+    total:       i64,
+    window_size: i64,
+    rep:         u32[3]&,
+    level:       i32,
+    out_buf:     B&,
+) -> bool {
+    var table: i32[65536] = [-1; 65536];
+    if src_base > 0 {
+        let hash_log = if level <= 1 { 14 } else if level == 2 { 15 } else { 16 };
+        let hash_mask = ((1 << hash_log) - 1) as u32;
+        preindex_zstd_dict(buf, src_base, hash_log, hash_mask, table);
+    }
+
+    var seqs:    ZstdSeq[>..] = [];
+    var lits:    u8[>..]      = [];
+    var lit_sec: u8[>..]      = [];
+    var seq_sec: u8[>..]      = [];
+    var offset:  i64          = 0;
+    while offset < total {
+        let chunk_sz = min(total - offset, ZSTD_BLOCKSIZE_MAX);
+        let next_off = offset + chunk_sz;
+        let b_start = src_base + offset;
+        let b_end = src_base + next_off;
+        guard b_start >= 0 && b_end <= buf.len && b_start < b_end else { return false; }
+
+        let saved_rep = rep;
+        find_matches_windowed(buf, b_start, b_end, src_base, window_size, rep, table, seqs, lits, level);
+        lit_sec.clear();
+        seq_sec.clear();
+        guard encode_zstd_literals_section(lits[..], lit_sec) else { return false; }
+        encode_sequences(seqs[..], saved_rep, seq_sec);
+        guard finalize_zstd_block(
+            buf[b_start..b_end], lit_sec[..], seq_sec[..], seqs.len,
+            saved_rep, rep, next_off == total, out_buf,
+        ) else {
+            return false;
+        }
+        offset = next_off;
+    }
+    return true;
+}
+
+fn zstd_compress_nonempty_blocks<B>(
+    src:          const u8[:],
+    dict_content: const u8[:],
+    rep_init:     u32[3],
+    level:        i32,
+    out_buf:      B&,
+) -> bool {
+    if level <= 0 {
+        return emit_zstd_raw_blocks(src, out_buf);
+    }
+    init_global_ctables();
+    var rep = rep_init;
+    let total = src.len;
+    let window_size = min(total, ZSTD_MAX_WINDOW_SIZE);
+    let d_off = max(0, dict_content.len - ZSTD_MAX_WINDOW_SIZE);
+    guard d_off >= 0 && d_off <= dict_content.len else { return false; }
+    let d_tail = dict_content[d_off..];
+    if d_tail.len == 0 && total <= ZSTD_BLOCKSIZE_MAX {
+        return compress_block(src, rep, true, level, out_buf);
+    }
+    if d_tail.len == 0 {
+        return compress_windowed_zstd_blocks(src, 0, total, window_size, rep, level, out_buf);
+    }
+    var combined: u8[>..] = [];
+    combined.append(d_tail);
+    combined.append(src);
+    return compress_windowed_zstd_blocks(
+        combined[..], d_tail.len, total, window_size, rep, level, out_buf,
+    );
+}
+
+fn zstd_compress_blocks_core<B>(
+    src:              const u8[:],
+    dict_content:     const u8[:],
+    dict_id:          u32,
+    rep_init:         u32[3],
+    level:            i32,
+    include_checksum: bool,
+    out_buf:          B&,
+) -> bool {
     let total = src.len;
     let saved_len = out_buf.len;
     var committed = false;
     defer if !committed { out_buf.resize(saved_len); };
 
     guard comp_try_write_le_u32(out_buf, ZSTD_MAGIC) &&
-          emit_zstd_frame_header(total, include_checksum, out_buf) else {
+          emit_zstd_frame_header_ex(total, include_checksum, dict_id, out_buf) else {
         return false;
     }
-
     if total == 0 {
         guard emit_zstd_u24_le(out_buf, 1) else { return false; }
-    } else if level <= 0 {
-        guard emit_zstd_raw_blocks(src, out_buf) else { return false; }
     } else {
-        init_global_ctables();
-        var rep:    u32[3] = [1, 4, 8];
-        var offset: i64    = 0;
-        while offset >= 0 && offset < total {
-            let chunk_sz = min(total - offset, ZSTD_BLOCKSIZE_MAX);
-            let next_off = offset + chunk_sz;
-            guard offset <= next_off && next_off <= total else { return false; }
-            guard compress_block(src[offset..next_off], rep, next_off == total, level, out_buf) else {
-                return false;
-            }
-            offset = next_off;
+        guard zstd_compress_nonempty_blocks(src, dict_content, rep_init, level, out_buf) else {
+            return false;
         }
     }
-
     if include_checksum {
         guard comp_try_write_le_u32(out_buf, xxh64_digest_32(src)) else { return false; }
     }
     committed = true;
     return true;
+}
+
+// level 1: fast compression (hash_log 14, step accelerator)
+// level 2: balanced compression (hash_log 15)
+// level 3: default compression (hash_log 16, rep0 check)
+fn zstd_compress_level<B>(src: const u8[:], out_buf: B&, level: i32 = 3, include_checksum: bool = true) -> bool {
+    let def_rep: u32[3] = [1, 4, 8];
+    return zstd_compress_blocks_core(src, "", 0, def_rep, level, include_checksum, out_buf);
 }
 
 // Compresses input slice using Zstandard frame container (level 3 by default).
@@ -3896,65 +4412,7 @@ fn zstd_compress_with_dict<B>(
     var parsed_dict = ParsedZstdDict {};
     let raw_dict, dict_err = prepare_zstd_dict_context(dict, parsed_dict);
     guard dict_err == CompressError.None else { return false; }
-    if raw_dict.len < 4 || level <= 0 || src.len < 4 || src.len > ZSTD_BLOCKSIZE_MAX {
-        return zstd_compress_level(src, out_buf, level, include_checksum);
-    }
-    let total = src.len;
-    let d_off = max(0, raw_dict.len - 32768);
-    guard d_off <= raw_dict.len else { return false; }
-    let d_slice = raw_dict[d_off..];
-    var combined: u8[>..] = [];
-    combined.append(d_slice);
-    combined.append(src);
-    let prefix_match = count_match_len(combined[..], 0, d_slice.len, d_slice.len + min(d_slice.len, total));
-    let rem_len = total - prefix_match;
-    guard prefix_match >= 4 && rem_len >= 0 && rem_len < 32 else {
-        return zstd_compress_level(src, out_buf, level, include_checksum);
-    }
-
-    init_global_ctables();
-    var rep = parsed_dict.rep;
-    var seqs: ZstdSeq[>..] = [];
-    seqs.push(ZstdSeq {
-        lit_len:   0,
-        match_len: min(prefix_match, 131072) as u32,
-        offset:    min(d_slice.len, 32768) as u32,
-    });
-
-    var lit_sec: u8[>..] = [];
-    lit_sec.push(((rem_len as u64) << 3) as u8);
-    if prefix_match < total {
-        lit_sec.append(src[prefix_match..]);
-    }
-
-    var seq_sec: u8[>..] = [];
-    encode_sequences(seqs[..], rep, seq_sec);
-    let b_size_i64 = add_sat_i64(lit_sec.len, seq_sec.len);
-    // RFC 8878 Section 3.1.1.2: Compressed_Block size must stay strictly below regenerated size.
-    if b_size_i64 >= total {
-        return zstd_compress_level(src, out_buf, level, include_checksum);
-    }
-
-    let saved_len = out_buf.len;
-    var committed = false;
-    defer if !committed { out_buf.resize(saved_len); };
-
-    guard comp_try_write_le_u32(out_buf, ZSTD_MAGIC) &&
-          emit_zstd_frame_header(total, include_checksum, out_buf) else {
-        return false;
-    }
-
-    let b_size = min(b_size_i64, 131072) as u64;
-    let hdr_val = add_sat_u64(5, mul_sat_u64(b_size, 8)) as u32;
-    guard emit_zstd_u24_le(out_buf, hdr_val) &&
-          out_buf.try_append(lit_sec[..]) &&
-          out_buf.try_append(seq_sec[..]) else {
-        return false;
-    }
-
-    if include_checksum {
-        guard comp_try_write_le_u32(out_buf, xxh64_digest_32(src)) else { return false; }
-    }
-    committed = true;
-    return true;
+    let rep_init: u32[3] = if parsed_dict.is_formatted { parsed_dict.rep } else { [1, 4, 8] };
+    let dict_id = if parsed_dict.is_formatted { parsed_dict.dict_id } else { 0 };
+    return zstd_compress_blocks_core(src, raw_dict, dict_id, rep_init, level, include_checksum, out_buf);
 }

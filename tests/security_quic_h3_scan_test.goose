@@ -65,11 +65,11 @@ fn make_scan_cli_tls_cfg(
     srv_spki: const u8[44]&,
 ) -> tls::ClientHandshakeConfig {
     var cfg = tls::ClientHandshakeConfig {
+        client_priv_seed: cli_seed,
         sni_mode:         tls::TlsSniMode.Omit,
         server_cert_type: tls::CertificateType.RawPublicKey,
         client_cert_type: tls::CertificateType.RawPublicKey,
         verify_mode:      tls::QuicClientVerifyMode.VerifyRawPublicKeyMatch,
-        client_priv_seed: cli_seed,
         ..
     };
     assert(cfg.client_cert_der.try_set(cli_spki[..]));
@@ -1209,8 +1209,8 @@ fn find_srv_slot_by_cid(conn_id: u64) -> i64 {
 
 fn make_scan_srv_cli_tls_cfg() -> tls::ClientHandshakeConfig {
     var cfg = tls::ClientHandshakeConfig {
-        sni_mode:             tls::TlsSniMode.SendIfValid,
         insecure_skip_verify: true,
+        sni_mode:             tls::TlsSniMode.SendIfValid,
         verify_mode:          tls::QuicClientVerifyMode.InsecureSkipVerify,
         ..
     };
@@ -1377,6 +1377,7 @@ fn test_alert_463_srv_close_stops_trailing_frames(t: lit::T&) {
         let sflags = quic::QuicStreamFlags { with_len: true, fin: true, .. };
         sub.assert_true(quic::encode_stream_frame(0, 0, "EVIL_STREAM", plain, sflags), "encode trailing STREAM");
 
+        var non_probing = false;
         quic::handle_decrypted_plain_frames(
             quic::g_quic_srv_endpoints[srv_ep.slot_idx],
             quic::g_quic_srv_conns[srv_idx],
@@ -1385,6 +1386,9 @@ fn test_alert_463_srv_close_stops_trailing_frames(t: lit::T&) {
             plain[..],
             now_ns,
             "",
+            "",
+            0,
+            non_probing,
         );
 
         var saw_stream = false;

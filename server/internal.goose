@@ -410,6 +410,20 @@ fn push_inactive_soa_slot(table: server::SoAConnTable&) {
     table.leftover_offs.push(-1);
     table.tls_ct_lens.push(0);
     table.tls_ct_offs.push(-1);
+    table.tx_offs.push(-1);
+    table.tx_caps.push(0);
+    table.tx_lens.push(0);
+    table.tx_write_armed.push(false);
+    table.close_after_tx.push(false);
+    table.is_ws.push(false);
+    table.ws_slot_map.push(-1);
+    table.proxy_verified.push(false);
+    table.proxy_verified_gen.push(0);
+    table.proxy_verified_conn.push(-1);
+    table.proxy_verified_hash.push(0);
+    table.sent_100_continue.push(false);
+    table.tls_ep_map.push(-1);
+    table.tls_alpn_is_h1.push(false);
     table.conn_slots.push(-1);
     table.is_h2.push(false);
     table.h2_slot_map.push(-1);
@@ -427,7 +441,9 @@ fn push_inactive_soa_slot(table: server::SoAConnTable&) {
 inline fn reset_soa_slot_io_state(table: server::SoAConnTable&, slot: i64) {
     guard slot >= 0 && slot < table.half_close_deadlines_ms.len && slot < table.tx_stall_deadlines_ms.len &&
         slot < table.phase_deadlines_ms.len && slot < table.leftover_lens.len && slot < table.leftover_offs.len &&
-        slot < table.tls_ct_lens.len && slot < table.tls_ct_offs.len && slot < table.conn_slots.len else { return; }
+        slot < table.tls_ct_lens.len && slot < table.tls_ct_offs.len && slot < table.tx_offs.len &&
+        slot < table.tx_caps.len && slot < table.tx_lens.len && slot < table.tx_write_armed.len &&
+        slot < table.close_after_tx.len && slot < table.conn_slots.len else { return; }
     table.half_close_deadlines_ms[slot] = 0;
     table.tx_stall_deadlines_ms[slot] = 0;
     table.phase_deadlines_ms[slot] = 0;
@@ -435,19 +451,39 @@ inline fn reset_soa_slot_io_state(table: server::SoAConnTable&, slot: i64) {
     table.leftover_offs[slot] = -1;
     table.tls_ct_lens[slot] = 0;
     table.tls_ct_offs[slot] = -1;
+    table.tx_offs[slot] = -1;
+    table.tx_caps[slot] = 0;
+    table.tx_lens[slot] = 0;
+    table.tx_write_armed[slot] = false;
+    table.close_after_tx[slot] = false;
     table.conn_slots[slot] = -1;
 }
 
 inline fn reset_soa_slot_tls_and_peer(table: server::SoAConnTable&, slot: i64) {
     guard slot >= 0 && slot < table.is_h2.len && slot < table.h2_slot_map.len && slot < table.has_tls.len &&
         slot < table.tls_slots.len && slot < table.tls_hs_map.len && slot < table.tls_snis.len &&
-        slot < table.has_peer_ip.len && slot < table.peer_ip_hashes.len && slot < table.peer_ips.len else { return; }
+        slot < table.is_ws.len && slot < table.ws_slot_map.len && slot < table.proxy_verified.len &&
+        slot < table.proxy_verified_gen.len && slot < table.proxy_verified_conn.len &&
+        slot < table.proxy_verified_hash.len &&
+        slot < table.sent_100_continue.len && slot < table.tls_ep_map.len &&
+        slot < table.tls_alpn_is_h1.len &&
+        slot < table.has_peer_ip.len && slot < table.peer_ip_hashes.len &&
+        slot < table.peer_ips.len else { return; }
     table.is_h2[slot] = false;
     table.h2_slot_map[slot] = -1;
     table.has_tls[slot] = false;
     table.tls_slots[slot] = 0xFFFF;
     table.tls_hs_map[slot] = -1;
     table.tls_snis[slot].clear();
+    table.is_ws[slot] = false;
+    table.ws_slot_map[slot] = -1;
+    table.proxy_verified[slot] = false;
+    table.proxy_verified_gen[slot] = 0;
+    table.proxy_verified_conn[slot] = -1;
+    table.proxy_verified_hash[slot] = 0;
+    table.sent_100_continue[slot] = false;
+    table.tls_ep_map[slot] = -1;
+    table.tls_alpn_is_h1[slot] = false;
     table.has_peer_ip[slot] = false;
     table.peer_ip_hashes[slot] = 0;
     table.peer_ips[slot].clear();

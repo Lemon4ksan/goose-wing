@@ -1096,7 +1096,7 @@ fn test_server_audit_regressions(t: lit::T&) {
         var sess = server_internal::new_h2_server_session("goose-wing/1.0", 1000);
         sub.assert_true(sess.conn.is_server, "H2ServerSession must initialize conn.is_server = true");
         sub.assert_false(sess.conn.enable_push, "H2ServerSession must initialize conn.enable_push = false");
-        sub.assert_eq(sess.conn.max_concurrent_streams, 16, "H2ServerSession max_concurrent_streams is 16");
+        sub.assert_eq(sess.conn.max_concurrent_streams, 100, "H2ServerSession max_concurrent_streams defaults to 100");
 
         // F012 & F013: copy_stream_headers_and_trailers must populate req.presence_mask so http::header() works on HTTP/2 requests!
         // Test with HTTP/2 QUERY request which requires Content-Type in pipeline.goose
@@ -1137,12 +1137,27 @@ fn test_server_audit_regressions(t: lit::T&) {
         sub.assert_eq(consumed, (req_wire.len - 9) as i64, "Consumed complete frames, left 9-byte incomplete RST_STREAM");
         sub.assert_gt(wire_out.len, 0, "Stream 1 was NOT falsely cancelled by incomplete tail RST_STREAM");
 
-        // Decode response HEADERS frame from wire_out (starts at offset 13 after one 13-byte conn WINDOW_UPDATE frame)
+        // Scan wire_out for response HEADERS frame (type 0x01; HEADERS now precedes deferred WINDOW_UPDATE)
+        var f_off: i64 = 0;
+        var h_off: i64 = -1;
+        var h_len: i64 = 0;
+        while f_off + 9 <= wire_out.len {
+            let flen = ((wire_out[f_off] as i64) << 16)
+                | ((wire_out[f_off + 1] as i64) << 8)
+                | (wire_out[f_off + 2] as i64);
+            let ftype = wire_out[f_off + 3];
+            if ftype == 0x01 {
+                h_off = f_off + 9;
+                h_len = flen;
+                break;
+            }
+            f_off += 9 + flen;
+        }
+        sub.assert_true(h_off >= 9 && h_off + h_len <= wire_out.len, "Response HEADERS frame present");
         var resp_dt = http2::new_dynamic_table(4096);
         var resp_pseudo = http2::PseudoHeaders { .. };
         var resp_list = http::HeaderMap { .. };
-        let h_len = ((wire_out[13] as i64) << 16) | ((wire_out[14] as i64) << 8) | (wire_out[15] as i64);
-        let dec_err = http2::decode_hpack_to_map(resp_dt, wire_out[22..(22 + h_len)], resp_pseudo, resp_list);
+        let dec_err = http2::decode_hpack_to_map(resp_dt, wire_out[h_off..(h_off + h_len)], resp_pseudo, resp_list);
         sub.assert_eq(dec_err, rfc::H2_ERR_NO_ERROR, "Response HPACK decoded");
         sub.assert_true(resp_pseudo.has_status, "First response field is :status");
         sub.assert_eq(resp_pseudo.status, 200, "HTTP/2 QUERY with Content-Type returned 200 OK (presence_mask populated)");
@@ -1243,10 +1258,10 @@ fn test_server_audit_regressions(t: lit::T&) {
         // F029: OPTIONS * on router with a single route in a method tree
         let m_star = server::match_route(router, "OPTIONS", "*", params);
         let ok_star = match m_star {
-            MethodNotAllowed mna => core::contains(mna.allow_header[..], "POST"),
+            OptionsStar opt => core::contains(opt.allow_header[..], "POST"),
             _ => false,
         };
-        sub.assert_true(ok_star, "OPTIONS * includes POST when POST tree has a single root route");
+        sub.assert_true(ok_star, "OPTIONS * returns OptionsStar including POST when POST tree has a single root route");
     };
 
     t.run("5. Server Host/CONNECT, serializer, pipe 400 dedup & mmap") { sub =>
@@ -1553,7 +1568,7 @@ fn test_srv_reg1_s2(t: lit::T&) {
         var sess = server_internal::new_h2_server_session("goose-wing/1.0", 1000);
         sub.assert_true(sess.conn.is_server, "H2ServerSession must initialize conn.is_server = true");
         sub.assert_false(sess.conn.enable_push, "H2ServerSession must initialize conn.enable_push = false");
-        sub.assert_eq(sess.conn.max_concurrent_streams, 16, "H2ServerSession max_concurrent_streams is 16");
+        sub.assert_eq(sess.conn.max_concurrent_streams, 100, "H2ServerSession max_concurrent_streams defaults to 100");
 
         // F012 & F013: copy_stream_headers_and_trailers must populate req.presence_mask so http::header() works on HTTP/2 requests!
         var pipeline = server::new_server_pipeline_config("example.com", security::new_gcra_quota(1000, wing::secs(1), 100));
@@ -1592,12 +1607,27 @@ fn test_srv_reg1_s2(t: lit::T&) {
         sub.assert_eq(consumed, (req_wire.len - 9) as i64, "Consumed complete frames, left 9-byte incomplete RST_STREAM");
         sub.assert_gt(wire_out.len, 0, "Stream 1 was NOT falsely cancelled by incomplete tail RST_STREAM");
 
-        if wire_out.len >= 22 {
+        var f_off: i64 = 0;
+        var h_off: i64 = -1;
+        var h_len: i64 = 0;
+        while f_off + 9 <= wire_out.len {
+            let flen = ((wire_out[f_off] as i64) << 16)
+                | ((wire_out[f_off + 1] as i64) << 8)
+                | (wire_out[f_off + 2] as i64);
+            let ftype = wire_out[f_off + 3];
+            if ftype == 0x01 {
+                h_off = f_off + 9;
+                h_len = flen;
+                break;
+            }
+            f_off += 9 + flen;
+        }
+        sub.assert_true(h_off >= 9 && h_off + h_len <= wire_out.len, "Response HEADERS frame present");
+        if h_off >= 9 && h_off + h_len <= wire_out.len {
             var resp_dt = http2::new_dynamic_table(4096);
             var resp_pseudo = http2::PseudoHeaders { .. };
             var resp_list = http::HeaderMap { .. };
-            let h_len = ((wire_out[13] as i64) << 16) | ((wire_out[14] as i64) << 8) | (wire_out[15] as i64);
-            let dec_err = http2::decode_hpack_to_map(resp_dt, wire_out[22..(22 + h_len)], resp_pseudo, resp_list);
+            let dec_err = http2::decode_hpack_to_map(resp_dt, wire_out[h_off..(h_off + h_len)], resp_pseudo, resp_list);
             sub.assert_eq(dec_err, rfc::H2_ERR_NO_ERROR, "Response HPACK decoded");
             sub.assert_true(resp_pseudo.has_status, "First response field is :status");
             sub.assert_eq(resp_pseudo.status, 200, "HTTP/2 QUERY with Content-Type returned 200 OK (presence_mask populated)");
@@ -1713,10 +1743,10 @@ fn test_srv_reg1_s4(t: lit::T&) {
         // F029: OPTIONS * on router with a single route in a method tree
         let m_star = server::match_route(router, "OPTIONS", "*", params);
         let ok_star = match m_star {
-            MethodNotAllowed mna => core::contains(mna.allow_header[..], "POST"),
+            OptionsStar opt => core::contains(opt.allow_header[..], "POST"),
             _ => false,
         };
-        sub.assert_true(ok_star, "OPTIONS * includes POST when POST tree has a single root route");
+        sub.assert_true(ok_star, "OPTIONS * returns OptionsStar including POST when POST tree has a single root route");
     };
 }
 
@@ -2407,11 +2437,11 @@ fn test_srv_reg3_r3_h2_and_router(t: lit::T&) {
         server::add_route(rtr, "GET", "/ping", 2);
         var params_opt = http::ZeroAllocParams { .. };
         let m_star = server::match_route(rtr, "OPTIONS", "*", params_opt);
-        let m_star_is_405 = match m_star {
-            MethodNotAllowed _ => true,
+        let m_star_is_opt = match m_star {
+            OptionsStar _ => true,
             _ => false,
         };
-        sub.assert_true(m_star_is_405, "OPTIONS * returns server-wide Allow via MethodNotAllowed, not matching /{*any}");
+        sub.assert_true(m_star_is_opt, "OPTIONS * returns server-wide Allow via OptionsStar, not matching /{*any}");
 
         // F009c: Suffix param /archive/{name}.tar.gz with dots inside parameter value ("app.v1.tar.gz")
         server::add_route(rtr, "GET", "/archive/{name}.tar.gz", 3);

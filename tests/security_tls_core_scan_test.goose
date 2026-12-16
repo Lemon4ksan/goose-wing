@@ -102,7 +102,7 @@ fn make_pure_client(
 
 fn drain_to_peer(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) -> bool {
     var buf: u8[32768] = [0; 32768];
-    while true {
+    loop {
         let n, st = tls::tls_endpoint_drain_wire(src, buf[..]);
         guard st == tls::TlsBackendStatus.Ok else { return false; }
         if n == 0 { return true; }
@@ -541,7 +541,7 @@ fn test_alert_413_sha384_48byte_psk(t: lit::T&) {
     var lifetime: u32       = 0;
     t.require_true(
         tls_internal::seal_pure_server_stateless_ticket(
-            psk48[..], rfc::TLS_CIPHER_AES_256_GCM_SHA384, "edge.example.test", false, 0, ticket, lifetime,
+            psk48[..], rfc::TLS_CIPHER_AES_256_GCM_SHA384, "edge.example.test", false, 0, 0, ticket, lifetime,
         ),
         "seal SHA-384 stateless ticket",
     );

@@ -101,6 +101,8 @@ extern fn native_tls_backend_pending_wire(handle: i64) -> i64 = "wing_tls_backen
 
 extern fn native_tls_backend_shutdown(handle: i64) -> i32 = "wing_tls_backend_shutdown";
 
+extern fn native_tls_backend_key_update(handle: i64, request_peer: i32) -> i32 = "wing_tls_backend_key_update";
+
 extern fn native_tls_backend_set_keylog(handle: i64, path: const u8[:]) -> i32 = "wing_tls_backend_set_keylog";
 
 extern fn native_tls_backend_client_sni(handle: i64, dst: u8[:]) -> i64 = "wing_tls_backend_client_sni";
@@ -251,7 +253,13 @@ fn client_cfg_requires_pure_backend(cfg: const tls::TlsBackendConfig&, is_auto: 
     if cfg.enable_pq_hybrid ||
         cfg.require_ocsp_stapling ||
         cfg.ct_policy != tls::CtPolicy.Disabled ||
+        cfg.cert_der.len > 0 ||
         cfg.crl_der.len > 0 ||
+        cfg.crl_der_large.len > 0 ||
+        cfg.ech_config_list.len > 0 ||
+        cfg.ech_grease ||
+        cfg.enable_early_data ||
+        cfg.enable_cert_compression ||
         cfg.require_alpn_match {
         return true;
     }

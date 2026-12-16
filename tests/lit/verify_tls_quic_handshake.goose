@@ -529,7 +529,7 @@ fn test_deferred_sni_fullchain_and_fragmented() {
 
     let sni = tls::quic_tls_server_client_sni(srv);
     assert(sni[..] == "h3.example.test");
-    assert(tls::quic_tls_server_peer_tp(srv) == cli_tp);
+    assert(tls::quic_tls_server_peer_tp(srv)[..] == cli_tp);
 
     assert(tls::quic_tls_server_set_credentials_pem(srv, fullchain_pem[..], key_pem[..]) == tls::QuicTlsStatus.Ok);
     assert(tls::quic_tls_server_negotiated_alpn(srv)[..] == "h3");
@@ -565,7 +565,7 @@ fn test_deferred_sni_fullchain_and_fragmented() {
     assert(tls::quic_tls_client_provide_crypto(cli, tls::QuicTlsLevel.Handshake, s2c_hs[hs_c1..hs_c2]) == tls::QuicTlsStatus.WantMore);
     assert(tls::quic_tls_client_provide_crypto(cli, tls::QuicTlsLevel.Handshake, s2c_hs[hs_c2..]) == tls::QuicTlsStatus.Established);
 
-    assert(tls::quic_tls_client_peer_tp(cli) == srv_tp);
+    assert(tls::quic_tls_client_peer_tp(cli)[..] == srv_tp);
     assert(tls::quic_tls_client_negotiated_alpn(cli)[..] == "h3");
 
     var cli_app_sec = tls::QuicTlsSecrets { .. };
@@ -867,8 +867,8 @@ thread_fn quic_tls_thread_worker(tag: i64) {
     var c_h: u8[>..] = [];
     assert(tls::quic_tls_client_drain_crypto(cli, tls::QuicTlsLevel.Handshake, c_h) >= 36);
     assert(tls::quic_tls_server_provide_crypto(srv, tls::QuicTlsLevel.Handshake, c_h[..]) == tls::QuicTlsStatus.Established);
-    assert(tls::quic_tls_client_peer_tp(cli) == "\x01\x01\x25");
-    assert(tls::quic_tls_server_peer_tp(srv) == "\x01\x01\x15");
+    assert(tls::quic_tls_client_peer_tp(cli)[..] == "\x01\x01\x25");
+    assert(tls::quic_tls_server_peer_tp(srv)[..] == "\x01\x01\x15");
     tls::quic_tls_server_close(srv);
     tls::quic_tls_client_close(cli);
 }

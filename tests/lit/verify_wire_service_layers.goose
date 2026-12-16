@@ -206,6 +206,7 @@ fn test_rate_limit_service() {
 fn test_circuit_breaker_service() {
     let backend = BinaryRpcBackend { force_abort: true, .. };
     var cb_svc = wire::new_circuit_breaker_service(backend, 3, 5000);
+    wire::advance_breaker_clock(cb_svc, 0);
     let req = make_rpc_request(30, "tenant:cb", "rpc", true);
     var res = BinaryRpcResponse { .. };
 

@@ -27,6 +27,7 @@ namespace rfc = wing_rfc;
 const H3_EDGE_DATA_CHUNK_CAP:                u64 = 16384;
 const H3_EDGE_HDR_SECTION_CAP:               u64 = 65536;
 const H3_EDGE_CTRL_BUF_CAP:                  u64 = 1024;
+const H3_EDGE_MAX_SETTINGS_PAYLOAD:          u64 = 256;
 const H3_EDGE_COOKIE_BUF_CAP:                u64 = 65535;
 const H3_EDGE_MAX_HEADER_ENTRIES:            i64 = 512;
 const H3_EDGE_MAX_RETAINED_STREAMS:          i64 = 128;
@@ -183,48 +184,56 @@ struct H3EdgeStreamSlot {
 }
 
 struct H3EdgeSlot {
-    active:                 bool                     = false,
-    generation:             u64                      = 0,
-    conn_failed:            bool                     = false,
-    has_peer_ctrl:          bool                     = false,
-    peer_ctrl_stream_id:    u64                      = 0,
-    has_peer_qenc:          bool                     = false,
-    peer_qenc_stream_id:    u64                      = 0,
-    has_peer_qdec:          bool                     = false,
-    peer_qdec_stream_id:    u64                      = 0,
-    peer_settings_received: bool                     = false,
-    peer_settings:          rfc::H3Settings          = rfc::H3Settings { .. },
-    local_settings:         rfc::H3Settings          = rfc::H3Settings { .. },
-    peer_goaway_seen:       bool                     = false,
-    peer_goaway_id:         u64                      = 0,
-    has_max_push_id:        bool                     = false,
-    max_push_id:            u64                      = 0,
-    ctrl_stage:             H3EdgeCtrlStage          = H3EdgeCtrlStage.ReadHeader,
-    ctrl_hdr_buf:           u8[..16]                 = [],
-    ctrl_frame_type:        u64                      = 0,
-    ctrl_remaining:         u64                      = 0,
-    ctrl_payload_buf:       u8[..1024]               = [],
-    ctrl_empty_streak:      u32                      = 0,
-    qenc_rx_buf:            u8[..4096]               = [],
-    qdec_rx_buf:            u8[..1024]               = [],
-    uni_pending:            H3EdgeUniPending[..16]   = [],
-    ignored_uni_head:       i64                      = -1,
-    ignored_uni_count:      i64                      = 0,
-    qpack_dec_table:        QpackTable               = QpackTable { .. },
-    qpack_enc_table:        QpackTable               = QpackTable { .. },
-    stream_head:            i64                      = -1,
-    stream_count:           i64                      = 0,
-    reset_bidi_ids:         u64[..128]               = [],
-    has_reset_bidi_floor:   bool                     = false,
-    reset_bidi_floor:       u64                      = 0,
-    ev_head:                i64                      = -1,
-    ev_tail:                i64                      = -1,
-    queued_events:          i64                      = 0,
-    queued_data_chunks:     i64                      = 0,
-    ev_data_buf:            u8[..16384]              = [],
-    ev_hdr_entries:         http::HeaderEntry[..512] = [],
-    ev_hdr_raw:             u8[..65536]              = [],
-    tls_sni:                u8[..255]                = [],
+    active:                  bool                     = false,
+    generation:              u64                      = 0,
+    conn_failed:             bool                     = false,
+    has_peer_ctrl:           bool                     = false,
+    peer_ctrl_stream_id:     u64                      = 0,
+    has_peer_qenc:           bool                     = false,
+    peer_qenc_stream_id:     u64                      = 0,
+    has_peer_qdec:           bool                     = false,
+    peer_qdec_stream_id:     u64                      = 0,
+    peer_settings_received:  bool                     = false,
+    peer_settings:           rfc::H3Settings          = rfc::H3Settings { .. },
+    local_settings:          rfc::H3Settings          = rfc::H3Settings { .. },
+    peer_goaway_seen:        bool                     = false,
+    peer_goaway_id:          u64                      = 0,
+    has_max_push_id:         bool                     = false,
+    max_push_id:             u64                      = 0,
+    ctrl_stage:              H3EdgeCtrlStage          = H3EdgeCtrlStage.ReadHeader,
+    ctrl_hdr_buf:            u8[..16]                 = [],
+    ctrl_frame_type:         u64                      = 0,
+    ctrl_remaining:          u64                      = 0,
+    ctrl_payload_buf:        u8[..1024]               = [],
+    ctrl_empty_streak:       u32                      = 0,
+    qenc_rx_buf:             u8[..4096]               = [],
+    qdec_rx_buf:             u8[..1024]               = [],
+    qenc_tx_buf:             u8[..4096]               = [],
+    qdec_tx_buf:             u8[..1024]               = [],
+    pending_qpack_acks:      u64[..16]                = [],
+    pending_qpack_ack_rics:  u64[..16]                = [],
+    pending_qpack_cancels:   u64[..16]                = [],
+    qpack_dec_acked_count:   u64                      = 0,
+    allow_dynamic_qpack_enc: bool                     = false,
+    qpack_enc_activated:     bool                     = false,
+    uni_pending:             H3EdgeUniPending[..16]   = [],
+    ignored_uni_head:        i64                      = -1,
+    ignored_uni_count:       i64                      = 0,
+    qpack_dec_table:         QpackTable               = QpackTable { .. },
+    qpack_enc_table:         QpackTable               = QpackTable { .. },
+    stream_head:             i64                      = -1,
+    stream_count:            i64                      = 0,
+    reset_bidi_ids:          u64[..128]               = [],
+    has_reset_bidi_floor:    bool                     = false,
+    reset_bidi_floor:        u64                      = 0,
+    ev_head:                 i64                      = -1,
+    ev_tail:                 i64                      = -1,
+    queued_events:           i64                      = 0,
+    queued_data_chunks:      i64                      = 0,
+    ev_data_buf:             u8[..16384]              = [],
+    ev_hdr_entries:          http::HeaderEntry[..512] = [],
+    ev_hdr_raw:              u8[..65536]              = [],
+    tls_sni:                 u8[..255]                = [],
     tiny_data_limiter: core::TokenBucket = core::TokenBucket {
         tokens:         H3_EDGE_TINY_DATA_BURST,
         burst:          H3_EDGE_TINY_DATA_BURST,
@@ -258,6 +267,7 @@ var g_h3_edge_free_ignored_uni: i64[>..]              = [];
 var g_h3_edge_replay_scratch: u8[..16384] = [];
 var g_h3_edge_cookie_scratch: u8[>..]     = [];
 var g_h3_resp_qpack_scratch:  u8[>..]     = [];
+var g_h3_resp_fields_scratch: u8[>..]     = [];
 
 fn resolve_h3_edge_slot(sess: const H3EdgeSession&) -> i64, bool {
     let idx = core::lookup_gen_slot(g_h3_edge_slots, sess);
@@ -460,6 +470,8 @@ fn wipe_h3_edge_slot_secrets(slot: H3EdgeSlot&) {
     zero_clear(slot.ev_hdr_raw);
     zero_clear(slot.qenc_rx_buf);
     zero_clear(slot.qdec_rx_buf);
+    zero_clear(slot.qenc_tx_buf);
+    zero_clear(slot.qdec_tx_buf);
     zero_clear(slot.ctrl_payload_buf);
     qpack_release_all_blocked(slot.qpack_dec_table);
     qpack_release_all_blocked(slot.qpack_enc_table);
@@ -608,7 +620,7 @@ fn is_reset_bidi_stream(slot: const H3EdgeSlot&, stream_id: u64) -> bool {
 fn advance_reset_bidi_floor(slot: H3EdgeSlot&) {
     let min_active, has_active = lowest_active_h3_stream_id(slot);
     let max_floor = rfc::QUIC_VARINT_MAX - 4;
-    while true {
+    loop {
         if slot.has_reset_bidi_floor && slot.reset_bidi_floor > max_floor {
             return;
         }
@@ -1142,6 +1154,8 @@ fn apply_h3_control_frame(slot_idx: i64, frame_type: u64, payload: const u8[:]) 
         }
         slot.peer_settings = settings;
         slot.peer_settings_received = true;
+        slot.qpack_enc_table.max_blocked = min(settings.qpack_blocked_streams, 0xFFFFFFFF) as u32;
+        maybe_activate_edge_qpack_enc(slot);
         return true;
     }
     if frame_type == rfc::H3_FRAME_GOAWAY {
@@ -1209,7 +1223,7 @@ fn parse_ctrl_frame_header_step(slot_idx: i64, data: const u8[:], pos: i64&) -> 
     if !slot.peer_settings_received && hdr.frame_type != rfc::H3_FRAME_SETTINGS {
         return emit_h3_protocol_error(slot_idx, slot.peer_ctrl_stream_id, rfc::H3_ERR_MISSING_SETTINGS);
     }
-    if hdr.frame_type == rfc::H3_FRAME_SETTINGS && hdr.payload_len > h3_internal::H3_MAX_SETTINGS_PAYLOAD_SIZE {
+    if hdr.frame_type == rfc::H3_FRAME_SETTINGS && hdr.payload_len > H3_EDGE_MAX_SETTINGS_PAYLOAD {
         return emit_h3_protocol_error(slot_idx, slot.peer_ctrl_stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
     }
     return start_ctrl_frame_payload(slot_idx, hdr);
@@ -1679,6 +1693,19 @@ fn decode_and_deliver_headers_section(
     }
     if qerr != QpackError.None {
         return false, emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED);
+    }
+    let ric, r_err = decode_qpack_section_ric(slot.qpack_dec_table, section);
+    if r_err == QpackError.None && ric > 0 {
+        if encode_qpack_section_ack(slot.qdec_tx_buf, st.stream_id) {
+            if ric > slot.qpack_dec_acked_count {
+                slot.qpack_dec_acked_count = ric;
+            }
+        } else {
+            guard slot.pending_qpack_acks.try_push(st.stream_id) &&
+                  slot.pending_qpack_ack_rics.try_push(ric) else {
+                return false, emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
+            }
+        }
     }
     return false, deliver_edge_headers_section(
         slot_idx, st_idx, pseudo, raw_hdrs, raw_arena, role, at_msg_end,
@@ -2436,7 +2463,7 @@ fn replay_ready_qpack_streams(slot_idx: i64) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
     let slot .= g_h3_edge_slots[slot_idx];
     // RFC 9204 Section 2.2.1: Blocked Decoding - Unblock streams satisfied by new encoder instructions.
-    while true {
+    loop {
         let b_entry, has_ready = h3_internal::pop_ready_blocked_qpack_stream(slot.qpack_dec_table);
         if !has_ready {
             return true;
@@ -2506,7 +2533,16 @@ fn feed_h3_qpack_stream_bytes<B>(
         }
     }
     if kind == H3QpackStreamKind.Encoder {
-        return replay_ready_qpack_streams(slot_idx);
+        guard replay_ready_qpack_streams(slot_idx) else { return false; }
+        guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
+        let slot .= g_h3_edge_slots[slot_idx];
+        if slot.qpack_dec_table.insert_count > slot.qpack_dec_acked_count {
+            let inc = slot.qpack_dec_table.insert_count - slot.qpack_dec_acked_count;
+            if encode_qpack_insert_count_inc(slot.qdec_tx_buf, inc) {
+                slot.qpack_dec_acked_count = slot.qpack_dec_table.insert_count;
+            }
+        }
+        return true;
     }
     return true;
 }
@@ -2727,6 +2763,10 @@ fn h3_edge_reset_stream(sess: H3EdgeSession&, stream_id: u64) {
             st.finished = true;
             cleanup_h3_stream_resources(slot_idx, curr);
             unlink_h3_stream_node(slot, prev, curr);
+            if !encode_qpack_stream_cancel(slot.qdec_tx_buf, stream_id) &&
+               !slot.pending_qpack_cancels.try_push(stream_id) {
+                let _ = emit_h3_protocol_error(slot_idx, stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
+            }
             break;
         }
         prev = curr;
@@ -2916,13 +2956,23 @@ inline fn max_h3_resp_section_size(slot: const H3EdgeSlot&) -> u64 {
     };
 }
 
+enum H3EdgeRespIndexMode {
+    StaticOnly,
+    AllowDynamic,
+    NeverIndex,
+}
+
 fn encode_edge_resp_header_entry(
-    slot:               const H3EdgeSlot&,
+    slot:               H3EdgeSlot&,
+    stream_id:          u64,
+    base:               u64,
     name:               const u8[:],
     val:                const u8[:],
     field_section_size: u64&,
     out_qpack:          u8[>..]&,
-    is_sensitive:       bool = false,
+    max_dyn_abs:        u64&,
+    used_any_dyn:       bool&,
+    mode:               H3EdgeRespIndexMode = H3EdgeRespIndexMode.AllowDynamic,
 ) -> bool {
     if name.len == 0 || name.len > 256 || name[0] == ':' {
         return false;
@@ -2941,24 +2991,49 @@ fn encode_edge_resp_header_entry(
     if field_section_size > max_h3_resp_section_size(slot) {
         return false;
     }
-    let pol = if is_sensitive { QpackIndexingPolicy.NeverIndex } else { QpackIndexingPolicy.Default };
-    guard encode_qpack_field(out_qpack, lower_name[..], val, true, pol) else { return false; };
+    if mode == H3EdgeRespIndexMode.NeverIndex {
+        guard encode_qpack_field(out_qpack, lower_name[..], val, false, QpackIndexingPolicy.NeverIndex) else {
+            return false;
+        }
+    } else if mode == H3EdgeRespIndexMode.AllowDynamic && slot.qpack_enc_table.capacity_bytes > 0 {
+        guard encode_qpack_field_dynamic(
+            slot.qpack_enc_table, stream_id, base, lower_name[..], val,
+            out_qpack, slot.qenc_tx_buf, max_dyn_abs, used_any_dyn, true,
+        ) else { return false; }
+    } else {
+        guard encode_qpack_field(out_qpack, lower_name[..], val, true, QpackIndexingPolicy.Default) else {
+            return false;
+        }
+    }
     return out_qpack.len <= http::MAX_OVERFLOW_RAW_BYTES;
 }
 
 fn encode_edge_resp_entries<B>(
-    slot:               const H3EdgeSlot&,
+    slot:               H3EdgeSlot&,
+    stream_id:          u64,
+    base:               u64,
     entries:            const http::HeaderEntry[:],
     raw:                const u8[:],
     spill_raw:          const u8[:],
     field_section_size: u64&,
     out_qpack:          B&,
+    max_dyn_abs:        u64&,
+    used_any_dyn:       bool&,
+    allow_dynamic:      bool = true,
 ) -> bool {
     for &ent in entries {
         let name = http::resolve_entry_name_buf(raw, spill_raw, ent);
         let val = http::resolve_entry_value_buf(raw, spill_raw, ent);
+        let mode = if http::is_sensitive(ent) {
+            H3EdgeRespIndexMode.NeverIndex
+        } else if allow_dynamic {
+            H3EdgeRespIndexMode.AllowDynamic
+        } else {
+            H3EdgeRespIndexMode.StaticOnly
+        };
         guard encode_edge_resp_header_entry(
-            slot, name, val, field_section_size, out_qpack, http::is_sensitive(ent),
+            slot, stream_id, base, name, val, field_section_size, out_qpack,
+            max_dyn_abs, used_any_dyn, mode,
         ) else { return false; };
     }
     return true;
@@ -2971,6 +3046,8 @@ fn h3_edge_encode_response_headers_slices(
     spill_entries: const http::HeaderEntry[:],
     spill_raw:     const u8[:],
     out_wire:      u8[>..]&,
+    stream_id:     u64  = 0,
+    allow_dynamic: bool = true,
 ) -> bool {
     let slot_idx, ok = resolve_h3_edge_slot(sess);
     guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; };
@@ -2982,31 +3059,55 @@ fn h3_edge_encode_response_headers_slices(
         return false;
     }
     let saved_len = out_wire.len;
+    let saved_enc_len = slot.qenc_tx_buf.len;
+    let saved_tbl = slot.qpack_enc_table;
     var committed = false;
-    defer if !committed { out_wire.resize(saved_len); };
+    defer if !committed {
+        out_wire.resize(saved_len);
+        slot.qenc_tx_buf.resize(saved_enc_len);
+        slot.qpack_enc_table = saved_tbl;
+    };
     var status_buf: u8[..8] = [];
     (status_code as u32).format_u32_dec(status_buf);
+    g_h3_resp_fields_scratch.clear();
     g_h3_resp_qpack_scratch.clear();
-    defer zero_clear(g_h3_resp_qpack_scratch);
-    // RFC 9204 Section 4.5: Field Line Representations - Static-only field section prefix (RIC=0, DeltaBase=0).
-    g_h3_resp_qpack_scratch.push(0x00);
-    g_h3_resp_qpack_scratch.push(0x00);
-    guard encode_qpack_field(g_h3_resp_qpack_scratch, ":status", status_buf[..], true) else {
-        return false;
+    defer {
+        zero_clear(g_h3_resp_fields_scratch);
+        zero_clear(g_h3_resp_qpack_scratch);
     };
+    let base = slot.qpack_enc_table.insert_count;
+    var max_dyn_abs = 0 as u64;
+    var used_any_dyn = false;
+    if allow_dynamic && slot.qpack_enc_table.capacity_bytes > 0 {
+        guard encode_qpack_field_dynamic(
+            slot.qpack_enc_table, stream_id, base, ":status", status_buf[..],
+            g_h3_resp_fields_scratch, slot.qenc_tx_buf, max_dyn_abs, used_any_dyn, true,
+        ) else { return false; }
+    } else {
+        guard encode_qpack_field(g_h3_resp_fields_scratch, ":status", status_buf[..], true) else {
+            return false;
+        }
+    }
     var field_section_size = core::add_sat_u64(H3_EDGE_STATUS_FIELD_OVERHEAD, status_buf.len as u64);
     guard field_section_size <= max_h3_resp_section_size(slot) else { return false; };
     guard encode_edge_resp_entries(
-        slot, headers.entries[..], headers.raw_buf[..], spill_raw, field_section_size, g_h3_resp_qpack_scratch,
+        slot, stream_id, base, headers.entries[..], headers.raw_buf[..], spill_raw,
+        field_section_size, g_h3_resp_fields_scratch, max_dyn_abs, used_any_dyn, allow_dynamic,
     ) && encode_edge_resp_entries(
-        slot, spill_entries, headers.raw_buf[..], spill_raw, field_section_size, g_h3_resp_qpack_scratch,
+        slot, stream_id, base, spill_entries, headers.raw_buf[..], spill_raw,
+        field_section_size, g_h3_resp_fields_scratch, max_dyn_abs, used_any_dyn, allow_dynamic,
     ) else { return false; };
+    guard prepend_qpack_section_prefix(
+        slot.qpack_enc_table, stream_id, base, max_dyn_abs, used_any_dyn, g_h3_resp_qpack_scratch,
+    ) && g_h3_resp_qpack_scratch.try_append(g_h3_resp_fields_scratch[..]) else {
+        return false;
+    }
     guard encode_headers_frame(out_wire, g_h3_resp_qpack_scratch[..]) else { return false; };
     committed = true;
     return true;
 }
 
-// Encodes an HTTP/3 response HEADERS frame using QPACK static/literal compression.
+// Encodes an HTTP/3 response HEADERS frame using static/literal QPACK (safe for any stream ID).
 fn h3_edge_encode_response_headers(
     sess:        H3EdgeSession&,
     status_code: i32,
@@ -3014,11 +3115,24 @@ fn h3_edge_encode_response_headers(
     out_wire:    u8[>..]&,
 ) -> bool {
     return h3_edge_encode_response_headers_slices(
-        sess, status_code, headers, headers.entries[..0], "", out_wire,
+        sess, status_code, headers, headers.entries[..0], "", out_wire, 0, false,
     );
 }
 
-// Encodes an HTTP/3 response HEADERS frame supporting up to 64 KiB `OverflowArena` headers.
+// Encodes an HTTP/3 response HEADERS frame bound to explicit `stream_id` (allowing QPACK dynamic indexing).
+fn h3_edge_encode_response_headers(
+    sess:        H3EdgeSession&,
+    status_code: i32,
+    headers:     const http::HeaderMap&,
+    out_wire:    u8[>..]&,
+    stream_id:   u64,
+) -> bool {
+    return h3_edge_encode_response_headers_slices(
+        sess, status_code, headers, headers.entries[..0], "", out_wire, stream_id, true,
+    );
+}
+
+// Encodes an HTTP/3 response HEADERS frame supporting up to 64 KiB `OverflowArena` headers (static/literal).
 fn h3_edge_encode_response_headers_spill(
     sess:        H3EdgeSession&,
     status_code: i32,
@@ -3027,8 +3141,269 @@ fn h3_edge_encode_response_headers_spill(
     out_wire:    u8[>..]&,
 ) -> bool {
     return h3_edge_encode_response_headers_slices(
-        sess, status_code, headers, arena.spill_entries[..], arena.spill_raw[..], out_wire,
+        sess, status_code, headers, arena.spill_entries[..], arena.spill_raw[..], out_wire, 0, false,
     );
+}
+
+// Encodes an HTTP/3 response HEADERS frame supporting up to 64 KiB `OverflowArena` headers on explicit `stream_id`.
+fn h3_edge_encode_response_headers_spill(
+    sess:        H3EdgeSession&,
+    status_code: i32,
+    headers:     const http::HeaderMap&,
+    arena:       const http::OverflowArena&,
+    out_wire:    u8[>..]&,
+    stream_id:   u64,
+) -> bool {
+    return h3_edge_encode_response_headers_slices(
+        sess, status_code, headers, arena.spill_entries[..], arena.spill_raw[..], out_wire, stream_id, true,
+    );
+}
+
+inline fn maybe_activate_edge_qpack_enc(slot: H3EdgeSlot&) {
+    guard slot.allow_dynamic_qpack_enc
+        && slot.peer_settings_received
+        && !slot.qpack_enc_activated
+        && slot.peer_settings.qpack_max_table_capacity > 0 else {
+        return;
+    }
+    let eff_cap = min(slot.peer_settings.qpack_max_table_capacity, slot.qpack_enc_table.max_capacity_bytes);
+    if eff_cap > 0 && encode_qpack_set_capacity(slot.qpack_enc_table, eff_cap, slot.qenc_tx_buf) {
+        slot.qpack_enc_activated = true;
+    }
+}
+
+// Configures local HTTP/3 settings (e.g., QPACK capacity, Extended CONNECT, H3 Datagram, WebTransport).
+fn h3_edge_set_local_settings(sess: H3EdgeSession&, settings: const rfc::H3Settings&) -> bool {
+    let slot_idx, ok = resolve_h3_edge_slot(sess);
+    guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
+    guard settings.enable_connect_protocol <= 1
+        && settings.h3_datagram <= 1
+        && settings.enable_webtransport <= 1 else {
+        return false;
+    }
+    let slot .= g_h3_edge_slots[slot_idx];
+    slot.local_settings = settings;
+    slot.qpack_dec_table.max_capacity_bytes = settings.qpack_max_table_capacity;
+    slot.qpack_dec_table.max_blocked = min(settings.qpack_blocked_streams, 0xFFFFFFFF) as u32;
+    slot.allow_dynamic_qpack_enc = settings.qpack_max_table_capacity > 0;
+    maybe_activate_edge_qpack_enc(slot);
+    return true;
+}
+
+// Encodes server HTTP/3 unidirectional stream preambles (`Control` + `SETTINGS`, `QPACK Encoder`, `QPACK Decoder`).
+fn h3_edge_encode_uni_preambles(
+    sess:     const H3EdgeSession&,
+    out_ctrl: u8[>..]&,
+    out_qenc: u8[>..]&,
+    out_qdec: u8[>..]&,
+) -> bool {
+    let slot_idx, ok = resolve_h3_edge_slot(sess);
+    guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
+    let slot .= g_h3_edge_slots[slot_idx];
+    var c_buf: u8[..256] = [];
+    var e_buf: u8[..16]  = [];
+    var d_buf: u8[..16]  = [];
+    guard encode_h3_preambles_with_settings(slot.local_settings, c_buf, e_buf, d_buf) else { return false; }
+    out_ctrl.append(c_buf[..]);
+    out_qenc.append(e_buf[..]);
+    out_qdec.append(d_buf[..]);
+    return true;
+}
+
+// Encodes an HTTP/3 response trailers HEADERS frame on `sess`, validating RFC 9114 §4.1 rules.
+fn h3_edge_encode_response_trailers_impl(
+    sess:          H3EdgeSession&,
+    trailers:      const http::HeaderMap&,
+    out_wire:      u8[>..]&,
+    stream_id:     u64,
+    allow_dynamic: bool,
+) -> bool {
+    let slot_idx, ok = resolve_h3_edge_slot(sess);
+    guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
+    let slot .= g_h3_edge_slots[slot_idx];
+    guard !slot.conn_failed else { return false; }
+    for &ent in trailers.entries {
+        let name = http::entry_name(trailers, ent);
+        guard !name.eq_ascii_fold("content-length")
+            && !name.eq_ascii_fold("host")
+            && !name.eq_ascii_fold("trailer")
+            && !rfc::is_connection_specific_header(name)
+            && !rfc::is_disallowed_trailer_field(name) else {
+            return false;
+        }
+    }
+    let saved_len = out_wire.len;
+    let saved_enc_len = slot.qenc_tx_buf.len;
+    let saved_tbl = slot.qpack_enc_table;
+    var committed = false;
+    defer if !committed {
+        out_wire.resize(saved_len);
+        slot.qenc_tx_buf.resize(saved_enc_len);
+        slot.qpack_enc_table = saved_tbl;
+    };
+    g_h3_resp_fields_scratch.clear();
+    g_h3_resp_qpack_scratch.clear();
+    defer {
+        zero_clear(g_h3_resp_fields_scratch);
+        zero_clear(g_h3_resp_qpack_scratch);
+    };
+    let base = slot.qpack_enc_table.insert_count;
+    var max_dyn_abs = 0 as u64;
+    var used_any_dyn = false;
+    var field_section_size = 0 as u64;
+    guard encode_edge_resp_entries(
+        slot, stream_id, base, trailers.entries[..], trailers.raw_buf[..], "",
+        field_section_size, g_h3_resp_fields_scratch, max_dyn_abs, used_any_dyn, allow_dynamic,
+    ) else { return false; }
+    guard prepend_qpack_section_prefix(
+        slot.qpack_enc_table, stream_id, base, max_dyn_abs, used_any_dyn, g_h3_resp_qpack_scratch,
+    ) && g_h3_resp_qpack_scratch.try_append(g_h3_resp_fields_scratch[..]) else {
+        return false;
+    }
+    guard encode_headers_frame(out_wire, g_h3_resp_qpack_scratch[..]) else { return false; }
+    committed = true;
+    return true;
+}
+
+fn h3_edge_encode_response_trailers(
+    sess:     H3EdgeSession&,
+    trailers: const http::HeaderMap&,
+    out_wire: u8[>..]&,
+) -> bool {
+    return h3_edge_encode_response_trailers_impl(sess, trailers, out_wire, 0, false);
+}
+
+fn h3_edge_encode_response_trailers(
+    sess:      H3EdgeSession&,
+    trailers:  const http::HeaderMap&,
+    out_wire:  u8[>..]&,
+    stream_id: u64,
+) -> bool {
+    return h3_edge_encode_response_trailers_impl(sess, trailers, out_wire, stream_id, true);
+}
+
+inline fn flush_pending_edge_qdec_tx(slot: H3EdgeSlot&) {
+    while slot.pending_qpack_cancels.len > 0 {
+        guard encode_qpack_stream_cancel(slot.qdec_tx_buf, slot.pending_qpack_cancels[0]) else { break; }
+        let n = slot.pending_qpack_cancels.len;
+        for i in 1..n {
+            let w = i - 1;
+            guard w >= 0 && i < slot.pending_qpack_cancels.len else { break; }
+            slot.pending_qpack_cancels[w] = slot.pending_qpack_cancels[i];
+        }
+        slot.pending_qpack_cancels.resize(n - 1);
+    }
+    while slot.pending_qpack_acks.len > 0 && slot.pending_qpack_ack_rics.len == slot.pending_qpack_acks.len {
+        let sid = slot.pending_qpack_acks[0];
+        let ric = slot.pending_qpack_ack_rics[0];
+        guard encode_qpack_section_ack(slot.qdec_tx_buf, sid) else { break; }
+        if ric > slot.qpack_dec_acked_count {
+            slot.qpack_dec_acked_count = ric;
+        }
+        let n = slot.pending_qpack_acks.len;
+        for i in 1..n {
+            let w = i - 1;
+            guard w >= 0 && i < slot.pending_qpack_acks.len && i < slot.pending_qpack_ack_rics.len else { break; }
+            slot.pending_qpack_acks[w] = slot.pending_qpack_acks[i];
+            slot.pending_qpack_ack_rics[w] = slot.pending_qpack_ack_rics[i];
+        }
+        slot.pending_qpack_acks.resize(n - 1);
+        slot.pending_qpack_ack_rics.resize(n - 1);
+    }
+}
+
+inline fn consume_qpack_tx_prefix<B>(buf: B&, n_bytes: i64) -> bool {
+    guard n_bytes >= 0 && n_bytes <= buf.len else { return false; }
+    if n_bytes == 0 { return true; }
+    let rem = buf.len - n_bytes;
+    for i in rem {
+        let src_i = i + n_bytes;
+        guard i >= 0 && i < buf.len && src_i >= 0 && src_i < buf.len else { return false; }
+        let b = buf[src_i];
+        buf[i] = b;
+    }
+    guard rem >= 0 && rem <= buf.len else { return false; }
+    core::secure_zeroize_slice(buf[rem..]);
+    buf.resize(rem);
+    return true;
+}
+
+// Peeks queued outbound QPACK Decoder Stream instructions from `sess` into `out` without clearing them.
+fn h3_edge_peek_qpack_decoder(sess: H3EdgeSession&, out: u8[>..]&) -> i64 {
+    let slot_idx, ok = resolve_h3_edge_slot(sess);
+    guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return 0; }
+    let slot .= g_h3_edge_slots[slot_idx];
+    flush_pending_edge_qdec_tx(slot);
+    let n = slot.qdec_tx_buf.len;
+    if n > 0 { out.append(slot.qdec_tx_buf[..]); }
+    return n;
+}
+
+// Consumes `n_bytes` accepted from `qdec_tx_buf` and flushes any pending deferred instructions.
+fn h3_edge_consume_qpack_decoder(sess: H3EdgeSession&, n_bytes: i64) -> bool {
+    let slot_idx, ok = resolve_h3_edge_slot(sess);
+    guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
+    let slot .= g_h3_edge_slots[slot_idx];
+    guard consume_qpack_tx_prefix(slot.qdec_tx_buf, n_bytes) else { return false; }
+    flush_pending_edge_qdec_tx(slot);
+    return true;
+}
+
+// Peeks queued outbound QPACK Encoder Stream instructions from `sess` into `out` without clearing them.
+fn h3_edge_peek_qpack_encoder(sess: H3EdgeSession&, out: u8[>..]&) -> i64 {
+    let slot_idx, ok = resolve_h3_edge_slot(sess);
+    guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return 0; }
+    let slot .= g_h3_edge_slots[slot_idx];
+    if !slot.allow_dynamic_qpack_enc {
+        slot.allow_dynamic_qpack_enc = true;
+        maybe_activate_edge_qpack_enc(slot);
+    }
+    let n = slot.qenc_tx_buf.len;
+    if n > 0 { out.append(slot.qenc_tx_buf[..]); }
+    return n;
+}
+
+// Consumes `n_bytes` accepted from `qenc_tx_buf`.
+fn h3_edge_consume_qpack_encoder(sess: H3EdgeSession&, n_bytes: i64) -> bool {
+    let slot_idx, ok = resolve_h3_edge_slot(sess);
+    guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
+    return consume_qpack_tx_prefix(g_h3_edge_slots[slot_idx].qenc_tx_buf, n_bytes);
+}
+
+// Drains queued outbound QPACK Decoder Stream instructions from `sess` into `out`.
+fn h3_edge_drain_qpack_decoder(sess: H3EdgeSession&, out: u8[>..]&) -> i64 {
+    let slot_idx, ok = resolve_h3_edge_slot(sess);
+    guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return 0; }
+    let slot .= g_h3_edge_slots[slot_idx];
+    flush_pending_edge_qdec_tx(slot);
+    let buf .= slot.qdec_tx_buf;
+    let n = buf.len;
+    if n > 0 {
+        out.append(buf[..]);
+        core::secure_zeroize_slice(buf[..]);
+        buf.clear();
+        flush_pending_edge_qdec_tx(slot);
+    }
+    return n;
+}
+
+// Drains queued outbound QPACK Encoder Stream instructions from `sess` into `out`.
+fn h3_edge_drain_qpack_encoder(sess: H3EdgeSession&, out: u8[>..]&) -> i64 {
+    let slot_idx, ok = resolve_h3_edge_slot(sess);
+    guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return 0; }
+    let slot .= g_h3_edge_slots[slot_idx];
+    if !slot.allow_dynamic_qpack_enc {
+        slot.allow_dynamic_qpack_enc = true;
+        maybe_activate_edge_qpack_enc(slot);
+    }
+    let buf .= slot.qenc_tx_buf;
+    let n = buf.len;
+    if n > 0 {
+        out.append(buf[..]);
+        core::secure_zeroize_slice(buf[..]);
+        buf.clear();
+    }
+    return n;
 }
 
 // Encodes an HTTP/3 DATA frame of arbitrary length (including > 4 KiB payloads).

@@ -98,7 +98,7 @@ fn parse_header_lines(raw: const u8[:], headers: http::HeaderMap&) -> bool {
     var committed = false;
     defer if !committed { headers.clear(); };
     var tok = core::make_byte_tokenizer(raw, '\n');
-    while true {
+    loop {
         let ln, more = core::token_next(tok);
         guard more else { break; }
         let line = ln.trim_end_byte('\r').trim_lws();
@@ -564,7 +564,7 @@ fn handle_redirect_cmd(rest: const u8[:], st: HarnessState&) {
 fn populate_cors_origins(csv: const u8[:], pol: security::CorsPolicy&) {
     guard csv.len > 0 && csv != "-" else { return; }
     var tok = core::make_byte_tokenizer(csv, ',');
-    while true {
+    loop {
         let item, more = core::token_next(tok);
         guard more else { break; }
         let _ = security::add_allowed_origin(pol, item);
@@ -722,7 +722,7 @@ fn main() {
             exit(2);
         }
         var tok = core::make_byte_tokenizer(batch[..], '\n');
-        while true {
+        loop {
             let ln, more = core::token_next(tok);
             guard more else { break; }
             guard dispatch_line(ln, st) else { break; }

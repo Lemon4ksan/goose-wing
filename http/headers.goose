@@ -1452,6 +1452,16 @@ fn set_header(map: HeaderMap&, name: const u8[:], value: const u8[:], is_sensiti
     http_internal::set_header_sanitized(map, name, value, is_sensitive);
 }
 
+// Validates and sets a header in `map`, returning `false` on invalid name/value or capacity overflow.
+fn try_set_header(map: HeaderMap&, name: const u8[:], value: const u8[:], is_sensitive: bool = false) -> bool {
+    guard name.len > 0 && name.len <= 128 else { return false; }
+    let valid_name = is_valid_header_name(name) || is_valid_header_name_h2(name);
+    guard valid_name && is_valid_header_value(value) else { return false; }
+    let trimmed = value.trim_lws();
+    guard trimmed.len <= 4096 else { return false; }
+    return set_or_replace(map, name, trimmed, is_sensitive);
+}
+
 fn set_inline(map: HeaderMap&, id: WellKnownHeader, value: const u8[:]) -> bool {
     guard id != WellKnownHeader.Unknown else { return false; }
     let name = http_internal::well_known_header_name(id);
@@ -2098,6 +2108,27 @@ fn get_set_cookie(map: const HeaderMap&, out_cookies: u8[..1024][>..]&) {
     }
 }
 
+// Extracts all `Set-Cookie` values up to 4096 B each, rolling back `out_cookies` on overflow.
+fn try_get_set_cookie(map: const HeaderMap&, out_cookies: u8[..4096][>..]&) -> bool {
+    let saved_len = out_cookies.len;
+    var committed = false;
+    defer if !committed { out_cookies.resize(saved_len); };
+    let slot = well_known_to_slot(WellKnownHeader.SetCookie) & 63;
+    var cur = map.inline_slots[slot];
+    for _ in map.entries.len {
+        guard cur < map.entries.len else { break; }
+        let entry .= map.entries[cur];
+        cur = entry.next_idx;
+        guard entry.reserved == HEADER_SRC_STACK else { continue; }
+        let val = entry_value(map, entry);
+        var cookie_str: u8[..4096] = [];
+        guard cookie_str.try_set(val) else { return false; }
+        out_cookies.push(cookie_str);
+    }
+    committed = true;
+    return true;
+}
+
 // Chromium raw_headers_ format: lines separated by \0, terminated by \0\0
 fn raw_headers(map: const HeaderMap&, out: u8[>..]&) {
     for &entry in map.entries {
@@ -2188,22 +2219,32 @@ inline fn is_persisted_header_excluded(persist_flags: u32, entry_flags: u8) -> b
         (entry_flags & HEADER_FLAG_SECURITY_STATE) != 0;
 }
 
-// Merges fresh headers from a 304 Not Modified response into cached headers
-fn merge_with_headers_304(cached_headers: HeaderMap&, response_304: const HeaderMap&) {
+// Merges fresh headers from a 304 Not Modified response into cached headers, rolling back on overflow.
+fn try_merge_with_headers_304(cached_headers: HeaderMap&, response_304: const HeaderMap&) -> bool {
+    let saved = copy(cached_headers);
+    var committed = false;
+    defer if !committed { cached_headers = copy(saved); };
     for &entry in response_304.entries {
         let name = entry_name(response_304, entry);
         let val = entry_value(response_304, entry);
         if should_merge_header_304(entry.flags, name, val) && cached_headers.has_header(name) {
-            cached_headers.remove_header(name);
+            let _ = cached_headers.remove_header(name);
         }
     }
     for &entry in response_304.entries {
         let name = entry_name(response_304, entry);
         let val = entry_value(response_304, entry);
         if should_merge_header_304(entry.flags, name, val) {
-            cached_headers.append_header(name, val);
+            guard cached_headers.append_header(name, val) else { return false; }
         }
     }
+    committed = true;
+    return true;
+}
+
+// Merges fresh headers from a 304 Not Modified response into cached headers
+fn merge_with_headers_304(cached_headers: HeaderMap&, response_304: const HeaderMap&) {
+    let _ = try_merge_with_headers_304(cached_headers, response_304);
 }
 
 // Filters headers according to Chromium persistence flags

@@ -193,12 +193,46 @@ fn json_decode_lenient(dst: i64&, r: json::Reader&) {
 }
 
 fn json_decode_lenient(dst: u64&, r: json::Reader&) {
-    let c = peek_json_byte(r);
-    if core::is_ascii_digit(c) {
+    let at = skip_json_ws(r.text, r.pos);
+    r.pos = at;
+    guard at >= 0 && at < r.text.len else {
+        skip_json_value_strict(r);
+        return;
+    }
+    let first_b = r.text[at];
+    if first_b == '-' {
+        let _, ok = read_lenient_i64(r);
+        if ok { dst = 0; }
+        return;
+    }
+    guard core::is_ascii_digit(first_b) else {
+        skip_json_value_strict(r);
+        return;
+    }
+    guard check_json_number_token_len(r) else { return; }
+    var scan = at;
+    while scan < r.text.len && core::is_ascii_digit(r.text[scan]) {
+        scan += 1;
+    }
+    let is_flt = scan < r.text.len &&
+        (r.text[scan] == '.' || r.text[scan] == 'e' || r.text[scan] == 'E');
+    if !is_flt {
         json_decode(dst, r);
         return;
     }
-    json::skip(r);
+    let fv = read_json_number(r);
+    guard r.error.len == 0 else { return; }
+    guard fv - fv == 0.0 else {
+        json::fail(r, "non-finite float");
+        return;
+    }
+    if fv <= 0.0 {
+        dst = 0;
+    } else if fv >= 18446744073709549568.0 {
+        dst = 18446744073709551615;
+    } else {
+        dst = fv as! u64;
+    }
 }
 
 fn json_decode_lenient(dst: i32&, r: json::Reader&) {
@@ -519,10 +553,12 @@ fn from_json_lenient<T>(raw: const u8[:], out: T&) -> bool {
 
 // ---- Auto-comma streaming JsonWriter ---------------------------------------
 
+const JSON_WRITER_MAX_DEPTH: i64 = 64;
+
 struct JsonWriter {
     out:        u8[>..]&,
     depth:      i64      = 0,
-    need_comma: bool[16] = [false; 16],
+    need_comma: bool[64] = [false; 64],
 }
 
 fn json_writer(out: u8[>..]&) -> JsonWriter {
@@ -531,8 +567,9 @@ fn json_writer(out: u8[>..]&) -> JsonWriter {
 }
 
 inline fn jw_comma(w: JsonWriter&) {
-    guard w.depth > 0 && w.depth <= 16 else { return; }
+    guard w.depth > 0 && w.depth <= JSON_WRITER_MAX_DEPTH else { return; }
     let idx = core::sub_sat_i64(w.depth, 1);
+    guard idx >= 0 && idx < JSON_WRITER_MAX_DEPTH else { return; }
     if w.need_comma[idx] {
         w.out.push(',');
     } else {
@@ -541,8 +578,9 @@ inline fn jw_comma(w: JsonWriter&) {
 }
 
 inline fn jw_push_depth(w: JsonWriter&) {
-    if w.depth >= 0 && w.depth < 16 {
-        w.need_comma[w.depth] = false;
+    let d = w.depth;
+    if d >= 0 && d < w.need_comma.len {
+        w.need_comma[d] = false;
     }
     w.depth = core::add_sat_i64(w.depth, 1);
 }

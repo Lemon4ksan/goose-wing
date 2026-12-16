@@ -62,13 +62,6 @@ inline fn slot_matches_gen_locked(idx: i64, expected_gen: u64) -> bool {
     return idx < g_tls_cipher_slot_gens.len && g_tls_cipher_slot_gens[idx] == expected_gen;
 }
 
-inline fn ensure_cipher_slot_aux_mode(slot: tls::CipherSlot&, lock_mode: SlotLockMode) -> i64 {
-    return match lock_mode {
-        Locked => ensure_cipher_slot_aux_locked(slot),
-        Unlocked => ensure_cipher_slot_aux(slot),
-    };
-}
-
 inline fn prepare_cipher_aes_key(cipher_suite: u16, key: const u8[:], ctx: core::AesGcmKey&) {
     if cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256 || cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384 {
         let _ = core::aes_gcm_prepare_key(key, ctx);
@@ -197,39 +190,93 @@ fn store_slot_nst_global(slot: const tls::CipherSlot&, nst: const tls::NewSessio
             slot.tenant_hash,
             slot.alpn_hash,
             slot.policy_hash,
+            if nst.has_early_data { nst.max_early_data_size } else { 0 },
         );
     }
 }
 
-inline fn cache_slot_nst_aux_locked(
-    slot: tls::CipherSlot&,
-    nst:  const tls::NewSessionTicketMsg&,
+inline fn handle_post_hs_single_msg(
+    slot:     tls::CipherSlot&,
+    aux:      CipherSlotAux&,
+    msg_type: u8,
+    full_msg: const u8[:],
+    rem_len:  i64,
 ) -> bool {
-    let aux_i = ensure_cipher_slot_aux_locked(slot);
-    guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return false; }
-    return tls::cache_session_ticket(g_tls_cipher_aux_pool[aux_i].ticket_cache, nst);
+    let msg_body = full_msg[4..];
+    if msg_type == rfc::TLS_HS_KEY_UPDATE {
+        // RFC 8446 Section 5.1: Record Layer - KeyUpdate MUST end on a record boundary.
+        guard rem_len == full_msg.len else { return false; }
+        let needs_resp, ok_ku = track_received_key_update(
+            slot.key_update_tracker, tls::HsState.Connected, msg_body,
+        );
+        guard ok_ku && ratchet_slot_rx_traffic_keys(slot) else { return false; }
+        if needs_resp {
+            slot.key_update_tracker.pending_response = true;
+        }
+        return true;
+    }
+    if msg_type == rfc::TLS_HS_NEW_SESSION_TICKET {
+        guard !slot.is_server else { return false; }
+        var nst = tls::NewSessionTicketMsg { .. };
+        guard tls::parse_new_session_ticket(msg_body, nst) &&
+            tls::cache_session_ticket(aux.ticket_cache, nst) else {
+            return false;
+        }
+        store_slot_nst_global(slot, nst);
+        return true;
+    }
+    if msg_type == rfc::TLS_HS_CERTIFICATE_REQUEST {
+        guard !slot.is_server && aux.pha_offered else { return false; }
+        var cr = tls::CertificateRequestMsg { .. };
+        guard tls::parse_certificate_request(msg_body, true, cr) else { return false; }
+        var hs_flight: u8[..16384] = [];
+        defer core::secure_zeroize_slice(hs_flight[..]);
+        guard build_pha_cert_flight_hs_bytes(aux, slot, full_msg, cr, hs_flight) else { return false; }
+        return seal_slot_handshake_bytes(slot, hs_flight[..], aux.pha_out_records);
+    }
+    return false;
 }
 
-fn apply_unsealed_nst_control(
-    slot:      tls::CipherSlot&,
-    msg_body:  const u8[:],
-    lock_mode: SlotLockMode,
+inline fn apply_unsealed_slot_handshake_control_with_aux(
+    slot:     tls::CipherSlot&,
+    aux_i:    i64,
+    hs_bytes: const u8[:],
 ) -> tls::SliceUnsealStatus {
-    guard !slot.is_server else { return tls::SliceUnsealStatus.Error; }
-    var nst = tls::NewSessionTicketMsg { .. };
-    guard tls::parse_new_session_ticket(msg_body, nst) else {
+    guard hs_bytes.len > 0 else { return tls::SliceUnsealStatus.Error; }
+    guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return tls::SliceUnsealStatus.Error; }
+    let aux .= g_tls_cipher_aux_pool[aux_i];
+    guard aux.post_hs_buf.try_append(hs_bytes) else {
+        core::secure_zeroize_slice(aux.post_hs_buf[..]);
+        aux.post_hs_buf.clear();
         return tls::SliceUnsealStatus.Error;
     }
-    var cached = false;
-    if lock_mode == SlotLockMode.Locked {
-        cached = cache_slot_nst_aux_locked(slot, nst);
-    } else {
-        native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
-        cached = cache_slot_nst_aux_locked(slot, nst);
-        native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
+    var pos: i64 = 0;
+    while pos < aux.post_hs_buf.len {
+        let rem = aux.post_hs_buf[pos..];
+        if rem.len < 4 { break; }
+        let msg_type, msg_len, ok_m = tls::parse_handshake_header(rem);
+        guard ok_m else {
+            core::secure_zeroize_slice(aux.post_hs_buf[..]);
+            aux.post_hs_buf.clear();
+            return tls::SliceUnsealStatus.Error;
+        }
+        let full_len = 4 + (msg_len as i64);
+        guard full_len <= aux.post_hs_buf.cap else {
+            core::secure_zeroize_slice(aux.post_hs_buf[..]);
+            aux.post_hs_buf.clear();
+            return tls::SliceUnsealStatus.Error;
+        }
+        if rem.len < full_len { break; }
+        guard handle_post_hs_single_msg(slot, aux, msg_type, rem[..full_len], rem.len) else {
+            core::secure_zeroize_slice(aux.post_hs_buf[..]);
+            aux.post_hs_buf.clear();
+            return tls::SliceUnsealStatus.Error;
+        }
+        pos += full_len;
     }
-    guard cached else { return tls::SliceUnsealStatus.Error; }
-    store_slot_nst_global(slot, nst);
+    if pos > 0 {
+        aux.post_hs_buf.compact_wire_buffer(pos);
+    }
     return tls::SliceUnsealStatus.ControlHandled;
 }
 
@@ -238,34 +285,14 @@ inline fn apply_unsealed_slot_handshake_control(
     hs_bytes:  const u8[:],
     lock_mode: SlotLockMode = SlotLockMode.Unlocked,
 ) -> tls::SliceUnsealStatus {
-    guard hs_bytes.len >= 4 else { return tls::SliceUnsealStatus.Error; }
-    var rem = hs_bytes;
-    while rem.len > 0 {
-        guard rem.len >= 4 else { return tls::SliceUnsealStatus.Error; }
-        let msg_type, msg_len, ok_m = tls::parse_handshake_header(rem);
-        guard ok_m else { return tls::SliceUnsealStatus.Error; }
-        let full_len = 4 + (msg_len as i64);
-        guard rem.len >= full_len else { return tls::SliceUnsealStatus.Error; }
-        let msg_body = rem[4..full_len];
-        if msg_type == rfc::TLS_HS_KEY_UPDATE {
-            // RFC 8446 Section 5.1: Record Layer - KeyUpdate MUST end on a record boundary.
-            guard rem.len == full_len else { return tls::SliceUnsealStatus.Error; }
-            let needs_resp, ok_ku = track_received_key_update(
-                slot.key_update_tracker, tls::HsState.Connected, msg_body,
-            );
-            guard ok_ku && ratchet_slot_rx_traffic_keys(slot) else { return tls::SliceUnsealStatus.Error; }
-            if needs_resp {
-                slot.key_update_tracker.pending_response = true;
-            }
-        } else if msg_type == rfc::TLS_HS_NEW_SESSION_TICKET {
-            let nst_st = apply_unsealed_nst_control(slot, msg_body, lock_mode);
-            guard nst_st == tls::SliceUnsealStatus.ControlHandled else { return nst_st; }
-        } else {
-            return tls::SliceUnsealStatus.Error;
-        }
-        rem = rem[full_len..];
+    if lock_mode == SlotLockMode.Locked {
+        let aux_i = ensure_cipher_slot_aux_locked(slot);
+        return apply_unsealed_slot_handshake_control_with_aux(slot, aux_i, hs_bytes);
     }
-    return tls::SliceUnsealStatus.ControlHandled;
+    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
+    let aux_i = ensure_cipher_slot_aux_locked(slot);
+    return apply_unsealed_slot_handshake_control_with_aux(slot, aux_i, hs_bytes);
 }
 
 fn dispatch_unsealed_control_record(
@@ -476,32 +503,64 @@ inline fn slot_needs_sans_io_key_update(slot: const tls::CipherSlot&) -> bool {
     return !is_all_zero_slice(slot.tx_traffic_secret[..h_len]);
 }
 
+fn seal_slot_handshake_bytes<B>(
+    slot:       tls::CipherSlot&,
+    hs_bytes:   const u8[:],
+    out_cipher: B&,
+) -> bool {
+    guard !tls::aead_exceeds_hard_limit(slot.cipher_suite, slot.tx_seq) else { return false; }
+    let klen = slot.key_len as i64;
+    guard klen >= 0 && klen <= slot.tx_key.len else { return false; }
+    var rem = hs_bytes;
+    while rem.len > 0 {
+        guard !tls::aead_exceeds_hard_limit(slot.cipher_suite, slot.tx_seq) else { return false; }
+        let chunk_len = min(rem.len, rfc::TLS_MAX_RECORD_PLAINTEXT_LEN);
+        let rec_len = chunk_len + 22;
+        let start = out_cipher.len;
+        guard core::sub_sat_i64(out_cipher.cap, start) >= rec_len else { return false; }
+        let cap_end = start + rec_len;
+        out_cipher.resize(cap_end, 0);
+        let sealed_len, _, ok_s = record_seal_prepared_into(
+            slot.cipher_suite, slot.tx_key[..klen], slot.tx_aes_key, slot.tx_iv, slot.tx_seq,
+            rfc::TLS_CONTENT_HANDSHAKE, rem[..chunk_len], out_cipher[start..cap_end],
+        );
+        guard ok_s && sealed_len > 0 && sealed_len <= rec_len else {
+            out_cipher.resize(start);
+            return false;
+        }
+        out_cipher.resize(start + sealed_len);
+        tls::increment_record_seq_num(slot.tx_seq);
+        rem = rem[chunk_len..];
+    }
+    return true;
+}
+
+fn seal_key_update_record_direct<B>(
+    slot:                tls::CipherSlot&,
+    out_cipher:          B&,
+    request_peer_update: bool,
+) -> bool {
+    guard !tls::aead_exceeds_hard_limit(slot.cipher_suite, slot.tx_seq) else { return false; }
+    let req_val = if request_peer_update { rfc::KEY_UPDATE_REQUESTED } else { rfc::KEY_UPDATE_NOT_REQUESTED };
+    let ku_msg: u8[5] = [rfc::TLS_HS_KEY_UPDATE, 0x00, 0x00, 0x01, req_val];
+    guard seal_slot_handshake_bytes(slot, ku_msg[..], out_cipher) &&
+        ratchet_slot_tx_traffic_keys(slot) else {
+        return false;
+    }
+    if !request_peer_update {
+        slot.key_update_tracker.pending_response = false;
+    }
+    return true;
+}
+
 inline fn seal_sans_io_key_update_if_needed<B>(
     slot:       tls::CipherSlot&,
     rec_buf:    u8[:],
     out_cipher: B&,
 ) -> bool {
     guard slot_needs_sans_io_key_update(slot) else { return true; }
-    guard !tls::aead_exceeds_hard_limit(slot.cipher_suite, slot.tx_seq) else { return false; }
-    let ku_msg: u8[5] = [rfc::TLS_HS_KEY_UPDATE, 0x00, 0x00, 0x01, rfc::KEY_UPDATE_NOT_REQUESTED];
-    let klen = slot.key_len as i64;
-    guard klen >= 0 && klen <= slot.tx_key.len else { return false; }
-    let sealed_len, _, ok_ku = record_seal_prepared_into(
-        slot.cipher_suite,
-        slot.tx_key[..klen],
-        slot.tx_aes_key,
-        slot.tx_iv,
-        slot.tx_seq,
-        rfc::TLS_CONTENT_HANDSHAKE,
-        ku_msg[..],
-        rec_buf,
-    );
-    guard ok_ku && sealed_len > 0 && sealed_len <= rec_buf.len &&
-        out_cipher.try_append(rec_buf[..sealed_len]) else { return false; }
-    tls::increment_record_seq_num(slot.tx_seq);
-    guard ratchet_slot_tx_traffic_keys(slot) else { return false; }
-    slot.key_update_tracker.pending_response = false;
-    return true;
+    let _ = rec_buf;
+    return seal_key_update_record_direct(slot, out_cipher, false);
 }
 
 fn tls_seal_app_data_direct<B>(

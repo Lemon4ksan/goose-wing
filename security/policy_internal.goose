@@ -412,40 +412,57 @@ fn is_private_6to4_prefix(eff_ip: const u8[:]) -> bool {
         (o0 == 192 && o1 == 88 && o2 == 99);
 }
 
-inline fn is_ipv6_local_or_multicast_prefix(eff_ip: const u8[:]) -> bool {
-    if eff_ip == "::1" || eff_ip == "::" {
+inline fn ipv6_octs_all_zero(slice: const u8[:]) -> bool {
+    for b in slice {
+        if b != 0 { return false; }
+    }
+    return true;
+}
+
+inline fn is_ipv4_mapped_octs(octs: const u8[16]&) -> bool {
+    return ipv6_octs_all_zero(octs[..10]) && octs[10] == 0xFF && octs[11] == 0xFF;
+}
+
+inline fn is_siit_translated_octs(octs: const u8[16]&) -> bool {
+    return ipv6_octs_all_zero(octs[..8]) && octs[8] == 0xFF && octs[9] == 0xFF &&
+        octs[10] == 0 && octs[11] == 0;
+}
+
+// Checks parsed 16-octet IPv6 address against reserved, private, loopback, ULA, link-local,
+// multicast, NAT64, SIIT, 2001::/23, 2001:db8::/32, and 6to4 private-v4 ranges.
+fn is_private_or_reserved_ipv6_octets(octs: const u8[16]&) -> bool {
+    if is_ipv4_mapped_octs(octs) {
+        return is_private_ipv4_4octets(octs[12], octs[13], octs[14], octs[15]);
+    }
+    if is_siit_translated_octs(octs) || ipv6_octs_all_zero(octs[..12]) {
         return true;
     }
-    if core::starts_with(eff_ip, "fc") || core::starts_with(eff_ip, "fd") ||
-        core::starts_with(eff_ip, "fe8") || core::starts_with(eff_ip, "fe9") ||
-        core::starts_with(eff_ip, "fea") || core::starts_with(eff_ip, "feb") ||
-        core::starts_with(eff_ip, "fec") || core::starts_with(eff_ip, "fed") ||
-        core::starts_with(eff_ip, "fee") || core::starts_with(eff_ip, "fef") ||
-        core::starts_with(eff_ip, "ff") {
+    let b0 = octs[0];
+    let b1 = octs[1];
+    // fc00::/7 (ULA), fe80::/10 (Link-Local), fec0::/10 (Site-Local), ff00::/8 (Multicast)
+    if (b0 & 0xFE) == 0xFC || (b0 == 0xFE && b1 >= 0x80) || b0 == 0xFF {
         return true;
     }
-    // Benchmarking (RFC 5180), Documentation (RFC 3849), Teredo (RFC 4380), Discard-Only (RFC 6666),
-    // IETF Protocol Assignments (RFC 6890: 2001::/23 -> 2001:0::..2001:1ff::)
-    if core::starts_with(eff_ip, "2001:2::") || core::starts_with(eff_ip, "2001:2:0:") ||
-        core::starts_with(eff_ip, "2001:db8:") || core::starts_with(eff_ip, "2001:0:") ||
-        core::starts_with(eff_ip, "2001:1:") || core::starts_with(eff_ip, "2001::") ||
-        core::starts_with(eff_ip, "100::") {
+    // 100::/64 (Discard-Only RFC 6666)
+    if b0 == 0x01 && b1 == 0x00 && ipv6_octs_all_zero(octs[2..8]) {
         return true;
     }
-    // RFC 6890: 2001::/23 spans 2001:0000::..2001:01ff:: (compressed 2001:10:..2001:1ff:)
-    if eff_ip.len >= 5 && core::starts_with(eff_ip, "2001:") {
-        let rest = eff_ip[5..];
-        let seg_end = rest.index_of_byte(':');
-        if seg_end > 0 && seg_end <= 3 && seg_end <= rest.len {
-            let seg_val, ok_seg = rest[..seg_end].parse_u64_hex();
-            if ok_seg && seg_val <= 0x1FF {
-                return true;
-            }
+    // 64:ff9b:1::/48 and 64:ff9b::/96 (NAT64 RFC 6052 / RFC 8215)
+    if b0 == 0x00 && b1 == 0x64 && octs[2] == 0xFF && octs[3] == 0x9B {
+        if octs[4] == 0x00 && octs[5] == 0x01 { return true; }
+        if ipv6_octs_all_zero(octs[4..12]) {
+            return is_private_ipv4_4octets(octs[12], octs[13], octs[14], octs[15]);
         }
     }
-    // ORCHIDv2 (RFC 7343: 2001:20::/28)
-    return core::starts_with(eff_ip, "2001:2") && eff_ip.len >= 8 &&
-        eff_ip[7] == ':' && core::is_ascii_hexdigit(eff_ip[6]);
+    // 2001::/23 (RFC 6890 / Teredo / Benchmarking / ORCHIDv2) and 2001:db8::/32 (Docs)
+    if b0 == 0x20 && b1 == 0x01 && ((octs[2] & 0xFE) == 0x00 || (octs[2] == 0x0D && octs[3] == 0xB8)) {
+        return true;
+    }
+    // 2002::/16 (6to4): inspect embedded IPv4 address in octets 2..5
+    if b0 == 0x20 && b1 == 0x02 {
+        return is_private_ipv4_4octets(octs[2], octs[3], octs[4], octs[5]);
+    }
+    return false;
 }
 
 // Strips `::ffff:` or `0:0:0:0:0:ffff:` IPv4-mapped IPv6 prefix.
@@ -463,13 +480,9 @@ fn strip_ipv4_mapped_prefix(eff_ip: const u8[:]) -> const u8[:], bool {
     return eff_ip[..0], false;
 }
 
-fn is_private_or_reserved_ipv6(eff_ip: const u8[:]) -> bool {
-    if is_ipv6_local_or_multicast_prefix(eff_ip) {
-        return true;
-    }
+fn is_private_or_reserved_ipv6_fallback(eff_ip: const u8[:]) -> bool {
     let raw_suffix, is_mapped = strip_ipv4_mapped_prefix(eff_ip);
     if is_mapped {
-        // RFC 6890: IPv4-translated SIIT prefix (::ffff:0:0:0/96) is non-globally reachable.
         if core::starts_with(raw_suffix, "0:") {
             return true;
         }
@@ -498,22 +511,16 @@ fn is_private_or_reserved_ipv6(eff_ip: const u8[:]) -> bool {
 }
 
 inline fn is_forbidden_ipv6(host: const u8[:]) -> bool {
-    let trimmed = host.trim_end_byte('.');
-    let h = if trimmed.len >= 2 && trimmed[0] == '[' && trimmed[trimmed.len - 1] == ']' {
-        trimmed[1..^1]
-    } else {
-        trimmed
-    };
-    if h == "::1" || h == "::" || h == "0:0:0:0:0:0:0:1" || h == "0:0:0:0:0:0:0:0" { return true; }
-    if core::starts_with(h, "::ffff:") || core::starts_with(h, "0:0:0:0:0:ffff:") { return true; }
-    if core::starts_with(h, "fe8") || core::starts_with(h, "fe9") ||
-        core::starts_with(h, "fea") || core::starts_with(h, "feb") {
-        return true;
+    let clean = strip_ssrf_ip_brackets_and_zone(host.trim_end_byte('.')).trim_end_byte('.');
+    guard clean.len > 0 && clean.contains_byte(':') else { return false; }
+    var lower_buf: u8[..256] = [];
+    let norm, ok_norm = normalize_ssrf_ip_chars(clean, lower_buf);
+    guard ok_norm else { return true; }
+    let octs, ok_v6 = core::parse_ipv6_octets(norm);
+    if ok_v6 {
+        return is_private_or_reserved_ipv6_octets(octs);
     }
-    if core::starts_with(h, "fc") || core::starts_with(h, "fd") {
-        return true;
-    }
-    return core::starts_with(h, "0::") || core::starts_with(h, "0:0:") || core::starts_with(h, "::");
+    return is_private_or_reserved_ipv6_fallback(norm);
 }
 
 inline fn is_all_digits_or_dots(host: const u8[:]) -> bool {
@@ -566,7 +573,8 @@ inline fn is_invalid_ipv4_octet_state(octet_len: i64, first_zero: bool, octet_va
 inline fn is_forbidden_internal_domain(host: const u8[:]) -> bool {
     let h = host.trim_end_byte('.');
     if h.eq_ascii_fold("localhost") || h.eq_ascii_fold("metadata.google.internal") ||
-        h.eq_ascii_fold("instance-data") {
+        h.eq_ascii_fold("metadata.goog") || h.ends_with_fold(".metadata.goog") ||
+        h.eq_ascii_fold("metadata.azure.internal") || h.eq_ascii_fold("instance-data") {
         return true;
     }
     if h.ends_with_fold(".localhost") || h.ends_with_fold(".local") { return true; }
@@ -574,26 +582,31 @@ inline fn is_forbidden_internal_domain(host: const u8[:]) -> bool {
     return h.ends_with_fold(".corp");
 }
 
-inline fn is_cloud_metadata_or_reserved_ipv4_octets(o0: i32, o1: i32) -> bool {
-    return o0 == 0 || (o0 == 169 && o1 == 254) || o0 >= 224;
+inline fn is_cloud_metadata_or_reserved_ipv4_4octets(o0: i32, o1: i32, o2: i32, o3: i32) -> bool {
+    return o0 == 0 ||
+        (o0 == 169 && o1 == 254) ||
+        (o0 == 100 && o1 == 100 && o2 == 100 && o3 == 200) ||
+        o0 >= 224;
 }
 
 fn is_cloud_metadata_ipv4_suffix(suffix: const u8[:]) -> bool {
     var octets: u8[4] = [0, 0, 0, 0];
     if parse_flexible_ipv4(suffix, octets) {
-        return is_cloud_metadata_or_reserved_ipv4_octets(octets[0], octets[1]);
+        return is_cloud_metadata_or_reserved_ipv4_4octets(octets[0], octets[1], octets[2], octets[3]);
     }
     let p1, p2, has_colon = suffix.split_once_byte(':');
     if !has_colon {
-        let _, ok_low = parse_ssrf_hex_u16(suffix);
+        let val_low, ok_low = parse_ssrf_hex_u16(suffix);
         guard ok_low else { return false; }
-        return is_cloud_metadata_or_reserved_ipv4_octets(0, 0);
+        return is_cloud_metadata_or_reserved_ipv4_4octets(0, 0, (val_low >> 8) & 0xFF, val_low & 0xFF);
     }
     guard p1.len > 0 && p2.len > 0 && !p2.contains_byte(':') else { return false; }
     let val1, ok1 = parse_ssrf_hex_u16(p1);
-    let _, ok2 = parse_ssrf_hex_u16(p2);
+    let val2, ok2 = parse_ssrf_hex_u16(p2);
     guard ok1 && ok2 else { return false; }
-    return is_cloud_metadata_or_reserved_ipv4_octets((val1 >> 8) & 0xFF, val1 & 0xFF);
+    return is_cloud_metadata_or_reserved_ipv4_4octets(
+        (val1 >> 8) & 0xFF, val1 & 0xFF, (val2 >> 8) & 0xFF, val2 & 0xFF,
+    );
 }
 
 inline fn is_cloud_metadata_mapped_or_nat64_ipv6(eff_ip: const u8[:]) -> MetadataIpMatch {
@@ -621,16 +634,34 @@ inline fn is_cloud_metadata_mapped_or_nat64_ipv6(eff_ip: const u8[:]) -> Metadat
     return MetadataIpMatch.NotMatched;
 }
 
-inline fn is_ipv6_link_local_prefix(eff_ip: const u8[:]) -> bool {
-    return core::starts_with(eff_ip, "fe8") || core::starts_with(eff_ip, "fe9") ||
-        core::starts_with(eff_ip, "fea") || core::starts_with(eff_ip, "feb");
+inline fn is_aws_ipv6_imds_octs(octs: const u8[16]&) -> bool {
+    return octs[0] == 0xFD && octs[1] == 0x00 && octs[2] == 0x0E && octs[3] == 0xC2 &&
+        ipv6_octs_all_zero(octs[4..14]) && octs[14] == 0x02 && octs[15] == 0x54;
 }
 
-fn is_cloud_metadata_or_reserved_ipv6(eff_ip: const u8[:]) -> bool {
-    if eff_ip == "::" || core::starts_with(eff_ip, "ff") || eff_ip == "fd00:ec2::254" ||
-        is_ipv6_link_local_prefix(eff_ip) {
+fn is_cloud_metadata_or_reserved_ipv6_octets(octs: const u8[16]&) -> bool {
+    let b0 = octs[0];
+    let b1 = octs[1];
+    // ff00::/8 (Multicast), fe80::/10 (Link-Local), fd00:ec2::254 (AWS IPv6 IMDS)
+    if b0 == 0xFF || (b0 == 0xFE && (b1 & 0xC0) == 0x80) || is_aws_ipv6_imds_octs(octs) {
         return true;
     }
+    if is_ipv4_mapped_octs(octs) || is_siit_translated_octs(octs) || ipv6_octs_all_zero(octs[..12]) {
+        return is_cloud_metadata_or_reserved_ipv4_4octets(octs[12], octs[13], octs[14], octs[15]);
+    }
+    if b0 == 0x00 && b1 == 0x64 && octs[2] == 0xFF && octs[3] == 0x9B {
+        if octs[4] == 0x00 && octs[5] == 0x01 { return true; }
+        if ipv6_octs_all_zero(octs[4..12]) {
+            return is_cloud_metadata_or_reserved_ipv4_4octets(octs[12], octs[13], octs[14], octs[15]);
+        }
+    }
+    if b0 == 0x20 && b1 == 0x02 {
+        return is_cloud_metadata_or_reserved_ipv4_4octets(octs[2], octs[3], octs[4], octs[5]);
+    }
+    return false;
+}
+
+fn is_cloud_metadata_or_reserved_ipv6_fallback(eff_ip: const u8[:]) -> bool {
     let map_match = is_cloud_metadata_mapped_or_nat64_ipv6(eff_ip);
     if map_match != MetadataIpMatch.NotMatched {
         return map_match == MetadataIpMatch.Blocked;
@@ -651,11 +682,22 @@ fn is_cloud_metadata_or_reserved_ipv6(eff_ip: const u8[:]) -> bool {
     }
     if eff_ip.len >= 5 && core::starts_with(eff_ip, "2002:") {
         let rem = eff_ip[5..];
-        let p1, _, has_col = rem.split_once_byte(':');
+        let p1, rem2, has_col = rem.split_once_byte(':');
         if !has_col || p1.len == 0 { return true; }
         let hex_val1, ok1 = parse_ssrf_hex_u16(p1);
         guard ok1 else { return true; }
-        return is_cloud_metadata_or_reserved_ipv4_octets((hex_val1 >> 8) & 0xFF, hex_val1 & 0xFF);
+        var o2: i32 = 0;
+        var o3: i32 = 0;
+        if rem2.len > 0 && rem2[0] != ':' {
+            let p2, _, has_col2 = rem2.split_once_byte(':');
+            let seg2 = if has_col2 { p2 } else { rem2 };
+            let hex_val2, ok2 = parse_ssrf_hex_u16(seg2);
+            if ok2 {
+                o2 = (hex_val2 >> 8) & 0xFF;
+                o3 = hex_val2 & 0xFF;
+            }
+        }
+        return is_cloud_metadata_or_reserved_ipv4_4octets((hex_val1 >> 8) & 0xFF, hex_val1 & 0xFF, o2, o3);
     }
     return false;
 }

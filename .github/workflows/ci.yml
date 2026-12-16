@@ -136,6 +136,8 @@ jobs:
               - '*.build'
               - 'tools/http3.py'
               - 'tools/http3/**'
+              - 'tools/quic_interop.py'
+              - 'tools/quic_interop/**'
               - '.github/workflows/ci.yml'
             proto_toxiproxy:
               - 'client/**'
@@ -230,8 +232,9 @@ jobs:
       - name: Run ruff, static invariant linter, and README signature audit
         run: |
           ruff check tools/ scripts/ .agents/
-          python scripts/lint_invariants.py --strict-examples
+          python scripts/lint_invariants.py --strict-examples --check-dead-code
           python scripts/verify_readme_signatures.py
+          python scripts/audit_rfc_citations.py
 
       - name: Set up Goose compiler
         uses: ./.github/actions/setup-goose
@@ -456,7 +459,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.lit == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -477,19 +480,36 @@ jobs:
         run: |
           python scripts/verify_ct_asm.py
 
-      - name: Enforce G-CRAP hardware complexity gate and ratchet
+      - name: Enforce G-CRAP ratchet and SLOC ratchet gates
         run: |
-          if command -v goose-lit >/dev/null 2>&1; then
-            mkdir -p .lit/cache/cov
-            goose-lit cov auth --tests tests/auth_test.goose -j 2 --lcov .lit/cache/cov/auth.info
-            goose-lit cov http --tests tests/http1_test.goose --tests tests/http_cache_test.goose --tests tests/http_multipart_test.goose --tests tests/http_ohttp_test.goose -j 2 --lcov .lit/cache/cov/http.info
-            cat .lit/cache/cov/auth.info .lit/cache/cov/http.info > .lit/cache/cov/merged.info
-            goose-lit gate auth/pkce.goose 25 --require-cov
-            goose-lit gate http/digest_fields.goose 25 --require-cov
-            if [ -f ".lit/baseline" ]; then
-              goose-lit crap . --baseline .lit/baseline --delta 5.0 --require-cov
-            fi
-          fi
+          set -euo pipefail
+          mkdir -p .lit/cache/cov
+          goose-lit cov auth --tests tests/auth_test.goose -j 2 --lcov .lit/cache/cov/auth.info
+          goose-lit cov http --tests tests/http1_test.goose --tests tests/http_cache_test.goose --tests tests/http_multipart_test.goose --tests tests/http_ohttp_test.goose -j 2 --lcov .lit/cache/cov/http.info
+          cat .lit/cache/cov/auth.info .lit/cache/cov/http.info > .lit/cache/cov/merged.info
+          goose-lit gate auth/pkce.goose 25 --require-cov
+          goose-lit gate http/digest_fields.goose 25 --require-cov
+          python scripts/ratchet.py --delta 5.0 --require-cov
+          goose-lit sloc . --baseline .lit/sloc-baseline --bce --check-packing --check-smells --sloc-delta 0
+
+  zero-bce-gate:
+    name: Zero-BCE gate
+    needs: changes
+    if: needs.changes.outputs.lit == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
+
+      - name: Enforce zero kept bounds checks across all targets
+        run: |
+          goose fetch wing.goose
+          goose fetch tests/security_pr36_regress_test.goose
+          python scripts/check_zero_bce.py --all
 
   unit-tests:
     name: Unit tests (shard ${{ matrix.shard }}/4)
@@ -536,7 +556,7 @@ jobs:
 
       - name: Run sharded LIT verification suites
         run: |
-          python scripts/test_lit.py --pattern "${{ needs.changes.outputs.lit_pattern }}" --shard "${{ matrix.shard }}/4" -j 4
+          python scripts/test_lit.py --pattern "${{ needs.changes.outputs.lit_pattern }}" --shard "${{ matrix.shard }}/4" -j 3
 
   differential-oracles:
     name: Differential oracle suites
@@ -628,11 +648,17 @@ jobs:
       - name: Run ${{ matrix.suite }} conformance suite
         run: |
           case "${{ matrix.suite }}" in
-            h2spec)    python tools/h2spec.py all ;;
+            h2spec)
+              python tools/h2spec.py --reactor -S all --rebuild
+              python tools/h2spec.py --edge-session -S all --rebuild
+              ;;
             autobahn)  python tools/autobahn.py --compose ;;
             grpc)      python tools/grpc.py --docker ;;
             tls)       python tools/tls.py --docker ;;
-            http3)     python tools/http3.py --docker ;;
+            http3)
+              python tools/quic_interop.py --local --rebuild
+              python tools/quic_interop.py --edge-h3 --peers --rebuild
+              ;;
             toxiproxy) python tools/toxiproxy.py --docker ;;
             *)         echo "Unknown protocol suite: ${{ matrix.suite }}" >&2; exit 2 ;;
           esac

@@ -24,24 +24,24 @@ namespace rfc = wing_rfc;
 // ---- SSE Event Model ----------------------------------------------------
 
 struct SseEvent {
-    event:    u8[..64]   = [],  // Event type, default "message"
-    data:     u8[..4096] = [],  // Aggregated payload
-    id:       u8[..128]  = [],  // Event ID
-    retry_ms: u32        = 0,   // Reconnection delay in milliseconds (0 if unchanged)
-    is_valid: bool       = false,
+    event:    u8[..64]    = [],  // Event type, default "message"
+    data:     u8[..65536] = [],  // Aggregated payload
+    id:       u8[..256]   = [],  // Event ID
+    retry_ms: u32         = 0,   // Reconnection delay in milliseconds (0 if unchanged)
+    is_valid: bool        = false,
 }
 
 struct SseParser {
-    cur_event:      u8[..64]   = [],
-    cur_data:       u8[..4096] = [],
-    last_event_id:  u8[..128]  = [],
-    pending_id:     u8[..128]  = [],
-    retry_ms:       u32        = 3000,
-    line_buf:       u8[..4112] = [],
-    prev_was_cr:    bool       = false,
-    has_data:       bool       = false,
-    has_pending_id: bool       = false,
-    bom_checked:    bool       = false,
+    cur_event:      u8[..64]    = [],
+    cur_data:       u8[..65536] = [],
+    last_event_id:  u8[..256]   = [],
+    pending_id:     u8[..256]   = [],
+    retry_ms:       u32         = 3000,
+    line_buf:       u8[..66560] = [],
+    prev_was_cr:    bool        = false,
+    has_data:       bool        = false,
+    has_pending_id: bool        = false,
+    bom_checked:    bool        = false,
 }
 
 // ---- Stream Feeding & EOF Reset (W3C EventSource §9.2.6) ----------------
@@ -146,6 +146,7 @@ struct SseSubscription {
     parser:    SseParser  = SseParser { .. },
     url:       u8[..2048] = [],
     connected: bool       = false,
+    handle_id: u64        = 0,
 }
 
 fn new_sse_subscription(url: const u8[:] = "") -> SseSubscription {

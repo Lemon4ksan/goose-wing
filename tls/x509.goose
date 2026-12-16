@@ -90,10 +90,19 @@ fn add_trust_anchor_cert_der(store: TrustAnchorStore&, raw_cert_der: const u8[:]
     let spki = span_slice(raw_cert_der, cert.spki_raw);
     guard subj.len > 0 && spki.len > 0 else { return false; }
 
+    let cert_hash = core::sha256(raw_cert_der);
+    for &existing in store.anchors {
+        if existing.is_valid &&
+            existing.has_cert_der_hash &&
+            core::ct_eq_tag32(existing.cert_der_sha256, cert_hash) {
+            return true;
+        }
+    }
+
     var anchor = TrustAnchor {
         subject_dn_sha256:     core::sha256(subj),
         spki_sha256:           core::sha256(spki),
-        cert_der_sha256:       core::sha256(raw_cert_der),
+        cert_der_sha256:       cert_hash,
         has_cert_der_hash:     true,
         key_usage:             cert.key_usage,
         has_key_usage:         cert.has_key_usage,
@@ -145,29 +154,18 @@ fn verify_certificate_chain(
     guard chain_certs.len > 0 && chain_certs.len <= tls_internal::MAX_CHAIN_DEPTH else { return Alert.BadCertificate; }
     guard raw_certs.len > 0 && raw_certs.len == chain_certs.len else { return Alert.BadCertificate; }
 
-    if tls_internal::x509_detect_chain_cycles(chain_certs, raw_certs) {
-        return Alert.BadCertificate;
-    }
-
-    let certs = chain_certs[..];
-    let raws = raw_certs[..];
-    let is_direct_trust_anchor = certs.len == 1 &&
-        matches_trust_anchor(trust_store, certs[0], raws[0]);
-
-    if certs.len == 1 && certs[0].is_ca && !is_direct_trust_anchor {
-        if tls_internal::x509_find_matching_trust_anchor(trust_store, certs[0], raws[0]) >= 0 {
-            return Alert.BadCertificate;
-        }
-        return Alert.UnknownCa;
-    }
-
-    let nodes_alert = tls_internal::x509_validate_chain_nodes(
-        chain_certs, raw_certs, trust_store, is_direct_trust_anchor,
-        now_unix, role, expired_leaf_grace_sec,
+    let fast_alert = tls_internal::x509_validate_ordered_path(
+        chain_certs, raw_certs, trust_store, now_unix, role, expired_leaf_grace_sec,
     );
-    guard nodes_alert == Alert.CloseNotify else { return nodes_alert; }
-
-    return tls_internal::x509_enforce_chain_name_constraints(chain_certs, raw_certs);
+    if fast_alert == Alert.CloseNotify || chain_certs.len <= 1 {
+        return fast_alert;
+    }
+    if tls_internal::x509_find_valid_reordered_path(
+        chain_certs, raw_certs, trust_store, now_unix, role, expired_leaf_grace_sec,
+    ) {
+        return Alert.CloseNotify;
+    }
+    return fast_alert;
 }
 
 // Verifies that signature scheme is strictly bound to the public key curve/algorithm.
@@ -185,7 +183,9 @@ fn verify_signature_scheme_curve_binding(
         return spki_oid == rfc::OID_SECP384R1[..];
     } else if sig_scheme == rfc::SIG_SCHEME_ED25519 {
         return spki_oid == rfc::OID_ED25519[..];
-    } else if sig_scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 || sig_scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA384 {
+    } else if sig_scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 ||
+        sig_scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA384 ||
+        sig_scheme == tls_internal::SIG_SCHEME_RSA_PSS_RSAE_SHA512 {
         return spki_oid == rfc::OID_RSA_ENCRYPTION[..];
     }
     return false; // Rejects legacy PKCS#1 (0x0401, 0x0501) and unknown schemes

@@ -61,7 +61,23 @@ fn akamai_hash(fp: const AkamaiFingerprint&) -> u8[..32] {
     return out;
 }
 
-// ---- Authentic Wing Preset & Custom Builders -----------------------------
+// ---- Authentic Wing & Browser Presets & Custom Builders ----------------
+
+fn build_akamai_preset(
+    window_update: u32,
+    settings:      const AkamaiSetting[:],
+    pseudos:       const u8[:],
+) -> AkamaiFingerprint {
+    var fp = AkamaiFingerprint {
+        window_update: window_update,
+        ..
+    };
+    for &s in settings {
+        let _ = fp.settings.try_push(s);
+    }
+    let _ = fingerprint_internal::parse_akamai_pseudo_headers(pseudos, fp.pseudo_headers);
+    return fp;
+}
 
 // Wing client preset:
 // Settings: 1:65536;2:0;3:100;4:6291456;6:262144
@@ -69,21 +85,50 @@ fn akamai_hash(fp: const AkamaiFingerprint&) -> u8[..32] {
 // Priority: 0
 // Pseudo Headers: m,a,s,p
 fn akamai_wing_preset() -> AkamaiFingerprint {
-    var fp = AkamaiFingerprint {
-        window_update: 15663105,
-        ..
-    };
-    fp.settings.push(AkamaiSetting { id: rfc::H2_SETTING_HEADER_TABLE_SIZE, val: 65536 });
-    fp.settings.push(AkamaiSetting { id: rfc::H2_SETTING_ENABLE_PUSH, val: 0 });
-    fp.settings.push(AkamaiSetting { id: rfc::H2_SETTING_MAX_CONCURRENT_STREAMS, val: 100 });
-    fp.settings.push(AkamaiSetting { id: rfc::H2_SETTING_INITIAL_WINDOW_SIZE, val: 6291456 });
-    fp.settings.push(AkamaiSetting { id: rfc::H2_SETTING_MAX_HEADER_LIST_SIZE, val: 262144 });
+    let settings: AkamaiSetting[5] = [
+        AkamaiSetting { id: rfc::H2_SETTING_HEADER_TABLE_SIZE, val: 65536 },
+        AkamaiSetting { id: rfc::H2_SETTING_ENABLE_PUSH, val: 0 },
+        AkamaiSetting { id: rfc::H2_SETTING_MAX_CONCURRENT_STREAMS, val: 100 },
+        AkamaiSetting { id: rfc::H2_SETTING_INITIAL_WINDOW_SIZE, val: 6291456 },
+        AkamaiSetting { id: rfc::H2_SETTING_MAX_HEADER_LIST_SIZE, val: 262144 },
+    ];
+    return build_akamai_preset(15663105, settings[..], "m,a,s,p");
+}
 
-    fp.pseudo_headers.push('m');
-    fp.pseudo_headers.push('a');
-    fp.pseudo_headers.push('s');
-    fp.pseudo_headers.push('p');
-    return fp;
+// Chrome 131 HTTP/2 preset:
+// 1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p
+fn akamai_chrome_preset() -> AkamaiFingerprint {
+    let settings: AkamaiSetting[4] = [
+        AkamaiSetting { id: rfc::H2_SETTING_HEADER_TABLE_SIZE, val: 65536 },
+        AkamaiSetting { id: rfc::H2_SETTING_ENABLE_PUSH, val: 0 },
+        AkamaiSetting { id: rfc::H2_SETTING_INITIAL_WINDOW_SIZE, val: 6291456 },
+        AkamaiSetting { id: rfc::H2_SETTING_MAX_HEADER_LIST_SIZE, val: 262144 },
+    ];
+    return build_akamai_preset(15663105, settings[..], "m,a,s,p");
+}
+
+// Firefox 133 HTTP/2 preset:
+// 1:65536;2:0;4:131072;5:16384|12517377|0|m,p,a,s
+fn akamai_firefox_preset() -> AkamaiFingerprint {
+    let settings: AkamaiSetting[4] = [
+        AkamaiSetting { id: rfc::H2_SETTING_HEADER_TABLE_SIZE, val: 65536 },
+        AkamaiSetting { id: rfc::H2_SETTING_ENABLE_PUSH, val: 0 },
+        AkamaiSetting { id: rfc::H2_SETTING_INITIAL_WINDOW_SIZE, val: 131072 },
+        AkamaiSetting { id: rfc::H2_SETTING_MAX_FRAME_SIZE, val: 16384 },
+    ];
+    return build_akamai_preset(12517377, settings[..], "m,p,a,s");
+}
+
+// Safari 18 HTTP/2 preset:
+// 2:0;3:100;4:2097152;9:1|10420225|0|m,s,p,a
+fn akamai_safari_preset() -> AkamaiFingerprint {
+    let settings: AkamaiSetting[4] = [
+        AkamaiSetting { id: rfc::H2_SETTING_ENABLE_PUSH, val: 0 },
+        AkamaiSetting { id: rfc::H2_SETTING_MAX_CONCURRENT_STREAMS, val: 100 },
+        AkamaiSetting { id: rfc::H2_SETTING_INITIAL_WINDOW_SIZE, val: 2097152 },
+        AkamaiSetting { id: rfc::H2_SETTING_NO_RFC7540_PRIORITIES, val: 1 },
+    ];
+    return build_akamai_preset(10420225, settings[..], "m,s,p,a");
 }
 
 // Constructs a custom Akamai HTTP/2 fingerprint with configurable window increment and pseudo-header order.
@@ -194,7 +239,7 @@ fn detect_akamai_anomaly(
     guard fingerprint_internal::has_all_four_pseudo_headers(actual.pseudo_headers[..]) else {
         return AkamaiAnomaly.MissingPseudoHeaders, "Missing or incomplete HTTP/2 pseudo-headers";
     }
-    if expected.pseudo_headers.len == 4 && actual.pseudo_headers[..] != expected.pseudo_headers[..] {
+    if expected.pseudo_headers.len > 0 && actual.pseudo_headers[..] != expected.pseudo_headers[..] {
         return AkamaiAnomaly.PseudoHeaderOrderMismatch,
             "HTTP/2 pseudo-header order does not match expected profile";
     }
@@ -206,11 +251,9 @@ fn detect_akamai_anomaly(
         return AkamaiAnomaly.SettingsMismatch,
             "HTTP/2 SETTINGS parameter count does not match expected profile";
     }
-    for &s in expected.settings {
-        if !fingerprint_internal::has_setting_value(actual.settings[..], s.id, s.val) {
-            return AkamaiAnomaly.SettingsMismatch,
-                "HTTP/2 SETTINGS parameter value does not match expected profile";
-        }
+    if actual.settings[..] != expected.settings[..] {
+        return AkamaiAnomaly.SettingsMismatch,
+            "HTTP/2 SETTINGS parameters or order do not match expected profile";
     }
     return AkamaiAnomaly.None, "Consistent profile";
 }

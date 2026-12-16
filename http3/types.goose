@@ -92,7 +92,21 @@ enum StreamKind {
     QpackEncoder,
     QpackDecoder,
     Push,
+    WebTransport,
     UnknownUni,
+}
+
+enum H3BidiRxStage {
+    ReadHeader,
+    ReadDataPayload,
+    ReadHeadersPayload,
+    SkipUnknownPayload,
+}
+
+enum H3CtrlRxStage {
+    ReadHeader,
+    ReadPayload,
+    SkipUnknownPayload,
 }
 
 enum StreamState {
@@ -122,11 +136,24 @@ struct StreamEntry {
     req_method:           u8[..16]            = [],
     req_path:             u8[..1024]          = [],
     req_authority:        u8[..256]           = [],
+    req_protocol:         u8[..64]            = [],
+    is_webtransport:      bool                = false,
+    wt_session_id:        u64                 = 0,
+    push_id:              u64                 = 0,
+    has_push_id:          bool                = false,
+    error_code:           u64                 = rfc::H3_ERR_NO_ERROR,
+    reset_pending:        bool                = false,
     headers:              http::HeaderMap     = http::HeaderMap { .. },
     trailers:             http::HeaderMap     = http::HeaderMap { .. },
     received_body:        u8[..4096]          = [],
     blocked_wire:         u8[..4096]          = [],
     rx_partial_buf:       u8[..4096]          = [],
+    rx_stage:             H3BidiRxStage       = H3BidiRxStage.ReadHeader,
+    rx_hdr_buf:           u8[..16]            = [],
+    rx_frame_type:        u64                 = 0,
+    rx_remaining:         u64                 = 0,
+    body_buf_idx:         i64                 = -1,
+    hdr_buf_idx:          i64                 = -1,
 }
 
 enum ConnRole {
@@ -180,7 +207,16 @@ struct Connection {
     local_settings:            rfc::H3Settings                       = rfc::H3Settings { .. },
     peer_settings:             rfc::H3Settings                       = rfc::H3Settings { .. },
     encoder_stream_buf:        u8[..4096]                            = [],
-    ctrl_partial_buf:          u8[..1024]                            = [],
+    decoder_stream_buf:        u8[..1024]                            = [],
+    pending_qpack_acks:        u64[..16]                             = [],
+    pending_qpack_ack_rics:    u64[..16]                             = [],
+    qpack_enc_acked_count:     u64                                   = 0,
+    strict_stream_errors:      bool                                  = false,
+    ctrl_stage:                H3CtrlRxStage                         = H3CtrlRxStage.ReadHeader,
+    ctrl_hdr_buf:              u8[..16]                              = [],
+    ctrl_frame_type:           u64                                   = 0,
+    ctrl_remaining:            u64                                   = 0,
+    ctrl_partial_buf:          u8[..16384]                           = [],
     qpack_enc_partial_buf:     u8[..4224]                            = [],
     qpack_dec_partial_buf:     u8[..64]                              = [],
     local_qpack_enc_activated: bool                                  = false,

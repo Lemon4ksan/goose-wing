@@ -47,6 +47,7 @@ fn wing_core::zeroize_if_secret<T>(v: core::Opt<T>&) {
 // Sweeps every field of struct `obj` via `const for`, wiping all `Secret<B>` members recursively.
 recursive fn zeroize_struct_secrets<T>(obj: T&) {
     const for <Name, Acc> in fields<T> {
+        let _ = Name;
         zeroize_field_val(obj.Acc);
     }
 }
@@ -65,7 +66,7 @@ fn wing_core::json_encode<B>(_s: const core::Secret<B>&, out: u8[>..]&) {
     out.append("\"******\"");
 }
 
-// Fallback unredacted field encoder delegating to normal JSON encoding for non-secret fields.
+// Fallback unredacted field encoder delegating to normal JSON encoding for primitives, byte buffers, and enums.
 fn encode_json_field_unredacted<T>(v: const T&, out: u8[>..]&) {
     v.json_encode(out);
 }
@@ -94,7 +95,7 @@ fn wing_core::encode_json_field_unredacted<T>(v: const core::Opt<T>&, out: u8[>.
 // Example:
 //   obj = LoginReq { password: core::Secret { val: "s3cr3t" } }
 //   out = {"password":"s3cr3t"}
-fn encode_json_struct_unredacted<T>(obj: const T&, out: u8[>..]&) {
+recursive fn encode_json_struct_unredacted<T>(obj: const T&, out: u8[>..]&) {
     out.push('{');
     var first = true;
     const for <Name, Acc> in fields<T> {

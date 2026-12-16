@@ -475,7 +475,7 @@ fn process_command_line(raw_line: const u8[:], s: HarnessScratch&) {
 fn main() {
     var scratch = HarnessScratch { .. };
     var line_buf: u8[>..] = [];
-    while true {
+    loop {
         line_buf.clear();
         guard read_line(line_buf) else { break; }
         process_command_line(line_buf[..], scratch);

@@ -5,6 +5,7 @@
 namespace wing_tls_internal;
 
 import std;
+import crypto.bignum.ec;
 import core;
 import .internal;
 import .asn1;
@@ -112,7 +113,8 @@ fn validate_x509_sig_alg_params(
     }
     if sig_oid == rfc::OID_ED25519[..] ||
         sig_oid == rfc::OID_SIG_ECDSA_SHA256[..] ||
-        sig_oid == rfc::OID_SIG_ECDSA_SHA384[..] {
+        sig_oid == rfc::OID_SIG_ECDSA_SHA384[..] ||
+        sig_oid == OID_SIG_ECDSA_SHA512[..] {
         return sig_alg_rem.cursor_len() == 0;
     }
     if sig_alg_rem.cursor_len() == 0 {
@@ -123,7 +125,9 @@ fn validate_x509_sig_alg_params(
     guard tls::get_any_asn1_element(sig_alg_rem, param_tag, param_val) && sig_alg_rem.cursor_len() == 0 else {
         return false;
     }
-    if sig_oid == rfc::OID_SIG_SHA256_RSA[..] || sig_oid == rfc::OID_SIG_SHA384_RSA[..] {
+    if sig_oid == rfc::OID_SIG_SHA256_RSA[..] ||
+        sig_oid == rfc::OID_SIG_SHA384_RSA[..] ||
+        sig_oid == OID_SIG_SHA512_RSA[..] {
         return param_tag == rfc::ASN1_TAG_NULL && param_val.cursor_len() == 0;
     }
     return true;
@@ -281,11 +285,85 @@ fn x509_verify_rsa_signature(
         }
         return tls::Alert.CloseNotify;
     }
+    if sig_oid == OID_SIG_SHA512_RSA[..] {
+        guard core::rsa_verify_core(n_be, e_be, tbs_data, sig_bytes, 512, false) else {
+            return err_alert;
+        }
+        return tls::Alert.CloseNotify;
+    }
     let eff_hash = if pss_hash_id != PSS_HASH_NONE { pss_hash_id } else { extract_tbs_pss_hash_id(tbs_data) };
     guard x509_verify_rsa_pss_by_hash(n_be, e_be, tbs_data, sig_bytes, eff_hash) else {
         return err_alert;
     }
     return tls::Alert.CloseNotify;
+}
+
+inline fn x509_hash_for_ecdsa_p256(sig_oid: const u8[:], tbs_data: const u8[:]) -> u8[32], bool {
+    var out: u8[32] = [0; 32];
+    if sig_oid == rfc::OID_SIG_ECDSA_SHA256[..] {
+        out = core::sha256(tbs_data);
+        return out, true;
+    }
+    if sig_oid == rfc::OID_SIG_ECDSA_SHA384[..] {
+        let h48 = core::sha384(tbs_data);
+        core::ct_copy_bytes(out[..], h48[..32]);
+        return out, true;
+    }
+    if sig_oid == OID_SIG_ECDSA_SHA512[..] {
+        let h64 = core::sha512(tbs_data);
+        core::ct_copy_bytes(out[..], h64[..32]);
+        return out, true;
+    }
+    return out, false;
+}
+
+inline fn x509_hash_for_ecdsa_p384(sig_oid: const u8[:], tbs_data: const u8[:]) -> u8[48], bool {
+    var out: u8[48] = [0; 48];
+    if sig_oid == rfc::OID_SIG_ECDSA_SHA256[..] {
+        let h32 = core::sha256(tbs_data);
+        core::ct_copy_bytes(out[16..48], h32[..]);
+        return out, true;
+    }
+    if sig_oid == rfc::OID_SIG_ECDSA_SHA384[..] {
+        out = core::sha384(tbs_data);
+        return out, true;
+    }
+    if sig_oid == OID_SIG_ECDSA_SHA512[..] {
+        let h64 = core::sha512(tbs_data);
+        core::ct_copy_bytes(out[..], h64[..48]);
+        return out, true;
+    }
+    return out, false;
+}
+
+fn x509_verify_ecdsa_cross_paired(
+    sig_oid:       const u8[:],
+    tbs_data:      const u8[:],
+    sig_bytes:     const u8[:],
+    parent_pubkey: const u8[:],
+    err_alert:     tls::Alert,
+) -> tls::Alert {
+    if parent_pubkey.len == 65 {
+        var raw_sig: u8[64] = [0; 64];
+        let digest, ok_h = x509_hash_for_ecdsa_p256(sig_oid, tbs_data);
+        guard ok_h &&
+            core::ecdsa_p256_decode_der_sig(sig_bytes, raw_sig) &&
+            bignum::ecdsa_verify_digest(core::C_P256, parent_pubkey, digest[..], raw_sig[..]) else {
+            return err_alert;
+        }
+        return tls::Alert.CloseNotify;
+    }
+    if parent_pubkey.len == 97 {
+        var raw_sig: u8[96] = [0; 96];
+        let digest, ok_h = x509_hash_for_ecdsa_p384(sig_oid, tbs_data);
+        guard ok_h &&
+            core::ecdsa_p384_decode_der_sig(sig_bytes, raw_sig) &&
+            bignum::ecdsa_verify_digest(core::C_P384, parent_pubkey, digest[..], raw_sig[..]) else {
+            return err_alert;
+        }
+        return tls::Alert.CloseNotify;
+    }
+    return err_alert;
 }
 
 fn x509_verify_signature_by_oid(
@@ -311,22 +389,15 @@ fn x509_verify_signature_by_oid(
         return tls::Alert.CloseNotify;
     }
 
-    if sig_oid == rfc::OID_SIG_ECDSA_SHA256[..] {
-        guard core::ecdsa_p256_verify_der(parent_pubkey, tbs_data, sig_bytes) else {
-            return err_alert;
-        }
-        return tls::Alert.CloseNotify;
-    }
-
-    if sig_oid == rfc::OID_SIG_ECDSA_SHA384[..] {
-        guard core::ecdsa_p384_verify_der(parent_pubkey, tbs_data, sig_bytes) else {
-            return err_alert;
-        }
-        return tls::Alert.CloseNotify;
+    if sig_oid == rfc::OID_SIG_ECDSA_SHA256[..] ||
+        sig_oid == rfc::OID_SIG_ECDSA_SHA384[..] ||
+        sig_oid == OID_SIG_ECDSA_SHA512[..] {
+        return x509_verify_ecdsa_cross_paired(sig_oid, tbs_data, sig_bytes, parent_pubkey, err_alert);
     }
 
     if sig_oid == rfc::OID_SIG_SHA256_RSA[..] ||
         sig_oid == rfc::OID_SIG_SHA384_RSA[..] ||
+        sig_oid == OID_SIG_SHA512_RSA[..] ||
         sig_oid == rfc::OID_SIG_RSASSA_PSS[..] {
         return x509_verify_rsa_signature(sig_oid, tbs_data, sig_bytes, parent_pubkey, err_alert, pss_hash_id);
     }

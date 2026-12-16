@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Deterministic zero-allocation DNS cache with TTL and Stale-While-Revalidate (RFC 1035 & RFC 5861).
-// Backed by an intrusive doubly-linked LRU list over a bounded 16-entry array.
+// Deterministic zero-allocation DNS cache with TTL, RFC 2308 negative caching, and SWR (RFC 1035, 2308, 5861).
+// Backed by an intrusive doubly-linked LRU list and monotonic `lru_tick` over a 128-entry array.
 namespace wing_dns;
 
 import std;
 import core;
 import rfc.dns;
 import .svcb;
+import .wire;
 import .internal;
 
 namespace core = wing_core;
 namespace dns_internal = wing_dns_internal;
 namespace rfc = wing_rfc;
 
-// ---- DNS Cache with TTL and Stale-While-Revalidate (RFC 1035 & RFC 5861) -
+// ---- DNS Cache with TTL, Negative Caching, and SWR (RFC 1035, 2308, 5861)
+
+const DNS_CACHE_CAPACITY: i64 = 128;
 
 enum CacheStatus {
     Fresh,   // Within TTL
@@ -24,86 +27,93 @@ enum CacheStatus {
 }
 
 struct CacheEntry {
-    domain:          u8[..255]        = [],
-    qtype:           u16              = rfc::DNS_QTYPE_A,
-    ipv4_hints:      u32[..8]         = [],
-    ipv6_hints:      u8[16][..8]      = [],
-    https_records:   HttpsRecord[..2] = [],
-    inserted_at_sec: i64              = 0,
-    ttl_sec:         u32              = 300,
-    stale_ttl_sec:   u32              = 86400, // 24-hour max stale grace period
-    valid:           bool             = false,
-    lru_prev:        i32              = -1,
-    lru_next:        i32              = -1,
+    domain:           u8[..255]        = [],
+    qtype:            u16              = rfc::DNS_QTYPE_A,
+    rcode:            u8               = rfc::DNS_RCODE_NOERROR,
+    is_negative:      bool             = false,
+    ipv4_hints:       u32[..8]         = [],
+    ipv6_hints:       u8[16][..8]      = [],
+    https_records:    HttpsRecord[..4] = [],
+    inserted_at_sec:  i64              = 0,
+    ttl_sec:          u32              = 300,
+    stale_ttl_sec:    u32              = 86400, // 24-hour max stale grace period
+    negative_ttl_sec: u32              = 0,     // RFC 2308: min(SOA RR TTL, SOA.MINIMUM)
+    valid:            bool             = false,
+    lru_tick:         u64              = 0,
+    lru_prev:         i32              = -1,
+    lru_next:         i32              = -1,
 }
 
 struct Cache {
-    entries:  CacheEntry[..16] = [],
-    lru_head: i32              = -1,
-    lru_tail: i32              = -1,
+    entries:   CacheEntry[..128] = [],
+    lru_clock: u64               = 0,
+    lru_head:  i32               = -1,
+    lru_tail:  i32               = -1,
 }
 
-// Looks up a cached entry by domain and query type, returning a zero-copy reference and status.
+// Looks up a cached entry (positive or RFC 2308 negative) by domain and query type (read-only).
 fn lookup(
     cache:   const Cache&,
     domain:  const u8[:],
     qtype:   u16,
     now_sec: i64,
 ) -> const CacheEntry?, CacheStatus {
-    guard domain.len > 0 && domain.len <= 255 else { return null, CacheStatus.Expired; }
-    for &e in cache.entries {
-        guard e.valid && e.qtype == qtype && e.domain.len == domain.len else { continue; }
-        guard e.domain[..].eq_ascii_fold(domain) else { continue; }
-        guard e.ttl_sec > 0 && now_sec >= e.inserted_at_sec else { return null, CacheStatus.Expired; }
-        let elapsed = (now_sec as u64) - (e.inserted_at_sec as u64);
-        let ttl_u64 = e.ttl_sec as u64;
-        if elapsed < ttl_u64 {
-            return e, CacheStatus.Fresh;
-        }
-        let total_ttl_u64 = ttl_u64 + e.stale_ttl_sec;
-        if elapsed < total_ttl_u64 {
-            return e, CacheStatus.Stale;
-        }
+    let slot, status = dns_internal::find_cache_slot(cache, domain, qtype, now_sec);
+    let idx: i64 = slot;
+    guard idx >= 0 && idx < cache.entries.len && status != CacheStatus.Expired else {
         return null, CacheStatus.Expired;
     }
-    return null, CacheStatus.Expired;
+    return cache.entries[idx], status;
 }
 
-// Inserts or refreshes a DNS cache entry, updating LRU recency or evicting the oldest entry.
-fn insert(cache: Cache&, entry: const CacheEntry&) {
-    for &cur, i in cache.entries {
-        let is_match = cur.valid &&
-            cur.qtype == entry.qtype &&
-            cur.domain.len == entry.domain.len &&
-            cur.domain[..].eq_ascii_fold(entry.domain[..]);
-        if is_match {
-            // RFC 1035 Section 4.1.3: Resource record format - zero TTL prohibits caching
-            if entry.ttl_sec == 0 {
-                dns_internal::detach_lru(cache, i as i32);
-                cur.valid = false;
-                return;
-            }
-            let prev = cur.lru_prev;
-            let next = cur.lru_next;
-            cur = entry;
-            cur.valid = true;
-            cur.lru_prev = prev;
-            cur.lru_next = next;
-            dns_internal::touch_lru(cache, i as i32);
-            return;
-        }
+// Looks up a cached entry (positive or RFC 2308 negative), updating `lru_tick` and LRU recency on hit.
+// Lazily invalidates expired matches.
+fn lookup_mut(
+    cache:   Cache&,
+    domain:  const u8[:],
+    qtype:   u16,
+    now_sec: i64,
+) -> const CacheEntry?, CacheStatus {
+    let slot, status = dns_internal::find_cache_slot(cache, domain, qtype, now_sec);
+    let idx: i64 = slot;
+    guard idx >= 0 && idx < cache.entries.len else { return null, CacheStatus.Expired; }
+    if status == CacheStatus.Expired {
+        dns_internal::detach_lru(cache, slot);
+        cache.entries[idx].valid = false;
+        return null, CacheStatus.Expired;
     }
-    guard entry.ttl_sec > 0 else { return; }
+    dns_internal::bump_cache_lru_tick(cache, slot);
+    return cache.entries[idx], status;
+}
+
+// Inserts or refreshes a DNS cache entry, updating `lru_tick` and evicting the LRU entry when full.
+fn insert(cache: Cache&, entry: const CacheEntry&) {
+    let eff_ttl = dns_internal::effective_entry_ttl(entry);
+    if eff_ttl == 0 {
+        // RFC 1035 Section 4.1.3 / RFC 2308 Section 5: zero TTL prohibits caching
+        dns_internal::invalidate_conflicting_cache_entries(cache, entry);
+        return;
+    }
+    dns_internal::invalidate_conflicting_cache_entries(cache, entry);
+
+    cache.lru_clock = core::add_sat_u64(cache.lru_clock, 1);
+    var norm = entry;
+    norm.valid = true;
+    norm.lru_tick = cache.lru_clock;
+    if norm.is_negative {
+        norm.ttl_sec = eff_ttl;
+        norm.negative_ttl_sec = eff_ttl;
+    }
 
     for &e, i in cache.entries {
         if !e.valid {
-            dns_internal::place_entry_at_tail(cache, i as i32, entry);
+            dns_internal::place_entry_at_tail(cache, i as i32, norm);
             return;
         }
     }
 
     let new_idx = cache.entries.len as i32;
-    if cache.entries.try_push(entry) {
+    if cache.entries.try_push(norm) {
         dns_internal::init_slot_at_tail(cache, new_idx);
         return;
     }
@@ -114,5 +124,83 @@ fn insert(cache: Cache&, entry: const CacheEntry&) {
         0
     };
     dns_internal::detach_lru(cache, victim_idx);
-    dns_internal::place_entry_at_tail(cache, victim_idx, entry);
+    dns_internal::place_entry_at_tail(cache, victim_idx, norm);
+}
+
+// Inserts an RFC 2308 negative cache entry (NXDOMAIN or NODATA) with TTL = min(soa_rr_ttl, soa_minimum).
+fn insert_negative(
+    cache:       Cache&,
+    domain:      const u8[:],
+    qtype:       u16,
+    rcode:       u8,
+    soa_rr_ttl:  u32,
+    soa_minimum: u32,
+    now_sec:     i64,
+) -> bool {
+    guard domain.len > 0 && domain.len <= 255 else { return false; }
+    let valid_rcode = rcode == rfc::DNS_RCODE_NXDOMAIN || rcode == rfc::DNS_RCODE_NOERROR;
+    guard valid_rcode else { return false; }
+    let neg_ttl = min(soa_rr_ttl, soa_minimum);
+    guard neg_ttl > 0 else { return false; }
+
+    var entry = CacheEntry {
+        qtype:            qtype,
+        rcode:            rcode,
+        is_negative:      true,
+        inserted_at_sec:  now_sec,
+        ttl_sec:          neg_ttl,
+        stale_ttl_sec:    0,
+        negative_ttl_sec: neg_ttl,
+        valid:            true,
+        ..
+    };
+    guard entry.domain.try_set(domain) else { return false; }
+    insert(cache, entry);
+    return true;
+}
+
+// Caches a parsed DNS response (positive A/AAAA/HTTPS or RFC 2308 NXDOMAIN/NODATA negative).
+fn cache_response(cache: Cache&, resp: const Response&, now_sec: i64) -> bool {
+    guard resp.is_response && !resp.truncated && resp.qname.len > 0 &&
+        resp.extended_rcode == resp.rcode else {
+        return false;
+    }
+    let has_positive_rr = resp.a_records.len > 0 || resp.aaaa_records.len > 0 ||
+        resp.https_records.len > 0 || resp.svcb_records.len > 0 ||
+        resp.txt_records.len > 0 || resp.srv_records.len > 0 ||
+        resp.mx_records.len > 0 || resp.ns_records.len > 0 ||
+        resp.ptr_records.len > 0 || resp.soa_records.len > 0;
+    let is_nodata = resp.rcode == rfc::DNS_RCODE_NOERROR &&
+        (resp.answer_count == 0 || (!resp.has_terminal_answer && !has_positive_rr));
+    if resp.rcode == rfc::DNS_RCODE_NXDOMAIN || is_nodata {
+        guard !resp.has_error_cname && resp.has_negative_ttl && resp.negative_ttl_sec > 0 else {
+            return false;
+        }
+        return insert_negative(
+            cache, resp.qname[..], resp.qtype, resp.rcode,
+            resp.negative_ttl_sec, resp.negative_ttl_sec, now_sec,
+        );
+    }
+    guard resp.rcode == rfc::DNS_RCODE_NOERROR && resp.min_ttl_sec > 0 else { return false; }
+    var entry = CacheEntry {
+        qtype:           resp.qtype,
+        rcode:           resp.rcode,
+        is_negative:     false,
+        inserted_at_sec: now_sec,
+        ttl_sec:         resp.min_ttl_sec,
+        valid:           true,
+        ..
+    };
+    guard entry.domain.try_set(resp.qname[..]) else { return false; }
+    for ip4 in resp.a_records {
+        guard entry.ipv4_hints.try_push(ip4) else { return false; }
+    }
+    for ip6 in resp.aaaa_records {
+        guard entry.ipv6_hints.try_push(ip6) else { return false; }
+    }
+    for &hr in resp.https_records {
+        guard entry.https_records.try_push(hr) else { return false; }
+    }
+    insert(cache, entry);
+    return true;
 }

@@ -85,6 +85,8 @@ struct ReactorAccelRuntime {
     slot_close_after_tx:   bool[2048]                    = [false; 2048],
     slot_quarantined:      bool[2048]                    = [false; 2048],
     slot_tx_buf_id:        i16[2048]                     = [-1; 2048],
+    slot_uring_tx_rem_len: i64[2048]                     = [0; 2048],
+    slot_uring_tx_gen:     u16[2048]                     = [0; 2048],
     tx_small_free:         i16[256]                      = [0; 256],
     tx_small_free_len:     i32                           = 0,
     tx_large_free:         i16[64]                       = [0; 64],
@@ -204,6 +206,8 @@ fn alloc_uring_tx_buf(accel: ReactorAccelRuntime&, need_len: i64) -> i16, i64 {
 
 fn release_uring_tx_buf(accel: ReactorAccelRuntime&, slot: i64) {
     guard slot >= 0 && slot < REACTOR_ACCEL_SLOTS else { return; }
+    accel.slot_uring_tx_rem_len[slot] = 0;
+    accel.slot_uring_tx_gen[slot] = 0;
     let bid = accel.slot_tx_buf_id[slot];
     guard bid >= 0 else { return; }
     accel.slot_tx_buf_id[slot] = -1;
@@ -637,25 +641,47 @@ fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: 
 }
 
 // Flushes cork aggregation buffer to connection via bounded non-blocking send loop.
-inline fn reactor_drain_cork_wire(conn: i64, wire: const u8[:]) -> bool {
-    var sent_total: i64 = 0;
-    var retries:    i32 = 0;
+// Drains `wire` non-blockingly into `conn` without sleeping or busy-spinning.
+// Sets `sent_out` to total bytes written before hitting EAGAIN or error.
+// Returns 0 on complete write, -2 on EAGAIN, or -1 on fatal socket error.
+inline fn reactor_drain_cork_wire_nb(conn: i64, wire: const u8[:], sent_out: i64&) -> i32 {
+    var pos: i64 = 0;
+    defer sent_out = pos;
     let wire_len = wire.len;
-    while sent_total < wire_len {
-        guard sent_total >= 0 && sent_total < wire.len else { break; }
-        let sent = tcp_send(conn, wire[sent_total..]);
+    while pos < wire_len {
+        guard pos >= 0 && pos < wire.len else { break; }
+        let sent = tcp_send(conn, wire[pos..]);
         if sent > 0 {
-            sent_total += sent;
-            retries = 0;
+            pos += sent;
             continue;
         }
-        guard sent == -2 && retries < 2000 else { return false; }
-        retries += 1;
-        if retries > 512 {
-            sleep_ms(1);
+        if sent == -2 {
+            return -2;
+        }
+        return -1;
+    }
+    return 0;
+}
+
+inline fn reactor_drain_cork_wire(conn: i64, wire: const u8[:]) -> bool {
+    var pos:           i64 = 0;
+    var stall_retries: i64 = 0;
+    for _ in 64 {
+        guard pos >= 0 && pos <= wire.len else { return false; }
+        if pos == wire.len { return true; }
+        var sent_out: i64 = 0;
+        let rc = reactor_drain_cork_wire_nb(conn, wire[pos..], sent_out);
+        if rc == 0 { return true; }
+        if rc != -2 { return false; }
+        if sent_out > 0 && sent_out <= wire.len - pos {
+            pos += sent_out;
+            stall_retries = 0;
+        } else {
+            stall_retries += 1;
+            guard stall_retries <= 8 else { return false; }
         }
     }
-    return true;
+    return pos == wire.len;
 }
 
 inline fn queue_rio_tx_close(accel: ReactorAccelRuntime&, s: i64) -> bool {
@@ -731,6 +757,7 @@ inline fn try_coalesce_staged_uring_tx(accel: ReactorAccelRuntime&, slot: i64, w
     }
     copy_bytes_to_slab(accel.slab[dst_off..dst_end], wire);
     accel.uring_sqe_batch[match_idx].len = new_len as u32;
+    accel.slot_uring_tx_rem_len[slot] = new_len;
     return true;
 }
 
@@ -756,12 +783,25 @@ inline fn try_submit_uring_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64,
         if reactor_queue_uring_sqe(accel, sqe) {
             accel.slot_tx_buf_id[slot] = tx_bid;
             accel.slot_tx_inflight[slot] = true;
+            accel.slot_uring_tx_rem_len[slot] = wire.len;
+            accel.slot_uring_tx_gen[slot] = accel.slot_gen[slot];
             return true;
         }
     }
     accel.slot_tx_buf_id[slot] = tx_bid;
     release_uring_tx_buf(accel, slot);
     return false;
+}
+
+// Attempts non-blocking async submission via RIO or io_uring without synchronous send fallback.
+// Returns true only when `wire` was accepted asynchronously into the driver ring.
+fn reactor_submit_accel_async_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64, wire: const u8[:]) -> bool {
+    guard slot >= 0 && slot < REACTOR_ACCEL_SLOTS && !accel.slot_quarantined[slot] else { return false; }
+    if accel.mode == ReactorAccelMode.Rio && accel.slot_rio_rq[slot] != 0 {
+        return net_internal::reactor_submit_rio_tx(accel, slot, wire);
+    }
+    let can_uring = accel.mode == ReactorAccelMode.IoUring && accel.uring_fd >= 0;
+    return can_uring && try_submit_uring_tx(accel, slot, conn, wire);
 }
 
 fn reactor_submit_accel_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64, wire: const u8[:]) -> bool {

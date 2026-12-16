@@ -31,6 +31,8 @@ const H1_FLAG_HAS_CL:          u16 = 1 << 2;
 const H1_FLAG_HAS_TE:          u16 = 1 << 3;
 const H1_FLAG_CONN_CLOSE:      u16 = 1 << 4;
 const H1_FLAG_CONN_KEEP_ALIVE: u16 = 1 << 5;
+const H1_FLAG_TE_CHUNKED:      u16 = 1 << 6;
+const H1_FLAG_TE_NON_CHUNKED:  u16 = 1 << 7;
 
 enum ParseStatus {
     Complete,
@@ -74,6 +76,13 @@ struct ResponseView {
 
 // ---- Bounded Buffer Helpers (Zero core.ufcs / core.crypto Dependency) -------
 
+inline fn buf_append(dst: u8[>..]&, src: const u8[:]) -> bool {
+    let max_cap = MAX_H1_HEAD_BYTES + MAX_H1_BODY_BYTES;
+    guard src.len >= 0 && core::add_sat_i64(dst.len, src.len) <= max_cap else { return false; }
+    dst.append(src);
+    return true;
+}
+
 inline fn buf_append<B>(dst: B&, src: const u8[:]) -> bool {
     guard dst.len >= 0 && src.len >= 0 && core::add_sat_i64(dst.len, src.len) <= dst.cap else {
         return false;
@@ -82,9 +91,22 @@ inline fn buf_append<B>(dst: B&, src: const u8[:]) -> bool {
     return true;
 }
 
+inline fn buf_push(dst: u8[>..]&, item: u8) -> bool {
+    guard dst.len >= 0 && dst.len < MAX_H1_HEAD_BYTES + MAX_H1_BODY_BYTES else { return false; }
+    dst.push(item);
+    return true;
+}
+
 inline fn buf_push<B, T>(dst: B&, item: T) -> bool {
     guard dst.len >= 0 && dst.len < dst.cap else { return false; }
     dst.push(item);
+    return true;
+}
+
+inline fn buf_set(dst: u8[>..]&, src: const u8[:]) -> bool {
+    guard src.len >= 0 && src.len <= MAX_H1_HEAD_BYTES + MAX_H1_BODY_BYTES else { return false; }
+    dst.clear();
+    dst.append(src);
     return true;
 }
 
@@ -114,11 +136,46 @@ fn is_valid_field_value(s: const u8[:]) -> bool {
     return true;
 }
 
-// RFC 9112 Section 3.2: Request Target - visible ASCII excluding '#', '\', and malformed '%XX' triplets.
+inline fn absolute_target_scheme_len(target: const u8[:]) -> i64 {
+    if core::starts_with_fold(target, "http://") { return 7; }
+    if core::starts_with_fold(target, "https://") { return 8; }
+    return 0;
+}
+
+// RFC 9112 Section 3.2.3: authority-form (`host:port`) for CONNECT requests.
+fn is_valid_authority_target(target: const u8[:]) -> bool {
+    guard target.len >= 3 && core::is_valid_http_host_header(target) else { return false; }
+    if target[0] == '[' {
+        let close_idx = core::index_of_byte(target, ']');
+        let colon_idx = close_idx + 1;
+        guard close_idx > 1 && colon_idx >= 0 && colon_idx < target.len && colon_idx + 1 < target.len else {
+            return false;
+        }
+        return target[colon_idx] == ':';
+    }
+    let col = core::index_of_byte(target, ':');
+    return col > 0 && col + 1 < target.len;
+}
+
+// RFC 9112 Section 3.2.2: absolute-form (`http://host[:port][path][?query]`).
+fn is_valid_absolute_target(target: const u8[:]) -> bool {
+    let scheme_len = absolute_target_scheme_len(target);
+    guard scheme_len > 0 && scheme_len < target.len else { return false; }
+    let rest = target[scheme_len..];
+    let sl = core::index_of_byte(rest, '/');
+    let qm = core::index_of_byte(rest, '?');
+    var auth_end = rest.len;
+    if sl >= 0 && sl < auth_end { auth_end = sl; }
+    if qm >= 0 && qm < auth_end { auth_end = qm; }
+    guard auth_end > 0 && auth_end <= rest.len else { return false; }
+    let auth = rest[..auth_end];
+    guard auth[auth_end - 1] != ':' else { return false; }
+    return core::is_valid_http_host_header(auth);
+}
+
+// RFC 9112 Section 3.2: Request Target - origin-form, absolute-form, authority-form, and asterisk-form.
 fn is_valid_request_target(target: const u8[:], method: const u8[:]) -> bool {
     guard target.len > 0 else { return false; }
-    let valid_start = target[0] == '/' || (target.len == 1 && target[0] == '*' && method == "OPTIONS");
-    guard valid_start else { return false; }
     for b, i in target {
         guard b >= 0x21 && b <= 0x7E && b != '#' && b != '\\' else { return false; }
         if b == '%' {
@@ -128,7 +185,10 @@ fn is_valid_request_target(target: const u8[:], method: const u8[:]) -> bool {
             guard valid_pct else { return false; }
         }
     }
-    return true;
+    if target[0] == '/' { return method != "CONNECT"; }
+    if target.len == 1 && target[0] == '*' { return method == "OPTIONS"; }
+    if method == "CONNECT" { return is_valid_authority_target(target); }
+    return is_valid_absolute_target(target);
 }
 
 // Checks whether `s` contains any bare CR or bare LF not paired as `\r\n`.
@@ -306,29 +366,147 @@ fn record_request_header_line(
     return apply_request_framing_header(name, trimmed, req);
 }
 
-// RFC 9112 Section 6.2: Content-Length - validates numeric length, smuggling absence, and duplicates.
+// Parses a single decimal Content-Length item (RFC 9112 Section 6.2).
+//
+// Example:
+//   head = " 1024 "
+//   returns: 1024, ParseStatus.Complete
+inline fn parse_cl_piece(head: const u8[:]) -> i64, ParseStatus {
+    let piece = core::trim_lws(head);
+    guard piece.len > 0 else { return 0, ParseStatus.BadRequest; }
+    let cl_u, ok_u = core::parse_u64_dec(piece);
+    guard ok_u else { return 0, ParseStatus.BadRequest; }
+    guard cl_u <= (MAX_H1_BODY_BYTES as u64) else { return 0, ParseStatus.PayloadTooLarge; }
+    return cl_u as i64, ParseStatus.Complete;
+}
+
+// RFC 9112 Section 6.2: Content-Length - validates single or identical comma-folded lengths and duplicates.
 fn apply_content_length_header(val: const u8[:], flags: u16&, content_length: i64&) -> ParseStatus {
     guard (flags & H1_FLAG_HAS_TE) == 0 else { return ParseStatus.BadRequest; }
-    let cl_u, ok_u = core::parse_u64_dec(val);
-    guard ok_u else { return ParseStatus.BadRequest; }
-    guard cl_u <= (MAX_H1_BODY_BYTES as u64) else { return ParseStatus.PayloadTooLarge; }
-    let cl_i = cl_u as i64;
-    if (flags & H1_FLAG_HAS_CL) != 0 {
-        guard content_length == cl_i else { return ParseStatus.BadRequest; }
+    guard val.len > 0 && val[0] != ',' && val[val.len - 1] != ',' else {
+        return ParseStatus.BadRequest;
+    }
+    var rem = val;
+    var has_first = false;
+    var first_cl: i64 = 0;
+    while rem.len > 0 {
+        let head, tail, has_comma = core::split_once_byte(rem, ',');
+        let cl_i, st = parse_cl_piece(head);
+        guard st == ParseStatus.Complete else { return st; }
+        if !has_first {
+            first_cl = cl_i;
+            has_first = true;
+        } else if cl_i != first_cl {
+            return ParseStatus.BadRequest;
+        }
+        if !has_comma { break; }
+        rem = tail;
+    }
+    guard has_first else { return ParseStatus.BadRequest; }
+    if (flags & H1_FLAG_HAS_CL) != 0 && content_length != first_cl {
+        return ParseStatus.BadRequest;
     }
     flags = flags | H1_FLAG_HAS_CL;
-    content_length = cl_i;
+    content_length = first_cl;
     return ParseStatus.Complete;
 }
 
-// RFC 9112 Section 6.1: Transfer-Encoding - rejects TE+CL conflicts, HTTP/1.0 TE, and unknown codings.
+inline fn is_known_non_chunked_coding(name: const u8[:]) -> bool {
+    return core::eq_ascii_fold(name, "gzip") ||
+        core::eq_ascii_fold(name, "deflate") ||
+        core::eq_ascii_fold(name, "compress") ||
+        core::eq_ascii_fold(name, "br") ||
+        core::eq_ascii_fold(name, "zstd") ||
+        core::eq_ascii_fold(name, "identity");
+}
+
+fn is_valid_h1_transfer_params(params: const u8[:]) -> bool {
+    var rem = params;
+    while rem.len > 0 {
+        let head, tail, has_semi = core::split_once_unquoted_byte(rem, ';');
+        let p_str = core::trim_lws(head);
+        guard p_str.len > 0 else { return false; }
+        let k_raw, v_raw, has_eq = core::split_once_byte(p_str, '=');
+        let k = core::trim_lws(k_raw);
+        let v = core::trim_lws(v_raw);
+        guard has_eq && is_valid_token(k) && v.len > 0 else { return false; }
+        var v_pos: i64 = 0;
+        guard scan_chunk_ext_val(v, v_pos) && v_pos == v.len else { return false; }
+        if !has_semi { break; }
+        rem = tail;
+    }
+    return true;
+}
+
+fn is_valid_h1_transfer_coding(coding: const u8[:]) -> bool, bool, bool {
+    guard coding.len > 0 else { return false, false, false; }
+    let semi = core::find_unquoted_byte(coding, ';');
+    guard semi >= 0 && semi <= coding.len else { return false, false, false; }
+    let name = core::trim_lws(coding[..semi]);
+    guard is_valid_token(name) else { return false, false, false; }
+    if core::eq_ascii_fold(name, "chunked") {
+        return semi == coding.len, true, false;
+    }
+    guard is_known_non_chunked_coding(name) else { return false, false, false; }
+    let non_ident = !core::eq_ascii_fold(name, "identity");
+    if semi < coding.len {
+        return is_valid_h1_transfer_params(coding[semi + 1..]), false, non_ident;
+    }
+    return true, false, non_ident;
+}
+
+inline fn record_te_coding_piece(
+    head:            const u8[:],
+    seen_chunked:    bool&,
+    last_is_chunked: bool&,
+    has_non_ident:   bool&,
+) -> bool {
+    let piece = core::trim_lws(head);
+    let ok_c, is_ch, non_ident = is_valid_h1_transfer_coding(piece);
+    guard ok_c else { return false; }
+    if is_ch {
+        guard !seen_chunked else { return false; }
+        seen_chunked = true;
+        last_is_chunked = true;
+    } else {
+        last_is_chunked = false;
+        if non_ident {
+            has_non_ident = true;
+        }
+    }
+    return true;
+}
+
+// RFC 9112 Section 6.1: Transfer-Encoding - supports stacked codings, rejects TE+CL, HTTP/1.0 TE, and non-final chunked.
 fn apply_transfer_encoding_header(val: const u8[:], flags: u16&) -> ParseStatus {
-    // RFC 9112 §6.3: Reject duplicate Transfer-Encoding or Transfer-Encoding alongside Content-Length / HTTP/1.0.
-    guard (flags & H1_FLAG_HAS_TE) == 0 && (flags & H1_FLAG_HAS_CL) == 0 && (flags & H1_FLAG_HTTP10) == 0 else {
+    guard (flags & H1_FLAG_HAS_CL) == 0 && (flags & H1_FLAG_HTTP10) == 0 else {
         return ParseStatus.BadRequest;
     }
-    guard core::eq_ascii_fold(val, "chunked") else { return ParseStatus.BadRequest; }
+    guard (flags & H1_FLAG_TE_CHUNKED) == 0 else { return ParseStatus.BadRequest; }
+    let trimmed = core::trim_lws(val);
+    guard trimmed.len > 0 && trimmed[0] != ',' && trimmed[trimmed.len - 1] != ',' else {
+        return ParseStatus.BadRequest;
+    }
+    var rem = trimmed;
+    var seen_chunked = false;
+    var last_is_chunked = false;
+    var has_non_ident = false;
+    while rem.len > 0 {
+        let head, tail, has_comma = core::split_once_unquoted_byte(rem, ',');
+        guard record_te_coding_piece(head, seen_chunked, last_is_chunked, has_non_ident) else {
+            return ParseStatus.BadRequest;
+        }
+        if !has_comma { break; }
+        rem = tail;
+    }
+    if seen_chunked && !last_is_chunked { return ParseStatus.BadRequest; }
     flags = flags | H1_FLAG_HAS_TE;
+    if last_is_chunked {
+        flags = flags | H1_FLAG_TE_CHUNKED;
+    }
+    if has_non_ident {
+        flags = flags | H1_FLAG_TE_NON_CHUNKED;
+    }
     return ParseStatus.Complete;
 }
 
@@ -467,7 +645,107 @@ fn parse_chunk_size_and_ext(line: const u8[:]) -> i64, ParseStatus {
     return parsed as i64, ParseStatus.Complete;
 }
 
-// Parses one RFC 9112 Section 7.1 chunk at `src[cursor..]`, advancing `cursor` past its trailing CRLF.
+// RFC 9112 Section 7.1.2: Chunked Trailer Section - rejects framing, routing, auth, and conditional fields.
+inline fn is_disallowed_h1_trailer_field(name: const u8[:]) -> bool {
+    guard name.len > 0 && name[0] != ':' else { return true; }
+    return match name.len {
+        2 => core::eq_ascii_fold(name, "te"),
+        3 => core::eq_ascii_fold(name, "age"),
+        4 => core::eq_ascii_fold(name, "host") || core::eq_ascii_fold(name, "vary") ||
+            core::eq_ascii_fold(name, "date"),
+        5 => core::eq_ascii_fold(name, "range"),
+        6 => core::eq_ascii_fold(name, "expect") || core::eq_ascii_fold(name, "pragma") ||
+            core::eq_ascii_fold(name, "cookie"),
+        7 => core::eq_ascii_fold(name, "trailer") || core::eq_ascii_fold(name, "upgrade") ||
+            core::eq_ascii_fold(name, "warning") || core::eq_ascii_fold(name, "expires"),
+        8 => core::eq_ascii_fold(name, "location") || core::eq_ascii_fold(name, "if-match") ||
+            core::eq_ascii_fold(name, "if-range"),
+        10 => core::eq_ascii_fold(name, "connection") || core::eq_ascii_fold(name, "keep-alive") ||
+            core::eq_ascii_fold(name, "set-cookie"),
+        11 => core::eq_ascii_fold(name, "retry-after"),
+        12 => core::eq_ascii_fold(name, "max-forwards") || core::eq_ascii_fold(name, "content-type"),
+        13 => core::eq_ascii_fold(name, "authorization") || core::eq_ascii_fold(name, "cache-control") ||
+            core::eq_ascii_fold(name, "content-range") || core::eq_ascii_fold(name, "if-none-match"),
+        14 => core::eq_ascii_fold(name, "content-length"),
+        16 => core::eq_ascii_fold(name, "proxy-connection") || core::eq_ascii_fold(name, "www-authenticate") ||
+            core::eq_ascii_fold(name, "content-encoding"),
+        17 => core::eq_ascii_fold(name, "transfer-encoding") || core::eq_ascii_fold(name, "if-modified-since"),
+        18 => core::eq_ascii_fold(name, "proxy-authenticate"),
+        19 => core::eq_ascii_fold(name, "proxy-authorization") || core::eq_ascii_fold(name, "if-unmodified-since"),
+        _ => false,
+    };
+}
+
+inline fn validate_chunk_trailer_line(t_line: const u8[:]) -> bool {
+    let col = core::index_of_byte(t_line, ':');
+    guard col > 0 && col < t_line.len else { return false; }
+    let t_name = t_line[..col];
+    guard is_valid_token(t_name) && !is_disallowed_h1_trailer_field(t_name) else {
+        return false;
+    }
+    let t_val = core::trim_lws(t_line[col + 1..]);
+    return is_valid_field_value(t_val);
+}
+
+// Scans one strict CRLF-terminated line at the start of `rem`, rejecting bare CR/LF.
+//
+// Example:
+//   rem = "5;ext=1\r\nhello"
+//   returns: "5;ext=1", 9, ParseStatus.Complete
+inline fn scan_strict_crlf_line(rem: const u8[:]) -> const u8[:], i64, ParseStatus {
+    let crlf = core::find_crlf(rem);
+    if crlf < 0 {
+        let check_slice, _ = core::strip_suffix(rem, "\r");
+        if has_bare_cr_or_lf(check_slice) { return "", 0, ParseStatus.BadRequest; }
+        return "", 0, ParseStatus.Incomplete;
+    }
+    guard crlf <= rem.len else { return "", 0, ParseStatus.BadRequest; }
+    let line = rem[..crlf];
+    guard !has_bare_cr_or_lf(line) else { return "", 0, ParseStatus.BadRequest; }
+    let next_off = core::add_sat_i64(crlf, 2);
+    guard next_off > crlf && next_off <= rem.len else { return "", 0, ParseStatus.Incomplete; }
+    return line, next_off, ParseStatus.Complete;
+}
+
+// Parses an RFC 9112 Section 7.1.2 trailer-section (`*( field-line CRLF ) CRLF`) starting right after `0\r\n`.
+// Returns `(consumed_bytes, ParseStatus)`.
+//
+// Example:
+//   after_hdr = "X-Checksum: abc\r\n\r\n"
+//   returns: 19, ParseStatus.Complete
+fn parse_chunk_trailer_section(after_hdr: const u8[:]) -> i64, ParseStatus {
+    if after_hdr.len >= 2 && after_hdr[0] == '\r' && after_hdr[1] == '\n' {
+        return 2, ParseStatus.Complete;
+    }
+    var t_pos:   i64 = 0;
+    var t_count: i64 = 0;
+    while t_pos >= 0 && t_pos < after_hdr.len {
+        let t_line, step, line_st = scan_strict_crlf_line(after_hdr[t_pos..]);
+        guard line_st == ParseStatus.Complete else { return 0, line_st; }
+        t_pos = core::add_sat_i64(t_pos, step);
+        if t_line.len == 0 {
+            return t_pos, ParseStatus.Complete;
+        }
+        guard validate_chunk_trailer_line(t_line) else { return 0, ParseStatus.BadRequest; }
+        t_count = core::add_sat_i64(t_count, 1);
+        guard t_count <= MAX_H1_HEADERS && t_pos <= MAX_H1_HEAD_BYTES else {
+            return 0, ParseStatus.HeadersTooLarge;
+        }
+    }
+    return 0, ParseStatus.Incomplete;
+}
+
+inline fn verify_chunk_trailing_crlf(after_hdr: const u8[:], chunk_sz: i64) -> ParseStatus {
+    guard chunk_sz > 0 && chunk_sz <= after_hdr.len else { return ParseStatus.Incomplete; }
+    let trail = after_hdr[chunk_sz..];
+    if trail.len > 0 && trail[0] != '\r' { return ParseStatus.BadRequest; }
+    guard trail.len >= 2 else { return ParseStatus.Incomplete; }
+    guard trail[0] == '\r' && trail[1] == '\n' else { return ParseStatus.BadRequest; }
+    return ParseStatus.Complete;
+}
+
+// Parses one RFC 9112 Section 7.1 chunk at `src[cursor..]`, advancing `cursor` past its trailing CRLF
+// (or past the terminal trailer-section and CRLF for the `0` chunk).
 // Returns `(data_start, data_end, Complete)`; `data_start == data_end` signals the terminal `0\r\n` chunk.
 // Leaves `cursor` unchanged when returning a non-Complete status.
 //
@@ -478,26 +756,21 @@ fn parse_next_chunk_span(src: const u8[:], cursor: i64&) -> i64, i64, ParseStatu
     let pos = cursor;
     guard pos >= 0 && pos < src.len else { return 0, 0, ParseStatus.Incomplete; }
     let rem = src[pos..];
-    let crlf = core::find_crlf(rem);
-    if crlf < 0 {
-        let check_slice, _ = core::strip_suffix(rem, "\r");
-        if has_bare_cr_or_lf(check_slice) { return 0, 0, ParseStatus.BadRequest; }
-        return 0, 0, ParseStatus.Incomplete;
-    }
-    guard crlf <= rem.len else { return 0, 0, ParseStatus.BadRequest; }
-    let line = rem[..crlf];
-    guard !has_bare_cr_or_lf(line) else { return 0, 0, ParseStatus.BadRequest; }
+    let line, hdr_end, line_st = scan_strict_crlf_line(rem);
+    guard line_st == ParseStatus.Complete else { return 0, 0, line_st; }
     let chunk_sz, sz_st = parse_chunk_size_and_ext(line);
     guard sz_st == ParseStatus.Complete else { return 0, 0, sz_st; }
-    let hdr_end = core::add_sat_i64(crlf, 2);
-    guard hdr_end > crlf && hdr_end <= rem.len else { return 0, 0, ParseStatus.Incomplete; }
+    guard hdr_end >= 0 && hdr_end <= rem.len else { return 0, 0, ParseStatus.BadRequest; }
     let after_hdr = rem[hdr_end..];
-    guard chunk_sz >= 0 && chunk_sz <= after_hdr.len else { return 0, 0, ParseStatus.Incomplete; }
-    let trail = after_hdr[chunk_sz..];
-    if trail.len > 0 && trail[0] != '\r' { return 0, 0, ParseStatus.BadRequest; }
-    guard trail.len >= 2 else { return 0, 0, ParseStatus.Incomplete; }
-    guard trail[0] == '\r' && trail[1] == '\n' else { return 0, 0, ParseStatus.BadRequest; }
     let data_start = core::add_sat_i64(pos, hdr_end);
+    if chunk_sz == 0 {
+        let tr_len, tr_st = parse_chunk_trailer_section(after_hdr);
+        guard tr_st == ParseStatus.Complete else { return 0, 0, tr_st; }
+        cursor = core::add_sat_i64(data_start, tr_len);
+        return data_start, data_start, ParseStatus.Complete;
+    }
+    let tr_st = verify_chunk_trailing_crlf(after_hdr, chunk_sz);
+    guard tr_st == ParseStatus.Complete else { return 0, 0, tr_st; }
     let data_end = core::add_sat_i64(data_start, chunk_sz);
     cursor = core::add_sat_i64(data_end, 2);
     return data_start, data_end, ParseStatus.Complete;
@@ -547,6 +820,43 @@ fn decode_chunked_body<B>(raw_chunked: const u8[:], out: B&) -> i64, ParseStatus
     return 0, ParseStatus.Incomplete;
 }
 
+// Extracts origin-relative `path` and `query` slices from a validated request target.
+//
+// Example:
+//   target = "http://example.com/users/42?role=admin", method = "GET"
+//   returns: path = "/users/42", query = "role=admin"
+fn extract_target_path_query(
+    target:    const u8[:],
+    method:    const u8[:],
+    path_out:  const u8[:]&,
+    query_out: const u8[:]&,
+) {
+    if method == "CONNECT" || (target.len == 1 && target[0] == '*') {
+        path_out = target;
+        query_out = "";
+        return;
+    }
+    let scheme_len = absolute_target_scheme_len(target);
+    if scheme_len > 0 && scheme_len <= target.len {
+        let rest = target[scheme_len..];
+        let sl = core::index_of_byte(rest, '/');
+        let qm = core::index_of_byte(rest, '?');
+        if sl >= 0 && sl < rest.len && (qm < 0 || sl < qm) {
+            let p, q, _ = core::split_once_byte(rest[sl..], '?');
+            path_out = p;
+            query_out = q;
+            return;
+        }
+        path_out = "/";
+        let q_off = qm + 1;
+        query_out = if qm >= 0 && q_off >= 0 && q_off <= rest.len { rest[q_off..] } else { "" };
+        return;
+    }
+    let p, q, _ = core::split_once_byte(target, '?');
+    path_out = p;
+    query_out = q;
+}
+
 // Parses the HTTP/1.x request line (`METHOD SP target SP HTTP/1.x`) into `req`.
 //
 // Example:
@@ -573,9 +883,7 @@ fn parse_request_line(line: const u8[:], req: RequestView&) -> bool {
     guard ver == "HTTP/1.1" || ver == "HTTP/1.0" else { return false; }
     req.method = method;
     req.target = target;
-    let path, query, _ = core::split_once_byte(target, '?');
-    req.path = path;
-    req.query = query;
+    extract_target_path_query(target, method, req.path, req.query);
     if ver == "HTTP/1.0" {
         req.flags = req.flags | H1_FLAG_HTTP10;
     }
@@ -627,6 +935,33 @@ fn resolve_request_body_bounds(wire: const u8[:], body_start: i64, req: RequestV
     return total, ParseStatus.Complete;
 }
 
+// Parses the request line, header lines, Host presence, and final-chunked TE check for `head`.
+//
+// Example:
+//   wire = "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n", hdr_end = 37
+//   returns: ParseStatus.Complete
+fn decode_request_head_block(wire: const u8[:], head: const u8[:], hdr_end: i64, req: RequestView&) -> ParseStatus {
+    let rl_end = core::find_crlf(head);
+    if rl_end < 0 {
+        guard parse_request_line(head, req) else { return ParseStatus.BadRequest; }
+    } else {
+        guard rl_end <= head.len && parse_request_line(head[..rl_end], req) else {
+            return ParseStatus.BadRequest;
+        }
+        let h_st = collect_request_headers(wire, core::add_sat_i64(rl_end, 2), hdr_end, req);
+        guard h_st == ParseStatus.Complete else { return h_st; }
+    }
+    // RFC 9112 Section 3.2: Request Target - HTTP/1.1 requests MUST include a Host header field.
+    guard (req.flags & H1_FLAG_HTTP10) != 0 || (req.flags & H1_FLAG_HAS_HOST) != 0 else {
+        return ParseStatus.BadRequest;
+    }
+    // RFC 9112 Section 6.3: If Transfer-Encoding is present in a request, chunked MUST be final.
+    if (req.flags & H1_FLAG_HAS_TE) != 0 {
+        guard (req.flags & H1_FLAG_TE_CHUNKED) != 0 else { return ParseStatus.BadRequest; }
+    }
+    return ParseStatus.Complete;
+}
+
 // Parses a raw HTTP/1.1 request directly into a zero-copy `RequestView` over `wire` (RFC 9112).
 // Returns `(RequestView, bytes_consumed, ParseStatus)`. Zero copies on request path, headers, or body.
 //
@@ -651,21 +986,9 @@ fn parse_request_view(wire: const u8[:]) -> RequestView, i64, ParseStatus {
     let head = wire[..hdr_end];
     guard !has_bare_cr_or_lf(head) else { return empty, 0, ParseStatus.BadRequest; }
 
-    let rl_end = core::find_crlf(head);
     var req = RequestView { raw: wire, .. };
-    if rl_end < 0 {
-        guard parse_request_line(head, req) else { return empty, 0, ParseStatus.BadRequest; }
-    } else {
-        guard rl_end <= head.len && parse_request_line(head[..rl_end], req) else {
-            return empty, 0, ParseStatus.BadRequest;
-        }
-        let h_st = collect_request_headers(wire, core::add_sat_i64(rl_end, 2), hdr_end, req);
-        guard h_st == ParseStatus.Complete else { return empty, 0, h_st; }
-    }
-    // RFC 9112 Section 3.2: Request Target - HTTP/1.1 requests MUST include a Host header field.
-    guard (req.flags & H1_FLAG_HTTP10) != 0 || (req.flags & H1_FLAG_HAS_HOST) != 0 else {
-        return empty, 0, ParseStatus.BadRequest;
-    }
+    let head_st = decode_request_head_block(wire, head, hdr_end, req);
+    guard head_st == ParseStatus.Complete else { return empty, 0, head_st; }
     let total, b_st = resolve_request_body_bounds(wire, body_start, req);
     guard b_st == ParseStatus.Complete else { return empty, 0, b_st; }
     return req, total, ParseStatus.Complete;
@@ -714,9 +1037,17 @@ fn write_body(res: ResponseView&, chunk: const u8[:]) -> bool {
     return buf_append(res.body_buf, chunk);
 }
 
+inline fn is_forbidden_response_extra_header(name: const u8[:]) -> bool {
+    return core::eq_ascii_fold(name, "content-length") ||
+        core::eq_ascii_fold(name, "transfer-encoding") ||
+        core::eq_ascii_fold(name, "host");
+}
+
 // Appends a validated header line (`Name: Value\r\n`) to `res.extra_hdrs`. Rolls back on overflow.
+// Rejects framing/routing headers (`Content-Length`, `Transfer-Encoding`, `Host`) to prevent smuggling.
 fn add_header(res: ResponseView&, name: const u8[:], val: const u8[:]) -> bool {
     guard is_valid_token(name) && is_valid_field_value(val) else { return false; }
+    guard !is_forbidden_response_extra_header(name) else { return false; }
     let saved_len = res.extra_hdrs.len;
     var committed = false;
     defer if !committed { res.extra_hdrs.resize(saved_len); };

@@ -8,7 +8,9 @@ namespace wing_wire;
 import std;
 import core;
 import rfc.http;
+import http.early_hints;
 import http.headers;
+import http.headers.chunked;
 import http.headers.chunked_fsm;
 import http.request;
 import http.response;
@@ -49,7 +51,7 @@ fn stream_send_all<Io>(io: Io&, data: const u8[:]) -> bool {
     return off >= data.len;
 }
 
-fn format_h1_stream_target(url_val: const core::Url&, out: u8[..4096]&) -> bool {
+fn format_h1_stream_target<B>(url_val: const core::Url&, out: B&) -> bool {
     let p = url_val.pathname();
     if p.len == 0 {
         guard out.try_append("/") else { return false; }
@@ -66,11 +68,13 @@ fn format_h1_stream_target(url_val: const core::Url&, out: u8[..4096]&) -> bool 
 fn read_h1_stream_response_head<Io>(
     io:         Io&,
     timeout_ms: u32,
-    rx_buf:     u8[..16384]&,
+    rx_buf:     u8[..65536]&,
     out_status: u16&,
     out_hdrs:   http::HeaderMap&,
 ) -> i64, bool {
-    for _ in 64 {
+    let start = core::monotonic_now();
+    let tmo_i64: i64 = timeout_ms;
+    loop {
         if rx_buf.len > 0 {
             let body_off, err = decode_h1_response_head(rx_buf[..], out_status, out_hdrs);
             if err == http::HeaderParseError.None {
@@ -79,21 +83,42 @@ fn read_h1_stream_response_head<Io>(
             guard err == http::HeaderParseError.Incomplete else { return 0, false; }
         }
         guard rx_buf.len < rx_buf.cap else { return 0, false; }
+        var step_tmo = timeout_ms;
+        if tmo_i64 > 0 {
+            let elapsed_ms = core::duration_since(core::monotonic_now(), start).as_millis();
+            guard elapsed_ms < tmo_i64 else { return 0, false; }
+            step_tmo = max(1, min(tmo_i64, tmo_i64 - elapsed_ms)) as u32;
+        }
         let avail = rx_buf.cap - rx_buf.len;
         var chunk: u8[4096] = [0; 4096];
         let want = min(avail, chunk.len);
-        let n = core::stream_recv(io, chunk[..want], timeout_ms) as i64;
+        let n = core::stream_recv(io, chunk[..want], step_tmo) as i64;
         guard n > 0 && n <= want && rx_buf.try_append(chunk[..n]) else { return 0, false; }
     }
     return 0, false;
 }
 
+fn append_h1_stream_early_hints(hdrs: const http::HeaderMap&, out_hints: http::EarlyHintsResponse&) {
+    var tmp_links: http::EarlyHintLink[..8] = [];
+    for &e in hdrs.entries {
+        guard http::entry_name(hdrs, e).eq_ascii_fold("link") else { continue; }
+        tmp_links.clear();
+        if http::parse_link_header(http::entry_value(hdrs, e), tmp_links) {
+            for &lk in tmp_links {
+                guard out_hints.links.try_push(lk) else { break; }
+                out_hints.is_valid = true;
+            }
+        }
+    }
+}
+
 fn read_h1_stream_final_head<Io>(
-    io:         Io&,
-    timeout_ms: u32,
-    rx_buf:     u8[..16384]&,
-    out_status: u16&,
-    out_hdrs:   http::HeaderMap&,
+    io:              Io&,
+    timeout_ms:      u32,
+    rx_buf:          u8[..65536]&,
+    out_status:      u16&,
+    out_hdrs:        http::HeaderMap&,
+    out_early_hints: http::EarlyHintsResponse&,
 ) -> i64, bool {
     // RFC 9110 Section 15.2: Skip up to 8 interim 1xx responses (excluding 101 Switching Protocols).
     for _ in 8 {
@@ -101,6 +126,13 @@ fn read_h1_stream_final_head<Io>(
         let body_off, ok = read_h1_stream_response_head(io, timeout_ms, rx_buf, out_status, out_hdrs);
         guard ok else { return 0, false; }
         if out_status >= 100 && out_status <= 199 && out_status != 101 {
+            guard !http::has_header(out_hdrs, "Transfer-Encoding") &&
+                  !http::has_header(out_hdrs, "Content-Length") else {
+                return 0, false;
+            }
+            if out_status == (rfc::STATUS_EARLY_HINTS as u16) {
+                append_h1_stream_early_hints(out_hdrs, out_early_hints);
+            }
             rx_buf.compact_wire_buffer(body_off);
             continue;
         }
@@ -133,47 +165,86 @@ fn read_h1_stream_body_fixed<Io>(
     return true;
 }
 
+inline fn append_chunked_trailer_step(
+    is_tr:       bool,
+    tr_start:    i64,
+    consumed:    i64,
+    remaining:   const u8[:],
+    trailer_buf: u8[..4096]&,
+) -> bool {
+    if is_tr && consumed > 0 {
+        return consumed <= remaining.len && trailer_buf.try_append(remaining[..consumed]);
+    }
+    if tr_start >= 0 && tr_start < consumed && consumed <= remaining.len {
+        return trailer_buf.try_append(remaining[tr_start..consumed]);
+    }
+    return true;
+}
+
+inline fn finalize_chunked_trailers_if_done(
+    st:           http_internal::ChunkFsmStatus,
+    trailer_buf:  const u8[..4096]&,
+    out_trailers: http::HeaderMap&,
+) -> http_internal::ChunkFsmStatus {
+    guard st == http_internal::ChunkFsmStatus.Complete && trailer_buf.len > 0 else {
+        return st;
+    }
+    var tr_cur: i64 = 0;
+    let tr_err = http::parse_chunked_trailers_with_out(trailer_buf[..], tr_cur, out_trailers);
+    return if tr_err == http::ChunkedDecodeError.None { st } else { http_internal::ChunkFsmStatus.Error };
+}
+
 fn feed_h1_chunked_slice(
-    dec:      http_internal::ChunkFsmDecoder&,
-    src:      const u8[:],
-    out_body: u8[>..]&,
+    dec:          http_internal::ChunkFsmDecoder&,
+    src:          const u8[:],
+    out_body:     u8[>..]&,
+    trailer_buf:  u8[..4096]&,
+    out_trailers: http::HeaderMap&,
 ) -> http_internal::ChunkFsmStatus {
     let slen = src.len;
     var pos: i64 = 0;
     while pos < slen {
-        let st, consumed, payload = http_internal::chunk_fsm_feed(dec, src[pos..]);
+        let is_tr = (dec.state & 0x1000000000000000) != 0;
+        let remaining = src[pos..];
+        let raw_st, consumed, payload = http_internal::chunk_fsm_feed(dec, remaining);
+        guard append_chunked_trailer_step(is_tr, dec.last_trailer_start, consumed, remaining, trailer_buf) else {
+            return http_internal::ChunkFsmStatus.Error;
+        }
         if payload.len > 0 {
-            guard out_body.len + payload.len <= H1_STREAM_MAX_BODY_BYTES else {
+            guard core::add_sat_i64(out_body.len, payload.len) <= H1_STREAM_MAX_BODY_BYTES else {
                 return http_internal::ChunkFsmStatus.Error;
             }
             out_body.append(payload);
         }
+        let st = finalize_chunked_trailers_if_done(raw_st, trailer_buf, out_trailers);
         if st == http_internal::ChunkFsmStatus.Complete || st == http_internal::ChunkFsmStatus.Error {
             return st;
         }
         guard consumed > 0 else { return http_internal::ChunkFsmStatus.Error; }
-        pos += consumed;
+        pos = core::add_sat_i64(pos, consumed);
     }
     return http_internal::ChunkFsmStatus.NeedMore;
 }
 
 fn read_h1_stream_body_chunked<Io>(
-    io:         Io&,
-    timeout_ms: u32,
-    initial:    const u8[:],
-    out_body:   u8[>..]&,
+    io:           Io&,
+    timeout_ms:   u32,
+    initial:      const u8[:],
+    out_body:     u8[>..]&,
+    out_trailers: http::HeaderMap&,
 ) -> bool {
     var dec = http_internal::new_chunk_fsm_decoder();
+    var trailer_buf: u8[..4096] = [];
     if initial.len > 0 {
-        let st0 = feed_h1_chunked_slice(dec, initial, out_body);
+        let st0 = feed_h1_chunked_slice(dec, initial, out_body, trailer_buf, out_trailers);
         if st0 == http_internal::ChunkFsmStatus.Complete { return true; }
         guard st0 != http_internal::ChunkFsmStatus.Error else { return false; }
     }
     var buf: u8[4096] = [0; 4096];
-    while true {
+    loop {
         let n = core::stream_recv(io, buf[..], timeout_ms);
         guard n > 0 else { return false; }
-        let st = feed_h1_chunked_slice(dec, buf[..n], out_body);
+        let st = feed_h1_chunked_slice(dec, buf[..n], out_body, trailer_buf, out_trailers);
         if st == http_internal::ChunkFsmStatus.Complete { return true; }
         guard st != http_internal::ChunkFsmStatus.Error else { return false; }
     }
@@ -191,7 +262,7 @@ fn read_h1_stream_body_eof<Io>(
         out_body.append(initial);
     }
     var buf: u8[4096] = [0; 4096];
-    while true {
+    loop {
         let n = core::stream_recv(io, buf[..], timeout_ms);
         if n == 0 { return true; }
         guard n > 0 && out_body.len + n <= H1_STREAM_MAX_BODY_BYTES else { return false; }
@@ -208,10 +279,111 @@ inline fn is_h1_bodyless_response(method: const u8[:], status: u16) -> bool {
         || (status >= 100 && status <= 199);
 }
 
-inline fn has_chunked_final_transfer_coding(te_str: const u8[:]) -> bool {
-    let _, tail, has_comma = te_str.rsplit_once_byte(',');
-    let last = if has_comma { tail.trim_lws() } else { te_str.trim_lws() };
-    return last.eq_ascii_fold("chunked");
+fn collect_stream_te_header(headers: const http::HeaderMap&, out_te: u8[..256]&) -> bool {
+    for &hdr in headers.entries {
+        guard http::entry_name(headers, hdr).eq_ascii_fold("transfer-encoding") else { continue; }
+        let val = http::entry_value(headers, hdr).trim_lws();
+        guard val.len > 0 else { return false; }
+        if out_te.len > 0 {
+            guard out_te.try_append(", ") else { return false; }
+        }
+        guard out_te.try_append(val) else { return false; }
+    }
+    return out_te.len > 0;
+}
+
+fn classify_stream_te_codings(te: const u8[:]) -> i32 {
+    let trimmed = te.trim_lws();
+    guard trimmed.len > 0 && !core::starts_with(trimmed, ",") && !core::ends_with(trimmed, ",") else {
+        return 0;
+    }
+    var rem = trimmed;
+    var seen_chunked = false;
+    var last_chunked = false;
+    while rem.len > 0 {
+        let head, tail, has_comma = rem.split_once_unquoted_byte(',');
+        let piece = head.trim_lws();
+        guard piece.len > 0 && http::is_valid_transfer_coding(piece) else { return 0; }
+        let tok_raw, _, has_semi = piece.split_once_unquoted_byte(';');
+        last_chunked = tok_raw.trim_lws().eq_ascii_fold("chunked");
+        if last_chunked {
+            guard !has_semi && !seen_chunked else { return 0; }
+            seen_chunked = true;
+        }
+        if !has_comma { break; }
+        rem = tail;
+    }
+    return if last_chunked { 1 } else { 2 };
+}
+
+fn validate_stream_content_length(headers: const http::HeaderMap&) -> u64, bool {
+    var found = false;
+    var first_val: u64 = 0;
+    for &hdr in headers.entries {
+        guard http::entry_name(headers, hdr).eq_ascii_fold("content-length") else { continue; }
+        let val = http::entry_value(headers, hdr).trim_lws();
+        let parsed, ok = val.parse_u64_dec();
+        guard ok && parsed <= (H1_STREAM_MAX_BODY_BYTES as u64) else { return 0, false; }
+        if !found {
+            first_val = parsed;
+            found = true;
+        } else {
+            guard parsed == first_val else { return 0, false; }
+        }
+    }
+    return first_val, found;
+}
+
+fn read_h1_stream_framed_body<Io>(
+    t:        H1StreamTransport<Io>&,
+    res:      http::Response&,
+    leftover: const u8[:],
+) -> core::LayerVerdict {
+    let has_te = http::has_header(res.headers, "Transfer-Encoding");
+    let has_cl = http::has_header(res.headers, "Content-Length");
+    // RFC 9112 Section 6.3: Reject HTTP/1.0 Transfer-Encoding or conflicting TE + Content-Length.
+    if has_te {
+        guard !has_cl && res.headers.http_minor > 0 else {
+            return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_HEAD };
+        }
+        var te_combined: u8[..256] = [];
+        guard collect_stream_te_header(res.headers, te_combined) else {
+            return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_HEAD };
+        }
+        let te_mode = classify_stream_te_codings(te_combined[..]);
+        guard te_mode != 0 else {
+            return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_HEAD };
+        }
+        if te_mode == 1 {
+            guard read_h1_stream_body_chunked(t.io, t.timeout_ms, leftover, res.body, res.trailers) else {
+                res.body.clear();
+                res.trailers.clear();
+                return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BODY_TRUNC };
+            }
+            let head_te, _, has_comma = te_combined[..].rsplit_once_byte(',');
+            let rem_te = head_te.trim_lws();
+            if has_comma && rem_te.len > 0 && !rem_te.eq_ascii_fold("identity") {
+                http::set_header(res.headers, "Transfer-Encoding", rem_te);
+            } else {
+                http::remove_header_by_name(res.headers, "transfer-encoding");
+            }
+            return core::LayerVerdict.Continue;
+        }
+    } else if has_cl {
+        let cl_val, ok_cl = validate_stream_content_length(res.headers);
+        guard ok_cl else { return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_HEAD }; }
+        guard read_h1_stream_body_fixed(t.io, t.timeout_ms, leftover, cl_val as i64, res.body) else {
+            res.body.clear();
+            return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BODY_TRUNC };
+        }
+        return core::LayerVerdict.Continue;
+    }
+
+    guard read_h1_stream_body_eof(t.io, t.timeout_ms, leftover, res.body) else {
+        res.body.clear();
+        return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BODY_TRUNC };
+    }
+    return core::LayerVerdict.Continue;
 }
 
 // Encodes `req` over `t.io` and decodes the HTTP/1.1 response into `res` (RFC 9112 Section 6.3).
@@ -224,13 +396,13 @@ fn send_exchange<Io>(
     guard url_err == core::UrlParseError.None else {
         return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_URL };
     }
-    var target: u8[..4096] = [];
-    var host:   u8[..280]  = [];
+    var target: u8[>..]   = [];
+    var host:   u8[..280] = [];
     core::format_outgoing_host(url_val, host);
     guard host.len > 0 && format_h1_stream_target(url_val, target) else {
         return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_URL };
     }
-    var wire_req: u8[..16384] = [];
+    var wire_req: u8[>..] = [];
     guard encode_h1_request(
         req.method[..], target[..], host[..], req.headers, req.body[..], H1HeaderFilterMode.PreserveAll, wire_req,
     ) else {
@@ -240,11 +412,15 @@ fn send_exchange<Io>(
         return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_IO_SEND };
     }
 
-    var rx_buf: u8[..16384] = [];
+    var rx_buf: u8[..65536] = [];
     var status: u16         = 0;
     res.headers.clear();
+    res.trailers.clear();
     res.body.clear();
-    let body_off, ok_head = read_h1_stream_final_head(t.io, t.timeout_ms, rx_buf, status, res.headers);
+    res.early_hints = http::EarlyHintsResponse { .. };
+    let body_off, ok_head = read_h1_stream_final_head(
+        t.io, t.timeout_ms, rx_buf, status, res.headers, res.early_hints,
+    );
     guard ok_head else {
         return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_HEAD };
     }
@@ -252,35 +428,5 @@ fn send_exchange<Io>(
     if is_h1_bodyless_response(req.method[..], status) {
         return core::LayerVerdict.Continue;
     }
-
-    let te_str = http::get_header(res.headers, "Transfer-Encoding").trim_lws();
-    if te_str.len > 0 {
-        guard has_chunked_final_transfer_coding(te_str) else {
-            return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_HEAD };
-        }
-        guard read_h1_stream_body_chunked(t.io, t.timeout_ms, rx_buf[body_off..], res.body) else {
-            res.body.clear();
-            return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BODY_TRUNC };
-        }
-        return core::LayerVerdict.Continue;
-    }
-
-    let cl_str = http::get_header(res.headers, "Content-Length").trim_lws();
-    if cl_str.len > 0 {
-        let cl_val, ok_cl = cl_str.parse_u64_dec();
-        guard ok_cl && cl_val <= (H1_STREAM_MAX_BODY_BYTES as u64) else {
-            return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BODY_TRUNC };
-        }
-        guard read_h1_stream_body_fixed(t.io, t.timeout_ms, rx_buf[body_off..], cl_val as i64, res.body) else {
-            res.body.clear();
-            return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BODY_TRUNC };
-        }
-        return core::LayerVerdict.Continue;
-    }
-
-    guard read_h1_stream_body_eof(t.io, t.timeout_ms, rx_buf[body_off..], res.body) else {
-        res.body.clear();
-        return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BODY_TRUNC };
-    }
-    return core::LayerVerdict.Continue;
+    return read_h1_stream_framed_body(t, res, rx_buf[body_off..]);
 }

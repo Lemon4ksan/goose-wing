@@ -79,9 +79,62 @@ inline fn match_media_specificity(pattern: const u8[:], candidate: const u8[:]) 
     return if ps.eq_ascii_fold(c_sub.trim_lws()) { 3 } else { 0 };
 }
 
+inline fn strip_optional_dquotes(v: const u8[:]) -> const u8[:] {
+    let vt = v.trim_lws();
+    if vt.len >= 2 && vt[0] == '"' && vt[vt.len - 1] == '"' {
+        return vt[1..vt.len - 1];
+    }
+    return vt;
+}
+
+inline fn candidate_has_media_param(
+    cand_params: const u8[:],
+    key:         const u8[:],
+    val:         const u8[:],
+) -> bool {
+    let want_v = strip_optional_dquotes(val);
+    var rem = cand_params;
+    while rem.len > 0 {
+        let head, tail, has_semi = rem.split_once_unquoted_byte(';');
+        rem = if has_semi { tail } else { "" };
+        let p = head.trim_lws();
+        if p.len == 0 { continue; }
+        let ck, cv, has_eq = p.split_once_byte('=');
+        if has_eq && ck.trim_lws().eq_ascii_fold(key) {
+            return strip_optional_dquotes(cv) == want_v;
+        }
+    }
+    return false;
+}
+
+inline fn match_media_params_and_q(pat_params: const u8[:], cand_params: const u8[:]) -> i32, i32, bool {
+    var matched_params: i32 = 0;
+    var rem = pat_params;
+    while rem.len > 0 {
+        let head, tail, has_semi = rem.split_once_unquoted_byte(';');
+        rem = if has_semi { tail } else { "" };
+        let p = head.trim_lws();
+        if p.len == 0 { continue; }
+        let k_raw, v_raw, has_eq = p.split_once_byte('=');
+        guard has_eq else { return 0, 0, false; }
+        let k = k_raw.trim_lws();
+        let v = v_raw.trim_lws();
+        if k.eq_ascii_fold("q") {
+            let q, ok = parse_qvalue_token(v);
+            guard ok else { return 0, 0, false; }
+            return q, matched_params, true;
+        }
+        guard candidate_has_media_param(cand_params, k, v) else { return 0, 0, false; }
+        matched_params += 1;
+    }
+    return rfc::QVALUE_MAX_MILLITHS, matched_params, true;
+}
+
 fn score_accept_candidate(accept_hdr: const u8[:], cand: const u8[:]) -> i32, u8 {
     var cand_spec: u8  = 0;
     var cand_q:    i32 = -1;
+    let _, cand_params_raw, cand_has_semi = cand.split_once_unquoted_byte(';');
+    let cand_params = if cand_has_semi { cand_params_raw } else { "" };
     var rem = accept_hdr;
     while rem.len > 0 {
         let item, rest, has_comma = rem.split_once_unquoted_byte(',');
@@ -89,10 +142,14 @@ fn score_accept_candidate(accept_hdr: const u8[:], cand: const u8[:]) -> i32, u8
         let trimmed = item.trim_lws();
         if trimmed.len == 0 { continue; }
         let media_range, params, has_semi = trimmed.split_once_unquoted_byte(';');
-        let spec = match_media_specificity(media_range, cand);
-        if spec == 0 { continue; }
-        let q, ok = parse_qvalue_milliths(if has_semi { params } else { "" });
+        let base_spec = match_media_specificity(media_range, cand);
+        if base_spec == 0 { continue; }
+        let q, matched_params, ok = match_media_params_and_q(
+            if has_semi { params } else { "" },
+            cand_params,
+        );
         if !ok { continue; }
+        let spec = min((base_spec as i64) * 32 + min(matched_params, 31), 255) as u8;
         if spec > cand_spec || (spec == cand_spec && q > cand_q) {
             cand_spec = spec;
             cand_q = q;
@@ -155,8 +212,17 @@ fn score_encoding_candidate(accept_enc: const u8[:], cand: const u8[:]) -> i32, 
     return cand_q, cand_spec;
 }
 
+inline fn find_identity_offer(supported: const (const u8[:])[:]) -> const u8[:] {
+    for &offer in supported {
+        if offer.eq_ascii_fold("identity") {
+            return offer;
+        }
+    }
+    return "";
+}
+
 // RFC 9110 Section 12.5.3: Accept-Encoding - Selects the preferred content coding (`zstd`, `br`, `gzip`)
-// from `supported` according to client quality weights and `*` wildcard rules.
+// from `supported` according to client quality weights, `*` wildcard rules, and implicit `identity`.
 //
 // Example:
 //   accept_enc = "gzip;q=1.0, br;q=0.5, zstd;q=0"
@@ -166,7 +232,10 @@ fn negotiate_encoding(
     accept_enc: const u8[:],
     supported:  const (const u8[:])[:],
 ) -> const u8[:] {
-    guard accept_enc.trim_lws().len > 0 && supported.len > 0 else { return ""; }
+    guard supported.len > 0 else { return ""; }
+    if accept_enc.trim_lws().len == 0 {
+        return find_identity_offer(supported);
+    }
     var best_idx:  i64 = -1;
     var best_q:    i32 = 0;
     var best_spec: u8  = 0;
@@ -179,7 +248,17 @@ fn negotiate_encoding(
             best_spec = cand_spec;
         }
     }
-    return if best_idx >= 0 { supported[best_idx] } else { "" };
+    if best_idx >= 0 {
+        return supported[best_idx];
+    }
+    let id_offer = find_identity_offer(supported);
+    if id_offer.len > 0 {
+        let id_q, id_spec = score_encoding_candidate(accept_enc, "identity");
+        if id_spec == 0 || id_q > 0 {
+            return id_offer;
+        }
+    }
+    return "";
 }
 
 inline fn match_language_specificity(rng: const u8[:], cand: const u8[:]) -> u8 {

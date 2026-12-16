@@ -185,7 +185,13 @@ fn bind_headers<T>(
             let name_ok = http_internal::normalize_field_to_header_name(Name, hdr_name);
             let raw_val = if name_ok { get_header(headers, hdr_name[..]) } else { "" };
             let prop = if name_ok { hdr_name[..] } else { Name };
-            let ok_hdr = name_ok && raw_val.len > 0 && out.Acc.query_parse(raw_val);
+            let ok_hdr = if !name_ok {
+                false
+            } else if raw_val.len == 0 {
+                reset_field_val(out.Acc)
+            } else {
+                bind_present_field_val(out.Acc, raw_val)
+            };
             let loc = ValidationLocation.Header;
             let ok_chk = check_field(vp, ok_hdr, loc, prop, "invalid_header", "missing or invalid request header");
             all_ok = all_ok && ok_chk;
@@ -256,7 +262,11 @@ fn bind_cookies<T>(
     const for <Name, Acc> in fields<T> {
         if !(vp.abort_early && !all_ok) {
             let raw_val, found = http_internal::find_raw_cookie_value(cookie_hdr, Name);
-            let ok_c = found && out.Acc.query_parse(raw_val);
+            let ok_c = if !found {
+                reset_field_val(out.Acc)
+            } else {
+                bind_present_field_val(out.Acc, raw_val)
+            };
             if !check_field(vp, ok_c, ValidationLocation.Cookie, Name, "invalid_cookie", "missing or invalid cookie") {
                 all_ok = false;
             }
@@ -277,19 +287,65 @@ inline fn is_json_body_field<T>(out: const T&, key: const u8[:]) -> bool {
     return matched;
 }
 
-fn bind_json_object_members<T>(
-    reader: json::Reader&,
-    out:    T&,
-    vp:     ValidationProblem&,
+fn mark_json_body_field_seen<T>(out: const T&, key: const u8[:], seen_fields: bool[>..]&) {
+    var fidx: i64 = 0;
+    const for <Name, Acc> in fields<T> {
+        let _ = out.Acc;
+        if fidx < seen_fields.len && key == Name {
+            seen_fields[fidx] = true;
+        }
+        fidx += 1;
+    }
+}
+
+fn check_missing_required_json_fields<T>(
+    out:         T&,
+    seen_fields: const bool[>..]&,
+    vp:          ValidationProblem&,
 ) -> bool {
+    var all_ok = true;
+    var fidx: i64 = 0;
+    const for <Name, Acc> in fields<T> {
+        if fidx < seen_fields.len && !seen_fields[fidx] &&
+            field_ingest_source_kind(out.Acc) == INGEST_SRC_JSON_BODY {
+            let is_opt = reset_field_val(out.Acc);
+            if !is_opt {
+                let loc = ValidationLocation.Body;
+                let msg = "missing required JSON field";
+                let ok_chk = check_field(vp, false, loc, Name, "missing_required_field", msg);
+                all_ok = all_ok && ok_chk;
+            }
+        }
+        fidx += 1;
+    }
+    return all_ok;
+}
+
+fn bind_json_object_members<T>(
+    reader:      json::Reader&,
+    out:         T&,
+    vp:          ValidationProblem&,
+    require_req: bool = false,
+) -> bool {
+    var seen_fields: bool[>..] = [];
+    if require_req {
+        const for <Name, Acc> in fields<T> {
+            let _ = Name;
+            let _ = out.Acc;
+            seen_fields.push(false);
+        }
+    }
     let has_more, ok_b = json_obj_begin(reader);
-    guard ok_b && has_more else { return true; }
+    guard ok_b else { return false; }
+    if !has_more {
+        return !require_req || check_missing_required_json_fields(out, seen_fields, vp);
+    }
     var all_ok = true;
     var key_buf: u8[>..] = [];
     var seen = JsonKeyTable { .. };
     loop {
         key_buf.clear();
-        guard json_obj_read_key(reader, key_buf) else { return all_ok; }
+        guard json_obj_read_key(reader, key_buf) else { return false; }
         guard record_unique_json_key(seen, key_buf[..]) else {
             json::fail(reader, "duplicate object key");
             let _ = http_internal::record_field_error(
@@ -297,25 +353,33 @@ fn bind_json_object_members<T>(
             );
             return false;
         }
-        if is_json_body_field(out, key_buf[..]) && !(vp.abort_early && !all_ok) {
-            if !http_internal::bind_json_member(key_buf[..], reader, out, vp) {
+        if is_json_body_field(out, key_buf[..]) {
+            if require_req {
+                mark_json_body_field_seen(out, key_buf[..], seen_fields);
+            }
+            if !(vp.abort_early && !all_ok) && !http_internal::bind_json_member(key_buf[..], reader, out, vp) {
                 all_ok = false;
             }
         } else {
             skip_json_value_strict(reader);
         }
         let more, ok_n = json_obj_next_or_end(reader);
-        guard ok_n && more else { return all_ok; }
+        guard ok_n else { return false; }
+        if !more { break; }
+    }
+    if require_req && !(vp.abort_early && !all_ok) {
+        if !check_missing_required_json_fields(out, seen_fields, vp) {
+            all_ok = false;
+        }
     }
     return all_ok;
 }
 
-// Binds a JSON object payload from `json_bytes` into `out` and records field errors in `vp`.
-// Rolls back `out` on any syntax or field validation error.
-fn bind_json<T>(
-    json_bytes: const u8[:],
-    out:        T&,
-    vp:         ValidationProblem&,
+fn bind_json_impl<T>(
+    json_bytes:  const u8[:],
+    out:         T&,
+    vp:          ValidationProblem&,
+    require_req: bool,
 ) -> bool {
     let saved = copy(out);
     defer zeroize_struct_secrets(saved);
@@ -337,7 +401,7 @@ fn bind_json<T>(
         return false;
     }
     var reader = json::reader(json_bytes);
-    var all_ok = bind_json_object_members(reader, out, vp);
+    var all_ok = bind_json_object_members(reader, out, vp, require_req);
     if !json::finish(reader) {
         if all_ok {
             let _ = http_internal::record_field_error(
@@ -349,6 +413,25 @@ fn bind_json<T>(
     guard all_ok else { return false; }
     committed = true;
     return true;
+}
+
+// Binds a JSON object payload from `json_bytes` into `out` and records field errors in `vp`.
+// Rolls back `out` on any syntax or field validation error.
+fn bind_json<T>(
+    json_bytes: const u8[:],
+    out:        T&,
+    vp:         ValidationProblem&,
+) -> bool {
+    return bind_json_impl(json_bytes, out, vp, false);
+}
+
+// Binds a JSON object payload from `json_bytes` into `out`, rejecting missing required fields.
+fn bind_json_strict<T>(
+    json_bytes: const u8[:],
+    out:        T&,
+    vp:         ValidationProblem&,
+) -> bool {
+    return bind_json_impl(json_bytes, out, vp, true);
 }
 
 // ---- multi-source DTO ingestion (Path, Query, Header, Cookie, Bearer, ClientIp, JSON body) ----
@@ -640,8 +723,27 @@ fn ingest_dto<T>(
     }
 
     if has_body_fields && !(vp.abort_early && !all_ok) {
-        let ok_b = bind_json(req.body[..], out, vp);
+        let ok_b = bind_json_impl(req.body[..], out, vp, true);
         all_ok = all_ok && ok_b;
+    }
+
+    if all_ok && !check_dto_valid(out) {
+        var recorded_field = false;
+        const for <Name, Acc> in fields<T> {
+            if !check_field_is_valid(out.Acc) {
+                let loc = ValidationLocation.Body;
+                let _ = check_field(vp, false, loc, Name, "validation_failed", "field validation failed");
+                recorded_field = true;
+            }
+        }
+        if !recorded_field {
+            let code_s = dto_validation_code(out);
+            let err_code = if code_s.len > 0 { code_s } else { "validation_failed" };
+            let _ = http_internal::record_field_error(
+                vp, ValidationLocation.Body, "$", "DTO validation failed", err_code,
+            );
+        }
+        all_ok = false;
     }
 
     guard all_ok else {
@@ -662,6 +764,10 @@ fn wing_dto::json_encode<B>(v: const dto::NonEmpty<B>&, out: u8[>..]&) {
     http::encode_json_field_val(v.val, out);
 }
 
+fn wing_dto::encode_json_field_unredacted<B>(v: const dto::NonEmpty<B>&, out: u8[>..]&) {
+    http::encode_field_unredacted_val(v.val, out);
+}
+
 fn wing_dto::json_decode<B>(dst: dto::NonEmpty<B>&, r: json::Reader&) {
     http::decode_json_field_val(dst.val, r);
     if r.error.len == 0 && dst.val.len == 0 {
@@ -679,6 +785,10 @@ fn wing_dto::query_format<B, Out>(v: const dto::NonEmpty<B>&, out: Out&) -> bool
 
 fn wing_dto::json_encode<T>(v: const dto::Positive<T>&, out: u8[>..]&) {
     http::encode_json_field_val(v.val, out);
+}
+
+fn wing_dto::encode_json_field_unredacted<T>(v: const dto::Positive<T>&, out: u8[>..]&) {
+    http::encode_field_unredacted_val(v.val, out);
 }
 
 fn wing_dto::json_decode<T>(dst: dto::Positive<T>&, r: json::Reader&) {

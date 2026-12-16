@@ -73,10 +73,6 @@ fn ends_with_dot_suffix(domain: const u8[:], suffix: const u8[:]) -> bool {
     return ok && prefix.len > 0 && prefix[prefix.len - 1] == '.';
 }
 
-inline fn has_domain_suffix(domain: const u8[:], suffix: const u8[:]) -> bool {
-    return domain == suffix || ends_with_dot_suffix(domain, suffix);
-}
-
 // Extracts the eTLD+1 label slice for `domain` given a matched suffix of length `base_len`.
 //
 // Example:
@@ -92,250 +88,54 @@ fn extract_plus_one_label(domain: const u8[:], base_len: i64) -> const u8[:], bo
     return domain[start..], true;
 }
 
-// Extracts a wildcard-matched domain suffix (e.g. for *.ck or *.kawasaki.jp).
-//
-// Example:
-//   domain = "foo.bar.kawasaki.jp", base_rule = "kawasaki.jp"
-//   appends: "bar.kawasaki.jp"
-fn extract_wildcard_suffix<B>(domain: const u8[:], base_rule: const u8[:], out: B&) -> bool {
-    let label, _ = extract_plus_one_label(domain, base_rule.len);
-    guard out.try_append(label) else {
-        out.clear();
-        return false;
-    }
-    return true;
-}
-
-enum PslMatch {
-    NoMatch,
-    Matched,
-    Overflow,
-}
-
-struct PslException {
-    pattern: const u8[:],
-    suffix:  const u8[:],
-}
-
-fn is_known_exception_rule<B>(domain: const u8[:], out: B&) -> PslMatch {
-    let exceptions: PslException[8] = [
-        PslException { pattern: "www.ck", suffix: "ck" },
-        PslException { pattern: "city.kawasaki.jp", suffix: "kawasaki.jp" },
-        PslException { pattern: "city.kitakyushu.jp", suffix: "kitakyushu.jp" },
-        PslException { pattern: "city.kobe.jp", suffix: "kobe.jp" },
-        PslException { pattern: "city.nagoya.jp", suffix: "nagoya.jp" },
-        PslException { pattern: "city.sapporo.jp", suffix: "sapporo.jp" },
-        PslException { pattern: "city.sendai.jp", suffix: "sendai.jp" },
-        PslException { pattern: "city.yokohama.jp", suffix: "yokohama.jp" },
-    ];
-    for &rule in exceptions {
-        if has_domain_suffix(domain, rule.pattern) {
-            guard out.try_append(rule.suffix) else {
-                out.clear();
-                return PslMatch.Overflow;
-            }
-            return PslMatch.Matched;
-        }
-    }
-    out.clear();
-    return PslMatch.NoMatch;
-}
-
-fn is_known_wildcard_rule<B>(domain: const u8[:], out: B&) -> PslMatch {
-    let wildcards: const u8[:][10] = [
-        "ck",
-        "kawasaki.jp",
-        "kitakyushu.jp",
-        "kobe.jp",
-        "nagoya.jp",
-        "sapporo.jp",
-        "sendai.jp",
-        "yokohama.jp",
-        "bd",
-        "compute.amazonaws.com",
-    ];
-    for base in wildcards {
-        if domain == base {
-            guard out.try_append(base) else {
-                out.clear();
-                return PslMatch.Overflow;
-            }
-            return PslMatch.Matched;
-        }
-        if ends_with_dot_suffix(domain, base) {
-            if extract_wildcard_suffix(domain, base, out) {
-                return PslMatch.Matched;
-            }
-            return PslMatch.Overflow;
-        }
-    }
-    out.clear();
-    return PslMatch.NoMatch;
-}
-
-fn is_known_three_level_suffix(suffix_str: const u8[:], is_icann: bool&) -> bool {
-    if suffix_str == "blogspot.co.uk" || suffix_str == "s3.amazonaws.com" || suffix_str == "elb.amazonaws.com" {
-        is_icann = false;
-        return true;
-    }
-    return false;
-}
-
-fn is_known_private_two_level_suffix(suffix_str: const u8[:]) -> bool {
-    return suffix_str == "github.io" ||
-           suffix_str == "gitlab.io" ||
-           suffix_str == "alwaysdata.net" ||
-           suffix_str == "amazonaws.com" ||
-           suffix_str == "dyndns.org" ||
-           suffix_str == "blogspot.com" ||
-           suffix_str == "vercel.app" ||
-           suffix_str == "pages.dev" ||
-           suffix_str == "workers.dev" ||
-           suffix_str == "fly.dev" ||
-           suffix_str == "deno.dev" ||
-           suffix_str == "netlify.app" ||
-           suffix_str == "herokuapp.com" ||
-           suffix_str == "azurewebsites.net" ||
-           suffix_str == "cloudfront.net" ||
-           suffix_str == "myshopify.com" ||
-           suffix_str == "onrender.com" ||
-           suffix_str == "firebaseapp.com" ||
-           suffix_str == "web.app" ||
-           suffix_str == "run.app" ||
-           suffix_str == "ngrok.io";
-}
-
-fn find_trailing_dot_positions(
-    str_val:         const u8[:],
-    last_dot:        i64&,
-    second_last_dot: i64&,
-    third_last_dot:  i64&,
-) {
-    var idx = str_val.len;
-    while idx > 0 {
-        idx -= 1;
-        if str_val[idx] == '.' {
-            if last_dot < 0 {
-                last_dot = idx;
-            } else if second_last_dot < 0 {
-                second_last_dot = idx;
-            } else {
-                third_last_dot = idx;
-                break;
-            }
-        }
-    }
-}
-
-const KNOWN_TWO_LEVEL_SUFFIXES: const u8[:][78] = [
-    "co.uk", "org.uk", "gov.uk", "ac.uk", "net.uk", "me.uk", "sch.uk",
-    "com.au", "net.au", "org.au", "edu.au", "gov.au",
-    "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "ed.jp",
-    "co.nz", "net.nz", "org.nz", "govt.nz", "ac.nz",
-    "com.br", "net.br", "org.br", "gov.br",
-    "co.in", "net.in", "org.in", "gen.in", "gov.in", "ac.in",
-    "com.ru", "net.ru", "org.ru", "pp.ru", "spb.ru", "msk.ru", "gov.ru", "edu.ru",
-    "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
-    "com.tw", "org.tw", "net.tw", "gov.tw", "edu.tw",
-    "co.kr", "ne.kr", "or.kr", "go.kr", "ac.kr",
-    "com.sg", "edu.sg", "gov.sg", "net.sg", "org.sg",
-    "com.tr", "edu.tr", "gov.tr", "org.tr", "net.tr",
-    "co.za", "net.za", "org.za", "gov.za", "ac.za",
-    "co.il", "org.il", "net.il", "ac.il", "gov.il",
-    "fed.us", "state.us",
-];
-
-const KNOWN_ONE_LEVEL_SUFFIXES: const u8[:][54] = [
-    "com", "org", "net", "edu", "gov", "mil", "io", "co", "ai",
-    "dev", "app", "ru", "uk", "de", "fr", "nl", "eu", "us",
-    "ca", "me", "xyz", "info", "biz", "online", "site", "store", "tech",
-    "cloud", "pro", "su", "by", "kz", "ua", "ch", "at", "se",
-    "no", "fi", "dk", "pl", "cz", "jp", "cn", "in", "br",
-    "mx", "au", "nz", "za", "kr", "tw", "hk", "sg", "local",
-];
-
 fn is_known_two_level_suffix(domain_suffix: const u8[:]) -> bool {
-    guard domain_suffix.len >= 5 && domain_suffix.len <= 8 else { return false; }
-    for &s in KNOWN_TWO_LEVEL_SUFFIXES {
-        if s == domain_suffix { return true; }
-    }
-    return false;
+    guard domain_suffix.len >= 3 && domain_suffix.len <= 253 else { return false; }
+    guard domain_suffix.count_byte('.') == 1 else { return false; }
+    var lower_buf: u8[..256] = [];
+    guard lower_buf.try_set(domain_suffix) else { return false; }
+    to_lower(lower_buf[..]);
+    if lower_buf[..] == "state.us" { return true; }
+    let _, matched = dafsa_lookup_string(lower_buf[..]);
+    return matched;
 }
 
 fn is_known_one_level_suffix(domain_suffix: const u8[:]) -> bool {
-    guard domain_suffix.len >= 2 && domain_suffix.len <= 6 else { return false; }
-    for &s in KNOWN_ONE_LEVEL_SUFFIXES {
-        if s == domain_suffix { return true; }
-    }
-    return false;
+    guard domain_suffix.len >= 2 && domain_suffix.len <= 63 else { return false; }
+    guard !domain_suffix.contains_byte('.') else { return false; }
+    var lower_buf: u8[..64] = [];
+    guard lower_buf.try_set(domain_suffix) else { return false; }
+    to_lower(lower_buf[..]);
+    if lower_buf[..] == "local" { return true; }
+    let _, matched = dafsa_lookup_string(lower_buf[..]);
+    return matched;
 }
 
-inline fn tail_after_dot(domain: const u8[:], dot: i64) -> const u8[:] {
-    return if dot >= 0 && dot < domain.len { domain[dot + 1..] } else { domain };
-}
-
-inline fn match_psl_slice<B>(s: const u8[:], out: B&) -> PslMatch {
-    guard out.try_append(s) else {
-        out.clear();
-        return PslMatch.Overflow;
-    }
-    return PslMatch.Matched;
-}
-
-fn check_known_explicit_suffix<B>(domain: const u8[:], out: B&, is_icann: bool&) -> PslMatch {
-    var dot3 = -1;
-    var dot2 = -1;
-    var dot1 = -1;
-    find_trailing_dot_positions(domain, dot1, dot2, dot3);
-
-    let tail3 = tail_after_dot(domain, dot3);
-    if is_known_three_level_suffix(tail3, is_icann) {
-        return match_psl_slice(tail3, out);
-    }
-
-    let tail2 = tail_after_dot(domain, dot2);
-    if is_known_two_level_suffix(tail2) {
-        is_icann = true;
-        return match_psl_slice(tail2, out);
-    }
-    if is_known_private_two_level_suffix(tail2) {
-        is_icann = false;
-        return match_psl_slice(tail2, out);
-    }
-
-    let tail1 = tail_after_dot(domain, dot1);
-    if is_known_one_level_suffix(tail1) {
-        is_icann = true;
-        return match_psl_slice(tail1, out);
-    }
-
-    out.clear();
-    return PslMatch.NoMatch;
-}
-
+// Computes the public suffix of `clean_domain` using the full Mozilla PSL DAFSA.
+// Returns `true` when an explicit PSL rule matched, or `false` on unlisted fallback or overflow.
+//
+// Example:
+//   clean_domain = "sub.example.com.mx"
+//   appends: "com.mx", returns: true
 fn compute_public_suffix<B>(clean_domain: const u8[:], out: B&) -> bool {
+    var committed = false;
+    defer if !committed { out.clear(); };
     out.clear();
     guard clean_domain.len > 0 && clean_domain.len <= 256 else { return false; }
 
-    var lower_domain: u8[..256] = [];
-    guard lower_domain.try_append(clean_domain) else { return false; }
-    to_lower(lower_domain[..]);
-    let norm_domain = lower_domain[..];
-
-    let ex_match = is_known_exception_rule(norm_domain, out);
-    if ex_match != PslMatch.NoMatch {
-        return ex_match == PslMatch.Matched;
+    var lower_buf: u8[..256] = [];
+    if !is_pure_ascii(clean_domain) {
+        guard uts46_to_ascii_domain(clean_domain, lower_buf) else { return false; }
+    } else {
+        guard lower_buf.try_append(clean_domain) else { return false; }
+        to_lower(lower_buf[..]);
     }
+    let norm_domain = lower_buf[..];
 
-    let wc_match = is_known_wildcard_rule(norm_domain, out);
-    if wc_match != PslMatch.NoMatch {
-        return wc_match == PslMatch.Matched;
-    }
-
-    var is_icann = true;
-    let exp_match = check_known_explicit_suffix(norm_domain, out, is_icann);
-    if exp_match != PslMatch.NoMatch {
-        return exp_match == PslMatch.Matched && is_icann;
+    let dafsa_suf, matched, _, _ = dafsa_find_public_suffix(norm_domain);
+    if matched {
+        guard out.try_append(dafsa_suf) else { return false; }
+        committed = true;
+        return true;
     }
 
     let last_dot_idx = last_index_of_byte(norm_domain, '.');
@@ -344,10 +144,8 @@ fn compute_public_suffix<B>(clean_domain: const u8[:], out: B&) -> bool {
     } else {
         norm_domain
     };
-    guard out.try_append(fallback) else {
-        out.clear();
-        return false;
-    }
+    guard out.try_append(fallback) else { return false; }
+    committed = true;
     return false;
 }
 
@@ -370,25 +168,29 @@ fn extract_etld_plus_one<B>(host: const u8[:], out: B&) {
         return;
     }
 
-    if count_byte(clean_host, '.') == 0 {
-        var lower_lbl: u8[..256] = [];
-        guard lower_lbl.try_append(clean_host) else { return; }
-        to_lower(lower_lbl[..]);
-        if is_known_one_level_suffix(lower_lbl[..]) || lower_lbl[..] == "ck" || lower_lbl[..] == "bd" {
-            return;
+    var norm_buf: u8[..256] = [];
+    if !is_pure_ascii(clean_host) {
+        guard uts46_to_ascii_domain(clean_host, norm_buf) else { return; }
+    } else {
+        guard norm_buf.try_append(clean_host) else { return; }
+        to_lower(norm_buf[..]);
+    }
+    let norm = norm_buf[..];
+
+    if count_byte(norm, '.') == 0 {
+        if !is_known_one_level_suffix(norm) {
+            let _ = out.try_append(norm);
         }
-        let _ = out.try_append(lower_lbl[..]);
         return;
     }
 
     var suffix: u8[..256] = [];
-    compute_public_suffix(clean_host, suffix);
-    guard suffix.len > 0 && !eq_ascii_fold(clean_host, suffix[..]) else { return; }
+    let _ = compute_public_suffix(norm, suffix);
+    guard suffix.len > 0 && !eq_ascii_fold(norm, suffix[..]) else { return; }
 
-    let label, ok_lbl = extract_plus_one_label(clean_host, suffix.len);
+    let label, ok_lbl = extract_plus_one_label(norm, suffix.len);
     if ok_lbl {
         let _ = out.try_append(label);
-        to_lower(out[..]);
     }
 }
 

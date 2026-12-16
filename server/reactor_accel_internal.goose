@@ -26,9 +26,11 @@ import tls.server_handshake;
 import quic.packet;
 import quic.frames;
 import quic.connection;
+import quic.server_endpoint;
 import http3.types;
 import http3.framing;
 import http3.connection;
+import http3.server_session;
 import wire.pipeline;
 import .router;
 import .router_internal;
@@ -56,6 +58,7 @@ import .reactor_conn_internal;
 import .reactor_io_internal;
 
 namespace core = wing_core;
+namespace http = wing_http;
 namespace http3 = wing_http3;
 namespace net = wing_net;
 namespace net_internal = wing_net_internal;
@@ -68,13 +71,28 @@ namespace tls = wing_tls;
 var g_uring_tx_rem_len: i64[2048] = [0; 2048];
 var g_uring_tx_gen:     u16[2048] = [0; 2048];
 
-inline fn reactor_finalize_quarantined(slot_pool: ReactorSlotPool&, slot: i64) {
-    if net::reactor_finalize_quarantined_slot(server::g_reactor_accel, slot) {
+inline fn reactor_finalize_quarantined(
+    wk:        ReactorWorkerContext&,
+    slot_pool: ReactorSlotPool&,
+    slot:      i64,
+) {
+    if net::reactor_finalize_quarantined_slot(wk.accel, slot) {
+        free_reactor_conn_slot(slot_pool, slot);
+    }
+}
+
+inline fn reactor_finalize_quarantined_accel(
+    accel:     net::ReactorAccelRuntime&,
+    slot_pool: ReactorSlotPool&,
+    slot:      i64,
+) {
+    if net::reactor_finalize_quarantined_slot(accel, slot) {
         free_reactor_conn_slot(slot_pool, slot);
     }
 }
 
 fn reactor_dispatch_single_rio_result<Stage>(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     res:           const net_internal::RioResult&,
     tls_config:    const tls::ServerHandshakeConfig&,
@@ -89,54 +107,65 @@ fn reactor_dispatch_single_rio_result<Stage>(
     stage:         Stage&,
 ) {
     let slot, ok_tok, is_quarantined = net::reactor_accel_match_any_token(
-        server::g_reactor_accel, res.socket_context,
+        wk.accel, res.socket_context,
     );
     guard ok_tok && slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS else { return; }
-    let epfd = server::g_reactor_accel.epfd;
+    let epfd = wk.accel.epfd;
 
     if res.request_context == net::REACTOR_REQ_TX_TAG {
-        server::g_reactor_accel.slot_tx_inflight[slot] = false;
+        wk.accel.slot_tx_inflight[slot] = false;
         if is_quarantined {
-            reactor_finalize_quarantined(slot_pool, slot);
+            reactor_finalize_quarantined(wk, slot_pool, slot);
             return;
         }
         guard is_active_slot(table, slot) else { return; }
         if slot < table.tx_stall_deadlines_ms.len {
             table.tx_stall_deadlines_ms[slot] = 0;
         }
-        if res.status != 0 || server::g_reactor_accel.slot_close_after_tx[slot] {
-            reactor_close_and_inc(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        if res.status != 0 {
+            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+            return;
+        }
+        if slot < table.tx_lens.len && table.tx_lens[slot] > 0 {
+            let _ = reactor_flush_slot_tx(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+            return;
+        }
+        if wk.accel.slot_close_after_tx[slot] || (slot < table.close_after_tx.len && table.close_after_tx[slot]) {
+            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         }
         return;
     }
     guard res.request_context == net::REACTOR_REQ_RX_TAG else { return; }
-    server::g_reactor_accel.slot_rx_inflight[slot] = false;
+    wk.accel.slot_rx_inflight[slot] = false;
     if is_quarantined {
-        reactor_finalize_quarantined(slot_pool, slot);
+        reactor_finalize_quarantined(wk, slot_pool, slot);
         return;
     }
-    guard is_active_slot(table, slot) else { return; }
+    guard is_active_slot(table, slot) && !is_slot_closing_after_tx(wk, slot) &&
+        !(slot < table.close_after_tx.len && table.close_after_tx[slot]) else { return; }
     if res.status != 0 || res.bytes_transferred == 0 {
-        reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
 
     let rx_len = min(res.bytes_transferred as i64, net::REACTOR_ACCEL_BUF_SIZE);
     let rx_off = slot << 13;
     let rx_end = rx_off + rx_len;
-    guard rx_off >= 0 && rx_len >= 0 && rx_end <= server::g_reactor_accel.slab.len else { return; }
+    guard rx_off >= 0 && rx_len >= 0 && rx_end <= wk.accel.slab.len else { return; }
     reactor_handle_completed_rx(
-        server, epfd, table, leftover_pool, slot, server::g_reactor_accel.slab[rx_off..rx_end],
+        wk, server, epfd, table, leftover_pool, slot, wk.accel.slab[rx_off..rx_end],
         tls_config, slot_pool, timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
     );
-    if is_active_slot(table, slot) && !server::g_reactor_accel.slot_close_after_tx[slot] {
-        if !net::reactor_post_rio_slot_rx(server::g_reactor_accel, slot) {
-            reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+    if is_active_slot(table, slot) && !is_slot_closing_after_tx(wk, slot) &&
+        !(slot < table.close_after_tx.len && table.close_after_tx[slot]) {
+        if !net::reactor_post_rio_slot_rx(wk.accel, slot) {
+            reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         }
     }
 }
 
 fn reactor_accept_rio_tls_fd(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     client_fd:     i64,
     epfd:          i64,
@@ -152,7 +181,7 @@ fn reactor_accept_rio_tls_fd(
     }
     let _ = net::tcp_set_nonblocking(client_fd, true);
     let slot = reactor_alloc_or_evict_slot(
-        server.pipeline, epfd, table, leftover_pool, slot_pool, timer_wheel, total_served,
+        wk, server.pipeline, epfd, table, leftover_pool, slot_pool, timer_wheel, total_served,
     );
     guard slot >= 0 && slot < net::REACTOR_RIO_SLOTS else {
         if slot >= 0 {
@@ -163,40 +192,34 @@ fn reactor_accept_rio_tls_fd(
         return;
     }
     reactor_init_slot_record(
-        table, leftover_pool, client_fd, slot, timer_wheel, resolve_reactor_header_sec(server),
+        wk, table, leftover_pool, client_fd, slot, timer_wheel, resolve_reactor_header_sec(server),
     );
-    net::ensure_reactor_accel_slab(server::g_reactor_accel);
-    let tok = net::reactor_accel_slot_token(server::g_reactor_accel, slot);
+    net::ensure_reactor_accel_slab(wk.accel);
+    let tok = net::reactor_accel_slot_token(wk.accel, slot);
     let rq = net_internal::native_rio_create_rq_ctx(
-        client_fd, 16, 16, server::g_reactor_accel.rio_cq, server::g_reactor_accel.rio_tx_cq, tok,
+        client_fd, 16, 16, wk.accel.rio_cq, wk.accel.rio_tx_cq, tok,
     );
     guard rq != 0 else {
-        reactor_close_and_inc(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
-    server::g_reactor_accel.slot_rio_rq[slot] = rq;
-    server::g_reactor_accel.slot_accel[slot] = true;
-    server::g_reactor_accel.active_accel_slots += 1;
+    wk.accel.slot_rio_rq[slot] = rq;
+    wk.accel.slot_accel[slot] = true;
+    wk.accel.active_accel_slots += 1;
 
-    var hs_idx: i16 = REACTOR_TLS_HS_WAIT_SNI;
-    if server::sni_registry_count(server.sni_registry) == 0 {
-        hs_idx = reactor_alloc_hs_from_cfg(tls_config);
-        guard hs_idx >= 0 else {
-            reactor_close_and_inc(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
-            return;
-        }
-    }
-    if slot < table.tls_hs_map.len {
-        table.tls_hs_map[slot] = hs_idx;
+    guard reactor_init_accepted_tls_slot_state(wk, server, client_fd, table, slot, tls_config) else {
+        reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        return;
     }
     let now_ms = (core::monotonic_now().as_nanos() / 1000000) as i64;
     arm_slot_phase_deadline(table, slot, now_ms, server.tls_handshake_timeout_ms);
-    if !net::reactor_post_rio_slot_rx(server::g_reactor_accel, slot) {
-        reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+    if !net::reactor_post_rio_slot_rx(wk.accel, slot) {
+        reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
     }
 }
 
 fn reactor_poll_rio_listener(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     draining:      bool,
     tls_config:    const tls::ServerHandshakeConfig&,
@@ -208,91 +231,93 @@ fn reactor_poll_rio_listener(
     timer_wheel:   core::TickTimerWheel&,
     total_served:  i64&,
 ) {
-    let lfd = server::g_reactor_accel.rio_listener_fd;
+    let lfd = wk.accel.rio_listener_fd;
     guard !draining && lfd > 0 else { return; }
-    let initial_wait_ms = if server::g_reactor_accel.active_accel_slots == 0 && timeout_ms > 0 {
+    let initial_wait_ms = if wk.accel.active_accel_slots == 0 && timeout_ms > 0 {
         min(timeout_ms, 5)
     } else {
         0
     };
-    let epfd = server::g_reactor_accel.epfd;
+    let epfd = wk.accel.epfd;
     for attempt in 16 {
         let wait_ms = if attempt == 0 { initial_wait_ms } else { 0 };
         let cfd = net_internal::native_rio_poll_accept(lfd, wait_ms);
         if cfd <= 0 { break; }
         if is_tls {
             reactor_accept_rio_tls_fd(
-                server, cfd, epfd, table, leftover_pool, slot_pool, timer_wheel,
+                wk, server, cfd, epfd, table, leftover_pool, slot_pool, timer_wheel,
                 tls_config, total_served,
             );
         } else {
-            reactor_accept_plain_fd(server, cfd, epfd, table, leftover_pool, slot_pool, timer_wheel, total_served);
+            reactor_accept_plain_fd(wk, server, cfd, epfd, table, leftover_pool, slot_pool, timer_wheel, total_served);
         }
     }
 }
 
 fn reactor_flush_rio_tx_closes(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
     slot_pool:     ReactorSlotPool&,
     total_served:  i64&,
 ) {
-    let epfd = server::g_reactor_accel.epfd;
-    for i in server::g_reactor_accel.rio_tx_close_queue.len {
-        guard i < server::g_reactor_accel.rio_tx_close_queue.len else { break; }
-        let s = server::g_reactor_accel.rio_tx_close_queue[i];
+    let epfd = wk.accel.epfd;
+    for i in wk.accel.rio_tx_close_queue.len {
+        guard i < wk.accel.rio_tx_close_queue.len else { break; }
+        let s = wk.accel.rio_tx_close_queue[i];
         if is_active_slot(table, s) {
-            reactor_close_and_inc(server, epfd, table, leftover_pool, s, slot_pool, total_served);
+            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, s, slot_pool, total_served);
         }
     }
-    server::g_reactor_accel.rio_tx_close_queue.clear();
+    wk.accel.rio_tx_close_queue.clear();
 }
 
-fn reactor_release_finished_rio_quarantine(slot_pool: ReactorSlotPool&) {
+fn reactor_release_finished_rio_quarantine(wk: ReactorWorkerContext&, slot_pool: ReactorSlotPool&) {
     for q in net::REACTOR_RIO_SLOTS {
-        if server::g_reactor_accel.slot_quarantined[q] &&
-            net::reactor_finalize_quarantined_slot(server::g_reactor_accel, q) {
+        if wk.accel.slot_quarantined[q] &&
+            net::reactor_finalize_quarantined_slot(wk.accel, q) {
             free_reactor_conn_slot(slot_pool, q);
         }
     }
 }
 
 fn reactor_handle_corrupt_rio_cq(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
     slot_pool:     ReactorSlotPool&,
     total_served:  i64&,
 ) {
-    let epfd = server::g_reactor_accel.epfd;
+    let epfd = wk.accel.epfd;
     for s in net::REACTOR_RIO_SLOTS {
-        if is_active_slot(table, s) && server::g_reactor_accel.slot_rio_rq[s] != 0 {
-            server::g_reactor_accel.slot_rx_inflight[s] = false;
-            server::g_reactor_accel.slot_tx_inflight[s] = false;
-            reactor_close_and_inc(server, epfd, table, leftover_pool, s, slot_pool, total_served);
-        } else if server::g_reactor_accel.slot_quarantined[s] {
-            net::reactor_reset_accel_slot(server::g_reactor_accel, s);
+        if is_active_slot(table, s) && wk.accel.slot_rio_rq[s] != 0 {
+            wk.accel.slot_rx_inflight[s] = false;
+            wk.accel.slot_tx_inflight[s] = false;
+            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, s, slot_pool, total_served);
+        } else if wk.accel.slot_quarantined[s] {
+            net::reactor_reset_accel_slot(wk.accel, s);
             free_reactor_conn_slot(slot_pool, s);
         }
     }
-    if server::g_reactor_accel.rio_buf_id != 0 {
-        net_internal::native_rio_deregister_buffer(server::g_reactor_accel.rio_buf_id);
-        server::g_reactor_accel.rio_buf_id = 0;
+    if wk.accel.rio_buf_id != 0 {
+        net_internal::native_rio_deregister_buffer(wk.accel.rio_buf_id);
+        wk.accel.rio_buf_id = 0;
     }
-    if server::g_reactor_accel.rio_cq != 0 {
-        net_internal::native_rio_close_cq(server::g_reactor_accel.rio_cq);
-        server::g_reactor_accel.rio_cq = 0;
+    if wk.accel.rio_cq != 0 {
+        net_internal::native_rio_close_cq(wk.accel.rio_cq);
+        wk.accel.rio_cq = 0;
     }
-    if server::g_reactor_accel.rio_tx_cq != 0 {
-        net_internal::native_rio_close_cq(server::g_reactor_accel.rio_tx_cq);
-        server::g_reactor_accel.rio_tx_cq = 0;
+    if wk.accel.rio_tx_cq != 0 {
+        net_internal::native_rio_close_cq(wk.accel.rio_tx_cq);
+        wk.accel.rio_tx_cq = 0;
     }
 }
 
-inline fn reactor_has_quarantined_rio_slot() -> bool {
+inline fn reactor_has_quarantined_rio_slot(accel: const net::ReactorAccelRuntime&) -> bool {
     for q in net::REACTOR_RIO_SLOTS {
-        if server::g_reactor_accel.slot_quarantined[q] {
+        if accel.slot_quarantined[q] {
             return true;
         }
     }
@@ -300,6 +325,7 @@ inline fn reactor_has_quarantined_rio_slot() -> bool {
 }
 
 fn reactor_step_rio_completions<Stage>(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     draining:      bool,
     tls_config:    const tls::ServerHandshakeConfig&,
@@ -315,54 +341,55 @@ fn reactor_step_rio_completions<Stage>(
     total_served:  i64&,
     stage:         Stage&,
 ) -> u32 {
-    guard server::g_reactor_accel.mode == net::ReactorAccelMode.Rio &&
-        server::g_reactor_accel.rio_cq != 0 else {
+    guard wk.accel.mode == net::ReactorAccelMode.Rio &&
+        wk.accel.rio_cq != 0 else {
         return 0;
     }
     reactor_poll_rio_listener(
-        server, draining, tls_config, is_tls, timeout_ms,
+        wk, server, draining, tls_config, is_tls, timeout_ms,
         table, leftover_pool, slot_pool, timer_wheel, total_served,
     );
-    guard server::g_reactor_accel.active_accel_slots > 0 || reactor_has_quarantined_rio_slot() else {
+    guard wk.accel.active_accel_slots > 0 || reactor_has_quarantined_rio_slot(wk.accel) else {
         return 0;
     }
-    let tx_n = net::reactor_drain_rio_tx_cq(server::g_reactor_accel);
-    reactor_flush_rio_tx_closes(server, table, leftover_pool, slot_pool, total_served);
-    reactor_release_finished_rio_quarantine(slot_pool);
+    let tx_n = net::reactor_drain_rio_tx_cq(wk.accel);
+    reactor_flush_rio_tx_closes(wk, server, table, leftover_pool, slot_pool, total_served);
+    reactor_release_finished_rio_quarantine(wk, slot_pool);
     if tx_n < 0 {
-        reactor_handle_corrupt_rio_cq(server, table, leftover_pool, slot_pool, total_served);
+        reactor_handle_corrupt_rio_cq(wk, server, table, leftover_pool, slot_pool, total_served);
         return 0;
     }
     var rio_results: net_internal::RioResult[..64] = [];
-    var n = net_internal::rio_drain_completions(server::g_reactor_accel.rio_cq, rio_results);
-    if n == 0 && tx_n == 0 && timeout_ms > 0 && server::g_reactor_accel.active_accel_slots > 0 {
-        let wait_rc = net_internal::rio_wait_cq(server::g_reactor_accel.rio_cq, min(timeout_ms, 5));
+    var n = net_internal::rio_drain_completions(wk.accel.rio_cq, rio_results);
+    if n == 0 && tx_n == 0 && timeout_ms > 0 && wk.accel.active_accel_slots > 0 {
+        let wait_rc = net_internal::rio_wait_cq(wk.accel.rio_cq, min(timeout_ms, 5));
         if wait_rc < 0 {
             n = -1;
         } else {
-            n = net_internal::rio_drain_completions(server::g_reactor_accel.rio_cq, rio_results);
+            n = net_internal::rio_drain_completions(wk.accel.rio_cq, rio_results);
         }
     }
     if n < 0 {
-        reactor_handle_corrupt_rio_cq(server, table, leftover_pool, slot_pool, total_served);
+        reactor_handle_corrupt_rio_cq(wk, server, table, leftover_pool, slot_pool, total_served);
         return 0;
     }
     for &res in rio_results {
         reactor_dispatch_single_rio_result(
-            server, res, tls_config, table, leftover_pool, slot_pool,
+            wk, server, res, tls_config, table, leftover_pool, slot_pool,
             timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
         );
     }
-    if net::reactor_drain_rio_tx_cq(server::g_reactor_accel) < 0 {
-        reactor_handle_corrupt_rio_cq(server, table, leftover_pool, slot_pool, total_served);
+    if net::reactor_drain_rio_tx_cq(wk.accel) < 0 {
+        reactor_handle_corrupt_rio_cq(wk, server, table, leftover_pool, slot_pool, total_served);
         return n as u32;
     }
-    reactor_flush_rio_tx_closes(server, table, leftover_pool, slot_pool, total_served);
-    reactor_release_finished_rio_quarantine(slot_pool);
+    reactor_flush_rio_tx_closes(wk, server, table, leftover_pool, slot_pool, total_served);
+    reactor_release_finished_rio_quarantine(wk, slot_pool);
     return n as u32;
 }
 
 inline fn reactor_dispatch_uring_tls_recv_cqe<Stage>(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     epfd:          i64,
     table:         server::SoAConnTable&,
@@ -380,22 +407,22 @@ inline fn reactor_dispatch_uring_tls_recv_cqe<Stage>(
     total_served:  i64&,
     stage:         Stage&,
 ) {
-    let rx_tmp .= reactor_tls_rx_scratch();
     var copied: i64 = 0;
     if has_buf {
-        copied = net_internal::uring_read_pbuf(server::g_reactor_accel.uring_pbuf, bid, cqe_res, rx_tmp[..]);
-        net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
+        copied = net_internal::uring_read_pbuf(wk.accel.uring_pbuf, bid, cqe_res, wk.tls_rx_buf[..]);
+        net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, bid);
     }
     if copied > 0 {
-        let rx_n = min(copied, rx_tmp.len);
+        let rx_n = min(copied, wk.tls_rx_buf.len);
         reactor_handle_completed_rx(
-            server, epfd, table, leftover_pool, slot, rx_tmp[..rx_n],
+            wk, server, epfd, table, leftover_pool, slot, wk.tls_rx_buf[..rx_n],
             tls_config, slot_pool, timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
         );
     }
 }
 
 inline fn reactor_dispatch_uring_plain_recv_cqe<Stage>(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     epfd:          i64,
     table:         server::SoAConnTable&,
@@ -414,7 +441,7 @@ inline fn reactor_dispatch_uring_plain_recv_cqe<Stage>(
 ) {
     guard slot >= 0 && slot < table.fds.len && table.fds[slot] > 0 else {
         if has_buf {
-            net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
+            net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, bid);
         }
         return;
     }
@@ -424,30 +451,39 @@ inline fn reactor_dispatch_uring_plain_recv_cqe<Stage>(
         table.soa_table_touch(slot, core::tick_timer_arm(timer_wheel, phase_sec));
     }
     chunk.len = 0;
-    reactor_load_leftover(table, leftover_pool, slot, chunk);
+    reactor_load_leftover(wk, table, leftover_pool, slot, chunk);
     if has_buf {
         let start = chunk.len;
-        guard start >= 0 && start < REACTOR_INGRESS_CAP && REACTOR_INGRESS_CAP <= chunk.bytes.len else {
-            net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
-            reactor_close_and_inc(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        let need_n = max(cqe_res as i64, 4096);
+        guard start >= 0 && ensure_reactor_chunk_cap(chunk, start + need_n) else {
+            net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, bid);
+            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+            return;
+        }
+        let cap = min(REACTOR_INGRESS_CAP, chunk.bytes.len);
+        guard start >= 0 && start <= cap && cap <= chunk.bytes.len else {
+            net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, bid);
+            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
             return;
         }
         let copied: i64 = net_internal::uring_read_pbuf(
-            server::g_reactor_accel.uring_pbuf, bid, cqe_res, chunk.bytes[start..REACTOR_INGRESS_CAP],
+            wk.accel.uring_pbuf, bid, cqe_res, chunk.bytes[start..cap],
         );
-        net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
+        net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, bid);
         if copied > 0 {
-            chunk.len = min(start + copied, REACTOR_INGRESS_CAP);
+            chunk.len = min(start + copied, cap);
         }
     }
     if chunk.len > 0 {
         reactor_process_slot_plaintext(
-            server, epfd, table, leftover_pool, slot, conn, slot_pool, now_ns, chunk, cork_wire, total_served, stage,
+            wk, server, epfd, table, leftover_pool, slot, conn, slot_pool,
+            now_ns, chunk, cork_wire, total_served, stage,
         );
     }
 }
 
 fn reactor_dispatch_uring_recv_cqe<Stage>(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     cqe:           const net_internal::UringCqe&,
     tls_config:    const tls::ServerHandshakeConfig&,
@@ -465,57 +501,62 @@ fn reactor_dispatch_uring_recv_cqe<Stage>(
     let bid = ((cqe.flags >> 16) & 0xFFFF) as u16;
     var pbuf_pending = has_buf;
     defer if pbuf_pending {
-        net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
+        net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, bid);
     };
     let slot, ok_tok, is_quarantined = net::reactor_accel_match_any_token(
-        server::g_reactor_accel, cqe.user_data,
+        wk.accel, cqe.user_data,
     );
     guard ok_tok && slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS else { return; }
     if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 {
-        server::g_reactor_accel.slot_rx_armed[slot] = false;
-        server::g_reactor_accel.slot_rx_canceling[slot] = false;
+        wk.accel.slot_rx_armed[slot] = false;
+        wk.accel.slot_rx_canceling[slot] = false;
     }
     if is_quarantined {
-        reactor_finalize_quarantined(slot_pool, slot);
+        reactor_finalize_quarantined(wk, slot_pool, slot);
         return;
     }
     guard is_active_slot(table, slot) else { return; }
-    let epfd = server::g_reactor_accel.epfd;
+    let slot_closing = is_slot_closing_after_tx(wk, slot) ||
+        (slot < table.close_after_tx.len && table.close_after_tx[slot]);
+    let epfd = wk.accel.epfd;
     if cqe.res == net_internal::URING_ERR_ENOBUFS || cqe.res == net_internal::URING_ERR_ECANCELED {
-        if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 &&
-            !server::g_reactor_accel.slot_close_after_tx[slot] && slot < table.fds.len {
-            net::reactor_arm_uring_slot_rx(server::g_reactor_accel, slot, table.fds[slot]);
+        if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 && !slot_closing && slot < table.fds.len {
+            net::reactor_arm_uring_slot_rx(wk.accel, slot, table.fds[slot]);
         }
         return;
     }
+    if slot_closing { return; }
     if cqe.res <= 0 {
-        reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
 
     pbuf_pending = false;
     let is_tls_hs = slot < table.tls_hs_map.len && table.tls_hs_map[slot] != -1;
-    let is_tls = slot < table.has_tls.len && slot < table.tls_slots.len &&
-        table.has_tls[slot] && table.tls_slots[slot] != 0xFFFF;
+    let is_tls = (slot < table.tls_ep_map.len && table.tls_ep_map[slot] >= 0) ||
+        (slot < table.has_tls.len && slot < table.tls_slots.len &&
+         table.has_tls[slot] && table.tls_slots[slot] != 0xFFFF);
     if is_tls || is_tls_hs {
         reactor_dispatch_uring_tls_recv_cqe(
-            server, epfd, table, leftover_pool, slot, has_buf, bid, cqe.res,
+            wk, server, epfd, table, leftover_pool, slot, has_buf, bid, cqe.res,
             tls_config, slot_pool, timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
         );
     } else {
         reactor_dispatch_uring_plain_recv_cqe(
-            server, epfd, table, leftover_pool, slot, has_buf, bid, cqe.res,
+            wk, server, epfd, table, leftover_pool, slot, has_buf, bid, cqe.res,
             slot_pool, timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
         );
     }
 
     if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 && is_active_slot(table, slot) &&
-        !server::g_reactor_accel.slot_close_after_tx[slot] && slot < table.fds.len {
-        net::reactor_arm_uring_slot_rx(server::g_reactor_accel, slot, table.fds[slot]);
+        !is_slot_closing_after_tx(wk, slot) && !(slot < table.close_after_tx.len && table.close_after_tx[slot]) &&
+        slot < table.fds.len {
+        net::reactor_arm_uring_slot_rx(wk.accel, slot, table.fds[slot]);
     }
 }
 
 fn reactor_dispatch_uring_accept_cqe(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     listener_fd:   i64,
     draining:      bool,
@@ -528,7 +569,7 @@ fn reactor_dispatch_uring_accept_cqe(
     timer_wheel:   core::TickTimerWheel&,
     total_served:  i64&,
 ) {
-    let epfd = server::g_reactor_accel.epfd;
+    let epfd = wk.accel.epfd;
     if cqe.res > 0 {
         let cfd = cqe.res as i64;
         net::tcp_set_nonblocking(cfd, true);
@@ -539,32 +580,32 @@ fn reactor_dispatch_uring_accept_cqe(
         }
         if is_tls {
             reactor_accept_single_tls_fd(
-                server, cfd, epfd, table, leftover_pool, slot_pool, timer_wheel, tls_config, total_served,
+                wk, server, cfd, epfd, table, leftover_pool, slot_pool, timer_wheel, tls_config, total_served,
             );
         } else {
-            reactor_accept_plain_fd(server, cfd, epfd, table, leftover_pool, slot_pool, timer_wheel, total_served);
+            reactor_accept_plain_fd(wk, server, cfd, epfd, table, leftover_pool, slot_pool, timer_wheel, total_served);
         }
     }
     if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 && !draining && listener_fd > 0 {
-        net::reactor_arm_uring_accept(server::g_reactor_accel, listener_fd);
+        net::reactor_arm_uring_accept(wk.accel, listener_fd);
     }
 }
 
 // Shifts unsent io_uring TX slab bytes to `base_off` and re-queues `URING_OP_SEND` for a partial CQE.
-fn requeue_uring_short_tx(
-    accel: net::ReactorAccelRuntime&,
-    table: server::SoAConnTable&,
-    slot:  i64,
-    sent:  i64,
+fn requeue_uring_short_tx_span(
+    accel:   net::ReactorAccelRuntime&,
+    table:   server::SoAConnTable&,
+    slot:    i64,
+    sent:    i64,
+    rem_len: i64&,
 ) -> bool {
-    guard slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS
-        && slot < g_uring_tx_rem_len.len && slot < table.fds.len else {
+    guard slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS && slot < table.fds.len else {
         return false;
     }
     let bid = accel.slot_tx_buf_id[slot];
     guard bid >= 0 else { return false; }
     let base_off, buf_cap = net::uring_tx_buf_span(bid);
-    let total_rem = g_uring_tx_rem_len[slot];
+    let total_rem = rem_len;
     let left_len = core::sub_sat_i64(total_rem, sent);
     guard buf_cap > 0 && sent > 0 && total_rem <= buf_cap && left_len > 0 else { return false; }
     let src_off = core::add_sat_i64(base_off, sent);
@@ -593,12 +634,43 @@ fn requeue_uring_short_tx(
     guard queued else { return false; }
     accel.slot_tx_buf_id[slot] = bid;
     accel.slot_tx_inflight[slot] = true;
-    g_uring_tx_rem_len[slot] = left_len;
+    rem_len = left_len;
     return true;
 }
 
+fn requeue_uring_short_tx(
+    accel: net::ReactorAccelRuntime&,
+    table: server::SoAConnTable&,
+    slot:  i64,
+    sent:  i64,
+) -> bool {
+    guard slot >= 0 && slot < g_uring_tx_rem_len.len else { return false; }
+    return requeue_uring_short_tx_span(accel, table, slot, sent, g_uring_tx_rem_len[slot]);
+}
+
+inline fn reactor_close_legacy_accel_slot(
+    table:         server::SoAConnTable&,
+    leftover_pool: slice_pool<u8>&,
+    slot_pool:     ReactorSlotPool&,
+    slot:          i64,
+    total_served:  i64&,
+) {
+    clear_slot_proxy_verified(slot);
+    if slot >= 0 && slot < table.fds.len && table.fds[slot] > 0 {
+        let _ = reactor_free_pooled_slice(table.leftover_lens, table.leftover_offs, leftover_pool, slot);
+        reactor_free_slot_tls_ct(table, leftover_pool, slot);
+        var tr = table.slot_transport(slot);
+        tr.close();
+        let accel_freed = net::reactor_quarantine_or_reset_slot(server::g_reactor_accel, slot);
+        table.soa_table_free(slot);
+        if accel_freed {
+            free_reactor_conn_slot(slot_pool, slot);
+        }
+    }
+    total_served = core::add_sat_i64(total_served, 1);
+}
+
 fn try_handle_uring_short_tx_cqe(
-    server:        server::HttpServer&,
     cqe:           const net_internal::UringCqe&,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
@@ -623,14 +695,11 @@ fn try_handle_uring_short_tx_cqe(
     g_uring_tx_gen[slot] = 0;
     server::g_reactor_accel.slot_tx_inflight[slot] = false;
     net::release_uring_tx_buf(server::g_reactor_accel, slot);
-    reactor_close_and_inc(
-        server, server::g_reactor_accel.epfd, table, leftover_pool, slot, slot_pool, total_served,
-    );
+    reactor_close_legacy_accel_slot(table, leftover_pool, slot_pool, slot, total_served);
     return true;
 }
 
 fn finish_uring_send_cqe_slot(
-    server:        server::HttpServer&,
     cqe_res:       i32,
     is_notif:      bool,
     table:         server::SoAConnTable&,
@@ -643,17 +712,13 @@ fn finish_uring_send_cqe_slot(
     if is_notif {
         if server::g_reactor_accel.slot_close_after_tx[slot] &&
             !server::g_reactor_accel.slot_tx_inflight[slot] {
-            reactor_close_and_inc(
-                server, server::g_reactor_accel.epfd, table, leftover_pool, slot, slot_pool, total_served,
-            );
+            reactor_close_legacy_accel_slot(table, leftover_pool, slot_pool, slot, total_served);
         }
         return;
     }
     if (cqe_res <= 0 || server::g_reactor_accel.slot_close_after_tx[slot]) &&
         !server::g_reactor_accel.slot_tx_notif_pending[slot] {
-        reactor_close_and_inc(
-            server, server::g_reactor_accel.epfd, table, leftover_pool, slot, slot_pool, total_served,
-        );
+        reactor_close_legacy_accel_slot(table, leftover_pool, slot_pool, slot, total_served);
     }
 }
 
@@ -665,6 +730,7 @@ fn reactor_dispatch_uring_send_cqe(
     slot_pool:     ReactorSlotPool&,
     total_served:  i64&,
 ) {
+    let _ = server;
     let slot, ok_tok, is_quarantined = net::reactor_accel_match_any_token(
         server::g_reactor_accel, cqe.user_data,
     );
@@ -672,7 +738,7 @@ fn reactor_dispatch_uring_send_cqe(
     let is_notif = (cqe.flags & net_internal::URING_CQE_F_NOTIF) != 0;
     let has_more = (cqe.flags & net_internal::URING_CQE_F_MORE) != 0;
     if !is_notif && !has_more && !is_quarantined && try_handle_uring_short_tx_cqe(
-        server, cqe, table, leftover_pool, slot_pool, slot, total_served,
+        cqe, table, leftover_pool, slot_pool, slot, total_served,
     ) {
         return;
     }
@@ -694,15 +760,117 @@ fn reactor_dispatch_uring_send_cqe(
         }
     }
     if is_quarantined {
-        reactor_finalize_quarantined(slot_pool, slot);
+        reactor_finalize_quarantined_accel(server::g_reactor_accel, slot_pool, slot);
         return;
     }
     finish_uring_send_cqe_slot(
-        server, cqe.res, is_notif, table, leftover_pool, slot_pool, slot, total_served,
+        cqe.res, is_notif, table, leftover_pool, slot_pool, slot, total_served,
     );
 }
 
+fn try_handle_wk_uring_short_tx_cqe(
+    wk:            ReactorWorkerContext&,
+    server:        server::HttpServer&,
+    cqe:           const net_internal::UringCqe&,
+    table:         server::SoAConnTable&,
+    leftover_pool: slice_pool<u8>&,
+    slot_pool:     ReactorSlotPool&,
+    slot:          i64,
+    total_served:  i64&,
+) -> bool {
+    guard is_active_slot(table, slot) && cqe.res > 0 && !wk.accel.slot_tx_notif_pending[slot] else {
+        return false;
+    }
+    let sent = cqe.res as i64;
+    guard wk.accel.slot_uring_tx_gen[slot] != 0
+        && wk.accel.slot_uring_tx_gen[slot] == wk.accel.slot_gen[slot]
+        && sent < wk.accel.slot_uring_tx_rem_len[slot] else {
+        return false;
+    }
+    if requeue_uring_short_tx_span(wk.accel, table, slot, sent, wk.accel.slot_uring_tx_rem_len[slot]) {
+        return true;
+    }
+    wk.accel.slot_tx_inflight[slot] = false;
+    net::release_uring_tx_buf(wk.accel, slot);
+    reactor_close_and_inc(wk, server, wk.accel.epfd, table, leftover_pool, slot, slot_pool, total_served);
+    return true;
+}
+
+fn reactor_dispatch_uring_send_cqe(
+    wk:            ReactorWorkerContext&,
+    server:        server::HttpServer&,
+    cqe:           const net_internal::UringCqe&,
+    table:         server::SoAConnTable&,
+    leftover_pool: slice_pool<u8>&,
+    slot_pool:     ReactorSlotPool&,
+    total_served:  i64&,
+) {
+    let slot, ok_tok, is_quarantined = net::reactor_accel_match_any_token(
+        wk.accel, cqe.user_data,
+    );
+    guard ok_tok && slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS else { return; }
+    let is_notif = (cqe.flags & net_internal::URING_CQE_F_NOTIF) != 0;
+    let has_more = (cqe.flags & net_internal::URING_CQE_F_MORE) != 0;
+    if !is_notif && !has_more && !is_quarantined && try_handle_wk_uring_short_tx_cqe(
+        wk, server, cqe, table, leftover_pool, slot_pool, slot, total_served,
+    ) {
+        return;
+    }
+    if is_notif {
+        wk.accel.slot_tx_notif_pending[slot] = false;
+    } else {
+        wk.accel.slot_tx_inflight[slot] = false;
+        if has_more {
+            wk.accel.slot_tx_notif_pending[slot] = true;
+        }
+    }
+    if !wk.accel.slot_tx_inflight[slot] &&
+        !wk.accel.slot_tx_notif_pending[slot] {
+        net::release_uring_tx_buf(wk.accel, slot);
+        if slot < table.tx_stall_deadlines_ms.len {
+            table.tx_stall_deadlines_ms[slot] = 0;
+        }
+    }
+    if is_quarantined {
+        reactor_finalize_quarantined(wk, slot_pool, slot);
+        return;
+    }
+    guard is_active_slot(table, slot) else { return; }
+    if is_notif {
+        if slot < table.tx_lens.len && table.tx_lens[slot] > 0 && !wk.accel.slot_tx_inflight[slot] {
+            let _ = reactor_flush_slot_tx(
+                wk, server, wk.accel.epfd, table, leftover_pool, slot, slot_pool, total_served,
+            );
+            return;
+        }
+        if (wk.accel.slot_close_after_tx[slot] || (slot < table.close_after_tx.len && table.close_after_tx[slot])) &&
+            !wk.accel.slot_tx_inflight[slot] {
+            reactor_close_and_inc(
+                wk, server, wk.accel.epfd, table, leftover_pool, slot, slot_pool, total_served,
+            );
+        }
+        return;
+    }
+    if cqe.res <= 0 {
+        reactor_close_and_inc(wk, server, wk.accel.epfd, table, leftover_pool, slot, slot_pool, total_served);
+        return;
+    }
+    if !wk.accel.slot_tx_notif_pending[slot] && slot < table.tx_lens.len && table.tx_lens[slot] > 0 {
+        let _ = reactor_flush_slot_tx(
+            wk, server, wk.accel.epfd, table, leftover_pool, slot, slot_pool, total_served,
+        );
+        return;
+    }
+    if (wk.accel.slot_close_after_tx[slot] || (slot < table.close_after_tx.len && table.close_after_tx[slot])) &&
+        !wk.accel.slot_tx_notif_pending[slot] {
+        reactor_close_and_inc(
+            wk, server, wk.accel.epfd, table, leftover_pool, slot, slot_pool, total_served,
+        );
+    }
+}
+
 fn reactor_dispatch_uring_poll_cqe<Stage>(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     cqe:           const net_internal::UringCqe&,
     tls_config:    const tls::ServerHandshakeConfig&,
@@ -717,36 +885,37 @@ fn reactor_dispatch_uring_poll_cqe<Stage>(
     stage:         Stage&,
 ) {
     let slot, ok_tok, is_quarantined = net::reactor_accel_match_any_token(
-        server::g_reactor_accel, cqe.user_data,
+        wk.accel, cqe.user_data,
     );
     guard ok_tok && slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS else { return; }
     if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 {
-        server::g_reactor_accel.slot_rx_armed[slot] = false;
-        server::g_reactor_accel.slot_rx_canceling[slot] = false;
+        wk.accel.slot_rx_armed[slot] = false;
+        wk.accel.slot_rx_canceling[slot] = false;
     }
     if is_quarantined {
-        reactor_finalize_quarantined(slot_pool, slot);
+        reactor_finalize_quarantined(wk, slot_pool, slot);
         return;
     }
     guard is_active_slot(table, slot) else { return; }
-    let epfd = server::g_reactor_accel.epfd;
+    let epfd = wk.accel.epfd;
     if cqe.res == net_internal::URING_ERR_ECANCELED {
         return;
     }
     if cqe.res < 0 {
-        reactor_close_and_inc(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
     reactor_handle_ingress(
-        server, epfd, table, leftover_pool, slot, slot_pool,
+        wk, server, epfd, table, leftover_pool, slot, slot_pool,
         timer_wheel, tls_config, now_ns, chunk, cork_wire, total_served, stage,
     );
-    if is_active_slot(table, slot) && !server::g_reactor_accel.slot_close_after_tx[slot] && slot < table.fds.len {
-        net::reactor_arm_uring_slot_rx(server::g_reactor_accel, slot, table.fds[slot]);
+    if is_active_slot(table, slot) && !wk.accel.slot_close_after_tx[slot] && slot < table.fds.len {
+        net::reactor_arm_uring_slot_rx(wk.accel, slot, table.fds[slot]);
     }
 }
 
 fn reactor_dispatch_single_uring_cqe<Stage>(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     listener_fd:   i64,
     draining:      bool,
@@ -766,27 +935,28 @@ fn reactor_dispatch_single_uring_cqe<Stage>(
     let kind = cqe.user_data & net::REACTOR_URING_TAG_KIND_MASK;
     if kind == net::REACTOR_URING_TAG_ACCEPT {
         reactor_dispatch_uring_accept_cqe(
-            server, listener_fd, draining, tls_config, is_tls, cqe,
+            wk, server, listener_fd, draining, tls_config, is_tls, cqe,
             table, leftover_pool, slot_pool, timer_wheel, total_served,
         );
     } else if kind == net::REACTOR_URING_TAG_SEND {
-        reactor_dispatch_uring_send_cqe(server, cqe, table, leftover_pool, slot_pool, total_served);
+        reactor_dispatch_uring_send_cqe(wk, server, cqe, table, leftover_pool, slot_pool, total_served);
     } else if kind == net::REACTOR_URING_TAG_POLL {
         reactor_dispatch_uring_poll_cqe(
-            server, cqe, tls_config, table, leftover_pool, slot_pool,
+            wk, server, cqe, tls_config, table, leftover_pool, slot_pool,
             timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
         );
     } else if kind == net::REACTOR_URING_TAG_EPOLL {
-        server::g_reactor_accel.uring_epoll_armed = false;
+        wk.accel.uring_epoll_armed = false;
     } else if kind == net::REACTOR_URING_TAG_RECV {
         reactor_dispatch_uring_recv_cqe(
-            server, cqe, tls_config, table, leftover_pool, slot_pool,
+            wk, server, cqe, tls_config, table, leftover_pool, slot_pool,
             timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
         );
     }
 }
 
 fn reactor_step_uring_completions<Stage>(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     listener_fd:   i64,
     draining:      bool,
@@ -803,16 +973,16 @@ fn reactor_step_uring_completions<Stage>(
     total_served:  i64&,
     stage:         Stage&,
 ) -> i32 {
-    guard server::g_reactor_accel.mode == net::ReactorAccelMode.IoUring &&
-        server::g_reactor_accel.uring_fd >= 0 else {
+    guard wk.accel.mode == net::ReactorAccelMode.IoUring &&
+        wk.accel.uring_fd >= 0 else {
         return 0;
     }
-    net::reactor_arm_uring_epoll_poll(server::g_reactor_accel);
-    let _ = net::reactor_stage_uring_sqes(server::g_reactor_accel);
+    net::reactor_arm_uring_epoll_poll(wk.accel);
+    let _ = net::reactor_stage_uring_sqes(wk.accel);
     var cqes: net_internal::UringCqe[256] = [net_internal::UringCqe { .. }; 256];
     let min_c: u32 = if timeout_ms > 0 { 1 } else { 0 };
     let timeout_ns = net_internal::timeout_ms_to_ns(timeout_ms);
-    let n = net_internal::uring_wait_cqes(server::g_reactor_accel.uring_fd, cqes[..], min_c, timeout_ns);
+    let n = net_internal::uring_wait_cqes(wk.accel.uring_fd, cqes[..], min_c, timeout_ns);
     guard n > 0 else { return 0; }
     let n64: i64 = n;
     let limit = min(n64, cqes.len);
@@ -822,23 +992,15 @@ fn reactor_step_uring_completions<Stage>(
             let is_prio = kind == net::REACTOR_URING_TAG_SEND || kind == net::REACTOR_URING_TAG_EPOLL;
             guard (pass == 0) == is_prio else { continue; }
             reactor_dispatch_single_uring_cqe(
-                server, listener_fd, draining, tls_config, is_tls, cqes[i], table,
+                wk, server, listener_fd, draining, tls_config, is_tls, cqes[i], table,
                 leftover_pool, slot_pool, timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
             );
         }
     }
-    if server::g_reactor_accel.epfd_registered_count > 0 && server::g_reactor_accel.uring_sqe_batch.len > 0 {
-        let _ = net::reactor_flush_uring_sqes(server::g_reactor_accel);
+    if wk.accel.epfd_registered_count > 0 && wk.accel.uring_sqe_batch.len > 0 {
+        let _ = net::reactor_flush_uring_sqes(wk.accel);
     }
     return n;
-}
-
-inline fn reset_h3_stream_slot(conn: http3::Connection&, stream_id: u64) {
-    for &st in conn.streams {
-        if st.stream_id == stream_id {
-            st = http3::StreamEntry { stream_id: stream_id, .. };
-        }
-    }
 }
 
 inline fn format_ipv4_octets<B>(a: u64, b: u64, c: u64, d: u64, out: B&) {
@@ -851,110 +1013,1148 @@ inline fn format_ipv4_octets<B>(a: u64, b: u64, c: u64, d: u64, out: B&) {
     core::format_u64_dec(d, out);
 }
 
-inline fn dispatch_h3_udp_datagram(
-    server:    server::HttpServer&,
-    udp_fd:    i64,
-    h3_conn:   http3::Connection&,
-    served:    i64,
-    peer_ip4:  u32,
-    peer_port: u16,
-    rx_slice:  const u8[:],
-    now_ns:    u64,
-    tx_wire:   u8[..1472]&,
-    tx_queue:  net::UdpBatchQueue&,
-) {
-    let stream_id = ((served & 15) as u64) << 2;
-    reset_h3_stream_slot(h3_conn, stream_id);
-    var peer_ip_str: u8[..32] = [];
-    format_ipv4_octets(
-        (peer_ip4 >> 24) & 0xFF, (peer_ip4 >> 16) & 0xFF, (peer_ip4 >> 8) & 0xFF, peer_ip4 & 0xFF, peer_ip_str,
-    );
-    let _ = server_internal::with_connection_slot(server::g_reactor_conn_pool, udp_fd, now_ns as i64) { conn_slot =>
-        server_internal::notify_request_start(conn_slot.timer);
-        if server.handle_h3_server_datagram(h3_conn, stream_id, peer_ip_str[..], rx_slice, now_ns, tx_wire) {
-            let dgram, ok_dg = net::build_udp_datagram(tx_wire[..], peer_ip4, peer_port);
-            if ok_dg {
-                let _, _ = net::enqueue_udp_datagram(tx_queue, udp_fd as i32, dgram);
-            }
+struct H3EncryptedConn {
+    active:   bool                 = false,
+    conn_id:  u64                  = 0,
+    pre_sent: bool                 = false,
+    peer_ip:  u8[..64]             = [],
+    tls_sni:  u8[..255]            = [],
+    h3_sess:  http3::H3EdgeSession = http3::H3EdgeSession { .. },
+}
+
+struct H3EdgeActiveStream {
+    active:        bool            = false,
+    conn_id:       u64             = 0,
+    stream_id:     u64             = 0,
+    has_req:       bool            = false,
+    req_method:    u8[..16]        = [],
+    req_path:      u8[..2048]      = [],
+    req_authority: u8[..256]       = [],
+    req_headers:   http::HeaderMap = http::HeaderMap { .. },
+    body_off:      i32             = -1,
+    body_cap:      i32             = 0,
+    body_len:      i32             = 0,
+}
+
+struct H3PendingTxStream {
+    active:    bool = false,
+    conn_id:   u64  = 0,
+    stream_id: u64  = 0,
+    fin:       bool = false,
+    is_resp:   bool = false,
+    off:       i32  = -1,
+    cap:       i32  = 0,
+    len:       i32  = 0,
+    sent:      i32  = 0,
+}
+
+root struct H3EdgeServerState {
+    conns:      H3EncryptedConn[>..]    = [],
+    streams:    H3EdgeActiveStream[>..] = [],
+    tx_streams: H3PendingTxStream[>..]  = [],
+    body_buf:   u8[>..]                 = [],
+    body_free:  PooledBufSpan[>..<]     = [],
+    stream_rx:  u8[>..]                 = [],
+    resp_wire:  u8[>..]                 = [],
+    qpack_tx:   u8[>..]                 = [],
+}
+
+fn h3_read_pem_file_into<B>(path: const u8[:], out: B&) -> bool {
+    out.clear();
+    var committed = false;
+    defer if !committed { out.clear(); };
+    guard path.len > 0 else { return false; }
+    var mf, ok = core::mmap_file_open(path);
+    guard ok && mf.size > 0 && mf.size <= 65536 else {
+        if ok { mf.mmap_file_close(); }
+        return false;
+    }
+    defer mf.mmap_file_close();
+    var chunk: u8[4096] = [0; 4096];
+    let total = mf.size as i64;
+    var off: i64 = 0;
+    while off < total {
+        let ask = min(total - off, chunk.len);
+        guard ask > 0 && ask <= chunk.len else { return false; }
+        let n, r_ok = mf.mmap_file_read(off as u64, chunk[..ask]);
+        guard r_ok && n > 0 && n <= chunk.len else { return false; }
+        guard out.try_append(chunk[..n]) else { return false; }
+        off += n;
+    }
+    committed = out.len > 0;
+    return committed;
+}
+
+inline fn h3_find_or_alloc_conn(state: H3EdgeServerState&, conn_id: u64) -> i64 {
+    for i in state.conns.len {
+        if state.conns[i].active && state.conns[i].conn_id == conn_id { return i; }
+    }
+    for i in state.conns.len {
+        guard i < state.conns.len else { break; }
+        if !state.conns[i].active {
+            state.conns[i] = H3EncryptedConn {
+                active: true, conn_id: conn_id, h3_sess: http3::h3_edge_open(), ..
+            };
+            return i;
         }
-        reset_h3_stream_slot(h3_conn, stream_id);
-        server_internal::notify_request_end(conn_slot.timer);
-    };
-}
-
-fn encode_h3_connection_close<B>(err_code: u64, out_wire: B&) {
-    out_wire.clear();
-    rfc::encode_varint(0x1D, out_wire);
-    rfc::encode_varint(err_code, out_wire);
-    rfc::encode_varint(0, out_wire);
-}
-
-fn handle_h3_endpoint_settings<B>(
-    ep:       server::H3ServerEndpoint&,
-    hdr:      const http3::FrameHeader&,
-    payload:  const u8[:],
-    out_wire: B&,
-) -> bool {
-    let err = http3::handle_peer_control_frame(ep.conn, hdr, payload);
-    guard err == rfc::H3_ERR_NO_ERROR else {
-        encode_h3_connection_close(err, out_wire);
-        return true;
     }
-    out_wire.clear();
-    out_wire.push(0x04);
-    out_wire.push(0x00);
+    state.conns.push(H3EncryptedConn {
+        active: true, conn_id: conn_id, h3_sess: http3::h3_edge_open(), ..
+    });
+    return state.conns.len - 1;
+}
+
+inline fn h3_release_stream_slot(state: H3EdgeServerState&, idx: i64) {
+    guard idx >= 0 && idx < state.streams.len else { return; }
+    let st .= state.streams[idx];
+    pooled_buf_free(state.body_buf, state.body_free, st.body_off, st.body_cap, st.body_len);
+    st = H3EdgeActiveStream { .. };
+}
+
+inline fn h3_find_or_alloc_stream(state: H3EdgeServerState&, conn_id: u64, stream_id: u64) -> i64 {
+    for i in state.streams.len {
+        let s .= state.streams[i];
+        if s.active && s.conn_id == conn_id && s.stream_id == stream_id { return i; }
+    }
+    for i in state.streams.len {
+        if !state.streams[i].active {
+            state.streams[i] = H3EdgeActiveStream { active: true, conn_id: conn_id, stream_id: stream_id, .. };
+            return i;
+        }
+    }
+    state.streams.push(H3EdgeActiveStream { active: true, conn_id: conn_id, stream_id: stream_id, .. });
+    return state.streams.len - 1;
+}
+
+inline fn h3_release_tx_slot(state: H3EdgeServerState&, idx: i64) {
+    guard idx >= 0 && idx < state.tx_streams.len else { return; }
+    let tx .= state.tx_streams[idx];
+    pooled_buf_free(state.body_buf, state.body_free, tx.off, tx.cap, tx.len);
+    tx = H3PendingTxStream { .. };
+}
+
+enum H3EdgeWriteMode {
+    ControlNoFin,
+    ResponseFin,
+}
+
+inline fn h3_queue_edge_tx_suffix(
+    state:     H3EdgeServerState&,
+    conn_id:   u64,
+    stream_id: u64,
+    rem:       const u8[:],
+    mode:      H3EdgeWriteMode,
+) -> bool {
+    let fin = mode == H3EdgeWriteMode.ResponseFin;
+    let is_resp = mode == H3EdgeWriteMode.ResponseFin;
+    for &tx in state.tx_streams {
+        if tx.active && tx.conn_id == conn_id && tx.stream_id == stream_id {
+            guard pooled_buf_append(
+                state.body_buf, state.body_free, tx.off, tx.cap, tx.len, rem, 1024, 67108864,
+            ) else { return false; }
+            if fin { tx.fin = true; }
+            if is_resp { tx.is_resp = true; }
+            return true;
+        }
+    }
+    var off: i32 = -1;
+    var cap: i32 = 0;
+    var len: i32 = 0;
+    if rem.len > 0 {
+        guard pooled_buf_append(
+            state.body_buf, state.body_free, off, cap, len, rem, 1024, 67108864,
+        ) else { return false; }
+    }
+    let rec = H3PendingTxStream {
+        active: true, conn_id: conn_id, stream_id: stream_id,
+        fin:    fin, is_resp: is_resp, off: off, cap: cap, len: len, sent: 0,
+    };
+    for &tx in state.tx_streams {
+        if !tx.active {
+            tx = rec;
+            return true;
+        }
+    }
+    state.tx_streams.push(rec);
     return true;
 }
 
-fn handle_h3_endpoint_request<B>(
-    server:    server::HttpServer&,
-    ep:        server::H3ServerEndpoint&,
-    client_ip: const u8[:],
-    datagram:  const u8[:],
-    now_ns:    u64,
-    out_wire:  B&,
+inline fn h3_flush_single_edge_tx(
+    qep:    quic::QuicServerEndpoint&,
+    state:  H3EdgeServerState&,
+    idx:    i64,
+    served: i64&,
 ) -> bool {
-    reset_h3_stream_slot(ep.conn, 0);
-    ep.conn.state = http3::ConnState.Active;
-    ep.conn.error_code = rfc::H3_ERR_NO_ERROR;
-
-    let ok = server::handle_h3_server_datagram(
-        server, ep.conn, 0, client_ip, datagram, now_ns, out_wire, ep.tls_sni[..],
-    );
-    if ok && out_wire.len > 0 {
+    guard idx >= 0 && idx < state.tx_streams.len && state.tx_streams[idx].active else { return true; }
+    let tx .= state.tx_streams[idx];
+    let full = pooled_buf_slice(state.body_buf[..], tx.off, tx.len);
+    let pos = min(max(tx.sent as i64, 0), full.len);
+    let rem = full[pos..];
+    let written, ok_w = quic::quic_server_stream_write(qep, tx.conn_id, tx.stream_id, rem, tx.fin);
+    if written > 0 && written <= rem.len {
+        tx.sent = core::add_sat_i64(pos, written) as i32;
+    }
+    if ok_w && written == rem.len {
+        let was_resp = tx.is_resp;
+        h3_release_tx_slot(state, idx);
+        if was_resp { served += 1; }
         return true;
-    }
-    let err_code = if ep.conn.error_code != rfc::H3_ERR_NO_ERROR {
-        ep.conn.error_code
-    } else {
-        rfc::H3_ERR_GENERAL_PROTOCOL
-    };
-    encode_h3_connection_close(err_code, out_wire);
-    return true;
-}
-
-fn handle_h3_endpoint_frame<B>(
-    server:    server::HttpServer&,
-    ep:        server::H3ServerEndpoint&,
-    client_ip: const u8[:],
-    datagram:  const u8[:],
-    now_ns:    u64,
-    out_wire:  B&,
-) -> bool {
-    let hdr, ok_hdr = http3::parse_frame_header(datagram, 0);
-    let start = hdr.header_len as i64;
-    let plen = hdr.payload_len as i64;
-    let end = start + plen;
-    guard ok_hdr && start >= 0 && plen >= 0 && start <= end && end <= datagram.len else { return false; }
-    let payload = datagram[start..end];
-
-    if hdr.frame_type == rfc::H3_FRAME_SETTINGS {
-        return handle_h3_endpoint_settings(ep, hdr, payload, out_wire);
-    }
-    if hdr.frame_type == rfc::H3_FRAME_HEADERS || hdr.frame_type == rfc::H3_FRAME_DATA {
-        return handle_h3_endpoint_request(server, ep, client_ip, datagram, now_ns, out_wire);
     }
     return false;
+}
+
+fn h3_flush_pending_edge_tx(qep: quic::QuicServerEndpoint&, state: H3EdgeServerState&, served: i64&) {
+    for i in state.tx_streams.len {
+        guard i < state.tx_streams.len else { break; }
+        if state.tx_streams[i].active {
+            let _ = h3_flush_single_edge_tx(qep, state, i, served);
+        }
+    }
+}
+
+fn h3_write_or_queue_edge_stream(
+    qep:       quic::QuicServerEndpoint&,
+    state:     H3EdgeServerState&,
+    conn_id:   u64,
+    stream_id: u64,
+    data:      const u8[:],
+    mode:      H3EdgeWriteMode,
+    served:    i64&,
+) -> bool {
+    let fin = mode == H3EdgeWriteMode.ResponseFin;
+    let is_resp = mode == H3EdgeWriteMode.ResponseFin;
+    for i in state.tx_streams.len {
+        guard i < state.tx_streams.len else { break; }
+        let tx .= state.tx_streams[i];
+        if tx.active && tx.conn_id == conn_id && tx.stream_id == stream_id {
+            if !h3_queue_edge_tx_suffix(state, conn_id, stream_id, data, mode) {
+                return false;
+            }
+            return h3_flush_single_edge_tx(qep, state, i, served);
+        }
+    }
+    let written, ok_w = quic::quic_server_stream_write(qep, conn_id, stream_id, data, fin);
+    if ok_w && written == data.len {
+        if is_resp { served += 1; }
+        return true;
+    }
+    let off = min(max(written, 0), data.len);
+    let _ = h3_queue_edge_tx_suffix(state, conn_id, stream_id, data[off..], mode);
+    return false;
+}
+
+inline fn h3_close_conn_state(state: H3EdgeServerState&, conn_id: u64) {
+    for i in state.streams.len {
+        guard i < state.streams.len else { break; }
+        if state.streams[i].active && state.streams[i].conn_id == conn_id {
+            h3_release_stream_slot(state, i);
+        }
+    }
+    for i in state.tx_streams.len {
+        guard i < state.tx_streams.len else { break; }
+        if state.tx_streams[i].active && state.tx_streams[i].conn_id == conn_id {
+            h3_release_tx_slot(state, i);
+        }
+    }
+    for i in state.conns.len {
+        guard i < state.conns.len else { break; }
+        if state.conns[i].active && state.conns[i].conn_id == conn_id {
+            http3::h3_edge_close(state.conns[i].h3_sess);
+            if i < state.conns.len {
+                state.conns[i] = H3EncryptedConn { .. };
+            }
+            break;
+        }
+    }
+}
+
+inline fn h3_cleanup_edge_state(state: H3EdgeServerState&) {
+    for i in state.streams.len {
+        guard i < state.streams.len else { break; }
+        if state.streams[i].active { h3_release_stream_slot(state, i); }
+    }
+    for i in state.tx_streams.len {
+        guard i < state.tx_streams.len else { break; }
+        if state.tx_streams[i].active { h3_release_tx_slot(state, i); }
+    }
+    for i in state.conns.len {
+        guard i < state.conns.len else { break; }
+        if state.conns[i].active {
+            http3::h3_edge_close(state.conns[i].h3_sess);
+            if i < state.conns.len {
+                state.conns[i] = H3EncryptedConn { .. };
+            }
+        }
+    }
+}
+
+enum H3QpackStreamKind {
+    Encoder,
+    Decoder,
+}
+
+inline fn h3_peek_qpack_kind(
+    h3_sess: http3::H3EdgeSession&,
+    kind:    H3QpackStreamKind,
+    buf:     u8[>..]&,
+) -> i64 {
+    return match kind {
+        Encoder => http3::h3_edge_peek_qpack_encoder(h3_sess, buf),
+        Decoder => http3::h3_edge_peek_qpack_decoder(h3_sess, buf),
+    };
+}
+
+inline fn h3_consume_qpack_kind(
+    h3_sess: http3::H3EdgeSession&,
+    kind:    H3QpackStreamKind,
+    n_bytes: i64,
+) -> bool {
+    return match kind {
+        Encoder => http3::h3_edge_consume_qpack_encoder(h3_sess, n_bytes),
+        Decoder => http3::h3_edge_consume_qpack_decoder(h3_sess, n_bytes),
+    };
+}
+
+fn h3_drain_one_qpack_stream(
+    qep:       quic::QuicServerEndpoint&,
+    state:     H3EdgeServerState&,
+    conn_id:   u64,
+    stream_id: u64,
+    h3_sess:   http3::H3EdgeSession&,
+    kind:      H3QpackStreamKind,
+    buf:       u8[>..]&,
+) {
+    buf.clear();
+    guard h3_peek_qpack_kind(h3_sess, kind, buf) > 0 && buf.len > 0 else { return; }
+    var has_pending = false;
+    for &tx in state.tx_streams {
+        if tx.active && tx.conn_id == conn_id && tx.stream_id == stream_id {
+            has_pending = true;
+            break;
+        }
+    }
+    if has_pending {
+        if h3_queue_edge_tx_suffix(state, conn_id, stream_id, buf[..], H3EdgeWriteMode.ControlNoFin) {
+            let _ = h3_consume_qpack_kind(h3_sess, kind, buf.len);
+        }
+        return;
+    }
+    let written, _ = quic::quic_server_stream_write(qep, conn_id, stream_id, buf[..], false);
+    let off = min(max(written, 0), buf.len);
+    if off > 0 {
+        let _ = h3_consume_qpack_kind(h3_sess, kind, off);
+    }
+    if off < buf.len &&
+        h3_queue_edge_tx_suffix(state, conn_id, stream_id, buf[off..], H3EdgeWriteMode.ControlNoFin) {
+        let _ = h3_consume_qpack_kind(h3_sess, kind, buf.len - off);
+    }
+}
+
+fn h3_drain_qpack_streams(
+    qep:     quic::QuicServerEndpoint&,
+    state:   H3EdgeServerState&,
+    conn_id: u64,
+    h3_sess: http3::H3EdgeSession&,
+    buf:     u8[>..]&,
+    served:  i64&,
+) {
+    let _ = served;
+    h3_drain_one_qpack_stream(qep, state, conn_id, 7, h3_sess, H3QpackStreamKind.Encoder, buf);
+    h3_drain_one_qpack_stream(qep, state, conn_id, 11, h3_sess, H3QpackStreamKind.Decoder, buf);
+}
+
+fn h3_encode_and_send_edge_response(
+    qep:       quic::QuicServerEndpoint&,
+    state:     H3EdgeServerState&,
+    conn_id:   u64,
+    stream_id: u64,
+    h3_sess:   http3::H3EdgeSession&,
+    res:       const http::Response&,
+    resp_wire: u8[>..]&,
+    qpack_tx:  u8[>..]&,
+    served:    i64&,
+) -> bool {
+    var extra_map = http::HeaderMap { .. };
+    for &e in res.headers.entries {
+        let hdr_name = http::entry_name(res.headers, e);
+        let hdr_val = http::entry_value(res.headers, e);
+        var lname: u8[..256] = [];
+        guard hdr_name.len <= lname.cap else { continue; }
+        hdr_name.to_lower_ascii(lname);
+        let _ = extra_map.append_header(lname[..], hdr_val);
+    }
+    resp_wire.clear();
+    guard http3::h3_edge_encode_response_headers(
+        h3_sess, res.status_code, extra_map, resp_wire, stream_id,
+    ) else {
+        return false;
+    }
+    if res.body.len > 0 {
+        guard http3::h3_edge_encode_data_frame(res.body[..], resp_wire) else { return false; }
+    }
+    if res.trailers.entries.len > 0 {
+        guard http3::h3_edge_encode_response_trailers(h3_sess, res.trailers, resp_wire, stream_id) else {
+            return false;
+        }
+    }
+    let ok_w = h3_write_or_queue_edge_stream(
+        qep, state, conn_id, stream_id, resp_wire[..], H3EdgeWriteMode.ResponseFin, served,
+    );
+    h3_drain_qpack_streams(qep, state, conn_id, h3_sess, qpack_tx, served);
+    return ok_w;
+}
+
+fn h3_dispatch_edge_pipeline(
+    server:    server::HttpServer&,
+    qep:       quic::QuicServerEndpoint&,
+    state:     H3EdgeServerState&,
+    conn_id:   u64,
+    stream_id: u64,
+    h3_sess:   http3::H3EdgeSession&,
+    tls_sni:   const u8[:],
+    peer_ip:   const u8[:],
+    method:    const u8[:],
+    path:      const u8[:],
+    authority: const u8[:],
+    headers:   const http::HeaderMap&,
+    body:      const u8[:],
+    now_ns:    u64,
+    resp_wire: u8[>..]&,
+    qpack_tx:  u8[>..]&,
+    served:    i64&,
+) -> bool {
+    if server.trust_proxy_headers {
+        server.pipeline.trust_proxy_headers = true;
+    }
+    var req = http::new_request(
+        if method.len > 0 { method } else { "GET" },
+        if path.len > 0 { path } else { "/" },
+    );
+    if authority.len > 0 {
+        let _ = http::append_header(req.headers, "host", authority);
+        req.presence_mask |= http::HDR_PRESENCE_HOST;
+    }
+    for &e in headers.entries {
+        let k = http::entry_name(headers, e);
+        if k.len > 0 && k[0] == ':' { continue; }
+        let v = http::entry_value(headers, e);
+        let _ = http::append_header(req.headers, k, v);
+        let known_id = http::identify_known_header(k);
+        req.presence_mask |= http::header_id_to_bit(known_id);
+    }
+    let sni_conflict = if tls_sni.len > 0 {
+        server_internal::h2_stream_conflicts_with_sni(tls_sni, authority, req.headers)
+    } else if server::sni_registry_count(server.sni_registry) > 0 {
+        let raw_h = if authority.len > 0 { authority } else { http::header(req, "host") };
+        let norm_h = server_internal::strip_authority_port_and_dot(raw_h);
+        let _, has_vhost = server::resolve_sni_credentials(server, norm_h);
+        has_vhost
+    } else {
+        false
+    };
+    if sni_conflict {
+        let mis_res = http::Response { status_code: rfc::STATUS_MISDIRECTED_REQUEST, .. };
+        return h3_encode_and_send_edge_response(
+            qep, state, conn_id, stream_id, h3_sess, mis_res, resp_wire, qpack_tx, served,
+        );
+    }
+    if body.len > 0 { req.body.append(body); }
+    var res = http::Response { .. };
+    var future = server_internal::new_inline_handler_future(0);
+    server::execute_pipeline(server.pipeline, server.timer, peer_ip, req, now_ns, res, future);
+    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    return h3_encode_and_send_edge_response(
+        qep, state, conn_id, stream_id, h3_sess, res, resp_wire, qpack_tx, served,
+    );
+}
+
+fn h3_copy_edge_request_headers(
+    hev:       const http3::H3EdgeEvent&,
+    method:    u8[..16]&,
+    path:      u8[..2048]&,
+    authority: u8[..256]&,
+    dst_hdrs:  http::HeaderMap&,
+) {
+    let m = http::get_header(hev.headers, ":method");
+    let p = http::get_header(hev.headers, ":path");
+    let a = http::get_header(hev.headers, ":authority");
+    let _ = method.try_set(if m.len > 0 { m } else { "GET" });
+    let _ = path.try_set(if p.len > 0 { p } else { "/" });
+    let _ = authority.try_set(a);
+    dst_hdrs = hev.headers;
+}
+
+fn h3_poll_conn_edge_events(
+    server:   server::HttpServer&,
+    qep:      quic::QuicServerEndpoint&,
+    state:    H3EdgeServerState&,
+    conn_idx: i64,
+    now_ns:   u64,
+    served:   i64&,
+) {
+    guard conn_idx >= 0 && conn_idx < state.conns.len else { return; }
+    var hev = http3::H3EdgeEvent { .. };
+    var req_body_tmp: u8[>..] = [];
+    for _ in 64 {
+        guard conn_idx >= 0 && conn_idx < state.conns.len else { break; }
+        let conn_id = state.conns[conn_idx].conn_id;
+        let h3_sess .= state.conns[conn_idx].h3_sess;
+        guard http3::h3_edge_poll_event(h3_sess, hev) else { break; }
+        let s_idx = h3_find_or_alloc_stream(state, conn_id, hev.stream_id);
+        guard s_idx >= 0 && s_idx < state.streams.len else { continue; }
+        if hev.kind == http3::H3EdgeEventKind.RequestHead {
+            state.streams[s_idx].has_req = true;
+            h3_copy_edge_request_headers(
+                hev, state.streams[s_idx].req_method, state.streams[s_idx].req_path,
+                state.streams[s_idx].req_authority, state.streams[s_idx].req_headers,
+            );
+        } else if hev.kind == http3::H3EdgeEventKind.RequestData && hev.data.len > 0 {
+            let st .= state.streams[s_idx];
+            if !pooled_buf_append(
+                state.body_buf, state.body_free, st.body_off, st.body_cap, st.body_len,
+                hev.data, 1024, max(server.max_body_bytes, 65536),
+            ) {
+                h3_release_stream_slot(state, s_idx);
+                continue;
+            }
+        }
+        guard s_idx >= 0 && s_idx < state.streams.len else { continue; }
+        let done_req = state.streams[s_idx].has_req &&
+            (hev.kind == http3::H3EdgeEventKind.RequestEnd ||
+             ((hev.kind == http3::H3EdgeEventKind.RequestHead ||
+               hev.kind == http3::H3EdgeEventKind.RequestData) && hev.end_stream));
+        if done_req {
+            guard conn_idx >= 0 && conn_idx < state.conns.len else { break; }
+            let conn_ent .= state.conns[conn_idx];
+            let st .= state.streams[s_idx];
+            req_body_tmp.clear();
+            let body_slice = pooled_buf_slice(state.body_buf[..], st.body_off, st.body_len);
+            if body_slice.len > 0 { req_body_tmp.append(body_slice); }
+            let _ = h3_dispatch_edge_pipeline(
+                server, qep, state, conn_id, st.stream_id, conn_ent.h3_sess,
+                conn_ent.tls_sni[..], conn_ent.peer_ip[..],
+                st.req_method[..], st.req_path[..], st.req_authority[..], st.req_headers,
+                req_body_tmp[..], now_ns, state.resp_wire, state.qpack_tx, served,
+            );
+            h3_release_stream_slot(state, s_idx);
+        } else if hev.kind == http3::H3EdgeEventKind.StreamReset {
+            h3_release_stream_slot(state, s_idx);
+        }
+    }
+}
+
+fn h3_send_uni_preambles(
+    qep:       quic::QuicServerEndpoint&,
+    state:     H3EdgeServerState&,
+    conn_id:   u64,
+    h3_sess:   http3::H3EdgeSession&,
+    ctrl_wire: u8[>..]&,
+    qenc_wire: u8[>..]&,
+    qdec_wire: u8[>..]&,
+    served:    i64&,
+) {
+    ctrl_wire.clear();
+    qenc_wire.clear();
+    qdec_wire.clear();
+    if http3::h3_edge_encode_uni_preambles(h3_sess, ctrl_wire, qenc_wire, qdec_wire) {
+        let _ = h3_write_or_queue_edge_stream(
+            qep, state, conn_id, 3, ctrl_wire[..], H3EdgeWriteMode.ControlNoFin, served,
+        );
+        let _ = h3_write_or_queue_edge_stream(
+            qep, state, conn_id, 7, qenc_wire[..], H3EdgeWriteMode.ControlNoFin, served,
+        );
+        let _ = h3_write_or_queue_edge_stream(
+            qep, state, conn_id, 11, qdec_wire[..], H3EdgeWriteMode.ControlNoFin, served,
+        );
+    }
+}
+
+fn h3_provide_sni_or_default_creds(
+    server:   const server::HttpServer&,
+    qep:      quic::QuicServerEndpoint&,
+    conn_id:  u64,
+    sni:      const u8[:],
+    def_cert: const u8[:],
+    def_key:  const u8[:],
+) {
+    let creds, ok_sni = server::resolve_sni_credentials(server, sni);
+    if ok_sni {
+        let _ = quic::quic_server_set_credentials_pem(qep, conn_id, creds.cert_pem, creds.key_pem);
+        return;
+    }
+    if def_cert.len > 0 && def_key.len > 0 {
+        let _ = quic::quic_server_set_credentials_pem(qep, conn_id, def_cert, def_key);
+        return;
+    }
+    quic::quic_server_close_conn(qep, conn_id, 0x128, "missing server TLS credentials");
+}
+
+fn h3_dispatch_quic_event(
+    server:   server::HttpServer&,
+    qep:      quic::QuicServerEndpoint&,
+    state:    H3EdgeServerState&,
+    qev:      const quic::QuicServerEvent&,
+    def_cert: const u8[:],
+    def_key:  const u8[:],
+    peer_ip:  const u8[:],
+    now_ns:   u64,
+    served:   i64&,
+) {
+    if qev.kind == quic::QuicServerEventKind.NeedSniCredentials {
+        let c_idx = h3_find_or_alloc_conn(state, qev.conn_id);
+        if c_idx >= 0 && c_idx < state.conns.len {
+            let _ = state.conns[c_idx].tls_sni.try_set(qev.sni[..]);
+            let _ = state.conns[c_idx].peer_ip.try_set(peer_ip);
+        }
+        h3_provide_sni_or_default_creds(server, qep, qev.conn_id, qev.sni[..], def_cert, def_key);
+        return;
+    }
+    if qev.kind == quic::QuicServerEventKind.ConnectionClosed {
+        h3_close_conn_state(state, qev.conn_id);
+        return;
+    }
+    let c_idx = h3_find_or_alloc_conn(state, qev.conn_id);
+    guard c_idx >= 0 && c_idx < state.conns.len else { return; }
+    if peer_ip.len > 0 && state.conns[c_idx].peer_ip.len == 0 {
+        let _ = state.conns[c_idx].peer_ip.try_set(peer_ip);
+    }
+    if qev.kind == quic::QuicServerEventKind.HandshakeComplete {
+        if qev.sni.len > 0 {
+            let _ = state.conns[c_idx].tls_sni.try_set(qev.sni[..]);
+            let _ = http3::h3_edge_set_tls_sni(state.conns[c_idx].h3_sess, qev.sni[..]);
+        }
+        guard c_idx < state.conns.len else { return; }
+        if !state.conns[c_idx].pre_sent {
+            state.conns[c_idx].pre_sent = true;
+            h3_send_uni_preambles(
+                qep, state, qev.conn_id, state.conns[c_idx].h3_sess,
+                state.resp_wire, state.qpack_tx, state.stream_rx, served,
+            );
+        }
+        return;
+    }
+    guard qev.kind == quic::QuicServerEventKind.StreamReadable else { return; }
+    state.stream_rx.clear();
+    var fin = false;
+    let nr = quic::quic_server_stream_read(qep, qev.conn_id, qev.stream_id, state.stream_rx, fin);
+    guard nr >= 0 && c_idx < state.conns.len else { return; }
+    if (qev.stream_id & 0x03) == 2 {
+        let _ = http3::h3_edge_feed_uni_stream(
+            state.conns[c_idx].h3_sess, qev.stream_id, state.stream_rx[..], fin,
+        );
+        h3_poll_conn_edge_events(server, qep, state, c_idx, now_ns, served);
+    } else if (qev.stream_id & 0x03) == 0 {
+        let _ = http3::h3_edge_feed_bidi_stream(
+            state.conns[c_idx].h3_sess, qev.stream_id, state.stream_rx[..], fin,
+        );
+        h3_poll_conn_edge_events(server, qep, state, c_idx, now_ns, served);
+    }
+}
+
+fn h3_step_quic_events(
+    server:   server::HttpServer&,
+    qep:      quic::QuicServerEndpoint&,
+    state:    H3EdgeServerState&,
+    def_cert: const u8[:],
+    def_key:  const u8[:],
+    peer_ip:  const u8[:],
+    now_ns:   u64,
+    served:   i64&,
+) {
+    h3_flush_pending_edge_tx(qep, state, served);
+    var qev = quic::QuicServerEvent { .. };
+    for _ in 64 {
+        guard quic::quic_server_poll_event(qep, qev) else { break; }
+        h3_dispatch_quic_event(server, qep, state, qev, def_cert, def_key, peer_ip, now_ns, served);
+    }
+    h3_flush_pending_edge_tx(qep, state, served);
+}
+
+fn h3_flush_quic_udp_tx(qep: quic::QuicServerEndpoint&, udp_fd: i64, now_ns: u64) {
+    var out_pkt: u8[..1500] = [];
+    var out_ip:  u8[..64]   = [];
+    var out_p:   u16        = 0;
+    for _ in 64 {
+        guard quic::quic_server_poll_transmit(qep, now_ns, out_pkt, out_ip, out_p) else { break; }
+        let _ = net::udp_sendto_dual(udp_fd, out_pkt[..], out_ip[..], out_p);
+    }
+}
+
+struct H3EdgeSmallReq {
+    active:        bool            = false,
+    overflowed:    bool            = false,
+    conn_id:       u64             = 0,
+    stream_id:     u64             = 0,
+    has_req:       bool            = false,
+    req_method:    u8[..16]        = [],
+    req_path:      u8[..2048]      = [],
+    req_authority: u8[..256]       = [],
+    req_headers:   http::HeaderMap = http::HeaderMap { .. },
+    body:          u8[..16384]     = [],
+}
+
+struct H3SmallPendingTx {
+    active:    bool        = false,
+    conn_id:   u64         = 0,
+    stream_id: u64         = 0,
+    fin:       bool        = false,
+    buf:       u8[..16384] = [],
+    sent:      i32         = 0,
+}
+
+struct H3L2PeerRoute {
+    active: bool                        = false,
+    ip:     u8[..48]                    = [],
+    port:   u16                         = 0,
+    ep:     net_internal::L2UdpEndpoint = net_internal::L2UdpEndpoint { .. },
+}
+
+struct H3EdgeSmallState {
+    conns:      H3EncryptedConn[..8]  = [],
+    reqs:       H3EdgeSmallReq[..4]   = [],
+    tx_streams: H3SmallPendingTx[..4] = [],
+    l2_peers:   H3L2PeerRoute[..8]    = [],
+}
+
+fn h3_cleanup_small_state(state: H3EdgeSmallState&) {
+    for &c in state.conns {
+        if c.active {
+            http3::h3_edge_close(c.h3_sess);
+            c = H3EncryptedConn { .. };
+        }
+    }
+    state.reqs.clear();
+    state.tx_streams.clear();
+    state.l2_peers.clear();
+}
+
+fn h3_small_find_or_alloc_conn(state: H3EdgeSmallState&, conn_id: u64) -> i64 {
+    for i in state.conns.len {
+        if state.conns[i].active && state.conns[i].conn_id == conn_id { return i; }
+    }
+    for i in state.conns.len {
+        guard i < state.conns.len else { break; }
+        if !state.conns[i].active {
+            let sess = http3::h3_edge_open();
+            guard sess.slot_idx >= 0 else { return -1; }
+            guard i < state.conns.len else {
+                http3::h3_edge_close(sess);
+                return -1;
+            }
+            state.conns[i] = H3EncryptedConn {
+                active: true, conn_id: conn_id, h3_sess: sess, ..
+            };
+            return i;
+        }
+    }
+    guard state.conns.len < state.conns.cap else { return -1; }
+    let sess = http3::h3_edge_open();
+    guard sess.slot_idx >= 0 else { return -1; }
+    guard state.conns.try_push(H3EncryptedConn {
+        active: true, conn_id: conn_id, h3_sess: sess, ..
+    }) else {
+        http3::h3_edge_close(sess);
+        return -1;
+    }
+    return state.conns.len - 1;
+}
+
+inline fn h3_small_find_or_alloc_req(
+    state:     H3EdgeSmallState&,
+    conn_id:   u64,
+    stream_id: u64,
+) -> i64 {
+    for i in state.reqs.len {
+        let r .= state.reqs[i];
+        if r.active && r.conn_id == conn_id && r.stream_id == stream_id {
+            return i;
+        }
+    }
+    for i in state.reqs.len {
+        guard i < state.reqs.len else { break; }
+        if !state.reqs[i].active {
+            state.reqs[i] = H3EdgeSmallReq { active: true, conn_id: conn_id, stream_id: stream_id, .. };
+            return i;
+        }
+    }
+    guard state.reqs.try_push(H3EdgeSmallReq { active: true, conn_id: conn_id, stream_id: stream_id, .. }) else {
+        return -1;
+    }
+    return state.reqs.len - 1;
+}
+
+inline fn h3_small_release_req(state: H3EdgeSmallState&, idx: i64) {
+    guard idx >= 0 && idx < state.reqs.len else { return; }
+    state.reqs[idx] = H3EdgeSmallReq { .. };
+}
+
+inline fn h3_small_release_conn_records(state: H3EdgeSmallState&, conn_id: u64) {
+    for i in state.reqs.len {
+        guard i < state.reqs.len else { break; }
+        if state.reqs[i].active && state.reqs[i].conn_id == conn_id {
+            state.reqs[i] = H3EdgeSmallReq { .. };
+        }
+    }
+    for i in state.tx_streams.len {
+        guard i < state.tx_streams.len else { break; }
+        if state.tx_streams[i].active && state.tx_streams[i].conn_id == conn_id {
+            state.tx_streams[i] = H3SmallPendingTx { .. };
+        }
+    }
+}
+
+inline fn h3_small_flush_pending_tx(qep: quic::QuicServerEndpoint&, state: H3EdgeSmallState&) {
+    for i in state.tx_streams.len {
+        guard i < state.tx_streams.len else { break; }
+        let tx .= state.tx_streams[i];
+        guard tx.active else { continue; }
+        let pos = min(max(tx.sent as i64, 0), tx.buf.len);
+        let rem = tx.buf[pos..];
+        let written, ok_w = quic::quic_server_stream_write(qep, tx.conn_id, tx.stream_id, rem, tx.fin);
+        if written > 0 && written <= rem.len {
+            tx.sent = core::add_sat_i64(pos, written) as i32;
+        }
+        if ok_w && written == rem.len {
+            tx = H3SmallPendingTx { .. };
+        }
+    }
+}
+
+fn h3_small_queue_tail(
+    state:     H3EdgeSmallState&,
+    conn_id:   u64,
+    stream_id: u64,
+    rem:       const u8[:],
+    fin:       bool,
+) -> bool {
+    for &tx in state.tx_streams {
+        if tx.active && tx.conn_id == conn_id && tx.stream_id == stream_id {
+            guard tx.buf.try_append(rem) else { return false; }
+            if fin { tx.fin = true; }
+            return true;
+        }
+    }
+    for &tx in state.tx_streams {
+        if !tx.active {
+            tx = H3SmallPendingTx {
+                active: true, conn_id: conn_id, stream_id: stream_id, fin: fin, sent: 0, ..
+            };
+            guard tx.buf.try_set(rem) else {
+                tx = H3SmallPendingTx { .. };
+                return false;
+            }
+            return true;
+        }
+    }
+    var rec = H3SmallPendingTx {
+        active: true, conn_id: conn_id, stream_id: stream_id, fin: fin, sent: 0, ..
+    };
+    guard rec.buf.try_set(rem) else { return false; }
+    return state.tx_streams.try_push(rec);
+}
+
+fn h3_small_write_or_queue(
+    qep:       quic::QuicServerEndpoint&,
+    state:     H3EdgeSmallState&,
+    conn_id:   u64,
+    stream_id: u64,
+    data:      const u8[:],
+    fin:       bool,
+) {
+    for &tx in state.tx_streams {
+        if tx.active && tx.conn_id == conn_id && tx.stream_id == stream_id {
+            let _ = h3_small_queue_tail(state, conn_id, stream_id, data, fin);
+            return;
+        }
+    }
+    let written, ok_w = quic::quic_server_stream_write(qep, conn_id, stream_id, data, fin);
+    if ok_w && written == data.len { return; }
+    let off = min(max(written, 0), data.len);
+    let _ = h3_small_queue_tail(state, conn_id, stream_id, data[off..], fin);
+}
+
+fn h3_small_drain_one_qpack_stream(
+    qep:       quic::QuicServerEndpoint&,
+    state:     H3EdgeSmallState&,
+    conn_id:   u64,
+    stream_id: u64,
+    h3_sess:   http3::H3EdgeSession&,
+    kind:      H3QpackStreamKind,
+    qpack_tx:  u8[>..]&,
+) {
+    qpack_tx.clear();
+    guard h3_peek_qpack_kind(h3_sess, kind, qpack_tx) > 0 && qpack_tx.len > 0 else { return; }
+    var has_pending = false;
+    for &tx in state.tx_streams {
+        if tx.active && tx.conn_id == conn_id && tx.stream_id == stream_id {
+            has_pending = true;
+            break;
+        }
+    }
+    if has_pending {
+        if h3_small_queue_tail(state, conn_id, stream_id, qpack_tx[..], false) {
+            let _ = h3_consume_qpack_kind(h3_sess, kind, qpack_tx.len);
+        }
+        return;
+    }
+    let written, _ = quic::quic_server_stream_write(qep, conn_id, stream_id, qpack_tx[..], false);
+    let off = min(max(written, 0), qpack_tx.len);
+    if off > 0 {
+        let _ = h3_consume_qpack_kind(h3_sess, kind, off);
+    }
+    if off < qpack_tx.len && h3_small_queue_tail(state, conn_id, stream_id, qpack_tx[off..], false) {
+        let _ = h3_consume_qpack_kind(h3_sess, kind, qpack_tx.len - off);
+    }
+}
+
+inline fn h3_small_send_uni_preambles(
+    qep:       quic::QuicServerEndpoint&,
+    state:     H3EdgeSmallState&,
+    conn_id:   u64,
+    h3_sess:   http3::H3EdgeSession&,
+    ctrl_wire: u8[>..]&,
+    qenc_wire: u8[>..]&,
+    qdec_wire: u8[>..]&,
+) {
+    ctrl_wire.clear();
+    qenc_wire.clear();
+    qdec_wire.clear();
+    if http3::h3_edge_encode_uni_preambles(h3_sess, ctrl_wire, qenc_wire, qdec_wire) {
+        h3_small_write_or_queue(qep, state, conn_id, 3, ctrl_wire[..], false);
+        h3_small_write_or_queue(qep, state, conn_id, 7, qenc_wire[..], false);
+        h3_small_write_or_queue(qep, state, conn_id, 11, qdec_wire[..], false);
+    }
+}
+
+inline fn h3_build_small_request(req_rec: const H3EdgeSmallReq&) -> http::Request {
+    var req = http::new_request(
+        if req_rec.req_method.len > 0 { req_rec.req_method[..] } else { "GET" },
+        if req_rec.req_path.len > 0 { req_rec.req_path[..] } else { "/" },
+    );
+    if req_rec.req_authority.len > 0 {
+        let _ = http::append_header(req.headers, "host", req_rec.req_authority[..]);
+        req.presence_mask |= http::HDR_PRESENCE_HOST;
+    }
+    for &e in req_rec.req_headers.entries {
+        let k = http::entry_name(req_rec.req_headers, e);
+        if k.len > 0 && k[0] == ':' { continue; }
+        let _ = http::append_header(req.headers, k, http::entry_value(req_rec.req_headers, e));
+        req.presence_mask |= http::header_id_to_bit(http::identify_known_header(k));
+    }
+    return req;
+}
+
+inline fn h3_small_send_response(
+    server:    server::HttpServer&,
+    qep:       quic::QuicServerEndpoint&,
+    state:     H3EdgeSmallState&,
+    conn_slot: H3EncryptedConn&,
+    req_rec:   const H3EdgeSmallReq&,
+    now_ns:    u64,
+    resp_wire: u8[>..]&,
+    qpack_tx:  u8[>..]&,
+) {
+    var req = h3_build_small_request(req_rec);
+    let sni_conflict = if conn_slot.tls_sni.len > 0 {
+        server_internal::h2_stream_conflicts_with_sni(
+            conn_slot.tls_sni[..], req_rec.req_authority[..], req.headers,
+        )
+    } else if server::sni_registry_count(server.sni_registry) > 0 {
+        let raw_h = if req_rec.req_authority.len > 0 { req_rec.req_authority[..] } else { http::header(req, "host") };
+        let norm_h = server_internal::strip_authority_port_and_dot(raw_h);
+        let _, has_vhost = server::resolve_sni_credentials(server, norm_h);
+        has_vhost
+    } else {
+        false
+    };
+    var res = http::Response { .. };
+    if sni_conflict {
+        res.status_code = rfc::STATUS_MISDIRECTED_REQUEST;
+    } else {
+        if server.trust_proxy_headers { server.pipeline.trust_proxy_headers = true; }
+        if req_rec.body.len > 0 { req.body.append(req_rec.body[..]); }
+        var future = server_internal::new_inline_handler_future(0);
+        server::execute_pipeline(server.pipeline, server.timer, conn_slot.peer_ip[..], req, now_ns, res, future);
+        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    }
+    var extra_map = http::HeaderMap { .. };
+    for &e in res.headers.entries {
+        let hdr_name = http::entry_name(res.headers, e);
+        var lname: u8[..256] = [];
+        guard hdr_name.len <= lname.cap else { continue; }
+        hdr_name.to_lower_ascii(lname);
+        let _ = extra_map.append_header(lname[..], http::entry_value(res.headers, e));
+    }
+    resp_wire.clear();
+    guard http3::h3_edge_encode_response_headers(
+        conn_slot.h3_sess, res.status_code, extra_map, resp_wire, req_rec.stream_id,
+    ) else { return; }
+    if res.body.len > 0 {
+        guard http3::h3_edge_encode_data_frame(res.body[..], resp_wire) else { return; }
+    }
+    if res.trailers.entries.len > 0 {
+        guard http3::h3_edge_encode_response_trailers(
+            conn_slot.h3_sess, res.trailers, resp_wire, req_rec.stream_id,
+        ) else { return; }
+    }
+    h3_small_write_or_queue(qep, state, req_rec.conn_id, req_rec.stream_id, resp_wire[..], true);
+    h3_small_drain_one_qpack_stream(
+        qep, state, req_rec.conn_id, 7, conn_slot.h3_sess, H3QpackStreamKind.Encoder, qpack_tx,
+    );
+    h3_small_drain_one_qpack_stream(
+        qep, state, req_rec.conn_id, 11, conn_slot.h3_sess, H3QpackStreamKind.Decoder, qpack_tx,
+    );
+}
+
+inline fn h3_small_send_413_or_response(
+    server:    server::HttpServer&,
+    qep:       quic::QuicServerEndpoint&,
+    state:     H3EdgeSmallState&,
+    conn_slot: H3EncryptedConn&,
+    rec:       const H3EdgeSmallReq&,
+    now_ns:    u64,
+    resp_wire: u8[>..]&,
+    qpack_tx:  u8[>..]&,
+) {
+    if !rec.overflowed {
+        h3_small_send_response(server, qep, state, conn_slot, rec, now_ns, resp_wire, qpack_tx);
+        return;
+    }
+    resp_wire.clear();
+    let empty_hdrs = http::HeaderMap { .. };
+    if http3::h3_edge_encode_response_headers(
+        conn_slot.h3_sess, rfc::STATUS_CONTENT_TOO_LARGE, empty_hdrs, resp_wire, rec.stream_id,
+    ) {
+        h3_small_write_or_queue(qep, state, rec.conn_id, rec.stream_id, resp_wire[..], true);
+    }
+}
+
+inline fn h3_poll_small_edge_events(
+    server:    server::HttpServer&,
+    qep:       quic::QuicServerEndpoint&,
+    state:     H3EdgeSmallState&,
+    conn_slot: H3EncryptedConn&,
+    conn_id:   u64,
+    now_ns:    u64,
+    hev:       http3::H3EdgeEvent&,
+    resp_wire: u8[>..]&,
+    qpack_tx:  u8[>..]&,
+) {
+    while http3::h3_edge_poll_event(conn_slot.h3_sess, hev) {
+        let r_idx = h3_small_find_or_alloc_req(state, conn_id, hev.stream_id);
+        guard r_idx >= 0 && r_idx < state.reqs.len else { continue; }
+        if hev.kind == http3::H3EdgeEventKind.RequestHead {
+            state.reqs[r_idx].has_req = true;
+            h3_copy_edge_request_headers(
+                hev, state.reqs[r_idx].req_method, state.reqs[r_idx].req_path,
+                state.reqs[r_idx].req_authority, state.reqs[r_idx].req_headers,
+            );
+        } else if hev.kind == http3::H3EdgeEventKind.RequestData && hev.data.len > 0 {
+            let eff_cap = if server.max_body_bytes > 0 {
+                min(server.max_body_bytes, state.reqs[r_idx].body.cap)
+            } else {
+                state.reqs[r_idx].body.cap
+            };
+            if core::add_sat_i64(state.reqs[r_idx].body.len, hev.data.len) > eff_cap ||
+                !state.reqs[r_idx].body.try_append(hev.data) {
+                state.reqs[r_idx].overflowed = true;
+            }
+        } else if hev.kind == http3::H3EdgeEventKind.StreamReset {
+            h3_small_release_req(state, r_idx);
+            continue;
+        }
+        guard r_idx >= 0 && r_idx < state.reqs.len else { continue; }
+        let rec .= state.reqs[r_idx];
+        let done_req = rec.active && rec.has_req &&
+            (hev.kind == http3::H3EdgeEventKind.RequestEnd ||
+             ((hev.kind == http3::H3EdgeEventKind.RequestHead ||
+               hev.kind == http3::H3EdgeEventKind.RequestData) && hev.end_stream));
+        if done_req {
+            h3_small_send_413_or_response(server, qep, state, conn_slot, rec, now_ns, resp_wire, qpack_tx);
+            h3_small_release_req(state, r_idx);
+        }
+    }
+}
+
+fn h3_dispatch_small_quic_event(
+    server:    server::HttpServer&,
+    qep:       quic::QuicServerEndpoint&,
+    state:     H3EdgeSmallState&,
+    qev:       const quic::QuicServerEvent&,
+    def_cert:  const u8[:],
+    def_key:   const u8[:],
+    peer_ip:   const u8[:],
+    now_ns:    u64,
+    hev:       http3::H3EdgeEvent&,
+    stream_rx: u8[>..]&,
+    resp_wire: u8[>..]&,
+    qpack_tx:  u8[>..]&,
+) {
+    if qev.kind == quic::QuicServerEventKind.ConnectionClosed {
+        h3_small_release_conn_records(state, qev.conn_id);
+        for &c in state.conns {
+            if c.active && c.conn_id == qev.conn_id { http3::h3_edge_close(c.h3_sess); c = H3EncryptedConn { .. }; }
+        }
+        return;
+    }
+    let c_idx = h3_small_find_or_alloc_conn(state, qev.conn_id);
+    guard c_idx >= 0 && c_idx < state.conns.len else {
+        quic::quic_server_close_conn(qep, qev.conn_id, 0x100, "connection limit reached");
+        return;
+    }
+    let conn_slot .= state.conns[c_idx];
+    if peer_ip.len > 0 && conn_slot.peer_ip.len == 0 { let _ = conn_slot.peer_ip.try_set(peer_ip); }
+    if qev.kind == quic::QuicServerEventKind.NeedSniCredentials {
+        let _ = conn_slot.tls_sni.try_set(qev.sni[..]);
+        h3_provide_sni_or_default_creds(server, qep, qev.conn_id, qev.sni[..], def_cert, def_key);
+        return;
+    }
+    if qev.kind == quic::QuicServerEventKind.HandshakeComplete && !conn_slot.pre_sent {
+        conn_slot.pre_sent = true;
+        if qev.sni.len > 0 {
+            let _ = conn_slot.tls_sni.try_set(qev.sni[..]);
+            let _ = http3::h3_edge_set_tls_sni(conn_slot.h3_sess, qev.sni[..]);
+        }
+        h3_small_send_uni_preambles(qep, state, qev.conn_id, conn_slot.h3_sess, resp_wire, qpack_tx, stream_rx);
+        return;
+    }
+    guard qev.kind == quic::QuicServerEventKind.StreamReadable else { return; }
+    stream_rx.clear();
+    var fin = false;
+    guard quic::quic_server_stream_read(qep, qev.conn_id, qev.stream_id, stream_rx, fin) >= 0 else { return; }
+    if (qev.stream_id & 0x03) == 2 {
+        let _ = http3::h3_edge_feed_uni_stream(conn_slot.h3_sess, qev.stream_id, stream_rx[..], fin);
+        h3_poll_small_edge_events(server, qep, state, conn_slot, qev.conn_id, now_ns, hev, resp_wire, qpack_tx);
+        return;
+    }
+    guard (qev.stream_id & 0x03) == 0 else { return; }
+    let _ = http3::h3_edge_feed_bidi_stream(conn_slot.h3_sess, qev.stream_id, stream_rx[..], fin);
+    h3_poll_small_edge_events(server, qep, state, conn_slot, qev.conn_id, now_ns, hev, resp_wire, qpack_tx);
+}
+
+fn h3_step_small_quic_events(
+    server:   server::HttpServer&,
+    qep:      quic::QuicServerEndpoint&,
+    state:    H3EdgeSmallState&,
+    def_cert: const u8[:],
+    def_key:  const u8[:],
+    peer_ip:  const u8[:],
+    now_ns:   u64,
+) {
+    h3_small_flush_pending_tx(qep, state);
+    var stream_rx: u8[>..] = [];
+    var resp_wire: u8[>..] = [];
+    var qpack_tx:  u8[>..] = [];
+    var qev = quic::QuicServerEvent { .. };
+    var hev = http3::H3EdgeEvent { .. };
+    var req_body_tmp: u8[>..] = [];
+    for _ in 64 {
+        guard quic::quic_server_poll_event(qep, qev) else { break; }
+        h3_dispatch_small_quic_event(
+            server, qep, state, qev, def_cert, def_key, peer_ip, now_ns, hev, stream_rx, resp_wire, qpack_tx,
+        );
+    }
+    h3_small_flush_pending_tx(qep, state);
 }
 
 fn encode_quic_version_negotiation<B>(hdr: const quic::QuicHeader&, out_wire: B&) {
@@ -968,32 +2168,6 @@ fn encode_quic_version_negotiation<B>(hdr: const quic::QuicHeader&, out_wire: B&
     out_wire.append_u32_be(rfc::QUIC_VERSION_1);
 }
 
-fn encode_quic_server_initial<B>(
-    ep:       const server::H3ServerEndpoint&,
-    hdr:      const quic::QuicHeader&,
-    out_wire: B&,
-) {
-    out_wire.clear();
-    out_wire.push(0xC1);
-    out_wire.append_u32_be(rfc::QUIC_VERSION_1);
-    out_wire.push(hdr.scid.len as u8);
-    out_wire.append(hdr.scid[..]);
-    let srv_cid: const u8[:] = "\x01\x02\x03\x04\x05\x06\x07\x08";
-    out_wire.push(srv_cid.len as u8);
-    out_wire.append(srv_cid);
-    out_wire.push(0);
-
-    var h3_ctrl: u8[..128] = [];
-    rfc::encode_varint(rfc::H3_STREAM_CONTROL, h3_ctrl);
-    http3::encode_settings_frame(h3_ctrl, ep.conn.local_settings);
-    http3::encode_frame_header(h3_ctrl, 0x21, 0);
-
-    let payload_len = (2 + h3_ctrl.len) as u64;
-    rfc::encode_varint(payload_len, out_wire);
-    out_wire.append_u16_be(1);
-    out_wire.append(h3_ctrl[..]);
-}
-
 fn format_l2_client_ip(ep: const net_internal::L2UdpEndpoint&) -> u8[..48] {
     var out_ip: u8[..48] = [];
     if ep.is_ipv6 {
@@ -1002,6 +2176,47 @@ fn format_l2_client_ip(ep: const net_internal::L2UdpEndpoint&) -> u8[..48] {
     }
     format_ipv4_octets(ep.ip[0], ep.ip[1], ep.ip[2], ep.ip[3], out_ip);
     return out_ip;
+}
+
+inline fn record_l2_peer_route(
+    state: H3EdgeSmallState&,
+    ip:    const u8[:],
+    ep:    const net_internal::L2UdpEndpoint&,
+) {
+    for &r in state.l2_peers {
+        if r.active && r.port == ep.port && r.ip[..] == ip {
+            r.ep = ep;
+            return;
+        }
+    }
+    for &r in state.l2_peers {
+        if !r.active {
+            r = H3L2PeerRoute { active: true, port: ep.port, ep: ep, .. };
+            let _ = r.ip.try_set(ip);
+            return;
+        }
+    }
+    var rec = H3L2PeerRoute { active: true, port: ep.port, ep: ep, .. };
+    if rec.ip.try_set(ip) {
+        let _ = state.l2_peers.try_push(rec);
+    }
+}
+
+inline fn resolve_l2_peer_route(
+    state:    const H3EdgeSmallState&,
+    ip:       const u8[:],
+    port:     u16,
+    fallback: const net_internal::L2UdpEndpoint&,
+) -> net_internal::L2UdpEndpoint, bool {
+    for &r in state.l2_peers {
+        if r.active && r.port == port && r.ip[..] == ip {
+            return r.ep, true;
+        }
+    }
+    if port == fallback.port {
+        return fallback, true;
+    }
+    return net_internal::L2UdpEndpoint { .. }, false;
 }
 
 fn process_h3_l2_frame<B>(
@@ -1021,14 +2236,20 @@ fn process_h3_l2_frame<B>(
     let pay_end = pay_off + pay_len;
     guard pay_off >= 0 && pay_len >= 0 && pay_off <= pay_end && pay_end <= rx_frame.len else { return false; }
     let cli_ip = format_l2_client_ip(parsed.src);
+    record_l2_peer_route(ep.edge_state, cli_ip[..], parsed.src);
     var udp_reply: u8[..1472] = [];
-    guard server::handle_h3_quic_datagram(
-        server, ep, cli_ip[..], rx_frame[pay_off..pay_end], now_ns, udp_reply,
+    var dst_ip:    u8[..64]   = [];
+    var dst_port:  u16        = 0;
+    guard server::handle_h3_quic_datagram_peer(
+        server, ep, cli_ip[..], parsed.src.port, rx_frame[pay_off..pay_end],
+        now_ns, udp_reply, dst_ip, dst_port,
     ) else {
         return false;
     }
+    let dst_ep, ok_dst = resolve_l2_peer_route(ep.edge_state, dst_ip[..], dst_port, parsed.src);
+    guard ok_dst else { return false; }
     out_tx_frame.clear();
-    return net_internal::encode_l2_udp_frame(parsed.dst, parsed.src, udp_reply[..], ip_id, out_tx_frame);
+    return net_internal::encode_l2_udp_frame(parsed.dst, dst_ep, udp_reply[..], ip_id, out_tx_frame);
 }
 
 fn recycle_af_xdp_completions(xsk: net_internal::AfXdpSocket&) {

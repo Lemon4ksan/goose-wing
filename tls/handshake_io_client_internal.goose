@@ -93,7 +93,7 @@ fn verify_server_chain_and_san(
     leaf_cert:     const tls::ParsedCert&,
     chain_parsed:  const tls::ParsedCert[..8]&,
     verify_slices: const (const u8[:])[..8]&,
-    leaf_ocsp:     const u8[:],
+    entry_ocsps:   const (const u8[:])[..8]&,
     leaf_sct:      const u8[:],
     config:        const tls::ClientHandshakeConfig&,
 ) -> bool {
@@ -101,7 +101,7 @@ fn verify_server_chain_and_san(
     // RFC 6125 / RFC 8446 Section 4.4.2: Require explicit target server_name when verifying certificates.
     guard config.server_name.len > 0 && verify_slices.len > 0 else { return false; }
     let eff_clock = if config.virtual_clock_sec > 0 { config.virtual_clock_sec } else { core::now().wall_sec };
-    guard verify_chain_ocsp_and_crl(chain_parsed, verify_slices, leaf_ocsp, leaf_sct, config, eff_clock) else {
+    guard verify_chain_ocsp_and_crl(chain_parsed, verify_slices, entry_ocsps, leaf_sct, config, eff_clock) else {
         return false;
     }
     guard verify_slices.len > 0 else { return false; }
@@ -116,8 +116,9 @@ fn verify_server_cert_and_signature(
     config:             const tls::ClientHandshakeConfig&,
     slot_idx:           u16 = 0xFFFF,
 ) -> bool {
-    var chain_slices: const u8[:][..64] = [];
-    let leaf_ocsp, leaf_sct, ok_chain = parse_certificate_chain_and_ocsp(cert_body, chain_slices);
+    var chain_slices: const u8[:][..64]  = [];
+    var entry_ocsps:  (const u8[:])[..8] = [];
+    let leaf_sct, ok_chain = parse_certificate_chain_and_ocsp_multi(cert_body, chain_slices, entry_ocsps);
     guard ok_chain && chain_slices.len > 0 else { return false; }
     let leaf_der = chain_slices[0];
     var leaf_cert = tls::ParsedCert { .. };
@@ -131,7 +132,7 @@ fn verify_server_cert_and_signature(
     let parse_limit = if config.insecure_skip_verify { 1 } else { chain_slices.len };
     guard parse_server_cert_chain_tail(chain_slices, parse_limit, chain_parsed, verify_slices) else { return false; }
     guard verify_server_chain_and_san(
-        leaf_cert, chain_parsed, verify_slices, leaf_ocsp, leaf_sct, config,
+        leaf_cert, chain_parsed, verify_slices, entry_ocsps, leaf_sct, config,
     ) else { return false; }
 
     return verify_server_leaf_cv_sig(
@@ -276,7 +277,13 @@ fn tls_setup_client_cipher_slot(
     tls_populate_cipher_slot_keys(slot, false, cipher_suite, key_len_u16, ks, c_ap_key, c_ap_iv, s_ap_key, s_ap_iv);
 }
 
-fn patch_client_hello_psk_binder<B>(ch_msg: B&, psk_secret: const u8[:], psk_suite: u16) {
+fn patch_client_hello_psk_binder<B>(
+    ch_msg:         B&,
+    psk_secret:     const u8[:],
+    psk_suite:      u16,
+    has_hrr_prefix: bool                  = false,
+    hrr_prefix_tr:  const tls::Transcript = tls::Transcript { .. },
+) {
     guard ch_msg.len > 35 && (psk_secret.len == 32 || psk_secret.len == 48) else { return; }
     let suite = if rfc::is_supported_tls13_cipher_suite(psk_suite) {
         psk_suite
@@ -291,15 +298,56 @@ fn patch_client_hello_psk_binder<B>(ch_msg: B&, psk_secret: const u8[:], psk_sui
     guard hlen_i <= 48 else { return; }
     let entry_len: u16 = if hlen == 48 { 49 } else { 33 };
     let trunc_ch, ok_tr = tls_internal::truncate_client_hello_for_binder(ch_msg[..], entry_len);
+    guard ok_tr else { return; }
     var binder: u8[..48] = [];
     defer core::secure_zeroize_slice(binder[..]);
-    guard ok_tr && compute_tls13_psk_binder_for_hash(
-        ks_early.hash_id, ks_early.binder_key[..hlen_i], trunc_ch, binder,
-    ) else { return; }
+    var ok_b = false;
+    if has_hrr_prefix {
+        var tr_copy = hrr_prefix_tr;
+        transcript_update_for_hash(tr_copy, ks_early.hash_id, trunc_ch);
+        var tr_hash: u8[..48] = [];
+        transcript_current_hash(tr_copy, ks_early.hash_id, tr_hash);
+        var mac: u8[48] = [0; 48];
+        defer core::secure_zeroize_48(mac);
+        ok_b = tls_internal::ks_compute_finished_verify_data(
+            ks_early.hash_id, hlen, ks_early.binder_key[..hlen_i], tr_hash[..], mac[..hlen_i],
+        ) && binder.try_set(mac[..hlen_i]);
+    } else {
+        ok_b = compute_tls13_psk_binder_for_hash(
+            ks_early.hash_id, ks_early.binder_key[..hlen_i], trunc_ch, binder,
+        );
+    }
+    guard ok_b else { return; }
     while ch_msg.len > trunc_ch.len { ch_msg.pop(); }
     ch_msg.append_u16_be(entry_len);
     ch_msg.push(hlen);
     ch_msg.append(binder[..]);
+}
+
+// Builds a synthetic RFC 9849 Section 6.2 ECH GREASE extension payload.
+//
+// Example:
+//   out_ext = [] -> populates 202-byte outer GREASE ECH extension body
+fn build_ech_grease_extension(out_ext: u8[..640]&) -> bool {
+    out_ext.clear();
+    var rnd:      u8[32] = [0; 32];
+    var rand_pad: u8[32] = [0; 32];
+    defer core::secure_zeroize_32(rnd);
+    defer core::secure_zeroize_32(rand_pad);
+    guard random_bytes_32_checked(rnd) && random_bytes_32_checked(rand_pad) else { return false; }
+    // ECHClientHello Outer(0) + KDF(0x0001) + AEAD(0x0001) + config_id + enc(32B) + payload(176B)
+    guard out_ext.try_push(rfc::ECH_CLIENT_OUTER) else { return false; }
+    out_ext.append_u16_be(rfc::HPKE_KDF_HKDF_SHA256);
+    out_ext.append_u16_be(rfc::HPKE_AEAD_AES_128_GCM);
+    guard out_ext.try_push(rnd[0]) else { return false; }
+    out_ext.append_u16_be(32);
+    guard out_ext.try_append(rnd[..]) else { return false; }
+    let pay_len: i64 = 160;
+    out_ext.append_u16_be(pay_len as u16);
+    for _ in 5 {
+        guard random_bytes_32_checked(rand_pad) && out_ext.try_append(rand_pad[..]) else { return false; }
+    }
+    return out_ext.len <= out_ext.cap;
 }
 
 // Locates the ciphertext payload offset of `encrypted_client_hello` inside a ClientHelloOuter body.
@@ -419,6 +467,7 @@ fn append_copied_outer_extensions(
 fn build_reconstructed_ch_inner_payload(
     inner_random:  const u8[32]&,
     client_random: const u8[32]&,
+    legacy_sid:    const u8[:],
     inner_sni:     const u8[:],
     inner_alpn:    const u8[:],
     outer_exts:    const u16[:],
@@ -438,11 +487,12 @@ fn build_reconstructed_ch_inner_payload(
     build_ech_inner_extension(ext_buf);
     guard append_copied_outer_extensions(ext_buf, outer_exts, ch_outer_pay) else { return false; }
 
+    let eff_sid = if legacy_sid.len == 32 { legacy_sid } else { client_random[..] };
     out_pay.clear();
     out_pay.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
     out_pay.append(inner_random[..]);
     out_pay.push(32);
-    out_pay.append(client_random[..]);
+    out_pay.append(eff_sid);
     out_pay.append_u16_be(6);
     out_pay.append_u16_be(rfc::TLS_CIPHER_AES_128_GCM_SHA256);
     out_pay.append_u16_be(rfc::TLS_CIPHER_AES_256_GCM_SHA384);
@@ -466,16 +516,21 @@ fn build_ech_sealed_client_hello(
     is_hrr_ch2:    bool,
     ech_state:     EchClientState&,
     out_ch_msg:    u8[..4096]&,
+    legacy_sid:    const u8[:]      = "",
+    share_sel:     ChShareSelection = ChShareSelection.Standard,
 ) -> bool {
     var ech_enc: u8[32] = [0; 32];
     if !is_hrr_ch2 {
         guard init_ech_sender_state(config, ech_state, ech_enc) else { return false; }
     }
-    let outer_exts: u16[3] = [
+    var outer_exts: u16[..4] = [
         rfc::TLS_EXT_SUPPORTED_GROUPS,
         rfc::TLS_EXT_SIGNATURE_ALGORITHMS,
         rfc::TLS_EXT_KEY_SHARE,
     ];
+    if hrr_cookie.len > 0 {
+        guard outer_exts.try_push(rfc::TLS_EXT_COOKIE) else { return false; }
+    }
     let inner_sni = if config.server_name.len > 0 { config.server_name[..] } else { ech_state.cfg.public_name[..] };
     var inner_padded: u8[..512] = [];
     defer core::secure_zeroize_slice(inner_padded[..]);
@@ -498,11 +553,13 @@ fn build_ech_sealed_client_hello(
     build_client_hello_payload(
         client_random, client_pub, ech_state.cfg.public_name[..], "",
         ch_outer_pay, "", 0, enable_pq, pq_pub, placeholder_ext[..],
-        hrr_cookie, false, 32, nist_pub,
+        hrr_cookie, false, 32, nist_pub, false,
+        share_sel,
+        legacy_sid,
     );
     var ch_inner_pay: u8[..4096] = [];
     guard build_reconstructed_ch_inner_payload(
-        ech_state.inner_random, client_random, inner_sni, config.alpn[..],
+        ech_state.inner_random, client_random, legacy_sid, inner_sni, config.alpn[..],
         outer_exts[..], ch_outer_pay[..], ch_inner_pay,
     ) && frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, ch_inner_pay[..], ech_state.ch_inner_msg) else {
         return false;
@@ -585,7 +642,7 @@ fn regenerate_client_hrr_pq_keyshare(
     }
     pq_priv = dk;
     pq_pub = ek;
-    return true, rfc::GROUP_X25519, true;
+    return true, rfc::GROUP_X25519_MLKEM768, true;
 }
 
 fn regenerate_client_hrr_keyshare(

@@ -421,15 +421,25 @@ fn is_extended_connect_request(req: const http::Request&) -> bool {
 }
 
 // Encapsulates a WebSocket message into an HTTP/2 or HTTP/3 stream DATA frame payload.
+// When `is_client` is true and `mask_key` is all zeros, generates a fresh CSPRNG mask (RFC 6455 §5.3).
 fn ws_encapsulate_stream_data<B>(
     out:       B&,
     opcode:    u8,
     payload:   const u8[:],
     is_client: bool,
-    mask_key:  const u8[4] = [0x11, 0x22, 0x33, 0x44],
+    mask_key:  const u8[4] = [0 as u8; 4],
 ) {
     if is_client {
-        encode_ws_frame(out, opcode, payload, true, mask_key);
+        var eff_mask: u8[4] = mask_key;
+        if eff_mask[0] == 0 && eff_mask[1] == 0 && eff_mask[2] == 0 && eff_mask[3] == 0 {
+            let ok_rng = if core::sim_rng_is_active() {
+                core::sim_rng_fill(eff_mask[..])
+            } else {
+                core::csprng_fill(eff_mask[..])
+            };
+            guard ok_rng else { return; }
+        }
+        encode_ws_frame(out, opcode, payload, true, eff_mask);
     } else {
         let empty_mask: const u8[4] = [0, 0, 0, 0];
         encode_ws_frame(out, opcode, payload, false, empty_mask);

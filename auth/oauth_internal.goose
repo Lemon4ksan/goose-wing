@@ -390,3 +390,70 @@ fn parse_introspection_field(
 inline fn is_valid_basic_auth_credential(s: const u8[:]) -> bool {
     return core::swar_find_ctl(s) == s.len && !s.contains_byte(0x7F) && s.validate_utf8();
 }
+
+// Appends `s` as `application/x-www-form-urlencoded` bytes (RFC 6749 Appendix B), rejecting CTLs and invalid UTF-8.
+fn append_form_urlencoded<B>(s: const u8[:], out: B&) -> bool {
+    guard is_valid_basic_auth_credential(s) else { return false; }
+    for b in s {
+        if b == ' ' {
+            guard out.try_push('+' as u8) else { return false; }
+        } else if core::is_form_urlencode_safe(b) {
+            guard out.try_push(b) else { return false; }
+        } else {
+            guard out.try_push('%' as u8) else { return false; }
+            guard out.try_push(core::UPPER_HEX_DIGITS[((b >> 4) & 0x0F) as i64]) else { return false; }
+            guard out.try_push(core::UPPER_HEX_DIGITS[(b & 0x0F) as i64]) else { return false; }
+        }
+    }
+    return true;
+}
+
+// Parses a single field of an RFC 8628 §3.5 Device Access Token Response (or OAuth error) JSON object.
+//
+// Example:
+//   key = "error", reader at "\"authorization_pending\""
+//   sets: resp.error = "authorization_pending", seen_mask |= 32
+fn parse_device_token_field(
+    key:       const u8[:],
+    reader:    json::Reader&,
+    resp:      auth::DeviceTokenResponse&,
+    seen_mask: u32&,
+    had_err:   bool&,
+) {
+    if key.contains('\\') {
+        had_err = true;
+        json::skip(reader);
+        return;
+    }
+    if key == "access_token" {
+        mark_device_auth_key_seen(seen_mask, 1, had_err);
+        read_required_oauth_str(reader, resp.access_token, had_err);
+        return;
+    }
+    if key == "token_type" {
+        mark_device_auth_key_seen(seen_mask, 2, had_err);
+        read_required_oauth_str(reader, resp.token_type, had_err);
+        return;
+    }
+    if key == "expires_in" {
+        mark_device_auth_key_seen(seen_mask, 4, had_err);
+        read_positive_oauth_int(reader, resp.expires_in, had_err);
+        return;
+    }
+    if key == "refresh_token" {
+        mark_device_auth_key_seen(seen_mask, 8, had_err);
+        read_nullable_oauth_str(reader, resp.refresh_token, had_err);
+        return;
+    }
+    if key == "scope" {
+        mark_device_auth_key_seen(seen_mask, 16, had_err);
+        read_nullable_oauth_str(reader, resp.scope, had_err);
+        return;
+    }
+    if key == "error" {
+        mark_device_auth_key_seen(seen_mask, 32, had_err);
+        read_required_oauth_str(reader, resp.error, had_err);
+        return;
+    }
+    json::skip(reader);
+}

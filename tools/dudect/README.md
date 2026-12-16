@@ -2,7 +2,7 @@
 
 Native Welch's t-test statistical timing harness (Reparaz, Balasch, and
 Verbauwhede 2017) that links `tools/dudect/dudect_target.goose`,
-`tools/dudect/dudect_harness.c`, and `shim/crypto_fusion.c` to verify
+`tools/dudect/dudect_harness.c`, and `shim/simd.c` to verify
 `|t| < 4.5` across 10 cryptographic primitives.
 
 ## Quick start

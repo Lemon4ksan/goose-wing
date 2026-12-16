@@ -311,6 +311,118 @@ fn parse_unix_addresses(wire: const u8[:], hdr: net::ProxyHeader&) {
 // Example:
 //   wire = "\x01\x02\x03\x04\x05\x06\x07\x08\x00\x50\x01\xbb", fam = Inet4
 //   returns: addr_len = 12, ok = true
+inline fn pp2_is_zero_4(ip: const u8[4]&) -> bool {
+    return ip[0] == 0 && ip[1] == 0 && ip[2] == 0 && ip[3] == 0;
+}
+
+inline fn pp2_is_zero_16(ip: const u8[16]&) -> bool {
+    for i in 16 {
+        if ip[i] != 0 { return false; }
+    }
+    return true;
+}
+
+inline fn pp2_is_ipv4_mapped_16(ip: const u8[16]&) -> bool {
+    for i in 10 {
+        if ip[i] != 0 { return false; }
+    }
+    return ip[10] == 0xFF && ip[11] == 0xFF;
+}
+
+inline fn pp2_copy_mapped_v4(src6: const u8[16]&, dst4: u8[4]&) {
+    for i in 4 {
+        dst4[i] = src6[12 + i];
+    }
+}
+
+inline fn pp2_write_v6_or_mapped<B>(v6: const u8[16]&, v4: const u8[4]&, out: B&) -> bool {
+    if !pp2_is_zero_16(v6) || pp2_is_zero_4(v4) {
+        return out.try_append(v6[..]);
+    }
+    var mapped: u8[16] = [0; 16];
+    mapped[10] = 0xFF;
+    mapped[11] = 0xFF;
+    for i in 4 {
+        mapped[12 + i] = v4[i];
+    }
+    return out.try_append(mapped[..]);
+}
+
+inline fn pp2_write_u16_be<B>(out: B&, val: u16) -> bool {
+    let hi = ((val >> 8) & 0xFF) as u8;
+    let lo = (val & 0xFF) as u8;
+    return out.try_push(hi) && out.try_push(lo);
+}
+
+inline fn pp2_write_u32_be<B>(out: B&, val: u32) -> bool {
+    return out.try_push(((val >> 24) & 0xFF) as u8) &&
+           out.try_push(((val >> 16) & 0xFF) as u8) &&
+           out.try_push(((val >> 8) & 0xFF) as u8) &&
+           out.try_push((val & 0xFF) as u8);
+}
+
+// Parses PROXYv2 IPv4 source/destination addresses and ports from `wire[16..28]`.
+//
+// Example:
+//   wire = [16B hdr | 4B src | 4B dst | 2B sport | 2B dport], payload_len = 12
+//   returns: 12, true
+inline fn parse_proxy_v2_inet4_addrs(
+    wire:        const u8[:],
+    payload_len: i64,
+    is_local:    bool,
+    hdr:         net::ProxyHeader&,
+) -> i64, bool {
+    guard payload_len >= 12 && wire.len >= 28 else { return 0, false; }
+    if !is_local {
+        for i in 4 {
+            hdr.src_ipv4[i] = wire[16 + i];
+            hdr.dst_ipv4[i] = wire[20 + i];
+        }
+        hdr.src_port = core::read_be_u16(wire, 24);
+        hdr.dst_port = core::read_be_u16(wire, 26);
+        format_ipv4(hdr.src_ipv4, hdr.src_ip_str);
+        format_ipv4(hdr.dst_ipv4, hdr.dst_ip_str);
+    }
+    return 12, true;
+}
+
+// Parses PROXYv2 IPv6 source/destination addresses (unwrapping IPv4-mapped v6) from `wire[16..52]`.
+//
+// Example:
+//   wire = [16B hdr | 16B src6 | 16B dst6 | 2B sport | 2B dport], payload_len = 36
+//   returns: 36, true
+inline fn parse_proxy_v2_inet6_addrs(
+    wire:        const u8[:],
+    payload_len: i64,
+    is_local:    bool,
+    hdr:         net::ProxyHeader&,
+) -> i64, bool {
+    guard payload_len >= 36 && wire.len >= 52 else { return 0, false; }
+    if !is_local {
+        for i in 16 {
+            hdr.src_ipv6[i] = wire[16 + i];
+            hdr.dst_ipv6[i] = wire[32 + i];
+        }
+        hdr.src_port = core::read_be_u16(wire, 48);
+        hdr.dst_port = core::read_be_u16(wire, 50);
+        if pp2_is_ipv4_mapped_16(hdr.src_ipv6) {
+            pp2_copy_mapped_v4(hdr.src_ipv6, hdr.src_ipv4);
+        }
+        if pp2_is_ipv4_mapped_16(hdr.dst_ipv6) {
+            pp2_copy_mapped_v4(hdr.dst_ipv6, hdr.dst_ipv4);
+        }
+        format_ipv6(hdr.src_ipv6, hdr.src_ip_str);
+        format_ipv6(hdr.dst_ipv6, hdr.dst_ip_str);
+    }
+    return 36, true;
+}
+
+// Parses PROXY protocol v2 address fields (offset 16) for `fam` into `hdr`.
+// Returns the address section byte count (`12`, `36`, `216`, or `0`) and `ok`.
+//
+// Example:
+//   fam = ProxyAddressFamily.Inet4, wire = [16B v2 header][12B IPv4+ports]
+//   returns: 12, true (populates hdr.src_ipv4/dst_ipv4 and ports)
 fn parse_proxy_v2_addresses(
     wire:        const u8[:],
     payload_len: i64,
@@ -323,31 +435,9 @@ fn parse_proxy_v2_addresses(
     let is_local = hdr.command == net::ProxyCommand.Local;
 
     if fam == net::ProxyAddressFamily.Inet4 {
-        guard payload_len >= 12 && wire.len >= 28 else { return 0, false; }
-        if !is_local {
-            for i in 4 {
-                hdr.src_ipv4[i] = wire[16 + i];
-                hdr.dst_ipv4[i] = wire[20 + i];
-            }
-            hdr.src_port = core::read_be_u16(wire, 24);
-            hdr.dst_port = core::read_be_u16(wire, 26);
-            format_ipv4(hdr.src_ipv4, hdr.src_ip_str);
-            format_ipv4(hdr.dst_ipv4, hdr.dst_ip_str);
-        }
-        return 12, true;
+        return parse_proxy_v2_inet4_addrs(wire, payload_len, is_local, hdr);
     } else if fam == net::ProxyAddressFamily.Inet6 {
-        guard payload_len >= 36 && wire.len >= 52 else { return 0, false; }
-        if !is_local {
-            for i in 16 {
-                hdr.src_ipv6[i] = wire[16 + i];
-                hdr.dst_ipv6[i] = wire[32 + i];
-            }
-            hdr.src_port = core::read_be_u16(wire, 48);
-            hdr.dst_port = core::read_be_u16(wire, 50);
-            format_ipv6(hdr.src_ipv6, hdr.src_ip_str);
-            format_ipv6(hdr.dst_ipv6, hdr.dst_ip_str);
-        }
-        return 36, true;
+        return parse_proxy_v2_inet6_addrs(wire, payload_len, is_local, hdr);
     } else if fam == net::ProxyAddressFamily.Unix {
         guard payload_len >= 216 && wire.len >= 232 else { return 0, false; }
         if !is_local {
@@ -440,30 +530,36 @@ fn parse_proxy_v2_tlvs(
     return true;
 }
 
-fn format_unix_addresses<B>(hdr: const net::ProxyHeader&, out: B&) {
+fn format_unix_addresses<B>(hdr: const net::ProxyHeader&, out: B&) -> bool {
     let src_pad = core::sub_sat_i64(108, hdr.src_unix.len);
-    for b in hdr.src_unix { out.push(b); }
-    for _ in src_pad { out.push(0); }
+    guard out.try_append(hdr.src_unix[..]) else { return false; }
+    for _ in src_pad {
+        guard out.try_push(0) else { return false; }
+    }
 
     let dst_pad = core::sub_sat_i64(108, hdr.dst_unix.len);
-    for b in hdr.dst_unix { out.push(b); }
-    for _ in dst_pad { out.push(0); }
+    guard out.try_append(hdr.dst_unix[..]) else { return false; }
+    for _ in dst_pad {
+        guard out.try_push(0) else { return false; }
+    }
+    return true;
 }
 
-fn format_proxy_v2_addresses<B>(hdr: const net::ProxyHeader&, out: B&) {
+fn format_proxy_v2_addresses<B>(hdr: const net::ProxyHeader&, out: B&) -> bool {
     if hdr.family == net::ProxyAddressFamily.Inet4 {
-        for b in hdr.src_ipv4 { out.push(b); }
-        for b in hdr.dst_ipv4 { out.push(b); }
-        out.append_u16_be(hdr.src_port);
-        out.append_u16_be(hdr.dst_port);
+        return out.try_append(hdr.src_ipv4[..]) &&
+               out.try_append(hdr.dst_ipv4[..]) &&
+               pp2_write_u16_be(out, hdr.src_port) &&
+               pp2_write_u16_be(out, hdr.dst_port);
     } else if hdr.family == net::ProxyAddressFamily.Inet6 {
-        for b in hdr.src_ipv6 { out.push(b); }
-        for b in hdr.dst_ipv6 { out.push(b); }
-        out.append_u16_be(hdr.src_port);
-        out.append_u16_be(hdr.dst_port);
+        return pp2_write_v6_or_mapped(hdr.src_ipv6, hdr.src_ipv4, out) &&
+               pp2_write_v6_or_mapped(hdr.dst_ipv6, hdr.dst_ipv4, out) &&
+               pp2_write_u16_be(out, hdr.src_port) &&
+               pp2_write_u16_be(out, hdr.dst_port);
     } else if hdr.family == net::ProxyAddressFamily.Unix {
-        format_unix_addresses(hdr, out);
+        return format_unix_addresses(hdr, out);
     }
+    return true;
 }
 
 inline fn calc_proxy_v2_sub_tlv_len(val: const u8[:]) -> i64 {
@@ -471,15 +567,16 @@ inline fn calc_proxy_v2_sub_tlv_len(val: const u8[:]) -> i64 {
     return 0;
 }
 
-inline fn append_proxy_v2_sub_tlv<B>(out: B&, sub_type: u8, val: const u8[:]) {
-    guard val.len > 0 else { return; }
-    out.push(sub_type);
-    out.append_u16_be(val.len as u16);
-    out.append(val);
+inline fn append_proxy_v2_sub_tlv<B>(out: B&, sub_type: u8, val: const u8[:]) -> bool {
+    guard val.len > 0 else { return true; }
+    guard val.len <= 65535 else { return false; }
+    return out.try_push(sub_type) &&
+           pp2_write_u16_be(out, val.len as u16) &&
+           out.try_append(val);
 }
 
-fn format_proxy_v2_ssl_tlv<B>(ssl: const net::ProxySslInfo&, out: B&) {
-    out.push(PP2_TYPE_SSL);
+fn format_proxy_v2_ssl_tlv<B>(ssl: const net::ProxySslInfo&, out: B&) -> bool {
+    guard out.try_push(PP2_TYPE_SSL) else { return false; }
 
     var sub_len: i64 = 5;
     sub_len = core::add_sat_i64(sub_len, calc_proxy_v2_sub_tlv_len(ssl.version[..]));
@@ -487,26 +584,27 @@ fn format_proxy_v2_ssl_tlv<B>(ssl: const net::ProxySslInfo&, out: B&) {
     sub_len = core::add_sat_i64(sub_len, calc_proxy_v2_sub_tlv_len(ssl.sig_alg[..]));
     sub_len = core::add_sat_i64(sub_len, calc_proxy_v2_sub_tlv_len(ssl.key_alg[..]));
     sub_len = core::add_sat_i64(sub_len, calc_proxy_v2_sub_tlv_len(ssl.client_cn[..]));
+    guard sub_len <= 65535 else { return false; }
 
-    out.append_u16_be(sub_len as u16);
-    out.push(ssl.client_flags);
-    out.append_u32_be(ssl.verify_result);
-
-    append_proxy_v2_sub_tlv(out, PP2_SUBTYPE_SSL_VERSION, ssl.version[..]);
-    append_proxy_v2_sub_tlv(out, PP2_SUBTYPE_SSL_CIPHER, ssl.cipher[..]);
-    append_proxy_v2_sub_tlv(out, PP2_SUBTYPE_SSL_SIG_ALG, ssl.sig_alg[..]);
-    append_proxy_v2_sub_tlv(out, PP2_SUBTYPE_SSL_KEY_ALG, ssl.key_alg[..]);
-    append_proxy_v2_sub_tlv(out, PP2_SUBTYPE_SSL_CN, ssl.client_cn[..]);
+    return pp2_write_u16_be(out, sub_len as u16) &&
+           out.try_push(ssl.client_flags) &&
+           pp2_write_u32_be(out, ssl.verify_result) &&
+           append_proxy_v2_sub_tlv(out, PP2_SUBTYPE_SSL_VERSION, ssl.version[..]) &&
+           append_proxy_v2_sub_tlv(out, PP2_SUBTYPE_SSL_CIPHER, ssl.cipher[..]) &&
+           append_proxy_v2_sub_tlv(out, PP2_SUBTYPE_SSL_SIG_ALG, ssl.sig_alg[..]) &&
+           append_proxy_v2_sub_tlv(out, PP2_SUBTYPE_SSL_KEY_ALG, ssl.key_alg[..]) &&
+           append_proxy_v2_sub_tlv(out, PP2_SUBTYPE_SSL_CN, ssl.client_cn[..]);
 }
 
-fn format_proxy_v2_tlvs<B>(hdr: const net::ProxyHeader&, out: B&) {
-    append_proxy_v2_sub_tlv(out, PP2_TYPE_ALPN, hdr.alpn[..]);
-    append_proxy_v2_sub_tlv(out, PP2_TYPE_AUTHORITY, hdr.authority[..]);
-    append_proxy_v2_sub_tlv(out, PP2_TYPE_UNIQUE_ID, hdr.unique_id[..]);
-    append_proxy_v2_sub_tlv(out, PP2_TYPE_NETNS, hdr.netns[..]);
+fn format_proxy_v2_tlvs<B>(hdr: const net::ProxyHeader&, out: B&) -> bool {
+    guard append_proxy_v2_sub_tlv(out, PP2_TYPE_ALPN, hdr.alpn[..]) else { return false; }
+    guard append_proxy_v2_sub_tlv(out, PP2_TYPE_AUTHORITY, hdr.authority[..]) else { return false; }
+    guard append_proxy_v2_sub_tlv(out, PP2_TYPE_UNIQUE_ID, hdr.unique_id[..]) else { return false; }
+    guard append_proxy_v2_sub_tlv(out, PP2_TYPE_NETNS, hdr.netns[..]) else { return false; }
     if hdr.ssl.has_ssl {
-        format_proxy_v2_ssl_tlv(hdr.ssl, out);
+        guard format_proxy_v2_ssl_tlv(hdr.ssl, out) else { return false; }
     }
+    return true;
 }
 
 // Computes the PROXYv2 CRC32c checksum over `frame[..tlv_limit]` with the 4-byte field at `zero_offset` zeroed.

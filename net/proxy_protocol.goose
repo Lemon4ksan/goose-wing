@@ -289,53 +289,62 @@ fn parse_proxy_v2(wire: const u8[:]) -> ProxyHeader, i64, bool {
     return hdr, total_required, true;
 }
 
+inline fn encode_proxy_v2_fam_trans(hdr: const ProxyHeader&) -> u8 {
+    let fam_nibble: u8 = match hdr.family {
+        Inet4 => net_internal::PP2_FAM_INET4,
+        Inet6 => net_internal::PP2_FAM_INET6,
+        Unix => net_internal::PP2_FAM_UNIX,
+        _ => net_internal::PP2_FAM_UNSPEC,
+    };
+    let trans_nibble: u8 = if hdr.family == ProxyAddressFamily.Unspec {
+        net_internal::PP2_TRANS_UNSPEC
+    } else if hdr.transport == ProxyTransportProtocol.Stream {
+        net_internal::PP2_TRANS_STREAM
+    } else if hdr.transport == ProxyTransportProtocol.Datagram {
+        net_internal::PP2_TRANS_DGRAM
+    } else {
+        net_internal::PP2_TRANS_UNSPEC
+    };
+    return (fam_nibble << 4) | trans_nibble;
+}
+
 // Formats a PROXY protocol v2 binary header
 fn format_proxy_v2<B>(hdr: const ProxyHeader&, out: B&) -> bool {
     var payload_buf: u8[..1024] = [];
-    net_internal::format_proxy_v2_addresses(hdr, payload_buf);
-    net_internal::format_proxy_v2_tlvs(hdr, payload_buf);
+    guard net_internal::format_proxy_v2_addresses(hdr, payload_buf) else { return false; }
+    guard net_internal::format_proxy_v2_tlvs(hdr, payload_buf) else { return false; }
 
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+
+    guard payload_buf.len <= 65535 else { return false; }
     let total_needed = core::add_sat_i64(16, payload_buf.len);
     guard core::add_sat_i64(out.len, total_needed) <= out.cap else { return false; }
 
-    for b in net_internal::PROXY_V2_PREAMBLE { out.push(b); }
+    guard out.try_append(net_internal::PROXY_V2_PREAMBLE[..]) else { return false; }
 
     let cmd_nibble: u8 = if hdr.command == ProxyCommand.Local {
         net_internal::PP2_CMD_LOCAL
     } else {
         net_internal::PP2_CMD_PROXY
     };
-    out.push(0x20 | cmd_nibble);
+    guard out.try_push(0x20 | cmd_nibble) else { return false; }
+    guard out.try_push(encode_proxy_v2_fam_trans(hdr)) else { return false; }
+    guard net_internal::pp2_write_u16_be(out, payload_buf.len as u16) else { return false; }
+    guard out.try_append(payload_buf[..]) else { return false; }
 
-    var fam_nibble: u8 = net_internal::PP2_FAM_UNSPEC;
-    if hdr.family == ProxyAddressFamily.Inet4 {
-        fam_nibble = net_internal::PP2_FAM_INET4;
-    } else if hdr.family == ProxyAddressFamily.Inet6 {
-        fam_nibble = net_internal::PP2_FAM_INET6;
-    } else if hdr.family == ProxyAddressFamily.Unix {
-        fam_nibble = net_internal::PP2_FAM_UNIX;
-    }
-
-    var trans_nibble: u8 = net_internal::PP2_TRANS_UNSPEC;
-    if hdr.family == ProxyAddressFamily.Unspec {
-        trans_nibble = net_internal::PP2_TRANS_UNSPEC;
-    } else if hdr.transport == ProxyTransportProtocol.Stream {
-        trans_nibble = net_internal::PP2_TRANS_STREAM;
-    } else if hdr.transport == ProxyTransportProtocol.Datagram {
-        trans_nibble = net_internal::PP2_TRANS_DGRAM;
-    }
-
-    out.push((fam_nibble << 4) | trans_nibble);
-
-    out.append_u16_be(payload_buf.len as u16);
-    out.append(payload_buf[..]);
-
+    committed = true;
     return true;
 }
 
 // Appends a 7-byte `PP2_TYPE_CRC32C` (`0x03`) TLV to an already-formatted PROXYv2 header in `out`
 // and updates the 16-bit payload length at `out[14..16]` (HAProxy §2.2.7).
 fn append_proxy_v2_crc32c<B>(out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+
     guard out.len >= 16 && core::add_sat_u64(out.len as u64, 7) <= (out.cap as u64) else {
         return false;
     }
@@ -348,17 +357,17 @@ fn append_proxy_v2_crc32c<B>(out: B&) -> bool {
     let new_payload = next_payload_u64 as u16;
     out[14] = ((new_payload >> 8) & 0xFF) as u8;
     out[15] = (new_payload & 0xFF) as u8;
-    out.push(net_internal::PP2_TYPE_CRC32C);
-    out.push(0x00);
-    out.push(0x04);
+    guard out.try_push(net_internal::PP2_TYPE_CRC32C) &&
+          out.try_push(0x00) &&
+          out.try_push(0x04) else { return false; }
     let crc_offset = out.len;
-    out.push(0);
-    out.push(0);
-    out.push(0);
-    out.push(0);
+    guard out.try_push(0) && out.try_push(0) && out.try_push(0) && out.try_push(0) else {
+        return false;
+    }
     let crc = net_internal::compute_proxy_v2_crc32c(out[..], out.len, crc_offset);
     out.resize(crc_offset);
-    out.append_u32_be(crc);
+    guard net_internal::pp2_write_u32_be(out, crc) else { return false; }
+    committed = true;
     return true;
 }
 

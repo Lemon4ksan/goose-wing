@@ -60,10 +60,11 @@ fn is_private_or_reserved_ip(ip_str: const u8[:]) -> bool {
     }
 
     if norm_ip.contains_byte(':') {
-        var comp_buf: u8[..64] = [];
-        let ipv6_ok = core::parse_and_compress_ipv6(norm_ip, comp_buf);
-        let eff_ip = if ipv6_ok { comp_buf[..] } else { norm_ip };
-        return security_internal::is_private_or_reserved_ipv6(eff_ip);
+        let octs, ipv6_ok = core::parse_ipv6_octets(norm_ip);
+        if ipv6_ok {
+            return security_internal::is_private_or_reserved_ipv6_octets(octs);
+        }
+        return security_internal::is_private_or_reserved_ipv6_fallback(norm_ip);
     }
 
     return security_internal::is_private_ipv4(norm_ip);
@@ -106,7 +107,13 @@ inline fn is_non_canonical_ipv4(host: const u8[:]) -> bool {
 
 inline fn is_cloud_metadata_domain(host: const u8[:]) -> bool {
     let h = host.trim_end_byte('.');
-    return h.eq_ascii_fold("metadata.google.internal") || h.eq_ascii_fold("instance-data");
+    return h.eq_ascii_fold("metadata.google.internal") ||
+        h.ends_with_fold(".metadata.google.internal") ||
+        h.eq_ascii_fold("metadata.goog") ||
+        h.ends_with_fold(".metadata.goog") ||
+        h.eq_ascii_fold("metadata.azure.internal") ||
+        h.ends_with_fold(".metadata.azure.internal") ||
+        h.eq_ascii_fold("instance-data");
 }
 
 inline fn is_forbidden_internal_host(host: const u8[:]) -> bool {
@@ -116,25 +123,40 @@ inline fn is_forbidden_internal_host(host: const u8[:]) -> bool {
     return is_non_canonical_ipv4(host);
 }
 
+const DANGEROUS_SERVICE_PORTS: i32[25] = [
+    21,    // FTP
+    22,    // SSH
+    23,    // Telnet
+    25,    // SMTP
+    53,    // DNS
+    69,    // TFTP
+    110,   // POP3
+    111,   // RPCbind / portmapper
+    143,   // IMAP
+    445,   // SMB
+    1433,  // MSSQL
+    1521,  // Oracle DB
+    2375,  // Docker
+    2376,  // Docker TLS
+    2379,  // etcd client
+    2380,  // etcd peer
+    3306,  // MySQL
+    5432,  // PostgreSQL
+    6379,  // Redis
+    6443,  // Kubernetes API
+    9200,  // Elasticsearch
+    10250, // Kubelet API
+    11211, // Memcached
+    27017, // MongoDB
+    28017, // MongoDB Web Status
+];
+
 fn is_dangerous_service_port(port_num: i32) -> bool {
-    return port_num <= 0 ||      // Port 0 (reserved / loopback alias)
-        port_num == 21 ||        // FTP
-        port_num == 22 ||        // SSH
-        port_num == 23 ||        // Telnet
-        port_num == 25 ||        // SMTP
-        port_num == 69 ||        // TFTP
-        port_num == 110 ||       // POP3
-        port_num == 143 ||       // IMAP
-        port_num == 2375 ||      // Docker
-        port_num == 2376 ||      // Docker TLS
-        port_num == 2379 ||      // etcd client
-        port_num == 2380 ||      // etcd peer
-        port_num == 3306 ||      // MySQL
-        port_num == 5432 ||      // PostgreSQL
-        port_num == 6379 ||      // Redis
-        port_num == 11211 ||     // Memcached
-        port_num == 27017 ||     // MongoDB
-        port_num == 28017;       // MongoDB Web Status
+    if port_num <= 0 { return true; } // Port 0 (reserved / loopback alias)
+    for p in DANGEROUS_SERVICE_PORTS {
+        if port_num == p { return true; }
+    }
+    return false;
 }
 
 fn is_cloud_metadata_or_reserved_ip(ip_str: const u8[:]) -> bool {
@@ -150,13 +172,16 @@ fn is_cloud_metadata_or_reserved_ip(ip_str: const u8[:]) -> bool {
 
     var octets: u8[4] = [0, 0, 0, 0];
     if security_internal::parse_flexible_ipv4(norm_ip, octets) {
-        return security_internal::is_cloud_metadata_or_reserved_ipv4_octets(octets[0], octets[1]);
+        return security_internal::is_cloud_metadata_or_reserved_ipv4_4octets(
+            octets[0], octets[1], octets[2], octets[3],
+        );
     }
     if norm_ip.contains_byte(':') {
-        var comp_buf: u8[..64] = [];
-        let ipv6_ok = core::parse_and_compress_ipv6(norm_ip, comp_buf);
-        let eff_ip = if ipv6_ok { comp_buf[..] } else { norm_ip };
-        return security_internal::is_cloud_metadata_or_reserved_ipv6(eff_ip);
+        let octs, ipv6_ok = core::parse_ipv6_octets(norm_ip);
+        if ipv6_ok {
+            return security_internal::is_cloud_metadata_or_reserved_ipv6_octets(octs);
+        }
+        return security_internal::is_cloud_metadata_or_reserved_ipv6_fallback(norm_ip);
     }
     return false;
 }

@@ -7,10 +7,28 @@ namespace wing_proxy;
 
 import std;
 import core;
+import tls.types;
+import tls.backend;
 import .internal;
 
 namespace core = wing_core;
 namespace proxy_internal = wing_proxy_internal;
+namespace tls = wing_tls;
+
+struct UpstreamTlsConfig {
+    backend:              tls::TlsBackendKind = tls::TlsBackendKind.Auto,
+    alpn:                 u8[..64]            = [],
+    use_system_roots:     bool                = true,
+    insecure_skip_verify: bool                = false,
+    ca_pem_file:          u8[..256]           = [],
+    client_cert_pem_file: u8[..256]           = [],
+    client_key_pem_file:  u8[..256]           = [],
+    client_cert_der:      u8[..4096]          = [],
+    client_priv_seed:     u8[32]              = [0; 32],
+    client_key_kind:      tls::PrivateKeyKind = tls::PrivateKeyKind.Unknown,
+}
+
+const DEFAULT_UPSTREAM_TLS: UpstreamTlsConfig = UpstreamTlsConfig { .. };
 
 enum LbPolicy {
     RoundRobin,
@@ -51,18 +69,21 @@ struct UpstreamTarget {
     has_explicit_thresholds: bool                = false,
     draining:                bool                = false,
     use_tls:                 bool                = false,
+    use_h2:                  bool                = false,
     sni_host:                u8[..128]           = [],
+    resolved_ip:             u8[..64]            = [],
     wrr_current_weight:      i32                 = 0,
 }
 
 struct UpstreamCluster {
-    targets:      UpstreamTarget[..16] = [],
-    policy:       LbPolicy             = LbPolicy.RoundRobin,
-    rr_index:     i32                  = 0,
-    max_fails:    i32                  = 3,
-    circuit_open: bool                 = false,
-    rng_state:    u64                  = 0x123456789abcdef0,
-    ketama_ring:  KetamaRing           = KetamaRing { .. },
+    targets:      UpstreamTarget[..16]  = [],
+    policy:       LbPolicy              = LbPolicy.RoundRobin,
+    rr_index:     i32                   = 0,
+    max_fails:    i32                   = 3,
+    circuit_open: bool                  = false,
+    rng_state:    u64                   = 0x123456789abcdef0,
+    ketama_ring:  KetamaRing            = KetamaRing { .. },
+    dyn_balancer: DynamicWeightBalancer = DynamicWeightBalancer { .. },
 }
 
 fn new_upstream_cluster(policy: LbPolicy = LbPolicy.RoundRobin, max_fails: i32 = 3) -> UpstreamCluster {
@@ -77,7 +98,7 @@ fn new_upstream_cluster(policy: LbPolicy = LbPolicy.RoundRobin, max_fails: i32 =
     };
 }
 
-// Registers an upstream backend target with optional TLS and SNI override configuration.
+// Registers an upstream backend target with optional TLS, SNI override, and HTTP/2 preference.
 fn add_upstream_target_tls(
     cluster:  UpstreamCluster&,
     host:     const u8[:],
@@ -85,22 +106,34 @@ fn add_upstream_target_tls(
     weight:   u16,
     use_tls:  bool,
     sni_host: const u8[:],
+    use_h2:   bool = false,
 ) -> bool {
     guard port > 0 && proxy_internal::is_valid_upstream_host(host) else { return false; }
     if sni_host.len > 0 {
         guard proxy_internal::is_valid_upstream_host(sni_host) else { return false; }
     }
 
+    let eff_weight = max(weight, 1);
     var target = UpstreamTarget {
         port:       port,
-        weight:     max(weight, 1),
+        weight:     eff_weight,
         is_healthy: true,
         use_tls:    use_tls,
+        use_h2:     use_h2,
         ..
     };
     guard target.host.try_set(host) else { return false; }
     guard target.sni_host.try_set(sni_host) else { return false; }
     guard cluster.targets.try_push(target) else { return false; }
+    let _ = cluster.dyn_balancer.entries.try_push(DynamicWeightEntry {
+        effective_weight: eff_weight,
+        ..
+    });
+    cluster.dyn_balancer.max_weight_per_server = max(
+        cluster.dyn_balancer.max_weight_per_server,
+        eff_weight,
+    );
+    recompute_balancer_ratios(cluster.dyn_balancer);
     proxy_internal::update_cluster_circuit_state(cluster);
     if cluster.policy == LbPolicy.ConsistentHash {
         build_ketama_ring(cluster, cluster.ketama_ring);
@@ -110,6 +143,15 @@ fn add_upstream_target_tls(
 
 fn add_upstream_target(cluster: UpstreamCluster&, host: const u8[:], port: u16, weight: u16 = 1) -> bool {
     return add_upstream_target_tls(cluster, host, port, weight, false, "");
+}
+
+// Associates a pre-resolved numeric IP literal with `cluster.targets[target_idx]` so nonblocking
+// health probes can connect without calling synchronous DNS inside the probe tick.
+fn set_upstream_target_resolved_ip(cluster: UpstreamCluster&, target_idx: i32, ip: const u8[:]) -> bool {
+    guard target_idx >= 0 && target_idx < cluster.targets.len else { return false; }
+    let _, ok_ip = core::parse_ip_addr(ip);
+    guard ok_ip else { return false; }
+    return cluster.targets[target_idx].resolved_ip.try_set(ip);
 }
 
 // 64-bit LCG pseudo-random generator with Knuth MMIX multiplier.
@@ -146,7 +188,7 @@ fn select_upstream_with_key(cluster: UpstreamCluster&, hash_key: const u8[:]) ->
         return proxy_internal::select_least_connections(cluster, n);
     }
     if cluster.policy == LbPolicy.WeightedRoundRobin {
-        return proxy_internal::select_weighted_rr(cluster, n);
+        return proxy_internal::select_weighted_rr_dynamic(cluster, n);
     }
     if cluster.policy == LbPolicy.ConsistentHash {
         if cluster.ketama_ring.points.len == 0 {
@@ -168,10 +210,50 @@ fn select_upstream(cluster: UpstreamCluster&) -> i32, bool {
     return select_upstream_with_key(cluster, "");
 }
 
+// Selects next healthy upstream target index not present in `tried_mask` (failover across targets).
+fn select_untried_upstream_with_key(
+    cluster:    UpstreamCluster&,
+    hash_key:   const u8[:],
+    tried_mask: u32,
+) -> i32, bool {
+    if tried_mask == 0 {
+        return select_upstream_with_key(cluster, hash_key);
+    }
+    let primary, ok_p = select_upstream_with_key(cluster, hash_key);
+    guard ok_p && primary >= 0 && primary < cluster.targets.len else {
+        return proxy_internal::NO_UPSTREAM_TARGET, false;
+    }
+    let p_bit = (1 as u32) << (primary as u32);
+    if (tried_mask & p_bit) == 0 {
+        return primary, true;
+    }
+    release_upstream_connection(cluster, primary);
+    let n = cluster.targets.len;
+    for off in 1..n {
+        let cand = (primary + off) % n;
+        guard cand >= 0 && cand < cluster.targets.len else { continue; }
+        let c_bit = (1 as u32) << (cand as u32);
+        guard (tried_mask & c_bit) == 0 && proxy_internal::is_target_selectable(cluster.targets[cand]) else {
+            continue;
+        }
+        proxy_internal::record_target_dispatch(cluster.targets[cand]);
+        if cand < cluster.dyn_balancer.entries.len {
+            let inf = cluster.dyn_balancer.entries[cand].active_inflight;
+            cluster.dyn_balancer.entries[cand].active_inflight = (core::add_sat_u64(inf as u64, 1)) as i32;
+        }
+        return cand as i32, true;
+    }
+    return proxy_internal::NO_UPSTREAM_TARGET, false;
+}
+
 // Marks target `target_idx` as draining or active without dropping in-flight connections.
 fn set_target_draining(cluster: UpstreamCluster&, target_idx: i32, draining: bool) -> bool {
     guard target_idx >= 0 && target_idx < cluster.targets.len else { return false; }
     cluster.targets[target_idx].draining = draining;
+    if target_idx < cluster.dyn_balancer.entries.len {
+        cluster.dyn_balancer.entries[target_idx].need_drain = draining;
+        recompute_balancer_ratios(cluster.dyn_balancer);
+    }
     proxy_internal::update_cluster_circuit_state(cluster);
     return true;
 }
@@ -179,9 +261,21 @@ fn set_target_draining(cluster: UpstreamCluster&, target_idx: i32, draining: boo
 // Updates target `target_idx` weight, resets WRR accumulator state, and rebuilds Ketama ring if active.
 fn set_target_weight(cluster: UpstreamCluster&, target_idx: i32, weight: u16) -> bool {
     guard target_idx >= 0 && target_idx < cluster.targets.len else { return false; }
-    cluster.targets[target_idx].weight = max(weight, 1);
+    let eff_weight = max(weight, 1);
+    cluster.targets[target_idx].weight = eff_weight;
     for &t in cluster.targets {
         t.wrr_current_weight = 0;
+    }
+    if target_idx < cluster.dyn_balancer.entries.len {
+        cluster.dyn_balancer.entries[target_idx].effective_weight = eff_weight;
+        cluster.dyn_balancer.current_index = -1;
+        cluster.dyn_balancer.current_weight = 0;
+        var max_w: i32 = 1;
+        for &t in cluster.targets {
+            max_w = max(max_w, t.weight);
+        }
+        cluster.dyn_balancer.max_weight_per_server = max_w;
+        recompute_balancer_ratios(cluster.dyn_balancer);
     }
     if cluster.policy == LbPolicy.ConsistentHash {
         build_ketama_ring(cluster, cluster.ketama_ring);
@@ -195,9 +289,21 @@ fn remove_upstream_target(cluster: UpstreamCluster&, target_idx: i32) -> bool {
     guard target_idx >= 0 && target_idx < n else { return false; }
     let last = n - 1;
     for i in (target_idx as i64)..last {
+        guard i >= 0 && i + 1 < cluster.targets.len else { break; }
         cluster.targets[i] = cluster.targets[i + 1];
     }
     cluster.targets.resize(last);
+    if target_idx < cluster.dyn_balancer.entries.len {
+        let bal_last = cluster.dyn_balancer.entries.len - 1;
+        for i in (target_idx as i64)..bal_last {
+            guard i >= 0 && i + 1 < cluster.dyn_balancer.entries.len else { break; }
+            cluster.dyn_balancer.entries[i] = cluster.dyn_balancer.entries[i + 1];
+        }
+        cluster.dyn_balancer.entries.resize(bal_last);
+        cluster.dyn_balancer.current_index = -1;
+        cluster.dyn_balancer.current_weight = 0;
+        recompute_balancer_ratios(cluster.dyn_balancer);
+    }
     for &t in cluster.targets {
         t.wrr_current_weight = 0;
     }
@@ -220,6 +326,9 @@ fn remove_upstream_target(cluster: UpstreamCluster&, target_idx: i32) -> bool {
 fn release_upstream_connection(cluster: UpstreamCluster&, target_idx: i32) {
     guard target_idx >= 0 && target_idx < cluster.targets.len else { return; }
     proxy_internal::dec_active_conns(cluster.targets[target_idx]);
+    if target_idx < cluster.dyn_balancer.entries.len && cluster.dyn_balancer.entries[target_idx].active_inflight > 0 {
+        cluster.dyn_balancer.entries[target_idx].active_inflight -= 1;
+    }
 }
 
 // Records an active or passive health probe result on `target` and evaluates flapping hysteresis.
@@ -273,6 +382,16 @@ fn record_upstream_success(cluster: UpstreamCluster&, target_idx: i32) {
         target.is_healthy = true;
     }
     proxy_internal::update_cluster_circuit_state(cluster);
+    if target_idx < cluster.dyn_balancer.entries.len {
+        reward_upstream_weight(cluster.dyn_balancer, target_idx);
+        let max_w = max(target.weight as i32, 1);
+        cluster.dyn_balancer.entries[target_idx].effective_weight = min(
+            cluster.dyn_balancer.entries[target_idx].effective_weight,
+            max_w,
+        );
+        cluster.dyn_balancer.entries[target_idx].need_drain = !proxy_internal::is_target_selectable(target);
+        recompute_balancer_ratios(cluster.dyn_balancer);
+    }
 }
 
 // Records connection or timeout failure, tripping circuit breaker if ceiling reached.
@@ -299,6 +418,11 @@ fn record_upstream_failure(cluster: UpstreamCluster&, target_idx: i32) {
         target.is_healthy = false;
     }
     proxy_internal::update_cluster_circuit_state(cluster);
+    if target_idx < cluster.dyn_balancer.entries.len {
+        penalize_upstream_weight(cluster.dyn_balancer, target_idx);
+        cluster.dyn_balancer.entries[target_idx].need_drain = !proxy_internal::is_target_selectable(target);
+        recompute_balancer_ratios(cluster.dyn_balancer);
+    }
 }
 
 // Transitions a Down target to Probing state for active health check verification.
@@ -308,6 +432,10 @@ fn set_upstream_probing(cluster: UpstreamCluster&, target_idx: i32) -> bool {
     guard target.health_state == UpstreamHealthState.Down else { return false; }
     target.health_state = UpstreamHealthState.Probing;
     target.successes = 0;
+    if target_idx < cluster.dyn_balancer.entries.len {
+        cluster.dyn_balancer.entries[target_idx].need_drain = false;
+        recompute_balancer_ratios(cluster.dyn_balancer);
+    }
     proxy_internal::update_cluster_circuit_state(cluster);
     return true;
 }

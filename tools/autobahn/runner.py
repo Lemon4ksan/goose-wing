@@ -237,9 +237,9 @@ def print_summary_table(results_dir: Path) -> tuple[int, int, int]:
                 cat_passed += 1
             elif b == "NON-STRICT" or bc == "NON-STRICT":
                 cat_non_strict += 1
-            elif b == "INFORMATIONAL" or bc == "INFORMATIONAL":
+            elif b == "INFORMATIONAL" and bc in ("OK", "INFORMATIONAL"):
                 cat_info += 1
-            elif b == "UNIMPLEMENTED":
+            elif b == "UNIMPLEMENTED" or bc == "UNIMPLEMENTED":
                 cat_unimpl += 1
             else:
                 cat_failed += 1
@@ -251,13 +251,13 @@ def print_summary_table(results_dir: Path) -> tuple[int, int, int]:
         total_unimplemented += cat_unimpl
         total_failed += cat_failed
 
-        ok_total = cat_passed + cat_non_strict + cat_info
+        ok_total = cat_passed + cat_info
         if cat_failed > 0:
             status = f"{cat_failed} FAILED"
-        elif cat_unimpl == cat_total and cat_total > 0:
-            status = f"{cat_unimpl} UNIMPL"
+        elif cat_non_strict > 0:
+            status = f"{cat_non_strict} NON-STRICT"
         elif cat_unimpl > 0:
-            status = f"OK ({cat_unimpl} UNIMPL)"
+            status = f"{cat_unimpl} UNIMPL"
         else:
             status = "100% OK"
         print(
@@ -271,19 +271,16 @@ def print_summary_table(results_dir: Path) -> tuple[int, int, int]:
         f"UNIMPL: {total_unimplemented} | FAILED: {total_failed}"
     )
 
-    implemented_total = total_count - total_unimplemented
-    passed_total = total_passed + total_non_strict + total_informational
-    if implemented_total > 0:
-        compliance_pct = passed_total / implemented_total * 100
+    passed_total = total_passed + total_informational
+    strict_failures = total_failed + total_non_strict + total_unimplemented
+    if total_count > 0:
+        compliance_pct = passed_total / total_count * 100
         print(
-            f"Implemented Cases Compliance: {compliance_pct:.1f}% "
-            f"({passed_total}/{implemented_total})"
+            f"Strict Compliance: {compliance_pct:.1f}% "
+            f"({passed_total}/{total_count})"
         )
     else:
-        print(
-            f"Implemented Cases Compliance: N/A "
-            f"(0 implemented, {total_unimplemented} UNIMPL)"
-        )
+        print("Strict Compliance: 0.0% (0 cases executed)")
     print(
         f"Detailed HTML Reports: file:///{(results_dir.resolve() / 'index.html').as_posix()}"
     )
@@ -291,8 +288,8 @@ def print_summary_table(results_dir: Path) -> tuple[int, int, int]:
 
     return (
         total_count,
-        total_passed + total_non_strict + total_informational,
-        total_failed,
+        passed_total,
+        strict_failures,
     )
 
 
@@ -423,8 +420,8 @@ def run_autobahn(
         print("[+] Server stopped cleanly.")
 
     # Parse and print summary
-    _, _, failed = print_summary_table(out_dir)
-    return 1 if failed > 0 else 0
+    total, _, failed = print_summary_table(out_dir)
+    return 1 if failed > 0 or total == 0 else 0
 
 
 COMPOSE_BATCHES: list[tuple[str, list[str], list[str]]] = [

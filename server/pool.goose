@@ -147,8 +147,9 @@ const SPILL_SLAB_SIZE: u64 = 65536;
 const MAX_SPILL_SLABS: u64 = 16;
 
 struct SpillSlab {
-    data:   u8[..65536] = [],
-    in_use: bool        = false,
+    data:          u8[..65536] = [],
+    in_use:        bool        = false,
+    next_slab_idx: i32         = -1,
 }
 
 struct SpillSlabPool {
@@ -162,6 +163,7 @@ fn acquire_spill_slab(pool: SpillSlabPool&) -> i32 {
     for &slab, idx in pool.slabs {
         if !slab.in_use {
             slab.in_use = true;
+            slab.next_slab_idx = -1;
             slab.data.clear();
             return idx as i32;
         }
@@ -174,7 +176,20 @@ fn release_spill_slab(pool: SpillSlabPool&, idx: i32) {
     let i: i64 = idx;
     guard i >= 0 && i < pool.slabs.len else { return; }
     pool.slabs[i].in_use = false;
+    pool.slabs[i].next_slab_idx = -1;
     pool.slabs[i].data.clear();
+}
+
+// Releases an entire linked chain of leased spill slabs back to the pool.
+fn release_spill_slab_chain(pool: SpillSlabPool&, head_idx: i32) {
+    var cur = head_idx;
+    for _ in 16 {
+        let i: i64 = cur;
+        guard i >= 0 && i < pool.slabs.len else { break; }
+        let nxt = pool.slabs[i].next_slab_idx;
+        release_spill_slab(pool, cur);
+        cur = nxt;
+    }
 }
 
 // ---- head buffer release ---------------------------------------------------
@@ -206,9 +221,8 @@ fn new_inline_handler_future(tag: u16 = 1) -> InlineHandlerFuture {
     return InlineHandlerFuture { vtable_tag: tag, .. };
 }
 
-fn poll_future(fut: InlineHandlerFuture&) -> bool {
+inline fn complete_inline_future(fut: InlineHandlerFuture&) {
     fut.completed = true;
-    return true;
 }
 
 // ---- connection timer ------------------------------------------------------

@@ -318,9 +318,19 @@ fn finish_connecting_slot<D, CtxA, CtxB>(
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
         return;
     }
+    var os_err = native_tcp_last_error();
+    if os_err == 0 {
+        let st = net::tcp_connect_status(host.links[slot].fd);
+        if st == 1 { os_err = 111; } else if st == 2 { os_err = 101; } else if st == 3 { os_err = 110; }
+    }
+    host.last_errno = os_err;
     release_host_slot(host, slot);
     let closed_ev = core::LinkEvent {
-        kind: core::LinkEventKind.Closed, link: link, tag: tag, err: core::IoError.Closed, ..
+        kind: core::LinkEventKind.Closed,
+        link: link,
+        tag:  tag,
+        err:  io_error_from_errno(os_err),
+        ..
     };
     emit_host_event(host, driver, arg_a, arg_b, closed_ev, count);
 }
@@ -366,9 +376,15 @@ fn step_socket_read<D, CtxA, CtxB>(
         return false;
     }
     if recvd == -2 { return false; }
+    let os_err = native_tcp_last_error();
+    host.last_errno = os_err;
     release_host_slot(host, slot);
     let closed_ev = core::LinkEvent {
-        kind: core::LinkEventKind.Closed, link: link, tag: tag, err: core::IoError.Closed, ..
+        kind: core::LinkEventKind.Closed,
+        link: link,
+        tag:  tag,
+        err:  io_error_from_errno(os_err),
+        ..
     };
     emit_host_event(host, driver, arg_a, arg_b, closed_ev, count);
     return false;
@@ -602,9 +618,14 @@ fn dispatch_single_rio_result<D, CtxA, CtxB>(
         }
         let tag = host.links[slot].tag;
         if res.status != 0 {
+            host.last_errno = res.status;
             release_host_slot(host, slot);
             let ev = core::LinkEvent {
-                kind: core::LinkEventKind.Closed, link: link, tag: tag, err: core::IoError.Closed, ..
+                kind: core::LinkEventKind.Closed,
+                link: link,
+                tag:  tag,
+                err:  io_error_from_rio_status(res.status),
+                ..
             };
             emit_host_event(host, driver, arg_a, arg_b, ev, count);
             return;
@@ -624,9 +645,14 @@ fn dispatch_single_rio_result<D, CtxA, CtxB>(
     }
     let tag = host.links[slot].tag;
     if res.status != 0 {
+        host.last_errno = res.status;
         release_host_slot(host, slot);
         let ev = core::LinkEvent {
-            kind: core::LinkEventKind.Closed, link: link, tag: tag, err: core::IoError.Closed, ..
+            kind: core::LinkEventKind.Closed,
+            link: link,
+            tag:  tag,
+            err:  io_error_from_rio_status(res.status),
+            ..
         };
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
         return;
@@ -679,13 +705,21 @@ inline fn close_corrupt_rio_links<D, CtxA, CtxB>(
     }
 }
 
+inline fn io_error_from_rio_status(status: i32) -> core::IoError {
+    if status == 0 { return core::IoError.None; }
+    if status == 10035 || status == 258 { return core::IoError.WouldBlock; }
+    if status == 10055 || status == 8 { return core::IoError.BufferFull; }
+    if status == 10022 || status == 10014 || status == 87 { return core::IoError.InvalidArgument; }
+    return core::IoError.Closed;
+}
+
 inline fn drain_or_wait_rio_cq(
     host:        net::Host&,
     timeout_ms:  i64,
     rio_results: RioResult[..64]&,
 ) -> i32 {
     let n = rio_drain_completions(host.rio_cq, rio_results);
-    guard n == 0 && timeout_ms != 0 && host.epfd_count == 0 else { return n; }
+    guard n == 0 && timeout_ms != 0 else { return n; }
     let wait_ms: i32 = if timeout_ms < 0 { 5 } else { min(timeout_ms, 5) as i32 };
     guard rio_wait_cq(host.rio_cq, wait_ms) >= 0 else { return -1; }
     return rio_drain_completions(host.rio_cq, rio_results);
@@ -886,9 +920,14 @@ fn dispatch_uring_recv_cqe<D, CtxA, CtxB>(
     }
     if cqe.res < 0 {
         if has_buf { uring_recycle_pbuf(host.uring_pbuf, bid); }
+        host.last_errno = -cqe.res;
         release_host_slot(host, slot);
         let closed_ev = core::LinkEvent {
-            kind: core::LinkEventKind.Closed, link: link, tag: tag, err: core::IoError.Closed, ..
+            kind: core::LinkEventKind.Closed,
+            link: link,
+            tag:  tag,
+            err:  io_error_from_uring_res(cqe.res),
+            ..
         };
         emit_host_event(host, driver, arg_a, arg_b, closed_ev, count);
         return;

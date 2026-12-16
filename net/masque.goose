@@ -280,9 +280,22 @@ const MAX_CONNECT_UDP_PAYLOAD_LEN: i64 = 65527; // RFC 9298 §5
 // Encodes a UDP payload into a DATAGRAM capsule (RFC 9297 / RFC 9298 Section 5):
 // Format: Context ID (VarInt = 0) || UDP Payload
 fn encode_connect_udp_datagram_capsule<B>(out: B&, context_id: u64, udp_packet: const u8[:]) -> bool {
-    var datagram_body: u8[..2048] = [];
-    guard net_internal::assemble_datagram_body(datagram_body, context_id, udp_packet) else { return false; }
-    return encode_http_capsule(out, rfc::CAPSULE_DATAGRAM, datagram_body[..]);
+    guard context_id != 0 || udp_packet.len <= MAX_CONNECT_UDP_PAYLOAD_LEN else { return false; }
+    var ctx_buf: u8[..16] = [];
+    guard rfc::encode_varint(context_id, ctx_buf) else { return false; }
+    let pay_len = core::add_sat_u64(ctx_buf.len as u64, udp_packet.len as u64);
+    var hdr: u8[..16] = [];
+    guard rfc::encode_varint(rfc::CAPSULE_DATAGRAM, hdr) && rfc::encode_varint(pay_len, hdr) else {
+        return false;
+    }
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard out.try_append(hdr[..]) && out.try_append(ctx_buf[..]) && out.try_append(udp_packet) else {
+        return false;
+    }
+    committed = true;
+    return true;
 }
 
 // Parses a DATAGRAM capsule payload into (context_id, udp_packet, ok) (RFC 9298 §5).
@@ -363,41 +376,102 @@ fn encode_address_request_capsule<B>(out: B&, req: const IpAddressRequest&) -> b
     return encode_http_capsule(out, rfc::CAPSULE_ADDRESS_REQUEST, body[..]);
 }
 
+// Decodes all entries in a multi-entry ADDRESS_REQUEST Capsule payload into `out` (RFC 9484 §4.7.2).
+//
+// Example:
+//   payload = "\x01\x04\x0a\x00\x00\x01\x20", out = []
+//   returns: true, out.len = 1
+fn decode_address_request_entries(payload: const u8[:], out: IpAddressRequest[..8]&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    out.clear();
+    guard payload.len > 0 else { return false; }
+    let plen = payload.len;
+    var cur: i64 = 0;
+    while cur < plen {
+        var entry = IpAddressRequest { .. };
+        guard net_internal::decode_address_request_entry(payload, cur, entry) && out.try_push(entry) else {
+            return false;
+        }
+    }
+    committed = cur == plen && out.len > 0;
+    return committed;
+}
+
 // Decodes an ADDRESS_REQUEST Capsule payload (RFC 9484 §4.7.2).
 //
 // Example:
 //   payload = "\x01\x04\x0a\x00\x00\x01\x20"
 //   returns: req.request_id = 1, req.ip_version = 4, req.requested_ip = [10, 0, 0, 1], req.prefix_len = 32, ok = true
 fn decode_address_request_capsule(payload: const u8[:]) -> IpAddressRequest, bool {
-    var req = IpAddressRequest { .. };
-    guard payload.len > 0 else { return req, false; }
-    let plen = payload.len;
-    var cur: i64 = 0;
-    while cur < plen {
-        guard net_internal::decode_address_request_entry(payload, cur, req) else { return req, false; }
+    var entries: IpAddressRequest[..8] = [];
+    guard decode_address_request_entries(payload, entries) else {
+        return IpAddressRequest { .. }, false;
     }
-    return req, cur == plen && req.requested_ip.len > 0;
+    guard 0 < entries.len else {
+        return IpAddressRequest { .. }, false;
+    }
+    return entries[0], true;
+}
+
+inline fn append_address_assign_wire(out: u8[..256]&, assign: const IpAddressAssign&) -> bool {
+    guard rfc::encode_varint(assign.request_id, out) && out.try_push(assign.ip_version) else {
+        return false;
+    }
+    if assign.ip_version == 4 {
+        guard assign.prefix_len <= 32 && assign.assigned_ip.len == 4 else { return false; }
+        guard net_internal::has_zero_host_bits(assign.assigned_ip[..], assign.prefix_len) else { return false; }
+    } else if assign.ip_version == 6 {
+        guard assign.prefix_len <= 128 && assign.assigned_ip.len == 16 else { return false; }
+        guard net_internal::has_zero_host_bits(assign.assigned_ip[..], assign.prefix_len) else { return false; }
+    } else {
+        return false;
+    }
+    return out.try_append(assign.assigned_ip[..]) && out.try_push(assign.prefix_len);
 }
 
 // Encodes an ADDRESS_ASSIGN Capsule (RFC 9484 Section 4.7.1):
 // Format: Request ID (VarInt) || IP Version (u8) || Assigned IP (4 or 16 bytes) || Prefix Len (u8)
 fn encode_address_assign_capsule<B>(out: B&, assign: const IpAddressAssign&) -> bool {
-    var body: u8[..128] = [];
-    guard rfc::encode_varint(assign.request_id, body) else { return false; }
-    body.push(assign.ip_version);
-    if assign.ip_version == 4 {
-        guard assign.prefix_len <= 32 && assign.assigned_ip.len == 4 else { return false; }
-        guard net_internal::has_zero_host_bits(assign.assigned_ip[..], assign.prefix_len) else { return false; }
-        body.append(assign.assigned_ip[..]);
-    } else if assign.ip_version == 6 {
-        guard assign.prefix_len <= 128 && assign.assigned_ip.len == 16 else { return false; }
-        guard net_internal::has_zero_host_bits(assign.assigned_ip[..], assign.prefix_len) else { return false; }
-        body.append(assign.assigned_ip[..]);
-    } else {
-        return false;
-    }
-    body.push(assign.prefix_len);
+    var body: u8[..256] = [];
+    guard append_address_assign_wire(body, assign) else { return false; }
     return encode_http_capsule(out, rfc::CAPSULE_ADDRESS_ASSIGN, body[..]);
+}
+
+// Encodes a multi-entry ADDRESS_ASSIGN Capsule containing all `assigns` (RFC 9484 Section 4.7.1).
+fn encode_address_assign_entries<B>(out: B&, assigns: const IpAddressAssign[:]) -> bool {
+    var body: u8[..256] = [];
+    for &a in assigns {
+        guard append_address_assign_wire(body, a) else { return false; }
+    }
+    return encode_http_capsule(out, rfc::CAPSULE_ADDRESS_ASSIGN, body[..]);
+}
+
+// Decodes all entries of an ADDRESS_ASSIGN Capsule payload into `out` (RFC 9484 §4.7.1).
+//
+// Example:
+//   payload = "\x01\x04\x0a\x00\x00\x01\x20", out = []
+//   returns: true, out.len = 1
+fn decode_address_assign_entries(payload: const u8[:], out: IpAddressAssign[..8]&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    out.clear();
+    if payload.len == 0 {
+        committed = true;
+        return true;
+    }
+    let plen = payload.len;
+    var cur: i64 = 0;
+    while cur < plen {
+        var entry = IpAddressAssign { .. };
+        guard net_internal::decode_address_assign_entry(payload, cur, entry) && out.try_push(entry) else {
+            return false;
+        }
+    }
+    committed = cur == plen && out.len > 0;
+    return committed;
 }
 
 // RFC 9484 Section 4.7.1: ADDRESS_ASSIGN Capsule - empty capsule withdraws all assigned addresses
@@ -407,38 +481,75 @@ fn encode_address_assign_capsule<B>(out: B&, assign: const IpAddressAssign&) -> 
 //   returns: assign.request_id = 1, assign.ip_version = 4,
 //            assign.assigned_ip = [10, 0, 0, 1], assign.prefix_len = 32, ok = true
 fn decode_address_assign_capsule(payload: const u8[:]) -> IpAddressAssign, bool {
-    var assign = IpAddressAssign { .. };
     if payload.len == 0 {
-        assign.prefix_len = 0;
-        return assign, true;
+        return IpAddressAssign { prefix_len: 0, .. }, true;
     }
-    let plen = payload.len;
-    var cur: i64 = 0;
-    while cur < plen {
-        guard net_internal::decode_address_assign_entry(payload, cur, assign) else { return assign, false; }
+    var entries: IpAddressAssign[..8] = [];
+    guard decode_address_assign_entries(payload, entries) else {
+        return IpAddressAssign { .. }, false;
     }
-    return assign, cur == plen && assign.assigned_ip.len > 0;
+    guard 0 < entries.len else {
+        return IpAddressAssign { .. }, false;
+    }
+    return entries[0], true;
+}
+
+inline fn append_route_advertisement_wire(out: u8[..512]&, route: const RouteAdvertisement&) -> bool {
+    guard net_internal::is_valid_ip_range(route.start_ip[..], route.end_ip[..]) else { return false; }
+    guard out.try_push(route.ip_version) else { return false; }
+    if route.ip_version == 4 {
+        guard route.start_ip.len == 4 && route.end_ip.len == 4 else { return false; }
+    } else if route.ip_version == 6 {
+        guard route.start_ip.len == 16 && route.end_ip.len == 16 else { return false; }
+    } else {
+        return false;
+    }
+    return out.try_append(route.start_ip[..])
+        && out.try_append(route.end_ip[..])
+        && out.try_push(route.ip_protocol);
 }
 
 // Encodes a ROUTE_ADVERTISEMENT Capsule (RFC 9484 Section 4.7.3):
 // Format: IP Version (u8) || Start IP (4 or 16) || End IP (4 or 16) || IP Protocol (u8)
 fn encode_route_advertisement_capsule<B>(out: B&, route: const RouteAdvertisement&) -> bool {
-    guard net_internal::is_valid_ip_range(route.start_ip[..], route.end_ip[..]) else { return false; }
-    var body: u8[..128] = [];
-    body.push(route.ip_version);
-    if route.ip_version == 4 {
-        guard route.start_ip.len == 4 && route.end_ip.len == 4 else { return false; }
-        body.append(route.start_ip[..]);
-        body.append(route.end_ip[..]);
-    } else if route.ip_version == 6 {
-        guard route.start_ip.len == 16 && route.end_ip.len == 16 else { return false; }
-        body.append(route.start_ip[..]);
-        body.append(route.end_ip[..]);
-    } else {
-        return false;
-    }
-    body.push(route.ip_protocol);
+    var body: u8[..512] = [];
+    guard append_route_advertisement_wire(body, route) else { return false; }
     return encode_http_capsule(out, rfc::CAPSULE_ROUTE_ADVERTISEMENT, body[..]);
+}
+
+// Encodes a multi-entry ROUTE_ADVERTISEMENT Capsule containing all `routes` (RFC 9484 Section 4.7.3).
+fn encode_route_advertisement_entries<B>(out: B&, routes: const RouteAdvertisement[:]) -> bool {
+    var body: u8[..512] = [];
+    for &r in routes {
+        guard append_route_advertisement_wire(body, r) else { return false; }
+    }
+    return encode_http_capsule(out, rfc::CAPSULE_ROUTE_ADVERTISEMENT, body[..]);
+}
+
+// Decodes all entries of a ROUTE_ADVERTISEMENT Capsule payload into `out` (RFC 9484 §4.7.3).
+//
+// Example:
+//   payload = "\x04\x0a\x00\x00\x00\x0a\x00\x00\xff\x00", out = []
+//   returns: true, out.len = 1
+fn decode_route_advertisement_entries(payload: const u8[:], out: RouteAdvertisement[..16]&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    out.clear();
+    if payload.len == 0 {
+        committed = true;
+        return true;
+    }
+    let plen = payload.len;
+    var cur: i64 = 0;
+    while cur < plen {
+        var entry = RouteAdvertisement { .. };
+        guard net_internal::decode_route_entry(payload, cur, entry) && out.try_push(entry) else {
+            return false;
+        }
+    }
+    committed = cur == plen && out.len > 0;
+    return committed;
 }
 
 // RFC 9484 Section 4.7.3: ROUTE_ADVERTISEMENT Capsule - empty capsule withdraws all advertised routes
@@ -447,16 +558,17 @@ fn encode_route_advertisement_capsule<B>(out: B&, route: const RouteAdvertisemen
 //   payload = "\x04\x0a\x00\x00\x00\x0a\x00\x00\xff\x00"
 //   returns: route.ip_version = 4, start_ip = 10.0.0.0, end_ip = 10.0.0.255, ip_protocol = 0, ok = true
 fn decode_route_advertisement_capsule(payload: const u8[:]) -> RouteAdvertisement, bool {
-    var route = RouteAdvertisement { .. };
     if payload.len == 0 {
-        return route, true;
+        return RouteAdvertisement { .. }, true;
     }
-    let plen = payload.len;
-    var cur: i64 = 0;
-    while cur < plen {
-        guard net_internal::decode_route_entry(payload, cur, route) else { return route, false; }
+    var entries: RouteAdvertisement[..16] = [];
+    guard decode_route_advertisement_entries(payload, entries) else {
+        return RouteAdvertisement { .. }, false;
     }
-    return route, cur == plen && net_internal::is_valid_ip_range(route.start_ip[..], route.end_ip[..]);
+    guard 0 < entries.len else {
+        return RouteAdvertisement { .. }, false;
+    }
+    return entries[0], true;
 }
 
 // ---- MASQUE Tunnel Session Manager ---------------------------------------
@@ -476,24 +588,31 @@ enum MasqueProtocolMode {
 
 struct MasqueTunnelConfig {
     proxy_url:          u8[..256]          = [],
+    uri_template:       u8[..256]          = [],
     mode:               MasqueProtocolMode = MasqueProtocolMode.ConnectUdp,
     target_host:        u8[..256]          = [],
     target_port:        u16                = 53,
+    context_id:         u64                = 0,
     use_quic_datagrams: bool               = true,
     valid:              bool               = true,
 }
 
 struct MasqueTunnelSession {
-    config:              MasqueTunnelConfig = MasqueTunnelConfig { .. },
-    stream_id:           u64                = 0,
-    quarter_stream_id:   u64                = 0,
-    state:               MasqueTunnelState  = MasqueTunnelState.Idle,
-    assigned_ip:         u8[..16]           = [],
-    assigned_prefix_len: u8                 = 32,
-    packets_sent:        u64                = 0,
-    packets_received:    u64                = 0,
-    bytes_sent:          u64                = 0,
-    bytes_received:      u64                = 0,
+    config:               MasqueTunnelConfig       = MasqueTunnelConfig { .. },
+    stream_id:            u64                      = 0,
+    quarter_stream_id:    u64                      = 0,
+    state:                MasqueTunnelState        = MasqueTunnelState.Idle,
+    assigned_ip:          u8[..16]                 = [],
+    assigned_prefix_len:  u8                       = 32,
+    assigned_ipv4:        u8[..4]                  = [],
+    assigned_ipv4_prefix: u8                       = 0,
+    assigned_ipv6:        u8[..16]                 = [],
+    assigned_ipv6_prefix: u8                       = 0,
+    routes:               RouteAdvertisement[..16] = [],
+    packets_sent:         u64                      = 0,
+    packets_received:     u64                      = 0,
+    bytes_sent:           u64                      = 0,
+    bytes_received:       u64                      = 0,
 }
 
 fn new_connect_udp_tunnel(
@@ -559,6 +678,48 @@ inline fn format_masque_proxy_authority(
     return true;
 }
 
+// Expands a MASQUE URI template replacing `{target_host}` and `{target_port}` into `out_path`.
+// Rolls back `out_path` on invalid template/host/port or capacity overflow.
+fn expand_masque_uri_template<B>(
+    tmpl:        const u8[:],
+    target_host: const u8[:],
+    target_port: u16,
+    out_path:    B&,
+) -> bool {
+    guard tmpl.len > 0 && tmpl[0] == '/' else { return false; }
+    let saved_len = out_path.len;
+    var committed = false;
+    defer if !committed { out_path.resize(saved_len); };
+    var rem = tmpl;
+    var port_buf: u8[..16] = [];
+    (target_port as u64).format_u64_dec(port_buf);
+    while rem.len > 0 {
+        let idx = rem.index_of_byte('{');
+        if idx < 0 {
+            guard out_path.try_append(rem) else { return false; }
+            break;
+        }
+        guard idx <= rem.len else { return false; }
+        if idx > 0 {
+            guard out_path.try_append(rem[..idx]) else { return false; }
+        }
+        let after = rem[idx..];
+        if after.len >= 13 && after.starts_with("{target_host}") {
+            guard target_host.len > 0 && append_validated_connect_udp_host(out_path, target_host) else {
+                return false;
+            }
+            rem = after[13..];
+        } else if after.len >= 13 && after.starts_with("{target_port}") {
+            guard target_port > 0 && out_path.try_append(port_buf[..]) else { return false; }
+            rem = after[13..];
+        } else {
+            return false;
+        }
+    }
+    committed = out_path.len > saved_len;
+    return committed;
+}
+
 // Builds the HTTP Extended CONNECT request headers and path for MASQUE handshake (RFC 9298 & RFC 9484).
 // Clears outputs and returns false on invalid tunnel config, unparseable proxy_url, or buffer overflow.
 fn build_masque_connect_request<B>(
@@ -575,7 +736,13 @@ fn build_masque_connect_request<B>(
     out_path.clear();
     guard tunnel.config.valid && tunnel.state != MasqueTunnelState.Failed else { return false; }
 
-    if tunnel.config.mode == MasqueProtocolMode.ConnectUdp {
+    if tunnel.config.uri_template.len > 0 {
+        guard expand_masque_uri_template(
+            tunnel.config.uri_template[..], tunnel.config.target_host[..], tunnel.config.target_port, out_path,
+        ) else {
+            return false;
+        }
+    } else if tunnel.config.mode == MasqueProtocolMode.ConnectUdp {
         guard format_connect_udp_path(out_path, tunnel.config.target_host[..], tunnel.config.target_port) else {
             return false;
         }
@@ -608,13 +775,14 @@ fn build_masque_connect_request<B>(
 fn send_packet<B>(tunnel: MasqueTunnelSession&, packet: const u8[:], out_wire: B&) -> bool {
     guard tunnel.state == MasqueTunnelState.Established else { return false; }
 
+    let ctx_id = tunnel.config.context_id;
     var ok = false;
     if tunnel.config.use_quic_datagrams {
-        var dgram_body: u8[..2048] = [];
-        guard encode_http_datagram(dgram_body, tunnel.quarter_stream_id, 0, packet) else { return false; }
+        var dgram_body: u8[..16384] = [];
+        guard encode_http_datagram(dgram_body, tunnel.quarter_stream_id, ctx_id, packet) else { return false; }
         ok = quic::encode_datagram_frame(dgram_body[..], out_wire, true);
     } else {
-        ok = encode_connect_udp_datagram_capsule(out_wire, 0, packet);
+        ok = encode_connect_udp_datagram_capsule(out_wire, ctx_id, packet);
     }
 
     if ok {
@@ -636,7 +804,7 @@ fn receive_capsule<B>(tunnel: MasqueTunnelSession&, capsule_wire: const u8[:], o
 
     if c.capsule_type == rfc::CAPSULE_DATAGRAM {
         let ctx_id, pkt, ok_pkt = parse_connect_udp_datagram(c.payload);
-        guard ok_pkt && ctx_id == 0 else { return false; }
+        guard ok_pkt && ctx_id == tunnel.config.context_id else { return false; }
         guard out_packet.try_set(pkt) else { return false; }
         tunnel.packets_received = core::add_sat_u64(tunnel.packets_received, 1);
         tunnel.bytes_received = core::add_sat_u64(tunnel.bytes_received, pkt.len as u64);
@@ -652,8 +820,7 @@ fn receive_capsule<B>(tunnel: MasqueTunnelSession&, capsule_wire: const u8[:], o
 
     if c.capsule_type == rfc::CAPSULE_ROUTE_ADVERTISEMENT || c.capsule_type == rfc::CAPSULE_DRAFT_ROUTE_ADVERTISEMENT {
         guard tunnel.config.mode == MasqueProtocolMode.ConnectIp else { return false; }
-        let _, ok_r = decode_route_advertisement_capsule(c.payload);
-        guard ok_r else { return false; }
+        guard net_internal::apply_route_advertisements(tunnel, c.payload) else { return false; }
         out_packet.clear();
         return true;
     }
@@ -661,6 +828,35 @@ fn receive_capsule<B>(tunnel: MasqueTunnelSession&, capsule_wire: const u8[:], o
     // RFC 9297 §3.2: Endpoints which receive a capsule with an unknown capsule type MUST silently ignore that capsule.
     out_packet.clear();
     return true;
+}
+
+// Streams partial/coalesced capsule wire chunks through `rx_buf` and processes the next complete capsule.
+fn masque_stream_feed_capsule(
+    tunnel:     MasqueTunnelSession&,
+    rx_buf:     u8[>..]&,
+    incoming:   const u8[:],
+    out_packet: u8[>..]&,
+) -> CapsuleParseStatus {
+    out_packet.clear();
+    guard tunnel.state == MasqueTunnelState.Established else { return CapsuleParseStatus.Malformed; }
+    if incoming.len > 0 {
+        guard core::add_sat_u64(rx_buf.len as u64, incoming.len as u64)
+            <= core::add_sat_u64(DEFAULT_MAX_HTTP_CAPSULE_LEN, 16) else {
+            rx_buf.clear();
+            return CapsuleParseStatus.TooLarge;
+        }
+        rx_buf.append(incoming);
+    }
+    let hdr, st = parse_http_capsule_header(rx_buf[..], DEFAULT_MAX_HTTP_CAPSULE_LEN);
+    guard st == CapsuleParseStatus.Ok else {
+        if st != CapsuleParseStatus.Incomplete { rx_buf.clear(); }
+        return st;
+    }
+    let total = core::add_sat_u64(hdr.header_len, hdr.payload_len) as i64;
+    guard total >= 0 && total <= rx_buf.len else { return CapsuleParseStatus.Incomplete; }
+    let ok_rx = receive_capsule(tunnel, rx_buf[..total], out_packet);
+    rx_buf.compact_wire_buffer(total);
+    return if ok_rx { CapsuleParseStatus.Ok } else { CapsuleParseStatus.Malformed };
 }
 
 // Ingests an incoming QUIC DATAGRAM frame from the tunnel.
@@ -673,10 +869,108 @@ fn receive_quic_datagram<B>(
 
     let q_id, ctx_id, pkt, ok = decode_http_datagram(datagram_frame_payload);
     guard ok && q_id == tunnel.quarter_stream_id &&
-          ctx_id == 0 && pkt.len <= MAX_CONNECT_UDP_PAYLOAD_LEN else { return false; }
+          ctx_id == tunnel.config.context_id && pkt.len <= MAX_CONNECT_UDP_PAYLOAD_LEN else { return false; }
 
     guard out_packet.try_set(pkt) else { return false; }
     tunnel.packets_received = core::add_sat_u64(tunnel.packets_received, 1);
     tunnel.bytes_received = core::add_sat_u64(tunnel.bytes_received, pkt.len as u64);
+    return true;
+}
+
+// ---- Server-Side MASQUE Proxy Tunnel Helpers -----------------------------
+
+// Validates an inbound MASQUE Extended CONNECT request header map and extracts UDP target host/port when applicable.
+fn validate_masque_connect_request(
+    headers:  const http::HeaderMap&,
+    mode:     MasqueProtocolMode,
+    out_host: u8[..256]&,
+    out_port: u16&,
+) -> bool {
+    out_host.clear();
+    out_port = 0;
+    guard headers.get_header(":method") == "CONNECT" && has_capsule_protocol(headers) else { return false; }
+    let expected_proto = if mode == MasqueProtocolMode.ConnectUdp {
+        rfc::MASQUE_PROTOCOL_CONNECT_UDP
+    } else {
+        rfc::MASQUE_PROTOCOL_CONNECT_IP
+    };
+    guard headers.get_header(":protocol").eq_ascii_fold(expected_proto) else { return false; }
+    let req_path = headers.get_header(":path");
+    guard req_path.len > 0 else { return false; }
+    if mode == MasqueProtocolMode.ConnectIp {
+        return req_path.starts_with("/.well-known/masque/ip");
+    }
+    let h, p, ok = parse_connect_udp_path(req_path);
+    guard ok && out_host.try_set(h[..]) else { return false; }
+    out_port = p;
+    return true;
+}
+
+// Accepts an incoming server-side MASQUE CONNECT-UDP request into an Established tunnel session.
+fn new_server_connect_udp_tunnel(
+    headers:       const http::HeaderMap&,
+    stream_id:     u64,
+    use_datagrams: bool = true,
+) -> MasqueTunnelSession, bool {
+    var host: u8[..256] = [];
+    var port: u16       = 0;
+    guard validate_masque_connect_request(headers, MasqueProtocolMode.ConnectUdp, host, port) else {
+        return MasqueTunnelSession { state: MasqueTunnelState.Failed, .. }, false;
+    }
+    var s = MasqueTunnelSession {
+        stream_id:         stream_id,
+        quarter_stream_id: stream_id >> 2,
+        state:             MasqueTunnelState.Established,
+        config: MasqueTunnelConfig {
+            mode:               MasqueProtocolMode.ConnectUdp,
+            target_port:        port,
+            use_quic_datagrams: use_datagrams,
+            ..
+        },
+        ..
+    };
+    guard s.config.target_host.try_set(host[..]) else {
+        return MasqueTunnelSession { state: MasqueTunnelState.Failed, .. }, false;
+    }
+    return s, true;
+}
+
+// Accepts an incoming server-side MASQUE CONNECT-IP request into an Established tunnel session.
+fn new_server_connect_ip_tunnel(
+    headers:       const http::HeaderMap&,
+    stream_id:     u64,
+    use_datagrams: bool = true,
+) -> MasqueTunnelSession, bool {
+    var unused_host: u8[..256] = [];
+    var unused_port: u16       = 0;
+    guard validate_masque_connect_request(headers, MasqueProtocolMode.ConnectIp, unused_host, unused_port) else {
+        return MasqueTunnelSession { state: MasqueTunnelState.Failed, .. }, false;
+    }
+    return MasqueTunnelSession {
+        stream_id:         stream_id,
+        quarter_stream_id: stream_id >> 2,
+        state:             MasqueTunnelState.Established,
+        config: MasqueTunnelConfig {
+            mode:               MasqueProtocolMode.ConnectIp,
+            use_quic_datagrams: use_datagrams,
+            ..
+        },
+        ..
+    }, true;
+}
+
+// Populates an HTTP response `HeaderMap` for a MASQUE Extended CONNECT tunnel negotiation.
+fn build_masque_connect_response(out_headers: http::HeaderMap&, status_code: i32 = 200) -> bool {
+    guard status_code >= 200 && status_code <= 599 else { return false; }
+    out_headers.clear();
+    var committed = false;
+    defer if !committed { out_headers.clear(); };
+    var sc_buf: u8[..8] = [];
+    (status_code as u32).format_u32_dec(sc_buf);
+    guard http::append_header(out_headers, ":status", sc_buf[..])
+        && http::append_header(out_headers, "capsule-protocol", rfc::MASQUE_CAPSULE_VALUE) else {
+        return false;
+    }
+    committed = true;
     return true;
 }

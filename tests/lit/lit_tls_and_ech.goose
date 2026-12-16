@@ -1446,9 +1446,12 @@ fn test_bug5_post_handshake_server_rejects_client_nst() {
 
     // Server MUST NOT accept NewSessionTicket from client (RFC 8446 §4.6.1)
     assert(tls_internal::dispatch_post_handshake_record(slot_idx, hs_msg[..]) != tls::Alert.CloseNotify);
-    // Malformed post-handshake message MUST also return a fatal alert
-    let bad_post_hs: u8[3] = [rfc::TLS_HS_KEY_UPDATE, 0x00, 0x00];
+    // Malformed post-handshake message (complete 4-byte KeyUpdate with invalid 0-byte length) MUST return a fatal alert
+    let bad_post_hs: u8[4] = [rfc::TLS_HS_KEY_UPDATE, 0x00, 0x00, 0x00];
     assert(tls_internal::dispatch_post_handshake_record(slot_idx, bad_post_hs[..]) != tls::Alert.CloseNotify);
+    // Incomplete <4-byte post-handshake fragment MUST be buffered until more bytes arrive (RFC 8446 §5.1)
+    let frag_post_hs: u8[3] = [rfc::TLS_HS_KEY_UPDATE, 0x00, 0x00];
+    assert(tls_internal::dispatch_post_handshake_record(slot_idx, frag_post_hs[..]) == tls::Alert.CloseNotify);
     // Fragmented plaintext handshake message (declared len 10, only 6 bytes received) MUST wait for next record
     let frag_hs: u8[6] = [rfc::TLS_HS_CLIENT_HELLO, 0x00, 0x00, 0x0A, 0x03, 0x03];
     assert(!tls_internal::has_complete_plaintext_handshake_msg(frag_hs[..]));

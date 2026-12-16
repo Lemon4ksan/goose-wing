@@ -53,7 +53,7 @@ inline fn compact_want_queue(q: net::WantQueue&) {
 // ---- UpstreamPool Helpers --------------------------------------------------
 
 inline fn is_epoll_rdhup_signaled(events: u32) -> bool {
-    return (events & (net::EPOLLRDHUP | net::EPOLL_ERR | net::EPOLL_HUP)) != 0;
+    return (events & (core::POLL_ERROR | core::POLL_HANGUP | net::EPOLLRDHUP | net::EPOLL_ERR | net::EPOLL_HUP)) != 0;
 }
 
 inline fn matches_upstream_partition(
@@ -206,21 +206,15 @@ fn find_nat64_ipv4_seed(manager: const net::AttemptManager&) -> net::DnsCandidat
 fn synthesize_nat64_candidate(manager: net::AttemptManager&) {
     guard manager.pending_candidates.len < manager.pending_candidates.cap else { return; }
     let seed, found_v4 = find_nat64_ipv4_seed(manager);
-    let v4_port: u16 = if found_v4 { seed.port } else { 443 };
-    let v4_proto = if found_v4 { seed.l4_proto } else { net::L4Protocol.Tcp };
-    let v4_prec: i32 = if found_v4 { seed.precedence } else { 30 };
+    guard found_v4 && seed.ip.len > 0 else { return; }
     var syn_ip: u8[..256] = [];
-    if found_v4 {
-        guard syn_ip.try_append("64:ff9b::") && syn_ip.try_append(seed.ip[..]) else { return; }
-    } else {
-        guard syn_ip.try_append("64:ff9b::192.0.2.1") else { return; }
-    }
+    guard syn_ip.try_append("64:ff9b::") && syn_ip.try_append(seed.ip[..]) else { return; }
     var nat64_cand = net::new_dns_candidate(
         net::AddressFamily.IPv6,
         syn_ip[..],
-        v4_port,
-        v4_proto,
-        v4_prec,
+        seed.port,
+        seed.l4_proto,
+        seed.precedence,
     );
     guard nat64_cand.valid && manager.pending_candidates.try_push(nat64_cand) else { return; }
 }
@@ -328,7 +322,7 @@ fn find_closed_connection_slot(pool: const net::StreamPool&) -> i32 {
 }
 
 fn acquire_connection_slot(pool: net::StreamPool&, now_ns: i64) -> i32 {
-    guard pool.conns.len >= 64 else { return -1; }
+    guard pool.conns.len >= pool.conns.cap else { return -1; }
     let closed_idx = find_closed_connection_slot(pool);
     if closed_idx >= 0 {
         return closed_idx;

@@ -483,7 +483,7 @@ fn wrap_hs_record(hs_msg: const u8[:], out_rec: u8[..4096]&) {
 
 fn drain_and_feed_wire(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) -> bool {
     var buf: u8[4096] = [0; 4096];
-    while true {
+    loop {
         let n, st = tls::tls_endpoint_drain_wire(src, buf[..]);
         guard st == tls::TlsBackendStatus.Ok else { return false; }
         if n <= 0 { return true; }

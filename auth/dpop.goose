@@ -44,7 +44,7 @@ fn create_dpop_proof<B>(
         guard core::ct_eq_bytes(pub_key[..], key[32..64]) else { return false; }
     }
 
-    var norm_uri: u8[..256] = [];
+    var norm_uri: u8[..2048] = [];
     guard normalize_dpop_target_uri(target_uri, norm_uri) else { return false; }
 
     var x_b64: u8[..64] = [];
@@ -54,13 +54,13 @@ fn create_dpop_proof<B>(
     hdr_json.append(x_b64[..]);
     hdr_json.append("\"}}");
 
-    var clm_json: u8[..2048] = [];
+    var clm_json: u8[..4096] = [];
     defer core::secure_zeroize_slice(clm_json[..]);
     guard build_dpop_claims_json(method, norm_uri[..], access_token, nonce, now_sec, jti, clm_json) else {
         return false;
     }
 
-    var signing_input: u8[..4096] = [];
+    var signing_input: u8[..8192] = [];
     defer core::secure_zeroize_slice(signing_input[..]);
     core::base64url_encode(hdr_json[..], signing_input);
     signing_input.push('.');
@@ -95,7 +95,7 @@ fn create_dpop_proof_es256<B>(
     defer if !committed { out.resize(0); };
 
     guard core::is_valid_p256_private_key(priv_key) else { return false; }
-    var norm_uri: u8[..256] = [];
+    var norm_uri: u8[..2048] = [];
     guard normalize_dpop_target_uri(target_uri, norm_uri) else { return false; }
 
     let pub_uncomp = core::ecdsa_p256_public_key(priv_key);
@@ -112,13 +112,13 @@ fn create_dpop_proof_es256<B>(
     hdr_json.append(y_b64[..]);
     hdr_json.append("\"}}");
 
-    var clm_json: u8[..2048] = [];
+    var clm_json: u8[..4096] = [];
     defer core::secure_zeroize_slice(clm_json[..]);
     guard build_dpop_claims_json(method, norm_uri[..], access_token, nonce, now_sec, jti, clm_json) else {
         return false;
     }
 
-    var signing_input: u8[..4096] = [];
+    var signing_input: u8[..8192] = [];
     defer core::secure_zeroize_slice(signing_input[..]);
     core::base64url_encode(hdr_json[..], signing_input);
     signing_input.push('.');
@@ -169,25 +169,61 @@ fn verify_dpop_proof(
     );
 }
 
-// RFC 9449 Section 7.1: Attaches `DPoP: <proof>` and optional `Authorization: DPoP <access_token>` headers to `req`.
-fn attach_dpop<R>(req: R&, proof: const u8[:], access_token: const u8[:] = "") {
-    guard proof.len > 0 && proof.len <= 4096 else { return; }
-    guard core::swar_find_ctl(proof) == proof.len && !proof.contains_byte(0x7F) else { return; }
+// RFC 9449 Section 5: Verifies an initial AS token-endpoint self-bound JWK proof (without `ath`),
+// writing the computed RFC 7638 thumbprint to `out_jkt`.
+fn verify_dpop_token_request<B>(
+    jwt:             const u8[:],
+    expected_method: const u8[:],
+    expected_uri:    const u8[:],
+    now_sec:         i64,
+    out_jkt:         B&,
+    expected_nonce:  const u8[:] = "",
+    max_age_sec:     i64         = 300,
+    max_skew_sec:    i64         = 60,
+    expected_alg:    const u8[:] = "",
+) -> bool {
+    var jkt_buf: u8[..64] = [];
+    var parsed_claims = DPoPClaims { .. };
+    guard auth_internal::verify_dpop_proof_core(
+        jwt, "", expected_method, expected_uri, "", expected_nonce,
+        now_sec, max_age_sec, max_skew_sec, "", expected_alg,
+        true, jkt_buf, parsed_claims,
+    ) else {
+        out_jkt.resize(0);
+        return false;
+    }
+    guard out_jkt.try_set(jkt_buf[..]) else {
+        out_jkt.resize(0);
+        return false;
+    }
+    return true;
+}
+
+// RFC 9449 Section 7.1: Attaches `DPoP: <proof>` and optional `Authorization: DPoP <access_token>` headers to `req`
+// using checked header insertion so oversized values fail closed instead of storing truncated prefixes.
+fn try_attach_dpop<R>(req: R&, proof: const u8[:], access_token: const u8[:] = "") -> bool {
+    guard proof.len > 0 && proof.len <= 4096 else { return false; }
+    guard core::swar_find_ctl(proof) == proof.len && !proof.contains_byte(0x7F) else { return false; }
+    var auth_val: u8[..4096] = [];
+    defer core::secure_zeroize_slice(auth_val[..]);
     if access_token.len > 0 {
-        guard access_token.len <= 4096 &&
+        guard access_token.len <= 4091 &&
             core::swar_find_ctl(access_token) == access_token.len &&
             !access_token.contains_byte(0x7F) else {
-            return;
+            return false;
         }
+        guard auth_val.try_append("DPoP ") && auth_val.try_append(access_token) else { return false; }
     }
-    http::set_header(req, rfc::DPOP_HEADER, proof);
+    guard http::try_set_header(req, rfc::DPOP_HEADER, proof) else { return false; }
     if access_token.len > 0 {
-        var auth_val: u8[..4112] = [];
-        defer core::secure_zeroize_slice(auth_val[..]);
-        auth_val.append("DPoP ");
-        auth_val.append(access_token);
-        http::set_header(req, "Authorization", auth_val[..]);
+        return http::try_set_header(req, "Authorization", auth_val[..]);
     }
+    return true;
+}
+
+// RFC 9449 Section 7.1: Attaches `DPoP: <proof>` and optional `Authorization: DPoP <access_token>` headers to `req`.
+fn attach_dpop<R>(req: R&, proof: const u8[:], access_token: const u8[:] = "") {
+    let _ = try_attach_dpop(req, proof, access_token);
 }
 
 // RFC 9449 Section 8.1: Extracts a unique, syntactically valid `DPoP-Nonce` header from `headers`.
@@ -265,6 +301,96 @@ fn extract_dpop_nonce_spill<B>(
     return true;
 }
 
+inline fn dpop_purge_and_scan_jti(
+    cache:          DPoPReplayCache&,
+    jkt_hash:       const u8[32]&,
+    jti_hash:       const u8[32]&,
+    now_sec:        i64,
+    tick:           u64,
+    same_jkt_count: i64&,
+    same_lru_idx:   i64&,
+    global_lru_idx: i64&,
+) -> bool {
+    var write_idx: i64 = 0;
+    var is_dup = false;
+    var same_lru_seq:   u64 = 0xFFFFFFFFFFFFFFFF;
+    var global_lru_seq: u64 = 0xFFFFFFFFFFFFFFFF;
+    same_jkt_count = 0;
+    same_lru_idx = -1;
+    global_lru_idx = -1;
+
+    for i in cache.entries.len {
+        var e .= cache.entries[i];
+        guard e.expires_at_sec >= now_sec else { continue; }
+        let same_jkt = core::ct_eq_tag32(e.jkt_hash, jkt_hash);
+        if same_jkt && core::ct_eq_tag32(e.jti_hash, jti_hash) {
+            e.last_used_seq = tick;
+            is_dup = true;
+        }
+        guard write_idx >= 0 && write_idx < cache.entries.len else { break; }
+        if write_idx != i {
+            cache.entries[write_idx] = e;
+        }
+        if same_jkt {
+            same_jkt_count++;
+            if e.last_used_seq <= same_lru_seq {
+                same_lru_seq = e.last_used_seq;
+                same_lru_idx = write_idx;
+            }
+        }
+        if e.last_used_seq <= global_lru_seq {
+            global_lru_seq = e.last_used_seq;
+            global_lru_idx = write_idx;
+        }
+        write_idx++;
+    }
+    cache.entries.resize(write_idx);
+    return !is_dup;
+}
+
+const DPOP_MAX_ENTRIES_PER_JKT: i64 = 64;
+
+// RFC 9449 Section 4.3: Checks for JTI replay in `cache` scoped per-`jkt` with LRU eviction on saturation.
+fn check_and_record_dpop_jti_for_jkt(
+    cache:        DPoPReplayCache&,
+    jkt:          const u8[:],
+    jti:          const u8[:],
+    now_sec:      i64,
+    ttl_sec:      i64 = 300,
+    max_skew_sec: i64 = 60,
+    iat_sec:      i64 = 0,
+) -> bool {
+    guard now_sec > 0 && ttl_sec >= 0 && max_skew_sec >= 0 else { return false; }
+    guard jkt.len > 0 && jkt.len <= 128 && jti.len > 0 && jti.len <= 512 else { return false; }
+
+    cache.next_seq = core::add_sat_u64(cache.next_seq, 1);
+    let tick = cache.next_seq;
+    let jkt_hash = core::sha256(jkt);
+    let jti_hash = core::sha256(jti);
+
+    var same_count:     i64 = 0;
+    var same_lru_idx:   i64 = -1;
+    var global_lru_idx: i64 = -1;
+    guard dpop_purge_and_scan_jti(
+        cache, jkt_hash, jti_hash, now_sec, tick, same_count, same_lru_idx, global_lru_idx,
+    ) else {
+        return false;
+    }
+
+    let base_sec = if iat_sec > now_sec { iat_sec } else { now_sec };
+    let entry = DPoPJtiEntry {
+        jkt_hash:       jkt_hash,
+        jti_hash:       jti_hash,
+        expires_at_sec: core::add_sat_i64(base_sec, core::add_sat_i64(ttl_sec, max_skew_sec)),
+        last_used_seq:  tick,
+    };
+    // RFC 9449 Section 11.1: Fail closed on saturation rather than evicting unexpired JTI entries.
+    guard same_count < DPOP_MAX_ENTRIES_PER_JKT && cache.entries.len < cache.entries.cap else {
+        return false;
+    }
+    return cache.entries.try_push(entry);
+}
+
 // RFC 9449 Section 4.3: Checks for JTI replay in `cache`, purges expired entries, and fails closed if full.
 fn check_and_record_dpop_jti(
     cache:        DPoPReplayCache&,
@@ -277,36 +403,34 @@ fn check_and_record_dpop_jti(
     guard now_sec > 0 && ttl_sec >= 0 && max_skew_sec >= 0 else { return false; }
     guard jti.len > 0 && jti.len <= 512 else { return false; }
 
+    cache.next_seq = core::add_sat_u64(cache.next_seq, 1);
+    let tick = cache.next_seq;
+    let zero_jkt: u8[32] = [0; 32];
     let jti_hash = core::sha256(jti);
-    var write_idx: i64 = 0;
-    var is_dup = false;
-    for i in cache.entries.len {
-        let e .= cache.entries[i];
-        guard e.expires_at_sec >= now_sec else { continue; }
-        if core::ct_eq_tag32(e.jti_hash, jti_hash) {
-            is_dup = true;
-        }
-        guard write_idx >= 0 && write_idx < cache.entries.len else { break; }
-        if write_idx != i {
-            cache.entries[write_idx] = e;
-        }
-        write_idx++;
-    }
-    cache.entries.resize(write_idx);
-    guard !is_dup else { return false; }
 
-    // RFC 9449 Section 11.1: Fail closed when cache is saturated with unexpired JTIs (never evict active entries).
+    var same_count:     i64 = 0;
+    var same_lru_idx:   i64 = -1;
+    var global_lru_idx: i64 = -1;
+    guard dpop_purge_and_scan_jti(
+        cache, zero_jkt, jti_hash, now_sec, tick, same_count, same_lru_idx, global_lru_idx,
+    ) else {
+        return false;
+    }
+
+    // RFC 9449 Section 11.1: Fail closed when unscoped cache is saturated with unexpired JTIs.
     guard cache.entries.len < cache.entries.cap else { return false; }
 
     let base_sec = if iat_sec > now_sec { iat_sec } else { now_sec };
     let entry = DPoPJtiEntry {
+        jkt_hash:       zero_jkt,
         jti_hash:       jti_hash,
         expires_at_sec: core::add_sat_i64(base_sec, core::add_sat_i64(ttl_sec, max_skew_sec)),
+        last_used_seq:  tick,
     };
     return cache.entries.try_push(entry);
 }
 
-// Verifies a DPoP proof JWT and atomically rejects replayed `jti` values using `cache` (RFC 9449 §4.3 / §11.1).
+// Verifies a DPoP proof JWT and atomically rejects replayed `jti` values scoped per-`jkt` in `cache` (RFC 9449 §4.3).
 fn verify_dpop_proof_with_replay_cache(
     cache:           DPoPReplayCache&,
     jwt:             const u8[:],
@@ -322,8 +446,9 @@ fn verify_dpop_proof_with_replay_cache(
     expected_alg:    const u8[:] = "EdDSA",
 ) -> bool {
     guard now_sec > 0 else { return false; }
+    var jkt_buf: u8[..64] = [];
     var parsed_claims = DPoPClaims { .. };
-    guard auth_internal::verify_dpop_proof_into_claims(
+    guard auth_internal::verify_dpop_proof_core(
         jwt,
         key,
         expected_method,
@@ -335,9 +460,51 @@ fn verify_dpop_proof_with_replay_cache(
         max_skew_sec,
         expected_jkt,
         expected_alg,
+        false,
+        jkt_buf,
         parsed_claims,
     ) else { return false; }
-    return check_and_record_dpop_jti(
-        cache, parsed_claims.jti[..], now_sec, max_age_sec, max_skew_sec, parsed_claims.iat,
+    return check_and_record_dpop_jti_for_jkt(
+        cache, jkt_buf[..], parsed_claims.jti[..], now_sec, max_age_sec, max_skew_sec, parsed_claims.iat,
     );
+}
+
+// Verifies an initial AS token-endpoint self-bound JWK proof (without `ath`) with per-`jkt` replay protection.
+fn verify_dpop_token_request_with_replay_cache<B>(
+    cache:           DPoPReplayCache&,
+    jwt:             const u8[:],
+    expected_method: const u8[:],
+    expected_uri:    const u8[:],
+    now_sec:         i64,
+    out_jkt:         B&,
+    expected_nonce:  const u8[:] = "",
+    max_age_sec:     i64         = 300,
+    max_skew_sec:    i64         = 60,
+    expected_alg:    const u8[:] = "",
+) -> bool {
+    guard now_sec > 0 else {
+        out_jkt.resize(0);
+        return false;
+    }
+    var jkt_buf: u8[..64] = [];
+    var parsed_claims = DPoPClaims { .. };
+    guard auth_internal::verify_dpop_proof_core(
+        jwt, "", expected_method, expected_uri, "", expected_nonce,
+        now_sec, max_age_sec, max_skew_sec, "", expected_alg,
+        true, jkt_buf, parsed_claims,
+    ) else {
+        out_jkt.resize(0);
+        return false;
+    }
+    guard out_jkt.try_set(jkt_buf[..]) else {
+        out_jkt.resize(0);
+        return false;
+    }
+    guard check_and_record_dpop_jti_for_jkt(
+        cache, jkt_buf[..], parsed_claims.jti[..], now_sec, max_age_sec, max_skew_sec, parsed_claims.iat,
+    ) else {
+        out_jkt.resize(0);
+        return false;
+    }
+    return true;
 }

@@ -45,6 +45,8 @@ fn register_upstream_conn(
     tls_fingerprint: u64,
     nik:             u64,
 ) -> bool {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     guard fd > 0 && !endpoint.overflowed else { return false; }
     for &existing in pool.entries {
         guard !((existing.healthy || existing.in_use) && existing.fd == fd) else { return false; }
@@ -76,6 +78,8 @@ fn register_upstream_conn(
 // Signals epoll event flags (including EPOLLRDHUP, EPOLL_ERR, EPOLL_HUP) on an upstream socket descriptor.
 // Immediately marks idle connections with disconnect/error flags as unhealthy and evicts them.
 fn notify_upstream_epoll_events(pool: UpstreamPool&, fd: i64, events: u32) -> bool {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     var matched = false;
     for i in pool.entries.len {
         guard i >= 0 && i < pool.entries.len else { break; }
@@ -98,6 +102,8 @@ fn acquire_upstream_conn(
     tls_fingerprint: u64,
     nik:             u64,
 ) -> i64, bool {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     guard !endpoint.overflowed else { return -1, false; }
     for i in pool.entries.len {
         guard i >= 0 && i < pool.entries.len else { break; }
@@ -117,6 +123,8 @@ fn acquire_upstream_conn(
 
 // Releases an acquired upstream connection back to the idle pool if healthy.
 fn release_upstream_conn(pool: UpstreamPool&, fd: i64, events: u32 = 0) -> bool {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     for i in pool.entries.len {
         guard i >= 0 && i < pool.entries.len else { break; }
         let cur .= pool.entries[i];

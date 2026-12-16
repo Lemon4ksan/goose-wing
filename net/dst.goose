@@ -75,40 +75,44 @@ struct DstEndpoint {
 
 // Bidirectional fault-injecting virtual TCP link inside `DstWorld`.
 struct DstTcpLink {
-    ep_a:                 u16              = 0,
-    ep_b:                 u16              = 0,
-    faults:               DstFaultConfig   = DstFaultConfig { .. },
-    rx_a_to_b:            core::RingBuffer = core::RingBuffer { .. },
-    rx_b_to_a:            core::RingBuffer = core::RingBuffer { .. },
-    inflight_a_to_b:      i64              = 0,
-    inflight_b_to_a:      i64              = 0,
-    sent_bytes_a_to_b:    u64              = 0,
-    sent_bytes_b_to_a:    u64              = 0,
-    last_sched_ns_a_to_b: u64              = 0,
-    last_sched_ns_b_to_a: u64              = 0,
-    rx_window_a_to_b:     i64              = 4096,
-    rx_window_b_to_a:     i64              = 4096,
-    rx_paused_a_to_b:     bool             = false,
-    rx_paused_b_to_a:     bool             = false,
-    fin_sent_a_to_b:      bool             = false,
-    fin_sent_b_to_a:      bool             = false,
-    fin_recv_a_to_b:      bool             = false,
-    fin_recv_b_to_a:      bool             = false,
-    rst_sent_a_to_b:      bool             = false,
-    rst_sent_b_to_a:      bool             = false,
-    rst_recv_a_to_b:      bool             = false,
-    rst_recv_b_to_a:      bool             = false,
-    bridge_pipe_slot:     i32              = -1,
-    bridge_pipe_gen:      u32              = 0,
-    in_use:               bool             = false,
+    ep_a:                    u16              = 0,
+    ep_b:                    u16              = 0,
+    faults:                  DstFaultConfig   = DstFaultConfig { .. },
+    rx_a_to_b:               core::RingBuffer = core::RingBuffer { .. },
+    rx_b_to_a:               core::RingBuffer = core::RingBuffer { .. },
+    inflight_a_to_b:         i64              = 0,
+    inflight_b_to_a:         i64              = 0,
+    sent_bytes_a_to_b:       u64              = 0,
+    sent_bytes_b_to_a:       u64              = 0,
+    last_sched_ns_a_to_b:    u64              = 0,
+    last_sched_ns_b_to_a:    u64              = 0,
+    rx_window_a_to_b:        i64              = 4096,
+    rx_window_b_to_a:        i64              = 4096,
+    rx_paused_a_to_b:        bool             = false,
+    rx_paused_b_to_a:        bool             = false,
+    fin_sent_a_to_b:         bool             = false,
+    fin_sent_b_to_a:         bool             = false,
+    fin_recv_a_to_b:         bool             = false,
+    fin_recv_b_to_a:         bool             = false,
+    rst_sent_a_to_b:         bool             = false,
+    rst_sent_b_to_a:         bool             = false,
+    rst_recv_a_to_b:         bool             = false,
+    rst_recv_b_to_a:         bool             = false,
+    unclean_eof_recv_a_to_b: bool             = false,
+    unclean_eof_recv_b_to_a: bool             = false,
+    io_op_seq:               u32              = 0,
+    bridge_pipe_slot:        i32              = -1,
+    bridge_pipe_gen:         u32              = 0,
+    in_use:                  bool             = false,
 }
 
 // Bidirectional fault-injecting virtual UDP channel for QUIC and HTTP/3.
 struct DstUdpLink {
-    ep_a:   u16            = 0,
-    ep_b:   u16            = 0,
-    faults: DstFaultConfig = DstFaultConfig { .. },
-    in_use: bool           = false,
+    ep_a:      u16            = 0,
+    ep_b:      u16            = 0,
+    io_op_seq: u32            = 0,
+    faults:    DstFaultConfig = DstFaultConfig { .. },
+    in_use:    bool           = false,
 }
 
 // Cumulative counters collected across a simulation run.
@@ -132,6 +136,10 @@ struct DstStats {
     timers_fired:            u64 = 0,
     clock_jumps:             u64 = 0,
     virtual_time_skipped_ns: u64 = 0,
+    eintr_injected:          u64 = 0,
+    uring_eagains_injected:  u64 = 0,
+    ecn_packets_modified:    u64 = 0,
+    unclean_eofs_injected:   u64 = 0,
 }
 
 // Outcome returned by `dst_step`.
@@ -428,6 +436,27 @@ fn dst_tcp_set_rx_paused(world: DstWorld&, link_id: u16, dir: DstDir, paused: bo
     return true;
 }
 
+inline fn dst_tcp_is_dir_closed(link: const DstTcpLink&, dir: DstDir) -> bool {
+    if link.rst_recv_a_to_b || link.rst_recv_b_to_a { return true; }
+    return if dir == DstDir.BToA {
+        link.fin_sent_b_to_a || link.rst_sent_b_to_a
+    } else {
+        link.fin_sent_a_to_b || link.rst_sent_a_to_b
+    };
+}
+
+inline fn dst_tcp_short_result(world: DstWorld&, idx: i64, dir: DstDir, sent: i64) -> i64, core::IoError {
+    guard idx >= 0 && idx < world.tcp_links.len else { return sent, core::IoError.ShortWrite; }
+    let rst_now = if dir == DstDir.BToA {
+        world.tcp_links[idx].rst_sent_b_to_a
+    } else {
+        world.tcp_links[idx].rst_sent_a_to_b
+    };
+    if rst_now { return sent, core::IoError.Closed; }
+    world.stats.tcp_backpressure_stalls = core::add_sat_u64(world.stats.tcp_backpressure_stalls, 1);
+    return sent, if sent == 0 { core::IoError.BufferFull } else { core::IoError.ShortWrite };
+}
+
 // Enqueues TCP stream bytes for fragmented, delayed, and fault-injected delivery in `dir`.
 fn dst_tcp_send(
     world:   DstWorld&,
@@ -440,14 +469,11 @@ fn dst_tcp_send(
         return 0, core::IoError.InvalidArgument;
     }
     guard data.len > 0 else { return 0, core::IoError.None; }
-    let is_closed = if dir == DstDir.BToA {
-        world.tcp_links[idx].fin_sent_b_to_a || world.tcp_links[idx].rst_sent_b_to_a ||
-        world.tcp_links[idx].rst_recv_a_to_b || world.tcp_links[idx].rst_recv_b_to_a
-    } else {
-        world.tcp_links[idx].fin_sent_a_to_b || world.tcp_links[idx].rst_sent_a_to_b ||
-        world.tcp_links[idx].rst_recv_a_to_b || world.tcp_links[idx].rst_recv_b_to_a
-    };
-    guard !is_closed else { return 0, core::IoError.Closed; }
+    guard !dst_tcp_is_dir_closed(world.tcp_links[idx], dir) else { return 0, core::IoError.Closed; }
+    let cfg = world.tcp_links[idx].faults;
+    if net_internal::dst_check_transient_io_fault(world, cfg, world.tcp_links[idx].io_op_seq) {
+        return 0, core::IoError.WouldBlock;
+    }
 
     let avail, unpaused = net_internal::dst_tcp_dir_avail_window(world.tcp_links[idx], dir);
     if !unpaused || avail <= 0 {
@@ -455,23 +481,13 @@ fn dst_tcp_send(
         net_internal::dst_mix_event(world, net_internal::DST_DIGEST_STALL_TCP, link_id, dir, world.now_ns, "");
         return 0, core::IoError.WouldBlock;
     }
-    let budget = min(data.len, avail);
+    var budget = min(data.len, avail);
+    if cfg.short_sendfile && budget > 1 {
+        budget = max(1, budget / 2);
+    }
     let sent = net_internal::dst_schedule_tcp_chunks(world, link_id, dir, data[..budget]);
     guard sent < data.len else { return sent, core::IoError.None; }
-    guard idx < world.tcp_links.len else { return sent, core::IoError.ShortWrite; }
-    let rst_now = if dir == DstDir.BToA {
-        world.tcp_links[idx].rst_sent_b_to_a
-    } else {
-        world.tcp_links[idx].rst_sent_a_to_b
-    };
-    if rst_now { return sent, core::IoError.Closed; }
-    world.stats.tcp_backpressure_stalls = core::add_sat_u64(
-        world.stats.tcp_backpressure_stalls, 1,
-    );
-    if sent == 0 {
-        return 0, core::IoError.BufferFull;
-    }
-    return sent, core::IoError.ShortWrite;
+    return dst_tcp_short_result(world, idx, dir, sent);
 }
 
 // Reads delivered TCP stream bytes for direction `dir` into `dst`.
@@ -487,6 +503,10 @@ fn dst_tcp_recv(
         return 0, core::IoError.InvalidArgument;
     }
     guard dst.len > 0 else { return 0, core::IoError.None; }
+    let cfg = world.tcp_links[idx].faults;
+    if net_internal::dst_check_transient_io_fault(world, cfg, world.tcp_links[idx].io_op_seq) {
+        return 0, core::IoError.WouldBlock;
+    }
     let is_b_to_a = dir == DstDir.BToA;
     var rb .= world.tcp_links[idx].rx_a_to_b;
     if is_b_to_a {
@@ -498,6 +518,12 @@ fn dst_tcp_recv(
     }
     let got_rst = if is_b_to_a { world.tcp_links[idx].rst_recv_b_to_a } else { world.tcp_links[idx].rst_recv_a_to_b };
     if got_rst { return 0, core::IoError.Closed; }
+    let got_unclean = if is_b_to_a {
+        world.tcp_links[idx].unclean_eof_recv_b_to_a
+    } else {
+        world.tcp_links[idx].unclean_eof_recv_a_to_b
+    };
+    if got_unclean { return 0, core::IoError.UnexpectedEof; }
     let got_fin = if is_b_to_a { world.tcp_links[idx].fin_recv_b_to_a } else { world.tcp_links[idx].fin_recv_a_to_b };
     if got_fin { return 0, core::IoError.Eof; }
     return 0, core::IoError.WouldBlock;
@@ -573,13 +599,55 @@ fn dst_udp_rebind_endpoint_port(world: DstWorld&, ep_id: u16, new_port: u16) -> 
     return true;
 }
 
-// Sends a UDP datagram across `link_id` applying drop, reorder, duplicate, corruption, and NAT rebind faults.
-fn dst_udp_send(world: DstWorld&, link_id: u16, dir: DstDir, data: const u8[:]) -> bool {
+inline fn dst_udp_deliver_delay_ns(world: DstWorld&, cfg: const DstFaultConfig&) -> u64 {
+    var delay = net_internal::dst_sample_latency_ns(world.rng, cfg.min_latency_ns, cfg.max_latency_ns);
+    if cfg.udp_reorder_spread_ns > 0 && net_internal::dst_roll_ppm(world.rng, cfg.udp_reorder_prob_ppm) {
+        let extra = core::add_sat_u64(
+            1,
+            core::fast_range_biased_u64(core::next_u64(world.rng), cfg.udp_reorder_spread_ns),
+        );
+        delay = core::add_sat_u64(delay, extra);
+        world.stats.udp_packets_reordered = core::add_sat_u64(world.stats.udp_packets_reordered, 1);
+    }
+    return delay;
+}
+
+inline fn dst_udp_maybe_dup(
+    world:      DstWorld&,
+    link_id:    u16,
+    dir:        DstDir,
+    src_ip4:    u32,
+    src_port:   u16,
+    deliver_ns: u64,
+    data:       const u8[:],
+    cfg:        const DstFaultConfig&,
+    eff_ecn:    u8,
+) {
+    guard net_internal::dst_roll_ppm(world.rng, cfg.udp_dup_prob_ppm) else { return; }
+    let dup_extra = net_internal::dst_sample_latency_ns(world.rng, 100000, max(100000, cfg.max_latency_ns));
+    let dup_ns = core::add_sat_u64(deliver_ns, dup_extra);
+    if net_internal::dst_schedule_udp_copy(
+        world, link_id, dir, src_ip4, src_port, dup_ns, data, cfg.udp_corrupt_prob_ppm, eff_ecn,
+    ) {
+        world.stats.udp_packets_duplicated = core::add_sat_u64(world.stats.udp_packets_duplicated, 1);
+    }
+}
+
+// Sends a UDP datagram across `link_id` with explicit ECN codepoint (`ecn_in` & 3),
+// applying transient I/O, MTU blackhole, drop, reorder, duplicate, corrupt, ECN, and NAT rebind faults.
+fn dst_udp_send_ecn(
+    world:   DstWorld&,
+    link_id: u16,
+    dir:     DstDir,
+    data:    const u8[:],
+    ecn_in:  u8 = 0,
+) -> bool {
     let idx = link_id as i64;
     guard world.active && idx >= 0 && idx < world.udp_links.len && world.udp_links[idx].in_use else { return false; }
     guard data.len > 0 && data.len <= net_internal::DST_MAX_UDP_PAYLOAD else { return false; }
 
     let cfg = world.udp_links[idx].faults;
+    guard !net_internal::dst_check_transient_io_fault(world, cfg, world.udp_links[idx].io_op_seq) else { return false; }
     let src_ep = if dir == DstDir.BToA { world.udp_links[idx].ep_b } else { world.udp_links[idx].ep_a };
     let ep_idx = src_ep as i64;
     guard ep_idx >= 0 && ep_idx < world.endpoints.len else { return false; }
@@ -595,30 +663,18 @@ fn dst_udp_send(world: DstWorld&, link_id: u16, dir: DstDir, data: const u8[:]) 
         net_internal::dst_mix_event(world, net_internal::DST_DIGEST_UDP_DROP, link_id, dir, world.now_ns, data);
         return true;
     }
-    var delay = net_internal::dst_sample_latency_ns(world.rng, cfg.min_latency_ns, cfg.max_latency_ns);
-    if net_internal::dst_roll_ppm(world.rng, cfg.udp_reorder_prob_ppm) && cfg.udp_reorder_spread_ns > 0 {
-        let extra = core::add_sat_u64(
-            1,
-            core::fast_range_biased_u64(core::next_u64(world.rng), cfg.udp_reorder_spread_ns),
-        );
-        delay = core::add_sat_u64(delay, extra);
-        world.stats.udp_packets_reordered = core::add_sat_u64(world.stats.udp_packets_reordered, 1);
-    }
-    let deliver_ns = core::add_sat_u64(world.now_ns, delay);
+    let eff_ecn = net_internal::dst_apply_ecn_fault(world, cfg, ecn_in);
+    let deliver_ns = core::add_sat_u64(world.now_ns, dst_udp_deliver_delay_ns(world, cfg));
     guard net_internal::dst_schedule_udp_copy(
-        world, link_id, dir, src_ip4, src_port, deliver_ns, data, cfg.udp_corrupt_prob_ppm,
+        world, link_id, dir, src_ip4, src_port, deliver_ns, data, cfg.udp_corrupt_prob_ppm, eff_ecn,
     ) else { return false; }
-
-    if net_internal::dst_roll_ppm(world.rng, cfg.udp_dup_prob_ppm) {
-        let dup_extra = net_internal::dst_sample_latency_ns(world.rng, 100000, max(100000, cfg.max_latency_ns));
-        let dup_ns = core::add_sat_u64(deliver_ns, dup_extra);
-        if net_internal::dst_schedule_udp_copy(
-            world, link_id, dir, src_ip4, src_port, dup_ns, data, cfg.udp_corrupt_prob_ppm,
-        ) {
-            world.stats.udp_packets_duplicated = core::add_sat_u64(world.stats.udp_packets_duplicated, 1);
-        }
-    }
+    dst_udp_maybe_dup(world, link_id, dir, src_ip4, src_port, deliver_ns, data, cfg, eff_ecn);
     return true;
+}
+
+// Sends a UDP datagram across `link_id` applying drop, reorder, duplicate, corruption, ECN, and NAT rebind faults.
+fn dst_udp_send(world: DstWorld&, link_id: u16, dir: DstDir, data: const u8[:]) -> bool {
+    return dst_udp_send_ecn(world, link_id, dir, data, 0);
 }
 
 inline fn dst_udp_copy_payload(pkt: const net_internal::DstUdpInboxItem&, dst: u8[:]) -> i64 {
@@ -630,8 +686,16 @@ inline fn dst_udp_copy_payload(pkt: const net_internal::DstUdpInboxItem&, dst: u
     return copy_len;
 }
 
-// Pops the next delivered UDP datagram for `(link_id, dir)` into `dst`, returning `(len, src_ip4, src_port, ok)`.
-fn dst_udp_recv(world: DstWorld&, link_id: u16, dir: DstDir, dst: u8[:]) -> i32, u32, u16, bool {
+// Pops the next delivered UDP datagram for `(link_id, dir)` into `dst`, populating `out_ecn` and
+// returning `(len, src_ip4, src_port, ok)`.
+fn dst_udp_recv_ecn(
+    world:   DstWorld&,
+    link_id: u16,
+    dir:     DstDir,
+    dst:     u8[:],
+    out_ecn: u8&,
+) -> i32, u32, u16, bool {
+    out_ecn = 0;
     guard world.active && dst.len > 0 else { return 0, 0, 0, false; }
     var match_idx: i64 = -1;
     var src_ip4:   u32 = 0;
@@ -642,6 +706,7 @@ fn dst_udp_recv(world: DstWorld&, link_id: u16, dir: DstDir, dst: u8[:]) -> i32,
             match_idx = i;
             src_ip4 = pkt.src_ip4;
             src_port = pkt.src_port;
+            out_ecn = pkt.ecn;
             copy_len = dst_udp_copy_payload(pkt, dst);
             break;
         }
@@ -658,6 +723,12 @@ fn dst_udp_recv(world: DstWorld&, link_id: u16, dir: DstDir, dst: u8[:]) -> i32,
     }
     world.udp_inbox.resize(last);
     return (copy_len & 0x7FFFFFFF) as i32, src_ip4, src_port, true;
+}
+
+// Pops the next delivered UDP datagram for `(link_id, dir)` into `dst`, returning `(len, src_ip4, src_port, ok)`.
+fn dst_udp_recv(world: DstWorld&, link_id: u16, dir: DstDir, dst: u8[:]) -> i32, u32, u16, bool {
+    var unused_ecn: u8 = 0;
+    return dst_udp_recv_ecn(world, link_id, dir, dst, unused_ecn);
 }
 
 // Schedules a virtual timer event firing after `delay_ns` nanoseconds.

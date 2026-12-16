@@ -137,24 +137,40 @@ fn print_help(no_color: bool) {
     out.append("      --user-file <FILE>     Read USER:PASS credentials from file (CR/LF trimmed)\n");
     out.append("  -x, --proxy <URL>          Use HTTP CONNECT or SOCKS5/5h proxy (or HTTPS_PROXY env)\n");
     out.append("      --noproxy <HOSTS>      Comma-separated proxy bypass list (or NO_PROXY env)\n");
-    out.append("      --resolve <H:P:IP>     Pin host:port to IPv4 in wing's in-memory DNS cache\n");
+    out.append("      --resolve <H:P:IP>     Pin host:port to IPv4/IPv6 in wing's in-memory DNS cache\n");
     out.append("  -m, --max-time <SEC>       Maximum transfer timeout in seconds (--timeout for ms)\n");
+    out.append("      --connect-timeout <S>  Maximum connection/handshake phase timeout in seconds\n");
     out.append("      --max-redirs <N>       Maximum number of redirects to follow (default: 10)\n");
     out.append("      --retry <N>            Enable automatic retry on 5xx / transient errors\n");
-    out.append("      --h2c                  Use HTTP/2 Prior Knowledge (RFC 9113)\n");
+    out.append("  -0, --http1.0              Use HTTP/1.0\n");
     out.append("      --http1.1              Force HTTP/1.1 ALPN negotiation\n");
+    out.append("      --http2                Use HTTP/2 (ALPN over TLS or h2c)\n");
+    out.append("      --h2c                  Use HTTP/2 Prior Knowledge (RFC 9113)\n");
+    out.append("      --http3                Use HTTP/3 over QUIC (RFC 9114)\n");
+    out.append("  -4, --ipv4                 Resolve target hosts to IPv4 addresses only\n");
+    out.append("  -6, --ipv6                 Resolve target hosts to IPv6 addresses only\n");
+    out.append("      --doh <URL>            Resolve DNS using DNS-over-HTTPS (RFC 8484)\n");
+    out.append("      --dot <HOST>           Resolve DNS using DNS-over-TLS (RFC 7858)\n");
+    out.append("      --ech                  Enable TLS Encrypted Client Hello (ECH)\n");
     out.append("      --compressed           Request compressed response (zstd, br, gzip; default)\n");
+    out.append("      --no-compressed        Disable Accept-Encoding and automatic decompression\n");
     out.append("      --ssrf-guard           Enable SSRF guard (use --allow-loopback for localhost)\n");
     out.append("      --allow-loopback       Allow loopback targets when --ssrf-guard is enabled\n");
     out.append("  -k, --insecure             Skip TLS certificate verification\n");
     out.append("      --cacert <FILE>        CA certificate PEM file to verify peer against\n");
+    out.append("      --cert <FILE>          Client/server certificate PEM file (mTLS or serve TLS)\n");
+    out.append("      --key <FILE>           Private key PEM file paired with --cert\n");
     out.append("  -L, --location             Follow redirects (default; use --no-follow to disable)\n");
-    out.append("  -f, --fail                 Return exit code 22 on HTTP status >= 400\n");
+    out.append("  -f, --fail                 Fail silently (no body) with exit code 22 on HTTP >= 400\n");
+    out.append("      --fail-with-body       Return exit code 22 on HTTP >= 400 while outputting body\n");
     out.append("  -s, --silent               Suppress progress/error diagnostics\n");
+    out.append("  -S, --show-error           Show errors even when -s/--silent is enabled (-sS)\n");
     out.append("  -w, --write-out <FMT>      Print metadata (%{http_code}, %{size_download}, %{size_upload},\n");
+    out.append("                             %{time_namelookup}, %{time_connect}, %{time_appconnect},\n");
+    out.append("                             %{time_pretransfer}, %{time_starttransfer}, %{time_redirect},\n");
     out.append("                             %{time_total}, %{url_effective}, %{redirect_url}, %{scheme})\n");
     out.append("  -i, --include              Print response status line and headers\n");
-    out.append("  -v, --verbose              Print request, JA4/Akamai fingerprints, timings, and headers\n");
+    out.append("  -v, --verbose              Print request, actual wire/TLS state, timings, and headers\n");
     out.append("      --raw                  Disable terminal control/Bidi escaping on output\n");
     out.append("      --no-color             Disable ANSI colors (or set NO_COLOR=1)\n\n");
 
@@ -164,6 +180,9 @@ fn print_help(no_color: bool) {
     out.append("  wing serve [FLAGS]\n\n");
     out.append("  -p, --port <PORT>          Listen port (default: 8080, use 0 for auto-port)\n");
     out.append("      --host <IP>            Bind address (default: 127.0.0.1)\n");
+    out.append("      --cert <FILE>          Enable HTTPS/TLS 1.3 with server certificate PEM\n");
+    out.append("      --key <FILE>           Server private key PEM paired with --cert\n");
+    out.append("      --allow-remote-shutdown Allow /shutdown from non-loopback peers\n");
     out.append("  -r, --route <RULE>         Add programmable route rule (repeatable):\n");
     out.append("                               \"GET /ping -> 200 'PONG'\"\n");
     out.append("                               \"GET /flaky -> 503x2, 200 'RECOVERED'\"\n");
@@ -178,23 +197,12 @@ fn print_help(no_color: bool) {
 }
 
 fn print_client_verbose_request(
-    cfg:  const CliConfig&,
-    sess: const client::Client&,
-    req:  const http::Request&,
+    cfg: const CliConfig&,
+    req: const http::Request&,
 ) {
     var out: u8[>..] = [];
     let nc = cfg.no_color;
-    let ja4_fp = sess.ja4();
-    let ak_hash = sess.akamai_hash();
-
     out.append(c_seq(ANSI_DIM, nc));
-    out.append("* Profile: ");
-    sanitize_terminal_text(sess.profile.name(), out);
-    out.append(" | JA4: ");
-    sanitize_terminal_text(ja4_fp[..], out);
-    out.append(" | Akamai-H2: ");
-    sanitize_terminal_text(ak_hash[..], out);
-    out.push('\n');
     out.append("> ");
     sanitize_terminal_text(req.method[..], out);
     out.push(' ');
@@ -216,28 +224,77 @@ fn print_client_verbose_request(
     write_stderr(out);
 }
 
-fn append_write_out_numeric_var<B>(
+// Formats a microsecond duration as curl-compatible decimal seconds (`0.001234`).
+//
+// Example:
+//   us = 1234 -> appends "0.001234"
+fn append_us_as_seconds<B>(us: i64, out: B&) {
+    let clamped: u64 = if us > 0 { us as! u64 } else { 0 };
+    let secs = clamped / 1000000;
+    let frac = clamped % 1000000;
+    secs.format_u64_dec(out);
+    out.push('.');
+    var div: u64 = 100000;
+    while div > 0 {
+        let d = ((frac / div) % 10) as u8;
+        out.push(('0' + d) as u8);
+        div = div / 10;
+    }
+}
+
+fn resolve_write_out_timing_us(
     var_name:   const u8[:],
-    req:        const http::Request&,
-    res:        const http::Response&,
+    sess:       const client::Client&,
     elapsed_ms: u64,
-    out:        B&,
+) -> i64, bool {
+    let t = sess.last_timings;
+    let dns = max(t.dns_us, 0);
+    let conn = core::add_sat_i64(dns, max(t.connect_us, 0));
+    let app = core::add_sat_i64(conn, max(t.ssl_us, 0));
+    let pre = core::add_sat_i64(app, max(t.blocked_us, 0));
+    let ttfb = core::add_sat_i64(pre, core::add_sat_i64(max(t.send_us, 0), max(t.wait_us, 0)));
+    if var_name == "time_namelookup" { return dns, true; }
+    if var_name == "time_connect" { return conn, true; }
+    if var_name == "time_appconnect" { return app, true; }
+    if var_name == "time_pretransfer" { return pre, true; }
+    if var_name == "time_starttransfer" { return ttfb, true; }
+    if var_name == "time_redirect" { return max(sess.last_redirect_us, 0), true; }
+    if var_name == "time_total" {
+        let fallback_us = core::mul_sat_u64(elapsed_ms, 1000) as i64;
+        return if sess.last_total_us > 0 { sess.last_total_us } else { fallback_us }, true;
+    }
+    return 0, false;
+}
+
+fn append_write_out_numeric_var<B>(
+    var_name:          const u8[:],
+    sess:              const client::Client&,
+    req:               const http::Request&,
+    res:               const http::Response&,
+    elapsed_ms:        u64,
+    dl_bytes_override: i64,
+    ul_bytes_override: i64,
+    out:               B&,
 ) {
     if var_name == "http_code" || var_name == "response_code" {
         res.status_code.format_i64_dec(out);
     } else if var_name == "size_download" {
-        res.body.len.format_i64_dec(out);
+        let dl_sz = if dl_bytes_override >= 0 { dl_bytes_override } else { res.body.len };
+        dl_sz.format_i64_dec(out);
     } else if var_name == "size_upload" {
-        req.body.len.format_i64_dec(out);
+        let ul_sz = if ul_bytes_override >= 0 { ul_bytes_override } else { req.body.len };
+        ul_sz.format_i64_dec(out);
     } else if var_name == "size_header" {
         res.headers.raw_buf.len.format_i64_dec(out);
     } else if var_name == "num_redirects" {
         res.redirect_count.format_i64_dec(out);
     } else if var_name == "num_headers" {
         res.headers.entries.len.format_i64_dec(out);
-    } else if core::starts_with(var_name, "time_") {
-        elapsed_ms.format_u64_dec(out);
-        out.append("ms");
+    } else {
+        let t_us, ok_t = resolve_write_out_timing_us(var_name, sess, elapsed_ms);
+        if ok_t {
+            append_us_as_seconds(t_us, out);
+        }
     }
 }
 
@@ -247,14 +304,19 @@ fn append_write_out_numeric_var<B>(
 //   fmt = "code=%{http_code} bytes=%{size_download}\n"
 //   appends: "code=200 bytes=572\n"
 fn append_write_out_var<B>(
-    var_name:   const u8[:],
-    req:        const http::Request&,
-    res:        const http::Response&,
-    elapsed_ms: u64,
-    raw_output: bool,
-    out:        B&,
+    var_name:          const u8[:],
+    sess:              const client::Client&,
+    req:               const http::Request&,
+    res:               const http::Response&,
+    elapsed_ms:        u64,
+    dl_bytes_override: i64,
+    ul_bytes_override: i64,
+    raw_output:        bool,
+    out:               B&,
 ) {
-    append_write_out_numeric_var(var_name, req, res, elapsed_ms, out);
+    append_write_out_numeric_var(
+        var_name, sess, req, res, elapsed_ms, dl_bytes_override, ul_bytes_override, out,
+    );
     if var_name == "url_effective" {
         append_cli_text(res.effective_url[..], raw_output, out);
     } else if var_name == "redirect_url" {
@@ -263,6 +325,8 @@ fn append_write_out_var<B>(
         append_cli_text(res.protocol[..], raw_output, out);
     } else if var_name == "content_type" {
         append_cli_text(res.header("content-type"), raw_output, out);
+    } else if var_name == "remote_ip" {
+        append_cli_text(sess.last_remote_ip[..], raw_output, out);
     } else if var_name == "scheme" {
         let pu, _ = core::parse_url(res.effective_url[..]);
         append_cli_text(pu.scheme(), raw_output, out);
@@ -270,12 +334,15 @@ fn append_write_out_var<B>(
 }
 
 fn format_write_out<B>(
-    fmt:        const u8[:],
-    req:        const http::Request&,
-    res:        const http::Response&,
-    elapsed_ms: u64,
-    raw_output: bool,
-    out:        B&,
+    fmt:               const u8[:],
+    sess:              const client::Client&,
+    req:               const http::Request&,
+    res:               const http::Response&,
+    elapsed_ms:        u64,
+    dl_bytes_override: i64,
+    ul_bytes_override: i64,
+    raw_output:        bool,
+    out:               B&,
 ) {
     var rem = fmt;
     while rem.len > 0 {
@@ -292,25 +359,68 @@ fn format_write_out<B>(
             continue;
         }
         let after_open, is_var = rem.strip_prefix("%{");
-        if is_var {
-            let var_name, after_brace, has_close = after_open.split_once_byte('}');
-            if has_close && var_name.len > 0 {
-                append_write_out_var(var_name, req, res, elapsed_ms, raw_output, out);
-                rem = after_brace;
-                continue;
-            }
+        guard is_var else {
+            out.push(rem[0]);
+            rem = rem[1..];
+            continue;
+        }
+        let var_name, after_brace, has_close = after_open.split_once_byte('}');
+        if has_close && var_name.len > 0 {
+            append_write_out_var(
+                var_name, sess, req, res, elapsed_ms, dl_bytes_override, ul_bytes_override, raw_output, out,
+            );
+            rem = after_brace;
+            continue;
         }
         out.push(rem[0]);
         rem = rem[1..];
     }
 }
 
-fn append_client_response_headers(
-    cfg:        const CliConfig&,
-    res:        const http::Response&,
-    elapsed_ms: u64,
-    out:        u8[>..]&,
+fn append_verbose_wire_summary(
+    cfg:  const CliConfig&,
+    sess: const client::Client&,
+    res:  const http::Response&,
+    out:  u8[>..]&,
 ) {
+    out.append(c_seq(ANSI_DIM, cfg.no_color));
+    out.append("* Wire: ");
+    if sess.last_remote_ip.len > 0 {
+        append_cli_text(sess.last_remote_ip[..], cfg.raw_output, out);
+        out.append(" | ");
+    }
+    append_cli_text(res.protocol[..], cfg.raw_output, out);
+    if sess.last_tls_used {
+        let alpn = if sess.last_tls_alpn.len > 0 { sess.last_tls_alpn[..] } else { "none" };
+        out.append(" | TLS (ALPN: ");
+        append_cli_text(alpn, cfg.raw_output, out);
+        out.append(", Profile JA4: ");
+        let ja4_fp = sess.ja4();
+        sanitize_terminal_text(ja4_fp[..], out);
+        out.push(')');
+    } else {
+        out.append(" | TLS: none");
+    }
+    if res.protocol[..].starts_with_fold("HTTP/2") {
+        let ak_hash = sess.akamai_hash();
+        out.append(" | Profile Akamai-H2: ");
+        sanitize_terminal_text(ak_hash[..], out);
+    }
+    out.append(c_seq(ANSI_RESET, cfg.no_color));
+    out.push('\n');
+}
+
+fn append_client_response_headers(
+    cfg:               const CliConfig&,
+    sess:              const client::Client&,
+    res:               const http::Response&,
+    elapsed_ms:        u64,
+    dl_bytes_override: i64,
+    out:               u8[>..]&,
+) {
+    if cfg.verbose && (!cfg.silent || cfg.show_error) {
+        append_verbose_wire_summary(cfg, sess, res, out);
+    }
     let nc = cfg.no_color;
     let sc_col = status_color(res.status_code, nc);
     out.append(c_seq(ANSI_BOLD, nc));
@@ -323,11 +433,12 @@ fn append_client_response_headers(
     out.append(c_seq(ANSI_RESET, nc));
 
     if cfg.verbose {
+        let dl_sz = if dl_bytes_override >= 0 { dl_bytes_override } else { res.body.len };
         out.append(c_seq(ANSI_DIM, nc));
         out.append(" (");
         elapsed_ms.format_u64_dec(out);
         out.append(" ms, ");
-        res.body.len.format_i64_dec(out);
+        dl_sz.format_i64_dec(out);
         out.append(" B");
         if res.redirect_count > 0 {
             out.append(", redirects: ");
@@ -356,22 +467,30 @@ fn append_client_response_headers(
 }
 
 fn print_client_response(
-    cfg:        const CliConfig&,
-    req:        const http::Request&,
-    res:        const http::Response&,
-    elapsed_ms: u64,
+    cfg:               const CliConfig&,
+    sess:              const client::Client&,
+    req:               const http::Request&,
+    res:               const http::Response&,
+    elapsed_ms:        u64,
+    skip_body:         bool = false,
+    dl_bytes_override: i64  = -1,
+    ul_bytes_override: i64  = -1,
 ) {
     var out: u8[>..] = [];
     if cfg.show_headers {
-        append_client_response_headers(cfg, res, elapsed_ms, out);
+        append_client_response_headers(cfg, sess, res, elapsed_ms, dl_bytes_override, out);
     }
 
-    if cfg.output_file.len == 0 && !cfg.head_only && res.body.len > 0 {
+    if !skip_body && cfg.output_file.len == 0 && !cfg.head_only && res.body.len > 0 {
         append_cli_text(res.body[..], cfg.raw_output, out);
         if out.len > 0 && out[out.len - 1] != '\n' { out.push('\n'); }
     }
 
-    if cfg.write_out.len > 0 { format_write_out(cfg.write_out[..], req, res, elapsed_ms, cfg.raw_output, out); }
+    if cfg.write_out.len > 0 {
+        format_write_out(
+            cfg.write_out[..], sess, req, res, elapsed_ms, dl_bytes_override, ul_bytes_override, cfg.raw_output, out,
+        );
+    }
     if out.len > 0 { write_stdout(out); }
 }
 

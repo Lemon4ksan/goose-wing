@@ -352,7 +352,7 @@ fn encode_h2_headers_frame_from_map<B>(
         dt = saved_dt;
     };
 
-    var hpack_buf: u8[..16384] = [];
+    var hpack_buf: u8[>..] = [];
     guard encode_hpack_from_map(dt, pseudo, headers, hpack_buf, true) else { return false; }
     guard emit_h2_headers_chunks(stream_id, hpack_buf[..], end_stream, out, max_frame_size) else {
         return false;
@@ -391,7 +391,7 @@ fn encode_h2_headers_frame_from_map<B>(
         state = saved_state;
     };
 
-    var hpack_buf: u8[..16384] = [];
+    var hpack_buf: u8[>..] = [];
     guard hpack_encode_header_block(state, pseudo, headers, hpack_buf, true) else { return false; }
     guard emit_h2_headers_chunks(stream_id, hpack_buf[..], end_stream, out, max_frame_size) else {
         return false;

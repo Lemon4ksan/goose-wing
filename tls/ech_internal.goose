@@ -331,7 +331,7 @@ fn alpn_offer_contains(offer_list: const u8[:], selected: const u8[:]) -> bool {
     guard offer_list.len > 0 && selected.len > 0 else { return false; }
     var matched = false;
     var tok = core::make_byte_tokenizer(offer_list, ',');
-    while true {
+    loop {
         let item, has_next = core::token_next(tok);
         if !has_next { break; }
         let trimmed = item.trim_lws();

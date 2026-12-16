@@ -13,6 +13,7 @@ namespace rfc = wing_rfc;
 
 // Native C bindings from shim/smartnic.c
 extern fn native_smartnic_probe() -> i32 = "wing_smartnic_probe";
+extern fn native_smartnic_has_device_offload() -> i32 = "wing_smartnic_has_device_offload";
 extern fn native_smartnic_probe_ktls() -> i32 = "wing_smartnic_probe_ktls";
 extern fn native_smartnic_enable_ktls(fd: i64) -> i32 = "wing_smartnic_enable_ktls";
 extern fn native_smartnic_shutdown(fd: i64, how: i32) -> i32 = "wing_tcp_shutdown";
@@ -61,6 +62,10 @@ fn smartnic_probe_ktls() -> bool {
     return native_smartnic_probe_ktls() > 0;
 }
 
+fn smartnic_has_device_offload() -> bool {
+    return native_smartnic_has_device_offload() > 0;
+}
+
 fn smartnic_recv_record(fd: i64, dst: u8[:]) -> i32, u8 {
     guard fd > 0 && dst.len > 0 else { return -22, 0; }
     var rt_buf: u8[1] = [0];
@@ -83,10 +88,12 @@ fn smartnic_send_record(fd: i64, src: const u8[:], record_type: u8) -> i32 {
 enum SmartNicCipherSuite {
     AesGcm128,
     AesGcm256,
+    ChaCha20Poly1305,
 }
 
-const TLS_CIPHER_AES_GCM_128_ID: u16 = 51;
-const TLS_CIPHER_AES_GCM_256_ID: u16 = 52;
+const TLS_CIPHER_AES_GCM_128_ID:       u16 = 51;
+const TLS_CIPHER_AES_GCM_256_ID:       u16 = 52;
+const TLS_CIPHER_CHACHA20_POLY1305_ID: u16 = 54;
 struct SmartNicConfig {
     model:               SmartNicModel = SmartNicModel.Generic,
     enable_hardware_tls: bool          = true,
@@ -114,13 +121,18 @@ fn new_smartnic_session(fd: i64 = -1) -> SmartNicSession {
 }
 
 inline fn has_valid_tls_offload_material(
+    cipher:   SmartNicCipherSuite,
     req_klen: i64,
     key:      const u8[:],
     iv:       const u8[:],
     salt:     const u8[:],
     seq:      const u8[:],
 ) -> bool {
-    return key.len == req_klen && iv.len >= 4 && salt.len >= 4 && seq.len >= 8;
+    guard key.len == req_klen && seq.len >= 8 else { return false; }
+    if cipher == SmartNicCipherSuite.ChaCha20Poly1305 {
+        return iv.len >= 12 || (iv.len >= 8 && salt.len >= 4);
+    }
+    return iv.len >= 4 && salt.len >= 4;
 }
 
 // Configures hardware SmartNIC TLS crypto offload on a socket.
@@ -143,13 +155,14 @@ fn smartnic_attach_hardware_tls(
     let req_klen: i64 = match cipher {
         AesGcm128 => 16,
         AesGcm256 => 32,
+        ChaCha20Poly1305 => 32,
     };
-    guard has_valid_tls_offload_material(req_klen, tx_key, tx_iv, tx_salt, tx_seq) else {
+    guard has_valid_tls_offload_material(cipher, req_klen, tx_key, tx_iv, tx_salt, tx_seq) else {
         return new_smartnic_session(fd), -22;
     }
     let has_any_rx = rx_key.len > 0 || rx_iv.len > 0 || rx_salt.len > 0 || rx_seq.len > 0;
     if has_any_rx {
-        guard has_valid_tls_offload_material(req_klen, rx_key, rx_iv, rx_salt, rx_seq) else {
+        guard has_valid_tls_offload_material(cipher, req_klen, rx_key, rx_iv, rx_salt, rx_seq) else {
             return new_smartnic_session(fd), -22;
         }
     }
@@ -162,6 +175,7 @@ fn smartnic_attach_hardware_tls(
     let cipher_id = match cipher {
         AesGcm128 => TLS_CIPHER_AES_GCM_128_ID,
         AesGcm256 => TLS_CIPHER_AES_GCM_256_ID,
+        ChaCha20Poly1305 => TLS_CIPHER_CHACHA20_POLY1305_ID,
     };
 
     let tx_err = native_smartnic_set_hardware_tls(

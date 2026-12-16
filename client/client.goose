@@ -56,6 +56,7 @@ import .stream_facade_internal;
 import .session.tls_hop_internal;
 import .session.dns_dial_internal;
 import .session.hop_context_internal;
+import .session.h3_quic_internal;
 
 namespace auth = wing_auth;
 namespace client_internal = wing_client_internal;
@@ -73,68 +74,74 @@ namespace wire = wing_wire;
 // ---- 1. Configuration & State Structs --------------------------------------
 
 struct Config {
-    base_url:                   const u8[:]          = "",
-    profile:                    fingerprint::Profile = fingerprint::Profile.Wing,
-    proxy_url:                  const u8[:]          = "",
-    timeout_ms:                 i64                  = 15000,
-    connect_timeout_ms:         i64                  = 0,
-    tls_handshake_timeout_ms:   i64                  = 0,
-    read_timeout_ms:            i64                  = 0,
-    pool_idle_timeout_ms:       i64                  = 0,
-    follow_redirects:           bool                 = true,
-    redirect_mode:              RedirectMode         = RedirectMode.Follow,
-    max_redirects:              i64                  = 10,
-    https_only:                 bool                 = false,
-    enable_referer:             bool                 = true,
-    default_referrer_policy:    ReferrerPolicy       = ReferrerPolicy.StrictOriginWhenCrossOrigin,
-    cookie_jar:                 bool                 = true,
-    enable_cache:               bool                 = false,
-    cache_options:              http::CacheOptions   = http::CacheOptions { .. },
-    enable_hsts:                bool                 = true,
-    enable_doh:                 bool                 = false,
-    enable_ech:                 bool                 = false,
-    enable_altsvc:              bool                 = true,
-    enable_protocol_racing:     bool                 = true,
-    quic_race_delay_ms:         i64                  = 200,
-    enable_compression_dict:    bool                 = true,
-    http2_prior_knowledge:      bool                 = false,
-    auto_decompress:            bool                 = true,
-    max_response_body_bytes:    i64                  = 0,
-    unlimited_response_stream:  bool                 = false,
-    max_retries:                i32                  = 0,
-    strict_content_decoding:    bool                 = false,
-    verify_content_digest:      bool                 = false,
-    enable_early_data:          bool                 = false,
-    enable_har_telemetry:       bool                 = false,
-    allow_loopback_ssrf:        bool                 = false,
-    insecure_skip_verify:       bool                 = false,
-    tls_expired_leaf_grace_sec: i64                  = 0,
-    tls_backend:                tls::TlsBackendKind  = tls::TlsBackendKind.Auto,
-    tls_min_version:            tls::TlsMinVersion   = tls::TlsMinVersion.Tls13,
-    tls_ca_file:                const u8[:]          = "",
-    tls_use_system_roots:       bool                 = true,
-    tls_client_cert_file:       const u8[:]          = "",
-    tls_client_key_file:        const u8[:]          = "",
-    tls_enable_pq_hybrid:       bool                 = false,
-    tls_alpn:                   const u8[:]          = "",
-    tls_enable_session_tickets: bool                 = true,
-    tls_require_ocsp_stapling:  bool                 = false,
-    tls_crl_file:               const u8[:]          = "",
-    tls_keylog_file:            const u8[:]          = "",
-    enable_ktls_offload:        bool                 = false,
-    ip_family:                  net::IpFamily        = net::IpFamily.Auto,
-    local_bind_addr:            const u8[:]          = "",
-    tcp_nodelay:                bool                 = true,
-    tcp_keepalive_idle_sec:     i32                  = 30,
-    tcp_keepalive_intvl_sec:    i32                  = 5,
-    tcp_keepalive_cnt:          i32                  = 3,
-    disable_keepalive:          bool                 = false,
-    max_conns_per_host:         i32                  = 0,
-    use_env_proxy:              bool                 = false,
-    sig_key_id:                 const u8[:]          = "",
-    sig_private_key:            const u8[:]          = "",
-    sig_public_key:             const u8[:]          = "",
-    allow_legacy_md5_digest:    bool                 = false,
+    base_url:                  const u8[:]          = "",
+    profile:                   fingerprint::Profile = fingerprint::Profile.Wing,
+    proxy_url:                 const u8[:]          = "",
+    timeout_ms:                i64                  = 15000,
+    connect_timeout_ms:        i64                  = 0,
+    tls_handshake_timeout_ms:  i64                  = 0,
+    read_timeout_ms:           i64                  = 0,
+    write_timeout_ms:          i64                  = 0,
+    pool_idle_timeout_ms:      i64                  = 0,
+    http1_0:                   bool                 = false,
+    http3_only:                bool                 = false,
+    disable_accept_encoding:   bool                 = false,
+    follow_redirects:          bool                 = true,
+    redirect_mode:             RedirectMode         = RedirectMode.Follow,
+    max_redirects:             i64                  = 10,
+    https_only:                bool                 = false,
+    enable_referer:            bool                 = true,
+    default_referrer_policy:   ReferrerPolicy       = ReferrerPolicy.StrictOriginWhenCrossOrigin,
+    cookie_jar:                bool                 = true,
+    enable_cache:              bool                 = false,
+    cache_options:             http::CacheOptions   = http::CacheOptions { .. },
+    enable_hsts:               bool                 = true,
+    enable_doh:                bool                 = false,
+    enable_ech:                bool                 = false,
+    enable_altsvc:             bool                 = true,
+    enable_protocol_racing:    bool                 = true,
+    quic_race_delay_ms:        i64                  = 200,
+    enable_compression_dict:   bool                 = true,
+    http2_prior_knowledge:     bool                 = false,
+    auto_decompress:           bool                 = true,
+    max_response_body_bytes:   i64                  = 0,
+    unlimited_response_stream: bool                 = false,
+    max_retries:               i32                  = 0,
+    strict_content_decoding:   bool                 = false,
+    verify_content_digest:     bool                 = false,
+    // Enables TLS 1.3 0-RTT early data on PureGoose connections.
+    // Requires `tls_min_version == TlsMinVersion.Tls13`; combining with `Tls12` is rejected.
+    enable_early_data:          bool                = false,
+    enable_har_telemetry:       bool                = false,
+    allow_loopback_ssrf:        bool                = false,
+    insecure_skip_verify:       bool                = false,
+    tls_expired_leaf_grace_sec: i64                 = 0,
+    tls_backend:                tls::TlsBackendKind = tls::TlsBackendKind.Auto,
+    tls_min_version:            tls::TlsMinVersion  = tls::TlsMinVersion.Tls13,
+    tls_ca_file:                const u8[:]         = "",
+    tls_use_system_roots:       bool                = true,
+    tls_client_cert_file:       const u8[:]         = "",
+    tls_client_key_file:        const u8[:]         = "",
+    tls_enable_pq_hybrid:       bool                = false,
+    tls_alpn:                   const u8[:]         = "",
+    tls_enable_session_tickets: bool                = true,
+    tls_require_ocsp_stapling:  bool                = false,
+    tls_crl_file:               const u8[:]         = "",
+    tls_keylog_file:            const u8[:]         = "",
+    enable_ktls_offload:        bool                = false,
+    ip_family:                  net::IpFamily       = net::IpFamily.Auto,
+    local_bind_addr:            const u8[:]         = "",
+    tcp_nodelay:                bool                = true,
+    tcp_keepalive_idle_sec:     i32                 = 30,
+    tcp_keepalive_intvl_sec:    i32                 = 5,
+    tcp_keepalive_cnt:          i32                 = 3,
+    disable_keepalive:          bool                = false,
+    max_conns_per_host:         i32                 = 0,
+    use_env_proxy:              bool                = false,
+    sig_key_id:                 const u8[:]         = "",
+    sig_private_key:            const u8[:]         = "",
+    sig_public_key:             const u8[:]         = "",
+    allow_legacy_md5_digest:    bool                = false,
 }
 
 type SessionConfig = Config;
@@ -150,7 +157,7 @@ struct Credentials {
 
 struct DpopState {
     private_key:  u8[32]     = [0; 32],
-    access_token: u8[..2048] = [],
+    access_token: u8[..4096] = [],
     has_key:      bool       = false,
     last_nonce:   u8[..128]  = [],
 }
@@ -218,60 +225,74 @@ struct Client {
     pool:     net::StreamPool         = net::StreamPool { .. },
     af_cache: net::AddressFamilyCache = net::AddressFamilyCache { .. },
 
-    enable_cookie_jar:          bool                     = true,
-    http2_prior_knowledge:      bool                     = false,
-    strict_content_decoding:    bool                     = false,
-    verify_content_digest:      bool                     = false,
-    enable_early_data:          bool                     = false,
-    enable_har_telemetry:       bool                     = false,
-    last_har_json:              u8[..2048]               = [],
-    retry_budget:               net::AdaptiveRetryBudget = net::new_adaptive_retry_budget(),
-    circuit_breaker:            net::HostCircuitBreaker  = net::new_host_circuit_breaker(),
-    backoff_config:             net::BackoffConfig       = net::new_backoff_config(),
-    dpop:                       DpopState                = DpopState { .. },
-    sig_key_id:                 u8[..64]                 = [],
-    sig_private_key:            u8[..64]                 = [],
-    sig_public_key:             u8[..64]                 = [],
-    trust_store:                tls::TrustAnchorStore    = tls::TrustAnchorStore { .. },
-    insecure_skip_verify:       bool                     = false,
-    tls_expired_leaf_grace_sec: i64                      = 0,
-    tls_backend:                tls::TlsBackendKind      = tls::TlsBackendKind.Auto,
-    tls_min_version:            tls::TlsMinVersion       = tls::TlsMinVersion.Tls13,
-    tls_ca_file:                u8[..256]                = [],
-    tls_use_system_roots:       bool                     = true,
-    tls_client_cert_file:       u8[..256]                = [],
-    tls_client_key_file:        u8[..256]                = [],
-    tls_enable_pq_hybrid:       bool                     = false,
-    tls_alpn:                   u8[..64]                 = [],
-    tls_enable_session_tickets: bool                     = true,
-    tls_require_ocsp_stapling:  bool                     = false,
-    tls_crl_file:               u8[..256]                = [],
-    tls_keylog_file:            u8[..256]                = [],
-    enable_ktls_offload:        bool                     = false,
-    connect_timeout_ms:         i64                      = 0,
-    tls_handshake_timeout_ms:   i64                      = 0,
-    read_timeout_ms:            i64                      = 0,
-    pool_idle_timeout_ms:       i64                      = 0,
-    ip_family:                  net::IpFamily            = net::IpFamily.Auto,
-    local_bind_addr:            u8[..64]                 = [],
-    tcp_nodelay:                bool                     = true,
-    tcp_keepalive_idle_sec:     i32                      = 30,
-    tcp_keepalive_intvl_sec:    i32                      = 5,
-    tcp_keepalive_cnt:          i32                      = 3,
-    disable_keepalive:          bool                     = false,
-    max_conns_per_host:         i32                      = 0,
-    use_env_proxy:              bool                     = false,
-    no_proxy_rules:             u8[..128][..16]          = [],
-    resolve_overrides:          ResolveOverride[..16]    = [],
-    allow_loopback_ssrf:        bool                     = false,
-    max_retries:                i32                      = 0,
-    auto_decompress:            bool                     = true,
-    max_response_body_bytes:    i64                      = 0,
-    unlimited_response_stream:  bool                     = false,
-    allow_legacy_md5_digest:    bool                     = false,
-    has_invalid_tls_config:     bool                     = false,
-    has_invalid_sig_config:     bool                     = false,
-    has_invalid_proxy_config:   bool                     = false,
+    enable_cookie_jar:       bool = true,
+    http2_prior_knowledge:   bool = false,
+    strict_content_decoding: bool = false,
+    verify_content_digest:   bool = false,
+    // Enables TLS 1.3 0-RTT early data on PureGoose connections (requires `TlsMinVersion.Tls13`).
+    enable_early_data:            bool                      = false,
+    enable_har_telemetry:         bool                      = false,
+    last_har_json:                u8[..2048]                = [],
+    retry_budget:                 net::AdaptiveRetryBudget  = net::new_adaptive_retry_budget(),
+    circuit_breaker:              net::HostCircuitBreaker   = net::new_host_circuit_breaker(),
+    backoff_config:               net::BackoffConfig        = net::new_backoff_config(),
+    dpop:                         DpopState                 = DpopState { .. },
+    sig_key_id:                   u8[..64]                  = [],
+    sig_private_key:              u8[..64]                  = [],
+    sig_public_key:               u8[..64]                  = [],
+    trust_store:                  tls::TrustAnchorStore     = tls::TrustAnchorStore { .. },
+    insecure_skip_verify:         bool                      = false,
+    tls_expired_leaf_grace_sec:   i64                       = 0,
+    tls_backend:                  tls::TlsBackendKind       = tls::TlsBackendKind.Auto,
+    tls_min_version:              tls::TlsMinVersion        = tls::TlsMinVersion.Tls13,
+    tls_ca_file:                  u8[..256]                 = [],
+    tls_use_system_roots:         bool                      = true,
+    tls_client_cert_file:         u8[..256]                 = [],
+    tls_client_key_file:          u8[..256]                 = [],
+    tls_enable_pq_hybrid:         bool                      = false,
+    tls_alpn:                     u8[..64]                  = [],
+    tls_enable_session_tickets:   bool                      = true,
+    tls_require_ocsp_stapling:    bool                      = false,
+    tls_crl_file:                 u8[..256]                 = [],
+    tls_keylog_file:              u8[..256]                 = [],
+    enable_ktls_offload:          bool                      = false,
+    connect_timeout_ms:           i64                       = 0,
+    tls_handshake_timeout_ms:     i64                       = 0,
+    read_timeout_ms:              i64                       = 0,
+    write_timeout_ms:             i64                       = 0,
+    pool_idle_timeout_ms:         i64                       = 0,
+    http1_0:                      bool                      = false,
+    http3_only:                   bool                      = false,
+    disable_accept_encoding:      bool                      = false,
+    custom_redirect_strip_policy: CustomRedirectStripPolicy = CustomRedirectStripPolicy { .. },
+    last_redirect_cache_taint:    RedirectHopCacheTaint     = RedirectHopCacheTaint { .. },
+    last_timings:                 RequestTimings            = RequestTimings { .. },
+    last_redirect_us:             i64                       = 0,
+    last_total_us:                i64                       = 0,
+    last_remote_ip:               u8[..64]                  = [],
+    last_tls_used:                bool                      = false,
+    last_tls_alpn:                u8[..32]                  = [],
+    h3_session_tag:               u64                       = 0,
+    ip_family:                    net::IpFamily             = net::IpFamily.Auto,
+    local_bind_addr:              u8[..64]                  = [],
+    tcp_nodelay:                  bool                      = true,
+    tcp_keepalive_idle_sec:       i32                       = 30,
+    tcp_keepalive_intvl_sec:      i32                       = 5,
+    tcp_keepalive_cnt:            i32                       = 3,
+    disable_keepalive:            bool                      = false,
+    max_conns_per_host:           i32                       = 0,
+    use_env_proxy:                bool                      = false,
+    no_proxy_rules:               u8[..128][..16]           = [],
+    resolve_overrides:            ResolveOverride[..16]     = [],
+    allow_loopback_ssrf:          bool                      = false,
+    max_retries:                  i32                       = 0,
+    auto_decompress:              bool                      = true,
+    max_response_body_bytes:      i64                       = 0,
+    unlimited_response_stream:    bool                      = false,
+    allow_legacy_md5_digest:      bool                      = false,
+    has_invalid_tls_config:       bool                      = false,
+    has_invalid_sig_config:       bool                      = false,
+    has_invalid_proxy_config:     bool                      = false,
 
     // Resizable field must be final
     jar: cookie::CanonicalCookieJar = cookie::CanonicalCookieJar { .. },
@@ -316,48 +337,100 @@ fn new_client(cfg: Config) -> Client {
     let bad_proxy_cfg = cfg.proxy_url.len > 0 && !proxy_buf.try_set(cfg.proxy_url);
     let bad_ca_cfg = cfg.tls_ca_file.len > 0 && !ca_file_buf.try_set(cfg.tls_ca_file);
 
-    let prof_spec = client_internal::resolve_profile_spec(cfg.profile);
-    let def_hdrs = client_internal::build_profile_headers(prof_spec);
+    let prof_spec = fingerprint::new_client_profile(cfg.profile);
+    var def_hdrs = client_internal::build_profile_headers(prof_spec);
+    if cfg.disable_accept_encoding {
+        http::remove_header_by_name(def_hdrs, "Accept-Encoding");
+    }
+    let knobs = client_internal::prepare_client_knob_init(cfg, bad_ca_cfg);
 
-    var c = Client {
-        base_url:                 base_buf,
-        profile:                  prof_spec.kind,
-        profile_spec:             prof_spec,
-        proxy_url:                proxy_buf,
-        timeout_ms:               cfg.timeout_ms,
-        default_headers:          def_hdrs,
-        ssrf_guard:               security::SsrfGuardPolicy { enabled: true, .. },
-        cache:                    http::Cache { options: cfg.cache_options, .. },
-        enable_cache:             cfg.enable_cache,
-        altsvc:                   http::AltSvcCache { .. },
-        enable_altsvc:            cfg.enable_altsvc,
-        enable_protocol_racing:   cfg.enable_protocol_racing,
-        quic_race_delay_ms:       cfg.quic_race_delay_ms,
-        dict_cache:               http::DictionaryCache { .. },
-        enable_compression_dict:  cfg.enable_compression_dict,
-        pipeline:                 InterceptorPipeline { .. },
-        wire_pipeline:            wire::default_client_pipeline(),
-        hsts:                     http::HstsCache { .. },
-        pool:                     net::new_stream_pool(),
-        enable_cookie_jar:        cfg.cookie_jar,
-        strict_content_decoding:  cfg.strict_content_decoding,
-        insecure_skip_verify:     cfg.insecure_skip_verify,
-        tls_backend:              cfg.tls_backend,
-        tls_min_version:          cfg.tls_min_version,
-        tls_ca_file:              ca_file_buf,
-        tls_use_system_roots:     cfg.tls_use_system_roots,
-        allow_legacy_md5_digest:  cfg.allow_legacy_md5_digest,
-        has_invalid_tls_config:   bad_ca_cfg,
-        has_invalid_proxy_config: bad_proxy_cfg,
-        jar:                      cookie::CanonicalCookieJar { .. },
+    return Client {
+        base_url:                base_buf,
+        profile:                 prof_spec.kind,
+        profile_spec:            prof_spec,
+        proxy_url:               proxy_buf,
+        timeout_ms:              cfg.timeout_ms,
+        follow_redirects:        knobs.follow_redirects,
+        redirect_mode:           knobs.redirect_mode,
+        max_redirects:           cfg.max_redirects,
+        https_only:              cfg.https_only,
+        enable_referer:          cfg.enable_referer,
+        default_referrer_policy: cfg.default_referrer_policy,
+        default_headers:         def_hdrs,
+        ssrf_guard: security::SsrfGuardPolicy {
+            enabled:            true,
+            https_only:         cfg.https_only,
+            deny_local_network: !cfg.allow_loopback_ssrf,
+            ..
+        },
+        cache:                      http::Cache { options: cfg.cache_options, .. },
+        enable_cache:               cfg.enable_cache,
+        enable_doh:                 cfg.enable_doh,
+        enable_ech:                 cfg.enable_ech,
+        altsvc:                     http::AltSvcCache { .. },
+        enable_altsvc:              cfg.enable_altsvc,
+        enable_protocol_racing:     cfg.enable_protocol_racing,
+        quic_race_delay_ms:         cfg.quic_race_delay_ms,
+        dict_cache:                 http::DictionaryCache { .. },
+        enable_compression_dict:    cfg.enable_compression_dict,
+        pipeline:                   knobs.pipe,
+        wire_pipeline:              wire::default_client_pipeline(),
+        hsts:                       http::HstsCache { .. },
+        enable_hsts:                cfg.enable_hsts,
+        pool:                       client_internal::build_configured_stream_pool(cfg),
+        enable_cookie_jar:          cfg.cookie_jar,
+        http2_prior_knowledge:      cfg.http2_prior_knowledge,
+        strict_content_decoding:    cfg.strict_content_decoding,
+        verify_content_digest:      cfg.verify_content_digest,
+        enable_early_data:          cfg.enable_early_data,
+        enable_har_telemetry:       cfg.enable_har_telemetry,
+        sig_key_id:                 knobs.sig_key_id,
+        sig_private_key:            knobs.sig_private_key,
+        sig_public_key:             knobs.sig_public_key,
+        insecure_skip_verify:       cfg.insecure_skip_verify,
+        tls_expired_leaf_grace_sec: min(max(cfg.tls_expired_leaf_grace_sec, 0), tls::MAX_EXPIRED_LEAF_GRACE_SEC),
+        tls_backend:                cfg.tls_backend,
+        tls_min_version:            cfg.tls_min_version,
+        tls_ca_file:                ca_file_buf,
+        tls_use_system_roots:       cfg.tls_use_system_roots,
+        tls_client_cert_file:       knobs.tls_cert,
+        tls_client_key_file:        knobs.tls_key,
+        tls_enable_pq_hybrid:       cfg.tls_enable_pq_hybrid,
+        tls_alpn:                   knobs.tls_alpn,
+        tls_enable_session_tickets: cfg.tls_enable_session_tickets,
+        tls_require_ocsp_stapling:  cfg.tls_require_ocsp_stapling,
+        tls_crl_file:               knobs.tls_crl,
+        tls_keylog_file:            knobs.tls_keylog,
+        enable_ktls_offload:        cfg.enable_ktls_offload,
+        connect_timeout_ms:         max(cfg.connect_timeout_ms, 0),
+        tls_handshake_timeout_ms:   max(cfg.tls_handshake_timeout_ms, 0),
+        read_timeout_ms:            max(cfg.read_timeout_ms, 0),
+        write_timeout_ms:           max(cfg.write_timeout_ms, 0),
+        pool_idle_timeout_ms:       max(cfg.pool_idle_timeout_ms, 0),
+        http1_0:                    cfg.http1_0,
+        http3_only:                 cfg.http3_only,
+        disable_accept_encoding:    cfg.disable_accept_encoding,
+        ip_family:                  cfg.ip_family,
+        local_bind_addr:            knobs.local_bind,
+        tcp_nodelay:                cfg.tcp_nodelay,
+        tcp_keepalive_idle_sec:     cfg.tcp_keepalive_idle_sec,
+        tcp_keepalive_intvl_sec:    cfg.tcp_keepalive_intvl_sec,
+        tcp_keepalive_cnt:          cfg.tcp_keepalive_cnt,
+        disable_keepalive:          cfg.disable_keepalive,
+        max_conns_per_host:         max(cfg.max_conns_per_host, 0),
+        use_env_proxy:              cfg.use_env_proxy,
+        allow_loopback_ssrf:        cfg.allow_loopback_ssrf,
+        max_retries:                cfg.max_retries,
+        auto_decompress:            cfg.auto_decompress,
+        max_response_body_bytes:    max(cfg.max_response_body_bytes, 0),
+        unlimited_response_stream:  cfg.unlimited_response_stream,
+        allow_legacy_md5_digest:    cfg.allow_legacy_md5_digest,
+        has_invalid_tls_config:     knobs.bad_tls,
+        has_invalid_sig_config:     knobs.bad_sig,
+        has_invalid_proxy_config:   bad_proxy_cfg,
+        jar:                        cookie::CanonicalCookieJar { .. },
         ..
     };
-    let has_sig = cfg.sig_private_key.len > 0 || cfg.sig_public_key.len > 0;
-    if has_sig && !c.set_http_signature_keys(cfg.sig_key_id, cfg.sig_private_key, cfg.sig_public_key) {
-        c.has_invalid_sig_config = true;
-    }
-    client_internal::apply_client_config_knobs(c, cfg);
-    return c;
 }
 
 fn new_client(base_url: const u8[:]) -> Client {
@@ -423,6 +496,9 @@ fn set_base_url(session: Session&, url: const u8[:]) {
     let _ = session.base_url.try_set(url[..n]);
 }
 
+// Applies a `Profile` preset (`Wing`, `Chrome`, `Firefox`, `Safari`, `Custom`, `None`).
+// Configures default headers, Akamai HTTP/2, p0f, JA4 export, and TLS shaping flags;
+// the PureGoose TLS ClientHello emits a fixed TLS 1.3 cipher list rather than the preset list.
 fn set_profile(session: Session&, profile: fingerprint::Profile) {
     session.profile = profile;
     if profile == fingerprint::Profile.None {
@@ -430,15 +506,8 @@ fn set_profile(session: Session&, profile: fingerprint::Profile) {
         session.default_headers.clear();
         return;
     }
-    if profile == fingerprint::Profile.Custom {
-        let p = fingerprint::custom_profile();
-        client_internal::apply_profile(session, p);
-        return;
-    }
-    if profile == fingerprint::Profile.Wing {
-        let p = fingerprint::wing_default_profile();
-        client_internal::apply_profile(session, p);
-    }
+    let p = fingerprint::new_client_profile(profile);
+    client_internal::apply_profile(session, p);
 }
 
 fn set_profile(session: Session&, profile: const fingerprint::ClientProfile&) {
@@ -479,7 +548,7 @@ fn set_proxy(session: Session&, proxy_url: const u8[:]) -> bool {
         core::secure_zeroize_slice(session.proxy_url[..]);
         session.proxy_url.clear();
         session.has_invalid_proxy_config = false;
-        net::drain_stream_pool(session.pool);
+        close(session);
         return true;
     }
     guard proxy_url.len <= session.proxy_url.cap else { return false; }
@@ -491,7 +560,7 @@ fn set_proxy(session: Session&, proxy_url: const u8[:]) -> bool {
     core::secure_zeroize_slice(session.proxy_url[..]);
     guard session.proxy_url.try_set(proxy_url) else { return false; }
     session.has_invalid_proxy_config = false;
-    net::drain_stream_pool(session.pool);
+    close(session);
     return true;
 }
 
@@ -499,9 +568,10 @@ fn set_timeout_ms(session: Session&, ms: i64) {
     session.timeout_ms = ms;
 }
 
-// Closes all idle and active connections in the session's pool.
+// Closes all idle and active connections in the session's TCP/H2 and QUIC/H3 pools.
 fn close(session: Session&) {
     net::drain_stream_pool(session.pool);
+    client_internal::close_session_h3_endpoints(session);
 }
 
 fn set_redirect_mode(session: Session&, mode: RedirectMode) {
@@ -777,7 +847,7 @@ fn configure_session_tls_ca_pem(
 fn set_tls_backend(session: Session&, kind: tls::TlsBackendKind) {
     if session.tls_backend != kind {
         session.tls_backend = kind;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
@@ -785,7 +855,7 @@ fn set_tls_backend(session: Session&, kind: tls::TlsBackendKind) {
 fn set_tls_min_version(session: Session&, ver: tls::TlsMinVersion) {
     if session.tls_min_version != ver {
         session.tls_min_version = ver;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
@@ -796,7 +866,7 @@ fn set_tls_ca_file(session: Session&, path: const u8[:]) -> bool {
     if path.len > 0 {
         session.insecure_skip_verify = false;
     }
-    net::drain_stream_pool(session.pool);
+    close(session);
     return true;
 }
 
@@ -806,7 +876,7 @@ fn set_tls_expired_leaf_grace_sec(session: Session&, grace_sec: i64) {
     let clamped = min(max(grace_sec, 0), tls::MAX_EXPIRED_LEAF_GRACE_SEC);
     if session.tls_expired_leaf_grace_sec != clamped {
         session.tls_expired_leaf_grace_sec = clamped;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
@@ -814,7 +884,7 @@ fn set_tls_expired_leaf_grace_sec(session: Session&, grace_sec: i64) {
 fn set_tls_use_system_roots(session: Session&, enabled: bool) {
     if session.tls_use_system_roots != enabled {
         session.tls_use_system_roots = enabled;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
@@ -830,7 +900,7 @@ fn set_tls_client_cert(session: Session&, cert_file: const u8[:], key_file: cons
     }
     let _ = session.tls_client_cert_file.try_set(cert_file);
     let _ = session.tls_client_key_file.try_set(key_file);
-    net::drain_stream_pool(session.pool);
+    close(session);
     return true;
 }
 
@@ -843,7 +913,7 @@ fn set_tls_alpn(session: Session&, alpn_csv: const u8[:]) -> bool {
         guard client_internal::encode_alpn_csv_to_wire(alpn_csv, check_wire) else { return false; }
     }
     let _ = session.tls_alpn.try_set(alpn_csv);
-    net::drain_stream_pool(session.pool);
+    close(session);
     return true;
 }
 
@@ -851,7 +921,7 @@ fn set_tls_alpn(session: Session&, alpn_csv: const u8[:]) -> bool {
 fn set_tls_enable_pq_hybrid(session: Session&, enabled: bool) {
     if session.tls_enable_pq_hybrid != enabled {
         session.tls_enable_pq_hybrid = enabled;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
@@ -859,7 +929,7 @@ fn set_tls_enable_pq_hybrid(session: Session&, enabled: bool) {
 fn set_tls_enable_session_tickets(session: Session&, enabled: bool) {
     if session.tls_enable_session_tickets != enabled {
         session.tls_enable_session_tickets = enabled;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
@@ -867,21 +937,21 @@ fn set_tls_enable_session_tickets(session: Session&, enabled: bool) {
 fn set_tls_require_ocsp_stapling(session: Session&, required: bool) {
     if session.tls_require_ocsp_stapling != required {
         session.tls_require_ocsp_stapling = required;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
 // Configures an X.509 CRL file path (DER or PEM) for certificate revocation checks.
 fn set_tls_crl_file(session: Session&, path: const u8[:]) -> bool {
     guard session.tls_crl_file.try_set(path) else { return false; }
-    net::drain_stream_pool(session.pool);
+    close(session);
     return true;
 }
 
 // Configures an NSS SSLKEYLOGFILE path for TLS 1.3 traffic secret logging.
 fn set_tls_keylog_file(session: Session&, path: const u8[:]) -> bool {
     guard session.tls_keylog_file.try_set(path) else { return false; }
-    net::drain_stream_pool(session.pool);
+    close(session);
     return true;
 }
 
@@ -889,7 +959,7 @@ fn set_tls_keylog_file(session: Session&, path: const u8[:]) -> bool {
 fn set_ip_family(session: Session&, family: net::IpFamily) {
     if session.ip_family != family {
         session.ip_family = family;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
@@ -924,14 +994,14 @@ fn add_resolve_override(
     for &ov in session.resolve_overrides {
         if ov.port == port && ov.host[..] == low_host[..] {
             guard ov.ip.try_set(ip_trim) else { return false; }
-            net::drain_stream_pool(session.pool);
+            close(session);
             return true;
         }
     }
     var entry = ResolveOverride { port: port, .. };
     guard entry.host.try_set(low_host[..]) && entry.ip.try_set(ip_trim) else { return false; }
     guard session.resolve_overrides.try_push(entry) else { return false; }
-    net::drain_stream_pool(session.pool);
+    close(session);
     return true;
 }
 
@@ -1099,7 +1169,7 @@ fn resolve_ech_config(
     }
     // Only accept Fresh cached ECH entries; never fall back to Stale ECH configs.
     var fresh_ech: u8[..512] = [];
-    let cached, cache_status = session.dns_cache.lookup(domain, rfc::DNS_QTYPE_HTTPS, now_sec);
+    let cached, cache_status = session.dns_cache.lookup_mut(domain, rfc::DNS_QTYPE_HTTPS, now_sec);
     if cached && cache_status == dns::CacheStatus.Fresh {
         for &rec in cached.https_records {
             if rec.has_ech && rec.ech_config_list.len > 0 {

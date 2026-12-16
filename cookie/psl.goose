@@ -37,8 +37,8 @@ struct PslRule {
 }
 
 struct PslDatabase {
-    use_dafsa: bool           = false,
-    rules:     PslRule[..256] = [],
+    use_dafsa: bool         = false,
+    rules:     PslRule[>..] = [],
 }
 
 struct wing_cookie_internal::PslMatch {
@@ -61,7 +61,9 @@ fn wing_cookie_internal::new_psl_rule(
 }
 
 fn add_rule(db: PslDatabase&, pattern: const u8[:], rule_type: PslRuleType, section: PslSection) {
-    let _ = db.rules.try_push(cookie_internal::new_psl_rule(pattern, rule_type, section));
+    let rule = cookie_internal::new_psl_rule(pattern, rule_type, section);
+    guard rule.pattern.len > 0 else { return; }
+    db.rules.push(rule);
 }
 
 fn new_psl_database() -> PslDatabase {
@@ -211,7 +213,7 @@ fn wing_cookie_internal::psl_find_known_suffix(
     var dafsa_matched = false;
     var dafsa_icann = false;
     var dafsa_is_exc = false;
-    if db.use_dafsa {
+    if db.use_dafsa || db.rules.len == 0 {
         let ds, dm, di, de = rfc_internal::dafsa_find_public_suffix(norm);
         dafsa_suf = ds;
         dafsa_matched = dm;
@@ -227,12 +229,6 @@ fn wing_cookie_internal::psl_find_known_suffix(
         best_suf = dafsa_suf;
         best_matched = true;
         best_icann = dafsa_icann;
-    }
-    let fb_suf, fb_ok, fb_icann = rfc_internal::psl_find_fallback_multi_label_suffix(norm);
-    if fb_ok && (!best_matched || fb_suf.len > best_suf.len) {
-        best_suf = fb_suf;
-        best_matched = true;
-        best_icann = fb_icann;
     }
     return best_suf, best_matched, best_icann;
 }
@@ -317,23 +313,27 @@ fn wing_cookie_internal::psl_find_registrable_domain(clean_host: const u8[:], su
 //   host = "sub.example.co.uk"
 //   out = "example.co.uk"
 fn extract_etld_plus_one<B>(db: const PslDatabase&, host: const u8[:], out: B&) {
+    out.clear();
     var norm_buf: u8[..256] = [];
-    guard normalize_domain(host, norm_buf) else {
-        out.clear();
-        return;
-    }
+    guard normalize_domain(host, norm_buf) else { return; }
     let clean_host = norm_buf[..];
 
-    let has_dot = clean_host.count_byte('.') > 0;
-    guard has_dot && !core::is_ip_address_literal(clean_host) else {
+    if core::is_ip_address_literal(clean_host) {
         let _ = out.try_set(clean_host);
+        return;
+    }
+
+    let has_dot = clean_host.count_byte('.') > 0;
+    if !has_dot {
+        if !is_known_public_suffix(db, clean_host) {
+            let _ = out.try_set(clean_host);
+        }
         return;
     }
 
     var suffix: u8[..256] = [];
     let _, ok = find_public_suffix(db, clean_host, suffix);
     guard ok && suffix.len > 0 && !clean_host.eq_ascii_fold(suffix[..]) else {
-        let _ = out.try_set(clean_host);
         return;
     }
 
@@ -469,7 +469,7 @@ fn update_with_list(db: PslDatabase&, psl_text: const u8[:]) -> bool {
         } else {
             let rule, rule_ok = parse_rule_line(line, current_section);
             if rule_ok {
-                guard db.rules.try_push(rule) else { return false; }
+                db.rules.push(rule);
             }
         }
     }

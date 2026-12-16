@@ -148,7 +148,11 @@ fn execute_pipeline_with_stage_and_arena<UserStage>(
     var ctx = client_internal::RequestExecutionContext { .. };
     defer if req.is_secret_body {
         core::secure_zeroize_slice(ctx.body[..]);
-        core::secure_zeroize_slice(ctx.rewind_buf[..]);
+    };
+    defer {
+        session.last_timings = ctx.timings;
+        session.last_redirect_us = ctx.redirect_us;
+        session.last_redirect_cache_taint = ctx.cache_taint;
     };
     var pre_resp = http::Response { .. };
     var pre_err = http::Error { .. };

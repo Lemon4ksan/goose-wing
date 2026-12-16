@@ -14,6 +14,7 @@ import http.headers;
 import http.request;
 import http.response;
 import net.tcp;
+import net.transport;
 import .internal;
 import .websocket;
 import .ws_deflate;
@@ -21,16 +22,19 @@ import .ws_handshake;
 
 namespace core = wing_core;
 namespace http = wing_http;
+namespace net = wing_net;
 namespace realtime = wing_realtime;
 namespace rfc = wing_rfc;
 namespace security = wing_security;
 
 root struct WsPmdSessionState {
-    rx_history:   u8[..32768] = [],
-    tx_history:   u8[..32768] = [],
-    rx_comp_buf:  u8[>..]     = [],
-    rx_plain_buf: u8[>..]     = [],
-    tx_comp_buf:  u8[>..]     = [],
+    rx_history:     u8[..32768] = [],
+    tx_history:     u8[..32768] = [],
+    rx_comp_buf:    u8[>..]     = [],
+    rx_plain_buf:   u8[>..]     = [],
+    tx_comp_buf:    u8[>..]     = [],
+    tx_plain_buf:   u8[>..]     = [],
+    tx_rebuilt_buf: u8[>..]     = [],
 }
 
 inline fn pmd_window_bits_to_bytes(bits: u8) -> i64 {
@@ -92,16 +96,13 @@ fn inflate_ws_pmd_frame(
     return core::CompressError.None;
 }
 
-fn send_ws_pmd_echo<OutBuf>(
-    ws:       realtime::WebSocketSession&,
-    opcode:   u8,
-    plain:    const u8[:],
-    pmd:      WsPmdSessionState&,
-    out_wire: OutBuf&,
+fn try_compress_outbound_ws_frame(
+    ws:    realtime::WebSocketSession&,
+    hdr:   const realtime::WsFrameHeader&,
+    plain: const u8[:],
+    pmd:   WsPmdSessionState&,
+    out:   u8[>..]&,
 ) -> bool {
-    guard ws.permessage_deflate && !ws.is_closed && !ws.close_sent && !ws.close_received else {
-        return false;
-    }
     let tx_bits = if ws.is_client { ws.client_max_window_bits } else { ws.server_max_window_bits };
     let tx_win = pmd_window_bits_to_bytes(tx_bits);
     let reset_tx = realtime::ws_should_reset_compressor(ws);
@@ -111,11 +112,12 @@ fn send_ws_pmd_echo<OutBuf>(
         return false;
     }
     let eff_len = strip_pmd_sync_flush_tail(pmd.tx_comp_buf[..]);
-    guard eff_len > 0 && eff_len <= pmd.tx_comp_buf.len else { return false; }
-
+    guard eff_len > 0 && eff_len <= pmd.tx_comp_buf.len && eff_len < plain.len else {
+        return false;
+    }
     let mask, ok_mask = ws_next_mask_key(ws);
     guard ok_mask else { return false; }
-    realtime::encode_ws_frame_compressed(out_wire, opcode, pmd.tx_comp_buf[..eff_len], ws.is_client, mask, true);
+    realtime::encode_ws_frame_compressed(out, hdr.opcode, pmd.tx_comp_buf[..eff_len], ws.is_client, mask, true);
     if reset_tx {
         pmd.tx_history.clear();
     } else {
@@ -124,8 +126,67 @@ fn send_ws_pmd_echo<OutBuf>(
     return true;
 }
 
+fn append_pmd_or_raw_frame(
+    ws:        realtime::WebSocketSession&,
+    raw_frame: const u8[:],
+    hdr:       const realtime::WsFrameHeader&,
+    pmd:       WsPmdSessionState&,
+) {
+    let is_plain_single = !hdr.rsv1 && hdr.fin &&
+        (hdr.opcode == rfc::WS_OPCODE_TEXT || hdr.opcode == rfc::WS_OPCODE_BINARY) &&
+        hdr.payload_len > 0;
+    if !is_plain_single {
+        pmd.tx_rebuilt_buf.append(raw_frame);
+        return;
+    }
+    let p_start = hdr.header_len as i64;
+    guard p_start >= 0 && p_start <= raw_frame.len else {
+        pmd.tx_rebuilt_buf.append(raw_frame);
+        return;
+    }
+    pmd.tx_plain_buf.clear();
+    pmd.tx_plain_buf.append(raw_frame[p_start..]);
+    if hdr.masked {
+        realtime::mask_websocket_payload(pmd.tx_plain_buf[..], hdr.mask_key);
+    }
+    if !try_compress_outbound_ws_frame(ws, hdr, pmd.tx_plain_buf[..], pmd, pmd.tx_rebuilt_buf) {
+        pmd.tx_rebuilt_buf.append(raw_frame);
+    }
+}
+
+fn compress_outbound_ws_wire_pmd<OutBuf>(
+    ws:       realtime::WebSocketSession&,
+    pmd:      WsPmdSessionState&,
+    out_wire: OutBuf&,
+) {
+    guard ws.permessage_deflate && !ws.is_closed && !ws.close_sent && !ws.close_received else {
+        return;
+    }
+    let total = out_wire.len;
+    guard total > 0 else { return; }
+    pmd.tx_rebuilt_buf.clear();
+    var off: i64 = 0;
+    while off >= 0 && off < total && total <= out_wire.len {
+        let hdr, ok_h = realtime::parse_ws_frame_header(out_wire[off..]);
+        guard ok_h && hdr.payload_len <= 0x7FFFFFFF else { break; }
+        let frame_len = (hdr.header_len as i64) + (hdr.payload_len as i64);
+        let frame_end = off + frame_len;
+        guard frame_len > 0 && frame_end >= off && frame_end <= total && frame_end <= out_wire.len else { break; }
+        append_pmd_or_raw_frame(ws, out_wire[off..frame_end], hdr, pmd);
+        off = frame_end;
+    }
+    if off >= 0 && off < total && total <= out_wire.len {
+        pmd.tx_rebuilt_buf.append(out_wire[off..]);
+    }
+    guard pmd.tx_rebuilt_buf.len > 0 && pmd.tx_rebuilt_buf.len <= ws_buf_cap(out_wire) else {
+        return;
+    }
+    out_wire.clear();
+    let _ = out_wire.try_append(pmd.tx_rebuilt_buf[..]);
+}
+
 fn dispatch_ws_data_turn<Stage, OutBuf, ReplyBuf>(
-    conn_fd:  i64,
+    tr:       net::Transport,
     ws:       realtime::WebSocketSession&,
     stage:    Stage&,
     view:     const realtime::WsMessageView&,
@@ -136,10 +197,13 @@ fn dispatch_ws_data_turn<Stage, OutBuf, ReplyBuf>(
     reply.clear();
     out_wire.clear();
     if !view.is_compressed {
-        if !ws.permessage_deflate || !send_ws_pmd_echo(ws, view.opcode, view.payload, pmd, out_wire) {
-            on_ws_message(stage, ws, view, out_wire);
+        on_ws_message(stage, ws, view, out_wire);
+        if ws.permessage_deflate {
+            compress_outbound_ws_wire_pmd(ws, pmd, out_wire);
         }
-        flush_ws_wire(conn_fd, out_wire[..]);
+        if !flush_ws_transport(tr, out_wire[..]) {
+            ws.is_closed = true;
+        }
         return;
     }
     let raw_max = if ws.max_payload_length > 0 {
@@ -152,17 +216,20 @@ fn dispatch_ws_data_turn<Stage, OutBuf, ReplyBuf>(
     let inf_err = inflate_ws_pmd_frame(ws, view.payload, pmd, max_pay);
     if inf_err == core::CompressError.OutputBufferOverflow {
         ws.close(rfc::WS_STATUS_MESSAGE_TOO_BIG, "compressed message exceeds max payload", reply);
-        flush_ws_wire(conn_fd, reply[..]);
+        let _ = flush_ws_transport(tr, reply[..]);
+        ws.is_closed = true;
         return;
     }
     if inf_err != core::CompressError.None {
         ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, "invalid permessage-deflate stream", reply);
-        flush_ws_wire(conn_fd, reply[..]);
+        let _ = flush_ws_transport(tr, reply[..]);
+        ws.is_closed = true;
         return;
     }
     if view.opcode == rfc::WS_OPCODE_TEXT && !pmd.rx_plain_buf[..].validate_utf8() {
         ws.close(rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in compressed text frame", reply);
-        flush_ws_wire(conn_fd, reply[..]);
+        let _ = flush_ws_transport(tr, reply[..]);
+        ws.is_closed = true;
         return;
     }
     let inflated_view = realtime::WsMessageView {
@@ -172,14 +239,17 @@ fn dispatch_ws_data_turn<Stage, OutBuf, ReplyBuf>(
         is_compressed: false,
         ..
     };
-    if !send_ws_pmd_echo(ws, inflated_view.opcode, inflated_view.payload, pmd, out_wire) {
-        on_ws_message(stage, ws, inflated_view, out_wire);
+    on_ws_message(stage, ws, inflated_view, out_wire);
+    if ws.permessage_deflate {
+        compress_outbound_ws_wire_pmd(ws, pmd, out_wire);
     }
-    flush_ws_wire(conn_fd, out_wire[..]);
+    if !flush_ws_transport(tr, out_wire[..]) {
+        ws.is_closed = true;
+    }
 }
 
 fn drain_ws_session_frames_pmd<Stage, FragBuf, OutBuf>(
-    conn_fd:  i64,
+    tr:       net::Transport&,
     ws:       realtime::WebSocketSession&,
     stage:    Stage&,
     in_slice: u8[:],
@@ -205,12 +275,14 @@ fn drain_ws_session_frames_pmd<Stage, FragBuf, OutBuf>(
             break;
         }
         cursor += consumed;
-        flush_ws_wire(conn_fd, reply[..]);
-        if is_ws_data_message(view) {
-            dispatch_ws_data_turn(conn_fd, ws, stage, view, pmd, out_wire, reply);
+        if !flush_ws_transport(tr, reply[..]) {
+            ws.is_closed = true;
+        }
+        if !ws.is_closed && is_ws_data_message(view) {
+            dispatch_ws_data_turn(tr, ws, stage, view, pmd, out_wire, reply);
         }
         if ws.is_closed {
-            ws_drain_and_close(conn_fd);
+            ws_drain_and_close_transport(tr);
             break;
         }
     }
@@ -219,10 +291,11 @@ fn drain_ws_session_frames_pmd<Stage, FragBuf, OutBuf>(
 
 // ---- PerMessage-Deflate Internal Helpers (RFC 7692) ----------------------
 
-const PMD_SEEN_SERVER_NO_CTX:  u8 = 1;
-const PMD_SEEN_CLIENT_NO_CTX:  u8 = 2;
-const PMD_SEEN_SERVER_MAX_WIN: u8 = 4;
-const PMD_SEEN_CLIENT_MAX_WIN: u8 = 8;
+const PMD_SEEN_SERVER_NO_CTX:      u8 = 1;
+const PMD_SEEN_CLIENT_NO_CTX:      u8 = 2;
+const PMD_SEEN_SERVER_MAX_WIN:     u8 = 4;
+const PMD_SEEN_CLIENT_MAX_WIN:     u8 = 8;
+const PMD_SEEN_CLIENT_MAX_WIN_VAL: u8 = 16;
 
 // Strips the 4-byte RFC 7692 §7.2.1 sync-flush tail (`0x00 0x00 0xFF 0xFF`) if present.
 inline fn strip_pmd_sync_flush_tail(buf: const u8[:]) -> i64 {
@@ -322,12 +395,13 @@ fn parse_pmd_window_bits(raw: const u8[:]) -> u8, bool {
 }
 
 inline fn apply_pmd_window_param(
-    key:        const u8[:],
-    val:        const u8[:],
-    has_eq:     bool,
-    server_cfg: const realtime::PerMessageDeflateConfig&,
-    seen_mask:  u8&,
-    out_cfg:    realtime::PerMessageDeflateConfig&,
+    key:                    const u8[:],
+    val:                    const u8[:],
+    has_eq:                 bool,
+    server_cfg:             const realtime::PerMessageDeflateConfig&,
+    seen_mask:              u8&,
+    out_cfg:                realtime::PerMessageDeflateConfig&,
+    require_client_win_val: bool = false,
 ) -> bool {
     if key == "server_max_window_bits" {
         guard has_eq && (seen_mask & PMD_SEEN_SERVER_MAX_WIN) == 0 else { return false; }
@@ -342,9 +416,10 @@ inline fn apply_pmd_window_param(
         if has_eq {
             let bits, ok_b = parse_pmd_window_bits(val);
             guard ok_b else { return false; }
-            seen_mask |= PMD_SEEN_CLIENT_MAX_WIN;
+            seen_mask |= PMD_SEEN_CLIENT_MAX_WIN | PMD_SEEN_CLIENT_MAX_WIN_VAL;
             out_cfg.client_max_window_bits = min(server_cfg.client_max_window_bits, bits);
         } else {
+            guard !require_client_win_val else { return false; }
             seen_mask |= PMD_SEEN_CLIENT_MAX_WIN;
             let capped = min(server_cfg.client_max_window_bits, rfc::WS_PMD_MAX_WINDOW_BITS);
             out_cfg.client_max_window_bits = max(8, capped);
@@ -355,12 +430,13 @@ inline fn apply_pmd_window_param(
 }
 
 inline fn apply_pmd_param(
-    key:        const u8[:],
-    val:        const u8[:],
-    has_eq:     bool,
-    server_cfg: const realtime::PerMessageDeflateConfig&,
-    seen_mask:  u8&,
-    out_cfg:    realtime::PerMessageDeflateConfig&,
+    key:                    const u8[:],
+    val:                    const u8[:],
+    has_eq:                 bool,
+    server_cfg:             const realtime::PerMessageDeflateConfig&,
+    seen_mask:              u8&,
+    out_cfg:                realtime::PerMessageDeflateConfig&,
+    require_client_win_val: bool = false,
 ) -> bool {
     guard key.len > 0 else { return false; }
     if key == "server_no_context_takeover" {
@@ -375,7 +451,50 @@ inline fn apply_pmd_param(
         out_cfg.client_no_context_takeover = true;
         return true;
     }
-    return apply_pmd_window_param(key, val, has_eq, server_cfg, seen_mask, out_cfg);
+    return apply_pmd_window_param(key, val, has_eq, server_cfg, seen_mask, out_cfg, require_client_win_val);
+}
+
+// Parses a single RFC 7692 `permessage-deflate` extension element, recording seen parameters in `seen_mask`.
+//
+// Example:
+//   offer_raw = "permessage-deflate; server_no_context_takeover", require_client_win_val = false
+//   returns: PerMessageDeflateConfig { server_no_context_takeover: true, .. }, ok = true
+fn parse_pmd_element(
+    offer_raw:              const u8[:],
+    base_cfg:               const realtime::PerMessageDeflateConfig&,
+    require_client_win_val: bool,
+    seen_mask:              u8&,
+) -> realtime::PerMessageDeflateConfig, bool {
+    seen_mask = 0;
+    let offer = offer_raw.trim_lws();
+    let ext_name, rest_params, has_params = offer.split_once_unquoted_byte(';');
+    guard ext_name.trim_lws() == rfc::WS_PMD_EXTENSION_NAME else {
+        return realtime::PerMessageDeflateConfig { .. }, false;
+    }
+
+    var cfg = realtime::PerMessageDeflateConfig {
+        server_max_window_bits:     max(8, min(base_cfg.server_max_window_bits, rfc::WS_PMD_MAX_WINDOW_BITS)),
+        client_max_window_bits:     rfc::WS_PMD_MAX_WINDOW_BITS,
+        server_no_context_takeover: base_cfg.server_no_context_takeover,
+        client_no_context_takeover: base_cfg.client_no_context_takeover,
+    };
+
+    var rem = rest_params;
+    var more = has_params;
+    while more {
+        let param_raw, next_rem, has_next = rem.split_once_unquoted_byte(';');
+        let param = param_raw.trim_lws();
+        guard param.len > 0 else { return realtime::PerMessageDeflateConfig { .. }, false; }
+        let k_raw, v_raw, has_eq = param.split_once_unquoted_byte('=');
+        guard apply_pmd_param(
+            k_raw.trim_lws(), v_raw.trim_lws(), has_eq, base_cfg, seen_mask, cfg, require_client_win_val,
+        ) else {
+            return realtime::PerMessageDeflateConfig { .. }, false;
+        }
+        rem = next_rem;
+        more = has_next;
+    }
+    return cfg, true;
 }
 
 // Parses a single RFC 7692 `permessage-deflate` extension offer and its `;`-delimited parameters.
@@ -387,34 +506,66 @@ fn parse_single_pmd_offer(
     offer_raw:  const u8[:],
     server_cfg: const realtime::PerMessageDeflateConfig&,
 ) -> realtime::PerMessageDeflateConfig, bool {
-    let offer = offer_raw.trim_lws();
-    let ext_name, rest_params, has_params = offer.split_once_unquoted_byte(';');
-    guard ext_name.trim_lws() == rfc::WS_PMD_EXTENSION_NAME else {
-        return realtime::PerMessageDeflateConfig { .. }, false;
+    var mask: u8 = 0;
+    return parse_pmd_element(offer_raw, server_cfg, false, mask);
+}
+
+fn is_pmd_response_compatible_with_offer(
+    resp_cfg:  const realtime::PerMessageDeflateConfig&,
+    resp_mask: u8,
+    off_cfg:   const realtime::PerMessageDeflateConfig&,
+    off_mask:  u8,
+) -> bool {
+    if (resp_mask & PMD_SEEN_CLIENT_MAX_WIN) != 0 {
+        guard (off_mask & PMD_SEEN_CLIENT_MAX_WIN) != 0 else { return false; }
+        if (off_mask & PMD_SEEN_CLIENT_MAX_WIN_VAL) != 0 {
+            guard resp_cfg.client_max_window_bits <= off_cfg.client_max_window_bits else { return false; }
+        }
     }
+    if (resp_mask & PMD_SEEN_SERVER_MAX_WIN) != 0 && (off_mask & PMD_SEEN_SERVER_MAX_WIN) != 0 {
+        guard resp_cfg.server_max_window_bits <= off_cfg.server_max_window_bits else { return false; }
+    }
+    if (off_mask & PMD_SEEN_SERVER_NO_CTX) != 0 {
+        guard (resp_mask & PMD_SEEN_SERVER_NO_CTX) != 0 else { return false; }
+    }
+    return true;
+}
 
-    var cfg = realtime::PerMessageDeflateConfig {
-        server_max_window_bits:     max(8, min(server_cfg.server_max_window_bits, rfc::WS_PMD_MAX_WINDOW_BITS)),
-        client_max_window_bits:     rfc::WS_PMD_MAX_WINDOW_BITS,
-        server_no_context_takeover: server_cfg.server_no_context_takeover,
-        client_no_context_takeover: server_cfg.client_no_context_takeover,
-    };
+// Validates a server `Sec-WebSocket-Extensions` PMD response against the client's offered extensions (RFC 7692 §7.1).
+//
+// Example:
+//   ext_val = "permessage-deflate; client_max_window_bits=12", offered_extensions = "permessage-deflate; client_max_window_bits"
+//   returns: PerMessageDeflateConfig { client_max_window_bits: 12, .. }, ok = true
+fn validate_pmd_server_response(
+    ext_val:            const u8[:],
+    offered_extensions: const u8[:],
+    client_cfg:         const realtime::PerMessageDeflateConfig&,
+) -> realtime::PerMessageDeflateConfig, bool {
+    let trimmed = ext_val.trim_lws();
+    guard trimmed.len > 0 else { return realtime::PerMessageDeflateConfig { .. }, false; }
+    let _, _, has_comma = trimmed.split_once_unquoted_byte(',');
+    guard !has_comma else { return realtime::PerMessageDeflateConfig { .. }, false; }
 
-    var seen_mask: u8 = 0;
-    var rem = rest_params;
-    var more = has_params;
+    var resp_mask: u8 = 0;
+    let resp_cfg, ok_resp = parse_pmd_element(trimmed, client_cfg, true, resp_mask);
+    guard ok_resp else { return realtime::PerMessageDeflateConfig { .. }, false; }
+
+    var rem = offered_extensions.trim_lws();
+    var more = rem.len > 0;
     while more {
-        let param_raw, next_rem, has_next = rem.split_once_unquoted_byte(';');
-        let param = param_raw.trim_lws();
-        guard param.len > 0 else { return realtime::PerMessageDeflateConfig { .. }, false; }
-        let k_raw, v_raw, has_eq = param.split_once_unquoted_byte('=');
-        guard apply_pmd_param(k_raw.trim_lws(), v_raw.trim_lws(), has_eq, server_cfg, seen_mask, cfg) else {
-            return realtime::PerMessageDeflateConfig { .. }, false;
+        let offer_raw, next_rem, has_next = rem.split_once_unquoted_byte(',');
+        var off_mask: u8 = 0;
+        let off_cfg, ok_off = parse_pmd_element(offer_raw, client_cfg, false, off_mask);
+        if ok_off && is_pmd_response_compatible_with_offer(resp_cfg, resp_mask, off_cfg, off_mask) {
+            var merged = copy(resp_cfg);
+            merged.client_no_context_takeover =
+                resp_cfg.client_no_context_takeover || off_cfg.client_no_context_takeover;
+            return merged, true;
         }
         rem = next_rem;
         more = has_next;
     }
-    return cfg, true;
+    return realtime::PerMessageDeflateConfig { .. }, false;
 }
 
 // ---- WebSocket Handshake Internal Helpers (RFC 6455 / 8441) --------------
@@ -728,7 +879,8 @@ fn drain_ws_session_frames<Stage, FragBuf, OutBuf>(
     out_wire: OutBuf&,
 ) -> i64 {
     var pmd = WsPmdSessionState { .. };
+    var tr = transport_from_fd(conn_fd);
     return drain_ws_session_frames_pmd(
-        conn_fd, ws, stage, in_slice, frag_buf, pmd, out_wire,
+        tr, ws, stage, in_slice, frag_buf, pmd, out_wire,
     );
 }

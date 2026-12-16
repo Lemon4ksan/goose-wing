@@ -58,11 +58,13 @@ fn tls_endpoint_open(cfg: const TlsBackendConfig&) -> TlsEndpoint, TlsBackendSta
 fn tls_endpoint_close(ep: TlsEndpoint&) {
     guard !ep.closed else { return; }
     if ep.active_kind == TlsBackendKind.PureGoose {
+        tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+        defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
         let idx = ep.pure_slot as i64;
         if idx >= 0 && idx < tls_internal::g_pure_tls_slots.len {
             let slot .= tls_internal::g_pure_tls_slots[idx];
             if tls_internal::is_live_pure_slot(slot, ep.pure_gen) {
-                tls_internal::reset_and_wipe_pure_slot(slot);
+                tls_internal::reset_and_wipe_pure_slot_locked(slot);
             }
         }
     } else if ep.native_id > 0 {
@@ -110,6 +112,8 @@ fn tls_endpoint_step_handshake(ep: TlsEndpoint&) -> TlsBackendStatus {
         }
         return st;
     }
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = ep.pure_slot as i64;
     guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return TlsBackendStatus.Closed; }
     let slot .= tls_internal::g_pure_tls_slots[idx];
@@ -160,6 +164,8 @@ fn tls_endpoint_client_sni(ep: const TlsEndpoint&) -> u8[..255] {
         }
         return out;
     }
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = ep.pure_slot as i64;
     guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return out; }
     let slot .= tls_internal::g_pure_tls_slots[idx];
@@ -203,6 +209,8 @@ fn tls_endpoint_selected_alpn(ep: const TlsEndpoint&) -> u8[..255] {
         }
         return out;
     }
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = ep.pure_slot as i64;
     guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return out; }
     let slot .= tls_internal::g_pure_tls_slots[idx];
@@ -218,6 +226,8 @@ fn tls_endpoint_selected_group(ep: const TlsEndpoint&) -> u16 {
         let gid = tls_internal::native_tls_backend_selected_group(ep.native_id);
         return if gid > 0 { gid as u16 } else { 0 };
     }
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = ep.pure_slot as i64;
     guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return 0; }
     let slot .= tls_internal::g_pure_tls_slots[idx];
@@ -273,6 +283,8 @@ fn tls_endpoint_is_established(ep: const TlsEndpoint&) -> bool {
     if ep.active_kind != TlsBackendKind.PureGoose {
         return tls_internal::native_tls_backend_is_established(ep.native_id) != 0;
     }
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = ep.pure_slot as i64;
     guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return false; }
     let slot .= tls_internal::g_pure_tls_slots[idx];
@@ -300,15 +312,73 @@ fn tls_endpoint_shutdown(ep: TlsEndpoint&) -> TlsBackendStatus {
     return tls_internal::pure_endpoint_shutdown(ep);
 }
 
+// Queues an RFC 8446 Section 4.6.3 TLS 1.3 KeyUpdate message and ratchets the TX key.
+fn tls_endpoint_key_update(ep: TlsEndpoint&, request_peer_update: bool = false) -> TlsBackendStatus {
+    guard !ep.closed else { return TlsBackendStatus.Closed; }
+    guard ep.established else { return TlsBackendStatus.HandshakeError; }
+    if ep.active_kind != TlsBackendKind.PureGoose {
+        return tls_internal::native_i32_to_status(
+            tls_internal::native_tls_backend_key_update(ep.native_id, if request_peer_update { 1 } else { 0 }),
+        );
+    }
+    return tls_internal::pure_endpoint_key_update(ep, request_peer_update);
+}
+
+// Returns the last TLS alert code received from or emitted to the peer, or Alert.CloseNotify if none.
+fn tls_endpoint_last_alert(ep: const TlsEndpoint&) -> Alert {
+    guard !ep.closed && ep.active_kind == TlsBackendKind.PureGoose else { return Alert.CloseNotify; }
+    return tls_internal::pure_endpoint_last_alert(ep);
+}
+
+// Reports whether Encrypted Client Hello (ECH) was accepted by the peer.
+fn tls_endpoint_ech_accepted(ep: const TlsEndpoint&) -> bool {
+    guard !ep.closed && ep.active_kind == TlsBackendKind.PureGoose else { return false; }
+    return tls_internal::pure_endpoint_ech_accepted(ep);
+}
+
+// Returns raw ECH retry_configs bytes received by a client after server ECH rejection.
+fn tls_endpoint_ech_retry_configs(ep: const TlsEndpoint&) -> u8[..2048], bool {
+    guard !ep.closed && ep.active_kind == TlsBackendKind.PureGoose else {
+        var empty: u8[..2048] = [];
+        return empty, false;
+    }
+    return tls_internal::pure_endpoint_ech_retry_configs(ep);
+}
+
+// Reports whether TLS 1.3 0-RTT early data was accepted for `ep`.
+fn tls_endpoint_early_data_accepted(ep: const TlsEndpoint&) -> bool {
+    guard !ep.closed && ep.active_kind == TlsBackendKind.PureGoose else { return false; }
+    return tls_internal::pure_endpoint_early_data_accepted(ep);
+}
+
+// Seals 0-RTT early application data on a client endpoint before handshake completion.
+fn tls_endpoint_write_early_data(ep: TlsEndpoint&, plaintext: const u8[:]) -> i64, TlsBackendStatus {
+    guard !ep.closed && ep.active_kind == TlsBackendKind.PureGoose else { return 0, TlsBackendStatus.Unavailable; }
+    return tls_internal::pure_endpoint_write_early_data(ep, plaintext);
+}
+
+// Drains decrypted 0-RTT early application data received on a server endpoint.
+fn tls_endpoint_read_early_data(ep: TlsEndpoint&, dst: u8[:]) -> i64, TlsBackendStatus {
+    guard !ep.closed && ep.active_kind == TlsBackendKind.PureGoose else { return 0, TlsBackendStatus.Unavailable; }
+    return tls_internal::pure_endpoint_read_early_data(ep, dst);
+}
+
 // Reports whether the dynamically loaded OpenSSL runtime supports X25519MLKEM768 (>= 3.5.0).
 fn tls_openssl_supports_mlkem() -> bool {
     return tls_internal::native_tls_openssl_supports_mlkem() != 0;
 }
 
-// Installs explicit 48-byte or 80-byte process-wide OpenSSL session ticket keys for resumption.
+// Installs explicit 48-byte or 80-byte process-wide session ticket keys for OpenSSL and PureGoose resumption.
 fn tls_set_process_ticket_keys(keys: const u8[:]) -> bool {
     guard keys.len == 48 || keys.len == 80 else { return false; }
-    return tls_internal::native_tls_set_process_ticket_keys(keys) != 0;
+    let ok_pure = tls_internal::install_pure_process_ticket_keys(keys);
+    let ok_native = tls_internal::native_tls_set_process_ticket_keys(keys) != 0;
+    return ok_pure || ok_native;
+}
+
+// Rotates the process-wide PureGoose STEK while keeping the previous STEK active during its grace window.
+fn tls_rotate_process_stek() -> bool {
+    return tls_internal::rotate_pure_server_stek();
 }
 
 // Creates a shared refcounted OpenSSL server context with process-wide ticket keys and SNI/ACME dispatch.

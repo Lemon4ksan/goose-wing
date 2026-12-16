@@ -26,10 +26,10 @@ namespace wire = wing_wire;
 
 // ---- 1. Request Serialization ----------------------------------------------
 
-fn format_request_target(
+fn format_request_target<B>(
     req:     const Request&,
     url_val: const core::Url&,
-    out:     u8[..4096]&,
+    out:     B&,
 ) -> bool {
     if req.method == "CONNECT" {
         var host_buf: u8[..280] = [];
@@ -50,14 +50,14 @@ fn format_request_target(
     return true;
 }
 
-fn serialize_h1_request(
+fn serialize_h1_request<B>(
     req:     const Request&,
     url_val: const core::Url&,
-    out:     u8[..4096]&,
+    out:     B&,
 ) -> bool {
     var committed = false;
     defer if !committed { out.clear(); };
-    var target_buf: u8[..4096] = [];
+    var target_buf: u8[>..] = [];
     guard format_request_target(req, url_val, target_buf) else { return false; }
     let has_cl = req.header("Content-Length").len > 0;
     let has_te = req.header("Transfer-Encoding").len > 0;
@@ -521,7 +521,7 @@ fn send_h1_request(
     req:     const Request&,
     url_val: const core::Url&,
 ) -> bool {
-    var req_wire: u8[..4096] = [];
+    var req_wire: u8[>..] = [];
     guard serialize_h1_request(req, url_val, req_wire) else { return false; }
     guard send_all(conn.transport, req_wire[..]) else { return false; }
 
@@ -949,6 +949,40 @@ fn pump_response_body_spill(
     return ok_b, ka;
 }
 
+fn collect_early_hints_entries(
+    entries:   const http::HeaderEntry[:],
+    raw_buf:   const u8[:],
+    spill_raw: const u8[:],
+    out_hints: http::EarlyHintsResponse&,
+) {
+    var tmp_links: http::EarlyHintLink[..8] = [];
+    for &e in entries {
+        let name = http::resolve_entry_name_buf(raw_buf, spill_raw, e);
+        guard name.eq_ascii_fold("link") else { continue; }
+        let val = http::resolve_entry_value_buf(raw_buf, spill_raw, e);
+        tmp_links.clear();
+        if http::parse_link_header(val, tmp_links) {
+            for &lk in tmp_links {
+                guard out_hints.links.try_push(lk) else { break; }
+                out_hints.is_valid = true;
+            }
+        }
+    }
+}
+
+fn collect_early_hints_from_response(
+    resp:      const Response&,
+    spill_ent: const http::HeaderEntry[:],
+    spill_raw: const u8[:],
+    out_hints: http::EarlyHintsResponse&,
+) {
+    guard resp.status_code == rfc::STATUS_EARLY_HINTS else { return; }
+    collect_early_hints_entries(resp.headers.entries[..], resp.headers.raw_buf[..], spill_raw, out_hints);
+    if spill_ent.len > 0 {
+        collect_early_hints_entries(spill_ent, resp.headers.raw_buf[..], spill_raw, out_hints);
+    }
+}
+
 // Executes an end-to-end HTTP/1.1 exchange over a pooled connection with zero heap allocation.
 fn execute_h1_exchange(
     conn:           net::PooledConnection&,
@@ -979,18 +1013,19 @@ fn execute_h1_exchange(
         let is_interim = resp.status_code >= rfc::STATUS_CONTINUE &&
             resp.status_code < rfc::STATUS_OK &&
             resp.status_code != rfc::STATUS_SWITCHING_PROTOCOLS;
-        if is_interim {
-            guard !resp.had_te_cl_conflict &&
-                !http::has_header(resp.headers, "Transfer-Encoding") &&
-                !http::has_header(resp.headers, "Content-Length") else {
-                return false, false;
-            }
-            hdr_buf.compact_wire_buffer(leftover_start);
-            continue;
+        if !is_interim {
+            guard leftover_start >= 0 && leftover_start <= hdr_buf.len else { return false, false; }
+            return pump_response_body(conn, req, resp, hdr_buf[leftover_start..], timeout_ms, max_body_bytes);
         }
-
-        guard leftover_start >= 0 && leftover_start <= hdr_buf.len else { return false, false; }
-        return pump_response_body(conn, req, resp, hdr_buf[leftover_start..], timeout_ms, max_body_bytes);
+        guard !resp.had_te_cl_conflict &&
+            !http::has_header(resp.headers, "Transfer-Encoding") &&
+            !http::has_header(resp.headers, "Content-Length") else {
+            return false, false;
+        }
+        collect_early_hints_from_response(
+            resp, resp.headers.entries[..0], "", resp.early_hints,
+        );
+        hdr_buf.compact_wire_buffer(leftover_start);
     }
     return false, false;
 }
@@ -1026,18 +1061,21 @@ fn execute_h1_exchange_spill(
         let is_interim = resp.status_code >= rfc::STATUS_CONTINUE &&
             resp.status_code < rfc::STATUS_OK &&
             resp.status_code != rfc::STATUS_SWITCHING_PROTOCOLS;
-        if is_interim {
-            guard !resp.had_te_cl_conflict &&
-                !http::has_header_spill(resp.headers, arena, "Transfer-Encoding") &&
-                !http::has_header_spill(resp.headers, arena, "Content-Length") else {
-                return false, false;
-            }
-            hdr_buf.compact_wire_buffer(leftover_start);
-            continue;
+        if !is_interim {
+            guard leftover_start >= 0 && leftover_start <= hdr_buf.len else { return false, false; }
+            return pump_response_body_spill(
+                conn, req, resp, hdr_buf[leftover_start..], timeout_ms, max_body_bytes, arena,
+            );
         }
-
-        guard leftover_start >= 0 && leftover_start <= hdr_buf.len else { return false, false; }
-        return pump_response_body_spill(conn, req, resp, hdr_buf[leftover_start..], timeout_ms, max_body_bytes, arena);
+        guard !resp.had_te_cl_conflict &&
+            !http::has_header_spill(resp.headers, arena, "Transfer-Encoding") &&
+            !http::has_header_spill(resp.headers, arena, "Content-Length") else {
+            return false, false;
+        }
+        collect_early_hints_from_response(
+            resp, arena.spill_entries[..], arena.spill_raw[..], resp.early_hints,
+        );
+        hdr_buf.compact_wire_buffer(leftover_start);
     }
     return false, false;
 }

@@ -133,7 +133,7 @@ fn test_client_ca_and_ssrf_facade() {
 }
 
 fn test_wire_hpack_and_h2_facade() {
-    let _, bad_cap = wire::init_hpack_state(8192, 8192);
+    let _, bad_cap = wire::init_hpack_state(65537, 8192);
     assert(!bad_cap);
     let _, bad_lim = wire::init_hpack_state(4096, 0);
     assert(!bad_lim);

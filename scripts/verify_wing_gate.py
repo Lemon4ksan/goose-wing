@@ -113,9 +113,13 @@ def main() -> int:
                 "red",
             )
             return 1
-    except Exception as exc:
-        print_colored(f"  goose-lit not available ({exc}). Skipping complexity gate.", "yellow")
-        lit_bin = None
+    except (Exception, SystemExit) as exc:
+        print_colored(f"Error: goose-lit not available ({exc}). Failing closed.", "red")
+        return 1
+
+    if not lit_bin or not lit_bin.exists():
+        print_colored("Error: goose-lit binary path is missing. Failing closed.", "red")
+        return 1
 
     # Phase 3: Optional LIT verification script
     if args.lit_script:
@@ -133,7 +137,8 @@ def main() -> int:
                 return 1
             print_colored("  LIT verification passed.", "green")
         else:
-            print_colored(f"  goose-lit runner not available to run {lit_p}.", "yellow")
+            print_colored(f"Error: goose-lit runner not available to run {lit_p}.", "red")
+            return 1
 
     # Phase 4: Optional test suite
     if args.test_suite:

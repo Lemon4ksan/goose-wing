@@ -101,6 +101,7 @@ struct QuicMpPathSlot {
     rx_recv_ranges:          AckInterval[..64]    = [],
     rx_min_tracked_pn:       u64                  = 0,
     rx_has_min_tracked_pn:   bool                 = false,
+    largest_recv_time_us:    u64                  = 0,
     needs_ack:               bool                 = false,
     tx_largest_sent_pn:      u64                  = 0,
     tx_has_sent:             bool                 = false,
@@ -115,6 +116,12 @@ struct QuicMpPathSlot {
     bytes_rx:                u64                  = 0,
     pacer:                   Pacer                = Pacer { .. },
     phase_highest_pn:        u64                  = 0,
+    phase_lowest_pn:         u64                  = 0,
+    has_phase_lowest_pn:     bool                 = false,
+    bounds_key_gen:          u64                  = 0,
+    tx_phase_lowest_pn:      u64                  = 0,
+    tx_has_phase_lowest_pn:  bool                 = false,
+    tx_key_phase_gen:        u64                  = 0,
 }
 
 struct QuicMpPathRange {
@@ -546,9 +553,15 @@ fn mp_record_path_tx_packet(
     size_bytes:    u64,
     ack_eliciting: bool,
     now_us:        u64,
+    tx_key_gen:    u64 = 0,
 ) {
     slot.bytes_tx = core::add_sat_u64(slot.bytes_tx, size_bytes);
     slot.tx_encrypted_packets = core::add_sat_u64(slot.tx_encrypted_packets, 1);
+    if !slot.tx_has_phase_lowest_pn || slot.tx_key_phase_gen != tx_key_gen {
+        slot.tx_key_phase_gen = tx_key_gen;
+        slot.tx_phase_lowest_pn = pn;
+        slot.tx_has_phase_lowest_pn = true;
+    }
     let was_empty = slot.tx_sent_packets.len == 0;
     slot.tx_has_sent = true;
     if pn > slot.tx_largest_sent_pn || was_empty {
@@ -630,7 +643,12 @@ fn mp_match_ack_ranges_in_path(
     return any_ack_el;
 }
 
-fn mp_apply_path_ack(slot: QuicMpPathSlot&, ack_frame: const AckFrame&, now_us: u64) -> bool {
+fn mp_apply_path_ack(
+    slot:          QuicMpPathSlot&,
+    ack_frame:     const AckFrame&,
+    now_us:        u64,
+    ack_delay_exp: u64 = 3,
+) -> bool {
     var ranges: AckInterval[..65] = [];
     guard parse_and_validate_ack_bounds(
         slot.tx_has_sent, slot.tx_largest_sent_pn, slot.tx_skipped_pns, ack_frame, ranges,
@@ -641,7 +659,8 @@ fn mp_apply_path_ack(slot: QuicMpPathSlot&, ack_frame: const AckFrame&, now_us: 
     var latest_rtt_us = 0 as u64;
     let any_ack_el = mp_match_ack_ranges_in_path(slot, ranges, now_us, acked_bytes, latest_rtt_us);
     if any_ack_el && latest_rtt_us > 0 {
-        let ack_delay_us = core::mul_sat_u64(ack_frame.ack_delay, 8);
+        let exp = (if ack_delay_exp <= 20 { ack_delay_exp } else { 3 }) as u32;
+        let ack_delay_us = core::shl_sat_u64(ack_frame.ack_delay, exp);
         update_rtt(slot.rtt, latest_rtt_us, ack_delay_us, true, now_us);
     }
     if acked_bytes > 0 {
@@ -675,6 +694,10 @@ fn mp_detect_lost_path_packets(slot: QuicMpPathSlot&, now_us: u64) -> bool {
     }
     slot.tx_sent_packets.resize(write_idx, SentPacketMeta { .. });
     slot.bytes_in_flight = rem_in_flight;
+    if any_lost {
+        let reduced = core::mul_sat_u64(slot.cwnd_bytes, 7) / 10;
+        slot.cwnd_bytes = max(reduced, 2400);
+    }
     return any_lost;
 }
 

@@ -238,6 +238,7 @@ fn test_reverse_proxy_hop_by_hop_sanitization() {
 
 fn test_h2_continuation_flood_and_interleaving() {
     var conn = http2::new_h2_connection(0);
+    conn.is_server = true;
 
     // 1. Initial HEADERS frame on stream 1 without END_HEADERS
     let h_hdr = http2::FrameHeader {
@@ -264,6 +265,7 @@ fn test_h2_continuation_flood_and_interleaving() {
 
     // 3. Reset connection: Interleaved DATA frame on stream 1 -> ProtocolError
     var conn_data = http2::new_h2_connection(0);
+    conn_data.is_server = true;
     let _ = http2::on_ingress_frame_header(conn_data, h_hdr, 0);
     let data_hdr = http2::FrameHeader {
         length:     64,
@@ -277,6 +279,7 @@ fn test_h2_continuation_flood_and_interleaving() {
 
     // 4. Reset connection: CONTINUATION on wrong stream ID (stream 3 instead of 1) -> ProtocolError
     var conn_mismatch = http2::new_h2_connection(0);
+    conn_mismatch.is_server = true;
     let _ = http2::on_ingress_frame_header(conn_mismatch, h_hdr, 0);
     let cont_bad_sid = http2::FrameHeader {
         length:     64,
@@ -302,6 +305,7 @@ fn test_h2_continuation_flood_and_interleaving() {
 
     // 6. CONTINUATION flood DoS (CVE-2024-27983): Send 16 allowed, 17th triggers EnhanceYourCalm
     var conn_flood = http2::new_h2_connection(0);
+    conn_flood.is_server = true;
     let _ = http2::on_ingress_frame_header(conn_flood, h_hdr, 0);
     for _ in 16 {
         let cont_ok = http2::FrameHeader {
@@ -325,6 +329,7 @@ fn test_h2_continuation_flood_and_interleaving() {
 
     // 7. Cumulative header block size DoS limit (> 8192 bytes)
     var conn_size = http2::new_h2_connection(0);
+    conn_size.is_server = true;
     let big_h_hdr = http2::FrameHeader {
         length:     8000,
         frame_type: rfc::H2_FRAME_HEADERS,
@@ -392,6 +397,7 @@ fn test_h2_dos_and_stream_parity() {
 
     // 3. Client stream parity: Client HEADERS on even stream ID (stream 2) -> ProtocolError
     var conn_parity = http2::new_h2_connection(0);
+    conn_parity.is_server = true;
     let even_hdr = http2::FrameHeader {
         length:     32,
         frame_type: rfc::H2_FRAME_HEADERS,
@@ -918,6 +924,23 @@ fn test_live_digest_auth_and_cookies() {
 
 // ---- 3. Live RFC 9111 HTTP Cache Revalidation (200 -> Hit -> 304) ----------
 
+struct CacheRevalTarget {
+    srv_fd:  i64 = -1,
+    sink_fd: i64 = -1,
+}
+
+thread_fn cache_reval_server_worker(cfg: CacheRevalTarget) {
+    var rx: u8[4096] = [0; 4096];
+    let n = net::tcp_recv_slice(cfg.srv_fd, rx[..], 5000);
+    guard n > 0 else { return; }
+    if cfg.sink_fd > 0 {
+        let _ = net::tcp_send(cfg.sink_fd, rx[..n]);
+    }
+    let wire_304 =
+        "HTTP/1.1 304 Not Modified\r\nETag: \"v42\"\r\nCache-Control: max-age=60\r\nX-Cache-Freshened: true\r\n\r\n";
+    let _ = net::tcp_send(cfg.srv_fd, wire_304);
+}
+
 fn test_live_http_cache_revalidation() {
     let srv_lfd = net::tcp_listen("127.0.0.1", 0);
     assert(srv_lfd > 0);
@@ -983,18 +1006,20 @@ fn test_live_http_cache_revalidation() {
 
     // Step 3 (t = 1025s, past max-age=10): Stale -> sends conditional `If-None-Match: "v42"` over live socket,
     // receives `304 Not Modified`, and synthesizes freshened 200 OK with cached body + new headers!
-    var wire_304: u8[..512] = [];
-    wire_304.append("HTTP/1.1 304 Not Modified\r\nETag: \"v42\"\r\nCache-Control: max-age=60\r\nX-Cache-Freshened: true\r\n\r\n");
-    assert(net::tcp_send(s_fd, wire_304[..]) == wire_304.len);
+    let cap_c = net::tcp_connect("127.0.0.1", srv_port, 200);
+    let cap_s = net::tcp_accept(srv_lfd, 200);
+    assert(cap_c > 0 && cap_s > 0);
+    let t_reval = thread_spawn(cache_reval_server_worker, CacheRevalTarget { srv_fd: s_fd, sink_fd: cap_c });
     g_e2e_client.virtual_clock_us = 1025000000;
     let resp3, err3 = client::execute_request(g_e2e_client, req1);
+    let _ = thread_wait(t_reval);
     assert(http::ok(err3) && resp3.status_code == 200);
     assert(resp3.body[..] == "CACHED_LIVE_PAYLOAD_V42");
     assert(resp3.header("x-cache-freshened") == "true");
 
     // Verify the conditional request sent over `s_fd` against `accept_and_serve_one_e2e` (`handle_cacheable_resource`)!
     var req3_wire: u8[..1024] = [];
-    let n_r3 = net::tcp_recv(s_fd, req3_wire, 1024, 200);
+    let n_r3 = net::tcp_recv(cap_s, req3_wire, 1024, 200);
     assert(n_r3 > 0 && find_subslice(req3_wire[..n_r3], "If-None-Match: \"v42\"") >= 0);
 
     let v_c = net::tcp_connect("127.0.0.1", srv_port, 200);
@@ -1007,6 +1032,8 @@ fn test_live_http_cache_revalidation() {
     assert(n_s304 > 0 && find_subslice(srv_304[..n_s304], "304 Not Modified") >= 0);
 
     net::tcp_close(v_c);
+    net::tcp_close(cap_c);
+    net::tcp_close(cap_s);
     net::tcp_close(c_fd);
     net::tcp_close(s_fd);
     net::tcp_close(srv_lfd);
@@ -1186,6 +1213,7 @@ fn test_live_reverse_proxy_failover() {
     let live_port = net::tcp_getsockname_port(live_lfd);
 
     g_e2e_proxy = proxy::new_reverse_proxy(proxy::LbPolicy.RoundRobin);
+    g_e2e_proxy.config.max_retries = 0;
     g_e2e_proxy.cluster.max_fails = 1;
     assert(g_e2e_proxy.cluster.add_upstream_target("127.0.0.1", dead_port, 1));
     assert(g_e2e_proxy.cluster.add_upstream_target("127.0.0.1", live_port, 1));

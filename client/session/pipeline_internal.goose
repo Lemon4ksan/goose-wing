@@ -466,7 +466,6 @@ fn dispatch_client_egress_stage(
             enable_dict:     session.enable_compression_dict,
             auto_decompress: session.auto_decompress,
         };
-        ingest_session_dictionary_response(session, is_https, origin_buf[..], out_resp, out_arena);
         return stage_client_alt_svc(
             out_resp,
             current_url,
@@ -492,6 +491,7 @@ fn dispatch_client_egress_stage(
             session.cache,
             session.enable_cache,
             out_arena,
+            ctx.cache_taint,
         );
     }
     if stage_id == wire::STAGE_ID_CLI_OUT_REDIRECT {
@@ -757,7 +757,9 @@ fn execute_single_client_hop_iteration<UserStage>(
 
     var hop_reval_idx = if ctx.redirect_count == 0 { cache_revalidate_idx } else { -1 };
     let cache_lookup_on = wire::is_ingress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_IN_CACHE_LOOKUP);
-    if ctx.redirect_count > 0 && cache_lookup_on {
+    let taint_blocks_cache = ctx.cache_taint.saw_no_store ||
+        (session.cache.options.shared && ctx.cache_taint.saw_private);
+    if ctx.redirect_count > 0 && cache_lookup_on && !taint_blocks_cache {
         let v_redir_cache, r_idx = stage_cache_lookup(
             req, current_url.href[..], cache_ts.now_sec, ctx.headers, resp,
             session.cache, session.enable_cache, ctx.current_method[..],
@@ -790,6 +792,11 @@ fn execute_single_client_hop_iteration<UserStage>(
         return true;
     }
 
+    let final_dur_us = core::sub_sat_i64(client::effective_clock_us(session), hop_start_us);
+    let is_redir_follow = match post_v { FollowRedirect => true, _ => false };
+    if is_redir_follow {
+        ctx.redirect_us = core::add_sat_i64(ctx.redirect_us, final_dur_us);
+    }
     return resolve_client_verdict_outcome(post_v, resp, hop_err, "aborted by client egress stage");
 }
 

@@ -443,7 +443,7 @@ inline fn quic_table_insert_stream(
 }
 
 inline fn sweep_retired_contiguous_ordinals(tbl: quic::QuicStreamTable&, stype: i64) {
-    while true {
+    loop {
         let target_id = core::shl_sat_u64(tbl.retired_contiguous_ord[stype], 2) | (stype as u64);
         var found_idx: i64 = -1;
         for i in tbl.evicted_closed_ids.len {

@@ -29,12 +29,18 @@ _Static_assert(offsetof(wing_bytes_mut, len) == sizeof(uint8_t *), "wing_bytes_m
 
 #if defined(__linux__)
 #include <unistd.h>
+#include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <poll.h>
 #include <time.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <linux/sockios.h>
+#include <linux/ethtool.h>
 #include <errno.h>
 
 #ifndef SOL_TCP
@@ -76,6 +82,9 @@ _Static_assert(offsetof(wing_bytes_mut, len) == sizeof(uint8_t *), "wing_bytes_m
 #ifndef TLS_CIPHER_AES_GCM_256
 #define TLS_CIPHER_AES_GCM_256 52
 #endif
+#ifndef TLS_CIPHER_CHACHA20_POLY1305
+#define TLS_CIPHER_CHACHA20_POLY1305 54
+#endif
 
 #ifndef TLS_OFFLOAD_SW
 #define TLS_OFFLOAD_SW 1
@@ -101,6 +110,92 @@ struct wing_tls_crypto_info_aes_gcm_256 {
     uint8_t salt[4];
     uint8_t rec_seq[8];
 };
+
+struct wing_tls_crypto_info_chacha20_poly1305 {
+    uint16_t version;
+    uint16_t cipher_type;
+    uint8_t iv[12];
+    uint8_t key[32];
+    uint8_t rec_seq[8];
+};
+
+int32_t wing_smartnic_has_device_offload(void) {
+#if defined(ETHTOOL_GFEATURES) && defined(ETHTOOL_GSTRINGS) && defined(ETH_SS_FEATURES)
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s < 0) {
+        return 0;
+    }
+    struct if_nameindex *ifs = if_nameindex();
+    if (ifs == NULL) {
+        close(s);
+        return 0;
+    }
+    int32_t found = 0;
+    for (size_t k = 0; ifs[k].if_index != 0 && ifs[k].if_name != NULL && !found; ++k) {
+        struct ifreq ifr;
+        memset(&ifr, 0, sizeof(ifr));
+        snprintf(ifr.ifr_name, IFNAMSIZ, "%s", ifs[k].if_name);
+        if (ioctl(s, SIOCGIFFLAGS, &ifr) < 0 || (ifr.ifr_flags & IFF_UP) == 0 || (ifr.ifr_flags & IFF_LOOPBACK) != 0) {
+            continue;
+        }
+        struct {
+            struct ethtool_sset_info hdr;
+            uint32_t count;
+        } sset;
+        memset(&sset, 0, sizeof(sset));
+        sset.hdr.cmd = ETHTOOL_GSSET_INFO;
+        sset.hdr.sset_mask = 1ULL << ETH_SS_FEATURES;
+        ifr.ifr_data = (char *)&sset;
+        if (ioctl(s, SIOCETHTOOL, &ifr) < 0 || sset.hdr.sset_mask == 0 || sset.count == 0 || sset.count > 4096) {
+            continue;
+        }
+        size_t str_sz = sizeof(struct ethtool_gstrings) + (size_t)sset.count * ETH_GSTRING_LEN;
+        struct ethtool_gstrings *gstrs = (struct ethtool_gstrings *)calloc(1, str_sz);
+        if (gstrs == NULL) {
+            continue;
+        }
+        gstrs->cmd = ETHTOOL_GSTRINGS;
+        gstrs->string_set = ETH_SS_FEATURES;
+        gstrs->len = sset.count;
+        ifr.ifr_data = (char *)gstrs;
+        int feat_idx = -1;
+        if (ioctl(s, SIOCETHTOOL, &ifr) >= 0) {
+            for (uint32_t i = 0; i < gstrs->len; ++i) {
+                const char *name = (const char *)(gstrs->data + (size_t)i * ETH_GSTRING_LEN);
+                if (strncmp(name, "tls-hw-tx-offload", ETH_GSTRING_LEN) == 0) {
+                    feat_idx = (int)i;
+                    break;
+                }
+            }
+        }
+        free(gstrs);
+        if (feat_idx < 0) {
+            continue;
+        }
+        uint32_t blocks = (sset.count + 31U) / 32U;
+        size_t gf_sz = sizeof(struct ethtool_gfeatures) + (size_t)blocks * sizeof(struct ethtool_get_features_block);
+        struct ethtool_gfeatures *gf = (struct ethtool_gfeatures *)calloc(1, gf_sz);
+        if (gf != NULL) {
+            gf->cmd = ETHTOOL_GFEATURES;
+            gf->size = blocks;
+            ifr.ifr_data = (char *)gf;
+            if (ioctl(s, SIOCETHTOOL, &ifr) >= 0) {
+                uint32_t w = (uint32_t)feat_idx / 32U;
+                uint32_t b = (uint32_t)feat_idx % 32U;
+                if (w < gf->size && (gf->features[w].active & (1U << b)) != 0U) {
+                    found = 1;
+                }
+            }
+            free(gf);
+        }
+    }
+    if_freenameindex(ifs);
+    close(s);
+    return found;
+#else
+    return 0;
+#endif
+}
 
 int32_t wing_smartnic_probe_ktls(void) {
     int s = socket(AF_INET, SOCK_STREAM, 0);
@@ -170,6 +265,26 @@ int32_t wing_smartnic_set_hardware_tls(int64_t fd, int32_t is_tx, uint16_t versi
         __builtin_memcpy(info.iv, iv.data, iv_copy_len);
         __builtin_memcpy(info.key, key.data, 32);
         __builtin_memcpy(info.salt, salt.data, 4);
+        __builtin_memcpy(info.rec_seq, rec_seq.data, 8);
+
+        int rc = setsockopt((int)fd, SOL_TLS, opt, &info, sizeof(info));
+        int err = (rc < 0) ? -errno : 0;
+        wing_zeroize_mem(&info, sizeof(info));
+        return err;
+    } else if (cipher_type == TLS_CIPHER_CHACHA20_POLY1305 && fd >= 0 && key.data != NULL && key.len == 32 &&
+               iv.data != NULL && rec_seq.data != NULL && rec_seq.len >= 8 &&
+               (iv.len >= 12 || (iv.len >= 8 && salt.data != NULL && salt.len >= 4))) {
+        struct wing_tls_crypto_info_chacha20_poly1305 info;
+        __builtin_memset(&info, 0, sizeof(info));
+        info.version = version;
+        info.cipher_type = cipher_type;
+        if (iv.len >= 12) {
+            __builtin_memcpy(info.iv, iv.data, 12);
+        } else {
+            __builtin_memcpy(info.iv, salt.data, 4);
+            __builtin_memcpy(info.iv + 4, iv.data, 8);
+        }
+        __builtin_memcpy(info.key, key.data, 32);
         __builtin_memcpy(info.rec_seq, rec_seq.data, 8);
 
         int rc = setsockopt((int)fd, SOL_TLS, opt, &info, sizeof(info));
@@ -326,30 +441,19 @@ int32_t wing_smartnic_send_record(int64_t fd, wing_bytes_ro src, uint8_t record_
 }
 
 #elif defined(_WIN32)
-#include <winsock2.h>
-#include <windows.h>
 
-// Windows SmartNIC & Hardware Chimney Offload probing
-int32_t wing_smartnic_probe(void) {
-    WSADATA wsa_data;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0) {
-        return -1;
-    }
-    SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED);
-    if (s == INVALID_SOCKET) {
-        WSACleanup();
-        return -1;
-    }
-    closesocket(s);
-    WSACleanup();
-    return 0;
-}
+#ifndef ENOSYS
+#define ENOSYS 38
+#endif
 
-int32_t wing_smartnic_probe_ktls(void) { return -1; }
+// Windows has no kernel-mode kTLS / SmartNIC offload shim; return -ENOSYS honestly.
+int32_t wing_smartnic_probe(void) { return -ENOSYS; }
+int32_t wing_smartnic_has_device_offload(void) { return 0; }
+int32_t wing_smartnic_probe_ktls(void) { return -ENOSYS; }
 
 int32_t wing_smartnic_enable_ktls(int64_t fd) {
     (void)fd;
-    return -1;
+    return -ENOSYS;
 }
 
 int32_t wing_smartnic_set_hardware_tls(int64_t fd, int32_t is_tx, uint16_t version, uint16_t cipher_type,
@@ -362,7 +466,7 @@ int32_t wing_smartnic_set_hardware_tls(int64_t fd, int32_t is_tx, uint16_t versi
     (void)iv;
     (void)salt;
     (void)rec_seq;
-    return -1;
+    return -ENOSYS;
 }
 
 int32_t wing_smartnic_recv_record(int64_t fd, wing_bytes_mut dst, wing_bytes_mut out_rt) {
@@ -371,7 +475,7 @@ int32_t wing_smartnic_recv_record(int64_t fd, wing_bytes_mut dst, wing_bytes_mut
     if (out_rt.data != NULL && out_rt.len > 0) {
         out_rt.data[0] = 0;
     }
-    return -1;
+    return -ENOSYS;
 }
 
 int32_t wing_smartnic_recv_record_timeout(int64_t fd, wing_bytes_mut dst, wing_bytes_mut out_rt, uint32_t timeout_ms) {
@@ -383,7 +487,7 @@ int32_t wing_smartnic_send_record(int64_t fd, wing_bytes_ro src, uint8_t record_
     (void)fd;
     (void)src;
     (void)record_type;
-    return -1;
+    return -ENOSYS;
 }
 
 #else
@@ -393,6 +497,7 @@ int32_t wing_smartnic_send_record(int64_t fd, wing_bytes_ro src, uint8_t record_
 #endif
 
 int32_t wing_smartnic_probe(void) { return -ENOSYS; }
+int32_t wing_smartnic_has_device_offload(void) { return 0; }
 int32_t wing_smartnic_probe_ktls(void) { return -ENOSYS; }
 int32_t wing_smartnic_enable_ktls(int64_t fd) {
     (void)fd;

@@ -265,11 +265,8 @@ fn test_pipelining_chunked_and_smuggling() {
     let _, _ = core::write(ring, "lo\r\n6;ext=1\r\n world\r\n0\r\n\r\n");
     let h_full, ok_full, _ = h1::serve_ring_pipelined(router, ring, noop, handler, out);
     let pc, _, sc = h1::parse_response_view(out[..], false);
-    var dec_buf: u8[..64] = [];
-    let dec_n, dec_st = h1::decode_chunked_body(pc.body, dec_buf);
     let chunk_ok = h_part == 0 && ok_part && h_full == 1 && ok_full &&
-        sc == h1::ParseStatus.Complete && dec_st == h1::ParseStatus.Complete &&
-        dec_n == pc.body.len && dec_buf[..] == "hello world";
+        sc == h1::ParseStatus.Complete && pc.body == "hello world";
 
     // 3. RFC 9112 smuggling & invalid wire rejections + overflow rollback
     let smuggle_te_cl = "POST /echo HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n";

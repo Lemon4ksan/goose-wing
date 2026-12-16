@@ -80,6 +80,25 @@ fn set_response_content_digest(res: Response&, alg: const u8[:] = "sha-256") -> 
     return true;
 }
 
+// Computes and attaches RFC 9530 Repr-Digest header to Response from the full selected representation.
+fn set_response_repr_digest_for(
+    res:       Response&,
+    full_repr: const u8[:],
+    alg:       const u8[:] = "sha-256",
+) -> bool {
+    var field_val: u8[..128] = [];
+    guard format_digest_field_value(alg, full_repr, field_val) else { return false; }
+    res.set_header(rfc::HEADER_REPR_DIGEST, field_val[..]);
+    return true;
+}
+
+// Computes and attaches RFC 9530 Repr-Digest header to Response.
+// Rejects 206 Partial Content where `res.body` is only a range (use `set_response_repr_digest_for`).
+fn set_response_repr_digest(res: Response&, alg: const u8[:] = "sha-256") -> bool {
+    guard res.status_code != 206 else { return false; }
+    return set_response_repr_digest_for(res, res.body[..], alg);
+}
+
 // ---- Verification Logic --------------------------------------------------
 
 // Verifies a raw RFC 9530 Content-Digest or Repr-Digest header value against message data.
@@ -149,7 +168,31 @@ fn verify_response_repr_digest_spill(res: const Response&, arena: const Overflow
     return verify_digest_field(combined[..], res.body[..]);
 }
 
-// Verifies request Repr-Digest if present and attaches Response Content-Digest when requested via Want-*-Digest.
+inline fn select_wanted_digest_alg(
+    want_hdr:    const u8[:],
+    default_alg: const u8[:],
+) -> const u8[:], bool {
+    var w_256: i64 = -1;
+    var w_512: i64 = -1;
+    guard http_internal::accumulate_want_digest_weights(want_hdr, w_256, w_512) else {
+        return "", false;
+    }
+    if w_512 == 0 && w_256 == 0 {
+        return "", true;
+    }
+    if w_512 > 0 && w_512 >= w_256 {
+        return rfc::DIGEST_ALG_SHA512, true;
+    }
+    if w_256 > 0 {
+        return rfc::DIGEST_ALG_SHA256, true;
+    }
+    if w_256 == 0 || w_512 == 0 {
+        return "", true;
+    }
+    return default_alg, true;
+}
+
+// Verifies request Repr-Digest if present and attaches Content-Digest / Repr-Digest per Want-*-Digest.
 fn apply_response_digest_if_wanted(
     req:         const Request&,
     res:         Response&,
@@ -158,42 +201,25 @@ fn apply_response_digest_if_wanted(
     if req.has_header(rfc::HEADER_REPR_DIGEST) {
         guard verify_request_repr_digest(req) else { return false; }
     }
-    let has_wcd = req.has_header(rfc::HEADER_WANT_CONTENT_DIGEST);
-    let has_wrd = req.has_header(rfc::HEADER_WANT_REPR_DIGEST);
-    if !has_wcd && !has_wrd {
-        return true;
-    }
-
-    var w_256: i64 = -1;
-    var w_512: i64 = -1;
-    if has_wcd {
+    if req.has_header(rfc::HEADER_WANT_CONTENT_DIGEST) {
         var comb_cd: u8[..1024] = [];
-        guard req.headers.get_combined(rfc::HEADER_WANT_CONTENT_DIGEST, comb_cd, 1024) &&
-              http_internal::accumulate_want_digest_weights(comb_cd[..], w_256, w_512) else {
-            return true;
+        if req.headers.get_combined(rfc::HEADER_WANT_CONTENT_DIGEST, comb_cd, 1024) {
+            let alg, ok = select_wanted_digest_alg(comb_cd[..], default_alg);
+            if ok && alg.len > 0 {
+                guard set_response_content_digest(res, alg) else { return false; }
+            }
         }
     }
-    if has_wrd {
+    if req.has_header(rfc::HEADER_WANT_REPR_DIGEST) && res.status_code != 206 {
         var comb_rd: u8[..1024] = [];
-        guard req.headers.get_combined(rfc::HEADER_WANT_REPR_DIGEST, comb_rd, 1024) &&
-              http_internal::accumulate_want_digest_weights(comb_rd[..], w_256, w_512) else {
-            return true;
+        if req.headers.get_combined(rfc::HEADER_WANT_REPR_DIGEST, comb_rd, 1024) {
+            let alg, ok = select_wanted_digest_alg(comb_rd[..], default_alg);
+            if ok && alg.len > 0 {
+                guard set_response_repr_digest(res, alg) else { return false; }
+            }
         }
     }
-
-    if w_512 == 0 && w_256 == 0 {
-        return true;
-    }
-    if w_512 > 0 && w_512 >= w_256 {
-        return set_response_content_digest(res, rfc::DIGEST_ALG_SHA512);
-    }
-    if w_256 > 0 {
-        return set_response_content_digest(res, rfc::DIGEST_ALG_SHA256);
-    }
-    if w_256 == 0 || w_512 == 0 {
-        return true;
-    }
-    return set_response_content_digest(res, default_alg);
+    return true;
 }
 
 fn apply_response_digest_if_wanted(req: const Request&, res: Response&) -> bool {

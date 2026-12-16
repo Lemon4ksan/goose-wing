@@ -99,7 +99,13 @@ struct PnSpaceState {
     prev_aead_key:                 u8[..32]              = [],
     prev_aead_iv:                  u8[..12]              = [],
     has_prev_keys:                 bool                  = false,
+    largest_recv_time_us:          u64                   = 0,
     phase_highest_pn:              u64                   = 0,
+    phase_lowest_pn:               u64                   = 0,
+    has_phase_lowest_pn:           bool                  = false,
+    bounds_key_gen:                u64                   = 0,
+    prev_keys_discard_us:          u64                   = 0,
+    key_update_count:              u64                   = 0,
     aead_encrypted_packets:        u64                   = 0,
     min_tracked_pn:                u64                   = 0,
     has_min_tracked_pn:            bool                  = false,
@@ -147,6 +153,11 @@ fn install_keys(
     space.min_tracked_pn = 0;
     space.has_min_tracked_pn = false;
     space.phase_highest_pn = 0;
+    space.phase_lowest_pn = 0;
+    space.has_phase_lowest_pn = false;
+    space.bounds_key_gen = 0;
+    space.prev_keys_discard_us = 0;
+    space.key_update_count = 0;
     space.aead_encrypted_packets = 0;
     return true;
 }

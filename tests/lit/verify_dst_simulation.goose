@@ -715,7 +715,7 @@ fn run_quic_h3_dst_scenario(world: net::DstWorld&, ep_c: u16, ep_s: u16) {
                 for k in seg_count {
                     if srv_got_seg[k] { mask_b = mask_b | ((1 as u8) << (k as u8)); }
                 }
-                let ack_pkt: u8[2] = [0xAC, mask_b];
+                let ack_pkt: u8[4] = [0xAC, mask_b, mask_b ^ 0x5A, mask_b ^ 0xFF];
                 let _ = net::dst_udp_send(world, uid, net::DstDir.BToA, ack_pkt[..]);
             }
         }
@@ -725,7 +725,8 @@ fn run_quic_h3_dst_scenario(world: net::DstWorld&, ep_c: u16, ep_s: u16) {
         loop {
             let n, _, _, ok_a = net::dst_udp_recv(world, uid, net::DstDir.BToA, dgram_buf[..]);
             if !ok_a { break; }
-            if n == 2 && dgram_buf[0] == 0xAC {
+            if n == 4 && dgram_buf[0] == 0xAC &&
+                dgram_buf[2] == (dgram_buf[1] ^ 0x5A) && dgram_buf[3] == (dgram_buf[1] ^ 0xFF) {
                 let mask_b = dgram_buf[1];
                 for k in seg_count {
                     if (mask_b & ((1 as u8) << (k as u8))) != 0 {

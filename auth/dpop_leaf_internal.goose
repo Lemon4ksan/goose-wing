@@ -5,6 +5,8 @@
 namespace wing_auth_internal;
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto.bignum.ec;
 import json;
 import core;
 import rfc.http;
@@ -14,12 +16,27 @@ import .internal;
 namespace auth = wing_auth;
 namespace core = wing_core;
 
-const MAX_DPOP_PROOF_LEN: i64 = 4096;
+const MAX_DPOP_PROOF_LEN: i64 = 8192;
+
+inline fn dpop_ec_curve_coord_len(crv: const u8[:]) -> i64 {
+    if crv == "P-256" { return 32; }
+    if crv == "P-384" { return 48; }
+    if crv == "P-521" { return 66; }
+    return 0;
+}
+
+inline fn is_valid_dpop_ec_coords(crv: const u8[:], x: const u8[:], y: const u8[:]) -> bool {
+    if crv == "P-256" { return is_valid_jwk_ec_p256_coords(x, y); }
+    if crv == "P-384" { return is_valid_jwk_ec_p384_coords(x, y); }
+    if crv == "P-521" { return is_valid_jwk_ec_p521_coords(x, y); }
+    return false;
+}
 
 fn validate_dpop_jwk_params(info: const auth::DPoPJwkInfo&) -> bool {
     let no_rsa = info.n.len == 0 && info.e.len == 0;
     let is_okp_shape = info.crv[..] == "Ed25519" && info.x.len > 0 && info.y.len == 0 && no_rsa;
-    let is_ec_shape = info.crv[..] == "P-256" && info.x.len > 0 && info.y.len > 0 && no_rsa;
+    let ec_coord_len = dpop_ec_curve_coord_len(info.crv[..]);
+    let is_ec_shape = ec_coord_len > 0 && info.x.len > 0 && info.y.len > 0 && no_rsa;
     let is_rsa_shape = info.crv.len == 0 && info.n.len > 0 && info.e.len > 0 && info.x.len == 0 && info.y.len == 0;
     if info.kty[..] == "OKP" {
         guard is_okp_shape && info.x[..].index_of_byte('=') == -1 else { return false; }
@@ -29,11 +46,11 @@ fn validate_dpop_jwk_params(info: const auth::DPoPJwkInfo&) -> bool {
     if info.kty[..] == "EC" {
         guard is_ec_shape else { return false; }
         guard info.x[..].index_of_byte('=') == -1 && info.y[..].index_of_byte('=') == -1 else { return false; }
-        var decoded_x: u8[..64] = [];
-        var decoded_y: u8[..64] = [];
+        var decoded_x: u8[..96] = [];
+        var decoded_y: u8[..96] = [];
         guard core::base64url_decode(info.x[..], decoded_x) else { return false; }
         guard core::base64url_decode(info.y[..], decoded_y) else { return false; }
-        return is_valid_jwk_ec_p256_coords(decoded_x[..], decoded_y[..]);
+        return is_valid_dpop_ec_coords(info.crv[..], decoded_x[..], decoded_y[..]);
     }
     if info.kty[..] == "RSA" {
         guard is_rsa_shape else { return false; }
@@ -207,6 +224,12 @@ fn is_dpop_alg_jwk_compatible(alg: const u8[:], info: const auth::DPoPJwkInfo&) 
     if alg == "ES256" {
         return info.kty[..] == "EC" && info.crv[..] == "P-256";
     }
+    if alg == "ES384" {
+        return info.kty[..] == "EC" && info.crv[..] == "P-384";
+    }
+    if alg == "ES512" {
+        return info.kty[..] == "EC" && info.crv[..] == "P-521";
+    }
     if alg == "RS256" || alg == "RS384" || alg == "RS512" ||
        alg == "PS256" || alg == "PS384" || alg == "PS512" {
         return info.kty[..] == "RSA";
@@ -295,6 +318,44 @@ fn verify_dpop_signature(signing_input: const u8[:], sig_b64: const u8[:], pub_k
     return core::ed25519_verify(pub_key, signing_input, sig_arr);
 }
 
+inline fn verify_dpop_ec_sig_with_jwk(
+    signing_input: const u8[:],
+    sig_b64:       const u8[:],
+    alg:           const u8[:],
+    jwk_info:      const auth::DPoPJwkInfo&,
+) -> bool {
+    let want_crv = if alg == "ES256" { "P-256" } else if alg == "ES384" { "P-384" } else { "P-521" };
+    let coord_len = dpop_ec_curve_coord_len(want_crv);
+    guard jwk_info.kty[..] == "EC" && jwk_info.crv[..] == want_crv && coord_len > 0 else { return false; }
+    guard jwk_info.x[..].index_of_byte('=') == -1 && jwk_info.y[..].index_of_byte('=') == -1 else { return false; }
+    var decoded_x: u8[..96] = [];
+    var decoded_y: u8[..96] = [];
+    guard core::base64url_decode(jwk_info.x[..], decoded_x) && decoded_x.len == coord_len else { return false; }
+    guard core::base64url_decode(jwk_info.y[..], decoded_y) && decoded_y.len == coord_len else { return false; }
+    var pub_pt: u8[..133] = [];
+    pub_pt.push(0x04);
+    guard pub_pt.try_append(decoded_x[..]) && pub_pt.try_append(decoded_y[..]) else { return false; }
+    var sig_bytes: u8[..192] = [];
+    guard core::base64url_decode(sig_b64, sig_bytes) && sig_bytes.len == coord_len * 2 else { return false; }
+    if alg == "ES256" {
+        return core::ecdsa_p256_verify_p1363(pub_pt[..], signing_input, sig_bytes[..]);
+    }
+    if alg == "ES384" {
+        return core::ecdsa_p384_verify_p1363(pub_pt[..], signing_input, sig_bytes[..]);
+    }
+    return bignum::ecdsa_verify(C_P521, pub_pt[..], signing_input, sig_bytes[..]);
+}
+
+inline fn dpop_rsa_alg_bits(alg: const u8[:]) -> i64, bool, bool {
+    if alg == "RS256" { return 256, false, true; }
+    if alg == "RS384" { return 384, false, true; }
+    if alg == "RS512" { return 512, false, true; }
+    if alg == "PS256" { return 256, true, true; }
+    if alg == "PS384" { return 384, true, true; }
+    if alg == "PS512" { return 512, true, true; }
+    return 0, false, false;
+}
+
 fn verify_dpop_signature_with_jwk(
     signing_input: const u8[:],
     sig_b64:       const u8[:],
@@ -307,40 +368,26 @@ fn verify_dpop_signature_with_jwk(
         guard jwk_info.x[..].index_of_byte('=') == -1 else { return false; }
         var decoded_x: u8[..64] = [];
         guard core::base64url_decode(jwk_info.x[..], decoded_x) else { return false; }
-        guard decoded_x.len == 32 else { return false; }
+        let dx = decoded_x[..];
+        guard dx.len == 32 else { return false; }
         var pub_arr: u8[32] = [0; 32];
-        for i in 32 { pub_arr[i] = decoded_x[i]; }
+        for i in 32 { pub_arr[i] = dx[i]; }
         return verify_dpop_signature(signing_input, sig_b64, pub_arr);
-    } else if alg == "ES256" {
-        guard jwk_info.kty[..] == "EC" && jwk_info.crv[..] == "P-256" else { return false; }
-        guard jwk_info.x[..].index_of_byte('=') == -1 && jwk_info.y[..].index_of_byte('=') == -1 else { return false; }
-        var decoded_x: u8[..64] = [];
-        var decoded_y: u8[..64] = [];
-        guard core::base64url_decode(jwk_info.x[..], decoded_x) && decoded_x.len == 32 else { return false; }
-        guard core::base64url_decode(jwk_info.y[..], decoded_y) && decoded_y.len == 32 else { return false; }
-        var pub_pt: u8[..65] = [];
-        pub_pt.push(0x04);
-        pub_pt.append(decoded_x[..]);
-        pub_pt.append(decoded_y[..]);
-        var sig_bytes: u8[..128] = [];
-        guard core::base64url_decode(sig_b64, sig_bytes) && sig_bytes.len == 64 else { return false; }
-        return core::ecdsa_p256_verify_p1363(pub_pt[..], signing_input, sig_bytes[..]);
-    } else if alg == "RS256" || alg == "PS256" {
-        guard jwk_info.kty[..] == "RSA" else { return false; }
-        guard jwk_info.n[..].index_of_byte('=') == -1 && jwk_info.e[..].index_of_byte('=') == -1 else { return false; }
-        var decoded_n: u8[..512] = [];
-        var decoded_e: u8[..8]   = [];
-        guard core::base64url_decode(jwk_info.n[..], decoded_n) else { return false; }
-        guard core::base64url_decode(jwk_info.e[..], decoded_e) else { return false; }
-        guard is_canonical_jwk_rsa_params(decoded_n[..], decoded_e[..]) else { return false; }
-        var sig_bytes: u8[..512] = [];
-        guard core::base64url_decode(sig_b64, sig_bytes) else { return false; }
-        if alg == "RS256" {
-            return core::rsa_pkcs1_sha256_verify(decoded_n[..], decoded_e[..], signing_input, sig_bytes[..]);
-        }
-        return core::rsa_pss_sha256_verify(decoded_n[..], decoded_e[..], signing_input, sig_bytes[..]);
     }
-    return false;
+    if alg == "ES256" || alg == "ES384" || alg == "ES512" {
+        return verify_dpop_ec_sig_with_jwk(signing_input, sig_b64, alg, jwk_info);
+    }
+    let bits, is_pss, is_rsa = dpop_rsa_alg_bits(alg);
+    guard is_rsa && jwk_info.kty[..] == "RSA" else { return false; }
+    guard jwk_info.n[..].index_of_byte('=') == -1 && jwk_info.e[..].index_of_byte('=') == -1 else { return false; }
+    var decoded_n: u8[..512] = [];
+    var decoded_e: u8[..8]   = [];
+    guard core::base64url_decode(jwk_info.n[..], decoded_n) else { return false; }
+    guard core::base64url_decode(jwk_info.e[..], decoded_e) else { return false; }
+    guard is_canonical_jwk_rsa_params(decoded_n[..], decoded_e[..]) else { return false; }
+    var sig_bytes: u8[..512] = [];
+    guard core::base64url_decode(sig_b64, sig_bytes) else { return false; }
+    return core::rsa_verify_core(decoded_n[..], decoded_e[..], signing_input, sig_bytes[..], bits, is_pss);
 }
 
 // Scans a positive base-10 JSON integer at `reader.pos` without fraction or exponent (RFC 8259 §6).
@@ -433,38 +480,34 @@ inline fn is_valid_dpop_method(m: const u8[:]) -> bool {
     return true;
 }
 
-fn matches_dpop_jkt_thumbprint_jwk(
-    jwk_info:     const auth::DPoPJwkInfo&,
-    claims_jkt:   const u8[:],
-    expected_jkt: const u8[:],
-) -> bool {
+fn compute_dpop_jwk_thumbprint<B>(jwk_info: const auth::DPoPJwkInfo&, out_jkt: B&) -> bool {
+    var committed = false;
+    defer if !committed { out_jkt.resize(0); };
+
     var canonical: u8[..1024] = [];
     if jwk_info.kty[..] == "OKP" {
         var decoded_x: u8[..64] = [];
         guard core::base64url_decode(jwk_info.x[..], decoded_x) && decoded_x.len == 32 else { return false; }
         var x_b64: u8[..64] = [];
         core::base64url_encode(decoded_x[..], x_b64);
-        canonical.append("{\"crv\":\"");
-        canonical.append(jwk_info.crv[..]);
-        canonical.append("\",\"kty\":\"OKP\",\"x\":\"");
-        canonical.append(x_b64[..]);
-        canonical.append("\"}");
+        guard canonical.try_append("{\"crv\":\"") && canonical.try_append(jwk_info.crv[..]) &&
+            canonical.try_append("\",\"kty\":\"OKP\",\"x\":\"") && canonical.try_append(x_b64[..]) &&
+            canonical.try_append("\"}") else { return false; }
     } else if jwk_info.kty[..] == "EC" {
-        var decoded_x: u8[..64] = [];
-        var decoded_y: u8[..64] = [];
-        guard core::base64url_decode(jwk_info.x[..], decoded_x) && decoded_x.len == 32 else { return false; }
-        guard core::base64url_decode(jwk_info.y[..], decoded_y) && decoded_y.len == 32 else { return false; }
-        var x_b64: u8[..64] = [];
-        var y_b64: u8[..64] = [];
+        let coord_len = dpop_ec_curve_coord_len(jwk_info.crv[..]);
+        guard coord_len > 0 else { return false; }
+        var decoded_x: u8[..96] = [];
+        var decoded_y: u8[..96] = [];
+        guard core::base64url_decode(jwk_info.x[..], decoded_x) && decoded_x.len == coord_len else { return false; }
+        guard core::base64url_decode(jwk_info.y[..], decoded_y) && decoded_y.len == coord_len else { return false; }
+        var x_b64: u8[..96] = [];
+        var y_b64: u8[..96] = [];
         core::base64url_encode(decoded_x[..], x_b64);
         core::base64url_encode(decoded_y[..], y_b64);
-        canonical.append("{\"crv\":\"");
-        canonical.append(jwk_info.crv[..]);
-        canonical.append("\",\"kty\":\"EC\",\"x\":\"");
-        canonical.append(x_b64[..]);
-        canonical.append("\",\"y\":\"");
-        canonical.append(y_b64[..]);
-        canonical.append("\"}");
+        guard canonical.try_append("{\"crv\":\"") && canonical.try_append(jwk_info.crv[..]) &&
+            canonical.try_append("\",\"kty\":\"EC\",\"x\":\"") && canonical.try_append(x_b64[..]) &&
+            canonical.try_append("\",\"y\":\"") && canonical.try_append(y_b64[..]) &&
+            canonical.try_append("\"}") else { return false; }
     } else if jwk_info.kty[..] == "RSA" {
         var decoded_n: u8[..512] = [];
         var decoded_e: u8[..8]   = [];
@@ -475,11 +518,9 @@ fn matches_dpop_jkt_thumbprint_jwk(
         var n_b64: u8[..768] = [];
         core::base64url_encode(decoded_e[..], e_b64);
         core::base64url_encode(decoded_n[..], n_b64);
-        canonical.append("{\"e\":\"");
-        canonical.append(e_b64[..]);
-        canonical.append("\",\"kty\":\"RSA\",\"n\":\"");
-        canonical.append(n_b64[..]);
-        canonical.append("\"}");
+        guard canonical.try_append("{\"e\":\"") && canonical.try_append(e_b64[..]) &&
+            canonical.try_append("\",\"kty\":\"RSA\",\"n\":\"") && canonical.try_append(n_b64[..]) &&
+            canonical.try_append("\"}") else { return false; }
     } else {
         return false;
     }
@@ -487,7 +528,18 @@ fn matches_dpop_jkt_thumbprint_jwk(
     let digest = core::sha256(canonical[..]);
     var computed_jkt: u8[..64] = [];
     core::base64url_encode(digest[..], computed_jkt);
+    guard out_jkt.try_set(computed_jkt[..]) else { return false; }
+    committed = true;
+    return true;
+}
 
+fn matches_dpop_jkt_thumbprint_jwk(
+    jwk_info:     const auth::DPoPJwkInfo&,
+    claims_jkt:   const u8[:],
+    expected_jkt: const u8[:],
+) -> bool {
+    var computed_jkt: u8[..64] = [];
+    guard compute_dpop_jwk_thumbprint(jwk_info, computed_jkt) else { return false; }
     if claims_jkt.len > 0 {
         guard claims_jkt.len == expected_jkt.len && core::ct_eq_bytes(claims_jkt, expected_jkt) else {
             return false;
@@ -505,21 +557,31 @@ inline fn verify_dpop_eddsa_key_binding(key: const u8[:], jwk_info: const auth::
     return core::ct_eq_bytes(jwk_pub[..], key);
 }
 
-inline fn verify_dpop_es256_key_binding(key: const u8[:], jwk_info: const auth::DPoPJwkInfo&) -> bool {
-    guard jwk_info.kty[..] == "EC" && jwk_info.crv[..] == "P-256" else { return false; }
+inline fn verify_dpop_ec_key_binding(
+    key:      const u8[:],
+    want_crv: const u8[:],
+    jwk_info: const auth::DPoPJwkInfo&,
+) -> bool {
+    let clen = dpop_ec_curve_coord_len(want_crv);
+    guard clen > 0 && clen <= 96 && jwk_info.kty[..] == "EC" && jwk_info.crv[..] == want_crv else { return false; }
     guard jwk_info.x[..].index_of_byte('=') == -1 && jwk_info.y[..].index_of_byte('=') == -1 else { return false; }
-    var decoded_x: u8[..64] = [];
-    var decoded_y: u8[..64] = [];
-    guard core::base64url_decode(jwk_info.x[..], decoded_x) && decoded_x.len == 32 else { return false; }
-    guard core::base64url_decode(jwk_info.y[..], decoded_y) && decoded_y.len == 32 else { return false; }
-    if key.len == 65 {
+    var decoded_x: u8[..96] = [];
+    var decoded_y: u8[..96] = [];
+    guard core::base64url_decode(jwk_info.x[..], decoded_x) && decoded_x.len == clen else { return false; }
+    guard core::base64url_decode(jwk_info.y[..], decoded_y) && decoded_y.len == clen else { return false; }
+    let two_clen = clen * 2;
+    if key.len == 1 + two_clen {
+        let end1 = 1 + clen;
+        let end2 = 1 + two_clen;
+        guard end1 >= 1 && end1 <= end2 && end2 <= key.len else { return false; }
         return key[0] == 0x04 &&
-            core::ct_eq_bytes(key[1..33], decoded_x[..]) &&
-            core::ct_eq_bytes(key[33..65], decoded_y[..]);
+            core::ct_eq_bytes(key[1..end1], decoded_x[..]) &&
+            core::ct_eq_bytes(key[end1..end2], decoded_y[..]);
     }
-    if key.len == 64 {
-        return core::ct_eq_bytes(key[..32], decoded_x[..]) &&
-            core::ct_eq_bytes(key[32..64], decoded_y[..]);
+    if key.len == two_clen {
+        guard clen <= two_clen && two_clen <= key.len else { return false; }
+        return core::ct_eq_bytes(key[..clen], decoded_x[..]) &&
+            core::ct_eq_bytes(key[clen..two_clen], decoded_y[..]);
     }
     return false;
 }

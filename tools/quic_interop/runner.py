@@ -95,7 +95,6 @@ def _build_goose_binary(
     env = os.environ.copy()
     opt_flag = "-O2"
     if sys.platform == "win32":
-        opt_flag = "-O0"
         if "GOOSE_CC" not in env:
             stack_cc = ROOT_DIR / "tools" / "gcc_stack.bat"
             if stack_cc.is_file():
@@ -166,9 +165,9 @@ class InteropEndpointServer:
         self.stop()
         raise TimeoutError(f"endpoint server did not print READY_PORT within {timeout}s")
 
-    def stop(self) -> None:
+    def stop(self) -> str:
         if not self.proc:
-            return
+            return ""
         if self.port > 0:
             try:
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -179,13 +178,15 @@ class InteropEndpointServer:
                 pass
         try:
             self.proc.terminate()
-            self.proc.wait(timeout=1.5)
+            _, srv_err = self.proc.communicate(timeout=1.5)
         except Exception:
             try:
                 self.proc.kill()
+                _, srv_err = self.proc.communicate(timeout=1.0)
             except Exception:
-                pass
+                srv_err = ""
         self.proc = None
+        return srv_err or ""
 
 
 def _make_deterministic_payload(seed_tag: str, size: int) -> bytes:
@@ -257,6 +258,7 @@ def run_local_interop(
             cli_keylog = root / f"{testcase}_cli.keylog"
             srv = InteropEndpointServer(exe, www_dir, testcase, srv_keylog)
             port = srv.start()
+            srv_err = ""
             try:
                 res = subprocess.run(
                     [
@@ -276,7 +278,7 @@ def run_local_interop(
                     check=False,
                 )
             finally:
-                srv.stop()
+                srv_err = srv.stop()
 
             out_line = (res.stdout or "").strip().splitlines()
             cols = out_line[-1].split("\t") if out_line else []
@@ -313,7 +315,7 @@ def run_local_interop(
                 failed += 1
                 print(
                     f"  [FAIL] [{testcase:9s}] rc={res.returncode} out={res.stdout!r} "
-                    f"err={res.stderr!r} sha_ok={got_sha == exp_sha} file_ok={file_ok} "
+                    f"err={res.stderr!r} srv_err={srv_err!r} sha_ok={got_sha == exp_sha} file_ok={file_ok} "
                     f"keylog_ok={keylog_ok} extra_ok={extra_ok}"
                 )
 

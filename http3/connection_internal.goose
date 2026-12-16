@@ -165,43 +165,86 @@ fn handle_push_stream_open(
     guard conn.opened_push_ids.try_push(push_id) && conn.push_uni_streams.try_push(stream_id) else {
         return 0, fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
     }
+    var dec_tbl .= conn.qpack_table;
+    if conn.local_qpack_enc_activated {
+        dec_tbl .= conn.qpack_dec_table;
+    }
+    var reuse_slot: i32 = -1;
+    for &s, i in conn.streams {
+        if s.state == http3::StreamState.Closed && !s.reset_pending &&
+           !http3::qpack_is_stream_blocked(dec_tbl, s.stream_id) {
+            reuse_slot = i as i32;
+            break;
+        }
+    }
+    let ent = http3::StreamEntry {
+        stream_id:      stream_id,
+        kind:           http3::StreamKind.Push,
+        state:          http3::StreamState.Open,
+        content_length: -1,
+        push_id:        push_id,
+        has_push_id:    true,
+        ..
+    };
+    if reuse_slot >= 0 && reuse_slot < conn.streams.len {
+        release_stream_large_bufs(conn.streams[reuse_slot]);
+        guard reuse_slot < conn.streams.len else {
+            return 0, fail_h3_conn(conn, rfc::H3_ERR_INTERNAL);
+        }
+        conn.streams[reuse_slot] = ent;
+    } else {
+        guard conn.streams.try_push(ent) else {
+            return 0, fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
+        }
+    }
     return rem_off as i64, rfc::H3_ERR_NO_ERROR;
 }
 
-fn next_peer_push_stream_frame(data: const u8[:], offset: i64) -> i64, u64 {
-    guard offset >= 0 && offset <= data.len else { return offset, rfc::H3_ERR_FRAME_ERROR; }
-    var u_off = offset as u64;
-    let hdr, ok_hdr = http3::parse_frame_header(data, u_off);
-    guard ok_hdr else { return offset, rfc::H3_ERR_FRAME_ERROR; }
-    let h_len = hdr.header_len as i64;
-    let p_len = hdr.payload_len as i64;
-    let pay_off = offset + h_len;
-    let after_pay = pay_off + p_len;
-    guard hdr.header_len <= 16 && hdr.payload_len <= (data.len as u64) && h_len >= 0 && p_len >= 0 &&
-          pay_off >= offset && after_pay >= pay_off && after_pay <= data.len else {
-        return offset, rfc::H3_ERR_FRAME_ERROR;
-    }
-    if !rfc::is_allowed_on_request_stream(hdr.frame_type) ||
-       hdr.frame_type == rfc::H3_FRAME_PUSH_PROMISE {
-        return offset, rfc::H3_ERR_FRAME_UNEXPECTED;
-    }
-    return after_pay, rfc::H3_ERR_NO_ERROR;
-}
-
-fn process_peer_push_stream(conn: http3::Connection&, data: const u8[:], start_offset: i64) -> u64 {
-    var offset = start_offset;
-    guard offset >= 0 && offset <= data.len else {
+fn process_peer_push_stream(
+    conn:         http3::Connection&,
+    stream_id:    u64,
+    data:         const u8[:],
+    start_offset: i64,
+    fin:          bool = false,
+) -> u64 {
+    guard start_offset >= 0 && start_offset <= data.len else {
         return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
     }
-    for _ in data.len {
-        if offset >= data.len { break; }
-        let next_off, err = next_peer_push_stream_frame(data, offset);
-        if err != rfc::H3_ERR_NO_ERROR {
-            return fail_h3_conn(conn, err);
+    let s_idx, found = http3::find_stream_idx(conn, stream_id);
+    guard found && s_idx >= 0 && s_idx < conn.streams.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_INTERNAL);
+    }
+    let rem = data[start_offset..];
+    if rem.len > 0 || fin {
+        let f_err = handle_bidi_stream_frames(conn, s_idx, rem, fin);
+        guard f_err == rfc::H3_ERR_NO_ERROR else { return f_err; }
+    }
+    if fin {
+        guard s_idx >= 0 && s_idx < conn.streams.len else {
+            return fail_h3_conn(conn, rfc::H3_ERR_INTERNAL);
         }
-        offset = next_off;
+        let st .= conn.streams[s_idx];
+        st.fin_received = true;
+        st.state = http3::StreamState.Closed;
+        var dec_tbl .= conn.qpack_table;
+        if conn.local_qpack_enc_activated {
+            dec_tbl .= conn.qpack_dec_table;
+        }
+        if !http3::qpack_is_stream_blocked(dec_tbl, stream_id) {
+            return check_bidi_stream_fin_complete(conn, s_idx);
+        }
     }
     return rfc::H3_ERR_NO_ERROR;
+}
+
+inline fn is_known_h3_control_frame(frame_type: u64) -> bool {
+    return frame_type == rfc::H3_FRAME_SETTINGS
+        || frame_type == rfc::H3_FRAME_GOAWAY
+        || frame_type == rfc::H3_FRAME_CANCEL_PUSH
+        || frame_type == rfc::H3_FRAME_MAX_PUSH_ID
+        || frame_type == rfc::H3_FRAME_PRIORITY_UPDATE_REQUEST
+        || frame_type == rfc::H3_FRAME_PRIORITY_UPDATE_PUSH
+        || frame_type == rfc::H3_FRAME_ORIGIN;
 }
 
 inline fn check_control_frame_header_bounds(conn: http3::Connection&, hdr: const http3::FrameHeader&) -> u64 {
@@ -220,62 +263,95 @@ inline fn check_control_frame_header_bounds(conn: http3::Connection&, hdr: const
         }
     } else if hdr.frame_type == rfc::H3_FRAME_SETTINGS && hdr.payload_len > H3_MAX_SETTINGS_PAYLOAD_SIZE {
         return fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
-    } else if core::add_sat_u64(hdr.header_len, hdr.payload_len) > 1024 {
+    } else if is_known_h3_control_frame(hdr.frame_type)
+        && core::add_sat_u64(hdr.header_len, hdr.payload_len) > 16384 {
         return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
     }
     return rfc::H3_ERR_NO_ERROR;
 }
 
-// Parses and dispatches one control stream frame at `offset`.
-// Leaves partial frames buffered in `conn.ctrl_partial_buf` and sets `done = true`.
+// Consumes one chunk of control-frame payload or unknown-frame bytes, advancing `offset`.
+// Leaves `offset` unchanged on invalid bounds.
+//
+// Example:
+//   ctrl_stage = SkipUnknownPayload, ctrl_remaining = 4, buf = "abcd", offset = 0
+//   returns: (H3_ERR_NO_ERROR, false), offset = 4
+inline fn step_peer_control_payload(conn: http3::Connection&, buf: const u8[:], offset: i64&) -> u64, bool {
+    let cur = offset;
+    guard cur >= 0 && cur <= buf.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
+    }
+    let avail = (buf.len - cur) as u64;
+    let take = min(conn.ctrl_remaining, avail) as i64;
+    let next_pos = cur + take;
+    guard next_pos >= cur && next_pos <= buf.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
+    }
+    let skip_only = conn.ctrl_stage == http3::H3CtrlRxStage.SkipUnknownPayload;
+    if !skip_only {
+        guard conn.ctrl_partial_buf.try_append(buf[cur..next_pos]) else {
+            return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
+        }
+    }
+    offset = next_pos;
+    conn.ctrl_remaining = core::sub_sat_u64(conn.ctrl_remaining, take as u64);
+    guard conn.ctrl_remaining == 0 else { return rfc::H3_ERR_NO_ERROR, false; }
+
+    conn.ctrl_stage = http3::H3CtrlRxStage.ReadHeader;
+    if skip_only {
+        let g_err = handle_peer_origin_or_glitch(conn, conn.ctrl_frame_type, "");
+        return g_err, g_err != rfc::H3_ERR_NO_ERROR;
+    }
+    let hdr = http3::FrameHeader {
+        frame_type: conn.ctrl_frame_type, payload_len: conn.ctrl_partial_buf.len as u64, header_len: 0,
+    };
+    var pay_copy: u8[..16384] = [];
+    let _ = pay_copy.try_set(conn.ctrl_partial_buf[..]);
+    conn.ctrl_partial_buf.clear();
+    let c_err = http3::handle_peer_control_frame(conn, hdr, pay_copy[..]);
+    return c_err, c_err != rfc::H3_ERR_NO_ERROR;
+}
+
+// Parses and dispatches one control stream frame or payload chunk at `offset`.
 //
 // Example:
 //   buf = [0x04, 0x00], offset = 0
 //   returns: (H3_ERR_NO_ERROR, false), offset = 2
 fn step_peer_control_frame(conn: http3::Connection&, buf: const u8[:], offset: i64&) -> u64, bool {
-    let frame_start = offset;
-    guard frame_start >= 0 && frame_start <= buf.len else {
+    if conn.ctrl_stage != http3::H3CtrlRxStage.ReadHeader {
+        return step_peer_control_payload(conn, buf, offset);
+    }
+    var hdr = http3::FrameHeader { .. };
+    let rstate = read_h3_varint_hdr_step(conn.ctrl_hdr_buf, buf, offset, hdr);
+    if rstate == H3VarintHdrReadState.Error {
         return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
     }
-    var u_off = frame_start as u64;
-    let hdr, ok_hdr = http3::parse_frame_header(buf, u_off);
-    if !ok_hdr {
-        let rem = buf[frame_start..];
-        guard rem.len < 16 && conn.ctrl_partial_buf.try_set(rem) else {
-            return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
-        }
+    if rstate == H3VarintHdrReadState.NeedMore {
         return rfc::H3_ERR_NO_ERROR, true;
     }
     let pre_err = check_control_frame_header_bounds(conn, hdr);
     guard pre_err == rfc::H3_ERR_NO_ERROR else { return pre_err, true; }
 
-    let h_len = hdr.header_len as i64;
-    let p_len = hdr.payload_len as i64;
-    let p_start = frame_start + h_len;
-    let p_end = p_start + p_len;
-    if hdr.header_len > 16 || hdr.payload_len > (buf.len as u64) || h_len < 0 || p_len < 0 ||
-       p_start < frame_start || p_end < p_start || p_end > buf.len {
-        guard conn.ctrl_partial_buf.try_set(buf[frame_start..]) else {
-            return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
-        }
-        return rfc::H3_ERR_NO_ERROR, true;
+    conn.ctrl_frame_type = hdr.frame_type;
+    conn.ctrl_remaining = hdr.payload_len;
+    conn.ctrl_partial_buf.clear();
+    if hdr.payload_len == 0 {
+        let c_err = http3::handle_peer_control_frame(conn, hdr, "");
+        return c_err, c_err != rfc::H3_ERR_NO_ERROR;
     }
-
-    offset = p_end;
-    let c_err = http3::handle_peer_control_frame(conn, hdr, buf[p_start..p_end]);
-    return c_err, c_err != rfc::H3_ERR_NO_ERROR;
+    if is_known_h3_control_frame(hdr.frame_type) {
+        conn.ctrl_stage = http3::H3CtrlRxStage.ReadPayload;
+    } else {
+        conn.ctrl_stage = http3::H3CtrlRxStage.SkipUnknownPayload;
+    }
+    return rfc::H3_ERR_NO_ERROR, false;
 }
 
 fn process_peer_control_stream(conn: http3::Connection&, data: const u8[:], start_offset: i64) -> u64 {
     guard start_offset >= 0 && start_offset <= data.len else {
         return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
     }
-    let incoming = data[start_offset..];
-    var work_buf: u8[..2048] = [];
-    guard prepend_partial_wire(conn, conn.ctrl_partial_buf, incoming, work_buf, rfc::H3_ERR_FRAME_ERROR) else {
-        return rfc::H3_ERR_FRAME_ERROR;
-    }
-    let buf = if work_buf.len > 0 { work_buf[..] } else { incoming };
+    let buf = data[start_offset..];
     var offset = 0;
     for _ in buf.len {
         if offset >= buf.len { break; }
@@ -317,13 +393,13 @@ fn check_bidi_stream_fin_complete(conn: http3::Connection&, s_idx: i32) -> u64 {
     }
     let st .= conn.streams[s_idx];
     if !st.headers_received {
-        return fail_h3_conn(conn, rfc::H3_ERR_REQUEST_INCOMPLETE);
+        return fail_h3_stream_or_conn(conn, s_idx, rfc::H3_ERR_REQUEST_INCOMPLETE);
     }
     let sc = st.status_code;
     let is_head = conn.role == http3::ConnRole.Client && st.req_method[..] == "HEAD";
     if sc != 204 && sc != 304 && !is_head && st.content_length >= 0 &&
        st.body_received_len != (st.content_length as u64) {
-        return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+        return fail_h3_stream_or_conn(conn, s_idx, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
     return rfc::H3_ERR_NO_ERROR;
 }
@@ -375,6 +451,9 @@ fn resume_single_blocked_entry(conn: http3::Connection&, entry: const BlockedStr
         if q_err != http3::QpackError.None {
             return fail_h3_conn(conn, rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED);
         }
+        guard emit_or_queue_qpack_section_ack(conn, entry.stream_id, entry.req_insert_count) else {
+            return fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
+        }
         let pp_err = validate_h3_push_promise_fields(conn, pp_fields);
         guard pp_err == rfc::H3_ERR_NO_ERROR else { return pp_err; }
         let dup_err = record_or_verify_promised_push(conn, entry.push_id, pp_fields);
@@ -400,6 +479,9 @@ fn resume_unblocked_qpack_streams(conn: http3::Connection&) -> u64 {
             return rfc::H3_ERR_NO_ERROR;
         }
         let r_err = resume_single_blocked_entry(conn, entry);
+        if r_err == rfc::H3_ERR_MESSAGE_ERROR && conn.strict_stream_errors {
+            continue;
+        }
         guard r_err == rfc::H3_ERR_NO_ERROR else {
             http3::qpack_release_all_blocked(conn.qpack_table);
             http3::qpack_release_all_blocked(conn.qpack_dec_table);
@@ -522,7 +604,18 @@ fn process_peer_qpack_enc_bytes(conn: http3::Connection&, incoming: const u8[:])
         let err, done = step_peer_qpack_enc_instr(conn, buf, offset);
         if done { return err; }
     }
-    return resume_unblocked_qpack_streams(conn);
+    let res_err = resume_unblocked_qpack_streams(conn);
+    var dec_tbl .= conn.qpack_table;
+    if conn.local_qpack_enc_activated {
+        dec_tbl .= conn.qpack_dec_table;
+    }
+    if res_err == rfc::H3_ERR_NO_ERROR && dec_tbl.insert_count > conn.qpack_enc_acked_count {
+        let inc = dec_tbl.insert_count - conn.qpack_enc_acked_count;
+        if http3::encode_qpack_insert_count_inc(conn.decoder_stream_buf, inc) {
+            conn.qpack_enc_acked_count = dec_tbl.insert_count;
+        }
+    }
+    return res_err;
 }
 
 fn process_peer_qpack_dec_bytes(conn: http3::Connection&, incoming: const u8[:]) -> u64 {
@@ -653,7 +746,7 @@ fn handle_uni_stream_data(
     }
 
     if is_push_uni_stream(conn, stream_id) {
-        let p_err = process_peer_push_stream(conn, data, 0);
+        let p_err = process_peer_push_stream(conn, stream_id, data, 0, fin);
         if fin {
             remove_push_uni_stream(conn, stream_id);
         }
@@ -683,7 +776,7 @@ fn handle_uni_stream_data(
     }
 
     if is_push_uni_stream(conn, stream_id) {
-        let p_err = process_peer_push_stream(conn, data, offset);
+        let p_err = process_peer_push_stream(conn, stream_id, data, offset, fin);
         if fin {
             remove_push_uni_stream(conn, stream_id);
         }

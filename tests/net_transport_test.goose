@@ -143,8 +143,8 @@ fn test_driver_probing(t: lit::T&) {
         sub.assert_true(net_internal::driver_has_cap(p_linux.capabilities, net_internal::CAP_NIC_TLS_OFFLOAD), "SmartNIC has NicTlsOffload");
 
         let p_win = net_internal::probe_transport_driver_for_platform(net_internal::TransportDriverKind.SmartNicOffload, net_internal::TargetPlatform.Windows);
-        sub.assert_true(p_win.available, "SmartNIC available on Windows");
-        sub.assert_true(net_internal::driver_has_cap(p_win.capabilities, net_internal::CAP_NIC_TLS_OFFLOAD), "SmartNIC has NicTlsOffload on Windows");
+        sub.assert_false(p_win.available, "SmartNIC unavailable on Windows");
+        sub.assert_eq(p_win.error_code, net_internal::ERR_ENOSYS, "SmartNIC returns -ENOSYS on Windows");
 
         let p_mac = net_internal::probe_transport_driver_for_platform(net_internal::TransportDriverKind.SmartNicOffload, net_internal::TargetPlatform.Darwin);
         sub.assert_false(p_mac.available, "SmartNIC unavailable on macOS");
@@ -302,7 +302,7 @@ fn test_uring_sqe_cqe_batch(t: lit::T&) {
     };
 
     t.run("io_uring Batch Submission and CQE Reaping") { sub =>
-        var state = net_internal::new_ring_queue_state(128);
+        var state = net_internal::new_ring_queue_state(128, -1, true);
         var sqes: net_internal::UringSqe[4] = [
             net_internal::UringSqe { opcode: net_internal::URING_OP_SEND, len: 512, user_data: 101, .. },
             net_internal::UringSqe { opcode: net_internal::URING_OP_SEND_ZC, len: 1024, user_data: 102, .. },
@@ -457,12 +457,13 @@ fn test_af_xdp_and_dpdk_kernel_bypass(t: lit::T&) {
         sub.assert_false(dev.is_initialized, "starts uninitialized");
 
         var pcfg = net_internal::DpdkPortConfig {
-            port_id:      0,
-            rx_queues:    4,
-            tx_queues:    4,
-            rx_ring_size: 1024,
-            tx_ring_size: 1024,
-            promiscuous:  true,
+            port_id:        0,
+            rx_queues:      4,
+            tx_queues:      4,
+            rx_ring_size:   1024,
+            tx_ring_size:   1024,
+            promiscuous:    true,
+            allow_loopback: true,
         };
         let init_res = net_internal::dpdk_init_port(dev, pcfg);
         sub.assert_eq(init_res, 0, "dpdk_init_port succeeded");
@@ -472,7 +473,7 @@ fn test_af_xdp_and_dpdk_kernel_bypass(t: lit::T&) {
         sub.assert_eq(start_res, 0, "dpdk_start_port succeeded");
         sub.assert_true(dev.is_started, "dev is started and polling NIC BAR");
 
-        let pool = net_internal::dpdk_create_mempool(4096, 2048);
+        let pool = net_internal::dpdk_create_mempool(4096, 2048, true);
         sub.assert_true(pool.is_created, "mempool created");
         sub.assert_eq(pool.n_elements, 4096, "4096 packet mbufs");
 

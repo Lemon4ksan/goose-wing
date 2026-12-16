@@ -44,11 +44,16 @@ struct HstsUpgradeLayer {
     now_sec: i64       = 0,
 }
 
+inline fn resolve_hsts_now_sec(layer_now_sec: i64) -> i64 {
+    return if layer_now_sec > 0 { layer_now_sec } else { core::now().wall_sec };
+}
+
 // Upgrades cleartext `http://` URLs to `https://` when the target host is cached in HSTS.
 // Fails closed with `Abort { 414 }` if upgrading to `https://` exceeds `req.url` capacity.
 fn on_request<Req, Res>(layer: HstsUpgradeLayer&, req: Req&, _res: Res&) -> core::LayerVerdict {
+    let cur_sec = resolve_hsts_now_sec(layer.now_sec);
     var upgraded: u8[..4096] = [];
-    if hsts_upgrade_url(layer.cache, req.url[..], layer.now_sec, upgraded) {
+    if hsts_upgrade_url(layer.cache, req.url[..], cur_sec, upgraded) {
         guard upgraded.len <= req.url.cap else {
             return core::LayerVerdict.Abort { err_code: rfc::STATUS_URI_TOO_LONG };
         }
@@ -60,7 +65,7 @@ fn on_request<Req, Res>(layer: HstsUpgradeLayer&, req: Req&, _res: Res&) -> core
     }
     let parsed, err = core::parse_url(req.url[..]);
     if err == core::UrlParseError.None && parsed.valid && !parsed.has_opaque_path &&
-       parsed.scheme() == "http" && is_hsts_host(layer.cache, parsed.hostname(), layer.now_sec) {
+       parsed.scheme() == "http" && is_hsts_host(layer.cache, parsed.hostname(), cur_sec) {
         return core::LayerVerdict.Abort { err_code: rfc::STATUS_URI_TOO_LONG };
     }
     return core::LayerVerdict.Continue;
@@ -74,7 +79,8 @@ fn on_response<Req, Res>(layer: HstsUpgradeLayer&, req: const Req&, res: Res&) -
     }
     let hdr = get_header(res.headers, rfc::HEADER_STRICT_TRANSPORT_SECURITY);
     guard hdr.len > 0 else { return core::LayerVerdict.Continue; }
-    let _ = hsts_cache_update(layer.cache, parsed.hostname(), hdr, layer.now_sec);
+    let cur_sec = resolve_hsts_now_sec(layer.now_sec);
+    let _ = hsts_cache_update(layer.cache, parsed.hostname(), hdr, cur_sec);
     return core::LayerVerdict.Continue;
 }
 

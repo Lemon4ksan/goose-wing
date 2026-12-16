@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// shim/simd.c - SIMD acceleration primitives for goose-wing
-// Provides vectorized WebSocket unmasking, ASCII/UTF-8 fast scan, and CRLF delimiter detection.
+// shim/simd.c - SIMD, cryptographic, and platform CSPRNG primitives for goose-wing
+// Provides vectorized WebSocket unmasking, UTF-8/ASCII fast scan, CRLF detection,
+// CRC32/Adler32/DEFLATE, SHA-256/HMAC/HKDF, X25519/Ed25519/P-256, and CSPRNG/STEK helpers.
 
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -29,17 +30,26 @@
 #include <stdlib.h>
 #include <unistd.h>
 #if defined(__linux__)
+#include <sys/auxv.h>
 #include <sys/random.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
 #endif
 #endif
 
 #if defined(_MSC_VER)
 #include <intrin.h>
+#if defined(_M_ARM64)
+#include <arm64_neon.h>
+#endif
 #elif defined(__x86_64__) || defined(__i386__)
 #include <cpuid.h>
 #include <immintrin.h>
 #elif defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
+#if defined(__ARM_FEATURE_CRC32)
+#include <arm_acle.h>
+#endif
 #endif
 
 #pragma pack(push, 1)
@@ -76,6 +86,58 @@ _Static_assert(sizeof(wing_u16_rw) == sizeof(void *) + sizeof(int64_t), "wing_u1
 _Static_assert(sizeof(wing_u32_rw) == sizeof(void *) + sizeof(int64_t), "wing_u32_rw ABI mismatch");
 _Static_assert(sizeof(wing_u64_rw) == sizeof(void *) + sizeof(int64_t), "wing_u64_rw ABI mismatch");
 _Static_assert(sizeof(wing_i32_rw) == sizeof(void *) + sizeof(int64_t), "wing_i32_rw ABI mismatch");
+
+static inline void wing_cpu_pause(void) {
+#if defined(_MSC_VER)
+#if defined(_M_ARM64) || defined(_M_ARM)
+    __yield();
+#else
+    _mm_pause();
+#endif
+#elif defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__("yield" ::: "memory");
+#endif
+}
+
+static inline int wing_atomic_load_acq_i32(const volatile int *p) {
+#if defined(_MSC_VER)
+#if defined(_M_ARM64) || defined(_M_ARM)
+    int v = __iso_volatile_load32((const volatile __int32 *)p);
+    __dmb(_ARM64_BARRIER_ISH);
+    return v;
+#else
+    int v = *(const volatile int *)p;
+    _ReadWriteBarrier();
+    return v;
+#endif
+#else
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#endif
+}
+
+static inline void wing_atomic_store_rel_i32(volatile int *p, int val) {
+#if defined(_MSC_VER)
+#if defined(_M_ARM64) || defined(_M_ARM)
+    __dmb(_ARM64_BARRIER_ISH);
+    __iso_volatile_store32((volatile __int32 *)p, val);
+#else
+    _ReadWriteBarrier();
+    *(volatile int *)p = val;
+#endif
+#else
+    __atomic_store_n(p, val, __ATOMIC_RELEASE);
+#endif
+}
+
+static inline int wing_atomic_cas_i32(volatile int *p, int expected, int desired) {
+#if defined(_MSC_VER)
+    return _InterlockedCompareExchange((volatile long *)p, (long)desired, (long)expected) == (long)expected;
+#else
+    return __atomic_compare_exchange_n(p, &expected, desired, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+#endif
+}
 
 uint64_t wing_mulhi_u64(uint64_t a, uint64_t b) {
 #if defined(__SIZEOF_INT128__)
@@ -194,8 +256,8 @@ void wing_ct_copy_bytes(wing_bytes_rw dst, wing_bytes_ro src) {
 }
 
 /* =========================================================================
- * SIMD Checksum Intrinsics: CRC-32 IEEE (VPCLMULQDQ / PCLMULQDQ) &
- * Adler-32 (AVX2 / SSSE3) with runtime CPUID dispatch + scalar fallback.
+ * SIMD Checksum Intrinsics: CRC-32 IEEE (x86 VPCLMUL/PCLMUL, ARM64 CRC32) &
+ * Adler-32 (AVX2 / SSSE3) with runtime capability dispatch + scalar fallback.
  * ========================================================================= */
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -295,6 +357,39 @@ static inline int wing_compress_cpu_caps(void) {
 }
 #endif
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define WING_ARM_CAP_CRC32 (1 << 0)
+#define WING_ARM_CAP_SHA2 (1 << 1)
+
+static inline int wing_arm64_cpu_caps(void) {
+    static volatile int cached = -1;
+    int v = wing_atomic_load_acq_i32(&cached);
+    if (v >= 0) return v;
+    int caps = 0;
+#if defined(_WIN32)
+#ifdef PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE
+    if (IsProcessorFeaturePresent(PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE)) caps |= WING_ARM_CAP_CRC32;
+#endif
+#ifdef PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE
+    if (IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE)) caps |= WING_ARM_CAP_SHA2;
+#endif
+#elif defined(__APPLE__)
+    int val = 0;
+    size_t sz = sizeof(val);
+    if (sysctlbyname("hw.optional.armv8_crc32", &val, &sz, NULL, 0) == 0 && val) caps |= WING_ARM_CAP_CRC32;
+    val = 0;
+    sz = sizeof(val);
+    if (sysctlbyname("hw.optional.arm.FEAT_SHA256", &val, &sz, NULL, 0) == 0 && val) caps |= WING_ARM_CAP_SHA2;
+#elif defined(__linux__)
+    unsigned long hwcap = getauxval(16);                /* AT_HWCAP */
+    if (hwcap & (1UL << 7)) caps |= WING_ARM_CAP_CRC32; /* HWCAP_CRC32 */
+    if (hwcap & (1UL << 6)) caps |= WING_ARM_CAP_SHA2;  /* HWCAP_SHA2 */
+#endif
+    wing_atomic_store_rel_i32(&cached, caps);
+    return caps;
+}
+#endif
+
 /* Reflected GF(2) folding constants for IEEE 802.3 CRC-32 (0xEDB88320):
  * P(x) = 0x104C11DB7, rk(n) = bit_reflect(x^n mod P(x), 33) */
 #define WING_CRC32_P_REFL 0x1db710641ULL
@@ -354,9 +449,7 @@ static inline void wing_crc32_ensure_tables(void) {
         return;
     }
     while (__atomic_load_n(&wing_crc32_tables_ready, __ATOMIC_ACQUIRE) != 2) {
-#if defined(__x86_64__) || defined(__i386__)
-        __builtin_ia32_pause();
-#endif
+        wing_cpu_pause();
     }
 #else
     if (wing_crc32_tables_ready == 2) return;
@@ -365,12 +458,15 @@ static inline void wing_crc32_ensure_tables(void) {
 #endif
 }
 
+static inline uint32_t wing_le32_load(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
 static inline uint32_t wing_crc32_scalar_tail(uint32_t crc, const uint8_t *p, int64_t len) {
     wing_crc32_ensure_tables();
     while (len >= 8) {
-        uint32_t lo, hi;
-        memcpy(&lo, p, 4);
-        memcpy(&hi, p + 4, 4);
+        uint32_t lo = wing_le32_load(p);
+        uint32_t hi = wing_le32_load(p + 4);
         lo ^= crc;
         crc = wing_crc32_tables[7][lo & 0xFFU] ^ wing_crc32_tables[6][(lo >> 8) & 0xFFU] ^
               wing_crc32_tables[5][(lo >> 16) & 0xFFU] ^ wing_crc32_tables[4][lo >> 24] ^
@@ -648,6 +744,34 @@ static uint32_t wing_adler32_avx2(uint32_t initial, const uint8_t *p, int64_t le
 }
 #endif
 
+#if defined(__ARM_FEATURE_CRC32) || (defined(_MSC_VER) && defined(_M_ARM64))
+static inline uint64_t wing_le64_load_arm64(const uint8_t *p) {
+    return (uint64_t)p[0] | ((uint64_t)p[1] << 8) | ((uint64_t)p[2] << 16) | ((uint64_t)p[3] << 24) |
+           ((uint64_t)p[4] << 32) | ((uint64_t)p[5] << 40) | ((uint64_t)p[6] << 48) | ((uint64_t)p[7] << 56);
+}
+
+static uint32_t wing_crc32_arm64(uint32_t initial, const uint8_t *p, int64_t len) {
+    uint32_t crc = initial ^ 0xFFFFFFFFU;
+    while (len >= 8) {
+        uint64_t v = wing_le64_load_arm64(p);
+        crc = __crc32d(crc, v);
+        p += 8;
+        len -= 8;
+    }
+    if (len >= 4) {
+        uint32_t v32 = wing_le32_load(p);
+        crc = __crc32w(crc, v32);
+        p += 4;
+        len -= 4;
+    }
+    while (len > 0) {
+        crc = __crc32b(crc, *p++);
+        len--;
+    }
+    return crc ^ 0xFFFFFFFFU;
+}
+#endif
+
 uint32_t wing_simd_crc32_update(uint32_t initial, wing_bytes_ro slice) {
     if (!slice.data || slice.len <= 0) return initial;
 #if defined(__x86_64__) || defined(_M_X64)
@@ -657,6 +781,10 @@ uint32_t wing_simd_crc32_update(uint32_t initial, wing_bytes_ro slice) {
     }
     if ((caps & WING_CAP_PCLMUL) && slice.len >= 16) {
         return wing_crc32_pclmul(initial, slice.data, slice.len);
+    }
+#elif defined(__ARM_FEATURE_CRC32) || (defined(_MSC_VER) && defined(_M_ARM64))
+    if (wing_arm64_cpu_caps() & WING_ARM_CAP_CRC32) {
+        return wing_crc32_arm64(initial, slice.data, slice.len);
     }
 #endif
     return wing_crc32_scalar_tail(initial ^ 0xFFFFFFFFU, slice.data, slice.len) ^ 0xFFFFFFFFU;
@@ -1076,31 +1204,47 @@ int64_t wing_simd_deflate_l1_chunk(wing_bytes_ro src, int64_t chunk_start, int64
 typedef LONG(WINAPI *wing_bcrypt_gen_random_fn)(void *, unsigned char *, unsigned long, unsigned long);
 typedef BOOLEAN(WINAPI *wing_rtl_gen_random_fn)(void *, unsigned long);
 
+static HMODULE wing_win_load_sys32_dll(const char *dll_name) {
+    HMODULE h = LoadLibraryExA(dll_name, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (h != NULL) return h;
+    char full_path[MAX_PATH + 64];
+    UINT n = GetSystemDirectoryA(full_path, MAX_PATH);
+    size_t dlen = strlen(dll_name);
+    if (n == 0 || n >= MAX_PATH || n + 1 + dlen >= sizeof(full_path)) return NULL;
+    if (full_path[n - 1] != '\\' && full_path[n - 1] != '/') full_path[n++] = '\\';
+    memcpy(full_path + n, dll_name, dlen + 1);
+    return LoadLibraryA(full_path);
+}
+
 static int32_t wing_win32_random_bytes(uint8_t *dst, int64_t len) {
     static wing_bcrypt_gen_random_fn cached_bcrypt = NULL;
     static wing_rtl_gen_random_fn cached_rtl = NULL;
-    static volatile LONG init_state = 0;
+    static volatile int init_state = 0;
 
-    if (InterlockedCompareExchange(&init_state, 0, 0) != 2) {
-        if (InterlockedCompareExchange(&init_state, 1, 0) == 0) {
-            HMODULE h_bcrypt = LoadLibraryExA("bcrypt.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-            if (!h_bcrypt) h_bcrypt = LoadLibraryA("bcrypt.dll");
+    if (!dst || len <= 0) return 0;
+
+    if (wing_atomic_load_acq_i32(&init_state) != 2) {
+        if (wing_atomic_cas_i32(&init_state, 0, 1)) {
+            wing_bcrypt_gen_random_fn b_fn = NULL;
+            wing_rtl_gen_random_fn r_fn = NULL;
+            HMODULE h_bcrypt = wing_win_load_sys32_dll("bcrypt.dll");
             if (h_bcrypt) {
                 FARPROC p = GetProcAddress(h_bcrypt, "BCryptGenRandom");
-                if (p) memcpy(&cached_bcrypt, &p, sizeof(cached_bcrypt));
+                if (p) memcpy(&b_fn, &p, sizeof(b_fn));
             }
-            if (!cached_bcrypt) {
-                HMODULE h_advapi = LoadLibraryExA("advapi32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-                if (!h_advapi) h_advapi = LoadLibraryA("advapi32.dll");
+            if (!b_fn) {
+                HMODULE h_advapi = wing_win_load_sys32_dll("advapi32.dll");
                 if (h_advapi) {
                     FARPROC p = GetProcAddress(h_advapi, "SystemFunction036");
-                    if (p) memcpy(&cached_rtl, &p, sizeof(cached_rtl));
+                    if (p) memcpy(&r_fn, &p, sizeof(r_fn));
                 }
             }
-            InterlockedExchange(&init_state, 2);
+            cached_bcrypt = b_fn;
+            cached_rtl = r_fn;
+            wing_atomic_store_rel_i32(&init_state, 2);
         } else {
-            while (InterlockedCompareExchange(&init_state, 0, 0) != 2) {
-                Sleep(0);
+            while (wing_atomic_load_acq_i32(&init_state) != 2) {
+                wing_cpu_pause();
             }
         }
     }
@@ -1193,9 +1337,9 @@ void wing_prof_leave(int64_t span_tok) { (void)span_tok; }
 #endif
 
 uint64_t wing_rdtsc(void) {
-#if defined(_MSC_VER)
-    return (uint64_t)__rdtsc();
-#elif defined(__x86_64__) || defined(__i386__)
+#if defined(_MSC_VER) && defined(_M_ARM64)
+    return (uint64_t)_ReadStatusReg(ARM64_CNTVCT);
+#elif defined(_MSC_VER) || defined(__x86_64__) || defined(__i386__)
     return (uint64_t)__rdtsc();
 #elif defined(__aarch64__)
     uint64_t v = 0;
@@ -1213,12 +1357,12 @@ uint8_t wing_ct_declassify_u8(uint8_t v) { return v; }
 #endif
 
 /* =========================================================================
- * Hardware SHA-NI SHA-256 / HMAC-SHA256 / HKDF-SHA256 (FIPS 180-4, RFC 5869)
+ * Hardware SHA-256 (x86-64 SHA-NI / ARM64 ARMv8-Crypto) + HMAC / HKDF
  * ========================================================================= */
 
 #if !defined(__TINYC__) &&                                                                                             \
-    (defined(__SIZEOF_INT128__) ||                                                                                     \
-     ((defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER))))
+    (defined(__SIZEOF_INT128__) || ((defined(__x86_64__) || defined(_M_X64) || defined(_M_ARM64)) &&                   \
+                                    (defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER))))
 static const uint32_t wing_sha256_k[64] = {
     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
     0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
@@ -1231,14 +1375,34 @@ static const uint32_t wing_sha256_k[64] = {
 };
 
 static inline uint32_t wing_be32_load(const uint8_t *p) {
+    uint32_t v = 0;
+    memcpy(&v, p, 4);
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    return v;
+#elif defined(_MSC_VER)
+    return (uint32_t)_byteswap_ulong((unsigned long)v);
+#elif defined(__GNUC__) || defined(__clang__)
+    return __builtin_bswap32(v);
+#else
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+#endif
 }
 
 static inline void wing_be32_store(uint8_t *p, uint32_t v) {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    memcpy(p, &v, 4);
+#elif defined(_MSC_VER)
+    uint32_t be = (uint32_t)_byteswap_ulong((unsigned long)v);
+    memcpy(p, &be, 4);
+#elif defined(__GNUC__) || defined(__clang__)
+    uint32_t be = __builtin_bswap32(v);
+    memcpy(p, &be, 4);
+#else
     p[0] = (uint8_t)(v >> 24);
     p[1] = (uint8_t)(v >> 16);
     p[2] = (uint8_t)(v >> 8);
     p[3] = (uint8_t)(v);
+#endif
 }
 
 static inline uint32_t wing_ror32(uint32_t x, unsigned n) { return (x >> n) | (x << (32u - n)); }
@@ -1375,11 +1539,82 @@ static WING_SIMD_TARGET_SHA void wing_sha256_blocks_shani(uint32_t state[8], con
 }
 #endif
 
+#if (defined(__aarch64__) && (defined(__ARM_FEATURE_CRYPTO) || defined(__ARM_FEATURE_SHA2))) ||                        \
+    (defined(_MSC_VER) && defined(_M_ARM64))
+static void wing_sha256_blocks_armv8(uint32_t state[8], const uint8_t *data, int64_t nblocks) {
+    uint32x4_t s0 = vld1q_u32(&state[0]);
+    uint32x4_t s1 = vld1q_u32(&state[4]);
+    for (int64_t blk = 0; blk < nblocks; blk++, data += 64) {
+        uint32x4_t s0_save = s0;
+        uint32x4_t s1_save = s1;
+#if defined(__AARCH64EB__) || defined(__ARMEB__)
+        uint32x4_t w0 = vld1q_u32((const uint32_t *)(data + 0));
+        uint32x4_t w1 = vld1q_u32((const uint32_t *)(data + 16));
+        uint32x4_t w2 = vld1q_u32((const uint32_t *)(data + 32));
+        uint32x4_t w3 = vld1q_u32((const uint32_t *)(data + 48));
+#else
+        uint32x4_t w0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(data + 0)));
+        uint32x4_t w1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(data + 16)));
+        uint32x4_t w2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(data + 32)));
+        uint32x4_t w3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(data + 48)));
+#endif
+        for (int r = 0; r < 64; r += 16) {
+            uint32x4_t t, prev;
+            t = vaddq_u32(w0, vld1q_u32(&wing_sha256_k[r + 0]));
+            prev = s0;
+            s0 = vsha256hq_u32(s0, s1, t);
+            s1 = vsha256h2q_u32(s1, prev, t);
+            if (r < 48) w0 = vsha256su1q_u32(vsha256su0q_u32(w0, w1), w2, w3);
+
+            t = vaddq_u32(w1, vld1q_u32(&wing_sha256_k[r + 4]));
+            prev = s0;
+            s0 = vsha256hq_u32(s0, s1, t);
+            s1 = vsha256h2q_u32(s1, prev, t);
+            if (r < 48) w1 = vsha256su1q_u32(vsha256su0q_u32(w1, w2), w3, w0);
+
+            t = vaddq_u32(w2, vld1q_u32(&wing_sha256_k[r + 8]));
+            prev = s0;
+            s0 = vsha256hq_u32(s0, s1, t);
+            s1 = vsha256h2q_u32(s1, prev, t);
+            if (r < 48) w2 = vsha256su1q_u32(vsha256su0q_u32(w2, w3), w0, w1);
+
+            t = vaddq_u32(w3, vld1q_u32(&wing_sha256_k[r + 12]));
+            prev = s0;
+            s0 = vsha256hq_u32(s0, s1, t);
+            s1 = vsha256h2q_u32(s1, prev, t);
+            if (r < 48) w3 = vsha256su1q_u32(vsha256su0q_u32(w3, w0), w1, w2);
+        }
+        s0 = vaddq_u32(s0, s0_save);
+        s1 = vaddq_u32(s1, s1_save);
+    }
+    vst1q_u32(&state[0], s0);
+    vst1q_u32(&state[4], s1);
+}
+#endif
+
+static inline int wing_sha256_hw_ready(void) {
+#if !defined(__TINYC__) && (defined(__x86_64__) || defined(_M_X64)) &&                                                 \
+    (defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER))
+    return (wing_compress_cpu_caps() & WING_CAP_SHA) != 0;
+#elif (defined(__aarch64__) && (defined(__ARM_FEATURE_CRYPTO) || defined(__ARM_FEATURE_SHA2))) ||                      \
+    (defined(_MSC_VER) && defined(_M_ARM64))
+    return (wing_arm64_cpu_caps() & WING_ARM_CAP_SHA2) != 0;
+#else
+    return 0;
+#endif
+}
+
 static inline void wing_sha256_compress_any(uint32_t state[8], const uint8_t *data, int64_t nblocks) {
     if (nblocks <= 0) return;
 #if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER))
     if (wing_compress_cpu_caps() & WING_CAP_SHA) {
         wing_sha256_blocks_shani(state, data, nblocks);
+        return;
+    }
+#elif (defined(__aarch64__) && (defined(__ARM_FEATURE_CRYPTO) || defined(__ARM_FEATURE_SHA2))) ||                      \
+    (defined(_MSC_VER) && defined(_M_ARM64))
+    if (wing_arm64_cpu_caps() & WING_ARM_CAP_SHA2) {
+        wing_sha256_blocks_armv8(state, data, nblocks);
         return;
     }
 #endif
@@ -1507,46 +1742,44 @@ int64_t wing_sha256_blocks_hw(uint32_t *state, wing_bytes_ro blocks) {
         wing_sha256_blocks_shani(state, blocks.data, nb);
         return nb << 6;
     }
+#elif (defined(__aarch64__) && (defined(__ARM_FEATURE_CRYPTO) || defined(__ARM_FEATURE_SHA2))) ||                      \
+    (defined(_MSC_VER) && defined(_M_ARM64))
+    if (wing_arm64_cpu_caps() & WING_ARM_CAP_SHA2) {
+        int64_t nb = blocks.len >> 6;
+        wing_sha256_blocks_armv8(state, blocks.data, nb);
+        return nb << 6;
+    }
 #endif
     return 0;
 }
 
 int32_t wing_sha256_oneshot_hw(wing_bytes_ro data, wing_bytes_rw out32) {
-    if (!out32.data || out32.len < 32 || data.len < 0) return 0;
-#if !defined(__TINYC__) && (defined(__x86_64__) || defined(_M_X64)) &&                                                 \
-    (defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER))
-    if (wing_compress_cpu_caps() & WING_CAP_SHA) {
+    if (!out32.data || out32.len < 32 || data.len < 0 || (data.len > 0 && !data.data)) return 0;
+    if (wing_sha256_hw_ready()) {
         wing_sha256_raw(data.data, data.len, out32.data);
         return 1;
     }
-#else
-    (void)data;
-#endif
     return 0;
 }
 
 int32_t wing_hmac_sha256_hw(wing_bytes_ro key, wing_bytes_ro p1, wing_bytes_ro p2, wing_bytes_ro p3,
                             wing_bytes_rw out32) {
-    if (!out32.data || out32.len < 32 || key.len < 0) return 0;
-#if !defined(__TINYC__) && (defined(__x86_64__) || defined(_M_X64)) &&                                                 \
-    (defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER))
-    if (wing_compress_cpu_caps() & WING_CAP_SHA) {
+    if (!out32.data || out32.len < 32 || key.len < 0 || (key.len > 0 && !key.data)) return 0;
+    if (p1.len < 0 || (p1.len > 0 && !p1.data) || p2.len < 0 || (p2.len > 0 && !p2.data) || p3.len < 0 ||
+        (p3.len > 0 && !p3.data)) {
+        return 0;
+    }
+    if (wing_sha256_hw_ready()) {
         wing_hmac_sha256_raw(key.data, key.len, p1.data, p1.len, p2.data, p2.len, p3.data, p3.len, out32.data);
         return 1;
     }
-#else
-    (void)p1;
-    (void)p2;
-    (void)p3;
-#endif
     return 0;
 }
 
 int32_t wing_hkdf_expand_sha256_hw(wing_bytes_ro prk, wing_bytes_ro info, wing_bytes_rw out) {
     if (!prk.data || prk.len < 32 || !out.data || out.len <= 0 || out.len > 255 * 32) return 0;
-#if !defined(__TINYC__) && (defined(__x86_64__) || defined(_M_X64)) &&                                                 \
-    (defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER))
-    if (wing_compress_cpu_caps() & WING_CAP_SHA) {
+    if (info.len < 0 || (info.len > 0 && !info.data)) return 0;
+    if (wing_sha256_hw_ready()) {
         uint8_t prev[32];
         int64_t prev_len = 0;
         int64_t pos = 0;
@@ -1563,9 +1796,6 @@ int32_t wing_hkdf_expand_sha256_hw(wing_bytes_ro prk, wing_bytes_ro info, wing_b
         wing_zeroize_raw(prev, sizeof(prev));
         return 1;
     }
-#else
-    (void)info;
-#endif
     return 0;
 }
 
@@ -1586,19 +1816,74 @@ typedef unsigned __int128 wing_u128;
 #endif
 
 WING_ALWAYS_INLINE uint64_t wing_le64_load(const uint8_t *p) {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(_MSC_VER)
+    uint64_t v = 0;
+    memcpy(&v, p, 8);
+    return (uint64_t)_byteswap_uint64(v);
+#elif defined(__GNUC__) || defined(__clang__)
+    uint64_t v = 0;
+    memcpy(&v, p, 8);
+    return __builtin_bswap64(v);
+#else
+    return (uint64_t)p[0] | ((uint64_t)p[1] << 8) | ((uint64_t)p[2] << 16) | ((uint64_t)p[3] << 24) |
+           ((uint64_t)p[4] << 32) | ((uint64_t)p[5] << 40) | ((uint64_t)p[6] << 48) | ((uint64_t)p[7] << 56);
+#endif
+#else
     uint64_t v = 0;
     memcpy(&v, p, 8);
     return v;
+#endif
 }
 
-WING_ALWAYS_INLINE void wing_le64_store(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
+WING_ALWAYS_INLINE void wing_le64_store(uint8_t *p, uint64_t v) {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(_MSC_VER)
+    uint64_t le = (uint64_t)_byteswap_uint64(v);
+    memcpy(p, &le, 8);
+#elif defined(__GNUC__) || defined(__clang__)
+    uint64_t le = __builtin_bswap64(v);
+    memcpy(p, &le, 8);
+#else
+    p[0] = (uint8_t)(v);
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+    p[4] = (uint8_t)(v >> 32);
+    p[5] = (uint8_t)(v >> 40);
+    p[6] = (uint8_t)(v >> 48);
+    p[7] = (uint8_t)(v >> 56);
+#endif
+#else
+    memcpy(p, &v, 8);
+#endif
+}
 
 WING_ALWAYS_INLINE uint64_t wing_be64_load(const uint8_t *p) {
+    uint64_t v = 0;
+    memcpy(&v, p, 8);
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    return v;
+#elif defined(_MSC_VER)
+    return (uint64_t)_byteswap_uint64(v);
+#elif defined(__GNUC__) || defined(__clang__)
+    return __builtin_bswap64(v);
+#else
     return ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) | ((uint64_t)p[2] << 40) | ((uint64_t)p[3] << 32) |
            ((uint64_t)p[4] << 24) | ((uint64_t)p[5] << 16) | ((uint64_t)p[6] << 8) | (uint64_t)p[7];
+#endif
 }
 
 WING_ALWAYS_INLINE void wing_be64_store(uint8_t *p, uint64_t v) {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    memcpy(p, &v, 8);
+#elif defined(_MSC_VER)
+    uint64_t be = (uint64_t)_byteswap_uint64(v);
+    memcpy(p, &be, 8);
+#elif defined(__GNUC__) || defined(__clang__)
+    uint64_t be = __builtin_bswap64(v);
+    memcpy(p, &be, 8);
+#else
     p[0] = (uint8_t)(v >> 56);
     p[1] = (uint8_t)(v >> 48);
     p[2] = (uint8_t)(v >> 40);
@@ -1607,6 +1892,7 @@ WING_ALWAYS_INLINE void wing_be64_store(uint8_t *p, uint64_t v) {
     p[5] = (uint8_t)(v >> 16);
     p[6] = (uint8_t)(v >> 8);
     p[7] = (uint8_t)(v);
+#endif
 }
 
 #define FE51_MASK 0x7ffffffffffffULL
@@ -1991,10 +2277,10 @@ WING_ALWAYS_INLINE void ed25519_add_niels(ed25519_ext *r, const ed25519_ext *p, 
 }
 
 static void ed25519_init_base_table_once(void) {
-    if (__atomic_load_n(&g_ed25519_base_ready, __ATOMIC_ACQUIRE) == 2) return;
-    int expected = 0;
-    if (!__atomic_compare_exchange_n(&g_ed25519_base_ready, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        while (__atomic_load_n(&g_ed25519_base_ready, __ATOMIC_ACQUIRE) != 2) {
+    if (wing_atomic_load_acq_i32(&g_ed25519_base_ready) == 2) return;
+    if (!wing_atomic_cas_i32(&g_ed25519_base_ready, 0, 1)) {
+        while (wing_atomic_load_acq_i32(&g_ed25519_base_ready) != 2) {
+            wing_cpu_pause();
         }
         return;
     }
@@ -2039,7 +2325,7 @@ static void ed25519_init_base_table_once(void) {
         fe51_mul(g_ed25519_base_tbl[i / 8][i % 8].xy2d, xy, ED25519_2D);
     }
 
-    __atomic_store_n(&g_ed25519_base_ready, 2, __ATOMIC_RELEASE);
+    wing_atomic_store_rel_i32(&g_ed25519_base_ready, 2);
 }
 
 WING_ALWAYS_INLINE void ed25519_select_niels(ed25519_niels *out, int pos, int8_t b) {
@@ -2857,10 +3143,10 @@ static p256_affine g_p256_base_tbl[65][8];
 static int g_p256_base_ready = 0;
 
 static void p256_init_base_table_once(void) {
-    if (__atomic_load_n(&g_p256_base_ready, __ATOMIC_ACQUIRE) == 2) return;
-    int expected = 0;
-    if (!__atomic_compare_exchange_n(&g_p256_base_ready, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        while (__atomic_load_n(&g_p256_base_ready, __ATOMIC_ACQUIRE) != 2) {
+    if (wing_atomic_load_acq_i32(&g_p256_base_ready) == 2) return;
+    if (!wing_atomic_cas_i32(&g_p256_base_ready, 0, 1)) {
+        while (wing_atomic_load_acq_i32(&g_p256_base_ready) != 2) {
+            wing_cpu_pause();
         }
         return;
     }
@@ -2904,7 +3190,7 @@ static void p256_init_base_table_once(void) {
         p256_fe_mul(g_p256_base_tbl[i / 8][i % 8].y, pts[i / 8][i % 8].y, z3);
     }
 
-    __atomic_store_n(&g_p256_base_ready, 2, __ATOMIC_RELEASE);
+    wing_atomic_store_rel_i32(&g_p256_base_ready, 2);
 }
 
 WING_ALWAYS_INLINE void p256_mul_base_core(p256_jac *out, const uint64_t k[4]) {
@@ -3311,7 +3597,9 @@ int32_t wing_p256_ecdh(wing_bytes_ro priv, wing_bytes_ro peer65, wing_bytes_rw o
 }
 
 int32_t wing_p256_ecdsa_sign(wing_bytes_ro priv, wing_bytes_ro msg, wing_bytes_rw out64) {
-    if (!priv.data || priv.len != 32 || !out64.data || out64.len != 64 || msg.len < 0) return 0;
+    if (!priv.data || priv.len != 32 || !out64.data || out64.len != 64 || msg.len < 0 || (msg.len > 0 && !msg.data)) {
+        return 0;
+    }
 #if defined(__SIZEOF_INT128__) && !defined(__TINYC__)
     p256_init_base_table_once();
     return wing_p256_ecdsa_sign_core(priv.data, msg.data, msg.len, out64.data);
@@ -3323,23 +3611,45 @@ int32_t wing_p256_ecdsa_sign(wing_bytes_ro priv, wing_bytes_ro msg, wing_bytes_r
 /* Process-wide PureGoose stateless session ticket key (4B key_name + 32B AES-256-GCM key)
  * shared across all worker threads so SO_REUSEPORT resumptions succeed on any worker. */
 static uint8_t g_pure_stek_shared[36];
-static int g_pure_stek_state = 0;
+static volatile int g_pure_stek_state = 0; /* 0 = empty, 1 = writing, 2 = ready */
 
 int32_t wing_pure_stek_get_or_init(wing_bytes_ro seed36, wing_bytes_rw out36) {
     if (!out36.data || out36.len < 36) return 0;
-    if (__atomic_load_n(&g_pure_stek_state, __ATOMIC_ACQUIRE) == 2) {
-        memcpy(out36.data, g_pure_stek_shared, 36);
-        return 1;
-    }
-    if (!seed36.data || seed36.len < 36) return 0;
-    int expected = 0;
-    if (__atomic_compare_exchange_n(&g_pure_stek_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        memcpy(g_pure_stek_shared, seed36.data, 36);
-        __atomic_store_n(&g_pure_stek_state, 2, __ATOMIC_RELEASE);
-    } else {
-        while (__atomic_load_n(&g_pure_stek_state, __ATOMIC_ACQUIRE) != 2) {
+    for (;;) {
+        int st = wing_atomic_load_acq_i32(&g_pure_stek_state);
+        if (st == 2) {
+            if (!wing_atomic_cas_i32(&g_pure_stek_state, 2, 3)) {
+                wing_cpu_pause();
+                continue;
+            }
+            memcpy(out36.data, g_pure_stek_shared, 36);
+            wing_atomic_store_rel_i32(&g_pure_stek_state, 2);
+            return 1;
         }
+        if (st == 0) {
+            if (!seed36.data || seed36.len < 36) return 0;
+            if (wing_atomic_cas_i32(&g_pure_stek_state, 0, 1)) {
+                memcpy(g_pure_stek_shared, seed36.data, 36);
+                memcpy(out36.data, g_pure_stek_shared, 36);
+                wing_atomic_store_rel_i32(&g_pure_stek_state, 2);
+                return 1;
+            }
+        }
+        wing_cpu_pause();
     }
-    memcpy(out36.data, g_pure_stek_shared, 36);
-    return 1;
+}
+
+int32_t wing_pure_stek_rotate(wing_bytes_ro key36) {
+    if (!key36.data || key36.len < 36) return 0;
+    for (;;) {
+        int st = wing_atomic_load_acq_i32(&g_pure_stek_state);
+        if (st == 0 || st == 2) {
+            if (wing_atomic_cas_i32(&g_pure_stek_state, st, 1)) {
+                memcpy(g_pure_stek_shared, key36.data, 36);
+                wing_atomic_store_rel_i32(&g_pure_stek_state, 2);
+                return 1;
+            }
+        }
+        wing_cpu_pause();
+    }
 }

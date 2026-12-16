@@ -305,8 +305,21 @@ inline fn wing_cookie_internal::try_format_enum_attrs<B>(cookie_val: const cooki
             return false;
         }
     }
-    if cookie_val.persistent && cookie_val.expires_utc <= 0 {
-        guard out.try_append("; Max-Age=0") else { return false; }
+    if cookie_val.persistent {
+        if cookie_val.expires_utc <= 0 {
+            guard out.try_append("; Max-Age=0") else { return false; }
+        } else {
+            var exp_buf: u8[..64] = [];
+            let exp_time = core::Time {
+                wall_sec:  min(cookie_val.expires_utc / 1000000, 253402300799),
+                nsec:      0,
+                tz_offset: 0,
+            };
+            core::format_http(exp_buf, exp_time);
+            guard out.try_append("; Expires=") && out.try_append(exp_buf[..]) else {
+                return false;
+            }
+        }
     }
     return true;
 }
@@ -342,6 +355,26 @@ fn wing_cookie_internal::try_format_cookie<B>(cookie_val: const cookie::Canonica
 // Serializes cookie into a Set-Cookie header string.
 fn format<B>(cookie_val: const CanonicalCookie&, out: B&) {
     let _ = cookie_internal::try_format_cookie(cookie_val, out);
+}
+
+// Serializes cookie into a Set-Cookie header string, emitting positive `Max-Age=` relative to `now_us`
+// alongside `Expires=` for persistent cookies.
+fn format_with_now<B>(cookie_val: const CanonicalCookie&, now_us: i64, out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard cookie_internal::try_format_cookie(cookie_val, out) else { return false; }
+    if cookie_val.persistent && cookie_val.expires_utc > 0 {
+        let rem_us = core::sub_sat_i64(cookie_val.expires_utc, now_us);
+        let max_age_s = if rem_us > 0 { max(rem_us / 1000000, 1) } else { 0 };
+        var age_buf: u8[..32] = [];
+        max_age_s.format_i64_dec(age_buf);
+        guard out.try_append("; Max-Age=") && out.try_append(age_buf[..]) else {
+            return false;
+        }
+    }
+    committed = true;
+    return true;
 }
 
 // Converts `c` into a removal cookie in-place (clears value, marks persistent, and sets expires_utc = 0)

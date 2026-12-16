@@ -10,6 +10,7 @@ import std;
 import core;
 import http.message_internal;
 
+namespace core = wing_core;
 namespace http_internal = wing_http_internal;
 
 // ---- string unquoting ------------------------------------------------------
@@ -69,9 +70,9 @@ struct MediaTypeParam {
 }
 
 struct MediaType {
-    mime_type: u8[..65]             = [],
+    mime_type: u8[..161]            = [],
     type_name: u8[..32]             = [],
-    subtype:   u8[..32]             = [],
+    subtype:   u8[..128]            = [],
     params:    MediaTypeParam[..16] = [],
     valid:     bool                 = false,
 }
@@ -170,4 +171,71 @@ fn boundary(mt: const MediaType&) -> const u8[:] {
 
 fn charset(mt: const MediaType&) -> const u8[:] {
     return param(mt, "charset");
+}
+
+// Decodes an RFC 5987 ext-value (`charset'lang'percent-encoded-bytes`) into `out`.
+// Supports `UTF-8` and `ISO-8859-1`; rejects invalid percent escapes or NUL/CR/LF bytes.
+//
+// Example:
+//   raw = "UTF-8''na%C3%AFve%20file.txt", out = []
+//   returns: true, out = "naïve file.txt"
+fn decode_rfc5987_ext_value<B>(raw: const u8[:], out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    let cs, rest1, ok1 = raw.split_once_byte('\'');
+    guard ok1 && cs.len > 0 else { return false; }
+    let _, encoded, ok2 = rest1.split_once_byte('\'');
+    guard ok2 else { return false; }
+    let is_utf8 = cs.eq_ascii_fold("utf-8");
+    let is_latin1 = cs.eq_ascii_fold("iso-8859-1");
+    guard is_utf8 || is_latin1 else { return false; }
+
+    var decoded: u8[..256] = [];
+    var i:       i64       = 0;
+    while i < encoded.len {
+        var b = encoded[i];
+        if b == '%' {
+            guard i + 2 < encoded.len else { return false; }
+            let dec, ok_hex = encoded[i + 1..i + 3].parse_u8_hex();
+            guard ok_hex else { return false; }
+            b = dec;
+            i += 3;
+        } else {
+            i += 1;
+        }
+        guard b >= 0x20 && b != 0x7F else { return false; }
+        if is_latin1 && b >= 0x80 {
+            guard decoded.try_push((0xC0 | (b >> 6)) as u8) &&
+                  decoded.try_push((0x80 | (b & 0x3F)) as u8) else {
+                return false;
+            }
+        } else {
+            guard decoded.try_push(b) else { return false; }
+        }
+    }
+    guard core::validate_utf8(decoded[..]) && out.try_append(decoded[..]) else { return false; }
+    committed = true;
+    return true;
+}
+
+// Extracts the effective filename from a parsed Content-Disposition `MediaType` (RFC 6266 §4.3),
+// preferring decoded `filename*` (RFC 5987) over `filename`.
+fn filename<B>(mt: const MediaType&, out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    if has_param(mt, "filename*") {
+        let ext_val = param(mt, "filename*");
+        guard decode_rfc5987_ext_value(ext_val, out) else { return false; }
+        committed = true;
+        return true;
+    }
+    if has_param(mt, "filename") {
+        let plain_val = param(mt, "filename");
+        guard out.try_append(plain_val) else { return false; }
+        committed = true;
+        return true;
+    }
+    return false;
 }

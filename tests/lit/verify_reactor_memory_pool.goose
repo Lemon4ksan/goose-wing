@@ -48,9 +48,9 @@ fn wing_server::on_server_stage(
         return wire::StageVerdict.ShortCircuit { status_code: 200 };
     }
     if req.url[..] == "/trigger" {
-        stage.observed_leased_bytes = server::g_default_reactor.leftover_leased_bytes;
-        stage.observed_leased_slots = server::g_default_reactor.leftover_leased_slots;
-        stage.observed_hwm_after_1 = server::g_default_reactor.leftover_pool_hwm;
+        stage.observed_leased_bytes = _cfg.reactor_leftover_leased_bytes;
+        stage.observed_leased_slots = _cfg.reactor_leftover_leased_slots;
+        stage.observed_hwm_after_1 = _cfg.reactor_leftover_pool_hwm;
         let n = net::tcp_send(stage.c1_fd, "HTTP/1.1\r\nHost: localhost\r\n\r\nGET /third ");
         assert(n > 0);
         res.status_code = 200;
@@ -60,7 +60,7 @@ fn wing_server::on_server_stage(
     }
     if req.url[..] == "/second" {
         stage.hits_second += 1;
-        stage.mid_turn_leased_bytes = server::g_default_reactor.leftover_leased_bytes;
+        stage.mid_turn_leased_bytes = _cfg.reactor_leftover_leased_bytes;
         let n = net::tcp_send(stage.c1_fd, "HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
         assert(n > 0);
         res.status_code = 200;
@@ -187,9 +187,9 @@ fn run_split_keepalive_round(srv: server::HttpServer&) {
     assert(stage.observed_leased_bytes == 12);
     assert(stage.observed_hwm_after_1 == 12);
     assert(stage.mid_turn_leased_bytes == 0);
-    assert(server::g_default_reactor.leftover_pool_hwm == 12);
-    assert(server::g_default_reactor.leftover_leased_bytes == 0);
-    assert(server::g_default_reactor.leftover_leased_slots == 0);
+    assert(srv.pipeline.reactor_leftover_pool_hwm == 12);
+    assert(srv.pipeline.reactor_leftover_leased_bytes == 0);
+    assert(srv.pipeline.reactor_leftover_leased_slots == 0);
 
     var rx1: u8[..4096] = [];
     var rx2: u8[..4096] = [];
@@ -233,7 +233,7 @@ fn verify_split_keepalive_and_lazy_h2() {
     var rx_direct: u8[..4096] = [];
     drain_client_socket(cli_direct, rx_direct);
     assert(core::contains(rx_direct[..], "PONG_KEEPALIVE"));
-    assert(server::g_default_reactor.leftover_leased_bytes == 0);
+    assert(static_srv.pipeline.reactor_leftover_leased_bytes == 0);
     assert(server::g_default_reactor.h2_sessions.len == 0);
     net::tcp_close(cli_direct);
     net::tcp_close(lfd_direct);

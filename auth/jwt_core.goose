@@ -26,8 +26,13 @@ fn parse_jwt_alg(s: const u8[:]) -> JwtAlg {
     if s == "HS512" { return JwtAlg.HS512; }
     if s == "EdDSA" { return JwtAlg.EdDSA; }
     if s == "ES256" { return JwtAlg.ES256; }
+    if s == "ES384" { return JwtAlg.ES384; }
     if s == "RS256" { return JwtAlg.RS256; }
+    if s == "RS384" { return JwtAlg.RS384; }
+    if s == "RS512" { return JwtAlg.RS512; }
     if s == "PS256" { return JwtAlg.PS256; }
+    if s == "PS384" { return JwtAlg.PS384; }
+    if s == "PS512" { return JwtAlg.PS512; }
     return JwtAlg.Unknown;
 }
 
@@ -367,7 +372,7 @@ fn verify_jwt_eddsa_signature(
     return core::ed25519_verify(public_key, signing_input, sig64);
 }
 
-// Verifies an RSASSA-PKCS1-v1_5 or RSASSA-PSS SHA-256 JWS signature (RFC 7518 Sections 3.3 / 3.5).
+// Verifies an RSASSA-PKCS1-v1_5 or RSASSA-PSS (SHA-256/384/512) JWS signature (RFC 7518 §§3.3, 3.5).
 fn verify_jwt_rsa_signature(
     alg:           JwtAlg,
     n_be:          const u8[:],
@@ -375,13 +380,18 @@ fn verify_jwt_rsa_signature(
     signing_input: const u8[:],
     sig_bytes:     const u8[:],
 ) -> bool {
-    // RFC 7518 Sections 3.3 & 3.5: A key of size 2048 bits or larger MUST be used with RS256/PS256.
+    // RFC 7518 Sections 3.3 & 3.5: A key of size 2048 bits or larger MUST be used with RS*/PS*.
     guard n_be.len >= 256 && n_be.len <= 512 && (n_be[0] & 0x80) != 0 else { return false; }
-    if alg == JwtAlg.RS256 {
-        return core::rsa_pkcs1_sha256_verify(n_be, e_be, signing_input, sig_bytes);
-    }
-    if alg == JwtAlg.PS256 {
-        return core::rsa_pss_sha256_verify(n_be, e_be, signing_input, sig_bytes);
-    }
-    return false;
+    let bits: i64 = match alg {
+        RS256 => 256,
+        PS256 => 256,
+        RS384 => 384,
+        PS384 => 384,
+        RS512 => 512,
+        PS512 => 512,
+        _ => 0,
+    };
+    guard bits > 0 else { return false; }
+    let is_pss = alg == JwtAlg.PS256 || alg == JwtAlg.PS384 || alg == JwtAlg.PS512;
+    return core::rsa_verify_core(n_be, e_be, signing_input, sig_bytes, bits, is_pss);
 }

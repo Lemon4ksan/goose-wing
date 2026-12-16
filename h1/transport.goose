@@ -8,6 +8,7 @@ namespace wing_h1;
 import std;
 import core.io.types;
 import core.io.ring;
+import core.io.pipe;
 import core.io.reactor;
 
 namespace core = wing_core;
@@ -123,8 +124,13 @@ fn close(s: TcpStream&) {
 }
 
 // Receives directly from `<Io>` into `rb`'s writable span without an intermediate copy.
+// Realigns `rb` when free space wraps around the ring boundary so full available capacity is contiguous.
 // Returns > 0 bytes received, 0 on EOF, -2 on timeout/would-block, or -1 on error/full ring.
 fn recv_into_ring<Io>(io: Io&, rb: core::RingBuffer&, timeout_ms: u32 = 5000) -> i32 {
+    let _, span2 = core::write_slices(rb);
+    if span2.len > 0 && rb.head > 0 {
+        core::realign_ring(rb);
+    }
     let span1, _ = core::write_slices(rb);
     guard span1.len > 0 else { return -1; }
     let recvd = io.recv_slice(span1, timeout_ms);
@@ -134,11 +140,11 @@ fn recv_into_ring<Io>(io: Io&, rb: core::RingBuffer&, timeout_ms: u32 = 5000) ->
     return recvd;
 }
 
-// Stack-bounded in-memory stream (~8 KB) backed by two `core::RingBuffer`s.
+// Stack-bounded in-memory stream (~128 KB) backed by two 64 KB `core::PipeBuffer`s.
 // Satisfies `<Io>` (`send`, `recv_slice`, `close`) for deterministic zero-socket testing.
 struct MemoryStream {
-    rx:     core::RingBuffer = core::RingBuffer { .. },
-    tx:     core::RingBuffer = core::RingBuffer { .. },
+    rx:     core::PipeBuffer = core::PipeBuffer { .. },
+    tx:     core::PipeBuffer = core::PipeBuffer { .. },
     closed: bool             = false,
 }
 
@@ -158,8 +164,10 @@ fn drain_output(ms: MemoryStream&, out: u8[:]) -> i64 {
 fn send(ms: MemoryStream&, data: const u8[:]) -> i32 {
     guard !ms.closed else { return -1; }
     guard data.len > 0 else { return 0; }
-    guard core::available(ms.tx) > 0 else { return -2; }
-    let written, _ = core::write(ms.tx, data);
+    let avail = core::total_available(ms.tx);
+    guard avail > 0 else { return -2; }
+    let chunk = min(data.len, avail);
+    let written, _ = core::write(ms.tx, data[..chunk]);
     return (written & 0x7FFFFFFF) as i32;
 }
 
@@ -167,7 +175,7 @@ fn send(ms: MemoryStream&, data: const u8[:]) -> i32 {
 fn recv_slice(ms: MemoryStream&, dst: u8[:], timeout_ms: u32 = 0) -> i32 {
     let _ = timeout_ms;
     guard dst.len > 0 else { return -1; }
-    if core::is_empty(ms.rx) {
+    if core::readable_len(ms.rx) == 0 {
         return 0;
     }
     let n, _ = core::read(ms.rx, dst);

@@ -20,7 +20,7 @@ namespace h1 = wing_h1;
 
 struct AppHandler {}
 
-fn handle_route(
+fn example_handle_route(
     _h:  AppHandler&,
     req: const h1::RequestView&,
     ctx: const h1::StageCtx&,
@@ -34,19 +34,17 @@ fn handle_route(
     let _ = h1::set_body_buf(res, 200, "text/plain", if ok { uid } else { "" });
 }
 
-fn main() {
-    var router = h1::Router { .. };
-    let _ = h1::add_route(router, "GET", "/health", 1);
-    let _ = h1::add_route(router, "GET", "/users/:id", 2);
+var router = h1::Router { .. };
+let _ = h1::add_route(router, "GET", "/health", 1);
+let _ = h1::add_route(router, "GET", "/users/:id", 2);
 
-    var lis, ok = h1::tcp_listen("127.0.0.1", 8080, 128);
-    guard ok else { return; }
-    defer h1::close(lis);
+var lis, ok = h1::tcp_listen("127.0.0.1", 8080, 128);
+guard ok else { return; }
+defer h1::close(lis);
 
-    var stage = h1::NoOpStage {};
-    var handler = AppHandler {};
-    let _ = h1::serve_tcp_listener(lis, router, stage, handler, 1024, 5000);
-}
+var stage = h1::NoOpStage {};
+var handler = AppHandler {};
+let _ = h1::serve_tcp_listener(lis, router, stage, handler, 1024, 5000);
 ```
 
 ## Submodules
@@ -56,7 +54,7 @@ fn main() {
 ```goose
 struct TcpListener { fd: i64, port: u16 }
 struct TcpStream { fd: i64 }
-struct MemoryStream { rx: core::RingBuffer, tx: core::RingBuffer, closed: bool }
+struct MemoryStream { rx: core::PipeBuffer, tx: core::PipeBuffer, closed: bool }
 
 fn tcp_listen(host: const u8[:], port: u16 = 0, backlog: i32 = 128) -> TcpListener, bool
 fn accept(lis: const TcpListener&, timeout_ms: u32 = 1000) -> TcpStream, bool
@@ -150,9 +148,9 @@ fn serve_tcp_listener<Stage, Handler>(lis: const TcpListener&, router: const Rou
 
 Custom middleware stages implement `fn h1::on_ingress(...) -> h1::StageVerdict`
 and `fn h1::on_egress(...)` and compose at compile time with `h1::chain_stages`.
-Unwired stages are absent from memory and generated C. `serve_stream` uses a
-single 4 KB `core::RingBuffer` and a 4 KB output buffer (~12 KB total stack
-frame per connection) and runs on the default 2 MB Windows stack.
+Unwired stages are absent from memory and generated C. `serve_stream` uses
+growable `u8[>..]` request and response buffers bounded by `MAX_H1_HEAD_BYTES`
+and `MAX_H1_BODY_BYTES`.
 
 ### `h1/client.goose`: minimal zero-copy HTTP/1.1 client
 

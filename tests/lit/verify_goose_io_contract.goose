@@ -382,7 +382,7 @@ fn fakepg_server_on_event<Io>(srv: FakePgServerLib&, io: Io&, ev: goose_io::Even
         },
         Data d => {
             let _ = srv.rx_buf.try_append(d.bytes);
-            while true {
+            loop {
                 let nl = srv.rx_buf[..].index_of_byte('\n');
                 guard nl >= 0 else { break; }
                 let line = srv.rx_buf[..nl];
@@ -471,7 +471,7 @@ fn fakepg_client_on_event<Io>(cli: FakePgClientLib&, io: Io&, ev: goose_io::Even
         },
         Data d => {
             let _ = cli.rx_buf.try_append(d.bytes);
-            while true {
+            loop {
                 let nl = cli.rx_buf[..].index_of_byte('\n');
                 guard nl >= 0 else { break; }
                 let line = cli.rx_buf[..nl];
@@ -521,7 +521,7 @@ fn front_server_on_event<Io>(srv: FrontServerLib&, io: Io&, ev: goose_io::Event)
         },
         Data d => {
             let _ = srv.rx_buf.try_append(d.bytes);
-            while true {
+            loop {
                 let nl = srv.rx_buf[..].index_of_byte('\n');
                 guard nl >= 0 else { break; }
                 let line = srv.rx_buf[..nl];
@@ -567,7 +567,7 @@ fn pump_composed_app<Io>(app: ComposedApp&, io: Io&) {
         }
     }
     var row_buf: u8[..64] = [];
-    while true {
+    loop {
         let tok, ok = fakepg_client_take_done(app.pg_cli, row_buf);
         guard ok else { break; }
         front_server_complete_db(app.front, io, tok, row_buf[..]);

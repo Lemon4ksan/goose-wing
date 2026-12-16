@@ -5,6 +5,8 @@
 namespace wing_auth_internal;
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto.bignum.rsa;
 import json;
 import core;
 import rfc.http;
@@ -548,37 +550,71 @@ inline fn finish_sign_jwt_es256<T, B>(
     return commit_signed_jwt_with_b64_sig(token_buf[..], b64_sig[..], out);
 }
 
-inline fn finish_sign_jwt_rs256<T, B>(
+inline fn finish_sign_jwt_es384<T, B>(
+    header:    const auth::JwtHeader&,
+    claims:    const auth::JwtClaims&,
+    priv_key:  const u8[48]&,
+    token_buf: T&,
+    out:       B&,
+) -> bool {
+    guard build_jwt_signing_input(header, claims, token_buf) else { return false; }
+    var sig = core::ecdsa_p384_sign(priv_key, token_buf[..]);
+    defer core::secure_zeroize_slice(sig[..]);
+    var b64_sig: u8[..192] = [];
+    defer core::secure_zeroize_slice(b64_sig[..]);
+    core::base64url_encode(sig[..], b64_sig);
+    return commit_signed_jwt_with_b64_sig(token_buf[..], b64_sig[..], out);
+}
+
+inline fn rsa_pkcs1_sign_bits(
+    n_be:    const u8[:],
+    d_be:    const u8[:],
+    message: const u8[:],
+    bits:    i64,
+    out_sig: u8[..512]&,
+) -> bool {
+    defer core::secure_scrub_stack();
+    var priv_key, ok_k = core::rsa_private_key_from_nd(n_be, "", d_be);
+    defer core::zeroize_rsa_private_key(priv_key);
+    guard ok_k else { return false; }
+    let sig, ok_s = bignum::rsa_sign_pkcs1(priv_key, message, bits);
+    guard ok_s else { return false; }
+    return core::rsa_copy_sig_out(sig[..], out_sig);
+}
+
+inline fn finish_sign_jwt_rsa_pkcs1<T, B>(
     header:    const auth::JwtHeader&,
     claims:    const auth::JwtClaims&,
     n_be:      const u8[:],
     d_be:      const u8[:],
+    bits:      i64,
     token_buf: T&,
     out:       B&,
 ) -> bool {
     guard build_jwt_signing_input(header, claims, token_buf) else { return false; }
     var sig: u8[..512] = [];
     defer core::secure_zeroize_slice(sig[..]);
-    guard core::rsa_pkcs1_sha256_sign(n_be, d_be, token_buf[..], sig) else { return false; }
+    guard rsa_pkcs1_sign_bits(n_be, d_be, token_buf[..], bits, sig) else { return false; }
     var b64_sig: u8[..768] = [];
     defer core::secure_zeroize_slice(b64_sig[..]);
     core::base64url_encode(sig[..], b64_sig);
     return commit_signed_jwt_with_b64_sig(token_buf[..], b64_sig[..], out);
 }
 
-inline fn finish_sign_jwt_ps256<T, B>(
+inline fn finish_sign_jwt_rsa_pss<T, B>(
     header:    const auth::JwtHeader&,
     claims:    const auth::JwtClaims&,
     n_be:      const u8[:],
     d_be:      const u8[:],
     salt:      const u8[:],
+    bits:      i64,
     token_buf: T&,
     out:       B&,
 ) -> bool {
     guard build_jwt_signing_input(header, claims, token_buf) else { return false; }
     var sig: u8[..512] = [];
     defer core::secure_zeroize_slice(sig[..]);
-    guard core::rsa_pss_sha256_sign(n_be, d_be, salt, token_buf[..], sig) else { return false; }
+    guard core::rsa_pss_sign_core(n_be, d_be, "", salt, token_buf[..], bits, sig) else { return false; }
     var b64_sig: u8[..768] = [];
     defer core::secure_zeroize_slice(b64_sig[..]);
     core::base64url_encode(sig[..], b64_sig);

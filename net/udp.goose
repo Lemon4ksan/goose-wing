@@ -218,3 +218,54 @@ fn enqueue_udp_datagram(queue: UdpBatchQueue&, fd: i32, dgram: const UdpDatagram
     queue.count = queue.msgs.len as i32;
     return flushed, true;
 }
+
+// Enables ECN IP_RECVTOS / IPV6_RECVTCLASS ancillary metadata reception on UDP socket.
+fn udp_set_ecn(fd: i64, enable: bool = true) -> bool {
+    guard fd > 0 else { return false; }
+    return net_internal::native_udp_set_ecn(fd, if enable { 1 } else { 0 }) == 0;
+}
+
+// Enables IP_PKTINFO / IPV6_RECVPKTINFO local destination address metadata on UDP socket.
+fn udp_set_pktinfo(fd: i64, enable: bool = true) -> bool {
+    guard fd > 0 else { return false; }
+    return net_internal::native_udp_set_pktinfo(fd, if enable { 1 } else { 0 }) == 0;
+}
+
+// Configures UDP Generic Segmentation Offload segment size (Linux UDP_SEGMENT).
+fn udp_set_gso(fd: i64, segment_size: u16) -> i32 {
+    guard fd > 0 else { return -22; }
+    return net_internal::native_udp_set_gso(fd, segment_size);
+}
+
+// Enables UDP Generic Receive Offload (Linux UDP_GRO).
+// Rejects `enable == true` because `udp_recvfrom_meta` does not expose `UDP_GRO` segment sizes.
+fn udp_set_gro(fd: i64, enable: bool = true) -> i32 {
+    guard fd > 0 else { return -22; }
+    guard !enable else { return -95; }
+    return net_internal::native_udp_set_gro(fd, 0);
+}
+
+// Receives a UDP datagram together with peer address, ECN codepoint, and PKTINFO local IP.
+//
+// Example:
+//   n = udp_recvfrom_meta(fd, buf, pip, pip_len, pport, ecn, lip, lip_len)
+//   returns: n > 0 bytes read, pip_len > 0, ecn in 0..3
+fn udp_recvfrom_meta(
+    fd:               i64,
+    out_buf:          u8[:],
+    out_peer_ip:      u8[:],
+    out_peer_ip_len:  i32&,
+    out_peer_port:    u16&,
+    out_ecn:          i32&,
+    out_local_ip:     u8[:],
+    out_local_ip_len: i32&,
+) -> i32 {
+    out_peer_ip_len = 0;
+    out_peer_port = 0;
+    out_ecn = 0;
+    out_local_ip_len = 0;
+    guard fd > 0 && out_buf.len > 0 else { return -1; }
+    return net_internal::native_udp_recvfrom_meta(
+        fd, out_buf, out_peer_ip, out_peer_ip_len, out_peer_port, out_ecn, out_local_ip, out_local_ip_len,
+    );
+}

@@ -41,7 +41,9 @@ fn generate_sqlite_insert_sql<B>(cookie_val: const CanonicalCookie&, out: B&) ->
         && cookie_internal::append_sql_escaped_string(cookie_val.name[..], out)
         && out.try_append(", ")
         && cookie_internal::append_sql_escaped_string(cookie_val.value[..], out)
-        && out.try_append(", '', ")
+        && out.try_append(", ")
+        && cookie_internal::append_sqlite_encrypted_value(cookie_val.encrypted_value[..], out)
+        && out.try_append(", ")
         && cookie_internal::append_sql_escaped_string(cookie_val.path[..], out)
         && out.try_append(", ")
         && cookie_internal::try_append_i64_dec(cookie_val.expires_utc, out)
@@ -131,6 +133,54 @@ fn queue_insert(batcher: WriteBackBatcher&, cookie_val: const CanonicalCookie&) 
 // Enqueues a cookie delete into batcher, coalescing with queued mutations.
 fn queue_delete(batcher: WriteBackBatcher&, cookie_val: const CanonicalCookie&) -> bool {
     return cookie_internal::queue_store_mutation(batcher, StoreOpType.Delete, cookie_val);
+}
+
+// Returns true when batcher has reached `max_batch_size` or the `commit_interval_ms` deadline.
+fn should_commit(batcher: const WriteBackBatcher&, now_ms: i64) -> bool {
+    guard batcher.ops.len > 0 else { return false; }
+    if batcher.ops.len >= batcher.max_batch_size { return true; }
+    guard now_ms >= batcher.last_commit_ms else { return false; }
+    return (now_ms - batcher.last_commit_ms) >= batcher.commit_interval_ms;
+}
+
+// Flushes all queued mutations as SQLite V24 statements into `out_sql`.
+// Rolls back `out_sql` and preserves `batcher.ops` if serialization fails.
+fn flush<B>(batcher: WriteBackBatcher&, now_ms: i64, out_sql: B&) -> i64, bool {
+    let op_count = batcher.ops.len;
+    guard op_count > 0 else { return 0, true; }
+    let saved_len = out_sql.len;
+    var committed = false;
+    defer if !committed { out_sql.resize(saved_len); };
+    for &op in batcher.ops {
+        let ok = if op.op_type == StoreOpType.Delete {
+            generate_sqlite_delete_sql(op.cookie, out_sql)
+        } else {
+            generate_sqlite_insert_sql(op.cookie, out_sql)
+        };
+        guard ok else { return 0, false; }
+    }
+    committed = true;
+    batcher.total_committed_ops = core::add_sat_i64(batcher.total_committed_ops, op_count);
+    batcher.last_commit_ms = now_ms;
+    batcher.ops.clear();
+    return op_count, true;
+}
+
+// Drains all queued `PendingStoreOp` records into `out_ops` and clears `batcher.ops`.
+fn drain<C>(batcher: WriteBackBatcher&, now_ms: i64, out_ops: C&) -> i64, bool {
+    let op_count = batcher.ops.len;
+    guard op_count > 0 else { return 0, true; }
+    let saved_len = out_ops.len;
+    var committed = false;
+    defer if !committed { out_ops.resize(saved_len); };
+    for &op in batcher.ops {
+        guard out_ops.try_push(op) else { return 0, false; }
+    }
+    committed = true;
+    batcher.total_committed_ops = core::add_sat_i64(batcher.total_committed_ops, op_count);
+    batcher.last_commit_ms = now_ms;
+    batcher.ops.clear();
+    return op_count, true;
 }
 
 // ---- outgoing header value formatting & ingestion --------------------------
@@ -485,13 +535,20 @@ inline fn wing_cookie_internal::append_json_i64_field<B>(out: B&, key: const u8[
 }
 
 fn wing_cookie_internal::format_json_cookie_object<B>(cookie_val: const cookie::CanonicalCookie&, out: B&) -> bool {
+    guard cookie_val.value.len == 0 || cookie_val.encrypted_value.len == 0 else { return false; }
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
 
+    var enc_b64: u8[..6144] = [];
+    if cookie_val.encrypted_value.len > 0 {
+        guard core::try_base64_encode(cookie_val.encrypted_value[..], enc_b64) else { return false; }
+    }
     guard out.try_push('{')
         && cookie_internal::append_json_str_field(out, "name", cookie_val.name[..])
         && cookie_internal::append_json_str_field(out, "value", cookie_val.value[..])
+        && (enc_b64.len == 0
+            || cookie_internal::append_json_str_field(out, "encrypted_value_b64", enc_b64[..]))
         && cookie_internal::append_json_str_field(out, "domain", cookie_val.domain[..])
         && cookie_internal::append_json_str_field(out, "path", cookie_val.path[..])
         && cookie_internal::append_json_i64_field(out, "creation_utc", cookie_val.creation_utc)
@@ -629,6 +686,27 @@ fn wing_cookie_internal::append_sqlite_insert_tail<B>(cookie_val: const cookie::
         && out.try_append(", 0, 0);\n") else {
         return false;
     }
+    committed = true;
+    return true;
+}
+
+inline fn wing_cookie_internal::append_sqlite_encrypted_value<B>(enc: const u8[:], out: B&) -> bool {
+    if enc.len == 0 {
+        return out.try_append("''");
+    }
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard out.try_append("X'") else { return false; }
+    for b in enc {
+        var hex_pair: u8[..4] = [];
+        b.format_u8_hex(hex_pair, false);
+        if hex_pair.len < 2 {
+            guard out.try_push('0') else { return false; }
+        }
+        guard out.try_append(hex_pair[..]) else { return false; }
+    }
+    guard out.try_push('\'') else { return false; }
     committed = true;
     return true;
 }
@@ -923,6 +1001,14 @@ fn wing_cookie_internal::read_json_cookie_string_member(
     }
     if key == "value" {
         if !core::read_json_string_into(json_reader, cookie_ref.value) { ok = false; }
+        return true;
+    }
+    if key == "encrypted_value_b64" {
+        var b64_tmp: u8[..6144] = [];
+        if !core::read_json_string_into(json_reader, b64_tmp) ||
+            !core::base64_decode(b64_tmp[..], cookie_ref.encrypted_value) {
+            ok = false;
+        }
         return true;
     }
     if key == "encrypted_value" {

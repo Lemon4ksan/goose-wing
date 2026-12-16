@@ -35,12 +35,75 @@ fn wing_p0f_signature() -> P0fSignature {
         },
         payload: [],
     };
-    sig.options.push(P0fTcpOption.Mss);
-    sig.options.push(P0fTcpOption.Sok);
-    sig.options.push(P0fTcpOption.Ts);
-    sig.options.push(P0fTcpOption.Nop);
-    sig.options.push(P0fTcpOption.Ws);
-    sig.payload.append("0");
+    let opts: P0fTcpOption[5] = [
+        P0fTcpOption.Mss, P0fTcpOption.Sok, P0fTcpOption.Ts, P0fTcpOption.Nop, P0fTcpOption.Ws,
+    ];
+    for o in opts {
+        let _ = sig.options.try_push(o);
+    }
+    let _ = sig.payload.try_set("0");
+    return sig;
+}
+
+// Constructs a Windows 10/11 TCP SYN signature for Chrome/Firefox presets:
+// Format string: "*:128:0:*:64240,8:mss,nop,ws,nop,nop,sok:df,id+:0"
+fn windows_p0f_signature() -> P0fSignature {
+    var sig = P0fSignature {
+        ip_version:    0,
+        ttl:           128,
+        has_ttl_minus: false,
+        ip_opt_len:    0,
+        mss:           -1,
+        window_type:   P0fWindowType.Normal,
+        window_size:   64240,
+        window_scale:  8,
+        options:       [],
+        quirks: P0fQuirks {
+            df:      true,
+            id_plus: true,
+            ..
+        },
+        payload: [],
+    };
+    let opts: P0fTcpOption[6] = [
+        P0fTcpOption.Mss, P0fTcpOption.Nop, P0fTcpOption.Ws,
+        P0fTcpOption.Nop, P0fTcpOption.Nop, P0fTcpOption.Sok,
+    ];
+    for o in opts {
+        let _ = sig.options.try_push(o);
+    }
+    let _ = sig.payload.try_set("0");
+    return sig;
+}
+
+// Constructs a macOS/Darwin TCP SYN signature for Safari presets:
+// Format string: "*:64:0:*:65535,6:mss,nop,ws,nop,nop,ts,sok,eol+1:df,id+:0"
+fn darwin_p0f_signature() -> P0fSignature {
+    var sig = P0fSignature {
+        ip_version:    0,
+        ttl:           64,
+        has_ttl_minus: false,
+        ip_opt_len:    0,
+        mss:           -1,
+        window_type:   P0fWindowType.Normal,
+        window_size:   65535,
+        window_scale:  6,
+        options:       [],
+        quirks: P0fQuirks {
+            df:      true,
+            id_plus: true,
+            ..
+        },
+        payload: [],
+    };
+    let opts: P0fTcpOption[8] = [
+        P0fTcpOption.Mss, P0fTcpOption.Nop, P0fTcpOption.Ws, P0fTcpOption.Nop,
+        P0fTcpOption.Nop, P0fTcpOption.Ts, P0fTcpOption.Sok, P0fTcpOption.Eol,
+    ];
+    for o in opts {
+        let _ = sig.options.try_push(o);
+    }
+    let _ = sig.payload.try_set("0");
     return sig;
 }
 
@@ -93,7 +156,7 @@ fn format_p0f(sig: const P0fSignature&) -> u8[..256] {
     sig.ip_opt_len.format_u32_dec(out);
     out.push(':');
 
-    if sig.mss == -1 {
+    if sig.mss == -1 || sig.mss < 0 {
         out.push('*');
     } else {
         sig.mss.format_i64_dec(out);
@@ -201,7 +264,7 @@ fn match_p0f(actual: const P0fSignature&, target: const P0fSignature&) -> bool {
     }
     guard fingerprint_internal::match_p0f_ttl(actual, target) else { return false; }
     guard actual.ip_opt_len == target.ip_opt_len else { return false; }
-    guard target.mss == -1 || actual.mss == target.mss else { return false; }
+    guard target.mss == -1 || (actual.mss != -1 && actual.mss == target.mss) else { return false; }
     guard target.window_scale == -1 || actual.window_scale == target.window_scale else { return false; }
     guard fingerprint_internal::match_p0f_window(actual, target) else { return false; }
     guard actual.options[..] == target.options[..] else { return false; }
@@ -238,6 +301,7 @@ fn to_socket_opts(sig: const P0fSignature&, base_mss: i32 = 1460) -> P0fSocketOp
         dont_fragment:       sig.quirks.df,
         receive_buffer_size: 262144,
     };
+    let eff_mss = (if sig.mss == -1 || sig.mss <= 0 { max(base_mss, 0) } else { sig.mss }) as u64;
 
     match sig.window_type {
         Normal => {
@@ -246,13 +310,12 @@ fn to_socket_opts(sig: const P0fSignature&, base_mss: i32 = 1460) -> P0fSocketOp
             }
         },
         Mss => {
-            let mss = (if sig.mss > 0 { sig.mss } else { max(base_mss, 0) }) as u64;
-            let prod = core::mul_sat_u64(mss, max(sig.window_size, 0) as u64);
+            let prod = core::mul_sat_u64(eff_mss, max(sig.window_size, 0) as u64);
             opts.receive_buffer_size = min(prod, 2147483647) as i32;
         },
         Mtu => {
             let hdr_len: u64 = if sig.ip_version == 6 { 60 } else { 40 };
-            let mtu = core::add_sat_u64(max(base_mss, 0) as u64, hdr_len);
+            let mtu = core::add_sat_u64(eff_mss, hdr_len);
             let prod = core::mul_sat_u64(mtu, max(sig.window_size, 0) as u64);
             opts.receive_buffer_size = min(prod, 2147483647) as i32;
         },
@@ -260,4 +323,24 @@ fn to_socket_opts(sig: const P0fSignature&, base_mss: i32 = 1460) -> P0fSocketOp
     }
 
     return opts;
+}
+
+// Exports a full TCP wire-shaping configuration from a p0f signature.
+fn to_tcp_wire_config(sig: const P0fSignature&, base_mss: i32 = 1460) -> TcpWireConfig {
+    let sock = to_socket_opts(sig, base_mss);
+    let eff_mss = if sig.mss == -1 || sig.mss <= 0 { max(base_mss, 0) } else { sig.mss };
+    return TcpWireConfig {
+        ip_version:          sig.ip_version,
+        ttl:                 sock.ttl,
+        dont_fragment:       sock.dont_fragment,
+        mss:                 eff_mss,
+        window_size:         sock.receive_buffer_size,
+        window_scale:        sig.window_scale,
+        receive_buffer_size: sock.receive_buffer_size,
+        ecn:                 sig.quirks.ecn,
+        options:             copy(sig.options),
+        quirks:              sig.quirks,
+        tcp_nodelay:         true,
+        tcp_keepalive:       true,
+    };
 }

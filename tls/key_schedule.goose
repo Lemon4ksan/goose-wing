@@ -496,8 +496,8 @@ fn verify_psk_binder(
 // ---- ZeroRttStrikeRegister: Two-Epoch Bloom Filter Anti-Replay -----------
 
 struct ZeroRttStrikeRegister {
-    epoch_window_ms:      i64     = 10000,
-    max_age_tolerance_ms: i64     = 2000,
+    epoch_window_ms:      i64     = 20000,
+    max_age_tolerance_ms: i64     = 10000,
     current_epoch:        i64     = 0,
     bitmap_current:       u64[64] = [0; 64],
     bitmap_previous:      u64[64] = [0; 64],
@@ -505,7 +505,7 @@ struct ZeroRttStrikeRegister {
     keyed:                bool    = false,
 }
 
-fn strike_register_init(epoch_window_ms: i64 = 10000, max_age_tolerance_ms: i64 = 2000) -> ZeroRttStrikeRegister {
+fn strike_register_init(epoch_window_ms: i64 = 20000, max_age_tolerance_ms: i64 = 10000) -> ZeroRttStrikeRegister {
     var reg = ZeroRttStrikeRegister {
         epoch_window_ms:      epoch_window_ms,
         max_age_tolerance_ms: max_age_tolerance_ms,

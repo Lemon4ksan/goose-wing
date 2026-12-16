@@ -86,14 +86,22 @@ inline fn resolve_server_recv_timeout_ms(server: const server::HttpServer&, has_
 }
 
 fn try_reject_sni_host_mismatch<B>(
-    server:   server::HttpServer&,
-    tls_sni:  const u8[:],
-    req:      const http::Request&,
-    wire_out: B&,
+    server:    server::HttpServer&,
+    tls_sni:   const u8[:],
+    req:       const http::Request&,
+    wire_out:  B&,
+    transport: H1TransportSecurity = H1TransportSecurity.Plaintext,
 ) -> bool, bool {
-    guard tls_sni.len > 0 && h2_stream_conflicts_with_sni(tls_sni, "", req.headers) else {
-        return false, true;
-    }
+    let conflict = if tls_sni.len > 0 {
+        h2_stream_conflicts_with_sni(tls_sni, "", req.headers)
+    } else if transport == H1TransportSecurity.Tls && server::sni_registry_count(server.sni_registry) > 0 {
+        let norm_h = strip_authority_port_and_dot(http::find_header(req.headers, rfc::HEADER_HOST));
+        let _, has_vhost = server::resolve_sni_registry(server.sni_registry, norm_h);
+        has_vhost
+    } else {
+        false
+    };
+    guard conflict else { return false, true; }
     var err_resp = http::Response { status_code: rfc::STATUS_MISDIRECTED_REQUEST, .. };
     http::set_header(err_resp, "Connection", "close");
     let ok_ser = try_serialize_http1_response(
@@ -135,7 +143,11 @@ inline fn emit_h1_parse_status_error<B>(
     };
 }
 
-inline fn is_http1_ingress_ready_or_over_limit(server: server::HttpServer&, in_buf: const u8[:]) -> bool {
+inline fn is_http1_ingress_ready_or_over_limit(
+    server:          const server::HttpServer&,
+    in_buf:          const u8[:],
+    hdr_scan_cursor: i64&,
+) -> bool {
     let pre = inspect_h1_wire_header_limit(in_buf, server.max_header_bytes);
     if pre == server::H1WireParseStatus.HeadersTooLarge || pre == server::H1WireParseStatus.BadRequest {
         return true;
@@ -152,7 +164,7 @@ inline fn is_http1_ingress_ready_or_over_limit(server: server::HttpServer&, in_b
             return true;
         }
     }
-    return server::has_ready_http1_request(in_buf, server.pipeline.hdr_scan_cursor);
+    return server::has_ready_http1_request(in_buf, hdr_scan_cursor);
 }
 
 fn strip_required_proxy_preface<B>(
@@ -213,18 +225,12 @@ fn check_and_apply_connection_close(req: const http::Request&, res: http::Respon
 }
 
 inline fn apply_shutdown_connection_close(server: server::HttpServer&, res: http::Response&) {
-    guard server.honor_shutdown_flag && net::shutdown_requested() else { return; }
+    let stop_now = !server.is_running || (server.honor_shutdown_flag && net::shutdown_requested());
+    guard stop_now else { return; }
     server.is_running = false;
     if res.status_code != rfc::STATUS_SWITCHING_PROTOCOLS {
         http::set_header(res, "Connection", "close");
     }
-}
-
-inline fn reset_server_response_fixed(res: http::Response&) {
-    res.status_code = rfc::STATUS_OK;
-    res.presence_mask = 0;
-    res.headers.clear();
-    res.trailers.clear();
 }
 
 inline fn reset_server_request_fixed(req: http::Request&) {
@@ -235,35 +241,18 @@ inline fn reset_server_request_fixed(req: http::Request&) {
     req.is_http10 = false;
 }
 
-var g_turn_req: http::Request = http::Request { .. };
-
-var g_turn_res: http::Response = http::Response { .. };
-
-inline fn is_turn_scratch_ready(server: const server::HttpServer&) -> bool {
-    return !server.turn_in_use && g_turn_req.body.len == 0 && g_turn_res.body.len == 0;
-}
-
-inline fn acquire_turn_scratch(server: server::HttpServer&) {
-    server.turn_in_use = true;
-    reset_server_response_fixed(g_turn_res);
-}
-
-inline fn release_turn_scratch(server: server::HttpServer&) {
-    g_turn_req.body.clear();
-    g_turn_res.body.clear();
-    server.turn_in_use = false;
-}
-
 fn try_prepare_fixed_turn_req(
     server:        const server::HttpServer&,
     raw_stream:    const u8[:],
+    req:           http::Request&,
     require_exact: bool,
 ) -> bool {
-    reset_server_request_fixed(g_turn_req);
+    reset_server_request_fixed(req);
+    req.body.clear();
     var presence_tracker = http::HeaderPresenceTracker { .. };
     var body_start_idx: i64 = 0;
     let hdr_cap = if server.max_header_bytes > 0 { server.max_header_bytes } else { 16384 };
-    guard parse_http1_request_headers_fixed(raw_stream, g_turn_req, presence_tracker, body_start_idx, hdr_cap) else {
+    guard parse_http1_request_headers_fixed(raw_stream, req, presence_tracker, body_start_idx, hdr_cap) else {
         return false;
     }
     guard body_start_idx >= 0 && body_start_idx <= hdr_cap && body_start_idx <= raw_stream.len else { return false; }
@@ -281,7 +270,7 @@ fn try_prepare_fixed_turn_req(
     }
     if cl_len > 0 {
         let _pbf = server_prof::lit_prof_enter("http1.body_framing");
-        g_turn_req.body.append(raw_stream[b_start..total_consumed]);
+        req.body.append(raw_stream[b_start..total_consumed]);
         server_prof::lit_prof_leave(_pbf);
     }
     return true;
@@ -290,9 +279,9 @@ fn try_prepare_fixed_turn_req(
 fn try_prepare_single_h1_wire_turn(
     server:     const server::HttpServer&,
     raw_stream: const u8[:],
+    req:        http::Request&,
 ) -> bool {
-    guard is_turn_scratch_ready(server) else { return false; }
-    return try_prepare_fixed_turn_req(server, raw_stream, false);
+    return try_prepare_fixed_turn_req(server, raw_stream, req, false);
 }
 
 // Runs `WsUpgradeAuth` on `<Stage>` prior to emitting `101 Switching Protocols`.
@@ -387,6 +376,55 @@ enum WsUpgradeAttempt {
     Overflow,
 }
 
+inline fn capture_ws_upgrade_handoff(sess: const realtime::WebSocketSession&) -> H1WsUpgradeHandoff {
+    var h = H1WsUpgradeHandoff {
+        upgraded:                    true,
+        is_client:                   sess.is_client,
+        max_payload_length:          sess.max_payload_length,
+        max_backpressure:            sess.max_backpressure,
+        close_on_backpressure_limit: sess.close_on_backpressure_limit,
+        idle_timeout_s:              sess.idle_timeout_s,
+        max_lifetime_s:              sess.max_lifetime_s,
+        send_pings_automatically:    sess.send_pings_automatically,
+        reset_idle_timeout_on_send:  sess.reset_idle_timeout_on_send,
+        compress_mode:               sess.compress_mode,
+        permessage_deflate:          sess.permessage_deflate,
+        server_no_context_takeover:  sess.server_no_context_takeover,
+        client_no_context_takeover:  sess.client_no_context_takeover,
+        server_max_window_bits:      sess.server_max_window_bits,
+        client_max_window_bits:      sess.client_max_window_bits,
+        user_tag:                    sess.user_tag,
+        ..
+    };
+    let _ = h.subprotocol.try_set(sess.subprotocol[..]);
+    let _ = h.user_data.try_set(sess.user_data[..]);
+    return h;
+}
+
+fn materialize_ws_session(h: const H1WsUpgradeHandoff&) -> realtime::WebSocketSession {
+    var ws = realtime::WebSocketSession {
+        is_client:                   h.is_client,
+        max_payload_length:          h.max_payload_length,
+        max_backpressure:            h.max_backpressure,
+        close_on_backpressure_limit: h.close_on_backpressure_limit,
+        idle_timeout_s:              h.idle_timeout_s,
+        max_lifetime_s:              h.max_lifetime_s,
+        send_pings_automatically:    h.send_pings_automatically,
+        reset_idle_timeout_on_send:  h.reset_idle_timeout_on_send,
+        compress_mode:               h.compress_mode,
+        permessage_deflate:          h.permessage_deflate,
+        server_no_context_takeover:  h.server_no_context_takeover,
+        client_no_context_takeover:  h.client_no_context_takeover,
+        server_max_window_bits:      h.server_max_window_bits,
+        client_max_window_bits:      h.client_max_window_bits,
+        user_tag:                    h.user_tag,
+        ..
+    };
+    let _ = ws.subprotocol.try_set(h.subprotocol[..]);
+    let _ = ws.user_data.try_set(h.user_data[..]);
+    return ws;
+}
+
 fn try_dispatch_h1_ws_upgrade<Stage, B>(
     server:   server::HttpServer&,
     req:      const http::Request&,
@@ -394,40 +432,74 @@ fn try_dispatch_h1_ws_upgrade<Stage, B>(
     res:      http::Response&,
     wire_out: B&,
     stage:    Stage&,
-) -> WsUpgradeAttempt {
+) -> WsUpgradeAttempt, H1WsUpgradeHandoff {
+    let empty = H1WsUpgradeHandoff { .. };
     guard server.ws_route_count > 0 && (req.presence_mask & http::HDR_PRESENCE_UPGRADE) != 0 else {
-        return WsUpgradeAttempt.None;
+        return WsUpgradeAttempt.None, empty;
     }
-    guard realtime::is_websocket_upgrade_request(req) else { return WsUpgradeAttempt.None; }
+    guard realtime::is_websocket_upgrade_request(req) else { return WsUpgradeAttempt.None, empty; }
     let ws_idx = server::find_ws_route(server, req.url[..]);
-    guard ws_idx >= 0 && ws_idx < server.ws_routes.len else { return WsUpgradeAttempt.None; }
+    guard ws_idx >= 0 && ws_idx < server.ws_routes.len else { return WsUpgradeAttempt.None, empty; }
     let allowed, ok_auth = authorize_ws_upgrade_stage(server, req, ws_idx, now_ns, res, wire_out, stage);
     if !allowed {
-        return if ok_auth { WsUpgradeAttempt.Rejected } else { WsUpgradeAttempt.Overflow };
+        return (if ok_auth { WsUpgradeAttempt.Rejected } else { WsUpgradeAttempt.Overflow }), empty;
     }
     let routes = server.ws_routes[..];
-    guard ws_idx < routes.len else { return WsUpgradeAttempt.None; }
-    return if server::complete_ws_upgrade(server, req, routes[ws_idx], wire_out) {
-        WsUpgradeAttempt.Upgraded
-    } else {
-        WsUpgradeAttempt.Overflow
-    };
+    guard ws_idx < routes.len else { return WsUpgradeAttempt.None, empty; }
+    let sess, ok_upg = server::complete_ws_upgrade(server, req, routes[ws_idx], wire_out);
+    guard ok_upg else { return WsUpgradeAttempt.Overflow, empty; }
+    return WsUpgradeAttempt.Upgraded, capture_ws_upgrade_handoff(sess);
+}
+
+inline fn try_emit_100_continue_prefix<B>(
+    sctx:             const server::ServerStageCtx&,
+    res:              const http::Response&,
+    already_sent_100: bool,
+    wire_out:         B&,
+) -> bool {
+    guard !already_sent_100 && sctx.emit_100_continue &&
+        res.status_code < rfc::STATUS_BAD_REQUEST &&
+        res.status_code != rfc::STATUS_SWITCHING_PROTOCOLS else {
+        return true;
+    }
+    return wire_out.try_append("HTTP/1.1 100 Continue\r\n\r\n");
+}
+
+// Inspects complete HTTP/1.x headers in `raw` before body arrival for `Expect: 100-continue` (RFC 9110 §10.1.1).
+// Returns 1 if `100 Continue` is required, -1 if an invalid `Expect` token requires `417`, or 0 otherwise.
+fn inspect_h1_expect_100_prebody(
+    raw:              const u8[:],
+    hdr_end:          i64,
+    max_header_bytes: i64,
+) -> i32 {
+    let head_end = core::add_sat_i64(hdr_end, 4);
+    guard hdr_end >= 0 && head_end >= 0 && head_end <= raw.len else { return 0; }
+    var probe = http::Request { .. };
+    var tracker = http::HeaderPresenceTracker { .. };
+    var body_start: i64 = 0;
+    let eff_hdr = if max_header_bytes > 0 { max_header_bytes } else { 16384 };
+    guard parse_http1_request_headers(raw[..head_end], probe, tracker, body_start, eff_hdr) else {
+        return 0;
+    }
+    guard server::validate_pipeline_expect_header(probe) else { return -1; }
+    return if server::has_expect_100_continue(probe) { 1 } else { 0 };
 }
 
 fn dispatch_h1_wire_turn_body<Stage, B>(
-    server:       server::HttpServer&,
-    effective_ip: const u8[:],
-    req:          const http::Request&,
-    res:          http::Response&,
-    now_ns:       u64,
-    wire_out:     B&,
-    stage:        Stage&,
+    server:           server::HttpServer&,
+    effective_ip:     const u8[:],
+    req:              const http::Request&,
+    res:              http::Response&,
+    now_ns:           u64,
+    wire_out:         B&,
+    stage:            Stage&,
+    already_sent_100: bool = false,
 ) -> server::PipelineOutcome, bool {
     let is_tr, _ = try_reject_disallowed_trace(server, req.method[..], wire_out);
     if is_tr {
         return server::PipelineOutcome.MethodNotAllowed, false;
     }
-    let ws_res = try_dispatch_h1_ws_upgrade(server, req, now_ns, res, wire_out, stage);
+    let ws_res, _ = try_dispatch_h1_ws_upgrade(server, req, now_ns, res, wire_out, stage);
     if ws_res != WsUpgradeAttempt.None {
         return server::PipelineOutcome.Handled, ws_res == WsUpgradeAttempt.Upgraded;
     }
@@ -439,16 +511,21 @@ fn dispatch_h1_wire_turn_body<Stage, B>(
         server.pipeline.trust_proxy_headers = true;
     }
     var future = server_internal::new_inline_handler_future(0);
+    var sctx = server::ServerStageCtx { now_ns: now_ns, .. };
     let outcome = if is_noop_server_stage(stage) {
-        server::execute_pipeline(server.pipeline, server.timer, effective_ip, req, now_ns, res, future)
+        var noop = wire::NoOpStage {};
+        server::execute_server_pipeline_async(
+            server.pipeline, server.timer, effective_ip, req, now_ns, res, future, sctx, noop,
+        )
     } else {
-        server::execute_server_pipeline_with_stage(
-            server.pipeline, server.timer, effective_ip, req, now_ns, res, future, stage,
+        server::execute_server_pipeline_async(
+            server.pipeline, server.timer, effective_ip, req, now_ns, res, future, sctx, stage,
         )
     };
     check_and_apply_connection_close(req, res);
     apply_shutdown_connection_close(server, res);
-    let ok_ser = try_serialize_http1_response(
+    let ok_100 = try_emit_100_continue_prefix(sctx, res, already_sent_100, wire_out);
+    let ok_ser = ok_100 && try_serialize_http1_response(
         res,
         server.server_name[..],
         wire_out,
@@ -465,12 +542,13 @@ fn finish_single_h1_wire_turn<Stage, B>(
     server:       server::HttpServer&,
     effective_ip: const u8[:],
     now_ns:       u64,
+    req:          const http::Request&,
+    res:          http::Response&,
     wire_out:     B&,
     stage:        Stage&,
 ) -> server::PipelineOutcome {
-    acquire_turn_scratch(server);
-    defer release_turn_scratch(server);
-    let outcome, _ = dispatch_h1_wire_turn_body(server, effective_ip, g_turn_req, g_turn_res, now_ns, wire_out, stage);
+    reset_server_response_fast(res);
+    let outcome, _ = dispatch_h1_wire_turn_body(server, effective_ip, req, res, now_ns, wire_out, stage);
     return outcome;
 }
 
@@ -633,7 +711,7 @@ fn try_handle_pipelined_websocket_with_stage<Stage, B>(
     res:      http::Response&,
     wire_out: B&,
     stage:    Stage&,
-) -> WsUpgradeAttempt {
+) -> WsUpgradeAttempt, H1WsUpgradeHandoff {
     return try_dispatch_h1_ws_upgrade(server, req, now_ns, res, wire_out, stage);
 }
 
@@ -646,16 +724,18 @@ inline fn reset_server_response_fast(res: http::Response&) {
 }
 
 fn dispatch_pipelined_request<Stage, B>(
-    server:    server::HttpServer&,
-    client_ip: const u8[:],
-    req:       http::Request&,
-    res:       http::Response&,
-    now_ns:    u64,
-    wire_out:  B&,
-    stage:     Stage&,
-    tls_sni:   const u8[:] = "",
+    server:           server::HttpServer&,
+    client_ip:        const u8[:],
+    req:              http::Request&,
+    res:              http::Response&,
+    now_ns:           u64,
+    wire_out:         B&,
+    stage:            Stage&,
+    tls_sni:          const u8[:]         = "",
+    already_sent_100: bool                = false,
+    transport:        H1TransportSecurity = H1TransportSecurity.Plaintext,
 ) -> bool, bool {
-    let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, req, wire_out);
+    let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, req, wire_out, transport);
     if sni_mismatch {
         return true, sni_ok;
     }
@@ -665,14 +745,19 @@ fn dispatch_pipelined_request<Stage, B>(
     }
     reset_server_response_fast(res);
     var future = server_internal::new_inline_handler_future(0);
-    let _ = server::execute_server_pipeline_with_stage(
-        server.pipeline, server.timer, client_ip, req, now_ns, res, future, stage,
+    var sctx = server::ServerStageCtx { now_ns: now_ns, .. };
+    let _ = server::execute_server_pipeline_async(
+        server.pipeline, server.timer, client_ip, req, now_ns, res, future, sctx, stage,
     );
     if server.allow_shutdown_route && req.url[..] == "/shutdown" && res.status_code == rfc::STATUS_OK {
         server.is_running = false;
     }
 
     let wants_close = check_and_apply_connection_close(req, res);
+    apply_shutdown_connection_close(server, res);
+    guard try_emit_100_continue_prefix(sctx, res, already_sent_100, wire_out) else {
+        return true, false;
+    }
     let ok_ser = try_serialize_http1_response(
         res,
         server.server_name[..],
@@ -680,9 +765,11 @@ fn dispatch_pipelined_request<Stage, B>(
         nanos_to_http_date_sec(now_ns),
         resolve_server_header_policy(server),
     );
-    guard ok_ser else { return true, false; }
+    guard ok_ser else {
+        return true, false;
+    }
     server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-    return wants_close, true;
+    return wants_close || !server.is_running, true;
 }
 
 inline fn classify_h1_pipe_parse_failure<B>(
@@ -743,6 +830,61 @@ inline fn finish_pipe_ws_attempt<B>(
     return PipeStepResult.Stop;
 }
 
+fn dispatch_parsed_pipe_step<Stage, B>(
+    server:        server::HttpServer&,
+    client_ip:     const u8[:],
+    pipe:          core::PipeBuffer&,
+    consumed:      i64,
+    req:           http::Request&,
+    res:           http::Response&,
+    now_ns:        u64,
+    total_handled: i64&,
+    wire_out:      B&,
+    stage:         Stage&,
+    tls_sni:       const u8[:],
+    transport:     H1TransportSecurity,
+) -> PipeStepResult, H1WsUpgradeHandoff {
+    let empty_ws = H1WsUpgradeHandoff { .. };
+    let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, req, wire_out, transport);
+    if sni_mismatch {
+        pipe.advance_to(consumed, consumed);
+        pipe.advance_to(pipe.readable_len(), pipe.readable_len());
+        guard sni_ok else {
+            if total_handled == 0 {
+                serialize_overflow_error_if_empty(server, wire_out);
+            }
+            return PipeStepResult.Error, empty_ws;
+        }
+        total_handled = core::add_sat_i64(total_handled, 1);
+        return PipeStepResult.Stop, empty_ws;
+    }
+
+    let ws_att, ws_h = try_handle_pipelined_websocket_with_stage(server, req, now_ns, res, wire_out, stage);
+    if ws_att != WsUpgradeAttempt.None {
+        return finish_pipe_ws_attempt(server, pipe, consumed, ws_att, total_handled, wire_out), ws_h;
+    }
+
+    let wants_close, ok_ser = dispatch_pipelined_request(
+        server, client_ip, req, res, now_ns, wire_out, stage, tls_sni, false, transport,
+    );
+    guard ok_ser else {
+        pipe.advance_to(consumed, consumed);
+        pipe.advance_to(pipe.readable_len(), pipe.readable_len());
+        if total_handled == 0 {
+            serialize_overflow_error_if_empty(server, wire_out);
+        }
+        return PipeStepResult.Error, empty_ws;
+    }
+    total_handled = core::add_sat_i64(total_handled, 1);
+    pipe.advance_to(consumed, consumed);
+
+    if req.method[..] == "CONNECT" || wants_close {
+        pipe.advance_to(pipe.readable_len(), pipe.readable_len());
+        return PipeStepResult.Stop, empty_ws;
+    }
+    return PipeStepResult.Continue, empty_ws;
+}
+
 fn process_pipelined_pipe_step<Stage, B>(
     server:        server::HttpServer&,
     client_ip:     const u8[:],
@@ -753,56 +895,22 @@ fn process_pipelined_pipe_step<Stage, B>(
     total_handled: i64&,
     wire_out:      B&,
     stage:         Stage&,
-    tls_sni:       const u8[:] = "",
+    tls_sni:       const u8[:]         = "",
+    transport:     H1TransportSecurity = H1TransportSecurity.Plaintext,
 ) -> PipeStepResult {
     let stream = pipe.readable_slice();
     server::reset_server_request_fast(req);
     let parse_st, consumed = server::parse_http1_wire_request_with_limits(
         stream, req, server.max_header_bytes, server.max_body_bytes,
     );
-
     if parse_st != server::H1WireParseStatus.Ok || consumed <= 0 {
         return classify_h1_pipe_parse_failure(server, parse_st, stream, pipe, wire_out);
     }
-
-    let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, req, wire_out);
-    if sni_mismatch {
-        pipe.advance_to(consumed, consumed);
-        pipe.advance_to(pipe.readable_len(), pipe.readable_len());
-        guard sni_ok else {
-            if total_handled == 0 {
-                serialize_overflow_error_if_empty(server, wire_out);
-            }
-            return PipeStepResult.Error;
-        }
-        total_handled = core::add_sat_i64(total_handled, 1);
-        return PipeStepResult.Stop;
-    }
-
-    let ws_att = try_handle_pipelined_websocket_with_stage(server, req, now_ns, res, wire_out, stage);
-    if ws_att != WsUpgradeAttempt.None {
-        return finish_pipe_ws_attempt(server, pipe, consumed, ws_att, total_handled, wire_out);
-    }
-
-    let wants_close, ok_ser = dispatch_pipelined_request(
-        server, client_ip, req, res, now_ns, wire_out, stage, tls_sni,
+    let step_res, _ = dispatch_parsed_pipe_step(
+        server, client_ip, pipe, consumed, req, res, now_ns, total_handled, wire_out, stage,
+        tls_sni, transport,
     );
-    guard ok_ser else {
-        pipe.advance_to(consumed, consumed);
-        pipe.advance_to(pipe.readable_len(), pipe.readable_len());
-        if total_handled == 0 {
-            serialize_overflow_error_if_empty(server, wire_out);
-        }
-        return PipeStepResult.Error;
-    }
-    total_handled = core::add_sat_i64(total_handled, 1);
-    pipe.advance_to(consumed, consumed);
-
-    if req.method[..] == "CONNECT" || wants_close {
-        pipe.advance_to(pipe.readable_len(), pipe.readable_len());
-        return PipeStepResult.Stop;
-    }
-    return PipeStepResult.Continue;
+    return step_res;
 }
 
 inline fn refresh_http_server_date(server: server::HttpServer&, now_sec: i64) {

@@ -25,7 +25,7 @@ namespace security = wing_security;
 
 // Appends an Ed25519 verification key to `jwks` (RFC 8037 Section 2).
 fn add_ed25519_key(jwks: Jwks&, kid: const u8[:], pub_key: const u8[32]) -> bool {
-    guard jwks.keys.len < 16 && kid.len <= 64 && auth_internal::has_nonzero_byte_32(pub_key) else {
+    guard jwks.keys.len < jwks.keys.cap && kid.len <= 64 && auth_internal::has_nonzero_byte_32(pub_key) else {
         return false;
     }
     var item = JwksKey {
@@ -42,7 +42,7 @@ fn add_ed25519_key(jwks: Jwks&, kid: const u8[:], pub_key: const u8[32]) -> bool
 
 // Appends an ECDSA P-256 verification key to `jwks` (RFC 7518 Section 6.2).
 fn add_es256_key(jwks: Jwks&, kid: const u8[:], x: const u8[:], y: const u8[:]) -> bool {
-    guard jwks.keys.len < 16 && kid.len <= 64 else { return false; }
+    guard jwks.keys.len < jwks.keys.cap && kid.len <= 64 else { return false; }
     guard auth_internal::is_valid_jwk_ec_p256_coords(x, y) else { return false; }
     var item = JwksKey {
         kty:   JwkKeyType.EC,
@@ -57,7 +57,24 @@ fn add_es256_key(jwks: Jwks&, kid: const u8[:], x: const u8[:], y: const u8[:]) 
     return jwks.keys.try_push(item);
 }
 
-// Appends an RSA public verification key (`RS256`, `PS256`, or `Unspecified`) to `jwks` (RFC 7518 §6.3).
+// Appends an ECDSA P-384 verification key to `jwks` (RFC 7518 Section 6.2).
+fn add_es384_key(jwks: Jwks&, kid: const u8[:], x: const u8[:], y: const u8[:]) -> bool {
+    guard jwks.keys.len < jwks.keys.cap && kid.len <= 64 else { return false; }
+    guard auth_internal::is_valid_jwk_ec_p384_coords(x, y) else { return false; }
+    var item = JwksKey {
+        kty:   JwkKeyType.EC,
+        crv:   "P-384",
+        alg:   JwtAlg.ES384,
+        valid: true,
+        ..
+    };
+    if kid.len > 0 { item.kid.append(kid); }
+    item.ec_x.append(x);
+    item.ec_y.append(y);
+    return jwks.keys.try_push(item);
+}
+
+// Appends an RSA public verification key (`RS256`/`384`/`512`, `PS256`/`384`/`512`, or `Unspecified`) to `jwks`.
 fn add_rsa_key(
     jwks: Jwks&,
     kid:  const u8[:],
@@ -65,8 +82,10 @@ fn add_rsa_key(
     n_be: const u8[:],
     e_be: const u8[:],
 ) -> bool {
-    guard jwks.keys.len < 16 && kid.len <= 64 else { return false; }
-    guard alg == JwtAlg.Unspecified || alg == JwtAlg.RS256 || alg == JwtAlg.PS256 else { return false; }
+    guard jwks.keys.len < jwks.keys.cap && kid.len <= 64 else { return false; }
+    let alg_ok = alg == JwtAlg.Unspecified || alg == JwtAlg.RS256 || alg == JwtAlg.RS384 ||
+        alg == JwtAlg.RS512 || alg == JwtAlg.PS256 || alg == JwtAlg.PS384 || alg == JwtAlg.PS512;
+    guard alg_ok else { return false; }
     guard auth_internal::is_canonical_jwk_rsa_params(n_be, e_be) else { return false; }
     var item = JwksKey { kty: JwkKeyType.RSA, alg: alg, valid: true, .. };
     if kid.len > 0 { item.kid.append(kid); }
@@ -86,7 +105,7 @@ fn add_symmetric_key(
     } else {
         auth_internal::hmac_min_key_len(alg)
     };
-    guard jwks.keys.len < 16 && kid.len <= 64 && min_len > 0 else { return false; }
+    guard jwks.keys.len < jwks.keys.cap && kid.len <= 64 && min_len > 0 else { return false; }
     guard secret_key.len >= min_len && secret_key.len <= 128 else { return false; }
     var item = JwksKey { kty: JwkKeyType.Oct, alg: alg, valid: true, .. };
     defer core::secure_zeroize_slice(item.symmetric_key[..]);
@@ -95,7 +114,7 @@ fn add_symmetric_key(
     return jwks.keys.try_push(item);
 }
 
-// Finds the index of the first valid JWK in `jwks` matching `kid`.
+// Finds the index of the first valid JWK in `jwks` matching `kid` (exact match, including empty `kid`).
 fn find_key(jwks: const Jwks&, kid: const u8[:]) -> i64, bool {
     for i in jwks.keys.len {
         let k .= jwks.keys[i];
@@ -122,6 +141,8 @@ fn serialize_jwks<B>(jwks: const Jwks&, out: B&) -> bool {
 }
 
 // Parses a JSON Web Key Set (`{"keys":[...]}`) into `out_jwks`, zeroizing on error (RFC 7517 §5).
+// For `x5c` chains, validates supplied links and terminal self-signatures when self-issued; does not
+// verify a terminal non-self-issued certificate against an omitted issuer or establish PKIX trust.
 //
 // Example:
 //   json_bytes = "{\"keys\":[{\"kty\":\"oct\",\"k\":\"...\"}]}"
@@ -158,13 +179,21 @@ fn parse_jwks_json(json_bytes: const u8[:], out_jwks: Jwks&) -> bool {
     return true;
 }
 
-// Resolves a verification key index in `jwks` by `kid`, allowing anonymous lookup only when single keyless JWK exists.
+// Resolves a key index in `jwks` by `kid`, allowing anonymous lookup only for a single valid keyless JWK.
 fn resolve_jwks_key_index(jwks: const Jwks&, kid: const u8[:]) -> i64, bool {
     if kid.len > 0 {
         return find_key(jwks, kid);
     }
-    if jwks.keys.len == 1 && jwks.keys[0].valid && jwks.keys[0].kid.len == 0 {
-        return 0, true;
+    var valid_count: i64 = 0;
+    var only_idx:    i64 = -1;
+    for i in jwks.keys.len {
+        if jwks.keys[i].valid {
+            valid_count++;
+            only_idx = i;
+        }
+    }
+    if valid_count == 1 && only_idx >= 0 && only_idx < jwks.keys.len && jwks.keys[only_idx].kid.len == 0 {
+        return only_idx, true;
     }
     return 0, false;
 }
@@ -189,20 +218,20 @@ fn verify_jwt(
     err = auth_internal::verify_jwt_header_rules(hdr, options);
     guard err == JwtError.None else { return err; }
 
-    let idx, found = resolve_jwks_key_index(jwks, hdr.kid[..]);
-    guard found && idx >= 0 && idx < jwks.keys.len else {
-        err = JwtError.KeyNotFound;
+    if hdr.kid.len == 0 {
+        let idx, found = resolve_jwks_key_index(jwks, "");
+        guard found && idx >= 0 && idx < jwks.keys.len else {
+            err = JwtError.KeyNotFound;
+            return err;
+        }
+        err = auth_internal::dispatch_jwks_verification(
+            token, jwks.keys[idx], hdr.alg, options, now_unix_sec, out_header, out_claims,
+        );
         return err;
     }
 
-    err = auth_internal::dispatch_jwks_verification(
-        token,
-        jwks.keys[idx],
-        hdr.alg,
-        options,
-        now_unix_sec,
-        out_header,
-        out_claims,
+    err = auth_internal::verify_jwt_with_matching_kid(
+        jwks, token, hdr.kid[..], hdr.alg, options, now_unix_sec, out_header, out_claims,
     );
     return err;
 }

@@ -432,6 +432,9 @@ fn sample_gcra_jitter_ns(jitter: const security::GcraJitter&, prng_state: u64&) 
 }
 
 // ---- EdgeRateLimiter thread-local arena & open-addressed hash table --------
+// Goose v2026.5 compiles `thread_fn` workers with isolated thread-local globals and
+// provides no shared-memory mutex/atomic in stdlib; `thread_tag` + CSPRNG `generation`
+// prevent cross-thread handle aliasing if handles cross threads via queues.
 
 const EDGE_BUCKET_EMPTY:      i64 = -1;
 const EDGE_BUCKET_TOMBSTONE:  i64 = -2;
@@ -447,7 +450,10 @@ struct EdgeRateSlotMeta {
     buckets_cap:    i64  = 0,
     tombstones:     i64  = 0,
     generation:     u64  = 0,
+    hash_seed:      u64  = 0,
+    thread_tag:     u64  = 0,
     active:         bool = false,
+    busy:           bool = false,
 }
 
 // Separate top-level resizable arrays avoid placing a `root struct` global on the worker thread-copy forbid list.
@@ -455,8 +461,39 @@ var g_edge_rl_slots:   EdgeRateSlotMeta[>..]             = [];
 var g_edge_rl_entries: security::GatewayClientEntry[>..] = [];
 var g_edge_rl_buckets: i64[>..]                          = [];
 var g_edge_rl_next_gen = 0 as u64;
+var g_rl_hash_seed = 0 as u64;
+var g_rl_thread_tag = 0 as u64;
+
+inline fn generate_rl_csprng_seed() -> u64 {
+    let r, ok = core::csprng_u64();
+    var seed = if ok { r } else { core::sim_entropy_u64() ^ core::as_nanos(core::monotonic_now()) };
+    seed = core::splitmix64(seed);
+    return if seed != 0 { seed } else { 0x9e3779b97f4a7c15 };
+}
+
+inline fn get_or_init_rl_process_seed() -> u64 {
+    if g_rl_hash_seed == 0 {
+        g_rl_hash_seed = generate_rl_csprng_seed();
+    }
+    return g_rl_hash_seed;
+}
+
+inline fn get_or_init_rl_thread_tag() -> u64 {
+    if g_rl_thread_tag == 0 {
+        g_rl_thread_tag = generate_rl_csprng_seed();
+    }
+    return g_rl_thread_tag;
+}
+
+inline fn keyed_hash_u64(data: const u8[:], seed: u64) -> u64 {
+    let eff_seed = if seed != 0 { seed } else { get_or_init_rl_process_seed() };
+    return core::wyhash64(data, eff_seed);
+}
 
 inline fn edge_next_generation() -> u64 {
+    if g_edge_rl_next_gen == 0 {
+        g_edge_rl_next_gen = generate_rl_csprng_seed();
+    }
     g_edge_rl_next_gen = core::add_sat_u64(g_edge_rl_next_gen, 1);
     if g_edge_rl_next_gen == 0 {
         g_edge_rl_next_gen = 1;
@@ -488,9 +525,11 @@ fn clear_edge_arena_slot(slot_idx: i64) {
     meta.tombstones = 0;
 }
 
-fn alloc_edge_arena_slot(max_clients: i64) -> i64, u64 {
+fn alloc_edge_arena_slot(max_clients: i64) -> i64, u64, u64 {
     let eff_max = clamp_edge_max_clients(max_clients);
     let req_buckets = calc_edge_bucket_cap(eff_max);
+    let ttag = get_or_init_rl_thread_tag();
+    let hseed = generate_rl_csprng_seed();
 
     for &meta, i in g_edge_rl_slots {
         if !meta.active && meta.entries_cap >= eff_max && meta.buckets_cap >= req_buckets {
@@ -498,7 +537,9 @@ fn alloc_edge_arena_slot(max_clients: i64) -> i64, u64 {
             let gen = edge_next_generation();
             g_edge_rl_slots[i].active = true;
             g_edge_rl_slots[i].generation = gen;
-            return i, gen;
+            g_edge_rl_slots[i].hash_seed = hseed;
+            g_edge_rl_slots[i].thread_tag = ttag;
+            return i, gen, ttag;
         }
     }
 
@@ -519,24 +560,29 @@ fn alloc_edge_arena_slot(max_clients: i64) -> i64, u64 {
         buckets_cap:    req_buckets,
         tombstones:     0,
         generation:     gen,
+        hash_seed:      hseed,
+        thread_tag:     ttag,
         active:         true,
     });
-    return core::sub_sat_i64(g_edge_rl_slots.len, 1), gen;
+    return core::sub_sat_i64(g_edge_rl_slots.len, 1), gen, ttag;
 }
 
-fn release_edge_arena_slot(slot_idx: i64, generation: u64) {
-    guard generation != 0 && slot_idx >= 0 && slot_idx < g_edge_rl_slots.len else { return; }
+fn release_edge_arena_slot(slot_idx: i64, generation: u64, thread_tag: u64) {
+    guard generation != 0 && thread_tag != 0 && thread_tag == get_or_init_rl_thread_tag() &&
+        slot_idx >= 0 && slot_idx < g_edge_rl_slots.len else { return; }
     let meta .= g_edge_rl_slots[slot_idx];
-    guard meta.active && meta.generation == generation else { return; }
+    guard meta.active && !meta.busy && meta.generation == generation && meta.thread_tag == thread_tag else { return; }
+    meta.busy = true;
+    defer meta.busy = false;
     clear_edge_arena_slot(slot_idx);
     meta.active = false;
     meta.generation = edge_next_generation();
 }
 
-fn edge_hash_start_pos(client_id: const u8[:], buckets_cap: i64) -> i64 {
+fn edge_hash_start_pos(client_id: const u8[:], hash_seed: u64, buckets_cap: i64) -> i64 {
     let cap_pos = max(buckets_cap, 1);
     let mask = (core::sub_sat_i64(cap_pos, 1)) as u64;
-    let masked = core::fnv1a_64(client_id) & mask;
+    let masked = keyed_hash_u64(client_id, hash_seed) & mask;
     return (min(masked, 0x7FFFFFFFFFFFFFFF)) as i64;
 }
 
@@ -553,7 +599,7 @@ inline fn edge_bucket_matches(
 fn edge_probe_bucket(slot_idx: i64, client_id: const u8[:]) -> i64, i64, i64, bool {
     let meta .= g_edge_rl_slots[slot_idx];
     guard meta.buckets_cap > 0 else { return 0, -1, -1, false; }
-    var pos = edge_hash_start_pos(client_id, meta.buckets_cap);
+    var pos = edge_hash_start_pos(client_id, meta.hash_seed, meta.buckets_cap);
     var first_tomb: i64 = -1;
 
     for _ in meta.buckets_cap {
@@ -573,7 +619,7 @@ fn edge_probe_bucket(slot_idx: i64, client_id: const u8[:]) -> i64, i64, i64, bo
 fn edge_insert_clean_bucket(slot_idx: i64, client_id: const u8[:], local_idx: i64) {
     let meta .= g_edge_rl_slots[slot_idx];
     guard meta.buckets_cap > 0 else { return; }
-    var pos = edge_hash_start_pos(client_id, meta.buckets_cap);
+    var pos = edge_hash_start_pos(client_id, meta.hash_seed, meta.buckets_cap);
     for _ in meta.buckets_cap {
         let abs_b = meta.buckets_offset + pos;
         if g_edge_rl_buckets[abs_b] < 0 {
@@ -684,11 +730,18 @@ fn edge_lookup_or_insert(
     now_ns:    u64,
 ) -> i64, bool, bool {
     let slot_idx = limiter.arena_slot;
-    guard limiter.generation != 0 && slot_idx >= 0 && slot_idx < g_edge_rl_slots.len else {
+    guard limiter.generation != 0 && limiter.thread_tag != 0 &&
+        limiter.thread_tag == get_or_init_rl_thread_tag() &&
+        slot_idx >= 0 && slot_idx < g_edge_rl_slots.len else {
         return 0, false, false;
     }
     let meta .= g_edge_rl_slots[slot_idx];
-    guard meta.active && meta.generation == limiter.generation else { return 0, false, false; }
+    guard meta.active && !meta.busy && meta.generation == limiter.generation &&
+        meta.thread_tag == limiter.thread_tag else {
+        return 0, false, false;
+    }
+    meta.busy = true;
+    defer meta.busy = false;
 
     let local_idx, empty_pos, first_tomb, found = edge_probe_bucket(slot_idx, client_id);
     if found {
@@ -746,12 +799,18 @@ inline fn record_edge_fallback_admission(
 fn evict_idle_edge_arena_clients(
     slot_idx:    i64,
     generation:  u64,
+    thread_tag:  u64,
     max_idle_ns: u64,
     now_ns:      u64,
 ) -> i32 {
-    guard generation != 0 && slot_idx >= 0 && slot_idx < g_edge_rl_slots.len else { return 0; }
+    guard generation != 0 && thread_tag != 0 && thread_tag == get_or_init_rl_thread_tag() &&
+        slot_idx >= 0 && slot_idx < g_edge_rl_slots.len else { return 0; }
     let meta .= g_edge_rl_slots[slot_idx];
-    guard meta.active && meta.generation == generation else { return 0; }
+    guard meta.active && !meta.busy && meta.generation == generation && meta.thread_tag == thread_tag else {
+        return 0;
+    }
+    meta.busy = true;
+    defer meta.busy = false;
 
     var i:       i64 = 0;
     var evicted: i64 = 0;

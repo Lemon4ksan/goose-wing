@@ -28,6 +28,7 @@ namespace security = wing_security;
 
 struct WebTransportSession {
     session_id:        u64        = 0,
+    handle_id:         u64        = 0,
     is_active:         bool       = false,
     is_draining:       bool       = false,
     close_code:        u32        = 0,
@@ -68,10 +69,11 @@ struct WebTransportStreamStopSending {
 
 // ---- Session Initiation (Extended CONNECT :protocol = webtransport) ------
 
-// Formats an HTTP/3 Extended CONNECT request to open a WebTransport session.
+// Formats an HTTP/3 Extended CONNECT request to open a WebTransport session (RFC 9220 & draft-16).
 fn format_webtransport_connect_request(
     req:        http::Request&,
     url_target: const u8[:],
+    origin:     const u8[:] = "",
 ) {
     let _ = req.method.try_set("CONNECT");
     let copy_len = min(url_target.len, req.url.cap);
@@ -80,8 +82,38 @@ fn format_webtransport_connect_request(
 
     // RFC 8441 / RFC 9220 / WebTransport draft-16:
     // :protocol = webtransport
+    http::set_header(req, ":method", "CONNECT");
     http::set_header(req, ":protocol", rfc::WEBTRANSPORT_PROTOCOL);
     http::set_header(req, "sec-webtransport-http3-draft", "draft16");
+    http::set_header(req, rfc::MASQUE_CAPSULE_HEADER, rfc::MASQUE_CAPSULE_VALUE);
+
+    let view, err = core::parse_url_view(url_target);
+    if core::is_ok(err) && view.valid {
+        http::set_header(req, ":scheme", view.scheme);
+        if view.host.len > 0 {
+            var auth_buf: u8[..512] = [];
+            let _ = auth_buf.try_append(view.host);
+            if view.port > 0 {
+                var port_buf: u8[..16] = [];
+                format(port_buf, view.port);
+                let _ = auth_buf.try_push(':');
+                let _ = auth_buf.try_append(port_buf[..]);
+            }
+            http::set_header(req, ":authority", auth_buf[..]);
+        }
+        var path_buf: u8[..1024] = [];
+        let _ = path_buf.try_append(if view.pathname.len > 0 { view.pathname } else { "/" });
+        if view.search.len > 0 {
+            if view.search[0] != '?' {
+                let _ = path_buf.try_push('?');
+            }
+            let _ = path_buf.try_append(view.search);
+        }
+        http::set_header(req, ":path", path_buf[..]);
+    }
+    if origin.len > 0 {
+        http::set_header(req, "Origin", origin);
+    }
 }
 
 // Validates an incoming HTTP request Origin against a configured Origin allowlist policy.
@@ -111,6 +143,11 @@ fn is_webtransport_connect_request(req: const http::Request&) -> bool {
     if req.method[..] != "CONNECT" { return false; }
     if !req.has_header(":protocol") { return false; }
     if req.header(":protocol") != rfc::WEBTRANSPORT_PROTOCOL { return false; }
+    for &e in req.headers.entries {
+        if rfc::is_connection_specific_header(http::entry_name(req.headers, e)) {
+            return false;
+        }
+    }
     let view, err = core::parse_url_view(req.url[..]);
     if !core::is_ok(err) || !view.valid { return false; }
     return view.scheme.eq_ascii_fold("https") && view.host.len > 0 && view.pathname.len > 0;
@@ -120,6 +157,77 @@ fn is_webtransport_connect_request(req: const http::Request&) -> bool {
 fn format_webtransport_connect_response(res: http::Response&) {
     res.status_code = rfc::STATUS_OK;
     http::set_header(res, "sec-webtransport-http3-draft", "draft16");
+    http::set_header(res, rfc::MASQUE_CAPSULE_HEADER, rfc::MASQUE_CAPSULE_VALUE);
+}
+
+// Validates an incoming Extended CONNECT WebTransport request against an Origin policy,
+// populating `out_res` with 200 OK on acceptance or 400/403 on rejection.
+fn accept_webtransport_connect_request(
+    req:     const http::Request&,
+    out_res: http::Response&,
+    policy:  const security::CorsPolicy&,
+) -> bool {
+    guard is_webtransport_connect_request(req) else {
+        out_res.status_code = rfc::STATUS_BAD_REQUEST;
+        return false;
+    }
+    if policy.allowed_origins.len > 0 || policy.reject_non_matching_origin {
+        guard validate_webtransport_origin(req, policy) else {
+            out_res.status_code = rfc::STATUS_FORBIDDEN;
+            return false;
+        }
+    }
+    format_webtransport_connect_response(out_res);
+    return true;
+}
+
+// Validates an incoming Extended CONNECT WebTransport request without an Origin allowlist.
+fn accept_webtransport_connect_request(
+    req:     const http::Request&,
+    out_res: http::Response&,
+) -> bool {
+    guard is_webtransport_connect_request(req) else {
+        out_res.status_code = rfc::STATUS_BAD_REQUEST;
+        return false;
+    }
+    format_webtransport_connect_response(out_res);
+    return true;
+}
+
+// Checks whether both HTTP/3 endpoints negotiated Extended CONNECT, H3 datagrams, and WebTransport (draft-16 §3.1).
+// Callers must also verify QUIC datagram transport-parameter support (`max_datagram_frame_size > 0`) on the connection.
+fn is_webtransport_negotiated(
+    local_settings:            const rfc::H3Settings&,
+    peer_settings:             const rfc::H3Settings&,
+    quic_datagrams_negotiated: bool = true,
+) -> bool {
+    return quic_datagrams_negotiated &&
+        local_settings.enable_connect_protocol > 0 &&
+        peer_settings.enable_connect_protocol > 0 &&
+        local_settings.h3_datagram > 0 &&
+        peer_settings.h3_datagram > 0 &&
+        local_settings.enable_webtransport > 0 &&
+        peer_settings.enable_webtransport > 0;
+}
+
+// Returns the negotiated concurrent WebTransport session cap across local and peer HTTP/3 settings.
+fn effective_webtransport_max_sessions(
+    local_settings:            const rfc::H3Settings&,
+    peer_settings:             const rfc::H3Settings&,
+    quic_datagrams_negotiated: bool = true,
+) -> u64 {
+    guard is_webtransport_negotiated(local_settings, peer_settings, quic_datagrams_negotiated) else { return 0; }
+    let local_cap = if local_settings.webtransport_max_sessions > 0 {
+        local_settings.webtransport_max_sessions
+    } else {
+        1
+    };
+    let peer_cap = if peer_settings.webtransport_max_sessions > 0 {
+        peer_settings.webtransport_max_sessions
+    } else {
+        1
+    };
+    return min(local_cap, peer_cap);
 }
 
 // Validates whether server response accepts the WebTransport session.
@@ -354,6 +462,54 @@ fn http_code_to_webtransport_code(h3_err: u64) -> u32, bool {
 
 // ---- WebTransport Capsule Codecs (draft-16 Section 8 & RFC 9297) ----------
 
+const MAX_WEBTRANSPORT_CAPSULE_LEN: u64 = 65536;
+
+enum WebTransportCapsuleKind {
+    CloseSession,
+    DrainSession,
+    ResetStream,
+    StopSending,
+    Datagram,
+    Unknown,
+}
+
+enum WebTransportCapsuleStatus {
+    Ok,
+    NeedMoreBytes,
+    Invalid,
+}
+
+struct WebTransportCapsule {
+    kind:         WebTransportCapsuleKind = WebTransportCapsuleKind.Unknown,
+    capsule_type: u64                     = 0,
+    error_code:   u32                     = 0,
+    stream_id:    u64                     = 0,
+    reason:       u8[..1024]              = [],
+    payload:      const u8[:]             = "",
+}
+
+// Encodes an HTTP Capsule (`Type (varint) || Length (varint) || Payload`) per RFC 9297 §3.2.
+// Rolls back `out` on insufficient buffer capacity.
+fn encode_webtransport_capsule<B>(
+    capsule_type: u64,
+    payload:      const u8[:],
+    out:          B&,
+) -> bool {
+    guard capsule_type <= rfc::QUIC_VARINT_MAX else { return false; }
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+
+    var hdr: u8[..16] = [];
+    realtime_internal::write_varint(hdr, capsule_type);
+    realtime_internal::write_varint(hdr, payload.len as u64);
+    guard hdr.len > 0 && out.try_append(hdr[..]) && out.try_append(payload) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
 // Encodes a CLOSE_WEBTRANSPORT_SESSION capsule:
 // Capsule Type (varint 0x2843) || Length (varint: 4 + reason.len) || Error Code (4B BE) || Reason
 fn encode_webtransport_close_session<B>(
@@ -374,12 +530,10 @@ fn encode_webtransport_close_session<B>(
         ""
     };
 
-    realtime_internal::write_varint(out, rfc::CAPSULE_CLOSE_WEBTRANSPORT);
-    let payload_len = core::add_sat_i64(4, eff_reason.len);
-    realtime_internal::write_varint(out, payload_len as u64);
-
-    out.append_u32_be(error_code);
-    out.append(eff_reason);
+    var body: u8[..1032] = [];
+    body.append_u32_be(error_code);
+    guard body.try_append(eff_reason) else { return; }
+    let _ = encode_webtransport_capsule(rfc::CAPSULE_CLOSE_WEBTRANSPORT, body[..], out);
 }
 
 // Decodes a CLOSE_WEBTRANSPORT_SESSION capsule from its payload.
@@ -403,8 +557,7 @@ fn decode_webtransport_close_session(
 // Encodes a DRAIN_WEBTRANSPORT_SESSION capsule:
 // Capsule Type (varint 0x78AE) || Length (varint 0)
 fn encode_webtransport_drain_session<B>(out: B&) {
-    realtime_internal::write_varint(out, rfc::CAPSULE_DRAIN_WEBTRANSPORT);
-    realtime_internal::write_varint(out, 0);
+    let _ = encode_webtransport_capsule(rfc::CAPSULE_DRAIN_WEBTRANSPORT, "", out);
 }
 
 // Validates a DRAIN_WEBTRANSPORT_SESSION capsule payload (length must be 0).
@@ -423,13 +576,10 @@ fn encode_webtransport_reset_stream<B>(
     error_code: u32,
     out:        B&,
 ) {
-    realtime_internal::write_varint(out, rfc::CAPSULE_WT_RESET_STREAM);
     var tmp_body: u8[..32] = [];
     realtime_internal::write_varint(tmp_body, stream_id);
     realtime_internal::write_varint(tmp_body, error_code as u64);
-
-    realtime_internal::write_varint(out, tmp_body.len as u64);
-    out.append(tmp_body[..]);
+    let _ = encode_webtransport_capsule(rfc::CAPSULE_WT_RESET_STREAM, tmp_body[..], out);
 }
 
 // Decodes a WT_RESET_STREAM capsule from its payload.
@@ -459,13 +609,10 @@ fn encode_webtransport_stop_sending<B>(
     error_code: u32,
     out:        B&,
 ) {
-    realtime_internal::write_varint(out, rfc::CAPSULE_WT_STOP_SENDING);
     var tmp_body: u8[..32] = [];
     realtime_internal::write_varint(tmp_body, stream_id);
     realtime_internal::write_varint(tmp_body, error_code as u64);
-
-    realtime_internal::write_varint(out, tmp_body.len as u64);
-    out.append(tmp_body[..]);
+    let _ = encode_webtransport_capsule(rfc::CAPSULE_WT_STOP_SENDING, tmp_body[..], out);
 }
 
 // Decodes a WT_STOP_SENDING capsule from its payload.
@@ -486,6 +633,152 @@ fn decode_webtransport_stop_sending(
     }
 
     return WebTransportStreamStopSending { stream_id: sid, error_code: code as u32 }, true;
+}
+
+// Decodes a known WebTransport capsule payload according to `ctype`.
+//
+// Example:
+//   ctype = 0x78AE, body = [] -> returns Ok, out.kind = DrainSession
+fn decode_known_webtransport_capsule(
+    ctype: u64,
+    body:  const u8[:],
+    out:   WebTransportCapsule&,
+) -> WebTransportCapsuleStatus {
+    if ctype == rfc::CAPSULE_CLOSE_WEBTRANSPORT {
+        var cs = WebTransportCloseSession { .. };
+        guard decode_webtransport_close_session(body, cs) else {
+            return WebTransportCapsuleStatus.Invalid;
+        }
+        out.kind = WebTransportCapsuleKind.CloseSession;
+        out.error_code = cs.error_code;
+        let _ = out.reason.try_set(cs.reason[..]);
+        return WebTransportCapsuleStatus.Ok;
+    }
+    if ctype == rfc::CAPSULE_DRAIN_WEBTRANSPORT {
+        guard decode_webtransport_drain_session(body) else {
+            return WebTransportCapsuleStatus.Invalid;
+        }
+        out.kind = WebTransportCapsuleKind.DrainSession;
+        return WebTransportCapsuleStatus.Ok;
+    }
+    if ctype == rfc::CAPSULE_WT_RESET_STREAM {
+        let rs, ok_rs = decode_webtransport_reset_stream(body);
+        guard ok_rs else { return WebTransportCapsuleStatus.Invalid; }
+        out.kind = WebTransportCapsuleKind.ResetStream;
+        out.stream_id = rs.stream_id;
+        out.error_code = rs.error_code;
+        return WebTransportCapsuleStatus.Ok;
+    }
+    if ctype == rfc::CAPSULE_WT_STOP_SENDING {
+        let ss, ok_ss = decode_webtransport_stop_sending(body);
+        guard ok_ss else { return WebTransportCapsuleStatus.Invalid; }
+        out.kind = WebTransportCapsuleKind.StopSending;
+        out.stream_id = ss.stream_id;
+        out.error_code = ss.error_code;
+        return WebTransportCapsuleStatus.Ok;
+    }
+    out.kind = if ctype == rfc::CAPSULE_DATAGRAM {
+        WebTransportCapsuleKind.Datagram
+    } else {
+        WebTransportCapsuleKind.Unknown
+    };
+    return WebTransportCapsuleStatus.Ok;
+}
+
+// Decodes one RFC 9297 / draft-16 WebTransport capsule from `wire` starting at `idx`.
+// Advances `idx` on `Ok`; leaves `idx` unchanged on `NeedMoreBytes` or `Invalid`.
+//
+// Example:
+//   wire = [0x78, 0xAE, 0x00] (DRAIN_WEBTRANSPORT_SESSION), idx = 0
+//   returns: Ok, out.kind = DrainSession, idx = 3
+fn decode_webtransport_capsule(
+    wire: const u8[:],
+    idx:  i64&,
+    out:  WebTransportCapsule&,
+) -> WebTransportCapsuleStatus {
+    out = WebTransportCapsule { .. };
+    var cur = idx;
+    let ctype, ok_t = realtime_internal::read_varint(wire, cur);
+    guard ok_t else { return WebTransportCapsuleStatus.NeedMoreBytes; }
+
+    let clen, ok_l = realtime_internal::read_varint(wire, cur);
+    guard ok_l else { return WebTransportCapsuleStatus.NeedMoreBytes; }
+    guard clen <= MAX_WEBTRANSPORT_CAPSULE_LEN else { return WebTransportCapsuleStatus.Invalid; }
+
+    let clen_i = clen as i64;
+    let body_end = cur + clen_i;
+    guard cur >= 0 && clen_i >= 0 && body_end >= cur && body_end <= wire.len else {
+        return WebTransportCapsuleStatus.NeedMoreBytes;
+    }
+    let body = wire[cur..body_end];
+    out.capsule_type = ctype;
+    out.payload = body;
+    let st = decode_known_webtransport_capsule(ctype, body, out);
+    guard st == WebTransportCapsuleStatus.Ok else {
+        out = WebTransportCapsule { .. };
+        return st;
+    }
+    idx = body_end;
+    return WebTransportCapsuleStatus.Ok;
+}
+
+// Applies a decoded WebTransport session capsule to `session`.
+fn apply_webtransport_capsule(session: WebTransportSession&, cap: const WebTransportCapsule&) {
+    if cap.kind == WebTransportCapsuleKind.CloseSession {
+        close_webtransport_session(session, cap.error_code, cap.reason[..]);
+    } else if cap.kind == WebTransportCapsuleKind.DrainSession {
+        drain_webtransport_session(session);
+    }
+}
+
+// Consumes and applies all complete capsules buffered on a WebTransport CONNECT stream in `rx_buf`.
+// Returns `false` if a malformed capsule is encountered.
+fn process_webtransport_connect_capsules(
+    session: WebTransportSession&,
+    rx_buf:  u8[>..]&,
+) -> bool {
+    var cursor: i64 = 0;
+    var cap = WebTransportCapsule { .. };
+    while cursor < rx_buf.len {
+        let st = decode_webtransport_capsule(rx_buf[..], cursor, cap);
+        if st == WebTransportCapsuleStatus.NeedMoreBytes {
+            break;
+        }
+        if st == WebTransportCapsuleStatus.Invalid {
+            rx_buf.compact_wire_buffer(cursor);
+            return false;
+        }
+        apply_webtransport_capsule(session, cap);
+    }
+    rx_buf.compact_wire_buffer(cursor);
+    return true;
+}
+
+// Consumes and applies all complete capsules for `session_id` in `demuxer`.
+fn process_webtransport_demuxer_capsules(
+    demuxer:    WebTransportDemuxer&,
+    session_id: u64,
+    rx_buf:     u8[>..]&,
+) -> bool {
+    var cursor: i64 = 0;
+    var cap = WebTransportCapsule { .. };
+    while cursor < rx_buf.len {
+        let st = decode_webtransport_capsule(rx_buf[..], cursor, cap);
+        if st == WebTransportCapsuleStatus.NeedMoreBytes {
+            break;
+        }
+        if st == WebTransportCapsuleStatus.Invalid {
+            rx_buf.compact_wire_buffer(cursor);
+            return false;
+        }
+        if cap.kind == WebTransportCapsuleKind.CloseSession {
+            let _ = close_webtransport_demuxer_session(demuxer, session_id, cap.error_code, cap.reason[..]);
+        } else if cap.kind == WebTransportCapsuleKind.DrainSession {
+            let _ = drain_webtransport_demuxer_session(demuxer, session_id);
+        }
+    }
+    rx_buf.compact_wire_buffer(cursor);
+    return true;
 }
 
 // ---- Session State Management --------------------------------------------

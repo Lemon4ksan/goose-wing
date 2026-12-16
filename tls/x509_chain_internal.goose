@@ -246,7 +246,7 @@ fn x509_validate_chain_linkage(
 ) -> tls::Alert {
     let issuer_slice = tls::span_slice(child_raw, child_cert.issuer_raw);
     let next_subject_slice = tls::span_slice(parent_raw, parent_cert.subject_raw);
-    if issuer_slice != next_subject_slice {
+    if !x509_dn_equal_canonical(issuer_slice, next_subject_slice) {
         return tls::Alert.UnknownCa;
     }
 
@@ -305,15 +305,17 @@ fn x509_find_matching_trust_anchor(
     cert:     const tls::ParsedCert&,
     raw_cert: const u8[:],
 ) -> i64 {
-    let s_hash = core::sha256(tls::span_slice(raw_cert, cert.subject_raw));
+    let subj_slice = tls::span_slice(raw_cert, cert.subject_raw);
+    let s_hash = core::sha256(subj_slice);
     let spki_hash = core::sha256(tls::span_slice(raw_cert, cert.spki_raw));
-    for i in store.anchors.len {
-        let a .= store.anchors[i];
-        if a.is_valid &&
-            core::ct_eq_tag32(a.subject_dn_sha256, s_hash) &&
-            core::ct_eq_tag32(a.spki_sha256, spki_hash) {
-            return i;
+    var idx: i64 = 0;
+    for &a in store.anchors {
+        let dn_ok = core::ct_eq_tag32(a.subject_dn_sha256, s_hash) ||
+            x509_dn_equal_canonical(a.subject_raw[..], subj_slice);
+        if a.is_valid && dn_ok && core::ct_eq_tag32(a.spki_sha256, spki_hash) {
+            return idx;
         }
+        idx += 1;
     }
     return -1;
 }
@@ -466,7 +468,7 @@ fn x509_validate_trust_anchor_node(
     var last_alert = tls::Alert.UnknownCa;
     for &anchor in trust_store.anchors {
         guard anchor.is_valid && anchor.has_pub_material else { continue; }
-        guard anchor.subject_raw[..] == issuer_slice else { continue; }
+        guard x509_dn_equal_canonical(anchor.subject_raw[..], issuer_slice) else { continue; }
         if cert.has_akid && anchor.has_skid {
             guard tls::span_slice(raw_cert, cert.akid_key_id) == anchor.skid_key_id[..] else { continue; }
         }
@@ -540,4 +542,183 @@ fn validate_self_signed_root_anchor(cert: const tls::ParsedCert&, raw_cert_der: 
         }
     }
     return true;
+}
+
+fn x509_validate_ordered_path(
+    chain_certs:            const tls::ParsedCert[..8]&,
+    raw_certs:              const u8[:][..8]&,
+    trust_store:            const tls::TrustAnchorStore&,
+    now_unix:               i64,
+    role:                   tls::CertValidationRole = tls::CertValidationRole.Server,
+    expired_leaf_grace_sec: i64                     = 0,
+) -> tls::Alert {
+    if x509_detect_chain_cycles(chain_certs, raw_certs) {
+        return tls::Alert.BadCertificate;
+    }
+    let certs = chain_certs[..];
+    let raws = raw_certs[..];
+    guard certs.len > 0 && certs.len == raws.len else { return tls::Alert.BadCertificate; }
+    let is_direct_trust_anchor = certs.len == 1 && tls::matches_trust_anchor(trust_store, certs[0], raws[0]);
+    if certs.len == 1 && certs[0].is_ca && !is_direct_trust_anchor {
+        if x509_find_matching_trust_anchor(trust_store, certs[0], raws[0]) >= 0 {
+            return tls::Alert.BadCertificate;
+        }
+        return tls::Alert.UnknownCa;
+    }
+    let nodes_alert = x509_validate_chain_nodes(
+        chain_certs, raw_certs, trust_store, is_direct_trust_anchor,
+        now_unix, role, expired_leaf_grace_sec,
+    );
+    guard nodes_alert == tls::Alert.CloseNotify else { return nodes_alert; }
+    return x509_enforce_chain_name_constraints(chain_certs, raw_certs);
+}
+
+fn x509_try_subpath(
+    chain_certs:            const tls::ParsedCert[..8]&,
+    raw_certs:              const u8[:][..8]&,
+    path_idxs:              const i64[..8]&,
+    trust_store:            const tls::TrustAnchorStore&,
+    now_unix:               i64,
+    role:                   tls::CertValidationRole,
+    expired_leaf_grace_sec: i64,
+) -> bool {
+    var sub_certs: tls::ParsedCert[..8] = [];
+    var sub_raws:  (const u8[:])[..8]   = [];
+    for idx in path_idxs {
+        guard idx >= 0 && idx < chain_certs.len && idx < raw_certs.len else { return false; }
+        guard sub_certs.try_push(chain_certs[idx]) && sub_raws.try_push(raw_certs[idx]) else { return false; }
+    }
+    return x509_validate_ordered_path(
+        sub_certs, sub_raws, trust_store, now_unix, role, expired_leaf_grace_sec,
+    ) == tls::Alert.CloseNotify;
+}
+
+inline fn x509_node_can_anchor(
+    c:                      const tls::ParsedCert&,
+    r:                      const u8[:],
+    u:                      i64,
+    n:                      i64,
+    trust_store:            const tls::TrustAnchorStore&,
+    now_unix:               i64,
+    role:                   tls::CertValidationRole,
+    expired_leaf_grace_sec: i64,
+) -> bool {
+    let cert_ok = x509_validate_single_chain_cert(
+        c, r, u, 0,
+        n == 1 && tls::matches_trust_anchor(trust_store, c, r),
+        now_unix, role, expired_leaf_grace_sec,
+    ) == tls::Alert.CloseNotify;
+    guard cert_ok else { return false; }
+    if tls::matches_trust_anchor(trust_store, c, r) { return true; }
+    var prefix_certs: tls::ParsedCert[..8] = [];
+    var prefix_raws:  (const u8[:])[..8]   = [];
+    guard prefix_certs.try_push(c) && prefix_raws.try_push(r) else { return false; }
+    return x509_validate_trust_anchor_node(
+        prefix_certs, prefix_raws, 0, trust_store, 0, now_unix, role,
+    ) == tls::Alert.CloseNotify;
+}
+
+fn x509_precompute_reordered_graph(
+    chain_certs:            const tls::ParsedCert[..8]&,
+    raw_certs:              const u8[:][..8]&,
+    trust_store:            const tls::TrustAnchorStore&,
+    now_unix:               i64,
+    role:                   tls::CertValidationRole,
+    expired_leaf_grace_sec: i64,
+    out_edges:              bool[64]&,
+    out_can_anchor:         bool[8]&,
+) {
+    let n = min(chain_certs.len, raw_certs.len);
+    for u in n {
+        guard u < chain_certs.len && u < raw_certs.len && u < 8 else { break; }
+        let c .= chain_certs[u];
+        let r = raw_certs[u];
+        out_can_anchor[u] = x509_node_can_anchor(
+            c, r, u, n, trust_store, now_unix, role, expired_leaf_grace_sec,
+        );
+        for v in n {
+            guard v < chain_certs.len && v < raw_certs.len && v < 8 else { break; }
+            if u == v { continue; }
+            let vc .= chain_certs[v];
+            let vr = raw_certs[v];
+            let u_iss = tls::span_slice(r, c.issuer_raw);
+            let v_sub = tls::span_slice(vr, vc.subject_raw);
+            if !x509_dn_equal_canonical(u_iss, v_sub) { continue; }
+            let e_idx = u * 8 + v;
+            guard e_idx >= 0 && e_idx < 64 else { continue; }
+            out_edges[e_idx] = x509_validate_chain_linkage(c, r, vc, vr) == tls::Alert.CloseNotify;
+        }
+    }
+}
+
+recursive fn x509_dfs_reordered_path(
+    chain_certs:            const tls::ParsedCert[..8]&,
+    raw_certs:              const u8[:][..8]&,
+    path_idxs:              i64[..8]&,
+    used_mask:              u64,
+    trust_store:            const tls::TrustAnchorStore&,
+    now_unix:               i64,
+    role:                   tls::CertValidationRole,
+    expired_leaf_grace_sec: i64,
+    edge_ok:                const bool[64]&,
+    can_anchor:             const bool[8]&,
+    budget:                 i64&,
+) -> bool {
+    guard budget > 0 else { return false; }
+    budget -= 1;
+    let last_pos = path_idxs.len - 1;
+    guard last_pos >= 0 && last_pos < path_idxs.len else { return false; }
+    let tail_idx = path_idxs[last_pos];
+    guard tail_idx >= 0 && tail_idx < chain_certs.len && tail_idx < 8 else { return false; }
+    let skip_direct_shortcut = chain_certs.len > 1 &&
+        raw_certs.len > 0 &&
+        path_idxs.len == 1 &&
+        tls::matches_trust_anchor(trust_store, chain_certs[0], raw_certs[0]);
+    if path_idxs.len >= 1 && !skip_direct_shortcut && can_anchor[tail_idx] && x509_try_subpath(
+        chain_certs, raw_certs, path_idxs, trust_store, now_unix, role, expired_leaf_grace_sec,
+    ) {
+        return true;
+    }
+    guard path_idxs.len >= 1 && path_idxs.len < chain_certs.len && path_idxs.len < MAX_CHAIN_DEPTH else {
+        return false;
+    }
+    for cand in chain_certs.len {
+        let bit: u64 = 1 << (cand as u64);
+        if (used_mask & bit) != 0 { continue; }
+        guard cand < 8 else { break; }
+        let e_idx = tail_idx * 8 + cand;
+        guard e_idx >= 0 && e_idx < 64 && edge_ok[e_idx] else { continue; }
+        guard path_idxs.try_push(cand) else { return false; }
+        let ok = x509_dfs_reordered_path(
+            chain_certs, raw_certs, path_idxs, used_mask | bit,
+            trust_store, now_unix, role, expired_leaf_grace_sec,
+            edge_ok, can_anchor, budget,
+        );
+        path_idxs.pop();
+        if ok { return true; }
+    }
+    return false;
+}
+
+fn x509_find_valid_reordered_path(
+    chain_certs:            const tls::ParsedCert[..8]&,
+    raw_certs:              const u8[:][..8]&,
+    trust_store:            const tls::TrustAnchorStore&,
+    now_unix:               i64,
+    role:                   tls::CertValidationRole = tls::CertValidationRole.Server,
+    expired_leaf_grace_sec: i64                     = 0,
+) -> bool {
+    var edge_ok:    bool[64] = [false; 64];
+    var can_anchor: bool[8]  = [false; 8];
+    x509_precompute_reordered_graph(
+        chain_certs, raw_certs, trust_store, now_unix, role, expired_leaf_grace_sec,
+        edge_ok, can_anchor,
+    );
+    var path_idxs: i64[..8] = [0];
+    var budget:    i64      = 64;
+    return x509_dfs_reordered_path(
+        chain_certs, raw_certs, path_idxs, 1,
+        trust_store, now_unix, role, expired_leaf_grace_sec,
+        edge_ok, can_anchor, budget,
+    );
 }

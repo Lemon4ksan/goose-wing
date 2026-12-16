@@ -764,6 +764,10 @@ fn verify_certificate_verify_sig(
         guard is_valid_rsa_pubkey_min_bits(pubkey) else { return false; }
         return core::rsa_pss_sha384_verify_der(pubkey, msg, signature);
     }
+    if sig_scheme == SIG_SCHEME_RSA_PSS_RSAE_SHA512 {
+        guard is_valid_rsa_pubkey_min_bits(pubkey) else { return false; }
+        return core::rsa_pss_sha512_verify_der(pubkey, msg, signature);
+    }
     return false;
 }
 

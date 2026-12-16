@@ -25,14 +25,34 @@ extern fn native_af_xdp_set_ring_size(xsk_fd: i64, ring_opt: i32, entries: u32) 
 extern fn native_af_xdp_bind(xsk_fd: i64, ifindex: u32, queue_id: u32, flags: u32) -> i32 = "wing_af_xdp_bind";
 extern fn native_af_xdp_mmap_rings(xsk_fd: i64, entries: u32) -> i32 = "wing_af_xdp_mmap_rings";
 extern fn native_af_xdp_fill_push(xsk_fd: i64, umem_offset: u64) -> i32 = "wing_af_xdp_fill_push";
+extern fn native_af_xdp_fill_push_batch(
+    xsk_fd: i64,
+    addrs:  const u64&,
+    count:  u32,
+) -> i32 = "wing_af_xdp_fill_push_batch";
 extern fn native_af_xdp_tx_submit(xsk_fd: i64, addr: u64, len: u32, options: u32) -> i32 = "wing_af_xdp_tx_submit";
+extern fn native_af_xdp_tx_submit_batch(
+    xsk_fd: i64,
+    descs:  const XdpDesc&,
+    count:  u32,
+) -> i32 = "wing_af_xdp_tx_submit_batch";
 extern fn native_af_xdp_rx_poll(
     xsk_fd:      i64,
     addr_out:    u64&,
     len_out:     u32&,
     options_out: u32&,
 ) -> i32 = "wing_af_xdp_rx_poll";
+extern fn native_af_xdp_rx_poll_batch(
+    xsk_fd:    i64,
+    descs_out: XdpDesc&,
+    max_count: u32,
+) -> i32 = "wing_af_xdp_rx_poll_batch";
 extern fn native_af_xdp_complete_pop(xsk_fd: i64, addr_out: u64&) -> i32 = "wing_af_xdp_complete_pop";
+extern fn native_af_xdp_complete_pop_batch(
+    xsk_fd:    i64,
+    addrs_out: u64&,
+    max_count: u32,
+) -> i32 = "wing_af_xdp_complete_pop_batch";
 extern fn native_af_xdp_umem_write(xsk_fd: i64, addr: u64, src: const u8[:]) -> i32 = "wing_af_xdp_umem_write";
 extern fn native_af_xdp_umem_read(
     xsk_fd:    i64,
@@ -463,6 +483,90 @@ fn af_xdp_rx_poll(sock: const AfXdpSocket&) -> XdpDesc, bool {
         return XdpDesc { .. }, false;
     }
     return XdpDesc { addr: addr, len: len, options: opts }, true;
+}
+
+// Pushes a batch of UMEM frame offsets into the AF_XDP Fill Ring in one call.
+fn af_xdp_fill_push_batch(sock: const AfXdpSocket&, addrs: const u64[:]) -> i32 {
+    guard sock.fd >= 0 && sock.is_bound && sock.rings_mapped else { return -9; }
+    guard addrs.len > 0 else { return 0; }
+    if xsk_is_loopback_fd(sock.fd) {
+        var pushed: i32 = 0;
+        for addr in addrs {
+            guard af_xdp_fill_push(sock, addr) else { break; }
+            pushed += 1;
+        }
+        return pushed;
+    }
+    guard xsk_native_is_valid(sock.fd, sock.gen) else { return -9; }
+    let count = min(addrs.len, 0x7FFFFFFF) as u32;
+    return native_af_xdp_fill_push_batch(sock.fd, addrs[0], count);
+}
+
+// Submits a batch of packet descriptors to the AF_XDP TX Ring and wakes the kernel once.
+fn af_xdp_tx_submit_batch(sock: const AfXdpSocket&, descs: const XdpDesc[:]) -> i32 {
+    guard sock.fd >= 0 && sock.is_bound && sock.rings_mapped else { return -9; }
+    guard descs.len > 0 else { return 0; }
+    if xsk_is_loopback_fd(sock.fd) {
+        var pushed: i32 = 0;
+        for d in descs {
+            guard af_xdp_tx_submit(sock, d) else { break; }
+            pushed += 1;
+        }
+        return pushed;
+    }
+    guard xsk_native_is_valid(sock.fd, sock.gen) else { return -9; }
+    let count = min(descs.len, 0x7FFFFFFF) as u32;
+    return native_af_xdp_tx_submit_batch(sock.fd, descs[0], count);
+}
+
+// Polls up to `out_descs.cap` descriptors from the AF_XDP RX Ring into `out_descs`.
+fn af_xdp_rx_poll_batch(sock: const AfXdpSocket&, out_descs: XdpDesc[..64]&) -> u32 {
+    out_descs.clear();
+    guard sock.fd >= 0 && sock.is_bound && sock.rings_mapped else { return 0; }
+    if xsk_is_loopback_fd(sock.fd) {
+        var count: u32 = 0;
+        for _ in 64 {
+            let d, ok = af_xdp_rx_poll(sock);
+            guard ok else { break; }
+            guard out_descs.try_push(d) else { break; }
+            count += 1;
+        }
+        return count;
+    }
+    guard xsk_native_is_valid(sock.fd, sock.gen) else { return 0; }
+    var tmp: XdpDesc[64] = [XdpDesc { .. }; 64];
+    let n = native_af_xdp_rx_poll_batch(sock.fd, tmp[0], 64);
+    guard n > 0 else { return 0; }
+    let safe_n = min(n as i64, 64);
+    for i in safe_n {
+        let _ = out_descs.try_push(tmp[i]);
+    }
+    return safe_n as u32;
+}
+
+// Pops up to 64 completed TX offsets from the AF_XDP Completion Ring into `out_addrs`.
+fn af_xdp_complete_pop_batch(sock: const AfXdpSocket&, out_addrs: u64[..64]&) -> u32 {
+    out_addrs.clear();
+    guard sock.fd >= 0 && sock.is_bound && sock.rings_mapped else { return 0; }
+    if xsk_is_loopback_fd(sock.fd) {
+        var count: u32 = 0;
+        for _ in 64 {
+            let addr, ok = af_xdp_complete_pop(sock);
+            guard ok else { break; }
+            guard out_addrs.try_push(addr) else { break; }
+            count += 1;
+        }
+        return count;
+    }
+    guard xsk_native_is_valid(sock.fd, sock.gen) else { return 0; }
+    var tmp: u64[64] = [0; 64];
+    let n = native_af_xdp_complete_pop_batch(sock.fd, tmp[0], 64);
+    guard n > 0 else { return 0; }
+    let safe_n = min(n as i64, 64);
+    for i in safe_n {
+        let _ = out_addrs.try_push(tmp[i]);
+    }
+    return safe_n as u32;
 }
 
 // Pops a completed TX frame offset from the AF_XDP Completion Ring.

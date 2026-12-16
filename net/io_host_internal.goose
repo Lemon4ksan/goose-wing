@@ -16,9 +16,25 @@ namespace core = wing_core;
 namespace net = wing_net;
 
 const NET_HOST_MAX_LINKS:   i64 = 1048576;
-const NET_HOST_ACCEL_SLOTS: i64 = 16;
+const NET_HOST_ACCEL_SLOTS: i64 = 256;
 const NET_HOST_ACCEL_CHUNK: i64 = 4096;
-const NET_HOST_SLAB_BYTES:  i64 = 131072; // 16 slots * (4KB RX + 4KB TX)
+const NET_HOST_SLAB_BYTES:  i64 = 2097152; // 256 slots * (4KB RX + 4KB TX)
+
+inline fn io_error_from_errno(os_err: i32) -> core::IoError {
+    if os_err == 0 { return core::IoError.None; }
+    if os_err == 4 || os_err == 11 { return core::IoError.WouldBlock; }
+    if os_err == 12 { return core::IoError.BufferFull; }
+    if os_err == 13 || os_err == 22 { return core::IoError.InvalidArgument; }
+    return core::IoError.Closed;
+}
+
+inline fn io_error_from_uring_res(res: i32) -> core::IoError {
+    if res >= 0 { return core::IoError.None; }
+    if res == -4 || res == -11 || res == -16 || res == -125 { return core::IoError.WouldBlock; }
+    if res == -12 || res == -90 || res == -105 { return core::IoError.BufferFull; }
+    if res == -9 || res == -13 || res == -14 || res == -22 { return core::IoError.InvalidArgument; }
+    return core::IoError.Closed;
+}
 const NET_HOST_MAX_TIMERS:  i64 = 256;
 const NET_HOST_MAX_WAKES:   i64 = 512;
 const NET_HOST_RX_CAP:      i64 = 16384;
@@ -184,7 +200,7 @@ fn try_init_uring_backend(host: net::Host&, cfg: const TransportDriverConfig&) -
     guard cfg.active_kind == TransportDriverKind.IoUring &&
         plat == TargetPlatform.Linux &&
         host.accel_slab.len >= NET_HOST_SLAB_BYTES else { return false; }
-    let rfd = native_uring_create(256, 0);
+    let rfd = native_uring_create(512, 0);
     guard rfd >= 0 else { return false; }
     let pb, ok_pb = uring_alloc_pbuf_ring(rfd, HOST_URING_PBUF_BGID, 256, 4096);
     if ok_pb && pb != 0 {
@@ -203,7 +219,7 @@ fn try_init_rio_backend(host: net::Host&, cfg: const TransportDriverConfig&) -> 
         plat == TargetPlatform.Windows &&
         host.accel_slab.len >= NET_HOST_SLAB_BYTES &&
         native_rio_available() == 1 else { return false; }
-    let cq = native_rio_create_cq(512);
+    let cq = native_rio_create_cq(1024);
     guard cq != 0 else { return false; }
     let bid = native_rio_register_slice(host.accel_slab[..]);
     if bid != 0 {
@@ -699,6 +715,33 @@ fn rearm_uring_partial_tx(host: net::Host&, slot: i64) -> i32 {
     return 1;
 }
 
+inline fn submit_accel_uring_tx(
+    host:   net::Host&,
+    slot:   i64,
+    tx_off: i64,
+    tx_end: i64,
+) -> core::IoError, bool {
+    guard slot >= 0 && slot < host.links.len &&
+          tx_off >= 0 && tx_off <= tx_end && tx_end <= host.accel_slab.len else {
+        return core::IoError.InvalidArgument, false;
+    }
+    var sqe = UringSqe { .. };
+    let tx_tag = host_uring_tag(HOST_URING_OP_SEND, host.links[slot].gen, slot);
+    uring_prep_send_slice(sqe, host.links[slot].fd as i32, host.accel_slab[tx_off..tx_end], tx_tag);
+    var b: UringSqe[1] = [sqe];
+    let sub_rc = uring_submit_sqes(host.uring_fd, b[..]);
+    if sub_rc == -11 || sub_rc == -16 {
+        host.links[slot].want_write = true;
+        sync_slot_interest(host, slot);
+        return core::IoError.WouldBlock, false;
+    }
+    if sub_rc <= 0 {
+        host.last_errno = if sub_rc < 0 { -sub_rc } else { native_tcp_last_error() };
+        return io_error_from_uring_res(sub_rc), false;
+    }
+    return core::IoError.None, true;
+}
+
 fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, core::IoError {
     guard slot >= 0 && slot < host.links.len else { return 0, core::IoError.InvalidArgument; }
     if host.links[slot].tx_inflight || host.links[slot].tx_notif_pending || host.links[slot].tx_pending_len > 0 {
@@ -718,20 +761,16 @@ fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, co
         let rc = native_rio_post_send(
             host.links[slot].rio_rq, host.rio_buf_id, tx_off_u32, chunk_len as u32, HOST_RIO_REQ_TX,
         );
-        guard rc == 0 else { return 0, core::IoError.Closed; }
-    } else {
-        var sqe = UringSqe { .. };
-        let tx_tag = host_uring_tag(HOST_URING_OP_SEND, host.links[slot].gen, slot);
-        uring_prep_send_slice(sqe, host.links[slot].fd as i32, host.accel_slab[tx_off..tx_end], tx_tag);
-        var b: UringSqe[1] = [sqe];
-        let sub_rc = uring_submit_sqes(host.uring_fd, b[..]);
-        if sub_rc == -11 || sub_rc == -16 {
-            host.links[slot].want_write = true;
-            sync_slot_interest(host, slot);
-            return 0, core::IoError.WouldBlock;
+        if rc != 0 {
+            let os_err = native_tcp_last_error();
+            host.last_errno = os_err;
+            return 0, io_error_from_errno(os_err);
         }
-        guard sub_rc > 0 else { return 0, core::IoError.Closed; }
+    } else {
+        let u_err, u_ok = submit_accel_uring_tx(host, slot, tx_off, tx_end);
+        guard u_ok else { return 0, u_err; }
     }
+    guard slot >= 0 && slot < host.links.len else { return 0, core::IoError.InvalidArgument; }
     host.links[slot].tx_inflight = true;
     host.links[slot].tx_sent_off = 0;
     host.links[slot].tx_pending_len = chunk_len as u16;

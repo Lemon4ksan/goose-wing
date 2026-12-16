@@ -528,6 +528,12 @@ fn tcp_send_fastopen(fd: i64, data: const u8[:]) -> i32 {
     return net_internal::native_tcp_send_fastopen(fd, data);
 }
 
+// RFC 7413 Section 5.2: TCP Fast Open Client Operation - Sends SYN + payload via sendto on unconnected socket
+fn tcp_send_fastopen_to(fd: i64, host: const u8[:], port: u16, data: const u8[:]) -> i32 {
+    guard fd > 0 && host.len > 0 && port > 0 && data.len > 0 else { return -1; }
+    return net_internal::native_tcp_send_fastopen_to(fd, host, port, data);
+}
+
 // RFC 3168 Section 5: The ECN Field in IP - Extracts 2-bit ECN codepoint from IP TOS octet
 inline fn ecn_from_tos(tos: u8) -> u8 {
     return tos & rfc::ECN_MASK;

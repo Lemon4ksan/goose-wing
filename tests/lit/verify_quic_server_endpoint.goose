@@ -627,7 +627,7 @@ fn client_pump_tls(c: TestQuicClient&, htype: quic::QuicHeaderType) {
         client_install_pending_secrets(c);
         if st == tls::QuicTlsStatus.Established && !c.peer_tp_parsed {
             let raw_tp = tls::quic_tls_client_peer_tp(c.tls_cli);
-            let tp, ok_tp = quic::decode_transport_params(raw_tp, true);
+            let tp, ok_tp = quic::decode_transport_params(raw_tp[..], true);
             assert(ok_tp);
             assert(tp.original_destination_connection_id[..] == c.conn.original_dcid[..]);
             c.peer_tp = tp;
@@ -926,7 +926,7 @@ fn drain_udp_into_server(srv_fd: i64, ep: quic::QuicServerEndpoint&, now_ns: u64
     var rip:    u8[64]   = [0; 64];
     var ripl:   i32      = 0;
     var rp:     u16      = 0;
-    while true {
+    loop {
         let nr = net::udp_recvfrom_dual(srv_fd, buf[..], rip[..], ripl, rp);
         if nr <= 0 { break; }
         assert(quic::quic_server_feed_datagram(ep, buf[..nr], rip[..ripl], rp, now_ns));

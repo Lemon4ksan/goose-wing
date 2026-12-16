@@ -984,6 +984,18 @@ fn test_load_balancer_flapping_and_gcra_burst_guard() {
     // CHECK: GCRA_MULTI_CELL_GUARD: allowed=false tat_preserved=true
 }
 
+fn test_bidi_echo_handler(
+    _hid:   u16,
+    _ctx:   grpc::ServerContext&,
+    msg:    const u8[:],
+    writer: grpc::LpmWriter&,
+) -> grpc::Status {
+    guard grpc::write_lpm_frame(writer, msg) else {
+        return grpc::error(grpc::StatusCode.Internal, "encode failed");
+    }
+    return grpc::ok();
+}
+
 fn test_grpc_bidi_streaming_and_status_details() {
     var stream = grpc::H2Stream {
         stream_id:   1,
@@ -1000,9 +1012,11 @@ fn test_grpc_bidi_streaming_and_status_details() {
 
     var reader = grpc::LpmReader { .. };
     var writer = grpc::LpmWriter { .. };
+    var sctx = grpc::ServerContext { .. };
 
     let ok_feed = grpc::feed_lpm_reader(reader, raw_in[..]);
-    let ok_bidi = grpc::dispatch_bidi_streaming(stream, reader, writer);
+    let st_bidi = grpc::dispatch_bidi_streaming(stream, sctx, 1, reader, writer, "", test_bidi_echo_handler);
+    let ok_bidi = st_bidi.code == grpc::StatusCode.Ok;
 
     // Verify truncated LPM frame is rejected
     let truncated: u8[7] = [0x00, 0x00, 0x00, 0x00, 0x05, 'a', 'b'];

@@ -167,13 +167,13 @@ inline fn decode_connect_base64_payload(pct_decoded: u8[>..]&, out_payload: u8[>
 
 fn decompress_connect_get_payload(comp: const u8[:], payload: u8[>..]&) -> grpc::StatusCode {
     guard comp.len > 0 && !comp.eq_ascii_fold("identity") else { return grpc::StatusCode.Ok; }
-    guard comp.eq_ascii_fold("gzip") else { return grpc::StatusCode.Unimplemented; }
+    guard is_compressed_grpc_encoding(comp) else { return grpc::StatusCode.Unimplemented; }
     var decomp_buf: u8[>..] = [];
-    let ok_gz, gz_err = core::gzip_decompress_with_limit(
-        payload[..], decomp_buf, rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE,
+    let ok_dec, dec_st = decompress_grpc_payload(
+        payload[..], comp, rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE, decomp_buf,
     );
-    guard ok_gz else {
-        return if gz_err == core::CompressError.OutputBufferOverflow {
+    guard ok_dec else {
+        return if dec_st == grpc::StatusCode.ResourceExhausted {
             grpc::StatusCode.ResourceExhausted
         } else {
             grpc::StatusCode.InvalidArgument
@@ -328,10 +328,39 @@ fn append_connect_end_stream_metadata<B>(trailers: const http::HeaderMap&, json_
     return json_buf.try_push('}');
 }
 
+fn append_connect_error_details_json<B>(
+    details:  const grpc::ErrorDetail[:],
+    json_buf: B&,
+) -> bool {
+    if details.len == 0 {
+        return json_buf.try_push('}');
+    }
+    guard json_buf.try_append(",\"details\":[") else { return false; }
+    var b64_val: u8[..512] = [];
+    for &d, i in details {
+        if i > 0 {
+            guard json_buf.try_push(',') else { return false; }
+        }
+        b64_val.clear();
+        core::base64_encode(d.value[..], b64_val);
+        let _, msg_name, has_slash = d.type_url[..].rsplit_once_byte('/');
+        let type_name = if has_slash && msg_name.len > 0 { msg_name } else { d.type_url[..] };
+        guard json_buf.try_append("{\"type\":")
+            && append_connect_json_quoted(type_name, json_buf)
+            && json_buf.try_append(",\"value\":")
+            && append_connect_json_quoted(b64_val[..], json_buf)
+            && json_buf.try_push('}') else {
+            return false;
+        }
+    }
+    return json_buf.try_append("]}");
+}
+
 fn append_connect_end_stream_error<B>(
     code:     grpc::StatusCode,
     message:  const u8[:],
     json_buf: B&,
+    details:  const grpc::ErrorDetail[:] = [],
 ) -> bool {
     guard json_buf.try_append("\"error\":{\"code\":")
         && append_connect_json_quoted(connect_status_name(code), json_buf) else {
@@ -343,7 +372,7 @@ fn append_connect_end_stream_error<B>(
             return false;
         }
     }
-    return json_buf.try_push('}');
+    return append_connect_error_details_json(details, json_buf);
 }
 
 // Decodes a JSON object member key `raw_key` (including `\uXXXX` escapes) into `out_key`.
@@ -524,7 +553,7 @@ fn is_connect_get_request(req: const http::Request&) -> bool {
     guard has_q else { return false; }
     var tok = core::make_byte_tokenizer(query, '&');
     var key_buf: u8[..16] = [];
-    while true {
+    loop {
         let item, ok_tok = core::token_next(tok);
         guard ok_tok else { return false; }
         let k, _, ok_eq = item.split_once_byte('=');
@@ -557,13 +586,37 @@ inline fn connect_error_http_status(code: grpc::StatusCode) -> i32 {
 }
 
 fn encode_connect_unary_error_json<B>(st: const grpc::Status&, out_body: B&) {
-    var json_buf: u8[..2048] = [];
+    var json_buf: u8[..4096] = [];
     let _ = json_buf.try_append("{\"code\":");
     let _ = append_connect_json_quoted(connect_status_name(st.code), json_buf);
     if st.message.len > 0 {
         let _ = json_buf.try_append(",\"message\":");
         let _ = append_connect_json_quoted(st.message[..], json_buf);
     }
-    let _ = json_buf.try_push('}');
+    let _ = append_connect_error_details_json(st.details[..], json_buf);
     let _ = out_body.try_append(json_buf[..]);
+}
+
+inline fn connect_media_base(ct: const u8[:]) -> const u8[:] {
+    let trimmed = ct.trim_lws();
+    let base, _, has_semi = trimmed.split_once_byte(';');
+    return if has_semi { base.trim_lws_end() } else { trimmed };
+}
+
+inline fn is_connect_unary_media_type(ct: const u8[:]) -> bool {
+    let base = connect_media_base(ct);
+    return base.eq_ascii_fold(rfc::CONNECT_MIME_PROTO) || base.eq_ascii_fold(rfc::CONNECT_MIME_JSON);
+}
+
+inline fn is_connect_streaming_media_type(ct: const u8[:]) -> bool {
+    let base = connect_media_base(ct);
+    return base.eq_ascii_fold("application/connect+proto") || base.eq_ascii_fold("application/connect+json");
+}
+
+inline fn connect_encoding_from_ct(ct: const u8[:]) -> const u8[:] {
+    let base = connect_media_base(ct);
+    if base.eq_ascii_fold(rfc::CONNECT_MIME_JSON) || base.eq_ascii_fold("application/connect+json") {
+        return "json";
+    }
+    return "proto";
 }

@@ -81,7 +81,7 @@ fn encode_alpn_csv(csv: const u8[:], out: u8[..64]&) -> bool {
     out.clear();
     guard csv.len > 0 && csv != "-" else { return true; }
     var tok = core::make_byte_tokenizer(csv, ',');
-    while true {
+    loop {
         let item, more = core::token_next(tok);
         guard more else { break; }
         let p = item.trim_lws();

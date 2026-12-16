@@ -53,12 +53,13 @@ extern fn native_dpdk_rx_burst_read_one(
 extern fn native_dpdk_pktmbuf_free(mbuf_ptr: u64) = "wing_dpdk_pktmbuf_free";
 
 struct DpdkPortConfig {
-    port_id:      u16  = 0,
-    rx_queues:    u16  = 1,
-    tx_queues:    u16  = 1,
-    rx_ring_size: u16  = 1024,
-    tx_ring_size: u16  = 1024,
-    promiscuous:  bool = true,
+    port_id:        u16  = 0,
+    rx_queues:      u16  = 1,
+    tx_queues:      u16  = 1,
+    rx_ring_size:   u16  = 1024,
+    tx_ring_size:   u16  = 1024,
+    promiscuous:    bool = true,
+    allow_loopback: bool = false,
 }
 
 struct DpdkMempool {
@@ -73,6 +74,7 @@ struct DpdkDevice {
     port_id:        u16  = 0,
     is_initialized: bool = false,
     is_started:     bool = false,
+    allow_loopback: bool = false,
     rx_burst_size:  u32  = 32,
     tx_burst_size:  u32  = 32,
 }
@@ -83,22 +85,23 @@ const DPDK_PKT_RING_CAP:  i64 = 64;
 const DPDK_MAX_FRAME_LEN: i64 = 2048;
 
 struct DpdkLoopbackPort {
-    rx_queues:    u16          = 0,
-    tx_queues:    u16          = 0,
-    rx_ring_size: u16          = 0,
-    tx_ring_size: u16          = 0,
-    promiscuous:  bool         = false,
-    configured:   bool         = false,
-    started:      bool         = false,
-    mbuf_ring:    u64[256]     = [0; 256],
-    head:         i64          = 0,
-    tail:         i64          = 0,
-    count:        i64          = 0,
-    pkt_data:     u8[2048][64] = [[0; 2048]; 64],
-    pkt_len:      u16[64]      = [0; 64],
-    pkt_head:     i64          = 0,
-    pkt_tail:     i64          = 0,
-    pkt_count:    i64          = 0,
+    rx_queues:      u16          = 0,
+    tx_queues:      u16          = 0,
+    rx_ring_size:   u16          = 0,
+    tx_ring_size:   u16          = 0,
+    promiscuous:    bool         = false,
+    configured:     bool         = false,
+    started:        bool         = false,
+    allow_loopback: bool         = false,
+    mbuf_ring:      u64[256]     = [0; 256],
+    head:           i64          = 0,
+    tail:           i64          = 0,
+    count:          i64          = 0,
+    pkt_data:       u8[2048][64] = [[0; 2048]; 64],
+    pkt_len:        u16[64]      = [0; 64],
+    pkt_head:       i64          = 0,
+    pkt_tail:       i64          = 0,
+    pkt_count:      i64          = 0,
 }
 
 var g_dpdk_hw_mode:   i32                   = -1;
@@ -131,11 +134,16 @@ fn new_dpdk_device(port_id: u16 = 0) -> DpdkDevice {
     };
 }
 
-fn dpdk_create_mempool(n_elements: u32 = 8192, element_size: u32 = 2048) -> DpdkMempool {
+fn dpdk_create_mempool(
+    n_elements:     u32  = 8192,
+    element_size:   u32  = 2048,
+    allow_loopback: bool = false,
+) -> DpdkMempool {
     let handle = block {
         if dpdk_is_hardware() {
             break native_dpdk_pktmbuf_pool_create(n_elements, element_size, 0);
         }
+        guard allow_loopback else { break 0; }
         guard n_elements > 0 && element_size > 0 && element_size <= 65535 else {
             break 0;
         }
@@ -157,7 +165,8 @@ fn dpdk_init_port(dev: DpdkDevice&, cfg: const DpdkPortConfig&) -> i32 {
     guard pid >= 0 && pid < DPDK_MAX_PORTS && cfg.rx_queues > 0 && cfg.tx_queues > 0 else {
         return -1;
     }
-    if dpdk_is_hardware() {
+    let use_hw = dpdk_is_hardware();
+    if use_hw {
         let eal_rc = native_dpdk_eal_init();
         guard eal_rc == 0 else { return eal_rc; }
         let prom_flag: i32 = if cfg.promiscuous { 1 } else { 0 };
@@ -170,21 +179,25 @@ fn dpdk_init_port(dev: DpdkDevice&, cfg: const DpdkPortConfig&) -> i32 {
             prom_flag,
         );
         guard rc == 0 else { return rc; }
+    } else {
+        guard cfg.allow_loopback else { return -38; }
     }
     guard ensure_dpdk_lb_port(pid) else { return -1; }
     guard pid >= 0 && pid < g_dpdk_lb_ports.len else { return -1; }
     g_dpdk_lb_ports[pid] = DpdkLoopbackPort {
-        rx_queues:    cfg.rx_queues,
-        tx_queues:    cfg.tx_queues,
-        rx_ring_size: cfg.rx_ring_size,
-        tx_ring_size: cfg.tx_ring_size,
-        promiscuous:  cfg.promiscuous,
-        configured:   true,
+        rx_queues:      cfg.rx_queues,
+        tx_queues:      cfg.tx_queues,
+        rx_ring_size:   cfg.rx_ring_size,
+        tx_ring_size:   cfg.tx_ring_size,
+        promiscuous:    cfg.promiscuous,
+        configured:     true,
+        allow_loopback: !use_hw && cfg.allow_loopback,
         ..
     };
     dev.port_id = cfg.port_id;
     dev.is_initialized = true;
     dev.is_started = false;
+    dev.allow_loopback = !use_hw && cfg.allow_loopback;
     return 0;
 }
 
@@ -197,6 +210,8 @@ fn dpdk_start_port(dev: DpdkDevice&) -> i32 {
     if dpdk_is_hardware() {
         let rc = native_dpdk_eth_dev_start(dev.port_id);
         guard rc == 0 else { return rc; }
+    } else {
+        guard dev.allow_loopback && g_dpdk_lb_ports[pid].allow_loopback else { return -38; }
     }
     g_dpdk_lb_ports[pid].started = true;
     dev.is_started = true;
@@ -236,6 +251,7 @@ fn dpdk_tx_burst(dev: const DpdkDevice&, queue_id: u16, mbufs: const u64[:]) -> 
     if dpdk_is_hardware() {
         return native_dpdk_tx_burst(dev.port_id, queue_id, mbufs[0], nb);
     }
+    guard dev.allow_loopback && st.allow_loopback else { return 0; }
     var sent: i64 = 0;
     let max_send = min(nb as i64, mbufs.len);
     while sent < max_send && st.count < DPDK_RING_CAP {
@@ -272,6 +288,7 @@ fn dpdk_rx_burst(dev: const DpdkDevice&, queue_id: u16, out_mbufs: u64[..32]&, m
         }
         return safe_n as u16;
     }
+    guard dev.allow_loopback && st.allow_loopback else { return 0; }
     var recvd: i64 = 0;
     while recvd < limit && st.count > 0 {
         let head = st.head % DPDK_RING_CAP;
@@ -323,6 +340,7 @@ fn dpdk_tx_packet_push(port_id: u16, queue_id: u16, frame: const u8[:]) -> bool 
     if dpdk_is_hardware() {
         return native_dpdk_tx_packet_push(port_id, queue_id, frame) > 0;
     }
+    guard st.allow_loopback else { return false; }
     guard st.pkt_count < DPDK_PKT_RING_CAP else { return false; }
     let idx = st.pkt_tail % DPDK_PKT_RING_CAP;
     st.pkt_data[idx][..frame.len].copy_from(frame);
@@ -363,6 +381,9 @@ fn dpdk_rx_burst_read(port_id: u16, queue_id: u16, out_frames: u8[..2048][..32]&
     let st .= g_dpdk_lb_ports[pid];
     guard st.started && queue_id < st.rx_queues else { return 0; }
     let use_hw = dpdk_is_hardware();
+    if !use_hw {
+        guard st.allow_loopback else { return 0; }
+    }
     var count: i64 = 0;
     for _ in 32 {
         var item: u8[..2048] = [];

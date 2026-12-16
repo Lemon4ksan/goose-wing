@@ -19,10 +19,14 @@ import net.poller;
 import net.accel;
 import net.io_host;
 import net.driver;
+import net.proxy_protocol;
 import tls.session;
 import tls.handshake;
 import tls.backend;
 import tls.server_handshake;
+import realtime.websocket;
+import realtime.ws_handshake;
+import realtime.ws_pmd_internal;
 import quic.packet;
 import quic.frames;
 import quic.connection;
@@ -57,6 +61,7 @@ import .reactor_io_internal;
 namespace core = wing_core;
 namespace net = wing_net;
 namespace net_internal = wing_net_internal;
+namespace realtime = wing_realtime;
 namespace rfc = wing_rfc;
 namespace server = wing_server;
 namespace server_internal = wing_server_internal;
@@ -280,13 +285,41 @@ struct ReactorState {
     h2_sessions:           server_internal::H2ServerSession[>..] = [],
 }
 
-fn alloc_reactor_tls_hs_slot(ep: tls::TlsEndpoint, rsa_slot: i32 = -1, rsa_gen: u32 = 0) -> i16 {
+root struct ReactorWorkerContext {
+    state:            ReactorState                    = ReactorState { .. },
+    accel:            net::ReactorAccelRuntime        = net::ReactorAccelRuntime { .. },
+    chunk:            ReactorIngressBuf               = ReactorIngressBuf { .. },
+    wire_cork:        u8[>..]                         = [],
+    tls_plain_buf:    u8[..65536]                     = [],
+    tls_seal_buf:     u8[..65536]                     = [],
+    tls_hs_stage_buf: u8[65536]                       = [0; 65536],
+    tls_rx_buf:       u8[32768]                       = [0; 32768],
+    conn_pool:        ReactorConnectionPool           = ReactorConnectionPool { .. },
+    tx_items:         u8[>..]                         = [],
+    tx_free:          PooledBufSpan[>..<]             = [],
+    ws_sessions:      realtime::WebSocketSession[>..] = [],
+    ws_in_use:        bool[>..]                       = [],
+    ws_pending_slots: i64[>..]                        = [],
+    tls_active_eps:   tls::TlsEndpoint[>..]           = [],
+    tls_ep_in_use:    bool[>..]                       = [],
+    h1_parse_cache:   H1HeaderParseCache              = H1HeaderParseCache { .. },
+    cached_date:      server::CachedHttpDate          = server::CachedHttpDate { .. },
+}
+
+const REACTOR_MAX_SLOT_TX_CAP: i64 = 16777216;
+
+fn alloc_reactor_tls_hs_slot(
+    state:    ReactorState&,
+    ep:       tls::TlsEndpoint,
+    rsa_slot: i32 = -1,
+    rsa_gen:  u32 = 0,
+) -> i16 {
     for i in REACTOR_MAX_TLS_HANDSHAKES {
-        if !server::g_default_reactor.tls_hs_in_use[i] {
-            server::g_default_reactor.tls_hs_in_use[i] = true;
-            server::g_default_reactor.tls_hs_eps[i] = ep;
-            server::g_default_reactor.tls_hs_rsa_slots[i] = rsa_slot;
-            server::g_default_reactor.tls_hs_rsa_gens[i] = rsa_gen;
+        if !state.tls_hs_in_use[i] {
+            state.tls_hs_in_use[i] = true;
+            state.tls_hs_eps[i] = ep;
+            state.tls_hs_rsa_slots[i] = rsa_slot;
+            state.tls_hs_rsa_gens[i] = rsa_gen;
             return i as i16;
         }
     }
@@ -304,44 +337,92 @@ inline fn reactor_release_tls_hs_rsa(state: ReactorState&, hs_i: i64) {
     }
 }
 
-inline fn reactor_release_slot_tls_hs(table: server::SoAConnTable&, slot: i64) {
+inline fn reactor_release_slot_tls_hs(wk: ReactorWorkerContext&, table: server::SoAConnTable&, slot: i64) {
     guard slot >= 0 && slot < table.tls_hs_map.len else { return; }
     let hs_i = table.tls_hs_map[slot] as i64;
     table.tls_hs_map[slot] = -1;
     guard hs_i >= 0 && hs_i < REACTOR_MAX_TLS_HANDSHAKES else { return; }
-    if server::g_default_reactor.tls_hs_in_use[hs_i] {
-        tls::tls_endpoint_close(server::g_default_reactor.tls_hs_eps[hs_i]);
-        reactor_release_tls_hs_rsa(server::g_default_reactor, hs_i);
-        server::g_default_reactor.tls_hs_in_use[hs_i] = false;
+    if wk.state.tls_hs_in_use[hs_i] {
+        tls::tls_endpoint_close(wk.state.tls_hs_eps[hs_i]);
+        reactor_release_tls_hs_rsa(wk.state, hs_i);
+        wk.state.tls_hs_in_use[hs_i] = false;
     }
+}
+
+inline fn reactor_release_slot_tls_ep(wk: ReactorWorkerContext&, table: server::SoAConnTable&, slot: i64) {
+    guard slot >= 0 && slot < table.tls_ep_map.len else { return; }
+    let ep_i = table.tls_ep_map[slot] as i64;
+    table.tls_ep_map[slot] = -1;
+    guard ep_i >= 0 && ep_i < wk.tls_active_eps.len && ep_i < wk.tls_ep_in_use.len else { return; }
+    if wk.tls_ep_in_use[ep_i] {
+        tls::tls_endpoint_close(wk.tls_active_eps[ep_i]);
+        if ep_i < wk.tls_ep_in_use.len {
+            wk.tls_ep_in_use[ep_i] = false;
+        }
+    }
+}
+
+inline fn reactor_alloc_active_tls_ep(wk: ReactorWorkerContext&, ep: const tls::TlsEndpoint&) -> i16 {
+    for i in wk.tls_ep_in_use.len {
+        if !wk.tls_ep_in_use[i] && i < wk.tls_active_eps.len {
+            wk.tls_active_eps[i] = ep;
+            wk.tls_ep_in_use[i] = true;
+            return i as i16;
+        }
+    }
+    guard wk.tls_active_eps.len < 32767 else { return -1; }
+    let idx = wk.tls_active_eps.len;
+    wk.tls_active_eps.push(ep);
+    wk.tls_ep_in_use.push(true);
+    return idx as i16;
+}
+
+inline fn reactor_release_slot_ws(wk: ReactorWorkerContext&, table: server::SoAConnTable&, slot: i64) {
+    guard slot >= 0 && slot < table.is_ws.len && slot < table.ws_slot_map.len else { return; }
+    let ws_i = table.ws_slot_map[slot] as i64;
+    table.is_ws[slot] = false;
+    table.ws_slot_map[slot] = -1;
+    guard ws_i >= 0 && ws_i < wk.ws_in_use.len else { return; }
+    wk.ws_in_use[ws_i] = false;
+}
+
+inline fn reactor_alloc_ws_slot(
+    wk:   ReactorWorkerContext&,
+    sess: const realtime::WebSocketSession&,
+) -> i64 {
+    for i in wk.ws_in_use.len {
+        if !wk.ws_in_use[i] && i < wk.ws_sessions.len {
+            wk.ws_sessions[i] = sess;
+            wk.ws_in_use[i] = true;
+            return i;
+        }
+    }
+    guard wk.ws_sessions.len < 32767 else { return -1; }
+    let idx = wk.ws_sessions.len;
+    wk.ws_sessions.push(sess);
+    wk.ws_in_use.push(true);
+    return idx;
 }
 
 var g_reactor_wire_cork: u8[>..] = [];
 
 inline fn ensure_reactor_ingress_buf(chunk: ReactorIngressBuf&) {
-    if chunk.bytes.len < REACTOR_INGRESS_CAP {
-        chunk.bytes.resize(REACTOR_INGRESS_CAP, 0);
+    if chunk.bytes.len < REACTOR_INGRESS_INIT_CAP {
+        chunk.bytes.resize(REACTOR_INGRESS_INIT_CAP, 0);
     }
 }
 
-inline fn reactor_tls_plain_scratch() -> u8[..32768]& {
-    if server::g_reactor_tls_plain_bufs.len > 0 { return server::g_reactor_tls_plain_bufs[0]; }
-    return server::g_reactor_tls_plain_bufs.push([]);
-}
-
-inline fn reactor_tls_seal_scratch() -> u8[..65536]& {
-    if server::g_reactor_tls_seal_bufs.len > 0 { return server::g_reactor_tls_seal_bufs[0]; }
-    return server::g_reactor_tls_seal_bufs.push([]);
-}
-
-inline fn reactor_tls_rx_scratch() -> u8[16648]& {
-    if server::g_reactor_tls_rx_bufs.len > 0 { return server::g_reactor_tls_rx_bufs[0]; }
-    return server::g_reactor_tls_rx_bufs.push([0; 16648]);
-}
-
-inline fn reactor_tls_hs_stage_scratch() -> u8[65536]& {
-    if server::g_reactor_tls_hs_bufs.len > 0 { return server::g_reactor_tls_hs_bufs[0]; }
-    return server::g_reactor_tls_hs_bufs.push([0; 65536]);
+inline fn ensure_reactor_chunk_cap(chunk: ReactorIngressBuf&, need_cap: i64) -> bool {
+    guard need_cap >= 0 && need_cap <= REACTOR_INGRESS_CAP else { return false; }
+    let target = max(need_cap, REACTOR_INGRESS_INIT_CAP);
+    if chunk.bytes.len < target {
+        var new_cap = max(chunk.bytes.len, REACTOR_INGRESS_INIT_CAP);
+        while new_cap < target && new_cap < REACTOR_INGRESS_CAP {
+            new_cap = min(new_cap * 2, REACTOR_INGRESS_CAP);
+        }
+        chunk.bytes.resize(new_cap, 0);
+    }
+    return chunk.bytes.len >= need_cap;
 }
 
 fn alloc_reactor_conn_slot(pool: ReactorSlotPool&, table: server::SoAConnTable&) -> i64 {
@@ -363,7 +444,7 @@ inline fn free_reactor_conn_slot(pool: ReactorSlotPool&, slot: i64) {
 }
 
 fn reactor_free_pooled_slice(
-    lens:          u16[>..]&,
+    lens:          u32[>..]&,
     offs:          i64[>..]&,
     leftover_pool: slice_pool<u8>&,
     slot:          i64,
@@ -382,18 +463,15 @@ fn reactor_free_pooled_slice(
 }
 
 fn reactor_free_slot_leftover(
+    wk:            ReactorWorkerContext&,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
     slot:          i64,
 ) {
     let prev_len = reactor_free_pooled_slice(table.leftover_lens, table.leftover_offs, leftover_pool, slot);
     guard prev_len > 0 else { return; }
-    server::g_default_reactor.leftover_leased_bytes = max(
-        server::g_default_reactor.leftover_leased_bytes - prev_len, 0,
-    );
-    server::g_default_reactor.leftover_leased_slots = max(
-        server::g_default_reactor.leftover_leased_slots - 1, 0,
-    );
+    wk.state.leftover_leased_bytes = max(wk.state.leftover_leased_bytes - prev_len, 0);
+    wk.state.leftover_leased_slots = max(wk.state.leftover_leased_slots - 1, 0);
 }
 
 fn reactor_free_slot_tls_ct(
@@ -413,7 +491,7 @@ inline fn reactor_store_tls_ct_slice(
 ) {
     guard slot >= 0 && slot < table.tls_ct_offs.len && slot < table.tls_ct_lens.len else { return; }
     table.tls_ct_offs[slot] = leftover_pool.items.range_index(slice, "reactor_store_tls_ct_slice: invalid pool slice");
-    table.tls_ct_lens[slot] = new_len as u16;
+    table.tls_ct_lens[slot] = new_len as u32;
 }
 
 fn reactor_append_slot_tls_ct(
@@ -470,7 +548,28 @@ fn reactor_consume_slot_tls_ct(
     reactor_store_tls_ct_slice(table, leftover_pool, slot, shrunk, rem_len);
 }
 
+inline fn reactor_free_slot_tx_buf(wk: ReactorWorkerContext&, table: server::SoAConnTable&, slot: i64) {
+    guard slot >= 0 && slot < table.tx_offs.len && slot < table.tx_caps.len && slot < table.tx_lens.len else {
+        return;
+    }
+    pooled_buf_free(wk.tx_items, wk.tx_free, table.tx_offs[slot], table.tx_caps[slot], table.tx_lens[slot]);
+}
+
+inline fn reactor_disarm_kq_write(accel: net::ReactorAccelRuntime&, fd: i64) {
+    guard accel.mode == net::ReactorAccelMode.Kqueue && accel.kq_fd >= 0 && fd > 0 else { return; }
+    let ev = net_internal::Kevent {
+        ident:  fd as u64,
+        filter: net_internal::EVFILT_WRITE,
+        flags:  net_internal::EV_DELETE,
+        fflags: 0,
+        data:   0,
+        udata:  0,
+    };
+    let _ = accel.kq_changes.try_push(ev);
+}
+
 inline fn reactor_cleanup_slot_tail(
+    wk:            ReactorWorkerContext&,
     epfd:          i64,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
@@ -481,17 +580,20 @@ inline fn reactor_cleanup_slot_tail(
     guard slot_idx >= 0 && slot_idx < table.fds.len && slot_idx < table.conn_slots.len else { return; }
     let fd = table.fds[slot_idx];
     let conn_slot = table.conn_slots[slot_idx];
-    if server::g_reactor_accel.kq_fd >= 0 {
-        net::reactor_queue_kq_change(server::g_reactor_accel, fd, net_internal::EV_DELETE, slot_idx as u64);
+    if wk.accel.kq_fd >= 0 {
+        net::reactor_queue_kq_change(wk.accel, fd, net_internal::EV_DELETE, slot_idx as u64);
+        if slot_idx < table.tx_write_armed.len && table.tx_write_armed[slot_idx] {
+            reactor_disarm_kq_write(wk.accel, fd);
+        }
     }
     if epfd >= 0 && net::epoll_del(epfd, fd) {
-        server::g_reactor_accel.epfd_registered_count = max(0, server::g_reactor_accel.epfd_registered_count - 1);
+        wk.accel.epfd_registered_count = max(0, wk.accel.epfd_registered_count - 1);
     }
     var tr = table.slot_transport(slot_idx);
     tr.close();
-    let accel_freed = net::reactor_quarantine_or_reset_slot(server::g_reactor_accel, slot_idx);
-    table.release_h2_session(slot_idx, pipeline);
-    server_internal::free_connection_slot(server::g_reactor_conn_pool, conn_slot);
+    let accel_freed = net::reactor_quarantine_or_reset_slot(wk.accel, slot_idx);
+    server::release_worker_h2_session(wk.state, table, slot_idx, pipeline);
+    server_internal::free_connection_slot(wk.conn_pool, conn_slot);
     table.soa_table_free(slot_idx);
     if accel_freed {
         free_reactor_conn_slot(slot_pool, slot_idx);
@@ -499,8 +601,9 @@ inline fn reactor_cleanup_slot_tail(
 }
 
 // Unified slot reclamation on socket close, timeout eviction, or reactor teardown.
-// Reclaims leftover/TLS buffers, releases H2 slabs, unregisters epoll/kqueue, and resets SoA state.
+// Reclaims leftover/TX/TLS buffers, releases H2 slabs, unregisters epoll/kqueue, and resets SoA state.
 fn reactor_cleanup_slot(
+    wk:            ReactorWorkerContext&,
     epfd:          i64,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
@@ -509,11 +612,14 @@ fn reactor_cleanup_slot(
     pipeline:      server::ServerPipelineConfig&,
 ) {
     guard is_valid_slot(table, slot_idx) else { return; }
-    reactor_free_slot_leftover(table, leftover_pool, slot_idx);
+    reactor_free_slot_leftover(wk, table, leftover_pool, slot_idx);
     reactor_free_slot_tls_ct(table, leftover_pool, slot_idx);
-    reactor_release_slot_tls_hs(table, slot_idx);
+    reactor_free_slot_tx_buf(wk, table, slot_idx);
+    reactor_release_slot_tls_hs(wk, table, slot_idx);
+    reactor_release_slot_tls_ep(wk, table, slot_idx);
+    reactor_release_slot_ws(wk, table, slot_idx);
     guard slot_idx >= 0 && slot_idx < table.fds.len && table.fds[slot_idx] > 0 else { return; }
-    reactor_cleanup_slot_tail(epfd, table, leftover_pool, slot_idx, slot_pool, pipeline);
+    reactor_cleanup_slot_tail(wk, epfd, table, leftover_pool, slot_idx, slot_pool, pipeline);
 }
 
 inline fn arm_slot_phase_deadline(
@@ -534,7 +640,9 @@ inline fn clear_slot_phase_deadline(table: server::SoAConnTable&, slot: i64) {
 }
 
 inline fn sweep_expired_h2_slot_slabs(
-    table:    const server::SoAConnTable&,
+    wk:       ReactorWorkerContext&,
+    server:   server::HttpServer&,
+    table:    server::SoAConnTable&,
     slot:     i64,
     pipeline: server::ServerPipelineConfig&,
     now_ns:   u64,
@@ -542,8 +650,8 @@ inline fn sweep_expired_h2_slot_slabs(
     guard slot >= 0 && slot < table.is_h2.len && slot < table.h2_slot_map.len && slot < table.fds.len else { return; }
     guard table.is_h2[slot] else { return; }
     let h2_idx = table.h2_slot_map[slot] as i64;
-    guard h2_idx >= 0 && h2_idx < server::g_default_reactor.h2_sessions.len else { return; }
-    let sess .= server::g_default_reactor.h2_sessions[h2_idx];
+    guard h2_idx >= 0 && h2_idx < wk.state.h2_sessions.len else { return; }
+    let sess .= wk.state.h2_sessions[h2_idx];
     let fd = table.fds[slot];
     for i in sess.streams.len {
         guard i < sess.streams.len else { break; }
@@ -552,20 +660,23 @@ inline fn sweep_expired_h2_slot_slabs(
             let sid = st.stream_id;
             var rst_wire: u8[..16] = [];
             emit_rst_stream(sid, rfc::H2_ERR_CANCEL, rst_wire);
-            let _ = reactor_send_slot_wire(table, slot, fd, rst_wire[..]);
+            let _ = reactor_send_slot_wire(wk, server, table, slot, fd, rst_wire[..]);
             terminate_server_stream(sess, pipeline, sid);
         }
     }
 }
 
 inline fn sweep_slot_deadlines(
-    epfd:          i64,
-    table:         server::SoAConnTable&,
-    leftover_pool: slice_pool<u8>&,
-    slot_pool:     ReactorSlotPool&,
-    pipeline:      server::ServerPipelineConfig&,
-    now_ms:        i64,
-    total_served:  i64&,
+    wk:                 ReactorWorkerContext&,
+    server:             server::HttpServer&,
+    epfd:               i64,
+    table:              server::SoAConnTable&,
+    leftover_pool:      slice_pool<u8>&,
+    slot_pool:          ReactorSlotPool&,
+    pipeline:           server::ServerPipelineConfig&,
+    now_ms:             i64,
+    total_served:       i64&,
+    check_phase_limits: bool = true,
 ) {
     guard now_ms > 0 else { return; }
     let now_ns = core::mul_sat_u64(now_ms as u64, 1000000);
@@ -575,19 +686,21 @@ inline fn sweep_slot_deadlines(
             s < table.tx_stall_deadlines_ms.len && s < table.phase_deadlines_ms.len else { continue; }
         let expired = (table.half_close_deadlines_ms[s] > 0 && now_ms >= table.half_close_deadlines_ms[s]) ||
             (table.tx_stall_deadlines_ms[s] > 0 && now_ms >= table.tx_stall_deadlines_ms[s]) ||
-            (table.phase_deadlines_ms[s] > 0 && now_ms >= table.phase_deadlines_ms[s]);
+            (check_phase_limits && table.phase_deadlines_ms[s] > 0 && now_ms >= table.phase_deadlines_ms[s]);
         if expired {
-            reactor_cleanup_slot(epfd, table, leftover_pool, s, slot_pool, pipeline);
+            reactor_cleanup_slot(wk, epfd, table, leftover_pool, s, slot_pool, pipeline);
             total_served += 1;
             continue;
         }
-        sweep_expired_h2_slot_slabs(table, s, pipeline, now_ns);
+        sweep_expired_h2_slot_slabs(wk, server, table, s, pipeline, now_ns);
     }
 }
 
 // 1-second Tick Wheel Connection Timeout Sweeper (Slowloris defense & slot reclamation).
 // Sweeps contiguous 1-byte timeout ticks entirely in L1D cache via SoAConnTable.
 fn reactor_sweep_timeouts(
+    wk:             ReactorWorkerContext&,
+    server:         server::HttpServer&,
     epfd:           i64,
     table:          server::SoAConnTable&,
     leftover_pool:  slice_pool<u8>&,
@@ -599,7 +712,7 @@ fn reactor_sweep_timeouts(
     last_sweep_sec: i64&,
     total_served:   i64&,
 ) {
-    sweep_slot_deadlines(epfd, table, leftover_pool, slot_pool, pipeline, now_ms, total_served);
+    sweep_slot_deadlines(wk, server, epfd, table, leftover_pool, slot_pool, pipeline, now_ms, total_served, true);
     guard now_sec > last_sweep_sec else { return; }
     let elapsed = if last_sweep_sec == 0 { 1 } else { core::sub_sat_i64(now_sec, last_sweep_sec) as u32 };
     last_sweep_sec = now_sec;
@@ -612,7 +725,7 @@ fn reactor_sweep_timeouts(
         guard n_expired > 0 else { break; }
         let exp_n = min(n_expired, expired.len);
         for i in exp_n {
-            reactor_cleanup_slot(epfd, table, leftover_pool, expired[i], slot_pool, pipeline);
+            reactor_cleanup_slot(wk, epfd, table, leftover_pool, expired[i], slot_pool, pipeline);
         }
         swept += exp_n;
         guard n_expired >= expired.len else { break; }
@@ -622,6 +735,7 @@ fn reactor_sweep_timeouts(
 
 // Reclaims one expired connection slot during emergency saturation via fast SoA sweep.
 fn reactor_evict_stale_slot(
+    wk:            ReactorWorkerContext&,
     epfd:          i64,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
@@ -632,12 +746,13 @@ fn reactor_evict_stale_slot(
 ) -> i64 {
     var expired: i64[1] = [0];
     guard table.soa_table_sweep_expired(timer_wheel, expired[..]) > 0 else { return -1; }
-    reactor_cleanup_slot(epfd, table, leftover_pool, expired[0], slot_pool, pipeline);
+    reactor_cleanup_slot(wk, epfd, table, leftover_pool, expired[0], slot_pool, pipeline);
     total_served = core::add_sat_i64(total_served, 1);
     return alloc_reactor_conn_slot(slot_pool, table);
 }
 
 inline fn reactor_init_slot_record(
+    wk:            ReactorWorkerContext&,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
     client_fd:     i64,
@@ -645,17 +760,20 @@ inline fn reactor_init_slot_record(
     timer_wheel:   core::TickTimerWheel&,
     timeout_sec:   u8 = 15,
 ) {
-    net::reactor_reset_accel_slot(server::g_reactor_accel, slot);
-    reactor_free_slot_leftover(table, leftover_pool, slot);
+    net::reactor_reset_accel_slot(wk.accel, slot);
+    reactor_free_slot_leftover(wk, table, leftover_pool, slot);
     reactor_free_slot_tls_ct(table, leftover_pool, slot);
-    reactor_release_slot_tls_hs(table, slot);
+    reactor_free_slot_tx_buf(wk, table, slot);
+    reactor_release_slot_tls_hs(wk, table, slot);
+    reactor_release_slot_tls_ep(wk, table, slot);
+    reactor_release_slot_ws(wk, table, slot);
     server_internal::reset_soa_slot_fields(
         table, slot, client_fd, core::tick_timer_arm(timer_wheel, timeout_sec),
     );
     table.count = advance_high_water_mark(table.count, slot);
     guard slot >= 0 && slot < table.conn_slots.len else { return; }
     table.conn_slots[slot] = server_internal::alloc_connection_slot(
-        server::g_reactor_conn_pool, client_fd, 0,
+        wk.conn_pool, client_fd, 0,
     );
 }
 
@@ -671,6 +789,7 @@ inline fn reactor_resolve_slot_peer_ip(table: server::SoAConnTable&, slot: i64, 
 }
 
 inline fn reactor_alloc_or_evict_slot(
+    wk:            ReactorWorkerContext&,
     pipeline:      server::ServerPipelineConfig&,
     epfd:          i64,
     table:         server::SoAConnTable&,
@@ -683,11 +802,12 @@ inline fn reactor_alloc_or_evict_slot(
     return if slot >= 0 {
         slot
     } else {
-        reactor_evict_stale_slot(epfd, table, leftover_pool, slot_pool, pipeline, timer_wheel, total_served)
+        reactor_evict_stale_slot(wk, epfd, table, leftover_pool, slot_pool, pipeline, timer_wheel, total_served)
     };
 }
 
 fn reactor_accept_plain_fd(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     client_fd:     i64,
     epfd:          i64,
@@ -700,16 +820,22 @@ fn reactor_accept_plain_fd(
     if server.tcp_user_timeout_ms > 0 {
         let _ = net::tcp_set_user_timeout(client_fd, server.tcp_user_timeout_ms);
     }
+    let _ = net::tcp_set_nonblocking(client_fd, true);
     let slot = reactor_alloc_or_evict_slot(
-        server.pipeline, epfd, table, leftover_pool, slot_pool, timer_wheel, total_served,
+        wk, server.pipeline, epfd, table, leftover_pool, slot_pool, timer_wheel, total_served,
     );
     guard slot >= 0 else {
         net::tcp_close(client_fd);
         return;
     }
-    reactor_init_slot_record(table, leftover_pool, client_fd, slot, timer_wheel, resolve_reactor_header_sec(server));
-    guard net::reactor_bind_slot_backend(server::g_reactor_accel, slot, client_fd) else {
-        reactor_cleanup_slot(epfd, table, leftover_pool, slot, slot_pool, server.pipeline);
+    reactor_init_slot_record(
+        wk, table, leftover_pool, client_fd, slot, timer_wheel, resolve_reactor_header_sec(server),
+    );
+    if slot < table.proxy_verified.len {
+        table.proxy_verified[slot] = !server.accept_proxy_protocol;
+    }
+    guard net::reactor_bind_slot_backend(wk.accel, slot, client_fd) else {
+        reactor_cleanup_slot(wk, epfd, table, leftover_pool, slot, slot_pool, server.pipeline);
         total_served = core::add_sat_i64(total_served, 1);
         return;
     }
@@ -719,6 +845,7 @@ fn reactor_accept_plain_fd(
 
 // Drains non-blocking listener queue and accepts ready incoming connections into free slots.
 fn reactor_drain_listener(
+    wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     listener_fd:   i64,
     epfd:          i64,
@@ -732,28 +859,35 @@ fn reactor_drain_listener(
         let client_fd = net::tcp_accept_nonblocking(listener_fd);
         if client_fd <= 0 { break; }
         reactor_accept_plain_fd(
-            server, client_fd, epfd, table, leftover_pool, slot_pool, timer_wheel, total_served,
+            wk, server, client_fd, epfd, table, leftover_pool, slot_pool, timer_wheel, total_served,
         );
     }
 }
 
-inline fn reactor_emit_slot_goaway(table: const server::SoAConnTable&, slot: i64, cork_wire: u8[>..]&) {
+inline fn reactor_emit_slot_goaway(
+    wk:        ReactorWorkerContext&,
+    server:    server::HttpServer&,
+    table:     server::SoAConnTable&,
+    slot:      i64,
+    cork_wire: u8[>..]&,
+) {
     guard slot >= 0 && slot < table.fds.len && table.fds[slot] > 0
         && slot < table.is_h2.len && slot < table.h2_slot_map.len && table.is_h2[slot] else { return; }
     let fd = table.fds[slot];
     let h2_idx = table.h2_slot_map[slot] as i64;
-    guard h2_idx >= 0 && h2_idx < server::g_default_reactor.h2_sessions.len else { return; }
+    guard h2_idx >= 0 && h2_idx < wk.state.h2_sessions.len else { return; }
     cork_wire.clear();
-    server_internal::initiate_graceful_shutdown(server::g_default_reactor.h2_sessions[h2_idx], cork_wire);
+    server_internal::initiate_graceful_shutdown(wk.state.h2_sessions[h2_idx], cork_wire);
     guard cork_wire.len > 0 else { return; }
-    let _ = reactor_send_slot_wire(table, slot, fd, cork_wire[..]);
+    let _ = reactor_send_slot_wire(wk, server, table, slot, fd, cork_wire[..]);
 }
 
 fn reactor_step_drain_gate(
+    wk:                ReactorWorkerContext&,
     server:            server::HttpServer&,
     epfd:              i64,
     listener_fd:       i64,
-    table:             const server::SoAConnTable&,
+    table:             server::SoAConnTable&,
     cork_wire:         u8[>..]&,
     draining:          bool&,
     drain_deadline_ns: u64&,
@@ -762,10 +896,10 @@ fn reactor_step_drain_gate(
     if !draining && server::should_stop(server) {
         draining = true;
         server.is_running = false;
-        net::reactor_detach_listener(server::g_reactor_accel, listener_fd);
+        net::reactor_detach_listener(wk.accel, listener_fd);
         let limit = min(max(table.count, 0), table.fds.len);
         for s in limit {
-            reactor_emit_slot_goaway(table, s, cork_wire);
+            reactor_emit_slot_goaway(wk, server, table, s, cork_wire);
         }
         drain_deadline_ns = core::add_sat_u64(core::monotonic_now().as_nanos(), server.shutdown_grace_ns);
     }
@@ -775,6 +909,7 @@ fn reactor_step_drain_gate(
 
 // Cleans up all active connection slots when shutting down reactor loop.
 fn reactor_cleanup_all(
+    wk:            ReactorWorkerContext&,
     epfd:          i64,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
@@ -784,12 +919,14 @@ fn reactor_cleanup_all(
     for s in table.fds.len {
         guard s < table.fds.len else { break; }
         if table.fds[s] > 0 {
-            reactor_cleanup_slot(epfd, table, leftover_pool, s, slot_pool, pipeline);
+            reactor_cleanup_slot(wk, epfd, table, leftover_pool, s, slot_pool, pipeline);
         }
     }
 }
 
 inline fn reactor_poll_sweep(
+    wk:             ReactorWorkerContext&,
+    server:         server::HttpServer&,
     epfd:           i64,
     table:          server::SoAConnTable&,
     leftover_pool:  slice_pool<u8>&,
@@ -811,34 +948,50 @@ inline fn reactor_poll_sweep(
     let now_ms = (cached_ns / 1000000) as i64;
     if enable_timer {
         reactor_sweep_timeouts(
-            epfd, table, leftover_pool, slot_pool, pipeline, timer_wheel,
+            wk, server, epfd, table, leftover_pool, slot_pool, pipeline, timer_wheel,
             cached_sec, now_ms, last_sweep_sec, total_served,
+        );
+    } else {
+        sweep_slot_deadlines(
+            wk, server, epfd, table, leftover_pool, slot_pool, pipeline, now_ms, total_served, false,
         );
     }
 }
 
-inline fn reset_reactor_state(state: ReactorState&) {
-    state.h2_in_use = [false; 128];
+inline fn reset_reactor_worker(wk: ReactorWorkerContext&, enable_memo: bool) {
+    wk.state.h2_in_use = [false; 128];
+    wk.ws_pending_slots.clear();
     for i in REACTOR_MAX_TLS_HANDSHAKES {
-        if state.tls_hs_in_use[i] {
-            tls::tls_endpoint_close(state.tls_hs_eps[i]);
-            reactor_release_tls_hs_rsa(state, i);
-            state.tls_hs_in_use[i] = false;
+        if wk.state.tls_hs_in_use[i] {
+            tls::tls_endpoint_close(wk.state.tls_hs_eps[i]);
+            reactor_release_tls_hs_rsa(wk.state, i);
+            wk.state.tls_hs_in_use[i] = false;
         }
     }
-    state.ktls_probe_state = 0;
-    state.leftover_leased_bytes = 0;
-    state.leftover_leased_slots = 0;
-    state.leftover_pool_hwm = 0;
-    server_internal::reset_connection_pool_inplace(server::g_reactor_conn_pool);
-    ensure_reactor_ingress_buf(server::g_reactor_chunk);
-    server::g_reactor_chunk.len = 0;
-    g_reactor_wire_cork.clear();
+    for i in wk.tls_active_eps.len {
+        if i < wk.tls_active_eps.len && i < wk.tls_ep_in_use.len && wk.tls_ep_in_use[i] {
+            tls::tls_endpoint_close(wk.tls_active_eps[i]);
+            if i < wk.tls_ep_in_use.len {
+                wk.tls_ep_in_use[i] = false;
+            }
+        }
+    }
+    wk.state.ktls_probe_state = 0;
+    wk.state.leftover_leased_bytes = 0;
+    wk.state.leftover_leased_slots = 0;
+    wk.state.leftover_pool_hwm = 0;
+    server_internal::reset_connection_pool_inplace(wk.conn_pool);
+    ensure_reactor_ingress_buf(wk.chunk);
+    wk.chunk.len = 0;
+    wk.wire_cork.clear();
+    wk.tx_items.clear();
+    wk.tx_free.clear();
+    wk.h1_parse_cache = H1HeaderParseCache { enabled: enable_memo, .. };
 }
 
-inline fn reactor_prepare_loop(server: server::HttpServer&, listener_fd: i64) -> bool {
-    reset_reactor_state(server::g_default_reactor);
-    guard net::reactor_init_accel(server::g_reactor_accel, server.accel_mode, listener_fd) else {
+inline fn reactor_prepare_loop(wk: ReactorWorkerContext&, server: server::HttpServer&, listener_fd: i64) -> bool {
+    reset_reactor_worker(wk, server.enable_header_memoization);
+    guard net::reactor_init_accel(wk.accel, server.accel_mode, listener_fd) else {
         return false;
     }
     server::init_run_state(server);
@@ -876,4 +1029,11 @@ inline fn resolve_slot_phase_timeout_sec(
         (slot < table.leftover_lens.len && table.leftover_lens[slot] > 0) ||
         (slot < table.tls_ct_lens.len && table.tls_ct_lens[slot] > 0);
     return if is_hdr { resolve_reactor_header_sec(server) } else { resolve_reactor_idle_sec(server) };
+}
+
+inline fn reactor_sync_leftover_telemetry(wk: const ReactorWorkerContext&, server: server::HttpServer&) {
+    guard !server.so_reuseport else { return; }
+    server.pipeline.reactor_leftover_leased_bytes = wk.state.leftover_leased_bytes;
+    server.pipeline.reactor_leftover_leased_slots = wk.state.leftover_leased_slots;
+    server.pipeline.reactor_leftover_pool_hwm = wk.state.leftover_pool_hwm;
 }

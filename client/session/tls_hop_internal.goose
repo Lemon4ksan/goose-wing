@@ -22,6 +22,8 @@ import tls.crl;
 import tls.handshake;
 import tls.session;
 import tls.backend;
+import fingerprint.types;
+import fingerprint.profile;
 import wire.pipeline;
 import client.redirect;
 import client.interceptor;
@@ -30,6 +32,7 @@ import client.client;
 namespace client = wing_client;
 namespace core = wing_core;
 namespace dns = wing_dns;
+namespace fingerprint = wing_fingerprint;
 namespace http = wing_http;
 namespace net = wing_net;
 namespace rfc = wing_rfc;
@@ -50,7 +53,24 @@ fn sync_session_pool_knobs(session: client::Session&) {
     );
 }
 
-fn apply_client_config_knobs(c: client::Client&, cfg: const client::Config&) {
+struct ClientKnobInit {
+    redirect_mode:    client::RedirectMode        = client::RedirectMode.Follow,
+    follow_redirects: bool                        = true,
+    pipe:             client::InterceptorPipeline = client::InterceptorPipeline { .. },
+    tls_cert:         u8[..256]                   = [],
+    tls_key:          u8[..256]                   = [],
+    tls_alpn:         u8[..64]                    = [],
+    tls_crl:          u8[..256]                   = [],
+    tls_keylog:       u8[..256]                   = [],
+    local_bind:       u8[..64]                    = [],
+    sig_key_id:       u8[..64]                    = [],
+    sig_private_key:  u8[..64]                    = [],
+    sig_public_key:   u8[..64]                    = [],
+    bad_tls:          bool                        = false,
+    bad_sig:          bool                        = false,
+}
+
+fn prepare_client_knob_init(cfg: const client::Config&, bad_ca_cfg: bool) -> ClientKnobInit {
     let eff_mode = if cfg.redirect_mode != client::RedirectMode.Follow {
         cfg.redirect_mode
     } else if !cfg.follow_redirects {
@@ -58,66 +78,74 @@ fn apply_client_config_knobs(c: client::Client&, cfg: const client::Config&) {
     } else {
         client::RedirectMode.Follow
     };
-    c.redirect_mode = eff_mode;
-    c.follow_redirects = (eff_mode == client::RedirectMode.Follow);
-    c.max_redirects = cfg.max_redirects;
-    c.https_only = cfg.https_only;
-    c.ssrf_guard.https_only = cfg.https_only;
-    c.enable_referer = cfg.enable_referer;
-    c.default_referrer_policy = cfg.default_referrer_policy;
-    c.enable_hsts = cfg.enable_hsts;
-    c.enable_doh = cfg.enable_doh;
-    c.enable_ech = cfg.enable_ech;
-    c.http2_prior_knowledge = cfg.http2_prior_knowledge;
-    c.auto_decompress = cfg.auto_decompress;
-    c.max_response_body_bytes = max(cfg.max_response_body_bytes, 0);
-    c.unlimited_response_stream = cfg.unlimited_response_stream;
-    c.verify_content_digest = cfg.verify_content_digest;
-    c.enable_early_data = cfg.enable_early_data;
-    c.enable_har_telemetry = cfg.enable_har_telemetry;
-    c.allow_loopback_ssrf = cfg.allow_loopback_ssrf;
-    if cfg.allow_loopback_ssrf {
-        c.ssrf_guard.deny_local_network = false;
-    }
-    c.max_retries = cfg.max_retries;
+    var init = ClientKnobInit {
+        redirect_mode:    eff_mode,
+        follow_redirects: eff_mode == client::RedirectMode.Follow,
+        bad_tls:          bad_ca_cfg,
+        ..
+    };
     if cfg.max_retries > 0 {
-        let _ = client::add_retry(c.pipeline, cfg.max_retries, true);
+        let _ = client::add_retry(init.pipe, cfg.max_retries, true);
     }
-    c.connect_timeout_ms = max(cfg.connect_timeout_ms, 0);
-    c.tls_handshake_timeout_ms = max(cfg.tls_handshake_timeout_ms, 0);
-    c.read_timeout_ms = max(cfg.read_timeout_ms, 0);
-    c.pool_idle_timeout_ms = max(cfg.pool_idle_timeout_ms, 0);
-    c.allow_legacy_md5_digest = cfg.allow_legacy_md5_digest;
-    if cfg.tls_client_cert_file.len > 0 && !c.tls_client_cert_file.try_set(cfg.tls_client_cert_file) {
-        c.has_invalid_tls_config = true;
+    if cfg.tls_client_cert_file.len > 0 && !init.tls_cert.try_set(cfg.tls_client_cert_file) {
+        init.bad_tls = true;
     }
-    if cfg.tls_client_key_file.len > 0 && !c.tls_client_key_file.try_set(cfg.tls_client_key_file) {
-        c.has_invalid_tls_config = true;
+    if cfg.tls_client_key_file.len > 0 && !init.tls_key.try_set(cfg.tls_client_key_file) {
+        init.bad_tls = true;
     }
-    c.tls_enable_pq_hybrid = cfg.tls_enable_pq_hybrid;
-    if cfg.tls_alpn.len > 0 && !c.tls_alpn.try_set(cfg.tls_alpn) {
-        c.has_invalid_tls_config = true;
+    if cfg.tls_alpn.len > 0 && !init.tls_alpn.try_set(cfg.tls_alpn) {
+        init.bad_tls = true;
     }
-    c.tls_enable_session_tickets = cfg.tls_enable_session_tickets;
-    c.tls_require_ocsp_stapling = cfg.tls_require_ocsp_stapling;
-    c.tls_expired_leaf_grace_sec = min(max(cfg.tls_expired_leaf_grace_sec, 0), tls::MAX_EXPIRED_LEAF_GRACE_SEC);
-    if cfg.tls_crl_file.len > 0 && !c.tls_crl_file.try_set(cfg.tls_crl_file) {
-        c.has_invalid_tls_config = true;
+    if cfg.tls_crl_file.len > 0 && !init.tls_crl.try_set(cfg.tls_crl_file) {
+        init.bad_tls = true;
     }
-    if cfg.tls_keylog_file.len > 0 && !c.tls_keylog_file.try_set(cfg.tls_keylog_file) {
-        c.has_invalid_tls_config = true;
+    if cfg.tls_keylog_file.len > 0 && !init.tls_keylog.try_set(cfg.tls_keylog_file) {
+        init.bad_tls = true;
     }
-    c.enable_ktls_offload = cfg.enable_ktls_offload;
-    c.ip_family = cfg.ip_family;
-    let _ = c.local_bind_addr.try_set(cfg.local_bind_addr);
-    c.tcp_nodelay = cfg.tcp_nodelay;
-    c.tcp_keepalive_idle_sec = cfg.tcp_keepalive_idle_sec;
-    c.tcp_keepalive_intvl_sec = cfg.tcp_keepalive_intvl_sec;
-    c.tcp_keepalive_cnt = cfg.tcp_keepalive_cnt;
-    c.disable_keepalive = cfg.disable_keepalive;
-    c.max_conns_per_host = max(cfg.max_conns_per_host, 0);
-    c.use_env_proxy = cfg.use_env_proxy;
-    sync_session_pool_knobs(c);
+    let _ = init.local_bind.try_set(cfg.local_bind_addr);
+    let has_sig = cfg.sig_private_key.len > 0 || cfg.sig_public_key.len > 0;
+    if has_sig {
+        let ok_sig = cfg.sig_key_id.len <= init.sig_key_id.cap
+            && (cfg.sig_private_key.len == 0 || cfg.sig_private_key.len == 32)
+            && (cfg.sig_public_key.len == 0 || cfg.sig_public_key.len == 32)
+            && init.sig_key_id.try_set(cfg.sig_key_id)
+            && init.sig_private_key.try_set(cfg.sig_private_key)
+            && init.sig_public_key.try_set(cfg.sig_public_key);
+        if !ok_sig {
+            init.bad_sig = true;
+        }
+    }
+    return init;
+}
+
+fn build_configured_stream_pool(cfg: const client::Config&) -> net::StreamPool {
+    let clamped = if cfg.max_conns_per_host > 0 { min(cfg.max_conns_per_host, 64) } else { 0 };
+    let pool_idle_ms = max(cfg.pool_idle_timeout_ms, 0);
+    if clamped > 0 {
+        if pool_idle_ms > 0 {
+            return net::StreamPool {
+                max_sockets_per_group: clamped,
+                max_conns_per_host:    clamped,
+                idle_timeout_ns:       core::mul_sat_i64(pool_idle_ms, 1000000),
+                disable_keepalive:     cfg.disable_keepalive,
+                ..
+            };
+        }
+        return net::StreamPool {
+            max_sockets_per_group: clamped,
+            max_conns_per_host:    clamped,
+            disable_keepalive:     cfg.disable_keepalive,
+            ..
+        };
+    }
+    if pool_idle_ms > 0 {
+        return net::StreamPool {
+            idle_timeout_ns:   core::mul_sat_i64(pool_idle_ms, 1000000),
+            disable_keepalive: cfg.disable_keepalive,
+            ..
+        };
+    }
+    return net::StreamPool { disable_keepalive: cfg.disable_keepalive, .. };
 }
 
 // RFC 7301 Section 3.1: The Application-Layer Protocol Negotiation Extension -
@@ -129,7 +157,7 @@ fn apply_client_config_knobs(c: client::Client&, cfg: const client::Config&) {
 fn encode_alpn_csv_to_wire(alpn_csv: const u8[:], out_wire: u8[..64]&) -> bool {
     var wire_buf: u8[..64] = [];
     var tokenizer = core::make_byte_tokenizer(alpn_csv, ',');
-    while true {
+    loop {
         let tok, has_tok = core::token_next(tokenizer);
         guard has_tok else { break; }
         let proto = tok.trim_lws();
@@ -217,12 +245,12 @@ fn load_client_mtls_pem_files(
     return true;
 }
 
-fn load_crl_der_file(path: const u8[:], out_crl_der: u8[..4096]&) -> bool {
+fn load_crl_der_file(path: const u8[:], out_crl_der: u8[..65536]&) -> bool {
     guard path.len > 0 && path.len <= 4096 else { return false; }
     var raw: u8[>..] = [];
     defer core::secure_zeroize_slice(raw[..]);
-    guard read_file(path, raw) && raw.len > 0 && raw.len <= 16384 else { return false; }
-    var der_buf: u8[..4096] = [];
+    guard read_file(path, raw) && raw.len > 0 && raw.len <= 131072 else { return false; }
+    var der_buf: u8[..65536] = [];
     if core::find(raw[..], "-----BEGIN ") >= 0 {
         var idx:   i64      = 0;
         var label: u8[..64] = [];
@@ -261,14 +289,14 @@ fn stage_client_url_hsts(
     return wire::StageVerdict.Continue;
 }
 
-// Looks up a fresh cached ECHConfigList for `domain` in `dns_cache`.
+// Looks up a fresh cached ECHConfigList for `domain` in `dns_cache`, updating LRU order.
 fn lookup_cached_ech_config(
-    dns_cache: const dns::Cache&,
+    dns_cache: dns::Cache&,
     domain:    const u8[:],
     now_sec:   i64,
 ) -> u8[..512], bool {
     var ech: u8[..512] = [];
-    let cached, cache_status = dns_cache.lookup(domain, rfc::DNS_QTYPE_HTTPS, now_sec);
+    let cached, cache_status = dns_cache.lookup_mut(domain, rfc::DNS_QTYPE_HTTPS, now_sec);
     if cached && cache_status == dns::CacheStatus.Fresh {
         for &rec in cached.https_records {
             if rec.has_ech && rec.ech_config_list.len > 0 {
@@ -282,11 +310,11 @@ fn lookup_cached_ech_config(
 
 // Checks whether `dns_cache` holds a fresh HTTPS SVCB record advertising ECH for `domain`.
 fn has_fresh_cached_https_ech_flag(
-    dns_cache: const dns::Cache&,
+    dns_cache: dns::Cache&,
     domain:    const u8[:],
     now_sec:   i64,
 ) -> bool {
-    let cached, cache_status = dns_cache.lookup(domain, rfc::DNS_QTYPE_HTTPS, now_sec);
+    let cached, cache_status = dns_cache.lookup_mut(domain, rfc::DNS_QTYPE_HTTPS, now_sec);
     guard cached && cache_status == dns::CacheStatus.Fresh else { return false; }
     for &rec in cached.https_records {
         if rec.has_ech { return true; }
@@ -360,16 +388,27 @@ fn establish_backend_tls_connection(
     guard !session.has_invalid_tls_config else {
         return -1, [], http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "invalid TLS client configuration");
     }
+    let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
+    let mimic_pure = session.profile != fingerprint::Profile.Wing &&
+        session.profile != fingerprint::Profile.None;
+    let apply_pure_shaping = session.tls_backend == tls::TlsBackendKind.PureGoose ||
+        (session.tls_backend == tls::TlsBackendKind.Auto && mimic_pure);
+    let profile_pq = shaping.tls.supported_groups.contains(rfc::GROUP_X25519_MLKEM768);
+    let profile_cert_comp = apply_pure_shaping &&
+        shaping.tls.extensions.contains(rfc::TLS_EXT_COMPRESS_CERTIFICATE);
     var bcfg = tls::TlsBackendConfig {
-        kind:                   session.tls_backend,
-        min_version:            session.tls_min_version,
-        is_server:              false,
-        insecure_skip_verify:   effective_insecure_skip,
-        use_system_roots:       session.tls_use_system_roots,
-        trust_store:            session.trust_store,
-        enable_pq_hybrid:       session.tls_enable_pq_hybrid,
-        enable_session_tickets: session.tls_enable_session_tickets,
-        require_ocsp_stapling:  session.tls_require_ocsp_stapling,
+        kind:                    session.tls_backend,
+        min_version:             session.tls_min_version,
+        is_server:               false,
+        insecure_skip_verify:    effective_insecure_skip,
+        use_system_roots:        session.tls_use_system_roots,
+        trust_store:             session.trust_store,
+        enable_pq_hybrid:        session.tls_enable_pq_hybrid || profile_pq,
+        enable_session_tickets:  session.tls_enable_session_tickets,
+        require_ocsp_stapling:   session.tls_require_ocsp_stapling,
+        ech_grease:              apply_pure_shaping && shaping.tls.grease_enabled,
+        enable_cert_compression: profile_cert_comp,
+        enable_early_data:       session.enable_early_data,
         ..
     };
     guard bcfg.server_name.try_set(host_str) else {
@@ -379,6 +418,8 @@ fn establish_backend_tls_connection(
         alpn_override
     } else if session.tls_alpn.len > 0 {
         session.tls_alpn[..]
+    } else if session.http1_0 {
+        "http/1.1"
     } else {
         "h2,http/1.1"
     };
@@ -398,7 +439,7 @@ fn establish_backend_tls_connection(
         }
     }
     if session.tls_crl_file.len > 0 {
-        guard load_crl_der_file(session.tls_crl_file[..], bcfg.crl_der) else {
+        guard load_crl_der_file(session.tls_crl_file[..], bcfg.crl_der_large) else {
             return -1, [], http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "TLS CRL file load failed");
         }
     }
@@ -436,6 +477,8 @@ fn prepare_pure_tls_client_config(
         alpn_override
     } else if session.tls_alpn.len > 0 {
         session.tls_alpn[..]
+    } else if session.http1_0 {
+        "http/1.1"
     } else {
         "h2,http/1.1"
     };
@@ -449,13 +492,18 @@ fn prepare_pure_tls_client_config(
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "TLS CA bundle load failed");
         }
     }
+    let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
     tls_cfg.insecure_skip_verify = effective_insecure_skip;
     tls_cfg.expired_leaf_grace_sec = session.tls_expired_leaf_grace_sec;
     tls_cfg.use_system_roots = session.tls_use_system_roots;
     tls_cfg.virtual_clock_sec = if session.virtual_clock_us > 0 { now_sec } else { 0 };
-    tls_cfg.enable_pq_hybrid = session.tls_enable_pq_hybrid;
+    tls_cfg.enable_pq_hybrid = session.tls_enable_pq_hybrid ||
+        shaping.tls.supported_groups.contains(rfc::GROUP_X25519_MLKEM768);
     tls_cfg.enable_session_tickets = session.tls_enable_session_tickets;
     tls_cfg.require_ocsp_stapling = session.tls_require_ocsp_stapling;
+    tls_cfg.ech_grease = ech_list.len == 0 && shaping.tls.grease_enabled;
+    tls_cfg.enable_cert_compression = shaping.tls.extensions.contains(rfc::TLS_EXT_COMPRESS_CERTIFICATE);
+    tls_cfg.enable_early_data = session.enable_early_data;
     tls_cfg.handshake_timeout_ms = tls_timeout_ms;
     if session.tls_keylog_file.len > 0 {
         guard tls_cfg.keylog_file.try_set(session.tls_keylog_file[..]) else {
@@ -475,7 +523,7 @@ fn prepare_pure_tls_client_config(
         }
     }
     if session.tls_crl_file.len > 0 {
-        guard load_crl_der_file(session.tls_crl_file[..], tls_cfg.crl_der) else {
+        guard load_crl_der_file(session.tls_crl_file[..], tls_cfg.crl_der_large) else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "TLS CRL file load failed");
         }
     }
@@ -498,10 +546,22 @@ fn establish_https_transport(
                 rfc::STATUS_BAD_GATEWAY, "tls", "ECH required but no ECHConfigList available",
             );
     }
+    if session.enable_early_data && session.tls_min_version == tls::TlsMinVersion.Tls12 {
+        return net::Transport.Disconnected,
+            net::NegotiatedProtocol.Http11,
+            http::make_error(
+                rfc::STATUS_BAD_GATEWAY, "tls", "TLS 1.3 early data cannot be combined with tls_min_version = Tls12",
+            );
+    }
     let host_is_hsts = session.enable_hsts && session.hsts.is_hsts_host(host_str, now_sec);
     let effective_insecure_skip = session.insecure_skip_verify && !host_is_hsts;
+    let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
+    let mimic_pure = session.profile != fingerprint::Profile.Wing &&
+        session.profile != fingerprint::Profile.None;
     let pure_only_opts = ech_list.len > 0 || session.virtual_clock_us > 0 ||
-        session.tls_expired_leaf_grace_sec > 0 || session.enable_ktls_offload;
+        session.tls_expired_leaf_grace_sec > 0 || session.enable_ktls_offload ||
+        session.enable_early_data || (mimic_pure && (shaping.tls.grease_enabled ||
+            shaping.tls.extensions.contains(rfc::TLS_EXT_COMPRESS_CERTIFICATE)));
     let force_pure, route_err = resolve_tls_backend_route(session.tls_backend, pure_only_opts);
     guard http::ok(route_err) else {
         return net::Transport.Disconnected, net::NegotiatedProtocol.Http11, route_err;

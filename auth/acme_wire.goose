@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 8555 ACME v2 wire codecs: RFC 7638 P-256 thumbprint, Flattened JWS ES256 signing,
-// and structured JSON parsers for Directory, Order, and HTTP-01 Authorization objects.
+// and structured JSON parsers for Directory, Order, HTTP-01/DNS-01/TLS-ALPN-01 Challenges,
+// certificate revocation, and account key rollover.
 namespace wing_auth;
 
 import std;
@@ -19,11 +20,13 @@ namespace core = wing_core;
 
 // ---- ACME Wire Types (RFC 8555 Section 7.1) --------------------------------
 
-// RFC 8555 Section 7.1.1: Directory endpoints required for account and order management.
+// RFC 8555 Section 7.1.1: Directory endpoints required for account, order, revocation, and rollover.
 struct AcmeDirectory {
     new_nonce:   u8[..256] = [],
     new_account: u8[..256] = [],
     new_order:   u8[..256] = [],
+    revoke_cert: u8[..256] = [],
+    key_change:  u8[..256] = [],
 }
 
 // RFC 8555 Section 7.1.6: Status Changes - Order and Challenge lifecycle states.
@@ -65,6 +68,39 @@ struct AcmeHttp01Challenge {
     authz_status: AcmeAuthzStatus = AcmeAuthzStatus.Unknown,
 }
 
+// RFC 8555 Section 7.1.5 / 8.4: DNS-01 challenge metadata, key authorization, and `_acme-challenge` TXT value.
+struct AcmeDns01Challenge {
+    url:          u8[..256]       = [],
+    token:        u8[..64]        = [],
+    key_auth:     u8[..256]       = [],
+    txt_value:    u8[..64]        = [],
+    status:       AcmeOrderStatus = AcmeOrderStatus.Unknown,
+    authz_status: AcmeAuthzStatus = AcmeAuthzStatus.Unknown,
+}
+
+// RFC 8737 Section 3: TLS-ALPN-01 challenge metadata, key authorization, and acmeIdentifier SHA-256 digest.
+struct AcmeTlsAlpn01Challenge {
+    url:            u8[..256]       = [],
+    token:          u8[..64]        = [],
+    key_auth:       u8[..256]       = [],
+    acme_id_digest: u8[32]          = [0; 32],
+    status:         AcmeOrderStatus = AcmeOrderStatus.Unknown,
+    authz_status:   AcmeAuthzStatus = AcmeAuthzStatus.Unknown,
+}
+
+enum AcmeNonceMode {
+    Required,
+    Omit,
+}
+
+// RFC 8737 Section 3: id-pe-acmeIdentifier OID (1.3.6.1.5.5.7.1.31) critical extension DER prefix.
+const ACME_TLS_ALPN01_EXT_PREFIX: u8[17] = [
+    0x30, 0x31,
+    0x06, 0x08, 0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x1F,
+    0x01, 0x01, 0xFF,
+    0x04, 0x22,
+];
+
 // ---- Internal Key, URL, and Status Helpers ---------------------------------
 
 fn acme_make_p256_jwk(priv_key: const u8[32]&) -> JwksKey, bool {
@@ -91,7 +127,8 @@ inline fn is_valid_acme_replay_nonce(nonce: const u8[:]) -> bool {
     return true;
 }
 
-inline fn is_valid_acme_http_url(url: const u8[:]) -> bool {
+// RFC 8555 Section 6.1: HTTPS URL enforcement for ACME endpoints (`allow_http` only for explicit local test opt-in).
+inline fn is_valid_acme_http_url(url: const u8[:], allow_http: bool = false) -> bool {
     guard url.len > 0 && url.len <= 256 else { return false; }
     guard core::swar_find_ctl(url) == url.len && !url.contains_byte(0x7F) &&
         !url.contains_byte(' ') && !url.contains_byte('\\') else {
@@ -101,7 +138,7 @@ inline fn is_valid_acme_http_url(url: const u8[:]) -> bool {
     guard err == core::UrlParseError.None && parsed.hostname().len > 0 && !parsed.has_credentials() else {
         return false;
     }
-    return parsed.scheme().eq_ascii_fold("https") || parsed.scheme().eq_ascii_fold("http");
+    return parsed.scheme().eq_ascii_fold("https") || (allow_http && parsed.scheme().eq_ascii_fold("http"));
 }
 
 // Parses an RFC 8555 Section 7.1.6 order status string, failing closed to `Unknown`.
@@ -146,13 +183,18 @@ fn parse_acme_authz_status(raw: const u8[:]) -> AcmeAuthzStatus {
     return AcmeAuthzStatus.Unknown;
 }
 
-inline fn read_acme_url_field<B>(reader: json::Reader&, dst: B&, had_err: bool&) {
+inline fn read_acme_url_field<B>(
+    reader:     json::Reader&,
+    dst:        B&,
+    had_err:    bool&,
+    allow_http: bool = false,
+) {
     if json::peek(reader) != '"' {
         json::skip(reader);
         had_err = true;
         return;
     }
-    if !core::read_json_string_into(reader, dst) || !is_valid_acme_http_url(dst[..]) {
+    if !core::read_json_string_into(reader, dst) || !is_valid_acme_http_url(dst[..], allow_http) {
         had_err = true;
     }
 }
@@ -174,13 +216,14 @@ fn acme_jwk_thumbprint_p256(priv_key: const u8[32]&, out_b64: u8[..64]&) -> bool
     return compute_jwk_thumbprint(jwk, out_b64);
 }
 
-// Builds RFC 8555 Section 6.2 JWS Protected Header JSON (with `jwk` or `kid`, `nonce`, and `url`).
+// Builds RFC 8555 Section 6.2 JWS Protected Header JSON (with `jwk` or `kid`, optional `nonce`, and `url`).
 fn build_acme_protected_header_json(
-    jwk:   const JwksKey&,
-    url:   const u8[:],
-    nonce: const u8[:],
-    kid:   const u8[:],
-    out:   u8[>..]&,
+    jwk:        const JwksKey&,
+    url:        const u8[:],
+    nonce:      const u8[:],
+    kid:        const u8[:],
+    out:        u8[>..]&,
+    nonce_mode: AcmeNonceMode = AcmeNonceMode.Required,
 ) -> bool {
     out.append("{\"alg\":\"ES256\",");
     if kid.len == 0 {
@@ -192,11 +235,74 @@ fn build_acme_protected_header_json(
         out.append("\"kid\":");
         core::format_json_string(out, kid);
     }
-    out.append(",\"nonce\":");
-    core::format_json_string(out, nonce);
+    if nonce_mode == AcmeNonceMode.Required {
+        out.append(",\"nonce\":");
+        core::format_json_string(out, nonce);
+    }
     out.append(",\"url\":");
     core::format_json_string(out, url);
     out.push('}');
+    return true;
+}
+
+fn sign_acme_jws_es256_core(
+    priv_key:     const u8[32]&,
+    url:          const u8[:],
+    nonce:        const u8[:],
+    kid:          const u8[:],
+    nonce_mode:   AcmeNonceMode,
+    payload_json: const u8[:],
+    out_jws:      u8[>..]&,
+    allow_http:   bool = false,
+) -> bool {
+    out_jws.clear();
+    var committed = false;
+    defer if !committed { out_jws.clear(); };
+    guard is_valid_acme_http_url(url, allow_http) else { return false; }
+    if nonce_mode == AcmeNonceMode.Required {
+        guard is_valid_acme_replay_nonce(nonce) else { return false; }
+    } else {
+        guard nonce.len == 0 && kid.len == 0 else { return false; }
+    }
+    guard url.validate_utf8() && kid.validate_utf8() else { return false; }
+    let jwk, ok_jwk = acme_make_p256_jwk(priv_key);
+    guard ok_jwk else { return false; }
+
+    var prot_json: u8[>..] = [];
+    defer core::secure_zeroize_slice(prot_json[..]);
+    guard build_acme_protected_header_json(jwk, url, nonce, kid, prot_json, nonce_mode) else { return false; }
+
+    var signing_input: u8[>..] = [];
+    defer core::secure_zeroize_slice(signing_input[..]);
+    core::base64url_encode(prot_json[..], signing_input);
+    let prot_b64_len = signing_input.len;
+    signing_input.push('.');
+    if payload_json.len > 0 {
+        core::base64url_encode(payload_json, signing_input);
+    }
+    let pay_b64_start = core::add_sat_i64(prot_b64_len, 1);
+
+    // RFC 8555 Section 6.2: ES256 signs UTF-8 bytes of ASCII(protected_b64 || "." || payload_b64).
+    var raw_sig = core::ecdsa_p256_sign(priv_key, signing_input[..]);
+    defer core::secure_zeroize_slice(raw_sig[..]);
+    var sig_b64: u8[..128] = [];
+    defer core::secure_zeroize_slice(sig_b64[..]);
+    core::base64url_encode(raw_sig[..], sig_b64);
+
+    // RFC 7515 Section 7.2.2: Flattened JWS JSON Serialization Syntax.
+    guard prot_b64_len >= 0 && prot_b64_len <= signing_input.len else { return false; }
+    guard pay_b64_start >= 0 && pay_b64_start <= signing_input.len else { return false; }
+    let prot_b64 = signing_input[..prot_b64_len];
+    let pay_b64 = signing_input[pay_b64_start..];
+    out_jws.clear();
+    out_jws.append("{\"protected\":\"");
+    out_jws.append(prot_b64);
+    out_jws.append("\",\"payload\":\"");
+    out_jws.append(pay_b64);
+    out_jws.append("\",\"signature\":\"");
+    out_jws.append(sig_b64[..]);
+    out_jws.append("\"}");
+    committed = true;
     return true;
 }
 
@@ -213,43 +319,18 @@ fn acme_sign_jws_es256(
     kid:          const u8[:],
     payload_json: const u8[:],
     out_jws:      u8[>..]&,
+    allow_http:   bool = false,
 ) -> bool {
-    out_jws.clear();
-    guard url.len > 0 && is_valid_acme_replay_nonce(nonce) else { return false; }
-    guard url.validate_utf8() && kid.validate_utf8() else { return false; }
-    let jwk, ok_jwk = acme_make_p256_jwk(priv_key);
-    guard ok_jwk else { return false; }
-
-    var prot_json: u8[>..] = [];
-    guard build_acme_protected_header_json(jwk, url, nonce, kid, prot_json) else { return false; }
-
-    var signing_input: u8[>..] = [];
-    core::base64url_encode(prot_json[..], signing_input);
-    let prot_b64_len = signing_input.len;
-    signing_input.push('.');
-    if payload_json.len > 0 {
-        core::base64url_encode(payload_json, signing_input);
-    }
-    let pay_b64_start = core::add_sat_i64(prot_b64_len, 1);
-
-    // RFC 8555 Section 6.2: ES256 signs UTF-8 bytes of ASCII(protected_b64 || "." || payload_b64).
-    let raw_sig = core::ecdsa_p256_sign(priv_key, signing_input[..]);
-    var sig_b64: u8[..128] = [];
-    core::base64url_encode(raw_sig[..], sig_b64);
-
-    // RFC 7515 Section 7.2.2: Flattened JWS JSON Serialization Syntax.
-    guard prot_b64_len >= 0 && prot_b64_len <= signing_input.len else { return false; }
-    guard pay_b64_start >= 0 && pay_b64_start <= signing_input.len else { return false; }
-    var jws_buf: u8[>..] = [];
-    jws_buf.append("{\"protected\":\"");
-    jws_buf.append(signing_input[..prot_b64_len]);
-    jws_buf.append("\",\"payload\":\"");
-    jws_buf.append(signing_input[pay_b64_start..]);
-    jws_buf.append("\",\"signature\":\"");
-    jws_buf.append(sig_b64[..]);
-    jws_buf.append("\"}");
-    out_jws.append(jws_buf[..]);
-    return true;
+    return sign_acme_jws_es256_core(
+        priv_key,
+        url,
+        nonce,
+        kid,
+        AcmeNonceMode.Required,
+        payload_json,
+        out_jws,
+        allow_http,
+    );
 }
 
 // ---- RFC 8555 JSON Resource Parsers ----------------------------------------
@@ -260,11 +341,12 @@ fn acme_sign_jws_es256(
 //   key = "newNonce", reader at "\"https://ex/n\""
 //   sets: dir.new_nonce = "https://ex/n", seen_mask |= 1
 inline fn parse_acme_directory_member(
-    key:       const u8[:],
-    reader:    json::Reader&,
-    dir:       AcmeDirectory&,
-    seen_mask: u32&,
-    had_err:   bool&,
+    key:        const u8[:],
+    reader:     json::Reader&,
+    dir:        AcmeDirectory&,
+    seen_mask:  u32&,
+    had_err:    bool&,
+    allow_http: bool = false,
 ) {
     if key.contains('\\') {
         had_err = true;
@@ -273,29 +355,43 @@ inline fn parse_acme_directory_member(
     }
     if key == "newNonce" {
         mark_acme_key_seen(seen_mask, 1, had_err);
-        read_acme_url_field(reader, dir.new_nonce, had_err);
+        read_acme_url_field(reader, dir.new_nonce, had_err, allow_http);
         return;
     }
     if key == "newAccount" {
         mark_acme_key_seen(seen_mask, 2, had_err);
-        read_acme_url_field(reader, dir.new_account, had_err);
+        read_acme_url_field(reader, dir.new_account, had_err, allow_http);
         return;
     }
     if key == "newOrder" {
         mark_acme_key_seen(seen_mask, 4, had_err);
-        read_acme_url_field(reader, dir.new_order, had_err);
+        read_acme_url_field(reader, dir.new_order, had_err, allow_http);
+        return;
+    }
+    if key == "revokeCert" {
+        mark_acme_key_seen(seen_mask, 8, had_err);
+        read_acme_url_field(reader, dir.revoke_cert, had_err, allow_http);
+        return;
+    }
+    if key == "keyChange" {
+        mark_acme_key_seen(seen_mask, 16, had_err);
+        read_acme_url_field(reader, dir.key_change, had_err, allow_http);
         return;
     }
     json::skip(reader);
 }
 
-// RFC 8555 Section 7.1.1: Directory - parses `newNonce`, `newAccount`, and `newOrder` URLs.
+// RFC 8555 Section 7.1.1: Directory - parses `newNonce`, `newAccount`, `newOrder`, `revokeCert`, and `keyChange` URLs.
 // Resets `out_dir` on error.
 //
 // Example:
 //   raw_json = "{\"newNonce\":\"https://ex/n\",\"newAccount\":\"https://ex/a\",\"newOrder\":\"https://ex/o\"}"
 //   returns: true, out_dir populated
-fn acme_parse_directory(raw_json: const u8[:], out_dir: AcmeDirectory&) -> bool {
+fn acme_parse_directory(
+    raw_json:   const u8[:],
+    out_dir:    AcmeDirectory&,
+    allow_http: bool = false,
+) -> bool {
     out_dir = AcmeDirectory { .. };
     guard raw_json.validate_utf8() else { return false; }
     var reader = json::reader(raw_json);
@@ -305,9 +401,9 @@ fn acme_parse_directory(raw_json: const u8[:], out_dir: AcmeDirectory&) -> bool 
     var seen_mask: u32 = 0;
     var had_err = false;
     json::each_member(reader) { key =>
-        parse_acme_directory_member(key, reader, dir, seen_mask, had_err);
+        parse_acme_directory_member(key, reader, dir, seen_mask, had_err, allow_http);
     };
-    guard json::finish(reader) && !had_err && seen_mask == 7 else { return false; }
+    guard json::finish(reader) && !had_err && (seen_mask & 7) == 7 else { return false; }
     out_dir = dir;
     return true;
 }
@@ -317,7 +413,12 @@ fn acme_parse_directory(raw_json: const u8[:], out_dir: AcmeDirectory&) -> bool 
 // Example:
 //   reader at "[\"https://ex/az/1\"]"
 //   pushes: "https://ex/az/1" into ord.authz_urls
-inline fn parse_acme_order_authz_array(reader: json::Reader&, ord: AcmeOrder&, had_err: bool&) {
+inline fn parse_acme_order_authz_array(
+    reader:     json::Reader&,
+    ord:        AcmeOrder&,
+    had_err:    bool&,
+    allow_http: bool = false,
+) {
     guard json::peek(reader) == '[' else {
         json::skip(reader);
         had_err = true;
@@ -329,7 +430,7 @@ inline fn parse_acme_order_authz_array(reader: json::Reader&, ord: AcmeOrder&, h
             json::skip(reader);
             had_err = true;
         } else if !core::read_json_string_into(reader, url_buf) ||
-            !is_valid_acme_http_url(url_buf[..]) || !ord.authz_urls.try_push(url_buf) {
+            !is_valid_acme_http_url(url_buf[..], allow_http) || !ord.authz_urls.try_push(url_buf) {
             had_err = true;
         }
     };
@@ -341,11 +442,12 @@ inline fn parse_acme_order_authz_array(reader: json::Reader&, ord: AcmeOrder&, h
 //   key = "finalize", reader at "\"https://ex/fin\""
 //   sets: ord.finalize_url = "https://ex/fin", seen_mask |= 4
 inline fn parse_acme_order_member(
-    key:       const u8[:],
-    reader:    json::Reader&,
-    ord:       AcmeOrder&,
-    seen_mask: u32&,
-    had_err:   bool&,
+    key:        const u8[:],
+    reader:     json::Reader&,
+    ord:        AcmeOrder&,
+    seen_mask:  u32&,
+    had_err:    bool&,
+    allow_http: bool = false,
 ) {
     if key.contains('\\') {
         had_err = true;
@@ -370,12 +472,12 @@ inline fn parse_acme_order_member(
     }
     if key == "authorizations" {
         mark_acme_key_seen(seen_mask, 2, had_err);
-        parse_acme_order_authz_array(reader, ord, had_err);
+        parse_acme_order_authz_array(reader, ord, had_err, allow_http);
         return;
     }
     if key == "finalize" {
         mark_acme_key_seen(seen_mask, 4, had_err);
-        read_acme_url_field(reader, ord.finalize_url, had_err);
+        read_acme_url_field(reader, ord.finalize_url, had_err, allow_http);
         return;
     }
     if key == "certificate" {
@@ -383,7 +485,7 @@ inline fn parse_acme_order_member(
         if json::peek(reader) == 'n' {
             json::skip(reader);
         } else {
-            read_acme_url_field(reader, ord.certificate_url, had_err);
+            read_acme_url_field(reader, ord.certificate_url, had_err, allow_http);
         }
         return;
     }
@@ -396,7 +498,11 @@ inline fn parse_acme_order_member(
 // Example:
 //   raw_json = "{\"status\":\"pending\",\"authorizations\":[\"https://ex/az/1\"],\"finalize\":\"https://ex/fin\"}"
 //   returns: true, out_ord.status = AcmeOrderStatus.Pending
-fn acme_parse_order(raw_json: const u8[:], out_ord: AcmeOrder&) -> bool {
+fn acme_parse_order(
+    raw_json:   const u8[:],
+    out_ord:    AcmeOrder&,
+    allow_http: bool = false,
+) -> bool {
     out_ord = AcmeOrder { .. };
     guard raw_json.validate_utf8() else { return false; }
     var reader = json::reader(raw_json);
@@ -406,7 +512,7 @@ fn acme_parse_order(raw_json: const u8[:], out_ord: AcmeOrder&) -> bool {
     var seen_mask: u32 = 0;
     var had_err = false;
     json::each_member(reader) { key =>
-        parse_acme_order_member(key, reader, ord, seen_mask, had_err);
+        parse_acme_order_member(key, reader, ord, seen_mask, had_err, allow_http);
     };
     guard json::finish(reader) && !had_err && (seen_mask & 7) == 7 else { return false; }
     out_ord = ord;
@@ -440,13 +546,17 @@ inline fn read_challenge_type_field(reader: json::Reader&, cand: AcmeChallengeCa
     cand.type_ok = ok_str;
 }
 
-inline fn read_challenge_url_candidate(reader: json::Reader&, cand: AcmeChallengeCandidate&) {
+inline fn read_challenge_url_candidate(
+    reader:     json::Reader&,
+    cand:       AcmeChallengeCandidate&,
+    allow_http: bool = false,
+) {
     if json::peek(reader) != '"' {
         json::skip(reader);
         cand.url_ok = false;
         return;
     }
-    cand.url_ok = core::read_json_string_into(reader, cand.url) && is_valid_acme_http_url(cand.url[..]);
+    cand.url_ok = core::read_json_string_into(reader, cand.url) && is_valid_acme_http_url(cand.url[..], allow_http);
 }
 
 inline fn read_challenge_status_candidate(reader: json::Reader&, cand: AcmeChallengeCandidate&) {
@@ -480,9 +590,10 @@ inline fn read_challenge_token_candidate(reader: json::Reader&, cand: AcmeChalle
 //   key = "type", reader at "\"http-01\""
 //   sets: cand.ch_type = "http-01", cand.seen_mask |= 1
 inline fn parse_acme_challenge_member(
-    key:    const u8[:],
-    reader: json::Reader&,
-    cand:   AcmeChallengeCandidate&,
+    key:        const u8[:],
+    reader:     json::Reader&,
+    cand:       AcmeChallengeCandidate&,
+    allow_http: bool = false,
 ) {
     if key.contains('\\') {
         cand.had_err = true;
@@ -496,7 +607,7 @@ inline fn parse_acme_challenge_member(
     }
     if key == "url" {
         mark_acme_key_seen(cand.seen_mask, 2, cand.had_err);
-        read_challenge_url_candidate(reader, cand);
+        read_challenge_url_candidate(reader, cand, allow_http);
         return;
     }
     if key == "status" {
@@ -514,19 +625,21 @@ inline fn parse_acme_challenge_member(
 
 const ACME_AUTHZ_SEEN_STATUS:     u32 = 1;
 const ACME_AUTHZ_SEEN_CHALLENGES: u32 = 2;
-const ACME_AUTHZ_FOUND_HTTP01:    u32 = 4;
+const ACME_AUTHZ_FOUND_CHALLENGE: u32 = 4;
 const ACME_AUTHZ_HAD_ERROR:       u32 = 8;
 
-// Parses a single object from the `"challenges"` array, keeping the `"http-01"` challenge.
+// Parses a single object from the `"challenges"` array, keeping the matching `target_type` challenge.
 //
 // Example:
 //   reader at "{\"type\":\"http-01\",\"url\":\"https://ex/c\",\"status\":\"pending\",\"token\":\"<22+ chars>\"}"
-//   sets: ACME_AUTHZ_FOUND_HTTP01 in state_mask, out_ch populated
+//   sets: ACME_AUTHZ_FOUND_CHALLENGE in state_mask, out_ch populated
 inline fn parse_single_acme_challenge_obj(
-    reader:     json::Reader&,
-    thumbprint: const u8[:],
-    out_ch:     AcmeHttp01Challenge&,
-    state_mask: u32&,
+    reader:      json::Reader&,
+    target_type: const u8[:],
+    thumbprint:  const u8[:],
+    out_ch:      AcmeHttp01Challenge&,
+    state_mask:  u32&,
+    allow_http:  bool = false,
 ) {
     guard json::peek(reader) == '{' else {
         json::skip(reader);
@@ -535,16 +648,16 @@ inline fn parse_single_acme_challenge_obj(
     }
     var cand = AcmeChallengeCandidate { .. };
     json::each_member(reader) { key =>
-        parse_acme_challenge_member(key, reader, cand);
+        parse_acme_challenge_member(key, reader, cand, allow_http);
     };
     if cand.had_err || (cand.seen_mask & 1) == 0 {
         state_mask |= ACME_AUTHZ_HAD_ERROR;
         return;
     }
-    if !cand.type_ok || cand.ch_type[..] != "http-01" {
+    if !cand.type_ok || cand.ch_type[..] != target_type {
         return;
     }
-    if (state_mask & ACME_AUTHZ_FOUND_HTTP01) != 0 ||
+    if (state_mask & ACME_AUTHZ_FOUND_CHALLENGE) != 0 ||
         (cand.seen_mask & 15) != 15 ||
         !cand.url_ok ||
         !cand.status_ok ||
@@ -559,7 +672,7 @@ inline fn parse_single_acme_challenge_obj(
     out_ch.url = cand.url;
     out_ch.token = cand.token;
     out_ch.status = cand.status;
-    state_mask |= ACME_AUTHZ_FOUND_HTTP01;
+    state_mask |= ACME_AUTHZ_FOUND_CHALLENGE;
 }
 
 inline fn read_acme_authz_status_field(
@@ -589,11 +702,13 @@ inline fn read_acme_authz_status_field(
 //   key = "status", reader at "\"pending\""
 //   sets: ACME_AUTHZ_SEEN_STATUS in state_mask, ch.authz_status = Pending
 inline fn parse_acme_authz_member(
-    key:        const u8[:],
-    reader:     json::Reader&,
-    thumbprint: const u8[:],
-    ch:         AcmeHttp01Challenge&,
-    state_mask: u32&,
+    key:         const u8[:],
+    reader:      json::Reader&,
+    target_type: const u8[:],
+    thumbprint:  const u8[:],
+    ch:          AcmeHttp01Challenge&,
+    state_mask:  u32&,
+    allow_http:  bool = false,
 ) {
     if key.contains('\\') {
         state_mask |= ACME_AUTHZ_HAD_ERROR;
@@ -614,11 +729,38 @@ inline fn parse_acme_authz_member(
         }
         state_mask |= ACME_AUTHZ_SEEN_CHALLENGES;
         json::each_element(reader) {
-            parse_single_acme_challenge_obj(reader, thumbprint, ch, state_mask);
+            parse_single_acme_challenge_obj(reader, target_type, thumbprint, ch, state_mask, allow_http);
         };
         return;
     }
     json::skip(reader);
+}
+
+fn acme_parse_authz_challenge_core(
+    raw_json:    const u8[:],
+    target_type: const u8[:],
+    thumbprint:  const u8[:],
+    out_ch:      AcmeHttp01Challenge&,
+    allow_http:  bool = false,
+) -> bool {
+    out_ch = AcmeHttp01Challenge { .. };
+    guard auth_internal::is_valid_acme_thumbprint(thumbprint) && raw_json.validate_utf8() else {
+        return false;
+    }
+    var reader = json::reader(raw_json);
+    guard json::peek(reader) == '{' else { return false; }
+
+    var ch = AcmeHttp01Challenge { .. };
+    var state_mask: u32 = 0;
+    json::each_member(reader) { key =>
+        parse_acme_authz_member(key, reader, target_type, thumbprint, ch, state_mask, allow_http);
+    };
+    let want_mask = ACME_AUTHZ_SEEN_STATUS | ACME_AUTHZ_SEEN_CHALLENGES | ACME_AUTHZ_FOUND_CHALLENGE;
+    guard json::finish(reader) && (state_mask & (want_mask | ACME_AUTHZ_HAD_ERROR)) == want_mask else {
+        return false;
+    }
+    out_ch = ch;
+    return true;
 }
 
 // RFC 8555 Section 7.1.4 / Section 8.3: Authorization Objects - extracts the HTTP-01 challenge
@@ -631,23 +773,238 @@ fn acme_parse_authz_http01(
     raw_json:   const u8[:],
     thumbprint: const u8[:],
     out_ch:     AcmeHttp01Challenge&,
+    allow_http: bool = false,
 ) -> bool {
-    out_ch = AcmeHttp01Challenge { .. };
-    guard auth_internal::is_valid_acme_thumbprint(thumbprint) && raw_json.validate_utf8() else {
-        return false;
-    }
-    var reader = json::reader(raw_json);
-    guard json::peek(reader) == '{' else { return false; }
+    return acme_parse_authz_challenge_core(raw_json, "http-01", thumbprint, out_ch, allow_http);
+}
 
-    var ch = AcmeHttp01Challenge { .. };
-    var state_mask: u32 = 0;
-    json::each_member(reader) { key =>
-        parse_acme_authz_member(key, reader, thumbprint, ch, state_mask);
-    };
-    let want_mask = ACME_AUTHZ_SEEN_STATUS | ACME_AUTHZ_SEEN_CHALLENGES | ACME_AUTHZ_FOUND_HTTP01;
-    guard json::finish(reader) && (state_mask & (want_mask | ACME_AUTHZ_HAD_ERROR)) == want_mask else {
+// RFC 8555 Section 8.4: DNS Challenge - formats `_acme-challenge.<domain>` (stripping any `*.` wildcard prefix).
+//
+// Example:
+//   domain = "*.example.com"
+//   returns: true, out = "_acme-challenge.example.com"
+fn build_acme_dns01_record_name<B>(domain: const u8[:], out: B&) -> bool {
+    var base = domain.trim_end_byte('.');
+    if base.starts_with("*.") && base.len >= 2 {
+        base = base[2..];
+    }
+    // "_acme-challenge." is 16 bytes; complete DNS name must be <= 253 bytes with 1..63-byte labels (RFC 1035).
+    guard base.len > 0 && base.len <= 237 else { return false; }
+    var label_len: i64 = 0;
+    for b in base {
+        if b == '.' {
+            guard label_len > 0 && label_len <= 63 else { return false; }
+            label_len = 0;
+        } else {
+            guard core::is_ascii_alphanumeric(b) || b == '-' || b == '_' else { return false; }
+            label_len += 1;
+            guard label_len <= 63 else { return false; }
+        }
+    }
+    guard label_len > 0 && label_len <= 63 else { return false; }
+    var committed = false;
+    defer if !committed { out.resize(0); };
+    out.clear();
+    guard out.try_append("_acme-challenge.") && out.try_append(base) else { return false; }
+    committed = true;
+    return true;
+}
+
+// RFC 8555 Section 8.4: DNS Challenge - computes `base64url(SHA-256(key_auth))` TXT record value.
+fn compute_acme_dns01_txt_value<B>(key_auth: const u8[:], out_b64: B&) -> bool {
+    guard key_auth.len > 0 else { return false; }
+    var committed = false;
+    defer if !committed { out_b64.resize(0); };
+    let digest = core::sha256(key_auth);
+    out_b64.clear();
+    var encoded: u8[..64] = [];
+    core::base64url_encode(digest[..], encoded);
+    guard out_b64.try_append(encoded[..]) else { return false; }
+    committed = true;
+    return true;
+}
+
+// RFC 8555 Section 7.1.4 / Section 8.4: Authorization Objects - extracts the DNS-01 challenge
+// and computes its TXT record value `base64url(SHA-256(key_auth))`. Resets `out_ch` on error.
+//
+// Example:
+//   raw_json = "{\"status\":\"pending\",\"challenges\":[{\"type\":\"dns-01\",\"url\":\"https://ex/c\",\"status\":\"pending\",\"token\":\"<22+ chars>\"}]}"
+//   returns: true, out_ch populated with `txt_value`
+fn acme_parse_authz_dns01(
+    raw_json:   const u8[:],
+    thumbprint: const u8[:],
+    out_ch:     AcmeDns01Challenge&,
+    allow_http: bool = false,
+) -> bool {
+    out_ch = AcmeDns01Challenge { .. };
+    var base = AcmeHttp01Challenge { .. };
+    guard acme_parse_authz_challenge_core(raw_json, "dns-01", thumbprint, base, allow_http) else {
         return false;
     }
+    var ch = AcmeDns01Challenge {
+        url:          base.url,
+        token:        base.token,
+        key_auth:     base.key_auth,
+        status:       base.status,
+        authz_status: base.authz_status,
+        ..
+    };
+    guard compute_acme_dns01_txt_value(ch.key_auth[..], ch.txt_value) else { return false; }
     out_ch = ch;
     return true;
+}
+
+// RFC 8737 Section 3: ACME with TLS-ALPN-01 - computes the 32-byte SHA-256 acmeIdentifier digest.
+fn compute_acme_tls_alpn01_digest(key_auth: const u8[:]) -> u8[32], bool {
+    guard key_auth.len > 0 else { return [0; 32], false; }
+    return core::sha256(key_auth), true;
+}
+
+// RFC 8737 Section 3: Encodes the critical `id-pe-acmeIdentifier` (1.3.6.1.5.5.7.1.31) X.509 extension DER.
+//
+// Example:
+//   key_auth = "<token>.<thumbprint>"
+//   returns: true, out_der = 51-byte DER Extension wrapping SHA-256(key_auth)
+fn build_acme_tls_alpn01_ext_der<B>(key_auth: const u8[:], out_der: B&) -> bool {
+    let digest, ok = compute_acme_tls_alpn01_digest(key_auth);
+    guard ok else { return false; }
+    var committed = false;
+    defer if !committed { out_der.resize(0); };
+    out_der.clear();
+    guard out_der.try_append(ACME_TLS_ALPN01_EXT_PREFIX[..])
+        && out_der.try_push(0x04 as u8)
+        && out_der.try_push(0x20 as u8)
+        && out_der.try_append(digest[..]) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+// RFC 8555 Section 7.1.4 / RFC 8737 Section 3: Extracts the `tls-alpn-01` challenge
+// and computes `acme_id_digest = SHA-256(key_auth)`. Resets `out_ch` on error.
+//
+// Example:
+//   raw_json = "{\"status\":\"pending\",\"challenges\":[{\"type\":\"tls-alpn-01\",\"url\":\"https://ex/c\",\"status\":\"pending\",\"token\":\"<22+ chars>\"}]}"
+//   returns: true, out_ch populated with `acme_id_digest`
+fn acme_parse_authz_tls_alpn01(
+    raw_json:   const u8[:],
+    thumbprint: const u8[:],
+    out_ch:     AcmeTlsAlpn01Challenge&,
+    allow_http: bool = false,
+) -> bool {
+    out_ch = AcmeTlsAlpn01Challenge { .. };
+    var base = AcmeHttp01Challenge { .. };
+    guard acme_parse_authz_challenge_core(raw_json, "tls-alpn-01", thumbprint, base, allow_http) else {
+        return false;
+    }
+    let digest, ok = compute_acme_tls_alpn01_digest(base.key_auth[..]);
+    guard ok else { return false; }
+    out_ch = AcmeTlsAlpn01Challenge {
+        url:            base.url,
+        token:          base.token,
+        key_auth:       base.key_auth,
+        acme_id_digest: digest,
+        status:         base.status,
+        authz_status:   base.authz_status,
+    };
+    return true;
+}
+
+// RFC 8555 Section 7.6: Certificate Revocation - builds `{"certificate":"<b64url>"[, "reason":N]}`.
+// Pass `reason = -1` to omit the optional RFC 5280 CRLReason code.
+//
+// Example:
+//   cert_der = [0x30, 0x03, ...], reason = 4
+//   returns: true, out_json = "{\"certificate\":\"...\",\"reason\":4}"
+fn acme_build_revoke_cert_payload<B>(
+    cert_der: const u8[:],
+    out_json: B&,
+    reason:   i64 = -1,
+) -> bool {
+    guard cert_der.len > 0 else { return false; }
+    guard reason == -1 || (reason >= 0 && reason <= 10 && reason != 7) else { return false; }
+    var committed = false;
+    defer if !committed { out_json.resize(0); };
+    out_json.clear();
+    guard out_json.try_append("{\"certificate\":\"") else { return false; }
+    var cert_b64: u8[>..] = [];
+    core::base64url_encode(cert_der, cert_b64);
+    guard out_json.try_append(cert_b64[..]) && out_json.try_push('"' as u8) else { return false; }
+    if reason >= 0 {
+        guard out_json.try_append(",\"reason\":") else { return false; }
+        var rbuf: u8[..16] = [];
+        reason.format_i64_dec(rbuf);
+        guard out_json.try_append(rbuf[..]) else { return false; }
+    }
+    guard out_json.try_push('}' as u8) else { return false; }
+    committed = true;
+    return true;
+}
+
+// RFC 8555 Section 7.6: Certificate Revocation - signs a `revokeCert` Flattened JWS request.
+fn acme_sign_revoke_cert_jws(
+    priv_key:   const u8[32]&,
+    revoke_url: const u8[:],
+    nonce:      const u8[:],
+    kid:        const u8[:],
+    cert_der:   const u8[:],
+    out_jws:    u8[>..]&,
+    reason:     i64  = -1,
+    allow_http: bool = false,
+) -> bool {
+    var payload: u8[>..] = [];
+    guard acme_build_revoke_cert_payload(cert_der, payload, reason) else { return false; }
+    return acme_sign_jws_es256(priv_key, revoke_url, nonce, kid, payload[..], out_jws, allow_http);
+}
+
+// RFC 8555 Section 7.3.5: Account Key Rollover - builds nested inner (`new_priv_key`, no nonce)
+// and outer (`old_priv_key`, `kid = account_url`, `nonce`) Flattened JWS payload for `keyChange`.
+fn acme_sign_key_change_jws(
+    old_priv_key:   const u8[32]&,
+    new_priv_key:   const u8[32]&,
+    key_change_url: const u8[:],
+    nonce:          const u8[:],
+    account_url:    const u8[:],
+    out_jws:        u8[>..]&,
+    allow_http:     bool = false,
+) -> bool {
+    guard is_valid_acme_http_url(key_change_url, allow_http) else { return false; }
+    guard is_valid_acme_http_url(account_url, allow_http) else { return false; }
+    let old_jwk, ok_old = acme_make_p256_jwk(old_priv_key);
+    guard ok_old else { return false; }
+    var old_jwk_json: u8[..512] = [];
+    guard compute_canonical_jwk(old_jwk, old_jwk_json) else { return false; }
+
+    var inner_payload: u8[>..] = [];
+    defer core::secure_zeroize_slice(inner_payload[..]);
+    inner_payload.append("{\"account\":");
+    core::format_json_string(inner_payload, account_url);
+    inner_payload.append(",\"oldKey\":");
+    inner_payload.append(old_jwk_json[..]);
+    inner_payload.push('}');
+
+    var inner_jws: u8[>..] = [];
+    defer core::secure_zeroize_slice(inner_jws[..]);
+    guard sign_acme_jws_es256_core(
+        new_priv_key,
+        key_change_url,
+        "",
+        "",
+        AcmeNonceMode.Omit,
+        inner_payload[..],
+        inner_jws,
+        allow_http,
+    ) else {
+        return false;
+    }
+    return acme_sign_jws_es256(
+        old_priv_key,
+        key_change_url,
+        nonce,
+        account_url,
+        inner_jws[..],
+        out_jws,
+        allow_http,
+    );
 }

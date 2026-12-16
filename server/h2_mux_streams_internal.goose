@@ -19,6 +19,7 @@ import .pool;
 import .pipeline;
 import .pipeline_internal;
 import .router_internal;
+import .sni;
 import .h2_mux_types_internal;
 import .h2_mux_frames_internal;
 
@@ -150,7 +151,7 @@ inline fn process_ingress_rst_stream(
     for &st in sess.streams {
         guard st.active && st.stream_id == stream_id else { continue; }
         if st.spill_slab_idx >= 0 {
-            release_spill_slab(pipeline.slab_pool, st.spill_slab_idx);
+            release_spill_slab_chain(pipeline.slab_pool, st.spill_slab_idx);
         }
         st = H2ServerStream { .. };
     }
@@ -236,19 +237,28 @@ fn flush_pending_slab_stream<B>(
         }
         return false;
     }
-    let s_slot = st.spill_slab_idx as i64;
-    guard s_slot >= 0 && s_slot < pipeline.slab_pool.slabs.len else { return false; }
-    let slab .= pipeline.slab_pool.slabs[s_slot];
-    let sent = emit_response_data(
-        sess, target_stream_id, slab.data[..], sess.conn.peer_max_frame_size, out_wire, !has_trailers,
-    );
-    if sent < slab.data.len {
-        slab.data.compact_wire_buffer(sent);
-        return false;
+    for _ in 16 {
+        let s_slot = st.spill_slab_idx as i64;
+        guard s_slot >= 0 && s_slot < pipeline.slab_pool.slabs.len else { break; }
+        let slab .= pipeline.slab_pool.slabs[s_slot];
+        let is_final_slab = slab.next_slab_idx < 0;
+        let sent = emit_response_data(
+            sess, target_stream_id, slab.data[..], sess.conn.peer_max_frame_size,
+            out_wire, is_final_slab && !has_trailers,
+        );
+        if sent < slab.data.len {
+            slab.data.compact_wire_buffer(sent);
+            return false;
+        }
+        let nxt = slab.next_slab_idx;
+        release_spill_slab(pipeline.slab_pool, st.spill_slab_idx);
+        st.spill_slab_idx = nxt;
+        if nxt < 0 {
+            st.spill_tail_idx = -1;
+            return true;
+        }
     }
-    release_spill_slab(pipeline.slab_pool, st.spill_slab_idx);
-    st.spill_slab_idx = -1;
-    return true;
+    return st.spill_slab_idx < 0;
 }
 
 fn flush_pending_server_stream<B>(
@@ -434,12 +444,18 @@ inline fn load_h2_stream_body(
     out_req:  http::Request&,
 ) -> bool {
     if st.spill_slab_idx >= 0 {
-        let s_slot = st.spill_slab_idx as i64;
-        guard s_slot >= 0 && s_slot < pipeline.slab_pool.slabs.len else { return false; }
-        let slab .= pipeline.slab_pool.slabs[s_slot];
-        out_req.body.append(slab.data[..]);
-        release_spill_slab(pipeline.slab_pool, st.spill_slab_idx);
+        var cur = st.spill_slab_idx;
+        for _ in 16 {
+            let s_slot = cur as i64;
+            guard s_slot >= 0 && s_slot < pipeline.slab_pool.slabs.len else { break; }
+            let slab .= pipeline.slab_pool.slabs[s_slot];
+            out_req.body.append(slab.data[..]);
+            let nxt = slab.next_slab_idx;
+            release_spill_slab(pipeline.slab_pool, cur);
+            cur = nxt;
+        }
         st.spill_slab_idx = -1;
+        st.spill_tail_idx = -1;
     } else {
         out_req.body.append(st.body[..]);
         st.body.clear();
@@ -477,7 +493,21 @@ fn execute_h2_stream_async<Stage, B>(
     }
 
     var res = http::Response { .. };
-    if sess.tls_sni.len > 0 && h2_stream_conflicts_with_sni(sess.tls_sni[..], st.authority[..], out_req.headers) {
+    let sni_conflict = if sess.tls_sni.len > 0 {
+        h2_stream_conflicts_with_sni(sess.tls_sni[..], st.authority[..], out_req.headers)
+    } else if sess.is_tls_conn && server::sni_registry_count(sess.sni_registry) > 0 {
+        let raw_h = if st.authority.len > 0 {
+            st.authority[..]
+        } else {
+            http::find_header(out_req.headers, rfc::HEADER_HOST)
+        };
+        let norm_h = strip_authority_port_and_dot(raw_h);
+        let _, has_vhost = server::resolve_sni_registry(sess.sni_registry, norm_h);
+        has_vhost
+    } else {
+        false
+    };
+    if sni_conflict {
         res.status_code = rfc::STATUS_MISDIRECTED_REQUEST;
         emit_h2_stream_response(sess, pipeline, st, target_stream_id, res, out_wire);
         return server::PipelineOutcome.Handled;
@@ -586,17 +616,152 @@ fn dispatch_ready_server_streams<Stage, B>(
 //   wire = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", offset = 0
 //   returns: true, offset = 24
 fn check_ingress_preface<B>(sess: H2ServerSession&, wire: const u8[:], offset: i64&, out_wire: B&) -> bool {
+    if sess.awaiting_h2c_preface {
+        if wire.len < 24 {
+            return wire.len == 0 || wire == rfc::H2_CLIENT_PREFACE[..wire.len];
+        }
+        guard wire[..24] == rfc::H2_CLIENT_PREFACE[..] else { return false; }
+        sess.awaiting_h2c_preface = false;
+        offset = core::add_sat_i64(offset, 24);
+        return true;
+    }
     guard !sess.preface_handled else { return true; }
     guard wire.len >= 24 && wire[..24] == rfc::H2_CLIENT_PREFACE[..] else {
         return false;
     }
-    guard emit_server_settings(out_wire) else {
+    guard emit_server_settings(out_wire, sess.conn.max_concurrent_streams) else {
         return false;
     }
     sess.preface_handled = true;
     offset = core::add_sat_i64(offset, 24);
     sess.server_settings_sent = true;
     sess.pending_settings_ack = true;
+    return true;
+}
+
+inline fn h2c_csv_has_token(val: const u8[:], target: const u8[:]) -> bool {
+    var tok = core::make_byte_tokenizer(val, ',');
+    loop {
+        let item, has = core::token_next(tok);
+        guard has else { break; }
+        if item.trim_lws().eq_ascii_fold(target) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline fn h2c_copy_upgrade_request_to_stream(
+    sess:     H2ServerSession&,
+    pipeline: server::ServerPipelineConfig&,
+    req:      const http::Request&,
+    st_idx:   i64,
+) -> bool {
+    guard st_idx >= 0 && st_idx < sess.streams.len else { return false; }
+    let st .= sess.streams[st_idx];
+    let path_str = if req.url.len > 0 { req.url[..] } else { "/" };
+    let host_str = http::header(req, "host").trim_lws();
+    guard st.method.try_set(req.method[..]) && st.path.try_set(path_str) &&
+        st.scheme.try_set("http") && st.authority.try_set(host_str) else {
+        return false;
+    }
+    for &e in req.headers.entries {
+        let n = http::entry_name(req.headers, e);
+        let v = http::entry_value(req.headers, e);
+        if n.eq_ascii_fold("connection") || n.eq_ascii_fold("upgrade") ||
+            n.eq_ascii_fold("http2-settings") || n.eq_ascii_fold("host") {
+            continue;
+        }
+        guard http::append_header(st.headers, n, v) else { return false; }
+    }
+    if req.body.len > 0 {
+        if req.body.len <= st.body.cap {
+            st.body.append(req.body[..]);
+            st.body_bytes_len = req.body.len;
+        } else {
+            guard lease_spill_slab_with_data(pipeline.slab_pool, st, req.body[..]) else {
+                return false;
+            }
+        }
+    }
+    st.headers_received = true;
+    st.body_received = true;
+    st.phase = H2StreamPhase.HalfClosedRemote;
+    return true;
+}
+
+// Upgrades a cleartext HTTP/1.1 request carrying `Upgrade: h2c` + `HTTP2-Settings` (RFC 9113 Section 3.2).
+// Writes `101 Switching Protocols`, initial server `SETTINGS`, and Stream 1 response into `out_wire`.
+fn try_upgrade_h1_to_h2c<Stage, B>(
+    sess:          H2ServerSession&,
+    pipeline:      server::ServerPipelineConfig&,
+    timer:         server_internal::ConnectionTimer&,
+    server_name:   const u8[:],
+    max_streams:   u32,
+    max_hdr_bytes: i64,
+    omit_server:   bool,
+    client_ip:     const u8[:],
+    req:           const http::Request&,
+    now_ns:        u64,
+    out_wire:      B&,
+    stage:         Stage&,
+) -> bool {
+    guard !req.is_http10 && req.method[..] != "CONNECT" else { return false; }
+    let upg_val = req.header("upgrade");
+    guard upg_val.len > 0 && h2c_csv_has_token(upg_val, "h2c") else { return false; }
+    let conn_val = req.header("connection");
+    guard conn_val.len > 0 && h2c_csv_has_token(conn_val, "upgrade") else { return false; }
+    let settings_b64 = req.header("http2-settings").trim_lws();
+    guard settings_b64.len > 0 else { return false; }
+
+    var settings_raw: u8[..1024] = [];
+    guard core::base64url_decode(settings_b64, settings_raw) else { return false; }
+    guard (settings_raw.len % 6) == 0 else { return false; }
+
+    let now_ms = div_euclid(now_ns, 1000000);
+    let eff_max_st = if max_streams > 0 { max_streams } else { 100 };
+    reset_h2_server_session_inplace(sess, server_name, now_ms, eff_max_st);
+    if max_hdr_bytes > 0 {
+        sess.conn.max_header_list_size = min(max_hdr_bytes, 0x7FFFFFFF) as u32;
+    }
+    if omit_server { sess.server_name.clear(); }
+
+    let shdr = http2::FrameHeader {
+        length: settings_raw.len as u32, frame_type: rfc::H2_FRAME_SETTINGS, flags: 0, stream_id: 0,
+    };
+    var ignored_ack: u8[..64] = [];
+    guard process_ingress_settings(sess, shdr, settings_raw[..], ignored_ack) else { return false; }
+
+    let h1_101: const u8[:] = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n";
+    let saved_wire_len = out_wire.len;
+    guard wire_out_has_space(out_wire, h1_101.len + 33) else { return false; }
+    out_wire.append(h1_101);
+    guard emit_server_settings(out_wire, sess.conn.max_concurrent_streams) else {
+        out_wire.resize(saved_wire_len);
+        return false;
+    }
+    sess.preface_handled = true;
+    sess.awaiting_h2c_preface = true;
+    sess.server_settings_sent = true;
+    sess.pending_settings_ack = true;
+
+    let s1_hdr = http2::FrameHeader {
+        length: 0, frame_type: rfc::H2_FRAME_HEADERS,
+        flags:  rfc::H2_FLAG_END_HEADERS | rfc::H2_FLAG_END_STREAM, stream_id: 1,
+    };
+    guard http2::on_ingress_frame_header(sess.conn, s1_hdr, now_ms) == rfc::H2_ERR_NO_ERROR else {
+        out_wire.resize(saved_wire_len);
+        return false;
+    }
+    let st_idx, ok_st = find_or_alloc_stream(sess, 1);
+    guard ok_st && h2c_copy_upgrade_request_to_stream(sess, pipeline, req, st_idx as i64) else {
+        out_wire.resize(saved_wire_len);
+        return false;
+    }
+    if !dispatch_ready_server_streams(sess, pipeline, timer, client_ip, now_ms, out_wire, stage) {
+        out_wire.resize(saved_wire_len);
+        return false;
+    }
     return true;
 }
 
@@ -827,6 +992,10 @@ fn ingest_h2_server_frames<B>(
     var ok_conn = false;
     defer if !ok_conn { cleanup_h2_server_session(sess, pipeline); };
     guard check_ingress_preface(sess, wire, offset, out_wire) else { return 0, false; }
+    if sess.awaiting_h2c_preface {
+        ok_conn = true;
+        return offset, true;
+    }
     let start_off = offset;
     guard start_off >= 0 && start_off <= wire.len else { return 0, false; }
 
@@ -870,9 +1039,12 @@ fn handle_h2_server_ingress<Stage, B>(
     out_wire:  B&,
     stage:     Stage&,
 ) -> i64, bool {
+    sess.defer_ingress_window_updates = true;
     let offset, ok_conn = ingest_h2_server_frames(sess, pipeline, wire, now_ms, out_wire);
+    sess.defer_ingress_window_updates = false;
     guard ok_conn else { return offset, false; }
     let ok_disp = dispatch_ready_server_streams(sess, pipeline, timer, client_ip, now_ms, out_wire, stage);
+    flush_pending_ingress_windows(sess, out_wire);
     return offset, ok_disp;
 }
 

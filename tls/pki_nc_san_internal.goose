@@ -563,6 +563,31 @@ fn match_dn_name_constraint(candidate_dn: const u8[:], constraint_dn: const u8[:
     return x509_match_dn_nc_3state(candidate_dn, constraint_dn) == NcMatchResult.Match;
 }
 
+// Compares two X.509 Name RDNSequence inner byte slices using RFC 5280 Section 7.1
+// canonical matching (case folding, whitespace collapse, PrintableString vs UTF8String).
+//
+// Example:
+//   a_inner = [0x31, ...PrintableString("Example CA")], b_inner = [0x31, ...UTF8String("  example   ca ")]
+//   returns: true
+fn x509_dn_equal_canonical(a_inner: const u8[:], b_inner: const u8[:]) -> bool {
+    guard a_inner.len > 0 && b_inner.len > 0 else { return false; }
+    if a_inner == b_inner { return true; }
+    var ac = core::cursor_from(a_inner);
+    var bc = core::cursor_from(b_inner);
+    while ac.cursor_len() > 0 && bc.cursor_len() > 0 {
+        var a_rdn = core::cursor_from(ac.buf[..0]);
+        var b_rdn = core::cursor_from(bc.buf[..0]);
+        guard tls::get_asn1_element(ac, rfc::ASN1_TAG_SET, a_rdn) &&
+            tls::get_asn1_element(bc, rfc::ASN1_TAG_SET, b_rdn) else {
+            return false;
+        }
+        guard x509_dn_rdn_match_3state(a_rdn, b_rdn) == NcMatchResult.Match else {
+            return false;
+        }
+    }
+    return ac.cursor_len() == 0 && bc.cursor_len() == 0;
+}
+
 inline fn x509_match_host_constraint_3state(cand_host: const u8[:], cons_host: const u8[:]) -> NcMatchResult {
     guard cons_host.len > 0 && core::find(cons_host, "..") < 0 else { return NcMatchResult.Invalid; }
     // RFC 5280 Section 4.2.1.10: Leading '.' matches subdomains; without '.' matches exact host.

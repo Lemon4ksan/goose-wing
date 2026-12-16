@@ -20,6 +20,8 @@ import .wire;
 
 namespace core = wing_core;
 
+const MAX_H1_INTERIM_RESPONSES: i64 = 16;
+
 // ~640-byte zero-copy view over a parsed HTTP/1.1 response inside a caller receive buffer.
 struct ResponseHeadView {
     raw:            const u8[:]       = "",
@@ -231,7 +233,7 @@ fn resolve_response_body_bounds(
     if is_head_req || is_empty_body_status(res.status_code) {
         return body_start, ParseStatus.Complete;
     }
-    if (res.flags & H1_FLAG_HAS_TE) != 0 {
+    if (res.flags & H1_FLAG_HAS_TE) != 0 && (res.flags & H1_FLAG_TE_CHUNKED) != 0 {
         let chunk_consumed, c_st = scan_chunked_framing(wire[body_start..]);
         guard c_st == ParseStatus.Complete else { return 0, c_st; }
         let total = core::add_sat_i64(body_start, chunk_consumed);
@@ -252,6 +254,28 @@ fn resolve_response_body_bounds(
     guard end_mode == ResponseFramingEnd.Eof else { return 0, ParseStatus.Incomplete; }
     res.body = wire[body_start..];
     return wire.len, ParseStatus.Complete;
+}
+
+// Parses the status line and response headers in `wire[..hdr_end]` into a `ResponseHeadView`.
+//
+// Example:
+//   wire = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npong", hdr_end = 36
+//   returns: ResponseHeadView { status_code: 200, .. }, ParseStatus.Complete
+fn parse_response_head_block(wire: const u8[:], hdr_end: i64) -> ResponseHeadView, ParseStatus {
+    var empty = ResponseHeadView { .. };
+    guard hdr_end >= 0 && hdr_end <= wire.len else { return empty, ParseStatus.BadRequest; }
+    let head = wire[..hdr_end];
+    guard !has_bare_cr_or_lf(head) else { return empty, ParseStatus.BadRequest; }
+    let sl_end = core::find_crlf(head);
+    let status_line = if sl_end >= 0 && sl_end <= head.len { head[..sl_end] } else { head };
+    var res = ResponseHeadView { raw: wire, .. };
+    guard parse_status_line(status_line, res) else { return empty, ParseStatus.BadRequest; }
+    if sl_end >= 0 {
+        let hdr_start = core::add_sat_i64(sl_end, 2);
+        let h_st = collect_response_headers(wire, hdr_start, hdr_end, res);
+        guard h_st == ParseStatus.Complete else { return empty, h_st; }
+    }
+    return res, ParseStatus.Complete;
 }
 
 // Parses a raw HTTP/1.1 wire response into a zero-copy `ResponseHeadView` over `wire` (RFC 9112).
@@ -276,19 +300,8 @@ fn parse_response_view_with_end(
     guard hdr_end <= wire.len && body_start <= MAX_H1_HEAD_BYTES else {
         return empty, 0, ParseStatus.HeadersTooLarge;
     }
-    let head = wire[..hdr_end];
-    guard !has_bare_cr_or_lf(head) else { return empty, 0, ParseStatus.BadRequest; }
-
-    let sl_end = core::find_crlf(head);
-    let status_line = if sl_end >= 0 && sl_end <= head.len { head[..sl_end] } else { head };
-    var res = ResponseHeadView { raw: wire, .. };
-    guard parse_status_line(status_line, res) else { return empty, 0, ParseStatus.BadRequest; }
-
-    if sl_end >= 0 {
-        let hdr_start = core::add_sat_i64(sl_end, 2);
-        let h_st = collect_response_headers(wire, hdr_start, hdr_end, res);
-        guard h_st == ParseStatus.Complete else { return empty, 0, h_st; }
-    }
+    var res, head_st = parse_response_head_block(wire, hdr_end);
+    guard head_st == ParseStatus.Complete else { return empty, 0, head_st; }
     let total, b_st = resolve_response_body_bounds(wire, body_start, is_head_req, end_mode, res);
     guard b_st == ParseStatus.Complete else { return empty, 0, b_st; }
     return res, total, ParseStatus.Complete;
@@ -304,8 +317,135 @@ fn parse_response_view(wire: const u8[:], is_head_req: bool) -> ResponseHeadView
     return parse_response_view_with_end(wire, is_head_req, ResponseFramingEnd.Eof);
 }
 
+inline fn is_interim_status(code: u16) -> bool {
+    return code >= 100 && code < 200 && code != 101;
+}
+
+inline fn shift_rx_buf<RxBuf>(buf: RxBuf&, consumed: i64) {
+    guard consumed > 0 else { return; }
+    if consumed >= buf.len {
+        buf.clear();
+        return;
+    }
+    let rem = buf.len - consumed;
+    for i in rem {
+        let src = consumed + i;
+        guard i < src && src < buf.len else { break; }
+        buf[i] = buf[src];
+    }
+    buf.resize(rem);
+}
+
+// Decodes RFC 9112 chunked body bytes inside `rx_buf[body_start..body_end]` in-place,
+// resizing `rx_buf` to the decoded end offset and returning `(decoded_end, ParseStatus)`.
+//
+// Example:
+//   rx_buf = "...\r\n\r\n5\r\nhello\r\n0\r\n\r\n", body_start = 10, body_end = 25
+//   returns: 15, ParseStatus.Complete, rx_buf[10..15] == "hello"
+fn decode_chunked_in_place<RxBuf>(rx_buf: RxBuf&, body_start: i64, body_end: i64) -> i64, ParseStatus {
+    guard body_start >= 0 && body_start <= body_end && body_end <= rx_buf.len else {
+        return 0, ParseStatus.BadRequest;
+    }
+    var cursor = body_start;
+    var write_pos = body_start;
+    var done_chunks = false;
+    while cursor < body_end {
+        guard body_end >= 0 && body_end <= rx_buf.len else { return 0, ParseStatus.BadRequest; }
+        let d_start, d_end, st = parse_next_chunk_span(rx_buf[..body_end], cursor);
+        guard st == ParseStatus.Complete else { return 0, st; }
+        if d_start == d_end {
+            done_chunks = true;
+            break;
+        }
+        let chunk_len = d_end - d_start;
+        guard chunk_len >= 0 && write_pos >= 0 && d_start >= write_pos && d_end <= body_end &&
+            chunk_len <= rx_buf.len - write_pos && d_start <= rx_buf.len - chunk_len else {
+            return 0, ParseStatus.BadRequest;
+        }
+        for i in chunk_len {
+            let dst_i = write_pos + i;
+            let src_i = d_start + i;
+            guard dst_i >= 0 && dst_i < rx_buf.len && src_i >= 0 && src_i < rx_buf.len else {
+                return 0, ParseStatus.BadRequest;
+            }
+            rx_buf[dst_i] = rx_buf[src_i];
+        }
+        write_pos += chunk_len;
+    }
+    guard done_chunks else { return 0, ParseStatus.Incomplete; }
+    guard write_pos >= 0 && write_pos <= body_end && body_end <= rx_buf.len else {
+        return 0, ParseStatus.BadRequest;
+    }
+    let tail_len = rx_buf.len - body_end;
+    for i in tail_len {
+        let dst_i = write_pos + i;
+        let src_i = body_end + i;
+        guard dst_i >= 0 && dst_i < rx_buf.len && src_i >= 0 && src_i < rx_buf.len else {
+            return 0, ParseStatus.BadRequest;
+        }
+        rx_buf[dst_i] = rx_buf[src_i];
+    }
+    rx_buf.resize(write_pos + tail_len);
+    return write_pos, ParseStatus.Complete;
+}
+
+inline fn peek_response_action(
+    wire:     const u8[:],
+    is_head:  bool,
+    end_mode: ResponseFramingEnd,
+) -> bool, bool, i64, i64, u16, ParseStatus {
+    let res, consumed, st = parse_response_view_with_end(wire, is_head, end_mode);
+    guard st == ParseStatus.Complete else { return false, false, 0, 0, 0, st; }
+    let is_int = is_interim_status(res.status_code);
+    let is_ch = (res.flags & H1_FLAG_HAS_TE) != 0 &&
+        (res.flags & H1_FLAG_TE_CHUNKED) != 0 &&
+        !is_head && !is_empty_body_status(res.status_code);
+    let body_start = core::sub_sat_i64(consumed, res.body.len);
+    return is_int, is_ch, body_start, consumed, res.flags, ParseStatus.Complete;
+}
+
+fn consume_response_from_buf_counted<RxBuf>(
+    rx_buf:        RxBuf&,
+    is_head:       bool,
+    end_mode:      ResponseFramingEnd,
+    remaining_1xx: i64&,
+) -> ResponseHeadView, ParseStatus {
+    var empty = ResponseHeadView { .. };
+    while remaining_1xx > 0 {
+        let is_int, is_ch, body_start, consumed, flags, st = peek_response_action(rx_buf[..], is_head, end_mode);
+        guard st == ParseStatus.Complete else { return empty, st; }
+        if is_int {
+            remaining_1xx -= 1;
+            shift_rx_buf(rx_buf, consumed);
+            if rx_buf.len == 0 {
+                return empty, ParseStatus.Incomplete;
+            }
+            continue;
+        }
+        guard (flags & H1_FLAG_TE_NON_CHUNKED) == 0 else { return empty, ParseStatus.BadRequest; }
+        if is_ch {
+            let dec_end, dec_st = decode_chunked_in_place(rx_buf, body_start, consumed);
+            guard dec_st == ParseStatus.Complete else { return empty, dec_st; }
+            guard body_start >= 4 && body_start <= dec_end && dec_end <= rx_buf.len else {
+                return empty, ParseStatus.BadRequest;
+            }
+            var res, head_st = parse_response_head_block(rx_buf[..], core::sub_sat_i64(body_start, 4));
+            guard head_st == ParseStatus.Complete else { return empty, head_st; }
+            guard body_start >= 0 && body_start <= dec_end && dec_end <= rx_buf.len else {
+                return empty, ParseStatus.BadRequest;
+            }
+            res.body = rx_buf[body_start..dec_end];
+            return res, ParseStatus.Complete;
+        }
+        let final_res, _, final_st = parse_response_view_with_end(rx_buf[..], is_head, end_mode);
+        return final_res, final_st;
+    }
+    return empty, ParseStatus.BadRequest;
+}
+
 // Executes one zero-copy HTTP/1.1 client exchange over `<Io>`, storing raw bytes in `rx_buf`.
-// Returned `ResponseHeadView` slices borrow directly from `rx_buf`.
+// Skips interim `1xx` responses (except `101`), decodes chunked bodies in-place,
+// and borrows `ResponseHeadView` from `rx_buf`.
 fn exchange_stream<Io, RxBuf>(
     io:         Io&,
     method:     const u8[:],
@@ -317,7 +457,7 @@ fn exchange_stream<Io, RxBuf>(
     timeout_ms: u32 = 5000,
 ) -> ResponseHeadView, bool {
     var empty = ResponseHeadView { .. };
-    var tx_buf: u8[..4096] = [];
+    var tx_buf: u8[>..] = [];
     guard encode_client_request(method, target, host, extra_hdrs, req_body, tx_buf) else {
         return empty, false;
     }
@@ -325,12 +465,13 @@ fn exchange_stream<Io, RxBuf>(
 
     rx_buf.clear();
     let is_head = method == "HEAD";
-    var chunk: u8[1024] = [0; 1024];
+    var chunk:   u8[4096] = [0; 4096];
+    var rem_1xx: i64      = MAX_H1_INTERIM_RESPONSES;
     loop {
         let recvd = io.recv_slice(chunk[..], timeout_ms);
         if recvd <= 0 {
             if recvd == 0 && rx_buf.len > 0 {
-                let res, _, st = parse_response_view_with_end(rx_buf[..], is_head, ResponseFramingEnd.Eof);
+                let res, st = consume_response_from_buf_counted(rx_buf, is_head, ResponseFramingEnd.Eof, rem_1xx);
                 return res, st == ParseStatus.Complete;
             }
             return empty, false;
@@ -338,7 +479,7 @@ fn exchange_stream<Io, RxBuf>(
         guard recvd <= chunk.len && buf_append(rx_buf, chunk[..recvd]) else {
             return empty, false;
         }
-        let res, _, st = parse_response_view_with_end(rx_buf[..], is_head, ResponseFramingEnd.Streaming);
+        let res, st = consume_response_from_buf_counted(rx_buf, is_head, ResponseFramingEnd.Streaming, rem_1xx);
         if st == ParseStatus.Complete {
             return res, true;
         }

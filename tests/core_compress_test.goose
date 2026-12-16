@@ -1956,11 +1956,25 @@ fn test_client_dictionary_lifecycle(t: lit::T&) {
 // 25. F001 Compression Dictionary Bounds & Safety
 // ----------------------------------------------------------------------------
 fn test_f001_compression_dict_bounds(t: lit::T&) {
-    t.run("dictionary_cache_insert rejects match_pattern > 128 bytes") { sub =>
+    t.run("dictionary_cache_insert accepts 256-byte match_pattern and rejects > 256 bytes") { sub =>
         var cache = http::DictionaryCache { .. };
-        var long_pat: u8[..200] = [];
+        var ok_pat: u8[..260] = [];
+        ok_pat.append("/");
+        for i in 255 { ok_pat.push('a'); }
+        let ok_256 = http::dictionary_cache_insert(
+            cache,
+            "https://example.com",
+            ok_pat[..],
+            "dict0",
+            "dictionary payload content",
+            86400,
+            1700000000,
+        );
+        sub.assert_true(ok_256, "256B match_pattern MUST be accepted");
+
+        var long_pat: u8[..280] = [];
         long_pat.append("/");
-        for i in 150 { long_pat.push('a'); }
+        for i in 256 { long_pat.push('a'); }
 
         let ok = http::dictionary_cache_insert(
             cache,
@@ -1971,7 +1985,7 @@ fn test_f001_compression_dict_bounds(t: lit::T&) {
             86400,
             1700000000,
         );
-        sub.assert_false(ok, "match_pattern > 128B MUST be rejected rather than aborting on DictionaryEntry.match_pattern append");
+        sub.assert_false(ok, "match_pattern > 256B MUST be rejected rather than aborting on DictionaryEntry.match_pattern append");
     };
 
     t.run("dictionary_cache_insert rejects id > 64 bytes") { sub =>
@@ -1991,14 +2005,21 @@ fn test_f001_compression_dict_bounds(t: lit::T&) {
         sub.assert_false(ok, "id > 64B MUST be rejected rather than aborting on DictionaryEntry.id append");
     };
 
-    t.run("parse_use_as_dictionary_header rejects match_pattern > 128 bytes") { sub =>
-        var raw: u8[..256] = [];
+    t.run("parse_use_as_dictionary_header accepts 256-byte match_pattern and rejects > 256 bytes") { sub =>
+        var raw_ok: u8[..300] = [];
+        raw_ok.append("match=\"/");
+        for i in 255 { raw_ok.push('a'); }
+        raw_ok.append("\", id=\"v0\"");
+        let _, ok_256 = http::parse_use_as_dictionary_header(raw_ok[..]);
+        sub.assert_true(ok_256, "256B match_pattern MUST parse cleanly");
+
+        var raw: u8[..300] = [];
         raw.append("match=\"/");
-        for i in 150 { raw.push('a'); }
+        for i in 256 { raw.push('a'); }
         raw.append("\", id=\"v1\"");
 
         let p, ok = http::parse_use_as_dictionary_header(raw[..]);
-        sub.assert_false(ok, "match_pattern > 128B MUST return ok == false and not overflow DictionaryParams.match_pattern");
+        sub.assert_false(ok, "match_pattern > 256B MUST return ok == false and not overflow DictionaryParams.match_pattern");
     };
 }
 

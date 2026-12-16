@@ -231,11 +231,11 @@ fn setup_mp_rpk_endpoints(
     assert(ok_c && ok_s);
 
     out_tls_cli = tls::ClientHandshakeConfig {
+        client_priv_seed: seed_c,
         sni_mode:         tls::TlsSniMode.Omit,
         server_cert_type: tls::CertificateType.RawPublicKey,
         client_cert_type: tls::CertificateType.RawPublicKey,
         verify_mode:      tls::QuicClientVerifyMode.VerifyRawPublicKeyMatch,
-        client_priv_seed: seed_c,
         ..
     };
     assert(out_tls_cli.client_cert_der.try_set(spki_c[..]) && out_tls_cli.expected_peer_spki.try_set(spki_s[..]));

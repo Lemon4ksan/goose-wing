@@ -46,10 +46,9 @@ fn parse_header_flag(raw: const u8[:], out_pair: HeaderPair&) -> bool
 fn load_headers_from_text(text: const u8[:], cfg: CliConfig&) -> bool
 fn apply_header_or_file_flag(val: const u8[:], cfg: CliConfig&) -> bool
 fn parse_user_flag(raw: const u8[:], cfg: CliConfig&) -> bool
-fn parse_ipv4_be_u32(ip_str: const u8[:]) -> u32, bool
-fn normalize_noproxy_host(host: const u8[:]) -> const u8[:]
-fn is_host_bypassed_by_no_proxy(host: const u8[:], no_proxy_list: const u8[:]) -> bool
-fn parse_resolve_flag(raw: const u8[:], out_entry: ResolveEntry&) -> bool
+fn normalize_noproxy_host(raw: const u8[:]) -> const u8[:]
+fn host_matches_noproxy_token(host: const u8[:], token: const u8[:]) -> bool
+fn parse_resolve_flag(raw: const u8[:], cfg: CliConfig&) -> bool
 fn parse_form_flag(raw: const u8[:], out_spec: FormFieldSpec&) -> bool
 fn load_data_arg(raw: const u8[:], out_buf: u8[>..]&) -> bool
 fn apply_data_urlencode_arg(raw: const u8[:], out_buf: u8[>..]&) -> bool
@@ -72,13 +71,13 @@ values, `parse_cli_args` returns `false`.
 const MULTIPART_BOUNDARY: const u8[:] = "------------------------WingCliFormBoundary7MA4YWxkTrZu0gW"
 
 fn execute_client_cmd(cfg: const CliConfig&) -> i64
-fn build_cli_request(cfg: const CliConfig&, req: wing::Request&, out_resume_off: i64&) -> bool
-fn apply_basic_auth_header(cfg: const CliConfig&, req: wing::Request&)
-fn apply_range_and_referer_headers(cfg: const CliConfig&, req: wing::Request&, out_resume_off: i64&) -> bool
-fn build_multipart_form_body(cfg: const CliConfig&, req: wing::Request&) -> bool
-fn apply_resolve_overrides(cfg: const CliConfig&, client: wing::Client&)
-fn resolve_effective_proxy(cfg: const CliConfig&, target_url: const u8[:]) -> const u8[:]
-fn infer_upload_mime_type(filename: const u8[:]) -> const u8[:]
+fn build_cli_request(cfg: const CliConfig&, req: http::Request&, out_resume_off: i64&) -> bool
+fn apply_cli_no_proxy_rules(sess: client::Client&, cfg: const CliConfig&) -> bool
+fn apply_range_and_referer_headers(cfg: const CliConfig&, req: http::Request&, out_resume_off: i64&)
+fn build_multipart_form_body(cfg: const CliConfig&, req: http::Request&) -> bool
+fn apply_resolve_overrides(sess: client::Client&, cfg: const CliConfig&)
+fn configure_cli_session(cfg: const CliConfig&, sess: client::Client&) -> i64
+fn infer_upload_mime_type(filename: const u8[:], explicit_ct: const u8[:]) -> const u8[:]
 fn append_multipart_field_part(spec: const FormFieldSpec&, body: u8[>..]&) -> bool
 fn report_cli_error(cfg: const CliConfig&, msg: const u8[:])
 fn write_cli_output_file(path: const u8[:], data: const u8[:], append_mode: bool) -> bool

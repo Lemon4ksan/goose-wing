@@ -168,6 +168,23 @@ fn set_header(req: Request&, name: const u8[:], value: const u8[:]) {
     http_internal::sync_request_header_presence(req, clean_name[..]);
 }
 
+// Validates and sets a header on `req`, returning `false` on invalid header bytes or capacity overflow.
+fn try_set_header(req: Request&, name: const u8[:], value: const u8[:]) -> bool {
+    guard try_set_header(req.headers, name, value, false) else { return false; }
+    http_internal::sync_request_header_presence(req, name);
+    return true;
+}
+
+// Rewinds a rewindable request body from `req.body` (or `req.rewind_buf` fallback) for retry/redirect replay.
+fn rewind_body(req: Request&) -> bool {
+    guard req.rewindable && !req.is_secret_body else { return false; }
+    if req.body.len == 0 && req.rewind_buf.len > 0 {
+        req.body.append(req.rewind_buf[..]);
+    }
+    req.body_consumed = false;
+    return true;
+}
+
 fn remove_header(req: Request&, name: const u8[:]) -> bool {
     let known_id = identify_known_header(name);
     if known_id != KnownHeaderId.Unknown {

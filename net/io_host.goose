@@ -39,6 +39,7 @@ struct Host {
     free_link_head:  i32                                 = -1,
     virt_head:       i32                                 = -1,
     free_timer_head: i32                                 = -1,
+    last_errno:      i32                                 = 0,
     is_open:         bool                                = false,
     links:           net_internal::IoLinkSlot[>..]       = [],
 }
@@ -158,6 +159,10 @@ fn link_listen(
     if !is_rio {
         let _ = tcp_set_nonblocking(fd, true);
     }
+    guard slot >= 0 && slot < host.links.len else {
+        tcp_close(fd);
+        return core::IoLink { .. }, core::IoError.Closed;
+    }
     host.links[slot].fd = fd;
     host.links[slot].state = net_internal::LinkSlotState.Listening;
     host.links[slot].is_rio = is_rio;
@@ -173,6 +178,24 @@ fn link_local_port(host: const Host&, link: core::IoLink) -> u16 {
     guard ok && slot >= 0 && slot < host.links.len &&
         host.links[slot].kind == net_internal::LinkKind.Tcp && host.links[slot].fd > 0 else { return 0; }
     return tcp_getsockname_port(host.links[slot].fd);
+}
+
+// Queries the remote peer IP string and TCP port of an accepted or connected `link`.
+fn link_peer_ip_port(host: const Host&, link: core::IoLink, out_ip: u8[..64]&) -> u16, bool {
+    out_ip.clear();
+    let slot, ok = net_internal::host_match_link(host, link);
+    guard ok && slot >= 0 && slot < host.links.len &&
+        host.links[slot].kind == net_internal::LinkKind.Tcp && host.links[slot].fd > 0 else {
+        return 0, false;
+    }
+    let fd = host.links[slot].fd;
+    tcp_get_peer_ip(fd, out_ip);
+    let port = if net_internal::g_is_wasm_target {
+        0 as u16
+    } else {
+        net_internal::native_tcp_get_peer_port(fd)
+    };
+    return port, out_ip.len > 0 || port != 0;
 }
 
 // Begins a non-blocking TCP or Unix outbound connect (satisfies `core::host_connect`).
@@ -199,6 +222,10 @@ fn link_connect(
     };
     guard fd > 0 && conn_state >= 0 else {
         net_internal::release_host_slot(host, slot);
+        return core::IoLink { .. }, core::ConnectStatus.Failed;
+    }
+    guard slot >= 0 && slot < host.links.len else {
+        tcp_close(fd);
         return core::IoLink { .. }, core::ConnectStatus.Failed;
     }
     host.links[slot].fd = fd;
@@ -305,7 +332,7 @@ fn link_shutdown_write(host: Host&, link: core::IoLink) -> bool {
     host.links[slot].write_shut = true;
     if host.links[slot].kind == net_internal::LinkKind.Virtual {
         let pidx = host.links[slot].virtual_pair;
-        guard pidx >= 0 && pidx < MAX_VIRTUAL_PIPES else { return false; }
+        guard pidx >= 0 && pidx < MAX_VIRTUAL_PIPES && pidx < g_virtual_pipes.len else { return false; }
         if host.links[slot].is_b_end {
             g_virtual_pipes[pidx].closed_b = true;
         } else {
@@ -422,6 +449,47 @@ fn link_wake(host: Host&, token: core::WakeToken) -> bool {
     return host.wake_queue.try_push(token);
 }
 
+inline fn poll_rio_epoll_slice<D, CtxA, CtxB>(
+    host:        Host&,
+    driver:      D&,
+    arg_a:       CtxA&,
+    arg_b:       CtxB&,
+    rx_scratch:  u8[>..]&,
+    eff_timeout: i64,
+    count:       i32&,
+) {
+    net_internal::poll_rio_backend(host, driver, arg_a, arg_b, 0, count);
+    guard host.is_open else { return; }
+    let ep0_tmo: i64 = if count > 0 || host.wake_queue.len > 0 || eff_timeout == 0 { 0 } else { 1 };
+    net_internal::poll_epoll_backend(host, driver, arg_a, arg_b, rx_scratch, ep0_tmo, count);
+    guard count == 0 && host.wake_queue.len == 0 && eff_timeout != 0 && host.is_open else { return; }
+    let slice_ms: i64 = if eff_timeout < 0 { 5 } else { min(eff_timeout, 5) };
+    net_internal::poll_rio_backend(host, driver, arg_a, arg_b, slice_ms, count);
+    guard host.is_open && count == 0 && host.wake_queue.len == 0 else { return; }
+    net_internal::poll_epoll_backend(host, driver, arg_a, arg_b, rx_scratch, slice_ms, count);
+}
+
+inline fn poll_rio_and_epoll_fair<D, CtxA, CtxB>(
+    host:        Host&,
+    driver:      D&,
+    arg_a:       CtxA&,
+    arg_b:       CtxB&,
+    rx_scratch:  u8[>..]&,
+    eff_timeout: i64,
+    count:       i32&,
+) {
+    if host.rio_cq != 0 && host.epfd_count > 0 {
+        poll_rio_epoll_slice(host, driver, arg_a, arg_b, rx_scratch, eff_timeout, count);
+        return;
+    }
+    if host.rio_cq != 0 {
+        net_internal::poll_rio_backend(host, driver, arg_a, arg_b, eff_timeout, count);
+    }
+    guard host.is_open else { return; }
+    let ep_tmo = if count > 0 || host.wake_queue.len > 0 { 0 } else { eff_timeout };
+    net_internal::poll_epoll_backend(host, driver, arg_a, arg_b, rx_scratch, ep_tmo, count);
+}
+
 fn link_poll_dispatch_ctx<D, CtxA, CtxB>(
     host:       Host&,
     driver:     D&,
@@ -440,13 +508,7 @@ fn link_poll_dispatch_ctx<D, CtxA, CtxB>(
     } else if host.kq_fd >= 0 {
         net_internal::poll_kqueue_backend(host, driver, arg_a, arg_b, rx_scratch, eff_timeout, count);
     } else {
-        if host.rio_cq != 0 {
-            let rio_tmo = if host.epfd_count > 0 { 0 } else { eff_timeout };
-            net_internal::poll_rio_backend(host, driver, arg_a, arg_b, rio_tmo, count);
-        }
-        guard host.is_open else { return count; }
-        let ep_tmo = if count > 0 || host.wake_queue.len > 0 { 0 } else { eff_timeout };
-        net_internal::poll_epoll_backend(host, driver, arg_a, arg_b, rx_scratch, ep_tmo, count);
+        poll_rio_and_epoll_fair(host, driver, arg_a, arg_b, rx_scratch, eff_timeout, count);
     }
     guard host.is_open else { return count; }
     net_internal::dispatch_virtual_links(host, driver, arg_a, arg_b, rx_scratch, count);

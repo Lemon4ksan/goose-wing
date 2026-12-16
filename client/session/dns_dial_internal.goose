@@ -12,6 +12,8 @@ import rfc.dns;
 import dns.wire;
 import dns.cache;
 import dns.dot;
+import fingerprint.types;
+import fingerprint.profile;
 import tls.types;
 import tls.backend;
 import tls.io_stream;
@@ -28,11 +30,13 @@ import net.happy_eyeballs;
 import net.transport;
 import client.redirect;
 import client.client;
+import client.stream_facade_internal;
 import .tls_hop_internal;
 
 namespace client = wing_client;
 namespace core = wing_core;
 namespace dns = wing_dns;
+namespace fingerprint = wing_fingerprint;
 namespace http = wing_http;
 namespace net = wing_net;
 namespace rfc = wing_rfc;
@@ -230,7 +234,7 @@ fn resolve_https_svcb_record<B>(
     task:         net::DnsRaceTask&,
     out_ech_list: B&,
 ) -> bool {
-    let https_entry, h_stat = session.dns_cache.lookup(host_str, rfc::DNS_QTYPE_HTTPS, now_sec);
+    let https_entry, h_stat = session.dns_cache.lookup_mut(host_str, rfc::DNS_QTYPE_HTTPS, now_sec);
     guard https_entry && h_stat == dns::CacheStatus.Fresh && https_entry.https_records.len > 0 else {
         return true;
     }
@@ -255,13 +259,13 @@ fn resolve_https_svcb_record<B>(
 }
 
 fn lookup_dns_https_h3_endpoint(
-    dns_cache:    const dns::Cache&,
+    dns_cache:    dns::Cache&,
     host_str:     const u8[:],
     default_port: u16,
     now_sec:      i64,
 ) -> http::AltSvcEndpoint, bool {
     var ep = http::AltSvcEndpoint { .. };
-    let https_entry, h_stat = dns_cache.lookup(host_str, rfc::DNS_QTYPE_HTTPS, now_sec);
+    let https_entry, h_stat = dns_cache.lookup_mut(host_str, rfc::DNS_QTYPE_HTTPS, now_sec);
     guard https_entry && h_stat != dns::CacheStatus.Expired && https_entry.https_records.len > 0 else {
         return ep, false;
     }
@@ -362,7 +366,7 @@ fn build_dot_tls_config(
         guard out_cfg.ca_file.try_set(session.tls_ca_file[..]) else { return false; }
     }
     if session.tls_crl_file.len > 0 {
-        guard load_crl_der_file(session.tls_crl_file[..], out_cfg.crl_der) else { return false; }
+        guard load_crl_der_file(session.tls_crl_file[..], out_cfg.crl_der_large) else { return false; }
     }
     if session.tls_keylog_file.len > 0 {
         guard out_cfg.keylog_file.try_set(session.tls_keylog_file[..]) else { return false; }
@@ -395,7 +399,9 @@ fn execute_dot_live_query(
     } else {
         calc_effective_timeout_ms(session.timeout_ms, 0)
     };
-    let sock = net::tcp_connect(host_str, port_num);
+    let start_ns = core::sim_now_ns();
+    let deadline_ns = core::add_sat_i64(start_ns, core::mul_sat_i64(timeout_ms, 1000000));
+    let sock = net::tcp_connect(host_str, port_num, timeout_ms);
     guard sock > 0 else { return dns::Response { .. }, false; }
 
     let tcp_io = net::Transport.Tcp { fd: sock };
@@ -406,12 +412,18 @@ fn execute_dot_live_query(
     }
     defer tls::close(tls_stream);
 
-    guard tls::tls_io_handshake(tls_stream, timeout_ms) == tls::TlsBackendStatus.Ok else {
+    let rem_hs_ms = div_euclid(core::sub_sat_i64(deadline_ns, core::sim_now_ns()), 1000000);
+    guard rem_hs_ms > 0 else { return dns::Response { .. }, false; }
+    let eff_hs_ms = min(rem_hs_ms, timeout_ms) as u32;
+    guard tls::tls_io_handshake(tls_stream, eff_hs_ms) == tls::TlsBackendStatus.Ok else {
         return dns::Response { .. }, false;
     }
 
+    let rem_ex_ms = div_euclid(core::sub_sat_i64(deadline_ns, core::sim_now_ns()), 1000000);
+    guard rem_ex_ms > 0 else { return dns::Response { .. }, false; }
+    let eff_ex_ms = min(rem_ex_ms, timeout_ms) as u32;
     var resp = dns::Response { .. };
-    guard dns::dot_exchange_stream(tls_stream, domain, qtype, tx_id, resp, timeout_ms) else {
+    guard dns::dot_exchange_stream(tls_stream, domain, qtype, tx_id, resp, eff_ex_ms) else {
         return dns::Response { .. }, false;
     }
     let clean_dom = domain.trim_end_byte('.');
@@ -458,20 +470,48 @@ fn try_resolve_dot_ips(
     return resolved_ips.len > 0;
 }
 
-fn resolve_system_dns_candidates(
+fn try_resolve_doh_ips(
+    session:      const client::Session&,
+    host_str:     const u8[:],
+    resolved_ips: u8[..64][..16]&,
+) -> bool {
+    guard session.enable_doh else { return false; }
+    let _, is_ip = core::parse_ip_addr(host_str);
+    guard !is_ip else { return false; }
+
+    var ip_buf: u8[..64] = [];
+    if session.ip_family != net::IpFamily.Ipv4Only {
+        let r6, ok6 = doh_query(session, host_str, rfc::DNS_QTYPE_AAAA, 0xD046);
+        if ok6 {
+            for &ip6 in r6.aaaa_records {
+                ip_buf.clear();
+                core::format_ipv6_bytes(ip6, ip_buf);
+                let _ = resolved_ips.try_push(ip_buf);
+            }
+        }
+    }
+    if session.ip_family != net::IpFamily.Ipv6Only {
+        let r4, ok4 = doh_query(session, host_str, rfc::DNS_QTYPE_A, 0xD044);
+        if ok4 {
+            for ip4 in r4.a_records {
+                ip_buf.clear();
+                core::format_ipv4_u32(ip4, ip_buf);
+                let _ = resolved_ips.try_push(ip_buf);
+            }
+        }
+    }
+    return resolved_ips.len > 0;
+}
+
+fn finalize_dns_candidates_from_ips(
     session:        client::Session&,
     host_str:       const u8[:],
     port_num:       u16,
     now_sec:        i64,
+    resolved_ips:   const u8[..64][:],
     task:           net::DnsRaceTask&,
     out_candidates: net::DnsCandidate[..32]&,
 ) -> http::Error {
-    var resolved_ips: u8[..64][..16] = [];
-    if !try_resolve_dot_ips(session, host_str, resolved_ips) {
-        guard net::resolve_host_ips(host_str, resolved_ips, session.ip_family) else {
-            return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "DNS resolution failed");
-        }
-    }
     for &ip in resolved_ips {
         guard !is_ssrf_blocked_ip(session.ssrf_guard, ip[..]) else {
             return http::make_error(
@@ -495,19 +535,75 @@ fn resolve_system_dns_candidates(
     guard out_candidates.len > 0 else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "DNS resolution returned no usable IP");
     }
-    cache_resolved_system_dns(session.dns_cache, host_str, resolved_ips[..], now_sec);
+    cache_resolved_system_dns(session.dns_cache, host_str, resolved_ips, now_sec);
     return http::Error { .. };
 }
 
+fn resolve_direct_dns_candidates(
+    session:        client::Session&,
+    host_str:       const u8[:],
+    port_num:       u16,
+    now_sec:        i64,
+    task:           net::DnsRaceTask&,
+    out_candidates: net::DnsCandidate[..32]&,
+) -> http::Error {
+    var resolved_ips: u8[..64][..16] = [];
+    let _, is_ip_lit = core::parse_ip_addr(host_str);
+    if session.enable_dot && !is_ip_lit {
+        guard try_resolve_dot_ips(session, host_str, resolved_ips) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "dns", "DoT DNS resolution failed (fail-closed)");
+        }
+    } else if session.enable_doh && !is_ip_lit {
+        guard try_resolve_doh_ips(session, host_str, resolved_ips) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "dns", "DoH DNS resolution failed (fail-closed)");
+        }
+    } else {
+        guard net::resolve_host_ips(host_str, resolved_ips, session.ip_family) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "DNS resolution failed");
+        }
+    }
+    return finalize_dns_candidates_from_ips(
+        session, host_str, port_num, now_sec, resolved_ips[..], task, out_candidates,
+    );
+}
+
+fn resolve_system_dns_candidates(
+    session:        client::Session&,
+    host_str:       const u8[:],
+    port_num:       u16,
+    now_sec:        i64,
+    task:           net::DnsRaceTask&,
+    out_candidates: net::DnsCandidate[..32]&,
+) -> http::Error {
+    var resolved_ips: u8[..64][..16] = [];
+    let _, is_ip_lit = core::parse_ip_addr(host_str);
+    if session.enable_dot && !is_ip_lit {
+        guard try_resolve_dot_ips(session, host_str, resolved_ips) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "dns", "DoT DNS resolution failed (fail-closed)");
+        }
+    } else if session.enable_doh && !is_ip_lit {
+        guard try_resolve_doh_ips(session, host_str, resolved_ips) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "dns", "DoH DNS resolution failed (fail-closed)");
+        }
+    } else {
+        guard net::resolve_host_ips(host_str, resolved_ips, session.ip_family) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "DNS resolution failed");
+        }
+    }
+    return finalize_dns_candidates_from_ips(
+        session, host_str, port_num, now_sec, resolved_ips[..], task, out_candidates,
+    );
+}
+
 fn collect_cached_address_candidates(
-    session:  const client::Session&,
+    session:  client::Session&,
     host_str: const u8[:],
     port_num: u16,
     now_sec:  i64,
     task:     net::DnsRaceTask&,
 ) -> bool {
     if session.ip_family != net::IpFamily.Ipv6Only {
-        let a_entry, a_stat = session.dns_cache.lookup(host_str, rfc::DNS_QTYPE_A, now_sec);
+        let a_entry, a_stat = session.dns_cache.lookup_mut(host_str, rfc::DNS_QTYPE_A, now_sec);
         if a_entry && a_stat != dns::CacheStatus.Expired {
             guard collect_ipv4_dns_candidates(session.ssrf_guard, a_entry, port_num, task.ipv4_candidates) else {
                 return false;
@@ -516,7 +612,7 @@ fn collect_cached_address_candidates(
         }
     }
     if session.ip_family != net::IpFamily.Ipv4Only {
-        let aaaa_entry, aaaa_stat = session.dns_cache.lookup(host_str, rfc::DNS_QTYPE_AAAA, now_sec);
+        let aaaa_entry, aaaa_stat = session.dns_cache.lookup_mut(host_str, rfc::DNS_QTYPE_AAAA, now_sec);
         if aaaa_entry && aaaa_stat != dns::CacheStatus.Expired {
             guard collect_ipv6_dns_candidates(session.ssrf_guard, aaaa_entry, port_num, task.ipv6_candidates) else {
                 return false;
@@ -528,7 +624,7 @@ fn collect_cached_address_candidates(
 }
 
 fn has_fresh_https_ech_flag(session: client::Session&, host_str: const u8[:], now_sec: i64) -> bool {
-    let https_entry, h_stat = session.dns_cache.lookup(host_str, rfc::DNS_QTYPE_HTTPS, now_sec);
+    let https_entry, h_stat = session.dns_cache.lookup_mut(host_str, rfc::DNS_QTYPE_HTTPS, now_sec);
     guard https_entry && h_stat == dns::CacheStatus.Fresh else { return false; }
     for &rec in https_entry.https_records {
         if rec.has_ech { return true; }
@@ -565,24 +661,47 @@ fn ensure_ech_config_if_required<B>(
     return http::Error { .. };
 }
 
-fn resolve_live_host_candidates_no_ech(
+fn resolve_bootstrap_dns_candidates(
     session:        client::Session&,
     host_str:       const u8[:],
     port_num:       u16,
     now_sec:        i64,
+    task:           net::DnsRaceTask&,
     out_candidates: net::DnsCandidate[..32]&,
 ) -> http::Error {
+    var resolved_ips: u8[..64][..16] = [];
+    let _, is_ip_lit = core::parse_ip_addr(host_str);
+    if session.enable_dot && !is_ip_lit {
+        guard try_resolve_dot_ips(session, host_str, resolved_ips) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "dns", "DoT DNS resolution failed (fail-closed)");
+        }
+    } else {
+        guard net::resolve_host_ips(host_str, resolved_ips, session.ip_family) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "DNS resolution failed");
+        }
+    }
+    return finalize_dns_candidates_from_ips(
+        session, host_str, port_num, now_sec, resolved_ips[..], task, out_candidates,
+    );
+}
+
+fn prepare_live_host_candidates_no_ech(
+    session:        client::Session&,
+    host_str:       const u8[:],
+    port_num:       u16,
+    now_sec:        i64,
+    task:           net::DnsRaceTask&,
+    out_candidates: net::DnsCandidate[..32]&,
+) -> bool, http::Error {
     out_candidates.clear();
     let has_override, ov_err = try_resolve_override_candidate(session, host_str, port_num, out_candidates);
     if has_override {
-        return ov_err;
+        return true, ov_err;
     }
 
     let now_ms = core::mul_sat_i64(now_sec, 1000);
-    var task = net::new_dns_race_task(port_num);
-
     guard collect_cached_address_candidates(session, host_str, port_num, now_sec, task) else {
-        return http::make_error(rfc::STATUS_FORBIDDEN, "ssrf_guard", "SSRF: DNS rebinding to private IP blocked");
+        return true, http::make_error(rfc::STATUS_FORBIDDEN, "ssrf_guard", "SSRF: DNS rebinding to private IP blocked");
     }
     if session.ip_family == net::IpFamily.Ipv6Only { task.ipv4_candidates.clear(); }
     if session.ip_family == net::IpFamily.Ipv4Only { task.ipv6_candidates.clear(); }
@@ -592,12 +711,41 @@ fn resolve_live_host_candidates_no_ech(
     net::interleave_candidates_by_preference(
         task.ipv6_candidates[..], task.ipv4_candidates[..], pref_fam, out_candidates,
     );
-    if out_candidates.len == 0 {
-        return resolve_system_dns_candidates(
-            session, host_str, port_num, now_sec, task, out_candidates,
-        );
-    }
-    return http::Error { .. };
+    return out_candidates.len > 0, http::Error { .. };
+}
+
+fn resolve_doh_bootstrap_candidates(
+    session:        client::Session&,
+    host_str:       const u8[:],
+    port_num:       u16,
+    now_sec:        i64,
+    out_candidates: net::DnsCandidate[..32]&,
+) -> http::Error {
+    var task = net::new_dns_race_task(port_num);
+    let done, err = prepare_live_host_candidates_no_ech(
+        session, host_str, port_num, now_sec, task, out_candidates,
+    );
+    if done { return err; }
+    return resolve_bootstrap_dns_candidates(
+        session, host_str, port_num, now_sec, task, out_candidates,
+    );
+}
+
+fn resolve_live_host_candidates_no_ech(
+    session:        client::Session&,
+    host_str:       const u8[:],
+    port_num:       u16,
+    now_sec:        i64,
+    out_candidates: net::DnsCandidate[..32]&,
+) -> http::Error {
+    var task = net::new_dns_race_task(port_num);
+    let done, err = prepare_live_host_candidates_no_ech(
+        session, host_str, port_num, now_sec, task, out_candidates,
+    );
+    if done { return err; }
+    return resolve_direct_dns_candidates(
+        session, host_str, port_num, now_sec, task, out_candidates,
+    );
 }
 
 fn resolve_and_validate_live_host<B>(
@@ -712,7 +860,7 @@ fn matches_env_no_proxy(norm_host: const u8[:]) -> bool {
         guard env("no_proxy", raw) && raw.len > 0 else { return false; }
     }
     var tokenizer = core::make_byte_tokenizer(raw[..], ',');
-    while true {
+    loop {
         let tok, has_tok = core::token_next(tokenizer);
         guard has_tok else { break; }
         if match_no_proxy_pattern(tok, norm_host) {
@@ -898,8 +1046,11 @@ fn dial_https_proxy_tunnel(
     return tun_fd, http::Error { .. };
 }
 
-fn apply_session_tcp_opts(session: const client::Session&, sock: i64) {
+fn apply_session_tcp_opts(session: const client::Session&, sock: i64, is_ipv6: bool = false) {
     let _ = net::tcp_set_nodelay(sock, session.tcp_nodelay);
+    if session.write_timeout_ms > 0 {
+        let _ = net::tcp_set_user_timeout(sock, min(session.write_timeout_ms, 0xFFFFFFFF) as u32);
+    }
     if session.tcp_keepalive_idle_sec > 0 &&
         session.tcp_keepalive_intvl_sec > 0 &&
         session.tcp_keepalive_cnt > 0 {
@@ -910,6 +1061,62 @@ fn apply_session_tcp_opts(session: const client::Session&, sock: i64) {
             session.tcp_keepalive_cnt,
         );
     }
+    let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
+    if shaping.tcp.ecn {
+        let _ = net::tcp_set_ecn(sock, 2);
+    }
+    let custom_tcp = session.profile != fingerprint::Profile.Wing &&
+        session.profile != fingerprint::Profile.None &&
+        session.profile != fingerprint::Profile.Custom;
+    if custom_tcp {
+        if shaping.tcp.ttl > 0 {
+            let _ = net::tcp_set_ttl(sock, shaping.tcp.ttl, is_ipv6);
+        }
+        if shaping.tcp.mss > 0 {
+            let _ = net::tcp_set_mss(sock, shaping.tcp.mss);
+        }
+        if shaping.tcp.receive_buffer_size > 0 {
+            let _ = net::tcp_set_rcvbuf(sock, shaping.tcp.receive_buffer_size);
+        }
+    }
+}
+
+fn build_session_tcp_opts(
+    session:    const client::Session&,
+    dst_ip:     const u8[:],
+    dst_port:   u16,
+    eff_tmo_ms: u32,
+) -> net::TcpConnectOptions {
+    let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
+    let custom_tcp = session.profile != fingerprint::Profile.Wing &&
+        session.profile != fingerprint::Profile.None &&
+        session.profile != fingerprint::Profile.Custom;
+    let user_tmo = if session.write_timeout_ms > 0 {
+        min(session.write_timeout_ms, 0xFFFFFFFF) as u32
+    } else {
+        eff_tmo_ms
+    };
+    let rcv_sz = if custom_tcp && shaping.tcp.receive_buffer_size > 0 {
+        shaping.tcp.receive_buffer_size
+    } else {
+        0
+    };
+    var opts = net::TcpConnectOptions {
+        dst_ip:              dst_ip,
+        dst_port:            dst_port,
+        ttl:                 if custom_tcp && shaping.tcp.ttl > 0 { shaping.tcp.ttl } else { 0 },
+        mss:                 if custom_tcp && shaping.tcp.mss > 0 { shaping.tcp.mss } else { 0 },
+        rcvbuf:              rcv_sz,
+        tcp_nodelay:         session.tcp_nodelay,
+        keepalive_idle_sec:  session.tcp_keepalive_idle_sec,
+        keepalive_intvl_sec: session.tcp_keepalive_intvl_sec,
+        keepalive_cnt:       session.tcp_keepalive_cnt,
+        user_timeout_ms:     user_tmo,
+        ip_family:           session.ip_family,
+        ..
+    };
+    let _ = opts.local_bind_addr.try_set(session.local_bind_addr[..]);
+    return opts;
 }
 
 fn dial_session_tcp(
@@ -920,7 +1127,7 @@ fn dial_session_tcp(
 ) -> i64 {
     let sock = net::tcp_connect_ex(host, port, timeout_ms, session.ip_family, session.local_bind_addr[..]);
     guard sock > 0 else { return -1; }
-    apply_session_tcp_opts(session, sock);
+    apply_session_tcp_opts(session, sock, host.contains_byte(':'));
     return sock;
 }
 
@@ -932,7 +1139,7 @@ fn dial_session_tcp_ip(
 ) -> i64 {
     let sock = net::tcp_connect_ip(ip, port, timeout_ms, session.ip_family, session.local_bind_addr[..]);
     guard sock > 0 else { return -1; }
-    apply_session_tcp_opts(session, sock);
+    apply_session_tcp_opts(session, sock, ip.contains_byte(':'));
     return sock;
 }
 
@@ -1017,6 +1224,161 @@ inline fn tick_attempt_cadence(mgr: net::AttemptManager&, now_ms: i64) {
     let _ = mgr.tick_attempt_manager(core::add_sat_i64(now_ms, mgr.effective_cad_ms));
 }
 
+fn launch_he_candidate_attempt(
+    session:     const client::Session&,
+    epfd:        i64,
+    cand:        const net::DnsCandidate&,
+    slot:        i64,
+    fds:         i64[16]&,
+    active_cnt:  i64&,
+    eff_timeout: u32,
+) -> i64 {
+    var st:       i32 = -1;
+    var err_code: i32 = 0;
+    let opts = build_session_tcp_opts(session, cand.ip[..], cand.port, eff_timeout);
+    let fd = net::tcp_connect_with_options(opts, st, err_code);
+    if st == 0 && fd > 0 {
+        let _ = net::tcp_set_nonblocking(fd, false);
+        apply_session_tcp_opts(session, fd, cand.ip[..].contains_byte(':'));
+        return fd;
+    }
+    if st == 1 && fd > 0 && epfd >= 0 && slot >= 0 && slot < 16 &&
+        net::epoll_add(epfd, fd, net::EPOLL_WRITE, slot as u64) {
+        fds[slot] = fd;
+        active_cnt += 1;
+        return 0;
+    }
+    if fd > 0 {
+        net::fd_close(fd);
+    }
+    return 0;
+}
+
+fn poll_he_candidate_round(
+    session:    const client::Session&,
+    epfd:       i64,
+    candidates: const net::DnsCandidate[:],
+    fds:        i64[16]&,
+    active_cnt: i64&,
+    wait_ms:    i32,
+    out_ip:     u8[..64]&,
+) -> i64 {
+    var ready_fds:  i64[..16] = [];
+    var ready_tags: u64[..16] = [];
+    let n = net::epoll_wait(epfd, ready_fds, ready_tags, wait_ms);
+    guard n > 0 else { return 0; }
+    let limit = min(n as i64, ready_tags.len);
+    var r_idx: i64 = 0;
+    for &t in ready_tags {
+        if r_idx >= limit { break; }
+        r_idx += 1;
+        let slot = t as i64;
+        guard slot >= 0 && slot < candidates.len && slot < 16 && fds[slot] > 0 else { continue; }
+        let fd = fds[slot];
+        let _ = net::epoll_del(epfd, fd);
+        fds[slot] = -1;
+        active_cnt = core::sub_sat_i64(active_cnt, 1);
+        if net::tcp_connect_status(fd) == 0 {
+            let _ = net::tcp_set_nonblocking(fd, false);
+            guard slot >= 0 && slot < candidates.len else {
+                net::fd_close(fd);
+                return 0;
+            }
+            let cand .= candidates[slot];
+            apply_session_tcp_opts(session, fd, cand.ip[..].contains_byte(':'));
+            let _ = out_ip.try_set(cand.ip[..]);
+            return fd;
+        }
+        net::fd_close(fd);
+    }
+    return 0;
+}
+
+fn run_he_race_epoll_loop(
+    session:     const client::Session&,
+    epfd:        i64,
+    candidates:  const net::DnsCandidate[:],
+    fds:         i64[16]&,
+    mgr:         net::AttemptManager&,
+    eff_timeout: u32,
+    now_ms:      i64,
+    out_res:     DialResult&,
+) -> bool {
+    let max_cands = min(candidates.len, 16);
+    let start_ns = max(core::sim_now_ns(), 0);
+    let tmo_ms: i64 = if eff_timeout > 0 { eff_timeout } else { 5000 };
+    let deadline_ns = core::add_sat_i64(start_ns, core::mul_sat_i64(tmo_ms, 1000000));
+    let cad_ns = core::mul_sat_i64(max(mgr.effective_cad_ms, rfc::HE_ABSOLUTE_FLOOR_CAD_MS), 1000000);
+    var next_idx:   i64 = 0;
+    var active_cnt: i64 = 0;
+    var next_launch_ns = start_ns;
+    loop {
+        let cur_ns = max(core::sim_now_ns(), 0);
+        guard cur_ns < deadline_ns else { return false; }
+        if next_idx >= 0 && next_idx < max_cands && next_idx < candidates.len &&
+            (active_cnt == 0 || cur_ns >= next_launch_ns) {
+            let cand .= candidates[next_idx];
+            let imm_fd = launch_he_candidate_attempt(
+                session, epfd, cand, next_idx, fds, active_cnt, eff_timeout,
+            );
+            if imm_fd > 0 {
+                out_res.sock = imm_fd;
+                let _ = out_res.ip.try_set(cand.ip[..]);
+                return true;
+            }
+            next_idx += 1;
+            next_launch_ns = core::add_sat_i64(max(core::sim_now_ns(), 0), cad_ns);
+        }
+        guard active_cnt > 0 || next_idx < max_cands else { return false; }
+        var wake_ns = deadline_ns;
+        if next_idx < max_cands && next_launch_ns < wake_ns { wake_ns = next_launch_ns; }
+        let rem_ns = core::sub_sat_i64(wake_ns, max(core::sim_now_ns(), 0));
+        let wait_ms = min(max(div_euclid(rem_ns + 999999, 1000000), 1), 250) as i32;
+        let win_fd = poll_he_candidate_round(session, epfd, candidates, fds, active_cnt, wait_ms, out_res.ip);
+        if win_fd > 0 {
+            out_res.sock = win_fd;
+            return true;
+        }
+        tick_attempt_cadence(mgr, core::add_sat_i64(now_ms, rfc::HE_DEFAULT_CAD_MS));
+    }
+}
+
+fn race_ssrf_candidates_happy_eyeballs(
+    session:     const client::Session&,
+    candidates:  const net::DnsCandidate[:],
+    eff_timeout: u32,
+    now_ms:      i64,
+    out_res:     DialResult&,
+) -> bool, bool {
+    guard candidates.len > 0 else { return false, false; }
+    if candidates.len == 1 {
+        for &cand in candidates {
+            let sock = dial_session_tcp_ip(session, cand.ip[..], cand.port, eff_timeout);
+            guard sock > 0 else { return false, true; }
+            out_res.sock = sock;
+            let _ = out_res.ip.try_set(cand.ip[..]);
+            return true, true;
+        }
+    }
+    let epfd = net::epoll_create();
+    guard epfd >= 0 else { return false, false; }
+    var fds: i64[16] = [-1; 16];
+    defer {
+        for &fd in fds {
+            if fd > 0 {
+                let _ = net::epoll_del(epfd, fd);
+                net::fd_close(fd);
+                fd = -1;
+            }
+        }
+        net::epoll_close(epfd);
+    };
+    var mgr = net::new_attempt_manager();
+    mgr.start_attempt_race(candidates, now_ms);
+    let won = run_he_race_epoll_loop(session, epfd, candidates, fds, mgr, eff_timeout, now_ms, out_res);
+    return won, true;
+}
+
 fn dial_live_tcp_or_proxy(
     session:     const client::Session&,
     proxy_url:   const u8[:],
@@ -1033,21 +1395,37 @@ fn dial_live_tcp_or_proxy(
             session, proxy_url, proxy_chain.servers[0], host_str, port_num, candidates, eff_timeout, now_sec,
         );
     }
-    var mgr = net::new_attempt_manager();
-    mgr.start_attempt_race(candidates, now_ms);
+    var res = DialResult { .. };
+    let won, attempted = race_ssrf_candidates_happy_eyeballs(session, candidates, eff_timeout, now_ms, res);
+    if won {
+        return res, http::Error { .. };
+    }
+    if attempted {
+        return DialResult { .. }, http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "TCP connect failed");
+    }
+    if !session.ssrf_guard.enabled &&
+        !session.enable_dot &&
+        !session.enable_doh &&
+        session.local_bind_addr.len == 0 &&
+        session.ip_family == net::IpFamily.Auto &&
+        session.resolve_overrides.len == 0 {
+        var win_ip: u8[..64] = [];
+        let he_sock = net::tcp_connect_happy_eyeballs(host_str, port_num, win_ip, eff_timeout);
+        if he_sock > 0 {
+            let _ = net::tcp_set_nonblocking(he_sock, false);
+            apply_session_tcp_opts(session, he_sock, win_ip[..].contains_byte(':'));
+            res.sock = he_sock;
+            let _ = res.ip.try_set(win_ip[..]);
+            return res, http::Error { .. };
+        }
+    }
     for &cand in candidates {
         let sock = dial_session_tcp_ip(session, cand.ip[..], cand.port, eff_timeout);
         if sock > 0 {
-            if mgr.attempts.len > 0 {
-                let win_idx = mgr.attempts.len - 1;
-                let win_id = mgr.attempts[win_idx].attempt_id;
-                let _ = mgr.bind_winner_attempt(win_id, false);
-            }
-            var res = DialResult { sock: sock, .. };
+            res.sock = sock;
             let _ = res.ip.try_set(cand.ip[..]);
             return res, http::Error { .. };
         }
-        tick_attempt_cadence(mgr, now_ms);
     }
     return DialResult { .. }, http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "TCP connect failed");
 }
@@ -1065,28 +1443,16 @@ struct PooledDialSpec {
     now_ns:             i64         = 0,
 }
 
-fn establish_pooled_connection(
-    session:        client::Session&,
-    pool_key:       const net::PoolKey&,
-    proxy_chain:    const net::ProxyChain&,
-    dns_candidates: const net::DnsCandidate[:],
-    spec:           const PooledDialSpec&,
+fn register_dialed_socket_to_pool(
+    session:     client::Session&,
+    pool_key:    const net::PoolKey&,
+    proxy_chain: const net::ProxyChain&,
+    sock:        i64,
+    dial_ip:     const u8[:],
+    spec:        const PooledDialSpec&,
 ) -> i32, http::Error {
-    let dial_res, dial_err = dial_live_tcp_or_proxy(
-        session,
-        spec.proxy_url,
-        proxy_chain,
-        spec.host_str,
-        spec.port_num,
-        dns_candidates,
-        spec.connect_timeout_ms,
-        spec.now_sec,
-        spec.now_ms,
-    );
-    guard http::ok(dial_err) else { return -1, dial_err; }
-    let sock = dial_res.sock;
     if proxy_chain.is_direct {
-        let win_fam = if dial_res.ip[..].contains_byte(':') {
+        let win_fam = if dial_ip.contains_byte(':') {
             net::AddressFamily.IPv6
         } else {
             net::AddressFamily.IPv4
@@ -1114,10 +1480,52 @@ fn establish_pooled_connection(
     }
     let max_streams: i32 = if neg_proto == net::NegotiatedProtocol.Http2 { 100 } else { 1 };
     let conn_id = net::register_transport(
-        session.pool, pool_key, neg_proto, t, dial_res.ip[..], max_streams, spec.now_ns,
+        session.pool, pool_key, neg_proto, t, dial_ip, max_streams, spec.now_ns,
     );
     guard conn_id > 0 else {
+        t.close();
         return -1, http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "connection pool registration failed");
     }
     return conn_id, http::Error { .. };
+}
+
+fn establish_pooled_connection(
+    session:        client::Session&,
+    pool_key:       const net::PoolKey&,
+    proxy_chain:    const net::ProxyChain&,
+    dns_candidates: const net::DnsCandidate[:],
+    spec:           const PooledDialSpec&,
+) -> i32, http::Error {
+    let cap_connect_tls = spec.is_https && session.tls_handshake_timeout_ms <= 0 &&
+        session.connect_timeout_ms > 0 && spec.connect_timeout_ms > 0;
+    let conn_dl_ns = if cap_connect_tls {
+        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(spec.connect_timeout_ms, 1000000))
+    } else {
+        0
+    };
+    let dial_res, dial_err = dial_live_tcp_or_proxy(
+        session,
+        spec.proxy_url,
+        proxy_chain,
+        spec.host_str,
+        spec.port_num,
+        dns_candidates,
+        spec.connect_timeout_ms,
+        spec.now_sec,
+        spec.now_ms,
+    );
+    guard http::ok(dial_err) else { return -1, dial_err; }
+    var eff_spec = spec;
+    if cap_connect_tls {
+        let rem_ns = core::sub_sat_i64(conn_dl_ns, core::sim_now_ns());
+        guard rem_ns > 0 else {
+            net::fd_close(dial_res.sock);
+            return -1, http::make_error(rfc::STATUS_GATEWAY_TIMEOUT, "tls", "connect timeout exhausted before TLS");
+        }
+        let rem_ms = min(max(div_euclid(rem_ns, 1000000), 1), spec.connect_timeout_ms) as u32;
+        eff_spec.tls_timeout_ms = min(eff_spec.tls_timeout_ms, rem_ms);
+    }
+    return register_dialed_socket_to_pool(
+        session, pool_key, proxy_chain, dial_res.sock, dial_res.ip[..], eff_spec,
+    );
 }

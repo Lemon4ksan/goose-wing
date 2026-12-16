@@ -31,35 +31,44 @@ struct ProblemDetails {
 // Example:
 //   problem = ProblemDetails { status: 404, title: "Resource Not Found" }
 //   returns: {"type":"about:blank","status":404,"title":"Resource Not Found"}
-fn serialize_problem_details<B>(problem: const ProblemDetails&, out: B&) {
+fn serialize_problem_details<B>(problem: const ProblemDetails&, out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+
     let has_valid_status = problem.status >= 100 && problem.status <= 599;
     let eff_status = if has_valid_status { problem.status } else { 500 };
     let redact = problem.redact_5xx && eff_status >= 500;
 
-    out.append("{\"type\":");
+    guard out.try_append("{\"type\":") else { return false; }
     if problem.type_uri.len > 0 && !http_internal::is_unsafe_uri_scheme(problem.type_uri[..]) {
-        core::format_json_string(out, problem.type_uri[..]);
+        guard core::try_format_json_string(out, problem.type_uri[..]) else { return false; }
     } else {
-        out.append("\"about:blank\"");
+        guard out.try_append("\"about:blank\"") else { return false; }
     }
     if has_valid_status {
-        out.append(",\"status\":");
-        problem.status.format_i64_dec(out);
+        var st_buf: u8[..16] = [];
+        problem.status.format_i64_dec(st_buf);
+        guard out.try_append(",\"status\":") && out.try_append(st_buf[..]) else { return false; }
     }
-
     if problem.title.len > 0 {
-        out.append(",\"title\":");
-        core::format_json_string(out, problem.title[..]);
+        guard out.try_append(",\"title\":") && core::try_format_json_string(out, problem.title[..]) else {
+            return false;
+        }
     }
     if !redact && problem.detail.len > 0 {
-        out.append(",\"detail\":");
-        core::format_json_string(out, problem.detail[..]);
+        guard out.try_append(",\"detail\":") && core::try_format_json_string(out, problem.detail[..]) else {
+            return false;
+        }
     }
     if !redact && problem.instance.len > 0 && !http_internal::is_unsafe_uri_scheme(problem.instance[..]) {
-        out.append(",\"instance\":");
-        core::format_json_string(out, problem.instance[..]);
+        guard out.try_append(",\"instance\":") && core::try_format_json_string(out, problem.instance[..]) else {
+            return false;
+        }
     }
-    out.push('}');
+    guard out.try_push('}') else { return false; }
+    committed = true;
+    return true;
 }
 
 // Parses an RFC 9457 JSON problem details document into a typed ProblemDetails struct.
@@ -87,7 +96,7 @@ fn parse_problem_details(json_src: const u8[:], out: ProblemDetails&) -> bool {
 
     guard !field_err && json::finish(reader) else { return false; }
     if out.type_uri.len == 0 {
-        out.type_uri.append("about:blank");
+        guard out.type_uri.try_set("about:blank") else { return false; }
     }
     committed = true;
     return true;
@@ -99,7 +108,7 @@ fn new_problem_response(problem: const ProblemDetails&) -> Response {
     var res = Response { status_code: eff_status, .. };
     set_header(res, "Content-Type", rfc::MIME_PROBLEM_JSON);
     set_header(res, "X-Content-Type-Options", "nosniff");
-    serialize_problem_details(problem, res.body);
+    let _ = serialize_problem_details(problem, res.body);
     return res;
 }
 
@@ -109,7 +118,7 @@ fn write_problem_response(res: Response&, problem: const ProblemDetails&) {
     set_header(res, "Content-Type", rfc::MIME_PROBLEM_JSON);
     set_header(res, "X-Content-Type-Options", "nosniff");
     res.body.clear();
-    serialize_problem_details(problem, res.body);
+    let _ = serialize_problem_details(problem, res.body);
 }
 
 // Populates `res` in-place with an RFC 9457 problem response constructed from `status_code`, `title`, and `detail`.
@@ -198,56 +207,80 @@ fn is_valid_problem(vp: const ValidationProblem&) -> bool {
 //   vp = ValidationProblem { .. } (with 1 query error on "page")
 //   mode = ValidationDetailMode.Redacted
 //   out = {"type":"about:blank","status":422,"title":"Validation Failed"}
+inline fn try_append_validation_field_error<B>(
+    err:   const FieldValidationError&,
+    first: bool,
+    out:   B&,
+) -> bool {
+    if !first {
+        guard out.try_push(',') else { return false; }
+    }
+    guard out.try_append("{\"on\":\"") &&
+          out.try_append(location_wire_name(err.on)) &&
+          out.try_append("\",\"property\":") &&
+          core::try_format_json_string(out, err.property[..]) &&
+          out.try_append(",\"code\":") &&
+          core::try_format_json_string(out, err.code[..]) &&
+          out.try_append(",\"summary\":") &&
+          core::try_format_json_string(out, err.summary[..]) &&
+          out.try_push('}') else {
+        return false;
+    }
+    return true;
+}
+
 fn serialize_validation_problem<B>(
     vp:   const ValidationProblem&,
     out:  B&,
     mode: ValidationDetailMode = ValidationDetailMode.Detailed,
-) {
+) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+
     let st = if vp.problem.status >= 100 && vp.problem.status <= 599 { vp.problem.status } else { 422 };
     let redact = vp.problem.redact_5xx && st >= 500;
-    out.append("{\"type\":");
+    var st_buf: u8[..16] = [];
+    st.format_i64_dec(st_buf);
+
+    guard out.try_append("{\"type\":") else { return false; }
     if vp.problem.type_uri.len > 0 && !http_internal::is_unsafe_uri_scheme(vp.problem.type_uri[..]) {
-        core::format_json_string(out, vp.problem.type_uri[..]);
+        guard core::try_format_json_string(out, vp.problem.type_uri[..]) else { return false; }
     } else {
-        out.append("\"about:blank\"");
+        guard out.try_append("\"about:blank\"") else { return false; }
     }
-    out.append(",\"status\":");
-    st.format_i64_dec(out);
-    out.append(",\"title\":");
+    guard out.try_append(",\"status\":") && out.try_append(st_buf[..]) && out.try_append(",\"title\":") else {
+        return false;
+    }
     if vp.problem.title.len > 0 {
-        core::format_json_string(out, vp.problem.title[..]);
+        guard core::try_format_json_string(out, vp.problem.title[..]) else { return false; }
     } else {
-        out.append("\"Validation Failed\"");
+        guard out.try_append("\"Validation Failed\"") else { return false; }
     }
     if mode == ValidationDetailMode.Detailed && !redact && vp.problem.detail.len > 0 {
-        out.append(",\"detail\":");
-        core::format_json_string(out, vp.problem.detail[..]);
+        guard out.try_append(",\"detail\":") && core::try_format_json_string(out, vp.problem.detail[..]) else {
+            return false;
+        }
     }
     let has_safe_inst = vp.problem.instance.len > 0 && !http_internal::is_unsafe_uri_scheme(vp.problem.instance[..]);
     if !redact && has_safe_inst {
-        out.append(",\"instance\":");
-        core::format_json_string(out, vp.problem.instance[..]);
+        guard out.try_append(",\"instance\":") && core::try_format_json_string(out, vp.problem.instance[..]) else {
+            return false;
+        }
     }
     if mode == ValidationDetailMode.Detailed {
-        out.append(",\"errors\":[");
+        guard out.try_append(",\"errors\":[") else { return false; }
         for &err, idx in vp.errors {
-            if idx > 0 { out.push(','); }
-            out.append("{\"on\":\"");
-            out.append(location_wire_name(err.on));
-            out.append("\",\"property\":");
-            core::format_json_string(out, err.property[..]);
-            out.append(",\"code\":");
-            core::format_json_string(out, err.code[..]);
-            out.append(",\"summary\":");
-            core::format_json_string(out, err.summary[..]);
-            out.push('}');
+            guard try_append_validation_field_error(err, idx == 0, out) else { return false; }
         }
-        out.push(']');
+        guard out.try_push(']') else { return false; }
         if vp.overflowed {
-            out.append(",\"overflowed\":true");
+            guard out.try_append(",\"overflowed\":true") else { return false; }
         }
     }
-    out.push('}');
+    guard out.try_push('}') else { return false; }
+    committed = true;
+    return true;
 }
 
 // Populates `res` in-place with an RFC 9457 `application/problem+json` validation error response.
@@ -260,5 +293,5 @@ fn write_validation_problem_response(
     set_header(res, "Content-Type", rfc::MIME_PROBLEM_JSON);
     set_header(res, "X-Content-Type-Options", "nosniff");
     res.body.clear();
-    serialize_validation_problem(vp, res.body, mode);
+    let _ = serialize_validation_problem(vp, res.body, mode);
 }

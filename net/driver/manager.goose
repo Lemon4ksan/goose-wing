@@ -38,6 +38,84 @@ inline fn apply_driver_probe_spec(res: DriverProbeResult&, spec: DriverProbeSpec
     let _ = res.reason.try_set(if res.available { spec.ok_msg } else { spec.fail_msg });
 }
 
+inline fn probe_uring_spec(plat: TargetPlatform, host: TargetPlatform, res: DriverProbeResult&) {
+    let supp = plat == TargetPlatform.Linux;
+    let on_host = supp && host == TargetPlatform.Linux;
+    var caps = CAP_RING_COMPLETION | CAP_ZERO_COPY | CAP_BATCH_IO |
+        CAP_DIRECT_DESCRIPTORS | CAP_MULTISHOT_RECV;
+    if supp && (!on_host || smartnic_probe_ktls()) {
+        caps |= CAP_NIC_TLS_OFFLOAD;
+    }
+    apply_driver_probe_spec(res, DriverProbeSpec {
+        supported:  supp,
+        on_host:    on_host,
+        probe_code: if on_host { native_uring_probe() } else { ERR_SUCCESS },
+        caps:       caps,
+        ok_msg:     "Linux io_uring active via kernel submission/completion ring queues",
+        fail_msg:   "Linux io_uring probe failed on current kernel",
+        unsup_msg:  "io_uring requires Linux 6.1+ kernel (io_uring_queue_init)",
+    });
+}
+
+inline fn probe_smartnic_spec(plat: TargetPlatform, host: TargetPlatform, res: DriverProbeResult&) {
+    let supp = plat == TargetPlatform.Linux;
+    let on_host = supp && host == TargetPlatform.Linux;
+    let hw_offload = on_host && smartnic_has_device_offload();
+    let ok_label = if hw_offload {
+        "SmartNIC hardware kTLS offload active (TLS_OFFLOAD_DEVICE)"
+    } else {
+        "Linux kTLS (TCP_ULP)"
+    };
+    apply_driver_probe_spec(res, DriverProbeSpec {
+        supported:  supp,
+        on_host:    on_host,
+        probe_code: if on_host { native_smartnic_probe() } else { ERR_SUCCESS },
+        caps:       CAP_ZERO_COPY | CAP_NIC_TLS_OFFLOAD,
+        ok_msg:     ok_label,
+        fail_msg:   "SmartNIC / kTLS probe failed on current Linux host",
+        unsup_msg:  "SmartNIC kTLS offload is only supported on Linux 4.17+ (TCP_ULP / TLS_OFFLOAD_DEVICE)",
+    });
+}
+
+inline fn probe_linux_driver_spec(
+    kind: TransportDriverKind,
+    plat: TargetPlatform,
+    host: TargetPlatform,
+    res:  DriverProbeResult&,
+) {
+    let supp = plat == TargetPlatform.Linux;
+    let on_host = supp && host == TargetPlatform.Linux;
+    if kind == TransportDriverKind.IoUring {
+        probe_uring_spec(plat, host, res);
+        return;
+    }
+    if kind == TransportDriverKind.AfXdp {
+        apply_driver_probe_spec(res, DriverProbeSpec {
+            supported:  supp,
+            on_host:    on_host,
+            probe_code: if on_host { native_af_xdp_probe() } else { ERR_SUCCESS },
+            caps:       CAP_KERNEL_BYPASS | CAP_ZERO_COPY | CAP_PAGE_LOCKED_BUFFERS | CAP_AF_XDP_UMEM,
+            ok_msg:     "Linux AF_XDP (XSK) active via zero-copy UMEM ring buffer",
+            fail_msg:   "Linux AF_XDP probe failed on current kernel",
+            unsup_msg:  "AF_XDP is only supported on Linux 5.4+ (linux/if_xdp.h)",
+        });
+        return;
+    }
+    if kind == TransportDriverKind.Dpdk {
+        apply_driver_probe_spec(res, DriverProbeSpec {
+            supported:  supp,
+            on_host:    on_host,
+            probe_code: if on_host { native_dpdk_probe() } else { ERR_SUCCESS },
+            caps:       CAP_KERNEL_BYPASS | CAP_ZERO_COPY | CAP_BATCH_IO | CAP_DPDK_PMD,
+            ok_msg:     "DPDK Poll Mode Driver active via direct PCIe BAR mapping",
+            fail_msg:   "DPDK Poll Mode Driver probe failed on current Linux host",
+            unsup_msg:  "DPDK Poll Mode Driver requires Linux VFIO/UIO PCIe BAR mapping",
+        });
+        return;
+    }
+    probe_smartnic_spec(plat, host, res);
+}
+
 // Probes availability and capabilities of a driver on a specific target platform
 fn probe_transport_driver_for_platform(kind: TransportDriverKind, plat: TargetPlatform) -> DriverProbeResult {
     let effective_kind = if kind == TransportDriverKind.Auto {
@@ -72,24 +150,6 @@ fn probe_transport_driver_for_platform(kind: TransportDriverKind, plat: TargetPl
         });
         return res;
     }
-    if effective_kind == TransportDriverKind.IoUring {
-        let on_host = plat == TargetPlatform.Linux && host == TargetPlatform.Linux;
-        var caps = CAP_RING_COMPLETION | CAP_ZERO_COPY | CAP_BATCH_IO |
-            CAP_DIRECT_DESCRIPTORS | CAP_MULTISHOT_RECV;
-        if plat == TargetPlatform.Linux && (!on_host || smartnic_probe_ktls()) {
-            caps |= CAP_NIC_TLS_OFFLOAD;
-        }
-        apply_driver_probe_spec(res, DriverProbeSpec {
-            supported:  plat == TargetPlatform.Linux,
-            on_host:    on_host,
-            probe_code: if on_host { native_uring_probe() } else { ERR_SUCCESS },
-            caps:       caps,
-            ok_msg:     "Linux io_uring active via kernel submission/completion ring queues",
-            fail_msg:   "Linux io_uring probe failed on current kernel",
-            unsup_msg:  "io_uring requires Linux 6.1+ kernel (io_uring_queue_init)",
-        });
-        return res;
-    }
     if effective_kind == TransportDriverKind.Kqueue {
         let on_host = plat == TargetPlatform.Darwin && host == TargetPlatform.Darwin;
         apply_driver_probe_spec(res, DriverProbeSpec {
@@ -103,45 +163,7 @@ fn probe_transport_driver_for_platform(kind: TransportDriverKind, plat: TargetPl
         });
         return res;
     }
-    if effective_kind == TransportDriverKind.AfXdp {
-        let on_host = plat == TargetPlatform.Linux && host == TargetPlatform.Linux;
-        apply_driver_probe_spec(res, DriverProbeSpec {
-            supported:  plat == TargetPlatform.Linux,
-            on_host:    on_host,
-            probe_code: if on_host { native_af_xdp_probe() } else { ERR_SUCCESS },
-            caps:       CAP_KERNEL_BYPASS | CAP_ZERO_COPY | CAP_PAGE_LOCKED_BUFFERS | CAP_AF_XDP_UMEM,
-            ok_msg:     "Linux AF_XDP (XSK) active via zero-copy UMEM ring buffer",
-            fail_msg:   "Linux AF_XDP probe failed on current kernel",
-            unsup_msg:  "AF_XDP is only supported on Linux 5.4+ (linux/if_xdp.h)",
-        });
-        return res;
-    }
-    if effective_kind == TransportDriverKind.Dpdk {
-        let on_host = plat == TargetPlatform.Linux && host == TargetPlatform.Linux;
-        apply_driver_probe_spec(res, DriverProbeSpec {
-            supported:  plat == TargetPlatform.Linux,
-            on_host:    on_host,
-            probe_code: if on_host { native_dpdk_probe() } else { ERR_SUCCESS },
-            caps:       CAP_KERNEL_BYPASS | CAP_ZERO_COPY | CAP_BATCH_IO | CAP_DPDK_PMD,
-            ok_msg:     "DPDK Poll Mode Driver active via direct PCIe BAR mapping",
-            fail_msg:   "DPDK Poll Mode Driver probe failed on current Linux host",
-            unsup_msg:  "DPDK Poll Mode Driver requires Linux VFIO/UIO PCIe BAR mapping",
-        });
-        return res;
-    }
-    if effective_kind == TransportDriverKind.SmartNicOffload {
-        let supp = plat == TargetPlatform.Linux || plat == TargetPlatform.Windows;
-        let on_host = supp && (host == TargetPlatform.Linux || host == TargetPlatform.Windows);
-        apply_driver_probe_spec(res, DriverProbeSpec {
-            supported:  supp,
-            on_host:    on_host,
-            probe_code: if on_host { native_smartnic_probe() } else { ERR_SUCCESS },
-            caps:       CAP_ZERO_COPY | CAP_NIC_TLS_OFFLOAD,
-            ok_msg:     "SmartNIC hardware kTLS offload active (Mellanox ConnectX / BlueField / Windows Chimney)",
-            fail_msg:   "SmartNIC probe failed or no compatible hardware offload found",
-            unsup_msg:  "SmartNIC kTLS offload is only supported on Linux 4.17+ / Windows Server",
-        });
-    }
+    probe_linux_driver_spec(effective_kind, plat, host, res);
     return res;
 }
 

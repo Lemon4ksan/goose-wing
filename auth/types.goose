@@ -38,6 +38,16 @@ enum DevicePollStatus {
     TransportError,
 }
 
+struct DeviceTokenResponse {
+    status:        DevicePollStatus = DevicePollStatus.TransportError,
+    access_token:  u8[..4096]       = [],
+    token_type:    u8[..32]         = [],
+    expires_in:    i64              = -1,
+    refresh_token: u8[..4096]       = [],
+    scope:         u8[..256]        = [],
+    error:         u8[..64]         = [],
+}
+
 // ---- HTTP Digest Access Authentication (RFC 7616) ------------------------
 
 struct DigestChallenge {
@@ -56,6 +66,30 @@ struct DigestChallenge {
 struct DigestCredentials {
     username: u8[..128] = [],
     password: u8[..128] = [],
+}
+
+struct DigestAuthorization {
+    username:  u8[..128] = [],
+    realm:     u8[..128] = [],
+    nonce:     u8[..128] = [],
+    uri:       u8[..512] = [],
+    response:  u8[..64]  = [],
+    algorithm: u8[..32]  = "MD5",
+    qop:       u8[..32]  = [],
+    nc:        u8[..16]  = [],
+    cnonce:    u8[..128] = [],
+    opaque:    u8[..128] = [],
+    userhash:  bool      = false,
+    valid:     bool      = false,
+}
+
+struct DigestAuthInfo {
+    nextnonce: u8[..128] = [],
+    qop:       u8[..32]  = [],
+    rspauth:   u8[..64]  = [],
+    cnonce:    u8[..128] = [],
+    nc:        u8[..16]  = [],
+    valid:     bool      = false,
 }
 
 // ---- OAuth 2.0 PKCE (RFC 7636) -------------------------------------------
@@ -92,9 +126,9 @@ struct IntrospectionResponse {
 // ---- JSON Web Tokens & Signatures (RFC 7515 / RFC 7519 / RFC 8725) -------
 
 const DEFAULT_JWT_LEEWAY_SECONDS: i64 = 60;
-const MAX_JWT_TOKEN_LEN:          i64 = 8192;
+const MAX_JWT_TOKEN_LEN:          i64 = 16384;
 const MAX_JWT_HEADER_PART_LEN:    i64 = 1365;
-const MAX_JWT_CLAIMS_PART_LEN:    i64 = 2730;
+const MAX_JWT_CLAIMS_PART_LEN:    i64 = 8192;
 
 enum JwtAlg {
     Unspecified, // Omitted in key/options (RFC 7517 §4.4)
@@ -104,8 +138,13 @@ enum JwtAlg {
     HS512,       // HMAC using SHA-512
     EdDSA,       // Ed25519 digital signature (RFC 8037 Section 3.1)
     ES256,       // ECDSA using P-256 and SHA-256 (RFC 7518 Section 3.4)
+    ES384,       // ECDSA using P-384 and SHA-384 (RFC 7518 Section 3.4)
     RS256,       // RSASSA-PKCS1-v1_5 using SHA-256 (RFC 7518 Section 3.3)
+    RS384,       // RSASSA-PKCS1-v1_5 using SHA-384 (RFC 7518 Section 3.3)
+    RS512,       // RSASSA-PKCS1-v1_5 using SHA-512 (RFC 7518 Section 3.3)
     PS256,       // RSASSA-PSS using SHA-256 and MGF1 with SHA-256 (RFC 7518 Section 3.5)
+    PS384,       // RSASSA-PSS using SHA-384 and MGF1 with SHA-384 (RFC 7518 Section 3.5)
+    PS512,       // RSASSA-PSS using SHA-512 and MGF1 with SHA-512 (RFC 7518 Section 3.5)
     Unknown,     // Unsupported or unrecognized algorithm (RFC 7515 §4.1.1)
 }
 
@@ -162,7 +201,7 @@ struct JwtClaims {
     iat:           i64                = -1,
     cnf_jkt:       u8[..128]          = [],
     custom_claims: JwtClaimItem[..16] = [],
-    raw_payload:   u8[..2048]         = [],
+    raw_payload:   u8[..8192]         = [],
 }
 
 struct JwtValidationOptions {
@@ -180,6 +219,21 @@ struct JwtValidationOptions {
     require_nbf:               bool           = false,
     allow_none_alg:            bool           = false, // RFC 8725 §3.1: Strictly false by default
     validate_aud_when_present: bool           = true,  // RFC 7519 §4.1.3: Reject non-empty aud when unconfigured
+}
+
+// ---- JSON Web Encryption (RFC 7516 / RFC 7518) ---------------------------
+
+struct JweHeader {
+    alg:     u8[..16]  = [],
+    enc:     u8[..16]  = [],
+    kid:     u8[..64]  = [],
+    apu:     u8[..128] = [],
+    apv:     u8[..128] = [],
+    epk_kty: u8[..8]   = [],
+    epk_crv: u8[..16]  = [],
+    epk_x:   u8[..96]  = [],
+    epk_y:   u8[..96]  = [],
+    has_epk: bool      = false,
 }
 
 // ---- JSON Web Keys & Key Sets (RFC 7517 / RFC 7518 / RFC 8037) -----------
@@ -215,20 +269,20 @@ struct JwksKey {
 }
 
 struct Jwks {
-    keys: JwksKey[..16] = [],
+    keys: JwksKey[..64] = [],
 }
 
 // ---- OAuth 2.0 DPoP (RFC 9449) -------------------------------------------
 
 struct DPoPClaims {
-    jti:     u8[..512] = [],
-    htm:     u8[..16]  = [],
-    htu:     u8[..256] = [],
-    iat:     i64       = -1,
-    nonce:   u8[..512] = [],
-    ath:     u8[..64]  = [],
-    jkt:     u8[..64]  = [],
-    has_iat: bool      = false,
+    jti:     u8[..512]  = [],
+    htm:     u8[..16]   = [],
+    htu:     u8[..2048] = [],
+    iat:     i64        = -1,
+    nonce:   u8[..512]  = [],
+    ath:     u8[..64]   = [],
+    jkt:     u8[..64]   = [],
+    has_iat: bool       = false,
 }
 
 struct DPoPJwkInfo {
@@ -238,17 +292,20 @@ struct DPoPJwkInfo {
     kty:             u8[..8]   = [],
     alg:             u8[..16]  = [],
     crv:             u8[..16]  = [],
-    x:               u8[..64]  = [],
-    y:               u8[..64]  = [],
+    x:               u8[..96]  = [],
+    y:               u8[..96]  = [],
     n:               u8[..768] = [],
     e:               u8[..16]  = [],
 }
 
 struct DPoPJtiEntry {
+    jkt_hash:       u8[32] = [0; 32],
     jti_hash:       u8[32] = [0; 32],
     expires_at_sec: i64    = 0,
+    last_used_seq:  u64    = 0,
 }
 
 struct DPoPReplayCache {
-    entries: DPoPJtiEntry[..1024] = [],
+    entries:  DPoPJtiEntry[..1024] = [],
+    next_seq: u64                  = 0,
 }

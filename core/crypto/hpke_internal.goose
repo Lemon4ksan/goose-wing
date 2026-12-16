@@ -41,20 +41,23 @@ fn hpke_labeled_extract(
     salt:     const u8[:],
     label:    const u8[:],
     ikm:      const u8[:],
-) -> u8[32] {
+) -> u8[32], bool {
     var labeled_ikm: u8[..4096] = [];
     let needed = add_sat_i64(7, add_sat_i64(suite_id.len, add_sat_i64(label.len, ikm.len)));
     guard needed <= labeled_ikm.cap else {
-        return [0; 32];
+        return [0; 32], false;
     }
-    labeled_ikm.append("HPKE-v1");
-    labeled_ikm.append(suite_id);
-    labeled_ikm.append(label);
-    labeled_ikm.append(ikm);
+    guard labeled_ikm.try_append("HPKE-v1")
+        && labeled_ikm.try_append(suite_id)
+        && labeled_ikm.try_append(label)
+        && labeled_ikm.try_append(ikm) else {
+        secure_zeroize_slice(labeled_ikm[..]);
+        return [0; 32], false;
+    }
 
     let prk = hkdf_extract(salt, labeled_ikm[..]);
     secure_zeroize_slice(labeled_ikm[..]);
-    return prk;
+    return prk, true;
 }
 
 inline fn is_valid_hpke_aead(aead_id: u16) -> bool {
@@ -74,8 +77,9 @@ fn derive_kem_shared_secret(
     var kem_context: u8[64] = [0; 64];
     ct_copy_bytes(kem_context[..32], enc[..]);
     ct_copy_bytes(kem_context[32..], pkR[..]);
-    var eae_prk = hpke_labeled_extract(kem_suite_id, [], "eae_prk", dh[..]);
+    var eae_prk, ok_eae = hpke_labeled_extract(kem_suite_id, [], "eae_prk", dh[..]);
     defer secure_zeroize_32(eae_prk);
+    guard ok_eae else { return false; }
     return hpke_labeled_expand(
         kem_suite_id,
         eae_prk[..],
@@ -136,16 +140,19 @@ fn hpke_key_schedule_base(
     defer if !committed { zeroize_hpke_context(out_ctx); };
 
     let hpke_suite_id = build_hpke_suite_id(kem_id, kdf_id, aead_id);
-    let psk_id_hash = hpke_labeled_extract(hpke_suite_id[..], [], "psk_id_hash", []);
-    let info_hash = hpke_labeled_extract(hpke_suite_id[..], [], "info_hash", info);
+    let psk_id_hash, ok_psk = hpke_labeled_extract(hpke_suite_id[..], [], "psk_id_hash", []);
+    guard ok_psk else { return false; }
+    let info_hash, ok_info = hpke_labeled_extract(hpke_suite_id[..], [], "info_hash", info);
+    guard ok_info else { return false; }
 
     var ks_context: u8[65] = [0; 65];
     ks_context[0] = HPKE_MODE_BASE;
     ct_copy_bytes(ks_context[1..33], psk_id_hash[..]);
     ct_copy_bytes(ks_context[33..65], info_hash[..]);
 
-    var secret = hpke_labeled_extract(hpke_suite_id[..], shared_secret[..], "secret", []);
+    var secret, ok_sec = hpke_labeled_extract(hpke_suite_id[..], shared_secret[..], "secret", []);
     defer secure_zeroize_32(secret);
+    guard ok_sec else { return false; }
 
     var key_len:   u16 = 0;
     var nonce_len: u16 = 0;

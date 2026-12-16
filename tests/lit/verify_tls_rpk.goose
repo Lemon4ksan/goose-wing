@@ -96,11 +96,11 @@ fn test_client_sni_omission_and_rpk_ch() {
     let cli_seed: u8[32] = [0x12; 32];
     make_ed25519_spki(cli_seed, spki);
     var cfg = tls::ClientHandshakeConfig {
+        client_priv_seed: cli_seed,
+        sni_mode:         tls::TlsSniMode.Omit,
         server_cert_type: tls::CertificateType.RawPublicKey,
         client_cert_type: tls::CertificateType.RawPublicKey,
-        sni_mode:         tls::TlsSniMode.Omit,
         verify_mode:      tls::QuicClientVerifyMode.VerifyRawPublicKeyAny,
-        client_priv_seed: cli_seed,
         ..
     };
     assert(cfg.server_name.try_set("hidden.iroh.invalid"));
@@ -348,11 +348,11 @@ fn test_mutual_rpk_handshake_fragmented() {
     make_ed25519_spki(cli_seed, cli_spki);
 
     var cfg = tls::ClientHandshakeConfig {
+        client_priv_seed: cli_seed,
+        sni_mode:         tls::TlsSniMode.Omit,
         server_cert_type: tls::CertificateType.RawPublicKey,
         client_cert_type: tls::CertificateType.RawPublicKey,
-        sni_mode:         tls::TlsSniMode.Omit,
         verify_mode:      tls::QuicClientVerifyMode.VerifyRawPublicKeyMatch,
-        client_priv_seed: cli_seed,
         ..
     };
     assert(cfg.client_cert_der.try_set(cli_spki[..]));
@@ -384,8 +384,8 @@ fn test_mutual_rpk_handshake_fragmented() {
     assert(tls::quic_tls_server_negotiated_alpn(srv)[..] == "iroh/p2p");
     let got_srv_spki = tls::quic_tls_client_peer_spki(cli);
     let got_cli_spki = tls::quic_tls_server_peer_spki(srv);
-    assert(got_srv_spki.len == 44 && core::ct_eq_bytes(got_srv_spki, srv_spki[..]));
-    assert(got_cli_spki.len == 44 && core::ct_eq_bytes(got_cli_spki, cli_spki[..]));
+    assert(got_srv_spki.len == 44 && core::ct_eq_bytes(got_srv_spki[..], srv_spki[..]));
+    assert(got_cli_spki.len == 44 && core::ct_eq_bytes(got_cli_spki[..], cli_spki[..]));
 
     var c_hs = tls::QuicTlsSecrets { .. };
     var c_app = tls::QuicTlsSecrets { .. };
@@ -415,11 +415,11 @@ fn test_rpk_negative_mutual_auth_alerts() {
 
     // 1. Client expected_peer_spki mismatch -> BadCertificate before emitting client Cert/Finished
     var bad_cfg = tls::ClientHandshakeConfig {
+        client_priv_seed: cli_seed,
+        sni_mode:         tls::TlsSniMode.Omit,
         server_cert_type: tls::CertificateType.RawPublicKey,
         client_cert_type: tls::CertificateType.RawPublicKey,
-        sni_mode:         tls::TlsSniMode.Omit,
         verify_mode:      tls::QuicClientVerifyMode.VerifyRawPublicKeyMatch,
-        client_priv_seed: cli_seed,
         ..
     };
     assert(bad_cfg.client_cert_der.try_set(cli_spki[..]));
@@ -558,8 +558,8 @@ fn test_rpk_audit_regressions() {
 
     // 1. Fail-closed: RPK with default VerifyTrustAndSan must be rejected at client open
     var bad_cfg = tls::ClientHandshakeConfig {
-        server_cert_type: tls::CertificateType.RawPublicKey,
         sni_mode:         tls::TlsSniMode.Omit,
+        server_cert_type: tls::CertificateType.RawPublicKey,
         ..
     };
     assert(bad_cfg.expected_peer_spki.try_set(srv_spki[..]));
@@ -568,11 +568,11 @@ fn test_rpk_audit_regressions() {
 
     // 2. Non-empty CertificateEntry.extensions on RPK Certificate -> UnsupportedExtension
     var cfg_ok = tls::ClientHandshakeConfig {
+        client_priv_seed: cli_seed,
+        sni_mode:         tls::TlsSniMode.Omit,
         server_cert_type: tls::CertificateType.RawPublicKey,
         client_cert_type: tls::CertificateType.RawPublicKey,
-        sni_mode:         tls::TlsSniMode.Omit,
         verify_mode:      tls::QuicClientVerifyMode.VerifyRawPublicKeyMatch,
-        client_priv_seed: cli_seed,
         ..
     };
     assert(cfg_ok.client_cert_der.try_set(cli_spki[..]));

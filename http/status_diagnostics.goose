@@ -20,6 +20,7 @@ struct CacheStatusEntry {
     fwd:        u8[..32]  = [],
     fwd_status: i32       = 0,
     ttl:        i64       = 0,
+    has_ttl:    bool      = false,
     stored:     bool      = false,
     collapsed:  bool      = false,
     key:        u8[..128] = [],
@@ -58,15 +59,16 @@ fn parse_single_cache_status_entry(raw: const u8[:], idx: i64&, out_entry: Cache
     guard idx >= 0 && idx < raw.len else { return false; }
 
     out_entry = CacheStatusEntry { .. };
-    let name, name_ok = http_internal::read_status_target_name(raw, idx);
-    guard name_ok && out_entry.cache_name.try_append(name) else { return false; }
+    guard http_internal::read_status_target_name_into(raw, idx, out_entry.cache_name) else { return false; }
 
     loop {
         let cur = idx;
         guard cur >= 0 && cur < raw.len && raw[cur] != ',' else { break; }
-        let p_name, p_val, ok = http_internal::read_status_param(raw, idx);
+        let p_name, p_val, is_quoted, ok = http_internal::read_status_param(raw, idx);
         guard ok else { return false; }
-        guard http_internal::apply_cache_status_param(out_entry, p_name, p_val) else { return false; }
+        guard http_internal::apply_cache_status_param(out_entry, p_name, p_val, is_quoted) else {
+            return false;
+        }
     }
     committed = true;
     return true;
@@ -132,15 +134,16 @@ fn parse_single_proxy_status_entry(raw: const u8[:], idx: i64&, out_entry: Proxy
     guard idx >= 0 && idx < raw.len else { return false; }
 
     out_entry = ProxyStatusEntry { .. };
-    let name, name_ok = http_internal::read_status_target_name(raw, idx);
-    guard name_ok && out_entry.proxy_name.try_append(name) else { return false; }
+    guard http_internal::read_status_target_name_into(raw, idx, out_entry.proxy_name) else { return false; }
 
     loop {
         let cur = idx;
         guard cur >= 0 && cur < raw.len && raw[cur] != ',' else { break; }
-        let p_name, p_val, ok = http_internal::read_status_param(raw, idx);
+        let p_name, p_val, is_quoted, ok = http_internal::read_status_param(raw, idx);
         guard ok else { return false; }
-        guard http_internal::apply_proxy_status_param(out_entry, p_name, p_val) else { return false; }
+        guard http_internal::apply_proxy_status_param(out_entry, p_name, p_val, is_quoted) else {
+            return false;
+        }
     }
     committed = true;
     return true;

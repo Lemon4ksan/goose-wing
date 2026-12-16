@@ -123,7 +123,7 @@ fn execute_bound_ingress_stage_verdict<UserStage>(
         return server::on_server_custom_slot(user_stage, b.stage_id, b.param_slot, cfg, req, sctx, res);
     }
     match b.stage_id {
-        wire::STAGE_ID_SRV_IN_EXPECT_100 => { return stage_server_expect_100(req, res); },
+        wire::STAGE_ID_SRV_IN_EXPECT_100 => { return stage_server_expect_100(req, res, sctx); },
         wire::STAGE_ID_SRV_IN_EDGE_FILTER => {
             return stage_server_edge_filter(cfg.edge_filter, req, res, ext.canon_url[..]);
         },
@@ -264,7 +264,7 @@ fn dispatch_ingress_pipeline<UserStage>(
     // Stage: Expect 100-continue validation (RFC 9110 Section 10.1.1)
     if (mask & server::STAGE_INGRESS_EXPECT_100) != 0 {
         let out, term = map_bound_stage_verdict(
-            wire::STAGE_ID_SRV_IN_EXPECT_100, stage_server_expect_100(req, res), res,
+            wire::STAGE_ID_SRV_IN_EXPECT_100, stage_server_expect_100(req, res, sctx), res,
         );
         guard !term else { return out, true; }
     }
@@ -362,12 +362,12 @@ fn apply_route_payload(cfg: const server::ServerPipelineConfig&, handler_id: i32
     let _ = get_static_route_payload(cfg.router, handler_id, res);
 }
 
-fn try_serve_route_cache_hit(
+fn try_serve_route_cache_hit<F>(
     cfg:    server::ServerPipelineConfig&,
     req:    const http::Request&,
     now_ns: u64,
     res:    http::Response&,
-    f:      const RouteMatchFound&,
+    f:      const F&,
     e_idx:  i64,
 ) -> bool {
     guard e_idx >= 0 && e_idx < cfg.ext_pool.slots.len else { return false; }
@@ -384,13 +384,13 @@ fn try_serve_route_cache_hit(
     return match c_v { ShortCircuit _ => true, _ => false };
 }
 
-fn execute_found_route_handler<UserStage>(
+fn execute_found_route_handler<UserStage, F>(
     cfg:          server::ServerPipelineConfig&,
     req:          const http::Request&,
     now_ns:       u64,
     res:          http::Response&,
     out_future:   server_internal::InlineHandlerFuture&,
-    f:            const RouteMatchFound&,
+    f:            const F&,
     ext_slot_idx: i32,
     sctx:         server::ServerStageCtx&,
     user_stage:   UserStage&,
@@ -405,12 +405,13 @@ fn execute_found_route_handler<UserStage>(
         return server::PipelineOutcome.CsrfRejected;
     }
     if try_serve_route_cache_hit(cfg, req, now_ns, res, f, e_idx) {
+        out_future = server_internal::new_inline_handler_future(f.handler_id as u16);
+        server_internal::complete_inline_future(out_future);
         return server::PipelineOutcome.Handled;
     }
 
     let _prof_h = server_prof::lit_prof_enter("stage.handler");
     out_future = server_internal::new_inline_handler_future(f.handler_id as u16);
-    server_internal::poll_future(out_future);
 
     res.status_code = 0;
     sctx.is_pending = false;
@@ -434,6 +435,7 @@ fn execute_found_route_handler<UserStage>(
         cfg.route_cache.is_updating = false;
         return server::PipelineOutcome.Pending;
     }
+    server_internal::complete_inline_future(out_future);
 
     if res.status_code == 0 {
         res.status_code = rfc::STATUS_OK;
@@ -473,6 +475,11 @@ fn dispatch_matched_route<UserStage>(
             );
             http::set_header(res, rfc::HEADER_ALLOW, mna.allow_header[..]);
             return server::PipelineOutcome.MethodNotAllowed;
+        },
+        OptionsStar opt => {
+            res.status_code = rfc::STATUS_OK;
+            http::set_header(res, rfc::HEADER_ALLOW, opt.allow_header[..]);
+            return server::PipelineOutcome.Handled;
         },
         Found f => {
             return execute_found_route_handler(

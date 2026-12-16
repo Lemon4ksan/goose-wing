@@ -307,6 +307,7 @@ fn encode_single_hpack_map_entry<B>(
     headers:     const http::HeaderMap&,
     e:           const http::HeaderEntry&,
     kind:        WireHeaderSectionKind,
+    lower_name:  u8[>..]&,
     out:         B&,
     use_huffman: bool,
 ) -> bool {
@@ -315,8 +316,8 @@ fn encode_single_hpack_map_entry<B>(
     if should_skip_h2_entry(headers, raw_name, val, kind) {
         return true;
     }
-    var lower_name: u8[..256] = [];
-    guard raw_name.len > 0 && raw_name.len <= lower_name.cap else { return false; }
+    guard raw_name.len > 0 && raw_name.len <= 65535 else { return false; }
+    lower_name.clear();
     raw_name.to_lower_ascii(lower_name);
     if kind == WireHeaderSectionKind.Trailer && is_forbidden_h2_trailer_field(lower_name[..]) {
         return false;
@@ -362,8 +363,9 @@ fn encode_hpack_from_map<B>(
         WireHeaderSectionKind.Request
     };
 
+    var lower_name: u8[>..] = [];
     for &e in headers.entries {
-        guard encode_single_hpack_map_entry(dt, headers, e, kind, out, use_huffman) else {
+        guard encode_single_hpack_map_entry(dt, headers, e, kind, lower_name, out, use_huffman) else {
             return false;
         }
     }
@@ -605,7 +607,7 @@ fn make_h2_request_pseudo(
 //   let pseudo, ok = wire::make_h2_response_pseudo(200);
 //   returns: WireH2PseudoHeaders { status: 200, has_status: true, .. }, ok = true
 fn make_h2_response_pseudo(status: i32) -> WireH2PseudoHeaders, bool {
-    guard status >= 100 && status <= 599 else { return WireH2PseudoHeaders {}, false; }
+    guard status >= 100 && status <= 599 && status != 101 else { return WireH2PseudoHeaders {}, false; }
     return WireH2PseudoHeaders { status: status, has_status: true, .. }, true;
 }
 

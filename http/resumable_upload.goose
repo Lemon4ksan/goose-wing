@@ -16,12 +16,17 @@ namespace rfc = wing_rfc;
 
 // ---- Resumable Uploads Constants (draft-14) -------------------------------
 
+const HEADER_UPLOAD_LENGTH:               const u8[:] = "Upload-Length";
+const STATUS_UPLOAD_RESUMPTION_SUPPORTED: i32         = 104;
+
 struct ResumableUploadState {
-    upload_url: u8[..512] = [],
-    total_size: i64       = 0,
-    offset:     i64       = 0,
-    complete:   bool      = false,
-    chunk_size: i64       = 65536,
+    upload_url:      u8[..2048] = [],
+    total_size:      i64        = 0,
+    offset:          i64        = 0,
+    complete:        bool       = false,
+    chunk_size:      i64        = 65536,
+    conflict:        bool       = false,
+    interrupted_104: bool       = false,
 }
 
 // Initializes a resumable upload session
@@ -63,10 +68,11 @@ fn parse_upload_boolean(val: const u8[:]) -> bool, bool {
 
 // Formats a POST request to initiate a resumable upload resource
 fn format_upload_creation_request(
-    req:         Request&,
-    endpoint:    const u8[:],
-    first_chunk: const u8[:],
-    is_complete: bool,
+    req:           Request&,
+    endpoint:      const u8[:],
+    first_chunk:   const u8[:],
+    is_complete:   bool,
+    upload_length: i64 = -1,
 ) -> bool {
     guard req.method.try_set("POST") && req.url.try_set(endpoint) else {
         req.url.clear();
@@ -75,6 +81,12 @@ fn format_upload_creation_request(
 
     // Upload-Complete: ?0 or ?1
     set_header(req, rfc::HEADER_UPLOAD_COMPLETE, if is_complete { "?1" } else { "?0" });
+
+    if upload_length >= 0 {
+        var len_buf: u8[..32] = [];
+        upload_length.format_i64_dec(len_buf);
+        set_header(req, HEADER_UPLOAD_LENGTH, len_buf[..]);
+    }
 
     if first_chunk.len > 0 {
         set_header(req, "Content-Type", rfc::MIME_PARTIAL_UPLOAD);
@@ -85,15 +97,17 @@ fn format_upload_creation_request(
 }
 
 struct UploadResponseFields {
-    valid:        bool      = false,
-    has_loc:      bool      = false,
-    found_offset: bool      = false,
-    offset:       i64       = 0,
-    complete:     bool      = false,
-    loc:          u8[..512] = [],
+    valid:         bool       = false,
+    has_loc:       bool       = false,
+    found_offset:  bool       = false,
+    has_length:    bool       = false,
+    offset:        i64        = 0,
+    upload_length: i64        = 0,
+    complete:      bool       = false,
+    loc:           u8[..2048] = [],
 }
 
-// Scans Location, Upload-Offset, and Upload-Complete headers from a resumable upload response.
+// Scans Location, Upload-Offset, Upload-Length, and Upload-Complete headers from a response.
 //
 // Example:
 //   res headers: Location: "/u/1", Upload-Offset: "1024", Upload-Complete: "?0"
@@ -115,6 +129,12 @@ fn parse_upload_response_headers(res: const Response&, state: const ResumableUpl
             guard off_ok else { return UploadResponseFields { .. }; }
             out.offset = off_val;
             out.found_offset = true;
+        } else if name.eq_ascii_fold(HEADER_UPLOAD_LENGTH) {
+            guard !out.has_length else { return UploadResponseFields { .. }; }
+            let len_val, len_ok = parse_upload_int(val);
+            guard len_ok else { return UploadResponseFields { .. }; }
+            out.upload_length = len_val;
+            out.has_length = true;
         } else if name.eq_ascii_fold(rfc::HEADER_UPLOAD_COMPLETE) {
             guard !found_complete else { return UploadResponseFields { .. }; }
             let comp_val, comp_ok = parse_upload_boolean(val);
@@ -123,20 +143,40 @@ fn parse_upload_response_headers(res: const Response&, state: const ResumableUpl
             found_complete = true;
         }
     }
-    out.valid = state.total_size <= 0 || out.offset <= state.total_size;
+    let within_total = state.total_size <= 0 || out.offset <= state.total_size;
+    let within_hdr_len = !out.has_length || out.offset <= out.upload_length;
+    out.valid = within_total && within_hdr_len;
     return out;
 }
 
-// Handles response to creation request: extracts Location and Upload-Offset
+// Handles response to creation request: extracts Location, Upload-Offset, 104 interim, or 409 conflict.
 fn handle_creation_response(res: const Response&, state: ResumableUploadState&) -> bool {
-    guard res.status_code == 201 || res.status_code == 200 else { return false; }
     let parsed = parse_upload_response_headers(res, state);
+    if res.status_code == STATUS_UPLOAD_RESUMPTION_SUPPORTED {
+        guard parsed.valid && parsed.has_loc else { return false; }
+        guard state.upload_url.try_set(parsed.loc[..]) else { return false; }
+        if parsed.found_offset { state.offset = parsed.offset; }
+        if parsed.has_length && state.total_size <= 0 { state.total_size = parsed.upload_length; }
+        state.interrupted_104 = true;
+        state.conflict = false;
+        state.complete = false;
+        return true;
+    }
+    if res.status_code == rfc::STATUS_CONFLICT {
+        state.conflict = true;
+        if parsed.valid && parsed.found_offset { state.offset = parsed.offset; }
+        return false;
+    }
+    guard res.status_code == 201 || res.status_code == 200 else { return false; }
     guard parsed.valid && (parsed.has_loc || parsed.complete) else { return false; }
     if parsed.has_loc {
         guard state.upload_url.try_set(parsed.loc[..]) else { return false; }
     }
+    if parsed.has_length && state.total_size <= 0 { state.total_size = parsed.upload_length; }
     state.offset = parsed.offset;
     state.complete = parsed.complete;
+    state.interrupted_104 = false;
+    state.conflict = false;
     return true;
 }
 
@@ -167,13 +207,31 @@ fn format_upload_chunk_request(
     return true;
 }
 
-// Handles response to PATCH chunk append: updates offset and completion
+// Handles response to PATCH chunk append: updates offset, 104 interim, or 409 conflict sync.
 fn handle_chunk_response(res: const Response&, state: ResumableUploadState&) -> bool {
-    guard res.status_code == 204 || res.status_code == 200 || res.status_code == 201 else { return false; }
     let parsed = parse_upload_response_headers(res, state);
+    if res.status_code == STATUS_UPLOAD_RESUMPTION_SUPPORTED {
+        guard parsed.valid else { return false; }
+        if parsed.has_loc {
+            guard state.upload_url.try_set(parsed.loc[..]) else { return false; }
+        }
+        if parsed.found_offset { state.offset = parsed.offset; }
+        state.interrupted_104 = true;
+        state.conflict = false;
+        return true;
+    }
+    if res.status_code == rfc::STATUS_CONFLICT {
+        state.conflict = true;
+        if parsed.valid && parsed.found_offset { state.offset = parsed.offset; }
+        return false;
+    }
+    guard res.status_code == 204 || res.status_code == 200 || res.status_code == 201 else { return false; }
     guard parsed.valid && parsed.found_offset && parsed.offset >= state.offset else { return false; }
+    if parsed.has_length && state.total_size <= 0 { state.total_size = parsed.upload_length; }
     state.offset = parsed.offset;
     state.complete = parsed.complete;
+    state.interrupted_104 = false;
+    state.conflict = false;
     return true;
 }
 
@@ -191,7 +249,35 @@ fn handle_offset_query_response(res: const Response&, state: ResumableUploadStat
     guard res.status_code == 204 || res.status_code == 200 else { return false; }
     let parsed = parse_upload_response_headers(res, state);
     guard parsed.valid && parsed.found_offset else { return false; }
+    if parsed.has_length && state.total_size <= 0 { state.total_size = parsed.upload_length; }
     state.offset = parsed.offset;
     state.complete = parsed.complete;
+    state.interrupted_104 = false;
+    state.conflict = false;
+    return true;
+}
+
+// Formats a DELETE request to cancel and discard an incomplete resumable upload.
+fn format_upload_cancel_request(req: Request&, upload_url: const u8[:]) -> bool {
+    guard req.method.try_set(rfc::METHOD_DELETE) && req.url.try_set(upload_url) else {
+        req.url.clear();
+        return false;
+    }
+    clear_request_body_buffers(req);
+    return true;
+}
+
+// Handles response to DELETE upload cancellation (204, 200, 404, or 410).
+fn handle_cancel_response(res: const Response&, state: ResumableUploadState&) -> bool {
+    guard res.status_code == 204 ||
+          res.status_code == 200 ||
+          res.status_code == 404 ||
+          res.status_code == 410 else {
+        return false;
+    }
+    state.upload_url.clear();
+    state.complete = false;
+    state.conflict = false;
+    state.interrupted_104 = false;
     return true;
 }

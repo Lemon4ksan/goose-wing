@@ -298,6 +298,7 @@ fn run_mode_reverse_proxy_failover(port: u16) -> bool {
     net::tcp_close(dead_lfd);
 
     g_chaos_proxy = proxy::new_reverse_proxy(proxy::LbPolicy.RoundRobin);
+    g_chaos_proxy.config.max_retries = 0;
     g_chaos_proxy.cluster.max_fails = 1;
     let _ = g_chaos_proxy.cluster.add_upstream_target("127.0.0.1", dead_port, 1);
     let _ = g_chaos_proxy.cluster.add_upstream_target("127.0.0.1", port, 1);

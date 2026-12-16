@@ -8,6 +8,7 @@ import std;
 import core;
 import rfc.ws;
 import net.tcp;
+import net.transport;
 import .websocket;
 
 namespace core = wing_core;
@@ -137,6 +138,9 @@ inline fn reset_ws_frag_state<F>(ws: realtime::WebSocketSession&, frag_buf: F&) 
     ws.frag_compressed = false;
     ws.frag_utf8_offset = 0;
     ws.utf8_dfa_state = 0;
+    ws.inframe_utf8_active = false;
+    ws.inframe_utf8_offset = 0;
+    ws.inframe_utf8_state = 0;
     frag_buf.clear();
 }
 
@@ -264,6 +268,47 @@ fn dispatch_ws_control_frame<B, F>(
     return out_view, true;
 }
 
+inline fn clear_inframe_utf8_state(ws: realtime::WebSocketSession&) {
+    ws.inframe_utf8_active = false;
+    ws.inframe_utf8_offset = 0;
+    ws.inframe_utf8_state = 0;
+}
+
+enum WsTextFramePhase {
+    FragStart,
+    SingleFin,
+    ContNonFin,
+    ContFin,
+}
+
+// Validates the tail of an unmasked completed frame's UTF-8 payload, resuming any partial in-frame DFA state.
+inline fn validate_complete_frame_text_utf8(
+    ws:      realtime::WebSocketSession&,
+    payload: const u8[:],
+    phase:   WsTextFramePhase,
+) -> bool {
+    let is_frag_start = phase == WsTextFramePhase.FragStart;
+    let is_fin = phase == WsTextFramePhase.SingleFin || phase == WsTextFramePhase.ContFin;
+    if ws.inframe_utf8_active {
+        let off = ws.inframe_utf8_offset;
+        var st = ws.inframe_utf8_state;
+        clear_inframe_utf8_state(ws);
+        guard off >= 0 && off <= payload.len else { return false; }
+        let ok = core::validate_utf8_dfa_chunk(payload[off..], st, is_fin);
+        if is_frag_start || !is_fin {
+            ws.utf8_dfa_state = st;
+        }
+        return ok;
+    }
+    if is_frag_start {
+        return core::validate_utf8_dfa_chunk(payload, ws.utf8_dfa_state, false);
+    }
+    if ws.frag_opcode == 0 && is_fin {
+        return payload.validate_utf8();
+    }
+    return core::validate_utf8_dfa_chunk(payload, ws.utf8_dfa_state, is_fin);
+}
+
 fn start_ws_fragmented_message<B, F>(
     ws:           realtime::WebSocketSession&,
     hdr:          const realtime::WsFrameHeader&,
@@ -272,18 +317,25 @@ fn start_ws_fragmented_message<B, F>(
     max_frag_cap: i64,
     out_reply:    B&,
 ) {
+    let saved_inframe = ws.inframe_utf8_active;
+    let saved_off = ws.inframe_utf8_offset;
+    let saved_st = ws.inframe_utf8_state;
     reset_ws_frag_state(ws, frag_buf);
+    ws.inframe_utf8_active = saved_inframe;
+    ws.inframe_utf8_offset = saved_off;
+    ws.inframe_utf8_state = saved_st;
     ws.frag_opcode = hdr.opcode;
     ws.frag_compressed = hdr.rsv1;
     let max_len_i64 = min(ws.max_payload_length, 0x7FFFFFFFFFFFFFFF) as i64;
     let eff_cap = if ws.max_payload_length > 0 { min(max_len_i64, max_frag_cap) } else { max_frag_cap };
     if eff_cap <= 0 || payload.len > eff_cap {
+        clear_inframe_utf8_state(ws);
         fail_ws_session(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "fragment exceeds capacity", frag_buf, out_reply);
         return;
     }
     frag_buf.append(payload);
     if ws.frag_opcode == rfc::WS_OPCODE_TEXT && !ws.frag_compressed {
-        if !core::validate_utf8_dfa_chunk(payload, ws.utf8_dfa_state, false) {
+        if !validate_complete_frame_text_utf8(ws, payload, WsTextFramePhase.FragStart) {
             fail_ws_session(
                 ws, rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in initial fragment", frag_buf, out_reply,
             );
@@ -291,6 +343,7 @@ fn start_ws_fragmented_message<B, F>(
         }
         ws.frag_utf8_offset = frag_buf.len;
     }
+    clear_inframe_utf8_state(ws);
 }
 
 fn dispatch_ws_initial_data_frame<B, F>(
@@ -313,13 +366,16 @@ fn dispatch_ws_initial_data_frame<B, F>(
         return out_view, true;
     }
     if ws.max_payload_length > 0 && (payload.len as u64) > ws.max_payload_length {
+        clear_inframe_utf8_state(ws);
         fail_ws_session(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "payload exceeds capacity", frag_buf, out_reply);
         return out_view, true;
     }
-    if hdr.opcode == rfc::WS_OPCODE_TEXT && !hdr.rsv1 && !payload.validate_utf8() {
+    if hdr.opcode == rfc::WS_OPCODE_TEXT && !hdr.rsv1 &&
+        !validate_complete_frame_text_utf8(ws, payload, WsTextFramePhase.SingleFin) {
         fail_ws_session(ws, rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in text frame", frag_buf, out_reply);
         return out_view, true;
     }
+    clear_inframe_utf8_state(ws);
     out_view.opcode = hdr.opcode;
     out_view.payload = payload;
     out_view.is_valid = true;
@@ -337,24 +393,28 @@ fn dispatch_ws_continuation_frame<B, F>(
 ) -> realtime::WsMessageView, bool {
     var out_view = realtime::WsMessageView { .. };
     if ws.frag_opcode == 0 {
+        clear_inframe_utf8_state(ws);
         fail_ws_session(ws, rfc::WS_STATUS_PROTOCOL_ERROR, "continuation frame without starting fragment", frag_buf, out_reply);
         return out_view, true;
     }
     let max_len_i64 = min(ws.max_payload_length, 0x7FFFFFFFFFFFFFFF) as i64;
     let eff_cap = if ws.max_payload_length > 0 { min(max_len_i64, max_frag_cap) } else { max_frag_cap };
     if eff_cap <= 0 || payload.len > core::sub_sat_i64(eff_cap, frag_buf.len) {
+        clear_inframe_utf8_state(ws);
         fail_ws_session(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "assembled payload exceeds capacity", frag_buf, out_reply);
         return out_view, true;
     }
     frag_buf.append(payload);
     if ws.frag_opcode == rfc::WS_OPCODE_TEXT && !ws.frag_compressed {
-        if !core::validate_utf8_dfa_chunk(payload, ws.utf8_dfa_state, hdr.fin) {
+        let cont_phase = if hdr.fin { WsTextFramePhase.ContFin } else { WsTextFramePhase.ContNonFin };
+        if !validate_complete_frame_text_utf8(ws, payload, cont_phase) {
             let err_msg = if hdr.fin { "invalid UTF-8 in assembled message" } else { "invalid UTF-8 in fragment" };
             fail_ws_session(ws, rfc::WS_STATUS_INVALID_PAYLOAD, err_msg, frag_buf, out_reply);
             return out_view, true;
         }
         ws.frag_utf8_offset = frag_buf.len;
     }
+    clear_inframe_utf8_state(ws);
     if hdr.fin {
         out_view.opcode = ws.frag_opcode;
         out_view.payload = frag_buf[..];
@@ -366,6 +426,56 @@ fn dispatch_ws_continuation_frame<B, F>(
         ws.utf8_dfa_state = 0;
     }
     return out_view, true;
+}
+
+// Validates already-received payload bytes of an incomplete uncompressed Text or Text-Continuation frame
+// so malformed UTF-8 (Autobahn 6.4.3 / 6.4.4) fails fast before the remaining frame bytes arrive.
+fn validate_incomplete_ws_frame_utf8<B, F>(
+    ws:          realtime::WebSocketSession&,
+    hdr:         const realtime::WsFrameHeader&,
+    partial_raw: const u8[:],
+    frag_buf:    F&,
+    out_reply:   B&,
+) -> bool {
+    let is_text_msg = hdr.opcode == rfc::WS_OPCODE_TEXT ||
+        (hdr.opcode == rfc::WS_OPCODE_CONTINUATION && ws.frag_opcode == rfc::WS_OPCODE_TEXT);
+    guard is_text_msg && !hdr.rsv1 && !ws.frag_compressed && partial_raw.len > 0 else {
+        return true;
+    }
+    if !ws.inframe_utf8_active {
+        ws.inframe_utf8_active = true;
+        ws.inframe_utf8_offset = 0;
+        ws.inframe_utf8_state = if hdr.opcode == rfc::WS_OPCODE_CONTINUATION {
+            ws.utf8_dfa_state
+        } else {
+            0
+        };
+    }
+    var pos = ws.inframe_utf8_offset;
+    guard pos >= 0 && pos <= partial_raw.len else {
+        fail_ws_session(ws, rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 frame state", frag_buf, out_reply);
+        return false;
+    }
+    var chunk: u8[512] = [0; 512];
+    while pos >= 0 && pos < partial_raw.len {
+        let rem = partial_raw[pos..];
+        let take = min(rem.len, chunk.len);
+        guard take > 0 && take <= rem.len && take <= chunk.len else { break; }
+        for i in take {
+            let mk_i = (pos + i) & 3;
+            guard i >= 0 && i < rem.len && i < chunk.len && mk_i >= 0 && mk_i < 4 else { break; }
+            chunk[i] = if hdr.masked { rem[i] ^ hdr.mask_key[mk_i] } else { rem[i] };
+        }
+        if !core::validate_utf8_dfa_chunk(chunk[..take], ws.inframe_utf8_state, false) {
+            fail_ws_session(
+                ws, rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in partial frame", frag_buf, out_reply,
+            );
+            return false;
+        }
+        pos += take;
+        ws.inframe_utf8_offset = pos;
+    }
+    return true;
 }
 
 // unmasks payload in-place, handles Ping/Pong and Close echoes, validates strict streaming UTF-8,
@@ -394,7 +504,16 @@ fn receive_view_into<B, F>(
     }
     let wire_len = wire.len as u64;
     let p_start_u = hdr.header_len as u64;
-    guard p_start_u <= wire_len && hdr.payload_len <= (wire_len - p_start_u) else { return out_view, false; }
+    if !(p_start_u <= wire_len && hdr.payload_len <= (wire_len - p_start_u)) {
+        if !is_ctrl && !(ws.is_closed || ws.close_received) && p_start_u <= wire_len {
+            let p_off = hdr.header_len as i64;
+            if p_off >= 0 && p_off < wire.len &&
+                !validate_incomplete_ws_frame_utf8(ws, hdr, wire[p_off..], frag_buf, out_reply) {
+                return out_view, true;
+            }
+        }
+        return out_view, false;
+    }
     guard hdr.payload_len <= 0x7FFFFFFFFFFFFFFF else { return out_view, false; }
     let p_start: i64 = hdr.header_len;
     let p_end = core::add_sat_i64(p_start, hdr.payload_len as i64);
@@ -461,29 +580,61 @@ fn on_ws_message<Stage, B>(
     }
 }
 
-// Drains trailing socket bytes after sending a Close frame so the peer receives
+inline fn transport_from_fd(conn_fd: i64) -> net::Transport {
+    if conn_fd > 0 {
+        return net::Transport.Tcp { fd: conn_fd };
+    }
+    return net::Transport.Disconnected;
+}
+
+// Drains trailing transport bytes after sending a Close frame so the peer receives
 // the Close frame instead of an immediate TCP RST (RFC 6455 §7.1.1).
-fn ws_drain_and_close(conn_fd: i64) {
-    let _ = net::tcp_shutdown(conn_fd, net::SHUT_WR);
-    var drain_buf: u8[..4096] = [];
+fn ws_drain_and_close_transport(tr: net::Transport&) {
+    match tr {
+        Tcp t => {
+            if t.fd > 0 && !net::is_virtual_pipe_fd(t.fd) && !net::is_tunnel_fd(t.fd) {
+                let _ = net::tcp_shutdown(t.fd, net::SHUT_WR);
+            }
+        },
+        Unix u => {
+            if u.fd > 0 {
+                let _ = net::tcp_shutdown(u.fd, net::SHUT_WR);
+            }
+        },
+        _ => {},
+    };
+    var drain_buf: u8[4096] = [0; 4096];
     for _ in 10 {
-        drain_buf.clear();
-        let dn = net::tcp_recv(conn_fd, drain_buf, 4096, 20);
+        let dn = tr.recv_slice(drain_buf[..], 20);
         if dn <= 0 {
             break;
         }
     }
-    net::tcp_close(conn_fd);
+    tr.close();
 }
 
 inline fn is_ws_data_message(view: const realtime::WsMessageView&) -> bool {
     return view.is_valid && (view.opcode == rfc::WS_OPCODE_TEXT || view.opcode == rfc::WS_OPCODE_BINARY);
 }
 
-inline fn flush_ws_wire(conn_fd: i64, wire: const u8[:]) {
-    if wire.len > 0 {
-        let _ = net::tcp_send(conn_fd, wire);
+fn flush_ws_transport(tr: net::Transport, wire: const u8[:], timeout_ms: u32 = 2000) -> bool {
+    guard wire.len > 0 && net::is_connected(tr) else { return true; }
+    var off: i64 = 0;
+    var last_progress = core::monotonic_now();
+    let lim_ms = max(timeout_ms as i64, 1);
+    while off < wire.len {
+        let n = tr.send(wire[off..]);
+        if n > 0 && n <= wire.len - off {
+            off += n;
+            last_progress = core::monotonic_now();
+            continue;
+        }
+        guard n == -2 else { return false; }
+        let stalled_ms = core::as_millis(core::duration_since(core::monotonic_now(), last_progress));
+        guard stalled_ms < lim_ms else { return false; }
+        sleep_ms(1);
     }
+    return true;
 }
 
 // Session-scoped RFC 7692 permessage-deflate scratch and sliding-window state.

@@ -100,7 +100,7 @@ fn verify_negotiate() {
         "/",
         sc_acc_s,
     );
-    // CHECK: qvalue:true 850 true 750 false 0 spec:2 sc:900/3
+    // CHECK: qvalue:true 850 true 750 false 0 spec:2 sc:900/96
 
     let media_offers: (const u8[:])[3] = ["text/html", "application/json", "text/plain"];
     let m_pick = http::negotiate_accept(

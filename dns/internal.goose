@@ -11,6 +11,7 @@ import .svcb;
 import .wire;
 import .cache;
 
+namespace core = wing_core;
 namespace dns = wing_dns;
 namespace rfc = wing_rfc;
 
@@ -104,6 +105,81 @@ inline fn place_entry_at_tail(cache: dns::Cache&, idx: i32, entry: const dns::Ca
     guard slot >= 0 && slot < cache.entries.len else { return; }
     cache.entries[slot] = entry;
     init_slot_at_tail(cache, idx);
+}
+
+inline fn effective_entry_ttl(e: const dns::CacheEntry&) -> u32 {
+    if !e.is_negative {
+        return e.ttl_sec;
+    }
+    if e.negative_ttl_sec > 0 && e.ttl_sec > 0 {
+        return min(e.ttl_sec, e.negative_ttl_sec);
+    }
+    return max(e.ttl_sec, e.negative_ttl_sec);
+}
+
+inline fn eval_cache_entry_status(e: const dns::CacheEntry&, now_sec: i64) -> dns::CacheStatus {
+    let eff_ttl = effective_entry_ttl(e);
+    guard eff_ttl > 0 && now_sec >= e.inserted_at_sec else { return dns::CacheStatus.Expired; }
+    let elapsed = (now_sec as u64) - (e.inserted_at_sec as u64);
+    let ttl_u64 = eff_ttl as u64;
+    if elapsed < ttl_u64 {
+        return dns::CacheStatus.Fresh;
+    }
+    if e.is_negative {
+        return dns::CacheStatus.Expired;
+    }
+    let total_ttl_u64 = core::add_sat_u64(ttl_u64, e.stale_ttl_sec);
+    if elapsed < total_ttl_u64 {
+        return dns::CacheStatus.Stale;
+    }
+    return dns::CacheStatus.Expired;
+}
+
+fn find_cache_slot(
+    cache:   const dns::Cache&,
+    domain:  const u8[:],
+    qtype:   u16,
+    now_sec: i64,
+) -> i32, dns::CacheStatus {
+    guard domain.len > 0 && domain.len <= 255 else { return -1, dns::CacheStatus.Expired; }
+    var nx_slot: i32 = -1;
+    for &e, i in cache.entries {
+        guard e.valid && e.domain.len == domain.len else { continue; }
+        guard e.domain[..].eq_ascii_fold(domain) else { continue; }
+        if e.qtype == qtype {
+            return i as i32, eval_cache_entry_status(e, now_sec);
+        }
+        if e.is_negative && e.rcode == rfc::DNS_RCODE_NXDOMAIN {
+            nx_slot = i as i32;
+        }
+    }
+    let nx_idx: i64 = nx_slot;
+    if nx_idx >= 0 && nx_idx < cache.entries.len {
+        return nx_slot, eval_cache_entry_status(cache.entries[nx_idx], now_sec);
+    }
+    return -1, dns::CacheStatus.Expired;
+}
+
+fn invalidate_conflicting_cache_entries(cache: dns::Cache&, entry: const dns::CacheEntry&) {
+    let is_nx = entry.is_negative && entry.rcode == rfc::DNS_RCODE_NXDOMAIN;
+    for &cur, i in cache.entries {
+        guard cur.valid && cur.domain.len == entry.domain.len else { continue; }
+        guard cur.domain[..].eq_ascii_fold(entry.domain[..]) else { continue; }
+        let cur_is_nx = cur.is_negative && cur.rcode == rfc::DNS_RCODE_NXDOMAIN;
+        let same_qtype = cur.qtype == entry.qtype;
+        if same_qtype || is_nx || cur_is_nx {
+            detach_lru(cache, i as i32);
+            cur.valid = false;
+        }
+    }
+}
+
+inline fn bump_cache_lru_tick(cache: dns::Cache&, idx: i32) {
+    let slot: i64 = idx;
+    guard slot >= 0 && slot < cache.entries.len else { return; }
+    cache.lru_clock = core::add_sat_u64(cache.lru_clock, 1);
+    cache.entries[slot].lru_tick = cache.lru_clock;
+    touch_lru(cache, idx);
 }
 
 // Decodes a big-endian u16 from `s` at `off` after proving 2-byte wire bounds.
@@ -441,12 +517,13 @@ checkfree fn decode_uncompressed_name<B>(raw: const u8[:], idx: i64&, max_off: i
     return false;
 }
 
-fn serialize_header<B>(tx_id: u16, qd_count: u16, flags: u16, out: B&) -> bool {
+fn serialize_header<B>(tx_id: u16, qd_count: u16, ar_count: u16, flags: u16, out: B&) -> bool {
     let hdr: const u8[12] = [
         (tx_id >> 8) as u8, (tx_id & 0xFF) as u8,
         (flags >> 8) as u8, (flags & 0xFF) as u8,
         (qd_count >> 8) as u8, (qd_count & 0xFF) as u8,
-        0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0,
+        (ar_count >> 8) as u8, (ar_count & 0xFF) as u8,
     ];
     return out.try_append(hdr[..]);
 }
@@ -484,32 +561,54 @@ checkfree inline fn apply_https_svc_params_tail(
     return true;
 }
 
-// Decodes a DNS wire name while charging compression pointer hops against `rem_jumps`.
-// Leaves `idx` and `out` unchanged on failure.
+checkfree inline fn is_u16_in_slice(val: u16, xs: const u16[:]) -> bool {
+    for x in xs {
+        if x == val { return true; }
+    }
+    return false;
+}
+
+checkfree inline fn has_ptr_in_range(ptrs: const u16[:], lo: i64, hi: i64) -> bool {
+    for p in ptrs {
+        let pi = p as i64;
+        if pi >= lo && pi < hi { return true; }
+    }
+    return false;
+}
+
+// Decodes a DNS wire name (allowing backward & forward compression pointers with cycle guard).
+// Rejects pointers landing inside the current entry's fixed tail `[name_start .. final_off + tail_guard)`.
 //
 // Example:
-//   raw = "\x07example\x03com\x00", idx = 0, rem_jumps = 512
+//   raw = "\x07example\x03com\x00", idx = 0, rem_jumps = 512, tail_guard = 0
 //   returns: true, idx = 13, out = "example.com"
-checkfree fn decode_name_with_budget<B>(
-    raw:       const u8[:],
-    idx:       i64&,
-    rem_jumps: i64&,
-    out:       B&,
+checkfree fn decode_name_core<B>(
+    raw:        const u8[:],
+    idx:        i64&,
+    rem_jumps:  i64&,
+    tail_guard: i64,
+    out:        B&,
 ) -> bool {
     let raw_len = raw.len;
     guard raw_len <= rfc::DOH_MAX_MESSAGE_OCTETS && idx >= 0 && idx < raw_len else {
         return false;
     }
+    let name_start = idx;
     var jumps: i64 = 0;
     var current_off = idx;
     var final_off = idx;
     var advanced_original = false;
-    var scratch: u8[..255] = [];
+    var scratch:      u8[..255]  = [];
+    var visited_ptrs: u16[..128] = [];
+    var ptr_targets:  u16[..128] = [];
 
     while current_off >= 0 && current_off < raw_len {
         let b = raw[current_off];
         if b == 0 {
             if !advanced_original { final_off = current_off + 1; }
+            if tail_guard > 0 && has_ptr_in_range(ptr_targets[..], name_start, final_off + tail_guard) {
+                return false;
+            }
             guard copy_dns_name_out(out, scratch[..]) else { return false; }
             idx = final_off;
             return true;
@@ -517,8 +616,20 @@ checkfree fn decode_name_with_budget<B>(
         if (b & rfc::DNS_POINTER_TAG) == rfc::DNS_POINTER_TAG {
             guard current_off < raw_len - 1 else { return false; }
             let ptr_off = (((b & 0x3F) as i64) << 8) | (raw[current_off + 1] as i64);
-            // RFC 1035 Section 4.1.4: Message compression - pointers must point backwards past 12-byte header
-            guard ptr_off < current_off && ptr_off >= rfc::DNS_HEADER_LEN else { return false; }
+            // RFC 1035 Section 4.1.4: Pointer must point past 12-byte header and never form a cycle.
+            guard ptr_off >= rfc::DNS_HEADER_LEN && ptr_off < raw_len && ptr_off != current_off else {
+                return false;
+            }
+            let cur_u16 = current_off as u16;
+            let ptr_u16 = ptr_off as u16;
+            guard !is_u16_in_slice(cur_u16, visited_ptrs[..]) &&
+                !is_u16_in_slice(ptr_u16, visited_ptrs[..]) &&
+                !is_u16_in_slice(ptr_u16, ptr_targets[..]) else {
+                return false;
+            }
+            guard visited_ptrs.try_push(cur_u16) && ptr_targets.try_push(ptr_u16) else {
+                return false;
+            }
             if !advanced_original {
                 final_off = current_off + 2;
                 advanced_original = true;
@@ -535,6 +646,179 @@ checkfree fn decode_name_with_budget<B>(
     return false;
 }
 
+// Decodes a DNS wire name while charging compression pointer hops against `rem_jumps`.
+// Leaves `idx` and `out` unchanged on failure.
+//
+// Example:
+//   raw = "\x07example\x03com\x00", idx = 0, rem_jumps = 512
+//   returns: true, idx = 13, out = "example.com"
+checkfree inline fn decode_name_with_budget<B>(
+    raw:       const u8[:],
+    idx:       i64&,
+    rem_jumps: i64&,
+    out:       B&,
+) -> bool {
+    return decode_name_core(raw, idx, rem_jumps, 0, out);
+}
+
+checkfree inline fn decode_name_in_rdata<B>(
+    raw:        const u8[:],
+    name_start: i64,
+    rdata_end:  i64,
+    rem_jumps:  i64&,
+    out:        B&,
+) -> bool {
+    var off = name_start;
+    guard decode_name_with_budget(raw, off, rem_jumps, out) else { return false; }
+    return off == rdata_end;
+}
+
+// Parses TXT RDATA (<character-string>+ per RFC 1035 Section 3.3.14) into `resp.txt_records`.
+//
+// Example:
+//   rdata = "\x05hello\x05world"
+//   returns: true, resp.txt_records[0].data = "helloworld"
+checkfree fn parse_txt_rdata(resp: dns::Response&, rdata: const u8[:]) -> bool {
+    guard rdata.len >= 1 else { return false; }
+    var rec = dns::TxtRecord { .. };
+    var txt_off: i64 = 0;
+    var overflow = false;
+    while txt_off < rdata.len {
+        guard txt_off >= 0 else { return false; }
+        let slen = rdata[txt_off] as i64;
+        let start = txt_off + 1;
+        let end = start + slen;
+        guard start >= 0 && end <= rdata.len else { return false; }
+        if !overflow && rec.data.len + slen <= rec.data.cap {
+            rec.data.append(rdata[start..end]);
+        } else {
+            overflow = true;
+        }
+        txt_off = end;
+    }
+    guard txt_off == rdata.len else { return false; }
+    if !overflow && resp.txt_records.len < resp.txt_records.cap {
+        resp.txt_records.push(rec);
+    } else {
+        // Bounded to 4 TXT records (<= 1024 B each); validated and skipped if over cap.
+    }
+    return true;
+}
+
+// Parses SOA RDATA (RFC 1035 Section 3.3.13) between `rdata_start` and `rdata_end`.
+//
+// Example:
+//   raw = "...", rdata_start = 40, rdata_end = 70, rem_jumps = 512
+//   returns: SoaRecord { serial: ..., minimum: ... }, true
+checkfree fn parse_soa_rdata(
+    raw:         const u8[:],
+    rdata_start: i64,
+    rdata_end:   i64,
+    rem_jumps:   i64&,
+) -> dns::SoaRecord, bool {
+    var rec = dns::SoaRecord { .. };
+    var off = rdata_start;
+    guard decode_name_with_budget(raw, off, rem_jumps, rec.mname) else { return rec, false; }
+    guard decode_name_with_budget(raw, off, rem_jumps, rec.rname) else { return rec, false; }
+    guard off + 20 == rdata_end else { return rec, false; }
+    rec.serial = read_dns_u32(raw, off);
+    rec.refresh = read_dns_u32(raw, off + 4);
+    rec.retry = read_dns_u32(raw, off + 8);
+    rec.expire = read_dns_u32(raw, off + 12);
+    rec.minimum = read_dns_u32(raw, off + 16);
+    return rec, true;
+}
+
+// Parses SVCB (Type 64) or HTTPS (Type 65) RDATA (RFC 9460) into `records`.
+//
+// Example:
+//   raw = "...", owner_name = "example.com", rdata_start = 40, rdata_end = 49
+//   returns: true
+checkfree fn parse_svcb_record_into(
+    records:     dns::HttpsRecord[..4]&,
+    raw:         const u8[:],
+    owner_name:  const u8[:],
+    rdata_start: i64,
+    rdata_end:   i64,
+    saw_alias:   bool&,
+) -> bool {
+    let rdlen = rdata_end - rdata_start;
+    guard rdlen >= 3 else { return false; }
+    var rec = dns::HttpsRecord { priority: read_dns_u16(raw, rdata_start), .. };
+    var target_off = rdata_start + 2;
+    guard decode_uncompressed_name(raw, target_off, rdata_end, rec.target_name) else {
+        return false;
+    }
+    guard target_off >= 0 && target_off <= rdata_end else { return false; }
+    if rec.priority == 0 && rec.target_name.len > 0 &&
+        dns_names_eq_fold(rec.target_name[..], owner_name) {
+        return false;
+    }
+    var keep_rec = true;
+    guard rec.apply_https_svc_params_tail(raw[target_off..rdata_end], keep_rec) else {
+        return false;
+    }
+    if keep_rec {
+        if rec.priority == 0 && !saw_alias {
+            // RFC 9460 Section 2.4.1: ServiceMode RRs MUST be ignored if AliasMode RR is present
+            records.clear();
+            saw_alias = true;
+        }
+        let accept = rec.priority == 0 || !saw_alias;
+        if accept && records.len < records.cap {
+            records.push(rec);
+        } else {
+            // Bounded to 4 SVCB/HTTPS records per response; ignored or excess validated.
+        }
+    }
+    return true;
+}
+
+checkfree inline fn parse_name_rdata_into(
+    list:        u8[..255][..4]&,
+    raw:         const u8[:],
+    rdata_start: i64,
+    rdata_end:   i64,
+    rem_jumps:   i64&,
+) -> bool {
+    var name_buf: u8[..255] = [];
+    guard decode_name_in_rdata(raw, rdata_start, rdata_end, rem_jumps, name_buf) else {
+        return false;
+    }
+    if list.len < list.cap {
+        list.push(name_buf);
+    } else {
+        // Bounded to 4 NS/PTR names per response; excess validated and skipped.
+    }
+    return true;
+}
+
+checkfree inline fn parse_addr_record(
+    resp:  dns::Response&,
+    rdata: const u8[:],
+    rtype: u16,
+) -> bool {
+    if rtype == rfc::DNS_QTYPE_A {
+        guard rdata.len == 4 else { return false; }
+        let ip4 = read_dns_u32(rdata, 0);
+        if resp.a_records.len < resp.a_records.cap {
+            resp.a_records.push(ip4);
+        } else {
+            // Bounded to 8 A records per response; extra records are validated and ignored.
+        }
+        return true;
+    }
+    guard rdata.len == 16 else { return false; }
+    var ip6: u8[16] = [0; 16];
+    for i in 16 { ip6[i] = rdata[i]; }
+    if resp.aaaa_records.len < resp.aaaa_records.cap {
+        resp.aaaa_records.push(ip6);
+    } else {
+        // Bounded to 8 AAAA records per response; extra records are validated and ignored.
+    }
+    return true;
+}
+
 // Parses a single DNS Resource Record RDATA into `resp`.
 //
 // Example:
@@ -547,6 +831,7 @@ checkfree fn parse_answer_record(
     rtype:       u16,
     rdlength:    i64,
     rdata_start: i64,
+    rem_jumps:   i64&,
     saw_alias:   bool&,
 ) -> bool {
     let rdata_end = rdata_start + rdlength;
@@ -554,52 +839,68 @@ checkfree fn parse_answer_record(
         return false;
     }
     let rdata = raw[rdata_start..rdata_end];
-    if rtype == rfc::DNS_QTYPE_A {
-        guard rdata.len == 4 else { return false; }
-        let ip4 = read_dns_u32(rdata, 0);
-        if resp.a_records.len < resp.a_records.cap {
-            resp.a_records.push(ip4);
-        } else {
-            // Bounded to 8 A records per response; extra records are validated and ignored.
+    if rtype == rfc::DNS_QTYPE_A || rtype == rfc::DNS_QTYPE_AAAA {
+        return parse_addr_record(resp, rdata, rtype);
+    }
+    if rtype == dns::DNS_QTYPE_TXT {
+        return parse_txt_rdata(resp, rdata);
+    }
+    if rtype == dns::DNS_QTYPE_SRV {
+        guard rdata.len >= 7 else { return false; }
+        var srv = dns::SrvRecord {
+            priority: read_dns_u16(rdata, 0),
+            weight:   read_dns_u16(rdata, 2),
+            port:     read_dns_u16(rdata, 4),
+            ..
+        };
+        guard decode_name_in_rdata(raw, rdata_start + 6, rdata_end, rem_jumps, srv.target) else {
+            return false;
         }
-    } else if rtype == rfc::DNS_QTYPE_AAAA {
-        guard rdata.len == 16 else { return false; }
-        var ip6: u8[16] = [0; 16];
-        for i in 16 { ip6[i] = rdata[i]; }
-        if resp.aaaa_records.len < resp.aaaa_records.cap {
-            resp.aaaa_records.push(ip6);
+        if resp.srv_records.len < resp.srv_records.cap {
+            resp.srv_records.push(srv);
         } else {
-            // Bounded to 8 AAAA records per response; extra records are validated and ignored.
+            // Bounded to 4 SRV records; validated and skipped if over cap.
         }
-    } else if rtype == rfc::DNS_QTYPE_HTTPS {
+        return true;
+    }
+    if rtype == dns::DNS_QTYPE_MX {
         guard rdata.len >= 3 else { return false; }
-        var rec = dns::HttpsRecord { priority: read_dns_u16(rdata, 0), .. };
-        var target_off = rdata_start + 2;
-        guard decode_uncompressed_name(raw, target_off, rdata_end, rec.target_name) else {
+        var mx = dns::MxRecord { preference: read_dns_u16(rdata, 0), .. };
+        guard decode_name_in_rdata(raw, rdata_start + 2, rdata_end, rem_jumps, mx.exchange) else {
             return false;
         }
-        guard target_off >= 0 && target_off <= rdata_end else { return false; }
-        if rec.priority == 0 && rec.target_name.len > 0 &&
-            dns_names_eq_fold(rec.target_name[..], owner_name) {
-            return false;
+        if resp.mx_records.len < resp.mx_records.cap {
+            resp.mx_records.push(mx);
+        } else {
+            // Bounded to 4 MX records; validated and skipped if over cap.
         }
-        var keep_rec = true;
-        guard rec.apply_https_svc_params_tail(raw[target_off..rdata_end], keep_rec) else {
-            return false;
+        return true;
+    }
+    if rtype == dns::DNS_QTYPE_NS {
+        return parse_name_rdata_into(resp.ns_records, raw, rdata_start, rdata_end, rem_jumps);
+    }
+    if rtype == dns::DNS_QTYPE_PTR {
+        return parse_name_rdata_into(resp.ptr_records, raw, rdata_start, rdata_end, rem_jumps);
+    }
+    if rtype == dns::DNS_QTYPE_SOA {
+        let soa, ok_s = parse_soa_rdata(raw, rdata_start, rdata_end, rem_jumps);
+        guard ok_s else { return false; }
+        if resp.soa_records.len < resp.soa_records.cap {
+            resp.soa_records.push(soa);
+        } else {
+            // Bounded to 2 SOA records; validated and skipped if over cap.
         }
-        if keep_rec {
-            if rec.priority == 0 && !saw_alias {
-                // RFC 9460 Section 2.4.1: ServiceMode RRs MUST be ignored if AliasMode RR is present
-                resp.https_records.clear();
-                saw_alias = true;
-            }
-            let accept = rec.priority == 0 || !saw_alias;
-            if accept && resp.https_records.len < resp.https_records.cap {
-                resp.https_records.push(rec);
-            } else {
-                // Bounded to 4 HTTPS records per response; ignored or excess validated.
-            }
-        }
+        return true;
+    }
+    if rtype == rfc::DNS_QTYPE_SVCB {
+        return parse_svcb_record_into(
+            resp.svcb_records, raw, owner_name, rdata_start, rdata_end, saw_alias,
+        );
+    }
+    if rtype == rfc::DNS_QTYPE_HTTPS {
+        return parse_svcb_record_into(
+            resp.https_records, raw, owner_name, rdata_start, rdata_end, saw_alias,
+        );
     }
     return true;
 }
@@ -621,7 +922,7 @@ checkfree fn skip_questions(
     defer if !committed { idx = saved_idx; };
     var qname: u8[..255] = [];
     for _ in count {
-        guard decode_name_with_budget(raw, idx, rem_jumps, qname) else { return false; }
+        guard decode_name_core(raw, idx, rem_jumps, 4, qname) else { return false; }
         guard idx + 4 <= raw.len else { return false; }
         idx += 4;
     }
@@ -649,7 +950,7 @@ checkfree fn parse_questions(
     var first_qcls:  u16       = 0;
     var qname:       u8[..255] = [];
     for q in count {
-        guard decode_name_with_budget(raw, idx, rem_jumps, qname) else {
+        guard decode_name_core(raw, idx, rem_jumps, 4, qname) else {
             return [], 0, 0, false;
         }
         let pos = idx;
@@ -685,9 +986,43 @@ checkfree fn skip_records(
     defer if !committed { idx = saved_idx; };
     var rname: u8[..255] = [];
     for _ in count {
-        guard decode_name_with_budget(raw, idx, rem_jumps, rname) else { return false; }
+        guard decode_name_core(raw, idx, rem_jumps, 10, rname) else { return false; }
         guard idx + 10 <= raw.len else { return false; }
         let rdlength = read_dns_u16(raw, idx + 8) as i64;
+        idx += 10;
+        guard idx + rdlength <= raw.len else { return false; }
+        idx += rdlength;
+    }
+    committed = true;
+    return true;
+}
+
+// Skips `count` DNS Resource Records, setting `saw_cname = true` if any RR is a CNAME.
+// Leaves `idx` unchanged on failure.
+//
+// Example:
+//   raw = cname_rr_bytes, idx = 0, count = 1, rem_jumps = 512
+//   returns: true, saw_cname = true
+checkfree fn skip_records_detect_cname(
+    raw:       const u8[:],
+    idx:       i64&,
+    count:     u32,
+    rem_jumps: i64&,
+    saw_cname: bool&,
+) -> bool {
+    let saved_idx = idx;
+    let saved_cname = saw_cname;
+    var committed = false;
+    defer if !committed { idx = saved_idx; saw_cname = saved_cname; };
+    var rname: u8[..255] = [];
+    for _ in count {
+        guard decode_name_core(raw, idx, rem_jumps, 10, rname) else { return false; }
+        guard idx + 10 <= raw.len else { return false; }
+        let rtype = read_dns_u16(raw, idx);
+        let rdlength = read_dns_u16(raw, idx + 8) as i64;
+        if rtype == rfc::DNS_QTYPE_CNAME {
+            saw_cname = true;
+        }
         idx += 10;
         guard idx + rdlength <= raw.len else { return false; }
         idx += rdlength;
@@ -746,6 +1081,76 @@ checkfree inline fn advance_cname_chain(
     return true;
 }
 
+checkfree inline fn is_supported_data_rr_type(rtype: u16) -> bool {
+    return rtype == rfc::DNS_QTYPE_A ||
+        rtype == rfc::DNS_QTYPE_AAAA ||
+        rtype == dns::DNS_QTYPE_TXT ||
+        rtype == dns::DNS_QTYPE_SRV ||
+        rtype == dns::DNS_QTYPE_MX ||
+        rtype == dns::DNS_QTYPE_PTR ||
+        rtype == dns::DNS_QTYPE_NS ||
+        rtype == dns::DNS_QTYPE_SOA ||
+        rtype == rfc::DNS_QTYPE_SVCB ||
+        rtype == rfc::DNS_QTYPE_HTTPS;
+}
+
+checkfree inline fn process_answer_rr(
+    resp:           dns::Response&,
+    raw:            const u8[:],
+    idx:            i64&,
+    aname:          const u8[:],
+    rem_jumps:      i64&,
+    expected_owner: u8[..255]&,
+    seen_owners:    u8[..255][..9]&,
+    cname_owners:   u8[..255][..8]&,
+    saw_non_cname:  bool&,
+    saw_alias:      bool&,
+    saw_terminal:   bool&,
+    has_ttl:        bool&,
+) -> bool {
+    let rtype = read_dns_u16(raw, idx);
+    let rclass = read_dns_u16(raw, idx + 2);
+    let raw_ttl = read_dns_u32(raw, idx + 4);
+    let rdlength = read_dns_u16(raw, idx + 8) as i64;
+    idx += 10;
+    guard idx + rdlength <= raw.len else { return false; }
+
+    if rclass != rfc::DNS_QCLASS_IN {
+        idx += rdlength;
+        return true;
+    }
+    if !dns_names_eq_fold(aname, expected_owner[..]) {
+        let is_rr = is_supported_data_rr_type(rtype) || rtype == rfc::DNS_QTYPE_CNAME;
+        guard !(is_rr && is_dns_name_in_list(aname, cname_owners[..])) else {
+            return false;
+        }
+        idx += rdlength;
+        return true;
+    }
+    if rtype == rfc::DNS_QTYPE_CNAME {
+        guard !saw_non_cname && advance_cname_chain(
+            raw, idx, rdlength, rem_jumps, expected_owner, seen_owners, cname_owners,
+        ) else { return false; }
+        if resp.qtype == rfc::DNS_QTYPE_CNAME { saw_terminal = true; }
+    } else if rtype == resp.qtype {
+        if is_supported_data_rr_type(rtype) { saw_non_cname = true; }
+        saw_terminal = true;
+        guard resp.parse_answer_record(
+            raw, expected_owner[..], rtype, rdlength, idx, rem_jumps, saw_alias,
+        ) else { return false; }
+    } else {
+        idx += rdlength;
+        return true;
+    }
+    let ttl: u32 = if (raw_ttl & 0x80000000) != 0 { 0 } else { raw_ttl };
+    if !has_ttl || ttl < resp.min_ttl_sec {
+        resp.min_ttl_sec = ttl;
+        has_ttl = true;
+    }
+    idx += rdlength;
+    return true;
+}
+
 // Parses DNS resource records from the Answer section (RFC 1035 Section 4.1.3).
 // Rolls back `idx` and `resp` on failure.
 //
@@ -777,56 +1182,133 @@ checkfree fn parse_answers(
     guard seen_owners.try_push(copy(expected_owner)) else { return false; }
     var saw_non_cname = false;
     var saw_alias = false;
+    var saw_terminal = false;
     var has_ttl = false;
     var aname: u8[..255] = [];
     for _ in resp.answer_count {
-        guard decode_name_with_budget(raw, idx, rem_jumps, aname) else { return false; }
+        guard decode_name_core(raw, idx, rem_jumps, 10, aname) else { return false; }
         guard idx + 10 <= raw.len else { return false; }
+        guard process_answer_rr(
+            resp, raw, idx, aname[..], rem_jumps, expected_owner,
+            seen_owners, cname_owners, saw_non_cname, saw_alias, saw_terminal, has_ttl,
+        ) else { return false; }
+    }
+    resp.has_terminal_answer = saw_terminal;
+    committed = true;
+    return true;
+}
 
+// Validates RFC 6891 EDNS0 OPT RDATA option TLV framing and extracts OPT metadata.
+//
+// Example:
+//   rdata = "", rclass = 1232, raw_ttl = 0x00008000
+//   returns: true, resp.has_edns = true, resp.edns.dnssec_ok = true
+checkfree fn parse_opt_rdata(
+    resp:    dns::Response&,
+    rname:   const u8[:],
+    rclass:  u16,
+    raw_ttl: u32,
+    rdata:   const u8[:],
+) -> bool {
+    // RFC 6891 Section 6.1.2: OPT owner name MUST be root (empty) and at most one OPT per message.
+    guard rname.len == 0 && !resp.has_edns else { return false; }
+    var opt_off: i64 = 0;
+    while opt_off < rdata.len {
+        guard opt_off + 4 <= rdata.len else { return false; }
+        let opt_len = read_dns_u16(rdata, opt_off + 2) as i64;
+        opt_off += 4;
+        guard opt_off + opt_len <= rdata.len else { return false; }
+        opt_off += opt_len;
+    }
+    guard opt_off == rdata.len else { return false; }
+
+    let ext_rcode = (raw_ttl >> 24) as u8;
+    let version = ((raw_ttl >> 16) & 0xFF) as u8;
+    let do_flag = (raw_ttl & dns::DNS_EDNS_DO_BIT) != 0;
+    resp.has_edns = true;
+    resp.edns = dns::Edns0Options {
+        udp_payload_size: rclass,
+        extended_rcode:   ext_rcode,
+        version:          version,
+        dnssec_ok:        do_flag,
+    };
+    resp.extended_rcode = ((ext_rcode as u16) << 4) | resp.rcode;
+    return true;
+}
+
+// Parses Authority (NS/SOA for RFC 2308 negative TTL) and Additional (EDNS0 OPT) sections.
+// Rolls back `idx` and `resp` on failure.
+//
+// Example:
+//   raw = "...", idx = 40, ns_count = 0, ar_count = 1, rem_jumps = 512
+//   returns: true, idx advanced past Authority and Additional sections
+checkfree fn parse_trailing_sections(
+    resp:      dns::Response&,
+    raw:       const u8[:],
+    idx:       i64&,
+    ns_count:  u16,
+    ar_count:  u16,
+    rem_jumps: i64&,
+) -> bool {
+    let saved_idx = idx;
+    let saved_resp = resp;
+    var committed = false;
+    defer if !committed { idx = saved_idx; resp = saved_resp; };
+
+    var rname: u8[..255] = [];
+    let capture_neg = resp.answer_count == 0 || !resp.has_terminal_answer || resp.rcode != rfc::DNS_RCODE_NOERROR;
+    for _ in ns_count {
+        guard decode_name_core(raw, idx, rem_jumps, 10, rname) else { return false; }
+        guard idx + 10 <= raw.len else { return false; }
         let rtype = read_dns_u16(raw, idx);
         let rclass = read_dns_u16(raw, idx + 2);
         let raw_ttl = read_dns_u32(raw, idx + 4);
         let rdlength = read_dns_u16(raw, idx + 8) as i64;
         idx += 10;
-        guard idx + rdlength <= raw.len else { return false; }
-
-        if rclass != rfc::DNS_QCLASS_IN {
-            idx += rdlength;
-            continue;
+        let rdata_start = idx;
+        let rdata_end = rdata_start + rdlength;
+        guard rdata_start >= 0 && rdlength >= 0 && rdata_start <= rdata_end && rdata_end <= raw.len else {
+            return false;
         }
-        let owner_ok = dns_names_eq_fold(aname[..], expected_owner[..]);
-        if !owner_ok {
-            let is_rr = rtype == rfc::DNS_QTYPE_A || rtype == rfc::DNS_QTYPE_AAAA ||
-                rtype == rfc::DNS_QTYPE_HTTPS || rtype == rfc::DNS_QTYPE_CNAME;
-            guard !(is_rr && is_dns_name_in_list(aname[..], cname_owners[..])) else {
+        if capture_neg && rclass == rfc::DNS_QCLASS_IN && rtype == dns::DNS_QTYPE_SOA {
+            let soa, ok_s = parse_soa_rdata(raw, rdata_start, rdata_end, rem_jumps);
+            guard ok_s else { return false; }
+            if resp.soa_records.len < resp.soa_records.cap {
+                resp.soa_records.push(soa);
+            } else {
+                // Bounded to 2 SOA records; validated and skipped if over cap.
+            }
+            let rr_ttl: u32 = if (raw_ttl & 0x80000000) != 0 { 0 } else { raw_ttl };
+            let neg_ttl = min(rr_ttl, soa.minimum);
+            if !resp.has_negative_ttl || neg_ttl < resp.negative_ttl_sec {
+                resp.negative_ttl_sec = neg_ttl;
+                resp.has_negative_ttl = true;
+            }
+        }
+        idx = rdata_end;
+    }
+
+    for _ in ar_count {
+        guard decode_name_core(raw, idx, rem_jumps, 10, rname) else { return false; }
+        guard idx + 10 <= raw.len else { return false; }
+        let rtype = read_dns_u16(raw, idx);
+        let rclass = read_dns_u16(raw, idx + 2);
+        let raw_ttl = read_dns_u32(raw, idx + 4);
+        let rdlength = read_dns_u16(raw, idx + 8) as i64;
+        idx += 10;
+        let rdata_start = idx;
+        let rdata_end = rdata_start + rdlength;
+        guard rdata_start >= 0 && rdlength >= 0 && rdata_start <= rdata_end && rdata_end <= raw.len else {
+            return false;
+        }
+        if rtype == dns::DNS_QTYPE_OPT {
+            guard parse_opt_rdata(resp, rname[..], rclass, raw_ttl, raw[rdata_start..rdata_end]) else {
                 return false;
             }
-            idx += rdlength;
-            continue;
         }
-        if rtype == rfc::DNS_QTYPE_CNAME {
-            guard !saw_non_cname && advance_cname_chain(
-                raw, idx, rdlength, rem_jumps, expected_owner, seen_owners, cname_owners,
-            ) else { return false; }
-        } else if rtype == resp.qtype {
-            if rtype == rfc::DNS_QTYPE_A || rtype == rfc::DNS_QTYPE_AAAA ||
-                rtype == rfc::DNS_QTYPE_HTTPS {
-                saw_non_cname = true;
-            }
-            guard resp.parse_answer_record(
-                raw, expected_owner[..], rtype, rdlength, idx, saw_alias,
-            ) else { return false; }
-        } else {
-            idx += rdlength;
-            continue;
-        }
-        let ttl: u32 = if (raw_ttl & 0x80000000) != 0 { 0 } else { raw_ttl };
-        if !has_ttl || ttl < resp.min_ttl_sec {
-            resp.min_ttl_sec = ttl;
-            has_ttl = true;
-        }
-        idx += rdlength;
+        idx = rdata_end;
     }
+
     committed = true;
     return true;
 }

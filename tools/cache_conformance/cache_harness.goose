@@ -59,7 +59,7 @@ fn encode_hex_preview(data: const u8[:], out: u8[..260]&) {
 //   returns: true, headers populated with 2 entries
 fn parse_header_lines(raw: const u8[:], headers: http::HeaderMap&) -> bool {
     var tok = core::make_byte_tokenizer(raw, '\n');
-    while true {
+    loop {
         let raw_line, has_more = core::token_next(tok);
         guard has_more else { break; }
         let line = raw_line.trim_end_byte('\r').trim_lws();
@@ -370,7 +370,7 @@ fn process_scenarios(
     var body_hex:  u8[..260] = [];
 
     var tok = core::make_byte_tokenizer(raw_tsv, '\n');
-    while true {
+    loop {
         let raw_line, has_more = core::token_next(tok);
         guard has_more else { break; }
         let line = raw_line.trim_end_byte('\r');

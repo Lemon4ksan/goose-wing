@@ -332,6 +332,7 @@ fn wasm_epoll_add(epfd: i64, sock_fd: i64, events: u32, udata: u64) -> bool {
     let ep .= g_wasm_table.epolls[idx];
     let count = min(ep.count, WASM_MAX_EPOLL_FDS);
     for i in count {
+        guard i >= 0 && i < ep.fds.len && i < ep.events.len && i < ep.udata.len else { break; }
         if ep.fds[i] == sock_fd {
             ep.events[i] = events;
             ep.udata[i] = udata;
@@ -355,6 +356,7 @@ fn wasm_epoll_mod(epfd: i64, sock_fd: i64, events: u32, udata: u64) -> bool {
     let ep .= g_wasm_table.epolls[idx];
     let count = min(ep.count, WASM_MAX_EPOLL_FDS);
     for i in count {
+        guard i >= 0 && i < ep.fds.len && i < ep.events.len && i < ep.udata.len else { break; }
         if ep.fds[i] == sock_fd {
             ep.events[i] = events;
             ep.udata[i] = udata;
@@ -372,6 +374,7 @@ fn wasm_epoll_del(epfd: i64, sock_fd: i64) -> bool {
     let ep .= g_wasm_table.epolls[idx];
     let count = min(ep.count, WASM_MAX_EPOLL_FDS);
     for i in count {
+        guard i >= 0 && i < ep.fds.len && i < ep.events.len && i < ep.udata.len else { break; }
         if ep.fds[i] == sock_fd {
             let last = count - 1;
             ep.fds[i] = ep.fds[last];

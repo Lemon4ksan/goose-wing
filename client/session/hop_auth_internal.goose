@@ -420,10 +420,6 @@ fn prepare_auth_retry_hop(
     auth_val:      const u8[:],
 ) {
     ctx.auth_retried = true;
-    if ctx.body.len > 0 {
-        ctx.body.clear();
-        ctx.body.append(ctx.rewind_buf[..]);
-    }
     ctx.body_consumed = false;
     if session.enable_cookie_jar {
         ingest_hop_response_cookies(session, ctx, current_url, samesite_eval, resp.headers, arena);
@@ -446,12 +442,9 @@ fn try_handle_early_data_or_dpop_challenge(
     let was_early = http::find_header(ctx.headers, "Early-Data").len > 0;
     let ed_dec = client::evaluate_early_data_response(resp.status_code as u16, was_early);
     if ed_dec == client::EarlyDataDecision.RetryOn1Rtt {
+        guard ctx.body.len == 0 || ctx.rewindable else { return false; }
         ctx.auth_retried = true;
         http::remove_header_by_name(ctx.headers, "Early-Data");
-        if ctx.body.len > 0 {
-            ctx.body.clear();
-            ctx.body.append(ctx.rewind_buf[..]);
-        }
         ctx.body_consumed = false;
         return true;
     }
@@ -461,16 +454,20 @@ fn try_handle_early_data_or_dpop_challenge(
     guard is_same_origin_session_hop(ctx, current_url) && is_secure_dpop_hop_url(current_url) else {
         return false;
     }
+    guard ctx.body.len == 0 || ctx.rewindable else { return false; }
     guard auth::extract_dpop_nonce_spill(resp.headers, arena, session.dpop.last_nonce) else { return false; }
+    let existing_auth = http::find_header(ctx.headers, "Authorization").trim_lws();
+    var token_buf: u8[..4096] = [];
+    guard resolve_dpop_token_for_hop(session, ctx, current_url, existing_auth, token_buf) else { return false; }
     let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
     let htu_no_q, _, _ = current_url.href[..].partition_byte('?');
     let htu_clean, _, _ = htu_no_q.partition_byte('#');
-    var proof: u8[..2048] = [];
+    var proof: u8[..4096] = [];
     let ok_proof = auth::create_dpop_proof(
         session.dpop.private_key[..],
         ctx.current_method[..],
         htu_clean,
-        session.dpop.access_token[..],
+        token_buf[..],
         session.dpop.last_nonce[..],
         now_sec,
         "",
@@ -478,10 +475,6 @@ fn try_handle_early_data_or_dpop_challenge(
     );
     guard ok_proof else { return false; }
     ctx.auth_retried = true;
-    if ctx.body.len > 0 {
-        ctx.body.clear();
-        ctx.body.append(ctx.rewind_buf[..]);
-    }
     ctx.body_consumed = false;
     if session.enable_cookie_jar {
         ingest_hop_response_cookies(session, ctx, current_url, samesite_eval, resp.headers, arena);
@@ -517,7 +510,23 @@ fn should_retry_request(
         return attempts < 3;
     }
     guard has_retry && attempts < max_retries else { return false; }
-    return !http::ok(err) || (retry_5xx && status_code >= rfc::STATUS_INTERNAL_SERVER_ERROR && status_code <= 599);
+    return !http::ok(err) || status_code == rfc::STATUS_TOO_MANY_REQUESTS ||
+        (retry_5xx && status_code >= rfc::STATUS_INTERNAL_SERVER_ERROR && status_code <= 599);
+}
+
+fn format_har_iso8601_us<B>(start_us: i64, out: B&) {
+    out.clear();
+    let t = core::unix_micro(start_us);
+    core::format_rfc3339(out, t);
+    if out.len > 0 && out[out.len - 1] == 'Z' {
+        out.resize(out.len - 1);
+    }
+    let ms = (div_euclid(max(start_us, 0), 1000)) % 1000;
+    let _ = out.try_push('.');
+    let _ = out.try_push((('0' as i32) + (div_euclid(ms, 100) as i32)) as u8);
+    let _ = out.try_push((('0' as i32) + ((div_euclid(ms, 10) % 10) as i32)) as u8);
+    let _ = out.try_push((('0' as i32) + ((ms % 10) as i32)) as u8);
+    let _ = out.try_push('Z');
 }
 
 fn evaluate_response_retry_after(
@@ -540,21 +549,28 @@ fn record_client_har_telemetry(
     req:          const http::Request&,
     resp:         const http::Response&,
     total_dur_us: i64,
+    start_us:     i64 = 0,
 ) {
     guard session.enable_har_telemetry && !req.is_secret_body else { return; }
     let clamped_status = min(max(resp.status_code, 0), 65535);
     let status_u16 = clamped_status as u16;
+    var timings = session.last_timings;
+    if client::compute_total_timing_us(timings) <= 0 {
+        timings.wait_us = max(0, total_dur_us);
+    }
+    let eff_start_us = if start_us > 0 {
+        start_us
+    } else {
+        core::sub_sat_i64(client::effective_clock_us(session), max(0, total_dur_us))
+    };
     var entry = client::HarEntry {
         status:         status_u16,
         request_bytes:  req.body.len,
         response_bytes: resp.body.len,
-        timings: client::RequestTimings {
-            wait_us: max(0, total_dur_us),
-            ..
-        },
+        timings:        timings,
         ..
     };
-    let _ = entry.started_iso8601.try_set("2026-01-01T00:00:00.000Z");
+    format_har_iso8601_us(eff_start_us, entry.started_iso8601);
     let _ = entry.method.try_set(req.method[..]);
     let _ = entry.url.try_set(req.url[..]);
     let har_ver = if resp.is_http3() {
@@ -648,6 +664,7 @@ fn ingest_compression_dict_header(
     max_dict_bytes:  i64  = 2048,
     auto_decompress: bool = true,
 ) {
+    guard is_secure_dict_origin(origin_buf) else { return; }
     let dict_hdr = http::header_spill(resp, arena, "Use-As-Dictionary");
     guard dict_hdr.len > 0 else { return; }
     let d_params, ok_p = http::parse_use_as_dictionary_header(dict_hdr);
@@ -671,37 +688,6 @@ fn ingest_compression_dict_header(
         resp.body[..],
         now_sec,
         curr_path,
-    );
-}
-
-fn ingest_session_dictionary_response(
-    session:    client::Client&,
-    is_https:   bool,
-    origin_buf: const u8[:],
-    resp:       const http::Response&,
-    arena:      const http::OverflowArena&,
-) {
-    let use_dict_hdr = http::header_spill(resp, arena, "Use-As-Dictionary");
-    let max_dict = if session.max_response_body_bytes > 0 {
-        min(session.max_response_body_bytes, 2048)
-    } else {
-        2048
-    };
-    guard session.enable_compression_dict && is_https && use_dict_hdr.len > 0 && resp.body.len <= max_dict else {
-        return;
-    }
-    let enc_hdr = http::header_spill(resp, arena, "Content-Encoding").trim_lws();
-    if enc_hdr.len > 0 && !enc_hdr.eq_ascii_fold("identity") && !session.auto_decompress {
-        return;
-    }
-    var decoded_dict: u8[..2048] = [];
-    let _ = process_dictionary_response(
-        session,
-        origin_buf,
-        use_dict_hdr,
-        enc_hdr,
-        resp.body[..],
-        decoded_dict,
     );
 }
 

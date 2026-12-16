@@ -182,21 +182,26 @@ struct GcraShard {
 }
 
 struct ShardedGcraLimiter {
-    quota:  GcraQuota      = GcraQuota { .. },
-    shards: GcraShard[256] = [GcraShard { .. }; 256],
+    quota:     GcraQuota      = GcraQuota { .. },
+    hash_seed: u64            = 0,
+    shards:    GcraShard[256] = [GcraShard { .. }; 256],
 }
 
 fn new_sharded_limiter(quota: GcraQuota) -> ShardedGcraLimiter {
-    return ShardedGcraLimiter { quota: quota, .. };
+    return ShardedGcraLimiter {
+        quota:     quota,
+        hash_seed: security_internal::generate_rl_csprng_seed(),
+        ..
+    };
 }
 
-fn format_gcra_key(key_str: const u8[:]) -> u8[..64] {
+fn format_gcra_key(key_str: const u8[:], hash_seed: u64 = 0) -> u8[..64] {
     var out: u8[..64] = [];
     if out.try_set(key_str) {
         return out;
     }
     let _ = out.try_set(key_str[..48]);
-    let h = core::fnv1a_64(key_str);
+    let h = security_internal::keyed_hash_u64(key_str, hash_seed);
     core::format_u64_hex_fixed(h, 16, out, false);
     return out;
 }
@@ -208,12 +213,15 @@ fn check_rate_limit(
     cost_n:  u64,
     now_ns:  u64,
 ) -> RateLimitDecision {
-    let shard_idx = (core::fnv1a_64(key_str) & 0xFF) as i64;
+    if limiter.hash_seed == 0 {
+        limiter.hash_seed = security_internal::generate_rl_csprng_seed();
+    }
+    let shard_idx = (security_internal::keyed_hash_u64(key_str, limiter.hash_seed) & 0xFF) as i64;
     var formatted: u8[..64] = [];
     let eff_key = if key_str.len <= 64 {
         key_str
     } else {
-        formatted = format_gcra_key(key_str);
+        formatted = format_gcra_key(key_str, limiter.hash_seed);
         formatted[..]
     };
     let shard .= limiter.shards[shard_idx];
@@ -267,7 +275,9 @@ fn check_rate_limit(pgcra: ProbabilisticGcra&, cost_n: u64, now_ns: u64) -> Rate
     let limit_window = core::add_sat_u64(tau, t);
     let max_cells = core::add_sat_u64(pgcra.quota.burst, 1);
     let delta = core::mul_sat_u64(cost_n, t);
-    let tat_curr = security_internal::clamp_clock_drift(pgcra.cell.tat_ns, now_ns, limit_window);
+    let tat_curr = security_internal::clamp_clock_drift(
+        pgcra.cell.tat_ns, now_ns, limit_window, pgcra.cell.penalty_until_ns,
+    );
 
     if cost_n > max_cells || delta > limit_window {
         let tat_base = core::ct_max_u64(now_ns, tat_curr);
@@ -289,6 +299,7 @@ fn check_rate_limit(pgcra: ProbabilisticGcra&, cost_n: u64, now_ns: u64) -> Rate
         let extra_delta = core::mul_sat_u64(core::mul_sat_u64(cost_n, core::sub_sat_u64(rate, 1)), t);
         let tat_new = core::add_sat_u64(pgcra.cell.tat_ns, extra_delta);
         pgcra.cell.tat_ns = tat_new;
+        pgcra.cell.penalty_until_ns = core::ct_max_u64(pgcra.cell.penalty_until_ns, tat_new);
         return RateLimitDecision.Allowed {
             remaining_burst: security_internal::calc_remaining_burst(tau, t, pgcra.quota.burst, tat_new, now_ns),
             new_tat_ns:      tat_new,
@@ -296,8 +307,13 @@ fn check_rate_limit(pgcra: ProbabilisticGcra&, cost_n: u64, now_ns: u64) -> Rate
         };
     }
 
-    let t_allow = core::sub_sat_u64(tat_curr, limit_window);
+    let tat_base = core::ct_max_u64(now_ns, tat_curr);
+    let tat_hyp = core::add_sat_u64(tat_base, delta);
+    let t_allow = core::sub_sat_u64(tat_hyp, limit_window);
     guard now_ns >= t_allow else {
+        if tat_curr < pgcra.cell.tat_ns {
+            pgcra.cell.tat_ns = tat_curr;
+        }
         return RateLimitDecision.Rejected {
             retry_after_ns: core::sub_sat_u64(t_allow, now_ns),
             current_tat_ns: pgcra.cell.tat_ns,

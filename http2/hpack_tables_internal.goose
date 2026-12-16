@@ -13,8 +13,8 @@ namespace rfc = wing_rfc;
 
 // ---- HPACK Constants & Static Tables (RFC 7541 Appendix A & B) -----------
 
-const HPACK_MAX_RING_ENTRIES: u64 = 128; // 4096 / 32 = 128 (power of two)
-const HPACK_RING_MASK:        u64 = 127;
+const HPACK_MAX_RING_ENTRIES: u64 = 2048; // 65536 / 32 = 2048 (power of two)
+const HPACK_RING_MASK:        u64 = 2047;
 
 struct HpackStaticField {
     name: const u8[:] = "",

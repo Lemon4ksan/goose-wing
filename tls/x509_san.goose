@@ -29,10 +29,11 @@ fn matches_trust_anchor(store: const TrustAnchorStore&, cert: const ParsedCert&,
     let spki_hash = core::sha256(spki_slice);
     let cert_hash = core::sha256(raw_cert);
 
-    for i in store.anchors.len {
-        let a .= store.anchors[i];
+    for &a in store.anchors {
+        let dn_ok = core::ct_eq_tag32(a.subject_dn_sha256, s_hash) ||
+            tls_internal::x509_dn_equal_canonical(a.subject_raw[..], s_slice);
         if a.is_valid &&
-            core::ct_eq_tag32(a.subject_dn_sha256, s_hash) &&
+            dn_ok &&
             core::ct_eq_tag32(a.spki_sha256, spki_hash) &&
             (!a.has_cert_der_hash || core::ct_eq_tag32(a.cert_der_sha256, cert_hash)) {
             return true;
@@ -126,7 +127,7 @@ fn validate_san_dns_name(dns: const u8[:]) -> bool {
 
     var tok = core::make_byte_tokenizer(dns, '.');
     var label_idx: i64 = 0;
-    while true {
+    loop {
         let label, ok = core::token_next(tok);
         if !ok { break; }
         guard tls_internal::x509_validate_dns_label(label, label_idx) else { return false; }

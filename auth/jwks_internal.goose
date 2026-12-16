@@ -244,6 +244,14 @@ fn verify_jwks_ec_key(
     out_header:   auth::JwtHeader&,
     out_claims:   auth::JwtClaims&,
 ) -> auth::JwtError {
+    if key.crv[..] == "P-384" {
+        guard key.ec_x.len == 48 && key.ec_y.len == 48 else { return auth::JwtError.SignatureInvalid; }
+        var pub_pt: u8[..97] = [];
+        pub_pt.push(0x04);
+        pub_pt.append(key.ec_x[..]);
+        pub_pt.append(key.ec_y[..]);
+        return auth::verify_jwt_es384(token, pub_pt[..], options, now_unix_sec, out_header, out_claims);
+    }
     guard key.ec_x.len == 32 && key.ec_y.len == 32 else { return auth::JwtError.SignatureInvalid; }
     var pub_pt: u8[..65] = [];
     pub_pt.push(0x04);
@@ -276,4 +284,32 @@ fn dispatch_jwks_verification(
         return auth::verify_jwt_rsa(token, key.rsa_n[..], key.rsa_e[..], options, now_unix_sec, out_header, out_claims);
     }
     return auth::JwtError.UnsupportedAlgorithm;
+}
+
+fn verify_jwt_with_matching_kid(
+    jwks:         const auth::Jwks&,
+    token:        const u8[:],
+    kid:          const u8[:],
+    header_alg:   auth::JwtAlg,
+    options:      const auth::JwtValidationOptions&,
+    now_unix_sec: i64,
+    out_header:   auth::JwtHeader&,
+    out_claims:   auth::JwtClaims&,
+) -> auth::JwtError {
+    var matched_kid = false;
+    var first_err = auth::JwtError.KeyNotFound;
+    for &k in jwks.keys {
+        guard k.valid && k.kid[..] == kid else { continue; }
+        matched_kid = true;
+        let attempt_err = dispatch_jwks_verification(
+            token, k, header_alg, options, now_unix_sec, out_header, out_claims,
+        );
+        if attempt_err == auth::JwtError.None {
+            return auth::JwtError.None;
+        }
+        if first_err == auth::JwtError.KeyNotFound {
+            first_err = attempt_err;
+        }
+    }
+    return if matched_kid { first_err } else { auth::JwtError.KeyNotFound };
 }

@@ -2,7 +2,7 @@
 
 Valgrind TIMECOP taint harness and static/disassembly constant-time auditor for
 `goose-wing` cryptographic primitives across `core/crypto/*.goose`,
-`tls/post_quantum.goose`, and `shim/crypto_fusion.c`.
+`tls/pq_mlkem_internal.goose`, `tls/pq_ntt_internal.goose`, and `shim/simd.c`.
 
 ## Quick start
 
@@ -28,7 +28,8 @@ python tools/ctgrind.py --docker
   and `VALGRIND_MAKE_MEM_DEFINED`) under
   `valgrind --error-exitcode=42 --track-origins=yes` in Docker.
 - Static source audit checking zero AES SBOX or 256-entry lookup tables, zero
-  division or modulo operators in `tls/post_quantum.goose`, and constant-time
+  division or modulo operators in `tls/pq_mlkem_internal.goose` and
+  `tls/pq_ntt_internal.goose`, and constant-time tag comparisons.
   tag comparisons.
 - `objdump` symbol and disassembly check confirming zero `SBOX` data symbols and
   zero `idiv`/`div` instructions in compiled ML-KEM-768 functions.

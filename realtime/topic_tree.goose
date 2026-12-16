@@ -13,6 +13,7 @@ import std;
 import core;
 import rfc.ws;
 import net.tcp;
+import net.transport;
 import .internal;
 import .pubsub_wt_internal;
 import .websocket;
@@ -90,8 +91,17 @@ struct RetainedEntry {
 
 // Fixed-capacity palette message for single-serialization broadcast (uWebSockets TopicTree pattern)
 struct TopicPaletteMessage {
-    wire:   u8[..4096] = [],
-    in_use: bool       = false,
+    wire:            u8[..4096] = [],
+    compressed_wire: u8[..4096] = [],
+    has_compressed:  bool       = false,
+    in_use:          bool       = false,
+}
+
+// Per-subscriber backpressure queue for partial/EAGAIN writes over `net::Transport`.
+struct TopicBackpressureSlot {
+    sock_fd: i64        = -1,
+    pending: u8[..4096] = [],
+    in_use:  bool       = false,
 }
 
 // Pre-formatted RFC 6455 WebSocket frame buffer for zero-copy multi-subscriber broadcast
@@ -105,9 +115,13 @@ struct PreparedMessage {
 }
 
 struct SubscriptionNode {
-    sock_fd:  i64  = -1,
-    next_sub: i32  = -1,
-    in_use:   bool = false,
+    sock_fd:            i64            = -1,
+    transport:          net::Transport = net::Transport.Disconnected,
+    permessage_deflate: bool           = false,
+    buffered_amount:    u64            = 0,
+    max_backpressure:   u64            = realtime_internal::TOPIC_DEFAULT_MAX_BACKPRESSURE,
+    next_sub:           i32            = -1,
+    in_use:             bool           = false,
     // uWebSockets batch drainage & message palette
     message_indices:     u16[32] = [0; 32],
     num_message_indices: u8      = 0,
@@ -116,16 +130,18 @@ struct SubscriptionNode {
 }
 
 struct TopicTree {
-    buckets:                  TopicBucket[..256]        = [TopicBucket { .. }; 256],
-    nodes:                    SubscriptionNode[..4096]  = [SubscriptionNode { .. }; 4096],
-    palette:                  TopicPaletteMessage[..64] = [TopicPaletteMessage { .. }; 64],
-    retained:                 RetainedEntry[..64]       = [RetainedEntry { .. }; 64],
-    palette_len:              i32                       = 0,
-    drainable_head:           i32                       = -1,
-    active_buckets:           i32                       = 0,
-    active_subscriptions:     i32                       = 0,
-    total_publishes:          u64                       = 0,
-    total_messages_delivered: u64                       = 0,
+    buckets:                  TopicBucket[..256]          = [TopicBucket { .. }; 256],
+    nodes:                    SubscriptionNode[..4096]    = [SubscriptionNode { .. }; 4096],
+    palette:                  TopicPaletteMessage[..64]   = [TopicPaletteMessage { .. }; 64],
+    retained:                 RetainedEntry[..64]         = [RetainedEntry { .. }; 64],
+    backpressure_slots:       TopicBackpressureSlot[..32] = [TopicBackpressureSlot { .. }; 32],
+    palette_len:              i32                         = 0,
+    drainable_head:           i32                         = -1,
+    active_buckets:           i32                         = 0,
+    active_subscriptions:     i32                         = 0,
+    total_publishes:          u64                         = 0,
+    total_messages_delivered: u64                         = 0,
+    dropped_messages_count:   u64                         = 0,
 }
 
 // Validates an MQTT topic filter per OASIS MQTT v5.0 §4.7.1.2:
@@ -143,12 +159,15 @@ fn is_valid_topic_filter(pattern: const u8[:]) -> bool {
     return true;
 }
 
-// Subscribes a socket descriptor to a topic pattern, returning `(old_count, new_count, ok)`.
-fn subscribe_ex(
-    tree:    TopicTree&,
-    sock_fd: i64,
-    pattern: const u8[:],
+// Subscribes a transport endpoint to a topic pattern, returning `(old_count, new_count, ok)`.
+fn subscribe_transport_ex(
+    tree:               TopicTree&,
+    tr:                 net::Transport,
+    pattern:            const u8[:],
+    permessage_deflate: bool = false,
+    max_backpressure:   u64  = realtime_internal::TOPIC_DEFAULT_MAX_BACKPRESSURE,
 ) -> i32, i32, bool {
+    let sock_fd = realtime_internal::transport_subscriber_id(tr);
     guard sock_fd > 0 && is_valid_topic_filter(pattern) else { return 0, 0, false; }
 
     let b_idx, ok_b = realtime_internal::get_or_create_topic_bucket(tree, pattern);
@@ -170,10 +189,17 @@ fn subscribe_ex(
         return cur_cnt, cur_cnt, false;
     }
 
+    let _, _, prev_buf, _, has_prev = realtime_internal::find_subscriber_endpoint_info(tree, sock_fd);
+    let init_buf = if has_prev { prev_buf } else { 0 };
+
     // Allocate subscription node from bounded pool
     for &node, i in tree.nodes {
         if !node.in_use {
             node.sock_fd = sock_fd;
+            node.transport = tr;
+            node.permessage_deflate = permessage_deflate;
+            node.buffered_amount = init_buf;
+            node.max_backpressure = max_backpressure;
             node.next_sub = tree.buckets[b].head_sub;
             node.in_use = true;
             node.num_message_indices = 0;
@@ -194,6 +220,28 @@ fn subscribe_ex(
     return 0, 0, false;
 }
 
+// Subscribes a `net::Transport` (TLS or TCP) to a topic pattern.
+fn subscribe_transport(
+    tree:               TopicTree&,
+    tr:                 net::Transport,
+    pattern:            const u8[:],
+    permessage_deflate: bool = false,
+    max_backpressure:   u64  = realtime_internal::TOPIC_DEFAULT_MAX_BACKPRESSURE,
+) -> bool {
+    let _, _, ok = subscribe_transport_ex(tree, tr, pattern, permessage_deflate, max_backpressure);
+    return ok;
+}
+
+// Subscribes a socket descriptor to a topic pattern, returning `(old_count, new_count, ok)`.
+fn subscribe_ex(
+    tree:    TopicTree&,
+    sock_fd: i64,
+    pattern: const u8[:],
+) -> i32, i32, bool {
+    let tr = realtime_internal::transport_from_fd(sock_fd);
+    return subscribe_transport_ex(tree, tr, pattern, false, realtime_internal::TOPIC_DEFAULT_MAX_BACKPRESSURE);
+}
+
 // Subscribes a socket descriptor to a topic pattern.
 // Returns true on success, false if capacity is exceeded, invalid pattern, or already subscribed.
 fn subscribe(tree: TopicTree&, sock_fd: i64, pattern: const u8[:]) -> bool {
@@ -212,6 +260,72 @@ fn subscribe_with_hook<HookFn: fn(const u8[:], i32, i32, i64)>(
         HookFn(pattern, old_cnt, new_cnt, sock_fd);
     }
     return ok;
+}
+
+// Updates permessage-deflate preference for all active subscriptions of `sock_fd`.
+fn set_subscriber_permessage_deflate(tree: TopicTree&, sock_fd: i64, enabled: bool) -> bool {
+    guard sock_fd > 0 else { return false; }
+    var updated = false;
+    for &node in tree.nodes {
+        if node.in_use && node.sock_fd == sock_fd {
+            node.permessage_deflate = enabled;
+            updated = true;
+        }
+    }
+    return updated;
+}
+
+// Updates maximum backpressure limit (in bytes) for all active subscriptions of `sock_fd`.
+fn set_subscriber_backpressure(tree: TopicTree&, sock_fd: i64, max_bytes: u64) -> bool {
+    guard sock_fd > 0 else { return false; }
+    var updated = false;
+    for &node in tree.nodes {
+        if node.in_use && node.sock_fd == sock_fd {
+            node.max_backpressure = max_bytes;
+            updated = true;
+        }
+    }
+    return updated;
+}
+
+// Returns the current queued backpressure byte count for `sock_fd`.
+fn subscriber_buffered_amount(tree: const TopicTree&, sock_fd: i64) -> u64 {
+    guard sock_fd > 0 else { return 0; }
+    let _, _, cur_buf, _, found = realtime_internal::find_subscriber_endpoint_info(tree, sock_fd);
+    return if found { cur_buf } else { 0 };
+}
+
+// Flushes queued backpressure bytes for `sock_fd` over its `net::Transport`, returning bytes written.
+fn flush_subscriber(tree: TopicTree&, sock_fd: i64) -> i64 {
+    guard sock_fd > 0 else { return 0; }
+    let tr, _, _, _, found = realtime_internal::find_subscriber_endpoint_info(tree, sock_fd);
+    guard found && net::is_connected(tr) else { return 0; }
+    let flushed_bytes, _ = realtime_internal::flush_subscriber_backpressure_slot(tree, sock_fd, tr);
+    return flushed_bytes;
+}
+
+// Flushes all subscribers with pending backpressure bytes, returning total bytes written.
+fn flush_backpressure(tree: TopicTree&) -> i64 {
+    var total: i64 = 0;
+    for i in tree.backpressure_slots.len {
+        guard i >= 0 && i < tree.backpressure_slots.len else { break; }
+        if tree.backpressure_slots[i].in_use && tree.backpressure_slots[i].sock_fd > 0 {
+            total = core::add_sat_i64(total, flush_subscriber(tree, tree.backpressure_slots[i].sock_fd));
+        }
+    }
+    return total;
+}
+
+// Unsubscribes a `net::Transport` from a topic pattern.
+fn unsubscribe_transport(tree: TopicTree&, tr: net::Transport, pattern: const u8[:]) -> bool {
+    let sock_fd = realtime_internal::transport_subscriber_id(tr);
+    return unsubscribe(tree, sock_fd, pattern);
+}
+
+// Unsubscribes a `net::Transport` from all subscribed topics.
+fn unsubscribe_all_transport(tree: TopicTree&, tr: net::Transport) -> i32 {
+    let sock_fd = realtime_internal::transport_subscriber_id(tr);
+    return unsubscribe_all(tree, sock_fd);
 }
 
 // Unsubscribes a socket descriptor from a topic pattern, returning `(old_count, new_count, ok)`.
@@ -273,6 +387,7 @@ fn unsubscribe_all(tree: TopicTree&, sock_fd: i64) -> i32 {
     var unsubs: i32 = 0;
 
     for b in tree.buckets.len {
+        guard b >= 0 && b < tree.buckets.len else { break; }
         guard tree.buckets[b].in_use else { continue; }
 
         var prev: i32 = -1;
@@ -306,6 +421,7 @@ fn unsubscribe_all_with_hook<HookFn: fn(const u8[:], i32, i32, i64)>(
     var unsubs: i32 = 0;
 
     for b in tree.buckets.len {
+        guard b >= 0 && b < tree.buckets.len else { break; }
         guard tree.buckets[b].in_use else { continue; }
 
         var prev: i32 = -1;
@@ -453,7 +569,7 @@ fn find_subscribers(tree: const TopicTree&, topic: const u8[:], out_fds: i64[..5
 
 // Publishes a pre-encoded raw WebSocket frame to all subscribers matching the target topic.
 // Avoids duplicate delivery if a socket matches multiple wildcard patterns.
-// Returns the number of distinct sockets the message was dispatched to.
+// Returns the number of distinct subscribers the message was dispatched to.
 fn publish_frame(tree: TopicTree&, topic: const u8[:], frame_wire: const u8[:]) -> i64 {
     guard is_valid_publish_topic(topic) && frame_wire.len > 0 else { return 0; }
 
@@ -462,8 +578,7 @@ fn publish_frame(tree: TopicTree&, topic: const u8[:], frame_wire: const u8[:]) 
 
     var delivered: i64 = 0;
     for fd in matched_fds {
-        let sent = net::tcp_send(fd, frame_wire);
-        if sent > 0 {
+        if realtime_internal::deliver_subscriber_wire(tree, fd, frame_wire) {
             delivered += 1;
         }
     }
@@ -548,7 +663,8 @@ fn prepare_message_compressed(
 }
 
 // Publishes a pre-framed PreparedMessage to all subscribers of a topic (uWebSockets publishPrepared pattern).
-// Returns the number of distinct sockets the message was dispatched to.
+// Delivers `msg.compressed_wire` to permessage-deflate subscribers when `msg.has_compressed` is true.
+// Returns the number of distinct subscribers the message was dispatched to.
 fn publish_prepared(
     tree:  TopicTree&,
     topic: const u8[:],
@@ -561,8 +677,9 @@ fn publish_prepared(
 
     var delivered: i64 = 0;
     for fd in matched_fds {
-        let sent = net::tcp_send(fd, msg.wire[..]);
-        if sent > 0 {
+        let _, use_pmd, _, _, _ = realtime_internal::find_subscriber_endpoint_info(tree, fd);
+        let wire = if use_pmd && msg.has_compressed { msg.compressed_wire[..] } else { msg.wire[..] };
+        if realtime_internal::deliver_subscriber_wire(tree, fd, wire) {
             delivered += 1;
         }
     }
@@ -623,6 +740,41 @@ fn drain(tree: TopicTree&) -> i64 {
     return total_delivered;
 }
 
+fn enqueue_palette_msg_to_topic(
+    tree:      TopicTree&,
+    topic:     const u8[:],
+    msg_idx:   i64,
+    sender_fd: i64,
+) -> i64 {
+    var seen_fds:  i64[..512] = [];
+    var seen_mask: u64[4]     = [0, 0, 0, 0];
+    var queued:    i64        = 0;
+    let t_hash = core::fnv1a_32(topic);
+    let t_seg_hash = realtime_internal::compute_topic_first_seg_hash(topic);
+    for &b_entry in tree.buckets {
+        guard b_entry.in_use && b_entry.subscriber_count > 0 else { continue; }
+        guard realtime_internal::does_bucket_match_topic(b_entry, topic, t_hash, t_seg_hash) else { continue; }
+
+        var cur = b_entry.head_sub;
+        while cur >= 0 {
+            let cur_i64: i64 = cur;
+            guard cur_i64 >= 0 && cur_i64 < tree.nodes.len else { break; }
+            let next = tree.nodes[cur_i64].next_sub;
+            if realtime_internal::queue_subscriber_batch(tree, cur, msg_idx, sender_fd, seen_fds, seen_mask) {
+                queued += 1;
+            }
+            cur = next;
+        }
+    }
+
+    if queued == 0 && tree.palette_len == ((msg_idx + 1) as i32) {
+        tree.palette_len = msg_idx as i32;
+    }
+
+    tree.total_publishes += 1;
+    return queued;
+}
+
 // Publishes a message into the outgoing message palette and batches delivery to all subscribers
 // without re-serializing the frame per subscriber. Any subscriber reaching 32 queued messages
 // is drained immediately. Returns the number of distinct sockets queued to.
@@ -644,36 +796,50 @@ fn publish_batch(
     guard msg_idx >= 0 && msg_idx < tree.palette.len else { return 0; }
     let pal .= tree.palette[msg_idx];
     pal.wire.clear();
+    pal.compressed_wire.clear();
+    pal.has_compressed = false;
     let no_mask: u8[4] = [0, 0, 0, 0];
     encode_ws_frame(pal.wire, opcode, payload, false, no_mask, true);
     tree.palette_len += 1;
 
-    var seen_fds:  i64[..512] = [];
-    var seen_mask: u64[4]     = [0, 0, 0, 0];
-    var queued:    i64        = 0;
-    let t_hash = core::fnv1a_32(topic);
-    let t_seg_hash = realtime_internal::compute_topic_first_seg_hash(topic);
-    for &b_entry in tree.buckets {
-        guard b_entry.in_use && b_entry.subscriber_count > 0 else { continue; }
-        guard realtime_internal::does_bucket_match_topic(b_entry, topic, t_hash, t_seg_hash) else { continue; }
+    return enqueue_palette_msg_to_topic(tree, topic, msg_idx, sender_fd);
+}
 
-        var cur = b_entry.head_sub;
-        while cur >= 0 {
-            if realtime_internal::queue_subscriber_batch(tree, cur, msg_idx, sender_fd, seen_fds, seen_mask) {
-                queued += 1;
+// Publishes a message into the outgoing palette with optional RFC 7692 permessage-deflate frame,
+// batching delivery to all subscribers (permessage-deflate subscribers receive `compressed_wire`).
+fn publish_batch_compressed(
+    tree:        TopicTree&,
+    topic:       const u8[:],
+    payload:     const u8[:],
+    shared_comp: SharedWsCompressor&,
+    opcode:      u8  = rfc::WS_OPCODE_TEXT,
+    sender_fd:   i64 = -1,
+) -> i64 {
+    guard is_valid_publish_topic(topic) && payload.len + 14 <= 4096 else { return 0; }
+    if tree.palette_len >= (tree.palette.cap as i32) {
+        drain(tree);
+    }
+
+    let msg_idx: i64 = tree.palette_len;
+    guard msg_idx >= 0 && msg_idx < tree.palette.len else { return 0; }
+    let pal .= tree.palette[msg_idx];
+    pal.wire.clear();
+    pal.compressed_wire.clear();
+    pal.has_compressed = false;
+    let no_mask: u8[4] = [0, 0, 0, 0];
+    encode_ws_frame(pal.wire, opcode, payload, false, no_mask, true);
+    if payload.len > 0 {
+        let comp_slice, ok_c = ws_deflate_message_slice(shared_comp, payload, true);
+        if ok_c && comp_slice.len > 0 && comp_slice.len < payload.len {
+            encode_ws_frame_compressed(pal.compressed_wire, opcode, comp_slice, false, no_mask, true);
+            if pal.compressed_wire.len < pal.wire.len {
+                pal.has_compressed = true;
             }
-            let cur_i64: i64 = cur;
-            guard cur_i64 >= 0 && cur_i64 < tree.nodes.len else { break; }
-            cur = tree.nodes[cur_i64].next_sub;
         }
     }
+    tree.palette_len += 1;
 
-    if queued == 0 && tree.palette_len == ((msg_idx + 1) as i32) {
-        tree.palette_len = msg_idx as i32;
-    }
-
-    tree.total_publishes += 1;
-    return queued;
+    return enqueue_palette_msg_to_topic(tree, topic, msg_idx, sender_fd);
 }
 
 // Returns the number of subscribers currently queued for batch drainage.

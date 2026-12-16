@@ -45,7 +45,44 @@ checkfree inline fn base64_decode_sextet(ch: u8, ch62: u32, ch63: u32) -> i32 {
     return if valid != 0 { res as i32 } else { -1 };
 }
 
-fn base64_encode_common<B>(data: const u8[:], ch62: u32, ch63: u32, padded: bool, out: B&) {
+inline fn base64_encode_tail<B>(
+    tail:   const u8[:],
+    ch62:   u32,
+    ch63:   u32,
+    padded: bool,
+    out:    B&,
+) -> bool {
+    if tail.len == 1 {
+        let n = (tail[0] as u32) << 16;
+        let chunk: u8[4] = [
+            base64_encode_common_sextet(n >> 18, ch62, ch63),
+            base64_encode_common_sextet(n >> 12, ch62, ch63),
+            '=',
+            '=',
+        ];
+        if padded { return out.try_append(chunk[..]); }
+        return out.try_append(chunk[..2]);
+    }
+    if tail.len == 2 {
+        let n = ((tail[0] as u32) << 16) | ((tail[1] as u32) << 8);
+        let chunk: u8[4] = [
+            base64_encode_common_sextet(n >> 18, ch62, ch63),
+            base64_encode_common_sextet(n >> 12, ch62, ch63),
+            base64_encode_common_sextet(n >> 6, ch62, ch63),
+            '=',
+        ];
+        if padded { return out.try_append(chunk[..]); }
+        return out.try_append(chunk[..3]);
+    }
+    return true;
+}
+
+fn base64_encode_common<B>(data: const u8[:], ch62: u32, ch63: u32, padded: bool, out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed {
+        out.resize(saved_len);
+    };
     let groups = data.len / 3;
     for g in groups {
         let n = core::read_be_u24(data, g * 3);
@@ -55,30 +92,13 @@ fn base64_encode_common<B>(data: const u8[:], ch62: u32, ch63: u32, padded: bool
             base64_encode_common_sextet(n >> 6, ch62, ch63),
             base64_encode_common_sextet(n, ch62, ch63),
         ];
-        out.append(chunk[..]);
+        guard out.try_append(chunk[..]) else { return false; }
     }
     let tail_off = groups * 3;
-    guard tail_off >= 0 && tail_off <= data.len else { return; }
-    let tail = data[tail_off..];
-    if tail.len == 1 {
-        let n = (tail[0] as u32) << 16;
-        let chunk: u8[4] = [
-            base64_encode_common_sextet(n >> 18, ch62, ch63),
-            base64_encode_common_sextet(n >> 12, ch62, ch63),
-            '=',
-            '=',
-        ];
-        out.append(chunk[..(if padded { 4 } else { 2 })]);
-    } else if tail.len == 2 {
-        let n = ((tail[0] as u32) << 16) | ((tail[1] as u32) << 8);
-        let chunk: u8[4] = [
-            base64_encode_common_sextet(n >> 18, ch62, ch63),
-            base64_encode_common_sextet(n >> 12, ch62, ch63),
-            base64_encode_common_sextet(n >> 6, ch62, ch63),
-            '=',
-        ];
-        out.append(chunk[..(if padded { 4 } else { 3 })]);
-    }
+    guard tail_off >= 0 && tail_off <= data.len else { return false; }
+    guard base64_encode_tail(data[tail_off..], ch62, ch63, padded, out) else { return false; }
+    committed = true;
+    return true;
 }
 
 // Validates Base64 padding syntax and returns the non-padding prefix length (RFC 4648 Section 3.5).
@@ -195,7 +215,11 @@ checkfree inline fn base64url_val(ch: u8) -> i32 {
 }
 
 fn base64url_encode<B>(data: const u8[:], out: B&) {
-    base64_encode_common(data, 45, 95, false, out);
+    let _ = base64_encode_common(data, 45, 95, false, out);
+}
+
+fn try_base64url_encode<B>(data: const u8[:], out: B&) -> bool {
+    return base64_encode_common(data, 45, 95, false, out);
 }
 
 fn base64url_decode<B>(encoded: const u8[:], out: B&) -> bool {
@@ -232,7 +256,11 @@ checkfree inline fn base64_val(ch: u8) -> i32 {
 }
 
 fn base64_encode<B>(data: const u8[:], out: B&) {
-    base64_encode_common(data, 43, 47, true, out);
+    let _ = base64_encode_common(data, 43, 47, true, out);
+}
+
+fn try_base64_encode<B>(data: const u8[:], out: B&) -> bool {
+    return base64_encode_common(data, 43, 47, true, out);
 }
 
 fn base64_decode<B>(encoded: const u8[:], out: B&) -> bool {

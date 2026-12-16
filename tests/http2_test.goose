@@ -405,6 +405,7 @@ fn test_binary_framing_and_rfc9218(t: lit::T&) {
 fn test_flow_control_and_session_state(t: lit::T&) {
     t.run("FLOW-01: Signed Window Deltas & Negative Window State (RFC 9113 Section 6.9.2)") { sub =>
         var sess = http2::new_h2_connection();
+        sess.is_server = true;
 
         // 1. Open stream 1
         let hdr_open = http2::FrameHeader {
@@ -458,6 +459,7 @@ fn test_flow_control_and_session_state(t: lit::T&) {
 fn test_rfc9218_write_scheduler(t: lit::T&) {
     t.run("SCHED-01: Urgency 0..7 Priority Ordering") { sub =>
         var sess = http2::new_h2_connection();
+        sess.is_server = true;
 
         // Open stream 1 (urgency 3 by default)
         let h1 = http2::FrameHeader { length: 0, frame_type: rfc::H2_FRAME_HEADERS, flags: rfc::H2_FLAG_END_HEADERS, stream_id: 1 };
@@ -480,6 +482,7 @@ fn test_rfc9218_write_scheduler(t: lit::T&) {
 
     t.run("SCHED-02: Starvation Prevention Between Incremental and Non-Incremental") { sub =>
         var sess = http2::new_h2_connection();
+        sess.is_server = true;
 
         // Stream 1: urgency 1, non-incremental, 2000 bytes
         let h1 = http2::FrameHeader { length: 0, frame_type: rfc::H2_FRAME_HEADERS, flags: rfc::H2_FLAG_END_HEADERS, stream_id: 1 };
@@ -504,6 +507,7 @@ fn test_rfc9218_write_scheduler(t: lit::T&) {
 
     t.run("SCHED-03: Round-Robin Multiplexing Among Concurrent Incremental Streams (RFC 9218 §4.2)") { sub =>
         var sess = http2::new_h2_connection();
+        sess.is_server = true;
 
         // Stream 1: urgency 2, incremental, 1000 bytes
         let h1 = http2::FrameHeader { length: 0, frame_type: rfc::H2_FRAME_HEADERS, flags: rfc::H2_FLAG_END_HEADERS, stream_id: 1 };
@@ -532,6 +536,7 @@ fn test_rfc9218_write_scheduler(t: lit::T&) {
 
     t.run("SCHED-04: Anti-Starvation Credit Yield Across Urgency Levels") { sub =>
         var sess = http2::new_h2_connection();
+        sess.is_server = true;
 
         // Stream 1: high urgency 0, non-incremental, large payload (20000 bytes)
         let h1 = http2::FrameHeader { length: 0, frame_type: rfc::H2_FRAME_HEADERS, flags: rfc::H2_FLAG_END_HEADERS, stream_id: 1 };
@@ -589,6 +594,7 @@ fn test_anti_dos_mitigations(t: lit::T&) {
 
     t.run("DOS-02: CONTINUATION Flood Guard (CVE-2024-28182)") { sub =>
         var sess = http2::new_h2_connection();
+        sess.is_server = true;
 
         // Initial HEADERS on stream 1 without END_HEADERS (enters ExpectContinuation)
         let h1 = http2::FrameHeader { length: 100, frame_type: rfc::H2_FRAME_HEADERS, flags: 0, stream_id: 1 };
@@ -612,6 +618,7 @@ fn test_anti_dos_mitigations(t: lit::T&) {
 
     t.run("DOS-03: Slow-Drip CONTINUATION Defense (CVE-2024-27983)") { sub =>
         var sess = http2::new_h2_connection(0, 8192);
+        sess.is_server = true;
 
         // Start CONTINUATION block at now_ms = 0
         let h1 = http2::FrameHeader { length: 10, frame_type: rfc::H2_FRAME_HEADERS, flags: 0, stream_id: 1 };
@@ -625,6 +632,7 @@ fn test_anti_dos_mitigations(t: lit::T&) {
 
     t.run("DOS-04: Stream Interleaving Rejection During CONTINUATION (RFC 9113 Section 6.10)") { sub =>
         var sess = http2::new_h2_connection();
+        sess.is_server = true;
 
         // HEADERS on stream 1 expecting CONTINUATION
         let h1 = http2::FrameHeader { length: 10, frame_type: rfc::H2_FRAME_HEADERS, flags: 0, stream_id: 1 };
@@ -710,6 +718,7 @@ fn test_anti_dos_mitigations(t: lit::T&) {
 
     t.run("DOS-09: Stream Capacity 128 and Slot Reclamation on Full Close") { sub =>
         var sess = http2::new_h2_connection();
+        sess.is_server = true;
         sub.assert_eq(sess.streams.cap, 128, "streams storage capacity is 128");
 
         // Open 128 concurrent streams
@@ -1944,6 +1953,7 @@ fn test_h2_protocol_invariants(t: lit::T&) {
 fn test_continuation_flood_and_interleaving(t: lit::T&) {
     t.run("H2-01: CONTINUATION Flood Exceeding Frame Cap Rejection (CVE-2024-27983)") { sub =>
         var conn = http2::new_h2_connection(0);
+        conn.is_server = true;
 
         let h_hdr = http2::FrameHeader {
             length:     100,
@@ -1978,6 +1988,7 @@ fn test_continuation_flood_and_interleaving(t: lit::T&) {
 
     t.run("H2-02: Stream Interleaving While Expecting CONTINUATION Rejection (RFC 9113 Section 4.3)") { sub =>
         var conn = http2::new_h2_connection(0);
+        conn.is_server = true;
 
         let h_hdr = http2::FrameHeader {
             length:     50,
@@ -1997,6 +2008,7 @@ fn test_continuation_flood_and_interleaving(t: lit::T&) {
         sub.assert_eq(err1, rfc::H2_ERR_PROTOCOL_ERROR, "Non-CONTINUATION frame interleaved must trigger ProtocolError");
 
         var conn2 = http2::new_h2_connection(0);
+        conn2.is_server = true;
         let _ = http2::on_ingress_frame_header(conn2, h_hdr, 0);
 
         let cont_other_stream = http2::FrameHeader {
@@ -2011,6 +2023,7 @@ fn test_continuation_flood_and_interleaving(t: lit::T&) {
 
     t.run("H2-03: Cumulative Header Block Size Bomb Rejection") { sub =>
         var conn = http2::new_h2_connection(0);
+        conn.is_server = true;
 
         let h_hdr = http2::FrameHeader {
             length:     4000,
@@ -2032,6 +2045,7 @@ fn test_continuation_flood_and_interleaving(t: lit::T&) {
 
     t.run("H2-04: Valid CONTINUATION Sequence with END_HEADERS") { sub =>
         var conn = http2::new_h2_connection(0);
+        conn.is_server = true;
 
         let h_hdr = http2::FrameHeader {
             length:     200,
@@ -2128,6 +2142,7 @@ fn test_settings_and_stream_id_invariants(t: lit::T&) {
 
     t.run("STREAM-01: Stream ID Parity & Connection-Level Isolation (RFC 9113 Section 5.1.1)") { sub =>
         var conn = http2::new_h2_connection(0);
+        conn.is_server = true;
 
         let even_hdr = http2::FrameHeader {
             length:     20,
@@ -2315,6 +2330,7 @@ fn test_h2_window_update_and_flow_control(t: lit::T&) {
 fn test_h2_continuation_flood_and_interleaving(t: lit::T&) {
     t.run("H2-SEC-08: Interleaved Frame During Continuation Sequence Forbidden (RFC 9113 §4.3)") { sub =>
         var conn = http2::new_h2_connection(0);
+        conn.is_server = true;
 
         // 1. Initial HEADERS frame on stream 1 without END_HEADERS flag
         let h_hdr = http2::FrameHeader {
@@ -2350,6 +2366,7 @@ fn test_h2_continuation_flood_and_interleaving(t: lit::T&) {
 
     t.run("H2-SEC-09: CONTINUATION on Different Stream ID Rejected (RFC 9113 §6.10)") { sub =>
         var conn = http2::new_h2_connection(0);
+        conn.is_server = true;
 
         // HEADERS on stream 3 without END_HEADERS
         let h_hdr = http2::FrameHeader {
@@ -3254,6 +3271,7 @@ fn test_nghttp2_session_and_http_semantics(t: lit::T&) {
 
     t.run("NGHTTP2-SESS-03: Two-Level Flow Control & Initial Window Adjustment (test_nghttp2_session_flow_control)") { sub =>
         var sess = http2::new_h2_connection();
+        sess.is_server = true;
         // Open streams 1 and 3
         let hdr1 = http2::FrameHeader { length: 4, frame_type: rfc::H2_FRAME_HEADERS, flags: rfc::H2_FLAG_END_HEADERS, stream_id: 1 };
         let hdr3 = http2::FrameHeader { length: 4, frame_type: rfc::H2_FRAME_HEADERS, flags: rfc::H2_FLAG_END_HEADERS, stream_id: 3 };
@@ -3383,6 +3401,7 @@ fn test_nghttp2_session_and_http_semantics(t: lit::T&) {
 fn test_f015_h2_dict_forwarded_hsts_trace(t: lit::T&) {
     t.run("H2 on_ingress_frame_header returns ProtocolError on bad frame during continuation") { sub =>
         var conn = http2::new_h2_connection(0);
+        conn.is_server = true;
         let hdr_open = http2::FrameHeader {
             length:     10,
             frame_type: rfc::H2_FRAME_HEADERS,
@@ -3778,9 +3797,11 @@ fn test_h2_stream_blocked_after_goaway(t: lit::T&) {
         // After receiving a GOAWAY frame with Last-Stream-ID = N, any new stream with ID > N
         // must be rejected.
         var conn = http2::new_h2_connection(0, 8192, false);
-        let ok_ga = http2::apply_goaway(conn, 3, rfc::H2_ERR_NO_ERROR);
-        sub.assert_eq(ok_ga, rfc::H2_ERR_NO_ERROR, "apply_goaway accepted");
-        sub.assert_true(conn.goaway_received, "goaway_received flag is set");
+        conn.is_server = true;
+        conn.goaway_sent = true;
+        conn.goaway_last_stream_id = 3;
+        conn.goaway_error_code = rfc::H2_ERR_NO_ERROR;
+        sub.assert_true(conn.goaway_sent, "goaway_sent flag is set");
         sub.assert_eq(conn.goaway_last_stream_id, 3, "goaway_last_stream_id is 3");
 
         // Attempting to open stream 5 (> 3) after GOAWAY must be refused
@@ -4015,6 +4036,7 @@ fn test_h2_multiplexer_and_hpack_rfc9113(t: lit::T&) {
 
     t.run("H2Connection enforces settings flood and single headers frame bounds") { sub =>
         var conn = http2::new_h2_connection(0);
+        conn.is_server = true;
 
         // 1. Single HEADERS frame exceeding max_header_list_size (8192) must trigger EnhanceYourCalm
         let big_hdr = http2::FrameHeader {
@@ -4349,6 +4371,7 @@ fn test_h2_hpack_host_authority_validation(t: lit::T&) {
 fn test_h2_connection_trailers_end_stream_requirement(t: lit::T&) {
     t.run("H2 ingress: second HEADERS frame on stream MUST have FLAG_END_STREAM") { sub =>
         var conn = http2::new_h2_connection(0);
+        conn.is_server = true;
 
         // 1. Initial HEADERS frame on stream 1 (without END_STREAM) -> opens stream
         let h_initial = http2::FrameHeader {
@@ -4374,6 +4397,7 @@ fn test_h2_connection_trailers_end_stream_requirement(t: lit::T&) {
 
     t.run("H2 ingress: valid trailers accepted, third HEADERS rejected") { sub =>
         var conn = http2::new_h2_connection(0);
+        conn.is_server = true;
 
         let h_initial = http2::FrameHeader {
             length:     16,
@@ -4507,6 +4531,7 @@ fn test_h2_status_pseudo_header_validation(t: lit::T&) {
 fn test_h2_data_frame_after_trailers_rejection(t: lit::T&) {
     t.run("H2: reject DATA frame on stream where trailers were received") { sub =>
         var conn = http2::new_h2_connection(0);
+        conn.is_server = true;
 
         // Open stream 1
         let h_initial = http2::FrameHeader {

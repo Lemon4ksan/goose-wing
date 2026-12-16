@@ -6,10 +6,14 @@
 namespace wing_net;
 
 import std;
+import os;
 import core;
 import dns.svcb;
+import .driver.types;
 import .internal;
 import .pool_internal;
+import .tcp;
+import .poller;
 
 namespace core = wing_core;
 namespace dns = wing_dns;
@@ -509,4 +513,186 @@ fn compute_main_job_waiting_delay_ms(
         return 0;
     }
     return configured_quic_delay_ms;
+}
+
+// ---- RFC 8305 Concurrent Non-Blocking Happy Eyeballs Dialer ----------------
+
+fn he_resolve_ordered_candidates(host: const u8[:], port: u16, ordered: DnsCandidate[..32]&) -> bool {
+    ordered.clear();
+    var ips: u8[..64][..16] = [];
+    guard resolve_host_ips(host, ips, IpFamily.Auto) else { return false; }
+
+    var v6_list: DnsCandidate[..16] = [];
+    var v4_list: DnsCandidate[..16] = [];
+    for &ip in ips {
+        if ip[..].contains_byte(':') {
+            let cand = new_dns_candidate(AddressFamily.IPv6, ip[..], port, L4Protocol.Tcp, 0);
+            if cand.valid {
+                let _ = v6_list.try_push(cand);
+            }
+        } else {
+            let cand = new_dns_candidate(AddressFamily.IPv4, ip[..], port, L4Protocol.Tcp, 0);
+            if cand.valid {
+                let _ = v4_list.try_push(cand);
+            }
+        }
+    }
+    guard v6_list.len > 0 || v4_list.len > 0 else { return false; }
+    interleave_candidates_he(v6_list[..], v4_list[..], ordered);
+    return ordered.len > 0;
+}
+
+fn he_launch_next_attempt(
+    poller:     Poller&,
+    ordered:    const DnsCandidate[..32]&,
+    port:       u16,
+    fds:        i64[16]&,
+    next_idx:   i64&,
+    active_cnt: i64&,
+    win_ip:     u8[..64]&,
+) -> i64 {
+    let cands = ordered[..];
+    while next_idx >= 0 && next_idx < cands.len && next_idx < 16 {
+        let slot = next_idx;
+        next_idx += 1;
+        guard slot >= 0 && slot < cands.len && slot < 16 else { break; }
+        let cand .= cands[slot];
+        let ip_slice = cand.ip[..];
+        var st: i32 = -1;
+        let fd = tcp_connect_begin(ip_slice, port, st);
+        if st == 0 && fd > 0 {
+            let _ = win_ip.try_set(ip_slice);
+            return fd;
+        }
+        if st == 1 && fd > 0 && poller_register_fd(poller, fd, core::POLL_WRITE, slot as u64) {
+            fds[slot] = fd;
+            active_cnt += 1;
+            return 0;
+        }
+        if fd > 0 {
+            tcp_close(fd);
+        }
+    }
+    return 0;
+}
+
+fn he_poll_round(
+    poller:     Poller&,
+    ordered:    const DnsCandidate[..32]&,
+    fds:        i64[16]&,
+    active_cnt: i64&,
+    wait_ms:    i64,
+    now_ns:     u64,
+    win_ip:     u8[..64]&,
+) -> i64 {
+    var ready_ev: core::PollReadyEvent[..64] = [];
+    let n = poll_events(poller, wait_ms, now_ns, ready_ev);
+    guard n > 0 else { return 0; }
+    let cands = ordered[..];
+    for &ev in ready_ev {
+        let slot = ev.tag as i64;
+        guard slot >= 0 && slot < cands.len && slot < 16 && fds[slot] > 0 else { continue; }
+        let cand .= cands[slot];
+        let ip_slice = cand.ip[..];
+        let fd = fds[slot];
+        let err_only = (ev.events & (core::POLL_ERROR | core::POLL_HANGUP)) != 0 &&
+            (ev.events & core::POLL_WRITE) == 0;
+        if !err_only && net_internal::tcp_connect_finish(fd) {
+            let _ = poller_deregister_fd(poller, fd);
+            fds[slot] = -1;
+            active_cnt = core::sub_sat_i64(active_cnt, 1);
+            let _ = win_ip.try_set(ip_slice);
+            return fd;
+        }
+        let _ = poller_deregister_fd(poller, fd);
+        tcp_close(fd);
+        fds[slot] = -1;
+        active_cnt = core::sub_sat_i64(active_cnt, 1);
+    }
+    return 0;
+}
+
+inline fn he_compute_wait_ms(
+    active_cnt:     i64,
+    next_idx:       i64,
+    ordered_len:    i64,
+    next_launch_ns: u64,
+    deadline_ns:    u64,
+) -> i64 {
+    guard active_cnt > 0 else { return 0; }
+    var wake_ns = deadline_ns;
+    if next_idx < ordered_len && next_launch_ns < wake_ns {
+        wake_ns = next_launch_ns;
+    }
+    let cur_ns = max(clock_ns(), 0) as u64;
+    let rem_ns = core::sub_sat_u64(wake_ns, cur_ns);
+    return min(max((rem_ns + 999999) / 1000000, 1), 250) as i64;
+}
+
+inline fn he_run_race_loop(
+    poller:           Poller&,
+    ordered:          const DnsCandidate[..32]&,
+    port:             u16,
+    fds:              i64[16]&,
+    deadline_ns:      u64,
+    cad_ns:           u64,
+    out_connected_ip: u8[..64]&,
+) -> i64 {
+    var next_idx:       i64 = 0;
+    var active_cnt:     i64 = 0;
+    var next_launch_ns: u64 = max(clock_ns(), 0) as u64;
+    let max_attempts = min(ordered.len, fds.len);
+
+    loop {
+        let now_ns = max(clock_ns(), 0) as u64;
+        guard now_ns < deadline_ns else { break; }
+        if next_idx < max_attempts && (active_cnt == 0 || now_ns >= next_launch_ns) {
+            let imm_fd = he_launch_next_attempt(poller, ordered, port, fds, next_idx, active_cnt, out_connected_ip);
+            if imm_fd > 0 { return imm_fd; }
+            next_launch_ns = core::add_sat_u64(max(clock_ns(), 0) as u64, cad_ns);
+        }
+        guard active_cnt > 0 || next_idx < max_attempts else { break; }
+        let wait_ms = he_compute_wait_ms(active_cnt, next_idx, max_attempts, next_launch_ns, deadline_ns);
+        let cur_ns = max(clock_ns(), 0) as u64;
+        let win_fd = he_poll_round(poller, ordered, fds, active_cnt, wait_ms, cur_ns, out_connected_ip);
+        if win_fd > 0 { return win_fd; }
+    }
+    return -1;
+}
+
+// Connects to `host:port` using staggered concurrent RFC 8305 Happy Eyeballs
+// racing (`tcp_connect_begin` + `Poller`). Populates `out_connected_ip` and
+// returns the winning connected socket (> 0), or -1 if all attempts fail.
+fn tcp_connect_happy_eyeballs(
+    host:             const u8[:],
+    port:             u16,
+    out_connected_ip: u8[..64]&,
+    timeout_ms:       u32 = 5000,
+    cad_ms:           i64 = rfc::HE_DEFAULT_CAD_MS,
+) -> i64 {
+    out_connected_ip.clear();
+    guard host.len > 0 && port != 0 else { return -1; }
+
+    var ordered: DnsCandidate[..32] = [];
+    guard he_resolve_ordered_candidates(host, port, ordered) else { return -1; }
+
+    let cfg = net_internal::TransportDriverConfig {
+        active_kind: net_internal::TransportDriverKind.Standard,
+        is_probed:   true,
+        ..
+    };
+    var poller = new_poller(cfg);
+    var fds: i64[16] = [-1; 16];
+    defer {
+        for &fd in fds {
+            if fd > 0 { tcp_close(fd); fd = -1; }
+        }
+        close_poller(poller);
+    };
+
+    let start_ns = max(clock_ns(), 0) as u64;
+    let eff_timeout_ms: u64 = if timeout_ms > 0 { timeout_ms } else { 5000 };
+    let deadline_ns = core::add_sat_u64(start_ns, core::mul_sat_u64(eff_timeout_ms, 1000000));
+    let cad_ns = core::mul_sat_u64(max(cad_ms, rfc::HE_ABSOLUTE_FLOOR_CAD_MS) as u64, 1000000);
+    return he_run_race_loop(poller, ordered, port, fds, deadline_ns, cad_ns, out_connected_ip);
 }
