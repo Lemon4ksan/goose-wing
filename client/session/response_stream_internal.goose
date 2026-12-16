@@ -57,8 +57,6 @@ namespace wire = wing_wire;
 
 const STREAM_ABORT_POLL_SLICE_MS: u32 = 50;
 
-const H2_STREAM_WU_THRESHOLD: u32 = 32768;
-
 fn make_abort_error(signal: const client::AbortSignal&) -> http::Error {
     let msg = if signal.reason.len > 0 { signal.reason[..] } else { "request aborted" };
     return http::make_error(client::STATUS_ABORTED, "abort", msg);
@@ -440,6 +438,31 @@ fn open_h1_response_stream(
     );
 }
 
+fn encode_h2_realtime_wu<B>(
+    hpack_slot:   i32,
+    stream_id:    u32,
+    pending_conn: u32&,
+    pending_strm: u32&,
+    stream_ended: bool,
+    wu:           B&,
+) -> bool {
+    let wu_thresh = mux_recv_wu_threshold(hpack_slot);
+    if stream_ended {
+        pending_strm = 0;
+    }
+    if pending_conn > 0 && (stream_ended || pending_conn >= wu_thresh) {
+        guard wire::encode_window_update_frame(0, pending_conn, wu) else { return false; }
+        pending_conn = 0;
+    }
+    if !stream_ended && pending_strm >= wu_thresh {
+        guard wire::encode_window_update_frame(stream_id, pending_strm, wu) else {
+            return false;
+        }
+        pending_strm = 0;
+    }
+    return true;
+}
+
 fn flush_h2_realtime_window_updates(
     conn:         net::PooledConnection&,
     stream_id:    u32,
@@ -448,18 +471,8 @@ fn flush_h2_realtime_window_updates(
     stream_ended: bool,
 ) -> bool {
     var wu: u8[..32] = [];
-    if stream_ended {
-        pending_strm = 0;
-    }
-    if pending_conn > 0 && (stream_ended || pending_conn >= H2_STREAM_WU_THRESHOLD) {
-        guard wire::encode_window_update_frame(0, pending_conn, wu) else { return false; }
-        pending_conn = 0;
-    }
-    if !stream_ended && pending_strm >= H2_STREAM_WU_THRESHOLD {
-        guard wire::encode_window_update_frame(stream_id, pending_strm, wu) else {
-            return false;
-        }
-        pending_strm = 0;
+    guard encode_h2_realtime_wu(conn.hpack_slot, stream_id, pending_conn, pending_strm, stream_ended, wu) else {
+        return false;
     }
     guard wu.len > 0 else { return true; }
     return wing::send_all(conn.transport, wu[..]);
@@ -630,29 +643,44 @@ fn read_h2_mux_raw_frame_abortable(
     }
 }
 
-fn read_h2_frame_abortable(
+enum H2FrameReadMode {
+    MuxRawPop,
+    MuxRawNoPop,
+    DirectRx,
+}
+
+fn read_h2_mux_frame_abortable(
+    conn:         net::PooledConnection&,
+    stream:       client::ResponseStream&,
+    hpack_idx:    i32,
+    timeout_ms:   u32,
+    signal:       const client::AbortSignal&,
+    out_hdr:      http2::FrameHeader&,
+    out_pay:      u8[..16384]&,
+    deadline_ns:  i64,
+    pop_deferred: bool,
+) -> bool, bool {
+    if pop_deferred && stream.h2_stream_id > 0 {
+        let q_ready, q_ok = mux_pop_next_frame_for_stream(hpack_idx, stream.h2_stream_id, out_hdr, out_pay);
+        guard q_ok else { return false, false; }
+        if q_ready { return true, false; }
+    }
+    let eff_deadline = if deadline_ns > 0 { deadline_ns } else { wing::calc_body_deadline_ns(timeout_ms) };
+    return read_h2_mux_raw_frame_abortable(
+        conn, stream, hpack_idx, timeout_ms, signal, out_hdr, out_pay, eff_deadline,
+    );
+}
+
+fn read_h2_stream_rx_frame_abortable(
     conn:        net::PooledConnection&,
     stream:      client::ResponseStream&,
     timeout_ms:  u32,
     signal:      const client::AbortSignal&,
     out_hdr:     http2::FrameHeader&,
     out_pay:     u8[..16384]&,
-    deadline_ns: i64  = 0,
-    use_mux_raw: bool = true,
+    deadline_ns: i64,
 ) -> bool, bool {
-    out_pay.clear();
-    let hpack_idx: i32 = conn.hpack_slot;
-    if use_mux_raw && hpack_idx >= 0 && hpack_idx < 64 && stream.h2_stream_id > 0 {
-        let q_ready, q_ok = mux_pop_next_frame_for_stream(hpack_idx, stream.h2_stream_id, out_hdr, out_pay);
-        guard q_ok else { return false, false; }
-        if q_ready { return true, false; }
-    }
     let eff_deadline = if deadline_ns > 0 { deadline_ns } else { wing::calc_body_deadline_ns(timeout_ms) };
-    if use_mux_raw && hpack_idx >= 0 && hpack_idx < 64 {
-        return read_h2_mux_raw_frame_abortable(
-            conn, stream, hpack_idx, timeout_ms, signal, out_hdr, out_pay, eff_deadline,
-        );
-    }
     var scratch: u8[32768] = [0; 32768];
     loop {
         let ready, ok_buf = try_pop_buffered_h2_frame(stream.rx_buf, out_hdr, out_pay);
@@ -667,6 +695,27 @@ fn read_h2_frame_abortable(
         guard !aborted else { return false, true; }
         guard n > 0 && n <= avail && stream.rx_buf.try_append(scratch[..n]) else { return false, false; }
     }
+}
+
+fn read_h2_frame_abortable(
+    conn:        net::PooledConnection&,
+    stream:      client::ResponseStream&,
+    timeout_ms:  u32,
+    signal:      const client::AbortSignal&,
+    out_hdr:     http2::FrameHeader&,
+    out_pay:     u8[..16384]&,
+    deadline_ns: i64             = 0,
+    read_mode:   H2FrameReadMode = H2FrameReadMode.MuxRawPop,
+) -> bool, bool {
+    out_pay.clear();
+    let hpack_idx: i32 = conn.hpack_slot;
+    if read_mode != H2FrameReadMode.DirectRx && hpack_idx >= 0 && hpack_idx < 64 {
+        return read_h2_mux_frame_abortable(
+            conn, stream, hpack_idx, timeout_ms, signal, out_hdr, out_pay, deadline_ns,
+            read_mode == H2FrameReadMode.MuxRawPop,
+        );
+    }
+    return read_h2_stream_rx_frame_abortable(conn, stream, timeout_ms, signal, out_hdr, out_pay, deadline_ns);
 }
 
 fn read_h2_header_block_abortable(
@@ -825,7 +874,9 @@ fn pump_h2_stream_send_window_abortable(
         guard ok_t else {
             return http::make_error(rfc::STATUS_GATEWAY_TIMEOUT, "stream", "HTTP/2 send window timeout");
         }
-        let ok_f, aborted = read_h2_frame_abortable(conn, out_stream, rem_ms, signal, hdr, pay, deadline_ns);
+        let ok_f, aborted = read_h2_frame_abortable(
+            conn, out_stream, rem_ms, signal, hdr, pay, deadline_ns, H2FrameReadMode.MuxRawNoPop,
+        );
         guard !aborted else { return make_abort_error(signal); }
         guard ok_f else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 peer stalled send window");
@@ -2012,8 +2063,9 @@ fn send_h2_mmap_upload(
         wing::DEFAULT_MAX_RESPONSE_BODY_BYTES
     };
     var state = H2RecvState {
-        hpack_idx:      hpack_idx,
-        max_body_bytes: wing::resolve_max_body_bytes(max_b),
+        hpack_idx:         hpack_idx,
+        recv_wu_threshold: mux_recv_wu_threshold(hpack_idx),
+        max_body_bytes:    wing::resolve_max_body_bytes(max_b),
         ..
     };
     var tmp_stream = client::ResponseStream { h2_stream_id: stream_id, read_timeout_ms: eff_tmo, .. };

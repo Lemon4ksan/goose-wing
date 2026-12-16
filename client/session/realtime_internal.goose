@@ -366,6 +366,14 @@ fn validate_ws_h2_h3_200_response(
     return http::Error { .. };
 }
 
+fn restore_h2_realtime_rx(conn: net::PooledConnection&, h2_rx_buf: const u8[:]) -> bool {
+    guard h2_rx_buf.len > 0 else { return true; }
+    if conn.hpack_slot >= 0 && conn.hpack_slot < 64 {
+        return mux_raw_rx_append(conn.hpack_slot, h2_rx_buf);
+    }
+    return conn.rx_buf.len == 0 && conn.rx_buf.try_set(h2_rx_buf);
+}
+
 fn release_h2_realtime_stream(
     session:   client::Session&,
     conn_id:   i32,
@@ -380,15 +388,31 @@ fn release_h2_realtime_stream(
         if send_rst && stream_id > 0 {
             send_h2_rst_cancel(conn, stream_id);
         }
-        if h2_rx_buf.len > 0 {
-            guard conn.rx_buf.len == 0 && conn.rx_buf.try_set(h2_rx_buf) else {
-                let _ = session.pool.close_pooled_connection(conn_id);
-                return;
-            }
+        guard restore_h2_realtime_rx(conn, h2_rx_buf) else {
+            let _ = session.pool.close_pooled_connection(conn_id);
+            return;
         }
     }
     let now_ns = core::mul_sat_i64(client::effective_clock_us(session), 1000);
     let _ = session.pool.release_connection(conn_id, now_ns);
+}
+
+fn seed_ext_connect_stream_rx(conn: net::PooledConnection&, tmp_stream: client::ResponseStream&) {
+    if conn.rx_buf.len > 0 {
+        let _ = tmp_stream.rx_buf.try_append(conn.rx_buf[..]);
+        conn.rx_buf.clear();
+    }
+}
+
+fn drain_ext_connect_stream_rx_to_mux(
+    hpack_idx:  i32,
+    tmp_stream: client::ResponseStream&,
+) -> bool {
+    if tmp_stream.rx_buf.len > 0 {
+        guard mux_raw_rx_append(hpack_idx, tmp_stream.rx_buf[..]) else { return false; }
+        tmp_stream.rx_buf.clear();
+    }
+    return true;
 }
 
 fn open_h2_extended_connect_stream(
@@ -477,19 +501,11 @@ fn open_h2_extended_connect_stream(
     }
     let tmo = calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, 0);
     var tmp_stream = client::ResponseStream { h2_stream_id: sid, read_timeout_ms: tmo, .. };
-    if conn.rx_buf.len > 0 {
-        let _ = tmp_stream.rx_buf.try_append(conn.rx_buf[..]);
-        conn.rx_buf.clear();
-    }
+    seed_ext_connect_stream_rx(conn, tmp_stream);
     let w_err = wait_h2_response_headers_abortable(conn, hpack_idx, tmo, sig, tmp_stream);
     guard http::ok(w_err) else { return w_err; }
-    guard mux_raw_rx_take_all(hpack_idx, out_rx) else {
+    guard drain_ext_connect_stream_rx_to_mux(hpack_idx, tmp_stream) else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "realtime", "h2 rx buffer overflow");
-    }
-    if tmp_stream.rx_buf.len > 0 {
-        guard out_rx.try_append(tmp_stream.rx_buf[..]) else {
-            return http::make_error(rfc::STATUS_BAD_GATEWAY, "realtime", "h2 rx buffer overflow");
-        }
     }
     http::reset_response(out_resp);
     out_resp.status_code = tmp_stream.status_code;
@@ -899,21 +915,20 @@ fn recv_h2_realtime_chunk<B>(
 
     var tmp_s = client::ResponseStream { h2_stream_id: stream_id, read_timeout_ms: timeout_ms, .. };
     if h2_rx_buf.len > 0 {
-        guard tmp_s.rx_buf.try_append(h2_rx_buf[..]) else { return false; }
+        guard mux_raw_rx_append(hpack_idx, h2_rx_buf[..]) else { return false; }
         h2_rx_buf.clear();
     }
     if conn.rx_buf.len > 0 {
-        guard tmp_s.rx_buf.try_append(conn.rx_buf[..]) else { return false; }
+        guard mux_raw_rx_append(hpack_idx, conn.rx_buf[..]) else { return false; }
         conn.rx_buf.clear();
     }
-    guard mux_pop_frames_for_stream(hpack_idx, stream_id, tmp_s.rx_buf) else { return false; }
 
     var sig = client::AbortSignal { .. };
     var hdr = http2::FrameHeader { .. };
     var pay: u8[..16384] = [];
     var got_data = false;
     for _ in 64 {
-        let ok_f, _ = read_h2_frame_abortable(conn, tmp_s, timeout_ms, sig, hdr, pay, 0, false);
+        let ok_f, _ = read_h2_frame_abortable(conn, tmp_s, timeout_ms, sig, hdr, pay);
         guard ok_f else { break; }
         let step = step_h2_realtime_frame(
             conn, hpack_idx, hpack_enc, stream_id, hdr, pay[..], tmp_s,

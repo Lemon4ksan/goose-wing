@@ -264,6 +264,126 @@ thread_fn h2_pipelined_mux_worker(lst_fd: i64) {
     let _ = h2_tls_send_all(cfd, slot, rsp5[..]);
 }
 
+thread_fn h2_small_window_worker(lst_fd: i64) {
+    let seed: u8[32] = [0x73; 32];
+    var cert_der: u8[..2048] = [];
+    assert(tls::build_test_ed25519_cert_der(seed, "localhost", "localhost", "127.0.0.1", cert_der));
+    var tls_cfg = tls::ServerHandshakeConfig { priv_seed: seed, .. };
+    assert(tls_cfg.cert_der.try_set(cert_der[..]));
+    assert(tls_cfg.alpn.try_set("h2"));
+
+    let cfd = net::tcp_accept(lst_fd, 5000);
+    guard cfd > 0 else { return; }
+    let slot, ok_hs = tls::server_handshake(cfd, tls_cfg);
+    guard ok_hs else { net::tcp_close(cfd); return; }
+    defer tls::transport_close(cfd, slot);
+
+    var preface: u8[24] = [0; 24];
+    guard h2_tls_read_exact(cfd, slot, preface[..]) && preface[..] == rfc::H2_CLIENT_PREFACE else { return; }
+
+    var peer_init_win: i64 = rfc::H2_DEFAULT_WINDOW_SIZE;
+    var hdr = http2::FrameHeader { .. };
+    var pay: u8[>..] = [];
+    var s1_opened = false;
+    while !s1_opened {
+        guard h2_tls_read_frame(cfd, slot, hdr, pay) else { return; }
+        if hdr.frame_type == rfc::H2_FRAME_SETTINGS && (hdr.flags & rfc::H2_FLAG_ACK) == 0 {
+            var off: i64 = 0;
+            while off + 6 <= pay.len {
+                if core::read_be_u16(pay[..], off) == rfc::H2_SETTING_INITIAL_WINDOW_SIZE {
+                    peer_init_win = core::read_be_u32(pay[..], off + 2);
+                }
+                off += 6;
+            }
+            var ack: u8[..16] = [];
+            let ah = wire::WireFrameHeader {
+                length: 0, frame_type: rfc::H2_FRAME_SETTINGS, flags: rfc::H2_FLAG_ACK, stream_id: 0,
+            };
+            assert(wire::encode_frame_header(ah, ack) && h2_tls_send_all(cfd, slot, ack[..]));
+        } else if hdr.frame_type == rfc::H2_FRAME_HEADERS && hdr.stream_id == 1 {
+            s1_opened = true;
+        }
+    }
+    assert(peer_init_win == 16384);
+
+    var rsp_h: u8[..32] = [];
+    let hh1 = wire::WireFrameHeader {
+        length: 1, frame_type: rfc::H2_FRAME_HEADERS, flags: rfc::H2_FLAG_END_HEADERS, stream_id: 1,
+    };
+    assert(wire::encode_frame_header(hh1, rsp_h) && rsp_h.try_push(0x88));
+    guard h2_tls_send_all(cfd, slot, rsp_h[..]) else { return; }
+
+    var blk16k: u8[>..] = [];
+    blk16k.resize(16384, 'W');
+    var stream_win = peer_init_win;
+    for i in 4 {
+        while stream_win < 16384 {
+            guard h2_tls_read_frame(cfd, slot, hdr, pay) else { return; }
+            if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && hdr.stream_id == 1 && pay.len == 4 {
+                stream_win += core::read_be_u32(pay[..], 0) & 0x7FFFFFFF;
+            }
+        }
+        stream_win -= 16384;
+        var df: u8[>..] = [];
+        assert(wire::encode_data_frame(1, blk16k[..], i == 3, df));
+        guard h2_tls_send_all(cfd, slot, df[..]) else { return; }
+    }
+}
+
+thread_fn h2_ext_connect_worker(lst_fd: i64) {
+    let seed: u8[32] = [0x74; 32];
+    var cert_der: u8[..2048] = [];
+    assert(tls::build_test_ed25519_cert_der(seed, "localhost", "localhost", "127.0.0.1", cert_der));
+    var tls_cfg = tls::ServerHandshakeConfig { priv_seed: seed, .. };
+    assert(tls_cfg.cert_der.try_set(cert_der[..]));
+    assert(tls_cfg.alpn.try_set("h2"));
+
+    let cfd = net::tcp_accept(lst_fd, 5000);
+    guard cfd > 0 else { return; }
+    let slot, ok_hs = tls::server_handshake(cfd, tls_cfg);
+    guard ok_hs else { net::tcp_close(cfd); return; }
+    defer tls::transport_close(cfd, slot);
+
+    var preface: u8[24] = [0; 24];
+    guard h2_tls_read_exact(cfd, slot, preface[..]) && preface[..] == rfc::H2_CLIENT_PREFACE else { return; }
+
+    // Wait for stream 1 HEADERS, send stream 1 HEADERS (body deferred), wait for stream 3 CONNECT.
+    var hdr = http2::FrameHeader { .. };
+    var pay: u8[>..] = [];
+    var s1_sent = false;
+    loop {
+        guard h2_tls_read_frame(cfd, slot, hdr, pay) else { return; }
+        if hdr.frame_type == rfc::H2_FRAME_SETTINGS && (hdr.flags & rfc::H2_FLAG_ACK) == 0 {
+            var ack: u8[..16] = [];
+            let ah = wire::WireFrameHeader {
+                length: 0, frame_type: rfc::H2_FRAME_SETTINGS, flags: rfc::H2_FLAG_ACK, stream_id: 0,
+            };
+            assert(wire::encode_frame_header(ah, ack) && h2_tls_send_all(cfd, slot, ack[..]));
+        } else if hdr.frame_type == rfc::H2_FRAME_HEADERS && hdr.stream_id == 1 && !s1_sent {
+            var rsp1: u8[..32] = [];
+            let hh1 = wire::WireFrameHeader {
+                length: 1, frame_type: rfc::H2_FRAME_HEADERS, flags: rfc::H2_FLAG_END_HEADERS, stream_id: 1,
+            };
+            assert(wire::encode_frame_header(hh1, rsp1) && rsp1.try_push(0x88));
+            guard h2_tls_send_all(cfd, slot, rsp1[..]) else { return; }
+            s1_sent = true;
+        } else if hdr.frame_type == rfc::H2_FRAME_HEADERS && hdr.stream_id == 3 {
+            break;
+        }
+    }
+
+    // Coalesce Extended CONNECT 200 OK (stream 3), a stream-1 DATA frame, AND a stream-3 DATA
+    // frame on the wire so trailing bytes stay shared in mux_raw_rx across both streams.
+    var wire_out: u8[..256] = [];
+    let hh3 = wire::WireFrameHeader {
+        length: 1, frame_type: rfc::H2_FRAME_HEADERS, flags: rfc::H2_FLAG_END_HEADERS, stream_id: 3,
+    };
+    assert(wire::encode_frame_header(hh3, wire_out) && wire_out.try_push(0x88));
+    assert(wire::encode_data_frame(1, "RRRRRRRR", true, wire_out));
+    assert(wire::encode_data_frame(3, "rt_from_mux", false, wire_out));
+    let _ = h2_tls_send_all(cfd, slot, wire_out[..]);
+}
+
 fn test_h2_default_preface_large_window(t: lit::T&) {
     t.run("Default H2 preface advertises 4 MiB INITIAL_WINDOW_SIZE and stream-0 WINDOW_UPDATE") { sub =>
         var out: u8[..256] = [];
@@ -500,6 +620,188 @@ fn test_live_h2_pipelined_mux_streams(t: lit::T&) {
     };
 }
 
+fn test_h2_mux_4mib_slot_and_small_window(t: lit::T&) {
+    t.run("Mux slot queues full 4 MiB + headers, and small INITIAL_WINDOW_SIZE=16384 flushes") { sub =>
+        // 1. Align per-slot mux queue with 4 MiB advertised window (256 x 16 KiB + 9B headers = 4,196,608 B).
+        client_internal::mux_reset_slot(3);
+        var blk16k: u8[>..] = [];
+        blk16k.resize(16384, 'Q');
+        let fh_s1 = http2::FrameHeader {
+            length: 16384, frame_type: rfc::H2_FRAME_DATA, flags: 0, stream_id: 1,
+        };
+        var queued_ok: i64 = 0;
+        for _ in 256 {
+            if client_internal::mux_queue_other_stream_frame(3, fh_s1, blk16k[..]) {
+                queued_ok += 1;
+            }
+        }
+        sub.assert_eq(queued_ok, 256, "per-slot H2 mux queues full 4 MiB + frame headers (exceeds old 1 MiB cap)");
+        var drained: u8[>..] = [];
+        sub.assert_true(
+            client_internal::mux_pop_frames_for_stream(3, 1, drained),
+            "pop all 256 queued frames",
+        );
+        sub.assert_eq(drained.len, 256 * 16393, "popped exact 4 MiB + 256*9 frame bytes");
+        client_internal::mux_reset_slot(3);
+
+        // 2. Threshold adapts to custom INITIAL_WINDOW_SIZE (16384 -> 8192) instead of stalling at 32768.
+        var small_cfg = fp::H2WireConfig { window_update: 0, .. };
+        let _ = small_cfg.settings.try_push(fp::AkamaiSetting {
+            id: rfc::H2_SETTING_INITIAL_WINDOW_SIZE, val: 16384,
+        });
+        sub.assert_eq(
+            client_internal::calc_h2_recv_wu_threshold(small_cfg) as i64,
+            8192,
+            "INITIAL_WINDOW_SIZE=16384 sets recv WU threshold to 8192",
+        );
+        var std_cfg = fp::H2WireConfig { window_update: 0, .. };
+        let _ = std_cfg.settings.try_push(fp::AkamaiSetting {
+            id: rfc::H2_SETTING_INITIAL_WINDOW_SIZE, val: 65535,
+        });
+        sub.assert_eq(
+            client_internal::calc_h2_recv_wu_threshold(std_cfg) as i64,
+            32767,
+            "INITIAL_WINDOW_SIZE=65535 sets recv WU threshold to 32767",
+        );
+
+        let lst = net::tcp_listen("127.0.0.1", 0);
+        sub.assert_true(lst > 0, "listen");
+        let port = net::tcp_getsockname_port(lst);
+        let seed: u8[32] = [0x73; 32];
+        var cert_der: u8[..2048] = [];
+        sub.assert_true(tls::build_test_ed25519_cert_der(seed, "localhost", "localhost", "127.0.0.1", cert_der), "cert");
+        let th = thread_spawn(h2_small_window_worker, lst);
+
+        var sess = client::new_session(client::Config {
+            profile:                fp::Profile.Custom,
+            tls_backend:            tls::TlsBackendKind.PureGoose,
+            enable_protocol_racing: false,
+            enable_altsvc:          false,
+            timeout_ms:             5000,
+            ..
+        });
+        defer sess.close();
+        sess.ssrf_guard.enabled = false;
+        sess.insecure_skip_verify = false;
+        sess.profile_spec.kind = fp::Profile.Custom;
+        sess.profile_spec.akamai.settings.clear();
+        sess.profile_spec.akamai.window_update = 0;
+        let _ = sess.profile_spec.akamai.settings.try_push(fp::AkamaiSetting {
+            id: rfc::H2_SETTING_INITIAL_WINDOW_SIZE, val: 16384,
+        });
+        sub.assert_true(tls::add_trust_anchor_cert_der(sess.trust_store, cert_der[..]), "trust");
+
+        var u: u8[..128] = "https://localhost:";
+        port.format_i64_dec(u);
+        let _ = u.try_append("/small-win");
+        let resp, err = sess.get(u[..]);
+        sub.assert_true(http::ok(err) && resp.status_code == 200, "64 KiB GET with INITIAL_WINDOW_SIZE=16384 succeeds");
+        sub.assert_eq(resp.body.len, 65536, "received full 64 KiB body without WU deadlock");
+        sub.assert_true(thread_wait(th), "small window worker ok");
+        net::tcp_close(lst);
+    };
+}
+
+fn test_h2_realtime_mux_raw_and_send_window_pump(t: lit::T&) {
+    t.run("Realtime H2 shares mux_raw_rx and pump_h2_stream_send_window preserves deferred HEADERS") { sub =>
+        // 1. Live Extended CONNECT leaves trailing bytes in mux_raw_rx and realtime reads from mux_raw_rx.
+        let lst = net::tcp_listen("127.0.0.1", 0);
+        sub.assert_true(lst > 0, "listen");
+        let port = net::tcp_getsockname_port(lst);
+        let seed: u8[32] = [0x74; 32];
+        var cert_der: u8[..2048] = [];
+        sub.assert_true(tls::build_test_ed25519_cert_der(seed, "localhost", "localhost", "127.0.0.1", cert_der), "cert");
+        let th = thread_spawn(h2_ext_connect_worker, lst);
+
+        var sess = client::new_session(client::Config {
+            profile:                fp::Profile.None,
+            tls_backend:            tls::TlsBackendKind.PureGoose,
+            enable_protocol_racing: false,
+            enable_altsvc:          false,
+            timeout_ms:             3000,
+            ..
+        });
+        defer sess.close();
+        sess.ssrf_guard.enabled = false;
+        sess.insecure_skip_verify = false;
+        sub.assert_true(tls::add_trust_anchor_cert_der(sess.trust_store, cert_der[..]), "trust");
+
+        var u1: u8[..128] = "https://localhost:";
+        port.format_i64_dec(u1);
+        let _ = u1.try_append("/s1");
+        let sig1 = client::AbortSignal { .. };
+        var s1 = client::ResponseStream { .. };
+        let req1 = http::new_get(u1[..]);
+        let e1 = client::open_response_stream(sess, req1, sig1, s1);
+        sub.assert_true(http::ok(e1) && s1.h2_stream_id == 1, "stream 1 ResponseStream opened");
+
+        var u: u8[..128] = "https://localhost:";
+        port.format_i64_dec(u);
+        let _ = u.try_append("/ws");
+        let parsed, ok_u = core::parse_url(u[..]);
+        sub.assert_true(ok_u == core::UrlParseError.None && parsed.valid, "parse url");
+        var cid: i32 = -1;
+        var sid: u32 = 0;
+        var c_resp = http::Response { .. };
+        var out_rx: u8[..65536] = [];
+        let req_h = http::HeaderMap { .. };
+        let c_err = client_internal::open_h2_extended_connect_stream(
+            sess, parsed, req_h, "websocket", cid, sid, c_resp, out_rx,
+        );
+        sub.assert_true(http::ok(c_err) && cid >= 0 && sid == 3, "open_h2_extended_connect_stream ok");
+        sub.assert_eq(out_rx.len, 0, "trailing connection bytes stay in shared mux_raw_rx, not out_rx");
+
+        var rt_buf: u8[>..]     = [];
+        var h2_rx:  u8[..65536] = [];
+        var p_conn: u32         = 0;
+        var p_strm: u32         = 0;
+        var peer_eof = false;
+        sub.assert_true(
+            client_internal::recv_h2_realtime_chunk(
+                sess, cid, sid, 1000, h2_rx, p_conn, p_strm, peer_eof, rt_buf,
+            ),
+            "recv_h2_realtime_chunk reads coalesced DATA from mux_raw_rx",
+        );
+        sub.assert_bytes_eq(rt_buf[..], "rt_from_mux", "realtime payload read from shared mux_raw_rx");
+        client_internal::release_h2_realtime_stream(sess, cid, sid, true, h2_rx[..]);
+        let b1, ok1 = drain_h2_stream(sess, s1, sig1, 'R');
+        sub.assert_true(ok1 && b1 == 8, "concurrent stream 1 body drained intact via mux after Extended CONNECT");
+        sub.assert_true(thread_wait(th), "ext connect worker ok");
+        net::tcp_close(lst);
+
+        // 2. pump_h2_stream_send_window_abortable must not pop+requeue deferred HEADERS in a spin loop.
+        client_internal::mux_reset_slot(4);
+        let dh = http2::FrameHeader {
+            length: 1, frame_type: rfc::H2_FRAME_HEADERS, flags: rfc::H2_FLAG_END_HEADERS, stream_id: 5,
+        };
+        let d_pay: u8[1] = [0x88];
+        sub.assert_true(client_internal::mux_queue_other_stream_frame(4, dh, d_pay[..]), "queue deferred HEADERS(5)");
+        var wu_wire: u8[..32] = [];
+        sub.assert_true(wire::encode_window_update_frame(5, 16384, wu_wire), "encode WINDOW_UPDATE(5)");
+        sub.assert_true(client_internal::mux_raw_rx_append(4, wu_wire[..]), "append WINDOW_UPDATE(5) to mux_raw_rx");
+
+        var p_conn_obj = net::PooledConnection {
+            hpack_slot:               4,
+            next_h2_stream_id:        7,
+            h2_peer_conn_send_window: 16384,
+            ..
+        };
+        var s5 = client::ResponseStream { h2_stream_id: 5, read_timeout_ms: 500, .. };
+        let sig5 = client::AbortSignal { .. };
+        var swin: i64 = 0;
+        let w_err = client_internal::pump_h2_stream_send_window_abortable(
+            p_conn_obj, 4, 500, sig5, s5, swin,
+        );
+        sub.assert_true(http::ok(w_err), "pump_h2_stream_send_window_abortable consumes WINDOW_UPDATE without spinning");
+        sub.assert_eq(swin, 16384, "stream send window updated to 16384");
+        var pop_h = http2::FrameHeader { .. };
+        var pop_p: u8[..16384] = [];
+        let still_there, pop_ok = client_internal::mux_pop_next_frame_for_stream(4, 5, pop_h, pop_p);
+        sub.assert_true(pop_ok && still_there && pop_h.frame_type == rfc::H2_FRAME_HEADERS, "deferred HEADERS(5) preserved");
+        client_internal::mux_reset_slot(4);
+    };
+}
+
 fn main() {
     let _ = net::tcp_init();
     var runner = lit::new_runner("HTTP/2 Large Window, Recv Loop & Pipelined Mux Suite", lit::Verbosity.Verbose);
@@ -507,6 +809,8 @@ fn main() {
     lit::run_case(runner, "2. H2 Flow Control Batching & Overflow", test_h2_flow_control_batching_and_overflow);
     lit::run_case(runner, "3. Live H2 2.5 MiB & >4096-Frame Recv", test_live_h2_multi_mb_and_over_4096_frames);
     lit::run_case(runner, "4. Live H2 Pipelined Mux Streams", test_live_h2_pipelined_mux_streams);
+    lit::run_case(runner, "5. H2 4 MiB Mux Slot & Small Window WU", test_h2_mux_4mib_slot_and_small_window);
+    lit::run_case(runner, "6. H2 Realtime Mux & Send Window Pump", test_h2_realtime_mux_raw_and_send_window_pump);
     let ok = lit::finish(runner);
     assert(ok);
 }

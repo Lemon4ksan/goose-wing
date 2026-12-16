@@ -37,7 +37,7 @@ namespace rfc = wing_rfc;
 namespace wire = wing_wire;
 
 const MAX_H2_MUX_QUEUE_BYTES:                i64 = 16777216;
-const MAX_H2_MUX_SLOT_QUEUE_BYTES:           i64 = 1048576;
+const MAX_H2_MUX_SLOT_QUEUE_BYTES:           i64 = 4718592;
 const H2_CLIENT_DEFAULT_INITIAL_WINDOW_SIZE: u32 = 4194304;
 const H2_RECV_WU_THRESHOLD:                  u32 = 32768;
 
@@ -60,12 +60,13 @@ struct H2MuxRawSlot {
     len:  i64 = 0,
 }
 
-var g_h2_mux_peer_max_frame: u32[64]              = [rfc::H2_DEFAULT_MAX_FRAME_SIZE; 64];
-var g_h2_mux_wins:           H2MuxWinEntry[>..]   = [];
-var g_h2_mux_frames:         H2MuxFrameEntry[>..] = [];
-var g_h2_mux_frame_bytes:    u8[>..]              = [];
-var g_h2_mux_raw_slots:      H2MuxRawSlot[>..]    = [];
-var g_h2_mux_raw_bytes:      u8[>..]              = [];
+var g_h2_mux_peer_max_frame:    u32[64]              = [rfc::H2_DEFAULT_MAX_FRAME_SIZE; 64];
+var g_h2_mux_recv_wu_threshold: u32[64]              = [H2_RECV_WU_THRESHOLD; 64];
+var g_h2_mux_wins:              H2MuxWinEntry[>..]   = [];
+var g_h2_mux_frames:            H2MuxFrameEntry[>..] = [];
+var g_h2_mux_frame_bytes:       u8[>..]              = [];
+var g_h2_mux_raw_slots:         H2MuxRawSlot[>..]    = [];
+var g_h2_mux_raw_bytes:         u8[>..]              = [];
 
 fn mux_compact_frame_storage() {
     var active_cnt: i64 = 0;
@@ -103,9 +104,27 @@ fn mux_slot_queued_bytes(hpack_idx: i32) -> i64 {
     return total;
 }
 
+fn mux_reset_raw_slot(slot16: i16) {
+    var any_raw_left = false;
+    for &r in g_h2_mux_raw_slots {
+        if r.slot == slot16 {
+            r.slot = -1;
+            r.off = 0;
+            r.len = 0;
+        } else if r.slot >= 0 && r.len > 0 {
+            any_raw_left = true;
+        }
+    }
+    if !any_raw_left {
+        g_h2_mux_raw_slots.clear();
+        g_h2_mux_raw_bytes.clear();
+    }
+}
+
 fn mux_reset_slot(hpack_idx: i32) {
     guard hpack_idx >= 0 && hpack_idx < 64 else { return; }
     g_h2_mux_peer_max_frame[hpack_idx] = rfc::H2_DEFAULT_MAX_FRAME_SIZE;
+    g_h2_mux_recv_wu_threshold[hpack_idx] = H2_RECV_WU_THRESHOLD;
     let slot16 = hpack_idx as i16;
     for &w in g_h2_mux_wins {
         if w.slot == slot16 {
@@ -133,20 +152,7 @@ fn mux_reset_slot(hpack_idx: i32) {
     } else if freed_bytes > 0 {
         mux_compact_frame_storage();
     }
-    var any_raw_left = false;
-    for &r in g_h2_mux_raw_slots {
-        if r.slot == slot16 {
-            r.slot = -1;
-            r.off = 0;
-            r.len = 0;
-        } else if r.slot >= 0 && r.len > 0 {
-            any_raw_left = true;
-        }
-    }
-    if !any_raw_left {
-        g_h2_mux_raw_slots.clear();
-        g_h2_mux_raw_bytes.clear();
-    }
+    mux_reset_raw_slot(slot16);
 }
 
 fn mux_compact_raw_storage() {
@@ -185,11 +191,12 @@ fn mux_clear_raw_if_empty() {
 fn mux_extract_raw_slot_prefix(slot16: i16, out_prefix: u8[>..]&) -> bool {
     for &r in g_h2_mux_raw_slots {
         guard r.slot == slot16 && r.len > 0 else { continue; }
-        let r_end = r.off + r.len;
-        guard r.off >= 0 && r.off <= r_end && r_end <= g_h2_mux_raw_bytes.len else {
+        let start = r.off;
+        let r_end = start + r.len;
+        guard start >= 0 && start <= r_end && r_end <= g_h2_mux_raw_bytes.len else {
             return false;
         }
-        out_prefix.append(g_h2_mux_raw_bytes[r.off..r_end]);
+        out_prefix.append(g_h2_mux_raw_bytes[start..r_end]);
         r.slot = -1;
         r.off = 0;
         r.len = 0;
@@ -257,7 +264,7 @@ fn mux_try_pop_raw_slot_frame(
     guard r.len >= rfc::H2_FRAME_HEADER_LEN else { return false, true; }
     let hdr, h_err = http2::parse_frame_header(g_h2_mux_raw_bytes[start..end], 16384);
     guard h_err == rfc::H2_ERR_NO_ERROR else { return false, false; }
-    let total = rfc::H2_FRAME_HEADER_LEN + (hdr.length as i64);
+    let total = rfc::H2_FRAME_HEADER_LEN + hdr.length;
     guard total >= rfc::H2_FRAME_HEADER_LEN && total <= r.len else { return false, true; }
     let pay_start = start + rfc::H2_FRAME_HEADER_LEN;
     let pay_end = start + total;
@@ -639,6 +646,7 @@ struct H2RecvState {
     body_limit_exceeded:  bool               = false,
     is_extended_connect:  bool               = false,
     hpack_idx:            i32                = -1,
+    recv_wu_threshold:    u32                = 0,
     peer_stream_wu_inc:   i64                = 0,
     pending_conn_wu:      u32                = 0,
     pending_stream_wu:    u32                = 0,
@@ -752,11 +760,10 @@ fn encode_hpack_custom_pseudo_order<B>(
     return true;
 }
 
-fn encode_h2_preface_shaping<B>(
+fn encode_h2_initial_settings_and_wu<B>(
     h2_cfg: const fingerprint::H2WireConfig&,
     out:    B&,
 ) -> bool {
-    guard out.try_append(rfc::H2_CLIENT_PREFACE) else { return false; }
     var settings: wire::WireSetting[..16] = [];
     for &s in h2_cfg.settings {
         guard settings.try_push(wire::WireSetting { id: s.id, val: s.val }) else { break; }
@@ -780,6 +787,15 @@ fn encode_h2_preface_shaping<B>(
     if conn_wu > 0 {
         guard wire::encode_window_update_frame(0, conn_wu, out) else { return false; }
     }
+    return true;
+}
+
+fn encode_h2_preface_shaping<B>(
+    h2_cfg: const fingerprint::H2WireConfig&,
+    out:    B&,
+) -> bool {
+    guard out.try_append(rfc::H2_CLIENT_PREFACE) else { return false; }
+    guard encode_h2_initial_settings_and_wu(h2_cfg, out) else { return false; }
     for &pf in h2_cfg.priority_frames {
         let hdr = wire::WireFrameHeader {
             length:     5,
@@ -843,12 +859,46 @@ fn encode_h2_headers_block<B>(
     return true;
 }
 
+fn calc_h2_recv_wu_threshold(h2_cfg: const fingerprint::H2WireConfig&) -> u32 {
+    let used_default = h2_cfg.settings.len == 0;
+    var stream_win: i64 = if used_default {
+        H2_CLIENT_DEFAULT_INITIAL_WINDOW_SIZE
+    } else {
+        rfc::H2_DEFAULT_WINDOW_SIZE
+    };
+    for &s in h2_cfg.settings {
+        if s.id == rfc::H2_SETTING_INITIAL_WINDOW_SIZE {
+            stream_win = s.val;
+        }
+    }
+    let conn_wu: i64 = if h2_cfg.window_update > 0 {
+        h2_cfg.window_update
+    } else if used_default {
+        H2_CLIENT_DEFAULT_INITIAL_WINDOW_SIZE - rfc::H2_DEFAULT_WINDOW_SIZE
+    } else {
+        0
+    };
+    let conn_win = min(conn_wu + rfc::H2_DEFAULT_WINDOW_SIZE, rfc::H2_MAX_WINDOW_SIZE);
+    let eff_win = min(stream_win, conn_win);
+    let half_win = div_euclid(eff_win, 2);
+    guard half_win > 0 else { return 1; }
+    return min(half_win, H2_RECV_WU_THRESHOLD) as u32;
+}
+
+inline fn mux_recv_wu_threshold(hpack_idx: i32) -> u32 {
+    guard hpack_idx >= 0 && hpack_idx < 64 else { return H2_RECV_WU_THRESHOLD; }
+    return g_h2_mux_recv_wu_threshold[hpack_idx];
+}
+
 inline fn mark_client_h2_preface_sent(
     conn:      net::PooledConnection&,
     hpack_idx: i32,
     h2_cfg:    const fingerprint::H2WireConfig&,
 ) {
     guard !conn.h2_preface_sent else { return; }
+    if hpack_idx >= 0 && hpack_idx < 64 {
+        g_h2_mux_recv_wu_threshold[hpack_idx] = calc_h2_recv_wu_threshold(h2_cfg);
+    }
     let hpack_dec .= http2::hpack_dec_slot(hpack_idx);
     for &s in h2_cfg.settings {
         if s.id != rfc::H2_SETTING_HEADER_TABLE_SIZE { continue; }
@@ -1190,6 +1240,30 @@ inline fn flush_h2_pending_window_updates<B>(
     return true;
 }
 
+fn credit_h2_deferred_window<B>(
+    stream_id: u32,
+    frame_len: u32,
+    end_d:     bool,
+    state:     H2RecvState&,
+    out_ctrl:  B&,
+) -> bool {
+    if end_d {
+        state.pending_stream_wu = 0;
+    }
+    let next_conn = core::add_sat_u64(state.pending_conn_wu as u64, frame_len as u64);
+    let next_stream = if end_d { 0 } else { core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64) };
+    if next_conn > (rfc::H2_MAX_WINDOW_SIZE as u64) || next_stream > (rfc::H2_MAX_WINDOW_SIZE as u64) {
+        guard flush_h2_pending_window_updates(stream_id, state, out_ctrl) else { return false; }
+    }
+    state.pending_conn_wu = core::add_sat_u64(state.pending_conn_wu as u64, frame_len as u64) as u32;
+    state.pending_stream_wu = if end_d {
+        0
+    } else {
+        core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64) as u32
+    };
+    return true;
+}
+
 inline fn credit_h2_data_window<B>(
     stream_id: u32,
     frame_len: u32,
@@ -1206,21 +1280,7 @@ inline fn credit_h2_data_window<B>(
         }
         return true;
     }
-    if end_d {
-        state.pending_stream_wu = 0;
-    }
-    let next_conn = core::add_sat_u64(state.pending_conn_wu as u64, frame_len as u64);
-    let next_stream = if end_d { 0 } else { core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64) };
-    if next_conn > (rfc::H2_MAX_WINDOW_SIZE as u64) || next_stream > (rfc::H2_MAX_WINDOW_SIZE as u64) {
-        guard flush_h2_pending_window_updates(stream_id, state, out_ctrl) else { return false; }
-    }
-    state.pending_conn_wu = core::add_sat_u64(state.pending_conn_wu as u64, frame_len as u64) as u32;
-    state.pending_stream_wu = if end_d {
-        0
-    } else {
-        core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64) as u32
-    };
-    return true;
+    return credit_h2_deferred_window(stream_id, frame_len, end_d, state, out_ctrl);
 }
 
 fn process_h2_data_frame<B>(
@@ -1411,6 +1471,26 @@ fn process_h2_response_frame<B>(
     return H2RecvStatus.Continue;
 }
 
+inline fn effective_recv_wu_threshold(state: const H2RecvState&) -> u32 {
+    return if state.recv_wu_threshold > 0 {
+        state.recv_wu_threshold
+    } else {
+        mux_recv_wu_threshold(state.hpack_idx)
+    };
+}
+
+fn maybe_flush_batched_wu<B>(
+    stream_id: u32,
+    state:     H2RecvState&,
+    out_ctrl:  B&,
+) -> bool {
+    let wu_thresh = effective_recv_wu_threshold(state);
+    if state.pending_conn_wu >= wu_thresh || state.pending_stream_wu >= wu_thresh {
+        return flush_h2_pending_window_updates(stream_id, state, out_ctrl);
+    }
+    return true;
+}
+
 fn drain_h2_response_frames<B1, B2>(
     rx_accum:  B1&,
     stream_id: u32,
@@ -1451,11 +1531,7 @@ fn drain_h2_response_frames<B1, B2>(
             return H2RecvStatus.Complete;
         }
     }
-    if state.pending_conn_wu >= H2_RECV_WU_THRESHOLD || state.pending_stream_wu >= H2_RECV_WU_THRESHOLD {
-        guard flush_h2_pending_window_updates(stream_id, state, out_ctrl) else {
-            return H2RecvStatus.Error;
-        }
-    }
+    guard maybe_flush_batched_wu(stream_id, state, out_ctrl) else { return H2RecvStatus.Error; }
     return H2RecvStatus.Continue;
 }
 
@@ -1550,6 +1626,21 @@ fn run_h2_recv_frame_loop(
     return false;
 }
 
+fn seed_h2_recv_rx_accum(
+    hpack_idx: i32,
+    stream_id: u32,
+    conn:      net::PooledConnection&,
+    rx_accum:  u8[>..]&,
+) -> bool {
+    guard mux_pop_frames_for_stream(hpack_idx, stream_id, rx_accum) else { return false; }
+    guard mux_raw_rx_take_all(hpack_idx, rx_accum) else { return false; }
+    if conn.rx_buf.len > 0 {
+        rx_accum.append(conn.rx_buf[..]);
+        conn.rx_buf.clear();
+    }
+    return true;
+}
+
 fn recv_h2_response_loop_with_state(
     conn:        net::PooledConnection&,
     stream_id:   u32,
@@ -1577,12 +1668,7 @@ fn recv_h2_response_loop_with_state(
         hpack_dec = copy(saved_dt);
         http::reset_overflow_arena(out_arena);
     };
-    guard mux_pop_frames_for_stream(hpack_idx, stream_id, rx_accum) else { return false; }
-    guard mux_raw_rx_take_all(hpack_idx, rx_accum) else { return false; }
-    if conn.rx_buf.len > 0 {
-        rx_accum.append(conn.rx_buf[..]);
-        conn.rx_buf.clear();
-    }
+    guard seed_h2_recv_rx_accum(hpack_idx, stream_id, conn, rx_accum) else { return false; }
     let is_done = run_h2_recv_frame_loop(
         conn, rx_accum, stream_id, is_head, eff_timeout, hpack_enc, hpack_dec, resp, out_arena, state,
     );
@@ -1814,8 +1900,9 @@ fn dispatch_pooled_h2_hop(
     http::reset_overflow_arena(out_arena);
     let _ = resp.protocol.try_set("HTTP/2");
     var state = H2RecvState {
-        hpack_idx:      hpack_idx,
-        max_body_bytes: wing::resolve_max_body_bytes(max_body_bytes),
+        hpack_idx:         hpack_idx,
+        recv_wu_threshold: mux_recv_wu_threshold(hpack_idx),
+        max_body_bytes:    wing::resolve_max_body_bytes(max_body_bytes),
         ..
     };
     var rx_accum: u8[>..] = [];

@@ -454,12 +454,12 @@ fn test_round3_client_alerts(t: lit::T&) {
             stream_id:  999,
         };
         var pushed: i64 = 0;
-        for _ in 70 {
+        for _ in 300 {
             if client_internal::mux_queue_other_stream_frame(1, fh_s1, big_pay[..]) {
                 pushed += 1;
             }
         }
-        sub.assert_true(pushed > 0 && pushed <= 64, "#627 per-slot H2 mux cap bounds unread stream bytes");
+        sub.assert_true(pushed > 0 && pushed <= 288, "#627 per-slot H2 mux cap bounds unread stream bytes");
         sub.assert_true(
             client_internal::mux_queue_other_stream_frame(2, fh_s1, big_pay[..]),
             "#627 slot 1 unread stream cannot starve slot 2",
