@@ -450,9 +450,10 @@ fn encode_h2_realtime_wu<B>(
     if stream_ended {
         pending_strm = 0;
     }
-    if pending_conn > 0 && (stream_ended || pending_conn >= wu_thresh) {
-        guard wire::encode_window_update_frame(0, pending_conn, wu) else { return false; }
-        pending_conn = 0;
+    let conn_pending = mux_take_realtime_conn_wu(hpack_slot, pending_conn);
+    if conn_pending > 0 && (stream_ended || conn_pending >= wu_thresh) {
+        guard wire::encode_window_update_frame(0, conn_pending, wu) else { return false; }
+        mux_clear_realtime_conn_wu(hpack_slot, pending_conn);
     }
     if !stream_ended && pending_strm >= wu_thresh {
         guard wire::encode_window_update_frame(stream_id, pending_strm, wu) else {
@@ -1205,7 +1206,7 @@ fn apply_h2_stream_data_frame(
         guard stream.decoded_buf.try_append(data) else { return false; }
     }
     if hdr.length > 0 {
-        stream.h2_pending_conn_wu = core::add_sat_u32(stream.h2_pending_conn_wu, hdr.length);
+        mux_add_realtime_conn_wu(conn.hpack_slot, stream.h2_pending_conn_wu, hdr.length);
         stream.h2_pending_strm_wu = core::add_sat_u32(stream.h2_pending_strm_wu, hdr.length);
     }
     if is_end {

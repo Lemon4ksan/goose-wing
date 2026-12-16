@@ -381,7 +381,90 @@ thread_fn h2_ext_connect_worker(lst_fd: i64) {
     assert(wire::encode_frame_header(hh3, wire_out) && wire_out.try_push(0x88));
     assert(wire::encode_data_frame(1, "RRRRRRRR", true, wire_out));
     assert(wire::encode_data_frame(3, "rt_from_mux", false, wire_out));
-    let _ = h2_tls_send_all(cfd, slot, wire_out[..]);
+    guard h2_tls_send_all(cfd, slot, wire_out[..]) else { return; }
+
+    var saw_rst3 = false;
+    var saw_wu0 = false;
+    while !saw_rst3 || !saw_wu0 {
+        guard h2_tls_read_frame(cfd, slot, hdr, pay) else { break; }
+        if hdr.frame_type == rfc::H2_FRAME_RST_STREAM && hdr.stream_id == 3 {
+            saw_rst3 = true;
+        } else if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && hdr.stream_id == 0 {
+            saw_wu0 = true;
+        }
+    }
+    assert(saw_rst3 && saw_wu0);
+}
+
+thread_fn h2_paused_streams_conn_credit_worker(lst_fd: i64) {
+    let seed: u8[32] = [0x75; 32];
+    var cert_der: u8[..2048] = [];
+    assert(tls::build_test_ed25519_cert_der(seed, "localhost", "localhost", "127.0.0.1", cert_der));
+    var tls_cfg = tls::ServerHandshakeConfig { priv_seed: seed, .. };
+    assert(tls_cfg.cert_der.try_set(cert_der[..]));
+    assert(tls_cfg.alpn.try_set("h2"));
+
+    let cfd = net::tcp_accept(lst_fd, 5000);
+    guard cfd > 0 else { return; }
+    let slot, ok_hs = tls::server_handshake(cfd, tls_cfg);
+    guard ok_hs else { net::tcp_close(cfd); return; }
+    defer tls::transport_close(cfd, slot);
+
+    var preface: u8[24] = [0; 24];
+    guard h2_tls_read_exact(cfd, slot, preface[..]) && preface[..] == rfc::H2_CLIENT_PREFACE else { return; }
+
+    var blk16k: u8[>..] = [];
+    blk16k.resize(16000, 'P');
+    var blk16384: u8[>..] = [];
+    blk16384.resize(16384, 'Q');
+
+    var hdr = http2::FrameHeader { .. };
+    var pay:           u8[>..] = [];
+    var peer_conn_win: i64     = rfc::H2_DEFAULT_WINDOW_SIZE;
+    var opened:        i64     = 0;
+    while opened < 3 {
+        guard h2_tls_read_frame(cfd, slot, hdr, pay) else { return; }
+        if hdr.frame_type == rfc::H2_FRAME_SETTINGS && (hdr.flags & rfc::H2_FLAG_ACK) == 0 {
+            var ack: u8[..16] = [];
+            let ah = wire::WireFrameHeader {
+                length: 0, frame_type: rfc::H2_FRAME_SETTINGS, flags: rfc::H2_FLAG_ACK, stream_id: 0,
+            };
+            assert(wire::encode_frame_header(ah, ack) && h2_tls_send_all(cfd, slot, ack[..]));
+        } else if hdr.frame_type == rfc::H2_FRAME_HEADERS {
+            opened += 1;
+            var rsp: u8[>..] = [];
+            let hh = wire::WireFrameHeader {
+                length: 1, frame_type: rfc::H2_FRAME_HEADERS, flags: rfc::H2_FLAG_END_HEADERS, stream_id: hdr.stream_id,
+            };
+            assert(wire::encode_frame_header(hh, rsp) && rsp.try_push(0x88));
+            if hdr.stream_id == 5 {
+                peer_conn_win -= blk16384.len;
+                assert(wire::encode_data_frame(hdr.stream_id, blk16384[..], false, rsp));
+            } else {
+                peer_conn_win -= blk16k.len;
+                assert(wire::encode_data_frame(hdr.stream_id, blk16k[..], false, rsp));
+            }
+            guard h2_tls_send_all(cfd, slot, rsp[..]) else { return; }
+        }
+    }
+    assert(peer_conn_win == 65535 - 48384);
+
+    // Wait for stream-0 WINDOW_UPDATE flushing combined credit from paused s1 + s3 + s5 (>= 48384).
+    var conn_credited: i64 = 0;
+    while conn_credited < 48384 {
+        guard h2_tls_read_frame(cfd, slot, hdr, pay) else { return; }
+        if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && hdr.stream_id == 0 && pay.len == 4 {
+            conn_credited += core::read_be_u32(pay[..], 0) & 0x7FFFFFFF;
+        }
+    }
+    peer_conn_win += conn_credited;
+    assert(peer_conn_win >= 65535);
+
+    var fin: u8[..128] = [];
+    assert(wire::encode_data_frame(1, "", true, fin));
+    assert(wire::encode_data_frame(3, "", true, fin));
+    assert(wire::encode_data_frame(5, "done", true, fin));
+    let _ = h2_tls_send_all(cfd, slot, fin[..]);
 }
 
 fn test_h2_default_preface_large_window(t: lit::T&) {
@@ -802,6 +885,214 @@ fn test_h2_realtime_mux_raw_and_send_window_pump(t: lit::T&) {
     };
 }
 
+fn read_exact_stream_bytes(
+    sess:   client::Session&,
+    s:      client::ResponseStream&,
+    sig:    const client::AbortSignal&,
+    target: i64,
+) -> i64 {
+    var total: i64       = 0;
+    var buf:   u8[16384] = [0; 16384];
+    while total < target {
+        let want = min(buf.len, target - total);
+        let n, st = client::read_response_stream_chunk(sess, s, buf[..want], sig);
+        guard st == client::ResponseStreamReadStatus.Data && n > 0 else { break; }
+        total += n;
+    }
+    return total;
+}
+
+fn test_h2_paused_streams_shared_conn_credit(t: lit::T&) {
+    t.run("Paused streams holding <threshold credit share conn WINDOW_UPDATE flush on 3rd stream") { sub =>
+        // 1. Unit check: drain_h2_response_frames combines pre-existing slot conn credit.
+        client_internal::mux_reset_slot(5);
+        client_internal::g_h2_mux_pending_conn_wu[5] = 20000;
+        var dummy_conn = net::PooledConnection { hpack_slot: 5, .. };
+        var enc_dt = http2::new_dynamic_table(4096);
+        var dec_dt = http2::new_dynamic_table(4096);
+        var resp = http::Response { .. };
+        var arena = http::OverflowArena { .. };
+        var state = client_internal::H2RecvState { got_hdrs: true, hpack_idx: 5, .. };
+        var rx:     u8[>..] = [];
+        var blk16k: u8[>..] = [];
+        blk16k.resize(16384, 'c');
+        sub.assert_true(wire::encode_data_frame(3, blk16k[..], false, rx), "encode 16 KiB DATA");
+        var ctrl: u8[..256] = [];
+        let st = client_internal::drain_h2_response_frames(
+            rx, 3, false, dummy_conn, enc_dt, dec_dt, resp, arena, state, ctrl,
+        );
+        sub.assert_true(st == client_internal::H2RecvStatus.Continue, "drain succeeds");
+        sub.assert_eq(ctrl.len, 26, "flushed conn WU + stream WU using combined slot credit");
+        sub.assert_eq(core::read_be_u32(ctrl[..], 9) as i64, 36384, "conn WU = 20000 + 16384");
+        sub.assert_eq(client_internal::g_h2_mux_pending_conn_wu[5] as i64, 0, "slot conn credit cleared");
+        client_internal::mux_reset_slot(5);
+
+        // 2. Live TLS+H2: 2 paused ResponseStreams + 3rd stream flush shared conn credit on 65535 window.
+        let lst = net::tcp_listen("127.0.0.1", 0);
+        sub.assert_true(lst > 0, "listen");
+        let port = net::tcp_getsockname_port(lst);
+        let seed: u8[32] = [0x75; 32];
+        var cert_der: u8[..2048] = [];
+        sub.assert_true(tls::build_test_ed25519_cert_der(seed, "localhost", "localhost", "127.0.0.1", cert_der), "cert");
+        let th = thread_spawn(h2_paused_streams_conn_credit_worker, lst);
+
+        var sess = client::new_session(client::Config {
+            profile:                fp::Profile.Custom,
+            tls_backend:            tls::TlsBackendKind.PureGoose,
+            enable_protocol_racing: false,
+            enable_altsvc:          false,
+            timeout_ms:             5000,
+            ..
+        });
+        defer sess.close();
+        sess.ssrf_guard.enabled = false;
+        sess.insecure_skip_verify = false;
+        sess.profile_spec.kind = fp::Profile.Custom;
+        sess.profile_spec.akamai.settings.clear();
+        sess.profile_spec.akamai.window_update = 0;
+        let _ = sess.profile_spec.akamai.settings.try_push(fp::AkamaiSetting {
+            id: rfc::H2_SETTING_INITIAL_WINDOW_SIZE, val: 65535,
+        });
+        sub.assert_true(tls::add_trust_anchor_cert_der(sess.trust_store, cert_der[..]), "trust");
+
+        var base: u8[..128] = "https://localhost:";
+        port.format_i64_dec(base);
+        var u1: u8[..160] = [];
+        let _ = u1.try_append(base[..]);
+        let _ = u1.try_append("/p1");
+        var u3: u8[..160] = [];
+        let _ = u3.try_append(base[..]);
+        let _ = u3.try_append("/p3");
+        var u5: u8[..160] = [];
+        let _ = u5.try_append(base[..]);
+        let _ = u5.try_append("/p5");
+
+        let sig = client::AbortSignal { .. };
+        var s1 = client::ResponseStream { .. };
+        var s3 = client::ResponseStream { .. };
+        var s5 = client::ResponseStream { .. };
+        let req1 = http::new_get(u1[..]);
+        let req3 = http::new_get(u3[..]);
+        let req5 = http::new_get(u5[..]);
+
+        let oe1 = client::open_response_stream(sess, req1, sig, s1);
+        sub.assert_true(http::ok(oe1), "open s1");
+        sub.assert_eq(read_exact_stream_bytes(sess, s1, sig, 16000), 16000, "pause s1 after 16000B");
+
+        let oe3 = client::open_response_stream(sess, req3, sig, s3);
+        sub.assert_true(http::ok(oe3), "open s3");
+        sub.assert_eq(read_exact_stream_bytes(sess, s3, sig, 16000), 16000, "pause s3 after 16000B");
+
+        let oe5 = client::open_response_stream(sess, req5, sig, s5);
+        sub.assert_true(http::ok(oe5), "open s5");
+        let n5 = read_exact_stream_bytes(sess, s5, sig, 16388);
+        sub.assert_eq(n5, 16388, "s5 received 16384+done after shared conn WU flushed");
+
+        var eof_buf: u8[64] = [0; 64];
+        let _, st1 = client::read_response_stream_chunk(sess, s1, eof_buf[..], sig);
+        let _, st3 = client::read_response_stream_chunk(sess, s3, eof_buf[..], sig);
+        let _, st5 = client::read_response_stream_chunk(sess, s5, eof_buf[..], sig);
+        sub.assert_true(
+            st1 == client::ResponseStreamReadStatus.Eof &&
+            st3 == client::ResponseStreamReadStatus.Eof &&
+            st5 == client::ResponseStreamReadStatus.Eof,
+            "all 3 streams reached EOF cleanly",
+        );
+        client::close_response_stream(sess, s5);
+        client::close_response_stream(sess, s3);
+        client::close_response_stream(sess, s1);
+        sub.assert_true(thread_wait(th), "paused streams worker verified >= 48384 conn WINDOW_UPDATE");
+        net::tcp_close(lst);
+    };
+}
+
+fn test_h2_large_partial_tail_and_mux_o1_pop(t: lit::T&) {
+    t.run("Retain >2048B partial tail in mux_raw_rx and pop queued mux frames in O(1)") { sub =>
+        // 1. Completed stream followed by >2048B partial frame of stream 3 succeeds and resumes cleanly.
+        client_internal::mux_reset_slot(6);
+        var conn = net::PooledConnection {
+            hpack_slot:               6,
+            next_h2_stream_id:        5,
+            h2_peer_conn_send_window: 65535,
+            ..
+        };
+        var s3_pay: u8[>..] = [];
+        s3_pay.resize(16384, 'T');
+        var s3_frame: u8[>..] = [];
+        let hh3 = wire::WireFrameHeader {
+            length: 1, frame_type: rfc::H2_FRAME_HEADERS, flags: rfc::H2_FLAG_END_HEADERS, stream_id: 3,
+        };
+        sub.assert_true(wire::encode_frame_header(hh3, s3_frame) && s3_frame.try_push(0x88), "encode HEADERS(3)");
+        sub.assert_true(wire::encode_data_frame(3, s3_pay[..], true, s3_frame), "encode 16KiB DATA(3)");
+
+        var rx_accum: u8[>..] = [];
+        let hh1 = wire::WireFrameHeader {
+            length: 1, frame_type: rfc::H2_FRAME_HEADERS, flags: rfc::H2_FLAG_END_HEADERS, stream_id: 1,
+        };
+        sub.assert_true(wire::encode_frame_header(hh1, rx_accum) && rx_accum.try_push(0x88), "encode HEADERS(1)");
+        sub.assert_true(wire::encode_data_frame(1, "ok1", true, rx_accum), "encode DATA(1)");
+        // Append HEADERS(3) + 4096-byte partial prefix (> conn.rx_buf.cap=2048) of DATA(3)!
+        let split_at = 10 + 4096;
+        rx_accum.append(s3_frame[..split_at]);
+
+        var resp1 = http::Response { .. };
+        var arena1 = http::OverflowArena { .. };
+        var st1 = client_internal::H2RecvState { hpack_idx: 6, .. };
+        sub.assert_true(
+            client_internal::recv_h2_response_loop_with_state(
+                conn, 1, false, 1000, resp1, arena1, st1, rx_accum,
+            ),
+            "stream 1 succeeds even with >2048B partial tail",
+        );
+        sub.assert_bytes_eq(resp1.body[..], "ok1", "stream 1 body ok");
+        sub.assert_eq(conn.rx_buf.len, 0, "conn.rx_buf not overflowed");
+
+        // Append rest of partial DATA(3) into mux_raw_rx and decode stream 3!
+        sub.assert_true(
+            client_internal::mux_raw_rx_append(6, s3_frame[split_at..]),
+            "append remaining partial tail to mux_raw_rx",
+        );
+        var resp3 = http::Response { .. };
+        var arena3 = http::OverflowArena { .. };
+        var st3 = client_internal::H2RecvState { hpack_idx: 6, .. };
+        var rx3: u8[>..] = [];
+        sub.assert_true(
+            client_internal::recv_h2_response_loop_with_state(
+                conn, 3, false, 1000, resp3, arena3, st3, rx3,
+            ),
+            "stream 3 resumes and decodes full >2048B partial frame from mux_raw_rx",
+        );
+        sub.assert_eq(resp3.body.len, 16384, "stream 3 received complete 16384B payload");
+        client_internal::mux_reset_slot(6);
+
+        // 2. O(1) amortized head/live tracking in mux_pop_next_frame_for_stream across interleaved pops.
+        client_internal::mux_reset_slot(7);
+        let h1 = http2::FrameHeader { length: 1, frame_type: rfc::H2_FRAME_DATA, flags: 0, stream_id: 1 };
+        let h3 = http2::FrameHeader { length: 1, frame_type: rfc::H2_FRAME_DATA, flags: 0, stream_id: 3 };
+        let p1: u8[1] = ['1'];
+        let p3: u8[1] = ['3'];
+        for _ in 150 {
+            sub.assert_true(client_internal::mux_queue_other_stream_frame(7, h1, p1[..]), "queue s1");
+            sub.assert_true(client_internal::mux_queue_other_stream_frame(7, h3, p3[..]), "queue s3");
+        }
+        sub.assert_eq(client_internal::g_h2_mux_slot_live[7], 300, "live count == 300");
+
+        var pop_h = http2::FrameHeader { .. };
+        var pop_p: u8[..16384] = [];
+        for _ in 150 {
+            let r3, ok3 = client_internal::mux_pop_next_frame_for_stream(7, 3, pop_h, pop_p);
+            sub.assert_true(ok3 && r3 && pop_p[..] == "3", "pop s3");
+        }
+        for _ in 150 {
+            let r1, ok1 = client_internal::mux_pop_next_frame_for_stream(7, 1, pop_h, pop_p);
+            sub.assert_true(ok1 && r1 && pop_p[..] == "1", "pop s1");
+        }
+        sub.assert_eq(client_internal::g_h2_mux_slot_live[7], 0, "live count == 0");
+        sub.assert_eq(client_internal::g_h2_mux_frames.len, 0, "mux frame queue cleaned completely");
+        client_internal::mux_reset_slot(7);
+    };
+}
+
 fn main() {
     let _ = net::tcp_init();
     var runner = lit::new_runner("HTTP/2 Large Window, Recv Loop & Pipelined Mux Suite", lit::Verbosity.Verbose);
@@ -811,6 +1102,8 @@ fn main() {
     lit::run_case(runner, "4. Live H2 Pipelined Mux Streams", test_live_h2_pipelined_mux_streams);
     lit::run_case(runner, "5. H2 4 MiB Mux Slot & Small Window WU", test_h2_mux_4mib_slot_and_small_window);
     lit::run_case(runner, "6. H2 Realtime Mux & Send Window Pump", test_h2_realtime_mux_raw_and_send_window_pump);
+    lit::run_case(runner, "7. Paused Streams Shared Conn Credit", test_h2_paused_streams_shared_conn_credit);
+    lit::run_case(runner, "8. Large Partial Tail & O(1) Mux Pop", test_h2_large_partial_tail_and_mux_o1_pop);
     let ok = lit::finish(runner);
     assert(ok);
 }

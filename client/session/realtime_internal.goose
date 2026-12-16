@@ -881,7 +881,7 @@ fn step_h2_realtime_frame<B>(
     let is_end = (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0;
     guard ok_d else { return -1; }
     if hdr.length > 0 {
-        pending_conn = core::add_sat_u32(pending_conn, hdr.length);
+        mux_add_realtime_conn_wu(conn.hpack_slot, pending_conn, hdr.length);
         pending_strm = core::add_sat_u32(pending_strm, hdr.length);
         guard flush_h2_realtime_window_updates(conn, stream_id, pending_conn, pending_strm, is_end) else {
             return -1;

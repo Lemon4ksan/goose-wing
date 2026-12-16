@@ -62,11 +62,39 @@ struct H2MuxRawSlot {
 
 var g_h2_mux_peer_max_frame:    u32[64]              = [rfc::H2_DEFAULT_MAX_FRAME_SIZE; 64];
 var g_h2_mux_recv_wu_threshold: u32[64]              = [H2_RECV_WU_THRESHOLD; 64];
+var g_h2_mux_pending_conn_wu:   u32[64]              = [0; 64];
+var g_h2_mux_slot_head:         i64[64]              = [0; 64];
+var g_h2_mux_slot_live:         i64[64]              = [0; 64];
+var g_h2_mux_total_live:        i64                  = 0;
 var g_h2_mux_wins:              H2MuxWinEntry[>..]   = [];
 var g_h2_mux_frames:            H2MuxFrameEntry[>..] = [];
 var g_h2_mux_frame_bytes:       u8[>..]              = [];
 var g_h2_mux_raw_slots:         H2MuxRawSlot[>..]    = [];
 var g_h2_mux_raw_bytes:         u8[>..]              = [];
+
+fn mux_clear_all_frame_queues() {
+    g_h2_mux_frames.clear();
+    g_h2_mux_frame_bytes.clear();
+    g_h2_mux_total_live = 0;
+    for i in 64 {
+        g_h2_mux_slot_head[i] = 0;
+        g_h2_mux_slot_live[i] = 0;
+    }
+}
+
+fn mux_rebuild_frame_live_counts() {
+    g_h2_mux_total_live = g_h2_mux_frames.len;
+    for i in 64 {
+        g_h2_mux_slot_head[i] = 0;
+        g_h2_mux_slot_live[i] = 0;
+    }
+    for &f in g_h2_mux_frames {
+        let s = f.slot as i32;
+        if s >= 0 && s < 64 {
+            g_h2_mux_slot_live[s] += 1;
+        }
+    }
+}
 
 fn mux_compact_frame_storage() {
     var active_cnt: i64 = 0;
@@ -74,8 +102,7 @@ fn mux_compact_frame_storage() {
         if f.slot >= 0 && f.len > 0 { active_cnt += 1; }
     }
     if active_cnt == 0 {
-        g_h2_mux_frames.clear();
-        g_h2_mux_frame_bytes.clear();
+        mux_clear_all_frame_queues();
         return;
     }
     var next_frames: H2MuxFrameEntry[>..] = [];
@@ -91,6 +118,7 @@ fn mux_compact_frame_storage() {
     }
     g_h2_mux_frames = copy(next_frames);
     g_h2_mux_frame_bytes = copy(next_bytes);
+    mux_rebuild_frame_live_counts();
 }
 
 fn mux_slot_queued_bytes(hpack_idx: i32) -> i64 {
@@ -125,6 +153,9 @@ fn mux_reset_slot(hpack_idx: i32) {
     guard hpack_idx >= 0 && hpack_idx < 64 else { return; }
     g_h2_mux_peer_max_frame[hpack_idx] = rfc::H2_DEFAULT_MAX_FRAME_SIZE;
     g_h2_mux_recv_wu_threshold[hpack_idx] = H2_RECV_WU_THRESHOLD;
+    g_h2_mux_pending_conn_wu[hpack_idx] = 0;
+    g_h2_mux_slot_live[hpack_idx] = 0;
+    g_h2_mux_slot_head[hpack_idx] = g_h2_mux_frames.len;
     let slot16 = hpack_idx as i16;
     for &w in g_h2_mux_wins {
         if w.slot == slot16 {
@@ -147,8 +178,7 @@ fn mux_reset_slot(hpack_idx: i32) {
     }
     if !any_frame_left {
         g_h2_mux_wins.clear();
-        g_h2_mux_frames.clear();
-        g_h2_mux_frame_bytes.clear();
+        mux_clear_all_frame_queues();
     } else if freed_bytes > 0 {
         mux_compact_frame_storage();
     }
@@ -321,17 +351,12 @@ fn mux_raw_rx_take_all<B>(hpack_idx: i32, dst: B&) -> bool {
 }
 
 fn mux_cleanup_frames_after_pop() {
-    var any_left = false;
-    for &f in g_h2_mux_frames {
-        if f.slot >= 0 {
-            any_left = true;
-            break;
-        }
+    if g_h2_mux_total_live <= 0 {
+        mux_clear_all_frame_queues();
+        return;
     }
-    if !any_left {
-        g_h2_mux_frames.clear();
-        g_h2_mux_frame_bytes.clear();
-    } else if g_h2_mux_frame_bytes.len > MAX_H2_MUX_SLOT_QUEUE_BYTES {
+    let tomb_cap = core::add_sat_i64(core::mul_sat_i64(g_h2_mux_total_live, 2), 64);
+    if g_h2_mux_frame_bytes.len > MAX_H2_MUX_SLOT_QUEUE_BYTES || g_h2_mux_frames.len > tomb_cap {
         mux_compact_frame_storage();
     }
 }
@@ -362,6 +387,26 @@ fn mux_pop_single_frame_entry(
     return true;
 }
 
+fn mux_find_next_stream_frame_idx(hpack_idx: i32, stream_id: u32) -> i64 {
+    let slot16 = hpack_idx as i16;
+    let total = g_h2_mux_frames.len;
+    var idx = max(0, g_h2_mux_slot_head[hpack_idx]);
+    var saw_in_slot = false;
+    while idx < total {
+        guard idx >= 0 && idx < g_h2_mux_frames.len else { break; }
+        let f .= g_h2_mux_frames[idx];
+        if f.slot == slot16 {
+            if !saw_in_slot {
+                g_h2_mux_slot_head[hpack_idx] = idx;
+                saw_in_slot = true;
+            }
+            if f.sid == stream_id { return idx; }
+        }
+        idx += 1;
+    }
+    return -1;
+}
+
 fn mux_pop_next_frame_for_stream(
     hpack_idx: i32,
     stream_id: u32,
@@ -369,19 +414,18 @@ fn mux_pop_next_frame_for_stream(
     out_pay:   u8[..16384]&,
 ) -> bool, bool {
     guard hpack_idx >= 0 && hpack_idx < 64 && stream_id > 0 else { return false, true; }
-    let slot16 = hpack_idx as i16;
-    var found = false;
-    var ok_pop = true;
-    for &f in g_h2_mux_frames {
-        guard f.slot == slot16 && f.sid == stream_id else { continue; }
-        ok_pop = mux_pop_single_frame_entry(f, out_hdr, out_pay);
-        found = ok_pop;
-        break;
+    guard g_h2_mux_slot_live[hpack_idx] > 0 else { return false, true; }
+    let idx = mux_find_next_stream_frame_idx(hpack_idx, stream_id);
+    guard idx >= 0 && idx < g_h2_mux_frames.len else { return false, true; }
+    let ok_pop = mux_pop_single_frame_entry(g_h2_mux_frames[idx], out_hdr, out_pay);
+    guard ok_pop else { return false, false; }
+    if g_h2_mux_slot_head[hpack_idx] == idx {
+        g_h2_mux_slot_head[hpack_idx] = idx + 1;
     }
-    if found {
-        mux_cleanup_frames_after_pop();
-    }
-    return found, ok_pop;
+    g_h2_mux_slot_live[hpack_idx] -= 1;
+    g_h2_mux_total_live -= 1;
+    mux_cleanup_frames_after_pop();
+    return true, true;
 }
 
 fn mux_add_stream_window(hpack_idx: i32, stream_id: u32, delta: i64) {
@@ -441,36 +485,31 @@ fn mux_queue_other_stream_frame(
         off:  off,
         len:  9 + payload.len,
     });
+    g_h2_mux_slot_live[hpack_idx] += 1;
+    g_h2_mux_total_live += 1;
     return true;
 }
 
 fn mux_pop_frames_for_stream<B>(hpack_idx: i32, stream_id: u32, dst: B&) -> bool {
     guard hpack_idx >= 0 && hpack_idx < 64 && stream_id > 0 else { return true; }
+    guard g_h2_mux_slot_live[hpack_idx] > 0 else { return true; }
     let slot16 = hpack_idx as i16;
-    var any_left = false;
     for &f in g_h2_mux_frames {
-        guard f.slot >= 0 else { continue; }
-        if f.slot == slot16 && f.sid == stream_id {
-            let start = f.off;
-            let flen = f.len;
-            if start >= 0 && flen > 0 && start <= g_h2_mux_frame_bytes.len && flen <= g_h2_mux_frame_bytes.len - start {
-                let end = start + flen;
-                guard end >= start && end <= g_h2_mux_frame_bytes.len else { return false; }
-                guard dst.try_append(g_h2_mux_frame_bytes[start..end]) else { return false; }
-            }
-            f.slot = -1;
-            f.sid = 0;
-            f.len = 0;
-        } else {
-            any_left = true;
+        guard f.slot == slot16 && f.sid == stream_id else { continue; }
+        let start = f.off;
+        let flen = f.len;
+        if start >= 0 && flen > 0 && start <= g_h2_mux_frame_bytes.len && flen <= g_h2_mux_frame_bytes.len - start {
+            let end = start + flen;
+            guard end >= start && end <= g_h2_mux_frame_bytes.len else { return false; }
+            guard dst.try_append(g_h2_mux_frame_bytes[start..end]) else { return false; }
         }
+        f.slot = -1;
+        f.sid = 0;
+        f.len = 0;
+        g_h2_mux_slot_live[hpack_idx] -= 1;
+        g_h2_mux_total_live -= 1;
     }
-    if !any_left {
-        g_h2_mux_frames.clear();
-        g_h2_mux_frame_bytes.clear();
-    } else if g_h2_mux_frame_bytes.len > MAX_H2_MUX_SLOT_QUEUE_BYTES {
-        mux_compact_frame_storage();
-    }
+    mux_cleanup_frames_after_pop();
     return true;
 }
 
@@ -890,15 +929,21 @@ inline fn mux_recv_wu_threshold(hpack_idx: i32) -> u32 {
     return g_h2_mux_recv_wu_threshold[hpack_idx];
 }
 
+inline fn record_h2_mux_recv_wu_threshold(
+    hpack_idx: i32,
+    h2_cfg:    const fingerprint::H2WireConfig&,
+) {
+    guard hpack_idx >= 0 && hpack_idx < 64 else { return; }
+    g_h2_mux_recv_wu_threshold[hpack_idx] = calc_h2_recv_wu_threshold(h2_cfg);
+}
+
 inline fn mark_client_h2_preface_sent(
     conn:      net::PooledConnection&,
     hpack_idx: i32,
     h2_cfg:    const fingerprint::H2WireConfig&,
 ) {
     guard !conn.h2_preface_sent else { return; }
-    if hpack_idx >= 0 && hpack_idx < 64 {
-        g_h2_mux_recv_wu_threshold[hpack_idx] = calc_h2_recv_wu_threshold(h2_cfg);
-    }
+    record_h2_mux_recv_wu_threshold(hpack_idx, h2_cfg);
     let hpack_dec .= http2::hpack_dec_slot(hpack_idx);
     for &s in h2_cfg.settings {
         if s.id != rfc::H2_SETTING_HEADER_TABLE_SIZE { continue; }
@@ -1220,16 +1265,60 @@ fn process_h2_continuation_frame(
     );
 }
 
+fn h2_conn_wu_get(state: const H2RecvState&) -> u32 {
+    let idx = state.hpack_idx;
+    if idx >= 0 && idx < 64 {
+        return g_h2_mux_pending_conn_wu[idx];
+    }
+    return state.pending_conn_wu;
+}
+
+fn h2_conn_wu_set(state: H2RecvState&, val: u32) {
+    let idx = state.hpack_idx;
+    if idx >= 0 && idx < 64 {
+        g_h2_mux_pending_conn_wu[idx] = val;
+    } else {
+        state.pending_conn_wu = val;
+    }
+}
+
+fn mux_add_realtime_conn_wu(hpack_slot: i32, pending_conn: u32&, delta: u32) {
+    guard delta > 0 else { return; }
+    if hpack_slot >= 0 && hpack_slot < 64 {
+        g_h2_mux_pending_conn_wu[hpack_slot] = core::add_sat_u32(
+            g_h2_mux_pending_conn_wu[hpack_slot], delta,
+        );
+    } else {
+        pending_conn = core::add_sat_u32(pending_conn, delta);
+    }
+}
+
+fn mux_take_realtime_conn_wu(hpack_slot: i32, pending_conn: u32&) -> u32 {
+    if hpack_slot >= 0 && hpack_slot < 64 {
+        return g_h2_mux_pending_conn_wu[hpack_slot];
+    }
+    return pending_conn;
+}
+
+fn mux_clear_realtime_conn_wu(hpack_slot: i32, pending_conn: u32&) {
+    if hpack_slot >= 0 && hpack_slot < 64 {
+        g_h2_mux_pending_conn_wu[hpack_slot] = 0;
+    } else {
+        pending_conn = 0;
+    }
+}
+
 inline fn flush_h2_pending_window_updates<B>(
     stream_id: u32,
     state:     H2RecvState&,
     out_ctrl:  B&,
 ) -> bool {
-    if state.pending_conn_wu > 0 {
-        guard wire::encode_window_update_frame(0, state.pending_conn_wu, out_ctrl) else {
+    let conn_wu = h2_conn_wu_get(state);
+    if conn_wu > 0 {
+        guard wire::encode_window_update_frame(0, conn_wu, out_ctrl) else {
             return false;
         }
-        state.pending_conn_wu = 0;
+        h2_conn_wu_set(state, 0);
     }
     if state.pending_stream_wu > 0 {
         guard wire::encode_window_update_frame(stream_id, state.pending_stream_wu, out_ctrl) else {
@@ -1250,12 +1339,14 @@ fn credit_h2_deferred_window<B>(
     if end_d {
         state.pending_stream_wu = 0;
     }
-    let next_conn = core::add_sat_u64(state.pending_conn_wu as u64, frame_len as u64);
+    let cur_conn = h2_conn_wu_get(state);
+    let next_conn = core::add_sat_u64(cur_conn as u64, frame_len as u64);
     let next_stream = if end_d { 0 } else { core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64) };
     if next_conn > (rfc::H2_MAX_WINDOW_SIZE as u64) || next_stream > (rfc::H2_MAX_WINDOW_SIZE as u64) {
         guard flush_h2_pending_window_updates(stream_id, state, out_ctrl) else { return false; }
     }
-    state.pending_conn_wu = core::add_sat_u64(state.pending_conn_wu as u64, frame_len as u64) as u32;
+    let base_conn = h2_conn_wu_get(state);
+    h2_conn_wu_set(state, core::add_sat_u64(base_conn as u64, frame_len as u64) as u32);
     state.pending_stream_wu = if end_d {
         0
     } else {
@@ -1393,12 +1484,12 @@ fn process_h2_data_frame_tx<B>(
     out_ctrl:  B&,
 ) -> H2RecvStatus {
     let saved_body_len = resp.body.len;
-    let saved_conn_wu = state.pending_conn_wu;
+    let saved_conn_wu = h2_conn_wu_get(state);
     let saved_stream_wu = state.pending_stream_wu;
     var committed = false;
     defer if !committed {
         resp.body.resize(saved_body_len);
-        state.pending_conn_wu = saved_conn_wu;
+        h2_conn_wu_set(state, saved_conn_wu);
         state.pending_stream_wu = saved_stream_wu;
     };
     let st = process_h2_data_frame(hdr, payload, stream_id, is_head, resp, out_arena, state, out_ctrl);
@@ -1485,7 +1576,7 @@ fn maybe_flush_batched_wu<B>(
     out_ctrl:  B&,
 ) -> bool {
     let wu_thresh = effective_recv_wu_threshold(state);
-    if state.pending_conn_wu >= wu_thresh || state.pending_stream_wu >= wu_thresh {
+    if h2_conn_wu_get(state) >= wu_thresh || state.pending_stream_wu >= wu_thresh {
         return flush_h2_pending_window_updates(stream_id, state, out_ctrl);
     }
     return true;
@@ -1641,6 +1732,18 @@ fn seed_h2_recv_rx_accum(
     return true;
 }
 
+fn stash_h2_trailing_rx(
+    hpack_idx: i32,
+    conn:      net::PooledConnection&,
+    rx_accum:  const u8[:],
+) -> bool {
+    guard rx_accum.len > 0 else { return true; }
+    if hpack_idx >= 0 && hpack_idx < 64 {
+        return mux_raw_rx_append(hpack_idx, rx_accum);
+    }
+    return conn.rx_buf.try_set(rx_accum);
+}
+
 fn recv_h2_response_loop_with_state(
     conn:        net::PooledConnection&,
     stream_id:   u32,
@@ -1673,28 +1776,7 @@ fn recv_h2_response_loop_with_state(
         conn, rx_accum, stream_id, is_head, eff_timeout, hpack_enc, hpack_dec, resp, out_arena, state,
     );
     guard state.got_hdrs && is_done && !state.await_cont else { return false; }
-    if rx_accum.len <= conn.rx_buf.cap {
-        guard conn.rx_buf.try_set(rx_accum[..]) else { return false; }
-    } else {
-        var r_off: i64 = 0;
-        while r_off >= 0 && r_off <= rx_accum.len && rx_accum.len - r_off >= 9 {
-            let f_hdr, fh_err = http2::parse_frame_header(rx_accum[r_off..], 16384);
-            guard fh_err == rfc::H2_ERR_NO_ERROR else { break; }
-            let pay_off = r_off + 9;
-            let pay_len = f_hdr.length as i64;
-            let pay_end = pay_off + pay_len;
-            guard pay_end >= pay_off && pay_end <= rx_accum.len && f_hdr.stream_id > 0 else {
-                break;
-            }
-            let frame_pay = rx_accum[pay_off..pay_end];
-            guard mux_queue_other_stream_frame(hpack_idx, f_hdr, frame_pay) else {
-                return false;
-            }
-            r_off = pay_end;
-        }
-        guard r_off >= 0 && r_off <= rx_accum.len else { return false; }
-        guard conn.rx_buf.try_set(rx_accum[r_off..]) else { return false; }
-    }
+    guard stash_h2_trailing_rx(hpack_idx, conn, rx_accum[..]) else { return false; }
     if state.saw_goaway || state.retire_conn {
         conn.no_new_exchanges = true;
     }
