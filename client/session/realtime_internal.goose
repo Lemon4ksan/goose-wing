@@ -483,8 +483,11 @@ fn open_h2_extended_connect_stream(
     }
     let w_err = wait_h2_response_headers_abortable(conn, hpack_idx, tmo, sig, tmp_stream);
     guard http::ok(w_err) else { return w_err; }
+    guard mux_raw_rx_take_all(hpack_idx, out_rx) else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "realtime", "h2 rx buffer overflow");
+    }
     if tmp_stream.rx_buf.len > 0 {
-        guard out_rx.try_set(tmp_stream.rx_buf[..]) else {
+        guard out_rx.try_append(tmp_stream.rx_buf[..]) else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "realtime", "h2 rx buffer overflow");
         }
     }
@@ -910,7 +913,7 @@ fn recv_h2_realtime_chunk<B>(
     var pay: u8[..16384] = [];
     var got_data = false;
     for _ in 64 {
-        let ok_f, _ = read_h2_frame_abortable(conn, tmp_s, timeout_ms, sig, hdr, pay);
+        let ok_f, _ = read_h2_frame_abortable(conn, tmp_s, timeout_ms, sig, hdr, pay, 0, false);
         guard ok_f else { break; }
         let step = step_h2_realtime_frame(
             conn, hpack_idx, hpack_enc, stream_id, hdr, pay[..], tmp_s,
