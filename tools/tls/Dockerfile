@@ -4,21 +4,15 @@ FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 
 # 1. Install toolchains, OpenSSL (CLI + shared libs), Python 3, git, and curl
-RUN (apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o APT::Update::Error-Mode=any \
+RUN PKGS="build-essential gcc git curl ca-certificates openssl libssl3t64 python3 procps"; \
+    (apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o APT::Update::Error-Mode=any \
+        && apt-get install -y --no-install-recommends $PKGS) \
     || (sed -i 's|archive.ubuntu.com|azure.archive.ubuntu.com|g; s|security.ubuntu.com|azure.archive.ubuntu.com|g' /etc/apt/sources.list.d/ubuntu.sources \
-        && apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o APT::Update::Error-Mode=any) \
+        && apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o APT::Update::Error-Mode=any \
+        && apt-get install -y --no-install-recommends $PKGS) \
     || (sed -i 's|azure.archive.ubuntu.com|mirrors.edge.kernel.org|g' /etc/apt/sources.list.d/ubuntu.sources \
-        && apt-get update -o Acquire::Retries=3)) \
-    && apt-get install -y --no-install-recommends \
-    build-essential \
-    gcc \
-    git \
-    curl \
-    ca-certificates \
-    openssl \
-    libssl3t64 \
-    python3 \
-    procps \
+        && apt-get update -o Acquire::Retries=3 \
+        && apt-get install -y --no-install-recommends $PKGS) \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

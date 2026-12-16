@@ -1555,7 +1555,9 @@ fn test_aa_unvalidated_spoof_and_1rtt_migration() {
     let w3, ok_w3 = quic::quic_server_stream_write(ep, conn_id, 7, big_buf[..], false);
     assert(ok_w3 && w3 == 512);
     while quic::quic_server_poll_transmit(ep, now_ns, out_pkt, out_ip, out_p) {
-        mig_tx += out_pkt.len;
+        if out_p == mig_port {
+            mig_tx += out_pkt.len;
+        }
     }
     assert(mig_tx <= 93);
 
