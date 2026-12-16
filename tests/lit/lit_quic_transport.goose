@@ -204,20 +204,34 @@ fn test_quic_conn_bbr_ack_integration() {
     let ok2 = quic::on_ack(conn, ack2, 45000, quic::PnSpaceId.ApplicationData);
 
     quic::record_sent(conn, quic::PnSpaceId.ApplicationData, 3, 1200, true, 30000);
+    // Mark packets 3 and 4 ECT(0) so RFC 9000 Section 13.4.2.1 ECN validation completes Testing -> Capable -> CE
+    let sp3 = conn.app_space.sent_packets.len - 1;
+    if sp3 >= 0 {
+        conn.app_space.sent_packets[sp3].ecn_marked = true;
+        conn.app_space.tx_ect0_sent += 1;
+    }
     let ack3 = quic::AckFrame {
+        is_ecn:          true,
         largest_acked:   3,
         ack_delay:       0,
         first_ack_range: 0,
+        ect0_count:      1,
         ..
     };
     let ok3 = quic::on_ack(conn, ack3, 60000, quic::PnSpaceId.ApplicationData);
 
     quic::record_sent(conn, quic::PnSpaceId.ApplicationData, 4, 1200, true, 40000);
+    let sp4 = conn.app_space.sent_packets.len - 1;
+    if sp4 >= 0 {
+        conn.app_space.sent_packets[sp4].ecn_marked = true;
+        conn.app_space.tx_ect0_sent += 1;
+    }
     let ack4 = quic::AckFrame {
         is_ecn:          true,
         largest_acked:   4,
         ack_delay:       0,
         first_ack_range: 0,
+        ect0_count:      1,
         ecn_ce_count:    1,
         ..
     };
