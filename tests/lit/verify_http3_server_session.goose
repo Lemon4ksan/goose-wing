@@ -694,6 +694,15 @@ fn test_live_h3_loopback_e2e() {
     assert(http3::handle_stream_data(c.h3_conn, 11, false, c.uni11_buf[..], false) == rfc::H3_ERR_NO_ERROR);
     assert(c.h3_conn.peer_settings_received);
 
+    // Apply server QUIC transport parameters before opening client streams (RFC 9000 Section 4.6)
+    let raw_peer_tp = tls::quic_tls_client_peer_tp(c.tls_cli);
+    let peer_tp, ok_peer_tp = quic::decode_transport_params(raw_peer_tp[..], true);
+    assert(ok_peer_tp);
+    c.conn.stream_table.remote_max_streams_bidi = peer_tp.initial_max_streams_bidi;
+    c.conn.stream_table.has_remote_max_streams_bidi = true;
+    c.conn.stream_table.remote_max_streams_uni = peer_tp.initial_max_streams_uni;
+    c.conn.stream_table.has_remote_max_streams_uni = true;
+
     // 3. Client sends its H3 preambles on uni streams 2, 6, 10
     let u2, _, ok_u2 = quic::open_local_stream(c.conn.stream_table, false, 16384);
     let u6, _, ok_u6 = quic::open_local_stream(c.conn.stream_table, false, 16384);

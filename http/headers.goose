@@ -1348,6 +1348,17 @@ fn append_known_pipeline_header(
     return true;
 }
 
+inline fn append_known_vary(map: HeaderMap&, val: const u8[:]) -> bool {
+    return map.append_known_pipeline_header(
+        rfc::HEADER_VARY,
+        val,
+        SLOT_VARY,
+        0,
+        rfc::HASH_HDR_VARY,
+        false,
+    );
+}
+
 inline fn update_single_vary_value(map: HeaderMap&, new_val: const u8[:]) -> bool {
     let v_idx = map.inline_slots[SLOT_VARY as i64] as i64;
     guard v_idx >= 0 && v_idx < map.entries.len && v_idx < map.header_contains_comma.len &&

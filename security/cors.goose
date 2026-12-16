@@ -7,11 +7,9 @@ namespace wing_security;
 import std;
 import core;
 import rfc.http;
-import http.headers;
 import .policy_internal;
 
 namespace core = wing_core;
-namespace http = wing_http;
 namespace rfc = wing_rfc;
 namespace security_internal = wing_security_internal;
 
@@ -119,14 +117,7 @@ fn validate_cors_policy(policy: const CorsPolicy&) -> bool {
 
 // Injects Vary: Origin header on dynamic CORS responses (RFC 9111 / WHATWG Fetch §3.2.4).
 inline fn apply_cors_vary_header<Res>(res: Res&) {
-    if res.headers.append_known_pipeline_header(
-        rfc::HEADER_VARY,
-        rfc::HEADER_ORIGIN,
-        http::SLOT_VARY,
-        0,
-        rfc::HASH_HDR_VARY,
-        false,
-    ) {
+    if res.headers.append_known_vary(rfc::HEADER_ORIGIN) {
         return;
     }
     security_internal::merge_response_vary_tokens(res.headers, rfc::HEADER_ORIGIN);

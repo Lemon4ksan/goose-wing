@@ -506,7 +506,7 @@ inline fn emit_headers_frame_payload<B>(
         stream_id:  stream_id,
     };
     http2::encode_frame_header_to(frame_hdr, out);
-    if first_len > 0 {
+    if first_len > 0 && first_len <= hpack_block.len {
         out.append(hpack_block[..first_len]);
     }
     let block_n = hpack_block.len;

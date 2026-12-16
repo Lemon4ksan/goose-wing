@@ -760,7 +760,7 @@ fn test_f005_f006_f007_bbr_and_cubic_math() {
 }
 
 fn test_f008_to_f012_conn_and_dplpmtud() {
-    // F008: record_space_sent_packet must not advance largest_sent_pn when sent_packets[..128] is full
+    // F008 (#568): record_space_sent_packet caps sent_packets at 128 while still advancing largest_sent_pn
     var sp = quic::PnSpaceState { .. };
     for i in 128 {
         let m = quic::SentPacketMeta {
@@ -780,7 +780,7 @@ fn test_f008_to_f012_conn_and_dplpmtud() {
         in_flight:     true,
     };
     quic_internal::record_space_sent_packet(sp, m_overflow);
-    assert(sp.largest_sent_pn == 127);
+    assert(sp.sent_packets.len == 128 && sp.largest_sent_pn == 500);
 
     // F009: quic_is_frame_allowed_in_packet rejects Unknown and Retry/VersionNegotiation
     assert(!quic::is_frame_allowed_in_packet(
@@ -920,9 +920,10 @@ fn test_f023_to_f027_stream_invariants() {
     assert(!quic::on_app_read(s_read, 100));
     assert(s_read.recv_consumed == 0);
 
-    // F027: quic_table_open_local_stream enforces max_streams_bidi / max_streams_uni
+    // F027: quic_table_open_local_stream enforces remote_max_streams_bidi / remote_max_streams_uni (RFC 9000 §4.6)
     var tbl = quic::new_stream_table(quic::QuicRole.Client);
-    tbl.max_streams_bidi = 1;
+    tbl.remote_max_streams_bidi = 1;
+    tbl.has_remote_max_streams_bidi = true;
     let _, _, ok_open1 = quic::open_local_stream(tbl, true);
     assert(ok_open1);
     let _, _, ok_open2 = quic::open_local_stream(tbl, true);
