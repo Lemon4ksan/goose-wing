@@ -81,9 +81,9 @@ primitives, or `wing_h1` for the modular zero-copy HTTP/1.1 pipeline without
 
 ```goose
 import crypto from "SorinS/goose-crypto@v0.9.8";
-import wing from "github.com/Lemon4ksan/goose-wing@v0.2.0";
-import core from "github.com/Lemon4ksan/goose-wing@v0.2.0";
-import wing_h1 from "github.com/Lemon4ksan/goose-wing@v0.2.0";
+import wing from "github.com/Lemon4ksan/goose-wing@v0.4.0";
+import core from "github.com/Lemon4ksan/goose-wing@v0.4.0";
+import wing_h1 from "github.com/Lemon4ksan/goose-wing@v0.4.0";
 ```
 
 To avoid global namespace collisions with `gslib`, `goose-crypto`, and other
@@ -351,15 +351,18 @@ timeouts across all suites):
 
 Serialized `rdtscp` cycle count, throughput, and three-channel Goose data-stack
 watermarks from `bench/server_profiling_benchmark.goose` across HTTP/1.1 framing
-and L7 security and caching stages:
+and L7 security, caching, and compression stages (`Full_Pipeline_Gzip_Compress`
+uses an unmemoized 1.85 KB JSON payload):
 
 | Benchmark scenario | Latency (`ns/op`) | Cycles (`cyc/op`) | Throughput (`MB/s`) | Net / Scratch (`B/op`) | `allocs/op` |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| `L0_Plaintext_GET` | 159.1 ns | 397.1 cyc | 729.1 MB/s | 0 B / 0 B | 0 |
-| `HTTP1_Pipelined_16x` (16 reqs/op) | 283.0 ns (17.7 ns/req) | 706.3 cyc (44.1 cyc/req) | 6,559.2 MB/s | 0 B / 0 B | 0 |
-| `Full_Pipeline_Auth_Cache_Hit` (15 stages) | 1,139.9 ns | 2,845.1 cyc | 114.9 MB/s | 0 B / 0 B | 0 |
-| `Full_Pipeline_Auth_Cache_Miss` (17 stages) | 1,167.7 ns | 2,914.5 cyc | 112.2 MB/s | 0 B / 0 B | 0 |
-| `Full_Pipeline_Gzip_Compress` (15 stages) | 1,159.4 ns | 2,893.8 cyc | 103.5 MB/s | 0 B / 0 B | 0 |
+| `L0_Plaintext_GET` | 387.3 ns | 966.7 cyc | 299.5 MB/s | 0 B / 0 B | 0 |
+| `L0_Plaintext_GET_Memoized` | 293.8 ns | 733.4 cyc | 394.8 MB/s | 0 B / 0 B | 0 |
+| `HTTP1_Pipelined_16x` (16 reqs/op) | 4,305.8 ns (269.1 ns/req) | 10,746.7 cyc (671.7 cyc/req) | 431.1 MB/s | 0 B / 0 B | 0 |
+| `HTTP1_Pipelined_16x_Memoized` (16 reqs/op) | 432.9 ns (27.1 ns/req) | 1,080.6 cyc (67.5 cyc/req) | 4,286.9 MB/s | 0 B / 0 B | 0 |
+| `Full_Pipeline_Auth_Cache_Hit` | 8,549.5 ns | 21,339.0 cyc | 15.3 MB/s | 0 B / 0 B | 0 |
+| `Full_Pipeline_Auth_Cache_Miss` | 8,423.2 ns | 21,023.8 cyc | 15.6 MB/s | 0 B / 0 B | 0 |
+| `Full_Pipeline_Gzip_Compress` (1.85 KB JSON) | 7,904.2 ns | 19,728.2 cyc | 234.1 MB/s | 0 B / 0 B | 0 |
 
 ## Documentation
 

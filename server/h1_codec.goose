@@ -405,7 +405,7 @@ fn send_http1_response<Res, B>(fd: i64, res: const Res&, server_name: const u8[:
     wire_headers.clear();
     let is_empty_status = rfc::is_empty_body_status(res.status_code);
     if !is_empty_status && (server_internal::response_has_te_header(res) || res.trailers.entries.len > 0) {
-        if res.trailers.entries.len > 0 || http::header(res, "transfer-encoding").eq_ascii_fold("chunked") {
+        if res.trailers.entries.len > 0 || server_internal::response_has_chunked_te(res) {
             guard server_internal::try_serialize_http1_chunked_response(res, server_name, 4096, wire_headers) else {
                 wire_headers.clear();
                 return -1;
@@ -424,7 +424,35 @@ fn send_http1_response<Res, B>(fd: i64, res: const Res&, server_name: const u8[:
     return net::tcp_send2(fd, wire_headers[..], res.body[..]);
 }
 
-// Sends an HTTP/1.1 response where the payload is provided as an IoVecArray of up to 15 chunks,
+fn send_iovec_array_all(fd: i64, arr: core::IoVecArray&) -> i32 {
+    var total_sent: i32 = 0;
+    var cur = arr;
+    while cur.iovec_count() > 0 {
+        let sent = net::tcp_sendv(fd, cur);
+        guard sent > 0 else { return if sent < 0 { sent } else { -1 }; }
+        total_sent += sent;
+        var rem_skip = sent as i64;
+        var next_arr = core::new_iovec_array();
+        let cnt = cur.iovec_count();
+        for i in cnt {
+            let v = cur.iovec_get(i);
+            if rem_skip >= v.len {
+                rem_skip -= v.len;
+                continue;
+            }
+            if rem_skip > 0 && rem_skip < v.len {
+                next_arr.iovec_push(v[rem_skip..]);
+                rem_skip = 0;
+            } else {
+                next_arr.iovec_push(v);
+            }
+        }
+        cur = next_arr;
+    }
+    return total_sent;
+}
+
+// Sends an HTTP/1.1 response where the payload is provided as an IoVecArray of chunks,
 // prepending wire headers zero-copy via tcp_sendv (WSASend / writev).
 fn send_http1_response_iov<Res, B>(
     fd:           i64,
@@ -434,14 +462,15 @@ fn send_http1_response_iov<Res, B>(
     wire_headers: B&,
 ) -> i32 {
     wire_headers.clear();
-    let n = body_iov.iovec_count();
+    let is_empty_status = rfc::is_empty_body_status(res.status_code);
+    let n = if is_empty_status { 0 } else { body_iov.iovec_count() };
     var iov_total: i64 = 0;
     for i in n {
         let chunk = body_iov.iovec_get(i);
-        iov_total += chunk.len;
+        let clen = chunk.len;
+        iov_total = if iov_total <= core::I64_MAX - clen { iov_total + clen } else { core::I64_MAX };
     }
-    let ov_len = if res.body.len == 0 && iov_total > 0 { iov_total } else { -1 };
-    guard server_internal::try_serialize_http1_headers(res, server_name, wire_headers, 0, ov_len) else {
+    guard server_internal::try_serialize_http1_headers(res, server_name, wire_headers, 0, iov_total) else {
         wire_headers.clear();
         return -1;
     }
@@ -453,7 +482,7 @@ fn send_http1_response_iov<Res, B>(
         let chunk = body_iov.iovec_get(i);
         if chunk.len > 0 {
             if arr.iovec_count() >= 16 {
-                let sent = net::tcp_sendv(fd, arr);
+                let sent = send_iovec_array_all(fd, arr);
                 guard sent >= 0 else { return sent; }
                 total_sent += sent;
                 arr = core::new_iovec_array();
@@ -462,7 +491,7 @@ fn send_http1_response_iov<Res, B>(
         }
     }
     if arr.iovec_count() > 0 {
-        let sent = net::tcp_sendv(fd, arr);
+        let sent = send_iovec_array_all(fd, arr);
         guard sent >= 0 else { return sent; }
         total_sent += sent;
     }

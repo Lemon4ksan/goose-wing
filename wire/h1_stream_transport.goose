@@ -211,7 +211,8 @@ fn feed_h1_chunked_slice(
             return http_internal::ChunkFsmStatus.Error;
         }
         if payload.len > 0 {
-            guard core::add_sat_i64(out_body.len, payload.len) <= H1_STREAM_MAX_BODY_BYTES else {
+            guard out_body.len <= H1_STREAM_MAX_BODY_BYTES &&
+                  payload.len <= H1_STREAM_MAX_BODY_BYTES - out_body.len else {
                 return http_internal::ChunkFsmStatus.Error;
             }
             out_body.append(payload);
@@ -220,8 +221,8 @@ fn feed_h1_chunked_slice(
         if st == http_internal::ChunkFsmStatus.Complete || st == http_internal::ChunkFsmStatus.Error {
             return st;
         }
-        guard consumed > 0 else { return http_internal::ChunkFsmStatus.Error; }
-        pos = core::add_sat_i64(pos, consumed);
+        guard consumed > 0 && consumed <= remaining.len else { return http_internal::ChunkFsmStatus.Error; }
+        pos += consumed;
     }
     return http_internal::ChunkFsmStatus.NeedMore;
 }
@@ -243,7 +244,7 @@ fn read_h1_stream_body_chunked<Io>(
     var buf: u8[4096] = [0; 4096];
     loop {
         let n = core::stream_recv(io, buf[..], timeout_ms);
-        guard n > 0 else { return false; }
+        guard n > 0 && n <= buf.len else { return false; }
         let st = feed_h1_chunked_slice(dec, buf[..n], out_body, trailer_buf, out_trailers);
         if st == http_internal::ChunkFsmStatus.Complete { return true; }
         guard st != http_internal::ChunkFsmStatus.Error else { return false; }
@@ -265,7 +266,7 @@ fn read_h1_stream_body_eof<Io>(
     loop {
         let n = core::stream_recv(io, buf[..], timeout_ms);
         if n == 0 { return true; }
-        guard n > 0 && out_body.len + n <= H1_STREAM_MAX_BODY_BYTES else { return false; }
+        guard n > 0 && n <= buf.len && out_body.len + n <= H1_STREAM_MAX_BODY_BYTES else { return false; }
         out_body.append(buf[..n]);
     }
     return false;
@@ -318,7 +319,7 @@ fn classify_stream_te_codings(te: const u8[:]) -> i32 {
 
 fn validate_stream_content_length(headers: const http::HeaderMap&) -> u64, bool {
     var found = false;
-    var first_val: u64 = 0;
+    var first_val = 0 as u64;
     for &hdr in headers.entries {
         guard http::entry_name(headers, hdr).eq_ascii_fold("content-length") else { continue; }
         let val = http::entry_value(headers, hdr).trim_lws();
@@ -386,12 +387,24 @@ fn read_h1_stream_framed_body<Io>(
     return core::LayerVerdict.Continue;
 }
 
+fn validate_h1_stream_request_framing(req: const http::Request&) -> bool {
+    guard !http::has_header(req.headers, "Transfer-Encoding") else { return false; }
+    if http::has_header(req.headers, "Content-Length") {
+        let cl_val, ok_cl = validate_stream_content_length(req.headers);
+        guard ok_cl && (cl_val as i64) == req.body.len else { return false; }
+    }
+    return true;
+}
+
 // Encodes `req` over `t.io` and decodes the HTTP/1.1 response into `res` (RFC 9112 Section 6.3).
 fn send_exchange<Io>(
     t:   H1StreamTransport<Io>&,
     req: const http::Request&,
     res: http::Response&,
 ) -> core::LayerVerdict {
+    guard validate_h1_stream_request_framing(req) else {
+        return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_ENCODE };
+    }
     let url_val, url_err = core::parse_url(req.url[..]);
     guard url_err == core::UrlParseError.None else {
         return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_URL };
@@ -421,7 +434,7 @@ fn send_exchange<Io>(
     let body_off, ok_head = read_h1_stream_final_head(
         t.io, t.timeout_ms, rx_buf, status, res.headers, res.early_hints,
     );
-    guard ok_head else {
+    guard ok_head && body_off >= 0 && body_off <= rx_buf.len else {
         return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_HEAD };
     }
     res.status_code = status as i32;

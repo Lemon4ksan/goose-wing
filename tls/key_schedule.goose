@@ -496,13 +496,13 @@ fn verify_psk_binder(
 // ---- ZeroRttStrikeRegister: Two-Epoch Bloom Filter Anti-Replay -----------
 
 struct ZeroRttStrikeRegister {
-    epoch_window_ms:      i64     = 20000,
-    max_age_tolerance_ms: i64     = 10000,
-    current_epoch:        i64     = 0,
-    bitmap_current:       u64[64] = [0; 64],
-    bitmap_previous:      u64[64] = [0; 64],
-    hash_key:             u8[32]  = [0; 32],
-    keyed:                bool    = false,
+    epoch_window_ms:      i64       = 20000,
+    max_age_tolerance_ms: i64       = 10000,
+    current_epoch:        i64       = 0,
+    bitmap_current:       u64[1024] = [0; 1024],
+    bitmap_previous:      u64[1024] = [0; 1024],
+    hash_key:             u8[32]    = [0; 32],
+    keyed:                bool      = false,
 }
 
 fn strike_register_init(epoch_window_ms: i64 = 20000, max_age_tolerance_ms: i64 = 10000) -> ZeroRttStrikeRegister {
@@ -515,13 +515,14 @@ fn strike_register_init(epoch_window_ms: i64 = 20000, max_age_tolerance_ms: i64 
     return reg;
 }
 
-// Computes k=4 independent 12-bit Bloom indices via per-instance keyed HMAC-SHA256
+// Computes k=4 independent 16-bit Bloom indices via per-instance keyed HMAC-SHA256
 // to prevent algorithmic complexity saturation attacks (RFC 8446 Section 8.2).
 inline fn strike_reg_hash_bits(hash_key: const u8[32]&, data: const u8[:]) -> u32[4] {
     let mac = core::hmac_sha256(hash_key[..], data);
     var bits: u32[4] = [0; 4];
     for i in 4 {
-        bits[i] = (core::read_be_u16(mac[..], i * 2) as u32) & 4095;
+        let idx: u32 = core::read_be_u16(mac[..], i * 2);
+        bits[i] = idx & 65535;
     }
     return bits;
 }
@@ -531,15 +532,19 @@ fn strike_register_rotate(reg: ZeroRttStrikeRegister&, now_ms: i64) {
     guard reg.epoch_window_ms > 0 else { return; }
     let epoch = now_ms / reg.epoch_window_ms;
     guard epoch > reg.current_epoch else { return; }
-    reg.bitmap_previous = if epoch == reg.current_epoch + 1 { reg.bitmap_current } else { [0; 64] };
-    reg.bitmap_current = [0; 64];
+    if epoch == reg.current_epoch + 1 {
+        reg.bitmap_previous = reg.bitmap_current;
+    } else {
+        for i in 1024 { reg.bitmap_previous[i] = 0; }
+    }
+    for i in 1024 { reg.bitmap_current[i] = 0; }
     reg.current_epoch = epoch;
 }
 
-fn strike_register_insert_bits(bitmap: u64[64]&, bits: const u32[4]&) {
+fn strike_register_insert_bits(bitmap: u64[1024]&, bits: const u32[4]&) {
     for i in 4 {
         let bit = bits[i];
-        let word_idx = ((bit >> 6) & 63) as i64;
+        let word_idx = ((bit >> 6) & 1023) as i64;
         let bit_mask: u64 = (1 as u64) << (bit & 63);
         bitmap[word_idx] |= bit_mask;
     }
@@ -565,7 +570,7 @@ fn strike_register_check_and_insert(reg: ZeroRttStrikeRegister&, ticket_id: cons
 
     for i in 4 {
         let bit = bits[i];
-        let word_idx = ((bit >> 6) & 63) as i64;
+        let word_idx = ((bit >> 6) & 1023) as i64;
         let bit_mask: u64 = (1 as u64) << (bit & 63);
 
         if (reg.bitmap_current[word_idx] & bit_mask) == 0 {

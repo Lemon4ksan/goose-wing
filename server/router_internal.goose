@@ -552,7 +552,7 @@ fn match_catch_all_child(
     return make_found_route(ca_node);
 }
 
-inline fn checked_route_u16_add(base: u16, delta: i64) -> u16, bool {
+fn checked_route_u16_add(base: u16, delta: i64) -> u16, bool {
     guard delta >= 0 && delta <= 65535 else { return 0, false; }
     let sum = core::add_sat_u64(base, delta as u64);
     guard sum <= 65535 else { return 0, false; }

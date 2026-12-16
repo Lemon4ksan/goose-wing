@@ -582,7 +582,9 @@ fn x509_verify_ocsp_cert_id_with_issuer(
 ) -> bool {
     let issuer_subject = tls::span_slice(issuer_raw_der, issuer_cert.subject_raw);
     if leaf_cert.issuer_raw.length > 0 {
-        guard issuer_subject == tls::span_slice(leaf_raw, leaf_cert.issuer_raw) else { return false; }
+        guard x509_dn_equal_canonical(issuer_subject, tls::span_slice(leaf_raw, leaf_cert.issuer_raw)) else {
+            return false;
+        }
     }
     let pk_bits = tls::span_slice(issuer_raw_der, issuer_cert.spki_pubkey);
     guard pk_bits.len >= 2 && pk_bits[0] == 0 else { return false; }

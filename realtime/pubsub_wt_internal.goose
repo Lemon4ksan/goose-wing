@@ -508,7 +508,8 @@ fn flush_subscriber_backpressure_slot(
     let bp .= tree.backpressure_slots[slot_idx];
     var off: i64 = 0;
     let total = bp.pending.len;
-    while off >= 0 && off < total && total <= bp.pending.len {
+    while off >= 0 && off < total {
+        guard total <= bp.pending.len else { break; }
         let n = tr.send(bp.pending[off..]);
         if n > 0 {
             off += min(n as i64, total - off);
@@ -618,8 +619,9 @@ fn deliver_subscriber_wire(
         tree.dropped_messages_count = core::add_sat_u64(tree.dropped_messages_count, 1);
         return false;
     }
+    let wire_n = wire.len;
     var off: i64 = 0;
-    while off >= 0 && off < wire.len {
+    while off >= 0 && off < wire_n {
         let n = tr.send(wire[off..]);
         if n > 0 {
             off += min(n as i64, wire.len - off);

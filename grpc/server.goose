@@ -552,8 +552,9 @@ inline fn qualified_method_eq(
 //   msg_wire = "\x0A\x04Echo"
 //   returns: "Echo", true
 fn read_pb_descriptor_name(msg_wire: const u8[:]) -> const u8[:], bool {
+    let wire_n = msg_wire.len;
     var pos: i64 = 0;
-    while pos < msg_wire.len {
+    while pos < wire_n {
         let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(msg_wire, pos);
         guard ok_tag else { return "", false; }
         if fnum == 1 {
@@ -574,8 +575,9 @@ fn service_descriptor_matches_symbol(
     let svc_name, ok_name = read_pb_descriptor_name(svc_wire);
     guard ok_name else { return false; }
     if qualified_symbol_eq(pkg, svc_name, target) { return true; }
+    let svc_n = svc_wire.len;
     var pos: i64 = 0;
-    while pos < svc_wire.len {
+    while pos < svc_n {
         let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(svc_wire, pos);
         guard ok_tag else { return false; }
         if fnum == 2 && wtype == PB_WIRE_LEN {
@@ -607,8 +609,9 @@ recursive fn msg_descriptor_matches_symbol(
     }
     guard next_pfx.try_append(msg_name) else { return false; }
 
+    let msg_n = msg_wire.len;
     var pos: i64 = 0;
-    while pos < msg_wire.len {
+    while pos < msg_n {
         let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(msg_wire, pos);
         guard ok_tag else { return false; }
         if (fnum == 3 || fnum == 4 || fnum == 6) && wtype == PB_WIRE_LEN {
@@ -633,8 +636,9 @@ fn descriptor_contains_symbol(fd_wire: const u8[:], target_raw: const u8[:]) -> 
     guard target.len > 0 else { return false; }
 
     var pkg = fd_wire[..0];
+    let fd_n = fd_wire.len;
     var p_pos: i64 = 0;
-    while p_pos < fd_wire.len {
+    while p_pos < fd_n {
         let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(fd_wire, p_pos);
         guard ok_tag else { return false; }
         if fnum == 2 && wtype == PB_WIRE_LEN {
@@ -647,7 +651,7 @@ fn descriptor_contains_symbol(fd_wire: const u8[:], target_raw: const u8[:]) -> 
     }
 
     var pos: i64 = 0;
-    while pos < fd_wire.len {
+    while pos < fd_n {
         let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(fd_wire, pos);
         guard ok_tag else { return false; }
         if (fnum == 4 || fnum == 5 || fnum == 6 || fnum == 7) && wtype == PB_WIRE_LEN {
@@ -702,8 +706,9 @@ fn collect_fd_dependencies(
     visited: bool[16]&,
     queue:   i64[..16]&,
 ) {
+    let fd_n = fd_data.len;
     var pos: i64 = 0;
-    while pos < fd_data.len {
+    while pos < fd_n {
         let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(fd_data, pos);
         guard ok_tag else { break; }
         if fnum != 3 || wtype != PB_WIRE_LEN {
@@ -732,7 +737,8 @@ inline fn collect_reflection_descriptor_chain(
     visited[root_idx] = true;
     let _ = queue.try_push(root_idx);
     var q_pos: i64 = 0;
-    while q_pos < queue.len {
+    loop {
+        guard q_pos >= 0 && q_pos < queue.len else { break; }
         let cur_idx = queue[q_pos];
         q_pos += 1;
         for &desc, d_i in d.descriptors {
@@ -1335,7 +1341,7 @@ fn write_lpm_frame(
     return true;
 }
 
-inline fn next_bidi_input_payload(
+fn next_bidi_input_payload(
     reader:     LpmReader&,
     encoding:   const u8[:],
     limit:      u32,
@@ -1469,7 +1475,8 @@ fn dispatch_bidi_streaming_stage<Stage>(
             guard writer.wire_buf.try_append(sw.body[..]) else {
                 return error(StatusCode.ResourceExhausted, "Bidi writer buffer overflow");
             }
-            writer.message_count = core::add_sat_u64(writer.message_count, sw.message_count) as u32;
+            let next_mc = (writer.message_count as u64) + (sw.message_count as u64);
+            writer.message_count = min(next_mc, 0xFFFFFFFF) as u32;
         }
     }
     if conn.state == H2StreamState.HalfClosedRemote {
@@ -1480,7 +1487,8 @@ fn dispatch_bidi_streaming_stage<Stage>(
             guard writer.wire_buf.try_append(sw.body[..]) else {
                 return error(StatusCode.ResourceExhausted, "Bidi writer buffer overflow");
             }
-            writer.message_count = core::add_sat_u64(writer.message_count, sw.message_count) as u32;
+            let next_mc = (writer.message_count as u64) + (sw.message_count as u64);
+            writer.message_count = min(next_mc, 0xFFFFFFFF) as u32;
         }
     }
     guard commit_bidi_flow_windows(conn, writer, consumed_in, prev_out) else {
@@ -1722,7 +1730,7 @@ fn append_h2_grpc_data_frame(
     return true;
 }
 
-inline fn handle_h2_continuation_wire_frame(
+fn handle_h2_continuation_wire_frame(
     hpack_dec:         http2::DynamicTable&,
     pending:           http::Request&,
     pending_stream_id: u32&,
@@ -1754,7 +1762,7 @@ inline fn handle_h2_continuation_wire_frame(
     return ok_dec, true;
 }
 
-inline fn handle_h2_wire_cont_step<
+fn handle_h2_wire_cont_step<
     HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> Status,
     B,
 >(
@@ -1783,7 +1791,7 @@ inline fn handle_h2_wire_cont_step<
     return true;
 }
 
-inline fn handle_h2_wire_non_data<
+fn handle_h2_wire_non_data<
     HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> Status,
     B,
 >(

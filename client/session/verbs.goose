@@ -182,7 +182,7 @@ fn execute_file_upload(
     }
     var mreq = copy(req);
     var buf: u8[32768] = [0; 32768];
-    var off: u64       = 0;
+    var off = 0 as u64;
     while off < mf.size {
         let want = min(mf.size - off, 32768) as i64;
         guard want > 0 && want <= buf.len else { break; }

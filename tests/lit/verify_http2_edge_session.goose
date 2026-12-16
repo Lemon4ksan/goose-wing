@@ -87,7 +87,7 @@ fn pump_tls_until_established(cli: tls::TlsEndpoint&, srv: tls::TlsEndpoint&) ->
 fn run_alpn_loopback_case(
     cert_pem:           const u8[:],
     key_pem:            const u8[:],
-    trust:              const tls::TrustAnchorStore&,
+    trust:              tls::TrustStoreHandle,
     cli_alpn:           const u8[:],
     require_alpn_match: bool,
     srv_kind:           tls::TlsBackendKind = tls::TlsBackendKind.PureGoose,
@@ -153,8 +153,9 @@ fn test_tls_alpn_hardening() {
     var key_pem: u8[>..] = [];
     build_ed25519_pkcs8_pem(seed, key_pem);
 
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+    let trust, ok_t = tls::trust_store_alloc();
+    assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+    defer tls::trust_store_release(trust);
 
     // 1. Client offers ["h2", "http/1.1"] -> negotiates "h2"
     let st_h2, s_h2, c_h2, _ = run_alpn_loopback_case(

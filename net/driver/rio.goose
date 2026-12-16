@@ -15,6 +15,11 @@ extern fn native_rio_create_cq(queue_size: u32) -> u64 = "wing_rio_create_cq";
 extern fn native_rio_close_cq(cq_id: u64) = "wing_rio_close_cq";
 extern fn native_rio_register_slice(buf: u8[:]) -> u64 = "wing_rio_register_slice";
 extern fn native_rio_dequeue_slice(cq_id: u64, dst: RioResult[:]) -> i32 = "wing_rio_dequeue_slice";
+extern fn native_rio_dequeue_or_wait(
+    cq_id:      u64,
+    dst:        RioResult[:],
+    timeout_ms: i32,
+) -> i32 = "wing_rio_dequeue_or_wait";
 extern fn native_rio_wait_cq(cq_id: u64, timeout_ms: i32) -> i32 = "wing_rio_wait_cq";
 extern fn native_rio_create_rq_ctx(
     sock_fd:  i64,

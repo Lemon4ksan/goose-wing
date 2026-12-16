@@ -15,6 +15,7 @@ import http.altsvc;
 import net.tcp;
 import net.udp;
 import tls.types;
+import tls.x509;
 import tls.quic_handshake;
 import quic.bbr;
 import quic.stream;
@@ -123,12 +124,12 @@ struct H3PooledEndpointSlot {
     local_max_dgram_frame_size: u64                = 0,
 }
 
-var g_h3_ep_pool:          H3PooledEndpointSlot[16] = [H3PooledEndpointSlot { .. }; 16];
-var g_h3_next_session_tag: u64                      = 1;
-var g_h3_next_slot_gen:    u64                      = 1;
+var g_h3_ep_pool: H3PooledEndpointSlot[>..] = [];
+var g_h3_next_session_tag = 1 as u64;
+var g_h3_next_slot_gen = 1 as u64;
 
 inline fn is_live_h3_ep_slot(slot_idx: i64, expected_gen: u64) -> bool {
-    return slot_idx >= 0 && slot_idx < H3_QUIC_POOL_CAP && expected_gen > 0
+    return slot_idx >= 0 && slot_idx < g_h3_ep_pool.len && expected_gen > 0
         && g_h3_ep_pool[slot_idx].active && g_h3_ep_pool[slot_idx].generation == expected_gen;
 }
 
@@ -681,7 +682,7 @@ fn is_h3_quic_blocked_by_ech(
 }
 
 fn h3_quic_start_tls_handshake(
-    st:          H3QuicHopState&,
+    _st:         H3QuicHopState&,
     session:     client::Session&,
     current_url: const core::Url&,
     tp_wire:     const u8[:],
@@ -689,13 +690,13 @@ fn h3_quic_start_tls_handshake(
     now_sec:     i64,
     crypto_buf:  u8[>..]&,
 ) -> bool {
-    let _ = st;
     let host_str = current_url.hostname();
     guard !is_h3_quic_blocked_by_ech(session, host_str, now_sec) else { return false; }
     let host_is_hsts = session.enable_hsts && session.hsts.is_hsts_host(host_str, now_sec);
     let eff_insecure = session.insecure_skip_verify && !host_is_hsts;
     var tls_cfg = tls::ClientHandshakeConfig { .. };
     defer core::secure_zeroize_32(tls_cfg.client_priv_seed);
+    defer release_pure_tls_client_config_handles(tls_cfg, session.trust_store);
     let prep_err = prepare_pure_tls_client_config(
         session, host_str, "", eff_insecure, tls_tmo_ms, now_sec, tls_cfg, "h3",
     );
@@ -715,7 +716,7 @@ fn h3_hash_session_tls_policy(
 ) -> u64 {
     let host_is_hsts = host_str.len > 0 && session.enable_hsts && session.hsts.is_hsts_host(host_str, now_sec);
     let eff_insecure = session.insecure_skip_verify && !host_is_hsts;
-    var h: u64 = if !eff_insecure { 1 } else { 0 };
+    var h = (if !eff_insecure { 1 } else { 0 }) as u64;
     h = core::hash_combine_u64(h, if session.enable_ech { 1 } else { 0 });
     h = core::hash_combine_u64(h, if session.tls_use_system_roots { 1 } else { 0 });
     h = core::hash_combine_u64(h, if session.tls_enable_pq_hybrid { 1 } else { 0 });
@@ -724,7 +725,7 @@ fn h3_hash_session_tls_policy(
     let min_ver_tag: u64 = if session.tls_min_version == tls::TlsMinVersion.Tls13 { 2 } else { 1 };
     h = core::hash_combine_u64(h, min_ver_tag);
     h = core::hash_combine_u64(h, session.tls_expired_leaf_grace_sec as! u64);
-    h = core::hash_combine_u64(h, session.trust_store.anchors.len as u64);
+    h = core::hash_combine_u64(h, tls::trust_store_policy_hash(session.trust_store));
     h = core::hash_combine_u64(h, core::wyhash64(session.tls_ca_file[..], 0));
     h = core::hash_combine_u64(h, core::wyhash64(session.tls_crl_file[..], 0));
     h = core::hash_combine_u64(h, core::wyhash64(session.tls_client_cert_file[..], 0));
@@ -756,7 +757,7 @@ fn h3_ep_flush_tx(slot: H3PooledEndpointSlot&, now_ns: u64) {
 }
 
 fn h3_ep_close_slot(slot_idx: i64) {
-    guard slot_idx >= 0 && slot_idx < H3_QUIC_POOL_CAP else { return; }
+    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len else { return; }
     let slot .= g_h3_ep_pool[slot_idx];
     if slot.qep.slot_idx >= 0 {
         if slot.conn_id > 0 {
@@ -772,12 +773,14 @@ fn h3_ep_close_slot(slot_idx: i64) {
     if slot.fd > 0 {
         net::tcp_close(slot.fd);
     }
+    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len else { return; }
     g_h3_ep_pool[slot_idx] = H3PooledEndpointSlot { .. };
 }
 
 fn close_session_h3_endpoints(session: client::Session&) {
     guard session.h3_session_tag > 0 else { return; }
-    for i in H3_QUIC_POOL_CAP {
+    for i in g_h3_ep_pool.len {
+        guard i >= 0 && i < g_h3_ep_pool.len else { break; }
         if g_h3_ep_pool[i].active && g_h3_ep_pool[i].session_tag == session.h3_session_tag {
             h3_ep_close_slot(i);
         }
@@ -798,7 +801,8 @@ fn has_pooled_h3_endpoint(
         div_euclid(client::effective_clock_us(session), 1000000)
     };
     let p_hash = h3_hash_session_tls_policy(session, host_str, eff_now_sec);
-    for i in H3_QUIC_POOL_CAP {
+    for i in g_h3_ep_pool.len {
+        guard i >= 0 && i < g_h3_ep_pool.len else { break; }
         let s .= g_h3_ep_pool[i];
         if s.active && s.established && s.session_tag == session.h3_session_tag &&
             s.origin_key[..] == origin_buf && s.policy_hash == p_hash &&
@@ -814,7 +818,8 @@ fn h3_initiate_key_update_for_origin(
     origin_buf: const u8[:],
 ) -> bool {
     guard session.h3_session_tag > 0 else { return false; }
-    for i in H3_QUIC_POOL_CAP {
+    for i in g_h3_ep_pool.len {
+        guard i >= 0 && i < g_h3_ep_pool.len else { break; }
         let s .= g_h3_ep_pool[i];
         if s.active && s.established && s.session_tag == session.h3_session_tag &&
             s.origin_key[..] == origin_buf && s.conn_id > 0 {
@@ -834,7 +839,8 @@ fn h3_ep_find_pooled_slot(
     policy_hash: u64,
     target_port: u16,
 ) -> i64 {
-    for i in H3_QUIC_POOL_CAP {
+    for i in g_h3_ep_pool.len {
+        guard i >= 0 && i < g_h3_ep_pool.len else { break; }
         let s .= g_h3_ep_pool[i];
         if s.active && s.established && s.session_tag == session_tag &&
             s.origin_key[..] == origin_key && s.policy_hash == policy_hash &&
@@ -847,14 +853,18 @@ fn h3_ep_find_pooled_slot(
 }
 
 fn h3_ep_alloc_slot() -> i64 {
-    for i in H3_QUIC_POOL_CAP {
+    for i in g_h3_ep_pool.len {
         if !g_h3_ep_pool[i].active {
             return i;
         }
     }
+    if g_h3_ep_pool.len < H3_QUIC_POOL_CAP {
+        g_h3_ep_pool.push(H3PooledEndpointSlot { .. });
+        return g_h3_ep_pool.len - 1;
+    }
     var oldest_idx: i64 = -1;
     var oldest_ns:  i64 = 0;
-    for i in H3_QUIC_POOL_CAP {
+    for i in g_h3_ep_pool.len {
         guard g_h3_ep_pool[i].in_use <= 0 else { continue; }
         if oldest_idx < 0 || g_h3_ep_pool[i].last_used_ns < oldest_ns {
             oldest_ns = g_h3_ep_pool[i].last_used_ns;
@@ -1026,6 +1036,7 @@ fn h3_ep_open_and_dial_slot(
     let eff_insecure = session.insecure_skip_verify && !host_is_hsts;
     var tls_cfg = tls::ClientHandshakeConfig { .. };
     defer core::secure_zeroize_32(tls_cfg.client_priv_seed);
+    defer release_pure_tls_client_config_handles(tls_cfg, session.trust_store);
     let prep_err = prepare_pure_tls_client_config(
         session, host_str, "", eff_insecure, hs_tmo_ms, now_sec, tls_cfg, "h3",
     );
@@ -1071,7 +1082,7 @@ fn h3_ep_open_and_dial_slot(
     let s_tag = ensure_h3_session_tag(session);
     let p_hash = h3_hash_session_tls_policy(session, host_str, now_sec);
     let slot_idx = h3_ep_alloc_slot();
-    guard slot_idx >= 0 && slot_idx < H3_QUIC_POOL_CAP else {
+    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len else {
         net::epoll_close(ep_poll);
         net::tcp_close(fd);
         quic::quic_endpoint_close(qep);
@@ -1114,7 +1125,7 @@ fn h3_ep_open_and_dial_slot(
 // Drives an in-progress pooled QUIC endpoint handshake up to `deadline_ns`.
 // Returns `(established, failed)`.
 fn h3_ep_drive_handshake_until(slot_idx: i64, deadline_ns: i64) -> bool, bool {
-    guard slot_idx >= 0 && slot_idx < H3_QUIC_POOL_CAP && g_h3_ep_pool[slot_idx].active else {
+    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len && g_h3_ep_pool[slot_idx].active else {
         return false, true;
     }
     let slot .= g_h3_ep_pool[slot_idx];
@@ -1148,7 +1159,8 @@ fn h3_ep_stream_write_all(
             slot.qep, slot.conn_id, stream_id, rem_slice, is_last,
         );
         guard ok_w else { return false; }
-        off = core::add_sat_i64(off, max(written, 0));
+        let adv = max(written, 0);
+        off = if off <= core::I64_MAX - adv { off + adv } else { core::I64_MAX };
         if off >= payload.len {
             h3_ep_flush_tx(slot, max(core::sim_now_ns(), 0) as u64);
             return true;
@@ -1167,9 +1179,10 @@ fn h3_ep_send_body_and_trailers(
     req_trailers: const http::HeaderMap&,
     deadline_ns:  i64,
 ) -> bool {
+    let body_n = eff_body.len;
     var off:       i64     = 0;
     var data_wire: u8[>..] = [];
-    while off >= 0 && off < eff_body.len {
+    while off >= 0 && off < body_n {
         let take = min(eff_body.len - off, 16384);
         let end_off = off + take;
         guard take > 0 && end_off >= off && end_off <= eff_body.len else { return false; }
@@ -1262,7 +1275,7 @@ fn h3_ep_exchange_on_slot(
     deadline_ns: i64,
     resp:        http::Response&,
 ) -> bool {
-    guard slot_idx >= 0 && slot_idx < H3_QUIC_POOL_CAP && g_h3_ep_pool[slot_idx].active else {
+    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len && g_h3_ep_pool[slot_idx].active else {
         return false;
     }
     let slot .= g_h3_ep_pool[slot_idx];

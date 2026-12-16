@@ -298,7 +298,7 @@ fn x509_verify_rsa_signature(
     return tls::Alert.CloseNotify;
 }
 
-inline fn x509_hash_for_ecdsa_p256(sig_oid: const u8[:], tbs_data: const u8[:]) -> u8[32], bool {
+fn x509_hash_for_ecdsa_p256(sig_oid: const u8[:], tbs_data: const u8[:]) -> u8[32], bool {
     var out: u8[32] = [0; 32];
     if sig_oid == rfc::OID_SIG_ECDSA_SHA256[..] {
         out = core::sha256(tbs_data);
@@ -317,7 +317,7 @@ inline fn x509_hash_for_ecdsa_p256(sig_oid: const u8[:], tbs_data: const u8[:]) 
     return out, false;
 }
 
-inline fn x509_hash_for_ecdsa_p384(sig_oid: const u8[:], tbs_data: const u8[:]) -> u8[48], bool {
+fn x509_hash_for_ecdsa_p384(sig_oid: const u8[:], tbs_data: const u8[:]) -> u8[48], bool {
     var out: u8[48] = [0; 48];
     if sig_oid == rfc::OID_SIG_ECDSA_SHA256[..] {
         let h32 = core::sha256(tbs_data);

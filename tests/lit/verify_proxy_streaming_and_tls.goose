@@ -784,8 +784,9 @@ fn test_upstream_tls_exchange_and_overflow() {
         "127.0.0.1",
         cert_der,
     ));
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+    let trust, ok_t = tls::trust_store_alloc();
+    assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+    defer tls::trust_store_release(trust);
 
     let other_seed: u8[32] = [0x88; 32];
     var other_cert: u8[..2048] = [];
@@ -796,8 +797,9 @@ fn test_upstream_tls_exchange_and_overflow() {
         "",
         other_cert,
     ));
-    var wrong_trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(wrong_trust, other_cert[..]));
+    let wrong_trust, ok_wt = tls::trust_store_alloc();
+    assert(ok_wt && tls::trust_store_add_cert_der(wrong_trust, other_cert[..]));
+    defer tls::trust_store_release(wrong_trust);
 
     let listener = net::tcp_listen("127.0.0.1", 0, 16);
     assert(listener > 0);
@@ -807,7 +809,7 @@ fn test_upstream_tls_exchange_and_overflow() {
     let tid = thread_spawn(mock_https_upstream_server, listener);
 
     var rp = proxy::new_reverse_proxy(proxy::LbPolicy.RoundRobin);
-    rp.ca_store .= trust;
+    rp.ca_store = trust;
     assert(proxy::add_upstream_target_tls(
         rp.cluster, "127.0.0.1", port, 1, true, "upstream.internal.test",
     ));
@@ -886,7 +888,7 @@ fn test_upstream_tls_exchange_and_overflow() {
     assert(full_pool.conns.len == 64);
 
     // 3. Untrusted CA store fails closed and leaks 0 TLS cipher slots.
-    rp.ca_store .= wrong_trust;
+    rp.ca_store = wrong_trust;
     var resp3 = http::Response { .. };
     assert(!proxy::execute_proxy_exchange_with_key(
         rp, pool, "GET", "/tls-hello", in_hdr, "192.0.2.1", "https", "tls-k3", "", resp3, 5000, 1000000002,

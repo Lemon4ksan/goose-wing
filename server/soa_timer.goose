@@ -58,6 +58,7 @@ root struct SoAConnTable {
     has_tls:                 bool[>..]         = [],
     tls_slots:               u16[>..]          = [],
     tls_hs_map:              i16[>..]          = [],
+    tls_sni_idx:             i32[>..]          = [],
     tls_snis:                u8[..255][>..]    = [],
     has_peer_ip:             bool[>..]         = [],
     peer_ip_hashes:          u64[>..]          = [],
@@ -69,6 +70,39 @@ root struct SoAConnTable {
     timer_links:             SoATimerLink[>..] = [],
     count:                   i64               = 0,
     max_slots:               i64               = SOA_TABLE_CAP,
+}
+
+// Lazily attaches or clears a per-slot TLS SNI entry so plaintext HTTP/1.1 slots pay 4 bytes instead of 264 bytes.
+fn soa_table_set_tls_sni(table: SoAConnTable&, slot: i64, sni: const u8[:]) -> bool {
+    guard slot >= 0 && slot < table.fds.len && table.fds[slot] > 0 && slot < table.tls_sni_idx.len else {
+        return false;
+    }
+    var sni_idx = table.tls_sni_idx[slot] as i64;
+    if sni.len == 0 {
+        if sni_idx >= 0 && sni_idx < table.tls_snis.len {
+            table.tls_snis[sni_idx].clear();
+        }
+        return true;
+    }
+    guard sni.len <= 255 else { return false; }
+    if sni_idx < 0 || sni_idx >= table.tls_snis.len {
+        sni_idx = table.tls_snis.len;
+        table.tls_snis.push([]);
+        table.tls_sni_idx[slot] = sni_idx as i32;
+    }
+    guard sni_idx >= 0 && sni_idx < table.tls_snis.len else { return false; }
+    return table.tls_snis[sni_idx].try_set(sni);
+}
+
+// Returns the lazily cached TLS SNI slice for an active SoA slot, or `""` when unset.
+inline fn soa_table_get_tls_sni(table: const SoAConnTable&, slot: i64) -> const u8[:] {
+    guard slot >= 0 && slot < table.tls_sni_idx.len else { return ""; }
+    let sni_idx = table.tls_sni_idx[slot] as i64;
+    guard sni_idx >= 0 && sni_idx < table.tls_snis.len else { return ""; }
+    let sni .= table.tls_snis[sni_idx];
+    let n = sni.len;
+    guard n > 0 && n <= sni.len else { return ""; }
+    return sni[0..n];
 }
 
 // Grows SoA columns lazily on demand so `slot` is addressable, raising `max_slots` when needed.

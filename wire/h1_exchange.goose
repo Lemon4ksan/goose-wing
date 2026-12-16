@@ -50,6 +50,21 @@ fn format_request_target<B>(
     return true;
 }
 
+fn validate_h1_outbound_te(headers: const http::HeaderMap&) -> bool, bool {
+    var te_count: i64 = 0;
+    var valid = false;
+    for &entry in headers.entries {
+        guard http::entry_name(headers, entry).eq_ascii_fold("transfer-encoding") else { continue; }
+        te_count += 1;
+        guard te_count == 1 else { return true, false; }
+        valid = http::validate_transfer_encoding_value(http::entry_value(headers, entry));
+    }
+    if te_count == 0 {
+        return false, true;
+    }
+    return true, valid;
+}
+
 fn serialize_h1_request<B>(
     req:     const Request&,
     url_val: const core::Url&,
@@ -59,8 +74,9 @@ fn serialize_h1_request<B>(
     defer if !committed { out.clear(); };
     var target_buf: u8[>..] = [];
     guard format_request_target(req, url_val, target_buf) else { return false; }
-    let has_cl = req.header("Content-Length").len > 0;
-    let has_te = req.header("Transfer-Encoding").len > 0;
+    let has_cl = http::has_header(req.headers, "Content-Length");
+    let has_te, te_ok = validate_h1_outbound_te(req.headers);
+    guard te_ok else { return false; }
     guard !(req.method[..].eq_ascii_fold("TRACE") && (req.body.len > 0 || has_cl || has_te)) else {
         return false;
     }
@@ -521,11 +537,13 @@ fn send_h1_request(
     req:     const Request&,
     url_val: const core::Url&,
 ) -> bool {
+    let has_te, te_ok = validate_h1_outbound_te(req.headers);
+    guard te_ok else { return false; }
     var req_wire: u8[>..] = [];
     guard serialize_h1_request(req, url_val, req_wire) else { return false; }
     guard send_all(conn.transport, req_wire[..]) else { return false; }
 
-    if client::header_has_token(req.header("Transfer-Encoding"), "chunked") && !req.body_prechunked {
+    if has_te && !req.body_prechunked {
         var chunk_wire: u8[>..] = [];
         guard client::encode_chunked_payload(req.body[..], req.trailers, 4096, chunk_wire) else {
             return false;

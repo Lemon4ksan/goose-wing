@@ -197,7 +197,7 @@ inline fn jwe_enc_key_len(enc: const u8[:]) -> i64 {
     return 0;
 }
 
-inline fn jwe_aead_seal(
+fn jwe_aead_seal(
     enc:       const u8[:],
     cek:       const u8[:],
     iv:        const u8[12]&,

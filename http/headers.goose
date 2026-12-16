@@ -1126,9 +1126,14 @@ fn get_header_slices(
     }
     guard map.bloom.might_have_header(name) else { return ""; }
     let hname = hash_header_name(name);
-    let val1 = http_internal::find_entry_in_entries(map.entries[..], map.raw_buf[..], spill_raw, name, hname);
-    if val1.len > 0 { return val1; }
-    return http_internal::find_entry_in_entries(spill_entries, map.raw_buf[..], spill_raw, name, hname);
+    let val1, found1 = http_internal::find_entry_in_entries(
+        map.entries[..], map.raw_buf[..], spill_raw, name, hname,
+    );
+    if found1 { return val1; }
+    let val2, _ = http_internal::find_entry_in_entries(
+        spill_entries, map.raw_buf[..], spill_raw, name, hname,
+    );
+    return val2;
 }
 
 fn has_header_slices(

@@ -903,16 +903,17 @@ fn test_pure_server_pq_hybrid_e2e() {
     var key_pem:  u8[>..] = [];
     pq_build_ed25519_pem_pair(seed, cert_der[..], cert_pem, key_pem);
 
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+    let trust, ok_t = tls::trust_store_alloc();
+    assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+    defer tls::trust_store_release(trust);
     let alpn_wire: u8[12] = [2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1'];
 
     var cli_cfg = tls::TlsBackendConfig {
         kind:                   tls::TlsBackendKind.PureGoose,
         is_server:              false,
+        trust_store:            trust,
         enable_pq_hybrid:       true,
         enable_session_tickets: false,
-        trust_store:            trust,
         ..
     };
     assert(cli_cfg.server_name.try_set("pq.example"));
@@ -921,9 +922,9 @@ fn test_pure_server_pq_hybrid_e2e() {
     var srv_cfg = tls::TlsBackendConfig {
         kind:                   tls::TlsBackendKind.PureGoose,
         is_server:              true,
+        priv_seed:              seed,
         enable_pq_hybrid:       true,
         enable_session_tickets: false,
-        priv_seed:              seed,
         ..
     };
     assert(srv_cfg.cert_der.try_set(cert_der[..]));

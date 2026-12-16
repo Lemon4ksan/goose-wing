@@ -15,6 +15,7 @@ import dns.dot;
 import fingerprint.types;
 import fingerprint.profile;
 import tls.types;
+import tls.crl;
 import tls.backend;
 import tls.io_stream;
 import http.response;
@@ -366,10 +367,16 @@ fn build_dot_tls_config(
         guard out_cfg.ca_file.try_set(session.tls_ca_file[..]) else { return false; }
     }
     if session.tls_crl_file.len > 0 {
-        guard load_crl_der_file(session.tls_crl_file[..], out_cfg.crl_der_large) else { return false; }
+        let crl_h, ok_crl = load_crl_handle_from_file(session.tls_crl_file[..]);
+        guard ok_crl else { return false; }
+        out_cfg.crl = crl_h;
     }
     if session.tls_keylog_file.len > 0 {
-        guard out_cfg.keylog_file.try_set(session.tls_keylog_file[..]) else { return false; }
+        guard out_cfg.keylog_file.try_set(session.tls_keylog_file[..]) else {
+            tls::crl_release(out_cfg.crl);
+            out_cfg.crl = tls::CrlHandle { .. };
+            return false;
+        }
     }
     return true;
 }
@@ -390,6 +397,7 @@ fn execute_dot_live_query(
     }
 
     var tls_cfg = tls::TlsBackendConfig { .. };
+    defer tls::crl_release(tls_cfg.crl);
     guard build_dot_tls_config(session, host_str, port_num, tls_cfg) else {
         return dns::Response { .. }, false;
     }
@@ -1277,7 +1285,7 @@ fn poll_he_candidate_round(
         let fd = fds[slot];
         let _ = net::epoll_del(epfd, fd);
         fds[slot] = -1;
-        active_cnt = core::sub_sat_i64(active_cnt, 1);
+        if active_cnt > 0 { active_cnt -= 1; }
         if net::tcp_connect_status(fd) == 0 {
             let _ = net::tcp_set_nonblocking(fd, false);
             guard slot >= 0 && slot < candidates.len else {
@@ -1327,19 +1335,26 @@ fn run_he_race_epoll_loop(
                 return true;
             }
             next_idx += 1;
-            next_launch_ns = core::add_sat_i64(max(core::sim_now_ns(), 0), cad_ns);
+            let now_l = max(core::sim_now_ns(), 0);
+            next_launch_ns = if now_l <= core::I64_MAX - cad_ns { now_l + cad_ns } else { core::I64_MAX };
         }
         guard active_cnt > 0 || next_idx < max_cands else { return false; }
         var wake_ns = deadline_ns;
         if next_idx < max_cands && next_launch_ns < wake_ns { wake_ns = next_launch_ns; }
-        let rem_ns = core::sub_sat_i64(wake_ns, max(core::sim_now_ns(), 0));
+        let cur_w = max(core::sim_now_ns(), 0);
+        let rem_ns = if wake_ns > cur_w { wake_ns - cur_w } else { 0 };
         let wait_ms = min(max(div_euclid(rem_ns + 999999, 1000000), 1), 250) as i32;
         let win_fd = poll_he_candidate_round(session, epfd, candidates, fds, active_cnt, wait_ms, out_res.ip);
         if win_fd > 0 {
             out_res.sock = win_fd;
             return true;
         }
-        tick_attempt_cadence(mgr, core::add_sat_i64(now_ms, rfc::HE_DEFAULT_CAD_MS));
+        let cad_now = if now_ms <= core::I64_MAX - rfc::HE_DEFAULT_CAD_MS {
+            now_ms + rfc::HE_DEFAULT_CAD_MS
+        } else {
+            core::I64_MAX
+        };
+        tick_attempt_cadence(mgr, cad_now);
     }
 }
 

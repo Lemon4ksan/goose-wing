@@ -163,16 +163,18 @@ fn mark_send_app_data_locked(idx: i64, expected_gen: u64) {
     tls_internal::on_key_update_app_data(g_tls_cipher_slots[idx].key_update_tracker);
 }
 
+const MAX_TRANSPORT_SEND_BYTES: i64 = 0x7FFFFFFF;
+
 // (`TLS_DYNAMIC_RESIZE_THRESHOLD_BYTES`) to eliminate multi-packet TCP head-of-line blocking during Slow Start.
 recursive fn transport_send(fd: i64, slot_idx: u16, data: const u8[:]) -> i32 {
-    let ret_len = (data.len & 0x7FFFFFFF) as i32;
-    guard fd > 0 && data.len > 0 else { return 0; }
+    let n = min(data.len, MAX_TRANSPORT_SEND_BYTES);
+    guard fd > 0 && n > 0 && n <= data.len else { return 0; }
     let idx = slot_idx as i64;
     var cur = read_send_slot_cursor_locked(idx, 0);
     guard cur.ok else { return -1; }
     let gen = cur.gen;
 
-    var rem = data;
+    var rem = data[..n];
     while rem.len > 0 {
         let chunk_len, next_bytes = tls_internal::select_tls_outbound_chunk_len(
             rem.len, cur.bytes_sent,
@@ -190,7 +192,7 @@ recursive fn transport_send(fd: i64, slot_idx: u16, data: const u8[:]) -> i32 {
         rem = rem[chunk_len..];
     }
     mark_send_app_data_locked(idx, gen);
-    return ret_len;
+    return n as i32;
 }
 
 struct ServerNstSnapshot {
@@ -456,32 +458,54 @@ enum CloseNotifyMode {
     SendEncrypted,
 }
 
-fn check_close_notify_mode_locked(idx: i64) -> CloseNotifyMode {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    guard idx >= 0 && idx < g_tls_cipher_slots.len else { return CloseNotifyMode.None; }
-    let slot .= g_tls_cipher_slots[idx];
-    guard slot.in_use && !slot.peer_closed else { return CloseNotifyMode.None; }
-    return if slot.ktls_tx_active {
-        CloseNotifyMode.SendKtls
-    } else {
-        CloseNotifyMode.SendEncrypted
-    };
+fn seal_close_notify_record_locked(slot: const CipherSlot&, out_rec: u8[..64]&) -> bool {
+    guard !aead_exceeds_hard_limit(slot.cipher_suite, slot.tx_seq) else { return false; }
+    let klen = slot.key_len as i64;
+    guard klen >= 0 && klen <= slot.tx_key.len else { return false; }
+    let alert_data: u8[2] = [1, 0];
+    var rec_buf: u8[64] = [0; 64];
+    let sealed_len, _, ok_seal = tls_internal::record_seal_prepared_into(
+        slot.cipher_suite,
+        slot.tx_key[..klen],
+        slot.tx_aes_key,
+        slot.tx_iv,
+        slot.tx_seq,
+        rfc::TLS_CONTENT_ALERT,
+        alert_data[..],
+        rec_buf[..],
+    );
+    guard ok_seal && sealed_len > 0 && sealed_len <= rec_buf.len else { return false; }
+    return out_rec.try_append(rec_buf[..sealed_len]);
 }
 
-// Sends a CloseNotify alert, wipes secrets, and closes socket (RFC 8446 §6.1).
-recursive fn transport_close(fd: i64, slot_idx: u16) {
-    if fd > 0 {
-        let mode = check_close_notify_mode_locked(slot_idx);
-        let alert_data: u8[2] = [1, 0];
-        if mode == CloseNotifyMode.SendKtls {
-            let _ = net_internal::smartnic_send_record(fd, alert_data[..], rfc::TLS_CONTENT_ALERT);
-        } else if mode == CloseNotifyMode.SendEncrypted {
-            let _ = tls_internal::send_encrypted_record(
-                fd, slot_idx, rfc::TLS_CONTENT_ALERT, alert_data[..],
-            );
+fn claim_close_slot_locked(idx: i64, fd: i64, out_rec: u8[..64]&) -> bool, CloseNotifyMode {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    guard idx >= 0 && idx < g_tls_cipher_slots.len else { return false, CloseNotifyMode.None; }
+    let slot .= g_tls_cipher_slots[idx];
+    guard slot.in_use else { return false, CloseNotifyMode.None; }
+    var mode = CloseNotifyMode.None;
+    if fd > 0 && !slot.peer_closed {
+        if slot.ktls_tx_active {
+            mode = CloseNotifyMode.SendKtls;
+        } else if seal_close_notify_record_locked(slot, out_rec) {
+            mode = CloseNotifyMode.SendEncrypted;
         }
-        net::fd_close(fd);
     }
-    free_cipher_slot(slot_idx);
+    free_cipher_slot_locked(idx as u16);
+    return true, mode;
+}
+
+// Sends a CloseNotify alert, wipes secrets, and closes socket idempotently (RFC 8446 Section 6.1).
+recursive fn transport_close(fd: i64, slot_idx: u16) {
+    var alert_rec: u8[..64] = [];
+    let was_in_use, mode = claim_close_slot_locked(slot_idx, fd, alert_rec);
+    guard was_in_use && fd > 0 else { return; }
+    if mode == CloseNotifyMode.SendKtls {
+        let alert_data: u8[2] = [1, 0];
+        let _ = net_internal::smartnic_send_record(fd, alert_data[..], rfc::TLS_CONTENT_ALERT);
+    } else if mode == CloseNotifyMode.SendEncrypted && alert_rec.len > 0 {
+        let _ = tls_internal::tls_write_all(fd, alert_rec[..]);
+    }
+    net::fd_close(fd);
 }

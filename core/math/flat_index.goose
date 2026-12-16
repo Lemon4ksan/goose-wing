@@ -10,6 +10,9 @@ import std;
 import core.math.bits;
 import core.math.arithmetic;
 
+// Largest power-of-two capacity whose bucket indices fit in signed `i32`.
+const FLAT_INDEX_MAX_CAP: u64 = 0x40000000;
+
 struct FlatIndexBucket {
     key:      u64  = 0,
     slot_idx: u16  = 0,
@@ -43,7 +46,7 @@ fn flat_index_get(buckets: const FlatIndexBucket[:], key: u64) -> FlatIndexResul
 // or `found = false` with `bucket_idx >= 0` pointing to the first free bucket for `flat_index_commit_put`.
 fn flat_index_get_or_put(buckets: const FlatIndexBucket[:], key: u64) -> FlatIndexResult {
     let cap = buckets.len as u64;
-    guard is_pow2_u64(cap) else { return FlatIndexResult { .. }; }
+    guard cap <= FLAT_INDEX_MAX_CAP && is_pow2_u64(cap) else { return FlatIndexResult { .. }; }
     let mask = cap - 1;
     var pos = flat_index_hash_u64(key) & mask;
 
@@ -97,7 +100,7 @@ fn flat_index_commit_put(
 // Removes `key` using tombstone-free backward-shift deletion, preserving O(1) probe chains.
 fn flat_index_remove(buckets: FlatIndexBucket[:], key: u64) -> FlatIndexResult {
     let cap = buckets.len as u64;
-    guard is_pow2_u64(cap) else { return FlatIndexResult { .. }; }
+    guard cap <= FLAT_INDEX_MAX_CAP && is_pow2_u64(cap) else { return FlatIndexResult { .. }; }
     let found_res = flat_index_get(buckets, key);
     guard found_res.found else { return found_res; }
     let init_h = found_res.bucket_idx as i64;
@@ -180,7 +183,7 @@ inline fn swar_probe_group_hit(
     while m != 0 {
         let lane = ctz(m) >> 3;
         let idx = base + lane;
-        if idx >= 0 && idx < limit && keys[idx] == key {
+        if idx >= 0 && idx < limit && (idx as u64) < FLAT_INDEX_MAX_CAP && keys[idx] == key {
             return FlatIndexResult {
                 bucket_idx: idx as i32,
                 slot_idx:   slots[idx],
@@ -199,8 +202,9 @@ inline fn swar_slices_valid(
     slots_len: i64,
     gens_len:  i64,
 ) -> bool {
+    guard ctrl_len >= 8 else { return false; }
     let cap = ctrl_len as u64;
-    return cap >= 8
+    return cap <= FLAT_INDEX_MAX_CAP
         && is_pow2_u64(cap)
         && keys_len == ctrl_len
         && slots_len == ctrl_len

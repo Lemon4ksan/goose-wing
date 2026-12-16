@@ -397,6 +397,7 @@ fn init_ech_sender_state(
     ech_state: EchClientState&,
     out_enc:   u8[32]&,
 ) -> bool {
+    zeroize_ech_client_state(ech_state);
     var ech_list = tls::EchConfigList { .. };
     guard tls::parse_ech_config_list(config.ech_config_list[..], ech_list) else { return false; }
     guard tls::select_ech_config(ech_list, ech_state.cfg, ech_state.cs) else { return false; }
@@ -532,7 +533,7 @@ fn build_ech_sealed_client_hello(
         guard outer_exts.try_push(rfc::TLS_EXT_COOKIE) else { return false; }
     }
     let inner_sni = if config.server_name.len > 0 { config.server_name[..] } else { ech_state.cfg.public_name[..] };
-    var inner_padded: u8[..512] = [];
+    var inner_padded: u8[..1024] = [];
     defer core::secure_zeroize_slice(inner_padded[..]);
     guard build_encoded_client_hello_inner(
         inner_padded, ech_state.inner_random, inner_sni, config.alpn[..],
@@ -540,10 +541,10 @@ fn build_ech_sealed_client_hello(
     ) else { return false; }
 
     let ct_len = core::add_sat_i64(inner_padded.len, 16);
-    var zero_ct: u8[..544] = [];
+    var zero_ct: u8[..1040] = [];
     guard ct_len <= zero_ct.cap else { return false; }
     zero_ct.resize(ct_len, 0);
-    var placeholder_ext: u8[..640] = [];
+    var placeholder_ext: u8[..1152] = [];
     guard build_ech_outer_extension(
         ech_state.cfg.config_id, ech_state.cs, ech_enc, zero_ct[..], placeholder_ext, !is_hrr_ch2,
     ) else { return false; }
@@ -558,6 +559,7 @@ fn build_ech_sealed_client_hello(
         legacy_sid,
     );
     var ch_inner_pay: u8[..4096] = [];
+    defer core::secure_zeroize_slice(ch_inner_pay[..]);
     guard build_reconstructed_ch_inner_payload(
         ech_state.inner_random, client_random, legacy_sid, inner_sni, config.alpn[..],
         outer_exts[..], ch_outer_pay[..], ch_inner_pay,
@@ -569,7 +571,7 @@ fn build_ech_sealed_client_hello(
     let pay_off, ok_off = find_ch_outer_ech_payload_offset(ch_outer_pay[..], ct_len);
     guard ok_off && pay_off >= 0 && ct_len >= 0 && ct_len <= ch_outer_pay.len - pay_off else { return false; }
 
-    var ech_ct: u8[..544] = [];
+    var ech_ct: u8[..1040] = [];
     guard core::hpke_seal(ech_state.hpke_ctx, ch_outer_pay[..], inner_padded[..], ech_ct) &&
         ech_ct.len == ct_len else { return false; }
     let pay_end = pay_off + ct_len;

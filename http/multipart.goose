@@ -588,16 +588,17 @@ fn step_stream_preamble(p: MultipartStreamParser&) -> MultipartStreamEvent {
 
 fn resolve_boundary_eol_skip(buf: const u8[:], max_pad: i64) -> i64, i32 {
     var lws_pad: i64 = 0;
-    while lws_pad < buf.len && core::is_lws(buf[lws_pad]) {
+    for b in buf {
+        guard core::is_lws(b) else { break; }
         lws_pad += 1;
     }
-    if lws_pad > max_pad {
+    guard lws_pad >= 0 && lws_pad <= max_pad else {
         return 0, -1;
     }
-    if lws_pad == buf.len || (lws_pad + 1 == buf.len && buf[lws_pad] == '\r') {
+    if lws_pad == buf.len || (lws_pad < buf.len && lws_pad + 1 == buf.len && buf[lws_pad] == '\r') {
         return 0, 1;
     }
-    if lws_pad + 1 < buf.len && buf[lws_pad] == '\r' && buf[lws_pad + 1] == '\n' {
+    if lws_pad < buf.len && lws_pad + 1 < buf.len && buf[lws_pad] == '\r' && buf[lws_pad + 1] == '\n' {
         return lws_pad + 2, 0;
     }
     if lws_pad < buf.len && buf[lws_pad] == '\n' {

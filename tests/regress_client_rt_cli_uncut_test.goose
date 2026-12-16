@@ -391,7 +391,7 @@ fn test_h2_large_upload_hpack_table_and_mux(t: lit::T&) {
         defer sess.close();
         sess.ssrf_guard.enabled = false;
         sess.insecure_skip_verify = false;
-        sub.assert_true(tls::add_trust_anchor_cert_der(sess.trust_store, cert_der[..]), "trust anchor");
+        sub.assert_true(client::add_trust_anchor_cert_der(sess, cert_der[..]), "trust anchor");
 
         var url_buf: u8[..128] = "https://localhost:";
         port.format_i64_dec(url_buf);
@@ -683,7 +683,7 @@ fn test_streaming_file_upload_download_and_h3_pool(t: lit::T&) {
         defer sess.close();
         sess.ssrf_guard.enabled = false;
         sess.insecure_skip_verify = false;
-        sub.assert_true(tls::add_trust_anchor_cert_der(sess.trust_store, cert_der[..]), "trust h3 anchor");
+        sub.assert_true(client::add_trust_anchor_cert_der(sess, cert_der[..]), "trust h3 anchor");
 
         var url: u8[..256] = [];
         format_local_url("https", port, "/h3-1", url);

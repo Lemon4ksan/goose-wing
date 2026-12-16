@@ -476,7 +476,9 @@ inline fn pop_up_event_for_stream(
 ) -> bool {
     var prev: i32 = H2_UP_INVALID_IDX;
     var cur = slot.ev_head;
-    while cur >= 0 && cur < g_h2_up_events.len {
+    let ev_n = g_h2_up_events.len;
+    while cur >= 0 && cur < ev_n {
+        guard cur < g_h2_up_events.len else { break; }
         let nxt = g_h2_up_events[cur].next_idx;
         if g_h2_up_events[cur].stream_id == stream_id {
             if prev < 0 {
@@ -2367,8 +2369,9 @@ fn h2_pool_end_io(h2p: H2UpstreamPool&, conn_id: i32) {
 }
 
 fn h2_send_all_transport(trans: net::Transport&, data: const u8[:], deadline_ms: i64) -> bool {
+    let data_n = data.len;
     var off: i64 = 0;
-    while off >= 0 && off < data.len {
+    while off >= 0 && off < data_n {
         let now_ms = proxy_internal::current_monotonic_ms();
         guard deadline_ms <= 0 || now_ms < deadline_ms else { return false; }
         let n = trans.send(data[off..]);
@@ -2468,8 +2471,9 @@ fn h2_send_request_body_loop(
     scratch_wire: u8[>..]&,
     deadline_ms:  i64,
 ) -> bool {
+    let body_n = body.len;
     var body_sent: i64 = 0;
-    while body_sent >= 0 && body_sent < body.len {
+    while body_sent >= 0 && body_sent < body_n {
         let now_ms = proxy_internal::current_monotonic_ms();
         guard deadline_ms <= 0 || now_ms < deadline_ms else { return false; }
         let sent, ok_d = h2_upstream_send_data(sess, sid, body[body_sent..], true);

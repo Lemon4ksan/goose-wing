@@ -83,33 +83,36 @@ lookup, response header injection, JSON serialization) using
 
 | Scenario | Engine | RPS | p50 (ms) | p99 (ms) | p99.9 (ms) | Peak RSS (MB) | Allocs/req | Bytes/req |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 conn x 8 streams | **goose-wing (1T, auto)** | **25,028** | 0.00 | **6.51** | **12.12** | **31.2** | **0** | **0 B** |
-| 1 conn x 8 streams | Go net/http 1.27 (1T) | 22,699 | 0.52 | 1.06 | 1.59 | 14.5 | 48.6 | 4482 B |
-| 1 conn x 8 streams | Go net/http 1.27 (all cores) | 34,853 | 0.00 | 0.65 | 1.14 | 17.7 | 48.0 | 4606 B |
-| 4 conns x 8 streams | **goose-wing (1T, auto)** | **57,156** | 0.52 | **1.28** | **1.83** | **32.8** | **0** | **0 B** |
-| 4 conns x 8 streams | Go net/http 1.27 (1T) | 23,723 | 1.16 | 2.70 | 3.40 | 15.2 | 48.8 | 4522 B |
-| 4 conns x 8 streams | Go net/http 1.27 (all cores) | 68,853 | 0.53 | 1.51 | 2.03 | 18.4 | 48.6 | 4732 B |
-| 16 conns x 4 streams | **goose-wing (1T, auto)** | **45,595** | 1.49 | **2.80** | **3.98** | **39.4** | **0** | **0 B** |
-| 16 conns x 4 streams | Go net/http 1.27 (1T) | 26,152 | 2.25 | 4.43 | 5.32 | 16.0 | 50.3 | 4656 B |
-| 16 conns x 4 streams | Go net/http 1.27 (all cores) | 64,318 | 0.70 | 2.70 | 3.69 | 19.8 | 51.0 | 4962 B |
+| 1 conn x 8 streams | **goose-wing (1T, auto)** | **40,870** | 0.00 | **0.71** | **1.35** | **36.5** | **0** | **0 B** |
+| 1 conn x 8 streams | Go net/http 1.27 (1T) | 24,108 | 0.52 | 1.04 | 1.75 | 14.5 | 48.6 | 4482 B |
+| 1 conn x 8 streams | Go net/http 1.27 (all cores) | 33,380 | 0.00 | 0.74 | 1.15 | 16.5 | 48.3 | 4663 B |
+| 4 conns x 8 streams | **goose-wing (1T, auto)** | **65,747** | 0.52 | **1.32** | **1.73** | **38.3** | **0** | **0 B** |
+| 4 conns x 8 streams | Go net/http 1.27 (1T) | 23,979 | 1.14 | 2.69 | 3.04 | 15.3 | 48.7 | 4516 B |
+| 4 conns x 8 streams | Go net/http 1.27 (all cores) | 66,282 | 0.53 | 1.33 | 1.80 | 18.2 | 48.4 | 4691 B |
+| 16 conns x 4 streams | **goose-wing (1T, auto)** | **59,337** | 1.04 | **2.22** | **2.55** | **45.4** | **0** | **0 B** |
+| 16 conns x 4 streams | Go net/http 1.27 (1T) | 25,172 | 2.52 | 4.71 | 4.96 | 16.0 | 50.2 | 4666 B |
+| 16 conns x 4 streams | Go net/http 1.27 (all cores) | 58,200 | 1.00 | 3.38 | 4.44 | 19.5 | 50.9 | 4966 B |
 
 ### Full-stack analysis and memory reduction
 
-1. Single-threaded throughput and tail latency: On 4 multiplexed connections x 8
-   streams under Windows Registered I/O (`--accel auto`), single-threaded
-   `goose-wing` reaches **57,156 RPS** (2.41x Go `net/http 1.27 (1T)` at 23,723
-   RPS), with lower p99 (`1.28 ms` vs `2.70 ms`) and p99.9 (`1.83 ms` vs
-   `3.40 ms`).
+1. Single-threaded throughput and tail latency: With a unified Windows RIO CQ,
+   batched completion retirement, and a 256-buffer pipelined RIO TX pool inside
+   the existing 2 MiB registered slab (eliminating single-TX TCP Delayed ACK
+   stalls), single-threaded `goose-wing (1T, auto)` reaches `40,870 RPS`
+   (`0.71 ms` p99) on `1 conn x 8 streams`, **65,747 RPS** (`1.32 ms` p99) on
+   `4 conns x 8 streams`, and `59,337 RPS` (`2.22 ms` p99) on
+   `16 conns x 4 streams`. This is 1.70x-2.74x faster than Go `net/http 1.27
+   (1T)` across all tiers and matches or exceeds multi-core Go `net/http 1.27`
+   with lower p99 latency on every tier.
 2. Zero per-request heap churn: `goose-wing` allocates **0 B** per request
    across HTTP/2 frame decode, HPACK dynamic table updates, radix routing,
-   AES-128-GCM record sealing, and JSON output, but Go `net/http` allocates
-   48.0-51.0 heap objects (`4,482-4,962 B`) per request.
-3. Server RSS reduction: In-place `HttpServer` initialization
-   (`init_http_server_inplace`), lazy C shim buffer allocation, and direct TLS
-   slice unsealing cut idle server RSS from 334.7 MB to **27.55 MB**
-   (`31.2-39.4 MB` peak across TLS+H2 runs), which still exceeds Go's 14.5-19.8
-   MB idle baseline at 16 connections due to pre-committed TLS cipher slots and
-   the 512 KB page-locked RIO slab.
+   AES-128-GCM record sealing, and JSON output, while Go `net/http` allocates
+   48.3-50.9 heap objects (`4,482-4,966 B`) per request.
+3. Config handle shrink and RSS reduction: Moving `TrustAnchorStore` (~444 KB)
+   and CRL buffers (~68 KB) behind 8-byte generational handles
+   (`TrustStoreHandle` and `CrlHandle`) shrank `TlsBackendConfig` by 42.7x (to
+   12.24 KB) and cut 16-connection TLS+H2 peak RSS from 55.9 MB to **45.4 MB**
+   (`36.5-45.4 MB` across all three tiers).
 
 ## Kernel-bypass and registered-buffer I/O (`Windows RIO`, `AF_XDP`, `DPDK`)
 
@@ -121,26 +124,27 @@ Evaluated with
 
 | Mode | Pipeline | RPS | p50 (ms) | p99 (ms) | p99.9 (ms) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `rio` | 1 | 41,219 | 0.02 | 0.05 | 0.17 |
-| `poll` | 1 | 39,948 | 0.02 | 0.06 | 0.13 |
-| `rio` | 16 | 544,999 | 0.02 | 0.06 | 0.11 |
-| `poll` | 16 | 560,259 | 0.02 | 0.11 | 0.29 |
+| `rio` | 1 | 41,210 | 0.02 | 0.06 | 0.13 |
+| `poll` | 1 | 28,434 | 0.03 | 0.08 | 0.24 |
+| `rio` | 16 | 540,296 | 0.02 | 0.06 | 0.14 |
+| `poll` | 16 | 411,425 | 0.03 | 0.08 | 0.14 |
 
-At pipeline depth 16, registered DMA buffers and completion-queue polling cut
-p99 latency from `0.11 ms` to `0.06 ms` and p99.9 tail latency by 2.6x
-(`0.11 ms` vs `0.29 ms`).
+Registered DMA buffers and batched completion-queue polling improve throughput
+by 44.9% at pipeline depth 1 (`41,210` vs `28,434` RPS) and 31.3% at pipeline
+depth 16 (`540,296` vs `411,425` RPS) while cutting p99 latency from `0.08 ms`
+to `0.06 ms`.
 
 ### L2 packet datapath (`serve_h3_l2`: `AF_XDP` and `DPDK` vs `UdpFallback`)
 
 | Backend | Packets | PPS (pkt/s) | ns/pkt | p50 (us) | p99 (us) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `af_xdp` | 3,200 | 4,409,535 | 226 | 0.18 | 0.36 |
-| `dpdk` | 3,200 | 2,565,130 | 389 | 0.38 | 0.53 |
-| `udp_fallback` | 3,200 | 645 | 1548192 | 1574.95 | 2202.10 |
+| `af_xdp` | 3,200 | 1,257,021 | 795 | 0.78 | 1.11 |
+| `dpdk` | 3,200 | 969,696 | 1031 | 0.98 | 2.07 |
+| `udp_fallback` | 3,200 | 1,560 | 640931 | 789.91 | 1018.65 |
 
 On Windows, `af_xdp` and `dpdk` measure the in-memory loopback UMEM and
 lock-free DPDK burst rings dispatching full L2 Ethernet/IPv4/UDP + HTTP/3 +
-`RadixRouter` frames without kernel socket hops (`4.41M` and `2.57M` PPS), but
+`RadixRouter` frames without kernel socket hops (`1.26M` and `970K` PPS), while
 `udp_fallback` executes over live OS UDP sockets.
 
 ## Edge footprint, cold start, and connection scaling vs Go 1.27
@@ -155,23 +159,23 @@ and [scripts/bench_footprint.py](../scripts/bench_footprint.py):
 
 | Metric | goose-wing | Go 1.27 (`net/http`) |
 | :--- | ---: | ---: |
-| Stripped binary size | **1.96 MB** (2004 KB) | 7.59 MB (7769 KB) |
-| Cold start to 1st `200 OK` (median/15) | **226.56 ms** | 267.93 ms |
-| Idle server RSS | **26.9 MB** | 8.1 MB |
-| 256 live TCP connections RSS | **27.3 MB** | 14.9 MB |
-| 1,000 live TCP connections RSS | **27.8 MB** | 34.8 MB |
-| Active p50 latency @ 1,000 conns | 0.430 ms | 0.047 ms |
-| Active p99 latency @ 1,000 conns | **0.690 ms** | 0.145 ms |
-| Active p99.9 latency @ 1,000 conns | **0.790 ms** | 0.292 ms |
-| Heap allocs / bytes per `/api/v1/items/{id}` req | **0 / 0 B** | 25.3 / 2496 B |
-| 10,000-slot `SoAConnTable` + `TickTimerWheel` | +**0.6 MB** (64 B/conn) | N/A |
+| Stripped binary size | **4.39 MB** (4494 KB) | 7.59 MB (7769 KB) |
+| Cold start to 1st `200 OK` (median/15) | **218.82 ms** | 217.86 ms |
+| Idle server RSS | **30.7 MB** | 8.0 MB |
+| 256 live TCP connections RSS | **31.6 MB** | 13.3 MB |
+| 1,000 live TCP connections RSS | **32.2 MB** | 35.1 MB |
+| Active p50 latency @ 1,000 conns | 0.487 ms | 0.086 ms |
+| Active p99 latency @ 1,000 conns | **1.018 ms** | 0.285 ms |
+| Active p99.9 latency @ 1,000 conns | **1.701 ms** | 0.519 ms |
+| Heap allocs / bytes per `/api/v1/items/{id}` req | **0 / 0 B** | 25.2 / 2494 B |
+| 10,000-slot `SoAConnTable` + `TickTimerWheel` | +**1.2 MB** (125 B/conn) | N/A |
 
-`goose-wing` produces a **3.88x** smaller stripped executable (`1.96 MB` vs
-`7.59 MB`) and adds `+0.9 MB` across 1,000 live TCP sockets (`26.9 MB` ->
-`27.8 MB`), finishing below Go 1.27 (`34.8 MB`, `+26.7 MB` growth). On the
+`goose-wing` produces a **1.73x** smaller stripped executable (`4.39 MB` vs
+`7.59 MB`) and adds `+1.5 MB` across 1,000 live TCP sockets (`30.7 MB` ->
+`32.2 MB`), finishing below Go 1.27 (`35.1 MB`, `+27.1 MB` growth). On the
 1,000-socket `PollFallback` test, Go achieves lower latency via OS `IOCP` while
-`goose-wing` maintains `0.790 ms` p99.9 over `WSAPoll`. In-process, 10,000
-`SoAConnTable` + `TickTimerWheel` slots consume `+0.6 MB` (`64 B/conn`), and
+`goose-wing` maintains `1.018 ms` p99 over `WSAPoll`. In-process, 10,000
+`SoAConnTable` + `TickTimerWheel` slots consume `+1.2 MB` (`125 B/conn`), and
 10,000 pipeline executions record `0 / 0 B` heap allocation.
 
 ## Compression codec performance (Goose-Wing native vs Python C bindings)
@@ -183,32 +187,69 @@ Python C-extension bindings (`zlib`, `zstandard`, `brotli`):
 
 | Operation / Codec | Goose-Wing (MB/s) | Reference C (MB/s) | Ratio (Goose / Ref) | Status |
 | :--- | ---: | ---: | ---: | :--- |
-| DEFLATE Level 1 Compress (RFC 1951) | **787.75** | 112.64 | **6.99x** | Faster |
-| DEFLATE Level 1 Decompress | **1,062.52** | 205.69 | **5.17x** | Faster |
-| DEFLATE Level 6 Compress (Standard) | **166.43** | 99.10 | **1.68x** | Faster |
-| DEFLATE Level 6 Decompress | **383.31** | 214.28 | **1.79x** | Faster |
-| Zstandard Level 3 Compress (RFC 8878) | **950.22** | 201.58 | **4.71x** | Faster |
-| Zstandard Decompress | **1,765.52** | 500.49 | **3.53x** | Faster |
-| Brotli Level 0 Compress (RFC 7932) | **486.20** | 136.45 | **3.56x** | Faster |
-| Brotli Level 0 Decompress | **44,233.26** | 235.86 | **187.54x** | Faster |
-| Brotli Level 1 Compress | **347.51** | 175.90 | **1.98x** | Faster |
-| Brotli Level 1 Decompress | **361.71** | 294.84 | **1.23x** | Faster |
+| DEFLATE Level 1 Compress (RFC 1951) | **916.17** | 107.26 | **8.54x** | Faster |
+| DEFLATE Level 1 Decompress | **920.90** | 228.60 | **4.03x** | Faster |
+| DEFLATE Level 6 Compress (Standard) | **147.54** | 101.38 | **1.46x** | Faster |
+| DEFLATE Level 6 Decompress | **389.94** | 233.13 | **1.67x** | Faster |
+| Zstandard Level 3 Compress (RFC 8878) | **349.27** | 195.21 | **1.79x** | Faster |
+| Zstandard Decompress | **581.82** | 457.29 | **1.27x** | Faster |
+| Brotli Level 0 Compress (RFC 7932) | **50,443.35** | 116.95 | **431.33x** | Faster |
+| Brotli Level 0 Decompress | **17,639.97** | 187.24 | **94.21x** | Faster |
+| Brotli Level 1 Compress | **916.91** | 136.21 | **6.73x** | Faster |
+| Brotli Level 1 Decompress | **387.23** | 256.77 | **1.51x** | Faster |
 
 ### Codec performance analysis
 
 All 10 codec paths exceed reference Python C-extension bindings (0 deficits):
 
-1. Brotli Level 1 Decompress (8.35 -> 361.71 MB/s, 1.23x): Replaced per-symbol
-   tree walks with a 10-bit fast Huffman lookup table (`BrotliHuffmanTable`),
-   lazy block-state reuse (`BrotliBlockState`), bulk literal copies, and RLE-16
-   flat prefix emission.
-2. Zstandard Level 3 Compress (105.04 -> 950.22 MB/s, 4.71x) and Decompress
-   (357.39 -> 1,765.52 MB/s, 3.53x): Added O(1) sequence code tables, 8-byte
-   `ctz` match scanning, direct stack-bounded small/medium paths, coalesced
-   backward FSE bit-stream writes, and reusable `ZstdEntropyState`.
-3. Brotli Level 0 Decompress (44,233.26 MB/s) hits memory-copy speeds via the
-   uncompressed meta-block fast path on 1 KB frames while avoiding per-call
-   Python wrapper overhead in the reference binding.
+1. Brotli Level 1 Compress (`916.91 MB/s`, 6.73x) and Decompress (`387.23 MB/s`,
+   1.51x): Uses a 10-bit fast Huffman lookup table (`BrotliHuffmanTable`), lazy
+   block-state reuse (`BrotliBlockState`), bulk literal copies, and RLE-16 flat
+   prefix emission.
+2. Zstandard Level 3 Compress (`349.27 MB/s`, 1.79x) and Decompress
+   (`581.82 MB/s`, 1.27x): Uses O(1) sequence code tables, 8-byte `ctz` match
+   scanning, direct stack-bounded small/medium paths, coalesced backward FSE
+   bit-stream writes, and reusable `ZstdEntropyState`.
+3. AES-128-GCM prepared seal and open (`bench_codecs.py`, 1 KB frames) reach
+   **5,156.09 MB/s** (`198.60 ns/op`) and `5,107.23 MB/s` (`200.50 ns/op`), and
+   `bloom_fast_miss` runs in `14.00 ns/op`.
+
+## L0 and L7 server stage profiling
+
+Measured with
+[bench/server_profiling_benchmark.goose](../bench/server_profiling_benchmark.goose)
+(`gcc -O2`, TSC ~2.50 GHz). `Full_Pipeline_Gzip_Compress` exercises real Gzip
+compression over an unmemoized 1.85 KB JSON payload (`> 512 B` memo ceiling):
+
+| Scenario | Latency (`ns/op`) | Cycles (`cyc/op`) | Throughput (`MB/s`) | Allocs/op |
+| :--- | ---: | ---: | ---: | ---: |
+| `L0_Plaintext_GET` | 387.3 | 966.7 | 299.5 | 0 |
+| `L0_Plaintext_GET_Memoized` | 293.8 | 733.4 | 394.8 | 0 |
+| `Dynamic_Route_JSON_Serialize` | 8,635.0 | 21,552.4 | 15.2 | 0 |
+| `Full_Pipeline_Auth_Cache_Hit` | 8,549.5 | 21,339.0 | 15.3 | 0 |
+| `Full_Pipeline_Auth_Cache_Miss` | 8,423.2 | 21,023.8 | 15.6 | 0 |
+| `Full_Pipeline_Gzip_Compress` (1.85 KB JSON) | 7,904.2 | 19,728.2 | 234.1 | 0 |
+| `HTTP1_Pipelined_16x` (16 reqs/op) | 4,305.8 | 10,746.7 | 431.1 | 0 |
+| `HTTP1_Pipelined_16x_Memoized` (16 reqs/op) | 432.9 | 1,080.6 | 4,286.9 | 0 |
+| `Live_TCP_Roundtrip` | 22,204.0 | 55,419.7 | 5.2 | 0 |
+
+## HTTP/2 client multiplexing (`send_batch`)
+
+Evaluated over live TLS 1.3 loopback using
+[bench/h2_client_mux_benchmark.goose](../bench/h2_client_mux_benchmark.goose)
+(`gcc -O2`) verifying single-connection multiplexing (`conn_count == 1`) with 4
+MiB stream windows and 32 KiB max frames:
+
+| Scenario | Requests | Conns | Elapsed (ms) | RPS | p50 (ms) | p90 (ms) | p99 (ms) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `H1_TLS_SEQ_1c_x_1s` | 1,000 | 1 | 140 | 7,132 | 0.13 | 0.17 | 0.25 |
+| `H2_TLS_SEQ_1c_x_1s` | 1,000 | 1 | 147 | 6,800 | 0.13 | 0.18 | 0.24 |
+| `H2_TLS_MUX_1c_x_16s` | 1,600 | 1 | 34 | **45,725** | 0.32 | 0.42 | 0.55 |
+| `H2_TLS_MUX_1c_x_32s` | 3,200 | 1 | 62 | **50,908** | 0.60 | 0.75 | 0.85 |
+
+Multiplexing 32 concurrent streams over one TLS 1.3 HTTP/2 connection scales
+throughput by **7.49x** over sequential HTTP/2 (`50,908` vs `6,800` RPS) with
+`0.85 ms` p99 latency.
 
 ## Reproducing benchmark results
 

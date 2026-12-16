@@ -1039,6 +1039,7 @@ fn test_honest_transport_failures(t: lit::T&) {
             insecure_skip_verify: true,
             ..
         });
+        defer session.close();
         sub.assert_true(session.insecure_skip_verify, "insecure_skip_verify set via ClientConfig");
         session.insecure_skip_verify = false;
         sub.assert_false(session.insecure_skip_verify, "insecure_skip_verify cleared directly");
@@ -1048,9 +1049,15 @@ fn test_honest_transport_failures(t: lit::T&) {
         let ok_gen = tls::build_test_ed25519_cert_der(seed, "localhost", "localhost", "127.0.0.1", cert_der);
         sub.assert_true(ok_gen, "test self-signed cert generated");
 
-        let ok_add = tls::add_trust_anchor_cert_der(session.trust_store, cert_der[..]);
+        let ok_add = client::add_trust_anchor_cert_der(session, cert_der[..]);
         sub.assert_true(ok_add, "trust anchor added to client session store");
-        sub.assert_eq(session.trust_store.anchors.len, 1, "trust anchor count is 1");
+        sub.assert_eq(tls::trust_store_len(session.trust_store), 1, "trust anchor count is 1");
+        sub.assert_true(client::set_tls_alpn(session, "h2,http/1.1"), "mid-session mutator succeeds");
+        sub.assert_eq(tls::trust_store_len(session.trust_store), 1, "mid-session mutator preserves trust store");
+        session.close();
+        sub.assert_false(tls::trust_store_is_valid(session.trust_store), "close releases trust store handle");
+        session.close();
+        sub.assert_false(tls::trust_store_is_valid(session.trust_store), "close is idempotent");
     };
 
     t.run("RFC 6797 §12.1 HSTS strictly forbids insecure_skip_verify override") { sub =>

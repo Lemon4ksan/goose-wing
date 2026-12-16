@@ -895,9 +895,9 @@ fn ep_slab_write_uncovered_gaps(
         if iv.start >= end_off { break; }
         if iv.start > cursor {
             let seg_end = min(iv.start, end_off);
-            let src_off = core::sub_sat_u64(cursor, raw_offset) as i64;
-            let src_end = core::sub_sat_u64(seg_end, raw_offset) as i64;
-            let dst_off = core::sub_sat_u64(cursor, rx.rx_base_offset);
+            let src_off = (if cursor > raw_offset { cursor - raw_offset } else { 0 }) as i64;
+            let src_end = (if seg_end > raw_offset { seg_end - raw_offset } else { 0 }) as i64;
+            let dst_off = if cursor > rx.rx_base_offset { cursor - rx.rx_base_offset } else { 0 };
             guard src_off >= 0 && src_end >= src_off && src_end <= data.len && ep_slab_write_at(
                 pool_slabs, free_slab, rx.rx_slabs, rx.rx_head_off, rx.rx_buf_len, dst_off, data[src_off..src_end],
             ) else { return false; }
@@ -1496,7 +1496,8 @@ fn ep_run_loss_detection(
     let now_ms = now_us / 1000;
     for &p in lost_pkts {
         if p.in_flight {
-            lost_bytes = core::add_sat_u64(lost_bytes, p.size_bytes);
+            let rem_cap = core::U64_MAX - lost_bytes;
+            lost_bytes = if p.size_bytes > rem_cap { core::U64_MAX } else { lost_bytes + p.size_bytes };
             if p.time_sent_us > newest_lost_sent_us {
                 newest_lost_sent_us = p.time_sent_us;
             }
@@ -1783,7 +1784,7 @@ fn ep_encode_app_unsent_stream_data(
             && ep_try_emit_stream_tx_slot(
                 conn, chunks, arena, pool_slabs, idx, pn, conn_cred, plain, max_plain, ack_el, path_id,
             );
-        if sent && core::add_sat_u64(plain.len as u64, 32) >= max_plain {
+        if sent && (max_plain <= 32 || (plain.len as u64) >= max_plain - 32) {
             return next_idx;
         }
         idx = next_idx;

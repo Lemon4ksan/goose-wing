@@ -193,7 +193,7 @@ fn main() {
     defer sess_trusted.close();
     sess_trusted.ssrf_guard.enabled = false;
     sess_trusted.insecure_skip_verify = false;
-    let added, pem_ok = tls::add_trust_anchors_pem(sess_trusted.trust_store, ca_pem[..]);
+    let added, pem_ok = client::configure_session_tls_ca_pem(sess_trusted, ca_pem[..]);
     guard pem_ok && added > 0 else {
         print("failed to load CA trust anchor\n");
         exit(2);

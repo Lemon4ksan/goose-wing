@@ -116,8 +116,9 @@ struct ReflectionRequest {
 //   wire = "\x0A\x03foo\x10\x0A"
 //   returns: true, out_req.target = "foo", out_req.ext_num = 10
 inline fn decode_reflection_ext_req(wire: const u8[:], out_req: ReflectionRequest&) -> bool {
+    let wire_n = wire.len;
     var pos: i64 = 0;
-    while pos < wire.len {
+    while pos < wire_n {
         let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(wire, pos);
         guard ok_tag else { return false; }
         if fnum == 1 {
@@ -161,8 +162,9 @@ inline fn assign_reflection_target_field(
 //   returns: true, out_req.kind = ReflectionReqKind.ListServices
 fn decode_reflection_request(wire: const u8[:], out_req: ReflectionRequest&) -> bool {
     out_req = ReflectionRequest { .. };
+    let wire_n = wire.len;
     var pos: i64 = 0;
-    while pos < wire.len {
+    while pos < wire_n {
         let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(wire, pos);
         guard ok_tag else { return false; }
         if fnum == 1 || fnum == 3 || fnum == 4 || fnum == 6 || fnum == 7 {

@@ -898,7 +898,9 @@ fn qpack_can_encoder_block_stream(tbl: const QpackTable&, stream_id: u64, abs_id
             return true;
         }
         if !has_unacked_stream_before(tbl.unacked_sections[..], i, sec.stream_id, tbl.known_rcvd_count) {
-            distinct = core::add_sat_u32(distinct, 1);
+            if distinct < 0xFFFFFFFF {
+                distinct += 1;
+            }
         }
     }
     return distinct < tbl.max_blocked;

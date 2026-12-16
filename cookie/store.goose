@@ -700,7 +700,7 @@ inline fn wing_cookie_internal::append_sqlite_encrypted_value<B>(enc: const u8[:
     guard out.try_append("X'") else { return false; }
     for b in enc {
         var hex_pair: u8[..4] = [];
-        b.format_u8_hex(hex_pair, false);
+        core::format_u8_hex(b, hex_pair, false);
         if hex_pair.len < 2 {
             guard out.try_push('0') else { return false; }
         }

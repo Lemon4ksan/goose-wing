@@ -107,7 +107,7 @@ inline fn candidate_has_media_param(
     return false;
 }
 
-inline fn match_media_params_and_q(pat_params: const u8[:], cand_params: const u8[:]) -> i32, i32, bool {
+fn match_media_params_and_q(pat_params: const u8[:], cand_params: const u8[:]) -> i32, i32, bool {
     var matched_params: i32 = 0;
     var rem = pat_params;
     while rem.len > 0 {

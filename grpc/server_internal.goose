@@ -427,7 +427,7 @@ inline fn apply_timeout_header(
     req_start_mono_ns: u64,
 ) -> grpc::StatusCode {
     let trimmed = v.trim_lws();
-    var ms: u64 = 0;
+    var ms = 0 as u64;
     var ok_to = false;
     if is_connect_ms {
         guard trimmed.len > 0 && trimmed.len <= 10 else { return grpc::StatusCode.InvalidArgument; }
@@ -454,7 +454,7 @@ inline fn apply_accept_encoding_header(v: const u8[:], ctx: grpc::ServerContext&
     let _ = ctx.accept_encoding.try_set(trimmed[..take]);
 }
 
-inline fn apply_special_request_header(
+fn apply_special_request_header(
     n:                 const u8[:],
     v:                 const u8[:],
     ctx:               grpc::ServerContext&,

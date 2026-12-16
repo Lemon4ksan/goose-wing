@@ -47,6 +47,7 @@ struct RioHsCtx {
 var g_rio_hs: RioHsCtx = RioHsCtx { .. };
 
 inline fn rio_hs_is_active(fd: i64) -> bool {
+    guard g_rio_hs.active && fd > 0 && fd == g_rio_hs.fd else { return false; }
     native_rio_hs_lock();
     defer native_rio_hs_unlock();
     return g_rio_hs.active && !g_rio_hs.slab_quarantined && !g_rio_hs.corrupt &&
@@ -275,7 +276,7 @@ fn rio_hs_poll_rx_once(batch: RioResult[64]&, dst: u8[:]) -> i32, bool {
 // Blocking receive over Windows RIO during TLS server handshake.
 fn rio_hs_recv(sock_fd: i64, dst: u8[:], timeout_ms: u32) -> i32 {
     guard dst.len > 0 else { return -1; }
-    var wait_cq: u64 = 0;
+    var wait_cq = 0 as u64;
     native_rio_hs_lock();
     if !rio_hs_is_active(sock_fd) {
         native_rio_hs_unlock();
@@ -351,7 +352,7 @@ inline fn rio_hs_wait_tx_completion(batch: RioResult[64]&) -> bool {
     let deadline_ns = (clock_ns() as u64) + 5000000000;
     loop {
         native_rio_hs_lock();
-        var tx_cq: u64 = 0;
+        var tx_cq = 0 as u64;
         let rc = rio_hs_poll_tx_cq_locked(batch, tx_cq);
         native_rio_hs_unlock();
         if rc == 1 { return true; }
@@ -451,6 +452,57 @@ fn rio_drain_completions(cq_id: u64, out_results: RioResult[..64]&) -> i32 {
     guard n > 0 else { return out_results.len as i32; }
     let count = min(n as i64, rem);
     guard count <= 64 else { return out_results.len as i32; }
+    for i in count {
+        if rio_hs_check_retire_item(cq_id, raw[i]) {
+            continue;
+        }
+        let _ = out_results.try_push(raw[i]);
+    }
+    return out_results.len as i32;
+}
+
+// Atomically drains completed Windows RIO entries or arms `RIONotify` + waits up to `timeout_ms`.
+// Returns `-1` if the CQ latched `RIO_CORRUPT_CQ`.
+fn rio_drain_or_wait_completions(
+    cq_id:       u64,
+    out_results: RioResult[..64]&,
+    timeout_ms:  i32,
+) -> i32 {
+    guard cq_id != 0 else { return 0; }
+    out_results.clear();
+    if g_rio_hs.def_rx.len > 0 || g_rio_hs.def_tx.len > 0 {
+        native_rio_hs_lock();
+        drain_deferred_queue(cq_id, g_rio_hs.def_rx, out_results);
+        drain_deferred_queue(cq_id, g_rio_hs.def_tx, out_results);
+        native_rio_hs_unlock();
+        if out_results.len > 0 {
+            return out_results.len as i32;
+        }
+    }
+    var raw: RioResult[64] = [RioResult { .. }; 64];
+    let n = native_rio_dequeue_or_wait(cq_id, raw[..], timeout_ms);
+    if n < 0 {
+        if g_rio_hs.slab_quarantined {
+            native_rio_hs_lock();
+            if g_rio_hs.slab_quarantined &&
+               (cq_id == g_rio_hs.quarantined_rx_cq || cq_id == g_rio_hs.quarantined_tx_cq) {
+                g_rio_hs.corrupt = true;
+            }
+            native_rio_hs_unlock();
+        }
+        return -1;
+    }
+    guard n > 0 else { return 0; }
+    let count = min(n as i64, 64);
+    guard count <= 64 else { return 0; }
+    if !g_rio_hs.slab_quarantined {
+        for i in count {
+            let _ = out_results.try_push(raw[i]);
+        }
+        return out_results.len as i32;
+    }
+    native_rio_hs_lock();
+    defer native_rio_hs_unlock();
     for i in count {
         if rio_hs_check_retire_item(cq_id, raw[i]) {
             continue;

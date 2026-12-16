@@ -72,7 +72,7 @@ fn test_client_ca_and_ssrf_facade() {
 
     var sess = client::new_session(client::SessionConfig { insecure_skip_verify: true, .. });
     let cnt1, ok1 = client::configure_session_tls_ca_pem(sess, bundle_pem[..]);
-    assert(ok1 && cnt1 == 2 && sess.trust_store.anchors.len == 2);
+    assert(ok1 && cnt1 == 2 && tls::trust_store_len(sess.trust_store) == 2);
     assert(!sess.insecure_skip_verify);
     assert(sess.ssrf_guard.deny_local_network);
 
@@ -95,16 +95,16 @@ fn test_client_ca_and_ssrf_facade() {
 
     // Negative PEM / rollback cases on Session.
     let c_empty, ok_empty = client::configure_session_tls_ca_pem(sess, "");
-    assert(!ok_empty && c_empty == 0 && sess.trust_store.anchors.len == 2);
+    assert(!ok_empty && c_empty == 0 && tls::trust_store_len(sess.trust_store) == 2);
     let bad_pem = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n";
     let c_bad, ok_bad = client::configure_session_tls_ca_pem(sess, bad_pem);
-    assert(!ok_bad && c_bad == 0 && sess.trust_store.anchors.len == 2);
+    assert(!ok_bad && c_bad == 0 && tls::trust_store_len(sess.trust_store) == 2);
 
     // File-backed trust anchor loading (positive via OS temp dir + negative/nonexistent).
     let c_miss, ok_miss = client::load_trust_anchors_pem_file(sess, "nonexistent_wing_ca_bundle.pem");
-    assert(!ok_miss && c_miss == 0 && sess.trust_store.anchors.len == 2);
+    assert(!ok_miss && c_miss == 0 && tls::trust_store_len(sess.trust_store) == 2);
     let c_empty_path, ok_empty_path = client::load_trust_anchors_pem_file(sess, "");
-    assert(!ok_empty_path && c_empty_path == 0 && sess.trust_store.anchors.len == 2);
+    assert(!ok_empty_path && c_empty_path == 0 && tls::trust_store_len(sess.trust_store) == 2);
 
     var tmp_dir: u8[>..] = [];
     if env("TEMP", tmp_dir) || env("TMP", tmp_dir) || env("TMPDIR", tmp_dir) {
@@ -115,7 +115,7 @@ fn test_client_ca_and_ssrf_facade() {
 
         var file_sess = client::new_session(client::SessionConfig { insecure_skip_verify: true, .. });
         let fc1, fok1 = client::load_trust_anchors_pem_file(file_sess, ca_path[..]);
-        assert(fok1 && fc1 == 2 && file_sess.trust_store.anchors.len == 2);
+        assert(fok1 && fc1 == 2 && tls::trust_store_len(file_sess.trust_store) == 2);
         assert(!file_sess.insecure_skip_verify);
 
         var direct_store = tls::TrustAnchorStore {};

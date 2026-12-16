@@ -202,7 +202,7 @@ fn read_ech_config_entry(list_cursor: core::ByteCursor&, out: tls::EchConfigList
         var cfg = tls::EchConfig { .. };
         let st = parse_ech_config_entry(entry_start[..total_entry], cfg);
         guard st != EchEntryStatus.Invalid else { return false; }
-        if st == EchEntryStatus.Accepted {
+        if st == EchEntryStatus.Accepted && out.configs.len < out.configs.cap {
             guard out.configs.try_push(cfg) else { return false; }
         }
     }
@@ -503,7 +503,9 @@ fn zeroize_ech_client_state(st: EchClientState&) {
     st.hpke_ctx.seq = 0;
     core::secure_zeroize_32(st.inner_random);
     core::secure_zeroize_slice(st.ch_inner_msg[..]);
-    st.ch_inner_msg.clear();
+    core::zeroize_sha256_ctx(st.inner_tr.sha256_ctx);
+    core::zeroize_sha384_ctx(st.inner_tr.sha384_ctx);
+    st = EchClientState { .. };
 }
 
 // Locates the 8-byte confirmation payload offset inside an HRR `encrypted_client_hello`

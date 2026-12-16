@@ -124,10 +124,13 @@ fn on_probe_lost(d: Dplpmtud&, lost_size: u32, now_ms: u64 = 0) -> bool {
     if d.probe_count >= d.max_probes {
         if d.state == DplpmtudState.Base {
             d.state = DplpmtudState.Error;
+            d.probe_count = 0;
             return false;
         }
         if d.state == DplpmtudState.Search {
             d.state = DplpmtudState.SearchComplete;
+            d.probe_count = 0;
+            d.probed_size = d.current_pmtu;
             d.search_timer_ms = core::add_sat_u64(now_ms, d.pmtu_raise_timer_ms);
             return false;
         }

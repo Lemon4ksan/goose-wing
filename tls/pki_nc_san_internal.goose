@@ -183,6 +183,9 @@ fn x509_match_ipv6_uri_constraint_3state(host_part: const u8[:], constraint: con
         guard host_part[after_bracket] == ':' else { return NcMatchResult.Invalid; }
     }
     var inner_ip = host_part[1..close_bracket];
+    // Preserve zone-ID stripping here (CVE-2024-45341 / Go #71208) so excluded IPv6 URI
+    // constraints cannot be bypassed via `%eth0`/`%25eth0`; `x509_validate_san_uri` and
+    // `match_uri_san` separately reject IPv6 zone IDs in SAN URIs.
     let pct_idx = inner_ip.index_of_byte('%');
     if pct_idx >= 0 {
         guard pct_idx > 0 && pct_idx < inner_ip.len && pct_idx + 1 < inner_ip.len else {

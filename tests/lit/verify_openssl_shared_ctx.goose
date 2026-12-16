@@ -227,7 +227,7 @@ fn verify_pure_cred_cache_pinning_regression() {
         assert(slot_ids.try_push(idx));
         let slot .= tls_internal::g_pure_tls_slots[idx as i64];
         slot.is_server = true;
-        assert(tls_internal::pure_install_server_cred_pem(slot, cert_pem[..], key_pem[..]));
+        assert(tls_internal::pure_install_server_cred_pem(idx, gen, cert_pem[..], key_pem[..]));
         if i < 64 {
             assert(slot.cred_cache_idx >= 0);
             let ci = slot.cred_cache_idx as i64;

@@ -76,7 +76,7 @@ fn is_success(res: const Response&) -> bool {
 
 // ---- Header and Request Builders ----------------------------------------
 
-inline fn resolve_client_compression(use_comp: bool, comp_enc: const u8[:]) -> const u8[:], bool {
+fn resolve_client_compression(use_comp: bool, comp_enc: const u8[:]) -> const u8[:], bool {
     let trimmed = comp_enc.trim_lws();
     if trimmed.len > 0 && !trimmed.eq_ascii_fold("identity") {
         return trimmed, true;
@@ -651,7 +651,7 @@ inline fn is_client_stream_deadline_exceeded(stream: const ClientStream&) -> boo
     return is_deadline_ns_exceeded(stream.deadline_mono_ns);
 }
 
-inline fn calc_remaining_deadline_ms(deadline_mono_ns: u64) -> u32, bool {
+fn calc_remaining_deadline_ms(deadline_mono_ns: u64) -> u32, bool {
     guard deadline_mono_ns > 0 else { return 0, true; }
     let now_ns = core::as_nanos(core::monotonic_now());
     guard now_ns <= deadline_mono_ns else { return 0, false; }
@@ -659,7 +659,7 @@ inline fn calc_remaining_deadline_ms(deadline_mono_ns: u64) -> u32, bool {
     return max(1, (rem_ns + 999999) / 1000000) as u32, true;
 }
 
-inline fn calc_stream_step_timeout_ms(stream: const ClientStream&, fallback_ms: u32 = 5000) -> u32, bool {
+fn calc_stream_step_timeout_ms(stream: const ClientStream&, fallback_ms: u32 = 5000) -> u32, bool {
     guard stream.deadline_mono_ns > 0 else { return fallback_ms, true; }
     let rem_ms, ok = calc_remaining_deadline_ms(stream.deadline_mono_ns);
     guard ok else { return 0, false; }
@@ -772,7 +772,14 @@ inline fn apply_client_stream_server_settings(
         } else if sid == rfc::H2_SETTING_INITIAL_WINDOW_SIZE {
             guard sval <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
             let delta = (sval as i64) - conn.h2_peer_initial_window_size;
-            let next_sw = core::add_sat_i64(stream.stream_send_window, delta);
+            guard delta <= 0 || stream.stream_send_window <= rfc::H2_MAX_WINDOW_SIZE - delta else {
+                return false;
+            }
+            let next_sw = if delta < 0 && stream.stream_send_window < core::I64_MIN - delta {
+                core::I64_MIN
+            } else {
+                stream.stream_send_window + delta
+            };
             guard next_sw <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
             stream.stream_send_window = next_sw;
             conn.h2_peer_initial_window_size = sval;
@@ -929,7 +936,7 @@ inline fn dispatch_assembled_client_h2_headers(
     return push_cli_mux_decoded_hdr(stream.hpack_idx, target_sid, hdr_flags, pseudo, hdrs);
 }
 
-inline fn process_client_h2_headers_or_cont(
+fn process_client_h2_headers_or_cont(
     hdr:     const http2::FrameHeader&,
     payload: const u8[:],
     dec_dt:  http2::DynamicTable&,
@@ -1049,7 +1056,7 @@ inline fn drain_queued_cli_mux_headers(stream: ClientStream&, initial_only: bool
     return true;
 }
 
-inline fn drain_buffered_client_h2_frames(
+fn drain_buffered_client_h2_frames(
     conn:   net::PooledConnection&,
     enc_dt: http2::DynamicTable&,
     dec_dt: http2::DynamicTable&,
@@ -1134,7 +1141,7 @@ fn open_client_stream(
         guard grpc_internal::is_compressed_grpc_encoding(comp_enc) else { return false; }
     }
 
-    var deadline_mono_ns: u64 = 0;
+    var deadline_mono_ns = 0 as u64;
     if cfg.timeout_ms > 0 {
         let base_ns = core::as_nanos(core::monotonic_now());
         deadline_mono_ns = core::add_sat_u64(base_ns, core::mul_sat_u64(cfg.timeout_ms, 1000000));
@@ -1352,8 +1359,16 @@ inline fn send_client_stream_lpm_chunks(
             if is_client_stream_deadline_exceeded(stream) { stream.status = StatusCode.DeadlineExceeded; }
             return false;
         }
-        stream.stream_send_window = core::sub_sat_i64(stream.stream_send_window, chunk);
-        conn.h2_peer_conn_send_window = core::sub_sat_i64(conn.h2_peer_conn_send_window, chunk);
+        stream.stream_send_window = if chunk < stream.stream_send_window {
+            stream.stream_send_window - chunk
+        } else {
+            0
+        };
+        conn.h2_peer_conn_send_window = if chunk < conn.h2_peer_conn_send_window {
+            conn.h2_peer_conn_send_window - chunk
+        } else {
+            0
+        };
         off += chunk;
     }
     return true;

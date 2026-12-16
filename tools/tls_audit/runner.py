@@ -216,6 +216,8 @@ def build_client_hello(
         supported_versions = [0x0304]
     if sig_algs is None:
         sig_algs = [0x0807, 0x0403, 0x0804]
+    if alpn is None:
+        alpn = [b"http/1.1"]
 
     exts = bytearray()
     if sni:

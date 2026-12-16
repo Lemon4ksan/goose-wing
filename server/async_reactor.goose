@@ -59,6 +59,7 @@ root struct AsyncServerReactor {
     ws_in_use:             bool[>..]                               = [],
     free_ws:               i32[>..<]                               = [],
     ws_pending_conns:      i32[>..]                                = [],
+    http_pending_conns:    i32[>..]                                = [],
     parked:                server_internal::ParkedHttpRequest[>..] = [],
     free_parked:           i32[>..<]                               = [],
     tx_scratch:            u8[..65536]                             = [],
@@ -163,8 +164,10 @@ fn async_reactor_step<App>(
     reactor.cur_now_ns = now_ns;
     server_internal::sweep_async_reactor_timeouts(host, server, reactor, now_ns);
     server_internal::drain_async_ws_continuations(host, server, reactor, app);
+    server_internal::drain_async_http_continuations(host, server, reactor, app);
     server_internal::emit_app_pump(host, app);
-    let eff_tmo = if reactor.ws_pending_conns.len > 0 { 0 } else { timeout_ms };
+    let has_cont = reactor.ws_pending_conns.len > 0 || reactor.http_pending_conns.len > 0;
+    let eff_tmo = if has_cont { 0 } else { timeout_ms };
     return net::link_poll_dispatch_ctx(host, reactor, server, app, eff_tmo, now_ns);
 }
 

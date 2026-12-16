@@ -238,12 +238,13 @@ inline fn collect_raw_non_dot_segments(
     seg_offs:  u16[..64]&,
     seg_lens:  u16[..64]&,
 ) -> bool {
+    let raw_n = clean_raw.len;
     var cur: i64 = 0;
-    while cur < clean_raw.len {
-        while cur < clean_raw.len && clean_raw[cur] == '/' { cur += 1; }
-        guard cur < clean_raw.len else { break; }
+    while cur < raw_n {
+        while cur < raw_n && clean_raw[cur] == '/' { cur += 1; }
+        guard cur < raw_n else { break; }
         let seg_start = cur;
-        while cur < clean_raw.len && clean_raw[cur] != '/' { cur += 1; }
+        while cur < raw_n && clean_raw[cur] != '/' { cur += 1; }
         let seg = clean_raw[seg_start..cur];
         if seg == "." || seg.eq_ascii_fold("%2e") { continue; }
         if server_internal::is_dot_dot_segment(seg) {
@@ -263,12 +264,13 @@ inline fn collect_canon_seg_bounds(
     c_starts:   u16[..64]&,
     c_ends:     u16[..64]&,
 ) -> bool {
+    let canon_n = canon_path.len;
     var c_pos: i64 = 0;
-    while c_pos < canon_path.len {
-        while c_pos < canon_path.len && canon_path[c_pos] == '/' { c_pos += 1; }
-        guard c_pos < canon_path.len else { break; }
+    while c_pos < canon_n {
+        while c_pos < canon_n && canon_path[c_pos] == '/' { c_pos += 1; }
+        guard c_pos < canon_n else { break; }
         let cs = c_pos;
-        while c_pos < canon_path.len && canon_path[c_pos] != '/' { c_pos += 1; }
+        while c_pos < canon_n && canon_path[c_pos] != '/' { c_pos += 1; }
         guard c_starts.try_push(cs as u16) && c_ends.try_push(c_pos as u16) else { return false; }
     }
     return true;

@@ -90,32 +90,38 @@ struct H1WsUpgradeHandoff {
 
 // ---- Server Connection Session -------------------------------------------
 
+const MAX_H2_SERVER_STREAMS: i64 = 128;
+
+var g_h2_srv_streams:     H2ServerStream[>..] = [];
+var g_h2_srv_stream_free: i32[>..<]           = [];
+
 struct H2ServerSession {
-    conn:                         http2::Connection     = http2::Connection { .. },
-    hpack_enc:                    http2::DynamicTable   = http2::DynamicTable { .. },
-    streams:                      H2ServerStream[..128] = [],
-    preface_handled:              bool                  = false,
-    awaiting_h2c_preface:         bool                  = false,
-    server_settings_sent:         bool                  = false,
-    client_settings_acked:        bool                  = false,
-    pending_settings_ack:         bool                  = false,
-    pending_dyn_size_update:      bool                  = false,
-    pending_min_dyn_size:         u64                   = 4096,
-    min_pending_max_size:         i64                   = 4096,
-    server_name:                  u8[..64]              = "goose-wing/1.0",
-    header_accumulator:           u8[..16384]           = [],
-    header_accum_stream_id:       u32                   = 0,
-    header_accum_rejected_err:    u32                   = 0,
-    header_accum_end_stream:      bool                  = false,
-    header_accum_is_trailer:      bool                  = false,
-    tls_sni:                      u8[..255]             = [],
-    is_tls_conn:                  bool                  = false,
-    sni_registry:                 server::SniRegistry   = server::SniRegistry { .. },
-    ws_handoff:                   H1WsUpgradeHandoff    = H1WsUpgradeHandoff { .. },
-    proxy_done:                   bool                  = false,
-    proxy_prefix_end:             i64                   = 0,
-    proxy_ip:                     u8[..64]              = [],
-    defer_ingress_window_updates: bool                  = false,
+    conn:                         http2::Connection   = http2::Connection { .. },
+    hpack_enc:                    http2::DynamicTable = http2::DynamicTable { .. },
+    stream_slots:                 i32[..128]          = [],
+    preface_handled:              bool                = false,
+    awaiting_h2c_preface:         bool                = false,
+    server_settings_sent:         bool                = false,
+    client_settings_acked:        bool                = false,
+    pending_settings_ack:         bool                = false,
+    pending_dyn_size_update:      bool                = false,
+    pending_min_dyn_size:         u64                 = 4096,
+    min_pending_max_size:         i64                 = 4096,
+    server_name:                  u8[..64]            = "goose-wing/1.0",
+    header_accumulator:           u8[..16384]         = [],
+    header_accum_stream_id:       u32                 = 0,
+    header_accum_rejected_err:    u32                 = 0,
+    header_accum_end_stream:      bool                = false,
+    header_accum_is_trailer:      bool                = false,
+    tls_sni:                      u8[..255]           = [],
+    is_tls_conn:                  bool                = false,
+    sni_registry:                 server::SniRegistry = server::SniRegistry { .. },
+    ws_handoff:                   H1WsUpgradeHandoff  = H1WsUpgradeHandoff { .. },
+    proxy_done:                   bool                = false,
+    proxy_prefix_end:             i64                 = 0,
+    proxy_ip:                     u8[..64]            = [],
+    defer_ingress_window_updates: bool                = false,
+    h1_mode_locked:               bool                = false,
 }
 
 fn flush_server_control_frames(sess: H2ServerSession&) {
@@ -150,18 +156,123 @@ fn new_h2_server_session(
     return sess;
 }
 
+inline fn reset_h2_stream_entry(st: H2ServerStream&, stream_id: u32, active: bool) {
+    st.stream_id = stream_id;
+    st.phase = if active { H2StreamPhase.Open } else { H2StreamPhase.Idle };
+    st.active = active;
+    st.headers_received = false;
+    st.body_received = false;
+    st.headers_sent = false;
+    st.response_sent = false;
+    st.pending_has_trailers = false;
+    st.pending_async = false;
+    st.declared_content_length = -1;
+    st.unclaimed_local_window = 0;
+    st.spill_slab_idx = -1;
+    st.spill_tail_idx = -1;
+    st.body_bytes_len = 0;
+    st.slab_lease_deadline_ns = 0;
+    st.method.clear();
+    st.path.clear();
+    st.scheme.clear();
+    st.authority.clear();
+    st.headers.clear();
+    st.trailers.clear();
+    st.body.clear();
+}
+
+inline fn h2_stream_pool_idx(sess: const H2ServerSession&, local_idx: i64) -> i64 {
+    guard local_idx >= 0 && local_idx < sess.stream_slots.len else { return -1; }
+    let p_idx = sess.stream_slots[local_idx] as i64;
+    guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { return -1; }
+    return p_idx;
+}
+
+inline fn alloc_h2_stream_pool_slot(stream_id: u32) -> i32 {
+    if g_h2_srv_stream_free.len > 0 {
+        let p_idx = g_h2_srv_stream_free.pop() as i64;
+        if p_idx >= 0 && p_idx < g_h2_srv_streams.len {
+            reset_h2_stream_entry(g_h2_srv_streams[p_idx], stream_id, true);
+            return p_idx as i32;
+        }
+    }
+    g_h2_srv_streams.push(H2ServerStream {
+        stream_id: stream_id,
+        phase:     H2StreamPhase.Open,
+        active:    true,
+        ..
+    });
+    return (g_h2_srv_streams.len - 1) as i32;
+}
+
+inline fn release_h2_stream_pool_slot(pool_idx: i32) {
+    let p_idx = pool_idx as i64;
+    guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { return; }
+    guard g_h2_srv_streams[p_idx].active else { return; }
+    reset_h2_stream_entry(g_h2_srv_streams[p_idx], 0, false);
+    g_h2_srv_stream_free.push(pool_idx);
+}
+
+inline fn detach_h2_stream_at(sess: H2ServerSession&, local_idx: i64) {
+    guard local_idx >= 0 && local_idx < sess.stream_slots.len else { return; }
+    let p_idx = sess.stream_slots[local_idx];
+    sess.stream_slots[local_idx] = -1;
+    release_h2_stream_pool_slot(p_idx);
+}
+
+fn release_all_h2_session_streams(sess: H2ServerSession&) {
+    for i in sess.stream_slots.len {
+        detach_h2_stream_at(sess, i);
+    }
+    sess.stream_slots.clear();
+}
+
 fn reset_h2_server_session_inplace(
     sess:            H2ServerSession&,
     server_name_str: const u8[:] = "goose-wing/1.0",
     now_ms:          u64         = 0,
     max_streams:     u32         = 100,
 ) {
-    sess = new_h2_server_session(server_name_str, now_ms, max_streams);
+    release_all_h2_session_streams(sess);
+    sess.conn = http2::new_h2_connection(now_ms);
+    sess.conn.is_server = true;
+    sess.conn.enable_push = false;
+    sess.conn.max_concurrent_streams = min(max(max_streams, 1), MAX_H2_SERVER_STREAMS as u32);
+    sess.conn.local_initial_window_size = H2_SERVER_INITIAL_STREAM_WINDOW;
+    sess.conn.max_header_list_size = 16384;
+    sess.hpack_enc = http2::new_dynamic_table(rfc::HPACK_DEFAULT_MAX_DYN_SIZE);
+    sess.preface_handled = false;
+    sess.awaiting_h2c_preface = false;
+    sess.server_settings_sent = false;
+    sess.client_settings_acked = false;
+    sess.pending_settings_ack = false;
+    sess.pending_dyn_size_update = false;
+    sess.pending_min_dyn_size = rfc::HPACK_DEFAULT_MAX_DYN_SIZE;
+    sess.min_pending_max_size = rfc::HPACK_DEFAULT_MAX_DYN_SIZE as i64;
+    let srv_name = if server_name_str.len > 64 { server_name_str[..64] } else { server_name_str };
+    let _ = sess.server_name.try_set(srv_name);
+    sess.header_accumulator.clear();
+    sess.header_accum_stream_id = 0;
+    sess.header_accum_rejected_err = 0;
+    sess.header_accum_end_stream = false;
+    sess.header_accum_is_trailer = false;
+    sess.tls_sni.clear();
+    sess.is_tls_conn = false;
+    sess.sni_registry = server::SniRegistry { .. };
+    sess.ws_handoff = H1WsUpgradeHandoff { .. };
+    sess.proxy_done = false;
+    sess.proxy_prefix_end = 0;
+    sess.proxy_ip.clear();
+    sess.h1_mode_locked = false;
+    sess.defer_ingress_window_updates = false;
 }
 
 // Finds an active server stream slot by `target_stream_id`, returning its index or `-1`.
 fn find_active_h2_stream_by_id(sess: const H2ServerSession&, target_stream_id: u32) -> i64 {
-    for &st, i in sess.streams {
+    for i in sess.stream_slots.len {
+        let p_idx = h2_stream_pool_idx(sess, i);
+        guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { continue; }
+        let st .= g_h2_srv_streams[p_idx];
         if st.active && st.stream_id == target_stream_id {
             return i;
         }
@@ -169,28 +280,31 @@ fn find_active_h2_stream_by_id(sess: const H2ServerSession&, target_stream_id: u
     return -1;
 }
 
-// Finds an active server stream slot or an empty slot for a new stream
+// Finds an active server stream slot or allocates a pooled stream for a new stream ID.
 fn find_or_alloc_stream(sess: H2ServerSession&, stream_id: u32) -> i32, bool {
     let existing = find_active_h2_stream_by_id(sess, stream_id);
     if existing >= 0 {
         return existing as i32, true;
     }
 
-    let new_st = H2ServerStream {
-        stream_id: stream_id,
-        phase:     H2StreamPhase.Open,
-        active:    true,
-        ..
-    };
-    for &st, i in sess.streams {
-        if !st.active {
-            st = new_st;
+    let slot_count = sess.stream_slots.len;
+    for i in slot_count {
+        guard i < sess.stream_slots.len else { break; }
+        if sess.stream_slots[i] < 0 {
+            let pool_idx = alloc_h2_stream_pool_slot(stream_id);
+            guard i < sess.stream_slots.len else {
+                release_h2_stream_pool_slot(pool_idx);
+                return -1, false;
+            }
+            sess.stream_slots[i] = pool_idx;
             return i as i32, true;
         }
     }
 
-    if sess.streams.try_push(new_st) {
-        return (sess.streams.len - 1) as i32, true;
+    if sess.stream_slots.len < sess.stream_slots.cap {
+        let pool_idx = alloc_h2_stream_pool_slot(stream_id);
+        let _ = sess.stream_slots.try_push(pool_idx);
+        return (sess.stream_slots.len - 1) as i32, true;
     }
 
     return -1, false;
@@ -198,9 +312,7 @@ fn find_or_alloc_stream(sess: H2ServerSession&, stream_id: u32) -> i32, bool {
 
 // ---- Protocol Frame Serialization Helpers --------------------------------
 
-inline fn wire_out_has_space(out: const u8[>..]&, need: i64) -> bool {
-    let _ = out;
-    let _ = need;
+inline fn wire_out_has_space(_out: const u8[>..]&, _need: i64) -> bool {
     return true;
 }
 
@@ -397,8 +509,9 @@ inline fn emit_headers_frame_payload<B>(
     if first_len > 0 {
         out.append(hpack_block[..first_len]);
     }
+    let block_n = hpack_block.len;
     var off = first_len;
-    while off >= 0 && off < hpack_block.len {
+    while off >= 0 && off < block_n {
         let take = min(hpack_block.len - off, chunk_cap);
         let next_off = off + take;
         guard take >= 0 && next_off >= off && next_off <= hpack_block.len else { break; }
@@ -415,9 +528,7 @@ inline fn emit_headers_frame_payload<B>(
     }
 }
 
-// Encodes HTTP/2 Response HEADERS (and CONTINUATION frames if > peer_max_frame_size) using HPACK,
-// returning false without emitting when `out` lacks capacity.
-fn try_emit_response_headers<B>(
+fn try_emit_response_headers_slow<B>(
     sess:       H2ServerSession&,
     stream_id:  u32,
     res:        const http::Response&,
@@ -448,6 +559,24 @@ fn try_emit_response_headers<B>(
     return true;
 }
 
+// Encodes HTTP/2 Response HEADERS (and CONTINUATION frames if > peer_max_frame_size) using HPACK,
+// returning false without emitting when `out` lacks capacity.
+fn try_emit_response_headers<B>(
+    sess:       H2ServerSession&,
+    stream_id:  u32,
+    res:        const http::Response&,
+    end_stream: bool,
+    out:        B&,
+) -> bool {
+    if wire_out_has_space(out, 4118) && res.headers.raw_buf.len <= 2048 && res.headers.entries.len <= 32 {
+        var small_hpack: u8[..4096] = [];
+        guard encode_h2_response_headers_block(sess, res, small_hpack) else { return false; }
+        emit_headers_frame_payload(stream_id, small_hpack[..], sess.conn.peer_max_frame_size, end_stream, out);
+        return true;
+    }
+    return try_emit_response_headers_slow(sess, stream_id, res, end_stream, out);
+}
+
 inline fn deduct_send_windows(
     conn:     http2::Connection&,
     c_idx:    i64,
@@ -461,8 +590,7 @@ inline fn deduct_send_windows(
     }
 }
 
-inline fn calc_wire_out_avail_payload(out: const u8[>..]&) -> i64 {
-    let _ = out;
+inline fn calc_wire_out_avail_payload(_out: const u8[>..]&) -> i64 {
     return 1048576;
 }
 
@@ -486,7 +614,7 @@ fn emit_one_data_frame<B>(
     guard avail_payload > 0 else { return 0; }
     let eff_limit = min(limit, avail_payload);
     let chunk_size = min(rem.len, min(eff_limit, quota));
-    guard chunk_size > 0 else { return 0; }
+    guard chunk_size > 0 && chunk_size <= rem.len else { return 0; }
     let is_last = (chunk_size == rem.len);
     let flags: u8 = if is_last && end_stream { rfc::H2_FLAG_END_STREAM } else { 0 };
     let hdr = http2::FrameHeader {
@@ -717,20 +845,26 @@ fn terminate_server_stream(
         sess.header_accumulator.clear();
     }
     let s_idx = find_active_h2_stream_by_id(sess, stream_id);
-    if s_idx >= 0 && s_idx < sess.streams.len {
-        let st .= sess.streams[s_idx];
+    let p_idx = h2_stream_pool_idx(sess, s_idx);
+    if p_idx >= 0 && p_idx < g_h2_srv_streams.len {
+        let st .= g_h2_srv_streams[p_idx];
         if st.spill_slab_idx >= 0 {
             release_spill_slab_chain(pipeline.slab_pool, st.spill_slab_idx);
         }
-        st = H2ServerStream { .. };
+        detach_h2_stream_at(sess, s_idx);
     }
 }
 
 fn cleanup_h2_server_session(sess: H2ServerSession&, pipeline: server::ServerPipelineConfig&) {
-    for &st in sess.streams {
-        if st.active && st.spill_slab_idx >= 0 {
-            release_spill_slab_chain(pipeline.slab_pool, st.spill_slab_idx);
+    for i in sess.stream_slots.len {
+        let p_idx = h2_stream_pool_idx(sess, i);
+        if p_idx >= 0 && p_idx < g_h2_srv_streams.len {
+            let st .= g_h2_srv_streams[p_idx];
+            if st.active && st.spill_slab_idx >= 0 {
+                release_spill_slab_chain(pipeline.slab_pool, st.spill_slab_idx);
+            }
         }
-        st = H2ServerStream { .. };
+        detach_h2_stream_at(sess, i);
     }
+    sess.stream_slots.clear();
 }

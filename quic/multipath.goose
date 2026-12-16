@@ -562,17 +562,10 @@ fn mp_record_path_tx_packet(
         slot.tx_phase_lowest_pn = pn;
         slot.tx_has_phase_lowest_pn = true;
     }
-    let was_empty = slot.tx_sent_packets.len == 0;
+    let first_sent = !slot.tx_has_sent;
     slot.tx_has_sent = true;
-    if pn > slot.tx_largest_sent_pn || was_empty {
+    if pn > slot.tx_largest_sent_pn || first_sent {
         slot.tx_largest_sent_pn = pn;
-    }
-    if slot.tx_sent_packets.len >= slot.tx_sent_packets.cap && slot.tx_sent_packets.len > 0 {
-        let ev = slot.tx_sent_packets[0];
-        if ev.in_flight {
-            slot.bytes_in_flight = core::sub_sat_u64(slot.bytes_in_flight, ev.size_bytes);
-        }
-        quic_internal::quic_shift_remove_at(slot.tx_sent_packets, 0);
     }
     let meta = SentPacketMeta {
         pn:            pn,
@@ -582,7 +575,8 @@ fn mp_record_path_tx_packet(
         in_flight:     ack_eliciting,
         ..
     };
-    if slot.tx_sent_packets.try_push(meta) && ack_eliciting {
+    let _ = slot.tx_sent_packets.try_push(meta);
+    if ack_eliciting {
         slot.bytes_in_flight = core::add_sat_u64(slot.bytes_in_flight, size_bytes);
     }
 }
@@ -639,7 +633,11 @@ fn mp_match_ack_ranges_in_path(
         }
     }
     slot.tx_sent_packets.resize(write_idx, SentPacketMeta { .. });
-    slot.bytes_in_flight = rem_in_flight;
+    if write_idx == 0 && slot.tx_has_sent && slot.tx_largest_acked_pn >= slot.tx_largest_sent_pn {
+        slot.bytes_in_flight = 0;
+    } else {
+        slot.bytes_in_flight = max(core::sub_sat_u64(slot.bytes_in_flight, out_acked), rem_in_flight);
+    }
     return any_ack_el;
 }
 
@@ -675,6 +673,7 @@ fn mp_detect_lost_path_packets(slot: QuicMpPathSlot&, now_us: u64) -> bool {
     let lost_send_time = core::sub_sat_u64(now_us, loss_delay);
     var write_idx: i64 = 0;
     var rem_in_flight = 0 as u64;
+    var lost_in_flight = 0 as u64;
     var any_lost = false;
     for i in slot.tx_sent_packets.len {
         let pkt = slot.tx_sent_packets[i];
@@ -682,6 +681,10 @@ fn mp_detect_lost_path_packets(slot: QuicMpPathSlot&, now_us: u64) -> bool {
         let time_thresh = now_us > 0 && pkt.time_sent_us <= lost_send_time;
         if pkt_thresh || time_thresh {
             any_lost = true;
+            if pkt.in_flight {
+                let rem_cap = core::U64_MAX - lost_in_flight;
+                lost_in_flight = if pkt.size_bytes > rem_cap { core::U64_MAX } else { lost_in_flight + pkt.size_bytes };
+            }
             continue;
         }
         let inc = if pkt.in_flight { pkt.size_bytes } else { 0 };
@@ -693,10 +696,14 @@ fn mp_detect_lost_path_packets(slot: QuicMpPathSlot&, now_us: u64) -> bool {
         write_idx += 1;
     }
     slot.tx_sent_packets.resize(write_idx, SentPacketMeta { .. });
-    slot.bytes_in_flight = rem_in_flight;
+    if write_idx == 0 && slot.tx_has_sent && slot.tx_largest_acked_pn >= slot.tx_largest_sent_pn {
+        slot.bytes_in_flight = 0;
+    } else {
+        slot.bytes_in_flight = max(core::sub_sat_u64(slot.bytes_in_flight, lost_in_flight), rem_in_flight);
+    }
     if any_lost {
         let reduced = core::mul_sat_u64(slot.cwnd_bytes, 7) / 10;
-        slot.cwnd_bytes = max(reduced, 2400);
+        slot.cwnd_bytes = max(reduced, QUIC_MP_MIN_CWND);
     }
     return any_lost;
 }
@@ -707,7 +714,7 @@ fn mp_apply_path_status(
     status:  QuicPathStatus,
     seq_no:  u64,
 ) -> bool {
-    let p_idx = mp_ensure_path_slot(mp, path_id);
+    let p_idx = mp_find_path_slot(mp, path_id);
     guard p_idx >= 0 && p_idx < mp.paths.len else { return false; }
     let slot .= mp.paths[p_idx];
     guard !mp_is_slot_abandoned(slot) else { return false; }

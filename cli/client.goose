@@ -447,7 +447,7 @@ fn stream_download_chunks_to_file(
                 return true, false;
             }
             append_flag = true;
-            out_bytes = core::add_sat_i64(out_bytes, n);
+            out_bytes = if out_bytes <= core::I64_MAX - n { out_bytes + n } else { core::I64_MAX };
             continue;
         }
         if st == client::ResponseStreamReadStatus.Eof {

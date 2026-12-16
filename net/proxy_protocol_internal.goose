@@ -366,7 +366,7 @@ inline fn pp2_write_u32_be<B>(out: B&, val: u32) -> bool {
 // Example:
 //   wire = [16B hdr | 4B src | 4B dst | 2B sport | 2B dport], payload_len = 12
 //   returns: 12, true
-inline fn parse_proxy_v2_inet4_addrs(
+fn parse_proxy_v2_inet4_addrs(
     wire:        const u8[:],
     payload_len: i64,
     is_local:    bool,
@@ -391,7 +391,7 @@ inline fn parse_proxy_v2_inet4_addrs(
 // Example:
 //   wire = [16B hdr | 16B src6 | 16B dst6 | 2B sport | 2B dport], payload_len = 36
 //   returns: 36, true
-inline fn parse_proxy_v2_inet6_addrs(
+fn parse_proxy_v2_inet6_addrs(
     wire:        const u8[:],
     payload_len: i64,
     is_local:    bool,

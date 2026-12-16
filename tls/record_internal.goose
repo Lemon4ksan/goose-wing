@@ -242,7 +242,11 @@ fn record_decrypt_prepared_inplace(
         core::secure_zeroize_slice(record_payload[..ct_len]);
         return 0, 0, alert, false;
     }
-    return plain.len, inner_type, tls::Alert.CloseNotify, true;
+    let plain_len = plain.len;
+    if plain_len >= 0 && plain_len < ct_len && ct_len <= record_payload.len {
+        core::secure_zeroize_slice(record_payload[plain_len..ct_len]);
+    }
+    return plain_len, inner_type, tls::Alert.CloseNotify, true;
 }
 
 // Decrypts a TLS 1.3 record using `aes_ctx` when valid for AES-GCM, falling back to key-slice dispatch.

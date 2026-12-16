@@ -18,6 +18,7 @@ import net.proxy;
 import net.happy_eyeballs;
 import net.tcp;
 import net.transport;
+import tls.x509;
 import wire.pipeline;
 import client.redirect;
 import client.client;
@@ -38,6 +39,7 @@ namespace net = wing_net;
 namespace realtime = wing_realtime;
 namespace rfc = wing_rfc;
 namespace security = wing_security;
+namespace tls = wing_tls;
 namespace wire = wing_wire;
 
 fn validate_mock_route_dns(
@@ -212,7 +214,7 @@ fn hash_tls_policy_for_pool(session: const client::Session&, eff_insecure_skip: 
     let h10 = core::hash_combine_u64(h9, core::wyhash64(session.tls_ca_file[..], 0));
     let h11 = core::hash_combine_u64(h10, core::wyhash64(session.tls_crl_file[..], 0));
     let h12 = core::hash_combine_u64(h11, core::wyhash64(session.tls_alpn[..], 0));
-    return core::hash_combine_u64(h12, session.trust_store.anchors.len as u64);
+    return core::hash_combine_u64(h12, tls::trust_store_policy_hash(session.trust_store));
 }
 
 fn hash_socket_auth_binding(session: const client::Session&, headers: const http::HeaderMap&) -> u64 {
@@ -266,7 +268,7 @@ fn build_live_hop_pool_key(
     let has_mtls_or_ca = session.tls_client_cert_file.len > 0
         || session.tls_client_key_file.len > 0
         || session.tls_ca_file.len > 0
-        || session.trust_store.anchors.len > 0
+        || tls::trust_store_len(session.trust_store) > 0
         || !session.tls_use_system_roots;
     let host_is_hsts = is_https && session.enable_hsts && session.hsts.is_hsts_host(host_str, now_sec);
     let eff_insecure_skip = is_https && session.insecure_skip_verify && !host_is_hsts;
@@ -438,7 +440,7 @@ fn race_h3_and_tcp_until_winner(
         return false, -1, win_ip;
     }
     defer net::epoll_close(race_ep);
-    guard h3_slot >= 0 && h3_slot < H3_QUIC_POOL_CAP else {
+    guard h3_slot >= 0 && h3_slot < g_h3_ep_pool.len else {
         if tcp_fd > 0 { net::fd_close(tcp_fd); }
         return false, -1, win_ip;
     }
@@ -449,8 +451,10 @@ fn race_h3_and_tcp_until_winner(
     let deadline_ns = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(eff_tmo_ms, 1000000));
     var active_tcp = tcp_st == 1 && tcp_fd > 0;
     loop {
-        guard core::sim_now_ns() < deadline_ns else { break; }
-        let step_dl = min(deadline_ns, core::add_sat_i64(core::sim_now_ns(), 50000000));
+        let now_ns = core::sim_now_ns();
+        guard now_ns < deadline_ns else { break; }
+        let slice_dl = if now_ns <= core::I64_MAX - 50000000 { now_ns + 50000000 } else { core::I64_MAX };
+        let step_dl = min(deadline_ns, slice_dl);
         let h3_est, h3_fail = h3_ep_drive_handshake_until(h3_slot, step_dl);
         if h3_est {
             if active_tcp && tcp_fd > 0 { net::fd_close(tcp_fd); }
@@ -458,7 +462,8 @@ fn race_h3_and_tcp_until_winner(
         }
         guard !h3_fail || active_tcp else { break; }
         guard active_tcp else { continue; }
-        let rem_ns = core::sub_sat_i64(deadline_ns, core::sim_now_ns());
+        let cur_ns = core::sim_now_ns();
+        let rem_ns = if deadline_ns > cur_ns { deadline_ns - cur_ns } else { 0 };
         guard rem_ns > 0 else { break; }
         let poll_ms = min(max(div_euclid(rem_ns, 1000000), 1), 50) as i32;
         let won_fd = poll_tcp_race_events(session, race_ep, tcp_fd, cand.ip[..], active_tcp, win_ip, poll_ms);

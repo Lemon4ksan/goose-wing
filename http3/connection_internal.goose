@@ -276,7 +276,7 @@ inline fn check_control_frame_header_bounds(conn: http3::Connection&, hdr: const
 // Example:
 //   ctrl_stage = SkipUnknownPayload, ctrl_remaining = 4, buf = "abcd", offset = 0
 //   returns: (H3_ERR_NO_ERROR, false), offset = 4
-inline fn step_peer_control_payload(conn: http3::Connection&, buf: const u8[:], offset: i64&) -> u64, bool {
+fn step_peer_control_payload(conn: http3::Connection&, buf: const u8[:], offset: i64&) -> u64, bool {
     let cur = offset;
     guard cur >= 0 && cur <= buf.len else {
         return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;

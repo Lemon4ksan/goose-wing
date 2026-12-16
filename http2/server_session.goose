@@ -273,7 +273,10 @@ fn clear_stream_tx_queue(slot: H2EdgeSlot&, s_idx: i32) {
     while cur >= 0 {
         if cur >= 0 && cur < g_h2_edge_tx_chunks.len {
             let blen = g_h2_edge_tx_chunks[cur].buf.len;
-            dropped = core::add_sat_i64(dropped, core::sub_sat_i64(blen, off));
+            if off >= 0 && off < blen {
+                let rem = blen - off;
+                dropped = if dropped <= core::I64_MAX - rem { dropped + rem } else { core::I64_MAX };
+            }
         }
         off = 0;
         free_edge_tx_chunk(cur);
@@ -1052,9 +1055,14 @@ fn apply_local_initial_window_size(conn: Connection&, new_win: i64) {
     let delta = new_win - conn.local_initial_window_size;
     conn.local_initial_window_size = new_win;
     if delta == 0 { return; }
+    let sat_bound = if delta > 0 { core::I64_MAX - delta } else { core::I64_MIN - delta };
     for &st in conn.streams {
         if st.active && (st.state == StreamState.Open || st.state == StreamState.HalfClosedLocal) {
-            st.recv_window = core::add_sat_i64(st.recv_window, delta);
+            if delta > 0 {
+                st.recv_window = if st.recv_window > sat_bound { core::I64_MAX } else { st.recv_window + delta };
+            } else {
+                st.recv_window = if st.recv_window < sat_bound { core::I64_MIN } else { st.recv_window + delta };
+            }
         }
     }
 }
@@ -2425,9 +2433,10 @@ fn emit_spanned_tx_chunks(slot: H2EdgeSlot&, s_idx: i32, stream_id: u32, allowed
         guard c_idx >= 0 && c_idx < g_h2_edge_tx_chunks.len else { break; }
         let cur .= g_h2_edge_tx_chunks[c_idx];
         let cur_off = slot.stream_tx_off[s_idx];
-        let take = min(left, core::sub_sat_i64(cur.buf.len, cur_off));
+        guard cur_off >= 0 && cur_off < cur.buf.len else { break; }
+        let take = min(left, cur.buf.len - cur_off);
         let end_off = cur_off + take;
-        guard cur_off >= 0 && take > 0 && end_off >= cur_off && end_off <= cur.buf.len else { break; }
+        guard take > 0 && end_off >= cur_off && end_off <= cur.buf.len else { break; }
         g_h2_edge_tx_scratch.append(cur.buf[cur_off..end_off]);
         left -= take;
         finalize_tx_chunk_advance(slot, s_idx, end_off, cur.buf.len);
@@ -2458,10 +2467,12 @@ fn emit_scheduled_stream_bytes(slot: H2EdgeSlot&, s_idx: i32, stream_id: u32, al
 fn flush_edge_scheduled_writes(slot: H2EdgeSlot&) -> i64 {
     guard !slot.conn_failed && slot.queued_tx_bytes > 0 else { return 0; }
     let min_needed = H2_EDGE_CTRL_HEADROOM + rfc::H2_FRAME_HEADER_LEN;
+    guard slot.wire_out.cap > min_needed else { return 0; }
+    let wire_limit = slot.wire_out.cap - min_needed;
     var total_flushed: i64 = 0;
     while slot.queued_tx_bytes > 0 {
-        let avail_wire = core::sub_sat_i64(slot.wire_out.cap, core::add_sat_i64(slot.wire_out.len, min_needed));
-        guard avail_wire > 0 else { break; }
+        guard slot.wire_out.len < wire_limit else { break; }
+        let avail_wire = wire_limit - slot.wire_out.len;
         let max_chunk = min(avail_wire as u32, slot.conn.peer_max_frame_size);
         let sid, allowed, ok = schedule_next_write(slot.conn, max_chunk);
         guard ok && allowed > 0 else { break; }
@@ -2469,8 +2480,8 @@ fn flush_edge_scheduled_writes(slot: H2EdgeSlot&) -> i64 {
         guard found else { break; }
         let written = emit_scheduled_stream_bytes(slot, s_idx, sid, allowed);
         guard written > 0 else { break; }
-        slot.queued_tx_bytes = core::sub_sat_i64(slot.queued_tx_bytes, written);
-        total_flushed = core::add_sat_i64(total_flushed, written);
+        slot.queued_tx_bytes = if written < slot.queued_tx_bytes { slot.queued_tx_bytes - written } else { 0 };
+        total_flushed += written;
     }
     return total_flushed;
 }
@@ -2533,8 +2544,9 @@ fn queue_stream_tx_chunks(
         }
         return 0, true;
     }
+    let data_n = data.len;
     var off: i64 = 0;
-    while off >= 0 && off < data.len {
+    while off >= 0 && off < data_n {
         let take = min(data.len - off, H2_EDGE_EV_DATA_CAP);
         let end_off = off + take;
         guard take > 0 && end_off >= off && end_off <= data.len else { break; }

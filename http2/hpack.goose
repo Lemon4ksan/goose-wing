@@ -979,7 +979,7 @@ const MAX_POOLED_HPACK_SLOTS: i64 = 4096;
 
 var g_hpack_slots:      PooledHpackState[>..] = [];
 var g_hpack_slots_busy: bool                  = false;
-var g_hpack_next_gen:   u64                   = 0;
+var g_hpack_next_gen = 0 as u64;
 
 fn ensure_and_get_hpack_slot(slot_idx: i32) -> PooledHpackState& {
     assert(slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS);

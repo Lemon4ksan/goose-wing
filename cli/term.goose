@@ -234,7 +234,7 @@ fn append_us_as_seconds<B>(us: i64, out: B&) {
     let frac = clamped % 1000000;
     secs.format_u64_dec(out);
     out.push('.');
-    var div: u64 = 100000;
+    var div = 100000 as u64;
     while div > 0 {
         let d = ((frac / div) % 10) as u8;
         out.push(('0' + d) as u8);

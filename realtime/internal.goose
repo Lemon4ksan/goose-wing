@@ -457,7 +457,8 @@ fn validate_incomplete_ws_frame_utf8<B, F>(
         return false;
     }
     var chunk: u8[512] = [0; 512];
-    while pos >= 0 && pos < partial_raw.len {
+    let raw_n = partial_raw.len;
+    while pos >= 0 && pos < raw_n {
         let rem = partial_raw[pos..];
         let take = min(rem.len, chunk.len);
         guard take > 0 && take <= rem.len && take <= chunk.len else { break; }
@@ -621,8 +622,9 @@ fn flush_ws_transport(tr: net::Transport, wire: const u8[:], timeout_ms: u32 = 2
     guard wire.len > 0 && net::is_connected(tr) else { return true; }
     var off: i64 = 0;
     var last_progress = core::monotonic_now();
+    let wire_n = wire.len;
     let lim_ms = max(timeout_ms as i64, 1);
-    while off < wire.len {
+    while off < wire_n {
         let n = tr.send(wire[off..]);
         if n > 0 && n <= wire.len - off {
             off += n;

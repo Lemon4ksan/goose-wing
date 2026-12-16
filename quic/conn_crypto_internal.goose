@@ -27,6 +27,12 @@ namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 namespace tls_internal = wing_tls_internal;
 
+inline fn is_supported_quic_cipher_suite(cipher_suite: u16) -> bool {
+    return cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256
+        || cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384
+        || cipher_suite == rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256;
+}
+
 // Derives AEAD key, IV, and Header Protection key from `secret` and installs them into `space`
 // (RFC 9001 Section 5.1, RFC 9369 Section 3.3.2).
 fn quic_derive_and_install_keys(
@@ -37,7 +43,7 @@ fn quic_derive_and_install_keys(
     keep_app_secret: bool,
 ) -> bool {
     let prefix = rfc::quic_hkdf_label_prefix(version);
-    guard prefix.len > 0 else { return false; }
+    guard prefix.len > 0 && is_supported_quic_cipher_suite(cipher_suite) else { return false; }
 
     let is_sha384 = cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384;
     let hash_id = if is_sha384 { tls_internal::HASH_SHA384 } else { tls_internal::HASH_SHA256 };
@@ -56,7 +62,8 @@ fn quic_derive_and_install_keys(
     var aead_key: u8[32] = [0; 32];
     defer core::secure_zeroize_32(aead_key);
     var aead_iv: u8[12] = [0; 12];
-    var hp_key:  u8[32] = [0; 32];
+    defer core::secure_zeroize_slice(aead_iv[..]);
+    var hp_key: u8[32] = [0; 32];
     defer core::secure_zeroize_32(hp_key);
 
     let klen_i = key_len as i64;
@@ -131,7 +138,7 @@ fn quic_derive_next_key_update(
     next_iv:      u8[..12]&,
 ) -> bool {
     let prefix = rfc::quic_hkdf_label_prefix(version);
-    guard prefix.len > 0 else { return false; }
+    guard prefix.len > 0 && is_supported_quic_cipher_suite(cipher_suite) else { return false; }
 
     let is_sha384 = cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384;
     let hash_id = if is_sha384 { tls_internal::HASH_SHA384 } else { tls_internal::HASH_SHA256 };
@@ -159,6 +166,7 @@ fn quic_derive_next_key_update(
     guard ok_iv else {
         core::secure_zeroize_slice(next_secret[..]);
         core::secure_zeroize_slice(next_key[..]);
+        core::secure_zeroize_slice(next_iv[..]);
         next_secret.clear();
         next_key.clear();
         next_iv.clear();
@@ -197,6 +205,7 @@ inline fn quic_commit_space_key_update(
     space.key_phase = !space.key_phase;
     space.phase_lowest_pn = 0;
     space.has_phase_lowest_pn = false;
+    space.phase_ack_confirmed = false;
     space.key_update_count = core::add_sat_u64(space.key_update_count, 1);
     space.aead_encrypted_packets = 0;
     return true;
@@ -217,6 +226,7 @@ inline fn quic_commit_cached_next_keys(space: quic::PnSpaceState&) -> bool {
     space.key_phase = !space.key_phase;
     space.phase_lowest_pn = 0;
     space.has_phase_lowest_pn = false;
+    space.phase_ack_confirmed = false;
     space.key_update_count = core::add_sat_u64(space.key_update_count, 1);
     space.aead_encrypted_packets = 0;
     return true;
@@ -229,6 +239,7 @@ fn quic_ratchet_space_keys(space: quic::PnSpaceState&, version: u32) -> bool {
     var next_key: u8[..32] = [];
     defer core::secure_zeroize_slice(next_key[..]);
     var next_iv: u8[..12] = [];
+    defer core::secure_zeroize_slice(next_iv[..]);
     guard quic_derive_next_key_update(
         space.cipher_suite, version, space.traffic_secret[..], next_secret, next_key, next_iv,
     ) else {
@@ -635,7 +646,7 @@ fn verify_and_decrypt_zero_rtt_packet(
     let post_err = validate_decrypted_packet_bits(conn, hdr, unmasked_b0);
     guard post_err == 0 else {
         hdr = saved_hdr;
-        out_plaintext.clear();
+        zeroize_clear_buf(out_plaintext);
         return post_err, false;
     }
     // RFC 9001 Section 9.5 / RFC 9000 Section 12.3: Check duplicate PN only after AEAD authentication.
@@ -643,7 +654,7 @@ fn verify_and_decrypt_zero_rtt_packet(
         conn.app_space.recv_ranges, full_pn, conn.app_space.has_min_tracked_pn, conn.app_space.min_tracked_pn,
     ) {
         hdr = saved_hdr;
-        out_plaintext.clear();
+        zeroize_clear_buf(out_plaintext);
         return 0, false;
     }
     return 0, true;
@@ -699,7 +710,7 @@ fn try_peer_key_update_open(
     let post_err, ok_post = validate_post_decrypt_one_rtt(conn, hdr, unmasked_b0, path_id, full_pn, out_plaintext);
     guard ok_post else { return post_err, false; }
     guard quic_commit_cached_next_keys(conn.app_space) else {
-        out_plaintext.clear();
+        zeroize_clear_buf(out_plaintext);
         return rfc::QUIC_ERR_KEY_UPDATE_ERROR, false;
     }
     set_path_phase_highest_pn(conn, path_id, full_pn);
@@ -711,7 +722,7 @@ fn try_peer_key_update_open(
     if conn.tx_app_space.keys_installed && conn.tx_app_space.has_app_secret
         && conn.tx_app_space.key_phase != conn.app_space.key_phase {
         guard quic_ratchet_space_keys(conn.tx_app_space, conn.version) else {
-            out_plaintext.clear();
+            zeroize_clear_buf(out_plaintext);
             return rfc::QUIC_ERR_KEY_UPDATE_ERROR, false;
         }
         conn.tx_phase_confirmed = false;
@@ -797,11 +808,11 @@ fn validate_post_decrypt_one_rtt(
 ) -> u64, bool {
     let post_err = validate_decrypted_packet_bits(conn, hdr, unmasked_b0);
     guard post_err == 0 else {
-        out_plaintext.clear();
+        zeroize_clear_buf(out_plaintext);
         return post_err, false;
     }
     if is_path_pn_already_received(conn, path_id, full_pn) {
-        out_plaintext.clear();
+        zeroize_clear_buf(out_plaintext);
         return 0, false;
     }
     return 0, true;
@@ -908,13 +919,13 @@ fn decrypt_non_one_rtt_payload(
     }
     let post_err = validate_decrypted_packet_bits(conn, hdr, unmasked_b0);
     guard post_err == 0 else {
-        out_plaintext.clear();
+        zeroize_clear_buf(out_plaintext);
         return post_err, false;
     }
     if is_pn_already_received(
         space.recv_ranges, full_pn, space.has_min_tracked_pn, space.min_tracked_pn,
     ) {
-        out_plaintext.clear();
+        zeroize_clear_buf(out_plaintext);
         return 0, false;
     }
     return 0, true;
@@ -1026,6 +1037,13 @@ fn is_stateless_reset_datagram(conn: const quic::QuicConnection&, dgram: const u
     var matched = false;
     for i in conn.peer_reset_tokens.len {
         if core::ct_eq_bytes(tail, conn.peer_reset_tokens[i][..]) {
+            matched = true;
+        }
+    }
+    for i in conn.mp.paths.len {
+        let p .= conn.mp.paths[i];
+        if p.active && p.has_peer_dcid && !quic::mp_is_slot_abandoned(p)
+            && core::ct_eq_bytes(tail, p.peer_reset_token[..]) {
             matched = true;
         }
     }
@@ -1274,7 +1292,8 @@ fn verify_closing_datagram_authentic(conn: const quic::QuicConnection&, pkt: con
     var off:   i64         = 0;
     var plain: u8[..16384] = [];
     defer core::secure_zeroize_slice(plain[..]);
-    while off >= 0 && off < pkt.len {
+    let pkt_n = pkt.len;
+    while off >= 0 && off < pkt_n {
         let step_len, ok_pkt = verify_closing_single_packet(conn, pkt[off..], pkt.len, plain);
         if ok_pkt {
             return true;

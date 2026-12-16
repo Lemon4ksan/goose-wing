@@ -111,8 +111,7 @@ fn server_cork_write2(sc: ServerCork&, head: const u8[:], body: const u8[:]) -> 
 fn server_cork_write_response<Res>(sc: ServerCork&, res: const Res&, server_name: const u8[:]) -> i32 {
     guard sc.sock_fd > 0 else { return 0; }
     let is_empty_status = rfc::is_empty_body_status(res.status_code);
-    let te = http::header(res, "transfer-encoding");
-    if !is_empty_status && (te.eq_ascii_fold("chunked") || res.trailers.entries.len > 0) {
+    if !is_empty_status && (server_internal::response_has_chunked_te(res) || res.trailers.entries.len > 0) {
         return server_internal::write_cork_chunked_response_stream(sc, res, server_name);
     }
 

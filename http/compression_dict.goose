@@ -60,26 +60,24 @@ struct DictionaryCache {
 // ---- URL Pattern Matching (draft Section 2.1) ---------------------------
 
 fn match_urlpattern_segments(path: const u8[:], pattern: const u8[:]) -> bool {
+    let plen = pattern.len;
     var pi: i64 = 0;
     var xi: i64 = 0;
-    while pi >= 0 && pi < pattern.len {
+    while pi >= 0 && pi < plen {
         let ch = pattern[pi];
         if ch == '*' {
-            if pi + 1 == pattern.len {
+            if pi + 1 == plen {
                 return true;
             }
-            var next_slash = pi + 1;
-            while next_slash >= 0 && next_slash < pattern.len && pattern[next_slash] != '/' {
-                next_slash += 1;
-            }
-            guard pi + 1 <= next_slash && next_slash <= pattern.len else { return false; }
+            let rel_p = pattern[pi + 1..].index_of_byte('/');
+            let next_slash = if rel_p >= 0 { pi + 1 + rel_p } else { plen };
+            guard pi + 1 <= next_slash && next_slash <= plen else { return false; }
             let seg_tail = pattern[pi + 1..next_slash];
-            var x_slash = xi;
-            while x_slash >= 0 && x_slash < path.len && path[x_slash] != '/' {
-                x_slash += 1;
-            }
+            guard xi >= 0 && xi <= path.len else { return false; }
+            let rel_x = path[xi..].index_of_byte('/');
+            let x_slash = if rel_x >= 0 { xi + rel_x } else { path.len };
             if seg_tail.len > 0 {
-                guard xi >= 0 && xi <= x_slash && x_slash <= path.len else { return false; }
+                guard xi <= x_slash && x_slash <= path.len else { return false; }
                 let path_seg = path[xi..x_slash];
                 guard path_seg.len >= seg_tail.len else { return false; }
                 let tail_off = path_seg.len - seg_tail.len;
@@ -91,24 +89,21 @@ fn match_urlpattern_segments(path: const u8[:], pattern: const u8[:]) -> bool {
             continue;
         }
         if ch == ':' && (pi == 0 || pattern[pi - 1] == '/') {
-            var p_end = pi + 1;
-            while p_end >= 0 && p_end < pattern.len && pattern[p_end] != '/' {
-                p_end += 1;
-            }
+            let rel_p = pattern[pi + 1..].index_of_byte('/');
+            let p_end = if rel_p >= 0 { pi + 1 + rel_p } else { plen };
             guard p_end > pi + 1 else { return false; }
-            var x_end = xi;
-            while x_end >= 0 && x_end < path.len && path[x_end] != '/' {
-                x_end += 1;
-            }
+            guard xi >= 0 && xi <= path.len else { return false; }
+            let rel_x = path[xi..].index_of_byte('/');
+            let x_end = if rel_x >= 0 { xi + rel_x } else { path.len };
             guard x_end > xi else { return false; }
             pi = p_end;
             xi = x_end;
             continue;
         }
-        if ch == '\\' && pi + 1 < pattern.len {
+        if ch == '\\' && pi + 1 < plen {
             pi += 1;
         }
-        guard pi >= 0 && pi < pattern.len && xi >= 0 && xi < path.len && path[xi] == pattern[pi] else {
+        guard pi >= 0 && pi < plen && xi >= 0 && xi < path.len && path[xi] == pattern[pi] else {
             return false;
         }
         pi += 1;
@@ -486,7 +481,7 @@ fn dictionary_lookup_by_hash(
         guard entry.origin[..].eq_ascii_fold(origin) else { continue; }
         if now_sec >= 0 {
             guard now_sec >= entry.inserted_at_sec &&
-                core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec else {
+                ((now_sec as! u64) - (entry.inserted_at_sec as! u64)) < entry.ttl_sec else {
                 continue;
             }
         }

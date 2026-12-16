@@ -443,6 +443,9 @@ fn decode_hpack_to_map(
         offset = next_off;
     }
 
+    guard !dt.pending_size_update_req && dt.current_max_size <= dt.max_allowed_size else {
+        return rfc::H2_ERR_COMPRESSION_ERROR;
+    }
     guard first_err == rfc::H2_ERR_NO_ERROR else { return first_err; }
 
     if validate_http2_rules && !out_pseudo.is_trailer {

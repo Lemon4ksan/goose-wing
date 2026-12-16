@@ -320,9 +320,10 @@ fn bhttp_decode_known_info_section(
     let sec_end = sec_start + (sec_len as i64);
     guard sec_start >= 0 && sec_start <= sec_end && sec_end <= raw.len else { return false; }
     let sec = raw[sec_start..sec_end];
+    let sec_n = sec.len;
     var jdx: i64 = 0;
     var seen_regular = false;
-    while jdx < sec.len {
+    while jdx < sec_n {
         guard bhttp_decode_field_line(sec, jdx, headers, seen_regular) else { return false; }
     }
     idx = sec_end;
@@ -383,9 +384,10 @@ fn bhttp_decode_indet_field_section(
     headers: http::HeaderMap&,
 ) -> bool {
     var scan = idx;
+    let raw_n = raw.len;
     var seen_regular = false;
     var saw_item = false;
-    while scan < raw.len {
+    while scan < raw_n {
         let name_len, ok_n = rfc::decode_varint_cursor(raw, scan);
         guard ok_n else { return false; }
         if name_len == 0 {
@@ -413,9 +415,10 @@ fn bhttp_decode_indet_trailer_section(
     trailers: http::HeaderMap&,
 ) -> bool {
     var scan = idx;
+    let raw_n = raw.len;
     var seen_regular = true;
     var saw_item = false;
-    while scan < raw.len {
+    while scan < raw_n {
         let name_len, ok_n = rfc::decode_varint_cursor(raw, scan);
         guard ok_n else { return false; }
         if name_len == 0 {
@@ -473,19 +476,20 @@ fn bhttp_decode_tail(
         let tend = s + (tlen as i64);
         guard s >= 0 && s <= tend && tend <= raw.len else { return false; }
         let tr_sec = raw[s..tend];
+        let tr_n = tr_sec.len;
         var jdx: i64 = 0;
-        while jdx < tr_sec.len {
+        while jdx < tr_n {
             guard bhttp_decode_trailer_into(tr_sec, jdx, trailers) else { return false; }
         }
         scan = tend;
     }
 
     // Remaining bytes are padding and must be zero-valued (Section 3.8).
-    while scan >= 0 && scan < raw.len {
-        guard raw[scan] == 0 else { return false; }
-        scan += 1;
+    guard scan >= 0 && scan <= raw.len else { return false; }
+    for b in raw[scan..] {
+        guard b == 0 else { return false; }
     }
-    idx = scan;
+    idx = raw.len;
     return true;
 }
 
@@ -508,7 +512,8 @@ fn bhttp_decode_indet_tail(
 
     var saw_content = false;
     var saw_term = false;
-    while scan < raw.len {
+    let raw_n = raw.len;
+    while scan < raw_n {
         let clen, ok_c = rfc::decode_varint_cursor(raw, scan);
         guard ok_c else { return false; }
         if clen == 0 {
@@ -527,11 +532,11 @@ fn bhttp_decode_indet_tail(
     guard validate_bhttp_content_length(headers, body_len) else { return false; }
     guard bhttp_decode_indet_trailer_section(raw, scan, trailers) else { return false; }
 
-    while scan >= 0 && scan < raw.len {
-        guard raw[scan] == 0 else { return false; }
-        scan += 1;
+    guard scan >= 0 && scan <= raw.len else { return false; }
+    for b in raw[scan..] {
+        guard b == 0 else { return false; }
     }
-    idx = scan;
+    idx = raw.len;
     return true;
 }
 
@@ -1276,7 +1281,7 @@ fn ohttp_replay_cache_touch(
 
 fn ohttp_replay_cache_select_victim(cache: const http::OhttpReplayCache&, now_sec: i64) -> i64 {
     var exp_idx: i64 = -1;
-    var min_seq: u64 = 0;
+    var min_seq = 0 as u64;
     for i in http::OHTTP_REPLAY_CACHE_CAP {
         if !cache.occupied[i] {
             return i;
@@ -1302,5 +1307,89 @@ fn ohttp_replay_cache_insert(
     cache.timestamps[idx] = now_sec;
     cache.last_used[idx] = cache.access_clock;
     cache.occupied[idx] = true;
+    return true;
+}
+
+inline fn ohttp_strike_hash_bits(hash_key: const u8[32]&, enc_hash: const u8[32]&) -> u32[4] {
+    var mac = core::hmac_sha256(hash_key[..], enc_hash[..]);
+    defer core::secure_zeroize_32(mac);
+    var bits: u32[4] = [0; 4];
+    for i in 4 {
+        let idx: u32 = core::read_be_u16(mac[..], i * 2);
+        bits[i] = idx & 65535;
+    }
+    return bits;
+}
+
+fn ohttp_strike_rotate(reg: http::OhttpStrikeRegister&, now_sec: i64) {
+    guard reg.ttl_sec > 0 else { return; }
+    let epoch = now_sec / reg.ttl_sec;
+    guard epoch > reg.current_epoch else { return; }
+    if epoch == reg.current_epoch + 1 {
+        reg.bitmap_previous = reg.bitmap_current;
+    } else {
+        for i in 1024 { reg.bitmap_previous[i] = 0; }
+    }
+    for i in 1024 { reg.bitmap_current[i] = 0; }
+    reg.current_epoch = epoch;
+}
+
+inline fn ohttp_strike_insert_bits(bitmap: u64[1024]&, bits: const u32[4]&) {
+    for i in 4 {
+        let bit = bits[i];
+        let word_idx = ((bit >> 6) & 1023) as i64;
+        let bit_mask: u64 = (1 as u64) << (bit & 63);
+        bitmap[word_idx] |= bit_mask;
+    }
+}
+
+fn ohttp_strike_prepare(reg: http::OhttpStrikeRegister&, now_sec: i64) -> i64, bool {
+    guard now_sec >= 0 && reg.ttl_sec > 0 else { return 0, false; }
+    if !reg.keyed {
+        guard core::csprng_fill(reg.hash_key[..]) else { return 0, false; }
+        reg.keyed = true;
+    }
+    let epoch = now_sec / reg.ttl_sec;
+    guard epoch >= reg.current_epoch - 1 else { return 0, false; }
+    ohttp_strike_rotate(reg, now_sec);
+    return epoch, true;
+}
+
+fn ohttp_strike_is_fresh(
+    reg:      http::OhttpStrikeRegister&,
+    enc_hash: const u8[32]&,
+    now_sec:  i64,
+) -> bool {
+    let _, ok_p = ohttp_strike_prepare(reg, now_sec);
+    guard ok_p else { return false; }
+    let bits = ohttp_strike_hash_bits(reg.hash_key, enc_hash);
+    var in_current = true;
+    var in_previous = true;
+    for i in 4 {
+        let bit = bits[i];
+        let word_idx = ((bit >> 6) & 1023) as i64;
+        let bit_mask: u64 = (1 as u64) << (bit & 63);
+        if (reg.bitmap_current[word_idx] & bit_mask) == 0 {
+            in_current = false;
+        }
+        if (reg.bitmap_previous[word_idx] & bit_mask) == 0 {
+            in_previous = false;
+        }
+    }
+    return !(in_current || in_previous);
+}
+
+fn ohttp_strike_record(
+    reg:      http::OhttpStrikeRegister&,
+    enc_hash: const u8[32]&,
+    now_sec:  i64,
+) -> bool {
+    let epoch, ok_p = ohttp_strike_prepare(reg, now_sec);
+    guard ok_p else { return false; }
+    let bits = ohttp_strike_hash_bits(reg.hash_key, enc_hash);
+    if epoch == reg.current_epoch - 1 {
+        ohttp_strike_insert_bits(reg.bitmap_previous, bits);
+    }
+    ohttp_strike_insert_bits(reg.bitmap_current, bits);
     return true;
 }

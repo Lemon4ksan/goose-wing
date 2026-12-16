@@ -389,7 +389,7 @@ fn decode_chunked_in_place<RxBuf>(rx_buf: RxBuf&, body_start: i64, body_end: i64
     return write_pos, ParseStatus.Complete;
 }
 
-inline fn peek_response_action(
+fn peek_response_action(
     wire:     const u8[:],
     is_head:  bool,
     end_mode: ResponseFramingEnd,
@@ -429,7 +429,7 @@ fn consume_response_from_buf_counted<RxBuf>(
             guard body_start >= 4 && body_start <= dec_end && dec_end <= rx_buf.len else {
                 return empty, ParseStatus.BadRequest;
             }
-            var res, head_st = parse_response_head_block(rx_buf[..], core::sub_sat_i64(body_start, 4));
+            var res, head_st = parse_response_head_block(rx_buf[..], body_start - 4);
             guard head_st == ParseStatus.Complete else { return empty, head_st; }
             guard body_start >= 0 && body_start <= dec_end && dec_end <= rx_buf.len else {
                 return empty, ParseStatus.BadRequest;

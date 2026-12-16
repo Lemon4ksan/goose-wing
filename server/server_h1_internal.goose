@@ -113,7 +113,7 @@ fn try_reject_sni_host_mismatch<B>(
     return true, ok_ser;
 }
 
-inline fn try_reject_disallowed_trace<B>(
+fn try_reject_disallowed_trace<B>(
     server:   server::HttpServer&,
     method:   const u8[:],
     wire_out: B&,
@@ -546,10 +546,9 @@ fn finish_single_h1_wire_turn<Stage, B>(
     res:          http::Response&,
     wire_out:     B&,
     stage:        Stage&,
-) -> server::PipelineOutcome {
+) -> server::PipelineOutcome, bool {
     reset_server_response_fast(res);
-    let outcome, _ = dispatch_h1_wire_turn_body(server, effective_ip, req, res, now_ns, wire_out, stage);
-    return outcome;
+    return dispatch_h1_wire_turn_body(server, effective_ip, req, res, now_ns, wire_out, stage);
 }
 
 fn execute_single_h1_wire_turn<Stage, B>(
@@ -789,8 +788,7 @@ inline fn classify_h1_pipe_parse_failure<B>(
 
 // Grow-only `u8[>..]` never overflows `try_serialize_http1_response`;
 // omitting `.clear()` preserves Goose §5.1 slice aliasing.
-inline fn wire_buf_clear_empty(out: u8[>..]&) {
-    let _ = out;
+inline fn wire_buf_clear_empty(_out: u8[>..]&) {
 }
 
 inline fn wire_buf_clear_empty<B>(out: B&) {

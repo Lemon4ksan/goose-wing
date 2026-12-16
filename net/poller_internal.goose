@@ -68,24 +68,19 @@ fn reactor_try_open_uring(accel: net::ReactorAccelRuntime&, listener_fd: i64) ->
 
 fn reactor_try_open_rio(accel: net::ReactorAccelRuntime&, listener_fd: i64) -> bool {
     guard native_rio_available() == 1 && accel.epfd >= 0 else { return false; }
-    let cq = native_rio_create_cq(512);
+    let cq = native_rio_create_cq(1024);
     guard cq != 0 else { return false; }
-    let tx_cq = native_rio_create_cq(512);
-    if tx_cq == 0 {
-        native_rio_close_cq(cq);
-        return false;
-    }
     net::ensure_reactor_accel_slab(accel);
     let bid = native_rio_register_slice(accel.slab[..]);
     if bid == 0 {
-        native_rio_close_cq(tx_cq);
         native_rio_close_cq(cq);
         return false;
     }
     accel.mode = net::ReactorAccelMode.Rio;
     accel.rio_cq = cq;
-    accel.rio_tx_cq = tx_cq;
+    accel.rio_tx_cq = 0;
     accel.rio_buf_id = bid;
+    net::init_rio_tx_pool(accel);
     if listener_fd > 0 {
         if native_rio_is_listener(listener_fd) == 1 {
             accel.rio_listener_fd = listener_fd;
@@ -748,7 +743,8 @@ fn reactor_wait_rio_slot_tx(accel: net::ReactorAccelRuntime&, slot: i64) -> bool
     guard slot >= 0 && slot < net::REACTOR_RIO_SLOTS && accel.rio_tx_cq != 0 else { return false; }
     var spins: i32 = 0;
     while accel.slot_tx_inflight[slot] && spins < 500 {
-        if net::reactor_drain_rio_tx_cq(accel) < 0 {
+        var done_slots: i64[..64] = [];
+        if net::reactor_drain_rio_tx_cq_slots(accel, done_slots) < 0 {
             return false;
         }
         if !accel.slot_tx_inflight[slot] {
@@ -769,6 +765,32 @@ fn reactor_submit_rio_tx(accel: net::ReactorAccelRuntime&, slot: i64, wire: cons
     let tx_off_u32 = (core::shl_sat_u64(slot as u64, 13) as u32) | 4096;
     let tx_off = tx_off_u32 as i64;
     let wire_len = wire.len;
+    if accel.rio_tx_cq == 0 {
+        guard wire_len > 0 && wire_len <= net::REACTOR_ACCEL_BUF_SIZE &&
+            accel.slot_rio_tx_inflight[slot] < net::REACTOR_RIO_MAX_TX_INFLIGHT else {
+            return false;
+        }
+        let bid, pool_off_u32 = net::alloc_rio_tx_buf(accel);
+        guard bid >= 0 else { return false; }
+        let pool_off = pool_off_u32 as i64;
+        let slab_end = pool_off + wire_len;
+        guard pool_off >= 0 && pool_off <= slab_end && slab_end <= accel.slab.len else {
+            net::release_rio_tx_buf(accel, bid);
+            return false;
+        }
+        accel.slab[pool_off..slab_end].copy_from(wire);
+        let req_ctx = net::REACTOR_REQ_TX_TAG | ((bid as u64) << net::REACTOR_REQ_TX_BID_SHIFT);
+        let rc = native_rio_post_send(
+            accel.slot_rio_rq[slot], accel.rio_buf_id, pool_off_u32, wire_len as u32, req_ctx,
+        );
+        guard rc == 0 else {
+            net::release_rio_tx_buf(accel, bid);
+            return false;
+        }
+        accel.slot_rio_tx_inflight[slot] += 1;
+        accel.slot_tx_inflight[slot] = true;
+        return true;
+    }
     var off: i64 = 0;
     while off < wire_len {
         guard off >= 0 else { return false; }

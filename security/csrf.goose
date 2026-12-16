@@ -434,8 +434,7 @@ fn evaluate_request_csrf<Req>(
     return evaluate_fetch_metadata(guard_cfg, ctx);
 }
 
-// Injects Vary and HSTS headers on protected responses to prevent proxy cache desynchronization.
-fn apply_isolation_headers<Res>(res: Res&) {
+inline fn ensure_isolation_vary_header<Res>(res: Res&) {
     if res.headers.inline_slots[security_internal::CSRF_VARY_SLOT as i64] == 0xFF {
         if !security_internal::append_known_isolation_header(
             res.headers,
@@ -448,9 +447,20 @@ fn apply_isolation_headers<Res>(res: Res&) {
         ) {
             res.set_header(rfc::HEADER_VARY, rfc::FETCH_METADATA_VARY_VALUE);
         }
-    } else {
-        security_internal::merge_response_vary_tokens(res.headers, rfc::FETCH_METADATA_VARY_VALUE);
+        return;
     }
+    let cur_vary = http::get_inline(res.headers, http::WellKnownHeader.Vary);
+    guard cur_vary != rfc::FETCH_METADATA_VARY_VALUE else { return; }
+    if cur_vary == rfc::HEADER_ORIGIN &&
+        res.headers.update_single_vary_value(rfc::FETCH_METADATA_VARY_VALUE) {
+        return;
+    }
+    security_internal::merge_response_vary_tokens(res.headers, rfc::FETCH_METADATA_VARY_VALUE);
+}
+
+// Injects Vary and HSTS headers on protected responses to prevent proxy cache desynchronization.
+fn apply_isolation_headers<Res>(res: Res&) {
+    ensure_isolation_vary_header(res);
 
     if res.headers.inline_slots[security_internal::CSRF_HSTS_SLOT as i64] == 0xFF {
         if !security_internal::append_known_isolation_header(

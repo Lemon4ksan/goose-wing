@@ -507,7 +507,7 @@ fn handle_httpbin_cookies_set(
     res:   http::Response&,
 ) -> bool {
     if path == "/cookies/set" && query.len > 0 {
-        var added: u64 = 0;
+        var added: i64 = 0;
         var tok = core::make_byte_tokenizer(query, '&');
         loop {
             let pair, has_more = core::token_next(tok);
@@ -538,7 +538,7 @@ fn handle_httpbin_sse(query: const u8[:], req: const http::Request&, res: http::
     realtime::init_response(res);
     res.body.clear();
 
-    var count:     u64      = 3;
+    var count = 3 as u64;
     var count_buf: u8[..32] = [];
     if query.get_query_param_fast("count", count_buf) == core::QueryParamMatch.Value {
         let parsed_cnt, ok_cnt = count_buf[..].parse_u64_dec();
@@ -547,7 +547,7 @@ fn handle_httpbin_sse(query: const u8[:], req: const http::Request&, res: http::
         }
     }
 
-    var start_id: u64 = 1;
+    var start_id = 1 as u64;
     let last_hdr = req.header("Last-Event-ID").trim_lws();
     if last_hdr.len > 0 {
         let parsed_id, ok_id = last_hdr.parse_u64_dec();

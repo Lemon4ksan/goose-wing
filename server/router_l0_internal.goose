@@ -390,13 +390,14 @@ inline fn match_custom_method_tree<B>(
 ) -> server::RouteMatchResult {
     let eff_path, ok_path = resolve_effective_route_path(clean_path, out_canon_path);
     guard ok_path && eff_path.len > 0 else { return server::RouteMatchResult.NotFound; }
-    var custom_key:  u8[..544] = [];
-    var dummy_canon: u8[..544] = [];
+    var custom_key: u8[..544] = [];
     guard build_custom_method_route_key(method, eff_path, custom_key) else {
         return server::RouteMatchResult.NotFound;
     }
     guard router.trees.len > 8 else { return server::RouteMatchResult.NotFound; }
-    let res = server::match_path(router.trees[8].tree, custom_key[..], params, dummy_canon);
+    // `eff_path` is already canonicalized; match `custom_key` verbatim so tchar methods like `..` or `%2e`
+    // cannot undergo dot-segment traversal across other custom methods in `trees[8]`.
+    let res = server::match_path_resolved(router.trees[8].tree, custom_key[..], params);
     guard server::is_match_found(res) else { return res; }
     let shift = (1 + method.len) as u16;
     for &sp, i in params.spans {

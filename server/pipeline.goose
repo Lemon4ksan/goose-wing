@@ -665,6 +665,17 @@ fn feed_server_body_chunk_with_stage<UserStage>(
         res.status_code = rfc::STATUS_BAD_REQUEST;
         return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_BAD_REQUEST as u16 };
     }
+    // RFC 9530 Section 2: Integrity Fields - Content-Digest covers the encoded content (wire bytes
+    // after Content-Encoding), so hash incoming chunks prior to decompression.
+    if state.verify_digest {
+        core::sha256_update(state.sha256_ctx, chunk);
+        if is_last {
+            let actual = core::sha256_final(state.sha256_ctx);
+            guard core::ct_eq_bytes(actual[..], state.expected_sha256[..]) else {
+                return body_stream_short_circuit(state, res, rfc::STATUS_BAD_REQUEST);
+            }
+        }
+    }
     var decoded: u8[..16384] = [];
     let is_compressed = state.decompress_zstd || state.decompress_gzip;
     if is_compressed {
@@ -680,15 +691,6 @@ fn feed_server_body_chunk_with_stage<UserStage>(
     state.bytes_processed = core::add_sat_u64(state.bytes_processed, active_chunk.len as u64);
     if cfg.max_body_bytes >= 0 && state.bytes_processed > (cfg.max_body_bytes as u64) {
         return body_stream_short_circuit(state, res, rfc::STATUS_CONTENT_TOO_LARGE);
-    }
-    if state.verify_digest {
-        core::sha256_update(state.sha256_ctx, active_chunk);
-        if is_last {
-            let actual = core::sha256_final(state.sha256_ctx);
-            guard core::ct_eq_bytes(actual[..], state.expected_sha256[..]) else {
-                return body_stream_short_circuit(state, res, rfc::STATUS_BAD_REQUEST);
-            }
-        }
     }
     return user_stage.on_server_body_chunk(cfg, req, sctx, active_chunk, is_last, res);
 }
@@ -816,6 +818,7 @@ fn execute_server_pipeline_async<UserStage>(
     sctx:       ServerStageCtx&,
     user_stage: UserStage&,
 ) -> PipelineOutcome {
+    defer server_internal::handle_head_method_suppression(req.method[..], res);
     let limit_status = check_pipeline_dos_limits(cfg, req);
     if limit_status != 0 {
         res.status_code = limit_status;

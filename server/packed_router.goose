@@ -272,14 +272,14 @@ fn packed_find_param_suffix_split(
     return seg_end;
 }
 
-inline fn add_u16_len(base: u16, delta: i64) -> u16, bool {
+fn add_u16_len(base: u16, delta: i64) -> u16, bool {
     guard delta >= 0 && delta <= 65535 else { return 0, false; }
     let sum = core::add_sat_u64(base, delta as u64);
     guard sum <= 65535 else { return 0, false; }
     return sum as u16, true;
 }
 
-inline fn calc_packed_catchall_span(cursor: u16, skip_slash: bool, catch_len: i64) -> u16, u16, bool {
+fn calc_packed_catchall_span(cursor: u16, skip_slash: bool, catch_len: i64) -> u16, u16, bool {
     let start_off, ok_st = add_u16_len(cursor, if skip_slash { 1 } else { 0 });
     let end_off, ok_end = add_u16_len(start_off, catch_len);
     return start_off, end_off, ok_st && ok_end;
@@ -492,7 +492,7 @@ fn match_packed_route(
     params.clear();
     let res = match_packed_node(root, eff_path, 0, false, params);
     if canon_scratch.len > 0 && canon_scratch[..] != path {
-        params.clear();
+        remap_canon_param_spans(canon_scratch[..], path, params);
     }
     return res;
 }

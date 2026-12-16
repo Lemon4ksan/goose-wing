@@ -146,8 +146,9 @@ fn test_dot_framing_and_encrypted_tls_exchange() {
     let seed: u8[32] = [0x57; 32];
     assert(tls::build_test_ed25519_cert_der(seed, "dns.example.test", "dns.example.test", "", srv_cert));
 
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, srv_cert[..]));
+    let trust, ok_t = tls::trust_store_alloc();
+    assert(ok_t && tls::trust_store_add_cert_der(trust, srv_cert[..]));
+    defer tls::trust_store_release(trust);
 
     var cli_cfg = tls::TlsBackendConfig {
         kind:             tls::TlsBackendKind.PureGoose,

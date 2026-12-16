@@ -614,14 +614,21 @@ fn test_branchless_constant_time(t: lit::T&) {
         sub.assert_eq(core::ct_max_u64(500, 1000), 1000, "max_u64");
     };
 
-    t.run("ct_abs_i64 and clamp_i64") { sub =>
+    t.run("ct_abs_i64, ct_min_i64, ct_max_i64, and clamp_i64") { sub =>
         sub.assert_eq(core::ct_abs_i64(500), 500, "abs(500)");
         sub.assert_eq(core::ct_abs_i64(-500), 500, "abs(-500)");
         sub.assert_eq(core::ct_abs_i64(0), 0, "abs(0)");
 
+        sub.assert_eq(core::ct_min_i64(core::I64_MIN, core::I64_MAX), core::I64_MIN, "ct_min_i64 extremes");
+        sub.assert_eq(core::ct_min_i64(core::I64_MAX, core::I64_MIN), core::I64_MIN, "ct_min_i64 extremes rev");
+        sub.assert_eq(core::ct_max_i64(core::I64_MIN, core::I64_MAX), core::I64_MAX, "ct_max_i64 extremes");
+        sub.assert_eq(core::ct_max_i64(core::I64_MAX, core::I64_MIN), core::I64_MAX, "ct_max_i64 extremes rev");
+
         sub.assert_eq(core::clamp_i64(-5, 10, 20), 10, "clamp_i64 below");
         sub.assert_eq(core::clamp_i64(15, 10, 20), 15, "clamp_i64 within");
         sub.assert_eq(core::clamp_i64(25, 10, 20), 20, "clamp_i64 above");
+        sub.assert_eq(core::clamp_i64(core::I64_MIN, -100, 100), -100, "clamp_i64 I64_MIN");
+        sub.assert_eq(core::clamp_i64(core::I64_MAX, -100, 100), 100, "clamp_i64 I64_MAX");
     };
 }
 
@@ -2006,6 +2013,10 @@ fn test_json_bounded_primitives(t: lit::T&) {
     };
 }
 
+struct SmallPoolNode {
+    next_idx: i8 = -1,
+}
+
 fn test_flat_index_map(t: lit::T&) {
     t.run("FlatIndexMap GetOrPut, Backward-Shift Delete, and ABA Gen") { sub =>
         var buckets: core::FlatIndexBucket[8] = [core::FlatIndexBucket { .. }; 8];
@@ -2076,6 +2087,27 @@ fn test_flat_index_map(t: lit::T&) {
         core::flat_index_clear(buckets[..]);
         sub.assert_false(core::flat_index_get(buckets[..], 1).found, "key 1 cleared");
         sub.assert_false(core::flat_index_get(buckets[..], 202).found, "key 202 cleared");
+
+        // 8. SWAR slice cap rejects capacities above FLAT_INDEX_MAX_CAP (0x40000000)
+        sub.assert_true(
+            core::swar_slices_valid(0x40000000, 0x40000000, 0x40000000, 0x40000000),
+            "swar cap at FLAT_INDEX_MAX_CAP allowed",
+        );
+        sub.assert_false(
+            core::swar_slices_valid(0x80000000, 0x80000000, 0x80000000, 0x80000000),
+            "swar cap above FLAT_INDEX_MAX_CAP rejected",
+        );
+    };
+
+    t.run("intrusive_acquire narrow i8 overflow returns -1 without debug abort") { sub =>
+        var items:     SmallPoolNode[>..] = [];
+        var free_head: i8                 = -1;
+        for expected in 128 {
+            let idx = core::intrusive_acquire(items, free_head);
+            sub.assert_eq(idx as i64, expected, "i8 slot acquired in range");
+        }
+        let overflow_idx = core::intrusive_acquire(items, free_head);
+        sub.assert_eq(overflow_idx, -1 as i8, "129th acquire returns -1 without narrowing abort");
     };
 }
 

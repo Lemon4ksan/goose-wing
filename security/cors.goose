@@ -7,9 +7,11 @@ namespace wing_security;
 import std;
 import core;
 import rfc.http;
+import http.headers;
 import .policy_internal;
 
 namespace core = wing_core;
+namespace http = wing_http;
 namespace rfc = wing_rfc;
 namespace security_internal = wing_security_internal;
 
@@ -117,6 +119,16 @@ fn validate_cors_policy(policy: const CorsPolicy&) -> bool {
 
 // Injects Vary: Origin header on dynamic CORS responses (RFC 9111 / WHATWG Fetch §3.2.4).
 inline fn apply_cors_vary_header<Res>(res: Res&) {
+    if res.headers.append_known_pipeline_header(
+        rfc::HEADER_VARY,
+        rfc::HEADER_ORIGIN,
+        http::SLOT_VARY,
+        0,
+        rfc::HASH_HDR_VARY,
+        false,
+    ) {
+        return;
+    }
     security_internal::merge_response_vary_tokens(res.headers, rfc::HEADER_ORIGIN);
 }
 
@@ -238,6 +250,10 @@ fn validate_cors_preflight_headers<Req>(
 // Wildcard '*' origin is disallowed when allow_credentials is true.
 fn evaluate_cors<Req, Res>(policy: const CorsPolicy&, req: const Req&, res: Res&) -> CorsResult {
     let is_wild = is_wildcard_cors_policy(policy);
+    if !req.headers.has_header(rfc::HEADER_ORIGIN) {
+        if !is_wild { apply_cors_vary_header(res); }
+        return CorsResult.NoCors;
+    }
     let origin, origin_unique = security_internal::find_unique_cors_header(req.headers, rfc::HEADER_ORIGIN);
     guard origin_unique && !origin.contains_byte(',') else {
         if !is_wild { apply_cors_vary_header(res); }

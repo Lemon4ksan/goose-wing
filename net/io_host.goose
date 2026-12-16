@@ -310,6 +310,125 @@ fn link_send(host: Host&, link: core::IoLink, data: const u8[:]) -> i32, core::I
     return n, err;
 }
 
+fn send_accel_slab_tx2(
+    host: Host&,
+    slot: i64,
+    head: const u8[:],
+    tail: const u8[:],
+) -> i32, core::IoError {
+    guard slot >= 0 && slot < host.links.len else { return 0, core::IoError.InvalidArgument; }
+    if host.links[slot].tx_inflight || host.links[slot].tx_notif_pending || host.links[slot].tx_pending_len > 0 {
+        host.links[slot].want_write = true;
+        return 0, core::IoError.WouldBlock;
+    }
+    let total_len = core::add_sat_i64(head.len, tail.len);
+    let chunk_len = min(total_len, net_internal::NET_HOST_ACCEL_CHUNK);
+    let h_copy = min(head.len, chunk_len);
+    let t_copy = core::sub_sat_i64(chunk_len, h_copy);
+    let tx_off_u32 = net_internal::host_rio_tx_offset(slot);
+    let tx_off = tx_off_u32 as i64;
+    let tx_mid = core::add_sat_i64(tx_off, h_copy);
+    let tx_end = core::add_sat_i64(tx_mid, t_copy);
+    guard tx_off >= 0 && tx_off <= tx_mid && tx_mid <= tx_end && tx_end <= host.accel_slab.len &&
+          h_copy >= 0 && h_copy <= head.len && t_copy >= 0 && t_copy <= tail.len else {
+        return 0, core::IoError.BufferFull;
+    }
+    if h_copy > 0 {
+        host.accel_slab[tx_off..tx_mid].copy_from(head[..h_copy]);
+    }
+    if t_copy > 0 {
+        host.accel_slab[tx_mid..tx_end].copy_from(tail[..t_copy]);
+    }
+    if host.links[slot].is_rio && host.links[slot].rio_rq != 0 {
+        let rc = net_internal::native_rio_post_send(
+            host.links[slot].rio_rq, host.rio_buf_id, tx_off_u32, chunk_len as u32, net_internal::HOST_RIO_REQ_TX,
+        );
+        if rc != 0 {
+            let os_err = net_internal::native_tcp_last_error();
+            host.last_errno = os_err;
+            return 0, net_internal::io_error_from_errno(os_err);
+        }
+    } else {
+        let u_err, u_ok = net_internal::submit_accel_uring_tx(host, slot, tx_off, tx_end);
+        guard u_ok else { return 0, u_err; }
+    }
+    guard slot >= 0 && slot < host.links.len else { return 0, core::IoError.InvalidArgument; }
+    host.links[slot].tx_inflight = true;
+    host.links[slot].tx_sent_off = 0;
+    host.links[slot].tx_pending_len = chunk_len as u16;
+    if chunk_len < total_len {
+        host.links[slot].want_write = true;
+        return chunk_len as i32, core::IoError.ShortWrite;
+    }
+    return chunk_len as i32, core::IoError.None;
+}
+
+fn send_virtual_link2(
+    host: Host&,
+    slot: i64,
+    head: const u8[:],
+    tail: const u8[:],
+) -> i32, core::IoError {
+    guard slot >= 0 && slot < host.links.len else { return 0, core::IoError.InvalidArgument; }
+    let pidx = host.links[slot].virtual_pair as u16;
+    let is_b = host.links[slot].is_b_end;
+    let rc_h = virtual_pipe_send(pidx, is_b, head);
+    let n_h, err_h = core::translate_send_result(rc_h, head.len);
+    if err_h != core::IoError.None {
+        if err_h == core::IoError.WouldBlock || err_h == core::IoError.ShortWrite {
+            host.links[slot].want_write = true;
+        }
+        return n_h, err_h;
+    }
+    let rc_t = virtual_pipe_send(pidx, is_b, tail);
+    let n_t, err_t = core::translate_send_result(rc_t, tail.len);
+    if err_t == core::IoError.WouldBlock || err_t == core::IoError.ShortWrite {
+        host.links[slot].want_write = true;
+        let sum = core::add_sat_i64(n_h, n_t) as i32;
+        return sum, if sum > 0 { core::IoError.ShortWrite } else { err_t };
+    }
+    if err_t != core::IoError.None {
+        return n_h, if n_h > 0 { core::IoError.ShortWrite } else { err_t };
+    }
+    return core::add_sat_i64(n_h, n_t) as i32, core::IoError.None;
+}
+
+// Writes `head` followed by `tail` in a single atomic submission on `link`.
+// Coalesces into one slab chunk on RIO/io_uring and uses vectored `tcp_send2` on readiness sockets.
+fn link_send2(
+    host: Host&,
+    link: core::IoLink,
+    head: const u8[:],
+    tail: const u8[:],
+) -> i32, core::IoError {
+    if head.len == 0 {
+        return link_send(host, link, tail);
+    }
+    if tail.len == 0 {
+        return link_send(host, link, head);
+    }
+    let slot, ok = net_internal::host_match_link(host, link);
+    guard ok && slot >= 0 && slot < host.links.len else { return 0, core::IoError.InvalidArgument; }
+    guard host.links[slot].state == net_internal::LinkSlotState.Open && !host.links[slot].write_shut else {
+        return 0, core::IoError.Closed;
+    }
+    if host.links[slot].kind == net_internal::LinkKind.Virtual {
+        return send_virtual_link2(host, slot, head, tail);
+    }
+    let can_accel_tx = slot < net_internal::NET_HOST_ACCEL_SLOTS && (host.links[slot].is_rio || host.uring_fd >= 0);
+    if can_accel_tx {
+        return send_accel_slab_tx2(host, slot, head, tail);
+    }
+    let rc = tcp_send2(host.links[slot].fd, head, tail);
+    let n, err = core::translate_send_result(rc, core::add_sat_i64(head.len, tail.len));
+    if err == core::IoError.WouldBlock || err == core::IoError.ShortWrite {
+        guard slot >= 0 && slot < host.links.len else { return n, err; }
+        host.links[slot].want_write = true;
+        net_internal::sync_slot_interest(host, slot);
+    }
+    return n, err;
+}
+
 // Pauses or resumes incoming byte delivery for backpressure (satisfies `core::host_set_rx_paused`).
 fn link_set_rx_paused(host: Host&, link: core::IoLink, paused: bool) -> bool {
     let slot, ok = net_internal::host_match_link(host, link);

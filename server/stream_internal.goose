@@ -259,8 +259,19 @@ fn stream_begin_http3(stream: server::ResponseStream&, res: http::Response&) -> 
     guard http3::encode_frame_header(h3_hdr, rfc::H3_FRAME_HEADERS, qpack_block.len as u64) else {
         return server::StreamWriteStatus.Error;
     }
+    let hdr_wire_len = core::add_sat_u64(h3_hdr.len as u64, qpack_block.len as u64);
+    let conn_cr = quic::remaining_conn_credit(stream.quic_flow);
+    let strm_cr = quic::remaining_stream_credit(stream.quic_stream);
+    guard hdr_wire_len <= conn_cr && hdr_wire_len <= strm_cr else {
+        return server::StreamWriteStatus.WouldBlock;
+    }
     let st = stream_emit_wire_parts(stream, h3_hdr[..], qpack_block[..]);
     guard st == server::StreamWriteStatus.Ok else { return st; }
+    guard quic::record_send(
+        stream.quic_flow, stream.quic_stream, stream.quic_stream.bytes_sent, hdr_wire_len,
+    ) else {
+        return server::StreamWriteStatus.Error;
+    }
     stream.headers_sent = true;
     stream.frames_emitted += 1;
     if rfc::is_empty_body_status(res.status_code) {
@@ -513,6 +524,14 @@ fn stream_write_http2(stream: server::ResponseStream&, chunk: const u8[:]) -> i6
 
 // ---- HTTP/3 Streaming Body Writer (QUIC Flow Control) ----------------------
 
+inline fn h3_max_data_payload_for_credit(credit: i64) -> i64 {
+    if credit < 3 { return 0; }
+    if credit <= 65 { return credit - 2; }
+    if credit <= 16386 { return credit - 3; }
+    if credit <= 1073741828 { return credit - 5; }
+    return credit - 9;
+}
+
 fn stream_write_http3(stream: server::ResponseStream&, chunk: const u8[:]) -> i64, server::StreamWriteStatus {
     let total = chunk.len;
     var offset: i64 = 0;
@@ -521,8 +540,8 @@ fn stream_write_http3(stream: server::ResponseStream&, chunk: const u8[:]) -> i6
         let conn_cr = quic::remaining_conn_credit(stream.quic_flow);
         let strm_cr = quic::remaining_stream_credit(stream.quic_stream);
         let credit = min(min(conn_cr, strm_cr), 0x7FFFFFFF) as i64;
-        // Reserve up to 10 bytes for H3_FRAME_DATA type + length VarInts.
-        let flen = clamp_stream_payload_len(total - offset, min(credit, max_cork_h3), stream, 10);
+        let max_pay = h3_max_data_payload_for_credit(credit);
+        let flen = clamp_stream_payload_len(total - offset, min(max_pay, max_cork_h3), stream, 10);
         let end_off = offset + flen;
         guard flen > 0 && offset >= 0 && end_off >= offset && end_off <= chunk.len else {
             return offset, server::StreamWriteStatus.WouldBlock;
@@ -531,10 +550,14 @@ fn stream_write_http3(stream: server::ResponseStream&, chunk: const u8[:]) -> i6
         guard http3::encode_frame_header(h3_hdr, rfc::H3_FRAME_DATA, flen as u64) else {
             return offset, server::StreamWriteStatus.Error;
         }
+        let wire_len = (h3_hdr.len as u64) + (flen as u64);
+        guard wire_len <= conn_cr && wire_len <= strm_cr else {
+            return offset, server::StreamWriteStatus.WouldBlock;
+        }
         let st = stream_emit_wire_parts(stream, h3_hdr[..], chunk[offset..end_off]);
         guard st == server::StreamWriteStatus.Ok else { return offset, st; }
         guard quic::record_send(
-            stream.quic_flow, stream.quic_stream, stream.quic_stream.bytes_sent, flen as u64,
+            stream.quic_flow, stream.quic_stream, stream.quic_stream.bytes_sent, wire_len,
         ) else {
             return offset, server::StreamWriteStatus.Error;
         }

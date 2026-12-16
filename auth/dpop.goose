@@ -313,8 +313,8 @@ inline fn dpop_purge_and_scan_jti(
 ) -> bool {
     var write_idx: i64 = 0;
     var is_dup = false;
-    var same_lru_seq:   u64 = 0xFFFFFFFFFFFFFFFF;
-    var global_lru_seq: u64 = 0xFFFFFFFFFFFFFFFF;
+    var same_lru_seq = core::U64_MAX;
+    var global_lru_seq = core::U64_MAX;
     same_jkt_count = 0;
     same_lru_idx = -1;
     global_lru_idx = -1;

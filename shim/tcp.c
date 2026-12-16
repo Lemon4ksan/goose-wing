@@ -4358,14 +4358,11 @@ int32_t wing_host_platform(void) {
 // ---- Cross-Platform TLS State Locks ---------------------------------------
 // Lock IDs: 0 = cipher slot table, 1 = entropy pool, 2 = session ticket cache, 3 = endpoint slots.
 
-#define WING_TLS_LOCK_COUNT 4
+#define WING_TLS_LOCK_COUNT 5
 
 #if defined(_WIN32)
 static SRWLOCK g_wing_tls_locks[WING_TLS_LOCK_COUNT] = {
-    SRWLOCK_INIT,
-    SRWLOCK_INIT,
-    SRWLOCK_INIT,
-    SRWLOCK_INIT,
+    SRWLOCK_INIT, SRWLOCK_INIT, SRWLOCK_INIT, SRWLOCK_INIT, SRWLOCK_INIT,
 };
 
 void wing_tls_state_lock(int32_t lock_id) {
@@ -4379,10 +4376,8 @@ void wing_tls_state_unlock(int32_t lock_id) {
 }
 #elif !defined(__wasm__)
 static pthread_mutex_t g_wing_tls_locks[WING_TLS_LOCK_COUNT] = {
-    PTHREAD_MUTEX_INITIALIZER,
-    PTHREAD_MUTEX_INITIALIZER,
-    PTHREAD_MUTEX_INITIALIZER,
-    PTHREAD_MUTEX_INITIALIZER,
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
 };
 
 void wing_tls_state_lock(int32_t lock_id) {

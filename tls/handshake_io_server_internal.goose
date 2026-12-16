@@ -619,7 +619,63 @@ inline fn append_raw_tls_extension<B>(out: B&, ext_type: u16, ext_data: const u8
     return out.try_append(ext_data);
 }
 
+fn find_outer_extension_with_idx(
+    outer_entries: const tls::ExtensionEntry[..64]&,
+    ext_type:      u16,
+) -> const u8[:], i64, bool {
+    for &entry, i in outer_entries {
+        if entry.ext_type == ext_type {
+            return entry.data, i, true;
+        }
+    }
+    return "", -1, false;
+}
+
+inline fn ech_inner_supported_versions_is_tls13(data: const u8[:]) -> bool {
+    var vc = core::cursor_from(data);
+    let vlist, ok_vl = vc.read_u8_prefixed();
+    guard ok_vl && vc.buf.len == 0 && vlist.len >= 2 && (vlist.len & 1) == 0 else { return false; }
+    var has_13 = false;
+    var vcur = core::cursor_from(vlist);
+    while vcur.buf.len > 0 {
+        let ver, ok_v = vcur.read_u16();
+        guard ok_v && ver >= rfc::TLS_VERSION_1_3 else { return false; }
+        if ver == rfc::TLS_VERSION_1_3 { has_13 = true; }
+    }
+    return has_13;
+}
+
+inline fn expand_ech_outer_ext_list<B>(
+    edata:         const u8[:],
+    outer_entries: const tls::ExtensionEntry[..64]&,
+    out_exts:      B&,
+    seen_tls13:    bool&,
+) -> bool {
+    var lc = core::cursor_from(edata);
+    let types_raw, ok_tr = lc.read_u8_prefixed();
+    guard ok_tr && lc.buf.len == 0 && types_raw.len >= 2 && (types_raw.len & 1) == 0 else { return false; }
+    var last_outer_idx: i64 = -1;
+    var tc = core::cursor_from(types_raw);
+    while tc.buf.len >= 2 {
+        let ot, _ = tc.read_u16();
+        guard ot != rfc::EXT_ENCRYPTED_CLIENT_HELLO && ot != rfc::TLS_EXT_ECH_OUTER_EXTENSIONS else {
+            return false;
+        }
+        let odata, oidx, found = find_outer_extension_with_idx(outer_entries, ot);
+        guard found && oidx > last_outer_idx else { return false; }
+        last_outer_idx = oidx;
+        if ot == rfc::TLS_EXT_SUPPORTED_VERSIONS {
+            guard !seen_tls13 && ech_inner_supported_versions_is_tls13(odata) else { return false; }
+            seen_tls13 = true;
+        }
+        guard append_raw_tls_extension(out_exts, ot, odata) else { return false; }
+    }
+    return true;
+}
+
 // Expands RFC 9849 §5.1 `ech_outer_extensions` references inside `inner_exts` using `outer_entries`.
+// Enforces at most one `ech_outer_extensions`, strictly increasing outer extension order,
+// presence of `encrypted_client_hello` (type == 0x01 inner), and TLS 1.3-only `supported_versions`.
 //
 // Example:
 //   inner_exts = [0xFD, 0x00, ...0x000A], outer_entries contains 0x000A
@@ -630,29 +686,32 @@ fn expand_ech_inner_extensions<B>(
     out_exts:      B&,
 ) -> bool {
     out_exts.clear();
+    var seen_outer_ext = false;
+    var seen_ech_inner = false;
+    var seen_tls13_ver = false;
     var ec = core::cursor_from(inner_exts);
     while ec.buf.len > 0 {
         let et, ok_t = ec.read_u16();
         let edata, ok_d = ec.read_u16_prefixed();
         guard ok_t && ok_d else { return false; }
-        if et != rfc::TLS_EXT_ECH_OUTER_EXTENSIONS {
-            guard append_raw_tls_extension(out_exts, et, edata) else { return false; }
-            continue;
-        }
-        var lc = core::cursor_from(edata);
-        let types_raw, ok_tr = lc.read_u8_prefixed();
-        guard ok_tr && lc.buf.len == 0 && types_raw.len >= 2 && (types_raw.len & 1) == 0 else { return false; }
-        var tc = core::cursor_from(types_raw);
-        while tc.buf.len >= 2 {
-            let ot, _ = tc.read_u16();
-            guard ot != rfc::EXT_ENCRYPTED_CLIENT_HELLO && ot != rfc::TLS_EXT_ECH_OUTER_EXTENSIONS else {
+        if et == rfc::TLS_EXT_ECH_OUTER_EXTENSIONS {
+            guard !seen_outer_ext else { return false; }
+            seen_outer_ext = true;
+            guard expand_ech_outer_ext_list(edata, outer_entries, out_exts, seen_tls13_ver) else {
                 return false;
             }
-            let odata, found = tls::find_extension(outer_entries, ot);
-            guard found && append_raw_tls_extension(out_exts, ot, odata) else { return false; }
+            continue;
         }
+        if et == rfc::EXT_ENCRYPTED_CLIENT_HELLO {
+            guard !seen_ech_inner && edata.len == 1 && edata[0] == rfc::ECH_CLIENT_INNER else { return false; }
+            seen_ech_inner = true;
+        } else if et == rfc::TLS_EXT_SUPPORTED_VERSIONS {
+            guard !seen_tls13_ver && ech_inner_supported_versions_is_tls13(edata) else { return false; }
+            seen_tls13_ver = true;
+        }
+        guard append_raw_tls_extension(out_exts, et, edata) else { return false; }
     }
-    return true;
+    return seen_ech_inner && seen_tls13_ver;
 }
 
 // Reconstructs a full TLS 1.3 ClientHelloInner message from decrypted `EncodedClientHelloInner` bytes.

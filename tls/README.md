@@ -165,21 +165,26 @@ with `tls_endpoint_feed_wire`, `tls_endpoint_step_handshake`, and
 
 ### Custom CA trust anchors, mTLS, CRL, and OCSP
 
-Populate a `TrustAnchorStore` from PEM bundles or files and disable OS roots
-when pinning to a private CA. On the client, attach a client certificate and
-private key seed for mutual TLS (mTLS), attach a DER CRL, or require OCSP
-stapling. On the server, set `require_client_cert: true` and supply
-`client_trust_store`.
+Allocate a pooled `TrustStoreHandle` from PEM bundles or files and disable OS
+roots when pinning to a private CA. On the client, attach a client certificate
+and private key seed for mutual TLS (mTLS), attach a pooled `CrlHandle`, or
+require OCSP stapling. On the server, set `require_client_cert: true` and supply
+`client_trust_store`. Always release handles via
+`defer tls::trust_store_release` and `defer tls::crl_release`.
 
 ```goose
 import wing;
 
-var store = tls::TrustAnchorStore { .. };
-let loaded, ok_ca = tls::load_trust_anchors_pem_file(store, "/etc/my-pki/root-ca.pem");
+let store, ok_ts = tls::trust_store_alloc();
+defer tls::trust_store_release(store);
+let loaded, ok_ca = tls::trust_store_load_pem_file(store, "/etc/my-pki/root-ca.pem");
+let crl_h, ok_crl = tls::crl_alloc(ca_crl_der[..]);
+defer tls::crl_release(crl_h);
 
 // Client with pinned CA, mTLS credentials, CRL, and strict OCSP stapling:
 var cli_cfg = tls::ClientHandshakeConfig {
     trust_store:           store,
+    crl:                   crl_h,
     use_system_roots:      false,
     require_ocsp_stapling: true,
     client_priv_seed:      client_key_seed,
@@ -187,7 +192,6 @@ var cli_cfg = tls::ClientHandshakeConfig {
 };
 let _ = cli_cfg.server_name.try_set("api.internal.example");
 let _ = cli_cfg.client_cert_der.try_set(client_cert_der[..]);
-let _ = cli_cfg.crl_der.try_set(ca_crl_der[..]);
 
 // Server requiring client certificates signed by the same private CA:
 var srv_cfg = tls::ServerHandshakeConfig {

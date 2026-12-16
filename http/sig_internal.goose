@@ -360,6 +360,24 @@ fn extract_query_param_component<B>(raw_query: const u8[:], target_name: const u
     return append_rfc9421_qparam_encoded(decoded_val[..], out);
 }
 
+// Strips RFC 9421 default ports (`:443` for https, `:80` for http) from lowercased `out_auth`,
+// handling bracketed IPv6 literals (`[::1]:443` -> `[::1]`) without modifying bare `[::1]`.
+inline fn strip_default_sig_authority_port(scheme: const u8[:], out_auth: u8[..256]&) {
+    let def_port: const u8[:] = if scheme == "https" { ":443" } else if scheme == "http" { ":80" } else { "" };
+    guard def_port.len > 0 && out_auth.len > def_port.len else { return; }
+    let stripped, ok = out_auth[..].strip_suffix(def_port);
+    guard ok && stripped.len > 0 else { return; }
+    if out_auth[0] == '[' {
+        if stripped[stripped.len - 1] == ']' {
+            out_auth.resize(stripped.len);
+        }
+        return;
+    }
+    if !stripped.contains_byte(':') {
+        out_auth.resize(stripped.len);
+    }
+}
+
 // Resolves origin-form or absolute-form URL parts using `req.url` and `Host`/`:authority`/`:scheme` headers.
 //
 // Example:
@@ -407,6 +425,7 @@ fn extract_req_url_parts(
         }
         guard out_auth.try_set(auth_t) else { return false; }
         to_lower(out_auth[..]);
+        strip_default_sig_authority_port(out_scheme[..], out_auth);
     }
     let before_frag, _, _ = raw_url.partition_byte('#');
     let p_part, _, q_part = before_frag.partition_byte('?');

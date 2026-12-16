@@ -443,13 +443,16 @@ fn dispatch_post_handshake_record(
         aux.post_hs_buf.clear();
         return tls::Alert.DecodeError;
     }
+    let buf_n = aux.post_hs_buf.len;
     var pos: i64 = 0;
-    while pos < aux.post_hs_buf.len {
+    while pos < buf_n {
+        guard pos >= 0 && pos < aux.post_hs_buf.len else { break; }
         let rem = aux.post_hs_buf[pos..];
         if rem.len < 4 { break; }
-        let msg_type, msg_len, ok_m = tls::parse_handshake_header(rem);
-        let full_len = 4 + msg_len as i64;
-        guard ok_m && full_len <= aux.post_hs_buf.cap else {
+        let msg_type = rem[0];
+        let msg_len = core::read_be_u24(rem, 1);
+        let full_len = 4 + (msg_len as i64);
+        guard full_len <= aux.post_hs_buf.cap else {
             core::secure_zeroize_slice(aux.post_hs_buf[..]);
             aux.post_hs_buf.clear();
             return tls::Alert.DecodeError;

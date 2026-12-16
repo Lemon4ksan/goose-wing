@@ -107,7 +107,7 @@ fn read_le_u64_partial(src: const u8[:], offset: i64, len: i64) -> u64 {
     return chunk;
 }
 
-fn zstd_peek_bits(r: ZstdBitReader&, n: i32) -> u32 {
+inline fn zstd_peek_bits(r: ZstdBitReader&, n: i32) -> u32 {
     if n <= 0 || r.bit_pos <= 0 { return 0; }
     if r.bit_pos < n {
         let rem_bits = r.bit_pos;
@@ -131,7 +131,7 @@ fn zstd_peek_bits(r: ZstdBitReader&, n: i32) -> u32 {
     return (shifted & mask) as u32;
 }
 
-fn zstd_consume_bits(r: ZstdBitReader&, n: i32) {
+inline fn zstd_consume_bits(r: ZstdBitReader&, n: i32) {
     if n <= 0 { return; }
     if r.bit_pos < n {
         r.underflow = true;
@@ -141,7 +141,7 @@ fn zstd_consume_bits(r: ZstdBitReader&, n: i32) {
     }
 }
 
-fn zstd_read_bits(r: ZstdBitReader&, n: i32) -> u32 {
+inline fn zstd_read_bits(r: ZstdBitReader&, n: i32) -> u32 {
     let val = zstd_peek_bits(r, n);
     zstd_consume_bits(r, n);
     return val;
@@ -1553,22 +1553,22 @@ fn decode_literals(
 
 // ---- sequences decoder & execution (rfc 8878 section 3.1.1.3.2) ------------
 
-fn compute_repeat_offset(
+inline fn compute_repeat_offset(
     offset_val: u32,
     lit_len:    u32,
     rep0:       u32&,
     rep1:       u32&,
     rep2:       u32&,
-) -> u32, bool {
+) -> u32 {
     if offset_val > 3 {
         let off = offset_val - 3;
         rep2 = rep1;
         rep1 = rep0;
         rep0 = off;
-        return off, true;
+        return off;
     }
     if offset_val == 1 && lit_len > 0 {
-        return rep0, true;
+        return rep0;
     }
     let idx = if lit_len == 0 { offset_val + 1 } else { offset_val };
     var off: u32 = 0;
@@ -1580,16 +1580,16 @@ fn compute_repeat_offset(
         rep2 = rep1;
         rep1 = rep0;
     } else {
-        guard rep0 > 1 else { return 0, false; }
+        guard rep0 > 1 else { return 0; }
         off = rep0 - 1;
         rep2 = rep1;
         rep1 = rep0;
     }
     rep0 = off;
-    return off, true;
+    return off;
 }
 
-fn apply_sequence_literals<B>(
+inline fn apply_sequence_literals<B>(
     lit_buf: const u8[:],
     lit_ptr: i64&,
     lit_len: u32,
@@ -1614,7 +1614,7 @@ fn apply_sequence_literals<B>(
     return CompressError.None;
 }
 
-fn copy_in_frame_match<B>(
+inline fn copy_in_frame_match<B>(
     off:             i64,
     m_len:           i64,
     out_buf:         B&,
@@ -1655,7 +1655,7 @@ fn copy_in_frame_match<B>(
     return CompressError.None;
 }
 
-fn apply_sequence_match<B>(
+inline fn apply_sequence_match<B>(
     offset:          u32,
     match_len:       u32,
     out_buf:         B&,
@@ -1695,7 +1695,7 @@ fn apply_sequence_match<B>(
     return CompressError.None;
 }
 
-fn execute_single_sequence<B>(
+inline fn execute_single_sequence<B>(
     lit_len:          u32,
     match_len:        u32,
     offset_val:       u32,
@@ -1712,8 +1712,8 @@ fn execute_single_sequence<B>(
     dict_content:     const u8[:] = "",
     block_out_limit:  i64         = -1,
 ) -> CompressError {
-    let offset, ok_off = compute_repeat_offset(offset_val, lit_len, rep0, rep1, rep2);
-    guard ok_off else { return CompressError.CorruptedBitstream; }
+    let offset = compute_repeat_offset(offset_val, lit_len, rep0, rep1, rep2);
+    guard offset != 0 else { return CompressError.CorruptedBitstream; }
 
     let step_len = add_sat_i64(lit_len as i64, match_len as i64);
     if max_output_bytes >= 0 {
@@ -1734,7 +1734,7 @@ fn execute_single_sequence<B>(
     return apply_sequence_match(offset, match_len, out_buf, frame_start_out, window_size, dict_content);
 }
 
-fn read_fast_extra_bits(
+inline fn read_fast_extra_bits(
     seq_bitstream: const u8[:],
     ptr:           i64&,
     bit_container: u64&,
@@ -2887,15 +2887,14 @@ fn prepare_zstd_dict_context(dict: const u8[:], parsed_dict: ParsedZstdDict&) ->
     return "", CompressError.None;
 }
 
-fn zstd_decompress_frames_core(
+fn zstd_decompress_frames_with_dict_core<B>(
     src:                    const u8[:],
-    out_buf:                u8[>..]&,
+    out_buf:                B&,
     max_output_bytes:       i64,
     dict:                   const u8[:],
     max_window_size:        i64,
     stop_on_truncated_tail: bool,
 ) -> i64, CompressError {
-    guard src.len > 0 else { return 0, CompressError.InputBufferTruncated; }
     var parsed_dict = ParsedZstdDict {};
     let dict_content, dict_err = prepare_zstd_dict_context(dict, parsed_dict);
     if dict_err != CompressError.None {
@@ -2942,10 +2941,63 @@ fn zstd_decompress_frames_core(
     return offset, CompressError.None;
 }
 
+fn zstd_decompress_frames_core<B>(
+    src:                    const u8[:],
+    out_buf:                B&,
+    max_output_bytes:       i64,
+    dict:                   const u8[:],
+    max_window_size:        i64,
+    stop_on_truncated_tail: bool,
+) -> i64, CompressError {
+    guard src.len > 0 else { return 0, CompressError.InputBufferTruncated; }
+    if dict.len > 0 {
+        return zstd_decompress_frames_with_dict_core(
+            src, out_buf, max_output_bytes, dict, max_window_size, stop_on_truncated_tail,
+        );
+    }
+
+    let initial_out_len = out_buf.len;
+    var offset:  i64     = 0;
+    var lit_buf: u8[>..] = [];
+    var state = ZstdEntropyState {};
+
+    let src_len = src.len;
+    while offset < src_len {
+        if offset > 0 {
+            reset_zstd_entropy_state(state);
+        }
+        let saved_offset = offset;
+        let saved_out_len = out_buf.len;
+        let err = decompress_single_zstd_frame(
+            src,
+            offset,
+            out_buf,
+            lit_buf,
+            state,
+            initial_out_len,
+            max_output_bytes,
+            false,
+            0,
+            "",
+            max_window_size,
+        );
+        if stop_on_truncated_tail && err == CompressError.InputBufferTruncated {
+            out_buf.resize(saved_out_len);
+            if saved_offset > 0 { return saved_offset, CompressError.None; }
+            return 0, CompressError.InputBufferTruncated;
+        }
+        if err != CompressError.None {
+            out_buf.resize(initial_out_len);
+            return saved_offset, err;
+        }
+    }
+    return offset, CompressError.None;
+}
+
 // Internal frame decompressor (RFC 8878 section 3.1.1) with output limit and dictionary support.
-fn zstd_decompress_with_limit_impl(
+fn zstd_decompress_with_limit_impl<B>(
     src:              const u8[:],
-    out_buf:          u8[>..]&,
+    out_buf:          B&,
     max_output_bytes: i64         = -1,
     dict:             const u8[:] = "",
     max_window_size:  i64         = ZSTD_MAX_WINDOW_SIZE,
@@ -2956,52 +3008,9 @@ fn zstd_decompress_with_limit_impl(
     return err;
 }
 
-// Generic bounded-buffer bridge delegating to the single non-generic u8[>..] Zstd core.
-fn zstd_decompress_frames_generic<B>(
-    src:                    const u8[:],
-    out_buf:                B&,
-    max_output_bytes:       i64,
-    dict:                   const u8[:],
-    max_window_size:        i64,
-    stop_on_truncated_tail: bool,
-) -> i64, CompressError {
-    let avail = sub_sat_i64(out_buf.cap, out_buf.len);
-    let eff_limit = if max_output_bytes >= 0 && max_output_bytes < avail { max_output_bytes } else { avail };
-    var tmp: u8[>..] = [];
-    let consumed, err = zstd_decompress_frames_core(
-        src, tmp, eff_limit, dict, max_window_size, stop_on_truncated_tail,
-    );
-    guard err == CompressError.None else { return consumed, err; }
-    guard out_buf.try_append(tmp[..]) else { return 0, CompressError.OutputBufferOverflow; }
-    return consumed, CompressError.None;
-}
-
-fn zstd_decompress_with_limit_impl<B>(
-    src:              const u8[:],
-    out_buf:          B&,
-    max_output_bytes: i64         = -1,
-    dict:             const u8[:] = "",
-    max_window_size:  i64         = ZSTD_MAX_WINDOW_SIZE,
-) -> CompressError {
-    let _, err = zstd_decompress_frames_generic(src, out_buf, max_output_bytes, dict, max_window_size, false);
-    return err;
-}
-
 // Incrementally decompresses complete Zstandard frames from `src` and returns consumed bytes.
 // Stops cleanly at frame boundaries if a trailing frame is still truncated, returning `CompressError.None`
 // when at least one frame was consumed or `CompressError.InputBufferTruncated` when the first frame is incomplete.
-fn zstd_decompress_frames_incremental(
-    src:              const u8[:],
-    out_buf:          u8[>..]&,
-    max_output_bytes: i64         = -1,
-    dict:             const u8[:] = "",
-    max_window_size:  i64         = ZSTD_MAX_WINDOW_SIZE,
-) -> i64, CompressError {
-    return zstd_decompress_frames_core(
-        src, out_buf, max_output_bytes, dict, max_window_size, true,
-    );
-}
-
 fn zstd_decompress_frames_incremental<B>(
     src:              const u8[:],
     out_buf:          B&,
@@ -3009,7 +3018,9 @@ fn zstd_decompress_frames_incremental<B>(
     dict:             const u8[:] = "",
     max_window_size:  i64         = ZSTD_MAX_WINDOW_SIZE,
 ) -> i64, CompressError {
-    return zstd_decompress_frames_generic(src, out_buf, max_output_bytes, dict, max_window_size, true);
+    return zstd_decompress_frames_core(
+        src, out_buf, max_output_bytes, dict, max_window_size, true,
+    );
 }
 
 // Decompresses RFC 8878 Zstandard frame with a raw or formatted prefix dictionary (RFC 8878 §5, RFC 9842 §6).

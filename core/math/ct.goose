@@ -84,8 +84,8 @@ inline fn ct_min_i64(a: i64, b: i64) -> i64 {
     let ub = b as! u64;
     let diff = (ua - ub) as! i64;
     let s = ((diff ^ ((a ^ b) & (diff ^ a))) >> 63) & 1;
-    let mask = 0 - (s as! u64);
-    return ((ub & (~mask)) | (ua & mask)) as! i64;
+    let mask = ct_mask_u64(s as! u64);
+    return ct_select_u64(mask, ua, ub) as! i64;
 }
 
 // Branchless signed maximum (64-bit).
@@ -94,8 +94,8 @@ inline fn ct_max_i64(a: i64, b: i64) -> i64 {
     let ub = b as! u64;
     let diff = (ub - ua) as! i64;
     let s = ((diff ^ ((a ^ b) & (diff ^ b))) >> 63) & 1;
-    let mask = 0 - (s as! u64);
-    return ((ub & (~mask)) | (ua & mask)) as! i64;
+    let mask = ct_mask_u64(s as! u64);
+    return ct_select_u64(mask, ua, ub) as! i64;
 }
 
 // Branchless absolute value for i64 without branching.
@@ -106,7 +106,7 @@ inline fn ct_abs_i64(x: i64) -> i64 {
     return (((ux ^ umask) - umask) as! i64);
 }
 
-// Clamps signed 64-bit value into [low, high].
+// Clamps signed 64-bit value into [low, high] in constant time.
 inline fn clamp_i64(val: i64, low: i64, high: i64) -> i64 {
-    return min(max(val, low), high);
+    return ct_min_i64(ct_max_i64(val, low), high);
 }

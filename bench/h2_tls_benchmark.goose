@@ -145,7 +145,7 @@ fn run_h2_tls_client(port: u16, iters: i64, path: const u8[:]) {
     defer sess.close();
     sess.ssrf_guard.enabled = false;
     sess.insecure_skip_verify = false;
-    assert(tls::add_trust_anchor_cert_der(sess.trust_store, cert_der[..]));
+    assert(client::add_trust_anchor_cert_der(sess, cert_der[..]));
 
     var url: u8[..128] = [];
     let _ = url.try_append("https://127.0.0.1:");

@@ -377,7 +377,7 @@ fn test_w3_server_trace_and_sni_isolation(sub: lit::T&) {
 
     var sni_reg = server::SniRegistry { .. };
     defer server::clear_sni_registry(sni_reg);
-    let trust = tls::TrustAnchorStore { .. };
+    let trust = tls::TrustStoreHandle { .. };
     sub.assert_true(
         server::add_sni_registry_entry_mtls(sni_reg, "mtls.example", "CERT", "KEY", true, trust),
         "WB3-009 add_sni_registry_entry_mtls registers per-SNI mTLS policy",

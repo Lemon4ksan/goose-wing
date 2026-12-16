@@ -483,8 +483,9 @@ thread_fn tls_knobs_server_worker(listener_fd: i64) {
     assert(make_p256_cert_der(srv_seed, "api.wing.test", srv_cert));
     assert(make_p256_cert_der(cli_seed, "cli.wing.test", cli_cert));
 
-    var cli_trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(cli_trust, cli_cert[..]));
+    let cli_trust, ok_ct = tls::trust_store_alloc();
+    assert(ok_ct && tls::trust_store_add_cert_der(cli_trust, cli_cert[..]));
+    defer tls::trust_store_release(cli_trust);
 
     var srv_cfg = tls::ServerHandshakeConfig {
         priv_seed:            srv_seed,

@@ -30,6 +30,7 @@ import .pki_x509_ext_internal;
 import .pki_nc_san_internal;
 import .pki_ocsp_internal;
 import .pki_crl_internal;
+import .pki_slot_internal;
 import .handshake_wire_internal;
 import .session_wire_internal;
 
@@ -814,7 +815,15 @@ fn verify_chain_with_store(
     ) else {
         return false;
     }
-    let crl_bytes = if config.crl_der_large.len > 0 { config.crl_der_large[..] } else { config.crl_der[..] };
+    let crl_i, has_crl = pki_crl_retain_index(config.crl);
+    defer if has_crl { pki_crl_release(config.crl); };
+    var crl_bytes: const u8[:] = "";
+    if has_crl {
+        if crl_i >= 0 && crl_i < g_tls_crls.len {
+            let cslot .= g_tls_crls[crl_i];
+            crl_bytes = cslot.der[..];
+        }
+    }
     guard verify_crl_for_chain_with_store(
         crl_bytes, chain_parsed, chain_slices, eff_clock, store,
     ) else {
@@ -847,9 +856,19 @@ fn verify_chain_ocsp_and_crl(
     config:       const tls::ClientHandshakeConfig&,
     eff_clock:    i64,
 ) -> bool {
-    if config.trust_store.anchors.len > 0 || !config.use_system_roots {
+    let ts_i, has_ts = pki_trust_store_retain_index(config.trust_store);
+    defer if has_ts { pki_trust_store_release(config.trust_store); };
+    if has_ts && ts_i >= 0 && ts_i < g_tls_trust_stores.len &&
+        g_tls_trust_stores[ts_i].store.anchors.len > 0 {
         return verify_chain_with_store(
-            chain_parsed, chain_slices, entry_ocsps, leaf_sct, config, eff_clock, config.trust_store,
+            chain_parsed, chain_slices, entry_ocsps, leaf_sct, config, eff_clock,
+            g_tls_trust_stores[ts_i].store,
+        );
+    }
+    if !config.use_system_roots {
+        var empty_store = tls::TrustAnchorStore { .. };
+        return verify_chain_with_store(
+            chain_parsed, chain_slices, entry_ocsps, leaf_sct, config, eff_clock, empty_store,
         );
     }
 

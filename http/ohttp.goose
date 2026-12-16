@@ -45,7 +45,9 @@ struct OhttpSession {
 
 const OHTTP_REPLAY_CACHE_CAP: i64 = 256;
 
-// Bounded LRU replay cache of SHA-256(`enc`) digests with TTL (RFC 9458 §6.5.2).
+// Bounded exact fail-closed replay cache of SHA-256(`enc`) digests with TTL (RFC 9458 §6.5.2).
+// Exact capacity saturation fail-closed is locked by tests/security_http_scan_test.goose (Alert #440);
+// high-throughput gateways should use `OhttpStrikeRegister` + `ohttp_open_request_strike`.
 struct OhttpReplayCache {
     enc_hashes:   u8[32][256] = [[0; 32]; 256],
     timestamps:   i64[256]    = [0; 256],
@@ -53,6 +55,24 @@ struct OhttpReplayCache {
     occupied:     bool[256]   = [false; 256],
     access_clock: u64         = 0,
     ttl_sec:      i64         = 300,
+}
+
+// Two-epoch keyed Bloom strike register (65,536 bits/epoch, k=4 HMAC-SHA256 probes)
+// providing O(1) fail-closed OHTTP anti-replay (RFC 9458 §6.5.2) without 256-slot saturation DoS.
+struct OhttpStrikeRegister {
+    ttl_sec:         i64       = 300,
+    current_epoch:   i64       = 0,
+    bitmap_current:  u64[1024] = [0; 1024],
+    bitmap_previous: u64[1024] = [0; 1024],
+    hash_key:        u8[32]    = [0; 32],
+    keyed:           bool      = false,
+}
+
+// Initializes an `OhttpStrikeRegister` with a CSPRNG HMAC key and `ttl_sec` epoch duration.
+fn ohttp_strike_register_init(ttl_sec: i64 = 300) -> OhttpStrikeRegister {
+    var reg = OhttpStrikeRegister { ttl_sec: ttl_sec, .. };
+    reg.keyed = core::csprng_fill(reg.hash_key[..]);
+    return reg;
 }
 
 // ---- shared helpers ---------------------------------------------------------
@@ -155,7 +175,7 @@ inline fn ohttp_aead_seal(
     return false;
 }
 
-inline fn ohttp_slice_to_32(src: const u8[:]) -> u8[32], bool {
+fn ohttp_slice_to_32(src: const u8[:]) -> u8[32], bool {
     var out: u8[32] = [0; 32];
     guard src.len == 32 else { return out, false; }
     out[..].copy_from(src);
@@ -324,6 +344,37 @@ fn ohttp_open_request_checked<B>(
     guard !http_internal::ohttp_replay_cache_touch(cache, enc_hash, now_sec) else { return false; }
     guard ohttp_open_request(skR, enc_request, out, out_len, session) else { return false; }
     guard http_internal::ohttp_replay_cache_insert(cache, enc_hash, now_sec) else {
+        zeroize_ohttp_session(session);
+        out.clear();
+        out_len = 0;
+        return false;
+    }
+    return true;
+}
+
+// Opens an Encapsulated Request with two-epoch keyed Bloom anti-replay (`OhttpStrikeRegister`),
+// rejecting replayed `enc` values across `reg.ttl_sec` without 256-slot saturation DoS (RFC 9458 Section 6.5.2).
+//
+// Example:
+//   reg = ohttp_strike_register_init(300), now_sec = 1700000000
+//   returns: ok = true on first `enc`; ok = false on duplicate `enc` within active epochs
+fn ohttp_open_request_strike<B>(
+    reg:         OhttpStrikeRegister&,
+    skR:         const u8[:],
+    enc_request: const u8[:],
+    now_sec:     i64,
+    out:         B&,
+    out_len:     i32&,
+    session:     OhttpSession&,
+) -> bool {
+    out_len = 0;
+    guard now_sec >= 0 && reg.ttl_sec > 0 else { return false; }
+    guard enc_request.len >= rfc::OHTTP_HDR_LEN + 32 + rfc::OHTTP_AEAD_TAG_LEN else { return false; }
+    let enc_slice = enc_request[rfc::OHTTP_HDR_LEN..rfc::OHTTP_HDR_LEN + 32];
+    let enc_hash = core::sha256(enc_slice);
+    guard http_internal::ohttp_strike_is_fresh(reg, enc_hash, now_sec) else { return false; }
+    guard ohttp_open_request(skR, enc_request, out, out_len, session) else { return false; }
+    guard http_internal::ohttp_strike_record(reg, enc_hash, now_sec) else {
         zeroize_ohttp_session(session);
         out.clear();
         out_len = 0;

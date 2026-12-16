@@ -7,6 +7,8 @@ namespace wing_tls_internal;
 import std;
 import core;
 import .types;
+import .x509;
+import .crl;
 
 namespace core = wing_core;
 namespace tls = wing_tls;
@@ -254,8 +256,7 @@ fn client_cfg_requires_pure_backend(cfg: const tls::TlsBackendConfig&, is_auto: 
         cfg.require_ocsp_stapling ||
         cfg.ct_policy != tls::CtPolicy.Disabled ||
         cfg.cert_der.len > 0 ||
-        cfg.crl_der.len > 0 ||
-        cfg.crl_der_large.len > 0 ||
+        tls::crl_len(cfg.crl) > 0 ||
         cfg.ech_config_list.len > 0 ||
         cfg.ech_grease ||
         cfg.enable_early_data ||
@@ -264,7 +265,7 @@ fn client_cfg_requires_pure_backend(cfg: const tls::TlsBackendConfig&, is_auto: 
         return true;
     }
     guard !cfg.insecure_skip_verify else { return false; }
-    if cfg.trust_store.anchors.len > 0 && cfg.ca_file.len == 0 { return true; }
+    if tls::trust_store_len(cfg.trust_store) > 0 && cfg.ca_file.len == 0 { return true; }
     return is_auto && cfg.ca_file.len > 0 && !tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
 }
 

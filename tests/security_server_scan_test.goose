@@ -1152,18 +1152,18 @@ fn test_alert_473_h2_rst_overflow_propagates_failure(t: lit::T&) {
     t.run("Alert #473: buffer_unsent_response_tail propagates RST_STREAM wire overflow") { sub =>
         var sess = server_internal::new_h2_server_session("goose-wing/1.0", 1000);
         var pipeline = server::ServerPipelineConfig { .. };
-        sess.streams.push(server_internal::H2ServerStream {
-            stream_id: 1,
-            active:    true,
-            ..
-        });
+        defer server_internal::cleanup_h2_server_session(sess, pipeline);
+        let s0, ok0 = server_internal::find_or_alloc_stream(sess, 1);
+        sub.assert_true(ok0, "allocate primary stream 1");
+        let p0 = server_internal::h2_stream_pool_idx(sess, s0 as i64);
+        sub.assert_true(p0 >= 0, "resolve primary stream pool slot");
         for i in 1..5 {
-            sess.streams.push(server_internal::H2ServerStream {
-                stream_id:      ((i as u32) * 2) + 1,
-                active:         true,
-                spill_slab_idx: 0,
-                ..
-            });
+            let si, oki = server_internal::find_or_alloc_stream(sess, ((i as u32) * 2) + 1);
+            sub.assert_true(oki, "allocate auxiliary stream");
+            let pi = server_internal::h2_stream_pool_idx(sess, si as i64);
+            if pi >= 0 {
+                server_internal::g_h2_srv_streams[pi].spill_slab_idx = 0;
+            }
         }
 
         var res = http::Response { status_code: rfc::STATUS_OK, .. };
@@ -1171,10 +1171,15 @@ fn test_alert_473_h2_rst_overflow_propagates_failure(t: lit::T&) {
             res.body.push('z');
         }
         var tiny_wire: u8[..8] = [];
-        sub.assert_false(
+        let ok_buf = if p0 >= 0 {
             server_internal::buffer_unsent_response_tail(
-                sess, pipeline, sess.streams[0], 1, 0, res, false, tiny_wire,
-            ),
+                sess, pipeline, server_internal::g_h2_srv_streams[p0], 1, 0, res, false, tiny_wire,
+            )
+        } else {
+            true
+        };
+        sub.assert_false(
+            ok_buf,
             "buffer_unsent_response_tail returns false when RST_STREAM overflows out_wire",
         );
     };

@@ -401,7 +401,9 @@ fn test_round3_client_alerts(t: lit::T&) {
         );
         sub.assert_true(h3_slot_ech < 0 && st_ech < 0, "#623 H3 blocked by enable_ech before pool match");
 
-        client_internal::g_h3_ep_pool[0] = client_internal::H3PooledEndpointSlot {
+        let ep_slot = client_internal::h3_ep_alloc_slot();
+        sub.assert_ge(ep_slot, 0 as i64, "alloc H3 pool slot");
+        client_internal::g_h3_ep_pool[ep_slot] = client_internal::H3PooledEndpointSlot {
             active:      true,
             established: true,
             session_tag: 77,
@@ -411,20 +413,20 @@ fn test_round3_client_alerts(t: lit::T&) {
             h3_conn:     http3::Connection { state: http3::ConnState.Active, .. },
             ..
         };
-        let _ = client_internal::g_h3_ep_pool[0].origin_key.try_set("https://dead-h3.example:443");
+        let _ = client_internal::g_h3_ep_pool[ep_slot].origin_key.try_set("https://dead-h3.example:443");
         sub.assert_eq(
             client_internal::h3_ep_find_pooled_slot(77, "https://dead-h3.example:443", 11, 443),
-            0 as i64,
+            ep_slot,
             "active H3 slot matches pool",
         );
-        client_internal::g_h3_ep_pool[0].established = false;
-        client_internal::g_h3_ep_pool[0].h3_conn.state = http3::ConnState.Closed;
+        client_internal::g_h3_ep_pool[ep_slot].established = false;
+        client_internal::g_h3_ep_pool[ep_slot].h3_conn.state = http3::ConnState.Closed;
         sub.assert_lt(
             client_internal::h3_ep_find_pooled_slot(77, "https://dead-h3.example:443", 11, 443),
             0 as i64,
             "#624 closed/unestablished H3 slot evicted from pool match",
         );
-        client_internal::g_h3_ep_pool[0] = client_internal::H3PooledEndpointSlot { .. };
+        client_internal::g_h3_ep_pool[ep_slot] = client_internal::H3PooledEndpointSlot { .. };
 
         var ctx_a = client_internal::RequestExecutionContext {
             had_cross_site_hop: false,
@@ -474,8 +476,9 @@ fn test_round3_tls_quic_alerts(t: lit::T&) {
         let seed: u8[32] = [0x51; 32];
         var cert_der: u8[..2048] = [];
         assert(tls::build_test_ed25519_cert_der(seed, "q.example", "q.example", "127.0.0.1", cert_der));
-        var trust = tls::TrustAnchorStore { .. };
-        assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+        let trust, ok_t = tls::trust_store_alloc();
+        assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+        defer tls::trust_store_release(trust);
 
         var cli_cfg = tls::ClientHandshakeConfig {
             trust_store:      trust,
@@ -521,8 +524,9 @@ fn test_round3_tls_quic_alerts(t: lit::T&) {
         let seed: u8[32] = [0x61; 32];
         var cert_der: u8[..2048] = [];
         assert(tls::build_test_ed25519_cert_der(seed, "ech-hrr.example", "ech-hrr.example", "127.0.0.1", cert_der));
-        var trust = tls::TrustAnchorStore { .. };
-        assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+        let trust, ok_t = tls::trust_store_alloc();
+        assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+        defer tls::trust_store_release(trust);
 
         let sk_ech: u8[32] = [0x88; 32];
         var single_ech: u8[..512] = [];
@@ -534,10 +538,10 @@ fn test_round3_tls_quic_alerts(t: lit::T&) {
         var cli_cfg = tls::TlsBackendConfig {
             kind:               tls::TlsBackendKind.PureGoose,
             is_server:          false,
-            enable_pq_hybrid:   true,
             require_alpn_match: true,
-            ech_config_list:    ech_list,
             trust_store:        trust,
+            enable_pq_hybrid:   true,
+            ech_config_list:    ech_list,
             ..
         };
         assert(cli_cfg.server_name.try_set("ech-hrr.example"));
@@ -697,7 +701,7 @@ fn test_round4_server_alerts(t: lit::T&) {
         let slot = server::soa_table_alloc(table, 1, 0);
         assert(slot >= 0);
         table.has_tls[slot] = true;
-        sub.assert_true(table.tls_snis[slot].try_set("a.example"), "set slot TLS SNI");
+        sub.assert_true(server::soa_table_set_tls_sni(table, slot, "a.example"), "set slot TLS SNI");
 
         var leftover_pool: slice_pool<u8> = slice_pool<u8> {};
         var slot_pool = server_internal::ReactorSlotPool { .. };

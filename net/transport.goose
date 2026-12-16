@@ -634,7 +634,7 @@ fn recv_slice(t: Transport.TlsBackend, dst: u8[:], timeout_ms: u32 = 5000) -> i3
     return tls::endpoint_transport_recv_slice(t.fd, t.endpoint_slot, dst, timeout_ms);
 }
 
-inline fn udp_filter_rem_ms(deadline_ns: u64, timeout_ms: u32) -> u32, bool {
+fn udp_filter_rem_ms(deadline_ns: u64, timeout_ms: u32) -> u32, bool {
     if timeout_ms == 0 { return 0, true; }
     let now_ns = max(clock_ns(), 0) as u64;
     guard now_ns < deadline_ns else { return 0, false; }

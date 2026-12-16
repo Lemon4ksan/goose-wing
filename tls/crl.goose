@@ -16,6 +16,7 @@ import .pki_x509_ext_internal;
 import .pki_nc_san_internal;
 import .pki_ocsp_internal;
 import .pki_crl_internal;
+import .pki_slot_internal;
 
 namespace core = wing_core;
 namespace rfc = wing_rfc;
@@ -183,4 +184,51 @@ fn check_crl_der_revocation(
         issuer_cert.key_usage,
         now_unix,
     );
+}
+
+// ---- Generational Refcounted CrlHandle Pool API ----------------------------
+
+// Allocates a pooled CRL DER buffer (1..65536 bytes) with ref_count = 1.
+fn crl_alloc(der: const u8[:]) -> CrlHandle, bool {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_PKI_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
+    let idx, gen, ok = tls_internal::crl_alloc_slot_locked(der);
+    guard ok else { return CrlHandle { .. }, false; }
+    return CrlHandle { slot_idx: idx as i32, generation: gen }, true;
+}
+
+// Increments the reference count of a live CrlHandle; returns false if stale or saturated.
+fn crl_retain(h: CrlHandle) -> bool {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_PKI_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
+    let idx, ok = tls_internal::crl_slot_index_locked(h);
+    guard ok && idx >= 0 && idx < tls_internal::g_tls_crls.len else { return false; }
+    let slot .= tls_internal::g_tls_crls[idx];
+    guard slot.ref_count < tls_internal::MAX_PKI_REF_COUNT else { return false; }
+    slot.ref_count += 1;
+    return true;
+}
+
+// Releases one reference to `h`; idempotent on invalid or stale generation handles.
+fn crl_release(h: CrlHandle) {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_PKI_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
+    tls_internal::crl_release_slot_locked(h);
+}
+
+// Returns true if `h` references a currently live CrlSlot with matching generation.
+fn crl_is_valid(h: CrlHandle) -> bool {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_PKI_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
+    let _, ok = tls_internal::crl_slot_index_locked(h);
+    return ok;
+}
+
+// Returns the DER byte length stored in `h`, or 0 if `h` is invalid or stale.
+fn crl_len(h: CrlHandle) -> i64 {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_PKI_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
+    let idx, ok = tls_internal::crl_slot_index_locked(h);
+    guard ok && idx >= 0 && idx < tls_internal::g_tls_crls.len else { return 0; }
+    return tls_internal::g_tls_crls[idx].der.len;
 }

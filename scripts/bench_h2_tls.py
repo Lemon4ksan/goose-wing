@@ -105,7 +105,7 @@ def latest_source_mtime(root: Path, extra: list[Path]) -> float:
     for f in extra:
         if f.exists():
             mtime = max(mtime, f.stat().st_mtime)
-    for d in ("core", "http", "http2", "tls", "net", "server", "security", "wire", "shim"):
+    for d in ("core", "client", "http", "http2", "tls", "net", "server", "security", "wire", "shim"):
         dp = root / d
         if dp.is_dir():
             for p in dp.rglob("*"):

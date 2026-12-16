@@ -114,16 +114,26 @@ fn cache_store(
     }
 
     let new_idx = c.entries.len as i32;
-    var entry = CacheEntry { prev_lru: -1, next_lru: -1, .. };
-    server_internal::populate_cache_entry(entry, now_ms, wire_data, handler_id, content_type, url_key, etag);
-    if c.entries.try_push(entry) {
+    if c.entries.len < c.entries.cap {
+        let _ = c.entries.try_push(CacheEntry { prev_lru: -1, next_lru: -1, .. });
+        let n_i64 = new_idx as i64;
+        guard n_i64 >= 0 && n_i64 < c.entries.len else { return false; }
+        server_internal::populate_cache_entry(
+            c.entries[n_i64], now_ms, wire_data, handler_id, content_type, url_key, etag,
+        );
+        c.entries[n_i64].prev_lru = -1;
+        c.entries[n_i64].next_lru = -1;
         server_internal::attach_cache_lru_tail(c, new_idx);
     } else {
         let victim_idx: i32 = if c.lru_head >= 0 && c.lru_head < c.entries.len { c.lru_head } else { 0 };
         server_internal::detach_cache_lru(c, victim_idx);
         let v_i64: i64 = victim_idx;
         guard v_i64 >= 0 && v_i64 < c.entries.len else { return false; }
-        c.entries[v_i64] = entry;
+        server_internal::populate_cache_entry(
+            c.entries[v_i64], now_ms, wire_data, handler_id, content_type, url_key, etag,
+        );
+        c.entries[v_i64].prev_lru = -1;
+        c.entries[v_i64].next_lru = -1;
         server_internal::attach_cache_lru_tail(c, victim_idx);
     }
     return true;

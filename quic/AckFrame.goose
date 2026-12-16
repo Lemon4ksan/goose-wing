@@ -103,6 +103,7 @@ struct PnSpaceState {
     phase_highest_pn:              u64                   = 0,
     phase_lowest_pn:               u64                   = 0,
     has_phase_lowest_pn:           bool                  = false,
+    phase_ack_confirmed:           bool                  = false,
     bounds_key_gen:                u64                   = 0,
     prev_keys_discard_us:          u64                   = 0,
     key_update_count:              u64                   = 0,
@@ -556,7 +557,9 @@ fn validate_ecn(
         space.ecn_state = QuicEcnState.Failed;
         return 0, false;
     }
-    if space.tx_ect0_sent > 0 && ack.ect0_count > space.tx_ect0_sent {
+    // RFC 9000 Section 13.4.2.1: Validating ECN Counts - Total ECT(0) + CE cannot exceed ECT(0) packets sent.
+    let total_ecn_reported = core::add_sat_u64(ack.ect0_count, ack.ecn_ce_count);
+    if total_ecn_reported > space.tx_ect0_sent {
         space.ecn_state = QuicEcnState.Failed;
         return 0, false;
     }

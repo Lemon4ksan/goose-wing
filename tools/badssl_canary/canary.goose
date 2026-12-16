@@ -201,11 +201,21 @@ fn build_canary_config(
 
     let needs_pure = kind == tls::TlsBackendKind.PureGoose || kind == tls::TlsBackendKind.Auto;
     if needs_pure {
-        let added, ok_pem = tls::load_trust_anchors_pem_file(cfg.trust_store, ca_path);
-        guard ok_pem && added > 0 else { return false; }
+        let th, ok_th = tls::trust_store_alloc();
+        guard ok_th else { return false; }
+        let added, ok_pem = tls::trust_store_load_pem_file(th, ca_path);
+        guard ok_pem && added > 0 else {
+            tls::trust_store_release(th);
+            return false;
+        }
+        cfg.trust_store = th;
     }
     if kind != tls::TlsBackendKind.PureGoose {
-        guard cfg.ca_file.try_set(ca_path) else { return false; }
+        guard cfg.ca_file.try_set(ca_path) else {
+            tls::trust_store_release(cfg.trust_store);
+            cfg.trust_store = tls::TrustStoreHandle { .. };
+            return false;
+        }
     }
     return true;
 }
@@ -228,6 +238,7 @@ fn run_probe(a: u8[:][>..]&) {
     }
 
     var cfg = tls::TlsBackendConfig { .. };
+    defer tls::trust_store_release(cfg.trust_store);
     guard build_canary_config(kind, min_ver, sni, ca_path, alpn, cfg) else {
         print("CANARY\tConfigError\t-\t-\t0\n");
         return;

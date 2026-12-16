@@ -198,6 +198,7 @@ fn apply_cors_preflight_headers<Res>(policy: const security::CorsPolicy&, res: R
 }
 
 fn find_unique_cors_header<H>(headers: const H&, target_name: const u8[:]) -> const u8[:], bool {
+    guard headers.has_header(target_name) else { return headers.raw_buf[..0], true; }
     var val = headers.raw_buf[..0];
     var seen = false;
     for &e in headers.entries {
