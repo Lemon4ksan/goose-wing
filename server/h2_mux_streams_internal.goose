@@ -345,6 +345,7 @@ inline fn buffer_unsent_response_tail<B>(
     out_wire:         B&,
 ) -> bool {
     let safe_sent = min(max(sent, 0), res.body.len);
+    guard safe_sent >= 0 && safe_sent <= res.body.len else { return false; }
     let tail = res.body[safe_sent..];
     if !stash_pending_response_body(sess, pipeline, st, tail) {
         let ok_rst = rst_and_terminate_stream(sess, pipeline, target_stream_id, rfc::H2_ERR_INTERNAL_ERROR, out_wire);

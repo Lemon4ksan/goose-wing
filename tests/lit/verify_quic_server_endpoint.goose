@@ -633,6 +633,10 @@ fn client_pump_tls(c: TestQuicClient&, htype: quic::QuicHeaderType) {
             c.peer_tp = tp;
             c.peer_tp_parsed = true;
             c.conn.flow_ctrl.max_data_remote = tp.initial_max_data;
+            c.conn.stream_table.remote_max_streams_bidi = tp.initial_max_streams_bidi;
+            c.conn.stream_table.has_remote_max_streams_bidi = true;
+            c.conn.stream_table.remote_max_streams_uni = tp.initial_max_streams_uni;
+            c.conn.stream_table.has_remote_max_streams_uni = true;
         }
     }
 }

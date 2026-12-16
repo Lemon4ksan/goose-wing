@@ -1251,6 +1251,7 @@ fn emit_brotli_simple_prefix<B>(
     var syms: i32[4] = [0; 4];
     var nsym: i64    = 0;
     let n = min(counts.len, min(lens.len, codes.len));
+    guard n >= 0 && n <= counts.len && n <= lens.len && n <= codes.len else { return; }
     for i in n {
         lens[i] = 0;
         codes[i] = 0;

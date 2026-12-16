@@ -1738,6 +1738,10 @@ fn run_interop_client(
         return 1;
     }
     cli.state = quic::QuicConnState.Established;
+    cli.stream_table.remote_max_streams_bidi = 16;
+    cli.stream_table.has_remote_max_streams_bidi = true;
+    cli.stream_table.remote_max_streams_uni = 16;
+    cli.stream_table.has_remote_max_streams_uni = true;
     let sid, _, ok_st = quic::open_local_stream(cli.stream_table, true, cli.flow_ctrl.local_window_size);
     guard ok_st && sid == 0 else {
         print("INTEROP_FAIL\t", testcase, "\tstream_open_failed\n");

@@ -2545,12 +2545,27 @@ fn quic_tls_client_open_with_config(
         return QuicTlsClient { .. };
     }
 
+    let retained_ts = if trust_store_retain(cfg.trust_store) {
+        cfg.trust_store
+    } else {
+        TrustStoreHandle { .. }
+    };
+    let retained_crl = if crl_retain(cfg.crl) { cfg.crl } else { CrlHandle { .. } };
+    var owns_handles = true;
+    defer if owns_handles {
+        trust_store_release(retained_ts);
+        crl_release(retained_crl);
+    };
+
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx, gen = alloc_quic_cli_slot(preferred_group, key_share_mode);
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return QuicTlsClient { .. }; }
     let slot .= g_quic_tls_cli_slots[idx];
     slot.client_cfg = cfg;
+    slot.client_cfg.trust_store = retained_ts;
+    slot.client_cfg.crl = retained_crl;
+    owns_handles = false;
     slot.client_cfg.client_rsa_key_slot = -1;
     slot.client_cfg.client_rsa_key_gen = 0;
     slot.owns_rsa_key_slot = false;

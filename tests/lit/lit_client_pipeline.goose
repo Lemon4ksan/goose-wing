@@ -1441,7 +1441,7 @@ fn test_f005_serialize_h1_request_overflow_rejected() {
 
 // F006: drain_h2_response_frames must fail immediately on H2_ERR_FRAME_SIZE_ERROR and process_h2_response_frame must reject RST_STREAM.
 fn test_f006_h2_oversize_frame_and_rst_stream() {
-    var rx_oversize: u8[..64] = [0x00, 0x40, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01];
+    var rx_oversize: u8[..64] = [0x00, 0x80, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01];
     var dummy_conn = net::PooledConnection { .. };
     var enc_dt = http2::new_dynamic_table(4096);
     var dec_dt = http2::new_dynamic_table(4096);

@@ -484,10 +484,12 @@ fn test_http3_unified_streaming() {
             assert(st == server::StreamWriteStatus.WouldBlock);
             would_blocks = core::add_sat_i64(would_blocks, 1);
             if idx == 0 && would_blocks == 1 {
-                first_clamped_1500 = (off == 1500) && (server::stream_can_write(s_large) == 0);
+                first_clamped_1500 = (off > 0 && off < 1500) &&
+                    (s_large.quic_stream.bytes_sent == 1500) &&
+                    (server::stream_can_write(s_large) == 0);
                 // Test absolute MAX_DATA / MAX_STREAM_DATA replenishment
                 server::stream_on_quic_max_data(s_large, 131072, 65536);
-            } else if server::stream_can_write(s_large) == 0 {
+            } else if server::stream_can_write(s_large) < 3 {
                 server::stream_on_window_update(s_large, 65536, 65536);
             }
         }

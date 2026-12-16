@@ -754,6 +754,23 @@ fn test_phase2a_trust_store_handle_pool(t: lit::T&) {
         sub.assert_true(tls::trust_store_clear(h_clone), "unique handle allows trust_store_clear");
         sub.assert_eq(tls::trust_store_len(h_clone), 0, "cleared clone has 0 anchors");
         sub.assert_eq(tls::trust_store_len(h2), 2, "clearing clone leaves source store intact");
+
+        // 7. quic_tls_client_open_with_config retains and releases caller TrustStoreHandle + CrlHandle safely.
+        let crl_h, ok_crl_h = tls::crl_alloc("QUIC-RETAIN-CRL-BYTES");
+        sub.require_true(ok_crl_h);
+        defer tls::crl_release(crl_h);
+        var qcfg = tls::ClientHandshakeConfig {
+            trust_store: h2,
+            crl:         crl_h,
+            ..
+        };
+        sub.require_true(qcfg.server_name.try_set("localhost"));
+        var qcli = tls::quic_tls_client_open_with_config(qcfg, "\x02h3", "tp");
+        sub.require_true(qcli.slot_idx >= 0);
+        tls::quic_tls_client_close(qcli);
+        sub.assert_true(tls::trust_store_is_valid(h2), "caller TrustStoreHandle stays valid after quic_tls_client_close");
+        sub.assert_eq(tls::trust_store_len(h2), 2, "caller TrustStoreHandle anchors preserved after QUIC close");
+        sub.assert_true(tls::crl_is_valid(crl_h), "caller CrlHandle stays valid after quic_tls_client_close");
     };
 }
 

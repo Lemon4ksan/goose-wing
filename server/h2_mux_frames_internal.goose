@@ -548,6 +548,7 @@ fn append_to_spill_slab_chain(
         let avail = if slab.data.len < slab.data.cap { slab.data.cap - slab.data.len } else { 0 };
         if avail > 0 {
             let take = min(avail, rem.len);
+            guard take > 0 && take <= rem.len else { return false; }
             guard slab.data.try_append(rem[..take]) else { return false; }
             rem = rem[take..];
             continue;
