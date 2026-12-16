@@ -20,7 +20,7 @@ WASM loopback rings and non-Linux UDP batch fallbacks execute in pure Goose.
 ## Quick start
 
 ```goose
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import wing;
 
 namespace net = wing_net;

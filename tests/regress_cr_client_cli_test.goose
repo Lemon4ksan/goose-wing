@@ -7,7 +7,7 @@
 // RUN: goose build -O0 -o %t.exe %s
 // RUN: %t.exe
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import wing from "..";
 import wing.cli.args;
 import wing.cli.rules;

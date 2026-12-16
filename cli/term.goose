@@ -3,7 +3,7 @@
 
 // Streaming ANSI terminal formatter for HTTP status lines, headers, and server logs.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import os;
 import wing from "..";
 import args;

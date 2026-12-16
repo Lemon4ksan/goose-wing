@@ -18,7 +18,7 @@ Open a TCP socket, run a TLS 1.3 client handshake using system roots, exchange
 application data, and close the session cleanly:
 
 ```goose
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import wing;
 
 namespace net = wing_net;

@@ -1,7 +1,7 @@
 # Goose compiler cryptographic and security hazards (`../goose/src/`)
 
 Verified directly against Goose `v2026.5` compiler sources (`../goose/src/`)
-and `SorinS/goose-crypto@v0.9.8`. Cite these exact codegen rules during
+and `SorinS/goose-crypto@v0.9.9`. Cite these exact codegen rules during
 white-box auditing and `fp-check` refutation.
 
 ## 1. Release `as` casts silently truncate like `as!`
@@ -64,7 +64,7 @@ white-box auditing and `fp-check` refutation.
 ## 6. Dead-store elimination and stack-scrubbing depth
 
 - **Compiler source**: `../goose/src/runtime/runtime.h` (`GS_MEMZERO` is
-  plain `memset`), `SorinS/goose-crypto@v0.9.8` (`bignum/ct.goose`,
+  plain `memset`), `SorinS/goose-crypto@v0.9.9` (`bignum/ct.goose`,
   `bignum/src/cpu.h`).
 - **Behavior**: Plain Goose loops (`for i in 32 { key[i] = 0; }`) or
   re-assigning `key = [0; 32]` compile to non-volatile stores that GCC/Clang
