@@ -180,15 +180,14 @@ fn cancel_stream(session: wing::Session&, stream: ClientStream&, error_code: u32
 fn close_client_stream(session: wing::Session&, stream: ClientStream&)
 ```
 
-`CallConfig` specifies the target service, method, timeout, compression
-(`gzip`, `deflate`, or `zstd`), gRPC-Web mode (`is_web`, `is_web_text`), and
-custom metadata headers. `unary_call` executes a unary exchange over
-`wing::Session`. `ClientStream` supports both offline LPM chunk assembly
-(`write_stream_message`, `feed_stream_chunk`, `read_stream_message`) and live
-HTTP/2 streaming sessions (`open_client_stream`, `send_stream_message`,
-`close_send_stream`, `recv_stream_message`, `cancel_stream`,
-`close_client_stream`) with flow-control `WINDOW_UPDATE`, deadlines, and
-cancellation.
+`CallConfig` specifies the target service, method, timeout, compression (`gzip`,
+`deflate`, or `zstd`), gRPC-Web mode (`is_web`, `is_web_text`), and custom
+metadata headers. `unary_call` executes a unary exchange over `wing::Session`.
+`ClientStream` supports both offline LPM chunk assembly (`write_stream_message`,
+`feed_stream_chunk`, `read_stream_message`) and live HTTP/2 streaming sessions
+(`open_client_stream`, `send_stream_message`, `close_send_stream`,
+`recv_stream_message`, `cancel_stream`, `close_client_stream`) with flow-control
+`WINDOW_UPDATE`, deadlines, and cancellation.
 
 ### 6. gRPC server dispatcher & built-in health service (`grpc/server.goose`, `grpc/health.goose`)
 
@@ -268,12 +267,12 @@ fn serve_tls_listener<HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) 
 fn serve_tls_listener_stage<Stage>(listener_fd: i64, server: wing::HttpServer&, d: const ServerDispatcher&, stage: Stage&)
 ```
 
-`ServerDispatcher` routes up to 64 registered methods (`MethodEntry[..64]`),
-32 `grpc.health.v1.Health` service entries (`HealthServiceEntry[..32]`), and
-16 protobuf descriptors (`ReflectionDescriptor[..16]`). It handles unary,
+`ServerDispatcher` routes up to 64 registered methods (`MethodEntry[..64]`), 32
+`grpc.health.v1.Health` service entries (`HealthServiceEntry[..32]`), and 16
+protobuf descriptors (`ReflectionDescriptor[..16]`). It handles unary,
 server-streaming, client-streaming, and bidirectional streaming RPCs alongside
 built-in `Health/Check|List` (with `Health/Watch` returning `Unimplemented`) and
-`ServerReflection/ServerReflectionInfo` (`v1`/`v1alpha`) over multiplexed HTTP/2 (h2c and TLS), Connect-RPC GET/POST
-(unary and streaming), and gRPC-Web, with flow-control accounting,
-`CONTINUATION` frames, response compression (`gzip`, `deflate`, `zstd`), and
-per-call monotonic deadlines in `ServerContext`.
+`ServerReflection/ServerReflectionInfo` (`v1`/`v1alpha`) over multiplexed HTTP/2
+(h2c and TLS), Connect-RPC GET/POST (unary and streaming), and gRPC-Web, with
+flow-control accounting, `CONTINUATION` frames, response compression (`gzip`,
+`deflate`, `zstd`), and per-call monotonic deadlines in `ServerContext`.

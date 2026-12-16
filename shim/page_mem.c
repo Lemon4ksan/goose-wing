@@ -247,7 +247,7 @@ int32_t wing_mmap_file_open(wing_bytes_ro path, uint64_t *out_handle, uint64_t *
     // Linux / macOS: use pread() instead of MAP_SHARED mmap to avoid SIGBUS on external truncation.
     int open_flags = O_RDONLY;
 #ifdef O_NONBLOCK
-    nofollow_file |= O_NONBLOCK;
+    open_flags |= O_NONBLOCK;
 #endif
 #ifdef O_CLOEXEC
     open_flags |= O_CLOEXEC;
@@ -362,7 +362,7 @@ int32_t wing_mmap_file_open_jailed(wing_bytes_ro root_dir, wing_bytes_ro rel_pat
     root_flags |= O_DIRECTORY;
 #endif
 #ifdef O_NONBLOCK
-    nofollow_file |= O_NONBLOCK;
+    root_flags |= O_NONBLOCK;
 #endif
 #ifdef O_CLOEXEC
     root_flags |= O_CLOEXEC;
@@ -682,7 +682,7 @@ int32_t wing_write_file_nofollow(wing_bytes_ro path, wing_bytes_ro data, int32_t
     flags |= O_NOFOLLOW;
 #endif
 #ifdef O_NONBLOCK
-    nofollow_file |= O_NONBLOCK;
+    flags |= O_NONBLOCK;
 #endif
 #ifdef O_CLOEXEC
     flags |= O_CLOEXEC;
