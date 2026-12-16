@@ -53,7 +53,24 @@ fn sync_session_pool_knobs(session: client::Session&) {
     );
 }
 
-fn apply_client_config_knobs(c: client::Client&, cfg: const client::Config&) {
+struct ClientKnobInit {
+    redirect_mode:    client::RedirectMode        = client::RedirectMode.Follow,
+    follow_redirects: bool                        = true,
+    pipe:             client::InterceptorPipeline = client::InterceptorPipeline { .. },
+    tls_cert:         u8[..256]                   = [],
+    tls_key:          u8[..256]                   = [],
+    tls_alpn:         u8[..64]                    = [],
+    tls_crl:          u8[..256]                   = [],
+    tls_keylog:       u8[..256]                   = [],
+    local_bind:       u8[..64]                    = [],
+    sig_key_id:       u8[..64]                    = [],
+    sig_private_key:  u8[..64]                    = [],
+    sig_public_key:   u8[..64]                    = [],
+    bad_tls:          bool                        = false,
+    bad_sig:          bool                        = false,
+}
+
+fn prepare_client_knob_init(cfg: const client::Config&, bad_ca_cfg: bool) -> ClientKnobInit {
     let eff_mode = if cfg.redirect_mode != client::RedirectMode.Follow {
         cfg.redirect_mode
     } else if !cfg.follow_redirects {
@@ -61,70 +78,74 @@ fn apply_client_config_knobs(c: client::Client&, cfg: const client::Config&) {
     } else {
         client::RedirectMode.Follow
     };
-    c.redirect_mode = eff_mode;
-    c.follow_redirects = (eff_mode == client::RedirectMode.Follow);
-    c.max_redirects = cfg.max_redirects;
-    c.https_only = cfg.https_only;
-    c.ssrf_guard.https_only = cfg.https_only;
-    c.enable_referer = cfg.enable_referer;
-    c.default_referrer_policy = cfg.default_referrer_policy;
-    c.enable_hsts = cfg.enable_hsts;
-    c.enable_doh = cfg.enable_doh;
-    c.enable_ech = cfg.enable_ech;
-    c.http2_prior_knowledge = cfg.http2_prior_knowledge;
-    c.auto_decompress = cfg.auto_decompress;
-    c.max_response_body_bytes = max(cfg.max_response_body_bytes, 0);
-    c.unlimited_response_stream = cfg.unlimited_response_stream;
-    c.verify_content_digest = cfg.verify_content_digest;
-    c.enable_early_data = cfg.enable_early_data;
-    c.enable_har_telemetry = cfg.enable_har_telemetry;
-    c.allow_loopback_ssrf = cfg.allow_loopback_ssrf;
-    if cfg.allow_loopback_ssrf {
-        c.ssrf_guard.deny_local_network = false;
-    }
-    c.max_retries = cfg.max_retries;
+    var init = ClientKnobInit {
+        redirect_mode:    eff_mode,
+        follow_redirects: eff_mode == client::RedirectMode.Follow,
+        bad_tls:          bad_ca_cfg,
+        ..
+    };
     if cfg.max_retries > 0 {
-        let _ = client::add_retry(c.pipeline, cfg.max_retries, true);
+        let _ = client::add_retry(init.pipe, cfg.max_retries, true);
     }
-    c.connect_timeout_ms = max(cfg.connect_timeout_ms, 0);
-    c.tls_handshake_timeout_ms = max(cfg.tls_handshake_timeout_ms, 0);
-    c.read_timeout_ms = max(cfg.read_timeout_ms, 0);
-    c.write_timeout_ms = max(cfg.write_timeout_ms, 0);
-    c.pool_idle_timeout_ms = max(cfg.pool_idle_timeout_ms, 0);
-    c.http1_0 = cfg.http1_0;
-    c.http3_only = cfg.http3_only;
-    c.disable_accept_encoding = cfg.disable_accept_encoding;
-    c.allow_legacy_md5_digest = cfg.allow_legacy_md5_digest;
-    if cfg.tls_client_cert_file.len > 0 && !c.tls_client_cert_file.try_set(cfg.tls_client_cert_file) {
-        c.has_invalid_tls_config = true;
+    if cfg.tls_client_cert_file.len > 0 && !init.tls_cert.try_set(cfg.tls_client_cert_file) {
+        init.bad_tls = true;
     }
-    if cfg.tls_client_key_file.len > 0 && !c.tls_client_key_file.try_set(cfg.tls_client_key_file) {
-        c.has_invalid_tls_config = true;
+    if cfg.tls_client_key_file.len > 0 && !init.tls_key.try_set(cfg.tls_client_key_file) {
+        init.bad_tls = true;
     }
-    c.tls_enable_pq_hybrid = cfg.tls_enable_pq_hybrid;
-    if cfg.tls_alpn.len > 0 && !c.tls_alpn.try_set(cfg.tls_alpn) {
-        c.has_invalid_tls_config = true;
+    if cfg.tls_alpn.len > 0 && !init.tls_alpn.try_set(cfg.tls_alpn) {
+        init.bad_tls = true;
     }
-    c.tls_enable_session_tickets = cfg.tls_enable_session_tickets;
-    c.tls_require_ocsp_stapling = cfg.tls_require_ocsp_stapling;
-    c.tls_expired_leaf_grace_sec = min(max(cfg.tls_expired_leaf_grace_sec, 0), tls::MAX_EXPIRED_LEAF_GRACE_SEC);
-    if cfg.tls_crl_file.len > 0 && !c.tls_crl_file.try_set(cfg.tls_crl_file) {
-        c.has_invalid_tls_config = true;
+    if cfg.tls_crl_file.len > 0 && !init.tls_crl.try_set(cfg.tls_crl_file) {
+        init.bad_tls = true;
     }
-    if cfg.tls_keylog_file.len > 0 && !c.tls_keylog_file.try_set(cfg.tls_keylog_file) {
-        c.has_invalid_tls_config = true;
+    if cfg.tls_keylog_file.len > 0 && !init.tls_keylog.try_set(cfg.tls_keylog_file) {
+        init.bad_tls = true;
     }
-    c.enable_ktls_offload = cfg.enable_ktls_offload;
-    c.ip_family = cfg.ip_family;
-    let _ = c.local_bind_addr.try_set(cfg.local_bind_addr);
-    c.tcp_nodelay = cfg.tcp_nodelay;
-    c.tcp_keepalive_idle_sec = cfg.tcp_keepalive_idle_sec;
-    c.tcp_keepalive_intvl_sec = cfg.tcp_keepalive_intvl_sec;
-    c.tcp_keepalive_cnt = cfg.tcp_keepalive_cnt;
-    c.disable_keepalive = cfg.disable_keepalive;
-    c.max_conns_per_host = max(cfg.max_conns_per_host, 0);
-    c.use_env_proxy = cfg.use_env_proxy;
-    sync_session_pool_knobs(c);
+    let _ = init.local_bind.try_set(cfg.local_bind_addr);
+    let has_sig = cfg.sig_private_key.len > 0 || cfg.sig_public_key.len > 0;
+    if has_sig {
+        let ok_sig = cfg.sig_key_id.len <= init.sig_key_id.cap
+            && (cfg.sig_private_key.len == 0 || cfg.sig_private_key.len == 32)
+            && (cfg.sig_public_key.len == 0 || cfg.sig_public_key.len == 32)
+            && init.sig_key_id.try_set(cfg.sig_key_id)
+            && init.sig_private_key.try_set(cfg.sig_private_key)
+            && init.sig_public_key.try_set(cfg.sig_public_key);
+        if !ok_sig {
+            init.bad_sig = true;
+        }
+    }
+    return init;
+}
+
+fn build_configured_stream_pool(cfg: const client::Config&) -> net::StreamPool {
+    let clamped = if cfg.max_conns_per_host > 0 { min(cfg.max_conns_per_host, 64) } else { 0 };
+    let pool_idle_ms = max(cfg.pool_idle_timeout_ms, 0);
+    if clamped > 0 {
+        if pool_idle_ms > 0 {
+            return net::StreamPool {
+                max_sockets_per_group: clamped,
+                max_conns_per_host:    clamped,
+                idle_timeout_ns:       core::mul_sat_i64(pool_idle_ms, 1000000),
+                disable_keepalive:     cfg.disable_keepalive,
+                ..
+            };
+        }
+        return net::StreamPool {
+            max_sockets_per_group: clamped,
+            max_conns_per_host:    clamped,
+            disable_keepalive:     cfg.disable_keepalive,
+            ..
+        };
+    }
+    if pool_idle_ms > 0 {
+        return net::StreamPool {
+            idle_timeout_ns:   core::mul_sat_i64(pool_idle_ms, 1000000),
+            disable_keepalive: cfg.disable_keepalive,
+            ..
+        };
+    }
+    return net::StreamPool { disable_keepalive: cfg.disable_keepalive, .. };
 }
 
 // RFC 7301 Section 3.1: The Application-Layer Protocol Negotiation Extension -

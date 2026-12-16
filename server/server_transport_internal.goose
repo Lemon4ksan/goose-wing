@@ -616,7 +616,7 @@ fn flush_http1_cork_buf<OutBuf>(conn_fd: i64, out_wire: OutBuf&) {
     guard out_wire.len > 0 else { return; }
     var last_progress = core::monotonic_now();
     var off: i64 = 0;
-    while off < out_wire.len {
+    while off >= 0 && off < out_wire.len {
         let sent = net::tcp_send(conn_fd, out_wire[off..]);
         if sent > 0 && sent <= out_wire.len - off {
             off += sent;
@@ -1047,11 +1047,6 @@ fn is_ws_101_response_head(wire: const u8[:]) -> bool, const u8[:] {
         pos += line_end + 2;
     }
     return false, "";
-}
-
-inline fn is_ws_101_wire(wire: const u8[:]) -> bool {
-    let ok, _ = is_ws_101_response_head(wire);
-    return ok;
 }
 
 fn serve_pipe_ws_session<Stage>(

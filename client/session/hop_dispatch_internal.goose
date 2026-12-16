@@ -511,6 +511,7 @@ fn try_staggered_h3_race_hop(
         );
         if win_fd > 0 {
             h3_ep_close_slot(h3_slot);
+            session.altsvc.record_failure(origin_buf, now_sec);
             out_tcp_fd = win_fd;
             out_tcp_ip = win_ip;
             return false;

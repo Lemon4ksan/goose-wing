@@ -1288,6 +1288,68 @@ inline fn h3_cleanup_edge_state(state: H3EdgeServerState&) {
     }
 }
 
+enum H3QpackStreamKind {
+    Encoder,
+    Decoder,
+}
+
+inline fn h3_peek_qpack_kind(
+    h3_sess: http3::H3EdgeSession&,
+    kind:    H3QpackStreamKind,
+    buf:     u8[>..]&,
+) -> i64 {
+    return match kind {
+        Encoder => http3::h3_edge_peek_qpack_encoder(h3_sess, buf),
+        Decoder => http3::h3_edge_peek_qpack_decoder(h3_sess, buf),
+    };
+}
+
+inline fn h3_consume_qpack_kind(
+    h3_sess: http3::H3EdgeSession&,
+    kind:    H3QpackStreamKind,
+    n_bytes: i64,
+) -> bool {
+    return match kind {
+        Encoder => http3::h3_edge_consume_qpack_encoder(h3_sess, n_bytes),
+        Decoder => http3::h3_edge_consume_qpack_decoder(h3_sess, n_bytes),
+    };
+}
+
+fn h3_drain_one_qpack_stream(
+    qep:       quic::QuicServerEndpoint&,
+    state:     H3EdgeServerState&,
+    conn_id:   u64,
+    stream_id: u64,
+    h3_sess:   http3::H3EdgeSession&,
+    kind:      H3QpackStreamKind,
+    buf:       u8[>..]&,
+) {
+    buf.clear();
+    guard h3_peek_qpack_kind(h3_sess, kind, buf) > 0 && buf.len > 0 else { return; }
+    var has_pending = false;
+    for &tx in state.tx_streams {
+        if tx.active && tx.conn_id == conn_id && tx.stream_id == stream_id {
+            has_pending = true;
+            break;
+        }
+    }
+    if has_pending {
+        if h3_queue_edge_tx_suffix(state, conn_id, stream_id, buf[..], H3EdgeWriteMode.ControlNoFin) {
+            let _ = h3_consume_qpack_kind(h3_sess, kind, buf.len);
+        }
+        return;
+    }
+    let written, _ = quic::quic_server_stream_write(qep, conn_id, stream_id, buf[..], false);
+    let off = min(max(written, 0), buf.len);
+    if off > 0 {
+        let _ = h3_consume_qpack_kind(h3_sess, kind, off);
+    }
+    if off < buf.len &&
+        h3_queue_edge_tx_suffix(state, conn_id, stream_id, buf[off..], H3EdgeWriteMode.ControlNoFin) {
+        let _ = h3_consume_qpack_kind(h3_sess, kind, buf.len - off);
+    }
+}
+
 fn h3_drain_qpack_streams(
     qep:     quic::QuicServerEndpoint&,
     state:   H3EdgeServerState&,
@@ -1296,18 +1358,9 @@ fn h3_drain_qpack_streams(
     buf:     u8[>..]&,
     served:  i64&,
 ) {
-    buf.clear();
-    if http3::h3_edge_drain_qpack_encoder(h3_sess, buf) > 0 && buf.len > 0 {
-        let _ = h3_write_or_queue_edge_stream(
-            qep, state, conn_id, 7, buf[..], H3EdgeWriteMode.ControlNoFin, served,
-        );
-    }
-    buf.clear();
-    if http3::h3_edge_drain_qpack_decoder(h3_sess, buf) > 0 && buf.len > 0 {
-        let _ = h3_write_or_queue_edge_stream(
-            qep, state, conn_id, 11, buf[..], H3EdgeWriteMode.ControlNoFin, served,
-        );
-    }
+    let _ = served;
+    h3_drain_one_qpack_stream(qep, state, conn_id, 7, h3_sess, H3QpackStreamKind.Encoder, buf);
+    h3_drain_one_qpack_stream(qep, state, conn_id, 11, h3_sess, H3QpackStreamKind.Decoder, buf);
 }
 
 fn h3_encode_and_send_edge_response(
@@ -1684,6 +1737,10 @@ fn h3_small_find_or_alloc_conn(state: H3EdgeSmallState&, conn_id: u64) -> i64 {
         if !state.conns[i].active {
             let sess = http3::h3_edge_open();
             guard sess.slot_idx >= 0 else { return -1; }
+            guard i < state.conns.len else {
+                http3::h3_edge_close(sess);
+                return -1;
+            }
             state.conns[i] = H3EncryptedConn {
                 active: true, conn_id: conn_id, h3_sess: sess, ..
             };
@@ -1714,6 +1771,7 @@ inline fn h3_small_find_or_alloc_req(
         }
     }
     for i in state.reqs.len {
+        guard i < state.reqs.len else { break; }
         if !state.reqs[i].active {
             state.reqs[i] = H3EdgeSmallReq { active: true, conn_id: conn_id, stream_id: stream_id, .. };
             return i;
@@ -1732,11 +1790,13 @@ inline fn h3_small_release_req(state: H3EdgeSmallState&, idx: i64) {
 
 inline fn h3_small_release_conn_records(state: H3EdgeSmallState&, conn_id: u64) {
     for i in state.reqs.len {
+        guard i < state.reqs.len else { break; }
         if state.reqs[i].active && state.reqs[i].conn_id == conn_id {
             state.reqs[i] = H3EdgeSmallReq { .. };
         }
     }
     for i in state.tx_streams.len {
+        guard i < state.tx_streams.len else { break; }
         if state.tx_streams[i].active && state.tx_streams[i].conn_id == conn_id {
             state.tx_streams[i] = H3SmallPendingTx { .. };
         }
@@ -1745,6 +1805,7 @@ inline fn h3_small_release_conn_records(state: H3EdgeSmallState&, conn_id: u64) 
 
 inline fn h3_small_flush_pending_tx(qep: quic::QuicServerEndpoint&, state: H3EdgeSmallState&) {
     for i in state.tx_streams.len {
+        guard i < state.tx_streams.len else { break; }
         let tx .= state.tx_streams[i];
         guard tx.active else { continue; }
         let pos = min(max(tx.sent as i64, 0), tx.buf.len);
@@ -1759,7 +1820,40 @@ inline fn h3_small_flush_pending_tx(qep: quic::QuicServerEndpoint&, state: H3Edg
     }
 }
 
-inline fn h3_small_write_or_queue(
+fn h3_small_queue_tail(
+    state:     H3EdgeSmallState&,
+    conn_id:   u64,
+    stream_id: u64,
+    rem:       const u8[:],
+    fin:       bool,
+) -> bool {
+    for &tx in state.tx_streams {
+        if tx.active && tx.conn_id == conn_id && tx.stream_id == stream_id {
+            guard tx.buf.try_append(rem) else { return false; }
+            if fin { tx.fin = true; }
+            return true;
+        }
+    }
+    for &tx in state.tx_streams {
+        if !tx.active {
+            tx = H3SmallPendingTx {
+                active: true, conn_id: conn_id, stream_id: stream_id, fin: fin, sent: 0, ..
+            };
+            guard tx.buf.try_set(rem) else {
+                tx = H3SmallPendingTx { .. };
+                return false;
+            }
+            return true;
+        }
+    }
+    var rec = H3SmallPendingTx {
+        active: true, conn_id: conn_id, stream_id: stream_id, fin: fin, sent: 0, ..
+    };
+    guard rec.buf.try_set(rem) else { return false; }
+    return state.tx_streams.try_push(rec);
+}
+
+fn h3_small_write_or_queue(
     qep:       quic::QuicServerEndpoint&,
     state:     H3EdgeSmallState&,
     conn_id:   u64,
@@ -1767,24 +1861,49 @@ inline fn h3_small_write_or_queue(
     data:      const u8[:],
     fin:       bool,
 ) {
-    let written, ok_w = quic::quic_server_stream_write(qep, conn_id, stream_id, data, fin);
-    if ok_w && written == data.len { return; }
-    let off = min(max(written, 0), data.len);
-    let rem = data[off..];
     for &tx in state.tx_streams {
-        if !tx.active {
-            tx = H3SmallPendingTx {
-                active: true, conn_id: conn_id, stream_id: stream_id, fin: fin, sent: 0, ..
-            };
-            let _ = tx.buf.try_set(rem);
+        if tx.active && tx.conn_id == conn_id && tx.stream_id == stream_id {
+            let _ = h3_small_queue_tail(state, conn_id, stream_id, data, fin);
             return;
         }
     }
-    var rec = H3SmallPendingTx {
-        active: true, conn_id: conn_id, stream_id: stream_id, fin: fin, sent: 0, ..
-    };
-    if rec.buf.try_set(rem) {
-        let _ = state.tx_streams.try_push(rec);
+    let written, ok_w = quic::quic_server_stream_write(qep, conn_id, stream_id, data, fin);
+    if ok_w && written == data.len { return; }
+    let off = min(max(written, 0), data.len);
+    let _ = h3_small_queue_tail(state, conn_id, stream_id, data[off..], fin);
+}
+
+fn h3_small_drain_one_qpack_stream(
+    qep:       quic::QuicServerEndpoint&,
+    state:     H3EdgeSmallState&,
+    conn_id:   u64,
+    stream_id: u64,
+    h3_sess:   http3::H3EdgeSession&,
+    kind:      H3QpackStreamKind,
+    qpack_tx:  u8[>..]&,
+) {
+    qpack_tx.clear();
+    guard h3_peek_qpack_kind(h3_sess, kind, qpack_tx) > 0 && qpack_tx.len > 0 else { return; }
+    var has_pending = false;
+    for &tx in state.tx_streams {
+        if tx.active && tx.conn_id == conn_id && tx.stream_id == stream_id {
+            has_pending = true;
+            break;
+        }
+    }
+    if has_pending {
+        if h3_small_queue_tail(state, conn_id, stream_id, qpack_tx[..], false) {
+            let _ = h3_consume_qpack_kind(h3_sess, kind, qpack_tx.len);
+        }
+        return;
+    }
+    let written, _ = quic::quic_server_stream_write(qep, conn_id, stream_id, qpack_tx[..], false);
+    let off = min(max(written, 0), qpack_tx.len);
+    if off > 0 {
+        let _ = h3_consume_qpack_kind(h3_sess, kind, off);
+    }
+    if off < qpack_tx.len && h3_small_queue_tail(state, conn_id, stream_id, qpack_tx[off..], false) {
+        let _ = h3_consume_qpack_kind(h3_sess, kind, qpack_tx.len - off);
     }
 }
 
@@ -1879,14 +1998,12 @@ inline fn h3_small_send_response(
         ) else { return; }
     }
     h3_small_write_or_queue(qep, state, req_rec.conn_id, req_rec.stream_id, resp_wire[..], true);
-    qpack_tx.clear();
-    if http3::h3_edge_drain_qpack_encoder(conn_slot.h3_sess, qpack_tx) > 0 && qpack_tx.len > 0 {
-        h3_small_write_or_queue(qep, state, req_rec.conn_id, 7, qpack_tx[..], false);
-    }
-    qpack_tx.clear();
-    if http3::h3_edge_drain_qpack_decoder(conn_slot.h3_sess, qpack_tx) > 0 && qpack_tx.len > 0 {
-        h3_small_write_or_queue(qep, state, req_rec.conn_id, 11, qpack_tx[..], false);
-    }
+    h3_small_drain_one_qpack_stream(
+        qep, state, req_rec.conn_id, 7, conn_slot.h3_sess, H3QpackStreamKind.Encoder, qpack_tx,
+    );
+    h3_small_drain_one_qpack_stream(
+        qep, state, req_rec.conn_id, 11, conn_slot.h3_sess, H3QpackStreamKind.Decoder, qpack_tx,
+    );
 }
 
 inline fn h3_small_send_413_or_response(
@@ -1946,6 +2063,7 @@ inline fn h3_poll_small_edge_events(
             h3_small_release_req(state, r_idx);
             continue;
         }
+        guard r_idx >= 0 && r_idx < state.reqs.len else { continue; }
         let rec .= state.reqs[r_idx];
         let done_req = rec.active && rec.has_req &&
             (hev.kind == http3::H3EdgeEventKind.RequestEnd ||

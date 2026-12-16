@@ -268,6 +268,17 @@ fn test_server_and_sni_fixes(t: lit::T&) {
         out_keep.append("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
         server_internal::flush_http1_cork_buf(-1, out_keep);
         sub.assert_true(out_keep.len > 0, "CR-184 failed send preserves unsent bytes");
+
+        var cluster = proxy::UpstreamCluster { .. };
+        sub.assert_true(proxy::add_upstream_target(cluster, "up.internal", 8080), "add target");
+        sub.assert_true(
+            proxy::set_upstream_target_resolved_ip(cluster, 0, "127.0.0.1"),
+            "set_upstream_target_resolved_ip accepts numeric IP",
+        );
+        sub.assert_false(
+            proxy::set_upstream_target_resolved_ip(cluster, 0, "not-an-ip"),
+            "set_upstream_target_resolved_ip rejects non-IP literal",
+        );
     };
 }
 

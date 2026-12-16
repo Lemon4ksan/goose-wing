@@ -28,6 +28,8 @@ struct UpstreamTlsConfig {
     client_key_kind:      tls::PrivateKeyKind = tls::PrivateKeyKind.Unknown,
 }
 
+const DEFAULT_UPSTREAM_TLS: UpstreamTlsConfig = UpstreamTlsConfig { .. };
+
 enum LbPolicy {
     RoundRobin,
     RandomTwoChoice,
@@ -287,12 +289,14 @@ fn remove_upstream_target(cluster: UpstreamCluster&, target_idx: i32) -> bool {
     guard target_idx >= 0 && target_idx < n else { return false; }
     let last = n - 1;
     for i in (target_idx as i64)..last {
+        guard i >= 0 && i + 1 < cluster.targets.len else { break; }
         cluster.targets[i] = cluster.targets[i + 1];
     }
     cluster.targets.resize(last);
     if target_idx < cluster.dyn_balancer.entries.len {
         let bal_last = cluster.dyn_balancer.entries.len - 1;
         for i in (target_idx as i64)..bal_last {
+            guard i >= 0 && i + 1 < cluster.dyn_balancer.entries.len else { break; }
             cluster.dyn_balancer.entries[i] = cluster.dyn_balancer.entries[i + 1];
         }
         cluster.dyn_balancer.entries.resize(bal_last);

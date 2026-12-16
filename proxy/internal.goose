@@ -1026,7 +1026,7 @@ fn setup_probe_tls_transport(
     target:     const proxy::UpstreamTarget&,
     timeout_ms: u32,
     ca_store:   const tls::TrustAnchorStore?,
-    up_tls:     const proxy::UpstreamTlsConfig& = proxy::UpstreamTlsConfig { .. },
+    up_tls:     const proxy::UpstreamTlsConfig& = proxy::DEFAULT_UPSTREAM_TLS,
 ) -> net::Transport, bool {
     var probe_tls = up_tls;
     defer core::secure_zeroize_32(probe_tls.client_priv_seed);
@@ -1064,7 +1064,7 @@ fn run_active_probe_io(
     expected_status: u16,
     timeout_ms:      u64,
     ca_store:        const tls::TrustAnchorStore?,
-    up_tls:          const proxy::UpstreamTlsConfig& = proxy::UpstreamTlsConfig { .. },
+    up_tls:          const proxy::UpstreamTlsConfig& = proxy::DEFAULT_UPSTREAM_TLS,
 ) -> u32, bool {
     let eff_timeout = min(max(timeout_ms, 1), 0xFFFFFFFF) as u32;
     let start_inst = core::monotonic_now();
@@ -1129,7 +1129,7 @@ fn open_async_probe_tls(
     slot:     proxy::TargetProbeSlot&,
     target:   const proxy::UpstreamTarget&,
     ca_store: const tls::TrustAnchorStore?,
-    up_tls:   const proxy::UpstreamTlsConfig& = proxy::UpstreamTlsConfig { .. },
+    up_tls:   const proxy::UpstreamTlsConfig& = proxy::DEFAULT_UPSTREAM_TLS,
 ) -> bool {
     var bcfg = tls::TlsBackendConfig {
         kind:                 up_tls.backend,
@@ -1342,7 +1342,7 @@ inline fn step_async_probe_connect(
     slot:     proxy::TargetProbeSlot&,
     target:   const proxy::UpstreamTarget&,
     ca_store: const tls::TrustAnchorStore?,
-    up_tls:   const proxy::UpstreamTlsConfig& = proxy::UpstreamTlsConfig { .. },
+    up_tls:   const proxy::UpstreamTlsConfig& = proxy::DEFAULT_UPSTREAM_TLS,
 ) -> i32 {
     let p = net::tcp_connect_poll(slot.probe_fd);
     if p == 1 { return 0; }
@@ -1361,7 +1361,7 @@ fn step_async_probe_state(
     target:          const proxy::UpstreamTarget&,
     expected_status: u16,
     ca_store:        const tls::TrustAnchorStore?,
-    up_tls:          const proxy::UpstreamTlsConfig& = proxy::UpstreamTlsConfig { .. },
+    up_tls:          const proxy::UpstreamTlsConfig& = proxy::DEFAULT_UPSTREAM_TLS,
 ) -> i32 {
     if slot.stage == proxy::AsyncProbeStage.Connecting {
         let rc = step_async_probe_connect(slot, target, ca_store, up_tls);

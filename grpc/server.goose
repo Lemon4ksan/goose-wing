@@ -513,7 +513,7 @@ inline fn qualified_symbol_eq(
     guard name.len > 0 else { return false; }
     if pkg.len == 0 { return name == target; }
     let exp_len = core::add_sat_i64(core::add_sat_i64(pkg.len, 1), name.len);
-    guard target.len == exp_len else { return false; }
+    guard pkg.len >= 0 && pkg.len < target.len && target.len == exp_len else { return false; }
     return core::starts_with(target, pkg)
         && target[pkg.len] == '.'
         && core::ends_with(target, name);
@@ -528,7 +528,7 @@ inline fn qualified_method_eq(
     guard svc.len > 0 && method.len > 0 else { return false; }
     let svc_dot_m_len = core::add_sat_i64(core::add_sat_i64(svc.len, 1), method.len);
     if pkg.len == 0 {
-        guard target.len == svc_dot_m_len else { return false; }
+        guard svc.len >= 0 && svc.len < target.len && target.len == svc_dot_m_len else { return false; }
         return core::starts_with(target, svc)
             && target[svc.len] == '.'
             && core::ends_with(target, method);
@@ -538,7 +538,7 @@ inline fn qualified_method_eq(
     let p_end = pkg.len;
     let s_start = p_end + 1;
     let s_end = s_start + svc.len;
-    guard s_end < target.len else { return false; }
+    guard p_end >= 0 && p_end < s_start && s_start <= s_end && s_end < target.len else { return false; }
     return target[..p_end] == pkg
         && target[p_end] == '.'
         && target[s_start..s_end] == svc
@@ -696,6 +696,30 @@ inline fn find_reflection_descriptor_idx(
     return -1;
 }
 
+fn collect_fd_dependencies(
+    d:       const ServerDispatcher&,
+    fd_data: const u8[:],
+    visited: bool[16]&,
+    queue:   i64[..16]&,
+) {
+    var pos: i64 = 0;
+    while pos < fd_data.len {
+        let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(fd_data, pos);
+        guard ok_tag else { break; }
+        if fnum != 3 || wtype != PB_WIRE_LEN {
+            guard pb_skip_field(fd_data, pos, wtype) else { break; }
+            continue;
+        }
+        let dep_name, ok_dep = grpc_internal::read_pb_len_bytes(fd_data, pos);
+        guard ok_dep else { break; }
+        let dep_idx = find_reflection_descriptor_by_filename(d, dep_name);
+        if dep_idx >= 0 && dep_idx < 16 && !visited[dep_idx] {
+            visited[dep_idx] = true;
+            let _ = queue.try_push(dep_idx);
+        }
+    }
+}
+
 inline fn collect_reflection_descriptor_chain(
     d:        const ServerDispatcher&,
     root_idx: i64,
@@ -711,24 +735,12 @@ inline fn collect_reflection_descriptor_chain(
     while q_pos < queue.len {
         let cur_idx = queue[q_pos];
         q_pos += 1;
-        guard cur_idx >= 0 && cur_idx < d.descriptors.len else { continue; }
-        let fd_data = d.descriptors[cur_idx].data[..];
-        let _ = out_fds.try_push(fd_data);
-        var pos: i64 = 0;
-        while pos < fd_data.len {
-            let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(fd_data, pos);
-            guard ok_tag else { break; }
-            if fnum == 3 && wtype == PB_WIRE_LEN {
-                let dep_name, ok_dep = grpc_internal::read_pb_len_bytes(fd_data, pos);
-                guard ok_dep else { break; }
-                let dep_idx = find_reflection_descriptor_by_filename(d, dep_name);
-                if dep_idx >= 0 && dep_idx < 16 && !visited[dep_idx] {
-                    visited[dep_idx] = true;
-                    let _ = queue.try_push(dep_idx);
-                }
-            } else {
-                guard pb_skip_field(fd_data, pos, wtype) else { break; }
-            }
+        for &desc, d_i in d.descriptors {
+            guard d_i == cur_idx else { continue; }
+            let fd_data = desc.data[..];
+            let _ = out_fds.try_push(fd_data);
+            collect_fd_dependencies(d, fd_data, visited, queue);
+            break;
         }
     }
 }

@@ -594,6 +594,8 @@ fn test_round3_wire_and_h3_alerts(t: lit::T&) {
         h3c.streams[s_idx].reset_pending = true;
         let h_err = http3::handle_stream_data(h3c, 0, true, "junk", false);
         sub.assert_eq(h_err, rfc::H3_ERR_NO_ERROR, "#638 ignores frames on reset_pending/Closed H3 stream");
+        http3::retire_reset_stream(h3c, 0);
+        sub.assert_false(h3c.streams[s_idx].reset_pending, "retire_reset_stream clears reset_pending");
 
         let h3_cli_cfg = rfc::H3Settings { .. };
         var push_c = http3::new_client_connection(h3_cli_cfg);

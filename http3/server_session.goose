@@ -3322,6 +3322,7 @@ inline fn consume_qpack_tx_prefix<B>(buf: B&, n_bytes: i64) -> bool {
         let b = buf[src_i];
         buf[i] = b;
     }
+    guard rem >= 0 && rem <= buf.len else { return false; }
     core::secure_zeroize_slice(buf[rem..]);
     buf.resize(rem);
     return true;

@@ -245,17 +245,6 @@ fn encode_reflection_file_descriptors<B>(
     return true;
 }
 
-// Encodes `ServerReflectionResponse` carrying `FileDescriptorResponse` (`field 4`).
-fn encode_reflection_file_descriptor<B>(
-    valid_host:    const u8[:],
-    orig_req_wire: const u8[:],
-    fd_bytes:      const u8[:],
-    out_pb:        B&,
-) -> bool {
-    let single: const u8[:][1] = [fd_bytes];
-    return encode_reflection_file_descriptors(valid_host, orig_req_wire, single[..], out_pb);
-}
-
 // Encodes `ServerReflectionResponse` carrying `ErrorResponse` (`field 7`).
 fn encode_reflection_error<B>(
     valid_host:    const u8[:],

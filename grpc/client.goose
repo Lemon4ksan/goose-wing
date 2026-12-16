@@ -680,19 +680,13 @@ inline fn encode_client_stream_headers<B>(
     core::format_outgoing_host(url_val, host_buf);
     let scheme_str: const u8[:] = if is_https { "https" } else { "http" };
     var pseudo = http2::PseudoHeaders {
-        has_method:    true,
-        has_scheme:    true,
-        has_authority: true,
-        has_path:      true,
-        ..
+        has_method: true, has_scheme: true, has_authority: true, has_path: true, ..
     };
     var path_buf: u8[..512] = [];
     let target_path = url_val.pathname();
     guard target_path.len > 0 && path_buf.try_set(target_path) else { return false; }
     let target_query = url_val.search();
-    if target_query.len > 0 {
-        guard path_buf.try_append(target_query) else { return false; }
-    }
+    if target_query.len > 0 { guard path_buf.try_append(target_query) else { return false; } }
     guard pseudo.method.try_set("POST") &&
         pseudo.scheme.try_set(scheme_str) &&
         pseudo.authority.try_set(host_buf[..]) &&
@@ -1027,12 +1021,8 @@ inline fn process_client_h2_stream_frame(
         }
         if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {
             if !stream.got_wire_status && stream.status == StatusCode.Ok {
-                let http_st = if stream.response_headers.status_code > 0 {
-                    stream.response_headers.status_code
-                } else {
-                    200
-                };
-                stream.status = status_from_http(http_st);
+                let st = stream.response_headers.status_code;
+                stream.status = status_from_http(if st > 0 { st } else { 200 });
             }
             stream.recv_closed = true;
             stream.is_active = false;
@@ -1487,25 +1477,27 @@ fn close_client_stream(session: client::Session&, stream: ClientStream&) {
     }
     let cid = stream.conn_id;
     let c_idx: i64 = session.pool.find_connection_index(cid);
-    if c_idx >= 0 && c_idx < session.pool.conns.len {
-        let conn .= session.pool.conns[c_idx];
-        if (!stream.recv_closed || !stream.send_closed) && !stream.rst_sent && stream.stream_id > 0 {
-            if !stream.cancelled {
-                var rst_buf: u8[..16] = [];
-                if wire::encode_rst_stream_frame(stream.stream_id, rfc::H2_ERR_CANCEL, rst_buf) {
-                    let _ = grpc_internal::send_transport_all(conn.transport, rst_buf[..]);
-                }
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else {
+        reset_cli_mux_hpack_headers(stream.hpack_idx);
+        session.pool.close_pooled_connection(cid);
+        stream.conn_id = -1;
+        stream.is_active = false;
+        return;
+    }
+    let conn .= session.pool.conns[c_idx];
+    if (!stream.recv_closed || !stream.send_closed) && !stream.rst_sent && stream.stream_id > 0 {
+        if !stream.cancelled {
+            var rst_buf: u8[..16] = [];
+            if wire::encode_rst_stream_frame(stream.stream_id, rfc::H2_ERR_CANCEL, rst_buf) {
+                let _ = grpc_internal::send_transport_all(conn.transport, rst_buf[..]);
             }
-            stream.retire_conn = true;
         }
-        reset_cli_mux_hpack_headers(stream.hpack_idx, stream.stream_id);
-        if !stream.retire_conn && !conn.no_new_exchanges && stream.rx_buf.len == 0 {
-            let now_ns = core::as_nanos(core::monotonic_now()) as i64;
-            session.pool.release_connection(cid, now_ns);
-        } else {
-            reset_cli_mux_hpack_headers(stream.hpack_idx);
-            session.pool.close_pooled_connection(cid);
-        }
+        stream.retire_conn = true;
+    }
+    reset_cli_mux_hpack_headers(stream.hpack_idx, stream.stream_id);
+    if !stream.retire_conn && !conn.no_new_exchanges && stream.rx_buf.len == 0 {
+        let now_ns = core::as_nanos(core::monotonic_now()) as i64;
+        session.pool.release_connection(cid, now_ns);
     } else {
         reset_cli_mux_hpack_headers(stream.hpack_idx);
         session.pool.close_pooled_connection(cid);

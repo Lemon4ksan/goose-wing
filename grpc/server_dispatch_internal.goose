@@ -546,7 +546,7 @@ inline fn alloc_mux_slot(mux: GrpcH2MuxState&, stream_id: u32) -> i32 {
     return (mux.slots.len - 1) as i32;
 }
 
-inline fn release_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
+fn release_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return; }
     let slot .= mux.slots[slot_idx];
     var cur = slot.tx_head_slab;
@@ -562,7 +562,7 @@ inline fn release_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
     slot.tx_total_len = 0;
 }
 
-inline fn release_mux_rx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
+fn release_mux_rx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return; }
     let slot .= mux.slots[slot_idx];
     var cur = slot.rx_head_slab;
@@ -579,7 +579,7 @@ inline fn release_mux_rx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
     slot.rx_total_len = 0;
 }
 
-inline fn release_mux_slot(mux: GrpcH2MuxState&, slot_idx: i32) {
+fn release_mux_slot(mux: GrpcH2MuxState&, slot_idx: i32) {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return; }
     let sid = mux.slots[slot_idx].stream_id;
     release_mux_rx_slabs(mux, slot_idx);
@@ -596,7 +596,7 @@ inline fn mux_slot_rx_len(mux: const GrpcH2MuxState&, slot_idx: i32) -> i64 {
     return if slot.rx_head_slab >= 0 { slot.rx_total_len } else { slot.rx_body.len };
 }
 
-inline fn mux_slot_rx_bytes(mux: GrpcH2MuxState&, slot_idx: i32) -> const u8[:] {
+fn mux_slot_rx_bytes(mux: GrpcH2MuxState&, slot_idx: i32) -> const u8[:] {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return ""; }
     let slot .= mux.slots[slot_idx];
     if slot.rx_head_slab < 0 {
@@ -623,7 +623,7 @@ inline fn mux_slot_tx_len(mux: const GrpcH2MuxState&, slot_idx: i32) -> i64 {
     return if slot.tx_head_slab >= 0 { slot.tx_total_len } else { slot.tx_body.len };
 }
 
-inline fn append_to_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
+fn append_to_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     let slot .= mux.slots[slot_idx];
     var off: i64 = 0;
@@ -661,7 +661,7 @@ inline fn append_to_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: cons
     return true;
 }
 
-inline fn append_to_mux_rx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
+fn append_to_mux_rx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     guard core::add_sat_i64(mux.rx_active_bytes, data.len) <= GRPC_H2_MAX_CONN_RX_BYTES else {
         return false;
@@ -703,7 +703,7 @@ inline fn append_to_mux_rx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: cons
     return true;
 }
 
-inline fn append_mux_stream_rx(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
+fn append_mux_stream_rx(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
     guard data.len > 0 else { return true; }
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     let slot .= mux.slots[slot_idx];
@@ -724,7 +724,7 @@ inline fn append_mux_stream_rx(mux: GrpcH2MuxState&, slot_idx: i32, data: const 
     return append_to_mux_rx_slabs(mux, slot_idx, data);
 }
 
-inline fn compact_mux_slot_rx_consumed(mux: GrpcH2MuxState&, slot_idx: i32) {
+fn compact_mux_slot_rx_consumed(mux: GrpcH2MuxState&, slot_idx: i32) {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return; }
     let slot .= mux.slots[slot_idx];
     var rem = slot.lpm_cursor;
@@ -736,6 +736,7 @@ inline fn compact_mux_slot_rx_consumed(mux: GrpcH2MuxState&, slot_idx: i32) {
     }
     while rem > 0 && slot.rx_head_slab >= 0 && slot.rx_head_slab < mux.rx_slabs.len {
         let h_idx = slot.rx_head_slab;
+        guard h_idx >= 0 && h_idx < mux.rx_slabs.len else { break; }
         let s .= mux.rx_slabs[h_idx];
         let avail = core::sub_sat_i64(s.len, slot.rx_slab_off);
         if rem >= avail {
@@ -765,7 +766,7 @@ inline fn compact_mux_slot_rx_consumed(mux: GrpcH2MuxState&, slot_idx: i32) {
     }
 }
 
-inline fn append_mux_stream_tx(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
+fn append_mux_stream_tx(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
     guard data.len > 0 else { return true; }
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     let slot .= mux.slots[slot_idx];
@@ -796,7 +797,7 @@ inline fn append_mux_stream_tx(mux: GrpcH2MuxState&, slot_idx: i32, data: const 
     return append_to_mux_tx_slabs(mux, slot_idx, data);
 }
 
-inline fn build_http_req_from_slot(mux: const GrpcH2MuxState&, slot_idx: i32, out_req: http::Request&) {
+fn build_http_req_from_slot(mux: const GrpcH2MuxState&, slot_idx: i32, out_req: http::Request&) {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return; }
     let slot .= mux.slots[slot_idx];
     http::reset_request(out_req);
@@ -823,7 +824,7 @@ inline fn build_http_req_from_slot(mux: const GrpcH2MuxState&, slot_idx: i32, ou
     }
 }
 
-inline fn send_h2_goaway(mux: GrpcH2MuxState&, trans: net::Transport&, err_code: u32) -> bool {
+fn send_h2_goaway(mux: GrpcH2MuxState&, trans: net::Transport&, err_code: u32) -> bool {
     if !mux.goaway_sent {
         mux.goaway_sent = true;
         var out: u8[..32] = [];
@@ -839,7 +840,7 @@ inline fn send_h2_goaway(mux: GrpcH2MuxState&, trans: net::Transport&, err_code:
     return false;
 }
 
-inline fn send_h2_rst_stream(
+fn send_h2_rst_stream(
     mux:       GrpcH2MuxState&,
     trans:     net::Transport&,
     stream_id: u32,
@@ -857,7 +858,7 @@ inline fn send_h2_rst_stream(
     }
 }
 
-inline fn flush_mux_window_updates(mux: GrpcH2MuxState&, trans: net::Transport&) -> bool {
+fn flush_mux_window_updates(mux: GrpcH2MuxState&, trans: net::Transport&) -> bool {
     var out: u8[..512] = [];
     if mux.pending_conn_wu > 0 {
         guard wire::encode_window_update_frame(0, mux.pending_conn_wu, out) else { return false; }
@@ -879,7 +880,7 @@ inline fn flush_mux_window_updates(mux: GrpcH2MuxState&, trans: net::Transport&)
     return send_transport_all(trans, out[..]);
 }
 
-inline fn apply_mux_client_settings(
+fn apply_mux_client_settings(
     mux:     GrpcH2MuxState&,
     trans:   net::Transport&,
     payload: const u8[:],
@@ -922,7 +923,7 @@ inline fn apply_mux_client_settings(
     return rfc::H2_ERR_NO_ERROR;
 }
 
-inline fn build_mux_status_trailers(
+fn build_mux_status_trailers(
     st:      const grpc::Status&,
     ctx:     const grpc::ServerContext&,
     out_hdr: http::HeaderMap&,
@@ -941,7 +942,7 @@ inline fn build_mux_status_trailers(
     append_metadata_headers(out_hdr, ctx.response_trailers[..]);
 }
 
-inline fn emit_mux_stream_initial_headers(
+fn emit_mux_stream_initial_headers(
     mux:      GrpcH2MuxState&,
     trans:    net::Transport&,
     slot_idx: i32,
@@ -980,7 +981,7 @@ inline fn emit_mux_stream_initial_headers(
     return true;
 }
 
-inline fn append_mux_writer_body(
+fn append_mux_writer_body(
     mux:      GrpcH2MuxState&,
     slot_idx: i32,
     body:     const u8[:],
@@ -996,7 +997,7 @@ inline fn append_mux_writer_body(
     return append_mux_stream_tx(mux, slot_idx, body);
 }
 
-inline fn queue_mux_unary_response(
+fn queue_mux_unary_response(
     mux:      GrpcH2MuxState&,
     trans:    net::Transport&,
     slot_idx: i32,
@@ -1037,7 +1038,7 @@ inline fn queue_mux_unary_response(
     return true;
 }
 
-inline fn queue_mux_stream_end(
+fn queue_mux_stream_end(
     mux:      GrpcH2MuxState&,
     d:        const grpc::ServerDispatcher&,
     trans:    net::Transport&,
@@ -1084,7 +1085,7 @@ inline fn queue_mux_stream_end(
     return true;
 }
 
-inline fn mux_tx_slice_and_consume(
+fn mux_tx_slice_and_consume(
     mux:        GrpcH2MuxState&,
     slot_idx:   i32,
     quota:      i64,
@@ -1130,7 +1131,7 @@ inline fn mux_tx_slice_and_consume(
     return chunk, true;
 }
 
-inline fn advance_mux_tx_slab_cursor(mux: GrpcH2MuxState&, slot_idx: i32, chunk: i64) {
+fn advance_mux_tx_slab_cursor(mux: GrpcH2MuxState&, slot_idx: i32, chunk: i64) {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return; }
     let slot .= mux.slots[slot_idx];
     let h_idx = slot.tx_head_slab;
@@ -1150,7 +1151,7 @@ inline fn advance_mux_tx_slab_cursor(mux: GrpcH2MuxState&, slot_idx: i32, chunk:
     slot.tx_slab_off = 0;
 }
 
-inline fn drain_mux_outbound_data_chunks(
+fn drain_mux_outbound_data_chunks(
     mux:      GrpcH2MuxState&,
     trans:    net::Transport&,
     slot_idx: i32,
@@ -1179,7 +1180,7 @@ inline fn drain_mux_outbound_data_chunks(
     return true, false;
 }
 
-inline fn flush_one_mux_outbound_stream(
+fn flush_one_mux_outbound_stream(
     mux:      GrpcH2MuxState&,
     trans:    net::Transport&,
     slot_idx: i32,
@@ -1226,7 +1227,7 @@ inline fn flush_one_mux_outbound_stream(
     return true;
 }
 
-inline fn flush_mux_outbound_streams(mux: GrpcH2MuxState&, trans: net::Transport&) -> bool {
+fn flush_mux_outbound_streams(mux: GrpcH2MuxState&, trans: net::Transport&) -> bool {
     let cnt = mux.slots.len;
     for i in cnt {
         guard flush_one_mux_outbound_stream(mux, trans, i as i32) else { return false; }
@@ -1234,7 +1235,7 @@ inline fn flush_mux_outbound_streams(mux: GrpcH2MuxState&, trans: net::Transport
     return true;
 }
 
-inline fn fail_mux_stream_status(
+fn fail_mux_stream_status(
     mux:      GrpcH2MuxState&,
     trans:    net::Transport&,
     slot_idx: i32,
@@ -1253,7 +1254,7 @@ inline fn fail_mux_stream_status(
     return queue_mux_stream_end(mux, empty_disp, trans, slot_idx, st);
 }
 
-inline fn setup_mux_stream_route(
+fn setup_mux_stream_route(
     mux:      GrpcH2MuxState&,
     d:        const grpc::ServerDispatcher&,
     trans:    net::Transport&,
@@ -1324,7 +1325,7 @@ inline fn setup_mux_stream_route(
     return true;
 }
 
-inline fn finish_mux_header_block(
+fn finish_mux_header_block(
     mux:       GrpcH2MuxState&,
     d:         const grpc::ServerDispatcher&,
     trans:     net::Transport&,
@@ -1371,7 +1372,7 @@ inline fn finish_mux_header_block(
     return setup_mux_stream_route(mux, d, trans, slot_idx, now_ns);
 }
 
-inline fn handle_mux_headers_frame(
+fn handle_mux_headers_frame(
     mux:     GrpcH2MuxState&,
     d:       const grpc::ServerDispatcher&,
     trans:   net::Transport&,
@@ -1442,7 +1443,7 @@ fn fail_mux_data_overflow(
     return ok_fail;
 }
 
-inline fn handle_mux_data_frame(
+fn handle_mux_data_frame(
     mux:     GrpcH2MuxState&,
     d:       const grpc::ServerDispatcher&,
     trans:   net::Transport&,
@@ -1489,7 +1490,7 @@ inline fn handle_mux_data_frame(
     return flush_mux_window_updates(mux, trans);
 }
 
-inline fn handle_mux_control_frame(
+fn handle_mux_control_frame(
     mux:     GrpcH2MuxState&,
     trans:   net::Transport&,
     hdr:     const http2::FrameHeader&,
@@ -1537,7 +1538,7 @@ inline fn handle_mux_control_frame(
     return true;
 }
 
-inline fn process_one_mux_frame(
+fn process_one_mux_frame(
     mux:     GrpcH2MuxState&,
     d:       const grpc::ServerDispatcher&,
     trans:   net::Transport&,
@@ -1575,7 +1576,7 @@ inline fn process_one_mux_frame(
     return handle_mux_control_frame(mux, trans, hdr, payload);
 }
 
-inline fn drain_h2_mux_frames(
+fn drain_h2_mux_frames(
     mux:    GrpcH2MuxState&,
     d:      const grpc::ServerDispatcher&,
     trans:  net::Transport&,
@@ -1636,7 +1637,7 @@ inline fn mux_has_complete_lpm_message(mux: GrpcH2MuxState&, slot_idx: i32) -> b
     return msg_len >= 0 && body.len - cur >= 5 + msg_len;
 }
 
-inline fn next_mux_lpm_message(
+fn next_mux_lpm_message(
     mux:      GrpcH2MuxState&,
     d:        const grpc::ServerDispatcher&,
     slot_idx: i32,
@@ -1678,7 +1679,7 @@ inline fn next_mux_lpm_message(
     return true, grpc::StatusCode.Ok;
 }
 
-inline fn finalize_mux_bidi_turn(
+fn finalize_mux_bidi_turn(
     mux:           GrpcH2MuxState&,
     d:             const grpc::ServerDispatcher&,
     trans:         net::Transport&,
@@ -1704,7 +1705,7 @@ inline fn finalize_mux_bidi_turn(
     return append_mux_writer_body(mux, slot_idx, writer_body);
 }
 
-inline fn step_mux_stream_bidi_fn(
+fn step_mux_stream_bidi_fn(
     mux:      GrpcH2MuxState&,
     d:        const grpc::ServerDispatcher&,
     trans:    net::Transport&,
@@ -1743,7 +1744,7 @@ inline fn step_mux_stream_bidi_fn(
     return finalize_mux_bidi_turn(mux, d, trans, slot_idx, hit_budget, ok_st, writer.body[..]);
 }
 
-inline fn step_mux_stream_bidi_stage<Stage>(
+fn step_mux_stream_bidi_stage<Stage>(
     mux:      GrpcH2MuxState&,
     d:        const grpc::ServerDispatcher&,
     stage:    Stage&,
@@ -1792,7 +1793,7 @@ inline fn step_mux_stream_bidi_stage<Stage>(
     return finalize_mux_bidi_turn(mux, d, trans, slot_idx, hit_budget, ok_st, writer.body[..]);
 }
 
-inline fn complete_mux_builtin_unary(
+fn complete_mux_builtin_unary(
     mux:      GrpcH2MuxState&,
     d:        const grpc::ServerDispatcher&,
     trans:    net::Transport&,
@@ -1811,7 +1812,7 @@ inline fn complete_mux_builtin_unary(
     return queue_mux_unary_response(mux, trans, slot_idx, res);
 }
 
-inline fn complete_mux_health_watch(
+fn complete_mux_health_watch(
     mux:      GrpcH2MuxState&,
     d:        const grpc::ServerDispatcher&,
     trans:    net::Transport&,
@@ -1832,7 +1833,7 @@ inline fn complete_mux_health_watch(
     return queue_mux_stream_end(mux, d, trans, slot_idx, st);
 }
 
-inline fn check_mux_builtin_pipeline_admission(
+fn check_mux_builtin_pipeline_admission(
     mux:      GrpcH2MuxState&,
     server:   server::HttpServer&,
     trans:    net::Transport&,
@@ -1849,7 +1850,7 @@ inline fn check_mux_builtin_pipeline_admission(
     return false, ok_q;
 }
 
-inline fn try_handle_mux_builtin_slot(
+fn try_handle_mux_builtin_slot(
     mux:    GrpcH2MuxState&,
     server: server::HttpServer&,
     d:      const grpc::ServerDispatcher&,
@@ -1879,7 +1880,7 @@ inline fn try_handle_mux_builtin_slot(
     return false, true;
 }
 
-inline fn step_ready_mux_streams_fn<
+fn step_ready_mux_streams_fn<
     HandlerFn: fn(u16, grpc::ServerContext&, const u8[:], u8[>..]&) -> grpc::Status,
 >(
     mux:    GrpcH2MuxState&,
@@ -1919,7 +1920,7 @@ inline fn step_ready_mux_streams_fn<
     return true;
 }
 
-inline fn complete_mux_stage_stream<Stage>(
+fn complete_mux_stage_stream<Stage>(
     mux:      GrpcH2MuxState&,
     d:        const grpc::ServerDispatcher&,
     stage:    Stage&,
@@ -1960,7 +1961,7 @@ inline fn complete_mux_stage_stream<Stage>(
     return queue_mux_unary_response(mux, trans, slot_idx, res);
 }
 
-inline fn step_ready_mux_streams_stage<Stage>(
+fn step_ready_mux_streams_stage<Stage>(
     mux:    GrpcH2MuxState&,
     server: server::HttpServer&,
     d:      const grpc::ServerDispatcher&,

@@ -184,7 +184,7 @@ fn find_pending_boundary_candidate(
         let found = http::bmh_find(body, part_delim[..], shift_table, search_pos);
         if found < 0 { return -1; }
         let post = found + part_delim.len;
-        if post <= body.len {
+        if post >= 0 && post <= body.len {
             let tail = body[post..];
             var lws_pad: i64 = 0;
             while lws_pad < tail.len && core::is_lws(tail[lws_pad]) {

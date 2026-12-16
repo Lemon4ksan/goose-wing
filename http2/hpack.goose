@@ -575,28 +575,31 @@ fn decode_literal_field_slices<N, B>(
 ) -> u64, const u8[:], FieldOrigin, u32 {
     let name_mark = name_buf.len;
     let val_mark = val_buf.len;
-    var committed = false;
-    defer if !committed { name_buf.resize(name_mark); val_buf.resize(val_mark); };
     let name_idx, init_off, ok_idx = rfc::hpack_decode_int(src, offset, prefix_bits);
     guard ok_idx else { return offset, "", FieldOrigin.Wire, rfc::H2_ERR_COMPRESSION_ERROR; }
     var mut_off = init_off;
 
     if name_idx == 0 {
         let next_name_off, ok_name = decode_hpack_string(src, mut_off, name_buf);
-        guard ok_name else { return offset, "", FieldOrigin.Wire, rfc::H2_ERR_COMPRESSION_ERROR; }
+        guard ok_name else {
+            name_buf.resize(name_mark);
+            return offset, "", FieldOrigin.Wire, rfc::H2_ERR_COMPRESSION_ERROR;
+        }
         mut_off = next_name_off;
     } else if name_idx > 61 {
         let name_slice, ok_n = h2_internal::get_indexed_header_name_slice(dt, name_idx);
         guard ok_n && name_buf.try_set(name_slice) else {
+            name_buf.resize(name_mark);
             return offset, "", FieldOrigin.Wire, rfc::H2_ERR_COMPRESSION_ERROR;
         }
     }
 
     let val_next_off, ok_val = decode_hpack_string(src, mut_off, val_buf);
     guard ok_val && val_buf.len <= 65536 else {
+        name_buf.resize(name_mark);
+        val_buf.resize(val_mark);
         return offset, "", FieldOrigin.Wire, rfc::H2_ERR_COMPRESSION_ERROR;
     }
-    committed = true;
     guard name_idx >= 1 && name_idx <= 61 else {
         return val_next_off, name_buf[..], FieldOrigin.Wire, rfc::H2_ERR_NO_ERROR;
     }

@@ -389,7 +389,7 @@ fn execute_active_health_probe(
     target_idx:   i32,
     now_ms:       u64,
     ca_store:     const tls::TrustAnchorStore? = null,
-    upstream_tls: const UpstreamTlsConfig&     = UpstreamTlsConfig { .. },
+    upstream_tls: const UpstreamTlsConfig&     = DEFAULT_UPSTREAM_TLS,
 ) -> HealthState {
     guard target_idx >= 0 && target_idx < cluster.targets.len else { return HealthState.Down; }
     let slot_idx = proxy_internal::find_probe_slot(checker, target_idx);
@@ -429,7 +429,7 @@ fn step_due_health_probes(
     cluster:      UpstreamCluster&,
     now_ms:       u64,
     ca_store:     const tls::TrustAnchorStore? = null,
-    upstream_tls: const UpstreamTlsConfig&     = UpstreamTlsConfig { .. },
+    upstream_tls: const UpstreamTlsConfig&     = DEFAULT_UPSTREAM_TLS,
 ) -> i32 {
     var executed: i32 = 0;
     for i in checker.slots.len {
@@ -451,8 +451,11 @@ inline fn resolve_slot_dns_once(slot: TargetProbeSlot&, target: const UpstreamTa
     guard slot.resolved_ip.len == 0 && !slot.dns_attempted else { return; }
     slot.dns_attempted = true;
     var ips: u8[..64][..16] = [];
-    if net::resolve_host_ips(target.host[..], ips) && ips.len > 0 {
-        let _ = slot.resolved_ip.try_set(ips[0][..]);
+    if net::resolve_host_ips(target.host[..], ips) {
+        for &ip in ips {
+            let _ = slot.resolved_ip.try_set(ip[..]);
+            break;
+        }
     }
 }
 
@@ -511,11 +514,13 @@ fn sync_cluster_targets_with_health_checker(
     var registered: i32 = 0;
     let n_targets = min(cluster.targets.len, 16) as i32;
     for i in n_targets {
+        guard i >= 0 && i < cluster.targets.len && i < 16 else { break; }
         guard !matched_target[i] else { continue; }
         if register_target_for_probing(checker, i) {
             let new_s = proxy_internal::find_probe_slot(checker, i);
-            if new_s >= 0 && new_s < checker.slots.len {
-                resolve_slot_dns_once(checker.slots[new_s], cluster.targets[i]);
+            let t_idx = i as i64;
+            if new_s >= 0 && new_s < checker.slots.len && t_idx >= 0 && t_idx < cluster.targets.len {
+                resolve_slot_dns_once(checker.slots[new_s], cluster.targets[t_idx]);
             }
             registered += 1;
         }
@@ -530,7 +535,7 @@ inline fn init_async_probe_slot(
     conn_state: i32,
     now_ms:     u64,
     ca_store:   const tls::TrustAnchorStore?,
-    up_tls:     const UpstreamTlsConfig& = UpstreamTlsConfig { .. },
+    up_tls:     const UpstreamTlsConfig& = DEFAULT_UPSTREAM_TLS,
 ) -> bool {
     slot.health.last_probe_time_ms = now_ms;
     slot.active_in_flight = true;
@@ -576,7 +581,7 @@ fn start_async_health_probe(
     target_idx:   i32,
     now_ms:       u64,
     ca_store:     const tls::TrustAnchorStore? = null,
-    upstream_tls: const UpstreamTlsConfig&     = UpstreamTlsConfig { .. },
+    upstream_tls: const UpstreamTlsConfig&     = DEFAULT_UPSTREAM_TLS,
 ) -> bool {
     guard target_idx >= 0 && target_idx < cluster.targets.len else { return false; }
     let slot_idx = proxy_internal::find_probe_slot(checker, target_idx);
@@ -624,7 +629,7 @@ fn poll_async_health_probe(
     slot_idx:     i32,
     now_ms:       u64,
     ca_store:     const tls::TrustAnchorStore? = null,
-    upstream_tls: const UpstreamTlsConfig&     = UpstreamTlsConfig { .. },
+    upstream_tls: const UpstreamTlsConfig&     = DEFAULT_UPSTREAM_TLS,
 ) -> bool {
     guard slot_idx >= 0 && slot_idx < checker.slots.len else { return false; }
     let slot .= checker.slots[slot_idx];
@@ -694,7 +699,7 @@ fn step_async_health_probes(
     cluster:      UpstreamCluster&,
     now_ms:       u64,
     ca_store:     const tls::TrustAnchorStore? = null,
-    upstream_tls: const UpstreamTlsConfig&     = UpstreamTlsConfig { .. },
+    upstream_tls: const UpstreamTlsConfig&     = DEFAULT_UPSTREAM_TLS,
 ) -> i32, i32 {
     var active_count:    i32 = 0;
     var completed_count: i32 = 0;

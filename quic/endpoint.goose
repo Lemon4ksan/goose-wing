@@ -5354,8 +5354,9 @@ fn quic_endpoint_issue_new_token(ep: QuicEndpoint&, conn_id: u64, now_ns: u64) -
     guard cslot.conn.role == QuicRole.Server && cslot.conn.state == QuicConnState.Established else {
         return false;
     }
-    guard cslot.ep_idx >= 0 && cslot.ep_idx < g_quic_ep_endpoints.len else { return false; }
-    let eslot .= g_quic_ep_endpoints[cslot.ep_idx];
+    let ep_idx = cslot.ep_idx;
+    guard ep_idx >= 0 && ep_idx < g_quic_ep_endpoints.len else { return false; }
+    let eslot .= g_quic_ep_endpoints[ep_idx];
     guard eslot.active && eslot.generation == cslot.ep_gen else { return false; }
     var tok: u8[..128] = [];
     guard seal_ep_retry_token(

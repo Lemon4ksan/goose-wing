@@ -51,6 +51,20 @@ fn test_http_digest_and_negotiate_fixes(t: lit::T&) {
         let _, spec9 = http::score_accept_candidate(hdr, c9);
         sub.assert_true(spec9 > spec8, "9 matched parameters outscore 8 matched parameters");
     };
+
+    t.run("RFC 8941 sfv_serialize_list and sfv_serialize_dict round-trip") { sub =>
+        var sfv_l = http::SfvList { .. };
+        sub.assert_true(http::parse_sfv_list("a, b;x=1", sfv_l), "parse_sfv_list succeeds");
+        var out_l: u8[..256] = [];
+        sub.assert_true(http::sfv_serialize_list(sfv_l, out_l), "sfv_serialize_list succeeds");
+        sub.assert_eq(out_l[..], "a, b;x=1", "sfv_serialize_list round-trip");
+
+        var sfv_d = http::SfvDict { .. };
+        sub.assert_true(http::parse_sfv_dict("k1=1, k2=?0", sfv_d), "parse_sfv_dict succeeds");
+        var out_d: u8[..256] = [];
+        sub.assert_true(http::sfv_serialize_dict(sfv_d, out_d), "sfv_serialize_dict succeeds");
+        sub.assert_eq(out_d[..], "k1=1, k2=?0", "sfv_serialize_dict round-trip");
+    };
 }
 
 fn test_quic_cipher_and_endpoint_guards(t: lit::T&) {
