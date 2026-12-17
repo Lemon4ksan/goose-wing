@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.4.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.3.0...v0.4.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* Replaced inline trust-anchor/CRL buffers inside `TlsBackendConfig`, `ClientHandshakeConfig`, `ServerHandshakeConfig`, and `ClientConfig` with lightweight pooled handles (`TrustStoreHandle` and `CrlHandle`). Callers configuring custom trust anchors or CRLs must now register them via the handle pool helpers (e.g. `client::add_trust_anchor_cert_der`, `tls::create_trust_store`, `tls::create_crl_store`) instead of populating inline byte arrays on config structs.
+
+### Features
+
+* **quic,crypto,client:** add BLAKE3, TLS EKM WebSocket hooks, QAD, and n0 NAT traversal ([#29](https://github.com/Lemon4ksan/goose-wing/issues/29)) ([e2da10c](https://github.com/Lemon4ksan/goose-wing/commit/e2da10cbf2bd075d8900432eb92b71f2fb91e1e1))
+* **quic:** add per-stream RESET_STREAM and STOP_SENDING TX APIs ([#34](https://github.com/Lemon4ksan/goose-wing/issues/34)) ([0aa4654](https://github.com/Lemon4ksan/goose-wing/commit/0aa46549aa2054af41d1dfc6705f2d4029e36e5e))
+* **quic:** add RFC 9221 DATAGRAM and Multipath QUIC endpoint support ([#31](https://github.com/Lemon4ksan/goose-wing/issues/31)) ([7c2b3e9](https://github.com/Lemon4ksan/goose-wing/commit/7c2b3e9f1ab7a4ab1ea54cbaf97c7985bd186ca7))
+* **tls,crypto,http2:** add shared TLS contexts, SIMD crypto fast paths, and lazy slot release ([#26](https://github.com/Lemon4ksan/goose-wing/issues/26)) ([55516db](https://github.com/Lemon4ksan/goose-wing/commit/55516dbe0bec75f929dd406b094217dc0c9f85ce))
+* **tls,quic:** add RFC 7250 RPK auth and bidirectional QuicEndpoint ([#27](https://github.com/Lemon4ksan/goose-wing/issues/27)) ([b09bf28](https://github.com/Lemon4ksan/goose-wing/commit/b09bf28a8466dc5f368d72ca4889d94b232fb49f))
+* **tls,quic:** support server X25519MLKEM768 hybrid KEX and selected group query ([#28](https://github.com/Lemon4ksan/goose-wing/issues/28)) ([55aca54](https://github.com/Lemon4ksan/goose-wing/commit/55aca54689454c810d1e0873181bb049e9f98199))
+* **wing:** close subsystem cut corners, harden interop/CI gates, and enforce 0-BCE ([#36](https://github.com/Lemon4ksan/goose-wing/issues/36)) ([a82c1b4](https://github.com/Lemon4ksan/goose-wing/commit/a82c1b4c06083addfe17e2243734a091d45b5a7e))
+
+
+### Bug Fixes
+
+* **core,crypto,compress,http,http3,quic,net,shim:** resolve code-scanning alerts ([#30](https://github.com/Lemon4ksan/goose-wing/issues/30)) ([20b09ef](https://github.com/Lemon4ksan/goose-wing/commit/20b09efdfa35df90e3c04a019254d2ba24c9c980))
+* resolve code scanning security alerts [#170](https://github.com/Lemon4ksan/goose-wing/issues/170) and [#195](https://github.com/Lemon4ksan/goose-wing/issues/195)-[#219](https://github.com/Lemon4ksan/goose-wing/issues/219) ([#23](https://github.com/Lemon4ksan/goose-wing/issues/23)) ([dd78326](https://github.com/Lemon4ksan/goose-wing/commit/dd7832613a55fbf91f4148b27b805c35cb6f3364))
+* **security:** resolve open code scanning alerts and enforce 0-BCE gate ([#35](https://github.com/Lemon4ksan/goose-wing/issues/35)) ([1b798a1](https://github.com/Lemon4ksan/goose-wing/commit/1b798a17792ce81da7c81c272f8b06dbe7d0d97c))
+* **tests,ci:** update QUIC ECN/migration LIT assertions and harden Dockerfile apt mirror fallback ([d7c7bdf](https://github.com/Lemon4ksan/goose-wing/commit/d7c7bdfe45b0cb8a79351fc464cfb81cee5e3079))
+* **tls,security,quic,server:** resolve PR [#38](https://github.com/Lemon4ksan/goose-wing/issues/38) CI failures (QUIC handle retain, DAG, 0-BCE, LIT) ([bb6e691](https://github.com/Lemon4ksan/goose-wing/commit/bb6e691cb59fff899e2f10725263096421828ac7))
+
+
+### Performance Improvements
+
+* eliminate all kept BCE checks, clear all SLOC smells, and lazily allocate DPDK/HPACK slots ([#32](https://github.com/Lemon4ksan/goose-wing/issues/32)) ([82a1e13](https://github.com/Lemon4ksan/goose-wing/commit/82a1e1372d428d9453658f988cbaaf1a52bcc489))
+* evolve Waves 0-3 hot paths and save 58-scope RDTSC baseline ([#24](https://github.com/Lemon4ksan/goose-wing/issues/24)) ([5341d25](https://github.com/Lemon4ksan/goose-wing/commit/5341d258c59f86a780e3aaf54f067652ff65665f))
+* v0.4.0 readiness (RIO/codec/H2 mux speed, TrustStoreHandle, 0 smells, 63 alerts) ([97b4edc](https://github.com/Lemon4ksan/goose-wing/commit/97b4edcadcd6c2cf98cc9f22854702ea1be491b4))
+
 ## [0.3.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.2.0...v0.3.0) (2026-12-04)
 
 
