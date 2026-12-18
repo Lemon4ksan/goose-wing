@@ -717,7 +717,7 @@ fn x509_encode_ocsp_request_core<B>(
     defer if !committed { out.resize(saved); };
 
     let serial = tls::span_slice(leaf_raw, leaf_cert.serial_number);
-    let issuer_dn = tls::span_slice(issuer_raw, issuer.subject_raw);
+    let issuer_dn = tls::span_slice(leaf_raw, leaf_cert.issuer_raw);
     let pk_bits = tls::span_slice(issuer_raw, issuer.spki_pubkey);
     guard serial.len > 0 && issuer_dn.len > 0 && pk_bits.len >= 2 && pk_bits[0] == 0 else {
         return false;

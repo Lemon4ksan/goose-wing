@@ -1022,6 +1022,8 @@ typedef struct {
     void *ossl_wbio;
     uint8_t *ep_ocsp_der;
     size_t ep_ocsp_len;
+    int has_ep_ocsp_override;
+    int sni_matched;
 #ifdef _WIN32
     /* Schannel state */
     CredHandle cred;
@@ -3857,10 +3859,12 @@ int32_t wing_tls_backend_set_ocsp_response(int64_t handle, wing_tls_ro ocsp_der)
         }
         ep->ep_ocsp_der = new_der;
         ep->ep_ocsp_len = new_len;
+        ep->has_ep_ocsp_override = 1;
         new_der = NULL;
-        if (g_ossl.is_boringssl && ep->ossl_ctx != NULL && g_ossl.SSL_CTX_set_ocsp_response != NULL &&
-            ep->ep_ocsp_len > 0) {
-            (void)g_ossl.SSL_CTX_set_ocsp_response(ep->ossl_ctx, ep->ep_ocsp_der, ep->ep_ocsp_len);
+        if (g_ossl.is_boringssl && ep->shared_srv_ctx == NULL && ep->ossl_ctx != NULL &&
+            g_ossl.SSL_CTX_set_ocsp_response != NULL) {
+            const uint8_t *resp_ptr = (ep->ep_ocsp_len > 0) ? ep->ep_ocsp_der : (const uint8_t *)"";
+            (void)g_ossl.SSL_CTX_set_ocsp_response(ep->ossl_ctx, resp_ptr, ep->ep_ocsp_len);
         }
         st = WING_TLS_ST_OK;
     }
@@ -4113,6 +4117,7 @@ static int ossl_client_hello_cb(void *ssl, int *al, void *arg) {
         void *matched = sni_table_lookup(tbl, sni_norm, sni_len);
         if (matched != NULL) {
             (void)g_ossl.SSL_set_SSL_CTX(ssl, matched);
+            if (ep != NULL) ep->sni_matched = 1;
             return OSSL_CLIENT_HELLO_SUCCESS;
         }
     }
@@ -4157,8 +4162,8 @@ static const wing_ossl_ocsp_box_t *srv_ocsp_find_exact_locked(const wing_ossl_sr
     return NULL;
 }
 
-static const wing_ossl_ocsp_box_t *srv_ocsp_lookup_locked(const wing_ossl_srv_ctx_t *sctx, const char *dom,
-                                                          size_t len) {
+static const wing_ossl_ocsp_box_t *srv_ocsp_lookup_locked(const wing_ossl_srv_ctx_t *sctx, const char *dom, size_t len,
+                                                          int allow_default) {
     if (dom != NULL && len > 0 && sctx->sni_ocsp_len > 0) {
         const wing_ossl_ocsp_box_t *box = srv_ocsp_find_exact_locked(sctx, dom, len, wing_fnv1a_64(dom, len));
         if (box != NULL) return box;
@@ -4178,12 +4183,22 @@ static const wing_ossl_ocsp_box_t *srv_ocsp_lookup_locked(const wing_ossl_srv_ct
             }
         }
     }
-    return sctx->default_ocsp;
+    return allow_default ? sctx->default_ocsp : NULL;
 }
 
 static int ossl_srv_status_req_cb(void *ssl, void *arg) {
     wing_ossl_srv_ctx_t *sctx = (wing_ossl_srv_ctx_t *)arg;
     if (ssl == NULL || sctx == NULL || g_ossl.SSL_ctrl == NULL) return OSSL_TLSEXT_ERR_NOACK;
+    wing_tls_ep_t *ep = NULL;
+    if (g_ossl.SSL_get_ex_data != NULL && g_ossl.ssl_ex_idx >= 0) {
+        ep = (wing_tls_ep_t *)g_ossl.SSL_get_ex_data(ssl, g_ossl.ssl_ex_idx);
+        if (ep != NULL && ep->has_ep_ocsp_override) {
+            return ossl_ep_status_req_cb(ssl, ep);
+        }
+        if (ep != NULL && ep->is_acme_alpn) {
+            return OSSL_TLSEXT_ERR_NOACK;
+        }
+    }
     char sni_norm[257];
     sni_norm[0] = '\0';
     size_t sni_len = 0;
@@ -4191,14 +4206,12 @@ static int ossl_srv_status_req_cb(void *ssl, void *arg) {
         g_ossl.SSL_get_servername != NULL ? g_ossl.SSL_get_servername(ssl, OSSL_TLSEXT_NAMETYPE_HOST_NAME) : NULL;
     if (sname != NULL && sname[0] != '\0') {
         sni_len = wing_norm_domain((const uint8_t *)sname, strlen(sname), sni_norm, sizeof(sni_norm));
-    } else if (g_ossl.SSL_get_ex_data != NULL && g_ossl.ssl_ex_idx >= 0) {
-        wing_tls_ep_t *ep = (wing_tls_ep_t *)g_ossl.SSL_get_ex_data(ssl, g_ossl.ssl_ex_idx);
-        if (ep != NULL && ep->sni[0] != '\0') {
-            sni_len = wing_norm_domain((const uint8_t *)ep->sni, strlen(ep->sni), sni_norm, sizeof(sni_norm));
-        }
+    } else if (ep != NULL && ep->sni[0] != '\0') {
+        sni_len = wing_norm_domain((const uint8_t *)ep->sni, strlen(ep->sni), sni_norm, sizeof(sni_norm));
     }
+    int allow_default = (ep != NULL && ep->sni_matched) ? 0 : 1;
     srv_ocsp_lock(sctx);
-    const wing_ossl_ocsp_box_t *box = srv_ocsp_lookup_locked(sctx, sni_norm, sni_len);
+    const wing_ossl_ocsp_box_t *box = srv_ocsp_lookup_locked(sctx, sni_norm, sni_len, allow_default);
     unsigned char *copy = (box != NULL && box->len > 0) ? ossl_alloc_ocsp_copy(box->der, box->len) : NULL;
     size_t copy_len = (copy != NULL) ? box->len : 0;
     srv_ocsp_unlock(sctx);
@@ -4303,7 +4316,7 @@ static void *ossl_build_server_ssl_ctx(wing_ossl_srv_ctx_t *sctx, int is_default
     if (is_default && g_ossl.SSL_CTX_set_client_hello_cb != NULL) {
         g_ossl.SSL_CTX_set_client_hello_cb(ctx, ossl_client_hello_cb, sctx);
     }
-    if (is_default && g_ossl.SSL_CTX_callback_ctrl != NULL && g_ossl.SSL_CTX_ctrl != NULL) {
+    if (g_ossl.SSL_CTX_callback_ctrl != NULL && g_ossl.SSL_CTX_ctrl != NULL) {
         (void)g_ossl.SSL_CTX_callback_ctrl(ctx, OSSL_CTRL_SET_TLSEXT_STATUS_REQ_CB,
                                            (ossl_void_cb_t)ossl_srv_status_req_cb);
         (void)g_ossl.SSL_CTX_ctrl(ctx, OSSL_CTRL_SET_TLSEXT_STATUS_REQ_CB_ARG, 0, sctx);
@@ -4692,14 +4705,16 @@ int32_t wing_tls_server_ctx_set_default_ocsp_response(int64_t ctx_handle, wing_t
     srv_ocsp_lock(sctx);
     wing_ossl_ocsp_box_t *old_box = sctx->default_ocsp;
     sctx->default_ocsp = new_box;
-    srv_ocsp_unlock(sctx);
-    ossl_ocsp_box_free(old_box);
-    if (g_ossl.is_boringssl && g_ossl.SSL_CTX_set_ocsp_response != NULL && new_box != NULL) {
+    if (g_ossl.is_boringssl && g_ossl.SSL_CTX_set_ocsp_response != NULL) {
         void *def_ctx = wing_atomic_load_ptr(&sctx->default_ssl_ctx);
         if (def_ctx != NULL) {
-            (void)g_ossl.SSL_CTX_set_ocsp_response(def_ctx, new_box->der, new_box->len);
+            const uint8_t *resp_ptr = (new_box != NULL) ? new_box->der : (const uint8_t *)"";
+            size_t resp_len = (new_box != NULL) ? new_box->len : 0;
+            (void)g_ossl.SSL_CTX_set_ocsp_response(def_ctx, resp_ptr, resp_len);
         }
     }
+    srv_ocsp_unlock(sctx);
+    ossl_ocsp_box_free(old_box);
     ossl_srv_ctx_unref(sctx);
     return WING_TLS_ST_OK;
 }
@@ -4777,19 +4792,20 @@ int32_t wing_tls_server_ctx_set_sni_ocsp_response(int64_t ctx_handle, wing_tls_r
             }
         }
     }
-    srv_ocsp_unlock(sctx);
-    ossl_ocsp_box_free(old_box);
-    ossl_ocsp_box_free(new_box);
-    free(old_dom);
-    if (st == WING_TLS_ST_OK && ocsp_der.len > 0 && g_ossl.is_boringssl && g_ossl.SSL_CTX_set_ocsp_response != NULL) {
+    if (st == WING_TLS_ST_OK && g_ossl.is_boringssl && g_ossl.SSL_CTX_set_ocsp_response != NULL) {
         wing_sni_table_t *tbl = (wing_sni_table_t *)wing_atomic_load_ptr(&sctx->sni_table);
         if (tbl != NULL) {
             void *sub_ctx = sni_table_lookup(tbl, norm, nlen);
             if (sub_ctx != NULL) {
-                (void)g_ossl.SSL_CTX_set_ocsp_response(sub_ctx, (const uint8_t *)ocsp_der.data, (size_t)ocsp_der.len);
+                const uint8_t *resp_ptr = (ocsp_der.len > 0) ? (const uint8_t *)ocsp_der.data : (const uint8_t *)"";
+                (void)g_ossl.SSL_CTX_set_ocsp_response(sub_ctx, resp_ptr, (size_t)ocsp_der.len);
             }
         }
     }
+    srv_ocsp_unlock(sctx);
+    ossl_ocsp_box_free(old_box);
+    ossl_ocsp_box_free(new_box);
+    free(old_dom);
     ossl_srv_ctx_unref(sctx);
     return st;
 }

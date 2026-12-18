@@ -512,6 +512,10 @@ fn add_sni_registry_entry_with_policy(
     let slots = g_sni_slots[..];
     if existing_idx >= 0 && existing_idx < slots.len {
         let ex_slot .= slots[existing_idx];
+        let prev_creds = sni_slot_credentials(ex_slot);
+        if prev_creds.cert_pem != cert_pem {
+            tls::tls_ocsp_staple_destroy(ex_slot.ocsp_handle);
+        }
         sni_store_slot_pems(ex_slot, cert_pem, key_pem);
         sni_store_mtls_policy(ex_slot, mtls_policy, eff_hash);
         reg.count = meta.count;

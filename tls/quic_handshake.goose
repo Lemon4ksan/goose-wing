@@ -1789,11 +1789,10 @@ fn encode_quic_ch_trailing_exts(slot: const QuicTlsClientSlot&, cookie: const u8
     }
     guard tls_internal::encode_quic_tp_extension(ext, slot.local_tp[..]) else { return false; }
     // RFC 6066 Section 8: Certificate Status Request - Solicit stapled OCSP responses (status_type = ocsp (1)).
-    ext.append_u16_be(rfc::TLS_EXT_STATUS_REQUEST);
-    ext.append_u16_be(5);
-    guard ext.try_push(rfc::CERT_STATUS_TYPE_OCSP) else { return false; }
-    ext.append_u16_be(0);
-    ext.append_u16_be(0);
+    let sr_ext: u8[9] = [
+        0x00, 0x05, 0x00, 0x05, rfc::CERT_STATUS_TYPE_OCSP, 0x00, 0x00, 0x00, 0x00,
+    ];
+    guard ext.try_append(sr_ext[..]) else { return false; }
     if slot.early_data_offered {
         ext.append_u16_be(rfc::TLS_EXT_EARLY_DATA);
         ext.append_u16_be(0);

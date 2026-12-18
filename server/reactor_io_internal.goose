@@ -2488,7 +2488,7 @@ fn reactor_open_server_backend_hs(
         bcfg.priv_seed = tls_config.priv_seed;
     }
     let cfg_auth = tls::effective_client_auth_mode(tls_config.client_auth_mode, tls_config.require_client_cert);
-    if cfg_auth != tls::TlsClientAuthMode.None && bcfg.client_auth_mode == tls::TlsClientAuthMode.None {
+    if cfg_auth != tls::TlsClientAuthMode.None {
         bcfg.client_auth_mode = cfg_auth;
         bcfg.require_client_cert = cfg_auth == tls::TlsClientAuthMode.Required;
     }

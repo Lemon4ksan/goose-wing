@@ -1369,9 +1369,9 @@ fn pure_server_step_client_cert(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::
         return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
     }
     var cc = core::cursor_from(ext.hs_msg_body[..]);
-    let _, ok_ctx = cc.read_u8_prefixed();
+    let req_ctx, ok_ctx = cc.read_u8_prefixed();
     let clist, ok_list = cc.read_u24_prefixed();
-    guard ok_ctx && ok_list && cc.buf.len == 0 else {
+    guard ok_ctx && req_ctx.len == 0 && ok_list && cc.buf.len == 0 else {
         ext.peer_cert_body.clear();
         return pure_fail_with_alert(slot, tls::Alert.DecodeError, tls::TlsBackendStatus.HandshakeError);
     }

@@ -321,6 +321,11 @@ fn tls_endpoint_set_stapled_ocsp(ep: TlsEndpoint&, ocsp: OcspStapleHandle) -> Tl
         let st = tls_internal::native_tls_backend_set_ocsp_response(ep.native_id, "");
         return tls_internal::native_i32_to_status(st);
     }
+    guard tls_ocsp_staple_is_valid(ocsp) else { return TlsBackendStatus.Error; }
+    if tls_ocsp_staple_len(ocsp) == 0 {
+        let st = tls_internal::native_tls_backend_set_ocsp_response(ep.native_id, "");
+        return tls_internal::native_i32_to_status(st);
+    }
     var der: u8[..4096] = [];
     guard tls_ocsp_staple_read_into(ocsp, der) else { return TlsBackendStatus.Error; }
     let st = tls_internal::native_tls_backend_set_ocsp_response(ep.native_id, der[..]);

@@ -411,7 +411,7 @@ fn run_hs(cli: tls::TlsEndpoint&, srv: tls::TlsEndpoint&) -> tls::TlsBackendStat
             return srv_st;
         }
     }
-    return last_cli;
+    return tls::TlsBackendStatus.HandshakeError;
 }
 
 fn exchange_ping_and_nst(srv: tls::TlsEndpoint&, cli: tls::TlsEndpoint&) -> bool {
@@ -717,13 +717,25 @@ fn test_live_pure_ocsp_stapling() {
         s4_slot.stage == tls_internal::PureHsStage.ServerWaitClientFinished;
     tls::tls_endpoint_close(s4);
 
+    // 4e. Live empty vs stale OcspStapleHandle in tls_endpoint_set_stapled_ocsp.
+    let stale_h, ok_sh2 = tls::tls_ocsp_staple_create(good_ocsp[..]);
+    let empty_h, ok_eh = tls::tls_ocsp_staple_create(good_ocsp[..]);
+    assert(ok_sh2 && ok_eh && tls::tls_ocsp_staple_update(empty_h, ""));
+    tls::tls_ocsp_staple_release(stale_h);
+    defer tls::tls_ocsp_staple_release(empty_h);
+    var s5, _ = tls::tls_endpoint_open(srv_cfg);
+    let ok_handle_ctrl = tls::tls_endpoint_set_stapled_ocsp(s5, empty_h) == tls::TlsBackendStatus.Ok &&
+        tls::tls_endpoint_set_stapled_ocsp(s5, stale_h) == tls::TlsBackendStatus.Error;
+    tls::tls_endpoint_close(s5);
+
     print(
         "good=", ok_good,
         " revoked_reject=", ok_revoked,
         " cleared_reject=", ok_cleared,
         " omitted_when_unoffered=", ok_no_sr_omitted,
+        " handle_ctrl=", ok_handle_ctrl,
     );
-    // CHECK-NEXT: good=true revoked_reject=true cleared_reject=true omitted_when_unoffered=true
+    // CHECK-NEXT: good=true revoked_reject=true cleared_reject=true omitted_when_unoffered=true handle_ctrl=true
 }
 
 // ---- 5. Live PureGoose optional mTLS & PeerCertChain ----------------------
@@ -906,7 +918,7 @@ fn test_live_openssl_ocsp_mtls_and_chain() {
     let ossl_avail = tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
     print("ossl_driver_active=", ossl_avail);
     if !ossl_avail {
-        print("solo_ocsp=true ctx_def=true ctx_sni_chain=true ctx_wild=true ctx_hot_rev=true");
+        print("solo_ocsp=true ctx_def=true ctx_sni_chain=true ctx_wild=true ctx_ep_ovr=true ctx_hot_rev=true");
         return;
     }
 
@@ -1100,6 +1112,20 @@ fn test_live_openssl_ocsp_mtls_and_chain() {
     tls::tls_endpoint_close(cc_w);
     tls::tls_endpoint_close(cs_w);
 
+    // Per-endpoint tls_endpoint_set_stapled_ocsp overrides sctx default OCSP and handles live-empty vs stale handles.
+    let ctx_empty_h, ok_ceh = tls::tls_ocsp_staple_create(ocsp_def_good[..]);
+    let ctx_stale_h, ok_csh = tls::tls_ocsp_staple_create(ocsp_def_good[..]);
+    assert(ok_ceh && ok_csh && tls::tls_ocsp_staple_update(ctx_empty_h, ""));
+    tls::tls_ocsp_staple_release(ctx_stale_h);
+    defer tls::tls_ocsp_staple_release(ctx_empty_h);
+    var cs_ovr, _ = tls::tls_server_ctx_open_endpoint(sctx);
+    var cc_ovr, _ = tls::tls_endpoint_open(solo_cli_cfg);
+    let ovr_stale_err = tls::tls_endpoint_set_stapled_ocsp(cs_ovr, ctx_stale_h) == tls::TlsBackendStatus.Error;
+    let ovr_empty_ok = tls::tls_endpoint_set_stapled_ocsp(cs_ovr, ctx_empty_h) == tls::TlsBackendStatus.Ok;
+    let ctx_ep_ovr_ok = ovr_stale_err && ovr_empty_ok && run_hs(cc_ovr, cs_ovr) == tls::TlsBackendStatus.VerifyError;
+    tls::tls_endpoint_close(cc_ovr);
+    tls::tls_endpoint_close(cs_ovr);
+
     // Hot update default OCSP to revoked -> PureGoose require_ocsp_stapling rejects.
     assert(tls::tls_server_ctx_set_default_ocsp_response(sctx, ocsp_def_rev[..]) == tls::TlsBackendStatus.Ok);
     var cs_rev, _ = tls::tls_server_ctx_open_endpoint(sctx);
@@ -1113,9 +1139,10 @@ fn test_live_openssl_ocsp_mtls_and_chain() {
         " ctx_def=", ctx_def_ok,
         " ctx_sni_chain=", ctx_sni_chain_ok,
         " ctx_wild=", ctx_wild_ok,
+        " ctx_ep_ovr=", ctx_ep_ovr_ok,
         " ctx_hot_rev=", ctx_hot_rev_ok,
     );
-    // CHECK: solo_ocsp=true ctx_def=true ctx_sni_chain=true ctx_wild=true ctx_hot_rev=true
+    // CHECK: solo_ocsp=true ctx_def=true ctx_sni_chain=true ctx_wild=true ctx_ep_ovr=true ctx_hot_rev=true
 }
 
 // ---- 7. Live QUIC TLS server OCSP stapling -> QUIC client ------------------
@@ -1217,9 +1244,15 @@ fn test_server_sni_ocsp_and_mtls_registry() {
     build_p256_cert_ex(
         ca_priv, srv_priv, "SNI CA", "opt.sni.test", 0x44, false, "opt.sni.test", "", "", srv_der,
     );
-    var cert_pem: u8[>..] = [];
-    var key_pem:  u8[>..] = [];
+    var srv_der_alt: u8[..4096] = [];
+    build_p256_cert_ex(
+        ca_priv, srv_priv, "SNI CA", "opt.sni.test", 0x45, false, "opt.sni.test", "", "", srv_der_alt,
+    );
+    var cert_pem:     u8[>..] = [];
+    var cert_pem_alt: u8[>..] = [];
+    var key_pem:      u8[>..] = [];
     append_pem_block("CERTIFICATE", srv_der[..], cert_pem);
+    append_pem_block("CERTIFICATE", srv_der_alt[..], cert_pem_alt);
     build_p256_pkcs8_pem(srv_priv, key_pem);
 
     var good_ocsp: u8[..4096] = [];
@@ -1259,13 +1292,30 @@ fn test_server_sni_ocsp_and_mtls_registry() {
     let h2, ok_h2 = server::lookup_sni_ocsp_handle(srv.sni_registry, "opt.sni.test");
     let hot_update_ok = ok_h2 && h1.slot_idx == h2.slot_idx && tls::tls_ocsp_staple_len(h2) == rev_ocsp.len;
 
+    assert(
+        server::add_sni_registry_entry_mtls_mode(
+            srv.sni_registry, "opt.sni.test", cert_pem[..], key_pem[..],
+            tls::TlsClientAuthMode.Required, trust, 0x5678,
+        ),
+    );
+    let _, keep_on_same_cert = server::lookup_sni_ocsp_handle(srv.sni_registry, "opt.sni.test");
+
+    assert(
+        server::add_sni_registry_entry_mtls_mode(
+            srv.sni_registry, "opt.sni.test", cert_pem_alt[..], key_pem[..],
+            tls::TlsClientAuthMode.Required, trust, 0x5678,
+        ),
+    );
+    let _, cleared_on_cert_rot = server::lookup_sni_ocsp_handle(srv.sni_registry, "opt.sni.test");
+
+    assert(server::set_sni_registry_ocsp_response(srv.sni_registry, "opt.sni.test", good_ocsp[..]));
     assert(server::set_sni_registry_ocsp_response(srv.sni_registry, "opt.sni.test", ""));
     let _, ok_h3 = server::lookup_sni_ocsp_handle(srv.sni_registry, "opt.sni.test");
 
     print(
         "srv_mode=", mode_reject_empty && mode_opt_ok,
         " sni_mtls=", has_override && pol_ok,
-        " sni_ocsp=", len1_ok && hot_update_ok && !ok_h3,
+        " sni_ocsp=", len1_ok && hot_update_ok && keep_on_same_cert && !cleared_on_cert_rot && !ok_h3,
     );
     // CHECK-NEXT: srv_mode=true sni_mtls=true sni_ocsp=true
 }

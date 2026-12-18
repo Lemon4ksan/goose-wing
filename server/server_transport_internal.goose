@@ -1486,7 +1486,7 @@ inline fn build_sni_server_handshake_config(
     let eff_req_cert = eff_mode == tls::TlsClientAuthMode.Required;
     let eff_trust = if override_active { mtls_pol.client_trust_store } else { default_cfg.client_trust_store };
     let ocsp_h, has_ocsp = server::lookup_sni_ocsp_handle(server.sni_registry, sni_host);
-    let eff_ocsp = if has_ocsp { ocsp_h } else { default_cfg.stapled_ocsp };
+    let eff_ocsp = if has_ocsp { ocsp_h } else { tls::OcspStapleHandle { .. } };
     let eff_req_alpn = default_cfg.require_alpn_match || server.tls_alpn_wire.len > 0 || default_cfg.alpn.len > 0;
     return tls::ServerHandshakeConfig {
         alpn:                 default_cfg.alpn,
