@@ -17,6 +17,7 @@ import .ech;
 import .ech_internal;
 import .types;
 import .x509;
+import .ocsp;
 import .crl;
 import .pem;
 import .ticket;
@@ -126,102 +127,107 @@ struct PureTlsIoBufs {
     wire_out: u8[..32768] = [],
 }
 
-// Lazy storage for verified peer leaf certificate DER (allocated only on clients or mTLS servers).
+// Lazy storage for verified peer leaf and intermediate certificates (allocated only on clients or mTLS servers).
 struct PurePeerCertSlot {
-    in_use: bool       = false,
-    der:    u8[..8192] = [],
+    in_use:     bool            = false,
+    der:        u8[..8192]      = [],
+    extra_ders: u8[..4096][..3] = [],
 }
 
 struct PureTlsSlot {
-    in_use:                    bool                     = false,
-    generation:                u32                      = 0,
-    hs_scratch_idx:            i32                      = -1,
-    io_buf_idx:                i32                      = -1,
-    peer_cert_idx:             i32                      = -1,
-    cred_cache_idx:            i32                      = -1,
-    is_server:                 bool                     = false,
-    defer_sni_credentials:     bool                     = false,
-    client_hello_parsed:       bool                     = false,
-    require_client_cert:       bool                     = false,
-    require_alpn_match:        bool                     = false,
-    owns_rsa_key_slot:         bool                     = false,
-    has_psk_ticket:            bool                     = false,
-    psk_resumed:               bool                     = false,
-    hrr_sent:                  bool                     = false,
-    hrr_sni_recorded:          bool                     = false,
-    offered_pq_ch:             bool                     = false,
-    enable_pq_hybrid:          bool                     = false,
-    cert_req_received:         bool                     = false,
-    hs_keys_active:            bool                     = false,
-    peer_closed:               bool                     = false,
-    psk_hash_len:              u8                       = 32,
-    offered_group:             u16                      = rfc::GROUP_X25519,
-    hrr_group:                 u16                      = 0,
-    selected_group:            u16                      = 0,
-    hrr_cipher:                u16                      = 0,
-    selected_psk_id:           u16                      = 0,
-    psk_suite:                 u16                      = 0,
-    psk_age_add:               u32                      = 0,
-    psk_max_early:             u32                      = 0,
-    max_early_data_size:       u32                      = 0,
-    preferred_rsa_scheme:      u16                      = 0,
-    compressed_cert_algo:      u16                      = 0,
-    negotiated_cert_comp_algo: u16                      = 0,
-    enable_cert_compression:   bool                     = false,
-    enable_early_data:         bool                     = false,
-    pha_offered:               bool                     = false,
-    ech_accepted:              bool                     = false,
-    ech_grease_sent:           bool                     = false,
-    ch_ech_processed:          bool                     = false,
-    early_keys_active:         bool                     = false,
-    last_alert:                tls::Alert               = tls::Alert.CloseNotify,
-    legacy_sid:                u8[32]                   = [0; 32],
-    hrr_sid:                   u8[..32]                 = [],
-    ech_retry_configs_raw:     u8[..2048]               = [],
-    early_data:                tls::EarlyDataController = tls::EarlyDataController { .. },
-    early_data_skip_budget:    i64                      = 0,
-    early_tx_key:              u8[32]                   = [0; 32],
-    early_tx_iv:               u8[12]                   = [0; 12],
-    early_rx_key:              u8[32]                   = [0; 32],
-    early_rx_iv:               u8[12]                   = [0; 12],
-    early_tx_seq:              u64                      = 0,
-    early_rx_seq:              u64                      = 0,
-    stage:                     PureHsStage              = PureHsStage.ClientInit,
-    psk_policy:                ServerPskPolicy          = ServerPskPolicy.DisableResumption,
-    cipher_slot:               u16                      = 0xFFFF,
-    cipher_suite:              u16                      = rfc::TLS_CIPHER_AES_128_GCM_SHA256,
-    key_len:                   u16                      = 16,
-    port:                      u16                      = 0,
-    tenant_hash:               u64                      = 0,
-    alpn_hash:                 u64                      = 0,
-    policy_hash:               u64                      = 0,
-    ca_policy_hash:            u64                      = 0,
-    server_name:               u8[..256]                = [],
-    selected_alpn:             u8[..255]                = [],
-    key_kind:                  tls::PrivateKeyKind      = tls::PrivateKeyKind.Unknown,
-    rsa_key_slot:              i32                      = -1,
-    rsa_key_gen:               u32                      = 0,
-    priv_seed:                 u8[32]                   = [0; 32],
-    client_random:             u8[32]                   = [0; 32],
-    eph_priv:                  u8[32]                   = [0; 32],
-    eph_pub:                   u8[32]                   = [0; 32],
-    p384_priv:                 u8[48]                   = [0; 48],
-    psk_secret:                u8[..48]                 = [],
-    hs_tx_key:                 u8[32]                   = [0; 32],
-    hs_tx_iv:                  u8[12]                   = [0; 12],
-    hs_rx_key:                 u8[32]                   = [0; 32],
-    hs_rx_iv:                  u8[12]                   = [0; 12],
-    hs_tx_seq:                 u64                      = 0,
-    hs_rx_seq:                 u64                      = 0,
-    ccs_seen:                  u32                      = 0,
-    transcript:                tls::Transcript          = tls::Transcript { .. },
-    ks:                        KeySchedule              = KeySchedule { .. },
-    srv_fin_hash:              u8[..48]                 = [],
-    hs_plain_pos:              i64                      = 0,
-    wire_in_pos:               i64                      = 0,
-    wire_out_pos:              i64                      = 0,
-    app_in_start:              i64                      = 0,
-    app_in_end:                i64                      = 0,
+    in_use:                          bool                     = false,
+    generation:                      u32                      = 0,
+    hs_scratch_idx:                  i32                      = -1,
+    io_buf_idx:                      i32                      = -1,
+    peer_cert_idx:                   i32                      = -1,
+    cred_cache_idx:                  i32                      = -1,
+    is_server:                       bool                     = false,
+    defer_sni_credentials:           bool                     = false,
+    client_hello_parsed:             bool                     = false,
+    require_client_cert:             bool                     = false,
+    client_auth_mode:                tls::TlsClientAuthMode   = tls::TlsClientAuthMode.None,
+    peer_cert_verified:              bool                     = false,
+    client_requested_status_request: bool                     = false,
+    stapled_ocsp:                    tls::OcspStapleHandle    = tls::OcspStapleHandle { .. },
+    require_alpn_match:              bool                     = false,
+    owns_rsa_key_slot:               bool                     = false,
+    has_psk_ticket:                  bool                     = false,
+    psk_resumed:                     bool                     = false,
+    hrr_sent:                        bool                     = false,
+    hrr_sni_recorded:                bool                     = false,
+    offered_pq_ch:                   bool                     = false,
+    enable_pq_hybrid:                bool                     = false,
+    cert_req_received:               bool                     = false,
+    hs_keys_active:                  bool                     = false,
+    peer_closed:                     bool                     = false,
+    psk_hash_len:                    u8                       = 32,
+    offered_group:                   u16                      = rfc::GROUP_X25519,
+    hrr_group:                       u16                      = 0,
+    selected_group:                  u16                      = 0,
+    hrr_cipher:                      u16                      = 0,
+    selected_psk_id:                 u16                      = 0,
+    psk_suite:                       u16                      = 0,
+    psk_age_add:                     u32                      = 0,
+    psk_max_early:                   u32                      = 0,
+    max_early_data_size:             u32                      = 0,
+    preferred_rsa_scheme:            u16                      = 0,
+    compressed_cert_algo:            u16                      = 0,
+    negotiated_cert_comp_algo:       u16                      = 0,
+    enable_cert_compression:         bool                     = false,
+    enable_early_data:               bool                     = false,
+    pha_offered:                     bool                     = false,
+    ech_accepted:                    bool                     = false,
+    ech_grease_sent:                 bool                     = false,
+    ch_ech_processed:                bool                     = false,
+    early_keys_active:               bool                     = false,
+    last_alert:                      tls::Alert               = tls::Alert.CloseNotify,
+    legacy_sid:                      u8[32]                   = [0; 32],
+    hrr_sid:                         u8[..32]                 = [],
+    ech_retry_configs_raw:           u8[..2048]               = [],
+    early_data:                      tls::EarlyDataController = tls::EarlyDataController { .. },
+    early_data_skip_budget:          i64                      = 0,
+    early_tx_key:                    u8[32]                   = [0; 32],
+    early_tx_iv:                     u8[12]                   = [0; 12],
+    early_rx_key:                    u8[32]                   = [0; 32],
+    early_rx_iv:                     u8[12]                   = [0; 12],
+    early_tx_seq:                    u64                      = 0,
+    early_rx_seq:                    u64                      = 0,
+    stage:                           PureHsStage              = PureHsStage.ClientInit,
+    psk_policy:                      ServerPskPolicy          = ServerPskPolicy.DisableResumption,
+    cipher_slot:                     u16                      = 0xFFFF,
+    cipher_suite:                    u16                      = rfc::TLS_CIPHER_AES_128_GCM_SHA256,
+    key_len:                         u16                      = 16,
+    port:                            u16                      = 0,
+    tenant_hash:                     u64                      = 0,
+    alpn_hash:                       u64                      = 0,
+    policy_hash:                     u64                      = 0,
+    ca_policy_hash:                  u64                      = 0,
+    server_name:                     u8[..256]                = [],
+    selected_alpn:                   u8[..255]                = [],
+    key_kind:                        tls::PrivateKeyKind      = tls::PrivateKeyKind.Unknown,
+    rsa_key_slot:                    i32                      = -1,
+    rsa_key_gen:                     u32                      = 0,
+    priv_seed:                       u8[32]                   = [0; 32],
+    client_random:                   u8[32]                   = [0; 32],
+    eph_priv:                        u8[32]                   = [0; 32],
+    eph_pub:                         u8[32]                   = [0; 32],
+    p384_priv:                       u8[48]                   = [0; 48],
+    psk_secret:                      u8[..48]                 = [],
+    hs_tx_key:                       u8[32]                   = [0; 32],
+    hs_tx_iv:                        u8[12]                   = [0; 12],
+    hs_rx_key:                       u8[32]                   = [0; 32],
+    hs_rx_iv:                        u8[12]                   = [0; 12],
+    hs_tx_seq:                       u64                      = 0,
+    hs_rx_seq:                       u64                      = 0,
+    ccs_seen:                        u32                      = 0,
+    transcript:                      tls::Transcript          = tls::Transcript { .. },
+    ks:                              KeySchedule              = KeySchedule { .. },
+    srv_fin_hash:                    u8[..48]                 = [],
+    hs_plain_pos:                    i64                      = 0,
+    wire_in_pos:                     i64                      = 0,
+    wire_out_pos:                    i64                      = 0,
+    app_in_start:                    i64                      = 0,
+    app_in_end:                      i64                      = 0,
 }
 
 var g_pure_tls_slots: PureTlsSlot[>..] = [];
@@ -574,6 +580,7 @@ fn alloc_pure_peer_cert_slot(slot: PureTlsSlot&) -> i64 {
         if !pc.in_use {
             pc.in_use = true;
             pc.der.clear();
+            pc.extra_ders.clear();
             slot.peer_cert_idx = i as i32;
             return i;
         }
@@ -590,6 +597,7 @@ fn release_pure_peer_cert(slot: PureTlsSlot&) {
     if idx >= 0 && idx < g_pure_peer_cert_pool.len {
         let pc .= g_pure_peer_cert_pool[idx];
         pc.der.clear();
+        pc.extra_ders.clear();
         pc.in_use = false;
     }
     slot.peer_cert_idx = -1;
@@ -678,6 +686,7 @@ fn reset_and_wipe_pure_slot_locked(slot: PureTlsSlot&) {
     release_pure_hs_scratch(slot);
     release_pure_io_bufs(slot);
     release_pure_peer_cert(slot);
+    tls::tls_ocsp_staple_release(slot.stapled_ocsp);
     slot = PureTlsSlot { .. };
 }
 
@@ -1257,7 +1266,7 @@ fn set_pure_server_slot_meta_locked(slot: const PureTlsSlot&, hs: const PureTlsH
     let _ = cs.server_name.try_set(slot.server_name[..]);
     let _ = cs.negotiated_alpn.try_set(slot.selected_alpn[..]);
     cs.resumed = slot.psk_resumed;
-    cs.client_authenticated = slot.require_client_cert;
+    cs.client_authenticated = slot.peer_cert_verified;
     cs.ca_policy_hash = slot.ca_policy_hash;
     pure_copy_early_rx_to_aux_locked(cs, hs);
 }
@@ -1402,7 +1411,7 @@ fn pure_server_emit_nst_if_enabled(slot: PureTlsSlot&) {
     let alpn_hash = compute_alpn_scope_hash(slot.selected_alpn[..]);
     guard seal_pure_server_stateless_ticket(
         psk[..hlen], slot.cipher_suite, slot.server_name[..],
-        slot.require_client_cert, slot.ca_policy_hash, age_add, ticket, lifetime, slot.max_early_data_size,
+        slot.peer_cert_verified, slot.ca_policy_hash, age_add, ticket, lifetime, slot.max_early_data_size,
         alpn_hash,
     ) else { return; }
 
@@ -1997,6 +2006,52 @@ fn pure_endpoint_peer_cert_der(ep: const tls::TlsEndpoint&) -> u8[..8192], bool 
     let leaf .= g_pure_peer_cert_pool[pc_i].der;
     guard leaf.len > 0 && out.try_set(leaf[..]) else { return out, false; }
     return out, true;
+}
+
+fn pure_endpoint_peer_cert_chain_der(ep: const tls::TlsEndpoint&, out: tls::PeerCertChain&) -> bool {
+    out = tls::PeerCertChain { .. };
+    native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
+    let idx = ep.pure_slot as i64;
+    guard idx >= 0 && idx < g_pure_tls_slots.len && is_live_pure_slot(g_pure_tls_slots[idx], ep.pure_gen) else {
+        return false;
+    }
+    let pc_i = g_pure_tls_slots[idx].peer_cert_idx as i64;
+    guard pc_i >= 0 && pc_i < g_pure_peer_cert_pool.len else { return false; }
+    let pc .= g_pure_peer_cert_pool[pc_i];
+    guard pc.der.len > 0 && out.leaf_der.try_set(pc.der[..]) else {
+        out = tls::PeerCertChain { .. };
+        return false;
+    }
+    out.extra_certs_der = copy(pc.extra_ders);
+    return true;
+}
+
+fn pure_endpoint_client_authenticated(ep: const tls::TlsEndpoint&) -> bool {
+    native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
+    let idx = ep.pure_slot as i64;
+    guard idx >= 0 && idx < g_pure_tls_slots.len && is_live_pure_slot(g_pure_tls_slots[idx], ep.pure_gen) else {
+        return false;
+    }
+    return g_pure_tls_slots[idx].peer_cert_verified;
+}
+
+fn pure_endpoint_set_stapled_ocsp(ep: tls::TlsEndpoint&, ocsp: tls::OcspStapleHandle) -> bool {
+    if ocsp.slot_idx >= 0 {
+        guard tls::tls_ocsp_staple_retain(ocsp) else { return false; }
+    }
+    native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
+    let idx = ep.pure_slot as i64;
+    guard idx >= 0 && idx < g_pure_tls_slots.len && is_live_pure_slot(g_pure_tls_slots[idx], ep.pure_gen) else {
+        if ocsp.slot_idx >= 0 { tls::tls_ocsp_staple_release(ocsp); }
+        return false;
+    }
+    let slot .= g_pure_tls_slots[idx];
+    tls::tls_ocsp_staple_release(slot.stapled_ocsp);
+    slot.stapled_ocsp = if ocsp.slot_idx >= 0 { ocsp } else { tls::OcspStapleHandle { .. } };
+    return true;
 }
 
 fn pure_endpoint_pending_wire(ep: const tls::TlsEndpoint&) -> i64 {

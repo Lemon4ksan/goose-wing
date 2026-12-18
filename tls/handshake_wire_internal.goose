@@ -704,34 +704,49 @@ fn early_data_record_sent(ctrl: tls::EarlyDataController&, record_len: u32) -> b
     return true;
 }
 
-// Encodes a single TLS 1.3 CertificateEntry (3-byte length + DER bytes + optional SCT extension).
+// Encodes a single TLS 1.3 CertificateEntry (3-byte length + DER bytes + optional OCSP/SCT extensions).
+// RFC 8446 Section 4.4.2: Certificate & RFC 6066 Section 8: Certificate Status Request.
 inline fn encode_cert_chain_entry(
-    b:             core::ByteBuilder&,
-    cert_der:      const u8[:],
-    leaf_sct_list: const u8[:] = "",
+    b:                     core::ByteBuilder&,
+    cert_der:              const u8[:],
+    leaf_sct_list:         const u8[:] = "",
+    stapled_ocsp_response: const u8[:] = "",
 ) -> bool {
     guard b.start_u24_prefix() else { return false; }
     b.put_bytes(cert_der);
     guard b.finish_u24_prefix() else { return false; }
-    if leaf_sct_list.len == 0 {
+    if leaf_sct_list.len == 0 && stapled_ocsp_response.len == 0 {
         b.put_u16(0);
         return true;
     }
     guard b.start_u16_prefix() else { return false; }
-    b.put_u16(rfc::TLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP);
-    guard b.start_u16_prefix() else { return false; }
-    b.put_bytes(leaf_sct_list);
-    return b.finish_u16_prefix() && b.finish_u16_prefix();
+    if stapled_ocsp_response.len > 0 {
+        guard stapled_ocsp_response.len <= 16777215 else { return false; }
+        b.put_u16(rfc::TLS_EXT_STATUS_REQUEST);
+        guard b.start_u16_prefix() else { return false; }
+        b.put_u8(rfc::CERT_STATUS_TYPE_OCSP);
+        guard b.start_u24_prefix() else { return false; }
+        b.put_bytes(stapled_ocsp_response);
+        guard b.finish_u24_prefix() && b.finish_u16_prefix() else { return false; }
+    }
+    if leaf_sct_list.len > 0 {
+        b.put_u16(rfc::TLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP);
+        guard b.start_u16_prefix() else { return false; }
+        b.put_bytes(leaf_sct_list);
+        guard b.finish_u16_prefix() else { return false; }
+    }
+    return b.finish_u16_prefix();
 }
 
-// Encodes a Certificate message (RFC 8446 §4.4.2) with leaf, optional intermediates, and optional leaf SCT list.
+// Encodes a Certificate message (RFC 8446 §4.4.2) with leaf, optional intermediates, and optional OCSP/SCT extensions.
 // When leaf_der is empty, an empty certificate_list is encoded.
 fn encode_client_certificate_chain<B>(
-    out:           B&,
-    cert_context:  const u8[:],
-    leaf_der:      const u8[:],
-    chain_ders:    const u8[..4096][:],
-    leaf_sct_list: const u8[:] = "",
+    out:                   B&,
+    cert_context:          const u8[:],
+    leaf_der:              const u8[:],
+    chain_ders:            const u8[..4096][:],
+    leaf_sct_list:         const u8[:] = "",
+    stapled_ocsp_response: const u8[:] = "",
 ) -> bool {
     guard cert_context.len <= 255 else { return false; }
 
@@ -740,7 +755,7 @@ fn encode_client_certificate_chain<B>(
     b.put_bytes(cert_context);
     guard b.start_u24_prefix() else { return false; }
     if leaf_der.len > 0 {
-        guard encode_cert_chain_entry(b, leaf_der, leaf_sct_list) else { return false; }
+        guard encode_cert_chain_entry(b, leaf_der, leaf_sct_list, stapled_ocsp_response) else { return false; }
         for &icert in chain_ders {
             guard icert.len > 0 else { continue; }
             guard encode_cert_chain_entry(b, icert[..]) else { return false; }

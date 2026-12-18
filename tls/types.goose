@@ -89,6 +89,8 @@ struct ParsedCert {
     has_name_constraints:             bool   = false,
     has_malformed_policy_constraints: bool   = false,
     has_must_staple:                  bool   = false,
+    ocsp_url:                         Span16 = Span16 { offset: 0, length: 0 },
+    has_ocsp_url:                     bool   = false,
     has_sct_list:                     bool   = false,
     sct_count:                        u8     = 0,
     sct_list_raw:                     Span16 = Span16 { offset: 0, length: 0 },
@@ -136,6 +138,30 @@ struct TrustStoreHandle {
 struct CrlHandle {
     slot_idx:   i32 = -1,
     generation: u32 = 0,
+}
+
+struct OcspStapleHandle {
+    slot_idx:   i32 = -1,
+    generation: u32 = 0,
+}
+
+struct PeerCertChain {
+    leaf_der:        u8[..8192]      = [],
+    extra_certs_der: u8[..4096][..3] = [],
+}
+
+// Client certificate enforcement policy for TLS endpoints and SNI overrides.
+enum TlsClientAuthMode {
+    None,
+    Optional,
+    Required,
+}
+
+// Resolves effective client authentication mode, preserving `require_client_cert: true` backwards compatibility.
+inline fn effective_client_auth_mode(mode: TlsClientAuthMode, require_client_cert: bool) -> TlsClientAuthMode {
+    if mode != TlsClientAuthMode.None { return mode; }
+    if require_client_cert { return TlsClientAuthMode.Required; }
+    return TlsClientAuthMode.None;
 }
 
 enum SanType {
@@ -528,21 +554,23 @@ struct RsaServerKey {
 }
 
 struct ServerHandshakeConfig {
-    cert_der:             u8[..4096]       = [],
-    extra_certs_der:      u8[..4096][..3]  = [],
-    priv_seed:            u8[32]           = [0; 32],
-    key_kind:             PrivateKeyKind   = PrivateKeyKind.Unknown,
-    rsa_key_slot:         i32              = -1,
-    rsa_key_gen:          u32              = 0,
-    alpn:                 u8[..255]        = [],
-    compressed_cert_algo: u16              = 0,
-    compressed_cert_data: u8[..4096]       = [],
-    stapled_sct_list:     u8[..1024]       = [],
-    handshake_timeout_ms: u32              = 5000,
-    keylog_file:          u8[..256]        = [],
-    require_client_cert:  bool             = false,
-    require_alpn_match:   bool             = false,
-    client_trust_store:   TrustStoreHandle = TrustStoreHandle { .. },
+    cert_der:             u8[..4096]        = [],
+    extra_certs_der:      u8[..4096][..3]   = [],
+    priv_seed:            u8[32]            = [0; 32],
+    key_kind:             PrivateKeyKind    = PrivateKeyKind.Unknown,
+    rsa_key_slot:         i32               = -1,
+    rsa_key_gen:          u32               = 0,
+    alpn:                 u8[..255]         = [],
+    compressed_cert_algo: u16               = 0,
+    compressed_cert_data: u8[..4096]        = [],
+    stapled_sct_list:     u8[..1024]        = [],
+    stapled_ocsp:         OcspStapleHandle  = OcspStapleHandle { .. },
+    handshake_timeout_ms: u32               = 5000,
+    keylog_file:          u8[..256]         = [],
+    require_client_cert:  bool              = false,
+    client_auth_mode:     TlsClientAuthMode = TlsClientAuthMode.None,
+    require_alpn_match:   bool              = false,
+    client_trust_store:   TrustStoreHandle  = TrustStoreHandle { .. },
 }
 
 enum SniOfferState {
@@ -696,45 +724,47 @@ enum TlsBackendStatus {
 }
 
 struct TlsBackendConfig {
-    kind:                          TlsBackendKind   = TlsBackendKind.PureGoose,
-    min_version:                   TlsMinVersion    = TlsMinVersion.Tls13,
-    is_server:                     bool             = false,
-    defer_sni_credentials:         bool             = false,
-    server_name:                   u8[..256]        = [],
-    port:                          u16              = 0,
-    tenant_hash:                   u64              = 0,
-    alpn_wire:                     u8[..64]         = [],
-    require_alpn_match:            bool             = false,
-    insecure_skip_verify:          bool             = false,
-    use_system_roots:              bool             = true,
-    ca_file:                       u8[..256]        = [],
-    cert_pem_file:                 u8[..256]        = [],
-    key_pem_file:                  u8[..256]        = [],
-    cert_der:                      u8[..4096]       = [],
-    priv_seed:                     u8[32]           = [0; 32],
-    key_kind:                      PrivateKeyKind   = PrivateKeyKind.Unknown,
-    trust_store:                   TrustStoreHandle = TrustStoreHandle { .. },
-    require_client_cert:           bool             = false,
-    enable_pq_hybrid:              bool             = false,
-    enable_session_tickets:        bool             = true,
-    require_ocsp_stapling:         bool             = false,
-    ct_policy:                     CtPolicy         = CtPolicy.Disabled,
-    ct_min_valid_scts:             u8               = 2,
-    ct_require_operator_diversity: bool             = true,
-    ct_use_default_logs:           bool             = true,
-    ct_log_store:                  CtLogStore       = CtLogStore { .. },
-    stapled_sct_list:              u8[..1024]       = [],
-    crl:                           CrlHandle        = CrlHandle { .. },
-    keylog_file:                   u8[..256]        = [],
-    ech_config_list:               u8[..512]        = [],
-    ech_grease:                    bool             = false,
-    ech_server_config_der:         u8[..2048]       = [],
-    ech_server_priv_key:           u8[32]           = [0; 32],
-    ech_retry_configs:             u8[..512]        = [],
-    cert_compression_algo:         u16              = 0,
-    enable_cert_compression:       bool             = false,
-    enable_early_data:             bool             = false,
-    max_early_data_size:           u32              = 0,
+    kind:                          TlsBackendKind    = TlsBackendKind.PureGoose,
+    min_version:                   TlsMinVersion     = TlsMinVersion.Tls13,
+    is_server:                     bool              = false,
+    defer_sni_credentials:         bool              = false,
+    server_name:                   u8[..256]         = [],
+    port:                          u16               = 0,
+    tenant_hash:                   u64               = 0,
+    alpn_wire:                     u8[..64]          = [],
+    require_alpn_match:            bool              = false,
+    insecure_skip_verify:          bool              = false,
+    use_system_roots:              bool              = true,
+    ca_file:                       u8[..256]         = [],
+    cert_pem_file:                 u8[..256]         = [],
+    key_pem_file:                  u8[..256]         = [],
+    cert_der:                      u8[..4096]        = [],
+    priv_seed:                     u8[32]            = [0; 32],
+    key_kind:                      PrivateKeyKind    = PrivateKeyKind.Unknown,
+    trust_store:                   TrustStoreHandle  = TrustStoreHandle { .. },
+    require_client_cert:           bool              = false,
+    client_auth_mode:              TlsClientAuthMode = TlsClientAuthMode.None,
+    enable_pq_hybrid:              bool              = false,
+    enable_session_tickets:        bool              = true,
+    require_ocsp_stapling:         bool              = false,
+    ct_policy:                     CtPolicy          = CtPolicy.Disabled,
+    ct_min_valid_scts:             u8                = 2,
+    ct_require_operator_diversity: bool              = true,
+    ct_use_default_logs:           bool              = true,
+    ct_log_store:                  CtLogStore        = CtLogStore { .. },
+    stapled_sct_list:              u8[..1024]        = [],
+    stapled_ocsp:                  OcspStapleHandle  = OcspStapleHandle { .. },
+    crl:                           CrlHandle         = CrlHandle { .. },
+    keylog_file:                   u8[..256]         = [],
+    ech_config_list:               u8[..512]         = [],
+    ech_grease:                    bool              = false,
+    ech_server_config_der:         u8[..2048]        = [],
+    ech_server_priv_key:           u8[32]            = [0; 32],
+    ech_retry_configs:             u8[..512]         = [],
+    cert_compression_algo:         u16               = 0,
+    enable_cert_compression:       bool              = false,
+    enable_early_data:             bool              = false,
+    max_early_data_size:           u32               = 0,
 }
 
 struct TlsEndpoint {
@@ -761,17 +791,18 @@ struct TlsClientCtx {
 }
 
 struct TlsServerCtxConfig {
-    min_version:            TlsMinVersion = TlsMinVersion.Tls13,
-    alpn_wire:              u8[..64]      = [],
-    require_alpn_match:     bool          = false,
-    enable_session_tickets: bool          = true,
-    enable_pq_hybrid:       bool          = false,
-    strict_sni:             bool          = false,
-    require_client_cert:    bool          = false,
-    ca_file:                u8[..256]     = [],
-    cert_pem_file:          u8[..256]     = [],
-    key_pem_file:           u8[..256]     = [],
-    keylog_file:            u8[..256]     = [],
+    min_version:            TlsMinVersion     = TlsMinVersion.Tls13,
+    alpn_wire:              u8[..64]          = [],
+    require_alpn_match:     bool              = false,
+    enable_session_tickets: bool              = true,
+    enable_pq_hybrid:       bool              = false,
+    strict_sni:             bool              = false,
+    require_client_cert:    bool              = false,
+    client_auth_mode:       TlsClientAuthMode = TlsClientAuthMode.None,
+    ca_file:                u8[..256]         = [],
+    cert_pem_file:          u8[..256]         = [],
+    key_pem_file:           u8[..256]         = [],
+    keylog_file:            u8[..256]         = [],
 }
 
 struct TlsClientCtxConfig {

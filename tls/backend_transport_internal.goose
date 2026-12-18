@@ -9,6 +9,7 @@ import .session_net_internal;
 import core;
 import .types;
 import .x509;
+import .ocsp;
 import .crl;
 import .record;
 import .backend;
@@ -359,6 +360,23 @@ fn pure_open_blocking_client_endpoint(
     return tls::TlsEndpoint { pure_slot: idx, pure_gen: gen, .. }, true;
 }
 
+inline fn pure_retain_blocking_srv_handles(
+    slot: PureTlsSlot&,
+    ext:  PureTlsHsExt&,
+    cfg:  const tls::ServerHandshakeConfig&,
+) -> bool {
+    if cfg.stapled_ocsp.slot_idx >= 0 {
+        guard tls::tls_ocsp_staple_retain(cfg.stapled_ocsp) else { return false; }
+        slot.stapled_ocsp = cfg.stapled_ocsp;
+    }
+    if tls::trust_store_len(cfg.client_trust_store) > 0 && tls::trust_store_retain(cfg.client_trust_store) {
+        ext.client_cfg_set = true;
+        ext.client_cfg.trust_store = cfg.client_trust_store;
+    }
+    slot.ca_policy_hash = tls::trust_store_policy_hash(ext.client_cfg.trust_store);
+    return true;
+}
+
 fn pure_open_blocking_server_endpoint(
     cfg:             const tls::ServerHandshakeConfig&,
     ch_msg:          const u8[:],
@@ -372,7 +390,9 @@ fn pure_open_blocking_server_endpoint(
     let slot .= g_pure_tls_slots[slot_i];
     slot.is_server = true;
     slot.defer_sni_credentials = false;
-    slot.require_client_cert = cfg.require_client_cert;
+    let eff_auth = tls::effective_client_auth_mode(cfg.client_auth_mode, cfg.require_client_cert);
+    slot.client_auth_mode = eff_auth;
+    slot.require_client_cert = eff_auth == tls::TlsClientAuthMode.Required;
     slot.require_alpn_match = cfg.require_alpn_match;
     slot.psk_policy = ServerPskPolicy.AllowResumption;
     slot.cipher_slot = pre_cipher_slot;
@@ -406,11 +426,7 @@ fn pure_open_blocking_server_endpoint(
     slot.rsa_key_gen = cfg.rsa_key_gen;
     slot.owns_rsa_key_slot = false;
     slot.compressed_cert_algo = cfg.compressed_cert_algo;
-    if tls::trust_store_len(cfg.client_trust_store) > 0 && tls::trust_store_retain(cfg.client_trust_store) {
-        ext.client_cfg_set = true;
-        ext.client_cfg.trust_store = cfg.client_trust_store;
-    }
-    slot.ca_policy_hash = tls::trust_store_policy_hash(ext.client_cfg.trust_store);
+    guard pure_retain_blocking_srv_handles(slot, ext, cfg) else { return tls::TlsEndpoint { .. }, false; }
     committed = true;
     return tls::TlsEndpoint { is_server: true, pure_slot: idx, pure_gen: gen, .. }, true;
 }
