@@ -146,8 +146,10 @@ fn populate_server_tls_backend_config(
         bcfg.key_pem_file.try_set(srv.tls_key_pem_file[..]) else {
         return false, tls::TlsBackendStatus.Error;
     }
-    bcfg.require_client_cert = srv.tls_require_client_cert;
-    if srv.tls_require_client_cert {
+    let eff_auth = tls::effective_client_auth_mode(srv.tls_client_auth_mode, srv.tls_require_client_cert);
+    bcfg.client_auth_mode = eff_auth;
+    bcfg.require_client_cert = eff_auth == tls::TlsClientAuthMode.Required;
+    if eff_auth != tls::TlsClientAuthMode.None {
         guard srv.tls_ca_file.len > 0 && bcfg.ca_file.try_set(srv.tls_ca_file[..]) else {
             return false, tls::TlsBackendStatus.VerifyError;
         }
@@ -1476,14 +1478,23 @@ inline fn build_sni_server_handshake_config(
 ) -> tls::ServerHandshakeConfig {
     let mtls_pol, has_pol = server::resolve_sni_mtls_policy(server, sni_host);
     let override_active = has_pol && mtls_pol.has_mtls_override;
-    let eff_req_cert = if override_active { mtls_pol.require_client_cert } else { default_cfg.require_client_cert };
+    let eff_mode = if override_active {
+        tls::effective_client_auth_mode(mtls_pol.client_auth_mode, mtls_pol.require_client_cert)
+    } else {
+        tls::effective_client_auth_mode(default_cfg.client_auth_mode, default_cfg.require_client_cert)
+    };
+    let eff_req_cert = eff_mode == tls::TlsClientAuthMode.Required;
     let eff_trust = if override_active { mtls_pol.client_trust_store } else { default_cfg.client_trust_store };
+    let ocsp_h, has_ocsp = server::lookup_sni_ocsp_handle(server.sni_registry, sni_host);
+    let eff_ocsp = if has_ocsp { ocsp_h } else { default_cfg.stapled_ocsp };
     let eff_req_alpn = default_cfg.require_alpn_match || server.tls_alpn_wire.len > 0 || default_cfg.alpn.len > 0;
     return tls::ServerHandshakeConfig {
         alpn:                 default_cfg.alpn,
+        stapled_ocsp:         eff_ocsp,
         handshake_timeout_ms: default_cfg.handshake_timeout_ms,
         keylog_file:          default_cfg.keylog_file,
         require_client_cert:  eff_req_cert,
+        client_auth_mode:     eff_mode,
         client_trust_store:   eff_trust,
         require_alpn_match:   eff_req_alpn,
         ..

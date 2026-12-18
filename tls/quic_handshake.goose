@@ -16,6 +16,7 @@ import .handshake;
 import .handshake_internal;
 import .handshake_wire_internal;
 import .x509;
+import .ocsp;
 import .crl;
 import .pem;
 import .pki_sig_internal;
@@ -69,56 +70,58 @@ enum QuicCliStage {
 }
 
 struct QuicTlsServerSlot {
-    active:                 bool                      = false,
-    generation:             u64                       = 0,
-    defer_sni:              bool                      = false,
-    has_creds:              bool                      = false,
-    enable_pq_hybrid:       bool                      = true,
-    enable_session_tickets: bool                      = false,
-    enable_early_data:      bool                      = false,
-    early_data_accepted:    bool                      = false,
-    psk_resumed:            bool                      = false,
-    hrr_cipher:             u16                       = 0,
-    hrr_group:              u16                       = 0,
-    selected_group:         u16                       = 0,
-    cipher_suite:           u16                       = 0,
-    selected_psk_id:        u16                       = 0,
-    preferred_rsa_scheme:   u16                       = 0,
-    max_early_data_size:    u32                       = 0,
-    stage:                  QuicSrvStage              = QuicSrvStage.WaitClientHello1,
-    last_alert:             Alert                     = Alert.CloseNotify,
-    alpn_csv:               u8[..255]                 = [],
-    negotiated_alpn:        u8[..255]                 = [],
-    client_sni:             u8[..255]                 = [],
-    hrr_sni:                u8[..255]                 = [],
-    hrr_alpn:               u8[..255]                 = [],
-    local_tp:               u8[..2048]                = [],
-    peer_tp:                u8[..2048]                = [],
-    cert_der:               u8[..4096]                = [],
-    extra_certs_der:        u8[..4096][..3]           = [],
-    priv_seed:              u8[32]                    = [0; 32],
-    psk_secret:             u8[..48]                  = [],
-    key_kind:               PrivateKeyKind            = PrivateKeyKind.Unknown,
-    cert_type:              CertificateType           = CertificateType.X509,
-    client_auth:            QuicClientAuthMode        = QuicClientAuthMode.None,
-    neg_srv_ct:             CertificateType           = CertificateType.X509,
-    neg_cli_ct:             CertificateType           = CertificateType.X509,
-    cli_off_srv_ct:         bool                      = false,
-    cli_off_cli_ct:         bool                      = false,
-    rsa_key_slot:           i32                       = -1,
-    rsa_key_gen:            u32                       = 0,
-    pending_ch_msg:         u8[..8192]                = [],
-    rx_initial_buf:         u8[..8192]                = [],
-    tx_initial_buf:         u8[..4096]                = [],
-    rx_hs_buf:              u8[..16384]               = [],
-    tx_hs_buf:              u8[..24576]               = [],
-    tx_app_buf:             u8[..4096]                = [],
-    peer_spki:              u8[..512]                 = [],
-    cert_req_ctx:           u8[..255]                 = [],
-    peer_cert_body:         u8[..16384]               = [],
-    ts:                     Transcript                = Transcript { .. },
-    ks:                     tls_internal::KeySchedule = tls_internal::KeySchedule { .. },
-    sec_queue:              QuicTlsSecrets[..4]       = [],
+    active:                          bool                      = false,
+    generation:                      u64                       = 0,
+    defer_sni:                       bool                      = false,
+    has_creds:                       bool                      = false,
+    enable_pq_hybrid:                bool                      = true,
+    enable_session_tickets:          bool                      = false,
+    enable_early_data:               bool                      = false,
+    early_data_accepted:             bool                      = false,
+    psk_resumed:                     bool                      = false,
+    client_requested_status_request: bool                      = false,
+    stapled_ocsp:                    OcspStapleHandle          = OcspStapleHandle { .. },
+    hrr_cipher:                      u16                       = 0,
+    hrr_group:                       u16                       = 0,
+    selected_group:                  u16                       = 0,
+    cipher_suite:                    u16                       = 0,
+    selected_psk_id:                 u16                       = 0,
+    preferred_rsa_scheme:            u16                       = 0,
+    max_early_data_size:             u32                       = 0,
+    stage:                           QuicSrvStage              = QuicSrvStage.WaitClientHello1,
+    last_alert:                      Alert                     = Alert.CloseNotify,
+    alpn_csv:                        u8[..255]                 = [],
+    negotiated_alpn:                 u8[..255]                 = [],
+    client_sni:                      u8[..255]                 = [],
+    hrr_sni:                         u8[..255]                 = [],
+    hrr_alpn:                        u8[..255]                 = [],
+    local_tp:                        u8[..2048]                = [],
+    peer_tp:                         u8[..2048]                = [],
+    cert_der:                        u8[..4096]                = [],
+    extra_certs_der:                 u8[..4096][..3]           = [],
+    priv_seed:                       u8[32]                    = [0; 32],
+    psk_secret:                      u8[..48]                  = [],
+    key_kind:                        PrivateKeyKind            = PrivateKeyKind.Unknown,
+    cert_type:                       CertificateType           = CertificateType.X509,
+    client_auth:                     QuicClientAuthMode        = QuicClientAuthMode.None,
+    neg_srv_ct:                      CertificateType           = CertificateType.X509,
+    neg_cli_ct:                      CertificateType           = CertificateType.X509,
+    cli_off_srv_ct:                  bool                      = false,
+    cli_off_cli_ct:                  bool                      = false,
+    rsa_key_slot:                    i32                       = -1,
+    rsa_key_gen:                     u32                       = 0,
+    pending_ch_msg:                  u8[..8192]                = [],
+    rx_initial_buf:                  u8[..8192]                = [],
+    tx_initial_buf:                  u8[..4096]                = [],
+    rx_hs_buf:                       u8[..16384]               = [],
+    tx_hs_buf:                       u8[..24576]               = [],
+    tx_app_buf:                      u8[..4096]                = [],
+    peer_spki:                       u8[..512]                 = [],
+    cert_req_ctx:                    u8[..255]                 = [],
+    peer_cert_body:                  u8[..16384]               = [],
+    ts:                              Transcript                = Transcript { .. },
+    ks:                              tls_internal::KeySchedule = tls_internal::KeySchedule { .. },
+    sec_queue:                       QuicTlsSecrets[..4]       = [],
 }
 
 struct QuicTlsClientSlot {
@@ -206,6 +209,7 @@ fn zeroize_quic_secrets_queue(queue: QuicTlsSecrets[..4]&) {
 
 fn zeroize_srv_slot(slot: QuicTlsServerSlot&) {
     release_quic_srv_signing_creds(slot);
+    tls_ocsp_staple_release(slot.stapled_ocsp);
     core::secure_zeroize_slice(slot.psk_secret[..]);
     core::secure_zeroize_slice(slot.pending_ch_msg[..]);
     core::secure_zeroize_slice(slot.rx_initial_buf[..]);
@@ -694,9 +698,13 @@ fn emit_srv_cert_request_msg(slot: QuicTlsServerSlot&) -> bool {
 fn emit_srv_cert_and_cv_messages(slot: QuicTlsServerSlot&) -> bool {
     defer core::secure_scrub_stack();
     defer release_quic_srv_signing_creds(slot);
-    var cert_msg: u8[..20500] = [];
+    var ocsp_buf: u8[..4096] = [];
+    if slot.client_requested_status_request && tls_ocsp_staple_len(slot.stapled_ocsp) > 0 {
+        let _ = tls_ocsp_staple_read_into(slot.stapled_ocsp, ocsp_buf);
+    }
+    var cert_msg: u8[..24576] = [];
     guard tls_internal::encode_server_cert_chain_msg(
-        slot.cert_der[..], slot.extra_certs_der[..], cert_msg,
+        slot.cert_der[..], slot.extra_certs_der[..], cert_msg, "", ocsp_buf[..],
     ) && slot.tx_hs_buf.try_append(cert_msg[..]) else {
         return false;
     }
@@ -1052,6 +1060,7 @@ fn process_srv_ch_msg(slot: QuicTlsServerSlot&, ch_msg: const u8[:]) -> QuicTlsS
         slot.peer_tp.try_set(choice.quic_tp[..]) else {
         return quic_srv_fail(slot, Alert.DecodeError);
     }
+    slot.client_requested_status_request = choice.client_requested_status_request;
 
     if slot.stage == QuicSrvStage.WaitClientHello1 && slot.defer_sni && !slot.has_creds {
         guard slot.pending_ch_msg.try_set(ch_msg) else {
@@ -1628,6 +1637,24 @@ fn quic_tls_server_last_alert(srv: const QuicTlsServer&) -> Alert {
     return g_quic_tls_srv_slots[idx].last_alert;
 }
 
+// Attaches or clears a live `OcspStapleHandle` on `srv` (stapled when client requests status_request).
+fn quic_tls_server_set_ocsp_response(srv: QuicTlsServer&, ocsp_handle: OcspStapleHandle) -> bool {
+    if ocsp_handle.slot_idx >= 0 {
+        guard tls_ocsp_staple_retain(ocsp_handle) else { return false; }
+    }
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    let idx = lookup_live_srv_slot_idx(srv);
+    guard idx >= 0 && idx < g_quic_tls_srv_slots.len else {
+        if ocsp_handle.slot_idx >= 0 { tls_ocsp_staple_release(ocsp_handle); }
+        return false;
+    }
+    let slot .= g_quic_tls_srv_slots[idx];
+    tls_ocsp_staple_release(slot.stapled_ocsp);
+    slot.stapled_ocsp = if ocsp_handle.slot_idx >= 0 { ocsp_handle } else { OcspStapleHandle { .. } };
+    return true;
+}
+
 fn generate_cli_pq_keypair(slot: QuicTlsClientSlot&) -> bool {
     guard tls_internal::random_bytes_32_checked(slot.eph_priv) else { return false; }
     let x_pub32 = core::x25519_base_scalarmult(slot.eph_priv);
@@ -1761,6 +1788,12 @@ fn encode_quic_ch_trailing_exts(slot: const QuicTlsClientSlot&, cookie: const u8
         guard tls_internal::serialize_cookie_extension(ext, cookie) else { return false; }
     }
     guard tls_internal::encode_quic_tp_extension(ext, slot.local_tp[..]) else { return false; }
+    // RFC 6066 Section 8: Certificate Status Request - Solicit stapled OCSP responses (status_type = ocsp (1)).
+    ext.append_u16_be(rfc::TLS_EXT_STATUS_REQUEST);
+    ext.append_u16_be(5);
+    guard ext.try_push(rfc::CERT_STATUS_TYPE_OCSP) else { return false; }
+    ext.append_u16_be(0);
+    ext.append_u16_be(0);
     if slot.early_data_offered {
         ext.append_u16_be(rfc::TLS_EXT_EARLY_DATA);
         ext.append_u16_be(0);

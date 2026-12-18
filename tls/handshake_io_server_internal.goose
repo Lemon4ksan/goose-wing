@@ -98,27 +98,29 @@ enum ServerPskPolicy {
 }
 
 struct ServerClientHelloChoice {
-    session_id:           u8[..32]   = [],
-    client_random:        u8[32]     = [0; 32],
-    client_sni:           u8[..255]  = [],
-    negotiated_alpn:      u8[..255]  = [],
-    cipher_suite:         u16        = 0,
-    selected_group:       u16        = 0,
-    needs_hrr:            bool       = false,
-    client_share:         u8[..1280] = [],
-    psk_resumed:          bool       = false,
-    psk_secret:           u8[..48]   = [],
-    psk_suite:            u16        = 0,
-    psk_max_early:        u32        = 0,
-    psk_alpn_hash:        u64        = 0,
-    matched_ticket:       u8[..1536] = [],
-    selected_psk_id:      u16        = 0,
-    has_early_data:       bool       = false,
-    cert_comp_algo:       u16        = 0,
-    preferred_rsa_scheme: u16        = 0,
-    has_quic_tp:          bool       = false,
-    quic_tp:              u8[..2048] = [],
-    failure_alert:        tls::Alert = tls::Alert.CloseNotify,
+    session_id:                      u8[..32]   = [],
+    client_random:                   u8[32]     = [0; 32],
+    client_sni:                      u8[..255]  = [],
+    negotiated_alpn:                 u8[..255]  = [],
+    cipher_suite:                    u16        = 0,
+    selected_group:                  u16        = 0,
+    needs_hrr:                       bool       = false,
+    client_share:                    u8[..1280] = [],
+    psk_resumed:                     bool       = false,
+    psk_client_authenticated:        bool       = false,
+    psk_secret:                      u8[..48]   = [],
+    psk_suite:                       u16        = 0,
+    psk_max_early:                   u32        = 0,
+    psk_alpn_hash:                   u64        = 0,
+    matched_ticket:                  u8[..1536] = [],
+    selected_psk_id:                 u16        = 0,
+    has_early_data:                  bool       = false,
+    client_requested_status_request: bool       = false,
+    cert_comp_algo:                  u16        = 0,
+    preferred_rsa_scheme:            u16        = 0,
+    has_quic_tp:                     bool       = false,
+    quic_tp:                         u8[..2048] = [],
+    failure_alert:                   tls::Alert = tls::Alert.CloseNotify,
 }
 
 fn zeroize_server_ch_choice(c: ServerClientHelloChoice&) {
@@ -221,7 +223,55 @@ fn eval_ch_psk_policy(
         out.psk_suite = psk_meta.cipher_suite;
         out.psk_max_early = psk_meta.max_early_data;
         out.psk_alpn_hash = psk_meta.alpn_hash;
+        out.psk_client_authenticated = psk_meta.client_authenticated;
         let _ = out.matched_ticket.try_set(psk_meta.ticket_id[..]);
+    }
+    return true;
+}
+
+// RFC 6066 Section 8: Certificate Status Request - Validates ClientHello status_request extension.
+// Returns `(requested_ocsp, syntax_ok)`. Unknown status_type values are ignored (`false, true`).
+//
+// Example:
+//   ext_data = [0x01, 0x00, 0x00, 0x00, 0x00] (status_type=ocsp, empty responder_id_list & request_extensions)
+//   returns: requested_ocsp = true, syntax_ok = true
+fn parse_ch_status_request_ext(ext_data: const u8[:]) -> bool, bool {
+    guard ext_data.len >= 1 else { return false, false; }
+    let status_type = ext_data[0];
+    if status_type != rfc::CERT_STATUS_TYPE_OCSP {
+        return false, true;
+    }
+    var c = core::cursor_from(ext_data[1..]);
+    let resp_ids, ok_rids = c.read_u16_prefixed();
+    guard ok_rids else { return false, false; }
+    var rc = core::cursor_from(resp_ids);
+    while rc.cursor_len() > 0 {
+        let rid, ok_rid = rc.read_u16_prefixed();
+        guard ok_rid && rid.len > 0 else { return false, false; }
+    }
+    let _, ok_exts = c.read_u16_prefixed();
+    guard ok_exts && c.cursor_len() == 0 else { return false, false; }
+    return true, true;
+}
+
+inline fn eval_ch_early_data_and_status_req(
+    entries:    const tls::ExtensionEntry[..64]&,
+    out:        ServerClientHelloChoice&,
+    fail_alert: tls::Alert&,
+) -> bool {
+    let ed_ext, has_ed = tls::find_extension(entries, rfc::TLS_EXT_EARLY_DATA);
+    if has_ed {
+        guard ed_ext.len == 0 else { return false; }
+        out.has_early_data = true;
+    }
+    let sr_ext, has_sr = tls::find_extension(entries, rfc::TLS_EXT_STATUS_REQUEST);
+    if has_sr {
+        let req_ocsp, ok_sr = parse_ch_status_request_ext(sr_ext);
+        guard ok_sr else {
+            fail_alert = tls::Alert.DecodeError;
+            return false;
+        }
+        out.client_requested_status_request = req_ocsp;
     }
     return true;
 }
@@ -293,11 +343,7 @@ fn parse_server_client_hello(
         }
     }
     out.cert_comp_algo = select_server_cert_comp_algo_from_entries(entries, config_comp_algo);
-    let ed_ext, has_ed = tls::find_extension(entries, rfc::TLS_EXT_EARLY_DATA);
-    if has_ed {
-        guard ed_ext.len == 0 else { return false; }
-        out.has_early_data = true;
-    }
+    guard eval_ch_early_data_and_status_req(entries, out, fail_alert) else { return false; }
     let _ = extract_ch_client_random(payload, out.client_random);
     out.cipher_suite = sel_cs;
     committed = true;

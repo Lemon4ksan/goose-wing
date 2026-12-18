@@ -9,6 +9,7 @@ import core;
 import .types;
 import .x509;
 import .crl;
+import .ocsp;
 
 namespace core = wing_core;
 namespace tls = wing_tls;
@@ -46,6 +47,8 @@ const NATIVE_FLAG_ENABLE_PQ_HYBRID: i32 = 64;
 const NATIVE_FLAG_STRICT_SNI: i32 = 128;
 
 const NATIVE_FLAG_NO_SESSION_CACHE: i32 = 256;
+
+const NATIVE_FLAG_OPTIONAL_CLIENT_CERT: i32 = 512;
 
 extern fn native_tls_backend_available(kind: i32) -> i32 = "wing_tls_backend_available";
 
@@ -158,6 +161,29 @@ extern fn native_tls_server_ctx_clear_acme_cert(
     domain:     const u8[:],
 ) -> i32 = "wing_tls_server_ctx_clear_acme_cert";
 
+extern fn native_tls_backend_has_peer_cert(handle: i64) -> i32 = "wing_tls_backend_has_peer_cert";
+
+extern fn native_tls_backend_peer_cert_chain_der(
+    handle: i64,
+    dst:    u8[:],
+) -> i64 = "wing_tls_backend_peer_cert_chain_der";
+
+extern fn native_tls_backend_set_ocsp_response(
+    handle:   i64,
+    ocsp_der: const u8[:],
+) -> i32 = "wing_tls_backend_set_ocsp_response";
+
+extern fn native_tls_server_ctx_set_default_ocsp_response(
+    ctx_handle: i64,
+    ocsp_der:   const u8[:],
+) -> i32 = "wing_tls_server_ctx_set_default_ocsp_response";
+
+extern fn native_tls_server_ctx_set_sni_ocsp_response(
+    ctx_handle: i64,
+    domain:     const u8[:],
+    ocsp_der:   const u8[:],
+) -> i32 = "wing_tls_server_ctx_set_sni_ocsp_response";
+
 extern fn native_tls_server_ctx_open_endpoint(
     ctx_handle: i64,
     out_status: i32&,
@@ -245,7 +271,9 @@ fn server_cfg_requires_pure_backend(cfg: const tls::TlsBackendConfig&, is_auto: 
     if cfg.enable_pq_hybrid && !tls::tls_openssl_supports_mlkem() { return true; }
     let has_openssl = tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
     if cfg.require_alpn_match && !has_openssl { return true; }
-    if cfg.require_client_cert {
+    if is_auto && tls::tls_ocsp_staple_len(cfg.stapled_ocsp) > 0 && !has_openssl { return true; }
+    let eff_auth = tls::effective_client_auth_mode(cfg.client_auth_mode, cfg.require_client_cert);
+    if eff_auth != tls::TlsClientAuthMode.None {
         return cfg.ca_file.len == 0 || (is_auto && !has_openssl);
     }
     return false;
@@ -329,14 +357,16 @@ inline fn pack_flag_bits(conds: const bool[:], masks: const i32[:]) -> i32 {
 //   cfg.insecure_skip_verify = false, cfg.use_system_roots = false, cfg.enable_session_tickets = false
 //   returns: 6 (NATIVE_FLAG_NO_SYSTEM_ROOTS | NATIVE_FLAG_NO_SESSION_TICKETS)
 inline fn pack_native_verify_flags(cfg: const tls::TlsBackendConfig&, is_ip_literal: bool) -> i32 {
-    let conds: bool[7] = [
+    let eff_auth = tls::effective_client_auth_mode(cfg.client_auth_mode, cfg.require_client_cert);
+    let conds: bool[8] = [
         cfg.insecure_skip_verify, !cfg.use_system_roots, !cfg.enable_session_tickets,
-        cfg.require_alpn_match, cfg.require_client_cert, is_ip_literal, cfg.enable_pq_hybrid,
+        cfg.require_alpn_match, eff_auth == tls::TlsClientAuthMode.Required,
+        eff_auth == tls::TlsClientAuthMode.Optional, is_ip_literal, cfg.enable_pq_hybrid,
     ];
-    let masks: i32[7] = [
+    let masks: i32[8] = [
         NATIVE_FLAG_INSECURE_SKIP_VERIFY, NATIVE_FLAG_NO_SYSTEM_ROOTS, NATIVE_FLAG_NO_SESSION_TICKETS,
         NATIVE_FLAG_REQUIRE_ALPN_MATCH, NATIVE_FLAG_REQUIRE_CLIENT_CERT,
-        NATIVE_FLAG_SERVER_IS_IP_LITERAL, NATIVE_FLAG_ENABLE_PQ_HYBRID,
+        NATIVE_FLAG_OPTIONAL_CLIENT_CERT, NATIVE_FLAG_SERVER_IS_IP_LITERAL, NATIVE_FLAG_ENABLE_PQ_HYBRID,
     ];
     return pack_flag_bits(conds[..], masks[..]);
 }
@@ -347,13 +377,14 @@ inline fn pack_native_verify_flags(cfg: const tls::TlsBackendConfig&, is_ip_lite
 //   cfg.enable_session_tickets = true, cfg.require_alpn_match = true, cfg.strict_sni = true
 //   returns: 136 (NATIVE_FLAG_REQUIRE_ALPN_MATCH | NATIVE_FLAG_STRICT_SNI)
 inline fn pack_server_ctx_flags(cfg: const tls::TlsServerCtxConfig&) -> i32 {
-    let conds: bool[5] = [
-        !cfg.enable_session_tickets, cfg.require_alpn_match, cfg.require_client_cert,
-        cfg.enable_pq_hybrid, cfg.strict_sni,
+    let eff_auth = tls::effective_client_auth_mode(cfg.client_auth_mode, cfg.require_client_cert);
+    let conds: bool[6] = [
+        !cfg.enable_session_tickets, cfg.require_alpn_match, eff_auth == tls::TlsClientAuthMode.Required,
+        eff_auth == tls::TlsClientAuthMode.Optional, cfg.enable_pq_hybrid, cfg.strict_sni,
     ];
-    let masks: i32[5] = [
+    let masks: i32[6] = [
         NATIVE_FLAG_NO_SESSION_TICKETS, NATIVE_FLAG_REQUIRE_ALPN_MATCH, NATIVE_FLAG_REQUIRE_CLIENT_CERT,
-        NATIVE_FLAG_ENABLE_PQ_HYBRID, NATIVE_FLAG_STRICT_SNI,
+        NATIVE_FLAG_OPTIONAL_CLIENT_CERT, NATIVE_FLAG_ENABLE_PQ_HYBRID, NATIVE_FLAG_STRICT_SNI,
     ];
     return pack_flag_bits(conds[..], masks[..]);
 }

@@ -2416,8 +2416,15 @@ fn reactor_apply_server_tls_policy(
     eff_cfg: tls::ServerHandshakeConfig&,
 ) -> bool, tls::TrustStoreHandle {
     var owned_ca = tls::TrustStoreHandle { .. };
-    if server.tls_require_client_cert {
-        eff_cfg.require_client_cert = true;
+    let srv_auth = tls::effective_client_auth_mode(server.tls_client_auth_mode, server.tls_require_client_cert);
+    let eff_auth = if eff_cfg.client_auth_mode != tls::TlsClientAuthMode.None || eff_cfg.require_client_cert {
+        tls::effective_client_auth_mode(eff_cfg.client_auth_mode, eff_cfg.require_client_cert)
+    } else {
+        srv_auth
+    };
+    if eff_auth != tls::TlsClientAuthMode.None {
+        eff_cfg.client_auth_mode = eff_auth;
+        eff_cfg.require_client_cert = eff_auth == tls::TlsClientAuthMode.Required;
         if tls::trust_store_len(eff_cfg.client_trust_store) == 0 && server.tls_ca_file.len > 0 {
             let ca_h, ok_alloc = tls::trust_store_alloc();
             guard ok_alloc else { return false, owned_ca; }
@@ -2452,6 +2459,49 @@ inline fn reactor_alloc_hs_from_cfg(
     return hs_idx;
 }
 
+fn reactor_open_server_backend_hs(
+    wk:         ReactorWorkerContext&,
+    server:     const server::HttpServer&,
+    tls_config: const tls::ServerHandshakeConfig&,
+) -> i16 {
+    var alpn_wire: u8[..64] = [];
+    if server.tls_alpn_wire.len > 0 {
+        let _ = alpn_wire.try_set(server.tls_alpn_wire[..]);
+    } else if tls_config.alpn.len > 0 {
+        reactor_csv_to_alpn_wire(tls_config.alpn[..], alpn_wire);
+    }
+    var bcfg = tls::TlsBackendConfig {
+        kind:                server.tls_backend,
+        min_version:         server.tls_min_version,
+        is_server:           true,
+        require_alpn_match:  server.tls_alpn_wire.len > 0 || tls_config.alpn.len > 0,
+        require_client_cert: tls_config.require_client_cert,
+        client_auth_mode:    tls_config.client_auth_mode,
+        stapled_ocsp:        tls_config.stapled_ocsp,
+        trust_store:         tls_config.client_trust_store,
+        ..
+    };
+    let ok_cfg, _ = server_internal::populate_server_tls_backend_config(server, alpn_wire[..], bcfg);
+    guard ok_cfg else { return -1; }
+    if bcfg.cert_pem_file.len == 0 && tls_config.cert_der.len > 0 {
+        let _ = bcfg.cert_der.try_set(tls_config.cert_der[..]);
+        bcfg.priv_seed = tls_config.priv_seed;
+    }
+    let cfg_auth = tls::effective_client_auth_mode(tls_config.client_auth_mode, tls_config.require_client_cert);
+    if cfg_auth != tls::TlsClientAuthMode.None && bcfg.client_auth_mode == tls::TlsClientAuthMode.None {
+        bcfg.client_auth_mode = cfg_auth;
+        bcfg.require_client_cert = cfg_auth == tls::TlsClientAuthMode.Required;
+    }
+    var ep, st = tls::tls_endpoint_open(bcfg);
+    guard st == tls::TlsBackendStatus.Ok else { return -1; }
+    let hs_idx = alloc_reactor_tls_hs_slot(wk.state, ep, -1, 0);
+    guard hs_idx >= 0 else {
+        tls::tls_endpoint_close(ep);
+        return -1;
+    }
+    return hs_idx;
+}
+
 fn reactor_alloc_server_tls_hs(
     wk:         ReactorWorkerContext&,
     server:     const server::HttpServer&,
@@ -2460,36 +2510,7 @@ fn reactor_alloc_server_tls_hs(
     let use_backend = (server.tls_backend != tls::TlsBackendKind.PureGoose && server.tls_cert_pem_file.len > 0) ||
         tls_config.cert_der.len == 0;
     if use_backend {
-        var alpn_wire: u8[..64] = [];
-        if server.tls_alpn_wire.len > 0 {
-            let _ = alpn_wire.try_set(server.tls_alpn_wire[..]);
-        } else if tls_config.alpn.len > 0 {
-            reactor_csv_to_alpn_wire(tls_config.alpn[..], alpn_wire);
-        }
-        var bcfg = tls::TlsBackendConfig {
-            kind:                server.tls_backend,
-            min_version:         server.tls_min_version,
-            is_server:           true,
-            require_alpn_match:  server.tls_alpn_wire.len > 0 || tls_config.alpn.len > 0,
-            require_client_cert: tls_config.require_client_cert,
-            trust_store:         tls_config.client_trust_store,
-            ..
-        };
-        let ok_cfg, _ = server_internal::populate_server_tls_backend_config(server, alpn_wire[..], bcfg);
-        guard ok_cfg else { return -1; }
-        if bcfg.cert_pem_file.len == 0 && tls_config.cert_der.len > 0 {
-            let _ = bcfg.cert_der.try_set(tls_config.cert_der[..]);
-            bcfg.priv_seed = tls_config.priv_seed;
-        }
-        if tls_config.require_client_cert { bcfg.require_client_cert = true; }
-        var ep, st = tls::tls_endpoint_open(bcfg);
-        guard st == tls::TlsBackendStatus.Ok else { return -1; }
-        let hs_idx = alloc_reactor_tls_hs_slot(wk.state, ep, -1, 0);
-        guard hs_idx >= 0 else {
-            tls::tls_endpoint_close(ep);
-            return -1;
-        }
-        return hs_idx;
+        return reactor_open_server_backend_hs(wk, server, tls_config);
     }
     var eff_cfg = tls_config;
     let ok_pol, tmp_ca = reactor_apply_server_tls_policy(server, eff_cfg);

@@ -137,17 +137,31 @@ fn parse_certificate_chain_and_ocsp<CertList>(
     return ocsps[0], leaf_sct, true;
 }
 
-// Extracts the DER-encoded leaf X.509 certificate from a verified TLS 1.3 Certificate payload.
+// Extracts leaf and up to 3 intermediate DER X.509 certificates from a TLS 1.3 Certificate payload.
 //
 // Example:
 //   cert_body = [0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x04, 'C', 'E', 'R', 'T', 0x00, 0x00]
-//   returns: out_leaf_der = "CERT", ok = true
-fn extract_leaf_cert_der(cert_body: const u8[:], out_leaf_der: u8[..8192]&) -> bool {
+//   returns: out_leaf_der = "CERT", out_extra_ders.len = 0, ok = true
+fn extract_peer_cert_chain_der(
+    cert_body:      const u8[:],
+    out_leaf_der:   u8[..8192]&,
+    out_extra_ders: u8[..4096][..3]&,
+) -> bool {
+    out_leaf_der.clear();
+    out_extra_ders.clear();
     var chain_slices: const u8[:][..64] = [];
     let _, _, ok = parse_certificate_chain_and_ocsp(cert_body, chain_slices);
     guard ok && chain_slices.len > 0 && out_leaf_der.try_set(chain_slices[0]) else {
         out_leaf_der.clear();
         return false;
+    }
+    let extra_end = min(chain_slices.len, 4);
+    for i in 1..extra_end {
+        guard i < chain_slices.len else { break; }
+        var item: u8[..4096] = [];
+        if item.try_set(chain_slices[i]) {
+            let _ = out_extra_ders.try_push(item);
+        }
     }
     return true;
 }
@@ -719,16 +733,17 @@ fn select_server_cert_comp_algo(ch_msg: const u8[:], server_algo: u16) -> u16 {
 
 // RFC 8446 Section 4.4.2: Certificate - Encodes framed Certificate message containing leaf and intermediate chain.
 fn encode_server_cert_chain_msg<B>(
-    cert_der:         const u8[:],
-    extra_certs_der:  const u8[..4096][:],
-    out_msg:          B&,
-    stapled_sct_list: const u8[:] = "",
+    cert_der:              const u8[:],
+    extra_certs_der:       const u8[..4096][:],
+    out_msg:               B&,
+    stapled_sct_list:      const u8[:] = "",
+    stapled_ocsp_response: const u8[:] = "",
 ) -> bool {
     out_msg.clear();
     guard cert_der.len > 0 else { return false; }
-    var cert_payload: u8[..20480] = [];
+    var cert_payload: u8[..24576] = [];
     guard encode_client_certificate_chain(
-        cert_payload, "", cert_der, extra_certs_der, stapled_sct_list,
+        cert_payload, "", cert_der, extra_certs_der, stapled_sct_list, stapled_ocsp_response,
     ) else {
         return false;
     }
@@ -753,6 +768,39 @@ inline fn compress_cert_payload_on_fly(
     return false;
 }
 
+// Frames an RFC 8879 CompressedCertificate handshake message (falling back to uncompressed
+// Certificate when on-the-fly compression does not shrink `cert_payload`).
+//
+// Example:
+//   cert_payload = encoded_chain, negotiated_cert_comp_algo = 1 (zlib)
+//   returns: true, out_msg = Framed CompressedCertificate or Certificate
+fn encode_compressed_cert_envelope<B>(
+    cert_payload:              const u8[:],
+    compressed_cert_data:      const u8[:],
+    negotiated_cert_comp_algo: u16,
+    on_the_fly:                bool,
+    out_msg:                   B&,
+) -> bool {
+    var active_comp: u8[..16384] = [];
+    if on_the_fly {
+        if !compress_cert_payload_on_fly(negotiated_cert_comp_algo, cert_payload, active_comp) ||
+            active_comp.len == 0 ||
+            active_comp.len >= cert_payload.len {
+            return frame_handshake_msg_4k(rfc::TLS_HS_CERTIFICATE, cert_payload, out_msg);
+        }
+    } else {
+        guard active_comp.try_set(compressed_cert_data) else { return false; }
+    }
+    var comp_payload: u8[..16384] = [];
+    var comp_msg = CompressedCertificate {
+        algorithm:                      negotiated_cert_comp_algo,
+        uncompressed_length:            (cert_payload.len & 0xFFFFFF) as u32,
+        compressed_certificate_message: active_comp[..],
+    };
+    guard encode_compressed_certificate(comp_msg, comp_payload) else { return false; }
+    return frame_handshake_msg_4k(rfc::TLS_HS_COMPRESSED_CERTIFICATE, comp_payload[..], out_msg);
+}
+
 fn encode_server_cert_with_optional_compression<B>(
     cert_der:                  const u8[:],
     extra_certs_der:           const u8[..4096][:],
@@ -761,55 +809,43 @@ fn encode_server_cert_with_optional_compression<B>(
     negotiated_cert_comp_algo: u16,
     out_msg:                   B&,
     stapled_sct_list:          const u8[:] = "",
+    stapled_ocsp_response:     const u8[:] = "",
 ) -> bool {
     out_msg.clear();
     guard cert_der.len > 0 else { return false; }
 
+    let has_ocsp = stapled_ocsp_response.len > 0;
     let can_precomp = negotiated_cert_comp_algo != 0 &&
         negotiated_cert_comp_algo == compressed_cert_algo &&
-        compressed_cert_data.len > 0;
+        compressed_cert_data.len > 0 &&
+        !has_ocsp;
     let can_onthefly = negotiated_cert_comp_algo != 0 &&
         rfc::is_valid_compression_algorithm(negotiated_cert_comp_algo) &&
-        compressed_cert_data.len == 0 &&
+        (compressed_cert_data.len == 0 || has_ocsp) &&
         (compressed_cert_algo == 0 || compressed_cert_algo == negotiated_cert_comp_algo);
 
     if can_precomp || can_onthefly {
-        var cert_payload: u8[..20480] = [];
+        var cert_payload: u8[..24576] = [];
         guard encode_client_certificate_chain(
-            cert_payload, "", cert_der, extra_certs_der, stapled_sct_list,
+            cert_payload, "", cert_der, extra_certs_der, stapled_sct_list, stapled_ocsp_response,
         ) else {
             return false;
         }
-        var active_comp: u8[..16384] = [];
-        if can_onthefly {
-            if !compress_cert_payload_on_fly(negotiated_cert_comp_algo, cert_payload[..], active_comp) ||
-                active_comp.len == 0 ||
-                active_comp.len >= cert_payload.len {
-                return frame_handshake_msg_4k(rfc::TLS_HS_CERTIFICATE, cert_payload[..], out_msg);
-            }
-        } else {
-            guard active_comp.try_set(compressed_cert_data) else { return false; }
-        }
-        var comp_payload: u8[..16384] = [];
-        let uncomp_u32 = (cert_payload.len & 0xFFFFFF) as u32;
-        var comp_msg = CompressedCertificate {
-            algorithm:                      negotiated_cert_comp_algo,
-            uncompressed_length:            uncomp_u32,
-            compressed_certificate_message: active_comp[..],
-        };
-        guard encode_compressed_certificate(comp_msg, comp_payload) else {
-            return false;
-        }
-        return frame_handshake_msg_4k(rfc::TLS_HS_COMPRESSED_CERTIFICATE, comp_payload[..], out_msg);
+        return encode_compressed_cert_envelope(
+            cert_payload[..], compressed_cert_data, negotiated_cert_comp_algo, can_onthefly, out_msg,
+        );
     }
 
-    return encode_server_cert_chain_msg(cert_der, extra_certs_der, out_msg, stapled_sct_list);
+    return encode_server_cert_chain_msg(
+        cert_der, extra_certs_der, out_msg, stapled_sct_list, stapled_ocsp_response,
+    );
 }
 
 fn encode_server_cert_or_compressed_msg<B>(
     config:                    const tls::ServerHandshakeConfig&,
     negotiated_cert_comp_algo: u16,
     out_msg:                   B&,
+    stapled_ocsp_response:     const u8[:] = "",
 ) -> bool {
     return encode_server_cert_with_optional_compression(
         config.cert_der[..],
@@ -819,6 +855,7 @@ fn encode_server_cert_or_compressed_msg<B>(
         negotiated_cert_comp_algo,
         out_msg,
         config.stapled_sct_list[..],
+        stapled_ocsp_response,
     );
 }
 

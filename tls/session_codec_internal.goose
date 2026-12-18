@@ -278,10 +278,11 @@ enum ServerPskLookupMode {
 }
 
 struct ServerPskMatchMeta {
-    cipher_suite:   u16        = 0,
-    max_early_data: u32        = 0,
-    alpn_hash:      u64        = 0,
-    ticket_id:      u8[..1536] = [],
+    cipher_suite:         u16        = 0,
+    max_early_data:       u32        = 0,
+    alpn_hash:            u64        = 0,
+    client_authenticated: bool       = false,
+    ticket_id:            u8[..1536] = [],
 }
 
 fn try_match_single_psk_binder(
@@ -304,27 +305,21 @@ fn try_match_single_psk_binder(
     out_meta = ServerPskMatchMeta { .. };
     var full_psk: u8[..48] = [];
     defer core::secure_zeroize_slice(full_psk[..]);
-    var cs:        u16 = 0;
-    var age_add:   u32 = 0;
-    var issued_ms: i64 = 0;
-    var max_early: u32 = 0;
-    var alpn_hash = 0 as u64;
+    var open_meta = PureTicketOpenMeta { .. };
     let cur_ms = core::unix_milli(core::now());
     let found_ticket = if lookup_mode == ServerPskLookupMode.StatelessOnly {
-        open_pure_server_stateless_ticket_with_alpn(
-            ticket_id, require_client_cert, cur_ms, client_sni, ca_policy_hash,
-            full_psk, cs, age_add, issued_ms, max_early, alpn_hash,
+        open_pure_server_stateless_ticket_meta(
+            ticket_id, require_client_cert, cur_ms, client_sni, ca_policy_hash, full_psk, open_meta,
         )
     } else {
-        lookup_server_ticket_with_alpn_meta(
-            ticket_id, require_client_cert, full_psk, cs, age_add, issued_ms, max_early, alpn_hash,
-            cur_ms, client_sni, ca_policy_hash,
+        lookup_server_ticket_open_meta(
+            ticket_id, require_client_cert, full_psk, open_meta, cur_ms, client_sni, ca_policy_hash,
         )
     };
     if !found_ticket || (full_psk.len != 32 && full_psk.len != 48) {
         return false, true;
     }
-    let suite = if cs != 0 { cs } else { rfc::TLS_CIPHER_AES_128_GCM_SHA256 };
+    let suite = if open_meta.cipher_suite != 0 { open_meta.cipher_suite } else { rfc::TLS_CIPHER_AES_128_GCM_SHA256 };
     if selected_cs != 0 && rfc::tls13_cipher_suite_hash_len(suite) != rfc::tls13_cipher_suite_hash_len(selected_cs) {
         return false, true;
     }
@@ -351,14 +346,15 @@ fn try_match_single_psk_binder(
         );
     }
     guard ok_binder else { return false, false; }
-    let expected_age_ms = max(0, core::sub_sat_i64(cur_ms, issued_ms));
-    guard validate_ticket_age(obfuscated_age, age_add, expected_age_ms, 10000) else {
+    let expected_age_ms = max(0, core::sub_sat_i64(cur_ms, open_meta.issued_ms));
+    guard validate_ticket_age(obfuscated_age, open_meta.age_add, expected_age_ms, 10000) else {
         return false, true;
     }
     guard out_psk.try_set(full_psk[..]) else { return false, false; }
     out_meta.cipher_suite = suite;
-    out_meta.max_early_data = max_early;
-    out_meta.alpn_hash = alpn_hash;
+    out_meta.max_early_data = open_meta.max_early;
+    out_meta.alpn_hash = open_meta.alpn_hash;
+    out_meta.client_authenticated = open_meta.client_authenticated;
     let _ = out_meta.ticket_id.try_set(ticket_id);
     return true, true;
 }

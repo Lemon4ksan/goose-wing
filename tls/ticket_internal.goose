@@ -334,19 +334,25 @@ fn seal_pure_server_stateless_ticket<B>(
     return true;
 }
 
-fn open_pure_server_stateless_ticket_with_alpn(
+struct PureTicketOpenMeta {
+    cipher_suite:         u16  = 0,
+    age_add:              u32  = 0,
+    issued_ms:            i64  = 0,
+    max_early:            u32  = 0,
+    alpn_hash:            u64  = 0,
+    client_authenticated: bool = false,
+}
+
+fn open_pure_server_stateless_ticket_meta(
     ticket_id:           const u8[:],
     require_client_cert: bool,
     cur_ms:              i64,
     server_name:         const u8[:],
     ca_policy_hash:      u64,
     out_psk:             u8[..48]&,
-    out_cipher_suite:    u16&,
-    out_age_add:         u32&,
-    out_issued_ms:       i64&,
-    out_max_early:       u32&,
-    out_alpn_hash:       u64&,
+    out_meta:            PureTicketOpenMeta&,
 ) -> bool {
+    out_meta = PureTicketOpenMeta { .. };
     guard ticket_id.len == PURE_STEK_WIRE_LEN &&
         ticket_id[0] == 'W' && ticket_id[1] == 'S' && ticket_id[2] == 'T' && ticket_id[3] == 'K' else {
         return false;
@@ -385,11 +391,41 @@ fn open_pure_server_stateless_ticket_with_alpn(
     }
     let psk_slice = if psk_len == 32 { pt[1..33] } else { pt[1..49] };
     guard out_psk.try_set(psk_slice) else { return false; }
-    out_cipher_suite = cs;
-    out_age_add = age_add;
-    out_issued_ms = issued_ms;
-    out_max_early = max_early;
-    out_alpn_hash = alpn_hash;
+    out_meta = PureTicketOpenMeta {
+        cipher_suite:         cs,
+        age_add:              age_add,
+        issued_ms:            issued_ms,
+        max_early:            max_early,
+        alpn_hash:            alpn_hash,
+        client_authenticated: cli_auth,
+    };
+    return true;
+}
+
+fn open_pure_server_stateless_ticket_with_alpn(
+    ticket_id:           const u8[:],
+    require_client_cert: bool,
+    cur_ms:              i64,
+    server_name:         const u8[:],
+    ca_policy_hash:      u64,
+    out_psk:             u8[..48]&,
+    out_cipher_suite:    u16&,
+    out_age_add:         u32&,
+    out_issued_ms:       i64&,
+    out_max_early:       u32&,
+    out_alpn_hash:       u64&,
+) -> bool {
+    var meta = PureTicketOpenMeta { .. };
+    guard open_pure_server_stateless_ticket_meta(
+        ticket_id, require_client_cert, cur_ms, server_name, ca_policy_hash, out_psk, meta,
+    ) else {
+        return false;
+    }
+    out_cipher_suite = meta.cipher_suite;
+    out_age_add = meta.age_add;
+    out_issued_ms = meta.issued_ms;
+    out_max_early = meta.max_early;
+    out_alpn_hash = meta.alpn_hash;
     return true;
 }
 
@@ -652,15 +688,11 @@ fn store_server_session_ticket(
     );
 }
 
-fn lookup_server_ticket_with_alpn_meta(
+fn lookup_server_ticket_open_meta(
     ticket_id:           const u8[:],
     require_client_cert: bool,
     out_psk:             u8[..48]&,
-    out_cipher_suite:    u16&,
-    out_age_add:         u32&,
-    out_issued_ms:       i64&,
-    out_max_early:       u32&,
-    out_alpn_hash:       u64&,
+    out_meta:            PureTicketOpenMeta&,
     now_ms:              i64         = 0,
     server_name:         const u8[:] = "",
     ca_policy_hash:      u64         = 0,
@@ -669,17 +701,12 @@ fn lookup_server_ticket_with_alpn_meta(
     defer if !committed {
         core::secure_zeroize_slice(out_psk[..]);
         out_psk.clear();
-        out_cipher_suite = 0;
-        out_age_add = 0;
-        out_issued_ms = 0;
-        out_max_early = 0;
-        out_alpn_hash = 0;
+        out_meta = PureTicketOpenMeta { .. };
     };
     guard ticket_id.len > 0 else { return false; }
     let cur_ms = if now_ms > 0 { now_ms } else { core::unix_milli(core::now()) };
-    if open_pure_server_stateless_ticket_with_alpn(
-        ticket_id, require_client_cert, cur_ms, server_name, ca_policy_hash,
-        out_psk, out_cipher_suite, out_age_add, out_issued_ms, out_max_early, out_alpn_hash,
+    if open_pure_server_stateless_ticket_meta(
+        ticket_id, require_client_cert, cur_ms, server_name, ca_policy_hash, out_psk, out_meta,
     ) {
         committed = true;
         return true;
@@ -697,16 +724,51 @@ fn lookup_server_ticket_with_alpn_meta(
             out_psk.try_set(entry.psk[..]) else {
             continue;
         }
-        out_cipher_suite = entry.cipher_suite;
-        out_age_add = entry.age_add;
-        out_issued_ms = entry.issued_at_ms;
-        out_max_early = entry.max_early_data_size;
-        out_alpn_hash = entry.alpn_hash;
+        out_meta = PureTicketOpenMeta {
+            cipher_suite:         entry.cipher_suite,
+            age_add:              entry.age_add,
+            issued_ms:            entry.issued_at_ms,
+            max_early:            entry.max_early_data_size,
+            alpn_hash:            entry.alpn_hash,
+            client_authenticated: entry.client_authenticated,
+        };
         bump_ticket_lru(entry);
         committed = true;
         return true;
     }
     return false;
+}
+
+fn lookup_server_ticket_with_alpn_meta(
+    ticket_id:           const u8[:],
+    require_client_cert: bool,
+    out_psk:             u8[..48]&,
+    out_cipher_suite:    u16&,
+    out_age_add:         u32&,
+    out_issued_ms:       i64&,
+    out_max_early:       u32&,
+    out_alpn_hash:       u64&,
+    now_ms:              i64         = 0,
+    server_name:         const u8[:] = "",
+    ca_policy_hash:      u64         = 0,
+) -> bool {
+    var meta = PureTicketOpenMeta { .. };
+    guard lookup_server_ticket_open_meta(
+        ticket_id, require_client_cert, out_psk, meta, now_ms, server_name, ca_policy_hash,
+    ) else {
+        out_cipher_suite = 0;
+        out_age_add = 0;
+        out_issued_ms = 0;
+        out_max_early = 0;
+        out_alpn_hash = 0;
+        return false;
+    }
+    out_cipher_suite = meta.cipher_suite;
+    out_age_add = meta.age_add;
+    out_issued_ms = meta.issued_ms;
+    out_max_early = meta.max_early;
+    out_alpn_hash = meta.alpn_hash;
+    return true;
 }
 
 fn lookup_server_ticket_with_meta(

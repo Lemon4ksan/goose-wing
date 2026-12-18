@@ -13,6 +13,7 @@ import .record;
 import .types;
 import .pki_sig_internal;
 import .pki_x509_ext_internal;
+import .sct_logs_internal;
 
 namespace core = wing_core;
 namespace rfc = wing_rfc;
@@ -701,4 +702,55 @@ fn verify_delegated_ocsp_responder(
         ca_pubkey = ca_pubkey[1..];
     }
     return verify_delegated_ocsp_responder_with_material(resp, raw_ocsp, ca_subject_dn, ca_pubkey, now_unix);
+}
+
+// Encodes a DER RFC 6960 Section 4.1.1 OCSPRequest (`CertID` with SHA-1) into `out` with rollback.
+fn x509_encode_ocsp_request_core<B>(
+    leaf_cert:  const tls::ParsedCert&,
+    leaf_raw:   const u8[:],
+    issuer:     const tls::ParsedCert&,
+    issuer_raw: const u8[:],
+    out:        B&,
+) -> bool {
+    let saved = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved); };
+
+    let serial = tls::span_slice(leaf_raw, leaf_cert.serial_number);
+    let issuer_dn = tls::span_slice(issuer_raw, issuer.subject_raw);
+    let pk_bits = tls::span_slice(issuer_raw, issuer.spki_pubkey);
+    guard serial.len > 0 && issuer_dn.len > 0 && pk_bits.len >= 2 && pk_bits[0] == 0 else {
+        return false;
+    }
+
+    var issuer_dn_tlv: u8[..1024] = [];
+    guard encode_der_name_tlv(issuer_dn, issuer_dn_tlv) else { return false; }
+    let name_hash = core::sha1(issuer_dn_tlv[..]);
+    let key_hash = core::sha1(pk_bits[1..]);
+
+    var alg_body: u8[..32] = [];
+    guard append_der_tlv(rfc::ASN1_TAG_OID, rfc::OID_OCSP_SHA1[..], alg_body) &&
+        append_der_tlv(rfc::ASN1_TAG_NULL, "", alg_body) else {
+        return false;
+    }
+
+    var cert_id_body: u8[..128] = [];
+    guard append_der_tlv(rfc::ASN1_TAG_SEQUENCE, alg_body[..], cert_id_body) &&
+        append_der_tlv(rfc::ASN1_TAG_OCTET_STRING, name_hash[..], cert_id_body) &&
+        append_der_tlv(rfc::ASN1_TAG_OCTET_STRING, key_hash[..], cert_id_body) &&
+        append_der_tlv(rfc::ASN1_TAG_INTEGER, serial, cert_id_body) else {
+        return false;
+    }
+
+    var req_cert_tlv: u8[..160] = [];
+    guard append_der_tlv(rfc::ASN1_TAG_SEQUENCE, cert_id_body[..], req_cert_tlv) else { return false; }
+    var one_req: u8[..168] = [];
+    guard append_der_tlv(rfc::ASN1_TAG_SEQUENCE, req_cert_tlv[..], one_req) else { return false; }
+    var req_list: u8[..176] = [];
+    guard append_der_tlv(rfc::ASN1_TAG_SEQUENCE, one_req[..], req_list) else { return false; }
+    var tbs_req: u8[..184] = [];
+    guard append_der_tlv(rfc::ASN1_TAG_SEQUENCE, req_list[..], tbs_req) else { return false; }
+    guard append_der_tlv(rfc::ASN1_TAG_SEQUENCE, tbs_req[..], out) else { return false; }
+    committed = true;
+    return true;
 }
