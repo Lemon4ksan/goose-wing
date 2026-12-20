@@ -480,20 +480,22 @@ fn proxy_step_upstream(
     now_ns:   u64,
 ) -> ProxyStepResult {
     consumed = 0;
-    var in_slice = data;
-    if p.active_h2_stream != 0 &&
-       (p.h1.phase == H1Phase.FixedBody || p.h1.phase == H1Phase.ChunkData) {
-        let cap = proxy_h2_send_cap(p, p.active_h2_stream, out.len);
-        if data.len > 0 && cap == 0 {
-            return ProxyStepResult {
-                status: ProxyStepStatus.NeedBytes,
-                side:   ProxySide.Upstream,
-                ..
-            };
-        }
-        if cap > 0 && data.len > cap { in_slice = data[..cap]; }
-    }
-    let eff = h1_step(p.h1, Input.Bytes { data: in_slice, eof: eof }, consumed, out, now_ns);
+    let cap = if p.active_h2_stream != 0 {
+        proxy_h2_send_cap(p, p.active_h2_stream, out.len)
+    } else {
+        0
+    };
+    // Defense(FlowControl/Truncation): cap H1 body emission inside h1_step across phase
+    //   transitions (ChunkSize -> ChunkData) without slicing data or falsifying eof.
+    p.h1.max_data_cap = if p.active_h2_stream == 0 {
+        0
+    } else if cap > 0 {
+        cap
+    } else {
+        -1
+    };
+    let eff = h1_step(p.h1, Input.Bytes { data: data, eof: eof }, consumed, out, now_ns);
+    p.h1.max_data_cap = 0;
     return match eff {
         Deliver d => proxy_handle_h1_event(p, d.ev, out, now_ns),
         Close c => {

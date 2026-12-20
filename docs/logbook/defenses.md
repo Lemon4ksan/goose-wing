@@ -5,7 +5,7 @@ not edit manually.
 
 ## 1xx Desync
 
-- [spar/h1.goose:395](../../spar/h1.goose#L395):
+- [spar/h1.goose:397](../../spar/h1.goose#L397):
   RFC 9110 Section 15.2 & RFC 9112 Section 6.3 forbid bodies and 101 on
   H2-forwarded interim 1xx; keep_alive and active stream must stay intact.
 
@@ -66,10 +66,16 @@ not edit manually.
   Codecs never drop a connection before emitting their diagnostic reply. Store
   `pending_close` + `pending_wire_code`, return `Effect.Send`, and emit
   `Effect.Close` via `effect_close_pending()` next.
-- [spar/h1.goose:191](../../spar/h1.goose#L191) (`h1_fail`):
+- [spar/h1.goose:193](../../spar/h1.goose#L193) (`h1_fail`):
   On Role.Server, writes an HTTP/1.1 4xx/5xx diagnostic reply and latches
   pending_close so Effect.Close fires on the next Flush/step. Drops directly if
   Client or if `out` cannot hold the full error reply without truncation.
+
+## FlowControl/Truncation
+
+- [spar/proxy.goose:488](../../spar/proxy.goose#L488):
+  cap H1 body emission inside h1_step across phase transitions (ChunkSize ->
+  ChunkData) without slicing data or falsifying eof.
 
 ## Integer Shift Overflow / FIND-401
 
@@ -87,7 +93,7 @@ not edit manually.
 
 - [spar/airbrake.goose:59](../../spar/airbrake.goose#L59) (`airbrake_header_expired`):
   returns true when an armed header/trailer deadline has elapsed.
-- [spar/h1.goose:214](../../spar/h1.goose#L214) (`h1_wait_head_bytes`):
+- [spar/h1.goose:216](../../spar/h1.goose#L216) (`h1_wait_head_bytes`):
   Arms airbrake.header_deadline_ns once on byte 1 of an incomplete head or
   trailer block, emitting Effect.Timer; later partial reads check timeout and
   return NeedBytes.

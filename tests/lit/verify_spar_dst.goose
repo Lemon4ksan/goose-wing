@@ -905,8 +905,78 @@ fn test_s9f_proxy_flow_and_rst() -> bool {
     let wu_n, wu_ok = spar::h2_write_u32_frame(bad_wu[..], 0, spar::H2_FRAME_WINDOW_UPDATE, 1, 0);
     guard wu_ok && wu_n == 13 else { return false; }
     let rr = spar::proxy_step_client(p2, bad_wu[..], false, c, out[..], DST_BASE_NS);
-    return rr.status == spar::ProxyStepStatus.Progressed && rr.tx_len == 13 &&
-        p2.active_h2_stream == 0 && p2.upstream_reset && p2.h1.phase == spar::H1Phase.StartLine;
+    guard rr.status == spar::ProxyStepStatus.Progressed && rr.tx_len == 13 &&
+          p2.active_h2_stream == 0 && p2.upstream_reset && p2.h1.phase == spar::H1Phase.StartLine else {
+        return false;
+    }
+
+    // #695: ChunkSize -> ChunkData transition honors H2 send cap (including cap == 0).
+    var p3 = spar::ProxyBridge { .. };
+    spar::proxy_reset(p3);
+    var cli3 = spar::H2Conn { role: spar::Role.Client, .. };
+    let n3, ok3 = cli_encode_req(cli3, 1, "GET", "/chk", true, "", "", req_wire[..], tx[..]);
+    guard ok3 && n3 > 0 else { return false; }
+    off = 0;
+    while off < n3 {
+        let _ = spar::proxy_step_client(p3, req_wire[off..n3], false, c, out[..], DST_BASE_NS);
+        guard c > 0 else { return false; }
+        off += c;
+    }
+    let chk_resp = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n19\r\nabcdefghijklmnopqrstuvwxy\r\n0\r\n\r\n";
+    let rch = spar::proxy_step_upstream(p3, chk_resp, false, c, out[..], DST_BASE_NS);
+    guard rch.status == spar::ProxyStepStatus.Progressed && c > 0 && p3.active_h2_stream == 1 else {
+        return false;
+    }
+    var co = c;
+    p3.h2.conn_send_win = 0;
+    let rc0 = spar::proxy_step_upstream(p3, chk_resp[co..], false, c, out[..], DST_BASE_NS);
+    guard rc0.status == spar::ProxyStepStatus.NeedBytes && c == 4 && rc0.tx_len == 0 &&
+          p3.active_h2_stream == 1 && p3.h1.phase == spar::H1Phase.ChunkData else { return false; }
+    co += c;
+    p3.h2.conn_send_win = 10;
+    let rc1 = spar::proxy_step_upstream(p3, chk_resp[co..], false, c, out[..], DST_BASE_NS);
+    guard rc1.status == spar::ProxyStepStatus.Progressed && c == 10 && rc1.tx_len == 19 &&
+          p3.active_h2_stream == 1 else { return false; }
+    co += c;
+    p3.h2.conn_send_win = 100;
+    let rc2 = spar::proxy_step_upstream(p3, chk_resp[co..], false, c, out[..], DST_BASE_NS);
+    guard rc2.status == spar::ProxyStepStatus.Progressed && c == 15 && rc2.tx_len == 24 &&
+          p3.active_h2_stream == 1 else { return false; }
+    co += c;
+    let rc3 = spar::proxy_step_upstream(p3, chk_resp[co..], false, c, out[..], DST_BASE_NS);
+    guard rc3.status == spar::ProxyStepStatus.Progressed && p3.active_h2_stream == 0 else {
+        return false;
+    }
+
+    // #696: close-delimited body with eof=true must not truncate when capped by H2 send window.
+    var p4 = spar::ProxyBridge { .. };
+    spar::proxy_reset(p4);
+    var cli4 = spar::H2Conn { role: spar::Role.Client, .. };
+    let n4, ok4 = cli_encode_req(cli4, 1, "GET", "/eof", true, "", "", req_wire[..], tx[..]);
+    guard ok4 && n4 > 0 else { return false; }
+    off = 0;
+    while off < n4 {
+        let _ = spar::proxy_step_client(p4, req_wire[off..n4], false, c, out[..], DST_BASE_NS);
+        guard c > 0 else { return false; }
+        off += c;
+    }
+    p4.h2.conn_send_win = 10;
+    let eof_resp = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabcdefghijklmnopqrstuvwxy";
+    let reh = spar::proxy_step_upstream(p4, eof_resp, true, c, out[..], DST_BASE_NS);
+    guard reh.status == spar::ProxyStepStatus.Progressed && c > 0 && p4.active_h2_stream == 1 else {
+        return false;
+    }
+    var eo = c;
+    let re1 = spar::proxy_step_upstream(p4, eof_resp[eo..], true, c, out[..], DST_BASE_NS);
+    guard re1.status == spar::ProxyStepStatus.Progressed && c == 10 && re1.tx_len == 19 &&
+          p4.active_h2_stream == 1 && !p4.resp_end_seen && p4.h1.phase == spar::H1Phase.FixedBody else {
+        return false;
+    }
+    eo += c;
+    p4.h2.conn_send_win = 100;
+    let re2 = spar::proxy_step_upstream(p4, eof_resp[eo..], true, c, out[..], DST_BASE_NS);
+    return re2.status == spar::ProxyStepStatus.Progressed && c == 15 && re2.tx_len == 24 &&
+        p4.active_h2_stream == 0;
 }
 
 fn main() {

@@ -68,6 +68,7 @@ struct H1Conn {
     phase:             H1Phase    = H1Phase.StartLine,
     quill:             Quill      = Quill { .. },
     body_rem:          i64        = 0,
+    max_data_cap:      i64        = 0,
     tx_body_rem:       i64        = -1,
     airbrake:          Airbrake   = Airbrake { .. },
     pending_wire_code: u32        = 0,
@@ -99,6 +100,7 @@ fn h1_reset(s: H1Conn&, role: Role, strip_hop_by_hop: bool) {
     s.phase = H1Phase.StartLine;
     h1_reset_quill(s.quill);
     s.body_rem = 0;
+    s.max_data_cap = 0;
     s.tx_body_rem = -1;
     airbrake_reset(s.airbrake);
     s.pending_wire_code = 0;
@@ -498,13 +500,17 @@ fn h1_on_fixed_body(s: H1Conn&, rest: const u8[:], eof: bool, consumed: i64&) ->
         }
         return h1_close_eof(s);
     }
+    if s.max_data_cap < 0 { return Effect.NeedBytes { min_bytes: 1 }; }
+    let max_r = if s.max_data_cap > 0 { min(rest.len, s.max_data_cap) } else { rest.len };
     if s.body_rem < 0 {
-        consumed += rest.len;
-        if eof { s.phase = H1Phase.Done; s.keep_alive = false; }
-        let ev = HttpEvent.Data { stream_id: H1_STREAM_ID, chunk: rest, end_stream: eof };
+        guard max_r >= 0 && max_r <= rest.len else { return h1_close_eof(s); }
+        let done = eof && max_r == rest.len;
+        consumed += max_r;
+        if done { s.phase = H1Phase.Done; s.keep_alive = false; }
+        let ev = HttpEvent.Data { stream_id: H1_STREAM_ID, chunk: rest[..max_r], end_stream: done };
         return Effect.Deliver { ev: ev };
     }
-    let take = min(rest.len, s.body_rem);
+    let take = min(max_r, s.body_rem);
     guard take >= 0 && take <= rest.len else { return h1_close_eof(s); }
     s.body_rem -= take;
     consumed += take;
@@ -660,7 +666,9 @@ fn h1_on_chunk_data(s: H1Conn&, rest: const u8[:], eof: bool, consumed: i64&) ->
         if eof { return h1_close_eof(s); }
         return Effect.NeedBytes { min_bytes: 1 };
     }
-    let take = min(rest.len, s.body_rem);
+    if s.max_data_cap < 0 { return Effect.NeedBytes { min_bytes: 1 }; }
+    let max_r = if s.max_data_cap > 0 { min(rest.len, s.max_data_cap) } else { rest.len };
+    let take = min(max_r, s.body_rem);
     guard take >= 0 && take <= rest.len else { return h1_close_eof(s); }
     s.body_rem -= take;
     consumed += take;
