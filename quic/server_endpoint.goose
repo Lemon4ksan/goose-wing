@@ -247,28 +247,73 @@ fn clear_ep_event_queue(eslot: QuicSrvEndpointSlot&) {
     eslot.pending_events = 0;
 }
 
-// Defense(quic-event-fairness): Reclaims the oldest queued event from another active endpoint
-// strictly heavier than `eslot` when the global pool hits QUIC_SRV_MAX_GLOBAL_EVENTS so one
-// unpolled endpoint cannot starve other endpoints (while letting a sole endpoint fill the pool).
+inline fn is_srv_event_reclaimable(kind: QuicServerEventKind) -> bool {
+    return kind == QuicServerEventKind.ConnectionClosed;
+}
+
+fn has_reclaimable_srv_event(cand: const QuicSrvEndpointSlot&) -> bool {
+    var cur = cand.ev_head;
+    var steps: i64 = 0;
+    let ev_len = g_quic_srv_events.len;
+    while cur >= 0 && cur < ev_len && steps < QUIC_SRV_MAX_GLOBAL_EVENTS {
+        let node .= g_quic_srv_events[cur];
+        if is_srv_event_reclaimable(node.kind) {
+            return true;
+        }
+        cur = node.next_idx;
+        steps += 1;
+    }
+    return false;
+}
+
+fn unlink_oldest_reclaimable_srv_event(victim: QuicSrvEndpointSlot&) -> i64 {
+    var prev: i64 = -1;
+    var cur = victim.ev_head;
+    var steps: i64 = 0;
+    let ev_len = g_quic_srv_events.len;
+    while cur >= 0 && cur < ev_len && steps < QUIC_SRV_MAX_GLOBAL_EVENTS {
+        let node .= g_quic_srv_events[cur];
+        let nxt = node.next_idx;
+        if is_srv_event_reclaimable(node.kind) {
+            if prev >= 0 && prev < ev_len {
+                g_quic_srv_events[prev].next_idx = nxt;
+            } else {
+                victim.ev_head = nxt;
+            }
+            if victim.ev_tail == cur {
+                victim.ev_tail = prev;
+            }
+            g_quic_srv_events[cur].next_idx = -1;
+            return cur;
+        }
+        prev = cur;
+        cur = nxt;
+        steps += 1;
+    }
+    return -1;
+}
+
+// Defense(quic-event-fairness): Reclaims only the oldest ConnectionClosed event from another
+// active endpoint strictly heavier than `eslot` when the global pool is full, preserving queued
+// NeedSniCredentials, HandshakeComplete, StreamReadable, and StreamReset events intact while
+// letting a sole endpoint fill QUIC_SRV_MAX_GLOBAL_EVENTS.
 fn reclaim_srv_event_from_heaviest(eslot: const QuicSrvEndpointSlot&) -> i64 {
     var victim_idx: i64 = -1;
     var best = eslot.pending_events;
     for i in g_quic_srv_endpoints.len {
         let cand .= g_quic_srv_endpoints[i];
         if cand.active && cand.generation != eslot.generation
-            && cand.ev_head >= 0 && cand.pending_events > best {
+            && cand.ev_head >= 0 && cand.pending_events > best
+            && has_reclaimable_srv_event(cand) {
             best = cand.pending_events;
             victim_idx = i;
         }
     }
     guard victim_idx >= 0 && victim_idx < g_quic_srv_endpoints.len else { return -1; }
     let victim .= g_quic_srv_endpoints[victim_idx];
-    let ev_idx = core::fifo_pop(g_quic_srv_events, victim.ev_head, victim.ev_tail);
+    let ev_idx = unlink_oldest_reclaimable_srv_event(victim);
     guard ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return -1; }
     victim.pending_events = core::sub_sat_u32(victim.pending_events, 1);
-    let node = g_quic_srv_events[ev_idx];
-    complete_stream_reset_on_poll(victim, victim_idx, node);
-    guard ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return -1; }
     g_quic_srv_events[ev_idx] = QuicSrvEventNode { active: true, .. };
     return ev_idx;
 }
@@ -287,9 +332,9 @@ fn enqueue_srv_event(
     stream_id:  u64,
     sni:        const u8[:],
     error_code: u64,
-) {
+) -> bool {
     let ev_idx = acquire_srv_event_node(eslot);
-    guard ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return; }
+    guard ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return false; }
     let node .= g_quic_srv_events[ev_idx];
     node.kind = kind;
     node.conn_id = conn_id;
@@ -298,6 +343,7 @@ fn enqueue_srv_event(
     quic_internal::quic_try_set_capped(node.sni, sni);
     eslot.pending_events = core::add_sat_u32(eslot.pending_events, 1);
     core::fifo_push(g_quic_srv_events, eslot.ev_head, eslot.ev_tail, ev_idx);
+    return true;
 }
 
 fn zeroize_and_free_conn_slot(c_idx: i64) {
@@ -811,7 +857,17 @@ fn ingest_stream_frame_bytes(
         return;
     }
     if emit_readable {
-        enqueue_srv_event(eslot, QuicServerEventKind.StreamReadable, cslot.conn_id, stream_id, "", 0);
+        let queued = enqueue_srv_event(
+            eslot, QuicServerEventKind.StreamReadable, cslot.conn_id, stream_id, "", 0,
+        );
+        if !queued {
+            let s_slot = quic_internal::ep_stream_find_or_alloc(
+                g_quic_srv_streams, c_idx, cslot.conn_id, stream_id, false,
+            );
+            if s_slot >= 0 && s_slot < g_quic_srv_streams.slots.len {
+                g_quic_srv_streams.slots[s_slot].rx.rx_readable_queued = false;
+            }
+        }
     }
     maybe_queue_srv_max_data(cslot);
 }
@@ -832,7 +888,17 @@ fn handle_reset_stream_frame(
         cslot.max_data_tx_val = new_md;
     }
     if emit_ev {
-        enqueue_srv_event(eslot, QuicServerEventKind.StreamReset, cslot.conn_id, stream_id, "", err_code);
+        let queued = enqueue_srv_event(
+            eslot, QuicServerEventKind.StreamReset, cslot.conn_id, stream_id, "", err_code,
+        );
+        if !queued {
+            let s_slot = quic_internal::ep_stream_find_or_alloc(
+                g_quic_srv_streams, c_idx, cslot.conn_id, stream_id, false,
+            );
+            if s_slot >= 0 && s_slot < g_quic_srv_streams.slots.len {
+                g_quic_srv_streams.slots[s_slot].rx.rx_reset_delivered = false;
+            }
+        }
     }
 }
 
@@ -847,7 +913,17 @@ fn handle_stop_sending_frame(
         c_idx, cslot.conn_id, stream_id,
     );
     if emit_ev {
-        enqueue_srv_event(eslot, QuicServerEventKind.StreamReset, cslot.conn_id, stream_id, "", err_code);
+        let queued = enqueue_srv_event(
+            eslot, QuicServerEventKind.StreamReset, cslot.conn_id, stream_id, "", err_code,
+        );
+        if !queued {
+            let s_slot = quic_internal::ep_stream_find_or_alloc(
+                g_quic_srv_streams, c_idx, cslot.conn_id, stream_id, false,
+            );
+            if s_slot >= 0 && s_slot < g_quic_srv_streams.slots.len {
+                g_quic_srv_streams.slots[s_slot].tx.tx_stop_notified = false;
+            }
+        }
     }
 }
 
@@ -1044,8 +1120,9 @@ fn close_conn_with_error(
         );
     }
     if !cslot.close_event_emitted {
-        cslot.close_event_emitted = true;
-        enqueue_srv_event(eslot, QuicServerEventKind.ConnectionClosed, cslot.conn_id, 0, "", err_code);
+        cslot.close_event_emitted = enqueue_srv_event(
+            eslot, QuicServerEventKind.ConnectionClosed, cslot.conn_id, 0, "", err_code,
+        );
     }
 }
 
@@ -1137,9 +1214,10 @@ fn on_tls_handshake_established(eslot: QuicSrvEndpointSlot&, cslot: QuicSrvConnS
         }
     }
     if !cslot.hs_complete_emitted {
-        cslot.hs_complete_emitted = true;
         let sni = tls::quic_tls_server_client_sni(cslot.tls_srv);
-        enqueue_srv_event(eslot, QuicServerEventKind.HandshakeComplete, cslot.conn_id, 0, sni[..], 0);
+        cslot.hs_complete_emitted = enqueue_srv_event(
+            eslot, QuicServerEventKind.HandshakeComplete, cslot.conn_id, 0, sni[..], 0,
+        );
     }
 }
 
@@ -1167,9 +1245,10 @@ fn apply_tls_status(
     if st == tls::QuicTlsStatus.NeedSniCredentials {
         cslot.need_sni_creds = true;
         if !cslot.sni_event_emitted {
-            cslot.sni_event_emitted = true;
             let sni = tls::quic_tls_server_client_sni(cslot.tls_srv);
-            enqueue_srv_event(eslot, QuicServerEventKind.NeedSniCredentials, cslot.conn_id, 0, sni[..], 0);
+            cslot.sni_event_emitted = enqueue_srv_event(
+                eslot, QuicServerEventKind.NeedSniCredentials, cslot.conn_id, 0, sni[..], 0,
+            );
         }
         return true;
     }
@@ -2325,6 +2404,21 @@ inline fn process_closing_conn_timeout(cslot: QuicSrvConnSlot&, c_idx: i64, now_
     }
 }
 
+fn retry_srv_deferred_events(eslot: QuicSrvEndpointSlot&, cslot: QuicSrvConnSlot&) {
+    if cslot.need_sni_creds && !cslot.sni_event_emitted {
+        let sni = tls::quic_tls_server_client_sni(cslot.tls_srv);
+        cslot.sni_event_emitted = enqueue_srv_event(
+            eslot, QuicServerEventKind.NeedSniCredentials, cslot.conn_id, 0, sni[..], 0,
+        );
+    }
+    if cslot.conn.state == QuicConnState.Established && !cslot.hs_complete_emitted {
+        let sni = tls::quic_tls_server_client_sni(cslot.tls_srv);
+        cslot.hs_complete_emitted = enqueue_srv_event(
+            eslot, QuicServerEventKind.HandshakeComplete, cslot.conn_id, 0, sni[..], 0,
+        );
+    }
+}
+
 fn process_conn_timeout(eslot: QuicSrvEndpointSlot&, c_idx: i64, now_ns: u64) {
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return; }
     let cslot .= g_quic_srv_conns[c_idx];
@@ -2340,12 +2434,14 @@ fn process_conn_timeout(eslot: QuicSrvEndpointSlot&, c_idx: i64, now_ns: u64) {
     if idle_dl > 0 && now_ns >= idle_dl {
         // RFC 9000 Section 10.1: Idle Timeout - Silently close and discard connection state.
         if !cslot.close_event_emitted {
-            cslot.close_event_emitted = true;
-            enqueue_srv_event(eslot, QuicServerEventKind.ConnectionClosed, cslot.conn_id, 0, "", 0);
+            cslot.close_event_emitted = enqueue_srv_event(
+                eslot, QuicServerEventKind.ConnectionClosed, cslot.conn_id, 0, "", 0,
+            );
         }
         zeroize_and_free_conn_slot(c_idx);
         return;
     }
+    retry_srv_deferred_events(eslot, cslot);
     let now_us, _ = core::div_rem_u64(now_ns, 1000);
     discard_expired_prev_keys(cslot.conn, now_us);
     on_search_timer(cslot.conn.dplpmtud, now_us / 1000);

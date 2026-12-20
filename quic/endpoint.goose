@@ -401,28 +401,83 @@ fn clear_ep_event_queue(eslot: QuicEpEndpointSlot&) {
     eslot.pending_events = 0;
 }
 
-// Defense(quic-event-fairness): Reclaims the oldest queued event from another active endpoint
-// strictly heavier than `eslot` when the global pool is full so unpolled endpoints cannot starve
-// active endpoints even when multiple endpoints each hit QUIC_EP_MAX_EP_EVENTS.
+inline fn is_ep_event_reclaimable(kind: QuicEndpointEventKind) -> bool {
+    return kind == QuicEndpointEventKind.ConnectionClosed
+        || kind == QuicEndpointEventKind.DatagramReceived
+        || kind == QuicEndpointEventKind.ObservedAddress
+        || kind == QuicEndpointEventKind.NatAddAddress
+        || kind == QuicEndpointEventKind.NatReachOut
+        || kind == QuicEndpointEventKind.NatRemoveAddress
+        || kind == QuicEndpointEventKind.PathMigrated
+        || kind == QuicEndpointEventKind.PathOpened
+        || kind == QuicEndpointEventKind.PathStatusChanged
+        || kind == QuicEndpointEventKind.PathAbandoned;
+}
+
+fn has_reclaimable_ep_event(cand: const QuicEpEndpointSlot&) -> bool {
+    var cur = cand.ev_head;
+    var steps: i64 = 0;
+    let ev_len = g_quic_ep_events.len;
+    while cur >= 0 && cur < ev_len && steps < QUIC_EP_MAX_GLOBAL_EVENTS {
+        let node .= g_quic_ep_events[cur];
+        if is_ep_event_reclaimable(node.kind) {
+            return true;
+        }
+        cur = node.next_idx;
+        steps += 1;
+    }
+    return false;
+}
+
+fn unlink_oldest_reclaimable_ep_event(victim: QuicEpEndpointSlot&) -> i64 {
+    var prev: i64 = -1;
+    var cur = victim.ev_head;
+    var steps: i64 = 0;
+    let ev_len = g_quic_ep_events.len;
+    while cur >= 0 && cur < ev_len && steps < QUIC_EP_MAX_GLOBAL_EVENTS {
+        let node .= g_quic_ep_events[cur];
+        let nxt = node.next_idx;
+        if is_ep_event_reclaimable(node.kind) {
+            if prev >= 0 && prev < ev_len {
+                g_quic_ep_events[prev].next_idx = nxt;
+            } else {
+                victim.ev_head = nxt;
+            }
+            if victim.ev_tail == cur {
+                victim.ev_tail = prev;
+            }
+            g_quic_ep_events[cur].next_idx = -1;
+            return cur;
+        }
+        prev = cur;
+        cur = nxt;
+        steps += 1;
+    }
+    return -1;
+}
+
+// Defense(quic-event-fairness): Reclaims only the oldest droppable event from another active
+// endpoint strictly heavier than `eslot` when the global pool is full, preserving queued
+// NeedCredentials, HandshakeComplete, StreamReadable, and StreamReset events intact.
 fn reclaim_ep_event_from_heaviest(eslot: const QuicEpEndpointSlot&) -> i64 {
     var victim_idx: i64 = -1;
     var best = eslot.pending_events;
     for i in g_quic_ep_endpoints.len {
         let cand .= g_quic_ep_endpoints[i];
         if cand.active && cand.generation != eslot.generation
-            && cand.ev_head >= 0 && cand.pending_events > best {
+            && cand.ev_head >= 0 && cand.pending_events > best
+            && has_reclaimable_ep_event(cand) {
             best = cand.pending_events;
             victim_idx = i;
         }
     }
     guard victim_idx >= 0 && victim_idx < g_quic_ep_endpoints.len else { return -1; }
     let victim .= g_quic_ep_endpoints[victim_idx];
-    let ev_idx = core::fifo_pop(g_quic_ep_events, victim.ev_head, victim.ev_tail);
+    let ev_idx = unlink_oldest_reclaimable_ep_event(victim);
     guard ev_idx >= 0 && ev_idx < g_quic_ep_events.len else { return -1; }
     victim.pending_events = core::sub_sat_u32(victim.pending_events, 1);
     let node = g_quic_ep_events[ev_idx];
     release_ep_addr_event_slot(victim, victim_idx, node);
-    complete_ep_stream_reset_on_poll(victim, victim_idx, node);
     guard ev_idx >= 0 && ev_idx < g_quic_ep_events.len else { return -1; }
     g_quic_ep_events[ev_idx] = QuicEpEventNode { active: true, .. };
     return ev_idx;
@@ -445,10 +500,10 @@ fn enqueue_ep_event(
     error_code:    u64,
     has_tls_alert: bool,
     tls_alert:     tls::Alert,
-) {
-    guard eslot.pending_events < QUIC_EP_MAX_EP_EVENTS else { return; }
+) -> bool {
+    guard eslot.pending_events < QUIC_EP_MAX_EP_EVENTS else { return false; }
     let ev_idx = acquire_ep_event_node(eslot);
-    guard ev_idx >= 0 && ev_idx < g_quic_ep_events.len else { return; }
+    guard ev_idx >= 0 && ev_idx < g_quic_ep_events.len else { return false; }
     let node .= g_quic_ep_events[ev_idx];
     node.kind = kind;
     node.conn_id = conn_id;
@@ -460,6 +515,7 @@ fn enqueue_ep_event(
     quic_internal::quic_try_set_capped(node.sni, sni);
     eslot.pending_events = core::add_sat_u32(eslot.pending_events, 1);
     core::fifo_push(g_quic_ep_events, eslot.ev_head, eslot.ev_tail, ev_idx);
+    return true;
 }
 
 fn enqueue_ep_dgram_event(
@@ -845,8 +901,7 @@ fn close_ep_conn_with_error(
         );
     }
     if !cslot.close_event_emitted {
-        cslot.close_event_emitted = true;
-        enqueue_ep_event(
+        cslot.close_event_emitted = enqueue_ep_event(
             eslot, QuicEndpointEventKind.ConnectionClosed, cslot.conn_id, 0, "",
             cslot.conn.role == QuicRole.Client, err_code, cslot.has_tls_alert, cslot.tls_alert,
         );
@@ -1083,12 +1138,11 @@ fn on_ep_tls_handshake_established(eslot: QuicEpEndpointSlot&, cslot: QuicEpConn
     }
     provision_ep_mp_local_cids(eslot, cslot);
     if !cslot.hs_complete_emitted {
-        cslot.hs_complete_emitted = true;
         var sni: u8[..255] = [];
         if !is_client {
             sni = tls::quic_tls_server_client_sni(cslot.tls_srv);
         }
-        enqueue_ep_event(
+        cslot.hs_complete_emitted = enqueue_ep_event(
             eslot, QuicEndpointEventKind.HandshakeComplete, cslot.conn_id, 0, sni[..],
             is_client, 0, false, tls::Alert.InternalError,
         );
@@ -1119,9 +1173,8 @@ fn apply_ep_tls_status(
     if st == tls::QuicTlsStatus.NeedSniCredentials {
         cslot.need_creds = true;
         if !cslot.creds_event_emitted {
-            cslot.creds_event_emitted = true;
             let sni = tls::quic_tls_server_client_sni(cslot.tls_srv);
-            enqueue_ep_event(
+            cslot.creds_event_emitted = enqueue_ep_event(
                 eslot, QuicEndpointEventKind.NeedCredentials, cslot.conn_id, 0, sni[..],
                 false, 0, false, tls::Alert.InternalError,
             );
@@ -1322,10 +1375,18 @@ fn handle_ep_reset_stream(
         cslot.max_data_tx_val = new_md;
     }
     if emit_ev {
-        enqueue_ep_event(
+        let queued = enqueue_ep_event(
             eslot, QuicEndpointEventKind.StreamReset, cslot.conn_id, stream_id, "",
             cslot.conn.role == QuicRole.Client, err_code, false, tls::Alert.InternalError,
         );
+        if !queued {
+            let s_slot = quic_internal::ep_stream_find_or_alloc(
+                g_quic_ep_streams, c_idx, cslot.conn_id, stream_id, false,
+            );
+            if s_slot >= 0 && s_slot < g_quic_ep_streams.slots.len {
+                g_quic_ep_streams.slots[s_slot].rx.rx_reset_delivered = false;
+            }
+        }
     }
 }
 
@@ -1340,10 +1401,18 @@ fn handle_ep_stop_sending(
         c_idx, cslot.conn_id, stream_id,
     );
     if emit_ev {
-        enqueue_ep_event(
+        let queued = enqueue_ep_event(
             eslot, QuicEndpointEventKind.StreamReset, cslot.conn_id, stream_id, "",
             cslot.conn.role == QuicRole.Client, err_code, false, tls::Alert.InternalError,
         );
+        if !queued {
+            let s_slot = quic_internal::ep_stream_find_or_alloc(
+                g_quic_ep_streams, c_idx, cslot.conn_id, stream_id, false,
+            );
+            if s_slot >= 0 && s_slot < g_quic_ep_streams.slots.len {
+                g_quic_ep_streams.slots[s_slot].tx.tx_stop_notified = false;
+            }
+        }
     }
 }
 fn handle_ep_retire_cid(
@@ -1389,10 +1458,18 @@ fn handle_ep_stream_frame(
         return false;
     }
     if emit_r {
-        enqueue_ep_event(
+        let queued = enqueue_ep_event(
             eslot, QuicEndpointEventKind.StreamReadable, cslot.conn_id, frame.stream_id, "",
             cslot.conn.role == QuicRole.Client, 0, false, tls::Alert.InternalError,
         );
+        if !queued {
+            let s_slot = quic_internal::ep_stream_find_or_alloc(
+                g_quic_ep_streams, c_idx, cslot.conn_id, frame.stream_id, false,
+            );
+            if s_slot >= 0 && s_slot < g_quic_ep_streams.slots.len {
+                g_quic_ep_streams.slots[s_slot].rx.rx_readable_queued = false;
+            }
+        }
     }
     maybe_queue_ep_max_data(cslot);
     return true;
@@ -4500,6 +4577,27 @@ fn process_ep_mp_timeouts(eslot: QuicEpEndpointSlot&, cslot: QuicEpConnSlot&, no
     }
 }
 
+fn retry_ep_deferred_events(eslot: QuicEpEndpointSlot&, cslot: QuicEpConnSlot&) {
+    if cslot.need_creds && !cslot.creds_event_emitted {
+        let sni = tls::quic_tls_server_client_sni(cslot.tls_srv);
+        cslot.creds_event_emitted = enqueue_ep_event(
+            eslot, QuicEndpointEventKind.NeedCredentials, cslot.conn_id, 0, sni[..],
+            false, 0, false, tls::Alert.InternalError,
+        );
+    }
+    if cslot.conn.state == QuicConnState.Established && !cslot.hs_complete_emitted {
+        let is_client = cslot.conn.role == QuicRole.Client;
+        var sni: u8[..255] = [];
+        if !is_client {
+            sni = tls::quic_tls_server_client_sni(cslot.tls_srv);
+        }
+        cslot.hs_complete_emitted = enqueue_ep_event(
+            eslot, QuicEndpointEventKind.HandshakeComplete, cslot.conn_id, 0, sni[..],
+            is_client, 0, false, tls::Alert.InternalError,
+        );
+    }
+}
+
 fn process_ep_conn_timeout(eslot: QuicEpEndpointSlot&, c_idx: i64, now_ns: u64) {
     guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return; }
     let cslot .= g_quic_ep_conns[c_idx];
@@ -4514,8 +4612,7 @@ fn process_ep_conn_timeout(eslot: QuicEpEndpointSlot&, c_idx: i64, now_ns: u64) 
     );
     if idle_dl > 0 && now_ns >= idle_dl {
         if !cslot.close_event_emitted {
-            cslot.close_event_emitted = true;
-            enqueue_ep_event(
+            cslot.close_event_emitted = enqueue_ep_event(
                 eslot, QuicEndpointEventKind.ConnectionClosed, cslot.conn_id, 0, "",
                 cslot.conn.role == QuicRole.Client, 0, false, tls::Alert.InternalError,
             );
@@ -4523,6 +4620,7 @@ fn process_ep_conn_timeout(eslot: QuicEpEndpointSlot&, c_idx: i64, now_ns: u64) 
         zeroize_and_free_ep_conn_slot(c_idx);
         return;
     }
+    retry_ep_deferred_events(eslot, cslot);
     let is_srv = cslot.conn.role == QuicRole.Server;
     let now_us, _ = core::div_rem_u64(now_ns, 1000);
     discard_expired_prev_keys(cslot.conn, now_us);

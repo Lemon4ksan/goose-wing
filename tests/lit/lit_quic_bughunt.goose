@@ -301,7 +301,7 @@ fn test_event_queue_fairness() {
     defer quic::quic_endpoint_close(ep_e);
 
     for i in 1200 {
-        quic::enqueue_ep_event(
+        let _ = quic::enqueue_ep_event(
             quic::g_quic_ep_endpoints[ep_a.slot_idx],
             quic::QuicEndpointEventKind.ConnectionClosed,
             (i + 1) as u64, 0, "", false, 0, false, tls::Alert.InternalError,
@@ -311,27 +311,27 @@ fn test_event_queue_fairness() {
 
     // Fill the remaining global pool across ep_c, ep_d, ep_e (4 * 1024 == 4096).
     for i in 1024 {
-        quic::enqueue_ep_event(
+        assert(quic::enqueue_ep_event(
             quic::g_quic_ep_endpoints[ep_c.slot_idx],
             quic::QuicEndpointEventKind.ConnectionClosed,
             (i + 1) as u64, 0, "", false, 0, false, tls::Alert.InternalError,
-        );
-        quic::enqueue_ep_event(
+        ));
+        assert(quic::enqueue_ep_event(
             quic::g_quic_ep_endpoints[ep_d.slot_idx],
             quic::QuicEndpointEventKind.ConnectionClosed,
             (i + 1) as u64, 0, "", false, 0, false, tls::Alert.InternalError,
-        );
-        quic::enqueue_ep_event(
+        ));
+        assert(quic::enqueue_ep_event(
             quic::g_quic_ep_endpoints[ep_e.slot_idx],
             quic::QuicEndpointEventKind.ConnectionClosed,
             (i + 1) as u64, 0, "", false, 0, false, tls::Alert.InternalError,
-        );
+        ));
     }
-    quic::enqueue_ep_event(
+    assert(quic::enqueue_ep_event(
         quic::g_quic_ep_endpoints[ep_b.slot_idx],
         quic::QuicEndpointEventKind.HandshakeComplete,
         999, 0, "ok.example", true, 0, false, tls::Alert.InternalError,
-    );
+    ));
     var ev_b = quic::QuicEndpointEvent { .. };
     assert(quic::quic_endpoint_poll_event(ep_b, ev_b));
     assert(ev_b.kind == quic::QuicEndpointEventKind.HandshakeComplete && ev_b.conn_id == 999);
@@ -344,22 +344,160 @@ fn test_event_queue_fairness() {
     defer quic::quic_server_close(srv_b);
 
     for i in 4200 {
-        quic::enqueue_srv_event(
+        let _ = quic::enqueue_srv_event(
             quic::g_quic_srv_endpoints[srv_a.slot_idx],
             quic::QuicServerEventKind.ConnectionClosed,
             (i + 1) as u64, 0, "", 0,
         );
     }
     assert(quic::g_quic_srv_events.len == quic::QUIC_SRV_MAX_GLOBAL_EVENTS);
-    quic::enqueue_srv_event(
+    assert(quic::enqueue_srv_event(
         quic::g_quic_srv_endpoints[srv_b.slot_idx],
         quic::QuicServerEventKind.HandshakeComplete,
         888, 0, "srv.example", 0,
-    );
+    ));
     var sev_b = quic::QuicServerEvent { .. };
     assert(quic::quic_server_poll_event(srv_b, sev_b));
     assert(sev_b.kind == quic::QuicServerEventKind.HandshakeComplete && sev_b.conn_id == 888);
     assert(quic::g_quic_srv_events.len == quic::QUIC_SRV_MAX_GLOBAL_EVENTS);
+}
+
+fn fill_ep_protected_events(eslot: quic::QuicEpEndpointSlot&, conn_base: u64, count: i64) {
+    for i in count {
+        assert(quic::enqueue_ep_event(
+            eslot,
+            quic::QuicEndpointEventKind.NeedCredentials,
+            conn_base + (i as u64), 0, "prot.example", false, 0, false, tls::Alert.InternalError,
+        ));
+    }
+}
+
+fn assert_ep_head_protected_order(ep: quic::QuicEndpoint&) {
+    var ev = quic::QuicEndpointEvent { .. };
+    assert(quic::quic_endpoint_poll_event(ep, ev));
+    assert(ev.kind == quic::QuicEndpointEventKind.NeedCredentials && ev.conn_id == 101);
+    assert(quic::quic_endpoint_poll_event(ep, ev));
+    assert(ev.kind == quic::QuicEndpointEventKind.HandshakeComplete && ev.conn_id == 102);
+    assert(quic::quic_endpoint_poll_event(ep, ev));
+    assert(ev.kind == quic::QuicEndpointEventKind.StreamReadable && ev.conn_id == 103);
+    assert(quic::quic_endpoint_poll_event(ep, ev));
+    assert(ev.kind == quic::QuicEndpointEventKind.StreamReset && ev.conn_id == 104);
+}
+
+fn test_ep_event_reclaim_and_latches() {
+    let ep_cfg = quic::QuicEndpointConfig { accept_incoming: true, .. };
+    var ep_a, ok_a = quic::quic_endpoint_open(ep_cfg);
+    var ep_b, ok_b = quic::quic_endpoint_open(ep_cfg);
+    var ep_c, ok_c = quic::quic_endpoint_open(ep_cfg);
+    var ep_d, ok_d = quic::quic_endpoint_open(ep_cfg);
+    var ep_e, ok_e = quic::quic_endpoint_open(ep_cfg);
+    assert(ok_a && ok_b && ok_c && ok_d && ok_e);
+    defer quic::quic_endpoint_close(ep_a);
+    defer quic::quic_endpoint_close(ep_b);
+    defer quic::quic_endpoint_close(ep_c);
+    defer quic::quic_endpoint_close(ep_d);
+    defer quic::quic_endpoint_close(ep_e);
+
+    let es_a .= quic::g_quic_ep_endpoints[ep_a.slot_idx];
+    let err_a = tls::Alert.InternalError;
+    assert(quic::enqueue_ep_event(es_a, quic::QuicEndpointEventKind.NeedCredentials, 101, 0, "a", false, 0, false, err_a));
+    assert(quic::enqueue_ep_event(es_a, quic::QuicEndpointEventKind.HandshakeComplete, 102, 0, "a", false, 0, false, err_a));
+    assert(quic::enqueue_ep_event(es_a, quic::QuicEndpointEventKind.StreamReadable, 103, 0, "", false, 0, false, err_a));
+    assert(quic::enqueue_ep_event(es_a, quic::QuicEndpointEventKind.StreamReset, 104, 4, "", false, 7, false, err_a));
+    for i in 1020 {
+        assert(quic::enqueue_ep_event(
+            es_a, quic::QuicEndpointEventKind.ConnectionClosed,
+            (2000 + i) as u64, 0, "", false, 0, false, err_a,
+        ));
+    }
+    fill_ep_protected_events(quic::g_quic_ep_endpoints[ep_c.slot_idx], 3000, 1024);
+    fill_ep_protected_events(quic::g_quic_ep_endpoints[ep_d.slot_idx], 5000, 1024);
+    fill_ep_protected_events(quic::g_quic_ep_endpoints[ep_e.slot_idx], 7000, 1024);
+
+    assert(quic::enqueue_ep_event(
+        quic::g_quic_ep_endpoints[ep_b.slot_idx], quic::QuicEndpointEventKind.HandshakeComplete,
+        9001, 0, "b.example", true, 0, false, err_a,
+    ));
+    assert_ep_head_protected_order(ep_a);
+
+    let es_c .= quic::g_quic_ep_endpoints[ep_c.slot_idx];
+    assert(!quic::enqueue_ep_event(es_c, quic::QuicEndpointEventKind.NeedCredentials, 9999, 0, "d", false, 0, false, err_a));
+    let c_idx = quic::alloc_ep_conn_slot();
+    assert(c_idx >= 0);
+    let cslot .= quic::g_quic_ep_conns[c_idx];
+    cslot = quic::QuicEpConnSlot {
+        active: true, ep_idx: ep_c.slot_idx, ep_gen: ep_c.generation, conn_id: 77010,
+        conn:   quic::new_server_connection("BHLATCH1"), need_creds: true, last_activity_ns: 1000000000, ..
+    };
+    es_c.active_conns += 1;
+    cslot.conn.flow_ctrl = quic::new_flow_control(65536, 65536);
+    cslot.conn.stream_table.max_streams_bidi = 100;
+    quic::quic_endpoint_on_timeout(ep_c, 2000000000);
+    assert(!cslot.creds_event_emitted);
+    let _, ok_st = quic::get_or_open_stream(cslot.conn.stream_table, 0);
+    assert(ok_st);
+    let sf = quic::QuicFrame { frame_type: quic::QuicFrameType.Stream, stream_id: 0, offset: 0, payload: "hi", .. };
+    assert(quic::handle_ep_stream_frame(es_c, cslot, c_idx, sf, 2000000000));
+    let s_slot = quic_internal::ep_stream_find_or_alloc(quic::g_quic_ep_streams, c_idx, 77010, 0, false);
+    assert(s_slot >= 0 && !quic::g_quic_ep_streams.slots[s_slot].rx.rx_readable_queued);
+    var ev_c = quic::QuicEndpointEvent { .. };
+    assert(quic::quic_endpoint_poll_event(ep_c, ev_c));
+    quic::quic_endpoint_on_timeout(ep_c, 2000000000);
+    assert(cslot.creds_event_emitted);
+}
+
+fn test_srv_event_reclaim_and_latches() {
+    var srv_a = quic::quic_server_open(BH_ALPN, 8, 30000);
+    var srv_b = quic::quic_server_open(BH_ALPN, 8, 30000);
+    assert(srv_a.slot_idx >= 0 && srv_b.slot_idx >= 0);
+    defer quic::quic_server_close(srv_a);
+    defer quic::quic_server_close(srv_b);
+    let ss_a .= quic::g_quic_srv_endpoints[srv_a.slot_idx];
+    assert(quic::enqueue_srv_event(ss_a, quic::QuicServerEventKind.NeedSniCredentials, 201, 0, "s.example", 0));
+    assert(quic::enqueue_srv_event(ss_a, quic::QuicServerEventKind.HandshakeComplete, 202, 0, "s.example", 0));
+    assert(quic::enqueue_srv_event(ss_a, quic::QuicServerEventKind.StreamReadable, 203, 0, "", 0));
+    assert(quic::enqueue_srv_event(ss_a, quic::QuicServerEventKind.StreamReset, 204, 4, "", 9));
+    for i in 4092 {
+        assert(quic::enqueue_srv_event(
+            ss_a, quic::QuicServerEventKind.ConnectionClosed, (3000 + i) as u64, 0, "", 0,
+        ));
+    }
+    assert(quic::enqueue_srv_event(
+        quic::g_quic_srv_endpoints[srv_b.slot_idx],
+        quic::QuicServerEventKind.HandshakeComplete, 9002, 0, "sb.example", 0,
+    ));
+    var sev = quic::QuicServerEvent { .. };
+    assert(quic::quic_server_poll_event(srv_b, sev) && sev.conn_id == 9002);
+    assert(quic::quic_server_poll_event(srv_a, sev));
+    assert(sev.kind == quic::QuicServerEventKind.NeedSniCredentials && sev.conn_id == 201);
+    assert(quic::quic_server_poll_event(srv_a, sev));
+    assert(sev.kind == quic::QuicServerEventKind.HandshakeComplete && sev.conn_id == 202);
+    assert(quic::quic_server_poll_event(srv_a, sev));
+    assert(sev.kind == quic::QuicServerEventKind.StreamReadable && sev.conn_id == 203);
+    assert(quic::quic_server_poll_event(srv_a, sev));
+    assert(sev.kind == quic::QuicServerEventKind.StreamReset && sev.conn_id == 204);
+    quic::clear_ep_event_queue(ss_a);
+    for i in 4096 {
+        assert(quic::enqueue_srv_event(
+            ss_a, quic::QuicServerEventKind.NeedSniCredentials, (9200 + i) as u64, 0, "p.example", 0,
+        ));
+    }
+    assert(!quic::enqueue_srv_event(
+        quic::g_quic_srv_endpoints[srv_b.slot_idx],
+        quic::QuicServerEventKind.HandshakeComplete, 9003, 0, "blocked.example", 0,
+    ));
+    let sc_idx = quic::g_quic_srv_conns.len;
+    quic::g_quic_srv_conns.push(quic::QuicSrvConnSlot {
+        active: true, ep_idx: srv_a.slot_idx, ep_gen: srv_a.generation, conn_id: 77011,
+        conn:   quic::new_server_connection("BHSLATCH"), need_sni_creds: true, last_activity_ns: 1000000000, ..
+    });
+    ss_a.active_conns += 1;
+    let scslot .= quic::g_quic_srv_conns[sc_idx];
+    quic::quic_server_on_timeout(srv_a, 2000000000);
+    assert(!scslot.sni_event_emitted);
+    assert(quic::quic_server_poll_event(srv_a, sev));
+    quic::quic_server_on_timeout(srv_a, 2000000000);
+    assert(scslot.sni_event_emitted);
 }
 
 fn test_crypto_zeroize_and_misc_fixes() {
@@ -488,6 +626,8 @@ fn main() {
     test_probe_path_respects_migration_disabled();
     test_ep_calc_peer_stream_limit_zero_default();
     test_event_queue_fairness();
+    test_ep_event_reclaim_and_latches();
+    test_srv_event_reclaim_and_latches();
     test_crypto_zeroize_and_misc_fixes();
     print("CHECK_QUIC_BUGHUNT_OK");
 }
