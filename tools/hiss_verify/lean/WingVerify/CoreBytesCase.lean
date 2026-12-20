@@ -1601,11 +1601,11 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
           rw [show str_a.extract p str_a.size = ra from rfl,
             show str_b.extract p str_b.size = rb from rfl,
             ← Array.forIn_toList (m := Res)]
-          refine Iff.trans (b := Except.ok (ra.zipIdx.toList.all fun q =>
+          refine Iff.trans (b := (Except.ok (ra.zipIdx.toList.all fun q =>
             if h : q.2 < rb.size then
               to_lower_ascii_byte q.1 == to_lower_ascii_byte (rb[q.2]'h)
             else
-              false) = Except.ok true) ?_ ?_
+              false) : Res Bool) = (Except.ok true : Res Bool)) ?_ ?_
           · apply Iff.of_eq; congr 1
             rw [← htail]
             congr 1

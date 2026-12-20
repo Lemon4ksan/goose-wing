@@ -1471,11 +1471,12 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
           have hoff_next : ((off + (4 : Int64)) + val64).toInt.toNat = p + 4 + valNat := by omega
           change svcParamsOk rdata ((off + (4 : Int64)) + val64).toInt.toNat key32.toInt = _
           rw [hoff_next, hkey32_toInt, ← hok_eq]
-          conv_rhs => rw [svcParamsOk]
-          rw [if_pos hp4]
-          dsimp only
-          rw [if_pos hcond]
-          dsimp only [keyNat, valNat]
+          have hok_step : svcParamsOk rdata p last_key.toInt =
+              svcParamsOk rdata (p + 4 + valNat) keyNat := by
+            rw [svcParamsOk, if_pos hp4]
+            dsimp only
+            rw [if_pos hcond]
+          exact hok_step.symm
       · have hcf : (((key32 > last_key) && (key32 < (65535 : Int32))) &&
             (((off + (4 : Int64)) + val64) <= Hiss.len rdata)) = false :=
           Bool.eq_false_iff.mpr (fun h => hcond (hstep_ok.mp h))
