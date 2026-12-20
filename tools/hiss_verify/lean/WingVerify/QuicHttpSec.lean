@@ -468,6 +468,7 @@ private theorem cbrtStep_spec (val : UInt64) (s : Int64 × Int64 × Int64)
   unfold cbrtStep
   by_cases hcond : low ≤ high
   · have hle : low.toInt ≤ high.toInt := Int64.le_iff_toInt_le.mp hcond
+    have h1_i : (1 : Int64).toInt = 1 := rfl
     have hsum : (low + high).toInt = low.toInt + high.toInt :=
       int64_add_toInt_small low high (by omega) (by omega)
     have hdiv2 := div_i64_two_ok (low + high) (by omega) (by omega)
@@ -479,7 +480,7 @@ private theorem cbrtStep_spec (val : UInt64) (s : Int64 × Int64 × Int64)
     let m : UInt64 := Hiss.cast mid
     have hm_n : m.toNat = mid.toInt.toNat := cast_i64_u64_toNat_small mid (by omega) (by omega)
     have hmax : (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 := by decide
-    have hm_max : mid.toInt.toNat ≤ 2642245 := by omega
+    have hm_max : m.toNat ≤ 2642245 := by omega
     have hsq_le : m.toNat * m.toNat ≤ 2642245 * 2642245 := Nat.mul_le_mul hm_max hm_max
     have hsq_lt : m.toNat * m.toNat < 2 ^ 64 := by
       have : 2642245 * 2642245 < 2 ^ 64 := by decide
@@ -509,8 +510,8 @@ private theorem cbrtStep_spec (val : UInt64) (s : Int64 × Int64 × Int64)
       rw [hdiv2.1]
       simp only [bind, Except.bind, pure, Except.pure, hdivM, hfit_div, decide_true, Bool.true_and]
       by_cases hcv : m * m * m ≤ val
-      · simp [hcv]
-      · simp [hcv]
+      · simp only [hcv, decide_true, ↓reduceIte]
+      · simp only [hcv, decide_false, Bool.false_eq_true, ↓reduceIte]
     simp only [hcond, ↓reduceIte]
     by_cases hcv : m * m * m ≤ val
     · refine ⟨ForInStep.yield (mid + 1, high, mid), ?_, ?_, ?_⟩
@@ -521,6 +522,8 @@ private theorem cbrtStep_spec (val : UInt64) (s : Int64 × Int64 × Int64)
           have := UInt64.le_iff_toNat_le.mp hcv
           rw [hcub_n, hm_n] at this
           exact this
+        unfold cbrtInv
+        dsimp only
         exact ⟨by omega, hhiM, by omega, by omega, by omega, by omega, hcv_n, hhi_cube⟩
       · have hmp1 : (mid + 1).toInt = mid.toInt + 1 :=
           int64_add_toInt_small mid 1 (by omega) (by omega)
@@ -538,6 +541,8 @@ private theorem cbrtStep_spec (val : UInt64) (s : Int64 × Int64 × Int64)
           rw [hcub_n, hm_n] at this
           exact this
         have hheq : ((mid - 1).toInt + 1).toNat = mid.toInt.toNat := by omega
+        unfold cbrtInv
+        dsimp only
         exact ⟨hlo1, by omega, by omega, hans1, hansM, hlans, hlo_cube, by rw [hheq]; exact hgt_n⟩
       · have hmm1 : (mid - 1).toInt = mid.toInt - 1 :=
           int64_sub_toInt_small mid 1 (by omega) (by omega)
@@ -565,17 +570,15 @@ private theorem res_forIn_loop_ind {β : Type} (init : β)
   let ps : Std.Do.PostShape := Std.Do.PostShape.except Hiss.Abort Std.Do.PostShape.pure
   let linv : Std.Do.WhileInvariant β β ps :=
     Std.Do.PostCond.noThrow fun
-      | .inl s => inv s
-      | .inr s => post s
+      | .inl s => Std.Do.SPred.pure (inv s)
+      | .inr s => Std.Do.SPred.pure (post s)
   let lvar : Std.Do.WhileVariant β ps := fun s => ULift.up (meas s)
   have htrip :
       Std.Do.Triple (Lean.Loop.forIn (m := Res) Lean.Loop.mk init f)
-        (linv.1 (Sum.inl init))
-        (fun b => linv.1 (Sum.inr b), linv.2) := by
+        (Std.Do.SPred.pure (inv init))
+        (Std.Do.PostCond.noThrow fun b => Std.Do.SPred.pure (post b)) := by
     apply Std.Do.Spec.forIn_loop (m := Res) (ps := ps) lvar linv
-    intro b
-    rw [Std.Do.Triple.iff]
-    intro hbi
+    intro b hbi
     obtain ⟨r, hr, hmatch⟩ := hstep b hbi
     rw [hr]
     dsimp only [linv, Std.Do.WhileInvariant, Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp]
@@ -587,11 +590,11 @@ private theorem res_forIn_loop_ind {β : Type} (init : β)
   cases hrun : Lean.Loop.forIn (m := Res) Lean.Loop.mk init f with
   | ok out =>
       rw [hrun] at hres
-      dsimp only [linv, Std.Do.WhileInvariant, Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp] at hres
+      dsimp only [Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp] at hres
       exact ⟨out, rfl, hres⟩
   | error e =>
       rw [hrun] at hres
-      dsimp only [linv, Std.Do.WhileInvariant, Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp] at hres
+      dsimp only [Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp] at hres
       exact hres.elim
 
 theorem int_cbrt_exact (val : UInt64) :
