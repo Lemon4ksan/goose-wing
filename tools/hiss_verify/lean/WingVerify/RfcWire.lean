@@ -1664,4 +1664,818 @@ theorem wire_hpack_make_response_pseudo_iff (status : Int32) :
     refine ⟨⟨Int32.le_iff_toInt_le.mpr (by omega), Int32.le_iff_toInt_le.mpr (by omega)⟩, ?_⟩
     intro heq; exact hne (by rw [heq, h101])
 
+-- ---- RFC 9114 / 9000: stream filters, 4/8-byte varints & cursor rollback ---
+
+theorem h3_control_stream_allowed_iff (ft : UInt64) :
+    is_allowed_on_control_stream ft = true ↔
+      ft ≤ QUIC_VARINT_MAX ∧ is_h2_reserved_frame_in_h3 ft = false ∧
+      ft ≠ H3_FRAME_DATA ∧ ft ≠ H3_FRAME_HEADERS ∧ ft ≠ H3_FRAME_PUSH_PROMISE := by
+  unfold is_allowed_on_control_stream
+  dsimp only [Id.run, pure, Pure.pure]
+  by_cases hpre : ((ft <= QUIC_VARINT_MAX) && !(is_h2_reserved_frame_in_h3 ft)) = true
+  · have hpre' : ft ≤ QUIC_VARINT_MAX ∧ is_h2_reserved_frame_in_h3 ft = false := by
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hpre
+      exact ⟨hpre.1, by cases hb : is_h2_reserved_frame_in_h3 ft <;> simp_all⟩
+    simp only [hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+      Bool.and_eq_true, bne_iff_ne]
+    exact ⟨fun ⟨⟨h1, h2⟩, h3⟩ => ⟨hpre'.1, hpre'.2, h1, h2, h3⟩,
+      fun ⟨_, _, h1, h2, h3⟩ => ⟨⟨h1, h2⟩, h3⟩⟩
+  · have hpre_f : ((ft <= QUIC_VARINT_MAX) && !(is_h2_reserved_frame_in_h3 ft)) = false :=
+      Bool.eq_false_iff.mpr hpre
+    simp only [hpre_f, Bool.not_false, ↓reduceIte, Bool.false_eq_true, false_iff]
+    intro ⟨hle, hnr, _⟩
+    exact hpre (by simp [hle, hnr])
+
+theorem h3_request_stream_allowed_iff (ft : UInt64) :
+    is_allowed_on_request_stream ft = true ↔
+      ft ≤ QUIC_VARINT_MAX ∧ is_h2_reserved_frame_in_h3 ft = false ∧
+      ft ≠ H3_FRAME_SETTINGS ∧ ft ≠ H3_FRAME_GOAWAY ∧
+      ft ≠ H3_FRAME_CANCEL_PUSH ∧ ft ≠ H3_FRAME_MAX_PUSH_ID ∧
+      ft ≠ H3_FRAME_ORIGIN ∧ ft ≠ H3_FRAME_PRIORITY_UPDATE_REQUEST ∧
+      ft ≠ H3_FRAME_PRIORITY_UPDATE_PUSH := by
+  unfold is_allowed_on_request_stream
+  dsimp only [Id.run, pure, Pure.pure]
+  by_cases hpre : ((ft <= QUIC_VARINT_MAX) && !(is_h2_reserved_frame_in_h3 ft)) = true
+  · have hpre' : ft ≤ QUIC_VARINT_MAX ∧ is_h2_reserved_frame_in_h3 ft = false := by
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hpre
+      exact ⟨hpre.1, by cases hb : is_h2_reserved_frame_in_h3 ft <;> simp_all⟩
+    simp only [hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · rename_i hbad
+      simp only [Bool.or_eq_true, beq_iff_eq] at hbad
+      simp only [Bool.false_eq_true, false_iff]
+      intro ⟨_, _, h1, h2, h3, h4, h5, h6, h7⟩
+      rcases hbad with (((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl
+      · exact h1 rfl
+      · exact h2 rfl
+      · exact h3 rfl
+      · exact h4 rfl
+      · exact h5 rfl
+      · exact h6 rfl
+      · exact h7 rfl
+    · rename_i hok
+      simp only [true_iff]
+      refine ⟨hpre'.1, hpre'.2, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+        (intro heq; apply hok; simp [heq])
+  · have hpre_f : ((ft <= QUIC_VARINT_MAX) && !(is_h2_reserved_frame_in_h3 ft)) = false :=
+      Bool.eq_false_iff.mpr hpre
+    simp only [hpre_f, Bool.not_false, ↓reduceIte, Bool.false_eq_true, false_iff]
+    intro ⟨hle, hnr, _⟩
+    exact hpre (by simp [hle, hnr])
+
+private theorem shl8_or_u8_lt (v : UInt64) (b : UInt8) (k : Nat)
+    (hk : k + 8 ≤ 64) (hv : v.toNat < 2 ^ k) :
+    ((Hiss.shl v 8) ||| (Hiss.cast b : UInt64)).toNat < 2 ^ (k + 8) := by
+  have hb_lt : (Hiss.cast b : UInt64).toNat < 2 ^ 8 := by
+    rw [cast_u8_u64_eq]
+    change (b.toBitVec.setWidth 64).toNat < 2 ^ 8
+    rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by have := b.toBitVec.isLt; omega)]
+    exact b.toBitVec.isLt
+  have hmul : v.toNat * 2 ^ 8 < 2 ^ (k + 8) := by
+    rw [Nat.pow_add]
+    exact Nat.mul_lt_mul_of_pos_right hv (by decide)
+  have hlt64 : 2 ^ (k + 8) ≤ 2 ^ 64 := Nat.pow_le_pow_right (by omega) hk
+  have hsh_lt : (Hiss.shl v 8).toNat < 2 ^ (k + 8) := by
+    rw [shl_u64_nat_eq, show UInt64.ofNat (8 % 64) = 8 from rfl,
+      UInt64.toNat_shiftLeft, show (8 : UInt64).toNat = 8 from rfl,
+      Nat.mod_eq_of_lt (by omega : 8 < 64), Nat.shiftLeft_eq,
+      Nat.mod_eq_of_lt (by omega)]
+    exact hmul
+  have hb_le : (Hiss.cast b : UInt64).toNat < 2 ^ (k + 8) :=
+    Nat.lt_of_lt_of_le hb_lt (Nat.pow_le_pow_right (by omega) (by omega))
+  rw [UInt64.toNat_or]
+  exact Nat.or_lt_two_pow hsh_lt hb_le
+
+theorem varint_read_4_bound (src : Array UInt8) (idx : Int64) (first : UInt8)
+    (h0 : 0 ≤ idx.toInt) (hhi : idx.toInt ≤ (src.size : Int)) (hsz : src.size < 2 ^ 63) :
+    ∃ v, varint_read_4 src idx first = .ok v ∧ v.toNat < 2 ^ 30 := by
+  have hli : (Hiss.len src).toInt = (src.size : Int) := int64_toInt_ofNat_lt hsz
+  have hpre : ((idx < 0) || (idx > Hiss.len src)) = false := by
+    simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not]
+    exact ⟨fun h => absurd (Int64.lt_iff_toInt_lt.mp h) (by change ¬(idx.toInt < 0); omega),
+      fun h => absurd (Int64.lt_iff_toInt_lt.mp h) (by omega)⟩
+  have hsl : Hiss.slice src idx (Hiss.len src) = .ok (src.extract idx.toInt.toNat src.size) := by
+    rw [slice_of_bounds src idx (Hiss.len src) h0 (by omega) (by omega)]
+    simp [hli]
+  let tail := src.extract idx.toInt.toNat src.size
+  have hts : tail.size ≤ src.size := by simp [tail]
+  have htl : (Hiss.len tail).toInt = (tail.size : Int) := int64_toInt_ofNat_lt (by omega)
+  unfold varint_read_4
+  simp only [hpre, Bool.false_eq_true, ↓reduceIte, hsl, bind, Except.bind, pure, Except.pure]
+  by_cases ht : tail.size < 4
+  · have ht_lt : Hiss.len tail < 4 :=
+      Int64.lt_iff_toInt_lt.mpr (by rw [htl]; change (tail.size : Int) < 4; omega)
+    refine ⟨0, ?_, by decide⟩
+    change (if Hiss.len tail < 4 then Except.ok 0 else _) = _
+    rw [ite_eq_left ht_lt]
+  · have hge4 : 4 ≤ tail.size := by omega
+    have ht_nlt : ¬(Hiss.len tail < 4) := fun h => by
+      have := Int64.lt_iff_toInt_lt.mp h
+      rw [htl] at this; change (tail.size : Int) < 4 at this; omega
+    obtain ⟨v1, hv1_eq, hv1_lt⟩ :=
+      varint_read_2_bound tail 0 first (by decide) (by change (0 : Int) ≤ _; omega) (by omega)
+    have hg2 : Hiss.get tail 2 = .ok (tail[2]'(by omega)) :=
+      get_of_bounds tail 2 (by decide) (by change 2 < tail.size; omega)
+    have hg3 : Hiss.get tail 3 = .ok (tail[3]'(by omega)) :=
+      get_of_bounds tail 3 (by decide) (by change 3 < tail.size; omega)
+    let v2 := (Hiss.shl v1 8) ||| (Hiss.cast (tail[2]'(by omega)) : UInt64)
+    let v3 := (Hiss.shl v2 8) ||| (Hiss.cast (tail[3]'(by omega)) : UInt64)
+    refine ⟨v3, ?_, ?_⟩
+    · change (if Hiss.len tail < 4 then Except.ok 0 else _) = _
+      rw [ite_eq_right ht_nlt, hv1_eq]
+      dsimp only [bind, Except.bind]
+      rw [hg2]
+      dsimp only [bind, Except.bind]
+      rw [hg3]
+    · have hv2_lt : v2.toNat < 2 ^ 22 := shl8_or_u8_lt v1 _ 14 (by omega) hv1_lt
+      exact shl8_or_u8_lt v2 _ 22 (by omega) hv2_lt
+
+theorem varint_read_8_bound (src : Array UInt8) (idx : Int64) (first : UInt8)
+    (h0 : 0 ≤ idx.toInt) (hhi : idx.toInt ≤ (src.size : Int)) (hsz : src.size < 2 ^ 63) :
+    ∃ v, varint_read_8 src idx first = .ok v ∧ v.toNat < 2 ^ 62 := by
+  have hli : (Hiss.len src).toInt = (src.size : Int) := int64_toInt_ofNat_lt hsz
+  have hpre : ((idx < 0) || (idx > Hiss.len src)) = false := by
+    simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not]
+    exact ⟨fun h => absurd (Int64.lt_iff_toInt_lt.mp h) (by change ¬(idx.toInt < 0); omega),
+      fun h => absurd (Int64.lt_iff_toInt_lt.mp h) (by omega)⟩
+  have hsl : Hiss.slice src idx (Hiss.len src) = .ok (src.extract idx.toInt.toNat src.size) := by
+    rw [slice_of_bounds src idx (Hiss.len src) h0 (by omega) (by omega)]
+    simp [hli]
+  let tail := src.extract idx.toInt.toNat src.size
+  have hts : tail.size ≤ src.size := by simp [tail]
+  have htl : (Hiss.len tail).toInt = (tail.size : Int) := int64_toInt_ofNat_lt (by omega)
+  unfold varint_read_8
+  simp only [hpre, Bool.false_eq_true, ↓reduceIte, hsl, bind, Except.bind, pure, Except.pure]
+  by_cases ht : tail.size < 8
+  · have ht_lt : Hiss.len tail < 8 :=
+      Int64.lt_iff_toInt_lt.mpr (by rw [htl]; change (tail.size : Int) < 8; omega)
+    refine ⟨0, ?_, by decide⟩
+    change (if Hiss.len tail < 8 then Except.ok 0 else _) = _
+    rw [ite_eq_left ht_lt]
+  · have hge8 : 8 ≤ tail.size := by omega
+    have ht_nlt : ¬(Hiss.len tail < 8) := fun h => by
+      have := Int64.lt_iff_toInt_lt.mp h
+      rw [htl] at this; change (tail.size : Int) < 8 at this; omega
+    obtain ⟨v3, hv3_eq, hv3_lt⟩ :=
+      varint_read_4_bound tail 0 first (by decide) (by change (0 : Int) ≤ _; omega) (by omega)
+    have hg4 : Hiss.get tail 4 = .ok (tail[4]'(by omega)) :=
+      get_of_bounds tail 4 (by decide) (by change 4 < tail.size; omega)
+    have hg5 : Hiss.get tail 5 = .ok (tail[5]'(by omega)) :=
+      get_of_bounds tail 5 (by decide) (by change 5 < tail.size; omega)
+    have hg6 : Hiss.get tail 6 = .ok (tail[6]'(by omega)) :=
+      get_of_bounds tail 6 (by decide) (by change 6 < tail.size; omega)
+    have hg7 : Hiss.get tail 7 = .ok (tail[7]'(by omega)) :=
+      get_of_bounds tail 7 (by decide) (by change 7 < tail.size; omega)
+    let v4 := (Hiss.shl v3 8) ||| (Hiss.cast (tail[4]'(by omega)) : UInt64)
+    let v5 := (Hiss.shl v4 8) ||| (Hiss.cast (tail[5]'(by omega)) : UInt64)
+    let v6 := (Hiss.shl v5 8) ||| (Hiss.cast (tail[6]'(by omega)) : UInt64)
+    let v7 := (Hiss.shl v6 8) ||| (Hiss.cast (tail[7]'(by omega)) : UInt64)
+    refine ⟨v7, ?_, ?_⟩
+    · change (if Hiss.len tail < 8 then Except.ok 0 else _) = _
+      rw [ite_eq_right ht_nlt, hv3_eq]
+      dsimp only [bind, Except.bind]
+      rw [hg4]
+      dsimp only [bind, Except.bind]
+      rw [hg5]
+      dsimp only [bind, Except.bind]
+      rw [hg6]
+      dsimp only [bind, Except.bind]
+      rw [hg7]
+    · have hv4_lt : v4.toNat < 2 ^ 38 := shl8_or_u8_lt v3 _ 30 (by omega) hv3_lt
+      have hv5_lt : v5.toNat < 2 ^ 46 := shl8_or_u8_lt v4 _ 38 (by omega) hv4_lt
+      have hv6_lt : v6.toNat < 2 ^ 54 := shl8_or_u8_lt v5 _ 46 (by omega) hv5_lt
+      exact shl8_or_u8_lt v6 _ 54 (by omega) hv6_lt
+
+theorem decode_varint_cursor_total_and_bounds (src : Array UInt8) (pos : Int64)
+    (hsz : src.size + 8 < 2 ^ 63) :
+    ∃ val ok next_idx,
+      decode_varint_cursor src pos = .ok (val, ok, next_idx) ∧
+      (ok = false → val = 0 ∧ next_idx = pos) ∧
+      (ok = true →
+        0 ≤ pos.toInt ∧ pos.toInt < (src.size : Int) ∧
+        next_idx.toInt ≤ (src.size : Int) ∧
+        pos.toInt < next_idx.toInt ∧
+        ∃ hp : pos.toInt.toNat < src.size,
+          next_idx.toInt = pos.toInt + (quic_varint_len (src[pos.toInt.toNat]'hp)).toNat ∧
+          val ≤ QUIC_VARINT_MAX) := by
+  have hli : (Hiss.len src).toInt = (src.size : Int) := int64_toInt_ofNat_lt (by omega)
+  by_cases hpos : ((pos >= 0) && (pos < Hiss.len src)) = true
+  · have hbounds : 0 ≤ pos.toInt ∧ pos.toInt < (src.size : Int) := by
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hpos
+      have h0 : (0 : Int) ≤ pos.toInt := Int64.le_iff_toInt_le.mp hpos.1
+      have h1 : pos.toInt < (Hiss.len src).toInt := Int64.lt_iff_toInt_lt.mp hpos.2
+      exact ⟨h0, by omega⟩
+    have hp : pos.toInt.toNat < src.size := by omega
+    let first := src[pos.toInt.toNat]'hp
+    have hget : Hiss.get src pos = .ok first := get_of_bounds src pos hbounds.1 hp
+    have hqmax : QUIC_VARINT_MAX.toNat = 2 ^ 62 - 1 := by decide
+    have hp64 : ((2 ^ 64 : Nat) : Int) = 18446744073709551616 := rfl
+    unfold decode_varint_cursor
+    simp only [hpos, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hget,
+      bind, Except.bind, pure, Except.pure]
+    rcases quic_varint_len_valid_values first with hv | hv | hv | hv
+    · have hcast1 : (Hiss.cast (1 : UInt8) : Int64) = 1 := by decide
+      have hnext_ti : (pos + 1).toInt = pos.toInt + 1 := by
+        rw [Int64.toInt_add, show (1 : Int64).toInt = 1 from rfl]
+        unfold Int.bmod; dsimp only; rw [hp64]
+        rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+      rw [hv, hcast1]
+      have hle_ok : (pos + 1) <= Hiss.len src := Int64.le_iff_toInt_le.mpr (by omega)
+      have hv1_lt : (Hiss.cast (first &&& 0x3F) : UInt64) ≤ QUIC_VARINT_MAX := by
+        apply UInt64.le_iff_toNat_le.mpr
+        rw [cast_u8_u64_eq, hqmax]
+        change ((first &&& 0x3F).toBitVec.setWidth 64).toNat ≤ 2 ^ 62 - 1
+        rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by have := (first &&& 0x3F).toBitVec.isLt; omega)]
+        change first.toNat &&& 63 ≤ 2 ^ 62 - 1
+        rw [Nat.and_two_pow_sub_one_eq_mod _ 6]
+        have := Nat.mod_lt first.toNat (by omega : 0 < 64)
+        omega
+      refine ⟨Hiss.cast (first &&& 0x3F), true, pos + 1, ?_,
+        (fun h => by cases h), (fun _ => ⟨hbounds.1, hbounds.2, by omega, by omega, hp, ?_, hv1_lt⟩)⟩
+      · simp only [hle_ok, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+          beq_self_eq_true]
+      · rw [show quic_varint_len (src[pos.toInt.toNat]'hp) = 1 from hv]; simpa using hnext_ti
+    · have hcast2 : (Hiss.cast (2 : UInt8) : Int64) = 2 := by decide
+      have hnext_ti : (pos + 2).toInt = pos.toInt + 2 := by
+        rw [Int64.toInt_add, show (2 : Int64).toInt = 2 from rfl]
+        unfold Int.bmod; dsimp only; rw [hp64]
+        rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+      rw [hv, hcast2]
+      by_cases hle_ok : (pos + 2) <= Hiss.len src
+      · have hle_n : (pos + 2).toInt ≤ (src.size : Int) := by
+          have := Int64.le_iff_toInt_le.mp hle_ok; omega
+        obtain ⟨v, hv_eq, hv_lt⟩ := varint_read_2_bound src pos first hbounds.1 (by omega) (by omega)
+        have hv_le : v ≤ QUIC_VARINT_MAX := UInt64.le_iff_toNat_le.mpr (by omega)
+        refine ⟨v, true, pos + 2, ?_, (fun h => by cases h),
+          (fun _ => ⟨hbounds.1, hbounds.2, hle_n, by omega, hp, ?_, hv_le⟩)⟩
+        · simp only [hle_ok, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+            show ((2 : Int64) == 1) = false by decide, beq_self_eq_true, hv_eq,
+            bind, Except.bind]
+        · rw [show quic_varint_len (src[pos.toInt.toNat]'hp) = 2 from hv]; simpa using hnext_ti
+      · refine ⟨0, false, pos, ?_, (fun _ => ⟨rfl, rfl⟩), (fun h => by cases h)⟩
+        simp only [hle_ok, decide_false, Bool.not_false, ↓reduceIte]
+    · have hcast4 : (Hiss.cast (4 : UInt8) : Int64) = 4 := by decide
+      have hnext_ti : (pos + 4).toInt = pos.toInt + 4 := by
+        rw [Int64.toInt_add, show (4 : Int64).toInt = 4 from rfl]
+        unfold Int.bmod; dsimp only; rw [hp64]
+        rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+      rw [hv, hcast4]
+      by_cases hle_ok : (pos + 4) <= Hiss.len src
+      · have hle_n : (pos + 4).toInt ≤ (src.size : Int) := by
+          have := Int64.le_iff_toInt_le.mp hle_ok; omega
+        obtain ⟨v, hv_eq, hv_lt⟩ := varint_read_4_bound src pos first hbounds.1 (by omega) (by omega)
+        have hv_le : v ≤ QUIC_VARINT_MAX := UInt64.le_iff_toNat_le.mpr (by omega)
+        refine ⟨v, true, pos + 4, ?_, (fun h => by cases h),
+          (fun _ => ⟨hbounds.1, hbounds.2, hle_n, by omega, hp, ?_, hv_le⟩)⟩
+        · simp only [hle_ok, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+            show ((4 : Int64) == 1) = false by decide,
+            show ((4 : Int64) == 2) = false by decide, beq_self_eq_true, hv_eq,
+            bind, Except.bind]
+        · rw [show quic_varint_len (src[pos.toInt.toNat]'hp) = 4 from hv]; simpa using hnext_ti
+      · refine ⟨0, false, pos, ?_, (fun _ => ⟨rfl, rfl⟩), (fun h => by cases h)⟩
+        simp only [hle_ok, decide_false, Bool.not_false, ↓reduceIte]
+    · have hcast8 : (Hiss.cast (8 : UInt8) : Int64) = 8 := by decide
+      have hnext_ti : (pos + 8).toInt = pos.toInt + 8 := by
+        rw [Int64.toInt_add, show (8 : Int64).toInt = 8 from rfl]
+        unfold Int.bmod; dsimp only; rw [hp64]
+        rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+      rw [hv, hcast8]
+      by_cases hle_ok : (pos + 8) <= Hiss.len src
+      · have hle_n : (pos + 8).toInt ≤ (src.size : Int) := by
+          have := Int64.le_iff_toInt_le.mp hle_ok; omega
+        obtain ⟨v, hv_eq, hv_lt⟩ := varint_read_8_bound src pos first hbounds.1 (by omega) (by omega)
+        have hv_le : v ≤ QUIC_VARINT_MAX := UInt64.le_iff_toNat_le.mpr (by omega)
+        refine ⟨v, true, pos + 8, ?_, (fun h => by cases h),
+          (fun _ => ⟨hbounds.1, hbounds.2, hle_n, by omega, hp, ?_, hv_le⟩)⟩
+        · simp only [hle_ok, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+            show ((8 : Int64) == 1) = false by decide,
+            show ((8 : Int64) == 2) = false by decide,
+            show ((8 : Int64) == 4) = false by decide, hv_eq, bind, Except.bind]
+        · rw [show quic_varint_len (src[pos.toInt.toNat]'hp) = 8 from hv]; simpa using hnext_ti
+      · refine ⟨0, false, pos, ?_, (fun _ => ⟨rfl, rfl⟩), (fun h => by cases h)⟩
+        simp only [hle_ok, decide_false, Bool.not_false, ↓reduceIte]
+  · have hpos_f : ((pos >= 0) && (pos < Hiss.len src)) = false := Bool.eq_false_iff.mpr hpos
+    refine ⟨0, false, pos, ?_, (fun _ => ⟨rfl, rfl⟩), (fun h => by cases h)⟩
+    unfold decode_varint_cursor
+    simp only [hpos_f, Bool.not_false, ↓reduceIte, pure, Except.pure]
+
+theorem decode_varint_cursor_truncated_rollback (src : Array UInt8) (pos : Int64)
+    (hsz : src.size + 8 < 2 ^ 63) (h0 : 0 ≤ pos.toInt) (hlt : pos.toInt < (src.size : Int))
+    (htrunc : src.size < pos.toInt.toNat +
+      (quic_varint_len (src[pos.toInt.toNat]'(by omega))).toNat) :
+    decode_varint_cursor src pos = .ok (0, false, pos) := by
+  obtain ⟨val, ok, next_idx, heq, hfalse, htrue⟩ :=
+    decode_varint_cursor_total_and_bounds src pos hsz
+  cases ok with
+  | false => obtain ⟨rfl, rfl⟩ := hfalse rfl; exact heq
+  | true =>
+    obtain ⟨_, _, hle, _, hp, hnx, _⟩ := htrue rfl
+    omega
+
+-- ---- WireHpack: RFC 7541 multibyte overflow, 9-byte cap & exact decode -----
+
+theorem wire_hpack_decode_multibyte_high_offset
+    (src : Array UInt8) (off init_off max_p : UInt64)
+    (h : off > 0x7FFFFFFFFFFFFFFF) :
+    WingModels.WireHpack.decode_hpack_int_multibyte src off init_off max_p =
+      .ok (0, false, init_off) := by
+  have hno : ¬(off <= 0x7FFFFFFFFFFFFFFF) := fun hle => absurd h (UInt64.not_lt.mpr hle)
+  unfold WingModels.WireHpack.decode_hpack_int_multibyte
+  simp [hno, pure, Except.pure]
+
+theorem wire_hpack_decode_multibyte_oob
+    (src : Array UInt8) (off init_off max_p : UInt64)
+    (hsz : src.size < 2 ^ 63) (h1 : off ≤ 0x7FFFFFFFFFFFFFFF) (h2 : off.toNat > src.size) :
+    WingModels.WireHpack.decode_hpack_int_multibyte src off init_off max_p =
+      .ok (0, false, init_off) := by
+  have hlt63 : off.toBitVec.toNat < 2 ^ 63 := by
+    have := UInt64.le_iff_toNat_le.mp h1
+    change off.toBitVec.toNat ≤ 9223372036854775807 at this; omega
+  have hti : (Hiss.cast off : Int64).toInt = (off.toNat : Int) := by
+    rw [cast_u64_i64_eq]
+    change off.toBitVec.toInt = (off.toNat : Int)
+    rw [BitVec.toInt_eq_toNat_bmod]; unfold Int.bmod; dsimp only
+    rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+    rfl
+  have hli : (Hiss.len src).toInt = (src.size : Int) := int64_toInt_ofNat_lt hsz
+  have hno : (((Hiss.cast off : Int64) >= 0) && ((Hiss.cast off : Int64) <= Hiss.len src)) = false := by
+    apply Bool.eq_false_iff.mpr
+    simp only [Bool.and_eq_true, decide_eq_true_eq]
+    intro ⟨_, hle⟩
+    have := Int64.le_iff_toInt_le.mp hle; omega
+  unfold WingModels.WireHpack.decode_hpack_int_multibyte
+  simp [h1, hno, pure, Except.pure]
+
+private def hpackContSumAt (src : Array UInt8) (pos m : Nat) : Nat → Nat
+  | 0 => 0
+  | k + 1 =>
+    (src[pos]! &&& 0x7F).toNat * 2 ^ m + hpackContSumAt src (pos + 1) (m + 7) k
+
+private theorem hpack_term_toNat (nb : UInt8) (m : Int64) (hm0 : 0 ≤ m.toInt) (hm56 : m.toInt ≤ 56) :
+    (Hiss.shl (Hiss.cast (nb &&& 0x7F) : UInt64) (Hiss.cast m : UInt64)).toNat =
+      (nb &&& 0x7F).toNat * 2 ^ m.toInt.toNat := by
+  have hlow : (nb &&& 0x7F).toNat < 128 := by
+    change nb.toNat &&& 127 < 128
+    rw [Nat.and_two_pow_sub_one_eq_mod _ 7]; exact Nat.mod_lt _ (by omega)
+  have hcast_nb : (Hiss.cast (nb &&& 0x7F) : UInt64).toNat = (nb &&& 0x7F).toNat := by
+    rw [cast_u8_u64_eq]
+    change ((nb &&& 0x7F).toBitVec.setWidth 64).toNat = _
+    rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by omega)]
+  have hcast_m : (Hiss.cast m : UInt64).toNat = m.toInt.toNat := by
+    rw [cast_i64_u64_eq]
+    change m.toBitVec.toNat = _
+    have hlt := m.toBitVec.isLt
+    have hti : m.toBitVec.toInt = m.toInt := rfl
+    rw [BitVec.toInt_eq_toNat_bmod] at hti; unfold Int.bmod at hti; dsimp only at hti
+    split at hti <;> omega
+  have hpow_le : 2 ^ m.toInt.toNat ≤ 2 ^ 56 := Nat.pow_le_pow_right (by omega) (by omega)
+  have hprod_lt : (nb &&& 0x7F).toNat * 2 ^ m.toInt.toNat < 2 ^ 64 := by
+    have h128 : 128 * 2 ^ 56 = 2 ^ 63 := by rw [show (128 : Nat) = 2 ^ 7 from rfl, ← Nat.pow_add]
+    have h64 : 2 ^ 63 < 2 ^ 64 := Nat.pow_lt_pow_right (by omega) (by omega)
+    have h1 : (nb &&& 0x7F).toNat * 2 ^ m.toInt.toNat < 128 * 2 ^ m.toInt.toNat :=
+      Nat.mul_lt_mul_of_pos_right hlow (Nat.pow_pos (by omega))
+    have h2 : 128 * 2 ^ m.toInt.toNat ≤ 128 * 2 ^ 56 := Nat.mul_le_mul_left 128 hpow_le
+    omega
+  change (UInt64.ofBitVec (BitVec.ofInt 64
+    (((Hiss.cast (nb &&& 0x7F) : UInt64).toNat : Int) *
+      ((2 ^ (Int.emod ((Hiss.cast m : UInt64).toNat : Int) (64 : Int)).toNat : Nat) : Int)))).toNat = _
+  have he : (Int.emod ((Hiss.cast m : UInt64).toNat : Int) (64 : Int)).toNat = m.toInt.toNat := by
+    rw [hcast_m, show (m.toInt.toNat : Int).emod (64 : Int) = ((m.toInt.toNat % 64 : Nat) : Int) from rfl,
+      Nat.mod_eq_of_lt (by omega)]; rfl
+  rw [he, hcast_nb, ← Int.natCast_mul, BitVec.ofInt_natCast]
+  change (((nb &&& 0x7F).toNat * 2 ^ m.toInt.toNat) % 2 ^ 64) = _
+  exact Nat.mod_eq_of_lt hprod_lt
+
+private theorem multibyteGo_exact_spec (src : Array UInt8) (hsz : src.size < 2 ^ 63)
+    (cur : Int64) (hcur0 : 0 ≤ cur.toInt) (init_off : UInt64)
+    (n start : Nat) (hbound : cur.toInt + (start : Int) + (n : Int) ≤ (src.size : Int))
+    (val : UInt64) (m : Int64) (hm0 : 0 ≤ m.toInt) (hm56 : m.toInt ≤ 56) :
+    ∃ v ok off',
+      multibyteGo src cur init_off (List.range' start n) val m = .ok (v, ok, off') ∧
+      (ok = false → v = 0 ∧ off' = init_off) ∧
+      (ok = true →
+        ∃ k, 1 ≤ k ∧
+          m.toInt.toNat + 7 * (k - 1) ≤ 56 ∧
+          off'.toNat = cur.toInt.toNat + start + k ∧
+          off'.toNat ≤ src.size ∧
+          v.toNat = val.toNat + hpackContSumAt src (cur.toInt.toNat + start) m.toInt.toNat k ∧
+          (src[cur.toInt.toNat + start + k - 1]! &&& 0x80) = 0 ∧
+          (∀ j, j < k - 1 → (src[cur.toInt.toNat + start + j]! &&& 0x80) ≠ 0)) := by
+  induction n generalizing start val m with
+  | zero =>
+    exact ⟨0, false, init_off, rfl, fun _ => ⟨rfl, rfl⟩, fun h => by cases h⟩
+  | succ n' ih =>
+    have hk : cur.toInt + (start : Int) < (src.size : Int) := by omega
+    have hp64 : ((2 ^ 64 : Nat) : Int) = 18446744073709551616 := rfl
+    have hli : (Hiss.len src).toInt = (src.size : Int) := int64_toInt_ofNat_lt hsz
+    have hki : (Int64.ofNat start).toInt = (start : Int) := int64_toInt_ofNat_lt (by omega)
+    have hi_ti : (cur + Int64.ofNat start).toInt = cur.toInt + (start : Int) := by
+      rw [Int64.toInt_add, hki]; unfold Int.bmod; dsimp only; rw [hp64]
+      rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+    have hpos_eq : (cur + Int64.ofNat start).toInt.toNat = cur.toInt.toNat + start := by omega
+    have hpos_lt : cur.toInt.toNat + start < src.size := by omega
+    have hcond : ((cur + Int64.ofNat start >= 0) && (cur + Int64.ofNat start < Hiss.len src)) = true := by
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      exact ⟨Int64.le_iff_toInt_le.mpr (by change (0 : Int) ≤ _; omega),
+        Int64.lt_iff_toInt_lt.mpr (by omega)⟩
+    have hgi : Hiss.get src (cur + Int64.ofNat start) = .ok (src[cur.toInt.toNat + start]!) := by
+      rw [get_of_bounds src _ (by omega) (by omega), getElem!_pos src _ hpos_lt]
+      congr 1; exact array_getElem_eq src (by omega) hpos_lt hpos_eq
+    rw [List.range'_succ]
+    unfold multibyteGo
+    simp only [hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hgi,
+      bind, Except.bind, pure, Except.pure]
+    let nb := src[cur.toInt.toNat + start]!
+    let term := Hiss.shl (Hiss.cast (nb &&& 0x7F) : UInt64) (Hiss.cast m : UInt64)
+    have hterm_n : term.toNat = (nb &&& 0x7F).toNat * 2 ^ m.toInt.toNat :=
+      hpack_term_toNat nb m hm0 hm56
+    by_cases hfit : val <= 0xFFFFFFFFFFFFFFFF - term
+    · have hfit_n : val.toNat + term.toNat < 2 ^ 64 := by
+        have hle := UInt64.le_iff_toNat_le.mp hfit
+        have ht_lt : term.toNat < 2 ^ 64 := term.toBitVec.isLt
+        have hsub : (0xFFFFFFFFFFFFFFFF - term).toNat = 0xFFFFFFFFFFFFFFFF - term.toNat := by
+          rw [UInt64.toNat_sub_of_le 0xFFFFFFFFFFFFFFFF term (by
+            apply UInt64.le_iff_toNat_le.mpr
+            change term.toNat ≤ 18446744073709551615; omega)]
+          rfl
+        rw [hsub] at hle; omega
+      have hadd_n : (val + term).toNat = val.toNat + (nb &&& 0x7F).toNat * 2 ^ m.toInt.toNat := by
+        rw [UInt64.toNat_add, Nat.mod_eq_of_lt hfit_n, hterm_n]
+      rw [ite_eq_right (by
+        intro hlt
+        exact absurd (decide_eq_true hfit) (by
+          cases hd : decide (val ≤ 0xFFFFFFFFFFFFFFFF - term)
+          · simp
+          · exfalso; rw [hd] at hlt; cases hlt))]
+      by_cases hdone : (nb &&& 0x80) == 0
+      · have hi1_ti : (cur + Int64.ofNat start + 1).toInt = cur.toInt + (start : Int) + 1 := by
+          rw [Int64.toInt_add, hi_ti, show (1 : Int64).toInt = 1 from rfl]
+          unfold Int.bmod; dsimp only; rw [hp64]
+          rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+        have hcu_n : (Hiss.cast (cur + Int64.ofNat start + 1) : UInt64).toNat =
+            cur.toInt.toNat + start + 1 := by
+          rw [cast_i64_u64_eq]
+          change (cur + Int64.ofNat start + 1).toBitVec.toNat = _
+          have hbv := (cur + Int64.ofNat start + 1).toBitVec.isLt
+          have hti : (cur + Int64.ofNat start + 1).toBitVec.toInt = cur.toInt + (start : Int) + 1 := hi1_ti
+          rw [BitVec.toInt_eq_toNat_bmod] at hti; unfold Int.bmod at hti; dsimp only at hti
+          split at hti <;> omega
+        rw [ite_eq_left hdone]
+        refine ⟨val + term, true, (Hiss.cast (cur + Int64.ofNat start + 1) : UInt64),
+          rfl, (fun h => by cases h), fun _ => ⟨1, by omega, by omega, hcu_n, by omega, ?_, ?_, ?_⟩⟩
+        · simp [hpackContSumAt, hadd_n, nb]
+        · simpa [nb] using beq_iff_eq.mp hdone
+        · intro j hj; omega
+      · have hcont : (nb &&& 0x80) ≠ 0 := fun h => hdone (beq_iff_eq.mpr h)
+        rw [ite_eq_right hdone]
+        have hm1_ti : (m + 7).toInt = m.toInt + 7 := by
+          rw [Int64.toInt_add, show (7 : Int64).toInt = 7 from rfl]
+          unfold Int.bmod; dsimp only; rw [hp64]
+          rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+        by_cases hm_ok : m + 7 <= 56
+        · have hm1_le : (m + 7).toInt ≤ 56 := by
+            have := Int64.le_iff_toInt_le.mp hm_ok
+            have h56 : (56 : Int64).toInt = 56 := rfl; omega
+          rw [ite_eq_right (by simp [hm_ok])]
+          obtain ⟨v, ok, off', hrun, hfalse, htrue⟩ :=
+            ih (start + 1) (by omega) (val + term) (m + 7) (by omega) hm1_le
+          refine ⟨v, ok, off', hrun, hfalse, ?_⟩
+          intro hok
+          obtain ⟨k', hk'1, hk'm, hk'off, hk'sz, hk'sum, hk'last, hk'prev⟩ := htrue hok
+          refine ⟨k' + 1, by omega, by omega, by omega, hk'sz, ?_, ?_, ?_⟩
+          · rw [hk'sum, hadd_n]
+            have hm1_n : (m + 7).toInt.toNat = m.toInt.toNat + 7 := by omega
+            have hidx_eq : cur.toInt.toNat + (start + 1) = cur.toInt.toNat + start + 1 := by omega
+            rw [hm1_n, hidx_eq]
+            simp only [hpackContSumAt, nb]
+            omega
+          · have hidx_eq : cur.toInt.toNat + (start + 1) + k' - 1 =
+                cur.toInt.toNat + start + (k' + 1) - 1 := by omega
+            rw [← hidx_eq]; exact hk'last
+          · intro j hj
+            cases j with
+            | zero => simpa [nb] using hcont
+            | succ j' =>
+              have hidx_eq : cur.toInt.toNat + start + (j' + 1) =
+                  cur.toInt.toNat + (start + 1) + j' := by omega
+              rw [hidx_eq]; exact hk'prev j' (by omega)
+        · rw [ite_eq_left (by simp [hm_ok])]
+          exact ⟨0, false, init_off, rfl, fun _ => ⟨rfl, rfl⟩, fun h => by cases h⟩
+    · rw [ite_eq_left (by
+        have h' : decide (val ≤ 0xFFFFFFFFFFFFFFFF - term) = false := decide_eq_false hfit
+        change (!(decide (val ≤ 0xFFFFFFFFFFFFFFFF - term))) = true
+        rw [h']; rfl)]
+      exact ⟨0, false, init_off, rfl, fun _ => ⟨rfl, rfl⟩, fun h => by cases h⟩
+
+private theorem except_bind_congr {α β : Type} {x y : Res α} {f g : α → Res β}
+    (hx : x = y) (hf : ∀ a, f a = g a) : (x >>= f) = (y >>= g) := by
+  subst hx; rw [show f = g from funext hf]
+
+private theorem decode_hpack_int_multibyte_eq_go
+    (src : Array UInt8) (off init_off max_p : UInt64)
+    (hsz : src.size < 2 ^ 63) (hhi : off ≤ 0x7FFFFFFFFFFFFFFF) (hle_sz : off.toNat ≤ src.size) :
+    WingModels.WireHpack.decode_hpack_int_multibyte src off init_off max_p =
+      multibyteGo src (Hiss.cast off : Int64) init_off (List.range (src.size - off.toNat)) max_p 0 := by
+  have hlt63 : off.toBitVec.toNat < 2 ^ 63 := by
+    have := UInt64.le_iff_toNat_le.mp hhi
+    change off.toBitVec.toNat ≤ 9223372036854775807 at this; omega
+  have hcur_ti : (Hiss.cast off : Int64).toInt = (off.toNat : Int) := by
+    rw [cast_u64_i64_eq]
+    change off.toBitVec.toInt = _
+    rw [BitVec.toInt_eq_toNat_bmod]; unfold Int.bmod; dsimp only
+    rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+    rfl
+  have hli : (Hiss.len src).toInt = (src.size : Int) := int64_toInt_ofNat_lt hsz
+  have hcur_ok : (((Hiss.cast off : Int64) >= 0) &&
+      ((Hiss.cast off : Int64) <= Hiss.len src)) = true := by
+    simp only [Bool.and_eq_true, decide_eq_true_eq]
+    exact ⟨Int64.le_iff_toInt_le.mpr (by change (0 : Int) ≤ _; omega),
+      Int64.le_iff_toInt_le.mpr (by omega)⟩
+  have hrc : Hiss.rangeCount (Hiss.cast off : Int64) (Hiss.len src) = src.size - off.toNat := by
+    unfold Hiss.rangeCount; rw [hcur_ti, hli]
+    split <;> omega
+  have hbridge : ∀ ks : List Nat, ∀ cur_off val : UInt64, ∀ m : Int64,
+      (∀ k ∈ ks, (Hiss.cast off : Int64).toInt + (k : Int) < (src.size : Int)) →
+      (do
+        let __s ← forIn (m := Res) ks
+            ((none : Option (UInt64 × Bool × UInt64)), cur_off, false, val, m)
+            fun k __s => do
+              let i : Int64 := (Hiss.cast off : Int64) + Int64.ofNat k
+              if !((i >= 0) && (i < Hiss.len src)) then
+                pure (ForInStep.done (none, __s.snd.fst, __s.snd.snd.fst,
+                  __s.snd.snd.snd.fst, __s.snd.snd.snd.snd))
+              else do
+                let nb ← Hiss.get src i
+                let next_off := (Hiss.cast (i + 1) : UInt64)
+                let term := Hiss.shl (Hiss.cast (nb &&& 0x7F) : UInt64)
+                  (Hiss.cast __s.snd.snd.snd.snd : UInt64)
+                if !(__s.snd.snd.snd.fst <= 0xFFFFFFFFFFFFFFFF - term) then
+                  pure (ForInStep.done (some (0, false, if !__s.snd.snd.fst then init_off else next_off),
+                    if !__s.snd.snd.fst then init_off else next_off, __s.snd.snd.fst,
+                    __s.snd.snd.snd.fst, __s.snd.snd.snd.snd))
+                else
+                  let val' := __s.snd.snd.snd.fst + term
+                  let m' := __s.snd.snd.snd.snd + 7
+                  if (nb &&& 0x80) == 0 then
+                    pure (ForInStep.done (some (val', true, next_off), next_off, true, val', m'))
+                  else if !(m' <= 56) then
+                    pure (ForInStep.done (some (0, false, if !__s.snd.snd.fst then init_off else next_off),
+                      if !__s.snd.snd.fst then init_off else next_off, __s.snd.snd.fst, val', m'))
+                  else
+                    pure (ForInStep.yield (none, next_off, __s.snd.snd.fst, val', m'))
+        match __s.fst with
+        | some r => pure r
+        | none => pure (0, false, if !__s.snd.snd.fst then init_off else __s.snd.fst)) =
+      multibyteGo src (Hiss.cast off : Int64) init_off ks val m := by
+    intro ks
+    induction ks with
+    | nil => intro _ _ _ _; rfl
+    | cons k ks ih =>
+      intro cur_off val m hks
+      have hk := hks k List.mem_cons_self
+      have hrest : ∀ j ∈ ks, (Hiss.cast off : Int64).toInt + (j : Int) < (src.size : Int) :=
+        fun j hj => hks j (List.mem_cons_of_mem _ hj)
+      have hp64 : ((2 ^ 64 : Nat) : Int) = 18446744073709551616 := rfl
+      have hki : (Int64.ofNat k).toInt = (k : Int) := int64_toInt_ofNat_lt (by omega)
+      have hi_ti : ((Hiss.cast off : Int64) + Int64.ofNat k).toInt =
+          (Hiss.cast off : Int64).toInt + (k : Int) := by
+        rw [Int64.toInt_add, hki]; unfold Int.bmod; dsimp only; rw [hp64]
+        rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+      have hb : (((Hiss.cast off : Int64) + Int64.ofNat k >= 0) &&
+          ((Hiss.cast off : Int64) + Int64.ofNat k < Hiss.len src)) = true := by
+        simp only [Bool.and_eq_true, decide_eq_true_eq]
+        exact ⟨Int64.le_iff_toInt_le.mpr (by change (0 : Int) ≤ _; omega),
+          Int64.lt_iff_toInt_lt.mpr (by omega)⟩
+      unfold multibyteGo
+      dsimp only
+      rw [List.forIn_cons]
+      have hnb_if : (!(((Hiss.cast off : Int64) + Int64.ofNat k >= 0) &&
+          ((Hiss.cast off : Int64) + Int64.ofNat k < Hiss.len src))) = false := by rw [hb]; rfl
+      rw [hnb_if]
+      cases hget : Hiss.get src ((Hiss.cast off : Int64) + Int64.ofNat k) with
+      | error e => rfl
+      | ok nb =>
+        dsimp only [bind, Except.bind, pure, Except.pure]
+        by_cases hf : val <= 0xFFFFFFFFFFFFFFFF -
+            Hiss.shl (Hiss.cast (nb &&& 0x7F) : UInt64) (Hiss.cast m : UInt64)
+        · simp only [hf, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          cases hd : ((nb &&& 0x80) == 0)
+          · simp only [Bool.false_eq_true, ↓reduceIte]
+            by_cases hm : m + 7 <= 56
+            · simp only [hm, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+              exact ih (Hiss.cast ((Hiss.cast off : Int64) + Int64.ofNat k + 1) : UInt64)
+                (val + Hiss.shl (Hiss.cast (nb &&& 0x7F) : UInt64) (Hiss.cast m : UInt64))
+                (m + 7) hrest
+            · simp only [hm, decide_false, Bool.not_false, ↓reduceIte]
+          · simp only [↓reduceIte]
+        · simp only [hf, decide_false, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+  have hks_all : ∀ k ∈ List.range (src.size - off.toNat),
+      (Hiss.cast off : Int64).toInt + (k : Int) < (src.size : Int) :=
+    fun k hk => by have := List.mem_range.mp hk; omega
+  unfold WingModels.WireHpack.decode_hpack_int_multibyte
+  simp only [hhi, hcur_ok, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hrc]
+  rw [Std.Legacy.Range.forIn_eq_forIn_range', ← List.range_eq_range',
+    show [:src.size - off.toNat].size = src.size - off.toNat by simp [Std.Legacy.Range.size],
+    ← hbridge (List.range (src.size - off.toNat)) off max_p 0 hks_all]
+  apply except_bind_congr
+  · congr 1; funext k __s
+    by_cases hb : ((Hiss.cast off : Int64) + Int64.ofNat k >= 0) &&
+        ((Hiss.cast off : Int64) + Int64.ofNat k < Hiss.len src)
+    · simp only [hb, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      cases Hiss.get src ((Hiss.cast off : Int64) + Int64.ofNat k) with
+      | error _ => rfl
+      | ok nb =>
+        dsimp only [bind, Except.bind, pure, Except.pure]
+        by_cases hf : __s.snd.snd.snd.fst ≤ 0xFFFFFFFFFFFFFFFF -
+            Hiss.shl (Hiss.cast (nb &&& 0x7F) : UInt64)
+              (Hiss.cast __s.snd.snd.snd.snd : UInt64)
+        · simp only [hf, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          cases ((nb &&& 0x80) == 0)
+          · simp only [Bool.false_eq_true, ↓reduceIte]
+            by_cases hm : __s.snd.snd.snd.snd + 7 ≤ 56
+            · simp only [hm, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+            · simp only [hm, decide_false, Bool.not_false, ↓reduceIte]
+              cases __s.snd.snd.fst <;> rfl
+          · simp only [↓reduceIte]
+        · simp only [hf, decide_false, Bool.not_false, ↓reduceIte]
+          cases __s.snd.snd.fst <;> rfl
+    · have hbf := Bool.eq_false_iff.mpr hb
+      simp only [hbf, Bool.not_false, ↓reduceIte]
+  · intro x; cases x.fst <;> cases x.snd.snd.fst <;> rfl
+
+theorem wire_hpack_decode_multibyte_exact_spec
+    (src : Array UInt8) (off init_off max_p : UInt64) (hsz : src.size < 2 ^ 63) :
+    ∃ v ok off',
+      WingModels.WireHpack.decode_hpack_int_multibyte src off init_off max_p =
+        .ok (v, ok, off') ∧
+      (ok = false → v = 0 ∧ off' = init_off) ∧
+      (ok = true →
+        ∃ k, 1 ≤ k ∧ k ≤ 9 ∧
+          off'.toNat = off.toNat + k ∧
+          off'.toNat ≤ src.size ∧
+          v.toNat = max_p.toNat + hpackContSumAt src off.toNat 0 k ∧
+          (src[off.toNat + k - 1]! &&& 0x80) = 0 ∧
+          (∀ j, j < k - 1 → (src[off.toNat + j]! &&& 0x80) ≠ 0)) := by
+  by_cases hhi : off <= 0x7FFFFFFFFFFFFFFF
+  · by_cases hle_sz : off.toNat ≤ src.size
+    · have hlt63 : off.toBitVec.toNat < 2 ^ 63 := by
+        have := UInt64.le_iff_toNat_le.mp hhi
+        change off.toBitVec.toNat ≤ 9223372036854775807 at this; omega
+      have hcur_ti : (Hiss.cast off : Int64).toInt = (off.toNat : Int) := by
+        rw [cast_u64_i64_eq]
+        change off.toBitVec.toInt = _
+        rw [BitVec.toInt_eq_toNat_bmod]; unfold Int.bmod; dsimp only
+        rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+        rfl
+      have hcur_n : (Hiss.cast off : Int64).toInt.toNat = off.toNat := by omega
+      have hrun := decode_hpack_int_multibyte_eq_go src off init_off max_p hsz hhi hle_sz
+      rw [List.range_eq_range'] at hrun
+      obtain ⟨v, ok, off', hgo, hfalse, htrue⟩ :=
+        multibyteGo_exact_spec src hsz (Hiss.cast off : Int64) (by omega) init_off
+          (src.size - off.toNat) 0 (by omega) max_p 0 (by decide) (by decide)
+      refine ⟨v, ok, off', hrun.trans hgo, hfalse, ?_⟩
+      intro hok
+      obtain ⟨k, hk1, hkm, hkoff, hksz, hksum, hklast, hkprev⟩ := htrue hok
+      have hm0 : (0 : Int64).toInt.toNat = 0 := by decide
+      rw [hm0, hcur_n, Nat.add_zero] at hkm hkoff hksum hklast hkprev
+      exact ⟨k, hk1, by omega, hkoff, hksz, hksum, hklast, hkprev⟩
+    · exact ⟨0, false, init_off,
+        wire_hpack_decode_multibyte_oob src off init_off max_p hsz hhi (by omega),
+        fun _ => ⟨rfl, rfl⟩, fun h => by cases h⟩
+  · exact ⟨0, false, init_off,
+      wire_hpack_decode_multibyte_high_offset src off init_off max_p
+        (UInt64.lt_iff_toNat_lt.mpr (Nat.lt_of_not_ge fun hle => hhi (UInt64.le_iff_toNat_le.mpr hle))),
+      fun _ => ⟨rfl, rfl⟩, fun h => by cases h⟩
+
+theorem wire_hpack_decode_multibyte_too_long_reject
+    (src : Array UInt8) (off init_off max_p : UInt64)
+    (hsz : src.size < 2 ^ 63)
+    (hcont : ∀ j, j < 9 → (src[off.toNat + j]! &&& 0x80) ≠ 0) :
+    WingModels.WireHpack.decode_hpack_int_multibyte src off init_off max_p =
+      .ok (0, false, init_off) := by
+  obtain ⟨v, ok, off', heq, hfalse, htrue⟩ :=
+    wire_hpack_decode_multibyte_exact_spec src off init_off max_p hsz
+  cases ok with
+  | false => obtain ⟨rfl, rfl⟩ := hfalse rfl; exact heq
+  | true =>
+    obtain ⟨k, hk1, hk9, _, _, _, hklast, _⟩ := htrue rfl
+    exact absurd hklast (hcont (k - 1) (by omega))
+
+theorem wire_hpack_decode_int_total_and_spec
+    (src : Array UInt8) (off : UInt64) (p : UInt8) (hsz : src.size < 2 ^ 63) :
+    ∃ v ok off',
+      WingModels.WireHpack.hpack_decode_int src off p = .ok (v, ok, off') ∧
+      (ok = false → v = 0 ∧ off' = off) ∧
+      (ok = true →
+        1 ≤ p.toNat ∧ p.toNat ≤ 8 ∧
+        off.toNat < off'.toNat ∧ off'.toNat ≤ src.size ∧
+        off'.toNat - off.toNat ≤ 10 ∧
+        ∃ hp : off.toNat < src.size,
+          let max_p : Nat := 2 ^ p.toNat - 1
+          let first_v : Nat := (src[off.toNat]'hp).toNat &&& max_p
+          (first_v < max_p → v.toNat = first_v ∧ off'.toNat = off.toNat + 1) ∧
+          (first_v = max_p →
+            ∃ k, 1 ≤ k ∧ k ≤ 9 ∧ off'.toNat = off.toNat + 1 + k ∧
+              v.toNat = max_p + hpackContSumAt src (off.toNat + 1) 0 k)) := by
+  by_cases hp_ok : ((p >= 1) && (p <= 8)) = true
+  · have hp_range : 1 ≤ p.toNat ∧ p.toNat ≤ 8 := by
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hp_ok
+      exact ⟨UInt8.le_iff_toNat_le.mp hp_ok.1, UInt8.le_iff_toNat_le.mp hp_ok.2⟩
+    by_cases hhi : off ≤ 0x7FFFFFFFFFFFFFFF
+    · have hlt63 : off.toBitVec.toNat < 2 ^ 63 := by
+        have := UInt64.le_iff_toNat_le.mp hhi
+        change off.toBitVec.toNat ≤ 9223372036854775807 at this; omega
+      have hti : (Hiss.cast off : Int64).toInt = (off.toNat : Int) := by
+        rw [cast_u64_i64_eq]
+        change off.toBitVec.toInt = _
+        rw [BitVec.toInt_eq_toNat_bmod]; unfold Int.bmod; dsimp only
+        rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+        rfl
+      have hli : (Hiss.len src).toInt = (src.size : Int) := int64_toInt_ofNat_lt hsz
+      by_cases hp_in : off.toNat < src.size
+      · have hbounds_ok : (((Hiss.cast off : Int64) >= 0) &&
+            ((Hiss.cast off : Int64) < Hiss.len src)) = true := by
+          simp only [Bool.and_eq_true, decide_eq_true_eq]
+          exact ⟨Int64.le_iff_toInt_le.mpr (by change (0 : Int) ≤ _; omega),
+            Int64.lt_iff_toInt_lt.mpr (by omega)⟩
+        have hmask := wire_hpack_prefix_mask_spec p
+        rw [if_pos hp_range] at hmask
+        let max_prefix : UInt64 := UInt64.ofNat (2 ^ p.toNat - 1)
+        let mask : UInt8 := Hiss.cast max_prefix
+        let b : UInt8 := src[off.toNat]'hp_in
+        let val : UInt64 := Hiss.cast (b &&& mask)
+        have hpow_le : 2 ^ p.toNat ≤ 256 := by
+          have := Nat.pow_le_pow_right (by omega : 0 < 2) hp_range.2; exact this
+        have hmax_n : max_prefix.toNat = 2 ^ p.toNat - 1 := by
+          change (2 ^ p.toNat - 1) % 2 ^ 64 = 2 ^ p.toNat - 1
+          exact Nat.mod_eq_of_lt (by omega)
+        have hmask_n : mask.toNat = 2 ^ p.toNat - 1 := by
+          change (Hiss.cast max_prefix : UInt8).toNat = _
+          rw [cast_u64_u8_eq]
+          change (max_prefix.toBitVec.setWidth 8).toNat = _
+          rw [BitVec.toNat_setWidth, show max_prefix.toBitVec.toNat = max_prefix.toNat from rfl,
+            hmax_n, Nat.mod_eq_of_lt (by omega)]
+        have hval_n : val.toNat = b.toNat &&& (2 ^ p.toNat - 1) := by
+          change (Hiss.cast (b &&& mask) : UInt64).toNat = _
+          rw [cast_u8_u64_eq]
+          change ((b &&& mask).toBitVec.setWidth 64).toNat = _
+          rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by have := (b &&& mask).toBitVec.isLt; omega)]
+          change b.toNat &&& mask.toNat = _
+          rw [hmask_n]
+        have hval_le : val.toNat ≤ 2 ^ p.toNat - 1 := by
+          rw [hval_n, Nat.and_two_pow_sub_one_eq_mod]
+          have := Nat.mod_lt b.toNat (Nat.pow_pos (n := p.toNat) (by omega : 0 < 2))
+          omega
+        have hget : Hiss.get src (Hiss.cast off : Int64) = .ok b := by
+          rw [get_of_bounds src _ (by omega) (by omega)]
+          congr 1; exact array_getElem_eq src (by omega) hp_in (by omega)
+        have hoff1_n : (off + 1).toNat = off.toNat + 1 := by
+          rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl, Nat.mod_eq_of_lt (by omega)]
+        have hhead : WingModels.WireHpack.hpack_decode_int src off p =
+            (if !(val == max_prefix) then .ok (val, true, off + 1)
+             else WingModels.WireHpack.decode_hpack_int_multibyte src (off + 1) off max_prefix) := by
+          unfold WingModels.WireHpack.hpack_decode_int
+          simp only [hp_ok, hhi, hbounds_ok, decide_true, Bool.not_true, Bool.false_eq_true,
+            ↓reduceIte, hmask, hget, bind, Except.bind, pure, Except.pure]
+          split
+          · rfl
+          · cases hmb : WingModels.WireHpack.decode_hpack_int_multibyte src (off + 1) off max_prefix with
+            | error e => rfl
+            | ok t => rcases t with ⟨_, _, _⟩; rfl
+        by_cases hvm : val = max_prefix
+        · have hfeq : b.toNat &&& (2 ^ p.toNat - 1) = 2 ^ p.toNat - 1 := by
+            rw [← hval_n, hvm, hmax_n]
+          rw [hvm, beq_self_eq_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hhead
+          obtain ⟨v, ok, off', hmb, hfalse, htrue⟩ :=
+            wire_hpack_decode_multibyte_exact_spec src (off + 1) off max_prefix hsz
+          refine ⟨v, ok, off', hhead.trans hmb, hfalse, ?_⟩
+          intro hok
+          obtain ⟨k, hk1, hk9, hkoff, hksz, hksum, _, _⟩ := htrue hok
+          refine ⟨hp_range.1, hp_range.2, by omega, hksz, by omega, hp_in, ?_, ?_⟩
+          · intro hlt; omega
+          · intro _
+            exact ⟨k, hk1, hk9, by omega, by rw [hksum, hmax_n, hoff1_n]⟩
+        · have hne : b.toNat &&& (2 ^ p.toNat - 1) ≠ 2 ^ p.toNat - 1 := fun he =>
+            hvm (UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (by rw [hval_n, hmax_n, he])))
+          rw [beq_false_of_ne hvm, Bool.not_false, ↓reduceIte] at hhead
+          refine ⟨val, true, off + 1, hhead, (fun h => by cases h), fun _ =>
+            ⟨hp_range.1, hp_range.2, by omega, by omega, by omega, hp_in, ?_, ?_⟩⟩
+          · intro _; exact ⟨hval_n, hoff1_n⟩
+          · intro heq; exact absurd heq hne
+      · exact ⟨0, false, off, wire_hpack_decode_int_oob src off p hsz hhi (by omega),
+          fun _ => ⟨rfl, rfl⟩, fun h => by cases h⟩
+    · exact ⟨0, false, off,
+        wire_hpack_decode_int_high_offset src off p
+          (UInt64.lt_iff_toNat_lt.mpr (Nat.lt_of_not_ge fun hle => hhi (UInt64.le_iff_toNat_le.mpr hle))),
+        fun _ => ⟨rfl, rfl⟩, fun h => by cases h⟩
+  · have hbad : p < 1 ∨ p > 8 := by
+      simp only [Bool.and_eq_true, decide_eq_true_eq, not_and] at hp_ok
+      by_cases h1 : p ≥ 1
+      · exact Or.inr (UInt8.lt_iff_toNat_lt.mpr
+          (Nat.lt_of_not_ge fun hle => hp_ok h1 (UInt8.le_iff_toNat_le.mpr hle)))
+      · exact Or.inl (UInt8.lt_iff_toNat_lt.mpr
+          (Nat.lt_of_not_ge fun hle => h1 (UInt8.le_iff_toNat_le.mpr hle)))
+    exact ⟨0, false, off, wire_hpack_decode_int_bad_prefix src off p hbad,
+      fun _ => ⟨rfl, rfl⟩, fun h => by cases h⟩
+
 end WingVerify.RfcWire
