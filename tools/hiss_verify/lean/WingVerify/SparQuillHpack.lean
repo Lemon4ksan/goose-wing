@@ -1980,7 +1980,9 @@ private theorem res_forIn_loop_ind {β : Type} (init : β)
       Std.Do.ExceptConds.false, linv, lvar] at hmb ⊢
     cases r with
     | yield s' =>
-      have hmb' : meas b = mb := hmb.symm
+      have hmb' : meas b = mb := by
+        dsimp only [lvar, Std.Do.SVal.uncurry] at hmb
+        exact congrArg ULift.down hmb.symm
       exact ⟨meas s', rfl, hmb' ▸ hmatch.2, hmatch.1⟩
     | done s' => exact hmatch
   rw [Std.Do.Triple.iff] at htrip
@@ -2015,9 +2017,9 @@ private theorem res_forIn_loop_bind_eq {β γ : Type} (init : β)
   rw [hrun, res_bind_ok]
   exact hcont out hp
 
-private theorem res_forIn_loop_bind_imp {β γ : Type} (init : β)
-    (f : Unit → β → Res (ForInStep β))
-    (k : β → Res γ)
+private theorem res_forIn_loop_bind_imp {β γ : Type} {init : β}
+    {f : Unit → β → Res (ForInStep β)}
+    {k : β → Res γ}
     (inv : β → Prop)
     (post : β → Prop)
     (meas : β → Nat)
@@ -2131,8 +2133,7 @@ private def writeBytesAt (out : Array UInt8) (i : Nat) : List UInt8 → Array UI
 private theorem writeBytesAt_cons_lt (out : Array UInt8) (i : Nat) (b : UInt8)
     (bs : List UInt8) (hi : i < out.size) :
     writeBytesAt out i (b :: bs) = writeBytesAt (out.set i b hi) (i + 1) bs := by
-  conv_lhs => rw [writeBytesAt]
-  simp only [dif_pos hi]
+  simp [writeBytesAt, hi]
 
 private theorem writeBytesAt_size (out : Array UInt8) (i : Nat) (bs : List UInt8) :
     (writeBytesAt out i bs).size = out.size := by
@@ -2437,33 +2438,37 @@ private theorem hpack_encode_int_long_spec (out : Array UInt8) (pos : Int64)
         refine ⟨ForInStep.done s, ?_, ?_⟩
         · simp only [hrem, decide_false, Bool.false_eq_true, Bool.not_false, ↓reduceIte,
             pure, Except.pure]
+          rw [← hs1]
         · refine ⟨hs1, hssz, hsp, hcur_lo, hr_lt, ?_, ?_⟩
           · simp only [hbs_eq, List.length_singleton] at hcur_len; exact hcur_len
           · rw [← hwb, hbs_eq]
     · intro s hs
       obtain ⟨hs1, hssz, hsp, hcur_lo, hr_lt, hcur_end, hwb⟩ := hs
-      have hcur_lt : s.2.2.2.1.toInt.toNat < s.2.1.size := by omega
-      have hslen : (Hiss.len s.2.1).toInt = (s.2.1.size : Int) :=
-        int64_len_toInt s.2.1 (by omega)
-      have hok_c : ((s.2.2.2.1 >= 0) && (s.2.2.2.1 < Hiss.len s.2.1)) = true := by
+      rcases s with ⟨s1, so, sp, sc, sr⟩
+      dsimp only at hs1 hssz hsp hcur_lo hr_lt hcur_end hwb
+      subst hs1
+      have hcur_lt : sc.toInt.toNat < so.size := by omega
+      have hslen : (Hiss.len so).toInt = (so.size : Int) := int64_len_toInt so (by omega)
+      have hok_c : ((sc >= 0) && (sc < Hiss.len so)) = true := by
         simp only [Bool.and_eq_true, decide_eq_true_eq]
         exact ⟨Int64.le_iff_toInt_le.mpr (by omega), Int64.lt_iff_toInt_lt.mpr (by omega)⟩
-      have hbyte := u64_final_byte_eq s.2.2.2.2 hr_lt
-      have hout_eq : s.2.1.set s.2.2.2.1.toInt.toNat (UInt8.ofNat s.2.2.2.2.toNat) hcur_lt =
+      have hbyte := u64_final_byte_eq sr hr_lt
+      have hout_eq : so.set sc.toInt.toNat (UInt8.ofNat sr.toNat) hcur_lt =
           writeBytesAt out0 (pos.toInt.toNat + 1) bs := by
         rw [← hwb, writeBytesAt_cons_lt _ _ _ _ hcur_lt]
         rfl
-      have hpos_eq : s.2.2.2.1 + 1 = pos + Int64.ofNat (1 + bs.length) := by
+      have hpos_eq : sc + 1 = pos + Int64.ofNat (1 + bs.length) := by
         rw [← Int64.toBitVec_inj]; apply BitVec.eq_of_toInt_eq
-        change (s.2.2.2.1 + 1).toInt = (pos + Int64.ofNat (1 + bs.length)).toInt
-        rw [int64_add_toInt_safe s.2.2.2.1 1 (by omega) (by omega),
+        change (sc + 1).toInt = (pos + Int64.ofNat (1 + bs.length)).toInt
+        rw [int64_add_toInt_safe sc 1 (by omega) (by omega),
           int64_add_toInt_safe pos (Int64.ofNat (1 + bs.length))
             (by rw [int64_toInt_ofNat_lt (by omega)]; omega)
             (by rw [int64_toInt_ofNat_lt (by omega)]; omega),
           h1i, int64_toInt_ofNat_lt (by omega)]
         omega
-      simp only [hs1, hok_c, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hbyte,
-        set_of_bounds s.2.1 s.2.2.2.1 _ (by omega) hcur_lt, bind, Except.bind,
+      dsimp only
+      simp only [hok_c, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hbyte,
+        set_of_bounds so sc _ (by omega) hcur_lt, bind, Except.bind,
         pure, Except.pure, hout_eq, hpos_eq]
   · intro hnofit
     have hnofit' : ¬(pos.toInt.toNat + 1 + bs.length ≤ out.size) := hnofit
@@ -2549,25 +2554,23 @@ private theorem hpack_encode_int_long_spec (out : Array UInt8) (pos : Int64)
           refine ⟨ForInStep.done s, ?_, ?_⟩
           · simp only [hrem, decide_false, Bool.false_eq_true, Bool.not_false, ↓reduceIte,
               pure, Except.pure]
+            rw [← hs1]
           · rw [hs1]
             simp only [hbs_eq, List.length_singleton] at hover
             exact ⟨hssz, hsp, hcur_lo, by omega, hkeep⟩)
       (by
         intro s hs
-        cases hs1 : s.1 with
-        | some r =>
-          rw [hs1] at hs
-          exact ⟨r, rfl, hs⟩
+        rcases s with ⟨s1, so, sp, sc, sr⟩
+        cases s1 with
+        | some r => exact ⟨r, rfl, hs⟩
         | none =>
-          rw [hs1] at hs
           obtain ⟨hssz, _, hcur_lo, hcur_ge, hkeep⟩ := hs
-          have hslen : (Hiss.len s.2.1).toInt = (s.2.1.size : Int) :=
-            int64_len_toInt s.2.1 (by omega)
-          have hbad : ((s.2.2.2.1 >= 0) && (s.2.2.2.1 < Hiss.len s.2.1)) = false := by
+          have hslen : (Hiss.len so).toInt = (so.size : Int) := int64_len_toInt so (by omega)
+          have hbad : ((sc >= 0) && (sc < Hiss.len so)) = false := by
             apply Bool.eq_false_iff.mpr; intro ht
             simp only [Bool.and_eq_true, decide_eq_true_eq] at ht
             have := Int64.lt_iff_toInt_lt.mp ht.2; omega
-          exact ⟨(false, s.2.1, pos), by simp [hbad, pure, Except.pure], rfl, rfl, hssz, hkeep⟩)
+          exact ⟨(false, so, pos), by simp [hbad, pure, Except.pure], rfl, rfl, hssz, hkeep⟩)
       (by
         intro y hy
         obtain ⟨ok, o, pr⟩ := y
@@ -2754,17 +2757,14 @@ theorem hpack_decode_int_total_and_safe (src : Array UInt8) (idx : Int64) (p : U
                     hsh_f, hfit, decide_false, Bool.not_false, Bool.false_eq_true,
                     bind, Except.bind, pure, Except.pure]
                 · exact ⟨(fun h => nomatch h), fun _ => ⟨rfl, hsi⟩⟩
-          · refine ⟨ForInStep.done s, by simp [hc_in, pure, Except.pure], ?_⟩
+          · refine ⟨ForInStep.done s, by simp [hc_in, pure, Except.pure]; rw [← hs1], ?_⟩
             rw [hs1]; exact hsi)
         (by
           intro s hs
-          cases hs1 : s.1 with
-          | some r =>
-            rw [hs1] at hs
-            exact ⟨r, rfl, hs⟩
-          | none =>
-            rw [hs1] at hs
-            exact ⟨(0, false, s.2.1), rfl, (fun h => nomatch h), fun _ => ⟨rfl, hs⟩⟩)
+          rcases s with ⟨s1, si, sv, sc, sh⟩
+          cases s1 with
+          | some r => exact ⟨r, rfl, hs⟩
+          | none => exact ⟨(0, false, si), rfl, (fun h => nomatch h), fun _ => ⟨rfl, hs⟩⟩)
         (fun y hy => ⟨y.1, y.2.1, y.2.2, rfl, hy.1, hy.2⟩)
   · refine ⟨0, false, idx, ?_, (fun h => nomatch h), fun _ => ⟨rfl, rfl⟩⟩
     unfold hpack_decode_int
@@ -2833,7 +2833,6 @@ theorem hpack_encode_decode_int_roundtrip (out out' : Array UInt8) (pos pos' : I
     simp only [bind, res_bind_ok, pure, Except.pure]
     rw [hget0, hmasked0]
     rw [if_neg (UInt64.lt_irrefl _)]
-    dsimp only
     apply res_forIn_loop_bind_eq (β := S) (γ := UInt64 × Bool × Int64)
       (inv := fun s : S =>
         s.1 = none ∧ s.2.1 = pos ∧
