@@ -3,6 +3,13 @@
 
 // Full Mozilla Public Suffix List (ICANN + Private) compiled Chromium/libpsl DAFSA graph
 // and zero-allocation O(L) bytecode interpreter.
+//
+// ============================================================================
+//  Generated table data: `PSL_DAFSA_GRAPH: u8[57142]` (lines 36..3615) holds
+//  the compiled Mozilla PSL graph; do not hand-edit byte rows.
+//  Interpreter (lines 3617..3872): `dafsa_lookup_string` walks offset/terminal
+//  opcodes; `dafsa_find_public_suffix` applies exact, wildcard, and `!` rules.
+// ============================================================================
 namespace wing_core;
 
 import std;

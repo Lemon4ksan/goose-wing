@@ -63,8 +63,9 @@ form the `goose-wing` rulebook. Both load into `<user_rules>`; keep each under
 ### Global-free import traps
 
 - `import core;` pulls mutable globals `g_sim` (`core/time/sim.goose:23`),
-  `g_opaque_nonce_counter` (`core/url/types.goose:126`), and `G_BROTLI_DICT_IDX`
-  (`core/compress/brotli.goose:1401`).
+  `g_opaque_nonce_counter` (`core/url/types.goose:126`), `G_BROTLI_DICT_IDX`
+  (`core/compress/brotli.goose:1401`), and `G_CTABLES`
+  (`core/compress/zstd.goose:3072`).
 - `import core.ufcs;` pulls `core.crypto` (`SorinS/goose-crypto@v0.9.9`) and
   `core.url` (`core/ufcs.goose:13,15`).
 - `core::ByteBuilder` contains `u8[>..]` (`core/io/cursor.goose:343`).

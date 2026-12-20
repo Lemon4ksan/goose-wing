@@ -2,6 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // The Goose Streaming Compression engine: ZStream, Flush Modes, and Auto-Detection.
+//
+// ============================================================================
+//  ZStreamCompressor:   chunk -> header (Zlib/Gzip) -> codec -> flush/trailer
+//  ZStreamDecompressor: chunk -> in_buf (<= in_cap) -> parse_stream_header
+//    -> codec step (Zstd | Brotli | Deflate) -> validate_zstream_trailer
+//    -> optional multi-member Gzip resume (<= 1024 consecutive empty members)
+//  Auto-detect magic:   Zstd 0xFD2FB528 | Gzip 1F 8B | Zlib (cm=8, %31==0)
+// ============================================================================
 namespace wing_core;
 
 import std;
@@ -34,8 +42,12 @@ enum ContainerFormat {
     Auto,
 }
 
+// Defense(decompression-bomb): Caps buffered compressed bytes in `ZStreamDecompressor.in_buf`
+// when callers feed incomplete frames without reaching a terminal trailer or error.
 const ZSTREAM_MAX_IN_BUF_BYTES:        i64 = 16777216;
 const ZSTREAM_MAX_PENDING_BYTES:       i64 = 4194304;
+// Invariant(brotli-stream-cap): Caps buffered Brotli source bytes so level-0 output fits the
+// 16 MiB reader cap; removing this lets writes succeed and fail only on `FlushMode.Finish`.
 const ZSTREAM_MAX_BROTLI_SOURCE_BYTES: i64 = 15728640; // Caps source so level-0 fits 16 MiB reader cap.
 
 // Auto-detects the container format of a compressed byte stream.
@@ -211,6 +223,8 @@ fn zstream_write_zstd<B>(s: ZStreamCompressor&, chunk: const u8[:], out: B&, flu
     let saved_fin = s.is_finished;
     let saved_dict = s.dict;
     var committed = false;
+    // Invariant(rollback): Restores `out`, `pending`, counters, flags, and `dict` if appending
+    // or frame emission fails so callers do not keep a partially written Zstd stream.
     defer if !committed {
         out.resize(out_before);
         s.pending.resize(pend_before);
@@ -245,6 +259,8 @@ fn zstream_write_brotli<B>(s: ZStreamCompressor&, chunk: const u8[:], out: B&, f
     let saved_hdr = s.header_written;
     let saved_fin = s.is_finished;
     var committed = false;
+    // Invariant(rollback): Restores `out`, `pending`, counters, and flags if appending or
+    // `brotli_compress` fails so callers do not keep a partially written Brotli stream.
     defer if !committed {
         out.resize(out_before);
         s.pending.resize(pend_before);
@@ -281,6 +297,8 @@ fn zstream_write_deflate<B>(s: ZStreamCompressor&, chunk: const u8[:], out: B&, 
     let saved_hdr = s.header_written;
     let saved_fin = s.is_finished;
     var committed = false;
+    // Invariant(rollback): Restores `out`, `BitWriter`, window, checksums, and flags if any
+    // write/flush fails so callers do not keep a partially framed DEFLATE stream.
     defer if !committed {
         out.resize(out_before);
         s.w = saved_w;
@@ -418,6 +436,8 @@ fn parse_zlib_stream_header(d: ZStreamDecompressor&) -> CompressError {
     let cmf: u32 = d.in_buf[0];
     let flg: u32 = d.in_buf[1];
     let hdr_word = add_sat_u32(mul_sat_u32(cmf, 256), flg);
+    // Defense(zlib-header): Validates RFC 1950 CMF/FLG mod-31 check, CM=8, and CINFO<=7 before
+    // shifting `256 << cinfo`; skipping this allows invalid `max_window_dist` values over 32 KiB.
     guard hdr_word % 31 == 0 && (cmf & 0x0F) == 8 && (cmf >> 4) <= 7 else {
         return CompressError.InvalidHeader;
     }
@@ -470,6 +490,8 @@ fn parse_stream_header(d: ZStreamDecompressor&) -> CompressError {
     return CompressError.None;
 }
 
+// Defense(decompression-bomb): Intersects remaining `max_output_bytes` quota with caller fixed
+// buffer headroom before decoding so neither counter overflow nor silent truncation can occur.
 fn calc_stream_step_limit(total_out: u64, max_output_bytes: i64, rem_cap: i64) -> i64, bool {
     var limit: i64 = -1;
     if max_output_bytes >= 0 {
@@ -555,6 +577,8 @@ fn validate_zstream_trailer(d: ZStreamDecompressor&, resume_next_member: bool&) 
         let expected_crc = read_le_u32(d.in_buf[..], 0);
         let expected_isize = read_le_u32(d.in_buf[..], 4);
         guard d.crc == expected_crc else { return CompressError.ChecksumMismatch; }
+        // Invariant(gzip-trailer): Compares ISIZE against bytes emitted since `member_start_out`
+        // mod 2^32 so concatenated multi-member Gzip streams do not fail on prior member output.
         let actual_isize = (sub_sat_u64(d.total_out, d.member_start_out) & 0xFFFFFFFF) as u32;
         guard actual_isize == expected_isize else { return CompressError.SizeMismatch; }
         drain_in_buf(d, 8);
@@ -574,6 +598,8 @@ fn validate_zstream_trailer(d: ZStreamDecompressor&, resume_next_member: bool&) 
     return CompressError.None;
 }
 
+// Defense(empty-gzip-flood): Bounds chained zero-output Gzip members inside one input buffer so
+// crafted streams of empty headers/trailers cannot spin the decompression loop indefinitely.
 const MAX_CONSECUTIVE_EMPTY_GZIP_MEMBERS: i64 = 1024;
 
 fn zstream_decompress_deflate_step<B>(
