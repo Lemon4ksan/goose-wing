@@ -678,14 +678,17 @@ fn evaluate_single_byte_range(raw_range: const u8[:], total_len: i64) -> i32, i6
     return 206, first_pos, min(last_pos, core::sub_sat_i64(total_len, 1));
 }
 
-// Defense(header-cap-rollback): write framing headers before mutating status/body so
-// a full HeaderMap cannot emit a 206 or 416 response missing Content-Range.
+// Defense(header-cap-rollback): stage framing headers in a copied HeaderMap before mutating
+// resp so a full HeaderMap cannot drop Content-Length or overwrite a prior Content-Range.
 fn try_set_range_headers(resp: http::Response&, content_range: const u8[:], content_length: const u8[:]) -> bool {
-    guard resp.try_set_header("Content-Range", content_range) else { return false; }
-    guard resp.try_set_header("Content-Length", content_length) else {
-        let _ = resp.remove_header("Content-Range");
+    var staged = copy(resp.headers);
+    guard http::try_set_header(staged, "Content-Range", content_range, false) &&
+          http::try_set_header(staged, "Content-Length", content_length, false) else {
         return false;
     }
+    resp.headers = staged;
+    http::update_response_presence(resp, "Content-Range");
+    http::update_response_presence(resp, "Content-Length");
     return true;
 }
 

@@ -120,6 +120,29 @@ fn test_range_full_header_map_rollback() {
     assert(resp.status_code == 200);
     assert(resp.body[..] == "0123456789");
     assert(!resp.headers.has_header("Content-Range"));
+
+    // Existing Content-Range with 128 headers and no Content-Length must stay intact on failure.
+    var resp_cr = http::Response { status_code: 200, .. };
+    assert(resp_cr.body.try_set("0123456789"));
+    assert(http::append_header(resp_cr.headers, "Content-Range", "bytes 0-9/10"));
+    for i in 127 {
+        var name: u8[..32] = "X-Pad-";
+        i.format_i64_dec(name);
+        assert(http::append_header(resp_cr.headers, name[..], "1"));
+    }
+    assert(resp_cr.headers.entries.len == 128);
+    assert(!resp_cr.headers.has_header("Content-Length"));
+    http_internal::apply_cached_range_if_requested(entry, req_206, resp_cr);
+    assert(resp_cr.status_code == 200);
+    assert(resp_cr.body[..] == "0123456789");
+    assert(resp_cr.headers.get_header("Content-Range") == "bytes 0-9/10");
+    assert(!resp_cr.headers.has_header("Content-Length"));
+    assert((resp_cr.presence_mask & http::RES_PRESENCE_CONTENT_LENGTH) == 0);
+    http_internal::apply_cached_range_if_requested(entry, req_416, resp_cr);
+    assert(resp_cr.status_code == 200);
+    assert(resp_cr.body[..] == "0123456789");
+    assert(resp_cr.headers.get_header("Content-Range") == "bytes 0-9/10");
+    assert(!resp_cr.headers.has_header("Content-Length"));
     print("range_full_hdr_rollback: ok");
 }
 
