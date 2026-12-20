@@ -125,6 +125,7 @@ LIT_MAP: dict[str, list[str]] = {
         "verify_engine_api*",
         "verify_solid_composition*",
     ],
+    "spar": ["verify_spar_*"],
     "tls": [
         "lit_tls*",
         "lit_asn1*",
@@ -187,7 +188,7 @@ def select_patterns(mode: str, files: list[str], force_all: bool) -> str:
             if name != "wire_kit.goose":
                 add(name)
             continue
-        top = path.split("/", 1)[0]
+        top = "spar" if path == "wing_spar.goose" else path.split("/", 1)[0]
         if top in pkg_map:
             for pat in pkg_map[top]:
                 add(pat)

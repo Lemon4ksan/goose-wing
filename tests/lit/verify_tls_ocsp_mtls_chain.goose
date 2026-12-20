@@ -316,7 +316,12 @@ fn make_temp_path(suffix: const u8[:], out: u8[..256]&) {
     if !(env("TEMP", tmp_dir) || env("TMP", tmp_dir) || env("TMPDIR", tmp_dir)) {
         tmp_dir.append("/tmp");
     }
-    assert(out.try_append(tmp_dir[..]) && out.try_push('/') && out.try_append(suffix));
+    var nonce_hex: u8[..16] = [];
+    let nonce, ok = core::csprng_u64();
+    assert(ok);
+    core::format_u64_hex_fixed(nonce, 16, nonce_hex, false);
+    assert(out.try_append(tmp_dir[..]) && out.try_push('/'));
+    assert(out.try_append(nonce_hex[..]) && out.try_push('_') && out.try_append(suffix));
 }
 
 fn build_ch_record(sni_host: const u8[:], include_status_req: bool, out_rec: u8[..4096]&) {

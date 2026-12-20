@@ -41,6 +41,7 @@ SHIPPING_PREFIXES = (
     "rfc/",
     "security/",
     "server/",
+    "spar/",
     "tls/",
     "wire/",
 )
@@ -95,6 +96,7 @@ PACKAGE_TARGETS: dict[str, list[str]] = {
         "tests/wave4_security_audit_test.goose",
     ],
     "server": ["tests/server_pipeline_test.goose"],
+    "spar": ["wing_spar.goose"],
     "tls": [
         "tests/tls_test.goose",
         "tests/tls_advanced_test.goose",
@@ -131,6 +133,7 @@ ROOT_TARGETS: dict[str, list[str]] = {
     "wing_dns.goose": PACKAGE_TARGETS["dns"],
     "wing_h1.goose": PACKAGE_TARGETS["h1"],
     "wing_http2.goose": PACKAGE_TARGETS["http2"],
+    "wing_spar.goose": ["wing_spar.goose"],
     "wing_tls.goose": PACKAGE_TARGETS["tls"],
     "core.goose": [
         "tests/core_primitives_test.goose",

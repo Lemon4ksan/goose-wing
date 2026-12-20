@@ -84,14 +84,10 @@ def main() -> int:
 
     chk_res = subprocess.run(["goose", "check", str(target_path)], capture_output=True, text=True)
     if chk_res.returncode != 0:
-        wing_path = root / "wing.goose"
-        chk_wing = subprocess.run(
-            ["goose", "check", str(wing_path)], capture_output=True, text=True
-        )
-        if chk_wing.returncode != 0:
-            print_colored(f"Typecheck failed in {target_path}.", "red")
-            sys.stdout.write(chk_wing.stdout + chk_wing.stderr)
-            return 1
+        print_colored(f"Typecheck failed in {target_path}.", "red")
+        if chk_res.stdout or chk_res.stderr:
+            sys.stdout.write(chk_res.stdout + chk_res.stderr)
+        return 1
 
     print_colored("  Format and typecheck passed.", "green")
 

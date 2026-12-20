@@ -36,6 +36,7 @@ PACKAGES = [
     "rfc",
     "security",
     "server",
+    "spar",
     "tls",
     "wire",
 ]

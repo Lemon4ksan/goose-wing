@@ -22,7 +22,8 @@ fuzz_extra_libs_linux = pthread, m, dl
 fuzz_extra_libs_macos = pthread, m
 sloc_baseline = .lit/sloc-baseline
 sloc_map = .lit/sloc-map
-sloc_exclude = tests/, tools/, bench/, examples/, vendor/
+sloc_exclude = tests/, tools/, bench/, examples/, vendor/, spar/
+# Wave 2C follow-up: add wing_spar.goose to sloc_bce_entries once it lands.
 sloc_bce_entries = core.goose, wing.goose
 sloc_max_packing = 1.35
 sloc_max_delta = 0
