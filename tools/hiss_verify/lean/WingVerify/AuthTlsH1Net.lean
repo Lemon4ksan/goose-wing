@@ -1580,4 +1580,144 @@ theorem validate_svc_params_framing_rejects_nonincreasing_keys (rdata : Array UI
     rw [if_neg (by omega)]
   · rfl
 
+-- ---- tls/record.goose: quic_extract_hp_sample (RFC 9001 §5.4.2) ------------
+
+private theorem int64_cast_u32_toInt (u : UInt32) :
+    (Hiss.cast u : Int64).toInt = (u.toNat : Int) := by
+  have hlt : u.toNat < 2 ^ 32 := u.toBitVec.isLt
+  have hbv : (Hiss.cast u : Int64).toBitVec = BitVec.ofInt 64 (u.toNat : Int) := rfl
+  have h264 : ((2 ^ 64 : Nat) : Int) = (18446744073709551616 : Int) := rfl
+  rw [Int64.toInt, hbv, BitVec.toInt_eq_toNat_bmod, BitVec.toNat_ofInt, h264,
+    Int.emod_eq_of_lt (by omega) (by omega), Int.toNat_natCast]
+  unfold Int.bmod; dsimp only
+  rw [h264, Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+
+theorem quic_extract_hp_sample_spec (pkt : Array UInt8) (pn_offset : UInt32)
+    (hpkt : pkt.size < 2 ^ 63) :
+    WingModels.TlsRecord.quic_extract_hp_sample pkt pn_offset =
+      if 1 ≤ pn_offset.toNat ∧ pn_offset.toNat + 20 ≤ pkt.size then
+        Except.ok (pkt.extract (pn_offset.toNat + 4) (pn_offset.toNat + 20), true)
+      else
+        Except.ok (#[], false) := by
+  unfold WingModels.TlsRecord.quic_extract_hp_sample
+  have hpn_lt : pn_offset.toNat < 2 ^ 32 := pn_offset.toBitVec.isLt
+  have hlen_p : (Hiss.len pkt).toInt = (pkt.size : Int) := int64_toInt_ofNat_lt hpkt
+  have hsl0 : Hiss.slice pkt 0 0 = Except.ok (#[] : Array UInt8) := by
+    rw [slice_of_bounds pkt 0 0 (by decide) (by decide)
+      (by change (0 : Nat) ≤ pkt.size; exact Nat.zero_le _)]
+    congr 1; apply Array.ext'; simp
+  let sample_offset : Int64 := (Hiss.cast pn_offset : Int64) + (4 : Int64)
+  have hso : sample_offset.toInt = (pn_offset.toNat : Int) + 4 := by
+    change ((Hiss.cast pn_offset : Int64) + (4 : Int64)).toInt = _
+    rw [Int64.toInt_add, int64_cast_u32_toInt, show (4 : Int64).toInt = 4 from rfl,
+      int_bmod_64_self _ (by omega) (by omega)]
+  have hso_ge0 : sample_offset >= 0 :=
+    Int64.le_iff_toInt_le.mpr (by change (0 : Int) ≤ sample_offset.toInt; omega)
+  by_cases hpos : 1 ≤ pn_offset.toNat
+  · have hpn_gt0 : pn_offset > 0 :=
+      UInt32.lt_iff_toNat_lt.mpr (by change 0 < pn_offset.toNat; omega)
+    by_cases hbound : pn_offset.toNat + 4 ≤ pkt.size
+    · have hso_le : sample_offset <= Hiss.len pkt :=
+        Int64.le_iff_toInt_le.mpr (by omega)
+      have hsl_tail : Hiss.slice pkt sample_offset (Hiss.len pkt) =
+          Except.ok (pkt.extract (pn_offset.toNat + 4) pkt.size) := by
+        rw [slice_of_bounds pkt sample_offset (Hiss.len pkt) (by omega) (by omega) (by omega)]
+        have ha_eq : sample_offset.toInt.toNat = pn_offset.toNat + 4 := by omega
+        have hb_eq : (Hiss.len pkt).toInt.toNat = pkt.size := by omega
+        rw [ha_eq, hb_eq]
+      let tail := pkt.extract (pn_offset.toNat + 4) pkt.size
+      have htsz : tail.size = pkt.size - (pn_offset.toNat + 4) := by
+        dsimp [tail]; simp [Array.size_extract]
+      have hlen_t : (Hiss.len tail).toInt = (tail.size : Int) :=
+        int64_toInt_ofNat_lt (by omega)
+      by_cases h16 : pn_offset.toNat + 20 ≤ pkt.size
+      · have htail_ge16 : Hiss.len tail >= (16 : Int64) :=
+          Int64.le_iff_toInt_le.mpr (by change (16 : Int) ≤ (Hiss.len tail).toInt; omega)
+        have hsl16 : Hiss.slice tail 0 16 = Except.ok (tail.extract 0 16) := by
+          rw [slice_of_bounds tail 0 16 (by decide) (by decide)
+            (by change (16 : Nat) ≤ tail.size; omega)]
+          rfl
+        have hslice_eq : tail.extract 0 16 =
+            pkt.extract (pn_offset.toNat + 4) (pn_offset.toNat + 20) := by
+          dsimp [tail]
+          apply Array.ext
+          · simp only [Array.size_extract]; omega
+          · intro i hi1 hi2
+            simp only [Array.getElem_extract, Nat.zero_add]
+        rw [if_pos ⟨hpos, h16⟩]
+        simp only [show decide (pn_offset > 0) = true from decide_eq_true hpn_gt0,
+          Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+          show decide (sample_offset >= 0) = true from decide_eq_true hso_ge0,
+          show decide (sample_offset <= Hiss.len pkt) = true from decide_eq_true hso_le,
+          Bool.and_true, hsl_tail,
+          show decide (Hiss.len tail >= (16 : Int64)) = true from decide_eq_true htail_ge16,
+          hsl16, hslice_eq, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+      · have htail_lt16 : ¬(Hiss.len tail >= (16 : Int64)) := by
+          intro hge
+          have ht := Int64.le_iff_toInt_le.mp hge
+          change (16 : Int) ≤ (Hiss.len tail).toInt at ht
+          omega
+        rw [if_neg (by omega)]
+        simp only [show decide (pn_offset > 0) = true from decide_eq_true hpn_gt0,
+          Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+          show decide (sample_offset >= 0) = true from decide_eq_true hso_ge0,
+          show decide (sample_offset <= Hiss.len pkt) = true from decide_eq_true hso_le,
+          Bool.and_true, hsl_tail,
+          show decide (Hiss.len tail >= (16 : Int64)) = false from decide_eq_false htail_lt16,
+          Bool.not_false, hsl0, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+    · have hso_gt : ¬(sample_offset <= Hiss.len pkt) := by
+        intro hle
+        have ht := Int64.le_iff_toInt_le.mp hle
+        omega
+      rw [if_neg (by omega)]
+      simp only [show decide (pn_offset > 0) = true from decide_eq_true hpn_gt0,
+        Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+        show decide (sample_offset >= 0) = true from decide_eq_true hso_ge0,
+        show decide (sample_offset <= Hiss.len pkt) = false from decide_eq_false hso_gt,
+        Bool.and_false, Bool.not_false, hsl0,
+        bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+  · have hpn_ng : ¬(pn_offset > 0) := by
+      intro hgt
+      have ht := UInt32.lt_iff_toNat_lt.mp hgt
+      change 0 < pn_offset.toNat at ht
+      omega
+    rw [if_neg (by omega)]
+    simp only [show decide (pn_offset > 0) = false from decide_eq_false hpn_ng,
+      Bool.not_false, ↓reduceIte, hsl0,
+      bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+
+theorem quic_extract_hp_sample_ok_iff (pkt sample : Array UInt8) (pn_offset : UInt32)
+    (hpkt : pkt.size < 2 ^ 63) :
+    WingModels.TlsRecord.quic_extract_hp_sample pkt pn_offset = Except.ok (sample, true) ↔
+      1 ≤ pn_offset.toNat ∧
+      pn_offset.toNat + 20 ≤ pkt.size ∧
+      sample = pkt.extract (pn_offset.toNat + 4) (pn_offset.toNat + 20) := by
+  rw [quic_extract_hp_sample_spec pkt pn_offset hpkt]
+  by_cases h : 1 ≤ pn_offset.toNat ∧ pn_offset.toNat + 20 ≤ pkt.size
+  · rw [if_pos h]
+    constructor
+    · intro hok
+      injection hok with hp
+      have hs : pkt.extract (pn_offset.toNat + 4) (pn_offset.toNat + 20) = sample :=
+        congrArg Prod.fst hp
+      exact ⟨h.1, h.2, hs.symm⟩
+    · intro hr
+      rw [hr.2.2]
+  · rw [if_neg h]
+    constructor
+    · intro hok
+      injection hok with hp
+      exact Bool.noConfusion (congrArg Prod.snd hp)
+    · intro hr
+      exact False.elim (h ⟨hr.1, hr.2.1⟩)
+
+theorem quic_extract_hp_sample_len_16 (pkt sample : Array UInt8) (pn_offset : UInt32)
+    (hpkt : pkt.size < 2 ^ 63)
+    (hok : WingModels.TlsRecord.quic_extract_hp_sample pkt pn_offset = Except.ok (sample, true)) :
+    sample.size = 16 ∧ 1 ≤ pn_offset.toNat ∧ pn_offset.toNat + 20 ≤ pkt.size := by
+  have ⟨h1, h2, hs⟩ := (quic_extract_hp_sample_ok_iff pkt sample pn_offset hpkt).mp hok
+  refine ⟨?_, h1, h2⟩
+  rw [hs, Array.size_extract]
+  omega
+
 end WingVerify.AuthTlsH1Net
