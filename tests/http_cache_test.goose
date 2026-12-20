@@ -222,6 +222,34 @@ fn test_freshness_math_and_clock_skew(t: lit::T&) {
             mf_metrics.requires_revalidation,
             "min-fresh saturation requires revalidation",
         );
+
+        // Saturate stale_sec subtraction in stale allowance and stale-if-error
+        var resp_swr = http::CacheControl { .. };
+        resp_swr.flags |= http::CC_IMMUTABLE | http::CC_STALE_WHILE_REVALIDATE;
+        resp_swr.stale_while_revalidate = 10;
+        var req_stale = http::CacheControl { .. };
+        req_stale.flags |= http::CC_HAS_MAX_STALE | http::CC_STALE_IF_ERROR;
+        req_stale.max_stale = 10;
+        req_stale.stale_if_error = 10;
+        let stale_metrics = http::evaluate_freshness(
+            resp_swr,
+            req_stale,
+            empty_hdrs,
+            ts_age,
+            http::FreshnessPolicy { .. },
+            10,
+            core::I64_MIN,
+        );
+        sub.assert_false(stale_metrics.is_fresh, "negative immutable TTL is not fresh");
+        sub.assert_false(stale_metrics.stale_allowed, "stale_sec saturation blocks max-stale/swr");
+        sub.assert_false(
+            stale_metrics.stale_while_revalidate_allowed,
+            "stale_sec saturation blocks stale-while-revalidate",
+        );
+        sub.assert_false(
+            stale_metrics.stale_if_error_allowed,
+            "stale_sec saturation blocks stale-if-error",
+        );
     };
 
     t.run("Age Header Parsing: Singleton First-Element & Clamping") { sub =>
@@ -299,6 +327,40 @@ fn test_freshness_math_and_clock_skew(t: lit::T&) {
 
         let ts_mono = http::with_monotonic(ts, 1000, 1000, 1000);
         sub.assert_true(ts_mono.has_monotonic, "with_monotonic sets has_monotonic");
+
+        // 7. Signed 64-bit saturation in Expires and Last-Modified heuristic lifetime
+        let ts_min = http::new_cache_timestamps(core::I64_MIN, core::I64_MIN, core::I64_MIN);
+        let ts_max = http::new_cache_timestamps(core::I64_MAX, core::I64_MAX, core::I64_MAX);
+        var hdrs_exp_pos = http::HeaderMap { .. };
+        http::append_header(hdrs_exp_pos, "Expires", "Sun, 06 Nov 1994 08:49:37 GMT");
+        sub.assert_eq(
+            http::compute_freshness_lifetime(cc_empty, hdrs_exp_pos, ts_min),
+            core::I64_MAX,
+            "Expires lifetime saturates to i64::MAX on overflow",
+        );
+        var hdrs_exp_neg = http::HeaderMap { .. };
+        http::append_header(hdrs_exp_neg, "Expires", "Wed, 31 Dec 1969 23:59:59 GMT");
+        sub.assert_eq(
+            http::compute_freshness_lifetime(cc_empty, hdrs_exp_neg, ts_max),
+            0,
+            "Expires lifetime clamps negative saturation to 0",
+        );
+        var hdrs_lm_neg = http::HeaderMap { .. };
+        hdrs_lm_neg.status_code = 200;
+        http::append_header(hdrs_lm_neg, "Last-Modified", "Wed, 31 Dec 1969 23:59:59 GMT");
+        sub.assert_eq(
+            http::compute_freshness_lifetime(cc_empty, hdrs_lm_neg, ts_max),
+            core::I64_MAX / 100,
+            "Last-Modified heuristic saturates subtraction and multiplication",
+        );
+        var hdrs_lm_pos = http::HeaderMap { .. };
+        hdrs_lm_pos.status_code = 200;
+        http::append_header(hdrs_lm_pos, "Last-Modified", "Sun, 06 Nov 1994 08:00:00 GMT");
+        sub.assert_eq(
+            http::compute_freshness_lifetime(cc_empty, hdrs_lm_pos, ts_min),
+            0,
+            "Last-Modified heuristic returns 0 on negative saturation",
+        );
     };
 }
 

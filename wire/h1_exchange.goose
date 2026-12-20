@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// wire/h1_exchange.goose
-// Zero-allocation HTTP/1.1 exchange engine over PooledConnection with
-// HeaderSpan zero-copy parsing and chunked transfer decoding.
+// === HTTP/1.1 Pooled Exchange Engine (wire/h1_exchange.goose) ===
+//
+// Zero-allocation HTTP/1.1 exchange driver over net::PooledConnection with
+// HeaderSpan zero-copy parsing, chunked transfer decoding, and bounded drains.
+//
+// Flow:
+//   serialize_h1_request -> send_h1_request -> read_response_headers_into
+//   -> parse_response_headers[_spill] (consume up to 5 interim 1xx heads)
+//   -> pump_response_body[_spill] (fixed CL | chunked TE | EOF | empty/upgrade)
+//   -> optional stream_h1_fixed_body / drain_h1_fixed_body_bounded
+//
+// Usage:
+//   var resp = wing::Response { .. };
+//   let ok, keep_alive = wing::execute_h1_exchange(conn, req, url_val, resp);
 namespace wing;
 
 import std;
