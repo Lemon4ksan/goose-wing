@@ -414,11 +414,20 @@ fn pump_h1_fixed_body(
         }
         let chunk_cap: u64 = 4096;
         let to_read_u64 = min(bytes_left, chunk_cap);
-        guard to_read_u64 <= 0x7FFFFFFFFFFFFFFF else { return false; }
+        guard to_read_u64 <= 0x7FFFFFFFFFFFFFFF else {
+            resp.body.clear();
+            return false;
+        }
         let to_read = to_read_u64 as i64;
-        guard to_read >= 0 && to_read <= raw_chunk.len else { return false; }
+        guard to_read >= 0 && to_read <= raw_chunk.len else {
+            resp.body.clear();
+            return false;
+        }
         let recvd = conn.transport.recv_slice(raw_chunk[..to_read], step_tmo);
-        guard recvd > 0 && recvd <= to_read else { return false; }
+        guard recvd > 0 && recvd <= to_read else {
+            resp.body.clear();
+            return false;
+        }
         guard append_response_body_bounded(resp, raw_chunk[..recvd], eff_max) else { return false; }
         let recvd_u64 = recvd as u64;
         bytes_left = if bytes_left > recvd_u64 { bytes_left - recvd_u64 } else { 0 };
@@ -446,6 +455,11 @@ fn feed_chunk_slice(
     max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
 ) -> bool, bool {
     let eff_max = resolve_max_body_bytes(max_body_bytes);
+    var need_clear = true;
+    defer if need_clear {
+        resp.body.clear();
+        resp.trailers.clear();
+    };
     out_cursor = 0;
     for _ in buf.len {
         let cur = out_cursor;
@@ -457,7 +471,6 @@ fn feed_chunk_slice(
         if is_tr {
             guard record_chunk_trailers(true, consumed, remaining, trailer_buf) else { return true, false; }
         } else if tr_start >= 0 && tr_start < consumed && consumed <= remaining.len {
-            guard tr_start >= 0 && tr_start <= consumed && consumed <= remaining.len else { return true, false; }
             let tr_slice = remaining[tr_start..consumed];
             guard record_chunk_trailers(true, tr_slice.len, tr_slice, trailer_buf) else { return true, false; }
         }
@@ -469,12 +482,14 @@ fn feed_chunk_slice(
                 let tr_err = http::parse_chunked_trailers_with_out(trailer_buf[..], tr_cur, resp.trailers);
                 guard tr_err == http::ChunkedDecodeError.None else { return true, false; }
             }
+            need_clear = false;
             return true, true;
         }
         if st == http_internal::ChunkFsmStatus.Error {
             return true, false;
         }
     }
+    need_clear = false;
     return false, true;
 }
 
@@ -495,9 +510,11 @@ fn pump_h1_chunked_body(
         let done, ok = feed_chunk_slice(dec, leftover, resp, trailer_buf, consumed_cur, eff_max);
         if done {
             let rem_off = consumed_cur;
-            if ok && rem_off < leftover.len {
-                guard rem_off >= 0 && rem_off <= leftover.len else { return false; }
-                guard conn.rx_buf.try_append(leftover[rem_off..]) else { return false; }
+            if ok && rem_off < leftover.len &&
+               !(rem_off >= 0 && conn.rx_buf.try_append(leftover[rem_off..])) {
+                resp.body.clear();
+                resp.trailers.clear();
+                return false;
             }
             return ok;
         }
@@ -508,21 +525,30 @@ fn pump_h1_chunked_body(
         let step_tmo, ok_tmo = next_body_step_timeout_ms(eff_deadline, timeout_ms);
         guard ok_tmo else {
             resp.body.clear();
+            resp.trailers.clear();
             return false;
         }
         let recvd = conn.transport.recv_slice(wire_buf[..], step_tmo);
-        guard recvd > 0 && recvd <= wire_buf.len else { return false; }
+        guard recvd > 0 && recvd <= wire_buf.len else {
+            resp.body.clear();
+            resp.trailers.clear();
+            return false;
+        }
         let done, ok = feed_chunk_slice(dec, wire_buf[..recvd], resp, trailer_buf, consumed_cur, eff_max);
         if done {
             let rem_off = consumed_cur;
-            if ok && rem_off < recvd {
-                guard rem_off >= 0 && rem_off <= recvd && recvd <= wire_buf.len else { return false; }
-                guard conn.rx_buf.try_append(wire_buf[rem_off..recvd]) else { return false; }
+            if ok && rem_off < recvd &&
+               !(rem_off >= 0 && recvd <= wire_buf.len && conn.rx_buf.try_append(wire_buf[rem_off..recvd])) {
+                resp.body.clear();
+                resp.trailers.clear();
+                return false;
             }
             return ok;
         }
     }
-    return true;
+    resp.body.clear();
+    resp.trailers.clear();
+    return false;
 }
 
 // ---- 5. Top-Level Exchange Execution ----------------------------------------
@@ -794,6 +820,7 @@ fn pump_eof_response_body(
     if leftover.len > 0 {
         guard (leftover.len as u64) <= eff_max else {
             resp.body_limit_exceeded = true;
+            resp.body.clear();
             return false;
         }
         resp.body.append(leftover);
@@ -807,9 +834,13 @@ fn pump_eof_response_body(
         }
         let recvd = conn.transport.recv_slice(raw_recv[..], step_tmo);
         if recvd == 0 { return true; }
-        guard recvd > 0 && recvd <= raw_recv.len else { return false; }
+        guard recvd > 0 && recvd <= raw_recv.len else {
+            resp.body.clear();
+            return false;
+        }
         guard append_response_body_bounded(resp, raw_recv[..recvd], eff_max) else { return false; }
     }
+    resp.body.clear();
     return false;
 }
 
@@ -919,6 +950,43 @@ fn copy_cl_header_token(cl_str: const u8[:], out: u8[..64]&) {
     }
 }
 
+// Strips a decoded trailing `chunked` token from a combined Transfer-Encoding value,
+// returning `(remaining, keep)` where `keep` is true if non-identity codings remain.
+//
+// Example:
+//   te_combined = "gzip, chunked"
+//   returns: "gzip", true
+fn remaining_non_identity_te(te_combined: const u8[:]) -> const u8[:], bool {
+    let head_te, _, has_comma = te_combined.rsplit_once_byte(',');
+    let rem_te = head_te.trim_lws();
+    return rem_te, has_comma && rem_te.len > 0 && !rem_te.eq_ascii_fold("identity");
+}
+
+fn strip_decoded_chunked_te(resp: Response&, te_combined: const u8[:]) {
+    // RFC 9112 Section 6.3: Message Body Length - only remove the decoded trailing chunked coding.
+    let rem_te, keep_te = remaining_non_identity_te(te_combined);
+    if keep_te {
+        let _ = http::set_or_replace(resp.headers, "Transfer-Encoding", rem_te);
+        return;
+    }
+    http::remove_header_by_name(resp.headers, "transfer-encoding");
+    resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_TRANSFER_ENCODING);
+}
+
+fn strip_decoded_chunked_te_spill(
+    resp:        Response&,
+    arena:       http::OverflowArena&,
+    te_combined: const u8[:],
+) {
+    let rem_te, keep_te = remaining_non_identity_te(te_combined);
+    if keep_te {
+        let _ = http::set_or_replace_spill(resp.headers, arena, "Transfer-Encoding", rem_te);
+        return;
+    }
+    let _ = http::remove_header_spill(resp.headers, arena, "transfer-encoding");
+    resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_TRANSFER_ENCODING);
+}
+
 fn pump_response_body(
     conn:           net::PooledConnection&,
     req:            const Request&,
@@ -942,8 +1010,7 @@ fn pump_response_body(
         conn, req, resp, leftover, timeout_ms, max_body_bytes, framing, te_combined[..], cl_buf[..],
     );
     if strip_te {
-        http::remove_header_by_name(resp.headers, "transfer-encoding");
-        resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_TRANSFER_ENCODING);
+        strip_decoded_chunked_te(resp, te_combined[..]);
     }
     return ok_b, ka;
 }
@@ -972,8 +1039,7 @@ fn pump_response_body_spill(
         conn, req, resp, leftover, timeout_ms, max_body_bytes, framing, te_combined[..], cl_buf[..],
     );
     if strip_te {
-        let _ = http::remove_header_spill(resp.headers, arena, "transfer-encoding");
-        resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_TRANSFER_ENCODING);
+        strip_decoded_chunked_te_spill(resp, arena, te_combined[..]);
     }
     return ok_b, ka;
 }

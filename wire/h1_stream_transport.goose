@@ -396,13 +396,18 @@ fn read_h1_stream_framed_body<Io>(
     return core::LayerVerdict.Continue;
 }
 
+inline fn is_forbidden_trace_content(method: const u8[:], body_len: i64, has_cl: bool) -> bool {
+    // RFC 9110 Section 9.3.8: TRACE - A client MUST NOT generate content in a TRACE request.
+    return method.eq_ascii_fold("TRACE") && (body_len > 0 || has_cl);
+}
+
 fn validate_h1_stream_request_framing(req: const http::Request&) -> bool {
     guard !http::has_header(req.headers, "Transfer-Encoding") else { return false; }
-    if http::has_header(req.headers, "Content-Length") {
-        let cl_val, ok_cl = validate_stream_content_length(req.headers);
-        guard ok_cl && (cl_val as i64) == req.body.len else { return false; }
-    }
-    return true;
+    let has_cl = http::has_header(req.headers, "Content-Length");
+    guard !is_forbidden_trace_content(req.method[..], req.body.len, has_cl) else { return false; }
+    guard has_cl else { return true; }
+    let cl_val, ok_cl = validate_stream_content_length(req.headers);
+    return ok_cl && (cl_val as i64) == req.body.len;
 }
 
 // Encodes `req` over `t.io` and decodes the HTTP/1.1 response into `res` (RFC 9112 Section 6.3).

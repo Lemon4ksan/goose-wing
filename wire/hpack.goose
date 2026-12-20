@@ -60,15 +60,17 @@ fn hpack_encode_int<B>(out: B&, val: u64, prefix_bits: u8, prefix_mask: u8) -> b
         return true;
     }
 
-    guard out.try_push(prefix_mask | (max_prefix as u8)) else { return false; }
+    // Defense(transactional-out): Stage continuation bytes in tmp so bounded out stays untouched on overflow.
+    var tmp: u8[..12] = [];
+    guard tmp.try_push(prefix_mask | (max_prefix as u8)) else { return false; }
     var rem = val - max_prefix;
 
     while rem >= 128 {
-        guard out.try_push((0x80 | (rem & 0x7F)) as u8) else { return false; }
+        guard tmp.try_push((0x80 | (rem & 0x7F)) as u8) else { return false; }
         rem = rem >> 7;
     }
-    guard out.try_push((rem & 0x7F) as u8) else { return false; }
-    return true;
+    guard tmp.try_push((rem & 0x7F) as u8) else { return false; }
+    return out.try_append(tmp[..]);
 }
 
 // Encodes an indexed header field representation (RFC 7541 Section 6.1).
