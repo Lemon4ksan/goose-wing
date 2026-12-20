@@ -639,7 +639,6 @@ theorem int_cbrt_exact (val : UInt64) :
           | yield s' => exact hm
           | done s' => exact hm)
     obtain ⟨hans1, hansM, hcube_lo, hcube_hi⟩ := hpost
-    dsimp only at hans1 hansM hcube_lo hcube_hi
     have hans_n : (Hiss.cast out.2.2 : UInt64).toNat = out.2.2.toInt.toNat :=
       cast_i64_u64_toNat_small out.2.2 (by omega) hansM
     refine ⟨Hiss.cast out.2.2, ?_, ?_, ?_, ?_⟩
