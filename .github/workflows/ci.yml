@@ -236,6 +236,9 @@ jobs:
           python scripts/verify_readme_signatures.py
           python scripts/audit_rfc_citations.py
           python scripts/gen_encyclopedia_docs.py --check
+          python scripts/check_module_isolation.py --pkg spar --require-usage
+          python scripts/verify_hiss_rfc.py check-axioms
+          python -m unittest scripts/test_module_isolation.py scripts/test_verify_hiss_rfc.py
 
       - name: Set up Goose compiler
         uses: ./.github/actions/setup-goose
