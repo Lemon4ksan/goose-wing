@@ -17,6 +17,7 @@
 // CHECK: SPAR_DST_S9C_H2_SEC_OK
 // CHECK: SPAR_DST_S9D_H1_1XX_OK
 // CHECK: SPAR_DST_S9E_HPACK_PROXY_OK
+// CHECK: SPAR_DST_S9F_PROXY_FLOW_RST_OK
 // CHECK: SPAR_DST_ALL_OK
 
 import std;
@@ -849,6 +850,65 @@ fn test_s9e_hpack_and_proxy_queue() -> bool {
     return test_s9e_hpack_intrablock_sync() && test_s9e_proxy_queue_overflow();
 }
 
+fn test_s9f_proxy_flow_and_rst() -> bool {
+    var c:        i64      = 0;
+    var out:      u8[4096] = [0; 4096];
+    var tx:       u8[4096] = [0; 4096];
+    var req_wire: u8[2048] = [0; 2048];
+
+    // #694: H1 body larger than H2 send window must fragment/backpressure instead of aborting.
+    var p = spar::ProxyBridge { .. };
+    spar::proxy_reset(p);
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    let n_req, ok_req = cli_encode_req(cli, 1, "GET", "/big", true, "", "", req_wire[..], tx[..]);
+    guard ok_req && n_req > 0 else { return false; }
+    var off: i64 = 0;
+    while off < n_req {
+        let _ = spar::proxy_step_client(p, req_wire[off..n_req], false, c, out[..], DST_BASE_NS);
+        guard c > 0 else { return false; }
+        off += c;
+    }
+    guard p.active_h2_stream == 1 && p.req_end_seen && !p.resp_end_seen else { return false; }
+    p.h2.conn_send_win = 10;
+    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 25\r\n\r\nabcdefghijklmnopqrstuvwxy";
+    let rh = spar::proxy_step_upstream(p, resp, false, c, out[..], DST_BASE_NS);
+    guard rh.status == spar::ProxyStepStatus.Progressed && c > 0 && p.active_h2_stream == 1 else {
+        return false;
+    }
+    let b_off = c;
+    let r1 = spar::proxy_step_upstream(p, resp[b_off..], false, c, out[..], DST_BASE_NS);
+    guard r1.status == spar::ProxyStepStatus.Progressed && c == 10 && r1.tx_len == 19 &&
+          p.active_h2_stream == 1 && !p.resp_end_seen else { return false; }
+    let b_off2 = b_off + c;
+    let r_bp = spar::proxy_step_upstream(p, resp[b_off2..], false, c, out[..], DST_BASE_NS);
+    guard r_bp.status == spar::ProxyStepStatus.NeedBytes && c == 0 && r_bp.tx_len == 0 &&
+          p.active_h2_stream == 1 else { return false; }
+    p.h2.conn_send_win = 100;
+    let r2 = spar::proxy_step_upstream(p, resp[b_off2..], false, c, out[..], DST_BASE_NS);
+    guard r2.status == spar::ProxyStepStatus.Progressed && c == 15 && r2.tx_len == 24 &&
+          p.active_h2_stream == 0 else { return false; }
+
+    // #693: H2 auto RST_STREAM (WINDOW_UPDATE 0) releases active_h2_stream and resets H1.
+    var p2 = spar::ProxyBridge { .. };
+    spar::proxy_reset(p2);
+    var cli2 = spar::H2Conn { role: spar::Role.Client, .. };
+    let n2, ok2 = cli_encode_req(cli2, 1, "POST", "/up", false, "2", "", req_wire[..], tx[..]);
+    guard ok2 && n2 > 0 else { return false; }
+    off = 0;
+    while off < n2 {
+        let _ = spar::proxy_step_client(p2, req_wire[off..n2], false, c, out[..], DST_BASE_NS);
+        guard c > 0 else { return false; }
+        off += c;
+    }
+    guard p2.active_h2_stream == 1 && !p2.req_end_seen else { return false; }
+    var bad_wu: u8[13] = [0; 13];
+    let wu_n, wu_ok = spar::h2_write_u32_frame(bad_wu[..], 0, spar::H2_FRAME_WINDOW_UPDATE, 1, 0);
+    guard wu_ok && wu_n == 13 else { return false; }
+    let rr = spar::proxy_step_client(p2, bad_wu[..], false, c, out[..], DST_BASE_NS);
+    return rr.status == spar::ProxyStepStatus.Progressed && rr.tx_len == 13 &&
+        p2.active_h2_stream == 0 && p2.upstream_reset && p2.h1.phase == spar::H1Phase.StartLine;
+}
+
 fn main() {
     let ok = spar::run_spar_dst_suite(0x5A17C0FFEE123456);
     assert(ok);
@@ -866,6 +926,8 @@ fn main() {
     if ok9d { print("SPAR_DST_S9D_H1_1XX_OK\n"); }
     let ok9e = test_s9e_hpack_and_proxy_queue();
     if ok9e { print("SPAR_DST_S9E_HPACK_PROXY_OK\n"); }
-    assert(ok7 && ok8 && ok9 && ok9b && ok9c && ok9d && ok9e);
+    let ok9f = test_s9f_proxy_flow_and_rst();
+    if ok9f { print("SPAR_DST_S9F_PROXY_FLOW_RST_OK\n"); }
+    assert(ok7 && ok8 && ok9 && ok9b && ok9c && ok9d && ok9e && ok9f);
     print("SPAR_DST_ALL_OK\n");
 }

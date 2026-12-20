@@ -9,6 +9,12 @@ not edit manually.
   RFC 9110 Section 15.2 & RFC 9112 Section 6.3 forbid bodies and 101 on
   H2-forwarded interim 1xx; keep_alive and active stream must stay intact.
 
+## Active Stream Wedge
+
+- [spar/proxy.goose:455](../../spar/proxy.goose#L455):
+  h2_step emits Effect.Send(RST_STREAM) directly on framing violations instead
+  of Deliver(StreamReset); release the proxy slot and reset H1.
+
 ## Authority/Host Confusion
 
 - [spar/proxy.goose:155](../../spar/proxy.goose#L155):
@@ -27,7 +33,7 @@ not edit manually.
 
 - [spar/airbrake.goose:64](../../spar/airbrake.goose#L64) (`airbrake_note_cont`):
   increments `cont_count`; returns false once cap is reached.
-- [spar/h2.goose:585](../../spar/h2.goose#L585):
+- [spar/h2.goose:586](../../spar/h2.goose#L586):
   cap consecutive CONTINUATION frames per header block.
 
 ## CRIME/BREACH Compression Side Channel
@@ -37,7 +43,7 @@ not edit manually.
 
 ## CVE-2019-9512 Ping Flood
 
-- [spar/h2.goose:749](../../spar/h2.goose#L749):
+- [spar/h2.goose:750](../../spar/h2.goose#L750):
   bounded PING ACK budget refilled by useful traffic.
 
 ## CVE-2023-44487 Rapid Reset
@@ -45,7 +51,7 @@ not edit manually.
 - [spar/airbrake.goose:80](../../spar/airbrake.goose#L80) (`airbrake_check_reset`):
   counts one inbound RST_STREAM in the 1 s window; returns false once the burst
   exceeds AIRBRAKE_MAX_RST_PER_SEC.
-- [spar/h2.goose:687](../../spar/h2.goose#L687):
+- [spar/h2.goose:688](../../spar/h2.goose#L688):
   sliding 1s cap on inbound RST_STREAM frames.
 
 ## Credential Remanence

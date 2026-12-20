@@ -427,7 +427,8 @@ fn h2_handle_settings(s: H2Conn&, f: H2FrameHeader, payload: const u8[:], out: u
             return h2_fail_conn(s, err, proto_err_to_h2_code(err), out);
         }
     }
-    guard h2_write_frame_hdr(out, 0, 0, H2_FRAME_SETTINGS, H2_FLAG_ACK, 0) else {
+    guard out.len >= H2_FRAME_HEADER_LEN &&
+          h2_write_frame_hdr(out, 0, 0, H2_FRAME_SETTINGS, H2_FLAG_ACK, 0) else {
         return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
     }
     if s.preface == H2PrefaceState.NeedInitialSettings { s.preface = H2PrefaceState.Ready; }

@@ -407,6 +407,22 @@ fn proxy_handle_h1_event(
     };
 }
 
+// Caps inbound H1 body reads to what H2 can send in a single DATA frame without aborting.
+checkfree inline fn proxy_h2_send_cap(p: const ProxyBridge&, sid: u32, out_len: i64) -> i64 {
+    guard out_len > H2_FRAME_HEADER_LEN else { return 0; }
+    let slot = h2_find_stream(p.h2, sid);
+    guard slot >= 0 && slot < MAX_H2_STREAMS else { return 0; }
+    let win = min(p.h2.conn_send_win, p.h2.streams[slot].send_win);
+    guard win > 0 else { return 0; }
+    let peer_max = if p.h2.peer_max_frame > 0 {
+        p.h2.peer_max_frame as i64
+    } else {
+        H2_DEFAULT_MAX_FRAME as i64
+    };
+    let max_f = min(peer_max, out_len - H2_FRAME_HEADER_LEN);
+    return max(0, min(win, max_f));
+}
+
 // Steps inbound H2 client bytes (`C2P`) and forwards any event to H1 (`P2S`) in-frame.
 // `consumed` advances strictly by bytes consumed from `data` (0 if deferred or NeedBytes).
 //
@@ -426,10 +442,27 @@ fn proxy_step_client(
         return ProxyStepResult { status: ProxyStepStatus.NeedBytes, side: ProxySide.Client, .. };
     }
     let eff = h2_step(p.h2, Input.Bytes { data: data, eof: eof }, consumed, out, now_ns);
-    return match eff {
-        Deliver d => proxy_handle_h2_event(p, d.ev, out, now_ns),
-        _ => proxy_result_from_effect(eff, ProxySide.Client),
+    let is_deliver = match eff {
+        Deliver _ => true,
+        _ => false,
     };
+    if is_deliver {
+        return match eff {
+            Deliver d => proxy_handle_h2_event(p, d.ev, out, now_ns),
+            _ => proxy_result_from_effect(eff, ProxySide.Client),
+        };
+    }
+    // Defense(Active Stream Wedge): h2_step emits Effect.Send(RST_STREAM) directly on framing
+    //   violations instead of Deliver(StreamReset); release the proxy slot and reset H1.
+    if p.active_h2_stream != 0 {
+        let slot = h2_find_stream(p.h2, p.active_h2_stream);
+        if slot < 0 || (slot < MAX_H2_STREAMS && p.h2.streams[slot].state == H2StreamState.Closed) {
+            proxy_finish_active(p);
+            h1_reset(p.h1, Role.Client, true);
+            p.upstream_reset = true;
+        }
+    }
+    return proxy_result_from_effect(eff, ProxySide.Client);
 }
 
 // Steps inbound H1 upstream bytes (`S2P`) and forwards any event to H2 (`P2C`) in-frame.
@@ -447,7 +480,20 @@ fn proxy_step_upstream(
     now_ns:   u64,
 ) -> ProxyStepResult {
     consumed = 0;
-    let eff = h1_step(p.h1, Input.Bytes { data: data, eof: eof }, consumed, out, now_ns);
+    var in_slice = data;
+    if p.active_h2_stream != 0 &&
+       (p.h1.phase == H1Phase.FixedBody || p.h1.phase == H1Phase.ChunkData) {
+        let cap = proxy_h2_send_cap(p, p.active_h2_stream, out.len);
+        if data.len > 0 && cap == 0 {
+            return ProxyStepResult {
+                status: ProxyStepStatus.NeedBytes,
+                side:   ProxySide.Upstream,
+                ..
+            };
+        }
+        if cap > 0 && data.len > cap { in_slice = data[..cap]; }
+    }
+    let eff = h1_step(p.h1, Input.Bytes { data: in_slice, eof: eof }, consumed, out, now_ns);
     return match eff {
         Deliver d => proxy_handle_h1_event(p, d.ev, out, now_ns),
         Close c => {

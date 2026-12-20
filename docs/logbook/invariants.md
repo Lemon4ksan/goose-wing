@@ -54,7 +54,7 @@ Do not edit manually.
 
 ## RFC 9113 Section 6.9.1
 
-- [spar/h2.goose:623](../../spar/h2.goose#L623):
+- [spar/h2.goose:624](../../spar/h2.goose#L624):
   Flow control counts full DATA payload incl. padding.
 
 ## async-conn-close-gate
