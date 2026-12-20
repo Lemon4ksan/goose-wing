@@ -1082,4 +1082,827 @@ theorem hpack_check_mandatory_pseudos_request_rejects_path_star_non_options (st 
 #guard hpack_is_volatile #[115, 101, 116, 45, 99, 111, 111, 107, 105, 101] == true -- "set-cookie"
 #guard hpack_is_volatile #[99, 111, 110, 116, 101, 110, 116, 45, 116, 121, 112, 101] == false -- "content-type"
 
+-- ---- SparQuill: full authority predicate characterization ------------------
+
+theorem is_forbidden_authority_byte_iff (b : UInt8) :
+    is_forbidden_authority_byte b = true ↔
+      b ≤ 0x20 ∨ b ≥ 0x7F ∨ b = 47 ∨ b = 63 ∨ b = 35 ∨ b = 64 ∨ b = 44 ∨ b = 92 ∨
+      b = 34 ∨ b = 60 ∨ b = 62 ∨ b = 94 ∨ b = 96 ∨ b = 123 ∨ b = 124 ∨ b = 125 := by
+  unfold is_forbidden_authority_byte
+  simp only [Id.run, pure, Pure.pure, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq, or_assoc]
+
+private theorem authority_forIn_all_iff (xs : List UInt8) :
+    (Id.run do
+      for b in xs do
+        if !(!(is_forbidden_authority_byte b)) then return false
+      return true) = true ↔ ∀ b ∈ xs, is_forbidden_authority_byte b = false := by
+  induction xs with
+  | nil => simp [Id.run, List.forIn_nil, bind, pure, Pure.pure]
+  | cons b bs ih =>
+    cases hf : is_forbidden_authority_byte b
+    · have hlhs :
+          (Id.run do
+            for y in b :: bs do
+              if !(!(is_forbidden_authority_byte y)) then return false
+            return true) =
+          (Id.run do
+            for y in bs do
+              if !(!(is_forbidden_authority_byte y)) then return false
+            return true) := by
+        simp only [Id.run, List.forIn_cons, hf, Bool.not_false, Bool.not_true,
+          Bool.false_eq_true, ↓reduceIte, bind, pure, Pure.pure]
+      rw [hlhs, ih]
+      constructor
+      · intro h a ha
+        rcases List.mem_cons.mp ha with rfl | ha'
+        · exact hf
+        · exact h a ha'
+      · intro h a ha; exact h a (List.mem_cons_of_mem _ ha)
+    · simp only [Id.run, List.forIn_cons, hf, Bool.not_true, Bool.not_false, ↓reduceIte,
+        bind, pure, Pure.pure, Bool.false_eq_true, false_iff]
+      intro hall
+      have := hall b List.mem_cons_self
+      rw [hf] at this; cases this
+
+theorem is_valid_authority_iff (val : Array UInt8) (hsz : val.size < 2 ^ 63) :
+    is_valid_authority val = true ↔
+      val.size > 0 ∧ ∀ b ∈ val, is_forbidden_authority_byte b = false := by
+  unfold is_valid_authority
+  by_cases hne : Hiss.len val > 0
+  · have hpos : val.size > 0 := by
+      have := Int64.lt_iff_toInt_lt.mp hne
+      rw [Hiss.len, int64_toInt_ofNat_lt hsz] at this
+      change (0 : Int) < (val.size : Int) at this; omega
+    simp only [Id.run, hne, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    rw [← Array.forIn_toList (m := Id)]
+    change (Id.run do
+      for b in val.toList do
+        if !(!(is_forbidden_authority_byte b)) then return false
+      return true) = true ↔ _
+    rw [authority_forIn_all_iff val.toList]
+    constructor
+    · intro hall; exact ⟨hpos, fun b hb => hall b (by simpa using hb)⟩
+    · intro ⟨_, hall⟩ b hb; exact hall b (by simpa using hb)
+  · have h0 : ¬(val.size > 0) := by
+      intro hpos
+      have hlen_gt : Hiss.len val > 0 := by
+        apply Int64.lt_iff_toInt_lt.mpr
+        rw [Hiss.len, int64_toInt_ofNat_lt hsz]
+        change (0 : Int) < (val.size : Int); omega
+      exact hne hlen_gt
+    simp [Id.run, hne, h0, pure, Pure.pure]
+
+theorem is_valid_authority_rejects_forbidden_byte (val : Array UInt8) (b : UInt8)
+    (hsz : val.size < 2 ^ 63) (hmem : b ∈ val) (hf : is_forbidden_authority_byte b = true) :
+    is_valid_authority val = false := by
+  cases hv : is_valid_authority val
+  · rfl
+  · have h := ((is_valid_authority_iff val hsz).mp hv).2 b hmem
+    rw [hf] at h; cases h
+
+-- ---- SparHpack: 128-bit bitset high-half read & non-interference -----------
+
+private theorem int64_sub64_toInt (idx : Int64) (h0 : 64 ≤ idx.toInt) (h1 : idx.toInt < 128) :
+    (idx - 64).toInt = idx.toInt - 64 := by
+  have h64 : (64 : Int64).toInt = 64 := by decide
+  exact (int64_sub_toInt_safe idx 64 (by omega) (by omega)).trans (by rw [h64])
+
+theorem hpack_bit_get_hi_iff (lo hi : UInt64) (idx : Int64)
+    (h0 : idx ≥ 64) (h1 : idx < 128) :
+    hpack_bit_get lo hi idx = true ↔
+      (hi &&& (Hiss.shl (1 : UInt64) (Hiss.cast (idx - 64) : UInt64))) ≠ 0 := by
+  have h0i : 0 ≤ idx.toInt := by
+    have := Int64.le_iff_toInt_le.mp h0
+    have h64 : (64 : Int64).toInt = 64 := by decide
+    omega
+  have hge0 : idx ≥ 0 := Int64.le_iff_toInt_le.mpr (by
+    have hz : (0 : Int64).toInt = 0 := by decide; omega)
+  have hcond : ((idx >= 0) && (idx < 128)) = true := by
+    simp only [Bool.and_eq_true, decide_eq_true_eq]; exact ⟨hge0, h1⟩
+  have hnotlt : ¬(idx < 64) := Int64.not_lt.mpr h0
+  simp only [hpack_bit_get, hcond, hnotlt, Id.run, pure, Pure.pure,
+    Bool.not_true, Bool.false_eq_true, ↓reduceIte, bne_iff_ne]
+
+theorem hpack_bit_set_get_other (lo hi : UInt64) (i j : Int64)
+    (hi0 : i ≥ 0) (hi1 : i < 128) (hne : i ≠ j) :
+    let (lo', hi') := hpack_bit_set lo hi i
+    hpack_bit_get lo' hi' j = hpack_bit_get lo hi j := by
+  have hz : (0 : Int64).toInt = 0 := by decide
+  have h64 : (64 : Int64).toInt = 64 := by decide
+  have h128 : (128 : Int64).toInt = 128 := by decide
+  have hi0i : 0 ≤ i.toInt := by have := Int64.le_iff_toInt_le.mp hi0; omega
+  have hi1i : i.toInt < 128 := by have := Int64.lt_iff_toInt_lt.mp hi1; omega
+  have hci : ((i >= 0) && (i < 128)) = true := by
+    simp only [Bool.and_eq_true, decide_eq_true_eq]; exact ⟨hi0, hi1⟩
+  have hne_i : i.toInt ≠ j.toInt := fun h => hne (by
+    rw [← Int64.toBitVec_inj]; exact BitVec.eq_of_toInt_eq h)
+  by_cases hcj : ((j >= 0) && (j < 128)) = true
+  · have ⟨hj0, hj1⟩ : j ≥ 0 ∧ j < 128 := by
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hcj; exact hcj
+    have hj0i : 0 ≤ j.toInt := by have := Int64.le_iff_toInt_le.mp hj0; omega
+    have hj1i : j.toInt < 128 := by have := Int64.lt_iff_toInt_lt.mp hj1; omega
+    by_cases hlt_i : i < 64
+    · have hi64 : i.toInt < 64 := by have := Int64.lt_iff_toInt_lt.mp hlt_i; omega
+      by_cases hlt_j : j < 64
+      · have hj64 : j.toInt < 64 := by have := Int64.lt_iff_toInt_lt.mp hlt_j; omega
+        have hki : (Hiss.cast i : UInt64).toNat < 64 := by
+          rw [cast_i64_u64_toNat_lt64 i hi0i hi64]; omega
+        have hkj : (Hiss.cast j : UInt64).toNat < 64 := by
+          rw [cast_i64_u64_toNat_lt64 j hj0i hj64]; omega
+        have hkne : (Hiss.cast i : UInt64) ≠ (Hiss.cast j : UInt64) := by
+          intro heq
+          have := congrArg UInt64.toNat heq
+          rw [cast_i64_u64_toNat_lt64 i hi0i hi64, cast_i64_u64_toNat_lt64 j hj0i hj64] at this
+          omega
+        simp only [hpack_bit_set, hpack_bit_get, hci, hcj, hlt_i, hlt_j,
+          Id.run, pure, Pure.pure, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        rw [u64_bit_get_set_other lo (Hiss.cast i : UInt64) (Hiss.cast j : UInt64) hki hkj hkne]
+      · simp only [hpack_bit_set, hpack_bit_get, hci, hcj, hlt_i, hlt_j,
+          Id.run, pure, Pure.pure, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    · have hi64 : 64 ≤ i.toInt := by
+        have := Int64.le_iff_toInt_le.mp (Int64.not_lt.mp hlt_i); omega
+      by_cases hlt_j : j < 64
+      · simp only [hpack_bit_set, hpack_bit_get, hci, hcj, hlt_i, hlt_j,
+          Id.run, pure, Pure.pure, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      · have hj64 : 64 ≤ j.toInt := by
+          have := Int64.le_iff_toInt_le.mp (Int64.not_lt.mp hlt_j); omega
+        have hsi : (i - 64).toInt = i.toInt - 64 := int64_sub64_toInt i hi64 hi1i
+        have hsj : (j - 64).toInt = j.toInt - 64 := int64_sub64_toInt j hj64 hj1i
+        have hki : (Hiss.cast (i - 64) : UInt64).toNat < 64 := by
+          rw [cast_i64_u64_toNat_lt64 (i - 64) (by omega) (by omega)]; omega
+        have hkj : (Hiss.cast (j - 64) : UInt64).toNat < 64 := by
+          rw [cast_i64_u64_toNat_lt64 (j - 64) (by omega) (by omega)]; omega
+        have hkne : (Hiss.cast (i - 64) : UInt64) ≠ (Hiss.cast (j - 64) : UInt64) := by
+          intro heq
+          have := congrArg UInt64.toNat heq
+          rw [cast_i64_u64_toNat_lt64 (i - 64) (by omega) (by omega),
+              cast_i64_u64_toNat_lt64 (j - 64) (by omega) (by omega)] at this
+          omega
+        simp only [hpack_bit_set, hpack_bit_get, hci, hcj, hlt_i, hlt_j,
+          Id.run, pure, Pure.pure, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        rw [u64_bit_get_set_other hi (Hiss.cast (i - 64) : UInt64) (Hiss.cast (j - 64) : UInt64)
+          hki hkj hkne]
+  · simp only [hpack_bit_set, hpack_bit_get, hcj, Id.run, pure, Pure.pure,
+      Bool.not_false, ↓reduceIte]
+
+-- ---- SparHpack: volatile header classification -----------------------------
+
+theorem hpack_is_volatile_iff (name : Array UInt8) :
+    hpack_is_volatile name = true ↔
+      name = #[58, 112, 97, 116, 104] ∨
+      name = #[97, 103, 101] ∨
+      name = #[99, 111, 110, 116, 101, 110, 116, 45, 108, 101, 110, 103, 116, 104] ∨
+      name = #[101, 116, 97, 103] ∨
+      name = #[105, 102, 45, 109, 111, 100, 105, 102, 105, 101, 100, 45, 115, 105, 110, 99, 101] ∨
+      name = #[105, 102, 45, 110, 111, 110, 101, 45, 109, 97, 116, 99, 104] ∨
+      name = #[108, 111, 99, 97, 116, 105, 111, 110] ∨
+      name = #[115, 101, 116, 45, 99, 111, 111, 107, 105, 101] := by
+  unfold hpack_is_volatile
+  simp only [Id.run, pure, Pure.pure, Bool.or_eq_true, beq_iff_eq, or_assoc]
+
+-- ---- SparHpack: mandatory pseudo-headers (RFC 9113 Section 8.3 & RFC 8441) -
+
+private theorem u8_req_base_implies_method (m : UInt8)
+    (h : (m &&& ((HPACK_PSEUDO_METHOD ||| HPACK_PSEUDO_SCHEME) ||| HPACK_PSEUDO_PATH)) =
+      ((HPACK_PSEUDO_METHOD ||| HPACK_PSEUDO_SCHEME) ||| HPACK_PSEUDO_PATH)) :
+    (m &&& HPACK_PSEUDO_METHOD) ≠ 0 := by
+  have hrb : ((HPACK_PSEUDO_METHOD ||| HPACK_PSEUDO_SCHEME) ||| HPACK_PSEUDO_PATH) = 11 := by
+    decide
+  have hpm : HPACK_PSEUDO_METHOD = 1 := by decide
+  rw [hrb] at h; rw [hpm]
+  intro h0
+  have h1 := congrArg (fun x => x &&& (1 : UInt8)) h
+  have hassoc : (m &&& 11) &&& (1 : UInt8) = m &&& (11 &&& 1) := by
+    apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i _
+    simp only [UInt8.toBitVec_and, BitVec.getLsbD_and, Bool.and_assoc]
+  rw [hassoc, show (11 &&& 1 : UInt8) = 1 from by decide, h0] at h1
+  exact absurd h1 (by decide)
+
+theorem hpack_check_mandatory_pseudos_connect_exact (st : HpackBlockState)
+    (hk : st.kind = HpackBlockKind.RequestHeaders)
+    (hns : (st.pseudo_mask &&& HPACK_PSEUDO_STATUS) = 0)
+    (hm : (st.pseudo_mask &&& HPACK_PSEUDO_METHOD) ≠ 0)
+    (hp : ¬(st.seen_path_star = true ∧ st.seen_options = false))
+    (hc : st.seen_connect = true)
+    (hnp : (st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) = 0) :
+    hpack_check_mandatory_pseudos st =
+      if (st.pseudo_mask &&& HPACK_PSEUDO_AUTHORITY) ≠ 0 ∧
+         (st.pseudo_mask &&& (HPACK_PSEUDO_SCHEME ||| HPACK_PSEUDO_PATH)) = 0
+      then ProtoError.None
+      else ProtoError.ProtocolError := by
+  have hns_b : ((st.pseudo_mask &&& HPACK_PSEUDO_STATUS) == 0) = true := beq_iff_eq.mpr hns
+  have hm_b : ((st.pseudo_mask &&& HPACK_PSEUDO_METHOD) != 0) = true := bne_iff_ne.mpr hm
+  have hnp_b : ((st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) == 0) = true := beq_iff_eq.mpr hnp
+  have hps_b : (st.seen_path_star && !st.seen_options) = false := by
+    cases h1 : st.seen_path_star <;> cases h2 : st.seen_options <;> simp_all
+  unfold hpack_check_mandatory_pseudos
+  dsimp only [Id.run, pure, Pure.pure]
+  simp only [hk, reduceCtorEq, beq_iff_eq, ↓reduceIte, hns_b, hm_b, hps_b, hc, hnp_b,
+    Bool.not_true, Bool.and_self, Bool.false_eq_true]
+  by_cases ha : (st.pseudo_mask &&& HPACK_PSEUDO_AUTHORITY) = 0 <;>
+    by_cases hsp : (st.pseudo_mask &&& (HPACK_PSEUDO_SCHEME ||| HPACK_PSEUDO_PATH)) = 0 <;>
+    simp [ha, hsp]
+
+theorem hpack_check_mandatory_pseudos_request_requires_base (st : HpackBlockState)
+    (hk : st.kind = HpackBlockKind.RequestHeaders)
+    (hnc : ¬(st.seen_connect = true ∧ (st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) = 0))
+    (hbase : (st.pseudo_mask &&&
+        ((HPACK_PSEUDO_METHOD ||| HPACK_PSEUDO_SCHEME) ||| HPACK_PSEUDO_PATH)) ≠
+      ((HPACK_PSEUDO_METHOD ||| HPACK_PSEUDO_SCHEME) ||| HPACK_PSEUDO_PATH)) :
+    hpack_check_mandatory_pseudos st = ProtoError.ProtocolError := by
+  have hnc_b : (st.seen_connect && ((st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) == 0)) = false := by
+    cases hc : st.seen_connect
+    · rfl
+    · cases hp : ((st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) == 0)
+      · rfl
+      · exact absurd ⟨hc, beq_iff_eq.mp hp⟩ hnc
+  have hbase_b : ((st.pseudo_mask &&&
+      ((HPACK_PSEUDO_METHOD ||| HPACK_PSEUDO_SCHEME) ||| HPACK_PSEUDO_PATH)) ==
+      ((HPACK_PSEUDO_METHOD ||| HPACK_PSEUDO_SCHEME) ||| HPACK_PSEUDO_PATH)) = false :=
+    beq_false_of_ne hbase
+  unfold hpack_check_mandatory_pseudos
+  dsimp only [Id.run, pure, Pure.pure]
+  simp only [hk, reduceCtorEq, beq_iff_eq, ↓reduceIte]
+  by_cases hns : ((st.pseudo_mask &&& HPACK_PSEUDO_STATUS) == 0) = true
+  · simp only [hns, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    by_cases hm : ((st.pseudo_mask &&& HPACK_PSEUDO_METHOD) != 0) = true
+    · simp only [hm, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      by_cases hps : (st.seen_path_star && !st.seen_options) = true
+      · simp only [hps, ↓reduceIte]
+      · simp only [hps, ↓reduceIte, hnc_b, Bool.false_eq_true, hbase_b, Bool.not_false]
+    · simp only [hm, Bool.not_false, ↓reduceIte]
+  · simp only [hns, Bool.not_false, ↓reduceIte]
+
+theorem hpack_check_mandatory_pseudos_protocol_requires_connect_auth (st : HpackBlockState)
+    (hk : st.kind = HpackBlockKind.RequestHeaders)
+    (hproto : (st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) ≠ 0)
+    (hbad : st.seen_connect = false ∨ (st.pseudo_mask &&& HPACK_PSEUDO_AUTHORITY) = 0) :
+    hpack_check_mandatory_pseudos st = ProtoError.ProtocolError := by
+  have hp_zero : ((st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) == 0) = false :=
+    beq_false_of_ne hproto
+  have hp_nz : ((st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) != 0) = true := bne_iff_ne.mpr hproto
+  have hbad_b : ((!st.seen_connect) || ((st.pseudo_mask &&& HPACK_PSEUDO_AUTHORITY) == 0)) = true := by
+    rcases hbad with hc | ha
+    · simp [hc]
+    · simp [ha]
+  unfold hpack_check_mandatory_pseudos
+  dsimp only [Id.run, pure, Pure.pure]
+  simp only [hk, reduceCtorEq, beq_iff_eq, ↓reduceIte]
+  by_cases hns : ((st.pseudo_mask &&& HPACK_PSEUDO_STATUS) == 0) = true
+  · simp only [hns, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    by_cases hm : ((st.pseudo_mask &&& HPACK_PSEUDO_METHOD) != 0) = true
+    · simp only [hm, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      by_cases hps : (st.seen_path_star && !st.seen_options) = true
+      · simp only [hps, ↓reduceIte]
+      · simp only [hps, ↓reduceIte, hp_zero, Bool.and_false, Bool.false_eq_true]
+        by_cases hbase : ((st.pseudo_mask &&&
+            ((HPACK_PSEUDO_METHOD ||| HPACK_PSEUDO_SCHEME) ||| HPACK_PSEUDO_PATH)) ==
+            ((HPACK_PSEUDO_METHOD ||| HPACK_PSEUDO_SCHEME) ||| HPACK_PSEUDO_PATH)) = true
+        · simp only [hbase, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hp_nz, hbad_b,
+            Bool.and_self]
+        · simp only [hbase, Bool.not_false, ↓reduceIte]
+    · simp only [hm, Bool.not_false, ↓reduceIte]
+  · simp only [hns, Bool.not_false, ↓reduceIte]
+
+theorem hpack_check_mandatory_pseudos_request_accept (st : HpackBlockState)
+    (hk : st.kind = HpackBlockKind.RequestHeaders)
+    (hns : (st.pseudo_mask &&& HPACK_PSEUDO_STATUS) = 0)
+    (hp : ¬(st.seen_path_star = true ∧ st.seen_options = false))
+    (hbase : (st.pseudo_mask &&&
+        ((HPACK_PSEUDO_METHOD ||| HPACK_PSEUDO_SCHEME) ||| HPACK_PSEUDO_PATH)) =
+      ((HPACK_PSEUDO_METHOD ||| HPACK_PSEUDO_SCHEME) ||| HPACK_PSEUDO_PATH))
+    (hproto : (st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) = 0 ∨
+      (st.seen_connect = true ∧ (st.pseudo_mask &&& HPACK_PSEUDO_AUTHORITY) ≠ 0))
+    (hnc : ¬(st.seen_connect = true ∧ (st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) = 0)) :
+    hpack_check_mandatory_pseudos st = ProtoError.None := by
+  have hm := u8_req_base_implies_method st.pseudo_mask hbase
+  have hns_b : ((st.pseudo_mask &&& HPACK_PSEUDO_STATUS) == 0) = true := beq_iff_eq.mpr hns
+  have hm_b : ((st.pseudo_mask &&& HPACK_PSEUDO_METHOD) != 0) = true := bne_iff_ne.mpr hm
+  have hps_b : (st.seen_path_star && !st.seen_options) = false := by
+    cases h1 : st.seen_path_star <;> cases h2 : st.seen_options <;> simp_all
+  have hnc_b : (st.seen_connect && ((st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) == 0)) = false := by
+    cases hc : st.seen_connect
+    · rfl
+    · cases hpp : ((st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) == 0)
+      · rfl
+      · exact absurd ⟨hc, beq_iff_eq.mp hpp⟩ hnc
+  have hbase_b : ((st.pseudo_mask &&&
+      ((HPACK_PSEUDO_METHOD ||| HPACK_PSEUDO_SCHEME) ||| HPACK_PSEUDO_PATH)) ==
+      ((HPACK_PSEUDO_METHOD ||| HPACK_PSEUDO_SCHEME) ||| HPACK_PSEUDO_PATH)) = true :=
+    beq_iff_eq.mpr hbase
+  have hproto_ok :
+      (((st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) != 0) &&
+       ((!st.seen_connect) || ((st.pseudo_mask &&& HPACK_PSEUDO_AUTHORITY) == 0))) = false := by
+    rcases hproto with hz | ⟨hc, ha⟩
+    · simp [hz]
+    · simp [hc, beq_false_of_ne ha]
+  unfold hpack_check_mandatory_pseudos
+  dsimp only [Id.run, pure, Pure.pure]
+  simp only [hk, reduceCtorEq, beq_iff_eq, ↓reduceIte, hns_b, hm_b, hps_b, hnc_b, hbase_b,
+    hproto_ok, Bool.not_true, Bool.false_eq_true]
+
+-- ---- SparHpack: pseudo-header recording (RFC 9113 Sections 8.1 & 8.3) ------
+
+theorem hpack_record_pseudo_rejects_unknown (st : HpackBlockState) (name val : Array UInt8)
+    (hunk : name ≠ #[58, 109, 101, 116, 104, 111, 100] ∧
+            name ≠ #[58, 115, 99, 104, 101, 109, 101] ∧
+            name ≠ #[58, 97, 117, 116, 104, 111, 114, 105, 116, 121] ∧
+            name ≠ #[58, 112, 97, 116, 104] ∧
+            name ≠ #[58, 115, 116, 97, 116, 117, 115] ∧
+            name ≠ #[58, 112, 114, 111, 116, 111, 99, 111, 108]) :
+    hpack_record_pseudo st name val = .ok (ProtoError.ProtocolError, st) := by
+  rcases hunk with ⟨h1, h2, h3, h4, h5, h6⟩
+  unfold hpack_record_pseudo
+  by_cases hpre : (((st.kind != HpackBlockKind.Trailers) && (!st.seen_regular)) &&
+      (Hiss.len val > 0)) = true
+  · simp only [hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+      beq_false_of_ne h1, beq_false_of_ne h2, beq_false_of_ne h3,
+      beq_false_of_ne h4, beq_false_of_ne h5, beq_false_of_ne h6,
+      show ((0 : UInt8) != 0) = false from rfl, Bool.false_and, Bool.not_false,
+      pure, Except.pure]
+  · simp only [hpre, Bool.not_false, ↓reduceIte, pure, Except.pure]
+
+theorem hpack_record_pseudo_rejects_duplicate (st : HpackBlockState) (name val : Array UInt8)
+    (hdup : (name = #[58, 109, 101, 116, 104, 111, 100] ∧
+             (st.pseudo_mask &&& HPACK_PSEUDO_METHOD) ≠ 0) ∨
+            (name = #[58, 115, 99, 104, 101, 109, 101] ∧
+             (st.pseudo_mask &&& HPACK_PSEUDO_SCHEME) ≠ 0) ∨
+            (name = #[58, 97, 117, 116, 104, 111, 114, 105, 116, 121] ∧
+             (st.pseudo_mask &&& HPACK_PSEUDO_AUTHORITY) ≠ 0) ∨
+            (name = #[58, 112, 97, 116, 104] ∧
+             (st.pseudo_mask &&& HPACK_PSEUDO_PATH) ≠ 0) ∨
+            (name = #[58, 115, 116, 97, 116, 117, 115] ∧
+             (st.pseudo_mask &&& HPACK_PSEUDO_STATUS) ≠ 0) ∨
+            (name = #[58, 112, 114, 111, 116, 111, 99, 111, 108] ∧
+             (st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) ≠ 0)) :
+    hpack_record_pseudo st name val = .ok (ProtoError.ProtocolError, st) := by
+  unfold hpack_record_pseudo
+  by_cases hpre : (((st.kind != HpackBlockKind.Trailers) && (!st.seen_regular)) &&
+      (Hiss.len val > 0)) = true
+  · simp only [hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    rcases hdup with ⟨rfl, hd⟩ | ⟨rfl, hd⟩ | ⟨rfl, hd⟩ | ⟨rfl, hd⟩ | ⟨rfl, hd⟩ | ⟨rfl, hd⟩
+    · simp only [show ((#[58, 109, 101, 116, 104, 111, 100] : Array UInt8) ==
+          #[58, 109, 101, 116, 104, 111, 100]) = true from by decide, ↓reduceIte,
+        beq_false_of_ne hd, Bool.and_false, Bool.not_false, pure, Except.pure]
+    · simp only [show ((#[58, 115, 99, 104, 101, 109, 101] : Array UInt8) ==
+          #[58, 109, 101, 116, 104, 111, 100]) = false from by decide,
+        show ((#[58, 115, 99, 104, 101, 109, 101] : Array UInt8) ==
+          #[58, 115, 99, 104, 101, 109, 101]) = true from by decide,
+        Bool.false_eq_true, ↓reduceIte, beq_false_of_ne hd, Bool.and_false, Bool.not_false,
+        pure, Except.pure]
+    · simp only [show ((#[58, 97, 117, 116, 104, 111, 114, 105, 116, 121] : Array UInt8) ==
+          #[58, 109, 101, 116, 104, 111, 100]) = false from by decide,
+        show ((#[58, 97, 117, 116, 104, 111, 114, 105, 116, 121] : Array UInt8) ==
+          #[58, 115, 99, 104, 101, 109, 101]) = false from by decide,
+        show ((#[58, 97, 117, 116, 104, 111, 114, 105, 116, 121] : Array UInt8) ==
+          #[58, 97, 117, 116, 104, 111, 114, 105, 116, 121]) = true from by decide,
+        Bool.false_eq_true, ↓reduceIte, beq_false_of_ne hd, Bool.and_false, Bool.not_false,
+        pure, Except.pure]
+    · simp only [show ((#[58, 112, 97, 116, 104] : Array UInt8) ==
+          #[58, 109, 101, 116, 104, 111, 100]) = false from by decide,
+        show ((#[58, 112, 97, 116, 104] : Array UInt8) ==
+          #[58, 115, 99, 104, 101, 109, 101]) = false from by decide,
+        show ((#[58, 112, 97, 116, 104] : Array UInt8) ==
+          #[58, 97, 117, 116, 104, 111, 114, 105, 116, 121]) = false from by decide,
+        show ((#[58, 112, 97, 116, 104] : Array UInt8) ==
+          #[58, 112, 97, 116, 104]) = true from by decide,
+        Bool.false_eq_true, ↓reduceIte, beq_false_of_ne hd, Bool.and_false, Bool.not_false,
+        pure, Except.pure]
+    · simp only [show ((#[58, 115, 116, 97, 116, 117, 115] : Array UInt8) ==
+          #[58, 109, 101, 116, 104, 111, 100]) = false from by decide,
+        show ((#[58, 115, 116, 97, 116, 117, 115] : Array UInt8) ==
+          #[58, 115, 99, 104, 101, 109, 101]) = false from by decide,
+        show ((#[58, 115, 116, 97, 116, 117, 115] : Array UInt8) ==
+          #[58, 97, 117, 116, 104, 111, 114, 105, 116, 121]) = false from by decide,
+        show ((#[58, 115, 116, 97, 116, 117, 115] : Array UInt8) ==
+          #[58, 112, 97, 116, 104]) = false from by decide,
+        show ((#[58, 115, 116, 97, 116, 117, 115] : Array UInt8) ==
+          #[58, 115, 116, 97, 116, 117, 115]) = true from by decide,
+        Bool.false_eq_true, ↓reduceIte, beq_false_of_ne hd, Bool.and_false, Bool.not_false,
+        pure, Except.pure]
+    · simp only [show ((#[58, 112, 114, 111, 116, 111, 99, 111, 108] : Array UInt8) ==
+          #[58, 109, 101, 116, 104, 111, 100]) = false from by decide,
+        show ((#[58, 112, 114, 111, 116, 111, 99, 111, 108] : Array UInt8) ==
+          #[58, 115, 99, 104, 101, 109, 101]) = false from by decide,
+        show ((#[58, 112, 114, 111, 116, 111, 99, 111, 108] : Array UInt8) ==
+          #[58, 97, 117, 116, 104, 111, 114, 105, 116, 121]) = false from by decide,
+        show ((#[58, 112, 114, 111, 116, 111, 99, 111, 108] : Array UInt8) ==
+          #[58, 112, 97, 116, 104]) = false from by decide,
+        show ((#[58, 112, 114, 111, 116, 111, 99, 111, 108] : Array UInt8) ==
+          #[58, 115, 116, 97, 116, 117, 115]) = false from by decide,
+        show ((#[58, 112, 114, 111, 116, 111, 99, 111, 108] : Array UInt8) ==
+          #[58, 112, 114, 111, 116, 111, 99, 111, 108]) = true from by decide,
+        Bool.false_eq_true, ↓reduceIte, beq_false_of_ne hd, Bool.and_false, Bool.not_false,
+        pure, Except.pure]
+  · simp only [hpre, Bool.not_false, ↓reduceIte, pure, Except.pure]
+
+private theorem u8_digit_cast_i32 (b : UInt8) (h1 : 48 ≤ b.toNat) (h2 : b.toNat ≤ 57) :
+    (Hiss.cast (b - 48) : Int32).toInt = ((b.toNat - 48 : Nat) : Int) := by
+  have hcases : b.toNat = 48 ∨ b.toNat = 49 ∨ b.toNat = 50 ∨ b.toNat = 51 ∨ b.toNat = 52 ∨
+      b.toNat = 53 ∨ b.toNat = 54 ∨ b.toNat = 55 ∨ b.toNat = 56 ∨ b.toNat = 57 := by omega
+  have hb_eq : b = UInt8.ofNat b.toNat := by
+    apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+    change b.toNat = b.toNat % 256; exact (Nat.mod_eq_of_lt b.toBitVec.isLt).symm
+  rw [hb_eq]
+  rcases hcases with h | h | h | h | h | h | h | h | h | h <;> rw [h] <;> decide
+
+private theorem status_code_i32_toInt (b0 b1 b2 : UInt8)
+    (h0 : 48 ≤ b0.toNat ∧ b0.toNat ≤ 57)
+    (h1 : 48 ≤ b1.toNat ∧ b1.toNat ≤ 57)
+    (h2 : 48 ≤ b2.toNat ∧ b2.toNat ≤ 57) :
+    (((Hiss.cast (b0 - 48) : Int32) * 100) +
+     ((Hiss.cast (b1 - 48) : Int32) * 10) +
+     (Hiss.cast (b2 - 48) : Int32)).toInt =
+    (((b0.toNat - 48) * 100 + (b1.toNat - 48) * 10 + (b2.toNat - 48) : Nat) : Int) := by
+  have hd0 := u8_digit_cast_i32 b0 h0.1 h0.2
+  have hd1 := u8_digit_cast_i32 b1 h1.1 h1.2
+  have hd2 := u8_digit_cast_i32 b2 h2.1 h2.2
+  have hp : ((2 ^ 32 : Nat) : Int) = 4294967296 := rfl
+  have h100 : (100 : Int32).toInt = 100 := by decide
+  have h10 : (10 : Int32).toInt = 10 := by decide
+  have hm0 : ((Hiss.cast (b0 - 48) : Int32) * 100).toInt =
+      ((b0.toNat - 48 : Nat) : Int) * 100 := by
+    rw [Int32.toInt_mul, hd0, h100]; unfold Int.bmod; dsimp only; rw [hp]
+    rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+  have hm1 : ((Hiss.cast (b1 - 48) : Int32) * 10).toInt =
+      ((b1.toNat - 48 : Nat) : Int) * 10 := by
+    rw [Int32.toInt_mul, hd1, h10]; unfold Int.bmod; dsimp only; rw [hp]
+    rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+  have ha01 : (((Hiss.cast (b0 - 48) : Int32) * 100) +
+      ((Hiss.cast (b1 - 48) : Int32) * 10)).toInt =
+      ((b0.toNat - 48 : Nat) : Int) * 100 + ((b1.toNat - 48 : Nat) : Int) * 10 := by
+    rw [Int32.toInt_add, hm0, hm1]; unfold Int.bmod; dsimp only; rw [hp]
+    rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+  rw [Int32.toInt_add, ha01, hd2]; unfold Int.bmod; dsimp only; rw [hp]
+  rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+  omega
+
+private theorem hpack_record_pseudo_status_bit :
+    (if (#[58, 115, 116, 97, 116, 117, 115] : Array UInt8) ==
+        #[58, 109, 101, 116, 104, 111, 100] then HPACK_PSEUDO_METHOD
+     else if (#[58, 115, 116, 97, 116, 117, 115] : Array UInt8) ==
+        #[58, 115, 99, 104, 101, 109, 101] then HPACK_PSEUDO_SCHEME
+     else if (#[58, 115, 116, 97, 116, 117, 115] : Array UInt8) ==
+        #[58, 97, 117, 116, 104, 111, 114, 105, 116, 121] then HPACK_PSEUDO_AUTHORITY
+     else if (#[58, 115, 116, 97, 116, 117, 115] : Array UInt8) ==
+        #[58, 112, 97, 116, 104] then HPACK_PSEUDO_PATH
+     else if (#[58, 115, 116, 97, 116, 117, 115] : Array UInt8) ==
+        #[58, 115, 116, 97, 116, 117, 115] then HPACK_PSEUDO_STATUS
+     else if (#[58, 115, 116, 97, 116, 117, 115] : Array UInt8) ==
+        #[58, 112, 114, 111, 116, 111, 99, 111, 108] then HPACK_PSEUDO_PROTOCOL
+     else 0) = HPACK_PSEUDO_STATUS := by decide
+
+private theorem hpack_record_pseudo_status_len3_eval (st : HpackBlockState) (val : Array UInt8)
+    (hk : st.kind ≠ HpackBlockKind.Trailers)
+    (hr : st.seen_regular = false)
+    (hnm : (st.pseudo_mask &&& HPACK_PSEUDO_STATUS) = 0)
+    (hlen : val.size = 3) :
+    let b0 := val[0]'(by omega)
+    let b1 := val[1]'(by omega)
+    let b2 := val[2]'(by omega)
+    let st1 : HpackBlockState := { st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_STATUS }
+    let ok_dig : Bool :=
+      decide (b0 >= 48) && decide (b0 <= 57) &&
+      decide (b1 >= 48) && decide (b1 <= 57) &&
+      decide (b2 >= 48) && decide (b2 <= 57)
+    let code : Int32 :=
+      (((Hiss.cast (b0 - 48) : Int32) * 100) +
+       ((Hiss.cast (b1 - 48) : Int32) * 10)) +
+       (Hiss.cast (b2 - 48) : Int32)
+    hpack_record_pseudo st #[58, 115, 116, 97, 116, 117, 115] val =
+      if ok_dig && (code >= 100) && (code <= 599) && (code != 101)
+      then .ok (ProtoError.None, st1)
+      else .ok (ProtoError.ProtocolError, st1) := by
+  have hlen_i : (Hiss.len val).toInt = 3 := by
+    rw [int64_len_toInt val (by omega)]; omega
+  have hpos_b : (Hiss.len val > 0) = true := by
+    simp only [decide_eq_true_eq]
+    exact Int64.lt_iff_toInt_lt.mpr (by rw [hlen_i]; change (0 : Int) < 3; omega)
+  have hpre : (((st.kind != HpackBlockKind.Trailers) && (!st.seen_regular)) &&
+      (Hiss.len val > 0)) = true := by
+    simp [bne_iff_ne.mpr hk, hr, hpos_b]
+  have hlen3 : (Hiss.len val == 3) = true := by
+    rw [beq_iff_eq, ← Int64.toBitVec_inj]; apply BitVec.eq_of_toInt_eq
+    change (Hiss.len val).toInt = (3 : Int64).toInt
+    rw [hlen_i]; decide
+  have hg0 : Hiss.get val (0 : Int64) = .ok (val[0]'(by omega)) := by
+    have h0n : (0 : Int64).toInt.toNat = 0 := by decide
+    rw [get_of_bounds val (0 : Int64) (by decide) (by rw [h0n]; omega)]
+    congr 1; exact array_getElem_eq val _ _ h0n
+  have hg1 : Hiss.get val (1 : Int64) = .ok (val[1]'(by omega)) := by
+    have h1n : (1 : Int64).toInt.toNat = 1 := by decide
+    rw [get_of_bounds val (1 : Int64) (by decide) (by rw [h1n]; omega)]
+    congr 1; exact array_getElem_eq val _ _ h1n
+  have hg2 : Hiss.get val (2 : Int64) = .ok (val[2]'(by omega)) := by
+    have h2n : (2 : Int64).toInt.toNat = 2 := by decide
+    rw [get_of_bounds val (2 : Int64) (by decide) (by rw [h2n]; omega)]
+    congr 1; exact array_getElem_eq val _ _ h2n
+  have hst_nz : (HPACK_PSEUDO_STATUS != 0) = true := by decide
+  have hnm_b : ((st.pseudo_mask &&& HPACK_PSEUDO_STATUS) == 0) = true := beq_iff_eq.mpr hnm
+  unfold hpack_record_pseudo
+  simp only [hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    hpack_record_pseudo_status_bit, hst_nz, hnm_b, Bool.and_self, beq_self_eq_true,
+    hlen3, hg0, hg1, hg2, bind, Except.bind, pure, Except.pure]
+  cases hd0 : decide (val[0]'(by omega) >= 48)
+  · simp
+  · cases hd1 : decide (val[0]'(by omega) <= 57)
+    · simp
+    · cases hd2 : decide (val[1]'(by omega) >= 48)
+      · simp
+      · cases hd3 : decide (val[1]'(by omega) <= 57)
+        · simp
+        · cases hd4 : decide (val[2]'(by omega) >= 48)
+          · simp
+          · cases hd5 : decide (val[2]'(by omega) <= 57)
+            · simp
+            · simp only [Bool.true_and, Bool.and_true, Bool.not_true, Bool.false_eq_true,
+                ↓reduceIte]
+              by_cases hc :
+                  (((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
+                     ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
+                     (Hiss.cast (val[2]'(by omega) - 48) : Int32)) >= 100 &&
+                   ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
+                     ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
+                     (Hiss.cast (val[2]'(by omega) - 48) : Int32)) <= 599 &&
+                   ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
+                     ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
+                     (Hiss.cast (val[2]'(by omega) - 48) : Int32)) != 101) = true
+              · simp [hc]
+              · simp [hc]
+
+theorem hpack_record_pseudo_status_rejects_bad_len (st : HpackBlockState) (val : Array UInt8)
+    (hsz : val.size < 2 ^ 63) (hlen : val.size ≠ 3) :
+    ∃ st', hpack_record_pseudo st #[58, 115, 116, 97, 116, 117, 115] val =
+      .ok (ProtoError.ProtocolError, st') := by
+  have hlen_ne : (Hiss.len val == 3) = false := by
+    apply beq_false_of_ne; intro heq
+    have := congrArg Int64.toInt heq
+    rw [int64_len_toInt val hsz, show (3 : Int64).toInt = 3 from by decide] at this
+    omega
+  unfold hpack_record_pseudo
+  by_cases hpre : (((st.kind != HpackBlockKind.Trailers) && (!st.seen_regular)) &&
+      (Hiss.len val > 0)) = true
+  · simp only [hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+      hpack_record_pseudo_status_bit]
+    by_cases hok : ((HPACK_PSEUDO_STATUS != 0) &&
+        ((st.pseudo_mask &&& HPACK_PSEUDO_STATUS) == 0)) = true
+    · refine ⟨{ st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_STATUS }, ?_⟩
+      simp [hok, hlen_ne, bind, Except.bind, pure, Except.pure]
+    · exact ⟨st, by simp [hok, pure, Except.pure]⟩
+  · exact ⟨st, by simp [hpre, pure, Except.pure]⟩
+
+theorem hpack_record_pseudo_status_rejects_non_digit (st : HpackBlockState) (val : Array UInt8)
+    (hlen : val.size = 3)
+    (hbad : val[0]'(by omega) < 48 ∨ val[0]'(by omega) > 57 ∨
+            val[1]'(by omega) < 48 ∨ val[1]'(by omega) > 57 ∨
+            val[2]'(by omega) < 48 ∨ val[2]'(by omega) > 57) :
+    ∃ st', hpack_record_pseudo st #[58, 115, 116, 97, 116, 117, 115] val =
+      .ok (ProtoError.ProtocolError, st') := by
+  by_cases hk : st.kind = HpackBlockKind.Trailers
+  · exact ⟨st, hpack_record_pseudo_rejects_trailers st _ val hk⟩
+  · by_cases hr : st.seen_regular = true
+    · exact ⟨st, hpack_record_pseudo_rejects_after_regular st _ val hr⟩
+    · have hr_f : st.seen_regular = false := by cases st.seen_regular <;> simp_all
+      by_cases hnm : (st.pseudo_mask &&& HPACK_PSEUDO_STATUS) = 0
+      · refine ⟨{ st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_STATUS }, ?_⟩
+        rw [hpack_record_pseudo_status_len3_eval st val hk hr_f hnm hlen]
+        have hdig_f : (decide (val[0]'(by omega) >= 48) && decide (val[0]'(by omega) <= 57) &&
+            decide (val[1]'(by omega) >= 48) && decide (val[1]'(by omega) <= 57) &&
+            decide (val[2]'(by omega) >= 48) && decide (val[2]'(by omega) <= 57)) = false := by
+          apply Bool.eq_false_iff.mpr; intro ht
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at ht
+          rcases hbad with h | h | h | h | h | h
+          · exact absurd h (UInt8.not_lt.mpr ht.1.1.1.1.1)
+          · exact absurd h (UInt8.not_lt.mpr ht.1.1.1.1.2)
+          · exact absurd h (UInt8.not_lt.mpr ht.1.1.1.2)
+          · exact absurd h (UInt8.not_lt.mpr ht.1.1.2)
+          · exact absurd h (UInt8.not_lt.mpr ht.1.2)
+          · exact absurd h (UInt8.not_lt.mpr ht.2)
+        simp [hdig_f]
+      · exact ⟨st, hpack_record_pseudo_rejects_duplicate st _ val
+          (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, hnm⟩)))))⟩
+
+theorem hpack_record_pseudo_status_rejects_bad_code (st : HpackBlockState) (val : Array UInt8)
+    (hlen : val.size = 3)
+    (h0 : 48 ≤ (val[0]'(by omega)).toNat ∧ (val[0]'(by omega)).toNat ≤ 57)
+    (h1 : 48 ≤ (val[1]'(by omega)).toNat ∧ (val[1]'(by omega)).toNat ≤ 57)
+    (h2 : 48 ≤ (val[2]'(by omega)).toNat ∧ (val[2]'(by omega)).toNat ≤ 57)
+    (hbad : let c := ((val[0]'(by omega)).toNat - 48) * 100 +
+                     ((val[1]'(by omega)).toNat - 48) * 10 +
+                     ((val[2]'(by omega)).toNat - 48)
+            c < 100 ∨ c > 599 ∨ c = 101) :
+    ∃ st', hpack_record_pseudo st #[58, 115, 116, 97, 116, 117, 115] val =
+      .ok (ProtoError.ProtocolError, st') := by
+  by_cases hk : st.kind = HpackBlockKind.Trailers
+  · exact ⟨st, hpack_record_pseudo_rejects_trailers st _ val hk⟩
+  · by_cases hr : st.seen_regular = true
+    · exact ⟨st, hpack_record_pseudo_rejects_after_regular st _ val hr⟩
+    · have hr_f : st.seen_regular = false := by cases st.seen_regular <;> simp_all
+      by_cases hnm : (st.pseudo_mask &&& HPACK_PSEUDO_STATUS) = 0
+      · refine ⟨{ st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_STATUS }, ?_⟩
+        rw [hpack_record_pseudo_status_len3_eval st val hk hr_f hnm hlen]
+        have hci := status_code_i32_toInt (val[0]'(by omega)) (val[1]'(by omega))
+          (val[2]'(by omega)) h0 h1 h2
+        have hbad_b :
+            let code : Int32 :=
+              (((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
+               ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
+               (Hiss.cast (val[2]'(by omega) - 48) : Int32)
+            ((code >= 100) && (code <= 599) && (code != 101)) = false := by
+          dsimp only
+          apply Bool.eq_false_iff.mpr; intro ht
+          simp only [Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne] at ht
+          have hge100 : (100 : Int) ≤ (((val[0]'(by omega)).toNat - 48) * 100 +
+              ((val[1]'(by omega)).toNat - 48) * 10 +
+              ((val[2]'(by omega)).toNat - 48) : Nat) := by
+            have := Int32.le_iff_toInt_le.mp ht.1.1
+            have hc100 : (100 : Int32).toInt = 100 := by decide
+            omega
+          have hle599 : (((val[0]'(by omega)).toNat - 48) * 100 +
+              ((val[1]'(by omega)).toNat - 48) * 10 +
+              ((val[2]'(by omega)).toNat - 48) : Nat) ≤ (599 : Int) := by
+            have := Int32.le_iff_toInt_le.mp ht.1.2
+            have hc599 : (599 : Int32).toInt = 599 := by decide
+            omega
+          have hne101 : (((val[0]'(by omega)).toNat - 48) * 100 +
+              ((val[1]'(by omega)).toNat - 48) * 10 +
+              ((val[2]'(by omega)).toNat - 48) : Nat) ≠ 101 := by
+            intro heq
+            apply ht.2; rw [← Int32.toBitVec_inj]; apply BitVec.eq_of_toInt_eq
+            change _ = (101 : Int32).toInt
+            rw [hci, show (101 : Int32).toInt = 101 from by decide]; omega
+          dsimp only at hbad
+          rcases hbad with hlt | hgt | h101 <;> omega
+        dsimp only at hbad_b ⊢
+        have hd_t : (decide (val[0]'(by omega) >= 48) && decide (val[0]'(by omega) <= 57) &&
+            decide (val[1]'(by omega) >= 48) && decide (val[1]'(by omega) <= 57) &&
+            decide (val[2]'(by omega) >= 48) && decide (val[2]'(by omega) <= 57)) = true := by
+          simp only [Bool.and_eq_true, decide_eq_true_eq]
+          exact ⟨⟨⟨⟨⟨UInt8.le_iff_toNat_le.mpr h0.1, UInt8.le_iff_toNat_le.mpr h0.2⟩,
+            UInt8.le_iff_toNat_le.mpr h1.1⟩, UInt8.le_iff_toNat_le.mpr h1.2⟩,
+            UInt8.le_iff_toNat_le.mpr h2.1⟩, UInt8.le_iff_toNat_le.mpr h2.2⟩
+        simp only [hd_t, Bool.true_and, hbad_b, Bool.false_eq_true, ↓reduceIte]
+      · exact ⟨st, hpack_record_pseudo_rejects_duplicate st _ val
+          (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, hnm⟩)))))⟩
+
+theorem hpack_record_pseudo_status_accepts_valid (st : HpackBlockState) (val : Array UInt8)
+    (hk : st.kind ≠ HpackBlockKind.Trailers)
+    (hr : st.seen_regular = false)
+    (hnm : (st.pseudo_mask &&& HPACK_PSEUDO_STATUS) = 0)
+    (hlen : val.size = 3)
+    (h0 : 48 ≤ (val[0]'(by omega)).toNat ∧ (val[0]'(by omega)).toNat ≤ 57)
+    (h1 : 48 ≤ (val[1]'(by omega)).toNat ∧ (val[1]'(by omega)).toNat ≤ 57)
+    (h2 : 48 ≤ (val[2]'(by omega)).toNat ∧ (val[2]'(by omega)).toNat ≤ 57)
+    (hcode : let c := ((val[0]'(by omega)).toNat - 48) * 100 +
+                      ((val[1]'(by omega)).toNat - 48) * 10 +
+                      ((val[2]'(by omega)).toNat - 48)
+             100 ≤ c ∧ c ≤ 599 ∧ c ≠ 101) :
+    hpack_record_pseudo st #[58, 115, 116, 97, 116, 117, 115] val =
+      .ok (ProtoError.None, { st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_STATUS }) := by
+  rw [hpack_record_pseudo_status_len3_eval st val hk hr hnm hlen]
+  have hci := status_code_i32_toInt (val[0]'(by omega)) (val[1]'(by omega))
+    (val[2]'(by omega)) h0 h1 h2
+  have hd_t : (decide (val[0]'(by omega) >= 48) && decide (val[0]'(by omega) <= 57) &&
+      decide (val[1]'(by omega) >= 48) && decide (val[1]'(by omega) <= 57) &&
+      decide (val[2]'(by omega) >= 48) && decide (val[2]'(by omega) <= 57)) = true := by
+    simp only [Bool.and_eq_true, decide_eq_true_eq]
+    exact ⟨⟨⟨⟨⟨UInt8.le_iff_toNat_le.mpr h0.1, UInt8.le_iff_toNat_le.mpr h0.2⟩,
+      UInt8.le_iff_toNat_le.mpr h1.1⟩, UInt8.le_iff_toNat_le.mpr h1.2⟩,
+      UInt8.le_iff_toNat_le.mpr h2.1⟩, UInt8.le_iff_toNat_le.mpr h2.2⟩
+  dsimp only at hcode ⊢
+  have hge100 : ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
+      ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
+      (Hiss.cast (val[2]'(by omega) - 48) : Int32) >= 100) = true := by
+    simp only [decide_eq_true_eq]
+    exact Int32.le_iff_toInt_le.mpr (by rw [hci, show (100 : Int32).toInt = 100 from by decide]; omega)
+  have hle599 : ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
+      ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
+      (Hiss.cast (val[2]'(by omega) - 48) : Int32) <= 599) = true := by
+    simp only [decide_eq_true_eq]
+    exact Int32.le_iff_toInt_le.mpr (by rw [hci, show (599 : Int32).toInt = 599 from by decide]; omega)
+  have hne101 : ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
+      ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
+      (Hiss.cast (val[2]'(by omega) - 48) : Int32) != 101) = true := by
+    apply bne_iff_ne.mpr; intro heq
+    have := congrArg Int32.toInt heq
+    rw [hci, show (101 : Int32).toInt = 101 from by decide] at this; omega
+  simp [hd_t, hge100, hle599, hne101]
+
+theorem hpack_record_pseudo_other_accept (st : HpackBlockState) (name val : Array UInt8)
+    (hk : st.kind ≠ HpackBlockKind.Trailers)
+    (hr : st.seen_regular = false)
+    (hpos : 0 < val.size) (hsz : val.size < 2 ^ 63)
+    (hknown : (name = #[58, 109, 101, 116, 104, 111, 100] ∧
+               (st.pseudo_mask &&& HPACK_PSEUDO_METHOD) = 0) ∨
+              (name = #[58, 115, 99, 104, 101, 109, 101] ∧
+               (st.pseudo_mask &&& HPACK_PSEUDO_SCHEME) = 0) ∨
+              (name = #[58, 97, 117, 116, 104, 111, 114, 105, 116, 121] ∧
+               (st.pseudo_mask &&& HPACK_PSEUDO_AUTHORITY) = 0) ∨
+              (name = #[58, 112, 114, 111, 116, 111, 99, 111, 108] ∧
+               (st.pseudo_mask &&& HPACK_PSEUDO_PROTOCOL) = 0)) :
+    ∃ st', hpack_record_pseudo st name val = .ok (ProtoError.None, st') ∧
+      ((name = #[58, 109, 101, 116, 104, 111, 100] ∧
+        st' = { st with
+          pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_METHOD
+          seen_connect := val == #[67, 79, 78, 78, 69, 67, 84]
+          seen_options := val == #[79, 80, 84, 73, 79, 78, 83] }) ∨
+       (name = #[58, 115, 99, 104, 101, 109, 101] ∧
+        st' = { st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_SCHEME }) ∨
+       (name = #[58, 97, 117, 116, 104, 111, 114, 105, 116, 121] ∧
+        st' = { st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_AUTHORITY }) ∨
+       (name = #[58, 112, 114, 111, 116, 111, 99, 111, 108] ∧
+        st' = { st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_PROTOCOL })) := by
+  have hpos_b : (Hiss.len val > 0) = true := by
+    simp only [decide_eq_true_eq]
+    exact Int64.lt_iff_toInt_lt.mpr (by
+      rw [int64_len_toInt val hsz]; change (0 : Int) < (val.size : Int); omega)
+  have hpre : (((st.kind != HpackBlockKind.Trailers) && (!st.seen_regular)) &&
+      (Hiss.len val > 0)) = true := by
+    simp [bne_iff_ne.mpr hk, hr, hpos_b]
+  unfold hpack_record_pseudo
+  simp only [hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  rcases hknown with ⟨rfl, hnm⟩ | ⟨rfl, hnm⟩ | ⟨rfl, hnm⟩ | ⟨rfl, hnm⟩
+  · refine ⟨_, ?_, Or.inl ⟨rfl, rfl⟩⟩
+    simp only [show ((#[58, 109, 101, 116, 104, 111, 100] : Array UInt8) ==
+        #[58, 109, 101, 116, 104, 111, 100]) = true from by decide,
+      show (HPACK_PSEUDO_METHOD != 0) = true from by decide,
+      show (HPACK_PSEUDO_METHOD == HPACK_PSEUDO_STATUS) = false from by decide,
+      beq_self_eq_true, beq_iff_eq.mpr hnm, Bool.and_self, Bool.not_true,
+      Bool.false_eq_true, ↓reduceIte, pure, Except.pure]
+  · refine ⟨_, ?_, Or.inr (Or.inl ⟨rfl, rfl⟩)⟩
+    simp only [show ((#[58, 115, 99, 104, 101, 109, 101] : Array UInt8) ==
+        #[58, 109, 101, 116, 104, 111, 100]) = false from by decide,
+      show ((#[58, 115, 99, 104, 101, 109, 101] : Array UInt8) ==
+        #[58, 115, 99, 104, 101, 109, 101]) = true from by decide,
+      show (HPACK_PSEUDO_SCHEME != 0) = true from by decide,
+      show (HPACK_PSEUDO_SCHEME == HPACK_PSEUDO_STATUS) = false from by decide,
+      show (HPACK_PSEUDO_SCHEME == HPACK_PSEUDO_METHOD) = false from by decide,
+      show (HPACK_PSEUDO_SCHEME == HPACK_PSEUDO_PATH) = false from by decide,
+      beq_iff_eq.mpr hnm, Bool.and_self, Bool.not_true,
+      Bool.false_eq_true, ↓reduceIte, pure, Except.pure]
+  · refine ⟨_, ?_, Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))⟩
+    simp only [show ((#[58, 97, 117, 116, 104, 111, 114, 105, 116, 121] : Array UInt8) ==
+        #[58, 109, 101, 116, 104, 111, 100]) = false from by decide,
+      show ((#[58, 97, 117, 116, 104, 111, 114, 105, 116, 121] : Array UInt8) ==
+        #[58, 115, 99, 104, 101, 109, 101]) = false from by decide,
+      show ((#[58, 97, 117, 116, 104, 111, 114, 105, 116, 121] : Array UInt8) ==
+        #[58, 97, 117, 116, 104, 111, 114, 105, 116, 121]) = true from by decide,
+      show (HPACK_PSEUDO_AUTHORITY != 0) = true from by decide,
+      show (HPACK_PSEUDO_AUTHORITY == HPACK_PSEUDO_STATUS) = false from by decide,
+      show (HPACK_PSEUDO_AUTHORITY == HPACK_PSEUDO_METHOD) = false from by decide,
+      show (HPACK_PSEUDO_AUTHORITY == HPACK_PSEUDO_PATH) = false from by decide,
+      beq_iff_eq.mpr hnm, Bool.and_self, Bool.not_true,
+      Bool.false_eq_true, ↓reduceIte, pure, Except.pure]
+  · refine ⟨_, ?_, Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩))⟩
+    simp only [show ((#[58, 112, 114, 111, 116, 111, 99, 111, 108] : Array UInt8) ==
+        #[58, 109, 101, 116, 104, 111, 100]) = false from by decide,
+      show ((#[58, 112, 114, 111, 116, 111, 99, 111, 108] : Array UInt8) ==
+        #[58, 115, 99, 104, 101, 109, 101]) = false from by decide,
+      show ((#[58, 112, 114, 111, 116, 111, 99, 111, 108] : Array UInt8) ==
+        #[58, 97, 117, 116, 104, 111, 114, 105, 116, 121]) = false from by decide,
+      show ((#[58, 112, 114, 111, 116, 111, 99, 111, 108] : Array UInt8) ==
+        #[58, 112, 97, 116, 104]) = false from by decide,
+      show ((#[58, 112, 114, 111, 116, 111, 99, 111, 108] : Array UInt8) ==
+        #[58, 115, 116, 97, 116, 117, 115]) = false from by decide,
+      show ((#[58, 112, 114, 111, 116, 111, 99, 111, 108] : Array UInt8) ==
+        #[58, 112, 114, 111, 116, 111, 99, 111, 108]) = true from by decide,
+      show (HPACK_PSEUDO_PROTOCOL != 0) = true from by decide,
+      show (HPACK_PSEUDO_PROTOCOL == HPACK_PSEUDO_STATUS) = false from by decide,
+      show (HPACK_PSEUDO_PROTOCOL == HPACK_PSEUDO_METHOD) = false from by decide,
+      show (HPACK_PSEUDO_PROTOCOL == HPACK_PSEUDO_PATH) = false from by decide,
+      beq_iff_eq.mpr hnm, Bool.and_self, Bool.not_true,
+      Bool.false_eq_true, ↓reduceIte, pure, Except.pure]
+
+theorem hpack_record_pseudo_path_accept (st : HpackBlockState) (val : Array UInt8)
+    (hk : st.kind ≠ HpackBlockKind.Trailers)
+    (hr : st.seen_regular = false)
+    (hpos : 0 < val.size) (hsz : val.size < 2 ^ 63)
+    (hnm : (st.pseudo_mask &&& HPACK_PSEUDO_PATH) = 0) :
+    hpack_record_pseudo st #[58, 112, 97, 116, 104] val =
+      .ok (ProtoError.None, { st with
+        pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_PATH
+        seen_path_star := val == #[42] }) := by
+  have hpos_b : (Hiss.len val > 0) = true := by
+    simp only [decide_eq_true_eq]
+    exact Int64.lt_iff_toInt_lt.mpr (by
+      rw [int64_len_toInt val hsz]; change (0 : Int) < (val.size : Int); omega)
+  have hpre : (((st.kind != HpackBlockKind.Trailers) && (!st.seen_regular)) &&
+      (Hiss.len val > 0)) = true := by
+    simp [bne_iff_ne.mpr hk, hr, hpos_b]
+  unfold hpack_record_pseudo
+  simp only [hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    show ((#[58, 112, 97, 116, 104] : Array UInt8) ==
+      #[58, 109, 101, 116, 104, 111, 100]) = false from by decide,
+    show ((#[58, 112, 97, 116, 104] : Array UInt8) ==
+      #[58, 115, 99, 104, 101, 109, 101]) = false from by decide,
+    show ((#[58, 112, 97, 116, 104] : Array UInt8) ==
+      #[58, 97, 117, 116, 104, 111, 114, 105, 116, 121]) = false from by decide,
+    show ((#[58, 112, 97, 116, 104] : Array UInt8) ==
+      #[58, 112, 97, 116, 104]) = true from by decide,
+    show (HPACK_PSEUDO_PATH != 0) = true from by decide,
+    show (HPACK_PSEUDO_PATH == HPACK_PSEUDO_STATUS) = false from by decide,
+    show (HPACK_PSEUDO_PATH == HPACK_PSEUDO_METHOD) = false from by decide,
+    beq_self_eq_true, beq_iff_eq.mpr hnm, Bool.and_self, Bool.not_true,
+    Bool.false_eq_true, ↓reduceIte, pure, Except.pure]
+
 end WingVerify.SparQuillHpack
