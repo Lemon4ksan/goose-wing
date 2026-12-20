@@ -42,7 +42,8 @@ python scripts/gen_rfc_specs.py auth http2
 | `--max-inline-depth <n>` | `3` | Sets the maximum call depth for predicate and pure helper expansion. |
 | `--format <fmt>` | `sm.md` | Selects `sm.md`, `md`, or `json` output format. |
 | `-o <path>` | `out/spec` | Writes the emitted specification to `<path>`. |
-| `--strict` | `true` | Fails with exit code `1` when analysis finds an unresolved hazard or exposed mutation. |
+| `--strict` | `check`: `true`; `compile`: `false` (unless `--config` sets `"strict": true`) | Exits `1` when analysis finds unresolved hazards or `DIRTY_EXPOSED` mutations (`compile` writes diagnostics to stderr). |
+| `--no-strict` | `false` | Disables strict exit enforcement for `check` and `compile` (overrides config `"strict": true`). |
 | `--diagnostics <mode>` | `text` | Prints diagnostics as `file:line:col: rule: message` (`text`) or JSON lines (`json`). |
 
 ## Exit codes
@@ -52,6 +53,21 @@ python scripts/gen_rfc_specs.py auth http2
 | `0` | Compilation or verification completed with zero strictness errors. |
 | `1` | Strict verification found `unanalyzed_statements > 0`, `[UNRESOLVED_AST_HAZARD]`, or `DIRTY_EXPOSED`. |
 | `2` | The command line had invalid flags, or the tool could not read an input or configuration file. |
+
+## JSON Spec-IR schema
+
+`compile --format json` emits `schema_version: "1.1"`, keeping every v1.0 key
+intact while adding structured metadata for proof-obligation bridges:
+
+- Top level: `enum_decls[]` with `{ name, file, line, variants[] }` for target
+  files.
+- `functions[]`: `start_line` and `end_line`.
+- `requirements[]`: `else_ret`, `inlined_from`, and `line`.
+- `wire_ops[]`: `inlined_from` and `line`.
+- `unchecked_surface[]`, `error_side_effects[]`, and `fsm_rows[]`: `line`.
+
+String fields in JSON output and `--diagnostics json` lines are escaped via
+`json_quote_str`, including control bytes `< 0x20` as `\u00xx`.
 
 ## Configuration
 
