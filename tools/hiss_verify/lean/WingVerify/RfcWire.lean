@@ -1909,8 +1909,7 @@ theorem decode_varint_cursor_total_and_bounds (src : Array UInt8) (pos : Int64)
         refine ⟨v, true, pos + 2, ?_, (fun h => by cases h),
           (fun _ => ⟨hbounds.1, hbounds.2, hle_n, by omega, hp, ?_, hv_le⟩)⟩
         · simp only [hle_ok, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-            show ((2 : Int64) == 1) = false by decide, beq_self_eq_true, hv_eq,
-            bind, Except.bind]
+            show ((2 : Int64) == 1) = false by decide, beq_self_eq_true, hv_eq]
         · rw [show quic_varint_len (src[pos.toInt.toNat]'hp) = 2 from hv]; simpa using hnext_ti
       · refine ⟨0, false, pos, ?_, (fun _ => ⟨rfl, rfl⟩), (fun h => by cases h)⟩
         simp only [hle_ok, decide_false, Bool.not_false, ↓reduceIte]
@@ -1929,8 +1928,7 @@ theorem decode_varint_cursor_total_and_bounds (src : Array UInt8) (pos : Int64)
           (fun _ => ⟨hbounds.1, hbounds.2, hle_n, by omega, hp, ?_, hv_le⟩)⟩
         · simp only [hle_ok, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
             show ((4 : Int64) == 1) = false by decide,
-            show ((4 : Int64) == 2) = false by decide, beq_self_eq_true, hv_eq,
-            bind, Except.bind]
+            show ((4 : Int64) == 2) = false by decide, beq_self_eq_true, hv_eq]
         · rw [show quic_varint_len (src[pos.toInt.toNat]'hp) = 4 from hv]; simpa using hnext_ti
       · refine ⟨0, false, pos, ?_, (fun _ => ⟨rfl, rfl⟩), (fun h => by cases h)⟩
         simp only [hle_ok, decide_false, Bool.not_false, ↓reduceIte]
@@ -1950,7 +1948,7 @@ theorem decode_varint_cursor_total_and_bounds (src : Array UInt8) (pos : Int64)
         · simp only [hle_ok, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
             show ((8 : Int64) == 1) = false by decide,
             show ((8 : Int64) == 2) = false by decide,
-            show ((8 : Int64) == 4) = false by decide, hv_eq, bind, Except.bind]
+            show ((8 : Int64) == 4) = false by decide, hv_eq]
         · rw [show quic_varint_len (src[pos.toInt.toNat]'hp) = 8 from hv]; simpa using hnext_ti
       · refine ⟨0, false, pos, ?_, (fun _ => ⟨rfl, rfl⟩), (fun h => by cases h)⟩
         simp only [hle_ok, decide_false, Bool.not_false, ↓reduceIte]
@@ -1998,13 +1996,14 @@ theorem wire_hpack_decode_multibyte_oob
     rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
     rfl
   have hli : (Hiss.len src).toInt = (src.size : Int) := int64_toInt_ofNat_lt hsz
-  have hno : (((Hiss.cast off : Int64) >= 0) && ((Hiss.cast off : Int64) <= Hiss.len src)) = false := by
-    apply Bool.eq_false_iff.mpr
+  have hno : ¬(((Hiss.cast off : Int64) >= 0) && ((Hiss.cast off : Int64) <= Hiss.len src)) = true := by
     simp only [Bool.and_eq_true, decide_eq_true_eq]
     intro ⟨_, hle⟩
     have := Int64.le_iff_toInt_le.mp hle; omega
+  have hno_f : (((Hiss.cast off : Int64) >= 0) && ((Hiss.cast off : Int64) <= Hiss.len src)) = false :=
+    Bool.eq_false_iff.mpr hno
   unfold WingModels.WireHpack.decode_hpack_int_multibyte
-  simp [h1, hno, pure, Except.pure]
+  simp [h1, hno_f, pure, Except.pure]
 
 private def hpackContSumAt (src : Array UInt8) (pos m : Nat) : Nat → Nat
   | 0 => 0
@@ -2021,6 +2020,7 @@ private theorem hpack_term_toNat (nb : UInt8) (m : Int64) (hm0 : 0 ≤ m.toInt) 
     rw [cast_u8_u64_eq]
     change ((nb &&& 0x7F).toBitVec.setWidth 64).toNat = _
     rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by omega)]
+    rfl
   have hcast_m : (Hiss.cast m : UInt64).toNat = m.toInt.toNat := by
     rw [cast_i64_u64_eq]
     change m.toBitVec.toNat = _
@@ -2337,7 +2337,7 @@ theorem wire_hpack_decode_multibyte_exact_spec
       intro hok
       obtain ⟨k, hk1, hkm, hkoff, hksz, hksum, hklast, hkprev⟩ := htrue hok
       have hm0 : (0 : Int64).toInt.toNat = 0 := by decide
-      rw [hm0, hcur_n, Nat.add_zero] at hkm hkoff hksum hklast hkprev
+      simp only [hm0, hcur_n, Nat.add_zero] at hkm hkoff hksum hklast hkprev
       exact ⟨k, hk1, by omega, hkoff, hksz, hksum, hklast, hkprev⟩
     · exact ⟨0, false, init_off,
         wire_hpack_decode_multibyte_oob src off init_off max_p hsz hhi (by omega),
@@ -2359,6 +2359,8 @@ theorem wire_hpack_decode_multibyte_too_long_reject
   | false => obtain ⟨rfl, rfl⟩ := hfalse rfl; exact heq
   | true =>
     obtain ⟨k, hk1, hk9, _, _, _, hklast, _⟩ := htrue rfl
+    have hidx : off.toNat + k - 1 = off.toNat + (k - 1) := by omega
+    rw [hidx] at hklast
     exact absurd hklast (hcont (k - 1) (by omega))
 
 theorem wire_hpack_decode_int_total_and_spec
@@ -2445,7 +2447,7 @@ theorem wire_hpack_decode_int_total_and_spec
         by_cases hvm : val = max_prefix
         · have hfeq : b.toNat &&& (2 ^ p.toNat - 1) = 2 ^ p.toNat - 1 := by
             rw [← hval_n, hvm, hmax_n]
-          rw [hvm, beq_self_eq_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hhead
+          simp only [hvm, beq_self_eq_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hhead
           obtain ⟨v, ok, off', hmb, hfalse, htrue⟩ :=
             wire_hpack_decode_multibyte_exact_spec src (off + 1) off max_prefix hsz
           refine ⟨v, ok, off', hhead.trans hmb, hfalse, ?_⟩
@@ -2457,7 +2459,7 @@ theorem wire_hpack_decode_int_total_and_spec
             exact ⟨k, hk1, hk9, by omega, by rw [hksum, hmax_n, hoff1_n]⟩
         · have hne : b.toNat &&& (2 ^ p.toNat - 1) ≠ 2 ^ p.toNat - 1 := fun he =>
             hvm (UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (by rw [hval_n, hmax_n, he])))
-          rw [beq_false_of_ne hvm, Bool.not_false, ↓reduceIte] at hhead
+          simp only [beq_false_of_ne hvm, Bool.not_false, ↓reduceIte] at hhead
           refine ⟨val, true, off + 1, hhead, (fun h => by cases h), fun _ =>
             ⟨hp_range.1, hp_range.2, by omega, by omega, by omega, hp_in, ?_, ?_⟩⟩
           · intro _; exact ⟨hval_n, hoff1_n⟩
