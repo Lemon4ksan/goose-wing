@@ -390,6 +390,16 @@ fn h1_finalize_head(s: H1Conn&, view: const QuillView&) -> bool, ProtoError {
             return false, ProtoError.InvalidHeader;
         }
     }
+    let st = s.quill.status_code;
+    if s.role == Role.Client && st >= 100 && st <= 199 {
+        // Defense(1xx Desync): RFC 9110 Section 15.2 & RFC 9112 Section 6.3 forbid bodies and
+        //   101 on H2-forwarded interim 1xx; keep_alive and active stream must stay intact.
+        guard st != 101 && !is_chunked && s.quill.cl_val < 0 else {
+            return false, ProtoError.InvalidHeader;
+        }
+        s.phase = H1Phase.StartLine;
+        return false, ProtoError.None;
+    }
     if (s.quill.msg_flags & QUILL_MSG_CONN_CLOSE) != 0 {
         s.keep_alive = false;
     } else if s.http_minor == 0 {
@@ -397,9 +407,7 @@ fn h1_finalize_head(s: H1Conn&, view: const QuillView&) -> bool, ProtoError {
     } else {
         s.keep_alive = true;
     }
-    let st = s.quill.status_code;
-    let no_body_resp = s.role == Role.Client &&
-        ((st >= 100 && st <= 199) || st == 204 || st == 304);
+    let no_body_resp = s.role == Role.Client && (st == 204 || st == 304);
     if no_body_resp {
         h1_finish_msg(s);
         return true, ProtoError.None;

@@ -15,6 +15,7 @@
 // CHECK: SPAR_DST_S9_MOLT_NEST_OK
 // CHECK: SPAR_DST_S9B_AUTH_HOST_OK
 // CHECK: SPAR_DST_S9C_H2_SEC_OK
+// CHECK: SPAR_DST_S9D_H1_1XX_OK
 // CHECK: SPAR_DST_ALL_OK
 
 import std;
@@ -595,6 +596,108 @@ fn test_s9c_h2_security_alerts() -> bool {
     return c == 10 && cli_ok;
 }
 
+inline fn is_invalid_hdr_close(e: spar::Effect) -> bool {
+    return match e {
+        Close cl => cl.err == spar::ProtoError.InvalidHeader,
+        _ => false,
+    };
+}
+
+fn test_s9d_h1_interim_1xx() -> bool {
+    var c:   i64      = 0;
+    var out: u8[4096] = [0; 4096];
+    var h1 = spar::H1Conn { .. };
+    spar::h1_reset(h1, spar::Role.Client, true);
+    let seq = "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\nConnection: close\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let e1 = spar::h1_step(
+        h1, spar::Input.Bytes { data: seq, eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let ok1 = match e1 {
+        Deliver d => match d.ev {
+            Headers h => h.head.status_code == 103 && !h.end_stream,
+            _ => false,
+        },
+        _ => false,
+    };
+    guard ok1 && c > 0 && c < seq.len && h1.phase == spar::H1Phase.StartLine && h1.keep_alive else {
+        return false;
+    }
+    let off = c;
+    let e2 = spar::h1_step(
+        h1, spar::Input.Bytes { data: seq[off..], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let ok2 = match e2 {
+        Deliver d => match d.ev {
+            Headers h => h.head.status_code == 200 && !h.end_stream,
+            _ => false,
+        },
+        _ => false,
+    };
+    guard ok2 && c > 0 && off + c < seq.len else { return false; }
+    let off2 = off + c;
+    let e3 = spar::h1_step(
+        h1, spar::Input.Bytes { data: seq[off2..], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let ok3 = match e3 {
+        Deliver d => match d.ev {
+            Data b => b.chunk == "ok" && b.end_stream,
+            _ => false,
+        },
+        _ => false,
+    };
+    guard ok3 && c == 2 && h1.keep_alive else { return false; }
+
+    // Reject 101 and framed 1xx responses (CL or TE: chunked).
+    spar::h1_reset(h1, spar::Role.Client, true);
+    let bad101 = "HTTP/1.1 101 Switching Protocols\r\n\r\n";
+    let e101 = spar::h1_step(
+        h1, spar::Input.Bytes { data: bad101, eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let bad_cl = "HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n";
+    var h1b = spar::H1Conn { .. };
+    spar::h1_reset(h1b, spar::Role.Client, true);
+    let ecl = spar::h1_step(
+        h1b, spar::Input.Bytes { data: bad_cl, eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let bad_te = "HTTP/1.1 100 Continue\r\nTransfer-Encoding: chunked\r\n\r\n";
+    var h1c = spar::H1Conn { .. };
+    spar::h1_reset(h1c, spar::Role.Client, true);
+    let ete = spar::h1_step(
+        h1c, spar::Input.Bytes { data: bad_te, eof: false }, c, out[..], DST_BASE_NS,
+    );
+    guard is_invalid_hdr_close(e101) && is_invalid_hdr_close(ecl) && is_invalid_hdr_close(ete) else {
+        return false;
+    }
+
+    // ProxyBridge: 103 Early Hints must keep active_h2_stream=1 and resp_end_seen=false.
+    var p = spar::ProxyBridge { .. };
+    spar::proxy_reset(p);
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var req_wire: u8[2048] = [0; 2048];
+    var tx:       u8[4096] = [0; 4096];
+    let n_req, ok_req = cli_encode_req(cli, 1, "GET", "/", true, "", "", req_wire[..], tx[..]);
+    guard ok_req && n_req > 0 else { return false; }
+    var p_off: i64 = 0;
+    while p_off < n_req {
+        let _ = spar::proxy_step_client(p, req_wire[p_off..n_req], false, c, out[..], DST_BASE_NS);
+        guard c > 0 else { return false; }
+        p_off += c;
+    }
+    guard p.active_h2_stream == 1 && p.req_end_seen && !p.resp_end_seen else { return false; }
+    let r103 = "HTTP/1.0 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let res1 = spar::proxy_step_upstream(p, r103, false, c, out[..], DST_BASE_NS);
+    guard res1.status == spar::ProxyStepStatus.Progressed && c > 0 &&
+          p.active_h2_stream == 1 && !p.resp_end_seen && p.h1.keep_alive else { return false; }
+    let roff = c;
+    let res2 = spar::proxy_step_upstream(p, r103[roff..], false, c, out[..], DST_BASE_NS);
+    guard res2.status == spar::ProxyStepStatus.Progressed && c > 0 &&
+          p.active_h2_stream == 1 && !p.resp_end_seen else { return false; }
+    let roff2 = roff + c;
+    let res3 = spar::proxy_step_upstream(p, r103[roff2..], false, c, out[..], DST_BASE_NS);
+    return res3.status == spar::ProxyStepStatus.Progressed && c == 2 &&
+        p.active_h2_stream == 0 && !p.resp_end_seen;
+}
+
 fn main() {
     let ok = spar::run_spar_dst_suite(0x5A17C0FFEE123456);
     assert(ok);
@@ -608,6 +711,8 @@ fn main() {
     if ok9b { print("SPAR_DST_S9B_AUTH_HOST_OK\n"); }
     let ok9c = test_s9c_h2_security_alerts();
     if ok9c { print("SPAR_DST_S9C_H2_SEC_OK\n"); }
-    assert(ok7 && ok8 && ok9 && ok9b && ok9c);
+    let ok9d = test_s9d_h1_interim_1xx();
+    if ok9d { print("SPAR_DST_S9D_H1_1XX_OK\n"); }
+    assert(ok7 && ok8 && ok9 && ok9b && ok9c && ok9d);
     print("SPAR_DST_ALL_OK\n");
 }

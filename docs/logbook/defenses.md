@@ -3,6 +3,12 @@
 Generated from `// Defense(...):` tags by `scripts/gen_encyclopedia_docs.py`. Do
 not edit manually.
 
+## 1xx Desync
+
+- [spar/h1.goose:395](../../spar/h1.goose#L395):
+  RFC 9110 Section 15.2 & RFC 9112 Section 6.3 forbid bodies and 101 on
+  H2-forwarded interim 1xx; keep_alive and active stream must stay intact.
+
 ## Authority/Host Confusion
 
 - [spar/proxy.goose:155](../../spar/proxy.goose#L155):
