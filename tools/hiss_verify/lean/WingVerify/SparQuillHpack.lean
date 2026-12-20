@@ -1630,12 +1630,17 @@ private theorem hpack_record_pseudo_status_len3_eval (st : HpackBlockState) (val
                  (Hiss.cast (val[2]'(by omega) - (48 : UInt8)) : Int32)
               change (if (!(code >= (100 : Int32) && code <= (599 : Int32) &&
                   code != (101 : Int32))) = true
-                then (Except.ok (ProtoError.ProtocolError, st1) : Res (ProtoError × HpackBlockState))
-                else Except.ok (ProtoError.None, st1)) =
+                then (Except.ok (ProtoError.ProtocolError,
+                  { st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_STATUS }) :
+                  Res (ProtoError × HpackBlockState))
+                else Except.ok (ProtoError.None,
+                  { st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_STATUS })) =
                 (if (code >= (100 : Int32) && code <= (599 : Int32) &&
                   code != (101 : Int32)) = true
-                then Except.ok (ProtoError.None, st1)
-                else Except.ok (ProtoError.ProtocolError, st1))
+                then Except.ok (ProtoError.None,
+                  { st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_STATUS })
+                else Except.ok (ProtoError.ProtocolError,
+                  { st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_STATUS }))
               by_cases hc : (code >= (100 : Int32) && code <= (599 : Int32) &&
                   code != (101 : Int32)) = true
               · simp [hc]
@@ -1798,13 +1803,13 @@ theorem hpack_record_pseudo_status_accepts_valid (st : HpackBlockState) (val : A
       (((val[0]'(by omega)).toNat - 48) * 100 +
        ((val[1]'(by omega)).toNat - 48) * 10 +
        ((val[2]'(by omega)).toNat - 48) : Nat) := hci
-  have hge100 : (code >= (100 : Int32)) = true := by
-    simp only [decide_eq_true_eq]
+  have hge100 : decide (code >= (100 : Int32)) = true := by
+    apply decide_eq_true
     change (100 : Int32) ≤ code
     rw [Int32.le_iff_toInt_le, show (100 : Int32).toInt = 100 from by decide, hcode_int]
     omega
-  have hle599 : (code <= (599 : Int32)) = true := by
-    simp only [decide_eq_true_eq]
+  have hle599 : decide (code <= (599 : Int32)) = true := by
+    apply decide_eq_true
     change code ≤ (599 : Int32)
     rw [Int32.le_iff_toInt_le, show (599 : Int32).toInt = 599 from by decide, hcode_int]
     omega
@@ -1816,7 +1821,8 @@ theorem hpack_record_pseudo_status_accepts_valid (st : HpackBlockState) (val : A
   change (if (decide (val[0]'(by omega) >= 48) && decide (val[0]'(by omega) <= 57) &&
       decide (val[1]'(by omega) >= 48) && decide (val[1]'(by omega) <= 57) &&
       decide (val[2]'(by omega) >= 48) && decide (val[2]'(by omega) <= 57)) &&
-      (code >= (100 : Int32)) && (code <= (599 : Int32)) && (code != (101 : Int32))
+      decide (code >= (100 : Int32)) && decide (code <= (599 : Int32)) &&
+      (code != (101 : Int32))
     then _ else _) = _
   simp only [hd_t, hge100, hle599, hne101, Bool.and_self, ↓reduceIte]
 
