@@ -1,8 +1,8 @@
 # spar
 
 `spar/` is the minimal Sans-IO HTTP/1.1, HTTP/2, HPACK, and proxy slice of
-`goose-wing`. Every file has zero mutable globals, zero resizable `[>..]`
-arrays, and zero `goose-crypto` dependency. Codecs implement one
+`goose-wing`, with zero mutable globals, zero resizable `[>..]` arrays, zero
+`goose-crypto` dependency, and one
 `step(conn, input, consumed, out, now_ns) -> Effect` loop over the zero-copy
 `Quill` offset table.
 

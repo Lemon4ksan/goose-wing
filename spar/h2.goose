@@ -305,7 +305,7 @@ checkfree fn h2_alloc_stream(s: H2Conn&, sid: u32, end_remote: bool) -> i64 {
 
 fn h2_send_rst(s: H2Conn&, sid: u32, code: u32, out: u8[:]) -> Effect {
     let n, ok = h2_write_u32_frame(out, 0, H2_FRAME_RST_STREAM, sid, code);
-    guard ok else {
+    guard ok && n >= 0 && n <= out.len else {
         return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
     }
     let idx = h2_find_stream(s, sid);
@@ -349,7 +349,7 @@ fn h2_handle_preface(
         return Effect.NeedBytes { min_bytes: H2_PREFACE_LEN };
     }
     let n, ok = h2_write_settings_frame(out, 0);
-    guard ok else {
+    guard ok && n >= 0 && n <= out.len else {
         return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
     }
     s.preface = H2PrefaceState.NeedInitialSettings;
@@ -443,10 +443,17 @@ fn h2_finish_headers(
 ) -> Effect {
     let end_s = (hdr_flags & H2_FLAG_END_STREAM) != 0;
     let is_trailer = (hdr_flags & H2_HF_TRAILER) != 0;
+    let kind = if is_trailer {
+        HpackBlockKind.Trailers
+    } else if s.role == Role.Server {
+        HpackBlockKind.RequestHeaders
+    } else {
+        HpackBlockKind.ResponseHeaders
+    };
     // RFC 9113 Section 8.1.3: Trailers omit pseudo-headers and reject disallowed fields while
     //   still advancing `hpack_dec` so peer encoder state stays synchronized on stream errors.
     let err = hpack_decode_block(
-        s.hpack_dec, src, s.quill, s.scratch, H2_MAX_HEADER_LIST_SIZE, is_trailer,
+        s.hpack_dec, src, s.quill, s.scratch, H2_MAX_HEADER_LIST_SIZE, kind,
     );
     if err == ProtoError.CompressionError || err == ProtoError.HeadersTooLarge {
         return h2_fail_conn(s, err, proto_err_to_h2_code(err), out);
@@ -531,7 +538,11 @@ fn h2_handle_headers(
     let end_h = (f.flags & H2_FLAG_END_HEADERS) != 0;
     let opened, is_trailer, err_code = h2_open_peer_stream(s, f.stream_id, end_s);
     if !opened {
-        if is_trailer { return h2_send_rst(s, f.stream_id, H2_ERR_PROTOCOL_ERROR, out); }
+        // RFC 9113 Section 4.3: Skipping HPACK decode on invalid trailers requires closing
+        // the connection with PROTOCOL_ERROR so `s.hpack_dec` cannot desynchronize.
+        if is_trailer {
+            return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
+        }
         if err_code != H2_ERR_REFUSED_STREAM {
             return h2_fail_conn(s, ProtoError.ProtocolError, err_code, out);
         }
@@ -539,7 +550,8 @@ fn h2_handle_headers(
             return h2_fail_conn(s, ProtoError.HeadersTooLarge, H2_ERR_ENHANCE_YOUR_CALM, out);
         }
         let derr = hpack_decode_block(
-            s.hpack_dec, frag, s.quill, s.scratch, H2_MAX_HEADER_LIST_SIZE, false,
+            s.hpack_dec, frag, s.quill, s.scratch, H2_MAX_HEADER_LIST_SIZE,
+            HpackBlockKind.RequestHeaders,
         );
         if derr == ProtoError.CompressionError || derr == ProtoError.HeadersTooLarge {
             return h2_fail_conn(s, derr, proto_err_to_h2_code(derr), out);
@@ -566,6 +578,10 @@ fn h2_handle_continuation(
     payload: const u8[:],
     out:     u8[:],
 ) -> Effect {
+    // RFC 9113 Section 6.10: CONTINUATION MUST follow an open HEADERS block on the same stream.
+    guard s.cont_stream_id != 0 && f.stream_id == s.cont_stream_id else {
+        return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
+    }
     // Defense(CONTINUATION Flood): cap consecutive CONTINUATION frames per header block.
     guard airbrake_note_cont(s.airbrake) else {
         return h2_fail_conn(s, ProtoError.ContinuationFlood, H2_ERR_ENHANCE_YOUR_CALM, out);
@@ -580,15 +596,18 @@ fn h2_handle_continuation(
     let sid = s.cont_stream_id;
     let hdr_flags = s.cont_hdr_flags;
     s.cont_stream_id = 0;
+    s.cont_hdr_flags = 0;
     airbrake_disarm_header(s.airbrake);
-    return h2_finish_headers(s, sid, s.hdr_accum[..], hdr_flags, out);
+    let eff = h2_finish_headers(s, sid, s.hdr_accum[..], hdr_flags, out);
+    s.hdr_accum.clear();
+    return eff;
 }
 
 fn h2_refund_conn_window(s: H2Conn&, out: u8[:]) -> Effect {
     let inc = min(s.conn_recv_consumed, core::sub_sat_i64(H2_MAX_WINDOW, s.conn_recv_win));
     guard inc > 0 else { return Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN }; }
     let n, ok = h2_write_u32_frame(out, 0, H2_FRAME_WINDOW_UPDATE, 0, inc as u32);
-    guard ok else {
+    guard ok && n >= 0 && n <= out.len else {
         return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
     }
     s.conn_recv_consumed = core::sub_sat_i64(s.conn_recv_consumed, inc);
@@ -612,7 +631,11 @@ fn h2_handle_data(s: H2Conn&, f: H2FrameHeader, payload: const u8[:], out: u8[:]
         guard payload.len > 0 && payload[0] < payload.len else {
             return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
         }
-        app = payload[1..payload.len - payload[0]];
+        let app_end = payload.len - (payload[0] as i64);
+        guard app_end >= 1 && app_end <= payload.len else {
+            return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
+        }
+        app = payload[1..app_end];
     }
     let idx = h2_find_stream(s, f.stream_id);
     let local_rst = idx >= 0 && idx < MAX_H2_STREAMS &&
@@ -776,7 +799,7 @@ fn h2_handle_bytes(
     guard f.len <= H2_DEFAULT_MAX_FRAME else {
         return h2_fail_conn(s, ProtoError.FrameSize, H2_ERR_FRAME_SIZE_ERROR, out);
     }
-    let total = core::add_sat_i64(H2_FRAME_HEADER_LEN, f.len);
+    let total = H2_FRAME_HEADER_LEN + (f.len as i64);
     if data.len < total {
         if eof { return Effect.Close { err: ProtoError.Incomplete, wire_code: H2_ERR_NO_ERROR }; }
         return Effect.NeedBytes { min_bytes: total };
@@ -788,6 +811,9 @@ fn h2_handle_bytes(
     if s.cont_stream_id != 0 &&
        (f.ftype != H2_FRAME_CONTINUATION || f.stream_id != s.cont_stream_id) {
         return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
+    }
+    guard total >= H2_FRAME_HEADER_LEN && total <= data.len else {
+        return h2_fail_conn(s, ProtoError.FrameSize, H2_ERR_FRAME_SIZE_ERROR, out);
     }
     let payload = data[H2_FRAME_HEADER_LEN..total];
     let eff: Effect = match f.ftype {
@@ -893,7 +919,7 @@ fn h2_send_head(s: H2Conn&, sid: u32, view: const QuillView&, end_s: bool, out: 
     }
     var enc_buf: u8[16384] = [0; 16384];
     let enc_len, enc_err = hpack_encode_block(s.hpack_enc, view, s.role, enc_buf[..]);
-    guard enc_err == ProtoError.None else {
+    guard enc_err == ProtoError.None && enc_len >= 0 && enc_len <= enc_buf.len else {
         return Effect.Close { err: enc_err, wire_code: proto_err_to_h2_code(enc_err) };
     }
     var pos: i64 = 0;
@@ -910,7 +936,11 @@ fn h2_send_head(s: H2Conn&, sid: u32, view: const QuillView&, end_s: bool, out: 
         slot = h2_alloc_stream(s, sid, false);
     }
     if end_s && slot >= 0 && slot < MAX_H2_STREAMS { h2_mark_end(s.streams[slot], true); }
-    return Effect.Send { data: out[..pos] };
+    let p = pos;
+    guard p >= 0 && p <= out.len else {
+        return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
+    }
+    return Effect.Send { data: out[..p] };
 }
 
 fn h2_send_data(
@@ -938,7 +968,7 @@ fn h2_send_data(
     let total = H2_FRAME_HEADER_LEN + take;
     let send_end = end_s && take == data.len;
     let flags = if send_end { H2_FLAG_END_STREAM } else { H2_FLAG_NONE };
-    guard out.len >= total &&
+    guard take >= 0 && total >= H2_FRAME_HEADER_LEN && out.len >= total &&
           h2_write_frame_hdr(out, 0, take as u32, H2_FRAME_DATA, flags, sid) else {
         return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
     }
@@ -956,13 +986,17 @@ fn h2_flush_pending(s: H2Conn&, out: u8[:]) -> Effect {
         guard h2_write_client_preface(out, pos) else {
             return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
         }
+        let p = pos;
+        guard p >= 0 && p <= out.len else {
+            return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
+        }
         s.preface_sent = true;
         s.settings_sent = true;
-        return Effect.Send { data: out[..pos] };
+        return Effect.Send { data: out[..p] };
     }
     if s.role == Role.Server && s.preface != H2PrefaceState.NeedClientPreface && !s.settings_sent {
         let n, ok = h2_write_settings_frame(out, 0);
-        guard ok else {
+        guard ok && n >= 0 && n <= out.len else {
             return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
         }
         s.settings_sent = true;
@@ -976,7 +1010,7 @@ fn h2_flush_pending(s: H2Conn&, out: u8[:]) -> Effect {
         let inc = min(st.recv_consumed, core::sub_sat_i64(H2_MAX_WINDOW, st.recv_win));
         guard inc > 0 else { continue; }
         let n, ok = h2_write_u32_frame(out, 0, H2_FRAME_WINDOW_UPDATE, st.id, inc as u32);
-        guard ok else {
+        guard ok && n >= 0 && n <= out.len else {
             return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
         }
         st.recv_consumed = core::sub_sat_i64(st.recv_consumed, inc);

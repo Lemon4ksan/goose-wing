@@ -70,18 +70,25 @@ struct HpackDynTable {
     size_upd_pend: bool               = false,
 }
 
+// Distinguishes pseudo-header rules for RFC 9113 Sections 8.1.3 and 8.3.
+enum HpackBlockKind {
+    RequestHeaders,
+    ResponseHeaders,
+    Trailers,
+}
+
 struct HpackBlockState {
-    pseudo_mask:     u8         = 0,
-    seen_regular:    bool       = false,
-    seen_connect:    bool       = false,
-    seen_options:    bool       = false,
-    seen_path_star:  bool       = false,
-    had_sensitive:   bool       = false,
-    is_trailer:      bool       = false,
-    updates_allowed: bool       = true,
-    update_count:    u32        = 0,
-    list_size:       u64        = 0,
-    first_err:       ProtoError = ProtoError.None,
+    pseudo_mask:     u8             = 0,
+    seen_regular:    bool           = false,
+    seen_connect:    bool           = false,
+    seen_options:    bool           = false,
+    seen_path_star:  bool           = false,
+    had_sensitive:   bool           = false,
+    kind:            HpackBlockKind = HpackBlockKind.RequestHeaders,
+    updates_allowed: bool           = true,
+    update_count:    u32            = 0,
+    list_size:       u64            = 0,
+    first_err:       ProtoError     = ProtoError.None,
 }
 
 struct HpackEncState {
@@ -453,9 +460,9 @@ checkfree fn hpack_huff_encode(out: u8[:], pos: i64&, src: const u8[:]) -> bool 
 //   returns: off = 0, len = 3, ok = true, idx = 4
 fn hpack_decode_string(src: const u8[:], idx: i64&, scratch: u8[..16384]&) -> u16, u16, bool {
     let saved_idx = idx;
-    guard idx >= 0 && idx < src.len else { return 0, 0, false; }
-    let is_huff = (src[idx] & HPACK_STR_HUFF_FLAG) != 0;
-    var cur = idx;
+    guard saved_idx >= 0 && saved_idx < src.len else { return 0, 0, false; }
+    let is_huff = (src[saved_idx] & HPACK_STR_HUFF_FLAG) != 0;
+    var cur = saved_idx;
     let str_len, ok_len = hpack_decode_int(src, cur, 7);
     guard ok_len && str_len <= (MAX_QUILL_SCRATCH_BYTES as u64) else { return 0, 0, false; }
     let end = core::add_sat_i64(cur, str_len as i64);
@@ -470,10 +477,18 @@ fn hpack_decode_string(src: const u8[:], idx: i64&, scratch: u8[..16384]&) -> u1
     let mark = scratch.len;
     guard raw.len > 0 else { idx = end; return mark as u16, 0, true; }
     let max_out = min(core::sub_sat_i64(scratch.cap, mark), core::add_sat_i64(raw.len, raw.len));
+    guard mark >= 0 && max_out >= 0 && max_out <= scratch.cap - mark else {
+        return 0, 0, false;
+    }
     scratch.resize(mark + max_out, 0);
+    guard mark <= scratch.len else {
+        scratch.resize(mark);
+        idx = saved_idx;
+        return 0, 0, false;
+    }
     let n = hpack_huff_decode(raw, scratch[mark..]);
     if n < 0 {
-        hpack_zeroize_slice(scratch[mark..]);
+        if mark <= scratch.len { hpack_zeroize_slice(scratch[mark..]); }
         scratch.resize(mark);
         idx = saved_idx;
         return 0, 0, false;
@@ -535,7 +550,7 @@ checkfree fn hpack_valid_field(name: const u8[:], val: const u8[:], check_name: 
 
 fn hpack_record_pseudo(st: HpackBlockState&, name: const u8[:], val: const u8[:]) -> ProtoError {
     // RFC 9113 Section 8.1.3: Trailers MUST NOT contain pseudo-header fields.
-    guard !st.is_trailer && !st.seen_regular && val.len > 0 else {
+    guard st.kind != HpackBlockKind.Trailers && !st.seen_regular && val.len > 0 else {
         return ProtoError.ProtocolError;
     }
     let bit: u8 = if name == ":method" { HPACK_PSEUDO_METHOD }
@@ -548,9 +563,10 @@ fn hpack_record_pseudo(st: HpackBlockState&, name: const u8[:], val: const u8[:]
     guard bit != 0 && (st.pseudo_mask & bit) == 0 else { return ProtoError.ProtocolError; }
     st.pseudo_mask |= bit;
     if bit == HPACK_PSEUDO_STATUS {
-        let dig = val.len == 3 && val[0] >= '0' && val[0] <= '9' &&
-            val[1] >= '0' && val[1] <= '9' && val[2] >= '0' && val[2] <= '9';
-        guard dig else { return ProtoError.ProtocolError; }
+        guard val.len == 3 && val[0] >= '0' && val[0] <= '9' &&
+              val[1] >= '0' && val[1] <= '9' && val[2] >= '0' && val[2] <= '9' else {
+            return ProtoError.ProtocolError;
+        }
         let code = ((val[0] - 48) as i32) * 100 +
             ((val[1] - 48) as i32) * 10 + (val[2] - 48);
         guard code >= 100 && code <= 599 && code != 101 else { return ProtoError.ProtocolError; }
@@ -563,12 +579,16 @@ fn hpack_record_pseudo(st: HpackBlockState&, name: const u8[:], val: const u8[:]
     return ProtoError.None;
 }
 
-// RFC 9113 Section 8.3: HTTP Control Data - Checks mandatory and disjoint pseudo-headers.
+// RFC 9113 Section 8.3: HTTP Control Data - Checks mandatory and role-valid pseudo-headers.
 checkfree fn hpack_check_mandatory_pseudos(st: const HpackBlockState&) -> ProtoError {
     let m = st.pseudo_mask;
-    if (m & HPACK_PSEUDO_STATUS) != 0 {
+    if st.kind == HpackBlockKind.Trailers {
+        return if m == 0 { ProtoError.None } else { ProtoError.ProtocolError };
+    }
+    if st.kind == HpackBlockKind.ResponseHeaders {
         return if m == HPACK_PSEUDO_STATUS { ProtoError.None } else { ProtoError.ProtocolError };
     }
+    guard (m & HPACK_PSEUDO_STATUS) == 0 else { return ProtoError.ProtocolError; }
     let req_base = HPACK_PSEUDO_METHOD | HPACK_PSEUDO_SCHEME | HPACK_PSEUDO_PATH;
     guard (m & HPACK_PSEUDO_METHOD) != 0 else { return ProtoError.ProtocolError; }
     if st.seen_path_star && !st.seen_options { return ProtoError.ProtocolError; }
@@ -595,11 +615,15 @@ fn hpack_commit_decoded_field(
 ) -> ProtoError {
     if (entry.flags & QUILL_FLAG_NEVER_INDEX) != 0 { st.had_sensitive = true; }
     let val = if entry.src_kind == QUILL_SRC_STATIC_BOTH {
-        HPACK_STATIC_VALS[entry.static_idx as i64]
+        let si = entry.static_idx as i64;
+        guard si >= 1 && si < 62 else { return ProtoError.CompressionError; }
+        HPACK_STATIC_VALS[si]
     } else {
         let v_off = entry.val_off as i64;
         let v_end = v_off + entry.val_len;
-        guard v_off >= 0 && v_end <= scratch.len else { return ProtoError.CompressionError; }
+        guard v_off >= 0 && v_end >= v_off && v_end <= scratch.len else {
+            return ProtoError.CompressionError;
+        }
         scratch[v_off..v_end]
     };
     let field_sz = core::add_sat_u64(
@@ -669,8 +693,10 @@ fn hpack_decode_indexed(
     //   QUILL_SRC_STATIC_BOTH; dynamic entries copy into scratch so later 01xxxxxx
     //   evictions cannot invalidate emitted slices.
     if h_idx <= HPACK_STATIC_COUNT {
+        let si = h_idx as i64;
+        guard si >= 1 && si < 62 else { return ProtoError.CompressionError; }
         let e = QuillEntry { static_idx: h_idx as u8, src_kind: QUILL_SRC_STATIC_BOTH, .. };
-        let name = HPACK_STATIC_NAMES[h_idx as i64];
+        let name = HPACK_STATIC_NAMES[si];
         return hpack_commit_decoded_field(st, quill, scratch[..], e, name, max_list_size);
     }
     let dn, dv, ok_d = hpack_dyn_get(dt, h_idx);
@@ -682,7 +708,10 @@ fn hpack_decode_indexed(
         name_off: n_off, name_len: n_len, val_off: v_off, val_len: v_len,
         src_kind: QUILL_SRC_SCRATCH, ..
     };
-    let name_s = scratch[(n_off as i64)..((n_off as i64) + n_len)];
+    let no = n_off as i64;
+    let ne = no + n_len;
+    guard no >= 0 && ne >= no && ne <= scratch.len else { return ProtoError.CompressionError; }
+    let name_s = scratch[no..ne];
     return hpack_commit_decoded_field(st, quill, scratch[..], e, name_s, max_list_size);
 }
 
@@ -734,11 +763,19 @@ fn hpack_decode_literal(
         flags:      if is_never { QUILL_FLAG_NEVER_INDEX } else { 0 }, ..
     };
     let name_s = if src_kind == QUILL_SRC_STATIC_NAME {
-        HPACK_STATIC_NAMES[static_i as i64]
+        let si = static_i as i64;
+        guard si >= 1 && si < 62 else { return ProtoError.CompressionError; }
+        HPACK_STATIC_NAMES[si]
     } else {
-        scratch[(n_off as i64)..((n_off as i64) + n_len)]
+        let no = n_off as i64;
+        let ne = no + n_len;
+        guard no >= 0 && ne >= no && ne <= scratch.len else { return ProtoError.CompressionError; }
+        scratch[no..ne]
     };
-    let val_s = scratch[(v_off as i64)..((v_off as i64) + v_len)];
+    let vo = v_off as i64;
+    let ve = vo + v_len;
+    guard vo >= 0 && ve >= vo && ve <= scratch.len else { return ProtoError.CompressionError; }
+    let val_s = scratch[vo..ve];
     if is_inc {
         let add_sz = core::add_sat_u64(
             core::add_sat_u64(name_s.len as u64, val_s.len as u64), HPACK_ENTRY_OVERHEAD,
@@ -752,14 +789,13 @@ fn hpack_decode_literal(
 }
 
 // Decodes a complete request, response, or trailer HPACK block into `quill` and `scratch`.
-// When `is_trailer` is true, pseudo-headers and disallowed trailer fields are rejected via
-// `QUILL_MSG_IS_TRAILER` while omitting mandatory pseudo-header checks (RFC 9113 Section 8.1.3).
+// Enforces role-specific pseudo-header rules via `kind` (RFC 9113 Sections 8.1.3 and 8.3).
 // On `HeadersTooLarge` or `CompressionError`, `dt` is NOT rolled back and the caller must
 // close the connection. On stream-level errors (`InvalidHeader`, `ProtocolError`), decoding
 // finishes so `dt` stays synced with the peer encoder while `quill` and `scratch` are wiped.
 //
 // Example:
-//   src = [0x82, 0x86, 0x84], max_list_size = 8192, is_trailer = false
+//   src = [0x82, 0x86, 0x84], max_list_size = 8192, kind = HpackBlockKind.RequestHeaders
 //   returns: ProtoError.None (GET http /)
 fn hpack_decode_block(
     dt:            HpackDynTable&,
@@ -767,11 +803,11 @@ fn hpack_decode_block(
     quill:         Quill&,
     scratch:       u8[..16384]&,
     max_list_size: u32,
-    is_trailer:    bool,
+    kind:          HpackBlockKind,
 ) -> ProtoError {
     quill_reset(quill, scratch);
-    if is_trailer { quill.msg_flags |= QUILL_MSG_IS_TRAILER; }
-    var st = HpackBlockState { is_trailer: is_trailer, .. };
+    if kind == HpackBlockKind.Trailers { quill.msg_flags |= QUILL_MSG_IS_TRAILER; }
+    var st = HpackBlockState { kind: kind, .. };
     var committed = false;
     defer if !committed {
         if st.had_sensitive || (quill.msg_flags & QUILL_MSG_HAS_SENSITIVE) != 0 {
@@ -781,7 +817,9 @@ fn hpack_decode_block(
     };
     var idx: i64 = 0;
     while idx < src.len {
-        let b = src[idx];
+        let cur = idx;
+        guard cur >= 0 && cur < src.len else { return ProtoError.CompressionError; }
+        let b = src[cur];
         let err = if (b & 0x80) != 0 {
             hpack_decode_indexed(dt, st, src, idx, quill, scratch, max_list_size)
         } else if (b & 0xC0) == HPACK_PREFIX_INC {
@@ -794,10 +832,8 @@ fn hpack_decode_block(
         guard err == ProtoError.None else { return err; }
     }
     guard st.first_err == ProtoError.None else { return st.first_err; }
-    if !st.is_trailer {
-        let p_err = hpack_check_mandatory_pseudos(st);
-        guard p_err == ProtoError.None else { return p_err; }
-    }
+    let p_err = hpack_check_mandatory_pseudos(st);
+    guard p_err == ProtoError.None else { return p_err; }
     committed = true;
     return ProtoError.None;
 }
@@ -1001,6 +1037,7 @@ fn hpack_commit_dyn_inserts(
     var low_buf: u8[..256] = [];
     for i in view.entries.len {
         guard hpack_bit_get(enc.inc_lo, enc.inc_hi, i) else { continue; }
+        guard i >= 0 && i < view.entries.len else { break; }
         let e = view.entries[i];
         let raw_name = if i == enc.synth_auth { ":authority" } else { quill_name(view, e) };
         let name, ok_n = hpack_norm_lower(raw_name, low_buf);
@@ -1020,8 +1057,9 @@ fn hpack_encode_block(
 ) -> i64, ProtoError {
     var enc = HpackEncState { .. };
     var committed = false;
-    defer if !committed && enc.had_sensitive && enc.pos > 0 && enc.pos <= out.len {
-        hpack_zeroize_slice(out[..enc.pos]);
+    defer if !committed && enc.had_sensitive {
+        let p = enc.pos;
+        if p > 0 && p <= out.len { hpack_zeroize_slice(out[..p]); }
     };
     if dt.size_upd_pend {
         guard hpack_encode_int(out, enc.pos, dt.min_pending as u64, 5, HPACK_PREFIX_SIZE_UPD) else {
@@ -1043,13 +1081,16 @@ fn hpack_encode_block(
     }
     var low_buf: u8[..256] = [];
     for i in view.entries.len {
+        guard i >= 0 && i < view.entries.len else { break; }
         let e = view.entries[i];
         if hpack_bit_get(enc.skip_lo, enc.skip_hi, i) || (e.flags & QUILL_FLAG_HOP_BY_HOP) != 0 {
             continue;
         }
         if e.src_kind == QUILL_SRC_STATIC_BOTH && (e.flags & QUILL_FLAG_NEVER_INDEX) == 0 &&
             e.static_idx >= 1 && e.static_idx <= (HPACK_STATIC_COUNT as u8) {
-            let s_name = HPACK_STATIC_NAMES[e.static_idx as i64];
+            let si = e.static_idx as i64;
+            guard si >= 1 && si < 62 else { continue; }
+            let s_name = HPACK_STATIC_NAMES[si];
             if s_name.len > 0 && s_name[0] == ':' { continue; }
             let ok_idx = hpack_encode_int(
                 out, enc.pos, e.static_idx, 7, HPACK_PREFIX_INDEXED,

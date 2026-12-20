@@ -138,11 +138,13 @@ inline fn h1_has_bad_field_val_byte(s: const u8[:]) -> bool {
 //   out = [0; 8], pos = 2, src = "ab"
 //   returns: true, pos = 4 (out[2..4] == "ab")
 inline fn h1_write_bytes(out: u8[:], pos: i64&, src: const u8[:]) -> bool {
-    guard pos >= 0 && pos <= out.len && src.len >= 0 && src.len <= out.len - pos else {
+    let p = pos;
+    guard p >= 0 && p <= out.len && src.len >= 0 && src.len <= out.len - p else {
         return false;
     }
-    let end = pos + src.len;
-    if src.len > 0 { out[pos..end].copy_from(src); }
+    let end = p + src.len;
+    guard end >= p && end <= out.len else { return false; }
+    if src.len > 0 { out[p..end].copy_from(src); }
     pos = end;
     return true;
 }
@@ -153,10 +155,11 @@ inline fn h1_write_bytes(out: u8[:], pos: i64&, src: const u8[:]) -> bool {
 //   out = [0; 8], pos = 0, val = 200
 //   returns: true, pos = 3 (out[0..3] == "200")
 inline fn h1_write_u64_dec(out: u8[:], pos: i64&, val: u64) -> bool {
-    guard pos >= 0 && pos < out.len else { return false; }
-    let written = core::fast_u64toa(val, out[pos..]);
+    let p = pos;
+    guard p >= 0 && p < out.len else { return false; }
+    let written = core::fast_u64toa(val, out[p..]);
     guard written > 0 else { return false; }
-    pos += written;
+    pos = p + written;
     return true;
 }
 
@@ -199,10 +202,13 @@ fn h1_fail(s: H1Conn&, err: ProtoError, out: u8[:]) -> Effect {
         h1_write_bytes(out, pos, " ") &&
         h1_write_bytes(out, pos, h1_reason_phrase(status)) &&
         h1_write_bytes(out, pos, "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-    guard ok else { return Effect.Close { err: err, wire_code: status as! u32 }; }
+    let p = pos;
+    guard ok && p >= 0 && p <= out.len else {
+        return Effect.Close { err: err, wire_code: status as! u32 };
+    }
     s.pending_close = err;
     s.pending_wire_code = status as! u32;
-    return Effect.Send { data: out[..pos] };
+    return Effect.Send { data: out[..p] };
 }
 
 // Defense(Slowloris): Arms airbrake.header_deadline_ns once on byte 1 of an incomplete head or
@@ -216,7 +222,7 @@ fn h1_wait_head_bytes(
     now_ns: u64,
 ) -> Effect {
     let lf = core::index_of_byte(rem, '\n');
-    if lf >= 0 && (lf == 0 || rem[lf - 1] != '\r') {
+    if lf >= 0 && lf < rem.len && (lf == 0 || rem[lf - 1] != '\r') {
         return h1_fail(s, ProtoError.InvalidHeader, out);
     }
     if rem.len >= cap { return h1_fail(s, ProtoError.HeadersTooLarge, out); }
@@ -319,12 +325,14 @@ fn parse_h1_hdr_lines(q: Quill&, wire: const u8[:], start_off: i64) -> ProtoErro
     while off < wire.len {
         let rest = wire[off..];
         let rel_lf = core::index_of_byte(rest, '\n');
-        guard rel_lf > 0 && rest[rel_lf - 1] == '\r' else { return ProtoError.InvalidHeader; }
+        guard rel_lf > 0 && rel_lf < rest.len && rest[rel_lf - 1] == '\r' else {
+            return ProtoError.InvalidHeader;
+        }
         let line = rest[..rel_lf - 1];
         guard core::index_of_byte(line, '\r') < 0 else { return ProtoError.InvalidHeader; }
         guard line.len > 0 && !core::is_lws(line[0]) else { return ProtoError.InvalidHeader; }
         let colon = core::index_of_byte(line, ':');
-        guard colon > 0 else { return ProtoError.InvalidHeader; }
+        guard colon > 0 && colon < line.len else { return ProtoError.InvalidHeader; }
         let name = line[..colon];
         let raw_val = line[colon + 1..];
         let after_lws = core::trim_lws_start(raw_val);
@@ -440,13 +448,15 @@ fn h1_on_start_line(
     let hdr_pos = core::fast_find_crlfcrlf(data);
     if hdr_pos < 0 { return h1_wait_head_bytes(s, data, eof, H1_MAX_HEAD_BYTES, out, now_ns); }
     let head_end = hdr_pos + 4;
-    guard head_end <= H1_MAX_HEAD_BYTES else {
+    let wire_end = hdr_pos + 2;
+    guard hdr_pos >= 0 && head_end <= H1_MAX_HEAD_BYTES && head_end <= data.len &&
+          wire_end >= 0 && wire_end <= data.len else {
         return h1_fail(s, ProtoError.HeadersTooLarge, out);
     }
     airbrake_disarm_header(s.airbrake);
-    let head_wire = data[..hdr_pos + 2];
+    let head_wire = data[..wire_end];
     let rel_lf = core::index_of_byte(head_wire, '\n');
-    guard rel_lf > 0 && head_wire[rel_lf - 1] == '\r' else {
+    guard rel_lf > 0 && rel_lf < head_wire.len && head_wire[rel_lf - 1] == '\r' else {
         return h1_fail(s, ProtoError.InvalidHeader, out);
     }
     let start_line = head_wire[..rel_lf - 1];
@@ -487,6 +497,7 @@ fn h1_on_fixed_body(s: H1Conn&, rest: const u8[:], eof: bool, consumed: i64&) ->
         return Effect.Deliver { ev: ev };
     }
     let take = min(rest.len, s.body_rem);
+    guard take >= 0 && take <= rest.len else { return h1_close_eof(s); }
     s.body_rem -= take;
     consumed += take;
     let done = s.body_rem == 0;
@@ -548,7 +559,7 @@ fn h1_on_chunk_size(
         if eof { return false, h1_close_eof(s); }
         return false, Effect.NeedBytes { min_bytes: rest.len + 1 };
     }
-    guard lf > 0 && rest[lf - 1] == '\r' else {
+    guard lf > 0 && lf < rest.len && rest[lf - 1] == '\r' else {
         return false, h1_fail(s, ProtoError.BadFrame, out);
     }
     let line = rest[..lf - 1];
@@ -615,12 +626,14 @@ fn h1_on_chunk_trailer(
     let tr_pos = core::fast_find_crlfcrlf(rest);
     if tr_pos < 0 { return h1_wait_head_bytes(s, rest, eof, H1_MAX_TRAILER_BYTES, out, now_ns); }
     let tr_end = tr_pos + 4;
-    guard tr_end <= H1_MAX_TRAILER_BYTES else {
+    let wire_end = tr_pos + 2;
+    guard tr_pos >= 0 && tr_end <= H1_MAX_TRAILER_BYTES && tr_end <= rest.len &&
+          wire_end >= 0 && wire_end <= rest.len else {
         return h1_fail(s, ProtoError.HeadersTooLarge, out);
     }
     airbrake_disarm_header(s.airbrake);
     s.trailer_bytes = tr_end as! u16;
-    let tr_wire = rest[..tr_pos + 2];
+    let tr_wire = rest[..wire_end];
     h1_reset_quill(s.quill);
     s.quill.msg_flags = QUILL_MSG_IS_TRAILER;
     let err = parse_h1_hdr_lines(s.quill, tr_wire, 0);
@@ -640,6 +653,7 @@ fn h1_on_chunk_data(s: H1Conn&, rest: const u8[:], eof: bool, consumed: i64&) ->
         return Effect.NeedBytes { min_bytes: 1 };
     }
     let take = min(rest.len, s.body_rem);
+    guard take >= 0 && take <= rest.len else { return h1_close_eof(s); }
     s.body_rem -= take;
     consumed += take;
     if s.body_rem == 0 { s.phase = H1Phase.ChunkCrlf; }
@@ -664,6 +678,9 @@ fn h1_on_bytes(
     }
     var off: i64 = 0;
     while true {
+        guard off >= 0 && off <= data.len else {
+            return h1_fail(s, ProtoError.BadFrame, out);
+        }
         let rest = data[off..];
         if s.phase == H1Phase.ChunkSize {
             let adv, eff = h1_on_chunk_size(s, rest, eof, off, out);
@@ -840,7 +857,11 @@ fn h1_on_send_head(s: H1Conn&, view: QuillView, end_stream: bool, out: u8[:]) ->
     }
     s.tx_chunked = next_chunked;
     s.tx_body_rem = next_rem;
-    return Effect.Send { data: out[..pos] };
+    let p = pos;
+    guard p >= 0 && p <= out.len else {
+        return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 };
+    }
+    return Effect.Send { data: out[..p] };
 }
 
 fn h1_on_send_data(s: H1Conn&, data: const u8[:], end_stream: bool, out: u8[:]) -> Effect {
@@ -861,7 +882,11 @@ fn h1_on_send_data(s: H1Conn&, data: const u8[:], end_stream: bool, out: u8[:]) 
             }
             s.tx_chunked = false;
         }
-        return Effect.Send { data: out[..pos] };
+        let p = pos;
+        guard p >= 0 && p <= out.len else {
+            return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 };
+        }
+        return Effect.Send { data: out[..p] };
     }
     if s.tx_body_rem >= 0 {
         guard data.len <= s.tx_body_rem else {
@@ -876,7 +901,11 @@ fn h1_on_send_data(s: H1Conn&, data: const u8[:], end_stream: bool, out: u8[:]) 
         }
         s.tx_body_rem -= data.len;
         if end_stream || s.tx_body_rem == 0 { s.tx_body_rem = -1; }
-        return Effect.Send { data: out[..pos] };
+        let p = pos;
+        guard p >= 0 && p <= out.len else {
+            return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 };
+        }
+        return Effect.Send { data: out[..p] };
     }
     if data.len == 0 && end_stream { return Effect.Send { data: out[..0] }; }
     return Effect.Close { err: ProtoError.ProtocolError, wire_code: 0 };

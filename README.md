@@ -3,9 +3,9 @@
 [![Goose Language](https://img.shields.io/badge/lang-goose-blue.svg?style=flat-square)](https://github.com/aardappel/goose) [![License](https://img.shields.io/badge/license-Apache%202.0-lightgrey.svg?style=flat-square)](LICENSE) [![CI](https://img.shields.io/github/actions/workflow/status/Lemon4ksan/goose-wing/ci.yml?branch=main&style=flat-square)](https://github.com/Lemon4ksan/goose-wing/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Lemon4ksan/goose-wing?style=flat-square)](https://github.com/Lemon4ksan/goose-wing/releases) [![Platform: Linux x64](https://img.shields.io/badge/platform-Linux%20x64-blue.svg?style=flat-square)](https://github.com/Lemon4ksan/goose-wing/releases) [![Platform: macOS arm64](https://img.shields.io/badge/platform-macOS%20arm64-blue.svg?style=flat-square)](https://github.com/Lemon4ksan/goose-wing/releases) [![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue.svg?style=flat-square)](https://github.com/Lemon4ksan/goose-wing/releases)
 
 `goose-wing` is an HTTP/1.1, HTTP/2, HTTP/3, QUIC, and TLS 1.3 library for the
-[Goose programming language](https://github.com/aardappel/goose). Wire parsers
-use fixed-capacity `u8[..N]` buffers and borrowed `const u8[:]` slices, backed
-by platform C11 shims in `shim/`.
+[Goose programming language](https://github.com/aardappel/goose) with
+fixed-capacity `u8[..N]` buffers, borrowed `const u8[:]` slices, and platform
+C11 shims in `shim/`.
 
 ## Pick your entrypoint
 
@@ -139,7 +139,7 @@ default only when no custom `tls_ca_file` or `trust_store` is configured. Set
 `tls_use_system_roots: false` to disable OS roots and fail closed without
 explicit roots. See [`tls/README.md`](tls/README.md) for backend details.
 
-## What's inside
+## What is inside
 
 | Area | Scope |
 | :--- | :--- |

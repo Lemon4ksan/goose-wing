@@ -18,7 +18,7 @@ Do not edit manually.
 
 ## HPACK Encoder-Decoder Sync
 
-- [spar/hpack.goose:1070](../../spar/hpack.goose#L1070):
+- [spar/hpack.goose:1111](../../spar/hpack.goose#L1111):
   Dynamic table inserts happen strictly after all fields fit in `out`,
   preventing state drift on OutputFull.
 
@@ -48,13 +48,13 @@ Do not edit manually.
 
 ## RFC 7541 Section 4.4
 
-- [spar/hpack.goose:209](../../spar/hpack.goose#L209):
+- [spar/hpack.goose:216](../../spar/hpack.goose#L216):
   An entry larger than current_max empties the table instead of failing, keeping
   encoder and decoder indices aligned.
 
 ## RFC 9113 Section 6.9.1
 
-- [spar/h2.goose:604](../../spar/h2.goose#L604):
+- [spar/h2.goose:623](../../spar/h2.goose#L623):
   Flow control counts full DATA payload incl. padding.
 
 ## async-conn-close-gate
@@ -102,7 +102,7 @@ Do not edit manually.
 
 ## brotli-stream-cap
 
-- [core/compress/stream.goose:49](../../core/compress/stream.goose#L49) (`ZSTREAM_MAX_BROTLI_SOURCE_BYTES`):
+- [core/compress/stream.goose:47](../../core/compress/stream.goose#L47) (`ZSTREAM_MAX_IN_BUF_BYTES`):
   Caps buffered Brotli source bytes so level-0 output fits the 16 MiB reader
   cap; removing this lets writes succeed and fail only on `FlushMode.Finish`.
 

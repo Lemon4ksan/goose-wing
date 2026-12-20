@@ -7,7 +7,7 @@
 //
 // Targets:
 //   0: h1_step Server/Client fuzz + 1-byte split equivalence + smuggling/syntax rejection
-//   1: hpack_decode_block (req/resp & is_trailer=true) + Huffman/int/size-upd/dt-sync checks
+//   1: hpack_decode_block (req/resp & Trailers) + Huffman/int/size-upd/dt-sync checks
 //   2: h2_step framed fuzz + preface/SETTINGS/CONTINUATION/DATA-pad/RST/WIN/PING/trailers
 //   3: hpack_encode_block <-> hpack_decode_block roundtrip across table-size shrinks
 //   4: ProxyBridge H2<->H1 fuzz + hop-by-hop stripping + QuillView lifetime safety
@@ -460,14 +460,14 @@ fn fuzz_target_h1(seed: u64, iters: u64, out: u8[:]) -> bool {
 // ---- Target 1: HPACK decode adversarial + dynamic-table sync + fuzz ----
 
 fn hpack_expect_err(
-    src:        const u8[:],
-    exp:        spar::ProtoError,
-    is_trailer: bool,
+    src:  const u8[:],
+    exp:  spar::ProtoError,
+    kind: spar::HpackBlockKind,
 ) -> bool {
     var dt = spar::HpackDynTable { .. };
     var q = spar::Quill { .. };
     var sc: u8[..16384] = [];
-    let err = spar::hpack_decode_block(dt, src, q, sc, 16384, is_trailer);
+    let err = spar::hpack_decode_block(dt, src, q, sc, 16384, kind);
     return err == exp && q.entries.len == 0 && sc.len == 0 && hpack_dt_ok(dt);
 }
 
@@ -486,26 +486,28 @@ fn run_hpack_static_checks(seed: u64) -> bool {
     let tr_pseudo:   const u8[1] = [0x88];
     let tr_cl:       const u8[4] = [0x0F, 0x0D, 0x01, '0'];
     let tr_host:     const u8[4] = [0x0F, 0x17, 0x01, 'a'];
-    let ok_base = hpack_expect_err(bad_eos[..], spar::ProtoError.CompressionError, false) &&
-        hpack_expect_err(bad_pad[..], spar::ProtoError.CompressionError, false) &&
-        hpack_expect_err(bad_8pad[..], spar::ProtoError.CompressionError, false) &&
-        hpack_expect_err(trunc_huff[..], spar::ProtoError.CompressionError, false) &&
-        hpack_expect_err(ovf_int1[..], spar::ProtoError.CompressionError, false) &&
-        hpack_expect_err(ovf_int2[..], spar::ProtoError.CompressionError, false) &&
-        hpack_expect_err(ovf_upd[..], spar::ProtoError.CompressionError, false) &&
-        hpack_expect_err(upd_too_big[..], spar::ProtoError.CompressionError, false) &&
-        hpack_expect_err(upd_after[..], spar::ProtoError.CompressionError, false) &&
-        hpack_expect_err(idx_zero[..], spar::ProtoError.CompressionError, false) &&
-        hpack_expect_err(idx_oob[..], spar::ProtoError.CompressionError, false) &&
-        hpack_expect_err(tr_pseudo[..], spar::ProtoError.ProtocolError, true) &&
-        hpack_expect_err(tr_cl[..], spar::ProtoError.ProtocolError, true) &&
-        hpack_expect_err(tr_host[..], spar::ProtoError.ProtocolError, true);
+    let req_k = spar::HpackBlockKind.RequestHeaders;
+    let tr_k = spar::HpackBlockKind.Trailers;
+    let ok_base = hpack_expect_err(bad_eos[..], spar::ProtoError.CompressionError, req_k) &&
+        hpack_expect_err(bad_pad[..], spar::ProtoError.CompressionError, req_k) &&
+        hpack_expect_err(bad_8pad[..], spar::ProtoError.CompressionError, req_k) &&
+        hpack_expect_err(trunc_huff[..], spar::ProtoError.CompressionError, req_k) &&
+        hpack_expect_err(ovf_int1[..], spar::ProtoError.CompressionError, req_k) &&
+        hpack_expect_err(ovf_int2[..], spar::ProtoError.CompressionError, req_k) &&
+        hpack_expect_err(ovf_upd[..], spar::ProtoError.CompressionError, req_k) &&
+        hpack_expect_err(upd_too_big[..], spar::ProtoError.CompressionError, req_k) &&
+        hpack_expect_err(upd_after[..], spar::ProtoError.CompressionError, req_k) &&
+        hpack_expect_err(idx_zero[..], spar::ProtoError.CompressionError, req_k) &&
+        hpack_expect_err(idx_oob[..], spar::ProtoError.CompressionError, req_k) &&
+        hpack_expect_err(tr_pseudo[..], spar::ProtoError.ProtocolError, tr_k) &&
+        hpack_expect_err(tr_cl[..], spar::ProtoError.ProtocolError, tr_k) &&
+        hpack_expect_err(tr_host[..], spar::ProtoError.ProtocolError, tr_k);
     if !ok_base { fuzz_fail("hpack", seed, 0, "malformed block check failed"); return false; }
     var u17_blk: u8[20] = [0x20; 20];
     u17_blk[17] = 0x82;
     u17_blk[18] = 0x86;
     u17_blk[19] = 0x84;
-    if !hpack_expect_err(u17_blk[..], spar::ProtoError.CompressionError, false) {
+    if !hpack_expect_err(u17_blk[..], spar::ProtoError.CompressionError, req_k) {
         fuzz_fail("hpack", seed, 1, "17 size-update boundary failed");
         return false;
     }
@@ -521,7 +523,8 @@ fn run_hpack_sync_checks(seed: u64) -> bool {
     u16_blk[16] = 0x82;
     u16_blk[17] = 0x86;
     u16_blk[18] = 0x84;
-    guard spar::hpack_decode_block(dt, u16_blk[..], q, sc, 16384, false) == spar::ProtoError.None &&
+    let req_k = spar::HpackBlockKind.RequestHeaders;
+    guard spar::hpack_decode_block(dt, u16_blk[..], q, sc, 16384, req_k) == spar::ProtoError.None &&
           q.entries.len == 3 && dt.current_max == 0 else {
         fuzz_fail("hpack", seed, 2, "16 size updates valid block failed");
         return false;
@@ -534,7 +537,7 @@ fn run_hpack_sync_checks(seed: u64) -> bool {
         0x40, 0x06, 'x', '-', 's', 'y', 'n', 'c', 0x02, 'o', 'k',
         0x40, 0x05, 'X', '-', 'B', 'a', 'd', 0x01, '1',
     ];
-    let err1 = spar::hpack_decode_block(dt2, bad_multi[..], q, sc, 16384, false);
+    let err1 = spar::hpack_decode_block(dt2, bad_multi[..], q, sc, 16384, req_k);
     guard err1 == spar::ProtoError.InvalidHeader && q.entries.len == 0 && sc.len == 0 &&
           dt2.count == 2 && dt2.used_bytes == 78 && hpack_dt_ok(dt2) else {
         fuzz_fail("hpack", seed, 3, "invalid-header dynamic-table sync failed");
@@ -548,7 +551,7 @@ fn run_hpack_sync_checks(seed: u64) -> bool {
         0x83,
         0x40, 0x07, 'x', '-', 'a', 'f', 't', 'e', 'r', 0x01, 'y',
     ];
-    let err2 = spar::hpack_decode_block(dt3, dup_pseudo[..], q, sc, 16384, false);
+    let err2 = spar::hpack_decode_block(dt3, dup_pseudo[..], q, sc, 16384, req_k);
     guard err2 == spar::ProtoError.ProtocolError && q.entries.len == 0 && sc.len == 0 &&
           dt3.count == 2 && hpack_dt_ok(dt3) else {
         fuzz_fail("hpack", seed, 4, "dup-pseudo dynamic-table sync failed");
@@ -587,7 +590,12 @@ fn fuzz_target_hpack_decode(seed: u64, iters: u64) -> bool {
             mutate_bytes(rng, buf, 256);
         }
         let is_tr = (i & 1) == 1;
-        let err = spar::hpack_decode_block(dt, buf[..], q, sc, 16384, is_tr);
+        let kind = if is_tr {
+            spar::HpackBlockKind.Trailers
+        } else {
+            spar::HpackBlockKind.RequestHeaders
+        };
+        let err = spar::hpack_decode_block(dt, buf[..], q, sc, 16384, kind);
         guard hpack_dt_ok(dt) else {
             fuzz_fail("hpack_dec", seed, i, "dynamic table invariant violated");
             return false;
@@ -1072,7 +1080,9 @@ fn run_hpack_outputfull_and_never_idx(seed: u64) -> bool {
     }
     var dq = spar::Quill { .. };
     var dsc: u8[..16384] = [];
-    let derr = spar::hpack_decode_block(dec_dt, wire[..n_ok], dq, dsc, 16384, true);
+    let derr = spar::hpack_decode_block(
+        dec_dt, wire[..n_ok], dq, dsc, 16384, spar::HpackBlockKind.Trailers,
+    );
     guard derr == spar::ProtoError.None && dec_dt.current_max == 64 else {
         fuzz_fail("hpack_rt", seed, 2, "decoder failed size update block");
         return false;
@@ -1146,7 +1156,14 @@ fn fuzz_target_hpack_roundtrip(seed: u64, iters: u64) -> bool {
             fuzz_fail("hpack_rt", seed, i, "001xxxxx update prefix mismatch");
             return false;
         }
-        let d_err = spar::hpack_decode_block(dec_dt, wire[..enc_len], dq, dsc, 16384, is_tr);
+        let d_kind = if is_tr {
+            spar::HpackBlockKind.Trailers
+        } else if role == spar::Role.Server {
+            spar::HpackBlockKind.ResponseHeaders
+        } else {
+            spar::HpackBlockKind.RequestHeaders
+        };
+        let d_err = spar::hpack_decode_block(dec_dt, wire[..enc_len], dq, dsc, 16384, d_kind);
         let dview = spar::quill_view(dq, "", dsc[..]);
         guard d_err == spar::ProtoError.None &&
               enc_dt.current_max == dec_dt.current_max &&

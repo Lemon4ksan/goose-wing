@@ -587,7 +587,7 @@ fn quill_push_validated(
     }
     if is_h2 && id == KnownId.Host && q.auth_idx >= 0 {
         let auth_idx = q.auth_idx as i64;
-        guard auth_idx < q.entries.len else { return ProtoError.ProtocolError; }
+        guard auth_idx >= 0 && auth_idx < q.entries.len else { return ProtoError.ProtocolError; }
         let qv = quill_view(q, buf, buf);
         let auth_val = quill_val(qv, q.entries[auth_idx]);
         guard core::eq_ascii_fold(auth_val, val) else { return ProtoError.ProtocolError; }

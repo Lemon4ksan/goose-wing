@@ -2,8 +2,8 @@
 
 Standalone offline vector stand for RFC 8725 (JWT BCP), RFC 7520, RFC 7797,
 RFC 8037, RFC 9449 (DPoP), RFC 9530 (Digest Fields), and RFC 9421 (HTTP
-Message Signatures). The stand uses static JSON vectors and a Goose harness
-calling `wing_auth` and `wing_http` directly, with no Docker or network calls.
+Message Signatures) that runs static JSON vectors against `wing_auth` and
+`wing_http` directly with no Docker or network calls.
 
 ## Files
 

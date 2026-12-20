@@ -44,11 +44,11 @@ enum ContainerFormat {
 
 // Defense(decompression-bomb): Caps buffered compressed bytes in `ZStreamDecompressor.in_buf`
 // when callers feed incomplete frames without reaching a terminal trailer or error.
-const ZSTREAM_MAX_IN_BUF_BYTES:        i64 = 16777216;
-const ZSTREAM_MAX_PENDING_BYTES:       i64 = 4194304;
 // Invariant(brotli-stream-cap): Caps buffered Brotli source bytes so level-0 output fits the
 // 16 MiB reader cap; removing this lets writes succeed and fail only on `FlushMode.Finish`.
-const ZSTREAM_MAX_BROTLI_SOURCE_BYTES: i64 = 15728640; // Caps source so level-0 fits 16 MiB reader cap.
+const ZSTREAM_MAX_IN_BUF_BYTES:        i64 = 16777216;
+const ZSTREAM_MAX_PENDING_BYTES:       i64 = 4194304;
+const ZSTREAM_MAX_BROTLI_SOURCE_BYTES: i64 = 15728640;
 
 // Auto-detects the container format of a compressed byte stream.
 fn detect_container_format(src: const u8[:]) -> ContainerFormat {

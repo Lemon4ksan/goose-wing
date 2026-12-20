@@ -14,6 +14,7 @@
 // CHECK: SPAR_DST_S8_HPACK_SIZE_UPDATE_OK
 // CHECK: SPAR_DST_S9_MOLT_NEST_OK
 // CHECK: SPAR_DST_S9B_AUTH_HOST_OK
+// CHECK: SPAR_DST_S9C_H2_SEC_OK
 // CHECK: SPAR_DST_ALL_OK
 
 import std;
@@ -445,6 +446,155 @@ fn test_s9b_authority_host() -> bool {
     return spar::proxy_check_fwd_headers(qv_bad_host, true) == pe;
 }
 
+fn is_goaway_proto_err(eff: spar::Effect, conn: const spar::H2Conn&) -> bool {
+    let sent_ok = match eff {
+        Send s => s.data.len == 17 &&
+            s.data[3] == spar::H2_FRAME_GOAWAY &&
+            s.data[5] == 0 && s.data[6] == 0 && s.data[7] == 0 && s.data[8] == 0 &&
+            s.data[13] == 0 && s.data[14] == 0 && s.data[15] == 0 &&
+            s.data[16] == (spar::H2_ERR_PROTOCOL_ERROR as u8),
+        _ => false,
+    };
+    return sent_ok && conn.pending_close == spar::ProtoError.ProtocolError &&
+        conn.pending_wire_code == spar::H2_ERR_PROTOCOL_ERROR;
+}
+
+fn test_s9c_cont_and_trailer_alerts(out: u8[:]) -> bool {
+    var wire: u8[256] = [0; 256];
+    var c:    i64     = 0;
+
+    // #687: unsolicited CONTINUATION (with or without END_HEADERS) fails conn with GOAWAY.
+    var cli1 = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv1 = spar::H2Conn { role: spar::Role.Server, .. };
+    guard h2_pair_handshake(cli1, srv1, out) else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_CONTINUATION, spar::H2_FLAG_END_HEADERS, 0,
+    ) else { return false; }
+    wire[9] = 0x82;
+    let e_u0 = spar::h2_step(
+        srv1, spar::Input.Bytes { data: wire[..10], eof: false }, c, out, DST_BASE_NS,
+    );
+    guard is_goaway_proto_err(e_u0, srv1) && srv1.hdr_accum.len == 0 else { return false; }
+
+    var cli2 = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv2 = spar::H2Conn { role: spar::Role.Server, .. };
+    guard h2_pair_handshake(cli2, srv2, out) else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_CONTINUATION, spar::H2_FLAG_NONE, 1,
+    ) else { return false; }
+    wire[9] = 0x82;
+    let e_u1 = spar::h2_step(
+        srv2, spar::Input.Bytes { data: wire[..10], eof: false }, c, out, DST_BASE_NS,
+    );
+    guard is_goaway_proto_err(e_u1, srv2) && srv2.hdr_accum.len == 0 else { return false; }
+
+    // #687: valid HEADERS + CONTINUATION clears hdr_accum after completion.
+    var cli3 = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv3 = spar::H2Conn { role: spar::Role.Server, .. };
+    guard h2_pair_handshake(cli3, srv3, out) else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 2, spar::H2_FRAME_HEADERS, spar::H2_FLAG_END_STREAM, 1,
+    ) else { return false; }
+    wire[9] = 0x82;
+    wire[10] = 0x86;
+    let _ = spar::h2_step(
+        srv3, spar::Input.Bytes { data: wire[..11], eof: false }, c, out, DST_BASE_NS,
+    );
+    guard c == 11 && srv3.cont_stream_id == 1 && srv3.hdr_accum.len == 2 else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_CONTINUATION, spar::H2_FLAG_END_HEADERS, 1,
+    ) else { return false; }
+    wire[9] = 0x84;
+    let e_ok = spar::h2_step(
+        srv3, spar::Input.Bytes { data: wire[..10], eof: false }, c, out, DST_BASE_NS,
+    );
+    let delivered = match e_ok {
+        Deliver d => is_headers_match(d.ev, 1, "", ""),
+        _ => false,
+    };
+    guard delivered && c == 10 && srv3.hdr_accum.len == 0 else { return false; }
+
+    // #688: trailer HEADERS without END_STREAM fails conn with GOAWAY(PROTOCOL_ERROR).
+    let n3, ok3 = cli_encode_req(cli3, 3, "POST", "/tr", false, "", "", wire[..], out);
+    guard ok3 && srv_expect_headers(srv3, wire[..n3], 3, "", "", out) else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_HEADERS, spar::H2_FLAG_NONE, 3,
+    ) else { return false; }
+    wire[9] = 0x40;
+    let e_tr = spar::h2_step(
+        srv3, spar::Input.Bytes { data: wire[..10], eof: false }, c, out, DST_BASE_NS,
+    );
+    guard is_goaway_proto_err(e_tr, srv3) else { return false; }
+
+    var cli4 = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv4 = spar::H2Conn { role: spar::Role.Server, .. };
+    guard h2_pair_handshake(cli4, srv4, out) else { return false; }
+    let n4, ok4 = cli_encode_req(cli4, 1, "POST", "/tr2", false, "", "", wire[..], out);
+    guard ok4 && srv_expect_headers(srv4, wire[..n4], 1, "", "", out) else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_HEADERS, spar::H2_FLAG_END_HEADERS, 1,
+    ) else { return false; }
+    wire[9] = 0x40;
+    let e_tr2 = spar::h2_step(
+        srv4, spar::Input.Bytes { data: wire[..10], eof: false }, c, out, DST_BASE_NS,
+    );
+    return is_goaway_proto_err(e_tr2, srv4);
+}
+
+// Scenario 9c: Security regressions for #687 (CONTINUATION), #688 (trailers), #689 (pseudo roles).
+fn test_s9c_h2_security_alerts() -> bool {
+    var out:  u8[20480] = [0; 20480];
+    var wire: u8[256]   = [0; 256];
+    var c:    i64       = 0;
+    guard test_s9c_cont_and_trailer_alerts(out[..]) else { return false; }
+
+    // #689: Role.Server rejects :status: 200 in request HEADERS.
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv = spar::H2Conn { role: spar::Role.Server, .. };
+    guard h2_pair_handshake(cli, srv, out[..]) else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_HEADERS,
+        spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS, 1,
+    ) else { return false; }
+    wire[9] = 0x88; // :status: 200
+    let e_srv = spar::h2_step(
+        srv, spar::Input.Bytes { data: wire[..10], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    guard c == 10 && is_rst_proto_err(e_srv, 1) else { return false; }
+
+    // #689: Role.Client rejects request pseudo-headers (:method/:scheme/:path) in response.
+    let n1, ok1 = cli_encode_req(cli, 1, "GET", "/", true, "", "", wire[..], out[..]);
+    guard ok1 && n1 > 0 else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 3, spar::H2_FRAME_HEADERS,
+        spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS, 1,
+    ) else { return false; }
+    wire[9] = 0x82;
+    wire[10] = 0x86;
+    wire[11] = 0x84;
+    let e_cli_bad = spar::h2_step(
+        cli, spar::Input.Bytes { data: wire[..12], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    guard c == 12 && is_rst_proto_err(e_cli_bad, 1) else { return false; }
+
+    // #689: Role.Client accepts valid :status: 200 response HEADERS.
+    let n3, ok3 = cli_encode_req(cli, 3, "GET", "/", true, "", "", wire[..], out[..]);
+    guard ok3 && n3 > 0 else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_HEADERS,
+        spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS, 3,
+    ) else { return false; }
+    wire[9] = 0x88;
+    let e_cli_ok = spar::h2_step(
+        cli, spar::Input.Bytes { data: wire[..10], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let cli_ok = match e_cli_ok {
+        Deliver d => is_headers_match(d.ev, 3, ":status", "200"),
+        _ => false,
+    };
+    return c == 10 && cli_ok;
+}
+
 fn main() {
     let ok = spar::run_spar_dst_suite(0x5A17C0FFEE123456);
     assert(ok);
@@ -456,6 +606,8 @@ fn main() {
     if ok9 { print("SPAR_DST_S9_MOLT_NEST_OK\n"); }
     let ok9b = test_s9b_authority_host();
     if ok9b { print("SPAR_DST_S9B_AUTH_HOST_OK\n"); }
-    assert(ok7 && ok8 && ok9 && ok9b);
+    let ok9c = test_s9c_h2_security_alerts();
+    if ok9c { print("SPAR_DST_S9C_H2_SEC_OK\n"); }
+    assert(ok7 && ok8 && ok9 && ok9b && ok9c);
     print("SPAR_DST_ALL_OK\n");
 }

@@ -161,7 +161,9 @@ inline fn tunnel_consume(buf: u8[..16640]&, n: i64) {
     }
     let rem = buf.len - n;
     for i in rem {
-        buf[i] = buf[n + i];
+        let src_i = n + i;
+        guard i >= 0 && i < buf.len && src_i >= 0 && src_i < buf.len else { break; }
+        buf[i] = buf[src_i];
     }
     buf.resize(rem);
 }
@@ -197,8 +199,11 @@ fn tunnel_pipe_send(
         } else { 0 };
         let deliver = max(pipe.last_deliver_ns, core::add_sat_u64(now_ns, delay));
         let ti = (pipe.tail & TUNNEL_PIPE_MASK) as i64;
+        let end = off + chunk_len;
+        guard off >= 0 && end >= off && end <= src.len &&
+              chunk_len <= pipe.pkts[ti].data.cap else { return false; }
         pipe.pkts[ti].data.clear();
-        pipe.pkts[ti].data.append(src[off..off + chunk_len]);
+        pipe.pkts[ti].data.append(src[off..end]);
         pipe.pkts[ti].deliver_at_ns = deliver;
         pipe.tail = (pipe.tail + 1) & TUNNEL_PIPE_MASK;
         pipe.count += 1;
@@ -226,10 +231,15 @@ fn tunnel_pipe_recv(
         let hi = (pipe.head & TUNNEL_PIPE_MASK) as i64;
         guard pipe.pkts[hi].deliver_at_ns <= now_ns else { break; }
         let off = pipe.head_off as i64;
-        let pkt_len = pipe.pkts[hi].data.len;
+        let src_pkt .= pipe.pkts[hi].data;
+        let pkt_len = src_pkt.len;
         let take = min(pkt_len - off, budget);
         if take > 0 {
-            rx.append(pipe.pkts[hi].data[off..off + take]);
+            let end = off + take;
+            guard off >= 0 && end >= off && end <= src_pkt.len else { break; }
+            let chunk = src_pkt[off..end];
+            guard chunk.len >= 0 && chunk.len <= rx.cap - rx.len else { break; }
+            rx.append(chunk);
             moved += take;
             budget -= take;
         }
@@ -373,7 +383,7 @@ fn tunnel_handle_client_ev(ds: DstState&, ev: HttpEvent) {
     match ev {
         Headers h => {
             let i = tunnel_find_stream(ds, h.stream_id);
-            if i >= 0 {
+            if i >= 0 && i < ds.streams.len {
                 ds.streams[i].status = h.head.status_code;
                 ds.streams[i].got_head = true;
                 if h.end_stream { ds.streams[i].got_end = true; }
@@ -381,7 +391,7 @@ fn tunnel_handle_client_ev(ds: DstState&, ev: HttpEvent) {
         },
         Data b => {
             let i = tunnel_find_stream(ds, b.stream_id);
-            if i >= 0 {
+            if i >= 0 && i < ds.streams.len {
                 let room = ds.streams[i].body.cap - ds.streams[i].body.len;
                 if b.chunk.len <= room { ds.streams[i].body.append(b.chunk); }
                 if b.end_stream { ds.streams[i].got_end = true; }
@@ -428,11 +438,12 @@ fn tunnel_route_proxy_res(t: Tunnel&, ds: DstState&, res: ProxyStepResult, out: 
         return true;
     }
     if res.status != ProxyStepStatus.Progressed { return false; }
-    if res.tx_len > 0 {
+    let tx_len = res.tx_len;
+    if tx_len > 0 && tx_len <= out.len {
         if res.side == ProxySide.Client {
-            let _ = tunnel_pipe_send(t.p2c, out[..res.tx_len], t.now_ns, t.rng, t.cfg);
+            let _ = tunnel_pipe_send(t.p2c, out[..tx_len], t.now_ns, t.rng, t.cfg);
         } else {
-            let _ = tunnel_pipe_send(t.p2s, out[..res.tx_len], t.now_ns, t.rng, t.cfg);
+            let _ = tunnel_pipe_send(t.p2s, out[..tx_len], t.now_ns, t.rng, t.cfg);
         }
     }
     return true;
@@ -471,7 +482,9 @@ fn tunnel_handle_server_ev(ds: DstState&, ev: HttpEvent) {
         Headers h => {
             ds.server_reqs += 1;
             let p_idx = quill_find_id(h.head, KnownId.Path);
-            let path = if p_idx >= 0 { quill_val(h.head, h.head.entries[p_idx]) } else { "" };
+            let path = if p_idx >= 0 && p_idx < h.head.entries.len {
+                quill_val(h.head, h.head.entries[p_idx])
+            } else { "" };
             let has_host = quill_might_have(h.head, "host");
             if path == "/hello" && has_host && quill_might_have(h.head, "x-spar") {
                 ds.resp_kind = 1;
@@ -573,15 +586,24 @@ fn tunnel_pump_server_tx(t: Tunnel&, ds: DstState&, out: u8[:]) -> bool {
     };
 }
 
+fn tunnel_body_eq(s: const StreamExpect&, exp: const u8[:]) -> bool {
+    let n = s.body.len;
+    guard n == exp.len && n <= 128 else { return false; }
+    for i in n {
+        if s.body[i] != exp[i] { return false; }
+    }
+    return true;
+}
+
 fn tunnel_verify_mux(seed: u64, t: const Tunnel&, ds: const DstState&) -> bool {
     let ok = ds.proxy_err == ProtoError.None && ds.server_err == ProtoError.None &&
         ds.server_reqs == 3 && ds.server_post_ok &&
         ds.streams[0].got_end && ds.streams[0].status == 200 &&
-        ds.streams[0].body[..] == "world" &&
+        tunnel_body_eq(ds.streams[0], "world") &&
         ds.streams[1].got_end && ds.streams[1].status == 200 &&
-        ds.streams[1].body[..] == "hello world" &&
+        tunnel_body_eq(ds.streams[1], "hello world") &&
         ds.streams[2].got_end && ds.streams[2].status == 200 &&
-        ds.streams[2].body[..] == "chunk1-chunk2";
+        tunnel_body_eq(ds.streams[2], "chunk1-chunk2");
     if !ok { tunnel_fail(seed, t.now_ns, t.step, "mux assertion failed"); }
     return ok;
 }

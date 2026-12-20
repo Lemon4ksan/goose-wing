@@ -218,8 +218,9 @@ fn main() {
 Gotcha: `security::new_gcra_quota(limit, period_ns, burst)` takes nanoseconds
 for `period_ns` (use `wing::secs(1)` or `wing::millis(100)`). For plain CLI or
 machine-to-machine APIs without browser `Sec-Fetch-Site` headers, set
-`srv.pipeline.enable_csrf_guard = false`, as [`cli/server.goose`](../cli/server.goose)
-does. See [`server/pipeline.goose`](../server/pipeline.goose),
+`srv.pipeline.enable_csrf_guard = false`, as
+[`cli/server.goose`](../cli/server.goose) does. See
+[`server/pipeline.goose`](../server/pipeline.goose),
 [`security/cors.goose`](../security/cors.goose),
 [`security/csrf.goose`](../security/csrf.goose), and
 [`security/rate_limiter.goose`](../security/rate_limiter.goose).
@@ -445,7 +446,8 @@ fn main() {
 Gotcha: client-to-server WebSocket frames must set `masked = true` (RFC 6455
 Section 5.3). Calling `realtime::sse_flush` discards any incomplete trailing
 event that lacks a terminating blank line while preserving `last_event_id` and
-`retry_ms`. See [`examples/websocket_chat.goose`](../examples/websocket_chat.goose),
+`retry_ms`. See
+[`examples/websocket_chat.goose`](../examples/websocket_chat.goose),
 [`realtime/websocket.goose`](../realtime/websocket.goose), and
 [`realtime/sse.goose`](../realtime/sse.goose).
 
@@ -574,7 +576,7 @@ fn main() {
 ```
 
 Gotcha: pure gRPC error replies are serialized as Trailers-Only in the initial
-response headers (`http::header(res, rfc::HEADER_GRPC_STATUS)`), whereas
+response headers (`http::header(res, rfc::HEADER_GRPC_STATUS)`), but
 successful replies carry `grpc-status` in trailers
 (`http::trailer(res, rfc::HEADER_GRPC_STATUS)`). See
 [`examples/grpc_service.goose`](../examples/grpc_service.goose),
@@ -804,7 +806,8 @@ synthetic requests for deterministic tests, see `spar::tunnel_build_req`,
 - `import core;` pulls mutable globals and heavy dependencies:
   `g_sim` ([`core/time/sim.goose`](../core/time/sim.goose)),
   `g_opaque_nonce_counter` ([`core/url/types.goose`](../core/url/types.goose)),
-  `G_BROTLI_DICT_IDX` ([`core/compress/brotli.goose`](../core/compress/brotli.goose)),
+  `G_BROTLI_DICT_IDX`
+  ([`core/compress/brotli.goose`](../core/compress/brotli.goose)),
   and `G_CTABLES` ([`core/compress/zstd.goose`](../core/compress/zstd.goose)).
   `import core.ufcs;` also pulls `core.crypto` and `core.url`
   ([`core/ufcs.goose`](../core/ufcs.goose)), and `core::ByteBuilder` embeds
