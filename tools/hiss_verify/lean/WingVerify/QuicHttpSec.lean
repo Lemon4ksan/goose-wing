@@ -380,9 +380,9 @@ private theorem div_i64_two_ok (x : Int64) (h0 : 0 ≤ x.toInt) (hhi : x.toInt �
     rw [BitVec.ofInt_natCast]
   constructor
   · unfold Hiss.div
-    change (if ((2 : Int) == 0) then .error Abort.divByZero
-      else if (((true && true) && (x.toInt == -(2 ^ 63 : Int))) && ((2 : Int) == -1)) then .error Abort.overflow
-      else .ok (GooseInt.ofIntWrap (Int.tdiv x.toInt 2))) = _
+    change (if ((2 : Int) == 0) then Except.error Abort.divByZero
+      else if (((true && true) && (x.toInt == -(2 ^ 63 : Int))) && ((2 : Int) == -1)) then Except.error Abort.overflow
+      else Except.ok (GooseInt.ofIntWrap (Int.tdiv x.toInt 2))) = _
     rw [htd, hwrap]
     simp
   · rw [Hiss.int64_toInt_ofNat_lt (by omega)]
@@ -407,8 +407,8 @@ private theorem div_u64_max_ok (m : UInt64) (hpos : 1 ≤ m.toNat) :
     apply BitVec.eq_of_toNat_eq
     change (BitVec.ofInt 64 (((0xFFFFFFFFFFFFFFFF : UInt64).toNat / m.toNat : Nat) : Int)).toNat =
       ((0xFFFFFFFFFFFFFFFF : UInt64) / m).toNat
-    rw [BitVec.ofInt_natCast, BitVec.toNat_ofNat, UInt64.toNat_div,
-      Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.div_le_self _ _) (0xFFFFFFFFFFFFFFFF : UInt64).toBitVec.isLt)]
+    rw [BitVec.ofInt_natCast, BitVec.toNat_ofNat, UInt64.toNat_div]
+    exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.div_le_self _ _) (0xFFFFFFFFFFFFFFFF : UInt64).toBitVec.isLt)
   simp only [GooseInt.toInt, GooseInt.signed, hne, Bool.false_eq_true, ↓reduceIte, Bool.false_and]
   change Except.ok (GooseInt.ofIntWrap (Int.tdiv ((0xFFFFFFFFFFFFFFFF : UInt64).toNat : Int) (m.toNat : Int))) = _
   rw [ht, hw]
@@ -464,18 +464,19 @@ private theorem cbrtStep_spec (val : UInt64) (s : Int64 × Int64 × Int64)
       | .done s' => cbrtPost val s' := by
   rcases s with ⟨low, high, ans⟩
   rcases hinv with ⟨hlo1, hhiM, hloh, hans1, hansM, hlans, hlo_cube, hhi_cube⟩
+  dsimp only at hlo1 hhiM hloh hans1 hansM hlans hlo_cube hhi_cube
   unfold cbrtStep
   by_cases hcond : low ≤ high
   · have hle : low.toInt ≤ high.toInt := Int64.le_iff_toInt_le.mp hcond
     have hsum : (low + high).toInt = low.toInt + high.toInt :=
       int64_add_toInt_small low high (by omega) (by omega)
     have hdiv2 := div_i64_two_ok (low + high) (by omega) (by omega)
-    set mid := Int64.ofNat ((low + high).toInt.toNat / 2)
+    let mid : Int64 := Int64.ofNat ((low + high).toInt.toNat / 2)
     have hmid_val : mid.toInt = (low.toInt + high.toInt) / 2 := by
-      rw [hdiv2.2, hsum]
+      rw [show mid.toInt = (Int64.ofNat ((low + high).toInt.toNat / 2)).toInt from rfl, hdiv2.2, hsum]
     have hmid_lo : low.toInt ≤ mid.toInt := by omega
     have hmid_hi : mid.toInt ≤ high.toInt := by omega
-    set m : UInt64 := Hiss.cast mid
+    let m : UInt64 := Hiss.cast mid
     have hm_n : m.toNat = mid.toInt.toNat := cast_i64_u64_toNat_small mid (by omega) (by omega)
     have hmax : (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 := by decide
     have hm_max : mid.toInt.toNat ≤ 2642245 := by omega
@@ -563,10 +564,9 @@ private theorem res_forIn_loop_ind {β : Type} (init : β)
     ∃ out, Lean.Loop.forIn (m := Res) Lean.Loop.mk init f = .ok out ∧ post out := by
   let ps : Std.Do.PostShape := Std.Do.PostShape.except Hiss.Abort Std.Do.PostShape.pure
   let linv : Std.Do.WhileInvariant β β ps :=
-    (fun
-      | .inl s => Std.Do.SPred.pure (inv s)
-      | .inr s => Std.Do.SPred.pure (post s),
-     (fun _ => Std.Do.SPred.pure False, PUnit.unit))
+    Std.Do.PostCond.noThrow fun
+      | .inl s => inv s
+      | .inr s => post s
   let lvar : Std.Do.WhileVariant β ps := fun s => ULift.up (meas s)
   have htrip :
       Std.Do.Triple (Lean.Loop.forIn (m := Res) Lean.Loop.mk init f)
@@ -578,7 +578,7 @@ private theorem res_forIn_loop_ind {β : Type} (init : β)
     intro hbi
     obtain ⟨r, hr, hmatch⟩ := hstep b hbi
     rw [hr]
-    dsimp [Std.Do.wp, Std.Do.WP.wp]
+    dsimp only [linv, Std.Do.WhileInvariant, Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp]
     cases r with
     | yield s' => exact hmatch
     | done s' => exact hmatch
@@ -587,11 +587,11 @@ private theorem res_forIn_loop_ind {β : Type} (init : β)
   cases hrun : Lean.Loop.forIn (m := Res) Lean.Loop.mk init f with
   | ok out =>
       rw [hrun] at hres
-      dsimp [Std.Do.wp, Std.Do.WP.wp] at hres
+      dsimp only [linv, Std.Do.WhileInvariant, Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp] at hres
       exact ⟨out, rfl, hres⟩
   | error e =>
       rw [hrun] at hres
-      dsimp [Std.Do.wp, Std.Do.WP.wp] at hres
+      dsimp only [linv, Std.Do.WhileInvariant, Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp] at hres
       exact hres.elim
 
 theorem int_cbrt_exact (val : UInt64) :
@@ -605,27 +605,33 @@ theorem int_cbrt_exact (val : UInt64) :
     have hhi0 : val.toNat < (2642245 + 1) ^ 3 := by
       have : 2 ^ 64 ≤ 2642246 ^ 3 := by decide
       omega
-    have hinit : cbrtInv val (1, 2642245, 1) := by
+    let init : Int64 × Int64 × Int64 := (1, 2642245, 1)
+    have hinit : cbrtInv val init := by
       have h1 : (1 : Int64).toInt = 1 := rfl
       have hM : (2642245 : Int64).toInt = 2642245 := by decide
+      unfold cbrtInv
+      dsimp only [init]
+      rw [h1, hM]
       refine ⟨by omega, by omega, by omega, by omega, by omega, by omega, ?_, ?_⟩
-      · rw [h1]; omega
-      · rw [hM]; exact hhi0
+      · change 1 ^ 3 ≤ val.toNat; omega
+      · exact hhi0
     obtain ⟨out, hout, hpost⟩ :=
-      res_forIn_loop_ind (1, 2642245, 1) (cbrtStep val)
+      res_forIn_loop_ind init (cbrtStep val)
         (cbrtInv val) (cbrtPost val) cbrtMeas hinit (cbrtStep_spec val)
+    obtain ⟨hans1, hansM, hcube_lo, hcube_hi⟩ := hpost
+    dsimp only at hans1 hansM hcube_lo hcube_hi
     have hans_n : (Hiss.cast out.2.2 : UInt64).toNat = out.2.2.toInt.toNat :=
-      cast_i64_u64_toNat_small out.2.2 (by omega) hpost.2.1
+      cast_i64_u64_toNat_small out.2.2 (by omega) hansM
     refine ⟨Hiss.cast out.2.2, ?_, ?_, ?_, ?_⟩
     · unfold int_cbrt
       simp only [hv, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      change (Lean.Loop.forIn (m := Res) Lean.Loop.mk (1, 2642245, 1) (cbrtStep val) >>=
+      change (Lean.Loop.forIn (m := Res) Lean.Loop.mk init (cbrtStep val) >>=
         fun s => pure (Hiss.cast s.2.2 : UInt64)) = .ok (Hiss.cast out.2.2)
       rw [hout]
       rfl
     · rw [hans_n]; omega
-    · rw [hans_n]; exact hpost.2.2.1
-    · rw [hans_n]; exact hpost.2.2.2
+    · rw [hans_n]; exact hcube_lo
+    · rw [hans_n]; exact hcube_hi
   · have hzero : val = 0 := by
       have hle : val.toNat ≤ 0 := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hv)
       exact UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (by change val.toNat = 0; omega))
