@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// FoxIO JA4+ network fingerprinting algorithms: JA4 (TLS) and JA4H (HTTP).
-// Conforms to FoxIO JA4 specification with zero dynamic allocations.
+// === FoxIO JA4 and JA4H Fingerprinting ===
+//
+// Conforms to the FoxIO JA4+ specification with bounded stack buffers and zero heap.
+//
+// Output layout:
+//   JA4:  {t|q}{ver}{d|i}{ciphers:02}{exts:02}{alpn}_{cipher_hash12}_{ext_hash12}
+//   JA4H: {method2}{proto2}{c|n}{r|n}{hdrs:02}{lang4}_{hdr_hash12}_{cname12}_{cval12}
+//   Delegates GREASE stripping, sorting, and SHA-256 hashing to fingerprint/internal.goose.
+//
+// Usage:
+//   let ja4 = fingerprint::compute_ja4(ciphers, exts, versions);
+//   let ja4h = fingerprint::compute_ja4h("GET", "HTTP/2", header_names);
 namespace wing_fingerprint;
 
 import std;

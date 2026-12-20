@@ -1,8 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Compile-time per-connection and per-request RAM ceilings for untrusted wire ingress
-// across HTTP/1.1, HTTP/2 (HPACK), QUIC/HTTP/3 (QPACK), TLS 1.3 (ASN.1), and DNS.
+// === Ingress Wire RAM Budget Ceilings ===
+//
+// Compile-time per-connection and per-request RAM ceilings for untrusted wire ingress.
+//
+// Envelopes:
+//   Http1     -> H1 HeaderMap + OverflowArena + read buffer (RFC 9110, RFC 9112)
+//   Http2     -> H2 DynamicTable + Huffman cap + 100 streams (RFC 9113, RFC 7541)
+//   Http3Quic -> QpackTable + decoded list cap + 100 streams (RFC 9000, 9114, 9204)
+//   Tls13     -> ciphertext + plaintext + handshake scratch (RFC 8446, RFC 9001)
+//   Dns       -> wire packet + compression pointer bounds (RFC 1035)
+//
+// Usage:
+//   let h1 = wire::h1_connection_ram_budget();
+//   let ok = wire::verify_ingress_budget_bounds();
 namespace wing_wire;
 
 import std;

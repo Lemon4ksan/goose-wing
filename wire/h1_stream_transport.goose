@@ -1,8 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Transport-agnostic HTTP/1.1 client exchange over any compile-time <Io> stream.
-// Satisfies `send_exchange` for `WireEngine<H1StreamTransport<Io>, Layers>` with zero net dependency.
+// === Transport-Agnostic HTTP/1.1 Stream Driver ===
+//
+// Satisfies `send_exchange` for `WireEngine<H1StreamTransport<Io>, Layers>` with no net dep.
+//
+// Exchange flow:
+//   validate URL/framing -> wire::encode_h1_request -> stream_send_all
+//     -> skip 1xx Early Hints -> read final head -> fixed / chunked / EOF body
+//
+// Usage:
+//   var transport = wire::H1StreamTransport<MyIo> { io: io, timeout_ms: 5000 };
+//   let verdict = wire::send_exchange(transport, req, res);
 namespace wing_wire;
 
 import std;

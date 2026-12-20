@@ -1,7 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Internal helpers for Akamai HTTP/2 fingerprint codecs and wire framing.
+// === Akamai HTTP/2 Internal Helpers ===
+//
+// Wire framing, parsing, and formatting helpers consumed by fingerprint/akamai.goose.
+//
+// Flow:
+//   format:  AkamaiFingerprint -> SETTINGS ; | PRIORITY , | pseudo-headers ,
+//   parse:   "S|W|P|PS" -> parse_akamai_settings / _priorities / _pseudo_headers
+//   wire:    ByteCursor -> step_akamai_wire_frame -> SETTINGS / WINDOW_UPDATE / PRIORITY
+//   encode:  AkamaiSetting / AkamaiPriorityFrame -> RFC 9113 frame header + BE payload
+//
+// Usage:
+//   fingerprint_internal::format_akamai_settings(fp.settings[..], out);
+//   let ok = fingerprint_internal::parse_akamai_pseudo_headers("m,a,s,p", fp.pseudo_headers);
 namespace wing_fingerprint_internal;
 
 import std;

@@ -106,6 +106,9 @@ fn format_akamai(fp: const AkamaiFingerprint&) -> u8[..640]
 fn compute_akamai_hash<B>(fp: const AkamaiFingerprint&, out: B&)
 fn akamai_hash(fp: const AkamaiFingerprint&) -> u8[..32]
 fn akamai_wing_preset() -> AkamaiFingerprint
+fn akamai_chrome_preset() -> AkamaiFingerprint
+fn akamai_firefox_preset() -> AkamaiFingerprint
+fn akamai_safari_preset() -> AkamaiFingerprint
 fn custom_akamai_fingerprint(
     window_update:  u32         = 0,
     pseudo_headers: const u8[:] = "m,a,s,p",
@@ -177,6 +180,8 @@ struct P0fSocketOpts {
 }
 
 fn wing_p0f_signature() -> P0fSignature
+fn windows_p0f_signature() -> P0fSignature
+fn darwin_p0f_signature() -> P0fSignature
 fn custom_p0f_signature(
     ip_version:    u8            = 0,
     ttl:           u8            = 64,
@@ -245,3 +250,48 @@ fn akamai_hash(profile: const ClientProfile&) -> u8[..32]
 default HTTP headers, `P0fSignature`, and `AkamaiFingerprint` into one client
 persona. Calling `set_akamai` binds the HTTP/2 fingerprint and updates
 `H2Settings` to match.
+
+### Cross-file internal helpers (`wing_fingerprint_internal`)
+
+These functions belong to `namespace wing_fingerprint_internal;` and are
+listed here only as the cross-file contract consumed by `ja4.goose`,
+`akamai.goose`, and `p0f.goose`. Single-file helpers stay private.
+
+| Function | File | Role |
+| --- | --- | --- |
+| `count_non_grease_u16` | `fingerprint/internal.goose` | Count non-GREASE 16-bit TLS values |
+| `append_two_digits` | `fingerprint/internal.goose` | Append zero-padded 00..99 decimal count |
+| `ja4_version_string` | `fingerprint/internal.goose` | Map TLS supported versions to JA4 tag |
+| `ja4_alpn_string` | `fingerprint/internal.goose` | Append two-char JA4 ALPN indicator |
+| `append_ja4_ciphers_hash` | `fingerprint/internal.goose` | Append 12-hex SHA-256 of sorted ciphers |
+| `append_ja4_extensions_hash` | `fingerprint/internal.goose` | Append 12-hex SHA-256 of exts and sigalgs |
+| `append_ja4h_language` | `fingerprint/internal.goose` | Append four-char JA4H language tag |
+| `append_ja4h_cookies_hash` | `fingerprint/internal.goose` | Append cookie-name and value 12-hex hashes |
+| `ja4h_proto_string` | `fingerprint/internal.goose` | Map HTTP protocol string to JA4H version |
+| `summarize_ja4h_headers` | `fingerprint/internal.goose` | Count headers, flags, and 12-hex hash |
+| `format_akamai_settings` | `fingerprint/akamai_internal.goose` | Serialize `id:val` settings joined by `;` |
+| `format_akamai_priority` | `fingerprint/akamai_internal.goose` | Serialize priority frames or `0` |
+| `format_akamai_pseudo_headers` | `fingerprint/akamai_internal.goose` | Join pseudo-header chars with commas |
+| `pseudo_header_bit` | `fingerprint/akamai_internal.goose` | Map `m`/`a`/`s`/`p` char to bit flag |
+| `parse_akamai_settings` | `fingerprint/akamai_internal.goose` | Parse `SETTINGS` field into fingerprint |
+| `parse_akamai_priorities` | `fingerprint/akamai_internal.goose` | Parse `PRIORITY` field into fingerprint |
+| `parse_akamai_pseudo_headers` | `fingerprint/akamai_internal.goose` | Parse comma-separated pseudo-header order |
+| `has_all_four_pseudo_headers` | `fingerprint/akamai_internal.goose` | Check that all four pseudo chars exist |
+| `step_akamai_wire_frame` | `fingerprint/akamai_internal.goose` | Decode next HTTP/2 preface frame |
+| `try_append_frame_header` | `fingerprint/akamai_internal.goose` | Encode 9-byte HTTP/2 frame header |
+| `try_append_u32_be_buf` | `fingerprint/akamai_internal.goose` | Append big-endian `u32` to output buffer |
+| `try_encode_akamai_settings_frame` | `fingerprint/akamai_internal.goose` | Encode HTTP/2 `SETTINGS` wire frame |
+| `try_append_priority_frame` | `fingerprint/akamai_internal.goose` | Encode HTTP/2 `PRIORITY` wire frame |
+| `quirk_index` | `fingerprint/p0f_internal.goose` | Look up p0f quirk name index |
+| `quirks_flags` | `fingerprint/p0f_internal.goose` | Snapshot `P0fQuirks` booleans as array |
+| `append_p0f_options` | `fingerprint/p0f_internal.goose` | Append comma-separated TCP option names |
+| `append_p0f_window` | `fingerprint/p0f_internal.goose` | Append `wsize,scale` p0f field |
+| `append_p0f_quirks` | `fingerprint/p0f_internal.goose` | Append comma-separated quirk tokens |
+| `parse_p0f_colons` | `fingerprint/p0f_internal.goose` | Locate 7 colon delimiters in raw string |
+| `parse_p0f_window` | `fingerprint/p0f_internal.goose` | Parse `wsize,scale` field into signature |
+| `parse_p0f_options_field` | `fingerprint/p0f_internal.goose` | Parse TCP option layout field |
+| `parse_p0f_quirks_field` | `fingerprint/p0f_internal.goose` | Parse comma-separated quirks field |
+| `apply_quirk` | `fingerprint/p0f_internal.goose` | Set or clear named flag in `P0fQuirks` |
+| `parse_p0f_header_fields` | `fingerprint/p0f_internal.goose` | Parse `ver`, `ittl`, `olen`, and `mss` |
+| `match_p0f_ttl` | `fingerprint/p0f_internal.goose` | Match observed TTL with `-` tolerance |
+| `match_p0f_window` | `fingerprint/p0f_internal.goose` | Match window size and scale rule |

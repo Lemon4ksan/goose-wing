@@ -1,7 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Internal helpers for FoxIO JA4 (TLS) and JA4H (HTTP) fingerprint codecs.
+// === FoxIO JA4/JA4H Internal Helpers ===
+//
+// Internal formatting, GREASE filtering (RFC 8701), sorting, and SHA-256 truncation
+// helpers consumed by fingerprint/ja4.goose.
+//
+// Data flow:
+//   ciphers/exts -> filter GREASE (RFC 8701) -> sort_u16 -> hex CSV -> SHA-256[..12]
+//   headers/cookies -> normalize/sort -> CSV -> SHA-256[..12]
+//
+// Usage:
+//   let n = fingerprint_internal::count_non_grease_u16(ciphers);
+//   fingerprint_internal::append_two_digits(n, out);
+//   fingerprint_internal::append_ja4_ciphers_hash(ciphers, out);
 namespace wing_fingerprint_internal;
 
 import std;

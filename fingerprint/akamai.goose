@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Akamai HTTP/2 Passive Fingerprinting & Active Matching Engine.
-// Format: SETTINGS|WINDOW_UPDATE|PRIORITY|PSEUDO_HEADERS
-// Computes canonical Akamai fingerprint string and 32-character MD5 hash.
-// Supports frame extraction, signature matching, Wing & custom profiles, and anomaly detection.
+// === Akamai HTTP/2 Fingerprinting Engine ===
+//
+// Canonical format: SETTINGS|WINDOW_UPDATE|PRIORITY|PSEUDO_HEADERS -> 32-char MD5 hex.
+//
+// Flow:
+//   presets / builders -> AkamaiFingerprint -> format_akamai / akamai_hash
+//   wire bytes         -> extract_akamai_from_wire -> detect_akamai_anomaly
+//   AkamaiFingerprint  -> encode_akamai_handshake_frames / order_pseudo_headers
+//   Delegates token parsing and frame encoding to fingerprint/akamai_internal.goose.
+//
+// Usage:
+//   let fp = fingerprint::akamai_wing_preset();
+//   let text = fingerprint::format_akamai(fp);
+//   let digest = fingerprint::akamai_hash(fp);
 namespace wing_fingerprint;
 
 import std;

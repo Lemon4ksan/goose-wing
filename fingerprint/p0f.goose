@@ -1,8 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Passive OS fingerprinting (p0f v3) TCP SYN parser and matcher (RFC 793, RFC 2018, RFC 7323).
-// Provides signature parsing, packet matching, and a default TCP profile for wing.
+// === p0f v3 TCP SYN Fingerprinting ===
+//
+// Parser, formatter, matcher, and OS socket option mapper (RFC 793, RFC 2018, RFC 7323).
+//
+// Flow:
+//   presets / custom_p0f_signature -> P0fSignature -> format_p0f / to_socket_opts
+//   raw signature string           -> parse_p0f    -> match_p0f(actual, target)
+//   Delegates field codecs and quirk lookup to fingerprint/p0f_internal.goose.
+//
+// Usage:
+//   let sig = fingerprint::wing_p0f_signature();
+//   let text = fingerprint::format_p0f(sig);
+//   let parsed, ok = fingerprint::parse_p0f(text[..]);
 namespace wing_fingerprint;
 
 import std;

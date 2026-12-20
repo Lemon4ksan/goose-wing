@@ -1,7 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Zero-allocation HPACK integer and string wire codecs (RFC 7541).
+// === Zero-Allocation HPACK Wire Codecs (RFC 7541) ===
+//
+// Prefix-integer, string, and HeaderMap HPACK codecs plus H2/H3 field filter helpers.
+//
+// Flow:
+//   encode: PseudoHeaders + HeaderMap -> filter/skip -> indexed/literal -> wire bytes
+//   decode: wire bytes -> int/string decode -> HeaderMap (+ cookie coalescing)
+//   Also exports WireHpackState and field filters reused by wire/h2.goose and wire/h3.goose.
+//
+// Usage:
+//   var offset: u64 = 0;
+//   let ok = wire::hpack_encode_int(out, 42, 5, 0x20);
+//   let val, decoded = wire::hpack_decode_int(out[..], offset, 5);
 namespace wing_wire;
 
 import std;

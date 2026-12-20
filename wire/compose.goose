@@ -1,8 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Compile-time SOLID middleware composition and transport-decoupled WireEngine<Transport, Layers>.
-// Zero heap allocations, zero virtual dispatch: every layer and transport monomorphizes inline.
+// === Compile-Time Middleware Composition & WireEngine ===
+//
+// Monomorphized onion middleware stack and transport-decoupled engine (zero heap, no vtable).
+//
+// Flow:
+//   execute(engine, req, res):
+//     outer.on_request -> inner.on_request -> transport.send_exchange
+//       -> inner.on_response -> outer.on_response
+//   ShortCircuit or Abort stops the remaining hooks immediately.
+//
+// Usage:
+//   let layers = wire::compose_layers(wire::NoOpLayer {}, wire::NoOpLayer {});
+//   var engine = wire::make_wire_engine(transport, layers);
+//   let verdict = wire::execute(engine, req, res);
 namespace wing_wire;
 
 import std;

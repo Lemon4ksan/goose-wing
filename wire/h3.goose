@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Sans-IO HTTP/3 QPACK header and frame codecs (RFC 9114, RFC 9204).
+// === Sans-IO HTTP/3 QPACK & Frame Codecs (RFC 9114, RFC 9204) ===
+//
+// Maps HeaderMap and PseudoHeaders to/from HTTP/3 HEADERS and DATA wire frames.
+//
+// Flow:
+//   encode: validate stream ID + pseudo-headers -> QPACK literals -> HEADERS frame
+//   decode: qpack_payload -> QpackTable decode -> out_pseudo + out_headers
+//   Reuses wire/hpack.goose for integer encoding and forbidden/cookie field rules.
+//
+// Usage:
+//   let ok = wire::encode_h3_data_frame(payload, out);
+//   let err = wire::decode_h3_headers_to_map(tbl, 0, qpack_bytes, pseudo, headers);
 namespace wing_wire;
 
 import std;

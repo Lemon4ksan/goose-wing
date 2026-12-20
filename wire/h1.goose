@@ -1,7 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Sans-IO HTTP/1.1 request and response wire framing (RFC 9112).
+// === Sans-IO HTTP/1.1 Wire Framing (RFC 9112) ===
+//
+// Request/response encoders and strict status-line and header-block decoders.
+//
+// Flow:
+//   encode:  validate target/host -> filter hop-by-hop -> framing headers -> body
+//   decode:  raw bytes -> status line -> header field scan (reject bare CR/LF) -> HeaderMap
+//
+// Usage:
+//   let ok = wire::encode_h1_request(
+//       "GET", "/", "example.com", headers, "", wire::H1HeaderFilterMode.StripHopByHop, out,
+//   );
+//   let consumed, err = wire::decode_h1_response_head(raw, status, out_headers);
 namespace wing_wire;
 
 import std;

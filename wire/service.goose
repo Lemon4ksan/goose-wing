@@ -1,7 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Protocol-agnostic zero-allocation resilience middleware layers (Service<Req, Res> combinators).
+// === Zero-Allocation Resilience Service Combinators ===
+//
+// Monomorphized middleware wrappers for retry budgets, rate limits, and circuit breakers.
+//
+// Layering:
+//   LayeredService<Outer, Inner> -> outer.exchange -> inner.exchange (on Continue)
+//   RetryService<Inner>          -> token-bucket retry budget + backoff
+//   RateLimitService<Inner, Lim> -> limiter gate before inner exchange
+//   CircuitBreakerService<Inner> -> Closed -> Open (cooldown) -> HalfOpen -> Closed
+//
+// Usage:
+//   let retried = wire::new_retry_service(inner, 3);
+//   let svc = wire::new_circuit_breaker_service(retried, 5, 5000);
 namespace wing_wire;
 
 import std;
