@@ -679,17 +679,20 @@ fn inl_is_wire_ok_ident(clause: const u8[:]) -> bool {
     return slice_starts_with(s, "ok_");
 }
 
+fn inl_is_non_sat_intrinsic(intrinsics: const IntrinsicTable&, name: const u8[:]) -> bool {
+    let idx = find_intrinsic(intrinsics, name);
+    return idx >= 0 && idx < intrinsics.entries.len
+        && intrinsics.entries[idx].kind != IntrinsicKind.SatOpKind;
+}
+
 fn inl_is_intrinsic_call_clause(intrinsics: const IntrinsicTable&, clause: const u8[:]) -> bool {
     let fname, _, is_call = inl_parse_call_text(clause);
     guard is_call else { return false; }
-    if find_intrinsic(intrinsics, fname) >= 0 {
+    if inl_is_non_sat_intrinsic(intrinsics, fname) {
         return true;
     }
     let _, method, has_dot = split_at_str(fname, ".");
-    if has_dot && find_intrinsic(intrinsics, method) >= 0 {
-        return true;
-    }
-    return false;
+    return has_dot && inl_is_non_sat_intrinsic(intrinsics, method);
 }
 
 // Negates a failure condition from an `if <fail_cond> { return false; }` statement.
@@ -1151,9 +1154,18 @@ fn inl_update_branch_state(line: const u8[:], binds: InlBindTable&, brace_depth:
     }
 }
 
+fn inl_is_guarded_ns_prefix(fname: const u8[:]) -> bool {
+    return slice_starts_with(fname, "json::")
+        || slice_starts_with(fname, "std::")
+        || slice_starts_with(fname, "core::")
+        || slice_starts_with(fname, "rfc::")
+        || slice_starts_with(fname, "bignum::")
+        || slice_starts_with(fname, "crypto::");
+}
+
 fn inl_resolve_callee_sym(db: CompilerDb&, file_id: i32, fname: const u8[:]) -> i32 {
     var csym = find_symbol_near(db, file_id, fname);
-    if csym < 0 && !slice_starts_with(fname, "json::") && !slice_starts_with(fname, "std::") {
+    if csym < 0 && !inl_is_guarded_ns_prefix(fname) {
         csym = find_symbol_near(db, file_id, strip_ns_prefix(fname));
     }
     return csym;

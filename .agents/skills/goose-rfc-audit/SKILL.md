@@ -25,7 +25,7 @@ the target modules into `.agents/rfc_specs/<pkg>/<module>.sm.md`:
 python scripts/gen_rfc_specs.py auth http2
 python scripts/gen_rfc_specs.py http2/connection.goose
 
-# Compile all 18 production packages in goose-wing
+# Compile all 21 packages in goose-wing (DEFAULT_PACKAGES)
 python scripts/gen_rfc_specs.py --all
 ```
 

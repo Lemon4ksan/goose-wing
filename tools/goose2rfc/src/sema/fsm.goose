@@ -225,7 +225,9 @@ fn fsm_detect_params(
     let is_fsm_named = slice_ends_with(fn_name, "_transition")
         || slice_find(fn_name, "_transition_") >= 0
         || slice_find(fn_name, "_fsm") >= 0
-        || slice_starts_with(fn_name, "step_");
+        || slice_starts_with(fn_name, "step_")
+        || slice_ends_with(fn_name, "_step")
+        || slice_find(fn_name, "_step_") >= 0;
     var has_state_param = false;
     each_split(params_raw, ',') {
         let pname_raw, ptype_raw, has_col = split_at_str(trim_ascii_ws(it), ":");
