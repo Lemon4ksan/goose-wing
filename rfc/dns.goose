@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === DNS, SVCB/HTTPS, DoH, and DoT Wire Constants ===
+//
+// Module map:
+//   DNS_QTYPE_*/DNS_QCLASS_IN  -> RFC 1035/9460 record types and class
+//   DNS_HEADER_LEN/DNS_RCODE_* -> header length, flags, pointer tag, RCODEs
+//   SVC_PARAM_*                -> RFC 9460 SvcParamKey registry constants
+//   DOH_* / DOT_*              -> RFC 8484 DoH and RFC 7858 DoT limits
+//
+// Usage:
+//   let is_https = qtype == wing_rfc::DNS_QTYPE_HTTPS && qclass == wing_rfc::DNS_QCLASS_IN;
+//   let port = wing_rfc::DOT_DEFAULT_PORT; // 853
+
 // Wire-level DNS, HTTPS/SVCB resource record, and DoH constants (RFC 1035, 8484, 9460).
 namespace wing_rfc;
 

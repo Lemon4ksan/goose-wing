@@ -284,3 +284,23 @@ logbook *args="":
 # Verify docs/logbook Markdown is up to date without writing files
 logbook-check *args="":
     python scripts/gen_encyclopedia_docs.py --check {{ args }}
+
+# Check module isolation and README public API visibility for isolated packages and core machines
+isolation-check *args="--pkg spar --pkg rfc --pkg h1 --pkg fingerprint --pkg wire --files core/time/gcra.goose core/time/airbrake.goose core/io/molt.goose core/io/nest.goose":
+    python scripts/check_module_isolation.py {{ args }}
+
+# Enforce strict module isolation including '// Usage:' doc comments
+isolation-check-strict *args="--pkg spar --pkg rfc --pkg h1 --pkg fingerprint --pkg wire --files core/time/gcra.goose core/time/airbrake.goose core/io/molt.goose core/io/nest.goose --require-usage":
+    python scripts/check_module_isolation.py {{ args }}
+
+# Generate goose2rfc obligations JSON/TSV and verification matrix
+goose2rfc-obligations *args="--targets tools/hiss_verify/targets.json":
+    python scripts/verify_hiss_rfc.py emit {{ args }}
+
+# Run hiss/Lean lexical axiom gate (pass --with-lean for kernel #print axioms audit)
+hiss-check *args="":
+    python scripts/verify_hiss_rfc.py check-axioms {{ args }}
+
+# Run full hiss -> lake build -> check-axioms --with-lean -> emit --check pipeline
+hiss-verify *args="":
+    python scripts/verify_hiss_rfc.py verify {{ args }}

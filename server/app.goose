@@ -13,13 +13,12 @@ import http.response;
 import http.bind;
 import http.problem;
 import http.secret;
-import client.contract;
+import http.contract;
 import .router;
 import .pipeline;
 import .server;
 import .reply;
 
-namespace client = wing_client;
 namespace core = wing_core;
 namespace http = wing_http;
 namespace rfc = wing_rfc;
@@ -233,7 +232,7 @@ fn finish_out_reply<ResBody>(
 
 // Executes a contract endpoint with no request inputs (`F(out)`), writing `out` or error to `res`.
 fn handle_empty<P, Q, B, ResBody, F: fn(ResBody&) -> Reply<EmptyBody>>(
-    _spec: const client::EndpointSpec<P, Q, B, ResBody>&,
+    _spec: const http::EndpointSpec<P, Q, B, ResBody>&,
     res:   http::Response&,
 ) -> wire::StageVerdict {
     var out = ResBody { .. };
@@ -283,7 +282,7 @@ fn bind_and_validate_query<Query>(
 
 // Binds JSON `ReqBody` from `req` per `spec`, validates it, wipes secrets on exit, and writes `out` or `400`.
 fn handle_json<P, Q, ReqBody, ResBody, F: fn(const ReqBody&, ResBody&) -> Reply<EmptyBody>>(
-    _spec:       const client::EndpointSpec<P, Q, ReqBody, ResBody>&,
+    _spec:       const http::EndpointSpec<P, Q, ReqBody, ResBody>&,
     req:         const http::Request&,
     res:         http::Response&,
     detail_mode: http::ValidationDetailMode = http::ValidationDetailMode.Detailed,
@@ -300,7 +299,7 @@ fn handle_json<P, Q, ReqBody, ResBody, F: fn(const ReqBody&, ResBody&) -> Reply<
 
 // Binds URL query `Query` from `req` per `spec`, validates it, wipes secrets on exit, and writes `out` or `400`.
 fn handle_query<P, Query, B, ResBody, F: fn(const Query&, ResBody&) -> Reply<EmptyBody>>(
-    _spec:       const client::EndpointSpec<P, Query, B, ResBody>&,
+    _spec:       const http::EndpointSpec<P, Query, B, ResBody>&,
     req:         const http::Request&,
     res:         http::Response&,
     detail_mode: http::ValidationDetailMode = http::ValidationDetailMode.Detailed,
@@ -337,7 +336,7 @@ struct JsonRoute<ReqBody, ResBody, Tag> {
 }
 
 fn empty_route<P, Q, B, ResBody, Tag>(
-    spec: const client::EndpointSpec<P, Q, B, ResBody>&,
+    spec: const http::EndpointSpec<P, Q, B, ResBody>&,
     tag:  Tag,
 ) -> EmptyRoute<ResBody, Tag> {
     return EmptyRoute<ResBody, Tag> {
@@ -348,7 +347,7 @@ fn empty_route<P, Q, B, ResBody, Tag>(
 }
 
 fn query_route<P, Query, B, ResBody, Tag>(
-    spec: const client::EndpointSpec<P, Query, B, ResBody>&,
+    spec: const http::EndpointSpec<P, Query, B, ResBody>&,
     tag:  Tag,
 ) -> QueryRoute<Query, ResBody, Tag> {
     return QueryRoute<Query, ResBody, Tag> {
@@ -359,7 +358,7 @@ fn query_route<P, Query, B, ResBody, Tag>(
 }
 
 fn json_route<P, Q, ReqBody, ResBody, Tag>(
-    spec: const client::EndpointSpec<P, Q, ReqBody, ResBody>&,
+    spec: const http::EndpointSpec<P, Q, ReqBody, ResBody>&,
     tag:  Tag,
 ) -> JsonRoute<ReqBody, ResBody, Tag> {
     return JsonRoute<ReqBody, ResBody, Tag> {

@@ -4,6 +4,10 @@
 // Module map: Input -> {h1_step, h2_step}(conn, input, consumed, out, now_ns) -> Effect
 // State diagram:
 //   Active --(wire err)--> PendingClose --(Send err/GOAWAY)--> Flush -> Close
+// Usage:
+//   guard is_fatal_proto_err(err) else { return Effect.NeedBytes { min_bytes: 1 }; }
+//   let code = proto_err_to_h2_code(err);
+//   let eff = effect_close_pending(pending_close, pending_wire_code);
 // Non-goals: socket I/O, timers, TLS, buffer ownership, codec state.
 //
 // =========================================================================
@@ -62,27 +66,6 @@ const HTTP_STATUS_INTERNAL_ERROR: i32 = 500;
 enum Role {
     Client,
     Server,
-}
-
-// Protocol, framing, limit, and lifecycle errors returned by spar codecs.
-enum ProtoError {
-    None,
-    Incomplete,
-    BadFrame,
-    FrameSize,
-    FlowControl,
-    ProtocolError,
-    CompressionError,
-    SmuggleClTe,
-    DuplicateHost,
-    InvalidHeader,
-    HeadersTooLarge,
-    BodyTooLarge,
-    RapidReset,
-    ContinuationFlood,
-    Timeout,
-    PeerClosed,
-    OutputFull,
 }
 
 // Invariant(Lifetime): `Bytes.data`, `SendData.data`, and `SendHead.view`

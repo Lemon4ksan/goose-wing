@@ -1,9 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Wing Profile and Persona Engine.
-// Enforces Wing's authentic zero-heap identity by default, with user-level control
-// over headers, TLS parameters, Akamai HTTP/2, p0f v3, and JA4/JA4H generation.
+// === Coordinated Client Profile Engine ===
+//
+// Bundles TLS, Akamai HTTP/2, p0f v3, and default HTTP headers into one ClientProfile.
+//
+// Composition:
+//   ClientProfile
+//     +-- TlsFingerprintSpec -> to_tls_wire_config / ja4()
+//     +-- AkamaiFingerprint  -> to_h2_wire_config  / format_akamai() / akamai_hash()
+//     +-- P0fSignature       -> to_tcp_wire_config / format_p0f()
+//     +-- http::HeaderMap    -> ja4h() / set_header() / set_user_agent()
+//
+// Usage:
+//   var profile = fingerprint::wing_default_profile();
+//   let ja4_str = fingerprint::ja4(profile);
+//   let akamai_md5 = fingerprint::akamai_hash(profile);
+//   let p0f_str = fingerprint::format_p0f(profile);
 namespace wing_fingerprint;
 
 import std;

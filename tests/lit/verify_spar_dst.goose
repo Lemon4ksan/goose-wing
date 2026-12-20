@@ -18,11 +18,13 @@
 // CHECK: SPAR_DST_S9D_H1_1XX_OK
 // CHECK: SPAR_DST_S9E_HPACK_PROXY_OK
 // CHECK: SPAR_DST_S9F_PROXY_FLOW_RST_OK
+// CHECK: SPAR_DST_S10_AIRBRAKE_GCRA_OK
 // CHECK: SPAR_DST_ALL_OK
 
 import std;
 import wing_spar from "../..";
 
+namespace core = wing_core;
 namespace spar = wing_spar;
 
 const DST_BASE_NS: u64 = 1000000000;
@@ -290,55 +292,338 @@ fn test_s8_hpack_size_update() -> bool {
 
 // Scenario 9: Molt quarantine drain gate, Nest generational ABA rejection, and Airbrake bounds.
 fn test_s9_molt_nest_airbrake() -> bool {
-    var slots = [spar::NestSlot<i64> { .. }; 2];
-    let h0, ok0 = spar::nest_acquire(slots[..], 11);
-    let h1, ok1 = spar::nest_acquire(slots[..], 22);
-    let _, ok_full = spar::nest_acquire(slots[..], 33);
+    var slots = [core::NestSlot<i64> { .. }; 2];
+    var fs = core::NestFreeState { .. };
+    let h0, ok0 = core::nest_acquire(slots[..], fs, 11);
+    let h1, ok1 = core::nest_acquire(slots[..], fs, 22);
+    let _, ok_full = core::nest_acquire(slots[..], fs, 33);
     guard ok0 && ok1 && !ok_full && h0.slot_idx == 0 && h0.generation == 1 &&
-          h1.slot_idx == 1 && h1.generation == 1 else { return false; }
-    guard spar::nest_lookup(slots[..], h0) == 0 && slots[0].value == 11 else { return false; }
-    guard spar::nest_begin_op(slots[..], h0) && spar::nest_begin_op(slots[..], h0) else {
+          h1.slot_idx == 1 && h1.generation == 2 && fs.next_gen == 3 else { return false; }
+    guard core::nest_lookup(slots[..], h0) == 0 && slots[0].value == 11 else { return false; }
+    guard core::nest_begin_op(slots[..], h0) && core::nest_begin_op(slots[..], h0) else {
         return false;
     }
-    guard !spar::nest_reclaim(slots[..], h0) else { return false; }
-    guard spar::nest_begin_drain(slots[..], h0) && !spar::nest_begin_drain(slots[..], h0) else {
+    guard !core::nest_reclaim(slots[..], fs, h0) else { return false; }
+    guard core::nest_begin_drain(slots[..], h0) && !core::nest_begin_drain(slots[..], h0) else {
         return false;
     }
-    guard slots[0].molt.phase == spar::MoltPhase.Draining &&
-          spar::nest_lookup(slots[..], h0) == -1 &&
-          !spar::nest_begin_op(slots[..], h0) &&
-          !spar::nest_reclaim(slots[..], h0) else { return false; }
-    guard spar::nest_finish_op(slots[..], h0) && !spar::molt_can_reclaim(slots[0].molt) &&
-          !spar::nest_reclaim(slots[..], h0) else { return false; }
-    guard spar::nest_finish_op(slots[..], h0) && spar::molt_can_reclaim(slots[0].molt) &&
-          !spar::nest_finish_op(slots[..], h0) else { return false; }
-    guard spar::nest_reclaim(slots[..], h0) && !spar::nest_reclaim(slots[..], h0) &&
+    guard slots[0].molt.phase == core::MoltPhase.Draining &&
+          core::nest_lookup(slots[..], h0) == -1 &&
+          !core::nest_begin_op(slots[..], h0) &&
+          !core::nest_reclaim(slots[..], fs, h0) else { return false; }
+    guard core::nest_finish_op(slots[..], h0) && !core::molt_can_reclaim(slots[0].molt) &&
+          !core::nest_reclaim(slots[..], fs, h0) else { return false; }
+    guard core::nest_finish_op(slots[..], h0) && core::molt_can_reclaim(slots[0].molt) &&
+          !core::nest_finish_op(slots[..], h0) else { return false; }
+    guard core::nest_reclaim(slots[..], fs, h0) && !core::nest_reclaim(slots[..], fs, h0) &&
           slots[0].value == 0 else { return false; }
-    let h0_new, ok_rn = spar::nest_acquire(slots[..], 99);
-    guard ok_rn && h0_new.slot_idx == 0 && h0_new.generation == 2 else { return false; }
-    guard spar::nest_lookup(slots[..], h0) == -1 && !spar::nest_begin_op(slots[..], h0) &&
-          !spar::nest_begin_drain(slots[..], h0) && !spar::nest_finish_op(slots[..], h0) &&
-          !spar::nest_reclaim(slots[..], h0) else { return false; }
-    guard spar::nest_lookup(slots[..], h0_new) == 0 && slots[0].value == 99 else { return false; }
-    guard spar::nest_begin_drain(slots[..], h1) && spar::molt_can_reclaim(slots[1].molt) &&
-          spar::nest_reclaim(slots[..], h1) else { return false; }
+    let h0_new, ok_rn = core::nest_acquire(slots[..], fs, 99);
+    guard ok_rn && h0_new.slot_idx == 0 && h0_new.generation == 3 &&
+          fs.next_gen == 4 else { return false; }
+    guard core::nest_lookup(slots[..], h0) == -1 && !core::nest_begin_op(slots[..], h0) &&
+          !core::nest_begin_drain(slots[..], h0) && !core::nest_finish_op(slots[..], h0) &&
+          !core::nest_reclaim(slots[..], fs, h0) else { return false; }
+    guard core::nest_lookup(slots[..], h0_new) == 0 && slots[0].value == 99 else { return false; }
+    guard core::nest_begin_drain(slots[..], h1) && core::molt_can_reclaim(slots[1].molt) &&
+          core::nest_reclaim(slots[..], fs, h1) else { return false; }
     let gen_max: u64 = 0xFFFFFFFFFFFFFFFF;
-    guard spar::molt_next_gen(gen_max) == 1 else { return false; }
+    guard core::molt_next_gen(gen_max) == 1 else { return false; }
 
-    var ab = spar::Airbrake { .. };
-    let dl = spar::airbrake_arm_header(ab, DST_BASE_NS, spar::AIRBRAKE_HEADER_TIMEOUT_NS);
-    guard !spar::airbrake_header_expired(ab, dl - 1) &&
-          spar::airbrake_header_expired(ab, dl) else { return false; }
+    var ab = core::Airbrake { .. };
+    let dl = core::airbrake_arm_header(ab, DST_BASE_NS, spar::AIRBRAKE_HEADER_TIMEOUT_NS);
+    guard !core::airbrake_header_expired(ab, dl - 1) &&
+          core::airbrake_header_expired(ab, dl) else { return false; }
     for _ in spar::AIRBRAKE_MAX_CONT_FRAMES as i64 {
-        guard spar::airbrake_note_cont(ab) else { return false; }
+        guard core::airbrake_note_cont(ab, spar::AIRBRAKE_MAX_CONT_FRAMES) else { return false; }
     }
-    guard !spar::airbrake_note_cont(ab) else { return false; }
-    spar::airbrake_reset(ab);
+    guard !core::airbrake_note_cont(ab, spar::AIRBRAKE_MAX_CONT_FRAMES) else { return false; }
+    core::airbrake_reset(ab);
     for _ in spar::AIRBRAKE_MAX_RST_PER_SEC as i64 {
-        guard spar::airbrake_check_reset(ab, DST_BASE_NS) else { return false; }
+        guard core::airbrake_check_rst(ab, spar::SPAR_AIRBRAKE_POLICY, DST_BASE_NS) else {
+            return false;
+        }
     }
-    guard !spar::airbrake_check_reset(ab, DST_BASE_NS) else { return false; }
-    return spar::airbrake_check_reset(ab, DST_BASE_NS + spar::AIRBRAKE_RST_WINDOW_NS);
+    guard !core::airbrake_check_rst(ab, spar::SPAR_AIRBRAKE_POLICY, DST_BASE_NS) else {
+        return false;
+    }
+    return core::airbrake_check_rst(
+        ab, spar::SPAR_AIRBRAKE_POLICY, DST_BASE_NS + spar::AIRBRAKE_RST_WINDOW_NS,
+    );
+}
+
+fn h2_expect_goaway_close(
+    srv:      spar::H2Conn&,
+    eff:      spar::Effect,
+    exp_err:  spar::ProtoError,
+    exp_code: u32,
+    out:      u8[:],
+    now_ns:   u64,
+) -> bool {
+    let go_ok = match eff {
+        Send sn => sn.data.len == 17 && sn.data[3] == spar::H2_FRAME_GOAWAY &&
+            core::read_be_u32(sn.data, 13) == exp_code,
+        _ => false,
+    };
+    guard go_ok else { return false; }
+    var fc: i64 = 0;
+    let ceff = spar::h2_step(srv, spar::Input.Flush, fc, out, now_ns);
+    return match ceff {
+        Close cl => cl.err == exp_err && cl.wire_code == exp_code,
+        _ => false,
+    };
+}
+
+fn h2_send_one_rst_pair(
+    srv:    spar::H2Conn&,
+    sid:    u32,
+    f:      u8[:],
+    out:    u8[:],
+    now_ns: u64,
+) -> spar::Effect, bool {
+    var c: i64 = 0;
+    let h_flags = spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS;
+    guard f.len >= 13 &&
+          spar::h2_write_frame_hdr(f, 0, 3, spar::H2_FRAME_HEADERS, h_flags, sid) else {
+        return spar::Effect.NeedBytes { min_bytes: 0 }, false;
+    }
+    f[9] = 0x82;
+    f[10] = 0x86;
+    f[11] = 0x84;
+    let _ = spar::h2_step(srv, spar::Input.Bytes { data: f[..12], eof: false }, c, out, now_ns);
+    let nr, okr = spar::h2_write_u32_frame(
+        f, 0, spar::H2_FRAME_RST_STREAM, sid, spar::H2_ERR_CANCEL,
+    );
+    guard okr else { return spar::Effect.NeedBytes { min_bytes: 0 }, false; }
+    let eff = spar::h2_step(
+        srv, spar::Input.Bytes { data: f[..nr], eof: false }, c, out, now_ns,
+    );
+    return eff, true;
+}
+
+// Verifies GCRA eliminates the 2x window-boundary burst at t = 0.999s -> 1.001s (unit + wire),
+// matches runtime new_gcra_rule constants, and preserves penalize floor_tat across drift.
+fn s10_check_rst_boundary(out: u8[:]) -> bool {
+    let r_rst = core::new_gcra_rule(100, 99);
+    let p_rst = spar::SPAR_AIRBRAKE_POLICY.rst_rule;
+    guard r_rst.emission_ns == p_rst.emission_ns && r_rst.tau_ns == p_rst.tau_ns &&
+          r_rst.max_burst == p_rst.max_burst &&
+          r_rst.limit_window_ns == p_rst.limit_window_ns else { return false; }
+    var ab = core::Airbrake { .. };
+    let t0: u64 = 999000000;
+    let t1: u64 = 1001000000;
+    let t2: u64 = 1009000000;
+    for _ in 100 {
+        guard core::airbrake_check_rst(ab, spar::SPAR_AIRBRAKE_POLICY, t0) else { return false; }
+    }
+    guard !core::airbrake_check_rst(ab, spar::SPAR_AIRBRAKE_POLICY, t1) &&
+          core::airbrake_check_rst(ab, spar::SPAR_AIRBRAKE_POLICY, t2) &&
+          !core::airbrake_check_rst(ab, spar::SPAR_AIRBRAKE_POLICY, t2) else { return false; }
+    var tat:   u64 = 0;
+    var floor: u64 = 0;
+    core::gcra_penalize(r_rst, tat, 20000000000, 10000000000, floor);
+    guard !core::gcra_peek(r_rst, tat, 1, 1000000000, floor).allowed &&
+          core::gcra_clamp_drift(tat, 1000000000, r_rst.limit_window_ns, floor) == floor else {
+        return false;
+    }
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv = spar::H2Conn { role: spar::Role.Server, .. };
+    var f: u8[32] = [0; 32];
+    guard h2_pair_handshake(cli, srv, out) else { return false; }
+    for i in 100 {
+        let eff, ok_r = h2_send_one_rst_pair(srv, ((i as u32) * 2) + 1, f[..], out, t0);
+        let got_rst = match eff {
+            Deliver d => match d.ev {
+                StreamReset _ => true,
+                _ => false,
+            },
+            _ => false,
+        };
+        guard ok_r && got_rst else { return false; }
+    }
+    let e_ovf, ok_ovf = h2_send_one_rst_pair(srv, 201, f[..], out, t1);
+    return ok_ovf && h2_expect_goaway_close(
+        srv, e_ovf, spar::ProtoError.RapidReset, spar::H2_ERR_ENHANCE_YOUR_CALM, out, t1,
+    );
+}
+
+// Verifies CVE-2019-9512 PING and CVE-2019-9515 SETTINGS GCRA floods on wire.
+fn s10_check_ping_settings(out: u8[:]) -> bool {
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv = spar::H2Conn { role: spar::Role.Server, .. };
+    var f: u8[32] = [0; 32];
+    var c: i64    = 0;
+    guard h2_pair_handshake(cli, srv, out) else { return false; }
+    for i in 16 {
+        guard spar::h2_write_frame_hdr(f[..], 0, 8, spar::H2_FRAME_PING, 0, 0) else {
+            return false;
+        }
+        f[16] = i as! u8;
+        let ep = spar::h2_step(
+            srv, spar::Input.Bytes { data: f[..17], eof: false }, c, out, DST_BASE_NS,
+        );
+        let ack_ok = match ep {
+            Send sn => sn.data.len == 17 && sn.data[3] == spar::H2_FRAME_PING &&
+                sn.data[4] == spar::H2_FLAG_ACK,
+            _ => false,
+        };
+        guard ack_ok else { return false; }
+    }
+    let ep_fail = spar::h2_step(
+        srv, spar::Input.Bytes { data: f[..17], eof: false }, c, out, DST_BASE_NS,
+    );
+    guard h2_expect_goaway_close(
+        srv, ep_fail, spar::ProtoError.ProtocolError, spar::H2_ERR_ENHANCE_YOUR_CALM,
+        out, DST_BASE_NS,
+    ) else { return false; }
+    cli = spar::H2Conn { role: spar::Role.Client, .. };
+    srv = spar::H2Conn { role: spar::Role.Server, .. };
+    guard h2_pair_handshake(cli, srv, out) &&
+          spar::h2_write_frame_hdr(f[..], 0, 0, spar::H2_FRAME_SETTINGS, 0, 0) else {
+        return false;
+    }
+    // Handshake consumed 1 non-ACK SETTINGS; 15 more succeed and the 16th (total 17) trips.
+    for _ in 15 {
+        let es = spar::h2_step(
+            srv, spar::Input.Bytes { data: f[..9], eof: false }, c, out, DST_BASE_NS,
+        );
+        let ack_s = match es {
+            Send sn => sn.data.len == 9 && sn.data[3] == spar::H2_FRAME_SETTINGS &&
+                sn.data[4] == spar::H2_FLAG_ACK,
+            _ => false,
+        };
+        guard ack_s else { return false; }
+    }
+    let es_fail = spar::h2_step(
+        srv, spar::Input.Bytes { data: f[..9], eof: false }, c, out, DST_BASE_NS,
+    );
+    return h2_expect_goaway_close(
+        srv, es_fail, spar::ProtoError.ProtocolError, spar::H2_ERR_ENHANCE_YOUR_CALM,
+        out, DST_BASE_NS,
+    );
+}
+
+// Verifies RFC 9218 / PRIORITY frame GCRA cap on wire.
+fn s10_check_prio(out: u8[:]) -> bool {
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv = spar::H2Conn { role: spar::Role.Server, .. };
+    var f: u8[32] = [0; 32];
+    var c: i64    = 0;
+    guard h2_pair_handshake(cli, srv, out) &&
+          spar::h2_write_frame_hdr(f[..], 0, 5, spar::H2_FRAME_PRIORITY, 0, 1) else {
+        return false;
+    }
+    f[13] = 15;
+    for _ in 128 {
+        let er = spar::h2_step(
+            srv, spar::Input.Bytes { data: f[..14], eof: false }, c, out, DST_BASE_NS,
+        );
+        let ok_p = match er {
+            NeedBytes _ => true,
+            _ => false,
+        };
+        guard ok_p else { return false; }
+    }
+    let er_fail = spar::h2_step(
+        srv, spar::Input.Bytes { data: f[..14], eof: false }, c, out, DST_BASE_NS,
+    );
+    return h2_expect_goaway_close(
+        srv, er_fail, spar::ProtoError.ProtocolError, spar::H2_ERR_ENHANCE_YOUR_CALM,
+        out, DST_BASE_NS,
+    );
+}
+
+// Verifies CVE-2019-9518 empty DATA streak and tiny-DATA GCRA flood on wire.
+fn s10_check_data_floods(out: u8[:]) -> bool {
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv = spar::H2Conn { role: spar::Role.Server, .. };
+    var wire: u8[256] = [0; 256];
+    var f:    u8[32]  = [0; 32];
+    var c:    i64     = 0;
+    guard h2_pair_handshake(cli, srv, out) else { return false; }
+    let n1, ok1 = cli_encode_req(cli, 1, "POST", "/e", false, "", "", wire[..], out);
+    guard ok1 && srv_expect_headers(srv, wire[..n1], 1, "", "", out) &&
+          spar::h2_write_frame_hdr(f[..], 0, 0, spar::H2_FRAME_DATA, 0, 1) else { return false; }
+    for _ in 8 {
+        let ed = spar::h2_step(
+            srv, spar::Input.Bytes { data: f[..9], eof: false }, c, out, DST_BASE_NS,
+        );
+        let ok_d = match ed {
+            Deliver _ => true,
+            _ => false,
+        };
+        guard ok_d else { return false; }
+    }
+    let ed_fail = spar::h2_step(
+        srv, spar::Input.Bytes { data: f[..9], eof: false }, c, out, DST_BASE_NS,
+    );
+    guard h2_expect_goaway_close(
+        srv, ed_fail, spar::ProtoError.ProtocolError, spar::H2_ERR_ENHANCE_YOUR_CALM,
+        out, DST_BASE_NS,
+    ) else { return false; }
+    cli = spar::H2Conn { role: spar::Role.Client, .. };
+    srv = spar::H2Conn { role: spar::Role.Server, .. };
+    guard h2_pair_handshake(cli, srv, out) else { return false; }
+    let n2, ok2 = cli_encode_req(cli, 1, "POST", "/tiny", false, "", "", wire[..], out);
+    guard ok2 && srv_expect_headers(srv, wire[..n2], 1, "", "", out) &&
+          spar::h2_write_frame_hdr(f[..], 0, 1, spar::H2_FRAME_DATA, 0, 1) else { return false; }
+    f[9] = 'x';
+    for _ in 2048 {
+        let et = spar::h2_step(
+            srv, spar::Input.Bytes { data: f[..10], eof: false }, c, out, DST_BASE_NS,
+        );
+        let ok_t = match et {
+            Deliver _ => true,
+            _ => false,
+        };
+        guard ok_t else { return false; }
+    }
+    let et_fail = spar::h2_step(
+        srv, spar::Input.Bytes { data: f[..10], eof: false }, c, out, DST_BASE_NS,
+    );
+    return h2_expect_goaway_close(
+        srv, et_fail, spar::ProtoError.ProtocolError, spar::H2_ERR_ENHANCE_YOUR_CALM,
+        out, DST_BASE_NS,
+    );
+}
+
+// Verifies CVE-2025-8671 MadeYouReset shares rst_rule with inbound RST_STREAM frames.
+fn s10_check_madeyoureset(out: u8[:]) -> bool {
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv = spar::H2Conn { role: spar::Role.Server, .. };
+    var wire: u8[256] = [0; 256];
+    var f:    u8[32]  = [0; 32];
+    var c:    i64     = 0;
+    guard h2_pair_handshake(cli, srv, out) else { return false; }
+    for i in 50 {
+        let _, ok_r = h2_send_one_rst_pair(srv, ((i as u32) * 2) + 1, f[..], out, DST_BASE_NS);
+        guard ok_r else { return false; }
+    }
+    let n3, ok3 = cli_encode_req(cli, 101, "POST", "/myr", false, "", "", wire[..], out);
+    guard ok3 && srv_expect_headers(srv, wire[..n3], 101, "", "", out) else { return false; }
+    let nw, okw = spar::h2_write_u32_frame(f[..], 0, spar::H2_FRAME_WINDOW_UPDATE, 101, 0);
+    guard okw else { return false; }
+    for _ in 50 {
+        let ew = spar::h2_step(
+            srv, spar::Input.Bytes { data: f[..nw], eof: false }, c, out, DST_BASE_NS,
+        );
+        guard is_rst_proto_err(ew, 101) else { return false; }
+    }
+    let ew_fail = spar::h2_step(
+        srv, spar::Input.Bytes { data: f[..nw], eof: false }, c, out, DST_BASE_NS,
+    );
+    return h2_expect_goaway_close(
+        srv, ew_fail, spar::ProtoError.RapidReset, spar::H2_ERR_ENHANCE_YOUR_CALM,
+        out, DST_BASE_NS,
+    );
+}
+
+fn test_s10_airbrake_gcra() -> bool {
+    var out: u8[20480] = [0; 20480];
+    return s10_check_rst_boundary(out[..]) &&
+        s10_check_ping_settings(out[..]) &&
+        s10_check_prio(out[..]) &&
+        s10_check_data_floods(out[..]) &&
+        s10_check_madeyoureset(out[..]);
 }
 
 fn push_raw_quill(
@@ -998,6 +1283,8 @@ fn main() {
     if ok9e { print("SPAR_DST_S9E_HPACK_PROXY_OK\n"); }
     let ok9f = test_s9f_proxy_flow_and_rst();
     if ok9f { print("SPAR_DST_S9F_PROXY_FLOW_RST_OK\n"); }
-    assert(ok7 && ok8 && ok9 && ok9b && ok9c && ok9d && ok9e && ok9f);
+    let ok10 = test_s10_airbrake_gcra();
+    if ok10 { print("SPAR_DST_S10_AIRBRAKE_GCRA_OK\n"); }
+    assert(ok7 && ok8 && ok9 && ok9b && ok9c && ok9d && ok9e && ok9f && ok10);
     print("SPAR_DST_ALL_OK\n");
 }

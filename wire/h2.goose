@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// HTTP/2 binary wire frame encoders, decoders, and frame stream readers (RFC 9113, RFC 9218).
+// === HTTP/2 Wire Frame Codecs (RFC 9113, RFC 9218) ===
+//
+// 9-byte binary frame header codecs, control/data frame encoders, and slice reader.
+//
+// Frame header layout (9 bytes, big-endian):
+//   [ length: 24b ][ type: 8b ][ flags: 8b ][ R: 1b | stream_id: 31b ]
+//   HEADERS encoding delegates HPACK block generation to wire/hpack.goose.
+//
+// Usage:
+//   var out: u8[..256] = [];
+//   let ok = wire::encode_ping_frame([1, 2, 3, 4, 5, 6, 7, 8], false, out);
+//   let hdr, err, parsed = wire::parse_frame_header(out[..]);
 namespace wing_wire;
 
 import std;

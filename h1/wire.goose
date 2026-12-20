@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Zero-Copy HTTP/1.1 Wire Codec (RFC 9112) ===
+//
+// Module map:
+//   wire bytes -> parse_request_view -> RequestView (HeaderSlice[..64])
+//   chunked    -> parse_next_chunk_span / scan_chunked_framing / decode_*
+//   response   -> ResponseView -> serialize_response[_head] / send_*_vectored
+//   helpers    -> buf_{append,push,set}, token/field/target validators
+//
+// Usage:
+//   let req, consumed, st = wing_h1::parse_request_view(wire);
+//   var res = wing_h1::ResponseView { .. };
+//   wing_h1::set_text_view(res, 200, "ok");
+//   var out: u8[..256] = [];
+//   let ok = wing_h1::serialize_response(res, false, out);
+
 // Zero-copy HTTP/1.1 wire request view parser, chunked decoder, and response serializer (RFC 9112).
 // Parses directly into borrowed `const u8[:]` slices with ~640 B request stack footprint.
 namespace wing_h1;

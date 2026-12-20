@@ -134,12 +134,12 @@ fn secret_note_domain(auth: const Principal&, d: const NoteBodyDto&) -> server::
     return server::created(UserRes { id: auth.user_id, tag: "saved" });
 }
 
-const EP_HEALTH_SPEC = client::endpoint<HealthRes>("/contract/health");
-const EP_NOTE_SPEC = client::body_endpoint<NoteBodyDto, UserRes>("/contract/notes");
-const EP_SEARCH_SPEC = client::query_endpoint<SearchQueryDto, SearchItemsRes>("/contract/search");
-const EP_STRICT_SPEC = client::body_endpoint<StrictItemBody, UserRes>("/api/items");
-const EP_API_PING_SPEC = client::endpoint<HealthRes>("/api/ping");
-const EP_API_SEARCH_SPEC = client::query_endpoint<SearchQueryDto, SearchItemsRes>("/api/search");
+const EP_HEALTH_SPEC = http::endpoint<HealthRes>("/contract/health");
+const EP_NOTE_SPEC = http::body_endpoint<NoteBodyDto, UserRes>("/contract/notes");
+const EP_SEARCH_SPEC = http::query_endpoint<SearchQueryDto, SearchItemsRes>("/contract/search");
+const EP_STRICT_SPEC = http::body_endpoint<StrictItemBody, UserRes>("/api/items");
+const EP_API_PING_SPEC = http::endpoint<HealthRes>("/api/ping");
+const EP_API_SEARCH_SPEC = http::query_endpoint<SearchQueryDto, SearchItemsRes>("/api/search");
 
 fn make_demo_api() -> DemoApi {
     return DemoApi {
@@ -232,7 +232,7 @@ fn main() {
     srv.pipeline.enable_csrf_guard = false;
     srv.pipeline.enable_rate_limiter = false;
 
-    let get_spec = client::EndpointSpec<EmptyInDto, EmptyInDto, EmptyInDto, HealthRes> {
+    let get_spec = http::EndpointSpec<EmptyInDto, EmptyInDto, EmptyInDto, HealthRes> {
         method:        "GET",
         path_template: "/contract/health",
     };

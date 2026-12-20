@@ -9,6 +9,7 @@ import core;
 import rfc.http;
 import http.request;
 import http.response;
+import http.contract;
 import .client;
 import .stream_facade_internal;
 import .session.verbs;
@@ -16,9 +17,6 @@ import .session.verbs;
 namespace client_internal = wing_client_internal;
 namespace http = wing_http;
 namespace rfc = wing_rfc;
-
-// Marker struct for contract endpoints without path parameters, query parameters, or bodies.
-struct EmptyPart {}
 
 // Returns `true` if struct type `T` declares at least one field.
 fn type_is_non_empty<T>() -> bool {
@@ -29,48 +27,10 @@ fn type_is_non_empty<T>() -> bool {
     return has_fields;
 }
 
-// ---- shared endpoint specification & execution -----------------------------
-
-struct EndpointSpec<Params, Query, ReqBody, ResBody> {
-    method:        u8[..16]  = "GET",
-    path_template: u8[..256] = "/",
-}
-
-// Builds an `EndpointSpec` with no path, query, or body inputs (asserts `method <= 16 B` and `path <= 256 B`).
-fn endpoint<ResBody>(
-    path:   const u8[:],
-    method: const u8[:] = "GET",
-) -> EndpointSpec<EmptyPart, EmptyPart, EmptyPart, ResBody> {
-    var spec = EndpointSpec<EmptyPart, EmptyPart, EmptyPart, ResBody> { .. };
-    assert(spec.method.try_set(method));
-    assert(spec.path_template.try_set(path));
-    return spec;
-}
-
-// Builds an `EndpointSpec` with typed `Query` parameters (asserts `method <= 16 B` and `path <= 256 B`).
-fn query_endpoint<Query, ResBody>(
-    path:   const u8[:],
-    method: const u8[:] = "GET",
-) -> EndpointSpec<EmptyPart, Query, EmptyPart, ResBody> {
-    var spec = EndpointSpec<EmptyPart, Query, EmptyPart, ResBody> { .. };
-    assert(spec.method.try_set(method));
-    assert(spec.path_template.try_set(path));
-    return spec;
-}
-
-// Builds an `EndpointSpec` with a typed `ReqBody` payload (asserts `method <= 16 B` and `path <= 256 B`).
-fn body_endpoint<ReqBody, ResBody>(
-    path:   const u8[:],
-    method: const u8[:] = "POST",
-) -> EndpointSpec<EmptyPart, EmptyPart, ReqBody, ResBody> {
-    var spec = EndpointSpec<EmptyPart, EmptyPart, ReqBody, ResBody> { .. };
-    assert(spec.method.try_set(method));
-    assert(spec.path_template.try_set(path));
-    return spec;
-}
+// ---- shared endpoint execution ---------------------------------------------
 
 fn build_contract_request_head<Params, Query, ReqBody, ResBody>(
-    spec:      const EndpointSpec<Params, Query, ReqBody, ResBody>&,
+    spec:      const http::EndpointSpec<Params, Query, ReqBody, ResBody>&,
     base_url:  const u8[:],
     params:    const Params&,
     query_dto: const Query&,
@@ -97,7 +57,7 @@ fn build_contract_request_head<Params, Query, ReqBody, ResBody>(
 // Populates `out_req` from `spec`, `base_url`, path `params`, `query_dto`, and JSON `body_dto`.
 // Resets `out_req` and returns `false` on any path expansion or capacity error.
 fn build_contract_request<Params, Query, ReqBody, ResBody>(
-    spec:      const EndpointSpec<Params, Query, ReqBody, ResBody>&,
+    spec:      const http::EndpointSpec<Params, Query, ReqBody, ResBody>&,
     base_url:  const u8[:],
     params:    const Params&,
     query_dto: const Query&,
@@ -130,7 +90,7 @@ fn decode_contract_response<ResBody>(res: const http::Response&) -> ResBody, htt
 // Builds and executes a typed contract request against `c` and decodes 2xx JSON into `ResBody`.
 fn call_endpoint<Params, Query, ReqBody, ResBody>(
     c:         Client&,
-    spec:      const EndpointSpec<Params, Query, ReqBody, ResBody>&,
+    spec:      const http::EndpointSpec<Params, Query, ReqBody, ResBody>&,
     base_url:  const u8[:],
     params:    const Params&,
     query_dto: const Query&,
@@ -157,7 +117,7 @@ fn call_endpoint<Params, Query, ReqBody, ResBody>(
 // Trailing-block overload letting callers configure headers, Bearer auth, or timeouts before dispatch.
 fn call_endpoint<Params, Query, ReqBody, ResBody, F: fn(http::Request&)>(
     c:         Client&,
-    spec:      const EndpointSpec<Params, Query, ReqBody, ResBody>&,
+    spec:      const http::EndpointSpec<Params, Query, ReqBody, ResBody>&,
     base_url:  const u8[:],
     params:    const Params&,
     query_dto: const Query&,
@@ -185,7 +145,7 @@ fn call_endpoint<Params, Query, ReqBody, ResBody, F: fn(http::Request&)>(
 // Executes a contract endpoint using `c.base_url` and translates non-2xx RFC 9457 problems into `http::Error`.
 fn call_session<Params, Query, ReqBody, ResBody>(
     c:         Client&,
-    spec:      const EndpointSpec<Params, Query, ReqBody, ResBody>&,
+    spec:      const http::EndpointSpec<Params, Query, ReqBody, ResBody>&,
     params:    const Params&,
     query_dto: const Query&,
     body_dto:  const ReqBody&,
@@ -199,10 +159,11 @@ fn call_session<Params, Query, ReqBody, ResBody>(
     return out_body, res, out_err;
 }
 
-// Executes a contract endpoint with `ReqBody = EmptyPart` using `c.base_url` without passing dummy `EmptyPart {}`.
+// Executes a contract endpoint with `ReqBody = http::EmptyPart` using `c.base_url`.
+// Avoids passing a dummy `http::EmptyPart {}` argument at call sites.
 fn call_session_no_body<Params, Query, ResBody>(
     c:         Client&,
-    spec:      const EndpointSpec<Params, Query, EmptyPart, ResBody>&,
+    spec:      const http::EndpointSpec<Params, Query, http::EmptyPart, ResBody>&,
     params:    const Params&,
     query_dto: const Query&,
 ) -> ResBody, http::Response, http::Error {
@@ -219,7 +180,7 @@ fn call_session_no_body<Params, Query, ResBody>(
 // via `http::json_secret` and wiping body/rewind buffers before return.
 fn call_secret<Params, Query, ReqBody, ResBody>(
     c:         Client&,
-    spec:      const EndpointSpec<Params, Query, ReqBody, ResBody>&,
+    spec:      const http::EndpointSpec<Params, Query, ReqBody, ResBody>&,
     params:    const Params&,
     query_dto: const Query&,
     body_dto:  const ReqBody&,
@@ -257,10 +218,10 @@ fn finish_contract_request<ResBody>(
 // Executes a parameterless GET contract endpoint over `c.base_url` with request configuration block `F`.
 fn call_get<ResBody, F: fn(http::Request&)>(
     c:    Client&,
-    spec: const EndpointSpec<EmptyPart, EmptyPart, EmptyPart, ResBody>&,
+    spec: const http::EndpointSpec<http::EmptyPart, http::EmptyPart, http::EmptyPart, ResBody>&,
 ) -> ResBody, http::Response, http::Error {
     var req = http::Request { .. };
-    let empty = EmptyPart {};
+    let empty = http::EmptyPart {};
     guard build_contract_request_head(spec, c.base_url[..], empty, empty, req) else {
         return invalid_contract_url_err<ResBody>();
     }
@@ -271,11 +232,11 @@ fn call_get<ResBody, F: fn(http::Request&)>(
 // Executes a typed-query contract endpoint over `c.base_url` with request configuration block `F`.
 fn call_query<Query, ResBody, F: fn(http::Request&)>(
     c:         Client&,
-    spec:      const EndpointSpec<EmptyPart, Query, EmptyPart, ResBody>&,
+    spec:      const http::EndpointSpec<http::EmptyPart, Query, http::EmptyPart, ResBody>&,
     query_dto: const Query&,
 ) -> ResBody, http::Response, http::Error {
     var req = http::Request { .. };
-    let empty = EmptyPart {};
+    let empty = http::EmptyPart {};
     guard build_contract_request_head(spec, c.base_url[..], empty, query_dto, req) else {
         return invalid_contract_url_err<ResBody>();
     }
@@ -286,11 +247,11 @@ fn call_query<Query, ResBody, F: fn(http::Request&)>(
 // Executes a typed-JSON-body contract endpoint over `c.base_url` with request configuration block `F`.
 fn call_body<ReqBody, ResBody, F: fn(http::Request&)>(
     c:        Client&,
-    spec:     const EndpointSpec<EmptyPart, EmptyPart, ReqBody, ResBody>&,
+    spec:     const http::EndpointSpec<http::EmptyPart, http::EmptyPart, ReqBody, ResBody>&,
     body_dto: const ReqBody&,
 ) -> ResBody, http::Response, http::Error {
     var req = http::Request { .. };
-    let empty = EmptyPart {};
+    let empty = http::EmptyPart {};
     guard build_contract_request(spec, c.base_url[..], empty, empty, body_dto, req) else {
         return invalid_contract_url_err<ResBody>();
     }
@@ -301,12 +262,12 @@ fn call_body<ReqBody, ResBody, F: fn(http::Request&)>(
 // Executes a typed-JSON-body endpoint containing `core::Secret` fields with automatic request wiping.
 fn call_secret_body<ReqBody, ResBody, F: fn(http::Request&)>(
     c:        Client&,
-    spec:     const EndpointSpec<EmptyPart, EmptyPart, ReqBody, ResBody>&,
+    spec:     const http::EndpointSpec<http::EmptyPart, http::EmptyPart, ReqBody, ResBody>&,
     body_dto: const ReqBody&,
 ) -> ResBody, http::Response, http::Error {
     var req = http::Request { .. };
     defer http::reset_request(req);
-    let empty = EmptyPart {};
+    let empty = http::EmptyPart {};
     guard build_contract_request_head(spec, c.base_url[..], empty, empty, req) else {
         return invalid_contract_url_err<ResBody>();
     }

@@ -12,6 +12,7 @@ import rfc.h3_quic;
 import http.request;
 import http.response;
 import http.headers;
+import http.headers.chunked;
 import http.altsvc;
 import http.hsts;
 import cookie.engine;
@@ -440,7 +441,7 @@ fn prepare_h1_stream_wire(
     }
     use_chunk_wire = has_te && !req.body_prechunked;
     if use_chunk_wire {
-        guard client::encode_chunked_payload(req.body[..], req.trailers, 4096, chunk_wire) else {
+        guard http::encode_chunked_payload(req.body[..], req.trailers, 4096, chunk_wire) else {
             return http::make_error(rfc::STATUS_BAD_REQUEST, "stream", "failed to encode HTTP/1.1 chunked body");
         }
     }

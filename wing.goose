@@ -83,6 +83,7 @@ import http.request;
 import http.response;
 import http.dto;
 import http.bind;
+import http.contract;
 import http.mime;
 import http.multipart;
 import http.client_cert;

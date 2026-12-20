@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === HTTP Semantics Constants & Predicates (RFC 9110, 9111, 9112) ===
+//
+// Module map:
+//   STATUS_* / HTTP1_STATUS_*      -> 1xx..5xx codes and baked status lines
+//   status_phrase / status_line_h1 -> reason phrase and line lookups
+//   METHOD_* / is_*_method         -> safe, idempotent, 0-RTT checks
+//   is_disallowed_trailer_field    -> RFC 9110 Section 6.5.1 trailer gate
+//   is_*digest* / is_valid_dpop_*  -> Digest, JWS, JWT, GREASE predicates
+//
+// Usage:
+//   let line = wing_rfc::status_line_h1(wing_rfc::STATUS_OK);
+//   let safe = wing_rfc::is_safe_http_method(wing_rfc::METHOD_GET);
+
 // Standardized HTTP semantics, status codes, methods, headers, and media types.
 // Conforms to RFC 9110, RFC 9111, RFC 9112, RFC 9209, RFC 9211, RFC 9457, and RFC 10008.
 namespace wing_rfc;

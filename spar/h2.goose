@@ -18,6 +18,11 @@
 //   |    Length (24)   | Type | Flags | R | Stream Identifier(31) |
 //   +------------------+------+-------+---+-----------------------+
 //
+// Usage:
+//   var h2 = H2Conn { role: Role.Server, .. };
+//   var consumed: i64 = 0;
+//   let eff = h2_step(h2, Input.Bytes { data: wire, eof: false }, consumed, out[..], now_ns);
+//
 // Non-goals: server push, RFC 7540 priorities, TLS, socket I/O.
 // ============================================================================
 namespace wing_spar;
@@ -26,6 +31,7 @@ import std;
 import core.math.arithmetic;
 import core.math.bits;
 import core.io.cursor;
+import core.time.airbrake;
 import .quill;
 import .effect;
 import .airbrake;
@@ -44,7 +50,6 @@ const H2_HEADER_ACCUM_CAP:     i64 = 16384;
 const H2_MAX_STREAM_ID:        u32 = 0x7FFFFFFF;
 const H2_FRAME_HEADER_LEN:     i64 = 9;
 const H2_PREFACE_LEN:          i64 = 24;
-const H2_PING_ACK_CAP:         u16 = 16;
 
 // RFC 9113 Section 7: Error Codes (stream-level codes absent from effect.goose).
 const H2_ERR_STREAM_CLOSED:  u32 = 0x05;
@@ -139,8 +144,7 @@ struct H2Conn {
     last_local_sid:     u32            = 0,
     cont_stream_id:     u32            = 0,
     cont_hdr_flags:     u8             = 0,
-    airbrake:           Airbrake       = Airbrake { .. },
-    ping_ack_budget:    u16            = 16,
+    airbrake:           core::Airbrake = core::Airbrake { .. },
     hdr_accum:          u8[..16384]    = [],
     scratch:            u8[..16384]    = [],
     quill:              Quill          = Quill { .. },
@@ -316,6 +320,15 @@ fn h2_send_rst(s: H2Conn&, sid: u32, code: u32, out: u8[:]) -> Effect {
     return Effect.Send { data: out[..n] };
 }
 
+// Defense(CVE-2025-8671 MadeYouReset): peer-triggered stream rejects share `rst_rule` with
+//   inbound RST_STREAM so forced server resets cannot bypass the Rapid Reset GCRA budget.
+fn h2_reject_stream(s: H2Conn&, sid: u32, code: u32, out: u8[:], now_ns: u64) -> Effect {
+    guard core::airbrake_check_rst(s.airbrake, SPAR_AIRBRAKE_POLICY, now_ns) else {
+        return h2_fail_conn(s, ProtoError.RapidReset, H2_ERR_ENHANCE_YOUR_CALM, out);
+    }
+    return h2_send_rst(s, sid, code, out);
+}
+
 checkfree inline fn h2_mark_end(st: H2Stream&, is_local: bool) {
     let other_closed = if is_local { H2StreamState.HalfClosedRemote } else {
         H2StreamState.HalfClosedLocal
@@ -324,10 +337,6 @@ checkfree inline fn h2_mark_end(st: H2Stream&, is_local: bool) {
         H2StreamState.HalfClosedRemote
     };
     st.state = if st.state == other_closed { H2StreamState.Closed } else { half_self };
-}
-
-inline fn h2_refill_ping_budget(s: H2Conn&) {
-    if s.ping_ack_budget < H2_PING_ACK_CAP { s.ping_ack_budget += 1; }
 }
 
 fn h2_handle_preface(
@@ -399,7 +408,13 @@ fn h2_apply_setting(s: H2Conn&, id: u16, val: u32) -> ProtoError {
     };
 }
 
-fn h2_handle_settings(s: H2Conn&, f: H2FrameHeader, payload: const u8[:], out: u8[:]) -> Effect {
+fn h2_handle_settings(
+    s:       H2Conn&,
+    f:       H2FrameHeader,
+    payload: const u8[:],
+    out:     u8[:],
+    now_ns:  u64,
+) -> Effect {
     guard f.stream_id == 0 else {
         return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
     }
@@ -411,6 +426,10 @@ fn h2_handle_settings(s: H2Conn&, f: H2FrameHeader, payload: const u8[:], out: u
             return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
         }
         return Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN };
+    }
+    // Defense(CVE-2019-9515 Settings Flood): GCRA cap on inbound non-ACK SETTINGS frames.
+    guard core::airbrake_check_settings(s.airbrake, SPAR_AIRBRAKE_POLICY, now_ns) else {
+        return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_ENHANCE_YOUR_CALM, out);
     }
     guard payload.len % 6 == 0 else {
         return h2_fail_conn(s, ProtoError.FrameSize, H2_ERR_FRAME_SIZE_ERROR, out);
@@ -441,6 +460,7 @@ fn h2_finish_headers(
     src:       const u8[:],
     hdr_flags: u8,
     out:       u8[:],
+    now_ns:    u64,
 ) -> Effect {
     let end_s = (hdr_flags & H2_FLAG_END_STREAM) != 0;
     let is_trailer = (hdr_flags & H2_HF_TRAILER) != 0;
@@ -451,28 +471,32 @@ fn h2_finish_headers(
     } else {
         HpackBlockKind.ResponseHeaders
     };
-    // RFC 9113 Section 8.1.3: Trailers omit pseudo-headers and reject disallowed fields while
-    //   still advancing `hpack_dec` so peer encoder state stays synchronized on stream errors.
+    // RFC 9113 Section 8.1: HTTP Message Framing - Trailers omit pseudo-headers and reject
+    //   disallowed fields while still advancing `hpack_dec` to stay synchronized on stream errors.
     let err = hpack_decode_block(
         s.hpack_dec, src, s.quill, s.scratch, H2_MAX_HEADER_LIST_SIZE, kind,
     );
     if err == ProtoError.CompressionError || err == ProtoError.HeadersTooLarge {
         return h2_fail_conn(s, err, proto_err_to_h2_code(err), out);
     }
-    guard err == ProtoError.None else { return h2_send_rst(s, sid, H2_ERR_PROTOCOL_ERROR, out); }
+    guard err == ProtoError.None else {
+        return h2_reject_stream(s, sid, H2_ERR_PROTOCOL_ERROR, out, now_ns);
+    }
     let idx = h2_find_stream(s, sid);
     guard idx >= 0 && idx < MAX_H2_STREAMS else {
-        return h2_send_rst(s, sid, H2_ERR_REFUSED_STREAM, out);
+        return h2_reject_stream(s, sid, H2_ERR_REFUSED_STREAM, out, now_ns);
     }
     let st .= s.streams[idx];
     if !is_trailer {
         if s.quill.cl_val >= 0 { st.cl_rem = s.quill.cl_val; }
-        if end_s && st.cl_rem > 0 { return h2_send_rst(s, sid, H2_ERR_PROTOCOL_ERROR, out); }
+        if end_s && st.cl_rem > 0 {
+            return h2_reject_stream(s, sid, H2_ERR_PROTOCOL_ERROR, out, now_ns);
+        }
         if s.quill.status_code < 100 || s.quill.status_code >= 200 { st.flags |= H2_SF_RECV_HEAD; }
     } else if st.cl_rem > 0 {
-        return h2_send_rst(s, sid, H2_ERR_PROTOCOL_ERROR, out);
+        return h2_reject_stream(s, sid, H2_ERR_PROTOCOL_ERROR, out, now_ns);
     }
-    h2_refill_ping_budget(s);
+    let _ = core::airbrake_note_empty(s.airbrake, false, SPAR_AIRBRAKE_POLICY.max_empty_streak);
     let view = quill_view(s.quill, "", s.scratch[..]);
     if is_trailer {
         return Effect.Deliver { ev: HttpEvent.Trailers { stream_id: sid, trailers: view } };
@@ -557,11 +581,11 @@ fn h2_handle_headers(
         if derr == ProtoError.CompressionError || derr == ProtoError.HeadersTooLarge {
             return h2_fail_conn(s, derr, proto_err_to_h2_code(derr), out);
         }
-        return h2_send_rst(s, f.stream_id, H2_ERR_REFUSED_STREAM, out);
+        return h2_reject_stream(s, f.stream_id, H2_ERR_REFUSED_STREAM, out, now_ns);
     }
     let hdr_flags = (if end_s { H2_FLAG_END_STREAM } else { 0 }) |
         (if is_trailer { H2_HF_TRAILER } else { 0 });
-    if end_h { return h2_finish_headers(s, f.stream_id, frag, hdr_flags, out); }
+    if end_h { return h2_finish_headers(s, f.stream_id, frag, hdr_flags, out, now_ns); }
     guard frag.len <= H2_HEADER_ACCUM_CAP else {
         return h2_fail_conn(s, ProtoError.HeadersTooLarge, H2_ERR_ENHANCE_YOUR_CALM, out);
     }
@@ -569,7 +593,9 @@ fn h2_handle_headers(
     if frag.len > 0 { s.hdr_accum.append(frag); }
     s.cont_stream_id = f.stream_id;
     s.cont_hdr_flags = hdr_flags;
-    let deadline = airbrake_arm_header(s.airbrake, now_ns, AIRBRAKE_HEADER_TIMEOUT_NS);
+    let deadline = core::airbrake_arm_header(
+        s.airbrake, now_ns, SPAR_AIRBRAKE_POLICY.header_timeout_ns,
+    );
     return Effect.Timer { deadline_ns: deadline };
 }
 
@@ -578,13 +604,14 @@ fn h2_handle_continuation(
     f:       H2FrameHeader,
     payload: const u8[:],
     out:     u8[:],
+    now_ns:  u64,
 ) -> Effect {
     // RFC 9113 Section 6.10: CONTINUATION MUST follow an open HEADERS block on the same stream.
     guard s.cont_stream_id != 0 && f.stream_id == s.cont_stream_id else {
         return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
     }
     // Defense(CONTINUATION Flood): cap consecutive CONTINUATION frames per header block.
-    guard airbrake_note_cont(s.airbrake) else {
+    guard core::airbrake_note_cont(s.airbrake, SPAR_AIRBRAKE_POLICY.max_cont_frames) else {
         return h2_fail_conn(s, ProtoError.ContinuationFlood, H2_ERR_ENHANCE_YOUR_CALM, out);
     }
     guard payload.len <= H2_HEADER_ACCUM_CAP - s.hdr_accum.len else {
@@ -598,8 +625,8 @@ fn h2_handle_continuation(
     let hdr_flags = s.cont_hdr_flags;
     s.cont_stream_id = 0;
     s.cont_hdr_flags = 0;
-    airbrake_disarm_header(s.airbrake);
-    let eff = h2_finish_headers(s, sid, s.hdr_accum[..], hdr_flags, out);
+    core::airbrake_disarm_header(s.airbrake);
+    let eff = h2_finish_headers(s, sid, s.hdr_accum[..], hdr_flags, out, now_ns);
     s.hdr_accum.clear();
     return eff;
 }
@@ -616,7 +643,13 @@ fn h2_refund_conn_window(s: H2Conn&, out: u8[:]) -> Effect {
     return Effect.Send { data: out[..n] };
 }
 
-fn h2_handle_data(s: H2Conn&, f: H2FrameHeader, payload: const u8[:], out: u8[:]) -> Effect {
+fn h2_handle_data(
+    s:       H2Conn&,
+    f:       H2FrameHeader,
+    payload: const u8[:],
+    out:     u8[:],
+    now_ns:  u64,
+) -> Effect {
     guard f.stream_id != 0 && !h2_is_idle_stream(s, f.stream_id) else {
         return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
     }
@@ -638,6 +671,19 @@ fn h2_handle_data(s: H2Conn&, f: H2FrameHeader, payload: const u8[:], out: u8[:]
         }
         app = payload[1..app_end];
     }
+    let end_s = (f.flags & H2_FLAG_END_STREAM) != 0;
+    // Defense(CVE-2019-9518 Empty Frames): cap consecutive empty non-FIN DATA frames.
+    let is_empty = app.len == 0 && !end_s;
+    let max_emp = SPAR_AIRBRAKE_POLICY.max_empty_streak;
+    guard core::airbrake_note_empty(s.airbrake, is_empty, max_emp) else {
+        return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_ENHANCE_YOUR_CALM, out);
+    }
+    // Defense(Tiny-DATA Flood): GCRA cap on non-FIN DATA frames smaller than threshold.
+    guard core::airbrake_check_tiny_data(
+        s.airbrake, SPAR_AIRBRAKE_POLICY, app.len as! u32, end_s, now_ns,
+    ) else {
+        return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_ENHANCE_YOUR_CALM, out);
+    }
     let idx = h2_find_stream(s, f.stream_id);
     let local_rst = idx >= 0 && idx < MAX_H2_STREAMS &&
         s.streams[idx].state == H2StreamState.Closed &&
@@ -648,25 +694,23 @@ fn h2_handle_data(s: H2Conn&, f: H2FrameHeader, payload: const u8[:], out: u8[:]
     }
     let st .= s.streams[idx];
     guard st.state == H2StreamState.Open || st.state == H2StreamState.HalfClosedLocal else {
-        return h2_send_rst(s, f.stream_id, H2_ERR_STREAM_CLOSED, out);
+        return h2_reject_stream(s, f.stream_id, H2_ERR_STREAM_CLOSED, out, now_ns);
     }
     guard frame_len <= st.recv_win else {
-        return h2_send_rst(s, f.stream_id, H2_ERR_FLOW_CONTROL_ERROR, out);
+        return h2_reject_stream(s, f.stream_id, H2_ERR_FLOW_CONTROL_ERROR, out, now_ns);
     }
     st.recv_win = core::sub_sat_i64(st.recv_win, frame_len);
     st.recv_consumed = core::add_sat_i64(st.recv_consumed, frame_len);
-    let end_s = (f.flags & H2_FLAG_END_STREAM) != 0;
     if st.cl_rem >= 0 {
         guard app.len <= st.cl_rem else {
-            return h2_send_rst(s, f.stream_id, H2_ERR_PROTOCOL_ERROR, out);
+            return h2_reject_stream(s, f.stream_id, H2_ERR_PROTOCOL_ERROR, out, now_ns);
         }
         st.cl_rem = core::sub_sat_i64(st.cl_rem, app.len);
         if end_s && st.cl_rem != 0 {
-            return h2_send_rst(s, f.stream_id, H2_ERR_PROTOCOL_ERROR, out);
+            return h2_reject_stream(s, f.stream_id, H2_ERR_PROTOCOL_ERROR, out, now_ns);
         }
     }
     if end_s { h2_mark_end(st, false); }
-    if app.len > 0 { h2_refill_ping_budget(s); }
     return Effect.Deliver {
         ev: HttpEvent.Data { stream_id: f.stream_id, chunk: app, end_stream: end_s },
     };
@@ -685,8 +729,8 @@ fn h2_handle_rst(
     guard payload.len == 4 else {
         return h2_fail_conn(s, ProtoError.FrameSize, H2_ERR_FRAME_SIZE_ERROR, out);
     }
-    // Defense(CVE-2023-44487 Rapid Reset): sliding 1s cap on inbound RST_STREAM frames.
-    guard airbrake_check_reset(s.airbrake, now_ns) else {
+    // Defense(CVE-2023-44487 Rapid Reset): continuous GCRA cap on inbound RST_STREAM frames.
+    guard core::airbrake_check_rst(s.airbrake, SPAR_AIRBRAKE_POLICY, now_ns) else {
         return h2_fail_conn(s, ProtoError.RapidReset, H2_ERR_ENHANCE_YOUR_CALM, out);
     }
     guard !h2_is_idle_stream(s, f.stream_id) else {
@@ -707,6 +751,7 @@ fn h2_handle_window_update(
     f:       H2FrameHeader,
     payload: const u8[:],
     out:     u8[:],
+    now_ns:  u64,
 ) -> Effect {
     guard payload.len == 4 else {
         return h2_fail_conn(s, ProtoError.FrameSize, H2_ERR_FRAME_SIZE_ERROR, out);
@@ -725,19 +770,27 @@ fn h2_handle_window_update(
     guard !h2_is_idle_stream(s, f.stream_id) else {
         return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
     }
-    guard inc > 0 else { return h2_send_rst(s, f.stream_id, H2_ERR_PROTOCOL_ERROR, out); }
+    guard inc > 0 else {
+        return h2_reject_stream(s, f.stream_id, H2_ERR_PROTOCOL_ERROR, out, now_ns);
+    }
     let idx = h2_find_stream(s, f.stream_id);
     if idx < 0 || idx >= MAX_H2_STREAMS || s.streams[idx].state == H2StreamState.Closed {
         return Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN };
     }
     if s.streams[idx].send_win > 0 && inc > H2_MAX_WINDOW - s.streams[idx].send_win {
-        return h2_send_rst(s, f.stream_id, H2_ERR_FLOW_CONTROL_ERROR, out);
+        return h2_reject_stream(s, f.stream_id, H2_ERR_FLOW_CONTROL_ERROR, out, now_ns);
     }
     s.streams[idx].send_win = core::add_sat_i64(s.streams[idx].send_win, inc);
     return Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN };
 }
 
-fn h2_handle_ping(s: H2Conn&, f: H2FrameHeader, payload: const u8[:], out: u8[:]) -> Effect {
+fn h2_handle_ping(
+    s:       H2Conn&,
+    f:       H2FrameHeader,
+    payload: const u8[:],
+    out:     u8[:],
+    now_ns:  u64,
+) -> Effect {
     guard f.stream_id == 0 else {
         return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
     }
@@ -747,8 +800,8 @@ fn h2_handle_ping(s: H2Conn&, f: H2FrameHeader, payload: const u8[:], out: u8[:]
     if (f.flags & H2_FLAG_ACK) != 0 {
         return Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN };
     }
-    // Defense(CVE-2019-9512 Ping Flood): bounded PING ACK budget refilled by useful traffic.
-    guard s.ping_ack_budget > 0 else {
+    // Defense(CVE-2019-9512 Ping Flood): GCRA rate/burst cap on inbound non-ACK PING frames.
+    guard core::airbrake_check_ping(s.airbrake, SPAR_AIRBRAKE_POLICY, now_ns) else {
         return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_ENHANCE_YOUR_CALM, out);
     }
     let total = H2_FRAME_HEADER_LEN + 8;
@@ -756,8 +809,27 @@ fn h2_handle_ping(s: H2Conn&, f: H2FrameHeader, payload: const u8[:], out: u8[:]
         return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
     }
     out[H2_FRAME_HEADER_LEN..total].copy_from(payload);
-    s.ping_ack_budget -= 1;
     return Effect.Send { data: out[..total] };
+}
+
+fn h2_handle_priority(
+    s:       H2Conn&,
+    f:       H2FrameHeader,
+    payload: const u8[:],
+    out:     u8[:],
+    now_ns:  u64,
+) -> Effect {
+    guard f.stream_id != 0 else {
+        return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
+    }
+    guard payload.len == 5 else {
+        return h2_fail_conn(s, ProtoError.FrameSize, H2_ERR_FRAME_SIZE_ERROR, out);
+    }
+    // Defense(PRIORITY Flood): GCRA rate/burst cap on inbound PRIORITY frames.
+    guard core::airbrake_check_prio_update(s.airbrake, SPAR_AIRBRAKE_POLICY, now_ns) else {
+        return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_ENHANCE_YOUR_CALM, out);
+    }
+    return Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN };
 }
 
 fn h2_handle_goaway(s: H2Conn&, f: H2FrameHeader, payload: const u8[:], out: u8[:]) -> Effect {
@@ -818,22 +890,15 @@ fn h2_handle_bytes(
     }
     let payload = data[H2_FRAME_HEADER_LEN..total];
     let eff: Effect = match f.ftype {
-        H2_FRAME_DATA => h2_handle_data(s, f, payload, out),
+        H2_FRAME_DATA => h2_handle_data(s, f, payload, out, now_ns),
         H2_FRAME_HEADERS => h2_handle_headers(s, f, payload, out, now_ns),
-        H2_FRAME_CONTINUATION => h2_handle_continuation(s, f, payload, out),
-        H2_FRAME_SETTINGS => h2_handle_settings(s, f, payload, out),
+        H2_FRAME_CONTINUATION => h2_handle_continuation(s, f, payload, out, now_ns),
+        H2_FRAME_SETTINGS => h2_handle_settings(s, f, payload, out, now_ns),
         H2_FRAME_RST_STREAM => h2_handle_rst(s, f, payload, out, now_ns),
-        H2_FRAME_WINDOW_UPDATE => h2_handle_window_update(s, f, payload, out),
-        H2_FRAME_PING => h2_handle_ping(s, f, payload, out),
+        H2_FRAME_WINDOW_UPDATE => h2_handle_window_update(s, f, payload, out, now_ns),
+        H2_FRAME_PING => h2_handle_ping(s, f, payload, out, now_ns),
         H2_FRAME_GOAWAY => h2_handle_goaway(s, f, payload, out),
-        H2_FRAME_PRIORITY => {
-            let prio_eff: Effect = if f.stream_id == 0 {
-                h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out)
-            } else if payload.len != 5 {
-                h2_fail_conn(s, ProtoError.FrameSize, H2_ERR_FRAME_SIZE_ERROR, out)
-            } else { Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN } };
-            prio_eff
-        },
+        H2_FRAME_PRIORITY => h2_handle_priority(s, f, payload, out, now_ns),
         H2_FRAME_PUSH_PROMISE => {
             h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out)
         },
@@ -1025,8 +1090,7 @@ fn h2_flush_pending(s: H2Conn&, out: u8[:]) -> Effect {
 }
 
 fn h2_handle_tick(s: H2Conn&, now_ns: u64, out: u8[:]) -> Effect {
-    airbrake_advance_rst_window(s.airbrake, now_ns);
-    if s.cont_stream_id != 0 && airbrake_header_expired(s.airbrake, now_ns) {
+    if s.cont_stream_id != 0 && core::airbrake_header_expired(s.airbrake, now_ns) {
         return h2_fail_conn(s, ProtoError.Timeout, H2_ERR_SETTINGS_TIMEOUT, out);
     }
     return Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN };

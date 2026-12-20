@@ -48,7 +48,7 @@ struct Config {
     roots:               u8[..128][..16] = [],
     include:             u8[..128][..32] = [],
     exclude:             u8[..128][..32] = [],
-    functions:           u8[..128][..32] = [],
+    functions:           u8[..128][..64] = [],
     max_inline_depth:    i32             = 3,
     inline_max_nodes:    i32             = 24,
     max_fsm_rows:        i32             = 128,
@@ -121,6 +121,12 @@ fn default_config() -> Config {
     push_bounded_str(cfg.functions, "unescape_*");
     push_bounded_str(cfg.functions, "sanitize_*");
     push_bounded_str(cfg.functions, "resolve_*");
+    push_bounded_str(cfg.functions, "step_*");
+    push_bounded_str(cfg.functions, "*_step");
+    push_bounded_str(cfg.functions, "*_step_*");
+    push_bounded_str(cfg.functions, "*_transition");
+    push_bounded_str(cfg.functions, "*_transition_*");
+    push_bounded_str(cfg.functions, "*_fsm*");
     push_bounded_short(cfg.formats, "sm.md");
     push_bounded_short(cfg.formats, "json");
     copy_bounded_str(cfg.out_dir, "out/spec");

@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Compact Zero-Copy HTTP/1.1 Router ===
+//
+// Module map:
+//   raw_path -> canonicalize_path (RFC 3986 Section 5.2.4)
+//   Router (RouteEntry[..64]) -> add_route -> match_route -> RouteMatch
+//   precedence: static (3) > param (2) > wildcard (1); HEAD -> GET fallback
+//
+// Usage:
+//   var router = wing_h1::Router { .. };
+//   let _ = wing_h1::add_route(router, "GET", "/users/:id", 1);
+//   var params = wing_h1::RouteParams { .. };
+//   var canon: u8[..128] = [];
+//   let m = wing_h1::match_route(router, "GET", "/users/42", params, canon);
+
 // Compact (~11 KB) zero-copy HTTP/1.1 router supporting static, parameterized, and wildcard routes.
 // Insertion-order independent precedence (static > param > wildcard) with automatic HEAD->GET fallback.
 namespace wing_h1;

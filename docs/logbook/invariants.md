@@ -5,56 +5,72 @@ Do not edit manually.
 
 ## Determinism
 
-- [spar/tunnel.goose:70](../../spar/tunnel.goose#L70) (`Tunnel`):
+- [spar/tunnel.goose:73](../../spar/tunnel.goose#L73) (`Tunnel`):
   all randomness derives from `rng` (WyRand) and all timing derives from
   `now_ns`; zero globals or OS clocks are touched.
 
+## GCRA Burst
+
+- [core/time/gcra.goose:29](../../core/time/gcra.goose#L29) (`GcraRule`):
+  max_cells = max_burst + 1, so set max_burst = N - 1 to allow exactly N
+  instantaneous events (e.g. rate = 100, burst = 99 permits 100, then paces 1
+  per 10 ms).
+- [spar/airbrake.goose:45](../../spar/airbrake.goose#L45) (`SPAR_AIRBRAKE_POLICY`):
+  literals precompute `new_gcra_rule(rate, burst)` so `SPAR_AIRBRAKE_POLICY`
+  stays pure compile-time const without calling extern `mulhi_u64` during init.
+
 ## HPACK Dynamic Table
 
-- [spar/hpack.goose:57](../../spar/hpack.goose#L57) (`HpackDynTable`):
+- [spar/hpack.goose:61](../../spar/hpack.goose#L61) (`HpackDynTable`):
   count <= 128, head < 128, write_pos <= 4096, used_bytes <= current_max <=
   max_allowed <= 4096; count == 0 implies head, write_pos, and used_bytes are
   all 0. size_upd_pend implies min_pending <= max_allowed <= 4096.
 
 ## Lifetime
 
-- [spar/effect.goose:88](../../spar/effect.goose#L88) (`Input`):
+- [spar/effect.goose:71](../../spar/effect.goose#L71) (`Input`):
   `Bytes.data`, `SendData.data`, and `SendHead.view` must remain valid for the
   duration of a single `step()` call. `out: u8[:]` is caller-owned scratch
   written only up to `Effect.Send.data.len`.
-- [spar/effect.goose:101](../../spar/effect.goose#L101) (`HttpEvent`):
+- [spar/effect.goose:84](../../spar/effect.goose#L84) (`HttpEvent`):
   Slices inside `HttpEvent` (`head`, `chunk`, `trailers`) borrow `input.data` or
   codec-internal `quill.entries`/`scratch` and expire on the next `step()` call
   on that codec; consume or transcode immediately.
-- [spar/h1.goose:62](../../spar/h1.goose#L62) (`H1Conn`):
+- [spar/h1.goose:68](../../spar/h1.goose#L68) (`H1Conn`):
   Delivered QuillView slices borrow caller input.data and s.quill.entries; both
   expire on the next h1_step() call on the same H1Conn.
-- [spar/h2.goose:126](../../spar/h2.goose#L126) (`H2Conn`):
+- [spar/h2.goose:131](../../spar/h2.goose#L131) (`H2Conn`):
   `H2Conn` owns fixed-size stream slots, HPACK tables, `hdr_accum`, `quill`, and
   `scratch`. Delivered `QuillView` slices expire on the next `h2_step()` call on
   this connection.
-- [spar/proxy.goose:63](../../spar/proxy.goose#L63) (`ProxyBridge`):
+- [spar/proxy.goose:68](../../spar/proxy.goose#L68) (`ProxyBridge`):
   `ProxyBridge` owns `h2` (Server), `h1` (Client), and the FIFO stream-ID queue.
   Delivered `QuillView` slices never escape the step call.
-- [spar/quill.goose:141](../../spar/quill.goose#L141) (`QuillView`):
+- [spar/quill.goose:166](../../spar/quill.goose#L166) (`QuillView`):
   wire, scratch, and entries slices borrow caller/codec storage and remain valid
   only until the next step() call or quill_reset() on that codec.
 
+## No Window Edge
+
+- [core/time/airbrake.goose:44](../../core/time/airbrake.goose#L44) (`Airbrake`):
+  All flood checks use continuous GCRA TATs rather than tumbling counters,
+  preventing 2x burst spikes across second boundaries.
+
 ## RFC 7541 Section 4.4
 
-- [spar/hpack.goose:212](../../spar/hpack.goose#L212):
+- [spar/hpack.goose:216](../../spar/hpack.goose#L216):
   An entry larger than current_max empties the table instead of failing, keeping
   encoder and decoder indices aligned.
 
 ## RFC 7541 Section 4.4 / 6.2.1
 
-- [spar/hpack.goose:941](../../spar/hpack.goose#L941):
+- [spar/hpack.goose:945](../../spar/hpack.goose#L945):
   Insert right after emitting 01xxxxxx so later fields in the same block resolve
   shifted or evicted dynamic table indices identically.
 
 ## RFC 9113 Section 6.9.1
 
-- [spar/h2.goose:624](../../spar/h2.goose#L624):
+- [spar/h2.goose:657](../../spar/h2.goose#L657):
   Flow control counts full DATA payload incl. padding.
 
 ## async-conn-close-gate
@@ -136,20 +152,20 @@ Do not edit manually.
 
 ## grpc-deadline-pre-dispatch
 
-- [grpc/server_dispatch_internal.goose:1968](../../grpc/server_dispatch_internal.goose#L1968) (`step_ready_mux_streams_fn`):
+- [grpc/server_dispatch_internal.goose:1983](../../grpc/server_dispatch_internal.goose#L1983) (`step_ready_mux_streams_fn`):
   Checks slot.ctx.is_deadline_exceeded(now_ns) before invoking any bidi,
   built-in, or unary handler (mirrored in step_ready_mux_streams_stage).
 
 ## grpc-h2-pseudo-rules
 
-- [grpc/server_dispatch_internal.goose:1391](../../grpc/server_dispatch_internal.goose#L1391) (`finish_mux_header_block`):
+- [grpc/server_dispatch_internal.goose:1406](../../grpc/server_dispatch_internal.goose#L1406) (`finish_mux_header_block`):
   Trailing blocks forbid :method and :path. Initial blocks require :method,
   :scheme (http or https), and :path, and forbid :status and :protocol; any
   violation sends GOAWAY(PROTOCOL_ERROR).
 
 ## grpc-lpm-truncation
 
-- [grpc/server_dispatch_internal.goose:1762](../../grpc/server_dispatch_internal.goose#L1762) (`finalize_mux_bidi_turn`):
+- [grpc/server_dispatch_internal.goose:1777](../../grpc/server_dispatch_internal.goose#L1777) (`finalize_mux_bidi_turn`):
   When END_STREAM arrives with no complete LPM message and unread bytes remain
   (mux_slot_rx_len > 0), ends the stream with InvalidArgument instead of
   dropping the trailing fragment.
@@ -176,11 +192,11 @@ Do not edit manually.
 
 ## h2-conn-wu-refund
 
-- [grpc/server_dispatch_internal.goose:1495](../../grpc/server_dispatch_internal.goose#L1495) (`fail_mux_data_overflow`):
+- [grpc/server_dispatch_internal.goose:1510](../../grpc/server_dispatch_internal.goose#L1510) (`fail_mux_data_overflow`):
   Adds hdr.length to mux.pending_conn_wu and flushes before failing an
   overflowed stream. Emits RST_STREAM(CANCEL) if END_STREAM has not arrived and
   the slot closed immediately, keeping the connection receive window accurate.
-- [grpc/server_dispatch_internal.goose:1518](../../grpc/server_dispatch_internal.goose#L1518) (`handle_mux_data_frame`):
+- [grpc/server_dispatch_internal.goose:1533](../../grpc/server_dispatch_internal.goose#L1533) (`handle_mux_data_frame`):
   Refunds hdr.length to mux.pending_conn_wu and flushes on every non-fatal
   dropped DATA path (H2_ERR_STREAM_CLOSED, missing slot, stream overflow) and on
   normal ingest. Stream-level pending_wu is skipped once END_STREAM is set (RFC
@@ -237,7 +253,7 @@ Do not edit manually.
 
 ## h2-preface-strip
 
-- [grpc/server_dispatch_internal.goose:2111](../../grpc/server_dispatch_internal.goose#L2111) (`serve_h2_mux_transport_fn`):
+- [grpc/server_dispatch_internal.goose:2126](../../grpc/server_dispatch_internal.goose#L2126) (`serve_h2_mux_transport_fn`):
   Strips the 24-byte client connection preface from initial_buf before queuing
   frames and skips the 50 ms recv_slice wait whenever
   mux_has_pending_bidi_messages is true (mirrored in
@@ -354,6 +370,18 @@ Do not edit manually.
 - [core/compress/deflate.goose:2936](../../core/compress/deflate.goose#L2936) (`DEFLATE_MAX_LZ77_BLOCK_BYTES`):
   Bounds single-block LZ77/Huffman emission to 16 MiB so `i32` frequencies
   (`lit_count`/`dist_count` < 2^31) never wrap and token scratch stays bounded.
+
+## molt-non-zero-gen-u16
+
+- [core/io/molt.goose:75](../../core/io/molt.goose#L75) (`molt_next_gen_u16`):
+  Wraps 65535 -> 1 so 0 never identifies a live slot or late kernel completion
+  across SoA link tables and parked wake tokens.
+
+## nest-arena-local
+
+- [core/io/nest.goose:67](../../core/io/nest.goose#L67) (`NestArena`):
+  Caller-owned local container only; never place a `root struct` in globals
+  because `thread_fn` forbids copying root structs across threads.
 
 ## non-zero-link-gen
 

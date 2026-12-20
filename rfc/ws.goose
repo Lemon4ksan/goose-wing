@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === WebSocket Framing Constants & Validators (RFC 6455, RFC 7692) ===
+//
+// Module map:
+//   WS_OPCODE_* / WS_FIN_BIT / WS_MASK_BIT -> frame header bitmasks
+//   WS_STATUS_* / WS_HANDSHAKE_GUID        -> close codes and accept GUID
+//   is_ws_control_opcode / is_valid_ws_opcode / is_valid_ws_close_code
+//
+// Usage:
+//   let ctrl = wing_rfc::is_ws_control_opcode(wing_rfc::WS_OPCODE_PING);
+//   let ok = wing_rfc::is_valid_ws_close_code(wing_rfc::WS_STATUS_NORMAL);
+
 // WebSocket (RFC 6455 & RFC 8441) wire framing constants and status validators.
 namespace wing_rfc;
 

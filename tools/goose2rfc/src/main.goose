@@ -20,6 +20,12 @@ import sema.fsm;
 import emit.md_ste;
 import emit.json;
 
+enum StrictFlag {
+    Unset,
+    On,
+    Off,
+}
+
 struct CliOptions {
     cmd:           u8[..16]        = [],
     config_path:   u8[..256]       = [],
@@ -29,7 +35,7 @@ struct CliOptions {
     out_path:      u8[..256]       = [],
     diag_mode:     u8[..16]        = [],
     depth_arg:     i32             = -1,
-    has_strict:    bool            = false,
+    strict_flag:   StrictFlag      = StrictFlag.Unset,
     targets:       u8[..256][..16] = [],
 }
 
@@ -95,7 +101,11 @@ fn step_cli_arg(
         return true;
     }
     if a == "--strict" {
-        opts.has_strict = true;
+        opts.strict_flag = StrictFlag.On;
+        return true;
+    }
+    if a == "--no-strict" {
+        opts.strict_flag = StrictFlag.Off;
         return true;
     }
     if a.len > 0 && a[0] == '-' {
@@ -163,8 +173,12 @@ fn apply_cli_overrides(opts: const CliOptions&, cfg: Config&) -> bool {
         cfg.formats.clear();
         push_bounded_short(cfg.formats, opts.format_arg[..]);
     }
-    if opts.has_strict {
+    if opts.strict_flag == StrictFlag.On {
         cfg.strict = true;
+    } else if opts.strict_flag == StrictFlag.Off {
+        cfg.strict = false;
+    } else if opts.cmd[..] == "compile" && opts.config_path.len == 0 && opts.targets.len > 0 {
+        cfg.strict = false;
     }
     return true;
 }
@@ -267,9 +281,9 @@ fn emit_check_ast_items(db: const CompilerDb&, intrinsics: const IntrinsicTable&
 
 fn format_dirty_violation(db: const CompilerDb&, eff: ParamEffect, diag_mode: const u8[:], out: u8[>..]&) {
     if diag_mode == "json" {
-        out.append("{\"rule\":\"dirty-exposed\",\"message\":\"");
-        out.append(text_of(db, eff.mechanism_text));
-        out.append("\"}\n");
+        out.append("{\"rule\":\"dirty-exposed\",\"message\":");
+        json_quote_str(out, text_of(db, eff.mechanism_text));
+        out.append("}\n");
         return;
     }
     out.append(file_path_of(db, eff.span.file_id));
@@ -413,7 +427,10 @@ fn run_pipeline(
 
     guard emit_compile_outputs(db, cfg, templates, opts) else { return 2; }
     let strict_v = count_strict_violations(db, opts.diag_mode[..], diag_out);
-    return if opts.has_strict && strict_v > 0 { 1 } else { 0 };
+    if cfg.strict && diag_out.len > 0 {
+        write_stderr(diag_out[..]);
+    }
+    return if cfg.strict && strict_v > 0 { 1 } else { 0 };
 }
 
 fn load_intrinsics_for_config(

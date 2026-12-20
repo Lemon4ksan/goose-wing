@@ -77,6 +77,73 @@ Source: [core/crypto/blake3.goose:7](../../core/crypto/blake3.goose#L7)
 ============================================================================
 ```
 
+## core/io/molt.goose
+
+Source: [core/io/molt.goose:4](../../core/io/molt.goose#L4)
+
+```text
+============================================================================
+Molt Quarantine & In-Flight Operation Gate (core/io/molt.goose)
+----------------------------------------------------------------------------
+  Free --(molt_arm)--> Live --(molt_begin_drain, pending > 0)--> Draining
+   ^                    |                                           |
+   |          (drain, pending == 0)                   (last finish_op / bit)
+   |                    v                                           v
+   `--(molt_reclaim)-- Ready <--------------------------------------'
+        (gen = next)
+
+Invariant(molt-quarantine):
+  * `generation` stays non-zero across all states (wraps U64_MAX -> 1, U16_MAX -> 1)
+    and advances on reclaim so stale handles and late CQEs fail even while Free.
+  * New ops and op bits are accepted only while Live; Draining rejects admission
+    immediately and waits until both `inflight_ops == 0` and `ops_mask == 0`.
+  * `ops_mask` packs mutually exclusive backend flags (RIO rx_inflight / io_uring
+    rx_armed share bit 0) plus NOTIF, PBUF, ACCEPT, POLL, CONNECT, and TLS into 1 byte.
+
+Usage:
+  var m = core::MoltSlot { .. };
+  let gen, ok = core::molt_arm(m);
+  let _ = core::molt_begin_op(m); let _ = core::molt_begin_drain(m);
+  let _ = core::molt_finish_op(m); let _ = core::molt_reclaim(m);
+
+Non-goals: slot storage, locks, destructors, global counters, crypto imports.
+============================================================================
+```
+
+## core/io/nest.goose
+
+Source: [core/io/nest.goose:4](../../core/io/nest.goose#L4)
+
+```text
+============================================================================
+Nest O(1) Intrusive Generational Pool (core/io/nest.goose)
+----------------------------------------------------------------------------
+  NestSlot<T>[:] + NestFreeState (lazy hw_mark / O(1) free_head stack)
+    -> nest_acquire / nest_arena_acquire -> NestHandle(slot_idx, generation)
+    -> nest_lookup / nest_begin_op{,_bit} / nest_begin_drain
+    -> nest_finish_op{,_bit} -> nest_reclaim{,_with<T, F>} -> free_head
+
+  next_idx dual use (disjoint by phase):
+    Free  -> singly-linked intrusive freelist rooted at NestFreeState.free_head
+    Live/Draining/Ready -> -1 (detached), -2 (FIFO tail), >= 0 (FIFO next node)
+
+Invariant(nest-aba-safety):
+  * Every handle op verifies `h.generation != 0`, bounds on `h.slot_idx`, and
+    `slot.molt.generation == h.generation` before touching slot state.
+  * Reclaim runs `molt_reclaim` (advancing `slot.molt.generation`) and rejects
+    slots whose `next_idx != -1` (including queued FIFO tails marked `-2`),
+    then runs `F(&slot.value)` or `default<T>()` before pushing onto `free_head`.
+
+Usage:
+  var slots = [core::NestSlot<i64> { .. }; 16];
+  var fs = core::NestFreeState { .. };
+  let h, ok = core::nest_acquire(slots[..], fs, 42);
+  let _ = core::nest_begin_drain(slots[..], h); let _ = core::nest_reclaim(slots[..], fs, h);
+
+Non-goals: locking, crypto imports, global `root struct` instances.
+============================================================================
+```
+
 ## core/url/nfc.goose
 
 Source: [core/url/nfc.goose:6](../../core/url/nfc.goose#L6)
@@ -132,6 +199,21 @@ grpc/server_dispatch_internal.goose - gRPC / Connect / gRPC-Web Dispatch
   GrpcH2MuxState owns per-conn slabs (rx_slabs, tx_slabs, 32 KiB each,
   GRPC_H2_MAX_CONN_RX_BYTES = 16 MiB) with zero global mutable state.
 
+=========================================================================
+```
+
+## http/contract.goose
+
+Source: [http/contract.goose:6](../../http/contract.goose#L6)
+
+```text
+=========================================================================
+Endpoint Contract Flow (shared across http, server, and client)
+
+  endpoint / query_endpoint / body_endpoint
+    -> EndpointSpec<Params, Query, ReqBody, ResBody>
+         +-> server/app.goose: handle_{empty,json,query}, {empty,query,json}_route
+         +-> client/contract.goose: build_contract_request, call_{endpoint,get,query,body}
 =========================================================================
 ```
 
@@ -323,7 +405,7 @@ AsyncHttpConn / ParkedHttpRequest 4-Tuple Identity and Wake Ownership
 
 ## spar/effect.goose
 
-Source: [spar/effect.goose:9](../../spar/effect.goose#L9)
+Source: [spar/effect.goose:13](../../spar/effect.goose#L13)
 
 ```text
 =========================================================================
@@ -402,13 +484,18 @@ Frame header layout (RFC 9113 Section 4.1, 9 bytes big-endian):
   |    Length (24)   | Type | Flags | R | Stream Identifier(31) |
   +------------------+------+-------+---+-----------------------+
 
+Usage:
+  var h2 = H2Conn { role: Role.Server, .. };
+  var consumed: i64 = 0;
+  let eff = h2_step(h2, Input.Bytes { data: wire, eof: false }, consumed, out[..], now_ns);
+
 Non-goals: server push, RFC 7540 priorities, TLS, socket I/O.
 ============================================================================
 ```
 
 ## spar/proxy.goose
 
-Source: [spar/proxy.goose:12](../../spar/proxy.goose#L12)
+Source: [spar/proxy.goose:17](../../spar/proxy.goose#L17)
 
 ```text
 ============================================================================
@@ -432,7 +519,7 @@ Zero-Copy QuillView Bridge (single call frame, zero header byte buffering)
 
 ## spar/quill.goose
 
-Source: [spar/quill.goose:7](../../spar/quill.goose#L7)
+Source: [spar/quill.goose:12](../../spar/quill.goose#L12)
 
 ```text
 ============================================================================
@@ -454,7 +541,7 @@ Quill Zero-Copy Offset Layout
 
 ## spar/tunnel.goose
 
-Source: [spar/tunnel.goose:9](../../spar/tunnel.goose#L9)
+Source: [spar/tunnel.goose:12](../../spar/tunnel.goose#L12)
 
 ```text
 ============================================================================

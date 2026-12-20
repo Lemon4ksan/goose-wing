@@ -1,7 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Internal helpers for p0f v3 TCP SYN fingerprint parsing, formatting, and matching.
+// === p0f v3 Internal Helpers ===
+//
+// Colon-field parser, quirk lookup table, formatter, and matcher helpers consumed by
+// fingerprint/p0f.goose.
+//
+// Field order (8 colon-separated fields):
+//   ver : ittl : olen : mss : wsize,scale : olayout : quirks : pclass
+//   header fields 0..3 -> parse_p0f_header_fields
+//   field 4..6         -> parse_p0f_window / _options_field / _quirks_field
+//
+// Usage:
+//   var colons: i64[..8] = [];
+//   let ok = fingerprint_internal::parse_p0f_colons(raw, colons);
+//   let matched = fingerprint_internal::match_p0f_ttl(actual, target);
 namespace wing_fingerprint_internal;
 
 import std;

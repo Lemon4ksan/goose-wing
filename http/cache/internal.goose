@@ -737,7 +737,7 @@ fn compute_expires_lifetime(resp_headers: const http::HeaderMap&, ref_sec: i64) 
         if ok_d { base_sec = core::unix(d_time); }
     }
 
-    let diff = core::unix(exp_time) - base_sec;
+    let diff = core::sub_sat_i64(core::unix(exp_time), base_sec);
     return max(0, diff), true;
 }
 
@@ -762,10 +762,10 @@ fn compute_last_modified_heuristic(
         if ok_d { base_sec = core::unix(d_time); }
     }
 
-    let delta = base_sec - core::unix(lm_time);
+    let delta = core::sub_sat_i64(base_sec, core::unix(lm_time));
     guard delta > 0 else { return 0; }
 
-    let heuristic = (delta * heuristic_fraction) / 100;
+    let heuristic = core::mul_sat_i64(delta, heuristic_fraction) / 100;
     return max(0, heuristic);
 }
 
@@ -782,7 +782,7 @@ fn evaluate_stale_allowance(
     guard !http::is_max_stale_blocked(resp_cc, policy) else { return false; }
     guard current_age >= lifetime else { return false; }
 
-    let stale_sec = current_age - lifetime;
+    let stale_sec = core::sub_sat_i64(current_age, lifetime);
 
     // 1. Client max-stale (RFC 9111 Section 5.2.1: Request Directives - Client max-stale directive)
     if http::has_max_stale(req_cc) {
@@ -812,7 +812,7 @@ fn evaluate_stale_if_error(
 ) -> bool {
     guard !http::is_max_stale_blocked(resp_cc, policy) else { return false; }
     guard current_age >= lifetime else { return false; }
-    let stale_sec = current_age - lifetime;
+    let stale_sec = core::sub_sat_i64(current_age, lifetime);
 
     var max_sie: i32 = -1;
     if http::has_stale_if_error(req_cc) && req_cc.stale_if_error >= 0 {

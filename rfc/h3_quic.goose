@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === HTTP/3, QPACK, and QUIC Wire Constants & Varint Codec ===
+//
+// Module map:
+//   QUIC_VERSION_* / QUIC_ERR_* / QUIC_FRAME_* -> RFC 9000/9369/9221 consts
+//   QUIC_TP_* / H3_* / QPACK_* / CAPSULE_*     -> params, H3, MASQUE consts
+//   is_allowed_on_{control,request}_stream     -> H3 frame placement checks
+//   quic_{initial_salt,hkdf_label_prefix,retry_key,retry_nonce} -> v1/v2
+//   encode_varint / decode_varint[_cursor]     -> RFC 9000 Section 16 codec
+//
+// Usage:
+//   var out: u8[..8] = [];
+//   let ok = wing_rfc::encode_varint(494878333, out);
+//   let val, consumed, valid = wing_rfc::decode_varint(out[..], 0);
+
 // HTTP/3, QPACK, and QUIC transport wire constants.
 // Conforms to RFC 9114, RFC 9204, RFC 9000, RFC 9001, RFC 9221, and RFC 9369.
 namespace wing_rfc;

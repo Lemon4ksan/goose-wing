@@ -25,6 +25,9 @@ fn json_quote_str(out: u8[>..]&, s: const u8[:]) {
             out.append("\\r");
         } else if c == '\t' {
             out.append("\\t");
+        } else if c < 0x20 {
+            out.append("\\u00");
+            format_uint(out, c as u64, 16, 2, '0');
         } else {
             out.push(c);
         }
@@ -138,6 +141,53 @@ fn emit_json_files(db: const CompilerDb&, out: u8[>..]&) {
     out.append("  ],\n");
 }
 
+fn emit_json_enum_variants(db: const CompilerDb&, enum_node: i32, out: u8[>..]&) {
+    out.append("      \"variants\": [");
+    var cur = db.nodes[enum_node].first;
+    var first = true;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        if db.nodes[cur].kind == AstKind.FieldDecl {
+            if !first {
+                out.append(", ");
+            }
+            json_quote_str(out, text_of(db, db.nodes[cur].span));
+            first = false;
+        }
+        cur = db.nodes[cur].next;
+    }
+    out.append("]\n");
+}
+
+fn emit_json_enum_decls(db: const CompilerDb&, out: u8[>..]&) {
+    out.append("  \"enum_decls\": [\n");
+    var first = true;
+    for i in db.symbols.len {
+        let sym = db.symbols[i];
+        if sym.kind != SymKind.EnumSym || sym.decl_node < 0 || sym.decl_node >= db.nodes.len {
+            continue;
+        }
+        let fid = sym.span.file_id;
+        if fid < 0 || fid >= db.files.len || !db.files[fid].is_target {
+            continue;
+        }
+        if !first {
+            out.append(",\n");
+        }
+        out.append("    {\n");
+        json_kv_str(out, "      ", "name", text_of(db, sym.name_span), true);
+        json_kv_str(out, "      ", "file", file_path_of(db, fid), true);
+        json_kv_i32(out, "      ", "line", sym.span.line, true);
+        emit_json_enum_variants(db, sym.decl_node, out);
+        out.append("    }");
+        first = false;
+    }
+    if !first {
+        out.push('\n');
+    }
+    out.append("  ],\n");
+}
+
 fn emit_json_param(db: const CompilerDb&, sym: Symbol, has_more: bool, out: u8[>..]&) {
     let pname = text_of(db, sym.name_span);
     let ptype = text_of(db, sym.type_span);
@@ -199,6 +249,8 @@ fn emit_json_wire_item(db: const CompilerDb&, op: WireOp, has_more: bool, out: u
     json_kv_str(out, "          ", "encoding", if enc.len > 0 { enc } else { "raw" }, true);
     json_kv_str(out, "          ", "value_expression", val, true);
     json_kv_str(out, "          ", "target", targ, true);
+    json_kv_str(out, "          ", "inlined_from", trim_ascii_ws(text_of(db, op.inlined_from)), true);
+    json_kv_i32(out, "          ", "line", op.span.line, true);
     json_kv_str(out, "          ", "source", src_buf[..], false);
     out.append(if has_more { "        },\n" } else { "        }\n" });
 }
@@ -229,6 +281,9 @@ fn emit_json_req_item(db: const CompilerDb&, g: GuardRule, fallback: i32, has_mo
     json_kv_str(out, "          ", "template_id", if tmpl.len > 0 { tmpl } else { "REQ_PRED" }, true);
     json_kv_str(out, "          ", "lhs", trim_ascii_ws(text_of(db, g.lhs_text)), true);
     json_kv_str(out, "          ", "rhs", trim_ascii_ws(text_of(db, g.rhs_text)), true);
+    json_kv_str(out, "          ", "else_ret", trim_ascii_ws(text_of(db, g.else_ret_text)), true);
+    json_kv_str(out, "          ", "inlined_from", trim_ascii_ws(text_of(db, g.inlined_from)), true);
+    json_kv_i32(out, "          ", "line", g.span.line, true);
     json_kv_str(out, "          ", "source", src_buf[..], false);
     out.append(if has_more { "        },\n" } else { "        }\n" });
 }
@@ -261,6 +316,7 @@ fn emit_json_unchecked_item(db: const CompilerDb&, u: UncheckedItem, has_more: b
     json_kv_str(out, "          ", "item", trim_ascii_ws(text_of(db, u.item_text)), true);
     json_kv_str(out, "          ", "domain", trim_ascii_ws(text_of(db, u.domain_text)), true);
     json_kv_str(out, "          ", "note", trim_ascii_ws(text_of(db, u.note_text)), true);
+    json_kv_i32(out, "          ", "line", u.span.line, true);
     json_kv_str(out, "          ", "source", src_buf[..], false);
     out.append(if has_more { "        },\n" } else { "        }\n" });
 }
@@ -298,6 +354,7 @@ fn emit_json_effect_item(db: const CompilerDb&, ef: ParamEffect, has_more: bool,
     json_kv_str(out, "          ", "parameter", pname, true);
     json_kv_str(out, "          ", "classification", json_rollback_str(ef.state), true);
     json_kv_str(out, "          ", "mechanism", trim_ascii_ws(text_of(db, ef.mechanism_text)), true);
+    json_kv_i32(out, "          ", "line", ef.span.line, true);
     json_kv_str(out, "          ", "source", src_buf[..], false);
     out.append(if has_more { "        },\n" } else { "        }\n" });
 }
@@ -326,6 +383,7 @@ fn emit_json_fsm_item(db: const CompilerDb&, row: FsmRow, has_more: bool, out: u
     json_kv_str(out, "          ", "guard", trim_ascii_ws(text_of(db, row.guard_text)), true);
     json_kv_str(out, "          ", "next", trim_ascii_ws(text_of(db, row.next_text)), true);
     json_kv_i32(out, "          ", "req_id", row.req_id, true);
+    json_kv_i32(out, "          ", "line", row.span.line, true);
     json_kv_str(out, "          ", "source", src_val, false);
     out.append(if has_more { "        },\n" } else { "        }\n" });
 }
@@ -355,6 +413,8 @@ fn emit_json_function(db: const CompilerDb&, spec: SpecFunction, has_more: bool,
     out.append("    {\n");
     json_kv_str(out, "      ", "name", fn_name, true);
     json_kv_str(out, "      ", "source", src_anchor[..], true);
+    json_kv_i32(out, "      ", "start_line", start_ln, true);
+    json_kv_i32(out, "      ", "end_line", end_ln, true);
     json_kv_str(out, "      ", "return_type", ret_type, true);
     json_kv_i32(out, "      ", "resolved_constants", spec.resolved_constants, true);
     json_kv_i32(out, "      ", "inlined_callees", spec.inlined_callees, true);
@@ -372,9 +432,10 @@ fn emit_json_function(db: const CompilerDb&, spec: SpecFunction, has_more: bool,
 fn emit_spec_json(db: CompilerDb&, cfg: Config&, out: u8[>..]&) -> bool {
     out.clear();
     out.append("{\n");
-    json_kv_str(out, "  ", "schema_version", "1.0", true);
+    json_kv_str(out, "  ", "schema_version", "1.1", true);
     json_kv_bool(out, "  ", "strict", cfg.strict, true);
     emit_json_files(db, out);
+    emit_json_enum_decls(db, out);
     out.append("  \"functions\": [\n");
     for i in db.specs.len {
         let has_more = inc_i64(i) < db.specs.len;

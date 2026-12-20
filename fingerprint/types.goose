@@ -1,8 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Public data structures and enums for client fingerprinting (JA4/JA4H, Akamai HTTP/2, p0f v3)
-// and coordinated client persona profiles.
+// === Fingerprint Shared Data Types ===
+//
+// Shared structs and enums for JA4/JA4H, Akamai HTTP/2, p0f v3, and client profiles.
+//
+// Module map:
+//   types.goose (this file) -> imported by ja4, akamai, p0f, profile, and *_internal
+//   JA4H types     -> Ja4hFlags
+//   Akamai types   -> AkamaiSetting, AkamaiPriorityFrame, AkamaiFingerprint, AkamaiAnomaly
+//   p0f v3 types   -> P0fWindowType, P0fTcpOption, P0fQuirks, P0fSignature, P0fSocketOpts
+//   Profile types  -> Profile, CipherSuite, H2Settings, TlsFingerprintSpec,
+//                     TlsWireConfig, H2WireConfig, TcpWireConfig, WireShapingConfig,
+//                     ClientProfile, Ja4Options, Ja4hOptions
+//
+// Usage:
+//   let flags = fingerprint::Ja4hFlags { has_cookie: false, has_referer: false };
+//   var fp = fingerprint::AkamaiFingerprint { window_update: 15663105, .. };
 namespace wing_fingerprint;
 
 import std;

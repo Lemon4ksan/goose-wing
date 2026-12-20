@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Public Suffix List Domain Validator & Query (RFC 1034, RFC 6265) ===
+//
+// Module map:
+//   domain -> validate_and_lowercase_psl_domain -> dafsa_find_public_suffix
+//          -> is_public_suffix (exact suffix match or single-label TLD)
+//
+// Usage:
+//   let is_pub = wing_rfc::is_public_suffix("co.uk"); // true
+//   let is_reg = wing_rfc::is_public_suffix("example.com"); // false
+
 // Public Suffix List (Mozilla PSL) DAFSA query primitives and DNS label validation (RFC 1034, RFC 6265).
 namespace wing_rfc;
 

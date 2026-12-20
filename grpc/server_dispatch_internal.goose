@@ -877,6 +877,21 @@ fn build_http_req_from_slot(mux: const GrpcH2MuxState&, slot_idx: i32, out_req: 
     }
 }
 
+// Sends all bytes in `buf` over `trans`, looping on partial writes and enforcing `deadline_ns` if > 0.
+fn send_transport_all(trans: net::Transport&, buf: const u8[:], deadline_ns: u64 = 0) -> bool {
+    var sent_total: i64 = 0;
+    for _ in buf.len {
+        guard sent_total >= 0 && sent_total < buf.len else { return true; }
+        if deadline_ns > 0 && core::as_nanos(core::monotonic_now()) > deadline_ns {
+            return false;
+        }
+        let sent = trans.send(buf[sent_total..]);
+        guard sent > 0 else { return false; }
+        sent_total += sent;
+    }
+    return sent_total >= buf.len;
+}
+
 fn send_h2_goaway(mux: GrpcH2MuxState&, trans: net::Transport&, err_code: u32) -> bool {
     if !mux.goaway_sent {
         mux.goaway_sent = true;

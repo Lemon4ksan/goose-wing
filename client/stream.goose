@@ -21,72 +21,6 @@ namespace http = wing_http;
 namespace rfc = wing_rfc;
 namespace wire = wing_wire;
 
-// ---- RFC 9112 Chunked Transfer Framing -----------------------------------
-
-// Encodes a single chunk frame: `<hex-size>\r\n<data>\r\n`.
-fn encode_chunk<B>(data: const u8[:], out: B&) -> bool {
-    guard data.len > 0 else { return true; }
-    let chunk_len = data.len as! u64;
-    var hex_buf: u8[..24] = [];
-    chunk_len.format_u64_hex(hex_buf);
-    let needed = core::add_sat_i64(data.len, core::add_sat_i64(hex_buf.len, 4));
-    guard client_internal::has_chunk_buf_space(out, needed) else { return false; }
-    return out.try_append(hex_buf[..]) && out.try_append("\r\n") &&
-        out.try_append(data) && out.try_append("\r\n");
-}
-
-// Encodes the terminal 0-size chunk: `0\r\n\r\n` (or with trailers).
-fn encode_chunk_end<B>(out: B&) -> bool {
-    return out.try_append("0\r\n\r\n");
-}
-
-// Encodes trailer header: `<name>: <value>\r\n` (RFC 9112 Section 7.1.2).
-fn encode_chunk_trailer<B>(name: const u8[:], val: const u8[:], out: B&) -> bool {
-    guard http::is_valid_header_name(name) && http::is_valid_header_value(val) &&
-        !rfc::is_disallowed_trailer_field(name) else {
-        return false;
-    }
-    let needed = core::add_sat_i64(name.len, core::add_sat_i64(val.len, 4));
-    guard client_internal::has_chunk_buf_space(out, needed) else { return false; }
-    return out.try_append(name) && out.try_append(": ") &&
-        out.try_append(val) && out.try_append("\r\n");
-}
-
-// Encodes an entire body buffer as RFC 9112 chunked transfer frames with optional trailers.
-fn encode_chunked_payload<B>(
-    body:       const u8[:],
-    trailers:   const http::HeaderMap&,
-    chunk_size: i64,
-    out:        B&,
-) -> bool {
-    let total_needed = client_internal::measure_chunked_payload_wire_len(body, trailers, chunk_size);
-    guard client_internal::has_chunk_buf_space(out, total_needed) else { return false; }
-    let step = if chunk_size > 0 { chunk_size } else { 4096 };
-    var offset: i64 = 0;
-    loop {
-        guard offset >= 0 && offset < body.len else { break; }
-        let take = min(body.len - offset, step);
-        let end_off = offset + take;
-        guard end_off >= offset && end_off <= body.len else { return false; }
-        guard encode_chunk(body[offset..end_off], out) else { return false; }
-        offset = end_off;
-    }
-
-    if trailers.entries.len == 0 {
-        return encode_chunk_end(out);
-    }
-    guard out.try_append("0\r\n") else { return false; }
-    for &e in trailers.entries {
-        let tname = http::entry_name(trailers, e);
-        let tval = http::entry_value(trailers, e);
-        if http::is_valid_header_name(tname) && http::is_valid_header_value(tval) &&
-            !rfc::is_disallowed_trailer_field(tname) {
-            guard encode_chunk_trailer(tname, tval, out) else { return false; }
-        }
-    }
-    return out.try_append("\r\n");
-}
-
 // ---- Chunk Stream Writer (for Chunked Uploads) ---------------------------
 
 struct ChunkWriter {
@@ -97,7 +31,7 @@ struct ChunkWriter {
 
 fn write_chunk(writer: ChunkWriter&, data: const u8[:]) {
     guard !writer.finished && data.len > 0 else { return; }
-    let _ = encode_chunk(data, writer.buffer);
+    let _ = http::encode_chunk(data, writer.buffer);
 }
 
 fn add_trailer(writer: ChunkWriter&, name: const u8[:], val: const u8[:]) -> bool {
@@ -112,12 +46,12 @@ fn finish_chunk_writer(writer: ChunkWriter&) {
     guard !writer.finished else { return; }
     writer.finished = true;
     if writer.trailers.entries.len == 0 {
-        let _ = encode_chunk_end(writer.buffer);
+        let _ = http::encode_chunk_end(writer.buffer);
         return;
     }
     writer.buffer.append("0\r\n");
     for &e in writer.trailers.entries {
-        let _ = encode_chunk_trailer(
+        let _ = http::encode_chunk_trailer(
             http::entry_name(writer.trailers, e),
             http::entry_value(writer.trailers, e),
             writer.buffer,
@@ -304,7 +238,7 @@ fn parse_content_length_value(cl: const u8[:]) -> i64, bool {
 fn new_stream_reader(resp: const http::Response&) -> StreamReader {
     var reader = StreamReader { .. };
     let te = http::header(resp, "Transfer-Encoding");
-    if header_has_token(te, "chunked") {
+    if http::header_has_token(te, "chunked") {
         reader.is_chunked = true;
     }
 

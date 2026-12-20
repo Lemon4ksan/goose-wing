@@ -1317,10 +1317,10 @@ fn test_client_round3_repro_vectors(t: lit::T&) {
     };
 
     t.run("WebSocket subprotocol token match (RFC 6455 Section 4.2.2)") { sub =>
-        sub.assert_true(client::header_has_token("chat, superchat", "chat"), "matches first requested token");
-        sub.assert_true(client::header_has_token("chat, superchat", "superchat"), "matches second requested token");
-        sub.assert_false(client::header_has_token("chat, superchat", "admin"), "rejects unrequested token");
-        sub.assert_false(client::header_has_token("", "chat"), "empty header rejects any token");
+        sub.assert_true(http::header_has_token("chat, superchat", "chat"), "matches first requested token");
+        sub.assert_true(http::header_has_token("chat, superchat", "superchat"), "matches second requested token");
+        sub.assert_false(http::header_has_token("chat, superchat", "admin"), "rejects unrequested token");
+        sub.assert_false(http::header_has_token("", "chat"), "empty header rejects any token");
     };
 
     t.run("Response set_header overwrites existing header in-place") { sub =>
@@ -1765,11 +1765,11 @@ fn test_goose2rfc_client_audit_regressions(t: lit::T&) {
 
     t.run("CLIENT1_C03..C05: chunked framing and trailer validation (RFC 9112 Section 7.1)") { sub =>
         var chunk_buf: u8[..64] = [];
-        client::encode_chunk("", chunk_buf);
+        http::encode_chunk("", chunk_buf);
         sub.assert_eq(chunk_buf.len, 0, "encode_chunk ignores empty data instead of emitting 0-chunk");
 
-        client::encode_chunk_trailer("X-Bad\r\nName", "val", chunk_buf);
-        client::encode_chunk_trailer("X-Custom", "bad\r\nval", chunk_buf);
+        http::encode_chunk_trailer("X-Bad\r\nName", "val", chunk_buf);
+        http::encode_chunk_trailer("X-Custom", "bad\r\nval", chunk_buf);
         sub.assert_eq(chunk_buf.len, 0, "encode_chunk_trailer rejects CRLF in name or value");
 
         var dec = client::ChunkedStreamDecoder { .. };

@@ -96,9 +96,10 @@ fn parse_age_header(raw_age: const u8[:]) -> i64 {
 // ---- rfc 9111 section 4.2.3: age calculations ------------------------------
 
 // Computes apparent_age = max(0, response_sec - date_sec).
+// RFC 9111 Section 4.2.3: Calculating Age - saturate subtraction so skew
+// cannot wrap to 0 in release builds or abort on signed overflow in debug.
 fn compute_apparent_age(response_sec: i64, date_sec: i64) -> i64 {
-    let diff = response_sec - date_sec;
-    return max(0, diff);
+    return max(0, core::sub_sat_i64(response_sec, date_sec));
 }
 
 // Computes response_delay = max(0, response_time - request_time).
@@ -224,7 +225,7 @@ fn evaluate_freshness(
 
     var req_min_fresh_ok = !has_invalid_freshness(req_cc);
     if has_min_fresh(req_cc) && req_cc.min_fresh >= 0 {
-        let remaining = metrics.freshness_lifetime_sec - metrics.current_age_sec;
+        let remaining = core::sub_sat_i64(metrics.freshness_lifetime_sec, metrics.current_age_sec);
         req_min_fresh_ok = req_min_fresh_ok && (remaining >= req_cc.min_fresh);
     }
 

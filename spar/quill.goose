@@ -2,6 +2,11 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Module map: wire / HPACK -> lookup_known_header -> quill_push_validated -> Quill -> QuillView
+// Usage:
+//   quill_reset(q, scratch);
+//   let err = quill_push_validated(q, entry, name, val, false);
+//   let view = quill_view(q, wire, scratch[..]);
+//
 // Non-goals: dynamic allocation, header value rewriting, multi-frame accumulation.
 //
 // ============================================================================
@@ -28,7 +33,6 @@ import core.bytes.search;
 import core.bytes.split;
 import core.bytes.parse;
 import core.math.bits;
-import .effect;
 
 namespace core = wing_core;
 
@@ -98,6 +102,27 @@ const HPACK_STATIC_VALS: const u8[:][62] = [
     "", "", "",
     "", "", "", "",
 ];
+
+// Protocol, framing, limit, and lifecycle errors returned by spar codecs.
+enum ProtoError {
+    None,
+    Incomplete,
+    BadFrame,
+    FrameSize,
+    FlowControl,
+    ProtocolError,
+    CompressionError,
+    SmuggleClTe,
+    DuplicateHost,
+    InvalidHeader,
+    HeadersTooLarge,
+    BodyTooLarge,
+    RapidReset,
+    ContinuationFlood,
+    Timeout,
+    PeerClosed,
+    OutputFull,
+}
 
 enum KnownId {
     Method, Scheme, Authority, Path, Status, Protocol, // 0..5 pseudo

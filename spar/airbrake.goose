@@ -1,91 +1,82 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// === Wing Spar Airbrake Limiter (spar/airbrake.goose) ===
+// === Wing Spar Airbrake Policy ===
 //
-// Module map:
-//   H1Conn / H2Conn -> Airbrake -> {Slowloris timer, CONTINUATION cap, Rapid Reset window}
+// Wiring:
+//   H1Conn / H2Conn -> core::Airbrake (56 B) + const SPAR_AIRBRAKE_POLICY (0 B/conn)
+//                   -> core::gcra_allow (no tumbling windows, no 2x edge burst)
 //
-// Lifecycle:
-//   header block: Idle --(arm)--> Armed --(disarm)--> Idle
-//                                   `--(now_ns >= deadline)--> Expired (Timeout)
-//   RST_STREAM:   window [start, start + 1s) counts resets up to AIRBRAKE_MAX_RST_PER_SEC
+// Policy limits (GCRA max_cells = max_burst + 1, so max_burst = N - 1 permits N events):
+//   header_timeout_ns = 5 s     (Slowloris head / trailer / CONTINUATION deadline)
+//   max_cont_frames   = 8       (consecutive CONTINUATION cap)
+//   max_empty_streak  = 8       (CVE-2019-9518 consecutive empty non-FIN DATA cap)
+//   rst_rule          = 100/s   (burst 99 -> 100; Rapid Reset + MadeYouReset share it)
+//   ping_rule         = 16/s    (burst 15 -> 16; CVE-2019-9512)
+//   settings_rule     = 16/s    (burst 15 -> 16; CVE-2019-9515)
+//   tiny_data_rule    = 512/s   (burst 2047 -> 2048; unpadded non-FIN len < 16 B)
+//   prio_update_rule  = 32/s    (burst 127 -> 128; RFC 9218 / PRIORITY flood)
+//
+// Usage:
+//   var ab = core::Airbrake { .. };
+//   guard core::airbrake_check_ping(ab, SPAR_AIRBRAKE_POLICY, now_ns) else { return fail(); }
 //
 // Non-goals: global rate tables, cross-connection shaping, heap/data-stack buffers.
 namespace wing_spar;
 
 import std;
-import core.math.arithmetic;
+import core.time.gcra;
+import core.time.airbrake;
 
 namespace core = wing_core;
 
 // RFC 9112 Section 5 / RFC 9113 Section 6.10: bounded header assembly and flood limits.
-const AIRBRAKE_HEADER_TIMEOUT_NS: u64 = 5000000000; // 5 s Slowloris head/trailer deadline
-const AIRBRAKE_RST_WINDOW_NS:     u64 = 1000000000; // 1 s Rapid Reset sliding window
-const AIRBRAKE_MAX_CONT_FRAMES:   u8  = 8;          // Consecutive CONTINUATION cap
-const AIRBRAKE_MAX_RST_PER_SEC:   u16 = 100;        // Max inbound RST_STREAM frames per 1 s
-const AIRBRAKE_MAX_RST_COUNTER:   u16 = 65535;      // Saturating ceiling for rst_count
+const AIRBRAKE_HEADER_TIMEOUT_NS: u64 = 5000000000;
+const AIRBRAKE_RST_WINDOW_NS:     u64 = 1000000000;
+const AIRBRAKE_MAX_CONT_FRAMES:   u16 = 8;
+const AIRBRAKE_MAX_EMPTY_STREAK:  u8  = 8;
+const AIRBRAKE_MAX_RST_PER_SEC:   u64 = 100;
+const AIRBRAKE_MAX_PING_BURST:    u64 = 16;
+const AIRBRAKE_MAX_SET_BURST:     u64 = 16;
+const AIRBRAKE_TINY_DATA_THRESH:  u32 = 16;
+const AIRBRAKE_TINY_DATA_BURST:   u64 = 2048;
+const AIRBRAKE_PRIO_UPDATE_BURST: u64 = 128;
 
-// Per-connection Slowloris, CONTINUATION flood, and CVE-2023-44487 Rapid Reset state (24 B).
-struct Airbrake {
-    header_deadline_ns:  u64 = 0,
-    rst_window_start_ns: u64 = 0,
-    rst_count:           u16 = 0,
-    cont_count:          u8  = 0,
-}
-
-// Clears all active deadlines and flood counters for connection reuse.
-checkfree fn airbrake_reset(ab: Airbrake&) {
-    ab.header_deadline_ns = 0;
-    ab.rst_window_start_ns = 0;
-    ab.rst_count = 0;
-    ab.cont_count = 0;
-}
-
-// Arms the header/trailer deadline at `now_ns + timeout_ns` (saturating) and resets `cont_count`.
-checkfree fn airbrake_arm_header(ab: Airbrake&, now_ns: u64, timeout_ns: u64) -> u64 {
-    let deadline = core::add_sat_u64(now_ns, timeout_ns);
-    ab.header_deadline_ns = deadline;
-    ab.cont_count = 0;
-    return deadline;
-}
-
-// Clears an active header/trailer deadline and its CONTINUATION frame counter.
-checkfree inline fn airbrake_disarm_header(ab: Airbrake&) {
-    ab.header_deadline_ns = 0;
-    ab.cont_count = 0;
-}
-
-// Defense(Slowloris): returns true when an armed header/trailer deadline has elapsed.
-checkfree inline fn airbrake_header_expired(ab: const Airbrake&, now_ns: u64) -> bool {
-    return ab.header_deadline_ns != 0 && now_ns >= ab.header_deadline_ns;
-}
-
-// Defense(CONTINUATION Flood): increments `cont_count`; returns false once cap is reached.
-checkfree fn airbrake_note_cont(ab: Airbrake&) -> bool {
-    guard ab.cont_count < AIRBRAKE_MAX_CONT_FRAMES else { return false; }
-    ab.cont_count += 1;
-    return true;
-}
-
-// Rolls the 1 s Rapid Reset window forward when `now_ns` passes the active window edge.
-checkfree fn airbrake_advance_rst_window(ab: Airbrake&, now_ns: u64) {
-    if ab.rst_window_start_ns != 0 && now_ns >= ab.rst_window_start_ns &&
-       core::sub_sat_u64(now_ns, ab.rst_window_start_ns) >= AIRBRAKE_RST_WINDOW_NS {
-        ab.rst_window_start_ns = now_ns;
-        ab.rst_count = 0;
-    }
-}
-
-// Defense(CVE-2023-44487 Rapid Reset): counts one inbound RST_STREAM in the 1 s window;
-// returns false once the burst exceeds AIRBRAKE_MAX_RST_PER_SEC.
-checkfree fn airbrake_check_reset(ab: Airbrake&, now_ns: u64) -> bool {
-    if ab.rst_window_start_ns == 0 || now_ns < ab.rst_window_start_ns {
-        ab.rst_window_start_ns = now_ns;
-        ab.rst_count = 0;
-    } else {
-        airbrake_advance_rst_window(ab, now_ns);
-    }
-    if ab.rst_count < AIRBRAKE_MAX_RST_COUNTER { ab.rst_count += 1; }
-    return ab.rst_count <= AIRBRAKE_MAX_RST_PER_SEC;
-}
+// Invariant(GCRA Burst): literals precompute `new_gcra_rule(rate, burst)` so `SPAR_AIRBRAKE_POLICY`
+//   stays pure compile-time const without calling extern `mulhi_u64` during init.
+const SPAR_AIRBRAKE_POLICY: core::AirbrakePolicy = core::AirbrakePolicy {
+    header_timeout_ns:   AIRBRAKE_HEADER_TIMEOUT_NS,
+    max_cont_frames:     AIRBRAKE_MAX_CONT_FRAMES,
+    max_empty_streak:    AIRBRAKE_MAX_EMPTY_STREAK,
+    tiny_data_threshold: AIRBRAKE_TINY_DATA_THRESH,
+    rst_rule: core::GcraRule {
+        emission_ns:     10000000,   // 100/s
+        tau_ns:          990000000,  // burst = 99 -> 100 instantaneous
+        max_burst:       99,
+        limit_window_ns: 1000000000,
+    },
+    ping_rule: core::GcraRule {
+        emission_ns:     62500000,   // 16/s
+        tau_ns:          937500000,  // burst = 15 -> 16 instantaneous
+        max_burst:       15,
+        limit_window_ns: 1000000000,
+    },
+    settings_rule: core::GcraRule {
+        emission_ns:     62500000,   // 16/s
+        tau_ns:          937500000,  // burst = 15 -> 16 instantaneous
+        max_burst:       15,
+        limit_window_ns: 1000000000,
+    },
+    tiny_data_rule: core::GcraRule {
+        emission_ns:     1953125,    // 512/s (exact: 10^9 / 512)
+        tau_ns:          3998046875, // burst = 2047 -> 2048 instantaneous
+        max_burst:       2047,
+        limit_window_ns: 4000000000,
+    },
+    prio_update_rule: core::GcraRule {
+        emission_ns:     31250000,   // 32/s (exact: 10^9 / 32)
+        tau_ns:          3968750000, // burst = 127 -> 128 instantaneous
+        max_burst:       127,
+        limit_window_ns: 4000000000,
+    },
+};

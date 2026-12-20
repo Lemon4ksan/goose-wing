@@ -5,111 +5,160 @@ not edit manually.
 
 ## 1xx Desync
 
-- [spar/h1.goose:397](../../spar/h1.goose#L397):
+- [spar/h1.goose:405](../../spar/h1.goose#L405):
   RFC 9110 Section 15.2 & RFC 9112 Section 6.3 forbid bodies and 101 on
   H2-forwarded interim 1xx; keep_alive and active stream must stay intact.
 
 ## Active Stream Wedge
 
-- [spar/proxy.goose:455](../../spar/proxy.goose#L455):
+- [spar/proxy.goose:460](../../spar/proxy.goose#L460):
   h2_step emits Effect.Send(RST_STREAM) directly on framing violations instead
   of Deliver(StreamReset); release the proxy slot and reset H1.
 
 ## Authority/Host Confusion
 
-- [spar/proxy.goose:155](../../spar/proxy.goose#L155):
+- [spar/proxy.goose:160](../../spar/proxy.goose#L160):
   RFC 9113 Section 8.3.1 requires valid authority syntax on :authority and Host,
   and ASCII case-insensitive equality when both exist.
 
+## Boundary Burst
+
+- [core/time/gcra.goose:85](../../core/time/gcra.goose#L85) (`gcra_eval`):
+  evaluates one GCRA admission without mutating caller state, returning
+  `(decision, next_tat_ns)`. Unlike tumbling windows, idle expiry cannot permit
+  2x.
+
 ## CL+TE Smuggling
 
-- [spar/proxy.goose:136](../../spar/proxy.goose#L136) (`proxy_check_fwd_headers`):
+- [spar/proxy.goose:141](../../spar/proxy.goose#L141) (`proxy_check_fwd_headers`):
   re-checks forwarded QuillView headers before transcoding.
-- [spar/quill.goose:488](../../spar/quill.goose#L488):
+- [spar/quill.goose:513](../../spar/quill.goose#L513):
   reject conflicting Transfer-Encoding and Content-Length in H1, and reject RFC
   9113 Section 8.2.2 connection-specific headers in H2.
 
 ## CONTINUATION Flood
 
-- [spar/airbrake.goose:64](../../spar/airbrake.goose#L64) (`airbrake_note_cont`):
-  increments `cont_count`; returns false once cap is reached.
-- [spar/h2.goose:586](../../spar/h2.goose#L586):
+- [core/time/airbrake.goose:88](../../core/time/airbrake.goose#L88) (`airbrake_note_cont`):
+  increments `cont_count`; returns false once `max_cont` is reached.
+- [spar/h2.goose:613](../../spar/h2.goose#L613):
   cap consecutive CONTINUATION frames per header block.
 
 ## CRIME/BREACH Compression Side Channel
 
-- [spar/hpack.goose:926](../../spar/hpack.goose#L926):
+- [spar/hpack.goose:930](../../spar/hpack.goose#L930):
   Disable Huffman on NeverIndexed fields.
 
 ## CVE-2019-9512 Ping Flood
 
-- [spar/h2.goose:750](../../spar/h2.goose#L750):
-  bounded PING ACK budget refilled by useful traffic.
+- [core/time/airbrake.goose:113](../../core/time/airbrake.goose#L113) (`airbrake_check_ping`):
+  charges one inbound non-ACK PING against `pol.ping_rule`.
+- [spar/h2.goose:803](../../spar/h2.goose#L803):
+  GCRA rate/burst cap on inbound non-ACK PING frames.
+
+## CVE-2019-9515 Settings Flood
+
+- [core/time/airbrake.goose:118](../../core/time/airbrake.goose#L118) (`airbrake_check_settings`):
+  charges one inbound non-ACK SETTINGS against `pol.settings_rule`. Avoids
+  monotonic pending-control counters that lock out long connections.
+- [spar/h2.goose:430](../../spar/h2.goose#L430):
+  GCRA cap on inbound non-ACK SETTINGS frames.
+
+## CVE-2019-9518 Empty Frames
+
+- [core/time/airbrake.goose:95](../../core/time/airbrake.goose#L95) (`airbrake_note_empty`):
+  caps consecutive empty non-FIN DATA frames; resets the streak on any non-empty
+  frame.
+- [spar/h2.goose:675](../../spar/h2.goose#L675):
+  cap consecutive empty non-FIN DATA frames.
 
 ## CVE-2023-44487 Rapid Reset
 
-- [spar/airbrake.goose:80](../../spar/airbrake.goose#L80) (`airbrake_check_reset`):
-  counts one inbound RST_STREAM in the 1 s window; returns false once the burst
-  exceeds AIRBRAKE_MAX_RST_PER_SEC.
-- [spar/h2.goose:688](../../spar/h2.goose#L688):
-  sliding 1s cap on inbound RST_STREAM frames.
+- [spar/h2.goose:732](../../spar/h2.goose#L732):
+  continuous GCRA cap on inbound RST_STREAM frames.
+
+## CVE-2023-44487 Rapid Reset / CVE-2025-8671 MadeYouReset
+
+- [core/time/airbrake.goose:107](../../core/time/airbrake.goose#L107) (`airbrake_check_rst`):
+  charges both inbound RST_STREAM frames and server-initiated stream rejects
+  against one shared GCRA budget.
+
+## CVE-2025-8671 MadeYouReset
+
+- [spar/h2.goose:323](../../spar/h2.goose#L323) (`h2_reject_stream`):
+  peer-triggered stream rejects share `rst_rule` with inbound RST_STREAM so
+  forced server resets cannot bypass the Rapid Reset GCRA budget.
+
+## Clock Drift
+
+- [core/time/gcra.goose:62](../../core/time/gcra.goose#L62) (`gcra_clamp_drift`):
+  clamps `tat_old` down if the clock stepped backward past `limit_window +
+  GCRA_MAX_CLOCK_DRIFT_NS`, without dropping below an explicit `floor_tat`.
 
 ## Credential Remanence
 
-- [spar/quill.goose:266](../../spar/quill.goose#L266) (`quill_reset`):
+- [spar/quill.goose:291](../../spar/quill.goose#L291) (`quill_reset`):
   wipes decoded scratch before reuse when any header carried
   QUILL_FLAG_NEVER_INDEX (authorization, cookie, set-cookie, or HPACK 0001xxxx).
 
 ## Error-Then-Close
 
-- [spar/effect.goose:112](../../spar/effect.goose#L112) (`Effect`):
+- [spar/effect.goose:95](../../spar/effect.goose#L95) (`Effect`):
   Codecs never drop a connection before emitting their diagnostic reply. Store
   `pending_close` + `pending_wire_code`, return `Effect.Send`, and emit
   `Effect.Close` via `effect_close_pending()` next.
-- [spar/h1.goose:193](../../spar/h1.goose#L193) (`h1_fail`):
+- [spar/h1.goose:199](../../spar/h1.goose#L199) (`h1_fail`):
   On Role.Server, writes an HTTP/1.1 4xx/5xx diagnostic reply and latches
   pending_close so Effect.Close fires on the next Flush/step. Drops directly if
   Client or if `out` cannot hold the full error reply without truncation.
 
 ## FlowControl/Truncation
 
-- [spar/proxy.goose:488](../../spar/proxy.goose#L488):
+- [spar/proxy.goose:493](../../spar/proxy.goose#L493):
   cap H1 body emission inside h1_step across phase transitions (ChunkSize ->
   ChunkData) without slicing data or falsifying eof.
 
 ## Integer Shift Overflow / FIND-401
 
-- [spar/hpack.goose:324](../../spar/hpack.goose#L324):
+- [spar/hpack.goose:328](../../spar/hpack.goose#L328):
   Reject continuation bytes past shift 28 or payload > 0x0F at shift 28 before
   shifting or adding.
 
+## PRIORITY Flood
+
+- [core/time/airbrake.goose:142](../../core/time/airbrake.goose#L142) (`airbrake_check_prio_update`):
+  charges one inbound PRIORITY or PRIORITY_UPDATE frame.
+- [spar/h2.goose:828](../../spar/h2.goose#L828):
+  GCRA rate/burst cap on inbound PRIORITY frames.
+
 ## RFC 7541 Section 5.2 EOS & Padding
 
-- [spar/hpack.goose:413](../../spar/hpack.goose#L413):
+- [spar/hpack.goose:417](../../spar/hpack.goose#L417):
   Final state must accept EOS-prefix padding and last symbol must finish in the
   final byte (strictly <= 7 padding bits).
 
 ## Slowloris
 
-- [spar/airbrake.goose:59](../../spar/airbrake.goose#L59) (`airbrake_header_expired`):
+- [core/time/airbrake.goose:83](../../core/time/airbrake.goose#L83) (`airbrake_header_expired`):
   returns true when an armed header/trailer deadline has elapsed.
-- [spar/h1.goose:216](../../spar/h1.goose#L216) (`h1_wait_head_bytes`):
+- [spar/h1.goose:222](../../spar/h1.goose#L222) (`h1_wait_head_bytes`):
   Arms airbrake.header_deadline_ns once on byte 1 of an incomplete head or
   trailer block, emitting Effect.Timer; later partial reads check timeout and
   return NeedBytes.
 
 ## Stream Serialization
 
-- [spar/proxy.goose:221](../../spar/proxy.goose#L221):
+- [spar/proxy.goose:226](../../spar/proxy.goose#L226):
   Defer non-active streams even when p.queue is full so queue overflow never
   bypasses serialization or jumps ahead of queued FIFO entries.
-- [spar/proxy.goose:277](../../spar/proxy.goose#L277):
+- [spar/proxy.goose:282](../../spar/proxy.goose#L282):
   Never overwrite an active H2 stream ID.
 
-## Use-After-Drain
+## Tiny-DATA Flood
 
-- [spar/molt.goose:81](../../spar/molt.goose#L81) (`molt_can_reclaim`):
-  true only after quarantine drains every in-flight operation.
+- [core/time/airbrake.goose:128](../../core/time/airbrake.goose#L128) (`airbrake_check_tiny_data`):
+  charges non-FIN DATA payloads smaller than `pol.tiny_data_threshold`.
+- [spar/h2.goose:681](../../spar/h2.goose#L681):
+  GCRA cap on non-FIN DATA frames smaller than threshold.
 
 ## aba-uring-tag
 
@@ -132,7 +181,7 @@ not edit manually.
 
 ## bidi-turn-budget
 
-- [grpc/server_dispatch_internal.goose:1791](../../grpc/server_dispatch_internal.goose#L1791) (`step_mux_stream_bidi_fn`):
+- [grpc/server_dispatch_internal.goose:1806](../../grpc/server_dispatch_internal.goose#L1806) (`step_mux_stream_bidi_fn`):
   Caps per-turn bidi dispatch at 64 LPM messages before compacting consumed RX
   slabs (mirrored in step_mux_stream_bidi_stage).
 
@@ -149,7 +198,7 @@ not edit manually.
 - [client/session/h1_h2_internal.goose:1277](../../client/session/h1_h2_internal.goose#L1277) (`process_h2_continuation_frame`):
   While state.await_cont is set, accepts only CONTINUATION frames for the
   matching stream_id and bounds accumulated bytes to state.cont_buf (64 KiB).
-- [grpc/server_dispatch_internal.goose:1616](../../grpc/server_dispatch_internal.goose#L1616) (`process_one_mux_frame`):
+- [grpc/server_dispatch_internal.goose:1631](../../grpc/server_dispatch_internal.goose#L1631) (`process_one_mux_frame`):
   While mux.await_cont is true, accepts only CONTINUATION frames for
   mux.cont_stream_id and caps mux.cont_buf at 64 KiB, sending
   GOAWAY(COMPRESSION_ERROR) if exceeded.
@@ -193,7 +242,7 @@ not edit manually.
 
 ## grpc-h2-stream-admission
 
-- [grpc/server_dispatch_internal.goose:1441](../../grpc/server_dispatch_internal.goose#L1441) (`handle_mux_headers_frame`):
+- [grpc/server_dispatch_internal.goose:1456](../../grpc/server_dispatch_internal.goose#L1456) (`handle_mux_headers_frame`):
   Rejects trailing HEADERS without END_STREAM and rejects new streams that are
   even or follow mux.goaway_sent. Exceeding GRPC_H2_MAX_STREAMS (16) answers
   with RST_STREAM(REFUSED_STREAM) without closing the connection.
@@ -266,7 +315,7 @@ not edit manually.
 
 ## lpm-pre-decomp-check
 
-- [grpc/server_dispatch_internal.goose:1718](../../grpc/server_dispatch_internal.goose#L1718) (`next_mux_lpm_message`):
+- [grpc/server_dispatch_internal.goose:1733](../../grpc/server_dispatch_internal.goose#L1733) (`next_mux_lpm_message`):
   Checks the 5-byte LPM length against max_message_size and validates
   compression headers before waiting for the remaining bytes or decompressing.
 
@@ -275,6 +324,24 @@ not edit manually.
 - [core/compress/deflate.goose:1167](../../core/compress/deflate.goose#L1167):
   Blocks back-references exceeding `max_window_dist` or reaching before the
   combined output and preset dictionary history.
+
+## molt-mask-reclaim
+
+- [core/io/molt.goose:114](../../core/io/molt.goose#L114) (`molt_can_reclaim_mask`):
+  True only when phase is Ready and every drain bit is clear.
+
+## molt-use-after-drain
+
+- [core/io/molt.goose:190](../../core/io/molt.goose#L190) (`molt_can_reclaim`):
+  True only after quarantine drains every op and bit flag.
+
+## nest-fifo-freelist-alias
+
+- [core/io/nest.goose:204](../../core/io/nest.goose#L204) (`nest_reclaim_with`):
+  Reclaims a Ready slot matching `h`, invokes `F(&slot.value)` so callers can
+  zeroize secrets without importing `core.crypto.ct`, and pushes `h.slot_idx`
+  onto `fs.free_head` in O(1). Rejects any node still linked in a FIFO
+  (`next_idx != -1`, incl. tail).
 
 ## pbuf-leak-enobufs
 

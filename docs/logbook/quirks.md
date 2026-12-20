@@ -5,28 +5,28 @@ not edit manually.
 
 ## HPACK Static Table
 
-- [spar/hpack.goose:688](../../spar/hpack.goose#L688):
+- [spar/hpack.goose:692](../../spar/hpack.goose#L692):
   Indices 1..61 stay zero-copy in QuillView via QUILL_SRC_STATIC_BOTH; dynamic
   entries copy into scratch so later 01xxxxxx evictions cannot invalidate
   emitted slices.
-- [spar/quill.goose:62](../../spar/quill.goose#L62) (`HPACK_STATIC_NAMES`):
+- [spar/quill.goose:66](../../spar/quill.goose#L66) (`HPACK_STATIC_NAMES`):
   index 0 is unused so RFC 7541 1-based indices map directly. Both quill.goose
   and hpack.goose share this single source of truth.
 
 ## Quill Scratch
 
-- [spar/h1.goose:64](../../spar/h1.goose#L64) (`H1Conn`):
+- [spar/h1.goose:70](../../spar/h1.goose#L70) (`H1Conn`):
   quill_reset() requires u8[..16384]&, so H1Conn clears s.quill fields directly
   instead of embedding an unused 16 KiB scratch buffer.
 
 ## Quill Wire Pseudo
 
-- [spar/h1.goose:257](../../spar/h1.goose#L257) (`parse_h1_request_line`):
+- [spar/h1.goose:265](../../spar/h1.goose#L265) (`parse_h1_request_line`):
   QUILL_SRC_STATIC_NAME reads val from scratch, not wire, so H1 pushes `:method`
   and `:path`/`:authority` with QUILL_SRC_WIRE and name_len = 0 (quill_find_id
   works; quill_name returns ""). Uses is_h2=true solely for those two start-line
   slots.
-- [spar/proxy.goose:137](../../spar/proxy.goose#L137) (`proxy_check_fwd_headers`):
+- [spar/proxy.goose:142](../../spar/proxy.goose#L142) (`proxy_check_fwd_headers`):
   spar/h1.goose stores start-line :method/:path/:authority slots with name_len =
   0, so header presence checks use quill_find_id, never quill_name.
 
@@ -39,7 +39,7 @@ not edit manually.
 
 ## grpc-tx-frame-cap
 
-- [grpc/server_dispatch_internal.goose:1144](../../grpc/server_dispatch_internal.goose#L1144) (`mux_tx_slice_and_consume`):
+- [grpc/server_dispatch_internal.goose:1159](../../grpc/server_dispatch_internal.goose#L1159) (`mux_tx_slice_and_consume`):
   Caps outbound DATA payloads at min(peer_max_frame_size, 16384) so encoded
   frames fit wire_chunk: u8[..16400] even when the peer negotiates larger
   frames.
@@ -119,7 +119,7 @@ not edit manually.
 
 ## legacy-shutdown-route
 
-- [grpc/server_dispatch_internal.goose:2354](../../grpc/server_dispatch_internal.goose#L2354) (`try_dispatch_connection_turn`):
+- [grpc/server_dispatch_internal.goose:2369](../../grpc/server_dispatch_internal.goose#L2369) (`try_dispatch_connection_turn`):
   Matches literal "GET /shutdown " on H1 input when server.allow_shutdown_route
   is enabled and sets server.is_running = false on HTTP 200 before falling
   through to serve_web_http1.
@@ -166,7 +166,7 @@ not edit manually.
 
 ## stage-pipeline-bypass
 
-- [grpc/server_dispatch_internal.goose:2220](../../grpc/server_dispatch_internal.goose#L2220) (`serve_web_http1_transport_stage`):
+- [grpc/server_dispatch_internal.goose:2235](../../grpc/server_dispatch_internal.goose#L2235) (`serve_web_http1_transport_stage`):
   Unlike serve_web_http1_transport (which runs execute_server_unary and
   run_server_pipeline_admission), this Stage overload calls
   grpc::dispatch_unary_stage directly when is_request(req) without running

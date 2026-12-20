@@ -1,7 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Tier 2 Composable L7 Stage Pipeline and stage bitmasks.
+// === Tier 2 L7 Stage Pipeline & Bitmasks ===
+//
+// Tracks 64-bit ingress/egress stage masks, ordered StageBinding lists, and StageVerdict.
+//
+// Pipeline state flow:
+//   begin_pipeline() [Continue] --step(verdict)--> Continue
+//                                              --> ShortCircuit / RetryAuth /
+//                                                  FollowRedirect / Abort
+//
+// Usage:
+//   var state = wire::begin_pipeline();
+//   let keep_going = wire::step(state, wire::StageVerdict.Continue);
+//   let pipe = wire::default_client_pipeline();
 namespace wing_wire;
 
 import std;

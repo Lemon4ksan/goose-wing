@@ -6,6 +6,8 @@ namespace wing_http;
 
 import std;
 import core;
+import rfc.http;
+import http.headers;
 import http.headers.wire_internal;
 
 namespace core = wing_core;
@@ -328,4 +330,113 @@ fn decode_chunked_body(raw: const u8[:], out_body: u8[>..]&) -> ChunkedDecodeErr
     var dummy = HeaderMap { .. };
     let err, _ = decode_chunked_body_with_trailers(raw, out_body, dummy);
     return err;
+}
+
+// ---- RFC 9112 Chunked Transfer Framing -------------------------------------
+
+inline fn has_chunk_buf_space<B>(buf: const B&, needed: i64) -> bool {
+    return needed >= 0 && core::sub_sat_i64(buf.cap, buf.len) >= needed;
+}
+
+inline fn has_chunk_buf_space(_buf: const u8[>..]&, needed: i64) -> bool {
+    return needed >= 0;
+}
+
+inline fn count_chunk_hex_digits(len_val: i64) -> i64 {
+    if len_val <= 0 { return 1; }
+    return ((63 - clz(len_val as u64)) >> 2) + 1;
+}
+
+fn measure_chunked_payload_wire_len(
+    body:       const u8[:],
+    trailers:   const HeaderMap&,
+    chunk_size: i64,
+) -> i64 {
+    let step = if chunk_size > 0 { chunk_size } else { 4096 };
+    var total: i64 = 5;
+    let full_chunks = div_euclid(body.len, step);
+    let rem = body.len % step;
+    if full_chunks > 0 {
+        let full_frame_len = core::add_sat_i64(count_chunk_hex_digits(step), core::add_sat_i64(step, 4));
+        total = core::add_sat_i64(
+            total,
+            core::mul_sat_u64(full_chunks as u64, full_frame_len as u64) as i64,
+        );
+    }
+    if rem > 0 {
+        total = core::add_sat_i64(total, core::add_sat_i64(count_chunk_hex_digits(rem), core::add_sat_i64(rem, 4)));
+    }
+    for &e in trailers.entries {
+        let tname = entry_name(trailers, e);
+        let tval = entry_value(trailers, e);
+        if is_valid_header_name(tname) && is_valid_header_value(tval) &&
+            !rfc::is_disallowed_trailer_field(tname) {
+            total += tname.len + tval.len + 4;
+        }
+    }
+    return total;
+}
+
+// Encodes a single chunk frame: `<hex-size>\r\n<data>\r\n`.
+fn encode_chunk<B>(data: const u8[:], out: B&) -> bool {
+    guard data.len > 0 else { return true; }
+    let chunk_len = data.len as! u64;
+    var hex_buf: u8[..24] = [];
+    chunk_len.format_u64_hex(hex_buf);
+    let needed = core::add_sat_i64(data.len, core::add_sat_i64(hex_buf.len, 4));
+    guard has_chunk_buf_space(out, needed) else { return false; }
+    return out.try_append(hex_buf[..]) && out.try_append("\r\n") &&
+        out.try_append(data) && out.try_append("\r\n");
+}
+
+// Encodes the terminal 0-size chunk: `0\r\n\r\n` (or with trailers).
+fn encode_chunk_end<B>(out: B&) -> bool {
+    return out.try_append("0\r\n\r\n");
+}
+
+// Encodes trailer header: `<name>: <value>\r\n` (RFC 9112 Section 7.1.2).
+fn encode_chunk_trailer<B>(name: const u8[:], val: const u8[:], out: B&) -> bool {
+    guard is_valid_header_name(name) && is_valid_header_value(val) &&
+        !rfc::is_disallowed_trailer_field(name) else {
+        return false;
+    }
+    let needed = core::add_sat_i64(name.len, core::add_sat_i64(val.len, 4));
+    guard has_chunk_buf_space(out, needed) else { return false; }
+    return out.try_append(name) && out.try_append(": ") &&
+        out.try_append(val) && out.try_append("\r\n");
+}
+
+// Encodes an entire body buffer as RFC 9112 chunked transfer frames with optional trailers.
+fn encode_chunked_payload<B>(
+    body:       const u8[:],
+    trailers:   const HeaderMap&,
+    chunk_size: i64,
+    out:        B&,
+) -> bool {
+    let total_needed = measure_chunked_payload_wire_len(body, trailers, chunk_size);
+    guard has_chunk_buf_space(out, total_needed) else { return false; }
+    let step = if chunk_size > 0 { chunk_size } else { 4096 };
+    var offset: i64 = 0;
+    loop {
+        guard offset >= 0 && offset < body.len else { break; }
+        let take = min(body.len - offset, step);
+        let end_off = offset + take;
+        guard end_off >= offset && end_off <= body.len else { return false; }
+        guard encode_chunk(body[offset..end_off], out) else { return false; }
+        offset = end_off;
+    }
+
+    if trailers.entries.len == 0 {
+        return encode_chunk_end(out);
+    }
+    guard out.try_append("0\r\n") else { return false; }
+    for &e in trailers.entries {
+        let tname = entry_name(trailers, e);
+        let tval = entry_value(trailers, e);
+        if is_valid_header_name(tname) && is_valid_header_value(tval) &&
+            !rfc::is_disallowed_trailer_field(tname) {
+            guard encode_chunk_trailer(tname, tval, out) else { return false; }
+        }
+    }
+    return out.try_append("\r\n");
 }

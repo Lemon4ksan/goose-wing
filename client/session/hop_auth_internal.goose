@@ -698,7 +698,7 @@ fn append_available_dict_header(headers: http::HeaderMap&, dict_b64: const u8[:]
         http::set_header(headers, "Accept-Encoding", "dcb, dcz");
         return;
     }
-    if !client::header_has_token(val, "dcb") {
+    if !http::header_has_token(val, "dcb") {
         var new_ae: u8[..256] = [];
         guard new_ae.try_set(val) && new_ae.try_append(", dcb, dcz") else { return; }
         http::set_header(headers, "Accept-Encoding", new_ae[..]);

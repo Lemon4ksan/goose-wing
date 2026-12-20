@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === TLS 1.3 Wire Constants & Handshake Extension Predicates (RFC 8446) ===
+//
+// Module map:
+//   TLS_CONTENT_* / TLS_HS_* / TLS_EXT_*  -> record, HS, extension IDs
+//   is_permitted_*_extension / is_forbidden_*_extension -> message gates
+//   TLS_CIPHER_* / tls13_cipher_suite_{key,hash}_len    -> AEAD suite meta
+//   GROUP_* / OID_* / is_post_quantum_group / is_grease_u16 -> PQ & DER
+//
+// Usage:
+//   let ok = wing_rfc::is_supported_tls13_cipher_suite(0x1301);
+//   let hash_len = wing_rfc::tls13_cipher_suite_hash_len(0x1301); // 32
+
 // TLS 1.3 record layer, handshake message types, extensions, and alert constants.
 // Conforms to RFC 8446, RFC 6066, RFC 7301, RFC 8879, and RFC 9001.
 namespace wing_rfc;

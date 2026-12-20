@@ -359,26 +359,6 @@ fn download_stream<F: fn(const StreamProgress&)>(
 
 // ---- realtime & streaming (WebSocket, SSE) ---------------------------------
 
-// Checks whether a comma-separated header value contains the target token (case-insensitive).
-//
-// Example:
-//   hdr = "gzip, deflate, br", token = "deflate"
-//   returns: true
-fn header_has_token(hdr: const u8[:], token: const u8[:]) -> bool {
-    var offset: i64 = 0;
-    loop {
-        guard offset >= 0 && offset < hdr.len else { break; }
-        let comma = hdr[offset..].index_of_byte(',');
-        let token_end = if comma >= 0 { offset + comma } else { hdr.len };
-        guard token_end >= offset && token_end <= hdr.len else { break; }
-        if hdr[offset..token_end].trim_lws().eq_ascii_fold(token) {
-            return true;
-        }
-        offset = token_end + 1;
-    }
-    return false;
-}
-
 // Initiates a WebSocket connection with automatic RFC 6455 handshake negotiation.
 fn ws(session: Session&, url: const u8[:]) -> realtime::WebSocketSession, http::Response, http::Error {
     var client_key: u8[..32] = [];

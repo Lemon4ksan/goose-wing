@@ -96,9 +96,53 @@ fn new_circuit_breaker_service<Inner>(inner: Inner, failure_threshold: u32 = 5, 
   `encode_window_update_frame`, `encode_priority_update_frame`,
   `encode_rst_stream_frame`, `encode_ping_frame`, `encode_data_frame`,
   `encode_h2_headers_frame_from_map`).
+- `wire/h1_stream_transport.goose`: Transport-agnostic HTTP/1.1 exchange driver
+  over any compile-time `<Io>` stream (`send_exchange`).
 - `wire/h3.goose`: RFC 9114 and RFC 9204 HTTP/3 and QPACK `HeaderMap` codecs
   (`encode_h3_headers_from_map`, `decode_h3_headers_to_map`,
   `encode_h3_data_frame`).
+
+Cross-file codec and transport entrypoints consumed inside `wire/` and by higher
+layers:
+
+```goose
+// wire/h1.goose
+fn encode_h1_request<B>(
+    method: const u8[:], target: const u8[:], host: const u8[:],
+    headers: const http::HeaderMap&, body: const u8[:],
+    filter_mode: H1HeaderFilterMode, out: B&,
+    http_version: const u8[:] = "HTTP/1.1",
+) -> bool
+fn decode_h1_response_head(
+    raw: const u8[:], out_status: u16&,
+    out_headers: http::HeaderMap&, allow_obs_fold: bool = false,
+) -> i64, http::HeaderParseError
+
+// wire/h1_stream_transport.goose
+fn send_exchange<Io>(
+    t: H1StreamTransport<Io>&, req: const http::Request&, res: http::Response&,
+) -> core::LayerVerdict
+
+// wire/hpack.goose
+fn hpack_encode_int<B>(out: B&, val: u64, prefix_bits: u8, prefix_mask: u8) -> bool
+inline fn should_skip_h2_entry(
+    headers: const http::HeaderMap&, raw_name: const u8[:],
+    val: const u8[:], kind: WireHeaderSectionKind,
+) -> bool
+inline fn is_forbidden_h2_trailer_field(lower_name: const u8[:]) -> bool
+fn encode_hpack_from_map<B>(
+    dt: http2::DynamicTable&, pseudo: const http2::PseudoHeaders&,
+    headers: const http::HeaderMap&, out: B&, use_huffman: bool = true,
+) -> bool
+fn coalesce_h2_cookie_headers(map: http::HeaderMap&) -> bool
+fn hpack_encode_header_block<B>(
+    state: WireHpackState&, pseudo: const WireH2PseudoHeaders&,
+    headers: const http::HeaderMap&, out: B&, use_huffman: bool = true,
+) -> bool
+
+// wire/h2.goose
+fn encode_data_frame<B>(stream_id: u32, payload: const u8[:], end_stream: bool, out: B&) -> bool
+```
 
 ### 5. Ingress RAM budget ceilings (`wire/budget.goose`)
 

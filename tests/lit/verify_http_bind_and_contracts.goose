@@ -313,11 +313,11 @@ fn test_cookie_deltas_and_contracts() {
     );
 
     print(
-        "non_empty: ", client::type_is_non_empty<client::EmptyPart>(), " ",
+        "non_empty: ", client::type_is_non_empty<http::EmptyPart>(), " ",
         client::type_is_non_empty<ContractReqBody>(),
     );
 
-    let spec = client::EndpointSpec<ContractPathParams, ContractQueryDto, ContractReqBody, ContractResBody> {
+    let spec = http::EndpointSpec<ContractPathParams, ContractQueryDto, ContractReqBody, ContractResBody> {
         method:        "POST",
         path_template: "/orgs/:org_id/users/:user_id/tiers/:tier/revs/:rev/preview/:preview/slug/:slug",
     };
@@ -394,11 +394,11 @@ fn test_recursive_json_opt_and_session_contracts() {
     print("opt_query_bad: ", bad_opt, " sem_kept=", oq.sem.value);
 
     // Contract request skips absent Opt<T> query params; server::add_contract_route registers spec
-    let ep = client::EndpointSpec<client::EmptyPart, OptQueryDto, client::EmptyPart, RichPayloadDto> {
+    let ep = http::EndpointSpec<http::EmptyPart, OptQueryDto, http::EmptyPart, RichPayloadDto> {
         method:        "GET",
         path_template: "/v1/rich",
     };
-    let empty = client::EmptyPart {};
+    let empty = http::EmptyPart {};
     let q_min = OptQueryDto { role: DemoRole.Admin, sem: core::opt_some<u8>(3), .. };
     var built = http::Request { .. };
     let ok_b = client::build_contract_request(ep, "https://api.example.com", empty, q_min, empty, built);
@@ -446,7 +446,7 @@ fn test_recursive_json_opt_and_session_contracts() {
     print("u64_bounds: ", http::ok(u_err), " max=", u_dec.v == 18446744073709551615, " neg_ok=", http::ok(u_neg_err));
 
     // Dot-segment and unsafe path params rejected
-    let ep_slug = client::EndpointSpec<SlugParams, client::EmptyPart, client::EmptyPart, client::EmptyPart> {
+    let ep_slug = http::EndpointSpec<SlugParams, http::EmptyPart, http::EmptyPart, http::EmptyPart> {
         method:        "GET",
         path_template: "/items/:slug",
     };
