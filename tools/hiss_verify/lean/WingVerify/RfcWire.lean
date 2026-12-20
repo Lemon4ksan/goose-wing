@@ -2003,7 +2003,8 @@ theorem wire_hpack_decode_multibyte_oob
   have hno_f : (((Hiss.cast off : Int64) >= 0) && ((Hiss.cast off : Int64) <= Hiss.len src)) = false :=
     Bool.eq_false_iff.mpr hno
   unfold WingModels.WireHpack.decode_hpack_int_multibyte
-  simp [h1, hno_f, pure, Except.pure]
+  simp only [h1, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    hno_f, Bool.not_false, pure, Except.pure]
 
 private def hpackContSumAt (src : Array UInt8) (pos m : Nat) : Nat → Nat
   | 0 => 0
@@ -2454,11 +2455,15 @@ theorem wire_hpack_decode_int_total_and_spec
           intro hok
           obtain ⟨k, hk1, hk9, hkoff, hksz, hksum, _, _⟩ := htrue hok
           refine ⟨hp_range.1, hp_range.2, by omega, hksz, by omega, hp_in, ?_, ?_⟩
-          · intro hlt; omega
+          · intro hlt
+            change b.toNat &&& (2 ^ p.toNat - 1) < 2 ^ p.toNat - 1 at hlt
+            omega
           · intro _
             exact ⟨k, hk1, hk9, by omega, by rw [hksum, hmax_n, hoff1_n]⟩
         · have hne : b.toNat &&& (2 ^ p.toNat - 1) ≠ 2 ^ p.toNat - 1 := fun he =>
-            hvm (UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (by rw [hval_n, hmax_n, he])))
+            hvm (UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (by
+              change val.toNat = max_prefix.toNat
+              rw [hval_n, hmax_n, he])))
           simp only [beq_false_of_ne hvm, Bool.not_false, ↓reduceIte] at hhead
           refine ⟨val, true, off + 1, hhead, (fun h => by cases h), fun _ =>
             ⟨hp_range.1, hp_range.2, by omega, by omega, by omega, hp_in, ?_, ?_⟩⟩
