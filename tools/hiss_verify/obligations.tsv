@@ -26,8 +26,48 @@ core/time/airbrake.goose:airbrake_header_expired:guard:1	core/time/airbrake.goos
 core/time/airbrake.goose:airbrake_header_expired:guard:2	core/time/airbrake.goose	airbrake_header_expired	guard		Defense(Slowloris)	verified	WingVerify.CoreAirbrake.airbrake_header_expired_monotone
 core/time/airbrake.goose:airbrake_note_cont:guard:1	core/time/airbrake.goose	airbrake_note_cont	guard		Defense(CONTINUATION Flood)	verified	WingVerify.CoreAirbrake.airbrake_note_cont_rejects_at_cap
 core/time/airbrake.goose:airbrake_note_empty:guard:1	core/time/airbrake.goose	airbrake_note_empty	guard		Defense(CVE-2019-9518 Empty Frames)	verified	WingVerify.CoreAirbrake.airbrake_note_empty_rejects_at_cap
+core/time/gcra.goose:gcra_clamp_drift:guard:1	core/time/gcra.goose	gcra_clamp_drift	guard		Defense(Clock Drift)	unverified	
+core/time/gcra.goose:gcra_remaining_burst:guard:1	core/time/gcra.goose	gcra_remaining_burst	guard			unverified	
+core/time/gcra.goose:gcra_remaining_burst:guard:2	core/time/gcra.goose	gcra_remaining_burst	guard			unverified	
+core/time/gcra.goose:gcra_eval:guard:1	core/time/gcra.goose	gcra_eval	guard		Defense(Boundary Burst)	unverified	
+core/time/gcra.goose:gcra_eval:guard:2	core/time/gcra.goose	gcra_eval	guard		Defense(Boundary Burst)	unverified	
+core/time/gcra.goose:gcra_eval:guard:3	core/time/gcra.goose	gcra_eval	guard		Defense(Boundary Burst)	unverified	
+core/time/gcra.goose:gcra_eval:guard:4	core/time/gcra.goose	gcra_eval	guard		Defense(Boundary Burst)	unverified	
+core/time/gcra.goose:gcra_allow:guard:1	core/time/gcra.goose	gcra_allow	guard			unverified	
+core/time/gcra.goose:gcra_penalize:guard:1	core/time/gcra.goose	gcra_penalize	guard			unverified	
 core/math/arithmetic.goose:div_rem_u64:guard:1	core/math/arithmetic.goose	div_rem_u64	guard			verified	WingVerify.CoreArithmetic.div_rem_u64_zero
 core/math/arithmetic.goose:div_euclid_i64:guard:1	core/math/arithmetic.goose	div_euclid_i64	guard			verified	WingVerify.CoreArithmetic.div_euclid_i64_zero
+core/math/bits.goose:is_pow2_u64:guard:1	core/math/bits.goose	is_pow2_u64	guard			unverified	
+core/math/bits.goose:is_pow2_u64:guard:2	core/math/bits.goose	is_pow2_u64	guard			unverified	
+core/math/bits.goose:read_le_u16:guard:1	core/math/bits.goose	read_le_u16	guard			unverified	
+core/math/bits.goose:read_le_u16:guard:2	core/math/bits.goose	read_le_u16	guard			unverified	
+core/math/bits.goose:read_le_u24:guard:1	core/math/bits.goose	read_le_u24	guard			unverified	
+core/math/bits.goose:read_le_u24:guard:2	core/math/bits.goose	read_le_u24	guard			unverified	
+core/math/bits.goose:read_le_u32:guard:1	core/math/bits.goose	read_le_u32	guard			unverified	
+core/math/bits.goose:read_le_u32:guard:2	core/math/bits.goose	read_le_u32	guard			unverified	
+core/math/bits.goose:read_le_u64:guard:1	core/math/bits.goose	read_le_u64	guard			unverified	
+core/math/bits.goose:read_le_u64:guard:2	core/math/bits.goose	read_le_u64	guard			unverified	
+core/math/bits.goose:read_be_u16:guard:1	core/math/bits.goose	read_be_u16	guard			unverified	
+core/math/bits.goose:read_be_u16:guard:2	core/math/bits.goose	read_be_u16	guard			unverified	
+core/math/bits.goose:read_be_u24:guard:1	core/math/bits.goose	read_be_u24	guard			unverified	
+core/math/bits.goose:read_be_u24:guard:2	core/math/bits.goose	read_be_u24	guard			unverified	
+core/math/bits.goose:read_be_u32:guard:1	core/math/bits.goose	read_be_u32	guard			unverified	
+core/math/bits.goose:read_be_u32:guard:2	core/math/bits.goose	read_be_u32	guard			unverified	
+core/math/bits.goose:read_be_u64:guard:1	core/math/bits.goose	read_be_u64	guard			unverified	
+core/math/bits.goose:read_be_u64:guard:2	core/math/bits.goose	read_be_u64	guard			unverified	
+core/math/bits.goose:write_be_u16_at:guard:1	core/math/bits.goose	write_be_u16_at	guard			unverified	
+core/math/bits.goose:write_be_u16_at:guard:2	core/math/bits.goose	write_be_u16_at	guard			unverified	
+core/math/bits.goose:write_be_u32_at:guard:1	core/math/bits.goose	write_be_u32_at	guard			unverified	
+core/math/bits.goose:write_be_u32_at:guard:2	core/math/bits.goose	write_be_u32_at	guard			unverified	
+core/math/bits.goose:write_be_u64_at:guard:1	core/math/bits.goose	write_be_u64_at	guard			unverified	
+core/math/bits.goose:write_be_u64_at:guard:2	core/math/bits.goose	write_be_u64_at	guard			unverified	
+core/math/bits.goose:write_le_u32_at:guard:1	core/math/bits.goose	write_le_u32_at	guard			unverified	
+core/math/bits.goose:write_le_u32_at:guard:2	core/math/bits.goose	write_le_u32_at	guard			unverified	
+core/math/bits.goose:write_le_u64_at:guard:1	core/math/bits.goose	write_le_u64_at	guard			unverified	
+core/math/bits.goose:write_le_u64_at:guard:2	core/math/bits.goose	write_le_u64_at	guard			unverified	
+core/math/bits.goose:swar_has_zero_byte:guard:1	core/math/bits.goose	swar_has_zero_byte	guard			unverified	
+core/math/bits.goose:swar_has_byte:guard:1	core/math/bits.goose	swar_has_byte	guard			unverified	
+core/math/bits.goose:swar_has_ctl_or_del:guard:1	core/math/bits.goose	swar_has_ctl_or_del	guard			unverified	
 core/bytes/case.goose:is_ascii_lower:guard:1	core/bytes/case.goose	is_ascii_lower	guard			verified	WingVerify.CoreBytesCase.is_ascii_lower_implies_alpha
 core/bytes/case.goose:is_ascii_lower:guard:2	core/bytes/case.goose	is_ascii_lower	guard			verified	WingVerify.CoreBytesCase.is_ascii_lower_implies_alpha
 core/bytes/case.goose:is_ascii_alpha:guard:1	core/bytes/case.goose	is_ascii_alpha	guard			unverified	
@@ -39,8 +79,8 @@ core/bytes/case.goose:is_ascii_vchar:guard:1	core/bytes/case.goose	is_ascii_vcha
 core/bytes/case.goose:is_ascii_vchar:guard:2	core/bytes/case.goose	is_ascii_vchar	guard			verified	WingVerify.CoreBytesCase.is_ascii_vchar_implies_printable
 core/bytes/case.goose:is_ascii_printable:guard:1	core/bytes/case.goose	is_ascii_printable	guard			unverified	
 core/bytes/case.goose:is_ascii_printable:guard:2	core/bytes/case.goose	is_ascii_printable	guard			unverified	
-core/bytes/case.goose:is_tchar:guard:1	core/bytes/case.goose	is_tchar	guard			unverified	
-core/bytes/case.goose:is_uri_unreserved:guard:1	core/bytes/case.goose	is_uri_unreserved	guard			unverified	
+core/bytes/case.goose:is_tchar:guard:1	core/bytes/case.goose	is_tchar	guard			verified	WingVerify.CoreBytesCase.is_tchar_spec
+core/bytes/case.goose:is_uri_unreserved:guard:1	core/bytes/case.goose	is_uri_unreserved	guard			verified	WingVerify.CoreBytesCase.is_uri_unreserved_spec
 core/bytes/case.goose:make_ascii_lowercase:guard:1	core/bytes/case.goose	make_ascii_lowercase	guard			unverified	
 core/bytes/case.goose:make_ascii_lowercase:guard:2	core/bytes/case.goose	make_ascii_lowercase	guard			unverified	
 core/bytes/case.goose:make_ascii_lowercase:guard:3	core/bytes/case.goose	make_ascii_lowercase	guard			unverified	
@@ -58,6 +98,19 @@ core/bytes/case.goose:ends_with_fold:guard:3	core/bytes/case.goose	ends_with_fol
 core/bytes/case.goose:index_of_fold:guard:1	core/bytes/case.goose	index_of_fold	guard			unverified	
 core/bytes/case.goose:index_of_fold:error_code:1	core/bytes/case.goose	index_of_fold	error_code			unverified	
 core/bytes/case.goose:index_of_fold:guard:2	core/bytes/case.goose	index_of_fold	guard			unverified	
+core/bytes/parse.goose:parse_dec_bounded:guard:1	core/bytes/parse.goose	parse_dec_bounded	guard			unverified	
+core/bytes/parse.goose:parse_dec_bounded:guard:2	core/bytes/parse.goose	parse_dec_bounded	guard			unverified	
+core/bytes/parse.goose:parse_dec_bounded:guard:3	core/bytes/parse.goose	parse_dec_bounded	guard			unverified	
+core/bytes/parse.goose:parse_dec_bounded:guard:4	core/bytes/parse.goose	parse_dec_bounded	guard			unverified	
+core/bytes/parse.goose:parse_i64_dec:guard:1	core/bytes/parse.goose	parse_i64_dec	guard			unverified	
+core/bytes/parse.goose:parse_u32_dec:guard:1	core/bytes/parse.goose	parse_u32_dec	guard			unverified	
+core/bytes/parse.goose:parse_i32_dec:guard:1	core/bytes/parse.goose	parse_i32_dec	guard			unverified	
+core/bytes/parse.goose:parse_i32_dec:guard:2	core/bytes/parse.goose	parse_i32_dec	guard			unverified	
+core/bytes/parse.goose:parse_u64_hex:guard:1	core/bytes/parse.goose	parse_u64_hex	guard			unverified	
+core/bytes/parse.goose:parse_u64_hex:guard:2	core/bytes/parse.goose	parse_u64_hex	guard			unverified	
+core/bytes/parse.goose:parse_u64_hex:guard:3	core/bytes/parse.goose	parse_u64_hex	guard			unverified	
+core/bytes/parse.goose:parse_u32_hex:guard:1	core/bytes/parse.goose	parse_u32_hex	guard			unverified	
+core/bytes/parse.goose:parse_u8_hex:guard:1	core/bytes/parse.goose	parse_u8_hex	guard			unverified	
 spar/quill.goose:slice_u16_span:guard:1	spar/quill.goose	slice_u16_span	guard			unverified	
 spar/quill.goose:slice_u16_span:guard:2	spar/quill.goose	slice_u16_span	guard			unverified	
 spar/quill.goose:slice_u16_span:guard:3	spar/quill.goose	slice_u16_span	guard			unverified	
@@ -72,9 +125,9 @@ spar/quill.goose:quill_find_id:error_code:1	spar/quill.goose	quill_find_id	error
 spar/quill.goose:quill_find_id:guard:2	spar/quill.goose	quill_find_id	guard			unverified	
 spar/quill.goose:quill_find_id:error_code:2	spar/quill.goose	quill_find_id	error_code			unverified	
 spar/quill.goose:quill_might_have:guard:1	spar/quill.goose	quill_might_have	guard			unverified	
-spar/quill.goose:quill_scratch_append:guard:1	spar/quill.goose	quill_scratch_append	guard			unverified	
-spar/quill.goose:quill_scratch_append:guard:2	spar/quill.goose	quill_scratch_append	guard			unverified	
-spar/quill.goose:quill_scratch_append:guard:3	spar/quill.goose	quill_scratch_append	guard			unverified	
+spar/quill.goose:quill_scratch_append:guard:1	spar/quill.goose	quill_scratch_append	guard			verified	WingVerify.SparQuillHpack.quill_scratch_append_total
+spar/quill.goose:quill_scratch_append:guard:2	spar/quill.goose	quill_scratch_append	guard			verified	WingVerify.SparQuillHpack.quill_scratch_append_total
+spar/quill.goose:quill_scratch_append:guard:3	spar/quill.goose	quill_scratch_append	guard			verified	WingVerify.SparQuillHpack.quill_scratch_append_total
 spar/quill.goose:is_valid_quill_name:guard:1	spar/quill.goose	is_valid_quill_name	guard			unverified	
 spar/quill.goose:is_valid_quill_name:guard:2	spar/quill.goose	is_valid_quill_name	guard			unverified	
 spar/quill.goose:is_valid_quill_name:guard:3	spar/quill.goose	is_valid_quill_name	guard			unverified	
@@ -181,10 +234,10 @@ spar/hpack.goose:hpack_decode_int:guard:2	spar/hpack.goose	hpack_decode_int	guar
 spar/hpack.goose:hpack_decode_int:guard:3	spar/hpack.goose	hpack_decode_int	guard		Defense(Integer Shift Overflow / FIND-401)	verified	WingVerify.SparQuillHpack.hpack_decode_int_bad_prefix
 spar/hpack.goose:hpack_decode_int:guard:4	spar/hpack.goose	hpack_decode_int	guard		Defense(Integer Shift Overflow / FIND-401)	verified	WingVerify.SparQuillHpack.hpack_decode_int_bad_prefix
 spar/hpack.goose:hpack_decode_int:guard:5	spar/hpack.goose	hpack_decode_int	guard		Defense(Integer Shift Overflow / FIND-401)	unverified	
-spar/hpack.goose:hpack_encode_int:guard:1	spar/hpack.goose	hpack_encode_int	guard			unverified	
-spar/hpack.goose:hpack_encode_int:guard:2	spar/hpack.goose	hpack_encode_int	guard			unverified	
-spar/hpack.goose:hpack_encode_int:guard:3	spar/hpack.goose	hpack_encode_int	guard			unverified	
-spar/hpack.goose:hpack_encode_int:guard:4	spar/hpack.goose	hpack_encode_int	guard			unverified	
+spar/hpack.goose:hpack_encode_int:guard:1	spar/hpack.goose	hpack_encode_int	guard			verified	WingVerify.SparQuillHpack.hpack_encode_int_oob
+spar/hpack.goose:hpack_encode_int:guard:2	spar/hpack.goose	hpack_encode_int	guard			verified	WingVerify.SparQuillHpack.hpack_encode_int_oob
+spar/hpack.goose:hpack_encode_int:guard:3	spar/hpack.goose	hpack_encode_int	guard			verified	WingVerify.SparQuillHpack.hpack_encode_int_bad_prefix
+spar/hpack.goose:hpack_encode_int:guard:4	spar/hpack.goose	hpack_encode_int	guard			verified	WingVerify.SparQuillHpack.hpack_encode_int_bad_prefix
 spar/hpack.goose:hpack_encode_int:guard:5	spar/hpack.goose	hpack_encode_int	guard			unverified	
 spar/hpack.goose:hpack_encode_int:guard:6	spar/hpack.goose	hpack_encode_int	guard			unverified	
 spar/hpack.goose:hpack_encode_int:guard:7	spar/hpack.goose	hpack_encode_int	guard			unverified	
@@ -436,6 +489,8 @@ spar/hpack.goose:hpack_encode_block:guard:8	spar/hpack.goose	hpack_encode_block	
 spar/hpack.goose:hpack_encode_block:error_code:8	spar/hpack.goose	hpack_encode_block	error_code			unverified	
 spar/hpack.goose:hpack_encode_block:guard:9	spar/hpack.goose	hpack_encode_block	guard			unverified	
 spar/hpack.goose:hpack_encode_block:guard:10	spar/hpack.goose	hpack_encode_block	guard			unverified	
+spar/effect.goose:is_fatal_proto_err:guard:1	spar/effect.goose	is_fatal_proto_err	guard			unverified	
+spar/effect.goose:is_fatal_proto_err:guard:2	spar/effect.goose	is_fatal_proto_err	guard			unverified	
 rfc/h3_quic.goose:is_h3_grease_frame:guard:1	rfc/h3_quic.goose	is_h3_grease_frame	guard			verified	WingVerify.RfcWire.is_h3_grease_frame_total_and_bounds
 rfc/h3_quic.goose:is_h3_grease_frame:guard:2	rfc/h3_quic.goose	is_h3_grease_frame	guard			verified	WingVerify.RfcWire.is_h3_grease_frame_total_and_bounds
 rfc/h3_quic.goose:is_h3_grease_frame:guard:3	rfc/h3_quic.goose	is_h3_grease_frame	guard			verified	WingVerify.RfcWire.is_h3_grease_frame_total_and_bounds
@@ -452,26 +507,26 @@ rfc/h3_quic.goose:encode_varint:guard:1	rfc/h3_quic.goose	encode_varint	guard			
 rfc/h3_quic.goose:encode_varint:guard:2	rfc/h3_quic.goose	encode_varint	guard			unverified	
 rfc/h3_quic.goose:encode_varint:guard:3	rfc/h3_quic.goose	encode_varint	guard			unverified	
 rfc/h3_quic.goose:encode_varint:guard:4	rfc/h3_quic.goose	encode_varint	guard			unverified	
-rfc/h3_quic.goose:decode_varint_cursor:guard:1	rfc/h3_quic.goose	decode_varint_cursor	guard			unverified	
-rfc/h3_quic.goose:decode_varint_cursor:guard:2	rfc/h3_quic.goose	decode_varint_cursor	guard			unverified	
+rfc/h3_quic.goose:decode_varint_cursor:guard:1	rfc/h3_quic.goose	decode_varint_cursor	guard			verified	WingVerify.RfcWire.decode_varint_cursor_oob
+rfc/h3_quic.goose:decode_varint_cursor:guard:2	rfc/h3_quic.goose	decode_varint_cursor	guard			verified	WingVerify.RfcWire.decode_varint_cursor_oob
 rfc/h3_quic.goose:decode_varint_cursor:guard:3	rfc/h3_quic.goose	decode_varint_cursor	guard			unverified	
 rfc/h3_quic.goose:decode_varint:guard:1	rfc/h3_quic.goose	decode_varint	guard			verified	WingVerify.RfcWire.decode_varint_oob
 rfc/h2.goose:validate_goaway_last_stream_id:guard:1	rfc/h2.goose	validate_goaway_last_stream_id	guard			verified	WingVerify.RfcWire.validate_goaway_parity
 rfc/h2.goose:validate_goaway_last_stream_id:guard:2	rfc/h2.goose	validate_goaway_last_stream_id	guard			verified	WingVerify.RfcWire.validate_goaway_parity
-rfc/tls.goose:is_valid_ccs_payload:guard:1	rfc/tls.goose	is_valid_ccs_payload	guard			unverified	
-rfc/tls.goose:is_valid_ccs_payload:guard:2	rfc/tls.goose	is_valid_ccs_payload	guard			unverified	
-rfc/tls.goose:is_forbidden_ch_extension:guard:1	rfc/tls.goose	is_forbidden_ch_extension	guard			unverified	
-rfc/tls.goose:is_supported_tls13_cipher_suite:guard:1	rfc/tls.goose	is_supported_tls13_cipher_suite	guard			unverified	
-rfc/tls.goose:is_supported_tls13_cipher_suite:guard:2	rfc/tls.goose	is_supported_tls13_cipher_suite	guard			unverified	
-rfc/tls.goose:is_valid_compression_algorithm:guard:1	rfc/tls.goose	is_valid_compression_algorithm	guard			unverified	
+rfc/tls.goose:is_valid_ccs_payload:guard:1	rfc/tls.goose	is_valid_ccs_payload	guard			verified	WingVerify.RfcWire.tls_valid_ccs_payload_iff
+rfc/tls.goose:is_valid_ccs_payload:guard:2	rfc/tls.goose	is_valid_ccs_payload	guard			verified	WingVerify.RfcWire.tls_valid_ccs_payload_iff
+rfc/tls.goose:is_forbidden_ch_extension:guard:1	rfc/tls.goose	is_forbidden_ch_extension	guard			verified	WingVerify.RfcWire.tls_forbidden_ch_extension_iff
+rfc/tls.goose:is_supported_tls13_cipher_suite:guard:1	rfc/tls.goose	is_supported_tls13_cipher_suite	guard			verified	WingVerify.RfcWire.tls_supported_cipher_iff_range
+rfc/tls.goose:is_supported_tls13_cipher_suite:guard:2	rfc/tls.goose	is_supported_tls13_cipher_suite	guard			verified	WingVerify.RfcWire.tls_supported_cipher_iff_range
+rfc/tls.goose:is_valid_compression_algorithm:guard:1	rfc/tls.goose	is_valid_compression_algorithm	guard			verified	WingVerify.RfcWire.tls_valid_compression_algo_iff
 rfc/tls.goose:is_within_decompression_ratio:guard:1	rfc/tls.goose	is_within_decompression_ratio	guard			verified	WingVerify.RfcWire.tls_decompression_ratio_bounds
 rfc/tls.goose:is_within_decompression_ratio:guard:2	rfc/tls.goose	is_within_decompression_ratio	guard			verified	WingVerify.RfcWire.tls_decompression_ratio_bounds
 rfc/tls.goose:is_within_decompression_ratio:guard:3	rfc/tls.goose	is_within_decompression_ratio	guard			verified	WingVerify.RfcWire.tls_decompression_ratio_bounds
 rfc/tls.goose:is_within_decompression_ratio:guard:4	rfc/tls.goose	is_within_decompression_ratio	guard			verified	WingVerify.RfcWire.tls_decompression_ratio_bounds
 rfc/tls.goose:is_within_decompression_ratio:guard:5	rfc/tls.goose	is_within_decompression_ratio	guard			verified	WingVerify.RfcWire.tls_decompression_ratio_bounds
 rfc/tls.goose:is_x25519_pq_group:guard:1	rfc/tls.goose	is_x25519_pq_group	guard			verified	WingVerify.RfcWire.tls_x25519_pq_subset
-rfc/tls.goose:is_post_quantum_group:guard:1	rfc/tls.goose	is_post_quantum_group	guard			unverified	
-rfc/tls.goose:is_forbidden_cert_signature_algorithm:guard:1	rfc/tls.goose	is_forbidden_cert_signature_algorithm	guard			unverified	
+rfc/tls.goose:is_post_quantum_group:guard:1	rfc/tls.goose	is_post_quantum_group	guard			verified	WingVerify.RfcWire.tls_post_quantum_group_iff
+rfc/tls.goose:is_forbidden_cert_signature_algorithm:guard:1	rfc/tls.goose	is_forbidden_cert_signature_algorithm	guard			verified	WingVerify.RfcWire.tls_forbidden_cert_sig_alg_total_and_iff
 rfc/tls.goose:is_grease_u16:guard:1	rfc/tls.goose	is_grease_u16	guard			verified	WingVerify.RfcWire.tls_grease_u16_pattern
 rfc/tls.goose:is_grease_u16:guard:2	rfc/tls.goose	is_grease_u16	guard			verified	WingVerify.RfcWire.tls_grease_u16_pattern
 wire/budget.goose:is_budget_within_envelope:guard:1	wire/budget.goose	is_budget_within_envelope	guard			verified	WingVerify.RfcWire.budget_within_envelope_implies_bounds
@@ -512,6 +567,309 @@ wire/budget.goose:verify_ingress_budget_bounds:guard:29	wire/budget.goose	verify
 wire/budget.goose:verify_ingress_budget_bounds:guard:30	wire/budget.goose	verify_ingress_budget_bounds	guard			unverified	
 wire/budget.goose:verify_ingress_budget_bounds:guard:31	wire/budget.goose	verify_ingress_budget_bounds	guard			unverified	
 wire/budget.goose:verify_ingress_budget_bounds:guard:32	wire/budget.goose	verify_ingress_budget_bounds	guard			unverified	
+wire/h1.goose:is_valid_h1_request_target:guard:1	wire/h1.goose	is_valid_h1_request_target	guard			unverified	
+wire/h1.goose:is_valid_h1_request_target:guard:2	wire/h1.goose	is_valid_h1_request_target	guard			unverified	
+wire/h1.goose:is_valid_h1_request_target:guard:3	wire/h1.goose	is_valid_h1_request_target	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:1	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:2	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:3	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:4	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:5	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:6	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:7	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:8	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:9	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:10	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:11	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:12	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:13	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:14	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:15	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:is_valid_h1_host_value:guard:16	wire/h1.goose	is_valid_h1_host_value	guard			unverified	
+wire/h1.goose:should_skip_h1_header_slices:guard:1	wire/h1.goose	should_skip_h1_header_slices	guard			unverified	
+wire/h1.goose:should_skip_h1_header_slices:guard:2	wire/h1.goose	should_skip_h1_header_slices	guard			unverified	
+wire/h1.goose:record_h1_framing_header:guard:1	wire/h1.goose	record_h1_framing_header	guard	RFC 9112 Section 6.2		unverified	
+wire/h1.goose:record_h1_framing_header:guard:2	wire/h1.goose	record_h1_framing_header	guard	RFC 9112 Section 6.2		unverified	
+wire/h1.goose:record_h1_framing_header:guard:3	wire/h1.goose	record_h1_framing_header	guard	RFC 9112 Section 6.2		unverified	
+wire/h1.goose:record_h1_framing_header:guard:4	wire/h1.goose	record_h1_framing_header	guard	RFC 9112 Section 6.2		unverified	
+wire/h1.goose:record_h1_framing_header:guard:5	wire/h1.goose	record_h1_framing_header	guard	RFC 9112 Section 6.2		unverified	
+wire/h1.goose:check_and_record_h1_header_entry:guard:1	wire/h1.goose	check_and_record_h1_header_entry	guard			unverified	
+wire/h1.goose:check_and_record_h1_header_entry:guard:2	wire/h1.goose	check_and_record_h1_header_entry	guard			unverified	
+wire/h1.goose:check_and_record_h1_header_entry:guard:3	wire/h1.goose	check_and_record_h1_header_entry	guard			unverified	
+wire/h1.goose:append_h1_request_entries:guard:1	wire/h1.goose	append_h1_request_entries	guard			unverified	
+wire/h1.goose:append_h1_request_entries:guard:2	wire/h1.goose	append_h1_request_entries	guard			unverified	
+wire/h1.goose:append_h1_request_entries:guard:3	wire/h1.goose	append_h1_request_entries	guard			unverified	
+wire/h1.goose:append_h1_request_entries:guard:4	wire/h1.goose	append_h1_request_entries	guard			unverified	
+wire/h1.goose:append_h1_request_head_lines:guard:1	wire/h1.goose	append_h1_request_head_lines	guard			unverified	
+wire/h1.goose:append_h1_request_head_lines:guard:2	wire/h1.goose	append_h1_request_head_lines	guard			unverified	
+wire/h1.goose:append_h1_request_head_lines:guard:3	wire/h1.goose	append_h1_request_head_lines	guard			unverified	
+wire/h1.goose:append_h1_request_head_lines:guard:4	wire/h1.goose	append_h1_request_head_lines	guard			unverified	
+wire/h1.goose:append_h1_request_head_lines:guard:5	wire/h1.goose	append_h1_request_head_lines	guard			unverified	
+wire/h1.goose:finish_h1_request_framing_and_body:guard:1	wire/h1.goose	finish_h1_request_framing_and_body	guard	RFC 9112 Section 3.2; RFC 9112 Section 6.1		unverified	
+wire/h1.goose:finish_h1_request_framing_and_body:guard:2	wire/h1.goose	finish_h1_request_framing_and_body	guard	RFC 9112 Section 3.2; RFC 9112 Section 6.1		unverified	
+wire/h1.goose:finish_h1_request_framing_and_body:guard:3	wire/h1.goose	finish_h1_request_framing_and_body	guard	RFC 9112 Section 3.2; RFC 9112 Section 6.1		unverified	
+wire/h1.goose:encode_h1_request_slices:guard:1	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:2	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:3	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:4	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:5	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:6	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:7	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:8	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:9	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:10	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:11	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:12	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:13	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:14	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:15	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:16	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:17	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:18	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:19	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:20	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:21	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:22	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:encode_h1_request_slices:guard:23	wire/h1.goose	encode_h1_request_slices	guard			unverified	
+wire/h1.goose:append_h1_response_headers:guard:1	wire/h1.goose	append_h1_response_headers	guard			unverified	
+wire/h1.goose:append_h1_response_headers:guard:2	wire/h1.goose	append_h1_response_headers	guard			unverified	
+wire/h1.goose:append_h1_response_headers:guard:3	wire/h1.goose	append_h1_response_headers	guard			unverified	
+wire/h1.goose:append_h1_response_headers:guard:4	wire/h1.goose	append_h1_response_headers	guard			unverified	
+wire/h1.goose:append_h1_response_headers:guard:5	wire/h1.goose	append_h1_response_headers	guard			unverified	
+wire/h1.goose:append_h1_response_headers:guard:6	wire/h1.goose	append_h1_response_headers	guard			unverified	
+wire/h1.goose:encode_h1_response:guard:1	wire/h1.goose	encode_h1_response	guard			unverified	
+wire/h1.goose:encode_h1_response:guard:2	wire/h1.goose	encode_h1_response	guard			unverified	
+wire/h1.goose:encode_h1_response:guard:3	wire/h1.goose	encode_h1_response	guard			unverified	
+wire/h1.goose:encode_h1_response:guard:4	wire/h1.goose	encode_h1_response	guard			unverified	
+wire/h1.goose:encode_h1_response:guard:5	wire/h1.goose	encode_h1_response	guard			unverified	
+wire/h1.goose:encode_h1_response:guard:6	wire/h1.goose	encode_h1_response	guard			unverified	
+wire/h1.goose:encode_h1_response:guard:7	wire/h1.goose	encode_h1_response	guard			unverified	
+wire/h1.goose:encode_h1_response:guard:8	wire/h1.goose	encode_h1_response	guard			unverified	
+wire/h1.goose:encode_h1_response:guard:9	wire/h1.goose	encode_h1_response	guard			unverified	
+wire/h1.goose:encode_h1_response:guard:10	wire/h1.goose	encode_h1_response	guard			unverified	
+wire/h1.goose:encode_h1_response:guard:11	wire/h1.goose	encode_h1_response	guard			unverified	
+wire/h1.goose:is_valid_h1_reason_phrase:guard:1	wire/h1.goose	is_valid_h1_reason_phrase	guard			unverified	
+wire/h1.goose:scan_h1_wire_field_name:guard:1	wire/h1.goose	scan_h1_wire_field_name	guard			unverified	
+wire/h1.goose:scan_h1_wire_field_name:guard:2	wire/h1.goose	scan_h1_wire_field_name	guard			unverified	
+wire/h1.goose:scan_h1_wire_field_name:guard:3	wire/h1.goose	scan_h1_wire_field_name	guard			unverified	
+wire/h1.goose:scan_h1_wire_field_name:guard:4	wire/h1.goose	scan_h1_wire_field_name	guard			unverified	
+wire/h1.goose:scan_h1_wire_field_name:guard:5	wire/h1.goose	scan_h1_wire_field_name	guard			unverified	
+wire/h1.goose:parse_h1_wire_status_line:guard:1	wire/h1.goose	parse_h1_wire_status_line	guard			unverified	
+wire/h1.goose:parse_h1_wire_status_line:guard:2	wire/h1.goose	parse_h1_wire_status_line	guard			unverified	
+wire/h1.goose:parse_h1_wire_status_line:guard:3	wire/h1.goose	parse_h1_wire_status_line	guard			unverified	
+wire/h1.goose:parse_h1_wire_status_line:guard:4	wire/h1.goose	parse_h1_wire_status_line	guard			unverified	
+wire/h1.goose:parse_h1_wire_status_line:guard:5	wire/h1.goose	parse_h1_wire_status_line	guard			unverified	
+wire/h1.goose:parse_h1_wire_status_line:guard:6	wire/h1.goose	parse_h1_wire_status_line	guard			unverified	
+wire/h1.goose:parse_h1_wire_status_line:guard:7	wire/h1.goose	parse_h1_wire_status_line	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:1	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:2	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:3	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:4	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:5	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:6	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:7	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:8	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:9	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:10	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:11	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:12	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:13	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:14	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:15	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:16	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:17	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:18	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:19	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:20	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:21	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/h1.goose:decode_h1_response_head:guard:22	wire/h1.goose	decode_h1_response_head	guard			unverified	
+wire/hpack.goose:hpack_encode_int:guard:1	wire/hpack.goose	hpack_encode_int	guard			unverified	
+wire/hpack.goose:hpack_encode_int:guard:2	wire/hpack.goose	hpack_encode_int	guard			unverified	
+wire/hpack.goose:hpack_encode_indexed:guard:1	wire/hpack.goose	hpack_encode_indexed	guard			unverified	
+wire/hpack.goose:hpack_encode_string:guard:1	wire/hpack.goose	hpack_encode_string	guard			unverified	
+wire/hpack.goose:hpack_encode_string:guard:2	wire/hpack.goose	hpack_encode_string	guard			unverified	
+wire/hpack.goose:hpack_encode_string:guard:3	wire/hpack.goose	hpack_encode_string	guard			unverified	
+wire/hpack.goose:hpack_encode_string:guard:4	wire/hpack.goose	hpack_encode_string	guard			unverified	
+wire/hpack.goose:hpack_encode_string:guard:5	wire/hpack.goose	hpack_encode_string	guard			unverified	
+wire/hpack.goose:hpack_encode_string:guard:6	wire/hpack.goose	hpack_encode_string	guard			unverified	
+wire/hpack.goose:hpack_encode_literal_without_indexing:guard:1	wire/hpack.goose	hpack_encode_literal_without_indexing	guard			unverified	
+wire/hpack.goose:hpack_encode_literal_without_indexing:guard:2	wire/hpack.goose	hpack_encode_literal_without_indexing	guard			unverified	
+wire/hpack.goose:hpack_encode_literal_without_indexing:guard:3	wire/hpack.goose	hpack_encode_literal_without_indexing	guard			unverified	
+wire/hpack.goose:hpack_encode_literal_without_indexing:guard:4	wire/hpack.goose	hpack_encode_literal_without_indexing	guard			unverified	
+wire/hpack.goose:hpack_encode_literal_without_indexing:guard:5	wire/hpack.goose	hpack_encode_literal_without_indexing	guard			unverified	
+wire/hpack.goose:hpack_encode_literal_without_indexing:guard:6	wire/hpack.goose	hpack_encode_literal_without_indexing	guard			unverified	
+wire/hpack.goose:hpack_encode_literal_never_indexed:guard:1	wire/hpack.goose	hpack_encode_literal_never_indexed	guard			unverified	
+wire/hpack.goose:hpack_encode_literal_never_indexed:guard:2	wire/hpack.goose	hpack_encode_literal_never_indexed	guard			unverified	
+wire/hpack.goose:hpack_encode_literal_never_indexed:guard:3	wire/hpack.goose	hpack_encode_literal_never_indexed	guard			unverified	
+wire/hpack.goose:hpack_encode_literal_never_indexed:guard:4	wire/hpack.goose	hpack_encode_literal_never_indexed	guard			unverified	
+wire/hpack.goose:hpack_encode_literal_never_indexed:guard:5	wire/hpack.goose	hpack_encode_literal_never_indexed	guard			unverified	
+wire/hpack.goose:hpack_encode_literal_never_indexed:guard:6	wire/hpack.goose	hpack_encode_literal_never_indexed	guard			unverified	
+wire/hpack.goose:decode_hpack_int_multibyte:guard:1	wire/hpack.goose	decode_hpack_int_multibyte	guard			unverified	
+wire/hpack.goose:decode_hpack_int_multibyte:guard:2	wire/hpack.goose	decode_hpack_int_multibyte	guard			unverified	
+wire/hpack.goose:decode_hpack_int_multibyte:guard:3	wire/hpack.goose	decode_hpack_int_multibyte	guard			unverified	
+wire/hpack.goose:decode_hpack_int_multibyte:guard:4	wire/hpack.goose	decode_hpack_int_multibyte	guard			unverified	
+wire/hpack.goose:decode_hpack_int_multibyte:guard:5	wire/hpack.goose	decode_hpack_int_multibyte	guard			unverified	
+wire/hpack.goose:hpack_decode_int:guard:1	wire/hpack.goose	hpack_decode_int	guard			unverified	
+wire/hpack.goose:hpack_decode_int:guard:2	wire/hpack.goose	hpack_decode_int	guard			unverified	
+wire/hpack.goose:hpack_decode_int:guard:3	wire/hpack.goose	hpack_decode_int	guard			unverified	
+wire/hpack.goose:hpack_decode_int:guard:4	wire/hpack.goose	hpack_decode_int	guard			unverified	
+wire/hpack.goose:hpack_decode_int:guard:5	wire/hpack.goose	hpack_decode_int	guard			unverified	
+wire/hpack.goose:hpack_decode_string:guard:1	wire/hpack.goose	hpack_decode_string	guard			unverified	
+wire/hpack.goose:hpack_decode_string:guard:2	wire/hpack.goose	hpack_decode_string	guard			unverified	
+wire/hpack.goose:hpack_decode_string:guard:3	wire/hpack.goose	hpack_decode_string	guard			unverified	
+wire/hpack.goose:hpack_decode_string:guard:4	wire/hpack.goose	hpack_decode_string	guard			unverified	
+wire/hpack.goose:hpack_decode_string:guard:5	wire/hpack.goose	hpack_decode_string	guard			unverified	
+wire/hpack.goose:hpack_decode_string:guard:6	wire/hpack.goose	hpack_decode_string	guard			unverified	
+wire/hpack.goose:hpack_decode_string:guard:7	wire/hpack.goose	hpack_decode_string	guard			unverified	
+wire/hpack.goose:hpack_decode_string:guard:8	wire/hpack.goose	hpack_decode_string	guard			unverified	
+wire/hpack.goose:hpack_decode_string:guard:9	wire/hpack.goose	hpack_decode_string	guard			unverified	
+wire/hpack.goose:hpack_decode_string:guard:10	wire/hpack.goose	hpack_decode_string	guard			unverified	
+wire/hpack.goose:hpack_decode_string:guard:11	wire/hpack.goose	hpack_decode_string	guard			unverified	
+wire/hpack.goose:hpack_decode_string:guard:12	wire/hpack.goose	hpack_decode_string	guard			unverified	
+wire/hpack.goose:is_h2_skipped_header_name:guard:1	wire/hpack.goose	is_h2_skipped_header_name	guard			unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:1	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:2	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:3	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:4	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:5	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:6	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:7	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:8	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:9	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:10	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:11	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:12	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:13	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:14	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:15	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:16	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:17	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:18	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:19	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:20	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:21	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:22	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:is_valid_h2_request_pseudo_fields:guard:23	wire/hpack.goose	is_valid_h2_request_pseudo_fields	guard	RFC 8441 Section 4		unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:1	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:2	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:3	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:4	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:5	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:6	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:7	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:8	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:9	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:10	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:11	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:12	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:13	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:14	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:15	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:16	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:17	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:18	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:19	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:20	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:21	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:22	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:23	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:24	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:25	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:26	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:27	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:28	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:29	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:30	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:31	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:32	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:33	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:34	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:35	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:36	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:37	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:38	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:39	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:40	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:41	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:42	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:43	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:44	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:45	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:46	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:47	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:48	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:49	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:50	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:51	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:52	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:53	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:54	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:55	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:encode_hpack_pseudo_fields:guard:56	wire/hpack.goose	encode_hpack_pseudo_fields	guard			unverified	
+wire/hpack.goose:should_skip_h2_entry:guard:1	wire/hpack.goose	should_skip_h2_entry	guard	RFC 9113 Section 8.2.2		unverified	
+wire/hpack.goose:is_forbidden_h2_trailer_field:guard:1	wire/hpack.goose	is_forbidden_h2_trailer_field	guard			unverified	
+wire/hpack.goose:encode_single_hpack_map_entry:guard:1	wire/hpack.goose	encode_single_hpack_map_entry	guard			unverified	
+wire/hpack.goose:encode_single_hpack_map_entry:guard:2	wire/hpack.goose	encode_single_hpack_map_entry	guard			unverified	
+wire/hpack.goose:encode_single_hpack_map_entry:guard:3	wire/hpack.goose	encode_single_hpack_map_entry	guard			unverified	
+wire/hpack.goose:encode_single_hpack_map_entry:guard:4	wire/hpack.goose	encode_single_hpack_map_entry	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:1	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:2	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:3	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:4	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:5	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:6	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:7	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:8	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:9	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:10	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:11	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:12	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:13	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:14	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:encode_hpack_from_map:guard:15	wire/hpack.goose	encode_hpack_from_map	guard			unverified	
+wire/hpack.goose:decode_hpack_to_map:guard:1	wire/hpack.goose	decode_hpack_to_map	guard			unverified	
+wire/hpack.goose:decode_hpack_to_map:error_code:1	wire/hpack.goose	decode_hpack_to_map	error_code			unverified	
+wire/hpack.goose:decode_hpack_to_map:guard:2	wire/hpack.goose	decode_hpack_to_map	guard			unverified	
+wire/hpack.goose:decode_hpack_to_map:error_code:2	wire/hpack.goose	decode_hpack_to_map	error_code			unverified	
+wire/hpack.goose:decode_hpack_to_map:guard:3	wire/hpack.goose	decode_hpack_to_map	guard			unverified	
+wire/hpack.goose:decode_hpack_to_map:guard:4	wire/hpack.goose	decode_hpack_to_map	guard			unverified	
+wire/hpack.goose:decode_hpack_to_map:guard:5	wire/hpack.goose	decode_hpack_to_map	guard			unverified	
+wire/hpack.goose:decode_hpack_to_map:error_code:3	wire/hpack.goose	decode_hpack_to_map	error_code			unverified	
+wire/hpack.goose:decode_hpack_to_map:guard:6	wire/hpack.goose	decode_hpack_to_map	guard			unverified	
+wire/hpack.goose:decode_hpack_to_map:error_code:4	wire/hpack.goose	decode_hpack_to_map	error_code			unverified	
+wire/hpack.goose:decode_hpack_to_map_spill:guard:1	wire/hpack.goose	decode_hpack_to_map_spill	guard			unverified	
+wire/hpack.goose:init_hpack_state:guard:1	wire/hpack.goose	init_hpack_state	guard			unverified	
+wire/hpack.goose:init_hpack_state:guard:2	wire/hpack.goose	init_hpack_state	guard			unverified	
+wire/hpack.goose:hpack_reset_table_size:guard:1	wire/hpack.goose	hpack_reset_table_size	guard			unverified	
+wire/hpack.goose:hpack_reset_table_size:guard:2	wire/hpack.goose	hpack_reset_table_size	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:1	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:2	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:3	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:4	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:5	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:6	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:7	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:8	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:9	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:10	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:11	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:12	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:13	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:14	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:15	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:16	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_request_pseudo:guard:17	wire/hpack.goose	make_h2_request_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_response_pseudo:guard:1	wire/hpack.goose	make_h2_response_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_response_pseudo:guard:2	wire/hpack.goose	make_h2_response_pseudo	guard			unverified	
+wire/hpack.goose:make_h2_response_pseudo:guard:3	wire/hpack.goose	make_h2_response_pseudo	guard			unverified	
+wire/hpack.goose:from_internal_h2_pseudo:guard:1	wire/hpack.goose	from_internal_h2_pseudo	guard			unverified	
+wire/hpack.goose:from_internal_h2_pseudo:guard:2	wire/hpack.goose	from_internal_h2_pseudo	guard			unverified	
+wire/hpack.goose:from_internal_h2_pseudo:guard:3	wire/hpack.goose	from_internal_h2_pseudo	guard			unverified	
+wire/hpack.goose:from_internal_h2_pseudo:guard:4	wire/hpack.goose	from_internal_h2_pseudo	guard			unverified	
+wire/hpack.goose:from_internal_h2_pseudo:guard:5	wire/hpack.goose	from_internal_h2_pseudo	guard			unverified	
+wire/hpack.goose:hpack_encode_header_block:guard:1	wire/hpack.goose	hpack_encode_header_block	guard			unverified	
+wire/hpack.goose:hpack_encode_header_block:guard:2	wire/hpack.goose	hpack_encode_header_block	guard			unverified	
+wire/hpack.goose:hpack_decode_block:guard:1	wire/hpack.goose	hpack_decode_block	guard	RFC 7541 Section 2.2		unverified	
 quic/internal.goose:step_descending_ack_range:guard:1	quic/internal.goose	step_descending_ack_range	guard			unverified	
 quic/internal.goose:step_descending_ack_range:guard:2	quic/internal.goose	step_descending_ack_range	guard			unverified	
 quic/internal.goose:step_descending_ack_range:guard:3	quic/internal.goose	step_descending_ack_range	guard			unverified	

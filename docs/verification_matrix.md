@@ -10,42 +10,42 @@ Machine-readable artifacts:
 
 | Metric | Count |
 | :--- | ---: |
-| Target files | 36 |
-| Proof obligations | 2535 |
-| Bound to Lean theorems | 98 |
-| Verified | 98 |
-| Unverified | 2437 |
+| Target files | 42 |
+| Proof obligations | 2893 |
+| Bound to Lean theorems | 117 |
+| Verified | 117 |
+| Unverified | 2776 |
 | Skipped | 0 |
 | Failed | 0 |
-| Kernel-checked Lean theorems | 150 |
+| Kernel-checked Lean theorems | 276 |
 | Axiom audit status | clean |
 
 ## Package coverage
 
 | Package | Obligations | Verified | Unverified | Skipped | Failed | hiss pure/abort/fns | Bound theorems |
 | :--- | ---: | ---: | ---: | ---: | ---: | :--- | ---: |
-| `auth` | 129 | 0 | 129 | 0 | 0 | 16/1/388 | 0 |
+| `auth` | 129 | 0 | 129 | 0 | 0 | 19/3/388 | 0 |
 | `cli` | 0 | 0 | 0 | 0 | 0 | 2/1/114 | 0 |
-| `client` | 0 | 0 | 0 | 0 | 0 | 4/1/752 | 0 |
-| `cookie` | 0 | 0 | 0 | 0 | 0 | 1/0/107 | 0 |
-| `core` | 59 | 25 | 34 | 0 | 0 | 157/119/1475 | 17 |
+| `client` | 0 | 0 | 0 | 0 | 0 | 5/3/752 | 0 |
+| `cookie` | 0 | 0 | 0 | 0 | 0 | 3/0/107 | 0 |
+| `core` | 112 | 27 | 85 | 0 | 0 | 216/287/1469 | 19 |
 | `dns` | 299 | 0 | 299 | 0 | 0 | 3/6/73 | 0 |
-| `fingerprint` | 77 | 0 | 77 | 0 | 0 | 10/1/141 | 0 |
-| `grpc` | 0 | 0 | 0 | 0 | 0 | 6/2/357 | 0 |
-| `h1` | 326 | 2 | 324 | 0 | 0 | 4/2/115 | 2 |
-| `http` | 4 | 0 | 4 | 0 | 0 | 42/31/1241 | 0 |
-| `http2` | 161 | 1 | 160 | 0 | 0 | 4/3/278 | 1 |
-| `http3` | 5 | 5 | 0 | 0 | 0 | 8/4/403 | 3 |
-| `net` | 444 | 6 | 438 | 0 | 0 | 68/8/1130 | 4 |
-| `proxy` | 1 | 0 | 1 | 0 | 0 | 5/4/366 | 0 |
-| `quic` | 189 | 8 | 181 | 0 | 0 | 20/7/815 | 7 |
-| `realtime` | 0 | 0 | 0 | 0 | 0 | 6/3/328 | 0 |
-| `rfc` | 38 | 19 | 19 | 0 | 0 | 34/7/84 | 9 |
-| `security` | 142 | 4 | 138 | 0 | 0 | 15/0/295 | 4 |
-| `server` | 0 | 0 | 0 | 0 | 0 | 19/12/1201 | 0 |
-| `spar` | 378 | 20 | 358 | 0 | 0 | 7/1/179 | 12 |
-| `tls` | 245 | 2 | 243 | 0 | 0 | 31/26/1270 | 1 |
-| `wire` | 38 | 6 | 32 | 0 | 0 | 23/1/197 | 1 |
+| `fingerprint` | 77 | 0 | 77 | 0 | 0 | 10/4/141 | 0 |
+| `grpc` | 0 | 0 | 0 | 0 | 0 | 7/4/357 | 0 |
+| `h1` | 326 | 2 | 324 | 0 | 0 | 5/6/114 | 2 |
+| `http` | 4 | 0 | 4 | 0 | 0 | 58/46/1241 | 0 |
+| `http2` | 161 | 1 | 160 | 0 | 0 | 6/3/278 | 1 |
+| `http3` | 5 | 5 | 0 | 0 | 0 | 9/5/403 | 3 |
+| `net` | 444 | 6 | 438 | 0 | 0 | 84/23/1122 | 4 |
+| `proxy` | 1 | 0 | 1 | 0 | 0 | 6/4/366 | 0 |
+| `quic` | 189 | 8 | 181 | 0 | 0 | 23/11/815 | 7 |
+| `realtime` | 0 | 0 | 0 | 0 | 0 | 24/3/328 | 0 |
+| `rfc` | 38 | 29 | 9 | 0 | 0 | 35/10/84 | 16 |
+| `security` | 142 | 4 | 138 | 0 | 0 | 16/0/295 | 4 |
+| `server` | 0 | 0 | 0 | 0 | 0 | 21/14/1201 | 0 |
+| `spar` | 380 | 27 | 353 | 0 | 0 | 14/9/178 | 15 |
+| `tls` | 245 | 2 | 243 | 0 | 0 | 34/50/1269 | 1 |
+| `wire` | 341 | 6 | 335 | 0 | 0 | 25/4/197 | 1 |
 
 ## Verified Lean 4 bindings
 
@@ -76,11 +76,20 @@ Machine-readable artifacts:
 | `core/bytes/case.goose:is_ascii_alphanumeric:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.is_ascii_alphanumeric_spec` |
 | `core/bytes/case.goose:is_ascii_vchar:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.is_ascii_vchar_implies_printable` |
 | `core/bytes/case.goose:is_ascii_vchar:guard:2` | `guard` | - | - | `WingVerify.CoreBytesCase.is_ascii_vchar_implies_printable` |
+| `core/bytes/case.goose:is_tchar:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.is_tchar_spec` |
+| `core/bytes/case.goose:is_uri_unreserved:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.is_uri_unreserved_spec` |
+| `spar/quill.goose:quill_scratch_append:guard:1` | `guard` | - | - | `WingVerify.SparQuillHpack.quill_scratch_append_total` |
+| `spar/quill.goose:quill_scratch_append:guard:2` | `guard` | - | - | `WingVerify.SparQuillHpack.quill_scratch_append_total` |
+| `spar/quill.goose:quill_scratch_append:guard:3` | `guard` | - | - | `WingVerify.SparQuillHpack.quill_scratch_append_total` |
 | `spar/quill.goose:is_valid_authority:guard:1` | `guard` | - | - | `WingVerify.SparQuillHpack.is_valid_authority_empty` |
 | `spar/hpack.goose:hpack_decode_int:guard:1` | `guard` | - | Defense(Integer Shift Overflow / FIND-401) | `WingVerify.SparQuillHpack.hpack_decode_int_out_of_bounds` |
 | `spar/hpack.goose:hpack_decode_int:guard:2` | `guard` | - | Defense(Integer Shift Overflow / FIND-401) | `WingVerify.SparQuillHpack.hpack_decode_int_out_of_bounds` |
 | `spar/hpack.goose:hpack_decode_int:guard:3` | `guard` | - | Defense(Integer Shift Overflow / FIND-401) | `WingVerify.SparQuillHpack.hpack_decode_int_bad_prefix` |
 | `spar/hpack.goose:hpack_decode_int:guard:4` | `guard` | - | Defense(Integer Shift Overflow / FIND-401) | `WingVerify.SparQuillHpack.hpack_decode_int_bad_prefix` |
+| `spar/hpack.goose:hpack_encode_int:guard:1` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_encode_int_oob` |
+| `spar/hpack.goose:hpack_encode_int:guard:2` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_encode_int_oob` |
+| `spar/hpack.goose:hpack_encode_int:guard:3` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_encode_int_bad_prefix` |
+| `spar/hpack.goose:hpack_encode_int:guard:4` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_encode_int_bad_prefix` |
 | `spar/hpack.goose:hpack_record_pseudo:guard:1` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_trailers` |
 | `spar/hpack.goose:hpack_record_pseudo:error_code:1` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_trailers` |
 | `spar/hpack.goose:hpack_record_pseudo:guard:2` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_after_regular` |
@@ -104,15 +113,25 @@ Machine-readable artifacts:
 | `rfc/h3_quic.goose:is_allowed_on_control_stream:guard:4` | `guard` | - | - | `WingVerify.RfcWire.h3_control_rejects_request_only_frames` |
 | `rfc/h3_quic.goose:is_allowed_on_control_stream:guard:5` | `guard` | - | - | `WingVerify.RfcWire.h3_control_rejects_request_only_frames` |
 | `rfc/h3_quic.goose:is_h2_reserved_setting_in_h3:guard:1` | `guard` | - | - | `WingVerify.RfcWire.h3_reserved_settings_exact` |
+| `rfc/h3_quic.goose:decode_varint_cursor:guard:1` | `guard` | - | - | `WingVerify.RfcWire.decode_varint_cursor_oob` |
+| `rfc/h3_quic.goose:decode_varint_cursor:guard:2` | `guard` | - | - | `WingVerify.RfcWire.decode_varint_cursor_oob` |
 | `rfc/h3_quic.goose:decode_varint:guard:1` | `guard` | - | - | `WingVerify.RfcWire.decode_varint_oob` |
 | `rfc/h2.goose:validate_goaway_last_stream_id:guard:1` | `guard` | - | - | `WingVerify.RfcWire.validate_goaway_parity` |
 | `rfc/h2.goose:validate_goaway_last_stream_id:guard:2` | `guard` | - | - | `WingVerify.RfcWire.validate_goaway_parity` |
+| `rfc/tls.goose:is_valid_ccs_payload:guard:1` | `guard` | - | - | `WingVerify.RfcWire.tls_valid_ccs_payload_iff` |
+| `rfc/tls.goose:is_valid_ccs_payload:guard:2` | `guard` | - | - | `WingVerify.RfcWire.tls_valid_ccs_payload_iff` |
+| `rfc/tls.goose:is_forbidden_ch_extension:guard:1` | `guard` | - | - | `WingVerify.RfcWire.tls_forbidden_ch_extension_iff` |
+| `rfc/tls.goose:is_supported_tls13_cipher_suite:guard:1` | `guard` | - | - | `WingVerify.RfcWire.tls_supported_cipher_iff_range` |
+| `rfc/tls.goose:is_supported_tls13_cipher_suite:guard:2` | `guard` | - | - | `WingVerify.RfcWire.tls_supported_cipher_iff_range` |
+| `rfc/tls.goose:is_valid_compression_algorithm:guard:1` | `guard` | - | - | `WingVerify.RfcWire.tls_valid_compression_algo_iff` |
 | `rfc/tls.goose:is_within_decompression_ratio:guard:1` | `guard` | - | - | `WingVerify.RfcWire.tls_decompression_ratio_bounds` |
 | `rfc/tls.goose:is_within_decompression_ratio:guard:2` | `guard` | - | - | `WingVerify.RfcWire.tls_decompression_ratio_bounds` |
 | `rfc/tls.goose:is_within_decompression_ratio:guard:3` | `guard` | - | - | `WingVerify.RfcWire.tls_decompression_ratio_bounds` |
 | `rfc/tls.goose:is_within_decompression_ratio:guard:4` | `guard` | - | - | `WingVerify.RfcWire.tls_decompression_ratio_bounds` |
 | `rfc/tls.goose:is_within_decompression_ratio:guard:5` | `guard` | - | - | `WingVerify.RfcWire.tls_decompression_ratio_bounds` |
 | `rfc/tls.goose:is_x25519_pq_group:guard:1` | `guard` | - | - | `WingVerify.RfcWire.tls_x25519_pq_subset` |
+| `rfc/tls.goose:is_post_quantum_group:guard:1` | `guard` | - | - | `WingVerify.RfcWire.tls_post_quantum_group_iff` |
+| `rfc/tls.goose:is_forbidden_cert_signature_algorithm:guard:1` | `guard` | - | - | `WingVerify.RfcWire.tls_forbidden_cert_sig_alg_total_and_iff` |
 | `rfc/tls.goose:is_grease_u16:guard:1` | `guard` | - | - | `WingVerify.RfcWire.tls_grease_u16_pattern` |
 | `rfc/tls.goose:is_grease_u16:guard:2` | `guard` | - | - | `WingVerify.RfcWire.tls_grease_u16_pattern` |
 | `wire/budget.goose:is_budget_within_envelope:guard:1` | `guard` | - | - | `WingVerify.RfcWire.budget_within_envelope_implies_bounds` |
@@ -156,14 +175,20 @@ Machine-readable artifacts:
 | :--- | :--- | :--- |
 | [core/io/molt.goose](../core/io/molt.goose) | ok | - |
 | [core/time/airbrake.goose](../core/time/airbrake.goose) | ok | - |
+| [core/time/gcra.goose](../core/time/gcra.goose) | ok | - |
 | [core/math/arithmetic.goose](../core/math/arithmetic.goose) | ok | - |
+| [core/math/bits.goose](../core/math/bits.goose) | ok | - |
 | [core/bytes/case.goose](../core/bytes/case.goose) | ok | - |
+| [core/bytes/parse.goose](../core/bytes/parse.goose) | ok | - |
 | [spar/quill.goose](../spar/quill.goose) | ok | - |
 | [spar/hpack.goose](../spar/hpack.goose) | ok | - |
+| [spar/effect.goose](../spar/effect.goose) | ok | - |
 | [rfc/h3_quic.goose](../rfc/h3_quic.goose) | ok | - |
 | [rfc/h2.goose](../rfc/h2.goose) | ok | - |
 | [rfc/tls.goose](../rfc/tls.goose) | ok | - |
 | [wire/budget.goose](../wire/budget.goose) | ok | - |
+| [wire/h1.goose](../wire/h1.goose) | ok | - |
+| [wire/hpack.goose](../wire/hpack.goose) | ok | - |
 | [quic/internal.goose](../quic/internal.goose) | ok | - |
 | [quic/conn_internal.goose](../quic/conn_internal.goose) | ok | - |
 | [quic/packet.goose](../quic/packet.goose) | ok | - |
@@ -193,15 +218,15 @@ Machine-readable artifacts:
 
 ## Obligations
 
-All 2535 extracted obligations (98 verified, 2437 unverified, 0 skipped, 0
+All 2893 extracted obligations (117 verified, 2776 unverified, 0 skipped, 0
 failed) live in [obligations.tsv](../tools/hiss_verify/obligations.tsv) and
 [obligations.json](../tools/hiss_verify/obligations.json).
 
 ## Axiom audit
 
-Lexical sorry/axiom scan status: `clean` (48 `.lean` file(s) scanned, 0
+Lexical sorry/axiom scan status: `clean` (57 `.lean` file(s) scanned, 0
 finding(s)).
 
-Kernel `#print axioms` checked 150 theorem(s) on `Lean (version 4.37.1,
+Kernel `#print axioms` checked 276 theorem(s) on `Lean (version 4.37.1,
 x86_64-w64-windows-gnu, commit 6be762c4573d467cf3159beda61a8e74cc269a36,
 Release)` with axiom union `['Classical.choice', 'Quot.sound', 'propext']`.

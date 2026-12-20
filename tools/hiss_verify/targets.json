@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "hiss_version": "0.3.1",
-  "hiss_commit": "6ab5e3c7",
+  "hiss_version": "0.4.0",
+  "hiss_commit": "8a5dd246",
   "lean_toolchain": "leanprover/lean4:v4.37.1",
   "lean_dir": "tools/hiss_verify/lean",
   "targets": [
