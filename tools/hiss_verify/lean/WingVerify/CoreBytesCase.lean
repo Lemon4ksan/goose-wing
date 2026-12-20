@@ -1591,6 +1591,7 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
               simpa using congrArg Prod.snd hgz
             omega
           have htail := tail_forIn_eq rb (by omega) ra.zipIdx.toList hzip_idx
+          dsimp only [bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure] at htail
           simp only [hg_i0, hg_ile, decide_true, Bool.and_true, Bool.not_true, Bool.false_eq_true,
             ↓reduceIte, hsl_a, hsl_b, hr_eq, bind, Bind.bind, Except.bind,
             pure, Pure.pure, Except.pure]
@@ -1598,18 +1599,9 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
             simp only [show str_a.extract p str_a.size = ra from rfl,
               show str_b.extract p str_b.size = rb from rfl,
               hr_eq, Bool.not_true, Bool.false_eq_true, not_false_eq_true])]
-          change (do
-            let __r ← forIn (m := Res) ra.zipIdx ((none : Option Bool), ()) fun _h0 _ => do
-              let b : UInt8 := _h0.1
-              let k : Int64 := Int64.ofNat _h0.2
-              if (to_lower_ascii_byte b) != (to_lower_ascii_byte (← Hiss.get rb k)) then
-                pure (ForInStep.done (some false, ()))
-              else
-                pure (ForInStep.yield (none, ()))
-            match __r.fst with
-            | some v => pure v
-            | none => pure true) = Except.ok true ↔ _
-          rw [← Array.forIn_toList (m := Res), htail]
+          rw [show str_a.extract p str_a.size = ra from rfl,
+            show str_b.extract p str_b.size = rb from rfl,
+            ← Array.forIn_toList (m := Res), htail]
           constructor
           · intro hok
             injection hok with hall
