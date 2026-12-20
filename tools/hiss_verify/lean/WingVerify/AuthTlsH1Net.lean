@@ -27,6 +27,7 @@ import WingModels.RealtimeWs
 import WingModels.ProxyHeaders
 import WingModels.ProxyInternal
 import WingModels.CookieLimits
+import Std.Do
 
 namespace WingVerify.AuthTlsH1Net
 
@@ -1104,5 +1105,421 @@ theorem is_standard_h2_request_pseudo_rejects_invalid :
     WingModels.ProxyHeaders.is_standard_h2_request_pseudo #[104, 111, 115, 116] = false ∧
     WingModels.ProxyHeaders.is_standard_h2_request_pseudo #[] = false :=
   ⟨by decide, by decide, by decide, by decide⟩
+
+-- ---- dns/internal.goose: validate_svc_params_framing (RFC 9460 §2.1) ------
+
+private theorem res_forIn_loop_ind {β : Type}
+    (init : β) (f : Unit → β → Res (ForInStep β))
+    (inv : β → Prop) (post : β → Prop) (var : β → Nat)
+    (hinit : inv init)
+    (hstep : ∀ b, inv b →
+      ∃ r, f () b = Except.ok r ∧
+        match r with
+        | ForInStep.yield b' => inv b' ∧ var b' < var b
+        | ForInStep.done b' => post b') :
+    ∃ b, forIn Lean.Loop.mk init f = Except.ok b ∧ post b := by
+  let linv : Std.Do.WhileInvariant β β
+      (Std.Do.PostShape.except Hiss.Abort Std.Do.PostShape.pure) :=
+    Std.Do.PostCond.noThrow fun
+      | Sum.inl b => inv b
+      | Sum.inr b => post b
+  let meas : Std.Do.WhileVariant β
+      (Std.Do.PostShape.except Hiss.Abort Std.Do.PostShape.pure) :=
+    fun b => ⟨var b⟩
+  have htriple : Std.Do.Triple (forIn Lean.Loop.mk init f)
+      (linv.fst (Sum.inl init)) (linv.fst (Sum.inr ·), linv.snd) := by
+    apply Std.Do.Spec.forIn_loop (inv := linv) (measure := meas)
+    intro b mb hb
+    dsimp only [linv, meas, Std.Do.WhileInvariant, Std.Do.WhileVariant,
+      Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp] at hb ⊢
+    obtain ⟨r, hr, hrm⟩ := hstep b hb.1
+    rw [hr]
+    cases r with
+    | yield b' =>
+      exact ⟨hrm.1, by have hmb := hb.2; simp only [ULift.down] at hmb ⊢; omega⟩
+    | done b' =>
+      exact hrm
+  dsimp only [Std.Do.Triple, linv, Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp] at htriple
+  have hrun := htriple hinit
+  cases hres : forIn Lean.Loop.mk init f with
+  | error e =>
+    rw [hres] at hrun
+    exact False.elim hrun
+  | ok b =>
+    rw [hres] at hrun
+    exact ⟨b, rfl, hrun⟩
+
+private def readBeU16Nat (s : Array UInt8) (off : Nat) : Nat :=
+  if h : off + 1 < s.size then
+    (s[off]'(by omega)).toNat * 256 + (s[off + 1]'h).toNat
+  else
+    0
+
+private theorem readBeU16Nat_lt (s : Array UInt8) (off : Nat) :
+    readBeU16Nat s off < 65536 := by
+  unfold readBeU16Nat
+  split
+  · next h =>
+    have h0 : (s[off]'(by omega)).toNat < 256 := (s[off]'(by omega)).toBitVec.isLt
+    have h1 : (s[off + 1]'h).toNat < 256 := (s[off + 1]'h).toBitVec.isLt
+    omega
+  · omega
+
+private theorem uint16_be_pack_eq (b0 b1 : UInt8) :
+    ((Hiss.shl (Hiss.cast b0 : UInt16) 8) ||| (Hiss.cast b1 : UInt16)) =
+      UInt16.ofNat (b0.toNat * 256 + b1.toNat) := by
+  have h0 : b0.toNat < 256 := b0.toBitVec.isLt
+  have h1 : b1.toNat < 256 := b1.toBitVec.isLt
+  have hc0 : (Hiss.cast b0 : UInt16).toNat = b0.toNat := by
+    change (BitVec.ofInt 16 (b0.toNat : Int)).toNat = b0.toNat
+    rw [BitVec.ofInt_natCast, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+  have hc1 : (Hiss.cast b1 : UInt16).toNat = b1.toNat := by
+    change (BitVec.ofInt 16 (b1.toNat : Int)).toNat = b1.toNat
+    rw [BitVec.ofInt_natCast, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+  have hs0 : (Hiss.shl (Hiss.cast b0 : UInt16) 8).toNat = b0.toNat * 256 := by
+    change (BitVec.ofInt 16
+      ((Hiss.cast b0 : UInt16).toNat * (2 ^ (Int.emod 8 16).toNat : Nat))).toNat =
+      b0.toNat * 256
+    rw [hc0, show (Int.emod 8 16).toNat = 8 by decide, show (2 ^ 8 : Nat) = 256 by decide]
+    rw [show ((b0.toNat : Int) * (256 : Int)) = ((b0.toNat * 256 : Nat) : Int) by omega]
+    rw [BitVec.ofInt_natCast, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+  apply UInt16.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+  rw [UInt16.toNat_or, hs0, hc1]
+  change (b0.toNat * 256) ||| b1.toNat = (b0.toNat * 256 + b1.toNat) % 65536
+  rw [Nat.mod_eq_of_lt (by omega)]
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_or]
+  by_cases hi : i < 8
+  · have hdiv : (b0.toNat * 256) / 2 ^ i = b0.toNat * 2 ^ (8 - i) := by
+      have hpow : (256 : Nat) = 2 ^ i * 2 ^ (8 - i) := by
+        rw [← Nat.pow_add]; congr 1; omega
+      rw [hpow, show b0.toNat * (2 ^ i * 2 ^ (8 - i)) = (b0.toNat * 2 ^ (8 - i)) * 2 ^ i by omega,
+        Nat.mul_div_cancel _ (Nat.pow_pos (by omega))]
+    have hlo : (b0.toNat * 256).testBit i = false := by
+      rw [Nat.testBit_eq_decide_div_mod_eq, hdiv,
+        show 2 ^ (8 - i) = 2 * 2 ^ (7 - i) by rw [← Nat.pow_succ']; congr 1; omega]
+      have hmod0 : b0.toNat * (2 * 2 ^ (7 - i)) % 2 = 0 := by omega
+      simp [hmod0]
+    have hmod : (b0.toNat * 256 + b1.toNat) % 2 ^ 8 = b1.toNat := by
+      rw [Nat.add_comm, show (256 : Nat) = 2 ^ 8 by decide,
+        Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt h1]
+    have hm := Nat.testBit_mod_two_pow (b0.toNat * 256 + b1.toNat) 8 i
+    rw [hmod, decide_eq_true hi, Bool.true_and] at hm
+    rw [hlo, Bool.false_or, hm]
+  · have hhi1 : b1.toNat.testBit i = false :=
+      Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le h1 (Nat.pow_le_pow_right (by omega) (by omega)))
+    rw [hhi1, Bool.or_false, Nat.testBit_eq_decide_div_mod_eq, Nat.testBit_eq_decide_div_mod_eq]
+    rw [show 2 ^ i = 2 ^ 8 * 2 ^ (i - 8) by rw [← Nat.pow_add]; congr 1; omega,
+      ← Nat.div_div_eq_div_mul, ← Nat.div_div_eq_div_mul,
+      Nat.add_comm (b0.toNat * 256) b1.toNat, show (256 : Nat) = 2 ^ 8 by decide,
+      Nat.add_mul_div_right _ _ (by decide), Nat.div_eq_of_lt h1, Nat.zero_add,
+      Nat.mul_div_cancel _ (by decide)]
+
+private theorem read_dns_u16_spec (s : Array UInt8) (off : Int64)
+    (hs : s.size < 2 ^ 63) (h0 : 0 ≤ off.toInt) (h2 : off.toInt.toNat + 2 ≤ s.size) :
+    WingModels.DnsInternal.read_dns_u16 s off =
+      Except.ok (UInt16.ofNat (readBeU16Nat s off.toInt.toNat)) := by
+  unfold WingModels.DnsInternal.read_dns_u16
+  have hlt_s : (Hiss.len s).toInt = (s.size : Int) := int64_toInt_ofNat_lt hs
+  have hnot_neg : ¬(off < 0) := by
+    intro hlt; have := Int64.lt_iff_toInt_lt.mp hlt; change off.toInt < 0 at this; omega
+  have hnot_gt : ¬(off > Hiss.len s) := by
+    intro hgt; have := Int64.lt_iff_toInt_lt.mp hgt; omega
+  have hsl : Hiss.slice s off (Hiss.len s) =
+      Except.ok (s.extract off.toInt.toNat s.size) := by
+    rw [slice_of_bounds s off (Hiss.len s) h0 (by omega) (by omega)]
+    have hb_eq : (Hiss.len s).toInt.toNat = s.size := by omega
+    rw [hb_eq]
+  let tail := s.extract off.toInt.toNat s.size
+  have htsz : tail.size = s.size - off.toInt.toNat := by
+    dsimp [tail]; simp [Array.size_extract]; omega
+  have hnot_short : ¬(Hiss.len tail < 2) := by
+    intro hlt
+    have ht := Int64.lt_iff_toInt_lt.mp hlt
+    change (Int64.ofNat tail.size).toInt < 2 at ht
+    rw [int64_toInt_ofNat_lt (by omega)] at ht
+    omega
+  have hg0 : Hiss.get tail 0 = Except.ok (s[off.toInt.toNat]'(by omega)) := by
+    rw [get_of_bounds tail 0 (by decide) (by change 0 < tail.size; omega)]
+    congr 1
+    dsimp [tail]
+    rw [Array.getElem_extract]
+    simp
+  have hg1 : Hiss.get tail 1 = Except.ok (s[off.toInt.toNat + 1]'(by omega)) := by
+    rw [get_of_bounds tail 1 (by decide) (by change 1 < tail.size; omega)]
+    congr 1
+    dsimp [tail]
+    rw [Array.getElem_extract]
+    simp
+  simp only [show decide (off < 0) = false from decide_eq_false hnot_neg,
+    show decide (off > Hiss.len s) = false from decide_eq_false hnot_gt,
+    Bool.or_false, ↓reduceIte, hsl, bind, Except.bind, pure, Except.pure]
+  change (do
+    if Hiss.len tail < 2 then pure (0 : UInt16)
+    else pure ((Hiss.shl (Hiss.cast (← Hiss.get tail 0) : UInt16) 8) |||
+      (Hiss.cast (← Hiss.get tail 1) : UInt16))) = _
+  simp only [show decide (Hiss.len tail < 2) = false from decide_eq_false hnot_short,
+    ↓reduceIte, hg0, hg1, bind, Except.bind, pure, Except.pure]
+  unfold readBeU16Nat
+  rw [dite_eq_left (by omega)]
+  exact congrArg Except.ok (uint16_be_pack_eq _ _)
+
+private theorem int32_cast_u16_toInt (u : UInt16) :
+    (Hiss.cast u : Int32).toInt = (u.toNat : Int) := by
+  have hlt : u.toNat < 2 ^ 16 := u.toBitVec.isLt
+  change (Int32.ofBitVec (BitVec.ofInt 32 (u.toNat : Int))).toInt = (u.toNat : Int)
+  rw [Int32.toInt, BitVec.toInt_eq_toNat_bmod, BitVec.ofInt_natCast, BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt (by omega)]
+  unfold Int.bmod; dsimp only
+  have hm : (u.toNat : Int) % (2 ^ 32 : Nat) = (u.toNat : Int) :=
+    Int.emod_eq_of_lt (by omega) (by omega)
+  rw [hm, ite_eq_left (by omega)]
+
+private theorem int64_cast_u16_toInt (u : UInt16) :
+    (Hiss.cast u : Int64).toInt = (u.toNat : Int) := by
+  have hlt : u.toNat < 2 ^ 16 := u.toBitVec.isLt
+  change (Int64.ofBitVec (BitVec.ofInt 64 (u.toNat : Int))).toInt = (u.toNat : Int)
+  rw [Int64.toInt, BitVec.toInt_eq_toNat_bmod, BitVec.ofInt_natCast, BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt (by omega)]
+  unfold Int.bmod; dsimp only
+  have hm : (u.toNat : Int) % (2 ^ 64 : Nat) = (u.toNat : Int) :=
+    Int.emod_eq_of_lt (by omega) (by omega)
+  rw [hm, ite_eq_left (by omega)]
+
+inductive SvcParamsParse (rdata : Array UInt8) : Nat → Int → Prop where
+  | done (off : Nat) (lastKey : Int) (heq : off = rdata.size) :
+      SvcParamsParse rdata off lastKey
+  | cons (off : Nat) (lastKey : Int)
+      (h4 : off + 4 ≤ rdata.size)
+      (hgt : (readBeU16Nat rdata off : Int) ≥ lastKey + 1)
+      (hlt : (readBeU16Nat rdata off : Int) ≤ 65535 - 1)
+      (hbound : off + 4 + readBeU16Nat rdata (off + 2) ≤ rdata.size)
+      (hrest : SvcParamsParse rdata (off + 4 + readBeU16Nat rdata (off + 2))
+        (readBeU16Nat rdata off)) :
+      SvcParamsParse rdata off lastKey
+
+private def svcParamsOk (rdata : Array UInt8) (off : Nat) (lastKey : Int) : Bool :=
+  if off + 4 ≤ rdata.size then
+    let key : Int := readBeU16Nat rdata off
+    let valLen : Nat := readBeU16Nat rdata (off + 2)
+    if key > lastKey ∧ key < 65535 ∧ off + 4 + valLen ≤ rdata.size then
+      svcParamsOk rdata (off + 4 + valLen) key
+    else
+      false
+  else
+    off == rdata.size
+termination_by rdata.size - off
+
+private theorem svcParamsOk_iff_parse (rdata : Array UInt8) (off : Nat) (lastKey : Int) :
+    svcParamsOk rdata off lastKey = true ↔ SvcParamsParse rdata off lastKey := by
+  constructor
+  · intro hok
+    unfold svcParamsOk at hok
+    by_cases h4 : off + 4 ≤ rdata.size
+    · rw [if_pos h4] at hok
+      dsimp only at hok
+      by_cases hcond :
+          (readBeU16Nat rdata off : Int) > lastKey ∧
+          (readBeU16Nat rdata off : Int) < 65535 ∧
+          off + 4 + readBeU16Nat rdata (off + 2) ≤ rdata.size
+      · rw [if_pos hcond] at hok
+        exact SvcParamsParse.cons off lastKey h4 (by omega) (by omega) hcond.2.2
+          ((svcParamsOk_iff_parse rdata (off + 4 + readBeU16Nat rdata (off + 2))
+            (readBeU16Nat rdata off)).mp hok)
+      · rw [if_neg hcond] at hok; exact Bool.noConfusion hok
+    · rw [if_neg h4] at hok
+      exact SvcParamsParse.done off lastKey (beq_iff_eq.mp hok)
+  · intro hp
+    induction hp with
+    | done off lastKey heq =>
+      unfold svcParamsOk
+      rw [if_neg (by omega)]
+      exact beq_iff_eq.mpr heq
+    | cons off lastKey h4 hgt hlt hbound _ ih =>
+      unfold svcParamsOk
+      rw [if_pos h4]
+      dsimp only
+      rw [if_pos ⟨by omega, by omega, hbound⟩]
+      exact ih
+termination_by rdata.size - off
+
+theorem validate_svc_params_framing_spec (rdata : Array UInt8)
+    (hsz : rdata.size + 65540 < 2 ^ 63) :
+    WingModels.DnsInternal.validate_svc_params_framing rdata =
+      Except.ok (svcParamsOk rdata 0 (-1)) := by
+  unfold WingModels.DnsInternal.validate_svc_params_framing
+  have hlen : (Hiss.len rdata).toInt = (rdata.size : Int) := int64_toInt_ofNat_lt (by omega)
+  let inv : Option Bool × Int64 × Int32 → Prop := fun st =>
+    st.1 = none ∧
+    0 ≤ st.2.1.toInt ∧
+    st.2.1.toInt.toNat ≤ rdata.size ∧
+    -1 ≤ st.2.2.toInt ∧
+    st.2.2.toInt < 65535 ∧
+    svcParamsOk rdata st.2.1.toInt.toNat st.2.2.toInt = svcParamsOk rdata 0 (-1)
+  let post : Option Bool × Int64 × Int32 → Prop := fun st =>
+    match st.1 with
+    | some b => b = svcParamsOk rdata 0 (-1)
+    | none => (st.2.1 == Hiss.len rdata) = svcParamsOk rdata 0 (-1)
+  let var : Option Bool × Int64 × Int32 → Nat := fun st =>
+    rdata.size - st.2.1.toInt.toNat
+  have hinit : inv (none, (0 : Int64), (-1 : Int32)) := by
+    refine ⟨rfl, by decide, by omega, by decide, by decide, rfl⟩
+  obtain ⟨r, hr, hpost⟩ := res_forIn_loop_ind
+    (none, (0 : Int64), (-1 : Int32)) _ inv post var hinit (by
+    intro st hst
+    rcases hst with ⟨hret, hoff0, hoff_le, hlk0, hlk_lt, hok_eq⟩
+    let off : Int64 := st.2.1
+    let last_key : Int32 := st.2.2
+    let p : Nat := off.toInt.toNat
+    have hp_eq : off.toInt = (p : Int) := by dsimp [p]; omega
+    have hoff4 : (off + (4 : Int64)).toInt = (p : Int) + 4 := by
+      rw [Int64.toInt_add, hp_eq, show (4 : Int64).toInt = 4 from rfl,
+        int_bmod_64_self _ (by omega) (by omega)]
+    by_cases hloop : (off + (4 : Int64)) <= Hiss.len rdata
+    · have hp4 : p + 4 ≤ rdata.size := by
+        have ht := Int64.le_iff_toInt_le.mp hloop; omega
+      have hoff2 : (off + (2 : Int64)).toInt = (p : Int) + 2 := by
+        rw [Int64.toInt_add, hp_eq, show (2 : Int64).toInt = 2 from rfl,
+          int_bmod_64_self _ (by omega) (by omega)]
+      have hkey_read := read_dns_u16_spec rdata off (by omega) hoff0 (by omega)
+      have hval_read := read_dns_u16_spec rdata (off + 2) (by omega) (by omega) (by omega)
+      let keyNat := readBeU16Nat rdata p
+      let valNat := readBeU16Nat rdata (p + 2)
+      have hkey_lt : keyNat < 65536 := readBeU16Nat_lt rdata p
+      have hval_lt : valNat < 65536 := readBeU16Nat_lt rdata (p + 2)
+      have hkey_cast : (Hiss.cast (UInt16.ofNat keyNat) : Int32).toInt = (keyNat : Int) := by
+        rw [int32_cast_u16_toInt]
+        change (keyNat % 65536 : Int) = (keyNat : Int)
+        rw [Nat.mod_eq_of_lt hkey_lt]
+      have hval_cast : (Hiss.cast (UInt16.ofNat valNat) : Int64).toInt = (valNat : Int) := by
+        rw [int64_cast_u16_toInt]
+        change (valNat % 65536 : Int) = (valNat : Int)
+        rw [Nat.mod_eq_of_lt hval_lt]
+      let key32 : Int32 := Hiss.cast (UInt16.ofNat keyNat)
+      let val64 : Int64 := Hiss.cast (UInt16.ofNat valNat)
+      have hoff_val : ((off + (4 : Int64)) + val64).toInt = (p : Int) + 4 + (valNat : Int) := by
+        rw [Int64.toInt_add, hoff4, hval_cast, int_bmod_64_self _ (by omega) (by omega)]
+      have hstep_ok :
+          (((key32 > last_key) && (key32 < (65535 : Int32))) &&
+            (((off + (4 : Int64)) + val64) <= Hiss.len rdata)) = true ↔
+          ((keyNat : Int) > last_key.toInt ∧ (keyNat : Int) < 65535 ∧
+            p + 4 + valNat ≤ rdata.size) := by
+        simp only [Bool.and_eq_true, decide_eq_true_eq, gt_iff_lt,
+          Int32.lt_iff_toInt_lt, Int64.le_iff_toInt_le]
+        change ((last_key.toInt < key32.toInt ∧ key32.toInt < 65535) ∧
+          ((off + 4) + val64).toInt ≤ (Hiss.len rdata).toInt) ↔ _
+        omega
+      have hp2_nat : (off + (2 : Int64)).toInt.toNat = p + 2 := by omega
+      by_cases hcond : (keyNat : Int) > last_key.toInt ∧ (keyNat : Int) < 65535 ∧
+          p + 4 + valNat ≤ rdata.size
+      · have hct : (((key32 > last_key) && (key32 < (65535 : Int32))) &&
+            (((off + (4 : Int64)) + val64) <= Hiss.len rdata)) = true :=
+          hstep_ok.mpr hcond
+        refine ⟨ForInStep.yield (none, (off + (4 : Int64)) + val64, key32), ?_, ?_⟩
+        · simp only [hloop, decide_true, ↓reduceIte, hkey_read, hval_read, hp2_nat,
+            hct, Bool.not_true, Bool.false_eq_true, bind, Except.bind, pure, Except.pure]
+        · refine ⟨⟨rfl, by omega, by omega, by omega, by omega, ?_⟩, by dsimp [var]; omega⟩
+          have hoff_next : ((off + (4 : Int64)) + val64).toInt.toNat = p + 4 + valNat := by omega
+          rw [hoff_next, hkey_cast, ← hok_eq]
+          symm
+          unfold svcParamsOk
+          rw [if_pos hp4]
+          dsimp only
+          rw [if_pos hcond]
+      · have hcf : (((key32 > last_key) && (key32 < (65535 : Int32))) &&
+            (((off + (4 : Int64)) + val64) <= Hiss.len rdata)) = false :=
+          Bool.eq_false_iff.mpr (fun h => hcond (hstep_ok.mp h))
+        refine ⟨ForInStep.done (some false, off + (4 : Int64), last_key), ?_, ?_⟩
+        · simp only [hloop, decide_true, ↓reduceIte, hkey_read, hval_read, hp2_nat,
+            hcf, Bool.not_false, bind, Except.bind, pure, Except.pure]
+        · dsimp [post]
+          rw [← hok_eq]
+          symm
+          unfold svcParamsOk
+          rw [if_pos hp4]
+          dsimp only
+          rw [if_neg hcond]
+    · have hnot4 : ¬(p + 4 ≤ rdata.size) := by
+        intro hp4; exact hloop (Int64.le_iff_toInt_le.mpr (by omega))
+      refine ⟨ForInStep.done (none, off, last_key), ?_, ?_⟩
+      · simp only [show decide ((off + (4 : Int64)) <= Hiss.len rdata) = false from
+            decide_eq_false hloop,
+          ↓reduceIte, bind, Except.bind, pure, Except.pure]
+      · dsimp [post]
+        rw [← hok_eq]
+        unfold svcParamsOk
+        rw [if_neg hnot4]
+        by_cases heq : p = rdata.size
+        · have hoff_len : off = Hiss.len rdata := by
+            apply Int64.toBitVec_inj.mp; apply BitVec.eq_of_toInt_eq
+            change off.toInt = (Hiss.len rdata).toInt; omega
+          simp [hoff_len, heq]
+        · have hoff_ne : off ≠ Hiss.len rdata := by
+            intro h; have := congrArg Int64.toInt h; omega
+          simp [hoff_ne, heq])
+  simp only [hr, bind, Except.bind, pure, Except.pure]
+  cases hrf : r.1 with
+  | some b =>
+    dsimp [post] at hpost
+    rw [hrf] at hpost
+    exact congrArg Except.ok hpost
+  | none =>
+    dsimp [post] at hpost
+    rw [hrf] at hpost
+    exact congrArg Except.ok hpost
+
+theorem validate_svc_params_framing_iff (rdata : Array UInt8)
+    (hsz : rdata.size + 65540 < 2 ^ 63) :
+    WingModels.DnsInternal.validate_svc_params_framing rdata = Except.ok true ↔
+      SvcParamsParse rdata 0 (-1) := by
+  rw [validate_svc_params_framing_spec rdata hsz]
+  constructor
+  · intro h; injection h with hok; exact (svcParamsOk_iff_parse rdata 0 (-1)).mp hok
+  · intro hp; exact congrArg Except.ok ((svcParamsOk_iff_parse rdata 0 (-1)).mpr hp)
+
+theorem validate_svc_params_framing_rejects_reserved_key (rdata : Array UInt8)
+    (hsz : rdata.size + 65540 < 2 ^ 63) (h4 : 4 ≤ rdata.size)
+    (hk : readBeU16Nat rdata 0 = 65535) :
+    WingModels.DnsInternal.validate_svc_params_framing rdata = Except.ok false := by
+  rw [validate_svc_params_framing_spec rdata hsz]
+  unfold svcParamsOk
+  rw [if_pos (by omega)]
+  dsimp only
+  rw [if_neg (by omega)]
+
+theorem validate_svc_params_framing_rejects_truncated_val (rdata : Array UInt8)
+    (hsz : rdata.size + 65540 < 2 ^ 63) (h4 : 4 ≤ rdata.size)
+    (htrunc : 4 + readBeU16Nat rdata 2 > rdata.size) :
+    WingModels.DnsInternal.validate_svc_params_framing rdata = Except.ok false := by
+  rw [validate_svc_params_framing_spec rdata hsz]
+  unfold svcParamsOk
+  rw [if_pos (by omega)]
+  dsimp only
+  rw [if_neg (by omega)]
+
+theorem validate_svc_params_framing_rejects_trailing_bytes (rdata : Array UInt8)
+    (hpos : 0 < rdata.size) (hlt : rdata.size < 4) :
+    WingModels.DnsInternal.validate_svc_params_framing rdata = Except.ok false := by
+  rw [validate_svc_params_framing_spec rdata (by omega)]
+  unfold svcParamsOk
+  rw [if_neg (by omega)]
+  simp [show 0 ≠ rdata.size by omega]
+
+theorem validate_svc_params_framing_rejects_nonincreasing_keys (rdata : Array UInt8)
+    (hsz : rdata.size + 65540 < 2 ^ 63) (h4 : 4 ≤ rdata.size)
+    (hnext : 4 + readBeU16Nat rdata 2 + 4 ≤ rdata.size)
+    (hbad : readBeU16Nat rdata (4 + readBeU16Nat rdata 2) ≤ readBeU16Nat rdata 0) :
+    WingModels.DnsInternal.validate_svc_params_framing rdata = Except.ok false := by
+  rw [validate_svc_params_framing_spec rdata hsz]
+  unfold svcParamsOk
+  rw [if_pos (by omega)]
+  dsimp only
+  split
+  · unfold svcParamsOk
+    rw [if_pos (by omega)]
+    dsimp only
+    rw [if_neg (by omega)]
+  · rfl
 
 end WingVerify.AuthTlsH1Net
