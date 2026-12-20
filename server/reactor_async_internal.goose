@@ -2,6 +2,31 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal AsyncServerReactor connection lifecycle, parked requests, and H1/H2/wake event dispatch.
+
+// ============================================================================
+// AsyncHttpConn / ParkedHttpRequest 4-Tuple Identity and Wake Ownership
+//
+//   Ev(link) -> link_to_conn[lslot] -> conn_idx
+//                 verify: conns[conn_idx].in_use && conn.link.raw == link.raw
+//
+//   reserve_parked_http_slot(conn_idx, is_h2, stream_id)
+//     |-- parked.gen = next_non_zero_gen_u16(parked.gen)   (never 0)
+//     |-- parked stores 4-tuple: (conn_idx, link.raw, conn_seq, gen)
+//     |-- conn.parked_count++
+//     +-> returns WakeToken { owner=HTTP_SERVER, gen, slot, stream_id, req_seq }
+//
+//   handle_http_wake_event(token)
+//     |-- check 1: parked.in_use && parked.gen == token.gen
+//     |-- check 2: conn.in_use && conn.link.raw == parked.link.raw
+//     |            && conn.req_seq == parked.conn_seq
+//     |-- mismatch -> dispatch_stale_resume (ResumeHandler) [+ release slot]
+//     +-- match    -> restore request -> resume H2 or H1 (unpause H1 RX)
+//
+//   Close gate (close_after_tx):
+//     defers close_async_http_conn while tx_len > 0 || pending_h1_sync
+//     || parked_count > 0. Teardown clears link_to_conn only if it matches.
+// ============================================================================
+
 namespace wing_server_internal;
 
 import core;
@@ -60,6 +85,9 @@ const ASYNC_REACTOR_MIN_RX_CAP: i64 = 512;
 
 const ASYNC_REACTOR_MIN_TX_CAP: i64 = 1024;
 
+// Invariant(async-conn-close-gate): close_after_tx defers teardown while tx_len > 0,
+// pending_h1_sync is true, or parked_count > 0. req_seq distinguishes recycled
+// connection slots when matching delayed WakeToken deliveries.
 struct AsyncHttpConn {
     link:               core::IoLink = core::IoLink { .. },
     peer_ip:            u8[..46]     = "0.0.0.0",
@@ -108,6 +136,9 @@ inline fn resolve_host_link_peer_ip<H>(host: const H&, link: core::IoLink, out_i
     let _ = out_ip.try_set("0.0.0.0");
 }
 
+// Defense(aba-wake-routing): Identifies parked async work with the 4-tuple
+// (conn_idx, link.raw, conn_seq, gen) where gen is non-zero and advances on reserve
+// and release. Dropping any component allows stale wakes to hit a recycled slot.
 struct ParkedHttpRequest {
     in_use:        bool                   = false,
     gen:           u16                    = 1,
@@ -176,6 +207,8 @@ fn free_async_h2_session(reactor: server::AsyncServerReactor&, server: server::H
     }
 }
 
+// Invariant(parked-conn-identity): Requires in_use, conn_idx, link.raw, and conn_seq
+// to match so link/stream reclamation cannot release a newer connection's slots.
 inline fn parked_matches_conn(p: const ParkedHttpRequest&, conn_idx: i64, link_raw: u64, seq: u32) -> bool {
     return p.in_use && p.conn_idx == (conn_idx as i32) && p.link.raw == link_raw && p.conn_seq == seq;
 }
@@ -217,6 +250,10 @@ fn reclaim_inactive_h2_parked_slots(reactor: server::AsyncServerReactor&, conn_i
     }
 }
 
+// Invariant(async-conn-teardown): Clears link_to_conn[lslot] only if it still points
+// to conn_idx, frees RX/TX pooled slices, resets the conn slot, reclaims matching
+// parked slots, releases H2/WS sessions, pushes conn_idx to free_conns, and calls
+// core::host_close last so no reverse-map entry or session slot leaks.
 fn close_async_http_conn<H>(
     host:     H&,
     server:   server::HttpServer&,
@@ -262,6 +299,9 @@ fn acquire_parked_slot_idx(reactor: server::AsyncServerReactor&) -> i64 {
     return slot;
 }
 
+// Invariant(wake-token-gen): Advances parked.gen with next_non_zero_gen_u16 (never
+// 0), binds the 4-tuple into parked and WakeToken, and increments conn.parked_count
+// with saturating arithmetic so close teardown waits for the parked request.
 fn reserve_parked_http_slot(
     reactor:   server::AsyncServerReactor&,
     conn_idx:  i64,
@@ -328,6 +368,9 @@ fn restore_parked_request(
     }
 }
 
+// Invariant(parked-slot-release): Decrements conn.parked_count only when the owning
+// connection still matches (link.raw, req_seq), then advances parked.gen via
+// next_non_zero_gen_u16 before returning slot to free_parked so stale tokens fail.
 fn release_parked_http_slot(reactor: server::AsyncServerReactor&, slot: i64) {
     guard slot >= 0 && slot < reactor.parked.len && reactor.parked[slot].in_use else { return; }
     let parked .= reactor.parked[slot];
@@ -567,6 +610,9 @@ fn process_async_h2_conn<H, App>(
     }
 }
 
+// Invariant(async-conn-close-gate): Sets close_after_tx and calls
+// close_async_http_conn immediately only when tx_len == 0 && !pending_h1_sync &&
+// parked_count == 0, letting queued replies and parked handlers finish cleanly.
 fn mark_async_conn_close_after_tx<H>(
     host:     H&,
     server:   server::HttpServer&,
@@ -641,6 +687,10 @@ inline fn queue_async_ws_continuation(reactor: server::AsyncServerReactor&, conn
     reactor.ws_pending_conns.push(target);
 }
 
+// Defense(ws-callback-reentrancy): Copies up to 65600 RX bytes onto the stack before
+// calling consume_frame_view_into and on_ws_message so pooled buffer growth or
+// consumption inside callbacks cannot invalidate the active frame slice. Yields
+// after 64 frames via ws_pending_conns when another complete frame stays buffered.
 fn process_async_ws_conn<H, App>(
     host:     H&,
     server:   server::HttpServer&,
@@ -762,6 +812,9 @@ inline fn map_h1_parse_err_status(parse_st: server::H1WireParseStatus) -> i32 {
     };
 }
 
+// Invariant(h1-deadline-split): Leaves header framing under header_deadline_ns
+// until CRLFCRLF arrives (sending 431 on oversize headers), then switches to
+// body_deadline_ns once headers complete while request body bytes are still missing.
 fn acquire_ready_async_h1_slot<H>(
     host:     H&,
     server:   server::HttpServer&,
@@ -808,6 +861,9 @@ fn handle_async_h1_parse_fail<H>(
     }
 }
 
+// Defense(upgrade-smuggling): Blocks h2c upgrades on HTTP/1.0 and CONNECT, requires
+// Upgrade: h2c, Connection: upgrade, and non-empty HTTP2-Settings, and releases the
+// temporary H2 session slot if try_upgrade_h1_to_h2c fails before WS fallback.
 fn try_upgrade_async_h1_conn<H, App>(
     host:     H&,
     server:   server::HttpServer&,
@@ -892,6 +948,9 @@ fn try_upgrade_async_h1_conn<H, App>(
     return true;
 }
 
+// Invariant(h1-hol-rx-pause): Sets pending_h1_sync and pauses socket RX via
+// host_set_rx_paused when an H1 request parks, preserving head-of-line order until
+// run_h1_wake_egress clears pending_h1_sync and resumes RX.
 fn step_async_h1_request<H, App>(
     host:     H&,
     server:   server::HttpServer&,
@@ -950,6 +1009,9 @@ fn step_async_h1_request<H, App>(
     return emit_h1_response_and_check_close(host, server, reactor, conn_idx, saved_sctx, wants_close);
 }
 
+// Invariant(expect-100-dedup): Sends HTTP/1.1 100 Continue at most once per request
+// via sent_100_continue, skips emission if the full request is already buffered, and
+// returns 417 Expectation Failed when inspect_h1_expect_100_prebody rejects headers.
 fn maybe_send_async_prebody_100<H>(
     host:     H&,
     server:   server::HttpServer&,
@@ -1048,6 +1110,9 @@ inline fn arm_deadline_ns(dl: u64&, timeout_ms: u32, now_ns: u64) {
     }
 }
 
+// Invariant(h2-preface-latch): Arms header_deadline_ns during a partial 24-byte H2
+// client preface, promotes is_h2 and clears H1 deadlines on an exact match, and
+// latches h2_init once CRLFCRLF confirms HTTP/1.1 traffic.
 inline fn detect_h2_preface_pending(
     conn:   AsyncHttpConn&,
     server: const server::HttpServer&,
@@ -1103,6 +1168,9 @@ fn handle_http_data_event<H, App>(
     drain_async_h1_requests(host, server, reactor, app, conn_idx);
 }
 
+// Defense(slowloris-spill-slab): Emits RST_STREAM CANCEL (H2_ERR_CANCEL), reclaims
+// parked slots for sid, and terminates streams whose spill slab exceeds
+// slab_lease_deadline_ns so stalled peers cannot pin pooled spill slabs.
 fn evict_expired_h2_slab_stream<H>(
     host:     H&,
     server:   server::HttpServer&,
@@ -1149,6 +1217,8 @@ fn sweep_async_h2_conn_slabs<H>(
     }
 }
 
+// Invariant(idle-skip-parked): Skips idle eviction while pending_h1_sync is true or
+// parked_count > 0 so timeout sweeps do not close connections awaiting async wakes.
 inline fn is_async_conn_idle_expired(conn: AsyncHttpConn&, now_ns: u64, idle_ns: u64) -> bool {
     if conn.last_active_ns == 0 {
         conn.last_active_ns = now_ns;
@@ -1288,6 +1358,10 @@ fn resume_parked_h1_wake<H, App>(
     }
 }
 
+// Defense(stale-wake-cleanup): Validates (parked.in_use, parked.gen == token.gen)
+// and (conn.in_use, conn.link.raw == parked.link.raw, conn.req_seq == parked.conn_seq).
+// Stale wakes still invoke ResumeHandler via dispatch_stale_resume so callers can
+// release app handles instead of leaking them.
 fn handle_http_wake_event<H, App>(
     host:    H&,
     server:  server::HttpServer&,
@@ -1323,6 +1397,9 @@ fn handle_http_wake_event<H, App>(
     resume_parked_h1_wake(host, server, reactor, app, p_slot, c_idx, now_ns);
 }
 
+// Invariant(async-conn-close-gate): Sets close_after_tx on EOF while
+// pending_h1_sync || tx_len > 0 || parked_count > 0, closing immediately only when
+// no response bytes or parked async work remain.
 fn handle_http_eof_event<H>(
     host:    H&,
     server:  server::HttpServer&,
