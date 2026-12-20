@@ -1608,12 +1608,15 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
               false) : Res Bool) = (Except.ok true : Res Bool)) ?_ ?_
           · apply Iff.of_eq; congr 1
             rw [← htail]
+            dsimp only [bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
             refine congrArg
               (fun (fn : (UInt8 × Nat) → Option Bool × Unit → Res (ForInStep (Option Bool × Unit))) =>
-                forIn (m := Res) ra.zipIdx.toList ((none : Option Bool), ()) fn >>= fun __r =>
+                match forIn (m := Res) ra.zipIdx.toList ((none : Option Bool), ()) fn with
+                | Except.ok __r =>
                   match __r.fst with
-                  | some v => pure v
-                  | none => pure true) ?_
+                  | some v => Except.ok v
+                  | none => Except.ok true
+                | Except.error e => Except.error e) ?_
             funext _h0 __r
             cases Hiss.get rb (Int64.ofNat _h0.2) with
             | error e => rfl
