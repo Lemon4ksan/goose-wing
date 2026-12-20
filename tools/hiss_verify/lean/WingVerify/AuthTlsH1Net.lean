@@ -469,4 +469,617 @@ theorem ws_masking_valid_rfc6455 (role : WingModels.RealtimeWs.WsRole) (masked :
 #guard WingModels.ProxyInternal.gcd_positive_i32 12 18 == .ok 6
 #guard WingModels.ProxyInternal.gcd_positive_i32 0 (-5) == .ok 1
 
+-- ---- auth/: DPoP asymmetric algorithm whitelist -----------------------------
+
+theorem is_asymmetric_dpop_alg_iff (alg : Array UInt8) :
+    WingModels.AuthDpop.is_asymmetric_dpop_alg alg = true ↔
+      alg = #[69, 100, 68, 83, 65] ∨
+      alg = #[69, 83, 50, 53, 54] ∨
+      alg = #[69, 83, 51, 56, 52] ∨
+      alg = #[69, 83, 53, 49, 50] ∨
+      alg = #[82, 83, 50, 53, 54] ∨
+      alg = #[82, 83, 51, 56, 52] ∨
+      alg = #[82, 83, 53, 49, 50] ∨
+      alg = #[80, 83, 50, 53, 54] ∨
+      alg = #[80, 83, 51, 56, 52] ∨
+      alg = #[80, 83, 53, 49, 50] := by
+  unfold WingModels.AuthDpop.is_asymmetric_dpop_alg
+  dsimp only [Id.run, pure, Pure.pure]
+  simp only [Bool.or_eq_true, beq_iff_eq, or_assoc]
+
+theorem is_asymmetric_dpop_alg_rejects_symmetric_and_none :
+    WingModels.AuthDpop.is_asymmetric_dpop_alg #[110, 111, 110, 101] = false ∧
+    WingModels.AuthDpop.is_asymmetric_dpop_alg #[72, 83, 50, 53, 54] = false ∧
+    WingModels.AuthDpop.is_asymmetric_dpop_alg #[72, 83, 51, 56, 52] = false ∧
+    WingModels.AuthDpop.is_asymmetric_dpop_alg #[72, 83, 53, 49, 50] = false :=
+  ⟨by decide, by decide, by decide, by decide⟩
+
+-- ---- h1/: chunk trailing CRLF framing exactness -----------------------------
+
+theorem verify_chunk_trailing_crlf_exact (after_hdr : Array UInt8) (chunk_sz : Int64)
+    (hsz : after_hdr.size < 2 ^ 63) :
+    let p := chunk_sz.toInt.toNat
+    if h : 0 < chunk_sz.toInt ∧ p ≤ after_hdr.size then
+      if h2 : p + 2 ≤ after_hdr.size then
+        if (after_hdr[p]'(by omega)) = 13 ∧ (after_hdr[p + 1]'(by omega)) = 10 then
+          WingModels.H1Wire.verify_chunk_trailing_crlf after_hdr chunk_sz =
+            .ok WingModels.H1Wire.ParseStatus.Complete
+        else
+          WingModels.H1Wire.verify_chunk_trailing_crlf after_hdr chunk_sz =
+            .ok WingModels.H1Wire.ParseStatus.BadRequest
+      else if h1 : p + 1 ≤ after_hdr.size then
+        if (after_hdr[p]'(by omega)) = 13 then
+          WingModels.H1Wire.verify_chunk_trailing_crlf after_hdr chunk_sz =
+            .ok WingModels.H1Wire.ParseStatus.Incomplete
+        else
+          WingModels.H1Wire.verify_chunk_trailing_crlf after_hdr chunk_sz =
+            .ok WingModels.H1Wire.ParseStatus.BadRequest
+      else
+        WingModels.H1Wire.verify_chunk_trailing_crlf after_hdr chunk_sz =
+          .ok WingModels.H1Wire.ParseStatus.Incomplete
+    else
+      WingModels.H1Wire.verify_chunk_trailing_crlf after_hdr chunk_sz =
+        .ok WingModels.H1Wire.ParseStatus.Incomplete := by
+  have hlen_ti : (Hiss.len after_hdr).toInt = (after_hdr.size : Int) :=
+    int64_toInt_ofNat_lt hsz
+  unfold WingModels.H1Wire.verify_chunk_trailing_crlf
+  by_cases h : 0 < chunk_sz.toInt ∧ chunk_sz.toInt.toNat ≤ after_hdr.size
+  · rw [dif_pos h]
+    have hg1 : chunk_sz > 0 := Int64.lt_iff_toInt_lt.mpr (by change (0 : Int) < _; omega)
+    have hg2 : chunk_sz <= Hiss.len after_hdr := Int64.le_iff_toInt_le.mpr (by omega)
+    let trail := after_hdr.extract chunk_sz.toInt.toNat after_hdr.size
+    have hsl : Hiss.slice after_hdr chunk_sz (Hiss.len after_hdr) = .ok trail := by
+      rw [slice_of_bounds after_hdr chunk_sz (Hiss.len after_hdr) (by omega) (by omega) (by omega)]
+      have he : (Hiss.len after_hdr).toInt.toNat = after_hdr.size := by omega
+      rw [he]
+    have htr_sz : trail.size = after_hdr.size - chunk_sz.toInt.toNat := by
+      simp [trail, Array.size_extract]; omega
+    have htr_ti : (Hiss.len trail).toInt = (trail.size : Int) :=
+      int64_toInt_ofNat_lt (by omega)
+    simp only [hg1, hg2, decide_true, Bool.and_true, Bool.not_true, Bool.false_eq_true,
+      ↓reduceIte, hsl, bind, Except.bind, pure, Except.pure]
+    by_cases h2 : chunk_sz.toInt.toNat + 2 ≤ after_hdr.size
+    · rw [dif_pos h2]
+      have hgt0 : Hiss.len trail > 0 := Int64.lt_iff_toInt_lt.mpr (by change (0 : Int) < _; omega)
+      have hge2 : Hiss.len trail >= 2 := Int64.le_iff_toInt_le.mpr (by change (2 : Int) ≤ _; omega)
+      have h0 : Hiss.get trail 0 = .ok (after_hdr[chunk_sz.toInt.toNat]'(by omega)) := by
+        rw [get_of_bounds trail 0 (by decide) (by change 0 < trail.size; omega)]
+        congr 1; simp [trail, Array.getElem_extract]
+      have h1 : Hiss.get trail 1 = .ok (after_hdr[chunk_sz.toInt.toNat + 1]'(by omega)) := by
+        rw [get_of_bounds trail 1 (by decide) (by change 1 < trail.size; omega)]
+        congr 1; simp [trail, Array.getElem_extract]
+      simp only [hgt0, hge2, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, h0, h1]
+      by_cases hb0 : (after_hdr[chunk_sz.toInt.toNat]'(by omega)) = 13
+      · by_cases hb1 : (after_hdr[chunk_sz.toInt.toNat + 1]'(by omega)) = 10
+        · simp [hb0, hb1]
+        · simp [hb0, hb1]
+      · simp [hb0]
+    · rw [dite_eq_right h2]
+      by_cases h1 : chunk_sz.toInt.toNat + 1 ≤ after_hdr.size
+      · rw [dif_pos h1]
+        have hgt0 : Hiss.len trail > 0 := Int64.lt_iff_toInt_lt.mpr (by change (0 : Int) < _; omega)
+        have hnge2 : ¬(Hiss.len trail >= 2) := by
+          intro hle
+          have := Int64.le_iff_toInt_le.mp hle
+          change (2 : Int) ≤ (Hiss.len trail).toInt at this
+          omega
+        have h0 : Hiss.get trail 0 = .ok (after_hdr[chunk_sz.toInt.toNat]'(by omega)) := by
+          rw [get_of_bounds trail 0 (by decide) (by change 0 < trail.size; omega)]
+          congr 1; simp [trail, Array.getElem_extract]
+        simp only [hgt0, decide_true, ↓reduceIte, h0,
+          show decide (Hiss.len trail >= 2) = false from decide_eq_false hnge2,
+          Bool.not_false]
+        by_cases hb0 : (after_hdr[chunk_sz.toInt.toNat]'(by omega)) = 13
+        · simp [hb0]
+        · simp [hb0]
+      · rw [dite_eq_right h1]
+        have hngt0 : ¬(Hiss.len trail > 0) := by
+          intro hgt
+          have := Int64.lt_iff_toInt_lt.mp hgt
+          change (0 : Int) < (Hiss.len trail).toInt at this
+          omega
+        have hnge2 : ¬(Hiss.len trail >= 2) := by
+          intro hle
+          have := Int64.le_iff_toInt_le.mp hle
+          change (2 : Int) ≤ (Hiss.len trail).toInt at this
+          omega
+        simp only [show decide (Hiss.len trail > 0) = false from decide_eq_false hngt0,
+          Bool.false_eq_true, ↓reduceIte,
+          show decide (Hiss.len trail >= 2) = false from decide_eq_false hnge2,
+          Bool.not_false]
+  · rw [dite_eq_right h]
+    have hf : ((chunk_sz > 0) && (chunk_sz <= Hiss.len after_hdr)) = false := by
+      apply Bool.eq_false_iff.mpr
+      intro ht
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at ht
+      have h1 := Int64.lt_iff_toInt_lt.mp ht.1
+      have h2 := Int64.le_iff_toInt_le.mp ht.2
+      change (0 : Int) < chunk_sz.toInt at h1
+      exact h ⟨h1, by omega⟩
+    simp only [hf, Bool.not_false, ↓reduceIte, pure, Except.pure]
+
+theorem verify_chunk_trailing_crlf_complete_iff (after_hdr : Array UInt8) (chunk_sz : Int64)
+    (hsz : after_hdr.size < 2 ^ 63) :
+    WingModels.H1Wire.verify_chunk_trailing_crlf after_hdr chunk_sz =
+      .ok WingModels.H1Wire.ParseStatus.Complete ↔
+      ∃ (hp : 0 < chunk_sz.toInt) (hb : chunk_sz.toInt.toNat + 2 ≤ after_hdr.size),
+        (after_hdr[chunk_sz.toInt.toNat]'(by omega)) = 13 ∧
+        (after_hdr[chunk_sz.toInt.toNat + 1]'(by omega)) = 10 := by
+  have hex := verify_chunk_trailing_crlf_exact after_hdr chunk_sz hsz
+  dsimp only at hex
+  by_cases h : 0 < chunk_sz.toInt ∧ chunk_sz.toInt.toNat ≤ after_hdr.size
+  · rw [dif_pos h] at hex
+    by_cases h2 : chunk_sz.toInt.toNat + 2 ≤ after_hdr.size
+    · rw [dif_pos h2] at hex
+      by_cases hc : (after_hdr[chunk_sz.toInt.toNat]'(by omega)) = 13 ∧
+          (after_hdr[chunk_sz.toInt.toNat + 1]'(by omega)) = 10
+      · rw [if_pos hc] at hex
+        exact ⟨fun _ => ⟨h.1, h2, hc.1, hc.2⟩, fun _ => hex⟩
+      · rw [if_neg hc] at hex
+        rw [hex]
+        constructor
+        · intro he; cases he
+        · rintro ⟨_, _, b0, b1⟩; exact absurd ⟨b0, b1⟩ hc
+    · rw [dite_eq_right h2] at hex
+      constructor
+      · intro heq
+        by_cases h1 : chunk_sz.toInt.toNat + 1 ≤ after_hdr.size
+        · rw [dif_pos h1] at hex
+          by_cases hb0 : (after_hdr[chunk_sz.toInt.toNat]'(by omega)) = 13
+          · rw [if_pos hb0] at hex; rw [hex] at heq; cases heq
+          · rw [if_neg hb0] at hex; rw [hex] at heq; cases heq
+        · rw [dite_eq_right h1] at hex; rw [hex] at heq; cases heq
+      · rintro ⟨_, hb, _, _⟩; exact absurd hb h2
+  · rw [dite_eq_right h] at hex
+    rw [hex]
+    constructor
+    · intro he; cases he
+    · rintro ⟨hp, hb, _, _⟩; exact absurd ⟨hp, by omega⟩ h
+
+-- ---- fingerprint/: Akamai HTTP/2 four pseudo-headers exactness --------------
+
+private theorem u8_or_and_distrib (a b c : UInt8) : (a ||| b) &&& c = (a &&& c) ||| (b &&& c) := by
+  apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i _
+  simp only [UInt8.toBitVec_and, UInt8.toBitVec_or, BitVec.getLsbD_and, BitVec.getLsbD_or]
+  cases a.toBitVec.getLsbD i <;> cases b.toBitVec.getLsbD i <;> cases c.toBitVec.getLsbD i <;> simp
+
+private theorem u8_or_ne_zero_iff (a b : UInt8) : (a ||| b) ≠ 0 ↔ a ≠ 0 ∨ b ≠ 0 := by
+  constructor
+  · intro hne
+    by_cases ha : a = 0
+    · right; intro hb; exact hne (by subst ha; subst hb; decide)
+    · exact Or.inl ha
+  · intro hor hz
+    have h0 : a = 0 ∧ b = 0 := by
+      have ha : a = 0 := by
+        apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i _
+        have := congrArg (fun u : UInt8 => u.toBitVec.getLsbD i) hz
+        simp only [UInt8.toBitVec_or, BitVec.getLsbD_or, show (0 : UInt8).toBitVec = 0#8 from rfl,
+          BitVec.getLsbD_zero] at this
+        cases h1 : a.toBitVec.getLsbD i <;> simp [h1] at this ⊢
+      have hb : b = 0 := by
+        apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i _
+        have := congrArg (fun u : UInt8 => u.toBitVec.getLsbD i) hz
+        simp only [UInt8.toBitVec_or, BitVec.getLsbD_or, show (0 : UInt8).toBitVec = 0#8 from rfl,
+          BitVec.getLsbD_zero] at this
+        cases h1 : b.toBitVec.getLsbD i <;> simp [h1] at this ⊢
+      exact ⟨ha, hb⟩
+    rcases hor with ha | hb
+    · exact ha h0.1
+    · exact hb h0.2
+
+private theorem akamai_step_spec (m b : UInt8) :
+    let m' := m ||| WingModels.FpAkamai.pseudo_header_bit b
+    ((m' &&& 1) ≠ 0 ↔ (m &&& 1) ≠ 0 ∨ b = 109) ∧
+    ((m' &&& 2) ≠ 0 ↔ (m &&& 2) ≠ 0 ∨ b = 97) ∧
+    ((m' &&& 4) ≠ 0 ↔ (m &&& 4) ≠ 0 ∨ b = 115) ∧
+    ((m' &&& 8) ≠ 0 ↔ (m &&& 8) ≠ 0 ∨ b = 112) ∧
+    (m' &&& 0xF0 = m &&& 0xF0) := by
+  have hb_spec :
+      (((WingModels.FpAkamai.pseudo_header_bit b &&& 1) ≠ 0) ↔ b = 109) ∧
+      (((WingModels.FpAkamai.pseudo_header_bit b &&& 2) ≠ 0) ↔ b = 97) ∧
+      (((WingModels.FpAkamai.pseudo_header_bit b &&& 4) ≠ 0) ↔ b = 115) ∧
+      (((WingModels.FpAkamai.pseudo_header_bit b &&& 8) ≠ 0) ↔ b = 112) ∧
+      ((WingModels.FpAkamai.pseudo_header_bit b &&& 0xF0) = 0) := by
+    have hp := u8_forall_fin (fun x =>
+      let p := WingModels.FpAkamai.pseudo_header_bit x
+      (((p &&& 1) != 0) == (x == 109)) &&
+      (((p &&& 2) != 0) == (x == 97)) &&
+      (((p &&& 4) != 0) == (x == 115)) &&
+      (((p &&& 8) != 0) == (x == 112)) &&
+      ((p &&& 0xF0) == 0)) (by decide) b
+    simp only [Bool.and_eq_true, beq_iff_eq] at hp
+    refine ⟨?_, ?_, ?_, ?_, hp.2⟩
+    · rw [← bne_iff_ne, hp.1.1.1.1, beq_iff_eq]
+    · rw [← bne_iff_ne, hp.1.1.1.2, beq_iff_eq]
+    · rw [← bne_iff_ne, hp.1.1.2, beq_iff_eq]
+    · rw [← bne_iff_ne, hp.1.2, beq_iff_eq]
+  dsimp only
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · rw [u8_or_and_distrib, u8_or_ne_zero_iff, hb_spec.1]
+  · rw [u8_or_and_distrib, u8_or_ne_zero_iff, hb_spec.2.1]
+  · rw [u8_or_and_distrib, u8_or_ne_zero_iff, hb_spec.2.2.1]
+  · rw [u8_or_and_distrib, u8_or_ne_zero_iff, hb_spec.2.2.2.1]
+  · rw [u8_or_and_distrib, hb_spec.2.2.2.2, UInt8.or_zero]
+
+private theorem akamai_foldl_spec (bs : List UInt8) (m : UInt8) :
+    let res := bs.foldl (fun acc b => acc ||| WingModels.FpAkamai.pseudo_header_bit b) m
+    ((res &&& 1) ≠ 0 ↔ (m &&& 1) ≠ 0 ∨ 109 ∈ bs) ∧
+    ((res &&& 2) ≠ 0 ↔ (m &&& 2) ≠ 0 ∨ 97 ∈ bs) ∧
+    ((res &&& 4) ≠ 0 ↔ (m &&& 4) ≠ 0 ∨ 115 ∈ bs) ∧
+    ((res &&& 8) ≠ 0 ↔ (m &&& 8) ≠ 0 ∨ 112 ∈ bs) ∧
+    (res &&& 0xF0 = m &&& 0xF0) := by
+  induction bs generalizing m with
+  | nil => simp
+  | cons b bs ih =>
+    simp only [List.foldl_cons, List.mem_cons]
+    have hrec := ih (m ||| WingModels.FpAkamai.pseudo_header_bit b)
+    have hstep := akamai_step_spec m b
+    dsimp only at hrec hstep ⊢
+    refine ⟨?_, ?_, ?_, ?_, hrec.2.2.2.2.trans hstep.2.2.2.2⟩
+    · rw [hrec.1, hstep.1]; exact or_assoc
+    · rw [hrec.2.1, hstep.2.1]; exact or_assoc
+    · rw [hrec.2.2.1, hstep.2.2.1]; exact or_assoc
+    · rw [hrec.2.2.2.1, hstep.2.2.2.1]; exact or_assoc
+
+private theorem u8_eq_0f_iff (x : UInt8) :
+    x = 0x0F ↔
+      (x &&& 1) ≠ 0 ∧ (x &&& 2) ≠ 0 ∧ (x &&& 4) ≠ 0 ∧ (x &&& 8) ≠ 0 ∧ (x &&& 0xF0) = 0 := by
+  have hp := u8_forall_fin (fun c =>
+    (c == 0x0F) == (((c &&& 1) != 0) && ((c &&& 2) != 0) && ((c &&& 4) != 0) &&
+      ((c &&& 8) != 0) && ((c &&& 0xF0) == 0))) (by decide) x
+  have he := beq_iff_eq.mp hp
+  rw [show (x = 0x0F) ↔ ((x == 0x0F) = true) from beq_iff_eq.symm, he]
+  simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, and_assoc]
+
+theorem has_all_four_pseudo_headers_iff (pseudos : Array UInt8) (hsz : pseudos.size < 2 ^ 63) :
+    WingModels.FpAkamai.has_all_four_pseudo_headers pseudos = true ↔
+      pseudos.size = 4 ∧
+      (109 ∈ pseudos) ∧ (97 ∈ pseudos) ∧ (115 ∈ pseudos) ∧ (112 ∈ pseudos) := by
+  have hlen4 : (Hiss.len pseudos == 4) = true ↔ pseudos.size = 4 := by
+    rw [beq_iff_eq]
+    constructor
+    · intro he
+      have ht := congrArg Int64.toInt he
+      change (Int64.ofNat pseudos.size).toInt = (4 : Int64).toInt at ht
+      rw [int64_toInt_ofNat_lt hsz] at ht
+      change (pseudos.size : Int) = 4 at ht; omega
+    · intro hs; rw [Hiss.len, hs]; rfl
+  have hrun : ∀ (l : List UInt8) (mask : UInt8),
+      (forIn (m := Id) l mask fun b m =>
+          pure (ForInStep.yield (m ||| WingModels.FpAkamai.pseudo_header_bit b))) =
+        l.foldl (fun m b => m ||| WingModels.FpAkamai.pseudo_header_bit b) mask := by
+    intro l mask
+    induction l generalizing mask with
+    | nil => rfl
+    | cons b bs ih =>
+      simp only [List.forIn_cons, List.foldl_cons, bind, pure, Pure.pure]
+      exact ih (mask ||| WingModels.FpAkamai.pseudo_header_bit b)
+  unfold WingModels.FpAkamai.has_all_four_pseudo_headers
+  by_cases h4 : pseudos.size = 4
+  · have hbt : (Hiss.len pseudos == 4) = true := hlen4.mpr h4
+    simp only [Id.run, hbt, Bool.not_true, Bool.false_eq_true, ↓reduceIte, h4, true_and]
+    rw [← Array.forIn_toList (m := Id), hrun pseudos.toList 0, beq_iff_eq, u8_eq_0f_iff]
+    have hspec := akamai_foldl_spec pseudos.toList 0
+    dsimp only at hspec
+    rw [hspec.1, hspec.2.1, hspec.2.2.1, hspec.2.2.2.1, hspec.2.2.2.2]
+    simp only [show ((0 : UInt8) &&& 1) = 0 from rfl, show ((0 : UInt8) &&& 2) = 0 from rfl,
+      show ((0 : UInt8) &&& 4) = 0 from rfl, show ((0 : UInt8) &&& 8) = 0 from rfl,
+      show ((0 : UInt8) &&& 0xF0) = 0 from rfl, ne_eq, not_true_eq_false, false_or, and_true,
+      Array.mem_toList_iff]
+  · have hbf : (Hiss.len pseudos == 4) = false :=
+      Bool.eq_false_iff.mpr (fun ht => h4 (hlen4.mp ht))
+    simp only [Id.run, hbf, Bool.not_false, ↓reduceIte, h4, false_and]
+    exact ⟨fun hc => by cases hc, False.elim⟩
+
+-- ---- net/: AF_XDP UMEM span & fill-offset safety ----------------------------
+
+private theorem emod_u64_ok (a b : UInt64) (hb : b > 0) :
+    Hiss.emod a b = .ok (UInt64.ofNat (a.toNat % b.toNat)) := by
+  have hpos : 0 < b.toNat := UInt64.lt_iff_toNat_lt.mp hb
+  have hne : ((b.toNat : Int) == 0) = false := by apply beq_false_of_ne; omega
+  unfold Hiss.emod
+  simp only [goose_int_toInt_u64, hne, Bool.false_eq_true, ↓reduceIte]
+  congr 1
+  change UInt64.ofBitVec (BitVec.ofInt 64 ((a.toNat : Int).emod (b.toNat : Int))) = _
+  rw [show (a.toNat : Int).emod (b.toNat : Int) = ((a.toNat % b.toNat : Nat) : Int) from rfl,
+    BitVec.ofInt_natCast]
+  rfl
+
+theorem xsk_validate_umem_span_iff (umem_len : UInt64) (chunk_size : UInt32)
+    (addr span_len : UInt64) :
+    let csz := (Hiss.cast chunk_size : UInt64)
+    let max_frame := if csz > 0 && csz < 2048 then csz else 2048
+    WingModels.NetAfXdp.xsk_validate_umem_span umem_len chunk_size addr span_len =
+      .ok (decide (
+        0 < umem_len.toNat ∧
+        span_len.toNat ≤ max_frame.toNat ∧
+        addr.toNat + span_len.toNat ≤ umem_len.toNat ∧
+        (0 < csz.toNat → addr.toNat % csz.toNat + span_len.toNat ≤ csz.toNat))) := by
+  unfold WingModels.NetAfXdp.xsk_validate_umem_span
+  dsimp only
+  generalize (Hiss.cast chunk_size : UInt64) = csz
+  generalize (if csz > 0 && csz < 2048 then csz else 2048) = max_frame
+  by_cases hum : umem_len > 0
+  · have hupos : 0 < umem_len.toNat := UInt64.lt_iff_toNat_lt.mp hum
+    simp only [hum, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    by_cases h1 : (span_len <= max_frame && addr <= umem_len) && span_len <= umem_len - addr
+    · simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
+      have hsp_mf : span_len.toNat ≤ max_frame.toNat := UInt64.le_iff_toNat_le.mp h1.1.1
+      have hsub : (umem_len - addr).toNat = umem_len.toNat - addr.toNat :=
+        UInt64.toNat_sub_of_le umem_len addr h1.1.2
+      have hsum : addr.toNat + span_len.toNat ≤ umem_len.toNat := by
+        have h12 := UInt64.le_iff_toNat_le.mp h1.1.2
+        have h2 := UInt64.le_iff_toNat_le.mp h1.2
+        omega
+      simp only [h1.1.1, h1.1.2, h1.2, decide_true, Bool.and_true, Bool.not_true,
+        Bool.false_eq_true, ↓reduceIte]
+      by_cases hcsz : csz > 0
+      · have hcpos : 0 < csz.toNat := UInt64.lt_iff_toNat_lt.mp hcsz
+        have hmod := emod_u64_ok addr csz hcsz
+        have hmlt : addr.toNat % csz.toNat < csz.toNat := Nat.mod_lt _ hcpos
+        have hoff_nat : (UInt64.ofNat (addr.toNat % csz.toNat)).toNat = addr.toNat % csz.toNat := by
+          rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (Nat.lt_trans hmlt csz.toBitVec.isLt)]
+        have hsubc : (csz - UInt64.ofNat (addr.toNat % csz.toNat)).toNat =
+            csz.toNat - addr.toNat % csz.toNat := by
+          rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), hoff_nat]
+        simp only [hcsz, decide_true, ↓reduceIte, hmod, bind, Except.bind, pure, Except.pure]
+        by_cases hcfit : span_len <= csz - UInt64.ofNat (addr.toNat % csz.toNat)
+        · have hcf : addr.toNat % csz.toNat + span_len.toNat ≤ csz.toNat := by
+            have := UInt64.le_iff_toNat_le.mp hcfit; omega
+          simp only [hcfit, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+            hupos, hsp_mf, hsum, hcf, implies_true, and_self]
+        · have hncf : ¬(addr.toNat % csz.toNat + span_len.toNat ≤ csz.toNat) := by
+            intro hle; apply hcfit; exact UInt64.le_iff_toNat_le.mpr (by omega)
+          have hfalse : ¬(0 < umem_len.toNat ∧ span_len.toNat ≤ max_frame.toNat ∧
+              addr.toNat + span_len.toNat ≤ umem_len.toNat ∧
+              (0 < csz.toNat → addr.toNat % csz.toNat + span_len.toNat ≤ csz.toNat)) :=
+            fun h => hncf (h.2.2.2 hcpos)
+          simp only [show decide (span_len <= csz - UInt64.ofNat (addr.toNat % csz.toNat)) = false
+              from decide_eq_false hcfit,
+            Bool.not_false, ↓reduceIte, decide_eq_false hfalse]
+      · have hc0 : ¬(0 < csz.toNat) := fun hp => hcsz (UInt64.lt_iff_toNat_lt.mpr hp)
+        simp only [show decide (csz > 0) = false from decide_eq_false hcsz,
+          Bool.false_eq_true, ↓reduceIte, pure, Except.pure,
+          hupos, hsp_mf, hsum, hc0, IsEmpty.forall_iff, and_self, decide_true]
+    · have hf_bool : ((span_len <= max_frame && addr <= umem_len) && span_len <= umem_len - addr) = false :=
+        Bool.eq_false_iff.mpr h1
+      have hfalse : ¬(0 < umem_len.toNat ∧ span_len.toNat ≤ max_frame.toNat ∧
+          addr.toNat + span_len.toNat ≤ umem_len.toNat ∧
+          (0 < csz.toNat → addr.toNat % csz.toNat + span_len.toNat ≤ csz.toNat)) := by
+        rintro ⟨_, hmf, hsum, _⟩
+        apply h1
+        have haddr_le : addr <= umem_len := UInt64.le_iff_toNat_le.mpr (by omega)
+        have hsub : (umem_len - addr).toNat = umem_len.toNat - addr.toNat :=
+          UInt64.toNat_sub_of_le umem_len addr haddr_le
+        simp only [Bool.and_eq_true, decide_eq_true_eq]
+        exact ⟨⟨UInt64.le_iff_toNat_le.mpr hmf, haddr_le⟩,
+          UInt64.le_iff_toNat_le.mpr (by omega)⟩
+      simp only [hf_bool, Bool.not_false, ↓reduceIte, pure, Except.pure, decide_eq_false hfalse]
+  · have hu0 : ¬(0 < umem_len.toNat) := fun hp => hum (UInt64.lt_iff_toNat_lt.mpr hp)
+    dsimp only
+    simp only [show decide (umem_len > 0) = false from decide_eq_false hum,
+      Bool.not_false, ↓reduceIte, pure, Except.pure, hu0, false_and, decide_false]
+
+theorem xsk_validate_fill_offset_iff (umem_len : UInt64) (chunk_size : UInt32) (offset : UInt64) :
+    let csz := (Hiss.cast chunk_size : UInt64)
+    WingModels.NetAfXdp.xsk_validate_fill_offset umem_len chunk_size offset =
+      .ok (decide (
+        0 < umem_len.toNat ∧
+        offset.toNat ≤ umem_len.toNat ∧
+        (0 < csz.toNat →
+          offset.toNat % csz.toNat = 0 ∧
+          offset.toNat + csz.toNat ≤ umem_len.toNat))) := by
+  unfold WingModels.NetAfXdp.xsk_validate_fill_offset
+  rw [xsk_validate_umem_span_iff umem_len chunk_size offset 0]
+  dsimp only
+  generalize (Hiss.cast chunk_size : UInt64) = csz
+  simp only [bind, Except.bind, pure, Except.pure]
+  have hz : (0 : UInt64).toNat = 0 := rfl
+  by_cases hbase : 0 < umem_len.toNat ∧ offset.toNat ≤ umem_len.toNat
+  · have hspan :
+        0 < umem_len.toNat ∧
+        (0 : UInt64).toNat ≤ (if csz > 0 && csz < 2048 then csz else 2048).toNat ∧
+        offset.toNat + (0 : UInt64).toNat ≤ umem_len.toNat ∧
+        (0 < csz.toNat → offset.toNat % csz.toNat + (0 : UInt64).toNat ≤ csz.toNat) :=
+      ⟨hbase.1, Nat.zero_le _, by omega, fun hp => by
+        have := Nat.mod_lt offset.toNat hp; omega⟩
+    simp only [decide_eq_true hspan, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    by_cases hcsz : csz > 0
+    · have hcpos : 0 < csz.toNat := UInt64.lt_iff_toNat_lt.mp hcsz
+      have hmod := emod_u64_ok offset csz hcsz
+      have hmlt : offset.toNat % csz.toNat < csz.toNat := Nat.mod_lt _ hcpos
+      have hoff_nat : (UInt64.ofNat (offset.toNat % csz.toNat)).toNat = offset.toNat % csz.toNat := by
+        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (Nat.lt_trans hmlt csz.toBitVec.isLt)]
+      simp only [hcsz, decide_true, ↓reduceIte, hmod]
+      by_cases hok :
+          ((UInt64.ofNat (offset.toNat % csz.toNat) == 0) && (csz <= umem_len)) &&
+            (offset <= umem_len - csz)
+      · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hok
+        have hrem0 : offset.toNat % csz.toNat = 0 := by
+          have := congrArg UInt64.toNat hok.1.1; rw [hoff_nat] at this; exact this
+        have hsub : (umem_len - csz).toNat = umem_len.toNat - csz.toNat :=
+          UInt64.toNat_sub_of_le umem_len csz hok.1.2
+        have hfit : offset.toNat + csz.toNat ≤ umem_len.toNat := by
+          have h12 := UInt64.le_iff_toNat_le.mp hok.1.2
+          have h2 := UInt64.le_iff_toNat_le.mp hok.2
+          omega
+        simp only [hok.1.1, hok.1.2, hok.2, beq_self_eq_true, decide_true, Bool.and_true,
+          Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+          hbase.1, hbase.2, hrem0, hfit, implies_true, and_self]
+      · have hf_b :
+            ((UInt64.ofNat (offset.toNat % csz.toNat) == 0) && (csz <= umem_len)) &&
+              (offset <= umem_len - csz) = false := Bool.eq_false_iff.mpr hok
+        have hfalse : ¬(0 < umem_len.toNat ∧ offset.toNat ≤ umem_len.toNat ∧
+            (0 < csz.toNat → offset.toNat % csz.toNat = 0 ∧
+              offset.toNat + csz.toNat ≤ umem_len.toNat)) := by
+          rintro ⟨_, _, hc⟩
+          obtain ⟨hrem0, hfit⟩ := hc hcpos
+          apply hok
+          have hcu : csz <= umem_len := UInt64.le_iff_toNat_le.mpr (by omega)
+          have hsub : (umem_len - csz).toNat = umem_len.toNat - csz.toNat :=
+            UInt64.toNat_sub_of_le umem_len csz hcu
+          have hb0 : UInt64.ofNat (offset.toNat % csz.toNat) = 0 := by
+            apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+            change (UInt64.ofNat (offset.toNat % csz.toNat)).toNat = 0
+            rw [hoff_nat, hrem0]
+          simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
+          exact ⟨⟨hb0, hcu⟩, UInt64.le_iff_toNat_le.mpr (by omega)⟩
+        simp only [hf_b, Bool.not_false, ↓reduceIte, decide_eq_false hfalse]
+    · have hc0 : ¬(0 < csz.toNat) := fun hp => hcsz (UInt64.lt_iff_toNat_lt.mpr hp)
+      simp only [show decide (csz > 0) = false from decide_eq_false hcsz,
+        Bool.false_eq_true, ↓reduceIte, hbase.1, hbase.2, hc0, IsEmpty.forall_iff,
+        and_self, decide_true]
+  · have hnspan : ¬(
+        0 < umem_len.toNat ∧
+        (0 : UInt64).toNat ≤ (if csz > 0 && csz < 2048 then csz else 2048).toNat ∧
+        offset.toNat + (0 : UInt64).toNat ≤ umem_len.toNat ∧
+        (0 < csz.toNat → offset.toNat % csz.toNat + (0 : UInt64).toNat ≤ csz.toNat)) :=
+      fun h => hbase ⟨h.1, by omega⟩
+    have hnfill : ¬(0 < umem_len.toNat ∧ offset.toNat ≤ umem_len.toNat ∧
+        (0 < csz.toNat → offset.toNat % csz.toNat = 0 ∧
+          offset.toNat + csz.toNat ≤ umem_len.toNat)) :=
+      fun h => hbase ⟨h.1, h.2.1⟩
+    simp only [decide_eq_false hnspan, Bool.not_false, ↓reduceIte,
+      decide_eq_false hnfill]
+
+-- ---- net/tunnel_internal.goose: CIDR zero host bits -------------------------
+
+private def hostBitsOk : List UInt8 → Int64 → Bool
+  | [], _ => true
+  | b :: bs, rem =>
+    if (b &&& WingModels.NetTunnel.host_mask_for_rem_bits rem) == 0 then
+      hostBitsOk bs (if rem > 8 then rem - 8 else 0)
+    else false
+
+private theorem int_bmod_64_self (x : Int) (h1 : -(2 ^ 63 : Int) ≤ x) (h2 : x < (2 ^ 63 : Int)) :
+    Int.bmod x (2 ^ 64 : Nat) = x := by
+  have hp : ((2 ^ 64 : Nat) : Int) = 18446744073709551616 := rfl
+  have hh : (2 ^ 63 : Int) = 9223372036854775808 := rfl
+  unfold Int.bmod; dsimp only; rw [hp]
+  by_cases hn : x < 0
+  · have hm : x % 18446744073709551616 = x + 18446744073709551616 := by
+      rw [← Int.add_emod_right x 18446744073709551616, Int.emod_eq_of_lt (by omega) (by omega)]
+    rw [hm, ite_eq_right (by omega)]; omega
+  · rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+
+private theorem hostBitsOk_iff (bs : List UInt8) (r : Nat) (hr : r < 256) :
+    hostBitsOk bs (Int64.ofNat r) = true ↔
+      ∀ (i : Nat) (hi : i < bs.length),
+        (bs[i]'hi &&& WingModels.NetTunnel.host_mask_for_rem_bits (Int64.ofNat (r - 8 * i))) = 0 := by
+  induction bs generalizing r with
+  | nil => simp [hostBitsOk]
+  | cons b bs ih =>
+    unfold hostBitsOk
+    have hnext : (if Int64.ofNat r > 8 then Int64.ofNat r - 8 else 0) = Int64.ofNat (r - 8) := by
+      have hrt : (Int64.ofNat r).toInt = (r : Int) := int64_toInt_ofNat_lt (by omega)
+      by_cases hgt : 8 < r
+      · have hgt' : Int64.ofNat r > 8 := Int64.lt_iff_toInt_lt.mpr (by
+          change (8 : Int) < (Int64.ofNat r).toInt; omega)
+        rw [if_pos hgt']
+        apply Int64.toBitVec_inj.mp; apply BitVec.eq_of_toInt_eq
+        change (Int64.ofNat r - 8).toInt = (Int64.ofNat (r - 8)).toInt
+        rw [Int64.toInt_sub, hrt, show (8 : Int64).toInt = 8 from rfl,
+          int_bmod_64_self _ (by omega) (by omega), int64_toInt_ofNat_lt (by omega)]
+        omega
+      · have hngt' : ¬(Int64.ofNat r > 8) := fun hh => by
+          have := Int64.lt_iff_toInt_lt.mp hh
+          change (8 : Int) < (Int64.ofNat r).toInt at this; omega
+        rw [if_neg hngt', show r - 8 = 0 by omega]; rfl
+    rw [hnext]
+    by_cases hb : (b &&& WingModels.NetTunnel.host_mask_for_rem_bits (Int64.ofNat r)) = 0
+    · simp only [hb, beq_self_eq_true, ↓reduceIte, ih (r - 8) (by omega)]
+      constructor
+      · intro h i hi
+        cases i with
+        | zero => simpa using hb
+        | succ k =>
+          have hk : k < bs.length := by simp at hi; omega
+          simpa [show r - 8 - 8 * k = r - 8 * (k + 1) by omega] using h k hk
+      · intro h k hk
+        simpa [show r - 8 * (k + 1) = r - 8 - 8 * k by omega] using h (k + 1) (by simp; omega)
+    · simp only [beq_false_of_ne hb, Bool.false_eq_true, ↓reduceIte]
+      constructor
+      · intro hc; cases hc
+      · intro h
+        exact absurd (by simpa using h 0 (Nat.zero_lt_succ _)) hb
+
+theorem has_zero_host_bits_iff (ip : Array UInt8) (prefix_len : UInt8) :
+    WingModels.NetTunnel.has_zero_host_bits ip prefix_len = true ↔
+      ∀ (i : Nat) (hi : i < ip.size),
+        (ip[i]'hi &&&
+          WingModels.NetTunnel.host_mask_for_rem_bits (Int64.ofNat (prefix_len.toNat - 8 * i))) = 0 := by
+  have hcast : (Hiss.cast prefix_len : Int64) = Int64.ofNat prefix_len.toNat := by
+    apply Int64.toBitVec_inj.mp; apply BitVec.eq_of_toInt_eq
+    change (BitVec.ofInt 64 (prefix_len.toNat : Int)).toInt = (Int64.ofNat prefix_len.toNat).toInt
+    rw [BitVec.ofInt_natCast]; rfl
+  have hfor : ∀ (l : List UInt8) (rem : Int64),
+      (Id.run do
+        let mut r := rem
+        for b in l do
+          let mask := WingModels.NetTunnel.host_mask_for_rem_bits r
+          if !((b &&& mask) == 0) then
+            return false
+          r := (if r > 8 then r - 8 else 0)
+        return true) = hostBitsOk l rem := by
+    intro l rem
+    induction l generalizing rem with
+    | nil => rfl
+    | cons b bs ih =>
+      unfold hostBitsOk
+      cases h : ((b &&& WingModels.NetTunnel.host_mask_for_rem_bits rem) == 0)
+      · simp only [Id.run, List.forIn_cons, bind, pure, Pure.pure, h, Bool.not_false, ↓reduceIte]
+      · simp only [Id.run, List.forIn_cons, bind, pure, Pure.pure, h, Bool.not_true,
+          Bool.false_eq_true, ↓reduceIte]
+        exact ih (if rem > 8 then rem - 8 else 0)
+  unfold WingModels.NetTunnel.has_zero_host_bits
+  rw [hcast]
+  have hbridge : (Id.run do
+      let mut rem := Int64.ofNat prefix_len.toNat
+      for b in ip do
+        let mask := WingModels.NetTunnel.host_mask_for_rem_bits rem
+        if !((b &&& mask) == 0) then
+          return false
+        rem := (if rem > 8 then rem - 8 else 0)
+      return true) = hostBitsOk ip.toList (Int64.ofNat prefix_len.toNat) := by
+    rw [← hfor ip.toList (Int64.ofNat prefix_len.toNat)]
+    simp only [Id.run]
+    rw [← Array.forIn_toList (m := Id)]
+  change (Id.run do
+      let mut rem := Int64.ofNat prefix_len.toNat
+      for b in ip do
+        let mask := WingModels.NetTunnel.host_mask_for_rem_bits rem
+        if !((b &&& mask) == 0) then
+          return false
+        rem := (if rem > 8 then rem - 8 else 0)
+      return true) = true ↔ _
+  rw [hbridge, hostBitsOk_iff ip.toList prefix_len.toNat prefix_len.toBitVec.isLt]
+  constructor
+  · intro h i hi
+    have := h i (by simpa using hi)
+    simpa [Array.getElem_toList] using this
+  · intro h i hi
+    have := h i (by simpa using hi)
+    simpa [Array.getElem_toList] using this
+
+-- ---- proxy/headers_internal.goose: standard H2 request pseudo whitelist -----
+
+theorem is_standard_h2_request_pseudo_iff (name : Array UInt8) :
+    WingModels.ProxyHeaders.is_standard_h2_request_pseudo name = true ↔
+      name = #[58, 109, 101, 116, 104, 111, 100] ∨
+      name = #[58, 115, 99, 104, 101, 109, 101] ∨
+      name = #[58, 97, 117, 116, 104, 111, 114, 105, 116, 121] ∨
+      name = #[58, 112, 97, 116, 104] ∨
+      name = #[58, 112, 114, 111, 116, 111, 99, 111, 108] := by
+  unfold WingModels.ProxyHeaders.is_standard_h2_request_pseudo
+  dsimp only [Id.run, pure, Pure.pure]
+  simp only [Bool.or_eq_true, beq_iff_eq, or_assoc]
+
+theorem is_standard_h2_request_pseudo_rejects_invalid :
+    WingModels.ProxyHeaders.is_standard_h2_request_pseudo #[58, 115, 116, 97, 116, 117, 115] = false ∧
+    WingModels.ProxyHeaders.is_standard_h2_request_pseudo #[99, 111, 110, 110, 101, 99, 116, 105, 111, 110] = false ∧
+    WingModels.ProxyHeaders.is_standard_h2_request_pseudo #[104, 111, 115, 116] = false ∧
+    WingModels.ProxyHeaders.is_standard_h2_request_pseudo #[] = false :=
+  ⟨by decide, by decide, by decide, by decide⟩
+
 end WingVerify.AuthTlsH1Net
