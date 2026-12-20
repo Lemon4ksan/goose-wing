@@ -1946,20 +1946,17 @@ theorem hpack_record_pseudo_path_accept (st : HpackBlockState) (val : Array UInt
 
 -- ---- SparHpack: Std.Do loop induction & arbitrary-length RFC 7541 §5.1 -----
 
-private theorem res_forIn_loop_bind {β γ : Type} (init : β)
+private theorem res_forIn_loop_ind {β : Type} (init : β)
     (f : Unit → β → Res (ForInStep β))
-    (k : β → Res γ)
     (inv : β → Prop)
     (post : β → Prop)
     (meas : β → Nat)
-    (Q : γ → Prop)
     (hinit : inv init)
     (hstep : ∀ s, inv s → ∃ r, f () s = Except.ok r ∧
       match r with
       | .yield s' => inv s' ∧ meas s' < meas s
-      | .done s' => post s')
-    (hcont : ∀ s, post s → ∃ y, k s = Except.ok y ∧ Q y) :
-    ∃ y, (Lean.Loop.forIn (m := Res) Lean.Loop.mk init f >>= k) = Except.ok y ∧ Q y := by
+      | .done s' => post s') :
+    ∃ out, forIn (m := Res) (Lean.Loop.mk) init f = Except.ok out ∧ post out := by
   let ps : Std.Do.PostShape := Std.Do.PostShape.except Hiss.Abort Std.Do.PostShape.pure
   let linv : Std.Do.WhileInvariant β β ps :=
     Std.Do.PostCond.noThrow fun
@@ -1971,9 +1968,7 @@ private theorem res_forIn_loop_bind {β γ : Type} (init : β)
         (linv.1 (Sum.inl init))
         (fun b => linv.1 (Sum.inr b), linv.2) := by
     apply Std.Do.Spec.forIn_loop (m := Res) (ps := ps) lvar linv
-    intro b
-    rw [Std.Do.Triple.iff]
-    intro hbi
+    intro b hbi
     obtain ⟨r, hr, hmatch⟩ := hstep b hbi
     rw [hr]
     dsimp only [Std.Do.wp, Std.Do.WP.wp, Std.Do.WhileInvariant, Std.Do.PostCond.noThrow,
@@ -1988,15 +1983,52 @@ private theorem res_forIn_loop_bind {β γ : Type} (init : β)
     rw [hrun] at hres
     dsimp only [Std.Do.wp, Std.Do.WP.wp, Std.Do.WhileInvariant, Std.Do.PostCond.noThrow,
       linv] at hres
-    obtain ⟨y, hy, hqy⟩ := hcont out hres
-    exact ⟨y, by
-      change Except.bind (Lean.Loop.forIn (m := Res) Lean.Loop.mk init f) k = Except.ok y
-      rw [hrun]; exact hy, hqy⟩
+    exact ⟨out, hrun, hres⟩
   | error err =>
     rw [hrun] at hres
     dsimp only [Std.Do.wp, Std.Do.WP.wp, Std.Do.WhileInvariant, Std.Do.PostCond.noThrow,
       Std.Do.ExceptConds.false, linv] at hres
     exact False.elim hres
+
+private theorem res_forIn_loop_match_eq {β γ : Type} (init : β)
+    (f : Unit → β → Res (ForInStep β))
+    (k : β → Res γ)
+    (target : γ)
+    (inv : β → Prop)
+    (post : β → Prop)
+    (meas : β → Nat)
+    (hinit : inv init)
+    (hstep : ∀ s, inv s → ∃ r, f () s = Except.ok r ∧
+      match r with
+      | .yield s' => inv s' ∧ meas s' < meas s
+      | .done s' => post s')
+    (hcont : ∀ s, post s → k s = Except.ok target) :
+    (match forIn (m := Res) (Lean.Loop.mk) init f with
+     | Except.error err => Except.error err
+     | Except.ok v => k v) = Except.ok target := by
+  obtain ⟨out, hrun, hp⟩ := res_forIn_loop_ind init f inv post meas hinit hstep
+  rw [hrun]
+  exact hcont out hp
+
+private theorem res_forIn_loop_match {β γ : Type} (init : β)
+    (f : Unit → β → Res (ForInStep β))
+    (k : β → Res γ)
+    (inv : β → Prop)
+    (post : β → Prop)
+    (meas : β → Nat)
+    (Q : γ → Prop)
+    (hinit : inv init)
+    (hstep : ∀ s, inv s → ∃ r, f () s = Except.ok r ∧
+      match r with
+      | .yield s' => inv s' ∧ meas s' < meas s
+      | .done s' => post s')
+    (hcont : ∀ s, post s → ∃ y, k s = Except.ok y ∧ Q y) :
+    ∃ y, (match forIn (m := Res) (Lean.Loop.mk) init f with
+     | Except.error err => Except.error err
+     | Except.ok v => k v) = Except.ok y ∧ Q y := by
+  obtain ⟨out, hrun, hp⟩ := res_forIn_loop_ind init f inv post meas hinit hstep
+  obtain ⟨y, hy, hqy⟩ := hcont out hp
+  exact ⟨y, by rw [hrun]; exact hy, hqy⟩
 
 private def encodeContBytes (rem : Nat) : List UInt8 :=
   if h : rem < 128 then
@@ -2067,7 +2099,7 @@ private theorem encodeContBytes_len_gt_iff (rem k : Nat) :
       · intro h
         right
         rcases h with rfl | hle
-        · rw [Nat.pow_zero]; omega
+        · simp; omega
         · rw [hpow_ge]
           have h1 : 128 ^ k * 128 ≤ (rem / 128) * 128 := Nat.mul_le_mul_right 128 hle
           have h2 : (rem / 128) * 128 ≤ rem := Nat.div_mul_le_self rem 128
@@ -2110,7 +2142,8 @@ private theorem writeBytesAt_get_lt (out : Array UInt8) (i j : Nat) (bs : List U
     by_cases hi : i < out.size
     · simp only [dite_eq_left hi]
       have hj' : j < (out.set i b hi).size := by simp [hj]
-      rw [ih (out.set i b hi) (i + 1) hj' (by omega), Array.getElem_set_ne (by omega)]
+      rw [ih (out.set i b hi) (i + 1) hj' (by omega)]
+      exact Array.getElem_set_ne hi hj (by omega)
     · simp only [dite_eq_right hi]
 
 private theorem writeBytesAt_get_in_range (out : Array UInt8) (i k : Nat) (bs : List UInt8)
@@ -2164,8 +2197,8 @@ private theorem u64_cont_byte_eq (rem : UInt64) :
   rw [cast_u64_u8_eq]
   change ((0x80 ||| (rem &&& 0x7F) : UInt64).toNat) % 256 = (0x80 ||| (rem.toNat % 128)) % 256
   rw [UInt64.toNat_or, UInt64.toNat_and, show (0x80 : UInt64).toNat = 128 from rfl,
-    show (0x7F : UInt64).toNat = 2 ^ 7 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod]
-  rfl
+    show (0x7F : UInt64).toNat = 2 ^ 7 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod,
+    show (2 ^ 7 : Nat) = 128 from rfl]
 
 private theorem u64_final_byte_eq (rem : UInt64) (h : rem.toNat < 128) :
     (Hiss.cast (rem &&& 0x7F) : UInt8) = UInt8.ofNat rem.toNat := by
@@ -2178,49 +2211,54 @@ private theorem u64_final_byte_eq (rem : UInt64) (h : rem.toNat < 128) :
 private theorem u8_cont_byte_payload (r : Nat) :
     (UInt8.ofNat (0x80 ||| (r % 128)) &&& 0x7F).toNat = r % 128 := by
   have hr : r % 128 < 128 := Nat.mod_lt _ (by omega)
-  have hbv : (UInt8.ofNat (0x80 ||| (r % 128)) &&& 0x7F) = UInt8.ofNat (r % 128) := by
-    apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
-    simp only [UInt8.toBitVec_and, BitVec.getLsbD_and]
-    change (((BitVec.ofNat 8 (128 ||| (r % 128))).getLsbD i) && (127#8).getLsbD i) =
-      (BitVec.ofNat 8 (r % 128)).getLsbD i
-    rw [BitVec.getLsbD_ofNat, BitVec.getLsbD_ofNat, Nat.testBit_or]
-    have hcases : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
-    rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-    · simp [show Nat.testBit 128 0 = false from by decide,
-        show (127#8).getLsbD 0 = true from by decide]
-    · simp [show Nat.testBit 128 1 = false from by decide,
-        show (127#8).getLsbD 1 = true from by decide]
-    · simp [show Nat.testBit 128 2 = false from by decide,
-        show (127#8).getLsbD 2 = true from by decide]
-    · simp [show Nat.testBit 128 3 = false from by decide,
-        show (127#8).getLsbD 3 = true from by decide]
-    · simp [show Nat.testBit 128 4 = false from by decide,
-        show (127#8).getLsbD 4 = true from by decide]
-    · simp [show Nat.testBit 128 5 = false from by decide,
-        show (127#8).getLsbD 5 = true from by decide]
-    · simp [show Nat.testBit 128 6 = false from by decide,
-        show (127#8).getLsbD 6 = true from by decide]
-    · simp [show Nat.testBit 128 7 = true from by decide,
-        show (127#8).getLsbD 7 = false from by decide,
-        Nat.testBit_lt_two_pow (show r % 128 < 2 ^ 7 by omega)]
-  rw [hbv]; change (r % 128) % 256 = r % 128; exact Nat.mod_eq_of_lt (by omega)
+  have h128_and_127 : (0x80 : UInt8) &&& (0x7F : UInt8) = 0 := by decide
+  have hbv : (UInt8.ofNat (0x80 ||| (r % 128)) &&& 0x7F) = UInt8.ofNat (r % 128) &&& 0x7F := by
+    have hor : UInt8.ofNat (0x80 ||| (r % 128)) = (0x80 : UInt8) ||| UInt8.ofNat (r % 128) := by
+      apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
+      simp only [UInt8.toBitVec_or, BitVec.getLsbD_or]
+      change (BitVec.ofNat 8 (128 ||| r % 128)).getLsbD i =
+        ((128#8).getLsbD i || (BitVec.ofNat 8 (r % 128)).getLsbD i)
+      simp [BitVec.getLsbD_ofNat, Nat.testBit_or, hi]
+    rw [hor]
+    calc ((0x80 : UInt8) ||| UInt8.ofNat (r % 128)) &&& (0x7F : UInt8)
+        = ((0x80 : UInt8) &&& (0x7F : UInt8)) ||| (UInt8.ofNat (r % 128) &&& (0x7F : UInt8)) := by
+            apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i _
+            simp only [UInt8.toBitVec_and, UInt8.toBitVec_or, BitVec.getLsbD_and, BitVec.getLsbD_or]
+            cases (0x80 : UInt8).toBitVec.getLsbD i <;>
+              cases (UInt8.ofNat (r % 128)).toBitVec.getLsbD i <;>
+              cases (0x7F : UInt8).toBitVec.getLsbD i <;> simp
+      _ = UInt8.ofNat (r % 128) &&& (0x7F : UInt8) := by
+            rw [h128_and_127]
+            apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i _; simp
+  rw [hbv, UInt8.toNat_and, show (0x7F : UInt8).toNat = 2 ^ 7 - 1 from rfl,
+    Nat.and_two_pow_sub_one_eq_mod, show (2 ^ 7 : Nat) = 128 from rfl]
+  change (r % 128 % 256) % 128 = r % 128
+  rw [Nat.mod_eq_of_lt (by omega : r % 128 < 256), Nat.mod_eq_of_lt hr]
 
 private theorem u8_cont_byte_flag (r : Nat) :
     (UInt8.ofNat (0x80 ||| (r % 128)) &&& 0x80) ≠ 0 := by
+  have hor : UInt8.ofNat (0x80 ||| (r % 128)) = (0x80 : UInt8) ||| UInt8.ofNat (r % 128) := by
+    apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [UInt8.toBitVec_or, BitVec.getLsbD_or]
+    change (BitVec.ofNat 8 (128 ||| r % 128)).getLsbD i =
+      ((128#8).getLsbD i || (BitVec.ofNat 8 (r % 128)).getLsbD i)
+    simp [BitVec.getLsbD_ofNat, Nat.testBit_or, hi]
+  rw [hor]
   intro hz
   have hbit := congrArg (fun x : UInt8 => x.toBitVec.getLsbD 7) hz
-  simp only [UInt8.toBitVec_and, BitVec.getLsbD_and] at hbit
-  change ((BitVec.ofNat 8 (128 ||| (r % 128))).getLsbD 7 && (128#8).getLsbD 7) = false at hbit
-  rw [BitVec.getLsbD_ofNat, Nat.testBit_or] at hbit
-  simp [show Nat.testBit 128 7 = true from by decide,
-    show (128#8).getLsbD 7 = true from by decide] at hbit
+  simp only [UInt8.toBitVec_and, UInt8.toBitVec_or, BitVec.getLsbD_and, BitVec.getLsbD_or] at hbit
+  change (((128#8).getLsbD 7 || (BitVec.ofNat 8 (r % 128)).getLsbD 7) && (128#8).getLsbD 7) =
+    (0#8).getLsbD 7 at hbit
+  rw [show (128#8).getLsbD 7 = true from by decide,
+    show (0#8).getLsbD 7 = false from by decide] at hbit
+  simp at hbit
 
 private theorem u8_final_byte_payload (r : Nat) (hr : r < 128) :
     (UInt8.ofNat r &&& 0x7F).toNat = r := by
   rw [UInt8.toNat_and, show (0x7F : UInt8).toNat = 2 ^ 7 - 1 from rfl,
-    Nat.and_two_pow_sub_one_eq_mod]
+    Nat.and_two_pow_sub_one_eq_mod, show (2 ^ 7 : Nat) = 128 from rfl]
   change (r % 256) % 128 = r
-  rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt hr]
+  rw [Nat.mod_eq_of_lt (by omega : r < 256), Nat.mod_eq_of_lt hr]
 
 private theorem u8_final_byte_flag (r : Nat) (hr : r < 128) :
     (UInt8.ofNat r &&& 0x80) = 0 := by
@@ -2228,16 +2266,17 @@ private theorem u8_final_byte_flag (r : Nat) (hr : r < 128) :
   simp only [UInt8.toBitVec_and, BitVec.getLsbD_and]
   change ((BitVec.ofNat 8 r).getLsbD i && (128#8).getLsbD i) = (0#8).getLsbD i
   rw [BitVec.getLsbD_ofNat, BitVec.getLsbD_zero]
-  have hcases : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
-  rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  · simp [show (128#8).getLsbD 0 = false from by decide]
-  · simp [show (128#8).getLsbD 1 = false from by decide]
-  · simp [show (128#8).getLsbD 2 = false from by decide]
-  · simp [show (128#8).getLsbD 3 = false from by decide]
-  · simp [show (128#8).getLsbD 4 = false from by decide]
-  · simp [show (128#8).getLsbD 5 = false from by decide]
-  · simp [show (128#8).getLsbD 6 = false from by decide]
-  · simp [Nat.testBit_lt_two_pow (show r < 2 ^ 7 by omega)]
+  by_cases h7 : i = 7
+  · subst h7; simp [Nat.testBit_lt_two_pow (show r < 2 ^ 7 by omega)]
+  · have hcases : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 := by omega
+    rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    · simp [show (128#8).getLsbD 0 = false from by decide]
+    · simp [show (128#8).getLsbD 1 = false from by decide]
+    · simp [show (128#8).getLsbD 2 = false from by decide]
+    · simp [show (128#8).getLsbD 3 = false from by decide]
+    · simp [show (128#8).getLsbD 4 = false from by decide]
+    · simp [show (128#8).getLsbD 5 = false from by decide]
+    · simp [show (128#8).getLsbD 6 = false from by decide]
 
 private theorem u64_shl_u32_toNat (p : UInt64) (s : UInt32) (hs : s.toNat < 64)
     (hfit : p.toNat * 2 ^ s.toNat < 2 ^ 64) :
@@ -2251,7 +2290,8 @@ private theorem u64_shl_u32_toNat (p : UInt64) (s : UInt32) (hs : s.toNat < 64)
 private theorem u8_cast_u64_toNat (b : UInt8) : (Hiss.cast b : UInt64).toNat = b.toNat := by
   rw [cast_u8_u64_eq]
   change (b.toBitVec.setWidth 64).toNat = b.toNat
-  rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (Nat.lt_trans b.toBitVec.isLt (by decide))]
+  rw [BitVec.toNat_setWidth,
+    Nat.mod_eq_of_lt (by have := b.toBitVec.isLt; change b.toNat < 2 ^ 8 at this; omega)]
 
 private theorem pow2_7k_eq (k : Nat) : 2 ^ (7 * k) = 128 ^ k := by
   rw [Nat.pow_mul, show (2 : Nat) ^ 7 = 128 from rfl]
@@ -2282,13 +2322,15 @@ private theorem hpack_encode_int_long_spec (out : Array UInt8) (pos : Int64)
     (¬(pos.toInt.toNat + 1 + bs.length ≤ out.size) →
       ∃ out', hpack_encode_int out pos val p mask = .ok (false, out', pos) ∧
         out'.size = out.size ∧
-        ∀ j, ∀ hj : j < out.size, j < pos.toInt.toNat →
-          out'[j]'(by omega) = out[j]'hj) := by
+        ∀ j, ∀ hj : j < out.size, ∀ hj' : j < out'.size, j < pos.toInt.toNat →
+          out'[j]'hj' = out[j]'hj) := by
+  have hz : (0 : Int64).toInt = 0 := by decide
+  have h1i : (1 : Int64).toInt = 1 := by decide
   have hlen : (Hiss.len out).toInt = (out.size : Int) := int64_len_toInt out hsz
   have hcond :
       ((((pos >= 0) && (pos < Hiss.len out)) && (p >= 1)) && (p <= 8)) = true := by
     simp only [Bool.and_eq_true, decide_eq_true_eq]
-    refine ⟨⟨⟨Int64.le_iff_toInt_le.mpr (by rw [show (0 : Int64).toInt = 0 from by decide]; omega),
+    exact ⟨⟨⟨Int64.le_iff_toInt_le.mpr (by omega),
       Int64.lt_iff_toInt_lt.mpr (by omega)⟩,
       UInt8.le_iff_toNat_le.mpr hp1⟩, UInt8.le_iff_toNat_le.mpr hp2⟩
   have hmax_pair := u8_prefix_mask_eq p hp1 hp2
@@ -2299,7 +2341,7 @@ private theorem hpack_encode_int_long_spec (out : Array UInt8) (pos : Int64)
     apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
     rw [cast_u64_u8_eq]
     change (((2 ^ p.toNat - 1) % 2 ^ 64) % 256) = (2 ^ p.toNat - 1) % 256
-    rw [Nat.mod_eq_of_lt (by omega)]
+    rw [Nat.mod_eq_of_lt (by omega : 2 ^ p.toNat - 1 < 2 ^ 64)]
   have hmax_nat : (UInt64.ofNat (2 ^ p.toNat - 1)).toNat = 2 ^ p.toNat - 1 := by
     change (2 ^ p.toNat - 1) % 2 ^ 64 = 2 ^ p.toNat - 1
     exact Nat.mod_eq_of_lt (by omega)
@@ -2316,53 +2358,14 @@ private theorem hpack_encode_int_long_spec (out : Array UInt8) (pos : Int64)
   let out0 := out.set pos.toInt.toNat (mask ||| UInt8.ofNat max_p) hlt
   have hout0_sz : out0.size = out.size := by simp [out0]
   have hpos1_ti : (pos + 1).toInt = pos.toInt + 1 := by
-    rw [int64_add_toInt_safe pos 1 (by omega) (by omega), show (1 : Int64).toInt = 1 from by decide]
+    rw [int64_add_toInt_safe pos 1 (by omega) (by omega), h1i]
   let S := Option (Bool × Array UInt8 × Int64) × Array UInt8 × Int64 × Int64 × UInt64
-  have hpre : hpack_encode_int out pos val p mask =
-      (Lean.Loop.forIn (m := Res) Lean.Loop.mk
-        ((none : Option (Bool × Array UInt8 × Int64)), out0, pos, pos + 1,
-          val - UInt64.ofNat max_p)
-        (fun _ __s =>
-          if __s.2.2.2.2 >= 128 then
-            if !((__s.2.2.2.1 >= 0) && (__s.2.2.2.1 < Hiss.len __s.2.1)) then
-              pure (ForInStep.done (some (false, __s.2.1, pos), __s.2.1, pos, __s.2.2.2.1, __s.2.2.2.2))
-            else do
-              let o' ← Hiss.set __s.2.1 __s.2.2.2.1
-                (Hiss.cast (0x80 ||| (__s.2.2.2.2 &&& 0x7F)) : UInt8)
-              pure (ForInStep.yield (none, o', __s.2.2.1, __s.2.2.2.1 + 1, Hiss.shr __s.2.2.2.2 7))
-          else
-            pure (ForInStep.done __s)) >>=
-        fun __r =>
-          match __r.1 with
-          | some r => pure r
-          | none => do
-            if !((__r.2.2.2.1 >= 0) && (__r.2.2.2.1 < Hiss.len __r.2.1)) then
-              pure (false, __r.2.1, pos)
-            else do
-              let o' ← Hiss.set __r.2.1 __r.2.2.2.1 (Hiss.cast (__r.2.2.2.2 &&& 0x7F) : UInt8)
-              pure (true, o', __r.2.2.2.1 + 1)) := by
+  constructor
+  · intro hfit
     unfold hpack_encode_int
     simp only [hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hmax_u64, hnot_lt,
       hmax_u8, set_of_bounds out pos _ h0 hlt, bind, Except.bind, pure, Except.pure]
-    rfl
-  constructor
-  · intro hfit
-    have hinv_init :
-        let s : S := (none, out0, pos, pos + 1, val - UInt64.ofNat max_p)
-        s.1 = none ∧ s.2.1.size = out.size ∧ s.2.2.1 = pos ∧
-        pos.toInt + 1 ≤ s.2.2.2.1.toInt ∧
-        s.2.2.2.1.toInt + (encodeContBytes s.2.2.2.2.toNat).length =
-          pos.toInt + 1 + bs.length ∧
-        writeBytesAt s.2.1 s.2.2.2.1.toInt.toNat (encodeContBytes s.2.2.2.2.toNat) =
-          writeBytesAt out0 (pos.toInt.toNat + 1) bs := by
-      refine ⟨rfl, hout0_sz, rfl, by omega, ?_, ?_⟩
-      · rw [hpos1_ti, hrem0]
-      · have hcur_n : (pos + 1).toInt.toNat = pos.toInt.toNat + 1 := by omega
-        rw [hcur_n, hrem0]
-    have ⟨y, hy, hyeq⟩ := res_forIn_loop_bind
-      (init := ((none : Option (Bool × Array UInt8 × Int64)), out0, pos, pos + 1,
-        val - UInt64.ofNat max_p))
-      (f := _) (k := _)
+    apply res_forIn_loop_match_eq
       (inv := fun s : S =>
         s.1 = none ∧ s.2.1.size = out.size ∧ s.2.2.1 = pos ∧
         pos.toInt + 1 ≤ s.2.2.2.1.toInt ∧
@@ -2378,117 +2381,108 @@ private theorem hpack_encode_int_long_spec (out : Array UInt8) (pos : Int64)
         writeBytesAt s.2.1 s.2.2.2.1.toInt.toNat [UInt8.ofNat s.2.2.2.2.toNat] =
           writeBytesAt out0 (pos.toInt.toNat + 1) bs)
       (meas := fun s : S => s.2.2.2.2.toNat)
-      (Q := fun y => y = (true, writeBytesAt out0 (pos.toInt.toNat + 1) bs,
-        pos + Int64.ofNat (1 + bs.length)))
-      hinv_init
-      (fun s hs => by
-        obtain ⟨hs1, hssz, hsp, hcur_lo, hcur_len, hwb⟩ := hs
-        by_cases hrem : s.2.2.2.2 >= 128
-        · have hr_ge : 128 ≤ s.2.2.2.2.toNat := UInt64.le_iff_toNat_le.mp hrem
-          have hbs_eq := encodeContBytes_ge_128 s.2.2.2.2.toNat hr_ge
-          have hcur_lt : s.2.2.2.1.toInt.toNat < s.2.1.size := by
-            have : 1 ≤ (encodeContBytes (s.2.2.2.2.toNat / 128)).length :=
-              encodeContBytes_len_pos _
-            simp only [hbs_eq, List.length_cons] at hcur_len; omega
-          have hslen : (Hiss.len s.2.1).toInt = (s.2.1.size : Int) :=
-            int64_len_toInt s.2.1 (by omega)
-          have hok_c : ((s.2.2.2.1 >= 0) && (s.2.2.2.1 < Hiss.len s.2.1)) = true := by
-            simp only [Bool.and_eq_true, decide_eq_true_eq]
-            exact ⟨Int64.le_iff_toInt_le.mpr (by rw [show (0 : Int64).toInt = 0 from by decide]; omega),
-              Int64.lt_iff_toInt_lt.mpr (by omega)⟩
-          have hcur1 : (s.2.2.2.1 + 1).toInt = s.2.2.2.1.toInt + 1 := by
-            rw [int64_add_toInt_safe s.2.2.2.1 1 (by omega) (by omega),
-              show (1 : Int64).toInt = 1 from by decide]
-          have hbyte := u64_cont_byte_eq s.2.2.2.2
-          have hshr := u64_shr_7_toNat s.2.2.2.2
-          refine ⟨ForInStep.yield (none,
-            s.2.1.set s.2.2.2.1.toInt.toNat
-              (UInt8.ofNat (0x80 ||| (s.2.2.2.2.toNat % 128))) hcur_lt,
-            s.2.2.1, s.2.2.2.1 + 1, Hiss.shr s.2.2.2.2 7), ?_, ?_, ?_⟩
-          · simp only [hrem, ↓reduceIte, hok_c, Bool.not_true, Bool.false_eq_true, hbyte,
-              set_of_bounds s.2.1 s.2.2.2.1 _ (by omega) hcur_lt, bind, Except.bind,
-              pure, Except.pure]
-          · refine ⟨rfl, by simp [hssz], hsp, by omega, ?_, ?_⟩
-            · rw [hcur1, hshr]; simp only [hbs_eq, List.length_cons] at hcur_len; omega
-            · have hcn : (s.2.2.2.1 + 1).toInt.toNat = s.2.2.2.1.toInt.toNat + 1 := by omega
-              rw [hcn, hshr, ← hwb, hbs_eq]
-              unfold writeBytesAt
-              simp only [dite_eq_left hcur_lt]
-          · dsimp only; rw [hshr]; omega
-        · have hr_lt : s.2.2.2.2.toNat < 128 := UInt64.lt_iff_toNat_lt.mp (UInt64.not_le.mp hrem)
-          have hbs_eq := encodeContBytes_lt_128 s.2.2.2.2.toNat hr_lt
-          refine ⟨ForInStep.done s, by simp [hrem, pure, Except.pure], ?_⟩
-          refine ⟨hs1, hssz, hsp, hcur_lo, hr_lt, ?_, ?_⟩
-          · simp only [hbs_eq, List.length_singleton] at hcur_len; exact hcur_len
-          · rw [← hwb, hbs_eq])
-      (fun s hs => by
-        obtain ⟨hs1, hssz, hsp, hcur_lo, hr_lt, hcur_end, hwb⟩ := hs
-        have hcur_lt : s.2.2.2.1.toInt.toNat < s.2.1.size := by omega
+    · refine ⟨rfl, hout0_sz, rfl, by omega, ?_, ?_⟩
+      · rw [hpos1_ti, hrem0]
+      · have hcur_n : (pos + 1).toInt.toNat = pos.toInt.toNat + 1 := by omega
+        rw [hcur_n, hrem0]
+    · intro s hs
+      obtain ⟨hs1, hssz, hsp, hcur_lo, hcur_len, hwb⟩ := hs
+      by_cases hrem : s.2.2.2.2 >= 128
+      · have hr_ge : 128 ≤ s.2.2.2.2.toNat := UInt64.le_iff_toNat_le.mp hrem
+        have hbs_eq := encodeContBytes_ge_128 s.2.2.2.2.toNat hr_ge
+        have hcur_lt : s.2.2.2.1.toInt.toNat < s.2.1.size := by
+          have : 1 ≤ (encodeContBytes (s.2.2.2.2.toNat / 128)).length :=
+            encodeContBytes_len_pos _
+          simp only [hbs_eq, List.length_cons] at hcur_len; omega
         have hslen : (Hiss.len s.2.1).toInt = (s.2.1.size : Int) :=
           int64_len_toInt s.2.1 (by omega)
         have hok_c : ((s.2.2.2.1 >= 0) && (s.2.2.2.1 < Hiss.len s.2.1)) = true := by
           simp only [Bool.and_eq_true, decide_eq_true_eq]
-          exact ⟨Int64.le_iff_toInt_le.mpr (by rw [show (0 : Int64).toInt = 0 from by decide]; omega),
-            Int64.lt_iff_toInt_lt.mpr (by omega)⟩
-        have hbyte := u64_final_byte_eq s.2.2.2.2 hr_lt
-        have hout_eq : s.2.1.set s.2.2.2.1.toInt.toNat (UInt8.ofNat s.2.2.2.2.toNat) hcur_lt =
-            writeBytesAt out0 (pos.toInt.toNat + 1) bs := by
-          rw [← hwb]; unfold writeBytesAt; simp only [dite_eq_left hcur_lt]
-        have hpos_eq : s.2.2.2.1 + 1 = pos + Int64.ofNat (1 + bs.length) := by
-          rw [← Int64.toBitVec_inj]; apply BitVec.eq_of_toInt_eq
-          change (s.2.2.2.1 + 1).toInt = (pos + Int64.ofNat (1 + bs.length)).toInt
-          rw [int64_add_toInt_safe s.2.2.2.1 1 (by omega) (by omega),
-            int64_add_toInt_safe pos (Int64.ofNat (1 + bs.length))
-              (by rw [int64_toInt_ofNat_lt (by omega)]; omega)
-              (by rw [int64_toInt_ofNat_lt (by omega)]; omega),
-            show (1 : Int64).toInt = 1 from by decide,
-            int64_toInt_ofNat_lt (by omega)]
-          omega
-        refine ⟨(true, writeBytesAt out0 (pos.toInt.toNat + 1) bs,
-          pos + Int64.ofNat (1 + bs.length)), ?_, rfl⟩
-        simp only [hs1, hok_c, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hbyte,
-          set_of_bounds s.2.1 s.2.2.2.1 _ (by omega) hcur_lt, bind, Except.bind,
-          pure, Except.pure, hout_eq, hpos_eq])
-    rw [hpre, hy, hyeq]
+          exact ⟨Int64.le_iff_toInt_le.mpr (by omega), Int64.lt_iff_toInt_lt.mpr (by omega)⟩
+        have hcur1 : (s.2.2.2.1 + 1).toInt = s.2.2.2.1.toInt + 1 := by
+          rw [int64_add_toInt_safe s.2.2.2.1 1 (by omega) (by omega), h1i]
+        have hbyte := u64_cont_byte_eq s.2.2.2.2
+        have hshr := u64_shr_7_toNat s.2.2.2.2
+        refine ⟨ForInStep.yield (none,
+          s.2.1.set s.2.2.2.1.toInt.toNat
+            (UInt8.ofNat (0x80 ||| (s.2.2.2.2.toNat % 128))) hcur_lt,
+          s.2.2.1, s.2.2.2.1 + 1, Hiss.shr s.2.2.2.2 7), ?_, ?_, ?_⟩
+        · simp only [hrem, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+            hok_c, hbyte, set_of_bounds s.2.1 s.2.2.2.1 _ (by omega) hcur_lt,
+            bind, Except.bind, pure, Except.pure]
+        · refine ⟨rfl, by simp [hssz], hsp, by omega, ?_, ?_⟩
+          · rw [hcur1, hshr]; simp only [hbs_eq, List.length_cons] at hcur_len; omega
+          · have hcn : (s.2.2.2.1 + 1).toInt.toNat = s.2.2.2.1.toInt.toNat + 1 := by omega
+            rw [hcn, hshr, ← hwb, hbs_eq]
+            unfold writeBytesAt
+            simp only [dite_eq_left hcur_lt]
+        · dsimp only; rw [hshr]; omega
+      · have hr_lt : s.2.2.2.2.toNat < 128 := UInt64.lt_iff_toNat_lt.mp (UInt64.not_le.mp hrem)
+        have hbs_eq := encodeContBytes_lt_128 s.2.2.2.2.toNat hr_lt
+        refine ⟨ForInStep.done s, ?_, ?_⟩
+        · simp only [hrem, decide_false, Bool.not_false, ↓reduceIte, pure, Except.pure]
+        · refine ⟨hs1, hssz, hsp, hcur_lo, hr_lt, ?_, ?_⟩
+          · simp only [hbs_eq, List.length_singleton] at hcur_len; exact hcur_len
+          · rw [← hwb, hbs_eq]
+    · intro s hs
+      obtain ⟨hs1, hssz, hsp, hcur_lo, hr_lt, hcur_end, hwb⟩ := hs
+      have hcur_lt : s.2.2.2.1.toInt.toNat < s.2.1.size := by omega
+      have hslen : (Hiss.len s.2.1).toInt = (s.2.1.size : Int) :=
+        int64_len_toInt s.2.1 (by omega)
+      have hok_c : ((s.2.2.2.1 >= 0) && (s.2.2.2.1 < Hiss.len s.2.1)) = true := by
+        simp only [Bool.and_eq_true, decide_eq_true_eq]
+        exact ⟨Int64.le_iff_toInt_le.mpr (by omega), Int64.lt_iff_toInt_lt.mpr (by omega)⟩
+      have hbyte := u64_final_byte_eq s.2.2.2.2 hr_lt
+      have hout_eq : s.2.1.set s.2.2.2.1.toInt.toNat (UInt8.ofNat s.2.2.2.2.toNat) hcur_lt =
+          writeBytesAt out0 (pos.toInt.toNat + 1) bs := by
+        rw [← hwb]; unfold writeBytesAt; simp only [dite_eq_left hcur_lt]
+      have hpos_eq : s.2.2.2.1 + 1 = pos + Int64.ofNat (1 + bs.length) := by
+        rw [← Int64.toBitVec_inj]; apply BitVec.eq_of_toInt_eq
+        change (s.2.2.2.1 + 1).toInt = (pos + Int64.ofNat (1 + bs.length)).toInt
+        rw [int64_add_toInt_safe s.2.2.2.1 1 (by omega) (by omega),
+          int64_add_toInt_safe pos (Int64.ofNat (1 + bs.length))
+            (by rw [int64_toInt_ofNat_lt (by omega)]; omega)
+            (by rw [int64_toInt_ofNat_lt (by omega)]; omega),
+          h1i, int64_toInt_ofNat_lt (by omega)]
+        omega
+      simp only [hs1, hok_c, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hbyte,
+        set_of_bounds s.2.1 s.2.2.2.1 _ (by omega) hcur_lt, bind, Except.bind,
+        pure, Except.pure, hout_eq, hpos_eq]
   · intro hnofit
-    have hinv_init :
-        let s : S := (none, out0, pos, pos + 1, val - UInt64.ofNat max_p)
-        s.1 = none ∧ s.2.1.size = out.size ∧ s.2.2.1 = pos ∧
-        pos.toInt + 1 ≤ s.2.2.2.1.toInt ∧
-        out.size < s.2.2.2.1.toInt.toNat + (encodeContBytes s.2.2.2.2.toNat).length ∧
-        ∀ j, ∀ hj : j < out.size, j < pos.toInt.toNat →
-          s.2.1[j]'(by omega) = out[j]'hj := by
-      refine ⟨rfl, hout0_sz, rfl, by omega, ?_, ?_⟩
-      · have hcn : (pos + 1).toInt.toNat = pos.toInt.toNat + 1 := by omega
-        rw [hcn, hrem0]; omega
-      · intro j hj hjlt
-        exact Array.getElem_set_ne (by omega)
-    have ⟨y, hy, hyeq⟩ := res_forIn_loop_bind
-      (init := ((none : Option (Bool × Array UInt8 × Int64)), out0, pos, pos + 1,
-        val - UInt64.ofNat max_p))
-      (f := _) (k := _)
+    unfold hpack_encode_int
+    simp only [hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hmax_u64, hnot_lt,
+      hmax_u8, set_of_bounds out pos _ h0 hlt, bind, Except.bind, pure, Except.pure]
+    have ⟨y, hy, hyeq⟩ := res_forIn_loop_match
       (inv := fun s : S =>
         s.1 = none ∧ s.2.1.size = out.size ∧ s.2.2.1 = pos ∧
         pos.toInt + 1 ≤ s.2.2.2.1.toInt ∧
         out.size < s.2.2.2.1.toInt.toNat + (encodeContBytes s.2.2.2.2.toNat).length ∧
-        ∀ j, ∀ hj : j < out.size, j < pos.toInt.toNat →
-          s.2.1[j]'(by omega) = out[j]'hj)
+        ∀ j, ∀ hj : j < out.size, ∀ hj' : j < s.2.1.size, j < pos.toInt.toNat →
+          s.2.1[j]'hj' = out[j]'hj)
       (post := fun s : S =>
         match s.1 with
         | some (ok, o, pr) =>
           ok = false ∧ pr = pos ∧ o.size = out.size ∧
-          ∀ j, ∀ hj : j < out.size, j < pos.toInt.toNat → o[j]'(by omega) = out[j]'hj
+          ∀ j, ∀ hj : j < out.size, ∀ hj' : j < o.size, j < pos.toInt.toNat →
+            o[j]'hj' = out[j]'hj
         | none =>
           s.2.1.size = out.size ∧ s.2.2.1 = pos ∧
           pos.toInt + 1 ≤ s.2.2.2.1.toInt ∧
           out.size ≤ s.2.2.2.1.toInt.toNat ∧
-          ∀ j, ∀ hj : j < out.size, j < pos.toInt.toNat →
-            s.2.1[j]'(by omega) = out[j]'hj)
+          ∀ j, ∀ hj : j < out.size, ∀ hj' : j < s.2.1.size, j < pos.toInt.toNat →
+            s.2.1[j]'hj' = out[j]'hj)
       (meas := fun s : S => s.2.2.2.2.toNat)
       (Q := fun y => y.1 = false ∧ y.2.2 = pos ∧ y.2.1.size = out.size ∧
-        ∀ j, ∀ hj : j < out.size, j < pos.toInt.toNat → y.2.1[j]'(by omega) = out[j]'hj)
-      hinv_init
-      (fun s hs => by
+        ∀ j, ∀ hj : j < out.size, ∀ hj' : j < y.2.1.size, j < pos.toInt.toNat →
+          y.2.1[j]'hj' = out[j]'hj)
+      (by
+        refine ⟨rfl, hout0_sz, rfl, by omega, ?_, ?_⟩
+        · have hcn : (pos + 1).toInt.toNat = pos.toInt.toNat + 1 := by omega
+          rw [hcn, hrem0]; omega
+        · intro j hj hj' hjlt
+          exact Array.getElem_set_ne hlt hj (by omega))
+      (by
+        intro s hs
         obtain ⟨hs1, hssz, hsp, hcur_lo, hover, hkeep⟩ := hs
         by_cases hrem : s.2.2.2.2 >= 128
         · have hr_ge : 128 ≤ s.2.2.2.2.toNat := UInt64.le_iff_toNat_le.mp hrem
@@ -2500,33 +2494,39 @@ private theorem hpack_encode_int_long_spec (out : Array UInt8) (pos : Int64)
               simp only [Bool.and_eq_true, decide_eq_true_eq] at hok_c
               have := Int64.lt_iff_toInt_lt.mp hok_c.2; omega
             have hcur1 : (s.2.2.2.1 + 1).toInt = s.2.2.2.1.toInt + 1 := by
-              rw [int64_add_toInt_safe s.2.2.2.1 1 (by omega) (by omega),
-                show (1 : Int64).toInt = 1 from by decide]
+              rw [int64_add_toInt_safe s.2.2.2.1 1 (by omega) (by omega), h1i]
             have hbyte := u64_cont_byte_eq s.2.2.2.2
             have hshr := u64_shr_7_toNat s.2.2.2.2
             refine ⟨ForInStep.yield (none,
               s.2.1.set s.2.2.2.1.toInt.toNat
                 (UInt8.ofNat (0x80 ||| (s.2.2.2.2.toNat % 128))) hcur_lt,
               s.2.2.1, s.2.2.2.1 + 1, Hiss.shr s.2.2.2.2 7), ?_, ?_, ?_⟩
-            · simp only [hrem, ↓reduceIte, hok_c, Bool.not_true, Bool.false_eq_true, hbyte,
-                set_of_bounds s.2.1 s.2.2.2.1 _ (by omega) hcur_lt, bind, Except.bind,
-                pure, Except.pure]
+            · simp only [hrem, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+                hok_c, hbyte, set_of_bounds s.2.1 s.2.2.2.1 _ (by omega) hcur_lt,
+                bind, Except.bind, pure, Except.pure]
             · refine ⟨rfl, by simp [hssz], hsp, by omega, ?_, ?_⟩
               · rw [hshr]; simp only [hbs_eq, List.length_cons] at hover; omega
-              · intro j hj hjlt
-                rw [Array.getElem_set_ne (by omega)]
-                exact hkeep j hj hjlt
+              · intro j hj hj' hjlt
+                have hj0 : j < s.2.1.size := by simp at hj'; exact hj'
+                rw [Array.getElem_set_ne hcur_lt hj0 (by omega)]
+                exact hkeep j hj hj0 hjlt
             · dsimp only; rw [hshr]; omega
-          · refine ⟨ForInStep.done (some (false, s.2.1, pos), s.2.1, pos, s.2.2.2.1, s.2.2.2.2),
-              by simp [hrem, hok_c, pure, Except.pure], ?_⟩
-            exact ⟨rfl, rfl, hssz, hkeep⟩
+          · have hok_f : ((s.2.2.2.1 >= 0) && (s.2.2.2.1 < Hiss.len s.2.1)) = false :=
+              Bool.eq_false_iff.mpr hok_c
+            refine ⟨ForInStep.done (some (false, s.2.1, pos), s.2.1, pos, s.2.2.2.1, s.2.2.2.2),
+              ?_, ?_⟩
+            · simp only [hrem, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+                hok_f, Bool.not_false, pure, Except.pure]
+            · exact ⟨rfl, rfl, hssz, hkeep⟩
         · have hr_lt : s.2.2.2.2.toNat < 128 := UInt64.lt_iff_toNat_lt.mp (UInt64.not_le.mp hrem)
           have hbs_eq := encodeContBytes_lt_128 s.2.2.2.2.toNat hr_lt
-          refine ⟨ForInStep.done s, by simp [hrem, pure, Except.pure], ?_⟩
-          rw [hs1]
-          simp only [hbs_eq, List.length_singleton] at hover
-          exact ⟨hssz, hsp, hcur_lo, by omega, hkeep⟩)
-      (fun s hs => by
+          refine ⟨ForInStep.done s, ?_, ?_⟩
+          · simp only [hrem, decide_false, Bool.not_false, ↓reduceIte, pure, Except.pure]
+          · rw [hs1]
+            simp only [hbs_eq, List.length_singleton] at hover
+            exact ⟨hssz, hsp, hcur_lo, by omega, hkeep⟩)
+      (by
+        intro s hs
         cases hs1 : s.1 with
         | some r =>
           rw [hs1] at hs
@@ -2544,38 +2544,35 @@ private theorem hpack_encode_int_long_spec (out : Array UInt8) (pos : Int64)
     obtain ⟨ok, o, pr⟩ := y
     dsimp only at hyeq
     rcases hyeq with ⟨rfl, rfl, hosz, hkeep⟩
-    exact ⟨o, by rw [hpre]; exact hy, hosz, hkeep⟩
+    exact ⟨o, hy, hosz, hkeep⟩
 
 theorem hpack_encode_int_total (out : Array UInt8) (pos : Int64) (val : UInt64)
     (p mask : UInt8) (hsz : out.size < 2 ^ 63) :
     ∃ ok out' pos', hpack_encode_int out pos val p mask = .ok (ok, out', pos') ∧
       out'.size = out.size ∧
       (ok = false → pos' = pos ∧
-        ∀ j, ∀ hj : j < out.size, 0 ≤ pos.toInt → j < pos.toInt.toNat →
-          out'[j]'(by omega) = out[j]'hj) ∧
+        ∀ j, ∀ hj : j < out.size, ∀ hj' : j < out'.size, 0 ≤ pos.toInt →
+          j < pos.toInt.toNat → out'[j]'hj' = out[j]'hj) ∧
       (ok = true → 0 ≤ pos.toInt ∧ pos.toInt.toNat < out.size ∧
         1 ≤ p.toNat ∧ p.toNat ≤ 8 ∧
         pos.toInt.toNat < pos'.toInt.toNat ∧ pos'.toInt.toNat ≤ out.size) := by
+  have hz : (0 : Int64).toInt = 0 := by decide
+  have h1i : (1 : Int64).toInt = 1 := by decide
   by_cases hcond :
       ((((pos >= 0) && (pos < Hiss.len out)) && (p >= 1)) && (p <= 8)) = true
   · have hlen : (Hiss.len out).toInt = (out.size : Int) := int64_len_toInt out hsz
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
-    have h0 : 0 ≤ pos.toInt := by
-      have := Int64.le_iff_toInt_le.mp hcond.1.1.1
-      have hz : (0 : Int64).toInt = 0 := by decide
-      omega
-    have hlt : pos.toInt.toNat < out.size := by
-      have := Int64.lt_iff_toInt_lt.mp hcond.1.1.2; omega
+    have h0 : 0 ≤ pos.toInt := by have := Int64.le_iff_toInt_le.mp hcond.1.1.1; omega
+    have hlt : pos.toInt.toNat < out.size := by have := Int64.lt_iff_toInt_lt.mp hcond.1.1.2; omega
     have hp1 : 1 ≤ p.toNat := UInt8.le_iff_toNat_le.mp hcond.1.2
     have hp2 : p.toNat ≤ 8 := UInt8.le_iff_toNat_le.mp hcond.2
     by_cases hshort : val.toNat < 2 ^ p.toNat - 1
     · refine ⟨true, out.set pos.toInt.toNat (mask ||| (Hiss.cast val : UInt8)) hlt, pos + 1,
         hpack_encode_int_short_exact out pos val p mask h0 hlt hsz hp1 hp2 hshort,
-        by simp, by intro h; cases h, ?_⟩
+        by simp, (fun h => nomatch h), ?_⟩
       intro _
       have hp1_ti : (pos + 1).toInt = pos.toInt + 1 := by
-        rw [int64_add_toInt_safe pos 1 (by omega) (by omega),
-          show (1 : Int64).toInt = 1 from by decide]
+        rw [int64_add_toInt_safe pos 1 (by omega) (by omega), h1i]
       exact ⟨h0, hlt, hp1, hp2, by omega, by omega⟩
     · have hspec := hpack_encode_int_long_spec out pos val p mask h0 hlt hsz hp1 hp2 (by omega)
       by_cases hfit :
@@ -2592,11 +2589,11 @@ theorem hpack_encode_int_total (out : Array UInt8) (pos : Int64) (val : UInt64)
             int64_toInt_ofNat_lt (by omega)]
           omega
         refine ⟨true, _, _, hok, by rw [writeBytesAt_size]; simp,
-          by intro h; cases h, fun _ => ⟨h0, hlt, hp1, hp2, by omega, by omega⟩⟩
+          (fun h => nomatch h), fun _ => ⟨h0, hlt, hp1, hp2, by omega, by omega⟩⟩
       · obtain ⟨out', hfail, hosz, hkeep⟩ := hspec.2 hfit
-        exact ⟨false, out', pos, hfail, hosz, fun _ => ⟨rfl, fun j hj _ hjlt => hkeep j hj hjlt⟩,
-          by intro h; cases h⟩
-  · refine ⟨false, out, pos, ?_, rfl, fun _ => ⟨rfl, fun _ _ _ _ => rfl⟩, by intro h; cases h⟩
+        exact ⟨false, out', pos, hfail, hosz,
+          fun _ => ⟨rfl, fun j hj hj' _ hjlt => hkeep j hj hj' hjlt⟩, (fun h => nomatch h)⟩
+  · refine ⟨false, out, pos, ?_, rfl, fun _ => ⟨rfl, fun _ _ _ _ _ => rfl⟩, (fun h => nomatch h)⟩
     unfold hpack_encode_int
     simp [hcond, pure, Except.pure]
 
@@ -2605,23 +2602,20 @@ theorem hpack_decode_int_total_and_safe (src : Array UInt8) (idx : Int64) (p : U
     ∃ v ok idx', hpack_decode_int src idx p = .ok (v, ok, idx') ∧
       (ok = true → v.toNat ≤ 0x7FFFFFFF ∧ idx.toInt < idx'.toInt ∧ idx'.toInt ≤ src.size) ∧
       (ok = false → v = 0 ∧ idx' = idx) := by
+  have hz : (0 : Int64).toInt = 0 := by decide
+  have h1i : (1 : Int64).toInt = 1 := by decide
   by_cases hcond :
       ((((idx >= 0) && (idx < Hiss.len src)) && (p >= 1)) && (p <= 8)) = true
   · have hlen : (Hiss.len src).toInt = (src.size : Int) := int64_len_toInt src hsz
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
-    have h0 : 0 ≤ idx.toInt := by
-      have := Int64.le_iff_toInt_le.mp hcond.1.1.1
-      have hz : (0 : Int64).toInt = 0 := by decide
-      omega
-    have hlt : idx.toInt.toNat < src.size := by
-      have := Int64.lt_iff_toInt_lt.mp hcond.1.1.2; omega
+    have h0 : 0 ≤ idx.toInt := by have := Int64.le_iff_toInt_le.mp hcond.1.1.1; omega
+    have hlt : idx.toInt.toNat < src.size := by have := Int64.lt_iff_toInt_lt.mp hcond.1.1.2; omega
     have hp1 : 1 ≤ p.toNat := UInt8.le_iff_toNat_le.mp hcond.1.2
     have hp2 : p.toNat ≤ 8 := UInt8.le_iff_toNat_le.mp hcond.2
     have hpm := (u8_prefix_mask_eq p hp1 hp2).1
     have hpow_le : 2 ^ p.toNat ≤ 256 := Nat.pow_le_pow_right (by omega) hp2
     have hidx1 : (idx + 1).toInt = idx.toInt + 1 := by
-      rw [int64_add_toInt_safe idx 1 (by omega) (by omega),
-        show (1 : Int64).toInt = 1 from by decide]
+      rw [int64_add_toInt_safe idx 1 (by omega) (by omega), h1i]
     let mask_u8 : UInt8 := UInt8.ofNat (2 ^ p.toNat - 1)
     let val0 : UInt64 := Hiss.cast (src[idx.toInt.toNat]'hlt &&& mask_u8)
     have hmask_le : mask_u8.toNat ≤ 255 := by
@@ -2630,53 +2624,24 @@ theorem hpack_decode_int_total_and_safe (src : Array UInt8) (idx : Int64) (p : U
       change (Hiss.cast (src[idx.toInt.toNat]'hlt &&& mask_u8) : UInt64).toNat ≤ 255
       rw [u8_cast_u64_toNat, UInt8.toNat_and]
       exact Nat.le_trans Nat.and_le_right hmask_le
+    have hc : ((((idx >= 0) && (idx < Hiss.len src)) && (p >= 1)) && (p <= 8)) = true := by
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      exact ⟨⟨⟨hcond.1.1.1, hcond.1.1.2⟩, hcond.1.2⟩, hcond.2⟩
     by_cases hshort : val0 < (Hiss.cast mask_u8 : UInt64)
-    · refine ⟨val0, true, idx + 1, ?_, ?_, by intro h; cases h⟩
+    · have hshort' : (Hiss.cast (src[idx.toInt.toNat]'hlt &&& mask_u8) : UInt64) <
+          (Hiss.cast mask_u8 : UInt64) := hshort
+      refine ⟨val0, true, idx + 1, ?_, ?_, (fun h => nomatch h)⟩
       · unfold hpack_decode_int
-        have hc : ((((idx >= 0) && (idx < Hiss.len src)) && (p >= 1)) && (p <= 8)) = true := by
-          simp only [Bool.and_eq_true, decide_eq_true_eq]
-          exact ⟨⟨⟨hcond.1.1.1, hcond.1.1.2⟩, hcond.1.2⟩, hcond.2⟩
         simp only [hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hpm,
-          get_of_bounds src idx h0 hlt, hshort, bind, Except.bind, pure, Except.pure]
+          get_of_bounds src idx h0 hlt, hshort', bind, Except.bind, pure, Except.pure]
       · intro _; exact ⟨by omega, by omega, by omega⟩
-    · let S := Option (UInt64 × Bool × Int64) × Int64 × UInt64 × Int64 × UInt32
-      have hpre : hpack_decode_int src idx p =
-          (Lean.Loop.forIn (m := Res) Lean.Loop.mk
-            ((none : Option (UInt64 × Bool × Int64)), idx, val0, idx + 1, (0 : UInt32))
-            (fun _ __s =>
-              if (__s.2.2.2.1 >= 0) && (__s.2.2.2.1 < Hiss.len src) then do
-                let b ← Hiss.get src __s.2.2.2.1
-                let cur' := __s.2.2.2.1 + 1
-                let payload := (Hiss.cast (b &&& 0x7F) : UInt64)
-                if (__s.2.2.2.2 >= HPACK_MAX_INT_SHIFT) &&
-                    ((__s.2.2.2.2 > HPACK_MAX_INT_SHIFT) || (payload > 0x0F)) then
-                  pure (ForInStep.done (some (0, false, __s.2.1), __s.2.1, __s.2.2.1, cur', __s.2.2.2.2))
-                else
-                  let term := Hiss.shl payload __s.2.2.2.2
-                  if !(term <= (HPACK_MAX_INT_VALUE - __s.2.2.1)) then
-                    pure (ForInStep.done (some (0, false, __s.2.1), __s.2.1, __s.2.2.1, cur', __s.2.2.2.2))
-                  else
-                    let val' := __s.2.2.1 + term
-                    if (b &&& 0x80) == 0 then
-                      pure (ForInStep.done (some (val', true, cur'), cur', val', cur', __s.2.2.2.2))
-                    else
-                      pure (ForInStep.yield (none, __s.2.1, val', cur', __s.2.2.2.2 + 7))
-              else
-                pure (ForInStep.done __s)) >>=
-            fun __r =>
-              match __r.1 with
-              | some r => pure r
-              | none => pure (0, false, __r.2.1)) := by
-        unfold hpack_decode_int
-        have hc : ((((idx >= 0) && (idx < Hiss.len src)) && (p >= 1)) && (p <= 8)) = true := by
-          simp only [Bool.and_eq_true, decide_eq_true_eq]
-          exact ⟨⟨⟨hcond.1.1.1, hcond.1.1.2⟩, hcond.1.2⟩, hcond.2⟩
-        simp only [hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hpm,
-          get_of_bounds src idx h0 hlt, hshort, bind, Except.bind, pure, Except.pure]
-        rfl
-      have ⟨y, hy, hyeq⟩ := res_forIn_loop_bind
-        (init := ((none : Option (UInt64 × Bool × Int64)), idx, val0, idx + 1, (0 : UInt32)))
-        (f := _) (k := _)
+    · have hnot_short' : ¬((Hiss.cast (src[idx.toInt.toNat]'hlt &&& mask_u8) : UInt64) <
+          (Hiss.cast mask_u8 : UInt64)) := hshort
+      let S := Option (UInt64 × Bool × Int64) × Int64 × UInt64 × Int64 × UInt32
+      unfold hpack_decode_int
+      simp only [hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hpm,
+        get_of_bounds src idx h0 hlt, hnot_short', bind, Except.bind, pure, Except.pure]
+      obtain ⟨y, hy, hyeq⟩ := res_forIn_loop_match
         (inv := fun s : S =>
           s.1 = none ∧ s.2.1 = idx ∧ s.2.2.1.toNat ≤ 0x7FFFFFFF ∧
           idx.toInt + 1 ≤ s.2.2.2.1.toInt ∧ s.2.2.2.1.toInt ≤ src.size)
@@ -2692,15 +2657,15 @@ theorem hpack_decode_int_total_and_safe (src : Array UInt8) (idx : Int64) (p : U
             y.2.2.toInt ≤ src.size) ∧
           (y.2.1 = false → y.1 = 0 ∧ y.2.2 = idx))
         ⟨rfl, rfl, by omega, by omega, by omega⟩
-        (fun s hs => by
+        (by
+          intro s hs
           obtain ⟨hs1, hsi, hsv, hclo, hchi⟩ := hs
           by_cases hc_in : ((s.2.2.2.1 >= 0) && (s.2.2.2.1 < Hiss.len src)) = true
           · simp only [Bool.and_eq_true, decide_eq_true_eq] at hc_in
             have hcur_lt : s.2.2.2.1.toInt.toNat < src.size := by
               have := Int64.lt_iff_toInt_lt.mp hc_in.2; omega
             have hcur1 : (s.2.2.2.1 + 1).toInt = s.2.2.2.1.toInt + 1 := by
-              rw [int64_add_toInt_safe s.2.2.2.1 1 (by omega) (by omega),
-                show (1 : Int64).toInt = 1 from by decide]
+              rw [int64_add_toInt_safe s.2.2.2.1 1 (by omega) (by omega), h1i]
             have hc_b : ((s.2.2.2.1 >= 0) && (s.2.2.2.1 < Hiss.len src)) = true := by
               simp only [Bool.and_eq_true, decide_eq_true_eq]; exact hc_in
             let b := src[s.2.2.2.1.toInt.toNat]'hcur_lt
@@ -2713,8 +2678,12 @@ theorem hpack_decode_int_total_and_safe (src : Array UInt8) (idx : Int64) (p : U
                 s.2.2.2.1 + 1, s.2.2.2.2), ?_, ?_⟩
               · simp only [hc_b, ↓reduceIte, get_of_bounds src s.2.2.2.1 (by omega) hcur_lt,
                   hsh, bind, Except.bind, pure, Except.pure]
-              · exact ⟨by intro h; cases h, fun _ => ⟨rfl, hsi⟩⟩
-            · by_cases hfit : term <= (HPACK_MAX_INT_VALUE - s.2.2.1)
+              · exact ⟨(fun h => nomatch h), fun _ => ⟨rfl, hsi⟩⟩
+            · have hsh_f :
+                  ((s.2.2.2.2 >= HPACK_MAX_INT_SHIFT) &&
+                    ((s.2.2.2.2 > HPACK_MAX_INT_SHIFT) || (payload > 0x0F))) = false :=
+                Bool.eq_false_iff.mpr hsh
+              by_cases hfit : term <= (HPACK_MAX_INT_VALUE - s.2.2.1)
               · have hmax_v : HPACK_MAX_INT_VALUE.toNat = 0x7FFFFFFF := by decide
                 have hsub_n : (HPACK_MAX_INT_VALUE - s.2.2.1).toNat = 0x7FFFFFFF - s.2.2.1.toNat := by
                   rw [UInt64.toNat_sub_of_le]
@@ -2728,33 +2697,35 @@ theorem hpack_decode_int_total_and_safe (src : Array UInt8) (idx : Int64) (p : U
                 · refine ⟨ForInStep.done (some (s.2.2.1 + term, true, s.2.2.2.1 + 1),
                     s.2.2.2.1 + 1, s.2.2.1 + term, s.2.2.2.1 + 1, s.2.2.2.2), ?_, ?_⟩
                   · simp only [hc_b, ↓reduceIte, get_of_bounds src s.2.2.2.1 (by omega) hcur_lt,
-                      hsh, hfit, Bool.not_true, Bool.false_eq_true, hdone,
+                      hsh_f, hfit, decide_true, Bool.not_true, Bool.false_eq_true, hdone,
                       bind, Except.bind, pure, Except.pure]
-                  · exact ⟨fun _ => ⟨by omega, by omega, by omega⟩, by intro h; cases h⟩
-                · refine ⟨ForInStep.yield (none, s.2.1, s.2.2.1 + term,
+                  · exact ⟨fun _ => ⟨by omega, by omega, by omega⟩, (fun h => nomatch h)⟩
+                · have hdone_f : ((b &&& 0x80) == 0) = false := Bool.eq_false_iff.mpr hdone
+                  refine ⟨ForInStep.yield (none, s.2.1, s.2.2.1 + term,
                     s.2.2.2.1 + 1, s.2.2.2.2 + 7), ?_, ?_, by dsimp only; omega⟩
                   · simp only [hc_b, ↓reduceIte, get_of_bounds src s.2.2.2.1 (by omega) hcur_lt,
-                      hsh, hfit, Bool.not_true, Bool.false_eq_true, hdone,
+                      hsh_f, hfit, decide_true, Bool.not_true, Bool.false_eq_true, hdone_f,
                       bind, Except.bind, pure, Except.pure]
                   · exact ⟨rfl, hsi, by omega, by omega, by omega⟩
               · refine ⟨ForInStep.done (some (0, false, s.2.1), s.2.1, s.2.2.1,
                   s.2.2.2.1 + 1, s.2.2.2.2), ?_, ?_⟩
                 · simp only [hc_b, ↓reduceIte, get_of_bounds src s.2.2.2.1 (by omega) hcur_lt,
-                    hsh, hfit, Bool.not_false, Bool.false_eq_true,
+                    hsh_f, hfit, decide_false, Bool.not_false, Bool.false_eq_true,
                     bind, Except.bind, pure, Except.pure]
-                · exact ⟨by intro h; cases h, fun _ => ⟨rfl, hsi⟩⟩
+                · exact ⟨(fun h => nomatch h), fun _ => ⟨rfl, hsi⟩⟩
           · refine ⟨ForInStep.done s, by simp [hc_in, pure, Except.pure], ?_⟩
             rw [hs1]; exact hsi)
-        (fun s hs => by
+        (by
+          intro s hs
           cases hs1 : s.1 with
           | some r =>
             rw [hs1] at hs
             exact ⟨r, rfl, hs⟩
           | none =>
             rw [hs1] at hs
-            exact ⟨(0, false, s.2.1), rfl, by intro h; cases h, fun _ => ⟨rfl, hs⟩⟩)
-      exact ⟨y.1, y.2.1, y.2.2, by rw [hpre]; exact hy, hyeq.1, hyeq.2⟩
-  · refine ⟨0, false, idx, ?_, by intro h; cases h, fun _ => ⟨rfl, rfl⟩⟩
+            exact ⟨(0, false, s.2.1), rfl, (fun h => nomatch h), fun _ => ⟨rfl, hs⟩⟩)
+      exact ⟨y.1, y.2.1, y.2.2, hy, hyeq.1, hyeq.2⟩
+  · refine ⟨0, false, idx, ?_, (fun h => nomatch h), fun _ => ⟨rfl, rfl⟩⟩
     unfold hpack_decode_int
     simp [hcond, pure, Except.pure]
 
@@ -2767,6 +2738,8 @@ theorem hpack_encode_decode_int_roundtrip (out out' : Array UInt8) (pos pos' : I
     (hval_max : val.toNat ≤ 0x7FFFFFFF)
     (henc : hpack_encode_int out pos val p mask = .ok (true, out', pos')) :
     hpack_decode_int out' pos p = .ok (val, true, pos') := by
+  have hz : (0 : Int64).toInt = 0 := by decide
+  have h1i : (1 : Int64).toInt = 1 := by decide
   by_cases hshort : val.toNat < 2 ^ p.toNat - 1
   · exact hpack_encode_decode_int_short_roundtrip out out' pos pos' val p mask
       h0 hlt hsz hp1 hp2 hmask hshort henc
@@ -2790,7 +2763,7 @@ theorem hpack_encode_decode_int_roundtrip (out out' : Array UInt8) (pos pos' : I
     have hcond :
         ((((pos >= 0) && (pos < Hiss.len buf)) && (p >= 1)) && (p <= 8)) = true := by
       simp only [Bool.and_eq_true, decide_eq_true_eq]
-      refine ⟨⟨⟨Int64.le_iff_toInt_le.mpr (by rw [show (0 : Int64).toInt = 0 from by decide]; omega),
+      exact ⟨⟨⟨Int64.le_iff_toInt_le.mpr (by omega),
         Int64.lt_iff_toInt_lt.mpr (by omega)⟩,
         UInt8.le_iff_toNat_le.mpr hp1⟩, UInt8.le_iff_toNat_le.mpr hp2⟩
     have hpm := (u8_prefix_mask_eq p hp1 hp2).1
@@ -2809,56 +2782,13 @@ theorem hpack_encode_decode_int_roundtrip (out out' : Array UInt8) (pos pos' : I
         ¬((Hiss.cast (UInt8.ofNat max_p) : UInt64) < (Hiss.cast (UInt8.ofNat max_p) : UInt64)) :=
       UInt64.lt_irrefl _
     have hpos1_ti : (pos + 1).toInt = pos.toInt + 1 := by
-      rw [int64_add_toInt_safe pos 1 (by omega) (by omega),
-        show (1 : Int64).toInt = 1 from by decide]
-    have hpre_dec : hpack_decode_int buf pos p =
-        (Lean.Loop.forIn (m := Res) Lean.Loop.mk
-          ((none : Option (UInt64 × Bool × Int64)), pos,
-            (Hiss.cast (UInt8.ofNat max_p) : UInt64), pos + 1, (0 : UInt32))
-          (fun _ __s =>
-            if (__s.2.2.2.1 >= 0) && (__s.2.2.2.1 < Hiss.len buf) then do
-              let b ← Hiss.get buf __s.2.2.2.1
-              let cur' := __s.2.2.2.1 + 1
-              let payload := (Hiss.cast (b &&& 0x7F) : UInt64)
-              if (__s.2.2.2.2 >= HPACK_MAX_INT_SHIFT) &&
-                  ((__s.2.2.2.2 > HPACK_MAX_INT_SHIFT) || (payload > 0x0F)) then
-                pure (ForInStep.done (some (0, false, __s.2.1), __s.2.1, __s.2.2.1, cur', __s.2.2.2.2))
-              else
-                let term := Hiss.shl payload __s.2.2.2.2
-                if !(term <= (HPACK_MAX_INT_VALUE - __s.2.2.1)) then
-                  pure (ForInStep.done (some (0, false, __s.2.1), __s.2.1, __s.2.2.1, cur', __s.2.2.2.2))
-                else
-                  let val' := __s.2.2.1 + term
-                  if (b &&& 0x80) == 0 then
-                    pure (ForInStep.done (some (val', true, cur'), cur', val', cur', __s.2.2.2.2))
-                  else
-                    pure (ForInStep.yield (none, __s.2.1, val', cur', __s.2.2.2.2 + 7))
-            else
-              pure (ForInStep.done __s)) >>=
-          fun __r =>
-            match __r.1 with
-            | some r => pure r
-            | none => pure (0, false, __r.2.1)) := by
-      unfold hpack_decode_int
-      simp only [hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hpm,
-        get_of_bounds buf pos h0 hpos_buf, hget0, hmasked0, hnot_lt_u64,
-        bind, Except.bind, pure, Except.pure]
-      rfl
+      rw [int64_add_toInt_safe pos 1 (by omega) (by omega), h1i]
     let S := Option (UInt64 × Bool × Int64) × Int64 × UInt64 × Int64 × UInt32
-    have hinv_init :
-        let s : S := (none, pos, (Hiss.cast (UInt8.ofNat max_p) : UInt64), pos + 1, (0 : UInt32))
-        s.1 = none ∧ s.2.1 = pos ∧
-        ∃ k, k < bs.length ∧
-          s.2.2.2.1.toInt = pos.toInt + 1 + k ∧
-          s.2.2.2.2.toNat = 7 * k ∧
-          s.2.2.1.toNat = max_p + rem % 128 ^ k ∧
-          s.2.2.1.toNat ≤ val.toNat := by
-      refine ⟨rfl, rfl, 0, encodeContBytes_len_pos rem, by omega, rfl, ?_, by omega⟩
-      rw [hval0_eq, Nat.pow_zero, Nat.mod_one, Nat.add_zero]
-    have ⟨y, hy, hyeq⟩ := res_forIn_loop_bind
-      (init := ((none : Option (UInt64 × Bool × Int64)), pos,
-        (Hiss.cast (UInt8.ofNat max_p) : UInt64), pos + 1, (0 : UInt32)))
-      (f := _) (k := _)
+    unfold hpack_decode_int
+    simp only [hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hpm,
+      get_of_bounds buf pos h0 hpos_buf, hget0, hmasked0, hnot_lt_u64,
+      bind, Except.bind, pure, Except.pure]
+    apply res_forIn_loop_match_eq
       (inv := fun s : S =>
         s.1 = none ∧ s.2.1 = pos ∧
         ∃ k, k < bs.length ∧
@@ -2868,86 +2798,84 @@ theorem hpack_encode_decode_int_roundtrip (out out' : Array UInt8) (pos pos' : I
           s.2.2.1.toNat ≤ val.toNat)
       (post := fun s : S => s.1 = some (val, true, pos + Int64.ofNat (1 + bs.length)))
       (meas := fun s : S => buf.size - s.2.2.2.1.toInt.toNat)
-      (Q := fun y => y = (val, true, pos + Int64.ofNat (1 + bs.length)))
-      hinv_init
-      (fun s hs => by
-        obtain ⟨hs1, hsi, k, hk_lt, hcur_eq, hsh_eq, hval_eq, hval_le⟩ := hs
-        have hcur_n : s.2.2.2.1.toInt.toNat = pos.toInt.toNat + 1 + k := by omega
-        have hcur_lt : s.2.2.2.1.toInt.toNat < buf.size := by rw [hbuf_sz]; omega
-        have hc_b : ((s.2.2.2.1 >= 0) && (s.2.2.2.1 < Hiss.len buf)) = true := by
-          simp only [Bool.and_eq_true, decide_eq_true_eq]
-          exact ⟨Int64.le_iff_toInt_le.mpr (by rw [show (0 : Int64).toInt = 0 from by decide]; omega),
-            Int64.lt_iff_toInt_lt.mpr (by omega)⟩
-        have hcur1 : (s.2.2.2.1 + 1).toInt = s.2.2.2.1.toInt + 1 := by
-          rw [int64_add_toInt_safe s.2.2.2.1 1 (by omega) (by omega),
-            show (1 : Int64).toInt = 1 from by decide]
-        have hk_bound : k ≤ 4 := by
-          rcases (encodeContBytes_len_gt_iff rem k).mp hk_lt with rfl | hge
-          · omega
-          · by_contra hgt
-            have : 5 ≤ k := by omega
-            have h128_5 : 128 ^ 5 ≤ 128 ^ k := Nat.pow_le_pow_right (by omega) this
+    · refine ⟨rfl, rfl, 0, encodeContBytes_len_pos rem, by omega, rfl, ?_, by omega⟩
+      rw [hval0_eq, Nat.pow_zero, Nat.mod_one, Nat.add_zero]
+    · intro s hs
+      obtain ⟨hs1, hsi, k, hk_lt, hcur_eq, hsh_eq, hval_eq, hval_le⟩ := hs
+      have hcur_n : s.2.2.2.1.toInt.toNat = pos.toInt.toNat + 1 + k := by omega
+      have hcur_lt : s.2.2.2.1.toInt.toNat < buf.size := by rw [hbuf_sz]; omega
+      have hc_b : ((s.2.2.2.1 >= 0) && (s.2.2.2.1 < Hiss.len buf)) = true := by
+        simp only [Bool.and_eq_true, decide_eq_true_eq]
+        exact ⟨Int64.le_iff_toInt_le.mpr (by omega), Int64.lt_iff_toInt_lt.mpr (by omega)⟩
+      have hcur1 : (s.2.2.2.1 + 1).toInt = s.2.2.2.1.toInt + 1 := by
+        rw [int64_add_toInt_safe s.2.2.2.1 1 (by omega) (by omega), h1i]
+      have hk_bound : k ≤ 4 := by
+        rcases (encodeContBytes_len_gt_iff rem k).mp hk_lt with rfl | hge
+        · omega
+        · by_cases hle4 : k ≤ 4
+          · exact hle4
+          · have h128_5 : 128 ^ 5 ≤ 128 ^ k := Nat.pow_le_pow_right (by omega) (by omega)
             have : 128 ^ 5 = 34359738368 := by decide
             omega
-        have hget_buf : buf[s.2.2.2.1.toInt.toNat]'hcur_lt = bs[k]'hk_lt := by
-          have := writeBytesAt_get_in_range out0 (pos.toInt.toNat + 1) k bs
-            (by simp [out0, hfit]) hk_lt
-          have hidx := array_getElem_eq buf hcur_lt
-            (by rw [hbuf_sz]; omega) hcur_n
-          exact hidx.trans this
-        have hbs_k := encodeContBytes_get_eq rem k hk_lt
-        have hmax_v : HPACK_MAX_INT_VALUE.toNat = 0x7FFFFFFF := by decide
-        have hsh_max : HPACK_MAX_INT_SHIFT.toNat = 28 := by decide
-        let rem_k := rem / 128 ^ k
-        by_cases hlast : rem_k < 128
-        · have hb_eq : buf[s.2.2.2.1.toInt.toNat]'hcur_lt = UInt8.ofNat rem_k := by
-            rw [hget_buf, hbs_k]; simp [rem_k, hlast]
-          have hpay_n : (Hiss.cast (UInt8.ofNat rem_k &&& 0x7F) : UInt64).toNat = rem_k := by
-            rw [u8_cast_u64_toNat, u8_final_byte_payload rem_k hlast]
-          have hno_sh :
-              ((s.2.2.2.2 >= HPACK_MAX_INT_SHIFT) &&
-                ((s.2.2.2.2 > HPACK_MAX_INT_SHIFT) ||
-                  ((Hiss.cast (UInt8.ofNat rem_k &&& 0x7F) : UInt64) > 0x0F))) = false := by
-            apply Bool.eq_false_iff.mpr; intro ht
-            simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at ht
-            rcases ht.2 with hgt | hpgt
-            · have := UInt32.lt_iff_toNat_lt.mp hgt; omega
-            · have hge28 : 28 ≤ s.2.2.2.2.toNat := by
-                have := UInt32.le_iff_toNat_le.mp ht.1; omega
-              have hk4 : k = 4 := by omega
-              have hrem4_le : rem_k ≤ 7 := by
-                change rem / 128 ^ k ≤ 7; rw [hk4]
-                have : 128 ^ 4 = 268435456 := by decide
-                omega
-              have := UInt64.lt_iff_toNat_lt.mp hpgt
-              rw [hpay_n, show (0x0F : UInt64).toNat = 15 from by decide] at this
+      have hget_buf : buf[s.2.2.2.1.toInt.toNat]'hcur_lt = bs[k]'hk_lt := by
+        have := writeBytesAt_get_in_range out0 (pos.toInt.toNat + 1) k bs
+          (by simp [out0, hfit]) hk_lt
+        have hidx := array_getElem_eq buf hcur_lt (by rw [hbuf_sz]; omega) hcur_n
+        exact hidx.trans this
+      have hbs_k := encodeContBytes_get_eq rem k hk_lt
+      have hmax_v : HPACK_MAX_INT_VALUE.toNat = 0x7FFFFFFF := by decide
+      have hsh_max : HPACK_MAX_INT_SHIFT.toNat = 28 := by decide
+      let rem_k := rem / 128 ^ k
+      by_cases hlast : rem_k < 128
+      · have hb_eq : buf[s.2.2.2.1.toInt.toNat]'hcur_lt = UInt8.ofNat rem_k := by
+          rw [hget_buf, hbs_k]; simp [rem_k, hlast]
+        have hpay_n : (Hiss.cast (UInt8.ofNat rem_k &&& 0x7F) : UInt64).toNat = rem_k := by
+          rw [u8_cast_u64_toNat, u8_final_byte_payload rem_k hlast]
+        have hno_sh :
+            ((s.2.2.2.2 >= HPACK_MAX_INT_SHIFT) &&
+              ((s.2.2.2.2 > HPACK_MAX_INT_SHIFT) ||
+                ((Hiss.cast (UInt8.ofNat rem_k &&& 0x7F) : UInt64) > 0x0F))) = false := by
+          apply Bool.eq_false_iff.mpr; intro ht
+          simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at ht
+          rcases ht.2 with hgt | hpgt
+          · have := UInt32.lt_iff_toNat_lt.mp hgt; omega
+          · have hge28 : 28 ≤ s.2.2.2.2.toNat := by
+              have := UInt32.le_iff_toNat_le.mp ht.1; omega
+            have hk4 : k = 4 := by omega
+            have hrem4_le : rem_k ≤ 7 := by
+              change rem / 128 ^ k ≤ 7; rw [hk4]
+              have : 128 ^ 4 = 268435456 := by decide
               omega
-          have hterm_n :
-              (Hiss.shl (Hiss.cast (UInt8.ofNat rem_k &&& 0x7F) : UInt64) s.2.2.2.2).toNat =
-              rem_k * 128 ^ k := by
-            have hrem_mul_le : rem_k * 128 ^ k ≤ rem := Nat.div_mul_le_self rem (128 ^ k)
-            rw [u64_shl_u32_toNat _ _ (by omega)
-              (by rw [hpay_n, hsh_eq, pow2_7k_eq]; omega), hpay_n, hsh_eq, pow2_7k_eq]
-          have hsum_eq : s.2.2.1.toNat + rem_k * 128 ^ k = val.toNat := by
-            have hmd := Nat.mod_add_div rem (128 ^ k)
-            rw [Nat.mul_comm (128 ^ k) (rem / 128 ^ k)] at hmd
-            change s.2.2.1.toNat + (rem / 128 ^ k) * 128 ^ k = val.toNat
+            have := UInt64.lt_iff_toNat_lt.mp hpgt
+            rw [hpay_n, show (0x0F : UInt64).toNat = 15 from by decide] at this
             omega
-          have hfit_u64 :
-              Hiss.shl (Hiss.cast (UInt8.ofNat rem_k &&& 0x7F) : UInt64) s.2.2.2.2 <=
-                HPACK_MAX_INT_VALUE - s.2.2.1 := by
-            apply UInt64.le_iff_toNat_le.mpr
-            rw [hterm_n, UInt64.toNat_sub_of_le (UInt64.le_iff_toNat_le.mpr (by omega)), hmax_v]
-            omega
-          have hval'_eq :
-              s.2.2.1 + Hiss.shl (Hiss.cast (UInt8.ofNat rem_k &&& 0x7F) : UInt64) s.2.2.2.2 =
-                val := by
-            apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
-            change (s.2.2.1 + _).toNat = val.toNat
-            rw [UInt64.toNat_add, hterm_n, hsum_eq, Nat.mod_eq_of_lt (by omega)]
-          have hk_end : k + 1 = bs.length := by
-            by_contra hne
-            have hgt : k + 1 < bs.length := by omega
+        have hterm_n :
+            (Hiss.shl (Hiss.cast (UInt8.ofNat rem_k &&& 0x7F) : UInt64) s.2.2.2.2).toNat =
+            rem_k * 128 ^ k := by
+          have hrem_mul_le : rem_k * 128 ^ k ≤ rem := Nat.div_mul_le_self rem (128 ^ k)
+          rw [u64_shl_u32_toNat _ _ (by omega)
+            (by rw [hpay_n, hsh_eq, pow2_7k_eq]; omega), hpay_n, hsh_eq, pow2_7k_eq]
+        have hsum_eq : s.2.2.1.toNat + rem_k * 128 ^ k = val.toNat := by
+          have hmd := Nat.mod_add_div rem (128 ^ k)
+          rw [Nat.mul_comm (128 ^ k) (rem / 128 ^ k)] at hmd
+          change s.2.2.1.toNat + (rem / 128 ^ k) * 128 ^ k = val.toNat
+          omega
+        have hfit_u64 :
+            Hiss.shl (Hiss.cast (UInt8.ofNat rem_k &&& 0x7F) : UInt64) s.2.2.2.2 <=
+              HPACK_MAX_INT_VALUE - s.2.2.1 := by
+          apply UInt64.le_iff_toNat_le.mpr
+          rw [hterm_n, UInt64.toNat_sub_of_le (UInt64.le_iff_toNat_le.mpr (by omega)), hmax_v]
+          omega
+        have hval'_eq :
+            s.2.2.1 + Hiss.shl (Hiss.cast (UInt8.ofNat rem_k &&& 0x7F) : UInt64) s.2.2.2.2 =
+              val := by
+          apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+          change (s.2.2.1 + _).toNat = val.toNat
+          rw [UInt64.toNat_add, hterm_n, hsum_eq, Nat.mod_eq_of_lt (by omega)]
+        have hk_end : k + 1 = bs.length := by
+          by_cases he : k + 1 = bs.length
+          · exact he
+          · have hgt : k + 1 < bs.length := by omega
             rcases (encodeContBytes_len_gt_iff rem (k + 1)).mp hgt with h0' | hge
             · cases h0'
             · have : 128 ≤ rem_k := by
@@ -2955,89 +2883,88 @@ theorem hpack_encode_decode_int_roundtrip (out out' : Array UInt8) (pos pos' : I
                 apply (Nat.le_div_iff_mul_le (Nat.pow_pos (by omega : 0 < 128))).mpr
                 rw [Nat.pow_succ, Nat.mul_comm] at hge; exact hge
               omega
-          have hcur_end : s.2.2.2.1 + 1 = pos + Int64.ofNat (1 + bs.length) := by
-            rw [← Int64.toBitVec_inj]; apply BitVec.eq_of_toInt_eq
-            change (s.2.2.2.1 + 1).toInt = (pos + Int64.ofNat (1 + bs.length)).toInt
-            rw [hcur1, int64_add_toInt_safe pos (Int64.ofNat (1 + bs.length))
-              (by rw [int64_toInt_ofNat_lt (by omega)]; omega)
-              (by rw [int64_toInt_ofNat_lt (by omega)]; omega),
-              int64_toInt_ofNat_lt (by omega)]
-            omega
-          have hflag := u8_final_byte_flag rem_k hlast
-          refine ⟨ForInStep.done (some (val, true, pos + Int64.ofNat (1 + bs.length)),
-            pos + Int64.ofNat (1 + bs.length), val, pos + Int64.ofNat (1 + bs.length),
-            s.2.2.2.2), ?_, rfl⟩
-          simp only [hc_b, ↓reduceIte, get_of_bounds buf s.2.2.2.1 (by omega) hcur_lt,
-            hb_eq, hno_sh, hfit_u64, Bool.not_true, Bool.false_eq_true, hval'_eq,
-            hflag, beq_self_eq_true, hcur_end, bind, Except.bind, pure, Except.pure]
-        · have hr_ge : 128 ≤ rem_k := by omega
-          have hk1_lt : k + 1 < bs.length := by
-            apply (encodeContBytes_len_gt_iff rem (k + 1)).mpr
-            right
-            rw [Nat.pow_succ, Nat.mul_comm (128 ^ k) 128]
-            exact (Nat.le_div_iff_mul_le (Nat.pow_pos (by omega : 0 < 128))).mp hr_ge
-          have hk_le3 : k ≤ 3 := by
-            have hge := (encodeContBytes_len_gt_iff rem (k + 1)).mp hk1_lt
-            rcases hge with h0' | hpow_le_rem
-            · cases h0'
-            · by_contra hgt
-              have : 5 ≤ k + 1 := by omega
-              have h128_5 : 128 ^ 5 ≤ 128 ^ (k + 1) := Nat.pow_le_pow_right (by omega) this
+        have hcur_end : s.2.2.2.1 + 1 = pos + Int64.ofNat (1 + bs.length) := by
+          rw [← Int64.toBitVec_inj]; apply BitVec.eq_of_toInt_eq
+          change (s.2.2.2.1 + 1).toInt = (pos + Int64.ofNat (1 + bs.length)).toInt
+          rw [hcur1, int64_add_toInt_safe pos (Int64.ofNat (1 + bs.length))
+            (by rw [int64_toInt_ofNat_lt (by omega)]; omega)
+            (by rw [int64_toInt_ofNat_lt (by omega)]; omega),
+            int64_toInt_ofNat_lt (by omega)]
+          omega
+        have hflag := u8_final_byte_flag rem_k hlast
+        refine ⟨ForInStep.done (some (val, true, pos + Int64.ofNat (1 + bs.length)),
+          pos + Int64.ofNat (1 + bs.length), val, pos + Int64.ofNat (1 + bs.length),
+          s.2.2.2.2), ?_, rfl⟩
+        simp only [hc_b, ↓reduceIte, get_of_bounds buf s.2.2.2.1 (by omega) hcur_lt,
+          hb_eq, hno_sh, hfit_u64, decide_true, Bool.not_true, Bool.false_eq_true, hval'_eq,
+          hflag, beq_self_eq_true, hcur_end, bind, Except.bind, pure, Except.pure]
+      · have hr_ge : 128 ≤ rem_k := by omega
+        have hk1_lt : k + 1 < bs.length := by
+          apply (encodeContBytes_len_gt_iff rem (k + 1)).mpr
+          right
+          rw [Nat.pow_succ, Nat.mul_comm (128 ^ k) 128]
+          exact (Nat.le_div_iff_mul_le (Nat.pow_pos (by omega : 0 < 128))).mp hr_ge
+        have hk_le3 : k ≤ 3 := by
+          have hge := (encodeContBytes_len_gt_iff rem (k + 1)).mp hk1_lt
+          rcases hge with h0' | hpow_le_rem
+          · cases h0'
+          · by_cases hle3 : k ≤ 3
+            · exact hle3
+            · have h128_5 : 128 ^ 5 ≤ 128 ^ (k + 1) := Nat.pow_le_pow_right (by omega) (by omega)
               have : 128 ^ 5 = 34359738368 := by decide
               omega
-          have hb_eq :
-              buf[s.2.2.2.1.toInt.toNat]'hcur_lt = UInt8.ofNat (0x80 ||| (rem_k % 128)) := by
-            rw [hget_buf, hbs_k]; simp [rem_k, hlast]
-          have hpay_n :
-              (Hiss.cast (UInt8.ofNat (0x80 ||| (rem_k % 128)) &&& 0x7F) : UInt64).toNat =
-              rem_k % 128 := by
-            rw [u8_cast_u64_toNat, u8_cont_byte_payload rem_k]
-          have hno_sh :
-              ((s.2.2.2.2 >= HPACK_MAX_INT_SHIFT) &&
-                ((s.2.2.2.2 > HPACK_MAX_INT_SHIFT) ||
-                  ((Hiss.cast (UInt8.ofNat (0x80 ||| (rem_k % 128)) &&& 0x7F) : UInt64) > 0x0F))) =
-              false := by
-            apply Bool.eq_false_iff.mpr; intro ht
-            simp only [Bool.and_eq_true, decide_eq_true_eq] at ht
-            have := UInt32.le_iff_toNat_le.mp ht.1; omega
-          have hstep_le : (rem_k % 128) * 128 ^ k ≤ rem_k * 128 ^ k :=
-            Nat.mul_le_mul_right _ (Nat.mod_le rem_k 128)
-          have hrem_mul_le : rem_k * 128 ^ k ≤ rem := Nat.div_mul_le_self rem (128 ^ k)
-          have hterm_n :
-              (Hiss.shl (Hiss.cast (UInt8.ofNat (0x80 ||| (rem_k % 128)) &&& 0x7F) : UInt64)
-                s.2.2.2.2).toNat = (rem_k % 128) * 128 ^ k := by
-            rw [u64_shl_u32_toNat _ _ (by omega)
-              (by rw [hpay_n, hsh_eq, pow2_7k_eq]; omega), hpay_n, hsh_eq, pow2_7k_eq]
-          have hsum_mod : s.2.2.1.toNat + (rem_k % 128) * 128 ^ k =
-              max_p + rem % 128 ^ (k + 1) := by
-            rw [hval_eq, Nat.add_assoc]
-            exact congrArg (max_p + ·) (mod_step_128 rem k)
-          have hsum_le : s.2.2.1.toNat + (rem_k % 128) * 128 ^ k ≤ val.toNat := by
-            rw [hsum_mod]; have := Nat.mod_le rem (128 ^ (k + 1)); omega
-          have hfit_u64 :
-              Hiss.shl (Hiss.cast (UInt8.ofNat (0x80 ||| (rem_k % 128)) &&& 0x7F) : UInt64)
-                s.2.2.2.2 <= HPACK_MAX_INT_VALUE - s.2.2.1 := by
-            apply UInt64.le_iff_toNat_le.mpr
-            rw [hterm_n, UInt64.toNat_sub_of_le (UInt64.le_iff_toNat_le.mpr (by omega)), hmax_v]
-            omega
-          have hflag_f : ((UInt8.ofNat (0x80 ||| (rem_k % 128)) &&& 0x80) == 0) = false :=
-            beq_false_of_ne (u8_cont_byte_flag rem_k)
-          let term := Hiss.shl
-            (Hiss.cast (UInt8.ofNat (0x80 ||| (rem_k % 128)) &&& 0x7F) : UInt64) s.2.2.2.2
-          have hval'_n : (s.2.2.1 + term).toNat = max_p + rem % 128 ^ (k + 1) := by
-            rw [UInt64.toNat_add, hterm_n, Nat.mod_eq_of_lt (by omega), hsum_mod]
-          have hsh'_n : (s.2.2.2.2 + 7).toNat = 7 * (k + 1) := by
-            rw [UInt32.toNat_add, show (7 : UInt32).toNat = 7 from rfl,
-              Nat.mod_eq_of_lt (by omega)]
-            omega
-          refine ⟨ForInStep.yield (none, s.2.1, s.2.2.1 + term, s.2.2.2.1 + 1, s.2.2.2.2 + 7),
-            ?_, ?_, by dsimp only; omega⟩
-          · simp only [hc_b, ↓reduceIte, get_of_bounds buf s.2.2.2.1 (by omega) hcur_lt,
-              hb_eq, hno_sh, hfit_u64, Bool.not_true, Bool.false_eq_true, hflag_f,
-              bind, Except.bind, pure, Except.pure]
-          · exact ⟨rfl, hsi, k + 1, hk1_lt, by omega, hsh'_n, hval'_n, by omega⟩)
-      (fun s hs => by
-        rw [hs]; exact ⟨(val, true, pos + Int64.ofNat (1 + bs.length)), rfl, rfl⟩)
-    rw [hpre_dec, hy, hyeq]
+        have hb_eq :
+            buf[s.2.2.2.1.toInt.toNat]'hcur_lt = UInt8.ofNat (0x80 ||| (rem_k % 128)) := by
+          rw [hget_buf, hbs_k]; simp [rem_k, hlast]
+        have hpay_n :
+            (Hiss.cast (UInt8.ofNat (0x80 ||| (rem_k % 128)) &&& 0x7F) : UInt64).toNat =
+            rem_k % 128 := by
+          rw [u8_cast_u64_toNat, u8_cont_byte_payload rem_k]
+        have hno_sh :
+            ((s.2.2.2.2 >= HPACK_MAX_INT_SHIFT) &&
+              ((s.2.2.2.2 > HPACK_MAX_INT_SHIFT) ||
+                ((Hiss.cast (UInt8.ofNat (0x80 ||| (rem_k % 128)) &&& 0x7F) : UInt64) > 0x0F))) =
+            false := by
+          apply Bool.eq_false_iff.mpr; intro ht
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at ht
+          have := UInt32.le_iff_toNat_le.mp ht.1; omega
+        have hstep_le : (rem_k % 128) * 128 ^ k ≤ rem_k * 128 ^ k :=
+          Nat.mul_le_mul_right _ (Nat.mod_le rem_k 128)
+        have hrem_mul_le : rem_k * 128 ^ k ≤ rem := Nat.div_mul_le_self rem (128 ^ k)
+        have hterm_n :
+            (Hiss.shl (Hiss.cast (UInt8.ofNat (0x80 ||| (rem_k % 128)) &&& 0x7F) : UInt64)
+              s.2.2.2.2).toNat = (rem_k % 128) * 128 ^ k := by
+          rw [u64_shl_u32_toNat _ _ (by omega)
+            (by rw [hpay_n, hsh_eq, pow2_7k_eq]; omega), hpay_n, hsh_eq, pow2_7k_eq]
+        have hsum_mod : s.2.2.1.toNat + (rem_k % 128) * 128 ^ k =
+            max_p + rem % 128 ^ (k + 1) := by
+          rw [hval_eq, Nat.add_assoc]
+          exact congrArg (max_p + ·) (mod_step_128 rem k)
+        have hsum_le : s.2.2.1.toNat + (rem_k % 128) * 128 ^ k ≤ val.toNat := by
+          rw [hsum_mod]; have := Nat.mod_le rem (128 ^ (k + 1)); omega
+        have hfit_u64 :
+            Hiss.shl (Hiss.cast (UInt8.ofNat (0x80 ||| (rem_k % 128)) &&& 0x7F) : UInt64)
+              s.2.2.2.2 <= HPACK_MAX_INT_VALUE - s.2.2.1 := by
+          apply UInt64.le_iff_toNat_le.mpr
+          rw [hterm_n, UInt64.toNat_sub_of_le (UInt64.le_iff_toNat_le.mpr (by omega)), hmax_v]
+          omega
+        have hflag_f : ((UInt8.ofNat (0x80 ||| (rem_k % 128)) &&& 0x80) == 0) = false :=
+          beq_false_of_ne (u8_cont_byte_flag rem_k)
+        let term := Hiss.shl
+          (Hiss.cast (UInt8.ofNat (0x80 ||| (rem_k % 128)) &&& 0x7F) : UInt64) s.2.2.2.2
+        have hval'_n : (s.2.2.1 + term).toNat = max_p + rem % 128 ^ (k + 1) := by
+          rw [UInt64.toNat_add, hterm_n, Nat.mod_eq_of_lt (by omega), hsum_mod]
+        have hsh'_n : (s.2.2.2.2 + 7).toNat = 7 * (k + 1) := by
+          rw [UInt32.toNat_add, show (7 : UInt32).toNat = 7 from rfl,
+            Nat.mod_eq_of_lt (by omega)]
+          omega
+        refine ⟨ForInStep.yield (none, s.2.1, s.2.2.1 + term, s.2.2.2.1 + 1, s.2.2.2.2 + 7),
+          ?_, ?_, by dsimp only; omega⟩
+        · simp only [hc_b, ↓reduceIte, get_of_bounds buf s.2.2.2.1 (by omega) hcur_lt,
+            hb_eq, hno_sh, hfit_u64, decide_true, Bool.not_true, Bool.false_eq_true, hflag_f,
+            bind, Except.bind, pure, Except.pure]
+        · exact ⟨rfl, hsi, k + 1, hk1_lt, by omega, hsh'_n, hval'_n, by omega⟩
+    · intro s hs
+      rw [hs]
 
 end WingVerify.SparQuillHpack
