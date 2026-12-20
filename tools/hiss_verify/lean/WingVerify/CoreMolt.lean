@@ -268,9 +268,9 @@ theorem molt_cancel_op_bit_spec (m : MoltSlot) (bit : UInt8) :
     · constructor
       · intro hc; cases hc
       · rintro ⟨h1, h2, h3⟩
-        apply h
-        simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq]
-        exact ⟨⟨h1, h2⟩, h3⟩
+        exact False.elim (h (by
+          simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq]
+          exact ⟨⟨h1, h2⟩, h3⟩))
     · intro ht; cases ht
     · intro _; trivial
 
