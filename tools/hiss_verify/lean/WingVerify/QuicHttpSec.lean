@@ -593,8 +593,8 @@ private theorem res_forIn_loop_ind {β : Type} (init : β)
       Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp]
     cases r with
     | yield s' =>
-        have hmb' : meas b = mb := by simpa [lvar] using hmb
-        exact ⟨meas s', rfl, by omega, hmatch.1⟩
+        have hmb' : meas b = mb := by simpa [lvar] using hmb.symm
+        exact ⟨meas s', rfl, hmb' ▸ hmatch.2, hmatch.1⟩
     | done s' =>
         exact hmatch
   rw [Std.Do.Triple.iff] at htrip
@@ -632,7 +632,12 @@ theorem int_cbrt_exact (val : UInt64) :
       · exact hhi0
     obtain ⟨out, hout, hpost⟩ :=
       res_forIn_loop_ind init (cbrtStep val)
-        (cbrtInv val) (cbrtPost val) cbrtMeas hinit (fun s hs => cbrtStep_spec val s hs)
+        (cbrtInv val) (cbrtPost val) cbrtMeas hinit (fun s hs => by
+          obtain ⟨r, hr, hm⟩ := cbrtStep_spec val s hs
+          refine ⟨r, hr, ?_⟩
+          cases r with
+          | yield s' => exact hm
+          | done s' => exact hm)
     obtain ⟨hans1, hansM, hcube_lo, hcube_hi⟩ := hpost
     dsimp only at hans1 hansM hcube_lo hcube_hi
     have hans_n : (Hiss.cast out.2.2 : UInt64).toNat = out.2.2.toInt.toNat :=
