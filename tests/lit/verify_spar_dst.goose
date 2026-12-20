@@ -12,6 +12,7 @@
 // CHECK: SPAR_DST_S6_SMUGGLE_CLTE_OK
 // CHECK: SPAR_DST_S7_H2_TRAILERS_OK
 // CHECK: SPAR_DST_S8_HPACK_SIZE_UPDATE_OK
+// CHECK: SPAR_DST_S9_MOLT_NEST_OK
 // CHECK: SPAR_DST_ALL_OK
 
 import std;
@@ -282,6 +283,59 @@ fn test_s8_hpack_size_update() -> bool {
     return srv_expect_headers(srv, wire[..n5], 5, "", "", out[..]);
 }
 
+// Scenario 9: Molt quarantine drain gate, Nest generational ABA rejection, and Airbrake bounds.
+fn test_s9_molt_nest_airbrake() -> bool {
+    var slots = [spar::NestSlot<i64> { .. }; 2];
+    let h0, ok0 = spar::nest_acquire(slots[..], 11);
+    let h1, ok1 = spar::nest_acquire(slots[..], 22);
+    let _, ok_full = spar::nest_acquire(slots[..], 33);
+    guard ok0 && ok1 && !ok_full && h0.slot_idx == 0 && h0.generation == 1 &&
+          h1.slot_idx == 1 && h1.generation == 1 else { return false; }
+    guard spar::nest_lookup(slots[..], h0) == 0 && slots[0].value == 11 else { return false; }
+    guard spar::nest_begin_op(slots[..], h0) && spar::nest_begin_op(slots[..], h0) else {
+        return false;
+    }
+    guard !spar::nest_reclaim(slots[..], h0) else { return false; }
+    guard spar::nest_begin_drain(slots[..], h0) && !spar::nest_begin_drain(slots[..], h0) else {
+        return false;
+    }
+    guard slots[0].molt.phase == spar::MoltPhase.Draining &&
+          spar::nest_lookup(slots[..], h0) == -1 &&
+          !spar::nest_begin_op(slots[..], h0) &&
+          !spar::nest_reclaim(slots[..], h0) else { return false; }
+    guard spar::nest_finish_op(slots[..], h0) && !spar::molt_can_reclaim(slots[0].molt) &&
+          !spar::nest_reclaim(slots[..], h0) else { return false; }
+    guard spar::nest_finish_op(slots[..], h0) && spar::molt_can_reclaim(slots[0].molt) &&
+          !spar::nest_finish_op(slots[..], h0) else { return false; }
+    guard spar::nest_reclaim(slots[..], h0) && !spar::nest_reclaim(slots[..], h0) &&
+          slots[0].value == 0 else { return false; }
+    let h0_new, ok_rn = spar::nest_acquire(slots[..], 99);
+    guard ok_rn && h0_new.slot_idx == 0 && h0_new.generation == 2 else { return false; }
+    guard spar::nest_lookup(slots[..], h0) == -1 && !spar::nest_begin_op(slots[..], h0) &&
+          !spar::nest_begin_drain(slots[..], h0) && !spar::nest_finish_op(slots[..], h0) &&
+          !spar::nest_reclaim(slots[..], h0) else { return false; }
+    guard spar::nest_lookup(slots[..], h0_new) == 0 && slots[0].value == 99 else { return false; }
+    guard spar::nest_begin_drain(slots[..], h1) && spar::molt_can_reclaim(slots[1].molt) &&
+          spar::nest_reclaim(slots[..], h1) else { return false; }
+    let gen_max: u64 = 0xFFFFFFFFFFFFFFFF;
+    guard spar::molt_next_gen(gen_max) == 1 else { return false; }
+
+    var ab = spar::Airbrake { .. };
+    let dl = spar::airbrake_arm_header(ab, DST_BASE_NS, spar::AIRBRAKE_HEADER_TIMEOUT_NS);
+    guard !spar::airbrake_header_expired(ab, dl - 1) &&
+          spar::airbrake_header_expired(ab, dl) else { return false; }
+    for _ in spar::AIRBRAKE_MAX_CONT_FRAMES as i64 {
+        guard spar::airbrake_note_cont(ab) else { return false; }
+    }
+    guard !spar::airbrake_note_cont(ab) else { return false; }
+    spar::airbrake_reset(ab);
+    for _ in spar::AIRBRAKE_MAX_RST_PER_SEC as i64 {
+        guard spar::airbrake_check_reset(ab, DST_BASE_NS) else { return false; }
+    }
+    guard !spar::airbrake_check_reset(ab, DST_BASE_NS) else { return false; }
+    return spar::airbrake_check_reset(ab, DST_BASE_NS + spar::AIRBRAKE_RST_WINDOW_NS);
+}
+
 fn main() {
     let ok = spar::run_spar_dst_suite(0x5A17C0FFEE123456);
     assert(ok);
@@ -289,6 +343,8 @@ fn main() {
     if ok7 { print("SPAR_DST_S7_H2_TRAILERS_OK\n"); }
     let ok8 = test_s8_hpack_size_update();
     if ok8 { print("SPAR_DST_S8_HPACK_SIZE_UPDATE_OK\n"); }
-    assert(ok7 && ok8);
+    let ok9 = test_s9_molt_nest_airbrake();
+    if ok9 { print("SPAR_DST_S9_MOLT_NEST_OK\n"); }
+    assert(ok7 && ok8 && ok9);
     print("SPAR_DST_ALL_OK\n");
 }

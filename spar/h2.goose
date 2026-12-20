@@ -28,13 +28,12 @@ import core.math.bits;
 import core.io.cursor;
 import .quill;
 import .effect;
+import .airbrake;
 import .hpack;
 
 namespace core = wing_core;
 
 const MAX_H2_STREAMS:          i64 = 16;
-const MAX_CONT_FRAMES:         u8  = 8;
-const MAX_RST_PER_SEC:         u16 = 100;
 const H2_DEFAULT_WINDOW:       i64 = 65535;
 const H2_MAX_WINDOW:           i64 = 0x7FFFFFFF;
 const H2_WINDOW_UPDATE_THRESH: i64 = 32768;
@@ -45,8 +44,6 @@ const H2_HEADER_ACCUM_CAP:     i64 = 16384;
 const H2_MAX_STREAM_ID:        u32 = 0x7FFFFFFF;
 const H2_FRAME_HEADER_LEN:     i64 = 9;
 const H2_PREFACE_LEN:          i64 = 24;
-const H2_HEADER_TIMEOUT_NS:    u64 = 5000000000;
-const H2_RST_WINDOW_NS:        u64 = 1000000000;
 const H2_PING_ACK_CAP:         u16 = 16;
 
 // RFC 9113 Section 7: Error Codes (stream-level codes absent from effect.goose).
@@ -139,23 +136,20 @@ struct H2Conn {
     peer_init_win:       i64            = 65535,
     peer_max_frame:      u32            = 16384,
     last_peer_sid:       u32            = 0,
-    last_local_sid:      u32            = 0,
-    cont_stream_id:      u32            = 0,
-    cont_count:          u8             = 0,
-    cont_hdr_flags:      u8             = 0,
-    cont_deadline_ns:    u64            = 0,
-    rst_window_start_ns: u64            = 0,
-    rst_count:           u16            = 0,
-    ping_ack_budget:     u16            = 16,
-    hdr_accum:           u8[..16384]    = [],
-    scratch:             u8[..16384]    = [],
-    quill:               Quill          = Quill { .. },
-    hpack_enc:           HpackDynTable  = HpackDynTable { .. },
-    hpack_dec:           HpackDynTable  = HpackDynTable { .. },
-    pending_close:       ProtoError     = ProtoError.None,
-    pending_wire_code:   u32            = 0,
-    settings_sent:       bool           = false,
-    preface_sent:        bool           = false,
+    last_local_sid:     u32            = 0,
+    cont_stream_id:     u32            = 0,
+    cont_hdr_flags:     u8             = 0,
+    airbrake:           Airbrake       = Airbrake { .. },
+    ping_ack_budget:    u16            = 16,
+    hdr_accum:          u8[..16384]    = [],
+    scratch:            u8[..16384]    = [],
+    quill:              Quill          = Quill { .. },
+    hpack_enc:          HpackDynTable  = HpackDynTable { .. },
+    hpack_dec:          HpackDynTable  = HpackDynTable { .. },
+    pending_close:      ProtoError     = ProtoError.None,
+    pending_wire_code:  u32            = 0,
+    settings_sent:      bool           = false,
+    preface_sent:       bool           = false,
 }
 
 // RFC 9113 Section 4.1: Frame Format - Parses a 9-byte HTTP/2 frame header.
@@ -561,10 +555,9 @@ fn h2_handle_headers(
     s.hdr_accum.clear();
     if frag.len > 0 { s.hdr_accum.append(frag); }
     s.cont_stream_id = f.stream_id;
-    s.cont_count = 0;
     s.cont_hdr_flags = hdr_flags;
-    s.cont_deadline_ns = core::add_sat_u64(now_ns, H2_HEADER_TIMEOUT_NS);
-    return Effect.Timer { deadline_ns: s.cont_deadline_ns };
+    let deadline = airbrake_arm_header(s.airbrake, now_ns, AIRBRAKE_HEADER_TIMEOUT_NS);
+    return Effect.Timer { deadline_ns: deadline };
 }
 
 fn h2_handle_continuation(
@@ -574,22 +567,20 @@ fn h2_handle_continuation(
     out:     u8[:],
 ) -> Effect {
     // Defense(CONTINUATION Flood): cap consecutive CONTINUATION frames per header block.
-    if s.cont_count >= MAX_CONT_FRAMES {
+    guard airbrake_note_cont(s.airbrake) else {
         return h2_fail_conn(s, ProtoError.ContinuationFlood, H2_ERR_ENHANCE_YOUR_CALM, out);
     }
-    s.cont_count += 1;
     guard payload.len <= H2_HEADER_ACCUM_CAP - s.hdr_accum.len else {
         return h2_fail_conn(s, ProtoError.HeadersTooLarge, H2_ERR_ENHANCE_YOUR_CALM, out);
     }
     if payload.len > 0 { s.hdr_accum.append(payload); }
     if (f.flags & H2_FLAG_END_HEADERS) == 0 {
-        return Effect.Timer { deadline_ns: s.cont_deadline_ns };
+        return Effect.Timer { deadline_ns: s.airbrake.header_deadline_ns };
     }
     let sid = s.cont_stream_id;
     let hdr_flags = s.cont_hdr_flags;
     s.cont_stream_id = 0;
-    s.cont_count = 0;
-    s.cont_deadline_ns = 0;
+    airbrake_disarm_header(s.airbrake);
     return h2_finish_headers(s, sid, s.hdr_accum[..], hdr_flags, out);
 }
 
@@ -671,13 +662,7 @@ fn h2_handle_rst(
         return h2_fail_conn(s, ProtoError.FrameSize, H2_ERR_FRAME_SIZE_ERROR, out);
     }
     // Defense(CVE-2023-44487 Rapid Reset): sliding 1s cap on inbound RST_STREAM frames.
-    if s.rst_window_start_ns == 0 || now_ns < s.rst_window_start_ns ||
-       core::sub_sat_u64(now_ns, s.rst_window_start_ns) >= H2_RST_WINDOW_NS {
-        s.rst_window_start_ns = now_ns;
-        s.rst_count = 0;
-    }
-    if s.rst_count < 65535 { s.rst_count += 1; }
-    if s.rst_count > MAX_RST_PER_SEC {
+    guard airbrake_check_reset(s.airbrake, now_ns) else {
         return h2_fail_conn(s, ProtoError.RapidReset, H2_ERR_ENHANCE_YOUR_CALM, out);
     }
     guard !h2_is_idle_stream(s, f.stream_id) else {
@@ -1005,12 +990,8 @@ fn h2_flush_pending(s: H2Conn&, out: u8[:]) -> Effect {
 }
 
 fn h2_handle_tick(s: H2Conn&, now_ns: u64, out: u8[:]) -> Effect {
-    if s.rst_window_start_ns != 0 && now_ns >= s.rst_window_start_ns &&
-       now_ns - s.rst_window_start_ns >= H2_RST_WINDOW_NS {
-        s.rst_window_start_ns = now_ns;
-        s.rst_count = 0;
-    }
-    if s.cont_stream_id != 0 && s.cont_deadline_ns != 0 && now_ns >= s.cont_deadline_ns {
+    airbrake_advance_rst_window(s.airbrake, now_ns);
+    if s.cont_stream_id != 0 && airbrake_header_expired(s.airbrake, now_ns) {
         return h2_fail_conn(s, ProtoError.Timeout, H2_ERR_SETTINGS_TIMEOUT, out);
     }
     return Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN };

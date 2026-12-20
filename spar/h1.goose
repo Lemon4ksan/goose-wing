@@ -35,6 +35,7 @@ import core.bytes.format;
 import core.math.bits;
 import .quill;
 import .effect;
+import .airbrake;
 
 namespace core = wing_core;
 
@@ -44,8 +45,6 @@ const H1_MAX_CHUNK_SIZE:    u64 = 0x0000FFFFFFFFFFFF; // 48-bit cap prevents i64
 const H1_MAX_CHUNK_HEX_LEN: i64 = 64;                 // Raw hex token cap (incl. leading zeros)
 const H1_MAX_CHUNK_EXT:     i64 = 1024;               // Per-chunk extension byte ceiling
 const H1_MAX_TRAILER_BYTES: i64 = 4096;               // RFC 9112 Section 7.1.2 trailer block cap
-const H1_HEADER_TIMEOUT_NS: u64 = 5000000000;         // 5 s Slowloris head/trailer deadline
-const H1_U64_MAX:           u64 = 0xFFFFFFFFFFFFFFFF;
 const H1_CRLF_LE:           u16 = 0x0A0D;             // "\r\n" in little-endian
 
 enum H1Phase {
@@ -69,16 +68,16 @@ struct H1Conn {
     phase:              H1Phase    = H1Phase.StartLine,
     quill:              Quill      = Quill { .. },
     body_rem:           i64        = 0,
-    tx_body_rem:        i64        = -1,
-    header_deadline_ns: u64        = 0,
-    pending_wire_code:  u32        = 0,
-    chunk_ext_bytes:    u16        = 0,
-    trailer_bytes:      u16        = 0,
-    pending_close:      ProtoError = ProtoError.None,
-    strip_hop_by_hop:   bool       = false,
-    keep_alive:         bool       = true,
-    tx_chunked:         bool       = false,
-    http_minor:         u8         = 1,
+    tx_body_rem:       i64        = -1,
+    airbrake:          Airbrake   = Airbrake { .. },
+    pending_wire_code: u32        = 0,
+    chunk_ext_bytes:   u16        = 0,
+    trailer_bytes:     u16        = 0,
+    pending_close:     ProtoError = ProtoError.None,
+    strip_hop_by_hop:  bool       = false,
+    keep_alive:        bool       = true,
+    tx_chunked:        bool       = false,
+    http_minor:        u8         = 1,
 }
 
 inline fn h1_reset_quill(q: Quill&) {
@@ -101,7 +100,7 @@ fn h1_reset(s: H1Conn&, role: Role, strip_hop_by_hop: bool) {
     h1_reset_quill(s.quill);
     s.body_rem = 0;
     s.tx_body_rem = -1;
-    s.header_deadline_ns = 0;
+    airbrake_reset(s.airbrake);
     s.pending_wire_code = 0;
     s.chunk_ext_bytes = 0;
     s.trailer_bytes = 0;
@@ -116,13 +115,13 @@ inline fn h1_finish_msg(s: H1Conn&) {
     s.body_rem = 0;
     s.chunk_ext_bytes = 0;
     s.trailer_bytes = 0;
-    s.header_deadline_ns = 0;
+    airbrake_disarm_header(s.airbrake);
     s.phase = if s.keep_alive { H1Phase.StartLine } else { H1Phase.Done };
 }
 
 inline fn h1_close_eof(s: H1Conn&) -> Effect {
     s.phase = H1Phase.Failed;
-    s.header_deadline_ns = 0;
+    airbrake_disarm_header(s.airbrake);
     return Effect.Close { err: ProtoError.PeerClosed, wire_code: 0 };
 }
 
@@ -191,7 +190,7 @@ inline fn h1_reason_phrase(code: i32) -> const u8[:] {
 //   or if `out` cannot hold the full error reply without truncation.
 fn h1_fail(s: H1Conn&, err: ProtoError, out: u8[:]) -> Effect {
     s.phase = H1Phase.Failed;
-    s.header_deadline_ns = 0;
+    airbrake_disarm_header(s.airbrake);
     let status = if s.role == Role.Server { proto_err_to_http_status(err) } else { 0 };
     guard status > 0 else { return Effect.Close { err: err, wire_code: 0 }; }
     var pos: i64 = 0;
@@ -206,8 +205,8 @@ fn h1_fail(s: H1Conn&, err: ProtoError, out: u8[:]) -> Effect {
     return Effect.Send { data: out[..pos] };
 }
 
-// Defense(Slowloris): Arms header_deadline_ns once on byte 1 of an incomplete head or trailer
-//   block, emitting Effect.Timer; later partial reads check timeout and return NeedBytes.
+// Defense(Slowloris): Arms airbrake.header_deadline_ns once on byte 1 of an incomplete head or
+//   trailer block, emitting Effect.Timer; later partial reads check timeout and return NeedBytes.
 fn h1_wait_head_bytes(
     s:      H1Conn&,
     rem:    const u8[:],
@@ -222,16 +221,11 @@ fn h1_wait_head_bytes(
     }
     if rem.len >= cap { return h1_fail(s, ProtoError.HeadersTooLarge, out); }
     if eof { return h1_close_eof(s); }
-    if s.header_deadline_ns != 0 && now_ns >= s.header_deadline_ns {
+    if airbrake_header_expired(s.airbrake, now_ns) {
         return h1_fail(s, ProtoError.Timeout, out);
     }
-    if s.header_deadline_ns == 0 {
-        let deadline = if now_ns <= H1_U64_MAX - H1_HEADER_TIMEOUT_NS {
-            now_ns + H1_HEADER_TIMEOUT_NS
-        } else {
-            H1_U64_MAX
-        };
-        s.header_deadline_ns = deadline;
+    if s.airbrake.header_deadline_ns == 0 {
+        let deadline = airbrake_arm_header(s.airbrake, now_ns, AIRBRAKE_HEADER_TIMEOUT_NS);
         return Effect.Timer { deadline_ns: deadline };
     }
     return Effect.NeedBytes { min_bytes: rem.len + 1 };
@@ -433,8 +427,12 @@ fn h1_on_start_line(
 ) -> Effect {
     if data.len == 0 {
         if eof {
-            s.phase = if s.header_deadline_ns == 0 { H1Phase.Done } else { H1Phase.Failed };
-            s.header_deadline_ns = 0;
+            s.phase = if s.airbrake.header_deadline_ns == 0 {
+                H1Phase.Done
+            } else {
+                H1Phase.Failed
+            };
+            airbrake_disarm_header(s.airbrake);
             return Effect.Close { err: ProtoError.PeerClosed, wire_code: 0 };
         }
         return Effect.NeedBytes { min_bytes: 1 };
@@ -445,7 +443,7 @@ fn h1_on_start_line(
     guard head_end <= H1_MAX_HEAD_BYTES else {
         return h1_fail(s, ProtoError.HeadersTooLarge, out);
     }
-    s.header_deadline_ns = 0;
+    airbrake_disarm_header(s.airbrake);
     let head_wire = data[..hdr_pos + 2];
     let rel_lf = core::index_of_byte(head_wire, '\n');
     guard rel_lf > 0 && head_wire[rel_lf - 1] == '\r' else {
@@ -620,7 +618,7 @@ fn h1_on_chunk_trailer(
     guard tr_end <= H1_MAX_TRAILER_BYTES else {
         return h1_fail(s, ProtoError.HeadersTooLarge, out);
     }
-    s.header_deadline_ns = 0;
+    airbrake_disarm_header(s.airbrake);
     s.trailer_bytes = tr_end as! u16;
     let tr_wire = rest[..tr_pos + 2];
     h1_reset_quill(s.quill);
@@ -905,7 +903,7 @@ fn h1_step(
     match input {
         Bytes b => { return h1_on_bytes(s, b.data, b.eof, consumed, out, now_ns); },
         Tick t => {
-            if s.header_deadline_ns != 0 && t.now_ns >= s.header_deadline_ns {
+            if airbrake_header_expired(s.airbrake, t.now_ns) {
                 return h1_fail(s, ProtoError.Timeout, out);
             }
             if s.phase == H1Phase.Failed {
