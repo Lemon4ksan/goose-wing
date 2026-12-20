@@ -448,7 +448,11 @@ fn decode_hpack_to_map(
             max_header_list_size,
             validate_http2_rules,
         );
-        if err == rfc::H2_ERR_COMPRESSION_ERROR || next_off <= offset {
+        // Defense(dos-calm-abort): Stop on ENHANCE_YOUR_CALM like http2::decode_hpack_to_map_loop
+        // so oversized blocks cannot force post-limit Huffman decoding or dynamic table inserts.
+        if err == rfc::H2_ERR_COMPRESSION_ERROR ||
+           err == rfc::H2_ERR_ENHANCE_YOUR_CALM ||
+           next_off <= offset {
             return if err != rfc::H2_ERR_NO_ERROR { err } else { rfc::H2_ERR_COMPRESSION_ERROR };
         }
         if err != rfc::H2_ERR_NO_ERROR && first_err == rfc::H2_ERR_NO_ERROR {
