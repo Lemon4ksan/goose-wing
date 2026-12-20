@@ -1644,7 +1644,7 @@ theorem quic_extract_hp_sample_spec (pkt : Array UInt8) (pn_offset : UInt32)
           · simp only [Array.size_extract]; omega
           · intro i hi1 hi2
             simp only [Array.getElem_extract, Nat.zero_add]
-        rw [if_pos ⟨hpos, h16⟩]
+        rw [if_pos (⟨hpos, h16⟩ : 1 ≤ pn_offset.toNat ∧ pn_offset.toNat + 20 ≤ pkt.size)]
         simp only [show decide (pn_offset > 0) = true from decide_eq_true hpn_gt0,
           Bool.not_true, Bool.false_eq_true, ↓reduceIte,
           show decide (sample_offset >= 0) = true from decide_eq_true hso_ge0,
@@ -1657,7 +1657,7 @@ theorem quic_extract_hp_sample_spec (pkt : Array UInt8) (pn_offset : UInt32)
           have ht := Int64.le_iff_toInt_le.mp hge
           change (16 : Int) ≤ (Hiss.len tail).toInt at ht
           omega
-        rw [if_neg (by omega)]
+        rw [if_neg (show ¬(1 ≤ pn_offset.toNat ∧ pn_offset.toNat + 20 ≤ pkt.size) by omega)]
         simp only [show decide (pn_offset > 0) = true from decide_eq_true hpn_gt0,
           Bool.not_true, Bool.false_eq_true, ↓reduceIte,
           show decide (sample_offset >= 0) = true from decide_eq_true hso_ge0,
@@ -1669,7 +1669,7 @@ theorem quic_extract_hp_sample_spec (pkt : Array UInt8) (pn_offset : UInt32)
         intro hle
         have ht := Int64.le_iff_toInt_le.mp hle
         omega
-      rw [if_neg (by omega)]
+      rw [if_neg (show ¬(1 ≤ pn_offset.toNat ∧ pn_offset.toNat + 20 ≤ pkt.size) by omega)]
       simp only [show decide (pn_offset > 0) = true from decide_eq_true hpn_gt0,
         Bool.not_true, Bool.false_eq_true, ↓reduceIte,
         show decide (sample_offset >= 0) = true from decide_eq_true hso_ge0,
@@ -1681,7 +1681,7 @@ theorem quic_extract_hp_sample_spec (pkt : Array UInt8) (pn_offset : UInt32)
       have ht := UInt32.lt_iff_toNat_lt.mp hgt
       change 0 < pn_offset.toNat at ht
       omega
-    rw [if_neg (by omega)]
+    rw [if_neg (show ¬(1 ≤ pn_offset.toNat ∧ pn_offset.toNat + 20 ≤ pkt.size) by omega)]
     simp only [show decide (pn_offset > 0) = false from decide_eq_false hpn_ng,
       Bool.not_false, ↓reduceIte, hsl0,
       bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
