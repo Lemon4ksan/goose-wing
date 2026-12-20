@@ -26,6 +26,6 @@ services:
       [
         "sh",
         "-c",
-        "python3 /app/tools/h3spec/runner.py --host 127.0.0.1 --port 4433 && h3spec -p 4433 127.0.0.1 || python3 /app/tools/h3spec/runner.py --host 127.0.0.1 --port 4433",
+        "python3 /app/tools/h3spec/runner.py --host 127.0.0.1 --port 4433 && h3spec -p 4433 127.0.0.1",
       ]
     restart: "no"

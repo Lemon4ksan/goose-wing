@@ -3,6 +3,15 @@
 
 // BLAKE3 cryptographic hash function, keyed MAC, and key derivation (KDF) per the
 // official BLAKE3 specification (§2 & §5.1). Zero heap allocations and DSE-safe zeroization.
+//
+// ============================================================================
+//  Input bytes -> 64 B blocks -> 1024 B chunks -> binary Merkle parent merges
+//  - Unkeyed hash: IV, flags = 0
+//  - Keyed MAC:    key_words, flags |= KEYED_HASH (16)
+//  - Derive key:   phase 1 hashes context with DERIVE_KEY_CONTEXT (32) into
+//                  ctx_key; phase 2 hashes IKM with DERIVE_KEY_MATERIAL (64)
+//  - Domain bits:  CHUNK_START (1), CHUNK_END (2), PARENT (4), ROOT (8)
+// ============================================================================
 namespace wing_core;
 
 import std;
@@ -46,6 +55,8 @@ struct Blake3ChunkState {
 }
 
 // Incremental BLAKE3 hasher supporting regular hash, keyed MAC, and derive_key modes.
+// Invariant(blake3-cv-stack): `cv_stack` holds 54 chaining values (432 `u32` words) to cover
+// trees up to 2^54 chunks (2^64 bytes); removing the `BLAKE3_MAX_DEPTH` bound risks overflow.
 struct Blake3Hasher {
     chunk:        Blake3ChunkState = Blake3ChunkState { .. },
     key_words:    u32[8]           = [0; 8],
@@ -153,6 +164,8 @@ fn blake3_output_root_bytes(o: const Blake3Output&, out: u8[:]) {
     defer secure_zeroize_slice(tmp[..]);
     defer secure_zeroize_u32_slice(words[..]);
     let blocks = (out.len - 1) / 64 + 1;
+    // Invariant(blake3-xof-counter): Each 64-byte root output block passes its block index `blk`
+    // with `BLAKE3_ROOT` set; reusing counter 0 would repeat the first 64 bytes across XOF output.
     for blk in blocks {
         let off = blk * 64;
         words = blake3_compress(
@@ -331,6 +344,8 @@ fn blake3_pop_cv(h: Blake3Hasher&) -> u32[8] {
     let end = base + 8;
     guard base >= 0 && end >= base && end <= h.cv_stack.len else { return cv; }
     cv[..].copy_from(h.cv_stack[base..end]);
+    // Defense(zeroization): Erase popped subtree chaining values immediately so keyed or derived
+    // intermediate states do not persist inside `h.cv_stack` across later chunk rollovers.
     secure_zeroize_u32_slice(h.cv_stack[base..end]);
     return cv;
 }
@@ -347,6 +362,8 @@ fn blake3_add_chunk_cv(h: Blake3Hasher&, initial_cv: const u32[8]&, total_chunks
     }
     var rem = total_chunks;
     let max_merges = h.cv_stack_len;
+    // Invariant(blake3-lazy-merge): Merge only while trailing zero bits exist in `total_chunks`
+    // so unmerged subtrees remain on `cv_stack` and only `blake3_finalize_xof` sets `BLAKE3_ROOT`.
     for _ in max_merges {
         if (rem & 1) != 0 { break; }
         left = blake3_pop_cv(h);
@@ -378,6 +395,8 @@ fn blake3_update(h: Blake3Hasher&, input: const u8[:]) {
     var chunk_cv: u32[8] = [0; 8];
     defer zeroize_blake3_output(chunk_out);
     defer secure_zeroize_u32_slice(chunk_cv[..]);
+    // Defense(stack-scrub): Scrub caller stack frames only in keyed/KDF modes so secret chaining
+    // words do not linger after returning without penalizing unkeyed hashing throughput.
     defer if (h.flags & (BLAKE3_KEYED_HASH | BLAKE3_DERIVE_KEY_MATERIAL)) != 0 {
         secure_scrub_stack();
     }

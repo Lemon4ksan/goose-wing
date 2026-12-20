@@ -1,0 +1,4 @@
+// CHECK: CAB_C2_01: true
+// CHECK-NEXT: CAB_C2_02: true
+// CHECK-NEXT: CAB_C2_03: true
+// CHECK-NEXT: CAB_C2_04: true

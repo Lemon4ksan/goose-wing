@@ -416,6 +416,33 @@ fn run_pipeline(
     return if opts.has_strict && strict_v > 0 { 1 } else { 0 };
 }
 
+fn load_intrinsics_for_config(
+    opts: const CliOptions&,
+    cfg:  const Config&,
+    tbl:  IntrinsicTable&,
+) -> bool {
+    let manifest = cfg.intrinsics_manifest[..];
+    guard manifest.len > 0 else { return load_default_intrinsics(tbl); }
+    var raw: u8[>..] = [];
+    if read_file(manifest, raw) {
+        return parse_intrinsics_tsv(raw[..], tbl);
+    }
+    let cfg_p = opts.config_path[..];
+    let sep = last_dir_sep(cfg_p);
+    guard cfg_p.len > 0 && sep > 0 && sep <= cfg_p.len else {
+        return load_default_intrinsics(tbl);
+    }
+    raw.clear();
+    var rel_path: u8[>..] = [];
+    rel_path.append(cfg_p[..sep]);
+    rel_path.push('/');
+    rel_path.append(manifest);
+    if read_file(rel_path[..], raw) {
+        return parse_intrinsics_tsv(raw[..], tbl);
+    }
+    return load_default_intrinsics(tbl);
+}
+
 fn execute_with_opts(opts: const CliOptions&) -> i64 {
     if opts.cmd[..] == "version" {
         write_stdout("goose2rfc 0.1.0\n");
@@ -426,7 +453,8 @@ fn execute_with_opts(opts: const CliOptions&) -> i64 {
 
     var intrinsics = IntrinsicTable { .. };
     var templates = TemplateTable { .. };
-    guard load_default_intrinsics(intrinsics) && load_default_templates(templates) else { return 2; }
+    guard load_intrinsics_for_config(opts, cfg, intrinsics)
+        && load_default_templates(templates) else { return 2; }
 
     var files:     SourceFile[>..]    = [];
     var text:      u8[>..]            = [];

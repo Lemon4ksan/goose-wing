@@ -6,7 +6,7 @@
 namespace wing_rfc;
 
 import std;
-import core;
+import core.ufcs_base;
 
 // ---- QUIC Protocol Versions & Wire Limits (RFC 9000, RFC 9369) -----------
 
@@ -423,7 +423,7 @@ checkfree inline fn varint_read_8(src: const u8[:], idx: i64, first: u8) -> u64 
 
 // ---- Variable-Length Integer Codec (RFC 9000 Section 16) -----------------
 
-// Encodes a 62-bit unsigned integer into big-endian wire format using core/io.
+// Encodes a 62-bit unsigned integer into big-endian wire format.
 fn encode_varint<B>(val: u64, out: B&) -> bool {
     guard val <= 0x3FFFFFFFFFFFFFFF else { return false; }
 
@@ -433,20 +433,34 @@ fn encode_varint<B>(val: u64, out: B&) -> bool {
     if val <= 16383 {
         guard out.cap - out.len >= 2 else { return false; }
         let masked = (0x4000 | val) as u16;
-        out.append_u16_be(masked);
-        return true;
+        let b: u8[2] = [(masked >> 8) as u8, (masked & 0xFF) as u8];
+        return out.try_append(b[..]);
     }
     if val <= 1073741823 {
         guard out.cap - out.len >= 4 else { return false; }
         let masked = (0x80000000 | val) as u32;
-        out.append_u32_be(masked);
-        return true;
+        let b: u8[4] = [
+            ((masked >> 24) & 0xFF) as u8,
+            ((masked >> 16) & 0xFF) as u8,
+            ((masked >> 8) & 0xFF) as u8,
+            (masked & 0xFF) as u8,
+        ];
+        return out.try_append(b[..]);
     }
 
     guard out.cap - out.len >= 8 else { return false; }
     let masked = 0xC000000000000000 | val;
-    out.append_u64_be(masked);
-    return true;
+    let b: u8[8] = [
+        ((masked >> 56) & 0xFF) as u8,
+        ((masked >> 48) & 0xFF) as u8,
+        ((masked >> 40) & 0xFF) as u8,
+        ((masked >> 32) & 0xFF) as u8,
+        ((masked >> 24) & 0xFF) as u8,
+        ((masked >> 16) & 0xFF) as u8,
+        ((masked >> 8) & 0xFF) as u8,
+        (masked & 0xFF) as u8,
+    ];
+    return out.try_append(b[..]);
 }
 
 // Decodes a QUIC variable-length integer directly from a byte slice with an in-out cursor (RFC 9000 §16).

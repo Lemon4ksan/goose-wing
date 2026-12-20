@@ -10,7 +10,6 @@ import rfc.http;
 import http.headers;
 import http.request;
 import http.response;
-import client.internal;
 import .prof_hooks;
 import .h1_codec;
 

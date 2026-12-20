@@ -37,8 +37,6 @@ struct ProxyStatusEntry {
     received_status: i32       = 0,
 }
 
-// ---- Diagnostics Parser Helpers ------------------------------------------
-
 // ---- RFC 9211 Cache-Status Parser and Formatter --------------------------
 
 // Parses a single cache-status entry into out_entry.

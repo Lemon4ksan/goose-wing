@@ -43,6 +43,30 @@ namespace server = wing_server;
 namespace server_internal = wing_server_internal;
 namespace wire = wing_wire;
 
+// =========================================================================
+// grpc/server_dispatch_internal.goose - gRPC / Connect / gRPC-Web Dispatch
+// -------------------------------------------------------------------------
+//
+//   serve_transport_{fn,stage}
+//     +-> 24 B H2 preface -> serve_h2_mux_transport_{fn,stage}
+//     |     |
+//     |     +-> drain_h2_mux_frames -> process_one_mux_frame
+//     |     |     +-> await_cont lock (cont_buf <= 64 KiB)
+//     |     |     +-> HEADERS -> odd sid & !goaway_sent & <= 16 streams
+//     |     |     +-> DATA    -> refund pending_conn_wu on drop/overflow
+//     |     |     +-> CTRL    -> SETTINGS / PING / WINDOW_UPDATE / GOAWAY
+//     |     +-> step_ready_mux_streams_{fn,stage}
+//     |     |     +-> deadline check -> bidi (64-msg budget) / unary
+//     |     +-> flush_mux_outbound_streams (DATA <= 16384 B)
+//     |
+//     +-> H1 request -> serve_web_http1_transport_{fn,stage}
+//           (legacy GET /shutdown gated by server.allow_shutdown_route)
+//
+//   GrpcH2MuxState owns per-conn slabs (rx_slabs, tx_slabs, 32 KiB each,
+//   GRPC_H2_MAX_CONN_RX_BYTES = 16 MiB) with zero global mutable state.
+//
+// =========================================================================
+
 fn build_connect_unary_get_response(
     st:          const grpc::Status&,
     res_payload: const u8[:],
@@ -248,6 +272,9 @@ fn prepare_method_dispatch(
     return method_idx, true;
 }
 
+// Defense(decomp-bomb-4gib): Rejects byte offsets above 0xFFFFFFFF (4 GiB) before narrowing to
+// MessageSpan.offset: u32, caps stream entries via MessageSpan[..32], and bounds gzip expansion
+// with calc_grpc_gzip_limit.
 fn append_decompressed_stream_span(
     raw_msg:   const u8[:],
     span:      grpc::MessageSpan,
@@ -295,6 +322,8 @@ fn append_decompressed_stream_span(
     return true;
 }
 
+// Defense(grpc-encoding-mismatch): Rejects unsupported grpc-encoding values with gRPC status 12
+// and rejects frames carrying the compressed flag when encoding is identity.
 fn validate_and_decompress_client_stream(
     reader:   grpc::ClientStreamReader&,
     max_size: u32,
@@ -347,6 +376,9 @@ fn validate_and_decompress_client_stream(
 
 // ---- HTTP/2 & gRPC-Web Connection Loop Helpers --------------------------
 
+// Quirk(dup-headers-slice): Duplicates http2::extract_headers_frame_payload (used by
+// handle_mux_headers_frame) with padding bounds (pad_len < payload.len) and self-dependency
+// rejection (dep_id != stream_id).
 fn slice_h2_headers_fragment(
     payload:   const u8[:],
     flags:     u8,
@@ -1109,6 +1141,8 @@ fn queue_mux_stream_end(
     return true;
 }
 
+// Quirk(grpc-tx-frame-cap): Caps outbound DATA payloads at min(peer_max_frame_size, 16384) so
+// encoded frames fit wire_chunk: u8[..16400] even when the peer negotiates larger frames.
 fn mux_tx_slice_and_consume(
     mux:        GrpcH2MuxState&,
     slot_idx:   i32,
@@ -1354,6 +1388,9 @@ fn setup_mux_stream_route(
     return true;
 }
 
+// Invariant(grpc-h2-pseudo-rules): Trailing blocks forbid :method and :path. Initial blocks
+// require :method, :scheme (http or https), and :path, and forbid :status and :protocol; any
+// violation sends GOAWAY(PROTOCOL_ERROR).
 fn finish_mux_header_block(
     mux:       GrpcH2MuxState&,
     d:         const grpc::ServerDispatcher&,
@@ -1401,6 +1438,9 @@ fn finish_mux_header_block(
     return setup_mux_stream_route(mux, d, trans, slot_idx, now_ns);
 }
 
+// Defense(grpc-h2-stream-admission): Rejects trailing HEADERS without END_STREAM and rejects new
+// streams that are even or follow mux.goaway_sent. Exceeding GRPC_H2_MAX_STREAMS (16) answers
+// with RST_STREAM(REFUSED_STREAM) without closing the connection.
 fn handle_mux_headers_frame(
     mux:     GrpcH2MuxState&,
     d:       const grpc::ServerDispatcher&,
@@ -1452,6 +1492,9 @@ fn handle_mux_headers_frame(
     return finish_mux_header_block(mux, d, trans, hdr.stream_id, kind, frag, now_ns);
 }
 
+// Invariant(h2-conn-wu-refund): Adds hdr.length to mux.pending_conn_wu and flushes before failing
+// an overflowed stream. Emits RST_STREAM(CANCEL) if END_STREAM has not arrived and the slot
+// closed immediately, keeping the connection receive window accurate.
 fn fail_mux_data_overflow(
     mux:      GrpcH2MuxState&,
     trans:    net::Transport&,
@@ -1472,6 +1515,9 @@ fn fail_mux_data_overflow(
     return ok_fail;
 }
 
+// Invariant(h2-conn-wu-refund): Refunds hdr.length to mux.pending_conn_wu and flushes on every
+// non-fatal dropped DATA path (H2_ERR_STREAM_CLOSED, missing slot, stream overflow) and on normal
+// ingest. Stream-level pending_wu is skipped once END_STREAM is set (RFC 9113 Section 6.9).
 fn handle_mux_data_frame(
     mux:     GrpcH2MuxState&,
     d:       const grpc::ServerDispatcher&,
@@ -1567,6 +1613,9 @@ fn handle_mux_control_frame(
     return true;
 }
 
+// Defense(continuation-flood): While mux.await_cont is true, accepts only CONTINUATION frames
+// for mux.cont_stream_id and caps mux.cont_buf at 64 KiB, sending GOAWAY(COMPRESSION_ERROR) if
+// exceeded.
 fn process_one_mux_frame(
     mux:     GrpcH2MuxState&,
     d:       const grpc::ServerDispatcher&,
@@ -1666,6 +1715,8 @@ inline fn mux_has_complete_lpm_message(mux: GrpcH2MuxState&, slot_idx: i32) -> b
     return msg_len >= 0 && body.len - cur >= 5 + msg_len;
 }
 
+// Defense(lpm-pre-decomp-check): Checks the 5-byte LPM length against max_message_size and
+// validates compression headers before waiting for the remaining bytes or decompressing.
 fn next_mux_lpm_message(
     mux:      GrpcH2MuxState&,
     d:        const grpc::ServerDispatcher&,
@@ -1708,6 +1759,9 @@ fn next_mux_lpm_message(
     return true, grpc::StatusCode.Ok;
 }
 
+// Invariant(grpc-lpm-truncation): When END_STREAM arrives with no complete LPM message and
+// unread bytes remain (mux_slot_rx_len > 0), ends the stream with InvalidArgument instead of
+// dropping the trailing fragment.
 fn finalize_mux_bidi_turn(
     mux:           GrpcH2MuxState&,
     d:             const grpc::ServerDispatcher&,
@@ -1734,6 +1788,8 @@ fn finalize_mux_bidi_turn(
     return append_mux_writer_body(mux, slot_idx, writer_body);
 }
 
+// Defense(bidi-turn-budget): Caps per-turn bidi dispatch at 64 LPM messages before compacting
+// consumed RX slabs (mirrored in step_mux_stream_bidi_stage).
 fn step_mux_stream_bidi_fn(
     mux:      GrpcH2MuxState&,
     d:        const grpc::ServerDispatcher&,
@@ -1909,6 +1965,8 @@ fn try_handle_mux_builtin_slot(
     return false, true;
 }
 
+// Invariant(grpc-deadline-pre-dispatch): Checks slot.ctx.is_deadline_exceeded(now_ns) before
+// invoking any bidi, built-in, or unary handler (mirrored in step_ready_mux_streams_stage).
 fn step_ready_mux_streams_fn<
     HandlerFn: fn(u16, grpc::ServerContext&, const u8[:], u8[>..]&) -> grpc::Status,
 >(
@@ -2050,6 +2108,9 @@ inline fn mux_has_pending_bidi_messages(mux: GrpcH2MuxState&) -> bool {
     return false;
 }
 
+// Invariant(h2-preface-strip): Strips the 24-byte client connection preface from initial_buf
+// before queuing frames and skips the 50 ms recv_slice wait whenever
+// mux_has_pending_bidi_messages is true (mirrored in serve_h2_mux_transport_stage).
 fn serve_h2_mux_transport_fn<
     HandlerFn: fn(u16, grpc::ServerContext&, const u8[:], u8[>..]&) -> grpc::Status,
 >(
@@ -2156,6 +2217,9 @@ fn serve_web_http1_transport<
     }
 }
 
+// Quirk(stage-pipeline-bypass): Unlike serve_web_http1_transport (which runs
+// execute_server_unary and run_server_pipeline_admission), this Stage overload calls
+// grpc::dispatch_unary_stage directly when is_request(req) without running execute_pipeline.
 fn serve_web_http1_transport_stage<Stage>(
     server:  server::HttpServer&,
     d:       const grpc::ServerDispatcher&,
@@ -2287,6 +2351,9 @@ fn serve_web_http1<
     serve_web_http1_transport(server, d, trans, peer_ip[..], req_raw, HandlerFn);
 }
 
+// Quirk(legacy-shutdown-route): Matches literal "GET /shutdown " on H1 input when
+// server.allow_shutdown_route is enabled and sets server.is_running = false on HTTP 200 before
+// falling through to serve_web_http1.
 fn try_dispatch_connection_turn<
     HandlerFn: fn(u16, grpc::ServerContext&, const u8[:], u8[>..]&) -> grpc::Status,
 >(

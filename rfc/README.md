@@ -4,15 +4,22 @@ Centralized wire constants, status codes, frame types, cryptographic
 identifiers, and stateless validation predicates for HTTP, HTTP/2, HTTP/3, QUIC,
 DNS, TLS 1.3, WebSocket, and gRPC.
 
-Top-level umbrella module `rfc.goose` re-exports `rfc/http.goose`,
-`rfc/dns.goose`, `rfc/h2.goose`, `rfc/h3_quic.goose`, `rfc/tls.goose`,
-`rfc/ws.goose`, and `rfc/grpc.goose` into the `rfc` namespace.
+Top-level umbrella module `rfc.goose` (paired with `rfc.build`) re-exports
+`rfc/http.goose`, `rfc/dns.goose`, `rfc/h2.goose`, `rfc/h3_quic.goose`,
+`rfc/tls.goose`, `rfc/ws.goose`, and `rfc/grpc.goose` into the `wing_rfc`
+namespace.
+
+Because `rfc.goose` imports `core` (for `rfc/dafsa.goose` and `rfc/psl.goose`),
+external consumers importing `rfc` also declare `SorinS/goose-crypto` in their
+root file:
 
 ```goose
-import rfc;
+import crypto from "SorinS/goose-crypto@v0.9.9";
+import rfc from "github.com/Lemon4ksan/goose-wing@v0.4.0";
 
-if is_safe_http_method(METHOD_GET) && is_redirect_status(302) {
-    let line = status_line_h1(STATUS_OK);
+if wing_rfc::is_safe_http_method(wing_rfc::METHOD_GET) &&
+    wing_rfc::is_redirect_status(302) {
+    let line = wing_rfc::status_line_h1(wing_rfc::STATUS_OK);
 }
 ```
 

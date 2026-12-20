@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// Regression suite for verified cr-server-proxy CodeRabbit findings and #659/#660 security alerts.
+//
+
+// Folded Wave-1A flight module from tests/regress_cr_server_proxy_test.goose.
+namespace flight_regress_cr_server_proxy;
+
+import std;
+import crypto from "SorinS/goose-crypto@v0.9.9";
+import wing from "../../..";
+import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace proxy = wing_proxy;
+namespace proxy_internal = wing_proxy_internal;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
+
+fn test_proxy_cr_fixes(t: lit::T&) {
+    t.run("CR-009 TLS pool policy hash distinguishes anchors past first entry") { sub =>
+        let s1, ok_s1 = tls::trust_store_alloc();
+        let s2, ok_s2 = tls::trust_store_alloc();
+        sub.assert_true(ok_s1 && ok_s2, "alloc trust stores");
+        defer tls::trust_store_release(s1);
+        defer tls::trust_store_release(s2);
+        var a1 = tls::TrustAnchor {
+            subject_dn_sha256: [0x11; 32],
+            spki_sha256:       [0x22; 32],
+            is_ca:             true,
+            is_valid:          true,
+            ..
+        };
+        var a2_same_subj_diff_spki = tls::TrustAnchor {
+            subject_dn_sha256: [0x11; 32],
+            spki_sha256:       [0x33; 32],
+            is_ca:             true,
+            is_valid:          true,
+            ..
+        };
+        sub.assert_true(tls::trust_store_add_anchor(s1, a1), "add s1[0]");
+        sub.assert_true(tls::trust_store_add_anchor(s1, a1), "add s1[1]");
+        sub.assert_true(tls::trust_store_add_anchor(s2, a1), "add s2[0]");
+        sub.assert_true(tls::trust_store_add_anchor(s2, a2_same_subj_diff_spki), "add s2[1]");
+
+        let up_tls = proxy::UpstreamTlsConfig { .. };
+        let h1 = proxy_internal::compute_upstream_tls_policy_hash(up_tls, s1, "http/1.1");
+        let h2 = proxy_internal::compute_upstream_tls_policy_hash(up_tls, s2, "http/1.1");
+        sub.assert_true(h1 != h2, "CR-009 distinct second trust anchors produce distinct hashes");
+    };
+
+    t.run("CR-111 / #659 Http1Only mode rejects H2-only ALPN and H2c targets") { sub =>
+        let cfg_h2_only = proxy::UpstreamTlsConfig {
+            alpn: "h2",
+            ..
+        };
+        let _, ok_only_h2 = proxy_internal::resolve_alpn_csv_for_mode(
+            cfg_h2_only, true, proxy_internal::UpstreamProtoMode.Http1Only,
+        );
+        sub.assert_false(ok_only_h2, "#659 Http1Only rejects alpn=h2 without http/1.1");
+
+        let cfg_both = proxy::UpstreamTlsConfig {
+            alpn: "h2,http/1.1",
+            ..
+        };
+        let alpn_h1, ok_both = proxy_internal::resolve_alpn_csv_for_mode(
+            cfg_both, true, proxy_internal::UpstreamProtoMode.Http1Only,
+        );
+        sub.assert_true(ok_both && alpn_h1 == "http/1.1", "#659 Http1Only narrows h2,http/1.1 to http/1.1");
+
+        let lfd = net::tcp_listen("127.0.0.1", 0, 4);
+        sub.assert_gt(lfd, 0, "listen dummy h2c upstream");
+        defer net::tcp_close(lfd);
+        let lport = net::tcp_getsockname_port(lfd);
+
+        var pool = net::new_stream_pool(4);
+        var rp = proxy::new_reverse_proxy(proxy::LbPolicy.RoundRobin);
+        defer proxy::close_reverse_proxy(rp, pool);
+        sub.assert_true(proxy::add_upstream_target_tls(rp.cluster, "127.0.0.1", lport, 1, false, "", true), "add h2c");
+        var req_hdrs = http::HeaderMap { .. };
+        var cli_t = net::Transport.Disconnected;
+        let _, ok_stream = proxy::execute_proxy_stream_with_key(
+            rp, pool, cli_t, "GET", "/stream", req_hdrs, "127.0.0.1", "http", "k", "", 200, 1000000000,
+        );
+        sub.assert_false(ok_stream, "#659 cleartext use_h2 fails closed before H1 relay");
+        sub.assert_lt(net::tcp_accept(lfd, 20), 0, "#659 did not dial cleartext H2 target");
+    };
+
+    t.run("CR-115 streaming ingress rate limit charges once per request") { sub =>
+        var rp = proxy::new_reverse_proxy(proxy::LbPolicy.RoundRobin);
+        var pool = net::new_stream_pool(4);
+        defer proxy::close_reverse_proxy(rp, pool);
+        sub.assert_true(proxy::add_upstream_target(rp.cluster, "127.0.0.1", 8080, 1), "add target");
+        rp.config.enable_rate_limiting = true;
+        rp.rate_limiter = security::new_gateway_rate_limiter(1, 1);
+        var req = http::new_request("GET", "/once");
+        var out_head:  u8[..2048] = [];
+        var resp_wire: u8[>..]    = [];
+        let ok_rl = proxy::check_proxy_ingress_rate_limit(rp, "10.0.0.5", 1000000000);
+        sub.assert_true(ok_rl, "CR-115 first ingress rate limit check succeeds with burst=1");
+
+        let target_i, prep_st = proxy::prepare_proxy_wire_impl(
+            rp, "GET", "/once", req.headers, req.headers.entries[..0], "", "10.0.0.5", "http",
+            "localhost:80", "", out_head, 1000000000,
+            proxy::WirePrepareMode.HeadOnly, proxy::HeaderSpillPolicy.StackOnly,
+            proxy::RateLimitPolicy.AlreadyChecked,
+        );
+        sub.assert_true(target_i == 0 && prep_st == proxy::ProxyPrepareStatus.Ok, "CR-115 AlreadyChecked skips second rate-limit charge");
+        sub.assert_false(
+            proxy::check_proxy_ingress_rate_limit(rp, "10.0.0.5", 1000000000),
+            "CR-115 bucket only had 1 token (AlreadyChecked left 0 tokens)",
+        );
+    };
+
+    t.run("CR-118 / CR-119 / CR-120 probe identity, passive isolation, and IP literal check") { sub =>
+        sub.assert_true(proxy_internal::is_ip_literal_or_localhost("127.0.0.1"), "IPv4 literal");
+        sub.assert_true(proxy_internal::is_ip_literal_or_localhost("::1"), "IPv6 literal");
+        sub.assert_true(proxy_internal::is_ip_literal_or_localhost("localhost"), "localhost");
+        sub.assert_false(proxy_internal::is_ip_literal_or_localhost("slow-dns.example"), "hostname requires resolution");
+
+        var cluster = proxy::new_upstream_cluster(proxy::LbPolicy.RoundRobin);
+        sub.assert_true(proxy::add_upstream_target(cluster, "127.0.0.1", 8081, 1), "add target A");
+        sub.assert_true(proxy::add_upstream_target(cluster, "127.0.0.1", 8082, 1), "add target B");
+
+        var checker = proxy::new_cluster_health_checker(proxy::HealthCheckConfig { .. });
+        proxy::sync_cluster_targets_with_health_checker(checker, cluster);
+        sub.assert_eq(checker.slots.len, 2, "2 probe slots synced");
+        checker.slots[0].active_in_flight = true;
+        checker.slots[0].stage = proxy::AsyncProbeStage.Connecting;
+
+        // Passive outcome on target 0 must NOT cancel its active probe in-flight state (CR-119).
+        let _ = proxy::record_passive_health_outcome(checker, cluster, 0, true, 50);
+        sub.assert_true(checker.slots[0].active_in_flight, "CR-119 passive update preserves active_in_flight");
+
+        // Removing target 0 shifts target B to index 0; slot identity mismatch resets B cleanly (CR-120).
+        sub.assert_true(proxy::remove_upstream_target(cluster, 0), "remove target A");
+        proxy::sync_cluster_targets_with_health_checker(checker, cluster);
+        sub.assert_eq(checker.slots.len, 1, "CR-120 synced to 1 remaining slot");
+        sub.assert_false(checker.slots[0].active_in_flight, "CR-120 stale in-flight probe cleared on target shift");
+        sub.assert_eq(checker.slots[0].target_port, 8082, "CR-120 slot bound to target B identity");
+    };
+
+    t.run("CR-136 X-Accel-Limit-Rate continues past 18.4 GB without u64 saturation") { sub =>
+        let cap_200s = proxy::calc_rate_limited_cap_for_elapsed(
+            20000000000, 100000000, 205000000000, 1024,
+        );
+        // 100 MB/s * 205 s = 20.5 GB > 18.44 GB u64::MAX/1e9 clamp!
+        sub.assert_eq(cap_200s, 1024, "CR-136 cap allows sends past 20 GB without 18.44 GB saturation");
+    };
+}
+
+fn test_server_and_sni_fixes(t: lit::T&) {
+    t.run("#660 SNI registry mTLS override detection and empty-SNI TLS 421 rejection") { sub =>
+        var reg = server::SniRegistry { .. };
+        let empty_store = tls::TrustStoreHandle { .. };
+        let dummy_cert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+        let dummy_key = "-----BEGIN PRIVATE KEY-----\nMC4C\n-----END PRIVATE KEY-----\n";
+        sub.assert_true(
+            server::add_sni_registry_entry(reg, "plain.example", dummy_cert, dummy_key),
+            "add plain SNI entry",
+        );
+        sub.assert_false(
+            server::sni_registry_has_mtls_override(reg),
+            "#660 plain SNI registry has no mTLS override",
+        );
+        sub.assert_true(
+            server::add_sni_registry_entry_mtls(reg, "mtls.example", dummy_cert, dummy_key, true, empty_store, 42),
+            "add mTLS SNI entry",
+        );
+        sub.assert_true(
+            server::sni_registry_has_mtls_override(reg),
+            "#660 mTLS override detected across SNI arena slots",
+        );
+        server::clear_sni_registry(reg);
+
+        var srv = server::new_http_server("127.0.0.1", 8080);
+        sub.assert_true(
+            server::add_server_name(srv, "secret.example", dummy_cert, dummy_key),
+            "register vhost",
+        );
+        var req = http::new_request("GET", "/");
+        http::set_header(req, "Host", "secret.example");
+        var out_421: u8[..1024] = [];
+        let mismatch, ok_421 = server_internal::try_reject_sni_host_mismatch(
+            srv, "", req, out_421, server_internal::H1TransportSecurity.Tls,
+        );
+        sub.assert_true(mismatch && ok_421, "#660 empty SNI on TLS rejects vhost Host with 421");
+        sub.assert_true(core::contains(out_421[..], "421 Misdirected Request"), "421 status emitted");
+        server::clear_sni_registry(srv.sni_registry);
+    };
+
+    t.run("CR-174 / CR-175 / CR-176 / CR-177 / CR-179 / CR-181 static path, WS 101 overflow, & pipelined WS handoff") { sub =>
+        sub.assert_true(server::is_safe_trusted_static_path("/etc/mime.types"), "CR-174 allows trusted absolute paths");
+        sub.assert_true(server::is_safe_trusted_static_path("C:/data/file.txt"), "CR-174 allows Windows drive paths");
+        sub.assert_false(server::is_safe_trusted_static_path("/etc/../shadow"), "CR-174 blocks .. traversal");
+
+        var srv = server::new_http_server("127.0.0.1", 8080);
+        let ws_behavior = realtime::WsBehavior {
+            max_payload_length: 4096,
+            subprotocol:        "chat.v1",
+            ..
+        };
+        sub.assert_true(server::add_ws_route(srv, "/ws", ws_behavior), "add WS route");
+        sub.assert_true(server::add_static_route(srv.pipeline.router, "GET", "/hello", "text/plain", "hi"), "add static route");
+        srv.pipeline.enable_csrf_guard = false;
+
+        // CR-175 & CR-177: 16-byte wire buffer cannot fit 101 -> fail without counting request or returning Upgraded
+        var tiny_wire: u8[..16] = [];
+        var ws_req = http::new_request("GET", "/ws");
+        http::set_header(ws_req, "Host", "localhost");
+        http::set_header(ws_req, "Upgrade", "websocket");
+        http::set_header(ws_req, "Connection", "Upgrade");
+        http::set_header(ws_req, "Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==");
+        http::set_header(ws_req, "Sec-WebSocket-Version", "13");
+        http::set_header(ws_req, "Sec-WebSocket-Protocol", "chat.v1");
+        let routes = srv.ws_routes[..];
+        let _, ok_tiny = server::complete_ws_upgrade(srv, ws_req, routes[0], tiny_wire);
+        sub.assert_false(ok_tiny, "CR-175 tiny buffer fails complete_ws_upgrade");
+        sub.assert_eq(srv.requests_processed, 0, "CR-175 failed 101 does not increment requests_processed");
+
+        var ws_res = http::Response { .. };
+        var stage = wire::NoOpStage {};
+        let att_ovf, _ = server_internal::try_dispatch_h1_ws_upgrade(srv, ws_req, 100, ws_res, tiny_wire, stage);
+        sub.assert_true(att_ovf == server_internal::WsUpgradeAttempt.Overflow, "CR-177 tiny buffer returns Overflow");
+
+        // CR-179 & CR-181: pipelined HTTP 200 followed by WS 101 preserves route limits & explicit upgrade flag
+        var pip_in: u8[..1024] = [];
+        pip_in.append("GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        pip_in.append("GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n");
+        pip_in.append("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n");
+        pip_in.append("Sec-WebSocket-Protocol: chat.v1\r\n\r\n");
+        var pip_out: u8[>..] = [];
+        let handled, _, ok_pip, wants_close, ws_h = server::handle_wire_pipelined_stream_inner(
+            srv, "127.0.0.1", pip_in[..], 100, pip_out, stage,
+        );
+        sub.assert_true(ok_pip && wants_close && handled == 2, "CR-181 handled 200 + 101 batch");
+        sub.assert_true(core::starts_with(pip_out[..], "HTTP/1.1 200 "), "batch starts with 200 OK");
+        sub.assert_true(ws_h.upgraded, "CR-181 explicit upgrade handoff true even after 200 OK");
+        let mat_ws = server_internal::materialize_ws_session(ws_h);
+        sub.assert_eq(mat_ws.max_payload_length, 4096, "CR-179 preserved 4096 route max_payload_length");
+        sub.assert_eq(mat_ws.subprotocol[..], "chat.v1", "CR-179 preserved negotiated subprotocol");
+    };
+
+    t.run("CR-154 / CR-173 / CR-184 WS continuation, TX stall sweep, & cork flush preservation") { sub =>
+        let full_frame: u8[2] = [0x81, 0x00];
+        sub.assert_true(server_internal::has_complete_ws_frame(full_frame[..]), "CR-154 complete 2-byte WS frame");
+        let part_frame: u8[3] = [0x81, 0x05, 0x41];
+        sub.assert_false(server_internal::has_complete_ws_frame(part_frame[..]), "CR-154 incomplete WS frame returns false");
+
+        var srv_sweep = server::new_http_server("127.0.0.1", 8080);
+        var wk = server_internal::ReactorWorkerContext { .. };
+        var slot_pool = server_internal::ReactorSlotPool { .. };
+        var leftover_pool: slice_pool<u8> = slice_pool<u8> {};
+        var table = server::SoAConnTable { max_slots: 4, .. };
+        let slot = server::soa_table_alloc(table, 99, 0);
+        sub.assert_ge(slot, 0, "alloc slot");
+        table.tx_stall_deadlines_ms[slot] = 2000;
+        var total_served: i64 = 0;
+        server_internal::sweep_slot_deadlines(
+            wk, srv_sweep, -1, table, leftover_pool, slot_pool, srv_sweep.pipeline, 3000, total_served, false,
+        );
+        sub.assert_eq(total_served, 1, "CR-173 tx stall sweeps even when Slowloris phase limits disabled");
+
+        var out_keep: u8[>..] = [];
+        out_keep.append("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
+        server_internal::flush_http1_cork_buf(-1, out_keep);
+        sub.assert_true(out_keep.len > 0, "CR-184 failed send preserves unsent bytes");
+
+        var cluster = proxy::UpstreamCluster { .. };
+        sub.assert_true(proxy::add_upstream_target(cluster, "up.internal", 8080), "add target");
+        sub.assert_true(
+            proxy::set_upstream_target_resolved_ip(cluster, 0, "127.0.0.1"),
+            "set_upstream_target_resolved_ip accepts numeric IP",
+        );
+        sub.assert_false(
+            proxy::set_upstream_target_resolved_ip(cluster, 0, "not-an-ip"),
+            "set_upstream_target_resolved_ip rejects non-IP literal",
+        );
+    };
+}
+
+fn run() -> i32 {
+    var runner = lit::new_runner("cr-server-proxy Regression Suite", lit::Verbosity.Verbose);
+    lit::run_case(runner, "1. Proxy CodeRabbit & #659 fixes", test_proxy_cr_fixes);
+    lit::run_case(runner, "2. Server, H3, WS & #660 fixes", test_server_and_sni_fixes);
+    let ok = lit::finish(runner);
+    return if ok { 0 } else { 1 };
+}

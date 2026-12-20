@@ -26,6 +26,7 @@ ALLOWED_DEPS: dict[str, set[str]] = {
     "h1": {"core"},
     "dns": {"core", "rfc"},
     "security": {"core", "rfc"},
+    "spar": {"core", "rfc"},
     "http": {"core", "rfc", "json"},
     "net": {"core", "rfc", "dns", "os"},
     "cookie": {"core", "rfc", "http", "json"},

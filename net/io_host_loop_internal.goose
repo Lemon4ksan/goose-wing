@@ -2,6 +2,26 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Event dispatch and backend poll loops for net::Host.
+
+// ============================================================================
+// net::Host Event Loop Ordering, Re-Entrancy, and Completion Ownership
+//
+//   1. dispatch_host_wakes   snapshot pending=len; emit [0..pending];
+//                            shift [pending..len] left (keeps re-entrant wakes)
+//   2. dispatch_host_timers  reschedule/retire slot BEFORE callback runs
+//   3. dispatch_virtual_links
+//        snapshot virt_head list -> batch[]
+//        drain_virtual_slot: emit Writable -> re-check slot (slot, gen) -> RX
+//   4. backend poll (epoll shards / kqueue / RIO / io_uring)
+//        epoll shards: drain all with timeout 0, else wait <= 5 ms on shard 0
+//        io_uring CQE -> host_match_any_uring_tag (reject CANCEL_TAG, gen==0)
+//          |-- Closing -> handle_closing_uring_cqe (close stray accept fd,
+//          |              finalize only once all 7 inflight flags clear)
+//          |-- RECV    -> recycle pbuf bid on EVERY exit; re-arm if F_MORE==0
+//          +-- SEND    -> F_MORE sets tx_notif_pending; partial re-arm and
+//                         Writable wait until !tx_inflight && !tx_notif_pending
+// ============================================================================
+
 namespace wing_net_internal;
 
 import std;
@@ -45,6 +65,9 @@ inline fn host_slot_still_valid(host: const net::Host&, slot: i64, gen: u16) -> 
         host.links[slot].in_use && host.links[slot].gen == gen;
 }
 
+// Defense(reentrant-wake-loss): Snapshots pending = host.wake_queue.len before
+// dispatch and shifts [pending..len] down afterward instead of calling clear().
+// Unconditional clear drops wakes enqueued re-entrantly by event callbacks.
 fn dispatch_host_wakes<D, CtxA, CtxB>(
     host:   net::Host&,
     driver: D&,
@@ -98,6 +121,9 @@ inline fn reschedule_or_retire_host_timer(host: net::Host&, slot: i64, now_ns: u
     }
 }
 
+// Defense(timer-double-fire): Reschedules interval timers or retires one-shot
+// timers onto free_timer_head before invoking emit_host_event so callbacks cannot
+// re-fire the same timer or observe an inconsistent active timer entry.
 fn dispatch_host_timers<D, CtxA, CtxB>(
     host:   net::Host&,
     driver: D&,
@@ -126,6 +152,9 @@ fn dispatch_host_timers<D, CtxA, CtxB>(
     }
 }
 
+// Defense(reentrant-slot-reuse): Captures gen before emitting Writable and re-checks
+// host_slot_still_valid(host, slot, gen) immediately after so a callback closing or
+// recycling the slot cannot cause RX drain against the wrong link.
 fn drain_virtual_slot<D, CtxA, CtxB>(
     host:       net::Host&,
     driver:     D&,
@@ -191,6 +220,9 @@ fn drain_virtual_slot<D, CtxA, CtxB>(
     }
 }
 
+// Invariant(virtual-link-snapshot): Snapshots the virt_head intrusive list into
+// batch before dispatch so callbacks adding or removing virtual links during event
+// delivery do not corrupt traversal.
 fn dispatch_virtual_links<D, CtxA, CtxB>(
     host:       net::Host&,
     driver:     D&,
@@ -407,6 +439,9 @@ fn drain_ready_socket_reads<D, CtxA, CtxB>(
     }
 }
 
+// Invariant(half-close-preservation): Preserves slots on POLL_HANGUP while
+// POLL_WRITE is active or unread bytes remain (!rx_paused && !eof_received); closes
+// only on POLL_ERROR when paused/EOF or POLL_HANGUP without POLL_WRITE after EOF.
 fn handle_readiness_slot_event<D, CtxA, CtxB>(
     host:       net::Host&,
     driver:     D&,
@@ -493,6 +528,9 @@ fn poll_single_epoll_shard<D, CtxA, CtxB>(
     return n;
 }
 
+// Quirk(multi-shard-poll): Drains every non-empty shard with timeout 0 first, then
+// sleeps at most 5 ms on the first non-empty shard only if all shards returned 0.
+// Prevents a blocking wait on shard 0 from starving sockets on higher shards.
 inline fn poll_multi_epoll_shards<D, CtxA, CtxB>(
     host:       net::Host&,
     driver:     D&,
@@ -681,6 +719,9 @@ fn dispatch_single_rio_result<D, CtxA, CtxB>(
     }
 }
 
+// Defense(rio-cq-teardown): Releases all active RIO link slots before calling
+// native_rio_close_cq(host.rio_cq) and zeroing rio_cq so corrupt-CQ recovery leaves
+// no live link referencing a closed completion queue.
 inline fn close_corrupt_rio_links<D, CtxA, CtxB>(
     host:   net::Host&,
     driver: D&,
@@ -754,6 +795,10 @@ fn poll_rio_backend<D, CtxA, CtxB>(
     }
 }
 
+// Defense(closing-cqe-fd-leak): Drains late CQEs for Closing slots across RECV,
+// SEND, ACCEPT, CONNECT, and POLL_W, sets tx_notif_pending on F_MORE, closes any
+// stray accepted fd (cqe.res > 0 on ACCEPT), and calls finalize_closing_host_slot
+// so the slot is recycled only once all 7 inflight flags clear.
 inline fn handle_closing_uring_cqe(host: net::Host&, op: u64, slot: i64, cqe: const UringCqe&) {
     guard slot >= 0 && slot < host.links.len else { return; }
     if op == HOST_URING_OP_RECV {
@@ -828,6 +873,10 @@ inline fn emit_host_writable_if_wanted<D, CtxA, CtxB>(
     emit_host_event(host, driver, arg_a, arg_b, ev, count);
 }
 
+// Defense(zerocopy-notif-lifetime): Sets tx_notif_pending on URING_CQE_F_MORE until
+// the matching URING_CQE_F_NOTIF arrives. Partial-TX re-arm and Writable signaling
+// both wait for !tx_inflight && !tx_notif_pending so slab bytes stay intact while
+// pinned by the kernel.
 fn dispatch_uring_send_cqe<D, CtxA, CtxB>(
     host:   net::Host&,
     driver: D&,
@@ -876,6 +925,13 @@ fn dispatch_uring_send_cqe<D, CtxA, CtxB>(
     }
 }
 
+// Defense(pbuf-leak-enobufs): Recycles bid via uring_recycle_pbuf on every exit
+// (out-of-range slot, ENOBUFS/ECANCELED, EOF, error, and post-copy). Skipping any
+// branch permanently leaks provided buffers until reads fail with ENOBUFS.
+//
+// Invariant(uring-multishot-rearm): Clears rx_armed/rx_canceling and re-arms via
+// sync_slot_interest only when URING_CQE_F_MORE == 0 on valid, unpaused, non-EOF
+// slots, preventing duplicate SQEs and silent read stalls.
 fn dispatch_uring_recv_cqe<D, CtxA, CtxB>(
     host:       net::Host&,
     driver:     D&,
@@ -955,6 +1011,9 @@ fn dispatch_uring_recv_cqe<D, CtxA, CtxB>(
     }
 }
 
+// Invariant(uring-accept-rearm): Treats Linux -4 (EINTR), -11 (EAGAIN), -71
+// (EPROTO), and -103 (ECONNABORTED) as transient so dispatch_uring_accept_cqe
+// re-arms multishot accept when F_MORE == 0 instead of dropping the listener.
 inline fn is_transient_uring_accept_err(res: i32) -> bool {
     return res == -4 || res == -11 || res == -71 || res == -103;
 }
@@ -1026,6 +1085,9 @@ fn dispatch_uring_poll_w_cqe<D, CtxA, CtxB>(
     emit_host_writable_if_wanted(host, driver, arg_a, arg_b, slot, count);
 }
 
+// Defense(aba-uring-tag): Matches CQEs via host_match_any_uring_tag (rejecting
+// CANCEL_TAG and gen == 0), routes Closing slots to handle_closing_uring_cqe, and
+// recycles any attached pbuf bid on unmatched, Closing, or non-RECV completions.
 fn dispatch_uring_cqe<D, CtxA, CtxB>(
     host:       net::Host&,
     driver:     D&,

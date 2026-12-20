@@ -33,8 +33,39 @@ namespace quic_internal = wing_quic_internal;
 namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 
+// =========================================================================
+// quic/endpoint.goose - Bidirectional Sans-IO QUIC Endpoint (RFC 9000/9001)
+// -------------------------------------------------------------------------
+//
+//   QuicEpEndpointSlot (<= 256)          QuicEpConnSlot (<= 1024 active)
+//     +-> retry_secret / reset_secret      +-> 36 bool flags (see map below)
+//     +-> retry_seen_hashes[..64]          +-> role: Client | Server
+//     +-> stateless_tx[..4]                +-> CID demux: Initial/Long/Short
+//     +-> event FIFO (<= 4096 global)      +-> stream arena + slab freelist
+//         addr <= 16, dgram <= 32/conn
+//
+//   Key Discard & Handshake Latches:
+//     Initial --(cli: 1st HS TX, srv: 1st HS RX)--> init_keys_discarded=true
+//     HS --(confirmed && !needs_ack_hs && tx done)--> hs_keys_discarded=true
+//     Client: vn_processed (1-shot VN/Retry), client_dcid_locked (1st Init)
+//     Server: handshake_confirmed + handshake_done_sent_or_queued on Est.
+//
+//   Path / Probe / Close Gates:
+//     PATH_RESPONSE -> clamped to 3x anti-amplification budget
+//     try_emit_ep_app_packet -> snapshots 24 fields, defer rollback on fail
+//     Closing -> CONNECTION_CLOSE backoff: 5 ms << min(count, 6) (320 ms)
+//     Teardown -> zeroize keys, crypto bufs, reset tokens, dgrams, paths
+//
+// =========================================================================
+
 // ---- Public Endpoint Limits & Types ----------------------------------------
 
+// Quirk(quic-event-drops): Unpolled events drop silently once pending_addr_events >= 16 or
+// pending_dgram_events >= 32 per connection, or once g_quic_ep_events.len >= 4096 with no free
+// event nodes (see QUIC_EP_MAX_CONN_ADDR_EV, QUIC_EP_MAX_CONN_DGRAM_EV, QUIC_EP_MAX_GLOBAL_EVENTS).
+// Invariant(quic-ttl-and-alert-bounds): Bounds decoded peer TLS alerts to 0x0100..0x01FF
+// (QUIC_EP_CRYPTO_ERROR_MAX), Retry token age to 10 s, NEW_TOKEN age to 24 h, and minimum Closing
+// CONNECTION_CLOSE retry spacing to 5 ms.
 const QUIC_EP_CID_LEN:              i64 = 8;
 const QUIC_EP_SHORT_PKT_MIN_LEN:    i64 = 9;
 const QUIC_EP_MAX_ENDPOINTS:        i64 = 256;
@@ -202,6 +233,18 @@ struct QuicEpEndpointSlot {
     stateless_reset_count:     u32                    = 0,
 }
 
+// Quirk(quic-bool-collapse-map): Contains 36 bool fields; 23 map to 8 enum/mask fields (13 bools
+// remain) for future refactoring (fields intentionally unchanged here):
+// - CredsState { None, Needed, Emitted, Ready }: need_creds, creds_event_emitted
+// - HandshakePhase: hs_complete_emitted, handshake_done_sent_or_queued, handshake_confirmed,
+//   handshake_done_queued (clients emit hs_complete_emitted before HANDSHAKE_DONE confirms)
+// - CloseState { Open, Initiated, PendingTx, EventEmitted } + CloseKind { Transport, App }:
+//   close_initiated, close_event_emitted, pending_close_tx, close_is_app
+// - KeyDiscardMask (u8): init_keys_discarded, hs_keys_discarded
+// - AckPendingMask (u8): needs_ack_initial, needs_ack_hs, needs_ack_app
+// - PathProbeState: has_path_challenge, probe_uses_probing_addr, tx_override_probing
+// - DplpmtudState: dplpmtud_probe_pending, has_dplpmtud_probe
+// - FlowTxMask (u8): need_max_data_tx, need_max_streams_bidi_tx, need_max_streams_uni_tx
 struct QuicEpConnSlot {
     active:                        bool                       = false,
     ep_idx:                        i64                        = -1,
@@ -576,6 +619,9 @@ fn zeroize_ep_creds(creds: QuicEndpointCreds&) {
     creds = QuicEndpointCreds { .. };
 }
 
+// Defense(secret-zeroize): Decrements active_conns, frees stream arena slabs, closes TLS state,
+// and wipes connection secrets, tx_init_crypto, tx_hs_crypto, tx_zero_rtt_keys, alt_reset_token,
+// pending_dgram_tx, and per-path tokens/challenges before resetting the slot.
 fn zeroize_and_free_ep_conn_slot(c_idx: i64) {
     guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return; }
     let cslot .= g_quic_ep_conns[c_idx];
@@ -736,6 +782,9 @@ fn build_ep_local_tp(
     return encode_transport_params(tp, is_server, out_tp);
 }
 
+// Invariant(quic-close-latch): close_initiated and close_event_emitted are one-way latches so
+// repeated errors do not overwrite close_reason or emit duplicate ConnectionClosed events.
+// Entering from Draining or Closed suppresses pending_close_tx.
 fn close_ep_conn_with_error(
     eslot:    QuicEpEndpointSlot&,
     cslot:    QuicEpConnSlot&,
@@ -985,6 +1034,9 @@ fn provision_ep_mp_local_cids(eslot: const QuicEpEndpointSlot&, cslot: QuicEpCon
     cslot.conn.mp.cids_provisioned = true;
 }
 
+// Invariant(quic-hs-done-latch): Servers set handshake_confirmed immediately and latch
+// handshake_done_sent_or_queued so HANDSHAKE_DONE queues once. Clients keep handshake_confirmed
+// false until HANDSHAKE_DONE arrives.
 fn on_ep_tls_handshake_established(eslot: QuicEpEndpointSlot&, cslot: QuicEpConnSlot&) {
     cslot.conn.state = QuicConnState.Established;
     cslot.conn.dplpmtud.max_pmtu = min(cslot.peer_max_udp_payload as u32, 1500);
@@ -1072,6 +1124,9 @@ fn pump_ep_tls_crypto(eslot: QuicEpEndpointSlot&, cslot: QuicEpConnSlot&, now_ns
     return true;
 }
 
+// Invariant(quic-key-discard-latch): One-way latch (init_keys_discarded) wipes Initial keys and
+// tx_init_crypto, latches vn_processed = true, clears needs_ack_initial, and retires Initial
+// chunks. Clients trigger on first Handshake TX; servers on first Handshake RX (RFC 9001 §4.9.1).
 fn discard_ep_initial_keys(cslot: QuicEpConnSlot&) {
     guard !cslot.init_keys_discarded else { return; }
     // RFC 9001 Section 4.9.1: Client discards Initial on first Handshake TX; server on first Handshake RX.
@@ -1086,6 +1141,9 @@ fn discard_ep_initial_keys(cslot: QuicEpConnSlot&) {
     cslot.init_keys_discarded = true;
 }
 
+// Invariant(quic-hs-key-discard): One-way latch (hs_keys_discarded) requires
+// handshake_confirmed && !needs_ack_hs && tx_hs_crypto_sent >= tx_hs_crypto.len so Handshake keys
+// drop only after pending ACKs and CRYPTO bytes flush (RFC 9001 §4.9.2).
 fn discard_ep_handshake_keys_if_confirmed(cslot: QuicEpConnSlot&) {
     guard !cslot.hs_keys_discarded && cslot.handshake_confirmed else { return; }
     guard !cslot.needs_ack_hs && cslot.tx_hs_crypto_sent >= (cslot.tx_hs_crypto.len as u64) else { return; }
@@ -1813,6 +1871,8 @@ fn mark_ep_space_ack_needed(
     }
 }
 
+// Defense(quic-alert-bound): Decodes peer TLS alerts only when Draining && !handshake_confirmed
+// and close_code is inside QUIC_CRYPTO_ERROR_BASE..QUIC_EP_CRYPTO_ERROR_MAX (0x0100..0x01FF).
 inline fn maybe_decode_ep_peer_tls_alert(cslot: QuicEpConnSlot&) {
     guard cslot.conn.state == QuicConnState.Draining
         && !cslot.has_tls_alert
@@ -1841,6 +1901,9 @@ inline fn close_ep_conn_on_rx_terminal(
     return true;
 }
 
+// Invariant(quic-client-dcid-vn): On clients, Retry latches vn_processed = true and resets
+// Initial TX state, while client_dcid_locked locks the server SCID from the first valid Initial
+// packet only (RFC 9000 Section 7.2).
 fn handle_ep_post_packet_transition(
     eslot:     QuicEpEndpointSlot&,
     cslot:     QuicEpConnSlot&,
@@ -2066,6 +2129,8 @@ fn update_ep_authenticated_peer_addr(
     return true;
 }
 
+// Defense(quic-close-backoff): Throttles Closing CONNECTION_CLOSE retransmits with exponential
+// backoff starting at QUIC_EP_CLOSE_MIN_RETRY_NS (5 ms) up to shift 6 (320 ms).
 inline fn maybe_schedule_ep_closing_close_tx(cslot: QuicEpConnSlot&, now_ns: u64) {
     guard cslot.conn.state == QuicConnState.Closing && !cslot.pending_close_tx else { return; }
     let shift = min(cslot.close_tx_count, 6);
@@ -2230,6 +2295,9 @@ fn seal_ep_retry_token(
         && out_token.try_append(tag[..]);
 }
 
+// Defense(quic-token-replay): Verifies AES-128-GCM tag (AAD (peer_ip, peer_port, hdr.dcid) with
+// peer_ip-only fallback), enforces 10 s Retry / 24 h NEW_TOKEN TTL, bounds odcid_len, and inserts
+// into the 64-entry single-use retry_seen_hashes ring buffer.
 fn open_ep_retry_token(
     eslot:     QuicEpEndpointSlot&,
     hdr:       const QuicHeader&,
@@ -2402,6 +2470,9 @@ fn accept_ep_new_initial(
     return process_ep_conn_datagram(eslot, c_idx, pkt, peer_ip, peer_port, now_ns, true);
 }
 
+// Invariant(quic-vn-oneshot): Accepts Version Negotiation only when role == Client,
+// !vn_processed, packets_rx == 0, and hdr.scid matches conn.dcid; then latches vn_processed = true
+// and resets Initial TX state (RFC 9000 Section 6.2).
 fn handle_ep_client_vn(
     eslot:  QuicEpEndpointSlot&,
     ep_idx: i64,
@@ -3569,6 +3640,9 @@ inline fn try_pad_ep_probe_packet(
     }
 }
 
+// Quirk(quic-probe-flag-handoff): Clears has_path_challenge and probe_uses_probing_addr and sets
+// tx_override_probing = true after sealing a probing PATH_CHALLENGE; dplpmtud_probe_pending and
+// has_dplpmtud_probe share the same 1-RTT packet-building path.
 fn try_emit_ep_probe_packet(
     cslot:      QuicEpConnSlot&,
     budget:     u64,
@@ -3623,6 +3697,9 @@ fn try_emit_ep_probe_packet(
     return true;
 }
 
+// Defense(quic-anti-amplification): Clamps PATH_RESPONSE datagrams to
+// calc_amplification_limit(path_resp_bytes_rx) - path_resp_bytes_tx and skips padding to 1200 B
+// when the remaining 3x budget is smaller.
 fn try_emit_ep_unvalidated_path_resp_packet(
     cslot:      QuicEpConnSlot&,
     budget:     u64,
@@ -3713,6 +3790,9 @@ inline fn restore_ep_mp_tx_flags(mp: QuicMultipathState&, snap: const QuicEpMpTx
     }
 }
 
+// Invariant(quic-tx-rollback): Snapshots 24 connection, probe, DPLPMTUD, and multipath flags
+// plus chunk/flow/stream tables before assembling a 1-RTT packet, restoring all of them via
+// defer if !committed when encoding or sealing fails.
 fn try_emit_ep_app_packet(
     cslot:        QuicEpConnSlot&,
     c_idx:        i64,

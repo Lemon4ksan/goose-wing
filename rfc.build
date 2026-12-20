@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// Standalone IETF RFC constants package build configuration sidecar.
+c_sources_windows = [];
+c_sources_linux = [];
+c_sources_macos = [];
+exclude = ["auth", "bench", "cli", "client", "cookie", "dns", "docs", "examples", "fingerprint", "grpc", "h1", "http", "http2", "http3", "net", "proxy", "quic", "realtime", "scratch", "scripts", "security", "server", "spar", "tests", "tls", "tools", "vendor", "wire"];

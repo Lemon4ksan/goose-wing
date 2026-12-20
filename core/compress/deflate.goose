@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // The Goose Deflate / Inflate compression engine: RFC 1951 Specification.
+//
+// ============================================================================
+//  Inflate: BitReader -> [BFINAL(1) | BTYPE(2)]
+//    00 stored  -> align, check LEN == ~NLEN, copy raw bytes
+//    01 fixed   -> FIXED_{LIT,DIST}_DEC_TABLE -> decode_block_codes
+//    10 dynamic -> code-len tree (19) -> lit/dist lens (<=320) -> fast/slow
+//    Fast path: 9-bit table lookup while src_rem >= 16 B and out_room >= 260 B
+//  Deflate: level 0 stored | level 1 fast SIMD/single-pass | 2..9 LZ77 + Huff
+//    Chunks capped at 16 MiB (`DEFLATE_MAX_LZ77_BLOCK_BYTES`) with 32 KiB window
+// ============================================================================
 namespace wing_core;
 
 import std;
@@ -466,6 +476,8 @@ enum HuffTableKind {
     Dist,
 }
 
+// Invariant(deflate-fast-table): `fast` holds 512 entries indexed by 9 LSB-first bits; bit 31
+// (`FAST_ENTRY_SLOW`) forces codes >9 bits or unassigned entries onto `decode_canonical_slow`.
 struct HuffmanTable {
     count:  i32[16]  = [0; 16],
     symbol: i32[288] = [0; 288],
@@ -744,6 +756,8 @@ fn construct_huffman_table(
     }
 
     var left: i32 = 1;
+    // Defense(huffman-bounds): Negative `left` flags oversubscribed Kraft code lengths before
+    // populating `symbol`/`fast`, preventing prefix collisions or invalid symbol dispatch.
     for l in 1..16 {
         left = ((left as! u32) << 1) as! i32;
         left -= table.count[l];
@@ -1018,6 +1032,8 @@ fn decode_huffman_fast_loop<B>(
     max_window_dist:  i64 = 32768,
 ) -> bool, CompressError {
     var err = CompressError.None;
+    // Defense(fast-loop-guard): Requires >=16 input bytes and >=260 output/quota bytes so each
+    // `step_inflate_fast` emits at most 2 literals or 1 literal + 258 B match without overflow.
     while r.pos + 16 <= r.src.len && comp_has_room(out, 260) {
         if max_output_bytes >= 0 && (out.len - out_start_pos) + 260 > max_output_bytes {
             return false, CompressError.None;
@@ -1148,6 +1164,8 @@ fn decode_block_codes<B>(
             return CompressError.OutputBufferOverflow;
         }
         let dist_i64 = match_dist as i64;
+        // Defense(lz77-distance): Blocks back-references exceeding `max_window_dist` or reaching
+        // before the combined output and preset dictionary history.
         guard dist_i64 <= max_window_dist && dist_i64 <= produced + d_len else {
             return CompressError.DistanceOutOfBounds;
         }
@@ -1172,6 +1190,8 @@ fn inflate_stored_block<B>(
     let len = read_le_u16(r.src, r.pos) as u32;
     let nlen = read_le_u16(r.src, r.pos + 2) as u32;
     r.pos += 4;
+    // Invariant(rfc1951-stored): Stored block header requires `NLEN == ~LEN`; skipping this check
+    // accepts desynchronized streams and advances `r.pos` past arbitrary lengths.
     guard ((len ^ 0xFFFF) & 0xFFFF) == nlen else {
         return CompressError.LengthMismatch;
     }
@@ -1343,6 +1363,7 @@ fn inflate_dynamic_block<B>(
     guard r_err == CompressError.None else { return r_err; }
 
     // RFC 1951 Section 3.2.7: End-of-Block symbol 256 must have a non-zero code length
+    // Defense(rfc1951-eob): Without symbol 256, a crafted dynamic block cannot terminate normally.
     guard lit_dist_lens[256] > 0 else { return CompressError.CodeLengthsIncomplete; }
 
     var dyn_lit = HuffmanTable { .. };
@@ -1384,6 +1405,8 @@ fn inflate_ex(
     var last_out_len:   i64 = out_start_pos;
 
     while is_final == 0 {
+        // Invariant(deflate-rollback): Save block boundary only when byte-aligned so truncated
+        // input rolls back just the partial block while hard errors revert to `out_start_pos`.
         if (r.bit_count & 7) == 0 {
             let unconsumed = ((r.bit_count as! u32) >> 3) as i64;
             last_block_pos = max(0, r.pos - unconsumed);
@@ -1559,6 +1582,8 @@ fn calculate_minimum_redundancy(A: SymFreq[:], n: i32) {
 }
 
 // Limits canonical Huffman code table max code size to max_code_size (<= 15 bits).
+// Defense(huffman-code-limit): Folds depths > `max_code_size` and rebalances the Kraft sum to
+// `2^max_code_size`; without this, emitted codes exceed RFC 1951's 15-bit ceiling.
 fn enforce_max_code_size(num_codes: i32[33]&, code_list_len: i32, max_code_size: i32) {
     if code_list_len <= 1 { return; }
     var idx = max_code_size + 1;
@@ -2908,8 +2933,8 @@ inline fn finalize_deflate_block<B>(
     return true;
 }
 
-// Bounds single-block LZ77/Huffman emission to 16 MiB so `i32` frequencies never wrap
-// (`lit_count`/`dist_count` < 2^31) and token scratch remains bounded on multi-GiB slices.
+// Invariant(lz77-block-cap): Bounds single-block LZ77/Huffman emission to 16 MiB so `i32`
+// frequencies (`lit_count`/`dist_count` < 2^31) never wrap and token scratch stays bounded.
 const DEFLATE_MAX_LZ77_BLOCK_BYTES: i64 = 16777216;
 
 fn deflate_block_chunk<B>(
@@ -2986,6 +3011,8 @@ fn deflate_block<B>(
     if w.overflow { return false; }
     let out_mark = out.len;
     let saved_w = w;
+    // Defense(window-clamp): Clamps caller window distance into `[256, 32768]` so match emission
+    // never exceeds RFC 1951's 32 KiB limit or produces degenerate non-positive windows.
     let eff_dist = max(256, min(max_window_dist, 32768));
 
     if level <= 0 {

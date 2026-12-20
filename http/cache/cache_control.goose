@@ -51,7 +51,6 @@ struct CacheControl {
     no_cache_fields:        u8[..64][..16] = [],
 }
 
-// Constructs a zero-initialized CacheControl structure with default unset values (-1).
 // ---- flag inspectors -------------------------------------------------------
 
 // Returns true if no-store directive is set.

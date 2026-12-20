@@ -244,6 +244,17 @@ fn target_pkg_matches_import(db: const CompilerDb&, imp_text: const u8[:]) -> bo
     return false;
 }
 
+fn is_root_manifest(p_disp: const u8[:]) -> bool {
+    return p_disp == "wing.goose"
+        || p_disp == "core.goose"
+        || p_disp == "wing_spar.goose"
+        || p_disp == "wing_h1.goose"
+        || p_disp == "wing_auth.goose"
+        || p_disp == "wing_dns.goose"
+        || p_disp == "wing_http2.goose"
+        || p_disp == "wing_tls.goose";
+}
+
 fn should_follow_import(
     db:         const CompilerDb&,
     cfg:        const Config&,
@@ -256,7 +267,7 @@ fn should_follow_import(
     if slice_starts_with(imp_text, "core.") || slice_starts_with(imp_text, ".") { return true; }
     let p_disp = text_of(db, db.files[parent_fid].path_span);
     if slice_starts_with(p_disp, "core/") || slice_starts_with(p_disp, "rfc/") { return true; }
-    if p_disp == "wing.goose" || p_disp == "core.goose" {
+    if is_root_manifest(p_disp) {
         return target_pkg_matches_import(db, imp_text);
     }
     if target_pkg_matches_import(db, imp_text) { return true; }
@@ -348,7 +359,12 @@ fn locate_seed_path(root_dir: const u8[:], raw_path: const u8[:], out: u8[>..]&)
     return file_exists(out[..]);
 }
 
-fn preload_target_pkg_aggregators(db: CompilerDb&, root_dir: const u8[:], t_disk: const u8[:]) {
+fn preload_target_pkg_aggregators(
+    db:       CompilerDb&,
+    root_dir: const u8[:],
+    t_disp:   const u8[:],
+    t_disk:   const u8[:],
+) {
     let cur_dir = dir_of_path(t_disk);
     if cur_dir.len > 0 && cur_dir != "." {
         var dir_mod: u8[>..] = [];
@@ -358,10 +374,24 @@ fn preload_target_pkg_aggregators(db: CompilerDb&, root_dir: const u8[:], t_disk
             load_and_parse_file(db, root_dir, dir_mod[..], false);
         }
     }
-    var wing_root: u8[>..] = [];
-    join_path_2(root_dir, "wing.goose", wing_root);
-    if file_exists(wing_root[..]) {
-        load_and_parse_file(db, root_dir, wing_root[..], false);
+    let pkg_name, _, has_slash = split_at_str(t_disp, "/");
+    if has_slash && pkg_name.len > 0 {
+        var pkg_root_rel: u8[>..] = [];
+        pkg_root_rel.append("wing_");
+        pkg_root_rel.append(pkg_name);
+        pkg_root_rel.append(".goose");
+        var pkg_root: u8[>..] = [];
+        join_path_2(root_dir, pkg_root_rel[..], pkg_root);
+        if file_exists(pkg_root[..]) {
+            load_and_parse_file(db, root_dir, pkg_root[..], false);
+        }
+    }
+    if !(has_slash && (pkg_name == "spar" || pkg_name == "h1")) {
+        var wing_root: u8[>..] = [];
+        join_path_2(root_dir, "wing.goose", wing_root);
+        if file_exists(wing_root[..]) {
+            load_and_parse_file(db, root_dir, wing_root[..], false);
+        }
     }
 }
 
@@ -377,7 +407,9 @@ fn resolve_import_graph(
         guard locate_seed_path(root_dir, t_raw, t_disk) else { return false; }
         let fid = load_and_parse_file(db, root_dir, t_disk[..], true);
         guard fid >= 0 else { return false; }
-        preload_target_pkg_aggregators(db, root_dir, t_disk[..]);
+        var t_disp: u8[>..] = [];
+        t_disp.append(text_of(db, db.files[fid].path_span));
+        preload_target_pkg_aggregators(db, root_dir, t_disp[..], t_disk[..]);
     }
     for r_idx in cfg.roots.len {
         let r_raw = cfg.roots[r_idx][..];

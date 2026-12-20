@@ -47,6 +47,11 @@ core::write_be_u32	WRITE	0	1	be_u32	0..0xffffffff	false
 core::write_be_u16_at	WRITE	0	2	be_u16	0..0xffff	false
 core::write_be_u32_at	WRITE	0	2	be_u32	0..0xffffffff	false
 core::write_be_u64_at	WRITE	0	2	be_u64	0..0xffffffff_ffffffff	false
+core::write_le_u16	WRITE	0	1	le_u16	0..0xffff	false
+core::write_le_u32	WRITE	0	1	le_u32	0..0xffffffff	false
+core::write_le_u64	WRITE	0	1	le_u64	0..0xffffffff_ffffffff	false
+core::write_le_u32_at	WRITE	0	2	le_u32	0..0xffffffff	false
+core::write_le_u64_at	WRITE	0	2	le_u64	0..0xffffffff_ffffffff	false
 core::append_u16_be	WRITE	0	1	be_u16	0..0xffff	false
 core::append_u24_be	WRITE	0	1	be_u24	0..0xffffff	false
 core::append_u32_be	WRITE	0	1	be_u32	0..0xffffffff	false
@@ -59,6 +64,16 @@ core::try_append	WRITE	0	1	u8[n]	slice	true
 core::try_set	WRITE	0	1	u8[n]	slice	true
 std::resize	ROLLBACK	0	1	len_restore	none	true
 std::clear	ROLLBACK	0	-1	len_zero	none	true
+core::secure_zeroize_16	ROLLBACK	0	-1	zeroize_16	none	true
+core::secure_zeroize_32	ROLLBACK	0	-1	zeroize_32	none	true
+core::secure_zeroize_48	ROLLBACK	0	-1	zeroize_48	none	true
+core::secure_zeroize_64	ROLLBACK	0	-1	zeroize_64	none	true
+core::secure_zeroize_slice	ROLLBACK	0	-1	zeroize_slice	none	true
+core::secure_zeroize_u16_slice	ROLLBACK	0	-1	zeroize_u16_slice	none	true
+core::secure_zeroize_i32_slice	ROLLBACK	0	-1	zeroize_i32_slice	none	true
+core::secure_zeroize_u32_slice	ROLLBACK	0	-1	zeroize_u32_slice	none	true
+core::secure_zeroize_u64_slice	ROLLBACK	0	-1	zeroize_u64_slice	none	true
+core::secure_zeroize_buf_tail	ROLLBACK	0	1	zeroize_buf_tail	none	true
 core::add_sat_u64	SAT_OP	0	1	add_sat_u64	0..0xffffffff_ffffffff	false
 core::sub_sat_u64	SAT_OP	0	1	sub_sat_u64	0..0xffffffff_ffffffff	false
 core::mul_sat_u64	SAT_OP	0	1	mul_sat_u64	0..0xffffffff_ffffffff	false
@@ -67,3 +82,8 @@ core::add_checked_u64	SAT_OP	0	1	add_checked_u64	0..0xffffffff_ffffffff	false
 core::add_sat_i64	SAT_OP	0	1	add_sat_i64	i64	false
 core::sub_sat_i64	SAT_OP	0	1	sub_sat_i64	i64	false
 core::mul_checked_i64	SAT_OP	0	1	mul_checked_i64	i64	false
+core::ct_eq_bytes	SAT_OP	0	1	ct_eq_bytes	bool	false
+core::ct_eq_tag16	SAT_OP	0	1	ct_eq_tag16	bool	false
+core::ct_eq_tag32	SAT_OP	0	1	ct_eq_tag32	bool	false
+core::ct_eq_tag48	SAT_OP	0	1	ct_eq_tag48	bool	false
+core::ct_eq_u32	SAT_OP	0	1	ct_eq_u32	u32	false

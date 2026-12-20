@@ -65,31 +65,7 @@ These types are stack-allocated structs querying CPU monotonic counters via
 `monotonic_now()`. They do not create background threads, timer queues, or heap
 allocations. Once expired, `deadline.remaining()` returns `wing::nanos(0)`.
 
-## 3. Concurrency and deduplication (`core/sync.goose`)
-
-### `SingleflightGroup`
-
-`g.do(key, fn)` makes sure that only one execution of `fn` runs concurrently for
-a given key. The return signature is `(result, shared, error)`. `shared == true`
-indicates that the caller received a cached result computed by another caller.
-If the executing function errors or aborts, all joined callers unblock
-immediately and receive the error.
-
-Key deletion options:
-
-- `g.forget(key)` deletes the key immediately, allowing subsequent requests to
-  start a new execution.
-- `g.forget_unshared(key)` deletes the key only if no other callers joined
-  (`waiters == 0`).
-- Keys longer than 64 bytes (`u8[..64]`) are truncated to 64 bytes.
-
-### `BatonMutex`
-
-Sequential spinlock with FIFO baton passing between threads. The lock is
-non-reentrant: attempting to acquire a lock already held by the current thread
-deadlocks.
-
-## 4. URL parsing and sanitization (`core/url.goose`)
+## 3. URL parsing and sanitization (`core/url.goose`)
 
 ### Semicolons in query strings
 
@@ -116,7 +92,7 @@ Ports must be in the range `0..65535`. Port 0 is rejected for client requests
 (`UrlParseError.InvalidPort`). Unspecified ports normalize to 80 for `http` and
 443 for `https`.
 
-## 5. HTTP framing, headers, and chunking (`http/headers.goose`)
+## 4. HTTP framing, headers, and chunking (`http/headers.goose`)
 
 ### Hop-by-hop header stripping
 
@@ -144,7 +120,7 @@ HTAB. Trailers are limited to 16 headers and 4,096 total bytes. The following
 trailer headers are rejected: `Authorization`, `Cookie`, `Set-Cookie`, `Host`,
 `Content-Length`, `Transfer-Encoding`, and `Content-Range`.
 
-## 6. HTTP/2 framing state machine (`http2/framing.goose`, `http2/connection.goose`)
+## 5. HTTP/2 framing state machine (`http2/framing.goose`, `http2/connection.goose`)
 
 ### `SETTINGS_MAX_FRAME_SIZE`
 
@@ -169,7 +145,7 @@ Client-initiated streams use odd identifiers (1, 3, 5, ...). Server-initiated
 push streams use even identifiers (2, 4, 6, ...). Stream 0 is reserved for
 connection-level frames (`SETTINGS`, `PING`, connection `WINDOW_UPDATE`).
 
-## 7. Cookie storage and management (`cookie/*`)
+## 6. Cookie storage and management (`cookie/*`)
 
 ### Ingestion limits
 
@@ -213,7 +189,7 @@ When a domain exceeds the 180-cookie limit:
 (`access_update_threshold_us = 60_000_000`). Reads within this interval do not
 trigger disk writes.
 
-## 8. HTTP client and private network defenses (`client/client.goose`)
+## 7. HTTP client and private network defenses (`client/client.goose`)
 
 ### Private network access
 
@@ -250,7 +226,7 @@ When `ClientConfig.enable_cache` is `true`, `Client` checks its embedded
 or does 304 revalidations. Unsafe methods (`POST`, `PUT`, `DELETE`, `PATCH`)
 invalidate matching cached representations.
 
-## 9. HTTP server pipeline (`server/pipeline.goose`)
+## 8. HTTP server pipeline (`server/pipeline.goose`)
 
 ### `Expect: 100-continue`
 
@@ -264,7 +240,7 @@ Read deadlines are enforced across header parsing. If the complete request
 header block is not received within the timeout window, the connection is closed
 (`PipelineOutcome.SlowlorisClosed`).
 
-## 10. Network transport and connections (`net/*`)
+## 9. Network transport and connections (`net/*`)
 
 ### Connection pool key and isolation (`net/pool.goose`)
 
@@ -314,7 +290,7 @@ jitter. `Retry-After` headers parse `1*DIGIT` (delay-seconds) or `IMF-fixdate`
 with a UTC calendar round-trip check. Delays exceeding `max_retry_after_ms` open
 the circuit breaker. Total retries are capped at 20% of requests.
 
-## 11. HTTP/2 reference stack (`http2/*`)
+## 10. HTTP/2 reference stack (`http2/*`)
 
 ### HPACK codec and dynamic table (`http2/hpack.goose`)
 

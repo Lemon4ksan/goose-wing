@@ -2,6 +2,36 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal OS/NIC accelerated datapaths: Windows RIO, Linux io_uring, HTTP/3 UDP/QUIC, and AF_XDP/DPDK L2.
+
+// ============================================================================
+// Accelerated Slot Quarantine, CQE Tag Layout, and Zero-Copy SEND Ownership
+//
+//   [Active: slot_accel=true] --(close / error)--> reactor_quarantine_or_reset
+//       |                                                |
+//       | (no inflight ops)            (RX/TX/F_NOTIF inflight on RIO/uring)
+//       v                                                v
+//   reset + slot_gen++                 [Quarantined: slot_quarantined=true]
+//   free_reactor_conn_slot               |-- uring: cancel slot SQEs
+//       ^                                |-- wait for RX, TX, F_NOTIF CQEs
+//       |                                v
+//       +--- reactor_finalize_quarantined_slot (all inflight flags false)
+//
+//   io_uring user_data (net/accel.goose):
+//     bits 32..35  kind (1=ACCEPT, 2=RECV, 3=SEND, 4=POLL, 5=EPOLL)
+//     bits 16..31  slot_gen (non-zero, wraps 65535 -> 1)
+//     bits  0..15  slot (< REACTOR_ACCEL_SLOTS = 2048)
+//
+//   RIO tokens (net/accel.goose):
+//     socket_context   bits 16..31 slot_gen | bits 0..15 slot (< 256)
+//     request_context  bits  8..23 tx bid (when rio_tx_cq == 0) | bits 0..7 tag
+//                      (1=RX, 2=TX)
+//
+//   Zero-copy SEND lifetime:
+//     SEND CQE -> tx_inflight = false
+//       |-- F_MORE set   -> tx_notif_pending = true (slab & close held)
+//       |-- F_NOTIF CQE  -> tx_notif_pending = false -> release slab / close
+// ============================================================================
+
 namespace wing_server_internal;
 
 import std;
@@ -68,9 +98,17 @@ namespace server = wing_server;
 namespace server_internal = wing_server_internal;
 namespace tls = wing_tls;
 
+// Quirk(uring-tx-split-brain): These globals hardcode 2048 elements separately from
+// wk.accel.slot_uring_tx_rem_len/gen in net/accel.goose (also 2048). Legacy
+// server::g_reactor_accel short-TX handlers read these arrays while worker handlers
+// read wk.accel.slot_uring_tx_*; keep both sizes aligned with REACTOR_ACCEL_SLOTS.
 var g_uring_tx_rem_len: i64[2048] = [0; 2048];
 var g_uring_tx_gen:     u16[2048] = [0; 2048];
 
+// Defense(uaf-quarantine): Frees the reactor slot only after
+// net::reactor_finalize_quarantined_slot verifies slot_rx_inflight, slot_rx_armed,
+// slot_tx_inflight, and slot_tx_notif_pending are all false and bumps slot_gen.
+// Freeing earlier lets in-flight RIO/io_uring DMA or late CQEs hit a recycled slot.
 inline fn reactor_finalize_quarantined(
     wk:        ReactorWorkerContext&,
     slot_pool: ReactorSlotPool&,
@@ -91,6 +129,11 @@ inline fn reactor_finalize_quarantined_accel(
     }
 }
 
+// Invariant(rio-completion-drain): Matches socket_context with
+// reactor_accel_match_any_token so quarantined slots still drain with matching
+// non-zero slot_gen. When rio_tx_cq == 0, releases the TX pool bid from bits 8..23
+// of request_context and decrements slot_rio_tx_inflight before close/finalize.
+// RX slab stride is 4 KiB (slot << 12) when rio_tx_cq == 0, else 8 KiB (slot << 13).
 fn reactor_dispatch_single_rio_result<Stage>(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
@@ -275,6 +318,9 @@ fn reactor_release_finished_rio_quarantine(wk: ReactorWorkerContext&, slot_pool:
     }
 }
 
+// Defense(rio-cq-teardown): Closes active slots with slot_rio_rq != 0 and resets
+// quarantined slots before deregistering the slab buffer and closing RIO CQs.
+// Reversing this order leaves live request queues pointing at deregistered memory.
 fn reactor_handle_corrupt_rio_cq(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
@@ -314,6 +360,10 @@ inline fn reactor_has_quarantined_rio_slot(accel: const net::ReactorAccelRuntime
     return accel.quarantined_slots > 0;
 }
 
+// Invariant(rio-batch-order): Runs multi-result RIO batches in two passes, dispatching
+// TX completions (pass 0) before RX completions (pass 1) so TX pool buffers free
+// before RX handlers serialize replies. Retries queued writes if rio_tx_pool_starved
+// and tx_small_free_len > 0 afterward.
 inline fn reactor_dispatch_rio_batch<Stage>(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
@@ -520,6 +570,15 @@ inline fn reactor_dispatch_uring_plain_recv_cqe<Stage>(
     }
 }
 
+// Defense(pbuf-leak-enobufs): Arms defer uring_recycle_pbuf right after extracting
+// bid and clears pbuf_pending only immediately before TLS/plain helpers that recycle
+// bid unconditionally on every branch. Any missed recycle permanently exhausts
+// provided buffers until recv fails with ENOBUFS.
+//
+// Invariant(uring-multishot-rearm): Clears slot_rx_armed/slot_rx_canceling and
+// re-arms multishot RX only when URING_CQE_F_MORE == 0 (including ENOBUFS/ECANCELED)
+// on active non-closing slots. Re-arming while F_MORE is set duplicates SQEs;
+// omitting re-arm when F_MORE == 0 stops reads on the socket.
 fn reactor_dispatch_uring_recv_cqe<Stage>(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
@@ -593,6 +652,9 @@ fn reactor_dispatch_uring_recv_cqe<Stage>(
     }
 }
 
+// Invariant(uring-multishot-accept): Re-arms multishot accept only when
+// URING_CQE_F_MORE == 0 && !draining && listener_fd > 0 so kernel termination of
+// the multishot SQE does not stop accepting new connections.
 fn reactor_dispatch_uring_accept_cqe(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
@@ -629,6 +691,9 @@ fn reactor_dispatch_uring_accept_cqe(
     }
 }
 
+// Invariant(uring-short-tx-compact): Bounds partial-TX compaction with
+// sub_sat_i64/add_sat_i64 and explicit checks against accel.slab.len, copies unsent
+// bytes to base_off, and re-queues URING_OP_SEND before updating rem_len.
 // Shifts unsent io_uring TX slab bytes to `base_off` and re-queues `URING_OP_SEND` for a partial CQE.
 fn requeue_uring_short_tx_span(
     accel:   net::ReactorAccelRuntime&,
@@ -708,6 +773,9 @@ inline fn reactor_close_legacy_accel_slot(
     total_served = core::add_sat_i64(total_served, 1);
 }
 
+// Defense(stale-tx-gen): Requires !slot_tx_notif_pending and a non-zero
+// g_uring_tx_gen[slot] matching slot_gen[slot] before re-sending rem_len - sent.
+// Without the generation check, a recycled slot can re-send a closed conn's slab.
 fn try_handle_uring_short_tx_cqe(
     cqe:           const net_internal::UringCqe&,
     table:         server::SoAConnTable&,
@@ -760,6 +828,10 @@ fn finish_uring_send_cqe_slot(
     }
 }
 
+// Defense(zerocopy-notif-lifetime): Legacy g_reactor_accel SEND handler sets
+// slot_tx_notif_pending on URING_CQE_F_MORE and holds release_uring_tx_buf, short-TX
+// state reset, and close teardown until !slot_tx_inflight && !slot_tx_notif_pending
+// after the matching URING_CQE_F_NOTIF. Early release causes DMA UAF or data leaks.
 fn reactor_dispatch_uring_send_cqe(
     _server:       server::HttpServer&,
     cqe:           const net_internal::UringCqe&,
@@ -805,6 +877,9 @@ fn reactor_dispatch_uring_send_cqe(
     );
 }
 
+// Defense(stale-tx-gen): Worker-local short-TX check requiring !slot_tx_notif_pending
+// and wk.accel.slot_uring_tx_gen[slot] != 0 matching wk.accel.slot_gen[slot] before
+// compacting and re-queuing unsent bytes.
 fn try_handle_wk_uring_short_tx_cqe(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
@@ -833,6 +908,10 @@ fn try_handle_wk_uring_short_tx_cqe(
     return true;
 }
 
+// Defense(zerocopy-notif-lifetime): Worker-local SEND handler keeps the TX slab,
+// pending flushes, and close_after_tx teardown pinned until both slot_tx_inflight
+// and slot_tx_notif_pending clear after URING_CQE_F_NOTIF, preventing buffer reuse
+// while zero-copy send pages are still referenced by the kernel.
 fn reactor_dispatch_uring_send_cqe(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
@@ -992,6 +1071,9 @@ fn reactor_dispatch_single_uring_cqe<Stage>(
     }
 }
 
+// Invariant(uring-cqe-priority): Dispatches CQEs in two passes, handling SEND and
+// EPOLL tags (pass 0) before ACCEPT, POLL, and RECV (pass 1) so completed TX slabs
+// return to the pool before incoming requests allocate new send buffers.
 fn reactor_step_uring_completions<Stage>(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
@@ -1352,6 +1434,9 @@ inline fn h3_consume_qpack_kind(
     };
 }
 
+// Invariant(rfc-9204-qpack-order): Peeks QPACK instructions via h3_peek_qpack_kind
+// and consumes only bytes written to QUIC or queued into state.tx_streams, keeping
+// strict in-order delivery on encoder/decoder unidirectional streams (RFC 9204).
 fn h3_drain_one_qpack_stream(
     qep:       quic::QuicServerEndpoint&,
     state:     H3EdgeServerState&,
@@ -1387,6 +1472,10 @@ fn h3_drain_one_qpack_stream(
     }
 }
 
+// Quirk(h3-uni-stream-ids): Hardcodes server-initiated QUIC unidirectional stream
+// IDs 3 (control in h3_send_uni_preambles), 7 (QPACK encoder), and 11 (QPACK
+// decoder), relying on opening those three streams in fixed order (RFC 9000
+// Section 2.1).
 fn h3_drain_qpack_streams(
     qep:     quic::QuicServerEndpoint&,
     state:   H3EdgeServerState&,
@@ -1441,6 +1530,9 @@ fn h3_encode_and_send_edge_response(
     return ok_w;
 }
 
+// Defense(h3-sni-coalescing): Rejects requests whose :authority or Host conflicts
+// with tls_sni (or resolves to a configured vhost when tls_sni is empty) with 421
+// Misdirected Request (RFC 9110, RFC 9114), blocking cross-vhost coalescing.
 fn h3_dispatch_edge_pipeline(
     server:    server::HttpServer&,
     qep:       quic::QuicServerEndpoint&,
@@ -1626,6 +1718,10 @@ fn h3_provide_sni_or_default_creds(
     quic::quic_server_close_conn(qep, conn_id, 0x128, "missing server TLS credentials");
 }
 
+// Invariant(rfc-9000-stream-demux): Demuxes StreamReadable events by stream ID low
+// bits (& 0x03): 2 routes client-initiated unidirectional streams to
+// h3_edge_feed_uni_stream, 0 routes client-initiated bidirectional streams to
+// h3_edge_feed_bidi_stream (RFC 9000 Section 2.1).
 fn h3_dispatch_quic_event(
     server:   server::HttpServer&,
     qep:      quic::QuicServerEndpoint&,
@@ -1910,6 +2006,8 @@ fn h3_small_write_or_queue(
     let _ = h3_small_queue_tail(state, conn_id, stream_id, data[off..], fin);
 }
 
+// Invariant(rfc-9204-qpack-order): Mirrors peek-then-consume ordering on
+// H3EdgeSmallState, draining queued QPACK bytes ahead of new direct writes.
 fn h3_small_drain_one_qpack_stream(
     qep:       quic::QuicServerEndpoint&,
     state:     H3EdgeSmallState&,
@@ -1981,6 +2079,8 @@ inline fn h3_build_small_request(req_rec: const H3EdgeSmallReq&) -> http::Reques
     return req;
 }
 
+// Defense(h3-sni-coalescing): Applies the same 421 Misdirected Request SNI/vhost
+// conflict guard on the small-footprint HTTP/3 state path before execute_pipeline.
 inline fn h3_small_send_response(
     server:    server::HttpServer&,
     qep:       quic::QuicServerEndpoint&,
@@ -2298,6 +2398,9 @@ fn recycle_af_xdp_completions(xsk: net_internal::AfXdpSocket&) {
     }
 }
 
+// Defense(umem-leak): Returns desc.addr via af_xdp_fill_push on every drop, failed
+// decode/write, or failed af_xdp_tx_submit branch, and drains completed TX frames in
+// recycle_af_xdp_completions. Missing any return path permanently leaks UMEM frames.
 fn serve_h3_af_xdp(
     server:      server::HttpServer&,
     ep:          server::H3ServerEndpoint&,

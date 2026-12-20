@@ -139,31 +139,6 @@ static inline int wing_atomic_cas_i32(volatile int *p, int expected, int desired
 #endif
 }
 
-uint64_t wing_mulhi_u64(uint64_t a, uint64_t b) {
-#if defined(__SIZEOF_INT128__)
-    return (uint64_t)(((unsigned __int128)a * (unsigned __int128)b) >> 64);
-#elif defined(_MSC_VER) && defined(_M_X64)
-    return __umulh(a, b);
-#else
-    uint64_t a_lo = (uint32_t)a, a_hi = a >> 32;
-    uint64_t b_lo = (uint32_t)b, b_hi = b >> 32;
-    uint64_t p0 = a_lo * b_lo;
-    uint64_t p1 = a_lo * b_hi;
-    uint64_t p2 = a_hi * b_lo;
-    uint64_t p3 = a_hi * b_hi;
-    uint64_t cy = ((p0 >> 32) + (uint32_t)p1 + (uint32_t)p2) >> 32;
-    return p3 + (p1 >> 32) + (p2 >> 32) + cy;
-#endif
-}
-
-// High-speed vectorized byte search using platform memchr (AVX2 / SSE2)
-int64_t wing_memchr(wing_bytes_ro slice, uint8_t b) {
-    if (!slice.data || slice.len <= 0) return -1;
-    const void *p = memchr(slice.data, b, (size_t)slice.len);
-    if (!p) return -1;
-    return (int64_t)((const uint8_t *)p - slice.data);
-}
-
 static inline void wing_zeroize_raw(void *ptr, size_t byte_len) {
     if (!ptr || byte_len == 0) return;
 #if defined(_MSC_VER)
@@ -182,78 +157,9 @@ static inline void wing_zeroize_raw(void *ptr, size_t byte_len) {
 #endif
 }
 
-// Cryptographically secure memory zeroization immune to dead-store elimination (DSE).
-void wing_secure_zeroize(wing_bytes_rw slice) {
-    if (!slice.data || slice.len <= 0) return;
-    wing_zeroize_raw(slice.data, (size_t)slice.len);
-}
-
-void wing_secure_zeroize_u16(wing_u16_rw slice) {
-    if (!slice.data || slice.len <= 0 || (uint64_t)slice.len > SIZE_MAX / sizeof(uint16_t)) return;
-    wing_zeroize_raw(slice.data, (size_t)slice.len * sizeof(uint16_t));
-}
-
-void wing_secure_zeroize_u32(wing_u32_rw slice) {
-    if (!slice.data || slice.len <= 0 || (uint64_t)slice.len > SIZE_MAX / sizeof(uint32_t)) return;
-    wing_zeroize_raw(slice.data, (size_t)slice.len * sizeof(uint32_t));
-}
-
-void wing_secure_zeroize_u64(wing_u64_rw slice) {
-    if (!slice.data || slice.len <= 0 || (uint64_t)slice.len > SIZE_MAX / sizeof(uint64_t)) return;
-    wing_zeroize_raw(slice.data, (size_t)slice.len * sizeof(uint64_t));
-}
-
-void wing_secure_zeroize_i32(wing_i32_rw slice) {
-    if (!slice.data || slice.len <= 0 || (uint64_t)slice.len > SIZE_MAX / sizeof(int32_t)) return;
-    wing_zeroize_raw(slice.data, (size_t)slice.len * sizeof(int32_t));
-}
-
-#if defined(__GNUC__) || defined(__clang__)
-#define WING_SIMD_NOINLINE __attribute__((noinline))
-#elif defined(_MSC_VER)
-#define WING_SIMD_NOINLINE __declspec(noinline)
-#else
-#define WING_SIMD_NOINLINE
-#endif
-
-// Compiler value barriers preventing -O2/-O3 from turning CT bitmasks into conditional branches.
-uint8_t wing_ct_barrier_u8(uint8_t v) {
-#if defined(__GNUC__) || defined(__clang__)
-    __asm__ __volatile__("" : "+r"(v));
-    return v;
-#else
-    volatile uint8_t tmp = v;
-    return tmp;
-#endif
-}
-
-uint32_t wing_ct_barrier_u32(uint32_t v) {
-#if defined(__GNUC__) || defined(__clang__)
-    __asm__ __volatile__("" : "+r"(v));
-    return v;
-#else
-    volatile uint32_t tmp = v;
-    return tmp;
-#endif
-}
-
-uint64_t wing_ct_barrier_u64(uint64_t v) {
-#if defined(__GNUC__) || defined(__clang__)
-    __asm__ __volatile__("" : "+r"(v));
-    return v;
-#else
-    volatile uint64_t tmp = v;
-    return tmp;
-#endif
-}
-
-// Constant-time byte copy (length-only branches, SIMD/ERMS accelerated via memmove)
-void wing_ct_copy_bytes(wing_bytes_rw dst, wing_bytes_ro src) {
-    if (!dst.data || !src.data) return;
-    int64_t len = dst.len < src.len ? dst.len : src.len;
-    if (len <= 0) return;
-    memmove(dst.data, src.data, (size_t)len);
-}
+// Defined in shim/core_base.c; forward-declared so shim/simd.c compiles standalone with -c.
+uint8_t wing_ct_barrier_u8(uint8_t v);
+uint64_t wing_ct_barrier_u64(uint64_t v);
 
 /* =========================================================================
  * SIMD Checksum Intrinsics: CRC-32 IEEE (x86 VPCLMUL/PCLMUL, ARM64 CRC32) &

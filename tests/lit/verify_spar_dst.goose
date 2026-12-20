@@ -1,0 +1,1003 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// Verification of wing_spar end-to-end DST harness across H2, ProxyBridge, and H1.
+// RUN: goose build -O2 -o %t.exe %s
+// RUN: %t.exe | %FileCheck %s
+// CHECK: SPAR_DST_S1_MUX_OK
+// CHECK: SPAR_DST_S2_SPLIT1_OK
+// CHECK: SPAR_DST_S3_JITTER_OK
+// CHECK: SPAR_DST_S4_SLOWLORIS_OK
+// CHECK: SPAR_DST_S5_RAPID_RESET_OK
+// CHECK: SPAR_DST_S6_SMUGGLE_CLTE_OK
+// CHECK: SPAR_DST_S7_H2_TRAILERS_OK
+// CHECK: SPAR_DST_S8_HPACK_SIZE_UPDATE_OK
+// CHECK: SPAR_DST_S9_MOLT_NEST_OK
+// CHECK: SPAR_DST_S9B_AUTH_HOST_OK
+// CHECK: SPAR_DST_S9C_H2_SEC_OK
+// CHECK: SPAR_DST_S9D_H1_1XX_OK
+// CHECK: SPAR_DST_S9E_HPACK_PROXY_OK
+// CHECK: SPAR_DST_S9F_PROXY_FLOW_RST_OK
+// CHECK: SPAR_DST_ALL_OK
+
+import std;
+import wing_spar from "../..";
+
+namespace spar = wing_spar;
+
+const DST_BASE_NS: u64 = 1000000000;
+
+fn copy_send_eff(eff: spar::Effect, dst: u8[:]) -> i64, bool {
+    var n: i64 = 0;
+    var ok = false;
+    match eff {
+        Send s => {
+            if s.data.len <= dst.len {
+                if s.data.len > 0 { dst[..s.data.len].copy_from(s.data); }
+                n = s.data.len;
+                ok = true;
+            }
+        },
+        _ => {},
+    };
+    return n, ok;
+}
+
+fn h2_pair_handshake(cli: spar::H2Conn&, srv: spar::H2Conn&, out: u8[:]) -> bool {
+    var c2s: u8[256] = [0; 256];
+    var s2c: u8[256] = [0; 256];
+    var ack: u8[32]  = [0; 32];
+    var c:   i64     = 0;
+    let c0, ok0 = copy_send_eff(
+        spar::h2_step(cli, spar::Input.Flush, c, out, DST_BASE_NS), c2s[..],
+    );
+    guard ok0 && c0 == 63 else { return false; }
+    let s0, oks0 = copy_send_eff(
+        spar::h2_step(srv, spar::Input.Bytes { data: c2s[..c0], eof: false }, c, out, DST_BASE_NS),
+        s2c[..],
+    );
+    guard oks0 && c == 24 && s0 == 39 else { return false; }
+    let s1, oks1 = copy_send_eff(
+        spar::h2_step(
+            srv, spar::Input.Bytes { data: c2s[24..c0], eof: false }, c, out, DST_BASE_NS,
+        ),
+        s2c[s0..],
+    );
+    guard oks1 && c == 39 && s1 == 9 else { return false; }
+    let a0, oka0 = copy_send_eff(
+        spar::h2_step(cli, spar::Input.Bytes { data: s2c[..48], eof: false }, c, out, DST_BASE_NS),
+        ack[..],
+    );
+    guard oka0 && c == 39 && a0 == 9 else { return false; }
+    let _ = spar::h2_step(
+        cli, spar::Input.Bytes { data: s2c[39..48], eof: false }, c, out, DST_BASE_NS,
+    );
+    guard c == 9 else { return false; }
+    let _ = spar::h2_step(
+        srv, spar::Input.Bytes { data: ack[..9], eof: false }, c, out, DST_BASE_NS,
+    );
+    return c == 9 && cli.preface == spar::H2PrefaceState.Ready &&
+        srv.preface == spar::H2PrefaceState.Ready;
+}
+
+fn header_matches(view: const spar::QuillView&, name: const u8[:], val: const u8[:]) -> bool {
+    for e in view.entries {
+        if spar::quill_name(view, e) == name && spar::quill_val(view, e) == val {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn is_headers_match(ev: spar::HttpEvent, sid: u32, name: const u8[:], val: const u8[:]) -> bool {
+    return match ev {
+        Headers h => h.stream_id == sid && (name.len == 0 || header_matches(h.head, name, val)),
+        _ => false,
+    };
+}
+
+fn is_trailers_match(ev: spar::HttpEvent, sid: u32, name: const u8[:], val: const u8[:]) -> bool {
+    return match ev {
+        Trailers tr => tr.stream_id == sid &&
+            (tr.trailers.msg_flags & spar::QUILL_MSG_IS_TRAILER) != 0 &&
+            tr.trailers.entries.len == 1 && header_matches(tr.trailers, name, val),
+        _ => false,
+    };
+}
+
+fn is_rst_proto_err(eff: spar::Effect, sid: u32) -> bool {
+    return match eff {
+        Send s => s.data.len == 13 &&
+            s.data[3] == spar::H2_FRAME_RST_STREAM &&
+            s.data[5] == 0 && s.data[6] == 0 && s.data[7] == 0 && s.data[8] == (sid as u8) &&
+            s.data[9] == 0 && s.data[10] == 0 && s.data[11] == 0 &&
+            s.data[12] == (spar::H2_ERR_PROTOCOL_ERROR as u8),
+        _ => false,
+    };
+}
+
+fn cli_encode_req(
+    cli:    spar::H2Conn&,
+    sid:    u32,
+    method: const u8[:],
+    path:   const u8[:],
+    end_s:  bool,
+    x_name: const u8[:],
+    x_val:  const u8[:],
+    wire:   u8[:],
+    out:    u8[:],
+) -> i64, bool {
+    var q = spar::Quill { .. };
+    var sc: u8[..16384] = [];
+    let _, ok_b = spar::tunnel_build_req(q, sc, method, path, "", false);
+    guard ok_b else { return 0, false; }
+    if x_name.len > 0 {
+        guard spar::tunnel_push_hdr(q, sc, x_name, x_val, true) else { return 0, false; }
+    }
+    let view = spar::quill_view(q, "", sc[..]);
+    var c: i64 = 0;
+    let eff = spar::h2_step(
+        cli, spar::Input.SendHead { stream_id: sid, view: view, end_stream: end_s }, c, out,
+        DST_BASE_NS,
+    );
+    return copy_send_eff(eff, wire);
+}
+
+fn srv_expect_headers(
+    srv:    spar::H2Conn&,
+    wire:   const u8[:],
+    sid:    u32,
+    x_name: const u8[:],
+    x_val:  const u8[:],
+    out:    u8[:],
+) -> bool {
+    var c: i64 = 0;
+    let eff = spar::h2_step(
+        srv, spar::Input.Bytes { data: wire, eof: false }, c, out, DST_BASE_NS,
+    );
+    let ok = match eff {
+        Deliver d => is_headers_match(d.ev, sid, x_name, x_val),
+        _ => false,
+    };
+    return ok && c == wire.len;
+}
+
+// Scenario 7: valid H2 request trailers deliver HttpEvent.Trailers; pseudo and disallowed
+// fields in trailers elicit RST_STREAM(PROTOCOL_ERROR).
+fn test_s7_h2_trailers() -> bool {
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv = spar::H2Conn { role: spar::Role.Server, .. };
+    var out:  u8[20480] = [0; 20480];
+    var wire: u8[256]   = [0; 256];
+    guard h2_pair_handshake(cli, srv, out[..]) else { return false; }
+
+    let n1, ok1 = cli_encode_req(cli, 1, "POST", "/t", false, "", "", wire[..], out[..]);
+    guard ok1 && srv_expect_headers(srv, wire[..n1], 1, "", "", out[..]) else { return false; }
+    var tq = spar::Quill { .. };
+    var tsc: u8[..16384] = [];
+    tq.msg_flags = spar::QUILL_MSG_IS_TRAILER;
+    guard spar::tunnel_push_hdr(tq, tsc, "x-checksum", "abc123", true) else { return false; }
+    let tv = spar::quill_view(tq, "", tsc[..]);
+    var c: i64 = 0;
+    let nt, okt = copy_send_eff(
+        spar::h2_step(
+            cli, spar::Input.SendHead { stream_id: 1, view: tv, end_stream: true }, c, out[..],
+            DST_BASE_NS,
+        ),
+        wire[..],
+    );
+    guard okt else { return false; }
+    let teff = spar::h2_step(
+        srv, spar::Input.Bytes { data: wire[..nt], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let tr_ok = match teff {
+        Deliver d => is_trailers_match(d.ev, 1, "x-checksum", "abc123"),
+        _ => false,
+    };
+    guard tr_ok && c == nt else { return false; }
+
+    let n3, ok3 = cli_encode_req(cli, 3, "POST", "/bad", false, "", "", wire[..], out[..]);
+    guard ok3 && srv_expect_headers(srv, wire[..n3], 3, "", "", out[..]) else { return false; }
+    let ok_h3 = spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_HEADERS,
+        spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS, 3,
+    );
+    guard ok_h3 else { return false; }
+    wire[9] = 0x88; // RFC 7541 Appendix A index 8 = :status: 200 (forbidden in trailers)
+    let e3 = spar::h2_step(
+        srv, spar::Input.Bytes { data: wire[..10], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    guard c == 10 && is_rst_proto_err(e3, 3) else { return false; }
+
+    let n5, ok5 = cli_encode_req(cli, 5, "POST", "/cl", false, "", "", wire[..], out[..]);
+    guard ok5 && srv_expect_headers(srv, wire[..n5], 5, "", "", out[..]) else { return false; }
+    let ok_h5 = spar::h2_write_frame_hdr(
+        wire[..], 0, 4, spar::H2_FRAME_HEADERS,
+        spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS, 5,
+    );
+    guard ok_h5 else { return false; }
+    wire[9] = 0x0F;
+    wire[10] = 0x0D;
+    wire[11] = 0x01;
+    wire[12] = '0'; // literal without indexing: content-length (index 28) = "0"
+    let e5 = spar::h2_step(
+        srv, spar::Input.Bytes { data: wire[..13], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    return c == 13 && is_rst_proto_err(e5, 5);
+}
+
+// Scenario 8: SETTINGS_HEADER_TABLE_SIZE shrink emits RFC 7541 001xxxxx prefix on the next
+// encoded block, evicts oldest entry, clears the pending flag, and keeps enc/dec synced.
+fn test_s8_hpack_size_update() -> bool {
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv = spar::H2Conn { role: spar::Role.Server, .. };
+    var out:  u8[20480] = [0; 20480];
+    var wire: u8[256]   = [0; 256];
+    guard h2_pair_handshake(cli, srv, out[..]) else { return false; }
+
+    let n1, ok1 = cli_encode_req(
+        cli, 1, "GET", "/one", true, "x-custom", "alpha-value-1", wire[..], out[..],
+    );
+    guard ok1 && srv_expect_headers(srv, wire[..n1], 1, "x-custom", "alpha-value-1", out[..]) else {
+        return false;
+    }
+    guard cli.hpack_enc.count == 2 && srv.hpack_dec.count == 2 &&
+        cli.hpack_enc.used_bytes == 105 && srv.hpack_dec.used_bytes == 105 else {
+        return false;
+    }
+
+    let ok_s = spar::h2_write_frame_hdr(
+        wire[..], 0, 6, spar::H2_FRAME_SETTINGS, spar::H2_FLAG_NONE, 0,
+    ) && spar::h2_write_setting(wire[..], 9, spar::H2_SET_HEADER_TABLE_SIZE, 64);
+    guard ok_s else { return false; }
+    var c: i64 = 0;
+    let seff = spar::h2_step(
+        cli, spar::Input.Bytes { data: wire[..15], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let acked = match seff {
+        Send s => s.data.len == 9 && s.data[3] == spar::H2_FRAME_SETTINGS &&
+            s.data[4] == spar::H2_FLAG_ACK,
+        _ => false,
+    };
+    guard acked && c == 15 && cli.hpack_enc.size_upd_pend &&
+        cli.hpack_enc.max_allowed == 64 && cli.hpack_enc.current_max == 64 &&
+        cli.hpack_enc.min_pending == 64 &&
+        cli.hpack_enc.count == 1 && cli.hpack_enc.used_bytes == 53 else {
+        return false;
+    }
+
+    let n3, ok3 = cli_encode_req(
+        cli, 3, "GET", "/two", true, "x-custom", "alpha-value-1", wire[..], out[..],
+    );
+    // RFC 7541 Section 6.3: 5-bit prefixed 64 encodes as [0x3F, 0x21] (00111111, 00100001).
+    guard ok3 && n3 >= 11 && wire[9] == 0x3F && wire[10] == 0x21 &&
+        !cli.hpack_enc.size_upd_pend else {
+        return false;
+    }
+    guard srv_expect_headers(srv, wire[..n3], 3, "x-custom", "alpha-value-1", out[..]) else {
+        return false;
+    }
+    guard srv.hpack_dec.current_max == 64 && srv.hpack_dec.count == 1 &&
+        srv.hpack_dec.used_bytes == 53 && cli.hpack_enc.count == 1 &&
+        cli.hpack_enc.used_bytes == 53 else {
+        return false;
+    }
+
+    let n5, ok5 = cli_encode_req(cli, 5, "GET", "/three", true, "", "", wire[..], out[..]);
+    guard ok5 && n5 >= 10 && (wire[9] & 0xE0) != 0x20 else { return false; }
+    return srv_expect_headers(srv, wire[..n5], 5, "", "", out[..]);
+}
+
+// Scenario 9: Molt quarantine drain gate, Nest generational ABA rejection, and Airbrake bounds.
+fn test_s9_molt_nest_airbrake() -> bool {
+    var slots = [spar::NestSlot<i64> { .. }; 2];
+    let h0, ok0 = spar::nest_acquire(slots[..], 11);
+    let h1, ok1 = spar::nest_acquire(slots[..], 22);
+    let _, ok_full = spar::nest_acquire(slots[..], 33);
+    guard ok0 && ok1 && !ok_full && h0.slot_idx == 0 && h0.generation == 1 &&
+          h1.slot_idx == 1 && h1.generation == 1 else { return false; }
+    guard spar::nest_lookup(slots[..], h0) == 0 && slots[0].value == 11 else { return false; }
+    guard spar::nest_begin_op(slots[..], h0) && spar::nest_begin_op(slots[..], h0) else {
+        return false;
+    }
+    guard !spar::nest_reclaim(slots[..], h0) else { return false; }
+    guard spar::nest_begin_drain(slots[..], h0) && !spar::nest_begin_drain(slots[..], h0) else {
+        return false;
+    }
+    guard slots[0].molt.phase == spar::MoltPhase.Draining &&
+          spar::nest_lookup(slots[..], h0) == -1 &&
+          !spar::nest_begin_op(slots[..], h0) &&
+          !spar::nest_reclaim(slots[..], h0) else { return false; }
+    guard spar::nest_finish_op(slots[..], h0) && !spar::molt_can_reclaim(slots[0].molt) &&
+          !spar::nest_reclaim(slots[..], h0) else { return false; }
+    guard spar::nest_finish_op(slots[..], h0) && spar::molt_can_reclaim(slots[0].molt) &&
+          !spar::nest_finish_op(slots[..], h0) else { return false; }
+    guard spar::nest_reclaim(slots[..], h0) && !spar::nest_reclaim(slots[..], h0) &&
+          slots[0].value == 0 else { return false; }
+    let h0_new, ok_rn = spar::nest_acquire(slots[..], 99);
+    guard ok_rn && h0_new.slot_idx == 0 && h0_new.generation == 2 else { return false; }
+    guard spar::nest_lookup(slots[..], h0) == -1 && !spar::nest_begin_op(slots[..], h0) &&
+          !spar::nest_begin_drain(slots[..], h0) && !spar::nest_finish_op(slots[..], h0) &&
+          !spar::nest_reclaim(slots[..], h0) else { return false; }
+    guard spar::nest_lookup(slots[..], h0_new) == 0 && slots[0].value == 99 else { return false; }
+    guard spar::nest_begin_drain(slots[..], h1) && spar::molt_can_reclaim(slots[1].molt) &&
+          spar::nest_reclaim(slots[..], h1) else { return false; }
+    let gen_max: u64 = 0xFFFFFFFFFFFFFFFF;
+    guard spar::molt_next_gen(gen_max) == 1 else { return false; }
+
+    var ab = spar::Airbrake { .. };
+    let dl = spar::airbrake_arm_header(ab, DST_BASE_NS, spar::AIRBRAKE_HEADER_TIMEOUT_NS);
+    guard !spar::airbrake_header_expired(ab, dl - 1) &&
+          spar::airbrake_header_expired(ab, dl) else { return false; }
+    for _ in spar::AIRBRAKE_MAX_CONT_FRAMES as i64 {
+        guard spar::airbrake_note_cont(ab) else { return false; }
+    }
+    guard !spar::airbrake_note_cont(ab) else { return false; }
+    spar::airbrake_reset(ab);
+    for _ in spar::AIRBRAKE_MAX_RST_PER_SEC as i64 {
+        guard spar::airbrake_check_reset(ab, DST_BASE_NS) else { return false; }
+    }
+    guard !spar::airbrake_check_reset(ab, DST_BASE_NS) else { return false; }
+    return spar::airbrake_check_reset(ab, DST_BASE_NS + spar::AIRBRAKE_RST_WINDOW_NS);
+}
+
+fn push_raw_quill(
+    q:    spar::Quill&,
+    sc:   u8[..16384]&,
+    name: const u8[:],
+    val:  const u8[:],
+    id:   spar::KnownId,
+) -> bool {
+    guard q.entries.len < q.entries.cap else { return false; }
+    let n_off, n_len, ok_n = spar::quill_scratch_append(sc, name);
+    guard ok_n else { return false; }
+    let v_off, v_len, ok_v = spar::quill_scratch_append(sc, val);
+    guard ok_v else { return false; }
+    let slot = spar::known_id_slot(id);
+    q.entries.push(spar::QuillEntry {
+        name_off: n_off,
+        name_len: n_len,
+        val_off:  v_off,
+        val_len:  v_len,
+        name_id:  slot,
+        src_kind: spar::QUILL_SRC_SCRATCH,
+        ..
+    });
+    if slot < 38 { q.known_mask |= (1 as u64) << slot; }
+    return true;
+}
+
+fn push_sc_quill_err(
+    q:     spar::Quill&,
+    sc:    u8[..16384]&,
+    name:  const u8[:],
+    val:   const u8[:],
+    is_h2: bool,
+) -> spar::ProtoError {
+    let saved_sc = sc.len;
+    let n_off, n_len, ok_n = spar::quill_scratch_append(sc, name);
+    guard ok_n else { return spar::ProtoError.HeadersTooLarge; }
+    let v_off, v_len, ok_v = spar::quill_scratch_append(sc, val);
+    guard ok_v else { sc.resize(saved_sc); return spar::ProtoError.HeadersTooLarge; }
+    let e = spar::QuillEntry {
+        name_off: n_off,
+        name_len: n_len,
+        val_off:  v_off,
+        val_len:  v_len,
+        src_kind: spar::QUILL_SRC_SCRATCH,
+        ..
+    };
+    let err = spar::quill_push_validated(q, e, name, val, is_h2, sc[..]);
+    if err != spar::ProtoError.None { sc.resize(saved_sc); }
+    return err;
+}
+
+// Scenario 9b: RFC 9113 Section 8.3.1 :authority and Host syntax and equality enforcement.
+fn test_s9b_authority_host() -> bool {
+    var q = spar::Quill { .. };
+    var sc: u8[..16384] = [];
+    let _, ok_m = spar::tunnel_build_req(q, sc, "GET", "/", "", false);
+    guard ok_m && spar::tunnel_push_hdr(q, sc, "host", "SPAR.LOCAL", true) else { return false; }
+    let ok_view = spar::quill_view(q, "", sc[..]);
+    guard spar::proxy_check_fwd_headers(ok_view, true) == spar::ProtoError.None else {
+        return false;
+    }
+    spar::quill_reset(q, sc);
+    let _, ok_b = spar::tunnel_build_req(q, sc, "GET", "/", "", false);
+    guard ok_b else { return false; }
+    let len_before = q.entries.len;
+    let pe = spar::ProtoError.ProtocolError;
+    guard push_sc_quill_err(q, sc, "host", "evil.local", true) == pe &&
+          q.entries.len == len_before else { return false; }
+    guard push_sc_quill_err(q, sc, "host", "", true) == pe &&
+          push_sc_quill_err(q, sc, "host", "a b", true) == pe &&
+          push_sc_quill_err(q, sc, "host", "a/x", true) == pe &&
+          push_sc_quill_err(q, sc, "host", "u@a", true) == pe &&
+          push_sc_quill_err(q, sc, "Host", "a/b", false) == spar::ProtoError.InvalidHeader &&
+          push_sc_quill_err(q, sc, "Host", "", false) == spar::ProtoError.InvalidHeader else {
+        return false;
+    }
+    spar::quill_reset(q, sc);
+    guard push_sc_quill_err(q, sc, ":authority", "", true) == pe &&
+          push_sc_quill_err(q, sc, ":authority", "a b", true) == pe &&
+          push_sc_quill_err(q, sc, ":authority", "a,b", true) == pe &&
+          push_sc_quill_err(q, sc, ":authority", "u@a", true) == pe else {
+        return false;
+    }
+    spar::quill_reset(q, sc);
+    guard push_raw_quill(q, sc, ":method", "GET", spar::KnownId.Method) &&
+          push_raw_quill(q, sc, ":authority", "Spar.Local", spar::KnownId.Authority) &&
+          push_raw_quill(q, sc, "host", "evil.local", spar::KnownId.Host) else { return false; }
+    let qv_mismatch = spar::quill_view(q, "", sc[..]);
+    guard spar::proxy_check_fwd_headers(qv_mismatch, true) == pe else {
+        return false;
+    }
+    spar::quill_reset(q, sc);
+    guard push_raw_quill(q, sc, ":method", "GET", spar::KnownId.Method) &&
+          push_raw_quill(q, sc, ":authority", "a/bad", spar::KnownId.Authority) else {
+        return false;
+    }
+    let qv_bad_auth = spar::quill_view(q, "", sc[..]);
+    guard spar::proxy_check_fwd_headers(qv_bad_auth, true) == pe else {
+        return false;
+    }
+    spar::quill_reset(q, sc);
+    guard push_raw_quill(q, sc, ":method", "GET", spar::KnownId.Method) &&
+          push_raw_quill(q, sc, ":path", "/", spar::KnownId.Path) &&
+          push_raw_quill(q, sc, "host", "a b", spar::KnownId.Host) else { return false; }
+    let qv_bad_host = spar::quill_view(q, "", sc[..]);
+    return spar::proxy_check_fwd_headers(qv_bad_host, true) == pe;
+}
+
+fn is_goaway_proto_err(eff: spar::Effect, conn: const spar::H2Conn&) -> bool {
+    let sent_ok = match eff {
+        Send s => s.data.len == 17 &&
+            s.data[3] == spar::H2_FRAME_GOAWAY &&
+            s.data[5] == 0 && s.data[6] == 0 && s.data[7] == 0 && s.data[8] == 0 &&
+            s.data[13] == 0 && s.data[14] == 0 && s.data[15] == 0 &&
+            s.data[16] == (spar::H2_ERR_PROTOCOL_ERROR as u8),
+        _ => false,
+    };
+    return sent_ok && conn.pending_close == spar::ProtoError.ProtocolError &&
+        conn.pending_wire_code == spar::H2_ERR_PROTOCOL_ERROR;
+}
+
+fn test_s9c_cont_and_trailer_alerts(out: u8[:]) -> bool {
+    var wire: u8[256] = [0; 256];
+    var c:    i64     = 0;
+
+    // #687: unsolicited CONTINUATION (with or without END_HEADERS) fails conn with GOAWAY.
+    var cli1 = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv1 = spar::H2Conn { role: spar::Role.Server, .. };
+    guard h2_pair_handshake(cli1, srv1, out) else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_CONTINUATION, spar::H2_FLAG_END_HEADERS, 0,
+    ) else { return false; }
+    wire[9] = 0x82;
+    let e_u0 = spar::h2_step(
+        srv1, spar::Input.Bytes { data: wire[..10], eof: false }, c, out, DST_BASE_NS,
+    );
+    guard is_goaway_proto_err(e_u0, srv1) && srv1.hdr_accum.len == 0 else { return false; }
+
+    var cli2 = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv2 = spar::H2Conn { role: spar::Role.Server, .. };
+    guard h2_pair_handshake(cli2, srv2, out) else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_CONTINUATION, spar::H2_FLAG_NONE, 1,
+    ) else { return false; }
+    wire[9] = 0x82;
+    let e_u1 = spar::h2_step(
+        srv2, spar::Input.Bytes { data: wire[..10], eof: false }, c, out, DST_BASE_NS,
+    );
+    guard is_goaway_proto_err(e_u1, srv2) && srv2.hdr_accum.len == 0 else { return false; }
+
+    // #687: valid HEADERS + CONTINUATION clears hdr_accum after completion.
+    var cli3 = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv3 = spar::H2Conn { role: spar::Role.Server, .. };
+    guard h2_pair_handshake(cli3, srv3, out) else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 2, spar::H2_FRAME_HEADERS, spar::H2_FLAG_END_STREAM, 1,
+    ) else { return false; }
+    wire[9] = 0x82;
+    wire[10] = 0x86;
+    let _ = spar::h2_step(
+        srv3, spar::Input.Bytes { data: wire[..11], eof: false }, c, out, DST_BASE_NS,
+    );
+    guard c == 11 && srv3.cont_stream_id == 1 && srv3.hdr_accum.len == 2 else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_CONTINUATION, spar::H2_FLAG_END_HEADERS, 1,
+    ) else { return false; }
+    wire[9] = 0x84;
+    let e_ok = spar::h2_step(
+        srv3, spar::Input.Bytes { data: wire[..10], eof: false }, c, out, DST_BASE_NS,
+    );
+    let delivered = match e_ok {
+        Deliver d => is_headers_match(d.ev, 1, "", ""),
+        _ => false,
+    };
+    guard delivered && c == 10 && srv3.hdr_accum.len == 0 else { return false; }
+
+    // #688: trailer HEADERS without END_STREAM fails conn with GOAWAY(PROTOCOL_ERROR).
+    let n3, ok3 = cli_encode_req(cli3, 3, "POST", "/tr", false, "", "", wire[..], out);
+    guard ok3 && srv_expect_headers(srv3, wire[..n3], 3, "", "", out) else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_HEADERS, spar::H2_FLAG_NONE, 3,
+    ) else { return false; }
+    wire[9] = 0x40;
+    let e_tr = spar::h2_step(
+        srv3, spar::Input.Bytes { data: wire[..10], eof: false }, c, out, DST_BASE_NS,
+    );
+    guard is_goaway_proto_err(e_tr, srv3) else { return false; }
+
+    var cli4 = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv4 = spar::H2Conn { role: spar::Role.Server, .. };
+    guard h2_pair_handshake(cli4, srv4, out) else { return false; }
+    let n4, ok4 = cli_encode_req(cli4, 1, "POST", "/tr2", false, "", "", wire[..], out);
+    guard ok4 && srv_expect_headers(srv4, wire[..n4], 1, "", "", out) else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_HEADERS, spar::H2_FLAG_END_HEADERS, 1,
+    ) else { return false; }
+    wire[9] = 0x40;
+    let e_tr2 = spar::h2_step(
+        srv4, spar::Input.Bytes { data: wire[..10], eof: false }, c, out, DST_BASE_NS,
+    );
+    return is_goaway_proto_err(e_tr2, srv4);
+}
+
+// Scenario 9c: Security regressions for #687 (CONTINUATION), #688 (trailers), #689 (pseudo roles).
+fn test_s9c_h2_security_alerts() -> bool {
+    var out:  u8[20480] = [0; 20480];
+    var wire: u8[256]   = [0; 256];
+    var c:    i64       = 0;
+    guard test_s9c_cont_and_trailer_alerts(out[..]) else { return false; }
+
+    // #689: Role.Server rejects :status: 200 in request HEADERS.
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv = spar::H2Conn { role: spar::Role.Server, .. };
+    guard h2_pair_handshake(cli, srv, out[..]) else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_HEADERS,
+        spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS, 1,
+    ) else { return false; }
+    wire[9] = 0x88; // :status: 200
+    let e_srv = spar::h2_step(
+        srv, spar::Input.Bytes { data: wire[..10], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    guard c == 10 && is_rst_proto_err(e_srv, 1) else { return false; }
+
+    // #689: Role.Client rejects request pseudo-headers (:method/:scheme/:path) in response.
+    let n1, ok1 = cli_encode_req(cli, 1, "GET", "/", true, "", "", wire[..], out[..]);
+    guard ok1 && n1 > 0 else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 3, spar::H2_FRAME_HEADERS,
+        spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS, 1,
+    ) else { return false; }
+    wire[9] = 0x82;
+    wire[10] = 0x86;
+    wire[11] = 0x84;
+    let e_cli_bad = spar::h2_step(
+        cli, spar::Input.Bytes { data: wire[..12], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    guard c == 12 && is_rst_proto_err(e_cli_bad, 1) else { return false; }
+
+    // #689: Role.Client accepts valid :status: 200 response HEADERS.
+    let n3, ok3 = cli_encode_req(cli, 3, "GET", "/", true, "", "", wire[..], out[..]);
+    guard ok3 && n3 > 0 else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_HEADERS,
+        spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS, 3,
+    ) else { return false; }
+    wire[9] = 0x88;
+    let e_cli_ok = spar::h2_step(
+        cli, spar::Input.Bytes { data: wire[..10], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let cli_ok = match e_cli_ok {
+        Deliver d => is_headers_match(d.ev, 3, ":status", "200"),
+        _ => false,
+    };
+    return c == 10 && cli_ok;
+}
+
+inline fn is_invalid_hdr_close(e: spar::Effect) -> bool {
+    return match e {
+        Close cl => cl.err == spar::ProtoError.InvalidHeader,
+        _ => false,
+    };
+}
+
+fn test_s9d_h1_interim_1xx() -> bool {
+    var c:   i64      = 0;
+    var out: u8[4096] = [0; 4096];
+    var h1 = spar::H1Conn { .. };
+    spar::h1_reset(h1, spar::Role.Client, true);
+    let seq = "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\nConnection: close\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let e1 = spar::h1_step(
+        h1, spar::Input.Bytes { data: seq, eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let ok1 = match e1 {
+        Deliver d => match d.ev {
+            Headers h => h.head.status_code == 103 && !h.end_stream,
+            _ => false,
+        },
+        _ => false,
+    };
+    guard ok1 && c > 0 && c < seq.len && h1.phase == spar::H1Phase.StartLine && h1.keep_alive else {
+        return false;
+    }
+    let off = c;
+    let e2 = spar::h1_step(
+        h1, spar::Input.Bytes { data: seq[off..], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let ok2 = match e2 {
+        Deliver d => match d.ev {
+            Headers h => h.head.status_code == 200 && !h.end_stream,
+            _ => false,
+        },
+        _ => false,
+    };
+    guard ok2 && c > 0 && off + c < seq.len else { return false; }
+    let off2 = off + c;
+    let e3 = spar::h1_step(
+        h1, spar::Input.Bytes { data: seq[off2..], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let ok3 = match e3 {
+        Deliver d => match d.ev {
+            Data b => b.chunk == "ok" && b.end_stream,
+            _ => false,
+        },
+        _ => false,
+    };
+    guard ok3 && c == 2 && h1.keep_alive else { return false; }
+
+    // Reject 101 and framed 1xx responses (CL or TE: chunked).
+    spar::h1_reset(h1, spar::Role.Client, true);
+    let bad101 = "HTTP/1.1 101 Switching Protocols\r\n\r\n";
+    let e101 = spar::h1_step(
+        h1, spar::Input.Bytes { data: bad101, eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let bad_cl = "HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n";
+    var h1b = spar::H1Conn { .. };
+    spar::h1_reset(h1b, spar::Role.Client, true);
+    let ecl = spar::h1_step(
+        h1b, spar::Input.Bytes { data: bad_cl, eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let bad_te = "HTTP/1.1 100 Continue\r\nTransfer-Encoding: chunked\r\n\r\n";
+    var h1c = spar::H1Conn { .. };
+    spar::h1_reset(h1c, spar::Role.Client, true);
+    let ete = spar::h1_step(
+        h1c, spar::Input.Bytes { data: bad_te, eof: false }, c, out[..], DST_BASE_NS,
+    );
+    guard is_invalid_hdr_close(e101) && is_invalid_hdr_close(ecl) && is_invalid_hdr_close(ete) else {
+        return false;
+    }
+
+    // ProxyBridge: 103 Early Hints must keep active_h2_stream=1 and resp_end_seen=false.
+    var p = spar::ProxyBridge { .. };
+    spar::proxy_reset(p);
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var req_wire: u8[2048] = [0; 2048];
+    var tx:       u8[4096] = [0; 4096];
+    let n_req, ok_req = cli_encode_req(cli, 1, "GET", "/", true, "", "", req_wire[..], tx[..]);
+    guard ok_req && n_req > 0 else { return false; }
+    var p_off: i64 = 0;
+    while p_off < n_req {
+        let _ = spar::proxy_step_client(p, req_wire[p_off..n_req], false, c, out[..], DST_BASE_NS);
+        guard c > 0 else { return false; }
+        p_off += c;
+    }
+    guard p.active_h2_stream == 1 && p.req_end_seen && !p.resp_end_seen else { return false; }
+    let r103 = "HTTP/1.0 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let res1 = spar::proxy_step_upstream(p, r103, false, c, out[..], DST_BASE_NS);
+    guard res1.status == spar::ProxyStepStatus.Progressed && c > 0 &&
+          p.active_h2_stream == 1 && !p.resp_end_seen && p.h1.keep_alive else { return false; }
+    let roff = c;
+    let res2 = spar::proxy_step_upstream(p, r103[roff..], false, c, out[..], DST_BASE_NS);
+    guard res2.status == spar::ProxyStepStatus.Progressed && c > 0 &&
+          p.active_h2_stream == 1 && !p.resp_end_seen else { return false; }
+    let roff2 = roff + c;
+    let res3 = spar::proxy_step_upstream(p, r103[roff2..], false, c, out[..], DST_BASE_NS);
+    return res3.status == spar::ProxyStepStatus.Progressed && c == 2 &&
+        p.active_h2_stream == 0 && !p.resp_end_seen;
+}
+
+fn check_hpack_rt(
+    enc_dt: spar::HpackDynTable&,
+    dec_dt: spar::HpackDynTable&,
+    q:      const spar::Quill&,
+    sc:     const u8[:],
+    wire:   u8[:],
+) -> bool {
+    let view = spar::quill_view(q, "", sc);
+    let n, e_err = spar::hpack_encode_block(enc_dt, view, spar::Role.Client, wire);
+    guard e_err == spar::ProtoError.None && n > 0 else { return false; }
+    var dq = spar::Quill { .. };
+    var dsc: u8[..16384] = [];
+    let d_err = spar::hpack_decode_block(
+        dec_dt, wire[..n], dq, dsc, 16384, spar::HpackBlockKind.Trailers,
+    );
+    guard d_err == spar::ProtoError.None && dq.entries.len == q.entries.len else { return false; }
+    let dview = spar::quill_view(dq, "", dsc[..]);
+    for i in q.entries.len {
+        let on = spar::quill_name(view, view.entries[i]);
+        let ov = spar::quill_val(view, view.entries[i]);
+        let dn = spar::quill_name(dview, dview.entries[i]);
+        let dv = spar::quill_val(dview, dview.entries[i]);
+        guard on == dn && ov == dv else { return false; }
+    }
+    return true;
+}
+
+fn test_s9e_hpack_intrablock_sync() -> bool {
+    var enc_dt = spar::HpackDynTable { .. };
+    var dec_dt = spar::HpackDynTable { .. };
+    var q = spar::Quill { .. };
+    var sc:   u8[..16384] = [];
+    var wire: u8[512]     = [0; 512];
+
+    // Shift + full-match + indexed-name-match inside a single block (#691).
+    q.msg_flags = spar::QUILL_MSG_IS_TRAILER;
+    guard spar::tunnel_push_hdr(q, sc, "x-old", "alpha", true) &&
+          spar::tunnel_push_hdr(q, sc, "x-mid", "beta", true) &&
+          check_hpack_rt(enc_dt, dec_dt, q, sc[..], wire[..]) else { return false; }
+    spar::quill_reset(q, sc);
+    q.msg_flags = spar::QUILL_MSG_IS_TRAILER;
+    guard spar::tunnel_push_hdr(q, sc, "x-first", "one", true) &&
+          spar::tunnel_push_hdr(q, sc, "x-mid", "beta", true) &&
+          spar::tunnel_push_hdr(q, sc, "x-old", "gamma", true) &&
+          check_hpack_rt(enc_dt, dec_dt, q, sc[..], wire[..]) else { return false; }
+    spar::quill_reset(q, sc);
+    q.msg_flags = spar::QUILL_MSG_IS_TRAILER;
+    guard spar::tunnel_push_hdr(q, sc, "x-old", "gamma", true) &&
+          spar::tunnel_push_hdr(q, sc, "x-first", "one", true) &&
+          spar::tunnel_push_hdr(q, sc, "x-mid", "beta", true) &&
+          spar::tunnel_push_hdr(q, sc, "x-old", "alpha", true) &&
+          check_hpack_rt(enc_dt, dec_dt, q, sc[..], wire[..]) else { return false; }
+
+    // OutputFull after an earlier 01xxxxxx insert must roll back dt and zeroize out.
+    let saved_cnt = enc_dt.count;
+    let saved_used = enc_dt.used_bytes;
+    let saved_wp = enc_dt.write_pos;
+    spar::quill_reset(q, sc);
+    q.msg_flags = spar::QUILL_MSG_IS_TRAILER;
+    guard spar::tunnel_push_hdr(q, sc, "x-fit", "1", true) &&
+          spar::tunnel_push_hdr(q, sc, "x-overflow", "0123456789abcdef", true) else {
+        return false;
+    }
+    let ov_view = spar::quill_view(q, "", sc[..]);
+    var tiny: u8[10] = [0xAA; 10];
+    let n_ov, e_ov = spar::hpack_encode_block(enc_dt, ov_view, spar::Role.Client, tiny[..]);
+    guard n_ov == 0 && e_ov == spar::ProtoError.OutputFull && enc_dt.count == saved_cnt &&
+          enc_dt.used_bytes == saved_used && enc_dt.write_pos == saved_wp &&
+          tiny[0] == 0 else { return false; }
+
+    // Eviction inside the same block: x-new evicts x-evict before x-evict repeats (#691).
+    var enc2 = spar::HpackDynTable { .. };
+    var dec2 = spar::HpackDynTable { .. };
+    spar::hpack_dyn_set_max(enc2, 96);
+    spar::quill_reset(q, sc);
+    q.msg_flags = spar::QUILL_MSG_IS_TRAILER;
+    guard spar::tunnel_push_hdr(q, sc, "x-evict", "1234567890", true) &&
+          check_hpack_rt(enc2, dec2, q, sc[..], wire[..]) else { return false; }
+    spar::quill_reset(q, sc);
+    q.msg_flags = spar::QUILL_MSG_IS_TRAILER;
+    guard spar::tunnel_push_hdr(q, sc, "x-new", "abcdefghijkl", true) &&
+          spar::tunnel_push_hdr(q, sc, "x-evict", "1234567890", true) &&
+          check_hpack_rt(enc2, dec2, q, sc[..], wire[..]) else { return false; }
+    spar::quill_reset(q, sc);
+    q.msg_flags = spar::QUILL_MSG_IS_TRAILER;
+    return spar::tunnel_push_hdr(q, sc, "x-evict", "1234567890", true) &&
+        check_hpack_rt(enc2, dec2, q, sc[..], wire[..]);
+}
+
+fn test_s9e_proxy_queue_overflow() -> bool {
+    var p = spar::ProxyBridge { .. };
+    spar::proxy_reset(p);
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var req_wire: u8[2048] = [0; 2048];
+    var tx:       u8[4096] = [0; 4096];
+    var out:      u8[4096] = [0; 4096];
+    var c:        i64      = 0;
+    let n1, ok1 = cli_encode_req(cli, 1, "POST", "/up", false, "", "", req_wire[..], tx[..]);
+    guard ok1 && n1 > 0 else { return false; }
+    var off: i64 = 0;
+    while off < n1 {
+        let _ = spar::proxy_step_client(p, req_wire[off..n1], false, c, out[..], DST_BASE_NS);
+        guard c > 0 else { return false; }
+        off += c;
+    }
+    guard p.active_h2_stream == 1 && !p.req_end_seen && !p.resp_end_seen else { return false; }
+
+    var frm: u8[12] = [0; 12];
+    frm[9] = 0x82;
+    frm[10] = 0x86;
+    frm[11] = 0x84;
+    for k in spar::PROXY_QUEUE_CAP {
+        let sid = (3 + k * 2) as u32;
+        guard spar::h2_write_frame_hdr(
+            frm[..], 0, 3, spar::H2_FRAME_HEADERS,
+            spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS, sid,
+        ) else { return false; }
+        let res = spar::proxy_step_client(p, frm[..], false, c, out[..], DST_BASE_NS);
+        guard res.status == spar::ProxyStepStatus.NeedBytes && res.tx_len == 0 &&
+              c == 0 && p.active_h2_stream == 1 && p.queue.len == k + 1 else {
+            return false;
+        }
+    }
+    // 17th non-active stream (35) must remain deferred and must not overwrite stream 1 (#692).
+    guard spar::h2_write_frame_hdr(
+        frm[..], 0, 3, spar::H2_FRAME_HEADERS,
+        spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS, 35,
+    ) else { return false; }
+    let r17 = spar::proxy_step_client(p, frm[..], false, c, out[..], DST_BASE_NS);
+    guard r17.status == spar::ProxyStepStatus.NeedBytes && r17.tx_len == 0 &&
+          c == 0 && p.active_h2_stream == 1 && p.queue.len == spar::PROXY_QUEUE_CAP else {
+        return false;
+    }
+    // Defense-in-depth: proxy_handle_h2_event refuses Headers while active_h2_stream != 0.
+    var q = spar::Quill { .. };
+    var sc: u8[..16384] = [];
+    let _, ok_q = spar::tunnel_build_req(q, sc, "GET", "/", "", false);
+    guard ok_q else { return false; }
+    let ev = spar::HttpEvent.Headers {
+        stream_id: 35, head: spar::quill_view(q, "", sc[..]), end_stream: true,
+    };
+    let r_def = spar::proxy_handle_h2_event(p, ev, out[..], DST_BASE_NS);
+    return r_def.status == spar::ProxyStepStatus.Closed &&
+        r_def.err == spar::ProtoError.ProtocolError && p.active_h2_stream == 1;
+}
+
+fn test_s9e_hpack_and_proxy_queue() -> bool {
+    return test_s9e_hpack_intrablock_sync() && test_s9e_proxy_queue_overflow();
+}
+
+fn test_s9f_proxy_flow_and_rst() -> bool {
+    var c:        i64      = 0;
+    var out:      u8[4096] = [0; 4096];
+    var tx:       u8[4096] = [0; 4096];
+    var req_wire: u8[2048] = [0; 2048];
+
+    // #694: H1 body larger than H2 send window must fragment/backpressure instead of aborting.
+    var p = spar::ProxyBridge { .. };
+    spar::proxy_reset(p);
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    let n_req, ok_req = cli_encode_req(cli, 1, "GET", "/big", true, "", "", req_wire[..], tx[..]);
+    guard ok_req && n_req > 0 else { return false; }
+    var off: i64 = 0;
+    while off < n_req {
+        let _ = spar::proxy_step_client(p, req_wire[off..n_req], false, c, out[..], DST_BASE_NS);
+        guard c > 0 else { return false; }
+        off += c;
+    }
+    guard p.active_h2_stream == 1 && p.req_end_seen && !p.resp_end_seen else { return false; }
+    p.h2.conn_send_win = 10;
+    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 25\r\n\r\nabcdefghijklmnopqrstuvwxy";
+    let rh = spar::proxy_step_upstream(p, resp, false, c, out[..], DST_BASE_NS);
+    guard rh.status == spar::ProxyStepStatus.Progressed && c > 0 && p.active_h2_stream == 1 else {
+        return false;
+    }
+    let b_off = c;
+    let r1 = spar::proxy_step_upstream(p, resp[b_off..], false, c, out[..], DST_BASE_NS);
+    guard r1.status == spar::ProxyStepStatus.Progressed && c == 10 && r1.tx_len == 19 &&
+          p.active_h2_stream == 1 && !p.resp_end_seen else { return false; }
+    let b_off2 = b_off + c;
+    let r_bp = spar::proxy_step_upstream(p, resp[b_off2..], false, c, out[..], DST_BASE_NS);
+    guard r_bp.status == spar::ProxyStepStatus.NeedBytes && c == 0 && r_bp.tx_len == 0 &&
+          p.active_h2_stream == 1 else { return false; }
+    p.h2.conn_send_win = 100;
+    let r2 = spar::proxy_step_upstream(p, resp[b_off2..], false, c, out[..], DST_BASE_NS);
+    guard r2.status == spar::ProxyStepStatus.Progressed && c == 15 && r2.tx_len == 24 &&
+          p.active_h2_stream == 0 else { return false; }
+
+    // #693: H2 auto RST_STREAM (WINDOW_UPDATE 0) releases active_h2_stream and resets H1.
+    var p2 = spar::ProxyBridge { .. };
+    spar::proxy_reset(p2);
+    var cli2 = spar::H2Conn { role: spar::Role.Client, .. };
+    let n2, ok2 = cli_encode_req(cli2, 1, "POST", "/up", false, "2", "", req_wire[..], tx[..]);
+    guard ok2 && n2 > 0 else { return false; }
+    off = 0;
+    while off < n2 {
+        let _ = spar::proxy_step_client(p2, req_wire[off..n2], false, c, out[..], DST_BASE_NS);
+        guard c > 0 else { return false; }
+        off += c;
+    }
+    guard p2.active_h2_stream == 1 && !p2.req_end_seen else { return false; }
+    var bad_wu: u8[13] = [0; 13];
+    let wu_n, wu_ok = spar::h2_write_u32_frame(bad_wu[..], 0, spar::H2_FRAME_WINDOW_UPDATE, 1, 0);
+    guard wu_ok && wu_n == 13 else { return false; }
+    let rr = spar::proxy_step_client(p2, bad_wu[..], false, c, out[..], DST_BASE_NS);
+    guard rr.status == spar::ProxyStepStatus.Progressed && rr.tx_len == 13 &&
+          p2.active_h2_stream == 0 && p2.upstream_reset && p2.h1.phase == spar::H1Phase.StartLine else {
+        return false;
+    }
+
+    // #695: ChunkSize -> ChunkData transition honors H2 send cap (including cap == 0).
+    var p3 = spar::ProxyBridge { .. };
+    spar::proxy_reset(p3);
+    var cli3 = spar::H2Conn { role: spar::Role.Client, .. };
+    let n3, ok3 = cli_encode_req(cli3, 1, "GET", "/chk", true, "", "", req_wire[..], tx[..]);
+    guard ok3 && n3 > 0 else { return false; }
+    off = 0;
+    while off < n3 {
+        let _ = spar::proxy_step_client(p3, req_wire[off..n3], false, c, out[..], DST_BASE_NS);
+        guard c > 0 else { return false; }
+        off += c;
+    }
+    let chk_resp = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n19\r\nabcdefghijklmnopqrstuvwxy\r\n0\r\n\r\n";
+    let rch = spar::proxy_step_upstream(p3, chk_resp, false, c, out[..], DST_BASE_NS);
+    guard rch.status == spar::ProxyStepStatus.Progressed && c > 0 && p3.active_h2_stream == 1 else {
+        return false;
+    }
+    var co = c;
+    p3.h2.conn_send_win = 0;
+    let rc0 = spar::proxy_step_upstream(p3, chk_resp[co..], false, c, out[..], DST_BASE_NS);
+    guard rc0.status == spar::ProxyStepStatus.NeedBytes && c == 4 && rc0.tx_len == 0 &&
+          p3.active_h2_stream == 1 && p3.h1.phase == spar::H1Phase.ChunkData else { return false; }
+    co += c;
+    p3.h2.conn_send_win = 10;
+    let rc1 = spar::proxy_step_upstream(p3, chk_resp[co..], false, c, out[..], DST_BASE_NS);
+    guard rc1.status == spar::ProxyStepStatus.Progressed && c == 10 && rc1.tx_len == 19 &&
+          p3.active_h2_stream == 1 else { return false; }
+    co += c;
+    p3.h2.conn_send_win = 100;
+    let rc2 = spar::proxy_step_upstream(p3, chk_resp[co..], false, c, out[..], DST_BASE_NS);
+    guard rc2.status == spar::ProxyStepStatus.Progressed && c == 15 && rc2.tx_len == 24 &&
+          p3.active_h2_stream == 1 else { return false; }
+    co += c;
+    let rc3 = spar::proxy_step_upstream(p3, chk_resp[co..], false, c, out[..], DST_BASE_NS);
+    guard rc3.status == spar::ProxyStepStatus.Progressed && p3.active_h2_stream == 0 else {
+        return false;
+    }
+
+    // #696: close-delimited body with eof=true must not truncate when capped by H2 send window.
+    var p4 = spar::ProxyBridge { .. };
+    spar::proxy_reset(p4);
+    var cli4 = spar::H2Conn { role: spar::Role.Client, .. };
+    let n4, ok4 = cli_encode_req(cli4, 1, "GET", "/eof", true, "", "", req_wire[..], tx[..]);
+    guard ok4 && n4 > 0 else { return false; }
+    off = 0;
+    while off < n4 {
+        let _ = spar::proxy_step_client(p4, req_wire[off..n4], false, c, out[..], DST_BASE_NS);
+        guard c > 0 else { return false; }
+        off += c;
+    }
+    p4.h2.conn_send_win = 10;
+    let eof_resp = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabcdefghijklmnopqrstuvwxy";
+    let reh = spar::proxy_step_upstream(p4, eof_resp, true, c, out[..], DST_BASE_NS);
+    guard reh.status == spar::ProxyStepStatus.Progressed && c > 0 && p4.active_h2_stream == 1 else {
+        return false;
+    }
+    var eo = c;
+    let re1 = spar::proxy_step_upstream(p4, eof_resp[eo..], true, c, out[..], DST_BASE_NS);
+    guard re1.status == spar::ProxyStepStatus.Progressed && c == 10 && re1.tx_len == 19 &&
+          p4.active_h2_stream == 1 && !p4.resp_end_seen && p4.h1.phase == spar::H1Phase.FixedBody else {
+        return false;
+    }
+    eo += c;
+    p4.h2.conn_send_win = 100;
+    let re2 = spar::proxy_step_upstream(p4, eof_resp[eo..], true, c, out[..], DST_BASE_NS);
+    return re2.status == spar::ProxyStepStatus.Progressed && c == 15 && re2.tx_len == 24 &&
+        p4.active_h2_stream == 0;
+}
+
+fn main() {
+    let ok = spar::run_spar_dst_suite(0x5A17C0FFEE123456);
+    assert(ok);
+    let ok7 = test_s7_h2_trailers();
+    if ok7 { print("SPAR_DST_S7_H2_TRAILERS_OK\n"); }
+    let ok8 = test_s8_hpack_size_update();
+    if ok8 { print("SPAR_DST_S8_HPACK_SIZE_UPDATE_OK\n"); }
+    let ok9 = test_s9_molt_nest_airbrake();
+    if ok9 { print("SPAR_DST_S9_MOLT_NEST_OK\n"); }
+    let ok9b = test_s9b_authority_host();
+    if ok9b { print("SPAR_DST_S9B_AUTH_HOST_OK\n"); }
+    let ok9c = test_s9c_h2_security_alerts();
+    if ok9c { print("SPAR_DST_S9C_H2_SEC_OK\n"); }
+    let ok9d = test_s9d_h1_interim_1xx();
+    if ok9d { print("SPAR_DST_S9D_H1_1XX_OK\n"); }
+    let ok9e = test_s9e_hpack_and_proxy_queue();
+    if ok9e { print("SPAR_DST_S9E_HPACK_PROXY_OK\n"); }
+    let ok9f = test_s9f_proxy_flow_and_rst();
+    if ok9f { print("SPAR_DST_S9F_PROXY_FLOW_RST_OK\n"); }
+    assert(ok7 && ok8 && ok9 && ok9b && ok9c && ok9d && ok9e && ok9f);
+    print("SPAR_DST_ALL_OK\n");
+}

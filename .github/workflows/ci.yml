@@ -229,12 +229,13 @@ jobs:
         run: |
           python tools/licensing.py --check
 
-      - name: Run ruff, static invariant linter, and README signature audit
+      - name: Run ruff, static invariant linter, README, RFC, and logbook checks
         run: |
           ruff check tools/ scripts/ .agents/
           python scripts/lint_invariants.py --strict-examples --check-dead-code
           python scripts/verify_readme_signatures.py
           python scripts/audit_rfc_citations.py
+          python scripts/gen_encyclopedia_docs.py --check
 
       - name: Set up Goose compiler
         uses: ./.github/actions/setup-goose
@@ -267,22 +268,22 @@ jobs:
         run: |
           clang-format --style=file:shim/.clang-format --dry-run --Werror shim/*.c
 
-      - name: Compile all 12 shims with gcc
+      - name: Compile all 14 shims with gcc
         run: |
           gcc -Wall -Wextra -Werror -c \
-            shim/af_xdp.c shim/dpdk.c shim/kqueue.c \
+            shim/af_xdp.c shim/core_base.c shim/dpdk.c shim/kqueue.c \
             shim/page_mem.c shim/page_ring.c shim/rio.c \
             shim/simd.c shim/smartnic.c shim/spsc.c shim/tcp.c \
-            shim/tls_backend.c shim/uring.c
+            shim/tls_backend.c shim/tls_lock.c shim/uring.c
           rm -f *.o
 
-      - name: Compile all 12 shims with clang
+      - name: Compile all 14 shims with clang
         run: |
           clang -Wall -Wextra -Werror -c \
-            shim/af_xdp.c shim/dpdk.c shim/kqueue.c \
+            shim/af_xdp.c shim/core_base.c shim/dpdk.c shim/kqueue.c \
             shim/page_mem.c shim/page_ring.c shim/rio.c \
             shim/simd.c shim/smartnic.c shim/spsc.c shim/tcp.c \
-            shim/tls_backend.c shim/uring.c
+            shim/tls_backend.c shim/tls_lock.c shim/uring.c
           rm -f *.o
 
   cross-platform:
@@ -587,18 +588,17 @@ jobs:
 
       - name: Run cryptographic and compression differential fuzzer
         run: |
-          git clone --depth 1 https://github.com/C2SP/wycheproof.git ../wycheproof || true
+          git clone --depth 1 https://github.com/C2SP/wycheproof.git ../wycheproof
           WP_DIR=""
           if [ -d "../wycheproof/testvectors_v1" ]; then
             WP_DIR="../wycheproof/testvectors_v1"
           elif [ -d "../wycheproof/testvectors" ]; then
             WP_DIR="../wycheproof/testvectors"
-          fi
-          if [ -n "$WP_DIR" ]; then
-            python scripts/diff_fuzz.py --wycheproof-dir "$WP_DIR"
           else
-            python scripts/diff_fuzz.py
+            echo "ERROR: Wycheproof testvectors directory not found in ../wycheproof" >&2
+            exit 1
           fi
+          python scripts/diff_fuzz.py --wycheproof-dir "$WP_DIR"
 
       - name: Run HTTP/1.1 anti-smuggling differential oracle
         run: |

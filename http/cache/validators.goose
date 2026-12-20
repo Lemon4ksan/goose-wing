@@ -24,7 +24,6 @@ struct EntityTag {
     valid:   bool      = false,
 }
 
-// Constructs a zero-initialized invalid EntityTag.
 // Parses an ETag header value into an EntityTag struct (RFC 9110 §8.8.3).
 // Handles case-sensitive "W/" weak prefix and strips enclosing double quotes.
 //

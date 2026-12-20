@@ -150,13 +150,18 @@ Keys accept `_windows`, `_linux`, and `_macos` suffixes. Then:
 
 ```goose
 extern fn impl_sum(a: i32, b: i32) -> i32;
+extern fn cube_root(x: f64) -> f64 = "cbrt";  // bind a different C symbol name
 ```
 
 A package's sidecar may instead name `cmake_target`, `c_headers`, or
 `main_thread_only = true;`.
 
-`extern "name" { ... }` loads functions from a shared library by name at
-program start; no C is compiled.
+`extern "name" { ... }` is separate from postfix `= "sym"`: it loads functions
+from a shared library by name at program start, with no C compiled.
+
+In `goose-wing`, CI pins `aardappel/goose v2026.5`
+(`.github/actions/setup-goose/action.yml`), while remote `laptop` runs
+`v2026.6-56-g5050acc1`; stick to `v2026.5` syntax and flags.
 
 ## Environment
 

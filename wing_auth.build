@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Standalone Auth engine build sidecar.
-c_sources_windows = ["shim/simd.c", "shim/tcp.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c"];
-c_sources_linux = ["shim/simd.c", "shim/tcp.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c"];
-c_sources_macos = ["shim/simd.c", "shim/tcp.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c"];
+c_sources_windows = ["shim/core_base.c", "shim/simd.c", "shim/tls_lock.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c"];
+c_sources_linux = ["shim/core_base.c", "shim/simd.c", "shim/tls_lock.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c"];
+c_sources_macos = ["shim/core_base.c", "shim/simd.c", "shim/tls_lock.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c"];
 c_libs_windows = ["ws2_32", "mswsock"];
 c_libs_linux = ["pthread"];
 c_flags_cc_windows = ["-mstackrealign"];

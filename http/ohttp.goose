@@ -75,8 +75,6 @@ fn ohttp_strike_register_init(ttl_sec: i64 = 300) -> OhttpStrikeRegister {
     return reg;
 }
 
-// ---- shared helpers ---------------------------------------------------------
-
 // ---- key configuration parsing (RFC 9458 Sections 3.1-3.2) ------------------
 
 // Parses one key configuration: Key Identifier (8), KEM ID (16), Public Key

@@ -160,7 +160,6 @@ fn apply_directive(name: const u8[:], val: const u8[:], cc: http::CacheControl&,
 
 // ---- http/cache/engine.goose internal helpers ----
 
-// Constructs an empty, uninitialized CachedEntry.
 // Computes FNV-1a hash of a byte slice for fast URL pre-matching.
 fn hash_fnv1a(s: const u8[:]) -> u32 {
     var h: u32 = 2166136261;
@@ -855,7 +854,6 @@ fn read_next_etag_token(s: const u8[:], cursor: i64&) -> const u8[:] {
     return tag;
 }
 
-// Constructs a zero-initialized VarySnapshot.
 // Checks if field_name already exists in recorded vary items.
 fn has_vary_field(items: const http::VaryItem[..16]&, field_name: const u8[:]) -> bool {
     for &item in items {

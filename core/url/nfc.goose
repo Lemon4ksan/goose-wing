@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Unicode NFC normalization and UTS #46 multi-scalar case-folding helpers for IDNA.
+//
+// ============================================================================
+//  Embedded Unicode data tables (lines 24..795; sorted for binary search):
+//    UTS46_MULTI_MAPS (17), UNICODE_CCC_TABLE (922), UNICODE_NFD_TABLE (2061),
+//    UNICODE_NFC_TABLE (941), plus algorithmic Hangul constants (0xAC00..0xD7A3)
+//  Pipeline (lines 797..974):
+//    cps -> push_nfd_iterative (stack 16, cap 64 steps) -> canonical_order_nfd
+//        -> binary-search/Hangul composition -> out (u32[..256])
+// ============================================================================
 namespace wing_core;
 
 import std;

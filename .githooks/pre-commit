@@ -146,7 +146,13 @@ fi
         done
 
         if [ -n "$GATE_FILES" ]; then
-            if ! $LIT_BIN gate $GATE_FILES 25 >/dev/null 2>&1; then
+            if [ -f "$BASELINE_FILE" ]; then
+                if ! $LIT_BIN gate $GATE_FILES 25 --baseline "$BASELINE_FILE" >/dev/null 2>&1; then
+                    $LIT_BIN gate $GATE_FILES 25 --baseline "$BASELINE_FILE"
+                    echo "[pre-commit] GATE REJECTED: staged files exceed G-CRAP ceiling or contain bounds safety violations."
+                    exit 1
+                fi
+            elif ! $LIT_BIN gate $GATE_FILES 25 >/dev/null 2>&1; then
                 $LIT_BIN gate $GATE_FILES 25
                 echo "[pre-commit] GATE REJECTED: staged files exceed G-CRAP ceiling or contain bounds safety violations."
                 exit 1

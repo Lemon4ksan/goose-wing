@@ -33,10 +33,12 @@
   cookies, JSON tokens, and multipart boundaries executes with zero heap
   allocations.
 - Bounded inline buffers: Variable-length strings and structures employ
-  compile-time sized arrays (e.g. `u8[..2048]`, `HeaderMap` with 64 static slots
-  and 64 dynamic entries). If an incoming protocol element exceeds its budget,
-  the parser fails closed and terminates the connection, so memory use stays
-  bounded.
+  compile-time sized arrays (e.g. `u8[..2048]`, `HeaderMap` with
+  `entries: HeaderEntry[..128]`, `raw_buf: u8[..8192]`, `inline_slots: u8[64]`,
+  a 256-bit SipHash-1-3 Bloom filter `u64[4]`, and `OverflowArena` spilling up
+  to 512 entries and 65,535 bytes). If an incoming protocol element exceeds its
+  budget, the parser fails closed and terminates the connection, so memory use
+  stays bounded.
 - Slice views over flat memory: Headers, URLs, and token streams are slice views
   (`const u8[:]`) referencing underlying slab memory or continuous flat buffers
   without cloning.
@@ -67,7 +69,7 @@ and `net/poller.goose`.
    - Pre-allocated, page-locked virtual memory buffers (`RioBufferDescriptor`)
      eliminate page faults and double-buffering.
    - Dedicated completion queues (`RIO_CQ`) with non-blocking dequeue
-     (`wing_rio_dequeue_completion`).
+     (`wing_rio_dequeue_slice` in `shim/rio.c`).
 2. Linux `io_uring`:
    - Kernel 6.1+ interface utilizing direct submission and completion queues
      (`io_uring_setup`, `io_uring_enter`).
@@ -89,12 +91,14 @@ and `net/poller.goose`.
 
 ### 2.2 Poller and EventLoop
 
-- Socket registration table: Fixed 64-slot table (`SocketRegistration[..64]`)
-  managing read/write interests (`PollInterest.Read`, `Write`, `ReadWrite`) and
-  triggering models (`PollTrigger.Level`, `Edge`).
+- Socket registration table: Fixed 512-slot table (`SocketRegistration[..512]`,
+  `POLLER_MAX_REGISTRATIONS = 512` in `net/poller.goose`) managing read/write
+  interests (`PollInterest.Read`, `Write`, `ReadWrite`) and triggering models
+  (`PollTrigger.Level`, `Edge`).
 - High-resolution timer wheels: Stack-allocated timer table
-  (`PollerTimer[..32]`) supporting one-shot and recurring periodic timers with
-  sub-millisecond precision.
+  (`PollerTimer[..64]`, `POLLER_MAX_TIMERS = 64` in `net/poller.goose`)
+  supporting one-shot and recurring periodic timers with sub-millisecond
+  precision.
 - Connection buffering: Integrated 4 KB ring buffers (`RingBuffer`) per
   connection, enabling non-blocking zero-copy reads, buffered writes, and
   single-pass pipeline flushes.
@@ -160,10 +164,12 @@ and `net/poller.goose`.
 
 ### 4.1 Flat-buffer `HeaderMap` (`http/headers.goose`)
 
-- Flat buffer: Stores raw header text in a flat 8 KB continuous buffer with
-  `\0\0` termination (Chromium `raw_headers_` pattern) accompanied by 64 compact
-  16-byte `HeaderEntry` descriptor records. `Request.headers` and
-  `Response.headers` embed `HeaderMap` directly.
+- Flat buffer: Stores raw header text in a flat 8 KB continuous buffer
+  (`raw_buf: u8[..8192]`) with `\0\0` termination (Chromium `raw_headers_`
+  pattern) accompanied by 128 compact 16-byte `HeaderEntry` descriptor records
+  (`entries: HeaderEntry[..128]`), a 256-bit SipHash-1-3 Bloom filter
+  (`u64[4]`), and `OverflowArena` spilling up to 512 entries and 65,535 bytes.
+  `Request.headers` and `Response.headers` embed `HeaderMap` directly.
 - In-place compaction: `insert_header` overwrites shorter or equal values in
   place and compacts trailing bytes via `compact_tail_after` without temporary
   stack buffers; `remove_header` shifts trailing `raw_buf` bytes and updates
@@ -176,8 +182,9 @@ and `net/poller.goose`.
   `Host` contains only `uri-host [ ":" port ]`. Rejects values containing `/`,
   `?`, `#`, or `@` with `HeaderParseError.InvalidHeaderValue`. Rejects duplicate
   `Host` headers with `HeaderParseError.InvalidHeaderName`.
-- Vectorized SWAR tokenizer: 64-bit SIMD Within A Register algorithms
-  (`swar_has_zero_byte`, `swar_has_byte`, `swar_has_ctl_or_del`) accelerate
+- Vectorized SWAR tokenizer: 64-bit SIMD Within A Register algorithms in
+  `core/math/bits.goose` (`swar_has_zero_byte`, `swar_has_byte`,
+  `swar_has_ctl_or_del`), called from `http/headers/lexical.goose`, accelerate
   delimiter and control character validation.
 - Chromium 304 cache merging: In-place replacement of cached headers on HTTP 304
   Not Modified responses.
@@ -205,7 +212,7 @@ and `net/poller.goose`.
     `ChunkDataCrlf`, `Trailers`, `Complete`, `Error`) that accepts input split
     into pieces as small as 1 byte.
 
-### 4.5 RFC 9530 Digest Fields (`http/digest_fields.goose`)
+### 4.3 RFC 9530 Digest Fields (`http/digest_fields.goose`)
 
 - Modern replacement for obsolete RFC 3230 `Digest` headers (`Content-Digest`
   and `Repr-Digest`).
@@ -217,7 +224,7 @@ and `net/poller.goose`.
 - Constant-time hash verification via `core::ct_eq_bytes` to prevent timing side
   channels.
 
-### 4.6 RFC 9213 Targeted HTTP Cache-Control (`http/cache/cache_control.goose`)
+### 4.4 RFC 9213 Targeted HTTP Cache-Control (`http/cache/cache_control.goose`)
 
 - Zero-allocation parsing and precedence resolution for targeted intermediary
   cache headers.
@@ -226,7 +233,7 @@ and `net/poller.goose`.
 - Allows CDN edges and reverse proxies to apply specific cache lifetimes without
   mutating end-user browser caching directives.
 
-### 4.7 RFC 9116 Vulnerability Disclosure (`http/security_txt.goose`)
+### 4.5 RFC 9116 Vulnerability Disclosure (`http/security_txt.goose`)
 
 - Zero-heap line parser and validator for `/.well-known/security.txt` and
   `/security.txt`.
@@ -241,7 +248,9 @@ and `net/poller.goose`.
 ## 5. HTTP/2 stack and server multiplexer
 
 `goose-wing` implements HTTP/2 (RFC 9113), HPACK (RFC 7541), and Extensible
-Priorities (RFC 9218) in `http2/` and `server/h2_multiplexer.goose`.
+Priorities (RFC 9218) in `http2/` and `server/h2_mux_types_internal.goose`,
+`server/h2_mux_frames_internal.goose`, and
+`server/h2_mux_streams_internal.goose`.
 
 ### 5.1 Binary framing and HPACK
 
@@ -273,7 +282,7 @@ Priorities (RFC 9218) in `http2/` and `server/h2_multiplexer.goose`.
   streams with ID greater than `last_stream_id` are rejected with
   `ERR_REFUSED_STREAM`.
 
-### 5.2 Server frame multiplexer (`server/h2_multiplexer.goose`)
+### 5.2 Server frame multiplexer (`server/h2_mux_*_internal.goose`)
 
 - Connection preface validation: Validates the 24-byte client connection preface
   (`PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`).
@@ -287,10 +296,14 @@ Priorities (RFC 9218) in `http2/` and `server/h2_multiplexer.goose`.
     `ServerPipelineConfig.slab_pool` (`SpillSlabPool`, 16 pre-allocated 64 KiB
     slabs).
   - RFC 9113 flow-control contract: The server advertises
-    `SETTINGS_INITIAL_WINDOW_SIZE = 8192` in its initial settings frame,
-    constraining client in-flight data to the inline buffer. Upon dynamic
-    promotion to a slab, the server issues `WINDOW_UPDATE` granting 57,344 bytes
-    of credit (8192 + 57344 = 65536), expanding the stream window to 64 KiB.
+    `SETTINGS_INITIAL_WINDOW_SIZE = 16384` (`H2_SERVER_INITIAL_STREAM_WINDOW =
+    16384` in `server/h2_mux_types_internal.goose`) in its initial settings
+    frame, matching the default RFC 9113 `SETTINGS_MAX_FRAME_SIZE`. Upon dynamic
+    promotion from the 8,192-byte inline `H2ServerStream.body` buffer to a 64
+    KiB slab, the server issues `WINDOW_UPDATE` granting 49,152 bytes of credit
+    (`H2_SLAB_WINDOW_INCREMENT = 49152` in
+    `server/h2_mux_frames_internal.goose`), bringing the stream window to 64 KiB
+    (`16384 + 49152 = 65536`).
   - Saturated pool defense: If all 16 slabs are in active use when a 17th stream
     exceeds 8 KiB, the server rejects the stream with `RST_STREAM`
     (`ERR_REFUSED_STREAM`) without terminating the connection or dropping
@@ -478,16 +491,16 @@ written in Goose, in `core/crypto/` and `tls/`.
 
 ### 8.3 Constant-time cryptography (`core/crypto/`)
 
-- Branchless primitives: `ct_eq_u8`, `ct_select_u8`, `ct_eq_bytes` using
-  arithmetic right shifts and two's complement negation so execution has no
-  secret-dependent branches.
-- Dudect test: Welch's $t$-test runner verifying $|t| < 4.5$ with outlier
-  cropping ($>2000\text{ ns}$).
+- Branchless primitives: `ct_eq_u32` (`core/math/ct.goose`), `ct_select_u8`,
+  and `ct_eq_bytes` (`core/crypto/ct.goose`) use bitwise masking and shifts so
+  execution has no secret-dependent branches.
+- Dudect harness (`tools/dudect/`): Welch's $t$-test runner verifying
+  $|t| < 4.5$ with percentile cropping (`p1..p85`).
 - Ed25519 (RFC 8032): Twisted Edwards curve $-x^2 + y^2 = 1 + d x^2 y^2$ over
   $\mathbb{F}_{2^{255}-19}$ with extended projective coordinates $(X:Y:Z:T)$,
   branchless scalar multiplication, signature verification, and malleability
   protection ($S < L$).
-- Privacy Pass blind tokens (RFC 9576–9578): Zero-alloc wire codec for
+- Privacy Pass blind tokens (RFC 9576-9578): Zero-alloc wire codec for
   `TokenChallenge` and `Token`, single-use cache, and GREASE support for
   Cloudflare Turnstile and Apple Private Access Tokens.
 
@@ -532,9 +545,10 @@ dependencies in `core/compress/`.
 
 - Zstandard decompressor: Frame format, FSE (Finite State Entropy) and Huffman
   decoding with streaming block assembly.
-- Canonical signatures: All decompressors provide the uniform signature
-  `fn <algo>_decompress(src, out) -> bool, CompressError` without proxy
-  adapters.
+- Error contract: `CompressError` is defined in `core/compress/deflate.goose`.
+  `brotli_decompress`, `gzip_decompress`, `zlib_decompress`, and
+  `zstd_decompress` share the signature `(src: const u8[:], out: B&) -> bool,
+  CompressError`; raw deflate uses `inflate(src, out) -> bool, CompressError`.
 
 ### 9.4 Automatic Zstandard Client Negotiation (RFC 8878)
 
@@ -652,8 +666,9 @@ Isolated within `namespace server_internal;`:
   - Pooled connection liveness checks probe socket readiness via
     `tcp_recv_peek` (`MSG_PEEK`) to distinguish open idle sockets from closed
     peers without consuming payload bytes.
-  - `CircuitBreakerService` defaults to live `core::monotonic_now()` timestamps
-    for failure threshold windows and open-state cooldown expiration.
+  - `CircuitBreakerService` (`wire/service.goose`; no production callers
+    outside `wire/` and tests) defaults to live `core::monotonic_now()`
+    timestamps for failure threshold windows and open-state cooldown expiration.
 
 ### 12.3 Vectorized zero-copy server transmission (`server/server.goose`)
 
@@ -667,12 +682,11 @@ Isolated within `namespace server_internal;`:
 
 | Type | Limit | Behavior when the limit is exceeded |
 | :--- | :--- | :--- |
-| `HeaderMap` Dynamic Entries | 64 slots | Rejects subsequent headers fail-closed (`false`). |
-| `HeaderMap` Inline Static Slots | 64 slots | $O(1)$ lookup for canonical well-known headers (`Host`, `User-Agent`, etc.). |
-| `g_hpack_slots` Pool | Dynamic non-aliasing slots | Allocates isolated HPACK encoder/decoder slots past index 64 without slot aliasing. |
+| `HeaderMap` Dynamic Entries | 128 inline slots (`HeaderEntry[..128]`) | Spills up to 512 entries and 65,535 bytes into `OverflowArena`, then rejects fail-closed (`false`). |
+| `HeaderMap` Raw Buffer | 8,192 bytes (`raw_buf: u8[..8192]`) | Spills into `OverflowArena` up to `MAX_OVERFLOW_RAW_BYTES = 65535`. |
+| `HeaderMap` Inline Static Slots | 64 slots (`inline_slots: u8[64]`) | $O(1)$ lookup for canonical well-known headers (`Host`, `User-Agent`, etc.), paired with a 256-bit SipHash-1-3 Bloom filter (`u64[4]`). |
+| `g_hpack_slots` Pool | 4,096 slots (`MAX_POOLED_HPACK_SLOTS`) | Allocates isolated HPACK encoder/decoder slots past index 64 without slot aliasing. |
 | `TrustAnchorStore` Roots | 256 roots | Rejects the 257th root insertion fail-closed without silent truncation. |
-| `HeaderItem.name` | 128 bytes | Truncated or rejected during lexical parsing. |
-| `HeaderItem.value` | 2048 bytes | Values $> 2\text{ KB}$ rejected with 431 Request Header Fields Too Large. |
 | `UrlView` & URL Buffers | 2048 bytes | URLs $> 2048$ bytes return `UrlParseError.UrlTooLong`. |
 | Cookie Payload (`name + value`) | 4096 bytes | `Set-Cookie` line rejected without insertion. |
 | Cookie Attribute | 1024 bytes | Attribute ignored; defaults apply (e.g. default path `/`). |
@@ -680,9 +694,7 @@ Isolated within `namespace server_internal;`:
 | HTTP Range Intervals | 16 ranges | Rejects $> 16$ ranges with 416 Range Not Satisfiable (CVE-2011-3192). |
 | Chunked Trailers | 16 headers, 4096 bytes | Parsing aborts with a framing error. |
 | HTTP/2 Continuous Headers | 65,536 bytes | Continuation lock terminates connection with `PROTOCOL_ERROR` (CVE-2024-27983). |
-| HTTP/2 Rapid Reset Burst | 100 resets / sec | Triggers `GOAWAY` with `ENHANCE_YOUR_CALM` (CVE-2023-44487). |
-| Singleflight Key | 64 bytes | Keys longer than 64 bytes are truncated. |
-| BatonMutex Reentrancy | Non-reentrant | Locking an already held mutex deadlocks; caller must release before reacquiring. |
+| HTTP/2 Rapid Reset Burst | `DEFAULT_RESET_BURST = 1000`, `DEFAULT_RESET_RATE = 33`/sec | Triggers `GOAWAY` with `ENHANCE_YOUR_CALM` (CVE-2023-44487). |
 | SOCKS5 Destination Host | 255 bytes (RFC 1928) | Hostnames $> 255$ bytes return address error. |
 | DPoP Clock Skew | $\pm 60$ seconds | Rejects proofs with timestamps outside valid window. |
 | JWT Leeway | Configurable (default 60 s) | Permits clock drift when evaluating `exp` and `nbf`. |

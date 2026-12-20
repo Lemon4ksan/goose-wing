@@ -2,6 +2,34 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal backend state, slot management, and polling dispatch helpers for `net::Host`.
+
+// ============================================================================
+// IoLink / io_uring Tag Bit Layout and IoLinkSlot Quarantine Lifecycle
+//
+//   IoLink.raw (core/io/types.goose):
+//     bits 48..63  owner (u16)
+//     bits 32..47  gen   (u16, non-zero, wraps 65535 -> 1)
+//     bits  0..31  slot  (u32)
+//
+//   host_uring_tag user_data:
+//     bits 48..63  op    (1=ACCEPT, 2=CONNECT, 3=RECV, 4=SEND, 5=POLL_W)
+//     bits 32..47  gen   (u16, non-zero, wraps 65535 -> 1)
+//     bits  0..31  slot  (u32)
+//     0xFFFFFFFFFFFFFFFF reserved for HOST_URING_CANCEL_TAG
+//
+//   IoLinkSlot quarantine state machine:
+//     [Connecting/Listening/Open: in_use=true]
+//        |
+//        | release_host_slot (non-virtual)
+//        v
+//     in_use=false, state=Closing, cancel backend ops, tcp_close(fd)
+//        |
+//        |-- (uring/RIO && any of 7 inflight flags true) --> stay Closing
+//        |      until handle_closing_uring_cqe / RIO drain clears all 7 flags
+//        v
+//     finalize_host_slot: gen = next_link_gen(gen), push to free_link_head
+// ============================================================================
+
 namespace wing_net_internal;
 
 import std;
@@ -173,6 +201,10 @@ inline fn host_uring_tag(op: u64, gen: u16, slot: i64) -> u64 {
     return hi | mid | ((slot as u64) & 0xFFFFFFFF);
 }
 
+// Defense(aba-uring-tag): Unpacks (op << 48) | (gen << 32) | slot, rejects
+// HOST_URING_CANCEL_TAG and gen == 0, accepts in_use or Closing slots, and requires
+// links[slot].gen == gen. Removing this check lets stale CQEs hijack recycled slots
+// or drop Closing completions needed to leave quarantine.
 fn host_match_any_uring_tag(host: const net::Host&, user_data: u64) -> u64, i64, bool, bool {
     guard user_data != HOST_URING_CANCEL_TAG else { return 0, -1, false, false; }
     let op = (user_data >> HOST_URING_OP_SHIFT) & 0xFFFF;
@@ -368,6 +400,9 @@ inline fn queue_kq_diff(
     }
 }
 
+// Invariant(uring-cancel-sentinel): Reserves HOST_URING_CANCEL_TAG
+// (0xFFFFFFFFFFFFFFFF) for async cancel SQEs so cancel completions never match any
+// encoded (op, gen, slot) tag in host_match_any_uring_tag.
 inline fn cancel_uring_op_tag(uring_fd: i64, op: u64, gen: u16, slot: i64) {
     var sqe = UringSqe { .. };
     uring_prep_cancel(sqe, host_uring_tag(op, gen, slot));
@@ -451,6 +486,10 @@ fn sync_uring_slot_interest(host: net::Host&, slot: i64, new_mask: u32) {
     host.links[slot].epoll_mask = new_mask;
 }
 
+// Quirk(wsapoll-sharding): Returns HOST_EPFD_SHARD_CAP (4096) on non-Linux hosts
+// (NET_HOST_MAX_LINKS on Linux). On Windows, shim/tcp.c allocates a dynamic WSAPoll
+// array per handle inside g_win_poll_table (WING_POLL_MAX_HANDLES = 4096 handles);
+// the inline comment on HOST_EPFD_SHARD_CAP names an older macro.
 inline fn host_epoll_shard_cap() -> i64 {
     if detect_target_platform() == TargetPlatform.Linux {
         return NET_HOST_MAX_LINKS;
@@ -553,11 +592,17 @@ fn sync_slot_interest(host: net::Host&, slot: i64) {
     sync_epoll_slot_interest(host, slot, fd, old_mask, new_mask);
 }
 
+// Invariant(host-quarantine-flags): Aggregates all 7 kernel-visible inflight flags
+// (rx_inflight, rx_armed, tx_inflight, tx_notif_pending, accept_armed, connect_armed,
+// poll_w_armed). A Closing slot stays quarantined until every flag is false.
 inline fn host_slot_has_inflight_ops(s: const IoLinkSlot&) -> bool {
     return s.rx_inflight || s.rx_armed || s.tx_inflight || s.tx_notif_pending ||
         s.accept_armed || s.connect_armed || s.poll_w_armed;
 }
 
+// Invariant(closing-cancel-ops): Cancels SEND (when tx_inflight || tx_notif_pending),
+// ACCEPT, CONNECT, and POLL_W (guarded by poll_w_canceling); RECV is canceled via
+// sync_uring_slot_interest(..., 0) so quarantined Closing slots drain and finalize.
 inline fn cancel_closing_uring_ops(host: net::Host&, slot: i64) {
     guard slot >= 0 && slot < host.links.len else { return; }
     let gen = host.links[slot].gen;
@@ -625,6 +670,9 @@ inline fn virt_link_remove(host: net::Host&, slot: i64) {
     host.links[slot].virt_next = -1;
 }
 
+// Invariant(non-zero-link-gen): Bumps gen via next_link_gen (wrapping 65535 -> 1,
+// never 0) before pushing slot onto free_link_head so prior IoLink handles and late
+// CQEs fail generation checks.
 inline fn finalize_host_slot(host: net::Host&, slot: i64) {
     guard slot >= 0 && slot < host.links.len else { return; }
     let next_gen = next_link_gen(host.links[slot].gen);
@@ -645,6 +693,10 @@ fn finalize_closing_host_slot(host: net::Host&, slot: i64) {
     finalize_host_slot(host, slot);
 }
 
+// Defense(uaf-quarantine): Marks non-virtual slots Closing with in_use = false,
+// cancels backend ops, closes fd, and calls finalize_host_slot only when no
+// io_uring/RIO inflight flags remain. Recycling an inflight slot causes ABA CQE
+// hijack and cross-socket corruption.
 fn release_host_slot(host: net::Host&, slot: i64) {
     guard slot >= 0 && slot < host.links.len && host.links[slot].in_use else { return; }
     if host.links[slot].kind == LinkKind.Virtual {
@@ -742,6 +794,9 @@ fn submit_accel_uring_tx(
     return core::IoError.None, true;
 }
 
+// Defense(zerocopy-slab-overwrite): Returns WouldBlock while tx_inflight,
+// tx_notif_pending, or tx_pending_len > 0 is set so new writes never overwrite the
+// 4 KiB slot TX slab while kernel send or zero-copy notification is pending.
 fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, core::IoError {
     guard slot >= 0 && slot < host.links.len else { return 0, core::IoError.InvalidArgument; }
     if host.links[slot].tx_inflight || host.links[slot].tx_notif_pending || host.links[slot].tx_pending_len > 0 {

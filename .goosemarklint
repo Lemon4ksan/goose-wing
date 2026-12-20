@@ -4,6 +4,7 @@ exclude = [
     "scratch/",
     "AGENTS.md",
     "CHANGELOG.md",
+    "docs/logbook/",
     ".agents/",
     ".github/",
     "tools/goosemarklint/"

@@ -111,7 +111,7 @@ def find_goose2rfc(root: Path) -> Path | None:
     if cmd:
         return Path(cmd)
     exe = "goose2rfc.exe" if sys.platform == "win32" else "goose2rfc"
-    for cand in (root / "bin" / exe, root.parent / "goose2rfc" / exe):
+    for cand in (root / "tools" / "bin" / exe, root / "bin" / exe, root.parent / "goose2rfc" / exe):
         if cand.exists():
             return cand
     return None

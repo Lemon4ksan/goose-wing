@@ -276,3 +276,11 @@ rfc-specs *targets="--all":
 # Run goose2rfc LIT verification suite
 test-goose2rfc:
     goose-lit tools/goose2rfc/tests/lit
+
+# Generate docs/logbook Markdown from source tags and module diagrams
+logbook *args="":
+    python scripts/gen_encyclopedia_docs.py --lint {{ args }}
+
+# Verify docs/logbook Markdown is up to date without writing files
+logbook-check *args="":
+    python scripts/gen_encyclopedia_docs.py --check {{ args }}
