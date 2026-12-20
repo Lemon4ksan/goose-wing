@@ -474,9 +474,7 @@ fn decode_hpack_to_map(
         }
     }
 
-    guard coalesce_h2_cookie_headers(out_headers) else {
-        return rfc::H2_ERR_ENHANCE_YOUR_CALM;
-    }
+    guard coalesce_h2_cookie_headers(out_headers) else { return rfc::H2_ERR_ENHANCE_YOUR_CALM; }
     committed = true;
     return rfc::H2_ERR_NO_ERROR;
 }

@@ -11,110 +11,211 @@ Machine-readable artifacts:
 | Metric | Count |
 | :--- | ---: |
 | Target files | 42 |
-| Proof obligations | 2893 |
-| Bound to Lean theorems | 117 |
-| Verified | 117 |
-| Unverified | 2776 |
+| Proof obligations | 2894 |
+| Bound to Lean theorems | 286 |
+| Verified | 286 |
+| Unverified | 2608 |
 | Skipped | 0 |
 | Failed | 0 |
-| Kernel-checked Lean theorems | 276 |
+| Kernel-checked Lean theorems | 395 |
 | Axiom audit status | clean |
 
 ## Package coverage
 
 | Package | Obligations | Verified | Unverified | Skipped | Failed | hiss pure/abort/fns | Bound theorems |
 | :--- | ---: | ---: | ---: | ---: | ---: | :--- | ---: |
-| `auth` | 129 | 0 | 129 | 0 | 0 | 19/3/388 | 0 |
+| `auth` | 129 | 1 | 128 | 0 | 0 | 19/3/388 | 1 |
 | `cli` | 0 | 0 | 0 | 0 | 0 | 2/1/114 | 0 |
 | `client` | 0 | 0 | 0 | 0 | 0 | 5/3/752 | 0 |
 | `cookie` | 0 | 0 | 0 | 0 | 0 | 3/0/107 | 0 |
-| `core` | 112 | 27 | 85 | 0 | 0 | 216/287/1469 | 19 |
-| `dns` | 299 | 0 | 299 | 0 | 0 | 3/6/73 | 0 |
-| `fingerprint` | 77 | 0 | 77 | 0 | 0 | 10/4/141 | 0 |
+| `core` | 112 | 79 | 33 | 0 | 0 | 216/287/1469 | 51 |
+| `dns` | 299 | 4 | 295 | 0 | 0 | 3/6/73 | 1 |
+| `fingerprint` | 77 | 2 | 75 | 0 | 0 | 10/4/141 | 1 |
 | `grpc` | 0 | 0 | 0 | 0 | 0 | 7/4/357 | 0 |
-| `h1` | 326 | 2 | 324 | 0 | 0 | 5/6/114 | 2 |
+| `h1` | 326 | 7 | 319 | 0 | 0 | 5/6/114 | 3 |
 | `http` | 4 | 0 | 4 | 0 | 0 | 58/46/1241 | 0 |
 | `http2` | 161 | 1 | 160 | 0 | 0 | 6/3/278 | 1 |
 | `http3` | 5 | 5 | 0 | 0 | 0 | 9/5/403 | 3 |
-| `net` | 444 | 6 | 438 | 0 | 0 | 84/23/1122 | 4 |
-| `proxy` | 1 | 0 | 1 | 0 | 0 | 6/4/366 | 0 |
-| `quic` | 189 | 8 | 181 | 0 | 0 | 23/11/815 | 7 |
+| `net` | 444 | 18 | 426 | 0 | 0 | 84/23/1122 | 7 |
+| `proxy` | 1 | 1 | 0 | 0 | 0 | 6/4/366 | 1 |
+| `quic` | 189 | 13 | 176 | 0 | 0 | 23/11/815 | 12 |
 | `realtime` | 0 | 0 | 0 | 0 | 0 | 24/3/328 | 0 |
-| `rfc` | 38 | 29 | 9 | 0 | 0 | 35/10/84 | 16 |
+| `rfc` | 38 | 34 | 4 | 0 | 0 | 35/10/84 | 19 |
 | `security` | 142 | 4 | 138 | 0 | 0 | 16/0/295 | 4 |
 | `server` | 0 | 0 | 0 | 0 | 0 | 21/14/1201 | 0 |
-| `spar` | 380 | 27 | 353 | 0 | 0 | 14/9/178 | 15 |
-| `tls` | 245 | 2 | 243 | 0 | 0 | 34/50/1269 | 1 |
-| `wire` | 341 | 6 | 335 | 0 | 0 | 25/4/197 | 1 |
+| `spar` | 380 | 71 | 309 | 0 | 0 | 14/9/178 | 31 |
+| `tls` | 245 | 6 | 239 | 0 | 0 | 34/50/1269 | 4 |
+| `wire` | 342 | 40 | 302 | 0 | 0 | 25/4/197 | 13 |
 
 ## Verified Lean 4 bindings
 
 | ID | Kind | RFC ref | Logbook tag | Lean theorem |
 | :--- | :--- | :--- | :--- | :--- |
+| `core/io/molt.goose:molt_has_op:guard:1` | `guard` | - | - | `WingVerify.CoreMolt.molt_has_op_iff` |
 | `core/io/molt.goose:molt_mask_pending:guard:1` | `guard` | - | - | `WingVerify.CoreMolt.molt_mask_pending_zero` |
 | `core/io/molt.goose:molt_arm:guard:1` | `guard` | - | - | `WingVerify.CoreMolt.molt_arm_postcondition` |
 | `core/io/molt.goose:molt_arm:guard:2` | `guard` | - | - | `WingVerify.CoreMolt.molt_arm_postcondition` |
 | `core/io/molt.goose:molt_arm:guard:3` | `guard` | - | - | `WingVerify.CoreMolt.molt_arm_postcondition` |
 | `core/io/molt.goose:molt_begin_op:guard:1` | `guard` | - | - | `WingVerify.CoreMolt.molt_begin_op_requires_live` |
 | `core/io/molt.goose:molt_begin_op:guard:2` | `guard` | - | - | `WingVerify.CoreMolt.molt_begin_op_requires_live` |
+| `core/io/molt.goose:molt_cancel_op_bit:guard:1` | `guard` | - | - | `WingVerify.CoreMolt.molt_cancel_op_bit_spec` |
+| `core/io/molt.goose:molt_cancel_op_bit:guard:2` | `guard` | - | - | `WingVerify.CoreMolt.molt_cancel_op_bit_spec` |
 | `core/io/molt.goose:molt_cancel_op_bit:guard:3` | `guard` | - | - | `WingVerify.CoreMolt.molt_cancel_op_bit_idempotent` |
 | `core/io/molt.goose:molt_begin_drain:guard:1` | `guard` | - | - | `WingVerify.CoreMolt.molt_begin_drain_transition` |
 | `core/io/molt.goose:molt_finish_op:guard:1` | `guard` | - | - | `WingVerify.CoreMolt.molt_finish_op_decrements` |
 | `core/io/molt.goose:molt_can_reclaim:guard:1` | `guard` | - | Defense(molt-use-after-drain) | `WingVerify.CoreMolt.molt_can_reclaim_iff` |
 | `core/io/molt.goose:molt_can_reclaim:guard:2` | `guard` | - | Defense(molt-use-after-drain) | `WingVerify.CoreMolt.molt_can_reclaim_iff` |
 | `core/io/molt.goose:molt_can_reclaim:guard:3` | `guard` | - | Defense(molt-use-after-drain) | `WingVerify.CoreMolt.molt_can_reclaim_iff` |
+| `core/io/molt.goose:molt_reclaim:guard:1` | `guard` | - | - | `WingVerify.CoreMolt.molt_reclaim_transitions_and_bumps` |
+| `core/io/molt.goose:molt_reclaim:guard:2` | `guard` | - | - | `WingVerify.CoreMolt.molt_reclaim_transitions_and_bumps` |
+| `core/io/molt.goose:molt_reclaim:guard:3` | `guard` | - | - | `WingVerify.CoreMolt.molt_reclaim_transitions_and_bumps` |
 | `core/time/airbrake.goose:airbrake_header_expired:guard:1` | `guard` | - | Defense(Slowloris) | `WingVerify.CoreAirbrake.airbrake_zero_deadline_never_expires` |
 | `core/time/airbrake.goose:airbrake_header_expired:guard:2` | `guard` | - | Defense(Slowloris) | `WingVerify.CoreAirbrake.airbrake_header_expired_monotone` |
 | `core/time/airbrake.goose:airbrake_note_cont:guard:1` | `guard` | - | Defense(CONTINUATION Flood) | `WingVerify.CoreAirbrake.airbrake_note_cont_rejects_at_cap` |
 | `core/time/airbrake.goose:airbrake_note_empty:guard:1` | `guard` | - | Defense(CVE-2019-9518 Empty Frames) | `WingVerify.CoreAirbrake.airbrake_note_empty_rejects_at_cap` |
+| `core/time/gcra.goose:gcra_remaining_burst:guard:1` | `guard` | - | - | `WingVerify.CoreGcra.gcra_remaining_burst_idle_full` |
+| `core/time/gcra.goose:gcra_remaining_burst:guard:2` | `guard` | - | - | `WingVerify.CoreGcra.gcra_remaining_burst_exhausted` |
 | `core/math/arithmetic.goose:div_rem_u64:guard:1` | `guard` | - | - | `WingVerify.CoreArithmetic.div_rem_u64_zero` |
 | `core/math/arithmetic.goose:div_euclid_i64:guard:1` | `guard` | - | - | `WingVerify.CoreArithmetic.div_euclid_i64_zero` |
+| `core/math/bits.goose:is_pow2_u64:guard:1` | `guard` | - | - | `WingVerify.CoreBits.is_pow2_u64_iff_exists_pow` |
+| `core/math/bits.goose:is_pow2_u64:guard:2` | `guard` | - | - | `WingVerify.CoreBits.is_pow2_u64_iff_exists_pow` |
+| `core/math/bits.goose:read_le_u16:guard:1` | `guard` | - | - | `WingVerify.CoreBits.read_le_u16_spec` |
+| `core/math/bits.goose:read_le_u16:guard:2` | `guard` | - | - | `WingVerify.CoreBits.read_le_u16_spec` |
+| `core/math/bits.goose:read_le_u24:guard:1` | `guard` | - | - | `WingVerify.CoreBits.read_le_u24_spec` |
+| `core/math/bits.goose:read_le_u24:guard:2` | `guard` | - | - | `WingVerify.CoreBits.read_le_u24_spec` |
+| `core/math/bits.goose:read_le_u32:guard:1` | `guard` | - | - | `WingVerify.CoreBits.read_le_u32_spec` |
+| `core/math/bits.goose:read_le_u32:guard:2` | `guard` | - | - | `WingVerify.CoreBits.read_le_u32_spec` |
+| `core/math/bits.goose:read_le_u64:guard:1` | `guard` | - | - | `WingVerify.CoreBits.read_le_u64_spec` |
+| `core/math/bits.goose:read_le_u64:guard:2` | `guard` | - | - | `WingVerify.CoreBits.read_le_u64_spec` |
+| `core/math/bits.goose:read_be_u16:guard:1` | `guard` | - | - | `WingVerify.CoreBits.read_be_u16_spec` |
+| `core/math/bits.goose:read_be_u16:guard:2` | `guard` | - | - | `WingVerify.CoreBits.read_be_u16_spec` |
+| `core/math/bits.goose:read_be_u24:guard:1` | `guard` | - | - | `WingVerify.CoreBits.read_be_u24_spec` |
+| `core/math/bits.goose:read_be_u24:guard:2` | `guard` | - | - | `WingVerify.CoreBits.read_be_u24_spec` |
+| `core/math/bits.goose:read_be_u32:guard:1` | `guard` | - | - | `WingVerify.CoreBits.read_be_u32_spec` |
+| `core/math/bits.goose:read_be_u32:guard:2` | `guard` | - | - | `WingVerify.CoreBits.read_be_u32_spec` |
+| `core/math/bits.goose:read_be_u64:guard:1` | `guard` | - | - | `WingVerify.CoreBits.read_be_u64_spec` |
+| `core/math/bits.goose:read_be_u64:guard:2` | `guard` | - | - | `WingVerify.CoreBits.read_be_u64_spec` |
+| `core/math/bits.goose:swar_has_zero_byte:guard:1` | `guard` | - | - | `WingVerify.CoreBits.swar_has_zero_byte_iff` |
+| `core/math/bits.goose:swar_has_byte:guard:1` | `guard` | - | - | `WingVerify.CoreBits.swar_has_byte_iff` |
+| `core/math/bits.goose:swar_has_ctl_or_del:guard:1` | `guard` | - | - | `WingVerify.CoreBits.swar_has_ctl_or_del_iff` |
 | `core/bytes/case.goose:is_ascii_lower:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.is_ascii_lower_implies_alpha` |
 | `core/bytes/case.goose:is_ascii_lower:guard:2` | `guard` | - | - | `WingVerify.CoreBytesCase.is_ascii_lower_implies_alpha` |
+| `core/bytes/case.goose:is_ascii_alpha:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.is_ascii_alpha_spec` |
 | `core/bytes/case.goose:is_ascii_digit:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.is_ascii_digit_implies_hexdigit` |
 | `core/bytes/case.goose:is_ascii_digit:guard:2` | `guard` | - | - | `WingVerify.CoreBytesCase.is_ascii_digit_implies_hexdigit` |
 | `core/bytes/case.goose:is_ascii_alphanumeric:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.is_ascii_alphanumeric_spec` |
+| `core/bytes/case.goose:is_ascii_hexdigit:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.is_ascii_hexdigit_spec` |
 | `core/bytes/case.goose:is_ascii_vchar:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.is_ascii_vchar_implies_printable` |
 | `core/bytes/case.goose:is_ascii_vchar:guard:2` | `guard` | - | - | `WingVerify.CoreBytesCase.is_ascii_vchar_implies_printable` |
+| `core/bytes/case.goose:is_ascii_printable:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.is_ascii_printable_spec` |
+| `core/bytes/case.goose:is_ascii_printable:guard:2` | `guard` | - | - | `WingVerify.CoreBytesCase.is_ascii_printable_spec` |
 | `core/bytes/case.goose:is_tchar:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.is_tchar_spec` |
 | `core/bytes/case.goose:is_uri_unreserved:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.is_uri_unreserved_spec` |
+| `core/bytes/case.goose:eq_ascii_fold:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.eq_ascii_fold_len_mismatch` |
+| `core/bytes/case.goose:eq_ascii_fold:guard:2` | `guard` | - | - | `WingVerify.CoreBytesCase.eq_ascii_fold_iff` |
+| `core/bytes/case.goose:eq_ascii_fold:guard:3` | `guard` | - | - | `WingVerify.CoreBytesCase.eq_ascii_fold_iff` |
+| `core/bytes/case.goose:eq_ascii_fold:guard:4` | `guard` | - | - | `WingVerify.CoreBytesCase.eq_ascii_fold_iff` |
+| `core/bytes/case.goose:starts_with_fold:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.starts_with_fold_too_short` |
+| `core/bytes/case.goose:ends_with_fold:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.ends_with_fold_too_short` |
+| `core/bytes/case.goose:ends_with_fold:guard:2` | `guard` | - | - | `WingVerify.CoreBytesCase.ends_with_fold_eq_slice` |
+| `core/bytes/case.goose:ends_with_fold:guard:3` | `guard` | - | - | `WingVerify.CoreBytesCase.ends_with_fold_eq_slice` |
+| `core/bytes/case.goose:index_of_fold:guard:1` | `guard` | - | - | `WingVerify.CoreBytesCase.index_of_fold_needle_too_long` |
+| `core/bytes/case.goose:index_of_fold:error_code:1` | `error_code` | - | - | `WingVerify.CoreBytesCase.index_of_fold_needle_too_long` |
+| `core/bytes/case.goose:index_of_fold:guard:2` | `guard` | - | - | `WingVerify.CoreBytesCase.index_of_fold_empty_needle` |
+| `core/bytes/parse.goose:parse_dec_bounded:guard:1` | `guard` | - | - | `WingVerify.CoreBytesParse.parse_dec_bounded_sound` |
+| `core/bytes/parse.goose:parse_dec_bounded:guard:2` | `guard` | - | - | `WingVerify.CoreBytesParse.parse_dec_bounded_sound` |
+| `core/bytes/parse.goose:parse_dec_bounded:guard:3` | `guard` | - | - | `WingVerify.CoreBytesParse.parse_dec_bounded_sound` |
+| `core/bytes/parse.goose:parse_dec_bounded:guard:4` | `guard` | - | - | `WingVerify.CoreBytesParse.parse_dec_bounded_sig_digits_le` |
+| `core/bytes/parse.goose:parse_i64_dec:guard:1` | `guard` | - | - | `WingVerify.CoreBytesParse.parse_i64_dec_sound` |
+| `core/bytes/parse.goose:parse_u32_dec:guard:1` | `guard` | - | - | `WingVerify.CoreBytesParse.parse_u32_dec_sound` |
+| `core/bytes/parse.goose:parse_i32_dec:guard:1` | `guard` | - | - | `WingVerify.CoreBytesParse.parse_i32_dec_sound` |
+| `core/bytes/parse.goose:parse_i32_dec:guard:2` | `guard` | - | - | `WingVerify.CoreBytesParse.parse_i32_dec_sound` |
 | `spar/quill.goose:quill_scratch_append:guard:1` | `guard` | - | - | `WingVerify.SparQuillHpack.quill_scratch_append_total` |
 | `spar/quill.goose:quill_scratch_append:guard:2` | `guard` | - | - | `WingVerify.SparQuillHpack.quill_scratch_append_total` |
 | `spar/quill.goose:quill_scratch_append:guard:3` | `guard` | - | - | `WingVerify.SparQuillHpack.quill_scratch_append_total` |
 | `spar/quill.goose:is_valid_authority:guard:1` | `guard` | - | - | `WingVerify.SparQuillHpack.is_valid_authority_empty` |
+| `spar/quill.goose:is_valid_authority:guard:2` | `guard` | - | - | `WingVerify.SparQuillHpack.is_valid_authority_iff` |
 | `spar/hpack.goose:hpack_decode_int:guard:1` | `guard` | - | Defense(Integer Shift Overflow / FIND-401) | `WingVerify.SparQuillHpack.hpack_decode_int_out_of_bounds` |
 | `spar/hpack.goose:hpack_decode_int:guard:2` | `guard` | - | Defense(Integer Shift Overflow / FIND-401) | `WingVerify.SparQuillHpack.hpack_decode_int_out_of_bounds` |
 | `spar/hpack.goose:hpack_decode_int:guard:3` | `guard` | - | Defense(Integer Shift Overflow / FIND-401) | `WingVerify.SparQuillHpack.hpack_decode_int_bad_prefix` |
 | `spar/hpack.goose:hpack_decode_int:guard:4` | `guard` | - | Defense(Integer Shift Overflow / FIND-401) | `WingVerify.SparQuillHpack.hpack_decode_int_bad_prefix` |
+| `spar/hpack.goose:hpack_decode_int:guard:5` | `guard` | - | Defense(Integer Shift Overflow / FIND-401) | `WingVerify.SparQuillHpack.hpack_decode_int_total_and_safe` |
 | `spar/hpack.goose:hpack_encode_int:guard:1` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_encode_int_oob` |
 | `spar/hpack.goose:hpack_encode_int:guard:2` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_encode_int_oob` |
 | `spar/hpack.goose:hpack_encode_int:guard:3` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_encode_int_bad_prefix` |
 | `spar/hpack.goose:hpack_encode_int:guard:4` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_encode_int_bad_prefix` |
+| `spar/hpack.goose:hpack_encode_int:guard:5` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_encode_int_total` |
+| `spar/hpack.goose:hpack_encode_int:guard:6` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_encode_int_total` |
+| `spar/hpack.goose:hpack_encode_int:guard:7` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_encode_int_total` |
+| `spar/hpack.goose:hpack_encode_int:guard:8` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_encode_int_total` |
+| `spar/hpack.goose:hpack_record_pseudo:state_transition:1` | `state_transition` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_trailers` |
+| `spar/hpack.goose:hpack_record_pseudo:state_transition:2` | `state_transition` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_bad_len` |
+| `spar/hpack.goose:hpack_record_pseudo:state_transition:3` | `state_transition` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_other_accept` |
 | `spar/hpack.goose:hpack_record_pseudo:guard:1` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_trailers` |
 | `spar/hpack.goose:hpack_record_pseudo:error_code:1` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_trailers` |
 | `spar/hpack.goose:hpack_record_pseudo:guard:2` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_after_regular` |
 | `spar/hpack.goose:hpack_record_pseudo:error_code:2` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_after_regular` |
 | `spar/hpack.goose:hpack_record_pseudo:guard:3` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_empty_val` |
 | `spar/hpack.goose:hpack_record_pseudo:error_code:3` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_empty_val` |
+| `spar/hpack.goose:hpack_record_pseudo:guard:4` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_unknown` |
+| `spar/hpack.goose:hpack_record_pseudo:error_code:4` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_unknown` |
+| `spar/hpack.goose:hpack_record_pseudo:guard:5` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_duplicate` |
+| `spar/hpack.goose:hpack_record_pseudo:error_code:5` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_duplicate` |
+| `spar/hpack.goose:hpack_record_pseudo:guard:6` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_bad_len` |
+| `spar/hpack.goose:hpack_record_pseudo:error_code:6` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_bad_len` |
+| `spar/hpack.goose:hpack_record_pseudo:guard:7` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_non_digit` |
+| `spar/hpack.goose:hpack_record_pseudo:error_code:7` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_non_digit` |
+| `spar/hpack.goose:hpack_record_pseudo:guard:8` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_non_digit` |
+| `spar/hpack.goose:hpack_record_pseudo:error_code:8` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_non_digit` |
+| `spar/hpack.goose:hpack_record_pseudo:guard:9` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_non_digit` |
+| `spar/hpack.goose:hpack_record_pseudo:error_code:9` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_non_digit` |
+| `spar/hpack.goose:hpack_record_pseudo:guard:10` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_non_digit` |
+| `spar/hpack.goose:hpack_record_pseudo:error_code:10` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_non_digit` |
+| `spar/hpack.goose:hpack_record_pseudo:guard:11` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_non_digit` |
+| `spar/hpack.goose:hpack_record_pseudo:error_code:11` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_non_digit` |
+| `spar/hpack.goose:hpack_record_pseudo:guard:12` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_non_digit` |
+| `spar/hpack.goose:hpack_record_pseudo:error_code:12` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_non_digit` |
+| `spar/hpack.goose:hpack_record_pseudo:guard:13` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_bad_code` |
+| `spar/hpack.goose:hpack_record_pseudo:error_code:13` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_bad_code` |
+| `spar/hpack.goose:hpack_record_pseudo:guard:14` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_bad_code` |
+| `spar/hpack.goose:hpack_record_pseudo:error_code:14` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_bad_code` |
+| `spar/hpack.goose:hpack_record_pseudo:guard:15` | `guard` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_bad_code` |
+| `spar/hpack.goose:hpack_record_pseudo:error_code:15` | `error_code` | RFC 9113 Section 8.1 | - | `WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_bad_code` |
 | `spar/hpack.goose:hpack_check_mandatory_pseudos:state_transition:1` | `state_transition` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_trailers` |
 | `spar/hpack.goose:hpack_check_mandatory_pseudos:state_transition:2` | `state_transition` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_response` |
 | `spar/hpack.goose:hpack_check_mandatory_pseudos:state_transition:3` | `state_transition` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_rejects_path_star_non_options` |
+| `spar/hpack.goose:hpack_check_mandatory_pseudos:state_transition:4` | `state_transition` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_connect_exact` |
+| `spar/hpack.goose:hpack_check_mandatory_pseudos:state_transition:5` | `state_transition` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_protocol_requires_connect_auth` |
+| `spar/hpack.goose:hpack_check_mandatory_pseudos:state_transition:6` | `state_transition` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_accept` |
 | `spar/hpack.goose:hpack_check_mandatory_pseudos:guard:1` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_rejects_status` |
 | `spar/hpack.goose:hpack_check_mandatory_pseudos:error_code:1` | `error_code` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_rejects_status` |
 | `spar/hpack.goose:hpack_check_mandatory_pseudos:guard:2` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_requires_method` |
 | `spar/hpack.goose:hpack_check_mandatory_pseudos:error_code:2` | `error_code` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_requires_method` |
+| `spar/hpack.goose:hpack_check_mandatory_pseudos:guard:3` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_requires_base` |
+| `spar/hpack.goose:hpack_check_mandatory_pseudos:error_code:3` | `error_code` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_requires_base` |
+| `spar/hpack.goose:hpack_is_volatile:guard:1` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_is_volatile_iff` |
 | `spar/hpack.goose:hpack_bit_set:guard:1` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_bit_set_out_of_range` |
 | `spar/hpack.goose:hpack_bit_set:guard:2` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_bit_set_out_of_range` |
+| `spar/hpack.goose:hpack_bit_get:guard:1` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_bit_set_out_of_range` |
+| `spar/hpack.goose:hpack_bit_get:guard:2` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_bit_set_out_of_range` |
+| `spar/hpack.goose:hpack_bit_get:guard:3` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_bit_get_hi_iff` |
+| `spar/effect.goose:is_fatal_proto_err:guard:1` | `guard` | - | - | `WingVerify.SparQuillHpack.is_fatal_proto_err_iff` |
+| `spar/effect.goose:is_fatal_proto_err:guard:2` | `guard` | - | - | `WingVerify.SparQuillHpack.is_fatal_proto_err_iff` |
 | `rfc/h3_quic.goose:is_h3_grease_frame:guard:1` | `guard` | - | - | `WingVerify.RfcWire.is_h3_grease_frame_total_and_bounds` |
 | `rfc/h3_quic.goose:is_h3_grease_frame:guard:2` | `guard` | - | - | `WingVerify.RfcWire.is_h3_grease_frame_total_and_bounds` |
 | `rfc/h3_quic.goose:is_h3_grease_frame:guard:3` | `guard` | - | - | `WingVerify.RfcWire.is_h3_grease_frame_total_and_bounds` |
 | `rfc/h3_quic.goose:is_h2_reserved_frame_in_h3:guard:1` | `guard` | - | - | `WingVerify.RfcWire.h3_streams_reject_h2_reserved` |
+| `rfc/h3_quic.goose:is_allowed_on_control_stream:guard:1` | `guard` | - | - | `WingVerify.RfcWire.h3_control_stream_allowed_iff` |
+| `rfc/h3_quic.goose:is_allowed_on_control_stream:guard:2` | `guard` | - | - | `WingVerify.RfcWire.h3_control_stream_allowed_iff` |
 | `rfc/h3_quic.goose:is_allowed_on_control_stream:guard:3` | `guard` | - | - | `WingVerify.RfcWire.h3_control_rejects_request_only_frames` |
 | `rfc/h3_quic.goose:is_allowed_on_control_stream:guard:4` | `guard` | - | - | `WingVerify.RfcWire.h3_control_rejects_request_only_frames` |
 | `rfc/h3_quic.goose:is_allowed_on_control_stream:guard:5` | `guard` | - | - | `WingVerify.RfcWire.h3_control_rejects_request_only_frames` |
+| `rfc/h3_quic.goose:is_allowed_on_request_stream:guard:1` | `guard` | - | - | `WingVerify.RfcWire.h3_request_stream_allowed_iff` |
+| `rfc/h3_quic.goose:is_allowed_on_request_stream:guard:2` | `guard` | - | - | `WingVerify.RfcWire.h3_request_stream_allowed_iff` |
 | `rfc/h3_quic.goose:is_h2_reserved_setting_in_h3:guard:1` | `guard` | - | - | `WingVerify.RfcWire.h3_reserved_settings_exact` |
 | `rfc/h3_quic.goose:decode_varint_cursor:guard:1` | `guard` | - | - | `WingVerify.RfcWire.decode_varint_cursor_oob` |
 | `rfc/h3_quic.goose:decode_varint_cursor:guard:2` | `guard` | - | - | `WingVerify.RfcWire.decode_varint_cursor_oob` |
+| `rfc/h3_quic.goose:decode_varint_cursor:guard:3` | `guard` | - | - | `WingVerify.RfcWire.decode_varint_cursor_total_and_bounds` |
 | `rfc/h3_quic.goose:decode_varint:guard:1` | `guard` | - | - | `WingVerify.RfcWire.decode_varint_oob` |
 | `rfc/h2.goose:validate_goaway_last_stream_id:guard:1` | `guard` | - | - | `WingVerify.RfcWire.validate_goaway_parity` |
 | `rfc/h2.goose:validate_goaway_last_stream_id:guard:2` | `guard` | - | - | `WingVerify.RfcWire.validate_goaway_parity` |
@@ -140,21 +241,70 @@ Machine-readable artifacts:
 | `wire/budget.goose:is_budget_within_envelope:guard:4` | `guard` | - | - | `WingVerify.RfcWire.budget_within_envelope_implies_bounds` |
 | `wire/budget.goose:is_budget_within_envelope:guard:5` | `guard` | - | - | `WingVerify.RfcWire.budget_within_envelope_implies_bounds` |
 | `wire/budget.goose:is_budget_within_envelope:guard:6` | `guard` | - | - | `WingVerify.RfcWire.budget_within_envelope_implies_bounds` |
+| `wire/h1.goose:is_valid_h1_request_target:guard:1` | `guard` | - | - | `WingVerify.RfcWire.h1_request_target_iff` |
+| `wire/h1.goose:is_valid_h1_request_target:guard:2` | `guard` | - | - | `WingVerify.RfcWire.h1_request_target_iff` |
+| `wire/h1.goose:is_valid_h1_request_target:guard:3` | `guard` | - | - | `WingVerify.RfcWire.h1_request_target_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:1` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:2` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:3` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:4` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:5` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:6` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:7` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:8` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:9` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:10` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:11` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:12` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:13` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:14` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:15` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_host_value:guard:16` | `guard` | - | - | `WingVerify.RfcWire.h1_host_value_iff` |
+| `wire/h1.goose:is_valid_h1_reason_phrase:guard:1` | `guard` | - | - | `WingVerify.RfcWire.h1_reason_phrase_iff` |
+| `wire/hpack.goose:decode_hpack_int_multibyte:guard:1` | `guard` | - | - | `WingVerify.RfcWire.wire_hpack_decode_multibyte_high_offset` |
+| `wire/hpack.goose:decode_hpack_int_multibyte:guard:2` | `guard` | - | - | `WingVerify.RfcWire.wire_hpack_decode_multibyte_oob` |
+| `wire/hpack.goose:decode_hpack_int_multibyte:guard:3` | `guard` | - | - | `WingVerify.RfcWire.wire_hpack_decode_multibyte_oob` |
+| `wire/hpack.goose:decode_hpack_int_multibyte:guard:4` | `guard` | - | - | `WingVerify.RfcWire.wire_hpack_decode_multibyte_exact_spec` |
+| `wire/hpack.goose:decode_hpack_int_multibyte:guard:5` | `guard` | - | - | `WingVerify.RfcWire.wire_hpack_decode_multibyte_too_long_reject` |
+| `wire/hpack.goose:hpack_decode_int:guard:1` | `guard` | - | - | `WingVerify.RfcWire.wire_hpack_decode_int_bad_prefix` |
+| `wire/hpack.goose:hpack_decode_int:guard:2` | `guard` | - | - | `WingVerify.RfcWire.wire_hpack_decode_int_bad_prefix` |
+| `wire/hpack.goose:hpack_decode_int:guard:3` | `guard` | - | - | `WingVerify.RfcWire.wire_hpack_decode_int_high_offset` |
+| `wire/hpack.goose:hpack_decode_int:guard:4` | `guard` | - | - | `WingVerify.RfcWire.wire_hpack_decode_int_oob` |
+| `wire/hpack.goose:hpack_decode_int:guard:5` | `guard` | - | - | `WingVerify.RfcWire.wire_hpack_decode_int_oob` |
+| `wire/hpack.goose:is_forbidden_h2_trailer_field:guard:1` | `guard` | - | - | `WingVerify.RfcWire.wire_hpack_forbidden_trailer_iff` |
+| `wire/hpack.goose:make_h2_response_pseudo:guard:1` | `guard` | - | - | `WingVerify.RfcWire.wire_hpack_make_response_pseudo_iff` |
+| `wire/hpack.goose:make_h2_response_pseudo:guard:2` | `guard` | - | - | `WingVerify.RfcWire.wire_hpack_make_response_pseudo_iff` |
+| `wire/hpack.goose:make_h2_response_pseudo:guard:3` | `guard` | - | - | `WingVerify.RfcWire.wire_hpack_make_response_pseudo_iff` |
 | `quic/internal.goose:int_cbrt:guard:1` | `guard` | - | - | `WingVerify.QuicHttpSec.int_cbrt_zero` |
 | `quic/internal.goose:calc_unspent_credit:guard:1` | `guard` | - | - | `WingVerify.QuicHttpSec.calc_unspent_credit_spec` |
 | `quic/internal.goose:is_within_limit:guard:1` | `guard` | - | - | `WingVerify.QuicHttpSec.is_within_limit_iff` |
 | `quic/internal.goose:validate_recv_final_size:guard:1` | `guard` | - | - | `WingVerify.QuicHttpSec.validate_recv_final_size_locked` |
 | `quic/conn_internal.goose:is_within_amplification_budget:guard:1` | `guard` | - | - | `WingVerify.QuicHttpSec.is_within_amplification_budget_iff` |
 | `quic/conn_internal.goose:is_within_amplification_budget:guard:2` | `guard` | - | - | `WingVerify.QuicHttpSec.is_within_amplification_budget_iff` |
+| `quic/conn_internal.goose:calc_encoded_ack_delay:guard:1` | `guard` | - | - | `WingVerify.QuicHttpSec.calc_encoded_ack_delay_zero_on_now_zero` |
+| `quic/conn_internal.goose:calc_encoded_ack_delay:guard:2` | `guard` | - | - | `WingVerify.QuicHttpSec.calc_encoded_ack_delay_zero_on_recv_zero` |
 | `quic/conn_internal.goose:calc_encoded_ack_delay:guard:3` | `guard` | - | - | `WingVerify.QuicHttpSec.calc_encoded_ack_delay_zero_on_skew` |
 | `quic/packet.goose:is_client_stream:guard:1` | `guard` | - | - | `WingVerify.QuicHttpSec.quic_stream_partitions` |
+| `quic/packet.goose:is_server_stream:guard:1` | `guard` | - | - | `WingVerify.QuicHttpSec.is_server_stream_iff` |
+| `quic/packet.goose:is_bidi_stream:guard:1` | `guard` | - | - | `WingVerify.QuicHttpSec.is_bidi_stream_iff` |
+| `quic/packet.goose:is_uni_stream:guard:1` | `guard` | - | - | `WingVerify.QuicHttpSec.is_uni_stream_iff` |
 | `security/ssrf.goose:is_forbidden_proxy_port:guard:1` | `guard` | - | - | `WingVerify.QuicHttpSec.forbidden_proxy_ports_exact` |
 | `security/ssrf.goose:is_udp_amplification_port:guard:1` | `guard` | - | - | `WingVerify.QuicHttpSec.udp_amplification_ports_exact` |
 | `security/policy_internal.goose:is_invalid_ipv4_octet_state:guard:1` | `guard` | - | - | `WingVerify.QuicHttpSec.invalid_ipv4_octet_state_spec` |
 | `security/policy_internal.goose:is_cloud_metadata_or_reserved_ipv4_4octets:guard:1` | `guard` | - | - | `WingVerify.QuicHttpSec.cloud_metadata_ipv4_implies_private` |
+| `auth/dpop_leaf_internal.goose:is_asymmetric_dpop_alg:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.is_asymmetric_dpop_alg_iff` |
 | `tls/handshake_internal.goose:is_tls_grease_u16:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.tls_grease_parity` |
 | `tls/handshake_internal.goose:is_tls_grease_u16:guard:2` | `guard` | - | - | `WingVerify.AuthTlsH1Net.tls_grease_parity` |
+| `tls/record.goose:quic_extract_hp_sample:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.quic_extract_hp_sample_ok_iff` |
+| `tls/record.goose:quic_extract_hp_sample:guard:2` | `guard` | - | - | `WingVerify.AuthTlsH1Net.quic_extract_hp_sample_spec` |
+| `tls/record.goose:quic_extract_hp_sample:guard:3` | `guard` | - | - | `WingVerify.AuthTlsH1Net.quic_extract_hp_sample_ok_iff` |
+| `tls/record.goose:quic_extract_hp_sample:guard:4` | `guard` | - | - | `WingVerify.AuthTlsH1Net.quic_extract_hp_sample_len_16` |
 | `h1/wire.goose:is_valid_field_value:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.h1_net_field_value_byte_parity` |
+| `h1/wire.goose:verify_chunk_trailing_crlf:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.verify_chunk_trailing_crlf_complete_iff` |
+| `h1/wire.goose:verify_chunk_trailing_crlf:guard:2` | `guard` | - | - | `WingVerify.AuthTlsH1Net.verify_chunk_trailing_crlf_complete_iff` |
+| `h1/wire.goose:verify_chunk_trailing_crlf:guard:3` | `guard` | - | - | `WingVerify.AuthTlsH1Net.verify_chunk_trailing_crlf_complete_iff` |
+| `h1/wire.goose:verify_chunk_trailing_crlf:guard:4` | `guard` | - | - | `WingVerify.AuthTlsH1Net.verify_chunk_trailing_crlf_complete_iff` |
+| `h1/wire.goose:verify_chunk_trailing_crlf:guard:5` | `guard` | - | - | `WingVerify.AuthTlsH1Net.verify_chunk_trailing_crlf_complete_iff` |
 | `h1/wire.goose:is_empty_body_status:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.h1_empty_body_status_exact` |
 | `http2/hpack_internal.goose:is_forbidden_path_byte:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.http2_forbidden_path_implies_forbidden_authority` |
 | `http3/connection.goose:is_valid_h3_response_status:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.h3_response_status_rejects_101_and_oob` |
@@ -162,12 +312,31 @@ Machine-readable artifacts:
 | `http3/connection.goose:is_valid_h3_response_status:guard:3` | `guard` | - | - | `WingVerify.AuthTlsH1Net.h3_response_status_rejects_101_and_oob` |
 | `http3/qpack_internal.goose:resolve_qpack_dyn_abs:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.resolve_qpack_dyn_abs_post_base_no_overflow` |
 | `http3/qpack_internal.goose:resolve_qpack_dyn_abs:guard:2` | `guard` | - | - | `WingVerify.AuthTlsH1Net.resolve_qpack_dyn_abs_pre_base_no_underflow` |
+| `dns/internal.goose:validate_svc_params_framing:guard:1` | `guard` | RFC 9460 Section 2.1 | - | `WingVerify.AuthTlsH1Net.validate_svc_params_framing_iff` |
+| `dns/internal.goose:validate_svc_params_framing:guard:2` | `guard` | RFC 9460 Section 2.1 | - | `WingVerify.AuthTlsH1Net.validate_svc_params_framing_iff` |
+| `dns/internal.goose:validate_svc_params_framing:guard:3` | `guard` | RFC 9460 Section 2.1 | - | `WingVerify.AuthTlsH1Net.validate_svc_params_framing_iff` |
+| `dns/internal.goose:validate_svc_params_framing:guard:4` | `guard` | RFC 9460 Section 2.1 | - | `WingVerify.AuthTlsH1Net.validate_svc_params_framing_iff` |
+| `fingerprint/akamai_internal.goose:has_all_four_pseudo_headers:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.has_all_four_pseudo_headers_iff` |
+| `fingerprint/akamai_internal.goose:has_all_four_pseudo_headers:guard:2` | `guard` | - | - | `WingVerify.AuthTlsH1Net.has_all_four_pseudo_headers_iff` |
 | `net/driver/uring.goose:is_valid_pbuf_ring_entries:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.uring_pbuf_ring_entries_bounds` |
 | `net/driver/uring.goose:is_valid_pbuf_ring_entries:guard:2` | `guard` | - | - | `WingVerify.AuthTlsH1Net.uring_pbuf_ring_entries_bounds` |
 | `net/driver/uring.goose:is_valid_pbuf_ring_entries:guard:3` | `guard` | - | - | `WingVerify.AuthTlsH1Net.uring_pbuf_ring_entries_bounds` |
 | `net/driver/af_xdp.goose:xsk_validate_umem_span:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.xsk_validate_umem_span_zero_len` |
+| `net/driver/af_xdp.goose:xsk_validate_umem_span:guard:2` | `guard` | - | - | `WingVerify.AuthTlsH1Net.xsk_validate_umem_span_iff` |
+| `net/driver/af_xdp.goose:xsk_validate_umem_span:guard:3` | `guard` | - | - | `WingVerify.AuthTlsH1Net.xsk_validate_umem_span_iff` |
+| `net/driver/af_xdp.goose:xsk_validate_umem_span:guard:4` | `guard` | - | - | `WingVerify.AuthTlsH1Net.xsk_validate_umem_span_iff` |
+| `net/driver/af_xdp.goose:xsk_validate_umem_span:guard:5` | `guard` | - | - | `WingVerify.AuthTlsH1Net.xsk_validate_umem_span_iff` |
 | `net/driver/af_xdp.goose:xsk_validate_fill_offset:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.xsk_validate_fill_offset_zero_len` |
+| `net/driver/af_xdp.goose:xsk_validate_fill_offset:guard:2` | `guard` | - | - | `WingVerify.AuthTlsH1Net.xsk_validate_fill_offset_iff` |
+| `net/driver/af_xdp.goose:xsk_validate_fill_offset:guard:3` | `guard` | - | - | `WingVerify.AuthTlsH1Net.xsk_validate_fill_offset_iff` |
+| `net/driver/af_xdp.goose:xsk_validate_fill_offset:guard:4` | `guard` | - | - | `WingVerify.AuthTlsH1Net.xsk_validate_fill_offset_iff` |
+| `net/driver/af_xdp.goose:xsk_validate_fill_offset:guard:5` | `guard` | - | - | `WingVerify.AuthTlsH1Net.xsk_validate_fill_offset_iff` |
+| `net/driver/af_xdp.goose:xsk_validate_fill_offset:guard:6` | `guard` | - | - | `WingVerify.AuthTlsH1Net.xsk_validate_fill_offset_iff` |
+| `net/driver/af_xdp.goose:xsk_validate_fill_offset:guard:7` | `guard` | - | - | `WingVerify.AuthTlsH1Net.xsk_validate_fill_offset_iff` |
+| `net/driver/af_xdp.goose:xsk_validate_fill_offset:guard:8` | `guard` | - | - | `WingVerify.AuthTlsH1Net.xsk_validate_fill_offset_iff` |
 | `net/tunnel_internal.goose:is_forbidden_connect_udp_host_byte:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.net_tunnel_forbidden_connect_udp_ctl` |
+| `net/tunnel_internal.goose:has_zero_host_bits:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.has_zero_host_bits_iff` |
+| `proxy/headers_internal.goose:is_standard_h2_request_pseudo:guard:1` | `guard` | - | - | `WingVerify.AuthTlsH1Net.is_standard_h2_request_pseudo_iff` |
 
 ## Target source status
 
@@ -218,7 +387,7 @@ Machine-readable artifacts:
 
 ## Obligations
 
-All 2893 extracted obligations (117 verified, 2776 unverified, 0 skipped, 0
+All 2894 extracted obligations (286 verified, 2608 unverified, 0 skipped, 0
 failed) live in [obligations.tsv](../tools/hiss_verify/obligations.tsv) and
 [obligations.json](../tools/hiss_verify/obligations.json).
 
@@ -227,6 +396,6 @@ failed) live in [obligations.tsv](../tools/hiss_verify/obligations.tsv) and
 Lexical sorry/axiom scan status: `clean` (57 `.lean` file(s) scanned, 0
 finding(s)).
 
-Kernel `#print axioms` checked 276 theorem(s) on `Lean (version 4.37.1,
+Kernel `#print axioms` checked 395 theorem(s) on `Lean (version 4.37.1,
 x86_64-w64-windows-gnu, commit 6be762c4573d467cf3159beda61a8e74cc269a36,
 Release)` with axiom union `['Classical.choice', 'Quot.sound', 'propext']`.
