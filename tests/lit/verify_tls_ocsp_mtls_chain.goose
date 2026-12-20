@@ -923,7 +923,10 @@ fn test_live_openssl_ocsp_mtls_and_chain() {
     let ossl_avail = tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
     print("ossl_driver_active=", ossl_avail);
     if !ossl_avail {
-        print("solo_ocsp=true ctx_def=true ctx_sni_chain=true ctx_wild=true ctx_ep_ovr=true ctx_hot_rev=true");
+        print(
+            "solo_ocsp=true ctx_def=true ctx_sni_chain=true ctx_wild=true",
+            " ctx_ep_ovr=true ctx_hot_rev=true psk_mtls_iso=true",
+        );
         return;
     }
 
@@ -1139,6 +1142,18 @@ fn test_live_openssl_ocsp_mtls_and_chain() {
     tls::tls_endpoint_close(cc_rev);
     tls::tls_endpoint_close(cs_rev);
 
+    let psk_mtls_iso_ok = test_openssl_psk_mtls_isolation(
+        ca_der[..],
+        def_cpath[..],
+        def_kpath[..],
+        api_cpem[..],
+        api_kpem[..],
+        cli_ca_path[..],
+        cli_ca_pem[..],
+        cli_c_path[..],
+        cli_k_path[..],
+    );
+
     print(
         "solo_ocsp=", solo_no_cert_ok && solo_cleared_reject,
         " ctx_def=", ctx_def_ok,
@@ -1146,8 +1161,211 @@ fn test_live_openssl_ocsp_mtls_and_chain() {
         " ctx_wild=", ctx_wild_ok,
         " ctx_ep_ovr=", ctx_ep_ovr_ok,
         " ctx_hot_rev=", ctx_hot_rev_ok,
+        " psk_mtls_iso=", psk_mtls_iso_ok,
     );
-    // CHECK: solo_ocsp=true ctx_def=true ctx_sni_chain=true ctx_wild=true ctx_ep_ovr=true ctx_hot_rev=true
+    // CHECK: solo_ocsp=true ctx_def=true ctx_sni_chain=true ctx_wild=true ctx_ep_ovr=true ctx_hot_rev=true psk_mtls_iso=true
+}
+
+fn obtain_ossl_ticket(
+    cctx: const tls::TlsClientCtx&,
+    sctx: const tls::TlsServerCtx&,
+    sni:  const u8[:],
+) -> bool {
+    var cli, cs = tls::tls_client_ctx_open_endpoint(cctx, sni);
+    var srv, ss = tls::tls_server_ctx_open_endpoint(sctx);
+    let ok = cs == tls::TlsBackendStatus.Ok &&
+        ss == tls::TlsBackendStatus.Ok &&
+        run_hs(cli, srv) == tls::TlsBackendStatus.Ok &&
+        exchange_ping_and_nst(srv, cli);
+    tls::tls_endpoint_close(cli);
+    tls::tls_endpoint_close(srv);
+    return ok;
+}
+
+fn check_ossl_resume_attempt(
+    cctx:         const tls::TlsClientCtx&,
+    sctx:         const tls::TlsServerCtx&,
+    sni:          const u8[:],
+    expect_reuse: bool,
+) -> bool {
+    var cli, cs = tls::tls_client_ctx_open_endpoint(cctx, sni);
+    var srv, ss = tls::tls_server_ctx_open_endpoint(sctx);
+    let hs = if cs == tls::TlsBackendStatus.Ok && ss == tls::TlsBackendStatus.Ok {
+        run_hs(cli, srv)
+    } else {
+        tls::TlsBackendStatus.Error
+    };
+    let reused_cli = tls::tls_endpoint_session_reused(cli);
+    let reused_srv = tls::tls_endpoint_session_reused(srv);
+    tls::tls_endpoint_close(cli);
+    tls::tls_endpoint_close(srv);
+    if expect_reuse {
+        return hs == tls::TlsBackendStatus.Ok && reused_cli && reused_srv;
+    }
+    return hs != tls::TlsBackendStatus.Ok && !reused_cli && !reused_srv;
+}
+
+fn make_ossl_srv_ctx(
+    mode:      tls::TlsClientAuthMode,
+    ca_path:   const u8[:],
+    cert_path: const u8[:],
+    key_path:  const u8[:],
+) -> tls::TlsServerCtx {
+    var cfg = tls::TlsServerCtxConfig {
+        client_auth_mode:       mode,
+        enable_session_tickets: true,
+        ..
+    };
+    if ca_path.len > 0 {
+        assert(cfg.ca_file.try_set(ca_path));
+    }
+    assert(cfg.cert_pem_file.try_set(cert_path));
+    assert(cfg.key_pem_file.try_set(key_path));
+    var sctx, st = tls::tls_server_ctx_create(cfg);
+    assert(st == tls::TlsBackendStatus.Ok);
+    return sctx;
+}
+
+fn test_openssl_psk_mtls_isolation(
+    srv_ca_der:  const u8[:],
+    def_cpath:   const u8[:],
+    def_kpath:   const u8[:],
+    api_cpem:    const u8[:],
+    api_kpem:    const u8[:],
+    cli_ca_path: const u8[:],
+    cli_ca_pem:  const u8[:],
+    cli_c_path:  const u8[:],
+    cli_k_path:  const u8[:],
+) -> bool {
+    let cli_root2_priv: u8[32] = [0xC1; 32];
+    var cli_root2_der: u8[..4096] = [];
+    build_p256_cert_ex(
+        cli_root2_priv, cli_root2_priv, "OSSL Cli Root 2", "OSSL Cli Root 2", 0x01, true, "", "", "",
+        cli_root2_der,
+    );
+    var srv_ca_pem:  u8[>..] = [];
+    var cli_ca2_pem: u8[>..] = [];
+    append_pem_block("CERTIFICATE", srv_ca_der, srv_ca_pem);
+    append_pem_block("CERTIFICATE", cli_root2_der[..], cli_ca2_pem);
+
+    var cli_ca2_path:    u8[..256] = [];
+    var cli_ca_mut_path: u8[..256] = [];
+    make_temp_path("wing_v050_ossl_cli_ca2.pem", cli_ca2_path);
+    make_temp_path("wing_v050_ossl_cli_ca_mut.pem", cli_ca_mut_path);
+    assert(write_file_atomic(cli_ca2_path[..], cli_ca2_pem[..]));
+    assert(write_file_atomic(cli_ca_mut_path[..], cli_ca_pem));
+    defer {
+        let _ = delete_file(cli_ca2_path[..]);
+        let _ = delete_file(cli_ca_mut_path[..]);
+    };
+
+    var tk80: u8[80] = [0x5A; 80];
+    assert(tls::tls_set_process_ticket_keys(tk80[..]));
+
+    var anon_cli_cfg = tls::TlsClientCtxConfig {
+        use_system_roots:     false,
+        enable_session_cache: true,
+        ..
+    };
+    var cctx_anon, st_anon = tls::tls_client_ctx_create(anon_cli_cfg);
+    assert(st_anon == tls::TlsBackendStatus.Ok);
+    assert(tls::tls_client_ctx_add_ca_pem(cctx_anon, srv_ca_pem[..]) == tls::TlsBackendStatus.Ok);
+    defer tls::tls_client_ctx_close(cctx_anon);
+
+    var mtls_cli_cfg = anon_cli_cfg;
+    assert(mtls_cli_cfg.cert_pem_file.try_set(cli_c_path));
+    assert(mtls_cli_cfg.key_pem_file.try_set(cli_k_path));
+    var cctx_mtls, st_mtls = tls::tls_client_ctx_create(mtls_cli_cfg);
+    assert(st_mtls == tls::TlsBackendStatus.Ok);
+    assert(tls::tls_client_ctx_add_ca_pem(cctx_mtls, srv_ca_pem[..]) == tls::TlsBackendStatus.Ok);
+    defer tls::tls_client_ctx_close(cctx_mtls);
+
+    var sctx_none_a = make_ossl_srv_ctx(tls::TlsClientAuthMode.None, "", def_cpath, def_kpath);
+    var sctx_none_b = make_ossl_srv_ctx(tls::TlsClientAuthMode.None, "", def_cpath, def_kpath);
+    var sctx_opt = make_ossl_srv_ctx(tls::TlsClientAuthMode.Optional, cli_ca_path, def_cpath, def_kpath);
+    var sctx_req = make_ossl_srv_ctx(tls::TlsClientAuthMode.Required, cli_ca_path, def_cpath, def_kpath);
+    var sctx_req_b = make_ossl_srv_ctx(tls::TlsClientAuthMode.Required, cli_ca_path, def_cpath, def_kpath);
+    var sctx_req_ca2 = make_ossl_srv_ctx(tls::TlsClientAuthMode.Required, cli_ca2_path[..], def_cpath, def_kpath);
+    assert(
+        tls::tls_server_ctx_add_sni_cert_pem(sctx_opt, "api.ocsp.test", api_cpem, api_kpem) ==
+        tls::TlsBackendStatus.Ok,
+    );
+    assert(
+        tls::tls_server_ctx_add_sni_cert_pem(sctx_req, "api.ocsp.test", api_cpem, api_kpem) ==
+        tls::TlsBackendStatus.Ok,
+    );
+    defer {
+        tls::tls_server_ctx_close(sctx_none_a);
+        tls::tls_server_ctx_close(sctx_none_b);
+        tls::tls_server_ctx_close(sctx_opt);
+        tls::tls_server_ctx_close(sctx_req);
+        tls::tls_server_ctx_close(sctx_req_b);
+        tls::tls_server_ctx_close(sctx_req_ca2);
+    };
+
+    // Same-policy positive control confirms tickets are issued and resumed across server contexts.
+    let same_none_ok = obtain_ossl_ticket(cctx_anon, sctx_none_a, "def.ocsp.test") &&
+        check_ossl_resume_attempt(cctx_anon, sctx_none_b, "def.ocsp.test", true);
+
+    // None ticket must not resume on a Required TlsServerCtx.
+    let none_to_req_ctx_ok = obtain_ossl_ticket(cctx_anon, sctx_none_a, "def.ocsp.test") &&
+        check_ossl_resume_attempt(cctx_anon, sctx_req, "def.ocsp.test", false);
+
+    // None ticket must not resume on a standalone Required OpenSSL endpoint.
+    var solo_req_cfg = tls::TlsBackendConfig {
+        kind:                   tls::TlsBackendKind.SystemOpenSsl,
+        is_server:              true,
+        client_auth_mode:       tls::TlsClientAuthMode.Required,
+        enable_session_tickets: true,
+        ..
+    };
+    assert(solo_req_cfg.ca_file.try_set(cli_ca_path));
+    assert(solo_req_cfg.cert_pem_file.try_set(def_cpath));
+    assert(solo_req_cfg.key_pem_file.try_set(def_kpath));
+    let got_solo_tkt = obtain_ossl_ticket(cctx_anon, sctx_none_a, "def.ocsp.test");
+    var c_solo, cs_solo = tls::tls_client_ctx_open_endpoint(cctx_anon, "def.ocsp.test");
+    var s_solo, ss_solo = tls::tls_endpoint_open(solo_req_cfg);
+    let hs_solo = if cs_solo == tls::TlsBackendStatus.Ok && ss_solo == tls::TlsBackendStatus.Ok {
+        run_hs(c_solo, s_solo)
+    } else {
+        tls::TlsBackendStatus.Error
+    };
+    let none_to_req_solo_ok = got_solo_tkt &&
+        hs_solo != tls::TlsBackendStatus.Ok &&
+        !tls::tls_endpoint_session_reused(c_solo) &&
+        !tls::tls_endpoint_session_reused(s_solo);
+    tls::tls_endpoint_close(c_solo);
+    tls::tls_endpoint_close(s_solo);
+
+    // Unauthenticated Optional SNI ticket must not resume on a Required SNI sub-context.
+    let opt_sni_to_req_ok = obtain_ossl_ticket(cctx_anon, sctx_opt, "api.ocsp.test") &&
+        check_ossl_resume_attempt(cctx_anon, sctx_req, "api.ocsp.test", false);
+
+    // Same Required + CA1 policy resumes cleanly; switching to CA2 must reject resumption.
+    let same_ca1_ok = obtain_ossl_ticket(cctx_mtls, sctx_req, "def.ocsp.test") &&
+        check_ossl_resume_attempt(cctx_mtls, sctx_req_b, "def.ocsp.test", true);
+    let ca1_to_ca2_ok = obtain_ossl_ticket(cctx_mtls, sctx_req, "def.ocsp.test") &&
+        check_ossl_resume_attempt(cctx_mtls, sctx_req_ca2, "def.ocsp.test", false);
+
+    // In-place CA bundle replacement invalidates resumption and blocks mixed SNI sub-contexts.
+    var sctx_mut1 = make_ossl_srv_ctx(tls::TlsClientAuthMode.Required, cli_ca_mut_path[..], def_cpath, def_kpath);
+    let got_mut_tkt = obtain_ossl_ticket(cctx_mtls, sctx_mut1, "def.ocsp.test");
+    assert(write_file_atomic(cli_ca_mut_path[..], cli_ca2_pem[..]));
+    var sctx_mut2 = make_ossl_srv_ctx(tls::TlsClientAuthMode.Required, cli_ca_mut_path[..], def_cpath, def_kpath);
+    let mut_reject_ok = got_mut_tkt &&
+        check_ossl_resume_attempt(cctx_mtls, sctx_mut2, "def.ocsp.test", false) &&
+        tls::tls_server_ctx_add_sni_cert_pem(sctx_mut1, "mut.ocsp.test", api_cpem, api_kpem) !=
+            tls::TlsBackendStatus.Ok;
+    tls::tls_server_ctx_close(sctx_mut1);
+    tls::tls_server_ctx_close(sctx_mut2);
+
+    return same_none_ok &&
+        none_to_req_ctx_ok &&
+        none_to_req_solo_ok &&
+        opt_sni_to_req_ok &&
+        same_ca1_ok &&
+        ca1_to_ca2_ok &&
+        mut_reject_ok;
 }
 
 // ---- 7. Live QUIC TLS server OCSP stapling -> QUIC client ------------------
