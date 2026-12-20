@@ -23,11 +23,14 @@ To avoid pulling in `core::` globals (`g_sim`, `g_opaque_nonce_counter`,
 
 | File | Lines | Contents |
 | :--- | ---: | :--- |
+| [`airbrake.goose`](airbrake.goose) | 91 | `Airbrake` (24 B): per-connection Slowloris deadline, CONTINUATION cap, and 1 s Rapid Reset window |
+| [`molt.goose`](molt.goose) | 91 | `MoltSlot` and `MoltPhase`: quarantine and generation-drain lifecycle gate for reusable slots |
+| [`nest.goose`](nest.goose) | 92 | `NestSlot<T>` and `NestHandle`: generational handle pool over caller-owned slices with ABA checks |
 | [`quill.goose`](quill.goose) | 607 | `Quill` and `QuillView`: up to 128 12-byte offset entries (`wire`, 16 KB `scratch`, HPACK static table) |
 | [`effect.goose`](effect.goose) | 186 | `Role`, `ProtoError`, `Input`, `HttpEvent`, `Effect`, RFC error maps, `effect_close_pending` |
 | [`hpack.goose`](hpack.goose) | 1,073 | RFC 7541 HPACK codec with 5.0 KiB fixed dynamic table (`entries[128]`, `arena[4096]`) |
-| [`h1.goose`](h1.goose) | 933 | HTTP/1.1 Sans-IO state machine (`H1Conn`, ~1.7 KiB), chunked coding, trailers, CL/TE rejection |
-| [`h2.goose`](h2.goose) | 1,043 | HTTP/2 Sans-IO state machine (`H2Conn`, up to 16 streams), flow control, Rapid Reset cap |
+| [`h1.goose`](h1.goose) | 931 | HTTP/1.1 Sans-IO state machine (`H1Conn`, ~1.7 KiB), chunked coding, trailers, CL/TE rejection |
+| [`h2.goose`](h2.goose) | 1,024 | HTTP/2 Sans-IO state machine (`H2Conn`, up to 16 streams), flow control, Rapid Reset cap |
 | [`proxy.goose`](proxy.goose) | 446 | `ProxyBridge`: translates H2 server and H1 client over `QuillView` with zero header byte copy |
 | [`tunnel.goose`](tunnel.goose) | 791 | `Tunnel` deterministic simulation harness (~690 KiB stack) with seeded `ChaosConfig` pipes |
 
@@ -52,9 +55,10 @@ goose-lit tests/lit/verify_spar_dst.goose
 ```
 
 [`tests/lit/verify_spar_dst.goose`](../tests/lit/verify_spar_dst.goose) checks
-eight deterministic scenarios: muxed H2-to-H1 forwarding, 1-byte split reads,
+nine deterministic scenarios: muxed H2-to-H1 forwarding, 1-byte split reads,
 jittered coalescing, Slowloris timeouts, Rapid Reset, CL+TE and TE+CL smuggling
-rejection, H2 trailers, and HPACK dynamic table size updates.
+rejection, H2 trailers, HPACK dynamic table size updates, and `molt`/`nest`/
+`airbrake` drain, ABA, and flood limits.
 
 See [`docs/architecture.md`](../docs/architecture.md) and
 [`README.md`](../README.md) for how `spar` fits alongside `wing` and `wing_h1`.

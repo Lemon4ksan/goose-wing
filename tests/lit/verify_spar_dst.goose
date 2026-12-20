@@ -41,8 +41,8 @@ fn copy_send_eff(eff: spar::Effect, dst: u8[:]) -> i64, bool {
 fn h2_pair_handshake(cli: spar::H2Conn&, srv: spar::H2Conn&, out: u8[:]) -> bool {
     var c2s: u8[256] = [0; 256];
     var s2c: u8[256] = [0; 256];
-    var ack: u8[32] = [0; 32];
-    var c: i64 = 0;
+    var ack: u8[32]  = [0; 32];
+    var c:   i64     = 0;
     let c0, ok0 = copy_send_eff(
         spar::h2_step(cli, spar::Input.Flush, c, out, DST_BASE_NS), c2s[..],
     );
@@ -162,8 +162,8 @@ fn srv_expect_headers(
 fn test_s7_h2_trailers() -> bool {
     var cli = spar::H2Conn { role: spar::Role.Client, .. };
     var srv = spar::H2Conn { role: spar::Role.Server, .. };
-    var out: u8[20480] = [0; 20480];
-    var wire: u8[256] = [0; 256];
+    var out:  u8[20480] = [0; 20480];
+    var wire: u8[256]   = [0; 256];
     guard h2_pair_handshake(cli, srv, out[..]) else { return false; }
 
     let n1, ok1 = cli_encode_req(cli, 1, "POST", "/t", false, "", "", wire[..], out[..]);
@@ -226,8 +226,8 @@ fn test_s7_h2_trailers() -> bool {
 fn test_s8_hpack_size_update() -> bool {
     var cli = spar::H2Conn { role: spar::Role.Client, .. };
     var srv = spar::H2Conn { role: spar::Role.Server, .. };
-    var out: u8[20480] = [0; 20480];
-    var wire: u8[256] = [0; 256];
+    var out:  u8[20480] = [0; 20480];
+    var wire: u8[256]   = [0; 256];
     guard h2_pair_handshake(cli, srv, out[..]) else { return false; }
 
     let n1, ok1 = cli_encode_req(

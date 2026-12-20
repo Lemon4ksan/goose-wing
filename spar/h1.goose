@@ -64,10 +64,10 @@ enum H1Phase {
 // Quirk(Quill Scratch): quill_reset() requires u8[..16384]&, so H1Conn clears s.quill fields
 //   directly instead of embedding an unused 16 KiB scratch buffer.
 struct H1Conn {
-    role:               Role       = Role.Server,
-    phase:              H1Phase    = H1Phase.StartLine,
-    quill:              Quill      = Quill { .. },
-    body_rem:           i64        = 0,
+    role:              Role       = Role.Server,
+    phase:             H1Phase    = H1Phase.StartLine,
+    quill:             Quill      = Quill { .. },
+    body_rem:          i64        = 0,
     tx_body_rem:       i64        = -1,
     airbrake:          Airbrake   = Airbrake { .. },
     pending_wire_code: u32        = 0,

@@ -13,7 +13,9 @@ not edit manually.
 
 ## CONTINUATION Flood
 
-- [spar/h2.goose:576](../../spar/h2.goose#L576):
+- [spar/airbrake.goose:64](../../spar/airbrake.goose#L64) (`airbrake_note_cont`):
+  increments `cont_count`; returns false once cap is reached.
+- [spar/h2.goose:569](../../spar/h2.goose#L569):
   cap consecutive CONTINUATION frames per header block.
 
 ## CRIME/BREACH Compression Side Channel
@@ -23,12 +25,15 @@ not edit manually.
 
 ## CVE-2019-9512 Ping Flood
 
-- [spar/h2.goose:741](../../spar/h2.goose#L741):
+- [spar/h2.goose:726](../../spar/h2.goose#L726):
   bounded PING ACK budget refilled by useful traffic.
 
 ## CVE-2023-44487 Rapid Reset
 
-- [spar/h2.goose:673](../../spar/h2.goose#L673):
+- [spar/airbrake.goose:80](../../spar/airbrake.goose#L80) (`airbrake_check_reset`):
+  counts one inbound RST_STREAM in the 1 s window; returns false once the burst
+  exceeds AIRBRAKE_MAX_RST_PER_SEC.
+- [spar/h2.goose:664](../../spar/h2.goose#L664):
   sliding 1s cap on inbound RST_STREAM frames.
 
 ## Credential Remanence
@@ -43,7 +48,7 @@ not edit manually.
   Codecs never drop a connection before emitting their diagnostic reply. Store
   `pending_close` + `pending_wire_code`, return `Effect.Send`, and emit
   `Effect.Close` via `effect_close_pending()` next.
-- [spar/h1.goose:189](../../spar/h1.goose#L189) (`h1_fail`):
+- [spar/h1.goose:188](../../spar/h1.goose#L188) (`h1_fail`):
   On Role.Server, writes an HTTP/1.1 4xx/5xx diagnostic reply and latches
   pending_close so Effect.Close fires on the next Flush/step. Drops directly if
   Client or if `out` cannot hold the full error reply without truncation.
@@ -62,9 +67,17 @@ not edit manually.
 
 ## Slowloris
 
-- [spar/h1.goose:209](../../spar/h1.goose#L209) (`h1_wait_head_bytes`):
-  Arms header_deadline_ns once on byte 1 of an incomplete head or trailer block,
-  emitting Effect.Timer; later partial reads check timeout and return NeedBytes.
+- [spar/airbrake.goose:59](../../spar/airbrake.goose#L59) (`airbrake_header_expired`):
+  returns true when an armed header/trailer deadline has elapsed.
+- [spar/h1.goose:208](../../spar/h1.goose#L208) (`h1_wait_head_bytes`):
+  Arms airbrake.header_deadline_ns once on byte 1 of an incomplete head or
+  trailer block, emitting Effect.Timer; later partial reads check timeout and
+  return NeedBytes.
+
+## Use-After-Drain
+
+- [spar/molt.goose:81](../../spar/molt.goose#L81) (`molt_can_reclaim`):
+  true only after quarantine drains every in-flight operation.
 
 ## aba-uring-tag
 

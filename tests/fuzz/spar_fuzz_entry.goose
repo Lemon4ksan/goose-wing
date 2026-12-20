@@ -36,20 +36,20 @@ const MAX_CHUNK_CHOICES: const i64[13] = [
 ];
 const HPACK_SIZES: const u32[9] = [0, 32, 64, 128, 256, 512, 1024, 2048, 4096];
 const TOK_CHARS: const u8[16] = [
-    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', '0', '1', '2', '3', '-', '_', '.', ':',
+    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', '0', '1', '2', '3', '-', '_', '.', 'x',
 ];
 
 struct H1Trace {
-    head_count:    i64             = 0,
-    trailer_count: i64             = 0,
-    body_len:      i64             = 0,
-    body_hash:     u64             = 0xCBF29CE484222325,
-    head_hash:     u64             = 0xCBF29CE484222325,
-    tr_hash:       u64             = 0xCBF29CE484222325,
-    end_seen:      i64             = 0,
-    closed:        bool            = false,
+    head_count:    i64              = 0,
+    trailer_count: i64              = 0,
+    body_len:      i64              = 0,
+    body_hash:     u64              = 0xCBF29CE484222325,
+    head_hash:     u64              = 0xCBF29CE484222325,
+    tr_hash:       u64              = 0xCBF29CE484222325,
+    end_seen:      i64              = 0,
+    closed:        bool             = false,
     close_err:     spar::ProtoError = spar::ProtoError.None,
-    final_phase:   spar::H1Phase   = spar::H1Phase.StartLine,
+    final_phase:   spar::H1Phase    = spar::H1Phase.StartLine,
 }
 
 enum SplitMode {
@@ -210,8 +210,8 @@ fn h2_is_goaway_close(
 fn h2_pair_ready(cli: spar::H2Conn&, srv: spar::H2Conn&, out: u8[:]) -> bool {
     var c2s: u8[256] = [0; 256];
     var s2c: u8[256] = [0; 256];
-    var ack: u8[32] = [0; 32];
-    var c: i64 = 0;
+    var ack: u8[32]  = [0; 32];
+    var c:   i64     = 0;
     let c0, ok0 = copy_send_eff(spar::h2_step(cli, spar::Input.Flush, c, out, BASE_NS), c2s[..]);
     guard ok0 && c0 == 63 else { return false; }
     let s0, oks0 = copy_send_eff(
@@ -250,7 +250,7 @@ fn h2_open_stream_on_srv(
     let view, ok_b = spar::tunnel_build_req(q, sc, "POST", "/fuzz", "", false);
     guard ok_b else { return false; }
     var wire: u8[256] = [0; 256];
-    var c: i64 = 0;
+    var c:    i64     = 0;
     let n, ok = copy_send_eff(
         spar::h2_step(
             cli, spar::Input.SendHead { stream_id: sid, view: view, end_stream: end_s },
@@ -433,7 +433,7 @@ fn fuzz_target_h1(seed: u64, iters: u64, out: u8[:]) -> bool {
     guard run_h1_reject_checks(seed, out) else { return false; }
     var rng = core::new_wyrand(seed);
     var buf: u8[..2048] = [];
-    var i: u64 = 0;
+    var i:   u64        = 0;
     while i < iters {
         if i % 3 == 0 {
             fill_random_bytes(rng, buf, 512);
@@ -472,20 +472,20 @@ fn hpack_expect_err(
 }
 
 fn run_hpack_static_checks(seed: u64) -> bool {
-    let bad_eos: const u8[6] = [0x41, 0x84, 0xFF, 0xFF, 0xFF, 0xFF];
-    let bad_pad: const u8[3] = [0x41, 0x81, 0x00];
-    let bad_8pad: const u8[3] = [0x41, 0x81, 0xFF];
-    let trunc_huff: const u8[3] = [0x41, 0x82, 0xF1];
-    let ovf_int1: const u8[7] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01];
-    let ovf_int2: const u8[6] = [0xFF, 0x80, 0x80, 0x80, 0x80, 0x10];
-    let ovf_upd: const u8[6] = [0x3F, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F];
+    let bad_eos:     const u8[6] = [0x41, 0x84, 0xFF, 0xFF, 0xFF, 0xFF];
+    let bad_pad:     const u8[3] = [0x41, 0x81, 0x00];
+    let bad_8pad:    const u8[3] = [0x41, 0x81, 0xFF];
+    let trunc_huff:  const u8[3] = [0x41, 0x82, 0xF1];
+    let ovf_int1:    const u8[7] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01];
+    let ovf_int2:    const u8[6] = [0xFF, 0x80, 0x80, 0x80, 0x80, 0x10];
+    let ovf_upd:     const u8[6] = [0x3F, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F];
     let upd_too_big: const u8[3] = [0x3F, 0xE2, 0x1F];
-    let upd_after: const u8[4] = [0x82, 0x20, 0x86, 0x84];
-    let idx_zero: const u8[1] = [0x80];
-    let idx_oob: const u8[1] = [0xBE];
-    let tr_pseudo: const u8[1] = [0x88];
-    let tr_cl: const u8[4] = [0x0F, 0x0D, 0x01, '0'];
-    let tr_host: const u8[4] = [0x0F, 0x17, 0x01, 'a'];
+    let upd_after:   const u8[4] = [0x82, 0x20, 0x86, 0x84];
+    let idx_zero:    const u8[1] = [0x80];
+    let idx_oob:     const u8[1] = [0xBE];
+    let tr_pseudo:   const u8[1] = [0x88];
+    let tr_cl:       const u8[4] = [0x0F, 0x0D, 0x01, '0'];
+    let tr_host:     const u8[4] = [0x0F, 0x17, 0x01, 'a'];
     let ok_base = hpack_expect_err(bad_eos[..], spar::ProtoError.CompressionError, false) &&
         hpack_expect_err(bad_pad[..], spar::ProtoError.CompressionError, false) &&
         hpack_expect_err(bad_8pad[..], spar::ProtoError.CompressionError, false) &&
@@ -572,8 +572,8 @@ fn fuzz_target_hpack_decode(seed: u64, iters: u64) -> bool {
     var rng = core::new_wyrand(seed);
     var dt = spar::HpackDynTable { .. };
     var q = spar::Quill { .. };
-    var sc: u8[..16384] = [];
-    var buf: u8[..2048] = [];
+    var sc:  u8[..16384] = [];
+    var buf: u8[..2048]  = [];
     let valid_seed: const u8[13] = [
         0x82, 0x87, 0x84, 0x40, 0x04, 'x', '-', 'a', 'b', 0x02, 'o', 'k', 0xBE,
     ];
@@ -695,7 +695,7 @@ fn run_h2_cont_and_ping_checks(seed: u64, out: u8[:]) -> bool {
     var srv = spar::H2Conn { role: spar::Role.Server, .. };
     guard h2_pair_ready(cli, srv, out) else { return false; }
     var f: u8[32] = [0; 32];
-    var c: i64 = 0;
+    var c: i64    = 0;
     guard spar::h2_write_frame_hdr(f[..], 0, 1, spar::H2_FRAME_HEADERS, 0, 1) else {
         return false;
     }
@@ -747,17 +747,19 @@ fn run_h2_data_win_rst_checks(seed: u64, out: u8[:]) -> bool {
     guard h2_pair_ready(cli, srv, out) && h2_open_stream_on_srv(cli, srv, 1, false, out) else {
         return false;
     }
-    var big: u8[12009] = [0; 12009];
-    var pad: u8[20] = [0; 20];
-    var c: i64 = 0;
+    var big:     u8[12009] = [0; 12009];
+    var pad_buf: u8[20]    = [0; 20];
+    var c:       i64       = 0;
     guard spar::h2_write_frame_hdr(
-        pad[..], 0, 11, spar::H2_FRAME_DATA, spar::H2_FLAG_PADDED, 1,
+        pad_buf[..], 0, 11, spar::H2_FRAME_DATA, spar::H2_FLAG_PADDED, 1,
     ) else {
         return false;
     }
-    pad[9] = 5;
-    pad[10..15].copy_from("hello");
-    let ep = spar::h2_step(srv, spar::Input.Bytes { data: pad[..20], eof: false }, c, out, BASE_NS);
+    pad_buf[9] = 5;
+    pad_buf[10..15].copy_from("hello");
+    let ep = spar::h2_step(
+        srv, spar::Input.Bytes { data: pad_buf[..20], eof: false }, c, out, BASE_NS,
+    );
     let pad_ok = match ep {
         Deliver dl => match dl.ev {
             Data bd => bd.stream_id == 1 && bd.chunk == "hello" && !bd.end_stream,
@@ -778,12 +780,12 @@ fn run_h2_data_win_rst_checks(seed: u64, out: u8[:]) -> bool {
         );
     }
     let w0 = spar::h2_step(srv, spar::Input.Flush, c, out, BASE_NS);
-    let w1 = spar::h2_step(srv, spar::Input.Flush, c, out, BASE_NS);
     let w0_ok = match w0 {
         Send sn => sn.data.len == 13 && sn.data[3] == spar::H2_FRAME_WINDOW_UPDATE &&
             core::read_be_u32(sn.data, 5) == 0 && core::read_be_u32(sn.data, 9) == 36011,
         _ => false,
     };
+    let w1 = spar::h2_step(srv, spar::Input.Flush, c, out, BASE_NS);
     let w1_ok = match w1 {
         Send sn => sn.data.len == 13 && sn.data[3] == spar::H2_FRAME_WINDOW_UPDATE &&
             core::read_be_u32(sn.data, 5) == 1 && core::read_be_u32(sn.data, 9) == 36011,
@@ -803,7 +805,7 @@ fn run_h2_win_rst_trailer_checks(seed: u64, out: u8[:]) -> bool {
         return false;
     }
     var f: u8[32] = [0; 32];
-    var c: i64 = 0;
+    var c: i64    = 0;
     let n0, ok0 = spar::h2_write_u32_frame(f[..], 0, spar::H2_FRAME_WINDOW_UPDATE, 1, 0);
     guard ok0 && h2_is_rst(
         spar::h2_step(srv, spar::Input.Bytes { data: f[..n0], eof: false }, c, out, BASE_NS),
@@ -855,7 +857,7 @@ fn run_h2_rapid_reset_check(seed: u64, out: u8[:]) -> bool {
     var srv = spar::H2Conn { role: spar::Role.Server, .. };
     guard h2_pair_ready(cli, srv, out) else { return false; }
     var f: u8[32] = [0; 32];
-    var c: i64 = 0;
+    var c: i64    = 0;
     var tripped = false;
     for i in 101 {
         let sid = ((i as u32) * 2) + 1;
@@ -911,7 +913,7 @@ fn build_fuzz_h2_frame(rng: core::WyRand&, dst: u8[..2048]&) {
 fn h2_invariants_ok(s: const spar::H2Conn&) -> bool {
     return s.conn_recv_win >= 0 && s.conn_recv_win <= spar::H2_MAX_WINDOW &&
         s.conn_send_win <= spar::H2_MAX_WINDOW &&
-        s.cont_count <= spar::MAX_CONT_FRAMES &&
+        s.airbrake.cont_count <= spar::AIRBRAKE_MAX_CONT_FRAMES &&
         s.ping_ack_budget <= spar::H2_PING_ACK_CAP &&
         hpack_dt_ok(s.hpack_dec) && hpack_dt_ok(s.hpack_enc);
 }
@@ -924,7 +926,7 @@ fn fuzz_target_h2(seed: u64, iters: u64, out: u8[:]) -> bool {
     var cli = spar::H2Conn { role: spar::Role.Client, .. };
     var srv = spar::H2Conn { role: spar::Role.Server, .. };
     var buf: u8[..2048] = [];
-    var i: u64 = 0;
+    var i:   u64        = 0;
     while i < iters {
         if i % 8 == 0 {
             cli = spar::H2Conn { role: spar::Role.Client, .. };
@@ -977,10 +979,10 @@ fn push_rand_tok(rng: core::WyRand&, dst: u8[..64]&, prefix: const u8[:]) {
 }
 
 fn build_hpack_rt_block(
-    rng:    core::WyRand&,
-    iter:   u64,
-    q:      spar::Quill&,
-    sc:     u8[..16384]&,
+    rng:  core::WyRand&,
+    iter: u64,
+    q:    spar::Quill&,
+    sc:   u8[..16384]&,
 ) -> spar::Role, bool {
     spar::quill_reset(q, sc);
     let mode = iter % 3;
@@ -1050,8 +1052,8 @@ fn run_hpack_outputfull_and_never_idx(seed: u64) -> bool {
     var enc_dt = spar::HpackDynTable { .. };
     var dec_dt = spar::HpackDynTable { .. };
     var q = spar::Quill { .. };
-    var sc: u8[..16384] = [];
-    var wire: u8[512] = [0; 512];
+    var sc:   u8[..16384] = [];
+    var wire: u8[512]     = [0; 512];
     q.msg_flags = spar::QUILL_MSG_IS_TRAILER;
     guard spar::tunnel_push_hdr(q, sc, "x-sens", "ok", true) else { return false; }
     spar::hpack_dyn_set_max(enc_dt, 64);
@@ -1113,9 +1115,9 @@ fn fuzz_target_hpack_roundtrip(seed: u64, iters: u64) -> bool {
     var q = spar::Quill { .. };
     var sc: u8[..16384] = [];
     var dq = spar::Quill { .. };
-    var dsc: u8[..16384] = [];
-    var wire: u8[4096] = [0; 4096];
-    var i: u64 = 0;
+    var dsc:  u8[..16384] = [];
+    var wire: u8[4096]    = [0; 4096];
+    var i:    u64         = 0;
     while i < iters {
         if i % 5 == 0 {
             let sz = HPACK_SIZES[rng_range(rng, HPACK_SIZES.len as! u64) as! i64];
@@ -1164,8 +1166,8 @@ fn fuzz_target_hpack_roundtrip(seed: u64, iters: u64) -> bool {
 fn proxy_handshake(cli: spar::H2Conn&, p: spar::ProxyBridge&, out: u8[:]) -> bool {
     var c2s: u8[256] = [0; 256];
     var s2c: u8[256] = [0; 256];
-    var ack: u8[32] = [0; 32];
-    var c: i64 = 0;
+    var ack: u8[32]  = [0; 32];
+    var c:   i64     = 0;
     let c0, ok0 = copy_send_eff(spar::h2_step(cli, spar::Input.Flush, c, out, BASE_NS), c2s[..]);
     guard ok0 && c0 == 63 else { return false; }
     let r0 = spar::proxy_step_client(p, c2s[..c0], false, c, out, BASE_NS);
@@ -1261,7 +1263,7 @@ fn run_proxy_hop_by_hop_check(seed: u64, out: u8[:]) -> bool {
     guard ok_b && spar::tunnel_push_hdr(q, sc, "te", "trailers", true) else { return false; }
     let view = spar::quill_view(q, "", sc[..]);
     var wire: u8[512] = [0; 512];
-    var c: i64 = 0;
+    var c:    i64     = 0;
     let n_req, ok_r = copy_send_eff(
         spar::h2_step(
             cli, spar::Input.SendHead { stream_id: 1, view: view, end_stream: true },
@@ -1315,7 +1317,7 @@ fn fuzz_target_proxy(seed: u64, iters: u64, out: u8[:]) -> bool {
     var cli = spar::H2Conn { role: spar::Role.Client, .. };
     var p = spar::ProxyBridge { .. };
     var buf: u8[..2048] = [];
-    var i: u64 = 0;
+    var i:   u64        = 0;
     while i < iters {
         if i % 8 == 0 {
             cli = spar::H2Conn { role: spar::Role.Client, .. };
@@ -1457,7 +1459,7 @@ fn fail_usage(msg: const u8[:]) {
     exit(2);
 }
 
-fn ::main() {
+fn run_cli() {
     var seed = DEFAULT_SEED;
     var iters = DEFAULT_ITERS;
     var tunnel_seeds = DEFAULT_TUNNEL_SEEDS;
@@ -1514,4 +1516,8 @@ fn ::main() {
     guard fuzz_target_tunnel(seed ^ 0x505, tunnel_seeds, out[..]) else { exit(1); }
     print("SPAR_FUZZ_T5_TUNNEL_OK\n");
     print("SPAR_FUZZ_ALL_OK\n");
+}
+
+fn ::main() {
+    wing_spar_fuzz::run_cli();
 }

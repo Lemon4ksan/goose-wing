@@ -32,10 +32,10 @@ Do not edit manually.
   Slices inside `HttpEvent` (`head`, `chunk`, `trailers`) borrow `input.data` or
   codec-internal `quill.entries`/`scratch` and expire on the next `step()` call
   on that codec; consume or transcode immediately.
-- [spar/h1.goose:63](../../spar/h1.goose#L63) (`H1Conn`):
+- [spar/h1.goose:62](../../spar/h1.goose#L62) (`H1Conn`):
   Delivered QuillView slices borrow caller input.data and s.quill.entries; both
   expire on the next h1_step() call on the same H1Conn.
-- [spar/h2.goose:129](../../spar/h2.goose#L129) (`H2Conn`):
+- [spar/h2.goose:126](../../spar/h2.goose#L126) (`H2Conn`):
   `H2Conn` owns fixed-size stream slots, HPACK tables, `hdr_accum`, `quill`, and
   `scratch`. Delivered `QuillView` slices expire on the next `h2_step()` call on
   this connection.
@@ -54,7 +54,7 @@ Do not edit manually.
 
 ## RFC 9113 Section 6.9.1
 
-- [spar/h2.goose:613](../../spar/h2.goose#L613):
+- [spar/h2.goose:604](../../spar/h2.goose#L604):
   Flow control counts full DATA payload incl. padding.
 
 ## async-conn-close-gate

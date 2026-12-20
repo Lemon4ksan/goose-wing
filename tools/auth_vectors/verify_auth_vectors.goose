@@ -439,6 +439,7 @@ fn eval_jwt_vector(vec: const JwtVector&, runner: VectorRunner&) {
 }
 
 fn assign_jwt_field(reader: json::Reader&, key: const u8[:], vec: JwtVector&, bad: bool&) {
+    let _ = json::peek(reader);
     if key == "id" { if !core::read_json_string_into(reader, vec.id) { bad = true; } return; }
     if key == "rfc" { if !core::read_json_string_into(reader, vec.rfc) { bad = true; } return; }
     if key == "mode" { if !core::read_json_string_into(reader, vec.mode) { bad = true; } return; }
@@ -627,8 +628,7 @@ fn eval_dpop_proof_mode(vec: const DpopVector&, stats: SuiteStats&) {
             record_result(stats, "rfc9449_dpop", vec.id[..], false, "create_dpop_proof failed");
             return;
         }
-        var verify_key: const u8[:] = pub_k[..];
-        if vec.use_seed_as_key { verify_key = seed[..]; }
+        let verify_key: const u8[:] = if vec.use_seed_as_key { seed[..] } else { pub_k[..] };
         let got = auth::verify_dpop_proof(
             proof[..],
             verify_key,
@@ -715,6 +715,7 @@ fn eval_dpop_proof_mode(vec: const DpopVector&, stats: SuiteStats&) {
 }
 
 fn assign_dpop_field(reader: json::Reader&, key: const u8[:], vec: DpopVector&, bad: bool&) {
+    let _ = json::peek(reader);
     if key == "id" { if !core::read_json_string_into(reader, vec.id) { bad = true; } return; }
     if key == "rfc" { if !core::read_json_string_into(reader, vec.rfc) { bad = true; } return; }
     if key == "mode" { if !core::read_json_string_into(reader, vec.mode) { bad = true; } return; }
@@ -860,6 +861,7 @@ fn eval_digest_vector(vec: const DigestVector&, runner: VectorRunner&) {
 }
 
 fn assign_digest_field(reader: json::Reader&, key: const u8[:], vec: DigestVector&, bad: bool&) {
+    let _ = json::peek(reader);
     if key == "id" { if !core::read_json_string_into(reader, vec.id) { bad = true; } return; }
     if key == "rfc" { if !core::read_json_string_into(reader, vec.rfc) { bad = true; } return; }
     if key == "mode" { if !core::read_json_string_into(reader, vec.mode) { bad = true; } return; }
@@ -876,6 +878,7 @@ fn assign_digest_field(reader: json::Reader&, key: const u8[:], vec: DigestVecto
     if key == "chunks" {
         guard json::peek(reader) == '[' else { json::skip(reader); bad = true; return; }
         json::each_element(reader) {
+            let _ = json::peek(reader);
             var ch: u8[..128] = [];
             if !core::read_json_string_into(reader, ch) || !vec.chunks.try_push(ch) {
                 bad = true;
@@ -1007,6 +1010,7 @@ fn eval_sig_vector(vec: const SigVector&, runner: VectorRunner&) {
 }
 
 fn assign_sig_field(reader: json::Reader&, key: const u8[:], vec: SigVector&, bad: bool&) {
+    let _ = json::peek(reader);
     if key == "id" { if !core::read_json_string_into(reader, vec.id) { bad = true; } return; }
     if key == "rfc" { if !core::read_json_string_into(reader, vec.rfc) { bad = true; } return; }
     if key == "mode" { if !core::read_json_string_into(reader, vec.mode) { bad = true; } return; }
@@ -1061,6 +1065,7 @@ fn assign_sig_field(reader: json::Reader&, key: const u8[:], vec: SigVector&, ba
     if key == "components" {
         guard json::peek(reader) == '[' else { json::skip(reader); bad = true; return; }
         json::each_element(reader) {
+            let _ = json::peek(reader);
             var comp: u8[..96] = [];
             if !core::read_json_string_into(reader, comp) || !vec.components.try_push(comp) {
                 bad = true;
