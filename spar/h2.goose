@@ -48,7 +48,6 @@ const H2_PREFACE_LEN:          i64 = 24;
 const H2_HEADER_TIMEOUT_NS:    u64 = 5000000000;
 const H2_RST_WINDOW_NS:        u64 = 1000000000;
 const H2_PING_ACK_CAP:         u16 = 16;
-const H2_MAX_DYN_TABLE:        u32 = 4096;
 
 // RFC 9113 Section 7: Error Codes (stream-level codes absent from effect.goose).
 const H2_ERR_STREAM_CLOSED:  u32 = 0x05;
@@ -387,12 +386,7 @@ fn h2_apply_init_window(s: H2Conn&, new_win: i64) -> ProtoError {
 fn h2_apply_setting(s: H2Conn&, id: u16, val: u32) -> ProtoError {
     return match id {
         H2_SET_HEADER_TABLE_SIZE => {
-            let eff = min(val, H2_MAX_DYN_TABLE);
-            s.hpack_enc.max_allowed = eff;
-            if s.hpack_enc.current_max > eff {
-                s.hpack_enc.current_max = eff;
-                hpack_dyn_evict_until(s.hpack_enc, eff);
-            }
+            hpack_dyn_set_max(s.hpack_enc, val);
             ProtoError.None
         },
         H2_SET_ENABLE_PUSH => {
@@ -455,10 +449,11 @@ fn h2_finish_headers(
 ) -> Effect {
     let end_s = (hdr_flags & H2_FLAG_END_STREAM) != 0;
     let is_trailer = (hdr_flags & H2_HF_TRAILER) != 0;
-    // Quirk(HPACK Trailer Decode): spar/hpack.goose `hpack_decode_block` currently enforces
-    //   mandatory request/response pseudos; incoming trailer blocks stay synced through
-    //   `hpack_dec` and reset the stream cleanly until a trailer helper is added.
-    let err = hpack_decode_block(s.hpack_dec, src, s.quill, s.scratch, H2_MAX_HEADER_LIST_SIZE);
+    // RFC 9113 Section 8.1.3: Trailers omit pseudo-headers and reject disallowed fields while
+    //   still advancing `hpack_dec` so peer encoder state stays synchronized on stream errors.
+    let err = hpack_decode_block(
+        s.hpack_dec, src, s.quill, s.scratch, H2_MAX_HEADER_LIST_SIZE, is_trailer,
+    );
     if err == ProtoError.CompressionError || err == ProtoError.HeadersTooLarge {
         return h2_fail_conn(s, err, proto_err_to_h2_code(err), out);
     }
@@ -472,6 +467,8 @@ fn h2_finish_headers(
         if s.quill.cl_val >= 0 { st.cl_rem = s.quill.cl_val; }
         if end_s && st.cl_rem > 0 { return h2_send_rst(s, sid, H2_ERR_PROTOCOL_ERROR, out); }
         if s.quill.status_code < 100 || s.quill.status_code >= 200 { st.flags |= H2_SF_RECV_HEAD; }
+    } else if st.cl_rem > 0 {
+        return h2_send_rst(s, sid, H2_ERR_PROTOCOL_ERROR, out);
     }
     h2_refill_ping_budget(s);
     let view = quill_view(s.quill, "", s.scratch[..]);
@@ -548,7 +545,7 @@ fn h2_handle_headers(
             return h2_fail_conn(s, ProtoError.HeadersTooLarge, H2_ERR_ENHANCE_YOUR_CALM, out);
         }
         let derr = hpack_decode_block(
-            s.hpack_dec, frag, s.quill, s.scratch, H2_MAX_HEADER_LIST_SIZE,
+            s.hpack_dec, frag, s.quill, s.scratch, H2_MAX_HEADER_LIST_SIZE, false,
         );
         if derr == ProtoError.CompressionError || derr == ProtoError.HeadersTooLarge {
             return h2_fail_conn(s, derr, proto_err_to_h2_code(derr), out);

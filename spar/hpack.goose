@@ -56,16 +56,18 @@ struct HpackDynEntry {
 
 // Invariant(HPACK Dynamic Table): count <= 128, head < 128, write_pos <= 4096,
 //   used_bytes <= current_max <= max_allowed <= 4096; count == 0 implies head, write_pos,
-//   and used_bytes are all 0.
+//   and used_bytes are all 0. size_upd_pend implies min_pending <= max_allowed <= 4096.
 struct HpackDynTable {
-    entries:     HpackDynEntry[128] = [HpackDynEntry { .. }; 128],
-    arena:       u8[4096]           = [0; 4096],
-    head:        u16                = 0,
-    count:       u16                = 0,
-    write_pos:   u16                = 0,
-    used_bytes:  u32                = 0,
-    max_allowed: u32                = 4096,
-    current_max: u32                = 4096,
+    entries:       HpackDynEntry[128] = [HpackDynEntry { .. }; 128],
+    arena:         u8[4096]           = [0; 4096],
+    head:          u16                = 0,
+    count:         u16                = 0,
+    write_pos:     u16                = 0,
+    used_bytes:    u32                = 0,
+    max_allowed:   u32                = 4096,
+    current_max:   u32                = 4096,
+    min_pending:   u32                = 4096,
+    size_upd_pend: bool               = false,
 }
 
 struct HpackBlockState {
@@ -75,6 +77,7 @@ struct HpackBlockState {
     seen_options:    bool       = false,
     seen_path_star:  bool       = false,
     had_sensitive:   bool       = false,
+    is_trailer:      bool       = false,
     updates_allowed: bool       = true,
     update_count:    u32        = 0,
     list_size:       u64        = 0,
@@ -132,6 +135,20 @@ checkfree fn hpack_dyn_evict_oldest(dt: HpackDynTable&) {
 
 checkfree fn hpack_dyn_evict_until(dt: HpackDynTable&, target_bytes: u32) {
     while dt.count > 0 && dt.used_bytes > target_bytes { hpack_dyn_evict_oldest(dt); }
+}
+
+// RFC 7541 Section 4.2: Maximum Table Size - Clamps encoder limit and queues 001xxxxx update.
+checkfree fn hpack_dyn_set_max(dt: HpackDynTable&, new_max: u32) {
+    let eff = min(new_max, HPACK_MAX_DYN_ARENA as u32);
+    if eff < dt.max_allowed || eff < dt.current_max {
+        if !dt.size_upd_pend || eff < dt.min_pending { dt.min_pending = eff; }
+        dt.size_upd_pend = true;
+    }
+    dt.max_allowed = eff;
+    if dt.current_max > eff {
+        dt.current_max = eff;
+        hpack_dyn_evict_until(dt, eff);
+    }
 }
 
 checkfree fn hpack_dyn_compact(dt: HpackDynTable&) {
@@ -517,7 +534,10 @@ checkfree fn hpack_valid_field(name: const u8[:], val: const u8[:], check_name: 
 }
 
 fn hpack_record_pseudo(st: HpackBlockState&, name: const u8[:], val: const u8[:]) -> ProtoError {
-    guard !st.seen_regular && val.len > 0 else { return ProtoError.ProtocolError; }
+    // RFC 9113 Section 8.1.3: Trailers MUST NOT contain pseudo-header fields.
+    guard !st.is_trailer && !st.seen_regular && val.len > 0 else {
+        return ProtoError.ProtocolError;
+    }
     let bit: u8 = if name == ":method" { HPACK_PSEUDO_METHOD }
         else if name == ":scheme" { HPACK_PSEUDO_SCHEME }
         else if name == ":authority" { HPACK_PSEUDO_AUTHORITY }
@@ -729,13 +749,15 @@ fn hpack_decode_literal(
     return hpack_commit_decoded_field(st, quill, scratch[..], e, name_s, max_list_size);
 }
 
-// Decodes a complete request or response HPACK header block into `quill` and `scratch`.
+// Decodes a complete request, response, or trailer HPACK block into `quill` and `scratch`.
+// When `is_trailer` is true, pseudo-headers and disallowed trailer fields are rejected via
+// `QUILL_MSG_IS_TRAILER` while omitting mandatory pseudo-header checks (RFC 9113 Section 8.1.3).
 // On `HeadersTooLarge` or `CompressionError`, `dt` is NOT rolled back and the caller must
 // close the connection. On stream-level errors (`InvalidHeader`, `ProtocolError`), decoding
 // finishes so `dt` stays synced with the peer encoder while `quill` and `scratch` are wiped.
 //
 // Example:
-//   src = [0x82, 0x86, 0x84], max_list_size = 8192
+//   src = [0x82, 0x86, 0x84], max_list_size = 8192, is_trailer = false
 //   returns: ProtoError.None (GET http /)
 fn hpack_decode_block(
     dt:            HpackDynTable&,
@@ -743,9 +765,11 @@ fn hpack_decode_block(
     quill:         Quill&,
     scratch:       u8[..16384]&,
     max_list_size: u32,
+    is_trailer:    bool,
 ) -> ProtoError {
     quill_reset(quill, scratch);
-    var st = HpackBlockState { .. };
+    if is_trailer { quill.msg_flags |= QUILL_MSG_IS_TRAILER; }
+    var st = HpackBlockState { is_trailer: is_trailer, .. };
     var committed = false;
     defer if !committed {
         if st.had_sensitive || (quill.msg_flags & QUILL_MSG_HAS_SENSITIVE) != 0 {
@@ -768,8 +792,10 @@ fn hpack_decode_block(
         guard err == ProtoError.None else { return err; }
     }
     guard st.first_err == ProtoError.None else { return st.first_err; }
-    let p_err = hpack_check_mandatory_pseudos(st);
-    guard p_err == ProtoError.None else { return p_err; }
+    if !st.is_trailer {
+        let p_err = hpack_check_mandatory_pseudos(st);
+        guard p_err == ProtoError.None else { return p_err; }
+    }
     committed = true;
     return ProtoError.None;
 }
@@ -965,6 +991,11 @@ fn hpack_commit_dyn_inserts(
     enc:  const HpackEncState&,
     view: const QuillView&,
 ) {
+    if dt.size_upd_pend {
+        dt.current_max = dt.max_allowed;
+        dt.min_pending = dt.max_allowed;
+        dt.size_upd_pend = false;
+    }
     var low_buf: u8[..256] = [];
     for i in view.entries.len {
         guard hpack_bit_get(enc.inc_lo, enc.inc_hi, i) else { continue; }
@@ -976,8 +1007,9 @@ fn hpack_commit_dyn_inserts(
 }
 
 // Encodes `view` into `out` for the given sender `role` (RFC 7541, RFC 9113 Section 8.2).
-// Pass 1 emits pseudo-headers then non-hop-by-hop regular headers without mutating `dt`;
-// pass 2 commits marked 01xxxxxx entries only after the entire block fits in `out`.
+// Pass 1 emits any pending 001xxxxx table-size updates (RFC 7541 Section 6.3), pseudo-headers,
+// and non-hop-by-hop regular headers without mutating `dt`; pass 2 clears pending size updates
+// and commits marked 01xxxxxx entries only after the entire block fits in `out`.
 fn hpack_encode_block(
     dt:   HpackDynTable&,
     view: const QuillView&,
@@ -989,6 +1021,17 @@ fn hpack_encode_block(
     defer if !committed && enc.had_sensitive && enc.pos > 0 && enc.pos <= out.len {
         hpack_zeroize_slice(out[..enc.pos]);
     };
+    if dt.size_upd_pend {
+        guard hpack_encode_int(out, enc.pos, dt.min_pending as u64, 5, HPACK_PREFIX_SIZE_UPD) else {
+            return 0, ProtoError.OutputFull;
+        }
+        if dt.max_allowed > dt.min_pending {
+            let ok_max = hpack_encode_int(
+                out, enc.pos, dt.max_allowed as u64, 5, HPACK_PREFIX_SIZE_UPD,
+            );
+            guard ok_max else { return 0, ProtoError.OutputFull; }
+        }
+    }
     if (view.msg_flags & QUILL_MSG_IS_TRAILER) == 0 {
         let p_err = match role {
             Server => hpack_encode_server_pseudos(dt, enc, view, out),
