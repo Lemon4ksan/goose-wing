@@ -101,6 +101,34 @@ fn test_pump_response_body_compound_te() {
     assert(http::get_header_spill(resp_sp.headers, arena, "Transfer-Encoding") == "gzip");
     assert((resp_sp.presence_mask & http::RES_PRESENCE_TRANSFER_ENCODING) != 0);
 
+    // CodeRabbit #5: failed set_or_replace_spill on a full OverflowArena must fail closed
+    // instead of returning (true, true) with Transfer-Encoding: gzip, chunked still present.
+    var resp_full = http::Response { status_code: 200, .. };
+    let _ = resp_full.protocol.try_set("HTTP/1.1");
+    var arena_full = http::OverflowArena { .. };
+    assert(http::append_header_spill(resp_full.headers, arena_full, "Transfer-Encoding", "gzip, chunked"));
+    resp_full.presence_mask = http::RES_PRESENCE_TRANSFER_ENCODING;
+    var pad_val: u8[..2048] = [];
+    for _ in 2000 {
+        pad_val.push('a');
+    }
+    for _ in 4 {
+        assert(http::append_header_spill(resp_full.headers, arena_full, "X-Pad", pad_val[..]));
+    }
+    for _ in 32 {
+        assert(http::append_header_spill(resp_full.headers, arena_full, "X-Pad", pad_val[..]));
+    }
+    let rem_raw = http::MAX_OVERFLOW_RAW_BYTES - arena_full.spill_raw.len;
+    assert(rem_raw > 5 && rem_raw - 5 <= pad_val.len);
+    assert(http::append_header_spill(resp_full.headers, arena_full, "X-End", pad_val[..(rem_raw - 5)]));
+    assert(arena_full.spill_raw.len == http::MAX_OVERFLOW_RAW_BYTES);
+    let ok_full, ka_full = wing::pump_response_body_spill(
+        conn, req, resp_full, "4\r\nWiki\r\n0\r\n\r\n", 100, 0, arena_full,
+    );
+    assert(!ok_full && !ka_full);
+    assert(resp_full.body.len == 0 && resp_full.trailers.entries.len == 0);
+    assert(http::get_header_spill(resp_full.headers, arena_full, "Transfer-Encoding") == "gzip, chunked");
+
     print("WIRE_COMPOUND_TE_PRESERVED: OK");
 }
 

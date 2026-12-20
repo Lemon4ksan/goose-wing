@@ -962,29 +962,40 @@ fn remaining_non_identity_te(te_combined: const u8[:]) -> const u8[:], bool {
     return rem_te, has_comma && rem_te.len > 0 && !rem_te.eq_ascii_fold("identity");
 }
 
-fn strip_decoded_chunked_te(resp: Response&, te_combined: const u8[:]) {
+fn strip_decoded_chunked_te(resp: Response&, te_combined: const u8[:], keep_alive: bool) -> bool, bool {
     // RFC 9112 Section 6.3: Message Body Length - only remove the decoded trailing chunked coding.
     let rem_te, keep_te = remaining_non_identity_te(te_combined);
-    if keep_te {
-        let _ = http::set_or_replace(resp.headers, "Transfer-Encoding", rem_te);
-        return;
+    if !keep_te {
+        http::remove_header_by_name(resp.headers, "transfer-encoding");
+        resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_TRANSFER_ENCODING);
+        return true, keep_alive;
     }
-    http::remove_header_by_name(resp.headers, "transfer-encoding");
-    resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_TRANSFER_ENCODING);
+    guard http::set_or_replace(resp.headers, "Transfer-Encoding", rem_te) else {
+        resp.body.clear();
+        resp.trailers.clear();
+        return false, false;
+    }
+    return true, keep_alive;
 }
 
 fn strip_decoded_chunked_te_spill(
     resp:        Response&,
     arena:       http::OverflowArena&,
     te_combined: const u8[:],
-) {
+    keep_alive:  bool,
+) -> bool, bool {
     let rem_te, keep_te = remaining_non_identity_te(te_combined);
-    if keep_te {
-        let _ = http::set_or_replace_spill(resp.headers, arena, "Transfer-Encoding", rem_te);
-        return;
+    if !keep_te {
+        let _ = http::remove_header_spill(resp.headers, arena, "transfer-encoding");
+        resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_TRANSFER_ENCODING);
+        return true, keep_alive;
     }
-    let _ = http::remove_header_spill(resp.headers, arena, "transfer-encoding");
-    resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_TRANSFER_ENCODING);
+    guard http::set_or_replace_spill(resp.headers, arena, "Transfer-Encoding", rem_te) else {
+        resp.body.clear();
+        resp.trailers.clear();
+        return false, false;
+    }
+    return true, keep_alive;
 }
 
 fn pump_response_body(
@@ -1010,7 +1021,7 @@ fn pump_response_body(
         conn, req, resp, leftover, timeout_ms, max_body_bytes, framing, te_combined[..], cl_buf[..],
     );
     if strip_te {
-        strip_decoded_chunked_te(resp, te_combined[..]);
+        return strip_decoded_chunked_te(resp, te_combined[..], ka);
     }
     return ok_b, ka;
 }
@@ -1039,7 +1050,7 @@ fn pump_response_body_spill(
         conn, req, resp, leftover, timeout_ms, max_body_bytes, framing, te_combined[..], cl_buf[..],
     );
     if strip_te {
-        strip_decoded_chunked_te_spill(resp, arena, te_combined[..]);
+        return strip_decoded_chunked_te_spill(resp, arena, te_combined[..], ka);
     }
     return ok_b, ka;
 }
