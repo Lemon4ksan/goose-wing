@@ -57,9 +57,9 @@ RUN mkdir -p /app/.lit/cache/ctgrind && \
         -c /app/.lit/cache/ctgrind/ctgrind_target.c -o /app/.lit/cache/ctgrind/ctgrind_target.gcc.o && \
     gcc -O2 -g -fno-store-merging -mstackrealign \
         /app/.lit/cache/ctgrind/ctgrind_target.gcc.o /app/.lit/cache/ctgrind/ctgrind_harness.gcc.o \
-        shim/rio.c shim/uring.c shim/kqueue.c shim/simd.c shim/tcp.c \
-        shim/af_xdp.c shim/dpdk.c shim/smartnic.c shim/page_ring.c \
-        shim/page_mem.c shim/spsc.c shim/tls_backend.c \
+        shim/rio.c shim/uring.c shim/kqueue.c shim/core_base.c shim/simd.c \
+        shim/tcp.c shim/tls_lock.c shim/af_xdp.c shim/dpdk.c shim/smartnic.c \
+        shim/page_ring.c shim/page_mem.c shim/spsc.c shim/tls_backend.c \
         -lpthread -lm -ldl -o /app/.lit/cache/ctgrind/ctgrind_harness_gcc && \
     clang -O2 -g -DUSE_VALGRIND=1 -DWING_CTGRIND_VALGRIND=1 -Wall -Wextra -Werror \
         -c tools/ctgrind/ctgrind_harness.c -o /app/.lit/cache/ctgrind/ctgrind_harness.clang.o && \
@@ -67,9 +67,9 @@ RUN mkdir -p /app/.lit/cache/ctgrind && \
         -c /app/.lit/cache/ctgrind/ctgrind_target.c -o /app/.lit/cache/ctgrind/ctgrind_target.clang.o && \
     clang -O2 -g \
         /app/.lit/cache/ctgrind/ctgrind_target.clang.o /app/.lit/cache/ctgrind/ctgrind_harness.clang.o \
-        shim/rio.c shim/uring.c shim/kqueue.c shim/simd.c shim/tcp.c \
-        shim/af_xdp.c shim/dpdk.c shim/smartnic.c shim/page_ring.c \
-        shim/page_mem.c shim/spsc.c shim/tls_backend.c \
+        shim/rio.c shim/uring.c shim/kqueue.c shim/core_base.c shim/simd.c \
+        shim/tcp.c shim/tls_lock.c shim/af_xdp.c shim/dpdk.c shim/smartnic.c \
+        shim/page_ring.c shim/page_mem.c shim/spsc.c shim/tls_backend.c \
         -lpthread -lm -ldl -o /app/.lit/cache/ctgrind/ctgrind_harness_clang
 
 ENTRYPOINT ["sh", "-c", "valgrind --error-exitcode=42 --track-origins=yes /app/.lit/cache/ctgrind/ctgrind_harness_gcc && valgrind --error-exitcode=42 --track-origins=yes /app/.lit/cache/ctgrind/ctgrind_harness_clang"]
