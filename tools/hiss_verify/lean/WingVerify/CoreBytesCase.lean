@@ -1186,6 +1186,23 @@ private theorem res_forIn_loop_ind {β : Type}
     rw [hres] at hrun
     exact ⟨b, rfl, hrun⟩
 
+private theorem res_forIn_loop_bind_prop {β γ : Type}
+    (init : β) (f : Unit → β → Res (ForInStep β))
+    (k : β → Res γ) (P : Res γ → Prop)
+    (inv : β → Prop) (post : β → Prop) (var : β → Nat)
+    (hinit : inv init)
+    (hstep : ∀ b, inv b →
+      ∃ r, f () b = Except.ok r ∧
+        match r with
+        | ForInStep.yield b' => inv b' ∧ var b' < var b
+        | ForInStep.done b' => post b')
+    (hcont : ∀ b, post b → P (k b)) :
+    P (forIn Lean.Loop.mk init f >>= k) := by
+  obtain ⟨b, hb, hpost⟩ := res_forIn_loop_ind init f inv post var hinit hstep
+  rw [hb]
+  dsimp only [bind, Bind.bind, Except.bind]
+  exact hcont b hpost
+
 private theorem add_mul_256_inj {r1 r2 q1 q2 : Nat} (hr1 : r1 < 256) (hr2 : r2 < 256)
     (h : r1 + q1 * 256 = r2 + q2 * 256) : r1 = r2 ∧ q1 = q2 := by
   omega
@@ -1394,9 +1411,14 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
       have hinit : inv (none, (0 : Int64)) :=
         ⟨rfl, by decide, by show (0 : Nat) ≤ str_a.size; exact Nat.zero_le _,
           fun j hj _ _ => absurd hj (by change ¬ j < 0; omega)⟩
-      obtain ⟨r, hr, hpost⟩ := res_forIn_loop_ind
-        (none, (0 : Int64)) _ inv post var hinit (by
-        intro st hst
+      simp only [hlen_eq, Bool.not_true, Bool.false_eq_true, ↓reduceIte, heq_raw]
+      apply res_forIn_loop_bind_prop (inv := inv) (post := post) (var := var)
+        (P := fun res => res = Except.ok true ↔
+          str_a.size = str_b.size ∧
+          ∀ (j : Nat) (hja : j < str_a.size) (hjb : j < str_b.size),
+            to_lower_ascii_byte (str_a[j]'hja) = to_lower_ascii_byte (str_b[j]'hjb))
+        hinit
+      · intro st hst
         rcases hst with ⟨hret, hi0, hi_le, hpfx⟩
         let i : Int64 := st.2
         let p : Nat := i.toInt.toNat
@@ -1441,6 +1463,7 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
               (to_lower_ascii_byte (str_b[p + 6]'(by omega)))
               (to_lower_ascii_byte (str_b[p + 7]'(by omega))) :=
             swar_to_lower_64_all_lanes _ _ _ _ _ _ _ _
+          have hloop_st : (st.2 + (8 : Int64)) <= Hiss.len str_a := hloop
           by_cases hw : wa = wb
           · have hw_pack :
                 pack8
@@ -1466,9 +1489,8 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
             rcases heqs with ⟨e0, e1, e2, e3, e4, e5, e6, e7⟩
             have hne_false : (wa != wb) = false := by simp [hw]
             refine ⟨ForInStep.yield (none, i + (8 : Int64)), ?_, ?_⟩
-            · rw [if_pos (show (st.2 + (8 : Int64)) <= Hiss.len str_a from hloop)]
-              simp only [hread_a, hread_b, hne_false, Bool.false_eq_true, ↓reduceIte,
-                bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+            · simp only [hloop_st, ↓reduceIte, hread_a, hread_b, hne_false,
+                Bool.false_eq_true, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
             · refine ⟨⟨rfl, by change 0 ≤ (i + (8 : Int64)).toInt; omega,
                 by change (i + (8 : Int64)).toInt.toNat ≤ str_a.size; omega, ?_⟩,
                 by dsimp [var]; change str_a.size - (i + (8 : Int64)).toInt.toNat <
@@ -1491,8 +1513,7 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
                 · exact e7
           · have hne_true : (wa != wb) = true := by simp [hw]
             refine ⟨ForInStep.done (some false, i), ?_, ?_⟩
-            · rw [if_pos (show (st.2 + (8 : Int64)) <= Hiss.len str_a from hloop)]
-              simp only [hread_a, hread_b, hne_true, ↓reduceIte,
+            · simp only [hloop_st, ↓reduceIte, hread_a, hread_b, hne_true,
                 bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
             · dsimp [post]
               intro hfold
@@ -1509,124 +1530,124 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
               simp only [f0, f1, f2, f3, f4, f5, f6, f7]
         · have hnot8 : str_a.size < p + 8 :=
             Nat.lt_of_not_ge fun hge => hloop (Int64.le_iff_toInt_le.mpr (by omega))
+          have hnot_loop_st : ¬((st.2 + (8 : Int64)) <= Hiss.len str_a) := hloop
           refine ⟨ForInStep.done (none, i), ?_, ?_⟩
-          · rw [if_neg (show ¬((st.2 + (8 : Int64)) <= Hiss.len str_a) from hloop)]
-            simp only [bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
-          · exact ⟨hi0', hi_le', hnot8, hpfx⟩)
-      simp only [hlen_eq, Bool.not_true, Bool.false_eq_true, ↓reduceIte, heq_raw, hr,
-        bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
-      rcases r with ⟨rv, ri⟩
-      cases rv with
-      | some v =>
-        cases v with
-        | false =>
+          · simp only [hnot_loop_st, ↓reduceIte, bind, Bind.bind, Except.bind,
+              pure, Pure.pure, Except.pure]
+          · exact ⟨hi0', hi_le', hnot8, hpfx⟩
+      · intro r hpost
+        rcases r with ⟨rv, ri⟩
+        cases rv with
+        | some v =>
+          cases v with
+          | false =>
+            dsimp [post] at hpost
+            constructor
+            · intro h; injection h with hf; exact Bool.noConfusion hf
+            · intro h; exact False.elim (hpost h)
+          | true =>
+            dsimp [post] at hpost
+            exact False.elim hpost
+        | none =>
           dsimp [post] at hpost
+          rcases hpost with ⟨hi0, hi_le, _hnot8, hpfx⟩
+          let p := ri.toInt.toNat
+          have hg_i0 : ri >= 0 := Int64.le_iff_toInt_le.mpr (by change (0 : Int) ≤ _; omega)
+          have hg_ile : ri <= Hiss.len str_a := Int64.le_iff_toInt_le.mpr (by omega)
+          have hsl_a : Hiss.slice str_a ri (Hiss.len str_a) =
+              Except.ok (str_a.extract p str_a.size) := by
+            rw [slice_of_bounds str_a ri (Hiss.len str_a) hi0 (by omega) (by omega)]
+            have hb_eq : (Hiss.len str_a).toInt.toNat = str_a.size := by omega
+            rw [hb_eq]
+          have hsl_b : Hiss.slice str_b ri (Hiss.len str_b) =
+              Except.ok (str_b.extract p str_b.size) := by
+            rw [slice_of_bounds str_b ri (Hiss.len str_b) hi0 (by omega) (by omega)]
+            have hb_eq : (Hiss.len str_b).toInt.toNat = str_b.size := by omega
+            rw [hb_eq]
+          let ra := str_a.extract p str_a.size
+          let rb := str_b.extract p str_b.size
+          have hrasz : ra.size = str_a.size - p := by dsimp [ra]; simp [Array.size_extract]
+          have hrbsz : rb.size = str_b.size - p := by dsimp [rb]; simp [Array.size_extract]
+          have hr_eq : (Hiss.len ra == Hiss.len rb) = true :=
+            (len_eq_iff_size_eq ra rb (by omega) (by omega)).mpr (by omega)
+          have hzip_idx : ∀ q ∈ ra.zipIdx.toList, q.2 < rb.size := by
+            intro q hq
+            obtain ⟨k, hk, hqk⟩ := List.getElem_of_mem hq
+            have hk' : k < ra.zipIdx.size := by simpa using hk
+            have heq_q : ra.zipIdx[k]'hk' = q := by
+              simpa [Array.getElem_toList] using hqk
+            rw [← heq_q]
+            have hgz := Array.getElem_zipIdx (xs := ra) (i := k) (h := hk')
+            have hksz : k < ra.size := by simpa [Array.size_zipIdx] using hk'
+            have hq2 : (ra.zipIdx[k]'hk').2 = k := by
+              simpa using congrArg Prod.snd hgz
+            omega
+          have htail := tail_forIn_eq rb (by omega) ra.zipIdx.toList hzip_idx
+          simp only [hg_i0, hg_ile, decide_true, Bool.and_true, Bool.not_true, Bool.false_eq_true,
+            ↓reduceIte, hsl_a, hsl_b, hr_eq, bind, Bind.bind, Except.bind,
+            pure, Pure.pure, Except.pure]
+          change (do
+            let __r ← forIn (m := Res) ra.zipIdx ((none : Option Bool), ()) fun _h0 _ => do
+              let b : UInt8 := _h0.1
+              let k : Int64 := Int64.ofNat _h0.2
+              if (to_lower_ascii_byte b) != (to_lower_ascii_byte (← Hiss.get rb k)) then
+                pure (ForInStep.done (some false, ()))
+              else
+                pure (ForInStep.yield (none, ()))
+            match __r.fst with
+            | some v => pure v
+            | none => pure true) = Except.ok true ↔ _
+          rw [← Array.forIn_toList (m := Res), htail]
           constructor
-          · intro h; injection h with hf; exact Bool.noConfusion hf
-          · intro h; exact False.elim (hpost h)
-        | true =>
-          dsimp [post] at hpost
-          exact False.elim hpost
-      | none =>
-        dsimp [post] at hpost
-        rcases hpost with ⟨hi0, hi_le, _hnot8, hpfx⟩
-        let p := ri.toInt.toNat
-        have hg_i0 : ri >= 0 := Int64.le_iff_toInt_le.mpr (by change (0 : Int) ≤ _; omega)
-        have hg_ile : ri <= Hiss.len str_a := Int64.le_iff_toInt_le.mpr (by omega)
-        have hsl_a : Hiss.slice str_a ri (Hiss.len str_a) =
-            Except.ok (str_a.extract p str_a.size) := by
-          rw [slice_of_bounds str_a ri (Hiss.len str_a) hi0 (by omega) (by omega)]
-          have hb_eq : (Hiss.len str_a).toInt.toNat = str_a.size := by omega
-          rw [hb_eq]
-        have hsl_b : Hiss.slice str_b ri (Hiss.len str_b) =
-            Except.ok (str_b.extract p str_b.size) := by
-          rw [slice_of_bounds str_b ri (Hiss.len str_b) hi0 (by omega) (by omega)]
-          have hb_eq : (Hiss.len str_b).toInt.toNat = str_b.size := by omega
-          rw [hb_eq]
-        let ra := str_a.extract p str_a.size
-        let rb := str_b.extract p str_b.size
-        have hrasz : ra.size = str_a.size - p := by dsimp [ra]; simp [Array.size_extract]
-        have hrbsz : rb.size = str_b.size - p := by dsimp [rb]; simp [Array.size_extract]
-        have hr_eq : (Hiss.len ra == Hiss.len rb) = true :=
-          (len_eq_iff_size_eq ra rb (by omega) (by omega)).mpr (by omega)
-        have hzip_idx : ∀ q ∈ ra.zipIdx.toList, q.2 < rb.size := by
-          intro q hq
-          obtain ⟨k, hk, hqk⟩ := List.getElem_of_mem hq
-          have hk' : k < ra.zipIdx.size := by simpa using hk
-          have heq_q : ra.zipIdx[k]'hk' = q := by
-            simpa [Array.getElem_toList] using hqk
-          rw [← heq_q]
-          have hgz := Array.getElem_zipIdx (xs := ra) (i := k) (h := hk')
-          have hksz : k < ra.size := by simpa [Array.size_zipIdx] using hk'
-          have hq2 : (ra.zipIdx[k]'hk').2 = k := by
-            simpa using congrArg Prod.snd hgz
-          omega
-        have htail := tail_forIn_eq rb (by omega) ra.zipIdx.toList hzip_idx
-        simp only [hg_i0, hg_ile, decide_true, Bool.and_true, Bool.not_true, Bool.false_eq_true,
-          ↓reduceIte, hsl_a, hsl_b, hr_eq, bind, Bind.bind, Except.bind,
-          pure, Pure.pure, Except.pure]
-        change (do
-          let __r ← forIn (m := Res) ra.zipIdx ((none : Option Bool), ()) fun _h0 _ => do
-            let b : UInt8 := _h0.1
-            let k : Int64 := Int64.ofNat _h0.2
-            if (to_lower_ascii_byte b) != (to_lower_ascii_byte (← Hiss.get rb k)) then
-              pure (ForInStep.done (some false, ()))
-            else
-              pure (ForInStep.yield (none, ()))
-          match __r.fst with
-          | some v => pure v
-          | none => pure true) = Except.ok true ↔ _
-        rw [← Array.forIn_toList (m := Res), htail]
-        constructor
-        · intro hok
-          injection hok with hall
-          refine ⟨hsz, ?_⟩
-          intro j hja hjb
-          by_cases hlt : j < p
-          · exact hpfx j hlt hja hjb
-          · let k := j - p
-            have hk_ra : k < ra.size := by omega
-            have hk_rb : k < rb.size := by omega
-            have hk_z : k < ra.zipIdx.size := by simpa [Array.size_zipIdx] using hk_ra
-            have hmem : ra.zipIdx[k]'hk_z ∈ ra.zipIdx.toList := by
-              rw [← Array.getElem_toList (h := by simpa using hk_z)]
-              exact List.getElem_mem _
-            have hitem := (List.all_eq_true.mp hall) _ hmem
+          · intro hok
+            injection hok with hall
+            refine ⟨hsz, ?_⟩
+            intro j hja hjb
+            by_cases hlt : j < p
+            · exact hpfx j hlt hja hjb
+            · let k := j - p
+              have hk_ra : k < ra.size := by omega
+              have hk_rb : k < rb.size := by omega
+              have hk_z : k < ra.zipIdx.size := by simpa [Array.size_zipIdx] using hk_ra
+              have hmem : ra.zipIdx[k]'hk_z ∈ ra.zipIdx.toList := by
+                rw [← Array.getElem_toList (h := by simpa using hk_z)]
+                exact List.getElem_mem _
+              have hitem := (List.all_eq_true.mp hall) _ hmem
+              have hgz := Array.getElem_zipIdx (xs := ra) (i := k) (h := hk_z)
+              have hq1 : (ra.zipIdx[k]'hk_z).1 = ra[k]'hk_ra := by
+                simpa using congrArg Prod.fst hgz
+              have hq2 : (ra.zipIdx[k]'hk_z).2 = k := by
+                simpa using congrArg Prod.snd hgz
+              rw [hq1, hq2, dif_pos hk_rb, beq_iff_eq] at hitem
+              have hra_el : ra[k]'hk_ra = str_a[j]'hja := by
+                dsimp [ra]; rw [Array.getElem_extract]; congr 1; omega
+              have hrb_el : rb[k]'hk_rb = str_b[j]'hjb := by
+                dsimp [rb]; rw [Array.getElem_extract]; congr 1; omega
+              rw [hra_el, hrb_el] at hitem
+              exact hitem
+          · intro hpair
+            congr 1
+            rw [List.all_eq_true]
+            intro q hq
+            obtain ⟨k, hk, hqk⟩ := List.getElem_of_mem hq
+            have hk_z : k < ra.zipIdx.size := by simpa using hk
+            have heq_q : ra.zipIdx[k]'hk_z = q := by
+              simpa [Array.getElem_toList] using hqk
+            rw [← heq_q]
             have hgz := Array.getElem_zipIdx (xs := ra) (i := k) (h := hk_z)
+            have hk_ra : k < ra.size := by simpa [Array.size_zipIdx] using hk_z
+            have hk_rb : k < rb.size := by omega
             have hq1 : (ra.zipIdx[k]'hk_z).1 = ra[k]'hk_ra := by
               simpa using congrArg Prod.fst hgz
             have hq2 : (ra.zipIdx[k]'hk_z).2 = k := by
               simpa using congrArg Prod.snd hgz
-            rw [hq1, hq2, dif_pos hk_rb, beq_iff_eq] at hitem
-            have hra_el : ra[k]'hk_ra = str_a[j]'hja := by
-              dsimp [ra]; rw [Array.getElem_extract]; congr 1; omega
-            have hrb_el : rb[k]'hk_rb = str_b[j]'hjb := by
-              dsimp [rb]; rw [Array.getElem_extract]; congr 1; omega
-            rw [hra_el, hrb_el] at hitem
-            exact hitem
-        · intro hpair
-          congr 1
-          rw [List.all_eq_true]
-          intro q hq
-          obtain ⟨k, hk, hqk⟩ := List.getElem_of_mem hq
-          have hk_z : k < ra.zipIdx.size := by simpa using hk
-          have heq_q : ra.zipIdx[k]'hk_z = q := by
-            simpa [Array.getElem_toList] using hqk
-          rw [← heq_q]
-          have hgz := Array.getElem_zipIdx (xs := ra) (i := k) (h := hk_z)
-          have hk_ra : k < ra.size := by simpa [Array.size_zipIdx] using hk_z
-          have hk_rb : k < rb.size := by omega
-          have hq1 : (ra.zipIdx[k]'hk_z).1 = ra[k]'hk_ra := by
-            simpa using congrArg Prod.fst hgz
-          have hq2 : (ra.zipIdx[k]'hk_z).2 = k := by
-            simpa using congrArg Prod.snd hgz
-          rw [hq1, hq2, dif_pos hk_rb, beq_iff_eq]
-          have hra_el : ra[k]'hk_ra = str_a[p + k]'(by omega) := by
-            dsimp [ra]; rw [Array.getElem_extract]
-          have hrb_el : rb[k]'hk_rb = str_b[p + k]'(by omega) := by
-            dsimp [rb]; rw [Array.getElem_extract]
-          rw [hra_el, hrb_el]
-          exact hpair.2 (p + k) (by omega) (by omega)
+            rw [hq1, hq2, dif_pos hk_rb, beq_iff_eq]
+            have hra_el : ra[k]'hk_ra = str_a[p + k]'(by omega) := by
+              dsimp [ra]; rw [Array.getElem_extract]
+            have hrb_el : rb[k]'hk_rb = str_b[p + k]'(by omega) := by
+              dsimp [rb]; rw [Array.getElem_extract]
+            rw [hra_el, hrb_el]
+            exact hpair.2 (p + k) (by omega) (by omega)
   · rw [eq_ascii_fold_len_mismatch str_a str_b (by omega) (by omega) hsz]
     constructor
     · intro h; injection h with hf; exact Bool.noConfusion hf

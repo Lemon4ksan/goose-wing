@@ -1153,6 +1153,23 @@ private theorem res_forIn_loop_ind {β : Type}
     rw [hres] at hrun
     exact ⟨b, rfl, hrun⟩
 
+private theorem res_forIn_loop_bind_prop {β γ : Type}
+    (init : β) (f : Unit → β → Res (ForInStep β))
+    (k : β → Res γ) (P : Res γ → Prop)
+    (inv : β → Prop) (post : β → Prop) (var : β → Nat)
+    (hinit : inv init)
+    (hstep : ∀ b, inv b →
+      ∃ r, f () b = Except.ok r ∧
+        match r with
+        | ForInStep.yield b' => inv b' ∧ var b' < var b
+        | ForInStep.done b' => post b')
+    (hcont : ∀ b, post b → P (k b)) :
+    P (forIn Lean.Loop.mk init f >>= k) := by
+  obtain ⟨b, hb, hpost⟩ := res_forIn_loop_ind init f inv post var hinit hstep
+  rw [hb]
+  dsimp only [bind, Bind.bind, Except.bind]
+  exact hcont b hpost
+
 private def readBeU16Nat (s : Array UInt8) (off : Nat) : Nat :=
   if h : off + 1 < s.size then
     (s[off]'(by omega)).toNat * 256 + (s[off + 1]'h).toNat
@@ -1379,9 +1396,9 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
   have hinit : inv (none, (0 : Int64), (-1 : Int32)) := by
     refine ⟨rfl, by decide, by show (0 : Nat) ≤ rdata.size; exact Nat.zero_le _,
       by decide, by decide, rfl⟩
-  obtain ⟨r, hr, hpost⟩ := res_forIn_loop_ind
-    (none, (0 : Int64), (-1 : Int32)) _ inv post var hinit (by
-    intro st hst
+  apply res_forIn_loop_bind_prop (inv := inv) (post := post) (var := var)
+    (P := fun res => res = Except.ok (svcParamsOk rdata 0 (-1))) hinit
+  · intro st hst
     rcases hst with ⟨hret, hoff0, hoff_le, hlk0, hlk_lt, hok_eq⟩
     let off : Int64 := st.2.1
     let last_key : Int32 := st.2.2
@@ -1431,15 +1448,16 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
           ((off + 4) + val64).toInt ≤ (Hiss.len rdata).toInt) ↔ _
         omega
       have hp2_nat : (off + (2 : Int64)).toInt.toNat = p + 2 := by omega
+      have hloop_st : (st.2.1 + (4 : Int64)) <= Hiss.len rdata := hloop
       by_cases hcond : (keyNat : Int) > last_key.toInt ∧ (keyNat : Int) < 65535 ∧
           p + 4 + valNat ≤ rdata.size
       · have hct : (((key32 > last_key) && (key32 < (65535 : Int32))) &&
             (((off + (4 : Int64)) + val64) <= Hiss.len rdata)) = true :=
           hstep_ok.mpr hcond
         refine ⟨ForInStep.yield (none, (off + (4 : Int64)) + val64, key32), ?_, ?_⟩
-        · rw [if_pos (show (st.2.1 + (4 : Int64)) <= Hiss.len rdata from hloop)]
-          simp only [hkey_read, hval_read, hp2_nat, hct, Bool.not_true, Bool.false_eq_true,
-            ↓reduceIte, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+        · simp only [hloop_st, ↓reduceIte, hkey_read, hval_read, hp2_nat, hct,
+            Bool.not_true, Bool.false_eq_true, bind, Bind.bind, Except.bind,
+            pure, Pure.pure, Except.pure]
         · refine ⟨⟨rfl, by change 0 ≤ ((off + (4 : Int64)) + val64).toInt; omega,
             by change ((off + (4 : Int64)) + val64).toInt.toNat ≤ rdata.size; omega,
             by change -1 ≤ key32.toInt; omega,
@@ -1459,9 +1477,8 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
             (((off + (4 : Int64)) + val64) <= Hiss.len rdata)) = false :=
           Bool.eq_false_iff.mpr (fun h => hcond (hstep_ok.mp h))
         refine ⟨ForInStep.done (some false, off + (4 : Int64), last_key), ?_, ?_⟩
-        · rw [if_pos (show (st.2.1 + (4 : Int64)) <= Hiss.len rdata from hloop)]
-          simp only [hkey_read, hval_read, hp2_nat, hcf, Bool.not_false,
-            ↓reduceIte, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+        · simp only [hloop_st, ↓reduceIte, hkey_read, hval_read, hp2_nat, hcf,
+            Bool.not_false, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
         · dsimp [post]
           rw [← hok_eq]
           symm
@@ -1471,9 +1488,10 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
           rw [if_neg hcond]
     · have hnot4 : ¬(p + 4 ≤ rdata.size) := by
         intro hp4; exact hloop (Int64.le_iff_toInt_le.mpr (by omega))
+      have hnot_loop_st : ¬((st.2.1 + (4 : Int64)) <= Hiss.len rdata) := hloop
       refine ⟨ForInStep.done (none, off, last_key), ?_, ?_⟩
-      · rw [if_neg (show ¬((st.2.1 + (4 : Int64)) <= Hiss.len rdata) from hloop)]
-        simp only [bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+      · simp only [hnot_loop_st, ↓reduceIte, bind, Bind.bind, Except.bind,
+          pure, Pure.pure, Except.pure]
       · dsimp [post]
         rw [← hok_eq]
         unfold svcParamsOk
@@ -1487,16 +1505,16 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
         · have hoff_ne : off ≠ Hiss.len rdata := by
             intro h; have := congrArg Int64.toInt h; omega
           rw [Bool.eq_false_iff.mpr (fun h => hoff_ne (beq_iff_eq.mp h)),
-            Bool.eq_false_iff.mpr (fun h => heq (beq_iff_eq.mp h))])
-  simp only [hr, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
-  rcases r with ⟨rv, roff, rlk⟩
-  cases rv with
-  | some b =>
-    dsimp [post] at hpost
-    exact congrArg Except.ok hpost
-  | none =>
-    dsimp [post] at hpost
-    exact congrArg Except.ok hpost
+            Bool.eq_false_iff.mpr (fun h => heq (beq_iff_eq.mp h))]
+  · intro r hpost
+    rcases r with ⟨rv, roff, rlk⟩
+    cases rv with
+    | some b =>
+      dsimp [post] at hpost
+      exact congrArg Except.ok hpost
+    | none =>
+      dsimp [post] at hpost
+      exact congrArg Except.ok hpost
 
 theorem validate_svc_params_framing_iff (rdata : Array UInt8)
     (hsz : rdata.size + 65540 < 2 ^ 63) :
