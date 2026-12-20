@@ -32,7 +32,7 @@ not edit manually.
 
 ## CRIME/BREACH Compression Side Channel
 
-- [spar/hpack.goose:931](../../spar/hpack.goose#L931):
+- [spar/hpack.goose:926](../../spar/hpack.goose#L926):
   Disable Huffman on NeverIndexed fields.
 
 ## CVE-2019-9512 Ping Flood
@@ -67,13 +67,13 @@ not edit manually.
 
 ## Integer Shift Overflow / FIND-401
 
-- [spar/hpack.goose:328](../../spar/hpack.goose#L328):
+- [spar/hpack.goose:324](../../spar/hpack.goose#L324):
   Reject continuation bytes past shift 28 or payload > 0x0F at shift 28 before
   shifting or adding.
 
 ## RFC 7541 Section 5.2 EOS & Padding
 
-- [spar/hpack.goose:417](../../spar/hpack.goose#L417):
+- [spar/hpack.goose:413](../../spar/hpack.goose#L413):
   Final state must accept EOS-prefix padding and last symbol must finish in the
   final byte (strictly <= 7 padding bits).
 
@@ -85,6 +85,14 @@ not edit manually.
   Arms airbrake.header_deadline_ns once on byte 1 of an incomplete head or
   trailer block, emitting Effect.Timer; later partial reads check timeout and
   return NeedBytes.
+
+## Stream Serialization
+
+- [spar/proxy.goose:221](../../spar/proxy.goose#L221):
+  Defer non-active streams even when p.queue is full so queue overflow never
+  bypasses serialization or jumps ahead of queued FIFO entries.
+- [spar/proxy.goose:277](../../spar/proxy.goose#L277):
+  Never overwrite an active H2 stream ID.
 
 ## Use-After-Drain
 

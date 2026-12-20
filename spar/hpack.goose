@@ -5,7 +5,7 @@
 //
 // Module map:
 //   wire bytes -> hpack_decode_int / hpack_huff_decode -> HpackDynTable -> Quill
-//   QuillView  -> hpack_encode_pseudos / hpack_encode_pair -> wire bytes (pass-2 dt commit)
+//   QuillView  -> hpack_encode_pseudos / hpack_encode_pair -> wire bytes (inline dt + rollback)
 //
 // Dynamic table ring & arena layout (5.0 KiB fixed, zero globals, zero dynamic arrays):
 //   entries[128]: FIFO ring [head .. (head + count - 1) & 127], index 62 = newest
@@ -92,13 +92,9 @@ struct HpackBlockState {
 }
 
 struct HpackEncState {
-    pos:           i64  = 0,
-    inc_lo:        u64  = 0,
-    inc_hi:        u64  = 0,
-    skip_lo:       u64  = 0,
-    skip_hi:       u64  = 0,
-    synth_auth:    i64  = -1,
-    had_sensitive: bool = false,
+    pos:     i64 = 0,
+    skip_lo: u64 = 0,
+    skip_hi: u64 = 0,
 }
 
 checkfree fn hpack_zeroize_slice(s: u8[:]) {
@@ -888,17 +884,16 @@ checkfree fn hpack_bit_get(lo: u64, hi: u64, idx: i64) -> bool {
 }
 
 fn hpack_encode_pair(
-    dt:        const HpackDynTable&,
+    dt:        HpackDynTable&,
     enc:       HpackEncState&,
     out:       u8[:],
     name:      const u8[:],
     val:       const u8[:],
     hint_idx:  u8,
     flags:     u8,
-    entry_idx: i64,
+    allow_inc: bool,
 ) -> ProtoError {
     let is_never = (flags & QUILL_FLAG_NEVER_INDEX) != 0;
-    if is_never { enc.had_sensitive = true; }
     let s_idx, s_exact = hpack_find_static(name, val, hint_idx);
     if !is_never && s_exact {
         guard hpack_encode_int(out, enc.pos, s_idx, 7, HPACK_PREFIX_INDEXED) else {
@@ -921,7 +916,7 @@ fn hpack_encode_pair(
         core::add_sat_u64(name.len as u64, val.len as u64), HPACK_ENTRY_OVERHEAD,
     );
     let q = (dt.current_max as u64) >> 2;
-    let can_inc = !is_never && entry_idx >= 0 && !hpack_is_volatile(name) &&
+    let can_inc = !is_never && allow_inc && !hpack_is_volatile(name) &&
         weight <= core::add_sat_u64(q, core::add_sat_u64(q, q));
     let p_mask = if is_never { HPACK_PREFIX_NEVER_IDX }
         else if can_inc { HPACK_PREFIX_INC }
@@ -943,12 +938,14 @@ fn hpack_encode_pair(
         }
         return ProtoError.OutputFull;
     }
-    if can_inc { hpack_bit_set(enc.inc_lo, enc.inc_hi, entry_idx); }
+    // Invariant(RFC 7541 Section 4.4 / 6.2.1): Insert right after emitting 01xxxxxx so later
+    //   fields in the same block resolve shifted or evicted dynamic table indices identically.
+    if can_inc { hpack_dyn_insert(dt, name, val); }
     return ProtoError.None;
 }
 
 fn hpack_encode_client_pseudos(
-    dt:   const HpackDynTable&,
+    dt:   HpackDynTable&,
     enc:  HpackEncState&,
     view: const QuillView&,
     out:  u8[:],
@@ -962,7 +959,7 @@ fn hpack_encode_client_pseudos(
     let h_idx = quill_find_id(view, KnownId.Host);
     let p_idx = quill_find_id(view, KnownId.Path);
     let pr_idx = quill_find_id(view, KnownId.Protocol);
-    var err = hpack_encode_pair(dt, enc, out, ":method", m_val, 2, 0, -1);
+    var err = hpack_encode_pair(dt, enc, out, ":method", m_val, 2, 0, false);
     guard err == ProtoError.None else { return err; }
     let plain_connect = m_val == "CONNECT" && pr_idx < 0;
     if !plain_connect {
@@ -970,26 +967,25 @@ fn hpack_encode_client_pseudos(
             hpack_bit_set(enc.skip_lo, enc.skip_hi, s_idx);
             quill_val(view, view.entries[s_idx])
         } else { "http" };
-        err = hpack_encode_pair(dt, enc, out, ":scheme", s_val, 6, 0, -1);
+        err = hpack_encode_pair(dt, enc, out, ":scheme", s_val, 6, 0, false);
         guard err == ProtoError.None else { return err; }
     }
     if a_idx >= 0 && a_idx < view.entries.len {
         hpack_bit_set(enc.skip_lo, enc.skip_hi, a_idx);
         err = hpack_encode_pair(
-            dt, enc, out, ":authority", quill_val(view, view.entries[a_idx]), 1, 0, a_idx,
+            dt, enc, out, ":authority", quill_val(view, view.entries[a_idx]), 1, 0, true,
         );
     } else if h_idx >= 0 && h_idx < view.entries.len {
         hpack_bit_set(enc.skip_lo, enc.skip_hi, h_idx);
-        enc.synth_auth = h_idx;
         err = hpack_encode_pair(
-            dt, enc, out, ":authority", quill_val(view, view.entries[h_idx]), 1, 0, h_idx,
+            dt, enc, out, ":authority", quill_val(view, view.entries[h_idx]), 1, 0, true,
         );
     }
     guard err == ProtoError.None else { return err; }
     if pr_idx >= 0 && pr_idx < view.entries.len {
         hpack_bit_set(enc.skip_lo, enc.skip_hi, pr_idx);
         err = hpack_encode_pair(
-            dt, enc, out, ":protocol", quill_val(view, view.entries[pr_idx]), 0, 0, -1,
+            dt, enc, out, ":protocol", quill_val(view, view.entries[pr_idx]), 0, 0, false,
         );
         guard err == ProtoError.None else { return err; }
     }
@@ -997,14 +993,14 @@ fn hpack_encode_client_pseudos(
         guard p_idx >= 0 && p_idx < view.entries.len else { return ProtoError.InvalidHeader; }
         hpack_bit_set(enc.skip_lo, enc.skip_hi, p_idx);
         err = hpack_encode_pair(
-            dt, enc, out, ":path", quill_val(view, view.entries[p_idx]), 4, 0, -1,
+            dt, enc, out, ":path", quill_val(view, view.entries[p_idx]), 4, 0, false,
         );
     }
     return err;
 }
 
 fn hpack_encode_server_pseudos(
-    dt:   const HpackDynTable&,
+    dt:   HpackDynTable&,
     enc:  HpackEncState&,
     view: const QuillView&,
     out:  u8[:],
@@ -1013,7 +1009,7 @@ fn hpack_encode_server_pseudos(
     if st_idx >= 0 && st_idx < view.entries.len {
         hpack_bit_set(enc.skip_lo, enc.skip_hi, st_idx);
         return hpack_encode_pair(
-            dt, enc, out, ":status", quill_val(view, view.entries[st_idx]), 8, 0, -1,
+            dt, enc, out, ":status", quill_val(view, view.entries[st_idx]), 8, 0, false,
         );
     }
     let code = view.status_code;
@@ -1021,43 +1017,24 @@ fn hpack_encode_server_pseudos(
     var buf: u8[3] = [
         (48 + (code / 100)) as u8, (48 + ((code / 10) % 10)) as u8, (48 + (code % 10)) as u8,
     ];
-    return hpack_encode_pair(dt, enc, out, ":status", buf[..], 8, 0, -1);
-}
-
-fn hpack_commit_dyn_inserts(
-    dt:   HpackDynTable&,
-    enc:  const HpackEncState&,
-    view: const QuillView&,
-) {
-    if dt.size_upd_pend {
-        dt.current_max = dt.max_allowed;
-        dt.min_pending = dt.max_allowed;
-        dt.size_upd_pend = false;
-    }
-    var low_buf: u8[..256] = [];
-    for i in view.entries.len {
-        guard hpack_bit_get(enc.inc_lo, enc.inc_hi, i) else { continue; }
-        guard i >= 0 && i < view.entries.len else { break; }
-        let e = view.entries[i];
-        let raw_name = if i == enc.synth_auth { ":authority" } else { quill_name(view, e) };
-        let name, ok_n = hpack_norm_lower(raw_name, low_buf);
-        if ok_n { hpack_dyn_insert(dt, name, quill_val(view, e)); }
-    }
+    return hpack_encode_pair(dt, enc, out, ":status", buf[..], 8, 0, false);
 }
 
 // Encodes `view` into `out` for the given sender `role` (RFC 7541, RFC 9113 Section 8.2).
-// Pass 1 emits any pending 001xxxxx table-size updates (RFC 7541 Section 6.3), pseudo-headers,
-// and non-hop-by-hop regular headers without mutating `dt`; pass 2 clears pending size updates
-// and commits marked 01xxxxxx entries only after the entire block fits in `out`.
+// Emits pending 001xxxxx table-size updates (RFC 7541 Section 6.3), pseudo-headers, and
+// regular headers while updating `dt` immediately after each 01xxxxxx field (RFC 7541
+// Sections 4.4 and 6.2.1). On any error, rolls `dt` back and zeroizes `out[..enc.pos]`.
 fn hpack_encode_block(
     dt:   HpackDynTable&,
     view: const QuillView&,
     role: Role,
     out:  u8[:],
 ) -> i64, ProtoError {
+    let saved_dt: HpackDynTable = dt;
     var enc = HpackEncState { .. };
     var committed = false;
-    defer if !committed && enc.had_sensitive {
+    defer if !committed {
+        dt = saved_dt;
         let p = enc.pos;
         if p > 0 && p <= out.len { hpack_zeroize_slice(out[..p]); }
     };
@@ -1071,6 +1048,9 @@ fn hpack_encode_block(
             );
             guard ok_max else { return 0, ProtoError.OutputFull; }
         }
+        dt.current_max = dt.max_allowed;
+        dt.min_pending = dt.max_allowed;
+        dt.size_upd_pend = false;
     }
     if (view.msg_flags & QUILL_MSG_IS_TRAILER) == 0 {
         let p_err = match role {
@@ -1092,9 +1072,7 @@ fn hpack_encode_block(
             guard si >= 1 && si < 62 else { continue; }
             let s_name = HPACK_STATIC_NAMES[si];
             if s_name.len > 0 && s_name[0] == ':' { continue; }
-            let ok_idx = hpack_encode_int(
-                out, enc.pos, e.static_idx, 7, HPACK_PREFIX_INDEXED,
-            );
+            let ok_idx = hpack_encode_int(out, enc.pos, e.static_idx, 7, HPACK_PREFIX_INDEXED);
             guard ok_idx else { return 0, ProtoError.OutputFull; }
             continue;
         }
@@ -1103,14 +1081,9 @@ fn hpack_encode_block(
         let name, ok_n = hpack_norm_lower(raw_name, low_buf);
         guard ok_n else { return 0, ProtoError.InvalidHeader; }
         if name == "transfer-encoding" { continue; }
-        let err = hpack_encode_pair(
-            dt, enc, out, name, quill_val(view, e), e.static_idx, e.flags, i,
-        );
+        let err = hpack_encode_pair(dt, enc, out, name, quill_val(view, e), e.static_idx, e.flags, true);
         guard err == ProtoError.None else { return 0, err; }
     }
-    // Invariant(HPACK Encoder-Decoder Sync): Dynamic table inserts happen strictly after all
-    //   fields fit in `out`, preventing state drift on OutputFull.
-    hpack_commit_dyn_inserts(dt, enc, view);
     committed = true;
     return enc.pos, ProtoError.None;
 }

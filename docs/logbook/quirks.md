@@ -5,7 +5,7 @@ not edit manually.
 
 ## HPACK Static Table
 
-- [spar/hpack.goose:692](../../spar/hpack.goose#L692):
+- [spar/hpack.goose:688](../../spar/hpack.goose#L688):
   Indices 1..61 stay zero-copy in QuillView via QUILL_SRC_STATIC_BOTH; dynamic
   entries copy into scratch so later 01xxxxxx evictions cannot invalidate
   emitted slices.

@@ -218,12 +218,16 @@ fn proxy_should_defer_h2(p: ProxyBridge&, data: const u8[:]) -> bool {
     let hdr, ok = parse_h2_frame_header(data, peek);
     guard ok && hdr.stream_id != 0 else { return false; }
     if hdr.ftype != H2_FRAME_HEADERS && hdr.ftype != H2_FRAME_DATA { return false; }
+    // Defense(Stream Serialization): Defer non-active streams even when p.queue is full
+    //   so queue overflow never bypasses serialization or jumps ahead of queued FIFO entries.
     if p.active_h2_stream == 0 {
         guard p.queue.len > 0 && p.queue[0] != hdr.stream_id else { return false; }
-        return proxy_queue_push(p, hdr.stream_id);
+        let _ = proxy_queue_push(p, hdr.stream_id);
+        return true;
     }
     if hdr.stream_id == p.active_h2_stream { return false; }
-    return proxy_queue_push(p, hdr.stream_id);
+    let _ = proxy_queue_push(p, hdr.stream_id);
+    return true;
 }
 
 fn proxy_reject_h2_stream(
@@ -262,6 +266,34 @@ fn proxy_on_h2_data(
     return proxy_result_from_effect(eff, ProxySide.Upstream);
 }
 
+fn proxy_on_h2_headers(
+    p:      ProxyBridge&,
+    h_sid:  u32,
+    head:   const QuillView&,
+    end_s:  bool,
+    out:    u8[:],
+    now_ns: u64,
+) -> ProxyStepResult {
+    // Defense(Stream Serialization): Never overwrite an active H2 stream ID.
+    guard p.active_h2_stream == 0 else {
+        return ProxyStepResult {
+            status:    ProxyStepStatus.Closed,
+            side:      ProxySide.Client,
+            err:       ProtoError.ProtocolError,
+            wire_code: proto_err_to_h2_code(ProtoError.ProtocolError),
+            ..
+        };
+    }
+    let chk = proxy_check_fwd_headers(head, true);
+    guard chk == ProtoError.None else {
+        return proxy_reject_h2_stream(p, h_sid, chk, out, now_ns);
+    }
+    proxy_activate_stream(p, h_sid, end_s);
+    var dummy: i64 = 0;
+    let fwd = Input.SendHead { stream_id: h_sid, view: head, end_stream: end_s };
+    return proxy_result_from_effect(h1_step(p.h1, fwd, dummy, out, now_ns), ProxySide.Upstream);
+}
+
 fn proxy_handle_h2_event(
     p:      ProxyBridge&,
     ev:     HttpEvent,
@@ -271,19 +303,7 @@ fn proxy_handle_h2_event(
     var dummy: i64 = 0;
     match ev {
         Headers h => {
-            let chk = proxy_check_fwd_headers(h.head, true);
-            guard chk == ProtoError.None else {
-                return proxy_reject_h2_stream(p, h.stream_id, chk, out, now_ns);
-            }
-            proxy_activate_stream(p, h.stream_id, h.end_stream);
-            let fwd = Input.SendHead {
-                stream_id:  h.stream_id,
-                view:       h.head,
-                end_stream: h.end_stream,
-            };
-            return proxy_result_from_effect(
-                h1_step(p.h1, fwd, dummy, out, now_ns), ProxySide.Upstream,
-            );
+            return proxy_on_h2_headers(p, h.stream_id, h.head, h.end_stream, out, now_ns);
         },
         Data d => {
             return proxy_on_h2_data(p, d.stream_id, d.chunk, d.end_stream, out, now_ns);

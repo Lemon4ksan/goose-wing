@@ -16,12 +16,6 @@ Do not edit manually.
   max_allowed <= 4096; count == 0 implies head, write_pos, and used_bytes are
   all 0. size_upd_pend implies min_pending <= max_allowed <= 4096.
 
-## HPACK Encoder-Decoder Sync
-
-- [spar/hpack.goose:1111](../../spar/hpack.goose#L1111):
-  Dynamic table inserts happen strictly after all fields fit in `out`,
-  preventing state drift on OutputFull.
-
 ## Lifetime
 
 - [spar/effect.goose:88](../../spar/effect.goose#L88) (`Input`):
@@ -48,9 +42,15 @@ Do not edit manually.
 
 ## RFC 7541 Section 4.4
 
-- [spar/hpack.goose:216](../../spar/hpack.goose#L216):
+- [spar/hpack.goose:212](../../spar/hpack.goose#L212):
   An entry larger than current_max empties the table instead of failing, keeping
   encoder and decoder indices aligned.
+
+## RFC 7541 Section 4.4 / 6.2.1
+
+- [spar/hpack.goose:941](../../spar/hpack.goose#L941):
+  Insert right after emitting 01xxxxxx so later fields in the same block resolve
+  shifted or evicted dynamic table indices identically.
 
 ## RFC 9113 Section 6.9.1
 
