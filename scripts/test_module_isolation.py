@@ -279,6 +279,286 @@ class TestModuleIsolation(unittest.TestCase):
             payload = json.loads(buf.getvalue())
             self.assertEqual(payload["packages"][0]["docs"]["missing_usage"], ["pkg/a.goose"])
 
+    def test_files_rejects_undeclared_cross_file_call_from_sibling(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(
+                root,
+                "core/README.md",
+                (
+                    "# core\n\n## Public API\n\n"
+                    "```goose\n"
+                    "// core/time/gcra.goose\n"
+                    "fn gcra_pub() -> bool\n"
+                    "```\n"
+                ),
+            )
+            _write(
+                root,
+                "core/time/gcra.goose",
+                (
+                    "// === GCRA ===\n"
+                    "// Usage: gcra_pub()\n"
+                    "fn gcra_pub() -> bool { return gcra_priv(); }\n"
+                    "fn gcra_priv() -> bool { return true; }\n"
+                ),
+            )
+            # Sibling file lacks diagram/usage on purpose; --files must not fail on sibling docs.
+            _write(
+                root,
+                "core/other/caller.goose",
+                (
+                    "fn run() {\n"
+                    "    gcra_pub();\n"
+                    "    gcra_priv();\n"
+                    "}\n"
+                ),
+            )
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = cmi.main(
+                    ["--root", str(root), "--files", "core/time/gcra.goose", "--require-usage"]
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn(
+                "core/other/caller.goose:3 -> core/time/gcra.goose:gcra_priv",
+                stdout.getvalue(),
+            )
+            self.assertNotIn("Missing top-of-file diagram", stdout.getvalue())
+            self.assertIn("[ISOLATION FAILED]", stderr.getvalue())
+
+    def test_files_accepts_declared_cross_file_calls_and_enforces_headers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(
+                root,
+                "core/README.md",
+                (
+                    "# core\n\n## Public API\n\n"
+                    "```goose\n"
+                    "// core/time/gcra.goose\n"
+                    "fn gcra_pub() -> bool\n"
+                    "// core/other/unrelated.goose\n"
+                    "fn unrelated_ghost() -> bool\n"
+                    "```\n"
+                ),
+            )
+            _write(
+                root,
+                "core/time/gcra.goose",
+                (
+                    "// === GCRA ===\n"
+                    "// Usage: gcra_pub()\n"
+                    "fn gcra_pub() -> bool { return gcra_priv(); }\n"
+                    "fn gcra_priv() -> bool { return true; }\n"
+                ),
+            )
+            _write(root, "core/other/caller.goose", "fn run() { gcra_pub(); }\n")
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cmi.main(
+                    [
+                        "--root",
+                        str(root),
+                        "--files",
+                        "core/time/gcra.goose",
+                        "--require-usage",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["packages"], [])
+            vis = payload["files"]["visibility"]
+            self.assertEqual(len(vis), 1)
+            self.assertEqual(vis[0]["package"], "core")
+            self.assertEqual(vis[0]["shipping_cross_calls_total"], 1)
+            self.assertEqual(vis[0]["shipping_violations"], [])
+            self.assertEqual(vis[0]["stale_declared_fns"], [])
+
+            # Dropping // Usage: from the checked file still fails --require-usage.
+            _write(
+                root,
+                "core/time/gcra.goose",
+                "// === GCRA ===\nfn gcra_pub() -> bool { return true; }\n",
+            )
+            out_hdr = io.StringIO()
+            err_hdr = io.StringIO()
+            with contextlib.redirect_stdout(out_hdr), contextlib.redirect_stderr(err_hdr):
+                rc_hdr = cmi.main(
+                    ["--root", str(root), "--files", "core/time/gcra.goose", "--require-usage"]
+                )
+            self.assertEqual(rc_hdr, 1)
+            self.assertIn("[FILE ERROR] Missing '// Usage:'", out_hdr.getvalue())
+
+    def test_files_flags_file_scoped_stale_entries_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(
+                root,
+                "core/README.md",
+                (
+                    "# core\n\n## Public API\n\n"
+                    "| Function | File |\n"
+                    "| :--- | :--- |\n"
+                    "| `gcra_pub` | `gcra.goose` |\n"
+                    "| `gcra_ghost` | `gcra.goose` |\n"
+                    "| `other_ghost` | `other.goose` |\n\n"
+                    "```goose\n"
+                    "// core/time/gcra.goose\n"
+                    "fn gcra_fence_ghost() -> bool\n"
+                    "// core/time/other.goose\n"
+                    "fn other_fence_ghost() -> bool\n"
+                    "fn untagged_ghost() -> bool\n"
+                    "```\n"
+                ),
+            )
+            _write(
+                root,
+                "core/time/gcra.goose",
+                "// === GCRA ===\n// Usage: gcra_pub()\nfn gcra_pub() {}\n",
+            )
+            _write(
+                root,
+                "core/time/other.goose",
+                "// === OTHER ===\n// Usage: f()\nfn f() {}\n",
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cmi.main(
+                    [
+                        "--root",
+                        str(root),
+                        "--files",
+                        "core/time/gcra.goose",
+                        "--require-usage",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            payload = json.loads(buf.getvalue())
+            stale = payload["files"]["visibility"][0]["stale_declared_fns"]
+            self.assertEqual(len(stale), 2)
+            self.assertTrue(any("gcra_fence_ghost" in s for s in stale))
+            self.assertTrue(any("gcra_ghost" in s for s in stale))
+            self.assertFalse(any("other_ghost" in s for s in stale))
+            self.assertFalse(any("other_fence_ghost" in s for s in stale))
+
+    def test_files_fail_when_enclosing_readme_lacks_public_api(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root, "core/README.md", "# core\n\nNo public API section.\n")
+            _write(
+                root,
+                "core/time/gcra.goose",
+                "// === GCRA ===\n// Usage: gcra_pub()\nfn gcra_pub() {}\n",
+            )
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = cmi.main(
+                    ["--root", str(root), "--files", "core/time/gcra.goose", "--require-usage"]
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn("Missing '## Public API' section in core/README.md", stdout.getvalue())
+
+    def test_files_skips_duplicate_pkg_report_when_pkg_also_passed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_pkg(
+                root,
+                "# pkg\n\n## Public API\n\n| Function | File |\n| :--- | :--- |\n| `pub_fn` | `a.goose` |\n",
+                {"pkg/a.goose": "// === A ===\n// Usage: pub_fn()\nfn pub_fn() {}\n"},
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cmi.main(
+                    [
+                        "--root",
+                        str(root),
+                        "--pkg",
+                        "pkg",
+                        "--files",
+                        "pkg/a.goose",
+                        "--require-usage",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(len(payload["packages"]), 1)
+            self.assertEqual(payload["files"]["visibility"], [])
+
+    def test_repeatable_pkg_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(
+                root,
+                "p1/README.md",
+                "# p1\n\n## Public API\n\n| Function | File |\n| :--- | :--- |\n| `f1` | `a.goose` |\n",
+            )
+            _write(root, "p1/a.goose", "// === P1 ===\n// Usage: f1()\nfn f1() {}\n")
+            _write(
+                root,
+                "p2/README.md",
+                "# p2\n\n## Public API\n\n| Function | File |\n| :--- | :--- |\n| `f2` | `b.goose` |\n",
+            )
+            _write(root, "p2/b.goose", "// === P2 ===\n// Usage: f2()\nfn f2() {}\n")
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cmi.main(
+                    ["--root", str(root), "--pkg", "p1", "--pkg", "p2", "--require-usage", "--json"]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual([p["package"] for p in payload["packages"]], ["p1", "p2"])
+
+    def test_files_ignores_same_name_fn_in_unrelated_sibling_and_cites_target(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(
+                root,
+                "core/README.md",
+                "# core\n\n## Public API\n\n```goose\n// core/time/a.goose\nfn pub_a()\n```\n",
+            )
+            _write(
+                root,
+                "core/time/a.goose",
+                "// === A ===\n// Usage: pub_a()\nfn pub_a() {}\nfn helper() {}\n",
+            )
+            _write(
+                root,
+                "core/other/b.goose",
+                "fn helper() {}\nfn local_use() { helper(); }\n",
+            )
+            _write(
+                root,
+                "core/other/c.goose",
+                "fn ext_use() { helper(); }\n",
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cmi.main(
+                    ["--root", str(root), "--files", "core/time/a.goose", "--require-usage", "--json"]
+                )
+            self.assertEqual(rc, 1)
+            violations = json.loads(buf.getvalue())["files"]["visibility"][0]["shipping_violations"]
+            self.assertEqual(
+                violations,
+                [
+                    {
+                        "caller": "core/other/c.goose",
+                        "line": 1,
+                        "def_file": "core/time/a.goose",
+                        "fn": "helper",
+                    }
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
