@@ -1,0 +1,1968 @@
+{
+  "schema_version": "1.0",
+  "hiss_version": "0.3.1",
+  "hiss_commit": "6ab5e3c7",
+  "lean_toolchain": "leanprover/lean4:v4.37.1",
+  "lean_dir": "tools/hiss_verify/lean",
+  "targets": [
+    {
+      "lean_module": "WingModels.CoreMolt",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/CoreMolt.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/CoreMolt.lean",
+      "source_file": "core/io/molt.goose",
+      "entry_fns": [
+        "molt_next_gen",
+        "molt_next_gen_u16",
+        "molt_has_op",
+        "molt_set_op",
+        "molt_clear_op",
+        "molt_mask_pending",
+        "molt_can_reclaim_mask",
+        "molt_arm",
+        "molt_begin_op",
+        "molt_cancel_op_bit",
+        "molt_begin_drain",
+        "molt_finish_op",
+        "molt_can_reclaim",
+        "molt_reclaim"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.CoreMolt.molt_next_gen_nonzero",
+          "file": "core/io/molt.goose",
+          "fn": "molt_next_gen",
+          "kind": "overflow",
+          "key": "nonzero_wrap_u64",
+          "summary": "molt_next_gen never returns 0 across full u64 wraparound",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_next_gen_advances",
+          "file": "core/io/molt.goose",
+          "fn": "molt_next_gen",
+          "kind": "overflow",
+          "key": "strict_advance_u64",
+          "summary": "molt_next_gen always produces a different generation",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_next_gen_u16_nonzero",
+          "file": "core/io/molt.goose",
+          "fn": "molt_next_gen_u16",
+          "kind": "overflow",
+          "key": "nonzero_wrap_u16",
+          "summary": "molt_next_gen_u16 never returns 0 across full u16 wraparound",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_next_gen_u16_advances",
+          "file": "core/io/molt.goose",
+          "fn": "molt_next_gen_u16",
+          "kind": "overflow",
+          "key": "strict_advance_u16",
+          "summary": "molt_next_gen_u16 always produces a different generation",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_has_set_op",
+          "file": "core/io/molt.goose",
+          "fn": "molt_set_op",
+          "kind": "guard",
+          "key": "has_after_set",
+          "summary": "molt_has_op sees every non-zero bit armed by molt_set_op",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_set_op_idempotent",
+          "file": "core/io/molt.goose",
+          "fn": "molt_set_op",
+          "kind": "guard",
+          "key": "idempotent",
+          "summary": "molt_set_op is idempotent",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_clear_op_clears_both",
+          "file": "core/io/molt.goose",
+          "fn": "molt_clear_op",
+          "kind": "guard",
+          "key": "clears_both_masks",
+          "summary": "molt_clear_op clears bit from both ops_mask and cancel_mask",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_clear_op_idempotent",
+          "file": "core/io/molt.goose",
+          "fn": "molt_clear_op",
+          "kind": "guard",
+          "key": "idempotent",
+          "summary": "molt_clear_op is idempotent",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_mask_pending_zero",
+          "file": "core/io/molt.goose",
+          "fn": "molt_mask_pending",
+          "kind": "guard",
+          "key": "zero_mask",
+          "summary": "zero ops or drain mask is never pending",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_mask_pending_comm",
+          "file": "core/io/molt.goose",
+          "fn": "molt_mask_pending",
+          "kind": "guard",
+          "key": "commutative",
+          "summary": "molt_mask_pending is symmetric in ops_mask and drain_mask",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_can_reclaim_mask_iff",
+          "file": "core/io/molt.goose",
+          "fn": "molt_can_reclaim_mask",
+          "kind": "guard",
+          "key": "ready_and_clear",
+          "summary": "reclaimable iff Ready and ops_mask & drain_mask == 0",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_arm_postcondition",
+          "file": "core/io/molt.goose",
+          "fn": "molt_arm",
+          "kind": "state_transition",
+          "key": "free_to_live",
+          "summary": "molt_arm requires Free+idle, promotes 0 gen to 1, sets Live",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_begin_op_requires_live",
+          "file": "core/io/molt.goose",
+          "fn": "molt_begin_op",
+          "kind": "guard",
+          "key": "live_and_below_max",
+          "summary": "molt_begin_op accepts only Live below MOLT_MAX_INFLIGHT",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_cancel_op_bit_idempotent",
+          "file": "core/io/molt.goose",
+          "fn": "molt_cancel_op_bit",
+          "kind": "guard",
+          "key": "one_shot_cancel",
+          "summary": "second cancel on same op bit always returns false",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_begin_drain_transition",
+          "file": "core/io/molt.goose",
+          "fn": "molt_begin_drain",
+          "kind": "state_transition",
+          "key": "live_to_draining_or_ready",
+          "summary": "Live transitions to Ready when idle else Draining",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_finish_op_decrements",
+          "file": "core/io/molt.goose",
+          "fn": "molt_finish_op",
+          "kind": "guard",
+          "key": "decrement_positive",
+          "summary": "molt_finish_op requires inflight_ops > 0 and decrements by 1",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_can_reclaim_iff",
+          "file": "core/io/molt.goose",
+          "fn": "molt_can_reclaim",
+          "kind": "guard",
+          "key": "ready_and_idle",
+          "summary": "molt_can_reclaim iff Ready, 0 inflight, and 0 ops_mask",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_reclaim_transitions_and_bumps",
+          "file": "core/io/molt.goose",
+          "fn": "molt_reclaim",
+          "kind": "state_transition",
+          "key": "ready_to_free",
+          "summary": "molt_reclaim transitions Ready to Free and bumps nonzero gen",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.CoreAirbrake",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/CoreAirbrake.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/CoreAirbrake.lean",
+      "source_file": "core/time/airbrake.goose",
+      "entry_fns": [
+        "airbrake_reset",
+        "airbrake_disarm_header",
+        "airbrake_header_expired",
+        "airbrake_note_cont",
+        "airbrake_note_empty"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_reset_clears_all",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_reset",
+          "kind": "guard",
+          "key": "clears_all_fields",
+          "summary": "airbrake_reset zeroes all deadlines, TATs, and streaks",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_reset_idempotent",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_reset",
+          "kind": "guard",
+          "key": "idempotent",
+          "summary": "airbrake_reset is idempotent",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_disarm_header_clears",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_disarm_header",
+          "kind": "guard",
+          "key": "clears_header_only",
+          "summary": "disarm clears deadline and cont_count without touching TATs",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_zero_deadline_never_expires",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_header_expired",
+          "kind": "guard",
+          "key": "zero_never_expires",
+          "summary": "header_deadline_ns == 0 never reports expired",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_disarmed_never_expires",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_header_expired",
+          "kind": "guard",
+          "key": "disarmed_never_expires",
+          "summary": "disarmed header never reports expired for any now_ns",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_header_expired_monotone",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_header_expired",
+          "kind": "guard",
+          "key": "monotone_time",
+          "summary": "once expired, stays expired for all later timestamps",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_note_cont_cap",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_note_cont",
+          "kind": "bounds",
+          "key": "cont_streak_cap",
+          "summary": "increments cont_count strictly below max_cont without wrap",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_note_cont_rejects_at_cap",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_note_cont",
+          "kind": "guard",
+          "key": "reject_at_cap",
+          "summary": "rejects CONTINUATION once cont_count >= max_cont",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_note_empty_nonempty_resets",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_note_empty",
+          "kind": "guard",
+          "key": "nonempty_resets",
+          "summary": "non-empty DATA frame resets empty_streak to 0",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_note_empty_cap",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_note_empty",
+          "kind": "bounds",
+          "key": "empty_streak_cap",
+          "summary": "increments empty_streak strictly below max_streak without wrap",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_note_empty_rejects_at_cap",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_note_empty",
+          "kind": "guard",
+          "key": "reject_at_cap",
+          "summary": "rejects empty DATA once empty_streak >= max_streak",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.CoreArithmetic",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/CoreArithmetic.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/CoreArithmetic.lean",
+      "source_file": "core/math/arithmetic.goose",
+      "entry_fns": [
+        "sat_mask_u32",
+        "sat_mask_u64",
+        "add_sat_u32",
+        "add_sat_u64",
+        "sub_sat_u32",
+        "sub_sat_u64",
+        "mul_sat_u32",
+        "shl_sat_u64",
+        "add_sat_i64",
+        "sub_sat_i64",
+        "add_checked_u64",
+        "div_rem_u64",
+        "safe_euclid_divisor",
+        "rem_euclid_i64",
+        "div_euclid_i64",
+        "ct_is_zero_u32",
+        "ct_lt_u32",
+        "ct_lt_u64",
+        "ct_select_u64"
+      ],
+      "hiss_flags": [
+        "--follow-imports",
+        "--root",
+        "core"
+      ],
+      "theorems": [
+        {
+          "name": "WingVerify.CoreArithmetic.add_sat_u32_spec",
+          "file": "core/math/arithmetic.goose",
+          "fn": "add_sat_u32",
+          "kind": "overflow",
+          "key": "saturating_add_u32",
+          "summary": "exact saturating 32-bit unsigned addition",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.add_sat_u64_spec",
+          "file": "core/math/arithmetic.goose",
+          "fn": "add_sat_u64",
+          "kind": "overflow",
+          "key": "saturating_add_u64",
+          "summary": "exact saturating 64-bit unsigned addition",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.add_sat_u64_ge_left",
+          "file": "core/math/arithmetic.goose",
+          "fn": "add_sat_u64",
+          "kind": "overflow",
+          "key": "monotone_left",
+          "summary": "add_sat_u64 a b >= a for all u64",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.add_sat_u64_ge_right",
+          "file": "core/math/arithmetic.goose",
+          "fn": "add_sat_u64",
+          "kind": "overflow",
+          "key": "monotone_right",
+          "summary": "add_sat_u64 a b >= b for all u64",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.sub_sat_u32_spec",
+          "file": "core/math/arithmetic.goose",
+          "fn": "sub_sat_u32",
+          "kind": "overflow",
+          "key": "saturating_sub_u32",
+          "summary": "exact saturating 32-bit unsigned subtraction",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.sub_sat_u64_spec",
+          "file": "core/math/arithmetic.goose",
+          "fn": "sub_sat_u64",
+          "kind": "overflow",
+          "key": "saturating_sub_u64",
+          "summary": "exact saturating 64-bit unsigned subtraction",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.sub_sat_u64_le_left",
+          "file": "core/math/arithmetic.goose",
+          "fn": "sub_sat_u64",
+          "kind": "overflow",
+          "key": "monotone_le",
+          "summary": "sub_sat_u64 a b <= a for all u64",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.mul_sat_u32_spec",
+          "file": "core/math/arithmetic.goose",
+          "fn": "mul_sat_u32",
+          "kind": "overflow",
+          "key": "saturating_mul_u32",
+          "summary": "exact saturating 32-bit unsigned multiplication",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.add_sat_i64_no_overflow",
+          "file": "core/math/arithmetic.goose",
+          "fn": "add_sat_i64",
+          "kind": "overflow",
+          "key": "saturating_add_i64",
+          "summary": "exact saturating 64-bit signed addition clamping to I64_MIN/MAX",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.sub_sat_i64_no_overflow",
+          "file": "core/math/arithmetic.goose",
+          "fn": "sub_sat_i64",
+          "kind": "overflow",
+          "key": "saturating_sub_i64",
+          "summary": "exact saturating 64-bit signed subtraction clamping to I64_MIN/MAX",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.add_checked_u64_spec",
+          "file": "core/math/arithmetic.goose",
+          "fn": "add_checked_u64",
+          "kind": "overflow",
+          "key": "overflow_flag",
+          "summary": "overflow flag equals exact uaddOverflow predicate",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.shl_sat_u64_zero_base",
+          "file": "core/math/arithmetic.goose",
+          "fn": "shl_sat_u64",
+          "kind": "overflow",
+          "key": "zero_base",
+          "summary": "shl_sat_u64 0 shift = 0",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.shl_sat_u64_large_shift",
+          "file": "core/math/arithmetic.goose",
+          "fn": "shl_sat_u64",
+          "kind": "overflow",
+          "key": "shift_ge_64",
+          "summary": "shl_sat_u64 saturates to U64_MAX for base != 0 and shift >= 64",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.div_rem_u64_zero",
+          "file": "core/math/arithmetic.goose",
+          "fn": "div_rem_u64",
+          "kind": "guard",
+          "key": "div_by_zero",
+          "summary": "div_rem_u64 n 0 returns .ok (0, n)",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.div_rem_u64_total",
+          "file": "core/math/arithmetic.goose",
+          "fn": "div_rem_u64",
+          "kind": "bounds",
+          "key": "total_and_rem_lt_d",
+          "summary": "div_rem_u64 never aborts and remainder < d",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.safe_euclid_divisor_safe",
+          "file": "core/math/arithmetic.goose",
+          "fn": "safe_euclid_divisor",
+          "kind": "overflow",
+          "key": "avoids_zero_and_min_neg1",
+          "summary": "safe_euclid_divisor never returns 0 or -1 for I64_MIN",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.rem_euclid_i64_total_and_bounds",
+          "file": "core/math/arithmetic.goose",
+          "fn": "rem_euclid_i64",
+          "kind": "bounds",
+          "key": "total_nonneg",
+          "summary": "rem_euclid_i64 never aborts and returns >= 0",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.div_euclid_i64_zero",
+          "file": "core/math/arithmetic.goose",
+          "fn": "div_euclid_i64",
+          "kind": "guard",
+          "key": "div_by_zero",
+          "summary": "div_euclid_i64 lhs 0 returns .ok 0",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.div_euclid_i64_min_neg1",
+          "file": "core/math/arithmetic.goose",
+          "fn": "div_euclid_i64",
+          "kind": "overflow",
+          "key": "i64_min_div_neg1",
+          "summary": "div_euclid_i64 I64_MIN (-1) saturates to I64_MAX",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.div_euclid_i64_total",
+          "file": "core/math/arithmetic.goose",
+          "fn": "div_euclid_i64",
+          "kind": "overflow",
+          "key": "total_no_abort",
+          "summary": "div_euclid_i64 never aborts for any i64 inputs",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.CoreBytesCase",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/CoreBytesCase.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/CoreBytesCase.lean",
+      "source_file": "core/bytes/case.goose",
+      "entry_fns": [
+        "is_ascii_lower",
+        "is_ascii_alpha",
+        "is_ascii_digit",
+        "is_ascii_alphanumeric",
+        "is_ascii_hexdigit",
+        "is_ascii_vchar",
+        "is_ascii_printable",
+        "to_lower_ascii_byte",
+        "swar_to_lower_64",
+        "swar_to_upper_64",
+        "eq_ascii_fold",
+        "starts_with_fold",
+        "ends_with_fold",
+        "index_of_fold",
+        "contains_fold",
+        "read_le_u64"
+      ],
+      "hiss_flags": [
+        "--follow-imports",
+        "--root",
+        "core"
+      ],
+      "theorems": [
+        {
+          "name": "WingVerify.CoreBytesCase.to_lower_ascii_byte_idempotent",
+          "file": "core/bytes/case.goose",
+          "fn": "to_lower_ascii_byte",
+          "kind": "guard",
+          "key": "idempotent",
+          "summary": "ASCII byte lowercase is idempotent",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.to_lower_ascii_byte_non_upper",
+          "file": "core/bytes/case.goose",
+          "fn": "to_lower_ascii_byte",
+          "kind": "guard",
+          "key": "preserves_non_upper",
+          "summary": "non-uppercase bytes are unchanged",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_ascii_lower_implies_alpha",
+          "file": "core/bytes/case.goose",
+          "fn": "is_ascii_lower",
+          "kind": "guard",
+          "key": "subset_alpha",
+          "summary": "lowercase ASCII implies alpha",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_ascii_digit_implies_hexdigit",
+          "file": "core/bytes/case.goose",
+          "fn": "is_ascii_digit",
+          "kind": "guard",
+          "key": "subset_hexdigit",
+          "summary": "decimal ASCII digit implies hexdigit",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_ascii_vchar_implies_printable",
+          "file": "core/bytes/case.goose",
+          "fn": "is_ascii_vchar",
+          "kind": "guard",
+          "key": "subset_printable",
+          "summary": "VCHAR implies printable ASCII",
+          "rfc_ref": "RFC 5234 Section B.1"
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_ascii_alphanumeric_spec",
+          "file": "core/bytes/case.goose",
+          "fn": "is_ascii_alphanumeric",
+          "kind": "guard",
+          "key": "alpha_or_digit",
+          "summary": "alphanumeric equals alpha || digit",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.swar_to_lower_64_preserves_high_bits",
+          "file": "core/bytes/case.goose",
+          "fn": "swar_to_lower_64",
+          "kind": "guard",
+          "key": "preserves_non_ascii",
+          "summary": "SWAR lowercase preserves bit 7 in all 8 lanes",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.swar_to_upper_64_preserves_high_bits",
+          "file": "core/bytes/case.goose",
+          "fn": "swar_to_upper_64",
+          "kind": "guard",
+          "key": "preserves_non_ascii",
+          "summary": "SWAR uppercase preserves bit 7 in all 8 lanes",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.swar_to_lower_64_idempotent",
+          "file": "core/bytes/case.goose",
+          "fn": "swar_to_lower_64",
+          "kind": "guard",
+          "key": "idempotent",
+          "summary": "SWAR lowercase is idempotent over all u64",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.swar_to_upper_64_idempotent",
+          "file": "core/bytes/case.goose",
+          "fn": "swar_to_upper_64",
+          "kind": "guard",
+          "key": "idempotent",
+          "summary": "SWAR uppercase is idempotent over all u64",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.swar_to_lower_64_lane0",
+          "file": "core/bytes/case.goose",
+          "fn": "swar_to_lower_64",
+          "kind": "guard",
+          "key": "lane0_equiv",
+          "summary": "lane 0 matches bytewise to_lower_ascii_byte",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.swar_to_lower_64_all_lanes",
+          "file": "core/bytes/case.goose",
+          "fn": "swar_to_lower_64",
+          "kind": "guard",
+          "key": "all_8_lanes_equiv",
+          "summary": "all 8 lanes match bytewise ASCII lowercase",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.swar_to_upper_64_all_lanes",
+          "file": "core/bytes/case.goose",
+          "fn": "swar_to_upper_64",
+          "kind": "guard",
+          "key": "all_8_lanes_equiv",
+          "summary": "all 8 lanes match bytewise ASCII uppercase",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.SparQuill",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/SparQuill.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/SparQuillHpack.lean",
+      "source_file": "spar/quill.goose",
+      "entry_fns": [
+        "is_forbidden_authority_byte",
+        "is_valid_authority"
+      ],
+      "hiss_flags": [
+        "--follow-imports",
+        "--root",
+        "spar"
+      ],
+      "theorems": [
+        {
+          "name": "WingVerify.SparQuillHpack.is_forbidden_authority_byte_ctl_sp_del",
+          "file": "spar/quill.goose",
+          "fn": "is_forbidden_authority_byte",
+          "kind": "guard",
+          "key": "rejects_ctl_sp_del",
+          "summary": "rejects bytes <= 0x20 and >= 0x7F",
+          "rfc_ref": "RFC 9113 Section 8.3.1"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.is_forbidden_authority_byte_delims",
+          "file": "spar/quill.goose",
+          "fn": "is_forbidden_authority_byte",
+          "kind": "guard",
+          "key": "rejects_delims",
+          "summary": "rejects '/', '?', '#', '@', ',', '\\\\', and URI delimiters",
+          "rfc_ref": "RFC 9113 Section 8.3.1"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.is_valid_authority_empty",
+          "file": "spar/quill.goose",
+          "fn": "is_valid_authority",
+          "kind": "guard",
+          "key": "rejects_empty",
+          "summary": "empty :authority value is rejected",
+          "rfc_ref": "RFC 9113 Section 8.3.1"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.SparHpack",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/SparHpack.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/SparQuillHpack.lean",
+      "source_file": "spar/hpack.goose",
+      "entry_fns": [
+        "hpack_decode_int",
+        "hpack_record_pseudo",
+        "hpack_check_mandatory_pseudos",
+        "hpack_is_volatile",
+        "hpack_bit_set",
+        "hpack_bit_get"
+      ],
+      "hiss_flags": [
+        "--follow-imports",
+        "--root",
+        "spar"
+      ],
+      "theorems": [
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_decode_int_bad_prefix",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_decode_int",
+          "kind": "bounds",
+          "key": "bad_prefix_rollback",
+          "summary": "prefix outside 1..8 fails with idx unchanged",
+          "rfc_ref": "RFC 7541 Section 5.1"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_decode_int_out_of_bounds",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_decode_int",
+          "kind": "bounds",
+          "key": "oob_rollback",
+          "summary": "out-of-bounds idx fails with idx unchanged",
+          "rfc_ref": "RFC 7541 Section 5.1"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_bit_set_out_of_range",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_bit_set",
+          "kind": "bounds",
+          "key": "oob_noop",
+          "summary": "idx outside 0..127 leaves bitset unchanged and reads false",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_bit_set_get_same",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_bit_set",
+          "kind": "guard",
+          "key": "set_then_get",
+          "summary": "setting any bit in 0..127 makes hpack_bit_get return true",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_trailers",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_record_pseudo",
+          "kind": "error_code",
+          "key": "trailers_reject_pseudo",
+          "summary": "Trailers block rejects any pseudo-header with ProtocolError",
+          "rfc_ref": "RFC 9113 Section 8.1.3"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_after_regular",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_record_pseudo",
+          "kind": "error_code",
+          "key": "after_regular_reject",
+          "summary": "pseudo-header after regular field returns ProtocolError",
+          "rfc_ref": "RFC 9113 Section 8.3"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_empty_val",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_record_pseudo",
+          "kind": "error_code",
+          "key": "empty_val_reject",
+          "summary": "empty pseudo-header value returns ProtocolError",
+          "rfc_ref": "RFC 9113 Section 8.3"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_trailers",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_check_mandatory_pseudos",
+          "kind": "guard",
+          "key": "trailers_zero_mask",
+          "summary": "Trailers valid iff pseudo_mask == 0",
+          "rfc_ref": "RFC 9113 Section 8.1.3"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_response",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_check_mandatory_pseudos",
+          "kind": "guard",
+          "key": "response_status_only",
+          "summary": "ResponseHeaders valid iff pseudo_mask == :status",
+          "rfc_ref": "RFC 9113 Section 8.3.2"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_rejects_status",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_check_mandatory_pseudos",
+          "kind": "error_code",
+          "key": "request_rejects_status",
+          "summary": "RequestHeaders rejects :status with ProtocolError",
+          "rfc_ref": "RFC 9113 Section 8.3.1"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_requires_method",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_check_mandatory_pseudos",
+          "kind": "error_code",
+          "key": "request_requires_method",
+          "summary": "RequestHeaders rejects missing :method",
+          "rfc_ref": "RFC 9113 Section 8.3.1"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_rejects_path_star_non_options",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_check_mandatory_pseudos",
+          "kind": "error_code",
+          "key": "path_star_options_only",
+          "summary": ":path '*' rejected unless :method is OPTIONS",
+          "rfc_ref": "RFC 9113 Section 8.3.1"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.RfcH3Quic",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/RfcH3Quic.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/RfcWire.lean",
+      "source_file": "rfc/h3_quic.goose",
+      "entry_fns": [
+        "is_h3_grease_frame",
+        "is_h2_reserved_frame_in_h3",
+        "is_allowed_on_control_stream",
+        "is_allowed_on_request_stream",
+        "is_h2_reserved_setting_in_h3",
+        "quic_varint_len",
+        "varint_read_2",
+        "varint_read_4",
+        "varint_read_8",
+        "decode_varint_cursor",
+        "decode_varint"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.RfcWire.quic_varint_len_valid_values",
+          "file": "rfc/h3_quic.goose",
+          "fn": "quic_varint_len",
+          "kind": "bounds",
+          "key": "len_in_1_2_4_8",
+          "summary": "QUIC varint length is always 1, 2, 4, or 8",
+          "rfc_ref": "RFC 9000 Section 16"
+        },
+        {
+          "name": "WingVerify.RfcWire.is_h3_grease_frame_total_and_bounds",
+          "file": "rfc/h3_quic.goose",
+          "fn": "is_h3_grease_frame",
+          "kind": "bounds",
+          "key": "varint_bounds_and_mod",
+          "summary": "never aborts; matches 0x1F*N+0x21 within 62-bit varint range",
+          "rfc_ref": "RFC 9114 Section 7.2.8"
+        },
+        {
+          "name": "WingVerify.RfcWire.h3_streams_reject_h2_reserved",
+          "file": "rfc/h3_quic.goose",
+          "fn": "is_h2_reserved_frame_in_h3",
+          "kind": "guard",
+          "key": "rejected_on_both_streams",
+          "summary": "H2-reserved frames rejected on control and request streams and not GREASE",
+          "rfc_ref": "RFC 9114 Section 7.2.8"
+        },
+        {
+          "name": "WingVerify.RfcWire.h3_control_rejects_request_only_frames",
+          "file": "rfc/h3_quic.goose",
+          "fn": "is_allowed_on_control_stream",
+          "kind": "guard",
+          "key": "rejects_data_headers_push",
+          "summary": "control stream rejects DATA, HEADERS, PUSH_PROMISE",
+          "rfc_ref": "RFC 9114 Section 7.2"
+        },
+        {
+          "name": "WingVerify.RfcWire.h3_request_rejects_control_only_frames",
+          "file": "rfc/h3_quic.goose",
+          "fn": "is_allowed_on_request_stream",
+          "kind": "guard",
+          "key": "rejects_control_frames",
+          "summary": "request stream rejects SETTINGS, GOAWAY, CANCEL_PUSH, MAX_PUSH_ID, ORIGIN, PRIORITY_UPDATE",
+          "rfc_ref": "RFC 9114 Section 7.2"
+        },
+        {
+          "name": "WingVerify.RfcWire.h3_reserved_settings_exact",
+          "file": "rfc/h3_quic.goose",
+          "fn": "is_h2_reserved_setting_in_h3",
+          "kind": "guard",
+          "key": "exact_set",
+          "summary": "reserved H2 settings in H3 are exactly {0,2,3,4,5}",
+          "rfc_ref": "RFC 9114 Section 7.2.4.1"
+        },
+        {
+          "name": "WingVerify.RfcWire.decode_varint_oob",
+          "file": "rfc/h3_quic.goose",
+          "fn": "decode_varint",
+          "kind": "bounds",
+          "key": "oob_rollback",
+          "summary": "out-of-bounds offset fails with offset unchanged",
+          "rfc_ref": "RFC 9000 Section 16"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.RfcH2",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/RfcH2.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/RfcWire.lean",
+      "source_file": "rfc/h2.goose",
+      "entry_fns": [
+        "validate_stream_id_association",
+        "validate_goaway_last_stream_id"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.RfcWire.validate_stream_id_ignores_reserved_bit",
+          "file": "rfc/h2.goose",
+          "fn": "validate_stream_id_association",
+          "kind": "guard",
+          "key": "masks_reserved_bit",
+          "summary": "reserved bit 31 is masked before stream 0 check",
+          "rfc_ref": "RFC 9113 Section 4.1"
+        },
+        {
+          "name": "WingVerify.RfcWire.validate_stream_id_zero_rejects_stream_frames",
+          "file": "rfc/h2.goose",
+          "fn": "validate_stream_id_association",
+          "kind": "error_code",
+          "key": "stream0_rejects_stream_frames",
+          "summary": "stream 0 rejects stream-level frames with PROTOCOL_ERROR",
+          "rfc_ref": "RFC 9113 Section 4.1"
+        },
+        {
+          "name": "WingVerify.RfcWire.validate_stream_id_nonzero_rejects_conn_frames",
+          "file": "rfc/h2.goose",
+          "fn": "validate_stream_id_association",
+          "kind": "error_code",
+          "key": "nonzero_rejects_conn_frames",
+          "summary": "nonzero streams reject connection frames with PROTOCOL_ERROR",
+          "rfc_ref": "RFC 9113 Section 4.1"
+        },
+        {
+          "name": "WingVerify.RfcWire.validate_goaway_ignores_reserved_bit",
+          "file": "rfc/h2.goose",
+          "fn": "validate_goaway_last_stream_id",
+          "kind": "guard",
+          "key": "masks_reserved_bit",
+          "summary": "GOAWAY validation ignores reserved bit 31",
+          "rfc_ref": "RFC 9113 Section 6.8"
+        },
+        {
+          "name": "WingVerify.RfcWire.validate_goaway_zero_and_max",
+          "file": "rfc/h2.goose",
+          "fn": "validate_goaway_last_stream_id",
+          "kind": "guard",
+          "key": "allows_zero_and_max",
+          "summary": "GOAWAY allows 0 and 2^31-1 for both roles",
+          "rfc_ref": "RFC 9113 Section 6.8"
+        },
+        {
+          "name": "WingVerify.RfcWire.validate_goaway_parity",
+          "file": "rfc/h2.goose",
+          "fn": "validate_goaway_last_stream_id",
+          "kind": "guard",
+          "key": "peer_stream_parity",
+          "summary": "client allows even peer streams; server allows odd peer streams",
+          "rfc_ref": "RFC 9113 Section 6.8"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.RfcTls",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/RfcTls.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/RfcWire.lean",
+      "source_file": "rfc/tls.goose",
+      "entry_fns": [
+        "is_valid_ccs_payload",
+        "is_known_tls_extension",
+        "is_permitted_cert_req_extension",
+        "is_forbidden_cert_req_extension",
+        "is_forbidden_nst_extension",
+        "is_forbidden_ch_extension",
+        "is_permitted_sh_extension",
+        "is_permitted_hrr_extension",
+        "is_permitted_ee_extension",
+        "is_forbidden_ee_extension",
+        "is_supported_tls13_cipher_suite",
+        "tls13_cipher_suite_key_len",
+        "tls13_cipher_suite_hash_len",
+        "is_valid_compression_algorithm",
+        "is_within_decompression_ratio",
+        "is_x25519_pq_group",
+        "is_post_quantum_group",
+        "is_forbidden_tls13_sig_scheme",
+        "is_grease_u16"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.RfcWire.tls_forbidden_cert_req_disjoint",
+          "file": "rfc/tls.goose",
+          "fn": "is_forbidden_cert_req_extension",
+          "kind": "guard",
+          "key": "disjoint_from_permitted",
+          "summary": "permitted CertificateRequest extensions are never forbidden",
+          "rfc_ref": "RFC 8446 Section 4.2"
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_forbidden_ee_disjoint",
+          "file": "rfc/tls.goose",
+          "fn": "is_forbidden_ee_extension",
+          "kind": "guard",
+          "key": "disjoint_from_permitted",
+          "summary": "permitted EncryptedExtensions are never forbidden",
+          "rfc_ref": "RFC 8446 Section 4.2"
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_forbidden_nst_allows_early_data",
+          "file": "rfc/tls.goose",
+          "fn": "is_forbidden_nst_extension",
+          "kind": "guard",
+          "key": "allows_early_data",
+          "summary": "NewSessionTicket allows early_data extension",
+          "rfc_ref": "RFC 8446 Section 4.2"
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_supported_cipher_matches_key_len",
+          "file": "rfc/tls.goose",
+          "fn": "tls13_cipher_suite_key_len",
+          "kind": "guard",
+          "key": "nonzero_iff_supported",
+          "summary": "key len nonzero iff cipher suite is supported TLS 1.3 AEAD",
+          "rfc_ref": "RFC 8446 Appendix B.4"
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_supported_cipher_matches_hash_len",
+          "file": "rfc/tls.goose",
+          "fn": "tls13_cipher_suite_hash_len",
+          "kind": "guard",
+          "key": "nonzero_iff_supported",
+          "summary": "hash len nonzero iff cipher suite is supported TLS 1.3 AEAD",
+          "rfc_ref": "RFC 8446 Appendix B.4"
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_x25519_pq_subset",
+          "file": "rfc/tls.goose",
+          "fn": "is_x25519_pq_group",
+          "kind": "guard",
+          "key": "subset_pq_group",
+          "summary": "every X25519 PQ group is classified as post-quantum",
+          "rfc_ref": "RFC 10024 Section 7.1"
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_decompression_ratio_bounds",
+          "file": "rfc/tls.goose",
+          "fn": "is_within_decompression_ratio",
+          "kind": "bounds",
+          "key": "ratio_1024x_and_64kb",
+          "summary": "implies c > 0, 0 < u <= 65536, and u <= 1024 * c",
+          "rfc_ref": "RFC 8879 Section 4"
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_sig_scheme_rejects_legacy",
+          "file": "rfc/tls.goose",
+          "fn": "is_forbidden_tls13_sig_scheme",
+          "kind": "guard",
+          "key": "rejects_legacy_schemes",
+          "summary": "rejects MD5, SHA-1, PKCS#1 v1.5 signature schemes",
+          "rfc_ref": "RFC 8446 Section 4.4.3"
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_grease_u16_pattern",
+          "file": "rfc/tls.goose",
+          "fn": "is_grease_u16",
+          "kind": "guard",
+          "key": "pattern_0a0a",
+          "summary": "GREASE codepoints match 0x?A?A pattern",
+          "rfc_ref": "RFC 8701 Section 2"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.WireBudget",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/WireBudget.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/RfcWire.lean",
+      "source_file": "wire/budget.goose",
+      "entry_fns": [
+        "h1_connection_ram_budget",
+        "h2_connection_ram_budget",
+        "h3_connection_ram_budget",
+        "tls_connection_ram_budget",
+        "dns_packet_ram_budget",
+        "is_budget_within_envelope"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.RfcWire.all_protocol_budgets_within_envelope",
+          "file": "wire/budget.goose",
+          "fn": "is_budget_within_envelope",
+          "kind": "bounds",
+          "key": "all_5_protocols",
+          "summary": "H1/H2/H3/TLS/DNS RAM budgets all stay within DoS envelopes",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.RfcWire.budget_within_envelope_implies_bounds",
+          "file": "wire/budget.goose",
+          "fn": "is_budget_within_envelope",
+          "kind": "bounds",
+          "key": "envelope_postcondition",
+          "summary": "envelope check implies per_request <= per_conn <= cap and positive limits",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.RfcWire.budget_envelope_monotone",
+          "file": "wire/budget.goose",
+          "fn": "is_budget_within_envelope",
+          "kind": "bounds",
+          "key": "monotone_cap",
+          "summary": "larger envelope cap preserves validity",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.QuicInternal",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/QuicInternal.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/QuicHttpSec.lean",
+      "source_file": "quic/internal.goose",
+      "entry_fns": [
+        "int_cbrt",
+        "path_amplification_limit",
+        "calc_unspent_credit",
+        "calc_window_renewal_threshold",
+        "calc_safe_accumulate_bytes",
+        "is_within_limit",
+        "validate_recv_final_size"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.QuicHttpSec.path_amplification_limit_spec",
+          "file": "quic/internal.goose",
+          "fn": "path_amplification_limit",
+          "kind": "overflow",
+          "key": "saturating_3x_cap",
+          "summary": "3x anti-amplification budget saturates at U64_MAX without abort",
+          "rfc_ref": "RFC 9000 Section 8.1"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.path_amplification_limit_no_overflow",
+          "file": "quic/internal.goose",
+          "fn": "path_amplification_limit",
+          "kind": "overflow",
+          "key": "exact_3x_in_range",
+          "summary": "exact 3 * rx when rx <= U64_MAX / 3",
+          "rfc_ref": "RFC 9000 Section 8.1"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.calc_unspent_credit_spec",
+          "file": "quic/internal.goose",
+          "fn": "calc_unspent_credit",
+          "kind": "overflow",
+          "key": "saturating_sub",
+          "summary": "unspent flow-control credit equals natural subtraction",
+          "rfc_ref": "RFC 9000 Section 4.1"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.calc_window_renewal_threshold_zero",
+          "file": "quic/internal.goose",
+          "fn": "calc_window_renewal_threshold",
+          "kind": "guard",
+          "key": "zero_window",
+          "summary": "zero window yields threshold 0",
+          "rfc_ref": "RFC 9000 Section 4.2"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.calc_window_renewal_threshold_pos",
+          "file": "quic/internal.goose",
+          "fn": "calc_window_renewal_threshold",
+          "kind": "bounds",
+          "key": "pos_floor_1",
+          "summary": "positive window yields renewal threshold >= 1",
+          "rfc_ref": "RFC 9000 Section 4.2"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.calc_safe_accumulate_bytes_monotone",
+          "file": "quic/internal.goose",
+          "fn": "calc_safe_accumulate_bytes",
+          "kind": "overflow",
+          "key": "monotone_no_wrap",
+          "summary": "byte accumulator never wraps below current value",
+          "rfc_ref": "RFC 9000 Section 4.1"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.is_within_limit_iff",
+          "file": "quic/internal.goose",
+          "fn": "is_within_limit",
+          "kind": "overflow",
+          "key": "exact_no_wrap",
+          "summary": "returns true iff off + len <= limit over unbounded N",
+          "rfc_ref": "RFC 9000 Section 4.1"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.validate_recv_final_size_locked",
+          "file": "quic/internal.goose",
+          "fn": "validate_recv_final_size",
+          "kind": "guard",
+          "key": "immutable_once_set",
+          "summary": "established final size cannot change",
+          "rfc_ref": "RFC 9000 Section 4.5"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.validate_recv_final_size_monotonic",
+          "file": "quic/internal.goose",
+          "fn": "validate_recv_final_size",
+          "kind": "guard",
+          "key": "ge_recv_and_consumed",
+          "summary": "new final size must be >= bytes_recv and consumed",
+          "rfc_ref": "RFC 9000 Section 4.5"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.int_cbrt_zero",
+          "file": "quic/internal.goose",
+          "fn": "int_cbrt",
+          "kind": "guard",
+          "key": "zero_input",
+          "summary": "int_cbrt 0 = .ok 0",
+          "rfc_ref": "RFC 9438 Section 4.1"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.QuicConnInternal",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/QuicConnInternal.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/QuicHttpSec.lean",
+      "source_file": "quic/conn_internal.goose",
+      "entry_fns": [
+        "calc_amplification_limit",
+        "is_within_amplification_budget",
+        "calc_encoded_ack_delay"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.QuicHttpSec.calc_amplification_limit_matches_internal",
+          "file": "quic/conn_internal.goose",
+          "fn": "calc_amplification_limit",
+          "kind": "overflow",
+          "key": "matches_path_limit",
+          "summary": "conn_internal and internal 3x amplification limits are identical",
+          "rfc_ref": "RFC 9000 Section 8.1"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.is_within_amplification_budget_iff",
+          "file": "quic/conn_internal.goose",
+          "fn": "is_within_amplification_budget",
+          "kind": "overflow",
+          "key": "exact_no_wrap",
+          "summary": "returns true iff sent + extra <= limit over unbounded N",
+          "rfc_ref": "RFC 9000 Section 8.1"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.calc_encoded_ack_delay_zero_on_skew",
+          "file": "quic/conn_internal.goose",
+          "fn": "calc_encoded_ack_delay",
+          "kind": "guard",
+          "key": "clock_skew_zero",
+          "summary": "clock skew (now < recv) yields ACK delay 0",
+          "rfc_ref": "RFC 9000 Section 19.3"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.QuicPacket",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/QuicPacket.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/QuicHttpSec.lean",
+      "source_file": "quic/packet.goose",
+      "entry_fns": [
+        "is_client_stream",
+        "is_server_stream",
+        "is_bidi_stream",
+        "is_uni_stream"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.QuicHttpSec.quic_stream_partitions",
+          "file": "quic/packet.goose",
+          "fn": "is_client_stream",
+          "kind": "guard",
+          "key": "bit_partitions",
+          "summary": "client/server and bidi/uni predicates form exact partitions",
+          "rfc_ref": "RFC 9000 Section 2.1"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.SecuritySsrf",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/SecuritySsrf.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/QuicHttpSec.lean",
+      "source_file": "security/ssrf.goose",
+      "entry_fns": [
+        "octets_all_zero",
+        "is_forbidden_proxy_port",
+        "is_udp_amplification_port"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.QuicHttpSec.forbidden_proxy_ports_exact",
+          "file": "security/ssrf.goose",
+          "fn": "is_forbidden_proxy_port",
+          "kind": "guard",
+          "key": "exact_port_set",
+          "summary": "blocks exactly ports 0, 25, 445, 465, 587",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.udp_amplification_ports_exact",
+          "file": "security/ssrf.goose",
+          "fn": "is_udp_amplification_port",
+          "kind": "guard",
+          "key": "exact_port_set",
+          "summary": "blocks exact 10 UDP amplification risk ports",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.SecurityPolicy",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/SecurityPolicy.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/QuicHttpSec.lean",
+      "source_file": "security/policy_internal.goose",
+      "entry_fns": [
+        "is_private_ipv4_octets",
+        "is_private_ipv4_4octets",
+        "ipv6_octs_all_zero",
+        "is_invalid_ipv4_octet_state",
+        "is_cloud_metadata_or_reserved_ipv4_4octets"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.QuicHttpSec.private_ipv4_blocks_rfc1918_loopback_linklocal_cgnat",
+          "file": "security/policy_internal.goose",
+          "fn": "is_private_ipv4_octets",
+          "kind": "guard",
+          "key": "blocks_reserved_ranges",
+          "summary": "blocks 0/8, 10/8, 127/8, 169.254/16, 172.16/12, 192.168/16, 198.18/15, 100.64/10, >=224",
+          "rfc_ref": "RFC 6890 Section 2.1"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.private_ipv4_4octets_extends_2octets",
+          "file": "security/policy_internal.goose",
+          "fn": "is_private_ipv4_4octets",
+          "kind": "guard",
+          "key": "monotone_extension",
+          "summary": "4-octet check includes every range rejected by 2-octet check",
+          "rfc_ref": "RFC 6890 Section 2.1"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.cloud_metadata_ipv4_implies_private",
+          "file": "security/policy_internal.goose",
+          "fn": "is_cloud_metadata_or_reserved_ipv4_4octets",
+          "kind": "guard",
+          "key": "subset_private_ipv4",
+          "summary": "every cloud metadata or reserved IPv4 address is classified private",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.invalid_ipv4_octet_state_spec",
+          "file": "security/policy_internal.goose",
+          "fn": "is_invalid_ipv4_octet_state",
+          "kind": "guard",
+          "key": "exact_conditions",
+          "summary": "flags empty, leading-zero, length > 3, or value > 255",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.HttpFreshness",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/HttpFreshness.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/QuicHttpSec.lean",
+      "source_file": "http/cache/freshness.goose",
+      "entry_fns": [
+        "new_cache_timestamps",
+        "with_monotonic",
+        "compute_apparent_age"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.QuicHttpSec.new_cache_timestamps_spec",
+          "file": "http/cache/freshness.goose",
+          "fn": "new_cache_timestamps",
+          "kind": "guard",
+          "key": "constructor_fields",
+          "summary": "initializes wall-clock timestamps with clock_available = true",
+          "rfc_ref": "RFC 9111 Section 4.2.3"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.with_monotonic_sets_flag",
+          "file": "http/cache/freshness.goose",
+          "fn": "with_monotonic",
+          "kind": "guard",
+          "key": "preserves_wall_clock",
+          "summary": "sets has_monotonic = true while preserving wall-clock fields",
+          "rfc_ref": "RFC 9111 Section 4.2.3"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.compute_apparent_age_nonneg",
+          "file": "http/cache/freshness.goose",
+          "fn": "compute_apparent_age",
+          "kind": "bounds",
+          "key": "non_negative",
+          "summary": "apparent age is always >= 0",
+          "rfc_ref": "RFC 9111 Section 4.2.3"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.compute_apparent_age_exact_no_overflow",
+          "file": "http/cache/freshness.goose",
+          "fn": "compute_apparent_age",
+          "kind": "overflow",
+          "key": "exact_no_overflow",
+          "summary": "equals max(0, resp - date) when subtraction does not overflow i64",
+          "rfc_ref": "RFC 9111 Section 4.2.3"
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.compute_apparent_age_overflow_bug",
+          "file": "http/cache/freshness.goose",
+          "fn": "compute_apparent_age",
+          "kind": "overflow",
+          "key": "real_bug_witness_i64_sub",
+          "summary": "BUG WITNESS: I64_MAX - (-1) wraps negative and clamps to 0 instead of saturating",
+          "rfc_ref": "RFC 9111 Section 4.2.3"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.AuthDpop",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/AuthDpop.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "auth/dpop_leaf_internal.goose",
+      "entry_fns": [
+        "dpop_ec_curve_coord_len",
+        "is_asymmetric_dpop_alg",
+        "dpop_rsa_alg_bits"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.dpop_rsa_alg_implies_asymmetric",
+          "file": "auth/dpop_leaf_internal.goose",
+          "fn": "dpop_rsa_alg_bits",
+          "kind": "guard",
+          "key": "subset_asymmetric",
+          "summary": "every accepted DPoP RSA/PSS alg is classified asymmetric",
+          "rfc_ref": "RFC 9449 Section 4.2"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.AuthJwe",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/AuthJwe.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "auth/jwe.goose",
+      "entry_fns": [
+        "jwe_enc_key_len"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.jwe_enc_key_len_valid_values",
+          "file": "auth/jwe.goose",
+          "fn": "jwe_enc_key_len",
+          "kind": "bounds",
+          "key": "len_in_0_16_32",
+          "summary": "JWE enc key length is always 0, 16, or 32 bytes",
+          "rfc_ref": "RFC 7518 Section 5.1"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.TlsHandshake",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/TlsHandshake.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "tls/handshake_internal.goose",
+      "entry_fns": [
+        "has_consecutive_dots",
+        "is_tls_grease_u16"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.tls_grease_parity",
+          "file": "tls/handshake_internal.goose",
+          "fn": "is_tls_grease_u16",
+          "kind": "guard",
+          "key": "matches_rfc_tls",
+          "summary": "tls/ and rfc/ TLS GREASE predicates are identical",
+          "rfc_ref": "RFC 8701 Section 2"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.TlsPkiSlot",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/TlsPkiSlot.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "tls/pki_slot_internal.goose",
+      "entry_fns": [
+        "pki_next_generation"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.pki_next_generation_nonzero_and_bounded",
+          "file": "tls/pki_slot_internal.goose",
+          "fn": "pki_next_generation",
+          "kind": "overflow",
+          "key": "nonzero_bounded_u32",
+          "summary": "PKI slot generation is always in 1..0xFFFFFFFE",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.TlsRecord",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/TlsRecord.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "tls/record.goose",
+      "entry_fns": [
+        "increment_record_seq_num",
+        "validate_change_cipher_spec_record"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.increment_record_seq_num_no_wrap",
+          "file": "tls/record.goose",
+          "fn": "increment_record_seq_num",
+          "kind": "overflow",
+          "key": "rejects_u64_max",
+          "summary": "TLS record seq_num rejects U64_MAX without wrapping",
+          "rfc_ref": "RFC 8446 Section 5.3"
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.validate_ccs_accepts_only_one_byte_01",
+          "file": "tls/record.goose",
+          "fn": "validate_change_cipher_spec_record",
+          "kind": "guard",
+          "key": "exact_single_01",
+          "summary": "dummy CCS record accepted iff payload is exactly [0x01]",
+          "rfc_ref": "RFC 8446 Appendix D.4"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.H1Wire",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/H1Wire.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "h1/wire.goose",
+      "entry_fns": [
+        "is_valid_field_value",
+        "has_bare_cr_or_lf",
+        "verify_chunk_trailing_crlf",
+        "is_empty_body_status"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.h1_net_field_value_byte_parity",
+          "file": "h1/wire.goose",
+          "fn": "is_valid_field_value",
+          "kind": "guard",
+          "key": "matches_net_tunnel",
+          "summary": "h1 and net/tunnel field-value byte rules are exact negations",
+          "rfc_ref": "RFC 9110 Section 5.5"
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.h1_empty_body_status_exact",
+          "file": "h1/wire.goose",
+          "fn": "is_empty_body_status",
+          "kind": "guard",
+          "key": "exact_1xx_204_304",
+          "summary": "empty-body status codes are exactly 1xx, 204, 304",
+          "rfc_ref": "RFC 9112 Section 6.3"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.Http2Hpack",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/Http2Hpack.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "http2/hpack_internal.goose",
+      "entry_fns": [
+        "is_forbidden_authority_byte",
+        "is_forbidden_path_byte"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.spar_http2_authority_byte_parity",
+          "file": "http2/hpack_internal.goose",
+          "fn": "is_forbidden_authority_byte",
+          "kind": "guard",
+          "key": "matches_spar_quill",
+          "summary": "http2/ and spar/ forbidden authority byte predicates are identical",
+          "rfc_ref": "RFC 9113 Section 8.3.1"
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.http2_forbidden_path_implies_forbidden_authority",
+          "file": "http2/hpack_internal.goose",
+          "fn": "is_forbidden_path_byte",
+          "kind": "guard",
+          "key": "subset_authority",
+          "summary": "every forbidden :path byte is also forbidden in :authority",
+          "rfc_ref": "RFC 9113 Section 8.3.1"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.Http3Conn",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/Http3Conn.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "http3/connection.goose",
+      "entry_fns": [
+        "is_valid_h3_response_status"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.h3_response_status_rejects_101_and_oob",
+          "file": "http3/connection.goose",
+          "fn": "is_valid_h3_response_status",
+          "kind": "guard",
+          "key": "exact_range_no_101",
+          "summary": "valid H3 status iff 100..599 and != 101",
+          "rfc_ref": "RFC 9114 Section 4.3"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.Http3Session",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/Http3Session.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "http3/server_session.goose",
+      "entry_fns": [
+        "varint_encoded_len"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.h3_varint_encoded_len_matches_rfc",
+          "file": "http3/server_session.goose",
+          "fn": "varint_encoded_len",
+          "kind": "bounds",
+          "key": "matches_rfc_h3_quic",
+          "summary": "http3 varint_encoded_len matches rfc quic_varint_len for all bytes",
+          "rfc_ref": "RFC 9000 Section 16"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.Http3Qpack",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/Http3Qpack.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "http3/qpack_internal.goose",
+      "entry_fns": [
+        "resolve_qpack_dyn_abs"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.resolve_qpack_dyn_abs_post_base_no_overflow",
+          "file": "http3/qpack_internal.goose",
+          "fn": "resolve_qpack_dyn_abs",
+          "kind": "overflow",
+          "key": "post_base_no_wrap",
+          "summary": "post-base QPACK index never wraps and stays < ric",
+          "rfc_ref": "RFC 9204 Section 3.2.6"
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.resolve_qpack_dyn_abs_pre_base_no_underflow",
+          "file": "http3/qpack_internal.goose",
+          "fn": "resolve_qpack_dyn_abs",
+          "kind": "overflow",
+          "key": "pre_base_no_underflow",
+          "summary": "pre-base QPACK index never underflows and stays < ric",
+          "rfc_ref": "RFC 9204 Section 3.2.5"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.DnsInternal",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/DnsInternal.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "dns/internal.goose",
+      "entry_fns": [
+        "read_dns_u16",
+        "read_dns_u32",
+        "validate_svc_params_framing",
+        "is_valid_wire_label"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.read_dns_u16_neg_off",
+          "file": "dns/internal.goose",
+          "fn": "read_dns_u16",
+          "kind": "bounds",
+          "key": "negative_offset",
+          "summary": "negative offset returns .ok 0",
+          "rfc_ref": "RFC 1035 Section 4.1"
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.read_dns_u32_neg_off",
+          "file": "dns/internal.goose",
+          "fn": "read_dns_u32",
+          "kind": "bounds",
+          "key": "negative_offset",
+          "summary": "negative offset returns .ok 0",
+          "rfc_ref": "RFC 1035 Section 4.1"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.FpProfile",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/FpProfile.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "fingerprint/profile.goose",
+      "entry_fns": [
+        "is_allowed_tls_cipher",
+        "grease_u16_from_nibble"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.grease_u16_from_nibble_is_grease",
+          "file": "fingerprint/profile.goose",
+          "fn": "grease_u16_from_nibble",
+          "kind": "guard",
+          "key": "satisfies_rfc8701",
+          "summary": "every generated GREASE u16 passes rfc::is_grease_u16",
+          "rfc_ref": "RFC 8701 Section 2"
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.fp_allows_all_tls13_suites",
+          "file": "fingerprint/profile.goose",
+          "fn": "is_allowed_tls_cipher",
+          "kind": "guard",
+          "key": "includes_tls13_aead",
+          "summary": "fingerprint cipher allowlist accepts all 3 TLS 1.3 AEAD suites",
+          "rfc_ref": "RFC 8446 Appendix B.4"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.FpAkamai",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/FpAkamai.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "fingerprint/akamai_internal.goose",
+      "entry_fns": [
+        "pseudo_header_bit",
+        "has_all_four_pseudo_headers"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.akamai_pseudo_header_bit_range",
+          "file": "fingerprint/akamai_internal.goose",
+          "fn": "pseudo_header_bit",
+          "kind": "bounds",
+          "key": "single_bit_or_zero",
+          "summary": "returns only 0, 1, 2, 4, or 8",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.NetUring",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/NetUring.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "net/driver/uring.goose",
+      "entry_fns": [
+        "is_valid_pbuf_ring_entries",
+        "extract_uring_cqe_buffer_id"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.uring_pbuf_ring_entries_bounds",
+          "file": "net/driver/uring.goose",
+          "fn": "is_valid_pbuf_ring_entries",
+          "kind": "bounds",
+          "key": "power_of_two_le_32768",
+          "summary": "pbuf ring entries in 1..32768 and power of two",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.uring_cqe_buffer_id_requires_flag",
+          "file": "net/driver/uring.goose",
+          "fn": "extract_uring_cqe_buffer_id",
+          "kind": "guard",
+          "key": "flag_required",
+          "summary": "returns (0, false) when URING_CQE_F_BUFFER is unset",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.NetAfXdp",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/NetAfXdp.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "net/driver/af_xdp.goose",
+      "entry_fns": [
+        "xsk_validate_umem_span",
+        "xsk_validate_fill_offset"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.xsk_validate_umem_span_zero_len",
+          "file": "net/driver/af_xdp.goose",
+          "fn": "xsk_validate_umem_span",
+          "kind": "bounds",
+          "key": "zero_umem_rejected",
+          "summary": "rejects zero-length UMEM",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.xsk_validate_fill_offset_zero_len",
+          "file": "net/driver/af_xdp.goose",
+          "fn": "xsk_validate_fill_offset",
+          "kind": "bounds",
+          "key": "zero_umem_rejected",
+          "summary": "rejects fill offset on zero-length UMEM",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.NetTunnel",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/NetTunnel.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "net/tunnel_internal.goose",
+      "entry_fns": [
+        "host_mask_for_rem_bits",
+        "has_zero_host_bits",
+        "is_forbidden_connect_udp_host_byte",
+        "has_invalid_header_value_byte"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.net_tunnel_forbidden_connect_udp_ctl",
+          "file": "net/tunnel_internal.goose",
+          "fn": "is_forbidden_connect_udp_host_byte",
+          "kind": "guard",
+          "key": "rejects_ctl_sp_del",
+          "summary": "CONNECT-UDP host validator rejects CTL, SP, and DEL",
+          "rfc_ref": "RFC 9298 Section 3"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.RealtimeWs",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/RealtimeWs.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "realtime/websocket.goose",
+      "entry_fns": [
+        "is_ws_masking_valid"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.ws_masking_valid_rfc6455",
+          "file": "realtime/websocket.goose",
+          "fn": "is_ws_masking_valid",
+          "kind": "guard",
+          "key": "exact_role_masking",
+          "summary": "client never masked, server always masked",
+          "rfc_ref": "RFC 6455 Section 5.1"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.ProxyHeaders",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/ProxyHeaders.lean",
+      "lean_proof_file": "",
+      "source_file": "proxy/headers_internal.goose",
+      "entry_fns": [
+        "is_standard_h2_request_pseudo"
+      ],
+      "hiss_flags": [],
+      "theorems": []
+    },
+    {
+      "lean_module": "WingModels.ProxyInternal",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/ProxyInternal.lean",
+      "lean_proof_file": "",
+      "source_file": "proxy/internal.goose",
+      "entry_fns": [
+        "gcd_positive_i32"
+      ],
+      "hiss_flags": [],
+      "theorems": []
+    },
+    {
+      "lean_module": "WingModels.CookieLimits",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/CookieLimits.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/AuthTlsH1Net.lean",
+      "source_file": "cookie/limits.goose",
+      "entry_fns": [
+        "has_prohibited_ctl"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.net_cookie_ctl_byte_parity",
+          "file": "cookie/limits.goose",
+          "fn": "has_prohibited_ctl",
+          "kind": "guard",
+          "key": "matches_net_tunnel",
+          "summary": "cookie and net/tunnel prohibited CTL byte sets are identical",
+          "rfc_ref": "RFC 9110 Section 5.5"
+        }
+      ]
+    }
+  ],
+  "known_bugs": [
+    {
+      "file": "http/cache/freshness.goose",
+      "line": 100,
+      "fn": "compute_apparent_age",
+      "theorem": "WingVerify.QuicHttpSec.compute_apparent_age_overflow_bug",
+      "summary": "Uses raw signed subtraction response_sec - date_sec instead of core::sub_sat_i64; wraps negative and clamps to 0 on release builds (e.g. Int64.maxValue - (-1) -> 0) and aborts on debug builds."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+name = "hiss_verify"
+defaultTargets = ["Hiss", "WingModels", "WingVerify"]
+
+[[lean_lib]]
+name = "Hiss"
+
+[[lean_lib]]
+name = "WingModels"
+
+[[lean_lib]]
+name = "WingVerify"
