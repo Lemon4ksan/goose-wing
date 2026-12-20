@@ -103,6 +103,7 @@ struct QuicSrvEndpointSlot {
     alpn_wire:                 u8[..255]               = [],
     ev_head:                   i64                     = -1,
     ev_tail:                   i64                     = -1,
+    pending_events:            u32                     = 0,
     tx_rr_cursor:              i64                     = 0,
     stateless_tx:              QuicSrvStatelessTx[..4] = [],
     reset_secret:              u8[32]                  = [0; 32],
@@ -243,6 +244,40 @@ fn clear_ep_event_queue(eslot: QuicSrvEndpointSlot&) {
         free_srv_event_node(cur);
         cur = core::fifo_pop(g_quic_srv_events, eslot.ev_head, eslot.ev_tail);
     }
+    eslot.pending_events = 0;
+}
+
+// Defense(quic-event-fairness): Reclaims the oldest queued event from another active endpoint
+// strictly heavier than `eslot` when the global pool hits QUIC_SRV_MAX_GLOBAL_EVENTS so one
+// unpolled endpoint cannot starve other endpoints (while letting a sole endpoint fill the pool).
+fn reclaim_srv_event_from_heaviest(eslot: const QuicSrvEndpointSlot&) -> i64 {
+    var victim_idx: i64 = -1;
+    var best = eslot.pending_events;
+    for i in g_quic_srv_endpoints.len {
+        let cand .= g_quic_srv_endpoints[i];
+        if cand.active && cand.generation != eslot.generation
+            && cand.ev_head >= 0 && cand.pending_events > best {
+            best = cand.pending_events;
+            victim_idx = i;
+        }
+    }
+    guard victim_idx >= 0 && victim_idx < g_quic_srv_endpoints.len else { return -1; }
+    let victim .= g_quic_srv_endpoints[victim_idx];
+    let ev_idx = core::fifo_pop(g_quic_srv_events, victim.ev_head, victim.ev_tail);
+    guard ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return -1; }
+    victim.pending_events = core::sub_sat_u32(victim.pending_events, 1);
+    let node = g_quic_srv_events[ev_idx];
+    complete_stream_reset_on_poll(victim, victim_idx, node);
+    guard ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return -1; }
+    g_quic_srv_events[ev_idx] = QuicSrvEventNode { active: true, .. };
+    return ev_idx;
+}
+
+fn acquire_srv_event_node(eslot: const QuicSrvEndpointSlot&) -> i64 {
+    if g_quic_srv_free_ev >= 0 || g_quic_srv_events.len < QUIC_SRV_MAX_GLOBAL_EVENTS {
+        return alloc_srv_event_node();
+    }
+    return reclaim_srv_event_from_heaviest(eslot);
 }
 
 fn enqueue_srv_event(
@@ -253,7 +288,7 @@ fn enqueue_srv_event(
     sni:        const u8[:],
     error_code: u64,
 ) {
-    let ev_idx = alloc_srv_event_node();
+    let ev_idx = acquire_srv_event_node(eslot);
     guard ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return; }
     let node .= g_quic_srv_events[ev_idx];
     node.kind = kind;
@@ -261,6 +296,7 @@ fn enqueue_srv_event(
     node.stream_id = stream_id;
     node.error_code = error_code;
     quic_internal::quic_try_set_capped(node.sni, sni);
+    eslot.pending_events = core::add_sat_u32(eslot.pending_events, 1);
     core::fifo_push(g_quic_srv_events, eslot.ev_head, eslot.ev_tail, ev_idx);
 }
 
@@ -402,7 +438,7 @@ fn seal_srv_address_token(
     retry_scid: const u8[:],
     out_token:  u8[..128]&,
 ) -> bool {
-    guard odcid.len <= rfc::QUIC_MAX_CID_LEN else { return false; }
+    guard now_ns > 0 && odcid.len <= rfc::QUIC_MAX_CID_LEN else { return false; }
     var nonce: u8[12] = [0; 12];
     defer core::secure_zeroize_slice(nonce[..]);
     guard core::csprng_fill(nonce[..]) else { return false; }
@@ -1291,6 +1327,17 @@ inline fn peer_addr_matches_conn(cslot: const QuicSrvConnSlot&, peer_ip: const u
     return peer_port == cslot.peer_port && core::ct_eq_bytes(peer_ip, cslot.peer_ip[..]);
 }
 
+inline fn matches_srv_unvalidated_probing(
+    cslot: const QuicSrvConnSlot&,
+    ip:    const u8[:],
+    port:  u16,
+) -> bool {
+    return cslot.conn.migration.has_probing_path
+        && cslot.conn.migration.probing_path.state != PathValidationState.Validated
+        && cslot.conn.migration.probing_path.remote_addr.port == port
+        && core::ct_eq_bytes(cslot.conn.migration.probing_path.remote_addr.ip[..], ip);
+}
+
 fn update_authenticated_peer_addr(
     cslot:     QuicSrvConnSlot&,
     peer_ip:   const u8[:],
@@ -1315,7 +1362,16 @@ fn update_authenticated_peer_addr(
     guard ok_tok else { return false; }
     // RFC 9000 Section 9.3: Validate candidate path via PATH_CHALLENGE/PATH_RESPONSE before switching peer_ip:peer_port.
     start_probing(cslot.conn.migration, new_addr, tok);
-    cslot.conn.migration.probing_path.bytes_received = dgram_len;
+    // Defense(quic-anti-amplification): Share one 3x byte budget across PATH_RESPONSE and
+    // PATH_CHALLENGE probes targeting the same unvalidated address.
+    let match_resp = cslot.has_path_resp && cslot.path_resp_port == peer_port
+        && core::ct_eq_bytes(cslot.path_resp_ip[..], peer_ip);
+    if match_resp {
+        cslot.conn.migration.probing_path.bytes_received = cslot.path_resp_bytes_rx;
+        cslot.conn.migration.probing_path.bytes_sent = cslot.path_resp_bytes_tx;
+    } else {
+        cslot.conn.migration.probing_path.bytes_received = dgram_len;
+    }
     cslot.has_path_challenge = true;
     cslot.probe_uses_probing_addr = true;
     if now_ns > 0 {
@@ -1378,8 +1434,9 @@ fn process_conn_datagram_packets(
     }
     if rx_st.any_handled {
         let same_peer = peer_addr_matches_conn(cslot, peer_ip, peer_port);
-        if cslot.has_path_resp && cslot.path_resp_port == peer_port
-            && core::ct_eq_bytes(cslot.path_resp_ip[..], peer_ip) {
+        let match_path_resp = cslot.has_path_resp && cslot.path_resp_port == peer_port
+            && core::ct_eq_bytes(cslot.path_resp_ip[..], peer_ip);
+        if match_path_resp {
             cslot.path_resp_bytes_rx = core::add_sat_u64(cslot.path_resp_bytes_rx, pkt.len as u64);
         }
         cslot.last_activity_ns = now_ns;
@@ -1390,6 +1447,10 @@ fn process_conn_datagram_packets(
             }
         } else if same_peer {
             cslot.conn.bytes_received = core::add_sat_u64(cslot.conn.bytes_received, pkt.len as u64);
+        } else if match_path_resp && matches_srv_unvalidated_probing(cslot, peer_ip, peer_port) {
+            cslot.conn.migration.probing_path.bytes_received = core::add_sat_u64(
+                cslot.conn.migration.probing_path.bytes_received, pkt.len as u64,
+            );
         }
     }
     return rx_st.any_handled;
@@ -1921,7 +1982,16 @@ fn try_emit_srv_unvalidated_path_resp_packet(
     let pn_len = quic_internal::ep_calc_pn_len(cslot.conn, PnSpaceId.ApplicationData, pn);
     let hdr_overhead = core::add_sat_u64(17 + (pn_len as u64), cslot.conn.dcid.len as u64);
     let aa_lim = quic_internal::calc_amplification_limit(cslot.path_resp_bytes_rx);
-    let aa_rem = core::sub_sat_u64(aa_lim, cslot.path_resp_bytes_tx);
+    var aa_rem = core::sub_sat_u64(aa_lim, cslot.path_resp_bytes_tx);
+    let match_probe = matches_srv_unvalidated_probing(
+        cslot, cslot.path_resp_ip[..], cslot.path_resp_port,
+    );
+    if match_probe {
+        let p_lim = quic_internal::calc_amplification_limit(
+            cslot.conn.migration.probing_path.bytes_received,
+        );
+        aa_rem = min(aa_rem, core::sub_sat_u64(p_lim, cslot.conn.migration.probing_path.bytes_sent));
+    }
     let eff_budget = min(budget, aa_rem);
     guard eff_budget >= core::add_sat_u64(hdr_overhead, 10) else {
         cslot.has_path_resp = false;
@@ -1952,6 +2022,11 @@ fn try_emit_srv_unvalidated_path_resp_packet(
     }
     let tx_bytes = core::sub_sat_i64(out_pkt.len, pkt_start) as u64;
     cslot.path_resp_bytes_tx = core::add_sat_u64(cslot.path_resp_bytes_tx, tx_bytes);
+    if match_probe {
+        cslot.conn.migration.probing_path.bytes_sent = core::add_sat_u64(
+            cslot.conn.migration.probing_path.bytes_sent, tx_bytes,
+        );
+    }
     cslot.has_path_resp = false;
     out_ack_el = true;
     advance_space_tx_pn(cslot, PnSpaceId.ApplicationData);
@@ -2011,6 +2086,11 @@ fn try_emit_srv_probe_packet(
     cslot.conn.migration.probing_path.bytes_sent = core::add_sat_u64(
         cslot.conn.migration.probing_path.bytes_sent, tx_bytes,
     );
+    let paddr .= cslot.conn.migration.probing_path.remote_addr;
+    if cslot.has_path_resp && cslot.path_resp_port == paddr.port
+        && core::ct_eq_bytes(cslot.path_resp_ip[..], paddr.ip[..]) {
+        cslot.path_resp_bytes_tx = core::add_sat_u64(cslot.path_resp_bytes_tx, tx_bytes);
+    }
     cslot.has_path_challenge = false;
     cslot.probe_uses_probing_addr = false;
     cslot.tx_override_probing = true;
@@ -2560,6 +2640,7 @@ fn quic_server_poll_event(ep: QuicServerEndpoint&, out_ev: QuicServerEvent&) -> 
     let eslot .= g_quic_srv_endpoints[ep_idx];
     let ev_idx = core::fifo_pop(g_quic_srv_events, eslot.ev_head, eslot.ev_tail);
     guard ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return false; }
+    eslot.pending_events = core::sub_sat_u32(eslot.pending_events, 1);
 
     let node = g_quic_srv_events[ev_idx];
     out_ev = QuicServerEvent {

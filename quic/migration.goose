@@ -181,6 +181,9 @@ fn start_probing(
     token:    const u8[8]&,
 ) {
     guard !mgr.migration_disabled else { return; }
+    if mgr.has_probing_path {
+        core::secure_zeroize_slice(mgr.probing_path.challenge_data[..]);
+    }
     mgr.probing_path = QuicPath {
         remote_addr:    new_addr,
         state:          PathValidationState.Validating,

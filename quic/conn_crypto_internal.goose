@@ -335,6 +335,7 @@ fn quic_aead_open_raw(
     guard pt_len <= out_plain.cap else { return false; }
 
     var iv12: u8[12] = [0; 12];
+    defer core::secure_zeroize_slice(iv12[..]);
     iv12[..].copy_from(aead_iv);
     let nonce, ok_nonce = quic::compute_multipath_nonce(iv12, path_id, pn);
     guard ok_nonce else { return false; }
@@ -345,7 +346,7 @@ fn quic_aead_open_raw(
 
     out_plain.resize(pt_len, 0);
     guard quic_aead_open_cipher_raw(cipher_suite, aead_key, nonce, aad, ct_slice, tag, out_plain) else {
-        out_plain.clear();
+        zeroize_clear_buf(out_plain);
         return false;
     }
     return true;
@@ -720,7 +721,7 @@ fn try_peer_key_update_open(
         conn.app_space.prev_keys_discard_us = core::add_sat_u64(now_us, core::mul_sat_u64(pto_us, 3));
     }
     if conn.tx_app_space.keys_installed && conn.tx_app_space.has_app_secret
-        && conn.tx_app_space.key_phase != conn.app_space.key_phase {
+        && conn.tx_app_space.key_update_count < conn.app_space.key_update_count {
         guard quic_ratchet_space_keys(conn.tx_app_space, conn.version) else {
             zeroize_clear_buf(out_plaintext);
             return rfc::QUIC_ERR_KEY_UPDATE_ERROR, false;
