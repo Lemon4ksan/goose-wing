@@ -1609,16 +1609,9 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
           · apply Iff.of_eq; congr 1
             rw [← htail]
             dsimp only [bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
-            cases forIn (m := Res) ra.zipIdx.toList ((none : Option Bool), ())
-              (fun _h0 __s => match Hiss.get rb (Int64.ofNat _h0.2) with
-                | Except.error err => Except.error err
-                | Except.ok v =>
-                  if (to_lower_ascii_byte _h0.1 != to_lower_ascii_byte v) = true then
-                    Except.ok (ForInStep.done (some false, ()))
-                  else
-                    Except.ok (ForInStep.yield (none, ()))) with
-            | error _ => rfl
-            | ok v => cases v.1 <;> rfl
+            split
+            · rfl
+            · rename_i v heq; cases v.1 <;> rfl
           constructor
           · intro hok
             injection hok with hall
