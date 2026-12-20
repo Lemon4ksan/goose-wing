@@ -45,6 +45,7 @@ goose-wing/
 ├── examples/         # Standalone sample programs
 ├── fingerprint/      # JA4 TLS, p0f TCP, and Akamai HTTP/2 fingerprinting
 ├── grpc/             # gRPC and gRPC-Web framing, client, and server dispatcher
+├── h1/               # Standalone modular zero-copy HTTP/1.1 stack (wing_h1.goose)
 ├── http/             # HTTP/1.1 framing, SWAR header scanner, RFC 9111 cache, and extensions
 ├── http2/            # RFC 9113 frame codec, HPACK Huffman FSM, and connection state
 ├── http3/            # RFC 9114 frame codec, QPACK, and H3 connection state
@@ -52,11 +53,12 @@ goose-wing/
 ├── proxy/            # Reverse proxy, upstream cluster health checking, and load balancing
 ├── quic/             # RFC 9000 packet codec, ACK frames, and BBR v1/v2 congestion control
 ├── realtime/         # RFC 6455 WebSocket, TopicTree pub/sub, SSE, and WebTransport
-├── rfc/              # Standardized IETF RFC wire constants namespace
+├── rfc/              # Standardized IETF RFC wire constants namespace (rfc.goose)
 ├── scripts/          # Invariant linter, G-CRAP ratchet, and LIT test runners
 ├── security/         # CryptoJar, Fetch Metadata CSRF, CORS, GCRA rate limiter, and Privacy Pass
 ├── server/           # Radix router, Tako v2 pool, HTTP/1.1 pipeline, and H2 multiplexer
-├── shim/             # C11 shims for Windows RIO, Linux io_uring, kqueue, AF_XDP, and SIMD
+├── shim/             # C11 shims (core_base, tls_lock, SIMD, TCP, RIO, io_uring, kqueue, AF_XDP)
+├── spar/             # Minimal global-free, crypto-free HTTP/1.1, HTTP/2, and proxy slice (wing_spar.goose)
 ├── tests/            # Protocol verification test suites
 ├── tls/              # TLS 1.3 record and handshake, X.509, HPKE, ECH, and ML-KEM-768
 ├── tools/            # Python parallel test runner, SPDX check, and Docker protocol harnesses

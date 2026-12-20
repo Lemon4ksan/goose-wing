@@ -73,17 +73,26 @@ without modifying the core decoders.
 
 ## Quick start
 
-Import `wing` as a single package for the full stack, `core` for base
-primitives, or `wing_h1` for the modular zero-copy HTTP/1.1 pipeline without
-`tls`, `http2`, `http3`, `quic`, `grpc`, or `realtime` (see
-[h1/README.md](h1/README.md)). Programs importing `wing` or `core` also declare
-`SorinS/goose-crypto` in their root file:
+Import one entrypoint (pick `wing` for the full stack, `core` for base
+primitives, `wing_h1` for the modular zero-copy HTTP/1.1 pipeline without `tls`,
+`http2`, `http3`, `quic`, `grpc`, or `realtime` (see
+[h1/README.md](h1/README.md)), or `wing_spar` for the minimal global-free,
+crypto-free slice). Programs importing `wing`, `core`, `wing_h1`, `wing_auth`,
+`wing_dns`, `wing_http2`, `wing_tls`, or `rfc` also declare
+`SorinS/goose-crypto` in their root file (`wing_spar` does not):
 
 ```goose
+// Declare this dependency in your root file for wing, core, wing_h1, or rfc:
 import crypto from "SorinS/goose-crypto@v0.9.9";
+
+// Pick one entrypoint:
 import wing from "github.com/Lemon4ksan/goose-wing@v0.4.0";
-import core from "github.com/Lemon4ksan/goose-wing@v0.4.0";
-import wing_h1 from "github.com/Lemon4ksan/goose-wing@v0.4.0";
+// import core from "github.com/Lemon4ksan/goose-wing@v0.4.0";
+// import wing_h1 from "github.com/Lemon4ksan/goose-wing@v0.4.0";
+// import rfc from "github.com/Lemon4ksan/goose-wing@v0.4.0";
+
+// No goose-crypto dependency required:
+// import wing_spar from "github.com/Lemon4ksan/goose-wing@v0.4.0";
 ```
 
 To avoid global namespace collisions with `gslib`, `goose-crypto`, and other
@@ -95,9 +104,9 @@ file can add file-local aliases (for example, `namespace http = wing_http;`).
 Tested with Goose `v2026.5` on Linux `x86_64`, macOS `arm64`, and Windows
 `x86_64`. Prerequisites and limits:
 
-- Building `wing`, `core`, or `wing_h1` compiles C11 shims (`shim/*.c`) and
-  requires GCC or Clang. No link-time OpenSSL, Schannel, or `liburing` packages
-  are required.
+- Building `wing`, `core`, `wing_h1`, or `wing_spar` compiles C11 shims
+  (`shim/*.c`; `wing_spar` uses only `shim/core_base.c`) and requires GCC or
+  Clang. No link-time OpenSSL, Schannel, or `liburing` packages are required.
 - `v0.x` is pre-1.0. Public APIs and wire helpers may change before `1.0.0`.
 
 ### 1. HTTP client session

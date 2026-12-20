@@ -6,7 +6,9 @@
 namespace wing_rfc;
 
 import std;
-import core;
+import core.bytes.case;
+import core.bytes.trim;
+import core.ufcs_base;
 
 // ---- HTTP Status Codes (RFC 9110 Section 15) -----------------------------
 

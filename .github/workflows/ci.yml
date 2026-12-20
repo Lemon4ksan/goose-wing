@@ -267,22 +267,22 @@ jobs:
         run: |
           clang-format --style=file:shim/.clang-format --dry-run --Werror shim/*.c
 
-      - name: Compile all 12 shims with gcc
+      - name: Compile all 14 shims with gcc
         run: |
           gcc -Wall -Wextra -Werror -c \
-            shim/af_xdp.c shim/dpdk.c shim/kqueue.c \
+            shim/af_xdp.c shim/core_base.c shim/dpdk.c shim/kqueue.c \
             shim/page_mem.c shim/page_ring.c shim/rio.c \
             shim/simd.c shim/smartnic.c shim/spsc.c shim/tcp.c \
-            shim/tls_backend.c shim/uring.c
+            shim/tls_backend.c shim/tls_lock.c shim/uring.c
           rm -f *.o
 
-      - name: Compile all 12 shims with clang
+      - name: Compile all 14 shims with clang
         run: |
           clang -Wall -Wextra -Werror -c \
-            shim/af_xdp.c shim/dpdk.c shim/kqueue.c \
+            shim/af_xdp.c shim/core_base.c shim/dpdk.c shim/kqueue.c \
             shim/page_mem.c shim/page_ring.c shim/rio.c \
             shim/simd.c shim/smartnic.c shim/spsc.c shim/tcp.c \
-            shim/tls_backend.c shim/uring.c
+            shim/tls_backend.c shim/tls_lock.c shim/uring.c
           rm -f *.o
 
   cross-platform:

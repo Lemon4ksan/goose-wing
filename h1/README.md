@@ -5,16 +5,17 @@ excludes `tls`, `http2`, `http3`, `quic`, `grpc`, `realtime`, `auth`, `cookie`,
 `dns`, `security`, `core.compress`, and asymmetric crypto when wiring only
 `Tcp -> Http1 -> Router`.
 
-`wing_h1.build` compiles two C shims (`shim/simd.c` and `shim/tcp.c`) and
-exports `wing_core::csprng_fill` and `wing_core::csprng_u64` alongside zero-copy
-HTTP/1.1 framing, routing, middleware chaining, and a minimal client exchange
-path.
+`wing_h1.build` compiles three C shims (`shim/core_base.c`, `shim/simd.c`, and
+`shim/tcp.c`) and exports `wing_core::csprng_fill` and `wing_core::csprng_u64`
+alongside zero-copy HTTP/1.1 framing, routing, middleware chaining, and a
+minimal client exchange path.
 
 ## Quick start
 
 ```goose
 import std;
-import wing_h1 from "github.com/Lemon4ksan/goose-wing@v0.2.0";
+import crypto from "SorinS/goose-crypto@v0.9.9";
+import wing_h1 from "github.com/Lemon4ksan/goose-wing@v0.4.0";
 
 namespace h1 = wing_h1;
 

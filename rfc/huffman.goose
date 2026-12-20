@@ -6,7 +6,8 @@
 namespace wing_rfc;
 
 import std;
-import core;
+import core.math.arithmetic;
+import core.ufcs_base;
 import .h2;
 import .huffman_tables_internal;
 

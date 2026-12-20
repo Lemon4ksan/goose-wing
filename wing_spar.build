@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Minimal wing_spar vertical-slice build configuration sidecar.
-// Links only shim/simd.c (zero sockets, zero goose-crypto, zero TLS backend).
-c_sources_windows = ["shim/simd.c"];
-c_sources_linux = ["shim/simd.c"];
-c_sources_macos = ["shim/simd.c"];
+// Links only shim/core_base.c (zero SIMD/crypto, zero sockets, zero goose-crypto, zero TLS backend).
+c_sources_windows = ["shim/core_base.c"];
+c_sources_linux = ["shim/core_base.c"];
+c_sources_macos = ["shim/core_base.c"];
 c_flags_cc_windows = ["-mstackrealign"];
 c_flags_msvc = ["/std:c11"];
 exclude = ["auth", "bench", "cli", "client", "cookie", "core/compress", "core/crypto", "core/time", "core/url", "dns", "docs", "examples", "fingerprint", "grpc", "h1", "http", "http2", "http3", "net", "proxy", "quic", "realtime", "scratch", "scripts", "security", "server", "tests", "tls", "tools", "vendor", "wire"];
