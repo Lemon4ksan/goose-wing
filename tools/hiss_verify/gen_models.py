@@ -119,7 +119,7 @@ MODELS: list[tuple[str, str, str, list[str]]] = [
             "--root",
             "spar",
             "--fn",
-            "is_forbidden_authority_byte,is_valid_authority",
+            "is_forbidden_authority_byte,is_valid_authority,quill_scratch_append",
         ],
     ),
     (
@@ -131,8 +131,21 @@ MODELS: list[tuple[str, str, str, list[str]]] = [
             "--root",
             "spar",
             "--fn",
-            "hpack_decode_int,hpack_record_pseudo,hpack_check_mandatory_pseudos,"
-            "hpack_is_volatile,hpack_bit_set,hpack_bit_get",
+            "hpack_decode_int,hpack_encode_int,hpack_record_pseudo,"
+            "hpack_check_mandatory_pseudos,hpack_find_static,hpack_is_volatile,"
+            "hpack_bit_set,hpack_bit_get",
+        ],
+    ),
+    (
+        "spar/effect.goose",
+        "WingModels.SparEffect",
+        "SparEffect.lean",
+        [
+            "--follow-imports",
+            "--root",
+            "spar",
+            "--fn",
+            "is_fatal_proto_err,proto_err_to_h2_code,proto_err_to_http_status",
         ],
     ),
     (
@@ -167,7 +180,7 @@ MODELS: list[tuple[str, str, str, list[str]]] = [
             "is_forbidden_ee_extension,is_supported_tls13_cipher_suite,tls13_cipher_suite_key_len,"
             "tls13_cipher_suite_hash_len,is_valid_compression_algorithm,"
             "is_within_decompression_ratio,is_x25519_pq_group,is_post_quantum_group,"
-            "is_forbidden_tls13_sig_scheme,is_grease_u16",
+            "is_forbidden_tls13_sig_scheme,is_forbidden_cert_signature_algorithm,is_grease_u16",
         ],
     ),
     (
@@ -178,6 +191,26 @@ MODELS: list[tuple[str, str, str, list[str]]] = [
             "--fn",
             "h1_connection_ram_budget,h2_connection_ram_budget,h3_connection_ram_budget,"
             "tls_connection_ram_budget,dns_packet_ram_budget,is_budget_within_envelope",
+        ],
+    ),
+    (
+        "wire/h1.goose",
+        "WingModels.WireH1",
+        "WireH1.lean",
+        [
+            "--fn",
+            "is_valid_h1_request_target,is_valid_h1_host_value,"
+            "is_valid_h1_reason_phrase,has_bare_cr_or_lf",
+        ],
+    ),
+    (
+        "wire/hpack.goose",
+        "WingModels.WireHpack",
+        "WireHpack.lean",
+        [
+            "--fn",
+            "hpack_prefix_mask,decode_hpack_int_multibyte,hpack_decode_int,"
+            "is_forbidden_h2_trailer_field,make_h2_response_pseudo",
         ],
     ),
     (

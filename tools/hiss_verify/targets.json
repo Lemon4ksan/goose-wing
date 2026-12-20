@@ -1610,7 +1610,8 @@
       "source_file": "spar/quill.goose",
       "entry_fns": [
         "is_forbidden_authority_byte",
-        "is_valid_authority"
+        "is_valid_authority",
+        "quill_scratch_append"
       ],
       "hiss_flags": [
         "--follow-imports",
@@ -1650,6 +1651,65 @@
               "key": "REQ_MIN|val.len|1"
             }
           ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.quill_scratch_append_total",
+          "file": "spar/quill.goose",
+          "fn": "quill_scratch_append",
+          "kind": "guard",
+          "key": "total_success_iff_fits",
+          "summary": "quill_scratch_append is total and succeeds iff scratch len and payload len fit within 0x4000 without overflow",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|s.len|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|s.len|0x4000"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|saved_len|0x4000 -_u64_wrap s.len"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.quill_scratch_append_rollback",
+          "file": "spar/quill.goose",
+          "fn": "quill_scratch_append",
+          "kind": "guard",
+          "key": "rollback_on_failure",
+          "summary": "quill_scratch_append leaves scratch unchanged when returning false",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.quill_scratch_append_rejects_oversize",
+          "file": "spar/quill.goose",
+          "fn": "quill_scratch_append",
+          "kind": "bounds",
+          "key": "rejects_oversize",
+          "summary": "quill_scratch_append rejects payloads exceeding 0x4000 bytes or remaining capacity",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.quill_scratch_append_success",
+          "file": "spar/quill.goose",
+          "fn": "quill_scratch_append",
+          "kind": "guard",
+          "key": "append_exact_slice",
+          "summary": "on success quill_scratch_append returns the exact appended byte range and grows scratch by s.size",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.quill_scratch_append_success_no_overflow",
+          "file": "spar/quill.goose",
+          "fn": "quill_scratch_append",
+          "kind": "overflow",
+          "key": "no_overflow_16k_cap",
+          "summary": "on success the resulting scratch length never overflows or exceeds 0x4000",
+          "rfc_ref": ""
         }
       ]
     },
@@ -1664,7 +1724,9 @@
         "hpack_check_mandatory_pseudos",
         "hpack_is_volatile",
         "hpack_bit_set",
-        "hpack_bit_get"
+        "hpack_bit_get",
+        "hpack_encode_int",
+        "hpack_find_static"
       ],
       "hiss_flags": [
         "--follow-imports",
@@ -1877,6 +1939,161 @@
               "key": "*|*|st.kind != HpackBlockKind.Trailers && st.kind != HpackBlockKind.ResponseHeaders && st.seen_path_star && !st.seen_options|ProtoError.ProtocolError"
             }
           ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_encode_int_bad_prefix",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_encode_int",
+          "kind": "bounds",
+          "key": "bad_prefix_rollback",
+          "summary": "hpack_encode_int rejects prefix_bits outside 1..8 and leaves pos unchanged",
+          "rfc_ref": "RFC 7541 Section 5.1",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|prefix_bits|1"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|prefix_bits|8"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_encode_int_oob",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_encode_int",
+          "kind": "bounds",
+          "key": "oob_rollback",
+          "summary": "hpack_encode_int rejects out-of-bounds pos and leaves pos unchanged",
+          "rfc_ref": "RFC 7541 Section 5.1",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|saved|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|saved|out.len - 1"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_encode_int_short_exact",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_encode_int",
+          "kind": "guard",
+          "key": "short_prefix_exact",
+          "summary": "for val < 2^prefix_bits - 1, hpack_encode_int writes prefix_mask | val at pos and advances pos by 1",
+          "rfc_ref": "RFC 7541 Section 5.1"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_encode_decode_int_short_roundtrip",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_encode_int",
+          "kind": "guard",
+          "key": "short_roundtrip",
+          "summary": "short-form hpack_encode_int roundtrips universally with hpack_decode_int for all prefix_bits in 1..8",
+          "rfc_ref": "RFC 7541 Section 5.1"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_find_static_hint_exact",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_find_static",
+          "kind": "guard",
+          "key": "hint_exact_fast_path",
+          "summary": "matching hint_idx in 1..61 returns (hint_idx, true) immediately",
+          "rfc_ref": "RFC 7541 Appendix A"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_find_static_total_and_correct",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_find_static",
+          "kind": "bounds",
+          "key": "total_and_correct",
+          "summary": "hpack_find_static is total, returns index in 0..61, and matches exact/name-only/miss semantics against RFC 7541 Appendix A",
+          "rfc_ref": "RFC 7541 Appendix A"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.SparEffect",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/SparEffect.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/SparQuillHpack.lean",
+      "source_file": "spar/effect.goose",
+      "entry_fns": [
+        "is_fatal_proto_err",
+        "proto_err_to_h2_code",
+        "proto_err_to_http_status"
+      ],
+      "hiss_flags": [
+        "--follow-imports",
+        "--root",
+        "spar"
+      ],
+      "theorems": [
+        {
+          "name": "WingVerify.SparQuillHpack.is_fatal_proto_err_iff",
+          "file": "spar/effect.goose",
+          "fn": "is_fatal_proto_err",
+          "kind": "error_code",
+          "key": "fatal_iff_not_none_incomplete",
+          "summary": "is_fatal_proto_err is true iff err is neither None nor Incomplete",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.proto_err_to_h2_code_rfc9113",
+          "file": "spar/effect.goose",
+          "fn": "proto_err_to_h2_code",
+          "kind": "error_code",
+          "key": "valid_rfc9113_codes",
+          "summary": "proto_err_to_h2_code maps every ProtoError to a defined RFC 9113 Section 7 error code",
+          "rfc_ref": "RFC 9113 Section 7"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.proto_err_to_h2_code_zero_iff",
+          "file": "spar/effect.goose",
+          "fn": "proto_err_to_h2_code",
+          "kind": "error_code",
+          "key": "zero_iff_nonfatal",
+          "summary": "proto_err_to_h2_code returns NO_ERROR iff err is None or Incomplete",
+          "rfc_ref": "RFC 9113 Section 7"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.proto_err_to_http_status_valid",
+          "file": "spar/effect.goose",
+          "fn": "proto_err_to_http_status",
+          "kind": "error_code",
+          "key": "valid_4xx_5xx_or_zero",
+          "summary": "proto_err_to_http_status returns either 0 or a 4xx/5xx HTTP error status",
+          "rfc_ref": "RFC 9110 Section 15"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.proto_err_to_http_status_zero_iff",
+          "file": "spar/effect.goose",
+          "fn": "proto_err_to_http_status",
+          "kind": "error_code",
+          "key": "zero_iff_nonfatal",
+          "summary": "proto_err_to_http_status returns 0 iff err is None or Incomplete",
+          "rfc_ref": "RFC 9110 Section 15"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.proto_err_nonfatal_safe",
+          "file": "spar/effect.goose",
+          "fn": "is_fatal_proto_err",
+          "kind": "error_code",
+          "key": "nonfatal_zero_mappings",
+          "summary": "non-fatal ProtoErrors map to non-fatal flag, H2 NO_ERROR, and HTTP status 0",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.proto_err_fatal_wire_codes_nonzero",
+          "file": "spar/effect.goose",
+          "fn": "is_fatal_proto_err",
+          "kind": "error_code",
+          "key": "fatal_nonzero_mappings",
+          "summary": "every fatal ProtoError maps to a non-zero RFC 9113 error code and non-zero 4xx/5xx HTTP status",
+          "rfc_ref": "RFC 9113 Section 7"
         }
       ]
     },
@@ -2008,6 +2225,34 @@
               "key": "REQ_MAX|offset|(src.len as_checked u64) - 1"
             }
           ]
+        },
+        {
+          "name": "WingVerify.RfcWire.decode_varint_cursor_oob",
+          "file": "rfc/h3_quic.goose",
+          "fn": "decode_varint_cursor",
+          "kind": "bounds",
+          "key": "oob_rollback",
+          "summary": "decode_varint_cursor rejects negative or out-of-bounds pos and preserves pos",
+          "rfc_ref": "RFC 9000 Section 16",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|pos|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|pos|src.len - 1"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.RfcWire.varint_read_2_bound",
+          "file": "rfc/h3_quic.goose",
+          "fn": "varint_read_2",
+          "kind": "bounds",
+          "key": "max_14bit",
+          "summary": "varint_read_2 succeeds for in-bounds buffers and returns a value <= 0x3FFF",
+          "rfc_ref": "RFC 9000 Section 16"
         }
       ]
     },
@@ -2112,7 +2357,8 @@
         "is_x25519_pq_group",
         "is_post_quantum_group",
         "is_forbidden_tls13_sig_scheme",
-        "is_grease_u16"
+        "is_grease_u16",
+        "is_forbidden_cert_signature_algorithm"
       ],
       "hiss_flags": [],
       "theorems": [
@@ -2234,6 +2480,158 @@
               "key": "REQ_PRED|((val >> 8) == (val & 0x00FF))|"
             }
           ]
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_valid_ccs_payload_iff",
+          "file": "rfc/tls.goose",
+          "fn": "is_valid_ccs_payload",
+          "kind": "guard",
+          "key": "exact_single_0x01",
+          "summary": "is_valid_ccs_payload returns true iff payload is exactly #[0x01]",
+          "rfc_ref": "RFC 8446 Section 5",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|payload.len|1"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|payload[0]|0x01"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_forbidden_cert_sig_alg_total_and_iff",
+          "file": "rfc/tls.goose",
+          "fn": "is_forbidden_cert_signature_algorithm",
+          "kind": "guard",
+          "key": "exact_weak_oid_set",
+          "summary": "is_forbidden_cert_signature_algorithm is total and returns true iff oid is one of the 7 forbidden MD2/MD4/MD5/SHA-1 OIDs",
+          "rfc_ref": "RFC 8446 Section 4.2.3",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|sig_alg_oid == rfc::OID_SIG_MD5_RSA[..] || sig_alg_oid == rfc::OID_SIG_MD5_RSA_OIW[..] || sig_alg_oid == rfc::OID_SIG_MD2_RSA[..] || sig_alg_oid == rfc::OID_SIG_MD4_RSA[..] || sig_alg_oid == rfc::OID_SIG_SHA1_RSA[..] || sig_alg_oid == rfc::OID_SIG_SHA1_ECDSA[..] || sig_alg_oid == rfc::OID_SIG_SHA1_DSA[..]|"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_forbidden_cert_sig_alg_rejects_weak",
+          "file": "rfc/tls.goose",
+          "fn": "is_forbidden_cert_signature_algorithm",
+          "kind": "guard",
+          "key": "rejects_all_7_weak",
+          "summary": "all 7 weak legacy certificate signature OIDs are rejected",
+          "rfc_ref": "RFC 8446 Section 4.2.3"
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_forbidden_ch_extension_iff",
+          "file": "rfc/tls.goose",
+          "fn": "is_forbidden_ch_extension",
+          "kind": "guard",
+          "key": "exact_pair",
+          "summary": "is_forbidden_ch_extension iff ext_type is OID_FILTERS or ECH_OUTER_EXTENSIONS",
+          "rfc_ref": "RFC 8446 Section 4.2",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|ext_type == rfc::TLS_EXT_OID_FILTERS || ext_type == rfc::TLS_EXT_ECH_OUTER_EXTENSIONS|"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_supported_cipher_iff_range",
+          "file": "rfc/tls.goose",
+          "fn": "is_supported_tls13_cipher_suite",
+          "kind": "guard",
+          "key": "range_0x1301_0x1303",
+          "summary": "is_supported_tls13_cipher_suite iff cs is in 0x1301..0x1303",
+          "rfc_ref": "RFC 8446 Appendix B.4",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|cs|0x1301"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|cs|0x1303"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_valid_compression_algo_iff",
+          "file": "rfc/tls.goose",
+          "fn": "is_valid_compression_algorithm",
+          "kind": "guard",
+          "key": "exact_set",
+          "summary": "is_valid_compression_algorithm iff algo is Brotli, Zstd, or Zlib",
+          "rfc_ref": "RFC 8879 Section 3",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|algo == rfc::CERT_COMPRESSION_BROTLI || algo == rfc::CERT_COMPRESSION_ZSTD || algo == rfc::CERT_COMPRESSION_ZLIB|"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_post_quantum_group_iff",
+          "file": "rfc/tls.goose",
+          "fn": "is_post_quantum_group",
+          "kind": "guard",
+          "key": "exact_set",
+          "summary": "is_post_quantum_group iff group is one of the 4 hybrid ML-KEM/Kyber groups",
+          "rfc_ref": "RFC 8446 Section 4.2.7",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|group == rfc::GROUP_SECP256R1_MLKEM768 || group == rfc::GROUP_X25519_MLKEM768 || group == rfc::GROUP_SECP384R1_MLKEM1024 || group == rfc::GROUP_X25519_KYBER768_DRAFT00|"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_sig_scheme_allows_standard_tls13",
+          "file": "rfc/tls.goose",
+          "fn": "is_forbidden_tls13_sig_scheme",
+          "kind": "guard",
+          "key": "allows_standard_schemes",
+          "summary": "ECDSA/RSA-PSS/EdDSA TLS 1.3 signature schemes are not marked forbidden",
+          "rfc_ref": "RFC 8446 Section 4.2.3"
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_grease_not_supported_cipher",
+          "file": "rfc/tls.goose",
+          "fn": "is_grease_u16",
+          "kind": "guard",
+          "key": "disjoint_from_ciphers",
+          "summary": "no GREASE u16 value is accepted as a supported TLS 1.3 cipher suite",
+          "rfc_ref": "RFC 8701 Section 2"
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_grease_not_pq_group",
+          "file": "rfc/tls.goose",
+          "fn": "is_grease_u16",
+          "kind": "guard",
+          "key": "disjoint_from_pq_groups",
+          "summary": "no GREASE u16 value is accepted as a post-quantum key exchange group",
+          "rfc_ref": "RFC 8701 Section 2"
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_permitted_sh_subset_known",
+          "file": "rfc/tls.goose",
+          "fn": "is_permitted_sh_extension",
+          "kind": "guard",
+          "key": "subset_known_extensions",
+          "summary": "every permitted ServerHello extension is a known TLS extension",
+          "rfc_ref": "RFC 8446 Section 4.2"
+        },
+        {
+          "name": "WingVerify.RfcWire.tls_permitted_hrr_subset_known",
+          "file": "rfc/tls.goose",
+          "fn": "is_permitted_hrr_extension",
+          "kind": "guard",
+          "key": "subset_known_extensions",
+          "summary": "every permitted HelloRetryRequest extension is a known TLS extension",
+          "rfc_ref": "RFC 8446 Section 4.2"
         }
       ]
     },
@@ -2304,6 +2702,181 @@
           "key": "monotone_cap",
           "summary": "larger envelope cap preserves validity",
           "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.RfcWire.budget_envelope_iff",
+          "file": "wire/budget.goose",
+          "fn": "is_budget_within_envelope",
+          "kind": "bounds",
+          "key": "exact_envelope_iff",
+          "summary": "is_budget_within_envelope holds iff all 6 RAM envelope inequalities hold",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.RfcWire.budget_envelope_strict_cap_reject",
+          "file": "wire/budget.goose",
+          "fn": "is_budget_within_envelope",
+          "kind": "bounds",
+          "key": "rejects_above_cap",
+          "summary": "any budget with per_connection_bytes > max_conn_cap is rejected",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.RfcWire.budget_per_protocol_ordering",
+          "file": "wire/budget.goose",
+          "fn": "is_budget_within_envelope",
+          "kind": "bounds",
+          "key": "protocol_cap_ordering",
+          "summary": "concrete protocol connection budgets satisfy dns < tls < h1 < h2 < h3",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.WireH1",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/WireH1.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/RfcWire.lean",
+      "source_file": "wire/h1.goose",
+      "entry_fns": [
+        "is_valid_h1_request_target",
+        "is_valid_h1_host_value",
+        "is_valid_h1_reason_phrase",
+        "has_bare_cr_or_lf"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.RfcWire.h1_request_target_empty",
+          "file": "wire/h1.goose",
+          "fn": "is_valid_h1_request_target",
+          "kind": "guard",
+          "key": "rejects_empty",
+          "summary": "empty request target is rejected",
+          "rfc_ref": "RFC 9112 Section 3.2"
+        },
+        {
+          "name": "WingVerify.RfcWire.h1_request_target_iff",
+          "file": "wire/h1.goose",
+          "fn": "is_valid_h1_request_target",
+          "kind": "guard",
+          "key": "nonempty_no_ctl_sp_del",
+          "summary": "is_valid_h1_request_target iff nonempty and every byte satisfies b > 0x20 and b != 0x7F",
+          "rfc_ref": "RFC 9112 Section 3.2"
+        },
+        {
+          "name": "WingVerify.RfcWire.h1_host_value_iff",
+          "file": "wire/h1.goose",
+          "fn": "is_valid_h1_host_value",
+          "kind": "guard",
+          "key": "allowed_host_bytes",
+          "summary": "is_valid_h1_host_value holds iff every byte is VCHAR excluding forbidden authority/delimiter bytes",
+          "rfc_ref": "RFC 9110 Section 7.2"
+        },
+        {
+          "name": "WingVerify.RfcWire.h1_reason_phrase_iff",
+          "file": "wire/h1.goose",
+          "fn": "is_valid_h1_reason_phrase",
+          "kind": "guard",
+          "key": "allowed_reason_bytes",
+          "summary": "is_valid_h1_reason_phrase holds iff every byte is HTAB, SP..0x7E, or obs-text",
+          "rfc_ref": "RFC 9112 Section 4"
+        },
+        {
+          "name": "WingVerify.RfcWire.h1_has_bare_cr_or_lf_total_and_iff",
+          "file": "wire/h1.goose",
+          "fn": "has_bare_cr_or_lf",
+          "kind": "guard",
+          "key": "exact_bare_cr_lf_iff",
+          "summary": "has_bare_cr_or_lf is total and returns true iff some CR is not followed by LF or some LF is not preceded by CR",
+          "rfc_ref": "RFC 9112 Section 2.2"
+        },
+        {
+          "name": "WingVerify.RfcWire.h1_has_bare_cr_or_lf_vectors",
+          "file": "wire/h1.goose",
+          "fn": "has_bare_cr_or_lf",
+          "kind": "guard",
+          "key": "boundary_vectors",
+          "summary": "has_bare_cr_or_lf matches CRLF, bare CR, bare LF, empty, and interior test vectors",
+          "rfc_ref": "RFC 9112 Section 2.2"
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.WireHpack",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/WireHpack.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/RfcWire.lean",
+      "source_file": "wire/hpack.goose",
+      "entry_fns": [
+        "hpack_prefix_mask",
+        "decode_hpack_int_multibyte",
+        "hpack_decode_int",
+        "is_forbidden_h2_trailer_field",
+        "make_h2_response_pseudo"
+      ],
+      "hiss_flags": [],
+      "theorems": [
+        {
+          "name": "WingVerify.RfcWire.wire_hpack_prefix_mask_spec",
+          "file": "wire/hpack.goose",
+          "fn": "hpack_prefix_mask",
+          "kind": "bounds",
+          "key": "total_mask_spec",
+          "summary": "hpack_prefix_mask is total across all UInt8 inputs, returning 2^n - 1 for 1..8 and 0 otherwise",
+          "rfc_ref": "RFC 7541 Section 5.1"
+        },
+        {
+          "name": "WingVerify.RfcWire.wire_hpack_decode_int_bad_prefix",
+          "file": "wire/hpack.goose",
+          "fn": "hpack_decode_int",
+          "kind": "bounds",
+          "key": "bad_prefix_rollback",
+          "summary": "wire hpack_decode_int rejects prefix_bits outside 1..8 and preserves offset",
+          "rfc_ref": "RFC 7541 Section 5.1"
+        },
+        {
+          "name": "WingVerify.RfcWire.wire_hpack_decode_int_high_offset",
+          "file": "wire/hpack.goose",
+          "fn": "hpack_decode_int",
+          "kind": "bounds",
+          "key": "high_offset_rollback",
+          "summary": "wire hpack_decode_int rejects offset > 0x7FFFFFFFFFFFFFFF and preserves offset",
+          "rfc_ref": "RFC 7541 Section 5.1"
+        },
+        {
+          "name": "WingVerify.RfcWire.wire_hpack_decode_int_oob",
+          "file": "wire/hpack.goose",
+          "fn": "hpack_decode_int",
+          "kind": "bounds",
+          "key": "oob_rollback",
+          "summary": "wire hpack_decode_int rejects out-of-bounds offset and preserves offset",
+          "rfc_ref": "RFC 7541 Section 5.1"
+        },
+        {
+          "name": "WingVerify.RfcWire.wire_hpack_decode_multibyte_total_and_rollback",
+          "file": "wire/hpack.goose",
+          "fn": "decode_hpack_int_multibyte",
+          "kind": "bounds",
+          "key": "total_rollback_and_progress",
+          "summary": "decode_hpack_int_multibyte is total, restores init_off and returns 0 on failure, and advances strictly within src on success",
+          "rfc_ref": "RFC 7541 Section 5.1"
+        },
+        {
+          "name": "WingVerify.RfcWire.wire_hpack_forbidden_trailer_iff",
+          "file": "wire/hpack.goose",
+          "fn": "is_forbidden_h2_trailer_field",
+          "kind": "guard",
+          "key": "exact_forbidden_set",
+          "summary": "is_forbidden_h2_trailer_field iff name is content-length, host, trailer, or te",
+          "rfc_ref": "RFC 9113 Section 8.1"
+        },
+        {
+          "name": "WingVerify.RfcWire.wire_hpack_make_response_pseudo_iff",
+          "file": "wire/hpack.goose",
+          "fn": "make_h2_response_pseudo",
+          "kind": "guard",
+          "key": "status_range_and_no_101",
+          "summary": "make_h2_response_pseudo succeeds iff status is in 100..599 and != 101, returning default struct on failure",
+          "rfc_ref": "RFC 9113 Section 8.3.2"
         }
       ]
     },

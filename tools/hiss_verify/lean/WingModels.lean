@@ -11,10 +11,13 @@ import WingModels.CoreBytesCase
 import WingModels.CoreBytesParse
 import WingModels.SparQuill
 import WingModels.SparHpack
+import WingModels.SparEffect
 import WingModels.RfcH3Quic
 import WingModels.RfcH2
 import WingModels.RfcTls
 import WingModels.WireBudget
+import WingModels.WireH1
+import WingModels.WireHpack
 import WingModels.QuicInternal
 import WingModels.QuicConnInternal
 import WingModels.QuicPacket
