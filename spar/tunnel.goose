@@ -190,7 +190,7 @@ fn tunnel_pipe_send(
     }
     var off: i64 = 0;
     while off < take_total {
-        guard (pipe.count as i64) < TUNNEL_PIPE_CAP else { return false; }
+        guard pipe.count < TUNNEL_PIPE_CAP else { return false; }
         let chunk_len = min(take_total - off, TUNNEL_PKT_CAP);
         let delay = if cfg.jitter_ns > 0 {
             core::fast_range_biased_u64(core::next_u64(rng), core::add_sat_u64(cfg.jitter_ns, 1))
@@ -200,7 +200,7 @@ fn tunnel_pipe_send(
         pipe.pkts[ti].data.clear();
         pipe.pkts[ti].data.append(src[off..off + chunk_len]);
         pipe.pkts[ti].deliver_at_ns = deliver;
-        pipe.tail = ((pipe.tail + 1) & TUNNEL_PIPE_MASK) as u16;
+        pipe.tail = (pipe.tail + 1) & TUNNEL_PIPE_MASK;
         pipe.count += 1;
         pipe.last_deliver_ns = deliver;
         pipe.bytes_sent += chunk_len;

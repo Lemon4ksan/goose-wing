@@ -4,6 +4,8 @@
       "initialization_options": {
         "entryFiles": [
           "wing.goose",
+          "wing_h1.goose",
+          "wing_spar.goose"
         ]
       }
     }

@@ -401,7 +401,7 @@ fn h2_apply_setting(s: H2Conn&, id: u16, val: u32) -> ProtoError {
         },
         H2_SET_INITIAL_WINDOW => {
             if val > (H2_MAX_WINDOW as u32) { ProtoError.FlowControl }
-            else { h2_apply_init_window(s, val as i64) }
+            else { h2_apply_init_window(s, val) }
         },
         H2_SET_MAX_FRAME_SIZE => {
             if val < H2_DEFAULT_MAX_FRAME || val > H2_MAX_FRAME_LIMIT { ProtoError.ProtocolError }
@@ -621,10 +621,10 @@ fn h2_handle_data(s: H2Conn&, f: H2FrameHeader, payload: const u8[:], out: u8[:]
     s.conn_recv_consumed = core::add_sat_i64(s.conn_recv_consumed, frame_len);
     var app = payload;
     if (f.flags & H2_FLAG_PADDED) != 0 {
-        guard payload.len > 0 && (payload[0] as i64) < payload.len else {
+        guard payload.len > 0 && payload[0] < payload.len else {
             return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
         }
-        app = payload[1..payload.len - (payload[0] as i64)];
+        app = payload[1..payload.len - payload[0]];
     }
     let idx = h2_find_stream(s, f.stream_id);
     let local_rst = idx >= 0 && idx < MAX_H2_STREAMS &&
@@ -794,7 +794,7 @@ fn h2_handle_bytes(
     guard f.len <= H2_DEFAULT_MAX_FRAME else {
         return h2_fail_conn(s, ProtoError.FrameSize, H2_ERR_FRAME_SIZE_ERROR, out);
     }
-    let total = core::add_sat_i64(H2_FRAME_HEADER_LEN, f.len as i64);
+    let total = core::add_sat_i64(H2_FRAME_HEADER_LEN, f.len);
     if data.len < total {
         if eof { return Effect.Close { err: ProtoError.Incomplete, wire_code: H2_ERR_NO_ERROR }; }
         return Effect.NeedBytes { min_bytes: total };

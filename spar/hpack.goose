@@ -101,7 +101,7 @@ checkfree fn hpack_ct_eq_bytes(a: const u8[:], b: const u8[:]) -> bool {
     guard a.len == b.len else { return false; }
     var diff: u32 = 0;
     for i in a.len {
-        diff |= (a[i] ^ b[i]) as u32;
+        diff |= a[i] ^ b[i];
     }
     return core::ct_barrier_u32(diff) == 0;
 }
@@ -122,11 +122,11 @@ checkfree fn hpack_dyn_evict_oldest(dt: HpackDynTable&) {
     }
     let e = dt.entries[slot];
     let weight = core::add_sat_u32(
-        core::add_sat_u32(e.name_len as u32, e.val_len as u32), HPACK_ENTRY_OVERHEAD,
+        core::add_sat_u32(e.name_len, e.val_len), HPACK_ENTRY_OVERHEAD,
     );
     dt.used_bytes = core::sub_sat_u32(dt.used_bytes, weight);
-    dt.head = ((dt.head + 1) & HPACK_DYN_MASK) as u16;
-    dt.count = (dt.count - 1) as u16;
+    dt.head = (dt.head + 1) & HPACK_DYN_MASK;
+    dt.count = dt.count - 1;
     if dt.count == 0 { hpack_dyn_clear(dt); }
 }
 
@@ -138,7 +138,7 @@ checkfree fn hpack_dyn_compact(dt: HpackDynTable&) {
     var dst: i64 = 0;
     let live = min(dt.count as i64, HPACK_MAX_DYN_ENTRIES);
     for k in live {
-        let slot = ((dt.head as i64) + k) & 127;
+        let slot = (dt.head + k) & 127;
         let old_n = dt.entries[slot].name_off as i64;
         let n_len = dt.entries[slot].name_len as i64;
         let old_v = dt.entries[slot].val_off as i64;
@@ -187,7 +187,7 @@ checkfree fn hpack_dyn_compact(dt: HpackDynTable&) {
 // Callers must not pass slices aliasing `dt.arena`.
 checkfree fn hpack_dyn_insert(dt: HpackDynTable&, name: const u8[:], val: const u8[:]) {
     let raw_len = core::add_sat_u64(name.len as u64, val.len as u64);
-    let weight = core::add_sat_u64(raw_len, HPACK_ENTRY_OVERHEAD as u64);
+    let weight = core::add_sat_u64(raw_len, HPACK_ENTRY_OVERHEAD);
     let eff_max = min(dt.current_max, HPACK_MAX_DYN_ARENA as u32) as u64;
     // Invariant(RFC 7541 Section 4.4): An entry larger than current_max empties the table
     //   instead of failing, keeping encoder and decoder indices aligned.
@@ -199,7 +199,7 @@ checkfree fn hpack_dyn_insert(dt: HpackDynTable&, name: const u8[:], val: const 
     while dt.count >= (HPACK_MAX_DYN_ENTRIES as u16) {
         hpack_dyn_evict_oldest(dt);
     }
-    if (dt.write_pos as u64) + raw_len > (HPACK_MAX_DYN_ARENA as u64) {
+    if dt.write_pos + raw_len > (HPACK_MAX_DYN_ARENA as u64) {
         hpack_dyn_compact(dt);
     }
     let n_off = dt.write_pos as i64;
@@ -225,7 +225,7 @@ checkfree fn hpack_dyn_insert(dt: HpackDynTable&, name: const u8[:], val: const 
         }
         dt.arena[di] = val[i];
     }
-    let slot = (((dt.head as u32) + (dt.count as u32)) & (HPACK_DYN_MASK as u32)) as i64;
+    let slot = (((dt.head as u32) + dt.count) & HPACK_DYN_MASK) as i64;
     guard slot >= 0 && slot < HPACK_MAX_DYN_ENTRIES else {
         hpack_dyn_clear(dt);
         return;
@@ -235,7 +235,7 @@ checkfree fn hpack_dyn_insert(dt: HpackDynTable&, name: const u8[:], val: const 
         val_off:  v_off as u16, val_len: val.len as u16,
     };
     dt.write_pos = end_off as u16;
-    dt.count = (dt.count + 1) as u16;
+    dt.count += 1;
     dt.used_bytes = core::add_sat_u32(dt.used_bytes, weight as u32);
 }
 
@@ -247,15 +247,15 @@ checkfree fn hpack_dyn_get(
         dt.count <= (HPACK_MAX_DYN_ENTRIES as u16) && dt.head <= HPACK_DYN_MASK;
     guard ok_h else { return "", "", false; }
     let off = core::sub_sat_u64(ext_idx, (HPACK_STATIC_COUNT + 1) as u64);
-    guard off < (dt.count as u64) else { return "", "", false; }
-    let tail = (dt.head as u32) + (dt.count as u32) - 1;
-    let slot = ((tail - (off as u32)) & (HPACK_DYN_MASK as u32)) as i64;
+    guard off < dt.count else { return "", "", false; }
+    let tail = (dt.head as u32) + dt.count - 1;
+    let slot = ((tail - (off as u32)) & HPACK_DYN_MASK) as i64;
     guard slot >= 0 && slot < HPACK_MAX_DYN_ENTRIES else { return "", "", false; }
     let e = dt.entries[slot];
     let n_off = e.name_off as i64;
-    let n_end = n_off + (e.name_len as i64);
+    let n_end = n_off + e.name_len;
     let v_off = e.val_off as i64;
-    let v_end = v_off + (e.val_len as i64);
+    let v_end = v_off + e.val_len;
     guard n_off >= 0 && n_end >= n_off && n_end <= dt.arena.len else { return "", "", false; }
     guard v_off >= 0 && v_end >= v_off && v_end <= dt.arena.len else { return "", "", false; }
     return dt.arena[n_off..n_end], dt.arena[v_off..v_end], true;
@@ -371,15 +371,15 @@ checkfree fn hpack_huff_decode(src: const u8[:], dst: u8[:]) -> i64 {
     var out_idx:      i64 = 0;
     var last_sym_end: i64 = 0;
     var state:        u32 = 0;
-    var flags:        u32 = rfc_internal::HUFF_ACCEPTED as u32;
+    var flags:        u32 = rfc_internal::HUFF_ACCEPTED;
     for i in src.len {
         let b = src[i] as u32;
         var nib = b >> 4;
         for step in 2 {
             let d = rfc_internal::HUFF_DECODE_TABLE_PACKED[((state << 4) | nib) & 0x0FFF];
             let f = (d >> 8) & 0xFF;
-            guard (f & (rfc_internal::HUFF_FAIL as u32)) == 0 else { return -1; }
-            if (f & (rfc_internal::HUFF_SYM as u32)) != 0 {
+            guard (f & rfc_internal::HUFF_FAIL) == 0 else { return -1; }
+            if (f & rfc_internal::HUFF_SYM) != 0 {
                 guard out_idx >= 0 && out_idx < dst.len else { return -1; }
                 dst[out_idx] = ((d >> 16) & 0xFF) as u8;
                 out_idx += 1;
@@ -392,7 +392,7 @@ checkfree fn hpack_huff_decode(src: const u8[:], dst: u8[:]) -> i64 {
     }
     // Defense(RFC 7541 Section 5.2 EOS & Padding): Final state must accept EOS-prefix padding
     //   and last symbol must finish in the final byte (strictly <= 7 padding bits).
-    let ok = (flags & (rfc_internal::HUFF_ACCEPTED as u32)) != 0 && last_sym_end == src.len;
+    let ok = (flags & rfc_internal::HUFF_ACCEPTED) != 0 && last_sym_end == src.len;
     return if ok { out_idx } else { -1 };
 }
 
@@ -402,16 +402,16 @@ checkfree fn hpack_huff_encode(out: u8[:], pos: i64&, src: const u8[:]) -> bool 
     var acc:   u64 = 0;
     var nbits: u32 = 0;
     for b in src {
-        acc = (acc << (rfc_internal::HUFF_SYM_LENS[b] as u64)) |
-            (rfc_internal::HUFF_SYM_CODES[b] as u64);
-        nbits += rfc_internal::HUFF_SYM_LENS[b] as u32;
+        acc = (acc << rfc_internal::HUFF_SYM_LENS[b]) |
+            rfc_internal::HUFF_SYM_CODES[b];
+        nbits += rfc_internal::HUFF_SYM_LENS[b];
         while nbits >= 8 {
             guard cur >= 0 && cur < out.len else {
                 pos = saved;
                 return false;
             }
             nbits -= 8;
-            out[cur] = ((acc >> (nbits as u64)) & 0xFF) as u8;
+            out[cur] = ((acc >> nbits) & 0xFF) as u8;
             cur += 1;
         }
     }
@@ -470,7 +470,7 @@ checkfree fn hpack_encode_str(out: u8[:], pos: i64&, raw: const u8[:], use_huff:
     let saved = pos;
     if use_huff {
         var bits: u64 = 0;
-        for b in raw { bits = core::add_sat_u64(bits, rfc_internal::HUFF_SYM_LENS[b] as u64); }
+        for b in raw { bits = core::add_sat_u64(bits, rfc_internal::HUFF_SYM_LENS[b]); }
         let hlen = core::add_sat_u64(bits, 7) >> 3;
         if hlen < (raw.len as u64) {
             if hpack_encode_int(out, pos, hlen, 7, HPACK_STR_HUFF_FLAG) &&
@@ -532,7 +532,7 @@ fn hpack_record_pseudo(st: HpackBlockState&, name: const u8[:], val: const u8[:]
             val[1] >= '0' && val[1] <= '9' && val[2] >= '0' && val[2] <= '9';
         guard dig else { return ProtoError.ProtocolError; }
         let code = ((val[0] - 48) as i32) * 100 +
-            ((val[1] - 48) as i32) * 10 + ((val[2] - 48) as i32);
+            ((val[1] - 48) as i32) * 10 + (val[2] - 48);
         guard code >= 100 && code <= 599 && code != 101 else { return ProtoError.ProtocolError; }
     } else if bit == HPACK_PSEUDO_METHOD {
         st.seen_connect = val == "CONNECT";
@@ -578,15 +578,15 @@ fn hpack_commit_decoded_field(
         HPACK_STATIC_VALS[entry.static_idx as i64]
     } else {
         let v_off = entry.val_off as i64;
-        let v_end = v_off + (entry.val_len as i64);
+        let v_end = v_off + entry.val_len;
         guard v_off >= 0 && v_end <= scratch.len else { return ProtoError.CompressionError; }
         scratch[v_off..v_end]
     };
     let field_sz = core::add_sat_u64(
-        core::add_sat_u64(name.len as u64, val.len as u64), HPACK_ENTRY_OVERHEAD as u64,
+        core::add_sat_u64(name.len as u64, val.len as u64), HPACK_ENTRY_OVERHEAD,
     );
     st.list_size = core::add_sat_u64(st.list_size, field_sz);
-    guard st.list_size <= (max_list_size as u64) else { return ProtoError.HeadersTooLarge; }
+    guard st.list_size <= max_list_size else { return ProtoError.HeadersTooLarge; }
     let check_name = entry.src_kind != QUILL_SRC_STATIC_NAME;
     var err = if entry.src_kind != QUILL_SRC_STATIC_BOTH &&
         !hpack_valid_field(name, val, check_name) {
@@ -620,7 +620,7 @@ fn hpack_decode_size_update(
     }
     st.update_count = core::add_sat_u32(st.update_count, 1);
     let new_max, ok = hpack_decode_int(src, idx, 5);
-    guard ok && new_max <= (dt.max_allowed as u64) else { return ProtoError.CompressionError; }
+    guard ok && new_max <= dt.max_allowed else { return ProtoError.CompressionError; }
     dt.current_max = new_max as u32;
     hpack_dyn_evict_until(dt, dt.current_max);
     return ProtoError.None;
@@ -660,7 +660,7 @@ fn hpack_decode_indexed(
         name_off: n_off, name_len: n_len, val_off: v_off, val_len: v_len,
         src_kind: QUILL_SRC_SCRATCH, ..
     };
-    let name_s = scratch[(n_off as i64)..((n_off as i64) + (n_len as i64))];
+    let name_s = scratch[(n_off as i64)..((n_off as i64) + n_len)];
     return hpack_commit_decoded_field(st, quill, scratch[..], e, name_s, max_list_size);
 }
 
@@ -714,14 +714,14 @@ fn hpack_decode_literal(
     let name_s = if src_kind == QUILL_SRC_STATIC_NAME {
         HPACK_STATIC_NAMES[static_i as i64]
     } else {
-        scratch[(n_off as i64)..((n_off as i64) + (n_len as i64))]
+        scratch[(n_off as i64)..((n_off as i64) + n_len)]
     };
-    let val_s = scratch[(v_off as i64)..((v_off as i64) + (v_len as i64))];
+    let val_s = scratch[(v_off as i64)..((v_off as i64) + v_len)];
     if is_inc {
         let add_sz = core::add_sat_u64(
-            core::add_sat_u64(name_s.len as u64, val_s.len as u64), HPACK_ENTRY_OVERHEAD as u64,
+            core::add_sat_u64(name_s.len as u64, val_s.len as u64), HPACK_ENTRY_OVERHEAD,
         );
-        guard core::add_sat_u64(st.list_size, add_sz) <= (max_list_size as u64) else {
+        guard core::add_sat_u64(st.list_size, add_sz) <= max_list_size else {
             return ProtoError.HeadersTooLarge;
         }
         hpack_dyn_insert(dt, name_s, val_s);
@@ -854,7 +854,7 @@ fn hpack_encode_pair(
         }
     }
     let weight = core::add_sat_u64(
-        core::add_sat_u64(name.len as u64, val.len as u64), HPACK_ENTRY_OVERHEAD as u64,
+        core::add_sat_u64(name.len as u64, val.len as u64), HPACK_ENTRY_OVERHEAD,
     );
     let q = (dt.current_max as u64) >> 2;
     let can_inc = !is_never && entry_idx >= 0 && !hpack_is_volatile(name) &&
@@ -1007,7 +1007,7 @@ fn hpack_encode_block(
             let s_name = HPACK_STATIC_NAMES[e.static_idx as i64];
             if s_name.len > 0 && s_name[0] == ':' { continue; }
             let ok_idx = hpack_encode_int(
-                out, enc.pos, e.static_idx as u64, 7, HPACK_PREFIX_INDEXED,
+                out, enc.pos, e.static_idx, 7, HPACK_PREFIX_INDEXED,
             );
             guard ok_idx else { return 0, ProtoError.OutputFull; }
             continue;

@@ -166,7 +166,7 @@ checkfree inline fn known_id_slot(id: KnownId) -> u8 {
 inline fn quill_bloom_bits(name: const u8[:]) -> u64 {
     var h = FNV_OFFSET_BASIS;
     for b in name {
-        h = (h ^ (core::to_lower_ascii_byte(b) as u64)) * FNV_PRIME;
+        h = (h ^ core::to_lower_ascii_byte(b)) * FNV_PRIME;
     }
     let b1 = (1 as u64) << (h & 63);
     let b2 = (1 as u64) << ((h >> 6) & 63);
@@ -441,7 +441,7 @@ inline fn validate_quill_pseudo(
     }
     // RFC 9113 Section 8.3.1: Request Pseudo-Header Fields - known, unique, before regulars.
     guard slot < 6 else { return q.status_code, ProtoError.ProtocolError; }
-    guard (q.known_mask & ((1 as u64) << (slot as u64))) == 0 else {
+    guard (q.known_mask & ((1 as u64) << slot)) == 0 else {
         return q.status_code, ProtoError.ProtocolError;
     }
     if id != KnownId.Status { return q.status_code, ProtoError.None; }
@@ -477,7 +477,7 @@ inline fn validate_quill_regular(
         }
     } else if id == KnownId.TE {
         flags |= QUILL_FLAG_HOP_BY_HOP;
-        let status_bit = (1 as u64) << (known_id_slot(KnownId.Status) as u64);
+        let status_bit = (1 as u64) << known_id_slot(KnownId.Status);
         if is_h2 && ((q.known_mask & status_bit) != 0 || val != "trailers") {
             return cl, flags, mflags, ProtoError.ProtocolError;
         }
@@ -505,7 +505,7 @@ inline fn validate_quill_regular(
         guard cl < 0 || cl == cl_new else { return cl, flags, mflags, ProtoError.InvalidHeader; }
         cl = cl_new;
     } else if id == KnownId.Host {
-        let host_bit = (1 as u64) << (known_id_slot(KnownId.Host) as u64);
+        let host_bit = (1 as u64) << known_id_slot(KnownId.Host);
         guard (q.known_mask & host_bit) == 0 else {
             return cl, flags, mflags, ProtoError.DuplicateHost;
         }
@@ -597,7 +597,7 @@ fn quill_push_validated(
         q.scheme_idx = idx16;
     }
     q.entries.push(entry);
-    if slot < 38 { q.known_mask |= (1 as u64) << (slot as u64); }
+    if slot < 38 { q.known_mask |= (1 as u64) << slot; }
     q.bloom |= quill_bloom_bits(name);
     q.cl_val = next_cl;
     q.status_code = next_status;
