@@ -185,6 +185,43 @@ fn test_freshness_math_and_clock_skew(t: lit::T&) {
 
         let current_age = http::compute_current_age(apparent_age, age_hdr, ts); // 7 + 10 = 17
         sub.assert_eq(current_age, 17, "current_age == 17");
+
+        // Signed 64-bit overflow saturation (RFC 9111 Section 4.2.3)
+        let max_i64: i64 = 0x7FFFFFFFFFFFFFFF;
+        sub.assert_eq(
+            http::compute_apparent_age(max_i64, -1),
+            max_i64,
+            "apparent_age saturates to i64::MAX on overflow",
+        );
+        sub.assert_eq(
+            http::compute_apparent_age(-1, max_i64),
+            0,
+            "apparent_age clamps negative saturation to 0",
+        );
+
+        // Saturate min-fresh subtraction so negative lifetime cannot wrap positive
+        var resp_imm = http::CacheControl { .. };
+        resp_imm.flags |= http::CC_IMMUTABLE;
+        var req_mf = http::CacheControl { .. };
+        req_mf.flags |= http::CC_HAS_MIN_FRESH | http::CC_HAS_MAX_STALE;
+        req_mf.min_fresh = 0;
+        let ts_age = http::new_cache_timestamps(100, 100, 105);
+        var empty_hdrs = http::HeaderMap { .. };
+        let mf_metrics = http::evaluate_freshness(
+            resp_imm,
+            req_mf,
+            empty_hdrs,
+            ts_age,
+            http::FreshnessPolicy { .. },
+            10,
+            core::I64_MIN,
+        );
+        sub.assert_false(mf_metrics.is_fresh, "negative immutable TTL is not fresh");
+        sub.assert_false(mf_metrics.stale_allowed, "min-fresh saturation blocks stale serving");
+        sub.assert_true(
+            mf_metrics.requires_revalidation,
+            "min-fresh saturation requires revalidation",
+        );
     };
 
     t.run("Age Header Parsing: Singleton First-Element & Clamping") { sub =>
