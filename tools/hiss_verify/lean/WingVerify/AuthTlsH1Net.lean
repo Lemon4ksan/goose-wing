@@ -1645,35 +1645,51 @@ theorem quic_extract_hp_sample_spec (pkt : Array UInt8) (pn_offset : UInt32)
           · intro i hi1 hi2
             simp only [Array.getElem_extract, Nat.zero_add]
         rw [if_pos (⟨hpos, h16⟩ : 1 ≤ pn_offset.toNat ∧ pn_offset.toNat + 20 ≤ pkt.size)]
+        dsimp only [sample_offset] at hso_ge0 hso_le hsl_tail
         simp only [show decide (pn_offset > 0) = true from decide_eq_true hpn_gt0,
           Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-          show decide (sample_offset >= 0) = true from decide_eq_true hso_ge0,
-          show decide (sample_offset <= Hiss.len pkt) = true from decide_eq_true hso_le,
-          Bool.and_true, hsl_tail,
-          show decide (Hiss.len tail >= (16 : Int64)) = true from decide_eq_true htail_ge16,
-          hsl16, hslice_eq, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+          show decide ((Hiss.cast pn_offset : Int64) + (4 : Int64) >= 0) = true from
+            decide_eq_true hso_ge0,
+          show decide ((Hiss.cast pn_offset : Int64) + (4 : Int64) <= Hiss.len pkt) = true from
+            decide_eq_true hso_le,
+          Bool.and_true, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+        rw [hsl_tail]
+        dsimp only [tail] at htail_ge16 hsl16 hslice_eq
+        simp only [show decide (Hiss.len (pkt.extract (pn_offset.toNat + 4) pkt.size) >= (16 : Int64)) = true from decide_eq_true htail_ge16,
+          Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+          bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+        rw [hsl16]
+        simp only [hslice_eq, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
       · have htail_lt16 : ¬(Hiss.len tail >= (16 : Int64)) := by
           intro hge
           have ht := Int64.le_iff_toInt_le.mp hge
           change (16 : Int) ≤ (Hiss.len tail).toInt at ht
           omega
         rw [if_neg (show ¬(1 ≤ pn_offset.toNat ∧ pn_offset.toNat + 20 ≤ pkt.size) by omega)]
+        dsimp only [sample_offset] at hso_ge0 hso_le hsl_tail
         simp only [show decide (pn_offset > 0) = true from decide_eq_true hpn_gt0,
           Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-          show decide (sample_offset >= 0) = true from decide_eq_true hso_ge0,
-          show decide (sample_offset <= Hiss.len pkt) = true from decide_eq_true hso_le,
-          Bool.and_true, hsl_tail,
-          show decide (Hiss.len tail >= (16 : Int64)) = false from decide_eq_false htail_lt16,
-          Bool.not_false, hsl0, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+          show decide ((Hiss.cast pn_offset : Int64) + (4 : Int64) >= 0) = true from
+            decide_eq_true hso_ge0,
+          show decide ((Hiss.cast pn_offset : Int64) + (4 : Int64) <= Hiss.len pkt) = true from
+            decide_eq_true hso_le,
+          Bool.and_true, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+        rw [hsl_tail]
+        dsimp only [tail] at htail_lt16
+        simp only [show decide (Hiss.len (pkt.extract (pn_offset.toNat + 4) pkt.size) >= (16 : Int64)) = false from decide_eq_false htail_lt16,
+          Bool.not_false, ↓reduceIte, hsl0, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
     · have hso_gt : ¬(sample_offset <= Hiss.len pkt) := by
         intro hle
         have ht := Int64.le_iff_toInt_le.mp hle
         omega
       rw [if_neg (show ¬(1 ≤ pn_offset.toNat ∧ pn_offset.toNat + 20 ≤ pkt.size) by omega)]
+      dsimp only [sample_offset] at hso_ge0 hso_gt
       simp only [show decide (pn_offset > 0) = true from decide_eq_true hpn_gt0,
         Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-        show decide (sample_offset >= 0) = true from decide_eq_true hso_ge0,
-        show decide (sample_offset <= Hiss.len pkt) = false from decide_eq_false hso_gt,
+        show decide ((Hiss.cast pn_offset : Int64) + (4 : Int64) >= 0) = true from
+          decide_eq_true hso_ge0,
+        show decide ((Hiss.cast pn_offset : Int64) + (4 : Int64) <= Hiss.len pkt) = false from
+          decide_eq_false hso_gt,
         Bool.and_false, Bool.not_false, hsl0,
         bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
   · have hpn_ng : ¬(pn_offset > 0) := by
