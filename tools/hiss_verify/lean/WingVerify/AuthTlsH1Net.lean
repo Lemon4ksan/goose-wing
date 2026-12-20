@@ -1471,7 +1471,7 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
           have hoff_next : ((off + (4 : Int64)) + val64).toInt.toNat = p + 4 + valNat := by omega
           change svcParamsOk rdata ((off + (4 : Int64)) + val64).toInt.toNat key32.toInt = _
           rw [hoff_next, hkey32_toInt, ← hok_eq]
-          conv_rhs => unfold svcParamsOk
+          conv_rhs => rw [svcParamsOk]
           rw [if_pos hp4]
           dsimp only
           rw [if_pos hcond]

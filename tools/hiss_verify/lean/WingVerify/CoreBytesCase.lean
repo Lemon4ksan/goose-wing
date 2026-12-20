@@ -1591,7 +1591,6 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
               simpa using congrArg Prod.snd hgz
             omega
           have htail := tail_forIn_eq rb (by omega) ra.zipIdx.toList hzip_idx
-          dsimp only [bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure] at htail
           simp only [hg_i0, hg_ile, decide_true, Bool.and_true, Bool.not_true, Bool.false_eq_true,
             ↓reduceIte, hsl_a, hsl_b, hr_eq, bind, Bind.bind, Except.bind,
             pure, Pure.pure, Except.pure]
@@ -1601,7 +1600,19 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
               hr_eq, Bool.not_true, Bool.false_eq_true, not_false_eq_true])]
           rw [show str_a.extract p str_a.size = ra from rfl,
             show str_b.extract p str_b.size = rb from rfl,
-            ← Array.forIn_toList (m := Res), htail]
+            ← Array.forIn_toList (m := Res)]
+          refine Iff.trans (b := Except.ok (ra.zipIdx.toList.all fun q =>
+            if h : q.2 < rb.size then
+              to_lower_ascii_byte q.1 == to_lower_ascii_byte (rb[q.2]'h)
+            else
+              false) = Except.ok true) ?_ ?_
+          · apply Iff.of_eq; congr 1
+            rw [← htail]
+            congr 1
+            congr 1; funext _h0 __r
+            cases Hiss.get rb (Int64.ofNat _h0.2) with
+            | error e => rfl
+            | ok v => cases (to_lower_ascii_byte _h0.1 != to_lower_ascii_byte v) <;> rfl
           constructor
           · intro hok
             injection hok with hall
