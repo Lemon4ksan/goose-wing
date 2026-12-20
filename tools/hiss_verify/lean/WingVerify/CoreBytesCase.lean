@@ -584,4 +584,329 @@ theorem swar_to_lower_64_lane0 (v : UInt64) :
     omega
   rw [← pack8_unpack v, swar_lower_pack8, hcast_pack, hcast_pack, swar_lower_byte_eq]
 
+#guard is_tchar 65 == .ok true
+#guard is_tchar 33 == .ok true
+#guard is_tchar 126 == .ok true
+#guard is_tchar 32 == .ok false
+#guard is_tchar 127 == .ok false
+#guard is_tchar 58 == .ok false
+#guard is_uri_unreserved 45 == .ok true
+#guard is_uri_unreserved 46 == .ok true
+#guard is_uri_unreserved 95 == .ok true
+#guard is_uri_unreserved 126 == .ok true
+#guard is_uri_unreserved 33 == .ok false
+#guard is_uri_unreserved 47 == .ok false
+#guard to_lower_ascii #[65, 90, 97, 48] #[] == #[97, 122, 97, 48]
+
+/-- RFC 9110 Section 5.6.2 token character grammar. -/
+private def rfc9110_tchar (b : UInt8) : Bool :=
+  is_ascii_alphanumeric b ||
+  b == 33 || b == 35 || b == 36 || b == 37 || b == 38 || b == 39 ||
+  b == 42 || b == 43 || b == 45 || b == 46 || b == 94 || b == 95 ||
+  b == 96 || b == 124 || b == 126
+
+/-- RFC 3986 Section 2.3 unreserved URI character grammar. -/
+private def rfc3986_unreserved (b : UInt8) : Bool :=
+  is_ascii_alphanumeric b || b == 45 || b == 46 || b == 95 || b == 126
+
+private theorem lut_eq_map_range (lut : Array Bool) (f : UInt8 → Bool)
+    (hsz : lut.size = 256)
+    (hchunk : ∀ k : Fin 16, ∀ j : Fin 16,
+      lut.toList[k.val * 16 + j.val]? = some (f (UInt8.ofNat (k.val * 16 + j.val)))) :
+    lut.toList = (List.range 256).map (fun n => f (UInt8.ofNat n)) := by
+  apply List.ext_getElem?
+  intro i
+  by_cases hi : i < 256
+  · rw [show i = (i / 16) * 16 + i % 16 by omega,
+      hchunk ⟨i / 16, by omega⟩ ⟨i % 16, by omega⟩,
+      List.getElem?_map, List.getElem?_range (by omega)]
+    rfl
+  · have hlen : lut.toList.length = 256 := by simpa using hsz
+    rw [List.getElem?_eq_none (by omega), List.getElem?_eq_none (by simp; omega)]
+
+private theorem list_eq_map_range_of_chunks16 {α : Type} (l : List α) (f : Nat → α)
+    (h0 : (l.drop 0).take 16 = (List.range' 0 16).map f)
+    (h1 : (l.drop 16).take 16 = (List.range' 16 16).map f)
+    (h2 : (l.drop 32).take 16 = (List.range' 32 16).map f)
+    (h3 : (l.drop 48).take 16 = (List.range' 48 16).map f)
+    (h4 : (l.drop 64).take 16 = (List.range' 64 16).map f)
+    (h5 : (l.drop 80).take 16 = (List.range' 80 16).map f)
+    (h6 : (l.drop 96).take 16 = (List.range' 96 16).map f)
+    (h7 : (l.drop 112).take 16 = (List.range' 112 16).map f)
+    (h8 : (l.drop 128).take 16 = (List.range' 128 16).map f)
+    (h9 : (l.drop 144).take 16 = (List.range' 144 16).map f)
+    (h10 : (l.drop 160).take 16 = (List.range' 160 16).map f)
+    (h11 : (l.drop 176).take 16 = (List.range' 176 16).map f)
+    (h12 : (l.drop 192).take 16 = (List.range' 192 16).map f)
+    (h13 : (l.drop 208).take 16 = (List.range' 208 16).map f)
+    (h14 : (l.drop 224).take 16 = (List.range' 224 16).map f)
+    (h15 : (l.drop 240).take 16 = (List.range' 240 16).map f)
+    (hlen : l.length = 256) :
+    l = (List.range 256).map f := by
+  have htake_drop : ∀ (k : Nat), k < 16 →
+      (l.drop (k * 16)).take 16 = (List.range' (k * 16) 16).map f := by
+    intro k hk
+    have hc : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨
+        k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11 ∨ k = 12 ∨ k = 13 ∨ k = 14 ∨ k = 15 := by omega
+    rcases hc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> assumption
+  apply List.ext_getElem?
+  intro i
+  by_cases hi : i < 256
+  · have htd := congrArg (fun xs => xs[i % 16]?) (htake_drop (i / 16) (by omega))
+    rw [List.getElem?_take_of_lt (by omega), List.getElem?_drop,
+      show (i / 16) * 16 + i % 16 = i by omega,
+      List.getElem?_map, List.getElem?_range' (by omega)] at htd
+    rw [htd, List.getElem?_map, List.getElem?_range hi]
+    simp only [Option.map_some, Nat.one_mul]
+    rw [show (i / 16) * 16 + i % 16 = i by omega]
+  · rw [List.getElem?_eq_none (by omega), List.getElem?_eq_none (by simp; omega)]
+
+set_option maxRecDepth 2048 in
+private theorem tchar_lut_toList :
+    TCHAR_LUT.toList = (List.range 256).map (fun n => rfc9110_tchar (UInt8.ofNat n)) := by
+  let f := fun n => rfc9110_tchar (UInt8.ofNat n)
+  let c0 := [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+  let c1 := [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+  let c2 := [false, true, false, true, true, true, true, true, false, false, true, true, false, true, true, false]
+  let c3 := [true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, false]
+  let c4 := [false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+  let c5 := [true, true, true, true, true, true, true, true, true, true, true, false, false, false, true, true]
+  let c6 := [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+  let c7 := [true, true, true, true, true, true, true, true, true, true, true, false, true, false, true, false]
+  let z := [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+  have hlit : TCHAR_LUT.toList =
+      c0 ++ (c1 ++ (c2 ++ (c3 ++ (c4 ++ (c5 ++ (c6 ++ (c7 ++ (z ++ (z ++ (z ++ (z ++ (z ++ (z ++ (z ++ z)))))))))))))) := rfl
+  have hr : (List.range 256).map f =
+      (List.range' 0 16).map f ++ ((List.range' 16 16).map f ++ ((List.range' 32 16).map f ++
+      ((List.range' 48 16).map f ++ ((List.range' 64 16).map f ++ ((List.range' 80 16).map f ++
+      ((List.range' 96 16).map f ++ ((List.range' 112 16).map f ++ ((List.range' 128 16).map f ++
+      ((List.range' 144 16).map f ++ ((List.range' 160 16).map f ++ ((List.range' 176 16).map f ++
+      ((List.range' 192 16).map f ++ ((List.range' 208 16).map f ++ ((List.range' 224 16).map f ++
+      (List.range' 240 16).map f)))))))))))))) := by
+    simp only [← List.map_append, ← List.range'_append]
+    rfl
+  rw [hlit, hr]
+  have hc0 : c0 = (List.range' 0 16).map f := by decide
+  have hc1 : c1 = (List.range' 16 16).map f := by decide
+  have hc2 : c2 = (List.range' 32 16).map f := by decide
+  have hc3 : c3 = (List.range' 48 16).map f := by decide
+  have hc4 : c4 = (List.range' 64 16).map f := by decide
+  have hc5 : c5 = (List.range' 80 16).map f := by decide
+  have hc6 : c6 = (List.range' 96 16).map f := by decide
+  have hc7 : c7 = (List.range' 112 16).map f := by decide
+  have hc8 : z = (List.range' 128 16).map f := by decide
+  have hc9 : z = (List.range' 144 16).map f := by decide
+  have hc10 : z = (List.range' 160 16).map f := by decide
+  have hc11 : z = (List.range' 176 16).map f := by decide
+  have hc12 : z = (List.range' 192 16).map f := by decide
+  have hc13 : z = (List.range' 208 16).map f := by decide
+  have hc14 : z = (List.range' 224 16).map f := by decide
+  have hc15 : z = (List.range' 240 16).map f := by decide
+  rw [← hc0, ← hc1, ← hc2, ← hc3, ← hc4, ← hc5, ← hc6, ← hc7,
+    ← hc8, ← hc9, ← hc10, ← hc11, ← hc12, ← hc13, ← hc14, ← hc15]
+
+set_option maxRecDepth 2048 in
+private theorem uri_lut_toList :
+    URI_UNRESERVED_LUT.toList = (List.range 256).map (fun n => rfc3986_unreserved (UInt8.ofNat n)) := by
+  let f := fun n => rfc3986_unreserved (UInt8.ofNat n)
+  let c0 := [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+  let c1 := [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+  let c2 := [false, false, false, false, false, false, false, false, false, false, false, false, false, true, true, false]
+  let c3 := [true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, false]
+  let c4 := [false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+  let c5 := [true, true, true, true, true, true, true, true, true, true, true, false, false, false, false, true]
+  let c6 := [false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+  let c7 := [true, true, true, true, true, true, true, true, true, true, true, false, false, false, true, false]
+  let z := [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+  have hlit : URI_UNRESERVED_LUT.toList =
+      c0 ++ (c1 ++ (c2 ++ (c3 ++ (c4 ++ (c5 ++ (c6 ++ (c7 ++ (z ++ (z ++ (z ++ (z ++ (z ++ (z ++ (z ++ z)))))))))))))) := rfl
+  have hr : (List.range 256).map f =
+      (List.range' 0 16).map f ++ ((List.range' 16 16).map f ++ ((List.range' 32 16).map f ++
+      ((List.range' 48 16).map f ++ ((List.range' 64 16).map f ++ ((List.range' 80 16).map f ++
+      ((List.range' 96 16).map f ++ ((List.range' 112 16).map f ++ ((List.range' 128 16).map f ++
+      ((List.range' 144 16).map f ++ ((List.range' 160 16).map f ++ ((List.range' 176 16).map f ++
+      ((List.range' 192 16).map f ++ ((List.range' 208 16).map f ++ ((List.range' 224 16).map f ++
+      (List.range' 240 16).map f)))))))))))))) := by
+    simp only [← List.map_append, ← List.range'_append]
+    rfl
+  rw [hlit, hr]
+  have hc0 : c0 = (List.range' 0 16).map f := by decide
+  have hc1 : c1 = (List.range' 16 16).map f := by decide
+  have hc2 : c2 = (List.range' 32 16).map f := by decide
+  have hc3 : c3 = (List.range' 48 16).map f := by decide
+  have hc4 : c4 = (List.range' 64 16).map f := by decide
+  have hc5 : c5 = (List.range' 80 16).map f := by decide
+  have hc6 : c6 = (List.range' 96 16).map f := by decide
+  have hc7 : c7 = (List.range' 112 16).map f := by decide
+  have hc8 : z = (List.range' 128 16).map f := by decide
+  have hc9 : z = (List.range' 144 16).map f := by decide
+  have hc10 : z = (List.range' 160 16).map f := by decide
+  have hc11 : z = (List.range' 176 16).map f := by decide
+  have hc12 : z = (List.range' 192 16).map f := by decide
+  have hc13 : z = (List.range' 208 16).map f := by decide
+  have hc14 : z = (List.range' 224 16).map f := by decide
+  have hc15 : z = (List.range' 240 16).map f := by decide
+  rw [← hc0, ← hc1, ← hc2, ← hc3, ← hc4, ← hc5, ← hc6, ← hc7,
+    ← hc8, ← hc9, ← hc10, ← hc11, ← hc12, ← hc13, ← hc14, ← hc15]
+
+private theorem get_lut_eq (lut : Array Bool) (f : UInt8 → Bool)
+    (hlut : lut.toList = (List.range 256).map (fun n => f (UInt8.ofNat n)))
+    (b : UInt8) :
+    Hiss.get lut (Hiss.cast b : Int64) = .ok (f b) := by
+  have hb : b.toNat < 256 := b.toBitVec.isLt
+  have hcast : (Hiss.cast b : Int64).toInt = (b.toNat : Int) := by
+    change (BitVec.ofInt 64 (b.toNat : Int)).toInt = (b.toNat : Int)
+    rw [BitVec.ofInt_natCast]
+    exact int64_toInt_ofNat_lt (by omega)
+  have hsz : lut.size = 256 := by
+    have := congrArg List.length hlut; simpa using this
+  have hidx : (Hiss.cast b : Int64).toInt.toNat = b.toNat := by omega
+  rw [get_of_bounds lut (Hiss.cast b : Int64) (by omega) (by omega)]
+  congr 1
+  have he : lut[(Hiss.cast b : Int64).toInt.toNat]'(by omega) =
+      lut.toList[b.toNat]'(by rw [hlut]; simp [hb]) := by
+    have := Array.getElem_toList (xs := lut) (i := b.toNat) (h := by rw [Array.length_toList]; omega)
+    rw [this]; congr 1
+  rw [he]
+  simp only [hlut, List.getElem_map, List.getElem_range]
+  congr 1
+  apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+  exact Nat.mod_eq_of_lt hb
+
+theorem is_tchar_spec (b : UInt8) :
+    is_tchar b = .ok (rfc9110_tchar b) := by
+  unfold is_tchar
+  have h := get_lut_eq TCHAR_LUT rfc9110_tchar tchar_lut_toList b
+  simp only [h]
+
+theorem is_tchar_total (b : UInt8) : ∃ r, is_tchar b = .ok r :=
+  ⟨rfc9110_tchar b, is_tchar_spec b⟩
+
+theorem is_tchar_rejects_ctl_sp_del (b : UInt8) (h : b ≤ 0x20 ∨ b ≥ 0x7F) :
+    is_tchar b = .ok false := by
+  rw [is_tchar_spec]
+  have hp := u8_forall_fin
+    (fun x => !((x ≤ 0x20) || (x ≥ 0x7F)) || (rfc9110_tchar x == false)) (by decide) b
+  simp only [Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at hp
+  rcases hp with hok | hf
+  · rcases h with h1 | h2
+    · simp [h1] at hok
+    · simp [h2] at hok
+  · rw [hf]
+
+theorem is_tchar_rejects_separators (b : UInt8)
+    (h : b = 34 ∨ b = 40 ∨ b = 41 ∨ b = 44 ∨ b = 47 ∨ b = 58 ∨ b = 59 ∨
+         b = 60 ∨ b = 61 ∨ b = 62 ∨ b = 63 ∨ b = 64 ∨ b = 91 ∨ b = 92 ∨
+         b = 93 ∨ b = 123 ∨ b = 125) :
+    is_tchar b = .ok false := by
+  rw [is_tchar_spec]
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+
+theorem is_uri_unreserved_spec (b : UInt8) :
+    is_uri_unreserved b = .ok (rfc3986_unreserved b) := by
+  unfold is_uri_unreserved
+  have h := get_lut_eq URI_UNRESERVED_LUT rfc3986_unreserved uri_lut_toList b
+  simp only [h]
+
+theorem is_uri_unreserved_total (b : UInt8) : ∃ r, is_uri_unreserved b = .ok r :=
+  ⟨rfc3986_unreserved b, is_uri_unreserved_spec b⟩
+
+theorem is_uri_unreserved_implies_tchar (b : UInt8) (h : is_uri_unreserved b = .ok true) :
+    is_tchar b = .ok true := by
+  rw [is_uri_unreserved_spec] at h
+  rw [is_tchar_spec]
+  injection h with htrue
+  have hp := u8_forall_fin
+    (fun x => !rfc3986_unreserved x || rfc9110_tchar x) (by decide) b
+  simp only [htrue, Bool.not_true, Bool.false_or] at hp
+  rw [hp]
+
+theorem is_uri_unreserved_rejects_ctl_sp_del (b : UInt8) (h : b ≤ 0x20 ∨ b ≥ 0x7F) :
+    is_uri_unreserved b = .ok false := by
+  have ht := is_tchar_rejects_ctl_sp_del b h
+  obtain ⟨r, hr⟩ := is_uri_unreserved_total b
+  cases r
+  · exact hr
+  · have := is_uri_unreserved_implies_tchar b hr
+    rw [ht] at this
+    cases this
+
+private theorem foldl_push_lower (bs : List UInt8) (out : Array UInt8) :
+    bs.foldl (fun acc b => acc.push (to_lower_ascii_byte b)) out =
+      out ++ (bs.map to_lower_ascii_byte).toArray := by
+  induction bs generalizing out with
+  | nil => simp
+  | cons b bs ih =>
+    simp only [List.foldl_cons, List.map_cons, ih]
+    apply Array.ext'
+    simp
+
+theorem to_lower_ascii_eq_append_map (src out : Array UInt8) :
+    to_lower_ascii src out = out ++ src.map to_lower_ascii_byte := by
+  unfold to_lower_ascii
+  have hrun : ∀ (l : List UInt8) (acc : Array UInt8),
+      (forIn (m := Id) l acc fun b a => pure (ForInStep.yield (a.push (to_lower_ascii_byte b)))) =
+        l.foldl (fun a b => a.push (to_lower_ascii_byte b)) acc := by
+    intro l acc
+    induction l generalizing acc with
+    | nil => rfl
+    | cons b bs ih =>
+      simp only [List.forIn_cons, List.foldl_cons, bind, pure, Pure.pure]
+      exact ih (acc.push (to_lower_ascii_byte b))
+  simp only [Id.run]
+  rw [← Array.forIn_toList (m := Id), hrun src.toList out, foldl_push_lower]
+  apply Array.ext'
+  simp
+
+theorem to_lower_ascii_size (src out : Array UInt8) :
+    (to_lower_ascii src out).size = out.size + src.size := by
+  rw [to_lower_ascii_eq_append_map, Array.size_append, Array.size_map]
+
+theorem to_lower_ascii_idempotent (src : Array UInt8) :
+    to_lower_ascii (to_lower_ascii src #[]) #[] = to_lower_ascii src #[] := by
+  rw [to_lower_ascii_eq_append_map, to_lower_ascii_eq_append_map, Array.empty_append,
+    Array.empty_append, Array.map_map]
+  have hfn : to_lower_ascii_byte ∘ to_lower_ascii_byte = to_lower_ascii_byte := by
+    funext b; exact to_lower_ascii_byte_idempotent b
+  rw [hfn]
+
+theorem to_lower_ascii_preserves_non_upper (src out : Array UInt8)
+    (h : ∀ b ∈ src, b < 65 ∨ b > 90) :
+    to_lower_ascii src out = out ++ src := by
+  rw [to_lower_ascii_eq_append_map]
+  congr 1
+  apply Array.ext'
+  simp only [Array.toList_map]
+  have hmap : ∀ (l : List UInt8), (∀ b ∈ l, b < 65 ∨ b > 90) →
+      l.map to_lower_ascii_byte = l := by
+    intro l hl
+    induction l with
+    | nil => rfl
+    | cons x xs ih =>
+      simp only [List.map_cons, to_lower_ascii_byte_non_upper x (hl x (by simp)),
+        ih (fun y hy => hl y (by simp [hy]))]
+  exact hmap src.toList (fun b hb => h b (by simpa using hb))
+
+theorem to_lower_ascii_preserves_ascii (src : Array UInt8)
+    (h : ∀ b ∈ src, b < 128) :
+    ∀ b ∈ to_lower_ascii src #[], b < 128 := by
+  intro b hb
+  rw [to_lower_ascii_eq_append_map, Array.empty_append] at hb
+  have hmem := Array.mem_map.mp hb
+  rcases hmem with ⟨x, hx, rfl⟩
+  have hlt := h x hx
+  have hkeep := u8_forall_fin
+    (fun c => !(c < 128) || (to_lower_ascii_byte c < 128)) (by decide) x
+  simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, decide_eq_false_iff_not] at hkeep
+  rcases hkeep with hge | hok
+  · exact absurd hlt hge
+  · exact hok
+
+theorem to_lower_ascii_prefix_preserved (src out : Array UInt8) (i : Nat) (hi : i < out.size) :
+    (to_lower_ascii src out)[i]? = out[i]? := by
+  rw [to_lower_ascii_eq_append_map]
+  exact Array.getElem?_append_left hi
+
 end WingVerify.CoreBytesCase

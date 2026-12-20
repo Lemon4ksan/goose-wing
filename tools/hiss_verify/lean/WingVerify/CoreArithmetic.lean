@@ -648,4 +648,436 @@ theorem div_euclid_i64_total (lhs rhs : Int64) :
       · simp only [hneg, pure, Except.pure, ↓reduceIte]
         exact ⟨_, rfl⟩
 
+#guard WingModels.CoreArithmetic.mul_wide_u64 0x100000000 0x100000000 == (0, 1)
+#guard WingModels.CoreArithmetic.mul_wide_u64 0xFFFFFFFFFFFFFFFF 0xFFFFFFFFFFFFFFFF == (1, 0xFFFFFFFFFFFFFFFE)
+#guard wymum 0x100000000 0x100000000 == 1
+#guard mul_sat_u64 0xFFFFFFFFFFFFFFFF 2 == 0xFFFFFFFFFFFFFFFF
+#guard mul_sat_u64 12345 6789 == 83810205
+#guard mul_checked_i64 I64_MIN (-1) == { value := 0, overflow := true }
+#guard mul_checked_i64 I64_MIN 1 == { value := I64_MIN, overflow := false }
+#guard mul_checked_i64 I64_MIN 0 == { value := 0, overflow := false }
+#guard mul_checked_i64 I64_MAX 2 == { value := 0, overflow := true }
+#guard mul_checked_i64 (-7) 6 == { value := -42, overflow := false }
+#guard mul_sat_i64 I64_MIN (-1) == I64_MAX
+#guard mul_sat_i64 I64_MIN 2 == I64_MIN
+#guard mul_sat_i64 I64_MAX 2 == I64_MAX
+#guard mul_sat_i64 (-7) 6 == -42
+
+theorem mul_wide_u64_eq_hiss (a b : UInt64) :
+    WingModels.CoreArithmetic.mul_wide_u64 a b = Hiss.mul_wide_u64 a b := by
+  unfold WingModels.CoreArithmetic.mul_wide_u64 Hiss.mul_wide_u64 Hiss.mulhi_u64
+  dsimp only [Id.run, pure, Pure.pure]
+  apply Prod.ext
+  · apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+    change (a.toNat * b.toNat) % 2 ^ 64 = (a.toNat * b.toNat) % 2 ^ 64
+    rfl
+  · rfl
+
+theorem mul_wide_u64_spec (a b : UInt64) :
+    (WingModels.CoreArithmetic.mul_wide_u64 a b).1.toNat +
+      (WingModels.CoreArithmetic.mul_wide_u64 a b).2.toNat * 2 ^ 64 = a.toNat * b.toNat := by
+  rw [mul_wide_u64_eq_hiss]
+  exact Hiss.mul_wide_u64_spec a b
+
+theorem mul_wide_u64_comm (a b : UInt64) :
+    WingModels.CoreArithmetic.mul_wide_u64 a b = WingModels.CoreArithmetic.mul_wide_u64 b a := by
+  rw [mul_wide_u64_eq_hiss, mul_wide_u64_eq_hiss]
+  unfold Hiss.mul_wide_u64
+  simp only [Nat.mul_comm a.toNat b.toNat]
+
+theorem wymum_comm (a b : UInt64) : wymum a b = wymum b a := by
+  unfold wymum
+  dsimp only [Id.run, pure, Pure.pure]
+  rw [mul_wide_u64_comm]
+
+theorem wymum_zero_left (b : UInt64) : wymum 0 b = 0 := by
+  unfold wymum
+  dsimp only [Id.run, pure, Pure.pure]
+  rw [mul_wide_u64_eq_hiss]
+  unfold Hiss.mul_wide_u64
+  simp
+
+theorem wymum_zero_right (a : UInt64) : wymum a 0 = 0 := by
+  rw [wymum_comm]; exact wymum_zero_left a
+
+theorem ct_is_zero_u64_spec (x : UInt64) :
+    ct_is_zero_u64 x = if x = 0 then 1 else 0 := by
+  unfold ct_is_zero_u64
+  dsimp only [Id.run, pure, Pure.pure]
+  apply UInt64.eq_of_toBitVec_eq
+  simp only [shr_u64_nat_eq, hc63_64, UInt64.toBitVec_xor, UInt64.toBitVec_and,
+    UInt64.toBitVec_shiftRight, UInt64.toBitVec_or, UInt64.toBitVec_sub]
+  rw [show (63 : UInt64).toBitVec = 63#64 from rfl, BitVec.ushiftRight_eq',
+    show (63#64 % 64).toNat = 63 from by decide,
+    show (0 : UInt64).toBitVec = 0 from rfl, show (1 : UInt64).toBitVec = 1 from rfl,
+    show (63 : Nat) = 64 - 1 from rfl, bv_top_bit_eq (w := 64) (by omega)]
+  by_cases hx : x = 0
+  · subst hx; decide
+  · have hx_pos : 0 < x.toBitVec.toNat :=
+      Nat.pos_of_ne_zero (fun h => hx (UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq h)))
+    have hx_lt : x.toBitVec.toNat < 2 ^ 64 := x.toBitVec.isLt
+    have hmsb : (x.toBitVec ||| (0 - x.toBitVec)).msb = true := by
+      rw [BitVec.msb_or, BitVec.msb_eq_decide, BitVec.msb_eq_decide]
+      have hneg : (0 - x.toBitVec).toNat = 2 ^ 64 - x.toBitVec.toNat := by
+        change (2 ^ 64 - x.toBitVec.toNat + 0) % 2 ^ 64 = _
+        rw [Nat.add_zero, Nat.mod_eq_of_lt (by omega)]
+      rw [hneg]
+      by_cases h1 : 2 * x.toBitVec.toNat ≥ 2 ^ 64 <;> simp <;> omega
+    rw [ite_eq_left hmsb, ite_eq_right hx]
+    decide
+
+theorem mul_sat_u64_spec (a b : UInt64) :
+    (mul_sat_u64 a b).toNat = Nat.min (a.toNat * b.toNat) (2 ^ 64 - 1) := by
+  unfold mul_sat_u64 sat_mask_u64
+  dsimp only [Id.run, pure, Pure.pure]
+  have hw := mul_wide_u64_spec a b
+  have hlo_lt : (WingModels.CoreArithmetic.mul_wide_u64 a b).1.toNat < 2 ^ 64 :=
+    (WingModels.CoreArithmetic.mul_wide_u64 a b).1.toBitVec.isLt
+  rw [ct_is_zero_u64_spec]
+  by_cases hhi : (WingModels.CoreArithmetic.mul_wide_u64 a b).2 = 0
+  · have hhi0 : (WingModels.CoreArithmetic.mul_wide_u64 a b).2.toNat = 0 := congrArg UInt64.toNat hhi
+    simp only [hhi, ↓reduceIte, show (1 : UInt64) ^^^ 1 = 0 from by decide,
+      show (0 : UInt64) &&& 1 = 0 from by decide,
+      show (0 : UInt64) - 0 = 0 from by decide, UInt64.or_zero]
+    rw [hhi0] at hw
+    have : a.toNat * b.toNat = (WingModels.CoreArithmetic.mul_wide_u64 a b).1.toNat := by omega
+    rw [this]
+    simp only [Nat.min_def]; split <;> omega
+  · have hhip : 0 < (WingModels.CoreArithmetic.mul_wide_u64 a b).2.toNat :=
+      Nat.pos_of_ne_zero (fun h => hhi (UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq h)))
+    simp only [hhi, ↓reduceIte, show (1 : UInt64) ^^^ 0 = 1 from by decide,
+      show (1 : UInt64) &&& 1 = 1 from by decide]
+    have hsat : (WingModels.CoreArithmetic.mul_wide_u64 a b).1 ||| (0 - 1) = 0xFFFFFFFFFFFFFFFF := by
+      apply UInt64.eq_of_toBitVec_eq
+      rw [UInt64.toBitVec_or, show ((0 : UInt64) - 1).toBitVec = BitVec.allOnes 64 from by decide]
+      exact BitVec.or_allOnes
+    rw [hsat, show (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 from by decide]
+    have hge : 1 * 2 ^ 64 ≤ (WingModels.CoreArithmetic.mul_wide_u64 a b).2.toNat * 2 ^ 64 :=
+      Nat.mul_le_mul_right _ hhip
+    simp only [Nat.min_def]; split <;> omega
+
+theorem mul_sat_u64_comm (a b : UInt64) : mul_sat_u64 a b = mul_sat_u64 b a := by
+  apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+  change (mul_sat_u64 a b).toNat = (mul_sat_u64 b a).toNat
+  rw [mul_sat_u64_spec, mul_sat_u64_spec, Nat.mul_comm]
+
+theorem mul_sat_u64_zero_left (b : UInt64) : mul_sat_u64 0 b = 0 := by
+  apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+  change (mul_sat_u64 0 b).toNat = 0
+  rw [mul_sat_u64_spec, show (0 : UInt64).toNat = 0 from rfl]; simp
+
+theorem mul_sat_u64_one_right (a : UInt64) : mul_sat_u64 a 1 = a := by
+  have ha : a.toNat < 2 ^ 64 := a.toBitVec.isLt
+  apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+  change (mul_sat_u64 a 1).toNat = a.toNat
+  rw [mul_sat_u64_spec, show (1 : UInt64).toNat = 1 from rfl, Nat.mul_one]
+  simp only [Nat.min_def]; split <;> omega
+
+private theorem int_fdiv_63_eq (x : Int) (hlo : -(2 ^ 63 : Int) ≤ x) (hhi : x < 2 ^ 63) :
+    Int.fdiv x (2 ^ 63 : Nat) = if x < 0 then -1 else 0 := by
+  by_cases hneg : x < 0
+  · rw [ite_eq_left hneg, Int.fdiv_eq_ediv_of_nonneg x (by omega)]
+    rw [show ((2 ^ 63 : Nat) : Int) = 9223372036854775808 from rfl]
+    have hq : x = (-1) * 9223372036854775808 + (x + 9223372036854775808) := by omega
+    conv => lhs; rw [hq]
+    rw [Int.add_ediv_of_dvd_left ⟨-1, by omega⟩,
+      Int.mul_ediv_cancel (-1) (by omega), Int.ediv_eq_zero_of_lt (by omega) (by omega)]
+    omega
+  · rw [ite_eq_right hneg, Int.fdiv_eq_ediv_of_nonneg x (by omega)]
+    exact Int.ediv_eq_zero_of_lt (by omega) (by omega)
+
+private theorem bv64_toNat_of_toInt (z : BitVec 64) :
+    z.toNat = if z.toInt < 0 then (z.toInt + 2 ^ 64).toNat else z.toInt.toNat := by
+  have hz : z.toNat < 18446744073709551616 := z.isLt
+  have hp : ((2 ^ 64 : Nat) : Int) = 18446744073709551616 := rfl
+  have hp2 : (2 ^ 64 : Int) = 18446744073709551616 := rfl
+  have htb : z.toInt = Int.bmod (z.toNat : Int) (2 ^ 64 : Nat) := BitVec.toInt_eq_toNat_bmod z
+  have htb' : z.toInt = if (z.toNat : Int) < (18446744073709551616 + 1) / 2
+      then (z.toNat : Int) else (z.toNat : Int) - 18446744073709551616 := by
+    rw [htb]; unfold Int.bmod; dsimp only
+    rw [hp, Int.emod_eq_of_lt (by omega) (by omega)]
+  by_cases hneg : z.toInt < 0
+  · rw [if_pos hneg]
+    by_cases hge : (z.toNat : Int) < (18446744073709551616 + 1) / 2
+    · rw [if_pos hge] at htb'; omega
+    · rw [if_neg hge] at htb'; omega
+  · rw [if_neg hneg]
+    by_cases hge : (z.toNat : Int) < (18446744073709551616 + 1) / 2
+    · rw [if_pos hge] at htb'; omega
+    · rw [if_neg hge] at htb'; omega
+
+theorem ct_abs_i64_toNat (x : Int64) :
+    (Hiss.cast (ct_abs_i64 x) : UInt64).toNat = x.toInt.natAbs := by
+  have hlo := x.toBitVec.le_toInt
+  have hhi := x.toBitVec.toInt_lt
+  unfold ct_abs_i64
+  dsimp only [Id.run, pure, Pure.pure]
+  simp only [cast_i64_u64_eq, cast_u64_i64_eq]
+  have hmask : Hiss.shr x 63 = if x.toInt < 0 then (-1 : Int64) else 0 := by
+    unfold Hiss.shr
+    simp only [goose_int_toInt_i64, shift_count_nat, show GooseInt.width Int64 = 64 from rfl]
+    change Int64.ofBitVec (BitVec.ofInt 64 (Int.fdiv x.toInt (2 ^ 63 : Nat))) = _
+    rw [int_fdiv_63_eq x.toInt hlo hhi]
+    split <;> rfl
+  rw [hmask]
+  by_cases hneg : x.toInt < 0
+  · simp only [hneg, ↓reduceIte]
+    have hm : (UInt64.ofBitVec (-1 : Int64).toBitVec) = 0xFFFFFFFFFFFFFFFF := by decide
+    rw [hm]
+    change ((x.toBitVec ^^^ BitVec.allOnes 64) - BitVec.allOnes 64).toNat = x.toInt.natAbs
+    rw [BitVec.xor_allOnes]
+    have hnot : (~~~x.toBitVec).toNat = 2 ^ 64 - 1 - x.toBitVec.toNat := BitVec.toNat_not
+    have hxn : x.toBitVec.toNat = (x.toInt + 2 ^ 64).toNat := by
+      have hb := bv64_toNat_of_toInt x.toBitVec
+      have hti : x.toBitVec.toInt = x.toInt := rfl
+      rw [hti, ite_eq_left hneg] at hb; exact hb
+    have hxlt : x.toBitVec.toNat < 2 ^ 64 := x.toBitVec.isLt
+    change (2 ^ 64 - (BitVec.allOnes 64).toNat + (~~~x.toBitVec).toNat) % 2 ^ 64 = x.toInt.natAbs
+    rw [show (BitVec.allOnes 64).toNat = 2 ^ 64 - 1 from by decide, hnot]
+    have hx_ge : 2 ^ 63 ≤ x.toBitVec.toNat := by
+      have h1 : (-(2 ^ 63 : Int)) ≤ x.toInt := hlo
+      have h2 : x.toInt < 0 := hneg
+      omega
+    rw [Nat.mod_eq_of_lt (by omega)]
+    omega
+  · simp only [hneg, ↓reduceIte]
+    have hm : (UInt64.ofBitVec (0 : Int64).toBitVec) = 0 := by decide
+    rw [hm]
+    change ((x.toBitVec ^^^ 0#64) - 0#64).toNat = x.toInt.natAbs
+    have hb := bv64_toNat_of_toInt x.toBitVec
+    have hti : x.toBitVec.toInt = x.toInt := rfl
+    rw [hti, ite_eq_right hneg] at hb
+    rw [BitVec.xor_zero, BitVec.sub_zero, hb]
+    omega
+
+private theorem sign_xor_msb_eq (a b : Int64) :
+    (Hiss.shr ((Hiss.cast a : UInt64) ^^^ (Hiss.cast b : UInt64)) 63) &&& 1 =
+      if (decide (a.toInt < 0) != decide (b.toInt < 0)) then 1 else 0 := by
+  rw [shr_u64_nat_eq, hc63_64]
+  apply UInt64.eq_of_toBitVec_eq
+  simp only [cast_i64_u64_eq, UInt64.toBitVec_and, UInt64.toBitVec_shiftRight, UInt64.toBitVec_xor]
+  rw [show (63 : UInt64).toBitVec = 63#64 from rfl, BitVec.ushiftRight_eq',
+    show (63#64 % 64).toNat = 63 from by decide,
+    show (1 : UInt64).toBitVec = 1 from rfl,
+    show (63 : Nat) = 64 - 1 from rfl, bv_top_bit_eq (w := 64) (by omega),
+    BitVec.msb_xor, BitVec.msb_eq_toInt, BitVec.msb_eq_toInt]
+  have ha : a.toBitVec.toInt = a.toInt := rfl
+  have hb : b.toBitVec.toInt = b.toInt := rfl
+  rw [ha, hb]
+  by_cases h1 : a.toInt < 0 <;> by_cases h2 : b.toInt < 0 <;> simp [h1, h2]
+
+private theorem int64_eq_zero_iff (a : Int64) : a = 0 ↔ a.toInt = 0 := by
+  constructor
+  · intro h; subst h; rfl
+  · intro h; apply Int64.toBitVec_inj.mp; apply BitVec.eq_of_toInt_eq; exact h
+
+theorem mul_checked_i64_zero_left (b : Int64) :
+    mul_checked_i64 0 b = { value := 0, overflow := false } := by
+  rfl
+
+theorem mul_checked_i64_zero_right (a : Int64) :
+    mul_checked_i64 a 0 = { value := 0, overflow := false } := by
+  unfold mul_checked_i64
+  dsimp only [Id.run, pure, Pure.pure]
+  simp
+
+theorem mul_checked_i64_spec (a b : Int64) :
+    let r := mul_checked_i64 a b
+    if -(2 ^ 63 : Int) ≤ a.toInt * b.toInt ∧ a.toInt * b.toInt < (2 ^ 63 : Int) then
+      r.overflow = false ∧ r.value.toInt = a.toInt * b.toInt
+    else
+      r.overflow = true ∧ r.value = 0 := by
+  by_cases hz : a = 0 ∨ b = 0
+  · rcases hz with rfl | rfl
+    · simp [mul_checked_i64_zero_left]
+    · simp [mul_checked_i64_zero_right]
+  · have han : a ≠ 0 := fun h => hz (Or.inl h)
+    have hbn : b ≠ 0 := fun h => hz (Or.inr h)
+    have ha0 : a.toInt ≠ 0 := fun h => han ((int64_eq_zero_iff a).mpr h)
+    have hb0 : b.toInt ≠ 0 := fun h => hbn ((int64_eq_zero_iff b).mpr h)
+    unfold mul_checked_i64
+    dsimp only [Id.run, pure, Pure.pure]
+    have hor_f : ((a == 0) || (b == 0)) = false := by
+      simp [beq_false_of_ne han, beq_false_of_ne hbn]
+    simp only [hor_f, Bool.false_eq_true, ↓reduceIte]
+    have hsa := ct_abs_i64_toNat a
+    have hsb := ct_abs_i64_toNat b
+    have hw := mul_wide_u64_spec (Hiss.cast (ct_abs_i64 a) : UInt64) (Hiss.cast (ct_abs_i64 b) : UInt64)
+    rw [hsa, hsb] at hw
+    have hsb_eq := sign_xor_msb_eq a b
+    rw [hsb_eq]
+    have hlo_lt : (WingModels.CoreArithmetic.mul_wide_u64 (Hiss.cast (ct_abs_i64 a) : UInt64)
+      (Hiss.cast (ct_abs_i64 b) : UInt64)).1.toNat < 2 ^ 64 :=
+      (WingModels.CoreArithmetic.mul_wide_u64 (Hiss.cast (ct_abs_i64 a) : UInt64)
+        (Hiss.cast (ct_abs_i64 b) : UInt64)).1.toBitVec.isLt
+    let lo := (WingModels.CoreArithmetic.mul_wide_u64 (Hiss.cast (ct_abs_i64 a) : UInt64)
+      (Hiss.cast (ct_abs_i64 b) : UInt64)).1
+    let hi := (WingModels.CoreArithmetic.mul_wide_u64 (Hiss.cast (ct_abs_i64 a) : UInt64)
+      (Hiss.cast (ct_abs_i64 b) : UInt64)).2
+    have hneg_prod : a.toInt * b.toInt < 0 ↔ (decide (a.toInt < 0) != decide (b.toInt < 0)) = true := by
+      by_cases h1 : a.toInt < 0 <;> by_cases h2 : b.toInt < 0
+      · have : 0 < a.toInt * b.toInt := Int.mul_pos_of_neg_of_neg h1 h2
+        simp [h1, h2]; omega
+      · have : a.toInt * b.toInt < 0 := Int.mul_neg_of_neg_of_pos h1 (by omega)
+        simp [h1, h2, this]
+      · have : a.toInt * b.toInt < 0 := Int.mul_neg_of_pos_of_neg (by omega) h2
+        simp [h1, h2, this]
+      · have : 0 < a.toInt * b.toInt := Int.mul_pos (by omega) (by omega)
+        simp [h1, h2]; omega
+    have hprod_abs : (a.toInt * b.toInt).natAbs = a.toInt.natAbs * b.toInt.natAbs :=
+      Int.natAbs_mul a.toInt b.toInt
+    have hlim :
+        ct_select_u64 (sat_mask_u64 (if (decide (a.toInt < 0) != decide (b.toInt < 0)) then 1 else 0))
+          0x8000000000000000 0x7FFFFFFFFFFFFFFF =
+          if a.toInt * b.toInt < 0 then 0x8000000000000000 else 0x7FFFFFFFFFFFFFFF := by
+      by_cases hsn : a.toInt * b.toInt < 0
+      · rw [ite_eq_left hsn, ite_eq_left (hneg_prod.mp hsn)]
+        decide
+      · have hsf : (decide (a.toInt < 0) != decide (b.toInt < 0)) = false := by
+          cases hc : (decide (a.toInt < 0) != decide (b.toInt < 0))
+          · rfl
+          · exact absurd (hneg_prod.mpr hc) hsn
+        rw [ite_eq_right hsn, hsf]
+        decide
+    rw [hlim]
+    have hhi_ne : (hi != 0) = decide (hi.toNat ≠ 0) := by
+      by_cases h : hi = 0
+      · simp [h]
+      · have : hi.toNat ≠ 0 := fun e => h (UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq e))
+        simp [h, this]
+    by_cases hsn : a.toInt * b.toInt < 0
+    · have hst : (decide (a.toInt < 0) != decide (b.toInt < 0)) = true := hneg_prod.mp hsn
+      simp only [hsn, hst, ↓reduceIte, beq_self_eq_true]
+      have hgt_eq : (lo > 0x8000000000000000) = decide (lo.toNat > 2 ^ 63) := by
+        by_cases h : lo > 0x8000000000000000
+        · have : lo.toNat > 2 ^ 63 := UInt64.lt_iff_toNat_lt.mp h
+          simp [h, this]
+        · have : ¬(lo.toNat > 2 ^ 63) := fun e => h (UInt64.lt_iff_toNat_lt.mpr e)
+          simp [h, this]
+      have hgt_dec : decide (lo > 0x8000000000000000) = decide (lo.toNat > 2 ^ 63) := by
+        by_cases h : lo > 0x8000000000000000
+        · have : lo.toNat > 2 ^ 63 := UInt64.lt_iff_toNat_lt.mp h
+          simp [h, this]
+        · have : ¬(lo.toNat > 2 ^ 63) := fun e => h (UInt64.lt_iff_toNat_lt.mpr e)
+          simp [h, this]
+      rw [hhi_ne, hgt_dec]
+      by_cases hr : -(2 ^ 63 : Int) ≤ a.toInt * b.toInt ∧ a.toInt * b.toInt < (2 ^ 63 : Int)
+      · rw [ite_eq_left hr]
+        have habs_le : a.toInt.natAbs * b.toInt.natAbs ≤ 2 ^ 63 := by
+          rw [← hprod_abs]; omega
+        have hhi0 : hi.toNat = 0 := by
+          have hw' : lo.toNat + hi.toNat * 2 ^ 64 = a.toInt.natAbs * b.toInt.natAbs := hw
+          omega
+        have hlo_le : lo.toNat ≤ 2 ^ 63 := by
+          have hw' : lo.toNat + hi.toNat * 2 ^ 64 = a.toInt.natAbs * b.toInt.natAbs := hw
+          omega
+        have hlo_eq : lo.toNat = a.toInt.natAbs * b.toInt.natAbs := by
+          have hw' : lo.toNat + hi.toNat * 2 ^ 64 = a.toInt.natAbs * b.toInt.natAbs := hw
+          omega
+        simp only [hhi0, ne_eq, not_true_eq_false, decide_false,
+          show ¬(lo.toNat > 2 ^ 63) by omega, Bool.false_or, Bool.false_eq_true, ↓reduceIte, true_and]
+        rw [cast_u64_i64_eq]
+        change (0 - lo.toBitVec).toInt = a.toInt * b.toInt
+        rw [BitVec.toInt_eq_toNat_bmod]
+        have hsub : (0 - lo.toBitVec).toNat = 2 ^ 64 - lo.toNat := by
+          change (2 ^ 64 - lo.toNat + 0) % 2 ^ 64 = _
+          have hlo_pos : 0 < lo.toNat := by
+            rw [hlo_eq, ← hprod_abs]; exact Int.natAbs_pos.mpr (Int.mul_ne_zero ha0 hb0)
+          rw [Nat.add_zero, Nat.mod_eq_of_lt (by omega)]
+        rw [hsub]; unfold Int.bmod; dsimp only
+        rw [Int.emod_eq_of_lt (by omega) (by omega)]
+        have hval : (a.toInt * b.toInt) = -((a.toInt * b.toInt).natAbs : Int) := by omega
+        rw [show (2 ^ 64 - lo.toNat : Nat) = 2 ^ 64 - (a.toInt * b.toInt).natAbs by omega]
+        split <;> omega
+      · rw [ite_eq_right hr]
+        have habs_gt : a.toInt.natAbs * b.toInt.natAbs > 2 ^ 63 := by
+          rw [← hprod_abs]; omega
+        have hov : hi.toNat ≠ 0 ∨ lo.toNat > 2 ^ 63 := by
+          have hw' : lo.toNat + hi.toNat * 2 ^ 64 = a.toInt.natAbs * b.toInt.natAbs := hw
+          omega
+        rcases hov with hh | hl
+        · simp [hh]
+        · simp [hl]
+    · have hsf : (decide (a.toInt < 0) != decide (b.toInt < 0)) = false := by
+        cases hc : (decide (a.toInt < 0) != decide (b.toInt < 0))
+        · rfl
+        · exact absurd (hneg_prod.mpr hc) hsn
+      simp only [hsn, hsf, ↓reduceIte, show ((0 : UInt64) == 1) = false from by decide,
+        Bool.false_eq_true]
+      have hgt_dec : decide (lo > 0x7FFFFFFFFFFFFFFF) = decide (lo.toNat > 2 ^ 63 - 1) := by
+        by_cases h : lo > 0x7FFFFFFFFFFFFFFF
+        · have : lo.toNat > 2 ^ 63 - 1 := UInt64.lt_iff_toNat_lt.mp h
+          simp [h, this]
+        · have : ¬(lo.toNat > 2 ^ 63 - 1) := fun e => h (UInt64.lt_iff_toNat_lt.mpr e)
+          simp [h, this]
+      rw [hhi_ne, hgt_dec]
+      by_cases hr : -(2 ^ 63 : Int) ≤ a.toInt * b.toInt ∧ a.toInt * b.toInt < (2 ^ 63 : Int)
+      · rw [ite_eq_left hr]
+        have habs_le : a.toInt.natAbs * b.toInt.natAbs ≤ 2 ^ 63 - 1 := by
+          rw [← hprod_abs]; omega
+        have hhi0 : hi.toNat = 0 := by
+          have hw' : lo.toNat + hi.toNat * 2 ^ 64 = a.toInt.natAbs * b.toInt.natAbs := hw
+          omega
+        have hlo_le : lo.toNat ≤ 2 ^ 63 - 1 := by
+          have hw' : lo.toNat + hi.toNat * 2 ^ 64 = a.toInt.natAbs * b.toInt.natAbs := hw
+          omega
+        have hlo_eq : lo.toNat = a.toInt.natAbs * b.toInt.natAbs := by
+          have hw' : lo.toNat + hi.toNat * 2 ^ 64 = a.toInt.natAbs * b.toInt.natAbs := hw
+          omega
+        simp only [hhi0, ne_eq, not_true_eq_false, decide_false,
+          show ¬(lo.toNat > 2 ^ 63 - 1) by omega, Bool.false_or, Bool.false_eq_true, ↓reduceIte, true_and]
+        rw [cast_u64_i64_eq]
+        change lo.toBitVec.toInt = a.toInt * b.toInt
+        rw [BitVec.toInt_eq_toNat_bmod]
+        unfold Int.bmod; dsimp only
+        rw [Int.emod_eq_of_lt (by omega) (by omega)]
+        have hlo_val : (lo.toNat : Int) = a.toInt * b.toInt := by omega
+        have hlo_bv : lo.toBitVec.toNat = lo.toNat := rfl
+        rw [ite_eq_left (by omega)]
+        exact hlo_val
+      · rw [ite_eq_right hr]
+        have habs_gt : a.toInt.natAbs * b.toInt.natAbs > 2 ^ 63 - 1 := by
+          rw [← hprod_abs]; omega
+        have hov : hi.toNat ≠ 0 ∨ lo.toNat > 2 ^ 63 - 1 := by
+          have hw' : lo.toNat + hi.toNat * 2 ^ 64 = a.toInt.natAbs * b.toInt.natAbs := hw
+          omega
+        rcases hov with hh | hl
+        · simp [hh]
+        · simp [hl]
+
+theorem mul_sat_i64_spec (a b : Int64) :
+    (mul_sat_i64 a b).toInt =
+      if a.toInt * b.toInt < -(2 ^ 63 : Int) then I64_MIN.toInt
+      else if a.toInt * b.toInt ≥ (2 ^ 63 : Int) then I64_MAX.toInt
+      else a.toInt * b.toInt := by
+  have hchk := mul_checked_i64_spec a b
+  unfold mul_sat_i64
+  dsimp only [Id.run, pure, Pure.pure]
+  by_cases hlo : a.toInt * b.toInt < -(2 ^ 63 : Int)
+  · have hnr : ¬(-(2 ^ 63 : Int) ≤ a.toInt * b.toInt ∧ a.toInt * b.toInt < (2 ^ 63 : Int)) := by omega
+    rw [ite_eq_right hnr] at hchk
+    rw [ite_eq_left hlo, hchk.1, sign_xor_msb_eq]
+    have hst : (decide (a.toInt < 0) != decide (b.toInt < 0)) = true := by
+      by_cases h1 : a.toInt < 0 <;> by_cases h2 : b.toInt < 0
+      · have := Int.mul_pos_of_neg_of_neg h1 h2; omega
+      · simp [h1, h2]
+      · simp [h1, h2]
+      · have := Int.mul_nonneg (by omega : 0 ≤ a.toInt) (by omega : 0 ≤ b.toInt); omega
+    simp [hst]
+  · by_cases hhi : a.toInt * b.toInt ≥ (2 ^ 63 : Int)
+    · have hnr : ¬(-(2 ^ 63 : Int) ≤ a.toInt * b.toInt ∧ a.toInt * b.toInt < (2 ^ 63 : Int)) := by omega
+      rw [ite_eq_right hnr] at hchk
+      rw [ite_eq_right hlo, ite_eq_left hhi, hchk.1, sign_xor_msb_eq]
+      have hsf : (decide (a.toInt < 0) != decide (b.toInt < 0)) = false := by
+        by_cases h1 : a.toInt < 0 <;> by_cases h2 : b.toInt < 0
+        · simp [h1, h2]
+        · have := Int.mul_nonpos_of_nonpos_of_nonneg (by omega : a.toInt ≤ 0) (by omega : 0 ≤ b.toInt); omega
+        · have := Int.mul_nonpos_of_nonneg_of_nonpos (by omega : 0 ≤ a.toInt) (by omega : b.toInt ≤ 0); omega
+        · simp [h1, h2]
+      simp [hsf]
+    · have hr : -(2 ^ 63 : Int) ≤ a.toInt * b.toInt ∧ a.toInt * b.toInt < (2 ^ 63 : Int) := by omega
+      rw [ite_eq_left hr] at hchk
+      rw [ite_eq_right hlo, ite_eq_right hhi, hchk.1]
+      simp [hchk.2]
+
 end WingVerify.CoreArithmetic

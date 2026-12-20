@@ -4,8 +4,11 @@
 -- Root module importing all Hiss-generated Lean 4 models for goose-wing.
 import WingModels.CoreMolt
 import WingModels.CoreAirbrake
+import WingModels.CoreGcra
 import WingModels.CoreArithmetic
+import WingModels.CoreBits
 import WingModels.CoreBytesCase
+import WingModels.CoreBytesParse
 import WingModels.SparQuill
 import WingModels.SparHpack
 import WingModels.RfcH3Quic

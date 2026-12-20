@@ -261,12 +261,17 @@
       "source_file": "core/time/airbrake.goose",
       "entry_fns": [
         "airbrake_reset",
+        "airbrake_arm_header",
         "airbrake_disarm_header",
         "airbrake_header_expired",
         "airbrake_note_cont",
         "airbrake_note_empty"
       ],
-      "hiss_flags": [],
+      "hiss_flags": [
+        "--follow-imports",
+        "--root",
+        "core"
+      ],
       "theorems": [
         {
           "name": "WingVerify.CoreAirbrake.airbrake_reset_clears_all",
@@ -390,6 +395,149 @@
               "key": "REQ_MAX|ab.empty_streak|max_streak - 1"
             }
           ]
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_arm_header_spec",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_arm_header",
+          "kind": "overflow",
+          "key": "arm_deadline_sat_and_fields",
+          "summary": "airbrake_arm_header sets saturating deadline, resets cont_count, and preserves other fields",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_arm_header_saturates",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_arm_header",
+          "kind": "overflow",
+          "key": "saturating_deadline",
+          "summary": "airbrake_arm_header deadline equals min(now_ns + timeout_ns, U64_MAX) and dominates both inputs",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_arm_header_nonzero_preserved",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_arm_header",
+          "kind": "guard",
+          "key": "nonzero_deadline_preserved",
+          "summary": "nonzero now_ns or timeout_ns always yields a nonzero armed header deadline",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_arm_header_expired_at_deadline",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_arm_header",
+          "kind": "guard",
+          "key": "expired_at_deadline",
+          "summary": "nonzero armed header deadline reports expired at its own deadline timestamp",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreAirbrake.airbrake_arm_header_not_expired_before",
+          "file": "core/time/airbrake.goose",
+          "fn": "airbrake_arm_header",
+          "kind": "guard",
+          "key": "not_expired_before_deadline",
+          "summary": "armed header never reports expired strictly before its deadline timestamp",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.CoreGcra",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/CoreGcra.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/CoreGcra.lean",
+      "source_file": "core/time/gcra.goose",
+      "entry_fns": [
+        "new_gcra_rule",
+        "gcra_remaining_burst"
+      ],
+      "hiss_flags": [
+        "--follow-imports",
+        "--root",
+        "core"
+      ],
+      "theorems": [
+        {
+          "name": "WingVerify.CoreGcra.new_gcra_rule_spec",
+          "file": "core/time/gcra.goose",
+          "fn": "new_gcra_rule",
+          "kind": "overflow",
+          "key": "rule_exact_spec",
+          "summary": "new_gcra_rule computes clamped emission interval, saturating tau_ns, and limit_window_ns",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreGcra.new_gcra_rule_total",
+          "file": "core/time/gcra.goose",
+          "fn": "new_gcra_rule",
+          "kind": "guard",
+          "key": "total_no_div_zero",
+          "summary": "new_gcra_rule never aborts or divides by zero for any u64 rate and burst",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreGcra.new_gcra_rule_invariants",
+          "file": "core/time/gcra.goose",
+          "fn": "new_gcra_rule",
+          "kind": "overflow",
+          "key": "positivity_and_saturation",
+          "summary": "emission_ns >= 1, limit_window_ns >= 1, tau_ns and limit_window_ns saturate and dominate components",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreGcra.new_gcra_rule_zero_rate_eq_one",
+          "file": "core/time/gcra.goose",
+          "fn": "new_gcra_rule",
+          "kind": "guard",
+          "key": "zero_rate_clamped",
+          "summary": "rate_per_sec = 0 produces the same rule as rate_per_sec = 1",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreGcra.new_gcra_rule_zero_burst",
+          "file": "core/time/gcra.goose",
+          "fn": "new_gcra_rule",
+          "kind": "overflow",
+          "key": "zero_burst_safety",
+          "summary": "burst_capacity = 0 yields tau_ns = 0 and limit_window_ns = emission_ns",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreGcra.gcra_remaining_burst_total_and_bound",
+          "file": "core/time/gcra.goose",
+          "fn": "gcra_remaining_burst",
+          "kind": "bounds",
+          "key": "total_and_le_max_burst",
+          "summary": "gcra_remaining_burst never aborts and always returns at most rule.max_burst",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreGcra.gcra_remaining_burst_zero_burst",
+          "file": "core/time/gcra.goose",
+          "fn": "gcra_remaining_burst",
+          "kind": "bounds",
+          "key": "zero_burst_returns_zero",
+          "summary": "max_burst = 0 always returns 0 remaining burst",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreGcra.gcra_remaining_burst_idle_full",
+          "file": "core/time/gcra.goose",
+          "fn": "gcra_remaining_burst",
+          "kind": "guard",
+          "key": "idle_returns_max_burst",
+          "summary": "tat_new <= add_sat_u64(now_ns, max(emission_ns, 1)) returns rule.max_burst",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreGcra.gcra_remaining_burst_exhausted",
+          "file": "core/time/gcra.goose",
+          "fn": "gcra_remaining_burst",
+          "kind": "guard",
+          "key": "exhausted_returns_zero",
+          "summary": "tat_new exceeding baseline by at least tau_ns returns 0 remaining burst",
+          "rfc_ref": ""
         }
       ]
     },
@@ -417,7 +565,14 @@
         "ct_is_zero_u32",
         "ct_lt_u32",
         "ct_lt_u64",
-        "ct_select_u64"
+        "ct_select_u64",
+        "mul_wide_u64",
+        "wymum",
+        "mul_sat_u64",
+        "mul_checked_i64",
+        "mul_sat_i64",
+        "ct_is_zero_u64",
+        "ct_abs_i64"
       ],
       "hiss_flags": [
         "--follow-imports",
@@ -616,6 +771,408 @@
           "key": "total_no_abort",
           "summary": "div_euclid_i64 never aborts for any i64 inputs",
           "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.mul_wide_u64_eq_hiss",
+          "file": "core/math/arithmetic.goose",
+          "fn": "mul_wide_u64",
+          "kind": "overflow",
+          "key": "matches_hiss_spec",
+          "summary": "model mul_wide_u64 matches Hiss.mul_wide_u64 identically",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.mul_wide_u64_spec",
+          "file": "core/math/arithmetic.goose",
+          "fn": "mul_wide_u64",
+          "kind": "overflow",
+          "key": "exact_128bit_product",
+          "summary": "lo + hi * 2^64 = a * b for all u64 pairs",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.mul_wide_u64_comm",
+          "file": "core/math/arithmetic.goose",
+          "fn": "mul_wide_u64",
+          "kind": "overflow",
+          "key": "commutative",
+          "summary": "mul_wide_u64 is commutative over all u64 pairs",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.wymum_comm",
+          "file": "core/math/arithmetic.goose",
+          "fn": "wymum",
+          "kind": "overflow",
+          "key": "commutative",
+          "summary": "wymum is commutative over all u64 pairs",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.wymum_zero_left",
+          "file": "core/math/arithmetic.goose",
+          "fn": "wymum",
+          "kind": "overflow",
+          "key": "zero_left",
+          "summary": "wymum 0 b = 0",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.wymum_zero_right",
+          "file": "core/math/arithmetic.goose",
+          "fn": "wymum",
+          "kind": "overflow",
+          "key": "zero_right",
+          "summary": "wymum a 0 = 0",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.ct_is_zero_u64_spec",
+          "file": "core/math/arithmetic.goose",
+          "fn": "ct_is_zero_u64",
+          "kind": "guard",
+          "key": "exact_zero_pred",
+          "summary": "ct_is_zero_u64 returns 1 iff x = 0 else 0",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.mul_sat_u64_spec",
+          "file": "core/math/arithmetic.goose",
+          "fn": "mul_sat_u64",
+          "kind": "overflow",
+          "key": "saturating_mul_u64",
+          "summary": "exact saturating 64-bit unsigned multiplication clamping to U64_MAX",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.mul_sat_u64_comm",
+          "file": "core/math/arithmetic.goose",
+          "fn": "mul_sat_u64",
+          "kind": "overflow",
+          "key": "commutative",
+          "summary": "mul_sat_u64 is commutative over all u64 pairs",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.mul_sat_u64_zero_left",
+          "file": "core/math/arithmetic.goose",
+          "fn": "mul_sat_u64",
+          "kind": "overflow",
+          "key": "zero_left",
+          "summary": "mul_sat_u64 0 b = 0",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.mul_sat_u64_one_right",
+          "file": "core/math/arithmetic.goose",
+          "fn": "mul_sat_u64",
+          "kind": "overflow",
+          "key": "one_right",
+          "summary": "mul_sat_u64 a 1 = a",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.ct_abs_i64_toNat",
+          "file": "core/math/arithmetic.goose",
+          "fn": "ct_abs_i64",
+          "kind": "overflow",
+          "key": "exact_nat_abs",
+          "summary": "unsigned view of ct_abs_i64 equals exact Int.natAbs including I64_MIN",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.mul_checked_i64_zero_left",
+          "file": "core/math/arithmetic.goose",
+          "fn": "mul_checked_i64",
+          "kind": "overflow",
+          "key": "zero_left",
+          "summary": "mul_checked_i64 0 b returns value 0 with overflow = false",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.mul_checked_i64_zero_right",
+          "file": "core/math/arithmetic.goose",
+          "fn": "mul_checked_i64",
+          "kind": "overflow",
+          "key": "zero_right",
+          "summary": "mul_checked_i64 a 0 returns value 0 with overflow = false",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.mul_checked_i64_spec",
+          "file": "core/math/arithmetic.goose",
+          "fn": "mul_checked_i64",
+          "kind": "overflow",
+          "key": "exact_and_overflow_reject",
+          "summary": "mul_checked_i64 returns exact i64 product in range and rejects out-of-range products with overflow = true and value = 0",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreArithmetic.mul_sat_i64_spec",
+          "file": "core/math/arithmetic.goose",
+          "fn": "mul_sat_i64",
+          "kind": "overflow",
+          "key": "saturating_mul_i64",
+          "summary": "mul_sat_i64 returns exact product or clamps to I64_MIN/I64_MAX on overflow",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.CoreBits",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/CoreBits.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/CoreBits.lean",
+      "source_file": "core/math/bits.goose",
+      "entry_fns": [
+        "rotl32",
+        "rotr32",
+        "rotl64",
+        "rotr64",
+        "is_pow2_u64",
+        "next_pow2_u64",
+        "read_le_u16",
+        "read_le_u24",
+        "read_le_u32",
+        "read_le_u64",
+        "read_be_u16",
+        "read_be_u24",
+        "read_be_u32",
+        "read_be_u64",
+        "swar_eq_mask",
+        "swar_has_zero_byte",
+        "swar_has_byte",
+        "swar_has_ctl_or_del"
+      ],
+      "hiss_flags": [
+        "--follow-imports",
+        "--root",
+        "core"
+      ],
+      "theorems": [
+        {
+          "name": "WingVerify.CoreBits.rotl32_rotr32_inv",
+          "file": "core/math/bits.goose",
+          "fn": "rotl32",
+          "kind": "guard",
+          "key": "left_right_inverse",
+          "summary": "rotr32 (rotl32 x r) r = x for all u32",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.rotr32_rotl32_inv",
+          "file": "core/math/bits.goose",
+          "fn": "rotr32",
+          "kind": "guard",
+          "key": "right_left_inverse",
+          "summary": "rotl32 (rotr32 x r) r = x for all u32",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.rotl32_zero",
+          "file": "core/math/bits.goose",
+          "fn": "rotl32",
+          "kind": "guard",
+          "key": "zero_identity",
+          "summary": "rotl32 x 0 = x",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.rotl64_rotr64_inv",
+          "file": "core/math/bits.goose",
+          "fn": "rotl64",
+          "kind": "guard",
+          "key": "left_right_inverse",
+          "summary": "rotr64 (rotl64 x r) r = x for all u64 and u32 shift",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.rotr64_rotl64_inv",
+          "file": "core/math/bits.goose",
+          "fn": "rotr64",
+          "kind": "guard",
+          "key": "right_left_inverse",
+          "summary": "rotl64 (rotr64 x r) r = x for all u64 and u32 shift",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.rotl64_zero",
+          "file": "core/math/bits.goose",
+          "fn": "rotl64",
+          "kind": "guard",
+          "key": "zero_identity",
+          "summary": "rotl64 x 0 = x",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.rotl32_mod32",
+          "file": "core/math/bits.goose",
+          "fn": "rotl32",
+          "kind": "guard",
+          "key": "shift_mod32",
+          "summary": "rotl32 masks rotation count modulo 32",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.rotl64_mod64",
+          "file": "core/math/bits.goose",
+          "fn": "rotl64",
+          "kind": "guard",
+          "key": "shift_mod64",
+          "summary": "rotl64 masks rotation count modulo 64",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.is_pow2_u64_iff_exists_pow",
+          "file": "core/math/bits.goose",
+          "fn": "is_pow2_u64",
+          "kind": "guard",
+          "key": "exact_pow2_iff",
+          "summary": "is_pow2_u64 x = true iff x = 2^k for some k < 64",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.next_pow2_u64_le_one",
+          "file": "core/math/bits.goose",
+          "fn": "next_pow2_u64",
+          "kind": "bounds",
+          "key": "le_one_returns_one",
+          "summary": "next_pow2_u64 returns 1 for inputs <= 1",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.next_pow2_u64_overflow_clamp",
+          "file": "core/math/bits.goose",
+          "fn": "next_pow2_u64",
+          "kind": "overflow",
+          "key": "overflow_clamps_2p63",
+          "summary": "next_pow2_u64 clamps inputs > 2^63 to 2^63",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.next_pow2_u64_spec",
+          "file": "core/math/bits.goose",
+          "fn": "next_pow2_u64",
+          "kind": "overflow",
+          "key": "pow2_and_ge_input",
+          "summary": "next_pow2_u64 always returns a power of 2 and dominates inputs <= 2^63",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.read_le_u16_spec",
+          "file": "core/math/bits.goose",
+          "fn": "read_le_u16",
+          "kind": "bounds",
+          "key": "le16_exact_and_oob_zero",
+          "summary": "read_le_u16 returns exact little-endian u16 in bounds and 0 out of bounds",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.read_be_u16_spec",
+          "file": "core/math/bits.goose",
+          "fn": "read_be_u16",
+          "kind": "bounds",
+          "key": "be16_exact_and_oob_zero",
+          "summary": "read_be_u16 returns exact big-endian u16 in bounds and 0 out of bounds",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.read_le_u24_bound",
+          "file": "core/math/bits.goose",
+          "fn": "read_le_u24",
+          "kind": "bounds",
+          "key": "total_lt_2p24",
+          "summary": "read_le_u24 never aborts and fits in 24 bits",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.read_be_u24_bound",
+          "file": "core/math/bits.goose",
+          "fn": "read_be_u24",
+          "kind": "bounds",
+          "key": "total_lt_2p24",
+          "summary": "read_be_u24 never aborts and fits in 24 bits",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.read_le_u32_total",
+          "file": "core/math/bits.goose",
+          "fn": "read_le_u32",
+          "kind": "bounds",
+          "key": "total_no_abort",
+          "summary": "read_le_u32 never aborts for any offset and slice length < 2^63",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.read_be_u32_total",
+          "file": "core/math/bits.goose",
+          "fn": "read_be_u32",
+          "kind": "bounds",
+          "key": "total_no_abort",
+          "summary": "read_be_u32 never aborts for any offset and slice length < 2^63",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.read_le_u64_total",
+          "file": "core/math/bits.goose",
+          "fn": "read_le_u64",
+          "kind": "bounds",
+          "key": "total_no_abort",
+          "summary": "read_le_u64 never aborts for any offset and slice length < 2^63",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.read_be_u64_total",
+          "file": "core/math/bits.goose",
+          "fn": "read_be_u64",
+          "kind": "bounds",
+          "key": "total_no_abort",
+          "summary": "read_be_u64 never aborts for any offset and slice length < 2^63",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.read_le_u64_matches_hiss",
+          "file": "core/math/bits.goose",
+          "fn": "read_le_u64",
+          "kind": "bounds",
+          "key": "matches_hiss_read_u64le",
+          "summary": "read_le_u64 agrees with Hiss.read_u64le (returning 0 when out of bounds)",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.swar_eq_mask_lane",
+          "file": "core/math/bits.goose",
+          "fn": "swar_eq_mask",
+          "kind": "guard",
+          "key": "exact_lane_mask",
+          "summary": "each lane of swar_eq_mask equals 0x80 iff lane matches target byte else 0x00",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.swar_has_zero_byte_iff",
+          "file": "core/math/bits.goose",
+          "fn": "swar_has_zero_byte",
+          "kind": "guard",
+          "key": "exact_zero_lane_iff",
+          "summary": "swar_has_zero_byte returns true iff some byte lane equals 0x00",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.swar_has_byte_iff",
+          "file": "core/math/bits.goose",
+          "fn": "swar_has_byte",
+          "kind": "guard",
+          "key": "exact_byte_lane_iff",
+          "summary": "swar_has_byte returns true iff some byte lane equals b",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBits.swar_has_ctl_or_del_iff",
+          "file": "core/math/bits.goose",
+          "fn": "swar_has_ctl_or_del",
+          "kind": "guard",
+          "key": "exact_ctl_or_del_iff",
+          "summary": "swar_has_ctl_or_del returns true iff some byte lane is < 0x20 or equals 0x7F",
+          "rfc_ref": ""
         }
       ]
     },
@@ -640,7 +1197,10 @@
         "ends_with_fold",
         "index_of_fold",
         "contains_fold",
-        "read_le_u64"
+        "read_le_u64",
+        "is_tchar",
+        "is_uri_unreserved",
+        "to_lower_ascii"
       ],
       "hiss_flags": [
         "--follow-imports",
@@ -799,6 +1359,246 @@
           "kind": "guard",
           "key": "all_8_lanes_equiv",
           "summary": "all 8 lanes match bytewise ASCII uppercase",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_tchar_spec",
+          "file": "core/bytes/case.goose",
+          "fn": "is_tchar",
+          "kind": "guard",
+          "key": "rfc9110_tchar_exact",
+          "summary": "is_tchar matches exact RFC 9110 Section 5.6.2 token byte predicate across all 256 bytes",
+          "rfc_ref": "RFC 9110 Section 5.6.2",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|TCHAR_LUT[b]|"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_tchar_total",
+          "file": "core/bytes/case.goose",
+          "fn": "is_tchar",
+          "kind": "guard",
+          "key": "total_no_oob",
+          "summary": "is_tchar never aborts or faults out of bounds for any u8 byte",
+          "rfc_ref": "RFC 9110 Section 5.6.2"
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_tchar_rejects_ctl_sp_del",
+          "file": "core/bytes/case.goose",
+          "fn": "is_tchar",
+          "kind": "guard",
+          "key": "rejects_ctl_sp_del",
+          "summary": "is_tchar rejects all bytes <= 0x20 and >= 0x7F",
+          "rfc_ref": "RFC 9110 Section 5.6.2"
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_tchar_rejects_separators",
+          "file": "core/bytes/case.goose",
+          "fn": "is_tchar",
+          "kind": "guard",
+          "key": "rejects_separators",
+          "summary": "is_tchar rejects all 17 HTTP separator delimiters",
+          "rfc_ref": "RFC 9110 Section 5.6.2"
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_uri_unreserved_spec",
+          "file": "core/bytes/case.goose",
+          "fn": "is_uri_unreserved",
+          "kind": "guard",
+          "key": "rfc3986_unreserved_exact",
+          "summary": "is_uri_unreserved matches exact RFC 3986 Section 2.3 predicate across all 256 bytes",
+          "rfc_ref": "RFC 3986 Section 2.3",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|URI_UNRESERVED_LUT[b]|"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_uri_unreserved_total",
+          "file": "core/bytes/case.goose",
+          "fn": "is_uri_unreserved",
+          "kind": "guard",
+          "key": "total_no_oob",
+          "summary": "is_uri_unreserved never aborts or faults out of bounds for any u8 byte",
+          "rfc_ref": "RFC 3986 Section 2.3"
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_uri_unreserved_implies_tchar",
+          "file": "core/bytes/case.goose",
+          "fn": "is_uri_unreserved",
+          "kind": "guard",
+          "key": "subset_tchar",
+          "summary": "every RFC 3986 unreserved byte is also an RFC 9110 tchar",
+          "rfc_ref": "RFC 3986 Section 2.3"
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_uri_unreserved_rejects_ctl_sp_del",
+          "file": "core/bytes/case.goose",
+          "fn": "is_uri_unreserved",
+          "kind": "guard",
+          "key": "rejects_ctl_sp_del",
+          "summary": "is_uri_unreserved rejects all bytes <= 0x20 and >= 0x7F",
+          "rfc_ref": "RFC 3986 Section 2.3"
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.to_lower_ascii_eq_append_map",
+          "file": "core/bytes/case.goose",
+          "fn": "to_lower_ascii",
+          "kind": "guard",
+          "key": "append_byte_map",
+          "summary": "to_lower_ascii appends bytewise to_lower_ascii_byte over src onto out",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.to_lower_ascii_size",
+          "file": "core/bytes/case.goose",
+          "fn": "to_lower_ascii",
+          "kind": "bounds",
+          "key": "exact_output_size",
+          "summary": "output length equals out.size + src.size",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.to_lower_ascii_idempotent",
+          "file": "core/bytes/case.goose",
+          "fn": "to_lower_ascii",
+          "kind": "guard",
+          "key": "idempotent",
+          "summary": "applying to_lower_ascii twice to empty out equals applying once",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.to_lower_ascii_preserves_non_upper",
+          "file": "core/bytes/case.goose",
+          "fn": "to_lower_ascii",
+          "kind": "guard",
+          "key": "preserves_non_upper",
+          "summary": "bytes outside A..Z are preserved verbatim",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.to_lower_ascii_preserves_ascii",
+          "file": "core/bytes/case.goose",
+          "fn": "to_lower_ascii",
+          "kind": "guard",
+          "key": "preserves_ascii_range",
+          "summary": "bytes < 0x80 remain < 0x80 after lowercasing",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.to_lower_ascii_prefix_preserved",
+          "file": "core/bytes/case.goose",
+          "fn": "to_lower_ascii",
+          "kind": "guard",
+          "key": "preserves_out_prefix",
+          "summary": "existing bytes in out remain unchanged as a prefix",
+          "rfc_ref": ""
+        }
+      ]
+    },
+    {
+      "lean_module": "WingModels.CoreBytesParse",
+      "lean_model_file": "tools/hiss_verify/lean/WingModels/CoreBytesParse.lean",
+      "lean_proof_file": "tools/hiss_verify/lean/WingVerify/CoreBytesParse.lean",
+      "source_file": "core/bytes/parse.goose",
+      "entry_fns": [
+        "hex_digit_to_val",
+        "parse_dec_bounded",
+        "parse_u64_dec",
+        "parse_i64_dec",
+        "parse_u32_dec",
+        "parse_i32_dec"
+      ],
+      "hiss_flags": [
+        "--follow-imports",
+        "--root",
+        "core"
+      ],
+      "theorems": [
+        {
+          "name": "WingVerify.CoreBytesParse.hex_digit_to_val_spec",
+          "file": "core/bytes/parse.goose",
+          "fn": "hex_digit_to_val",
+          "kind": "guard",
+          "key": "exact_hex_lut",
+          "summary": "hex_digit_to_val matches exact ASCII hex digit mapping across all 256 bytes",
+          "rfc_ref": "RFC 5234 Section B.1"
+        },
+        {
+          "name": "WingVerify.CoreBytesParse.hex_digit_to_val_range",
+          "file": "core/bytes/parse.goose",
+          "fn": "hex_digit_to_val",
+          "kind": "bounds",
+          "key": "range_neg1_to_15",
+          "summary": "hex_digit_to_val never aborts and returns values in [-1, 15]",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesParse.parse_dec_bounded_sound",
+          "file": "core/bytes/parse.goose",
+          "fn": "parse_dec_bounded",
+          "kind": "overflow",
+          "key": "digits_exact_and_bounded",
+          "summary": "successful parse guarantees non-empty ASCII digits, exact base-10 value, and <= bound; failure returns 0",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesParse.parse_dec_bounded_empty",
+          "file": "core/bytes/parse.goose",
+          "fn": "parse_dec_bounded",
+          "kind": "guard",
+          "key": "rejects_empty",
+          "summary": "parse_dec_bounded rejects empty input with (0, false)",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesParse.parse_u64_dec_sound",
+          "file": "core/bytes/parse.goose",
+          "fn": "parse_u64_dec",
+          "kind": "overflow",
+          "key": "u64_exact_and_bounded",
+          "summary": "parse_u64_dec validates digits, exact base-10 value, and <= U64_MAX; failure returns 0",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesParse.parse_u32_dec_sound",
+          "file": "core/bytes/parse.goose",
+          "fn": "parse_u32_dec",
+          "kind": "overflow",
+          "key": "u32_exact_and_bounded",
+          "summary": "parse_u32_dec validates digits, exact base-10 value, and <= U32_MAX; failure returns 0",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesParse.parse_i64_dec_empty",
+          "file": "core/bytes/parse.goose",
+          "fn": "parse_i64_dec",
+          "kind": "guard",
+          "key": "rejects_empty",
+          "summary": "parse_i64_dec rejects empty input with (0, false)",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesParse.parse_i64_dec_sound",
+          "file": "core/bytes/parse.goose",
+          "fn": "parse_i64_dec",
+          "kind": "overflow",
+          "key": "i64_total_and_range",
+          "summary": "parse_i64_dec never aborts, enforces signed i64 bounds including I64_MIN, and returns 0 on failure",
+          "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesParse.parse_i32_dec_sound",
+          "file": "core/bytes/parse.goose",
+          "fn": "parse_i32_dec",
+          "kind": "overflow",
+          "key": "i32_total_and_range",
+          "summary": "parse_i32_dec never aborts, enforces signed i32 bounds, and returns 0 on failure",
           "rfc_ref": ""
         }
       ]

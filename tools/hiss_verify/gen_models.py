@@ -30,9 +30,24 @@ MODELS: list[tuple[str, str, str, list[str]]] = [
         "WingModels.CoreAirbrake",
         "CoreAirbrake.lean",
         [
+            "--follow-imports",
+            "--root",
+            "core",
             "--fn",
-            "airbrake_reset,airbrake_disarm_header,airbrake_header_expired,"
-            "airbrake_note_cont,airbrake_note_empty",
+            "airbrake_reset,airbrake_arm_header,airbrake_disarm_header,"
+            "airbrake_header_expired,airbrake_note_cont,airbrake_note_empty",
+        ],
+    ),
+    (
+        "core/time/gcra.goose",
+        "WingModels.CoreGcra",
+        "CoreGcra.lean",
+        [
+            "--follow-imports",
+            "--root",
+            "core",
+            "--fn",
+            "new_gcra_rule,gcra_remaining_burst",
         ],
     ),
     (
@@ -44,10 +59,26 @@ MODELS: list[tuple[str, str, str, list[str]]] = [
             "--root",
             "core",
             "--fn",
-            "sat_mask_u32,sat_mask_u64,add_sat_u32,add_sat_u64,sub_sat_u32,sub_sat_u64,"
-            "mul_sat_u32,shl_sat_u64,add_sat_i64,sub_sat_i64,add_checked_u64,"
+            "mul_wide_u64,wymum,sat_mask_u32,sat_mask_u64,add_sat_u32,add_sat_u64,"
+            "sub_sat_u32,sub_sat_u64,mul_sat_u32,mul_sat_u64,shl_sat_u64,"
+            "add_sat_i64,sub_sat_i64,add_checked_u64,mul_checked_i64,mul_sat_i64,"
             "div_rem_u64,safe_euclid_divisor,rem_euclid_i64,div_euclid_i64,"
-            "ct_is_zero_u32,ct_lt_u32,ct_lt_u64,ct_select_u64",
+            "ct_is_zero_u32,ct_is_zero_u64,ct_lt_u32,ct_lt_u64,ct_select_u64,ct_abs_i64",
+        ],
+    ),
+    (
+        "core/math/bits.goose",
+        "WingModels.CoreBits",
+        "CoreBits.lean",
+        [
+            "--follow-imports",
+            "--root",
+            "core",
+            "--fn",
+            "rotl32,rotr32,rotl64,rotr64,is_pow2_u64,next_pow2_u64,"
+            "read_le_u16,read_le_u24,read_le_u32,read_le_u64,"
+            "read_be_u16,read_be_u24,read_be_u32,read_be_u64,"
+            "swar_eq_mask,swar_has_zero_byte,swar_has_byte,swar_has_ctl_or_del",
         ],
     ),
     (
@@ -60,9 +91,23 @@ MODELS: list[tuple[str, str, str, list[str]]] = [
             "core",
             "--fn",
             "is_ascii_lower,is_ascii_alpha,is_ascii_digit,is_ascii_alphanumeric,"
-            "is_ascii_hexdigit,is_ascii_vchar,is_ascii_printable,to_lower_ascii_byte,"
-            "swar_to_lower_64,swar_to_upper_64,eq_ascii_fold,starts_with_fold,"
-            "ends_with_fold,index_of_fold,contains_fold,read_le_u64",
+            "is_ascii_hexdigit,is_ascii_vchar,is_ascii_printable,is_tchar,"
+            "is_uri_unreserved,to_lower_ascii_byte,swar_to_lower_64,swar_to_upper_64,"
+            "eq_ascii_fold,starts_with_fold,ends_with_fold,index_of_fold,"
+            "contains_fold,to_lower_ascii,read_le_u64",
+        ],
+    ),
+    (
+        "core/bytes/parse.goose",
+        "WingModels.CoreBytesParse",
+        "CoreBytesParse.lean",
+        [
+            "--follow-imports",
+            "--root",
+            "core",
+            "--fn",
+            "hex_digit_to_val,parse_dec_bounded,parse_u64_dec,parse_i64_dec,"
+            "parse_u32_dec,parse_i32_dec",
         ],
     ),
     (
