@@ -23,16 +23,16 @@ To avoid pulling in `core::` globals (`g_sim`, `g_opaque_nonce_counter`,
 
 | File | Lines | Contents |
 | :--- | ---: | :--- |
-| [`airbrake.goose`](airbrake.goose) | 91 | `Airbrake` (24 B): per-connection Slowloris deadline, CONTINUATION cap, and 1 s Rapid Reset window |
-| [`molt.goose`](molt.goose) | 91 | `MoltSlot` and `MoltPhase`: quarantine and generation-drain lifecycle gate for reusable slots |
-| [`nest.goose`](nest.goose) | 92 | `NestSlot<T>` and `NestHandle`: generational handle pool over caller-owned slices with ABA checks |
-| [`quill.goose`](quill.goose) | 607 | `Quill` and `QuillView`: up to 128 12-byte offset entries (`wire`, 16 KB `scratch`, HPACK static table) |
-| [`effect.goose`](effect.goose) | 186 | `Role`, `ProtoError`, `Input`, `HttpEvent`, `Effect`, RFC error maps, `effect_close_pending` |
-| [`hpack.goose`](hpack.goose) | 1,073 | RFC 7541 HPACK codec with 5.0 KiB fixed dynamic table (`entries[128]`, `arena[4096]`) |
-| [`h1.goose`](h1.goose) | 931 | HTTP/1.1 Sans-IO state machine (`H1Conn`, ~1.7 KiB), chunked coding, trailers, CL/TE rejection |
-| [`h2.goose`](h2.goose) | 1,024 | HTTP/2 Sans-IO state machine (`H2Conn`, up to 16 streams), flow control, Rapid Reset cap |
-| [`proxy.goose`](proxy.goose) | 446 | `ProxyBridge`: translates H2 server and H1 client over `QuillView` with zero header byte copy |
-| [`tunnel.goose`](tunnel.goose) | 791 | `Tunnel` deterministic simulation harness (~690 KiB stack) with seeded `ChaosConfig` pipes |
+| [`airbrake.goose`](airbrake.goose) | 82 | `SPAR_AIRBRAKE_POLICY` constants; imports `core/time/{gcra,airbrake}.goose` |
+| [`molt.goose`](molt.goose) | 13 | Forwarder re-exporting `core/io/molt.goose` into `wing_spar` |
+| [`nest.goose`](nest.goose) | 13 | Forwarder re-exporting `core/io/nest.goose` into `wing_spar` |
+| [`quill.goose`](quill.goose) | 644 | `Quill` and `QuillView`: up to 128 12-byte offset entries (`wire`, 16 KB `scratch`, HPACK static table) |
+| [`effect.goose`](effect.goose) | 190 | `Role`, `ProtoError`, `Input`, `HttpEvent`, `Effect`, RFC error maps, `effect_close_pending` |
+| [`hpack.goose`](hpack.goose) | 1,093 | RFC 7541 HPACK codec with 5.0 KiB fixed dynamic table (`entries[128]`, `arena[4096]`) |
+| [`h1.goose`](h1.goose) | 984 | HTTP/1.1 Sans-IO state machine (`H1Conn`, ~1.7 KiB), chunked coding, trailers, CL/TE rejection |
+| [`h2.goose`](h2.goose) | 1,123 | HTTP/2 Sans-IO state machine (`H2Conn`, up to 16 streams), flow control, Rapid Reset cap |
+| [`proxy.goose`](proxy.goose) | 538 | `ProxyBridge`: translates H2 server and H1 client over `QuillView` with zero header byte copy |
+| [`tunnel.goose`](tunnel.goose) | 816 | `Tunnel` deterministic simulation harness (~690 KiB stack) with seeded `ChaosConfig` pipes |
 
 ## Public API
 
@@ -42,25 +42,6 @@ public; any omitted `fn` is private to its file).
 
 | Function | File | Description |
 | :--- | :--- | :--- |
-| `airbrake_reset` | `airbrake.goose` | Clears deadlines and flood counters for connection reuse |
-| `airbrake_arm_header` | `airbrake.goose` | Arms the Slowloris header deadline and resets `cont_count` |
-| `airbrake_disarm_header` | `airbrake.goose` | Clears an active header deadline and continuation count |
-| `airbrake_header_expired` | `airbrake.goose` | Returns true when an armed header deadline has elapsed |
-| `airbrake_note_cont` | `airbrake.goose` | Counts a CONTINUATION frame and rejects past the cap |
-| `airbrake_advance_rst_window` | `airbrake.goose` | Rolls the 1 s Rapid Reset window forward |
-| `airbrake_check_reset` | `airbrake.goose` | Counts an inbound RST_STREAM and rejects bursts over cap |
-| `molt_arm` | `molt.goose` | Transitions `Free -> Live` with a new non-zero generation |
-| `molt_begin_op` | `molt.goose` | Admits one in-flight operation on a `Live` slot |
-| `molt_begin_drain` | `molt.goose` | Transitions `Live` to `Ready` or `Draining` |
-| `molt_finish_op` | `molt.goose` | Completes an operation and promotes `Draining -> Ready` |
-| `molt_can_reclaim` | `molt.goose` | Returns true when a slot is `Ready` with zero active ops |
-| `molt_reclaim` | `molt.goose` | Transitions `Ready -> Free`, keeping `generation` for ABA checks |
-| `nest_acquire` | `nest.goose` | Acquires the first `Free` slot and returns a `NestHandle` |
-| `nest_lookup` | `nest.goose` | Returns the slot index for a live matching handle or `-1` |
-| `nest_begin_op` | `nest.goose` | Admits one in-flight operation for a live handle |
-| `nest_begin_drain` | `nest.goose` | Starts draining a live slot matching a handle |
-| `nest_finish_op` | `nest.goose` | Finishes an in-flight operation on a matching handle |
-| `nest_reclaim` | `nest.goose` | Reclaims a `Ready` slot and resets its payload to default |
 | `quill_reset` | `quill.goose` | Clears header entries and wipes scratch if marked sensitive |
 | `quill_scratch_append` | `quill.goose` | Appends bytes into `scratch` and returns `(off, len, ok)` |
 | `quill_push_validated` | `quill.goose` | Validates and records one header entry in `Quill` |
@@ -89,6 +70,11 @@ public; any omitted `fn` is private to its file).
 | `proxy_flush_client` | `proxy.goose` | Drains pending H2 control frames into `out` |
 | `proxy_tick` | `proxy.goose` | Advances header and flood timers on both proxy codecs |
 | `run_spar_dst_suite` | `tunnel.goose` | Runs the deterministic simulation suite for a given seed |
+
+Forwarders: `airbrake.goose` defines `SPAR_AIRBRAKE_POLICY` and imports
+`core/time/{gcra,airbrake}.goose`; `molt.goose` and `nest.goose` re-export
+`core/io/{molt,nest}.goose` without wrappers. See
+[`core/README.md`](../core/README.md#public-api) for those exported functions.
 
 ## Lifetime and error contract
 

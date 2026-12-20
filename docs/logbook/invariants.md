@@ -28,11 +28,11 @@ Do not edit manually.
 
 ## Lifetime
 
-- [spar/effect.goose:88](../../spar/effect.goose#L88) (`Input`):
+- [spar/effect.goose:92](../../spar/effect.goose#L92) (`Input`):
   `Bytes.data`, `SendData.data`, and `SendHead.view` must remain valid for the
   duration of a single `step()` call. `out: u8[:]` is caller-owned scratch
   written only up to `Effect.Send.data.len`.
-- [spar/effect.goose:101](../../spar/effect.goose#L101) (`HttpEvent`):
+- [spar/effect.goose:105](../../spar/effect.goose#L105) (`HttpEvent`):
   Slices inside `HttpEvent` (`head`, `chunk`, `trailers`) borrow `input.data` or
   codec-internal `quill.entries`/`scratch` and expire on the next `step()` call
   on that codec; consume or transcode immediately.

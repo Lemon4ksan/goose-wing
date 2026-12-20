@@ -102,7 +102,7 @@ not edit manually.
 
 ## Error-Then-Close
 
-- [spar/effect.goose:112](../../spar/effect.goose#L112) (`Effect`):
+- [spar/effect.goose:116](../../spar/effect.goose#L116) (`Effect`):
   Codecs never drop a connection before emitting their diagnostic reply. Store
   `pending_close` + `pending_wire_code`, return `Effect.Send`, and emit
   `Effect.Close` via `effect_close_pending()` next.

@@ -588,3 +588,79 @@ label validation (`core/url/types.goose`, `core/url/parser.goose`), endpoint
 resolution and percent-encoding (`core/url/path.goose`), RFC 6454 origin
 comparison and public suffix (`eTLD+1`) extraction (`core/url/origin.goose`),
 and zero-copy query string lookup (`core/url/query.goose`).
+
+## Public API
+
+Standalone single-file machines in `core/` carry zero mutable globals and zero
+`goose-crypto` dependencies. Their fixed-size structs use no `[>..]` arrays
+(`NestArena<T>` is an optional caller-owned `root struct` container). Import
+them individually (for example `import core.time.gcra;`) to avoid pulling in
+`core.goose` globals.
+
+```goose
+// core/time/gcra.goose
+struct GcraRule { .. }
+struct GcraDecision { .. }
+fn new_gcra_rule(rate_per_sec: u64, burst_capacity: u64) -> GcraRule
+fn gcra_clamp_drift(tat_old: u64, now_ns: u64, limit_window: u64, floor_tat: u64 = 0) -> u64
+fn gcra_remaining_burst(rule: const GcraRule&, tat_new: u64, now_ns: u64) -> u64
+fn gcra_eval(rule: const GcraRule&, tat_ns: u64, cost: u64, now_ns: u64, floor_tat: u64 = 0) -> GcraDecision, u64
+fn gcra_allow(rule: const GcraRule&, tat_ns: u64&, now_ns: u64, cost: u64 = 1) -> bool
+fn gcra_peek(rule: const GcraRule&, tat_ns: u64, cost: u64, now_ns: u64, floor_tat: u64 = 0) -> GcraDecision
+fn gcra_penalize(rule: const GcraRule&, tat_ns: u64&, penalty_ns: u64, now_ns: u64, floor_tat: u64&)
+
+// core/time/airbrake.goose
+struct AirbrakePolicy { .. }
+struct Airbrake { .. }
+fn airbrake_reset(ab: Airbrake&)
+fn airbrake_arm_header(ab: Airbrake&, now_ns: u64, timeout_ns: u64) -> u64
+fn airbrake_disarm_header(ab: Airbrake&)
+fn airbrake_header_expired(ab: const Airbrake&, now_ns: u64) -> bool
+fn airbrake_note_cont(ab: Airbrake&, max_cont: u16) -> bool
+fn airbrake_note_empty(ab: Airbrake&, is_empty: bool, max_streak: u8) -> bool
+fn airbrake_check_rst(ab: Airbrake&, pol: const AirbrakePolicy&, now_ns: u64) -> bool
+fn airbrake_check_ping(ab: Airbrake&, pol: const AirbrakePolicy&, now_ns: u64) -> bool
+fn airbrake_check_settings(ab: Airbrake&, pol: const AirbrakePolicy&, now_ns: u64) -> bool
+fn airbrake_check_tiny_data(ab: Airbrake&, pol: const AirbrakePolicy&, payload_len: u32, end_stream: bool, now_ns: u64) -> bool
+fn airbrake_check_prio_update(ab: Airbrake&, pol: const AirbrakePolicy&, now_ns: u64) -> bool
+
+// core/io/molt.goose
+enum MoltPhase { Free, Live, Draining, Ready }
+struct MoltSlot { .. }
+fn molt_next_gen(cur: u64) -> u64
+fn molt_next_gen_u16(cur: u16) -> u16
+fn molt_has_op(mask: u8, bit: u8) -> bool
+fn molt_set_op(mask: u8&, bit: u8)
+fn molt_clear_op(mask: u8&, cancel: u8&, bit: u8)
+fn molt_mask_pending(ops_mask: u8, drain_mask: u8) -> bool
+fn molt_begin_drain_mask(phase: MoltPhase&, ops_mask: u8, drain_mask: u8) -> bool
+fn molt_can_reclaim_mask(phase: MoltPhase, ops_mask: u8, drain_mask: u8) -> bool
+fn molt_arm(m: MoltSlot&) -> u64, bool
+fn molt_begin_op(m: MoltSlot&) -> bool
+fn molt_begin_op_bit(m: MoltSlot&, bit: u8) -> bool
+fn molt_cancel_op_bit(m: MoltSlot&, bit: u8) -> bool
+fn molt_begin_drain(m: MoltSlot&) -> bool
+fn molt_finish_op(m: MoltSlot&) -> bool
+fn molt_finish_op_bit(m: MoltSlot&, bit: u8) -> bool
+fn molt_can_reclaim(m: const MoltSlot&) -> bool
+fn molt_reclaim(m: MoltSlot&) -> bool
+
+// core/io/nest.goose
+struct NestHandle { .. }
+struct NestSlot<T> { .. }
+struct NestFreeState { .. }
+struct NestFifo { .. }
+root struct NestArena<T> { .. }
+fn nest_acquire<T>(slots: NestSlot<T>[:], fs: NestFreeState&, init_val: T) -> NestHandle, bool
+fn nest_arena_acquire<T>(items: NestSlot<T>[>..]&, fs: NestFreeState&, max_live: i32, init_val: T) -> NestHandle, bool
+fn nest_lookup<T>(slots: const NestSlot<T>[:], h: NestHandle) -> i64
+fn nest_begin_op<T>(slots: NestSlot<T>[:], h: NestHandle) -> bool
+fn nest_begin_op_bit<T>(slots: NestSlot<T>[:], h: NestHandle, bit: u8) -> bool
+fn nest_begin_drain<T>(slots: NestSlot<T>[:], h: NestHandle) -> bool
+fn nest_finish_op<T>(slots: NestSlot<T>[:], h: NestHandle) -> bool
+fn nest_finish_op_bit<T>(slots: NestSlot<T>[:], h: NestHandle, bit: u8) -> bool
+fn nest_reclaim_with<T, F>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestHandle) -> bool
+fn nest_reclaim<T>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestHandle) -> bool
+fn nest_fifo_push<T>(slots: NestSlot<T>[:], fifo: NestFifo&, h: NestHandle) -> bool
+fn nest_fifo_pop<T>(slots: NestSlot<T>[:], fifo: NestFifo&) -> NestHandle, bool
+```

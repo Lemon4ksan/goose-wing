@@ -390,7 +390,7 @@ AsyncHttpConn / ParkedHttpRequest 4-Tuple Identity and Wake Ownership
 
 ## spar/effect.goose
 
-Source: [spar/effect.goose:9](../../spar/effect.goose#L9)
+Source: [spar/effect.goose:13](../../spar/effect.goose#L13)
 
 ```text
 =========================================================================
