@@ -589,8 +589,8 @@ theorem verify_chunk_trailing_crlf_exact (after_hdr : Array UInt8) (chunk_sz : I
           have := Int64.le_iff_toInt_le.mp hle
           change (2 : Int) ≤ (Hiss.len trail).toInt at this
           omega
-        simp only [show decide (Hiss.len trail > 0) = false from decide_eq_false hngt0,
-          Bool.false_eq_true, ↓reduceIte,
+        rw [if_neg hngt0]
+        simp only [Bool.false_eq_true, ↓reduceIte,
           show decide (Hiss.len trail >= 2) = false from decide_eq_false hnge2,
           Bool.not_false, bind, Except.bind, pure, Except.pure]
   · rw [dite_eq_right h]
@@ -857,8 +857,8 @@ theorem xsk_validate_umem_span_iff (umem_len : UInt64) (chunk_size : UInt32)
             addr.toNat + span_len.toNat ≤ umem_len.toNat ∧
             (0 < csz.toNat → addr.toNat % csz.toNat + span_len.toNat ≤ csz.toNat) :=
           ⟨hupos, hsp_mf, hsum, fun hp => absurd hp hc0⟩
-        simp only [show decide (csz > 0) = false from decide_eq_false hcsz,
-          Bool.false_eq_true, ↓reduceIte, pure, Except.pure, decide_eq_true htrue]
+        rw [if_neg hcsz]
+        simp only [pure, Except.pure, decide_eq_true htrue]
     · have hf_bool : ((span_len <= max_frame && addr <= umem_len) && span_len <= umem_len - addr) = false :=
         Bool.eq_false_iff.mpr h1
       have hfalse : ¬(0 < umem_len.toNat ∧ span_len.toNat ≤ max_frame.toNat ∧
@@ -926,9 +926,7 @@ theorem xsk_validate_fill_offset_iff (umem_len : UInt64) (chunk_size : UInt32) (
           ⟨hbase.1, hbase.2, fun _ => ⟨hrem0, hfit⟩⟩
         simp only [hok.1.1, hok.1.2, hok.2, beq_self_eq_true, decide_true, Bool.and_true,
           Bool.not_true, Bool.false_eq_true, ↓reduceIte, decide_eq_true htrue]
-      · have hf_b :
-            ((UInt64.ofNat (offset.toNat % csz.toNat) == 0) && (csz <= umem_len)) &&
-              (offset <= umem_len - csz) = false := Bool.eq_false_iff.mpr hok
+      · have hf_b := Bool.eq_false_iff.mpr hok
         have hfalse : ¬(0 < umem_len.toNat ∧ offset.toNat ≤ umem_len.toNat ∧
             (0 < csz.toNat → offset.toNat % csz.toNat = 0 ∧
               offset.toNat + csz.toNat ≤ umem_len.toNat)) := by
@@ -950,8 +948,8 @@ theorem xsk_validate_fill_offset_iff (umem_len : UInt64) (chunk_size : UInt32) (
           (0 < csz.toNat → offset.toNat % csz.toNat = 0 ∧
             offset.toNat + csz.toNat ≤ umem_len.toNat) :=
         ⟨hbase.1, hbase.2, fun hp => absurd hp hc0⟩
-      simp only [show decide (csz > 0) = false from decide_eq_false hcsz,
-        Bool.false_eq_true, ↓reduceIte, decide_eq_true htrue]
+      rw [if_neg hcsz]
+      simp only [decide_eq_true htrue]
   · have hnspan : ¬(
         0 < umem_len.toNat ∧
         (0 : UInt64).toNat ≤ (if csz > 0 && csz < 2048 then csz else 2048).toNat ∧
