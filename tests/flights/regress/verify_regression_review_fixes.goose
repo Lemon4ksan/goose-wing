@@ -29,7 +29,7 @@ struct ClientUserStageA {
 }
 
 fn wing_client::on_custom_slot(
-    stage:     ClientUserStageA&,
+    stage:     flight_verify_regression_review_fixes::ClientUserStageA&,
     slot_id:   u8,
     _ctx:      client::StageCtx&,
     _headers:  http::HeaderMap&,
@@ -48,7 +48,7 @@ struct ClientUserStageB {
 }
 
 fn wing_client::on_custom_slot(
-    stage:     ClientUserStageB&,
+    stage:     flight_verify_regression_review_fixes::ClientUserStageB&,
     slot_id:   u8,
     _ctx:      client::StageCtx&,
     _headers:  http::HeaderMap&,
@@ -66,7 +66,7 @@ struct ServerUserStageA {
 }
 
 fn wing_server::on_server_custom_slot(
-    stage:      ServerUserStageA&,
+    stage:      flight_verify_regression_review_fixes::ServerUserStageA&,
     slot_id:    u8,
     param_slot: u8,
     _cfg:       server::ServerPipelineConfig&,
@@ -86,7 +86,7 @@ struct ServerUserStageB {
 }
 
 fn wing_server::on_server_custom_slot(
-    stage:      ServerUserStageB&,
+    stage:      flight_verify_regression_review_fixes::ServerUserStageB&,
     slot_id:    u8,
     param_slot: u8,
     _cfg:       server::ServerPipelineConfig&,

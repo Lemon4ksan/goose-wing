@@ -14,11 +14,11 @@ Do not edit manually.
 - [spar/hpack.goose:57](../../spar/hpack.goose#L57) (`HpackDynTable`):
   count <= 128, head < 128, write_pos <= 4096, used_bytes <= current_max <=
   max_allowed <= 4096; count == 0 implies head, write_pos, and used_bytes are
-  all 0.
+  all 0. size_upd_pend implies min_pending <= max_allowed <= 4096.
 
 ## HPACK Encoder-Decoder Sync
 
-- [spar/hpack.goose:1025](../../spar/hpack.goose#L1025):
+- [spar/hpack.goose:1068](../../spar/hpack.goose#L1068):
   Dynamic table inserts happen strictly after all fields fit in `out`,
   preventing state drift on OutputFull.
 
@@ -35,7 +35,7 @@ Do not edit manually.
 - [spar/h1.goose:63](../../spar/h1.goose#L63) (`H1Conn`):
   Delivered QuillView slices borrow caller input.data and s.quill.entries; both
   expire on the next h1_step() call on the same H1Conn.
-- [spar/h2.goose:130](../../spar/h2.goose#L130) (`H2Conn`):
+- [spar/h2.goose:129](../../spar/h2.goose#L129) (`H2Conn`):
   `H2Conn` owns fixed-size stream slots, HPACK tables, `hdr_accum`, `quill`, and
   `scratch`. Delivered `QuillView` slices expire on the next `h2_step()` call on
   this connection.
@@ -48,13 +48,13 @@ Do not edit manually.
 
 ## RFC 7541 Section 4.4
 
-- [spar/hpack.goose:192](../../spar/hpack.goose#L192):
+- [spar/hpack.goose:209](../../spar/hpack.goose#L209):
   An entry larger than current_max empties the table instead of failing, keeping
   encoder and decoder indices aligned.
 
 ## RFC 9113 Section 6.9.1
 
-- [spar/h2.goose:616](../../spar/h2.goose#L616):
+- [spar/h2.goose:613](../../spar/h2.goose#L613):
   Flow control counts full DATA payload incl. padding.
 
 ## async-conn-close-gate

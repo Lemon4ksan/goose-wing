@@ -154,10 +154,19 @@ fn main() {
         write_stderr("\n");
         exit(2);
     }
-    let rc, found = dispatch_flight(target);
-    if !found {
+    // Copy argv slice to a local stack buffer so borrow checking proves it cannot alias
+    // global scratch buffers mutated inside flight runners.
+    var target_buf: u8[..128] = [];
+    guard target_buf.try_append(target) else {
         write_stderr("unknown flight: ");
         write_stderr(target);
+        write_stderr("\n");
+        exit(2);
+    }
+    let rc, found = dispatch_flight(target_buf);
+    if !found {
+        write_stderr("unknown flight: ");
+        write_stderr(target_buf);
         write_stderr("\n");
         exit(2);
     }

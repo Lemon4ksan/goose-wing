@@ -30,7 +30,7 @@ struct FailingDummyInner {
 }
 
 fn wing_wire::exchange(
-    inner: FailingDummyInner&,
+    inner: flight_regress_anti_cut_corners::FailingDummyInner&,
     _req:  const http::Request&,
     _res:  http::Response&,
 ) -> wire::StageVerdict {

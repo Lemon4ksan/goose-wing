@@ -303,11 +303,14 @@ struct OuterSecDto {
     nested:  InnerSecDto                           = InnerSecDto { .. },
 }
 
-fn wing_http::zeroize_if_secret(v: InnerSecDto&) {
+fn wing_http::zeroize_if_secret(v: flight_regress_http_h2_fp_uncut::InnerSecDto&) {
     http::zeroize_struct_secrets(v);
 }
 
-fn wing_http::encode_json_field_unredacted(v: const InnerSecDto&, out: u8[>..]&) {
+fn wing_http::encode_json_field_unredacted(
+    v:   const flight_regress_http_h2_fp_uncut::InnerSecDto&,
+    out: u8[>..]&,
+) {
     http::encode_json_struct_unredacted(v, out);
 }
 

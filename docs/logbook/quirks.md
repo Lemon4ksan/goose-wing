@@ -5,20 +5,13 @@ not edit manually.
 
 ## HPACK Static Table
 
-- [spar/hpack.goose:646](../../spar/hpack.goose#L646):
+- [spar/hpack.goose:666](../../spar/hpack.goose#L666):
   Indices 1..61 stay zero-copy in QuillView via QUILL_SRC_STATIC_BOTH; dynamic
   entries copy into scratch so later 01xxxxxx evictions cannot invalidate
   emitted slices.
 - [spar/quill.goose:62](../../spar/quill.goose#L62) (`HPACK_STATIC_NAMES`):
   index 0 is unused so RFC 7541 1-based indices map directly. Both quill.goose
   and hpack.goose share this single source of truth.
-
-## HPACK Trailer Decode
-
-- [spar/h2.goose:458](../../spar/h2.goose#L458):
-  spar/hpack.goose `hpack_decode_block` currently enforces mandatory
-  request/response pseudos; incoming trailer blocks stay synced through
-  `hpack_dec` and reset the stream cleanly until a trailer helper is added.
 
 ## Quill Scratch
 

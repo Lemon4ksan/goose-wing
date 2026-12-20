@@ -13,22 +13,22 @@ not edit manually.
 
 ## CONTINUATION Flood
 
-- [spar/h2.goose:579](../../spar/h2.goose#L579):
+- [spar/h2.goose:576](../../spar/h2.goose#L576):
   cap consecutive CONTINUATION frames per header block.
 
 ## CRIME/BREACH Compression Side Channel
 
-- [spar/hpack.goose:867](../../spar/hpack.goose#L867):
+- [spar/hpack.goose:893](../../spar/hpack.goose#L893):
   Disable Huffman on NeverIndexed fields.
 
 ## CVE-2019-9512 Ping Flood
 
-- [spar/h2.goose:744](../../spar/h2.goose#L744):
+- [spar/h2.goose:741](../../spar/h2.goose#L741):
   bounded PING ACK budget refilled by useful traffic.
 
 ## CVE-2023-44487 Rapid Reset
 
-- [spar/h2.goose:676](../../spar/h2.goose#L676):
+- [spar/h2.goose:673](../../spar/h2.goose#L673):
   sliding 1s cap on inbound RST_STREAM frames.
 
 ## Credential Remanence
@@ -50,13 +50,13 @@ not edit manually.
 
 ## Integer Shift Overflow / FIND-401
 
-- [spar/hpack.goose:304](../../spar/hpack.goose#L304):
+- [spar/hpack.goose:321](../../spar/hpack.goose#L321):
   Reject continuation bytes past shift 28 or payload > 0x0F at shift 28 before
   shifting or adding.
 
 ## RFC 7541 Section 5.2 EOS & Padding
 
-- [spar/hpack.goose:393](../../spar/hpack.goose#L393):
+- [spar/hpack.goose:410](../../spar/hpack.goose#L410):
   Final state must accept EOS-prefix padding and last symbol must finish in the
   final byte (strictly <= 7 padding bits).
 
