@@ -727,7 +727,8 @@ private theorem dec_go_guards_and_sig_digits (bs : List UInt8) (max_digits : Int
           by_cases hov_cond :
               (digits + 1 == max_digits) &&
                 ((num > max_div10) || ((num == max_div10) && ((Hiss.cast (b - 48) : UInt64) > max_last)))
-          · simp [hov_cond] at hok
+          · simp only [hov_cond, ↓reduceIte] at hok
+            cases hok
           · simp only [hov_cond, Bool.false_eq_true, ↓reduceIte] at hok
             obtain ⟨hmem, hsig⟩ := ih ((num * 10) + (Hiss.cast (b - 48) : UInt64)) (digits + 1)
               (by omega) (by omega) hok

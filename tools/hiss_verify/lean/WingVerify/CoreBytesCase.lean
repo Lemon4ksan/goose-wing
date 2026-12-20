@@ -1016,7 +1016,6 @@ theorem starts_with_fold_eq_slice (s pfx : Array UInt8)
     simp [hpt]
   simp only [hge, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hsl,
     bind, Except.bind, pure, Except.pure]
-  cases eq_ascii_fold (s.extract 0 pfx.size) pfx <;> rfl
 
 theorem starts_with_fold_self (s : Array UInt8) (hs : s.size < 2 ^ 63) :
     starts_with_fold s s = .ok true := by
@@ -1026,8 +1025,10 @@ theorem starts_with_fold_self (s : Array UInt8) (hs : s.size < 2 ^ 63) :
 
 theorem starts_with_fold_empty (s : Array UInt8) (hs : s.size < 2 ^ 63) :
     starts_with_fold s #[] = .ok true := by
-  rw [starts_with_fold_eq_slice s #[] hs (by omega) (Nat.zero_le _)]
-  have he : s.extract 0 0 = #[] := by apply Array.ext'; simp
+  rw [starts_with_fold_eq_slice s #[] hs
+    (by show (#[] : Array UInt8).size < 2 ^ 63; decide)
+    (by show (#[] : Array UInt8).size ≤ s.size; exact Nat.zero_le _)]
+  have he : s.extract 0 (#[] : Array UInt8).size = #[] := by apply Array.ext'; simp
   rw [he, eq_ascii_fold_refl]
 
 theorem ends_with_fold_too_short (s sfx : Array UInt8)
@@ -1064,7 +1065,6 @@ theorem ends_with_fold_eq_slice (s sfx : Array UInt8)
     rw [ha_eq, hb_eq]
   simp only [hge, hg1, hg2, decide_true, Bool.and_true, Bool.not_true, Bool.false_eq_true,
     ↓reduceIte, hsl, bind, Except.bind, pure, Except.pure]
-  cases eq_ascii_fold (s.extract (s.size - sfx.size) s.size) sfx <;> rfl
 
 theorem ends_with_fold_self (s : Array UInt8) (hs : s.size < 2 ^ 63) :
     ends_with_fold s s = .ok true := by
@@ -1074,7 +1074,10 @@ theorem ends_with_fold_self (s : Array UInt8) (hs : s.size < 2 ^ 63) :
 
 theorem ends_with_fold_empty (s : Array UInt8) (hs : s.size < 2 ^ 63) :
     ends_with_fold s #[] = .ok true := by
-  rw [ends_with_fold_eq_slice s #[] hs (by omega) (Nat.zero_le _), Nat.sub_zero]
+  rw [ends_with_fold_eq_slice s #[] hs
+    (by show (#[] : Array UInt8).size < 2 ^ 63; decide)
+    (by show (#[] : Array UInt8).size ≤ s.size; exact Nat.zero_le _),
+    show (#[] : Array UInt8).size = 0 from rfl, Nat.sub_zero]
   have he : s.extract s.size s.size = #[] := by apply Array.ext'; simp
   rw [he, eq_ascii_fold_refl]
 
@@ -1107,7 +1110,7 @@ theorem index_of_fold_self (s : Array UInt8) (hs : s.size < 2 ^ 63) :
     index_of_fold s s = .ok 0 := by
   by_cases h0 : s.size = 0
   · have he : s = #[] := Array.ext' (List.eq_nil_of_length_eq_zero (by simpa using h0))
-    rw [he]; exact index_of_fold_empty_needle #[] (by omega)
+    rw [he]; exact index_of_fold_empty_needle #[] (by decide)
   · unfold index_of_fold
     have hst : (Hiss.len s).toInt = (s.size : Int) := int64_toInt_ofNat_lt hs
     have hle : Hiss.len s <= Hiss.len s := Int64.le_iff_toInt_le.mpr (by omega)

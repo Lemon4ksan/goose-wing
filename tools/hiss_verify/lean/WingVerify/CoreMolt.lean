@@ -259,15 +259,20 @@ theorem molt_cancel_op_bit_spec (m : MoltSlot) (bit : UInt8) :
   by_cases h : (((bit != 0) && ((m.ops_mask &&& bit) != 0)) && ((m.cancel_mask &&& bit) == 0)) = true
   · simp only [h, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq] at h
-    exact ⟨⟨fun _ => ⟨h.1.1, h.1.2, h.2⟩, fun _ => rfl⟩, fun _ => rfl, fun hf => by cases hf⟩
+    refine ⟨⟨fun _ => ⟨h.1.1, h.1.2, h.2⟩, fun _ => trivial⟩, fun _ => trivial, ?_⟩
+    intro hf; cases hf
   · have hf : (((bit != 0) && ((m.ops_mask &&& bit) != 0)) && ((m.cancel_mask &&& bit) == 0)) = false :=
       Bool.eq_false_iff.mpr h
     simp only [hf, Bool.not_false, ↓reduceIte]
-    refine ⟨⟨fun hc => by cases hc, ?_⟩, fun ht => by cases ht, fun _ => rfl⟩
-    rintro ⟨h1, h2, h3⟩
-    apply h
-    simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq]
-    exact ⟨⟨h1, h2⟩, h3⟩
+    refine ⟨?_, ?_, ?_⟩
+    · constructor
+      · intro hc; cases hc
+      · rintro ⟨h1, h2, h3⟩
+        apply h
+        simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq]
+        exact ⟨⟨h1, h2⟩, h3⟩
+    · intro ht; cases ht
+    · intro _; trivial
 
 theorem molt_reclaim_rejects_leaves_unchanged (m : MoltSlot) :
     (molt_reclaim m).1 = false → (molt_reclaim m).2 = m := by
