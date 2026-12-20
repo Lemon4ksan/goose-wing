@@ -49,8 +49,6 @@ struct SignatureParams {
     sf_types:           SigSfDecl[..8] = [],
 }
 
-// ---- Helper Functions & Port Inspection -----------------------------------
-
 // ---- Signature Base Generation (RFC 9421 Section 2.5) --------------------
 
 fn build_signature_base<B>(

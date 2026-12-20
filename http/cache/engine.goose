@@ -43,7 +43,6 @@ struct CacheOptions {
     target_name:           u8[..48] = [],
 }
 
-// Constructs CacheOptions with RFC 9111 baseline defaults.
 // ---- cached entry model ----------------------------------------------------
 
 // Cached HTTP representation including headers, body, Vary invariants, and intrusive LRU pointers.

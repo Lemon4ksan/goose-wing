@@ -13,8 +13,6 @@ namespace core = wing_core;
 namespace http_internal = wing_http_internal;
 namespace rfc = wing_rfc;
 
-// ---- canonical locations and media type ------------------------------------
-
 // ---- error codes -----------------------------------------------------------
 
 const SEC_TXT_OK:                    i32 = 0;
@@ -46,15 +44,10 @@ struct SecurityTxt {
     status:              i32            = 0,
 }
 
-// Constructs a zero-initialized SecurityTxt structure.
 // Returns whether the request URI path matches the RFC 9116 security.txt location.
 fn is_security_txt_path(path: const u8[:]) -> bool {
     return path == rfc::SECURITY_TXT_WELL_KNOWN_PATH || path == rfc::SECURITY_TXT_LEGACY_PATH;
 }
-
-// ---- line classification helper --------------------------------------------
-
-// ---- line field parser helpers ---------------------------------------------
 
 // ---- parser implementation -------------------------------------------------
 
