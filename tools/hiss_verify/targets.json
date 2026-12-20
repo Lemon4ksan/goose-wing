@@ -1413,10 +1413,10 @@
       "source_file": "http/cache/freshness.goose",
       "entry_fns": [
         "new_cache_timestamps",
-        "with_monotonic",
-        "compute_apparent_age"
+        "with_monotonic"
       ],
       "hiss_flags": [],
+      "notes": "compute_apparent_age was fixed in 36fe5f0b to call core::sub_sat_i64; hiss 0.3.1 skips functions calling core::sub_sat_i64 through import core; (same as compute_response_delay and compute_resident_time). Saturation is proved in WingVerify.CoreArithmetic.sub_sat_i64_no_overflow.",
       "theorems": [
         {
           "name": "WingVerify.QuicHttpSec.new_cache_timestamps_spec",
@@ -1434,33 +1434,6 @@
           "kind": "guard",
           "key": "preserves_wall_clock",
           "summary": "sets has_monotonic = true while preserving wall-clock fields",
-          "rfc_ref": "RFC 9111 Section 4.2.3"
-        },
-        {
-          "name": "WingVerify.QuicHttpSec.compute_apparent_age_nonneg",
-          "file": "http/cache/freshness.goose",
-          "fn": "compute_apparent_age",
-          "kind": "bounds",
-          "key": "non_negative",
-          "summary": "apparent age is always >= 0",
-          "rfc_ref": "RFC 9111 Section 4.2.3"
-        },
-        {
-          "name": "WingVerify.QuicHttpSec.compute_apparent_age_exact_no_overflow",
-          "file": "http/cache/freshness.goose",
-          "fn": "compute_apparent_age",
-          "kind": "overflow",
-          "key": "exact_no_overflow",
-          "summary": "equals max(0, resp - date) when subtraction does not overflow i64",
-          "rfc_ref": "RFC 9111 Section 4.2.3"
-        },
-        {
-          "name": "WingVerify.QuicHttpSec.compute_apparent_age_overflow_bug",
-          "file": "http/cache/freshness.goose",
-          "fn": "compute_apparent_age",
-          "kind": "overflow",
-          "key": "real_bug_witness_i64_sub",
-          "summary": "BUG WITNESS: I64_MAX - (-1) wraps negative and clamps to 0 instead of saturating",
           "rfc_ref": "RFC 9111 Section 4.2.3"
         }
       ]
@@ -1956,13 +1929,22 @@
       ]
     }
   ],
-  "known_bugs": [
+  "known_bugs": [],
+  "fixed_bugs": [
     {
       "file": "http/cache/freshness.goose",
-      "line": 100,
+      "line": 101,
       "fn": "compute_apparent_age",
-      "theorem": "WingVerify.QuicHttpSec.compute_apparent_age_overflow_bug",
-      "summary": "Uses raw signed subtraction response_sec - date_sec instead of core::sub_sat_i64; wraps negative and clamps to 0 on release builds (e.g. Int64.maxValue - (-1) -> 0) and aborts on debug builds."
+      "fixed_in": "36fe5f0b",
+      "former_theorem": "WingVerify.QuicHttpSec.compute_apparent_age_overflow_bug",
+      "summary": "Fixed by replacing raw response_sec - date_sec with core::sub_sat_i64 (and freshness remaining subtraction at line 228). hiss 0.3.1 skips functions calling core::sub_sat_i64 through import core;; core::sub_sat_i64 saturation is proved in WingVerify.CoreArithmetic.sub_sat_i64_no_overflow."
+    },
+    {
+      "file": "http/cache/internal.goose",
+      "line": 740,
+      "fn": "compute_expires_lifetime, compute_last_modified_heuristic, evaluate_stale_allowance, evaluate_stale_if_error",
+      "fixed_in": "57f91940",
+      "summary": "Fixed signed i64 overflow sites in compute_expires_lifetime (:740), compute_last_modified_heuristic (:765, :768), evaluate_stale_allowance (:785), and evaluate_stale_if_error (:815) using core::sub_sat_i64 and core::mul_sat_i64."
     }
   ]
 }

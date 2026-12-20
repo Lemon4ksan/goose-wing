@@ -253,9 +253,9 @@ persona. Calling `set_akamai` binds the HTTP/2 fingerprint and updates
 
 ### Cross-file internal helpers (`wing_fingerprint_internal`)
 
-These functions belong to `namespace wing_fingerprint_internal;` and are
-listed here only as the cross-file contract consumed by `ja4.goose`,
-`akamai.goose`, and `p0f.goose`. Single-file helpers stay private.
+These functions belong to `namespace wing_fingerprint_internal;` and are listed
+here only as the cross-file contract consumed by `ja4.goose`, `akamai.goose`,
+and `p0f.goose`. Single-file helpers stay private.
 
 | Function | File | Role |
 | --- | --- | --- |
@@ -287,7 +287,7 @@ listed here only as the cross-file contract consumed by `ja4.goose`,
 | `append_p0f_options` | `fingerprint/p0f_internal.goose` | Append comma-separated TCP option names |
 | `append_p0f_window` | `fingerprint/p0f_internal.goose` | Append `wsize,scale` p0f field |
 | `append_p0f_quirks` | `fingerprint/p0f_internal.goose` | Append comma-separated quirk tokens |
-| `parse_p0f_colons` | `fingerprint/p0f_internal.goose` | Locate 7 colon delimiters in raw string |
+| `parse_p0f_colons` | `fingerprint/p0f_internal.goose` | Find 7 colon delimiters in raw string |
 | `parse_p0f_window` | `fingerprint/p0f_internal.goose` | Parse `wsize,scale` field into signature |
 | `parse_p0f_options_field` | `fingerprint/p0f_internal.goose` | Parse TCP option layout field |
 | `parse_p0f_quirks_field` | `fingerprint/p0f_internal.goose` | Parse comma-separated quirks field |

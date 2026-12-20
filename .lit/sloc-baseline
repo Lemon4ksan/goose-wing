@@ -1,30 +1,30 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 460 233611 162673 1965084 17437 -1 0
-DIR . 8 504 509 2682 48 0
+TOTAL 465 234186 163035 1969367 18031 -1 0
+DIR . 8 505 510 2687 48 0
 DIR auth 24 8259 6511 68209 779 0
 DIR cli 6 2974 2319 23879 124 0
-DIR client 30 19892 12930 155581 698 0
+DIR client 30 19754 12829 154345 685 0
 DIR cookie 8 4064 2807 32447 406 0
-DIR core 75 27206 16829 324689 2463 0
+DIR core 79 27777 17187 328894 2637 0
 DIR dns 6 1676 1269 12969 246 0
-DIR fingerprint 8 2435 1558 18050 258 0
-DIR grpc 11 8449 6081 66459 538 0
-DIR h1 5 2094 1666 17273 269 0
-DIR http 56 22729 17768 183385 2580 0
+DIR fingerprint 8 2435 1558 18050 353 0
+DIR grpc 11 8448 6080 66453 538 0
+DIR h1 5 2094 1666 17273 332 0
+DIR http 57 22873 17875 184708 2613 0
 DIR http2 9 5952 4214 45324 458 0
 DIR http3 10 8176 5615 61932 513 0
 DIR net 42 20372 14828 165459 1510 0
 DIR proxy 7 8168 5260 60555 302 0
 DIR quic 21 18779 12242 144994 1131 0
 DIR realtime 10 6172 4425 48240 605 0
-DIR rfc 11 2576 1533 25583 308 0
+DIR rfc 11 2576 1533 25583 426 0
 DIR security 14 5615 4161 46001 466 0
-DIR server 37 26043 16692 204261 1289 0
+DIR server 37 26041 16690 204251 1289 0
 DIR tls 51 27463 20749 226836 2058 0
-DIR wire 11 4013 2707 30276 388 0
+DIR wire 11 4013 2707 30278 512 0
 FILE core.goose 13 13 61 3 100 -1 0
 FILE rfc.goose 15 15 69 4 100 -1 0
-FILE wing.goose 373 378 2033 18 101 -1 0
+FILE wing.goose 374 379 2038 18 101 -1 0
 FILE wing_auth.goose 24 24 112 5 100 -1 0
 FILE wing_dns.goose 11 11 49 4 100 -1 0
 FILE wing_h1.goose 25 25 155 6 100 -1 0
@@ -62,7 +62,7 @@ FILE cli/server.goose 138 107 1053 3 78 -1 0
 FILE cli/term.goose 481 378 3728 19 79 -1 0
 FILE client/acme.goose 545 394 4239 42 72 -1 0
 FILE client/client.goose 1182 660 9579 110 56 -1 0
-FILE client/contract.goose 268 150 2203 26 56 -1 0
+FILE client/contract.goose 237 134 1971 23 57 -1 0
 FILE client/interceptor.goose 328 175 2149 16 53 -1 0
 FILE client/internal.goose 453 266 3295 21 59 -1 0
 FILE client/live_realtime.goose 788 602 6502 38 76 -1 0
@@ -70,8 +70,8 @@ FILE client/policy.goose 67 42 451 10 63 -1 0
 FILE client/redirect.goose 290 133 1603 34 46 -1 0
 FILE client/replay_guard.goose 25 16 136 9 64 -1 0
 FILE client/response_stream.goose 124 96 892 9 77 -1 0
-FILE client/stream.goose 447 280 3344 51 63 -1 0
-FILE client/stream_facade_internal.goose 674 479 5342 28 71 -1 0
+FILE client/stream.goose 392 233 2796 46 59 -1 0
+FILE client/stream_facade_internal.goose 635 454 5005 28 71 -1 0
 FILE client/telemetry.goose 81 58 634 11 72 -1 0
 FILE cookie/canonical.goose 419 292 3278 49 70 -1 0
 FILE cookie/constants.goose 84 44 471 27 52 -1 0
@@ -98,42 +98,43 @@ FILE dns/dot.goose 122 96 1031 25 79 -1 0
 FILE dns/internal.goose 1075 868 8296 136 81 -1 0
 FILE dns/svcb.goose 47 30 334 18 64 -1 0
 FILE dns/wire.goose 211 131 1680 44 62 -1 0
-FILE fingerprint/akamai.goose 285 178 2028 47 62 -1 0
-FILE fingerprint/akamai_internal.goose 333 276 2632 30 83 -1 0
-FILE fingerprint/internal.goose 369 296 2801 14 80 -1 0
-FILE fingerprint/ja4.goose 98 49 693 14 50 -1 0
-FILE fingerprint/p0f.goose 284 163 2114 28 57 -1 0
-FILE fingerprint/p0f_internal.goose 303 259 2476 39 85 -1 0
-FILE fingerprint/profile.goose 568 310 4276 53 55 -1 0
-FILE fingerprint/types.goose 195 27 1030 33 14 -1 0
-FILE grpc/client.goose 1382 993 10529 37 72 -1 0
+FILE fingerprint/akamai.goose 285 178 2028 57 62 -1 0
+FILE fingerprint/akamai_internal.goose 333 276 2632 42 83 -1 0
+FILE fingerprint/internal.goose 369 296 2801 26 80 -1 0
+FILE fingerprint/ja4.goose 98 49 693 24 50 -1 0
+FILE fingerprint/p0f.goose 284 163 2114 39 57 -1 0
+FILE fingerprint/p0f_internal.goose 303 259 2476 52 85 -1 0
+FILE fingerprint/profile.goose 568 310 4276 66 55 -1 0
+FILE fingerprint/types.goose 195 27 1030 47 14 -1 0
+FILE grpc/client.goose 1383 994 10533 37 72 -1 0
 FILE grpc/connect.goose 162 119 1223 28 73 -1 0
 FILE grpc/connect_internal.goose 532 387 4040 54 73 -1 0
 FILE grpc/constants.goose 97 43 622 16 44 -1 0
 FILE grpc/framing.goose 460 396 3878 78 86 -1 0
 FILE grpc/health.goose 221 178 1575 27 81 -1 0
-FILE grpc/internal.goose 685 557 5351 74 81 -1 0
+FILE grpc/internal.goose 670 543 5225 73 81 -1 0
 FILE grpc/server.goose 1768 1100 13249 84 62 -1 0
-FILE grpc/server_dispatch_internal.goose 2210 1586 18549 71 72 -1 0
+FILE grpc/server_dispatch_internal.goose 2223 1598 18665 72 72 -1 0
 FILE grpc/server_internal.goose 675 497 5370 21 74 -1 0
 FILE grpc/status.goose 257 225 2073 48 88 -1 0
-FILE h1/client.goose 411 316 3397 51 77 -1 0
-FILE h1/pipeline.goose 290 167 1831 18 58 -1 0
-FILE h1/router.goose 291 227 2254 26 78 -1 0
-FILE h1/transport.goose 143 126 1417 23 88 -1 0
-FILE h1/wire.goose 959 830 8374 151 87 -1 0
+FILE h1/client.goose 411 316 3397 63 77 -1 0
+FILE h1/pipeline.goose 290 167 1831 30 58 -1 0
+FILE h1/router.goose 291 227 2254 39 78 -1 0
+FILE h1/transport.goose 143 126 1417 35 88 -1 0
+FILE h1/wire.goose 959 830 8374 165 87 -1 0
 FILE http/altsvc.goose 180 133 1367 34 74 -1 0
 FILE http/bhttp.goose 232 212 2247 64 91 -1 0
 FILE http/bind.goose 759 532 6201 31 70 -1 0
 FILE http/client_cert.goose 66 62 461 29 94 -1 0
 FILE http/codec_internal.goose 1192 952 9817 98 80 -1 0
 FILE http/compression_dict.goose 538 380 4420 66 71 -1 0
+FILE http/contract.goose 35 20 298 21 57 -1 0
 FILE http/digest_fields.goose 317 244 2683 43 77 -1 0
 FILE http/dto.goose 26 10 147 12 38 -1 0
 FILE http/early_hints.goose 154 147 1327 39 95 -1 0
 FILE http/ext_internal.goose 517 494 4310 62 96 -1 0
 FILE http/forwarded.goose 113 107 896 22 95 -1 0
-FILE http/headers.goose 2074 1402 16455 152 68 -1 0
+FILE http/headers.goose 2088 1416 16581 157 68 -1 0
 FILE http/hsts.goose 204 144 1674 39 71 -1 0
 FILE http/hsts_nvs_internal.goose 613 534 4976 65 87 -1 0
 FILE http/incremental.goose 51 45 429 20 88 -1 0
@@ -254,17 +255,17 @@ FILE realtime/ws_deflate.goose 323 227 2388 31 70 -1 0
 FILE realtime/ws_handshake.goose 348 250 2703 49 72 -1 0
 FILE realtime/ws_live.goose 657 538 5491 49 82 -1 0
 FILE realtime/ws_pmd_internal.goose 790 566 6141 41 72 -1 0
-FILE rfc/dafsa.goose 19 15 148 13 79 -1 0
-FILE rfc/dns.goose 27 27 193 34 100 -1 0
-FILE rfc/grpc.goose 29 29 271 14 100 -1 0
-FILE rfc/h2.goose 100 74 656 16 74 -1 0
-FILE rfc/h3_quic.goose 395 354 3215 51 90 -1 0
-FILE rfc/http.goose 606 393 4741 52 65 -1 0
-FILE rfc/huffman.goose 257 221 2005 47 86 -1 0
-FILE rfc/huffman_tables_internal.goose 586 14 9396 8 2 -1 0
-FILE rfc/psl.goose 76 55 510 16 72 -1 0
-FILE rfc/tls.goose 412 305 3586 41 74 -1 0
-FILE rfc/ws.goose 69 46 862 16 67 -1 0
+FILE rfc/dafsa.goose 19 15 148 21 79 -1 0
+FILE rfc/dns.goose 27 27 193 45 100 -1 0
+FILE rfc/grpc.goose 29 29 271 25 100 -1 0
+FILE rfc/h2.goose 100 74 656 28 74 -1 0
+FILE rfc/h3_quic.goose 395 354 3215 64 90 -1 0
+FILE rfc/http.goose 606 393 4741 64 65 -1 0
+FILE rfc/huffman.goose 257 221 2005 59 86 -1 0
+FILE rfc/huffman_tables_internal.goose 586 14 9396 17 2 -1 0
+FILE rfc/psl.goose 76 55 510 25 72 -1 0
+FILE rfc/tls.goose 412 305 3586 52 74 -1 0
+FILE rfc/ws.goose 69 46 862 26 67 -1 0
 FILE security/cors.goose 251 174 1769 23 69 -1 0
 FILE security/cross_origin_isolation.goose 193 147 1507 37 76 -1 0
 FILE security/crypto_internal.goose 361 298 3120 28 83 -1 0
@@ -279,7 +280,7 @@ FILE security/privacypass_internal.goose 754 687 7226 78 91 -1 0
 FILE security/rate_limit_internal.goose 753 520 5661 12 69 -1 0
 FILE security/rate_limiter.goose 413 195 2851 23 47 -1 0
 FILE security/ssrf.goose 247 184 1882 21 74 -1 0
-FILE server/app.goose 418 234 3429 22 56 -1 0
+FILE server/app.goose 417 233 3424 22 56 -1 0
 FILE server/async_reactor.goose 184 98 1396 12 53 -1 0
 FILE server/cache.goose 129 68 1017 11 53 -1 0
 FILE server/cork.goose 206 180 1746 30 87 -1 0
@@ -309,7 +310,7 @@ FILE server/router_internal.goose 721 569 6290 39 79 -1 0
 FILE server/router_l0_internal.goose 387 246 2929 22 64 -1 0
 FILE server/server.goose 1770 1099 13538 85 62 -1 0
 FILE server/server_fast_l0_internal.goose 694 418 4676 41 60 -1 0
-FILE server/server_h1_internal.goose 891 517 6348 36 58 -1 0
+FILE server/server_h1_internal.goose 890 516 6343 36 58 -1 0
 FILE server/server_transport_internal.goose 1597 1049 11779 35 66 -1 0
 FILE server/sni.goose 639 437 4907 31 68 -1 0
 FILE server/soa_timer.goose 155 104 1539 18 67 -1 0
@@ -367,17 +368,17 @@ FILE tls/types.goose 772 212 4742 21 27 -1 0
 FILE tls/x509.goose 286 237 2302 32 83 -1 0
 FILE tls/x509_chain_internal.goose 661 411 5195 24 62 -1 0
 FILE tls/x509_san.goose 266 246 2311 60 92 -1 0
-FILE wire/budget.goose 148 88 881 12 59 -1 0
-FILE wire/compose.goose 80 41 605 15 51 -1 0
-FILE wire/h1.goose 434 259 3105 40 60 -1 0
-FILE wire/h1_exchange.goose 1116 847 9090 87 76 -1 0
-FILE wire/h1_stream_transport.goose 410 312 3298 10 76 -1 0
-FILE wire/h2.goose 343 246 2495 47 72 -1 0
-FILE wire/h3.goose 272 168 1884 21 62 -1 0
-FILE wire/hpack.goose 608 392 4752 86 64 -1 0
-FILE wire/pipeline.goose 350 221 2389 32 63 -1 0
-FILE wire/service.goose 234 127 1698 32 54 -1 0
-FILE wire/types.goose 18 6 79 6 33 -1 0
+FILE wire/budget.goose 148 88 881 24 59 -1 0
+FILE wire/compose.goose 80 41 605 27 51 -1 0
+FILE wire/h1.goose 434 259 3105 52 60 -1 0
+FILE wire/h1_exchange.goose 1116 847 9092 98 76 -1 0
+FILE wire/h1_stream_transport.goose 410 312 3298 19 76 -1 0
+FILE wire/h2.goose 343 246 2495 58 72 -1 0
+FILE wire/h3.goose 272 168 1884 32 62 -1 0
+FILE wire/hpack.goose 608 392 4752 98 64 -1 0
+FILE wire/pipeline.goose 350 221 2389 44 63 -1 0
+FILE wire/service.goose 234 127 1698 44 54 -1 0
+FILE wire/types.goose 18 6 79 16 33 -1 0
 FILE client/session/dns_dial_internal.goose 1460 911 11394 10 62 -1 0
 FILE client/session/exec.goose 198 131 1523 8 66 -1 0
 FILE client/session/h1_h2_internal.goose 2908 2022 22503 87 70 -1 0
@@ -389,12 +390,12 @@ FILE client/session/hop_dispatch_internal.goose 682 413 5281 4 61 -1 0
 FILE client/session/mock.goose 31 19 271 4 61 -1 0
 FILE client/session/pipeline_internal.goose 775 355 5008 5 46 -1 0
 FILE client/session/realtime_internal.goose 1513 1078 12411 8 71 -1 0
-FILE client/session/response_stream_internal.goose 2257 1611 19037 30 71 -1 0
+FILE client/session/response_stream_internal.goose 2258 1612 19044 30 71 -1 0
 FILE client/session/ssrf.goose 37 31 249 3 84 -1 0
 FILE client/session/stage_bricks_internal.goose 619 318 4342 18 51 -1 0
 FILE client/session/stages.goose 156 80 1072 20 51 -1 0
 FILE client/session/tls_hop_internal.goose 605 367 4827 18 61 -1 0
-FILE client/session/verbs.goose 473 304 4051 22 64 -1 0
+FILE client/session/verbs.goose 459 290 3925 17 63 -1 0
 FILE core/bytes/case.goose 156 110 2125 25 71 -1 0
 FILE core/bytes/format.goose 154 132 1636 14 86 -1 0
 FILE core/bytes/json.goose 314 293 2830 81 93 -1 0
@@ -427,6 +428,8 @@ FILE core/crypto/sha.goose 225 176 1972 12 78 -1 0
 FILE core/crypto/x25519.goose 38 39 416 9 103 -1 0
 FILE core/io/cork.goose 134 111 1157 17 83 -1 0
 FILE core/io/cursor.goose 255 220 2299 140 86 -1 0
+FILE core/io/molt.goose 125 92 948 52 74 -1 0
+FILE core/io/nest.goose 213 149 1759 53 70 -1 0
 FILE core/io/page_mem.goose 105 61 772 14 58 -1 0
 FILE core/io/page_ring.goose 152 115 1218 20 76 -1 0
 FILE core/io/pipe.goose 168 128 1218 28 76 -1 0
@@ -442,10 +445,12 @@ FILE core/math/ct.goose 73 58 763 20 79 -1 0
 FILE core/math/flat_index.goose 307 199 2183 27 65 -1 0
 FILE core/math/hash.goose 82 63 770 7 77 -1 0
 FILE core/math/random.goose 50 40 360 7 80 -1 0
+FILE core/time/airbrake.goose 94 50 619 40 53 -1 0
 FILE core/time/calendar.goose 114 80 857 7 70 -1 0
 FILE core/time/clock.goose 72 55 506 12 76 -1 0
 FILE core/time/duration.goose 127 130 1088 16 102 -1 0
 FILE core/time/format.goose 338 320 3476 48 95 -1 0
+FILE core/time/gcra.goose 139 67 879 29 48 -1 0
 FILE core/time/sim.goose 80 58 479 18 73 -1 0
 FILE core/time/tick_timer.goose 50 42 406 7 84 -1 0
 FILE core/time/time.goose 203 146 1812 21 72 -1 0
@@ -462,11 +467,11 @@ FILE core/url/types.goose 302 234 2672 39 77 -1 0
 FILE http/cache/cache_control.goose 240 170 1754 54 71 -1 0
 FILE http/cache/cache_groups.goose 106 110 876 36 104 -1 0
 FILE http/cache/engine.goose 615 346 4306 49 56 -1 0
-FILE http/cache/freshness.goose 179 107 1267 35 60 -1 0
-FILE http/cache/internal.goose 790 683 6636 58 86 -1 0
+FILE http/cache/freshness.goose 178 106 1272 37 60 -1 0
+FILE http/cache/internal.goose 790 683 6659 58 86 -1 0
 FILE http/cache/store_internal.goose 800 526 6093 18 66 -1 0
 FILE http/cache/validators.goose 179 150 1365 39 84 -1 0
-FILE http/headers/chunked.goose 236 198 1617 57 84 -1 0
+FILE http/headers/chunked.goose 332 272 2488 62 82 -1 0
 FILE http/headers/chunked_fsm.goose 486 347 3143 52 71 -1 0
 FILE http/headers/internal.goose 762 546 5813 46 72 -1 0
 FILE http/headers/lexical.goose 458 371 3845 47 81 -1 0
@@ -482,61 +487,61 @@ FILE net/driver/rio_hs_internal.goose 467 406 3524 14 87 -1 0
 FILE net/driver/smartnic.goose 178 79 1169 9 44 -1 0
 FILE net/driver/types.goose 88 39 477 14 44 -1 0
 FILE net/driver/uring.goose 422 309 3264 48 73 -1 0
-SCOPE L0_Plaintext_GET bench 55344 38697 14762 3 816988128
-SCOPE L0_Plaintext_GET_Memoized bench 52786 37168 10917 2 576264762
-SCOPE L0_Plaintext_GET::http1.framing stage 26742 20475 1234 0 32999628
-SCOPE L0_Plaintext_GET::http1.l0_turn stage 48773 34461 8081 2 394134613
-SCOPE Dynamic_Route_JSON_Serialize bench 50604 35995 153700 30 7777834800
-SCOPE Dynamic_Route_JSON_Serialize::http1.req_line stage 1029 806 851 8 875679
-SCOPE Dynamic_Route_JSON_Serialize::http1.headers stage 5736 4077 24838 43 142470768
-SCOPE Dynamic_Route_JSON_Serialize::http1.host_val stage 750 545 969 13 726750
-SCOPE Full_Pipeline_Auth_Cache_Hit bench 54388 38622 181115 33 9850482620
-SCOPE Full_Pipeline_Auth_Cache_Miss bench 54388 38622 183168 34 9962141184
-SCOPE Full_Pipeline_Gzip_Compress bench 59624 41621 160473 27 9568042152
-SCOPE Full_Pipeline_Gzip_Compress::stage.compress stage 11443 7535 7961 7 91097723
-SCOPE HTTP1_Pipelined_16x bench 52786 37168 185169 35 9774330834
-SCOPE HTTP1_Pipelined_16x_Memoized bench 52786 37168 19365 4 1022200890
-SCOPE Deflate_L1_4K bench 2752 1643 21295 77 58603840
-SCOPE Deflate_L6_4K bench 2752 1643 145042 527 399155584
-SCOPE Inflate_4K bench 2752 1643 97536 354 268419072
-SCOPE Zstd_Compress_4K bench 3882 2481 67983 175 263910006
-SCOPE Zstd_Decompress_4K bench 3882 2481 10240 26 39751680
-SCOPE Brotli_Compress_4K bench 2900 2072 73957 255 214475300
-SCOPE Brotli_Decompress_4K bench 2900 2072 72903 251 211418700
-SCOPE SPSC_Ring_PushPop bench 67 40 87 13 5829
-SCOPE Header_MPH_Dispatch bench 2906 1984 401 1 1165306
-SCOPE SoA_Deadline_Sweep_1K bench 155 104 52449 3384 8129595
-SCOPE Bytes_Equal_Short_8x bench 671 552 210 3 140910
-SCOPE Bytes_Trim_Byteset bench 744 612 476 6 354144
-SCOPE Bytes_ASCII_Lower_64B bench 156 110 289 19 45084
-SCOPE Bytes_Find_SIMD_HitMiss bench 671 552 3156 47 2117676
-SCOPE URL_Parse_Full bench 1775 1349 12398 70 22006450
-SCOPE URL_Parse_View bench 1454 1061 5456 38 7933024
-SCOPE IDNA_Punycode_Encode_Domain bench 439 404 9152 208 4017728
-SCOPE IP_Parse_Compress_IPv6_CIDR bench 594 543 7479 126 4442526
-SCOPE AEAD_AES128_GCM_Seal_1K bench 354 185 65720 1856 23264880
-SCOPE AEAD_AES256_GCM_Seal_1K bench 354 185 67647 1911 23947038
-SCOPE AEAD_ChaCha20_Poly1305_Seal_1K bench 240 177 64645 2694 15514800
-SCOPE H1_Wire_Parse_Request_View bench 959 830 12255 128 11752545
-SCOPE H1_Wire_Decode_Chunked bench 959 830 2586 27 2479974
-SCOPE H1_Wire_Serialize_Response bench 959 830 1526 16 1463434
-SCOPE H1_Parse_Request_Headers bench 2948 2067 93122 316 274523656
-SCOPE HeaderMap_Append_Set bench 2560 1732 70838 277 181345280
-SCOPE HeaderMap_Lookup_Hit bench 2144 1438 2492 12 5342848
-SCOPE HeaderBloomFilter_FastMiss bench 2836 1948 769 3 2180884
-SCOPE SFV_Parse_SigInput_Dict bench 1456 1303 536670 3686 781391520
-SCOPE HPACK_Encode_Huffman bench 1728 1017 37301 216 64456128
-SCOPE HPACK_Decode_Huffman_Scratch bench 1728 1017 125376 726 216649728
-SCOPE TLS_Record_AES128_Seal_Open_1K bench 1277 856 152667 1196 194955759
-SCOPE TLS_X509_Cert_Parse_Verify bench 3331 2555 6343503 19044 21130208493
-SCOPE TLS_KeySchedule_Derive_13 bench 499 443 1326700 26587 662023300
-SCOPE TLS_Pure_Handshake_Full bench 4855 3720 50647310 104320 245892690050
-SCOPE QUIC_Packet_Header_Protect bench 1220 1057 109558 898 133660760
-SCOPE QUIC_Ack_Frame_Roundtrip bench 1513 1037 7841 52 11863433
-SCOPE HTTP2_Frames_Codec bench 470 409 4781 102 2247070
-SCOPE HTTP2_Server_Session_Turn bench 3754 2788 1447687 3856 5434616998
-SCOPE HTTP3_QPACK_Encode_Decode bench 1580 1143 91301 578 144255580
-SCOPE HTTP3_Server_Session_Turn bench 4795 3346 861496 1797 4130873320
-SCOPE Auth_JWT_Sign_Verify_HS256 bench 1628 1286 221368 1360 360387104
-SCOPE Auth_DPoP_Create_Verify bench 1518 1268 12542600 82626 19039666800
-SCOPE HTTP_Sig_Ed25519_Sign_Verify bench 1659 1221 11091969 66859 18401576571
+SCOPE L0_Plaintext_GET bench 45624 31522 14762 3 673501488
+SCOPE L0_Plaintext_GET_Memoized bench 42821 29871 10917 3 467476857
+SCOPE L0_Plaintext_GET::http1.framing stage 22539 17000 1234 1 27813126
+SCOPE L0_Plaintext_GET::http1.l0_turn stage 39107 27423 8081 2 316023667
+SCOPE Dynamic_Route_JSON_Serialize bench 40995 28972 153700 37 6300931500
+SCOPE Dynamic_Route_JSON_Serialize::http1.req_line stage 1002 782 851 8 852702
+SCOPE Dynamic_Route_JSON_Serialize::http1.headers stage 5391 3809 24838 46 133901658
+SCOPE Dynamic_Route_JSON_Serialize::http1.host_val stage 731 527 969 13 708339
+SCOPE Full_Pipeline_Auth_Cache_Hit bench 43703 30753 181115 41 7915268845
+SCOPE Full_Pipeline_Auth_Cache_Miss bench 43703 30753 183168 42 8004991104
+SCOPE Full_Pipeline_Gzip_Compress bench 48548 33504 160473 33 7790643204
+SCOPE Full_Pipeline_Gzip_Compress::stage.compress stage 10088 6476 7961 8 80310568
+SCOPE HTTP1_Pipelined_16x bench 42821 29871 185169 43 7929121749
+SCOPE HTTP1_Pipelined_16x_Memoized bench 42821 29871 19365 5 829228665
+SCOPE Deflate_L1_4K bench 2705 1591 21295 79 57602975
+SCOPE Deflate_L6_4K bench 2705 1591 145042 536 392338610
+SCOPE Inflate_4K bench 2705 1591 97536 361 263834880
+SCOPE Zstd_Compress_4K bench 3455 2186 67983 197 234881265
+SCOPE Zstd_Decompress_4K bench 3455 2186 10240 30 35379200
+SCOPE Brotli_Compress_4K bench 2154 1516 73957 343 159303378
+SCOPE Brotli_Decompress_4K bench 2154 1516 72903 338 157033062
+SCOPE SPSC_Ring_PushPop bench 73 42 87 12 6351
+SCOPE Header_MPH_Dispatch bench 2605 1761 401 2 1044605
+SCOPE SoA_Deadline_Sweep_1K bench 110 73 52449 4768 5769390
+SCOPE Bytes_Equal_Short_8x bench 608 493 210 3 127680
+SCOPE Bytes_Trim_Byteset bench 693 559 476 7 329868
+SCOPE Bytes_ASCII_Lower_64B bench 163 104 289 18 47107
+SCOPE Bytes_Find_SIMD_HitMiss bench 608 493 3156 52 1918848
+SCOPE URL_Parse_Full bench 1759 1350 12398 70 21808082
+SCOPE URL_Parse_View bench 1445 1060 5456 38 7883920
+SCOPE IDNA_Punycode_Encode_Domain bench 351 350 9152 261 3212352
+SCOPE IP_Parse_Compress_IPv6_CIDR bench 493 459 7479 152 3687147
+SCOPE AEAD_AES128_GCM_Seal_1K bench 394 243 65720 1668 25893680
+SCOPE AEAD_AES256_GCM_Seal_1K bench 394 243 67647 1717 26652918
+SCOPE AEAD_ChaCha20_Poly1305_Seal_1K bench 262 192 64645 2467 16936990
+SCOPE H1_Wire_Parse_Request_View bench 657 577 12255 187 8051535
+SCOPE H1_Wire_Decode_Chunked bench 657 577 2586 39 1699002
+SCOPE H1_Wire_Serialize_Response bench 657 577 1526 23 1002582
+SCOPE H1_Parse_Request_Headers bench 2686 1855 93122 347 250125692
+SCOPE HeaderMap_Append_Set bench 2310 1539 70838 307 163635780
+SCOPE HeaderMap_Lookup_Hit bench 1905 1255 2492 13 4747260
+SCOPE HeaderBloomFilter_FastMiss bench 2535 1725 769 3 1949415
+SCOPE SFV_Parse_SigInput_Dict bench 1145 980 536670 4687 614487150
+SCOPE HPACK_Encode_Huffman bench 1634 930 37301 228 60949834
+SCOPE HPACK_Decode_Huffman_Scratch bench 1634 930 125376 767 204864384
+SCOPE TLS_Record_AES128_Seal_Open_1K bench 1268 883 152667 1204 193581756
+SCOPE TLS_X509_Cert_Parse_Verify bench 2960 2262 6343503 21431 18776768880
+SCOPE TLS_KeySchedule_Derive_13 bench 611 450 1326700 21714 810613700
+SCOPE TLS_Pure_Handshake_Full bench 2429 1840 50647310 208511 123022315990
+SCOPE QUIC_Packet_Header_Protect bench 1170 1006 109558 936 128182860
+SCOPE QUIC_Ack_Frame_Roundtrip bench 1434 997 7841 55 11243994
+SCOPE HTTP2_Frames_Codec bench 467 405 4781 102 2232727
+SCOPE HTTP2_Server_Session_Turn bench 2865 2001 1447687 5053 4147623255
+SCOPE HTTP3_QPACK_Encode_Decode bench 1548 1229 91301 590 141333948
+SCOPE HTTP3_Server_Session_Turn bench 4006 2634 861496 2151 3451152976
+SCOPE Auth_JWT_Sign_Verify_HS256 bench 1401 1140 221368 1580 310136568
+SCOPE Auth_DPoP_Create_Verify bench 1223 1069 12542600 102556 15339599800
+SCOPE HTTP_Sig_Ed25519_Sign_Verify bench 1142 842 11091969 97128 12667028598

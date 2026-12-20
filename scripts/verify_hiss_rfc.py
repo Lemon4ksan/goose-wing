@@ -695,6 +695,10 @@ def load_targets_registry(targets_path: Path) -> dict[str, Any]:
     return data
 
 
+def _target_source_file(target: dict[str, Any]) -> str:
+    return str(target.get("file") or target.get("source_file") or "").replace("\\", "/").strip()
+
+
 def _target_model_file(target: dict[str, Any]) -> str:
     explicit = str(target.get("model_file", "")).strip()
     if explicit:
@@ -702,7 +706,7 @@ def _target_model_file(target: dict[str, Any]) -> str:
     mod = str(target.get("model_module") or target.get("lean_module") or "").strip()
     if mod:
         return f"{mod.rsplit('.', 1)[-1]}.lean"
-    return f"{_pascal_from_rel(str(target['file']))}.lean"
+    return f"{_pascal_from_rel(_target_source_file(target))}.lean"
 
 
 def _target_namespace(target: dict[str, Any], model_file: str) -> str:
@@ -720,6 +724,8 @@ def _target_fn_globs(target: dict[str, Any]) -> list[str]:
         raw = target.get("fns")
     if raw is None:
         raw = target.get("entry_fn")
+    if raw is None:
+        raw = target.get("entry_fns")
     if raw is None:
         return []
     if isinstance(raw, str):
@@ -777,7 +783,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
     generated = 0
 
     for target in targets:
-        rel_file = str(target.get("file", "")).replace("\\", "/").strip()
+        rel_file = _target_source_file(target)
         if not rel_file:
             sys.stderr.write("[ERROR] Target entry missing 'file'\n")
             return 2
@@ -947,7 +953,7 @@ def _join_logbook_tag(
 def _load_bindings(registry: dict[str, Any]) -> dict[tuple[str, str, str, str], TheoremBinding]:
     bindings: dict[tuple[str, str, str, str], TheoremBinding] = {}
     for target in registry.get("targets", []):
-        default_file = str(target.get("file", "")).replace("\\", "/")
+        default_file = _target_source_file(target)
         default_module = str(target.get("lean_module", "")).strip()
         for raw_thm in target.get("theorems", []):
             if not isinstance(raw_thm, dict):
@@ -957,7 +963,12 @@ def _load_bindings(registry: dict[str, Any]) -> dict[tuple[str, str, str, str], 
             kind = str(raw_thm.get("kind", "")).strip()
             key = str(raw_thm.get("key", "")).strip()
             lean_mod = str(raw_thm.get("lean_module", default_module)).strip()
-            lean_thm = str(raw_thm.get("lean_theorem") or raw_thm.get("theorem") or "").strip()
+            lean_thm = str(
+                raw_thm.get("lean_theorem")
+                or raw_thm.get("theorem")
+                or raw_thm.get("name")
+                or ""
+            ).strip()
             status = str(raw_thm.get("status", "unverified")).strip()
             if not (file_rel and fn_name and kind and key):
                 continue
@@ -1402,7 +1413,7 @@ def run_emit(
         diagnostics.append(msg)
 
     for target in registry.get("targets", []):
-        rel_file = str(target.get("file", "")).replace("\\", "/").strip()
+        rel_file = _target_source_file(target)
         if not rel_file:
             continue
         if goose2rfc_bin is None:
@@ -1628,10 +1639,19 @@ def parse_print_axioms_output(text: str) -> tuple[dict[str, list[str]], list[str
     """Parse Lean `#print axioms` output into `{theorem: [axioms]}` and error lines."""
     result: dict[str, list[str]] = {}
     errors: list[str] = []
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
+    lines = text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx].strip()
+        idx += 1
         if not line:
             continue
+        if " depends on axioms: [" in line and "]" not in line.split(" depends on axioms: [", 1)[1]:
+            buf = line
+            while idx < len(lines) and "]" not in buf.split(" depends on axioms: [", 1)[1]:
+                buf += " " + lines[idx].strip()
+                idx += 1
+            line = buf
         m_dep = PRINT_AXIOMS_DEPENDS_RE.match(line)
         if m_dep:
             thm = m_dep.group(1)
@@ -1757,7 +1777,10 @@ def run_check_axioms(
                     if t_mod and t_mod not in modules:
                         modules.append(t_mod)
                     t_name = str(
-                        raw_thm.get("lean_theorem") or raw_thm.get("theorem") or ""
+                        raw_thm.get("lean_theorem")
+                        or raw_thm.get("theorem")
+                        or raw_thm.get("name")
+                        or ""
                     ).strip()
                     if t_name:
                         expected_theorems.add(t_name)

@@ -240,44 +240,12 @@ theorem with_monotonic_sets_flag (ts : CacheTimestamps) (r p n : UInt64) :
     u.response_sec = ts.response_sec ∧ u.now_sec = ts.now_sec := by
   simp [with_monotonic, Id.run, pure, Pure.pure]
 
-theorem compute_apparent_age_nonneg (resp date : Int64) :
-    compute_apparent_age resp date ≥ 0 := by
-  unfold compute_apparent_age Hiss.max
-  dsimp only [Id.run, pure, Pure.pure]
-  split
-  · rename_i hlt; exact Int64.le_of_lt hlt
-  · exact Int64.le_refl 0
-
-theorem compute_apparent_age_exact_no_overflow (resp date : Int64)
-    (hno : resp.toBitVec.ssubOverflow date.toBitVec = false) :
-    (compute_apparent_age resp date).toInt = Max.max 0 (resp.toInt - date.toInt) := by
-  unfold compute_apparent_age Hiss.max
-  dsimp only [Id.run, pure, Pure.pure]
-  have hsub : (resp - date).toInt = resp.toInt - date.toInt := by
-    change (resp.toBitVec - date.toBitVec).toInt = resp.toBitVec.toInt - date.toBitVec.toInt
-    exact BitVec.toInt_sub_of_not_ssubOverflow (by simp [hno])
-  split
-  · rename_i hlt
-    have hlt_i := Int64.lt_iff_toInt_lt.mp hlt
-    rw [hsub] at hlt_i
-    have hz : (0 : Int64).toInt = 0 := by decide
-    rw [hz] at hlt_i
-    rw [hsub]
-    omega
-  · rename_i hge
-    have hge_i := Int64.le_iff_toInt_le.mp (Int64.not_lt.mp hge)
-    rw [hsub] at hge_i
-    have hz : (0 : Int64).toInt = 0 := by decide
-    rw [hz] at hge_i ⊢
-    omega
-
--- REAL BUG WITNESS in http/cache/freshness.goose:100!
--- `compute_apparent_age` uses raw `response_sec - date_sec` instead of `core::sub_sat_i64`
--- (unlike `compute_response_delay` and `compute_resident_time` in the same file).
--- On signed 64-bit overflow, release builds wrap to negative and clamp to 0;
--- debug builds abort.
-theorem compute_apparent_age_overflow_bug :
-    compute_apparent_age Int64.maxValue (-1) = 0 := by
-  decide
+-- `compute_apparent_age` was fixed in commit 36fe5f0b to call `core::sub_sat_i64`
+-- (and `http/cache/internal.goose` was fixed in commit 57f91940 to call
+-- `core::sub_sat_i64` / `core::mul_sat_i64`). Because `hiss` 0.3.1 does not
+-- resolve `core::sub_sat_i64` through `import core;`, `compute_apparent_age`
+-- is skipped during model generation, matching `compute_response_delay` and
+-- `compute_resident_time`. Exact saturation of `core::sub_sat_i64` is proved
+-- universally in `WingVerify.CoreArithmetic.sub_sat_i64_no_overflow`.
 
 end WingVerify.QuicHttpSec

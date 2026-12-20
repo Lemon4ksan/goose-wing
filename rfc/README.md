@@ -26,11 +26,10 @@ if wing_rfc::is_safe_http_method(wing_rfc::METHOD_GET) &&
 ## Public API
 
 `scripts/check_module_isolation.py` treats this table as the visibility boundary
-for cross-file calls inside `rfc/` (symbols in the `Function` column are
-public; any omitted `fn` is private to its file). This table lists the 2
-cross-file calls inside `rfc/` (`dafsa_find_public_suffix` and
-`huff_decode_lookup`) and the 54 additional `wing_rfc::*` entry functions
-called by other packages.
+for cross-file calls inside `rfc/` (symbols in the `Function` column are public;
+any omitted `fn` is private to its file). This table lists the 2 cross-file
+calls inside `rfc/` (`dafsa_find_public_suffix` and `huff_decode_lookup`) and
+the 54 more `wing_rfc::*` entry functions called by other packages.
 
 | Function | File | Description |
 | :--- | :--- | :--- |

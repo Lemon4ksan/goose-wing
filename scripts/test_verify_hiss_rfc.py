@@ -120,18 +120,23 @@ class TestAxiomOutputParser(unittest.TestCase):
         out = (
             "'WingVerify.A.t1' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
             "'WingVerify.A.t2' does not depend on any axioms\n"
+            "'WingVerify.A.t3_very_long_name' depends on axioms: [propext,\n"
+            " Classical.choice,\n"
+            " Quot.sound]\n"
         )
         amap, errs = vhr.parse_print_axioms_output(out)
         self.assertEqual(errs, [])
         violations, clean = vhr.evaluate_axiom_map(
             amap,
-            {"WingVerify.A.t1", "WingVerify.A.t2"},
+            {"WingVerify.A.t1", "WingVerify.A.t2", "WingVerify.A.t3_very_long_name"},
             verified_obligations=[
                 {"id": "ob1", "hiss_status": "verified", "lean_theorem": "WingVerify.A.t1"}
             ],
         )
         self.assertEqual(violations, [])
-        self.assertEqual(clean, {"WingVerify.A.t1", "WingVerify.A.t2"})
+        self.assertEqual(
+            clean, {"WingVerify.A.t1", "WingVerify.A.t2", "WingVerify.A.t3_very_long_name"}
+        )
 
     def test_rejects_sorry_ax_reduce_bool_trust_compiler_and_custom(self) -> None:
         out = (
