@@ -277,8 +277,8 @@ theorem calc_safe_accumulate_bytes_exact (cur delta : UInt64) :
   · have hadd : (cur + delta).toNat = cur.toNat + delta.toNat - 2 ^ 64 := by
       have hlt2 : cur.toNat + delta.toNat - 2 ^ 64 < 2 ^ 64 := by omega
       have hstep1 : (cur.toNat + delta.toNat) % 2 ^ 64 =
-          ((cur.toNat + delta.toNat - 2 ^ 64) + 2 ^ 64) % 2 ^ 64 := by
-        congr 1; omega
+          ((cur.toNat + delta.toNat - 2 ^ 64) + 2 ^ 64) % 2 ^ 64 :=
+        congrArg (fun x => x % 2 ^ 64) (Nat.sub_add_cancel (Nat.le_of_not_lt hfit)).symm
       have hstep2 := Nat.add_mod_right (cur.toNat + delta.toNat - 2 ^ 64) (2 ^ 64)
       have hstep3 := Nat.mod_eq_of_lt hlt2
       rw [UInt64.toNat_add, hstep1, hstep2, hstep3]
