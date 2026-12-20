@@ -48,6 +48,74 @@ var handler = AppHandler {};
 let _ = h1::serve_tcp_listener(lis, router, stage, handler, 1024, 5000);
 ```
 
+## Public API
+
+`scripts/check_module_isolation.py` treats this table as the visibility boundary
+for cross-file calls inside `h1/` (symbols in the `Function` column are public;
+any omitted `fn` is private to its file). Entries marked `(cross-file helper)`
+are shared across `h1/*.goose` files.
+
+| Function | File | Description |
+| :--- | :--- | :--- |
+| `tcp_listen` | `transport.goose` | Opens a TCP listener bound to `host:port` |
+| `accept` | `transport.goose` | Accepts one TCP connection and enables `TCP_NODELAY` |
+| `tcp_connect` | `transport.goose` | Connects to `host:port` and enables `TCP_NODELAY` |
+| `send` | `transport.goose` | Sends bytes over `TcpStream` or `MemoryStream` |
+| `send_all` | `transport.goose` | Sends all bytes over any `<Io>` stream |
+| `send2` | `transport.goose` | Vectored two-slice send over `TcpStream` |
+| `recv_slice` | `transport.goose` | Receives bytes into a caller slice over `<Io>` |
+| `close` | `transport.goose` | Idempotently closes `TcpListener`, `TcpStream`, or `MemoryStream` |
+| `recv_into_ring` | `transport.goose` | Receives directly into a `core::RingBuffer` writable span |
+| `feed_input` | `transport.goose` | Enqueues inbound test bytes into `MemoryStream.rx` |
+| `drain_output` | `transport.goose` | Drains outbound test bytes from `MemoryStream.tx` |
+| `buf_append` | `wire.goose` | Bounded append into `u8[>..]` or fixed buffer (cross-file helper) |
+| `buf_push` | `wire.goose` | Bounded single-element push (cross-file helper) |
+| `buf_set` | `wire.goose` | Bounded overwrite of buffer contents (cross-file helper) |
+| `is_valid_token` | `wire.goose` | Validates HTTP token characters (cross-file helper) |
+| `is_valid_field_value` | `wire.goose` | Validates HTTP field-value octets (cross-file helper) |
+| `is_valid_request_target` | `wire.goose` | Validates RFC 9112 request-target forms (cross-file helper) |
+| `has_bare_cr_or_lf` | `wire.goose` | Rejects bare CR or LF bytes (cross-file helper) |
+| `header_value_has_token` | `wire.goose` | Matches comma-delimited header tokens (cross-file helper) |
+| `header_slice_name` | `wire.goose` | Resolves a `HeaderSlice` name from `raw` (cross-file helper) |
+| `header_slice_val` | `wire.goose` | Resolves a `HeaderSlice` value from `raw` (cross-file helper) |
+| `header` | `wire.goose` | Case-insensitive header lookup on `RequestView` or `ResponseHeadView` |
+| `has_header` | `wire.goose` | Returns true when `RequestView` contains `name` |
+| `wants_close` | `wire.goose` | Checks HTTP/1.0 and `Connection: close` semantics |
+| `query_param_raw` | `wire.goose` | Zero-copy raw query parameter lookup on `RequestView` |
+| `query_param` | `wire.goose` | Percent-decoded query parameter lookup into `out` |
+| `apply_content_length_header` | `wire.goose` | Validates and records `Content-Length` (cross-file helper) |
+| `apply_transfer_encoding_header` | `wire.goose` | Validates and records `Transfer-Encoding` (cross-file helper) |
+| `parse_next_chunk_span` | `wire.goose` | Parses next chunk span and trailing CRLF (cross-file helper) |
+| `scan_chunked_framing` | `wire.goose` | Validates complete chunked framing length (cross-file helper) |
+| `decode_chunked_body` | `wire.goose` | Decodes chunked transfer body into `out` |
+| `parse_request_view` | `wire.goose` | Parses an HTTP/1.1 request into a zero-copy `RequestView` |
+| `reset_response` | `wire.goose` | Resets a `ResponseView` for reuse (cross-file helper) |
+| `set_text_view` | `wire.goose` | Sets `text/plain` zero-copy body view on `ResponseView` |
+| `set_json_view` | `wire.goose` | Sets `application/json` zero-copy body view on `ResponseView` |
+| `set_body_buf` | `wire.goose` | Copies response body and content type into `ResponseView` |
+| `write_body` | `wire.goose` | Appends bytes into `ResponseView.body_buf` |
+| `add_header` | `wire.goose` | Validates and appends an extra response header |
+| `is_empty_body_status` | `wire.goose` | Checks `1xx`, `204`, `304` empty-body statuses (cross-file helper) |
+| `serialize_response_head` | `wire.goose` | Serializes status line and headers into `out` |
+| `serialize_response` | `wire.goose` | Serializes full HTTP/1.1 response into `out` |
+| `send_response_vectored` | `wire.goose` | Sends response headers and body via `send2` |
+| `param_by_name` | `router.goose` | Resolves a captured route parameter slice from `path` |
+| `canonicalize_path` | `router.goose` | Normalizes dot segments per RFC 3986 Section 5.2.4 |
+| `add_route` | `router.goose` | Inserts a static, param, or wildcard route entry |
+| `match_route` | `router.goose` | Matches method and path with `HEAD` fallback and `405 Allow` |
+| `route_param` | `pipeline.goose` | Looks up a captured route parameter from `StageCtx` |
+| `chain_stages` | `pipeline.goose` | Composes two middleware stages at compile time |
+| `on_ingress` | `pipeline.goose` | Ingress stage hook for `NoOpStage` and `StageChain` |
+| `on_egress` | `pipeline.goose` | Egress stage hook for `NoOpStage` and `StageChain` |
+| `dispatch_request` | `pipeline.goose` | Routes and executes `<Stage>` and `<Handler>` into `ResponseView` |
+| `serve_wire_pipelined` | `pipeline.goose` | Serves pipelined requests from a borrowed wire slice |
+| `serve_ring_pipelined` | `pipeline.goose` | Serves pipelined requests from a `core::RingBuffer` |
+| `serve_stream` | `pipeline.goose` | Serves HTTP/1.1 requests over any `<Io>` stream |
+| `serve_tcp_listener` | `pipeline.goose` | Accepts and serves connections from a `TcpListener` |
+| `encode_client_request` | `client.goose` | Serializes an HTTP/1.1 client request with header checks |
+| `parse_response_view` | `client.goose` | Parses an HTTP/1.1 response into `ResponseHeadView` |
+| `exchange_stream` | `client.goose` | Runs one client request/response exchange over `<Io>` |
+
 ## Submodules
 
 ### `h1/transport.goose`: L4 TCP and in-memory streams

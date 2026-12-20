@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === L4 TCP & In-Memory Stream Transport ===
+//
+// Module map:
+//   native_h1_tcp_* (shim/tcp.c) -> TcpListener / TcpStream
+//   core::PipeBuffer (64 KB x 2) -> MemoryStream (zero-socket tests)
+//   Shared contract: send, send_all, recv_slice, recv_into_ring, close
+//
+// Usage:
+//   var ms = wing_h1::MemoryStream { .. };
+//   let _ = wing_h1::feed_input(ms, "GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+//   var buf: u8[128] = [0; 128];
+//   let n = wing_h1::recv_slice(ms, buf[..]);
+
 // Minimal L4 TCP and in-memory zero-copy stream transport for the modular HTTP/1.1 pipeline.
 // Binds directly to shim/tcp.c without importing net.pool, http2, dns, cookie, or tls.
 namespace wing_h1;

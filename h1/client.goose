@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Minimal Zero-Copy HTTP/1.1 Client (RFC 9112) ===
+//
+// Module map:
+//   request  -> encode_client_request -> <Io>.send_all
+//   response -> <Io>.recv_slice -> parse_response_view[_with_end]
+//            -> ResponseHeadView (optional decode_chunked_in_place)
+//   driver   -> exchange_stream (skips up to MAX_H1_INTERIM_RESPONSES 1xx)
+//
+// Usage:
+//   var rx: u8[..4096] = [];
+//   let res, ok = wing_h1::exchange_stream(
+//       io, "GET", "/health", "127.0.0.1", "", "", rx);
+
 // Minimal zero-copy HTTP/1.1 client wire encoder and response parser (RFC 9112).
 // Operates over any `<Io>` stream (`TcpStream` or `MemoryStream`) without TLS/H2/H3/cookie bloat.
 namespace wing_h1;

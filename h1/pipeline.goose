@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Compile-Time HTTP/1.1 Stage Pipeline ===
+//
+// Module map:
+//   <Io> -> recv_into_ring / wire buffer -> parse_request_view
+//        -> match_route -> <Stage>.on_ingress -> <Handler> -> <Stage>.on_egress
+//        -> serialize_response -> send_all
+//
+// Usage:
+//   var stage = wing_h1::NoOpStage {};
+//   var wire_out: u8[..512] = [];
+//   let _handled, _consumed, _ok, _close = wing_h1::serve_wire_pipelined(
+//       router, wire_in, stage, handler, wire_out);
+
 // Compile-time composable Vulkan HTTP/1.1 pipeline ("pay only for what you wire").
 // Chains zero-copy Tcp/Memory -> RingBuffer -> RequestView -> <Stage> -> Router -> <Handler>.
 namespace wing_h1;

@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === gRPC, gRPC-Web, and Connect-RPC Wire Constants ===
+//
+// Module map:
+//   GRPC_LPM_HEADER_LEN/GRPC_FLAG_* -> 5-byte length-prefixed framing
+//   PROTO_TAG_STATUS_*              -> google.rpc.Status protobuf wire tags
+//   MIME_GRPC* / GRPC_* / HEADER_*  -> media types and metadata headers
+//   CONNECT_*                       -> Connect-RPC framing and MIME types
+//
+// Usage:
+//   let hdr_len = wing_rfc::GRPC_LPM_HEADER_LEN; // 1B flag + 4B BE length
+//   let is_trailers = (flags & wing_rfc::GRPC_WEB_FLAG_TRAILERS) != 0;
+
 // gRPC over HTTP/2, HTTP/3, and gRPC-Web wire framing constants and headers.
 namespace wing_rfc;
 

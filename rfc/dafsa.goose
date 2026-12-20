@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Mozilla PSL DAFSA Delegate (RFC 6265 / Public Suffix List) ===
+//
+// Module map:
+//   psl.goose -> dafsa_find_public_suffix -> core::dafsa_find_public_suffix
+//   (direct)  -> dafsa_lookup_string      -> core::dafsa_lookup_string
+//
+// Usage:
+//   let sfx, hit, icann, exc = rfc_internal::dafsa_find_public_suffix("sub.www.ck");
+
 // Public Suffix List (Mozilla PSL) DAFSA flags and delegates to the canonical
 // full-list DAFSA engine in `wing_core` (`core/url/psl_dafsa.goose`).
 namespace wing_rfc_internal;

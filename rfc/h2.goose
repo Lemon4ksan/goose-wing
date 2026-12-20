@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === HTTP/2 and HPACK Wire Constants & Predicates (RFC 9113, RFC 7541) ===
+//
+// Module map:
+//   H2_FRAME_* / H2_FLAG_* / H2_ERR_* -> frame headers, flags, error codes
+//   H2_SETTING_* / HPACK_*            -> settings IDs and table limits
+//   validate_stream_id_association    -> stream 0 vs non-zero frame guard
+//   validate_goaway_last_stream_id    -> peer-initiated parity check
+//   is_connection_specific_header     -> RFC 9113 Section 8.2.2 field check
+//
+// Usage:
+//   let err = wing_rfc::validate_stream_id_association(sid, wing_rfc::H2_FRAME_SETTINGS);
+//   let forbidden = wing_rfc::is_connection_specific_header("connection");
+
 // HTTP/2 binary framing constants, flags, error codes, settings, and HPACK limits.
 // Conforms to RFC 9113, RFC 7541, RFC 9218, RFC 8336, RFC 7838, and RFC 8441.
 namespace wing_rfc;

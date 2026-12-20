@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === HPACK/QPACK Prefix-Integer & Huffman Codec (RFC 7541, RFC 9204) ===
+//
+// Module map:
+//   huffman_tables_internal.goose        -> huff_decode_lookup (16 KiB LUT)
+//   huff_decode_step / _packed / _bytes  -> nibble-driven decoder + EOS check
+//   huff_encoded_byte_len / _encode_bytes -> Appendix B encoder
+//   hpack_decode_int / hpack_encode_int  -> Section 5.1 prefix-integer codec
+//   encode_hpack_string_literal          -> raw or Huffman string wire writer
+//
+// Usage:
+//   var out: u8[..64] = [];
+//   let ok = wing_rfc::encode_hpack_string_literal(out, "www.example.com", true);
+
 // RFC 7541 Section 5.1 prefix-integer codec and Appendix B 256-state Huffman codec.
 // Shared zero-allocation primitives used by both HTTP/2 HPACK and HTTP/3 QPACK (RFC 9204).
 namespace wing_rfc;

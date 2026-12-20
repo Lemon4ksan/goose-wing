@@ -23,6 +23,74 @@ if wing_rfc::is_safe_http_method(wing_rfc::METHOD_GET) &&
 }
 ```
 
+## Public API
+
+`scripts/check_module_isolation.py` treats this table as the visibility boundary
+for cross-file calls inside `rfc/` (symbols in the `Function` column are
+public; any omitted `fn` is private to its file). This table lists the 2
+cross-file calls inside `rfc/` (`dafsa_find_public_suffix` and
+`huff_decode_lookup`) and the 54 additional `wing_rfc::*` entry functions
+called by other packages.
+
+| Function | File | Description |
+| :--- | :--- | :--- |
+| `dafsa_find_public_suffix` | `dafsa.goose` | Delegates PSL DAFSA suffix lookup to `wing_core` (cross-file helper) |
+| `huff_decode_lookup` | `huffman_tables_internal.goose` | Unpacks one packed RFC 7541 Huffman transition (internal table helper) |
+| `is_public_suffix` | `psl.goose` | Validates domain syntax and checks Mozilla PSL membership |
+| `status_phrase` | `http.goose` | Returns the RFC 9110 reason phrase for an HTTP status code |
+| `status_line_h1` | `http.goose` | Returns a baked HTTP/1.1 status line slice or empty slice |
+| `is_empty_body_status` | `http.goose` | Checks whether status code forbids a message body (`1xx`, `204`, `304`) |
+| `is_redirect_status` | `http.goose` | Checks whether status code is an HTTP redirect |
+| `is_heuristically_cacheable_status` | `http.goose` | Checks RFC 9111 heuristic cacheability for a status code |
+| `is_safe_http_method` | `http.goose` | Checks RFC 9110 safe HTTP method membership |
+| `is_idempotent_method` | `http.goose` | Checks RFC 9110 idempotent HTTP method membership |
+| `is_safe_for_early_data` | `http.goose` | Checks RFC 8470 0-RTT early-data safety for a method |
+| `is_disallowed_trailer_field` | `http.goose` | Rejects forbidden RFC 9110 Section 6.5.1 trailer field names |
+| `is_payload_or_conditional_header` | `http.goose` | Identifies payload or conditional request headers |
+| `bhttp_is_reserved_pseudo` | `http.goose` | Identifies reserved Binary HTTP pseudo-header names |
+| `is_supported_digest_algo` | `http.goose` | Checks RFC 9530 Digest Fields algorithm support |
+| `is_sess_digest_algo` | `http.goose` | Checks RFC 7616 HTTP Digest `-sess` algorithm names |
+| `is_valid_dpop_nonce` | `http.goose` | Validates RFC 9449 DPoP nonce syntax |
+| `is_standard_jws_header_param` | `http.goose` | Identifies registered RFC 7515 JWS header parameter names |
+| `is_jwt_standard_claim_name` | `http.goose` | Identifies registered RFC 7519 JWT claim names |
+| `is_grease_token_type` | `http.goose` | Identifies RFC 9577 GREASE Privacy Pass token types |
+| `validate_stream_id_association` | `h2.goose` | Validates HTTP/2 stream ID 0 vs non-zero frame association |
+| `validate_goaway_last_stream_id` | `h2.goose` | Validates HTTP/2 `GOAWAY` `Last-Stream-ID` peer parity |
+| `is_connection_specific_header` | `h2.goose` | Rejects connection-specific headers forbidden in H2/H3 |
+| `is_allowed_on_control_stream` | `h3_quic.goose` | Checks whether an HTTP/3 frame is allowed on control streams |
+| `is_allowed_on_request_stream` | `h3_quic.goose` | Checks whether an HTTP/3 frame is allowed on request streams |
+| `is_h2_reserved_setting_in_h3` | `h3_quic.goose` | Identifies HTTP/2 settings reserved in HTTP/3 |
+| `quic_initial_salt` | `h3_quic.goose` | Returns the Initial packet salt slice for QUIC v1 or v2 |
+| `quic_hkdf_label_prefix` | `h3_quic.goose` | Returns the HKDF label prefix (`"quic "` or `"quicv2 "`) |
+| `quic_retry_key` | `h3_quic.goose` | Returns the 16-byte Retry Integrity Tag key for QUIC v1 or v2 |
+| `quic_retry_nonce` | `h3_quic.goose` | Returns the 12-byte Retry Integrity Tag nonce for QUIC v1 or v2 |
+| `encode_varint` | `h3_quic.goose` | Encodes a 62-bit RFC 9000 variable-length integer |
+| `decode_varint_cursor` | `h3_quic.goose` | Decodes a QUIC varint and advances an `i64&` cursor |
+| `decode_varint` | `h3_quic.goose` | Decodes a QUIC varint from a `u64` byte offset |
+| `huff_decode_bytes` | `huffman.goose` | Decodes RFC 7541 Huffman bytes into a bounded or growable buffer |
+| `huff_encoded_byte_len` | `huffman.goose` | Computes encoded byte length for RFC 7541 Huffman input |
+| `huff_encode_bytes` | `huffman.goose` | Encodes raw bytes with the RFC 7541 Appendix B Huffman code |
+| `hpack_decode_int` | `huffman.goose` | Decodes an RFC 7541 Section 5.1 prefix integer |
+| `hpack_encode_int` | `huffman.goose` | Encodes an RFC 7541 Section 5.1 prefix integer |
+| `encode_hpack_string_literal` | `huffman.goose` | Encodes a raw or Huffman-compressed HPACK/QPACK string literal |
+| `is_forbidden_cert_req_extension` | `tls.goose` | Rejects TLS 1.3 extensions forbidden in `CertificateRequest` |
+| `is_forbidden_nst_extension` | `tls.goose` | Rejects TLS 1.3 extensions forbidden in `NewSessionTicket` |
+| `is_forbidden_ch_extension` | `tls.goose` | Rejects TLS 1.3 extensions forbidden in `ClientHello` |
+| `is_permitted_sh_extension` | `tls.goose` | Allows TLS 1.3 extensions permitted in `ServerHello` |
+| `is_permitted_hrr_extension` | `tls.goose` | Allows TLS 1.3 extensions permitted in `HelloRetryRequest` |
+| `is_supported_tls13_cipher_suite` | `tls.goose` | Checks support for a TLS 1.3 AEAD cipher suite ID |
+| `tls13_cipher_suite_key_len` | `tls.goose` | Returns AEAD key length in bytes for a TLS 1.3 cipher suite |
+| `tls13_cipher_suite_hash_len` | `tls.goose` | Returns transcript hash length in bytes for a TLS 1.3 suite |
+| `is_valid_compression_algorithm` | `tls.goose` | Checks RFC 8879 certificate compression algorithm IDs |
+| `is_within_decompression_ratio` | `tls.goose` | Enforces certificate decompression expansion ratio bound |
+| `is_x25519_pq_group` | `tls.goose` | Identifies X25519 hybrid post-quantum key exchange groups |
+| `is_forbidden_tls13_sig_scheme` | `tls.goose` | Rejects legacy signature schemes forbidden in TLS 1.3 |
+| `is_forbidden_cert_signature_algorithm` | `tls.goose` | Rejects disallowed X.509 DER signature algorithm OIDs |
+| `is_grease_u16` | `tls.goose` | Identifies RFC 8701 GREASE 16-bit TLS values |
+| `is_ws_control_opcode` | `ws.goose` | Checks whether a WebSocket opcode is a control frame (`0x08..0x0F`) |
+| `is_valid_ws_opcode` | `ws.goose` | Checks whether a WebSocket opcode is defined in RFC 6455 |
+| `is_valid_ws_close_code` | `ws.goose` | Validates wire-permitted WebSocket close status codes |
+
 ## Submodules
 
 ### HTTP Semantics, Caching, Security & Auth Constants (`rfc/http.goose`)

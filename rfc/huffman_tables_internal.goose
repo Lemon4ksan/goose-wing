@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === RFC 7541 Appendix B Packed Huffman Lookup Tables ===
+//
+// Module map:
+//   HUFF_DECODE_TABLE_PACKED[4096] -> 256 states x 16 nibbles (16 KiB LUT)
+//   huff_decode_lookup(state, nib) -> unpacks { fstate, flags, sym }
+//   Consumer: rfc/huffman.goose
+//
+// Usage:
+//   let t = wing_rfc_internal::huff_decode_lookup(0, 0x0F); // high/low nibble
+
 // Internal RFC 7541 Appendix B Huffman decode/encode tables shared by HTTP/2 HPACK and HTTP/3 QPACK.
 namespace wing_rfc_internal;
 
