@@ -796,4 +796,103 @@ private theorem int_fdiv_nat_eq (a b : Nat) :
     Hiss.shr x b = x >>> (UInt32.ofNat (b.toNat % 32)) := by
   simpa [Hiss.shr, ShiftCount.toIntCount] using shr_u32_nat_eq x b.toNat
 
+/-- Bounds-checked array element update (`docs/goose_spec.md` §10.4).
+Returns `.error .outOfBounds` if `i < 0` or `i >= a.size`. -/
+def set {α : Type} (a : Array α) (i : Int64) (v : α) : Res (Array α) :=
+  if _ : 0 ≤ i.toInt then
+    if h2 : i.toInt.toNat < a.size then
+      .ok (a.set i.toInt.toNat v h2)
+    else
+      .error .outOfBounds
+  else
+    .error .outOfBounds
+
+@[simp] theorem set_neg {α : Type} (a : Array α) (i : Int64) (v : α) (h : i.toInt < 0) :
+    Hiss.set a i v = .error .outOfBounds := by
+  unfold Hiss.set
+  have hn : ¬ (0 ≤ i.toInt) := by omega
+  simp [hn]
+
+@[simp] theorem set_of_bounds {α : Type} (a : Array α) (i : Int64) (v : α)
+    (h1 : 0 ≤ i.toInt) (h2 : i.toInt.toNat < a.size) :
+    Hiss.set a i v = .ok (a.set i.toInt.toNat v h2) := by
+  unfold Hiss.set
+  rw [dite_eq_left h1, dite_eq_left h2]
+
+theorem size_of_set {α : Type} {a a' : Array α} {i : Int64} {v : α}
+    (h : Hiss.set a i v = .ok a') : a'.size = a.size := by
+  unfold Hiss.set at h
+  split at h
+  · split at h
+    · cases h; simp
+    · cases h
+  · cases h
+
+/-- Resize an array/buffer to `n` elements, truncating or zero-filling (`docs/goose_spec.md` §10.4).
+Returns `.error .outOfBounds` if `n < 0`. -/
+def resize {α : Type} [Inhabited α] (a : Array α) (n : Int64) : Res (Array α) :=
+  if _ : 0 ≤ n.toInt then
+    let k := n.toInt.toNat
+    if k ≤ a.size then
+      .ok (a.extract 0 k)
+    else
+      .ok (a ++ Array.replicate (k - a.size) default)
+  else
+    .error .outOfBounds
+
+@[simp] theorem resize_neg {α : Type} [Inhabited α] (a : Array α) (n : Int64) (h : n.toInt < 0) :
+    Hiss.resize a n = .error .outOfBounds := by
+  unfold Hiss.resize
+  have hn : ¬ (0 ≤ n.toInt) := by omega
+  simp [hn]
+
+@[simp] theorem resize_le {α : Type} [Inhabited α] (a : Array α) (n : Int64)
+    (h1 : 0 ≤ n.toInt) (h2 : n.toInt.toNat ≤ a.size) :
+    Hiss.resize a n = .ok (a.extract 0 n.toInt.toNat) := by
+  unfold Hiss.resize
+  rw [dite_eq_left h1]
+  exact ite_eq_left h2
+
+@[simp] theorem resize_gt {α : Type} [Inhabited α] (a : Array α) (n : Int64)
+    (h1 : 0 ≤ n.toInt) (h2 : a.size < n.toInt.toNat) :
+    Hiss.resize a n = .ok (a ++ Array.replicate (n.toInt.toNat - a.size) default) := by
+  unfold Hiss.resize
+  rw [dite_eq_left h1]
+  exact ite_eq_right (by omega)
+
+/-- Little-endian `u64` read from a byte slice (`std`/`binary::read_u64le`).
+Returns `(0, false)` when `pos < 0` or fewer than 8 bytes remain. -/
+def read_u64le (src : Array UInt8) (pos : Int64) : UInt64 × Bool :=
+  if _ : 0 ≤ pos.toInt then
+    let p := pos.toInt.toNat
+    if _ : p + 8 ≤ src.size then
+      let b (k : Nat) : UInt64 := (src[p + k]!).toUInt64
+      let v := b 0 ||| (b 1 <<< 8) ||| (b 2 <<< 16) ||| (b 3 <<< 24)
+               ||| (b 4 <<< 32) ||| (b 5 <<< 40) ||| (b 6 <<< 48) ||| (b 7 <<< 56)
+      (v, true)
+    else
+      (0, false)
+  else
+    (0, false)
+
+/-- High 64 bits of the 128-bit unsigned product `a * b`. -/
+def mulhi_u64 (a b : UInt64) : UInt64 :=
+  UInt64.ofNat ((a.toNat * b.toNat) / 2 ^ 64)
+
+/-- Full 64x64 -> 128-bit unsigned product returning `(lo, hi)`. -/
+def mul_wide_u64 (a b : UInt64) : UInt64 × UInt64 :=
+  let prod := a.toNat * b.toNat
+  (UInt64.ofNat prod, UInt64.ofNat (prod / 2 ^ 64))
+
+theorem mul_wide_u64_spec (a b : UInt64) :
+    (Hiss.mul_wide_u64 a b).1.toNat + (Hiss.mul_wide_u64 a b).2.toNat * 2 ^ 64 = a.toNat * b.toNat := by
+  unfold Hiss.mul_wide_u64
+  have ha : a.toNat < 2 ^ 64 := a.toBitVec.isLt
+  have hb : b.toNat < 2 ^ 64 := b.toBitVec.isLt
+  have hprod : a.toNat * b.toNat < 2 ^ 64 * 2 ^ 64 := Nat.mul_lt_mul_of_lt_of_lt ha hb
+  have hhi : a.toNat * b.toNat / 2 ^ 64 < 2 ^ 64 :=
+    Nat.div_lt_of_lt_mul hprod
+  simp only [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hhi]
+  omega
+
 end Hiss
