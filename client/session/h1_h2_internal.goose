@@ -39,6 +39,29 @@ namespace net = wing_net;
 namespace rfc = wing_rfc;
 namespace wire = wing_wire;
 
+// =========================================================================
+// client/session/h1_h2_internal.goose - Pooled H1/H2 Hop & Batch Mux Engine
+// -------------------------------------------------------------------------
+//
+//   dispatch_pooled_h1_hop              dispatch_pooled_h2_hop
+//     |                                   |  (hpack_idx < 64 sidecar cap)
+//     +-> keep-alive/101/rx_buf=0         +-> encode_h2_headers_block
+//           |                                   | (RFC 7541 size handshake)
+//           v                                   v
+//     pool.release / defer close          recv_h2_response_loop_with_state
+//                                               |
+//   execute_h2_batch -> H2MuxBatchState         +-> g_h2_mux_*[64] sidecars
+//     |                                         |   - local/peer max frame
+//     +-> mux_drain_rx_frames                   |   - pending_conn_wu batch
+//     |     +-> cont_stream_id lock (64 KiB)    |   - residual frame queue
+//     |     +-> conn WU credited first          |     (5 MiB/slot, 32 MiB)
+//     |     +-> GOAWAY -> Retryable             |
+//     |     +-> discard HPACK on closed sid     +-> rx_accum > rx_buf.cap
+//     +-> mux_queue_sending_bodies (<=65520 B)      -> demux to sidecar
+//     +-> next_h2_stream_id -> 0x80000001
+//
+// =========================================================================
+
 const MAX_H2_MUX_QUEUE_BYTES:      i64 = 33554432;
 const MAX_H2_MUX_SLOT_QUEUE_BYTES: i64 = 5242880;
 
@@ -88,6 +111,10 @@ inline fn calc_h2_wu_threshold(window_size: u32) -> u32 {
     return min(half, H2_WU_BATCH_THRESHOLD_MAX);
 }
 
+// Quirk(h2-mux-slot-cap): Sidecar arrays g_h2_mux_* hold exactly 64 entries (hpack_idx < 64),
+// whereas http2/hpack.goose allows MAX_POOLED_HPACK_SLOTS = 4096. Calls in dispatch_pooled_h2_hop
+// and run_h2_mux_attempt reject slot 64+, while recv_h2_response_loop_with_state only guards
+// hpack_idx >= 0 and bypasses sidecar tracking on slot 64+.
 inline fn get_h2_local_max_frame(hpack_idx: i32) -> u32 {
     if hpack_idx >= 0 && hpack_idx < 64 {
         return g_h2_mux_local_max_frame[hpack_idx];
@@ -95,6 +122,9 @@ inline fn get_h2_local_max_frame(hpack_idx: i32) -> u32 {
     return H2_DEFAULT_CLIENT_MAX_FRAME_SIZE;
 }
 
+// Invariant(h2-mux-queue-cap): Queued cross-stream frames live in g_h2_mux_frame_bytes under
+// MAX_H2_MUX_QUEUE_BYTES (32 MiB global) and MAX_H2_MUX_SLOT_QUEUE_BYTES (5 MiB per slot).
+// Compaction rebuilds dense slices and clears both vectors once active_cnt reaches 0.
 fn mux_compact_frame_storage() {
     var active_cnt: i64 = 0;
     for &f in g_h2_mux_frames {
@@ -602,6 +632,9 @@ fn execute_http10_exchange_spill(
     return ok_b, false;
 }
 
+// Defense(pool-poisoning): Returns an HTTP/1.x socket to the pool only when keep_alive holds,
+// http1_0 is off, the response is HTTP/1.x and not 101 Switching Protocols, rx_buf is empty, and
+// source_exhausted is false. Otherwise defer closes the socket so leftover bytes cannot bleed.
 fn dispatch_pooled_h1_hop(
     session:     client::Session&,
     conn_id:     i32,
@@ -749,6 +782,9 @@ fn encode_hpack_table_size_update<B>(new_size: u64, out: B&) -> bool {
     return out.try_push(rem as u8);
 }
 
+// Invariant(hpack-size-handshake): When SETTINGS_HEADER_TABLE_SIZE shrinks below
+// current_max_size, the next HEADERS block emits pending_min_table_size first (if lower) and then
+// current_max_size before clearing pending_size_update_req (RFC 7541 Section 4.2).
 fn emit_pending_hpack_table_updates<B>(enc_dt: http2::DynamicTable&, out: B&) -> bool {
     guard enc_dt.pending_size_update_req else { return true; }
     if enc_dt.pending_min_table_size < enc_dt.current_max_size {
@@ -957,6 +993,9 @@ fn send_h2_trailers_block<B>(
     return wire::emit_h2_headers_chunks(stream_id, tr_hpack[..], true, out, eff_max_f);
 }
 
+// Quirk(h2-outbound-frame-cap): Ignores max_send_window and splits outbound DATA and trailers at
+// rfc::H2_DEFAULT_MAX_FRAME_SIZE (16384 B) instead of the peer SETTINGS_MAX_FRAME_SIZE.
+// On any error, defer clears out and restores saved_dt.
 fn encode_h2_request<B>(
     curr_method:     const u8[:],
     current_url:     const core::Url&,
@@ -1019,6 +1058,9 @@ fn encode_h2_request<B>(
     return true;
 }
 
+// Defense(h2-server-push-reject): Rejects ENABLE_PUSH != 0 (client disables push in preface),
+// bounds INITIAL_WINDOW_SIZE <= H2_MAX_WINDOW_SIZE and MAX_FRAME_SIZE to [16384, 16777215],
+// clamps MAX_CONCURRENT_STREAMS to 100 (retiring on 0), and records shrunk HEADER_TABLE_SIZE.
 inline fn apply_h2_server_setting(
     id:     u16,
     val:    u32,
@@ -1136,6 +1178,10 @@ inline fn update_response_presence_spill(resp: http::Response&, out_arena: const
     }
 }
 
+// Invariant(h2-response-head): Rejects 101 Switching Protocols, rejects 1xx with END_STREAM, and
+// checks Content-Length against state.max_body_bytes before setting got_hdrs = true.
+// Quirk(h2-1xx-unbounded): Interim 1xx responses clear headers and out_arena and return Continue
+// with no count cap, so repeated 1xx blocks continue until the read deadline expires.
 inline fn apply_initial_h2_response_headers(
     hdr:       const http2::FrameHeader&,
     frag:      const u8[:],
@@ -1172,6 +1218,9 @@ inline fn apply_initial_h2_response_headers(
     return H2RecvStatus.Continue;
 }
 
+// Invariant(h2-trailers-and-retire): Trailing HEADERS require END_STREAM and forbid :status.
+// When completion is inferred without END_STREAM (HEAD, empty-body status, or extended CONNECT
+// 2xx), state.retire_conn = true prevents pooling the socket with unread stream state.
 fn finish_h2_response_header_block(
     hdr:       const http2::FrameHeader&,
     frag:      const u8[:],
@@ -1225,6 +1274,8 @@ fn process_h2_response_headers_frame(
     return finish_h2_response_header_block(hdr, frag, is_head, dec_dt, resp, out_arena, state);
 }
 
+// Defense(continuation-flood): While state.await_cont is set, accepts only CONTINUATION frames
+// for the matching stream_id and bounds accumulated bytes to state.cont_buf (64 KiB).
 fn process_h2_continuation_frame(
     hdr:       const http2::FrameHeader&,
     payload:   const u8[:],
@@ -1290,6 +1341,9 @@ inline fn credit_h2_slot_conn_window<B>(
     return true;
 }
 
+// Invariant(h2-flow-control): Batches connection and stream WINDOW_UPDATE credits up to half the
+// window (capped at H2_WU_BATCH_THRESHOLD_MAX, 512 KiB) and flushes early before exceeding the
+// 31-bit H2_MAX_WINDOW_SIZE ceiling (RFC 9113 Section 6.9).
 inline fn credit_h2_data_window<B>(
     stream_id: u32,
     frame_len: u32,
@@ -1376,6 +1430,9 @@ fn process_h2_data_frame<B>(
     return if end_d { H2RecvStatus.Complete } else { H2RecvStatus.Continue };
 }
 
+// Defense(h2-frame-validation): Rejects PUSH_PROMISE, validates stream-ID frame association,
+// checks GOAWAY last_stream_id >= stream_id on the active stream, guards WINDOW_UPDATE against
+// zero and 31-bit overflow, and queues frames only for odd stream IDs < conn.next_h2_stream_id.
 fn process_h2_non_stream_frame<B>(
     hdr:       const http2::FrameHeader&,
     payload:   const u8[:],
@@ -1446,6 +1503,9 @@ fn process_h2_non_stream_frame<B>(
     return H2RecvStatus.Continue, false;
 }
 
+// Invariant(h2-data-tx-rollback): Snapshots resp.body.len, state.pending_conn_wu,
+// state.pending_stream_wu, out_ctrl.len, and g_h2_mux_pending_conn_wu[hidx] so Error or
+// BodyTooLarge restores body and flow-control state unchanged.
 fn process_h2_data_frame_tx<B>(
     hdr:       const http2::FrameHeader&,
     payload:   const u8[:],
@@ -1557,6 +1617,8 @@ fn drain_h2_response_frames<B1, B2>(
     return H2RecvStatus.Continue;
 }
 
+// Quirk(h2-rst-trailer-channel): Preserves the peer RST_STREAM error code across
+// http::reset_response by copying synthetic trailer x-wing-h2-rst-code back into resp.trailers.
 inline fn reset_h2_response_preserving_rst(
     resp:                http::Response&,
     body_limit_exceeded: bool = false,
@@ -1648,6 +1710,9 @@ fn run_h2_recv_frame_loop(
     return false;
 }
 
+// Invariant(h2-residual-demux): When trailing rx_accum exceeds conn.rx_buf.cap after a stream
+// finishes, parses complete frames with local_max_frame_size and demuxes them into
+// g_h2_mux_frames before storing any partial tail in conn.rx_buf.
 fn recv_h2_response_loop_with_state(
     conn:        net::PooledConnection&,
     stream_id:   u32,
@@ -1771,6 +1836,9 @@ fn pump_h2_flow_control_wait(
     return false;
 }
 
+// Quirk(h2-data-frame-65520): Caps outbound DATA payload at 65520 B (below H2_MAX_FRAME_SIZE_LIMIT)
+// to leave 16 B headroom in data_frame: u8[..65536] for the 9-byte H2 frame header.
+// mux_queue_sending_bodies applies the same 65520 B cap.
 fn send_h2_chunked_request_body(
     conn:              net::PooledConnection&,
     hpack_idx:         i32,
@@ -1833,6 +1901,9 @@ fn send_h2_chunked_request_body(
     return true;
 }
 
+// Invariant(h2-stream-id-sentinel): Advances next_h2_stream_id by 2; past H2_MAX_STREAM_ID
+// (0x7FFFFFFF), writes sentinel 0x80000001 and sets no_new_exchanges = true so stream IDs are
+// never reused (same sentinel in mux_open_pending_streams).
 fn dispatch_pooled_h2_hop(
     session:     client::Session&,
     conn_id:     i32,
@@ -2117,6 +2188,9 @@ fn mux_apply_settings_frame(
     return true;
 }
 
+// Invariant(h2-goaway-retry): Latches goaway_last_id = min(goaway_last_id, last_sid), marks
+// conn.no_new_exchanges = true, and transitions Pending or stream_id > goaway_last_id live slots
+// to Retryable so they replay on a new connection.
 fn mux_apply_goaway_frame(
     payload: const u8[:],
     conn:    net::PooledConnection&,
@@ -2214,6 +2288,8 @@ fn mux_apply_decoded_initial_headers(
     return true;
 }
 
+// Invariant(h2-hpack-sync-discard): Decodes HEADERS blocks targeting unknown or non-live slots
+// into temporary maps through hpack_dec so the connection-level HPACK dynamic table stays in sync.
 fn mux_finish_header_block(
     stream_id:      u32,
     hdr_flags:      u8,
@@ -2329,6 +2405,9 @@ fn mux_credit_stream_data_window(
     return true;
 }
 
+// Invariant(h2-mux-conn-wu-first): Credits g_h2_mux_pending_conn_wu via
+// credit_h2_slot_conn_window before checking whether the target stream slot exists or is live,
+// preventing closed or unknown streams from stalling the connection receive window.
 fn mux_handle_data_frame(
     hdr:            const http2::FrameHeader&,
     payload:        const u8[:],

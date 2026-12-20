@@ -19,6 +19,32 @@ namespace h2_internal = wing_h2_internal;
 namespace http = wing_http;
 namespace rfc = wing_rfc;
 
+// =========================================================================
+// http2/hpack.goose - HPACK Codec, Dynamic Table & Slot Pool (RFC 7541)
+// -------------------------------------------------------------------------
+//
+//   DynamicTable (FIFO ring, 2048 entries, 65536 B arena)
+//     entries[head] (oldest) ... entries[(head+count-1) & 2047] (newest)
+//     arena:   [... compact_hpack_arena shifts left: dst_off < src_off ...]
+//     hash:    HpackHashTable { slots: u16[256], generations: u8[256] }
+//              lookup checks entry_ref, dist < count, !never_index, ct_eq
+//     gen:     u8 skips 0, wraps 255 -> 1 (hpack_internal.goose)
+//
+//   decode_hpack_to_map_impl
+//     +-> decode_hpack_to_map_loop (<=16 size updates at block start only)
+//     |     +-> insert_header mutates dt BEFORE error rollback boundary
+//     |     +-> cookie join sets HEADER_FLAG_SENSITIVE + secure_zeroize
+//     +-> defer !committed clears out_pseudo/out_headers/out_arena ONLY
+//         (caller must snapshot copy(dt) if inspecting dt after error)
+//
+//   encode_hpack_field
+//     +-> NeverIndexed disables Huffman (eff_huffman = false)
+//
+//   g_hpack_slots (grow-only PooledHpackState[>..], cap 4096)
+//     +-> g_hpack_slots_busy non-reentrant latch (asserts in getter)
+//
+// =========================================================================
+
 // ---- hpack public constants ----------------------------------------------
 
 const HPACK_MAX_ARENA_BYTES: u64 = 65536;
@@ -42,6 +68,12 @@ struct HpackHashTable {
     generations: u8[256]  = [0; 256],
 }
 
+// Invariant(hpack-ring-fifo): entries is a 2048-slot ring indexed by (head + k) & 2047.
+// In http2/hpack_internal.goose, hpack_arena_shift_left requires dst_off < src_off, which holds
+// because compact_hpack_arena iterates strictly from oldest (head) to newest.
+// Quirk(hpack-gen-wrap): next_hpack_generation in http2/hpack_internal.goose skips 0 and wraps
+// 255 -> 1. A u8 generation can repeat after 255 inserts; hpack_hash_lookup guards against stale
+// hits with entry_ref, dist < dt.count, !entry.never_index, and core::ct_eq_bytes.
 struct DynamicTable {
     entries:                 HpackHeaderField[2048] = [HpackHeaderField { .. }; 2048],
     arena:                   u8[65536]              = [0; 65536],
@@ -78,6 +110,9 @@ checkfree fn evict_until(dt: DynamicTable&, target_size: u64) {
 
 // Inserts a (name, val) pair into the dynamic table using the linearized boundary ring buffer
 // and O(1) direct-mapped hash table without heap allocations or O(N) compaction copies.
+// Quirk(hpack-arena-floor): arena_limit floors at 4096 B even when dt.max_allowed_size < 4096,
+// while eviction uses dt.current_max_size. Entries exceeding current_max_size empty the table
+// instead of failing (RFC 7541 Section 4.4).
 checkfree fn insert_header(dt: DynamicTable&, name: const u8[:], val: const u8[:], never_index: bool = false) {
     let entry_weight = (name.len as u64) + (val.len as u64) + rfc::HPACK_ENTRY_OVERHEAD;
 
@@ -136,6 +171,9 @@ checkfree fn insert_header(dt: DynamicTable&, name: const u8[:], val: const u8[:
 }
 
 // Fetches indexed header name and value slices directly without buffer copying.
+// Invariant(hpack-index-bounds): Rejects index 0 (RFC 7541 Section 6.1), routes 1..61 to the
+// static table, and bounds-checks n_off <= n_end <= arena.len and v_off <= v_end <= arena.len
+// before slicing dynamic entries.
 checkfree fn get_indexed_header_slices(dt: const DynamicTable&, idx: u64) -> const u8[:], const u8[:], bool {
     guard idx >= 1 else { return "", "", false; } // Index 0 is invalid (RFC 7541 Section 6.1)
 
@@ -237,6 +275,8 @@ fn validate_field_syntax(name: const u8[:], val: const u8[:]) -> bool {
 // Example:
 //   src = [0x05, 'c', 'u', 's', 't', 'm'], offset = 0, out: appends "custm"
 //   returns: consumed_offset = 6, ok = true
+// Defense(hpack-int-overflow): Guards offset, next_off, and str_len against 0x7FFFFFFFFFFFFFFF
+// before casting u64 to i64, caps str_len at HPACK_MAX_HUFF_OUT_BYTES, and uses add_sat_i64.
 fn decode_hpack_string<B>(src: const u8[:], offset: u64, out: B&) -> u64, bool {
     guard offset <= 0x7FFFFFFFFFFFFFFF else { return offset, false; }
     let off_i = offset as i64;
@@ -443,6 +483,10 @@ fn append_regular_entry_impl(
     return true;
 }
 
+// Defense(hpack-cookie-zeroize): Rolls back has_regular_header, has_content_length, and
+// content_length_val on error. Duplicate cookie fields join via join_existing_cookie_impl, which
+// propagates HEADER_FLAG_SENSITIVE and wipes cookie_buf via secure_zeroize_slice (unindexed
+// literal decoding also wipes val_buf).
 fn record_validated_regular_field<C>(
     out_pseudo:           PseudoHeaders&,
     out_headers:          http::HeaderMap&,
@@ -491,6 +535,8 @@ fn record_validated_regular_field<C>(
     return rfc::H2_ERR_NO_ERROR;
 }
 
+// Invariant(hpack-connect-pseudo): Rejects :path and :scheme on standard CONNECT requests
+// (!has_protocol), allowing them only on RFC 8441 extended CONNECT when :protocol is present.
 fn validate_header_ordering_impl<C>(
     out_pseudo:           PseudoHeaders&,
     out_headers:          http::HeaderMap&,
@@ -565,6 +611,9 @@ fn validate_header_ordering_and_rules(
 // Example:
 //   src = [0x00, 0x04, 'n', 'a', 'm', 'e', 0x03, 'v', 'a', 'l'], offset = 0, prefix_bits = 4
 //   returns: val_next_off = 10, error_code = ERR_NO_ERROR
+// Invariant(hpack-literal-rollback): Restores name_buf and val_buf to name_mark/val_mark on error
+// and caps val_buf.len <= 65536. Static-name indices 1..61 return a static-table slice directly
+// without copying into name_buf.
 fn decode_literal_field_slices<N, B>(
     dt:          const DynamicTable&,
     src:         const u8[:],
@@ -644,6 +693,9 @@ fn decode_hpack_field_step_to_map(
 }
 
 // RFC 9113 Section 8.3.1 & 8.3.2: Verify mandatory pseudo-headers in non-trailer header blocks
+// Invariant(hpack-mandatory-pseudo): Enforces disjoint request/response pseudos, requires
+// host:port :authority with no :scheme/:path for standard CONNECT, requires :scheme/:path/
+// :authority for extended CONNECT, and restricts :path == "*" to OPTIONS.
 fn validate_mandatory_pseudo_headers(pseudo: const PseudoHeaders&) -> u32 {
     if pseudo.has_status {
         guard !pseudo.has_method && !pseudo.has_scheme && !pseudo.has_path
@@ -680,6 +732,9 @@ fn validate_mandatory_pseudo_headers(pseudo: const PseudoHeaders&) -> u32 {
 // Example:
 //   src = [0x82, 0x86, 0x84], spill_mode = AllowSpill
 //   returns: H2_ERR_NO_ERROR
+// Invariant(hpack-size-update-gate): decode_hpack_table_size_update permits at most 16 size
+// updates at block start. Non-compression/non-calm errors latch in first_err so dt updates keep
+// decoding, and pending shrunk table acks are checked before returning.
 fn decode_hpack_to_map_loop<N, B, C>(
     dt:                   DynamicTable&,
     src:                  const u8[:],
@@ -736,6 +791,9 @@ fn decode_hpack_to_map_loop<N, B, C>(
 // Example:
 //   src = [0x82, 0x86, 0x84], out_pseudo = PseudoHeaders { .. }, out_headers = http::HeaderMap { .. }
 //   returns: error_code = ERR_NO_ERROR, out_pseudo.method = "GET"
+// Quirk(hpack-dt-non-rollback): defer if !committed clears out_pseudo, out_headers, and out_arena
+// on failure, but does not roll back dt after h2_internal::insert_header runs in
+// http2/hpack_internal.goose:687. Callers continuing after errors must snapshot copy(dt).
 fn decode_hpack_to_map_impl<N, B, C>(
     dt:                   DynamicTable&,
     src:                  const u8[:],
@@ -880,6 +938,8 @@ enum HpackIndexing {
 }
 
 // Encodes a single HTTP/2 header field into out with optional Huffman and dynamic indexing.
+// Defense(hpack-never-index-huff): Disables Huffman encoding (eff_huffman = false) whenever
+// indexing is NeverIndexed and rolls back out to start_len on failure.
 fn encode_hpack_field<B>(
     dt:          DynamicTable&,
     out:         B&,
@@ -952,6 +1012,9 @@ fn encode_hpack_field<B>(
 
 // Selects the HPACK indexing representation for a header field (RFC 7541 §7.1).
 // Protects sensitive credentials with NeverIndexed and omits volatile or oversized entries from the dynamic table.
+// Defense(hpack-sensitive-policy): Classifies authorization, proxy-authorization, cookie, and
+// set-cookie as NeverIndexed (RFC 7541 Section 7.1.3), and marks volatile headers or entries
+// above 3/4 of max_table_size as None.
 fn select_hpack_indexing(name: const u8[:], val: const u8[:], max_table_size: i64) -> HpackIndexing {
     if name.eq_ascii_fold("authorization") || name.eq_ascii_fold("proxy-authorization") ||
        name.eq_ascii_fold("cookie") || name.eq_ascii_fold("set-cookie") {
@@ -975,12 +1038,18 @@ struct PooledHpackState {
     generation: u64          = 0,
 }
 
+// Invariant(hpack-pool-lifetime): g_hpack_slots is grow-only up to MAX_POOLED_HPACK_SLOTS (4096)
+// so DynamicTable& references returned by hpack_enc_slot and hpack_dec_slot remain valid across
+// pushes. client/session/h1_h2_internal.goose caps its sidecar tables at 64 slots.
 const MAX_POOLED_HPACK_SLOTS: i64 = 4096;
 
 var g_hpack_slots:      PooledHpackState[>..] = [];
 var g_hpack_slots_busy: bool                  = false;
 var g_hpack_next_gen = 0 as u64;
 
+// Quirk(hpack-non-reentrant-latch): g_hpack_slots_busy guards pool operations without recursion:
+// ensure_and_get_hpack_slot aborts via assert(!g_hpack_slots_busy), alloc_hpack_slot returns
+// (-1, false), and free_hpack_slot returns without freeing the slot.
 fn ensure_and_get_hpack_slot(slot_idx: i32) -> PooledHpackState& {
     assert(slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS);
     assert(!g_hpack_slots_busy);
