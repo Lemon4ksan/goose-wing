@@ -1576,14 +1576,13 @@ private theorem hpack_record_pseudo_status_len3_eval (st : HpackBlockState) (val
       else .ok (ProtoError.ProtocolError, st1) := by
   have hlen_i : (Hiss.len val).toInt = 3 := by
     rw [int64_len_toInt val (by omega)]; omega
-  have hpos_b : (Hiss.len val > 0) = true := by
-    simp only [decide_eq_true_eq]
+  have hpos : Hiss.len val > 0 := by
     apply Int64.lt_iff_toInt_lt.mpr
     rw [hlen_i, show (0 : Int64).toInt = 0 from by decide]
     omega
   have hpre : (((st.kind != HpackBlockKind.Trailers) && (!st.seen_regular)) &&
       (Hiss.len val > 0)) = true := by
-    simp [bne_iff_ne.mpr hk, hr, hpos_b]
+    simp [bne_iff_ne.mpr hk, hr, hpos]
   have hlen3 : (Hiss.len val == 3) = true := by
     rw [beq_iff_eq, ← Int64.toBitVec_inj]; apply BitVec.eq_of_toInt_eq
     change (Hiss.len val).toInt = (3 : Int64).toInt
@@ -1608,7 +1607,6 @@ private theorem hpack_record_pseudo_status_len3_eval (st : HpackBlockState) (val
   unfold hpack_record_pseudo
   simp only [hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
     hpack_record_pseudo_status_bit]
-  dsimp only
   rw [hbit_ok]
   simp only [Bool.false_eq_true, ↓reduceIte, beq_self_eq_true,
     hlen3, hg0, hg1, hg2, bind, Except.bind, pure, Except.pure]
@@ -1749,7 +1747,9 @@ theorem hpack_record_pseudo_status_rejects_bad_code (st : HpackBlockState) (val 
               ((val[2]'(by omega)).toNat - 48) : Nat) ≠ 101 := by
             intro heq
             apply ht.2; rw [← Int32.toBitVec_inj]; apply BitVec.eq_of_toInt_eq
-            change _ = (101 : Int32).toInt
+            change ((((Hiss.cast (val[0]'(by omega) - (48 : UInt8)) : Int32) * (100 : Int32)) +
+              ((Hiss.cast (val[1]'(by omega) - (48 : UInt8)) : Int32) * (10 : Int32))) +
+              (Hiss.cast (val[2]'(by omega) - (48 : UInt8)) : Int32)).toInt = (101 : Int32).toInt
             rw [hci, show (101 : Int32).toInt = 101 from by decide]; omega
           dsimp only at hbad
           rcases hbad with hlt | hgt | h101 <;> omega
@@ -1799,26 +1799,27 @@ theorem hpack_record_pseudo_status_accepts_valid (st : HpackBlockState) (val : A
     exact Int32.le_iff_toInt_le.mpr (by
       show (100 : Int32).toInt ≤ code.toInt
       rw [show (100 : Int32).toInt = 100 from by decide]
-      change (100 : Int) ≤ ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
-        ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
-        (Hiss.cast (val[2]'(by omega) - 48) : Int32)).toInt
+      change (100 : Int) ≤ ((((Hiss.cast (val[0]'(by omega) - (48 : UInt8)) : Int32) *
+        (100 : Int32)) +
+        ((Hiss.cast (val[1]'(by omega) - (48 : UInt8)) : Int32) * (10 : Int32))) +
+        (Hiss.cast (val[2]'(by omega) - (48 : UInt8)) : Int32)).toInt
       rw [hci]; omega)
   have hle599 : (code <= (599 : Int32)) = true := by
     simp only [decide_eq_true_eq]
     exact Int32.le_iff_toInt_le.mpr (by
       show code.toInt ≤ (599 : Int32).toInt
       rw [show (599 : Int32).toInt = 599 from by decide]
-      change ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
-        ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
-        (Hiss.cast (val[2]'(by omega) - 48) : Int32)).toInt ≤ (599 : Int)
+      change ((((Hiss.cast (val[0]'(by omega) - (48 : UInt8)) : Int32) * (100 : Int32)) +
+        ((Hiss.cast (val[1]'(by omega) - (48 : UInt8)) : Int32) * (10 : Int32))) +
+        (Hiss.cast (val[2]'(by omega) - (48 : UInt8)) : Int32)).toInt ≤ (599 : Int)
       rw [hci]; omega)
   have hne101 : (code != (101 : Int32)) = true := by
     apply bne_iff_ne.mpr; intro heq
     have := congrArg Int32.toInt heq
     rw [show (101 : Int32).toInt = 101 from by decide] at this
-    change ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
-      ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
-      (Hiss.cast (val[2]'(by omega) - 48) : Int32)).toInt = 101 at this
+    change ((((Hiss.cast (val[0]'(by omega) - (48 : UInt8)) : Int32) * (100 : Int32)) +
+      ((Hiss.cast (val[1]'(by omega) - (48 : UInt8)) : Int32) * (10 : Int32))) +
+      (Hiss.cast (val[2]'(by omega) - (48 : UInt8)) : Int32)).toInt = 101 at this
     rw [hci] at this; omega
   change (if (decide (val[0]'(by omega) >= 48) && decide (val[0]'(by omega) <= 57) &&
       decide (val[1]'(by omega) >= 48) && decide (val[1]'(by omega) <= 57) &&
@@ -1851,14 +1852,13 @@ theorem hpack_record_pseudo_other_accept (st : HpackBlockState) (name val : Arra
         st' = { st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_AUTHORITY }) ∨
        (name = #[58, 112, 114, 111, 116, 111, 99, 111, 108] ∧
         st' = { st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_PROTOCOL })) := by
-  have hpos_b : (Hiss.len val > 0) = true := by
-    simp only [decide_eq_true_eq]
+  have hpos : Hiss.len val > 0 := by
     apply Int64.lt_iff_toInt_lt.mpr
     rw [int64_len_toInt val hsz, show (0 : Int64).toInt = 0 from by decide]
     omega
   have hpre : (((st.kind != HpackBlockKind.Trailers) && (!st.seen_regular)) &&
       (Hiss.len val > 0)) = true := by
-    simp [bne_iff_ne.mpr hk, hr, hpos_b]
+    simp [bne_iff_ne.mpr hk, hr, hpos]
   unfold hpack_record_pseudo
   simp only [hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   rcases hknown with ⟨rfl, hnm⟩ | ⟨rfl, hnm⟩ | ⟨rfl, hnm⟩ | ⟨rfl, hnm⟩
@@ -1922,14 +1922,13 @@ theorem hpack_record_pseudo_path_accept (st : HpackBlockState) (val : Array UInt
       .ok (ProtoError.None, { st with
         pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_PATH
         seen_path_star := val == #[42] }) := by
-  have hpos_b : (Hiss.len val > 0) = true := by
-    simp only [decide_eq_true_eq]
+  have hpos : Hiss.len val > 0 := by
     apply Int64.lt_iff_toInt_lt.mpr
     rw [int64_len_toInt val hsz, show (0 : Int64).toInt = 0 from by decide]
     omega
   have hpre : (((st.kind != HpackBlockKind.Trailers) && (!st.seen_regular)) &&
       (Hiss.len val > 0)) = true := by
-    simp [bne_iff_ne.mpr hk, hr, hpos_b]
+    simp [bne_iff_ne.mpr hk, hr, hpos]
   unfold hpack_record_pseudo
   simp only [hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
     show ((#[58, 112, 97, 116, 104] : Array UInt8) ==
