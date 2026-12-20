@@ -379,7 +379,7 @@ Do not edit manually.
 
 ## nest-arena-local
 
-- [core/io/nest.goose:66](../../core/io/nest.goose#L66) (`NestArena`):
+- [core/io/nest.goose:67](../../core/io/nest.goose#L67) (`NestArena`):
   Caller-owned local container only; never place a `root struct` in globals
   because `thread_fn` forbids copying root structs across threads.
 

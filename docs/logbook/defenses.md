@@ -337,11 +337,11 @@ not edit manually.
 
 ## nest-fifo-freelist-alias
 
-- [core/io/nest.goose:203](../../core/io/nest.goose#L203) (`nest_reclaim_with`):
+- [core/io/nest.goose:204](../../core/io/nest.goose#L204) (`nest_reclaim_with`):
   Reclaims a Ready slot matching `h`, invokes `F(&slot.value)` so callers can
   zeroize secrets without importing `core.crypto.ct`, and pushes `h.slot_idx`
-  onto `fs.free_head` in O(1). Rejects slots whose `next_idx` is still linked
-  (non-tail FIFO nodes).
+  onto `fs.free_head` in O(1). Rejects any node still linked in a FIFO
+  (`next_idx != -1`, incl. tail).
 
 ## pbuf-leak-enobufs
 

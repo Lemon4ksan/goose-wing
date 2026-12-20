@@ -125,14 +125,14 @@ Nest O(1) Intrusive Generational Pool (core/io/nest.goose)
 
   next_idx dual use (disjoint by phase):
     Free  -> singly-linked intrusive freelist rooted at NestFreeState.free_head
-    Live  -> singly-linked intrusive FIFO rooted at NestFifo.{head, tail}
+    Live/Draining/Ready -> -1 (detached), -2 (FIFO tail), >= 0 (FIFO next node)
 
 Invariant(nest-aba-safety):
   * Every handle op verifies `h.generation != 0`, bounds on `h.slot_idx`, and
     `slot.molt.generation == h.generation` before touching slot state.
   * Reclaim runs `molt_reclaim` (advancing `slot.molt.generation`) and rejects
-    slots whose `next_idx != -1`, then runs `F(&slot.value)` or `default<T>()`
-    before pushing onto `free_head`.
+    slots whose `next_idx != -1` (including queued FIFO tails marked `-2`),
+    then runs `F(&slot.value)` or `default<T>()` before pushing onto `free_head`.
 
 Usage:
   var slots = [core::NestSlot<i64> { .. }; 16];

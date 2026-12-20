@@ -11,14 +11,14 @@
 //
 //   next_idx dual use (disjoint by phase):
 //     Free  -> singly-linked intrusive freelist rooted at NestFreeState.free_head
-//     Live  -> singly-linked intrusive FIFO rooted at NestFifo.{head, tail}
+//     Live/Draining/Ready -> -1 (detached), -2 (FIFO tail), >= 0 (FIFO next node)
 //
 // Invariant(nest-aba-safety):
 //   * Every handle op verifies `h.generation != 0`, bounds on `h.slot_idx`, and
 //     `slot.molt.generation == h.generation` before touching slot state.
 //   * Reclaim runs `molt_reclaim` (advancing `slot.molt.generation`) and rejects
-//     slots whose `next_idx != -1`, then runs `F(&slot.value)` or `default<T>()`
-//     before pushing onto `free_head`.
+//     slots whose `next_idx != -1` (including queued FIFO tails marked `-2`),
+//     then runs `F(&slot.value)` or `default<T>()` before pushing onto `free_head`.
 //
 // Usage:
 //   var slots = [core::NestSlot<i64> { .. }; 16];
@@ -34,6 +34,7 @@ import std;
 import .molt;
 
 const NEST_INVALID_IDX: i32 = -1;
+const NEST_FIFO_TAIL:   i32 = -2;
 const NEST_MAX_SLOTS:   i32 = 0x7FFFFFFF;
 
 // Generational handle referencing one slot inside a `NestSlot<T>` slice or arena (16 B).
@@ -202,7 +203,7 @@ checkfree fn nest_finish_op_bit<T>(slots: NestSlot<T>[:], h: NestHandle, bit: u8
 
 // Defense(nest-fifo-freelist-alias): Reclaims a Ready slot matching `h`, invokes `F(&slot.value)`
 // so callers can zeroize secrets without importing `core.crypto.ct`, and pushes `h.slot_idx` onto
-// `fs.free_head` in O(1). Rejects slots whose `next_idx` is still linked (non-tail FIFO nodes).
+// `fs.free_head` in O(1). Rejects any node still linked in a FIFO (`next_idx != -1`, incl. tail).
 checkfree fn nest_reclaim_with<T, F>(
     slots: NestSlot<T>[:],
     fs:    NestFreeState&,
@@ -227,7 +228,7 @@ checkfree fn nest_reclaim_with<T, F>(
 }
 
 // Reclaims a Ready slot matching `h`, resets its payload to `default<T>()`, and pushes
-// `h.slot_idx` onto `fs.free_head` in O(1). Rejects non-tail FIFO nodes (`next_idx != -1`).
+// `h.slot_idx` onto `fs.free_head` in O(1). Rejects any queued FIFO node (`next_idx != -1`).
 checkfree fn nest_reclaim<T>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestHandle) -> bool {
     let idx = h.slot_idx;
     guard h.generation != 0 && idx >= 0 && idx < slots.len && idx < 0x7FFFFFFF else {
@@ -248,7 +249,7 @@ checkfree fn nest_reclaim<T>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestH
 }
 
 // Appends a Live slot referenced by `h` to `fifo` using `next_idx` in O(1).
-// Rejects stale handles, already-linked nodes, and re-pushing the current tail (self-loop guard).
+// Marks the tail with `NEST_FIFO_TAIL` (`-2`) so reclaim rejects queued tails and sole elements.
 checkfree fn nest_fifo_push<T>(slots: NestSlot<T>[:], fifo: NestFifo&, h: NestHandle) -> bool {
     let idx = nest_lookup(slots, h);
     guard idx >= 0 && idx < slots.len && idx < 0x7FFFFFFF else { return false; }
@@ -257,16 +258,24 @@ checkfree fn nest_fifo_push<T>(slots: NestSlot<T>[:], fifo: NestFifo&, h: NestHa
         return false;
     }
     let t = fifo.tail as i64;
-    if t >= 0 && t < slots.len {
+    if t >= 0 {
+        guard fifo.head >= 0 && t < slots.len &&
+              slots[t].molt.phase != MoltPhase.Free &&
+              slots[t].next_idx == NEST_FIFO_TAIL else {
+            return false;
+        }
         slots[t].next_idx = idx32;
     } else {
+        guard fifo.tail == NEST_INVALID_IDX else { return false; }
         fifo.head = idx32;
     }
+    slots[idx].next_idx = NEST_FIFO_TAIL;
     fifo.tail = idx32;
     return true;
 }
 
 // Pops the head node from `fifo` in O(1), clears its `next_idx`, and returns its handle.
+// Fails closed if the head slot is Free or not tagged as a FIFO node (`-2` or `>= 0`).
 checkfree fn nest_fifo_pop<T>(slots: NestSlot<T>[:], fifo: NestFifo&) -> NestHandle, bool {
     let head = fifo.head as i64;
     guard head >= 0 && head < slots.len else {
@@ -277,9 +286,17 @@ checkfree fn nest_fifo_pop<T>(slots: NestSlot<T>[:], fifo: NestFifo&) -> NestHan
     let slot .= slots[head];
     let nxt = slot.next_idx;
     let gen = slot.molt.generation;
+    guard gen != 0 && slot.molt.phase != MoltPhase.Free &&
+          (nxt == NEST_FIFO_TAIL || nxt >= 0) else {
+        fifo.head = NEST_INVALID_IDX;
+        fifo.tail = NEST_INVALID_IDX;
+        return NestHandle { .. }, false;
+    }
     slot.next_idx = NEST_INVALID_IDX;
-    fifo.head = nxt;
-    if fifo.head < 0 {
+    if nxt >= 0 && (nxt as i64) < slots.len {
+        fifo.head = nxt;
+    } else {
+        fifo.head = NEST_INVALID_IDX;
         fifo.tail = NEST_INVALID_IDX;
     }
     return NestHandle { slot_idx: head, generation: gen }, true;

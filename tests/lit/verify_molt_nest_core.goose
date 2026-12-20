@@ -154,6 +154,17 @@ fn test_nest_fifo() -> bool {
           !core::nest_fifo_push(slots[..], fifo, h0) else { return false; }
     guard core::nest_begin_drain(slots[..], h0) &&
           !core::nest_reclaim(slots[..], fs, h0) else { return false; }
+    // Queued tail (h2) cannot be reclaimed or pushed into a second FIFO (#704).
+    var fifo2 = core::NestFifo { .. };
+    guard core::nest_begin_drain(slots[..], h2) &&
+          !core::nest_reclaim(slots[..], fs, h2) &&
+          !core::nest_fifo_push(slots[..], fifo2, h2) else { return false; }
+    var wiped_tail = false;
+    let ok_wt = core::nest_reclaim_with(slots[..], fs, h2) { v =>
+        v = 0;
+        wiped_tail = true;
+    };
+    guard !ok_wt && !wiped_tail else { return false; }
     let p0, okp0 = core::nest_fifo_pop(slots[..], fifo);
     let p1, okp1 = core::nest_fifo_pop(slots[..], fifo);
     let p2, okp2 = core::nest_fifo_pop(slots[..], fifo);
@@ -162,11 +173,30 @@ fn test_nest_fifo() -> bool {
           p0.slot_idx == 0 && p0.generation == h0.generation &&
           p1.slot_idx == 1 && p1.generation == h1.generation &&
           p2.slot_idx == 2 && p2.generation == h2.generation &&
+          slots[2].next_idx == core::NEST_INVALID_IDX &&
           fifo.head == core::NEST_INVALID_IDX &&
           fifo.tail == core::NEST_INVALID_IDX else { return false; }
-    return core::nest_reclaim(slots[..], fs, h0) &&
-           core::nest_begin_drain(slots[..], h1) && core::nest_reclaim(slots[..], fs, h1) &&
-           core::nest_begin_drain(slots[..], h2) && core::nest_reclaim(slots[..], fs, h2);
+    guard core::nest_reclaim(slots[..], fs, h0) &&
+          core::nest_begin_drain(slots[..], h1) && core::nest_reclaim(slots[..], fs, h1) &&
+          core::nest_reclaim(slots[..], fs, h2) else { return false; }
+    // Sole-node FIFO reclaim must also be rejected until popped; Free slots fail closed.
+    let s0, oks0 = core::nest_acquire(slots[..], fs, 77);
+    let s1, oks1 = core::nest_acquire(slots[..], fs, 88);
+    guard oks0 && oks1 && core::nest_fifo_push(slots[..], fifo, s0) &&
+          core::nest_begin_drain(slots[..], s0) &&
+          !core::nest_reclaim(slots[..], fs, s0) else { return false; }
+    let sp0, oksp0 = core::nest_fifo_pop(slots[..], fifo);
+    guard oksp0 && sp0.slot_idx == s0.slot_idx && core::nest_reclaim(slots[..], fs, s0) else {
+        return false;
+    }
+    var bad_fifo = core::NestFifo { head: s0.slot_idx as! i32, tail: s0.slot_idx as! i32 };
+    let saved_next = slots[s0.slot_idx].next_idx;
+    guard !core::nest_fifo_push(slots[..], bad_fifo, s1) &&
+          slots[s0.slot_idx].next_idx == saved_next else { return false; }
+    let _, ok_bad_pop = core::nest_fifo_pop(slots[..], bad_fifo);
+    return !ok_bad_pop && slots[s0.slot_idx].next_idx == saved_next &&
+           bad_fifo.head == core::NEST_INVALID_IDX && bad_fifo.tail == core::NEST_INVALID_IDX &&
+           core::nest_begin_drain(slots[..], s1) && core::nest_reclaim(slots[..], fs, s1);
 }
 
 fn test_nest_zeroize_hook() -> bool {

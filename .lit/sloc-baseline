@@ -1,11 +1,11 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 465 234186 163035 1969367 18031 -1 0
+TOTAL 465 234202 163046 1969494 18032 -1 0
 DIR . 8 505 510 2687 48 0
 DIR auth 24 8259 6511 68209 779 0
 DIR cli 6 2974 2319 23879 124 0
 DIR client 30 19754 12829 154345 685 0
 DIR cookie 8 4064 2807 32447 406 0
-DIR core 79 27777 17187 328894 2637 0
+DIR core 79 27793 17198 329021 2638 0
 DIR dns 6 1676 1269 12969 246 0
 DIR fingerprint 8 2435 1558 18050 353 0
 DIR grpc 11 8448 6080 66453 538 0
@@ -429,7 +429,7 @@ FILE core/crypto/x25519.goose 38 39 416 9 103 -1 0
 FILE core/io/cork.goose 134 111 1157 17 83 -1 0
 FILE core/io/cursor.goose 255 220 2299 140 86 -1 0
 FILE core/io/molt.goose 125 92 948 52 74 -1 0
-FILE core/io/nest.goose 213 149 1759 53 70 -1 0
+FILE core/io/nest.goose 229 160 1886 54 70 -1 0
 FILE core/io/page_mem.goose 105 61 772 14 58 -1 0
 FILE core/io/page_ring.goose 152 115 1218 20 76 -1 0
 FILE core/io/pipe.goose 168 128 1218 28 76 -1 0
