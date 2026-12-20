@@ -2469,7 +2469,6 @@ private theorem hpack_encode_int_long_spec (out : Array UInt8) (pos : Int64)
       rw [hbyte, set_of_bounds so sc _ (by omega) hcur_lt]
       dsimp only [bind, Except.bind, pure, Except.pure]
       rw [hout_eq, hpos_eq]
-      rfl
   · intro hnofit
     have hnofit' : ¬(pos.toInt.toNat + 1 + bs.length ≤ out.size) := hnofit
     unfold hpack_encode_int
@@ -2558,7 +2557,7 @@ private theorem hpack_encode_int_long_spec (out : Array UInt8) (pos : Int64)
           · simp only [hrem, decide_false, Bool.false_eq_true, Bool.not_false, ↓reduceIte,
               pure, Except.pure]
           · simp only [hbs_eq, List.length_singleton] at hover
-            exact ⟨hssz, hsp, hcur_lo, by omega, hkeep⟩)
+            exact ⟨hssz, hsp, hcur_lo, Nat.lt_succ_iff.mp hover, hkeep⟩)
       (by
         intro s hs
         rcases s with ⟨s1, so, sp, sc, sr⟩
@@ -2700,7 +2699,7 @@ theorem hpack_decode_int_total_and_safe (src : Array UInt8) (idx : Int64) (p : U
           (y.2.1 = true → y.1.toNat ≤ 0x7FFFFFFF ∧ idx.toInt < y.2.2.toInt ∧
             y.2.2.toInt ≤ src.size) ∧
           (y.2.1 = false → y.1 = 0 ∧ y.2.2 = idx))
-        ⟨rfl, rfl, by dsimp only; omega, by dsimp only; rw [hidx1]; omega,
+        ⟨rfl, rfl, Nat.le_trans hval0_le (by decide), by dsimp only; rw [hidx1]; omega,
           by dsimp only; rw [hidx1]; omega⟩
         (by
           intro s hs
@@ -2716,13 +2715,15 @@ theorem hpack_decode_int_total_and_safe (src : Array UInt8) (idx : Int64) (p : U
             let b := src[s.2.2.2.1.toInt.toNat]'hcur_lt
             let payload : UInt64 := Hiss.cast (b &&& 0x7F)
             let term : UInt64 := Hiss.shl payload s.2.2.2.2
+            have hb_get := get_of_bounds src s.2.2.2.1 (by omega) hcur_lt
             by_cases hsh :
                 ((s.2.2.2.2 >= HPACK_MAX_INT_SHIFT) &&
                   ((s.2.2.2.2 > HPACK_MAX_INT_SHIFT) || (payload > 0x0F))) = true
             · refine ⟨ForInStep.done (some (0, false, s.2.1), s.2.1, s.2.2.1,
                 s.2.2.2.1 + 1, s.2.2.2.2), ?_, ?_⟩
-              · simp only [hc_b, ↓reduceIte, get_of_bounds src s.2.2.2.1 (by omega) hcur_lt,
-                  hsh, bind, Except.bind, pure, Except.pure]
+              · dsimp only [b, payload] at hsh
+                simp only [hc_b, ↓reduceIte, hb_get, bind, Except.bind, pure, Except.pure]
+                simp only [hsh, ↓reduceIte]
               · exact ⟨(fun h => nomatch h), fun _ => ⟨rfl, hsi⟩⟩
             · have hsh_f :
                   ((s.2.2.2.2 >= HPACK_MAX_INT_SHIFT) &&
@@ -2741,27 +2742,33 @@ theorem hpack_decode_int_total_and_safe (src : Array UInt8) (idx : Int64) (p : U
                 by_cases hdone : (b &&& 0x80) == 0
                 · refine ⟨ForInStep.done (some (s.2.2.1 + term, true, s.2.2.2.1 + 1),
                     s.2.2.2.1 + 1, s.2.2.1 + term, s.2.2.2.1 + 1, s.2.2.2.2), ?_, ?_⟩
-                  · simp only [hc_b, ↓reduceIte, get_of_bounds src s.2.2.2.1 (by omega) hcur_lt,
-                      hsh_f, hfit, decide_true, Bool.not_true, Bool.false_eq_true, hdone,
-                      bind, Except.bind, pure, Except.pure]
-                  · exact ⟨fun _ => ⟨by omega, by dsimp only; rw [hcur1]; omega,
-                      by dsimp only; rw [hcur1]; omega⟩, (fun h => nomatch h)⟩
+                  · dsimp only [b, payload, term] at hsh_f hfit hdone
+                    simp only [hc_b, ↓reduceIte, hb_get, bind, Except.bind, pure, Except.pure]
+                    simp only [hsh_f, Bool.false_eq_true, ↓reduceIte, hfit, decide_true,
+                      Bool.not_true, hdone]
+                  · exact ⟨fun _ => ⟨by omega, by rw [hcur1]; omega,
+                      by rw [hcur1]; omega⟩, (fun h => nomatch h)⟩
                 · have hdone_f : ((b &&& 0x80) == 0) = false := Bool.eq_false_iff.mpr hdone
                   refine ⟨ForInStep.yield (none, s.2.1, s.2.2.1 + term,
                     s.2.2.2.1 + 1, s.2.2.2.2 + 7), ?_, ?_, by dsimp only; omega⟩
-                  · simp only [hc_b, ↓reduceIte, get_of_bounds src s.2.2.2.1 (by omega) hcur_lt,
-                      hsh_f, hfit, decide_true, Bool.not_true, Bool.false_eq_true, hdone_f,
-                      bind, Except.bind, pure, Except.pure]
+                  · dsimp only [b, payload, term] at hsh_f hfit hdone_f
+                    simp only [hc_b, ↓reduceIte, hb_get, bind, Except.bind, pure, Except.pure]
+                    simp only [hsh_f, Bool.false_eq_true, ↓reduceIte, hfit, decide_true,
+                      Bool.not_true, hdone_f]
                   · exact ⟨rfl, hsi, by dsimp only; omega, by dsimp only; rw [hcur1]; omega,
                       by dsimp only; rw [hcur1]; omega⟩
               · refine ⟨ForInStep.done (some (0, false, s.2.1), s.2.1, s.2.2.1,
                   s.2.2.2.1 + 1, s.2.2.2.2), ?_, ?_⟩
-                · simp only [hc_b, ↓reduceIte, get_of_bounds src s.2.2.2.1 (by omega) hcur_lt,
-                    hsh_f, hfit, decide_false, Bool.not_false, Bool.false_eq_true,
-                    bind, Except.bind, pure, Except.pure]
+                · dsimp only [b, payload, term] at hsh_f hfit
+                  simp only [hc_b, ↓reduceIte, hb_get, bind, Except.bind, pure, Except.pure]
+                  simp only [hsh_f, Bool.false_eq_true, ↓reduceIte, hfit, decide_false,
+                    Bool.not_false]
                 · exact ⟨(fun h => nomatch h), fun _ => ⟨rfl, hsi⟩⟩
-          · refine ⟨ForInStep.done s, by simp [hc_in, pure, Except.pure]; rw [← hs1], ?_⟩
-            rw [hs1]; exact hsi)
+          · rcases s with ⟨s1, si, sv, sc, sh⟩
+            dsimp only at hs1 hsi hsv hclo hchi hc_in
+            subst hs1
+            refine ⟨ForInStep.done (none, si, sv, sc, sh),
+              by simp [hc_in, pure, Except.pure], hsi⟩)
         (by
           intro s hs
           rcases s with ⟨s1, si, sv, sc, sh⟩
@@ -2853,7 +2860,10 @@ theorem hpack_encode_decode_int_roundtrip (out out' : Array UInt8) (pos pos' : I
       dsimp only; rw [hval0_eq, Nat.pow_zero, Nat.mod_one, Nat.add_zero]
     · intro s hs
       obtain ⟨hs1, hsi, k, hk_lt, hcur_eq, hsh_eq, hval_eq, hval_le⟩ := hs
-      have hcur_n : s.2.2.2.1.toInt.toNat = pos.toInt.toNat + 1 + k := by rw [hcur_eq]; omega
+      have hcur_n : s.2.2.2.1.toInt.toNat = pos.toInt.toNat + 1 + k := by
+        rw [hcur_eq, ← Int.toNat_of_nonneg h0]
+        simp only [show (1 : Int) = ((1 : Nat) : Int) from rfl, ← Int.natCast_add,
+          Int.toNat_natCast]
       have hcur_lt : s.2.2.2.1.toInt.toNat < buf.size := by rw [hbuf_sz]; omega
       have hc_b : ((s.2.2.2.1 >= 0) && (s.2.2.2.1 < Hiss.len buf)) = true := by
         simp only [Bool.and_eq_true, decide_eq_true_eq]
@@ -2948,8 +2958,10 @@ theorem hpack_encode_decode_int_roundtrip (out out' : Array UInt8) (pos pos' : I
           pos + Int64.ofNat (1 + bs.length), val, pos + Int64.ofNat (1 + bs.length),
           s.2.2.2.2), ?_, rfl⟩
         simp only [hc_b, ↓reduceIte, get_of_bounds buf s.2.2.2.1 (by omega) hcur_lt,
-          hb_eq, hno_sh, hfit_u64, decide_true, Bool.not_true, Bool.false_eq_true, hval'_eq,
-          hflag, beq_self_eq_true, hcur_end, bind, Except.bind, pure, Except.pure]
+          bind, Except.bind, pure, Except.pure]
+        rw [hb_eq]
+        simp only [hno_sh, Bool.false_eq_true, ↓reduceIte, hfit_u64, decide_true, Bool.not_true,
+          hflag, beq_self_eq_true, hval'_eq, hcur_end]
       · have hr_ge : 128 ≤ rem_k := by omega
         have hk1_lt : k + 1 < bs.length := by
           apply (encodeContBytes_len_gt_iff rem (k + 1)).mpr
@@ -3014,8 +3026,10 @@ theorem hpack_encode_decode_int_roundtrip (out out' : Array UInt8) (pos pos' : I
         refine ⟨ForInStep.yield (none, s.2.1, s.2.2.1 + term, s.2.2.2.1 + 1, s.2.2.2.2 + 7),
           ?_, ?_, by dsimp only; rw [hcur1]; omega⟩
         · simp only [hc_b, ↓reduceIte, get_of_bounds buf s.2.2.2.1 (by omega) hcur_lt,
-            hb_eq, hno_sh, hfit_u64, decide_true, Bool.not_true, Bool.false_eq_true, hflag_f,
             bind, Except.bind, pure, Except.pure]
+          rw [hb_eq]
+          simp only [hno_sh, Bool.false_eq_true, ↓reduceIte, hfit_u64, decide_true, Bool.not_true,
+            hflag_f]
         · exact ⟨rfl, hsi, k + 1, hk1_lt, by dsimp only; rw [hcur1]; omega,
             hsh'_n, hval'_n, by dsimp only; omega⟩
     · intro s hs
