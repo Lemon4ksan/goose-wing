@@ -2746,6 +2746,7 @@ theorem hpack_decode_int_total_and_safe (src : Array UInt8) (idx : Int64) (p : U
                     simp only [hc_b, ↓reduceIte, hb_get, bind, Except.bind, pure, Except.pure]
                     simp only [hsh_f, Bool.false_eq_true, ↓reduceIte, hfit, decide_true,
                       Bool.not_true, hdone]
+                    rfl
                   · exact ⟨fun _ => ⟨by omega, by rw [hcur1]; omega,
                       by rw [hcur1]; omega⟩, (fun h => nomatch h)⟩
                 · have hdone_f : ((b &&& 0x80) == 0) = false := Bool.eq_false_iff.mpr hdone
@@ -2755,6 +2756,7 @@ theorem hpack_decode_int_total_and_safe (src : Array UInt8) (idx : Int64) (p : U
                     simp only [hc_b, ↓reduceIte, hb_get, bind, Except.bind, pure, Except.pure]
                     simp only [hsh_f, Bool.false_eq_true, ↓reduceIte, hfit, decide_true,
                       Bool.not_true, hdone_f]
+                    rfl
                   · exact ⟨rfl, hsi, by dsimp only; omega, by dsimp only; rw [hcur1]; omega,
                       by dsimp only; rw [hcur1]; omega⟩
               · refine ⟨ForInStep.done (some (0, false, s.2.1), s.2.1, s.2.2.1,
@@ -2957,6 +2959,10 @@ theorem hpack_encode_decode_int_roundtrip (out out' : Array UInt8) (pos pos' : I
         refine ⟨ForInStep.done (some (val, true, pos + Int64.ofNat (1 + bs.length)),
           pos + Int64.ofNat (1 + bs.length), val, pos + Int64.ofNat (1 + bs.length),
           s.2.2.2.2), ?_, rfl⟩
+        rw [show writeBytesAt
+            (out.set pos.toInt.toNat (mask ||| UInt8.ofNat (2 ^ p.toNat - 1)) hlt)
+            (pos.toInt.toNat + 1) (encodeContBytes (val.toNat - (2 ^ p.toNat - 1))) =
+            buf from rfl]
         simp only [hc_b, ↓reduceIte, get_of_bounds buf s.2.2.2.1 (by omega) hcur_lt,
           bind, Except.bind, pure, Except.pure]
         rw [hb_eq]
@@ -3025,11 +3031,16 @@ theorem hpack_encode_decode_int_roundtrip (out out' : Array UInt8) (pos pos' : I
           omega
         refine ⟨ForInStep.yield (none, s.2.1, s.2.2.1 + term, s.2.2.2.1 + 1, s.2.2.2.2 + 7),
           ?_, ?_, by dsimp only; rw [hcur1]; omega⟩
-        · simp only [hc_b, ↓reduceIte, get_of_bounds buf s.2.2.2.1 (by omega) hcur_lt,
+        · rw [show writeBytesAt
+              (out.set pos.toInt.toNat (mask ||| UInt8.ofNat (2 ^ p.toNat - 1)) hlt)
+              (pos.toInt.toNat + 1) (encodeContBytes (val.toNat - (2 ^ p.toNat - 1))) =
+              buf from rfl]
+          simp only [hc_b, ↓reduceIte, get_of_bounds buf s.2.2.2.1 (by omega) hcur_lt,
             bind, Except.bind, pure, Except.pure]
           rw [hb_eq]
           simp only [hno_sh, Bool.false_eq_true, ↓reduceIte, hfit_u64, decide_true, Bool.not_true,
             hflag_f]
+          rfl
         · exact ⟨rfl, hsi, k + 1, hk1_lt, by dsimp only; rw [hcur1]; omega,
             hsh'_n, hval'_n, by dsimp only; omega⟩
     · intro s hs
