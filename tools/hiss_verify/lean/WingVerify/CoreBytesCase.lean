@@ -1171,7 +1171,8 @@ private theorem res_forIn_loop_ind {β : Type}
     rw [hr]
     cases r with
     | yield b' =>
-      exact ⟨var b', rfl, by simp only [ULift.down] at hmb ⊢; omega, hrm.1⟩
+      have hmb' : var b = mb := by simpa [meas] using hmb.symm
+      exact ⟨var b', rfl, hmb' ▸ hrm.2, hrm.1⟩
     | done b' =>
       exact hrm
   dsimp only [Std.Do.Triple, linv, Std.Do.PostCond.noThrow, Std.Do.SPred.pure,
@@ -1289,9 +1290,7 @@ private theorem read_le_u64_of_bounds (data : Array UInt8) (offset : Int64)
     show (6 : Int64) = Int64.ofNat 6 from rfl, h6g,
     show (7 : Int64) = Int64.ofNat 7 from rfl, h7g]
   dsimp only [p] at *
-  simp only [bind, Bind.bind, Monad.toBind, Except.bind,
-    pure, Pure.pure, Monad.toPure, Except.pure, pack8, Nat.add_zero]
-  rfl
+  simp only [bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure, pack8, Nat.add_zero]
 
 private def asciiFoldEq (a b : Array UInt8) : Prop :=
   a.size = b.size ∧
@@ -1467,12 +1466,14 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
             rcases heqs with ⟨e0, e1, e2, e3, e4, e5, e6, e7⟩
             have hne_false : (wa != wb) = false := by simp [hw]
             refine ⟨ForInStep.yield (none, i + (8 : Int64)), ?_, ?_⟩
-            · dsimp only [i, p, wa, wb] at hloop hread_a hread_b hne_false ⊢
-              simp only [hloop, decide_true, ↓reduceIte, hread_a, hread_b,
-                hne_false, Bool.false_eq_true,
+            · dsimp only
+              rw [if_pos (show (st.2 + (8 : Int64)) <= Hiss.len str_a from hloop)]
+              simp only [hread_a, hread_b, hne_false, Bool.false_eq_true, ↓reduceIte,
                 bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
-            · refine ⟨⟨rfl, by dsimp [i]; omega, by dsimp [i]; omega, ?_⟩,
-                by dsimp [var, i]; omega⟩
+            · refine ⟨⟨rfl, by change 0 ≤ (i + (8 : Int64)).toInt; omega,
+                by change (i + (8 : Int64)).toInt.toNat ≤ str_a.size; omega, ?_⟩,
+                by dsimp [var]; change str_a.size - (i + (8 : Int64)).toInt.toNat <
+                    str_a.size - p; omega⟩
               intro j hj hja hjb
               have hj8 : j < p + 8 := by omega
               by_cases hlt : j < p
@@ -1490,9 +1491,9 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
                 · exact e7
           · have hne_true : (wa != wb) = true := by simp [hw]
             refine ⟨ForInStep.done (some false, i), ?_, ?_⟩
-            · dsimp only [i, p, wa, wb] at hloop hread_a hread_b hne_true ⊢
-              simp only [hloop, decide_true, ↓reduceIte, hread_a, hread_b,
-                hne_true,
+            · dsimp only
+              rw [if_pos (show (st.2 + (8 : Int64)) <= Hiss.len str_a from hloop)]
+              simp only [hread_a, hread_b, hne_true, ↓reduceIte,
                 bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
             · dsimp [post]
               intro hfold
@@ -1510,40 +1511,38 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
         · have hnot8 : str_a.size < p + 8 :=
             Nat.lt_of_not_ge fun hge => hloop (Int64.le_iff_toInt_le.mpr (by omega))
           refine ⟨ForInStep.done (none, i), ?_, ?_⟩
-          · dsimp only [i] at hloop ⊢
-            simp only [show decide ((i + (8 : Int64)) <= Hiss.len str_a) = false from
-                decide_eq_false hloop,
-              ↓reduceIte, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+          · dsimp only
+            rw [if_neg (show ¬((st.2 + (8 : Int64)) <= Hiss.len str_a) from hloop)]
+            simp only [bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
           · exact ⟨hi0', hi_le', hnot8, hpfx⟩)
       simp only [hlen_eq, Bool.not_true, Bool.false_eq_true, ↓reduceIte, heq_raw, hr,
         bind, Except.bind, pure, Except.pure]
-      cases hrf : r.1 with
+      rcases r with ⟨rv, ri⟩
+      cases rv with
       | some v =>
-        rw [hrf]
         cases v with
         | false =>
-          dsimp [post] at hpost; rw [hrf] at hpost
+          dsimp [post] at hpost
           constructor
           · intro h; injection h with hf; exact Bool.noConfusion hf
           · intro h; exact False.elim (hpost ⟨hsz, h⟩)
         | true =>
-          dsimp [post] at hpost; rw [hrf] at hpost
+          dsimp [post] at hpost
           exact False.elim hpost
       | none =>
-        dsimp [post] at hpost; rw [hrf] at hpost
-        rw [hrf]
+        dsimp [post] at hpost
         rcases hpost with ⟨hi0, hi_le, _hnot8, hpfx⟩
-        let p := r.2.toInt.toNat
-        have hg_i0 : r.2 >= 0 := Int64.le_iff_toInt_le.mpr (by change (0 : Int) ≤ _; omega)
-        have hg_ile : r.2 <= Hiss.len str_a := Int64.le_iff_toInt_le.mpr (by omega)
-        have hsl_a : Hiss.slice str_a r.2 (Hiss.len str_a) =
+        let p := ri.toInt.toNat
+        have hg_i0 : ri >= 0 := Int64.le_iff_toInt_le.mpr (by change (0 : Int) ≤ _; omega)
+        have hg_ile : ri <= Hiss.len str_a := Int64.le_iff_toInt_le.mpr (by omega)
+        have hsl_a : Hiss.slice str_a ri (Hiss.len str_a) =
             Except.ok (str_a.extract p str_a.size) := by
-          rw [slice_of_bounds str_a r.2 (Hiss.len str_a) hi0 (by omega) (by omega)]
+          rw [slice_of_bounds str_a ri (Hiss.len str_a) hi0 (by omega) (by omega)]
           have hb_eq : (Hiss.len str_a).toInt.toNat = str_a.size := by omega
           rw [hb_eq]
-        have hsl_b : Hiss.slice str_b r.2 (Hiss.len str_b) =
+        have hsl_b : Hiss.slice str_b ri (Hiss.len str_b) =
             Except.ok (str_b.extract p str_b.size) := by
-          rw [slice_of_bounds str_b r.2 (Hiss.len str_b) hi0 (by omega) (by omega)]
+          rw [slice_of_bounds str_b ri (Hiss.len str_b) hi0 (by omega) (by omega)]
           have hb_eq : (Hiss.len str_b).toInt.toNat = str_b.size := by omega
           rw [hb_eq]
         let ra := str_a.extract p str_a.size
@@ -1566,8 +1565,8 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
           omega
         have htail := tail_forIn_eq rb (by omega) ra.zipIdx.toList hzip_idx
         simp only [hg_i0, hg_ile, decide_true, Bool.and_true, Bool.not_true, Bool.false_eq_true,
-          ↓reduceIte, hsl_a, hsl_b, hr_eq, bind, Bind.bind, Monad.toBind, Except.bind,
-          pure, Pure.pure, Monad.toPure, Except.pure]
+          ↓reduceIte, hsl_a, hsl_b, hr_eq, bind, Bind.bind, Except.bind,
+          pure, Pure.pure, Except.pure]
         change (do
           let __r ← forIn (m := Res) ra.zipIdx ((none : Option Bool), ()) fun _h0 _ => do
             let b : UInt8 := _h0.1
