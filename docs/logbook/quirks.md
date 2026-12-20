@@ -15,13 +15,13 @@ not edit manually.
 
 ## Quill Scratch
 
-- [spar/h1.goose:64](../../spar/h1.goose#L64) (`H1Conn`):
+- [spar/h1.goose:65](../../spar/h1.goose#L65) (`H1Conn`):
   quill_reset() requires u8[..16384]&, so H1Conn clears s.quill fields directly
   instead of embedding an unused 16 KiB scratch buffer.
 
 ## Quill Wire Pseudo
 
-- [spar/h1.goose:257](../../spar/h1.goose#L257) (`parse_h1_request_line`):
+- [spar/h1.goose:260](../../spar/h1.goose#L260) (`parse_h1_request_line`):
   QUILL_SRC_STATIC_NAME reads val from scratch, not wire, so H1 pushes `:method`
   and `:path`/`:authority` with QUILL_SRC_WIRE and name_len = 0 (quill_find_id
   works; quill_name returns ""). Uses is_h2=true solely for those two start-line

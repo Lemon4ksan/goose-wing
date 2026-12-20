@@ -9,6 +9,16 @@ Do not edit manually.
   all randomness derives from `rng` (WyRand) and all timing derives from
   `now_ns`; zero globals or OS clocks are touched.
 
+## GCRA Burst
+
+- [core/time/gcra.goose:24](../../core/time/gcra.goose#L24) (`GcraRule`):
+  max_cells = max_burst + 1, so set max_burst = N - 1 to allow exactly N
+  instantaneous events (e.g. rate = 100, burst = 99 permits 100, then paces 1
+  per 10 ms).
+- [spar/airbrake.goose:41](../../spar/airbrake.goose#L41) (`SPAR_AIRBRAKE_POLICY`):
+  literals precompute `new_gcra_rule(rate, burst)` so `SPAR_AIRBRAKE_POLICY`
+  stays pure compile-time const without calling extern `mulhi_u64` during init.
+
 ## HPACK Dynamic Table
 
 - [spar/hpack.goose:57](../../spar/hpack.goose#L57) (`HpackDynTable`):
@@ -26,7 +36,7 @@ Do not edit manually.
   Slices inside `HttpEvent` (`head`, `chunk`, `trailers`) borrow `input.data` or
   codec-internal `quill.entries`/`scratch` and expire on the next `step()` call
   on that codec; consume or transcode immediately.
-- [spar/h1.goose:62](../../spar/h1.goose#L62) (`H1Conn`):
+- [spar/h1.goose:63](../../spar/h1.goose#L63) (`H1Conn`):
   Delivered QuillView slices borrow caller input.data and s.quill.entries; both
   expire on the next h1_step() call on the same H1Conn.
 - [spar/h2.goose:126](../../spar/h2.goose#L126) (`H2Conn`):
@@ -39,6 +49,12 @@ Do not edit manually.
 - [spar/quill.goose:141](../../spar/quill.goose#L141) (`QuillView`):
   wire, scratch, and entries slices borrow caller/codec storage and remain valid
   only until the next step() call or quill_reset() on that codec.
+
+## No Window Edge
+
+- [core/time/airbrake.goose:39](../../core/time/airbrake.goose#L39) (`Airbrake`):
+  All flood checks use continuous GCRA TATs rather than tumbling counters,
+  preventing 2x burst spikes across second boundaries.
 
 ## RFC 7541 Section 4.4
 
@@ -54,7 +70,7 @@ Do not edit manually.
 
 ## RFC 9113 Section 6.9.1
 
-- [spar/h2.goose:624](../../spar/h2.goose#L624):
+- [spar/h2.goose:652](../../spar/h2.goose#L652):
   Flow control counts full DATA payload incl. padding.
 
 ## async-conn-close-gate
@@ -354,6 +370,18 @@ Do not edit manually.
 - [core/compress/deflate.goose:2936](../../core/compress/deflate.goose#L2936) (`DEFLATE_MAX_LZ77_BLOCK_BYTES`):
   Bounds single-block LZ77/Huffman emission to 16 MiB so `i32` frequencies
   (`lit_count`/`dist_count` < 2^31) never wrap and token scratch stays bounded.
+
+## molt-non-zero-gen-u16
+
+- [core/io/molt.goose:69](../../core/io/molt.goose#L69) (`molt_next_gen_u16`):
+  Wraps 65535 -> 1 so 0 never identifies a live slot or late kernel completion
+  across SoA link tables and parked wake tokens.
+
+## nest-arena-local
+
+- [core/io/nest.goose:60](../../core/io/nest.goose#L60) (`NestArena`):
+  Caller-owned local container only; never place a `root struct` in globals
+  because `thread_fn` forbids copying root structs across threads.
 
 ## non-zero-link-gen
 

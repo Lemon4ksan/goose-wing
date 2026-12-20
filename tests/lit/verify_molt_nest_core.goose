@@ -68,7 +68,7 @@ fn test_molt_mask_drain() -> bool {
           m.generation == 2 && !core::molt_reclaim(m) else { return false; }
 
     var phase = core::MoltPhase.Live;
-    var ops: u8 = 0;
+    var ops:    u8 = 0;
     var cancel: u8 = 0;
     core::molt_set_op(ops, core::MOLT_OP_TLS);
     guard !core::molt_mask_pending(ops, core::MOLT_HOST_DRAIN_MASK) else { return false; }

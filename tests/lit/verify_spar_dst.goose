@@ -292,40 +292,42 @@ fn test_s8_hpack_size_update() -> bool {
 
 // Scenario 9: Molt quarantine drain gate, Nest generational ABA rejection, and Airbrake bounds.
 fn test_s9_molt_nest_airbrake() -> bool {
-    var slots = [spar::NestSlot<i64> { .. }; 2];
-    let h0, ok0 = spar::nest_acquire(slots[..], 11);
-    let h1, ok1 = spar::nest_acquire(slots[..], 22);
-    let _, ok_full = spar::nest_acquire(slots[..], 33);
+    var slots = [core::NestSlot<i64> { .. }; 2];
+    var fs = core::NestFreeState { .. };
+    let h0, ok0 = core::nest_acquire(slots[..], fs, 11);
+    let h1, ok1 = core::nest_acquire(slots[..], fs, 22);
+    let _, ok_full = core::nest_acquire(slots[..], fs, 33);
     guard ok0 && ok1 && !ok_full && h0.slot_idx == 0 && h0.generation == 1 &&
-          h1.slot_idx == 1 && h1.generation == 1 else { return false; }
-    guard spar::nest_lookup(slots[..], h0) == 0 && slots[0].value == 11 else { return false; }
-    guard spar::nest_begin_op(slots[..], h0) && spar::nest_begin_op(slots[..], h0) else {
+          h1.slot_idx == 1 && h1.generation == 2 && fs.next_gen == 3 else { return false; }
+    guard core::nest_lookup(slots[..], h0) == 0 && slots[0].value == 11 else { return false; }
+    guard core::nest_begin_op(slots[..], h0) && core::nest_begin_op(slots[..], h0) else {
         return false;
     }
-    guard !spar::nest_reclaim(slots[..], h0) else { return false; }
-    guard spar::nest_begin_drain(slots[..], h0) && !spar::nest_begin_drain(slots[..], h0) else {
+    guard !core::nest_reclaim(slots[..], fs, h0) else { return false; }
+    guard core::nest_begin_drain(slots[..], h0) && !core::nest_begin_drain(slots[..], h0) else {
         return false;
     }
-    guard slots[0].molt.phase == spar::MoltPhase.Draining &&
-          spar::nest_lookup(slots[..], h0) == -1 &&
-          !spar::nest_begin_op(slots[..], h0) &&
-          !spar::nest_reclaim(slots[..], h0) else { return false; }
-    guard spar::nest_finish_op(slots[..], h0) && !spar::molt_can_reclaim(slots[0].molt) &&
-          !spar::nest_reclaim(slots[..], h0) else { return false; }
-    guard spar::nest_finish_op(slots[..], h0) && spar::molt_can_reclaim(slots[0].molt) &&
-          !spar::nest_finish_op(slots[..], h0) else { return false; }
-    guard spar::nest_reclaim(slots[..], h0) && !spar::nest_reclaim(slots[..], h0) &&
+    guard slots[0].molt.phase == core::MoltPhase.Draining &&
+          core::nest_lookup(slots[..], h0) == -1 &&
+          !core::nest_begin_op(slots[..], h0) &&
+          !core::nest_reclaim(slots[..], fs, h0) else { return false; }
+    guard core::nest_finish_op(slots[..], h0) && !core::molt_can_reclaim(slots[0].molt) &&
+          !core::nest_reclaim(slots[..], fs, h0) else { return false; }
+    guard core::nest_finish_op(slots[..], h0) && core::molt_can_reclaim(slots[0].molt) &&
+          !core::nest_finish_op(slots[..], h0) else { return false; }
+    guard core::nest_reclaim(slots[..], fs, h0) && !core::nest_reclaim(slots[..], fs, h0) &&
           slots[0].value == 0 else { return false; }
-    let h0_new, ok_rn = spar::nest_acquire(slots[..], 99);
-    guard ok_rn && h0_new.slot_idx == 0 && h0_new.generation == 2 else { return false; }
-    guard spar::nest_lookup(slots[..], h0) == -1 && !spar::nest_begin_op(slots[..], h0) &&
-          !spar::nest_begin_drain(slots[..], h0) && !spar::nest_finish_op(slots[..], h0) &&
-          !spar::nest_reclaim(slots[..], h0) else { return false; }
-    guard spar::nest_lookup(slots[..], h0_new) == 0 && slots[0].value == 99 else { return false; }
-    guard spar::nest_begin_drain(slots[..], h1) && spar::molt_can_reclaim(slots[1].molt) &&
-          spar::nest_reclaim(slots[..], h1) else { return false; }
+    let h0_new, ok_rn = core::nest_acquire(slots[..], fs, 99);
+    guard ok_rn && h0_new.slot_idx == 0 && h0_new.generation == 3 &&
+          fs.next_gen == 4 else { return false; }
+    guard core::nest_lookup(slots[..], h0) == -1 && !core::nest_begin_op(slots[..], h0) &&
+          !core::nest_begin_drain(slots[..], h0) && !core::nest_finish_op(slots[..], h0) &&
+          !core::nest_reclaim(slots[..], fs, h0) else { return false; }
+    guard core::nest_lookup(slots[..], h0_new) == 0 && slots[0].value == 99 else { return false; }
+    guard core::nest_begin_drain(slots[..], h1) && core::molt_can_reclaim(slots[1].molt) &&
+          core::nest_reclaim(slots[..], fs, h1) else { return false; }
     let gen_max: u64 = 0xFFFFFFFFFFFFFFFF;
-    guard spar::molt_next_gen(gen_max) == 1 else { return false; }
+    guard core::molt_next_gen(gen_max) == 1 else { return false; }
 
     var ab = core::Airbrake { .. };
     let dl = core::airbrake_arm_header(ab, DST_BASE_NS, spar::AIRBRAKE_HEADER_TIMEOUT_NS);
@@ -374,13 +376,14 @@ fn h2_expect_goaway_close(
 fn h2_send_one_rst_pair(
     srv:    spar::H2Conn&,
     sid:    u32,
+    f:      u8[:],
     out:    u8[:],
     now_ns: u64,
 ) -> spar::Effect, bool {
-    var f: u8[32] = [0; 32];
-    var c: i64    = 0;
+    var c: i64 = 0;
     let h_flags = spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS;
-    guard spar::h2_write_frame_hdr(f[..], 0, 3, spar::H2_FRAME_HEADERS, h_flags, sid) else {
+    guard f.len >= 13 &&
+          spar::h2_write_frame_hdr(f, 0, 3, spar::H2_FRAME_HEADERS, h_flags, sid) else {
         return spar::Effect.NeedBytes { min_bytes: 0 }, false;
     }
     f[9] = 0x82;
@@ -388,7 +391,7 @@ fn h2_send_one_rst_pair(
     f[11] = 0x84;
     let _ = spar::h2_step(srv, spar::Input.Bytes { data: f[..12], eof: false }, c, out, now_ns);
     let nr, okr = spar::h2_write_u32_frame(
-        f[..], 0, spar::H2_FRAME_RST_STREAM, sid, spar::H2_ERR_CANCEL,
+        f, 0, spar::H2_FRAME_RST_STREAM, sid, spar::H2_ERR_CANCEL,
     );
     guard okr else { return spar::Effect.NeedBytes { min_bytes: 0 }, false; }
     let eff = spar::h2_step(
@@ -424,9 +427,10 @@ fn s10_check_rst_boundary(out: u8[:]) -> bool {
     }
     var cli = spar::H2Conn { role: spar::Role.Client, .. };
     var srv = spar::H2Conn { role: spar::Role.Server, .. };
+    var f: u8[32] = [0; 32];
     guard h2_pair_handshake(cli, srv, out) else { return false; }
     for i in 100 {
-        let eff, ok_r = h2_send_one_rst_pair(srv, ((i as u32) * 2) + 1, out, t0);
+        let eff, ok_r = h2_send_one_rst_pair(srv, ((i as u32) * 2) + 1, f[..], out, t0);
         let got_rst = match eff {
             Deliver d => match d.ev {
                 StreamReset _ => true,
@@ -436,7 +440,7 @@ fn s10_check_rst_boundary(out: u8[:]) -> bool {
         };
         guard ok_r && got_rst else { return false; }
     }
-    let e_ovf, ok_ovf = h2_send_one_rst_pair(srv, 201, out, t1);
+    let e_ovf, ok_ovf = h2_send_one_rst_pair(srv, 201, f[..], out, t1);
     return ok_ovf && h2_expect_goaway_close(
         srv, e_ovf, spar::ProtoError.RapidReset, spar::H2_ERR_ENHANCE_YOUR_CALM, out, t1,
     );
@@ -591,7 +595,7 @@ fn s10_check_madeyoureset(out: u8[:]) -> bool {
     var c:    i64     = 0;
     guard h2_pair_handshake(cli, srv, out) else { return false; }
     for i in 50 {
-        let _, ok_r = h2_send_one_rst_pair(srv, ((i as u32) * 2) + 1, out, DST_BASE_NS);
+        let _, ok_r = h2_send_one_rst_pair(srv, ((i as u32) * 2) + 1, f[..], out, DST_BASE_NS);
         guard ok_r else { return false; }
     }
     let n3, ok3 = cli_encode_req(cli, 101, "POST", "/myr", false, "", "", wire[..], out);

@@ -65,21 +65,21 @@ enum H1Phase {
 // Quirk(Quill Scratch): quill_reset() requires u8[..16384]&, so H1Conn clears s.quill fields
 //   directly instead of embedding an unused 16 KiB scratch buffer.
 struct H1Conn {
-    role:              Role       = Role.Server,
-    phase:             H1Phase    = H1Phase.StartLine,
-    quill:             Quill      = Quill { .. },
-    body_rem:          i64        = 0,
-    max_data_cap:      i64        = 0,
-    tx_body_rem:       i64        = -1,
+    role:              Role           = Role.Server,
+    phase:             H1Phase        = H1Phase.StartLine,
+    quill:             Quill          = Quill { .. },
+    body_rem:          i64            = 0,
+    max_data_cap:      i64            = 0,
+    tx_body_rem:       i64            = -1,
     airbrake:          core::Airbrake = core::Airbrake { .. },
-    pending_wire_code: u32        = 0,
-    chunk_ext_bytes:   u16        = 0,
-    trailer_bytes:     u16        = 0,
-    pending_close:     ProtoError = ProtoError.None,
-    strip_hop_by_hop:  bool       = false,
-    keep_alive:        bool       = true,
-    tx_chunked:        bool       = false,
-    http_minor:        u8         = 1,
+    pending_wire_code: u32            = 0,
+    chunk_ext_bytes:   u16            = 0,
+    trailer_bytes:     u16            = 0,
+    pending_close:     ProtoError     = ProtoError.None,
+    strip_hop_by_hop:  bool           = false,
+    keep_alive:        bool           = true,
+    tx_chunked:        bool           = false,
+    http_minor:        u8             = 1,
 }
 
 inline fn h1_reset_quill(q: Quill&) {

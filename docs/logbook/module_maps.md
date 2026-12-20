@@ -77,6 +77,61 @@ Source: [core/crypto/blake3.goose:7](../../core/crypto/blake3.goose#L7)
 ============================================================================
 ```
 
+## core/io/molt.goose
+
+Source: [core/io/molt.goose:4](../../core/io/molt.goose#L4)
+
+```text
+============================================================================
+Molt Quarantine & In-Flight Operation Gate (core/io/molt.goose)
+----------------------------------------------------------------------------
+  Free --(molt_arm)--> Live --(molt_begin_drain, pending > 0)--> Draining
+   ^                    |                                           |
+   |          (drain, pending == 0)                   (last finish_op / bit)
+   |                    v                                           v
+   `--(molt_reclaim)-- Ready <--------------------------------------'
+        (gen = next)
+
+Invariant(molt-quarantine):
+  * `generation` stays non-zero across all states (wraps U64_MAX -> 1, U16_MAX -> 1)
+    and advances on reclaim so stale handles and late CQEs fail even while Free.
+  * New ops and op bits are accepted only while Live; Draining rejects admission
+    immediately and waits until both `inflight_ops == 0` and `ops_mask == 0`.
+  * `ops_mask` packs mutually exclusive backend flags (RIO rx_inflight / io_uring
+    rx_armed share bit 0) plus NOTIF, PBUF, ACCEPT, POLL, CONNECT, and TLS into 1 byte.
+
+Non-goals: slot storage, locks, destructors, global counters, crypto imports.
+============================================================================
+```
+
+## core/io/nest.goose
+
+Source: [core/io/nest.goose:4](../../core/io/nest.goose#L4)
+
+```text
+============================================================================
+Nest O(1) Intrusive Generational Pool (core/io/nest.goose)
+----------------------------------------------------------------------------
+  NestSlot<T>[:] + NestFreeState (lazy hw_mark / O(1) free_head stack)
+    -> nest_acquire / nest_arena_acquire -> NestHandle(slot_idx, generation)
+    -> nest_lookup / nest_begin_op{,_bit} / nest_begin_drain
+    -> nest_finish_op{,_bit} -> nest_reclaim{,_with<T, F>} -> free_head
+
+  next_idx dual use (disjoint by phase):
+    Free  -> singly-linked intrusive freelist rooted at NestFreeState.free_head
+    Live  -> singly-linked intrusive FIFO rooted at NestFifo.{head, tail}
+
+Invariant(nest-aba-safety):
+  * Every handle op verifies `h.generation != 0`, bounds on `h.slot_idx`, and
+    `slot.molt.generation == h.generation` before touching slot state.
+  * Reclaim runs `molt_reclaim` (advancing `slot.molt.generation`) and rejects
+    slots whose `next_idx != -1`, then runs `F(&slot.value)` or `default<T>()`
+    before pushing onto `free_head`.
+
+Non-goals: locking, crypto imports, global `root struct` instances.
+============================================================================
+```
+
 ## core/url/nfc.goose
 
 Source: [core/url/nfc.goose:6](../../core/url/nfc.goose#L6)

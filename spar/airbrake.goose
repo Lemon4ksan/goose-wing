@@ -45,31 +45,31 @@ const SPAR_AIRBRAKE_POLICY: core::AirbrakePolicy = core::AirbrakePolicy {
     max_cont_frames:     AIRBRAKE_MAX_CONT_FRAMES,
     max_empty_streak:    AIRBRAKE_MAX_EMPTY_STREAK,
     tiny_data_threshold: AIRBRAKE_TINY_DATA_THRESH,
-    rst_rule:            core::GcraRule {
+    rst_rule: core::GcraRule {
         emission_ns:     10000000,   // 100/s
         tau_ns:          990000000,  // burst = 99 -> 100 instantaneous
         max_burst:       99,
         limit_window_ns: 1000000000,
     },
-    ping_rule:           core::GcraRule {
+    ping_rule: core::GcraRule {
         emission_ns:     62500000,   // 16/s
         tau_ns:          937500000,  // burst = 15 -> 16 instantaneous
         max_burst:       15,
         limit_window_ns: 1000000000,
     },
-    settings_rule:       core::GcraRule {
+    settings_rule: core::GcraRule {
         emission_ns:     62500000,   // 16/s
         tau_ns:          937500000,  // burst = 15 -> 16 instantaneous
         max_burst:       15,
         limit_window_ns: 1000000000,
     },
-    tiny_data_rule:      core::GcraRule {
+    tiny_data_rule: core::GcraRule {
         emission_ns:     1953125,    // 512/s (exact: 10^9 / 512)
         tau_ns:          3998046875, // burst = 2047 -> 2048 instantaneous
         max_burst:       2047,
         limit_window_ns: 4000000000,
     },
-    prio_update_rule:    core::GcraRule {
+    prio_update_rule: core::GcraRule {
         emission_ns:     31250000,   // 32/s (exact: 10^9 / 32)
         tau_ns:          3968750000, // burst = 127 -> 128 instantaneous
         max_burst:       127,

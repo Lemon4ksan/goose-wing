@@ -5,7 +5,7 @@ not edit manually.
 
 ## 1xx Desync
 
-- [spar/h1.goose:397](../../spar/h1.goose#L397):
+- [spar/h1.goose:400](../../spar/h1.goose#L400):
   RFC 9110 Section 15.2 & RFC 9112 Section 6.3 forbid bodies and 101 on
   H2-forwarded interim 1xx; keep_alive and active stream must stay intact.
 
@@ -21,6 +21,13 @@ not edit manually.
   RFC 9113 Section 8.3.1 requires valid authority syntax on :authority and Host,
   and ASCII case-insensitive equality when both exist.
 
+## Boundary Burst
+
+- [core/time/gcra.goose:80](../../core/time/gcra.goose#L80) (`gcra_eval`):
+  evaluates one GCRA admission without mutating caller state, returning
+  `(decision, next_tat_ns)`. Unlike tumbling windows, idle expiry cannot permit
+  2x.
+
 ## CL+TE Smuggling
 
 - [spar/proxy.goose:136](../../spar/proxy.goose#L136) (`proxy_check_fwd_headers`):
@@ -31,9 +38,9 @@ not edit manually.
 
 ## CONTINUATION Flood
 
-- [spar/airbrake.goose:64](../../spar/airbrake.goose#L64) (`airbrake_note_cont`):
-  increments `cont_count`; returns false once cap is reached.
-- [spar/h2.goose:586](../../spar/h2.goose#L586):
+- [core/time/airbrake.goose:83](../../core/time/airbrake.goose#L83) (`airbrake_note_cont`):
+  increments `cont_count`; returns false once `max_cont` is reached.
+- [spar/h2.goose:608](../../spar/h2.goose#L608):
   cap consecutive CONTINUATION frames per header block.
 
 ## CRIME/BREACH Compression Side Channel
@@ -43,16 +50,49 @@ not edit manually.
 
 ## CVE-2019-9512 Ping Flood
 
-- [spar/h2.goose:750](../../spar/h2.goose#L750):
-  bounded PING ACK budget refilled by useful traffic.
+- [core/time/airbrake.goose:108](../../core/time/airbrake.goose#L108) (`airbrake_check_ping`):
+  charges one inbound non-ACK PING against `pol.ping_rule`.
+- [spar/h2.goose:798](../../spar/h2.goose#L798):
+  GCRA rate/burst cap on inbound non-ACK PING frames.
+
+## CVE-2019-9515 Settings Flood
+
+- [core/time/airbrake.goose:113](../../core/time/airbrake.goose#L113) (`airbrake_check_settings`):
+  charges one inbound non-ACK SETTINGS against `pol.settings_rule`. Avoids
+  monotonic pending-control counters that lock out long connections.
+- [spar/h2.goose:425](../../spar/h2.goose#L425):
+  GCRA cap on inbound non-ACK SETTINGS frames.
+
+## CVE-2019-9518 Empty Frames
+
+- [core/time/airbrake.goose:90](../../core/time/airbrake.goose#L90) (`airbrake_note_empty`):
+  caps consecutive empty non-FIN DATA frames; resets the streak on any non-empty
+  frame.
+- [spar/h2.goose:670](../../spar/h2.goose#L670):
+  cap consecutive empty non-FIN DATA frames.
 
 ## CVE-2023-44487 Rapid Reset
 
-- [spar/airbrake.goose:80](../../spar/airbrake.goose#L80) (`airbrake_check_reset`):
-  counts one inbound RST_STREAM in the 1 s window; returns false once the burst
-  exceeds AIRBRAKE_MAX_RST_PER_SEC.
-- [spar/h2.goose:688](../../spar/h2.goose#L688):
-  sliding 1s cap on inbound RST_STREAM frames.
+- [spar/h2.goose:727](../../spar/h2.goose#L727):
+  continuous GCRA cap on inbound RST_STREAM frames.
+
+## CVE-2023-44487 Rapid Reset / CVE-2025-8671 MadeYouReset
+
+- [core/time/airbrake.goose:102](../../core/time/airbrake.goose#L102) (`airbrake_check_rst`):
+  charges both inbound RST_STREAM frames and server-initiated stream rejects
+  against one shared GCRA budget.
+
+## CVE-2025-8671 MadeYouReset
+
+- [spar/h2.goose:318](../../spar/h2.goose#L318) (`h2_reject_stream`):
+  peer-triggered stream rejects share `rst_rule` with inbound RST_STREAM so
+  forced server resets cannot bypass the Rapid Reset GCRA budget.
+
+## Clock Drift
+
+- [core/time/gcra.goose:57](../../core/time/gcra.goose#L57) (`gcra_clamp_drift`):
+  clamps `tat_old` down if the clock stepped backward past `limit_window +
+  GCRA_MAX_CLOCK_DRIFT_NS`, without dropping below an explicit `floor_tat`.
 
 ## Credential Remanence
 
@@ -66,7 +106,7 @@ not edit manually.
   Codecs never drop a connection before emitting their diagnostic reply. Store
   `pending_close` + `pending_wire_code`, return `Effect.Send`, and emit
   `Effect.Close` via `effect_close_pending()` next.
-- [spar/h1.goose:193](../../spar/h1.goose#L193) (`h1_fail`):
+- [spar/h1.goose:194](../../spar/h1.goose#L194) (`h1_fail`):
   On Role.Server, writes an HTTP/1.1 4xx/5xx diagnostic reply and latches
   pending_close so Effect.Close fires on the next Flush/step. Drops directly if
   Client or if `out` cannot hold the full error reply without truncation.
@@ -83,6 +123,13 @@ not edit manually.
   Reject continuation bytes past shift 28 or payload > 0x0F at shift 28 before
   shifting or adding.
 
+## PRIORITY Flood
+
+- [core/time/airbrake.goose:137](../../core/time/airbrake.goose#L137) (`airbrake_check_prio_update`):
+  charges one inbound PRIORITY or PRIORITY_UPDATE frame.
+- [spar/h2.goose:823](../../spar/h2.goose#L823):
+  GCRA rate/burst cap on inbound PRIORITY frames.
+
 ## RFC 7541 Section 5.2 EOS & Padding
 
 - [spar/hpack.goose:413](../../spar/hpack.goose#L413):
@@ -91,9 +138,9 @@ not edit manually.
 
 ## Slowloris
 
-- [spar/airbrake.goose:59](../../spar/airbrake.goose#L59) (`airbrake_header_expired`):
+- [core/time/airbrake.goose:78](../../core/time/airbrake.goose#L78) (`airbrake_header_expired`):
   returns true when an armed header/trailer deadline has elapsed.
-- [spar/h1.goose:216](../../spar/h1.goose#L216) (`h1_wait_head_bytes`):
+- [spar/h1.goose:217](../../spar/h1.goose#L217) (`h1_wait_head_bytes`):
   Arms airbrake.header_deadline_ns once on byte 1 of an incomplete head or
   trailer block, emitting Effect.Timer; later partial reads check timeout and
   return NeedBytes.
@@ -106,10 +153,12 @@ not edit manually.
 - [spar/proxy.goose:277](../../spar/proxy.goose#L277):
   Never overwrite an active H2 stream ID.
 
-## Use-After-Drain
+## Tiny-DATA Flood
 
-- [spar/molt.goose:81](../../spar/molt.goose#L81) (`molt_can_reclaim`):
-  true only after quarantine drains every in-flight operation.
+- [core/time/airbrake.goose:123](../../core/time/airbrake.goose#L123) (`airbrake_check_tiny_data`):
+  charges non-FIN DATA payloads smaller than `pol.tiny_data_threshold`.
+- [spar/h2.goose:676](../../spar/h2.goose#L676):
+  GCRA cap on non-FIN DATA frames smaller than threshold.
 
 ## aba-uring-tag
 
@@ -275,6 +324,24 @@ not edit manually.
 - [core/compress/deflate.goose:1167](../../core/compress/deflate.goose#L1167):
   Blocks back-references exceeding `max_window_dist` or reaching before the
   combined output and preset dictionary history.
+
+## molt-mask-reclaim
+
+- [core/io/molt.goose:108](../../core/io/molt.goose#L108) (`molt_can_reclaim_mask`):
+  True only when phase is Ready and every drain bit is clear.
+
+## molt-use-after-drain
+
+- [core/io/molt.goose:184](../../core/io/molt.goose#L184) (`molt_can_reclaim`):
+  True only after quarantine drains every op and bit flag.
+
+## nest-fifo-freelist-alias
+
+- [core/io/nest.goose:197](../../core/io/nest.goose#L197) (`nest_reclaim_with`):
+  Reclaims a Ready slot matching `h`, invokes `F(&slot.value)` so callers can
+  zeroize secrets without importing `core.crypto.ct`, and pushes `h.slot_idx`
+  onto `fs.free_head` in O(1). Rejects slots whose `next_idx` is still linked
+  (non-tail FIFO nodes).
 
 ## pbuf-leak-enobufs
 
