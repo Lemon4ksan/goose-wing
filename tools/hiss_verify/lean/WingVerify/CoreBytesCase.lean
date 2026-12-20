@@ -1466,8 +1466,7 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
             rcases heqs with ⟨e0, e1, e2, e3, e4, e5, e6, e7⟩
             have hne_false : (wa != wb) = false := by simp [hw]
             refine ⟨ForInStep.yield (none, i + (8 : Int64)), ?_, ?_⟩
-            · dsimp only
-              rw [if_pos (show (st.2 + (8 : Int64)) <= Hiss.len str_a from hloop)]
+            · rw [if_pos (show (st.2 + (8 : Int64)) <= Hiss.len str_a from hloop)]
               simp only [hread_a, hread_b, hne_false, Bool.false_eq_true, ↓reduceIte,
                 bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
             · refine ⟨⟨rfl, by change 0 ≤ (i + (8 : Int64)).toInt; omega,
@@ -1475,6 +1474,7 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
                 by dsimp [var]; change str_a.size - (i + (8 : Int64)).toInt.toNat <
                     str_a.size - p; omega⟩
               intro j hj hja hjb
+              change j < (i + (8 : Int64)).toInt.toNat at hj
               have hj8 : j < p + 8 := by omega
               by_cases hlt : j < p
               · exact hpfx j hlt hja hjb
@@ -1491,8 +1491,7 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
                 · exact e7
           · have hne_true : (wa != wb) = true := by simp [hw]
             refine ⟨ForInStep.done (some false, i), ?_, ?_⟩
-            · dsimp only
-              rw [if_pos (show (st.2 + (8 : Int64)) <= Hiss.len str_a from hloop)]
+            · rw [if_pos (show (st.2 + (8 : Int64)) <= Hiss.len str_a from hloop)]
               simp only [hread_a, hread_b, hne_true, ↓reduceIte,
                 bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
             · dsimp [post]
@@ -1511,12 +1510,11 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
         · have hnot8 : str_a.size < p + 8 :=
             Nat.lt_of_not_ge fun hge => hloop (Int64.le_iff_toInt_le.mpr (by omega))
           refine ⟨ForInStep.done (none, i), ?_, ?_⟩
-          · dsimp only
-            rw [if_neg (show ¬((st.2 + (8 : Int64)) <= Hiss.len str_a) from hloop)]
+          · rw [if_neg (show ¬((st.2 + (8 : Int64)) <= Hiss.len str_a) from hloop)]
             simp only [bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
           · exact ⟨hi0', hi_le', hnot8, hpfx⟩)
       simp only [hlen_eq, Bool.not_true, Bool.false_eq_true, ↓reduceIte, heq_raw, hr,
-        bind, Except.bind, pure, Except.pure]
+        bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
       rcases r with ⟨rv, ri⟩
       cases rv with
       | some v =>
@@ -1525,7 +1523,7 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
           dsimp [post] at hpost
           constructor
           · intro h; injection h with hf; exact Bool.noConfusion hf
-          · intro h; exact False.elim (hpost ⟨hsz, h⟩)
+          · intro h; exact False.elim (hpost h)
         | true =>
           dsimp [post] at hpost
           exact False.elim hpost

@@ -1207,7 +1207,7 @@ private theorem uint16_be_pack_eq (b0 b1 : UInt8) :
       have hpow : (256 : Nat) = 2 ^ i * 2 ^ (8 - i) := by
         rw [show (256 : Nat) = 2 ^ 8 by decide, ← Nat.pow_add]; congr 1; omega
       rw [hpow, show b0.toNat * (2 ^ i * 2 ^ (8 - i)) = (b0.toNat * 2 ^ (8 - i)) * 2 ^ i by
-          rw [Nat.mul_comm (2 ^ i), Nat.mul_assoc, Nat.mul_comm b0.toNat (2 ^ (8 - i))],
+          rw [Nat.mul_comm (2 ^ i), ← Nat.mul_assoc],
         Nat.mul_div_cancel _ (Nat.pow_pos (by omega))]
     have hlo : (b0.toNat * 256).testBit i = false := by
       rw [Nat.testBit_eq_decide_div_mod_eq, hdiv,
@@ -1283,26 +1283,22 @@ private theorem read_dns_u16_spec (s : Array UInt8) (off : Int64)
 private theorem int32_cast_u16_toInt (u : UInt16) :
     (Hiss.cast u : Int32).toInt = (u.toNat : Int) := by
   have hlt : u.toNat < 2 ^ 16 := u.toBitVec.isLt
-  change Int.bmod (BitVec.ofInt 32 (u.toNat : Int)).toNat (2 ^ 32 : Nat) = (u.toNat : Int)
-  rw [BitVec.toNat_ofInt,
-    show ((2 ^ 32 : Nat) : Int) = ((4294967296 : Nat) : Int) from rfl,
-    ← Int.natCast_emod, Int.toNat_natCast, Nat.mod_eq_of_lt (by omega)]
+  have hbv : (Hiss.cast u : Int32).toBitVec = BitVec.ofInt 32 (u.toNat : Int) := rfl
+  have h232 : ((2 ^ 32 : Nat) : Int) = (4294967296 : Int) := rfl
+  rw [Int32.toInt, hbv, BitVec.toInt_eq_toNat_bmod, BitVec.toNat_ofInt, h232,
+    Int.emod_eq_of_lt (by omega) (by omega), Int.toNat_natCast]
   unfold Int.bmod; dsimp only
-  have hm : (u.toNat : Int) % (2 ^ 32 : Nat) = (u.toNat : Int) :=
-    Int.emod_eq_of_lt (by omega) (by omega)
-  rw [hm, ite_eq_left (by omega)]
+  rw [h232, Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
 
 private theorem int64_cast_u16_toInt (u : UInt16) :
     (Hiss.cast u : Int64).toInt = (u.toNat : Int) := by
   have hlt : u.toNat < 2 ^ 16 := u.toBitVec.isLt
-  change Int.bmod (BitVec.ofInt 64 (u.toNat : Int)).toNat (2 ^ 64 : Nat) = (u.toNat : Int)
-  rw [BitVec.toNat_ofInt,
-    show ((2 ^ 64 : Nat) : Int) = ((18446744073709551616 : Nat) : Int) from rfl,
-    ← Int.natCast_emod, Int.toNat_natCast, Nat.mod_eq_of_lt (by omega)]
+  have hbv : (Hiss.cast u : Int64).toBitVec = BitVec.ofInt 64 (u.toNat : Int) := rfl
+  have h264 : ((2 ^ 64 : Nat) : Int) = (18446744073709551616 : Int) := rfl
+  rw [Int64.toInt, hbv, BitVec.toInt_eq_toNat_bmod, BitVec.toNat_ofInt, h264,
+    Int.emod_eq_of_lt (by omega) (by omega), Int.toNat_natCast]
   unfold Int.bmod; dsimp only
-  have hm : (u.toNat : Int) % (2 ^ 64 : Nat) = (u.toNat : Int) :=
-    Int.emod_eq_of_lt (by omega) (by omega)
-  rw [hm, ite_eq_left (by omega)]
+  rw [h264, Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
 
 inductive SvcParamsParse (rdata : Array UInt8) : Nat → Int → Prop where
   | done (off : Nat) (lastKey : Int) (heq : off = rdata.size) :
@@ -1441,8 +1437,7 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
             (((off + (4 : Int64)) + val64) <= Hiss.len rdata)) = true :=
           hstep_ok.mpr hcond
         refine ⟨ForInStep.yield (none, (off + (4 : Int64)) + val64, key32), ?_, ?_⟩
-        · dsimp only
-          rw [if_pos (show (st.2.1 + (4 : Int64)) <= Hiss.len rdata from hloop)]
+        · rw [if_pos (show (st.2.1 + (4 : Int64)) <= Hiss.len rdata from hloop)]
           simp only [hkey_read, hval_read, hp2_nat, hct, Bool.not_true, Bool.false_eq_true,
             ↓reduceIte, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
         · refine ⟨⟨rfl, by change 0 ≤ ((off + (4 : Int64)) + val64).toInt; omega,
@@ -1459,12 +1454,12 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
           rw [if_pos hp4]
           dsimp only
           rw [if_pos hcond]
+          dsimp only [keyNat, valNat]
       · have hcf : (((key32 > last_key) && (key32 < (65535 : Int32))) &&
             (((off + (4 : Int64)) + val64) <= Hiss.len rdata)) = false :=
           Bool.eq_false_iff.mpr (fun h => hcond (hstep_ok.mp h))
         refine ⟨ForInStep.done (some false, off + (4 : Int64), last_key), ?_, ?_⟩
-        · dsimp only
-          rw [if_pos (show (st.2.1 + (4 : Int64)) <= Hiss.len rdata from hloop)]
+        · rw [if_pos (show (st.2.1 + (4 : Int64)) <= Hiss.len rdata from hloop)]
           simp only [hkey_read, hval_read, hp2_nat, hcf, Bool.not_false,
             ↓reduceIte, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
         · dsimp [post]
@@ -1477,8 +1472,7 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
     · have hnot4 : ¬(p + 4 ≤ rdata.size) := by
         intro hp4; exact hloop (Int64.le_iff_toInt_le.mpr (by omega))
       refine ⟨ForInStep.done (none, off, last_key), ?_, ?_⟩
-      · dsimp only
-        rw [if_neg (show ¬((st.2.1 + (4 : Int64)) <= Hiss.len rdata) from hloop)]
+      · rw [if_neg (show ¬((st.2.1 + (4 : Int64)) <= Hiss.len rdata) from hloop)]
         simp only [bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
       · dsimp [post]
         rw [← hok_eq]
@@ -1494,7 +1488,7 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
             intro h; have := congrArg Int64.toInt h; omega
           rw [Bool.eq_false_iff.mpr (fun h => hoff_ne (beq_iff_eq.mp h)),
             Bool.eq_false_iff.mpr (fun h => heq (beq_iff_eq.mp h))])
-  simp only [hr, bind, Except.bind, pure, Except.pure]
+  simp only [hr, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
   rcases r with ⟨rv, roff, rlk⟩
   cases rv with
   | some b =>
