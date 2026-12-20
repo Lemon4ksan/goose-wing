@@ -6,23 +6,35 @@ shims. It consists of top-level namespaces `core` (`core.goose`), `rfc`
 
 ## Memory and execution model
 
-Wire parsing and serialization routines do not allocate on the heap (`[>..]`).
-Subsystems store state in fixed-capacity inline buffers (`u8[..N]`, `HeaderMap`)
-allocated on the stack or embedded inside session structs. Parsers accept
-borrowed byte slices (`const u8[:]`) and return typed structs paired with an
-error enum or boolean status.
+Goose has no heap allocator or garbage collector; memory lives on the call
+stack, static data, and compile-time data stacks. Most wire parsers operate on
+borrowed byte slices (`const u8[:]`) and fixed-capacity inline buffers
+(`u8[..N]`, `HeaderMap`) and return typed structs paired with an error enum or
+boolean status.
+
+Several subsystems do use resizable data-stack arrays (`[>..]`, 994 non-comment
+occurrences across production `.goose` files, concentrated in `server/` with
+188, `client/` with 126, `http/` with 107, `core/` with 101, and `grpc/` with
+95) and module-level `g_*` global pools or tables (181 `var`/`let g_*`
+declarations across production `.goose` files, concentrated in `tls/` with 34,
+`http3/` with 25, `server/` with 23, `http2/` with 21, `client/` with 20, `net/`
+with 19, `quic/` with 18, and `proxy/` with 9).
 
 Raw network bytes are validated once at the ingress boundary: the L4 socket
 driver, the TLS 1.3 record framer, or the HTTP frame decoder. Internal state
 machines operate on validated structs without repeating bounds checks.
 
 Core decoders enforce strict RFC conformance and do not include compatibility
-workarounds for non-compliant servers or middleboxes. Because every protocol
-layer is built from slice-driven (`const u8[:]`) Sans-IO codecs (`wire/`) and
-composable L7 pipeline stages (`WirePipeline`), callers that need to
-interoperate with non-standard endpoints can preprocess raw buffers or
-substitute specific framing and L7 stages at the application boundary without
-forking `goose-wing`.
+workarounds for non-compliant servers or middleboxes. Protocol framing uses
+slice-driven (`const u8[:]`) codecs in `wire/` across `client/`, `server/`,
+`proxy/`, and `grpc/`. On the L7 path, `WirePipeline` stage masks and bindings
+(`wire/pipeline.goose`) are wired into `client/client.goose`,
+`client/session/stages.goose`, and `server/pipeline.goose`, so callers can
+preprocess raw buffers or configure L7 stages at the application boundary
+without forking `goose-wing`. `wire/service.goose` (`LayeredService`) and
+`wire/compose.goose` (`LayerStack`, `WireEngine`) are exported by `wing.goose`
+but have no production callers outside `wire/` and tests; `h1/` /
+`wing_h1.goose` lives outside `wing.goose`.
 
 ## Module layout
 
@@ -38,15 +50,18 @@ forking `goose-wing`.
   X25519, Ed25519, ECDSA P-256 (`core/crypto/ecdsa.goose`), and RSA
   (`core/crypto/rsa.goose`) primitives.
 - `core/url/`: RFC 3986 URI parser and percent-encoding normalizer.
-- `core/io/`, `core/sync/`, and `core/ufcs/`: stream traits, atomic
-  synchronization, and fixed-buffer extension methods (`try_push`,
-  `try_append`).
+- `core/io/` and `core/ufcs.goose`: binary cursors, ring and pipe buffers,
+  cork buffers, page rings, SPSC rings, index pools, and fixed-buffer extension
+  methods (`try_push`, `try_append`).
 
 `wing.goose` assembles the transport and application protocols:
 
-- `shim/`: C11 platform shims (`rio.c` for Windows Registered I/O, `uring.c` for
-  Linux `io_uring`, `kqueue.c` for macOS, `af_xdp.c`, `smartnic.c`, `tcp.c`, and
-  AVX2/NEON routines in `simd.c`).
+- `shim/`: C11 platform shims (`shim/rio.c` for Windows Registered I/O,
+  exporting `wing_rio_dequeue_slice` and `wing_rio_dequeue_or_wait`,
+  `shim/uring.c` for Linux `io_uring`, `shim/kqueue.c` for macOS/BSD,
+  `shim/af_xdp.c`, `shim/dpdk.c`, `shim/smartnic.c`, `shim/page_mem.c`,
+  `shim/page_ring.c`, `shim/spsc.c`, `shim/tcp.c`, `shim/tls_backend.c`, and
+  SIMD/crypto helpers in `shim/simd.c`).
 - `rfc/`: Standardized IETF RFC wire constants namespace (`rfc/http.goose`,
   `rfc/h2.goose`, `rfc/h3_quic.goose`, `rfc/tls.goose`, `rfc/ws.goose`,
   `rfc/grpc.goose`).
@@ -58,10 +73,12 @@ forking `goose-wing`.
   certificate compression (RFC 8879), and hybrid ML-KEM-768 key exchange.
 - `quic/`: RFC 9000 packet codec, ACK frame tracker, and BBR v1/v2 congestion
   control.
-- `http/`: HTTP/1.1 SWAR header tokenizer (`HeaderMap` with 64 static and 64
-  dynamic slots), chunked transfer coding FSM, multipart parser, RFC 9111 HTTP
-  cache (`http/cache/`), Alt-Svc, HSTS, Early Hints, HTTP Message Signatures
-  (RFC 9421), and resumable uploads.
+- `http/`: HTTP/1.1 SWAR header tokenizer (`HeaderMap` with
+  `entries: HeaderEntry[..128]`, `raw_buf: u8[..8192]`, `inline_slots: u8[64]`,
+  a 256-bit SipHash-1-3 Bloom filter `u64[4]`, and `OverflowArena` spilling up
+  to 512 entries and 65,535 bytes), chunked transfer coding FSM, multipart
+  parser, RFC 9111 HTTP cache (`http/cache/`), Alt-Svc, HSTS, Early Hints, HTTP
+  Message Signatures (RFC 9421), and resumable uploads.
 - `http2/`: RFC 9113 9-byte frame codec, RFC 7541 HPACK encoder and 256-state
   Huffman decoder, stream flow control, and priority scheduler.
 - `http3/`: RFC 9114 frame codec, RFC 9204 QPACK encoder/decoder, and H3
@@ -70,14 +87,18 @@ forking `goose-wing`.
   CHIPS partitioned cookies, and 6-round eviction policy.
 - `security/` and `auth/`: `CryptoJar` authenticated cookie encryption, W3C
   Fetch Metadata CSRF guard, CORS policy evaluator, GCRA rate limiter, Privacy
-  Pass (RFC 9576–9578), Digest auth, PKCE, DPoP (RFC 9449), JWT, and JWKS.
+  Pass (RFC 9576-9578), Digest auth, PKCE, DPoP (RFC 9449), JWT, and JWKS.
 - `fingerprint/`: JA4 TLS client fingerprinting, p0f TCP signature analysis, and
   Akamai HTTP/2 fingerprint generation.
-- `wire/`: Two-tier framing and pipeline glue: Tier 1 Sans-IO wire framing
-  codecs (`wire/h1.goose`, `wire/h1_exchange.goose`, `wire/hpack.goose`,
-  `wire/h2.goose`, `wire/h3.goose`) decoding directly into `HeaderMap`, and Tier
-  2 composable L7 `WirePipeline` stage bitmasks (`wire/pipeline.goose`) and
-  `LayeredService` combinators (`wire/service.goose`).
+- `wire/`: Two-tier framing and pipeline helpers. Tier 1 wire framing codecs
+  (`wire/h1.goose`, `wire/h1_exchange.goose`, `wire/hpack.goose`,
+  `wire/h2.goose`, `wire/h3.goose`) decode directly into `HeaderMap` and are
+  imported by `client/`, `server/`, `proxy/`, and `grpc/`. Tier 2 provides
+  `WirePipeline` stage bitmasks and bindings (`wire/pipeline.goose`), used by
+  `client/client.goose`, `client/session/stages.goose`, and
+  `server/pipeline.goose`; `wire/service.goose` (`LayeredService`) and
+  `wire/compose.goose` (`LayerStack`, `WireEngine`) are exported by `wing.goose`
+  with no production callers outside `wire/` and tests.
 - `client/`: connection pool, redirect policy, 3-tier SSRF guard, replay
   protection, composable L7 client stages (`client/session/stages.goose`),
   request/response interceptors, and retry backoff.
@@ -91,8 +112,8 @@ forking `goose-wing`.
 
 ## Request and response data flow
 
-On the client path, `client/session/exec.goose` orchestrates the composable L7
-stage pipeline (`client/session/stages.goose`) controlled by `Client.pipeline`
+On the client path, `client/session/exec.goose` orchestrates the L7 stage
+pipeline (`client/session/stages.goose`) controlled by `Client.wire_pipeline`
 (`wire::WirePipeline`). Ingress stages validate the target URL through
 `client/session/ssrf.goose`, apply Alt-Svc and HSTS upgrades, load matching
 cookie indices (`u16[..180]`), check `http/cache/engine.goose`, negotiate
@@ -106,7 +127,8 @@ On the server path, `net/poller.goose` dispatches readiness events from
 `io_uring`, `kqueue`, or Windows RIO to `server/server.goose` and
 `server/reactor.goose`. Incoming bytes pass through the HTTP/1.1 lexical scanner
 (`http/headers/lexical.goose`), the HTTP/2 multiplexer
-(`server/h2_multiplexer.goose`), or the HTTP/3 connection coordinator
+(`server/h2_mux_types_internal.goose`, `server/h2_mux_frames_internal.goose`,
+`server/h2_mux_streams_internal.goose`), or the HTTP/3 connection coordinator
 (`http3/connection.goose`), populating `Request.headers: HeaderMap`.
 `server/pipeline.goose` executes the bitmask-configured L7 ingress and egress
 stage bricks (`stage_server_*`) around `server/router.goose` and writes the

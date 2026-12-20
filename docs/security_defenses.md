@@ -13,8 +13,10 @@ modules:
    multipart boundaries does 0 heap allocations. Slices and string views point
    into pre-allocated buffers or pooled slabs.
 2. Every variable-length container has a compile-time capacity cap
-   (`u8[..2048]`, `HeaderMap` with 64 dynamic slots and 64 well-known static
-   slots, 16 range intervals, 70-byte multipart boundaries). Inputs that exceed
+   (`u8[..2048]`, `HeaderMap` with `entries: HeaderEntry[..128]`,
+   `raw_buf: u8[..8192]`, `inline_slots: u8[64]`, a 256-bit SipHash-1-3 Bloom
+   filter `u64[4]`, and `OverflowArena` spilling up to 512 entries and 65,535
+   bytes; 16 range intervals; 70-byte multipart boundaries). Inputs that exceed
    a cap fail closed.
 3. Timers and cancellation trackers (`Stopwatch`, `Deadline`) are stack value
    types that read `monotonic_now()` directly. There are no background timer
@@ -60,7 +62,7 @@ modules:
 | Chunk Extension Whitespace Tolerance | RFC 9112 §7.1.1, Go #82257 | Bad whitespace (`' '` or `\t`) preceding the semicolon in chunk extensions parses without failing or causing parser desynchronization. |
 | Hop-by-Hop Header Stripping | RFC 9110 §7.6.1 | Strips all standard hop-by-hop headers (`Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailers`, `Transfer-Encoding`, `Upgrade`) along with any custom headers named in the `Connection` header token list before forwarding. |
 | Diagnostic Error Control Character Escaping | Log injection (CVE-2026-42507, Go #79346) | Untrusted header names and tokens included in diagnostic error messages escape ASCII control characters (< 0x20 and 0x7F) as hexadecimal `\xHH` sequences. |
-| Excessive 1xx Informational Response Limit | RFC 9110 §15.2, Go #65035 | Caps incoming consecutive 1xx informational responses at 5 before aborting the request, preventing unbounded client-side polling loops. |
+| Excessive 1xx Informational Response Limit | RFC 9110 §15.2, Go #65035 | `http::validate_informational_response_count` defaults to 5 (`http/response.goose`), and the streaming HTTP/2 response path in `client/session/response_stream_internal.goose` aborts after 5 consecutive 1xx interim responses. The non-streaming HTTP/2 client paths in `client/session/h1_h2_internal.goose` clear headers and continue without enforcing a 1xx count cap. |
 | Chunked Trailer Bombs | Unbounded memory exhaustion (CWE-400 / RFC 9112 §7.1.2) | Trailers are capped at 16 headers and 4,096 bytes total. Exceeding these bounds aborts parsing with a framing error. |
 | Sensitive Header Bans in Trailers | RFC 9110 §6.5.2 | These headers are rejected in chunked trailers: `Authorization`, `Set-Cookie`, `Cookie`, `Content-Range`, `TE`, `Host`, and `Transfer-Encoding`. |
 | Comma-Fold Isolation | RFC 9110 §5.3, RFC 6265bis | `Set-Cookie`, `WWW-Authenticate`, and `Proxy-Authenticate` headers are flagged with `HEADER_FLAG_NO_COMMA_FOLD`. They are never joined with commas, so cookie attributes stay intact. |
@@ -87,7 +89,7 @@ modules:
 | `__Secure-` Cookie Over Non-TLS | RFC 6265bis §5.6 | Cookies prefixed with `__Secure-` must be served over HTTPS / TLS and must have the `Secure` flag. Plain HTTP attempts are discarded. |
 | Public Suffix Boundary Isolation | Mozilla PSL Rules | Prevents supercookies by prohibiting `Domain` attributes matching Public Suffixes (e.g. `com`, `co.uk`, `github.io`). |
 | Relative Path Attribute Ignored | Path override injection (RFC 6265bis §5.4, Go #82389) | Cookie `Path` attributes lacking a leading `/` (e.g. `Path=relative/path`) are ignored, preserving the default request URI path. |
-| Cache-Control max-age Arithmetic Saturation | RFC 9110 §13.2.1 | `max-age` delta seconds exceeding 31-bit integers clamp to $2,147,483,647$ seconds (`MAX_DELTA_SECONDS`) without signed arithmetic overflow. |
+| Cache-Control max-age Arithmetic Saturation | RFC 9111 §1.2.2 | `max-age` and `Age` delta seconds exceeding 31-bit signed integers clamp to $2,147,483,647$ seconds (`rfc::MAX_DELTA_SECONDS`, defined in `rfc/http.goose` and applied in `http/cache/` and `http/ext_internal.goose`, not `cookie/`) without signed arithmetic overflow. |
 | Cross-Origin Redirect Credential Stripping | Credential leakage (RFC 9110 §15.4, CVE-2025-4673, CVE-2024-45336) | `Authorization` and `Proxy-Authorization` headers are purged in-place when a redirect targets a different origin (scheme, host, or port). |
 | Cross-Origin Port Isolation | RFC 6265 §8.5 | Binds cookies to specific origin ports when configured, preventing port-based cross-application session leakage on `localhost`. |
 | Chromium 6-Round GC | Chromium `CookieMonster` | Enforces asymmetric eviction (Round 4 domain cookies purged before host cookies, Round 5 host cookies, Round 6 global LRU), respecting 30-day purge immunity. |
@@ -105,8 +107,8 @@ modules:
 
 | Component | Failure mode in other implementations | goose-wing behavior |
 | :--- | :--- | :--- |
-| Constant-Time Math (`ct_eq`, `ct_select`) | Compiler optimizing XOR-differences into conditional branches (`cmp` + `jne`), leaking secret key or MAC lengths via CPU branch prediction and cache timing. | Branchless arithmetic: `ct_eq_u8`, `ct_eq_u32`, `ct_select_u8` use arithmetic shift right (`>> 31`) and two's complement negation (`bit_or(diff, 0 - diff) >> 31`). Statistical validation via `DudectContext` verifies $\lvert t \rvert < 4.5$ with $>2000\,\text{ns}$ outlier cropping. |
-| `KeySlot` Secret Storage | Secret keys dumped in plaintext during logging, panics, or core dumps. Memory persistence after session destruction. | Same approach as the Rust `secrecy` crate: `display_redacted` prints `[REDACTED_SECRET_KEY]`. In-memory zeroization upon drop (`ct_copy_bytes(slot.key, zeros)`). |
+| Constant-Time Math (`ct_eq_*`, `ct_select_u8`) | Compiler optimizing XOR-differences into conditional branches (`cmp` + `jne`), leaking secret key or MAC lengths via CPU branch prediction and cache timing. | Branchless arithmetic: `ct_eq_u32` (`core/math/ct.goose`), `ct_select_u8`, `ct_eq_bytes`, `ct_eq_tag16`, `ct_eq_tag32`, and `ct_eq_tag48` (`core/crypto/ct.goose`) use bitwise masking and shifts without secret-dependent branches. The standalone `tools/dudect/` harness runs Welch's $t$-test with percentile cropping (`p1..p85`) and pass ceiling $\lvert t \rvert < 4.5$. |
+| `KeySlot` and `Secret<B>` Storage | Secret keys dumped in plaintext during logging or retained in memory after session destruction. | `core/crypto/ct.goose` provides `secure_zeroize_*` and `ct_copy_bytes` wipes; `core/secret.goose` wraps sensitive buffers in `Secret<B>` with `zeroize()` and `ct_eq()`. `security/crypto_jar.goose` stores keys in `KeySlot` and wipes them when clearing or replacing slots. |
 | `PrivateJar` Wire Replay (`CVE-2026-6265A`) | Omitting wire timestamps from Additional Authenticated Data (AAD) allows attackers to change wire bytes `[5..13]` on expired cookies and replay sessions indefinitely without invalidating AEAD tags. | `build_cookie_aad` authenticates wire creation timestamp (8 bytes) + length-framed cookie name. Changing any timestamp byte makes the Poly1305 or GHASH tag check fail. |
 | `SignedJar` Prefix Forgery (`CVE-2026-6265B`) | Direct concatenation of cookie name and value in HMAC input allows cross-cookie tag forgery (`"auth_tok"` + `"en=admin"` == `"auth_token"` + `"=admin"`). | `build_signed_to_sign` encodes explicit 2-byte cookie name length and 4-byte payload length prefixes before hashing. |
 | Cross-Cookie Swapping Attack | Re-encrypting a valid admin session cookie under an unprivileged cookie name. | The cookie name is part of the AEAD Additional Authenticated Data (AAD). Decrypting ciphertext under a mismatched cookie name fails authentication. |
@@ -145,16 +147,7 @@ modules:
 | Slowloris DoS Defense | Hanging client connections sending 1 byte every few seconds to exhaust server thread pools. | Pipeline Stage 0: `ConnectionTimer` enforces monotonic read deadlines (`timeout_us`), sweeping hung connections with `SlowlorisClosed`. |
 | Object Pool State Contamination | Recycled connection buffers (`HeaderMapPool`, `ExtensionsPool`) leaking auth tokens or request state between clients. | `ExtensionsPool` calls `sanitize()` and zeroes of all entry masks upon release (`SyncHeadRelease`). |
 
-## 12. Singleflight (`core/sync.goose`)
-
-| Component | Failure mode in other implementations | goose-wing behavior |
-| :--- | :--- | :--- |
-| Thundering Herd / Cache Stampede | 10,000 concurrent requests for an expired cache key hammering backend database simultaneously. | `SingleflightGroup.do(key, fn)`: exactly one worker executes the callback; all 9,999 waiters join on a CSP rendezvous channel and receive the identical result. |
-| Singleflight Stale Cache Retention | Completed entries remaining in memory, returning obsolete data on subsequent lookups. | Callers must invoke `forget(key)` or `forget_unshared(key)` upon completion. If an entry completed without concurrent waiters (`waiter_count == 0`), `forget_unshared` removes it. |
-| Leader Worker Panic / Crash | Leader dying in an exception or abort leaving all waiting goroutines / threads blocked forever. | If the leader fails, it unblocks all registered waiter channels and returns an abort status to every caller. |
-| Bounded Entry Recirculation | Unbounded key creation causing out-of-memory crashes in high-throughput key spaces. | `SingleflightGroup` allocates a fixed array of entries (`entries: FlightEntry[..64]`). Expired or forgotten entries are reused without heap churn. |
-
-## 13. Network transport, connection pool, and proxies (`net/*`)
+## 12. Network transport, connection pool, and proxies (`net/*`)
 
 | Component | Failure mode in other implementations | goose-wing behavior |
 | :--- | :--- | :--- |
@@ -172,7 +165,7 @@ modules:
 | Idempotency Violation on Retry | Retrying non-idempotent `POST` requests after network glitches, risking duplicate payment charges or duplicate mutations. | Tier 1 stale socket recovery restricts retries to idempotent methods (`GET`, `HEAD`, `PUT`, `DELETE`, `OPTIONS`, `TRACE`) unless an explicit `Idempotency-Key` header is present. |
 | Retry Storms & Cascading Failures | Overloaded servers returning 503 or 429 attacked by synchronized client retry waves ($O(N^2)$ amplified load). | Tier 2 implements Full Jitter ($s_a = \mathcal{U}(0, \min(c, b \cdot 2^a))$), RFC 9110 `Retry-After` parsing (`1*DIGIT` and `IMF-fixdate` exact UTC round-trip), host circuit breaker, and Google SRE adaptive retry budget (capped at 20%). |
 
-## 14. HTTP/2 reference stack (`http2/*`)
+## 13. HTTP/2 reference stack (`http2/*`)
 
 | Issue | Failure mode | goose-wing behavior |
 | :--- | :--- | :--- |
@@ -199,7 +192,7 @@ modules:
 | :authority Character Validation | RFC 9113 §8.3.1, uWebSockets #1949 | Rejects path (`/`), query (`?`), fragment (`#`), and userinfo (`@`) in `:authority` with `ERR_PROTOCOL_ERROR`. |
 | Client SETTINGS Rejection of ENABLE_PUSH | RFC 9113 §6.5.2 | Rejects `SETTINGS_ENABLE_PUSH != 0` received by a client from a server with `ERR_PROTOCOL_ERROR`. |
 
-## 15. HTTP/3, QPACK, and WebTransport (`http3/*`, `realtime/webtransport.goose`)
+## 14. HTTP/3, QPACK, and WebTransport (`http3/*`, `realtime/webtransport.goose`)
 
 | Issue | Specification or CVE | goose-wing behavior |
 | :--- | :--- | :--- |
@@ -209,7 +202,7 @@ modules:
 | WebTransport Session Negotiation | draft-ietf-webtrans-http3-16, RFC 9297 | Validates `:method = "CONNECT"` and `:protocol = "webtransport"`, rejecting non-conforming session requests with 400 Bad Request. |
 | WebTransport Stream Type Isolation | draft-ietf-webtrans-http3-16 §4.2 | Unidirectional streams carrying varint prefix `0x54` route to WebTransport session queues; bidirectional streams route via framing type `0x4143`. Unmatched session IDs return protocol errors. |
 
-## 16. WebSocket protocol and handshake (`realtime/websocket.goose`)
+## 15. WebSocket protocol and handshake (`realtime/websocket.goose`)
 
 | Issue | Specification or CVE | goose-wing behavior |
 | :--- | :--- | :--- |
@@ -221,7 +214,7 @@ modules:
 | Close Frame 1-Byte Payload Rejection | RFC 6455 §5.5.1 | Close frames with a payload length of exactly 1 byte fail the connection with close code 1002 (Protocol Error). |
 | Close Frame Reserved Status Codes | RFC 6455 §7.4.2 | Rejects status codes in Close frames that are reserved or forbidden on the wire (0-999, 1004, 1005, 1006, 1015, and 1016-2999). |
 
-## 17. Fixed-capacity buffer and heapless truncation defenses (`server/router.goose`, `http/*`, `net/*`, `security/*`, `tls/*`, `cookie/*`)
+## 16. Fixed-capacity buffer and heapless truncation defenses (`server/router.goose`, `http/*`, `net/*`, `security/*`, `tls/*`, `cookie/*`)
 
 | Issue | Specification or CVE | goose-wing behavior |
 | :--- | :--- | :--- |
@@ -237,7 +230,7 @@ modules:
 | X.509 v3 ASN.1 Version Parsing | RFC 5280 §4.1.2.1 | Corrected tag inspection in `parse_x509_certificate` to inspect `tbs_seq` rather than `cert_seq` for context-specific tag `0xA0`, allowing standard v3 certificates to parse. |
 | Set-Cookie Length Bounds | RFC 6265bis §5.5 | Validates that cookie `name` does not exceed 256 bytes and `domain`/`path` attributes do not exceed 256 bytes before appending to stack buffers, rejecting oversized fields safely. |
 | CSRF FetchContext Method & Header Hygiene | W3C Fetch Metadata | Clears `ctx.method` and bounds `target_host`, `Origin`, and `Referer` to buffer limits. Keeps only the first valid Origin and Referer instead of concatenating duplicate headers. |
-| gRPC-Web Trailers CRLF Sanitization | gRPC Wire Spec | Percent-encodes `message` in `encode_grpc_web_trailers` using `encode_grpc_message` and bounds trailer body generation to prevent CRLF trailer injection and buffer overflow. |
+| gRPC-Web Trailers CRLF Sanitization | gRPC Wire Spec | Percent-encodes `message` in `grpc/framing.goose` (`encode_web_trailers_full`, calling `encode_message`; also wrapped by `encode_web_trailers_with_meta` and `encode_web_trailers`) and bounds trailer body generation to prevent CRLF trailer injection and buffer overflow. |
 | Keyed Rate Limiter Key Bounds | GCRA rate limiter | Normalizes rate limit keys $> 64$ bytes into a deterministic 64-byte token (prefix + FNV-1a hex hash), preventing capacity panic aborts on long keys. |
 | TLS 1.3 mTLS State Machine & Signature Defense | RFC 8446 §4.4.2 | Strict client certificate FSM: `ServerWaitCert` -> `ServerWaitCV` -> `ServerWaitFinished`. Rejects unexpected or omitted `CertificateVerify`. Verifies Ed25519 signature over transcript hash. Blocks legacy MD5/SHA-1 signatures in certificate chains. |
 | OAuth 2.1 PKCE Method Strictness | OAuth 2.1 §7.6.1, RFC 9700 | Rejects `plain` code challenge method in strict mode (`validate_code_challenge_strict`). Mandates `S256` hashing to prevent authorization code interception on public clients. |
@@ -246,34 +239,47 @@ modules:
 | Root Trust Store Capacity and Non-Aliasing Slots | `tls/x509.goose`, `http2/hpack.goose` | `TrustAnchorStore` holds 256 trust roots without silent truncation past 100 entries, and `g_hpack_slots` allocates distinct non-aliasing HPACK slots past index 64. |
 | Fail-Closed Offload Probes & Live Liveness | `net/driver/`, `net/pool.goose`, `wire/service.goose` | `wing_dpdk_probe` and Windows `wing_smartnic_probe` return `-ENOSYS` without hardware/environment opt-in; pooled connection liveness checks probe sockets via `tcp_recv_peek` (`MSG_PEEK`); `CircuitBreakerService` defaults to live `core::monotonic_now()`. |
 
-## 18. Test coverage
+## 17. Test coverage
 
 The defenses in this document are tested across unit and LIT verification suites
-in `tests/` and `tests/lit/`:
+in `tests/` and `tests/lit/`. A generated defense index
+(`docs/generated/defenses.md`) is planned but not checked into this branch.
 
-- Protocol regression suites: `tests/regress_issues_batch1_test.goose`,
-  `tests/regress_issues_batch2_test.goose`,
-  `tests/regress_issues_batch3_test.goose`,
-  `tests/regress_issues_batch4_test.goose`,
-  `tests/regress_http_audit_test.goose`.
-- HTTP/2 reference suites: `tests/http2_test.goose`,
-  `tests/lit/verify_h2_spec.goose`,
-  `tests/lit/verify_h2_continuation_fsm.goose`,
-  `tests/lit/verify_h2_control_frames.goose`,
-  `tests/lit/verify_http2_audit_regressions.goose`.
+- Protocol regression suites: `tests/http1_test.goose`,
+  `tests/http2_test.goose`, `tests/http3_test.goose`,
+  `tests/http_cache_test.goose`, `tests/quic_test.goose`,
+  `tests/core_url_test.goose`,
+  `tests/lit/verify_regression_protocol_smuggler_c1.goose`,
+  `tests/lit/verify_regression_protocol_smuggler_c2.goose`,
+  `tests/lit/verify_regression_crypto_auth_c1.goose`,
+  `tests/lit/verify_regression_crypto_auth_c2.goose`,
+  `tests/lit/verify_regression_app_builder_c1.goose`,
+  `tests/lit/verify_regression_app_builder_c2.goose`.
+- HTTP/2 reference suites: `tests/http2_test.goose` and
+  `tests/lit/lit_http2_and_hpack.goose` (consolidated `verify_h2_spec`,
+  `verify_h2_continuation_fsm`, `verify_h2_control_frames`, and
+  `verify_http2_audit_regressions`).
 - HTTP/3, QUIC, and WebTransport suites: `tests/http3_test.goose`,
-  `tests/quic_test.goose`, `tests/lit/verify_http3_framing.goose`,
-  `tests/lit/verify_quic_frames_rfc9000.goose`,
-  `tests/lit/verify_quic_ecn_and_amplification_regress.goose`.
+  `tests/quic_test.goose`, `tests/lit/lit_http3_and_qpack.goose`
+  (`verify_http3_framing`), and `tests/lit/lit_quic_transport.goose`
+  (`verify_quic_frames_rfc9000`,
+  `verify_quic_ecn_and_amplification_regress`).
 - WebSocket and realtime suites: `tests/websocket_test.goose`,
-  `tests/compat_uwebsockets_test.goose`, `tests/lit/verify_ws_autobahn.goose`,
-  `tests/lit/verify_ws_autobahn_exhaustive.goose`.
+  `tests/compat_uwebsockets_test.goose`, and
+  `tests/lit/lit_websocket_and_sse.goose` (`verify_ws_autobahn`,
+  `verify_ws_autobahn_exhaustive`).
 - Security and perimeter suites: `tests/security_cve_test.goose`,
   `tests/security_historical_bugs_test.goose`,
-  `tests/security_perimeter_test.goose`, `tests/adversarial_wire_test.goose`,
+  `tests/security_perimeter_test.goose`, `tests/fuzz_test.goose`,
   `tests/regress_anti_cut_corners_test.goose`, `tests/cookie_test.goose`,
-  `tests/lit/verify_historical_cves.goose`,
-  `tests/lit/verify_security_bug_hunter.goose`.
-- Core transport and pool suites: `tests/net_infra_test.goose`,
+  `tests/lit/lit_http1_and_sfv.goose`,
+  `tests/lit/lit_server_and_security.goose` (`verify_historical_cves`,
+  `verify_security_bug_hunter`), `tests/lit/verify_code_scan_2026.goose`,
+  `tests/lit/verify_security_audit_regressions_2026.goose`, and
+  `tests/lit/verify_constant_time_dudect.goose`.
+- Core transport and pool suites: `tests/net_transport_test.goose`,
   `tests/net_proxy_test.goose`, `tests/net_tcp_test.goose`,
-  `tests/proxy_test.goose`, `tests/lit/verify_proxy_regressions.goose`.
+  `tests/lit/lit_grpc_and_proxy.goose` (`verify_proxy_regressions`),
+  `tests/lit/verify_proxy_primitives.goose`,
+  `tests/lit/verify_proxy_tunnels.goose`, and
+  `tests/lit/verify_proxy_lb_lifecycle.goose`.
