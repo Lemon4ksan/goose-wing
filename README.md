@@ -7,10 +7,6 @@
 use fixed-capacity `u8[..N]` buffers and borrowed `const u8[:]` slices, backed
 by platform C11 shims in `shim/`.
 
-Current version: `0.4.0` ([`version.txt`](version.txt), pre-1.0, Apache-2.0).
-CI tests against Goose `v2026.5` on Linux `x86_64`, macOS `arm64`, and Windows
-`x86_64`.
-
 ## Pick your entrypoint
 
 Every root entrypoint has a matching `.build` file listing the C11 shims it
@@ -124,8 +120,9 @@ opening a socket, see
 [`examples/standalone_server.goose`](examples/standalone_server.goose). For
 retry budgets and circuit breakers, see
 [`examples/resilient_client.goose`](examples/resilient_client.goose). For the
-crypto-free, global-free `wing_spar` slice, see [`spar/README.md`](spar/README.md)
-and [`tests/lit/verify_spar_dst.goose`](tests/lit/verify_spar_dst.goose).
+crypto-free, global-free `wing_spar` slice, see
+[`spar/README.md`](spar/README.md) and
+[`tests/lit/verify_spar_dst.goose`](tests/lit/verify_spar_dst.goose).
 
 ### TLS backend defaults
 
@@ -164,46 +161,46 @@ standalone `wing` CLI (`cli/main.goose`).
 
 ## Package map
 
-| Directory | Goose files | C files | Contents |
-| :--- | ---: | ---: | :--- |
-| [`core/`](core/README.md) | 75 | 0 | Bytes, math, time, URLs, compression, crypto, I/O cursors and rings, UFCS helpers |
-| [`rfc/`](rfc/README.md) | 11 | 0 | Wire constants, DAFSA, PSL, and Huffman tables |
-| [`http/`](http/README.md) | 56 | 0 | `HeaderMap`, lexical and chunked scanners, cache, SFV, signatures, OHTTP/BHTTP |
-| [`http2/`](http2/README.md) | 9 | 0 | RFC 9113 frame codec, HPACK, connection and server session FSMs |
-| [`http3/`](http3/README.md) | 10 | 0 | RFC 9114 frame codec, QPACK, connection and server session FSMs |
-| [`quic/`](quic/README.md) | 21 | 0 | Packet/frame codecs, ACK tracker, BBR, flow control, endpoints, migration |
-| [`tls/`](tls/README.md) | 51 | 0 | TLS 1.3 handshake/records, X.509/OCSP/CRL/CSR, ECH, ML-KEM-768, `TlsEndpoint` |
-| [`auth/`](auth/README.md) | 24 | 0 | JWT, JWS, JWE, JWKS, PKCE, DPoP, Digest, device grant, ACME |
-| [`security/`](security/README.md) | 14 | 0 | CORS, CSRF, `CryptoJar`, SSRF guard, GCRA limiter, Privacy Pass |
-| [`cookie/`](cookie/README.md) | 8 | 0 | RFC 6265bis jar, PSL matcher, canonicalization, eviction, storage |
-| [`dns/`](dns/README.md) | 6 | 0 | Wire codec, SVCB/HTTPS, DoH, DoT, cache |
-| [`net/`](net/README.md) | 42 | 0 | TCP/UDP, poller, event loop, pool, Happy Eyeballs, SOCKS5, PROXY protocol, DST |
-| [`client/`](client/README.md) | 30 | 0 | `Session` verbs, stages, redirects, SSRF, replay guard, streaming, interceptors |
-| [`server/`](server/README.md) | 37 | 0 | `HttpServer`, radix router, `SoAConnTable`, reactor, H2 mux, streaming, pipeline |
-| [`proxy/`](proxy/README.md) | 7 | 0 | Reverse proxy, load balancer, health checks, stream relay, H2 upstream |
-| [`grpc/`](grpc/README.md) | 11 | 0 | Framing, status codes, Connect, health, client and server dispatch |
-| [`realtime/`](realtime/README.md) | 10 | 0 | WebSocket, permessage-deflate, SSE, `TopicTree` pub/sub, WebTransport |
-| [`fingerprint/`](fingerprint/README.md) | 8 | 0 | JA4, p0f, Akamai H2 fingerprints, client profiles |
-| [`wire/`](wire/README.md) | 11 | 0 | Sans-IO H1/H2/H3/HPACK codecs, RAM budgets, `WirePipeline`, service combinators |
-| [`h1/`](h1/README.md) | 5 | 0 | Standalone `wing_h1` HTTP/1.1 transport, codec, router, pipeline, client |
-| [`spar/`](spar/README.md) | 7 | 0 | Zero-global, zero-`[>..]`, zero-crypto Sans-IO H1/H2/proxy slice and DST tunnel |
-| [`cli/`](cli/README.md) | 6 | 0 | Standalone `wing` CLI (`goose run cli/main.goose -- ...`) |
-| `shim/` | 0 | 14 | C11 platform I/O, ring, SIMD/CT, lock, and dynamic TLS backend shims |
+| Directory | Goose files | Contents |
+| :--- | ---: | :--- |
+| [`core/`](core/README.md) | 75 | Bytes, math, time, URLs, compression, crypto, I/O cursors and rings, UFCS helpers |
+| [`rfc/`](rfc/README.md) | 11 | Wire constants, DAFSA, PSL, and Huffman tables |
+| [`http/`](http/README.md) | 56 | `HeaderMap`, lexical and chunked scanners, cache, SFV, signatures, OHTTP/BHTTP |
+| [`http2/`](http2/README.md) | 9 | RFC 9113 frame codec, HPACK, connection and server session FSMs |
+| [`http3/`](http3/README.md) | 10 | RFC 9114 frame codec, QPACK, connection and server session FSMs |
+| [`quic/`](quic/README.md) | 21 | Packet/frame codecs, ACK tracker, BBR, flow control, endpoints, migration |
+| [`tls/`](tls/README.md) | 51 | TLS 1.3 handshake/records, X.509/OCSP/CRL/CSR, ECH, ML-KEM-768, `TlsEndpoint` |
+| [`auth/`](auth/README.md) | 24 | JWT, JWS, JWE, JWKS, PKCE, DPoP, Digest, device grant, ACME |
+| [`security/`](security/README.md) | 14 | CORS, CSRF, `CryptoJar`, SSRF guard, GCRA limiter, Privacy Pass |
+| [`cookie/`](cookie/README.md) | 8 | RFC 6265bis jar, PSL matcher, canonicalization, eviction, storage |
+| [`dns/`](dns/README.md) | 6 | Wire codec, SVCB/HTTPS, DoH, DoT, cache |
+| [`net/`](net/README.md) | 42 | TCP/UDP, poller, event loop, pool, Happy Eyeballs, SOCKS5, PROXY protocol, DST |
+| [`client/`](client/README.md) | 30 | `Session` verbs, stages, redirects, SSRF, replay guard, streaming, interceptors |
+| [`server/`](server/README.md) | 37 | `HttpServer`, radix router, `SoAConnTable`, reactor, H2 mux, streaming, pipeline |
+| [`proxy/`](proxy/README.md) | 7 | Reverse proxy, load balancer, health checks, stream relay, H2 upstream |
+| [`grpc/`](grpc/README.md) | 11 | Framing, status codes, Connect, health, client and server dispatch |
+| [`realtime/`](realtime/README.md) | 10 | WebSocket, permessage-deflate, SSE, `TopicTree` pub/sub, WebTransport |
+| [`fingerprint/`](fingerprint/README.md) | 8 | JA4, p0f, Akamai H2 fingerprints, client profiles |
+| [`wire/`](wire/README.md) | 11 | Sans-IO H1/H2/H3/HPACK codecs, RAM budgets, `WirePipeline`, service combinators |
+| [`h1/`](h1/README.md) | 5 | Standalone `wing_h1` HTTP/1.1 transport, codec, router, pipeline, client |
+| [`spar/`](spar/README.md) | 7 | Zero-global, zero-`[>..]`, zero-crypto Sans-IO H1/H2/proxy slice and DST tunnel |
+| [`cli/`](cli/README.md) | 6 | Standalone `wing` CLI (`goose run cli/main.goose -- ...`) |
+| `shim/` | 0 | 14 C11 files: platform I/O, ring, SIMD/CT, lock, and dynamic TLS backend shims |
 
 ## Internal names
 
 RFC terms keep their standard names. Non-RFC mechanisms use these internal
 names:
 
-| Name | Status | Meaning |
-| :--- | :--- | :--- |
-| `spar` | Implemented | Minimal zero-global, zero-`[>..]`, zero-crypto Sans-IO H1/H2/proxy slice ([`spar/`](spar/README.md)) |
-| `quill` | Implemented | Zero-copy header record table using 12-byte offset entries (`spar/quill.goose`) |
-| `tunnel` | Implemented | Seeded deterministic simulated wire transport for `spar` tests (`spar/tunnel.goose`) |
-| `logbook` | Implemented | Source-tag extractor generating `docs/logbook/` via `scripts/gen_encyclopedia_docs.py` |
-| `molt` | Pattern | Quarantine and generation-drain slot lifecycle |
-| `nest` | Planned | Unified typed pool replacing per-engine `g_*` freelists |
-| `airbrake` | Planned | Unified burst, Slowloris, and Rapid Reset limiter |
+| Name | Meaning |
+| :--- | :--- |
+| `spar` | Minimal zero-global, zero-`[>..]`, zero-crypto Sans-IO H1/H2/proxy slice ([`spar/`](spar/README.md)) |
+| `quill` | Zero-copy header record table using 12-byte offset entries (`spar/quill.goose`) |
+| `tunnel` | Seeded deterministic simulated wire transport for `spar` tests (`spar/tunnel.goose`) |
+| `logbook` | Source-tag extractor generating `docs/logbook/` via `scripts/gen_encyclopedia_docs.py` |
+| `molt` | Quarantine and generation-drain slot lifecycle |
+| `nest` | Generational typed pool |
+| `airbrake` | Burst, Slowloris, and Rapid Reset limiter |
 
 ## Running checks and tests
 
