@@ -1127,16 +1127,18 @@ private theorem res_forIn_loop_ind {β : Type}
       (Std.Do.PostShape.except Hiss.Abort Std.Do.PostShape.pure) :=
     fun b => ⟨var b⟩
   have htriple : Std.Do.Triple (forIn Lean.Loop.mk init f)
-      (linv.fst (Sum.inl init)) (linv.fst (Sum.inr ·), linv.snd) := by
+      (linv.fst (Sum.inl init))
+      (Std.Do.PostCond.noThrow fun b => Std.Do.SPred.pure (post b)) := by
     apply Std.Do.Spec.forIn_loop (inv := linv) (measure := meas)
-    intro b mb hb
-    dsimp only [linv, meas, Std.Do.WhileInvariant, Std.Do.WhileVariant,
-      Std.Do.PostCond.noThrow, Std.Do.SPred.pure, Std.Do.wp, Std.Do.WP.wp] at hb ⊢
-    obtain ⟨r, hr, hrm⟩ := hstep b hb.1
+    intro b mb
+    dsimp only [Std.Do.Triple, linv, meas, Std.Do.WhileInvariant, Std.Do.WhileVariant,
+      Std.Do.PostCond.noThrow, Std.Do.SPred.pure, Std.Do.wp, Std.Do.WP.wp]
+    rintro ⟨hmb, hinv⟩
+    obtain ⟨r, hr, hrm⟩ := hstep b hinv
     rw [hr]
     cases r with
     | yield b' =>
-      exact ⟨hrm.1, by have hmb := hb.2; simp only [ULift.down] at hmb ⊢; omega⟩
+      exact ⟨var b', rfl, by simp only [ULift.down] at hmb ⊢; omega, hrm.1⟩
     | done b' =>
       exact hrm
   dsimp only [Std.Do.Triple, linv, Std.Do.PostCond.noThrow, Std.Do.SPred.pure,
@@ -1173,20 +1175,22 @@ private theorem uint16_be_pack_eq (b0 b1 : UInt8) :
   have h1 : b1.toNat < 256 := b1.toBitVec.isLt
   have hc0 : (Hiss.cast b0 : UInt16).toNat = b0.toNat := by
     change (BitVec.ofInt 16 (b0.toNat : Int)).toNat = b0.toNat
-    simp only [BitVec.ofInt_natCast, BitVec.toNat_ofNat, BitVec.toNat_natCast]
-    rw [Nat.mod_eq_of_lt (by omega)]
+    rw [BitVec.toNat_ofInt, show ((2 ^ 16 : Nat) : Int) = ((65536 : Nat) : Int) from rfl,
+      ← Int.natCast_emod, Int.toNat_natCast]
+    exact Nat.mod_eq_of_lt (by omega)
   have hc1 : (Hiss.cast b1 : UInt16).toNat = b1.toNat := by
     change (BitVec.ofInt 16 (b1.toNat : Int)).toNat = b1.toNat
-    simp only [BitVec.ofInt_natCast, BitVec.toNat_ofNat, BitVec.toNat_natCast]
-    rw [Nat.mod_eq_of_lt (by omega)]
+    rw [BitVec.toNat_ofInt, show ((2 ^ 16 : Nat) : Int) = ((65536 : Nat) : Int) from rfl,
+      ← Int.natCast_emod, Int.toNat_natCast]
+    exact Nat.mod_eq_of_lt (by omega)
   have hs0 : (Hiss.shl (Hiss.cast b0 : UInt16) 8).toNat = b0.toNat * 256 := by
     change (BitVec.ofInt 16
       ((Hiss.cast b0 : UInt16).toNat * (2 ^ (Int.emod 8 16).toNat : Nat))).toNat =
       b0.toNat * 256
-    rw [hc0, show (Int.emod 8 16).toNat = 8 by decide, show (2 ^ 8 : Nat) = 256 by decide]
-    simp only [Int.ofNat_eq_natCast, ← Int.natCast_mul, BitVec.ofInt_natCast,
-      BitVec.toNat_ofNat, BitVec.toNat_natCast]
-    rw [Nat.mod_eq_of_lt (by omega)]
+    rw [hc0, show (Int.emod 8 16).toNat = 8 by decide, show (2 ^ 8 : Nat) = 256 by decide,
+      BitVec.toNat_ofInt, show ((2 ^ 16 : Nat) : Int) = ((65536 : Nat) : Int) from rfl]
+    simp only [Int.ofNat_eq_natCast, ← Int.natCast_mul, ← Int.natCast_emod, Int.toNat_natCast]
+    exact Nat.mod_eq_of_lt (by omega)
   apply UInt16.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
   change ((Hiss.shl (Hiss.cast b0 : UInt16) 8).toBitVec ||| (Hiss.cast b1 : UInt16).toBitVec).toNat =
     (BitVec.ofNat 16 (b0.toNat * 256 + b1.toNat)).toNat
@@ -1260,30 +1264,26 @@ private theorem read_dns_u16_spec (s : Array UInt8) (off : Int64)
     rw [Array.getElem_extract]
   simp only [show decide (off < 0) = false from decide_eq_false hnot_neg,
     show decide (off > Hiss.len s) = false from decide_eq_false hnot_gt,
-    Bool.or_false, ↓reduceIte, hsl, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+    Bool.or_false, ↓reduceIte, hsl, bind, Bind.bind, Monad.toBind, Except.bind,
+    pure, Pure.pure, Monad.toPure, Except.pure]
   change (do
     if Hiss.len tail < 2 then pure (0 : UInt16)
     else pure ((Hiss.shl (Hiss.cast (← Hiss.get tail 0) : UInt16) 8) |||
       (Hiss.cast (← Hiss.get tail 1) : UInt16))) = _
-  simp only [show decide (Hiss.len tail < 2) = false from decide_eq_false hnot_short,
-    ↓reduceIte, hg0, hg1, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+  rw [if_neg hnot_short]
+  simp only [hg0, hg1, bind, Bind.bind, Monad.toBind, Except.bind,
+    pure, Pure.pure, Monad.toPure, Except.pure]
   unfold readBeU16Nat
   rw [dite_eq_left (by omega)]
-  change Except.ok
-      ((Hiss.shl (Hiss.cast (s[off.toInt.toNat]'(by omega)) : UInt16) 8) |||
-        (Hiss.cast (s[off.toInt.toNat + 1]'(by omega)) : UInt16)) =
-    Except.ok
-      (UInt16.ofNat ((s[off.toInt.toNat]'(by omega)).toNat * 256 +
-        (s[off.toInt.toNat + 1]'(by omega)).toNat))
   exact congrArg Except.ok (uint16_be_pack_eq _ _)
 
 private theorem int32_cast_u16_toInt (u : UInt16) :
     (Hiss.cast u : Int32).toInt = (u.toNat : Int) := by
   have hlt : u.toNat < 2 ^ 16 := u.toBitVec.isLt
   change (Int32.ofBitVec (BitVec.ofInt 32 (u.toNat : Int))).toInt = (u.toNat : Int)
-  rw [Int32.toInt, BitVec.toInt_eq_toNat_bmod]
-  simp only [BitVec.ofInt_natCast, BitVec.toNat_ofNat, BitVec.toNat_natCast]
-  rw [Nat.mod_eq_of_lt (by omega)]
+  rw [Int32.toInt, BitVec.toInt_eq_toNat_bmod, BitVec.toNat_ofInt,
+    show ((2 ^ 32 : Nat) : Int) = ((4294967296 : Nat) : Int) from rfl,
+    ← Int.natCast_emod, Int.toNat_natCast, Nat.mod_eq_of_lt (by omega)]
   unfold Int.bmod; dsimp only
   have hm : (u.toNat : Int) % (2 ^ 32 : Nat) = (u.toNat : Int) :=
     Int.emod_eq_of_lt (by omega) (by omega)
@@ -1293,9 +1293,9 @@ private theorem int64_cast_u16_toInt (u : UInt16) :
     (Hiss.cast u : Int64).toInt = (u.toNat : Int) := by
   have hlt : u.toNat < 2 ^ 16 := u.toBitVec.isLt
   change (Int64.ofBitVec (BitVec.ofInt 64 (u.toNat : Int))).toInt = (u.toNat : Int)
-  rw [Int64.toInt, BitVec.toInt_eq_toNat_bmod]
-  simp only [BitVec.ofInt_natCast, BitVec.toNat_ofNat, BitVec.toNat_natCast]
-  rw [Nat.mod_eq_of_lt (by omega)]
+  rw [Int64.toInt, BitVec.toInt_eq_toNat_bmod, BitVec.toNat_ofInt,
+    show ((2 ^ 64 : Nat) : Int) = ((18446744073709551616 : Nat) : Int) from rfl,
+    ← Int.natCast_emod, Int.toNat_natCast, Nat.mod_eq_of_lt (by omega)]
   unfold Int.bmod; dsimp only
   have hm : (u.toNat : Int) % (2 ^ 64 : Nat) = (u.toNat : Int) :=
     Int.emod_eq_of_lt (by omega) (by omega)
@@ -1384,7 +1384,6 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
     (none, (0 : Int64), (-1 : Int32)) _ inv post var hinit (by
     intro st hst
     rcases hst with ⟨hret, hoff0, hoff_le, hlk0, hlk_lt, hok_eq⟩
-    dsimp only at hret hoff0 hoff_le hlk0 hlk_lt hok_eq
     let off : Int64 := st.2.1
     let last_key : Int32 := st.2.2
     let p : Nat := off.toInt.toNat
@@ -1493,11 +1492,11 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
   cases hrf : r.1 with
   | some b =>
     dsimp [post] at hpost
-    rw [hrf] at hpost
+    rw [hrf] at hpost ⊢
     exact congrArg Except.ok hpost
   | none =>
     dsimp [post] at hpost
-    rw [hrf] at hpost
+    rw [hrf] at hpost ⊢
     exact congrArg Except.ok hpost
 
 theorem validate_svc_params_framing_iff (rdata : Array UInt8)
