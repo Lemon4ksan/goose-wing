@@ -1154,8 +1154,8 @@ private theorem res_forIn_loop_ind {β : Type}
     exact ⟨b, rfl, hrun⟩
 
 private theorem res_forIn_loop_bind_prop {β γ : Type}
-    (init : β) (f : Unit → β → Res (ForInStep β))
-    (k : β → Res γ) (P : Res γ → Prop)
+    {init : β} {f : Unit → β → Res (ForInStep β)}
+    {k : β → Res γ} {P : Res γ → Prop}
     (inv : β → Prop) (post : β → Prop) (var : β → Nat)
     (hinit : inv init)
     (hstep : ∀ b, inv b →
@@ -1396,6 +1396,7 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
   have hinit : inv (none, (0 : Int64), (-1 : Int32)) := by
     refine ⟨rfl, by decide, by show (0 : Nat) ≤ rdata.size; exact Nat.zero_le _,
       by decide, by decide, rfl⟩
+  dsimp only
   apply res_forIn_loop_bind_prop (inv := inv) (post := post) (var := var)
     (P := fun res => res = Except.ok (svcParamsOk rdata 0 (-1))) hinit
   · intro st hst

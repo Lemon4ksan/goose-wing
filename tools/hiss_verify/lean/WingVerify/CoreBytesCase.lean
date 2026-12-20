@@ -1187,8 +1187,8 @@ private theorem res_forIn_loop_ind {β : Type}
     exact ⟨b, rfl, hrun⟩
 
 private theorem res_forIn_loop_bind_prop {β γ : Type}
-    (init : β) (f : Unit → β → Res (ForInStep β))
-    (k : β → Res γ) (P : Res γ → Prop)
+    {init : β} {f : Unit → β → Res (ForInStep β)}
+    {k : β → Res γ} {P : Res γ → Prop}
     (inv : β → Prop) (post : β → Prop) (var : β → Nat)
     (hinit : inv init)
     (hstep : ∀ b, inv b →
