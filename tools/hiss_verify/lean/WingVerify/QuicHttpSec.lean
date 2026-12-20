@@ -51,6 +51,81 @@ theorem path_amplification_limit_no_overflow (rx : UInt64)
     Nat.mod_eq_of_lt (by omega)]
   omega
 
+theorem path_amplification_limit_saturates (rx : UInt64)
+    (h : rx.toNat > (0xFFFFFFFFFFFFFFFF : UInt64).toNat / 3) :
+    path_amplification_limit rx = .ok 0xFFFFFFFFFFFFFFFF := by
+  rw [path_amplification_limit_spec]
+  have hgt : rx > 0xFFFFFFFFFFFFFFFF / 3 :=
+    UInt64.lt_iff_toNat_lt.mpr (by simpa [UInt64.toNat_div] using h)
+  simp only [hgt, ↓reduceIte]
+
+theorem path_amplification_limit_total (rx : UInt64) :
+    ∃ lim, path_amplification_limit rx = .ok lim := by
+  rw [path_amplification_limit_spec]
+  exact ⟨_, rfl⟩
+
+theorem path_amplification_limit_never_exceeds_3x (rx lim : UInt64)
+    (h : path_amplification_limit rx = .ok lim) :
+    lim.toNat ≤ 3 * rx.toNat := by
+  rw [path_amplification_limit_spec] at h
+  cases h
+  have hmax : (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 := by decide
+  have hdiv : (0xFFFFFFFFFFFFFFFF : UInt64).toNat / 3 = 6148914691236517205 := by decide
+  by_cases hgt : rx > 0xFFFFFFFFFFFFFFFF / 3
+  · have hn : rx.toNat > 6148914691236517205 := by
+      have := UInt64.lt_iff_toNat_lt.mp hgt
+      rw [UInt64.toNat_div] at this
+      omega
+    simp only [hgt, ↓reduceIte, hmax]
+    omega
+  · have hn : rx.toNat ≤ 6148914691236517205 := by
+      have := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hgt)
+      rw [UInt64.toNat_div] at this
+      omega
+    simp only [hgt, ↓reduceIte]
+    rw [UInt64.toNat_mul, show (3 : UInt64).toNat = 3 from rfl, Nat.mod_eq_of_lt (by omega)]
+    omega
+
+theorem path_amplification_limit_monotone (rx1 rx2 l1 l2 : UInt64)
+    (hle : rx1 ≤ rx2)
+    (h1 : path_amplification_limit rx1 = .ok l1)
+    (h2 : path_amplification_limit rx2 = .ok l2) :
+    l1 ≤ l2 := by
+  rw [path_amplification_limit_spec] at h1 h2
+  cases h1
+  cases h2
+  have hmax : (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 := by decide
+  have hdiv : (0xFFFFFFFFFFFFFFFF : UInt64).toNat / 3 = 6148914691236517205 := by decide
+  have hle_n : rx1.toNat ≤ rx2.toNat := UInt64.le_iff_toNat_le.mp hle
+  apply UInt64.le_iff_toNat_le.mpr
+  by_cases hg1 : rx1 > 0xFFFFFFFFFFFFFFFF / 3
+  · have hg2 : rx2 > 0xFFFFFFFFFFFFFFFF / 3 :=
+      UInt64.lt_iff_toNat_lt.mpr (by have := UInt64.lt_iff_toNat_lt.mp hg1; omega)
+    simp only [hg1, hg2, ↓reduceIte]
+    exact Nat.le_refl _
+  · have h1n : rx1.toNat ≤ 6148914691236517205 := by
+      have := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hg1)
+      rw [UInt64.toNat_div] at this
+      omega
+    have hm1 : (rx1 * 3).toNat = rx1.toNat * 3 := by
+      rw [UInt64.toNat_mul, show (3 : UInt64).toNat = 3 from rfl, Nat.mod_eq_of_lt (by omega)]
+    by_cases hg2 : rx2 > 0xFFFFFFFFFFFFFFFF / 3
+    · simp only [hg1, hg2, ↓reduceIte, hmax, hm1]
+      omega
+    · have h2n : rx2.toNat ≤ 6148914691236517205 := by
+        have := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hg2)
+        rw [UInt64.toNat_div] at this
+        omega
+      have hm2 : (rx2 * 3).toNat = rx2.toNat * 3 := by
+        rw [UInt64.toNat_mul, show (3 : UInt64).toNat = 3 from rfl, Nat.mod_eq_of_lt (by omega)]
+      simp only [hg1, hg2, ↓reduceIte, hm1, hm2]
+      omega
+
+theorem calc_amplification_limit_never_exceeds_3x (rx lim : UInt64)
+    (h : calc_amplification_limit rx = .ok lim) :
+    lim.toNat ≤ 3 * rx.toNat :=
+  path_amplification_limit_never_exceeds_3x rx lim h
+
 theorem is_within_amplification_budget_iff (sent extra lim : UInt64) :
     is_within_amplification_budget sent extra lim = true ↔
       sent.toNat + extra.toNat ≤ lim.toNat := by
@@ -75,6 +150,14 @@ theorem is_within_amplification_budget_iff (sent extra lim : UInt64) :
       Bool.not_false, ↓reduceIte, Bool.false_eq_true, false_iff]
     omega
 
+theorem amplification_budget_combined_sound (rx sent extra lim : UInt64)
+    (hlim : calc_amplification_limit rx = .ok lim)
+    (hok : is_within_amplification_budget sent extra lim = true) :
+    sent.toNat + extra.toNat ≤ 3 * rx.toNat := by
+  have h1 := (is_within_amplification_budget_iff sent extra lim).mp hok
+  have h2 := calc_amplification_limit_never_exceeds_3x rx lim hlim
+  omega
+
 theorem calc_unspent_credit_spec (lim consumed : UInt64) :
     (calc_unspent_credit lim consumed).toNat = lim.toNat - consumed.toNat := by
   unfold calc_unspent_credit
@@ -87,6 +170,26 @@ theorem calc_unspent_credit_spec (lim consumed : UInt64) :
   · rename_i hgt
     have hlt : consumed.toNat < lim.toNat := UInt64.lt_iff_toNat_lt.mp (by simpa using hgt)
     exact UInt64.toNat_sub_of_le lim consumed (UInt64.le_iff_toNat_le.mpr (by omega))
+
+theorem calc_unspent_credit_zero_of_ge (lim consumed : UInt64) (h : lim ≤ consumed) :
+    calc_unspent_credit lim consumed = 0 := by
+  have hs := calc_unspent_credit_spec lim consumed
+  have hle : lim.toNat ≤ consumed.toNat := UInt64.le_iff_toNat_le.mp h
+  apply UInt64.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  change (calc_unspent_credit lim consumed).toNat = 0
+  omega
+
+theorem calc_unspent_credit_conservation (lim consumed : UInt64) (h : consumed ≤ lim) :
+    consumed + calc_unspent_credit lim consumed = lim := by
+  have hs := calc_unspent_credit_spec lim consumed
+  have hle : consumed.toNat ≤ lim.toNat := UInt64.le_iff_toNat_le.mp h
+  have hlt : lim.toNat < 2 ^ 64 := lim.toBitVec.isLt
+  apply UInt64.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  change (consumed + calc_unspent_credit lim consumed).toNat = lim.toNat
+  rw [UInt64.toNat_add, hs, Nat.mod_eq_of_lt (by omega)]
+  omega
 
 theorem calc_window_renewal_threshold_zero : calc_window_renewal_threshold 0 = 0 := by
   rfl
@@ -101,6 +204,50 @@ theorem calc_window_renewal_threshold_pos (w : UInt64) (hw : w > 0) :
   · rename_i hlt; exact UInt64.le_of_lt hlt
   · exact UInt64.le_refl 1
 
+theorem calc_window_renewal_threshold_spec (w : UInt64) (hw : w ≠ 0) :
+    (calc_window_renewal_threshold w).toNat = max 1 (w.toNat / 2) := by
+  unfold calc_window_renewal_threshold Hiss.max
+  dsimp only [Id.run, pure, Pure.pure]
+  have hne : (w == 0) = false := beq_false_of_ne hw
+  have hshr : (Hiss.shr w 1).toNat = w.toNat / 2 := by
+    rw [Hiss.shr_u64_nat_eq]
+    change (w.toBitVec >>> ((UInt64.ofNat (1 % 64)).toBitVec % 64)).toNat = w.toNat / 2
+    rw [BitVec.ushiftRight_eq',
+      show ((UInt64.ofNat (1 % 64)).toBitVec % 64).toNat = 1 from by decide,
+      BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+    change w.toNat / 2 ^ 1 = w.toNat / 2
+    rw [Nat.pow_one]
+  simp only [hne, Bool.false_eq_true, ↓reduceIte]
+  split
+  · rename_i hlt
+    have hlt_n : 1 < w.toNat / 2 := by
+      have := UInt64.lt_iff_toNat_lt.mp hlt
+      rw [hshr] at this
+      exact this
+    rw [hshr]
+    omega
+  · rename_i hnot
+    have hle_n : w.toNat / 2 ≤ 1 := by
+      have := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hnot)
+      rw [hshr] at this
+      exact this
+    change 1 = max 1 (w.toNat / 2)
+    omega
+
+theorem calc_window_renewal_threshold_le_window (w : UInt64) :
+    calc_window_renewal_threshold w ≤ w := by
+  by_cases hw : w = 0
+  · subst hw; decide
+  · have hpos : 0 < w.toNat := by
+      cases Nat.eq_zero_or_pos w.toNat with
+      | inl hz =>
+          exfalso; apply hw
+          apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq; exact hz
+      | inr hp => exact hp
+    apply UInt64.le_iff_toNat_le.mpr
+    rw [calc_window_renewal_threshold_spec w hw]
+    omega
+
 theorem calc_safe_accumulate_bytes_monotone (cur delta : UInt64) :
     cur ≤ calc_safe_accumulate_bytes cur delta := by
   unfold calc_safe_accumulate_bytes
@@ -109,6 +256,30 @@ theorem calc_safe_accumulate_bytes_monotone (cur delta : UInt64) :
   · exact UInt64.le_refl cur
   · rename_i hnot
     exact UInt64.not_lt.mp hnot
+
+theorem calc_safe_accumulate_bytes_exact (cur delta : UInt64) :
+    (calc_safe_accumulate_bytes cur delta).toNat =
+      if cur.toNat + delta.toNat < 2 ^ 64 then cur.toNat + delta.toNat else cur.toNat := by
+  unfold calc_safe_accumulate_bytes
+  dsimp only [Id.run, pure, Pure.pure]
+  have hc : cur.toNat < 2 ^ 64 := cur.toBitVec.isLt
+  have hd : delta.toNat < 2 ^ 64 := delta.toBitVec.isLt
+  by_cases hfit : cur.toNat + delta.toNat < 2 ^ 64
+  · have hadd : (cur + delta).toNat = cur.toNat + delta.toNat := by
+      rw [UInt64.toNat_add, Nat.mod_eq_of_lt hfit]
+    have hnot : ¬(cur + delta < cur) := by
+      rw [UInt64.lt_iff_toNat_lt, hadd]
+      omega
+    simp only [hnot, hfit, ↓reduceIte, hadd]
+  · have hadd : (cur + delta).toNat = cur.toNat + delta.toNat - 2 ^ 64 := by
+      rw [UInt64.toNat_add]
+      have hlt2 : cur.toNat + delta.toNat - 2 ^ 64 < 2 ^ 64 := by omega
+      have heq : cur.toNat + delta.toNat = (cur.toNat + delta.toNat - 2 ^ 64) + 2 ^ 64 := by omega
+      rw [heq, Nat.add_mod_right, Nat.mod_eq_of_lt hlt2]
+    have hlt : cur + delta < cur := by
+      rw [UInt64.lt_iff_toNat_lt, hadd]
+      omega
+    simp only [hlt, hfit, ↓reduceIte]
 
 theorem is_within_limit_iff (off len lim : UInt64) :
     is_within_limit off len lim = true ↔ off.toNat + len.toNat ≤ lim.toNat := by
@@ -143,8 +314,109 @@ theorem validate_recv_final_size_monotonic (new_f bytes_recv consumed : UInt64) 
     · simp [h1, h2, UInt64.not_le.mpr h2]
     · simp [h1, h2, UInt64.not_lt.mp h1, UInt64.not_lt.mp h2]
 
+theorem validate_recv_final_size_exact (has_final : Bool) (est new_f bytes_recv consumed : UInt64) :
+    validate_recv_final_size has_final est new_f bytes_recv consumed = true ↔
+      if has_final then est = new_f else new_f ≥ bytes_recv ∧ new_f ≥ consumed := by
+  cases has_final
+  · unfold validate_recv_final_size
+    dsimp only [Id.run, pure, Pure.pure]
+    by_cases h1 : new_f < bytes_recv
+    · simp [h1, UInt64.not_le.mpr h1]
+    · by_cases h2 : new_f < consumed
+      · simp [h1, h2, UInt64.not_le.mpr h2]
+      · simp [h1, h2, UInt64.not_lt.mp h1, UInt64.not_lt.mp h2]
+  · simpa using validate_recv_final_size_locked est new_f bytes_recv consumed
+
+theorem validate_recv_final_size_unique_once_locked
+    (est f1 f2 r1 r2 c1 c2 : UInt64)
+    (h1 : validate_recv_final_size true est f1 r1 c1 = true)
+    (h2 : validate_recv_final_size true est f2 r2 c2 = true) :
+    f1 = f2 := by
+  have e1 := (validate_recv_final_size_locked est f1 r1 c1).mp h1
+  have e2 := (validate_recv_final_size_locked est f2 r2 c2).mp h2
+  exact e1.symm.trans e2
+
 theorem int_cbrt_zero : int_cbrt 0 = .ok 0 := by
   rfl
+
+-- `int_cbrt` for `val > 0` enters a `while` loop (`Lean.Loop.forIn` / `repeatM`),
+-- which cannot unfold in the Lean 4.37.1 kernel; verify boundary values below.
+#guard int_cbrt 1 == .ok 1
+#guard int_cbrt 7 == .ok 1
+#guard int_cbrt 8 == .ok 2
+#guard int_cbrt 26 == .ok 2
+#guard int_cbrt 27 == .ok 3
+#guard int_cbrt 18446724184312856124 == .ok 2642244
+#guard int_cbrt 18446724184312856125 == .ok 2642245
+#guard int_cbrt 0xFFFFFFFFFFFFFFFF == .ok 2642245
+
+private theorem shr_u64_u64_toNat (a b : UInt64) :
+    (Hiss.shr a b).toNat = a.toNat / 2 ^ (b.toNat % 64) := by
+  have hsh : Hiss.shr a b = a >>> (UInt64.ofNat (b.toNat % 64)) := by
+    simpa [Hiss.shr, ShiftCount.toIntCount] using Hiss.shr_u64_nat_eq a b.toNat
+  rw [hsh]
+  have hm : ((UInt64.ofNat (b.toNat % 64)).toBitVec % 64).toNat = b.toNat % 64 := by
+    change ((b.toNat % 64) % 2 ^ 64) % 64 = b.toNat % 64
+    omega
+  change (a.toBitVec >>> ((UInt64.ofNat (b.toNat % 64)).toBitVec % 64)).toNat =
+    a.toNat / 2 ^ (b.toNat % 64)
+  rw [BitVec.ushiftRight_eq', hm, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+  rfl
+
+theorem calc_encoded_ack_delay_spec (recv now exp : UInt64) :
+    (calc_encoded_ack_delay recv now exp).toNat =
+      if now.toNat > 0 ∧ recv.toNat > 0 ∧ recv.toNat ≤ now.toNat then
+        (now.toNat - recv.toNat) / 2 ^ (if exp.toNat ≤ 20 then exp.toNat else 3)
+      else 0 := by
+  unfold calc_encoded_ack_delay
+  dsimp only [Id.run, pure, Pure.pure]
+  by_cases hcond : now.toNat > 0 ∧ recv.toNat > 0 ∧ recv.toNat ≤ now.toNat
+  · rcases hcond with ⟨hn, hr, hle⟩
+    have hb : (((now > 0) && (recv > 0)) && (now >= recv)) = true := by
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      exact ⟨⟨UInt64.lt_iff_toNat_lt.mpr hn, UInt64.lt_iff_toNat_lt.mpr hr⟩,
+        UInt64.le_iff_toNat_le.mpr hle⟩
+    have hsub : (now - recv).toNat = now.toNat - recv.toNat :=
+      UInt64.toNat_sub_of_le now recv (UInt64.le_iff_toNat_le.mpr hle)
+    simp only [hb, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hn, hr, hle, and_self]
+    by_cases hexp : exp.toNat ≤ 20
+    · have hbe : exp ≤ 20 := UInt64.le_iff_toNat_le.mpr (by change exp.toNat ≤ 20; exact hexp)
+      have hmod : exp.toNat % 64 = exp.toNat := Nat.mod_eq_of_lt (by omega)
+      simp only [hbe, hexp, ↓reduceIte]
+      rw [shr_u64_u64_toNat, hsub, hmod]
+    · have hbe : ¬(exp ≤ 20) := fun h => hexp (by
+        have := UInt64.le_iff_toNat_le.mp h
+        change exp.toNat ≤ 20 at this
+        exact this)
+      simp only [hbe, hexp, ↓reduceIte]
+      rw [shr_u64_u64_toNat, hsub]
+      rfl
+  · have hb : (((now > 0) && (recv > 0)) && (now >= recv)) = false := by
+      cases h : (((now > 0) && (recv > 0)) && (now >= recv))
+      · rfl
+      · exfalso
+        apply hcond
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+        exact ⟨UInt64.lt_iff_toNat_lt.mp h.1.1, UInt64.lt_iff_toNat_lt.mp h.1.2,
+          UInt64.le_iff_toNat_le.mp h.2⟩
+    simp only [hb, Bool.not_false, ↓reduceIte, hcond]
+    rfl
+
+theorem calc_encoded_ack_delay_zero_on_now_zero (recv exp : UInt64) :
+    calc_encoded_ack_delay recv 0 exp = 0 := by
+  apply UInt64.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  change (calc_encoded_ack_delay recv 0 exp).toNat = 0
+  rw [calc_encoded_ack_delay_spec]
+  simp
+
+theorem calc_encoded_ack_delay_zero_on_recv_zero (now exp : UInt64) :
+    calc_encoded_ack_delay 0 now exp = 0 := by
+  apply UInt64.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  change (calc_encoded_ack_delay 0 now exp).toNat = 0
+  rw [calc_encoded_ack_delay_spec]
+  simp
 
 theorem calc_encoded_ack_delay_zero_on_skew (recv now exp : UInt64) (h : now < recv) :
     calc_encoded_ack_delay recv now exp = 0 := by
@@ -156,6 +428,56 @@ theorem calc_encoded_ack_delay_zero_on_skew (recv now exp : UInt64) (h : now < r
     exact absurd h (UInt64.not_lt.mpr hge)
   simp [hnot]
 
+theorem calc_encoded_ack_delay_invalid_exp_fallback (recv now exp : UInt64) (hexp : exp > 20) :
+    calc_encoded_ack_delay recv now exp = calc_encoded_ack_delay recv now 3 := by
+  have hgt : exp.toNat > 20 := UInt64.lt_iff_toNat_lt.mp hexp
+  have hnot : ¬(exp.toNat ≤ 20) := by omega
+  have h3 : (3 : UInt64).toNat ≤ 20 := by decide
+  apply UInt64.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  change (calc_encoded_ack_delay recv now exp).toNat = (calc_encoded_ack_delay recv now 3).toNat
+  rw [calc_encoded_ack_delay_spec, calc_encoded_ack_delay_spec]
+  simp only [hnot, h3, ↓reduceIte]
+  rfl
+
+theorem calc_encoded_ack_delay_le_elapsed (recv now exp : UInt64) (hle : recv ≤ now) :
+    (calc_encoded_ack_delay recv now exp).toNat ≤ now.toNat - recv.toNat := by
+  rw [calc_encoded_ack_delay_spec]
+  split
+  · exact Nat.div_le_self _ _
+  · exact Nat.zero_le _
+
+theorem calc_encoded_ack_delay_monotone_now (recv now1 now2 exp : UInt64) (hle : now1 ≤ now2) :
+    calc_encoded_ack_delay recv now1 exp ≤ calc_encoded_ack_delay recv now2 exp := by
+  apply UInt64.le_iff_toNat_le.mpr
+  rw [calc_encoded_ack_delay_spec, calc_encoded_ack_delay_spec]
+  have hle_n : now1.toNat ≤ now2.toNat := UInt64.le_iff_toNat_le.mp hle
+  by_cases h1 : now1.toNat > 0 ∧ recv.toNat > 0 ∧ recv.toNat ≤ now1.toNat
+  · have h2 : now2.toNat > 0 ∧ recv.toNat > 0 ∧ recv.toNat ≤ now2.toNat :=
+      ⟨by omega, h1.2.1, by omega⟩
+    simp only [h1, h2, ↓reduceIte]
+    exact Nat.div_le_div_right (by omega)
+  · simp only [h1, ↓reduceIte]
+    exact Nat.zero_le _
+
+theorem is_server_stream_iff (id : UInt64) :
+    is_server_stream id = true ↔ (id &&& 0x01) ≠ 0 := by
+  unfold is_server_stream
+  dsimp only [Id.run, pure, Pure.pure]
+  exact bne_iff_ne
+
+theorem is_bidi_stream_iff (id : UInt64) :
+    is_bidi_stream id = true ↔ (id &&& 0x02) = 0 := by
+  unfold is_bidi_stream
+  dsimp only [Id.run, pure, Pure.pure]
+  exact beq_iff_eq
+
+theorem is_uni_stream_iff (id : UInt64) :
+    is_uni_stream id = true ↔ (id &&& 0x02) ≠ 0 := by
+  unfold is_uni_stream
+  dsimp only [Id.run, pure, Pure.pure]
+  exact bne_iff_ne
+
 theorem quic_stream_partitions (id : UInt64) :
     is_client_stream id = !is_server_stream id ∧
     is_bidi_stream id = !is_uni_stream id := by
@@ -163,6 +485,57 @@ theorem quic_stream_partitions (id : UInt64) :
   dsimp only [Id.run, pure, Pure.pure]
   simp only [bne, Bool.not_not]
   exact ⟨trivial, trivial⟩
+
+theorem quic_stream_role_disjoint (id : UInt64) :
+    ¬(is_client_stream id = true ∧ is_server_stream id = true) ∧
+    ¬(is_bidi_stream id = true ∧ is_uni_stream id = true) := by
+  have ⟨hp1, hp2⟩ := quic_stream_partitions id
+  constructor
+  · rintro ⟨hc, hs⟩; rw [hp1, hs] at hc; cases hc
+  · rintro ⟨hb, hu⟩; rw [hp2, hu] at hb; cases hb
+
+theorem quic_stream_four_way_partition (id : UInt64) :
+    (id &&& 0x03 = 0 ∧ is_client_stream id = true ∧ is_bidi_stream id = true) ∨
+    (id &&& 0x03 = 1 ∧ is_server_stream id = true ∧ is_bidi_stream id = true) ∨
+    (id &&& 0x03 = 2 ∧ is_client_stream id = true ∧ is_uni_stream id = true) ∨
+    (id &&& 0x03 = 3 ∧ is_server_stream id = true ∧ is_uni_stream id = true) := by
+  have hb0_eq : id &&& 0x01 = (id &&& 0x03) &&& 0x01 := by
+    apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i _
+    have hm : ((0x03 : UInt64).toBitVec &&& (0x01 : UInt64).toBitVec).getLsbD i =
+        (0x01 : UInt64).toBitVec.getLsbD i := by
+      rw [show (0x03 : UInt64).toBitVec &&& (0x01 : UInt64).toBitVec = (0x01 : UInt64).toBitVec
+        from by decide]
+    simp only [UInt64.toBitVec_and, BitVec.getLsbD_and] at hm ⊢
+    rw [Bool.and_assoc, hm]
+  have hb1_eq : id &&& 0x02 = (id &&& 0x03) &&& 0x02 := by
+    apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i _
+    have hm : ((0x03 : UInt64).toBitVec &&& (0x02 : UInt64).toBitVec).getLsbD i =
+        (0x02 : UInt64).toBitVec.getLsbD i := by
+      rw [show (0x03 : UInt64).toBitVec &&& (0x02 : UInt64).toBitVec = (0x02 : UInt64).toBitVec
+        from by decide]
+    simp only [UInt64.toBitVec_and, BitVec.getLsbD_and] at hm ⊢
+    rw [Bool.and_assoc, hm]
+  have hlow : (id &&& 0x03).toNat = id.toNat % 4 := by
+    rw [UInt64.toNat_and, show (0x03 : UInt64).toNat = 2 ^ 2 - 1 from rfl,
+      Nat.and_two_pow_sub_one_eq_mod id.toNat 2]
+  have hcases : id &&& 0x03 = 0 ∨ id &&& 0x03 = 1 ∨ id &&& 0x03 = 2 ∨ id &&& 0x03 = 3 := by
+    have hm : id.toNat % 4 = 0 ∨ id.toNat % 4 = 1 ∨ id.toNat % 4 = 2 ∨ id.toNat % 4 = 3 := by omega
+    rcases hm with h | h | h | h
+    · left
+      exact UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (by change (id &&& 0x03).toNat = 0; omega))
+    · right; left
+      exact UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (by change (id &&& 0x03).toNat = 1; omega))
+    · right; right; left
+      exact UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (by change (id &&& 0x03).toNat = 2; omega))
+    · right; right; right
+      exact UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (by change (id &&& 0x03).toNat = 3; omega))
+  unfold is_client_stream is_server_stream is_bidi_stream is_uni_stream
+  dsimp only [Id.run, pure, Pure.pure]
+  rcases hcases with h | h | h | h
+  · left; rw [hb0_eq, hb1_eq, h]; decide
+  · right; left; rw [hb0_eq, hb1_eq, h]; decide
+  · right; right; left; rw [hb0_eq, hb1_eq, h]; decide
+  · right; right; right; rw [hb0_eq, hb1_eq, h]; decide
 
 -- ---- Security: SSRF IPv4, cloud metadata & proxy port classifiers ----------
 
@@ -180,6 +553,13 @@ theorem udp_amplification_ports_exact (p : UInt16) :
   dsimp only [Id.run, pure, Pure.pure]
   simp only [Bool.or_eq_true, beq_iff_eq, or_assoc]
 
+theorem forbidden_proxy_ports_disjoint_udp_amp (p : UInt16) :
+    ¬(is_forbidden_proxy_port p = true ∧ is_udp_amplification_port p = true) := by
+  rintro ⟨hf, hu⟩
+  have hf' := (forbidden_proxy_ports_exact p).mp hf
+  rcases hf' with rfl | rfl | rfl | rfl | rfl <;>
+    exact absurd hu (by decide)
+
 theorem private_ipv4_blocks_rfc1918_loopback_linklocal_cgnat (o0 o1 : Int32)
     (h : o0 = 0 ∨ o0 = 10 ∨ o0 = 127 ∨ (o0 = 169 ∧ o1 = 254) ∨
          (o0 = 172 ∧ 16 ≤ o1 ∧ o1 ≤ 31) ∨ (o0 = 192 ∧ o1 = 168) ∨
@@ -191,10 +571,138 @@ theorem private_ipv4_blocks_rfc1918_loopback_linklocal_cgnat (o0 o1 : Int32)
   rcases h with rfl | rfl | rfl | ⟨rfl, rfl⟩ | ⟨rfl, h1, h2⟩ | ⟨rfl, rfl⟩ |
     ⟨rfl, rfl | rfl⟩ | ⟨rfl, h1, h2⟩ | hge <;> simp_all
 
+theorem private_ipv4_octets_iff (o0 o1 : Int32) :
+    is_private_ipv4_octets o0 o1 = true ↔
+      o0 = 0 ∨ o0 = 10 ∨ o0 = 127 ∨ (o0 = 169 ∧ o1 = 254) ∨
+      (o0 = 172 ∧ 16 ≤ o1 ∧ o1 ≤ 31) ∨ (o0 = 192 ∧ o1 = 168) ∨
+      (o0 = 198 ∧ (o1 = 18 ∨ o1 = 19)) ∨ (o0 = 100 ∧ 64 ≤ o1 ∧ o1 ≤ 127) ∨
+      o0 ≥ 224 := by
+  constructor
+  · intro h
+    unfold is_private_ipv4_octets at h
+    dsimp only [Id.run, pure, Pure.pure] at h
+    by_cases h0 : o0 = 0
+    · exact Or.inl h0
+    by_cases h10 : o0 = 10
+    · exact Or.inr (Or.inl h10)
+    by_cases h127 : o0 = 127
+    · exact Or.inr (Or.inr (Or.inl h127))
+    by_cases h169 : o0 = 169 ∧ o1 = 254
+    · exact Or.inr (Or.inr (Or.inr (Or.inl h169)))
+    by_cases h172 : o0 = 172 ∧ 16 ≤ o1 ∧ o1 ≤ 31
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h172))))
+    by_cases h192 : o0 = 192 ∧ o1 = 168
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h192)))))
+    by_cases h198 : o0 = 198 ∧ (o1 = 18 ∨ o1 = 19)
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h198))))))
+    by_cases h100 : o0 = 100 ∧ 64 ≤ o1 ∧ o1 ≤ 127
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h100)))))))
+    by_cases h224 : o0 ≥ 224
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h224)))))))
+    have hb0 : (o0 == 0) = false := beq_false_of_ne h0
+    have hb10 : (o0 == 10) = false := beq_false_of_ne h10
+    have hb127 : (o0 == 127) = false := beq_false_of_ne h127
+    have hb169 : ((o0 == 169) && (o1 == 254)) = false := by
+      cases hc : ((o0 == 169) && (o1 == 254))
+      · rfl
+      · exfalso; apply h169; simpa [Bool.and_eq_true, beq_iff_eq] using hc
+    have hb172 : ((o0 == 172) && ((o1 >= 16) && (o1 <= 31))) = false := by
+      cases hc : ((o0 == 172) && ((o1 >= 16) && (o1 <= 31)))
+      · rfl
+      · exfalso; apply h172
+        simpa [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] using hc
+    have hb192 : ((o0 == 192) && (o1 == 168)) = false := by
+      cases hc : ((o0 == 192) && (o1 == 168))
+      · rfl
+      · exfalso; apply h192; simpa [Bool.and_eq_true, beq_iff_eq] using hc
+    have hb198 : ((o0 == 198) && ((o1 == 18) || (o1 == 19))) = false := by
+      cases hc : ((o0 == 198) && ((o1 == 18) || (o1 == 19)))
+      · rfl
+      · exfalso; apply h198
+        simpa [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] using hc
+    have hb100 : ((o0 == 100) && ((o1 >= 64) && (o1 <= 127))) = false := by
+      cases hc : ((o0 == 100) && ((o1 >= 64) && (o1 <= 127)))
+      · rfl
+      · exfalso; apply h100
+        simpa [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] using hc
+    simp only [hb0, hb10, hb127, hb169, hb172, hb192, hb198, hb100, h224,
+      Bool.false_eq_true, ↓reduceIte] at h
+    cases h
+  · exact private_ipv4_blocks_rfc1918_loopback_linklocal_cgnat o0 o1
+
 theorem private_ipv4_4octets_extends_2octets (o0 o1 o2 o3 : Int32)
     (h : is_private_ipv4_octets o0 o1 = true) :
     is_private_ipv4_4octets o0 o1 o2 o3 = true := by
   simp [is_private_ipv4_4octets, h, Id.run, pure, Pure.pure]
+
+theorem private_ipv4_4octets_iff (o0 o1 o2 o3 : Int32) :
+    is_private_ipv4_4octets o0 o1 o2 o3 = true ↔
+      is_private_ipv4_octets o0 o1 = true ∨
+      (o0 = 192 ∧ o1 = 0 ∧ (o2 = 0 ∨ o2 = 2)) ∨
+      (o0 = 192 ∧ o1 = 88 ∧ o2 = 99) ∨
+      (o0 = 198 ∧ o1 = 51 ∧ o2 = 100) ∨
+      (o0 = 203 ∧ o1 = 0 ∧ o2 = 113) := by
+  unfold is_private_ipv4_4octets
+  dsimp only [Id.run, pure, Pure.pure]
+  by_cases hp : is_private_ipv4_octets o0 o1 = true
+  · simp [hp]
+  · simp only [hp, Bool.false_eq_true, ↓reduceIte, false_or]
+    by_cases h1 : o0 = 192 ∧ o1 = 0 ∧ o2 = 0
+    · rcases h1 with ⟨rfl, rfl, rfl⟩
+      exact ⟨fun _ => Or.inl ⟨rfl, rfl, Or.inl rfl⟩, fun _ => by decide⟩
+    by_cases h2 : o0 = 192 ∧ o1 = 0 ∧ o2 = 2
+    · rcases h2 with ⟨rfl, rfl, rfl⟩
+      exact ⟨fun _ => Or.inl ⟨rfl, rfl, Or.inr rfl⟩, fun _ => by decide⟩
+    by_cases h3 : o0 = 192 ∧ o1 = 88 ∧ o2 = 99
+    · rcases h3 with ⟨rfl, rfl, rfl⟩
+      exact ⟨fun _ => Or.inr (Or.inl ⟨rfl, rfl, rfl⟩), fun _ => by decide⟩
+    by_cases h4 : o0 = 198 ∧ o1 = 51 ∧ o2 = 100
+    · rcases h4 with ⟨rfl, rfl, rfl⟩
+      exact ⟨fun _ => Or.inr (Or.inr (Or.inl ⟨rfl, rfl, rfl⟩)), fun _ => by decide⟩
+    by_cases h5 : o0 = 203 ∧ o1 = 0 ∧ o2 = 113
+    · rcases h5 with ⟨rfl, rfl, rfl⟩
+      exact ⟨fun _ => Or.inr (Or.inr (Or.inr ⟨rfl, rfl, rfl⟩)), fun _ => by decide⟩
+    have hb1 : (((o0 == 192) && (o1 == 0)) && (o2 == 0)) = false := by
+      cases hc : (((o0 == 192) && (o1 == 0)) && (o2 == 0))
+      · rfl
+      · exfalso; apply h1
+        simp only [Bool.and_eq_true, beq_iff_eq] at hc; exact ⟨hc.1.1, hc.1.2, hc.2⟩
+    have hb2 : (((o0 == 192) && (o1 == 0)) && (o2 == 2)) = false := by
+      cases hc : (((o0 == 192) && (o1 == 0)) && (o2 == 2))
+      · rfl
+      · exfalso; apply h2
+        simp only [Bool.and_eq_true, beq_iff_eq] at hc; exact ⟨hc.1.1, hc.1.2, hc.2⟩
+    have hb3 : (((o0 == 192) && (o1 == 88)) && (o2 == 99)) = false := by
+      cases hc : (((o0 == 192) && (o1 == 88)) && (o2 == 99))
+      · rfl
+      · exfalso; apply h3
+        simp only [Bool.and_eq_true, beq_iff_eq] at hc; exact ⟨hc.1.1, hc.1.2, hc.2⟩
+    have hb4 : (((o0 == 198) && (o1 == 51)) && (o2 == 100)) = false := by
+      cases hc : (((o0 == 198) && (o1 == 51)) && (o2 == 100))
+      · rfl
+      · exfalso; apply h4
+        simp only [Bool.and_eq_true, beq_iff_eq] at hc; exact ⟨hc.1.1, hc.1.2, hc.2⟩
+    have hb5 : (((o0 == 203) && (o1 == 0)) && (o2 == 113)) = false := by
+      cases hc : (((o0 == 203) && (o1 == 0)) && (o2 == 113))
+      · rfl
+      · exfalso; apply h5
+        simp only [Bool.and_eq_true, beq_iff_eq] at hc; exact ⟨hc.1.1, hc.1.2, hc.2⟩
+    simp only [hb1, hb2, hb3, hb4, hb5, Bool.false_eq_true, ↓reduceIte, false_iff]
+    rintro (⟨a, b, c | c⟩ | c | c | c)
+    · exact h1 ⟨a, b, c⟩
+    · exact h2 ⟨a, b, c⟩
+    · exact h3 c
+    · exact h4 c
+    · exact h5 c
+
+theorem cloud_metadata_or_reserved_ipv4_iff (o0 o1 o2 o3 : Int32) :
+    is_cloud_metadata_or_reserved_ipv4_4octets o0 o1 o2 o3 = true ↔
+      o0 = 0 ∨ (o0 = 169 ∧ o1 = 254) ∨
+      (o0 = 100 ∧ o1 = 100 ∧ o2 = 100 ∧ o3 = 200) ∨ o0 ≥ 224 := by
+  unfold is_cloud_metadata_or_reserved_ipv4_4octets
+  dsimp only [Id.run, pure, Pure.pure]
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq,
+    and_assoc, or_assoc]
 
 theorem cloud_metadata_ipv4_implies_private (o0 o1 o2 o3 : Int32)
     (h : is_cloud_metadata_or_reserved_ipv4_4octets o0 o1 o2 o3 = true) :
@@ -224,6 +732,92 @@ theorem invalid_ipv4_octet_state_spec (len : Int64) (fz : Bool) (val : Int64) :
   unfold is_invalid_ipv4_octet_state
   dsimp only [Id.run, pure, Pure.pure]
   simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, or_assoc]
+
+theorem valid_ipv4_octet_state_bounds (len : Int64) (fz : Bool) (val : Int64)
+    (h : is_invalid_ipv4_octet_state len fz val = false) :
+    len ≠ 0 ∧ len ≤ 3 ∧ val ≤ 255 ∧ (fz = true → len ≤ 1) := by
+  have hn : ¬(len = 0 ∨ (len > 1 ∧ fz = true) ∨ len > 3 ∨ val > 255) := by
+    intro hbad
+    have ht := (invalid_ipv4_octet_state_spec len fz val).mpr hbad
+    rw [h] at ht
+    cases ht
+  refine ⟨fun e => hn (Or.inl e),
+    Int64.not_lt.mp (fun hgt => hn (Or.inr (Or.inr (Or.inl hgt)))),
+    Int64.not_lt.mp (fun hgt => hn (Or.inr (Or.inr (Or.inr hgt)))),
+    fun hfz => Int64.not_lt.mp (fun hgt => hn (Or.inr (Or.inl ⟨hgt, hfz⟩)))⟩
+
+private theorem bool_forIn_all_zero (xs : List UInt8) :
+    (Id.run do
+      for b in xs do
+        if b != 0 then
+          return false
+      return true) = true ↔ ∀ b ∈ xs, b = 0 := by
+  induction xs with
+  | nil => simp [Id.run, List.forIn_nil, bind, pure, Pure.pure]
+  | cons x xs ih =>
+    by_cases hzero : x = 0
+    · have hx : (x != 0) = false := by rw [hzero]; rfl
+      have hlhs :
+          (Id.run do
+            for b in x :: xs do
+              if b != 0 then
+                return false
+            return true) =
+          (Id.run do
+            for b in xs do
+              if b != 0 then
+                return false
+            return true) := by
+        simp only [Id.run, List.forIn_cons, hx, Bool.false_eq_true, ↓reduceIte,
+          bind, pure, Pure.pure]
+      rw [hlhs, ih]
+      constructor
+      · intro h b hb
+        rcases List.mem_cons.mp hb with rfl | hb'
+        · exact hzero
+        · exact h b hb'
+      · intro h b hb
+        exact h b (List.mem_cons_of_mem _ hb)
+    · have hx : (x != 0) = true := bne_iff_ne.mpr hzero
+      simp only [Id.run, List.forIn_cons, hx, ↓reduceIte, bind, pure, Pure.pure,
+        Bool.false_eq_true, false_iff]
+      intro hall
+      exact hzero (hall x List.mem_cons_self)
+
+theorem ipv6_octs_all_zero_iff (slice : Array UInt8) :
+    ipv6_octs_all_zero slice = true ↔ ∀ b ∈ slice, b = 0 := by
+  unfold ipv6_octs_all_zero
+  simp only [Id.run]
+  rw [← Array.forIn_toList (m := Id)]
+  have hiff := bool_forIn_all_zero slice.toList
+  change (Id.run do
+    for b in slice.toList do
+      if b != 0 then
+        return false
+    return true) = true ↔ _
+  rw [hiff]
+  constructor
+  · intro h b hb; exact h b (by simpa using hb)
+  · intro h b hb; exact h b (by simpa using hb)
+
+theorem octets_all_zero_iff (slice : Array UInt8) :
+    octets_all_zero slice = true ↔ ∀ b ∈ slice, b = 0 := by
+  unfold octets_all_zero
+  simp only [Id.run]
+  rw [← Array.forIn_toList (m := Id)]
+  have hiff := bool_forIn_all_zero slice.toList
+  change (Id.run do
+    for b in slice.toList do
+      if b != 0 then
+        return false
+    return true) = true ↔ _
+  rw [hiff]
+  constructor
+  · intro h b hb; exact h b (by simpa using hb)
+  · intro h b hb; exact h b (by simpa using hb)
+
+theorem octets_all_zero_eq_ipv6_octs_all_zero (slice : Array UInt8) :
+    octets_all_zero slice = ipv6_octs_all_zero slice := rfl
 
 -- ---- HTTP Cache Freshness (RFC 9111 Section 4.2.3) -------------------------
 
