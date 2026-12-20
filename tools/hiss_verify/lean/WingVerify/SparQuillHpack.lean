@@ -1176,7 +1176,8 @@ theorem hpack_bit_get_hi_iff (lo hi : UInt64) (idx : Int64)
     have h64 : (64 : Int64).toInt = 64 := by decide
     omega
   have hge0 : idx ≥ 0 := Int64.le_iff_toInt_le.mpr (by
-    have hz : (0 : Int64).toInt = 0 := by decide; omega)
+    have hz : (0 : Int64).toInt = 0 := by decide
+    omega)
   have hcond : ((idx >= 0) && (idx < 128)) = true := by
     simp only [Bool.and_eq_true, decide_eq_true_eq]; exact ⟨hge0, h1⟩
   have hnotlt : ¬(idx < 64) := Int64.not_lt.mpr h0
@@ -1577,7 +1578,9 @@ private theorem hpack_record_pseudo_status_len3_eval (st : HpackBlockState) (val
     rw [int64_len_toInt val (by omega)]; omega
   have hpos_b : (Hiss.len val > 0) = true := by
     simp only [decide_eq_true_eq]
-    exact Int64.lt_iff_toInt_lt.mpr (by rw [hlen_i]; change (0 : Int) < 3; omega)
+    apply Int64.lt_iff_toInt_lt.mpr
+    rw [hlen_i, show (0 : Int64).toInt = 0 from by decide]
+    omega
   have hpre : (((st.kind != HpackBlockKind.Trailers) && (!st.seen_regular)) &&
       (Hiss.len val > 0)) = true := by
     simp [bne_iff_ne.mpr hk, hr, hpos_b]
@@ -1588,20 +1591,26 @@ private theorem hpack_record_pseudo_status_len3_eval (st : HpackBlockState) (val
   have hg0 : Hiss.get val (0 : Int64) = .ok (val[0]'(by omega)) := by
     have h0n : (0 : Int64).toInt.toNat = 0 := by decide
     rw [get_of_bounds val (0 : Int64) (by decide) (by rw [h0n]; omega)]
-    congr 1; exact array_getElem_eq val _ _ h0n
+    congr 1
   have hg1 : Hiss.get val (1 : Int64) = .ok (val[1]'(by omega)) := by
     have h1n : (1 : Int64).toInt.toNat = 1 := by decide
     rw [get_of_bounds val (1 : Int64) (by decide) (by rw [h1n]; omega)]
-    congr 1; exact array_getElem_eq val _ _ h1n
+    congr 1
   have hg2 : Hiss.get val (2 : Int64) = .ok (val[2]'(by omega)) := by
     have h2n : (2 : Int64).toInt.toNat = 2 := by decide
     rw [get_of_bounds val (2 : Int64) (by decide) (by rw [h2n]; omega)]
-    congr 1; exact array_getElem_eq val _ _ h2n
+    congr 1
   have hst_nz : (HPACK_PSEUDO_STATUS != 0) = true := by decide
   have hnm_b : ((st.pseudo_mask &&& HPACK_PSEUDO_STATUS) == 0) = true := beq_iff_eq.mpr hnm
+  have hbit_ok : (!((HPACK_PSEUDO_STATUS != 0) &&
+      ((st.pseudo_mask &&& HPACK_PSEUDO_STATUS) == 0))) = false := by
+    simp [hst_nz, hnm_b]
   unfold hpack_record_pseudo
   simp only [hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-    hpack_record_pseudo_status_bit, hst_nz, hnm_b, Bool.and_self, beq_self_eq_true,
+    hpack_record_pseudo_status_bit]
+  dsimp only
+  rw [hbit_ok]
+  simp only [Bool.false_eq_true, ↓reduceIte, beq_self_eq_true,
     hlen3, hg0, hg1, hg2, bind, Except.bind, pure, Except.pure]
   cases hd0 : decide (val[0]'(by omega) >= 48)
   · simp
@@ -1617,16 +1626,20 @@ private theorem hpack_record_pseudo_status_len3_eval (st : HpackBlockState) (val
             · simp
             · simp only [Bool.true_and, Bool.and_true, Bool.not_true, Bool.false_eq_true,
                 ↓reduceIte]
-              by_cases hc :
-                  (((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
-                     ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
-                     (Hiss.cast (val[2]'(by omega) - 48) : Int32)) >= 100 &&
-                   ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
-                     ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
-                     (Hiss.cast (val[2]'(by omega) - 48) : Int32)) <= 599 &&
-                   ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
-                     ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
-                     (Hiss.cast (val[2]'(by omega) - 48) : Int32)) != 101) = true
+              let code : Int32 :=
+                (((Hiss.cast (val[0]'(by omega) - (48 : UInt8)) : Int32) * (100 : Int32)) +
+                 ((Hiss.cast (val[1]'(by omega) - (48 : UInt8)) : Int32) * (10 : Int32))) +
+                 (Hiss.cast (val[2]'(by omega) - (48 : UInt8)) : Int32)
+              change (if (!(code >= (100 : Int32) && code <= (599 : Int32) &&
+                  code != (101 : Int32))) = true
+                then .ok (ProtoError.ProtocolError, st1)
+                else .ok (ProtoError.None, st1)) =
+                (if (code >= (100 : Int32) && code <= (599 : Int32) &&
+                  code != (101 : Int32)) = true
+                then .ok (ProtoError.None, st1)
+                else .ok (ProtoError.ProtocolError, st1))
+              by_cases hc : (code >= (100 : Int32) && code <= (599 : Int32) &&
+                  code != (101 : Int32)) = true
               · simp [hc]
               · simp [hc]
 
@@ -1662,7 +1675,10 @@ theorem hpack_record_pseudo_status_rejects_non_digit (st : HpackBlockState) (val
   · exact ⟨st, hpack_record_pseudo_rejects_trailers st _ val hk⟩
   · by_cases hr : st.seen_regular = true
     · exact ⟨st, hpack_record_pseudo_rejects_after_regular st _ val hr⟩
-    · have hr_f : st.seen_regular = false := by cases st.seen_regular <;> simp_all
+    · have hr_f : st.seen_regular = false := by
+        cases h : st.seen_regular
+        · rfl
+        · exact absurd h hr
       by_cases hnm : (st.pseudo_mask &&& HPACK_PSEUDO_STATUS) = 0
       · refine ⟨{ st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_STATUS }, ?_⟩
         rw [hpack_record_pseudo_status_len3_eval st val hk hr_f hnm hlen]
@@ -1697,7 +1713,10 @@ theorem hpack_record_pseudo_status_rejects_bad_code (st : HpackBlockState) (val 
   · exact ⟨st, hpack_record_pseudo_rejects_trailers st _ val hk⟩
   · by_cases hr : st.seen_regular = true
     · exact ⟨st, hpack_record_pseudo_rejects_after_regular st _ val hr⟩
-    · have hr_f : st.seen_regular = false := by cases st.seen_regular <;> simp_all
+    · have hr_f : st.seen_regular = false := by
+        cases h : st.seen_regular
+        · rfl
+        · exact absurd h hr
       by_cases hnm : (st.pseudo_mask &&& HPACK_PSEUDO_STATUS) = 0
       · refine ⟨{ st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_STATUS }, ?_⟩
         rw [hpack_record_pseudo_status_len3_eval st val hk hr_f hnm hlen]
@@ -1705,10 +1724,11 @@ theorem hpack_record_pseudo_status_rejects_bad_code (st : HpackBlockState) (val 
           (val[2]'(by omega)) h0 h1 h2
         have hbad_b :
             let code : Int32 :=
-              (((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
-               ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
-               (Hiss.cast (val[2]'(by omega) - 48) : Int32)
-            ((code >= 100) && (code <= 599) && (code != 101)) = false := by
+              (((Hiss.cast (val[0]'(by omega) - (48 : UInt8)) : Int32) * (100 : Int32)) +
+               ((Hiss.cast (val[1]'(by omega) - (48 : UInt8)) : Int32) * (10 : Int32))) +
+               (Hiss.cast (val[2]'(by omega) - (48 : UInt8)) : Int32)
+            ((code >= (100 : Int32)) && (code <= (599 : Int32)) &&
+              (code != (101 : Int32))) = false := by
           dsimp only
           apply Bool.eq_false_iff.mpr; intro ht
           simp only [Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne] at ht
@@ -1770,23 +1790,42 @@ theorem hpack_record_pseudo_status_accepts_valid (st : HpackBlockState) (val : A
       UInt8.le_iff_toNat_le.mpr h1.1⟩, UInt8.le_iff_toNat_le.mpr h1.2⟩,
       UInt8.le_iff_toNat_le.mpr h2.1⟩, UInt8.le_iff_toNat_le.mpr h2.2⟩
   dsimp only at hcode ⊢
-  have hge100 : ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
-      ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
-      (Hiss.cast (val[2]'(by omega) - 48) : Int32) >= 100) = true := by
+  let code : Int32 :=
+    (((Hiss.cast (val[0]'(by omega) - (48 : UInt8)) : Int32) * (100 : Int32)) +
+     ((Hiss.cast (val[1]'(by omega) - (48 : UInt8)) : Int32) * (10 : Int32))) +
+     (Hiss.cast (val[2]'(by omega) - (48 : UInt8)) : Int32)
+  have hge100 : (code >= (100 : Int32)) = true := by
     simp only [decide_eq_true_eq]
-    exact Int32.le_iff_toInt_le.mpr (by rw [hci, show (100 : Int32).toInt = 100 from by decide]; omega)
-  have hle599 : ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
-      ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
-      (Hiss.cast (val[2]'(by omega) - 48) : Int32) <= 599) = true := by
+    exact Int32.le_iff_toInt_le.mpr (by
+      show (100 : Int32).toInt ≤ code.toInt
+      rw [show (100 : Int32).toInt = 100 from by decide]
+      change (100 : Int) ≤ ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
+        ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
+        (Hiss.cast (val[2]'(by omega) - 48) : Int32)).toInt
+      rw [hci]; omega)
+  have hle599 : (code <= (599 : Int32)) = true := by
     simp only [decide_eq_true_eq]
-    exact Int32.le_iff_toInt_le.mpr (by rw [hci, show (599 : Int32).toInt = 599 from by decide]; omega)
-  have hne101 : ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
-      ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
-      (Hiss.cast (val[2]'(by omega) - 48) : Int32) != 101) = true := by
+    exact Int32.le_iff_toInt_le.mpr (by
+      show code.toInt ≤ (599 : Int32).toInt
+      rw [show (599 : Int32).toInt = 599 from by decide]
+      change ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
+        ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
+        (Hiss.cast (val[2]'(by omega) - 48) : Int32)).toInt ≤ (599 : Int)
+      rw [hci]; omega)
+  have hne101 : (code != (101 : Int32)) = true := by
     apply bne_iff_ne.mpr; intro heq
     have := congrArg Int32.toInt heq
-    rw [hci, show (101 : Int32).toInt = 101 from by decide] at this; omega
-  simp [hd_t, hge100, hle599, hne101]
+    rw [show (101 : Int32).toInt = 101 from by decide] at this
+    change ((((Hiss.cast (val[0]'(by omega) - 48) : Int32) * 100) +
+      ((Hiss.cast (val[1]'(by omega) - 48) : Int32) * 10)) +
+      (Hiss.cast (val[2]'(by omega) - 48) : Int32)).toInt = 101 at this
+    rw [hci] at this; omega
+  change (if (decide (val[0]'(by omega) >= 48) && decide (val[0]'(by omega) <= 57) &&
+      decide (val[1]'(by omega) >= 48) && decide (val[1]'(by omega) <= 57) &&
+      decide (val[2]'(by omega) >= 48) && decide (val[2]'(by omega) <= 57)) &&
+      (code >= (100 : Int32)) && (code <= (599 : Int32)) && (code != (101 : Int32))
+    then _ else _) = _
+  simp only [hd_t, hge100, hle599, hne101, Bool.and_self, ↓reduceIte]
 
 theorem hpack_record_pseudo_other_accept (st : HpackBlockState) (name val : Array UInt8)
     (hk : st.kind ≠ HpackBlockKind.Trailers)
@@ -1814,8 +1853,9 @@ theorem hpack_record_pseudo_other_accept (st : HpackBlockState) (name val : Arra
         st' = { st with pseudo_mask := st.pseudo_mask ||| HPACK_PSEUDO_PROTOCOL })) := by
   have hpos_b : (Hiss.len val > 0) = true := by
     simp only [decide_eq_true_eq]
-    exact Int64.lt_iff_toInt_lt.mpr (by
-      rw [int64_len_toInt val hsz]; change (0 : Int) < (val.size : Int); omega)
+    apply Int64.lt_iff_toInt_lt.mpr
+    rw [int64_len_toInt val hsz, show (0 : Int64).toInt = 0 from by decide]
+    omega
   have hpre : (((st.kind != HpackBlockKind.Trailers) && (!st.seen_regular)) &&
       (Hiss.len val > 0)) = true := by
     simp [bne_iff_ne.mpr hk, hr, hpos_b]
@@ -1884,8 +1924,9 @@ theorem hpack_record_pseudo_path_accept (st : HpackBlockState) (val : Array UInt
         seen_path_star := val == #[42] }) := by
   have hpos_b : (Hiss.len val > 0) = true := by
     simp only [decide_eq_true_eq]
-    exact Int64.lt_iff_toInt_lt.mpr (by
-      rw [int64_len_toInt val hsz]; change (0 : Int) < (val.size : Int); omega)
+    apply Int64.lt_iff_toInt_lt.mpr
+    rw [int64_len_toInt val hsz, show (0 : Int64).toInt = 0 from by decide]
+    omega
   have hpre : (((st.kind != HpackBlockKind.Trailers) && (!st.seen_regular)) &&
       (Hiss.len val > 0)) = true := by
     simp [bne_iff_ne.mpr hk, hr, hpos_b]
