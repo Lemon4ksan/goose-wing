@@ -1946,6 +1946,9 @@ theorem hpack_record_pseudo_path_accept (st : HpackBlockState) (val : Array UInt
 
 -- ---- SparHpack: Std.Do loop induction & arbitrary-length RFC 7541 §5.1 -----
 
+private theorem res_bind_ok {α β : Type} (a : α) (f : α → Res β) :
+    Except.bind (Except.ok a) f = f a := rfl
+
 private theorem res_forIn_loop_ind {β : Type} (init : β)
     (f : Unit → β → Res (ForInStep β))
     (inv : β → Prop)
@@ -1956,7 +1959,7 @@ private theorem res_forIn_loop_ind {β : Type} (init : β)
       match r with
       | .yield s' => inv s' ∧ meas s' < meas s
       | .done s' => post s') :
-    ∃ out, forIn (m := Res) (Lean.Loop.mk) init f = Except.ok out ∧ post out := by
+    ∃ out, Lean.Loop.forIn (m := Res) Lean.Loop.mk init f = Except.ok out ∧ post out := by
   let ps : Std.Do.PostShape := Std.Do.PostShape.except Hiss.Abort Std.Do.PostShape.pure
   let linv : Std.Do.WhileInvariant β β ps :=
     Std.Do.PostCond.noThrow fun
@@ -1968,13 +1971,19 @@ private theorem res_forIn_loop_ind {β : Type} (init : β)
         (linv.1 (Sum.inl init))
         (fun b => linv.1 (Sum.inr b), linv.2) := by
     apply Std.Do.Spec.forIn_loop (m := Res) (ps := ps) lvar linv
-    intro b hbi
-    obtain ⟨r, hr, hmatch⟩ := hstep b hbi
+    intro b mb
+    rw [Std.Do.Triple.iff]
+    rintro ⟨hmb, hinv⟩
+    obtain ⟨r, hr, hmatch⟩ := hstep b hinv
     rw [hr]
     dsimp only [Std.Do.wp, Std.Do.WP.wp, Std.Do.WhileInvariant, Std.Do.PostCond.noThrow,
-      Std.Do.ExceptConds.false, linv, lvar]
+      Std.Do.ExceptConds.false, linv, lvar] at hmb ⊢
     cases r with
-    | yield s' => exact hmatch
+    | yield s' =>
+      refine ⟨meas s', rfl, ?_, hmatch.1⟩
+      have := hmatch.2
+      simp only [ULift.up.injEq, Std.Do.SPred.pure] at hmb ⊢
+      omega
     | done s' => exact hmatch
   rw [Std.Do.Triple.iff] at htrip
   have hres := htrip hinit
@@ -1990,7 +1999,7 @@ private theorem res_forIn_loop_ind {β : Type} (init : β)
       Std.Do.ExceptConds.false, linv] at hres
     exact False.elim hres
 
-private theorem res_forIn_loop_match_eq {β γ : Type} (init : β)
+private theorem res_forIn_loop_bind_eq {β γ : Type} (init : β)
     (f : Unit → β → Res (ForInStep β))
     (k : β → Res γ)
     (target : γ)
@@ -2003,32 +2012,31 @@ private theorem res_forIn_loop_match_eq {β γ : Type} (init : β)
       | .yield s' => inv s' ∧ meas s' < meas s
       | .done s' => post s')
     (hcont : ∀ s, post s → k s = Except.ok target) :
-    (match forIn (m := Res) (Lean.Loop.mk) init f with
-     | Except.error err => Except.error err
-     | Except.ok v => k v) = Except.ok target := by
+    Except.bind (Lean.Loop.forIn (m := Res) Lean.Loop.mk init f) k = Except.ok target := by
   obtain ⟨out, hrun, hp⟩ := res_forIn_loop_ind init f inv post meas hinit hstep
-  rw [hrun]
+  rw [hrun, res_bind_ok]
   exact hcont out hp
 
-private theorem res_forIn_loop_match {β γ : Type} (init : β)
+private theorem res_forIn_loop_bind_imp {β γ : Type} (init : β)
     (f : Unit → β → Res (ForInStep β))
     (k : β → Res γ)
     (inv : β → Prop)
     (post : β → Prop)
     (meas : β → Nat)
     (Q : γ → Prop)
+    (R : Res γ → Prop)
     (hinit : inv init)
     (hstep : ∀ s, inv s → ∃ r, f () s = Except.ok r ∧
       match r with
       | .yield s' => inv s' ∧ meas s' < meas s
       | .done s' => post s')
-    (hcont : ∀ s, post s → ∃ y, k s = Except.ok y ∧ Q y) :
-    ∃ y, (match forIn (m := Res) (Lean.Loop.mk) init f with
-     | Except.error err => Except.error err
-     | Except.ok v => k v) = Except.ok y ∧ Q y := by
+    (hcont : ∀ s, post s → ∃ y, k s = Except.ok y ∧ Q y)
+    (hfinish : ∀ y, Q y → R (Except.ok y)) :
+    R (Except.bind (Lean.Loop.forIn (m := Res) Lean.Loop.mk init f) k) := by
   obtain ⟨out, hrun, hp⟩ := res_forIn_loop_ind init f inv post meas hinit hstep
   obtain ⟨y, hy, hqy⟩ := hcont out hp
-  exact ⟨y, by rw [hrun]; exact hy, hqy⟩
+  rw [hrun, res_bind_ok, hy]
+  exact hfinish y hqy
 
 private def encodeContBytes (rem : Nat) : List UInt8 :=
   if h : rem < 128 then
@@ -2291,7 +2299,8 @@ private theorem u8_cast_u64_toNat (b : UInt8) : (Hiss.cast b : UInt64).toNat = b
   rw [cast_u8_u64_eq]
   change (b.toBitVec.setWidth 64).toNat = b.toNat
   rw [BitVec.toNat_setWidth,
-    Nat.mod_eq_of_lt (by have := b.toBitVec.isLt; change b.toNat < 2 ^ 8 at this; omega)]
+    Nat.mod_eq_of_lt (Nat.lt_trans b.toBitVec.isLt (by decide : 2 ^ 8 < 2 ^ 64))]
+  rfl
 
 private theorem pow2_7k_eq (k : Nat) : 2 ^ (7 * k) = 128 ^ k := by
   rw [Nat.pow_mul, show (2 : Nat) ^ 7 = 128 from rfl]
@@ -2364,8 +2373,8 @@ private theorem hpack_encode_int_long_spec (out : Array UInt8) (pos : Int64)
   · intro hfit
     unfold hpack_encode_int
     simp only [hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hmax_u64, hnot_lt,
-      hmax_u8, set_of_bounds out pos _ h0 hlt, bind, Except.bind, pure, Except.pure]
-    apply res_forIn_loop_match_eq
+      hmax_u8, set_of_bounds out pos _ h0 hlt, bind, res_bind_ok, pure, Except.pure]
+    apply res_forIn_loop_bind_eq
       (inv := fun s : S =>
         s.1 = none ∧ s.2.1.size = out.size ∧ s.2.2.1 = pos ∧
         pos.toInt + 1 ≤ s.2.2.2.1.toInt ∧
@@ -2451,8 +2460,12 @@ private theorem hpack_encode_int_long_spec (out : Array UInt8) (pos : Int64)
   · intro hnofit
     unfold hpack_encode_int
     simp only [hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hmax_u64, hnot_lt,
-      hmax_u8, set_of_bounds out pos _ h0 hlt, bind, Except.bind, pure, Except.pure]
-    have ⟨y, hy, hyeq⟩ := res_forIn_loop_match
+      hmax_u8, set_of_bounds out pos _ h0 hlt, bind, res_bind_ok, pure, Except.pure]
+    apply res_forIn_loop_bind_imp
+      (R := fun res => ∃ out', res = .ok (false, out', pos) ∧
+        out'.size = out.size ∧
+        ∀ j, ∀ hj : j < out.size, ∀ hj' : j < out'.size, j < pos.toInt.toNat →
+          out'[j]'hj' = out[j]'hj)
       (inv := fun s : S =>
         s.1 = none ∧ s.2.1.size = out.size ∧ s.2.2.1 = pos ∧
         pos.toInt + 1 ≤ s.2.2.2.1.toInt ∧
@@ -2541,10 +2554,12 @@ private theorem hpack_encode_int_long_spec (out : Array UInt8) (pos : Int64)
             simp only [Bool.and_eq_true, decide_eq_true_eq] at ht
             have := Int64.lt_iff_toInt_lt.mp ht.2; omega
           exact ⟨(false, s.2.1, pos), by simp [hbad, pure, Except.pure], rfl, rfl, hssz, hkeep⟩)
-    obtain ⟨ok, o, pr⟩ := y
-    dsimp only at hyeq
-    rcases hyeq with ⟨rfl, rfl, hosz, hkeep⟩
-    exact ⟨o, hy, hosz, hkeep⟩
+      (by
+        intro y hy
+        obtain ⟨ok, o, pr⟩ := y
+        dsimp only at hy
+        rcases hy with ⟨rfl, rfl, hosz, hkeep⟩
+        exact ⟨o, rfl, hosz, hkeep⟩)
 
 theorem hpack_encode_int_total (out : Array UInt8) (pos : Int64) (val : UInt64)
     (p mask : UInt8) (hsz : out.size < 2 ^ 63) :
@@ -2640,8 +2655,11 @@ theorem hpack_decode_int_total_and_safe (src : Array UInt8) (idx : Int64) (p : U
       let S := Option (UInt64 × Bool × Int64) × Int64 × UInt64 × Int64 × UInt32
       unfold hpack_decode_int
       simp only [hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hpm,
-        get_of_bounds src idx h0 hlt, hnot_short', bind, Except.bind, pure, Except.pure]
-      obtain ⟨y, hy, hyeq⟩ := res_forIn_loop_match
+        get_of_bounds src idx h0 hlt, hnot_short', bind, res_bind_ok, pure, Except.pure]
+      apply res_forIn_loop_bind_imp
+        (R := fun res => ∃ v ok idx', res = .ok (v, ok, idx') ∧
+          (ok = true → v.toNat ≤ 0x7FFFFFFF ∧ idx.toInt < idx'.toInt ∧ idx'.toInt ≤ src.size) ∧
+          (ok = false → v = 0 ∧ idx' = idx))
         (inv := fun s : S =>
           s.1 = none ∧ s.2.1 = idx ∧ s.2.2.1.toNat ≤ 0x7FFFFFFF ∧
           idx.toInt + 1 ≤ s.2.2.2.1.toInt ∧ s.2.2.2.1.toInt ≤ src.size)
@@ -2724,7 +2742,7 @@ theorem hpack_decode_int_total_and_safe (src : Array UInt8) (idx : Int64) (p : U
           | none =>
             rw [hs1] at hs
             exact ⟨(0, false, s.2.1), rfl, (fun h => nomatch h), fun _ => ⟨rfl, hs⟩⟩)
-      exact ⟨y.1, y.2.1, y.2.2, hy, hyeq.1, hyeq.2⟩
+        (fun y hy => ⟨y.1, y.2.1, y.2.2, rfl, hy.1, hy.2⟩)
   · refine ⟨0, false, idx, ?_, (fun h => nomatch h), fun _ => ⟨rfl, rfl⟩⟩
     unfold hpack_decode_int
     simp [hcond, pure, Except.pure]
@@ -2787,8 +2805,8 @@ theorem hpack_encode_decode_int_roundtrip (out out' : Array UInt8) (pos pos' : I
     unfold hpack_decode_int
     simp only [hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hpm,
       get_of_bounds buf pos h0 hpos_buf, hget0, hmasked0, hnot_lt_u64,
-      bind, Except.bind, pure, Except.pure]
-    apply res_forIn_loop_match_eq
+      bind, res_bind_ok, pure, Except.pure]
+    apply res_forIn_loop_bind_eq
       (inv := fun s : S =>
         s.1 = none ∧ s.2.1 = pos ∧
         ∃ k, k < bs.length ∧
