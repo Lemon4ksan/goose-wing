@@ -439,6 +439,107 @@ class TestObligationsAndEmit(unittest.TestCase):
         self.assertEqual(parsed["ok_abort"], ["local_abort"])
         self.assertEqual(parsed["skips"], [("local_skip", "unsupported generic fn")])
 
+    def test_verified_theorems_json_binding_and_unverified_vs_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            lean_dir = root / "tools/hiss_verify/lean"
+            _write(lean_dir, "WingVerify/SparH2.lean", "theorem data_on_open_valid : True := trivial\n")
+            targets_path = _write(
+                root,
+                "tools/hiss_verify/targets.json",
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "targets": [
+                            {
+                                "source_file": "spar/h2.goose",
+                                "lean_module": "WingModels.SparH2",
+                                "theorems": [
+                                    {
+                                        "name": "WingVerify.SparH2.data_on_open_valid",
+                                        "file": "spar/h2.goose",
+                                        "fn": "step",
+                                        "obligations": [
+                                            {"kind": "guard", "key": "REQ_MIN|len|1"},
+                                            {"kind": "guard", "key": "REQ_MAX|len|100"},
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ),
+            )
+            _write(root, "spar/h2.goose", "// RFC 9113 Section 6.2\nfn step(len: i64) -> bool { return true; }\n")
+            vt_path = root / "tools/hiss_verify/verified_theorems.json"
+            vhr.write_verified_theorems(
+                out_path=vt_path,
+                lean_dir=lean_dir,
+                lean_version="Lean (version 4.37.1)",
+                axiom_map={"WingVerify.SparH2.data_on_open_valid": ["propext"]},
+                clean_theorems={"WingVerify.SparH2.data_on_open_valid"},
+            )
+            loaded, meta = vhr.load_verified_theorems(vt_path, lean_dir)
+            self.assertEqual(loaded, {"WingVerify.SparH2.data_on_open_valid"})
+            self.assertIsNotNone(meta)
+
+            # Tampering with proof file invalidates SHA-256 cache.
+            (lean_dir / "WingVerify/SparH2.lean").write_text("theorem x : True := trivial\n", encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                rejected, _ = vhr.load_verified_theorems(vt_path, lean_dir)
+            self.assertIsNone(rejected)
+            (lean_dir / "WingVerify/SparH2.lean").write_text(
+                "theorem data_on_open_valid : True := trivial\n", encoding="utf-8"
+            )
+
+            spec_ir = {
+                "schema_version": "1.1",
+                "functions": [
+                    {
+                        "name": "step",
+                        "source": "spar/h2.goose:2-2",
+                        "requirements": [
+                            {"template_id": "REQ_MIN", "lhs": "len", "rhs": "1", "line": 2},
+                            {"template_id": "REQ_MAX", "lhs": "len", "rhs": "100", "line": 2},
+                            {"template_id": "REQ_NE", "lhs": "len", "rhs": "7", "line": 2},
+                        ],
+                    }
+                ],
+            }
+            fake_bin = _write(root, "tools/bin/goose2rfc.exe", "")
+            fake_res = mock.Mock(returncode=0, stdout=json.dumps(spec_ir), stderr="")
+            ob_json = root / "tools/hiss_verify/obligations.json"
+            ob_tsv = root / "tools/hiss_verify/obligations.tsv"
+            matrix_md = root / "docs/verification_matrix.md"
+            with (
+                mock.patch.object(vhr.subprocess, "run", return_value=fake_res),
+                mock.patch.object(vhr, "find_hiss", return_value=None),
+                mock.patch.object(vhr, "find_lake", return_value=None),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                rc = vhr.run_emit(
+                    root=root,
+                    targets_path=targets_path,
+                    obligations_json_path=ob_json,
+                    obligations_tsv_path=ob_tsv,
+                    matrix_path=matrix_md,
+                    goose2rfc_bin=fake_bin,
+                    inventory_path=None,
+                    check_mode=False,
+                    verified_theorems_path=vt_path,
+                )
+            self.assertEqual(rc, 0)
+            raw_json = ob_json.read_text(encoding="utf-8")
+            self.assertLessEqual(len(raw_json.splitlines()), 15)
+            obs = json.loads(raw_json)["obligations"]
+            statuses = [o["hiss_status"] for o in obs]
+            self.assertEqual(statuses, ["verified", "verified", "unverified"])
+            md = matrix_md.read_text(encoding="utf-8")
+            self.assertIn("## Verified Lean 4 bindings", md)
+            self.assertIn("WingVerify.SparH2.data_on_open_valid", md)
+            self.assertIn("obligations.tsv", md)
+            self.assertNotIn("REQ_NE|len|7", md)
+
 
 if __name__ == "__main__":
     unittest.main()

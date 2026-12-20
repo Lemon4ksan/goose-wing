@@ -471,8 +471,8 @@ fn h2_finish_headers(
     } else {
         HpackBlockKind.ResponseHeaders
     };
-    // RFC 9113 Section 8.1.3: Trailers omit pseudo-headers and reject disallowed fields while
-    //   still advancing `hpack_dec` so peer encoder state stays synchronized on stream errors.
+    // RFC 9113 Section 8.1: HTTP Message Framing - Trailers omit pseudo-headers and reject
+    //   disallowed fields while still advancing `hpack_dec` to stay synchronized on stream errors.
     let err = hpack_decode_block(
         s.hpack_dec, src, s.quill, s.scratch, H2_MAX_HEADER_LIST_SIZE, kind,
     );

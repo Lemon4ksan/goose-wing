@@ -74,7 +74,7 @@ struct HpackDynTable {
     size_upd_pend: bool               = false,
 }
 
-// Distinguishes pseudo-header rules for RFC 9113 Sections 8.1.3 and 8.3.
+// Distinguishes pseudo-header rules for RFC 9113 Sections 8.1 and 8.3.
 enum HpackBlockKind {
     RequestHeaders,
     ResponseHeaders,
@@ -549,7 +549,7 @@ checkfree fn hpack_valid_field(name: const u8[:], val: const u8[:], check_name: 
 }
 
 fn hpack_record_pseudo(st: HpackBlockState&, name: const u8[:], val: const u8[:]) -> ProtoError {
-    // RFC 9113 Section 8.1.3: Trailers MUST NOT contain pseudo-header fields.
+    // RFC 9113 Section 8.1: HTTP Message Framing - Trailers MUST NOT contain pseudo-header fields.
     guard st.kind != HpackBlockKind.Trailers && !st.seen_regular && val.len > 0 else {
         return ProtoError.ProtocolError;
     }
@@ -789,7 +789,7 @@ fn hpack_decode_literal(
 }
 
 // Decodes a complete request, response, or trailer HPACK block into `quill` and `scratch`.
-// Enforces role-specific pseudo-header rules via `kind` (RFC 9113 Sections 8.1.3 and 8.3).
+// Enforces role-specific pseudo-header rules via `kind` (RFC 9113 Sections 8.1 and 8.3).
 // On `HeadersTooLarge` or `CompressionError`, `dt` is NOT rolled back and the caller must
 // close the connection. On stream-level errors (`InvalidHeader`, `ProtocolError`), decoding
 // finishes so `dt` stays synced with the peer encoder while `quill` and `scratch` are wiped.

@@ -43,6 +43,7 @@ DEFAULT_LEAN_DIR = Path("tools/hiss_verify/lean")
 DEFAULT_INVENTORY = Path("tools/hiss_verify/inventory.json")
 DEFAULT_OBLIGATIONS_JSON = Path("tools/hiss_verify/obligations.json")
 DEFAULT_OBLIGATIONS_TSV = Path("tools/hiss_verify/obligations.tsv")
+DEFAULT_VERIFIED_THEOREMS = Path("tools/hiss_verify/verified_theorems.json")
 DEFAULT_MATRIX_MD = Path("docs/verification_matrix.md")
 
 ALLOWED_AXIOMS: frozenset[str] = frozenset({"propext", "Classical.choice", "Quot.sound"})
@@ -960,8 +961,6 @@ def _load_bindings(registry: dict[str, Any]) -> dict[tuple[str, str, str, str], 
                 continue
             file_rel = str(raw_thm.get("file", default_file)).replace("\\", "/")
             fn_name = str(raw_thm.get("fn", "")).strip()
-            kind = str(raw_thm.get("kind", "")).strip()
-            key = str(raw_thm.get("key", "")).strip()
             lean_mod = str(raw_thm.get("lean_module", default_module)).strip()
             lean_thm = str(
                 raw_thm.get("lean_theorem")
@@ -970,17 +969,36 @@ def _load_bindings(registry: dict[str, Any]) -> dict[tuple[str, str, str, str], 
                 or ""
             ).strip()
             status = str(raw_thm.get("status", "unverified")).strip()
-            if not (file_rel and fn_name and kind and key):
+            if not (file_rel and fn_name):
                 continue
-            bindings[(file_rel, fn_name, kind, key)] = TheoremBinding(
-                file=file_rel,
-                fn=fn_name,
-                kind=kind,
-                key=key,
-                lean_module=lean_mod,
-                lean_theorem=lean_thm,
-                status=status,
-            )
+            extra_obs = raw_thm.get("obligations")
+            if isinstance(extra_obs, list) and extra_obs:
+                pairs = [
+                    (
+                        str(item.get("file", file_rel)).replace("\\", "/"),
+                        str(item.get("fn", fn_name)).strip(),
+                        str(item.get("kind", raw_thm.get("kind", ""))).strip(),
+                        str(item.get("key", "")).strip(),
+                    )
+                    for item in extra_obs
+                    if isinstance(item, dict)
+                ]
+            else:
+                kind = str(raw_thm.get("kind", "")).strip()
+                key = str(raw_thm.get("obligation_key") or raw_thm.get("key") or "").strip()
+                pairs = [(file_rel, fn_name, kind, key)] if (kind and key) else []
+            for p_file, p_fn, p_kind, p_key in pairs:
+                if not (p_file and p_fn and p_kind and p_key):
+                    continue
+                bindings[(p_file, p_fn, p_kind, p_key)] = TheoremBinding(
+                    file=p_file,
+                    fn=p_fn,
+                    kind=p_kind,
+                    key=p_key,
+                    lean_module=lean_mod,
+                    lean_theorem=lean_thm,
+                    status=status,
+                )
     return bindings
 
 
@@ -1198,6 +1216,104 @@ def extract_obligations_from_spec_ir(
     return obligations
 
 
+def _hash_proof_files(lean_dir: Path) -> dict[str, str]:
+    verify_dir = lean_dir / "WingVerify"
+    if not verify_dir.is_dir():
+        return {}
+    hashes: dict[str, str] = {}
+    for path in sorted(verify_dir.rglob("*.lean")):
+        rel = path.relative_to(lean_dir).as_posix()
+        hashes[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashes
+
+
+def write_verified_theorems(
+    out_path: Path,
+    lean_dir: Path,
+    lean_version: str,
+    axiom_map: dict[str, list[str]],
+    clean_theorems: set[str],
+) -> None:
+    axiom_union = sorted({ax for thm in clean_theorems for ax in axiom_map.get(thm, [])})
+    payload = {
+        "schema_version": "1.0",
+        "generator": "scripts/verify_hiss_rfc.py",
+        "lean_version": lean_version,
+        "axiom_union": axiom_union,
+        "bad_axioms": [],
+        "proof_files": _hash_proof_files(lean_dir),
+        "verified_theorems": sorted(clean_theorems),
+    }
+    _atomic_write_text(out_path, json.dumps(payload, indent=2) + "\n")
+
+
+def load_verified_theorems(
+    path: Path | None,
+    lean_dir: Path,
+) -> tuple[set[str] | None, dict[str, Any] | None]:
+    if path is None or not path.is_file():
+        return None, None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"[WARN] Ignoring unreadable verified theorems file {path}: {exc}\n")
+        return None, None
+    if not isinstance(data, dict):
+        return None, None
+    bad_axioms = data.get("bad_axioms")
+    axiom_union = data.get("axiom_union")
+    thms = data.get("verified_theorems")
+    recorded_hashes = data.get("proof_files")
+    if (
+        not isinstance(bad_axioms, list)
+        or bad_axioms
+        or not isinstance(axiom_union, list)
+        or any(str(ax) not in ALLOWED_AXIOMS for ax in axiom_union)
+        or not isinstance(thms, list)
+    ):
+        sys.stderr.write(f"[WARN] Rejecting invalid/tainted verified theorems file {path}\n")
+        return None, None
+    if isinstance(recorded_hashes, dict) and recorded_hashes:
+        current_hashes = _hash_proof_files(lean_dir)
+        if current_hashes != recorded_hashes:
+            sys.stderr.write(
+                f"[WARN] Proof file SHA-256 mismatch against {path}; re-run check-axioms --with-lean\n"
+            )
+            return None, None
+    return {str(t).strip() for t in thms if str(t).strip()}, data
+
+
+def format_obligations_json(payload: dict[str, Any]) -> str:
+    """Format obligations JSON with one compact line per source and obligation."""
+    parts = [
+        "{",
+        f'  "schema_version": {json.dumps(payload["schema_version"])},',
+        f'  "generator": {json.dumps(payload["generator"])},',
+        f'  "goose2rfc_status": {json.dumps(payload["goose2rfc_status"])},',
+        f'  "diagnostics": {json.dumps(payload["diagnostics"], ensure_ascii=False)},',
+    ]
+    sources = payload.get("sources", [])
+    if sources:
+        parts.append('  "sources": [')
+        for idx, item in enumerate(sources):
+            comma = "," if idx + 1 < len(sources) else ""
+            parts.append(f"    {json.dumps(item, ensure_ascii=False)}{comma}")
+        parts.append("  ],")
+    else:
+        parts.append('  "sources": [],')
+    obligations = payload.get("obligations", [])
+    if obligations:
+        parts.append('  "obligations": [')
+        for idx, item in enumerate(obligations):
+            comma = "," if idx + 1 < len(obligations) else ""
+            parts.append(f"    {json.dumps(item, ensure_ascii=False)}{comma}")
+        parts.append("  ]")
+    else:
+        parts.append('  "obligations": []')
+    parts.append("}")
+    return "\n".join(parts) + "\n"
+
+
 def format_obligations_tsv(obligations: list[dict[str, Any]]) -> str:
     lines = ["\t".join(OBLIGATION_TSV_COLUMNS)]
     for ob in obligations:
@@ -1236,6 +1352,8 @@ def render_verification_matrix(
         if thm:
             pkg_theorems[pkg].add(thm)
 
+    bound_count = sum(1 for ob in obligations if str(ob.get("lean_theorem", "")).strip())
+    kernel_checked = int(axiom_summary.get("kernel_checked", 0))
     lines: list[str] = [
         "# Verification matrix",
         "",
@@ -1254,22 +1372,24 @@ def render_verification_matrix(
         "| :--- | ---: |",
         f"| Target files | {len(source_statuses)} |",
         f"| Proof obligations | {len(obligations)} |",
+        f"| Bound to Lean theorems | {bound_count} |",
         f"| Verified | {status_counts['verified']} |",
         f"| Unverified | {status_counts['unverified']} |",
         f"| Skipped | {status_counts['skipped']} |",
         f"| Failed | {status_counts['failed']} |",
+        f"| Kernel-checked Lean theorems | {kernel_checked} |",
         f"| Axiom audit status | {axiom_summary['status']} |",
         "",
         "## Package coverage",
         "",
-        "| Package | Obligations | Verified | Unverified | Skipped | Failed | hiss pure/abort/fns | Lean theorems |",
-        "| :--- | ---: | ---: | ---: | ---: | ---: | :--- | :--- |",
+        "| Package | Obligations | Verified | Unverified | Skipped | Failed | hiss pure/abort/fns | Bound theorems |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | :--- | ---: |",
     ]
 
     inv_pkgs = inventory.get("packages", {}) if isinstance(inventory, dict) else {}
     all_pkgs = sorted(set(pkg_ob_counts) | set(inv_pkgs))
     if not all_pkgs:
-        lines.append("| (none) | 0 | 0 | 0 | 0 | 0 | n/a | - |")
+        lines.append("| (none) | 0 | 0 | 0 | 0 | 0 | n/a | 0 |")
     else:
         for pkg in all_pkgs:
             counts = pkg_ob_counts[pkg]
@@ -1278,13 +1398,26 @@ def render_verification_matrix(
                 hiss_col = f"{inv.get('ok_pure', 0)}/{inv.get('ok_abort', 0)}/{inv.get('fns', 0)}"
             else:
                 hiss_col = "n/a"
-            thms = sorted(pkg_theorems[pkg])
-            thm_col = ", ".join(f"`{t}`" for t in thms) if thms else "-"
             lines.append(
                 f"| `{pkg}` | {counts['total']} | {counts['verified']} | "
                 f"{counts['unverified']} | {counts['skipped']} | {counts['failed']} | "
-                f"{hiss_col} | {thm_col} |"
+                f"{hiss_col} | {len(pkg_theorems[pkg])} |"
             )
+
+    lines.extend(["", "## Verified Lean 4 bindings", ""])
+    verified_obs = [ob for ob in obligations if ob.get("hiss_status") == "verified"]
+    if not verified_obs:
+        lines.extend(
+            _wrap_md("No obligations are currently bound to kernel-checked Lean 4 theorems.")
+        )
+    else:
+        lines.append("| ID | Kind | RFC ref | Logbook tag | Lean theorem |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- |")
+        for ob in verified_obs:
+            rfc = str(ob.get("rfc_ref", "")) or "-"
+            tag = str(ob.get("logbook_tag", "")) or "-"
+            thm = f"`{ob['lean_theorem']}`" if ob.get("lean_theorem") else "-"
+            lines.append(f"| `{ob['id']}` | `{ob['kind']}` | {rfc} | {tag} | {thm} |")
 
     lines.extend(["", "## Target source status", ""])
     lines.append("| File | goose2rfc status | Diagnostic |")
@@ -1306,18 +1439,15 @@ def render_verification_matrix(
             _wrap_md("No proof obligations were extracted from the current target set.")
         )
     else:
-        lines.append(
-            "| ID | Kind | RFC ref | Logbook tag | Status | Lean theorem |"
-        )
-        lines.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
-        for ob in obligations:
-            rfc = str(ob.get("rfc_ref", "")) or "-"
-            tag = str(ob.get("logbook_tag", "")) or "-"
-            thm = f"`{ob['lean_theorem']}`" if ob.get("lean_theorem") else "-"
-            lines.append(
-                f"| `{ob['id']}` | `{ob['kind']}` | {rfc} | {tag} | "
-                f"{ob['hiss_status']} | {thm} |"
+        lines.extend(
+            _wrap_md(
+                f"All {len(obligations)} extracted obligations ({status_counts['verified']} "
+                f"verified, {status_counts['unverified']} unverified, "
+                f"{status_counts['skipped']} skipped, {status_counts['failed']} failed) "
+                f"live in [obligations.tsv]({ob_tsv_link}) and "
+                f"[obligations.json]({ob_json_link})."
             )
+        )
 
     lines.extend(
         [
@@ -1391,12 +1521,18 @@ def run_emit(
     inventory_path: Path | None,
     check_mode: bool,
     verified_theorems: set[str] | None = None,
+    verified_theorems_path: Path | None = None,
 ) -> int:
     try:
         registry = load_targets_registry(targets_path)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         sys.stderr.write(f"[ERROR] {exc}\n")
         return 2
+
+    lean_dir = targets_path.parent / "lean"
+    verified_meta: dict[str, Any] | None = None
+    if verified_theorems is None and verified_theorems_path is not None:
+        verified_theorems, verified_meta = load_verified_theorems(verified_theorems_path, lean_dir)
 
     bindings = _load_bindings(registry)
     hiss_present = find_hiss() is not None
@@ -1492,12 +1628,20 @@ def run_emit(
         except (OSError, json.JSONDecodeError):
             inventory_data = None
 
-    lean_dir = targets_path.parent / "lean"
     axiom_summary = _scan_lexical_summary(lean_dir)
     if verified_theorems is not None:
-        axiom_summary["note"] = (
-            f"Kernel `#print axioms` checked {len(verified_theorems)} theorem(s)."
-        )
+        axiom_summary["kernel_checked"] = len(verified_theorems)
+        if verified_meta is not None:
+            ax_list = verified_meta.get("axiom_union", [])
+            lean_ver = str(verified_meta.get("lean_version", "")).strip()
+            axiom_summary["note"] = (
+                f"Kernel `#print axioms` checked {len(verified_theorems)} theorem(s) "
+                f"on `{lean_ver}` with axiom union `{ax_list}`."
+            )
+        else:
+            axiom_summary["note"] = (
+                f"Kernel `#print axioms` checked {len(verified_theorems)} theorem(s)."
+            )
 
     json_payload = {
         "schema_version": "1.0",
@@ -1509,7 +1653,7 @@ def run_emit(
         "sources": source_statuses,
         "obligations": obligations,
     }
-    expected_json = json.dumps(json_payload, indent=2) + "\n"
+    expected_json = format_obligations_json(json_payload)
     expected_tsv = format_obligations_tsv(obligations)
     expected_md = render_verification_matrix(
         root=root,
@@ -1556,6 +1700,11 @@ def cmd_emit(args: argparse.Namespace) -> int:
     ob_tsv = _resolve_repo_path(root, args.obligations_tsv)
     matrix_md = _resolve_repo_path(root, args.matrix_md)
     inv_path = _resolve_repo_path(root, args.inventory) if args.inventory else None
+    vt_path = (
+        _resolve_repo_path(root, args.verified_theorems)
+        if args.verified_theorems
+        else None
+    )
     goose2rfc_bin = find_goose2rfc(root, args.goose2rfc_bin)
     return run_emit(
         root=root,
@@ -1566,6 +1715,7 @@ def cmd_emit(args: argparse.Namespace) -> int:
         goose2rfc_bin=goose2rfc_bin,
         inventory_path=inv_path,
         check_mode=bool(args.check),
+        verified_theorems_path=vt_path,
     )
 
 
@@ -1714,6 +1864,7 @@ def run_check_axioms(
     exclude_prelude: bool,
     require_files: bool,
     allow_skip: bool,
+    write_verified_path: Path | None = None,
 ) -> tuple[int, set[str] | None]:
     if not lean_dir.is_dir():
         msg = f"Lean directory not found: {lean_dir}"
@@ -1854,6 +2005,31 @@ def run_check_axioms(
         f"check-axioms (Layer 2): clean ({len(clean_theorems)} theorem(s) "
         f"checked against {sorted(ALLOWED_AXIOMS)})"
     )
+    if write_verified_path is not None:
+        lean_ver = "unknown"
+        try:
+            ver_res = subprocess.run(
+                [str(lake_bin), "env", "lean", "--version"],
+                cwd=str(lean_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            ver_lines = (ver_res.stdout or ver_res.stderr).strip().splitlines()
+            if ver_lines:
+                lean_ver = ver_lines[0].strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        write_verified_theorems(
+            out_path=write_verified_path,
+            lean_dir=lean_dir,
+            lean_version=lean_ver,
+            axiom_map=axiom_map,
+            clean_theorems=clean_theorems,
+        )
+        print(f"check-axioms: wrote {write_verified_path}")
     return 0, clean_theorems
 
 
@@ -1862,6 +2038,9 @@ def cmd_check_axioms(args: argparse.Namespace) -> int:
     lean_dir = _resolve_repo_path(root, args.lean_dir)
     targets_path = _resolve_repo_path(root, args.targets) if args.targets else None
     ob_json = _resolve_repo_path(root, args.obligations_json) if args.obligations_json else None
+    write_verified = (
+        _resolve_repo_path(root, args.write_verified) if args.write_verified else None
+    )
     lake_bin = find_lake(args.lake_bin) if args.with_lean else None
     rc, _ = run_check_axioms(
         root=root,
@@ -1873,6 +2052,7 @@ def cmd_check_axioms(args: argparse.Namespace) -> int:
         exclude_prelude=bool(args.exclude_prelude),
         require_files=bool(args.require_files),
         allow_skip=bool(args.allow_skip),
+        write_verified_path=write_verified,
     )
     return rc
 
@@ -1986,6 +2166,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_emit.add_argument("--obligations-tsv", default=str(DEFAULT_OBLIGATIONS_TSV))
     p_emit.add_argument("--matrix-md", default=str(DEFAULT_MATRIX_MD))
     p_emit.add_argument("--inventory", default=str(DEFAULT_INVENTORY))
+    p_emit.add_argument("--verified-theorems", default=str(DEFAULT_VERIFIED_THEOREMS))
     p_emit.add_argument("--goose2rfc-bin", default="")
     p_emit.add_argument("--check", action="store_true")
     p_emit.set_defaults(func=cmd_emit)
@@ -1998,6 +2179,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ax.add_argument("--lean-dir", default=str(DEFAULT_LEAN_DIR))
     p_ax.add_argument("--targets", default=str(DEFAULT_TARGETS))
     p_ax.add_argument("--obligations-json", default=str(DEFAULT_OBLIGATIONS_JSON))
+    p_ax.add_argument("--write-verified", default=str(DEFAULT_VERIFIED_THEOREMS))
     p_ax.add_argument("--lake-bin", default="")
     p_ax.add_argument("--with-lean", action="store_true")
     p_ax.add_argument("--exclude-prelude", action="store_true")
