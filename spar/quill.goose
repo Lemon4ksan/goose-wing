@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Module: spar/quill.goose
 // Module map: wire / HPACK -> lookup_known_header -> quill_push_validated -> Quill -> QuillView
 // Non-goals: dynamic allocation, header value rewriting, multi-frame accumulation.
 //
@@ -176,7 +175,7 @@ inline fn quill_bloom_bits(name: const u8[:]) -> u64 {
 
 checkfree inline fn slice_u16_span(buf: const u8[:], off: u16, len: u16) -> const u8[:] {
     let start = off as i64;
-    let end = start + (len as i64);
+    let end = start + len;
     guard start >= 0 && end >= start && end <= buf.len else { return ""; }
     return buf[start..end];
 }
@@ -327,7 +326,7 @@ checkfree inline fn quill_val(v: const QuillView&, e: QuillEntry) -> const u8[:]
 checkfree inline fn quill_find_id(v: const QuillView&, id: KnownId) -> i64 {
     let slot = known_id_slot(id);
     guard slot < 38 else { return -1; }
-    guard (v.known_mask & ((1 as u64) << (slot as u64))) != 0 else { return -1; }
+    guard (v.known_mask & ((1 as u64) << slot)) != 0 else { return -1; }
     for e, i in v.entries {
         if e.name_id == slot { return i; }
     }

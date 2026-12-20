@@ -17,6 +17,7 @@ import core.bytes.split;
 import core.bytes.parse;
 import core.bytes.format;
 import core.io.cursor;
+import core.ufcs_base;
 import rfc.huffman_tables_internal;
 
 import spar.quill;

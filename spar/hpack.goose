@@ -232,7 +232,7 @@ checkfree fn hpack_dyn_insert(dt: HpackDynTable&, name: const u8[:], val: const 
     }
     dt.entries[slot] = HpackDynEntry {
         name_off: n_off as u16, name_len: name.len as u16,
-        val_off: v_off as u16, val_len: val.len as u16,
+        val_off:  v_off as u16, val_len: val.len as u16,
     };
     dt.write_pos = end_off as u16;
     dt.count = (dt.count + 1) as u16;
@@ -243,10 +243,10 @@ checkfree fn hpack_dyn_get(
     dt:      const HpackDynTable&,
     ext_idx: u64,
 ) -> const u8[:], const u8[:], bool {
-    let ok_h = ext_idx > HPACK_STATIC_COUNT && dt.count <= (HPACK_MAX_DYN_ENTRIES as u16) &&
-        dt.head <= HPACK_DYN_MASK;
+    let ok_h = ext_idx > (HPACK_STATIC_COUNT as u64) &&
+        dt.count <= (HPACK_MAX_DYN_ENTRIES as u16) && dt.head <= HPACK_DYN_MASK;
     guard ok_h else { return "", "", false; }
-    let off = core::sub_sat_u64(ext_idx, HPACK_STATIC_COUNT + 1);
+    let off = core::sub_sat_u64(ext_idx, (HPACK_STATIC_COUNT + 1) as u64);
     guard off < (dt.count as u64) else { return "", "", false; }
     let tail = (dt.head as u32) + (dt.count as u32) - 1;
     let slot = ((tail - (off as u32)) & (HPACK_DYN_MASK as u32)) as i64;
@@ -256,9 +256,8 @@ checkfree fn hpack_dyn_get(
     let n_end = n_off + (e.name_len as i64);
     let v_off = e.val_off as i64;
     let v_end = v_off + (e.val_len as i64);
-    let ok_b = n_off >= 0 && n_end <= HPACK_MAX_DYN_ARENA &&
-        v_off >= 0 && v_end <= HPACK_MAX_DYN_ARENA;
-    guard ok_b else { return "", "", false; }
+    guard n_off >= 0 && n_end >= n_off && n_end <= dt.arena.len else { return "", "", false; }
+    guard v_off >= 0 && v_end >= v_off && v_end <= dt.arena.len else { return "", "", false; }
     return dt.arena[n_off..n_end], dt.arena[v_off..v_end], true;
 }
 
@@ -270,7 +269,7 @@ checkfree fn hpack_dyn_find(
     var name_hit: u64 = 0;
     let live = min(dt.count as i64, HPACK_MAX_DYN_ENTRIES);
     for i in live {
-        let ext_idx = HPACK_STATIC_COUNT + 1 + (i as u64);
+        let ext_idx = ((HPACK_STATIC_COUNT + 1) as u64) + (i as u64);
         let dn, dv, ok = hpack_dyn_get(dt, ext_idx);
         guard ok && hpack_ct_eq_bytes(dn, name) else { continue; }
         if hpack_ct_eq_bytes(dv, val) { return ext_idx, true; }
@@ -286,18 +285,19 @@ checkfree fn hpack_dyn_find(
 //   src = [0x1F, 0x9A, 0x0A], idx = 0, prefix_bits = 5
 //   returns: val = 1337, ok = true, idx = 3
 checkfree fn hpack_decode_int(src: const u8[:], idx: i64&, prefix_bits: u8) -> u64, bool {
-    guard idx >= 0 && idx < src.len && prefix_bits >= 1 && prefix_bits <= 8 else {
+    let start = idx;
+    guard start >= 0 && start < src.len && prefix_bits >= 1 && prefix_bits <= 8 else {
         return 0, false;
     }
     let mask = (((1 as u32) << prefix_bits) - 1) as u8;
-    var val = (src[idx] & mask) as u64;
-    var cur = idx + 1;
-    if val < (mask as u64) {
+    var val = (src[start] & mask) as u64;
+    var cur = start + 1;
+    if val < mask {
         idx = cur;
         return val, true;
     }
     var shift: u32 = 0;
-    while cur < src.len {
+    while cur >= 0 && cur < src.len {
         let b = src[cur];
         cur += 1;
         let payload = (b & 0x7F) as u64;
@@ -331,16 +331,16 @@ checkfree fn hpack_encode_int(
     prefix_bits: u8,
     prefix_mask: u8,
 ) -> bool {
-    guard pos >= 0 && pos < out.len && prefix_bits >= 1 && prefix_bits <= 8 else { return false; }
     let saved = pos;
+    guard saved >= 0 && saved < out.len && prefix_bits >= 1 && prefix_bits <= 8 else { return false; }
     let max_p = ((1 as u64) << prefix_bits) - 1;
     if val < max_p {
-        out[pos] = prefix_mask | (val as u8);
-        pos += 1;
+        out[saved] = prefix_mask | (val as u8);
+        pos = saved + 1;
         return true;
     }
-    out[pos] = prefix_mask | (max_p as u8);
-    var cur = pos + 1;
+    out[saved] = prefix_mask | (max_p as u8);
+    var cur = saved + 1;
     var rem = val - max_p;
     while rem >= 128 {
         guard cur >= 0 && cur < out.len else {
@@ -368,10 +368,10 @@ checkfree fn hpack_encode_int(
 //   returns: 15 (with dst[..15] = "www.example.com")
 checkfree fn hpack_huff_decode(src: const u8[:], dst: u8[:]) -> i64 {
     guard src.len > 0 else { return 0; }
-    var out_idx: i64 = 0;
+    var out_idx:      i64 = 0;
     var last_sym_end: i64 = 0;
-    var state: u32 = 0;
-    var flags: u32 = rfc_internal::HUFF_ACCEPTED as u32;
+    var state:        u32 = 0;
+    var flags:        u32 = rfc_internal::HUFF_ACCEPTED as u32;
     for i in src.len {
         let b = src[i] as u32;
         var nib = b >> 4;
@@ -399,7 +399,7 @@ checkfree fn hpack_huff_decode(src: const u8[:], dst: u8[:]) -> i64 {
 checkfree fn hpack_huff_encode(out: u8[:], pos: i64&, src: const u8[:]) -> bool {
     let saved = pos;
     var cur = pos;
-    var acc: u64 = 0;
+    var acc:   u64 = 0;
     var nbits: u32 = 0;
     for b in src {
         acc = (acc << (rfc_internal::HUFF_SYM_LENS[b] as u64)) |
@@ -420,8 +420,8 @@ checkfree fn hpack_huff_encode(out: u8[:], pos: i64&, src: const u8[:]) -> bool 
             pos = saved;
             return false;
         }
-        let pad = (8 - nbits) as u64;
-        out[cur] = (((acc << pad) | (((1 as u64) << pad) - 1)) & 0xFF) as u8;
+        let pad_bits = (8 - nbits) as u64;
+        out[cur] = (((acc << pad_bits) | (((1 as u64) << pad_bits) - 1)) & 0xFF) as u8;
         cur += 1;
     }
     pos = cur;
@@ -481,13 +481,18 @@ checkfree fn hpack_encode_str(out: u8[:], pos: i64&, raw: const u8[:], use_huff:
             return false;
         }
     }
-    guard hpack_encode_int(out, pos, raw.len as u64, 7, 0x00) &&
-        pos >= 0 && raw.len <= out.len - pos else {
+    guard hpack_encode_int(out, pos, raw.len as u64, 7, 0x00) else {
         pos = saved;
         return false;
     }
-    for i in raw.len { out[pos + i] = raw[i]; }
-    pos += raw.len;
+    let base = pos;
+    let end = base + raw.len;
+    guard base >= 0 && end >= base && end <= out.len else {
+        pos = saved;
+        return false;
+    }
+    out[base..end].copy_from(raw);
+    pos = end;
     return true;
 }
 
@@ -702,9 +707,9 @@ fn hpack_decode_literal(
     let v_off, v_len, ok_v = hpack_decode_string(src, idx, scratch);
     guard ok_v else { return ProtoError.CompressionError; }
     let e = QuillEntry {
-        name_off: n_off, name_len: n_len, val_off: v_off, val_len: v_len,
+        name_off:   n_off, name_len: n_len, val_off: v_off, val_len: v_len,
         static_idx: static_i, src_kind: src_kind,
-        flags: if is_never { QUILL_FLAG_NEVER_INDEX } else { 0 }, ..
+        flags:      if is_never { QUILL_FLAG_NEVER_INDEX } else { 0 }, ..
     };
     let name_s = if src_kind == QUILL_SRC_STATIC_NAME {
         HPACK_STATIC_NAMES[static_i as i64]

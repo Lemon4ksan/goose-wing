@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Module: spar/h1.goose
 // Module map:
 //   wire bytes -> h1_step -> {StartLine, FixedBody, ChunkSize/Data/Crlf/Trailer} -> Effect
 //   QuillView  -> h1_on_send_head / h1_on_send_data -> out[..n] -> Effect.Send
@@ -368,7 +367,7 @@ inline fn h1_val_has_token(val: const u8[:], token: const u8[:]) -> bool {
 
 inline fn h1_has_conn_token(v: const QuillView&, token: const u8[:]) -> bool {
     let conn_slot = known_id_slot(KnownId.Connection);
-    guard (v.known_mask & ((1 as u64) << (conn_slot as u64))) != 0 else { return false; }
+    guard (v.known_mask & ((1 as u64) << conn_slot)) != 0 else { return false; }
     for e in v.entries {
         if e.name_id == conn_slot && h1_val_has_token(quill_val(v, e), token) { return true; }
     }
@@ -584,7 +583,7 @@ fn h1_on_chunk_crlf(
             return false, h1_fail(s, ProtoError.BadFrame, out);
         }
         if eof { return false, h1_close_eof(s); }
-        return Effect.NeedBytes { min_bytes: 2 };
+        return false, Effect.NeedBytes { min_bytes: 2 };
     }
     guard core::read_le_u16(rest, 0) == H1_CRLF_LE else {
         return false, h1_fail(s, ProtoError.BadFrame, out);
@@ -789,7 +788,7 @@ fn h1_on_send_head(s: H1Conn&, view: QuillView, end_stream: bool, out: u8[:]) ->
     guard !(view.cl_val >= 0 && (view.msg_flags & QUILL_MSG_TE_CHUNKED) != 0) else {
         return Effect.Close { err: ProtoError.SmuggleClTe, wire_code: 0 };
     }
-    var pos: i64 = 0;
+    var pos:    i64 = 0;
     var status: i32 = 0;
     if s.role == Role.Client {
         let ok_s, s_err = h1_encode_req_start(view, out, pos);
@@ -815,8 +814,8 @@ fn h1_on_send_head(s: H1Conn&, view: QuillView, end_stream: bool, out: u8[:]) ->
         if s.strip_hop_by_hop &&
            ((e.flags & QUILL_FLAG_HOP_BY_HOP) != 0 ||
             (!is_protected && h1_has_conn_token(view, name))) {
-            continue;
-        }
+               continue;
+           }
         let ok_h, h_err = h1_write_hdr_line(out, pos, name, quill_val(view, e));
         guard ok_h else { return Effect.Close { err: h_err, wire_code: 0 }; }
         if e.name_id == cl_slot { emitted_cl = true; }

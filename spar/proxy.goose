@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Module: spar/proxy.goose
 // Module map:
 //   C2P bytes -> h2_step(Server) -> Deliver(Headers/Data/Trailers) -> h1_step(Client) -> P2S
 //   S2P bytes -> h1_step(Client) -> Deliver(Headers/Data/Trailers) -> h2_step(Server) -> P2C
@@ -216,7 +215,7 @@ fn proxy_reject_h2_stream(
     now_ns: u64,
 ) -> ProxyStepResult {
     var dummy: i64 = 0;
-    let inp = if err == ProtoError.SmuggleClTe {
+    let inp: Input = if err == ProtoError.SmuggleClTe {
         Input.GoAway { last_stream_id: p.h2.last_peer_sid, code: proto_err_to_h2_code(err) }
     } else {
         Input.ResetStream { stream_id: sid, code: proto_err_to_h2_code(err) }

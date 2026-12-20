@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Module: spar/tunnel.goose
 // Module map:
 //   H2Conn(Client) -> c2p/p2c -> ProxyBridge(Quill) -> p2s/s2p -> H1Conn(Server)
 //   ChaosConfig + core::WyRand + virtual now_ns -> ordered TunnelPipe[4]
@@ -236,7 +235,7 @@ fn tunnel_pipe_recv(
         }
         if off + take >= pkt_len {
             pipe.pkts[hi].data.clear();
-            pipe.head = ((pipe.head + 1) & TUNNEL_PIPE_MASK) as u16;
+            pipe.head = (pipe.head + 1) & TUNNEL_PIPE_MASK;
             pipe.count -= 1;
             pipe.head_off = 0;
         } else {
@@ -405,18 +404,19 @@ fn tunnel_pump_client(t: Tunnel&, ds: DstState&, out: u8[:]) -> bool {
         out,
         t.now_ns,
     );
-    if consumed > 0 { tunnel_consume(t.c_rx, consumed); }
-    match eff {
+    let res = match eff {
         Send s => {
             let _ = tunnel_pipe_send(t.c2p, s.data, t.now_ns, t.rng, t.cfg);
-            return true;
+            true
         },
         Deliver d => {
             tunnel_handle_client_ev(ds, d.ev);
-            return true;
+            true
         },
-        _ => { return consumed > 0; },
+        _ => consumed > 0,
     };
+    if consumed > 0 { tunnel_consume(t.c_rx, consumed); }
+    return res;
 }
 
 fn tunnel_route_proxy_res(t: Tunnel&, ds: DstState&, res: ProxyStepResult, out: u8[:]) -> bool {
@@ -506,23 +506,24 @@ fn tunnel_pump_server_rx(t: Tunnel&, ds: DstState&, out: u8[:]) -> bool {
         out,
         t.now_ns,
     );
-    if consumed > 0 { tunnel_consume(t.s_rx, consumed); }
-    match eff {
+    let res = match eff {
         Send s => {
             let _ = tunnel_pipe_send(t.s2p, s.data, t.now_ns, t.rng, t.cfg);
-            return true;
+            true
         },
         Close c => {
             ds.server_err = c.err;
             ds.server_code = c.wire_code;
-            return true;
+            true
         },
         Deliver d => {
             tunnel_handle_server_ev(ds, d.ev);
-            return true;
+            true
         },
-        _ => { return consumed > 0; },
+        _ => consumed > 0,
     };
+    if consumed > 0 { tunnel_consume(t.s_rx, consumed); }
+    return res;
 }
 
 fn tunnel_pump_server_tx(t: Tunnel&, ds: DstState&, out: u8[:]) -> bool {
@@ -586,11 +587,11 @@ fn tunnel_verify_mux(seed: u64, t: const Tunnel&, ds: const DstState&) -> bool {
 }
 
 fn tunnel_run_mux_scenario(
-    t:         Tunnel&,
-    seed:      u64,
-    cfg:       ChaosConfig,
-    coalesce:  bool,
-    out:       u8[:],
+    t:        Tunnel&,
+    seed:     u64,
+    cfg:      ChaosConfig,
+    coalesce: bool,
+    out:      u8[:],
 ) -> bool {
     tunnel_reset(t, seed, cfg);
     var ds = DstState { .. };

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Module: spar/effect.goose
 // Module map: Input -> {h1_step, h2_step}(conn, input, consumed, out, now_ns) -> Effect
 // State diagram:
 //   Active --(wire err)--> PendingClose --(Send err/GOAWAY)--> Flush -> Close
@@ -57,7 +56,7 @@ const HTTP_STATUS_CONTENT_TOO_LARGE: i32 = 413;
 const HTTP_STATUS_TOO_MANY_REQUESTS: i32 = 429;
 const HTTP_STATUS_HDRS_TOO_LARGE:    i32 = 431;
 // RFC 9110 Section 15.6: Server Error 5xx
-const HTTP_STATUS_INTERNAL_ERROR:    i32 = 500;
+const HTTP_STATUS_INTERNAL_ERROR: i32 = 500;
 
 // Endpoint perspective for protocol preface, framing, and pseudo-headers.
 enum Role {

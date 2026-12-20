@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Module: spar/h2.goose
 // ============================================================================
 // Module map:
 //   Input.Bytes -> parse_h2_frame_header -> h2_handle_* -> H2Conn.streams
@@ -167,13 +166,15 @@ struct H2Conn {
 //   src = [0x00, 0x00, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00], idx = 0
 //   returns: H2FrameHeader { len: 4, ftype: 8, flags: 0, stream_id: 0 }, true, idx = 9
 checkfree fn parse_h2_frame_header(src: const u8[:], idx: i64&) -> H2FrameHeader, bool {
-    guard idx >= 0 && src.len - idx >= H2_FRAME_HEADER_LEN else {
+    let start = idx;
+    guard start >= 0 && start <= src.len - H2_FRAME_HEADER_LEN else {
         return H2FrameHeader { .. }, false;
     }
-    let b = src[idx..idx + H2_FRAME_HEADER_LEN];
+    let b = src[start..start + H2_FRAME_HEADER_LEN];
+    guard b.len == H2_FRAME_HEADER_LEN else { return H2FrameHeader { .. }, false; }
     let len = core::read_be_u24(b, 0);
     let sid = core::read_be_u32(b, 5) & H2_MAX_STREAM_ID;
-    idx += H2_FRAME_HEADER_LEN;
+    idx = start + H2_FRAME_HEADER_LEN;
     return H2FrameHeader { len: len, ftype: b[3], flags: b[4], stream_id: sid }, true;
 }
 
@@ -230,9 +231,10 @@ checkfree fn h2_write_settings_frame(out: u8[:], off: i64) -> i64, bool {
 }
 
 checkfree fn h2_write_client_preface(out: u8[:], pos: i64&) -> bool {
-    guard pos >= 0 && pos <= out.len - H2_PREFACE_LEN else { return false; }
-    out[pos..pos + H2_PREFACE_LEN].copy_from(H2_CLIENT_PREFACE[..]);
-    let next_pos, ok = h2_write_settings_frame(out, pos + H2_PREFACE_LEN);
+    let start = pos;
+    guard start >= 0 && start <= out.len - H2_PREFACE_LEN else { return false; }
+    out[start..start + H2_PREFACE_LEN].copy_from(H2_CLIENT_PREFACE[..]);
+    let next_pos, ok = h2_write_settings_frame(out, start + H2_PREFACE_LEN);
     guard ok else { return false; }
     pos = next_pos;
     return true;
@@ -287,8 +289,8 @@ checkfree fn h2_is_idle_stream(s: const H2Conn&, sid: u32) -> bool {
 
 checkfree fn h2_alloc_stream(s: H2Conn&, sid: u32, end_remote: bool) -> i64 {
     var closed_idx: i64 = -1;
-    var closed_id: u32 = 0xFFFFFFFF;
-    var pick: i64 = -1;
+    var closed_id:  u32 = 0xFFFFFFFF;
+    var pick:       i64 = -1;
     for i in MAX_H2_STREAMS {
         if s.streams[i].state == H2StreamState.Idle { pick = i; break; }
         if s.streams[i].state == H2StreamState.Closed && s.streams[i].id < closed_id {
@@ -486,10 +488,10 @@ fn h2_strip_headers_prefix(f: H2FrameHeader, payload: const u8[:]) -> const u8[:
     var end = payload.len;
     if (f.flags & H2_FLAG_PADDED) != 0 {
         guard end > 0 else { return "", false; }
-        let pad = payload[0] as i64;
-        guard pad < end else { return "", false; }
+        let pad_len = payload[0] as i64;
+        guard pad_len < end else { return "", false; }
         off = 1;
-        end -= pad;
+        end -= pad_len;
     }
     if (f.flags & H2_FLAG_PRIORITY) != 0 {
         guard end - off >= 5 else { return "", false; }
@@ -806,7 +808,7 @@ fn h2_handle_bytes(
         return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
     }
     let payload = data[H2_FRAME_HEADER_LEN..total];
-    let eff = match f.ftype {
+    let eff: Effect = match f.ftype {
         H2_FRAME_DATA => h2_handle_data(s, f, payload, out),
         H2_FRAME_HEADERS => h2_handle_headers(s, f, payload, out, now_ns),
         H2_FRAME_CONTINUATION => h2_handle_continuation(s, f, payload, out),
@@ -816,11 +818,12 @@ fn h2_handle_bytes(
         H2_FRAME_PING => h2_handle_ping(s, f, payload, out),
         H2_FRAME_GOAWAY => h2_handle_goaway(s, f, payload, out),
         H2_FRAME_PRIORITY => {
-            if f.stream_id == 0 {
+            let prio_eff: Effect = if f.stream_id == 0 {
                 h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out)
             } else if payload.len != 5 {
                 h2_fail_conn(s, ProtoError.FrameSize, H2_ERR_FRAME_SIZE_ERROR, out)
-            } else { Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN } }
+            } else { Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN } };
+            prio_eff
         },
         H2_FRAME_PUSH_PROMISE => {
             h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out)
@@ -849,28 +852,39 @@ checkfree fn h2_emit_header_frames(
     } else {
         H2_DEFAULT_MAX_FRAME as i64
     };
+    var cur = pos;
     var off: i64 = 0;
     var first = true;
     while first || off < encoded.len {
         guard off >= 0 && off <= encoded.len else { pos = saved; return false; }
         let take = min(encoded.len - off, max_f);
+        guard take >= 0 && take <= encoded.len - off else { pos = saved; return false; }
         let is_last = off + take == encoded.len;
         let ftype = if first { H2_FRAME_HEADERS } else { H2_FRAME_CONTINUATION };
         var flags: u8 = if is_last { H2_FLAG_END_HEADERS } else { H2_FLAG_NONE };
         if first && end_s { flags |= H2_FLAG_END_STREAM; }
         let frame_total = H2_FRAME_HEADER_LEN + take;
-        guard pos >= 0 && pos <= out.len - frame_total &&
-              h2_write_frame_hdr(out, pos, take as u32, ftype, flags, sid) else {
+        guard cur >= 0 && cur <= out.len - frame_total &&
+              h2_write_frame_hdr(out, cur, take as u32, ftype, flags, sid) else {
             pos = saved;
             return false;
         }
         if take > 0 {
-            out[pos + H2_FRAME_HEADER_LEN..pos + frame_total].copy_from(encoded[off..off + take]);
+            let d_lo = cur + H2_FRAME_HEADER_LEN;
+            let d_hi = cur + frame_total;
+            let s_hi = off + take;
+            guard d_lo >= 0 && d_hi >= d_lo && d_hi <= out.len &&
+                  off >= 0 && s_hi >= off && s_hi <= encoded.len else {
+                pos = saved;
+                return false;
+            }
+            out[d_lo..d_hi].copy_from(encoded[off..s_hi]);
         }
-        pos += frame_total;
+        cur += frame_total;
         off += take;
         first = false;
     }
+    pos = cur;
     return true;
 }
 
