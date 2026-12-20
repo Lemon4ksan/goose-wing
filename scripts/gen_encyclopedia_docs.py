@@ -20,7 +20,7 @@ from gen_rfc_specs import DEFAULT_PACKAGES, find_goosemarklint
 IGNORED_DIRS = frozenset(
     {"vendor", "worktrees", "scratch", "tools", "tests", "build", "bin", ".git", ".gemini"}
 )
-DEFAULT_ENC_PACKAGES = [*DEFAULT_PACKAGES, "h1", "spine"]
+DEFAULT_ENC_PACKAGES = [*DEFAULT_PACKAGES, "h1", "spar"]
 TAG_RE = re.compile(r"^//\s*(Defense|Invariant|Quirk)\(([^)]+)\):\s*(.+)$")
 SECTION_RE = re.compile(r"^//\s*={3,}")
 CONT_RE = re.compile(r"^//\s?(.*)$")
@@ -28,9 +28,9 @@ DECL_RE = re.compile(
     r"^(?:(?:inline|checkfree|root)\s+)*(?:fn|struct|enum|const)\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
 TAG_DOCS = (
-    ("Defense", "defenses.md", "Security and safety defenses"),
-    ("Invariant", "invariants.md", "Protocol and runtime invariants"),
-    ("Quirk", "quirks.md", "Peer and kernel quirks"),
+    ("Defense", "defenses.md", "Wing logbook: defenses"),
+    ("Invariant", "invariants.md", "Wing logbook: invariants"),
+    ("Quirk", "quirks.md", "Wing logbook: quirks"),
 )
 
 
@@ -168,14 +168,14 @@ def build_outputs(sources: list[tuple[Path, Path]]) -> dict[str, str]:
             for group in sorted(grouped):
                 out.extend([f"## {group}", ""])
                 for entry in grouped[group]:
-                    link = f"[{entry.rel_path}:{entry.line}](../{entry.rel_path}#L{entry.line})"
+                    link = f"[{entry.rel_path}:{entry.line}](../../{entry.rel_path}#L{entry.line})"
                     sym = f" (`{entry.symbol}`)" if entry.symbol else ""
                     out.extend([f"- {link}{sym}:", *wrap(entry.text, indent="  ")])
                 out.append("")
         outputs[filename] = "\n".join(out)
 
     intro = "Generated from module-top `// ===` diagrams by `scripts/gen_encyclopedia_docs.py`."
-    out = ["# Module maps", "", *wrap(f"{intro} Do not edit manually."), ""]
+    out = ["# Wing logbook: module maps", "", *wrap(f"{intro} Do not edit manually."), ""]
     if not diagrams:
         out.extend(["No module diagrams yet.", ""])
     else:
@@ -187,7 +187,7 @@ def build_outputs(sources: list[tuple[Path, Path]]) -> dict[str, str]:
             for item in by_file[rel_path]:
                 ticks = [3, *(len(m) + 1 for m in re.findall(r"`+", item.body))]
                 fence = "`" * max(ticks)
-                link = f"[{item.rel_path}:{item.line}](../{item.rel_path}#L{item.line})"
+                link = f"[{item.rel_path}:{item.line}](../../{item.rel_path}#L{item.line})"
                 out.extend([f"Source: {link}", "", f"{fence}text", item.body, fence, ""])
     outputs["module_maps.md"] = "\n".join(out)
     return outputs
@@ -222,7 +222,7 @@ def check_outputs(out_dir: Path, expected: dict[str, str]) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Extract Goose tags and diagrams into Markdown.")
-    parser.add_argument("--out-dir", default="docs/generated", help="Output directory.")
+    parser.add_argument("--out-dir", default="docs/logbook", help="Output directory.")
     parser.add_argument("--check", action="store_true", help="Exit 1 on drift without writing.")
     parser.add_argument("--lint", action="store_true", help="Run goosemarklint if installed.")
     parser.add_argument("--packages", nargs="+", default=None, help="Packages or files to scan.")
@@ -240,7 +240,7 @@ def main() -> int:
     if args.check:
         rc = check_outputs(out_dir, expected)
         if rc == 0:
-            print(f"[OK] Encyclopedia docs up to date in {out_dir}.")
+            print(f"[OK] Logbook docs up to date in {out_dir}.")
         return rc
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -257,7 +257,7 @@ def main() -> int:
             res = subprocess.run([str(marklint), "check", *written], cwd=str(root))
             if res.returncode != 0:
                 return res.returncode
-    print(f"[OK] Generated {len(written)} encyclopedia file(s) in {out_dir}.")
+    print(f"[OK] Generated {len(written)} logbook file(s) in {out_dir}.")
     return 0
 
 
