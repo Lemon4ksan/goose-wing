@@ -50,7 +50,6 @@ import .reactor_io_internal;
 import .reactor_accel_internal;
 import .server_transport_internal;
 
-namespace client = wing_client;
 namespace core = wing_core;
 namespace http = wing_http;
 namespace net = wing_net;
@@ -195,7 +194,7 @@ fn strip_required_proxy_preface<B>(
 fn headers_have_conn_token(headers: const http::HeaderMap&, token: const u8[:]) -> bool {
     for &entry in headers.entries {
         if http::entry_name(headers, entry).eq_ascii_fold("connection") {
-            if client::header_has_token(http::entry_value(headers, entry), token) {
+            if http::header_has_token(http::entry_value(headers, entry), token) {
                 return true;
             }
         }

@@ -14,9 +14,9 @@ import net.pool;
 import net.slowloris;
 import net.transport;
 import http.headers;
+import http.headers.chunked;
 import .h1;
 
-namespace client = wing_client;
 namespace core = wing_core;
 namespace http = wing_http;
 namespace http_internal = wing_http_internal;
@@ -545,7 +545,7 @@ fn send_h1_request(
 
     if has_te && !req.body_prechunked {
         var chunk_wire: u8[>..] = [];
-        guard client::encode_chunked_payload(req.body[..], req.trailers, 4096, chunk_wire) else {
+        guard http::encode_chunked_payload(req.body[..], req.trailers, 4096, chunk_wire) else {
             return false;
         }
         return send_all(conn.transport, chunk_wire[..]);
@@ -664,7 +664,7 @@ fn has_rogue_empty_status_framing_spill(
 fn headers_have_connection_token(headers: const HeaderMap&, token: const u8[:]) -> bool {
     for &hdr in headers.entries {
         if http::entry_name(headers, hdr).eq_ascii_fold("connection") {
-            if client::header_has_token(http::entry_value(headers, hdr), token) {
+            if http::header_has_token(http::entry_value(headers, hdr), token) {
                 return true;
             }
         }
@@ -679,14 +679,14 @@ fn headers_have_connection_token_spill(
 ) -> bool {
     for &hdr in headers.entries {
         if http::entry_name_spill(headers, arena, hdr).eq_ascii_fold("connection") {
-            if client::header_has_token(http::entry_value_spill(headers, arena, hdr), token) {
+            if http::header_has_token(http::entry_value_spill(headers, arena, hdr), token) {
                 return true;
             }
         }
     }
     for &hdr in arena.spill_entries {
         if http::entry_name_spill(headers, arena, hdr).eq_ascii_fold("connection") {
-            if client::header_has_token(http::entry_value_spill(headers, arena, hdr), token) {
+            if http::header_has_token(http::entry_value_spill(headers, arena, hdr), token) {
                 return true;
             }
         }

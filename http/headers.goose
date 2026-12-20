@@ -2428,3 +2428,23 @@ fn scan_http1_headers(raw: const u8[:], last_len: u32, cursor: i64&) -> i64, boo
     cursor = raw.len - 3;
     return 0, false;
 }
+
+// Checks whether a comma-separated header value contains the target token (case-insensitive).
+//
+// Example:
+//   hdr = "gzip, deflate, br", token = "deflate"
+//   returns: true
+fn header_has_token(hdr: const u8[:], token: const u8[:]) -> bool {
+    var offset: i64 = 0;
+    loop {
+        guard offset >= 0 && offset < hdr.len else { break; }
+        let comma = hdr[offset..].index_of_byte(',');
+        let token_end = if comma >= 0 { offset + comma } else { hdr.len };
+        guard token_end >= offset && token_end <= hdr.len else { break; }
+        if hdr[offset..token_end].trim_lws().eq_ascii_fold(token) {
+            return true;
+        }
+        offset = token_end + 1;
+    }
+    return false;
+}

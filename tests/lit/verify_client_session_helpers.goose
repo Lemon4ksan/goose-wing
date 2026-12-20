@@ -89,11 +89,11 @@ fn main() {
     let _ = c_sec.last_har_json.try_set("untouched");
     let _ = client::add_app_logging(c_sec, client::LogLevel.Body);
     let _ = client::mock_route(c_sec, "POST", "https://auth.example.com/login", 200, "{\"token\":\"jwt-9\"}");
-    let login_spec = client::EndpointSpec<client::EmptyPart, client::EmptyPart, LoginReq, LoginRes> {
+    let login_spec = http::EndpointSpec<http::EmptyPart, http::EmptyPart, LoginReq, LoginRes> {
         method:        "POST",
         path_template: "/login",
     };
-    let empty = client::EmptyPart {};
+    let empty = http::EmptyPart {};
     let l_res, l_raw, l_err = client::call_secret(c_sec, login_spec, empty, empty, login_in);
     let _ = l_raw;
     var has_body_log = false;
@@ -132,11 +132,11 @@ fn main() {
     var c_api = client::new_client("https://items.example.com");
     let _ = client::mock_route(c_api, "GET", "https://items.example.com/items/5", 200, "{\"id\":5,\"name\":\"pen\"}");
     let _ = client::mock_route(c_api, "POST", "https://items.example.com/items/5/ping", 204, "");
-    let get_item_spec = client::EndpointSpec<ItemIdParam, client::EmptyPart, client::EmptyPart, ItemOut> {
+    let get_item_spec = http::EndpointSpec<ItemIdParam, http::EmptyPart, http::EmptyPart, ItemOut> {
         method:        "GET",
         path_template: "/items/:id",
     };
-    let ping_spec = client::EndpointSpec<ItemIdParam, client::EmptyPart, client::EmptyPart, ItemOut> {
+    let ping_spec = http::EndpointSpec<ItemIdParam, http::EmptyPart, http::EmptyPart, ItemOut> {
         method:        "POST",
         path_template: "/items/:id/ping",
     };
@@ -150,15 +150,15 @@ fn main() {
         " ", ping_raw.status_code, ":", http::ok(ping_err), "\n",
     );
 
-    let get_only_spec = client::EndpointSpec<client::EmptyPart, client::EmptyPart, client::EmptyPart, ItemOut> {
+    let get_only_spec = http::EndpointSpec<http::EmptyPart, http::EmptyPart, http::EmptyPart, ItemOut> {
         method:        "GET",
         path_template: "/items/1",
     };
-    let q_only_spec = client::EndpointSpec<client::EmptyPart, ItemIdParam, client::EmptyPart, ItemOut> {
+    let q_only_spec = http::EndpointSpec<http::EmptyPart, ItemIdParam, http::EmptyPart, ItemOut> {
         method:        "GET",
         path_template: "/search",
     };
-    let body_only_spec = client::EndpointSpec<client::EmptyPart, client::EmptyPart, ItemIdParam, ItemOut> {
+    let body_only_spec = http::EndpointSpec<http::EmptyPart, http::EmptyPart, ItemIdParam, ItemOut> {
         method:        "POST",
         path_template: "/items",
     };

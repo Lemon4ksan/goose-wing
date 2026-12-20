@@ -28,11 +28,11 @@ Do not edit manually.
 
 ## Lifetime
 
-- [spar/effect.goose:92](../../spar/effect.goose#L92) (`Input`):
+- [spar/effect.goose:71](../../spar/effect.goose#L71) (`Input`):
   `Bytes.data`, `SendData.data`, and `SendHead.view` must remain valid for the
   duration of a single `step()` call. `out: u8[:]` is caller-owned scratch
   written only up to `Effect.Send.data.len`.
-- [spar/effect.goose:105](../../spar/effect.goose#L105) (`HttpEvent`):
+- [spar/effect.goose:84](../../spar/effect.goose#L84) (`HttpEvent`):
   Slices inside `HttpEvent` (`head`, `chunk`, `trailers`) borrow `input.data` or
   codec-internal `quill.entries`/`scratch` and expire on the next `step()` call
   on that codec; consume or transcode immediately.
@@ -46,7 +46,7 @@ Do not edit manually.
 - [spar/proxy.goose:68](../../spar/proxy.goose#L68) (`ProxyBridge`):
   `ProxyBridge` owns `h2` (Server), `h1` (Client), and the FIFO stream-ID queue.
   Delivered `QuillView` slices never escape the step call.
-- [spar/quill.goose:146](../../spar/quill.goose#L146) (`QuillView`):
+- [spar/quill.goose:166](../../spar/quill.goose#L166) (`QuillView`):
   wire, scratch, and entries slices borrow caller/codec storage and remain valid
   only until the next step() call or quill_reset() on that codec.
 
@@ -152,20 +152,20 @@ Do not edit manually.
 
 ## grpc-deadline-pre-dispatch
 
-- [grpc/server_dispatch_internal.goose:1968](../../grpc/server_dispatch_internal.goose#L1968) (`step_ready_mux_streams_fn`):
+- [grpc/server_dispatch_internal.goose:1983](../../grpc/server_dispatch_internal.goose#L1983) (`step_ready_mux_streams_fn`):
   Checks slot.ctx.is_deadline_exceeded(now_ns) before invoking any bidi,
   built-in, or unary handler (mirrored in step_ready_mux_streams_stage).
 
 ## grpc-h2-pseudo-rules
 
-- [grpc/server_dispatch_internal.goose:1391](../../grpc/server_dispatch_internal.goose#L1391) (`finish_mux_header_block`):
+- [grpc/server_dispatch_internal.goose:1406](../../grpc/server_dispatch_internal.goose#L1406) (`finish_mux_header_block`):
   Trailing blocks forbid :method and :path. Initial blocks require :method,
   :scheme (http or https), and :path, and forbid :status and :protocol; any
   violation sends GOAWAY(PROTOCOL_ERROR).
 
 ## grpc-lpm-truncation
 
-- [grpc/server_dispatch_internal.goose:1762](../../grpc/server_dispatch_internal.goose#L1762) (`finalize_mux_bidi_turn`):
+- [grpc/server_dispatch_internal.goose:1777](../../grpc/server_dispatch_internal.goose#L1777) (`finalize_mux_bidi_turn`):
   When END_STREAM arrives with no complete LPM message and unread bytes remain
   (mux_slot_rx_len > 0), ends the stream with InvalidArgument instead of
   dropping the trailing fragment.
@@ -192,11 +192,11 @@ Do not edit manually.
 
 ## h2-conn-wu-refund
 
-- [grpc/server_dispatch_internal.goose:1495](../../grpc/server_dispatch_internal.goose#L1495) (`fail_mux_data_overflow`):
+- [grpc/server_dispatch_internal.goose:1510](../../grpc/server_dispatch_internal.goose#L1510) (`fail_mux_data_overflow`):
   Adds hdr.length to mux.pending_conn_wu and flushes before failing an
   overflowed stream. Emits RST_STREAM(CANCEL) if END_STREAM has not arrived and
   the slot closed immediately, keeping the connection receive window accurate.
-- [grpc/server_dispatch_internal.goose:1518](../../grpc/server_dispatch_internal.goose#L1518) (`handle_mux_data_frame`):
+- [grpc/server_dispatch_internal.goose:1533](../../grpc/server_dispatch_internal.goose#L1533) (`handle_mux_data_frame`):
   Refunds hdr.length to mux.pending_conn_wu and flushes on every non-fatal
   dropped DATA path (H2_ERR_STREAM_CLOSED, missing slot, stream overflow) and on
   normal ingest. Stream-level pending_wu is skipped once END_STREAM is set (RFC
@@ -253,7 +253,7 @@ Do not edit manually.
 
 ## h2-preface-strip
 
-- [grpc/server_dispatch_internal.goose:2111](../../grpc/server_dispatch_internal.goose#L2111) (`serve_h2_mux_transport_fn`):
+- [grpc/server_dispatch_internal.goose:2126](../../grpc/server_dispatch_internal.goose#L2126) (`serve_h2_mux_transport_fn`):
   Strips the 24-byte client connection preface from initial_buf before queuing
   frames and skips the 50 ms recv_slice wait whenever
   mux_has_pending_bidi_messages is true (mirrored in

@@ -68,27 +68,6 @@ enum Role {
     Server,
 }
 
-// Protocol, framing, limit, and lifecycle errors returned by spar codecs.
-enum ProtoError {
-    None,
-    Incomplete,
-    BadFrame,
-    FrameSize,
-    FlowControl,
-    ProtocolError,
-    CompressionError,
-    SmuggleClTe,
-    DuplicateHost,
-    InvalidHeader,
-    HeadersTooLarge,
-    BodyTooLarge,
-    RapidReset,
-    ContinuationFlood,
-    Timeout,
-    PeerClosed,
-    OutputFull,
-}
-
 // Invariant(Lifetime): `Bytes.data`, `SendData.data`, and `SendHead.view`
 //   must remain valid for the duration of a single `step()` call. `out: u8[:]`
 //   is caller-owned scratch written only up to `Effect.Send.data.len`.

@@ -32,7 +32,7 @@ not edit manually.
 
 - [spar/proxy.goose:141](../../spar/proxy.goose#L141) (`proxy_check_fwd_headers`):
   re-checks forwarded QuillView headers before transcoding.
-- [spar/quill.goose:493](../../spar/quill.goose#L493):
+- [spar/quill.goose:513](../../spar/quill.goose#L513):
   reject conflicting Transfer-Encoding and Content-Length in H1, and reject RFC
   9113 Section 8.2.2 connection-specific headers in H2.
 
@@ -96,13 +96,13 @@ not edit manually.
 
 ## Credential Remanence
 
-- [spar/quill.goose:271](../../spar/quill.goose#L271) (`quill_reset`):
+- [spar/quill.goose:291](../../spar/quill.goose#L291) (`quill_reset`):
   wipes decoded scratch before reuse when any header carried
   QUILL_FLAG_NEVER_INDEX (authorization, cookie, set-cookie, or HPACK 0001xxxx).
 
 ## Error-Then-Close
 
-- [spar/effect.goose:116](../../spar/effect.goose#L116) (`Effect`):
+- [spar/effect.goose:95](../../spar/effect.goose#L95) (`Effect`):
   Codecs never drop a connection before emitting their diagnostic reply. Store
   `pending_close` + `pending_wire_code`, return `Effect.Send`, and emit
   `Effect.Close` via `effect_close_pending()` next.
@@ -181,7 +181,7 @@ not edit manually.
 
 ## bidi-turn-budget
 
-- [grpc/server_dispatch_internal.goose:1791](../../grpc/server_dispatch_internal.goose#L1791) (`step_mux_stream_bidi_fn`):
+- [grpc/server_dispatch_internal.goose:1806](../../grpc/server_dispatch_internal.goose#L1806) (`step_mux_stream_bidi_fn`):
   Caps per-turn bidi dispatch at 64 LPM messages before compacting consumed RX
   slabs (mirrored in step_mux_stream_bidi_stage).
 
@@ -198,7 +198,7 @@ not edit manually.
 - [client/session/h1_h2_internal.goose:1277](../../client/session/h1_h2_internal.goose#L1277) (`process_h2_continuation_frame`):
   While state.await_cont is set, accepts only CONTINUATION frames for the
   matching stream_id and bounds accumulated bytes to state.cont_buf (64 KiB).
-- [grpc/server_dispatch_internal.goose:1616](../../grpc/server_dispatch_internal.goose#L1616) (`process_one_mux_frame`):
+- [grpc/server_dispatch_internal.goose:1631](../../grpc/server_dispatch_internal.goose#L1631) (`process_one_mux_frame`):
   While mux.await_cont is true, accepts only CONTINUATION frames for
   mux.cont_stream_id and caps mux.cont_buf at 64 KiB, sending
   GOAWAY(COMPRESSION_ERROR) if exceeded.
@@ -242,7 +242,7 @@ not edit manually.
 
 ## grpc-h2-stream-admission
 
-- [grpc/server_dispatch_internal.goose:1441](../../grpc/server_dispatch_internal.goose#L1441) (`handle_mux_headers_frame`):
+- [grpc/server_dispatch_internal.goose:1456](../../grpc/server_dispatch_internal.goose#L1456) (`handle_mux_headers_frame`):
   Rejects trailing HEADERS without END_STREAM and rejects new streams that are
   even or follow mux.goaway_sent. Exceeding GRPC_H2_MAX_STREAMS (16) answers
   with RST_STREAM(REFUSED_STREAM) without closing the connection.
@@ -315,7 +315,7 @@ not edit manually.
 
 ## lpm-pre-decomp-check
 
-- [grpc/server_dispatch_internal.goose:1718](../../grpc/server_dispatch_internal.goose#L1718) (`next_mux_lpm_message`):
+- [grpc/server_dispatch_internal.goose:1733](../../grpc/server_dispatch_internal.goose#L1733) (`next_mux_lpm_message`):
   Checks the 5-byte LPM length against max_message_size and validates
   compression headers before waiting for the remaining bytes or decompressing.
 

@@ -37,15 +37,12 @@ ALLOWED_DEPS: dict[str, set[str]] = {
     "fingerprint": {"core", "rfc", "http", "http2"},
 }
 
-# Strict internal dependency DAG inside spar/ (1 file -> 1 system).
-# quill and effect form the one known mutual shared-bus pair at 3f1a8c0e
-# (effect.goose references QuillView; quill.goose references ProtoError).
-SPAR_SHARED_BUS_PAIR: frozenset[str] = frozenset({"quill", "effect"})
+# Strict internal dependency DAG inside spar/ (1 file -> 1 system, zero cycles).
 SPAR_INTERNAL_DEPS: dict[str, set[str]] = {
     "molt": set(),
     "nest": {"molt"},
     "airbrake": set(),
-    "quill": {"effect"},
+    "quill": set(),
     "effect": {"quill"},
     "h1": {"quill", "effect", "airbrake"},
     "hpack": {"quill", "effect"},
@@ -62,7 +59,6 @@ TOP_LAYER_ALLOWED_DEPS: dict[str, set[str]] = {
     "grpc": {"client", "core", "http", "http2", "json", "net", "rfc", "server", "tls", "wire"},
     "server": {
         "auth",
-        "client",
         "core",
         "http",
         "http2",
@@ -111,6 +107,33 @@ TLS_NET_ADAPTER_FILES: set[str] = {
 TLS_SANS_IO_ALLOWED: set[str] = {"core", "rfc", "os"}
 TLS_NET_ADAPTER_ALLOWED: set[str] = {"core", "rfc", "os", "net"}
 
+# Only this explicit transport adapter file inside wire/ may import net.
+WIRE_NET_ADAPTER_FILES: set[str] = {
+    "wire/h1_exchange.goose",
+}
+WIRE_SANS_IO_ALLOWED: set[str] = {"core", "rfc", "http", "http2", "http3"}
+WIRE_NET_ADAPTER_ALLOWED: set[str] = {"core", "rfc", "http", "http2", "http3", "net"}
+
+# Only these explicit engine adapter files inside grpc/ may import net, tls, client, or server.
+GRPC_ENGINE_ADAPTER_FILES: set[str] = {
+    "grpc/client.goose",
+    "grpc/server.goose",
+    "grpc/server_dispatch_internal.goose",
+}
+GRPC_PURE_ALLOWED: set[str] = {"core", "rfc", "http", "http2", "json", "wire"}
+GRPC_ENGINE_ADAPTER_ALLOWED: set[str] = {
+    "core",
+    "rfc",
+    "http",
+    "http2",
+    "json",
+    "wire",
+    "net",
+    "tls",
+    "client",
+    "server",
+}
+
 IMPORT_RE = re.compile(r"^\s*import\s+([a-zA-Z0-9_]+)(?:\.|\s*;)")
 SPAR_INTERNAL_IMPORT_RE = re.compile(r"^\s*import\s+(?:\.|spar\.)([a-zA-Z0-9_]+)(?:\.|\s*;)")
 
@@ -145,7 +168,7 @@ def _check_spar_internal_dag(root: Path) -> list[str]:
                     f"(allowed: {sorted(allowed)})"
                 )
 
-    # Reject every internal cycle except the documented 2-node shared bus pair (effect <-> quill).
+    # Reject every cycle in the spar internal DAG.
     color: dict[str, int] = {node: 0 for node in graph}
     stack: list[str] = []
 
@@ -157,10 +180,8 @@ def _check_spar_internal_dag(root: Path) -> list[str]:
                 continue
             if color[nxt] == 1:
                 idx = stack.index(nxt)
-                cycle_nodes = stack[idx:]
-                if set(cycle_nodes) != SPAR_SHARED_BUS_PAIR:
-                    cycle = " -> ".join([*cycle_nodes, nxt])
-                    violations.append(f"Cycle detected in spar internal DAG: {cycle}")
+                cycle = " -> ".join([*stack[idx:], nxt])
+                violations.append(f"Cycle detected in spar internal DAG: {cycle}")
             elif color[nxt] == 0:
                 dfs(nxt)
         stack.pop()
@@ -170,6 +191,38 @@ def _check_spar_internal_dag(root: Path) -> list[str]:
         if color[node] == 0:
             dfs(node)
 
+    return violations
+
+
+def _check_pkg_adapter_boundary(
+    root: Path,
+    pkg: str,
+    adapter_files: set[str],
+    pure_allowed: set[str],
+    adapter_allowed: set[str],
+    pure_role: str,
+    adapter_role: str,
+) -> list[str]:
+    violations: list[str] = []
+    pkg_dir = root / pkg
+    if not pkg_dir.is_dir():
+        return violations
+    for path in sorted(pkg_dir.rglob("*.goose")):
+        rel = path.relative_to(root).as_posix()
+        allowed = adapter_allowed if rel in adapter_files else pure_allowed
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            m = IMPORT_RE.match(line)
+            if not m:
+                continue
+            target = m.group(1)
+            if target in ("std", "crypto", pkg):
+                continue
+            if target not in allowed:
+                role = adapter_role if rel in adapter_files else pure_role
+                violations.append(
+                    f"{rel}:{lineno}: forbidden import '{target}' in {role} "
+                    f"(allowed: {sorted(allowed)})"
+                )
     return violations
 
 
@@ -221,24 +274,40 @@ def check_layer_dag() -> list[str]:
                         f"(allowed: {sorted(allowed)})"
                     )
 
-    # Enforce strict sans-IO boundary inside tls/
-    tls_dir = ROOT / "tls"
-    for path in sorted(tls_dir.rglob("*.goose")):
-        rel = path.relative_to(ROOT).as_posix()
-        allowed = TLS_NET_ADAPTER_ALLOWED if rel in TLS_NET_ADAPTER_FILES else TLS_SANS_IO_ALLOWED
-        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            m = IMPORT_RE.match(line)
-            if not m:
-                continue
-            target = m.group(1)
-            if target in ("std", "crypto", "tls"):
-                continue
-            if target not in allowed:
-                role = "tls-net-adapter" if rel in TLS_NET_ADAPTER_FILES else "tls-sans-io"
-                violations.append(
-                    f"{rel}:{lineno}: forbidden import '{target}' in {role} "
-                    f"(allowed: {sorted(allowed)})"
-                )
+    # Enforce strict sans-IO / adapter boundaries inside tls/, wire/, and grpc/.
+    violations.extend(
+        _check_pkg_adapter_boundary(
+            ROOT,
+            "tls",
+            TLS_NET_ADAPTER_FILES,
+            TLS_SANS_IO_ALLOWED,
+            TLS_NET_ADAPTER_ALLOWED,
+            "tls-sans-io",
+            "tls-net-adapter",
+        )
+    )
+    violations.extend(
+        _check_pkg_adapter_boundary(
+            ROOT,
+            "wire",
+            WIRE_NET_ADAPTER_FILES,
+            WIRE_SANS_IO_ALLOWED,
+            WIRE_NET_ADAPTER_ALLOWED,
+            "wire-sans-io",
+            "wire-net-adapter",
+        )
+    )
+    violations.extend(
+        _check_pkg_adapter_boundary(
+            ROOT,
+            "grpc",
+            GRPC_ENGINE_ADAPTER_FILES,
+            GRPC_PURE_ALLOWED,
+            GRPC_ENGINE_ADAPTER_ALLOWED,
+            "grpc-pure",
+            "grpc-engine-adapter",
+        )
+    )
 
     # Detect cycles across all checked packages (DFS)
     color: dict[str, int] = {node: 0 for node in graph}
@@ -276,12 +345,10 @@ def main() -> int:
         for v in violations:
             print(f"  - {v}", file=sys.stderr)
         return 1
-    pair = " <-> ".join(sorted(SPAR_SHARED_BUS_PAIR))
     print(
         f"[DAG PASSED] Strict acyclic layer DAG verified across {len(ALLOWED_DEPS)} packages, "
-        f"pure sans-IO TLS core, {len(SPAR_INTERNAL_DEPS)} spar/ internal module(s) "
-        f"(shared bus pair: {pair}), and {len(TOP_LAYER_ALLOWED_DEPS)} top-layer ratchet "
-        "package(s)."
+        f"pure sans-IO TLS/wire/grpc cores, {len(SPAR_INTERNAL_DEPS)} acyclic spar/ internal "
+        f"module(s), and {len(TOP_LAYER_ALLOWED_DEPS)} top-layer ratchet package(s)."
     )
     return 0
 

@@ -803,7 +803,7 @@ fn test_chunked_response_and_wire_parser(t: lit::T&) {
         http::append_header(trs, "X-Complete", "true");
 
         var encoded_wire: u8[>..] = [];
-        client::encode_chunked_payload(body_data[..], trs, 10, encoded_wire);
+        http::encode_chunked_payload(body_data[..], trs, 10, encoded_wire);
 
         var parsed_body: u8[>..] = [];
         var parsed_trs = http::HeaderMap { .. };

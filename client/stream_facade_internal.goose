@@ -44,49 +44,6 @@ namespace wire = wing_wire;
 
 // ---- Stream Internal Helpers -----------------------------------------------
 
-inline fn has_chunk_buf_space<B>(buf: const B&, needed: i64) -> bool {
-    return needed >= 0 && core::sub_sat_i64(buf.cap, buf.len) >= needed;
-}
-
-inline fn has_chunk_buf_space(_buf: const u8[>..]&, needed: i64) -> bool {
-    return needed >= 0;
-}
-
-inline fn count_chunk_hex_digits(len_val: i64) -> i64 {
-    if len_val <= 0 { return 1; }
-    return ((63 - clz(len_val as u64)) >> 2) + 1;
-}
-
-fn measure_chunked_payload_wire_len(
-    body:       const u8[:],
-    trailers:   const http::HeaderMap&,
-    chunk_size: i64,
-) -> i64 {
-    let step = if chunk_size > 0 { chunk_size } else { 4096 };
-    var total: i64 = 5;
-    let full_chunks = div_euclid(body.len, step);
-    let rem = body.len % step;
-    if full_chunks > 0 {
-        let full_frame_len = core::add_sat_i64(count_chunk_hex_digits(step), core::add_sat_i64(step, 4));
-        total = core::add_sat_i64(
-            total,
-            core::mul_sat_u64(full_chunks as u64, full_frame_len as u64) as i64,
-        );
-    }
-    if rem > 0 {
-        total = core::add_sat_i64(total, core::add_sat_i64(count_chunk_hex_digits(rem), core::add_sat_i64(rem, 4)));
-    }
-    for &e in trailers.entries {
-        let tname = http::entry_name(trailers, e);
-        let tval = http::entry_value(trailers, e);
-        if http::is_valid_header_name(tname) && http::is_valid_header_value(tval) &&
-            !rfc::is_disallowed_trailer_field(tname) {
-            total += tname.len + tval.len + 4;
-        }
-    }
-    return total;
-}
-
 fn append_trailer_item(trailers: http::HeaderMap&, name: const u8[:], val: const u8[:]) -> bool {
     guard trailers.entries.len < 16 else { return false; }
     return http::append_header(trailers, name, val);

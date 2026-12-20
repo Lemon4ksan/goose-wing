@@ -28,6 +28,7 @@ import .constants;
 import .framing;
 import .status;
 import .server;
+import .server_dispatch_internal;
 import .internal;
 
 namespace client = wing_client;

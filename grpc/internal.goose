@@ -10,7 +10,6 @@ import rfc.grpc;
 import http.headers;
 import http.request;
 import http.response;
-import net.transport;
 import .constants;
 import .framing;
 import .status;
@@ -20,7 +19,6 @@ import .client;
 namespace core = wing_core;
 namespace grpc = wing_grpc;
 namespace http = wing_http;
-namespace net = wing_net;
 namespace rfc = wing_rfc;
 
 // ---- Media Type & Framing Internal Helpers ------------------------------
@@ -456,21 +454,6 @@ inline fn append_pb_header_and_payload<B>(hdr: const u8[:], payload: const u8[:]
         return false;
     }
     return true;
-}
-
-// Sends all bytes in `buf` over `trans`, looping on partial writes and enforcing `deadline_ns` if > 0.
-fn send_transport_all(trans: net::Transport&, buf: const u8[:], deadline_ns: u64 = 0) -> bool {
-    var sent_total: i64 = 0;
-    for _ in buf.len {
-        guard sent_total >= 0 && sent_total < buf.len else { return true; }
-        if deadline_ns > 0 && core::as_nanos(core::monotonic_now()) > deadline_ns {
-            return false;
-        }
-        let sent = trans.send(buf[sent_total..]);
-        guard sent > 0 else { return false; }
-        sent_total += sent;
-    }
-    return sent_total >= buf.len;
 }
 
 fn decompress_grpc_payload<B>(

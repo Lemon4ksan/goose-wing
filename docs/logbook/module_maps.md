@@ -202,6 +202,21 @@ grpc/server_dispatch_internal.goose - gRPC / Connect / gRPC-Web Dispatch
 =========================================================================
 ```
 
+## http/contract.goose
+
+Source: [http/contract.goose:6](../../http/contract.goose#L6)
+
+```text
+=========================================================================
+Endpoint Contract Flow (shared across http, server, and client)
+
+  endpoint / query_endpoint / body_endpoint
+    -> EndpointSpec<Params, Query, ReqBody, ResBody>
+         +-> server/app.goose: handle_{empty,json,query}, {empty,query,json}_route
+         +-> client/contract.goose: build_contract_request, call_{endpoint,get,query,body}
+=========================================================================
+```
+
 ## http2/hpack.goose
 
 Source: [http2/hpack.goose:22](../../http2/hpack.goose#L22)

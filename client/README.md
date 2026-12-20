@@ -256,8 +256,8 @@ fn allow(limiter: RateLimiter&, now_mono: i64) -> bool
 Check RFC 8470 0-RTT safety (`client/replay_guard.goose`), stream live HTTP/1.1
 and HTTP/2 response bodies incrementally with `AbortSignal` cancellation
 (`client/stream.goose`, `client/response_stream.goose`), call typed JSON
-contracts (`client/contract.goose`), and serialize HAR 1.2 entries
-(`client/telemetry.goose`).
+contracts (`client/contract.goose`, using `http/contract.goose` spec types),
+and serialize HAR 1.2 entries (`client/telemetry.goose`).
 
 ```goose
 enum EarlyDataDecision { Allow, RejectMutating, RetryOn1Rtt }
@@ -267,7 +267,6 @@ struct ResponseStream { ... }
 struct ChunkWriter { ... }
 struct StreamProgress { bytes_processed: u64, total_bytes: i64, percent: f64, is_finished: bool }
 struct StreamReader { ... }
-struct EndpointSpec<Params, Query, ReqBody, ResBody> { method: u8[..16], path_template: u8[..256] }
 struct HarEntry { ... }
 
 fn evaluate_early_data_request(method: const u8[:], allow_mutating_override: bool = false) -> EarlyDataDecision
@@ -284,10 +283,7 @@ fn new_stream_reader(resp: const http::Response&) -> StreamReader
 fn read_chunk<B>(reader: StreamReader&, max_bytes: i64, out: B&) -> StreamReadStatus, bool
 fn read_all<B>(reader: StreamReader&, out: B&) -> u64
 fn stream_progress(reader: const StreamReader&) -> StreamProgress
-fn endpoint<ResBody>(path: const u8[:], method: const u8[:] = "GET") -> EndpointSpec<EmptyPart, EmptyPart, EmptyPart, ResBody>
-fn query_endpoint<Query, ResBody>(path: const u8[:], method: const u8[:] = "GET") -> EndpointSpec<EmptyPart, Query, EmptyPart, ResBody>
-fn body_endpoint<ReqBody, ResBody>(path: const u8[:], method: const u8[:] = "POST") -> EndpointSpec<EmptyPart, EmptyPart, ReqBody, ResBody>
-fn call_endpoint<Params, Query, ReqBody, ResBody>(c: Client&, spec: const EndpointSpec<Params, Query, ReqBody, ResBody>&, base_url: const u8[:], params: const Params&, query_dto: const Query&, body_dto: const ReqBody&) -> ResBody, http::Response, http::Error
+fn call_endpoint<Params, Query, ReqBody, ResBody>(c: Client&, spec: const http::EndpointSpec<Params, Query, ReqBody, ResBody>&, base_url: const u8[:], params: const Params&, query_dto: const Query&, body_dto: const ReqBody&) -> ResBody, http::Response, http::Error
 fn serialize_har_entry_json<B>(entry: const HarEntry&, out: B&)
 ```
 

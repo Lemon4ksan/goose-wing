@@ -1056,7 +1056,7 @@ fn test_f021_chunked_disallowed_trailers() {
     http::set_header(trailers, "Transfer-Encoding", "chunked");
 
     var wire_out: u8[>..] = [];
-    client::encode_chunked_payload("hello", trailers, 4096, wire_out);
+    http::encode_chunked_payload("hello", trailers, 4096, wire_out);
     let wire_str = wire_out[..];
 
     assert(find(wire_str, "X-Checksum: abcdef") >= 0);
@@ -1292,9 +1292,9 @@ fn test_long_fragment() {
 }
 
 fn test_ws_subprotocol() {
-    assert(client::header_has_token("chat, binary", "chat"));
-    assert(client::header_has_token("chat, binary", "binary"));
-    assert(!client::header_has_token("chat, binary", "admin"));
+    assert(http::header_has_token("chat, binary", "chat"));
+    assert(http::header_has_token("chat, binary", "binary"));
+    assert(!http::header_has_token("chat, binary", "admin"));
     print("CHECK_WS_SUBPROTOCOL: OK");
 }
 
@@ -1576,11 +1576,11 @@ fn test_sse_content_type_validation() {
 }
 
 fn test_ws_header_tokens() {
-    assert(client::header_has_token("websocket, upgrade", "websocket"));
-    assert(client::header_has_token("keep-alive, upgrade", "upgrade"));
-    assert(client::header_has_token("Upgrade", "upgrade"));
-    assert(!client::header_has_token("non-upgrade", "upgrade"));
-    assert(!client::header_has_token("websocket-stream", "websocket"));
+    assert(http::header_has_token("websocket, upgrade", "websocket"));
+    assert(http::header_has_token("keep-alive, upgrade", "upgrade"));
+    assert(http::header_has_token("Upgrade", "upgrade"));
+    assert(!http::header_has_token("non-upgrade", "upgrade"));
+    assert(!http::header_has_token("websocket-stream", "websocket"));
     print("CHECK_WS_TOKENS: OK");
 }
 

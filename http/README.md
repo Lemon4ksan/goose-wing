@@ -382,3 +382,20 @@ distributed tracing:
 | `http/targeted_cache.goose` | RFC 9213 | Evaluates `<target>-Cache-Control` and `CDN-Cache-Control` headers with precedence over `Cache-Control`. |
 | `http/status_diagnostics.goose` | RFC 9211 / RFC 9209 | Parses and formats up to 8 `Cache-Status` (`CacheStatusEntry[..8]`) and `Proxy-Status` (`ProxyStatusEntry[..8]`) intermediary diagnostic entries. |
 | `http/trace.goose` | W3C Trace Context | Validates and formats 55-byte `traceparent` headers and up to 32 `tracestate` vendor pairs (`TracestateMember[..32]`). |
+
+### Endpoint Contracts (`contract.goose`)
+
+```goose
+struct EmptyPart {}
+struct EndpointSpec<Params, Query, ReqBody, ResBody> { method: u8[..16], path_template: u8[..256] }
+
+fn endpoint<ResBody>(path: const u8[:], method: const u8[:] = "GET") -> EndpointSpec<EmptyPart, EmptyPart, EmptyPart, ResBody>
+fn query_endpoint<Query, ResBody>(path: const u8[:], method: const u8[:] = "GET") -> EndpointSpec<EmptyPart, Query, EmptyPart, ResBody>
+fn body_endpoint<ReqBody, ResBody>(path: const u8[:], method: const u8[:] = "POST") -> EndpointSpec<EmptyPart, EmptyPart, ReqBody, ResBody>
+```
+
+Shared transport-free endpoint specifications consumed by `server/app.goose` and
+`client/contract.goose`. `header_has_token` (`headers.goose`) and
+`encode_chunk`, `encode_chunk_end`, `encode_chunk_trailer`, and
+`encode_chunked_payload` (`headers/chunked.goose`) also live in `wing_http` so
+`wire/` and `server/` have zero dependency on `client/`.

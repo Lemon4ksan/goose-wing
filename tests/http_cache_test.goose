@@ -1722,9 +1722,9 @@ fn test_response_signatures(t: lit::T&) {
 fn test_chunked_framing_codec(t: lit::T&) {
     t.run("Encode Chunks, Trailers & Terminal 0-Chunk") { sub =>
         var wire: u8[>..] = [];
-        client::encode_chunk("Hello ", wire);
-        client::encode_chunk("World!", wire);
-        client::encode_chunk_end(wire);
+        http::encode_chunk("Hello ", wire);
+        http::encode_chunk("World!", wire);
+        http::encode_chunk_end(wire);
 
         // Expected wire format:
         // "6\r\nHello \r\n6\r\nWorld!\r\n0\r\n\r\n"

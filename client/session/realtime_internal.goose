@@ -323,13 +323,13 @@ fn validate_ws_101_response(
         );
     }
     let upg = http::header(resp, "Upgrade");
-    guard client::header_has_token(upg, "websocket") else {
+    guard http::header_has_token(upg, "websocket") else {
         return http::make_error(
             rfc::STATUS_BAD_REQUEST, "websocket_handshake", "missing or invalid Upgrade header in server response",
         );
     }
     let conn = http::header(resp, "Connection");
-    guard client::header_has_token(conn, "upgrade") else {
+    guard http::header_has_token(conn, "upgrade") else {
         return http::make_error(
             rfc::STATUS_BAD_REQUEST, "websocket_handshake", "missing Connection: Upgrade header in server response",
         );
