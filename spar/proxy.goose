@@ -7,6 +7,11 @@
 // State diagram:
 //   Idle --(H2 Headers sid)--> Active(sid) --(req+resp end_stream)--> Idle (pop queue[0])
 //   Active(sid) --(H2 StreamReset sid)--> Idle (h1_reset + upstream_reset = true)
+// Usage:
+//   var p = ProxyBridge { .. }; proxy_reset(p);
+//   let rc = proxy_step_client(p, c2p, false, c_used, out[..], now_ns);
+//   let ru = proxy_step_upstream(p, s2p, false, s_used, out[..], now_ns);
+//
 // Non-goals: pipelined H1 upstream requests, header value rewriting, TLS, socket I/O.
 //
 // ============================================================================

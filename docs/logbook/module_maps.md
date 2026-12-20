@@ -100,6 +100,12 @@ Invariant(molt-quarantine):
   * `ops_mask` packs mutually exclusive backend flags (RIO rx_inflight / io_uring
     rx_armed share bit 0) plus NOTIF, PBUF, ACCEPT, POLL, CONNECT, and TLS into 1 byte.
 
+Usage:
+  var m = core::MoltSlot { .. };
+  let gen, ok = core::molt_arm(m);
+  let _ = core::molt_begin_op(m); let _ = core::molt_begin_drain(m);
+  let _ = core::molt_finish_op(m); let _ = core::molt_reclaim(m);
+
 Non-goals: slot storage, locks, destructors, global counters, crypto imports.
 ============================================================================
 ```
@@ -127,6 +133,12 @@ Invariant(nest-aba-safety):
   * Reclaim runs `molt_reclaim` (advancing `slot.molt.generation`) and rejects
     slots whose `next_idx != -1`, then runs `F(&slot.value)` or `default<T>()`
     before pushing onto `free_head`.
+
+Usage:
+  var slots = [core::NestSlot<i64> { .. }; 16];
+  var fs = core::NestFreeState { .. };
+  let h, ok = core::nest_acquire(slots[..], fs, 42);
+  let _ = core::nest_begin_drain(slots[..], h); let _ = core::nest_reclaim(slots[..], fs, h);
 
 Non-goals: locking, crypto imports, global `root struct` instances.
 ============================================================================
@@ -457,13 +469,18 @@ Frame header layout (RFC 9113 Section 4.1, 9 bytes big-endian):
   |    Length (24)   | Type | Flags | R | Stream Identifier(31) |
   +------------------+------+-------+---+-----------------------+
 
+Usage:
+  var h2 = H2Conn { role: Role.Server, .. };
+  var consumed: i64 = 0;
+  let eff = h2_step(h2, Input.Bytes { data: wire, eof: false }, consumed, out[..], now_ns);
+
 Non-goals: server push, RFC 7540 priorities, TLS, socket I/O.
 ============================================================================
 ```
 
 ## spar/proxy.goose
 
-Source: [spar/proxy.goose:12](../../spar/proxy.goose#L12)
+Source: [spar/proxy.goose:17](../../spar/proxy.goose#L17)
 
 ```text
 ============================================================================
@@ -487,7 +504,7 @@ Zero-Copy QuillView Bridge (single call frame, zero header byte buffering)
 
 ## spar/quill.goose
 
-Source: [spar/quill.goose:7](../../spar/quill.goose#L7)
+Source: [spar/quill.goose:12](../../spar/quill.goose#L12)
 
 ```text
 ============================================================================
@@ -509,7 +526,7 @@ Quill Zero-Copy Offset Layout
 
 ## spar/tunnel.goose
 
-Source: [spar/tunnel.goose:9](../../spar/tunnel.goose#L9)
+Source: [spar/tunnel.goose:12](../../spar/tunnel.goose#L12)
 
 ```text
 ============================================================================

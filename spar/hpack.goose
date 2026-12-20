@@ -11,6 +11,10 @@
 //   entries[128]: FIFO ring [head .. (head + count - 1) & 127], index 62 = newest
 //   arena[4096]:  [hole | oldest ... newest | free space at write_pos .. 4096]
 //
+// Usage:
+//   let err = hpack_decode_block(dt, src, q, scratch, H2_MAX_HEADER_LIST_SIZE, kind);
+//   let n, enc_err = hpack_encode_block(dt, view, Role.Client, out[..]);
+//
 // Non-goals: direct-mapped hash index, dynamic resizing past 4096 B, QPACK (RFC 9204).
 namespace wing_spar;
 

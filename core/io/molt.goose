@@ -19,6 +19,12 @@
 //   * `ops_mask` packs mutually exclusive backend flags (RIO rx_inflight / io_uring
 //     rx_armed share bit 0) plus NOTIF, PBUF, ACCEPT, POLL, CONNECT, and TLS into 1 byte.
 //
+// Usage:
+//   var m = core::MoltSlot { .. };
+//   let gen, ok = core::molt_arm(m);
+//   let _ = core::molt_begin_op(m); let _ = core::molt_begin_drain(m);
+//   let _ = core::molt_finish_op(m); let _ = core::molt_reclaim(m);
+//
 // Non-goals: slot storage, locks, destructors, global counters, crypto imports.
 // ============================================================================
 namespace wing_core;

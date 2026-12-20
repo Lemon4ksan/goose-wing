@@ -15,6 +15,11 @@
 //   | empty_streak        | Consecutive empty non-FIN DATA frames (CVE-2019-9518)            |
 //   +---------------------+------------------------------------------------------------------+
 //
+// Usage:
+//   var ab = core::Airbrake { .. };
+//   let dl = core::airbrake_arm_header(ab, now_ns, pol.header_timeout_ns);
+//   guard core::airbrake_check_rst(ab, pol, now_ns) else { return close_enhance_your_calm(); }
+//
 // Non-goals: global rate tables, heap/data-stack buffers, socket I/O, OS clocks.
 namespace wing_core;
 

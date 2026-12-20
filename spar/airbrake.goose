@@ -17,6 +17,10 @@
 //   tiny_data_rule    = 512/s   (burst 2047 -> 2048; unpadded non-FIN len < 16 B)
 //   prio_update_rule  = 32/s    (burst 127 -> 128; RFC 9218 / PRIORITY flood)
 //
+// Usage:
+//   var ab = core::Airbrake { .. };
+//   guard core::airbrake_check_ping(ab, SPAR_AIRBRAKE_POLICY, now_ns) else { return fail(); }
+//
 // Non-goals: global rate tables, cross-connection shaping, heap/data-stack buffers.
 namespace wing_spar;
 

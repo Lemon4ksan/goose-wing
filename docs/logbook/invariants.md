@@ -5,23 +5,23 @@ Do not edit manually.
 
 ## Determinism
 
-- [spar/tunnel.goose:70](../../spar/tunnel.goose#L70) (`Tunnel`):
+- [spar/tunnel.goose:73](../../spar/tunnel.goose#L73) (`Tunnel`):
   all randomness derives from `rng` (WyRand) and all timing derives from
   `now_ns`; zero globals or OS clocks are touched.
 
 ## GCRA Burst
 
-- [core/time/gcra.goose:24](../../core/time/gcra.goose#L24) (`GcraRule`):
+- [core/time/gcra.goose:29](../../core/time/gcra.goose#L29) (`GcraRule`):
   max_cells = max_burst + 1, so set max_burst = N - 1 to allow exactly N
   instantaneous events (e.g. rate = 100, burst = 99 permits 100, then paces 1
   per 10 ms).
-- [spar/airbrake.goose:41](../../spar/airbrake.goose#L41) (`SPAR_AIRBRAKE_POLICY`):
+- [spar/airbrake.goose:45](../../spar/airbrake.goose#L45) (`SPAR_AIRBRAKE_POLICY`):
   literals precompute `new_gcra_rule(rate, burst)` so `SPAR_AIRBRAKE_POLICY`
   stays pure compile-time const without calling extern `mulhi_u64` during init.
 
 ## HPACK Dynamic Table
 
-- [spar/hpack.goose:57](../../spar/hpack.goose#L57) (`HpackDynTable`):
+- [spar/hpack.goose:61](../../spar/hpack.goose#L61) (`HpackDynTable`):
   count <= 128, head < 128, write_pos <= 4096, used_bytes <= current_max <=
   max_allowed <= 4096; count == 0 implies head, write_pos, and used_bytes are
   all 0. size_upd_pend implies min_pending <= max_allowed <= 4096.
@@ -36,41 +36,41 @@ Do not edit manually.
   Slices inside `HttpEvent` (`head`, `chunk`, `trailers`) borrow `input.data` or
   codec-internal `quill.entries`/`scratch` and expire on the next `step()` call
   on that codec; consume or transcode immediately.
-- [spar/h1.goose:63](../../spar/h1.goose#L63) (`H1Conn`):
+- [spar/h1.goose:68](../../spar/h1.goose#L68) (`H1Conn`):
   Delivered QuillView slices borrow caller input.data and s.quill.entries; both
   expire on the next h1_step() call on the same H1Conn.
-- [spar/h2.goose:126](../../spar/h2.goose#L126) (`H2Conn`):
+- [spar/h2.goose:131](../../spar/h2.goose#L131) (`H2Conn`):
   `H2Conn` owns fixed-size stream slots, HPACK tables, `hdr_accum`, `quill`, and
   `scratch`. Delivered `QuillView` slices expire on the next `h2_step()` call on
   this connection.
-- [spar/proxy.goose:63](../../spar/proxy.goose#L63) (`ProxyBridge`):
+- [spar/proxy.goose:68](../../spar/proxy.goose#L68) (`ProxyBridge`):
   `ProxyBridge` owns `h2` (Server), `h1` (Client), and the FIFO stream-ID queue.
   Delivered `QuillView` slices never escape the step call.
-- [spar/quill.goose:141](../../spar/quill.goose#L141) (`QuillView`):
+- [spar/quill.goose:146](../../spar/quill.goose#L146) (`QuillView`):
   wire, scratch, and entries slices borrow caller/codec storage and remain valid
   only until the next step() call or quill_reset() on that codec.
 
 ## No Window Edge
 
-- [core/time/airbrake.goose:39](../../core/time/airbrake.goose#L39) (`Airbrake`):
+- [core/time/airbrake.goose:44](../../core/time/airbrake.goose#L44) (`Airbrake`):
   All flood checks use continuous GCRA TATs rather than tumbling counters,
   preventing 2x burst spikes across second boundaries.
 
 ## RFC 7541 Section 4.4
 
-- [spar/hpack.goose:212](../../spar/hpack.goose#L212):
+- [spar/hpack.goose:216](../../spar/hpack.goose#L216):
   An entry larger than current_max empties the table instead of failing, keeping
   encoder and decoder indices aligned.
 
 ## RFC 7541 Section 4.4 / 6.2.1
 
-- [spar/hpack.goose:941](../../spar/hpack.goose#L941):
+- [spar/hpack.goose:945](../../spar/hpack.goose#L945):
   Insert right after emitting 01xxxxxx so later fields in the same block resolve
   shifted or evicted dynamic table indices identically.
 
 ## RFC 9113 Section 6.9.1
 
-- [spar/h2.goose:652](../../spar/h2.goose#L652):
+- [spar/h2.goose:657](../../spar/h2.goose#L657):
   Flow control counts full DATA payload incl. padding.
 
 ## async-conn-close-gate
@@ -373,13 +373,13 @@ Do not edit manually.
 
 ## molt-non-zero-gen-u16
 
-- [core/io/molt.goose:69](../../core/io/molt.goose#L69) (`molt_next_gen_u16`):
+- [core/io/molt.goose:75](../../core/io/molt.goose#L75) (`molt_next_gen_u16`):
   Wraps 65535 -> 1 so 0 never identifies a live slot or late kernel completion
   across SoA link tables and parked wake tokens.
 
 ## nest-arena-local
 
-- [core/io/nest.goose:60](../../core/io/nest.goose#L60) (`NestArena`):
+- [core/io/nest.goose:66](../../core/io/nest.goose#L66) (`NestArena`):
   Caller-owned local container only; never place a `root struct` in globals
   because `thread_fn` forbids copying root structs across threads.
 

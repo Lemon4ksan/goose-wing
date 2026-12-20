@@ -10,6 +10,11 @@
 //   if now_ns >= t_allow -> ALLOW (tat_ns = tat_new)
 //   else                 -> DENY  (retry_after_ns = t_allow - now_ns; heal clamped tat)
 //
+// Usage:
+//   let rule = core::new_gcra_rule(100, 99); // 100/s sustained, 100 instantaneous burst
+//   var tat: u64 = 0;
+//   let ok = core::gcra_allow(rule, tat, now_ns, 1);
+//
 // Non-goals: global key tables, heap/data-stack buffers, OS clocks.
 namespace wing_core;
 

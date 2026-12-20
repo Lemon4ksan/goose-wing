@@ -2,6 +2,11 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Module map: wire / HPACK -> lookup_known_header -> quill_push_validated -> Quill -> QuillView
+// Usage:
+//   quill_reset(q, scratch);
+//   let err = quill_push_validated(q, entry, name, val, false);
+//   let view = quill_view(q, wire, scratch[..]);
+//
 // Non-goals: dynamic allocation, header value rewriting, multi-frame accumulation.
 //
 // ============================================================================

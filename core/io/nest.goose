@@ -20,6 +20,12 @@
 //     slots whose `next_idx != -1`, then runs `F(&slot.value)` or `default<T>()`
 //     before pushing onto `free_head`.
 //
+// Usage:
+//   var slots = [core::NestSlot<i64> { .. }; 16];
+//   var fs = core::NestFreeState { .. };
+//   let h, ok = core::nest_acquire(slots[..], fs, 42);
+//   let _ = core::nest_begin_drain(slots[..], h); let _ = core::nest_reclaim(slots[..], fs, h);
+//
 // Non-goals: locking, crypto imports, global `root struct` instances.
 // ============================================================================
 namespace wing_core;

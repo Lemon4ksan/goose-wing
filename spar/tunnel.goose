@@ -4,6 +4,9 @@
 // Module map:
 //   H2Conn(Client) -> c2p/p2c -> ProxyBridge(Quill) -> p2s/s2p -> H1Conn(Server)
 //   ChaosConfig + core::WyRand + virtual now_ns -> ordered TunnelPipe[4]
+// Usage:
+//   let ok = run_spar_dst_suite(0x5A17C0FFEE123456);
+//
 // Non-goals: real sockets, threads, packet reordering (TCP preserves byte order).
 //
 // ============================================================================

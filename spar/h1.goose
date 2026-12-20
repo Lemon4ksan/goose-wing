@@ -22,6 +22,11 @@
 //   Outbound (orthogonal tx_chunked / tx_body_rem):
 //     SendHead -> optional auto Host + CL/TE framing -> SendData (raw or chunked) -> 0\r\n\r\n
 // ============================================================================
+// Usage:
+//   var h1 = H1Conn { role: Role.Server, .. };
+//   var consumed: i64 = 0;
+//   let eff = h1_step(h1, Input.Bytes { data: wire, eof: false }, consumed, out[..], now_ns);
+//
 // Non-goals: pipelined response buffering, HTTP/1.1 Upgrade tunnels, Expect: 100-continue.
 namespace wing_spar;
 

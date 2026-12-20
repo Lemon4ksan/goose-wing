@@ -18,6 +18,11 @@
 //   |    Length (24)   | Type | Flags | R | Stream Identifier(31) |
 //   +------------------+------+-------+---+-----------------------+
 //
+// Usage:
+//   var h2 = H2Conn { role: Role.Server, .. };
+//   var consumed: i64 = 0;
+//   let eff = h2_step(h2, Input.Bytes { data: wire, eof: false }, consumed, out[..], now_ns);
+//
 // Non-goals: server push, RFC 7540 priorities, TLS, socket I/O.
 // ============================================================================
 namespace wing_spar;
