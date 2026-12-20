@@ -508,7 +508,13 @@ private theorem cbrtStep_spec (val : UInt64) (s : Int64 × Int64 × Int64)
         .ok (if m * m * m ≤ val then ForInStep.yield (mid + 1, high, mid)
              else ForInStep.yield (low, mid - 1, ans)) := by
       rw [hdiv2.1]
-      simp only [bind, Except.bind, pure, Except.pure, hdivM, hfit_div, decide_true, Bool.true_and]
+      change (Hiss.div 0xFFFFFFFFFFFFFFFF m >>= fun a =>
+        if (m * m <= a) && (m * m * m <= val) then
+          pure (ForInStep.yield (mid + 1, high, mid))
+        else
+          pure (ForInStep.yield (low, mid - 1, ans))) = _
+      rw [hdivM]
+      simp only [bind, Except.bind, pure, Except.pure, hfit_div, decide_true, Bool.true_and]
       by_cases hcv : m * m * m ≤ val
       · simp only [hcv, decide_true, ↓reduceIte]
       · simp only [hcv, decide_false, Bool.false_eq_true, ↓reduceIte]
@@ -578,13 +584,19 @@ private theorem res_forIn_loop_ind {β : Type} (init : β)
         (Std.Do.SPred.pure (inv init))
         (Std.Do.PostCond.noThrow fun b => Std.Do.SPred.pure (post b)) := by
     apply Std.Do.Spec.forIn_loop (m := Res) (ps := ps) lvar linv
-    intro b hbi
-    obtain ⟨r, hr, hmatch⟩ := hstep b hbi
-    rw [hr]
-    dsimp only [linv, Std.Do.WhileInvariant, Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp]
+    intro b mb
+    rw [Std.Do.Triple.iff]
+    rintro ⟨hmb, hinv⟩
+    obtain ⟨r, hfr, hmatch⟩ := hstep b hinv
+    rw [hfr]
+    dsimp only [linv, lvar, Std.Do.WhileInvariant, Std.Do.WhileVariant,
+      Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp]
     cases r with
-    | yield s' => exact hmatch
-    | done s' => exact hmatch
+    | yield s' =>
+        have hmb' : meas b = mb := by simpa [lvar] using hmb
+        exact ⟨meas s', rfl, by omega, hmatch.1⟩
+    | done s' =>
+        exact hmatch
   rw [Std.Do.Triple.iff] at htrip
   have hres := htrip hinit
   cases hrun : Lean.Loop.forIn (m := Res) Lean.Loop.mk init f with
@@ -620,7 +632,7 @@ theorem int_cbrt_exact (val : UInt64) :
       · exact hhi0
     obtain ⟨out, hout, hpost⟩ :=
       res_forIn_loop_ind init (cbrtStep val)
-        (cbrtInv val) (cbrtPost val) cbrtMeas hinit (cbrtStep_spec val)
+        (cbrtInv val) (cbrtPost val) cbrtMeas hinit (fun s hs => cbrtStep_spec val s hs)
     obtain ⟨hans1, hansM, hcube_lo, hcube_hi⟩ := hpost
     dsimp only at hans1 hansM hcube_lo hcube_hi
     have hans_n : (Hiss.cast out.2.2 : UInt64).toNat = out.2.2.toInt.toNat :=
