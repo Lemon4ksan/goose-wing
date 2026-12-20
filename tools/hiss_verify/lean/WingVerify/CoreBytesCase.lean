@@ -909,4 +909,230 @@ theorem to_lower_ascii_prefix_preserved (src out : Array UInt8) (i : Nat) (hi : 
   rw [to_lower_ascii_eq_append_map]
   exact Array.getElem?_append_left hi
 
+theorem is_ascii_alpha_spec (b : UInt8) :
+    is_ascii_alpha b = true ↔ (97 ≤ b.toNat ∧ b.toNat ≤ 122) ∨ (65 ≤ b.toNat ∧ b.toNat ≤ 90) := by
+  unfold is_ascii_alpha; dsimp only [Id.run, pure, Pure.pure]
+  simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, ge_iff_le, UInt8.le_iff_toNat_le]
+  exact Iff.rfl
+
+theorem is_ascii_alpha_implies_tchar (b : UInt8) (h : is_ascii_alpha b = true) :
+    is_tchar b = .ok true := by
+  rw [is_tchar_spec]
+  have hp := u8_forall_fin (fun x => !is_ascii_alpha x || rfc9110_tchar x) (by decide) b
+  simp only [h, Bool.not_true, Bool.false_or] at hp
+  rw [hp]
+
+theorem is_ascii_hexdigit_spec (b : UInt8) :
+    is_ascii_hexdigit b = true ↔
+      (48 ≤ b.toNat ∧ b.toNat ≤ 57) ∨
+      (97 ≤ b.toNat ∧ b.toNat ≤ 102) ∨
+      (65 ≤ b.toNat ∧ b.toNat ≤ 70) := by
+  unfold is_ascii_hexdigit; dsimp only [Id.run, pure, Pure.pure]
+  simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, ge_iff_le, UInt8.le_iff_toNat_le]
+  exact or_assoc
+
+theorem is_ascii_hexdigit_implies_alphanumeric (b : UInt8) (h : is_ascii_hexdigit b = true) :
+    is_ascii_alphanumeric b = true := by
+  have hp := u8_forall_fin (fun x => !is_ascii_hexdigit x || is_ascii_alphanumeric x) (by decide) b
+  simp only [h, Bool.not_true, Bool.false_or] at hp
+  exact hp
+
+theorem is_ascii_printable_spec (b : UInt8) :
+    is_ascii_printable b = true ↔ 0x20 ≤ b.toNat ∧ b.toNat ≤ 0x7E := by
+  unfold is_ascii_printable; dsimp only [Id.run, pure, Pure.pure]
+  simp only [Bool.and_eq_true, decide_eq_true_eq, ge_iff_le, UInt8.le_iff_toNat_le]
+  exact Iff.rfl
+
+theorem is_ascii_printable_rejects_ctl_del (b : UInt8)
+    (h : b.toNat < 0x20 ∨ b.toNat = 0x7F ∨ b.toNat ≥ 0x80) :
+    is_ascii_printable b = false := by
+  cases hp : is_ascii_printable b
+  · rfl
+  · have hb := (is_ascii_printable_spec b).mp hp
+    omega
+
+private theorem int_bmod_64_self (x : Int) (h1 : -(2 ^ 63 : Int) ≤ x) (h2 : x < (2 ^ 63 : Int)) :
+    Int.bmod x (2 ^ 64 : Nat) = x := by
+  have hp : ((2 ^ 64 : Nat) : Int) = 18446744073709551616 := rfl
+  have hh : (2 ^ 63 : Int) = 9223372036854775808 := rfl
+  unfold Int.bmod; dsimp only; rw [hp]
+  by_cases hn : x < 0
+  · have hm : x % 18446744073709551616 = x + 18446744073709551616 := by
+      rw [← Int.add_emod_right x 18446744073709551616, Int.emod_eq_of_lt (by omega) (by omega)]
+    rw [hm, ite_eq_right (by omega)]; omega
+  · rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+
+private theorem len_eq_iff_size_eq (a b : Array UInt8)
+    (ha : a.size < 2 ^ 63) (hb : b.size < 2 ^ 63) :
+    (Hiss.len a == Hiss.len b) = true ↔ a.size = b.size := by
+  rw [beq_iff_eq]
+  constructor
+  · intro heq
+    have ht := congrArg Int64.toInt heq
+    change (Int64.ofNat a.size).toInt = (Int64.ofNat b.size).toInt at ht
+    rw [int64_toInt_ofNat_lt ha, int64_toInt_ofNat_lt hb] at ht
+    omega
+  · intro heq; rw [Hiss.len, Hiss.len, heq]
+
+theorem eq_ascii_fold_len_mismatch (str_a str_b : Array UInt8)
+    (ha : str_a.size < 2 ^ 63) (hb : str_b.size < 2 ^ 63) (hne : str_a.size ≠ str_b.size) :
+    eq_ascii_fold str_a str_b = .ok false := by
+  unfold eq_ascii_fold
+  have hf : (Hiss.len str_a == Hiss.len str_b) = false :=
+    Bool.eq_false_iff.mpr (fun h => hne ((len_eq_iff_size_eq str_a str_b ha hb).mp h))
+  simp only [hf, Bool.not_false, ↓reduceIte, pure, Except.pure]
+
+theorem eq_ascii_fold_refl (s : Array UInt8) : eq_ascii_fold s s = .ok true := by
+  unfold eq_ascii_fold
+  simp only [beq_self_eq_true, Bool.not_true, Bool.false_eq_true, Bool.or_true, ↓reduceIte,
+    pure, Except.pure]
+
+theorem starts_with_fold_too_short (s pfx : Array UInt8)
+    (hs : s.size < 2 ^ 63) (hp : pfx.size < 2 ^ 63) (hlt : s.size < pfx.size) :
+    starts_with_fold s pfx = .ok false := by
+  unfold starts_with_fold
+  have hnot : ¬(Hiss.len s >= Hiss.len pfx) := by
+    intro hge
+    have ht := Int64.le_iff_toInt_le.mp hge
+    change (Int64.ofNat pfx.size).toInt ≤ (Int64.ofNat s.size).toInt at ht
+    rw [int64_toInt_ofNat_lt hp, int64_toInt_ofNat_lt hs] at ht
+    omega
+  simp only [show decide (Hiss.len s >= Hiss.len pfx) = false from decide_eq_false hnot,
+    Bool.not_false, ↓reduceIte, pure, Except.pure]
+
+theorem starts_with_fold_eq_slice (s pfx : Array UInt8)
+    (hs : s.size < 2 ^ 63) (hp : pfx.size < 2 ^ 63) (hle : pfx.size ≤ s.size) :
+    starts_with_fold s pfx = eq_ascii_fold (s.extract 0 pfx.size) pfx := by
+  unfold starts_with_fold
+  have hge : Hiss.len s >= Hiss.len pfx :=
+    Int64.le_iff_toInt_le.mpr (by
+      change (Int64.ofNat pfx.size).toInt ≤ (Int64.ofNat s.size).toInt
+      rw [int64_toInt_ofNat_lt hp, int64_toInt_ofNat_lt hs]; omega)
+  have hsl : Hiss.slice s 0 (Hiss.len pfx) = .ok (s.extract 0 pfx.size) := by
+    have hpt : (Hiss.len pfx).toInt = (pfx.size : Int) := int64_toInt_ofNat_lt hp
+    rw [slice_of_bounds s 0 (Hiss.len pfx) (by decide)
+      (by change (0 : Int) ≤ (Hiss.len pfx).toInt; omega)
+      (by change (Hiss.len pfx).toInt.toNat ≤ s.size; omega)]
+    simp [hpt]
+  simp only [hge, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hsl,
+    bind, Except.bind, pure, Except.pure]
+  cases eq_ascii_fold (s.extract 0 pfx.size) pfx <;> rfl
+
+theorem starts_with_fold_self (s : Array UInt8) (hs : s.size < 2 ^ 63) :
+    starts_with_fold s s = .ok true := by
+  rw [starts_with_fold_eq_slice s s hs hs (Nat.le_refl _)]
+  have he : s.extract 0 s.size = s := by apply Array.ext'; simp
+  rw [he, eq_ascii_fold_refl]
+
+theorem starts_with_fold_empty (s : Array UInt8) (hs : s.size < 2 ^ 63) :
+    starts_with_fold s #[] = .ok true := by
+  rw [starts_with_fold_eq_slice s #[] hs (by omega) (Nat.zero_le _)]
+  have he : s.extract 0 0 = #[] := by apply Array.ext'; simp
+  rw [he, eq_ascii_fold_refl]
+
+theorem ends_with_fold_too_short (s sfx : Array UInt8)
+    (hs : s.size < 2 ^ 63) (hf : sfx.size < 2 ^ 63) (hlt : s.size < sfx.size) :
+    ends_with_fold s sfx = .ok false := by
+  unfold ends_with_fold
+  have hnot : ¬(Hiss.len s >= Hiss.len sfx) := by
+    intro hge
+    have ht := Int64.le_iff_toInt_le.mp hge
+    change (Int64.ofNat sfx.size).toInt ≤ (Int64.ofNat s.size).toInt at ht
+    rw [int64_toInt_ofNat_lt hf, int64_toInt_ofNat_lt hs] at ht
+    omega
+  simp only [show decide (Hiss.len s >= Hiss.len sfx) = false from decide_eq_false hnot,
+    Bool.not_false, ↓reduceIte, pure, Except.pure]
+
+theorem ends_with_fold_eq_slice (s sfx : Array UInt8)
+    (hs : s.size < 2 ^ 63) (hf : sfx.size < 2 ^ 63) (hle : sfx.size ≤ s.size) :
+    ends_with_fold s sfx = eq_ascii_fold (s.extract (s.size - sfx.size) s.size) sfx := by
+  unfold ends_with_fold
+  have hst : (Hiss.len s).toInt = (s.size : Int) := int64_toInt_ofNat_lt hs
+  have hft : (Hiss.len sfx).toInt = (sfx.size : Int) := int64_toInt_ofNat_lt hf
+  have hge : Hiss.len s >= Hiss.len sfx := Int64.le_iff_toInt_le.mpr (by omega)
+  have hdiff : (Hiss.len s - Hiss.len sfx).toInt = (s.size : Int) - (sfx.size : Int) := by
+    rw [Int64.toInt_sub, hst, hft, int_bmod_64_self _ (by omega) (by omega)]
+  have hg1 : Hiss.len s - Hiss.len sfx >= 0 :=
+    Int64.le_iff_toInt_le.mpr (by change (0 : Int) ≤ _; omega)
+  have hg2 : Hiss.len s - Hiss.len sfx <= Hiss.len s :=
+    Int64.le_iff_toInt_le.mpr (by omega)
+  have hsl : Hiss.slice s (Hiss.len s - Hiss.len sfx) (Hiss.len s) =
+      .ok (s.extract (s.size - sfx.size) s.size) := by
+    rw [slice_of_bounds s (Hiss.len s - Hiss.len sfx) (Hiss.len s) (by omega) (by omega) (by omega)]
+    have ha_eq : (Hiss.len s - Hiss.len sfx).toInt.toNat = s.size - sfx.size := by omega
+    have hb_eq : (Hiss.len s).toInt.toNat = s.size := by omega
+    rw [ha_eq, hb_eq]
+  simp only [hge, hg1, hg2, decide_true, Bool.and_true, Bool.not_true, Bool.false_eq_true,
+    ↓reduceIte, hsl, bind, Except.bind, pure, Except.pure]
+  cases eq_ascii_fold (s.extract (s.size - sfx.size) s.size) sfx <;> rfl
+
+theorem ends_with_fold_self (s : Array UInt8) (hs : s.size < 2 ^ 63) :
+    ends_with_fold s s = .ok true := by
+  rw [ends_with_fold_eq_slice s s hs hs (Nat.le_refl _), Nat.sub_self]
+  have he : s.extract 0 s.size = s := by apply Array.ext'; simp
+  rw [he, eq_ascii_fold_refl]
+
+theorem ends_with_fold_empty (s : Array UInt8) (hs : s.size < 2 ^ 63) :
+    ends_with_fold s #[] = .ok true := by
+  rw [ends_with_fold_eq_slice s #[] hs (by omega) (Nat.zero_le _), Nat.sub_zero]
+  have he : s.extract s.size s.size = #[] := by apply Array.ext'; simp
+  rw [he, eq_ascii_fold_refl]
+
+theorem index_of_fold_needle_too_long (haystack needle : Array UInt8)
+    (hh : haystack.size < 2 ^ 63) (hn : needle.size < 2 ^ 63) (hgt : haystack.size < needle.size) :
+    index_of_fold haystack needle = .ok (-1) := by
+  unfold index_of_fold
+  have hnot : ¬(Hiss.len needle <= Hiss.len haystack) := by
+    intro hle
+    have ht := Int64.le_iff_toInt_le.mp hle
+    change (Int64.ofNat needle.size).toInt ≤ (Int64.ofNat haystack.size).toInt at ht
+    rw [int64_toInt_ofNat_lt hn, int64_toInt_ofNat_lt hh] at ht
+    omega
+  simp only [show decide (Hiss.len needle <= Hiss.len haystack) = false from decide_eq_false hnot,
+    Bool.not_false, ↓reduceIte, pure, Except.pure]
+
+theorem index_of_fold_empty_needle (haystack : Array UInt8) (hh : haystack.size < 2 ^ 63) :
+    index_of_fold haystack #[] = .ok 0 := by
+  unfold index_of_fold
+  have hle : Hiss.len (#[] : Array UInt8) <= Hiss.len haystack :=
+    Int64.le_iff_toInt_le.mpr (by
+      change (0 : Int) ≤ (Int64.ofNat haystack.size).toInt
+      rw [int64_toInt_ofNat_lt hh]; omega)
+  have hng : ¬(Hiss.len (#[] : Array UInt8) > 0) := by decide
+  simp only [hle, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    show decide (Hiss.len (#[] : Array UInt8) > 0) = false from decide_eq_false hng,
+    Bool.not_false, pure, Except.pure]
+
+theorem index_of_fold_self (s : Array UInt8) (hs : s.size < 2 ^ 63) :
+    index_of_fold s s = .ok 0 := by
+  by_cases h0 : s.size = 0
+  · have he : s = #[] := Array.ext' (List.eq_nil_of_length_eq_zero (by simpa using h0))
+    rw [he]; exact index_of_fold_empty_needle #[] (by omega)
+  · unfold index_of_fold
+    have hst : (Hiss.len s).toInt = (s.size : Int) := int64_toInt_ofNat_lt hs
+    have hle : Hiss.len s <= Hiss.len s := Int64.le_iff_toInt_le.mpr (by omega)
+    have hpos : Hiss.len s > 0 := Int64.lt_iff_toInt_lt.mpr (by change (0 : Int) < _; omega)
+    have hsub0 : Hiss.len s - Hiss.len s = 0 := by
+      apply Int64.toBitVec_inj.mp; apply BitVec.eq_of_toInt_eq
+      change (Hiss.len s - Hiss.len s).toInt = 0
+      rw [Int64.toInt_sub, hst, int_bmod_64_self _ (by omega) (by omega)]; omega
+    have hzadd : (0 : Int64) + Hiss.len s = Hiss.len s := by
+      apply Int64.toBitVec_inj.mp; apply BitVec.eq_of_toInt_eq
+      change ((0 : Int64) + Hiss.len s).toInt = (Hiss.len s).toInt
+      rw [Int64.toInt_add, show (0 : Int64).toInt = 0 from rfl, hst,
+        int_bmod_64_self _ (by omega) (by omega)]; omega
+    have hrc : Hiss.rangeCount 0 (0 + 1) = 1 := by decide
+    have hge0 : Hiss.len s >= 0 := Int64.le_iff_toInt_le.mpr (by change (0 : Int) ≤ _; omega)
+    have hsl : Hiss.slice s 0 (Hiss.len s) = .ok s := by
+      rw [slice_of_bounds s 0 (Hiss.len s) (by decide) (by change (0 : Int) ≤ _; omega) (by omega)]
+      congr 1; apply Array.ext'; simp [hst]
+    simp only [hle, hpos, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hsub0, hrc]
+    rw [Std.Legacy.Range.forIn_eq_forIn_range', ← List.range_eq_range',
+      show [:1].size = 1 by decide]
+    simp only [show List.range 1 = [0] from rfl, List.forIn_cons, List.forIn_nil,
+      show (0 : Int64) + Int64.ofNat 0 = 0 from by decide,
+      show (0 : Int64) >= 0 from by decide,
+      hzadd, hge0, hle, decide_true, Bool.and_true, Bool.not_true, Bool.false_eq_true,
+      ↓reduceIte, hsl, eq_ascii_fold_refl, bind, Except.bind, pure, Except.pure]
+
 end WingVerify.CoreBytesCase
