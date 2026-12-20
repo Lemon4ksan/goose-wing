@@ -1489,8 +1489,12 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
             rcases heqs with ⟨e0, e1, e2, e3, e4, e5, e6, e7⟩
             have hne_false : (wa != wb) = false := by simp [hw]
             refine ⟨ForInStep.yield (none, i + (8 : Int64)), ?_, ?_⟩
-            · simp only [hloop_st, ↓reduceIte, hread_a, hread_b, hne_false,
-                Bool.false_eq_true, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+            · dsimp only [i, p, wa, wb] at hread_a hread_b hne_false
+              simp only [hloop_st, ↓reduceIte, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+              rw [hread_a, hread_b]
+              simp only [hne_false, Bool.false_eq_true, ↓reduceIte,
+                bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+              rfl
             · refine ⟨⟨rfl, by change 0 ≤ (i + (8 : Int64)).toInt; omega,
                 by change (i + (8 : Int64)).toInt.toNat ≤ str_a.size; omega, ?_⟩,
                 by dsimp [var]; change str_a.size - (i + (8 : Int64)).toInt.toNat <
@@ -1513,8 +1517,12 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
                 · exact e7
           · have hne_true : (wa != wb) = true := by simp [hw]
             refine ⟨ForInStep.done (some false, i), ?_, ?_⟩
-            · simp only [hloop_st, ↓reduceIte, hread_a, hread_b, hne_true,
+            · dsimp only [i, p, wa, wb] at hread_a hread_b hne_true
+              simp only [hloop_st, ↓reduceIte, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+              rw [hread_a, hread_b]
+              simp only [hne_true, ↓reduceIte,
                 bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+              rfl
             · dsimp [post]
               intro hfold
               apply hw
@@ -1534,6 +1542,7 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
           refine ⟨ForInStep.done (none, i), ?_, ?_⟩
           · simp only [hnot_loop_st, ↓reduceIte, bind, Bind.bind, Except.bind,
               pure, Pure.pure, Except.pure]
+            rfl
           · exact ⟨hi0', hi_le', hnot8, hpfx⟩
       · intro r hpost
         rcases r with ⟨rv, ri⟩
@@ -1547,7 +1556,6 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
             · intro h; exact False.elim (hpost h)
           | true =>
             dsimp [post] at hpost
-            exact False.elim hpost
         | none =>
           dsimp [post] at hpost
           rcases hpost with ⟨hi0, hi_le, _hnot8, hpfx⟩
@@ -1586,6 +1594,10 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
           simp only [hg_i0, hg_ile, decide_true, Bool.and_true, Bool.not_true, Bool.false_eq_true,
             ↓reduceIte, hsl_a, hsl_b, hr_eq, bind, Bind.bind, Except.bind,
             pure, Pure.pure, Except.pure]
+          rw [if_neg (by
+            simp only [show str_a.extract p str_a.size = ra from rfl,
+              show str_b.extract p str_b.size = rb from rfl,
+              hr_eq, Bool.not_true, Bool.false_eq_true, not_false_eq_true])]
           change (do
             let __r ← forIn (m := Res) ra.zipIdx ((none : Option Bool), ()) fun _h0 _ => do
               let b : UInt8 := _h0.1

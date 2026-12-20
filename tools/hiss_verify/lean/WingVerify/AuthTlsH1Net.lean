@@ -1456,9 +1456,12 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
             (((off + (4 : Int64)) + val64) <= Hiss.len rdata)) = true :=
           hstep_ok.mpr hcond
         refine ⟨ForInStep.yield (none, (off + (4 : Int64)) + val64, key32), ?_, ?_⟩
-        · simp only [hloop_st, ↓reduceIte, hkey_read, hval_read, hp2_nat, hct,
-            Bool.not_true, Bool.false_eq_true, bind, Bind.bind, Except.bind,
-            pure, Pure.pure, Except.pure]
+        · dsimp only [off, last_key, p, key32, val64, keyNat, valNat] at hkey_read hval_read hp2_nat hct
+          simp only [hloop_st, ↓reduceIte, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+          rw [hkey_read, hval_read]
+          simp only [hp2_nat, hct, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+            bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+          rfl
         · refine ⟨⟨rfl, by change 0 ≤ ((off + (4 : Int64)) + val64).toInt; omega,
             by change ((off + (4 : Int64)) + val64).toInt.toNat ≤ rdata.size; omega,
             by change -1 ≤ key32.toInt; omega,
@@ -1478,8 +1481,12 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
             (((off + (4 : Int64)) + val64) <= Hiss.len rdata)) = false :=
           Bool.eq_false_iff.mpr (fun h => hcond (hstep_ok.mp h))
         refine ⟨ForInStep.done (some false, off + (4 : Int64), last_key), ?_, ?_⟩
-        · simp only [hloop_st, ↓reduceIte, hkey_read, hval_read, hp2_nat, hcf,
-            Bool.not_false, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+        · dsimp only [off, last_key, p, key32, val64, keyNat, valNat] at hkey_read hval_read hp2_nat hcf
+          simp only [hloop_st, ↓reduceIte, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+          rw [hkey_read, hval_read]
+          simp only [hp2_nat, hcf, Bool.not_false, ↓reduceIte,
+            bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+          rfl
         · dsimp [post]
           rw [← hok_eq]
           symm
@@ -1493,6 +1500,7 @@ theorem validate_svc_params_framing_spec (rdata : Array UInt8)
       refine ⟨ForInStep.done (none, off, last_key), ?_, ?_⟩
       · simp only [hnot_loop_st, ↓reduceIte, bind, Bind.bind, Except.bind,
           pure, Pure.pure, Except.pure]
+        rfl
       · dsimp [post]
         rw [← hok_eq]
         unfold svcParamsOk
