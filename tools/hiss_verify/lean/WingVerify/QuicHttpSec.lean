@@ -4,6 +4,7 @@
 -- Formal proofs over `WingModels.QuicInternal`, `WingModels.QuicConnInternal`,
 -- `WingModels.QuicPacket`, `WingModels.SecuritySsrf`, `WingModels.SecurityPolicy`,
 -- and `WingModels.HttpFreshness`. Pure kernel proofs (zero bv_decide / native axioms).
+import Std.Do
 import WingModels.QuicInternal
 import WingModels.QuicConnInternal
 import WingModels.QuicPacket
@@ -345,8 +346,292 @@ theorem validate_recv_final_size_unique_once_locked
 theorem int_cbrt_zero : int_cbrt 0 = .ok 0 := by
   rfl
 
--- `int_cbrt` for `val > 0` enters a `while` loop (`Lean.Loop.forIn` / `repeatM`),
--- which cannot unfold in the Lean 4.37.1 kernel; verify boundary values below.
+-- Universal kernel proof of `int_cbrt` via `Std.Do.Spec.forIn_loop` (no Mathlib,
+-- no changes to `Hiss/Prelude.lean`).
+private theorem int64_add_toInt_small (a b : Int64)
+    (h0 : 0 ≤ a.toInt + b.toInt) (hhi : a.toInt + b.toInt ≤ 5284490) :
+    (a + b).toInt = a.toInt + b.toInt := by
+  have hp : ((2 ^ 64 : Nat) : Int) = 18446744073709551616 := rfl
+  rw [Int64.toInt_add]
+  unfold Int.bmod
+  dsimp only
+  rw [hp, Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+
+private theorem int64_sub_toInt_small (a b : Int64)
+    (h0 : 0 ≤ a.toInt - b.toInt) (hhi : a.toInt - b.toInt ≤ 5284490) :
+    (a - b).toInt = a.toInt - b.toInt := by
+  have hp : ((2 ^ 64 : Nat) : Int) = 18446744073709551616 := rfl
+  rw [Int64.toInt_sub]
+  unfold Int.bmod
+  dsimp only
+  rw [hp, Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
+
+private theorem div_i64_two_ok (x : Int64) (h0 : 0 ≤ x.toInt) (hhi : x.toInt ≤ 5284490) :
+    Hiss.div x 2 = .ok (Int64.ofNat (x.toInt.toNat / 2)) ∧
+    (Int64.ofNat (x.toInt.toNat / 2)).toInt = x.toInt / 2 := by
+  have hx : x.toInt = (x.toInt.toNat : Int) := by omega
+  have htd : Int.tdiv x.toInt 2 = ((x.toInt.toNat / 2 : Nat) : Int) := by
+    rw [hx]
+    rfl
+  have hwrap : (GooseInt.ofIntWrap ((x.toInt.toNat / 2 : Nat) : Int) : Int64) =
+      Int64.ofNat (x.toInt.toNat / 2) := by
+    change Int64.ofBitVec (BitVec.ofInt 64 ((x.toInt.toNat / 2 : Nat) : Int)) =
+      Int64.ofBitVec (BitVec.ofNat 64 (x.toInt.toNat / 2))
+    rw [BitVec.ofInt_natCast]
+  constructor
+  · unfold Hiss.div
+    change (if ((2 : Int) == 0) then .error Abort.divByZero
+      else if (((true && true) && (x.toInt == -(2 ^ 63 : Int))) && ((2 : Int) == -1)) then .error Abort.overflow
+      else .ok (GooseInt.ofIntWrap (Int.tdiv x.toInt 2))) = _
+    rw [htd, hwrap]
+    simp
+  · rw [Hiss.int64_toInt_ofNat_lt (by omega)]
+    omega
+
+private theorem cast_i64_u64_toNat_small (x : Int64) (h0 : 0 ≤ x.toInt) (hhi : x.toInt ≤ 2642245) :
+    (Hiss.cast x : UInt64).toNat = x.toInt.toNat := by
+  change (BitVec.ofInt 64 x.toInt).toNat = x.toInt.toNat
+  have hx : x.toInt = (x.toInt.toNat : Int) := by omega
+  rw [hx, BitVec.ofInt_natCast, BitVec.toNat_ofNat]
+  exact Nat.mod_eq_of_lt (by omega)
+
+private theorem div_u64_max_ok (m : UInt64) (hpos : 1 ≤ m.toNat) :
+    Hiss.div (0xFFFFFFFFFFFFFFFF : UInt64) m = .ok ((0xFFFFFFFFFFFFFFFF : UInt64) / m) := by
+  unfold Hiss.div
+  have hne : ((m.toNat : Int) == 0) = false := beq_false_of_ne (by omega)
+  have ht : Int.tdiv ((0xFFFFFFFFFFFFFFFF : UInt64).toNat : Int) (m.toNat : Int) =
+      (((0xFFFFFFFFFFFFFFFF : UInt64).toNat / m.toNat : Nat) : Int) := rfl
+  have hw : (GooseInt.ofIntWrap (((0xFFFFFFFFFFFFFFFF : UInt64).toNat / m.toNat : Nat) : Int) : UInt64) =
+      (0xFFFFFFFFFFFFFFFF : UInt64) / m := by
+    apply UInt64.eq_of_toBitVec_eq
+    apply BitVec.eq_of_toNat_eq
+    change (BitVec.ofInt 64 (((0xFFFFFFFFFFFFFFFF : UInt64).toNat / m.toNat : Nat) : Int)).toNat =
+      ((0xFFFFFFFFFFFFFFFF : UInt64) / m).toNat
+    rw [BitVec.ofInt_natCast, BitVec.toNat_ofNat, UInt64.toNat_div,
+      Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.div_le_self _ _) (0xFFFFFFFFFFFFFFFF : UInt64).toBitVec.isLt)]
+  simp only [GooseInt.toInt, GooseInt.signed, hne, Bool.false_eq_true, ↓reduceIte, Bool.false_and]
+  change Except.ok (GooseInt.ofIntWrap (Int.tdiv ((0xFFFFFFFFFFFFFFFF : UInt64).toNat : Int) (m.toNat : Int))) = _
+  rw [ht, hw]
+
+private theorem nat_cube_eq (a : Nat) : a ^ 3 = a * a * a := by
+  rw [show (3 : Nat) = 2 + 1 from rfl, Nat.pow_succ, show (2 : Nat) = 1 + 1 from rfl,
+    Nat.pow_succ, Nat.pow_one]
+
+private theorem nat_cube_mono {a b : Nat} (h : a ≤ b) : a ^ 3 ≤ b ^ 3 := by
+  rw [nat_cube_eq a, nat_cube_eq b]
+  exact Nat.mul_le_mul (Nat.mul_le_mul h h) h
+
+private def cbrtInv (val : UInt64) (s : Int64 × Int64 × Int64) : Prop :=
+  1 ≤ s.1.toInt ∧
+  s.2.1.toInt ≤ 2642245 ∧
+  s.1.toInt ≤ s.2.1.toInt + 1 ∧
+  1 ≤ s.2.2.toInt ∧
+  s.2.2.toInt ≤ 2642245 ∧
+  s.1.toInt - 1 ≤ s.2.2.toInt ∧
+  s.2.2.toInt.toNat ^ 3 ≤ val.toNat ∧
+  val.toNat < (s.2.1.toInt + 1).toNat ^ 3
+
+private def cbrtPost (val : UInt64) (s : Int64 × Int64 × Int64) : Prop :=
+  1 ≤ s.2.2.toInt ∧
+  s.2.2.toInt ≤ 2642245 ∧
+  s.2.2.toInt.toNat ^ 3 ≤ val.toNat ∧
+  val.toNat < (s.2.2.toInt.toNat + 1) ^ 3
+
+private def cbrtMeas (s : Int64 × Int64 × Int64) : Nat :=
+  if s.1.toInt ≤ s.2.1.toInt then (s.2.1.toInt - s.1.toInt).toNat + 1 else 0
+
+private def cbrtStep (val : UInt64) (_ : Unit) (s : Int64 × Int64 × Int64) :
+    Res (ForInStep (Int64 × Int64 × Int64)) := do
+  let low := s.1
+  let high := s.2.1
+  let ans := s.2.2
+  if low <= high then
+    let mid ← Hiss.div (low + high) 2
+    let m : UInt64 := Hiss.cast mid
+    let sq := m * m
+    if (sq <= (← Hiss.div 0xFFFFFFFFFFFFFFFF m)) && ((sq * m) <= val) then
+      pure (ForInStep.yield (mid + 1, high, mid))
+    else
+      pure (ForInStep.yield (low, mid - 1, ans))
+  else
+    pure (ForInStep.done (low, high, ans))
+
+private theorem cbrtStep_spec (val : UInt64) (s : Int64 × Int64 × Int64)
+    (hinv : cbrtInv val s) :
+    ∃ r, cbrtStep val () s = .ok r ∧
+      match r with
+      | .yield s' => cbrtInv val s' ∧ cbrtMeas s' < cbrtMeas s
+      | .done s' => cbrtPost val s' := by
+  rcases s with ⟨low, high, ans⟩
+  rcases hinv with ⟨hlo1, hhiM, hloh, hans1, hansM, hlans, hlo_cube, hhi_cube⟩
+  unfold cbrtStep
+  by_cases hcond : low ≤ high
+  · have hle : low.toInt ≤ high.toInt := Int64.le_iff_toInt_le.mp hcond
+    have hsum : (low + high).toInt = low.toInt + high.toInt :=
+      int64_add_toInt_small low high (by omega) (by omega)
+    have hdiv2 := div_i64_two_ok (low + high) (by omega) (by omega)
+    set mid := Int64.ofNat ((low + high).toInt.toNat / 2)
+    have hmid_val : mid.toInt = (low.toInt + high.toInt) / 2 := by
+      rw [hdiv2.2, hsum]
+    have hmid_lo : low.toInt ≤ mid.toInt := by omega
+    have hmid_hi : mid.toInt ≤ high.toInt := by omega
+    set m : UInt64 := Hiss.cast mid
+    have hm_n : m.toNat = mid.toInt.toNat := cast_i64_u64_toNat_small mid (by omega) (by omega)
+    have hmax : (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 := by decide
+    have hm_max : mid.toInt.toNat ≤ 2642245 := by omega
+    have hsq_le : m.toNat * m.toNat ≤ 2642245 * 2642245 := Nat.mul_le_mul hm_max hm_max
+    have hsq_lt : m.toNat * m.toNat < 2 ^ 64 := by
+      have : 2642245 * 2642245 < 2 ^ 64 := by decide
+      omega
+    have hcube_le : m.toNat ^ 3 ≤ 2642245 ^ 3 := nat_cube_mono hm_max
+    have hcube_max : 2642245 ^ 3 ≤ 2 ^ 64 - 1 := by decide
+    have hsq_n : (m * m).toNat = m.toNat * m.toNat := by
+      rw [UInt64.toNat_mul, Nat.mod_eq_of_lt hsq_lt]
+    have hcub_n : (m * m * m).toNat = m.toNat ^ 3 := by
+      rw [UInt64.toNat_mul, hsq_n, Nat.mod_eq_of_lt (by rw [← nat_cube_eq]; omega), ← nat_cube_eq]
+    have hdivM := div_u64_max_ok m (by omega)
+    have hfit_div : m * m ≤ 0xFFFFFFFFFFFFFFFF / m := by
+      apply UInt64.le_iff_toNat_le.mpr
+      rw [hsq_n, UInt64.toNat_div, hmax]
+      exact (Nat.le_div_iff_mul_le (by omega)).mpr (by rw [← nat_cube_eq]; omega)
+    have hbind :
+        (do
+          let mid' ← Hiss.div (low + high) 2
+          let m' : UInt64 := Hiss.cast mid'
+          let sq := m' * m'
+          if (sq <= (← Hiss.div 0xFFFFFFFFFFFFFFFF m')) && ((sq * m') <= val) then
+            pure (ForInStep.yield (mid' + 1, high, mid'))
+          else
+            pure (ForInStep.yield (low, mid' - 1, ans))) =
+        .ok (if m * m * m ≤ val then ForInStep.yield (mid + 1, high, mid)
+             else ForInStep.yield (low, mid - 1, ans)) := by
+      rw [hdiv2.1]
+      simp only [bind, Except.bind, pure, Except.pure, hdivM, hfit_div, decide_true, Bool.true_and]
+      by_cases hcv : m * m * m ≤ val
+      · simp [hcv]
+      · simp [hcv]
+    simp only [hcond, ↓reduceIte]
+    by_cases hcv : m * m * m ≤ val
+    · refine ⟨ForInStep.yield (mid + 1, high, mid), ?_, ?_, ?_⟩
+      · simpa [hcv] using hbind
+      · have hmp1 : (mid + 1).toInt = mid.toInt + 1 :=
+          int64_add_toInt_small mid 1 (by omega) (by omega)
+        have hcv_n : mid.toInt.toNat ^ 3 ≤ val.toNat := by
+          have := UInt64.le_iff_toNat_le.mp hcv
+          rw [hcub_n, hm_n] at this
+          exact this
+        exact ⟨by omega, hhiM, by omega, by omega, by omega, by omega, hcv_n, hhi_cube⟩
+      · have hmp1 : (mid + 1).toInt = mid.toInt + 1 :=
+          int64_add_toInt_small mid 1 (by omega) (by omega)
+        unfold cbrtMeas
+        dsimp only
+        by_cases hnxt : (mid + 1).toInt ≤ high.toInt
+        · simp only [hnxt, hle, ↓reduceIte]; omega
+        · simp only [hnxt, hle, ↓reduceIte]; omega
+    · refine ⟨ForInStep.yield (low, mid - 1, ans), ?_, ?_, ?_⟩
+      · simpa [hcv] using hbind
+      · have hmm1 : (mid - 1).toInt = mid.toInt - 1 :=
+          int64_sub_toInt_small mid 1 (by omega) (by omega)
+        have hgt_n : val.toNat < mid.toInt.toNat ^ 3 := by
+          have := UInt64.lt_iff_toNat_lt.mp (UInt64.not_le.mp hcv)
+          rw [hcub_n, hm_n] at this
+          exact this
+        have hheq : ((mid - 1).toInt + 1).toNat = mid.toInt.toNat := by omega
+        exact ⟨hlo1, by omega, by omega, hans1, hansM, hlans, hlo_cube, by rw [hheq]; exact hgt_n⟩
+      · have hmm1 : (mid - 1).toInt = mid.toInt - 1 :=
+          int64_sub_toInt_small mid 1 (by omega) (by omega)
+        unfold cbrtMeas
+        dsimp only
+        by_cases hnxt : low.toInt ≤ (mid - 1).toInt
+        · simp only [hnxt, hle, ↓reduceIte]; omega
+        · simp only [hnxt, hle, ↓reduceIte]; omega
+  · have hgt : high.toInt < low.toInt := Int64.lt_iff_toInt_lt.mp (Int64.not_le.mp hcond)
+    refine ⟨ForInStep.done (low, high, ans), by simp [hcond, pure, Except.pure], ?_⟩
+    have hle_a : (high.toInt + 1).toNat ≤ ans.toInt.toNat + 1 := by omega
+    exact ⟨hans1, hansM, hlo_cube, Nat.lt_of_lt_of_le hhi_cube (nat_cube_mono hle_a)⟩
+
+private theorem res_forIn_loop_ind {β : Type} (init : β)
+    (f : Unit → β → Res (ForInStep β))
+    (inv : β → Prop)
+    (post : β → Prop)
+    (meas : β → Nat)
+    (hinit : inv init)
+    (hstep : ∀ s, inv s → ∃ r, f () s = .ok r ∧
+      match r with
+      | .yield s' => inv s' ∧ meas s' < meas s
+      | .done s' => post s') :
+    ∃ out, Lean.Loop.forIn (m := Res) Lean.Loop.mk init f = .ok out ∧ post out := by
+  let ps : Std.Do.PostShape := Std.Do.PostShape.except Hiss.Abort Std.Do.PostShape.pure
+  let linv : Std.Do.WhileInvariant β β ps :=
+    (fun
+      | .inl s => Std.Do.SPred.pure (inv s)
+      | .inr s => Std.Do.SPred.pure (post s),
+     (fun _ => Std.Do.SPred.pure False, PUnit.unit))
+  let lvar : Std.Do.WhileVariant β ps := fun s => ULift.up (meas s)
+  have htrip :
+      Std.Do.Triple (Lean.Loop.forIn (m := Res) Lean.Loop.mk init f)
+        (linv.1 (Sum.inl init))
+        (fun b => linv.1 (Sum.inr b), linv.2) := by
+    apply Std.Do.Spec.forIn_loop (m := Res) (ps := ps) lvar linv
+    intro b
+    rw [Std.Do.Triple.iff]
+    intro hbi
+    obtain ⟨r, hr, hmatch⟩ := hstep b hbi
+    rw [hr]
+    dsimp [Std.Do.wp, Std.Do.WP.wp]
+    cases r with
+    | yield s' => exact hmatch
+    | done s' => exact hmatch
+  rw [Std.Do.Triple.iff] at htrip
+  have hres := htrip hinit
+  cases hrun : Lean.Loop.forIn (m := Res) Lean.Loop.mk init f with
+  | ok out =>
+      rw [hrun] at hres
+      dsimp [Std.Do.wp, Std.Do.WP.wp] at hres
+      exact ⟨out, rfl, hres⟩
+  | error e =>
+      rw [hrun] at hres
+      dsimp [Std.Do.wp, Std.Do.WP.wp] at hres
+      exact hres.elim
+
+theorem int_cbrt_exact (val : UInt64) :
+    ∃ r : UInt64, int_cbrt val = .ok r ∧
+      r.toNat ≤ 2642245 ∧
+      r.toNat ^ 3 ≤ val.toNat ∧
+      val.toNat < (r.toNat + 1) ^ 3 := by
+  by_cases hv : val > 0
+  · have hpos : 1 ≤ val.toNat := UInt64.lt_iff_toNat_lt.mp hv
+    have hlt64 : val.toNat < 2 ^ 64 := val.toBitVec.isLt
+    have hhi0 : val.toNat < (2642245 + 1) ^ 3 := by
+      have : 2 ^ 64 ≤ 2642246 ^ 3 := by decide
+      omega
+    have hinit : cbrtInv val (1, 2642245, 1) := by
+      have h1 : (1 : Int64).toInt = 1 := rfl
+      have hM : (2642245 : Int64).toInt = 2642245 := by decide
+      refine ⟨by omega, by omega, by omega, by omega, by omega, by omega, ?_, ?_⟩
+      · rw [h1]; omega
+      · rw [hM]; exact hhi0
+    obtain ⟨out, hout, hpost⟩ :=
+      res_forIn_loop_ind (1, 2642245, 1) (cbrtStep val)
+        (cbrtInv val) (cbrtPost val) cbrtMeas hinit (cbrtStep_spec val)
+    have hans_n : (Hiss.cast out.2.2 : UInt64).toNat = out.2.2.toInt.toNat :=
+      cast_i64_u64_toNat_small out.2.2 (by omega) hpost.2.1
+    refine ⟨Hiss.cast out.2.2, ?_, ?_, ?_, ?_⟩
+    · unfold int_cbrt
+      simp only [hv, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      change (Lean.Loop.forIn (m := Res) Lean.Loop.mk (1, 2642245, 1) (cbrtStep val) >>=
+        fun s => pure (Hiss.cast s.2.2 : UInt64)) = .ok (Hiss.cast out.2.2)
+      rw [hout]
+      rfl
+    · rw [hans_n]; omega
+    · rw [hans_n]; exact hpost.2.2.1
+    · rw [hans_n]; exact hpost.2.2.2
+  · have hzero : val = 0 := by
+      have hle : val.toNat ≤ 0 := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hv)
+      exact UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (by change val.toNat = 0; omega))
+    subst hzero
+    exact ⟨0, rfl, by decide, by decide, by decide⟩
+
 #guard int_cbrt 1 == .ok 1
 #guard int_cbrt 7 == .ok 1
 #guard int_cbrt 8 == .ok 2
