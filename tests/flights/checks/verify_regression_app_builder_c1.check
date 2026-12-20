@@ -1,0 +1,4 @@
+// CHECK: BUG1_CONTENT_DECODE: unknown_rejected=true hdr_preserved=true body_intact=true chain_rollback=true cd_gz_ok=true strict_unknown_rejected=true
+// CHECK: BUG2_JSON_ROLLBACK: rejected=true rolled_back=true
+// CHECK: BUG3_H2_SLAB_GOAWAY: leased=true reclaimed=true
+// CHECK: BUG4_PROXY_HEALTH_SYNC: fails_preserved=true tripped_down=true probing_count_two=true recovered_at_three=true

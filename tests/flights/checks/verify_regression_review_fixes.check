@@ -1,0 +1,4 @@
+// CHECK: GROUP1_PIPELINE_64_STAGE: OK max=64 cli_hits=11 srv_log=304
+// CHECK: GROUP2_SERVER_FIXES: OK date_sec=1700000000 trees=9 propfind_only=true
+// CHECK: GROUP3_HTTP_FIXES: OK wire_len=18 dcb_len=83 lru_head=0 lru_tail=1
+// CHECK: GROUP4_TLS_FIXES: OK mlkem_match=true span2_off=28 chacha=4867 aes256=4866

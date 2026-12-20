@@ -280,7 +280,7 @@ def collect_all_targets(repo: Path) -> list[str]:
             targets.append(rel)
             continue
         if rel.startswith(("bench/", "examples/", "tests/")) and "/helpers/" not in rel:
-            if not rel.startswith("tests/lit/"):
+            if not rel.startswith(("tests/lit/", "tests/flights/")):
                 targets.append(rel)
             continue
         if rel.startswith("tools/"):
