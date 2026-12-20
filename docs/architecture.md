@@ -133,3 +133,15 @@ On the server path, `net/poller.goose` dispatches readiness events from
 `server/pipeline.goose` executes the bitmask-configured L7 ingress and egress
 stage bricks (`stage_server_*`) around `server/router.goose` and writes the
 framed response back via `wire/`.
+
+## Internal mechanism names
+
+Non-RFC mechanisms use internal names while RFC terms stay standard:
+
+- `spar`: planned minimal Sans-IO HTTP/1.1, HTTP/2, and proxy vertical slice.
+- `quill`: zero-copy header record table planned for `spar`.
+- `tunnel`: planned deterministic simulated wire transport for `spar` tests.
+- `logbook`: source-tag extractor and generated index under `docs/logbook/`.
+- `molt`: quarantine and generation-drain slot lifecycle (existing pattern).
+- `nest`: planned unified typed pool replacing per-engine `g_*` freelists.
+- `airbrake`: planned unified burst, Slowloris, and Rapid Reset limiter.

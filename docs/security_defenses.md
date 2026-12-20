@@ -242,8 +242,8 @@ modules:
 ## 17. Test coverage
 
 The defenses in this document are tested across unit and LIT verification suites
-in `tests/` and `tests/lit/`. A generated defense index
-(`docs/generated/defenses.md`) is planned but not checked into this branch.
+in `tests/` and `tests/lit/`. A generated defense logbook
+(`docs/logbook/defenses.md`) is planned but not checked into this branch.
 
 - Protocol regression suites: `tests/http1_test.goose`,
   `tests/http2_test.goose`, `tests/http3_test.goose`,
