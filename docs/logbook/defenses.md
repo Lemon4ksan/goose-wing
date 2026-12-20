@@ -3,11 +3,17 @@
 Generated from `// Defense(...):` tags by `scripts/gen_encyclopedia_docs.py`. Do
 not edit manually.
 
+## Authority/Host Confusion
+
+- [spar/proxy.goose:155](../../spar/proxy.goose#L155):
+  RFC 9113 Section 8.3.1 requires valid authority syntax on :authority and Host,
+  and ASCII case-insensitive equality when both exist.
+
 ## CL+TE Smuggling
 
-- [spar/proxy.goose:133](../../spar/proxy.goose#L133) (`proxy_check_fwd_headers`):
+- [spar/proxy.goose:136](../../spar/proxy.goose#L136) (`proxy_check_fwd_headers`):
   re-checks forwarded QuillView headers before transcoding.
-- [spar/quill.goose:469](../../spar/quill.goose#L469):
+- [spar/quill.goose:488](../../spar/quill.goose#L488):
   reject conflicting Transfer-Encoding and Content-Length in H1, and reject RFC
   9113 Section 8.2.2 connection-specific headers in H2.
 
@@ -20,7 +26,7 @@ not edit manually.
 
 ## CRIME/BREACH Compression Side Channel
 
-- [spar/hpack.goose:893](../../spar/hpack.goose#L893):
+- [spar/hpack.goose:895](../../spar/hpack.goose#L895):
   Disable Huffman on NeverIndexed fields.
 
 ## CVE-2019-9512 Ping Flood

@@ -29,10 +29,13 @@
 namespace wing_spar;
 
 import std;
+import core.bytes.case;
 import .quill;
 import .effect;
 import .h1;
 import .h2;
+
+namespace core = wing_core;
 
 const PROXY_QUEUE_CAP: i64 = 16; // Matches MAX_H2_STREAMS in spar/h2.goose
 
@@ -145,9 +148,25 @@ inline fn proxy_check_fwd_headers(view: const QuillView&, is_req: bool) -> Proto
         guard quill_find_id(view, KnownId.Method) >= 0 else {
             return ProtoError.InvalidHeader;
         }
-        let has_target = quill_find_id(view, KnownId.Path) >= 0 ||
-            quill_find_id(view, KnownId.Authority) >= 0;
+        let a_idx = quill_find_id(view, KnownId.Authority);
+        let h_idx = quill_find_id(view, KnownId.Host);
+        let has_target = quill_find_id(view, KnownId.Path) >= 0 || a_idx >= 0;
         guard has_target else { return ProtoError.InvalidHeader; }
+        // Defense(Authority/Host Confusion): RFC 9113 Section 8.3.1 requires valid authority
+        //   syntax on :authority and Host, and ASCII case-insensitive equality when both exist.
+        if a_idx >= 0 && a_idx < view.entries.len {
+            let a_val = quill_val(view, view.entries[a_idx]);
+            guard is_valid_authority(a_val) else { return ProtoError.ProtocolError; }
+        }
+        if h_idx >= 0 && h_idx < view.entries.len {
+            let h_val = quill_val(view, view.entries[h_idx]);
+            guard is_valid_authority(h_val) else { return ProtoError.ProtocolError; }
+        }
+        if a_idx >= 0 && a_idx < view.entries.len && h_idx >= 0 && h_idx < view.entries.len {
+            let a_val = quill_val(view, view.entries[a_idx]);
+            let h_val = quill_val(view, view.entries[h_idx]);
+            guard core::eq_ascii_fold(a_val, h_val) else { return ProtoError.ProtocolError; }
+        }
         return ProtoError.None;
     }
     let st = view.status_code;

@@ -13,6 +13,7 @@
 // CHECK: SPAR_DST_S7_H2_TRAILERS_OK
 // CHECK: SPAR_DST_S8_HPACK_SIZE_UPDATE_OK
 // CHECK: SPAR_DST_S9_MOLT_NEST_OK
+// CHECK: SPAR_DST_S9B_AUTH_HOST_OK
 // CHECK: SPAR_DST_ALL_OK
 
 import std;
@@ -336,6 +337,114 @@ fn test_s9_molt_nest_airbrake() -> bool {
     return spar::airbrake_check_reset(ab, DST_BASE_NS + spar::AIRBRAKE_RST_WINDOW_NS);
 }
 
+fn push_raw_quill(
+    q:    spar::Quill&,
+    sc:   u8[..16384]&,
+    name: const u8[:],
+    val:  const u8[:],
+    id:   spar::KnownId,
+) -> bool {
+    guard q.entries.len < q.entries.cap else { return false; }
+    let n_off, n_len, ok_n = spar::quill_scratch_append(sc, name);
+    guard ok_n else { return false; }
+    let v_off, v_len, ok_v = spar::quill_scratch_append(sc, val);
+    guard ok_v else { return false; }
+    let slot = spar::known_id_slot(id);
+    q.entries.push(spar::QuillEntry {
+        name_off: n_off,
+        name_len: n_len,
+        val_off:  v_off,
+        val_len:  v_len,
+        name_id:  slot,
+        src_kind: spar::QUILL_SRC_SCRATCH,
+        ..
+    });
+    if slot < 38 { q.known_mask |= (1 as u64) << slot; }
+    return true;
+}
+
+fn push_sc_quill_err(
+    q:     spar::Quill&,
+    sc:    u8[..16384]&,
+    name:  const u8[:],
+    val:   const u8[:],
+    is_h2: bool,
+) -> spar::ProtoError {
+    let saved_sc = sc.len;
+    let n_off, n_len, ok_n = spar::quill_scratch_append(sc, name);
+    guard ok_n else { return spar::ProtoError.HeadersTooLarge; }
+    let v_off, v_len, ok_v = spar::quill_scratch_append(sc, val);
+    guard ok_v else { sc.resize(saved_sc); return spar::ProtoError.HeadersTooLarge; }
+    let e = spar::QuillEntry {
+        name_off: n_off,
+        name_len: n_len,
+        val_off:  v_off,
+        val_len:  v_len,
+        src_kind: spar::QUILL_SRC_SCRATCH,
+        ..
+    };
+    let err = spar::quill_push_validated(q, e, name, val, is_h2, sc[..]);
+    if err != spar::ProtoError.None { sc.resize(saved_sc); }
+    return err;
+}
+
+// Scenario 9b: RFC 9113 Section 8.3.1 :authority and Host syntax and equality enforcement.
+fn test_s9b_authority_host() -> bool {
+    var q = spar::Quill { .. };
+    var sc: u8[..16384] = [];
+    let _, ok_m = spar::tunnel_build_req(q, sc, "GET", "/", "", false);
+    guard ok_m && spar::tunnel_push_hdr(q, sc, "host", "SPAR.LOCAL", true) else { return false; }
+    let ok_view = spar::quill_view(q, "", sc[..]);
+    guard spar::proxy_check_fwd_headers(ok_view, true) == spar::ProtoError.None else {
+        return false;
+    }
+    spar::quill_reset(q, sc);
+    let _, ok_b = spar::tunnel_build_req(q, sc, "GET", "/", "", false);
+    guard ok_b else { return false; }
+    let len_before = q.entries.len;
+    let pe = spar::ProtoError.ProtocolError;
+    guard push_sc_quill_err(q, sc, "host", "evil.local", true) == pe &&
+          q.entries.len == len_before else { return false; }
+    guard push_sc_quill_err(q, sc, "host", "", true) == pe &&
+          push_sc_quill_err(q, sc, "host", "a b", true) == pe &&
+          push_sc_quill_err(q, sc, "host", "a/x", true) == pe &&
+          push_sc_quill_err(q, sc, "host", "u@a", true) == pe &&
+          push_sc_quill_err(q, sc, "Host", "a/b", false) == spar::ProtoError.InvalidHeader &&
+          push_sc_quill_err(q, sc, "Host", "", false) == spar::ProtoError.InvalidHeader else {
+        return false;
+    }
+    spar::quill_reset(q, sc);
+    guard push_sc_quill_err(q, sc, ":authority", "", true) == pe &&
+          push_sc_quill_err(q, sc, ":authority", "a b", true) == pe &&
+          push_sc_quill_err(q, sc, ":authority", "a,b", true) == pe &&
+          push_sc_quill_err(q, sc, ":authority", "u@a", true) == pe else {
+        return false;
+    }
+    spar::quill_reset(q, sc);
+    guard push_raw_quill(q, sc, ":method", "GET", spar::KnownId.Method) &&
+          push_raw_quill(q, sc, ":authority", "Spar.Local", spar::KnownId.Authority) &&
+          push_raw_quill(q, sc, "host", "evil.local", spar::KnownId.Host) else { return false; }
+    let qv_mismatch = spar::quill_view(q, "", sc[..]);
+    guard spar::proxy_check_fwd_headers(qv_mismatch, true) == pe else {
+        return false;
+    }
+    spar::quill_reset(q, sc);
+    guard push_raw_quill(q, sc, ":method", "GET", spar::KnownId.Method) &&
+          push_raw_quill(q, sc, ":authority", "a/bad", spar::KnownId.Authority) else {
+        return false;
+    }
+    let qv_bad_auth = spar::quill_view(q, "", sc[..]);
+    guard spar::proxy_check_fwd_headers(qv_bad_auth, true) == pe else {
+        return false;
+    }
+    spar::quill_reset(q, sc);
+    guard push_raw_quill(q, sc, ":method", "GET", spar::KnownId.Method) &&
+          push_raw_quill(q, sc, ":path", "/", spar::KnownId.Path) &&
+          push_raw_quill(q, sc, "host", "a b", spar::KnownId.Host) else { return false; }
+    let qv_bad_host = spar::quill_view(q, "", sc[..]);
+    return spar::proxy_check_fwd_headers(qv_bad_host, true) == pe;
+}
+
 fn main() {
     let ok = spar::run_spar_dst_suite(0x5A17C0FFEE123456);
     assert(ok);
@@ -345,6 +454,8 @@ fn main() {
     if ok8 { print("SPAR_DST_S8_HPACK_SIZE_UPDATE_OK\n"); }
     let ok9 = test_s9_molt_nest_airbrake();
     if ok9 { print("SPAR_DST_S9_MOLT_NEST_OK\n"); }
-    assert(ok7 && ok8 && ok9);
+    let ok9b = test_s9b_authority_host();
+    if ok9b { print("SPAR_DST_S9B_AUTH_HOST_OK\n"); }
+    assert(ok7 && ok8 && ok9 && ok9b);
     print("SPAR_DST_ALL_OK\n");
 }

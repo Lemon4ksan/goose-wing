@@ -18,7 +18,7 @@ Do not edit manually.
 
 ## HPACK Encoder-Decoder Sync
 
-- [spar/hpack.goose:1068](../../spar/hpack.goose#L1068):
+- [spar/hpack.goose:1070](../../spar/hpack.goose#L1070):
   Dynamic table inserts happen strictly after all fields fit in `out`,
   preventing state drift on OutputFull.
 
@@ -39,7 +39,7 @@ Do not edit manually.
   `H2Conn` owns fixed-size stream slots, HPACK tables, `hdr_accum`, `quill`, and
   `scratch`. Delivered `QuillView` slices expire on the next `h2_step()` call on
   this connection.
-- [spar/proxy.goose:60](../../spar/proxy.goose#L60) (`ProxyBridge`):
+- [spar/proxy.goose:63](../../spar/proxy.goose#L63) (`ProxyBridge`):
   `ProxyBridge` owns `h2` (Server), `h1` (Client), and the FIFO stream-ID queue.
   Delivered `QuillView` slices never escape the step call.
 - [spar/quill.goose:141](../../spar/quill.goose#L141) (`QuillView`):

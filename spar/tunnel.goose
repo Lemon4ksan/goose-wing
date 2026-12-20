@@ -291,7 +291,7 @@ inline fn tunnel_push_hdr(
         src_kind: QUILL_SRC_SCRATCH,
         ..
     };
-    return quill_push_validated(q, e, name, val, is_h2) == ProtoError.None;
+    return quill_push_validated(q, e, name, val, is_h2, scratch[..]) == ProtoError.None;
 }
 
 fn tunnel_build_req(

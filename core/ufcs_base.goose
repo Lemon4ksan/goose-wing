@@ -46,37 +46,65 @@ fn ::count_byte(s: const u8[:], b: u8) -> i64 { return core::count_byte(s, b); }
 fn ::partition_byte(s: const u8[:], sep: u8) -> const u8[:], const u8[:], const u8[:] {
     return core::partition_byte(s, sep);
 }
+// Splits `s` at the first `delim` byte; returns `(s, "", false)` if absent.
+// Example: split_once_byte("key=val", '=') -> ("key", "val", true)
 fn ::split_once_byte(s: const u8[:], delim: u8) -> const u8[:], const u8[:], bool {
     return core::split_once_byte(s, delim);
 }
+// Splits `s` at the last `delim` byte; returns `(s, "", false)` if absent.
+// Example: rsplit_once_byte("a/b/c", '/') -> ("a/b", "c", true)
 fn ::rsplit_once_byte(s: const u8[:], delim: u8) -> const u8[:], const u8[:], bool {
     return core::rsplit_once_byte(s, delim);
 }
 fn ::find_unquoted_byte(s: const u8[:], delim: u8) -> i64 {
     return core::find_unquoted_byte(s, delim);
 }
+// Splits `s` at the first `delim` outside double quotes; honors `\"` and `\\`.
+// Example: split_once_unquoted_byte("a=\"x;y\";b=1", ';') -> ("a=\"x;y\"", "b=1", true)
 fn ::split_once_unquoted_byte(s: const u8[:], delim: u8) -> const u8[:], const u8[:], bool {
     return core::split_once_unquoted_byte(s, delim);
 }
+// Removes `prefix` from `s` if matched; otherwise returns `(s, false)`.
+// Example: strip_prefix("https://a.test", "https://") -> ("a.test", true)
 fn ::strip_prefix(s: const u8[:], prefix: const u8[:]) -> const u8[:], bool {
     return core::strip_prefix(s, prefix);
 }
+// Removes `suffix` from `s` if matched; otherwise returns `(s, false)`.
+// Example: strip_suffix("a.test.", ".") -> ("a.test", true)
 fn ::strip_suffix(s: const u8[:], suffix: const u8[:]) -> const u8[:], bool {
     return core::strip_suffix(s, suffix);
 }
+// Removes ASCII case-folded `prefix` from `s`; returns `(s, false)` if absent.
+// Example: strip_prefix_fold("Bearer tok", "bearer ") -> ("tok", true)
 fn ::strip_prefix_fold(s: const u8[:], prefix: const u8[:]) -> const u8[:], bool {
     return core::strip_prefix_fold(s, prefix);
 }
+// Removes ASCII case-folded `suffix` from `s`; returns `(s, false)` if absent.
+// Example: strip_suffix_fold("Example.COM", ".com") -> ("Example", true)
 fn ::strip_suffix_fold(s: const u8[:], suffix: const u8[:]) -> const u8[:], bool {
     return core::strip_suffix_fold(s, suffix);
 }
 
+// Parses unsigned 64-bit decimal ASCII; rejects empty, non-digit, and overflow.
+// Example: parse_u64_dec("12345") -> (12345, true)
 fn ::parse_u64_dec(s: const u8[:]) -> u64, bool { return core::parse_u64_dec(s); }
+// Parses signed 64-bit decimal ASCII with optional '+' or '-' sign.
+// Example: parse_i64_dec("-42") -> (-42, true)
 fn ::parse_i64_dec(s: const u8[:]) -> i64, bool { return core::parse_i64_dec(s); }
+// Parses unsigned 32-bit decimal ASCII; rejects values above u32 max.
+// Example: parse_u32_dec("1024") -> (1024, true)
 fn ::parse_u32_dec(s: const u8[:]) -> u32, bool { return core::parse_u32_dec(s); }
+// Parses signed 32-bit decimal ASCII within [i32 min, i32 max].
+// Example: parse_i32_dec("-100") -> (-100, true)
 fn ::parse_i32_dec(s: const u8[:]) -> i32, bool { return core::parse_i32_dec(s); }
+// Parses unsigned 64-bit hex ASCII with optional "0x" or "0X" prefix.
+// Example: parse_u64_hex("0x1A2B") -> (0x1A2B, true)
 fn ::parse_u64_hex(s: const u8[:]) -> u64, bool { return core::parse_u64_hex(s); }
+// Parses unsigned 32-bit hex ASCII with optional "0x" or "0X" prefix.
+// Example: parse_u32_hex("FF") -> (255, true)
 fn ::parse_u32_hex(s: const u8[:]) -> u32, bool { return core::parse_u32_hex(s); }
+// Parses unsigned 8-bit hex ASCII (1 or 2 digits, optional "0x"/"0X" prefix).
+// Example: parse_u8_hex("2A") -> (42, true)
 fn ::parse_u8_hex(s: const u8[:]) -> u8, bool { return core::parse_u8_hex(s); }
 
 fn ::to_lower_ascii<B>(src: const u8[:], out: B&) { core::to_lower_ascii(src, out); }

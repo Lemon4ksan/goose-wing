@@ -418,6 +418,21 @@ inline fn is_valid_quill_val(val: const u8[:], is_h2: bool) -> bool {
     return true;
 }
 
+// RFC 9113 Section 8.3.1: rejects CTL, SP, DEL, userinfo ('@'), and URI delimiters in authority.
+checkfree inline fn is_forbidden_authority_byte(b: u8) -> bool {
+    return b <= 0x20 || b >= 0x7F || b == '/' || b == '?' || b == '#' || b == '@' || b == ','
+        || b == '\\' || b == '"' || b == '<' || b == '>' || b == '^' || b == '`'
+        || b == '{' || b == '|' || b == '}';
+}
+
+checkfree inline fn is_valid_authority(val: const u8[:]) -> bool {
+    guard val.len > 0 else { return false; }
+    for b in val {
+        guard !is_forbidden_authority_byte(b) else { return false; }
+    }
+    return true;
+}
+
 inline fn has_conn_close_token(val: const u8[:]) -> bool {
     var tok = core::make_byte_tokenizer(val, ',');
     while true {
@@ -443,6 +458,10 @@ inline fn validate_quill_pseudo(
     guard slot < 6 else { return q.status_code, ProtoError.ProtocolError; }
     guard (q.known_mask & ((1 as u64) << slot)) == 0 else {
         return q.status_code, ProtoError.ProtocolError;
+    }
+    if id == KnownId.Authority {
+        guard is_valid_authority(val) else { return q.status_code, ProtoError.ProtocolError; }
+        return q.status_code, ProtoError.None;
     }
     if id != KnownId.Status { return q.status_code, ProtoError.None; }
     guard val.len == 3 else { return q.status_code, ProtoError.InvalidHeader; }
@@ -509,6 +528,11 @@ inline fn validate_quill_regular(
         guard (q.known_mask & host_bit) == 0 else {
             return cl, flags, mflags, ProtoError.DuplicateHost;
         }
+        guard is_valid_authority(val) else {
+            return cl, flags, mflags, if is_h2 { ProtoError.ProtocolError } else {
+                ProtoError.InvalidHeader
+            };
+        }
     } else if id == KnownId.Authorization || id == KnownId.ProxyAuthorization ||
               id == KnownId.Cookie || id == KnownId.SetCookie {
         flags |= QUILL_FLAG_NEVER_INDEX;
@@ -528,6 +552,7 @@ fn quill_push_validated(
     name:  const u8[:],
     val:   const u8[:],
     is_h2: bool,
+    buf:   const u8[:] = "",
 ) -> ProtoError {
     guard q.entries.len < MAX_QUILL_HEADERS else { return ProtoError.HeadersTooLarge; }
     guard e.src_kind <= QUILL_SRC_STATIC_BOTH else { return ProtoError.InvalidHeader; }
@@ -559,6 +584,13 @@ fn quill_push_validated(
         next_cl = cl;
         next_mflags = mf;
         entry.flags |= extra_flags;
+    }
+    if is_h2 && id == KnownId.Host && q.auth_idx >= 0 {
+        let auth_idx = q.auth_idx as i64;
+        guard auth_idx < q.entries.len else { return ProtoError.ProtocolError; }
+        let qv = quill_view(q, buf, buf);
+        let auth_val = quill_val(qv, q.entries[auth_idx]);
+        guard core::eq_ascii_fold(auth_val, val) else { return ProtoError.ProtocolError; }
     }
     if (entry.flags & QUILL_FLAG_NEVER_INDEX) != 0 { next_mflags |= QUILL_MSG_HAS_SENSITIVE; }
     let saved_len = q.entries.len;

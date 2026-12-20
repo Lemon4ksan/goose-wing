@@ -2,11 +2,12 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Minimal HTTP/1.1 Vulkan pipeline build configuration sidecar.
-// Compiles only core_base, simd (CT declassify), and TCP socket primitives.
-c_sources_windows = ["shim/core_base.c", "shim/simd.c", "shim/tcp.c"];
-c_sources_linux = ["shim/core_base.c", "shim/simd.c", "shim/tcp.c"];
-c_sources_macos = ["shim/core_base.c", "shim/simd.c", "shim/tcp.c"];
+// Compiles core_base, simd (CT declassify), page_mem/page_ring/spsc (core/io), and TCP sockets.
+c_sources_windows = ["shim/core_base.c", "shim/simd.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c", "shim/tcp.c"];
+c_sources_linux = ["shim/core_base.c", "shim/simd.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c", "shim/tcp.c"];
+c_sources_macos = ["shim/core_base.c", "shim/simd.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c", "shim/tcp.c"];
 c_libs_windows = ["ws2_32", "mswsock"];
+c_libs_linux = ["pthread"];
 c_flags_cc_windows = ["-mstackrealign"];
 c_flags_msvc = ["/std:c11"];
 exclude = ["auth", "bench", "cli", "client", "cookie", "core/compress", "dns", "docs", "examples", "fingerprint", "grpc", "http", "http2", "http3", "net", "proxy", "quic", "realtime", "rfc", "scratch", "scripts", "security", "server", "tests", "tls", "tools", "vendor", "wire"];

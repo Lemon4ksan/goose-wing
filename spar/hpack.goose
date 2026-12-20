@@ -619,7 +619,9 @@ fn hpack_commit_decoded_field(
     } else if err == ProtoError.None {
         st.seen_regular = true;
     }
-    if err == ProtoError.None { err = quill_push_validated(quill, entry, name, val, true); }
+    if err == ProtoError.None {
+        err = quill_push_validated(quill, entry, name, val, true, scratch);
+    }
     if err != ProtoError.None && st.first_err == ProtoError.None { st.first_err = err; }
     return ProtoError.None;
 }

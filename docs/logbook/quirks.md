@@ -5,7 +5,7 @@ not edit manually.
 
 ## HPACK Static Table
 
-- [spar/hpack.goose:666](../../spar/hpack.goose#L666):
+- [spar/hpack.goose:668](../../spar/hpack.goose#L668):
   Indices 1..61 stay zero-copy in QuillView via QUILL_SRC_STATIC_BOTH; dynamic
   entries copy into scratch so later 01xxxxxx evictions cannot invalidate
   emitted slices.
@@ -26,7 +26,7 @@ not edit manually.
   and `:path`/`:authority` with QUILL_SRC_WIRE and name_len = 0 (quill_find_id
   works; quill_name returns ""). Uses is_h2=true solely for those two start-line
   slots.
-- [spar/proxy.goose:134](../../spar/proxy.goose#L134) (`proxy_check_fwd_headers`):
+- [spar/proxy.goose:137](../../spar/proxy.goose#L137) (`proxy_check_fwd_headers`):
   spar/h1.goose stores start-line :method/:path/:authority slots with name_len =
   0, so header presence checks use quill_find_id, never quill_name.
 
