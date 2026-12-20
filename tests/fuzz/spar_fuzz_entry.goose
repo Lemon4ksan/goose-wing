@@ -922,7 +922,7 @@ fn h2_invariants_ok(s: const spar::H2Conn&) -> bool {
     return s.conn_recv_win >= 0 && s.conn_recv_win <= spar::H2_MAX_WINDOW &&
         s.conn_send_win <= spar::H2_MAX_WINDOW &&
         s.airbrake.cont_count <= spar::AIRBRAKE_MAX_CONT_FRAMES &&
-        s.ping_ack_budget <= spar::H2_PING_ACK_CAP &&
+        s.airbrake.empty_streak <= spar::AIRBRAKE_MAX_EMPTY_STREAK &&
         hpack_dt_ok(s.hpack_dec) && hpack_dt_ok(s.hpack_enc);
 }
 

@@ -33,6 +33,7 @@ import core.bytes.split;
 import core.bytes.parse;
 import core.bytes.format;
 import core.math.bits;
+import core.time.airbrake;
 import .quill;
 import .effect;
 import .airbrake;
@@ -70,7 +71,7 @@ struct H1Conn {
     body_rem:          i64        = 0,
     max_data_cap:      i64        = 0,
     tx_body_rem:       i64        = -1,
-    airbrake:          Airbrake   = Airbrake { .. },
+    airbrake:          core::Airbrake = core::Airbrake { .. },
     pending_wire_code: u32        = 0,
     chunk_ext_bytes:   u16        = 0,
     trailer_bytes:     u16        = 0,
@@ -102,7 +103,7 @@ fn h1_reset(s: H1Conn&, role: Role, strip_hop_by_hop: bool) {
     s.body_rem = 0;
     s.max_data_cap = 0;
     s.tx_body_rem = -1;
-    airbrake_reset(s.airbrake);
+    core::airbrake_reset(s.airbrake);
     s.pending_wire_code = 0;
     s.chunk_ext_bytes = 0;
     s.trailer_bytes = 0;
@@ -117,13 +118,13 @@ inline fn h1_finish_msg(s: H1Conn&) {
     s.body_rem = 0;
     s.chunk_ext_bytes = 0;
     s.trailer_bytes = 0;
-    airbrake_disarm_header(s.airbrake);
+    core::airbrake_disarm_header(s.airbrake);
     s.phase = if s.keep_alive { H1Phase.StartLine } else { H1Phase.Done };
 }
 
 inline fn h1_close_eof(s: H1Conn&) -> Effect {
     s.phase = H1Phase.Failed;
-    airbrake_disarm_header(s.airbrake);
+    core::airbrake_disarm_header(s.airbrake);
     return Effect.Close { err: ProtoError.PeerClosed, wire_code: 0 };
 }
 
@@ -195,7 +196,7 @@ inline fn h1_reason_phrase(code: i32) -> const u8[:] {
 //   or if `out` cannot hold the full error reply without truncation.
 fn h1_fail(s: H1Conn&, err: ProtoError, out: u8[:]) -> Effect {
     s.phase = H1Phase.Failed;
-    airbrake_disarm_header(s.airbrake);
+    core::airbrake_disarm_header(s.airbrake);
     let status = if s.role == Role.Server { proto_err_to_http_status(err) } else { 0 };
     guard status > 0 else { return Effect.Close { err: err, wire_code: 0 }; }
     var pos: i64 = 0;
@@ -229,11 +230,13 @@ fn h1_wait_head_bytes(
     }
     if rem.len >= cap { return h1_fail(s, ProtoError.HeadersTooLarge, out); }
     if eof { return h1_close_eof(s); }
-    if airbrake_header_expired(s.airbrake, now_ns) {
+    if core::airbrake_header_expired(s.airbrake, now_ns) {
         return h1_fail(s, ProtoError.Timeout, out);
     }
     if s.airbrake.header_deadline_ns == 0 {
-        let deadline = airbrake_arm_header(s.airbrake, now_ns, AIRBRAKE_HEADER_TIMEOUT_NS);
+        let deadline = core::airbrake_arm_header(
+            s.airbrake, now_ns, SPAR_AIRBRAKE_POLICY.header_timeout_ns,
+        );
         return Effect.Timer { deadline_ns: deadline };
     }
     return Effect.NeedBytes { min_bytes: rem.len + 1 };
@@ -450,7 +453,7 @@ fn h1_on_start_line(
             } else {
                 H1Phase.Failed
             };
-            airbrake_disarm_header(s.airbrake);
+            core::airbrake_disarm_header(s.airbrake);
             return Effect.Close { err: ProtoError.PeerClosed, wire_code: 0 };
         }
         return Effect.NeedBytes { min_bytes: 1 };
@@ -463,7 +466,7 @@ fn h1_on_start_line(
           wire_end >= 0 && wire_end <= data.len else {
         return h1_fail(s, ProtoError.HeadersTooLarge, out);
     }
-    airbrake_disarm_header(s.airbrake);
+    core::airbrake_disarm_header(s.airbrake);
     let head_wire = data[..wire_end];
     let rel_lf = core::index_of_byte(head_wire, '\n');
     guard rel_lf > 0 && rel_lf < head_wire.len && head_wire[rel_lf - 1] == '\r' else {
@@ -645,7 +648,7 @@ fn h1_on_chunk_trailer(
           wire_end >= 0 && wire_end <= rest.len else {
         return h1_fail(s, ProtoError.HeadersTooLarge, out);
     }
-    airbrake_disarm_header(s.airbrake);
+    core::airbrake_disarm_header(s.airbrake);
     s.trailer_bytes = tr_end as! u16;
     let tr_wire = rest[..wire_end];
     h1_reset_quill(s.quill);
@@ -948,7 +951,7 @@ fn h1_step(
     match input {
         Bytes b => { return h1_on_bytes(s, b.data, b.eof, consumed, out, now_ns); },
         Tick t => {
-            if airbrake_header_expired(s.airbrake, t.now_ns) {
+            if core::airbrake_header_expired(s.airbrake, t.now_ns) {
                 return h1_fail(s, ProtoError.Timeout, out);
             }
             if s.phase == H1Phase.Failed {
