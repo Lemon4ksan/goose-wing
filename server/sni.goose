@@ -8,6 +8,7 @@ import std;
 import core;
 import http.headers;
 import tls.x509;
+import tls.ocsp;
 import tls.session;
 import tls.pem;
 import .internal;
@@ -27,25 +28,28 @@ const MAX_SNI_KEY_PEM_LEN: i64 = 8192;
 
 // Thread-local arena entry referencing PEM certificate and key byte spans in `g_sni_cert_arena` and `g_sni_key_arena`.
 struct SniCertSlot {
-    pattern:             u8[..255]             = [],
-    cert_off:            i64                   = 0,
-    cert_len:            i64                   = 0,
-    cert_cap:            i64                   = 0,
-    key_off:             i64                   = 0,
-    key_len:             i64                   = 0,
-    key_cap:             i64                   = 0,
-    has_mtls_override:   bool                  = false,
-    require_client_cert: bool                  = false,
-    client_trust_store:  tls::TrustStoreHandle = tls::TrustStoreHandle { .. },
-    ca_policy_hash:      u64                   = 0,
-    in_use:              bool                  = false,
+    pattern:             u8[..255]              = [],
+    cert_off:            i64                    = 0,
+    cert_len:            i64                    = 0,
+    cert_cap:            i64                    = 0,
+    key_off:             i64                    = 0,
+    key_len:             i64                    = 0,
+    key_cap:             i64                    = 0,
+    has_mtls_override:   bool                   = false,
+    require_client_cert: bool                   = false,
+    client_auth_mode:    tls::TlsClientAuthMode = tls::TlsClientAuthMode.None,
+    client_trust_store:  tls::TrustStoreHandle  = tls::TrustStoreHandle { .. },
+    ocsp_handle:         tls::OcspStapleHandle  = tls::OcspStapleHandle { .. },
+    ca_policy_hash:      u64                    = 0,
+    in_use:              bool                   = false,
 }
 
 struct SniMtlsPolicy {
-    has_mtls_override:   bool                  = false,
-    require_client_cert: bool                  = false,
-    client_trust_store:  tls::TrustStoreHandle = tls::TrustStoreHandle { .. },
-    ca_policy_hash:      u64                   = 0,
+    has_mtls_override:   bool                   = false,
+    require_client_cert: bool                   = false,
+    client_auth_mode:    tls::TlsClientAuthMode = tls::TlsClientAuthMode.None,
+    client_trust_store:  tls::TrustStoreHandle  = tls::TrustStoreHandle { .. },
+    ca_policy_hash:      u64                    = 0,
 }
 
 struct SniRegistryMeta {
@@ -104,8 +108,10 @@ fn sni_store_mtls_policy(
     eff_hash:    u64,
 ) {
     let old_h = slot.client_trust_store;
+    let eff_mode = tls::effective_client_auth_mode(mtls_policy.client_auth_mode, mtls_policy.require_client_cert);
     slot.has_mtls_override = mtls_policy.has_mtls_override;
-    slot.require_client_cert = mtls_policy.require_client_cert;
+    slot.client_auth_mode = eff_mode;
+    slot.require_client_cert = eff_mode == tls::TlsClientAuthMode.Required;
     slot.ca_policy_hash = eff_hash;
     if !mtls_policy.has_mtls_override {
         slot.client_trust_store = tls::TrustStoreHandle { .. };
@@ -224,6 +230,7 @@ fn sni_arena_alloc_span(
 inline fn sni_clear_slot(slot: SniCertSlot&) {
     sni_zeroize_slot_key(slot);
     sni_free_mtls_store(slot);
+    tls::tls_ocsp_staple_destroy(slot.ocsp_handle);
     var c_off = slot.cert_off;
     var c_cap = slot.cert_cap;
     var k_off = slot.key_off;
@@ -415,7 +422,10 @@ fn sni_registry_has_mtls_override(reg: const SniRegistry&) -> bool {
     let end = min(core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
     guard start < end else { return false; }
     for &ent in g_sni_slots[start..end] {
-        if ent.in_use && (ent.has_mtls_override || ent.require_client_cert) {
+        let has_mtls = ent.has_mtls_override ||
+            ent.require_client_cert ||
+            ent.client_auth_mode != tls::TlsClientAuthMode.None;
+        if ent.in_use && has_mtls {
             return true;
         }
     }
@@ -442,8 +452,14 @@ fn clear_sni_registry(reg: SniRegistry&) {
 inline fn compute_sni_ca_policy_hash(
     require_client_cert: bool,
     trust_store:         tls::TrustStoreHandle,
+    client_auth_mode:    tls::TlsClientAuthMode = tls::TlsClientAuthMode.None,
 ) -> u64 {
-    let seed: u64 = if require_client_cert { 0x534E494D544C5301 } else { 0x534E494D544C5300 };
+    let eff = tls::effective_client_auth_mode(client_auth_mode, require_client_cert);
+    let seed: u64 = match eff {
+        Required => 0x534E494D544C5301,
+        Optional => 0x534E494D544C5302,
+        None => 0x534E494D544C5300,
+    };
     let h = core::hash_combine_u64(seed, tls::trust_store_len(trust_store) as u64);
     if tls::trust_store_is_valid(trust_store) {
         return core::hash_combine_u64(h, tls::trust_store_policy_hash(trust_store));
@@ -457,9 +473,11 @@ inline fn sni_slot_mtls_policy(slot: const SniCertSlot&) -> SniMtlsPolicy {
     } else {
         tls::TrustStoreHandle { .. }
     };
+    let eff_mode = tls::effective_client_auth_mode(slot.client_auth_mode, slot.require_client_cert);
     return SniMtlsPolicy {
         has_mtls_override:   slot.has_mtls_override,
-        require_client_cert: slot.require_client_cert,
+        require_client_cert: eff_mode == tls::TlsClientAuthMode.Required,
+        client_auth_mode:    eff_mode,
         client_trust_store:  store,
         ca_policy_hash:      slot.ca_policy_hash,
     };
@@ -480,7 +498,9 @@ fn add_sni_registry_entry_with_policy(
     }
     guard sni_ensure_arena_slot(reg) else { return false; }
     let eff_hash = if mtls_policy.has_mtls_override && mtls_policy.ca_policy_hash == 0 {
-        compute_sni_ca_policy_hash(mtls_policy.require_client_cert, mtls_policy.client_trust_store)
+        compute_sni_ca_policy_hash(
+            mtls_policy.require_client_cert, mtls_policy.client_trust_store, mtls_policy.client_auth_mode,
+        )
     } else {
         mtls_policy.ca_policy_hash
     };
@@ -492,6 +512,10 @@ fn add_sni_registry_entry_with_policy(
     let slots = g_sni_slots[..];
     if existing_idx >= 0 && existing_idx < slots.len {
         let ex_slot .= slots[existing_idx];
+        let prev_creds = sni_slot_credentials(ex_slot);
+        if prev_creds.cert_pem != cert_pem {
+            tls::tls_ocsp_staple_destroy(ex_slot.ocsp_handle);
+        }
         sni_store_slot_pems(ex_slot, cert_pem, key_pem);
         sni_store_mtls_policy(ex_slot, mtls_policy, eff_hash);
         reg.count = meta.count;
@@ -533,13 +557,70 @@ fn add_sni_registry_entry_mtls(
     client_trust_store:  tls::TrustStoreHandle,
     ca_policy_hash:      u64 = 0,
 ) -> bool {
+    let mode = if require_client_cert { tls::TlsClientAuthMode.Required } else { tls::TlsClientAuthMode.None };
     let policy = SniMtlsPolicy {
         has_mtls_override:   true,
         require_client_cert: require_client_cert,
+        client_auth_mode:    mode,
         client_trust_store:  client_trust_store,
         ca_policy_hash:      ca_policy_hash,
     };
     return add_sni_registry_entry_with_policy(reg, pattern, cert_pem, key_pem, policy);
+}
+
+// Registers or updates an SNI domain pattern with a tri-state `TlsClientAuthMode` mTLS override.
+fn add_sni_registry_entry_mtls_mode(
+    reg:                SniRegistry&,
+    pattern:            const u8[:],
+    cert_pem:           const u8[:],
+    key_pem:            const u8[:],
+    client_auth_mode:   tls::TlsClientAuthMode,
+    client_trust_store: tls::TrustStoreHandle,
+    ca_policy_hash:     u64 = 0,
+) -> bool {
+    let policy = SniMtlsPolicy {
+        has_mtls_override:   true,
+        require_client_cert: client_auth_mode == tls::TlsClientAuthMode.Required,
+        client_auth_mode:    client_auth_mode,
+        client_trust_store:  client_trust_store,
+        ca_policy_hash:      ca_policy_hash,
+    };
+    return add_sni_registry_entry_with_policy(reg, pattern, cert_pem, key_pem, policy);
+}
+
+// Sets or clears a stapled DER OCSPResponse for an existing SNI entry (updates live handle in-place).
+fn set_sni_registry_ocsp_response(
+    reg:      SniRegistry&,
+    pattern:  const u8[:],
+    ocsp_der: const u8[:],
+) -> bool {
+    let p_norm = tls::x509_strip_trailing_dot(pattern);
+    let regs = g_sni_regs[..];
+    let reg_slot = reg.arena_slot;
+    guard p_norm.len > 0 && sni_is_live_handle(reg) && reg_slot >= 0 && reg_slot < regs.len else { return false; }
+    let idx = sni_find_exact_slot(regs[reg_slot], p_norm);
+    guard idx >= 0 && idx < g_sni_slots.len else { return false; }
+    let slot .= g_sni_slots[idx];
+    if tls::tls_ocsp_staple_is_valid(slot.ocsp_handle) {
+        return tls::tls_ocsp_staple_update(slot.ocsp_handle, ocsp_der);
+    }
+    if ocsp_der.len == 0 { return true; }
+    let h, ok = tls::tls_ocsp_staple_create(ocsp_der);
+    guard ok else { return false; }
+    slot.ocsp_handle = h;
+    return true;
+}
+
+// Looks up the `OcspStapleHandle` registered for `sni_hostname` (exact match first, then wildcard).
+fn lookup_sni_ocsp_handle(
+    reg:          const SniRegistry&,
+    sni_hostname: const u8[:],
+) -> tls::OcspStapleHandle, bool {
+    let idx = sni_resolve_slot_index(reg, sni_hostname);
+    guard idx >= 0 && idx < g_sni_slots.len else { return tls::OcspStapleHandle { .. }, false; }
+    let h = g_sni_slots[idx].ocsp_handle;
+    guard tls::tls_ocsp_staple_len(h) > 0 else { return tls::OcspStapleHandle { .. }, false; }
+    return h, true;
 }
 
 // Removes a registered SNI domain pattern from `reg` and zeroizes its key span in `g_sni_key_arena`.

@@ -513,7 +513,11 @@ fn serve_h3_with_certs(
     key_pem:      const u8[:],
     max_requests: i64 = 1,
 ) -> i64 {
-    guard udp_fd > 0 && !server.tls_require_client_cert else { return 0; }
+    let eff_auth = tls::effective_client_auth_mode(
+        server.tls_client_auth_mode,
+        server.tls_require_client_cert,
+    );
+    guard udp_fd > 0 && eff_auth == tls::TlsClientAuthMode.None else { return 0; }
     guard net::tcp_set_nonblocking(udp_fd, true) else { return 0; }
     var cert_buf: u8[..16384] = [];
     var key_buf:  u8[..16384] = [];
@@ -623,7 +627,11 @@ fn handle_h3_quic_datagram_peer<B>(
 ) -> bool {
     out_dst_ip.clear();
     out_dst_port = 0;
-    guard datagram.len > 0 && !server.tls_require_client_cert else { return false; }
+    let eff_auth = tls::effective_client_auth_mode(
+        server.tls_client_auth_mode,
+        server.tls_require_client_cert,
+    );
+    guard datagram.len > 0 && eff_auth == tls::TlsClientAuthMode.None else { return false; }
     out_wire.clear();
 
     if (datagram[0] & 0x80) != 0 {

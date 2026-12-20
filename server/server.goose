@@ -83,6 +83,7 @@ struct HttpServer {
     tls_key_pem_file:             u8[..256]                        = [],
     tls_ca_file:                  u8[..256]                        = [],
     tls_require_client_cert:      bool                             = false,
+    tls_client_auth_mode:         tls::TlsClientAuthMode           = tls::TlsClientAuthMode.None,
     tls_alpn_wire:                u8[..64]                         = [],
     tls_keylog_file:              u8[..256]                        = [],
     tls_handshake_timeout_ms:     u32                              = 5000,
@@ -1256,12 +1257,23 @@ fn configure_server_mtls(
     ca_pem_file:         const u8[:],
     require_client_cert: bool = true,
 ) -> bool {
+    let mode = if require_client_cert { tls::TlsClientAuthMode.Required } else { tls::TlsClientAuthMode.None };
+    return configure_server_mtls_mode(srv, ca_pem_file, mode);
+}
+
+// Configures server-side mutual TLS (mTLS) verification mode (`None`, `Optional`, or `Required`) on `srv`.
+fn configure_server_mtls_mode(
+    srv:         HttpServer&,
+    ca_pem_file: const u8[:],
+    mode:        tls::TlsClientAuthMode,
+) -> bool {
     guard ca_pem_file.len <= srv.tls_ca_file.cap else { return false; }
-    guard !require_client_cert || ca_pem_file.len > 0 else { return false; }
+    guard mode == tls::TlsClientAuthMode.None || ca_pem_file.len > 0 else { return false; }
     var ca_buf: u8[..256] = [];
     guard ca_buf.try_set(ca_pem_file) else { return false; }
     srv.tls_ca_file = ca_buf;
-    srv.tls_require_client_cert = require_client_cert;
+    srv.tls_client_auth_mode = mode;
+    srv.tls_require_client_cert = mode == tls::TlsClientAuthMode.Required;
     return true;
 }
 

@@ -439,7 +439,12 @@ fn x509_parse_eku_ext(ext_val: const u8[:], cert: tls::ParsedCert&, is_critical:
 // Example:
 //   ext_val = SEQUENCE { SEQUENCE { OID(id-ad-ocsp), [6] "http://ocsp.example.com" } }
 //   returns: true
-fn x509_parse_aia_ext(ext_val: const u8[:], is_critical: bool, cert: tls::ParsedCert&) -> bool {
+fn x509_parse_aia_ext(
+    ext_val:     const u8[:],
+    ext_val_end: i64,
+    is_critical: bool,
+    cert:        tls::ParsedCert&,
+) -> bool {
     guard !is_critical else {
         cert.has_unsupported_critical = true;
         return false;
@@ -457,8 +462,11 @@ fn x509_parse_aia_ext(ext_val: const u8[:], is_critical: bool, cert: tls::Parsed
         var method_oid = core::cursor_from(aia_seq.buf[..0]);
         var loc = core::cursor_from(aia_seq.buf[..0]);
         var loc_tag: u8 = 0;
-        guard tls::get_asn1_element(aia_seq, rfc::ASN1_TAG_SEQUENCE, desc) &&
-            tls::get_asn1_element(desc, rfc::ASN1_TAG_OID, method_oid) &&
+        guard tls::get_asn1_element(aia_seq, rfc::ASN1_TAG_SEQUENCE, desc) else {
+            cert.has_unsupported_critical = true;
+            return false;
+        }
+        guard tls::get_asn1_element(desc, rfc::ASN1_TAG_OID, method_oid) &&
             method_oid.buf.len > 0 &&
             tls::get_any_asn1_element(desc, loc_tag, loc) &&
             desc.cursor_len() == 0 &&
@@ -466,6 +474,15 @@ fn x509_parse_aia_ext(ext_val: const u8[:], is_critical: bool, cert: tls::Parsed
             (loc_tag & 0x1F) <= 8 else {
             cert.has_unsupported_critical = true;
             return false;
+        }
+        if !cert.has_ocsp_url &&
+            method_oid.buf == rfc::OID_AD_OCSP[..] &&
+            loc_tag == 0x86 &&
+            loc.buf.len > 0 &&
+            ext_val_end >= aia_seq.cursor_len() {
+            let desc_end = ext_val_end - aia_seq.cursor_len();
+            cert.ocsp_url = tls::span_from_end(desc_end, 0, loc.buf.len);
+            cert.has_ocsp_url = cert.ocsp_url.length > 0;
         }
     }
     return true;
@@ -481,7 +498,7 @@ fn x509_dispatch_pki_extension(
     if oid == rfc::OID_EXT_KEY_USAGE[..] {
         return x509_parse_eku_ext(ext_val.buf, cert, is_critical);
     } else if oid == rfc::OID_AIA[..] {
-        return x509_parse_aia_ext(ext_val.buf, is_critical, cert);
+        return x509_parse_aia_ext(ext_val.buf, ext_val_end, is_critical, cert);
     } else if oid == rfc::OID_TLS_FEATURE[..] {
         return x509_parse_tls_feature_ext(ext_val.buf, cert);
     } else if oid == rfc::OID_CT_PRECERT_SCTS[..] {

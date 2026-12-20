@@ -16,6 +16,7 @@ import .handshake_internal;
 import .types;
 import .x509;
 import .pem;
+import .ocsp;
 import .ticket;
 import .pq_ntt_internal;
 import .pq_mlkem_internal;
@@ -248,6 +249,89 @@ fn tls_endpoint_peer_cert_der(ep: const TlsEndpoint&) -> u8[..8192], bool {
     return tls_internal::pure_endpoint_peer_cert_der(ep);
 }
 
+// Decodes length-prefixed native peer certificate chain wire bytes into `out`.
+//
+// Example:
+//   raw = [0,0,0,1, 0,0,0,4, ...cert], out = PeerCertChain {}
+//   returns: ok = true, out.leaf_der set
+fn decode_native_peer_cert_chain_wire(raw: const u8[:], out: PeerCertChain&) -> bool {
+    out = PeerCertChain { .. };
+    var cur = core::cursor_from(raw);
+    let count, ok_cnt = cur.read_u32();
+    guard ok_cnt && count >= 1 && count <= 4 else { return false; }
+    let leaf_len, ok_ll = cur.read_u32();
+    guard ok_ll && leaf_len > 0 && leaf_len <= 8192 else { return false; }
+    let leaf_slice, ok_leaf = cur.read_bytes(leaf_len);
+    guard ok_leaf && out.leaf_der.try_set(leaf_slice) else {
+        out = PeerCertChain { .. };
+        return false;
+    }
+    var extra_idx: u32 = 1;
+    while extra_idx < count {
+        let ext_len, ok_el = cur.read_u32();
+        guard ok_el && ext_len > 0 && ext_len <= 4096 else {
+            out = PeerCertChain { .. };
+            return false;
+        }
+        let ext_slice, ok_ext = cur.read_bytes(ext_len);
+        var ext_buf: u8[..4096] = [];
+        guard ok_ext && ext_buf.try_set(ext_slice) && out.extra_certs_der.try_push(ext_buf) else {
+            out = PeerCertChain { .. };
+            return false;
+        }
+        extra_idx++;
+    }
+    return true;
+}
+
+// Extracts the peer leaf certificate and up to three extra chain certificates in DER order.
+fn tls_endpoint_peer_cert_chain_der(ep: const TlsEndpoint&, out: PeerCertChain&) -> bool {
+    out = PeerCertChain { .. };
+    guard !ep.closed && tls_endpoint_is_established(ep) else { return false; }
+    if ep.active_kind == TlsBackendKind.PureGoose {
+        return tls_internal::pure_endpoint_peer_cert_chain_der(ep, out);
+    }
+    var raw: u8[24576] = [0; 24576];
+    let n = tls_internal::native_tls_backend_peer_cert_chain_der(ep.native_id, raw[..]);
+    guard n > 8 && n <= 24576 else { return false; }
+    return decode_native_peer_cert_chain_wire(raw[..n], out);
+}
+
+// Reports whether a server endpoint authenticated the client (leaf cert verified or mTLS session resumed).
+fn tls_endpoint_client_authenticated(ep: const TlsEndpoint&) -> bool {
+    guard ep.is_server && !ep.closed && tls_endpoint_is_established(ep) else { return false; }
+    if ep.active_kind != TlsBackendKind.PureGoose {
+        return tls_internal::native_tls_backend_has_peer_cert(ep.native_id) != 0;
+    }
+    return tls_internal::pure_endpoint_client_authenticated(ep);
+}
+
+// Replaces or clears the stapled DER OCSP response used by a server endpoint during the handshake.
+fn tls_endpoint_set_stapled_ocsp(ep: TlsEndpoint&, ocsp: OcspStapleHandle) -> TlsBackendStatus {
+    guard !ep.closed else { return TlsBackendStatus.Closed; }
+    guard ep.is_server else { return TlsBackendStatus.HandshakeError; }
+    if ep.active_kind == TlsBackendKind.PureGoose {
+        return if tls_internal::pure_endpoint_set_stapled_ocsp(ep, ocsp) {
+            TlsBackendStatus.Ok
+        } else {
+            TlsBackendStatus.Error
+        };
+    }
+    if ocsp.slot_idx < 0 {
+        let st = tls_internal::native_tls_backend_set_ocsp_response(ep.native_id, "");
+        return tls_internal::native_i32_to_status(st);
+    }
+    guard tls_ocsp_staple_is_valid(ocsp) else { return TlsBackendStatus.Error; }
+    if tls_ocsp_staple_len(ocsp) == 0 {
+        let st = tls_internal::native_tls_backend_set_ocsp_response(ep.native_id, "");
+        return tls_internal::native_i32_to_status(st);
+    }
+    var der: u8[..4096] = [];
+    guard tls_ocsp_staple_read_into(ocsp, der) else { return TlsBackendStatus.Error; }
+    let st = tls_internal::native_tls_backend_set_ocsp_response(ep.native_id, der[..]);
+    return tls_internal::native_i32_to_status(st);
+}
+
 // Verifies that the established peer's leaf certificate includes an exact URI SAN matching `expected_uri`
 // (for SPIFFE workload identity pinning such as `spiffe://trust-domain/workload`).
 fn tls_endpoint_verify_spiffe_uri(ep: const TlsEndpoint&, expected_uri: const u8[:]) -> bool {
@@ -461,6 +545,29 @@ fn tls_server_ctx_set_acme_cert_pem(
 fn tls_server_ctx_clear_acme_cert(ctx: const TlsServerCtx&, domain: const u8[:]) -> bool {
     guard !ctx.closed && ctx.native_id > 0 && domain.len > 0 else { return false; }
     return tls_internal::native_tls_server_ctx_clear_acme_cert(ctx.native_id, domain) != 0;
+}
+
+// Installs or clears the fallback DER OCSP response stapled when no per-SNI OCSP response matches.
+fn tls_server_ctx_set_default_ocsp_response(
+    ctx:      const TlsServerCtx&,
+    ocsp_der: const u8[:],
+) -> TlsBackendStatus {
+    guard !ctx.closed && ctx.native_id > 0 else { return TlsBackendStatus.Closed; }
+    guard ocsp_der.len <= 4096 else { return TlsBackendStatus.HandshakeError; }
+    let st = tls_internal::native_tls_server_ctx_set_default_ocsp_response(ctx.native_id, ocsp_der);
+    return tls_internal::native_i32_to_status(st);
+}
+
+// Installs or clears a DER OCSP response stapled for `domain` (exact or `*.domain` wildcard).
+fn tls_server_ctx_set_sni_ocsp_response(
+    ctx:      const TlsServerCtx&,
+    domain:   const u8[:],
+    ocsp_der: const u8[:],
+) -> TlsBackendStatus {
+    guard !ctx.closed && ctx.native_id > 0 else { return TlsBackendStatus.Closed; }
+    guard domain.len > 0 && ocsp_der.len <= 4096 else { return TlsBackendStatus.HandshakeError; }
+    let st = tls_internal::native_tls_server_ctx_set_sni_ocsp_response(ctx.native_id, domain, ocsp_der);
+    return tls_internal::native_i32_to_status(st);
 }
 
 // Opens a server TLS endpoint from shared `ctx` via `SSL_new(ctx)` without reloading certificates.
