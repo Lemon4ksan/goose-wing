@@ -1617,8 +1617,8 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
                     Except.ok (ForInStep.done (some false, ()))
                   else
                     Except.ok (ForInStep.yield (none, ()))) with
-            | Except.error _ => rfl
-            | Except.ok v => cases v.1 <;> rfl
+            | error _ => rfl
+            | ok v => cases v.1 <;> rfl
           constructor
           · intro hok
             injection hok with hall
