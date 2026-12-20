@@ -74,13 +74,13 @@ theorem path_amplification_limit_never_exceeds_3x (rx lim : UInt64)
   by_cases hgt : rx > 0xFFFFFFFFFFFFFFFF / 3
   · have hn : rx.toNat > 6148914691236517205 := by
       have := UInt64.lt_iff_toNat_lt.mp hgt
-      rw [UInt64.toNat_div] at this
+      rw [UInt64.toNat_div, show (3 : UInt64).toNat = 3 from rfl, hdiv] at this
       omega
     simp only [hgt, ↓reduceIte, hmax]
     omega
   · have hn : rx.toNat ≤ 6148914691236517205 := by
       have := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hgt)
-      rw [UInt64.toNat_div] at this
+      rw [UInt64.toNat_div, show (3 : UInt64).toNat = 3 from rfl, hdiv] at this
       omega
     simp only [hgt, ↓reduceIte]
     rw [UInt64.toNat_mul, show (3 : UInt64).toNat = 3 from rfl, Nat.mod_eq_of_lt (by omega)]
@@ -105,7 +105,7 @@ theorem path_amplification_limit_monotone (rx1 rx2 l1 l2 : UInt64)
     exact Nat.le_refl _
   · have h1n : rx1.toNat ≤ 6148914691236517205 := by
       have := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hg1)
-      rw [UInt64.toNat_div] at this
+      rw [UInt64.toNat_div, show (3 : UInt64).toNat = 3 from rfl, hdiv] at this
       omega
     have hm1 : (rx1 * 3).toNat = rx1.toNat * 3 := by
       rw [UInt64.toNat_mul, show (3 : UInt64).toNat = 3 from rfl, Nat.mod_eq_of_lt (by omega)]
@@ -114,7 +114,7 @@ theorem path_amplification_limit_monotone (rx1 rx2 l1 l2 : UInt64)
       omega
     · have h2n : rx2.toNat ≤ 6148914691236517205 := by
         have := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hg2)
-        rw [UInt64.toNat_div] at this
+        rw [UInt64.toNat_div, show (3 : UInt64).toNat = 3 from rfl, hdiv] at this
         omega
       have hm2 : (rx2 * 3).toNat = rx2.toNat * 3 := by
         rw [UInt64.toNat_mul, show (3 : UInt64).toNat = 3 from rfl, Nat.mod_eq_of_lt (by omega)]
@@ -205,7 +205,7 @@ theorem calc_window_renewal_threshold_pos (w : UInt64) (hw : w > 0) :
   · exact UInt64.le_refl 1
 
 theorem calc_window_renewal_threshold_spec (w : UInt64) (hw : w ≠ 0) :
-    (calc_window_renewal_threshold w).toNat = max 1 (w.toNat / 2) := by
+    (calc_window_renewal_threshold w).toNat = Nat.max 1 (w.toNat / 2) := by
   unfold calc_window_renewal_threshold Hiss.max
   dsimp only [Id.run, pure, Pure.pure]
   have hne : (w == 0) = false := beq_false_of_ne hw
@@ -224,15 +224,14 @@ theorem calc_window_renewal_threshold_spec (w : UInt64) (hw : w ≠ 0) :
       have := UInt64.lt_iff_toNat_lt.mp hlt
       rw [hshr] at this
       exact this
-    rw [hshr]
-    omega
+    rw [hshr, Nat.max_eq_right (by omega)]
   · rename_i hnot
     have hle_n : w.toNat / 2 ≤ 1 := by
       have := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hnot)
       rw [hshr] at this
       exact this
-    change 1 = max 1 (w.toNat / 2)
-    omega
+    change 1 = Nat.max 1 (w.toNat / 2)
+    rw [Nat.max_eq_left hle_n]
 
 theorem calc_window_renewal_threshold_le_window (w : UInt64) :
     calc_window_renewal_threshold w ≤ w := by
@@ -275,7 +274,7 @@ theorem calc_safe_accumulate_bytes_exact (cur delta : UInt64) :
       rw [UInt64.toNat_add]
       have hlt2 : cur.toNat + delta.toNat - 2 ^ 64 < 2 ^ 64 := by omega
       have heq : cur.toNat + delta.toNat = (cur.toNat + delta.toNat - 2 ^ 64) + 2 ^ 64 := by omega
-      rw [heq, Nat.add_mod_right, Nat.mod_eq_of_lt hlt2]
+      conv_lhs => rw [heq, Nat.add_mod_right, Nat.mod_eq_of_lt hlt2]
     have hlt : cur + delta < cur := by
       rw [UInt64.lt_iff_toNat_lt, hadd]
       omega
@@ -440,7 +439,7 @@ theorem calc_encoded_ack_delay_invalid_exp_fallback (recv now exp : UInt64) (hex
   simp only [hnot, h3, ↓reduceIte]
   rfl
 
-theorem calc_encoded_ack_delay_le_elapsed (recv now exp : UInt64) (hle : recv ≤ now) :
+theorem calc_encoded_ack_delay_le_elapsed (recv now exp : UInt64) :
     (calc_encoded_ack_delay recv now exp).toNat ≤ now.toNat - recv.toNat := by
   rw [calc_encoded_ack_delay_spec]
   split
@@ -455,7 +454,7 @@ theorem calc_encoded_ack_delay_monotone_now (recv now1 now2 exp : UInt64) (hle :
   by_cases h1 : now1.toNat > 0 ∧ recv.toNat > 0 ∧ recv.toNat ≤ now1.toNat
   · have h2 : now2.toNat > 0 ∧ recv.toNat > 0 ∧ recv.toNat ≤ now2.toNat :=
       ⟨by omega, h1.2.1, by omega⟩
-    simp only [h1, h2, ↓reduceIte]
+    simp only [h1, h2]
     exact Nat.div_le_div_right (by omega)
   · simp only [h1, ↓reduceIte]
     exact Nat.zero_le _
@@ -627,7 +626,6 @@ theorem private_ipv4_octets_iff (o0 o1 : Int32) :
         simpa [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] using hc
     simp only [hb0, hb10, hb127, hb169, hb172, hb192, hb198, hb100, h224,
       Bool.false_eq_true, ↓reduceIte] at h
-    cases h
   · exact private_ipv4_blocks_rfc1918_loopback_linklocal_cgnat o0 o1
 
 theorem private_ipv4_4octets_extends_2octets (o0 o1 o2 o3 : Int32)
