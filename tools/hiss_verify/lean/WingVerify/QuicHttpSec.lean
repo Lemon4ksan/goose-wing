@@ -224,14 +224,14 @@ theorem calc_window_renewal_threshold_spec (w : UInt64) (hw : w ≠ 0) :
       have := UInt64.lt_iff_toNat_lt.mp hlt
       rw [hshr] at this
       exact this
-    rw [hshr, Nat.max_eq_right (by omega)]
+    rw [hshr]
+    exact (Nat.max_eq_right (Nat.le_of_lt hlt_n)).symm
   · rename_i hnot
     have hle_n : w.toNat / 2 ≤ 1 := by
       have := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hnot)
       rw [hshr] at this
       exact this
-    change 1 = Nat.max 1 (w.toNat / 2)
-    rw [Nat.max_eq_left hle_n]
+    exact (Nat.max_eq_left hle_n).symm
 
 theorem calc_window_renewal_threshold_le_window (w : UInt64) :
     calc_window_renewal_threshold w ≤ w := by
@@ -245,7 +245,11 @@ theorem calc_window_renewal_threshold_le_window (w : UInt64) :
       | inr hp => exact hp
     apply UInt64.le_iff_toNat_le.mpr
     rw [calc_window_renewal_threshold_spec w hw]
-    omega
+    by_cases h1 : 1 ≤ w.toNat / 2
+    · rw [show Nat.max 1 (w.toNat / 2) = w.toNat / 2 from Nat.max_eq_right h1]
+      omega
+    · rw [show Nat.max 1 (w.toNat / 2) = 1 from Nat.max_eq_left (by omega)]
+      omega
 
 theorem calc_safe_accumulate_bytes_monotone (cur delta : UInt64) :
     cur ≤ calc_safe_accumulate_bytes cur delta := by
@@ -271,10 +275,13 @@ theorem calc_safe_accumulate_bytes_exact (cur delta : UInt64) :
       omega
     simp only [hnot, hfit, ↓reduceIte, hadd]
   · have hadd : (cur + delta).toNat = cur.toNat + delta.toNat - 2 ^ 64 := by
-      rw [UInt64.toNat_add]
       have hlt2 : cur.toNat + delta.toNat - 2 ^ 64 < 2 ^ 64 := by omega
-      have heq : cur.toNat + delta.toNat = (cur.toNat + delta.toNat - 2 ^ 64) + 2 ^ 64 := by omega
-      conv_lhs => rw [heq, Nat.add_mod_right, Nat.mod_eq_of_lt hlt2]
+      have hstep1 : (cur.toNat + delta.toNat) % 2 ^ 64 =
+          ((cur.toNat + delta.toNat - 2 ^ 64) + 2 ^ 64) % 2 ^ 64 := by
+        congr 1; omega
+      have hstep2 := Nat.add_mod_right (cur.toNat + delta.toNat - 2 ^ 64) (2 ^ 64)
+      have hstep3 := Nat.mod_eq_of_lt hlt2
+      rw [UInt64.toNat_add, hstep1, hstep2, hstep3]
     have hlt : cur + delta < cur := by
       rw [UInt64.lt_iff_toNat_lt, hadd]
       omega
