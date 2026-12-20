@@ -1630,12 +1630,12 @@ private theorem hpack_record_pseudo_status_len3_eval (st : HpackBlockState) (val
                  (Hiss.cast (val[2]'(by omega) - (48 : UInt8)) : Int32)
               change (if (!(code >= (100 : Int32) && code <= (599 : Int32) &&
                   code != (101 : Int32))) = true
-                then .ok (ProtoError.ProtocolError, st1)
-                else .ok (ProtoError.None, st1)) =
+                then (Except.ok (ProtoError.ProtocolError, st1) : Res (ProtoError × HpackBlockState))
+                else Except.ok (ProtoError.None, st1)) =
                 (if (code >= (100 : Int32) && code <= (599 : Int32) &&
                   code != (101 : Int32)) = true
-                then .ok (ProtoError.None, st1)
-                else .ok (ProtoError.ProtocolError, st1))
+                then Except.ok (ProtoError.None, st1)
+                else Except.ok (ProtoError.ProtocolError, st1))
               by_cases hc : (code >= (100 : Int32) && code <= (599 : Int32) &&
                   code != (101 : Int32)) = true
               · simp [hc]
@@ -1794,33 +1794,25 @@ theorem hpack_record_pseudo_status_accepts_valid (st : HpackBlockState) (val : A
     (((Hiss.cast (val[0]'(by omega) - (48 : UInt8)) : Int32) * (100 : Int32)) +
      ((Hiss.cast (val[1]'(by omega) - (48 : UInt8)) : Int32) * (10 : Int32))) +
      (Hiss.cast (val[2]'(by omega) - (48 : UInt8)) : Int32)
+  have hcode_int : code.toInt =
+      (((val[0]'(by omega)).toNat - 48) * 100 +
+       ((val[1]'(by omega)).toNat - 48) * 10 +
+       ((val[2]'(by omega)).toNat - 48) : Nat) := hci
   have hge100 : (code >= (100 : Int32)) = true := by
     simp only [decide_eq_true_eq]
-    exact Int32.le_iff_toInt_le.mpr (by
-      show (100 : Int32).toInt ≤ code.toInt
-      rw [show (100 : Int32).toInt = 100 from by decide]
-      change (100 : Int) ≤ ((((Hiss.cast (val[0]'(by omega) - (48 : UInt8)) : Int32) *
-        (100 : Int32)) +
-        ((Hiss.cast (val[1]'(by omega) - (48 : UInt8)) : Int32) * (10 : Int32))) +
-        (Hiss.cast (val[2]'(by omega) - (48 : UInt8)) : Int32)).toInt
-      rw [hci]; omega)
+    change (100 : Int32) ≤ code
+    rw [Int32.le_iff_toInt_le, show (100 : Int32).toInt = 100 from by decide, hcode_int]
+    omega
   have hle599 : (code <= (599 : Int32)) = true := by
     simp only [decide_eq_true_eq]
-    exact Int32.le_iff_toInt_le.mpr (by
-      show code.toInt ≤ (599 : Int32).toInt
-      rw [show (599 : Int32).toInt = 599 from by decide]
-      change ((((Hiss.cast (val[0]'(by omega) - (48 : UInt8)) : Int32) * (100 : Int32)) +
-        ((Hiss.cast (val[1]'(by omega) - (48 : UInt8)) : Int32) * (10 : Int32))) +
-        (Hiss.cast (val[2]'(by omega) - (48 : UInt8)) : Int32)).toInt ≤ (599 : Int)
-      rw [hci]; omega)
+    change code ≤ (599 : Int32)
+    rw [Int32.le_iff_toInt_le, show (599 : Int32).toInt = 599 from by decide, hcode_int]
+    omega
   have hne101 : (code != (101 : Int32)) = true := by
     apply bne_iff_ne.mpr; intro heq
     have := congrArg Int32.toInt heq
-    rw [show (101 : Int32).toInt = 101 from by decide] at this
-    change ((((Hiss.cast (val[0]'(by omega) - (48 : UInt8)) : Int32) * (100 : Int32)) +
-      ((Hiss.cast (val[1]'(by omega) - (48 : UInt8)) : Int32) * (10 : Int32))) +
-      (Hiss.cast (val[2]'(by omega) - (48 : UInt8)) : Int32)).toInt = 101 at this
-    rw [hci] at this; omega
+    rw [hcode_int, show (101 : Int32).toInt = 101 from by decide] at this
+    omega
   change (if (decide (val[0]'(by omega) >= 48) && decide (val[0]'(by omega) <= 57) &&
       decide (val[1]'(by omega) >= 48) && decide (val[1]'(by omega) <= 57) &&
       decide (val[2]'(by omega) >= 48) && decide (val[2]'(by omega) <= 57)) &&
