@@ -1154,8 +1154,8 @@ private theorem res_forIn_loop_ind {β : Type}
   let linv : Std.Do.WhileInvariant β β
       (Std.Do.PostShape.except Hiss.Abort Std.Do.PostShape.pure) :=
     Std.Do.PostCond.noThrow fun
-      | Sum.inl b => inv b
-      | Sum.inr b => post b
+      | Sum.inl b => Std.Do.SPred.pure (inv b)
+      | Sum.inr b => Std.Do.SPred.pure (post b)
   let meas : Std.Do.WhileVariant β
       (Std.Do.PostShape.except Hiss.Abort Std.Do.PostShape.pure) :=
     fun b => ⟨var b⟩
@@ -1164,7 +1164,7 @@ private theorem res_forIn_loop_ind {β : Type}
     apply Std.Do.Spec.forIn_loop (inv := linv) (measure := meas)
     intro b mb hb
     dsimp only [linv, meas, Std.Do.WhileInvariant, Std.Do.WhileVariant,
-      Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp] at hb ⊢
+      Std.Do.PostCond.noThrow, Std.Do.SPred.pure, Std.Do.wp, Std.Do.WP.wp] at hb ⊢
     obtain ⟨r, hr, hrm⟩ := hstep b hb.1
     rw [hr]
     cases r with
@@ -1172,7 +1172,8 @@ private theorem res_forIn_loop_ind {β : Type}
       exact ⟨hrm.1, by have hmb := hb.2; simp only [ULift.down] at hmb ⊢; omega⟩
     | done b' =>
       exact hrm
-  dsimp only [Std.Do.Triple, linv, Std.Do.PostCond.noThrow, Std.Do.wp, Std.Do.WP.wp] at htriple
+  dsimp only [Std.Do.Triple, linv, Std.Do.PostCond.noThrow, Std.Do.SPred.pure,
+    Std.Do.wp, Std.Do.WP.wp] at htriple
   have hrun := htriple hinit
   cases hres : forIn Lean.Loop.mk init f with
   | error e =>
@@ -1181,6 +1182,10 @@ private theorem res_forIn_loop_ind {β : Type}
   | ok b =>
     rw [hres] at hrun
     exact ⟨b, rfl, hrun⟩
+
+private theorem add_mul_256_inj {r1 r2 q1 q2 : Nat} (hr1 : r1 < 256) (hr2 : r2 < 256)
+    (h : r1 + q1 * 256 = r2 + q2 * 256) : r1 = r2 ∧ q1 = q2 := by
+  omega
 
 private theorem pack8_inj (a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 : UInt8)
     (h : pack8 a0 a1 a2 a3 a4 a5 a6 a7 = pack8 b0 b1 b2 b3 b4 b5 b6 b7) :
@@ -1195,10 +1200,28 @@ private theorem pack8_inj (a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 : UIn
   have hb2 := b2.toBitVec.isLt; have hb3 := b3.toBitVec.isLt
   have hb4 := b4.toBitVec.isLt; have hb5 := b5.toBitVec.isLt
   have hb6 := b6.toBitVec.isLt; have hb7 := b7.toBitVec.isLt
+  have hn' :
+      a0.toNat + (a1.toNat + (a2.toNat + (a3.toNat + (a4.toNat + (a5.toNat +
+        (a6.toNat + a7.toNat * 256) * 256) * 256) * 256) * 256) * 256) * 256 =
+      b0.toNat + (b1.toNat + (b2.toNat + (b3.toNat + (b4.toNat + (b5.toNat +
+        (b6.toNat + b7.toNat * 256) * 256) * 256) * 256) * 256) * 256) * 256 := by
+    have : ∀ (x0 x1 x2 x3 x4 x5 x6 x7 : Nat),
+        x0 + x1 * 2 ^ 8 + x2 * 2 ^ 16 + x3 * 2 ^ 24 +
+        x4 * 2 ^ 32 + x5 * 2 ^ 40 + x6 * 2 ^ 48 + x7 * 2 ^ 56 =
+        x0 + (x1 + (x2 + (x3 + (x4 + (x5 + (x6 + x7 * 256) * 256) * 256) * 256) *
+          256) * 256) * 256 := fun _ _ _ _ _ _ _ _ => by omega
+    rw [← this, ← this]; exact hn
+  obtain ⟨e0, q0⟩ := add_mul_256_inj ha0 hb0 hn'
+  obtain ⟨e1, q1⟩ := add_mul_256_inj ha1 hb1 q0
+  obtain ⟨e2, q2⟩ := add_mul_256_inj ha2 hb2 q1
+  obtain ⟨e3, q3⟩ := add_mul_256_inj ha3 hb3 q2
+  obtain ⟨e4, q4⟩ := add_mul_256_inj ha4 hb4 q3
+  obtain ⟨e5, q5⟩ := add_mul_256_inj ha5 hb5 q4
+  obtain ⟨e6, e7⟩ := add_mul_256_inj ha6 hb6 q5
   have eqU : ∀ x y : UInt8, x.toNat = y.toNat → x = y := fun x y hxy =>
     UInt8.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq hxy)
-  refine ⟨eqU _ _ (by omega), eqU _ _ (by omega), eqU _ _ (by omega), eqU _ _ (by omega),
-          eqU _ _ (by omega), eqU _ _ (by omega), eqU _ _ (by omega), eqU _ _ (by omega)⟩
+  exact ⟨eqU _ _ e0, eqU _ _ e1, eqU _ _ e2, eqU _ _ e3,
+    eqU _ _ e4, eqU _ _ e5, eqU _ _ e6, eqU _ _ e7⟩
 
 private theorem read_le_u64_of_bounds (data : Array UInt8) (offset : Int64)
     (hd : data.size < 2 ^ 63) (h0 : 0 ≤ offset.toInt)
@@ -1241,7 +1264,7 @@ private theorem read_le_u64_of_bounds (data : Array UInt8) (offset : Int64)
     have hkn : (Int64.ofNat k).toInt.toNat = k := by omega
     simp only [hkn, Array.getElem_extract]
   simp only [hg1, hg2, decide_true, Bool.and_true, Bool.not_true, Bool.false_eq_true,
-    ↓reduceIte, hsl, bind, Except.bind, pure, Except.pure]
+    ↓reduceIte, hsl, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
   have h0g := hget 0 (by omega); have h1g := hget 1 (by omega)
   have h2g := hget 2 (by omega); have h3g := hget 3 (by omega)
   have h4g := hget 4 (by omega); have h5g := hget 5 (by omega)
@@ -1263,7 +1286,7 @@ private theorem read_le_u64_of_bounds (data : Array UInt8) (offset : Int64)
     show (5 : Int64) = Int64.ofNat 5 from rfl, h5g,
     show (6 : Int64) = Int64.ofNat 6 from rfl, h6g,
     show (7 : Int64) = Int64.ofNat 7 from rfl, h7g]
-  simp only [bind, Except.bind, pure, Except.pure, pack8]
+  simp only [bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure, pack8, Nat.add_zero]
 
 private def asciiFoldEq (a b : Array UInt8) : Prop :=
   a.size = b.size ∧
@@ -1303,13 +1326,14 @@ private theorem tail_forIn_eq (rb : Array UInt8) (hb : rb.size < 2 ^ 63) :
     have hp : p.2 < rb.size := hidx p List.mem_cons_self
     have hps : ∀ q ∈ ps, q.2 < rb.size := fun q hq => hidx q (List.mem_cons_of_mem _ hq)
     have hkt : (Int64.ofNat p.2).toInt = (p.2 : Int) := int64_toInt_ofNat_lt (by omega)
+    have hkn : (Int64.ofNat p.2).toInt.toNat = p.2 := by omega
     have hget : Hiss.get rb (Int64.ofNat p.2) = Except.ok (rb[p.2]'hp) := by
       rw [get_of_bounds rb (Int64.ofNat p.2) (by omega) (by omega)]
-      congr 1; simp [show (Int64.ofNat p.2).toInt.toNat = p.2 by omega]
+      simp only [hkn]
     rw [List.forIn_cons]
-    dsimp only [bind, Except.bind]
+    dsimp only [bind, Bind.bind, Except.bind]
     rw [hget]
-    dsimp only [bind, Except.bind, pure, Except.pure, List.all_cons]
+    dsimp only [bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure, List.all_cons]
     rw [dif_pos hp]
     cases heq : (to_lower_ascii_byte p.1 == to_lower_ascii_byte (rb[p.2]'hp))
     · simp only [bne, heq, Bool.not_false, ↓reduceIte, Bool.false_and,
@@ -1364,13 +1388,17 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
       let var : Option Bool × Int64 → Nat := fun st =>
         str_a.size - st.2.toInt.toNat
       have hinit : inv (none, (0 : Int64)) :=
-        ⟨rfl, by decide, by omega, fun j hj _ _ => by omega⟩
+        ⟨rfl, by decide, by show (0 : Nat) ≤ str_a.size; exact Nat.zero_le _,
+          fun j hj _ _ => by omega⟩
       obtain ⟨r, hr, hpost⟩ := res_forIn_loop_ind
         (none, (0 : Int64)) _ inv post var hinit (by
         intro st hst
         rcases hst with ⟨hret, hi0, hi_le, hpfx⟩
+        dsimp only at hret hi0 hi_le hpfx
         let i : Int64 := st.2
         let p : Nat := i.toInt.toNat
+        have hi0' : 0 ≤ i.toInt := hi0
+        have hi_le' : p ≤ str_a.size := hi_le
         have hp_eq : i.toInt = (p : Int) := by dsimp [p]; omega
         have hi8 : (i + (8 : Int64)).toInt = (p : Int) + 8 := by
           rw [Int64.toInt_add, hp_eq, show (8 : Int64).toInt = 8 from rfl,
@@ -1378,8 +1406,8 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
         by_cases hloop : (i + (8 : Int64)) <= Hiss.len str_a
         · have hp8 : p + 8 ≤ str_a.size := by
             have ht := Int64.le_iff_toInt_le.mp hloop; omega
-          have hread_a := read_le_u64_of_bounds str_a i (by omega) hi0 (by omega)
-          have hread_b := read_le_u64_of_bounds str_b i (by omega) hi0 (by omega)
+          have hread_a := read_le_u64_of_bounds str_a i (by omega) hi0' (by omega)
+          have hread_b := read_le_u64_of_bounds str_b i (by omega) hi0' (by omega)
           let wa := swar_to_lower_64 (pack8
             (str_a[p]'(by omega)) (str_a[p + 1]'(by omega))
             (str_a[p + 2]'(by omega)) (str_a[p + 3]'(by omega))
@@ -1411,13 +1439,36 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
               (to_lower_ascii_byte (str_b[p + 7]'(by omega))) :=
             swar_to_lower_64_all_lanes _ _ _ _ _ _ _ _
           by_cases hw : wa = wb
-          · have heqs := pack8_inj _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (by rw [← hwa_eq, ← hwb_eq, hw])
+          · have hw_pack :
+                pack8
+                  (to_lower_ascii_byte (str_a[p]'(by omega)))
+                  (to_lower_ascii_byte (str_a[p + 1]'(by omega)))
+                  (to_lower_ascii_byte (str_a[p + 2]'(by omega)))
+                  (to_lower_ascii_byte (str_a[p + 3]'(by omega)))
+                  (to_lower_ascii_byte (str_a[p + 4]'(by omega)))
+                  (to_lower_ascii_byte (str_a[p + 5]'(by omega)))
+                  (to_lower_ascii_byte (str_a[p + 6]'(by omega)))
+                  (to_lower_ascii_byte (str_a[p + 7]'(by omega))) =
+                pack8
+                  (to_lower_ascii_byte (str_b[p]'(by omega)))
+                  (to_lower_ascii_byte (str_b[p + 1]'(by omega)))
+                  (to_lower_ascii_byte (str_b[p + 2]'(by omega)))
+                  (to_lower_ascii_byte (str_b[p + 3]'(by omega)))
+                  (to_lower_ascii_byte (str_b[p + 4]'(by omega)))
+                  (to_lower_ascii_byte (str_b[p + 5]'(by omega)))
+                  (to_lower_ascii_byte (str_b[p + 6]'(by omega)))
+                  (to_lower_ascii_byte (str_b[p + 7]'(by omega))) := by
+              rw [← hwa_eq, ← hwb_eq, hw]
+            have heqs := pack8_inj _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hw_pack
             rcases heqs with ⟨e0, e1, e2, e3, e4, e5, e6, e7⟩
+            have hne_false : (wa != wb) = false := by simp [hw]
             refine ⟨ForInStep.yield (none, i + (8 : Int64)), ?_, ?_⟩
-            · simp only [hloop, decide_true, ↓reduceIte, hread_a, hread_b,
-                show (wa != wb) = false by simp [hw], Bool.false_eq_true,
-                bind, Except.bind, pure, Except.pure]
-            · refine ⟨⟨rfl, by omega, by omega, ?_⟩, by dsimp [var]; omega⟩
+            · dsimp only [i, p, wa, wb] at hloop hread_a hread_b hne_false ⊢
+              simp only [hloop, decide_true, ↓reduceIte, hread_a, hread_b,
+                hne_false, Bool.false_eq_true,
+                bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+            · refine ⟨⟨rfl, by dsimp [i]; omega, by dsimp [i]; omega, ?_⟩,
+                by dsimp [var, i]; omega⟩
               intro j hj hja hjb
               have hj8 : j < p + 8 := by omega
               by_cases hlt : j < p
@@ -1433,10 +1484,12 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
                 · exact e5
                 · exact e6
                 · exact e7
-          · refine ⟨ForInStep.done (some false, i), ?_, ?_⟩
-            · simp only [hloop, decide_true, ↓reduceIte, hread_a, hread_b,
-                show (wa != wb) = true by simp [hw],
-                bind, Except.bind, pure, Except.pure]
+          · have hne_true : (wa != wb) = true := by simp [hw]
+            refine ⟨ForInStep.done (some false, i), ?_, ?_⟩
+            · dsimp only [i, p, wa, wb] at hloop hread_a hread_b hne_true ⊢
+              simp only [hloop, decide_true, ↓reduceIte, hread_a, hread_b,
+                hne_true,
+                bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
             · dsimp [post]
               intro hfold
               apply hw
@@ -1450,14 +1503,14 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
               have f6 := hfold.2 (p + 6) (by omega) (by omega)
               have f7 := hfold.2 (p + 7) (by omega) (by omega)
               simp only [f0, f1, f2, f3, f4, f5, f6, f7]
-        · have hnot8 : str_a.size < p + 8 := by
-            by_contra hge
-            exact hloop (Int64.le_iff_toInt_le.mpr (by omega))
+        · have hnot8 : str_a.size < p + 8 :=
+            Nat.lt_of_not_ge fun hge => hloop (Int64.le_iff_toInt_le.mpr (by omega))
           refine ⟨ForInStep.done (none, i), ?_, ?_⟩
-          · simp only [show decide ((i + (8 : Int64)) <= Hiss.len str_a) = false from
+          · dsimp only [i] at hloop ⊢
+            simp only [show decide ((i + (8 : Int64)) <= Hiss.len str_a) = false from
                 decide_eq_false hloop,
-              ↓reduceIte, bind, Except.bind, pure, Except.pure]
-          · exact ⟨hi0, hi_le, hnot8, hpfx⟩)
+              ↓reduceIte, bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
+          · exact ⟨hi0', hi_le', hnot8, hpfx⟩)
       simp only [hlen_eq, Bool.not_true, Bool.false_eq_true, ↓reduceIte, heq_raw, hr,
         bind, Except.bind, pure, Except.pure]
       cases hrf : r.1 with
