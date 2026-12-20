@@ -1609,7 +1609,7 @@ theorem eq_ascii_fold_iff (str_a str_b : Array UInt8)
           · apply Iff.of_eq; congr 1
             rw [← htail]
             dsimp only [bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
-            rfl
+            split <;> first | rfl | (rename_i v; cases v.1 <;> rfl)
           constructor
           · intro hok
             injection hok with hall
