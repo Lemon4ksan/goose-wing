@@ -1275,31 +1275,27 @@ fn set_base_url_bearer_auth(session: Session&, token: const u8[:]) -> bool {
 fn wipe_sensitive_interceptor_headers(hdrs: InterceptorHeader[..4]&) {
     // Defense(wipe-interceptor-compact): Remove sensitive entries completely and zeroize both
     // name and value so subsequent requests never emit empty sensitive headers.
-    let n = hdrs.len;
-    var write_i: i64 = 0;
-    for read_i in n {
-        guard read_i < hdrs.len else { break; }
-        let is_sens = http::is_heuristic_sensitive_header(hdrs[read_i].name[..]);
-        if is_sens {
-            core::secure_zeroize_slice(hdrs[read_i].name[..]);
-            core::secure_zeroize_slice(hdrs[read_i].val[..]);
-            continue;
+    var kept: InterceptorHeader[..4] = [];
+    var had_sens = false;
+    for &h in hdrs {
+        if http::is_heuristic_sensitive_header(h.name[..]) {
+            core::secure_zeroize_slice(h.name[..]);
+            core::secure_zeroize_slice(h.val[..]);
+            had_sens = true;
+        } else {
+            let _ = kept.try_push(h);
         }
-        if write_i != read_i {
-            guard write_i < hdrs.len else { break; }
-            hdrs[write_i] = hdrs[read_i];
-        }
-        write_i += 1;
     }
-    var clear_i = write_i;
-    while clear_i < n {
-        guard clear_i < hdrs.len else { break; }
-        core::secure_zeroize_slice(hdrs[clear_i].name[..]);
-        core::secure_zeroize_slice(hdrs[clear_i].val[..]);
-        hdrs[clear_i] = InterceptorHeader { .. };
-        clear_i += 1;
+    guard had_sens else { return; }
+    for &h in hdrs {
+        core::secure_zeroize_slice(h.name[..]);
+        core::secure_zeroize_slice(h.val[..]);
+        h = InterceptorHeader { .. };
     }
-    hdrs.resize(write_i);
+    hdrs.clear();
+    for &kh in kept {
+        let _ = hdrs.try_push(kh);
+    }
 }
 
 // Wipes stored Bearer, Basic/Digest, DPoP, HTTP Signature private key, proxy URL, and
