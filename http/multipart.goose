@@ -592,13 +592,13 @@ fn step_stream_preamble(p: MultipartStreamParser&) -> MultipartStreamEvent {
         if p.buf.len > p.options.max_preamble_bytes + p.init_delim.len {
             return stream_fail(p, MultipartError.MissingBoundaryDelimiter);
         }
+        if p.eof {
+            return stream_fail(p, MultipartError.PrematureEOF);
+        }
         return MultipartStreamEvent.NeedMore;
     }
     stream_consume_buf(p, pos + p.init_delim.len);
     p.state = MultipartStreamState.PartHeaders;
-    if p.eof {
-        return stream_fail(p, MultipartError.PrematureEOF);
-    }
     return MultipartStreamEvent.NeedMore;
 }
 

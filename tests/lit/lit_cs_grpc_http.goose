@@ -304,6 +304,27 @@ fn test_cs732_streaming_multipart_closing_boundary() {
     assert(http::next_multipart_stream_event(sp5, cur_part, cur_chunk) == http::MultipartStreamEvent.Error);
     assert(sp5.last_error == http::MultipartError.PrematureEOF);
 
+    // (f) Calling finish_multipart_stream before polling still parses a buffered complete body,
+    // and fails PrematureEOF when the initial delimiter never arrived before EOF.
+    var sp6, err6 = http::init_multipart_stream_parser("b");
+    assert(err6 == http::MultipartError.None);
+    assert(http::feed_multipart_stream(
+        sp6, "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhi\r\n--b--",
+    ) == http::MultipartError.None);
+    assert(http::finish_multipart_stream(sp6) == http::MultipartError.None);
+    assert(http::next_multipart_stream_event(sp6, cur_part, cur_chunk) == http::MultipartStreamEvent.PartHeader);
+    assert(http::next_multipart_stream_event(sp6, cur_part, cur_chunk) == http::MultipartStreamEvent.PartData);
+    assert(cur_chunk[..] == "hi");
+    assert(http::next_multipart_stream_event(sp6, cur_part, cur_chunk) == http::MultipartStreamEvent.PartEnd);
+    assert(http::next_multipart_stream_event(sp6, cur_part, cur_chunk) == http::MultipartStreamEvent.Complete);
+
+    var sp7, err7 = http::init_multipart_stream_parser("b");
+    assert(err7 == http::MultipartError.None);
+    assert(http::feed_multipart_stream(sp7, "no delimiter here") == http::MultipartError.None);
+    assert(http::finish_multipart_stream(sp7) == http::MultipartError.None);
+    assert(http::next_multipart_stream_event(sp7, cur_part, cur_chunk) == http::MultipartStreamEvent.Error);
+    assert(sp7.last_error == http::MultipartError.PrematureEOF);
+
     print("CS732_MULTIPART_CLOSE: OK");
 }
 
