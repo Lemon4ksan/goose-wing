@@ -305,6 +305,7 @@ typedef struct {
     int64_t max_rx_bytes;
     int64_t now_sec;
     int64_t now_mono_sec;
+    int64_t last_rt_sec;
     int64_t last_sweep_sec;
 
     h1_conn_t *conns;
@@ -347,6 +348,9 @@ typedef struct {
     uint16_t pbuf_pending_tail;
     uint8_t pbuf_dirty;
     uint8_t pbuf_registered;
+    int32_t pbuf_given;
+    int32_t recvs_queued;
+    uint8_t enobufs_seen;
 
     // multishot capability flags
     uint8_t accept_multishot;
@@ -424,13 +428,16 @@ static inline int64_t h1_now_ms_mono(void) {
 }
 
 static inline void h1_update_clock(h1_loop_t *lp) {
-    struct timespec rt;
-    if (clock_gettime(CLOCK_REALTIME_COARSE, &rt) == 0 || clock_gettime(CLOCK_REALTIME, &rt) == 0) {
-        lp->now_sec = (int64_t)rt.tv_sec;
-    }
     struct timespec mn;
     if (clock_gettime(CLOCK_MONOTONIC_COARSE, &mn) == 0 || clock_gettime(CLOCK_MONOTONIC, &mn) == 0) {
         lp->now_mono_sec = (int64_t)mn.tv_sec;
+    }
+    if (lp->now_mono_sec != lp->last_rt_sec) {
+        struct timespec rt;
+        if (clock_gettime(CLOCK_REALTIME_COARSE, &rt) == 0 || clock_gettime(CLOCK_REALTIME, &rt) == 0) {
+            lp->now_sec = (int64_t)rt.tv_sec;
+            lp->last_rt_sec = lp->now_mono_sec;
+        }
     }
 }
 
@@ -921,6 +928,7 @@ static void h1_uring_recycle_bid(h1_loop_t *lp, uint16_t bid) {
     // Do not write bufs[idx].resv: bufs[0].resv aliases pbuf_hdr->tail.
     lp->pbuf_pending_tail = (uint16_t)(tail + 1U);
     lp->pbuf_dirty = 1;
+    lp->pbuf_given++;
 }
 
 static void h1_uring_flush_sq(h1_loop_t *lp, uint32_t min_complete, int64_t timeout_ms) {
@@ -932,6 +940,8 @@ static void h1_uring_flush_sq(h1_loop_t *lp, uint32_t min_complete, int64_t time
         (__atomic_load_n(lp->sq_flags, __ATOMIC_RELAXED) & (IORING_SQ_CQ_OVERFLOW | IORING_SQ_TASKRUN)) != 0;
     if (to_submit == 0 && min_complete == 0 && !need_taskrun) return;
 
+    lp->pbuf_given = 0;
+    lp->recvs_queued = 0;
     uint32_t flags = IORING_ENTER_GETEVENTS;
     if (min_complete > 0 && timeout_ms >= 0 && (lp->features & IORING_FEAT_EXT_ARG)) {
         struct h1_kernel_timespec ts;
@@ -1002,12 +1012,22 @@ static int h1_uring_arm_recv(h1_loop_t *lp, int32_t slot) {
     sqe->len = lp->recv_multishot ? 0U : lp->pbuf_size;
     sqe->user_data = h1_pack_ud(c->gen, H1_OP_RECV, slot);
     c->flags |= H1_F_RECV_ARMED;
+    lp->recvs_queued++;
     return 0;
+}
+
+static int32_t h1_uring_recv_spare(const h1_loop_t *lp) {
+    uint32_t cq_ready = __atomic_load_n(lp->cq_tail, __ATOMIC_ACQUIRE) - *lp->cq_head;
+    int32_t rest = (int32_t)lp->pbuf_entries - (int32_t)cq_ready;
+    return lp->pbuf_given > rest ? lp->pbuf_given : rest;
 }
 
 static void h1_uring_drain_rearms(h1_loop_t *lp) {
     int32_t todo = (lp->rearm_tail - lp->rearm_head) & (lp->rearm_cap - 1);
     while (todo-- > 0 && lp->rearm_head != lp->rearm_tail) {
+        if (lp->recvs_queued >= h1_uring_recv_spare(lp)) {
+            break;
+        }
         int32_t slot = lp->rearm_q[lp->rearm_head];
         lp->rearm_head = (lp->rearm_head + 1) & (lp->rearm_cap - 1);
         h1_conn_t *c = &lp->conns[slot];
@@ -1250,6 +1270,7 @@ static void h1_uring_on_recv_cqe(h1_loop_t *lp, int32_t slot, int32_t res, uint3
     }
     if (res == -ENOBUFS) {
         if (has_buf) h1_uring_recycle_bid(lp, bid);
+        lp->enobufs_seen = 1;
         h1_uring_rearm_enqueue(lp, slot);
         return;
     }
@@ -1592,6 +1613,7 @@ uint64_t wing_h1_loop_create(int64_t lis_fd, int32_t backend, int32_t max_conns,
     lp->idle_timeout_sec = (int64_t)(((uint64_t)idle_timeout_ms + 999ULL) / 1000ULL);
     lp->drain_timeout_ms = (int64_t)drain_timeout_ms;
     lp->max_rx_bytes = max_rx_bytes;
+    lp->last_rt_sec = -1;
     h1_update_clock(lp);
     lp->last_sweep_sec = lp->now_mono_sec;
 
@@ -1621,6 +1643,7 @@ uint64_t wing_h1_loop_create(int64_t lis_fd, int32_t backend, int32_t max_conns,
         lp->idle_timeout_sec = (int64_t)(((uint64_t)idle_timeout_ms + 999ULL) / 1000ULL);
         lp->drain_timeout_ms = (int64_t)drain_timeout_ms;
         lp->max_rx_bytes = max_rx_bytes;
+        lp->last_rt_sec = -1;
         h1_update_clock(lp);
         lp->last_sweep_sec = lp->now_mono_sec;
     }
@@ -1724,20 +1747,32 @@ int32_t wing_h1_loop_poll(uint64_t handle, h1_i32_rw out_slots, int32_t timeout_
     }
 
     // io_uring backend: flush queued SENDs/rearrms/cancels + wait for >= 1 CQE in one syscall.
+    // Gate re-arms against spare pbuf count to eliminate -ENOBUFS storms when active_conns > pbuf_entries;
+    // drain idle rearm_q in non-blocking passes before blocking so no quiet connection stays unarmed.
     if (__builtin_expect(lp->cancel_pending_count > 0, 0)) {
         h1_uring_retry_cancels(lp);
     }
-    h1_uring_drain_rearms(lp);
     lp->ready_count = 0;
     lp->ready_cur = -1;
+    lp->enobufs_seen = 0;
+    h1_uring_drain_rearms(lp);
     h1_uring_drain_cqes(lp, max_ev);
+    for (int pass = 0; pass < 4 && lp->ready_count == 0 && !lp->enobufs_seen && lp->rearm_head != lp->rearm_tail;
+         pass++) {
+        int32_t prev_recvs = lp->recvs_queued;
+        h1_uring_drain_rearms(lp);
+        if (lp->recvs_queued == prev_recvs && lp->sq_pending_tail == __atomic_load_n(lp->sq_head, __ATOMIC_RELAXED)) {
+            break;
+        }
+        h1_uring_flush_sq(lp, 0U, -1);
+        h1_uring_drain_cqes(lp, max_ev);
+    }
     if (lp->ready_count == 0) {
         h1_uring_flush_sq(lp, 1U, (int64_t)timeout_ms);
         h1_uring_drain_cqes(lp, max_ev);
         if (__builtin_expect(lp->cancel_pending_count > 0, 0)) {
             h1_uring_retry_cancels(lp);
         }
-        h1_uring_drain_rearms(lp);
     }
     h1_update_clock(lp);
     if (out_now_sec) *out_now_sec = lp->now_sec;
