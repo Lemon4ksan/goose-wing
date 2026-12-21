@@ -115,6 +115,32 @@ are shared across `h1/*.goose` files.
 | `encode_client_request` | `client.goose` | Serializes an HTTP/1.1 client request with header checks |
 | `parse_response_view` | `client.goose` | Parses an HTTP/1.1 response into `ResponseHeadView` |
 | `exchange_stream` | `client.goose` | Runs one client request/response exchange over `<Io>` |
+| `init_fast_ctx` | `fast.goose` | Initializes per-worker `H1FastCtx` with validated `Server:` header and flags |
+| `fast_update_date` | `fast.goose` | Refreshes RFC 9110 `Date:` header cache once per Unix second |
+| `parse_fast_request` | `fast.goose` | Single-pass strict RFC 9112 parser returning 96 B `H1Req` (optional 256 B memo) |
+| `fast_header` | `fast.goose` | Case-insensitive header lookup over `H1Req.headers_raw` |
+| `fast_host` | `fast.goose` | O(1) slice accessor for validated `Host` header on `H1Req` |
+| `fast_wants_close` | `fast.goose` | Checks HTTP/1.0 and `Connection: close` semantics on `H1Req` |
+| `fast_match_param` | `fast.goose` | Zero-copy single-segment `:id` prefix matcher rejecting extra slashes and dots |
+| `fast_json_escape_append` | `fast.goose` | RFC 8259 JSON string escaping with single-copy plain fast path |
+| `fast_reply_static` | `fast.goose` | Writes complete HTTP/1.1 response straight into TX buffer |
+| `fast_reply_begin` | `fast.goose` | Starts a custom-header HTTP/1.1 response directly in TX buffer |
+| `fast_reply_header` | `fast.goose` | Appends a validated response header (rejects CR/LF and framing headers) |
+| `fast_reply_end` | `fast.goose` | Finishes a custom-header response with `Content-Length`, `Connection`, and body |
+| `fast_reply_error` | `fast.goose` | Writes a plain-text error response with `Connection: close` into TX buffer |
+| `fast_serve_batch` | `fast.goose` | Parses and writes pipelined HTTP/1.1 batches into caller TX buffer |
+| `on_conn_data` | `fast.goose` | `h1/event_loop.goose` callback adapter for `H1FastCtx<Handler>` |
+| `loop_backend_available` | `event_loop.goose` | Reports whether a reactor backend is compiled and permitted |
+| `install_loop_signals` | `event_loop.goose` | Installs `SIGINT`/`SIGTERM` drain handlers and ignores `SIGPIPE` |
+| `request_loop_stop` | `event_loop.goose` | Requests graceful drain across all worker loops |
+| `reset_loop_stop` | `event_loop.goose` | Clears the process stop flag before starting a new test loop |
+| `loop_stop_requested` | `event_loop.goose` | Reports whether a stop signal or `request_loop_stop()` fired |
+| `loop_pin_cpu` | `event_loop.goose` | Pins the calling worker thread to a CPU core on Linux |
+| `bind_loop_listener` | `event_loop.goose` | Binds a non-blocking TCP listener with optional `SO_REUSEPORT` |
+| `loop_listener_port` | `event_loop.goose` | Returns the bound TCP port for a listener descriptor |
+| `close_loop_listener` | `event_loop.goose` | Idempotently closes a listener descriptor |
+| `run_loop_on_listener` | `event_loop.goose` | Runs one reactor worker loop on an already-bound listener |
+| `serve_loop` | `event_loop.goose` | Binds a listener and runs the reactor worker loop until drain |
 
 ## Submodules
 

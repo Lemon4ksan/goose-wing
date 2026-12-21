@@ -2,13 +2,11 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Minimal "Vulkan Pipeline" HTTP/1.1 package entrypoint for goose-wing.
-// Wires only TCP/Memory transport, RingBuffer, zero-copy HTTP/1.1 codec, compact Router,
-// compile-time StageChain pipeline, optional H1 client, and core::csprng_fill.
-// Excludes tls, http2, http3, quic, grpc, realtime, auth, cookie, dns, security, and compress.
+// Zero goose-crypto dependency, zero mutable globals, only shim/core_base.c + shim/tcp.c.
+// Opt into core::csprng_* and core::ct_* via wing_h1_crypto.goose.
 namespace wing_h1;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
 
 import core.bytes.case;
 import core.bytes.trim;
@@ -25,11 +23,11 @@ import core.io.ring;
 import core.io.pipe;
 import core.io.reactor;
 import core.url.ip;
-import core.crypto.ct;
-import core.crypto.csprng;
 
 import h1.transport;
 import h1.wire;
 import h1.router;
 import h1.pipeline;
 import h1.client;
+import h1.fast;
+import h1.event_loop;

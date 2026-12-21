@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// RUN: goose build --cc gcc -O2 -o %t.exe %s
+// RUN: %t.exe | %FileCheck %s
+
+// Pure zero-crypto, zero-global wing_h1 fast-path verification suite.
+import std;
+import wing_h1 from "../..";
+
+namespace h1 = wing_h1;
+
+struct BenchApp {
+    calls: i64 = 0,
+}
+
+fn handle_fast(app: BenchApp&, req: const h1::H1Req&, rep: h1::H1Reply&) -> bool {
+    app.calls += 1;
+    if req.path == "/plaintext" && (req.method_id == h1::H1_METH_GET || req.method_id == h1::H1_METH_HEAD) {
+        return h1::fast_reply_static(rep, 200, "text/plain", "Hello, World!");
+    }
+    if req.path == "/json" && req.method_id == h1::H1_METH_GET {
+        return h1::fast_reply_static(rep, 200, "application/json", "{\"message\":\"Hello, World!\"}");
+    }
+    let uid, ok_id = h1::fast_match_param(req.path, "/api/v1/users/");
+    if ok_id && req.method_id == h1::H1_METH_GET {
+        let region = h1::fast_header(req, "X-Client-Region");
+        var body: u8[..256] = [];
+        guard h1::buf_append(body, "{\"id\":\"") &&
+              h1::fast_json_escape_append(body, uid) &&
+              h1::buf_append(body, "\",\"region\":\"") &&
+              h1::fast_json_escape_append(body, region) &&
+              h1::buf_append(body, "\"}") else {
+            return false;
+        }
+        return h1::fast_reply_static(rep, 200, "application/json", body[..]);
+    }
+    if req.path == "/echo" && req.method_id == h1::H1_METH_POST {
+        guard h1::fast_reply_begin(rep, 200, "text/plain") &&
+              h1::fast_reply_header(rep, "X-Echo", "1") &&
+              h1::fast_reply_end(rep, req.body) else {
+            return false;
+        }
+        return true;
+    }
+    if req.path == "/badhdr" {
+        return h1::fast_reply_header(rep, "X-Bad", "a\r\nb");
+    }
+    return h1::fast_reply_static(rep, 404, "text/plain", "Not Found");
+}
+
+fn test_date_cache() {
+    var dc = h1::H1DateCache { .. };
+    let d0_ok = h1::fast_update_date(dc, 0) == "Date: Thu, 01 Jan 1970 00:00:00 GMT\r\n";
+    let d1 = h1::fast_update_date(dc, 784111777); // Sun, 06 Nov 1994 08:49:37 GMT (RFC 9110)
+    let d1_ok = d1 == "Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n";
+    let d1_hit_ok = h1::fast_update_date(dc, 784111777) == "Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n";
+    let d_leap_ok = h1::fast_update_date(dc, 1709164800) == "Date: Thu, 29 Feb 2024 00:00:00 GMT\r\n";
+    let d_2026_ok = h1::fast_update_date(dc, 1767225600) == "Date: Thu, 01 Jan 2026 00:00:00 GMT\r\n";
+    print("date: ", d0_ok && d1_ok && d1_hit_ok && d_leap_ok && d_2026_ok);
+}
+
+fn test_smuggling_and_limits() {
+    var memo = h1::H1FieldsMemo { enabled: false, .. };
+    let _, _, st_lf1 = h1::parse_fast_request("GET / HTTP/1.1\nHost: a\r\n\r\n", memo);
+    let _, _, st_lf2 = h1::parse_fast_request("GET / HTTP/1.1\r\nHost: a\n\r\n", memo);
+    let _, _, st_cr1 = h1::parse_fast_request("GET / HTTP/1.1\rHost: a\r\n\r\n", memo);
+    let _, _, st_tchar = h1::parse_fast_request("GET / HTTP/1.1\r\nBad Name: v\r\nHost: a\r\n\r\n", memo);
+    let _, _, st_obs = h1::parse_fast_request("GET / HTTP/1.1\r\nHost: a\r\n cont: v\r\n\r\n", memo);
+    let _, _, st_cl_te = h1::parse_fast_request(
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        memo,
+    );
+    let _, _, st_te_cl = h1::parse_fast_request(
+        "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n",
+        memo,
+    );
+    let _, _, st_dup_cl = h1::parse_fast_request(
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello!",
+        memo,
+    );
+    let _, _, st_dup_h = h1::parse_fast_request(
+        "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", memo,
+    );
+    let _, _, st_no_h = h1::parse_fast_request("GET / HTTP/1.1\r\n\r\n", memo);
+    let _, _, st_pct1 = h1::parse_fast_request("GET /%ZZ HTTP/1.1\r\nHost: a\r\n\r\n", memo);
+    let _, _, st_pct2 = h1::parse_fast_request("GET /%2 HTTP/1.1\r\nHost: a\r\n\r\n", memo);
+    let _, _, st_ver = h1::parse_fast_request("GET / HTTP/2.0\r\nHost: a\r\n\r\n", memo);
+    let _, _, st_431 = h1::parse_fast_request("GET / HTTP/1.1\r\nHost: a\r\nX-A: bbbb\r\n\r\n", memo, 24);
+    let _, _, st_413 = h1::parse_fast_request(
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\n0123456789", memo, 8192, 5,
+    );
+    let _, _, st_inc = h1::parse_fast_request("GET /a%2", memo);
+    let _, _, st_v10_ok = h1::parse_fast_request("GET / HTTP/1.0\r\n\r\n", memo);
+    let _, _, st_v10_te = h1::parse_fast_request(
+        "POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", memo,
+    );
+    let _, _, st_abs = h1::parse_fast_request(
+        "GET http://ex.test/api/v1/users/7?x=1 HTTP/1.1\r\nHost: ex.test\r\n\r\n", memo,
+    );
+    let _, _, st_ctl = h1::parse_fast_request(
+        "GET / HTTP/1.1\r\nHost: a\r\nX-C: ab\x07cd\r\n\r\n", memo,
+    );
+
+    let ok = st_lf1 == h1::ParseStatus.BadRequest &&
+        st_lf2 == h1::ParseStatus.BadRequest &&
+        st_cr1 == h1::ParseStatus.BadRequest &&
+        st_tchar == h1::ParseStatus.BadRequest &&
+        st_obs == h1::ParseStatus.BadRequest &&
+        st_cl_te == h1::ParseStatus.BadRequest &&
+        st_te_cl == h1::ParseStatus.BadRequest &&
+        st_dup_cl == h1::ParseStatus.BadRequest &&
+        st_dup_h == h1::ParseStatus.BadRequest &&
+        st_no_h == h1::ParseStatus.BadRequest &&
+        st_pct1 == h1::ParseStatus.BadRequest &&
+        st_pct2 == h1::ParseStatus.BadRequest &&
+        st_ver == h1::ParseStatus.BadRequest &&
+        st_431 == h1::ParseStatus.HeadersTooLarge &&
+        st_413 == h1::ParseStatus.PayloadTooLarge &&
+        st_inc == h1::ParseStatus.Incomplete &&
+        st_v10_ok == h1::ParseStatus.Complete &&
+        st_v10_te == h1::ParseStatus.BadRequest &&
+        st_abs == h1::ParseStatus.Complete &&
+        st_ctl == h1::ParseStatus.BadRequest;
+    print("smuggle: ", ok);
+}
+
+fn test_memo_and_batch() {
+    var ctx = h1::init_fast_ctx(BenchApp { .. }, "Server: wing\r\n", h1::H1_CTX_MEMO);
+    var tx: u8[1024] = [0; 1024];
+
+    // Prime memo on HTTP/1.1 GET /plaintext
+    let pt = "GET /plaintext HTTP/1.1\r\nHost: local\r\n\r\n";
+    let c1, t1, cl1, nm1 = h1::on_conn_data(ctx, pt, tx[..], 784111777);
+    let r1, n1, s1 = h1::parse_response_view(tx[..t1], false);
+    let ok1 = c1 == pt.len && !cl1 && !nm1 && s1 == h1::ParseStatus.Complete && n1 == t1 &&
+        r1.status_code == 200 && r1.body == "Hello, World!" &&
+        h1::header(r1, "server") == "wing" &&
+        h1::header(r1, "date") == "Sun, 06 Nov 1994 08:49:37 GMT";
+
+    // Hit memo on pipelined 2x batch + verify HTTP/1.0 still closes cleanly on same header block.
+    let p2 = "GET /plaintext HTTP/1.1\r\nHost: local\r\n\r\nGET /json HTTP/1.1\r\nHost: local\r\n\r\n";
+    let c2, t2, cl2, nm2 = h1::on_conn_data(ctx, p2, tx[..], 784111777);
+    let r2a, n2a, s2a = h1::parse_response_view(tx[..t2], false);
+    let r2b, n2b, s2b = h1::parse_response_view(tx[n2a..t2], false);
+    let ok2 = c2 == p2.len && !cl2 && !nm2 && s2a == h1::ParseStatus.Complete &&
+        s2b == h1::ParseStatus.Complete && n2a + n2b == t2 &&
+        r2a.body == "Hello, World!" && r2b.body == "{\"message\":\"Hello, World!\"}";
+
+    let v10 = "GET /plaintext HTTP/1.0\r\nHost: local\r\n\r\n";
+    let c10, t10, cl10, _ = h1::on_conn_data(ctx, v10, tx[..], 784111777);
+    let ok10 = c10 == v10.len && t10 > 0 && cl10;
+
+    // Ensure memo cannot bypass lowered max_head_bytes.
+    ctx.max_head_bytes = 32;
+    let _, _, st_lim = h1::parse_fast_request(pt, ctx.memo, 32, 1024);
+    ctx.max_head_bytes = h1::MAX_H1_HEAD_BYTES;
+
+    // Ensure CL/TE blocks are never memoized and fast_host resolves in O(1).
+    let cl_req = "POST /echo HTTP/1.1\r\nHost: local\r\nContent-Length: 5\r\n\r\nhello";
+    let req_cl, _, st_cl = h1::parse_fast_request(cl_req, ctx.memo);
+    let memo_ok = st_lim == h1::ParseStatus.HeadersTooLarge &&
+        st_cl == h1::ParseStatus.Complete && req_cl.body == "hello" &&
+        h1::fast_host(req_cl) == "local" &&
+        ctx.memo.valid && ctx.memo.buf[..ctx.memo.len] == "Host: local\r\n";
+
+    // Dynamic /api/v1/users/:id with X-Client-Region JSON escaping + HEAD + Connection: close.
+    let dyn = "GET /api/v1/users/42 HTTP/1.1\r\nHost: local\r\nX-Client-Region: eu-\"c\"\\1\r\n\r\n";
+    let _, td, cld, _ = h1::on_conn_data(ctx, dyn, tx[..], 784111777);
+    let rd, _, sd = h1::parse_response_view(tx[..td], false);
+    let ok_dyn = sd == h1::ParseStatus.Complete && !cld &&
+        rd.body == "{\"id\":\"42\",\"region\":\"eu-\\\"c\\\"\\\\1\"}";
+
+    let hd = "HEAD /plaintext HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n";
+    let _, thd, clhd, _ = h1::on_conn_data(ctx, hd, tx[..], 784111777);
+    let rhd, nhd, shd = h1::parse_response_view(tx[..thd], true);
+    let ok_hd = shd == h1::ParseStatus.Complete && clhd && nhd == thd &&
+        rhd.body.len == 0 && h1::header(rhd, "content-length") == "13";
+
+    // Partial pipelined batch when TX only holds 1 response.
+    var small_tx: u8[160] = [0; 160];
+    let cp, tp, clp, nmp = h1::on_conn_data(ctx, p2, small_tx[..], 784111777);
+
+    // Oversize single response requests bigger TX buffer.
+    var tiny_tx: u8[32] = [0; 32];
+    let ct, tt, clt, nmt = h1::on_conn_data(ctx, pt, tiny_tx[..], 784111777);
+    let ok_sz = cp == pt.len && tp == t1 && !clp && !nmp &&
+        ct == 0 && tt == 0 && !clt && nmt;
+
+    // Chunked request + non-chunked TE 501 + response header CRLF rejection.
+    let ch = "POST /echo HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+    let _, tch, clch, _ = h1::on_conn_data(ctx, ch, tx[..], 784111777);
+    let rch, _, sch = h1::parse_response_view(tx[..tch], false);
+    let ok_ch = sch == h1::ParseStatus.Complete && !clch && rch.body == "hello";
+
+    let nc = "POST /echo HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n";
+    let _, tnc, clnc, _ = h1::on_conn_data(ctx, nc, tx[..], 784111777);
+    let rnc, _, snc = h1::parse_response_view(tx[..tnc], false);
+    let ok_nc = snc == h1::ParseStatus.Complete && clnc && rnc.status_code == 501;
+
+    var bad_rep = h1::H1Reply { tx: tx[..], start: 0, pos: 0, status: 200, flags: 0, .. };
+    let rej_crlf = !h1::fast_reply_header(bad_rep, "X-Test", "ok\r\nEvil: 1");
+    let rej_after = !h1::fast_reply_end(bad_rep, "ignored") && bad_rep.pos == 0;
+    var bad_rep2 = h1::H1Reply { tx: tx[..], start: 0, pos: 0, status: 200, flags: 0, .. };
+    let rej_cl = !h1::fast_reply_header(bad_rep2, "Content-Length", "99");
+    let _, p_dot = h1::fast_match_param("/api/v1/users/..", "/api/v1/users/");
+    let _, p_extra = h1::fast_match_param("/api/v1/users/42/posts", "/api/v1/users/");
+
+    let ok = ok1 && ok2 && ok10 && memo_ok && ok_dyn && ok_hd && ok_sz && ok_ch && ok_nc &&
+        rej_crlf && rej_after && rej_cl && !p_dot && !p_extra;
+    print("memo_batch: ", ok);
+}
+
+fn main() {
+    test_date_cache();
+    test_smuggling_and_limits();
+    test_memo_and_batch();
+}
+
+// CHECK: date: true
+// CHECK-NEXT: smuggle: true
+// CHECK-NEXT: memo_batch: true
