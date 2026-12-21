@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// Regression suite for net/ code-scanning alerts #734-#740.
+// RUN: goose build -O2 -o %t.exe %s
+// RUN: %t.exe | %FileCheck %s
+
+import std;
+import crypto from "SorinS/goose-crypto@v0.9.9";
+import wing from "../..";
+
+namespace core = wing_core;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+
+// CHECK: #734_OK
+fn test_734_uring_send_zc_terminal_cqe() {
+    assert(net_internal::is_terminal_uring_cqe(0));
+    assert(!net_internal::is_terminal_uring_cqe(net_internal::URING_CQE_F_MORE));
+    assert(net_internal::is_terminal_uring_cqe(net_internal::URING_CQE_F_NOTIF));
+    let more_buf = net_internal::URING_CQE_F_BUFFER | net_internal::URING_CQE_F_MORE;
+    let notif_buf = net_internal::URING_CQE_F_BUFFER | net_internal::URING_CQE_F_NOTIF;
+    let both = net_internal::URING_CQE_F_MORE | net_internal::URING_CQE_F_NOTIF;
+    assert(!net_internal::is_terminal_uring_cqe(more_buf));
+    assert(net_internal::is_terminal_uring_cqe(notif_buf));
+    assert(!net_internal::is_terminal_uring_cqe(both));
+    print("#734_OK");
+}
+
+// CHECK: #735_OK
+fn test_735_rio_slot_reset_quarantines() {
+    var accel = net::ReactorAccelRuntime { mode: net::ReactorAccelMode.Rio, .. };
+    accel.slot_accel[3] = true;
+    accel.slot_rx_inflight[3] = true;
+    accel.active_accel_slots = 1;
+    let gen3 = accel.slot_gen[3];
+    net::reactor_reset_accel_slot(accel, 3);
+    assert(accel.slot_quarantined[3]);
+    assert(accel.quarantined_slots == 1);
+    assert(!accel.slot_accel[3]);
+    assert(accel.active_accel_slots == 0);
+    assert(accel.slot_rx_inflight[3]);
+    assert(accel.slot_gen[3] == gen3);
+
+    accel.slot_rx_inflight[3] = false;
+    assert(net::reactor_finalize_quarantined_slot(accel, 3));
+    assert(!accel.slot_quarantined[3]);
+    assert(accel.quarantined_slots == 0);
+    assert(accel.slot_gen[3] != gen3);
+
+    accel.slot_accel[4] = true;
+    accel.slot_tx_inflight[4] = true;
+    accel.active_accel_slots = 1;
+    let gen4 = accel.slot_gen[4];
+    net::reactor_reset_accel_slot(accel, 4);
+    assert(accel.slot_quarantined[4] && accel.slot_tx_inflight[4] && accel.slot_gen[4] == gen4);
+
+    accel.slot_accel[5] = true;
+    accel.active_accel_slots = 1;
+    let gen5 = accel.slot_gen[5];
+    net::reactor_reset_accel_slot(accel, 5);
+    assert(!accel.slot_quarantined[5] && !accel.slot_accel[5] && accel.slot_gen[5] != gen5);
+    print("#735_OK");
+}
+
+struct CorruptRioRecorder {
+    closed_count: i32 = 0,
+}
+
+fn wing_core::on_link_event(
+    drv:  CorruptRioRecorder&,
+    host: net::Host&,
+    ev:   const core::LinkEvent&,
+) {
+    let _ = host;
+    if ev.kind == core::LinkEventKind.Closed {
+        drv.closed_count += 1;
+    }
+}
+
+// CHECK: #736_OK
+fn test_736_corrupt_rio_finalizes_slots() {
+    let std_cfg = net_internal::TransportDriverConfig {
+        active_kind: net_internal::TransportDriverKind.Standard,
+        is_probed:   true,
+        ..
+    };
+    var host = net::new_host(std_cfg);
+    defer net::close_host(host);
+
+    let s1 = net_internal::alloc_host_slot(host, 1, 10, net_internal::LinkKind.Tcp);
+    let s2 = net_internal::alloc_host_slot(host, 1, 20, net_internal::LinkKind.Tcp);
+    let s3 = net_internal::alloc_host_slot(host, 1, 30, net_internal::LinkKind.Tcp);
+    assert(s1 >= 0 && s2 >= 0 && s3 >= 0);
+    let g1 = host.links[s1].gen;
+    let g2 = host.links[s2].gen;
+
+    host.links[s1].is_rio = true;
+    host.links[s1].rx_inflight = true;
+    host.links[s1].tx_inflight = true;
+
+    host.links[s2].is_rio = true;
+    host.links[s2].rx_inflight = true;
+    net_internal::release_host_slot(host, s2);
+    assert(host.links[s2].state == net_internal::LinkSlotState.Closing);
+
+    host.links[s3].is_rio = false;
+    host.links[s3].rx_inflight = true;
+    net_internal::release_host_slot(host, s3);
+    assert(host.links[s3].state == net_internal::LinkSlotState.Free);
+
+    var drv = CorruptRioRecorder { .. };
+    var a = net_internal::UnusedHostArg {};
+    var b = net_internal::UnusedHostArg {};
+    var count: i32 = 0;
+    net_internal::close_corrupt_rio_links(host, drv, a, b, count);
+
+    assert(drv.closed_count == 1);
+    assert(host.links[s1].state == net_internal::LinkSlotState.Free && !host.links[s1].in_use);
+    assert(host.links[s1].gen != g1);
+    assert(host.links[s2].state == net_internal::LinkSlotState.Free && !host.links[s2].in_use);
+    assert(host.links[s2].gen != g2);
+    assert(host.active_links == 0);
+
+    // Healthy RIO slot passed directly to release_host_slot still enters quarantine.
+    let s4 = net_internal::alloc_host_slot(host, 1, 40, net_internal::LinkKind.Tcp);
+    assert(s4 >= 0);
+    host.links[s4].is_rio = true;
+    host.links[s4].rx_inflight = true;
+    net_internal::release_host_slot(host, s4);
+    assert(host.links[s4].state == net_internal::LinkSlotState.Closing);
+    host.links[s4].rx_inflight = false;
+    net_internal::finalize_closing_host_slot(host, s4);
+    assert(host.links[s4].state == net_internal::LinkSlotState.Free);
+    print("#736_OK");
+}
+
+// CHECK: #737_OK
+fn test_737_pool_skips_peek_on_synthetic_fds() {
+    let tun_fd = net::TUNNEL_FD_TAG | (1 << 16) | 3;
+    let virt_fd = net::VIRTUAL_FD_TAG | (1 << 16) | 2;
+
+    var c_tun = net::PooledConnection {
+        transport:  net::Transport.Tcp { fd: tun_fd },
+        idle_at_ns: 0,
+        ..
+    };
+    assert(net::is_connection_healthy(c_tun, 5000000000, true));
+    assert(!c_tun.closed);
+
+    var c_virt = net::PooledConnection {
+        transport:  net::Transport.Tcp { fd: virt_fd },
+        idle_at_ns: 0,
+        ..
+    };
+    assert(net::is_connection_healthy(c_virt, 5000000000, true));
+    assert(!c_virt.closed);
+
+    var c_tls_tun = net::PooledConnection {
+        transport: net::Transport.Tls {
+            fd:            tun_fd,
+            record_seq_rx: 0,
+            record_seq_tx: 0,
+            cipher_slot:   0,
+        },
+        idle_at_ns: 0,
+        ..
+    };
+    assert(net::is_connection_healthy(c_tls_tun, 5000000000, true));
+    assert(!c_tls_tun.closed);
+    print("#737_OK");
+}
+
+fn rewrite_ipv4_frag_and_checksum(frame: u8[:], flags_frag: u16) {
+    let l3 = net_internal::ETH_HDR_LEN;
+    frame[l3 + 6] = (flags_frag >> 8) as u8;
+    frame[l3 + 7] = (flags_frag & 0xFF) as u8;
+    frame[l3 + 10] = 0;
+    frame[l3 + 11] = 0;
+    let csum = net_internal::fold_internet_checksum(
+        net_internal::sum_be16_slice(0, frame[l3..l3 + net_internal::IPV4_MIN_HDR_LEN]),
+    );
+    frame[l3 + 10] = (csum >> 8) as u8;
+    frame[l3 + 11] = (csum & 0xFF) as u8;
+}
+
+// CHECK: #738_OK
+fn test_738_icmp_rejects_ipv4_fragments() {
+    let src_ep = net_internal::L2UdpEndpoint {
+        mac:     [0x02, 0, 0, 0, 0, 1],
+        ip:      [10, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        is_ipv6: false,
+        port:    0,
+    };
+    let dst_ep = net_internal::L2UdpEndpoint {
+        mac:     [0x02, 0, 0, 0, 0, 2],
+        ip:      [10, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        is_ipv6: false,
+        port:    0,
+    };
+    let icmp_pkt = net_internal::L2IcmpPacket {
+        icmp_type:  8,
+        icmp_code:  0,
+        identifier: 42,
+        sequence:   7,
+        ..
+    };
+    var wire: u8[..2048] = [];
+    assert(net_internal::encode_l2_icmp_frame(src_ep, dst_ep, icmp_pkt, "ping", 2, wire));
+    let _, ok_df = net_internal::decode_l2_icmp_frame(wire[..]);
+    assert(ok_df);
+
+    rewrite_ipv4_frag_and_checksum(wire[..], 0x2000);
+    let _, ok_mf = net_internal::decode_l2_icmp_frame(wire[..]);
+    assert(!ok_mf);
+
+    rewrite_ipv4_frag_and_checksum(wire[..], 0x0001);
+    let _, ok_off = net_internal::decode_l2_icmp_frame(wire[..]);
+    assert(!ok_off);
+
+    rewrite_ipv4_frag_and_checksum(wire[..], 0x0000);
+    let _, ok_plain = net_internal::decode_l2_icmp_frame(wire[..]);
+    assert(ok_plain);
+    print("#738_OK");
+}
+
+// CHECK: #739_OK
+fn test_739_rio_drain_or_wait_locked_paths() {
+    let saved = net_internal::g_rio_hs;
+    defer { net_internal::g_rio_hs = saved; };
+
+    net_internal::g_rio_hs = net_internal::RioHsCtx { .. };
+    let cq: u64 = 99999;
+    let item = net_internal::RioDeferredItem {
+        cq_id: cq,
+        res:   net_internal::RioResult { socket_context: 77, request_context: 1, .. },
+    };
+    assert(net_internal::g_rio_hs.def_rx.try_push(item));
+    var out: net_internal::RioResult[..64] = [];
+    let n1 = net_internal::rio_drain_or_wait_completions(cq, out, 0);
+    assert(n1 == 1 && out.len == 1 && net_internal::g_rio_hs.def_rx.len == 0);
+
+    net_internal::g_rio_hs.slab_quarantined = true;
+    net_internal::g_rio_hs.rx_inflight = true;
+    net_internal::g_rio_hs.quarantined_rx_cq = cq;
+    net_internal::g_rio_hs.quarantined_sock_ctx = 77;
+    assert(net_internal::g_rio_hs.def_rx.try_push(item));
+    let n2 = net_internal::rio_drain_or_wait_completions(cq, out, 0);
+    assert(n2 == 0 && !net_internal::g_rio_hs.rx_inflight && !net_internal::g_rio_hs.slab_quarantined);
+    assert(net_internal::rio_drain_or_wait_completions(0, out, 0) == 0);
+    print("#739_OK");
+}
+
+var g_full_requeued: bool = false;
+var g_full_saw_1000: bool = false;
+
+fn full_queue_cb(tag: u64, _udata: u64, _tid: u32, el: net::EventLoop&) {
+    if tag == 1 {
+        g_full_requeued = net::defer_task(el, 1000, 0, 2);
+    } else if tag == 1000 {
+        g_full_saw_1000 = true;
+    }
+}
+
+var g_reent_inner_ran: u32  = 0;
+var g_reent_saw_20:    bool = false;
+
+fn reentrant_inner_cb(tag: u64, _udata: u64, _tid: u32, el: net::EventLoop&) {
+    if tag == 10 {
+        assert(net::defer_task(el, 20, 0, 3));
+    } else if tag == 20 {
+        g_reent_saw_20 = true;
+    }
+}
+
+fn reentrant_outer_cb(tag: u64, _udata: u64, _tid: u32, el: net::EventLoop&) {
+    if tag == 1 {
+        assert(net::defer_task(el, 10, 0, 2));
+        g_reent_inner_ran = net::drain_deferred_tasks(el, reentrant_inner_cb);
+    }
+}
+
+// CHECK: #740_OK
+fn test_740_deferred_task_snapshot_and_reentrancy() {
+    let std_cfg = net_internal::TransportDriverConfig {
+        active_kind: net_internal::TransportDriverKind.Standard,
+        is_probed:   true,
+        ..
+    };
+    var el1 = net::new_event_loop(std_cfg);
+    defer net::close_event_loop(el1);
+    for i in 64 {
+        assert(net::defer_task(el1, (i + 1) as u64, 0, 1));
+    }
+    assert(!net::defer_task(el1, 999, 0, 1));
+    let ran1 = net::drain_deferred_tasks(el1, full_queue_cb);
+    assert(ran1 == 64 && g_full_requeued && el1.deferred_count == 1 && !g_full_saw_1000);
+    let ran2 = net::drain_deferred_tasks(el1, full_queue_cb);
+    assert(ran2 == 1 && g_full_saw_1000 && el1.deferred_count == 0);
+
+    var el2 = net::new_event_loop(std_cfg);
+    defer net::close_event_loop(el2);
+    assert(net::defer_task(el2, 1, 0, 1));
+    assert(net::defer_task(el2, 2, 0, 1));
+    let outer_ran = net::drain_deferred_tasks(el2, reentrant_outer_cb);
+    assert(outer_ran == 2 && g_reent_inner_ran == 1 && el2.deferred_count == 1 && !g_reent_saw_20);
+    let final_ran = net::drain_deferred_tasks(el2, reentrant_inner_cb);
+    assert(final_ran == 1 && g_reent_saw_20 && el2.deferred_count == 0);
+    print("#740_OK");
+}
+
+fn main() {
+    test_734_uring_send_zc_terminal_cqe();
+    test_735_rio_slot_reset_quarantines();
+    test_736_corrupt_rio_finalizes_slots();
+    test_737_pool_skips_peek_on_synthetic_fds();
+    test_738_icmp_rejects_ipv4_fragments();
+    test_739_rio_drain_or_wait_locked_paths();
+    test_740_deferred_task_snapshot_and_reentrancy();
+}

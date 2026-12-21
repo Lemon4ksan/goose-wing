@@ -731,9 +731,21 @@ inline fn close_corrupt_rio_links<D, CtxA, CtxB>(
 ) {
     for i in host.links.len {
         guard host.is_open && i < host.links.len else { break; }
-        guard host.links[i].in_use && host.links[i].is_rio else { continue; }
+        guard host.links[i].is_rio else { continue; }
+        // Defense(corrupt-rio-quarantine-leak): Clear inflight RIO flags before
+        // release/finalize because host.rio_cq is corrupt and closed right after
+        // this loop, so no future completion can drain quarantined Closing slots.
+        if host.links[i].state == LinkSlotState.Closing && !host.links[i].in_use {
+            host.links[i].rx_inflight = false;
+            host.links[i].tx_inflight = false;
+            finalize_closing_host_slot(host, i);
+            continue;
+        }
+        guard host.links[i].in_use else { continue; }
         let link = host_slot_link(host, i);
         let tag = host.links[i].tag;
+        host.links[i].rx_inflight = false;
+        host.links[i].tx_inflight = false;
         release_host_slot(host, i);
         let ev = core::LinkEvent {
             kind: core::LinkEventKind.Closed, link: link, tag: tag, err: core::IoError.Closed, ..

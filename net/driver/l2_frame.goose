@@ -690,9 +690,13 @@ fn decode_l2_icmp_frame(frame: const u8[:]) -> L2IcmpPacket, bool {
         }
         let ihl = ((frame[l3_off] & 0x0F) as i64) * 4;
         let tot = ((frame[l3_off + 2] as i64) << 8) | frame[l3_off + 3];
+        let flags_frag = ((frame[l3_off + 6] as u16) << 8) | frame[l3_off + 7];
         let l4_off = core::add_sat_i64(l3_off, ihl);
         let ip_end = core::add_sat_i64(l3_off, tot);
-        guard (frame[l3_off] >> 4) == 4 && ihl >= IPV4_MIN_HDR_LEN && frame[l3_off + 9] == IP_PROTO_ICMP else {
+        // Defense(ipv4-fragment-bypass): Reject MF=1 or nonzero fragment offset,
+        // matching decode_ipv4_udp_body_at, so partial ICMP fragments are not parsed.
+        guard (frame[l3_off] >> 4) == 4 && ihl >= IPV4_MIN_HDR_LEN &&
+              (flags_frag & IPV4_FRAG_MASK) == 0 && frame[l3_off + 9] == IP_PROTO_ICMP else {
             return L2IcmpPacket { .. }, false;
         }
         guard l3_off <= l4_off && l4_off <= ip_end && ip_end <= frame.len &&

@@ -460,6 +460,12 @@ inline fn record_sqe_submission(
     return true;
 }
 
+// Returns true when `flags` promises no further CQEs for the SQE (terminal completion).
+// Linux IORING_OP_SEND_ZC emits URING_CQE_F_MORE first, then terminal URING_CQE_F_NOTIF.
+inline fn is_terminal_uring_cqe(flags: u32) -> bool {
+    return (flags & URING_CQE_F_MORE) == 0;
+}
+
 inline fn uring_reap_kernel_cqes(state: RingQueueState&, cqes: UringCqe[..32]&, used_mmap: bool) {
     guard used_mmap && state.ring_fd >= 0 else { return; }
     let avail = min(cqes.cap - cqes.len, 32);
@@ -472,8 +478,10 @@ inline fn uring_reap_kernel_cqes(state: RingQueueState&, cqes: UringCqe[..32]&, 
     for i in count {
         guard cqes.try_push(tmp[i]) else { break; }
         state.completions_total += 1;
-        let is_intermediate = (tmp[i].flags & (URING_CQE_F_MORE | URING_CQE_F_NOTIF)) != 0;
-        if !is_intermediate && state.active_pending > 0 {
+        // Defense(send-zc-wedge): Only URING_CQE_F_MORE promises follow-up CQEs.
+        // Treating URING_CQE_F_NOTIF as intermediate leaks active_pending on every
+        // SEND_ZC request and wedges uring_submit_batch once room reaches 0.
+        if is_terminal_uring_cqe(tmp[i].flags) && state.active_pending > 0 {
             state.active_pending -= 1;
         }
     }

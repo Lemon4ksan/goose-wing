@@ -271,7 +271,10 @@ inline fn pooled_conn_socket_fd(t: const Transport&) -> i64 {
 
 inline fn probe_idle_conn_liveness(conn: PooledConnection&) -> bool {
     let fd = pooled_conn_socket_fd(conn.transport);
-    guard fd > 0 else { return true; }
+    // Defense(synthetic-fd-os-peek): Skip OS recv(MSG_PEEK) on tagged virtual-pipe
+    // and proxy-tunnel descriptors; they fail with EBADF (evicting healthy tunnels)
+    // or collide numerically with unrelated Windows SOCKET handles.
+    guard fd > 0 && !is_virtual_pipe_fd(fd) && !is_tunnel_fd(fd) else { return true; }
     var peek_buf: u8[1] = [0];
     let rc = tcp_recv_peek(fd, peek_buf[..]);
     if rc == 0 || rc == -1 || (rc > 0 && conn.protocol == NegotiatedProtocol.Http11) {
