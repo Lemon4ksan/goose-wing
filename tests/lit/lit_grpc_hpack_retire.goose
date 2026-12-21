@@ -107,6 +107,27 @@ fn test_hpack_calm_retires_pooled_conn() {
     assert(!grpc::recv_stream_message(sess, st1, msg1, comp1));
     assert(st1.retire_conn);
     assert(sess.pool.conns[cidx1].no_new_exchanges);
+    assert(!st1.is_active && st1.recv_closed && st1.status == grpc::StatusCode.Internal);
+
+    // Valid LPM buffered before the failure stays deliverable, but frame decoding must not resume.
+    msg1.clear();
+    assert(grpc::recv_stream_message(sess, st1, msg1, comp1) && msg1[..] == "hi");
+    var d_after: u8[..16] = [];
+    assert(d_after.try_push(0));
+    d_after.append_u32_be(2);
+    assert(d_after.try_append("no"));
+    let h_after = wire::WireFrameHeader {
+        length:     d_after.len as u32,
+        frame_type: rfc::H2_FRAME_DATA,
+        flags:      0,
+        stream_id:  1,
+    };
+    assert(wire::encode_frame_header(h_after, st1.rx_buf));
+    assert(st1.rx_buf.try_append(d_after[..]));
+    let saved_rx_len = st1.rx_buf.len;
+    msg1.clear();
+    assert(!grpc::recv_stream_message(sess, st1, msg1, comp1));
+    assert(st1.rx_buf.len == saved_rx_len);
 
     var st_other = grpc::new_client_stream(7);
     st_other.conn_id = cid1;
@@ -148,7 +169,7 @@ fn test_hpack_calm_retires_pooled_conn() {
     var comp2 = false;
     assert(!grpc::recv_stream_message(sess, st2, msg2, comp2));
     assert(st2.retire_conn);
-    st2.recv_closed = true;
+    assert(!st2.is_active && st2.recv_closed && st2.status == grpc::StatusCode.Internal);
     grpc::close_client_stream(sess, st2);
     assert(sess.pool.find_connection_index(cid2) < 0);
 

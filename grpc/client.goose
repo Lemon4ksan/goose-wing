@@ -920,6 +920,14 @@ inline fn apply_decoded_client_stream_headers(
     return true;
 }
 
+fn mark_client_stream_recv_failed(stream: ClientStream&) {
+    stream.is_active = false;
+    stream.recv_closed = true;
+    if stream.status == StatusCode.Ok {
+        stream.status = StatusCode.Internal;
+    }
+}
+
 inline fn dispatch_assembled_client_h2_headers(
     conn:       net::PooledConnection&,
     target_sid: u32,
@@ -936,6 +944,7 @@ inline fn dispatch_assembled_client_h2_headers(
         // H2_ERR_ENHANCE_YOUR_CALM without rolling back dec_dt, so retire the connection.
         stream.retire_conn = true;
         conn.no_new_exchanges = true;
+        mark_client_stream_recv_failed(stream);
         return false;
     }
     if target_sid == stream.stream_id {
@@ -1468,7 +1477,10 @@ fn recv_stream_message<B>(
     let dec_dt .= http2::hpack_dec_slot(stream.hpack_idx);
 
     let ok_buf, _ = drain_buffered_client_h2_frames(conn, enc_dt, dec_dt, stream);
-    if !ok_buf { return false; }
+    if !ok_buf {
+        mark_client_stream_recv_failed(stream);
+        return false;
+    }
     if read_stream_message(stream, out, out_compressed) { return true; }
     guard !stream.parser.has_error && !stream.recv_closed else { return false; }
 
@@ -1485,6 +1497,7 @@ fn recv_stream_message<B>(
                 let _ = cancel_stream(session, stream, rfc::H2_ERR_CANCEL);
                 stream.status = StatusCode.DeadlineExceeded;
             }
+            mark_client_stream_recv_failed(stream);
             return false;
         }
         if read_stream_message(stream, out, out_compressed) { return true; }
