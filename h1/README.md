@@ -5,10 +5,14 @@ excludes `tls`, `http2`, `http3`, `quic`, `grpc`, `realtime`, `auth`, `cookie`,
 `dns`, `security`, `core.compress`, and asymmetric crypto when wiring only
 `Tcp -> Http1 -> Router`.
 
-`wing_h1.build` compiles three C shims (`shim/core_base.c`, `shim/tcp.c`, and
-`shim/h1_loop_linux.c` on Linux or `shim/h1_loop_portable.c` on Windows/macOS)
-with zero `goose-crypto` dependency and zero mutable globals. Opt into
-`wing_core::csprng_fill` and `wing_core::csprng_u64` via `wing_h1_crypto.goose`.
+`wing_h1.build` compiles six C shims (`shim/core_base.c`, `shim/page_mem.c`,
+`shim/page_ring.c`, `shim/spsc.c`, `shim/tcp.c`, and `shim/h1_loop_linux.c` on
+Linux or `shim/h1_loop_portable.c` on Windows/macOS) with zero `goose-crypto`
+dependency. The loop shims hold mutable process-wide stop and loop-registry
+state (`g_h1_stop`/`g_h1_loops` on Linux; `g_h1p_stop`/`g_h1p_loops` on
+Windows/macOS). On Windows, the portable binder sets `SO_REUSEADDR` rather than
+`SO_EXCLUSIVEADDRUSE`. Opt into `wing_core::csprng_fill` and
+`wing_core::csprng_u64` via `wing_h1_crypto.goose`.
 
 ## Quick start
 

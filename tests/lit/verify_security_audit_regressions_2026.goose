@@ -756,7 +756,7 @@ fn probe_h5_c13_cache_host_and_private() {
     res_priv2.body.append("priv-body");
     http::set_header(res_priv2, "Cache-Control", "private, max-age=60");
     let _ = server_internal::stage_server_cache_store(cache, 1001, res_priv2, 7, ckey_a[..]);
-    let skipped_priv = !cache.is_valid && cache.entries.len == 0;
+    let skipped_priv = !cache.is_valid && cache.entry_slots.len == 0;
 
     var res_pub = http::Response { status_code: 200, .. };
     res_pub.body.append("pub-a");

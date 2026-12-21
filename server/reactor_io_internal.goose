@@ -1631,19 +1631,32 @@ fn reactor_process_slot_plaintext<Stage>(
             }
             cork_wire.clear();
             if slot < table.sent_100_continue.len { table.sent_100_continue[slot] = false; }
+            if fast_handled > 0 { clear_slot_phase_deadline(table, slot); }
             if fast_close {
                 reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
                 return;
             }
             if fast_consumed > 0 && fast_consumed <= raw.len {
                 raw_off = fast_consumed;
-                active_hdr_end = core::fast_find_crlfcrlf(raw[raw_off..]);
                 active_sent_100 = false;
             }
         }
         skip_fast_l0 = true;
     }
-    let active_raw = if raw_off > 0 && raw_off <= raw.len { raw[raw_off..] } else { raw };
+    if raw_off > 0 {
+        // Defense(WsUpgradeOrigin): Rebase `chunk` with `raw_off` so preliminary upgrade parsing
+        // and WS/h2c promotion apply suffix-relative `consumed` counts past drained GET requests.
+        shift_chunk_prefix(chunk, raw_off);
+    }
+    let active_len = chunk.len;
+    guard active_len >= 0 && active_len <= chunk.bytes.len else {
+        reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        return;
+    }
+    let active_raw = chunk.bytes[..active_len];
+    if raw_off > 0 {
+        active_hdr_end = core::fast_find_crlfcrlf(active_raw);
+    }
     if active_hdr_end >= 0 {
         let probe = server_internal::scan_h1_framing_probe(active_raw, active_hdr_end, server.max_header_bytes);
         let check_te = probe.ok && !probe.has_cl && probe.has_te;

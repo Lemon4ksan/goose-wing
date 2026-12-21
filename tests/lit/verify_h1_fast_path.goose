@@ -279,6 +279,24 @@ fn test_memo_and_batch() {
         pc2 == 35 && !pcl2 && !pnm2 && p_ctx.handler.calls == 2 &&
         pr1_ok && ps2 == h1::ParseStatus.Complete && pr2.body == "{\"message\":\"Hello, World!\"}";
 
+    // Overflowing fast_reply_error flushes prior replies and emits full 400 on the next turn.
+    var e_ctx = h1::init_fast_ctx(BenchApp { .. }, "Server: wing\r\n", 0);
+    var err_tx: u8[160] = [0; 160];
+    let pipe_bad = "GET /plaintext HTTP/1.1\r\nHost: local\r\n\r\nBAD\r\n\r\n";
+    let ec1, et1, ecl1, enm1 = h1::on_conn_data(e_ctx, pipe_bad, err_tx[..], 784111777);
+    let er1, _, es1 = h1::parse_response_view(err_tx[..et1], false);
+    let er1_ok = es1 == h1::ParseStatus.Complete && er1.status_code == 200 && er1.body == "Hello, World!";
+    let direct_n, direct_ok = h1::fast_reply_error(
+        err_tx[..], et1, 400, "Bad Request", e_ctx.date.common_200[..e_ctx.date.common_len],
+        e_ctx.server_hdr,
+    );
+    let ec2, et2, ecl2, enm2 = h1::on_conn_data(e_ctx, pipe_bad[ec1..], err_tx[..], 784111777);
+    let er2, _, es2 = h1::parse_response_view(err_tx[..et2], false);
+    let ok_err_ovf = ec1 == 40 && !ecl1 && !enm1 && er1_ok &&
+        !direct_ok && direct_n == 0 &&
+        ec2 == 7 && ecl2 && !enm2 &&
+        es2 == h1::ParseStatus.Complete && er2.status_code == 400 && er2.body == "Bad Request";
+
     let ok_edges = st_cl_ok == h1::ParseStatus.Complete && cl_val == 15000000 &&
         st_cl_hi == h1::ParseStatus.PayloadTooLarge &&
         st_nc_parse == h1::ParseStatus.NotImplemented &&
@@ -291,7 +309,7 @@ fn test_memo_and_batch() {
         h1::fast_header(rroot, "X-Client-Region") == "us-east" &&
         h1::fast_header(rroot, "x-note:a") == "" &&
         h1::fast_header(rroot, "x-missing") == "" &&
-        ok_no_replay;
+        ok_no_replay && ok_err_ovf;
 
     let ok = ok1 && ok2 && ok10 && memo_ok && ok_dyn && ok_hd && ok_sz && ok_ch && ok_nc &&
         rej_crlf && rej_after && rej_cl && rej_conn && !p_dot && !p_extra &&

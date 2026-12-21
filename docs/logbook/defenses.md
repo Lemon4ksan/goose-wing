@@ -130,7 +130,7 @@ not edit manually.
 
 ## HandlerFail500
 
-- [h1/fast.goose:1252](../../h1/fast.goose#L1252):
+- [h1/fast.goose:1255](../../h1/fast.goose#L1255):
   Non-overflow handler errors emit 500 + close instead of growing TX to 16 MB.
 
 ## Integer Shift Overflow / FIND-401
@@ -141,7 +141,7 @@ not edit manually.
 
 ## MemoSmuggle
 
-- [h1/fast.goose:167](../../h1/fast.goose#L167) (`H1FieldsMemo`):
+- [h1/fast.goose:168](../../h1/fast.goose#L168) (`H1FieldsMemo`):
   Never stores CL or TE blocks; matches exact bytes plus trailing CRLF; always
   re-parses the request line and re-checks HTTP/1.1 Host and max_head_bytes.
 
@@ -154,7 +154,7 @@ not edit manually.
 
 ## PartialBatch
 
-- [h1/fast.goose:1375](../../h1/fast.goose#L1375) (`fast_serve_batch`):
+- [h1/fast.goose:1378](../../h1/fast.goose#L1378) (`fast_serve_batch`):
   When a reply overflows the remaining `tx` slice, `H1Reply.spill` captures the
   full wire bytes into `ctx.pending_reply` so the handler executes once and is
   never replayed across flushes or `tx_over` growth.
@@ -194,6 +194,12 @@ not edit manually.
   charges non-FIN DATA payloads smaller than `pol.tiny_data_threshold`.
 - [spar/h2.goose:681](../../spar/h2.goose#L681):
   GCRA cap on non-FIN DATA frames smaller than threshold.
+
+## WsUpgradeOrigin
+
+- [server/reactor_io_internal.goose:1647](../../server/reactor_io_internal.goose#L1647):
+  Rebase `chunk` with `raw_off` so preliminary upgrade parsing and WS/h2c
+  promotion apply suffix-relative `consumed` counts past drained GET requests.
 
 ## aba-uring-tag
 

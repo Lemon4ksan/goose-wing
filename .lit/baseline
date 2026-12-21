@@ -1932,7 +1932,7 @@ h1/fast.goose 909 corewing_core::fast_json_escape_append 9.00 0 0.00
 h1/fast.goose 920 corewing_core::fast_status_line 1.00 0 0.00
 h1/fast.goose 938 corewing_core::rep_fail 1.00 0 0.00
 h1/fast.goose 944 corewing_core::rep_overflow 1.00 0 0.00
-h1/fast.goose 950 corewing_core::rep_overflow_spill 201.00 0 0.00
+h1/fast.goose 951 corewing_core::rep_overflow_spill 220.00 0 0.00
 h1/fast.goose 969 corewing_core::rep_write 96.00 0 0.00
 h1/fast.goose 987 corewing_core::rep_write_status_fallback 1.00 0 0.00
 h1/fast.goose 997 corewing_core::rep_write_status 9.00 0 0.00
@@ -1945,7 +1945,7 @@ h1/fast.goose 1095 corewing_core::fast_reply_static 1234.00 0 0.00
 h1/fast.goose 1146 corewing_core::fast_reply_begin 1.00 0 0.00
 h1/fast.goose 1153 corewing_core::fast_reply_header 36.00 0 0.00
 h1/fast.goose 1168 corewing_core::fast_reply_end 49.00 0 0.00
-h1/fast.goose 1183 corewing_core::fast_reply_error 39.00 0 0.00
+h1/fast.goose 1185 corewing_core::fast_reply_error 46.00 0 0.00
 h1/fast.goose 1208 corewing_core::fast_parse_err_response 9.00 0 0.00
 h1/fast.goose 1233 corewing_core::finish_fast_handler_result 196.00 0 0.00
 h1/fast.goose 1270 corewing_core::dispatch_fast_te_request 1.00 0 0.00
@@ -7611,7 +7611,7 @@ server/reactor_io_internal.goose 1305 tlswing_tls::reactor_try_upgrade_h1_slot 4
 server/reactor_io_internal.goose 1380 tlswing_tls::reactor_finish_h1_dispatch 196.00 0 0.00
 server/reactor_io_internal.goose 1436 tlswing_tls::reactor_dispatch_plaintext_h1 144.00 0 0.00
 server/reactor_io_internal.goose 1495 tlswing_tls::reactor_handle_probe_prebody_expect 64.00 0 0.00
-server/reactor_io_internal.goose 1528 tlswing_tls::reactor_process_slot_plaintext 4549.00 0 0.00
+server/reactor_io_internal.goose 1528 tlswing_tls::reactor_process_slot_plaintext 5101.00 0 0.00
 server/reactor_io_internal.goose 1677 tlswing_tls::reactor_handle_nonblocking_tls_ingress 25.00 0 0.00
 server/reactor_io_internal.goose 1713 tlswing_tls::calc_tls_hs_chunk_end 25.00 0 0.00
 server/reactor_io_internal.goose 1726 tlswing_tls::is_slot_closing_after_tx 4.00 0 0.00

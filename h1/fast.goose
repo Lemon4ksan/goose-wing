@@ -51,6 +51,7 @@ const H1_REP_EMIT_KA:  u16 = 1 << 2;
 const H1_REP_FAILED:   u16 = 1 << 3;
 const H1_REP_OVERFLOW: u16 = 1 << 4;
 const H1_REP_SPILLED:  u16 = 1 << 5;
+const H1_REP_NO_SPILL: u16 = 1 << 6;
 const H1_MAX_SPILL_TX: i64 = 16777216;
 
 // Little-endian wire constants for single-compare method/version/CRLF checks.
@@ -948,6 +949,7 @@ inline fn rep_overflow(rep: H1Reply&) -> bool {
 }
 
 fn rep_overflow_spill(rep: H1Reply&, src: const u8[:]) -> bool {
+    if (rep.flags & H1_REP_NO_SPILL) != 0 { return rep_overflow(rep); }
     if (rep.flags & H1_REP_SPILLED) == 0 {
         let s = rep.start as i64;
         let p = rep.pos as i64;
@@ -1196,10 +1198,11 @@ fn fast_reply_error(
         start:        start as u32,
         pos:          start as u32,
         status:       status,
-        flags:        H1_REP_CLOSE,
+        flags:        H1_REP_CLOSE | H1_REP_NO_SPILL,
         ..
     };
     guard fast_reply_static(rep, status, "text/plain", msg) else { return 0, false; }
+    guard (rep.flags & H1_REP_SPILLED) == 0 else { return 0, false; }
     return rep.pos - start, true;
 }
 

@@ -105,7 +105,7 @@ fn env_backend() -> h1::LoopBackend {
 
 fn run_self_test() {
     h1::reset_loop_stop();
-    let avail_ok = h1::loop_backend_available(h1::LoopBackend.Portable);
+    let avail_ok = h1::loop_backend_available(h1::LoopBackend.Auto);
     let stop_before = h1::loop_stop_requested();
     let _ = h1::loop_pin_cpu(-1);
     var lis_fd = h1::bind_loop_listener("127.0.0.1", 0, 64, false);

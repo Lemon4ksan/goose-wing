@@ -525,16 +525,17 @@ fn test_wing_opt_invariants(t: lit::T&) {
         sub.assert_eq(c2.wire[..], "resp-two", "c2 wire not aliased by stale copy invalidate");
 
         // init_http_server_inplace reuses owned TopicTree and SharedWsCompressor slots.
-        sub.assert_true(server::subscribe(srv, 10, "news/#"), "subscribe allocates topic tree");
-        let tree_slot_before = srv.topic_tree_slot;
-        let _ = server::shared_ws_compressor(srv);
-        let comp_slot_before = srv.ws_comp_slot;
+        var reinit_srv = server::new_http_server("127.0.0.1", 8080);
+        sub.assert_true(server::subscribe(reinit_srv, 10, "news/#"), "subscribe allocates topic tree");
+        let tree_slot_before = reinit_srv.topic_tree_slot;
+        let _ = server::shared_ws_compressor(reinit_srv);
+        let comp_slot_before = reinit_srv.ws_comp_slot;
         sub.assert_true(tree_slot_before >= 0 && comp_slot_before >= 0, "slots allocated");
-        server::init_http_server_inplace(srv, "127.0.0.1", 8081);
-        sub.assert_eq(srv.topic_tree_slot, tree_slot_before, "reinit reused topic_tree_slot");
-        sub.assert_eq(srv.ws_comp_slot, comp_slot_before, "reinit reused ws_comp_slot");
+        server::init_http_server_inplace(reinit_srv, "127.0.0.1", 8081);
+        sub.assert_eq(reinit_srv.topic_tree_slot, tree_slot_before, "reinit reused topic_tree_slot");
+        sub.assert_eq(reinit_srv.ws_comp_slot, comp_slot_before, "reinit reused ws_comp_slot");
         var sub_fds: i64[..512] = [];
-        sub.assert_eq(server::find_subscribers(srv, "news/a", sub_fds), 0, "reinit cleared topic tree");
+        sub.assert_eq(server::find_subscribers(reinit_srv, "news/a", sub_fds), 0, "reinit cleared topic tree");
 
         wire_out.clear();
         let h10_tok_wire = "GET /users/42 HTTP/1.0\r\nConnection: not-keep-alive\r\n\r\n";
