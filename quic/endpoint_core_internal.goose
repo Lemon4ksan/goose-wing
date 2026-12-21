@@ -831,10 +831,11 @@ fn ep_reclaim_stream_at_idx(
 }
 
 inline fn ep_calc_peer_stream_limit(tbl: const quic::QuicStreamTable&, is_bidi: bool) -> u64 {
+    // RFC 9000 Section 4.6: Controlling Concurrency - Peer stream limits default to 0 until received.
     if is_bidi {
-        return if tbl.has_remote_max_streams_bidi { tbl.remote_max_streams_bidi } else { tbl.max_streams_bidi };
+        return if tbl.has_remote_max_streams_bidi { tbl.remote_max_streams_bidi } else { 0 };
     }
-    return if tbl.has_remote_max_streams_uni { tbl.remote_max_streams_uni } else { tbl.max_streams_uni };
+    return if tbl.has_remote_max_streams_uni { tbl.remote_max_streams_uni } else { 0 };
 }
 
 fn ep_ensure_role_writable_stream(
@@ -2220,7 +2221,7 @@ fn ep_replay_cache_check_and_insert(
         let idx = (ring_pos % (hashes.cap as u32)) as i64;
         guard idx >= 0 && idx < hashes.len else { return false; }
         hashes[idx] = tag;
-        ring_pos = core::add_sat_u32(ring_pos, 1);
+        ring_pos = (ring_pos + 1) & 63; // hashes is u64[..64]&; wraps u32::MAX to 0.
     }
     return true;
 }

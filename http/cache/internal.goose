@@ -612,7 +612,7 @@ fn find_matching_entry(
     is_get:      bool,
 ) -> i64 {
     var matched_idx:      i64 = -1;
-    var newest_date_unix: i64 = -1;
+    var newest_date_unix: i64 = core::I64_MIN;
 
     for &entry, idx in entries {
         if !entry.is_valid || entry.security_zeroed { continue; }
@@ -628,6 +628,8 @@ fn find_matching_entry(
             let d_val, ok_d = core::parse_http_date(date_raw);
             if ok_d { d_unix = core::unix(d_val); }
         }
+        // Defense(pre-1970-date): start at I64_MIN instead of -1 so valid
+        // pre-1970 HTTP-dates (negative Unix seconds) are not dropped as cache misses.
         if d_unix >= newest_date_unix {
             newest_date_unix = d_unix;
             matched_idx = idx;
@@ -637,8 +639,10 @@ fn find_matching_entry(
 }
 
 fn evaluate_suffix_byte_range(end_str: const u8[:], total_len: i64) -> i32, i64, i64 {
-    let suffix_len, ok_s = end_str.trim_lws().parse_i64_dec();
-    guard ok_s && suffix_len >= 0 else { return 200, 0, 0; }
+    // Defense(rfc9110-range-syntax): parse_dec_bounded rejects '+' signs, whitespace, and > I64_MAX.
+    let raw_suffix, ok_s = core::parse_dec_bounded(end_str, 19, 922337203685477580, 7);
+    guard ok_s else { return 200, 0, 0; }
+    let suffix_len = raw_suffix as i64;
     if suffix_len == 0 || total_len <= 0 { return 416, 0, 0; }
     let eff_suffix = min(suffix_len, total_len);
     return 206, core::sub_sat_i64(total_len, eff_suffix), core::sub_sat_i64(total_len, 1);
@@ -649,7 +653,7 @@ fn evaluate_suffix_byte_range(end_str: const u8[:], total_len: i64) -> i32, i64,
 fn evaluate_single_byte_range(raw_range: const u8[:], total_len: i64) -> i32, i64, i64 {
     let trimmed = raw_range.trim_lws();
     guard trimmed.len > 6 && trimmed.starts_with_fold("bytes=") else { return 200, 0, 0; }
-    let spec = trimmed[6..].trim_lws();
+    let spec = trimmed[6..];
     guard !spec.contains_byte(',') else { return 200, 0, 0; }
     let start_str, end_str, has_dash = spec.split_once_byte('-');
     guard has_dash else { return 200, 0, 0; }
@@ -658,13 +662,15 @@ fn evaluate_single_byte_range(raw_range: const u8[:], total_len: i64) -> i32, i6
         return evaluate_suffix_byte_range(end_str, total_len);
     }
 
-    let first_pos, ok_f = start_str.trim_lws().parse_i64_dec();
-    guard ok_f && first_pos >= 0 else { return 200, 0, 0; }
+    // Defense(rfc9110-range-syntax): parse_dec_bounded rejects '+' signs, whitespace, and > I64_MAX.
+    let raw_first, ok_f = core::parse_dec_bounded(start_str, 19, 922337203685477580, 7);
+    guard ok_f else { return 200, 0, 0; }
+    let first_pos = raw_first as i64;
     var last_pos = core::sub_sat_i64(total_len, 1);
     if end_str.len > 0 {
-        let parsed_last, ok_l = end_str.trim_lws().parse_i64_dec();
-        guard ok_l && parsed_last >= first_pos else { return 200, 0, 0; }
-        last_pos = parsed_last;
+        let raw_last, ok_l = core::parse_dec_bounded(end_str, 19, 922337203685477580, 7);
+        guard ok_l && (raw_last as i64) >= first_pos else { return 200, 0, 0; }
+        last_pos = raw_last as i64;
     }
     if total_len <= 0 || first_pos >= total_len {
         return 416, 0, 0;
@@ -672,24 +678,38 @@ fn evaluate_single_byte_range(raw_range: const u8[:], total_len: i64) -> i32, i6
     return 206, first_pos, min(last_pos, core::sub_sat_i64(total_len, 1));
 }
 
+// Defense(header-cap-rollback): stage framing headers in a copied HeaderMap before mutating
+// resp so a full HeaderMap cannot drop Content-Length or overwrite a prior Content-Range.
+fn try_set_range_headers(resp: http::Response&, content_range: const u8[:], content_length: const u8[:]) -> bool {
+    var staged = copy(resp.headers);
+    guard http::try_set_header(staged, "Content-Range", content_range, false) &&
+          http::try_set_header(staged, "Content-Length", content_length, false) else {
+        return false;
+    }
+    resp.headers = staged;
+    http::update_response_presence(resp, "Content-Range");
+    http::update_response_presence(resp, "Content-Length");
+    return true;
+}
+
 fn populate_cached_206_response(entry: const http::CachedEntry&, first_pos: i64, last_pos: i64, resp: http::Response&) {
     let total_len = entry.body.len;
     let slice_end = core::add_sat_i64(last_pos, 1);
     guard first_pos >= 0 && slice_end >= first_pos && slice_end <= entry.body.len else { return; }
+    let body_slice = entry.body[first_pos..slice_end];
     let slice_len = core::sub_sat_i64(slice_end, first_pos);
-    resp.status_code = rfc::STATUS_PARTIAL_CONTENT;
-    resp.body.clear();
-    resp.body.append(entry.body[first_pos..slice_end]);
-    var cr_206: u8[..64] = "bytes ";
+    var cr_206: u8[..80] = "bytes ";
     first_pos.format_i64_dec(cr_206);
     cr_206.push('-');
     last_pos.format_i64_dec(cr_206);
     cr_206.push('/');
     total_len.format_i64_dec(cr_206);
-    resp.set_header("Content-Range", cr_206[..]);
     var cl_str: u8[..32] = [];
     slice_len.format_i64_dec(cl_str);
-    resp.set_header("Content-Length", cl_str[..]);
+    guard try_set_range_headers(resp, cr_206[..], cl_str[..]) else { return; }
+    resp.status_code = rfc::STATUS_PARTIAL_CONTENT;
+    resp.body.clear();
+    resp.body.append(body_slice);
 }
 
 fn apply_cached_range_if_requested(entry: const http::CachedEntry&, req: const http::Request&, resp: http::Response&) {
@@ -705,12 +725,11 @@ fn apply_cached_range_if_requested(entry: const http::CachedEntry&, req: const h
     let total_len = entry.body.len;
     let status, first_pos, last_pos = evaluate_single_byte_range(range_hdr, total_len);
     if status == rfc::STATUS_RANGE_NOT_SATISFIABLE {
-        resp.status_code = rfc::STATUS_RANGE_NOT_SATISFIABLE;
-        resp.body.clear();
         var cr_416: u8[..64] = "bytes */";
         total_len.format_i64_dec(cr_416);
-        resp.set_header("Content-Range", cr_416[..]);
-        resp.set_header("Content-Length", "0");
+        guard try_set_range_headers(resp, cr_416[..], "0") else { return; }
+        resp.status_code = rfc::STATUS_RANGE_NOT_SATISFIABLE;
+        resp.body.clear();
     } else if status == 206 {
         populate_cached_206_response(entry, first_pos, last_pos, resp);
     }

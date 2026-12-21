@@ -250,7 +250,59 @@
           "kind": "state_transition",
           "key": "ready_to_free",
           "summary": "molt_reclaim transitions Ready to Free and bumps nonzero gen",
-          "rfc_ref": ""
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "state_transition",
+              "key": "ready_to_free"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|m.phase|MoltPhase.Ready"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|m.inflight_ops|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|m.ops_mask|0"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_has_op_iff",
+          "file": "core/io/molt.goose",
+          "fn": "molt_has_op",
+          "kind": "guard",
+          "key": "REQ_NE|(mask & bit)|0",
+          "summary": "kernel proof bound to molt_has_op:guard:REQ_NE|(mask & bit)|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_NE|(mask & bit)|0"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreMolt.molt_cancel_op_bit_spec",
+          "file": "core/io/molt.goose",
+          "fn": "molt_cancel_op_bit",
+          "kind": "guard",
+          "key": "REQ_NE|bit|0",
+          "summary": "kernel proof bound to molt_cancel_op_bit:guard:REQ_NE|bit|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_NE|bit|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|(m.ops_mask & bit)|0"
+            }
+          ]
         }
       ]
     },
@@ -528,7 +580,17 @@
           "kind": "guard",
           "key": "idle_returns_max_burst",
           "summary": "tat_new <= add_sat_u64(now_ns, max(emission_ns, 1)) returns rule.max_burst",
-          "rfc_ref": ""
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "idle_returns_max_burst"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|tat_new|baseline + 1"
+            }
+          ]
         },
         {
           "name": "WingVerify.CoreGcra.gcra_remaining_burst_exhausted",
@@ -537,7 +599,17 @@
           "kind": "guard",
           "key": "exhausted_returns_zero",
           "summary": "tat_new exceeding baseline by at least tau_ns returns 0 remaining burst",
-          "rfc_ref": ""
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "exhausted_returns_zero"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|rule.tau_ns|diff + 1"
+            }
+          ]
         }
       ]
     },
@@ -1028,7 +1100,21 @@
           "kind": "guard",
           "key": "exact_pow2_iff",
           "summary": "is_pow2_u64 x = true iff x = 2^k for some k < 64",
-          "rfc_ref": ""
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "exact_pow2_iff"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|(x != 0)|"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|((x & (x -_u64_wrap 1)) == 0)|"
+            }
+          ]
         },
         {
           "name": "WingVerify.CoreBits.next_pow2_u64_le_one",
@@ -1064,7 +1150,21 @@
           "kind": "bounds",
           "key": "le16_exact_and_oob_zero",
           "summary": "read_le_u16 returns exact little-endian u16 in bounds and 0 out of bounds",
-          "rfc_ref": ""
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "bounds",
+              "key": "le16_exact_and_oob_zero"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|offset|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|offset|data.len -_u64_wrap 0x02"
+            }
+          ]
         },
         {
           "name": "WingVerify.CoreBits.read_be_u16_spec",
@@ -1073,7 +1173,21 @@
           "kind": "bounds",
           "key": "be16_exact_and_oob_zero",
           "summary": "read_be_u16 returns exact big-endian u16 in bounds and 0 out of bounds",
-          "rfc_ref": ""
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "bounds",
+              "key": "be16_exact_and_oob_zero"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|offset|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|offset|data.len -_u64_wrap 0x02"
+            }
+          ]
         },
         {
           "name": "WingVerify.CoreBits.read_le_u24_bound",
@@ -1154,7 +1268,17 @@
           "kind": "guard",
           "key": "exact_zero_lane_iff",
           "summary": "swar_has_zero_byte returns true iff some byte lane equals 0x00",
-          "rfc_ref": ""
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "exact_zero_lane_iff"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|((w -_u64_wrap 0x0101010101010101) & (~w) & 0x8080808080808080)|0"
+            }
+          ]
         },
         {
           "name": "WingVerify.CoreBits.swar_has_byte_iff",
@@ -1163,7 +1287,17 @@
           "kind": "guard",
           "key": "exact_byte_lane_iff",
           "summary": "swar_has_byte returns true iff some byte lane equals b",
-          "rfc_ref": ""
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "exact_byte_lane_iff"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|(((w ^ mask) -_u64_wrap 0x0101010101010101) & (~(w ^ mask)) & 0x8080808080808080)|0"
+            }
+          ]
         },
         {
           "name": "WingVerify.CoreBits.swar_has_ctl_or_del_iff",
@@ -1172,7 +1306,131 @@
           "kind": "guard",
           "key": "exact_ctl_or_del_iff",
           "summary": "swar_has_ctl_or_del returns true iff some byte lane is < 0x20 or equals 0x7F",
-          "rfc_ref": ""
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "exact_ctl_or_del_iff"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|has_under_20 || (swar_has_zero_byte(w ^ 0x0101010101010101 * (0x7F as_checked u64)))|"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBits.read_le_u24_spec",
+          "file": "core/math/bits.goose",
+          "fn": "read_le_u24",
+          "kind": "guard",
+          "key": "REQ_MIN|offset|0",
+          "summary": "kernel proof bound to read_le_u24:guard:REQ_MIN|offset|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|offset|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|offset|data.len -_u64_wrap 0x03"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBits.read_le_u32_spec",
+          "file": "core/math/bits.goose",
+          "fn": "read_le_u32",
+          "kind": "guard",
+          "key": "REQ_MIN|offset|0",
+          "summary": "kernel proof bound to read_le_u32:guard:REQ_MIN|offset|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|offset|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|offset|data.len -_u64_wrap 0x04"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBits.read_le_u64_spec",
+          "file": "core/math/bits.goose",
+          "fn": "read_le_u64",
+          "kind": "guard",
+          "key": "REQ_MIN|offset|0",
+          "summary": "kernel proof bound to read_le_u64:guard:REQ_MIN|offset|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|offset|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|offset|data.len -_u64_wrap 0x08"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBits.read_be_u24_spec",
+          "file": "core/math/bits.goose",
+          "fn": "read_be_u24",
+          "kind": "guard",
+          "key": "REQ_MIN|offset|0",
+          "summary": "kernel proof bound to read_be_u24:guard:REQ_MIN|offset|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|offset|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|offset|data.len -_u64_wrap 0x03"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBits.read_be_u32_spec",
+          "file": "core/math/bits.goose",
+          "fn": "read_be_u32",
+          "kind": "guard",
+          "key": "REQ_MIN|offset|0",
+          "summary": "kernel proof bound to read_be_u32:guard:REQ_MIN|offset|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|offset|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|offset|data.len -_u64_wrap 0x04"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBits.read_be_u64_spec",
+          "file": "core/math/bits.goose",
+          "fn": "read_be_u64",
+          "kind": "guard",
+          "key": "REQ_MIN|offset|0",
+          "summary": "kernel proof bound to read_be_u64:guard:REQ_MIN|offset|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|offset|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|offset|data.len -_u64_wrap 0x08"
+            }
+          ]
         }
       ]
     },
@@ -1498,6 +1756,176 @@
           "key": "preserves_out_prefix",
           "summary": "existing bytes in out remain unchanged as a prefix",
           "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_ascii_alpha_spec",
+          "file": "core/bytes/case.goose",
+          "fn": "is_ascii_alpha",
+          "kind": "guard",
+          "key": "REQ_PRED|(b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')|",
+          "summary": "kernel proof bound to is_ascii_alpha:guard:REQ_PRED|(b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')|",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|(b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')|"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_ascii_hexdigit_spec",
+          "file": "core/bytes/case.goose",
+          "fn": "is_ascii_hexdigit",
+          "kind": "guard",
+          "key": "REQ_PRED|(b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')|",
+          "summary": "kernel proof bound to is_ascii_hexdigit:guard:REQ_PRED|(b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')|",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|(b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')|"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.is_ascii_printable_spec",
+          "file": "core/bytes/case.goose",
+          "fn": "is_ascii_printable",
+          "kind": "guard",
+          "key": "REQ_MIN|b|0x20",
+          "summary": "kernel proof bound to is_ascii_printable:guard:REQ_MIN|b|0x20",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|b|0x20"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|b|0x7E"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.eq_ascii_fold_len_mismatch",
+          "file": "core/bytes/case.goose",
+          "fn": "eq_ascii_fold",
+          "kind": "guard",
+          "key": "REQ_EQ|str_a.len|str_b.len",
+          "summary": "kernel proof bound to eq_ascii_fold:guard:REQ_EQ|str_a.len|str_b.len",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|str_a.len|str_b.len"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.starts_with_fold_too_short",
+          "file": "core/bytes/case.goose",
+          "fn": "starts_with_fold",
+          "kind": "guard",
+          "key": "REQ_MIN|s.len|prefix.len",
+          "summary": "kernel proof bound to starts_with_fold:guard:REQ_MIN|s.len|prefix.len",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|s.len|prefix.len"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.ends_with_fold_too_short",
+          "file": "core/bytes/case.goose",
+          "fn": "ends_with_fold",
+          "kind": "guard",
+          "key": "REQ_MIN|s.len|suffix.len",
+          "summary": "kernel proof bound to ends_with_fold:guard:REQ_MIN|s.len|suffix.len",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|s.len|suffix.len"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.ends_with_fold_eq_slice",
+          "file": "core/bytes/case.goose",
+          "fn": "ends_with_fold",
+          "kind": "guard",
+          "key": "REQ_MIN|start|0",
+          "summary": "kernel proof bound to ends_with_fold:guard:REQ_MIN|start|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|start|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|start|s.len"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.index_of_fold_needle_too_long",
+          "file": "core/bytes/case.goose",
+          "fn": "index_of_fold",
+          "kind": "guard",
+          "key": "REQ_MAX|needle.len|haystack.len",
+          "summary": "kernel proof bound to index_of_fold:guard:REQ_MAX|needle.len|haystack.len",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|needle.len|haystack.len"
+            },
+            {
+              "kind": "error_code",
+              "key": "REQ_MAX|needle.len|-1"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.index_of_fold_empty_needle",
+          "file": "core/bytes/case.goose",
+          "fn": "index_of_fold",
+          "kind": "guard",
+          "key": "REQ_MIN|needle.len|1",
+          "summary": "kernel proof bound to index_of_fold:guard:REQ_MIN|needle.len|1",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|needle.len|1"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBytesCase.eq_ascii_fold_iff",
+          "file": "core/bytes/case.goose",
+          "fn": "eq_ascii_fold",
+          "kind": "guard",
+          "key": "REQ_MIN|i|0",
+          "summary": "kernel proof bound to eq_ascii_fold:guard:REQ_MIN|i|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|i|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|i|str_a.len"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|ra.len|rb.len"
+            }
+          ]
         }
       ]
     },
@@ -1545,7 +1973,25 @@
           "kind": "overflow",
           "key": "digits_exact_and_bounded",
           "summary": "successful parse guarantees non-empty ASCII digits, exact base-10 value, and <= bound; failure returns 0",
-          "rfc_ref": ""
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "overflow",
+              "key": "digits_exact_and_bounded"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|s.len|1"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|b|'0'"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|b|'9'"
+            }
+          ]
         },
         {
           "name": "WingVerify.CoreBytesParse.parse_dec_bounded_empty",
@@ -1572,7 +2018,17 @@
           "kind": "overflow",
           "key": "u32_exact_and_bounded",
           "summary": "parse_u32_dec validates digits, exact base-10 value, and <= U32_MAX; failure returns 0",
-          "rfc_ref": ""
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "overflow",
+              "key": "u32_exact_and_bounded"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|val|4294967295"
+            }
+          ]
         },
         {
           "name": "WingVerify.CoreBytesParse.parse_i64_dec_empty",
@@ -1590,7 +2046,17 @@
           "kind": "overflow",
           "key": "i64_total_and_range",
           "summary": "parse_i64_dec never aborts, enforces signed i64 bounds including I64_MIN, and returns 0 on failure",
-          "rfc_ref": ""
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "overflow",
+              "key": "i64_total_and_range"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|s.len|1"
+            }
+          ]
         },
         {
           "name": "WingVerify.CoreBytesParse.parse_i32_dec_sound",
@@ -1599,7 +2065,36 @@
           "kind": "overflow",
           "key": "i32_total_and_range",
           "summary": "parse_i32_dec never aborts, enforces signed i32 bounds, and returns 0 on failure",
-          "rfc_ref": ""
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "overflow",
+              "key": "i32_total_and_range"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|val|-2147483648"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|val|2147483647"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.CoreBytesParse.parse_dec_bounded_sig_digits_le",
+          "file": "core/bytes/parse.goose",
+          "fn": "parse_dec_bounded",
+          "kind": "guard",
+          "key": "REQ_MAX|digits|max_digits",
+          "summary": "kernel proof bound to parse_dec_bounded:guard:REQ_MAX|digits|max_digits",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|digits|max_digits"
+            }
+          ]
         }
       ]
     },
@@ -1710,6 +2205,21 @@
           "key": "no_overflow_16k_cap",
           "summary": "on success the resulting scratch length never overflows or exceeds 0x4000",
           "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.is_valid_authority_iff",
+          "file": "spar/quill.goose",
+          "fn": "is_valid_authority",
+          "kind": "guard",
+          "key": "REQ_PRED|!(b <= 0x20 || b >= 0x7F || b == '/' || b == '?' || b == '#' || b == '@' || b == ',' || b == '\\\\' || b == '\"' || b == '<' || b == '>' || b == '^' || b == '`' || b == '{' || b == '|' || b == '}')|",
+          "summary": "kernel proof bound to is_valid_authority:guard:REQ_PRED|!(b <= 0x20 || b >= 0x7F || b == '/' || b == '?' || b == '#' || b == '@' || b == ',' || b == '\\\\' || b == '\"' || b == '<' || b == '>' || b == '^' || b == '`' || b == '{' || b == '|' || b == '}')|",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|!(b <= 0x20 || b >= 0x7F || b == '/' || b == '?' || b == '#' || b == '@' || b == ',' || b == '\\\\' || b == '\"' || b == '<' || b == '>' || b == '^' || b == '`' || b == '{' || b == '|' || b == '}')|"
+            }
+          ]
         }
       ]
     },
@@ -1788,6 +2298,16 @@
             {
               "kind": "guard",
               "key": "REQ_MAX|idx|128 - 1"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|idx|0",
+              "fn": "hpack_bit_get"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|idx|128 - 1",
+              "fn": "hpack_bit_get"
             }
           ]
         },
@@ -1816,6 +2336,10 @@
             {
               "kind": "error_code",
               "key": "REQ_NE|st.kind|ProtoError.ProtocolError"
+            },
+            {
+              "kind": "state_transition",
+              "key": "*|*|always|ProtoError.ProtocolError"
             }
           ]
         },
@@ -2013,6 +2537,289 @@
           "key": "total_and_correct",
           "summary": "hpack_find_static is total, returns index in 0..61, and matches exact/name-only/miss semantics against RFC 7541 Appendix A",
           "rfc_ref": "RFC 7541 Appendix A"
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_bit_get_hi_iff",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_bit_get",
+          "kind": "guard",
+          "key": "REQ_NE|(hi & ((1 as_checked u64) << ((idx -_u64_wrap 64) as_checked u64)))|0",
+          "summary": "kernel proof bound to hpack_bit_get:guard:REQ_NE|(hi & ((1 as_checked u64) << ((idx -_u64_wrap 64) as_checked u64)))|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_NE|(hi & ((1 as_checked u64) << ((idx -_u64_wrap 64) as_checked u64)))|0"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_is_volatile_iff",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_is_volatile",
+          "kind": "guard",
+          "key": "REQ_PRED|name == \":path\" || name == \"age\" || name == \"content-length\" || name == \"etag\" || name == \"if-modified-since\" || name == \"if-none-match\" || name == \"location\" || name == \"set-cookie\"|",
+          "summary": "kernel proof bound to hpack_is_volatile:guard:REQ_PRED|name == \":path\" || name == \"age\" || name == \"content-length\" || name == \"etag\" || name == \"if-modified-since\" || name == \"if-none-match\" || name == \"location\" || name == \"set-cookie\"|",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|name == \":path\" || name == \"age\" || name == \"content-length\" || name == \"etag\" || name == \"if-modified-since\" || name == \"if-none-match\" || name == \"location\" || name == \"set-cookie\"|"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_connect_exact",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_check_mandatory_pseudos",
+          "kind": "state_transition",
+          "key": "*|*|st.kind != HpackBlockKind.Trailers && st.kind != HpackBlockKind.ResponseHeaders && (!st.seen_path_star || st.seen_options) && st.seen_connect && (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) == 0|if ok { ProtoError.None } else { ProtoError.ProtocolError }",
+          "summary": "kernel proof bound to hpack_check_mandatory_pseudos:state_transition:*|*|st.kind != HpackBlockKind.Trailers && st.kind != HpackBlockKind.ResponseHeaders && (!st.seen_path_star || st.seen_options) && st.seen_connect && (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) == 0|if ok { ProtoError.None } else { ProtoError.ProtocolError }",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "state_transition",
+              "key": "*|*|st.kind != HpackBlockKind.Trailers && st.kind != HpackBlockKind.ResponseHeaders && (!st.seen_path_star || st.seen_options) && st.seen_connect && (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) == 0|if ok { ProtoError.None } else { ProtoError.ProtocolError }"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_accept",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_check_mandatory_pseudos",
+          "kind": "state_transition",
+          "key": "*|*|st.kind != HpackBlockKind.Trailers && st.kind != HpackBlockKind.ResponseHeaders && (!st.seen_path_star || st.seen_options) && (!st.seen_connect || (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) != 0) && (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) == 0|ProtoError.None",
+          "summary": "kernel proof bound to hpack_check_mandatory_pseudos:state_transition:*|*|st.kind != HpackBlockKind.Trailers && st.kind != HpackBlockKind.ResponseHeaders && (!st.seen_path_star || st.seen_options) && (!st.seen_connect || (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) != 0) && (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) == 0|ProtoError.None",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "state_transition",
+              "key": "*|*|st.kind != HpackBlockKind.Trailers && st.kind != HpackBlockKind.ResponseHeaders && (!st.seen_path_star || st.seen_options) && (!st.seen_connect || (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) != 0) && (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) == 0|ProtoError.None"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_requires_base",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_check_mandatory_pseudos",
+          "kind": "guard",
+          "key": "REQ_EQ|(m & req_base)|req_base",
+          "summary": "kernel proof bound to hpack_check_mandatory_pseudos:guard:REQ_EQ|(m & req_base)|req_base",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|(m & req_base)|req_base"
+            },
+            {
+              "kind": "error_code",
+              "key": "REQ_EQ|(m & req_base)|ProtoError.ProtocolError"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_bad_len",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_record_pseudo",
+          "kind": "state_transition",
+          "key": "*|*|bit == HPACK_PSEUDO_STATUS|ProtoError.ProtocolError",
+          "summary": "kernel proof bound to hpack_record_pseudo:state_transition:*|*|bit == HPACK_PSEUDO_STATUS|ProtoError.ProtocolError",
+          "rfc_ref": "RFC 9113 Section 8.1",
+          "obligations": [
+            {
+              "kind": "state_transition",
+              "key": "*|*|bit == HPACK_PSEUDO_STATUS|ProtoError.ProtocolError"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|val.len|3"
+            },
+            {
+              "kind": "error_code",
+              "key": "REQ_EQ|val.len|ProtoError.ProtocolError"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_record_pseudo_other_accept",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_record_pseudo",
+          "kind": "state_transition",
+          "key": "*|*|bit != HPACK_PSEUDO_STATUS && bit != HPACK_PSEUDO_PATH|ProtoError.None",
+          "summary": "kernel proof bound to hpack_record_pseudo:state_transition:*|*|bit != HPACK_PSEUDO_STATUS && bit != HPACK_PSEUDO_PATH|ProtoError.None",
+          "rfc_ref": "RFC 9113 Section 8.1",
+          "obligations": [
+            {
+              "kind": "state_transition",
+              "key": "*|*|bit != HPACK_PSEUDO_STATUS && bit != HPACK_PSEUDO_PATH|ProtoError.None"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_unknown",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_record_pseudo",
+          "kind": "guard",
+          "key": "REQ_NE|bit|0",
+          "summary": "kernel proof bound to hpack_record_pseudo:guard:REQ_NE|bit|0",
+          "rfc_ref": "RFC 9113 Section 8.1",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_NE|bit|0"
+            },
+            {
+              "kind": "error_code",
+              "key": "REQ_NE|bit|ProtoError.ProtocolError"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_record_pseudo_rejects_duplicate",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_record_pseudo",
+          "kind": "guard",
+          "key": "REQ_EQ|(st.pseudo_mask & bit)|0",
+          "summary": "kernel proof bound to hpack_record_pseudo:guard:REQ_EQ|(st.pseudo_mask & bit)|0",
+          "rfc_ref": "RFC 9113 Section 8.1",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|(st.pseudo_mask & bit)|0"
+            },
+            {
+              "kind": "error_code",
+              "key": "REQ_EQ|(st.pseudo_mask & bit)|ProtoError.ProtocolError"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_non_digit",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_record_pseudo",
+          "kind": "guard",
+          "key": "REQ_MIN|val[0]|'0'",
+          "summary": "kernel proof bound to hpack_record_pseudo:guard:REQ_MIN|val[0]|'0'",
+          "rfc_ref": "RFC 9113 Section 8.1",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|val[0]|'0'"
+            },
+            {
+              "kind": "error_code",
+              "key": "REQ_MIN|val[0]|ProtoError.ProtocolError"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|val[0]|'9'"
+            },
+            {
+              "kind": "error_code",
+              "key": "REQ_MAX|val[0]|ProtoError.ProtocolError"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|val[1]|'0'"
+            },
+            {
+              "kind": "error_code",
+              "key": "REQ_MIN|val[1]|ProtoError.ProtocolError"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|val[1]|'9'"
+            },
+            {
+              "kind": "error_code",
+              "key": "REQ_MAX|val[1]|ProtoError.ProtocolError"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|val[2]|'0'"
+            },
+            {
+              "kind": "error_code",
+              "key": "REQ_MIN|val[2]|ProtoError.ProtocolError"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|val[2]|'9'"
+            },
+            {
+              "kind": "error_code",
+              "key": "REQ_MAX|val[2]|ProtoError.ProtocolError"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_record_pseudo_status_rejects_bad_code",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_record_pseudo",
+          "kind": "guard",
+          "key": "REQ_MIN|code|100",
+          "summary": "kernel proof bound to hpack_record_pseudo:guard:REQ_MIN|code|100",
+          "rfc_ref": "RFC 9113 Section 8.1",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|code|100"
+            },
+            {
+              "kind": "error_code",
+              "key": "REQ_MIN|code|ProtoError.ProtocolError"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|code|599"
+            },
+            {
+              "kind": "error_code",
+              "key": "REQ_MAX|code|ProtoError.ProtocolError"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|code|101"
+            },
+            {
+              "kind": "error_code",
+              "key": "REQ_NE|code|ProtoError.ProtocolError"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_decode_int_total_and_safe",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_decode_int",
+          "kind": "guard",
+          "key": "REQ_MAX|term|0x7fffffff -_u64_wrap val",
+          "summary": "kernel proof bound to hpack_decode_int:guard:REQ_MAX|term|0x7fffffff -_u64_wrap val",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|term|0x7fffffff -_u64_wrap val"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.SparQuillHpack.hpack_encode_int_total",
+          "file": "spar/hpack.goose",
+          "fn": "hpack_encode_int",
+          "kind": "guard",
+          "key": "REQ_MIN|cur|0",
+          "summary": "kernel proof bound to hpack_encode_int:guard:REQ_MIN|cur|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|cur|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|cur|out.len - 1"
+            }
+          ]
         }
       ]
     },
@@ -2039,7 +2846,21 @@
           "kind": "error_code",
           "key": "fatal_iff_not_none_incomplete",
           "summary": "is_fatal_proto_err is true iff err is neither None nor Incomplete",
-          "rfc_ref": ""
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "error_code",
+              "key": "fatal_iff_not_none_incomplete"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|err|ProtoError.None"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|err|ProtoError.Incomplete"
+            }
+          ]
         },
         {
           "name": "WingVerify.SparQuillHpack.proto_err_to_h2_code_rfc9113",
@@ -2253,6 +3074,59 @@
           "key": "max_14bit",
           "summary": "varint_read_2 succeeds for in-bounds buffers and returns a value <= 0x3FFF",
           "rfc_ref": "RFC 9000 Section 16"
+        },
+        {
+          "name": "WingVerify.RfcWire.decode_varint_cursor_total_and_bounds",
+          "file": "rfc/h3_quic.goose",
+          "fn": "decode_varint_cursor",
+          "kind": "guard",
+          "key": "REQ_MAX|next_idx|src.len",
+          "summary": "kernel proof bound to decode_varint_cursor:guard:REQ_MAX|next_idx|src.len",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|next_idx|src.len"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.RfcWire.h3_control_stream_allowed_iff",
+          "file": "rfc/h3_quic.goose",
+          "fn": "is_allowed_on_control_stream",
+          "kind": "guard",
+          "key": "REQ_MAX|frame_type|0x3fff_ffff_ffff_ffff",
+          "summary": "kernel proof bound to is_allowed_on_control_stream:guard:REQ_MAX|frame_type|0x3fff_ffff_ffff_ffff",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|frame_type|0x3fff_ffff_ffff_ffff"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|!(frame_type == 0x02 || frame_type == 0x06 || frame_type == 0x08 || frame_type == 0x09)|"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.RfcWire.h3_request_stream_allowed_iff",
+          "file": "rfc/h3_quic.goose",
+          "fn": "is_allowed_on_request_stream",
+          "kind": "guard",
+          "key": "REQ_MAX|frame_type|0x3fff_ffff_ffff_ffff",
+          "summary": "kernel proof bound to is_allowed_on_request_stream:guard:REQ_MAX|frame_type|0x3fff_ffff_ffff_ffff",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|frame_type|0x3fff_ffff_ffff_ffff"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|!(frame_type == 0x02 || frame_type == 0x06 || frame_type == 0x08 || frame_type == 0x09)|"
+            }
+          ]
         }
       ]
     },
@@ -2761,7 +3635,25 @@
           "kind": "guard",
           "key": "nonempty_no_ctl_sp_del",
           "summary": "is_valid_h1_request_target iff nonempty and every byte satisfies b > 0x20 and b != 0x7F",
-          "rfc_ref": "RFC 9112 Section 3.2"
+          "rfc_ref": "RFC 9112 Section 3.2",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "nonempty_no_ctl_sp_del"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|target.len|1"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|b|0x20 + 1"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|0x7F"
+            }
+          ]
         },
         {
           "name": "WingVerify.RfcWire.h1_host_value_iff",
@@ -2770,7 +3662,77 @@
           "kind": "guard",
           "key": "allowed_host_bytes",
           "summary": "is_valid_h1_host_value holds iff every byte is VCHAR excluding forbidden authority/delimiter bytes",
-          "rfc_ref": "RFC 9110 Section 7.2"
+          "rfc_ref": "RFC 9110 Section 7.2",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "allowed_host_bytes"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|b|0x20 + 1"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|'='"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|'\"'"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|'<'"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|'>'"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|'{'"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|'}'"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|'|'"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|b|0x7F - 1"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|'/'"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|'?'"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|'#'"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|'\\\\'"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|'@'"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|','"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|b|';'"
+            }
+          ]
         },
         {
           "name": "WingVerify.RfcWire.h1_reason_phrase_iff",
@@ -2779,7 +3741,17 @@
           "kind": "guard",
           "key": "allowed_reason_bytes",
           "summary": "is_valid_h1_reason_phrase holds iff every byte is HTAB, SP..0x7E, or obs-text",
-          "rfc_ref": "RFC 9112 Section 4"
+          "rfc_ref": "RFC 9112 Section 4",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "allowed_reason_bytes"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|(b >= 0x20 && b <= 0x7E) || b >= 0x80 || b == '\\t'|"
+            }
+          ]
         },
         {
           "name": "WingVerify.RfcWire.h1_has_bare_cr_or_lf_total_and_iff",
@@ -2831,7 +3803,21 @@
           "kind": "bounds",
           "key": "bad_prefix_rollback",
           "summary": "wire hpack_decode_int rejects prefix_bits outside 1..8 and preserves offset",
-          "rfc_ref": "RFC 7541 Section 5.1"
+          "rfc_ref": "RFC 7541 Section 5.1",
+          "obligations": [
+            {
+              "kind": "bounds",
+              "key": "bad_prefix_rollback"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|prefix_bits|1"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|prefix_bits|8"
+            }
+          ]
         },
         {
           "name": "WingVerify.RfcWire.wire_hpack_decode_int_high_offset",
@@ -2840,7 +3826,17 @@
           "kind": "bounds",
           "key": "high_offset_rollback",
           "summary": "wire hpack_decode_int rejects offset > 0x7FFFFFFFFFFFFFFF and preserves offset",
-          "rfc_ref": "RFC 7541 Section 5.1"
+          "rfc_ref": "RFC 7541 Section 5.1",
+          "obligations": [
+            {
+              "kind": "bounds",
+              "key": "high_offset_rollback"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|initial_offset|0x7FFFFFFFFFFFFFFF"
+            }
+          ]
         },
         {
           "name": "WingVerify.RfcWire.wire_hpack_decode_int_oob",
@@ -2849,7 +3845,21 @@
           "kind": "bounds",
           "key": "oob_rollback",
           "summary": "wire hpack_decode_int rejects out-of-bounds offset and preserves offset",
-          "rfc_ref": "RFC 7541 Section 5.1"
+          "rfc_ref": "RFC 7541 Section 5.1",
+          "obligations": [
+            {
+              "kind": "bounds",
+              "key": "oob_rollback"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|off_i64|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|off_i64|src.len - 1"
+            }
+          ]
         },
         {
           "name": "WingVerify.RfcWire.wire_hpack_decode_multibyte_total_and_rollback",
@@ -2867,7 +3877,17 @@
           "kind": "guard",
           "key": "exact_forbidden_set",
           "summary": "is_forbidden_h2_trailer_field iff name is content-length, host, trailer, or te",
-          "rfc_ref": "RFC 9113 Section 8.1"
+          "rfc_ref": "RFC 9113 Section 8.1",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "exact_forbidden_set"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|lower_name == \"content-length\" || lower_name == \"host\" || lower_name == \"trailer\" || lower_name == \"te\"|"
+            }
+          ]
         },
         {
           "name": "WingVerify.RfcWire.wire_hpack_make_response_pseudo_iff",
@@ -2876,7 +3896,89 @@
           "kind": "guard",
           "key": "status_range_and_no_101",
           "summary": "make_h2_response_pseudo succeeds iff status is in 100..599 and != 101, returning default struct on failure",
-          "rfc_ref": "RFC 9113 Section 8.3.2"
+          "rfc_ref": "RFC 9113 Section 8.3.2",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "status_range_and_no_101"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|status|100"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|status|599"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_NE|status|101"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.RfcWire.wire_hpack_decode_multibyte_high_offset",
+          "file": "wire/hpack.goose",
+          "fn": "decode_hpack_int_multibyte",
+          "kind": "guard",
+          "key": "REQ_MAX|offset|0x7FFFFFFFFFFFFFFF",
+          "summary": "kernel proof bound to decode_hpack_int_multibyte:guard:REQ_MAX|offset|0x7FFFFFFFFFFFFFFF",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|offset|0x7FFFFFFFFFFFFFFF"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.RfcWire.wire_hpack_decode_multibyte_oob",
+          "file": "wire/hpack.goose",
+          "fn": "decode_hpack_int_multibyte",
+          "kind": "guard",
+          "key": "REQ_MIN|cur|0",
+          "summary": "kernel proof bound to decode_hpack_int_multibyte:guard:REQ_MIN|cur|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|cur|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|cur|src.len"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.RfcWire.wire_hpack_decode_multibyte_exact_spec",
+          "file": "wire/hpack.goose",
+          "fn": "decode_hpack_int_multibyte",
+          "kind": "guard",
+          "key": "REQ_MAX|val|(0xFFFFFFFFFFFFFFFF -_u64_wrap term)",
+          "summary": "kernel proof bound to decode_hpack_int_multibyte:guard:REQ_MAX|val|(0xFFFFFFFFFFFFFFFF -_u64_wrap term)",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|val|(0xFFFFFFFFFFFFFFFF -_u64_wrap term)"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.RfcWire.wire_hpack_decode_multibyte_too_long_reject",
+          "file": "wire/hpack.goose",
+          "fn": "decode_hpack_int_multibyte",
+          "kind": "guard",
+          "key": "REQ_MAX|m|56",
+          "summary": "kernel proof bound to decode_hpack_int_multibyte:guard:REQ_MAX|m|56",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|m|56"
+            }
+          ]
         }
       ]
     },
@@ -3066,6 +4168,36 @@
               "key": "REQ_MIN|now_us|largest_recv_time_us"
             }
           ]
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.calc_encoded_ack_delay_zero_on_now_zero",
+          "file": "quic/conn_internal.goose",
+          "fn": "calc_encoded_ack_delay",
+          "kind": "guard",
+          "key": "REQ_MIN|now_us|1",
+          "summary": "kernel proof bound to calc_encoded_ack_delay:guard:REQ_MIN|now_us|1",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|now_us|1"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.calc_encoded_ack_delay_zero_on_recv_zero",
+          "file": "quic/conn_internal.goose",
+          "fn": "calc_encoded_ack_delay",
+          "kind": "guard",
+          "key": "REQ_MIN|largest_recv_time_us|1",
+          "summary": "kernel proof bound to calc_encoded_ack_delay:guard:REQ_MIN|largest_recv_time_us|1",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|largest_recv_time_us|1"
+            }
+          ]
         }
       ]
     },
@@ -3094,6 +4226,51 @@
             {
               "kind": "guard",
               "key": "REQ_EQ|(id & 0x01)|0"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.is_server_stream_iff",
+          "file": "quic/packet.goose",
+          "fn": "is_server_stream",
+          "kind": "guard",
+          "key": "REQ_NE|(id & 0x01)|0",
+          "summary": "kernel proof bound to is_server_stream:guard:REQ_NE|(id & 0x01)|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_NE|(id & 0x01)|0"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.is_bidi_stream_iff",
+          "file": "quic/packet.goose",
+          "fn": "is_bidi_stream",
+          "kind": "guard",
+          "key": "REQ_EQ|(id & 0x02)|0",
+          "summary": "kernel proof bound to is_bidi_stream:guard:REQ_EQ|(id & 0x02)|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|(id & 0x02)|0"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.QuicHttpSec.is_uni_stream_iff",
+          "file": "quic/packet.goose",
+          "fn": "is_uni_stream",
+          "kind": "guard",
+          "key": "REQ_NE|(id & 0x02)|0",
+          "summary": "kernel proof bound to is_uni_stream:guard:REQ_NE|(id & 0x02)|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_NE|(id & 0x02)|0"
             }
           ]
         }
@@ -3259,6 +4436,21 @@
           "key": "subset_asymmetric",
           "summary": "every accepted DPoP RSA/PSS alg is classified asymmetric",
           "rfc_ref": "RFC 9449 Section 4.2"
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.is_asymmetric_dpop_alg_iff",
+          "file": "auth/dpop_leaf_internal.goose",
+          "fn": "is_asymmetric_dpop_alg",
+          "kind": "guard",
+          "key": "REQ_PRED|alg == \"EdDSA\" || alg == \"ES256\" || alg == \"ES384\" || alg == \"ES512\" || alg == \"RS256\" || alg == \"RS384\" || alg == \"RS512\" || alg == \"PS256\" || alg == \"PS384\" || alg == \"PS512\"|",
+          "summary": "kernel proof bound to is_asymmetric_dpop_alg:guard:REQ_PRED|alg == \"EdDSA\" || alg == \"ES256\" || alg == \"ES384\" || alg == \"ES512\" || alg == \"RS256\" || alg == \"RS384\" || alg == \"RS512\" || alg == \"PS256\" || alg == \"PS384\" || alg == \"PS512\"|",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|alg == \"EdDSA\" || alg == \"ES256\" || alg == \"ES384\" || alg == \"ES512\" || alg == \"RS256\" || alg == \"RS384\" || alg == \"RS512\" || alg == \"PS256\" || alg == \"PS384\" || alg == \"PS512\"|"
+            }
+          ]
         }
       ]
     },
@@ -3343,7 +4535,8 @@
       "source_file": "tls/record.goose",
       "entry_fns": [
         "increment_record_seq_num",
-        "validate_change_cipher_spec_record"
+        "validate_change_cipher_spec_record",
+        "quic_extract_hp_sample"
       ],
       "hiss_flags": [],
       "theorems": [
@@ -3364,6 +4557,55 @@
           "key": "exact_single_01",
           "summary": "dummy CCS record accepted iff payload is exactly [0x01]",
           "rfc_ref": "RFC 8446 Appendix D.4"
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.quic_extract_hp_sample_ok_iff",
+          "file": "tls/record.goose",
+          "fn": "quic_extract_hp_sample",
+          "kind": "guard",
+          "key": "REQ_MIN|pn_offset|1",
+          "summary": "kernel proof bound to quic_extract_hp_sample:guard:REQ_MIN|pn_offset|1",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|pn_offset|1"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|sample_offset|pkt.len"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.quic_extract_hp_sample_spec",
+          "file": "tls/record.goose",
+          "fn": "quic_extract_hp_sample",
+          "kind": "guard",
+          "key": "REQ_MIN|sample_offset|0",
+          "summary": "kernel proof bound to quic_extract_hp_sample:guard:REQ_MIN|sample_offset|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|sample_offset|0"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.quic_extract_hp_sample_len_16",
+          "file": "tls/record.goose",
+          "fn": "quic_extract_hp_sample",
+          "kind": "guard",
+          "key": "REQ_MIN|tail.len|16",
+          "summary": "kernel proof bound to quic_extract_hp_sample:guard:REQ_MIN|tail.len|16",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|tail.len|16"
+            }
+          ]
         }
       ]
     },
@@ -3407,6 +4649,37 @@
             {
               "kind": "guard",
               "key": "REQ_PRED|(code >= 100 && code < 200) || code == 204 || code == 304|"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.verify_chunk_trailing_crlf_complete_iff",
+          "file": "h1/wire.goose",
+          "fn": "verify_chunk_trailing_crlf",
+          "kind": "guard",
+          "key": "REQ_MIN|chunk_sz|1",
+          "summary": "kernel proof bound to verify_chunk_trailing_crlf:guard:REQ_MIN|chunk_sz|1",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|chunk_sz|1"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|chunk_sz|after_hdr.len"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|trail.len|2"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|trail[0]|'\\r'"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|trail[1]|'\\n'"
             }
           ]
         }
@@ -3577,6 +4850,33 @@
           "key": "negative_offset",
           "summary": "negative offset returns .ok 0",
           "rfc_ref": "RFC 1035 Section 4.1"
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.validate_svc_params_framing_iff",
+          "file": "dns/internal.goose",
+          "fn": "validate_svc_params_framing",
+          "kind": "guard",
+          "key": "REQ_MIN|key|last_key + 1",
+          "summary": "kernel proof bound to validate_svc_params_framing:guard:REQ_MIN|key|last_key + 1",
+          "rfc_ref": "RFC 9460 Section 2.1",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MIN|key|last_key + 1"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|key|65535 - 1"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|off +_u64_wrap val_len|rdata.len"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|off|rdata.len"
+            }
+          ]
         }
       ]
     },
@@ -3630,6 +4930,25 @@
           "key": "single_bit_or_zero",
           "summary": "returns only 0, 1, 2, 4, or 8",
           "rfc_ref": ""
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.has_all_four_pseudo_headers_iff",
+          "file": "fingerprint/akamai_internal.goose",
+          "fn": "has_all_four_pseudo_headers",
+          "kind": "guard",
+          "key": "REQ_EQ|pseudos.len|4",
+          "summary": "kernel proof bound to has_all_four_pseudo_headers:guard:REQ_EQ|pseudos.len|4",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|pseudos.len|4"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|mask|0x0F"
+            }
+          ]
         }
       ]
     },
@@ -3718,6 +5037,72 @@
               "key": "REQ_MIN|umem_len|1"
             }
           ]
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.xsk_validate_umem_span_iff",
+          "file": "net/driver/af_xdp.goose",
+          "fn": "xsk_validate_umem_span",
+          "kind": "guard",
+          "key": "REQ_MAX|span_len|max_frame",
+          "summary": "kernel proof bound to xsk_validate_umem_span:guard:REQ_MAX|span_len|max_frame",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|span_len|max_frame"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|addr|umem_len"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|span_len|(umem_len -_u64_wrap addr)"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|span_len|(csz -_u64_wrap off_in_chunk)"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.xsk_validate_fill_offset_iff",
+          "file": "net/driver/af_xdp.goose",
+          "fn": "xsk_validate_fill_offset",
+          "kind": "guard",
+          "key": "REQ_MAX|0|(if chunk_size as_checked u64 > 0 && chunk_size as_checked u64 < 2048 { chunk_size as_checked u64 } else { 2048 })",
+          "summary": "kernel proof bound to xsk_validate_fill_offset:guard:REQ_MAX|0|(if chunk_size as_checked u64 > 0 && chunk_size as_checked u64 < 2048 { chunk_size as_checked u64 } else { 2048 })",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|0|(if chunk_size as_checked u64 > 0 && chunk_size as_checked u64 < 2048 { chunk_size as_checked u64 } else { 2048 })"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|offset|umem_len"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|0|(umem_len -_u64_wrap offset)"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|0|(chunk_size as_checked u64 -_u64_wrap offset % chunk_size as_checked u64)"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|(offset % csz)|0"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|csz|umem_len"
+            },
+            {
+              "kind": "guard",
+              "key": "REQ_MAX|offset|(umem_len -_u64_wrap csz)"
+            }
+          ]
         }
       ]
     },
@@ -3746,6 +5131,21 @@
             {
               "kind": "guard",
               "key": "REQ_PRED|b <= 0x20 || b == 0x7F || b == '%' || b == '/' || b == '\\\\' || b == '?' || b == '#' || b == '@' || b == '[' || b == ']'|"
+            }
+          ]
+        },
+        {
+          "name": "WingVerify.AuthTlsH1Net.has_zero_host_bits_iff",
+          "file": "net/tunnel_internal.goose",
+          "fn": "has_zero_host_bits",
+          "kind": "guard",
+          "key": "REQ_EQ|(b & (match rem { 0 => 0xFF, 1 => 0x7F, 2 => 0x3F, 3 => 0x1F, 4 => 0x0F, 5 => 0x07, 6 => 0x03, 7 => 0x01, _ => 0x00, }))|0",
+          "summary": "kernel proof bound to has_zero_host_bits:guard:REQ_EQ|(b & (match rem { 0 => 0xFF, 1 => 0x7F, 2 => 0x3F, 3 => 0x1F, 4 => 0x0F, 5 => 0x07, 6 => 0x03, 7 => 0x01, _ => 0x00, }))|0",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_EQ|(b & (match rem { 0 => 0xFF, 1 => 0x7F, 2 => 0x3F, 3 => 0x1F, 4 => 0x0F, 5 => 0x07, 6 => 0x03, 7 => 0x01, _ => 0x00, }))|0"
             }
           ]
         }
@@ -3781,7 +5181,23 @@
         "is_standard_h2_request_pseudo"
       ],
       "hiss_flags": [],
-      "theorems": []
+      "theorems": [
+        {
+          "name": "WingVerify.AuthTlsH1Net.is_standard_h2_request_pseudo_iff",
+          "file": "proxy/headers_internal.goose",
+          "fn": "is_standard_h2_request_pseudo",
+          "kind": "guard",
+          "key": "REQ_PRED|name == \":method\" || name == \":scheme\" || name == \":authority\" || name == \":path\" || name == \":protocol\"|",
+          "summary": "kernel proof bound to is_standard_h2_request_pseudo:guard:REQ_PRED|name == \":method\" || name == \":scheme\" || name == \":authority\" || name == \":path\" || name == \":protocol\"|",
+          "rfc_ref": "",
+          "obligations": [
+            {
+              "kind": "guard",
+              "key": "REQ_PRED|name == \":method\" || name == \":scheme\" || name == \":authority\" || name == \":path\" || name == \":protocol\"|"
+            }
+          ]
+        }
+      ]
     },
     {
       "lean_module": "WingModels.ProxyInternal",

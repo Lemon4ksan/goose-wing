@@ -1388,4 +1388,381 @@ theorem swar_has_ctl_or_del_iff (w : UInt64) :
     · exact Or.inl ⟨k, hk, hlt⟩
     · exact Or.inr ⟨k, hk, hdel⟩
 
+private theorem nat_or_mul_two_pow (lo hi k : Nat) (hlo : lo < 2 ^ k) :
+    lo ||| (hi * 2 ^ k) = lo + hi * 2 ^ k := by
+  apply nat_or_add_of_disjoint
+  apply Nat.eq_of_testBit_eq; intro i
+  rw [Nat.testBit_and, Nat.zero_testBit, Nat.testBit_mul_two_pow]
+  by_cases hik : i < k
+  · simp [show ¬(k ≤ i) by omega]
+  · rw [Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hlo (Nat.pow_le_pow_right (by omega) (by omega : k ≤ i))),
+      Bool.false_and]
+
+private theorem be_or_step (acc b s s' : Nat) (hs : s' = s + 8) (hb : b < 256) :
+    (acc * 2 ^ s') ||| (b * 2 ^ s) = (acc * 256 + b) * 2 ^ s := by
+  subst hs
+  have hlt : b * 2 ^ s < 2 ^ (s + 8) := by
+    rw [Nat.pow_add, show (2 ^ 8 : Nat) = 256 from rfl, Nat.mul_comm (2 ^ s) 256]
+    exact Nat.mul_lt_mul_of_pos_right hb (Nat.pow_pos (by omega))
+  rw [Nat.or_comm, nat_or_mul_two_pow (b * 2 ^ s) acc (s + 8) hlt,
+    Nat.pow_add, show (2 ^ 8 : Nat) = 256 from rfl,
+    Nat.add_comm, Nat.add_mul, Nat.mul_assoc, Nat.mul_comm 256 (2 ^ s)]
+
+private theorem be_or_end (acc b : Nat) (hb : b < 256) :
+    (acc * 2 ^ 8) ||| b = acc * 256 + b := by
+  have h := be_or_step acc b 0 8 rfl hb
+  simpa using h
+
+private theorem u32_shl_byte_toNat (b : UInt8) (s : Nat) (hs : s ≤ 24) :
+    (Hiss.shl (Hiss.cast b : UInt32) s).toNat = b.toNat * 2 ^ s := by
+  have hb : b.toNat < 2 ^ 8 := b.toBitVec.isLt
+  have hsm : s % 32 = s := Nat.mod_eq_of_lt (by omega)
+  have hlt : b.toNat * 2 ^ s < 2 ^ 32 := by
+    have hp : 2 ^ s ≤ 2 ^ 24 := Nat.pow_le_pow_right (by omega) hs
+    calc b.toNat * 2 ^ s < 2 ^ 8 * 2 ^ s := Nat.mul_lt_mul_of_pos_right hb (Nat.pow_pos (by omega))
+      _ ≤ 2 ^ 8 * 2 ^ 24 := Nat.mul_le_mul_left _ hp
+      _ = 2 ^ 32 := by rw [← Nat.pow_add]
+  rw [shl_u32_nat_eq, hsm, UInt32.toNat_shiftLeft, cast_u8_toNat_u32]
+  have hmod32 : (UInt32.ofNat s).toNat % 32 = s := by
+    change s % 2 ^ 32 % 32 = s; omega
+  rw [hmod32, Nat.shiftLeft_eq, Nat.mod_eq_of_lt hlt]
+
+private theorem u64_shl_byte_toNat (b : UInt8) (s : Nat) (hs : s ≤ 56) :
+    (Hiss.shl (Hiss.cast b : UInt64) s).toNat = b.toNat * 2 ^ s := by
+  have hb : b.toNat < 2 ^ 8 := b.toBitVec.isLt
+  have hsm : s % 64 = s := Nat.mod_eq_of_lt (by omega)
+  have hlt : b.toNat * 2 ^ s < 2 ^ 64 := by
+    have hp : 2 ^ s ≤ 2 ^ 56 := Nat.pow_le_pow_right (by omega) hs
+    calc b.toNat * 2 ^ s < 2 ^ 8 * 2 ^ s := Nat.mul_lt_mul_of_pos_right hb (Nat.pow_pos (by omega))
+      _ ≤ 2 ^ 8 * 2 ^ 56 := Nat.mul_le_mul_left _ hp
+      _ = 2 ^ 64 := by rw [← Nat.pow_add]
+  rw [shl_u64_nat_eq, hsm, UInt64.toNat_shiftLeft, cast_u8_toNat_u64]
+  have hmod64 : (UInt64.ofNat s).toNat % 64 = s := by
+    change s % 2 ^ 64 % 64 = s; omega
+  rw [hmod64, Nat.shiftLeft_eq, Nat.mod_eq_of_lt hlt]
+
+theorem read_le_u24_spec (data : Array UInt8) (offset : Int64) (hsz : data.size < 2 ^ 63) :
+    if h : 0 ≤ offset.toInt ∧ offset.toInt.toNat + 3 ≤ data.size then
+      let p := offset.toInt.toNat
+      ∃ v, read_le_u24 data offset = .ok v ∧
+        v.toNat =
+          (data[p]'(by omega)).toNat +
+          (data[p + 1]'(by omega)).toNat * 2 ^ 8 +
+          (data[p + 2]'(by omega)).toNat * 2 ^ 16
+    else
+      read_le_u24 data offset = .ok 0 := by
+  unfold read_le_u24
+  by_cases h : 0 ≤ offset.toInt ∧ offset.toInt.toNat + 3 ≤ data.size
+  · rw [dif_pos h]
+    have hg := (read_guard_iff data offset 3 (by omega) hsz).mpr h
+    rw [show (Int64.ofNat 3 : Int64) = 3 from rfl] at hg
+    obtain ⟨hs, hg0⟩ := slice_get_ok data offset 3 0 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg1⟩ := slice_get_ok data offset 3 1 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg2⟩ := slice_get_ok data offset 3 2 hsz h.1 h.2 (by omega)
+    rw [show (Int64.ofNat 3 : Int64) = 3 from rfl] at hs hg0 hg1 hg2
+    rw [show (Int64.ofNat 0 : Int64) = 0 from rfl] at hg0
+    rw [show (Int64.ofNat 1 : Int64) = 1 from rfl] at hg1
+    rw [show (Int64.ofNat 2 : Int64) = 2 from rfl] at hg2
+    simp only [hg, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hs, hg0, hg1, hg2,
+      bind, Except.bind, pure, Except.pure]
+    refine ⟨_, rfl, ?_⟩
+    have h0 : (data[offset.toInt.toNat + 0]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 0]'(by omega)).toBitVec.isLt
+    have h1 : (data[offset.toInt.toNat + 1]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 1]'(by omega)).toBitVec.isLt
+    rw [UInt32.toNat_or, UInt32.toNat_or, cast_u8_toNat_u32,
+      u32_shl_byte_toNat _ 8 (by omega), u32_shl_byte_toNat _ 16 (by omega),
+      nat_or_mul_two_pow _ _ 8 (by omega), nat_or_mul_two_pow _ _ 16 (by omega)]
+    rw [show data[offset.toInt.toNat + 0] = data[offset.toInt.toNat] from by congr 1]
+  · rw [dite_eq_right h]
+    have hf : ((offset >= 0) && (offset <= (Hiss.len data) - 3)) = false := by
+      cases hc : ((offset >= 0) && (offset <= (Hiss.len data) - 3))
+      · rfl
+      · exact absurd ((read_guard_iff data offset 3 (by omega) hsz).mp (by
+          rw [show (Int64.ofNat 3 : Int64) = 3 from rfl]; exact hc)) h
+    simp [hf]; rfl
+
+theorem read_be_u24_spec (data : Array UInt8) (offset : Int64) (hsz : data.size < 2 ^ 63) :
+    if h : 0 ≤ offset.toInt ∧ offset.toInt.toNat + 3 ≤ data.size then
+      let p := offset.toInt.toNat
+      ∃ v, read_be_u24 data offset = .ok v ∧
+        v.toNat =
+          (data[p]'(by omega)).toNat * 2 ^ 16 +
+          (data[p + 1]'(by omega)).toNat * 2 ^ 8 +
+          (data[p + 2]'(by omega)).toNat
+    else
+      read_be_u24 data offset = .ok 0 := by
+  unfold read_be_u24
+  by_cases h : 0 ≤ offset.toInt ∧ offset.toInt.toNat + 3 ≤ data.size
+  · rw [dif_pos h]
+    have hg := (read_guard_iff data offset 3 (by omega) hsz).mpr h
+    rw [show (Int64.ofNat 3 : Int64) = 3 from rfl] at hg
+    obtain ⟨hs, hg0⟩ := slice_get_ok data offset 3 0 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg1⟩ := slice_get_ok data offset 3 1 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg2⟩ := slice_get_ok data offset 3 2 hsz h.1 h.2 (by omega)
+    rw [show (Int64.ofNat 3 : Int64) = 3 from rfl] at hs hg0 hg1 hg2
+    rw [show (Int64.ofNat 0 : Int64) = 0 from rfl] at hg0
+    rw [show (Int64.ofNat 1 : Int64) = 1 from rfl] at hg1
+    rw [show (Int64.ofNat 2 : Int64) = 2 from rfl] at hg2
+    simp only [hg, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hs, hg0, hg1, hg2,
+      bind, Except.bind, pure, Except.pure]
+    refine ⟨_, rfl, ?_⟩
+    have h1 : (data[offset.toInt.toNat + 1]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 1]'(by omega)).toBitVec.isLt
+    have h2 : (data[offset.toInt.toNat + 2]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 2]'(by omega)).toBitVec.isLt
+    rw [UInt32.toNat_or, UInt32.toNat_or, cast_u8_toNat_u32,
+      u32_shl_byte_toNat _ 16 (by omega), u32_shl_byte_toNat _ 8 (by omega),
+      be_or_step _ _ 8 16 rfl h1, be_or_end _ _ h2]
+    rw [show data[offset.toInt.toNat + 0] = data[offset.toInt.toNat] from by congr 1]
+    omega
+  · rw [dite_eq_right h]
+    have hf : ((offset >= 0) && (offset <= (Hiss.len data) - 3)) = false := by
+      cases hc : ((offset >= 0) && (offset <= (Hiss.len data) - 3))
+      · rfl
+      · exact absurd ((read_guard_iff data offset 3 (by omega) hsz).mp (by
+          rw [show (Int64.ofNat 3 : Int64) = 3 from rfl]; exact hc)) h
+    simp [hf]; rfl
+
+theorem read_le_u32_spec (data : Array UInt8) (offset : Int64) (hsz : data.size < 2 ^ 63) :
+    if h : 0 ≤ offset.toInt ∧ offset.toInt.toNat + 4 ≤ data.size then
+      let p := offset.toInt.toNat
+      ∃ v, read_le_u32 data offset = .ok v ∧
+        v.toNat =
+          (data[p]'(by omega)).toNat +
+          (data[p + 1]'(by omega)).toNat * 2 ^ 8 +
+          (data[p + 2]'(by omega)).toNat * 2 ^ 16 +
+          (data[p + 3]'(by omega)).toNat * 2 ^ 24
+    else
+      read_le_u32 data offset = .ok 0 := by
+  unfold read_le_u32
+  by_cases h : 0 ≤ offset.toInt ∧ offset.toInt.toNat + 4 ≤ data.size
+  · rw [dif_pos h]
+    have hg := (read_guard_iff data offset 4 (by omega) hsz).mpr h
+    rw [show (Int64.ofNat 4 : Int64) = 4 from rfl] at hg
+    obtain ⟨hs, hg0⟩ := slice_get_ok data offset 4 0 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg1⟩ := slice_get_ok data offset 4 1 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg2⟩ := slice_get_ok data offset 4 2 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg3⟩ := slice_get_ok data offset 4 3 hsz h.1 h.2 (by omega)
+    rw [show (Int64.ofNat 4 : Int64) = 4 from rfl] at hs hg0 hg1 hg2 hg3
+    rw [show (Int64.ofNat 0 : Int64) = 0 from rfl] at hg0
+    rw [show (Int64.ofNat 1 : Int64) = 1 from rfl] at hg1
+    rw [show (Int64.ofNat 2 : Int64) = 2 from rfl] at hg2
+    rw [show (Int64.ofNat 3 : Int64) = 3 from rfl] at hg3
+    simp only [hg, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hs, hg0, hg1, hg2, hg3,
+      bind, Except.bind, pure, Except.pure]
+    refine ⟨_, rfl, ?_⟩
+    have h0 : (data[offset.toInt.toNat + 0]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 0]'(by omega)).toBitVec.isLt
+    have h1 : (data[offset.toInt.toNat + 1]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 1]'(by omega)).toBitVec.isLt
+    have h2 : (data[offset.toInt.toNat + 2]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 2]'(by omega)).toBitVec.isLt
+    rw [UInt32.toNat_or, UInt32.toNat_or, UInt32.toNat_or, cast_u8_toNat_u32,
+      u32_shl_byte_toNat _ 8 (by omega), u32_shl_byte_toNat _ 16 (by omega),
+      u32_shl_byte_toNat _ 24 (by omega),
+      nat_or_mul_two_pow _ _ 8 (by omega), nat_or_mul_two_pow _ _ 16 (by omega),
+      nat_or_mul_two_pow _ _ 24 (by omega)]
+    rw [show data[offset.toInt.toNat + 0] = data[offset.toInt.toNat] from by congr 1]
+  · rw [dite_eq_right h]
+    have hf : ((offset >= 0) && (offset <= (Hiss.len data) - 4)) = false := by
+      cases hc : ((offset >= 0) && (offset <= (Hiss.len data) - 4))
+      · rfl
+      · exact absurd ((read_guard_iff data offset 4 (by omega) hsz).mp (by
+          rw [show (Int64.ofNat 4 : Int64) = 4 from rfl]; exact hc)) h
+    simp [hf]; rfl
+
+theorem read_be_u32_spec (data : Array UInt8) (offset : Int64) (hsz : data.size < 2 ^ 63) :
+    if h : 0 ≤ offset.toInt ∧ offset.toInt.toNat + 4 ≤ data.size then
+      let p := offset.toInt.toNat
+      ∃ v, read_be_u32 data offset = .ok v ∧
+        v.toNat =
+          (data[p]'(by omega)).toNat * 2 ^ 24 +
+          (data[p + 1]'(by omega)).toNat * 2 ^ 16 +
+          (data[p + 2]'(by omega)).toNat * 2 ^ 8 +
+          (data[p + 3]'(by omega)).toNat
+    else
+      read_be_u32 data offset = .ok 0 := by
+  unfold read_be_u32
+  by_cases h : 0 ≤ offset.toInt ∧ offset.toInt.toNat + 4 ≤ data.size
+  · rw [dif_pos h]
+    have hg := (read_guard_iff data offset 4 (by omega) hsz).mpr h
+    rw [show (Int64.ofNat 4 : Int64) = 4 from rfl] at hg
+    obtain ⟨hs, hg0⟩ := slice_get_ok data offset 4 0 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg1⟩ := slice_get_ok data offset 4 1 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg2⟩ := slice_get_ok data offset 4 2 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg3⟩ := slice_get_ok data offset 4 3 hsz h.1 h.2 (by omega)
+    rw [show (Int64.ofNat 4 : Int64) = 4 from rfl] at hs hg0 hg1 hg2 hg3
+    rw [show (Int64.ofNat 0 : Int64) = 0 from rfl] at hg0
+    rw [show (Int64.ofNat 1 : Int64) = 1 from rfl] at hg1
+    rw [show (Int64.ofNat 2 : Int64) = 2 from rfl] at hg2
+    rw [show (Int64.ofNat 3 : Int64) = 3 from rfl] at hg3
+    simp only [hg, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hs, hg0, hg1, hg2, hg3,
+      bind, Except.bind, pure, Except.pure]
+    refine ⟨_, rfl, ?_⟩
+    have h1 : (data[offset.toInt.toNat + 1]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 1]'(by omega)).toBitVec.isLt
+    have h2 : (data[offset.toInt.toNat + 2]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 2]'(by omega)).toBitVec.isLt
+    have h3 : (data[offset.toInt.toNat + 3]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 3]'(by omega)).toBitVec.isLt
+    rw [UInt32.toNat_or, UInt32.toNat_or, UInt32.toNat_or, cast_u8_toNat_u32,
+      u32_shl_byte_toNat _ 24 (by omega), u32_shl_byte_toNat _ 16 (by omega),
+      u32_shl_byte_toNat _ 8 (by omega),
+      be_or_step _ _ 16 24 rfl h1, be_or_step _ _ 8 16 rfl h2, be_or_end _ _ h3]
+    rw [show data[offset.toInt.toNat + 0] = data[offset.toInt.toNat] from by congr 1]
+    omega
+  · rw [dite_eq_right h]
+    have hf : ((offset >= 0) && (offset <= (Hiss.len data) - 4)) = false := by
+      cases hc : ((offset >= 0) && (offset <= (Hiss.len data) - 4))
+      · rfl
+      · exact absurd ((read_guard_iff data offset 4 (by omega) hsz).mp (by
+          rw [show (Int64.ofNat 4 : Int64) = 4 from rfl]; exact hc)) h
+    simp [hf]; rfl
+
+theorem read_le_u64_spec (data : Array UInt8) (offset : Int64) (hsz : data.size < 2 ^ 63) :
+    if h : 0 ≤ offset.toInt ∧ offset.toInt.toNat + 8 ≤ data.size then
+      let p := offset.toInt.toNat
+      ∃ v, read_le_u64 data offset = .ok v ∧
+        v.toNat =
+          (data[p]'(by omega)).toNat +
+          (data[p + 1]'(by omega)).toNat * 2 ^ 8 +
+          (data[p + 2]'(by omega)).toNat * 2 ^ 16 +
+          (data[p + 3]'(by omega)).toNat * 2 ^ 24 +
+          (data[p + 4]'(by omega)).toNat * 2 ^ 32 +
+          (data[p + 5]'(by omega)).toNat * 2 ^ 40 +
+          (data[p + 6]'(by omega)).toNat * 2 ^ 48 +
+          (data[p + 7]'(by omega)).toNat * 2 ^ 56
+    else
+      read_le_u64 data offset = .ok 0 := by
+  unfold read_le_u64
+  by_cases h : 0 ≤ offset.toInt ∧ offset.toInt.toNat + 8 ≤ data.size
+  · rw [dif_pos h]
+    have hg := (read_guard_iff data offset 8 (by omega) hsz).mpr h
+    rw [show (Int64.ofNat 8 : Int64) = 8 from rfl] at hg
+    obtain ⟨hs, hg0⟩ := slice_get_ok data offset 8 0 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg1⟩ := slice_get_ok data offset 8 1 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg2⟩ := slice_get_ok data offset 8 2 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg3⟩ := slice_get_ok data offset 8 3 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg4⟩ := slice_get_ok data offset 8 4 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg5⟩ := slice_get_ok data offset 8 5 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg6⟩ := slice_get_ok data offset 8 6 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg7⟩ := slice_get_ok data offset 8 7 hsz h.1 h.2 (by omega)
+    rw [show (Int64.ofNat 8 : Int64) = 8 from rfl] at hs hg0 hg1 hg2 hg3 hg4 hg5 hg6 hg7
+    rw [show (Int64.ofNat 0 : Int64) = 0 from rfl] at hg0
+    rw [show (Int64.ofNat 1 : Int64) = 1 from rfl] at hg1
+    rw [show (Int64.ofNat 2 : Int64) = 2 from rfl] at hg2
+    rw [show (Int64.ofNat 3 : Int64) = 3 from rfl] at hg3
+    rw [show (Int64.ofNat 4 : Int64) = 4 from rfl] at hg4
+    rw [show (Int64.ofNat 5 : Int64) = 5 from rfl] at hg5
+    rw [show (Int64.ofNat 6 : Int64) = 6 from rfl] at hg6
+    rw [show (Int64.ofNat 7 : Int64) = 7 from rfl] at hg7
+    simp only [hg, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hs,
+      hg0, hg1, hg2, hg3, hg4, hg5, hg6, hg7, bind, Except.bind, pure, Except.pure]
+    refine ⟨_, rfl, ?_⟩
+    have h0 : (data[offset.toInt.toNat + 0]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 0]'(by omega)).toBitVec.isLt
+    have h1 : (data[offset.toInt.toNat + 1]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 1]'(by omega)).toBitVec.isLt
+    have h2 : (data[offset.toInt.toNat + 2]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 2]'(by omega)).toBitVec.isLt
+    have h3 : (data[offset.toInt.toNat + 3]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 3]'(by omega)).toBitVec.isLt
+    have h4 : (data[offset.toInt.toNat + 4]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 4]'(by omega)).toBitVec.isLt
+    have h5 : (data[offset.toInt.toNat + 5]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 5]'(by omega)).toBitVec.isLt
+    have h6 : (data[offset.toInt.toNat + 6]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 6]'(by omega)).toBitVec.isLt
+    simp only [UInt64.toNat_or, cast_u8_toNat_u64,
+      u64_shl_byte_toNat _ 8 (by omega), u64_shl_byte_toNat _ 16 (by omega),
+      u64_shl_byte_toNat _ 24 (by omega), u64_shl_byte_toNat _ 32 (by omega),
+      u64_shl_byte_toNat _ 40 (by omega), u64_shl_byte_toNat _ 48 (by omega),
+      u64_shl_byte_toNat _ 56 (by omega)]
+    rw [nat_or_mul_two_pow _ _ 8 (by omega), nat_or_mul_two_pow _ _ 16 (by omega),
+      nat_or_mul_two_pow _ _ 24 (by omega), nat_or_mul_two_pow _ _ 32 (by omega),
+      nat_or_mul_two_pow _ _ 40 (by omega), nat_or_mul_two_pow _ _ 48 (by omega),
+      nat_or_mul_two_pow _ _ 56 (by omega)]
+    rw [show data[offset.toInt.toNat + 0] = data[offset.toInt.toNat] from by congr 1]
+  · rw [dite_eq_right h]
+    have hf : ((offset >= 0) && (offset <= (Hiss.len data) - 8)) = false := by
+      cases hc : ((offset >= 0) && (offset <= (Hiss.len data) - 8))
+      · rfl
+      · exact absurd ((read_guard_iff data offset 8 (by omega) hsz).mp (by
+          rw [show (Int64.ofNat 8 : Int64) = 8 from rfl]; exact hc)) h
+    simp [hf]; rfl
+
+theorem read_be_u64_spec (data : Array UInt8) (offset : Int64) (hsz : data.size < 2 ^ 63) :
+    if h : 0 ≤ offset.toInt ∧ offset.toInt.toNat + 8 ≤ data.size then
+      let p := offset.toInt.toNat
+      ∃ v, read_be_u64 data offset = .ok v ∧
+        v.toNat =
+          (data[p]'(by omega)).toNat * 2 ^ 56 +
+          (data[p + 1]'(by omega)).toNat * 2 ^ 48 +
+          (data[p + 2]'(by omega)).toNat * 2 ^ 40 +
+          (data[p + 3]'(by omega)).toNat * 2 ^ 32 +
+          (data[p + 4]'(by omega)).toNat * 2 ^ 24 +
+          (data[p + 5]'(by omega)).toNat * 2 ^ 16 +
+          (data[p + 6]'(by omega)).toNat * 2 ^ 8 +
+          (data[p + 7]'(by omega)).toNat
+    else
+      read_be_u64 data offset = .ok 0 := by
+  unfold read_be_u64
+  by_cases h : 0 ≤ offset.toInt ∧ offset.toInt.toNat + 8 ≤ data.size
+  · rw [dif_pos h]
+    have hg := (read_guard_iff data offset 8 (by omega) hsz).mpr h
+    rw [show (Int64.ofNat 8 : Int64) = 8 from rfl] at hg
+    obtain ⟨hs, hg0⟩ := slice_get_ok data offset 8 0 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg1⟩ := slice_get_ok data offset 8 1 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg2⟩ := slice_get_ok data offset 8 2 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg3⟩ := slice_get_ok data offset 8 3 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg4⟩ := slice_get_ok data offset 8 4 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg5⟩ := slice_get_ok data offset 8 5 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg6⟩ := slice_get_ok data offset 8 6 hsz h.1 h.2 (by omega)
+    obtain ⟨_, hg7⟩ := slice_get_ok data offset 8 7 hsz h.1 h.2 (by omega)
+    rw [show (Int64.ofNat 8 : Int64) = 8 from rfl] at hs hg0 hg1 hg2 hg3 hg4 hg5 hg6 hg7
+    rw [show (Int64.ofNat 0 : Int64) = 0 from rfl] at hg0
+    rw [show (Int64.ofNat 1 : Int64) = 1 from rfl] at hg1
+    rw [show (Int64.ofNat 2 : Int64) = 2 from rfl] at hg2
+    rw [show (Int64.ofNat 3 : Int64) = 3 from rfl] at hg3
+    rw [show (Int64.ofNat 4 : Int64) = 4 from rfl] at hg4
+    rw [show (Int64.ofNat 5 : Int64) = 5 from rfl] at hg5
+    rw [show (Int64.ofNat 6 : Int64) = 6 from rfl] at hg6
+    rw [show (Int64.ofNat 7 : Int64) = 7 from rfl] at hg7
+    simp only [hg, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hs,
+      hg0, hg1, hg2, hg3, hg4, hg5, hg6, hg7, bind, Except.bind, pure, Except.pure]
+    refine ⟨_, rfl, ?_⟩
+    have h1 : (data[offset.toInt.toNat + 1]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 1]'(by omega)).toBitVec.isLt
+    have h2 : (data[offset.toInt.toNat + 2]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 2]'(by omega)).toBitVec.isLt
+    have h3 : (data[offset.toInt.toNat + 3]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 3]'(by omega)).toBitVec.isLt
+    have h4 : (data[offset.toInt.toNat + 4]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 4]'(by omega)).toBitVec.isLt
+    have h5 : (data[offset.toInt.toNat + 5]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 5]'(by omega)).toBitVec.isLt
+    have h6 : (data[offset.toInt.toNat + 6]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 6]'(by omega)).toBitVec.isLt
+    have h7 : (data[offset.toInt.toNat + 7]'(by omega)).toNat < 256 :=
+      (data[offset.toInt.toNat + 7]'(by omega)).toBitVec.isLt
+    simp only [UInt64.toNat_or, cast_u8_toNat_u64,
+      u64_shl_byte_toNat _ 56 (by omega), u64_shl_byte_toNat _ 48 (by omega),
+      u64_shl_byte_toNat _ 40 (by omega), u64_shl_byte_toNat _ 32 (by omega),
+      u64_shl_byte_toNat _ 24 (by omega), u64_shl_byte_toNat _ 16 (by omega),
+      u64_shl_byte_toNat _ 8 (by omega)]
+    rw [be_or_step _ _ 48 56 rfl h1, be_or_step _ _ 40 48 rfl h2,
+      be_or_step _ _ 32 40 rfl h3, be_or_step _ _ 24 32 rfl h4,
+      be_or_step _ _ 16 24 rfl h5, be_or_step _ _ 8 16 rfl h6,
+      be_or_end _ _ h7]
+    rw [show data[offset.toInt.toNat + 0] = data[offset.toInt.toNat] from by congr 1]
+    omega
+  · rw [dite_eq_right h]
+    have hf : ((offset >= 0) && (offset <= (Hiss.len data) - 8)) = false := by
+      cases hc : ((offset >= 0) && (offset <= (Hiss.len data) - 8))
+      · rfl
+      · exact absurd ((read_guard_iff data offset 8 (by omega) hsz).mp (by
+          rw [show (Int64.ofNat 8 : Int64) = 8 from rfl]; exact hc)) h
+    simp [hf]; rfl
+
 end WingVerify.CoreBits

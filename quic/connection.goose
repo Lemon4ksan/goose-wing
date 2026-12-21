@@ -508,7 +508,7 @@ inline fn is_valid_quic_cipher_key_lens(
     iv_len:       i64,
 ) -> bool {
     guard iv_len == 12 else { return false; }
-    if cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256 || cipher_suite == 0x1304 {
+    if cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256 {
         return hp_len == 16 && aead_len == 16;
     }
     if cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384 ||

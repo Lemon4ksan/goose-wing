@@ -231,4 +231,53 @@ theorem molt_reclaim_transitions_and_bumps (m : MoltSlot) :
     exact ⟨hp, hi, ho, trivial, trivial, trivial, molt_next_gen_nonzero m.generation,
       molt_next_gen_advances m.generation⟩
 
+theorem molt_has_op_iff (mask bit : UInt8) :
+    molt_has_op mask bit = true ↔ (mask &&& bit) ≠ 0 := by
+  unfold molt_has_op
+  dsimp only [Id.run, pure, Pure.pure]
+  exact bne_iff_ne
+
+theorem molt_has_op_zero (mask : UInt8) :
+    molt_has_op mask 0 = false ∧ molt_has_op 0 mask = false := by
+  unfold molt_has_op
+  dsimp only [Id.run, pure, Pure.pure]
+  have h1 : mask &&& 0 = 0 := by
+    apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i _; simp
+  have h2 : 0 &&& mask = 0 := by
+    apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i _; simp
+  simp [h1, h2]
+
+theorem molt_cancel_op_bit_spec (m : MoltSlot) (bit : UInt8) :
+    ((molt_cancel_op_bit m bit).1 = true ↔
+      bit ≠ 0 ∧ (m.ops_mask &&& bit) ≠ 0 ∧ (m.cancel_mask &&& bit) = 0) ∧
+    ((molt_cancel_op_bit m bit).1 = true →
+      (molt_cancel_op_bit m bit).2 = { m with cancel_mask := m.cancel_mask ||| bit }) ∧
+    ((molt_cancel_op_bit m bit).1 = false →
+      (molt_cancel_op_bit m bit).2 = m) := by
+  unfold molt_cancel_op_bit
+  dsimp only [Id.run, pure, Pure.pure]
+  by_cases h : (((bit != 0) && ((m.ops_mask &&& bit) != 0)) && ((m.cancel_mask &&& bit) == 0)) = true
+  · simp only [h, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq] at h
+    refine ⟨⟨fun _ => ⟨h.1.1, h.1.2, h.2⟩, fun _ => trivial⟩, fun _ => trivial, ?_⟩
+    intro hf; cases hf
+  · have hf : (((bit != 0) && ((m.ops_mask &&& bit) != 0)) && ((m.cancel_mask &&& bit) == 0)) = false :=
+      Bool.eq_false_iff.mpr h
+    simp only [hf, Bool.not_false, ↓reduceIte]
+    refine ⟨?_, ?_, ?_⟩
+    · constructor
+      · intro hc; cases hc
+      · rintro ⟨h1, h2, h3⟩
+        exact False.elim (h (by
+          simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq]
+          exact ⟨⟨h1, h2⟩, h3⟩))
+    · intro ht; cases ht
+    · intro _; trivial
+
+theorem molt_reclaim_rejects_leaves_unchanged (m : MoltSlot) :
+    (molt_reclaim m).1 = false → (molt_reclaim m).2 = m := by
+  unfold molt_reclaim
+  dsimp only [Id.run, pure, Pure.pure]
+  cases hc : molt_can_reclaim m <;> simp
+
 end WingVerify.CoreMolt

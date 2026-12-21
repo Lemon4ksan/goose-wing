@@ -60,15 +60,17 @@ fn hpack_encode_int<B>(out: B&, val: u64, prefix_bits: u8, prefix_mask: u8) -> b
         return true;
     }
 
-    guard out.try_push(prefix_mask | (max_prefix as u8)) else { return false; }
+    // Defense(transactional-out): Stage continuation bytes in tmp so bounded out stays untouched on overflow.
+    var tmp: u8[..12] = [];
+    guard tmp.try_push(prefix_mask | (max_prefix as u8)) else { return false; }
     var rem = val - max_prefix;
 
     while rem >= 128 {
-        guard out.try_push((0x80 | (rem & 0x7F)) as u8) else { return false; }
+        guard tmp.try_push((0x80 | (rem & 0x7F)) as u8) else { return false; }
         rem = rem >> 7;
     }
-    guard out.try_push((rem & 0x7F) as u8) else { return false; }
-    return true;
+    guard tmp.try_push((rem & 0x7F) as u8) else { return false; }
+    return out.try_append(tmp[..]);
 }
 
 // Encodes an indexed header field representation (RFC 7541 Section 6.1).
@@ -446,7 +448,11 @@ fn decode_hpack_to_map(
             max_header_list_size,
             validate_http2_rules,
         );
-        if err == rfc::H2_ERR_COMPRESSION_ERROR || next_off <= offset {
+        // Defense(dos-calm-abort): Stop on ENHANCE_YOUR_CALM like http2::decode_hpack_to_map_loop
+        // so oversized blocks cannot force post-limit Huffman decoding or dynamic table inserts.
+        if err == rfc::H2_ERR_COMPRESSION_ERROR ||
+           err == rfc::H2_ERR_ENHANCE_YOUR_CALM ||
+           next_off <= offset {
             return if err != rfc::H2_ERR_NO_ERROR { err } else { rfc::H2_ERR_COMPRESSION_ERROR };
         }
         if err != rfc::H2_ERR_NO_ERROR && first_err == rfc::H2_ERR_NO_ERROR {
@@ -468,9 +474,7 @@ fn decode_hpack_to_map(
         }
     }
 
-    guard coalesce_h2_cookie_headers(out_headers) else {
-        return rfc::H2_ERR_ENHANCE_YOUR_CALM;
-    }
+    guard coalesce_h2_cookie_headers(out_headers) else { return rfc::H2_ERR_ENHANCE_YOUR_CALM; }
     committed = true;
     return rfc::H2_ERR_NO_ERROR;
 }

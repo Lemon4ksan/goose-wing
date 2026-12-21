@@ -678,4 +678,134 @@ theorem parse_i32_dec_sound (s : Array UInt8) (hsz : s.size < 2 ^ 63) :
   · simp only [h, Bool.not_false, ↓reduceIte]
     exact ⟨0, false, rfl, rfl⟩
 
+private theorem dec_go_guards_and_sig_digits (bs : List UInt8) (max_digits : Int64)
+    (max_div10 max_last : UInt64) (num : UInt64) (digits : Int64)
+    (hmd_hi : max_digits.toInt < 2 ^ 63 - 1)
+    (hdig_lo : 0 ≤ digits.toInt)
+    (hdig_hi : digits.toInt ≤ max_digits.toInt)
+    (hok : (decGo max_digits max_div10 max_last bs num digits).2 = true) :
+    (∀ b ∈ bs, 48 ≤ b.toNat ∧ b.toNat ≤ 57) ∧
+    (if digits.toInt = 0 then (bs.dropWhile (fun b => b == 48)).length else bs.length) ≤
+      (max_digits.toInt - digits.toInt).toNat := by
+  induction bs generalizing num digits with
+  | nil => simp
+  | cons b bs ih =>
+    unfold decGo at hok
+    by_cases hdig_b : b >= 48 && b <= 57
+    · have hb_bounds : 48 ≤ b.toNat ∧ b.toNat ≤ 57 := by
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hdig_b
+        exact ⟨UInt8.le_iff_toNat_le.mp hdig_b.1, UInt8.le_iff_toNat_le.mp hdig_b.2⟩
+      have hd_nat : (Hiss.cast (b - 48) : UInt64).toNat = b.toNat - 48 :=
+        cast_digit_toNat b hb_bounds.1 hb_bounds.2
+      simp only [hdig_b, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hok
+      by_cases hlead : (digits == 0) && ((Hiss.cast (b - 48) : UInt64) == 0)
+      · simp only [hlead, ↓reduceIte] at hok
+        simp only [Bool.and_eq_true, beq_iff_eq] at hlead
+        have hdig0 : digits.toInt = 0 := by rw [hlead.1]; rfl
+        have hb48 : b = 48 := by
+          have hz : (Hiss.cast (b - 48) : UInt64).toNat = (0 : UInt64).toNat :=
+            congrArg UInt64.toNat hlead.2
+          rw [hd_nat] at hz; change b.toNat - 48 = 0 at hz
+          apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+          change b.toNat = 48; omega
+        obtain ⟨hmem, hsig⟩ := ih num digits hdig_lo hdig_hi hok
+        refine ⟨?_, ?_⟩
+        · intro c hc; rcases List.mem_cons.mp hc with rfl | hc'
+          · exact hb_bounds
+          · exact hmem c hc'
+        · rw [ite_eq_left hdig0] at hsig ⊢
+          rw [hb48, List.dropWhile_cons]
+          simpa using hsig
+      · simp only [hlead, Bool.false_eq_true, ↓reduceIte] at hok
+        have hdg1_ti : (digits + 1).toInt = digits.toInt + 1 := by
+          rw [Int64.toInt_add, show (1 : Int64).toInt = 1 from rfl,
+            int_bmod_64_self _ (by omega) (by omega)]
+        by_cases hle : digits + 1 <= max_digits
+        · simp only [hle, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hok
+          have hdg1_le : digits.toInt + 1 ≤ max_digits.toInt := by
+            rw [← hdg1_ti]; exact Int64.le_iff_toInt_le.mp hle
+          by_cases hov_cond :
+              (digits + 1 == max_digits) &&
+                ((num > max_div10) || ((num == max_div10) && ((Hiss.cast (b - 48) : UInt64) > max_last)))
+          · simp only [hov_cond, ↓reduceIte] at hok
+            cases hok
+          · simp only [hov_cond, Bool.false_eq_true, ↓reduceIte] at hok
+            obtain ⟨hmem, hsig⟩ := ih ((num * 10) + (Hiss.cast (b - 48) : UInt64)) (digits + 1)
+              (by omega) (by omega) hok
+            refine ⟨?_, ?_⟩
+            · intro c hc; rcases List.mem_cons.mp hc with rfl | hc'
+              · exact hb_bounds
+              · exact hmem c hc'
+            · have hdg1_ne : (digits + 1).toInt ≠ 0 := by omega
+              rw [ite_eq_right hdg1_ne, hdg1_ti] at hsig
+              by_cases hdig0 : digits.toInt = 0
+              · have hb_ne : b ≠ 48 := by
+                  intro hb48
+                  apply hlead
+                  have hd0 : digits = 0 := by
+                    apply Int64.toBitVec_inj.mp; apply BitVec.eq_of_toInt_eq; exact hdig0
+                  have hcz : (Hiss.cast (b - 48) : UInt64) = 0 := by rw [hb48]; decide
+                  simp [hd0, hcz]
+                rw [ite_eq_left hdig0, List.dropWhile_cons,
+                  show (b == 48) = false from beq_false_of_ne hb_ne]
+                simp only [Bool.false_eq_true, ↓reduceIte, List.length_cons]
+                omega
+              · rw [ite_eq_right hdig0, List.length_cons]
+                omega
+        · simp [hle] at hok
+    · simp [hdig_b] at hok
+
+theorem parse_dec_bounded_sig_digits_le (s : Array UInt8) (max_digits : Int64)
+    (max_div10 max_last : UInt64)
+    (hmd_lo : 0 ≤ max_digits.toInt)
+    (hmd_hi : max_digits.toInt < 2 ^ 63 - 1) :
+    (parse_dec_bounded s max_digits max_div10 max_last).2 = true →
+      0 < s.size ∧
+      (∀ b ∈ s, 48 ≤ b.toNat ∧ b.toNat ≤ 57) ∧
+      (s.toList.dropWhile (fun b => b == 48)).length ≤ max_digits.toInt.toNat := by
+  unfold parse_dec_bounded
+  by_cases hne : (Hiss.len s) > 0
+  · simp only [Id.run, hne, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    have hpos : 0 < s.size := by
+      cases hs : s.size with
+      | zero =>
+        have : (Hiss.len s) = 0 := by simp [Hiss.len, hs]
+        rw [this] at hne; exact absurd hne (by decide)
+      | succ n => exact Nat.succ_pos n
+    have hbridge := dec_forIn_eq_decGo s.toList max_digits max_div10 max_last 0 0
+    have heq : (Id.run do
+        let mut num := (0 : UInt64)
+        let mut digits : Int64 := 0
+        for b in s do
+          if !((b >= 48) && (b <= 57)) then
+            return (0, false)
+          let d := (Hiss.cast (b - 48) : UInt64)
+          if (digits == 0) && (d == 0) then
+            continue
+          digits := digits + (1)
+          if !(digits <= max_digits) then
+            return (0, false)
+          if (digits == max_digits) && ((num > max_div10) || ((num == max_div10) && (d > max_last))) then
+            return (0, false)
+          num := (num * 10) + d
+        return (num, true)) = decGo max_digits max_div10 max_last s.toList 0 0 := by
+      rw [← hbridge]
+      simp only [Id.run]
+      rw [← Array.forIn_toList (m := Id)]
+    dsimp only [Id.run] at heq ⊢
+    rw [heq]
+    intro hok
+    obtain ⟨hmem, hsig⟩ := dec_go_guards_and_sig_digits s.toList max_digits max_div10 max_last 0 0
+      hmd_hi (by decide) (by change (0 : Int) ≤ max_digits.toInt; omega) hok
+    have h0 : (0 : Int64).toInt = 0 := rfl
+    rw [ite_eq_left h0, h0, Int.sub_zero] at hsig
+    exact ⟨hpos, fun b hb => hmem b (by simpa using hb), hsig⟩
+  · simp only [Id.run, show decide ((Hiss.len s) > 0) = false from decide_eq_false hne,
+      Bool.not_false, ↓reduceIte, pure, Pure.pure]
+    intro hc; cases hc
+
+theorem parse_i64_dec_rejects_bare_sign :
+    parse_i64_dec #[43] = .ok (0, false) ∧ parse_i64_dec #[45] = .ok (0, false) :=
+  ⟨by decide, by decide⟩
+
 end WingVerify.CoreBytesParse

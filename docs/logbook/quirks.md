@@ -133,7 +133,7 @@ not edit manually.
 
 ## quic-bool-collapse-map
 
-- [quic/endpoint.goose:236](../../quic/endpoint.goose#L236) (`QuicEpConnSlot`):
+- [quic/endpoint.goose:238](../../quic/endpoint.goose#L238) (`QuicEpConnSlot`):
   Contains 36 bool fields; 23 map to 8 enum/mask fields (13 bools remain) for
   future refactoring (fields intentionally unchanged here): - CredsState { None,
   Needed, Emitted, Ready }: need_creds, creds_event_emitted - HandshakePhase:
@@ -158,7 +158,7 @@ not edit manually.
 
 ## quic-probe-flag-handoff
 
-- [quic/endpoint.goose:3643](../../quic/endpoint.goose#L3643) (`try_emit_ep_probe_packet`):
+- [quic/endpoint.goose:3774](../../quic/endpoint.goose#L3774) (`try_emit_ep_probe_packet`):
   Clears has_path_challenge and probe_uses_probing_addr and sets
   tx_override_probing = true after sealing a probing PATH_CHALLENGE;
   dplpmtud_probe_pending and has_dplpmtud_probe share the same 1-RTT

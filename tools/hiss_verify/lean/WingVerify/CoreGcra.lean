@@ -417,4 +417,51 @@ theorem gcra_remaining_burst_exhausted (rule : GcraRule) (tat_new now_ns : UInt6
     show decide (rule.tau_ns > sub_sat_u64 tat_new (add_sat_u64 now_ns (Hiss.max rule.emission_ns 1))) = false from
       decide_eq_false hn2, Bool.not_false, pure, Except.pure]
 
+theorem gcra_remaining_burst_active_spec (rule : GcraRule) (tat_new now_ns : UInt64)
+    (h1 : tat_new > add_sat_u64 now_ns (Hiss.max rule.emission_ns 1))
+    (h2 : rule.tau_ns > sub_sat_u64 tat_new (add_sat_u64 now_ns (Hiss.max rule.emission_ns 1))) :
+    let t_safe := Hiss.max rule.emission_ns 1
+    let baseline := add_sat_u64 now_ns t_safe
+    let diff := sub_sat_u64 tat_new baseline
+    ∃ rem, gcra_remaining_burst rule tat_new now_ns = .ok rem ∧
+      diff.toNat = tat_new.toNat - baseline.toNat ∧
+      (rule.tau_ns - diff).toNat = rule.tau_ns.toNat - diff.toNat ∧
+      rem.toNat = Nat.min ((rule.tau_ns.toNat - diff.toNat) / t_safe.toNat) rule.max_burst.toNat := by
+  unfold gcra_remaining_burst
+  let t_safe := Hiss.max rule.emission_ns 1
+  let baseline := add_sat_u64 now_ns t_safe
+  let diff := sub_sat_u64 tat_new baseline
+  have ht_pos : 1 ≤ t_safe.toNat := by
+    change 1 ≤ (Hiss.max rule.emission_ns 1).toNat
+    rw [max_u64_toNat, show (1 : UInt64).toNat = 1 from rfl]; exact Nat.le_max_right _ _
+  have hdiff_nat : diff.toNat = tat_new.toNat - baseline.toNat :=
+    sub_sat_u64_toNat tat_new baseline
+  have hsub_nat : (rule.tau_ns - diff).toNat = rule.tau_ns.toNat - diff.toNat := by
+    have hlt : diff.toNat < rule.tau_ns.toNat := UInt64.lt_iff_toNat_lt.mp h2
+    have htau_lt : rule.tau_ns.toNat < 2 ^ 64 := rule.tau_ns.toBitVec.isLt
+    change (2 ^ 64 - diff.toNat + rule.tau_ns.toNat) % 2 ^ 64 = rule.tau_ns.toNat - diff.toNat
+    rw [show 2 ^ 64 - diff.toNat + rule.tau_ns.toNat =
+        (rule.tau_ns.toNat - diff.toNat) + 2 ^ 64 by omega,
+      Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+  have hdiv := div_u64_ok (rule.tau_ns - diff) t_safe ht_pos
+  have hq_lt : (rule.tau_ns - diff).toNat / t_safe.toNat < 2 ^ 64 :=
+    Nat.lt_of_le_of_lt (Nat.div_le_self _ _) (rule.tau_ns - diff).toBitVec.isLt
+  have hq_nat : (UInt64.ofNat ((rule.tau_ns - diff).toNat / t_safe.toNat)).toNat =
+      (rule.tau_ns.toNat - diff.toNat) / t_safe.toNat := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hq_lt, hsub_nat]
+  dsimp only
+  simp only [show decide (tat_new > add_sat_u64 now_ns (Hiss.max rule.emission_ns 1)) = true from
+      decide_eq_true h1,
+    Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    show decide (rule.tau_ns > sub_sat_u64 tat_new (add_sat_u64 now_ns (Hiss.max rule.emission_ns 1))) = true from
+      decide_eq_true h2]
+  have hdiv' : Hiss.div
+      (rule.tau_ns - sub_sat_u64 tat_new (add_sat_u64 now_ns (Hiss.max rule.emission_ns 1)))
+      (Hiss.max rule.emission_ns 1) =
+      .ok (UInt64.ofNat ((rule.tau_ns - diff).toNat / t_safe.toNat)) := hdiv
+  rw [hdiv']
+  refine ⟨Hiss.min (UInt64.ofNat ((rule.tau_ns - diff).toNat / t_safe.toNat)) rule.max_burst,
+    rfl, hdiff_nat, hsub_nat, ?_⟩
+  rw [min_u64_toNat, hq_nat]
+
 end WingVerify.CoreGcra

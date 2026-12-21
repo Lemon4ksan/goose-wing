@@ -111,10 +111,12 @@ checkfree fn gcra_eval(
     }
     let tat_old = gcra_clamp_drift(tat_ns, now_ns, rule.limit_window_ns, floor_tat);
     let tat_base = ct_max_u64(now_ns, tat_old);
-    let tat_new = add_sat_u64(tat_base, delta);
-    let t_allow = sub_sat_u64(tat_new, rule.limit_window_ns);
-    guard now_ns >= t_allow else {
-        let retry_after = sub_sat_u64(t_allow, now_ns);
+    // Defense(gcra-sat-bypass): compare owed <= headroom instead of sub_sat(add_sat(tat_base, delta), win)
+    // so saturating tat_new or limit_window_ns at U64_MAX cannot collapse t_allow to 0 and fail open.
+    let owed = sub_sat_u64(tat_base, now_ns);
+    let headroom = sub_sat_u64(rule.limit_window_ns, delta);
+    guard owed <= headroom else {
+        let retry_after = sub_sat_u64(owed, headroom);
         let clamped_tat = if tat_old < tat_ns { tat_old } else { tat_ns };
         let dec = GcraDecision {
             allowed:               false,
@@ -126,6 +128,7 @@ checkfree fn gcra_eval(
         };
         return dec, clamped_tat;
     }
+    let tat_new = add_sat_u64(tat_base, delta);
     let rem = gcra_remaining_burst(rule, tat_new, now_ns);
     let reset_after = sub_sat_u64(tat_new, now_ns);
     let dec = GcraDecision {

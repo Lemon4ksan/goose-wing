@@ -312,7 +312,7 @@ MODELS: list[tuple[str, str, str, list[str]]] = [
         "TlsRecord.lean",
         [
             "--fn",
-            "increment_record_seq_num,validate_change_cipher_spec_record",
+            "increment_record_seq_num,validate_change_cipher_spec_record,quic_extract_hp_sample",
         ],
     ),
     (
