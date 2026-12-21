@@ -27,14 +27,39 @@ struct PooledHeaderMap {
     in_use:  bool            = false,
 }
 
+// Thread-local tag distinguishing pool owners across copied worker structs.
+var g_pool_thread_tag: u64 = 0;
+
+fn current_pool_thread_tag() -> u64 {
+    if g_pool_thread_tag != 0 {
+        return g_pool_thread_tag;
+    }
+    let rnd, ok = core::csprng_u64();
+    let tag = if ok && rnd != 0 { rnd } else { core::sim_entropy_u64() | 1 };
+    g_pool_thread_tag = tag;
+    return tag;
+}
+
 struct HeaderMapPool {
+    owner_tag:   u64     = 0,
     in_use_mask: u16     = 0,
     pool_slots:  i32[16] = [-1; 16],
 }
 
 var g_pooled_header_maps: PooledHeaderMap[>..] = [];
 
+// Resets a 16-slot pool handle if copied across threads so indices never alias.
+inline fn sync_slot16_pool_owner(owner_tag: u64&, in_use_mask: u16&, slots: i32[16]&) {
+    let cur_tag = current_pool_thread_tag();
+    if owner_tag != cur_tag {
+        owner_tag = cur_tag;
+        in_use_mask = 0;
+        slots = [-1; 16];
+    }
+}
+
 fn acquire_header_map(pool: HeaderMapPool&) -> i32 {
+    sync_slot16_pool_owner(pool.owner_tag, pool.in_use_mask, pool.pool_slots);
     for idx in 16 {
         let bit = (1 as u16) << (idx as u16);
         guard (pool.in_use_mask & bit) == 0 else { continue; }
@@ -54,12 +79,14 @@ fn acquire_header_map(pool: HeaderMapPool&) -> i32 {
 }
 
 inline fn is_header_map_in_use(pool: const HeaderMapPool&, idx: i32) -> bool {
+    guard pool.owner_tag != 0 && pool.owner_tag == current_pool_thread_tag() else { return false; }
     let i: i64 = idx;
     guard i >= 0 && i < 16 else { return false; }
     return (pool.in_use_mask & ((1 as u16) << (i as u16))) != 0;
 }
 
 fn release_header_map(pool: HeaderMapPool&, idx: i32) {
+    guard pool.owner_tag != 0 && pool.owner_tag == current_pool_thread_tag() else { return; }
     let i: i64 = idx;
     guard i >= 0 && i < 16 else { return; }
     let bit = (1 as u16) << (i as u16);
@@ -174,6 +201,7 @@ struct SpillSlab {
 }
 
 struct SpillSlabPool {
+    owner_tag:   u64     = 0,
     in_use_mask: u16     = 0,
     slab_slots:  i32[16] = [-1; 16],
 }
@@ -181,6 +209,7 @@ struct SpillSlabPool {
 var g_spill_slabs: SpillSlab[>..] = [];
 
 inline fn spill_slab_global_idx(pool: const SpillSlabPool&, idx: i32) -> i64 {
+    guard pool.owner_tag != 0 && pool.owner_tag == current_pool_thread_tag() else { return -1; }
     let i: i64 = idx;
     guard i >= 0 && i < 16 else { return -1; }
     let g_idx = pool.slab_slots[i] as i64;
@@ -189,6 +218,7 @@ inline fn spill_slab_global_idx(pool: const SpillSlabPool&, idx: i32) -> i64 {
 }
 
 inline fn count_active_spill_slabs(pool: const SpillSlabPool&) -> i64 {
+    guard pool.owner_tag != 0 && pool.owner_tag == current_pool_thread_tag() else { return 0; }
     var count: i64 = 0;
     for idx in 16 {
         if (pool.in_use_mask & ((1 as u16) << (idx as u16))) != 0 {
@@ -255,6 +285,7 @@ inline fn spill_slab_compact_data(pool: SpillSlabPool&, idx: i32, consumed: i64)
 // Leases an available 64 KiB slab lazily from the worker pool.
 // Returns non-negative slab index on success, or -1 if the pool is saturated.
 fn acquire_spill_slab(pool: SpillSlabPool&) -> i32 {
+    sync_slot16_pool_owner(pool.owner_tag, pool.in_use_mask, pool.slab_slots);
     for idx in 16 {
         let bit = (1 as u16) << (idx as u16);
         guard (pool.in_use_mask & bit) == 0 else { continue; }
@@ -277,6 +308,7 @@ fn acquire_spill_slab(pool: SpillSlabPool&) -> i32 {
 
 // Releases a leased slab back to the pool and resets its in_use status.
 fn release_spill_slab(pool: SpillSlabPool&, idx: i32) {
+    guard pool.owner_tag != 0 && pool.owner_tag == current_pool_thread_tag() else { return; }
     let i: i64 = idx;
     guard i >= 0 && i < 16 else { return; }
     pool.in_use_mask &= ~((1 as u16) << (i as u16));

@@ -14,6 +14,7 @@ import tls.x509;
 import .cache;
 import .cork;
 import .h1_serialize_internal;
+import .pool;
 import .sni;
 import .soa_timer;
 import .stream_consumer;

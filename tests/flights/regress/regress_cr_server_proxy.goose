@@ -305,6 +305,12 @@ fn wing_server::on_server_fast_request(
     if stage.deny_path && req.path == "/fallback" {
         return false;
     }
+    if req.handler_id == 79 {
+        stage.fast_hits += 1;
+        reply.content_type = "text/plain\r\nX-Injected: 1";
+        reply.body = "nope";
+        return true;
+    }
     if req.handler_id == 77 {
         stage.fast_hits += 1;
         let uid = http::param_val(req.params, 0, req.path);
@@ -409,6 +415,10 @@ fn test_wing_opt_invariants(t: lit::T&) {
         let r_bad_tchar = "GET / HTTP/1.1\r\nHost: a\r\nBad@Name: 1\r\n\r\n";
         let p_bad_t = server_internal::scan_h1_framing_probe(r_bad_tchar, core::fast_find_crlfcrlf(r_bad_tchar), 4096);
         sub.assert_false(p_bad_t.ok, "invalid tchar rejected");
+
+        let r_no_sp = "GET /xXHTTP/1.1\r\nHost: a\r\nContent-Length: 500\r\n\r\n";
+        let p_no_sp = server_internal::scan_h1_framing_probe(r_no_sp, core::fast_find_crlfcrlf(r_no_sp), 4096);
+        sub.assert_false(p_no_sp.ok, "missing SP before HTTP/1.1 rejected");
     };
 
     t.run("ServerReqView fast hook, CRLF guard, HEAD suppression, and middleware bypass") { sub =>
@@ -418,6 +428,7 @@ fn test_wing_opt_invariants(t: lit::T&) {
         srv.pipeline.enable_cors = false;
         server::add_get_route(srv, "/users/:id", 77);
         server::add_get_route(srv, "/fallback", 78);
+        server::add_get_route(srv, "/bad-ct", 79);
 
         var st = FastViewTestStage { deny_path: true, .. };
         var wire_out: u8[>..] = [];
@@ -430,6 +441,43 @@ fn test_wing_opt_invariants(t: lit::T&) {
         sub.assert_true(core::contains(wire_out[..], "X-Uid: 42\r\n"), "param extracted zero-copy");
         sub.assert_false(core::contains(wire_out[..], "Injected:"), "CRLF injection rejected in set_reply_header");
         sub.assert_true(core::contains(wire_out[..], "fast-val"), "raw header lookup worked");
+
+        var r_guard = server::ServerReply { .. };
+        sub.assert_false(server::set_reply_header(r_guard, "Content-Length", "0"), "CL forbidden in set_reply_header");
+        sub.assert_false(server::set_reply_header(r_guard, "transfer-encoding", "chunked"), "TE forbidden");
+        sub.assert_false(server::set_reply_header(r_guard, "Connection", "keep-alive"), "Connection forbidden");
+        sub.assert_false(server::set_reply_header(r_guard, "Host", "evil"), "Host forbidden");
+        sub.assert_false(server::set_reply_header(r_guard, "Content-Type", "x"), "Content-Type forbidden");
+        sub.assert_false(server::set_reply_header(r_guard, "Server", "x"), "Server forbidden");
+        sub.assert_false(server::set_reply_header(r_guard, "Date", "x"), "Date forbidden");
+        sub.assert_false(server::set_reply_header(r_guard, "Keep-Alive", "timeout=5"), "Keep-Alive forbidden");
+
+        wire_out.clear();
+        let prev_fast_ct = st.fast_hits;
+        let prev_fb_ct = st.fallback_hits;
+        let bad_ct_wire = "GET /bad-ct HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        let h_ct, c_ct, ok_ct, cl_ct, _ = server::handle_wire_pipelined_stream_inner(
+            srv, "127.0.0.1", bad_ct_wire, 1700000000000000000, wire_out, st,
+        );
+        sub.assert_true(ok_ct && h_ct == 1 && c_ct == bad_ct_wire.len && cl_ct, "bad CT closes cleanly");
+        sub.assert_eq(st.fast_hits, prev_fast_ct + 1, "bad CT handler ran once");
+        sub.assert_eq(st.fallback_hits, prev_fb_ct, "bad CT did not double-execute fallback");
+        sub.assert_true(core::contains(wire_out[..], "500 "), "bad CT emitted 500");
+        sub.assert_false(core::contains(wire_out[..], "X-Injected:"), "bad CT CRLF rejected");
+
+        wire_out.clear();
+        let h10_tok_wire = "GET /users/42 HTTP/1.0\r\nConnection: not-keep-alive\r\n\r\n";
+        let h_h10, _, ok_h10, cl_h10, _ = server::handle_wire_pipelined_stream_inner(
+            srv, "127.0.0.1", h10_tok_wire, 1700000000000000000, wire_out, st,
+        );
+        sub.assert_true(ok_h10 && h_h10 == 1 && cl_h10, "HTTP/1.0 not-keep-alive closes");
+
+        wire_out.clear();
+        let h11_tok_wire = "GET /users/42 HTTP/1.1\r\nHost: example.com\r\nConnection: x-disclose\r\n\r\n";
+        let h_h11, _, ok_h11, cl_h11, _ = server::handle_wire_pipelined_stream_inner(
+            srv, "127.0.0.1", h11_tok_wire, 1700000000000000000, wire_out, st,
+        );
+        sub.assert_true(ok_h11 && h_h11 == 1 && !cl_h11, "HTTP/1.1 x-disclose stays keep-alive");
 
         wire_out.clear();
         let head_wire = "HEAD /users/42 HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
@@ -485,8 +533,22 @@ fn test_wing_opt_invariants(t: lit::T&) {
         }
         sub.assert_eq(server::cache_lookup(srv.pipeline.route_cache, 1010, 0, "/k0"), server::CacheLookup.Miss, "LRU victim evicted");
         sub.assert_eq(server::cache_lookup(srv.pipeline.route_cache, 1010, 8, "/k8"), server::CacheLookup.HitFresh, "MRU entry retained");
+        server::cache_invalidate(srv.pipeline.route_cache);
+        sub.assert_eq(srv.pipeline.route_cache.entry_slots.len, 0, "invalidate clears entry_slots");
+        sub.assert_eq(server::cache_lookup(srv.pipeline.route_cache, 1010, 8, "/k8"), server::CacheLookup.Miss, "invalidated entry misses");
+        sub.assert_true(server::cache_store(srv.pipeline.route_cache, 1020, "after", 11, "text/plain", "/after"), "re-store after invalidate");
+        sub.assert_eq(server::cache_lookup(srv.pipeline.route_cache, 1025, 11, "/after"), server::CacheLookup.HitFresh, "re-stored entry hits");
+        srv.pipeline.route_cache.owner_tag = 0xDEAD;
+        sub.assert_eq(server::cache_lookup(srv.pipeline.route_cache, 1025, 11, "/after"), server::CacheLookup.Miss, "cross-thread cache fails closed");
+
+        srv.topic_tree_owner = 0xDEAD;
+        sub.assert_eq(server::find_subscribers(srv, "news/a", fds), 0, "cross-thread topic tree fails closed");
+
         sub.assert_true(server::configure_tier_limiter(srv.pipeline, 2, security::new_gcra_quota(5, wing::secs(1), 5)), "tier limiter slot 2");
         sub.assert_eq(srv.pipeline.tier_limiters.len, 3, "tier_limiters length preserved");
+        srv.pipeline.tier_limiter_owner = 0xDEAD;
+        let lim .= server_internal::select_stage_limiter(srv.pipeline, 2);
+        sub.assert_eq(lim.quota.limit, 5, "cross-thread tier limiter re-materialized");
         let ws_comp .= server::shared_ws_compressor(srv);
         sub.assert_true(ws_comp.reset_window && ws_comp.compress_buf.len == 0, "lazy ws compressor initialized");
     };

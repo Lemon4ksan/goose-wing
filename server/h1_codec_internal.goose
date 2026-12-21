@@ -660,6 +660,10 @@ fn scan_h1_framing_probe(
     let header_bytes = wire[req_off..head_end];
     let line_end = core::find_crlf(header_bytes);
     guard line_end >= 10 && line_end + 2 <= header_bytes.len else { return H1FramingProbe { .. }; }
+    let sp_idx = line_end - 9;
+    guard sp_idx >= 0 && sp_idx < header_bytes.len && header_bytes[sp_idx] == ' ' else {
+        return H1FramingProbe { .. };
+    }
     let ver_u64 = core::read_le_u64(header_bytes, line_end - 8);
     guard ver_u64 == rfc::HTTP_VERSION_1_1_U64 || ver_u64 == rfc::HTTP_VERSION_1_0_U64 else {
         return H1FramingProbe { .. };

@@ -53,6 +53,8 @@ var g_tier_limiters: security::ShardedGcraLimiter[>..] = [];
 struct ServerPipelineConfig {
     limiter:                       security::ShardedGcraLimiter    = security::ShardedGcraLimiter { .. },
     tier_limiters:                 i32[..4]                        = [],
+    tier_quotas:                   security::GcraQuota[..4]        = [],
+    tier_limiter_owner:            u64                             = 0,
     csrf_guard:                    security::CrossOriginGuard      = security::CrossOriginGuard { .. },
     cors_policy:                   security::CorsPolicy            = security::CorsPolicy { .. },
     router:                        RadixRouter                     = RadixRouter { .. },
@@ -130,8 +132,16 @@ fn new_default_server_pipeline_config(target_host: const u8[:]) -> ServerPipelin
 }
 
 // Configures or updates a parameter-slot GCRA rate limiter (slot 0..3) in `cfg.tier_limiters`.
+// Stores the quota value inline so worker copies re-materialize thread-local limiters safely.
 fn configure_tier_limiter(cfg: ServerPipelineConfig&, slot: u8, quota: security::GcraQuota) -> bool {
     guard slot < 4 else { return false; }
+    let cur_tag = server_internal::current_pool_thread_tag();
+    if cfg.tier_limiter_owner != cur_tag {
+        for i in cfg.tier_limiters.len {
+            cfg.tier_limiters[i] = -1;
+        }
+        cfg.tier_limiter_owner = cur_tag;
+    }
     let target_len: i64 = (slot as i64) + 1;
     let missing = target_len - cfg.tier_limiters.len;
     if missing > 0 {
@@ -139,8 +149,15 @@ fn configure_tier_limiter(cfg: ServerPipelineConfig&, slot: u8, quota: security:
             guard cfg.tier_limiters.try_push(-1) else { return false; }
         }
     }
+    let q_missing = target_len - cfg.tier_quotas.len;
+    if q_missing > 0 {
+        for _ in q_missing {
+            guard cfg.tier_quotas.try_push(security::GcraQuota { limit: 0, .. }) else { return false; }
+        }
+    }
     let s_idx: i64 = slot;
-    guard s_idx >= 0 && s_idx < cfg.tier_limiters.len else { return false; }
+    guard s_idx >= 0 && s_idx < cfg.tier_limiters.len && s_idx < cfg.tier_quotas.len else { return false; }
+    cfg.tier_quotas[s_idx] = quota;
     var g_idx = cfg.tier_limiters[s_idx] as i64;
     if g_idx < 0 || g_idx >= g_tier_limiters.len {
         g_idx = g_tier_limiters.len;
@@ -353,9 +370,21 @@ struct ServerReply {
     close:         bool        = false,
 }
 
-// Appends a validated `Name: Value\r\n` header line onto `reply.extra_headers`, rejecting CRLF/CTL bytes.
+inline fn is_reserved_reply_header(name: const u8[:]) -> bool {
+    return name.eq_ascii_fold("content-length")
+        || name.eq_ascii_fold("transfer-encoding")
+        || name.eq_ascii_fold("connection")
+        || name.eq_ascii_fold("keep-alive")
+        || name.eq_ascii_fold("host")
+        || name.eq_ascii_fold("content-type")
+        || name.eq_ascii_fold("server")
+        || name.eq_ascii_fold("date");
+}
+
+// Appends a validated `Name: Value\r\n` header line onto `reply.extra_headers`.
+// Rejects CRLF/CTL bytes and framing or auto-emitted headers that could cause response smuggling.
 fn set_reply_header(reply: ServerReply&, name: const u8[:], value: const u8[:]) -> bool {
-    guard name.len > 0 && http::is_valid_header_name(name) &&
+    guard name.len > 0 && http::is_valid_header_name(name) && !is_reserved_reply_header(name) &&
         core::swar_find_ctl(value) == value.len && !value.contains_byte(0x7F) else {
         return false;
     }

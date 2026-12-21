@@ -50,22 +50,28 @@ struct WsRouteEntry {
     in_use:   bool                 = false,
 }
 
-// Thread-local lazy pools keep `HttpServer` compact on stacks without cutting pub/sub or WS deflate features.
+// Thread-local lazy pools keep `HttpServer` compact without cutting pub/sub or WS deflate features.
+// Slots belong to `*_owner` (`current_pool_thread_tag()`); cross-thread copies fail closed or re-allocate.
 var g_server_topic_trees:    realtime::TopicTree[>..]          = [];
 var g_server_ws_compressors: realtime::SharedWsCompressor[>..] = [];
 
 inline fn ensure_server_topic_tree_slot(server: HttpServer&) -> i64 {
-    if server.topic_tree_slot >= 0 && server.topic_tree_slot < g_server_topic_trees.len {
+    let cur_tag = server_internal::current_pool_thread_tag();
+    if server.topic_tree_owner == cur_tag &&
+        server.topic_tree_slot >= 0 && server.topic_tree_slot < g_server_topic_trees.len {
         return server.topic_tree_slot;
     }
     let idx = g_server_topic_trees.len;
     g_server_topic_trees.push(realtime::TopicTree { .. });
     server.topic_tree_slot = idx;
+    server.topic_tree_owner = cur_tag;
     return idx;
 }
 
 inline fn server_topic_tree_slot(server: const HttpServer&) -> i64 {
-    guard server.topic_tree_slot >= 0 && server.topic_tree_slot < g_server_topic_trees.len else {
+    guard server.topic_tree_owner != 0 &&
+        server.topic_tree_owner == server_internal::current_pool_thread_tag() &&
+        server.topic_tree_slot >= 0 && server.topic_tree_slot < g_server_topic_trees.len else {
         return -1;
     }
     return server.topic_tree_slot;
@@ -73,11 +79,13 @@ inline fn server_topic_tree_slot(server: const HttpServer&) -> i64 {
 
 // Lazily allocates and returns the server's shared WebSocket permessage-deflate compressor.
 fn shared_ws_compressor(server: HttpServer&) -> realtime::SharedWsCompressor& {
-    var idx = server.ws_comp_slot;
+    let cur_tag = server_internal::current_pool_thread_tag();
+    var idx = if server.ws_comp_owner == cur_tag { server.ws_comp_slot } else { -1 };
     if idx < 0 || idx >= g_server_ws_compressors.len {
         idx = g_server_ws_compressors.len;
         g_server_ws_compressors.push(realtime::SharedWsCompressor { .. });
         server.ws_comp_slot = idx;
+        server.ws_comp_owner = cur_tag;
     }
     return g_server_ws_compressors[idx];
 }
@@ -94,9 +102,11 @@ struct HttpServer {
     trust_proxy_headers:          bool                             = false,
     proxy_protocol_trusted_cidrs: u8[..64][..8]                    = [],
     topic_tree_slot:              i64                              = -1,
+    topic_tree_owner:             u64                              = 0,
     ws_routes:                    WsRouteEntry[..16]               = [WsRouteEntry { .. }; 16],
     ws_route_count:               i32                              = 0,
     ws_comp_slot:                 i64                              = -1,
+    ws_comp_owner:                u64                              = 0,
     sni_registry:                 SniRegistry                      = SniRegistry { .. },
     cached_date:                  CachedHttpDate                   = CachedHttpDate { .. },
     fast_l0_last_headers:         u8[..256]                        = [],
@@ -200,7 +210,9 @@ fn init_http_server_inplace(
     server.is_running = true;
     server.requests_processed = 0;
     server.topic_tree_slot = -1;
+    server.topic_tree_owner = 0;
     server.ws_comp_slot = -1;
+    server.ws_comp_owner = 0;
     set_bounded_slice(server.host, host_str);
 }
 

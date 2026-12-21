@@ -497,8 +497,8 @@ inline fn eval_fast_dyn_known_header(
     }
     if known_id == http::KnownHeaderId.Connection {
         if val.len == 10 && val.eq_ascii_fold("keep-alive") { return true; }
-        if val.contains_fold("close") { out_close = true; return true; }
-        return !val.contains_fold("upgrade");
+        if http::header_has_token(val, "close") { out_close = true; return true; }
+        return !http::header_has_token(val, "upgrade");
     }
     return known_id != http::KnownHeaderId.TransferEncoding
         && known_id != http::KnownHeaderId.Upgrade
@@ -537,7 +537,7 @@ fn scan_fast_dyn_headers(
         let pair = scan_h1_header_pair(rest[cursor..]);
         guard pair.ok && pair.name.len <= 256 && pair.val.len <= 4096 else { return "", false; }
         let known_id = http::identify_known_header(pair.name);
-        if known_id == http::KnownHeaderId.Connection && pair.val.contains_fold("keep-alive") {
+        if known_id == http::KnownHeaderId.Connection && http::header_has_token(pair.val, "keep-alive") {
             saw_conn_keep = true;
         }
         var is_host = false;
@@ -574,7 +574,9 @@ inline fn try_append_fast_reply_wire<B>(
         return false;
     }
     if reply.content_type.len > 0 {
-        guard wire_buf_try_append(wire_out, "Content-Type: ") &&
+        guard core::swar_find_ctl(reply.content_type) == reply.content_type.len &&
+            !reply.content_type.contains_byte(0x7F) &&
+            wire_buf_try_append(wire_out, "Content-Type: ") &&
             wire_buf_try_append(wire_out, reply.content_type) &&
             wire_buf_try_append(wire_out, "\r\n") else { return false; }
     }
@@ -616,6 +618,12 @@ fn match_fast_req_route(
     return out_id, found;
 }
 
+enum FastTurnStatus {
+    Fallback,
+    Handled,
+    ReplyError,
+}
+
 fn try_fast_server_req_turn<Stage, B>(
     server:       server::HttpServer&,
     stream:       const u8[:],
@@ -625,29 +633,31 @@ fn try_fast_server_req_turn<Stage, B>(
     stage:        Stage&,
     out_consumed: i64&,
     out_close:    bool&,
-) -> bool {
+) -> FastTurnStatus {
     let hdr_limit = if server.max_header_bytes > 0 { server.max_header_bytes } else { 16384 };
-    guard hdr_end >= 12 && hdr_end <= stream.len - 4 && hdr_end + 4 <= hdr_limit else { return false; }
+    guard hdr_end >= 12 && hdr_end <= stream.len - 4 && hdr_end + 4 <= hdr_limit else {
+        return FastTurnStatus.Fallback;
+    }
     let head_end = hdr_end + 4;
     let header_bytes = stream[..head_end];
     let line_end = core::find_crlf(header_bytes);
     let hdr_off = line_end + 2;
     guard line_end > 0 && line_end <= header_bytes.len &&
         hdr_off >= 2 && hdr_off <= header_bytes.len else {
-        return false;
+        return FastTurnStatus.Fallback;
     }
     let method, target, is_http10, ok_line = parse_fast_req_line_view(header_bytes[..line_end]);
-    guard ok_line && (server.allow_trace || method != "TRACE") else { return false; }
+    guard ok_line && (server.allow_trace || method != "TRACE") else { return FastTurnStatus.Fallback; }
     var cl_len: i64 = 0;
     var hdr_close = false;
     let host, ok_hdrs = scan_fast_dyn_headers(server, header_bytes[hdr_off..], is_http10, cl_len, hdr_close);
     guard ok_hdrs else {
-        return false;
+        return FastTurnStatus.Fallback;
     }
     let body_cap = if server.max_body_bytes >= 0 { server.max_body_bytes } else { server::MAX_SERVER_BODY_LIMIT };
     let total_end = core::add_sat_i64(head_end, cl_len);
     guard cl_len >= 0 && cl_len <= body_cap && total_end >= head_end && total_end <= stream.len else {
-        return false;
+        return FastTurnStatus.Fallback;
     }
     let path, raw_query = split_target_path_query(target);
     var view = server::ServerReqView {
@@ -666,20 +676,28 @@ fn try_fast_server_req_turn<Stage, B>(
     let handler_id, matched = match_fast_req_route(server.pipeline.router, method, path, view.params);
     if matched { view.handler_id = handler_id; }
     var reply = server::ServerReply { close: hdr_close, .. };
-    guard server::on_server_fast_request(stage, view, reply) else { return false; }
+    guard server::on_server_fast_request(stage, view, reply) else { return FastTurnStatus.Fallback; }
     if server.allow_shutdown_route && path == "/shutdown" && reply.status_code == rfc::STATUS_OK {
         server.is_running = false;
     }
     let stop_now = !server.is_running || (server.honor_shutdown_flag && net::shutdown_requested());
     if stop_now { server.is_running = false; }
     let wants_close = hdr_close || reply.close || stop_now;
-    guard try_append_fast_reply_wire(server, reply, method, wants_close, now_sec, wire_out) else {
-        return false;
-    }
     server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
     out_consumed = total_end;
+    guard try_append_fast_reply_wire(server, reply, method, wants_close, now_sec, wire_out) else {
+        let _ = try_serialize_empty_close_response(
+            rfc::STATUS_INTERNAL_SERVER_ERROR,
+            server.server_name[..],
+            wire_out,
+            now_sec,
+            resolve_server_header_policy(server),
+        );
+        out_close = true;
+        return FastTurnStatus.ReplyError;
+    }
     out_close = wants_close;
-    return true;
+    return FastTurnStatus.Handled;
 }
 
 // Runs the zero-copy `ServerReqView`/`ServerReply` fast loop over `stream_in`.
@@ -712,15 +730,16 @@ fn drain_fast_server_req_stream<Stage, B>(
         if hdr_end < 0 { return stream, is_incomplete_l0_prefix(server, stream); }
         var step: i64 = 0;
         var close = false;
-        guard try_fast_server_req_turn(server, stream, hdr_end, now_sec, wire_out, stage, step, close) else {
+        let status = try_fast_server_req_turn(server, stream, hdr_end, now_sec, wire_out, stage, step, close);
+        guard status != FastTurnStatus.Fallback else {
             return stream, false;
         }
         let st = step;
-        guard st > 0 && st <= stream.len else { return stream, false; }
+        guard st > 0 && st <= stream.len else { return stream, true; }
         total_handled += 1;
         total_consumed += st;
         stream = stream[st..];
-        if close {
+        if close || status == FastTurnStatus.ReplyError {
             conn_wants_close = true;
             return stream, true;
         }
