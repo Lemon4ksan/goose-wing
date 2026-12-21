@@ -99,17 +99,24 @@ fn intrusive_release<T, I>(items: T[>..]&, free_head: I&, idx: I) {
     free_head = idx;
 }
 
-// Appends node `idx` to the tail of an intrusive FIFO queue (`head`, `tail`, `.next_idx`).
+const POOL_FIFO_TAIL_IDX: i64 = -2;
+
+// Appends detached node `idx` to the tail of an intrusive FIFO queue (`head`, `tail`, `.next_idx`).
+// Defense(pool-fifo-cycle): Marks queued tails with -2 instead of overloading -1 so duplicate
+// enqueues (idx == tail, already-queued nodes, or cross-queue pushes) cannot form cycles.
 fn fifo_push<T, I>(items: T[>..]&, head: I&, tail: I&, idx: I) {
     let slot = idx as i64;
     guard slot >= 0 && slot < items.len else { return; }
-    items[slot].next_idx = -1;
+    guard (items[slot].next_idx as i64) == -1 && tail != idx else { return; }
     let t = tail as i64;
     if t >= 0 && t < items.len {
+        guard (items[t].next_idx as i64) == POOL_FIFO_TAIL_IDX else { return; }
         items[t].next_idx = idx;
     } else {
+        guard (head as i64) < 0 else { return; }
         head = idx;
     }
+    items[slot].next_idx = -2;
     tail = idx;
 }
 
@@ -125,8 +132,11 @@ fn fifo_pop<T, I>(items: T[>..]&, head: I&, tail: I&) -> I {
     let idx = head;
     let nxt = items[slot].next_idx;
     items[slot].next_idx = -1;
-    head = nxt;
-    if head < 0 {
+    let nxt_i = nxt as i64;
+    if nxt_i >= 0 && nxt_i < items.len {
+        head = nxt;
+    } else {
+        head = -1;
         tail = -1;
     }
     return idx;

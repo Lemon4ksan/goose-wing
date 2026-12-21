@@ -39,27 +39,27 @@ not edit manually.
 
 ## grpc-tx-frame-cap
 
-- [grpc/server_dispatch_internal.goose:1159](../../grpc/server_dispatch_internal.goose#L1159) (`mux_tx_slice_and_consume`):
+- [grpc/server_dispatch_internal.goose:1162](../../grpc/server_dispatch_internal.goose#L1162) (`mux_tx_slice_and_consume`):
   Caps outbound DATA payloads at min(peer_max_frame_size, 16384) so encoded
   frames fit wire_chunk: u8[..16400] even when the peer negotiates larger
   frames.
 
 ## h2-1xx-unbounded
 
-- [client/session/h1_h2_internal.goose:1183](../../client/session/h1_h2_internal.goose#L1183) (`apply_initial_h2_response_headers`):
+- [client/session/h1_h2_internal.goose:1187](../../client/session/h1_h2_internal.goose#L1187) (`apply_initial_h2_response_headers`):
   Interim 1xx responses clear headers and out_arena and return Continue with no
   count cap, so repeated 1xx blocks continue until the read deadline expires.
 
 ## h2-data-frame-65520
 
-- [client/session/h1_h2_internal.goose:1839](../../client/session/h1_h2_internal.goose#L1839) (`send_h2_chunked_request_body`):
+- [client/session/h1_h2_internal.goose:1843](../../client/session/h1_h2_internal.goose#L1843) (`send_h2_chunked_request_body`):
   Caps outbound DATA payload at 65520 B (below H2_MAX_FRAME_SIZE_LIMIT) to leave
   16 B headroom in data_frame: u8[..65536] for the 9-byte H2 frame header.
   mux_queue_sending_bodies applies the same 65520 B cap.
 
 ## h2-mux-slot-cap
 
-- [client/session/h1_h2_internal.goose:114](../../client/session/h1_h2_internal.goose#L114) (`get_h2_local_max_frame`):
+- [client/session/h1_h2_internal.goose:115](../../client/session/h1_h2_internal.goose#L115) (`get_h2_local_max_frame`):
   Sidecar arrays g_h2_mux_* hold exactly 64 entries (hpack_idx < 64), whereas
   http2/hpack.goose allows MAX_POOLED_HPACK_SLOTS = 4096. Calls in
   dispatch_pooled_h2_hop and run_h2_mux_attempt reject slot 64+, while
@@ -68,20 +68,20 @@ not edit manually.
 
 ## h2-outbound-frame-cap
 
-- [client/session/h1_h2_internal.goose:996](../../client/session/h1_h2_internal.goose#L996) (`encode_h2_request`):
+- [client/session/h1_h2_internal.goose:1000](../../client/session/h1_h2_internal.goose#L1000) (`encode_h2_request`):
   Ignores max_send_window and splits outbound DATA and trailers at
   rfc::H2_DEFAULT_MAX_FRAME_SIZE (16384 B) instead of the peer
   SETTINGS_MAX_FRAME_SIZE. On any error, defer clears out and restores saved_dt.
 
 ## h2-rst-trailer-channel
 
-- [client/session/h1_h2_internal.goose:1620](../../client/session/h1_h2_internal.goose#L1620) (`reset_h2_response_preserving_rst`):
+- [client/session/h1_h2_internal.goose:1624](../../client/session/h1_h2_internal.goose#L1624) (`reset_h2_response_preserving_rst`):
   Preserves the peer RST_STREAM error code across http::reset_response by
   copying synthetic trailer x-wing-h2-rst-code back into resp.trailers.
 
 ## h3-uni-stream-ids
 
-- [server/reactor_accel_internal.goose:1475](../../server/reactor_accel_internal.goose#L1475) (`h3_drain_qpack_streams`):
+- [server/reactor_accel_internal.goose:1480](../../server/reactor_accel_internal.goose#L1480) (`h3_drain_qpack_streams`):
   Hardcodes server-initiated QUIC unidirectional stream IDs 3 (control in
   h3_send_uni_preambles), 7 (QPACK encoder), and 11 (QPACK decoder), relying on
   opening those three streams in fixed order (RFC 9000 Section 2.1).
@@ -119,7 +119,7 @@ not edit manually.
 
 ## legacy-shutdown-route
 
-- [grpc/server_dispatch_internal.goose:2369](../../grpc/server_dispatch_internal.goose#L2369) (`try_dispatch_connection_turn`):
+- [grpc/server_dispatch_internal.goose:2424](../../grpc/server_dispatch_internal.goose#L2424) (`try_dispatch_connection_turn`):
   Matches literal "GET /shutdown " on H1 input when server.allow_shutdown_route
   is enabled and sets server.is_running = false on HTTP 200 before falling
   through to serve_web_http1.
@@ -163,14 +163,6 @@ not edit manually.
   tx_override_probing = true after sealing a probing PATH_CHALLENGE;
   dplpmtud_probe_pending and has_dplpmtud_probe share the same 1-RTT
   packet-building path.
-
-## stage-pipeline-bypass
-
-- [grpc/server_dispatch_internal.goose:2235](../../grpc/server_dispatch_internal.goose#L2235) (`serve_web_http1_transport_stage`):
-  Unlike serve_web_http1_transport (which runs execute_server_unary and
-  run_server_pipeline_admission), this Stage overload calls
-  grpc::dispatch_unary_stage directly when is_request(req) without running
-  execute_pipeline.
 
 ## uring-tx-split-brain
 

@@ -1095,6 +1095,9 @@ fn queue_mux_unary_response(
         http2::close_local_stream(mux.conn, slot.stream_id);
         if slot.end_stream_recv {
             release_mux_slot(mux, slot_idx);
+        } else {
+            release_mux_rx_slabs(mux, slot_idx);
+            slot.rx_body.clear();
         }
         return true;
     }
@@ -1258,6 +1261,19 @@ fn drain_mux_outbound_data_chunks(
     return true, false;
 }
 
+fn finalize_mux_local_end_stream(mux: GrpcH2MuxState&, slot_idx: i32) {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return; }
+    let slot .= mux.slots[slot_idx];
+    slot.end_stream_sent = true;
+    http2::close_local_stream(mux.conn, slot.stream_id);
+    if slot.end_stream_recv {
+        release_mux_slot(mux, slot_idx);
+        return;
+    }
+    release_mux_rx_slabs(mux, slot_idx);
+    slot.rx_body.clear();
+}
+
 fn flush_one_mux_outbound_stream(
     mux:      GrpcH2MuxState&,
     trans:    net::Transport&,
@@ -1269,9 +1285,7 @@ fn flush_one_mux_outbound_stream(
     let ok_chunks, sent_end_data = drain_mux_outbound_data_chunks(mux, trans, slot_idx);
     guard ok_chunks else { return false; }
     if sent_end_data {
-        slot.end_stream_sent = true;
-        http2::close_local_stream(mux.conn, slot.stream_id);
-        if slot.end_stream_recv { release_mux_slot(mux, slot_idx); }
+        finalize_mux_local_end_stream(mux, slot_idx);
         return true;
     }
 
@@ -1287,9 +1301,7 @@ fn flush_one_mux_outbound_stream(
         }
         guard send_transport_all(trans, tr_wire[..]) else { return false; }
         slot.has_pending_trailers = false;
-        slot.end_stream_sent = true;
-        http2::close_local_stream(mux.conn, slot.stream_id);
-        if slot.end_stream_recv { release_mux_slot(mux, slot_idx); }
+        finalize_mux_local_end_stream(mux, slot_idx);
         return true;
     }
     if slot.request_dispatched && !slot.end_stream_sent {
@@ -1298,9 +1310,7 @@ fn flush_one_mux_outbound_stream(
             && send_transport_all(trans, wire_end[..]) else {
             return false;
         }
-        slot.end_stream_sent = true;
-        http2::close_local_stream(mux.conn, slot.stream_id);
-        if slot.end_stream_recv { release_mux_slot(mux, slot_idx); }
+        finalize_mux_local_end_stream(mux, slot_idx);
     }
     return true;
 }
@@ -1385,8 +1395,7 @@ fn setup_mux_stream_route(
         }
         slot.is_builtin_reflection = true;
         slot.method_type = grpc::MethodType.BidiStreaming;
-        let enc_name = resolve_response_encoding(d.response_encoding[..], slot.ctx);
-        return emit_mux_stream_initial_headers(mux, trans, slot_idx, enc_name);
+        return true;
     }
 
     let m_idx, ok_m = d.find_method(path_buf[..]);
@@ -1396,10 +1405,6 @@ fn setup_mux_stream_route(
     let entry .= d.methods[m_idx];
     slot.method_type = entry.method_type;
     slot.handler_id = entry.handler_id;
-    if entry.method_type == grpc::MethodType.BidiStreaming {
-        let enc_name = resolve_response_encoding(d.response_encoding[..], slot.ctx);
-        return emit_mux_stream_initial_headers(mux, trans, slot_idx, enc_name);
-    }
     return true;
 }
 
@@ -1423,6 +1428,7 @@ fn finish_mux_header_block(
 
     var pseudo = http2::PseudoHeaders { .. };
     if kind == MuxHeaderKind.Trailers {
+        pseudo.is_trailer = true;
         let d_err = wire::decode_hpack_to_map(
             mux.hpack_dec, frag, pseudo, slot.req_trailers, mux.conn.max_header_list_size, true,
         );
@@ -1430,6 +1436,9 @@ fn finish_mux_header_block(
             return send_h2_goaway(mux, trans, rfc::H2_ERR_PROTOCOL_ERROR);
         }
         slot.end_stream_recv = true;
+        if slot.end_stream_sent {
+            release_mux_slot(mux, slot_idx);
+        }
         return true;
     }
 
@@ -1560,6 +1569,17 @@ fn handle_mux_data_frame(
         return flush_mux_window_updates(mux, trans);
     }
     let slot .= mux.slots[slot_idx];
+    if slot.end_stream_sent {
+        // Defense(grpc-mux-slot-drain): Response already ended before client END_STREAM; drop
+        // post-response DATA, refund conn and stream WU, and release the slot on END_STREAM.
+        mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);
+        if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {
+            release_mux_slot(mux, slot_idx);
+        } else {
+            slot.pending_wu = core::add_sat_u32(slot.pending_wu, hdr.length);
+        }
+        return flush_mux_window_updates(mux, trans);
+    }
 
     let eff_max = if d.max_message_size > 0 { d.max_message_size } else { rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE };
     let max_body = core::add_sat_u64(eff_max, rfc::GRPC_LPM_HEADER_LEN);
@@ -1980,6 +2000,26 @@ fn try_handle_mux_builtin_slot(
     return false, true;
 }
 
+fn admit_mux_bidi_slot(
+    mux:    GrpcH2MuxState&,
+    server: server::HttpServer&,
+    d:      const grpc::ServerDispatcher&,
+    trans:  net::Transport&,
+    idx:    i32,
+    req:    http::Request&,
+    now_ns: u64,
+) -> bool, bool {
+    guard idx >= 0 && idx < mux.slots.len else { return false, false; }
+    if mux.slots[idx].headers_sent { return true, true; }
+    let allowed, ok_adm = check_mux_builtin_pipeline_admission(mux, server, trans, idx, req, now_ns);
+    guard ok_adm else { return false, false; }
+    guard allowed else { return false, true; }
+    guard idx >= 0 && idx < mux.slots.len else { return false, false; }
+    let enc_name = resolve_response_encoding(d.response_encoding[..], mux.slots[idx].ctx);
+    guard emit_mux_stream_initial_headers(mux, trans, idx, enc_name) else { return false, false; }
+    return true, true;
+}
+
 // Invariant(grpc-deadline-pre-dispatch): Checks slot.ctx.is_deadline_exceeded(now_ns) before
 // invoking any bidi, built-in, or unary handler (mirrored in step_ready_mux_streams_stage).
 fn step_ready_mux_streams_fn<
@@ -2004,8 +2044,20 @@ fn step_ready_mux_streams_fn<
             }
             continue;
         }
-        if slot.method_type == grpc::MethodType.BidiStreaming || slot.is_builtin_reflection {
-            guard step_mux_stream_bidi_fn(mux, d, trans, idx) else { return false; }
+        if slot.is_builtin_reflection {
+            let allowed, ok_adm = admit_mux_bidi_slot(mux, server, d, trans, idx, req, now_ns);
+            guard ok_adm else { return false; }
+            if allowed {
+                guard step_mux_stream_bidi_fn(mux, d, trans, idx) else { return false; }
+            }
+            continue;
+        }
+        if slot.method_type == grpc::MethodType.BidiStreaming {
+            let allowed, ok_adm = check_mux_builtin_pipeline_admission(mux, server, trans, idx, req, now_ns);
+            guard ok_adm else { return false; }
+            if allowed {
+                guard step_mux_stream_bidi_fn(mux, d, trans, idx) else { return false; }
+            }
             continue;
         }
         guard slot.end_stream_recv else { continue; }
@@ -2085,7 +2137,11 @@ fn step_ready_mux_streams_stage<Stage>(
             continue;
         }
         if slot.method_type == grpc::MethodType.BidiStreaming || slot.is_builtin_reflection {
-            guard step_mux_stream_bidi_stage(mux, d, stage, trans, idx) else { return false; }
+            let allowed, ok_adm = admit_mux_bidi_slot(mux, server, d, trans, idx, req, now_ns);
+            guard ok_adm else { return false; }
+            if allowed {
+                guard step_mux_stream_bidi_stage(mux, d, stage, trans, idx) else { return false; }
+            }
             continue;
         }
         guard slot.end_stream_recv else { continue; }
@@ -2094,6 +2150,9 @@ fn step_ready_mux_streams_stage<Stage>(
             guard ok_bi else { return false; }
             continue;
         }
+        let allowed, ok_adm = check_mux_builtin_pipeline_admission(mux, server, trans, idx, req, now_ns);
+        guard ok_adm else { return false; }
+        if !allowed { continue; }
         guard complete_mux_stage_stream(mux, d, stage, trans, idx, now_ns) else { return false; }
     }
     return true;
@@ -2232,9 +2291,8 @@ fn serve_web_http1_transport<
     }
 }
 
-// Quirk(stage-pipeline-bypass): Unlike serve_web_http1_transport (which runs
-// execute_server_unary and run_server_pipeline_admission), this Stage overload calls
-// grpc::dispatch_unary_stage directly when is_request(req) without running execute_pipeline.
+// Defense(grpc-stage-pipeline-admission): Match serve_web_http1_transport via
+// execute_server_unary so Stage HTTP/1.1 gRPC/Connect requests cannot bypass pipeline middleware.
 fn serve_web_http1_transport_stage<Stage>(
     server:  server::HttpServer&,
     d:       const grpc::ServerDispatcher&,
@@ -2254,11 +2312,8 @@ fn serve_web_http1_transport_stage<Stage>(
 
     let now_ns = core::as_nanos(core::monotonic_now());
     var res = http::Response { .. };
-    if is_request(req) {
+    if run_server_pipeline_admission(server, peer_ip, req, now_ns, res) {
         let _ = grpc::dispatch_unary_stage(d, stage, req, now_ns, res, now_ns);
-    } else {
-        var future = server_internal::new_inline_handler_future(0);
-        let _ = server::execute_pipeline(server.pipeline, server.timer, peer_ip, req, now_ns, res, future);
     }
     if server_internal::try_serialize_http1_response(res, server.server_name[..], out_wire) {
         let _ = send_transport_all(trans, out_wire[..]);

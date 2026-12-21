@@ -459,6 +459,7 @@ struct ResponseStream {
     completed:          bool                 = false,
     aborted:            bool                 = false,
     keep_alive:         bool                 = false,
+    session_tag:        u64                  = 0,
     conn_id:            i32                  = -1,
     proto:              ResponseStreamProto  = ResponseStreamProto.Http1,
     framing:            ResponseBodyFraming  = ResponseBodyFraming.Empty,

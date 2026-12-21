@@ -337,6 +337,11 @@ fn reactor_handle_corrupt_rio_cq(
             wk.accel.slot_rio_tx_inflight[s] = 0;
             reactor_close_and_inc(wk, server, epfd, table, leftover_pool, s, slot_pool, total_served);
         } else if wk.accel.slot_quarantined[s] {
+            // Defense(corrupt-rio-quarantine-retire): Clear stale RIO inflight flags
+            // so reactor_reset_accel_slot clears quarantine before returning slot to pool.
+            wk.accel.slot_rx_inflight[s] = false;
+            wk.accel.slot_tx_inflight[s] = false;
+            wk.accel.slot_rio_tx_inflight[s] = 0;
             net::reactor_reset_accel_slot(wk.accel, s);
             free_reactor_conn_slot(slot_pool, s);
         }

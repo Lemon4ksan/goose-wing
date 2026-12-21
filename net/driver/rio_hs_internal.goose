@@ -470,37 +470,30 @@ fn rio_drain_or_wait_completions(
 ) -> i32 {
     guard cq_id != 0 else { return 0; }
     out_results.clear();
-    if g_rio_hs.def_rx.len > 0 || g_rio_hs.def_tx.len > 0 {
-        native_rio_hs_lock();
-        drain_deferred_queue(cq_id, g_rio_hs.def_rx, out_results);
-        drain_deferred_queue(cq_id, g_rio_hs.def_tx, out_results);
-        native_rio_hs_unlock();
-        if out_results.len > 0 {
-            return out_results.len as i32;
-        }
+    // Defense(rio-hs-unlocked-read): Guard deferred-queue and slab_quarantined checks
+    // with native_rio_hs_lock() (never held across native_rio_dequeue_or_wait) so
+    // handshake completions cannot bypass rio_hs_check_retire_item.
+    native_rio_hs_lock();
+    drain_deferred_queue(cq_id, g_rio_hs.def_rx, out_results);
+    drain_deferred_queue(cq_id, g_rio_hs.def_tx, out_results);
+    native_rio_hs_unlock();
+    if out_results.len > 0 {
+        return out_results.len as i32;
     }
     var raw: RioResult[64] = [RioResult { .. }; 64];
     let n = native_rio_dequeue_or_wait(cq_id, raw[..], timeout_ms);
     if n < 0 {
-        if g_rio_hs.slab_quarantined {
-            native_rio_hs_lock();
-            if g_rio_hs.slab_quarantined &&
-               (cq_id == g_rio_hs.quarantined_rx_cq || cq_id == g_rio_hs.quarantined_tx_cq) {
-                g_rio_hs.corrupt = true;
-            }
-            native_rio_hs_unlock();
+        native_rio_hs_lock();
+        if g_rio_hs.slab_quarantined &&
+           (cq_id == g_rio_hs.quarantined_rx_cq || cq_id == g_rio_hs.quarantined_tx_cq) {
+            g_rio_hs.corrupt = true;
         }
+        native_rio_hs_unlock();
         return -1;
     }
     guard n > 0 else { return 0; }
     let count = min(n as i64, 64);
     guard count <= 64 else { return 0; }
-    if !g_rio_hs.slab_quarantined {
-        for i in count {
-            let _ = out_results.try_push(raw[i]);
-        }
-        return out_results.len as i32;
-    }
     native_rio_hs_lock();
     defer native_rio_hs_unlock();
     for i in count {

@@ -81,17 +81,19 @@ fn base64_encode_common<B>(data: const u8[:], ch62: u32, ch63: u32, padded: bool
     let saved_len = out.len;
     var committed = false;
     defer if !committed {
+        // Defense(b64-rollback-zeroize): Clear partial encoded bytes in slack capacity on overflow.
+        secure_zeroize_buf_tail(out, saved_len);
         out.resize(saved_len);
     };
+    var chunk: u8[4] = [0; 4];
+    defer secure_zeroize_slice(chunk[..]);
     let groups = data.len / 3;
     for g in groups {
         let n = core::read_be_u24(data, g * 3);
-        let chunk: u8[4] = [
-            base64_encode_common_sextet(n >> 18, ch62, ch63),
-            base64_encode_common_sextet(n >> 12, ch62, ch63),
-            base64_encode_common_sextet(n >> 6, ch62, ch63),
-            base64_encode_common_sextet(n, ch62, ch63),
-        ];
+        chunk[0] = base64_encode_common_sextet(n >> 18, ch62, ch63);
+        chunk[1] = base64_encode_common_sextet(n >> 12, ch62, ch63);
+        chunk[2] = base64_encode_common_sextet(n >> 6, ch62, ch63);
+        chunk[3] = base64_encode_common_sextet(n, ch62, ch63);
         guard out.try_append(chunk[..]) else { return false; }
     }
     let tail_off = groups * 3;
@@ -167,6 +169,9 @@ fn base64_decode_common<B>(
     let groups = data_len / 4;
     let dec_len = groups * 3 + (if rem == 2 { 1 } else if rem == 3 { 2 } else { 0 });
     guard crypto_buf_has_room(out, dec_len) else { return b64_fail(out, saved_len); }
+    // Defense(b64-decode-zeroize): Wipe hoisted 3-byte decode scratch on every exit path.
+    var tri: u8[3] = [0; 3];
+    defer secure_zeroize_slice(tri[..]);
     for g in groups {
         let off = g * 4;
         let end = off + 4;
@@ -178,7 +183,9 @@ fn base64_decode_common<B>(
         let v3 = base64_decode_sextet(blk[3], ch62, ch63);
         guard (v0 | v1 | v2 | v3) >= 0 else { return b64_fail(out, saved_len); }
         let n = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32);
-        let tri: u8[3] = [((n >> 16) & 0xFF) as u8, ((n >> 8) & 0xFF) as u8, (n & 0xFF) as u8];
+        tri[0] = ((n >> 16) & 0xFF) as u8;
+        tri[1] = ((n >> 8) & 0xFF) as u8;
+        tri[2] = (n & 0xFF) as u8;
         out.append(tri[..]);
     }
     let tail_off = groups * 4;

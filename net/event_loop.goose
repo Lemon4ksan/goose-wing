@@ -336,44 +336,25 @@ fn drain_deferred_tasks<TaskFn: fn(u64, u64, u32, EventLoop&)>(ev_loop: EventLoo
     let count = min(ev_loop.deferred_count, ev_loop.deferred_tasks.len);
     guard count > 0 else { return 0; }
 
+    // Defense(deferred-task-reentrancy): Snapshot pending tasks and reset
+    // deferred_count before invoking TaskFn so full-queue callbacks can defer
+    // new tasks immediately and reentrant drains cannot drop queued tasks.
+    var batch: DeferredTask[64] = [DeferredTask { .. }; 64];
+    let snap_count = min(count, 64);
+    for i in snap_count {
+        guard i < ev_loop.deferred_tasks.len && i < batch.len else { break; }
+        batch[i] = ev_loop.deferred_tasks[i];
+        ev_loop.deferred_tasks[i].in_use = false;
+    }
+    ev_loop.deferred_count = 0;
+
     var ran: u32 = 0;
-    for i in count {
-        guard ev_loop.state != LoopState.Stopped && i < ev_loop.deferred_tasks.len else { break; }
-        if ev_loop.deferred_tasks[i].in_use {
-            let tag = ev_loop.deferred_tasks[i].tag;
-            let user_data = ev_loop.deferred_tasks[i].user_data;
-            let task_id = ev_loop.deferred_tasks[i].task_id;
-            ev_loop.deferred_tasks[i].in_use = false;
-            TaskFn(tag, user_data, task_id, ev_loop);
+    for i in snap_count {
+        guard ev_loop.state != LoopState.Stopped && i < batch.len else { break; }
+        if batch[i].in_use {
+            TaskFn(batch[i].tag, batch[i].user_data, batch[i].task_id, ev_loop);
             ran += 1;
         }
-    }
-    guard ev_loop.state != LoopState.Stopped else {
-        ev_loop.deferred_count = 0;
-        for &dt in ev_loop.deferred_tasks {
-            dt.in_use = false;
-        }
-        return ran;
-    }
-    let total_now = min(ev_loop.deferred_count, ev_loop.deferred_tasks.len);
-    if total_now > count {
-        let added = total_now - count;
-        guard added <= ev_loop.deferred_tasks.len && count + added <= ev_loop.deferred_tasks.len else {
-            ev_loop.deferred_count = 0;
-            return ran;
-        }
-        for i in added {
-            let src_idx = count + i;
-            guard i >= 0 && i < ev_loop.deferred_tasks.len &&
-                  src_idx >= 0 && src_idx < ev_loop.deferred_tasks.len else {
-                break;
-            }
-            ev_loop.deferred_tasks[i] = ev_loop.deferred_tasks[src_idx];
-            ev_loop.deferred_tasks[src_idx].in_use = false;
-        }
-        ev_loop.deferred_count = added;
-    } else {
-        ev_loop.deferred_count = 0;
     }
     return ran;
 }

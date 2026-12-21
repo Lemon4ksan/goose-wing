@@ -269,12 +269,108 @@ inline fn pooled_conn_socket_fd(t: const Transport&) -> i64 {
     };
 }
 
+enum VirtualPipeIdleMode {
+    RejectUnread,
+    AllowUnread,
+}
+
+inline fn is_virtual_pipe_healthy(
+    pipe_slot: u16,
+    is_b_end:  bool,
+    idle_mode: VirtualPipeIdleMode,
+) -> bool {
+    let idx = pipe_slot as i64;
+    guard idx >= 0 && idx < g_virtual_pipes.len else { return false; }
+    let slot .= g_virtual_pipes[idx];
+    guard slot.in_use else { return false; }
+    let self_closed = if is_b_end { slot.closed_b } else { slot.closed_a };
+    let peer_closed = if is_b_end { slot.closed_a } else { slot.closed_b };
+    let peer_rst = if is_b_end { slot.rst_a } else { slot.rst_b };
+    let readable = if is_b_end { slot.a_to_b.count } else { slot.b_to_a.count };
+    guard !self_closed && !peer_rst else { return false; }
+    if readable == 0 {
+        return !peer_closed;
+    }
+    return idle_mode == VirtualPipeIdleMode.AllowUnread;
+}
+
+inline fn is_raw_tls_tunnel_healthy(raw_fd: i64) -> bool {
+    if is_virtual_pipe_fd(raw_fd) {
+        let ps, is_b, ok_vp = decode_virtual_pipe_fd(raw_fd);
+        return ok_vp && is_virtual_pipe_healthy(ps, is_b, VirtualPipeIdleMode.AllowUnread);
+    }
+    guard raw_fd > 0 else { return false; }
+    var peek_buf: u8[1] = [0];
+    let rc = tcp_recv_peek(raw_fd, peek_buf[..]);
+    return rc != 0 && rc != -1;
+}
+
+inline fn is_tunnel_fd_healthy(fd: i64, is_h1: bool) -> bool {
+    let idx, ok_tun = decode_tunnel_slot_fd(fd);
+    guard ok_tun && idx >= 0 && idx < g_tunnel_slots.len else { return false; }
+    let s = g_tunnel_slots[idx];
+    let mode = if is_h1 { VirtualPipeIdleMode.RejectUnread } else { VirtualPipeIdleMode.AllowUnread };
+    return match s.kind {
+        Virtual => virtual_pipe_gen_matches(s.pipe_slot, s.pipe_gen) &&
+            is_virtual_pipe_healthy(s.pipe_slot, s.is_b_end, mode),
+        PureTls => is_raw_tls_tunnel_healthy(s.raw_fd),
+        BackendTls => is_raw_tls_tunnel_healthy(s.raw_fd),
+        None => false,
+    };
+}
+
+fn is_synthetic_transport_healthy(t: const Transport&, fd: i64, is_h1: bool) -> bool, bool {
+    let is_tls_outer = match t {
+        Tls _ => true,
+        TlsBackend _ => true,
+        _ => false,
+    };
+    // Defense(tls-control-record-idle): Bytes below Transport.Tls/TlsBackend may be
+    // post-handshake control records (e.g. NewSessionTicket), not unexpected HTTP/1.1 bytes.
+    let reject_unread = is_h1 && !is_tls_outer;
+    let mode = if reject_unread {
+        VirtualPipeIdleMode.RejectUnread
+    } else {
+        VirtualPipeIdleMode.AllowUnread
+    };
+    let is_direct_virt = match t {
+        Virtual _ => true,
+        _ => false,
+    };
+    if is_direct_virt {
+        return match t {
+            Virtual v => virtual_pipe_gen_matches(v.pipe_slot, v.gen) &&
+                is_virtual_pipe_healthy(v.pipe_slot, v.is_b_end, mode),
+            _ => false,
+        }, true;
+    }
+    if is_virtual_pipe_fd(fd) {
+        let ps, is_b, ok_vp = decode_virtual_pipe_fd(fd);
+        return ok_vp && is_virtual_pipe_healthy(ps, is_b, mode), true;
+    }
+    if is_tunnel_fd(fd) {
+        return is_tunnel_fd_healthy(fd, reject_unread), true;
+    }
+    return true, false;
+}
+
 inline fn probe_idle_conn_liveness(conn: PooledConnection&) -> bool {
+    let is_h1 = conn.protocol == NegotiatedProtocol.Http11;
     let fd = pooled_conn_socket_fd(conn.transport);
+    // Defense(synthetic-fd-os-peek): Skip OS recv(MSG_PEEK) on virtual pipes and
+    // proxy-tunnel descriptors; validate transport health non-consumingly instead
+    // so closed peers are evicted while live tunnels avoid EBADF or handle collisions.
+    let synth_alive, is_synth = is_synthetic_transport_healthy(conn.transport, fd, is_h1);
+    if is_synth {
+        if !synth_alive {
+            net_internal::close_pooled_conn_fields(conn);
+        }
+        return synth_alive;
+    }
     guard fd > 0 else { return true; }
     var peek_buf: u8[1] = [0];
     let rc = tcp_recv_peek(fd, peek_buf[..]);
-    if rc == 0 || rc == -1 || (rc > 0 && conn.protocol == NegotiatedProtocol.Http11) {
+    if rc == 0 || rc == -1 || (rc > 0 && is_h1) {
         net_internal::close_pooled_conn_fields(conn);
         return false;
     }

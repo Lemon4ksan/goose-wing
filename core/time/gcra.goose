@@ -70,7 +70,8 @@ checkfree fn gcra_clamp_drift(
     let drift_threshold = add_sat_u64(limit_window, GCRA_MAX_CLOCK_DRIFT_NS);
     let max_future = ct_max_u64(add_sat_u64(now_ns, drift_threshold), floor_tat);
     guard tat_old > max_future else { return tat_old; }
-    return add_sat_u64(now_ns, limit_window);
+    // Defense(gcra-floor-clamp): Never drop a penalized peer below floor_tat on backward clock steps.
+    return ct_max_u64(add_sat_u64(now_ns, limit_window), floor_tat);
 }
 
 checkfree inline fn gcra_remaining_burst(rule: const GcraRule&, tat_new: u64, now_ns: u64) -> u64 {

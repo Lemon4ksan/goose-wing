@@ -691,7 +691,8 @@ fn decode_and_validate_single_lpm(
     if is_compressed {
         guard decompress_single_lpm_payload(tmp_payload, enc, max_msg, ctx, res) else { return false; }
     }
-    if (tmp_payload.len as u32) > max_msg {
+    let msg_cap = max_msg as i64;
+    if tmp_payload.len > msg_cap {
         build_trailers_only_response(
             grpc::StatusCode.ResourceExhausted, "Received message exceeds max configured message size", ctx, res,
         );
@@ -720,6 +721,7 @@ fn decode_connect_unary_post_body(
     res:         http::Response&,
     req_payload: u8[>..]&,
 ) -> bool {
+    let msg_cap = max_msg as i64;
     var tmp: u8[>..] = [];
     if is_compressed_grpc_encoding(enc) {
         let eff_limit = calc_grpc_gzip_limit(raw_body.len, max_msg);
@@ -734,7 +736,7 @@ fn decode_connect_unary_post_body(
             return false;
         }
     } else {
-        guard (raw_body.len as u32) <= max_msg else {
+        guard raw_body.len <= msg_cap else {
             build_trailers_only_response(
                 grpc::StatusCode.ResourceExhausted, "Received message exceeds max configured message size", ctx, res,
             );
@@ -742,7 +744,7 @@ fn decode_connect_unary_post_body(
         }
         tmp.append(raw_body);
     }
-    if (tmp.len as u32) > max_msg {
+    if tmp.len > msg_cap {
         build_trailers_only_response(
             grpc::StatusCode.ResourceExhausted, "Received message exceeds max configured message size", ctx, res,
         );

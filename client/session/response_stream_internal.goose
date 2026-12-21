@@ -61,33 +61,39 @@ const STREAM_ABORT_POLL_SLICE_MS: u32 = 50;
 const H2_STREAM_WU_THRESHOLD_FALLBACK: u32 = 32768;
 
 struct H2StreamDataSpill {
-    conn_id:   i32 = -1,
-    stream_id: u32 = 0,
-    pos:       i64 = 0,
-    off:       i64 = 0,
-    len:       i64 = 0,
+    session_tag: u64 = 0,
+    conn_id:     i32 = -1,
+    stream_id:   u32 = 0,
+    pos:         i64 = 0,
+    off:         i64 = 0,
+    len:         i64 = 0,
 }
 
 var g_h2_stream_spill_entries: H2StreamDataSpill[>..] = [];
 var g_h2_stream_spill_bytes:   u8[>..]                = [];
 
-fn stream_push_h2_spill(conn_id: i32, stream_id: u32, data: const u8[:]) {
+fn stream_push_h2_spill(session_tag: u64, conn_id: i32, stream_id: u32, data: const u8[:]) {
     guard data.len > 0 else { return; }
     let off = g_h2_stream_spill_bytes.len;
     g_h2_stream_spill_bytes.append(data);
     g_h2_stream_spill_entries.push(H2StreamDataSpill {
-        conn_id:   conn_id,
-        stream_id: stream_id,
-        pos:       0,
-        off:       off,
-        len:       data.len,
+        session_tag: session_tag,
+        conn_id:     conn_id,
+        stream_id:   stream_id,
+        pos:         0,
+        off:         off,
+        len:         data.len,
     });
 }
 
-fn stream_clear_h2_spill(conn_id: i32, stream_id: u32) {
+fn stream_clear_h2_spill(session_tag: u64, conn_id: i32, stream_id: u32) {
+    // Defense(h2-spill-owner): Match session_tag so one session closing (conn_id=1, stream_id=1)
+    // cannot drop another session's undrained H2 spill bytes.
     var any_left = false;
     for &e in g_h2_stream_spill_entries {
-        if e.conn_id == conn_id && (stream_id == 0 || e.stream_id == stream_id) {
+        if e.session_tag == session_tag && e.conn_id == conn_id &&
+            (stream_id == 0 || e.stream_id == stream_id) {
+            e.session_tag = 0;
             e.conn_id = -1;
             e.len = 0;
             e.pos = 0;
@@ -107,7 +113,8 @@ fn stream_drain_h2_spill(stream: const client::ResponseStream&, dst: u8[:]) -> i
     var any_left = false;
     for &e in g_h2_stream_spill_entries {
         guard e.conn_id >= 0 && e.pos < e.len else { continue; }
-        if e.conn_id == stream.conn_id && e.stream_id == stream.h2_stream_id && copied < dst.len {
+        if e.session_tag == stream.session_tag && e.conn_id == stream.conn_id &&
+            e.stream_id == stream.h2_stream_id && copied < dst.len {
             let rem = e.len - e.pos;
             let take = min(rem, dst.len - copied);
             let spill_n = g_h2_stream_spill_bytes.len;
@@ -122,6 +129,7 @@ fn stream_drain_h2_spill(stream: const client::ResponseStream&, dst: u8[:]) -> i
                 copied += take;
             }
             if e.pos >= e.len {
+                e.session_tag = 0;
                 e.conn_id = -1;
                 e.len = 0;
                 e.pos = 0;
@@ -1111,6 +1119,10 @@ fn open_h2_response_stream(
         }
         conn.rx_buf.clear();
     }
+    if session.h3_session_tag == 0 {
+        session.h3_session_tag = client::alloc_client_session_tag();
+    }
+    out_stream.session_tag = session.h3_session_tag;
     out_stream.proto = client::ResponseStreamProto.Http2;
     out_stream.framing = client::ResponseBodyFraming.Http2Stream;
     out_stream.h2_stream_id = stream_id;
@@ -1279,9 +1291,9 @@ fn apply_h2_stream_data_frame(
         } else {
             if free_cap > 0 && free_cap < data.len {
                 guard stream.decoded_buf.try_append(data[..free_cap]) else { return false; }
-                stream_push_h2_spill(stream.conn_id, stream.h2_stream_id, data[free_cap..]);
+                stream_push_h2_spill(stream.session_tag, stream.conn_id, stream.h2_stream_id, data[free_cap..]);
             } else {
-                stream_push_h2_spill(stream.conn_id, stream.h2_stream_id, data);
+                stream_push_h2_spill(stream.session_tag, stream.conn_id, stream.h2_stream_id, data);
             }
         }
     }
@@ -1395,7 +1407,8 @@ fn close_redirect_hop_stream(session: client::Session&, stream: client::Response
         close_h3_response_stream(stream);
         return;
     }
-    stream_clear_h2_spill(conn_id, stream.h2_stream_id);
+    let owner_tag = if stream.session_tag > 0 { stream.session_tag } else { session.h3_session_tag };
+    stream_clear_h2_spill(owner_tag, conn_id, stream.h2_stream_id);
     guard conn_id >= 0 else { return; }
     let c_idx = session.pool.find_connection_index(conn_id);
     if c_idx >= 0 && c_idx < session.pool.conns.len && stream.proto == client::ResponseStreamProto.Http2 {
@@ -1715,6 +1728,10 @@ fn open_single_stream_hop(
     ctx.timings.wait_us = core::add_sat_i64(
         ctx.timings.wait_us, div_euclid(core::sub_sat_i64(core::sim_now_ns(), wait_t0), 1000),
     );
+    if session.h3_session_tag == 0 {
+        session.h3_session_tag = client::alloc_client_session_tag();
+    }
+    out_stream.session_tag = session.h3_session_tag;
     out_stream.conn_id = conn_id;
     out_stream.active = true;
     committed = true;

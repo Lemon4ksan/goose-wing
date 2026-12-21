@@ -95,8 +95,10 @@ fn is_known_two_level_suffix(domain_suffix: const u8[:]) -> bool {
     guard lower_buf.try_set(domain_suffix) else { return false; }
     to_lower(lower_buf[..]);
     if lower_buf[..] == "state.us" { return true; }
-    let _, matched = dafsa_lookup_string(lower_buf[..]);
-    return matched;
+    // Defense(psl-flag-resolution): Evaluate wildcard (*.) and exception (!) rules via
+    // dafsa_find_public_suffix so '!www.ck' returns false and 'foo.ck' under '*.ck' returns true.
+    let suf, matched, _, _ = dafsa_find_public_suffix(lower_buf[..]);
+    return matched && suf.len == lower_buf.len;
 }
 
 fn is_known_one_level_suffix(domain_suffix: const u8[:]) -> bool {
@@ -106,8 +108,8 @@ fn is_known_one_level_suffix(domain_suffix: const u8[:]) -> bool {
     guard lower_buf.try_set(domain_suffix) else { return false; }
     to_lower(lower_buf[..]);
     if lower_buf[..] == "local" { return true; }
-    let _, matched = dafsa_lookup_string(lower_buf[..]);
-    return matched;
+    let flags, matched = dafsa_lookup_string(lower_buf[..]);
+    return matched && (flags & PSL_DAFSA_FLAG_EXCEPTION) == 0;
 }
 
 // Computes the public suffix of `clean_domain` using the full Mozilla PSL DAFSA.

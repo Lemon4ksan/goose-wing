@@ -53,8 +53,25 @@ fn test_gcra_u64_max_saturation_no_bypass() {
     print("gcra_u64_max_saturation: ok");
 }
 
+fn test_gcra_clamp_drift_preserves_floor_tat() {
+    // #721: when tat_old > floor_tat and clock steps backward past drift_threshold,
+    // gcra_clamp_drift must not drop the penalized TAT below floor_tat.
+    let limit_window: u64 = 1000000000;
+    let floor_tat:    u64 = 30000000000;
+    let tat_old:      u64 = 31000000000;
+    let now_ns:       u64 = 1000000000;
+    let clamped = core::gcra_clamp_drift(tat_old, now_ns, limit_window, floor_tat);
+    assert(clamped == floor_tat);
+    // When now_ns + limit_window >= floor_tat, returns now_ns + limit_window.
+    let clamped_hi = core::gcra_clamp_drift(50000000000, 35000000000, limit_window, floor_tat);
+    assert(clamped_hi == 36000000000);
+    print("gcra_clamp_drift_floor: ok");
+}
+
 fn main() {
     test_gcra_u64_max_saturation_no_bypass();
+    test_gcra_clamp_drift_preserves_floor_tat();
 }
 
 // CHECK: gcra_u64_max_saturation: ok
+// CHECK-NEXT: gcra_clamp_drift_floor: ok

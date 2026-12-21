@@ -305,6 +305,15 @@ type Session = Client;
 
 // ---- 2. Client & Session Factories -----------------------------------------
 
+var g_next_client_session_tag = 1 as u64;
+var g_dropped_mock_route = MockExchange { .. };
+
+inline fn alloc_client_session_tag() -> u64 {
+    let tag = g_next_client_session_tag;
+    g_next_client_session_tag = if tag == 0xFFFFFFFFFFFFFFFF { 1 } else { tag + 1 };
+    return tag;
+}
+
 fn new_client() -> Client {
     let def_p = fingerprint::wing_default_profile();
     let def_hdrs = client_internal::build_profile_headers(def_p);
@@ -327,6 +336,7 @@ fn new_client() -> Client {
         enable_hsts:             true,
         pool:                    net::new_stream_pool(),
         enable_cookie_jar:       true,
+        h3_session_tag:          alloc_client_session_tag(),
         jar:                     cookie::CanonicalCookieJar { .. },
         ..
     };
@@ -413,6 +423,7 @@ fn new_client(cfg: Config) -> Client {
         http1_0:                    cfg.http1_0,
         http3_only:                 cfg.http3_only,
         disable_accept_encoding:    cfg.disable_accept_encoding,
+        h3_session_tag:             alloc_client_session_tag(),
         ip_family:                  cfg.ip_family,
         local_bind_addr:            knobs.local_bind,
         tcp_nodelay:                cfg.tcp_nodelay,
@@ -461,6 +472,7 @@ fn new_client(base_url: const u8[:]) -> Client {
         enable_hsts:             true,
         pool:                    net::new_stream_pool(),
         enable_cookie_jar:       true,
+        h3_session_tag:          alloc_client_session_tag(),
         jar:                     cookie::CanonicalCookieJar { .. },
         ..
     };
@@ -724,7 +736,17 @@ fn set_credentials(session: Session&, username: const u8[:], password: const u8[
     guard username.len <= session.creds.username.cap && password.len <= session.creds.password.cap else {
         return false;
     }
+    // Defense(creds-wipe-on-rotate): Zeroize prior credentials and Digest challenge state
+    // before writing new values so stale secrets or nonces never persist across rotation.
+    core::secure_zeroize_slice(session.creds.username[..]);
+    core::secure_zeroize_slice(session.creds.password[..]);
+    core::secure_zeroize_slice(session.creds.cnonce[..]);
+    session.creds.username.clear();
+    session.creds.password.clear();
+    session.creds.cnonce.clear();
+    session.creds.last_digest = auth::DigestChallenge { .. };
     guard session.creds.username.try_set(username) && session.creds.password.try_set(password) else {
+        session.creds.has_credentials = false;
         return false;
     }
     session.creds.has_credentials = true;
@@ -1094,24 +1116,23 @@ fn mock_route(
     status_code: i32,
     body_str:    const u8[:],
 ) -> MockExchange& {
-    if session.mock_routes.len < session.mock_routes.cap {
-        var route = MockExchange {
-            status_code: status_code,
-            ..
-        };
-        route.method.append(method);
-        route.pattern_url.append(pattern_url);
-        route.body.append(body_str);
-        return session.mock_routes.push(route);
+    // Defense(mock-route-bounds): Reject overflowed routes or full tables via checked try_set
+    // instead of panicking append or returning mock_routes[0] (Rule 13).
+    guard session.mock_routes.len < session.mock_routes.cap else {
+        g_dropped_mock_route = MockExchange { .. };
+        return g_dropped_mock_route;
     }
-    let first_idx: i64 = 0;
-    guard first_idx >= 0 && first_idx < session.mock_routes.len else {
-        return session.mock_routes.push(MockExchange {
-            status_code: status_code,
-            ..
-        });
+    var route = MockExchange {
+        status_code: status_code,
+        ..
+    };
+    guard route.method.try_set(method)
+        && route.pattern_url.try_set(pattern_url)
+        && route.body.try_set(body_str) else {
+        g_dropped_mock_route = MockExchange { .. };
+        return g_dropped_mock_route;
     }
-    return session.mock_routes[first_idx];
+    return session.mock_routes.push(route);
 }
 
 fn mock_route<F: fn(MockExchange&)>(
@@ -1252,42 +1273,28 @@ fn set_base_url_bearer_auth(session: Session&, token: const u8[:]) -> bool {
 }
 
 fn wipe_sensitive_interceptor_headers(hdrs: InterceptorHeader[..4]&) {
+    // Defense(wipe-interceptor-compact): Remove sensitive entries completely and zeroize both
+    // name and value so subsequent requests never emit empty sensitive headers.
+    var kept: InterceptorHeader[..4] = [];
+    var had_sens = false;
     for &h in hdrs {
         if http::is_heuristic_sensitive_header(h.name[..]) {
+            core::secure_zeroize_slice(h.name[..]);
             core::secure_zeroize_slice(h.val[..]);
-            h.val.clear();
+            had_sens = true;
+        } else {
+            let _ = kept.try_push(h);
         }
     }
-}
-
-struct KeptDefaultHeader {
-    name: u8[..64]  = [],
-    val:  u8[..256] = [],
-}
-
-fn wipe_sensitive_default_headers(hdrs: http::HeaderMap&) {
-    var has_sens = false;
-    for &e in hdrs.entries {
-        let name = http::entry_name(hdrs, e);
-        if http::is_sensitive(e) || http::is_heuristic_sensitive_header(name) {
-            has_sens = true;
-        }
+    guard had_sens else { return; }
+    for &h in hdrs {
+        core::secure_zeroize_slice(h.name[..]);
+        core::secure_zeroize_slice(h.val[..]);
+        h = InterceptorHeader { .. };
     }
-    guard has_sens else { return; }
-    var kept: KeptDefaultHeader[..16] = [];
-    for &e in hdrs.entries {
-        let name = http::entry_name(hdrs, e);
-        if !http::is_sensitive(e) && !http::is_heuristic_sensitive_header(name) && kept.len < 16 {
-            var pair = KeptDefaultHeader { .. };
-            if pair.name.try_set(name) && pair.val.try_set(http::entry_value(hdrs, e)) {
-                let _ = kept.try_push(pair);
-            }
-        }
-    }
-    core::secure_zeroize_slice(hdrs.raw_buf[..]);
     hdrs.clear();
     for &kh in kept {
-        http::set_header(hdrs, kh.name[..], kh.val[..]);
+        let _ = hdrs.try_push(kh);
     }
 }
 
@@ -1311,13 +1318,23 @@ fn zeroize_auth(session: Session&) {
 
     core::secure_zeroize_slice(session.creds.username[..]);
     core::secure_zeroize_slice(session.creds.password[..]);
+    core::secure_zeroize_slice(session.creds.cnonce[..]);
     session.creds.username.clear();
     session.creds.password.clear();
+    session.creds.cnonce.clear();
+    session.creds.nonce_counter = 1;
+    session.creds.last_digest = auth::DigestChallenge { .. };
     session.creds.has_credentials = false;
 
     wipe_sensitive_interceptor_headers(session.pipeline.app_headers);
+    if session.pipeline.app_headers.len == 0 {
+        session.pipeline.active_mask &= ~INTERCEPTOR_APP_HEADER;
+    }
     wipe_sensitive_interceptor_headers(session.pipeline.net_headers);
-    wipe_sensitive_default_headers(session.default_headers);
+    if session.pipeline.net_headers.len == 0 {
+        session.pipeline.active_mask &= ~INTERCEPTOR_NET_HEADER;
+    }
+    http::remove_sensitive_headers(session.default_headers);
 }
 
 // Converts a non-2xx HTTP response into a bounded `http::Error` by parsing RFC 9457

@@ -504,6 +504,7 @@ struct MultipartStreamParser {
     cur_part_bytes:     i64                  = 0,
     cur_is_file:        bool                 = false,
     pending_part_end:   bool                 = false,
+    eof:                bool                 = false,
     buf:                u8[>..]              = [],
 }
 
@@ -537,6 +538,11 @@ fn init_multipart_stream_parser(
 // Feeds a chunk of wire bytes into `p`, enforcing `options.max_payload_bytes`.
 fn feed_multipart_stream(p: MultipartStreamParser&, chunk: const u8[:]) -> MultipartError {
     guard p.state != MultipartStreamState.Failed else { return p.last_error; }
+    guard !p.eof else {
+        p.state = MultipartStreamState.Failed;
+        p.last_error = MultipartError.PrematureEOF;
+        return p.last_error;
+    }
     let next_total = core::add_sat_i64(p.total_fed_bytes, chunk.len);
     guard next_total <= p.options.max_payload_bytes else {
         p.state = MultipartStreamState.Failed;
@@ -545,6 +551,13 @@ fn feed_multipart_stream(p: MultipartStreamParser&, chunk: const u8[:]) -> Multi
     }
     p.total_fed_bytes = next_total;
     p.buf.append(chunk);
+    return MultipartError.None;
+}
+
+// Signals end-of-input so a bare closing delimiter (`--<boundary>--` without CRLF) completes.
+fn finish_multipart_stream(p: MultipartStreamParser&) -> MultipartError {
+    guard p.state != MultipartStreamState.Failed else { return p.last_error; }
+    p.eof = true;
     return MultipartError.None;
 }
 
@@ -579,6 +592,9 @@ fn step_stream_preamble(p: MultipartStreamParser&) -> MultipartStreamEvent {
         if p.buf.len > p.options.max_preamble_bytes + p.init_delim.len {
             return stream_fail(p, MultipartError.MissingBoundaryDelimiter);
         }
+        if p.eof {
+            return stream_fail(p, MultipartError.PrematureEOF);
+        }
         return MultipartStreamEvent.NeedMore;
     }
     stream_consume_buf(p, pos + p.init_delim.len);
@@ -607,11 +623,74 @@ fn resolve_boundary_eol_skip(buf: const u8[:], max_pad: i64) -> i64, i32 {
     return 0, -1;
 }
 
+// Classifies a streaming buffer positioned right after a boundary delimiter:
+// 0 = not closing, 1 = incomplete closing boundary (NeedMore), 2 = complete closing, -1 = invalid.
+fn resolve_stream_closing_boundary(buf: const u8[:], max_pad: i64) -> i32 {
+    guard buf.len >= 2 && buf[0] == '-' && buf[1] == '-' else { return 0; }
+    let buf_len = buf.len;
+    var pos: i64 = 2;
+    while pos < buf_len {
+        guard pos < buf.len else { break; }
+        guard core::is_lws(buf[pos]) else { break; }
+        pos += 1;
+    }
+    guard pos - 2 <= max_pad else { return -1; }
+    if pos == buf_len || (pos + 1 == buf_len && buf[pos] == '\r') {
+        return 1;
+    }
+    if pos < buf_len && buf[pos] == '\n' {
+        return 2;
+    }
+    if pos + 1 < buf_len && buf[pos] == '\r' && buf[pos + 1] == '\n' {
+        return 2;
+    }
+    return -1;
+}
+
+fn find_stream_pending_boundary_candidate(
+    body:        const u8[:],
+    part_delim:  const u8[:],
+    shift_table: const u16[256]&,
+    max_pad:     i64,
+) -> i64 {
+    let body_n = body.len;
+    var search_pos: i64 = 0;
+    while search_pos < body_n {
+        let found = bmh_find(body, part_delim[..], shift_table, search_pos);
+        if found < 0 { return -1; }
+        let post = found + part_delim.len;
+        guard post >= 0 && post <= body_n else {
+            search_pos = found + 1;
+            continue;
+        }
+        let tail = body[post..];
+        let tail_len = tail.len;
+        var lws_pad: i64 = 0;
+        while lws_pad < tail_len {
+            guard lws_pad < tail.len else { break; }
+            guard core::is_lws(tail[lws_pad]) else { break; }
+            lws_pad += 1;
+        }
+        let only_lws = lws_pad == tail_len && lws_pad <= max_pad;
+        let partial_cr = lws_pad < tail_len
+            && lws_pad + 1 == tail_len && lws_pad <= max_pad && tail[lws_pad] == '\r';
+        if only_lws || partial_cr { return found; }
+        let partial_close = lws_pad == 0 && tail_len >= 1 && tail[0] == '-'
+            && (tail_len == 1 || resolve_stream_closing_boundary(tail, max_pad) == 1);
+        if partial_close { return found; }
+        search_pos = found + 1;
+    }
+    return -1;
+}
+
 fn step_stream_headers(p: MultipartStreamParser&, out_part: MultipartPart&) -> MultipartStreamEvent {
     if p.buf.len < 2 {
-        return MultipartStreamEvent.NeedMore;
+        return if p.eof { stream_fail(p, MultipartError.PrematureEOF) } else { MultipartStreamEvent.NeedMore };
     }
-    if http_internal::is_closing_boundary_at(p.buf[..], 0) {
+    // Defense(stream-close-eol): Unlike buffered parse_multipart, streaming cannot accept bare
+    // "--" or "--<LWS>" until EOF is signaled or CRLF/LF arrives, or suffixes get truncated.
+    let close_st = resolve_stream_closing_boundary(p.buf[..], p.options.max_header_bytes);
+    if close_st > 1 {
         let ep_len = http_internal::epilogue_bytes_after_closing(p.buf[..], 0);
         guard ep_len <= p.options.max_epilogue_bytes else {
             return stream_fail(p, MultipartError.ExceededMaxPayload);
@@ -619,8 +698,17 @@ fn step_stream_headers(p: MultipartStreamParser&, out_part: MultipartPart&) -> M
         p.state = MultipartStreamState.Done;
         return MultipartStreamEvent.Complete;
     }
+    if close_st == 1 {
+        if !p.eof { return MultipartStreamEvent.NeedMore; }
+        if p.buf[p.buf.len - 1] == '\r' { return stream_fail(p, MultipartError.PrematureEOF); }
+        p.state = MultipartStreamState.Done;
+        return MultipartStreamEvent.Complete;
+    }
+    if close_st < 0 { return stream_fail(p, MultipartError.PrematureEOF); }
     let skip, eol_st = resolve_boundary_eol_skip(p.buf[..], p.options.max_header_bytes);
-    if eol_st > 0 { return MultipartStreamEvent.NeedMore; }
+    if eol_st > 0 {
+        return if p.eof { stream_fail(p, MultipartError.PrematureEOF) } else { MultipartStreamEvent.NeedMore };
+    }
     if eol_st < 0 { return stream_fail(p, MultipartError.PrematureEOF); }
     guard p.parts_seen < p.options.max_parts else {
         return stream_fail(p, MultipartError.ExceededMaxParts);
@@ -633,7 +721,7 @@ fn step_stream_headers(p: MultipartStreamParser&, out_part: MultipartPart&) -> M
         if p.buf.len - skip > p.options.max_header_bytes {
             return stream_fail(p, MultipartError.InvalidPartHeaders);
         }
-        return MultipartStreamEvent.NeedMore;
+        return if p.eof { stream_fail(p, MultipartError.PrematureEOF) } else { MultipartStreamEvent.NeedMore };
     }
     var part_headers = HeaderMap { .. };
     guard skip >= 0 && skip <= hdr_end && hdr_end <= p.buf.len else {
@@ -670,7 +758,9 @@ inline fn flush_stream_body_prefix(
     flush_len: i64,
     out_data:  u8[>..]&,
 ) -> MultipartStreamEvent {
-    guard flush_len > 0 && flush_len <= p.buf.len else { return MultipartStreamEvent.NeedMore; }
+    guard flush_len > 0 && flush_len <= p.buf.len else {
+        return if p.eof { stream_fail(p, MultipartError.PrematureEOF) } else { MultipartStreamEvent.NeedMore };
+    }
     p.cur_part_bytes = core::add_sat_i64(p.cur_part_bytes, flush_len);
     if !p.cur_is_file && p.cur_part_bytes > p.options.max_non_file_field_bytes {
         return stream_fail(p, MultipartError.ExceededMaxMemory);
@@ -706,7 +796,7 @@ fn step_stream_body(p: MultipartStreamParser&, out_data: u8[>..]&) -> MultipartS
         p.pending_part_end = false;
         return MultipartStreamEvent.PartEnd;
     }
-    let cand = http_internal::find_pending_boundary_candidate(
+    let cand = find_stream_pending_boundary_candidate(
         p.buf[..], p.part_delim[..], p.shift_table, min(p.options.max_header_bytes, 4096),
     );
     if cand >= 0 && cand <= p.buf.len {
@@ -716,6 +806,9 @@ fn step_stream_body(p: MultipartStreamParser&, out_data: u8[>..]&) -> MultipartS
     let guard_win = p.part_delim.len + 2;
     if p.buf.len > guard_win {
         return flush_stream_body_prefix(p, p.buf.len - guard_win, out_data);
+    }
+    if p.eof {
+        return stream_fail(p, MultipartError.PrematureEOF);
     }
     return MultipartStreamEvent.NeedMore;
 }

@@ -531,7 +531,10 @@ fn reactor_reset_accel_slot(accel: ReactorAccelRuntime&, slot: i64) {
         return;
     }
     guard slot >= 0 else { return; }
-    if accel.mode == ReactorAccelMode.IoUring && accel.uring_fd >= 0 {
+    // Defense(rio-slot-quarantine): Route both IoUring and Rio through quarantine
+    // so live kernel RX/TX ops cannot write into a reset slot's slab or leak TX bids.
+    if (accel.mode == ReactorAccelMode.IoUring && accel.uring_fd >= 0) ||
+       accel.mode == ReactorAccelMode.Rio {
         let _ = reactor_quarantine_or_reset_slot(accel, slot);
         return;
     }

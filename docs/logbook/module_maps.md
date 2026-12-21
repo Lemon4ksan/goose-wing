@@ -5,7 +5,7 @@ Generated from module-top `// ===` diagrams by
 
 ## client/session/h1_h2_internal.goose
 
-Source: [client/session/h1_h2_internal.goose:42](../../client/session/h1_h2_internal.goose#L42)
+Source: [client/session/h1_h2_internal.goose:43](../../client/session/h1_h2_internal.goose#L43)
 
 ```text
 =========================================================================

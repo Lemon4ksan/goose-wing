@@ -352,12 +352,28 @@ fn resolve_tls_backend_route(backend: tls::TlsBackendKind, pure_only_opts: bool)
     return force_pure, http::Error { .. };
 }
 
+inline fn resolve_tls_tenant_hash(session: const client::Session&, tenant_hash: u64) -> u64 {
+    if tenant_hash != 0 { return tenant_hash; }
+    // Defense(tls-ticket-isolation): Scope TLS 1.3 session tickets per Session instance and
+    // policy context when callers do not pass an explicit tenant_hash.
+    var h = core::hash_combine_u64(1, session.h3_session_tag);
+    h = core::hash_combine_u64(h, core::wyhash64(session.base_url[..], 1));
+    h = core::hash_combine_u64(h, core::wyhash64(session.proxy_url[..], 2));
+    if session.creds.has_credentials {
+        h = core::hash_combine_u64(h, core::wyhash64(session.creds.username[..], 3));
+        h = core::hash_combine_u64(h, core::wyhash64(session.creds.password[..], 4));
+    }
+    return h;
+}
+
 fn establish_https_proxy_transport(
     session:     const client::Session&,
     raw_sock:    i64,
     proxy_host:  const u8[:],
     eff_timeout: u32,
     now_sec:     i64,
+    port:        u16 = 0,
+    tenant_hash: u64 = 0,
 ) -> net::Transport, http::Error {
     guard !session.has_invalid_tls_config else {
         return net::Transport.Disconnected,
@@ -373,6 +389,7 @@ fn establish_https_proxy_transport(
     if !force_pure {
         let ep_slot, _, tls_err = establish_backend_tls_connection(
             session, raw_sock, proxy_host, effective_insecure_skip, eff_timeout, "http/1.1",
+            port, tenant_hash,
         );
         guard http::ok(tls_err) && ep_slot >= 0 else {
             return net::Transport.Disconnected, tls_err;
@@ -385,6 +402,7 @@ fn establish_https_proxy_transport(
     defer release_pure_tls_client_config_handles(tls_cfg, session.trust_store);
     let prep_err = prepare_pure_tls_client_config(
         session, proxy_host, "", effective_insecure_skip, eff_timeout, now_sec, tls_cfg, "http/1.1",
+        port, tenant_hash,
     );
     guard http::ok(prep_err) else {
         return net::Transport.Disconnected, prep_err;
@@ -405,6 +423,8 @@ fn establish_backend_tls_connection(
     effective_insecure_skip: bool,
     tls_timeout_ms:          u32,
     alpn_override:           const u8[:] = "",
+    port:                    u16         = 0,
+    tenant_hash:             u64         = 0,
 ) -> i64, u8[..64], http::Error {
     guard !session.has_invalid_tls_config else {
         return -1, [], http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "invalid TLS client configuration");
@@ -421,6 +441,8 @@ fn establish_backend_tls_connection(
         kind:                    session.tls_backend,
         min_version:             session.tls_min_version,
         is_server:               false,
+        port:                    port,
+        tenant_hash:             resolve_tls_tenant_hash(session, tenant_hash),
         insecure_skip_verify:    effective_insecure_skip,
         use_system_roots:        session.tls_use_system_roots,
         trust_store:             session.trust_store,
@@ -493,6 +515,8 @@ fn prepare_pure_tls_client_config(
     now_sec:                 i64,
     tls_cfg:                 tls::ClientHandshakeConfig&,
     alpn_override:           const u8[:] = "",
+    port:                    u16         = 0,
+    tenant_hash:             u64         = 0,
 ) -> http::Error {
     guard !session.has_invalid_tls_config else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "invalid TLS client configuration");
@@ -509,6 +533,8 @@ fn prepare_pure_tls_client_config(
     guard tls_cfg.server_name.try_set(host_str) && tls_cfg.alpn.try_set(alpn_csv) else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "TLS server_name or ALPN exceeds capacity");
     }
+    tls_cfg.port = port;
+    tls_cfg.tenant_hash = resolve_tls_tenant_hash(session, tenant_hash);
     tls_cfg.trust_store = session.trust_store;
     if !effective_insecure_skip && tls::trust_store_len(tls_cfg.trust_store) == 0 && session.tls_ca_file.len > 0 {
         let ca_handle, ok_alloc = tls::trust_store_alloc();
@@ -570,6 +596,8 @@ fn establish_https_transport(
     tls_timeout_ms: u32,
     now_sec:        i64,
     alpn_override:  const u8[:] = "",
+    port:           u16         = 0,
+    tenant_hash:    u64         = 0,
 ) -> net::Transport, net::NegotiatedProtocol, http::Error {
     if session.enable_ech && ech_list.len == 0 {
         return net::Transport.Disconnected,
@@ -601,6 +629,7 @@ fn establish_https_transport(
     if !force_pure {
         let ep_slot, neg_alpn, tls_err = establish_backend_tls_connection(
             session, sock, host_str, effective_insecure_skip, tls_timeout_ms, alpn_override,
+            port, tenant_hash,
         );
         guard http::ok(tls_err) else {
             return net::Transport.Disconnected, net::NegotiatedProtocol.Http11, tls_err;
@@ -618,7 +647,7 @@ fn establish_https_transport(
     defer release_pure_tls_client_config_handles(tls_cfg, session.trust_store);
     let prep_err = prepare_pure_tls_client_config(
         session, host_str, ech_list, effective_insecure_skip, tls_timeout_ms, now_sec, tls_cfg,
-        alpn_override,
+        alpn_override, port, tenant_hash,
     );
     guard http::ok(prep_err) else {
         return net::Transport.Disconnected, net::NegotiatedProtocol.Http11, prep_err;

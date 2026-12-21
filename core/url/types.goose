@@ -351,20 +351,28 @@ fn format_http_target_uri<B>(is_https: bool, view: const UrlView&, out: B&) -> b
     let default_port: i32 = if is_https { 443 } else { 80 };
     var port_buf: u8[..8] = [];
     if view.port >= 0 && view.port != default_port {
+        guard view.port <= 65535 else { return false; }
         port_buf.push(':');
         format_u32_dec(view.port as u32, port_buf);
     }
 
+    // Defense(target-uri-tx): Check remaining capacity (cap - len) and roll back to saved_len on failure.
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
     let scheme_str: const u8[:] = if is_https { "https://" } else { "http://" };
-    let total_len = add_sat_i64(add_sat_i64(scheme_str.len, host_lower.len), add_sat_i64(port_buf.len, path_slice.len));
-    guard total_len <= out.cap else { return false; }
+    let total_len = add_sat_i64(
+        add_sat_i64(scheme_str.len, host_lower.len),
+        add_sat_i64(port_buf.len, path_slice.len),
+    );
+    guard out.len <= out.cap && total_len <= out.cap - out.len else { return false; }
     guard out.try_append(scheme_str) &&
           out.try_append(host_lower[..]) &&
           out.try_append(port_buf[..]) &&
           out.try_append(path_slice) else {
-        out.clear();
         return false;
     }
+    committed = true;
     return true;
 }
 

@@ -395,6 +395,10 @@ inline fn is_valid_decoded_non_ascii_scalar(cp: u32) -> bool {
     guard (cp & 0xFFFE) != 0xFFFE && !(cp >= 0xFDD0 && cp <= 0xFDEF) else { return false; }
     guard cp != 0x00AD && cp != 0xFFFD && cp != 0xFEFF else { return false; }
     guard cp != 0x3002 && cp != 0xFF0E && cp != 0xFF61 else { return false; }
+    // Defense(uts46-fullwidth-delims): Reject unmapped fullwidth ASCII (U+FF01..U+FF5E) so delimiters
+    // ('＠', '／', '＼', '：', '？', '＃', '％', '［', '］') cannot encode into xn-- labels. Valid
+    // fullwidth LDH chars (-, 0-9, A-Z, a-z, .) fold/map to ASCII before reaching this check.
+    guard !(cp >= 0xFF01 && cp <= 0xFF5E) else { return false; }
     return !(cp == 0x200B || (cp >= 0x200E && cp <= 0x200F) ||
         (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F));
 }
@@ -450,6 +454,26 @@ inline fn punycode_decode_next_cp(
     return true;
 }
 
+// Defense(punycode-canonical-uts46): Reject non-canonical xn-- labels whose decoded scalars
+// differ after UTS #46 mapping (label separators rejected, multi-maps + folding applied) and NFC.
+fn is_canonical_uts46_nfc_cps(u_cps: const u32[:]) -> bool {
+    var mapped: u32[..256] = [];
+    for cp in u_cps {
+        guard !uts46_is_label_separator(cp) else { return false; }
+        let matched_multi, ok_multi = try_append_uts46_multi_map(cp, mapped);
+        guard ok_multi else { return false; }
+        if !matched_multi {
+            guard mapped.try_push(uts46_fold_codepoint(cp)) else { return false; }
+        }
+    }
+    var nfc: u32[..256] = [];
+    guard nfc_normalize_scalars(mapped[..], nfc) && nfc.len == u_cps.len else { return false; }
+    for i in nfc.len {
+        guard i < u_cps.len && nfc[i] == u_cps[i] else { return false; }
+    }
+    return true;
+}
+
 // Validates that `ace_body` (after `xn--`) is a canonical RFC 3492 Bootstring encoding
 // whose decoded U-label contains at least one valid non-ASCII scalar, no uppercase ASCII,
 // no controls or disallowed format chars, valid hyphen placement, and matches roundtrip encoding.
@@ -482,6 +506,7 @@ fn is_valid_punycode_ace_body(ace_body: const u8[:]) -> bool {
         }
     }
     guard out_len > basic_len && has_valid_punycode_hyphens(u_cps[..], true) else { return false; }
+    guard is_canonical_uts46_nfc_cps(u_cps[..]) else { return false; }
     var re_ace: u8[..63] = [];
     guard punycode_encode_non_ascii_cps(u_cps[..], re_ace) else { return false; }
     return re_ace.len == 4 + body_len && re_ace[4..].eq_ascii_fold(ace_body);
