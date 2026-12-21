@@ -2346,6 +2346,7 @@ fn retry_srv_deferred_events(eslot: QuicSrvEndpointSlot&, cslot: QuicSrvConnSlot
         );
     }
     for i in cslot.conn.stream_table.streams.len {
+        guard i < cslot.conn.stream_table.streams.len else { break; }
         let qstream .= cslot.conn.stream_table.streams[i];
         let sid = qstream.stream_id;
         let s_slot = quic_internal::ep_stream_find_or_alloc(
