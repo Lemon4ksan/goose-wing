@@ -251,6 +251,108 @@ Multiplexing 32 concurrent streams over one TLS 1.3 HTTP/2 connection scales
 throughput by **7.49x** over sequential HTTP/2 (`50,908` vs `6,800` RPS) with
 `0.85 ms` p99 latency.
 
+## Standalone `wing_h1` and full `wing_server` vs `goose-http v0.8.13`
+
+Head-to-head comparison against `kaitk/goose-http v0.8.13` (`7fe2ae30`) on
+identical toolchains and wire responses:
+
+- Host: Ryzen 5 5500U (6C/12T), Windows 10 + WSL2 Docker `ubuntu:24.04`.
+- Toolchain: `goose v2026.6`, `gcc 13.3 -O2`, `wrk -t4 -c256` (`errs=0`).
+- Parity: `--memo on` matching `goose-http`'s default `fields_memo` (256 B
+  header block memo), exact 14-byte `Server` header (`goose-wing/1.0` vs
+  `goose-http/1.0`), and exact 57-byte dynamic JSON body
+  (`{"id":"42","region":"eu-central-1","engine":"goose-wing"}` vs
+  `"goose-http"`).
+- Feature retention: `wing_h1.goose` splits out `SorinS/goose-crypto` (opt-in
+  helpers remain in `wing_h1_crypto.goose`), and `wing.goose` keeps every
+  protocol and API intact.
+
+### Build time, emitted C, binary size, and `.bss`
+
+Measured with interleaved pairs and 10 s cooldown between runs (`errs=0`):
+
+| Target | `sa_cold` | `sa_warm` | `lk_cold` | `lk_warm` | `emit_c / gcc -O2` | Emitted C | Stripped (`sa` / `lk`) | `.text / .bss` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ghttp_static_on` | 12.92s | 12.71s | 14.31s | 12.27s | 2.54s / 9.46s | 2,348 KB | 420,224 B / 452,992 B | 406.5 KB / 159.0 KB |
+| `wing_h1_static` | **5.07s** | **4.00s** | **6.67s** | **4.11s** | **0.73s / 2.69s** | **1,392 KB** | **137,576 B / 182,640 B** | **123.3 KB / 3.0 KB** |
+| `ghttp_dyn_on` | 16.11s | 16.80s | 19.48s | 16.35s | 2.83s / 9.91s | 2,411 KB | 424,320 B / 457,088 B | 411.4 KB / 159.0 KB |
+| `wing_h1_dyn` | **5.10s** | **3.63s** | **6.25s** | **3.37s** | **0.79s / 3.10s** | **1,490 KB** | **141,672 B / 182,640 B** | **126.6 KB / 3.0 KB** |
+
+`wing_h1` builds 2.5-3.2x faster cold and 3.2-4.6x faster warm, emits 1.6-1.7x
+less C, produces 3.0x smaller stripped binaries, and uses 52x less `.bss`.
+
+### Idle and peak RSS (`VmHWM`)
+
+`wing_h1` uses less idle and peak RSS in all 8 measured configurations across
+all three benchmark runs:
+
+| Mode / Workers | `ghttp v0.8.13` (idle / peak) | `wing_h1` (idle / peak) |
+| :--- | ---: | ---: |
+| `epoll 1w` | 2.24-2.27 / 2.30-2.33 MB | **1.92-1.97 / 1.92-1.97 MB** |
+| `epoll 4w` | 2.64-2.70 / 2.75-2.81 MB | **2.28-2.30 / 2.28-2.30 MB** |
+| `uring 1w` | 2.30-2.34 / 2.70-2.91 MB | **2.03-2.07 / 2.28-2.32 MB** |
+| `uring 4w` | 2.83-2.84 / 4.16-5.16 MB | **2.61 / 3.61 MB** |
+
+### Throughput (interleaved and disjoint-core paired runs)
+
+Median `req/s` from the interleaved 3x5s run (10 s cooldown, `errs=0`):
+
+| Mode / W | Endpoint | `ghttp v0.8.13` | `wing_h1` | Delta | `p99` (`ghttp` vs `wing_h1`) |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| `epoll 1w` | `pt_pipe16` | 670,307 | **879,306** | **+31.2%** | 8.4-9.1 ms vs 7.8-9.8 ms |
+| `epoll 1w` | `pt_1x` | 49,947 | 47,700 | -4.5% | 6.7-7.8 ms vs 6.7-10.4 ms |
+| `epoll 1w` | `json_1x` | 42,875 | **66,122** | **+54.2%** | 9.8-13.2 ms vs 4.6-9.2 ms |
+| `epoll 1w` | `dyn_1x` | 45,988 | 45,690 | -0.6% | 8.0-10.1 ms vs 7.2-10.7 ms |
+| `epoll 4w` | `pt_pipe16` | 1,593,903 | **1,734,061** | **+8.8%** | 11.8-24.2 ms vs 2.5 ms |
+| `epoll 4w` | `pt_1x` | 189,806 | 171,054 | -9.9% | 1.7-4.3 ms vs 3.9-4.7 ms |
+| `epoll 4w` | `json_1x` | 190,646 | 175,463 | -8.0% | 1.8-4.5 ms vs 1.8-4.8 ms |
+| `epoll 4w` | `dyn_1x` | 187,029 | 169,813 | -9.2% | 2.1-12.3 ms vs 2.9-4.0 ms |
+| `uring 1w` | `pt_pipe16` | 554,192 | 395,547 | -28.6% | `0.00 us`* vs 32-79 ms |
+| `uring 1w` | `pt_1x` | 28,178 | **48,882** | **+73.5%** | 28-47 ms vs 8.3-12.3 ms |
+| `uring 1w` | `json_1x` | 30,431 | **52,106** | **+71.2%** | 9.3-38 ms vs 7.6-10.1 ms |
+| `uring 1w` | `dyn_1x` | 39,169 | **39,818** | **+1.7%** | 14-27 ms vs 10.9-14.3 ms |
+| `uring 4w` | `pt_pipe16` | 1,577,527 | 923,107 | -41.5% | 5.6-8.0 ms vs 12-38 ms |
+| `uring 4w` | `pt_1x` | 160,737 | 130,188 | -19.0% | 4.5-7.4 ms vs 12.7-21.8 ms |
+| `uring 4w` | `json_1x` | 168,078 | 121,542 | -27.7% | 6.8-28 ms vs 9.3-15.8 ms |
+| `uring 4w` | `dyn_1x` | 116,909 | **162,331** | **+38.9%** | 7.7-10.9 ms vs 6.1-6.4 ms |
+
+(`*` marks `wrk` reporting `p99=0.00us` on that run.)
+
+Because WSL2 on Ryzen 5 5500U introduces +/-25-45% scheduler and thermal drift
+between runs (earlier uncontended runs gave `wing_h1` 4/4 on `epoll 1w` and 4/4
+on `uring 4w` before `5908b043` fixed the `uring 1w` `-ENOBUFS` storm from 26.6k
+/ 36-44 ms to 48.7-52.2k / 7.8-12.3 ms), a paired alternating 5x3s check
+isolated server and `wrk` onto disjoint cores (`0` vs `4,6,8,10` for `1w`;
+`0,2,4,6` vs `8,9,10,11` for `4w`):
+
+| Cell | `ghttp v0.8.13` | `wing_h1` | Delta | `p99` (`ghttp` vs `wing_h1`) |
+| :--- | ---: | ---: | ---: | ---: |
+| `epoll 4w pt_pipe16` | 1,522,414 | **1,553,090** | **+2.0%** | 6.6-19.3 ms vs 3.1-11.8 ms |
+| `epoll 4w pt_1x` | 154,728 | **164,715** | **+6.5%** | 5.0-11.2 ms vs 2.1-8.0 ms |
+| `uring 1w pt_pipe16` | 643,910 | 604,981 | -6.0% | `0.00 us`* vs 12.8-16.2 ms |
+| `uring 1w pt_1x` | 59,243 | 52,249 | -11.8% | 6.0-9.7 ms vs 7.8-9.7 ms |
+| `uring 4w pt_pipe16_pin` | 1,894,957 | **1,917,094** | **+1.2%** | 4.5-6.2 ms vs 2.5-3.9 ms |
+| `uring 4w pt_1x_pin` | 189,165 | **192,224** | **+1.6%** | 1.4-5.8 ms vs 1.5-4.9 ms |
+
+The paired check confirmed there is no `io_uring` tail stall in
+`h1_loop_linux.c`. `wing_h1` showed 20-70% more `voluntary_ctxt_switches` on
+`4w` runs, a useful target for follow-up tuning on bare-metal Linux.
+
+### Full `wing_server` (monolith, zero feature cuts)
+
+Lazy thread-local pools, sparse request/response resets, zero-alloc framing
+probe, inline non-blocking `io_uring` `send(2)`, and opt-in zero-copy
+`ServerReqView`/`ServerReply` (`allows_fast_server_req` +
+`on_server_fast_request`, `errs=0`, `312.52s` cold build, `38.2 MB` emitted C,
+`4.60 MB` stripped):
+
+| Mode / W | Idle RSS (before -> after) | Peak RSS | `dyn_1x` median (before -> after) |
+| :--- | ---: | ---: | ---: |
+| `epoll 1w` | ~29.4 MB -> **17.89 MB** (-39%) | 18.15 MB | 17.7k -> **47.3k** (+167%) |
+| `epoll 4w` | ~85.7 MB -> **29.43 MB** (-66%) | 30.25 MB | **224.1k** |
+| `uring 1w` | ~29.4 MB -> **17.45 MB** (-41%) | 18.77 MB | 25.2k -> **37.1k** (+47%) |
+| `uring 4w` | ~97.7 MB -> **29.83 MB** (-69%) | 34.72 MB | **197.2k** |
+
 ## Reproducing benchmark results
 
 To reproduce the full suite on native hardware:

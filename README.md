@@ -167,6 +167,27 @@ just shims                                     # compile C shims with -Wall -Wex
 CLI from source: `goose run cli/main.goose -- https://example.com` or
 `goose run cli/main.goose -- serve --port 8080`.
 
+## Benchmarks (`wing_h1` vs `goose-http v0.8.13`)
+
+Standalone `wing_h1` (zero `goose-crypto` import; opt-in crypto helpers live in
+`wing_h1_crypto.goose`) compared against `kaitk/goose-http v0.8.13` (`7fe2ae30`)
+on `goose v2026.6`, `gcc 13.3 -O2`, Docker `ubuntu:24.04` (Ryzen 5 5500U / WSL2,
+`--memo on`, 14 B `Server`, 57 B JSON body, `wrk -t4 -c256`, `errs=0`):
+
+| Metric | `goose-http v0.8.13` | `wing_h1` |
+| :--- | ---: | ---: |
+| Cold / warm build (static) | 12.92s / 12.71s | **5.07s / 4.00s** |
+| Cold / warm build (dyn) | 16.11s / 16.80s | **5.10s / 3.63s** |
+| Stripped binary (static / dyn) | 420 KB / 424 KB | **138 KB / 142 KB** |
+| `.bss` | 159.0 KB | **3.0 KB** |
+| RSS idle / peak (`epoll 1w` / `4w`) | 2.24-2.70 / 2.30-2.81 MB | **1.92-2.30 / 1.92-2.30 MB** |
+| RSS idle / peak (`uring 1w` / `4w`) | 2.30-2.84 / 2.70-5.16 MB | **2.03-2.61 / 2.28-3.61 MB** |
+| `uring 4w` pinned `pt_pipe16` / `pt_1x` | 1.89M / 189k req/s | **1.92M / 192k req/s** |
+
+Full tables (including monolith `wing_server` RSS -39%..-69% and `dyn_1x` up to
+224k req/s, plus WSL2 variance notes) are in
+[`docs/benchmarks.md`](docs/benchmarks.md).
+
 ## Documentation
 
 - [`docs/architecture.md`](docs/architecture.md) and
