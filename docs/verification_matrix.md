@@ -11,10 +11,10 @@ Machine-readable artifacts:
 | Metric | Count |
 | :--- | ---: |
 | Target files | 42 |
-| Proof obligations | 2894 |
+| Proof obligations | 2895 |
 | Bound to Lean theorems | 285 |
 | Verified | 285 |
-| Unverified | 2609 |
+| Unverified | 2610 |
 | Skipped | 0 |
 | Failed | 0 |
 | Kernel-checked Lean theorems | 395 |
@@ -36,7 +36,7 @@ Machine-readable artifacts:
 | `http` | 4 | 0 | 4 | 0 | 0 | 58/46/1241 | 0 |
 | `http2` | 161 | 1 | 160 | 0 | 0 | 6/3/278 | 1 |
 | `http3` | 5 | 5 | 0 | 0 | 0 | 9/5/403 | 3 |
-| `net` | 444 | 18 | 426 | 0 | 0 | 84/23/1122 | 7 |
+| `net` | 445 | 18 | 427 | 0 | 0 | 84/23/1122 | 7 |
 | `proxy` | 1 | 1 | 0 | 0 | 0 | 6/4/366 | 1 |
 | `quic` | 189 | 13 | 176 | 0 | 0 | 23/11/815 | 12 |
 | `realtime` | 0 | 0 | 0 | 0 | 0 | 24/3/328 | 0 |
@@ -386,7 +386,7 @@ Machine-readable artifacts:
 
 ## Obligations
 
-All 2894 extracted obligations (285 verified, 2609 unverified, 0 skipped, 0
+All 2895 extracted obligations (285 verified, 2610 unverified, 0 skipped, 0
 failed) live in [obligations.tsv](../tools/hiss_verify/obligations.tsv) and
 [obligations.json](../tools/hiss_verify/obligations.json).
 

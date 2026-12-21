@@ -26,7 +26,7 @@ core/time/airbrake.goose:airbrake_header_expired:guard:1	core/time/airbrake.goos
 core/time/airbrake.goose:airbrake_header_expired:guard:2	core/time/airbrake.goose	airbrake_header_expired	guard		Defense(Slowloris)	verified	WingVerify.CoreAirbrake.airbrake_header_expired_monotone
 core/time/airbrake.goose:airbrake_note_cont:guard:1	core/time/airbrake.goose	airbrake_note_cont	guard		Defense(CONTINUATION Flood)	verified	WingVerify.CoreAirbrake.airbrake_note_cont_rejects_at_cap
 core/time/airbrake.goose:airbrake_note_empty:guard:1	core/time/airbrake.goose	airbrake_note_empty	guard		Defense(CVE-2019-9518 Empty Frames)	verified	WingVerify.CoreAirbrake.airbrake_note_empty_rejects_at_cap
-core/time/gcra.goose:gcra_clamp_drift:guard:1	core/time/gcra.goose	gcra_clamp_drift	guard		Defense(Clock Drift)	unverified	
+core/time/gcra.goose:gcra_clamp_drift:guard:1	core/time/gcra.goose	gcra_clamp_drift	guard		Defense(gcra-floor-clamp)	unverified	
 core/time/gcra.goose:gcra_remaining_burst:guard:1	core/time/gcra.goose	gcra_remaining_burst	guard			verified	WingVerify.CoreGcra.gcra_remaining_burst_idle_full
 core/time/gcra.goose:gcra_remaining_burst:guard:2	core/time/gcra.goose	gcra_remaining_burst	guard			verified	WingVerify.CoreGcra.gcra_remaining_burst_exhausted
 core/time/gcra.goose:gcra_eval:guard:1	core/time/gcra.goose	gcra_eval	guard		Defense(gcra-sat-bypass)	unverified	
@@ -2493,12 +2493,13 @@ net/driver/uring.goose:uring_buf_ring_recycle:guard:2	net/driver/uring.goose	uri
 net/driver/uring.goose:uring_prep_recv_multishot:guard:1	net/driver/uring.goose	uring_prep_recv_multishot	guard			unverified	
 net/driver/uring.goose:uring_prep_recv_multishot:guard:2	net/driver/uring.goose	uring_prep_recv_multishot	guard			unverified	
 net/driver/uring.goose:record_sqe_submission:guard:1	net/driver/uring.goose	record_sqe_submission	guard			unverified	
-net/driver/uring.goose:uring_reap_kernel_cqes:guard:1	net/driver/uring.goose	uring_reap_kernel_cqes	guard			unverified	
-net/driver/uring.goose:uring_reap_kernel_cqes:guard:2	net/driver/uring.goose	uring_reap_kernel_cqes	guard			unverified	
-net/driver/uring.goose:uring_reap_kernel_cqes:guard:3	net/driver/uring.goose	uring_reap_kernel_cqes	guard			unverified	
-net/driver/uring.goose:uring_reap_kernel_cqes:guard:4	net/driver/uring.goose	uring_reap_kernel_cqes	guard			unverified	
-net/driver/uring.goose:uring_reap_kernel_cqes:guard:5	net/driver/uring.goose	uring_reap_kernel_cqes	guard			unverified	
-net/driver/uring.goose:uring_reap_kernel_cqes:guard:6	net/driver/uring.goose	uring_reap_kernel_cqes	guard			unverified	
+net/driver/uring.goose:is_terminal_uring_cqe:guard:1	net/driver/uring.goose	is_terminal_uring_cqe	guard			unverified	
+net/driver/uring.goose:uring_reap_kernel_cqes:guard:1	net/driver/uring.goose	uring_reap_kernel_cqes	guard		Defense(send-zc-wedge)	unverified	
+net/driver/uring.goose:uring_reap_kernel_cqes:guard:2	net/driver/uring.goose	uring_reap_kernel_cqes	guard		Defense(send-zc-wedge)	unverified	
+net/driver/uring.goose:uring_reap_kernel_cqes:guard:3	net/driver/uring.goose	uring_reap_kernel_cqes	guard		Defense(send-zc-wedge)	unverified	
+net/driver/uring.goose:uring_reap_kernel_cqes:guard:4	net/driver/uring.goose	uring_reap_kernel_cqes	guard		Defense(send-zc-wedge)	unverified	
+net/driver/uring.goose:uring_reap_kernel_cqes:guard:5	net/driver/uring.goose	uring_reap_kernel_cqes	guard		Defense(send-zc-wedge)	unverified	
+net/driver/uring.goose:uring_reap_kernel_cqes:guard:6	net/driver/uring.goose	uring_reap_kernel_cqes	guard		Defense(send-zc-wedge)	unverified	
 net/driver/uring.goose:uring_submit_batch:guard:1	net/driver/uring.goose	uring_submit_batch	guard			unverified	
 net/driver/uring.goose:uring_submit_batch:error_code:1	net/driver/uring.goose	uring_submit_batch	error_code			unverified	
 net/driver/uring.goose:uring_submit_batch:guard:2	net/driver/uring.goose	uring_submit_batch	guard			unverified	
