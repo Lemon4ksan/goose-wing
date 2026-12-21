@@ -780,7 +780,7 @@ inline fn parse_fast_request(
 
 // Looks up the first header matching `name` (case-insensitive) directly inside `req.headers_raw`.
 // Returns `""` if absent.
-fn fast_header(req: const H1Req&, name: const u8[:]) -> const u8[:] {
+inline fn fast_header(req: const H1Req&, name: const u8[:]) -> const u8[:] {
     let raw = req.headers_raw;
     let nlen = name.len;
     guard nlen > 0 && raw.len > 0 && core::index_of_byte(name, ':') < 0 else { return ""; }
@@ -878,12 +878,32 @@ fn escape_json_slow_append<B>(out: B&, s: const u8[:]) -> bool {
     return true;
 }
 
+// RFC 8259 Section 7 JSON string-escape table: true for 0x00..0x1F, '"', and '\\'.
+const JSON_NEEDS_ESC: const bool[256] = [
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, true, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+];
+
 // Appends `s` with RFC 8259 Section 7 JSON escaping into bounded buffer `out`.
 // Uses a single copy when `s` has no quotes, backslashes, or control bytes.
 // Rolls back `out` on capacity overflow.
-fn fast_json_escape_append<B>(out: B&, s: const u8[:]) -> bool {
+inline fn fast_json_escape_append<B>(out: B&, s: const u8[:]) -> bool {
     for b in s {
-        if b < 0x20 || b == '"' || b == '\\' {
+        if JSON_NEEDS_ESC[b] {
             return escape_json_slow_append(out, s);
         }
     }
