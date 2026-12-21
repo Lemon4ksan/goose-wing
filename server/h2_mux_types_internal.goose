@@ -786,8 +786,8 @@ fn lease_spill_slab_with_data(
 ) -> bool {
     if initial_data.len == 0 {
         let slab_idx = acquire_spill_slab(pool);
-        guard slab_idx >= 0 && slab_idx < pool.slabs.len else { return false; }
-        pool.slabs[slab_idx].data.clear();
+        guard slab_idx >= 0 && slab_idx < 16 else { return false; }
+        spill_slab_clear_data(pool, slab_idx);
         st.spill_slab_idx = slab_idx;
         st.spill_tail_idx = slab_idx;
         st.body_bytes_len = 0;
@@ -799,7 +799,7 @@ fn lease_spill_slab_with_data(
     var off:      i64 = 0;
     loop {
         let slab_idx = acquire_spill_slab(pool);
-        guard slab_idx >= 0 && slab_idx < pool.slabs.len else {
+        guard slab_idx >= 0 && slab_idx < 16 else {
             release_spill_slab_chain(pool, head_idx);
             return false;
         }
@@ -810,15 +810,15 @@ fn lease_spill_slab_with_data(
             release_spill_slab_chain(pool, head_idx);
             return false;
         }
-        guard pool.slabs[slab_idx].data.try_set(initial_data[off..end_off]) else {
+        guard spill_slab_try_set_data(pool, slab_idx, initial_data[off..end_off]) else {
             release_spill_slab(pool, slab_idx);
             release_spill_slab_chain(pool, head_idx);
             return false;
         }
         if head_idx < 0 {
             head_idx = slab_idx;
-        } else if tail_idx >= 0 && tail_idx < pool.slabs.len {
-            pool.slabs[tail_idx].next_slab_idx = slab_idx;
+        } else if tail_idx >= 0 && tail_idx < 16 {
+            spill_slab_set_next(pool, tail_idx, slab_idx);
         }
         tail_idx = slab_idx;
         off = end_off;

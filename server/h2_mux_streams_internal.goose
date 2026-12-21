@@ -242,20 +242,20 @@ fn flush_pending_slab_stream<B>(
         return false;
     }
     for _ in 16 {
-        let s_slot = st.spill_slab_idx as i64;
-        guard s_slot >= 0 && s_slot < pipeline.slab_pool.slabs.len else { break; }
-        let slab .= pipeline.slab_pool.slabs[s_slot];
-        let is_final_slab = slab.next_slab_idx < 0;
+        let s_idx = st.spill_slab_idx;
+        guard s_idx >= 0 && s_idx < 16 else { break; }
+        let slab_bytes = spill_slab_data(pipeline.slab_pool, s_idx);
+        let nxt = spill_slab_next(pipeline.slab_pool, s_idx);
+        let is_final_slab = nxt < 0;
         let sent = emit_response_data(
-            sess, target_stream_id, slab.data[..], sess.conn.peer_max_frame_size,
+            sess, target_stream_id, slab_bytes, sess.conn.peer_max_frame_size,
             out_wire, is_final_slab && !has_trailers,
         );
-        if sent < slab.data.len {
-            slab.data.compact_wire_buffer(sent);
+        if sent < slab_bytes.len {
+            spill_slab_compact_data(pipeline.slab_pool, s_idx, sent);
             return false;
         }
-        let nxt = slab.next_slab_idx;
-        release_spill_slab(pipeline.slab_pool, st.spill_slab_idx);
+        release_spill_slab(pipeline.slab_pool, s_idx);
         st.spill_slab_idx = nxt;
         if nxt < 0 {
             st.spill_tail_idx = -1;
@@ -472,11 +472,9 @@ inline fn load_h2_stream_body(
     if st.spill_slab_idx >= 0 {
         var cur = st.spill_slab_idx;
         for _ in 16 {
-            let s_slot = cur as i64;
-            guard s_slot >= 0 && s_slot < pipeline.slab_pool.slabs.len else { break; }
-            let slab .= pipeline.slab_pool.slabs[s_slot];
-            out_req.body.append(slab.data[..]);
-            let nxt = slab.next_slab_idx;
+            guard cur >= 0 && cur < 16 else { break; }
+            out_req.body.append(spill_slab_data(pipeline.slab_pool, cur));
+            let nxt = spill_slab_next(pipeline.slab_pool, cur);
             release_spill_slab(pipeline.slab_pool, cur);
             cur = nxt;
         }

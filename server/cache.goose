@@ -34,19 +34,28 @@ struct CacheEntry {
 }
 
 struct HttpRouteCache {
-    created_ms:      u64             = 0,
-    lower_expiry_ms: u64             = 1000,
-    upper_expiry_ms: u64             = 5000,
-    handler_id:      i32             = -1,
-    content_type:    u8[..64]        = [],
-    etag:            u8[..64]        = [],
-    url_key:         u8[..256]       = [],
-    wire:            u8[..16384]     = [],
-    is_valid:        bool            = false,
-    is_updating:     bool            = false,
-    entries:         CacheEntry[..8] = [],
-    lru_head:        i32             = -1,
-    lru_tail:        i32             = -1,
+    created_ms:      u64         = 0,
+    lower_expiry_ms: u64         = 1000,
+    upper_expiry_ms: u64         = 5000,
+    handler_id:      i32         = -1,
+    content_type:    u8[..64]    = [],
+    etag:            u8[..64]    = [],
+    url_key:         u8[..256]   = [],
+    wire:            u8[..16384] = [],
+    is_valid:        bool        = false,
+    is_updating:     bool        = false,
+    entry_slots:     i32[..8]    = [],
+    lru_head:        i32         = -1,
+    lru_tail:        i32         = -1,
+}
+
+var g_route_cache_entries: CacheEntry[>..] = [];
+
+inline fn route_cache_entry_gidx(c: const HttpRouteCache&, idx: i64) -> i64 {
+    guard idx >= 0 && idx < c.entry_slots.len else { return -1; }
+    let g_idx = c.entry_slots[idx] as i64;
+    guard g_idx >= 0 && g_idx < g_route_cache_entries.len else { return -1; }
+    return g_idx;
 }
 
 fn new_http_route_cache(lower_expiry_ms: u64 = 1000, upper_expiry_ms: u64 = 5000) -> HttpRouteCache {
@@ -63,15 +72,17 @@ fn cache_lookup(
     guard url_key.len <= c.url_key.cap else {
         return CacheLookup.Miss;
     }
-    for i in c.entries.len {
-        let hit .= c.entries[i];
+    for i in c.entry_slots.len {
+        let g_idx = route_cache_entry_gidx(c, i);
+        guard g_idx >= 0 && g_idx < g_route_cache_entries.len else { continue; }
+        let hit .= g_route_cache_entries[g_idx];
         if server_internal::route_entry_matches(hit, handler_id, url_key) {
             server_internal::touch_cache_lru(c, i as i32);
             server_internal::sync_active_cache_entry(c, hit);
             return server_internal::classify_cache_age(c, hit.created_ms, now_ms);
         }
     }
-    guard c.entries.len == 0 && c.is_valid && c.wire.len > 0 else {
+    guard c.entry_slots.len == 0 && c.is_valid && c.wire.len > 0 else {
         return CacheLookup.Miss;
     }
     let match_ok = if c.handler_id >= 0 {
@@ -104,8 +115,10 @@ fn cache_store(
     }
     server_internal::populate_cache_entry(c, now_ms, wire_data, handler_id, content_type, url_key, etag);
 
-    for i in c.entries.len {
-        let cur .= c.entries[i];
+    for i in c.entry_slots.len {
+        let g_idx = route_cache_entry_gidx(c, i);
+        guard g_idx >= 0 && g_idx < g_route_cache_entries.len else { continue; }
+        let cur .= g_route_cache_entries[g_idx];
         if cur.is_valid && cur.handler_id == handler_id && cur.url_key[..] == url_key {
             server_internal::populate_cache_entry(cur, now_ms, wire_data, handler_id, content_type, url_key, etag);
             server_internal::touch_cache_lru(c, i as i32);
@@ -113,27 +126,28 @@ fn cache_store(
         }
     }
 
-    let new_idx = c.entries.len as i32;
-    if c.entries.len < c.entries.cap {
-        let _ = c.entries.try_push(CacheEntry { prev_lru: -1, next_lru: -1, .. });
-        let n_i64 = new_idx as i64;
-        guard n_i64 >= 0 && n_i64 < c.entries.len else { return false; }
+    let new_idx = c.entry_slots.len as i32;
+    if c.entry_slots.len < c.entry_slots.cap {
+        let g_idx = g_route_cache_entries.len;
+        g_route_cache_entries.push(CacheEntry { prev_lru: -1, next_lru: -1, .. });
+        let _ = c.entry_slots.try_push(g_idx as i32);
+        guard g_idx >= 0 && g_idx < g_route_cache_entries.len else { return false; }
         server_internal::populate_cache_entry(
-            c.entries[n_i64], now_ms, wire_data, handler_id, content_type, url_key, etag,
+            g_route_cache_entries[g_idx], now_ms, wire_data, handler_id, content_type, url_key, etag,
         );
-        c.entries[n_i64].prev_lru = -1;
-        c.entries[n_i64].next_lru = -1;
+        g_route_cache_entries[g_idx].prev_lru = -1;
+        g_route_cache_entries[g_idx].next_lru = -1;
         server_internal::attach_cache_lru_tail(c, new_idx);
     } else {
-        let victim_idx: i32 = if c.lru_head >= 0 && c.lru_head < c.entries.len { c.lru_head } else { 0 };
+        let victim_idx: i32 = if c.lru_head >= 0 && c.lru_head < c.entry_slots.len { c.lru_head } else { 0 };
         server_internal::detach_cache_lru(c, victim_idx);
-        let v_i64: i64 = victim_idx;
-        guard v_i64 >= 0 && v_i64 < c.entries.len else { return false; }
+        let vg_idx = route_cache_entry_gidx(c, victim_idx);
+        guard vg_idx >= 0 && vg_idx < g_route_cache_entries.len else { return false; }
         server_internal::populate_cache_entry(
-            c.entries[v_i64], now_ms, wire_data, handler_id, content_type, url_key, etag,
+            g_route_cache_entries[vg_idx], now_ms, wire_data, handler_id, content_type, url_key, etag,
         );
-        c.entries[v_i64].prev_lru = -1;
-        c.entries[v_i64].next_lru = -1;
+        g_route_cache_entries[vg_idx].prev_lru = -1;
+        g_route_cache_entries[vg_idx].next_lru = -1;
         server_internal::attach_cache_lru_tail(c, victim_idx);
     }
     return true;
@@ -146,7 +160,13 @@ fn cache_invalidate(c: HttpRouteCache&) {
     c.etag.clear();
     c.url_key.clear();
     c.wire.clear();
-    c.entries.clear();
+    for i in c.entry_slots.len {
+        let g_idx = route_cache_entry_gidx(c, i);
+        if g_idx >= 0 && g_idx < g_route_cache_entries.len {
+            g_route_cache_entries[g_idx].is_valid = false;
+            g_route_cache_entries[g_idx].wire.clear();
+        }
+    }
     c.lru_head = -1;
     c.lru_tail = -1;
 }

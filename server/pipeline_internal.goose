@@ -103,8 +103,12 @@ fn evaluate_pipeline_cors_and_csrf(
 }
 
 inline fn select_stage_limiter(cfg: server::ServerPipelineConfig&, param_slot: u8) -> security::ShardedGcraLimiter& {
-    if param_slot < cfg.tier_limiters.len {
-        return cfg.tier_limiters[param_slot];
+    let s_idx: i64 = param_slot;
+    if s_idx >= 0 && s_idx < cfg.tier_limiters.len {
+        let g_idx = cfg.tier_limiters[s_idx] as i64;
+        if g_idx >= 0 && g_idx < server::g_tier_limiters.len {
+            return server::g_tier_limiters[g_idx];
+        }
     }
     return cfg.limiter;
 }

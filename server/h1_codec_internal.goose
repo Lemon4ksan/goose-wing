@@ -607,6 +607,94 @@ fn parse_http1_request_headers<Req>(
     return true;
 }
 
+struct H1FramingProbe {
+    ok:             bool = false,
+    is_http10:      bool = false,
+    has_cl:         bool = false,
+    parsed_cl:      i64  = 0,
+    has_te:         bool = false,
+    expect_100:     bool = false,
+    expect_invalid: bool = false,
+    has_upgrade:    bool = false,
+    body_start:     i64  = 0,
+}
+
+inline fn finalize_framing_probe(
+    tracker: const http::HeaderPresenceTracker&,
+    out:     H1FramingProbe&,
+) -> bool {
+    let has_host = (tracker.mask & http::HDR_PRESENCE_HOST) != 0;
+    guard (out.is_http10 || has_host) && !has_smuggling_conflict(tracker.mask) else { return false; }
+    out.has_cl = (tracker.mask & http::HDR_PRESENCE_CONTENT_LENGTH) != 0;
+    out.parsed_cl = tracker.parsed_cl;
+    out.has_te = (tracker.mask & http::HDR_PRESENCE_TRANSFER_ENCODING) != 0;
+    guard !(out.has_te && out.is_http10) else { return false; }
+    out.ok = true;
+    return true;
+}
+
+// Scans HTTP/1.x request framing headers without allocating `http::Request` or `HeaderMap`.
+// Returns `ok = false` on parse errors, limits, or CL+TE conflicts so callers emit 400/431 immediately.
+//
+// Example:
+//   wire = "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\n"
+//   returns: H1FramingProbe { ok: true, has_cl: true, parsed_cl: 5, body_start: 48, .. }
+fn scan_h1_framing_probe(
+    wire:             const u8[:],
+    hdr_end:          i64,
+    max_header_bytes: i64 = 16384,
+) -> H1FramingProbe {
+    let eff_hdr = if max_header_bytes > 0 { max_header_bytes } else { 16384 };
+    var req_off: i64 = 0;
+    if wire.len >= 2 && wire[0] == '\r' && wire[1] == '\n' {
+        req_off = 2;
+        guard req_off < wire.len && wire[req_off] != '\r' && wire[req_off] != '\n' else {
+            return H1FramingProbe { .. };
+        }
+    }
+    let active_hdr_end = if req_off == 0 { hdr_end } else { core::fast_find_crlfcrlf(wire[req_off..]) };
+    let head_end = core::add_sat_i64(req_off, core::add_sat_i64(active_hdr_end, 4));
+    guard active_hdr_end >= 0 && head_end > req_off && head_end <= wire.len && active_hdr_end + 4 <= eff_hdr else {
+        return H1FramingProbe { .. };
+    }
+    let header_bytes = wire[req_off..head_end];
+    let line_end = core::find_crlf(header_bytes);
+    guard line_end >= 10 && line_end + 2 <= header_bytes.len else { return H1FramingProbe { .. }; }
+    let ver_u64 = core::read_le_u64(header_bytes, line_end - 8);
+    guard ver_u64 == rfc::HTTP_VERSION_1_1_U64 || ver_u64 == rfc::HTTP_VERSION_1_0_U64 else {
+        return H1FramingProbe { .. };
+    }
+    var out = H1FramingProbe { is_http10: ver_u64 == rfc::HTTP_VERSION_1_0_U64, body_start: head_end, .. };
+    var tracker = http::HeaderPresenceTracker { .. };
+    let rest_off = line_end + 2;
+    guard rest_off >= 0 && rest_off <= header_bytes.len else { return H1FramingProbe { .. }; }
+    let rest = header_bytes[rest_off..];
+    var cursor:  i64 = 0;
+    var hdr_idx: i16 = 0;
+    for _ in rest.len {
+        guard cursor >= 0 && cursor < rest.len else { return H1FramingProbe { .. }; }
+        if cursor + 2 <= rest.len && rest[cursor] == '\r' && rest[cursor + 1] == '\n' {
+            guard verify_headers_terminator_consumed(cursor, rest.len) &&
+                finalize_framing_probe(tracker, out) else { return H1FramingProbe { .. }; }
+            return out;
+        }
+        let pair = scan_h1_header_pair(rest[cursor..]);
+        guard pair.ok && pair.name.len <= 256 && pair.val.len <= 4096 else { return H1FramingProbe { .. }; }
+        let known_id = http::identify_known_header(pair.name);
+        guard http::track_known_header_presence(tracker, known_id, pair.val, hdr_idx) else {
+            return H1FramingProbe { .. };
+        }
+        if known_id == http::KnownHeaderId.Upgrade { out.has_upgrade = true; }
+        else if known_id == http::KnownHeaderId.Expect {
+            if !out.is_http10 && pair.val.eq_ascii_fold(rfc::EXPECT_100_CONTINUE) { out.expect_100 = true; }
+            else { out.expect_invalid = true; }
+        }
+        if hdr_idx < 32767 { hdr_idx += 1; }
+        cursor += pair.step;
+    }
+    return H1FramingProbe { .. };
+}
+
 struct ResponseFramingInfo {
     has_te: bool     = false,
     te_buf: u8[..64] = [],

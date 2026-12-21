@@ -28,25 +28,46 @@ struct PooledHeaderMap {
 }
 
 struct HeaderMapPool {
-    pool: PooledHeaderMap[..16] = [PooledHeaderMap { .. }; 16],
+    in_use_mask: u16     = 0,
+    pool_slots:  i32[16] = [-1; 16],
 }
 
+var g_pooled_header_maps: PooledHeaderMap[>..] = [];
+
 fn acquire_header_map(pool: HeaderMapPool&) -> i32 {
-    for &entry, idx in pool.pool {
-        if !entry.in_use {
-            entry.in_use = true;
-            entry.headers.clear();
-            return idx as i32;
+    for idx in 16 {
+        let bit = (1 as u16) << (idx as u16);
+        guard (pool.in_use_mask & bit) == 0 else { continue; }
+        var g_idx = pool.pool_slots[idx] as i64;
+        if g_idx < 0 || g_idx >= g_pooled_header_maps.len {
+            g_idx = g_pooled_header_maps.len;
+            g_pooled_header_maps.push(PooledHeaderMap { in_use: true, .. });
+            pool.pool_slots[idx] = g_idx as i32;
         }
+        guard g_idx >= 0 && g_idx < g_pooled_header_maps.len else { return -1; }
+        g_pooled_header_maps[g_idx].in_use = true;
+        g_pooled_header_maps[g_idx].headers.clear();
+        pool.in_use_mask |= bit;
+        return idx as i32;
     }
     return -1;
 }
 
+inline fn is_header_map_in_use(pool: const HeaderMapPool&, idx: i32) -> bool {
+    let i: i64 = idx;
+    guard i >= 0 && i < 16 else { return false; }
+    return (pool.in_use_mask & ((1 as u16) << (i as u16))) != 0;
+}
+
 fn release_header_map(pool: HeaderMapPool&, idx: i32) {
     let i: i64 = idx;
-    guard i >= 0 && i < pool.pool.len else { return; }
-    pool.pool[i].in_use = false;
-    pool.pool[i].headers.clear();
+    guard i >= 0 && i < 16 else { return; }
+    let bit = (1 as u16) << (i as u16);
+    pool.in_use_mask &= ~bit;
+    let g_idx = pool.pool_slots[i] as i64;
+    guard g_idx >= 0 && g_idx < g_pooled_header_maps.len else { return; }
+    g_pooled_header_maps[g_idx].in_use = false;
+    g_pooled_header_maps[g_idx].headers.clear();
 }
 
 // ---- extensions pool -------------------------------------------------------
@@ -153,20 +174,103 @@ struct SpillSlab {
 }
 
 struct SpillSlabPool {
-    in_use_mask: u16             = 0,
-    slabs:       SpillSlab[..16] = [SpillSlab { .. }; 16],
+    in_use_mask: u16     = 0,
+    slab_slots:  i32[16] = [-1; 16],
 }
 
-// Leases an available 64 KiB slab from the worker pool.
+var g_spill_slabs: SpillSlab[>..] = [];
+
+inline fn spill_slab_global_idx(pool: const SpillSlabPool&, idx: i32) -> i64 {
+    let i: i64 = idx;
+    guard i >= 0 && i < 16 else { return -1; }
+    let g_idx = pool.slab_slots[i] as i64;
+    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return -1; }
+    return g_idx;
+}
+
+inline fn count_active_spill_slabs(pool: const SpillSlabPool&) -> i64 {
+    var count: i64 = 0;
+    for idx in 16 {
+        if (pool.in_use_mask & ((1 as u16) << (idx as u16))) != 0 {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+inline fn spill_slab_data(pool: const SpillSlabPool&, idx: i32) -> const u8[:] {
+    let g_idx = spill_slab_global_idx(pool, idx);
+    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return ""; }
+    let slab .= g_spill_slabs[g_idx];
+    return slab.data[..];
+}
+
+inline fn spill_slab_next(pool: const SpillSlabPool&, idx: i32) -> i32 {
+    let g_idx = spill_slab_global_idx(pool, idx);
+    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return -1; }
+    return g_spill_slabs[g_idx].next_slab_idx;
+}
+
+inline fn spill_slab_set_next(pool: SpillSlabPool&, idx: i32, next_idx: i32) {
+    let g_idx = spill_slab_global_idx(pool, idx);
+    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return; }
+    g_spill_slabs[g_idx].next_slab_idx = next_idx;
+}
+
+inline fn spill_slab_clear_data(pool: SpillSlabPool&, idx: i32) {
+    let g_idx = spill_slab_global_idx(pool, idx);
+    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return; }
+    g_spill_slabs[g_idx].data.clear();
+}
+
+inline fn spill_slab_try_set_data(pool: SpillSlabPool&, idx: i32, data: const u8[:]) -> bool {
+    let g_idx = spill_slab_global_idx(pool, idx);
+    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return false; }
+    return g_spill_slabs[g_idx].data.try_set(data);
+}
+
+// Appends up to the slab's remaining capacity from `src` and returns `(bytes_taken, ok)`.
+//
+// Example:
+//   src = "hello" -> returns (5, true) when slab has >= 5 bytes free, or (0, true) when full
+fn spill_slab_append_avail(pool: SpillSlabPool&, idx: i32, src: const u8[:]) -> i64, bool {
+    let g_idx = spill_slab_global_idx(pool, idx);
+    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return 0, false; }
+    let slab .= g_spill_slabs[g_idx];
+    let avail = if slab.data.len < slab.data.cap { slab.data.cap - slab.data.len } else { 0 };
+    if avail <= 0 {
+        return 0, true;
+    }
+    let take = min(avail, src.len);
+    guard take > 0 && take <= src.len && slab.data.try_append(src[..take]) else { return 0, false; }
+    return take, true;
+}
+
+inline fn spill_slab_compact_data(pool: SpillSlabPool&, idx: i32, consumed: i64) {
+    let g_idx = spill_slab_global_idx(pool, idx);
+    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return; }
+    g_spill_slabs[g_idx].data.compact_wire_buffer(consumed);
+}
+
+// Leases an available 64 KiB slab lazily from the worker pool.
 // Returns non-negative slab index on success, or -1 if the pool is saturated.
 fn acquire_spill_slab(pool: SpillSlabPool&) -> i32 {
-    for &slab, idx in pool.slabs {
-        if !slab.in_use {
-            slab.in_use = true;
-            slab.next_slab_idx = -1;
-            slab.data.clear();
-            return idx as i32;
+    for idx in 16 {
+        let bit = (1 as u16) << (idx as u16);
+        guard (pool.in_use_mask & bit) == 0 else { continue; }
+        var g_idx = pool.slab_slots[idx] as i64;
+        if g_idx < 0 || g_idx >= g_spill_slabs.len {
+            g_idx = g_spill_slabs.len;
+            g_spill_slabs.push(SpillSlab { in_use: true, next_slab_idx: -1, .. });
+            pool.slab_slots[idx] = g_idx as i32;
         }
+        guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return -1; }
+        let slab .= g_spill_slabs[g_idx];
+        slab.in_use = true;
+        slab.next_slab_idx = -1;
+        slab.data.clear();
+        pool.in_use_mask |= bit;
+        return idx as i32;
     }
     return -1;
 }
@@ -174,19 +278,21 @@ fn acquire_spill_slab(pool: SpillSlabPool&) -> i32 {
 // Releases a leased slab back to the pool and resets its in_use status.
 fn release_spill_slab(pool: SpillSlabPool&, idx: i32) {
     let i: i64 = idx;
-    guard i >= 0 && i < pool.slabs.len else { return; }
-    pool.slabs[i].in_use = false;
-    pool.slabs[i].next_slab_idx = -1;
-    pool.slabs[i].data.clear();
+    guard i >= 0 && i < 16 else { return; }
+    pool.in_use_mask &= ~((1 as u16) << (i as u16));
+    let g_idx = pool.slab_slots[i] as i64;
+    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return; }
+    g_spill_slabs[g_idx].in_use = false;
+    g_spill_slabs[g_idx].next_slab_idx = -1;
+    g_spill_slabs[g_idx].data.clear();
 }
 
 // Releases an entire linked chain of leased spill slabs back to the pool.
 fn release_spill_slab_chain(pool: SpillSlabPool&, head_idx: i32) {
     var cur = head_idx;
     for _ in 16 {
-        let i: i64 = cur;
-        guard i >= 0 && i < pool.slabs.len else { break; }
-        let nxt = pool.slabs[i].next_slab_idx;
+        guard cur >= 0 && cur < 16 else { break; }
+        let nxt = spill_slab_next(pool, cur);
         release_spill_slab(pool, cur);
         cur = nxt;
     }

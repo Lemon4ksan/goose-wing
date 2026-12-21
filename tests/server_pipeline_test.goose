@@ -226,10 +226,10 @@ fn test_tako_v2_pool_mechanisms(t: lit::T&) {
         let s1 = server_internal::acquire_header_map(pool);
 
         sub.assert_true(s0 >= 0 && s1 >= 0 && s0 != s1, "acquired distinct header map slots");
-        sub.assert_true(pool.pool[s0].in_use, "slot marked in_use");
+        sub.assert_true(server_internal::is_header_map_in_use(pool, s0), "slot marked in_use");
 
         server_internal::release_header_map(pool, s0);
-        sub.assert_false(pool.pool[s0].in_use, "slot released and in_use cleared");
+        sub.assert_false(server_internal::is_header_map_in_use(pool, s0), "slot released and in_use cleared");
 
         // Reacquire should reuse slot s0
         let s2 = server_internal::acquire_header_map(pool);

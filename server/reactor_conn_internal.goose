@@ -59,6 +59,7 @@ import .async_reactor;
 import .reactor_io_internal;
 
 namespace core = wing_core;
+namespace http = wing_http;
 namespace net = wing_net;
 namespace net_internal = wing_net_internal;
 namespace realtime = wing_realtime;
@@ -285,15 +286,19 @@ struct ReactorState {
     h2_sessions:           server_internal::H2ServerSession[>..] = [],
 }
 
+struct ReactorTlsBufs {
+    plain: u8[..65536] = [],
+    seal:  u8[..65536] = [],
+}
+
 root struct ReactorWorkerContext {
     state:            ReactorState                    = ReactorState { .. },
     accel:            net::ReactorAccelRuntime        = net::ReactorAccelRuntime { .. },
     chunk:            ReactorIngressBuf               = ReactorIngressBuf { .. },
     wire_cork:        u8[>..]                         = [],
-    tls_plain_buf:    u8[..65536]                     = [],
-    tls_seal_buf:     u8[..65536]                     = [],
-    tls_hs_stage_buf: u8[65536]                       = [0; 65536],
-    tls_rx_buf:       u8[32768]                       = [0; 32768],
+    tls_bufs:         ReactorTlsBufs[>..]             = [],
+    tls_hs_stage_buf: u8[>..]                         = [],
+    tls_rx_buf:       u8[>..]                         = [],
     conn_pool:        ReactorConnectionPool           = ReactorConnectionPool { .. },
     tx_items:         u8[>..]                         = [],
     tx_free:          PooledBufSpan[>..<]             = [],
@@ -304,6 +309,31 @@ root struct ReactorWorkerContext {
     tls_ep_in_use:    bool[>..]                       = [],
     h1_parse_cache:   H1HeaderParseCache              = H1HeaderParseCache { .. },
     cached_date:      server::CachedHttpDate          = server::CachedHttpDate { .. },
+}
+
+// Demand-paged thread-local request/response scratch reused across dynamic H1 turns.
+// Guarded by `g_wk_scratch_busy` so any re-entrant call falls back to stack locals.
+var g_wk_req_scratch:  http::Request  = http::Request { .. };
+var g_wk_res_scratch:  http::Response = http::Response { .. };
+var g_wk_scratch_busy: bool           = false;
+
+inline fn ensure_wk_tls_bufs(wk: ReactorWorkerContext&) -> bool {
+    if wk.tls_bufs.len == 0 {
+        wk.tls_bufs.push(ReactorTlsBufs { .. });
+    }
+    return wk.tls_bufs.len > 0;
+}
+
+inline fn ensure_wk_tls_hs_stage_buf(wk: ReactorWorkerContext&) {
+    if wk.tls_hs_stage_buf.len < 65536 {
+        wk.tls_hs_stage_buf.resize(65536, 0);
+    }
+}
+
+inline fn ensure_wk_tls_rx_buf(wk: ReactorWorkerContext&) {
+    if wk.tls_rx_buf.len < 32768 {
+        wk.tls_rx_buf.resize(32768, 0);
+    }
 }
 
 const REACTOR_MAX_SLOT_TX_CAP: i64 = 16777216;

@@ -287,10 +287,216 @@ fn test_server_and_sni_fixes(t: lit::T&) {
     };
 }
 
+struct FastViewTestStage {
+    fast_hits:     i64  = 0,
+    fallback_hits: i64  = 0,
+    deny_path:     bool = false,
+}
+
+fn wing_server::allows_fast_server_req(_stage: const flight_regress_cr_server_proxy::FastViewTestStage&) -> bool {
+    return true;
+}
+
+fn wing_server::on_server_fast_request(
+    stage: flight_regress_cr_server_proxy::FastViewTestStage&,
+    req:   const server::ServerReqView&,
+    reply: server::ServerReply&,
+) -> bool {
+    if stage.deny_path && req.path == "/fallback" {
+        return false;
+    }
+    if req.handler_id == 77 {
+        stage.fast_hits += 1;
+        let uid = http::param_val(req.params, 0, req.path);
+        let custom = server_internal::find_raw_h1_header(req.raw_headers, "x-tag");
+        reply.content_type = "text/plain";
+        let _ = server::set_reply_header(reply, "X-Uid", uid);
+        let _ = server::set_reply_header(reply, "X-Bad", "ok\r\nInjected: 1");
+        reply.body = if custom.len > 0 { custom } else { "dyn-ok" };
+        return true;
+    }
+    return false;
+}
+
+fn wing_server::on_server_stage(
+    stage: flight_regress_cr_server_proxy::FastViewTestStage&,
+    phase: wire::ServerHookPhase,
+    _cfg:  server::ServerPipelineConfig&,
+    _req:  const http::Request&,
+    _ctx:  server::ServerStageCtx&,
+    res:   http::Response&,
+) -> wire::StageVerdict {
+    if phase == wire::ServerHookPhase.RouteHandler {
+        stage.fallback_hits += 1;
+        res.status_code = rfc::STATUS_OK;
+        res.body.clear();
+        res.body.append("slow-fallback");
+    }
+    return wire::StageVerdict.Continue;
+}
+
+fn test_wing_opt_invariants(t: lit::T&) {
+    t.run("Sparse reset_request and reset_response preserve secret zeroization") { sub =>
+        var req = http::new_request("POST", "/secret");
+        http::set_header(req, "X-Test", "abc");
+        let _ = http::query(req, "k", "v");
+        req.is_secret_body = true;
+        req.body.append("top-secret");
+        let _ = req.rewind_buf.try_set("top-secret");
+        req.has_initiator = true;
+        req.has_site_for_cookies = true;
+        req.is_http10 = true;
+        http::reset_request(req);
+        sub.assert_eq(req.method[..], "GET", "method reset");
+        sub.assert_eq(req.url.len, 0, "url cleared");
+        sub.assert_eq(req.headers.entries.len, 0, "headers cleared");
+        sub.assert_eq(req.query_params.len, 0, "query cleared");
+        sub.assert_eq(req.body.len, 0, "body cleared");
+        sub.assert_eq(req.rewind_buf.len, 0, "rewind cleared");
+        sub.assert_false(req.is_secret_body, "secret flag cleared");
+        sub.assert_false(req.has_initiator, "initiator cleared");
+        sub.assert_false(req.has_site_for_cookies, "site_for_cookies cleared");
+        sub.assert_false(req.is_http10, "http10 cleared");
+
+        var res = http::Response { status_code: 404, .. };
+        http::set_header(res, "X-R", "1");
+        let _ = http::append_header(res.trailers, "X-T", "2");
+        let _ = http::append_header(res.sent_headers, "X-S", "3");
+        res.early_hints.is_valid = true;
+        res.had_te_cl_conflict = true;
+        res.body_limit_exceeded = true;
+        res.body.append("err");
+        http::reset_response(res);
+        sub.assert_eq(res.status_code, 200, "status reset");
+        sub.assert_eq(res.headers.entries.len, 0, "res headers cleared");
+        sub.assert_eq(res.trailers.entries.len, 0, "res trailers cleared");
+        sub.assert_eq(res.sent_headers.entries.len, 0, "sent_headers cleared");
+        sub.assert_false(res.early_hints.is_valid, "early_hints cleared");
+        sub.assert_false(res.had_te_cl_conflict, "te_cl flag cleared");
+        sub.assert_false(res.body_limit_exceeded, "body_limit flag cleared");
+        sub.assert_eq(res.body.len, 0, "res body cleared");
+    };
+
+    t.run("Zero-alloc scan_h1_framing_probe RFC 9112 smuggling and upgrade checks") { sub =>
+        let r_get = "GET /ok HTTP/1.1\r\nHost: a\r\n\r\n";
+        let p_get = server_internal::scan_h1_framing_probe(r_get, core::fast_find_crlfcrlf(r_get), 4096);
+        sub.assert_true(p_get.ok && !p_get.has_cl && !p_get.has_te && !p_get.has_upgrade, "plain GET probe");
+
+        let r_post = "POST /u HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n";
+        let p_post = server_internal::scan_h1_framing_probe(r_post, core::fast_find_crlfcrlf(r_post), 4096);
+        sub.assert_true(p_post.ok && p_post.has_cl && p_post.parsed_cl == 5 && p_post.expect_100, "POST expect-100");
+
+        let r_bad_exp = "POST /u HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: bogus\r\n\r\n";
+        let p_bad_exp = server_internal::scan_h1_framing_probe(r_bad_exp, core::fast_find_crlfcrlf(r_bad_exp), 4096);
+        sub.assert_true(p_bad_exp.ok && p_bad_exp.expect_invalid, "invalid Expect flagged");
+
+        let r_upg = "GET /ws HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\n\r\n";
+        let p_upg = server_internal::scan_h1_framing_probe(r_upg, core::fast_find_crlfcrlf(r_upg), 4096);
+        sub.assert_true(p_upg.ok && p_upg.has_upgrade, "Upgrade detected");
+
+        let r_smug = "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let p_smug = server_internal::scan_h1_framing_probe(r_smug, core::fast_find_crlfcrlf(r_smug), 4096);
+        sub.assert_false(p_smug.ok, "CL+TE rejected");
+
+        let r_dup = "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nContent-Length: 5\r\n\r\n";
+        let p_dup = server_internal::scan_h1_framing_probe(r_dup, core::fast_find_crlfcrlf(r_dup), 4096);
+        sub.assert_false(p_dup.ok, "mismatched dup CL rejected");
+
+        let r_h10_te = "POST /x HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let p_h10_te = server_internal::scan_h1_framing_probe(r_h10_te, core::fast_find_crlfcrlf(r_h10_te), 4096);
+        sub.assert_false(p_h10_te.ok, "HTTP/1.0 TE rejected");
+
+        let r_bad_tchar = "GET / HTTP/1.1\r\nHost: a\r\nBad@Name: 1\r\n\r\n";
+        let p_bad_t = server_internal::scan_h1_framing_probe(r_bad_tchar, core::fast_find_crlfcrlf(r_bad_tchar), 4096);
+        sub.assert_false(p_bad_t.ok, "invalid tchar rejected");
+    };
+
+    t.run("ServerReqView fast hook, CRLF guard, HEAD suppression, and middleware bypass") { sub =>
+        var srv = server::new_http_server("127.0.0.1", 8080);
+        srv.pipeline.enable_rate_limiter = false;
+        srv.pipeline.enable_csrf_guard = false;
+        srv.pipeline.enable_cors = false;
+        server::add_get_route(srv, "/users/:id", 77);
+        server::add_get_route(srv, "/fallback", 78);
+
+        var st = FastViewTestStage { deny_path: true, .. };
+        var wire_out: u8[>..] = [];
+        let req_wire = "GET /users/42 HTTP/1.1\r\nHost: example.com\r\nX-Tag: fast-val\r\n\r\n";
+        let handled, consumed, ok, close_flag, _ = server::handle_wire_pipelined_stream_inner(
+            srv, "127.0.0.1", req_wire, 1700000000000000000, wire_out, st,
+        );
+        sub.assert_true(ok && handled == 1 && consumed == req_wire.len && !close_flag, "fast GET handled");
+        sub.assert_eq(st.fast_hits, 1, "fast hook invoked");
+        sub.assert_true(core::contains(wire_out[..], "X-Uid: 42\r\n"), "param extracted zero-copy");
+        sub.assert_false(core::contains(wire_out[..], "Injected:"), "CRLF injection rejected in set_reply_header");
+        sub.assert_true(core::contains(wire_out[..], "fast-val"), "raw header lookup worked");
+
+        wire_out.clear();
+        let head_wire = "HEAD /users/42 HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
+        let h_head, _, ok_head, cl_head, _ = server::handle_wire_pipelined_stream_inner(
+            srv, "127.0.0.1", head_wire, 1700000000000000000, wire_out, st,
+        );
+        sub.assert_true(ok_head && h_head == 1 && cl_head, "HEAD close handled");
+        sub.assert_true(core::contains(wire_out[..], "Content-Length: 6\r\n"), "HEAD kept Content-Length");
+        sub.assert_false(core::contains(wire_out[..], "dyn-ok"), "HEAD suppressed body");
+
+        wire_out.clear();
+        let fb_wire = "GET /fallback HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        let h_fb, _, ok_fb, _, _ = server::handle_wire_pipelined_stream_inner(
+            srv, "127.0.0.1", fb_wire, 1700000000000000000, wire_out, st,
+        );
+        sub.assert_true(ok_fb && h_fb == 1 && st.fallback_hits == 1, "fallback reached on_server_stage");
+        sub.assert_true(core::contains(wire_out[..], "slow-fallback"), "fallback body emitted");
+
+        srv.pipeline.enable_rate_limiter = true;
+        wire_out.clear();
+        let prev_fast = st.fast_hits;
+        let _, _, ok_mw, _, _ = server::handle_wire_pipelined_stream_inner(
+            srv, "127.0.0.1", req_wire, 1700000000000000000, wire_out, st,
+        );
+        sub.assert_true(ok_mw && st.fast_hits == prev_fast, "enabled middleware bypasses fast hook");
+    };
+
+    t.run("Lazy TopicTree, SpillSlabPool, HttpRouteCache, and tier_limiters parity") { sub =>
+        var srv = server::new_http_server("127.0.0.1", 8080);
+        var fds: i64[..512] = [];
+        sub.assert_eq(server::find_subscribers(srv, "news/a", fds), 0, "empty lazy topic tree");
+        sub.assert_true(server::subscribe(srv, 12, "news/+"), "lazy subscribe allocates tree");
+        sub.assert_eq(server::find_subscribers(srv, "news/a", fds), 1, "subscribed fd matched");
+        sub.assert_true(server::unsubscribe(srv, 12, "news/+"), "lazy unsubscribe");
+
+        sub.assert_eq(server_internal::count_active_spill_slabs(srv.pipeline.slab_pool), 0, "slabs start empty");
+        for _ in 16 {
+            let idx = server_internal::acquire_spill_slab(srv.pipeline.slab_pool);
+            sub.assert_ge(idx, 0, "acquire slab slot");
+        }
+        sub.assert_eq(server_internal::acquire_spill_slab(srv.pipeline.slab_pool), -1, "17th slab rejected");
+        sub.assert_eq(server_internal::count_active_spill_slabs(srv.pipeline.slab_pool), 16, "16 slabs active");
+        for i in 16 {
+            server_internal::release_spill_slab(srv.pipeline.slab_pool, i as i32);
+        }
+        sub.assert_eq(server_internal::count_active_spill_slabs(srv.pipeline.slab_pool), 0, "slabs released");
+
+        for i in 9 {
+            var key: u8[..16] = [];
+            key.append("/k");
+            core::format_u64_dec(i as u64, key);
+            sub.assert_true(server::cache_store(srv.pipeline.route_cache, (1000 + i) as u64, "ok", i as i32, "text/plain", key[..]), "cache store");
+        }
+        sub.assert_eq(server::cache_lookup(srv.pipeline.route_cache, 1010, 0, "/k0"), server::CacheLookup.Miss, "LRU victim evicted");
+        sub.assert_eq(server::cache_lookup(srv.pipeline.route_cache, 1010, 8, "/k8"), server::CacheLookup.HitFresh, "MRU entry retained");
+        sub.assert_true(server::configure_tier_limiter(srv.pipeline, 2, security::new_gcra_quota(5, wing::secs(1), 5)), "tier limiter slot 2");
+        sub.assert_eq(srv.pipeline.tier_limiters.len, 3, "tier_limiters length preserved");
+        let ws_comp .= server::shared_ws_compressor(srv);
+        sub.assert_true(ws_comp.reset_window && ws_comp.compress_buf.len == 0, "lazy ws compressor initialized");
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("cr-server-proxy Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Proxy CodeRabbit & #659 fixes", test_proxy_cr_fixes);
     lit::run_case(runner, "2. Server, H3, WS & #660 fixes", test_server_and_sni_fixes);
+    lit::run_case(runner, "3. wing_server optimization invariants", test_wing_opt_invariants);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

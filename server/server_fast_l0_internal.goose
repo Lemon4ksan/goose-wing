@@ -53,6 +53,7 @@ import .server_transport_internal;
 
 namespace core = wing_core;
 namespace http = wing_http;
+namespace net = wing_net;
 namespace rfc = wing_rfc;
 namespace server = wing_server;
 namespace server_internal = wing_server_internal;
@@ -411,6 +412,322 @@ inline fn has_fast_l0_get_prefix(stream: const u8[:]) -> bool {
     return sp2 >= 5 && sp2 <= 20;
 }
 
+inline fn try_fast_server_req_enabled<Stage>(server: const server::HttpServer&, stage: const Stage&) -> bool {
+    guard server::allows_fast_server_req(stage) else { return false; }
+    return !server.pipeline.enable_rate_limiter
+        && !server.pipeline.enable_csrf_guard
+        && !server.pipeline.enable_cors
+        && server.pipeline.edge_filter.rules.len == 0
+        && !server.pipeline.route_cache.is_valid
+        && !server.pipeline.wire_pipeline.has_custom_order
+        && server.pipeline.dpop_public_key.len == 0
+        && server.pipeline.sig_public_key.len == 0
+        && !server.pipeline.verify_request_digest;
+}
+
+// Finds the first header value matching `name` (ASCII case-insensitive) inside raw `Name: Val\r\n...\r\n\r\n` bytes.
+//
+// Example:
+//   raw_headers = "Host: a\r\nX-Foo: bar\r\n\r\n", name = "x-foo" -> "bar"
+fn find_raw_h1_header(raw_headers: const u8[:], name: const u8[:]) -> const u8[:] {
+    var cursor: i64 = 0;
+    for _ in raw_headers.len {
+        guard cursor >= 0 && cursor < raw_headers.len else { break; }
+        if cursor + 2 <= raw_headers.len && raw_headers[cursor] == '\r' && raw_headers[cursor + 1] == '\n' {
+            break;
+        }
+        let pair = scan_h1_header_pair(raw_headers[cursor..]);
+        guard pair.ok else { break; }
+        if pair.name.eq_ascii_fold(name) {
+            return pair.val;
+        }
+        cursor += pair.step;
+    }
+    return "";
+}
+
+fn split_target_path_query(target: const u8[:]) -> const u8[:], const u8[:] {
+    for b, i in target {
+        if b == '?' {
+            return target[..i], target[(i + 1)..];
+        }
+    }
+    return target, "";
+}
+
+// Parses a fast-path request line without allocating `http::Request`.
+//
+// Example:
+//   line = "GET /users/42?a=1 HTTP/1.1" -> method="GET", target="/users/42?a=1", is_http10=false, ok=true
+fn parse_fast_req_line_view(line: const u8[:]) -> const u8[:], const u8[:], bool, bool {
+    guard line.len >= 12 && line[0] != ' ' && line[0] != '\t' else { return "", "", false, false; }
+    let sp1 = swar_find_space(line, 0);
+    guard sp1 > 0 && sp1 <= 16 && sp1 + 1 < line.len else { return "", "", false, false; }
+    let method = line[..sp1];
+    guard http::is_valid_header_name(method) && method != "CONNECT" else { return "", "", false, false; }
+    let p_lo = sp1 + 1;
+    let sp2 = swar_find_space(line, p_lo);
+    guard sp2 > p_lo && sp2 < line.len && line.len - (sp2 + 1) == 8 else { return "", "", false, false; }
+    let target = line[p_lo..sp2];
+    guard target.len > 0 && target.len <= 2048 && target[0] == '/' &&
+        validate_request_target_chars(target) else { return "", "", false, false; }
+    let ver = core::read_le_u64(line, sp2 + 1);
+    guard ver == rfc::HTTP_VERSION_1_1_U64 || ver == rfc::HTTP_VERSION_1_0_U64 else {
+        return "", "", false, false;
+    }
+    return method, target, ver == rfc::HTTP_VERSION_1_0_U64, true;
+}
+
+inline fn eval_fast_dyn_known_header(
+    server:    server::HttpServer&,
+    known_id:  http::KnownHeaderId,
+    val:       const u8[:],
+    tracker:   http::HeaderPresenceTracker&,
+    hdr_idx:   i16,
+    is_host:   bool&,
+    out_close: bool&,
+) -> bool {
+    guard http::track_known_header_presence(tracker, known_id, val, hdr_idx) else { return false; }
+    if known_id == http::KnownHeaderId.Host {
+        guard validate_fast_host_slice(server.pipeline, val, server.enable_header_memoization) else {
+            return false;
+        }
+        is_host = true;
+        return true;
+    }
+    if known_id == http::KnownHeaderId.Connection {
+        if val.len == 10 && val.eq_ascii_fold("keep-alive") { return true; }
+        if val.contains_fold("close") { out_close = true; return true; }
+        return !val.contains_fold("upgrade");
+    }
+    return known_id != http::KnownHeaderId.TransferEncoding
+        && known_id != http::KnownHeaderId.Upgrade
+        && known_id != http::KnownHeaderId.Expect
+        && known_id != http::KnownHeaderId.SecWebSocketKey;
+}
+
+// Scans HTTP/1.x headers for `ServerReqView` enforcing RFC 9112 Host, CL/TE smuggling, Upgrade, and Expect checks.
+//
+// Example:
+//   rest = "Host: a\r\nContent-Length: 2\r\n\r\n" -> ok=true, host="a", cl=2, close=false
+fn scan_fast_dyn_headers(
+    server:    server::HttpServer&,
+    rest:      const u8[:],
+    is_http10: bool,
+    out_cl:    i64&,
+    out_close: bool&,
+) -> const u8[:], bool {
+    var cursor:  i64 = 0;
+    var hdr_idx: i16 = 0;
+    var tracker = http::HeaderPresenceTracker { .. };
+    var saw_conn_keep = false;
+    var host_slice = rest[0..0];
+    out_close = false;
+    for _ in rest.len {
+        guard cursor >= 0 && cursor < rest.len else { return "", false; }
+        if cursor + 2 <= rest.len && rest[cursor] == '\r' && rest[cursor + 1] == '\n' {
+            guard verify_headers_terminator_consumed(cursor, rest.len) else { return "", false; }
+            let has_host = (tracker.mask & http::HDR_PRESENCE_HOST) != 0;
+            guard (is_http10 || has_host) && !has_smuggling_conflict(tracker.mask) else { return "", false; }
+            let has_cl = (tracker.mask & http::HDR_PRESENCE_CONTENT_LENGTH) != 0;
+            out_cl = if has_cl { tracker.parsed_cl } else { 0 };
+            if is_http10 && !saw_conn_keep { out_close = true; }
+            return host_slice, true;
+        }
+        let pair = scan_h1_header_pair(rest[cursor..]);
+        guard pair.ok && pair.name.len <= 256 && pair.val.len <= 4096 else { return "", false; }
+        let known_id = http::identify_known_header(pair.name);
+        if known_id == http::KnownHeaderId.Connection && pair.val.contains_fold("keep-alive") {
+            saw_conn_keep = true;
+        }
+        var is_host = false;
+        guard eval_fast_dyn_known_header(
+            server, known_id, pair.val, tracker, hdr_idx, is_host, out_close,
+        ) else { return "", false; }
+        if is_host { host_slice = pair.val; }
+        if hdr_idx < 32767 { hdr_idx += 1; }
+        cursor += pair.step;
+    }
+    return "", false;
+}
+
+inline fn try_append_fast_reply_wire<B>(
+    server:      server::HttpServer&,
+    reply:       const server::ServerReply&,
+    method:      const u8[:],
+    wants_close: bool,
+    now_sec:     i64,
+    wire_out:    B&,
+) -> bool {
+    let saved_len = wire_out.len;
+    var committed = false;
+    defer if !committed { wire_buf_rollback(wire_out, saved_len); };
+    let policy = resolve_server_header_policy(server);
+    update_server_cached_date(server.cached_date, now_sec);
+    let ct_bit: u16 = if reply.content_type.len > 0 { http::RES_PRESENCE_CONTENT_TYPE } else { 0 };
+    let mask:   u16 = http::RES_PRESENCE_CONNECTION | ct_bit;
+    guard try_serialize_http1_status_and_meta(
+        reply.status_code, server.server_name[..], server.cached_date, mask, policy, wire_out,
+    ) else { return false; }
+    let is_empty = rfc::is_empty_body_status(reply.status_code);
+    if !is_empty && !try_serialize_content_length_header(reply.body.len, wire_out) {
+        return false;
+    }
+    if reply.content_type.len > 0 {
+        guard wire_buf_try_append(wire_out, "Content-Type: ") &&
+            wire_buf_try_append(wire_out, reply.content_type) &&
+            wire_buf_try_append(wire_out, "\r\n") else { return false; }
+    }
+    if reply.extra_headers.len > 0 && !wire_buf_try_append(wire_out, reply.extra_headers[..]) {
+        return false;
+    }
+    let conn_line = if wants_close { "Connection: close\r\n\r\n" } else { rfc::HTTP1_CONN_KEEP_ALIVE };
+    guard wire_buf_try_append(wire_out, conn_line) else { return false; }
+    if method != "HEAD" && !is_empty && reply.body.len > 0 && !wire_buf_try_append(wire_out, reply.body) {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+fn match_fast_req_route(
+    router: const server::RadixRouter&,
+    method: const u8[:],
+    path:   const u8[:],
+    params: http::ZeroAllocParams&,
+) -> i32, bool {
+    let m_id = find_router_method_tree_index(router, method);
+    if m_id >= 0 && m_id < 8 && path.len <= 16 {
+        let l0_slot = match_l0(path, m_id as u8, router.l0_table);
+        if l0_slot >= 0 && l0_slot < router.l0_table.handler_id.len {
+            return router.l0_table.handler_id[l0_slot as i64], true;
+        }
+    }
+    let mr = server::match_route(router, method, path, params);
+    var out_id: i32 = -1;
+    var found = false;
+    match mr {
+        Found f => {
+            out_id = f.handler_id;
+            found = true;
+        },
+        _ => {},
+    };
+    return out_id, found;
+}
+
+fn try_fast_server_req_turn<Stage, B>(
+    server:       server::HttpServer&,
+    stream:       const u8[:],
+    hdr_end:      i64,
+    now_sec:      i64,
+    wire_out:     B&,
+    stage:        Stage&,
+    out_consumed: i64&,
+    out_close:    bool&,
+) -> bool {
+    let hdr_limit = if server.max_header_bytes > 0 { server.max_header_bytes } else { 16384 };
+    guard hdr_end >= 12 && hdr_end <= stream.len - 4 && hdr_end + 4 <= hdr_limit else { return false; }
+    let head_end = hdr_end + 4;
+    let header_bytes = stream[..head_end];
+    let line_end = core::find_crlf(header_bytes);
+    let hdr_off = line_end + 2;
+    guard line_end > 0 && line_end <= header_bytes.len &&
+        hdr_off >= 2 && hdr_off <= header_bytes.len else {
+        return false;
+    }
+    let method, target, is_http10, ok_line = parse_fast_req_line_view(header_bytes[..line_end]);
+    guard ok_line && (server.allow_trace || method != "TRACE") else { return false; }
+    var cl_len: i64 = 0;
+    var hdr_close = false;
+    let host, ok_hdrs = scan_fast_dyn_headers(server, header_bytes[hdr_off..], is_http10, cl_len, hdr_close);
+    guard ok_hdrs else {
+        return false;
+    }
+    let body_cap = if server.max_body_bytes >= 0 { server.max_body_bytes } else { server::MAX_SERVER_BODY_LIMIT };
+    let total_end = core::add_sat_i64(head_end, cl_len);
+    guard cl_len >= 0 && cl_len <= body_cap && total_end >= head_end && total_end <= stream.len else {
+        return false;
+    }
+    let path, raw_query = split_target_path_query(target);
+    var view = server::ServerReqView {
+        method:      method,
+        target:      target,
+        path:        path,
+        raw_query:   raw_query,
+        raw_headers: header_bytes[hdr_off..],
+        host:        host,
+        body:        stream[head_end..total_end],
+        is_http10:   is_http10,
+        wants_close: hdr_close,
+        now_sec:     now_sec,
+        ..
+    };
+    let handler_id, matched = match_fast_req_route(server.pipeline.router, method, path, view.params);
+    if matched { view.handler_id = handler_id; }
+    var reply = server::ServerReply { close: hdr_close, .. };
+    guard server::on_server_fast_request(stage, view, reply) else { return false; }
+    if server.allow_shutdown_route && path == "/shutdown" && reply.status_code == rfc::STATUS_OK {
+        server.is_running = false;
+    }
+    let stop_now = !server.is_running || (server.honor_shutdown_flag && net::shutdown_requested());
+    if stop_now { server.is_running = false; }
+    let wants_close = hdr_close || reply.close || stop_now;
+    guard try_append_fast_reply_wire(server, reply, method, wants_close, now_sec, wire_out) else {
+        return false;
+    }
+    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    out_consumed = total_end;
+    out_close = wants_close;
+    return true;
+}
+
+// Runs the zero-copy `ServerReqView`/`ServerReply` fast loop over `stream_in`.
+//
+// Example:
+//   stream_in = "GET /dyn HTTP/1.1\r\nHost: a\r\n\r\n" -> done=true, total_handled=1
+fn drain_fast_server_req_stream<Stage, B>(
+    server:           server::HttpServer&,
+    stream_in:        const u8[:],
+    now_ns:           u64,
+    wire_out:         B&,
+    stage:            Stage&,
+    total_handled:    i64&,
+    total_consumed:   i64&,
+    conn_wants_close: bool&,
+    first_hdr_end:    i64 = -1,
+) -> const u8[:], bool {
+    var stream = stream_in;
+    var hint_hdr = first_hdr_end;
+    let now_sec = nanos_to_http_date_sec(now_ns);
+    while stream.len > 0 {
+        guard wire_buf_pipeline_can_continue(wire_out, total_handled) else { return stream, true; }
+        var crlf_skip: i64 = 0;
+        stream = strip_pipelined_crlf(stream, crlf_skip);
+        total_consumed += crlf_skip;
+        if crlf_skip > 0 { hint_hdr = -1; }
+        if stream.len == 0 { return stream, true; }
+        let hdr_end = if hint_hdr >= 0 { hint_hdr } else { core::fast_find_crlfcrlf(stream) };
+        hint_hdr = -1;
+        if hdr_end < 0 { return stream, is_incomplete_l0_prefix(server, stream); }
+        var step: i64 = 0;
+        var close = false;
+        guard try_fast_server_req_turn(server, stream, hdr_end, now_sec, wire_out, stage, step, close) else {
+            return stream, false;
+        }
+        let st = step;
+        guard st > 0 && st <= stream.len else { return stream, false; }
+        total_handled += 1;
+        total_consumed += st;
+        stream = stream[st..];
+        if close {
+            conn_wants_close = true;
+            return stream, true;
+        }
+    }
+    return stream, true;
+}
+
 fn drain_fast_l0_static_stream<B>(
     server:           server::HttpServer&,
     stream_in:        const u8[:],
@@ -419,23 +736,34 @@ fn drain_fast_l0_static_stream<B>(
     total_handled:    i64&,
     total_consumed:   i64&,
     conn_wants_close: bool&,
+    first_hdr_end:    i64 = -1,
 ) -> const u8[:], bool {
     var stream = stream_in;
+    var hint_hdr = first_hdr_end;
     let now_sec = nanos_to_http_date_sec(now_ns);
     while stream.len > 0 {
         guard wire_buf_pipeline_can_continue(wire_out, total_handled) else {
             return stream, true;
         }
-        stream = strip_pipelined_crlf(stream, total_consumed);
+        var crlf_skip: i64 = 0;
+        stream = strip_pipelined_crlf(stream, crlf_skip);
+        total_consumed += crlf_skip;
+        if crlf_skip > 0 { hint_hdr = -1; }
         if stream.len == 0 {
             return stream, true;
         }
         guard has_fast_l0_get_prefix(stream) else {
             return stream, false;
         }
-        let _pf = server_prof::lit_prof_enter("http1.framing");
-        let hdr_end = core::fast_find_crlfcrlf(stream);
-        server_prof::lit_prof_leave(_pf);
+        let hdr_end = if hint_hdr >= 0 {
+            hint_hdr
+        } else {
+            let _pf = server_prof::lit_prof_enter("http1.framing");
+            let found = core::fast_find_crlfcrlf(stream);
+            server_prof::lit_prof_leave(_pf);
+            found
+        };
+        hint_hdr = -1;
         if hdr_end < 0 {
             return stream, is_incomplete_l0_prefix(server, stream);
         }
@@ -759,9 +1087,10 @@ fn finish_single_pipeline_turn<Stage, B>(
         conn_wants_close = true;
         return total_handled > 0;
     }
-    let ok_ser = try_serialize_http1_response(
+    let ok_ser = try_serialize_http1_response_with_date(
         res,
         server.server_name[..],
+        server.cached_date,
         wire_out,
         nanos_to_http_date_sec(now_ns),
         resolve_server_header_policy(server),

@@ -531,6 +531,37 @@ fn match_route(
     return res;
 }
 
+// Matches an already-canonicalized path against `router` without allocating a 2 KiB stack scratch buffer.
+fn match_route_canonical(
+    router:     const RadixRouter&,
+    method:     const u8[:],
+    canon_path: const u8[:],
+    params:     http::ZeroAllocParams&,
+) -> RouteMatchResult {
+    guard router.trees.len > 0 else { return RouteMatchResult.NotFound; }
+    let clean_path = server_internal::strip_query_and_fragment(canon_path);
+    let target_tree_idx = server_internal::find_router_method_tree_index(router, method);
+    if method == "OPTIONS" && clean_path == "*" {
+        var allow_buf: u8[..64] = [];
+        if !server_internal::build_allow_header(router, target_tree_idx, method, "*", allow_buf) {
+            let _ = allow_buf.try_set("OPTIONS");
+        }
+        return RouteMatchResult.OptionsStar { allow_header: allow_buf };
+    }
+    if target_tree_idx >= 0 && clean_path != "*" && target_tree_idx < router.trees.len {
+        let res = match_path_resolved(router.trees[target_tree_idx].tree, clean_path, params);
+        if is_match_found(res) { return res; }
+    }
+    if method == "HEAD" && clean_path != "*" && router.trees.len > 0 {
+        let mt0 .= router.trees[0];
+        if mt0.method[..] == "GET" {
+            let res_get = match_path_resolved(mt0.tree, clean_path, params);
+            if is_match_found(res_get) { return res_get; }
+        }
+    }
+    return server_internal::resolve_method_not_allowed_or_not_found(router, target_tree_idx, method, clean_path);
+}
+
 const ROUTE_ENTRY_CONN: u32 = 1 << 0;
 
 const ROUTE_ENTRY_PARAMS: u32 = 1 << 1;

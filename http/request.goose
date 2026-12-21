@@ -65,7 +65,33 @@ struct Request {
 
 fn reset_request(req: Request&) {
     clear_request_body_buffers(req);
-    req = Request { .. };
+    let _ = req.method.try_set("GET");
+    req.url.clear();
+    req.timeout = 0;
+    req.headers.reset_for_keep_alive();
+    req.presence_mask = 0;
+    if req.trailers.entries.len > 0 || req.trailers.raw_buf.len > 0 {
+        req.trailers.reset_for_keep_alive();
+    }
+    req.query_params.clear();
+    req.rewindable = true;
+    req.body_consumed = false;
+    req.cors_mode = false;
+    req.tainted_origin = false;
+    req.is_main_frame = true;
+    req.is_reload = false;
+    if req.has_initiator {
+        req.initiator = core::Origin { .. };
+        req.has_initiator = false;
+    }
+    if req.has_site_for_cookies {
+        req.site_for_cookies = SiteForCookies { .. };
+        req.has_site_for_cookies = false;
+    }
+    req.first_party_policy = rfc::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT;
+    req.is_http10 = false;
+    req.body_prechunked = false;
+    req.disallow_early_data = false;
 }
 
 fn new_request(method: const u8[:], url: const u8[:]) -> Request {

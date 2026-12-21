@@ -50,6 +50,38 @@ struct WsRouteEntry {
     in_use:   bool                 = false,
 }
 
+// Thread-local lazy pools keep `HttpServer` compact on stacks without cutting pub/sub or WS deflate features.
+var g_server_topic_trees:    realtime::TopicTree[>..]          = [];
+var g_server_ws_compressors: realtime::SharedWsCompressor[>..] = [];
+
+inline fn ensure_server_topic_tree_slot(server: HttpServer&) -> i64 {
+    if server.topic_tree_slot >= 0 && server.topic_tree_slot < g_server_topic_trees.len {
+        return server.topic_tree_slot;
+    }
+    let idx = g_server_topic_trees.len;
+    g_server_topic_trees.push(realtime::TopicTree { .. });
+    server.topic_tree_slot = idx;
+    return idx;
+}
+
+inline fn server_topic_tree_slot(server: const HttpServer&) -> i64 {
+    guard server.topic_tree_slot >= 0 && server.topic_tree_slot < g_server_topic_trees.len else {
+        return -1;
+    }
+    return server.topic_tree_slot;
+}
+
+// Lazily allocates and returns the server's shared WebSocket permessage-deflate compressor.
+fn shared_ws_compressor(server: HttpServer&) -> realtime::SharedWsCompressor& {
+    var idx = server.ws_comp_slot;
+    if idx < 0 || idx >= g_server_ws_compressors.len {
+        idx = g_server_ws_compressors.len;
+        g_server_ws_compressors.push(realtime::SharedWsCompressor { .. });
+        server.ws_comp_slot = idx;
+    }
+    return g_server_ws_compressors[idx];
+}
+
 struct HttpServer {
     pipeline:                     ServerPipelineConfig             = ServerPipelineConfig { .. },
     host:                         u8[..256]                        = "127.0.0.1",
@@ -61,10 +93,10 @@ struct HttpServer {
     accept_proxy_protocol:        bool                             = false,
     trust_proxy_headers:          bool                             = false,
     proxy_protocol_trusted_cidrs: u8[..64][..8]                    = [],
-    topic_tree:                   realtime::TopicTree              = realtime::TopicTree { .. },
+    topic_tree_slot:              i64                              = -1,
     ws_routes:                    WsRouteEntry[..16]               = [WsRouteEntry { .. }; 16],
     ws_route_count:               i32                              = 0,
-    shared_compressor:            realtime::SharedWsCompressor     = realtime::SharedWsCompressor { .. },
+    ws_comp_slot:                 i64                              = -1,
     sni_registry:                 SniRegistry                      = SniRegistry { .. },
     cached_date:                  CachedHttpDate                   = CachedHttpDate { .. },
     fast_l0_last_headers:         u8[..256]                        = [],
@@ -167,6 +199,8 @@ fn init_http_server_inplace(
     server.timer = server_internal::new_connection_timer(30000000000, 1000000000);
     server.is_running = true;
     server.requests_processed = 0;
+    server.topic_tree_slot = -1;
+    server.ws_comp_slot = -1;
     set_bounded_slice(server.host, host_str);
 }
 
@@ -262,31 +296,48 @@ fn find_ws_route(server: const HttpServer&, path: const u8[:]) -> i32 {
 }
 
 fn publish(server: HttpServer&, topic: const u8[:], message: const u8[:], opcode: u8 = rfc::WS_OPCODE_TEXT) -> i64 {
-    return server.topic_tree.publish(topic, message, opcode);
+    let idx = server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else { return 0; }
+    return g_server_topic_trees[idx].publish(topic, message, opcode);
 }
 
 fn publish_text(server: HttpServer&, topic: const u8[:], text: const u8[:]) -> i64 {
-    return server.topic_tree.publish_text(topic, text);
+    let idx = server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else { return 0; }
+    return g_server_topic_trees[idx].publish_text(topic, text);
 }
 
 fn publish_binary(server: HttpServer&, topic: const u8[:], data: const u8[:]) -> i64 {
-    return server.topic_tree.publish_binary(topic, data);
+    let idx = server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else { return 0; }
+    return g_server_topic_trees[idx].publish_binary(topic, data);
 }
 
 fn subscribe(server: HttpServer&, sock_fd: i64, topic_pattern: const u8[:]) -> bool {
-    return server.topic_tree.subscribe(sock_fd, topic_pattern);
+    let idx = ensure_server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else { return false; }
+    return g_server_topic_trees[idx].subscribe(sock_fd, topic_pattern);
 }
 
 fn unsubscribe(server: HttpServer&, sock_fd: i64, topic_pattern: const u8[:]) -> bool {
-    return server.topic_tree.unsubscribe(sock_fd, topic_pattern);
+    let idx = server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else { return false; }
+    return g_server_topic_trees[idx].unsubscribe(sock_fd, topic_pattern);
 }
 
 fn unsubscribe_all(server: HttpServer&, sock_fd: i64) -> i32 {
-    return server.topic_tree.unsubscribe_all(sock_fd);
+    let idx = server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else { return 0; }
+    return g_server_topic_trees[idx].unsubscribe_all(sock_fd);
 }
 
 fn find_subscribers(server: const HttpServer&, topic: const u8[:], out_fds: i64[..512]&) -> i64 {
-    return server.topic_tree.find_subscribers(topic, out_fds);
+    let idx = server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else {
+        out_fds.clear();
+        return 0;
+    }
+    return g_server_topic_trees[idx].find_subscribers(topic, out_fds);
 }
 
 fn subscribe_ex(
@@ -296,7 +347,13 @@ fn subscribe_ex(
     out_old:       i32&,
     out_new:       i32&,
 ) -> bool {
-    let old_cnt, new_cnt, ok = server.topic_tree.subscribe_ex(sock_fd, topic_pattern);
+    let idx = ensure_server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else {
+        out_old = 0;
+        out_new = 0;
+        return false;
+    }
+    let old_cnt, new_cnt, ok = g_server_topic_trees[idx].subscribe_ex(sock_fd, topic_pattern);
     out_old = old_cnt;
     out_new = new_cnt;
     return ok;
@@ -309,7 +366,13 @@ fn unsubscribe_ex(
     out_old:       i32&,
     out_new:       i32&,
 ) -> bool {
-    let old_cnt, new_cnt, ok = server.topic_tree.unsubscribe_ex(sock_fd, topic_pattern);
+    let idx = server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else {
+        out_old = 0;
+        out_new = 0;
+        return false;
+    }
+    let old_cnt, new_cnt, ok = g_server_topic_trees[idx].unsubscribe_ex(sock_fd, topic_pattern);
     out_old = old_cnt;
     out_new = new_cnt;
     return ok;
@@ -320,7 +383,9 @@ fn subscribe_with_hook<HookFn: fn(const u8[:], i32, i32, i64)>(
     sock_fd:       i64,
     topic_pattern: const u8[:],
 ) -> bool {
-    return realtime::subscribe_with_hook<HookFn>(server.topic_tree, sock_fd, topic_pattern);
+    let idx = ensure_server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else { return false; }
+    return realtime::subscribe_with_hook<HookFn>(g_server_topic_trees[idx], sock_fd, topic_pattern);
 }
 
 fn unsubscribe_with_hook<HookFn: fn(const u8[:], i32, i32, i64)>(
@@ -328,23 +393,36 @@ fn unsubscribe_with_hook<HookFn: fn(const u8[:], i32, i32, i64)>(
     sock_fd:       i64,
     topic_pattern: const u8[:],
 ) -> bool {
-    return realtime::unsubscribe_with_hook<HookFn>(server.topic_tree, sock_fd, topic_pattern);
+    let idx = server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else { return false; }
+    return realtime::unsubscribe_with_hook<HookFn>(g_server_topic_trees[idx], sock_fd, topic_pattern);
 }
 
 fn unsubscribe_all_with_hook<HookFn: fn(const u8[:], i32, i32, i64)>(server: HttpServer&, sock_fd: i64) -> i32 {
-    return realtime::unsubscribe_all_with_hook<HookFn>(server.topic_tree, sock_fd);
+    let idx = server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else { return 0; }
+    return realtime::unsubscribe_all_with_hook<HookFn>(g_server_topic_trees[idx], sock_fd);
 }
 
 fn get_socket_topic_count(server: const HttpServer&, sock_fd: i64) -> i32 {
-    return server.topic_tree.socket_subscription_count(sock_fd);
+    let idx = server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else { return 0; }
+    return g_server_topic_trees[idx].socket_subscription_count(sock_fd);
 }
 
 fn get_socket_topics(server: const HttpServer&, sock_fd: i64, out_topics: u8[..64][..32]&) -> i32 {
-    return server.topic_tree.get_socket_topics(sock_fd, out_topics);
+    let idx = server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else {
+        out_topics.clear();
+        return 0;
+    }
+    return g_server_topic_trees[idx].get_socket_topics(sock_fd, out_topics);
 }
 
 fn iterate_socket_topics<IterFn: fn(const u8[:])>(server: const HttpServer&, sock_fd: i64) -> i32 {
-    return realtime::iterate_socket_topics<IterFn>(server.topic_tree, sock_fd);
+    let idx = server_topic_tree_slot(server);
+    guard idx >= 0 && idx < g_server_topic_trees.len else { return 0; }
+    return realtime::iterate_socket_topics<IterFn>(g_server_topic_trees[idx], sock_fd);
 }
 
 // Asynchronous WebSocket Upgrade helpers (uWebSockets res->onAborted & res->upgrade pattern)
@@ -571,6 +649,63 @@ inline fn prepare_turn_request_and_response<Stage, B>(
     return true;
 }
 
+fn handle_wire_pipelined_stream_reused<Stage, B>(
+    server:           HttpServer&,
+    client_ip:        const u8[:],
+    raw_in:           const u8[:],
+    now_ns:           u64,
+    req:              http::Request&,
+    res:              http::Response&,
+    wire_out:         B&,
+    stage:            Stage&,
+    tls_sni:          const u8[:]                          = "",
+    already_sent_100: bool                                 = false,
+    transport:        server_internal::H1TransportSecurity = server_internal::H1TransportSecurity.Plaintext,
+    first_hdr_end:    i64                                  = -1,
+    skip_fast_l0:     bool                                 = false,
+) -> i64, i64, bool, bool, server_internal::H1WsUpgradeHandoff {
+    let wire_in_len = raw_in.len;
+    var total_handled:    i64  = 0;
+    var total_consumed:   i64  = 0;
+    var conn_wants_close: bool = false;
+    var ws_handoff = server_internal::H1WsUpgradeHandoff { .. };
+
+    if !skip_fast_l0 && tls_sni.len == 0 && transport == server_internal::H1TransportSecurity.Plaintext &&
+        server_internal::can_try_fast_l0_static(server, stage) {
+        let _, fast_done = server_internal::drain_fast_l0_static_stream(
+            server, raw_in, now_ns, wire_out, total_handled, total_consumed, conn_wants_close, first_hdr_end,
+        );
+        if fast_done {
+            return total_handled, total_consumed, true, conn_wants_close, ws_handoff;
+        }
+    }
+    if tls_sni.len == 0 && !already_sent_100 &&
+        transport == server_internal::H1TransportSecurity.Plaintext &&
+        server_internal::try_fast_server_req_enabled(server, stage) {
+        let eff_hdr_hint = if total_consumed == 0 { first_hdr_end } else { -1 };
+        let dyn_off = min(max(total_consumed, 0), raw_in.len);
+        let _, fast_dyn_done = server_internal::drain_fast_server_req_stream(
+            server, raw_in[dyn_off..], now_ns, wire_out, stage,
+            total_handled, total_consumed, conn_wants_close, eff_hdr_hint,
+        );
+        if fast_dyn_done {
+            return total_handled, total_consumed, true, conn_wants_close, ws_handoff;
+        }
+    }
+
+    let rem_off = min(max(total_consumed, 0), raw_in.len);
+    let saved_consumed = total_consumed;
+    http::reset_request(req);
+    http::reset_response(res);
+    let ok_turn = prepare_turn_request_and_response(
+        server, client_ip, raw_in, rem_off, wire_in_len, saved_consumed, now_ns,
+        req, res, wire_out,
+        total_handled, total_consumed, conn_wants_close, stage, ws_handoff,
+        tls_sni, already_sent_100, transport,
+    );
+    return total_handled, total_consumed, ok_turn, conn_wants_close, ws_handoff;
+}
+
 fn handle_wire_pipelined_stream_inner<Stage, B>(
     server:           HttpServer&,
     client_ip:        const u8[:],
@@ -581,6 +716,7 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
     tls_sni:          const u8[:]                          = "",
     already_sent_100: bool                                 = false,
     transport:        server_internal::H1TransportSecurity = server_internal::H1TransportSecurity.Plaintext,
+    first_hdr_end:    i64                                  = -1,
 ) -> i64, i64, bool, bool, server_internal::H1WsUpgradeHandoff {
     let wire_in_len = raw_in.len;
     var total_handled:    i64  = 0;
@@ -591,9 +727,22 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
     if tls_sni.len == 0 && transport == server_internal::H1TransportSecurity.Plaintext &&
         server_internal::can_try_fast_l0_static(server, stage) {
         let _, fast_done = server_internal::drain_fast_l0_static_stream(
-            server, raw_in, now_ns, wire_out, total_handled, total_consumed, conn_wants_close,
+            server, raw_in, now_ns, wire_out, total_handled, total_consumed, conn_wants_close, first_hdr_end,
         );
         if fast_done {
+            return total_handled, total_consumed, true, conn_wants_close, ws_handoff;
+        }
+    }
+    if tls_sni.len == 0 && !already_sent_100 &&
+        transport == server_internal::H1TransportSecurity.Plaintext &&
+        server_internal::try_fast_server_req_enabled(server, stage) {
+        let eff_hdr_hint = if total_consumed == 0 { first_hdr_end } else { -1 };
+        let dyn_off = min(max(total_consumed, 0), raw_in.len);
+        let _, fast_dyn_done = server_internal::drain_fast_server_req_stream(
+            server, raw_in[dyn_off..], now_ns, wire_out, stage,
+            total_handled, total_consumed, conn_wants_close, eff_hdr_hint,
+        );
+        if fast_dyn_done {
             return total_handled, total_consumed, true, conn_wants_close, ws_handoff;
         }
     }
@@ -972,20 +1121,15 @@ fn is_chunked_body_ready(chunk_slice: const u8[:]) -> bool {
 // Returns true immediately on header parse errors or smuggling conflicts so the main parser emits 400 Bad Request.
 fn is_http1_request_ready(in_buf: const u8[:], hdr_end: i64) -> bool {
     let body_start = core::add_sat_i64(hdr_end, 4);
-    var tracker = http::HeaderPresenceTracker { .. };
-    var parsed_start: i64 = 0;
-    var probe_req = http::Request { .. };
     let probe_hdr_limit = max(body_start, 16384);
-    guard server_internal::parse_http1_request_headers(in_buf, probe_req, tracker, parsed_start, probe_hdr_limit) else {
-        return true;
-    }
-    let has_te = (tracker.mask & http::HDR_PRESENCE_TRANSFER_ENCODING) != 0;
-    let has_cl = (tracker.mask & http::HDR_PRESENCE_CONTENT_LENGTH) != 0;
-    if has_te && has_cl { return true; }
-    if has_cl { return in_buf.len >= core::add_sat_i64(body_start, tracker.parsed_cl); }
-    guard has_te else { return true; }
-    guard body_start >= 0 && body_start <= in_buf.len else { return false; }
-    return is_chunked_body_ready(in_buf[body_start..]);
+    let probe = server_internal::scan_h1_framing_probe(in_buf, hdr_end, probe_hdr_limit);
+    guard probe.ok else { return true; }
+    if probe.has_te && probe.has_cl { return true; }
+    if probe.has_cl { return in_buf.len >= core::add_sat_i64(probe.body_start, probe.parsed_cl); }
+    guard probe.has_te else { return true; }
+    let bs = probe.body_start;
+    guard bs >= 0 && bs <= in_buf.len else { return false; }
+    return is_chunked_body_ready(in_buf[bs..]);
 }
 
 // Appends `recvd` bytes from `chunk` into `in_buf` if valid and within 16 MB wire limit.
