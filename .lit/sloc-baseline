@@ -1,9 +1,13 @@
 # goose-sloc baseline v1 bce_measured=0
 <<<<<<< HEAD
+<<<<<<< HEAD
 TOTAL 465 235065 163654 1976556 18146 -1 0
 =======
 TOTAL 465 236132 164413 1985369 18191 -1 1
 >>>>>>> 569da58c (fix(server): address verifier findings on lazy pools, ServerReply, and H1 probe)
+=======
+TOTAL 465 236131 164412 1985364 18191 -1 1
+>>>>>>> e2b47ee0 (fix(server): materialize all tier limiters after cross-thread copy)
 DIR . 8 505 510 2687 48 0
 DIR auth 24 8259 6511 68209 779 0
 DIR cli 6 2974 2319 23879 124 0
@@ -24,10 +28,14 @@ DIR realtime 10 6172 4425 48240 605 0
 DIR rfc 11 2576 1533 25583 426 0
 DIR security 14 5615 4161 46001 466 0
 <<<<<<< HEAD
+<<<<<<< HEAD
 DIR server 37 26044 16693 204284 1291 0
 =======
 DIR server 37 27126 17456 213149 1334 1
 >>>>>>> 569da58c (fix(server): address verifier findings on lazy pools, ServerReply, and H1 probe)
+=======
+DIR server 37 27125 17455 213144 1334 1
+>>>>>>> e2b47ee0 (fix(server): materialize all tier limiters after cross-thread copy)
 DIR tls 51 27463 20749 226836 2058 0
 DIR wire 11 4084 2751 30758 523 0
 FILE core.goose 13 13 61 3 100 -1 0
@@ -322,7 +330,7 @@ FILE server/packed_router.goose 446 236 3084 17 53 -1 0
 FILE server/pipeline.goose 883 501 6670 72 57 -1 0
 FILE server/pipeline_egress_internal.goose 592 375 4827 20 63 -1 0
 FILE server/pipeline_ingress_internal.goose 615 451 4798 42 73 -1 0
-FILE server/pipeline_internal.goose 662 360 4728 21 54 -1 0
+FILE server/pipeline_internal.goose 661 359 4723 21 54 -1 0
 FILE server/pool.goose 390 306 3184 30 78 -1 1
 >>>>>>> 569da58c (fix(server): address verifier findings on lazy pools, ServerReply, and H1 probe)
 FILE server/prof_hooks.goose 5 5 44 3 100 -1 0
@@ -521,6 +529,7 @@ FILE net/driver/smartnic.goose 178 79 1169 9 44 -1 0
 FILE net/driver/types.goose 88 39 477 14 44 -1 0
 FILE net/driver/uring.goose 424 310 3272 53 73 -1 0
 <<<<<<< HEAD
+<<<<<<< HEAD
 SCOPE L0_Plaintext_GET bench 45624 31522 14762 3 673501488
 SCOPE L0_Plaintext_GET_Memoized bench 42821 29871 10917 3 467476857
 SCOPE L0_Plaintext_GET::http1.framing stage 22539 17000 1234 1 27813126
@@ -582,18 +591,22 @@ SCOPE HTTP_Sig_Ed25519_Sign_Verify bench 1142 842 11091969 97128 12667028598
 =======
 SCOPE L0_Plaintext_GET bench 56784 39727 14762 3 838245408
 SCOPE L0_Plaintext_GET_Memoized bench 54208 38194 10917 2 591788736
+=======
+SCOPE L0_Plaintext_GET bench 56783 39726 14762 3 838230646
+SCOPE L0_Plaintext_GET_Memoized bench 54207 38193 10917 2 591777819
+>>>>>>> e2b47ee0 (fix(server): materialize all tier limiters after cross-thread copy)
 SCOPE L0_Plaintext_GET::http1.framing stage 27082 20738 1234 0 33419188
-SCOPE L0_Plaintext_GET::http1.l0_turn stage 50124 35443 8081 2 405052044
-SCOPE Dynamic_Route_JSON_Serialize bench 51956 36978 153700 30 7985637200
+SCOPE L0_Plaintext_GET::http1.l0_turn stage 50123 35442 8081 2 405043963
+SCOPE Dynamic_Route_JSON_Serialize bench 51955 36977 153700 30 7985483500
 SCOPE Dynamic_Route_JSON_Serialize::http1.req_line stage 1039 808 851 8 884189
 SCOPE Dynamic_Route_JSON_Serialize::http1.headers stage 5929 4229 24838 42 147264502
 SCOPE Dynamic_Route_JSON_Serialize::http1.host_val stage 833 611 969 12 807177
-SCOPE Full_Pipeline_Auth_Cache_Hit bench 55739 39604 181115 32 10095168985
-SCOPE Full_Pipeline_Auth_Cache_Miss bench 55739 39604 183168 33 10209601152
-SCOPE Full_Pipeline_Gzip_Compress bench 60975 42603 160473 26 9784841175
+SCOPE Full_Pipeline_Auth_Cache_Hit bench 55738 39603 181115 32 10094987870
+SCOPE Full_Pipeline_Auth_Cache_Miss bench 55738 39603 183168 33 10209417984
+SCOPE Full_Pipeline_Gzip_Compress bench 60974 42602 160473 26 9784680702
 SCOPE Full_Pipeline_Gzip_Compress::stage.compress stage 11443 7535 7961 7 91097723
-SCOPE HTTP1_Pipelined_16x bench 54208 38194 185169 34 10037641152
-SCOPE HTTP1_Pipelined_16x_Memoized bench 54208 38194 19365 4 1049737920
+SCOPE HTTP1_Pipelined_16x bench 54207 38193 185169 34 10037455983
+SCOPE HTTP1_Pipelined_16x_Memoized bench 54207 38193 19365 4 1049718555
 SCOPE Deflate_L1_4K bench 2752 1643 21295 77 58603840
 SCOPE Deflate_L6_4K bench 2752 1643 145042 527 399155584
 SCOPE Inflate_4K bench 2752 1643 97536 354 268419072

@@ -108,20 +108,19 @@ inline fn select_stage_limiter(cfg: server::ServerPipelineConfig&, param_slot: u
         return cfg.limiter;
     }
     let cur_tag = current_pool_thread_tag();
-    if cfg.tier_limiter_owner == cur_tag {
-        let g_idx = cfg.tier_limiters[s_idx] as i64;
-        if g_idx >= 0 && g_idx < server::g_tier_limiters.len {
-            return server::g_tier_limiters[g_idx];
+    if cfg.tier_limiter_owner != cur_tag {
+        for i in cfg.tier_limiters.len {
+            cfg.tier_limiters[i] = -1;
         }
-        return cfg.limiter;
+        cfg.tier_limiter_owner = cur_tag;
+    }
+    let g_idx = cfg.tier_limiters[s_idx] as i64;
+    if g_idx >= 0 && g_idx < server::g_tier_limiters.len {
+        return server::g_tier_limiters[g_idx];
     }
     guard s_idx < cfg.tier_quotas.len && cfg.tier_quotas[s_idx].limit > 0 else {
         return cfg.limiter;
     }
-    for i in cfg.tier_limiters.len {
-        cfg.tier_limiters[i] = -1;
-    }
-    cfg.tier_limiter_owner = cur_tag;
     let new_idx = server::g_tier_limiters.len;
     server::g_tier_limiters.push(security::new_sharded_limiter(cfg.tier_quotas[s_idx]));
     cfg.tier_limiters[s_idx] = new_idx as i32;

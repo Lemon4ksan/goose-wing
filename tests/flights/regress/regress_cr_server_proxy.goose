@@ -544,11 +544,16 @@ fn test_wing_opt_invariants(t: lit::T&) {
         srv.topic_tree_owner = 0xDEAD;
         sub.assert_eq(server::find_subscribers(srv, "news/a", fds), 0, "cross-thread topic tree fails closed");
 
+        sub.assert_true(server::configure_tier_limiter(srv.pipeline, 0, security::new_gcra_quota(3, wing::secs(1), 3)), "tier limiter slot 0");
         sub.assert_true(server::configure_tier_limiter(srv.pipeline, 2, security::new_gcra_quota(5, wing::secs(1), 5)), "tier limiter slot 2");
         sub.assert_eq(srv.pipeline.tier_limiters.len, 3, "tier_limiters length preserved");
         srv.pipeline.tier_limiter_owner = 0xDEAD;
-        let lim .= server_internal::select_stage_limiter(srv.pipeline, 2);
-        sub.assert_eq(lim.quota.limit, 5, "cross-thread tier limiter re-materialized");
+        let lim0 .= server_internal::select_stage_limiter(srv.pipeline, 0);
+        sub.assert_eq(lim0.quota.limit, 3, "cross-thread tier 0 re-materialized");
+        let lim2 .= server_internal::select_stage_limiter(srv.pipeline, 2);
+        sub.assert_eq(lim2.quota.limit, 5, "cross-thread tier 2 re-materialized");
+        let lim1 .= server_internal::select_stage_limiter(srv.pipeline, 1);
+        sub.assert_eq(lim1.quota.limit, srv.pipeline.limiter.quota.limit, "unconfigured tier 1 falls back");
         let ws_comp .= server::shared_ws_compressor(srv);
         sub.assert_true(ws_comp.reset_window && ws_comp.compress_buf.len == 0, "lazy ws compressor initialized");
     };
