@@ -248,9 +248,29 @@ fn test_memo_and_batch() {
     let ok_mid = cmid == 59 && nmid == tmid && clmid && !nmmid &&
         smid == h1::ParseStatus.Complete && rmid.body == "Hello, World!";
 
+    // Custom max_body_bytes overrides MAX_H1_BODY_BYTES; fast_header rejects ':' in lookup name
+    // and handles colons in values and root "/" target.
+    var cl_flags: u16 = 0;
+    var cl_val:   i64 = 0;
+    let st_cl_ok = h1::apply_content_length_header("15000000", cl_flags, cl_val, 20000000);
+    var cl_flags2: u16 = 0;
+    var cl_val2:   i64 = 0;
+    let st_cl_hi = h1::apply_content_length_header("25000000", cl_flags2, cl_val2, 20000000);
+    let root_req = "GET / HTTP/1.1\r\nHost: local:8080\r\nX-Note: a:b\r\n_Meta: ok\r\nX-Client-Region: us-east\r\n\r\n";
+    let rroot, _, sroot = h1::parse_fast_request(root_req, ctx.memo);
+    let ok_edges = st_cl_ok == h1::ParseStatus.Complete && cl_val == 15000000 &&
+        st_cl_hi == h1::ParseStatus.PayloadTooLarge &&
+        sroot == h1::ParseStatus.Complete && rroot.path == "/" &&
+        h1::fast_header(rroot, "host") == "local:8080" &&
+        h1::fast_header(rroot, "x-note") == "a:b" &&
+        h1::fast_header(rroot, "_meta") == "ok" &&
+        h1::fast_header(rroot, "X-Client-Region") == "us-east" &&
+        h1::fast_header(rroot, "x-note:a") == "" &&
+        h1::fast_header(rroot, "x-missing") == "";
+
     let ok = ok1 && ok2 && ok10 && memo_ok && ok_dyn && ok_hd && ok_sz && ok_ch && ok_nc &&
         rej_crlf && rej_after && rej_cl && rej_conn && !p_dot && !p_extra &&
-        ok_bh && ok_lr && ok_te_lim && ok_srv && ok_429 && ok_mid;
+        ok_bh && ok_lr && ok_te_lim && ok_srv && ok_429 && ok_mid && ok_edges;
     print("memo_batch: ", ok);
 }
 

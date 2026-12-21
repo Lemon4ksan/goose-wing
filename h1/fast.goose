@@ -51,7 +51,8 @@ const H1_REP_EMIT_KA:  u16 = 1 << 2;
 const H1_REP_FAILED:   u16 = 1 << 3;
 const H1_REP_OVERFLOW: u16 = 1 << 4;
 
-// Little-endian wire constants for single-compare version/CRLF checks.
+// Little-endian wire constants for single-compare method/version/CRLF checks.
+const H1_GET_SP_LE: u32 = 0x20544547;         // "GET "
 const H1_VER_11_LE: u64 = 0x312E312F50545448; // "HTTP/1.1"
 const H1_VER_10_LE: u64 = 0x302E312F50545448; // "HTTP/1.0"
 const H1_CRLF_LE:   u16 = 0x0A0D;             // "\r\n"
@@ -478,18 +479,24 @@ inline fn fast_parse_http_ver_crlf(
 fn fast_parse_req_line(wire: const u8[:], max_head: i64, req: H1Req&) -> i64, ParseStatus {
     let limit = min(wire.len, max_head);
     var sp1: i64 = 0;
-    while sp1 >= 0 && sp1 < limit && core::is_tchar(wire[sp1]) { sp1 += 1; }
-    guard sp1 < limit else { return 0, fast_incomplete_or_431(wire.len, max_head); }
-    guard sp1 > 0 && wire[sp1] == ' ' else { return 0, ParseStatus.BadRequest; }
-    req.method = wire[..sp1];
-    req.method_id = classify_method(req.method);
+    if limit >= 4 && core::read_le_u32(wire, 0) == H1_GET_SP_LE {
+        req.method = wire[..3];
+        req.method_id = H1_METH_GET;
+        sp1 = 3;
+    } else {
+        while sp1 >= 0 && sp1 < limit && core::is_tchar(wire[sp1]) { sp1 += 1; }
+        guard sp1 < limit else { return 0, fast_incomplete_or_431(wire.len, max_head); }
+        guard sp1 > 0 && wire[sp1] == ' ' else { return 0, ParseStatus.BadRequest; }
+        req.method = wire[..sp1];
+        req.method_id = classify_method(req.method);
+    }
 
     let t_start = sp1 + 1;
     guard t_start < limit else { return 0, fast_incomplete_or_431(wire.len, max_head); }
     var t_end: i64 = 0;
     if wire[t_start] == '/' && req.method_id != H1_METH_CONNECT {
         var q_pos: i64 = -1;
-        let end_i, st_t = scan_origin_target(wire, t_start, max_head, q_pos);
+        let end_i, st_t = scan_origin_target(wire, t_start + 1, max_head, q_pos);
         guard st_t == ParseStatus.Complete else { return 0, st_t; }
         t_end = end_i;
         let p_end = if q_pos >= 0 && q_pos <= t_end { q_pos } else { t_end };
@@ -552,10 +559,7 @@ inline fn fast_apply_framing(
         return ParseStatus.Complete;
     }
     if nlen == 14 && first == 'c' && core::eq_ascii_fold(name, "content-length") {
-        let st = apply_content_length_header(val, req.flags, req.content_length);
-        guard st == ParseStatus.Complete else { return st; }
-        guard req.content_length <= max_body_bytes else { return ParseStatus.PayloadTooLarge; }
-        return ParseStatus.Complete;
+        return apply_content_length_header(val, req.flags, req.content_length, max_body_bytes);
     }
     if nlen == 17 && first == 't' && core::eq_ascii_fold(name, "transfer-encoding") {
         return apply_transfer_encoding_header(val, req.flags);
@@ -779,23 +783,29 @@ inline fn parse_fast_request(
 fn fast_header(req: const H1Req&, name: const u8[:]) -> const u8[:] {
     let raw = req.headers_raw;
     let nlen = name.len;
-    guard nlen > 0 && raw.len > 0 else { return ""; }
+    guard nlen > 0 && raw.len > 0 && core::index_of_byte(name, ':') < 0 else { return ""; }
     let first_lo = core::to_lower_ascii_byte(name[0]);
     var pos: i64 = 0;
     while pos >= 0 && pos < raw.len {
-        let line_rem = raw[pos..];
-        let rel_crlf = core::find_crlf(line_rem);
-        let line_end = if rel_crlf >= 0 && rel_crlf <= line_rem.len { pos + rel_crlf } else { raw.len };
-        guard pos <= line_end && line_end <= raw.len else { break; }
-        let line = raw[pos..line_end];
-        let col = core::index_of_byte(line, ':');
-        if col == nlen && col > 0 && col < line.len &&
-           (line[0] | 0x20) == first_lo &&
-           core::eq_ascii_fold(line[..col], name) {
-            return core::trim_lws(line[col + 1..]);
+        let rem = raw.len - pos;
+        let name_end = pos + nlen;
+        if name_end >= pos && name_end < raw.len &&
+           core::to_lower_ascii_byte(raw[pos]) == first_lo &&
+           raw[name_end] == ':' &&
+           core::eq_ascii_fold(raw[pos..name_end], name) {
+            let val_s = name_end + 1;
+            let rel_crlf = core::find_crlf(raw[val_s..]);
+            let val_e = if rel_crlf >= 0 && rel_crlf <= raw.len - val_s {
+                val_s + rel_crlf
+            } else {
+                raw.len
+            };
+            guard val_s <= val_e && val_e <= raw.len else { return ""; }
+            return core::trim_lws(raw[val_s..val_e]);
         }
-        if rel_crlf < 0 { break; }
-        pos = line_end + 2;
+        let rel_crlf = core::find_crlf(raw[pos..]);
+        if rel_crlf < 0 || rel_crlf > rem - 2 { break; }
+        pos = pos + rel_crlf + 2;
     }
     return "";
 }
@@ -820,7 +830,7 @@ inline fn fast_wants_close(req: const H1Req&) -> bool {
 // Example:
 //   path = "/api/v1/users/42", prefix = "/api/v1/users/"
 //   returns: "42", true
-fn fast_match_param(path: const u8[:], prefix: const u8[:]) -> const u8[:], bool {
+inline fn fast_match_param(path: const u8[:], prefix: const u8[:]) -> const u8[:], bool {
     guard path.len > prefix.len && core::starts_with(path, prefix) else { return "", false; }
     let seg = path[prefix.len..];
     guard core::index_of_byte(seg, '/') < 0 && seg != "." && seg != ".." else { return "", false; }
@@ -927,12 +937,7 @@ inline fn rep_write(rep: H1Reply&, src: const u8[:]) -> bool {
     return true;
 }
 
-inline fn rep_write_status(rep: H1Reply&, status: u16) -> bool {
-    guard status >= 100 && status <= 599 else { return rep_fail(rep); }
-    let line = fast_status_line(status);
-    if line.len > 0 {
-        return rep_write(rep, line);
-    }
+fn rep_write_status_fallback(rep: H1Reply&, status: u16) -> bool {
     var buf: u8[..64] = [];
     let _ = buf_append(buf, "HTTP/1.1 ");
     core::format_u64_dec(status, buf);
@@ -940,6 +945,15 @@ inline fn rep_write_status(rep: H1Reply&, status: u16) -> bool {
     let _ = buf_append(buf, status_phrase(status));
     let _ = buf_append(buf, "\r\n");
     return rep_write(rep, buf[..]);
+}
+
+inline fn rep_write_status(rep: H1Reply&, status: u16) -> bool {
+    guard status >= 100 && status <= 599 else { return rep_fail(rep); }
+    let line = fast_status_line(status);
+    if line.len > 0 {
+        return rep_write(rep, line);
+    }
+    return rep_write_status_fallback(rep, status);
 }
 
 inline fn rep_write_cl_digits(rep: H1Reply&, body_len: i64) -> bool {
@@ -1029,7 +1043,8 @@ inline fn fast_reply_static(
     content_type: const u8[:],
     body:         const u8[:],
 ) -> bool {
-    if status != 200 || rep.common_200.len < 54 {
+    if status != 200 || rep.common_200.len < 54 || rep.server_extra.len != 0 ||
+       rep.flags != 0 || body.len < 0 || body.len >= 100 {
         return fast_reply_static_slow(rep, status, content_type, body);
     }
     let is_text = content_type == "text/plain";
@@ -1037,18 +1052,38 @@ inline fn fast_reply_static(
         return fast_reply_static_slow(rep, status, content_type, body);
     }
     rep.status = 200;
+    let common = rep.common_200;
     let ct_cl = if is_text { H1_CT_TEXT_CL[..] } else { H1_CT_JSON_CL[..] };
-    guard rep_write(rep, rep.common_200) &&
-          rep_write(rep, rep.server_extra) &&
-          rep_write(rep, ct_cl) &&
-          rep_write_cl_digits(rep, body.len) &&
-          rep_write(rep, "\r\n") &&
-          rep_write_conn_and_end_head(rep) else {
-        return false;
+    let cl_digits: i64 = if body.len < 10 { 1 } else { 2 };
+    let total = common.len + ct_cl.len + cl_digits + 4 + body.len;
+    let p = rep.pos as i64;
+    guard p >= 0 && p <= rep.tx.len && total <= rep.tx.len - p && p + total <= 0x7FFFFFFF else {
+        return rep_overflow(rep);
     }
-    if (rep.flags & H1_REP_HEAD) == 0 {
-        return rep_write(rep, body);
+    let c_end = p + common.len;
+    let ct_end = c_end + ct_cl.len;
+    let d_end = ct_end + cl_digits;
+    let h_end = d_end + 4;
+    let b_end = h_end + body.len;
+    guard c_end >= p && ct_end >= c_end && d_end >= ct_end && h_end >= d_end &&
+          b_end >= h_end && b_end <= rep.tx.len else {
+        return rep_overflow(rep);
     }
+    rep.tx[p..c_end].copy_from(common);
+    rep.tx[c_end..ct_end].copy_from(ct_cl);
+    if body.len < 10 {
+        guard ct_end < d_end else { return rep_overflow(rep); }
+        rep.tx[ct_end] = ('0' + body.len) as! u8;
+    } else {
+        guard ct_end + 1 < d_end else { return rep_overflow(rep); }
+        rep.tx[ct_end] = ('0' + (body.len / 10)) as! u8;
+        rep.tx[ct_end + 1] = ('0' + (body.len % 10)) as! u8;
+    }
+    rep.tx[d_end..h_end].copy_from("\r\n\r\n");
+    if body.len > 0 {
+        rep.tx[h_end..b_end].copy_from(body);
+    }
+    rep.pos = b_end as u32;
     return true;
 }
 

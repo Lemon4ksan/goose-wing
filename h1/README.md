@@ -14,7 +14,6 @@ with zero `goose-crypto` dependency and zero mutable globals. Opt into
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
 import wing_h1 from "github.com/Lemon4ksan/goose-wing@v0.4.0";
 
 namespace h1 = wing_h1;

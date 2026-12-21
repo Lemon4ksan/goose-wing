@@ -386,17 +386,24 @@ fn record_request_header_line(
 // Example:
 //   head = " 1024 "
 //   returns: 1024, ParseStatus.Complete
-fn parse_cl_piece(head: const u8[:]) -> i64, ParseStatus {
+fn parse_cl_piece(head: const u8[:], max_body_bytes: i64 = MAX_H1_BODY_BYTES) -> i64, ParseStatus {
     let piece = core::trim_lws(head);
     guard piece.len > 0 else { return 0, ParseStatus.BadRequest; }
     let cl_u, ok_u = core::parse_u64_dec(piece);
     guard ok_u else { return 0, ParseStatus.BadRequest; }
-    guard cl_u <= (MAX_H1_BODY_BYTES as u64) else { return 0, ParseStatus.PayloadTooLarge; }
+    guard max_body_bytes >= 0 && cl_u <= (max_body_bytes as u64) else {
+        return 0, ParseStatus.PayloadTooLarge;
+    }
     return cl_u as i64, ParseStatus.Complete;
 }
 
 // RFC 9112 Section 6.2: Content-Length - validates single or identical comma-folded lengths and duplicates.
-fn apply_content_length_header(val: const u8[:], flags: u16&, content_length: i64&) -> ParseStatus {
+fn apply_content_length_header(
+    val:            const u8[:],
+    flags:          u16&,
+    content_length: i64&,
+    max_body_bytes: i64 = MAX_H1_BODY_BYTES,
+) -> ParseStatus {
     guard (flags & H1_FLAG_HAS_TE) == 0 else { return ParseStatus.BadRequest; }
     guard val.len > 0 && val[0] != ',' && val[val.len - 1] != ',' else {
         return ParseStatus.BadRequest;
@@ -406,7 +413,7 @@ fn apply_content_length_header(val: const u8[:], flags: u16&, content_length: i6
     var first_cl: i64 = 0;
     while rem.len > 0 {
         let head, tail, has_comma = core::split_once_byte(rem, ',');
-        let cl_i, st = parse_cl_piece(head);
+        let cl_i, st = parse_cl_piece(head, max_body_bytes);
         guard st == ParseStatus.Complete else { return st; }
         if !has_first {
             first_cl = cl_i;
