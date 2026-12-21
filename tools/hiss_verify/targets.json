@@ -2584,21 +2584,6 @@
           ]
         },
         {
-          "name": "WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_protocol_requires_connect_auth",
-          "file": "spar/hpack.goose",
-          "fn": "hpack_check_mandatory_pseudos",
-          "kind": "state_transition",
-          "key": "*|*|st.kind != HpackBlockKind.Trailers && st.kind != HpackBlockKind.ResponseHeaders && (!st.seen_path_star || st.seen_options) && (!st.seen_connect || (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) != 0) && (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) != 0|ProtoError.ProtocolError",
-          "summary": "kernel proof bound to hpack_check_mandatory_pseudos:state_transition:*|*|st.kind != HpackBlockKind.Trailers && st.kind != HpackBlockKind.ResponseHeaders && (!st.seen_path_star || st.seen_options) && (!st.seen_connect || (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) != 0) && (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) != 0|ProtoError.ProtocolError",
-          "rfc_ref": "",
-          "obligations": [
-            {
-              "kind": "state_transition",
-              "key": "*|*|st.kind != HpackBlockKind.Trailers && st.kind != HpackBlockKind.ResponseHeaders && (!st.seen_path_star || st.seen_options) && (!st.seen_connect || (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) != 0) && (st.pseudo_mask & HPACK_PSEUDO_PROTOCOL) != 0|ProtoError.ProtocolError"
-            }
-          ]
-        },
-        {
           "name": "WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_accept",
           "file": "spar/hpack.goose",
           "fn": "hpack_check_mandatory_pseudos",

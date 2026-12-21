@@ -220,6 +220,12 @@ not edit manually.
   headroom before decoding so neither counter overflow nor silent truncation can
   occur.
 
+## dos-calm-abort
+
+- [wire/hpack.goose:451](../../wire/hpack.goose#L451):
+  Stop on ENHANCE_YOUR_CALM like http2::decode_hpack_to_map_loop so oversized
+  blocks cannot force post-limit Huffman decoding or dynamic table inserts.
+
 ## empty-gzip-flood
 
 - [core/compress/stream.goose:601](../../core/compress/stream.goose#L601) (`MAX_CONSECUTIVE_EMPTY_GZIP_MEMBERS`):
@@ -233,6 +239,13 @@ not edit manually.
   Requires >=16 input bytes and >=260 output/quota bytes so each
   `step_inflate_fast` emits at most 2 literals or 1 literal + 258 B match
   without overflow.
+
+## gcra-sat-bypass
+
+- [core/time/gcra.goose:114](../../core/time/gcra.goose#L114):
+  compare owed <= headroom instead of sub_sat(add_sat(tat_base, delta), win) so
+  saturating tat_new or limit_window_ns at U64_MAX cannot collapse t_allow to 0
+  and fail open.
 
 ## grpc-encoding-mismatch
 
@@ -273,6 +286,12 @@ not edit manually.
   Applies the same 421 Misdirected Request SNI/vhost conflict guard on the
   small-footprint HTTP/3 state path before execute_pipeline.
 
+## header-cap-rollback
+
+- [http/cache/internal.goose:681](../../http/cache/internal.goose#L681) (`try_set_range_headers`):
+  stage framing headers in a copied HeaderMap before mutating resp so a full
+  HeaderMap cannot drop Content-Length or overwrite a prior Content-Range.
+
 ## hpack-cookie-zeroize
 
 - [http2/hpack.goose:486](../../http2/hpack.goose#L486) (`record_validated_regular_field`):
@@ -280,6 +299,13 @@ not edit manually.
   error. Duplicate cookie fields join via join_existing_cookie_impl, which
   propagates HEADER_FLAG_SENSITIVE and wipes cookie_buf via secure_zeroize_slice
   (unindexed literal decoding also wipes val_buf).
+
+## hpack-desync
+
+- [grpc/client.goose:935](../../grpc/client.goose#L935):
+  decode_hpack_to_map aborts mid-block on errors such as
+  H2_ERR_ENHANCE_YOUR_CALM without rolling back dec_dt, so retire the
+  connection.
 
 ## hpack-int-overflow
 
@@ -363,29 +389,57 @@ not edit manually.
   empty, and source_exhausted is false. Otherwise defer closes the socket so
   leftover bytes cannot bleed.
 
+## pre-1970-date
+
+- [http/cache/internal.goose:631](../../http/cache/internal.goose#L631):
+  start at I64_MIN instead of -1 so valid pre-1970 HTTP-dates (negative Unix
+  seconds) are not dropped as cache misses.
+
 ## quic-alert-bound
 
-- [quic/endpoint.goose:1874](../../quic/endpoint.goose#L1874) (`maybe_decode_ep_peer_tls_alert`):
+- [quic/endpoint.goose:1984](../../quic/endpoint.goose#L1984) (`maybe_decode_ep_peer_tls_alert`):
   Decodes peer TLS alerts only when Draining && !handshake_confirmed and
   close_code is inside QUIC_CRYPTO_ERROR_BASE..QUIC_EP_CRYPTO_ERROR_MAX
   (0x0100..0x01FF).
 
 ## quic-anti-amplification
 
-- [quic/endpoint.goose:3700](../../quic/endpoint.goose#L3700) (`try_emit_ep_unvalidated_path_resp_packet`):
+- [quic/endpoint.goose:2243](../../quic/endpoint.goose#L2243):
+  Share one 3x byte budget across PATH_RESPONSE and PATH_CHALLENGE probes
+  targeting the same unvalidated address.
+- [quic/endpoint.goose:3792](../../quic/endpoint.goose#L3792):
+  Enforce 3x budget on server probes even before the first byte is sent, and
+  clear pending probe flags when the unvalidated AA budget is exhausted.
+- [quic/endpoint.goose:3842](../../quic/endpoint.goose#L3842) (`try_emit_ep_unvalidated_path_resp_packet`):
   Clamps PATH_RESPONSE datagrams to calc_amplification_limit(path_resp_bytes_rx)
   - path_resp_bytes_tx and skips padding to 1200 B when the remaining 3x budget
   is smaller.
+- [quic/server_endpoint.goose:1444](../../quic/server_endpoint.goose#L1444):
+  Share one 3x byte budget across PATH_RESPONSE and PATH_CHALLENGE probes
+  targeting the same unvalidated address.
 
 ## quic-close-backoff
 
-- [quic/endpoint.goose:2132](../../quic/endpoint.goose#L2132) (`maybe_schedule_ep_closing_close_tx`):
+- [quic/endpoint.goose:2262](../../quic/endpoint.goose#L2262) (`maybe_schedule_ep_closing_close_tx`):
   Throttles Closing CONNECTION_CLOSE retransmits with exponential backoff
   starting at QUIC_EP_CLOSE_MIN_RETRY_NS (5 ms) up to shift 6 (320 ms).
 
+## quic-event-fairness
+
+- [quic/endpoint.goose:459](../../quic/endpoint.goose#L459) (`reclaim_ep_event_from_heaviest`):
+  Reclaims only the oldest droppable event from another active endpoint strictly
+  heavier than `eslot` when the global pool is full, preserving queued
+  NeedCredentials, HandshakeComplete, StreamReadable, and StreamReset events
+  intact.
+- [quic/server_endpoint.goose:296](../../quic/server_endpoint.goose#L296) (`reclaim_srv_event_from_heaviest`):
+  Reclaims only the oldest ConnectionClosed event from another active endpoint
+  strictly heavier than `eslot` when the global pool is full, preserving queued
+  NeedSniCredentials, HandshakeComplete, StreamReadable, and StreamReset events
+  intact while letting a sole endpoint fill QUIC_SRV_MAX_GLOBAL_EVENTS.
+
 ## quic-token-replay
 
-- [quic/endpoint.goose:2298](../../quic/endpoint.goose#L2298) (`open_ep_retry_token`):
+- [quic/endpoint.goose:2428](../../quic/endpoint.goose#L2428) (`open_ep_retry_token`):
   Verifies AES-128-GCM tag (AAD (peer_ip, peer_port, hdr.dcid) with peer_ip-only
   fallback), enforces 10 s Retry / 24 h NEW_TOKEN TTL, bounds odcid_len, and
   inserts into the 64-entry single-use retry_seen_hashes ring buffer.
@@ -409,6 +463,13 @@ not edit manually.
 - [core/compress/deflate.goose:1366](../../core/compress/deflate.goose#L1366):
   Without symbol 256, a crafted dynamic block cannot terminate normally.
 
+## rfc9110-range-syntax
+
+- [http/cache/internal.goose:642](../../http/cache/internal.goose#L642):
+  parse_dec_bounded rejects '+' signs, whitespace, and > I64_MAX.
+- [http/cache/internal.goose:665](../../http/cache/internal.goose#L665):
+  parse_dec_bounded rejects '+' signs, whitespace, and > I64_MAX.
+
 ## rio-cq-teardown
 
 - [net/io_host_loop_internal.goose:722](../../net/io_host_loop_internal.goose#L722) (`close_corrupt_rio_links`):
@@ -422,7 +483,7 @@ not edit manually.
 
 ## secret-zeroize
 
-- [quic/endpoint.goose:622](../../quic/endpoint.goose#L622) (`zeroize_and_free_ep_conn_slot`):
+- [quic/endpoint.goose:710](../../quic/endpoint.goose#L710) (`zeroize_and_free_ep_conn_slot`):
   Decrements active_conns, frees stream arena slabs, closes TLS state, and wipes
   connection secrets, tx_init_crypto, tx_hs_crypto, tx_zero_rtt_keys,
   alt_reset_token, pending_dgram_tx, and per-path tokens/challenges before
@@ -466,6 +527,11 @@ not edit manually.
   Reschedules interval timers or retires one-shot timers onto free_timer_head
   before invoking emit_host_event so callbacks cannot re-fire the same timer or
   observe an inconsistent active timer entry.
+
+## transactional-out
+
+- [wire/hpack.goose:63](../../wire/hpack.goose#L63):
+  Stage continuation bytes in tmp so bounded out stays untouched on overflow.
 
 ## uaf-quarantine
 

@@ -29,13 +29,14 @@ licensed under Apache-2.0:
   theorems (all audited via `#print axioms`) and 184 `#guard` RFC vectors.
 - `gen_models.py`: reproducible `hiss lean --strict` driver for all 42 models.
 - `targets.json`: machine-readable registry linking each generated model, 216
-  entry functions, and 333 bound theorem entries (487 unique `(file, fn, kind,
+  entry functions, and 332 bound theorem entries (486 unique `(file, fn, kind,
   key)` pairs) for `scripts/verify_hiss_rfc.py`.
 
 ## Suites and package coverage
 
-All 11 proof suites cover 18 `goose-wing` packages (40 models with universal
-theorems plus 2 `#guard`-only `proxy/` models in `AuthTlsH1Net`). `Spar`,
+All 11 proof suites cover 18 `goose-wing` packages (41 models with universal
+theorems plus 1 `#guard`-only `proxy/` model, `ProxyInternal`, in
+`AuthTlsH1Net`; `ProxyHeaders` has `is_standard_h2_request_pseudo_iff`). `Spar`,
 `RfcWire`, `QuicHttpSec`, `AuthTlsH1Net`, and `CoreBytesCase` import Lean 4.37.1
 stdlib `Std.Do` (zero Mathlib, zero `Hiss/Prelude.lean` edits) to discharge
 `while` loops via `Std.Do.Spec.forIn_loop`:
@@ -56,9 +57,10 @@ stdlib `Std.Do` (zero Mathlib, zero `Hiss/Prelude.lean` edits) to discharge
 | **Total** | **42** | **18** | **395** | **184** |
 
 Across 2,894 obligations emitted into `obligations.json` and
-[`docs/verification_matrix.md`](../../docs/verification_matrix.md), 286 are
-verified (up from 117), 2,608 are unverified (unmodeled in `WingModels/`), 0 are
-skipped, and 0 failed.
+[`docs/verification_matrix.md`](../../docs/verification_matrix.md), 285 are
+verified (up from 117), 2,609 are unverified (unmodeled in `WingModels/` or
+unbound where an extracted guard omits a multi-line conjunct), 0 are skipped,
+and 0 failed.
 
 ## Loop verification via `Std.Do.Spec.forIn_loop`
 

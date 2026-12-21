@@ -12,9 +12,9 @@ Machine-readable artifacts:
 | :--- | ---: |
 | Target files | 42 |
 | Proof obligations | 2894 |
-| Bound to Lean theorems | 286 |
-| Verified | 286 |
-| Unverified | 2608 |
+| Bound to Lean theorems | 285 |
+| Verified | 285 |
+| Unverified | 2609 |
 | Skipped | 0 |
 | Failed | 0 |
 | Kernel-checked Lean theorems | 395 |
@@ -43,7 +43,7 @@ Machine-readable artifacts:
 | `rfc` | 38 | 34 | 4 | 0 | 0 | 35/10/84 | 19 |
 | `security` | 142 | 4 | 138 | 0 | 0 | 16/0/295 | 4 |
 | `server` | 0 | 0 | 0 | 0 | 0 | 21/14/1201 | 0 |
-| `spar` | 380 | 71 | 309 | 0 | 0 | 14/9/178 | 31 |
+| `spar` | 380 | 70 | 310 | 0 | 0 | 14/9/178 | 30 |
 | `tls` | 245 | 6 | 239 | 0 | 0 | 34/50/1269 | 4 |
 | `wire` | 342 | 40 | 302 | 0 | 0 | 25/4/197 | 13 |
 
@@ -185,7 +185,6 @@ Machine-readable artifacts:
 | `spar/hpack.goose:hpack_check_mandatory_pseudos:state_transition:2` | `state_transition` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_response` |
 | `spar/hpack.goose:hpack_check_mandatory_pseudos:state_transition:3` | `state_transition` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_rejects_path_star_non_options` |
 | `spar/hpack.goose:hpack_check_mandatory_pseudos:state_transition:4` | `state_transition` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_connect_exact` |
-| `spar/hpack.goose:hpack_check_mandatory_pseudos:state_transition:5` | `state_transition` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_protocol_requires_connect_auth` |
 | `spar/hpack.goose:hpack_check_mandatory_pseudos:state_transition:6` | `state_transition` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_accept` |
 | `spar/hpack.goose:hpack_check_mandatory_pseudos:guard:1` | `guard` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_rejects_status` |
 | `spar/hpack.goose:hpack_check_mandatory_pseudos:error_code:1` | `error_code` | - | - | `WingVerify.SparQuillHpack.hpack_check_mandatory_pseudos_request_rejects_status` |
@@ -387,7 +386,7 @@ Machine-readable artifacts:
 
 ## Obligations
 
-All 2894 extracted obligations (286 verified, 2608 unverified, 0 skipped, 0
+All 2894 extracted obligations (285 verified, 2609 unverified, 0 skipped, 0
 failed) live in [obligations.tsv](../tools/hiss_verify/obligations.tsv) and
 [obligations.json](../tools/hiss_verify/obligations.json).
 
