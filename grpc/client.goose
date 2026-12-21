@@ -920,7 +920,13 @@ inline fn apply_decoded_client_stream_headers(
     return true;
 }
 
-fn mark_client_stream_recv_failed(stream: ClientStream&) {
+fn mark_client_stream_recv_failed(conn: net::PooledConnection&, stream: ClientStream&) {
+    // Defense(conn-retire-on-recv-err): Any receive failure (EOF, socket error, CONTINUATION or
+    // framing error, control/window-update failure, or HPACK desync) can leave the connection
+    // closed, desynchronized, or with await_cont set on the shared hpack_idx slot. Setting
+    // recv_closed = true would otherwise let close_client_stream release a half-closed stream.
+    stream.retire_conn = true;
+    conn.no_new_exchanges = true;
     stream.is_active = false;
     stream.recv_closed = true;
     if stream.status == StatusCode.Ok {
@@ -940,11 +946,7 @@ inline fn dispatch_assembled_client_h2_headers(
     var hdrs = http::HeaderMap { .. };
     let derr = wire::decode_hpack_to_map(dec_dt, frag, pseudo, hdrs, 65535, true);
     guard derr == rfc::H2_ERR_NO_ERROR else {
-        // Defense(hpack-desync): decode_hpack_to_map aborts mid-block on errors such as
-        // H2_ERR_ENHANCE_YOUR_CALM without rolling back dec_dt, so retire the connection.
-        stream.retire_conn = true;
-        conn.no_new_exchanges = true;
-        mark_client_stream_recv_failed(stream);
+        mark_client_stream_recv_failed(conn, stream);
         return false;
     }
     if target_sid == stream.stream_id {
@@ -1332,7 +1334,10 @@ inline fn wait_for_client_send_window(
         let avail = min(stream.stream_send_window, conn.h2_peer_conn_send_window);
         if avail > 0 { return true; }
         let step = read_client_h2_step(conn, enc_dt, dec_dt, stream, 5000);
-        if step == ClientReadStepStatus.Error { return false; }
+        if step == ClientReadStepStatus.Error {
+            mark_client_stream_recv_failed(conn, stream);
+            return false;
+        }
         if stream.recv_closed { return false; }
     }
     return false;
@@ -1478,7 +1483,7 @@ fn recv_stream_message<B>(
 
     let ok_buf, _ = drain_buffered_client_h2_frames(conn, enc_dt, dec_dt, stream);
     if !ok_buf {
-        mark_client_stream_recv_failed(stream);
+        mark_client_stream_recv_failed(conn, stream);
         return false;
     }
     if read_stream_message(stream, out, out_compressed) { return true; }
@@ -1497,7 +1502,7 @@ fn recv_stream_message<B>(
                 let _ = cancel_stream(session, stream, rfc::H2_ERR_CANCEL);
                 stream.status = StatusCode.DeadlineExceeded;
             }
-            mark_client_stream_recv_failed(stream);
+            mark_client_stream_recv_failed(conn, stream);
             return false;
         }
         if read_stream_message(stream, out, out_compressed) { return true; }

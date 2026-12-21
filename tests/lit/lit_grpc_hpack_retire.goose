@@ -173,6 +173,51 @@ fn test_hpack_calm_retires_pooled_conn() {
     grpc::close_client_stream(sess, st2);
     assert(sess.pool.find_connection_index(cid2) < 0);
 
+    // Case 3: non-HPACK receive failure (unexpected CONTINUATION) on a half-closed stream with
+    // empty rx_buf must also retire and close cid3 instead of releasing it back to the pool.
+    http2::reset_hpack_slot(2);
+    var end_a3, end_b3, ok_p3 = net::open_virtual_pipe_pair();
+    assert(ok_p3);
+    defer end_b3.close();
+    let pk3 = net::PoolKey { origin_endpoint: net::new_origin_endpoint("127.0.0.1", 9103), .. };
+    let cid3 = sess.pool.register_transport(
+        pk3,
+        net::NegotiatedProtocol.Http2,
+        end_a3,
+        "127.0.0.1",
+        100,
+        100,
+    );
+    assert(cid3 >= 0);
+    let cidx3 = sess.pool.find_connection_index(cid3);
+    assert(cidx3 >= 0 && cidx3 < sess.pool.conns.len);
+    sess.pool.conns[cidx3].h2_preface_sent = true;
+    sess.pool.conns[cidx3].hpack_slot = 2;
+    var bad_cont: u8[..16] = [];
+    let hc = wire::WireFrameHeader {
+        length:     1,
+        frame_type: rfc::H2_FRAME_CONTINUATION,
+        flags:      rfc::H2_FLAG_END_HEADERS,
+        stream_id:  1,
+    };
+    assert(wire::encode_frame_header(hc, bad_cont));
+    assert(bad_cont.try_push('x'));
+    assert(end_b3.send(bad_cont[..]) == bad_cont.len as i32);
+
+    var st3 = grpc::new_client_stream(1);
+    st3.conn_id = cid3;
+    st3.hpack_idx = 2;
+    st3.got_headers = true;
+    st3.send_closed = true;
+    var msg3: u8[..64] = [];
+    var comp3 = false;
+    assert(!grpc::recv_stream_message(sess, st3, msg3, comp3));
+    assert(st3.rx_buf.len == 0);
+    assert(st3.retire_conn && sess.pool.conns[cidx3].no_new_exchanges);
+    assert(!st3.is_active && st3.recv_closed && st3.status == grpc::StatusCode.Internal);
+    grpc::close_client_stream(sess, st3);
+    assert(sess.pool.find_connection_index(cid3) < 0);
+
     print("GRPC_HPACK_CALM_RETIRE: OK");
 }
 
