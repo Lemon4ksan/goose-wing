@@ -267,16 +267,16 @@ fn init_http_server_inplace(
     server.is_running = true;
     server.requests_processed = 0;
     let cur_tag = server_internal::current_pool_thread_tag();
-    if server.topic_tree_owner == cur_tag &&
-        server.topic_tree_slot >= 0 && server.topic_tree_slot < g_server_topic_trees.len {
-        reset_topic_tree_in_place(g_server_topic_trees[server.topic_tree_slot]);
+    let tree_slot = server.topic_tree_slot;
+    if server.topic_tree_owner == cur_tag && tree_slot >= 0 && tree_slot < g_server_topic_trees.len {
+        reset_topic_tree_in_place(g_server_topic_trees[tree_slot]);
     } else {
         server.topic_tree_slot = -1;
         server.topic_tree_owner = 0;
     }
-    if server.ws_comp_owner == cur_tag &&
-        server.ws_comp_slot >= 0 && server.ws_comp_slot < g_server_ws_compressors.len {
-        let comp .= g_server_ws_compressors[server.ws_comp_slot];
+    let comp_slot = server.ws_comp_slot;
+    if server.ws_comp_owner == cur_tag && comp_slot >= 0 && comp_slot < g_server_ws_compressors.len {
+        let comp .= g_server_ws_compressors[comp_slot];
         comp.compress_buf.clear();
         comp.decompress_buf.clear();
         comp.total_compressed = 0;
