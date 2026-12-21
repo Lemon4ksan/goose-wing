@@ -1255,7 +1255,7 @@ static void h1_uring_on_recv_cqe(h1_loop_t *lp, int32_t slot, int32_t res, uint3
     }
     if (res <= 0 || (c->flags & (H1_F_CLOSING | H1_F_CLOSE_AFTER_SEND))) {
         if (has_buf) h1_uring_recycle_bid(lp, bid);
-        if (res == 0 && h1_uring_has_queued_rx(lp, 0, slot, c->gen)) {
+        if (res == 0 && (c->flags & H1_F_CLOSING) == 0 && h1_uring_has_queued_rx(lp, 0, slot, c->gen)) {
             c->ext_flags |= H1_EF_EOF_PENDING;
             return;
         }
@@ -1900,11 +1900,11 @@ int32_t wing_h1_loop_commit(uint64_t handle, int32_t slot, h1_bytes_ro rx_tail, 
     h1_conn_t *c = &lp->conns[slot];
     if ((c->flags & H1_F_IN_USE) == 0) return 0;
     int should_close = (commit_flags & H1_COMMIT_CLOSE) != 0;
-    if (lp->backend == H1_BACKEND_URING && (c->ext_flags & H1_EF_EOF_PENDING) != 0 &&
+    int send_more = (!should_close && (commit_flags & H1_COMMIT_MORE) != 0);
+    if (lp->backend == H1_BACKEND_URING && !send_more && (c->ext_flags & H1_EF_EOF_PENDING) != 0 &&
         !h1_uring_has_queued_rx(lp, lp->ready_cur + 1, slot, c->gen)) {
         should_close = 1;
     }
-    int send_more = (!should_close && (commit_flags & H1_COMMIT_MORE) != 0);
     int send_flags = MSG_NOSIGNAL | MSG_DONTWAIT | (send_more ? MSG_MORE : 0);
 
     if (rx_tail.len < 0 || tx_data.len < 0 || rx_tail.len > lp->max_rx_bytes || tx_data.len > 0x3FFFFFFF) {
