@@ -48,49 +48,53 @@ struct ServerCompressAndEtagMemo {
     compress_scratch: u8[..8192] = [],
 }
 
+var g_tier_limiters: security::ShardedGcraLimiter[>..] = [];
+
 struct ServerPipelineConfig {
-    limiter:                       security::ShardedGcraLimiter      = security::ShardedGcraLimiter { .. },
-    tier_limiters:                 security::ShardedGcraLimiter[..4] = [],
-    csrf_guard:                    security::CrossOriginGuard        = security::CrossOriginGuard { .. },
-    cors_policy:                   security::CorsPolicy              = security::CorsPolicy { .. },
-    router:                        RadixRouter                       = RadixRouter { .. },
-    private_jar:                   security::PrivateJar              = security::PrivateJar { .. },
-    edge_filter:                   EdgeFilter                        = EdgeFilter { .. },
-    route_cache:                   HttpRouteCache                    = HttpRouteCache { .. },
-    jwks:                          auth::Jwks                        = auth::Jwks { .. },
-    jwt_options:                   auth::JwtValidationOptions        = auth::JwtValidationOptions { .. },
-    security_txt:                  http::SecurityTxt                 = http::SecurityTxt { .. },
-    dpop_replay_cache:             auth::DPoPReplayCache             = auth::DPoPReplayCache { .. },
-    dpop_public_key:               u8[..64]                          = [],
-    sig_key_id:                    u8[..64]                          = [],
-    sig_public_key:                u8[..64]                          = [],
-    verify_request_digest:         bool                              = false,
-    emit_problem_details:          bool                              = false,
-    wire_pipeline:                 wire::WirePipeline                = wire::default_server_pipeline(),
-    header_pool:                   server_internal::HeaderMapPool    = server_internal::HeaderMapPool { .. },
-    ext_pool:                      server_internal::ExtensionsPool   = server_internal::ExtensionsPool { .. },
-    slab_pool:                     server_internal::SpillSlabPool    = server_internal::SpillSlabPool { .. },
-    memo:                          ServerCompressAndEtagMemo         = ServerCompressAndEtagMemo { .. },
-    target_host:                   u8[..256]                         = [],
-    deadline_ns:                   u64                               = 30000000000, // 30s
-    gzip_level:                    i32                               = 1,
-    enable_rate_limiter:           bool                              = true,
-    enable_csrf_guard:             bool                              = true,
-    enable_cors:                   bool                              = true,
-    enable_slowloris_timer:        bool                              = true,
-    tls_enabled:                   bool                              = true,
-    trust_proxy_headers:           bool                              = false,
-    trusted_proxy_cidrs:           u8[..64][..8]                     = [],
-    server_pso_capabilities:       u64                               = 0xFFFFFFFFFFFFFFFF,
-    hdr_scan_cursor:               i64                               = 0,
-    last_valid_host:               u8[..128]                         = [],
-    has_valid_host:                bool                              = false,
-    max_header_bytes:              i64                               = 16384,
-    max_body_bytes:                i64                               = 10485760,
-    max_h2_concurrent_streams:     u32                               = 100,
-    reactor_leftover_leased_bytes: i64                               = 0,
-    reactor_leftover_leased_slots: i64                               = 0,
-    reactor_leftover_pool_hwm:     i64                               = 0,
+    limiter:                       security::ShardedGcraLimiter    = security::ShardedGcraLimiter { .. },
+    tier_limiters:                 i32[..4]                        = [],
+    tier_quotas:                   security::GcraQuota[..4]        = [],
+    tier_limiter_owner:            u64                             = 0,
+    csrf_guard:                    security::CrossOriginGuard      = security::CrossOriginGuard { .. },
+    cors_policy:                   security::CorsPolicy            = security::CorsPolicy { .. },
+    router:                        RadixRouter                     = RadixRouter { .. },
+    private_jar:                   security::PrivateJar            = security::PrivateJar { .. },
+    edge_filter:                   EdgeFilter                      = EdgeFilter { .. },
+    route_cache:                   HttpRouteCache                  = HttpRouteCache { .. },
+    jwks:                          auth::Jwks                      = auth::Jwks { .. },
+    jwt_options:                   auth::JwtValidationOptions      = auth::JwtValidationOptions { .. },
+    security_txt:                  http::SecurityTxt               = http::SecurityTxt { .. },
+    dpop_replay_cache:             auth::DPoPReplayCache           = auth::DPoPReplayCache { .. },
+    dpop_public_key:               u8[..64]                        = [],
+    sig_key_id:                    u8[..64]                        = [],
+    sig_public_key:                u8[..64]                        = [],
+    verify_request_digest:         bool                            = false,
+    emit_problem_details:          bool                            = false,
+    wire_pipeline:                 wire::WirePipeline              = wire::default_server_pipeline(),
+    header_pool:                   server_internal::HeaderMapPool  = server_internal::HeaderMapPool { .. },
+    ext_pool:                      server_internal::ExtensionsPool = server_internal::ExtensionsPool { .. },
+    slab_pool:                     server_internal::SpillSlabPool  = server_internal::SpillSlabPool { .. },
+    memo:                          ServerCompressAndEtagMemo       = ServerCompressAndEtagMemo { .. },
+    target_host:                   u8[..256]                       = [],
+    deadline_ns:                   u64                             = 30000000000, // 30s
+    gzip_level:                    i32                             = 1,
+    enable_rate_limiter:           bool                            = true,
+    enable_csrf_guard:             bool                            = true,
+    enable_cors:                   bool                            = true,
+    enable_slowloris_timer:        bool                            = true,
+    tls_enabled:                   bool                            = true,
+    trust_proxy_headers:           bool                            = false,
+    trusted_proxy_cidrs:           u8[..64][..8]                   = [],
+    server_pso_capabilities:       u64                             = 0xFFFFFFFFFFFFFFFF,
+    hdr_scan_cursor:               i64                             = 0,
+    last_valid_host:               u8[..128]                       = [],
+    has_valid_host:                bool                            = false,
+    max_header_bytes:              i64                             = 16384,
+    max_body_bytes:                i64                             = 10485760,
+    max_h2_concurrent_streams:     u32                             = 100,
+    reactor_leftover_leased_bytes: i64                             = 0,
+    reactor_leftover_leased_slots: i64                             = 0,
+    reactor_leftover_pool_hwm:     i64                             = 0,
 }
 
 // Initializes an existing `ServerPipelineConfig` in place without allocating a stack temporary.
@@ -128,18 +132,40 @@ fn new_default_server_pipeline_config(target_host: const u8[:]) -> ServerPipelin
 }
 
 // Configures or updates a parameter-slot GCRA rate limiter (slot 0..3) in `cfg.tier_limiters`.
+// Stores the quota value inline so worker copies re-materialize thread-local limiters safely.
 fn configure_tier_limiter(cfg: ServerPipelineConfig&, slot: u8, quota: security::GcraQuota) -> bool {
     guard slot < 4 else { return false; }
+    let cur_tag = server_internal::current_pool_thread_tag();
+    if cfg.tier_limiter_owner != cur_tag {
+        for i in cfg.tier_limiters.len {
+            cfg.tier_limiters[i] = -1;
+        }
+        cfg.tier_limiter_owner = cur_tag;
+    }
     let target_len: i64 = (slot as i64) + 1;
     let missing = target_len - cfg.tier_limiters.len;
     if missing > 0 {
         for _ in missing {
-            guard cfg.tier_limiters.try_push(security::ShardedGcraLimiter { .. }) else { return false; }
+            guard cfg.tier_limiters.try_push(-1) else { return false; }
+        }
+    }
+    let q_missing = target_len - cfg.tier_quotas.len;
+    if q_missing > 0 {
+        for _ in q_missing {
+            guard cfg.tier_quotas.try_push(security::GcraQuota { limit: 0, .. }) else { return false; }
         }
     }
     let s_idx: i64 = slot;
-    guard s_idx >= 0 && s_idx < cfg.tier_limiters.len else { return false; }
-    cfg.tier_limiters[s_idx] = security::new_sharded_limiter(quota);
+    guard s_idx >= 0 && s_idx < cfg.tier_limiters.len && s_idx < cfg.tier_quotas.len else { return false; }
+    cfg.tier_quotas[s_idx] = quota;
+    var g_idx = cfg.tier_limiters[s_idx] as i64;
+    if g_idx < 0 || g_idx >= g_tier_limiters.len {
+        g_idx = g_tier_limiters.len;
+        g_tier_limiters.push(security::new_sharded_limiter(quota));
+        cfg.tier_limiters[s_idx] = g_idx as i32;
+        return true;
+    }
+    g_tier_limiters[g_idx] = security::new_sharded_limiter(quota);
     return true;
 }
 
@@ -315,6 +341,79 @@ inline fn allows_fast_l0_static(_stage: const wire::NoOpStage&) -> bool {
 }
 
 inline fn allows_fast_l0_static<Stage>(_stage: const Stage&) -> bool {
+    return false;
+}
+
+// Lean zero-copy HTTP/1.1 request view for dynamic `<Stage>` fast-path handlers.
+// Avoids instantiating `http::Request`, `HeaderMap`, and `RequestExtensions` when middleware stages are disabled.
+struct ServerReqView {
+    method:      const u8[:]           = "",
+    target:      const u8[:]           = "",
+    path:        const u8[:]           = "",
+    raw_query:   const u8[:]           = "",
+    raw_headers: const u8[:]           = "",
+    host:        const u8[:]           = "",
+    body:        const u8[:]           = "",
+    params:      http::ZeroAllocParams = http::ZeroAllocParams { .. },
+    handler_id:  i32                   = -1,
+    is_http10:   bool                  = false,
+    wants_close: bool                  = false,
+    now_sec:     i64                   = 0,
+}
+
+// Lightweight response descriptor written directly to the connection TX buffer without `http::Response`.
+struct ServerReply {
+    status_code:   i32         = rfc::STATUS_OK,
+    content_type:  const u8[:] = "text/plain; charset=utf-8",
+    body:          const u8[:] = "",
+    extra_headers: u8[..512]   = [],
+    close:         bool        = false,
+}
+
+inline fn is_reserved_reply_header(name: const u8[:]) -> bool {
+    return name.eq_ascii_fold("content-length")
+        || name.eq_ascii_fold("transfer-encoding")
+        || name.eq_ascii_fold("connection")
+        || name.eq_ascii_fold("keep-alive")
+        || name.eq_ascii_fold("host")
+        || name.eq_ascii_fold("content-type")
+        || name.eq_ascii_fold("server")
+        || name.eq_ascii_fold("date");
+}
+
+// Appends a validated `Name: Value\r\n` header line onto `reply.extra_headers`.
+// Rejects CRLF/CTL bytes and framing or auto-emitted headers that could cause response smuggling.
+fn set_reply_header(reply: ServerReply&, name: const u8[:], value: const u8[:]) -> bool {
+    guard name.len > 0 && http::is_valid_header_name(name) && !is_reserved_reply_header(name) &&
+        core::swar_find_ctl(value) == value.len && !value.contains_byte(0x7F) else {
+        return false;
+    }
+    let saved_len = reply.extra_headers.len;
+    if reply.extra_headers.try_append(name) &&
+        reply.extra_headers.try_append(": ") &&
+        reply.extra_headers.try_append(value) &&
+        reply.extra_headers.try_append("\r\n") {
+        return true;
+    }
+    reply.extra_headers.resize(saved_len);
+    return false;
+}
+
+// Opt-in hook enabling zero-copy `ServerReqView` / `ServerReply` dispatch when middleware stages are disabled.
+inline fn allows_fast_server_req(_stage: const wire::NoOpStage&) -> bool {
+    return false;
+}
+
+inline fn allows_fast_server_req<Stage>(_stage: const Stage&) -> bool {
+    return false;
+}
+
+// Default fallback returning `false` so unhandled requests proceed through the full `on_server_stage` pipeline.
+inline fn on_server_fast_request<Stage>(
+    _stage: Stage&,
+    _req:   const ServerReqView&,
+    _reply: ServerReply&,
+) -> bool {
     return false;
 }
 

@@ -502,6 +502,7 @@ inline fn reactor_dispatch_uring_tls_recv_cqe<Stage>(
 ) {
     var copied: i64 = 0;
     if has_buf {
+        ensure_wk_tls_rx_buf(wk);
         copied = net_internal::uring_read_pbuf(wk.accel.uring_pbuf, bid, cqe_res, wk.tls_rx_buf[..]);
         net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, bid);
     }

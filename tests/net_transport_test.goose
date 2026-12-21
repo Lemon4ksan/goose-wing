@@ -2750,8 +2750,10 @@ fn test_v04_net_hardening_and_send2(t: lit::T&) {
 
         var accel = net::ReactorAccelRuntime { .. };
         net::init_uring_tx_pool(accel);
+        net::ensure_uring_tx_slab_small(accel);
         accel.slot_tx_inflight[0] = true;
         accel.slot_tx_buf_id[0] = 0;
+        accel.slot_uring_tx_sqe_idx[0] = 0;
         accel.slot_gen[0] = 1;
         let tok = net::reactor_accel_slot_token(accel, 0);
         var sqe = net_internal::UringSqe {

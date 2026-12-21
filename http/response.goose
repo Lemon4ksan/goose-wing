@@ -91,7 +91,26 @@ struct Response {
 
 fn reset_response(res: Response&) {
     res.body.clear();
-    res = Response { status_code: rfc::STATUS_OK, .. };
+    res.status_code = rfc::STATUS_OK;
+    if res.effective_url.len > 0 { res.effective_url.clear(); }
+    res.headers.reset_for_keep_alive();
+    if res.trailers.entries.len > 0 || res.trailers.raw_buf.len > 0 {
+        res.trailers.reset_for_keep_alive();
+    }
+    res.presence_mask = 0;
+    res.redirect_count = 0;
+    if res.url_chain.len > 0 { res.url_chain.clear(); }
+    let _ = res.final_method.try_set("GET");
+    let _ = res.protocol.try_set("HTTP/1.1");
+    if res.sent_headers.entries.len > 0 || res.sent_headers.raw_buf.len > 0 {
+        res.sent_headers.reset_for_keep_alive();
+    }
+    if res.early_hints.is_valid || res.early_hints.links.len > 0 {
+        res.early_hints.links.clear();
+        res.early_hints.is_valid = false;
+    }
+    res.had_te_cl_conflict = false;
+    res.body_limit_exceeded = false;
 }
 
 enum HttpVersion {

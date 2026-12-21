@@ -6,7 +6,7 @@
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.9";
-import wing_h1 from "../..";
+import wing_h1_crypto from "../..";
 
 namespace core = wing_core;
 namespace h1 = wing_h1;

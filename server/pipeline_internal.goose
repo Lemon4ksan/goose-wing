@@ -103,10 +103,31 @@ fn evaluate_pipeline_cors_and_csrf(
 }
 
 inline fn select_stage_limiter(cfg: server::ServerPipelineConfig&, param_slot: u8) -> security::ShardedGcraLimiter& {
-    if param_slot < cfg.tier_limiters.len {
-        return cfg.tier_limiters[param_slot];
+    let s_idx: i64 = param_slot;
+    guard s_idx >= 0 && s_idx < cfg.tier_limiters.len else {
+        return cfg.limiter;
     }
-    return cfg.limiter;
+    let cur_tag = current_pool_thread_tag();
+    if cfg.tier_limiter_owner != cur_tag {
+        for i in cfg.tier_limiters.len {
+            cfg.tier_limiters[i] = -1;
+        }
+        cfg.tier_limiter_owner = cur_tag;
+    }
+    let g_idx = cfg.tier_limiters[s_idx] as i64;
+    if g_idx >= 0 && g_idx < server::g_tier_limiters.len {
+        return server::g_tier_limiters[g_idx];
+    }
+    guard s_idx < cfg.tier_quotas.len && cfg.tier_quotas[s_idx].limit > 0 else {
+        return cfg.limiter;
+    }
+    let new_idx = server::g_tier_limiters.len;
+    server::g_tier_limiters.push(security::new_sharded_limiter(cfg.tier_quotas[s_idx]));
+    cfg.tier_limiters[s_idx] = new_idx as i32;
+    guard new_idx >= 0 && new_idx < server::g_tier_limiters.len else {
+        return cfg.limiter;
+    }
+    return server::g_tier_limiters[new_idx];
 }
 
 fn execute_bound_ingress_stage_verdict<UserStage>(

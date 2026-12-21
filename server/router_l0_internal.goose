@@ -381,15 +381,13 @@ inline fn find_router_method_tree_index(router: const server::RadixRouter&, meth
     return -1;
 }
 
-inline fn match_custom_method_tree<B>(
-    router:         const server::RadixRouter&,
-    method:         const u8[:],
-    clean_path:     const u8[:],
-    params:         http::ZeroAllocParams&,
-    out_canon_path: B&,
+inline fn match_custom_method_canonical(
+    router:   const server::RadixRouter&,
+    method:   const u8[:],
+    eff_path: const u8[:],
+    params:   http::ZeroAllocParams&,
 ) -> server::RouteMatchResult {
-    let eff_path, ok_path = resolve_effective_route_path(clean_path, out_canon_path);
-    guard ok_path && eff_path.len > 0 else { return server::RouteMatchResult.NotFound; }
+    guard eff_path.len > 0 else { return server::RouteMatchResult.NotFound; }
     var custom_key: u8[..544] = [];
     guard build_custom_method_route_key(method, eff_path, custom_key) else {
         return server::RouteMatchResult.NotFound;
@@ -411,6 +409,18 @@ inline fn match_custom_method_tree<B>(
         }
     }
     return res;
+}
+
+inline fn match_custom_method_tree<B>(
+    router:         const server::RadixRouter&,
+    method:         const u8[:],
+    clean_path:     const u8[:],
+    params:         http::ZeroAllocParams&,
+    out_canon_path: B&,
+) -> server::RouteMatchResult {
+    let eff_path, ok_path = resolve_effective_route_path(clean_path, out_canon_path);
+    guard ok_path else { return server::RouteMatchResult.NotFound; }
+    return match_custom_method_canonical(router, method, eff_path, params);
 }
 
 inline fn match_tree_with_l0<B>(

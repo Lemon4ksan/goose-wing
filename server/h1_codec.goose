@@ -567,9 +567,9 @@ inline fn serialize_close_error<B>(
     wire_out:      B&,
     header_policy: ServerHeaderPolicy,
 ) {
-    var err_resp = http::Response { status_code: status, .. };
-    http::set_header(err_resp, "Connection", "close");
-    serialize_http1_response(err_resp, server_name, wire_out, 0, header_policy);
+    let _ = server_internal::try_serialize_empty_close_response(
+        status, server_name, wire_out, 0, header_policy,
+    );
 }
 
 fn serialize_bad_request_error<B>(

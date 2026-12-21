@@ -464,8 +464,7 @@ fn stage_server_route_match<Router>(
     let _prof = server_prof::lit_prof_enter("stage.route_match");
     defer server_prof::lit_prof_leave(_prof);
     if ext.canon_url.len > 0 {
-        var canon_scratch: u8[..2048] = [];
-        out_match = router.match_route(req.method[..], ext.canon_url[..], ext.params, canon_scratch);
+        out_match = server::match_route_canonical(router, req.method[..], ext.canon_url[..], ext.params);
     } else {
         out_match = router.match_route(req.method[..], req.url[..], ext.params, ext.canon_url);
     }

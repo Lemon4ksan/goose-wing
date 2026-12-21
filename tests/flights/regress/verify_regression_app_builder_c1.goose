@@ -33,13 +33,7 @@ fn build_h2_frame_hdr(out: u8[>..]&, length: u32, ftype: u8, flags: u8, stream_i
 }
 
 fn count_active_slabs(pool: const server_internal::SpillSlabPool&) -> i64 {
-    var n: i64 = 0;
-    for &s in pool.slabs {
-        if s.in_use {
-            n += 1;
-        }
-    }
-    return n;
+    return server_internal::count_active_spill_slabs(pool);
 }
 
 // 1. Bug 1: Content-Encoding unknown token rejection, multi-layer rollback, and Content-Digest pre-decompress order

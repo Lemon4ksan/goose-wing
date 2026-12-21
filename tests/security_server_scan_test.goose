@@ -1315,6 +1315,7 @@ fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
         table.tls_slots[0] = tslot;
         table.tls_hs_map[0] = -1;
 
+        server_internal::ensure_wk_tls_hs_stage_buf(wk);
         let hs_stage .= wk.tls_hs_stage_buf;
         let rec_hdr: u8[8] = [0x17, 0x03, 0x03, 0x00, 0x20, 0x01, 0x02, 0x03];
         for b, i in rec_hdr {
@@ -1403,6 +1404,105 @@ fn test_alert_500_tls_reactor_ignores_decrypted_proxy_protocol(t: lit::T&) {
     };
 }
 
+fn test_pr46_fast_drain_deadline_and_ws_upgrade_rebase(t: lit::T&) {
+    t.run("PR #46: fast drain clears GET deadline and rebases chunk before WS upgrade") { sub =>
+        var srv = server::new_http_server("127.0.0.1", 8080);
+        srv.pipeline.enable_rate_limiter = false;
+        srv.pipeline.enable_csrf_guard = false;
+        srv.pipeline.enable_cors = false;
+        srv.read_header_timeout_ms = 5000;
+        server::add_static_get_route(srv, "/plaintext", "text/plain", "ok", 1001);
+        let ws_beh = realtime::WsBehavior { .. };
+        sub.assert_true(server::add_ws_route(srv, "/ws", ws_beh), "ws route added");
+
+        var wk = server_internal::ReactorWorkerContext { .. };
+        var table = server::SoAConnTable { .. };
+        var leftover_pool = slice_pool<u8> {};
+        var slot_pool = server_internal::ReactorSlotPool { .. };
+        var cork_wire:    u8[>..] = [];
+        var total_served: i64     = 0;
+        var noop = wire::NoOpStage {};
+        var chunk = server_internal::ReactorIngressBuf { .. };
+        server_internal::ensure_reactor_ingress_buf(chunk);
+
+        let lis, cli, fd = open_loopback_pair();
+        sub.assert_true(lis > 0 && cli > 0 && fd > 0, "loopback pair 1 open");
+        defer { net::tcp_close(fd); net::tcp_close(cli); net::tcp_close(lis); }
+        sub.assert_true(server::soa_table_ensure_slot(table, 0), "slot 0 ensured");
+        table.fds[0] = fd;
+        table.generations[0] = 1;
+        table.phase_deadlines_ms[0] = 12345;
+
+        let now_ns: u64 = 1700000000000000000;
+        let now_ms: i64 = 1700000000000;
+        var pipe_post: u8[..256] = [];
+        pipe_post.append("GET /plaintext HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        pipe_post.append("POST /up HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\n123");
+        chunk.bytes[..pipe_post.len].copy_from(pipe_post[..]);
+        chunk.len = pipe_post.len;
+        server_internal::reactor_process_slot_plaintext(
+            wk, srv, -1, table, leftover_pool, 0, fd, slot_pool, now_ns, chunk, cork_wire, total_served, noop,
+        );
+        sub.assert_eq(
+            table.phase_deadlines_ms[0],
+            now_ms + 5000,
+            "completed fast GET cleared stale deadline before incomplete POST",
+        );
+
+        var wk2 = server_internal::ReactorWorkerContext { .. };
+        var table2 = server::SoAConnTable { .. };
+        var leftover2 = slice_pool<u8> {};
+        var slot_pool2 = server_internal::ReactorSlotPool { .. };
+        var cork2:   u8[>..] = [];
+        var served2: i64     = 0;
+        var chunk2 = server_internal::ReactorIngressBuf { .. };
+        server_internal::ensure_reactor_ingress_buf(chunk2);
+        let lis2, cli2, fd2 = open_loopback_pair();
+        sub.assert_true(lis2 > 0 && cli2 > 0 && fd2 > 0, "loopback pair 2 open");
+        defer { net::tcp_close(fd2); net::tcp_close(cli2); net::tcp_close(lis2); }
+        sub.assert_true(server::soa_table_ensure_slot(table2, 0), "slot 0 table2 ensured");
+        table2.fds[0] = fd2;
+        table2.generations[0] = 1;
+
+        var ws_head: u8[..512] = [];
+        ws_head.append("GET /plaintext HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        ws_head.append("GET /ws HTTP/1.1\r\nHost: example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n");
+        ws_head.append("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+        let ping_frame: u8[6] = [0x89, 0x80, 0x01, 0x02, 0x03, 0x04];
+        chunk2.bytes[..ws_head.len].copy_from(ws_head[..]);
+        chunk2.bytes[ws_head.len..ws_head.len + ping_frame.len].copy_from(ping_frame[..]);
+        chunk2.len = ws_head.len + ping_frame.len;
+        server_internal::reactor_process_slot_plaintext(
+            wk2, srv, -1, table2, leftover2, 0, fd2, slot_pool2, now_ns, chunk2, cork2, served2, noop,
+        );
+        sub.assert_true(table2.is_ws[0], "pipelined WS upgrade promoted after drained GET");
+        sub.assert_eq(table2.fds[0], fd2, "WS slot stays open after pipelined PING frame");
+        sub.assert_eq(table2.leftover_lens[0], 0, "no HTTP or WS frame bytes left in leftovers");
+        var ws_rx:   u8[..4096] = [];
+        var ws_part: u8[..1024] = [];
+        let pong_frame: u8[2] = [0x8A, 0x00];
+        var pong_cnt: i64 = 0;
+        var has_200 = false;
+        var has_101 = false;
+        for _ in 4 {
+            ws_part.clear();
+            let ws_n = net::tcp_recv(cli2, ws_part, 1024, 200);
+            if ws_n <= 0 { break; }
+            guard ws_rx.try_append(ws_part[..ws_n]) else { break; }
+            pong_cnt = count_occurrences(ws_rx[..], pong_frame[..]);
+            has_200 = core::contains(ws_rx[..], "HTTP/1.1 200 OK");
+            has_101 = core::contains(ws_rx[..], "HTTP/1.1 101");
+            if has_200 && has_101 && pong_cnt >= 1 { break; }
+        }
+        sub.assert_true(has_200 && has_101 && pong_cnt == 1, "received 200, 101, and exactly one PONG");
+        assert(
+            table.phase_deadlines_ms[0] == now_ms + 5000 &&
+            table2.is_ws[0] && table2.fds[0] == fd2 && table2.leftover_lens[0] == 0 &&
+            has_200 && has_101 && pong_cnt == 1,
+        );
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("Server Security Scan Regressions (#380-#390)", lit::Verbosity.Verbose);
 
@@ -1441,6 +1541,11 @@ fn main() {
         runner,
         "Alert #500: TLS reactor ignores decrypted PROXY protocol spoof",
         test_alert_500_tls_reactor_ignores_decrypted_proxy_protocol,
+    );
+    lit::run_case(
+        runner,
+        "PR #46: fast drain deadline clear and WS upgrade chunk rebase",
+        test_pr46_fast_drain_deadline_and_ws_upgrade_rebase,
     );
 
     let ok = lit::finish(runner);

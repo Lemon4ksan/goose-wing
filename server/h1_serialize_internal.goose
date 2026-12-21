@@ -496,16 +496,17 @@ fn response_has_chunked_te<Res>(res: const Res&) -> bool {
     return has_chunked;
 }
 
-fn try_serialize_http1_headers<Res, B>(
+fn try_serialize_http1_headers_with_date<Res, B>(
     res:               const Res&,
     server_name:       const u8[:],
+    cached_date:       server::CachedHttpDate&,
     out_wire:          B&,
     now_sec:           i64                        = 0,
     override_body_len: i64                        = -1,
     header_policy:     server::ServerHeaderPolicy = server::ServerHeaderPolicy.Standard,
 ) -> bool {
     let saved_len = out_wire.len;
-    update_server_cached_date(g_compat_date, now_sec);
+    update_server_cached_date(cached_date, now_sec);
     let eff_body_len = if override_body_len >= 0 { override_body_len } else { res.body.len };
 
     var mask = res.presence_mask;
@@ -514,7 +515,7 @@ fn try_serialize_http1_headers<Res, B>(
     }
     if header_policy == server::ServerHeaderPolicy.Standard {
         let fast_res = try_serialize_http1_fast_single_ct(
-            res, server_name, eff_body_len, mask, g_compat_date, out_wire,
+            res, server_name, eff_body_len, mask, cached_date, out_wire,
         );
         if fast_res != FastCtSerializeResult.NotHandled {
             return fast_res == FastCtSerializeResult.Ok;
@@ -524,7 +525,7 @@ fn try_serialize_http1_headers<Res, B>(
     var committed = false;
     defer if !committed { wire_buf_rollback(out_wire, saved_len); };
     guard try_serialize_http1_status_and_meta(
-        res.status_code, server_name, g_compat_date, mask, header_policy, out_wire,
+        res.status_code, server_name, cached_date, mask, header_policy, out_wire,
     ) else { return false; }
 
     let is_empty_status = rfc::is_empty_body_status(res.status_code);
@@ -553,9 +554,46 @@ fn try_serialize_http1_headers<Res, B>(
     return true;
 }
 
-fn try_serialize_http1_response<Res, B>(
+fn try_serialize_http1_headers<Res, B>(
+    res:               const Res&,
+    server_name:       const u8[:],
+    out_wire:          B&,
+    now_sec:           i64                        = 0,
+    override_body_len: i64                        = -1,
+    header_policy:     server::ServerHeaderPolicy = server::ServerHeaderPolicy.Standard,
+) -> bool {
+    return try_serialize_http1_headers_with_date(
+        res, server_name, g_compat_date, out_wire, now_sec, override_body_len, header_policy,
+    );
+}
+
+// Serializes an empty-body `Connection: close` error response without allocating `http::Response`.
+fn try_serialize_empty_close_response<B>(
+    status_code:   i32,
+    server_name:   const u8[:],
+    out_wire:      B&,
+    now_sec:       i64                        = 0,
+    header_policy: server::ServerHeaderPolicy = server::ServerHeaderPolicy.Standard,
+) -> bool {
+    let saved_len = out_wire.len;
+    var committed = false;
+    defer if !committed { wire_buf_rollback(out_wire, saved_len); };
+    update_server_cached_date(g_compat_date, now_sec);
+    guard try_serialize_http1_status_and_meta(
+        status_code, server_name, g_compat_date, http::RES_PRESENCE_CONNECTION, header_policy, out_wire,
+    ) else { return false; }
+    if !rfc::is_empty_body_status(status_code) {
+        guard wire_buf_try_append(out_wire, "Content-Length: 0\r\n") else { return false; }
+    }
+    guard wire_buf_try_append(out_wire, "Connection: close\r\n\r\n") else { return false; }
+    committed = true;
+    return true;
+}
+
+fn try_serialize_http1_response_with_date<Res, B>(
     res:           const Res&,
     server_name:   const u8[:],
+    cached_date:   server::CachedHttpDate&,
     out_wire:      B&,
     now_sec:       i64                        = 0,
     header_policy: server::ServerHeaderPolicy = server::ServerHeaderPolicy.Standard,
@@ -568,7 +606,9 @@ fn try_serialize_http1_response<Res, B>(
         }
     }
 
-    guard try_serialize_http1_headers(res, server_name, out_wire, now_sec, -1, header_policy) else {
+    guard try_serialize_http1_headers_with_date(
+        res, server_name, cached_date, out_wire, now_sec, -1, header_policy,
+    ) else {
         wire_buf_rollback(out_wire, saved_len);
         return false;
     }
@@ -581,4 +621,16 @@ fn try_serialize_http1_response<Res, B>(
         }
     }
     return true;
+}
+
+fn try_serialize_http1_response<Res, B>(
+    res:           const Res&,
+    server_name:   const u8[:],
+    out_wire:      B&,
+    now_sec:       i64                        = 0,
+    header_policy: server::ServerHeaderPolicy = server::ServerHeaderPolicy.Standard,
+) -> bool {
+    return try_serialize_http1_response_with_date(
+        res, server_name, g_compat_date, out_wire, now_sec, header_policy,
+    );
 }

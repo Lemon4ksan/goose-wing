@@ -81,7 +81,7 @@ not edit manually.
 
 ## h3-uni-stream-ids
 
-- [server/reactor_accel_internal.goose:1480](../../server/reactor_accel_internal.goose#L1480) (`h3_drain_qpack_streams`):
+- [server/reactor_accel_internal.goose:1481](../../server/reactor_accel_internal.goose#L1481) (`h3_drain_qpack_streams`):
   Hardcodes server-initiated QUIC unidirectional stream IDs 3 (control in
   h3_send_uni_preambles), 7 (QPACK encoder), and 11 (QPACK decoder), relying on
   opening those three streams in fixed order (RFC 9000 Section 2.1).

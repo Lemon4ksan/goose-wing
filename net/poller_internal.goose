@@ -49,7 +49,9 @@ fn reactor_try_open_uring(accel: net::ReactorAccelRuntime&, listener_fd: i64) ->
         rfd = native_uring_create(1024, 0);
     }
     guard rfd >= 0 else { return false; }
-    let pbuf, ok_pb = uring_alloc_pbuf_ring(rfd, net::REACTOR_URING_PBUF_BGID, 1024, 4096);
+    // Defense(uring-rss): 256 x 4 KiB (1 MiB) covers a full 256-CQE batch while saving 3 MiB/worker vs 1024 entries;
+    // ENOBUFS is cleanly re-armed after recv CQEs recycle their pbuf slots immediately.
+    let pbuf, ok_pb = uring_alloc_pbuf_ring(rfd, net::REACTOR_URING_PBUF_BGID, 256, 4096);
     if !ok_pb || pbuf == 0 {
         native_uring_close(rfd);
         return false;

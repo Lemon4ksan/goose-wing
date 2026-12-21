@@ -542,20 +542,16 @@ fn append_to_spill_slab_chain(
 ) -> bool {
     var rem = payload;
     while rem.len > 0 {
-        let tail_slot = st.spill_tail_idx as i64;
-        guard tail_slot >= 0 && tail_slot < pool.slabs.len else { return false; }
-        let slab .= pool.slabs[tail_slot];
-        let avail = if slab.data.len < slab.data.cap { slab.data.cap - slab.data.len } else { 0 };
-        if avail > 0 {
-            let take = min(avail, rem.len);
-            guard take > 0 && take <= rem.len else { return false; }
-            guard slab.data.try_append(rem[..take]) else { return false; }
-            rem = rem[take..];
+        let taken, ok_app = spill_slab_append_avail(pool, st.spill_tail_idx, rem);
+        guard ok_app else { return false; }
+        if taken > 0 {
+            guard taken <= rem.len else { return false; }
+            rem = rem[taken..];
             continue;
         }
         let next_idx = acquire_spill_slab(pool);
-        guard next_idx >= 0 && next_idx < pool.slabs.len else { return false; }
-        slab.next_slab_idx = next_idx;
+        guard next_idx >= 0 && next_idx < 16 else { return false; }
+        spill_slab_set_next(pool, st.spill_tail_idx, next_idx);
         st.spill_tail_idx = next_idx;
     }
     return true;

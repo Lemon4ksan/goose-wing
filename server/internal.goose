@@ -14,6 +14,7 @@ import tls.x509;
 import .cache;
 import .cork;
 import .h1_serialize_internal;
+import .pool;
 import .sni;
 import .soa_timer;
 import .stream_consumer;
@@ -28,16 +29,19 @@ namespace tls = wing_tls;
 inline fn unlink_cache_prev(cache: server::HttpRouteCache&, idx: i32, prev: i64, next: i64) {
     if prev < 0 && cache.lru_head == idx {
         cache.lru_head = next as i32;
-    } else if prev >= 0 && prev < cache.entries.len {
-        cache.entries[prev].next_lru = next as i32;
+    } else {
+        let pg = server::route_cache_entry_gidx(cache, prev);
+        if pg >= 0 && pg < server::g_route_cache_entries.len {
+            server::g_route_cache_entries[pg].next_lru = next as i32;
+        }
     }
 }
 
 // Detaches `idx` from the intrusive doubly-linked LRU list in O(1).
 fn detach_cache_lru(cache: server::HttpRouteCache&, idx: i32) {
-    let i: i64 = idx;
-    guard i >= 0 && i < cache.entries.len else { return; }
-    let node .= cache.entries[i];
+    let g_idx = server::route_cache_entry_gidx(cache, idx);
+    guard g_idx >= 0 && g_idx < server::g_route_cache_entries.len else { return; }
+    let node .= server::g_route_cache_entries[g_idx];
     let prev: i64 = node.prev_lru;
     let next: i64 = node.next_lru;
     node.prev_lru = -1;
@@ -45,30 +49,36 @@ fn detach_cache_lru(cache: server::HttpRouteCache&, idx: i32) {
     unlink_cache_prev(cache, idx, prev, next);
     if next < 0 && cache.lru_tail == idx {
         cache.lru_tail = prev as i32;
-    } else if next >= 0 && next < cache.entries.len {
-        cache.entries[next].prev_lru = prev as i32;
+    } else {
+        let ng = server::route_cache_entry_gidx(cache, next);
+        if ng >= 0 && ng < server::g_route_cache_entries.len {
+            server::g_route_cache_entries[ng].prev_lru = prev as i32;
+        }
     }
 }
 
 // Appends `idx` to the MRU tail (`lru_tail`) of the intrusive LRU list in O(1).
 fn attach_cache_lru_tail(cache: server::HttpRouteCache&, idx: i32) {
-    let i: i64 = idx;
-    guard i >= 0 && i < cache.entries.len else { return; }
+    let g_idx = server::route_cache_entry_gidx(cache, idx);
+    guard g_idx >= 0 && g_idx < server::g_route_cache_entries.len else { return; }
     let tail = cache.lru_tail;
-    let node .= cache.entries[i];
+    let node .= server::g_route_cache_entries[g_idx];
     node.prev_lru = tail;
     node.next_lru = -1;
     if tail < 0 {
         cache.lru_head = idx;
-    } else if tail < cache.entries.len {
-        cache.entries[tail].next_lru = idx;
+    } else {
+        let tg = server::route_cache_entry_gidx(cache, tail);
+        if tg >= 0 && tg < server::g_route_cache_entries.len {
+            server::g_route_cache_entries[tg].next_lru = idx;
+        }
     }
     cache.lru_tail = idx;
 }
 
 // Promotes `idx` to the MRU tail in O(1) (`OrderedDict.move_to_end` equivalent).
 fn touch_cache_lru(cache: server::HttpRouteCache&, idx: i32) {
-    guard idx >= 0 && idx < cache.entries.len else { return; }
+    guard idx >= 0 && idx < cache.entry_slots.len else { return; }
     if cache.lru_tail == idx {
         return;
     }

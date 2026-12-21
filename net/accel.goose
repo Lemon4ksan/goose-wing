@@ -95,14 +95,34 @@ struct ReactorAccelRuntime {
     slot_tx_buf_id:        i16[2048]                     = [-1; 2048],
     slot_uring_tx_rem_len: i64[2048]                     = [0; 2048],
     slot_uring_tx_gen:     u16[2048]                     = [0; 2048],
+    slot_uring_tx_sqe_idx: i16[2048]                     = [-1; 2048],
     tx_small_free:         i16[256]                      = [0; 256],
     tx_small_free_len:     i32                           = 0,
     tx_large_free:         i16[64]                       = [0; 64],
     tx_large_free_len:     i32                           = 0,
     rio_tx_close_queue:    i64[..REACTOR_RIO_SLOTS]      = [],
     uring_sqe_batch:       net_internal::UringSqe[..512] = [],
-    ext_slot_gen:          u16[65536]                    = [1; 65536],
     slab:                  u8[>..]                       = [],
+}
+
+var g_ext_slot_gen: u16[>..] = [];
+
+inline fn clear_sqe_tx_index(accel: ReactorAccelRuntime&, ud: u64) {
+    if (ud & REACTOR_URING_TAG_KIND_MASK) == REACTOR_URING_TAG_SEND {
+        let s = (ud & REACTOR_ACCEL_SLOT_MASK) as i64;
+        if s >= 0 && s < REACTOR_ACCEL_SLOTS {
+            accel.slot_uring_tx_sqe_idx[s] = -1;
+        }
+    }
+}
+
+inline fn set_sqe_tx_index(accel: ReactorAccelRuntime&, ud: u64, idx: i64) {
+    if (ud & REACTOR_URING_TAG_KIND_MASK) == REACTOR_URING_TAG_SEND {
+        let s = (ud & REACTOR_ACCEL_SLOT_MASK) as i64;
+        if s >= 0 && s < REACTOR_ACCEL_SLOTS {
+            accel.slot_uring_tx_sqe_idx[s] = idx as i16;
+        }
+    }
 }
 
 inline fn copy_bytes_to_slab(dst: u8[:], src: const u8[:]) {
@@ -114,13 +134,24 @@ inline fn compact_uring_sqe_prefix(accel: ReactorAccelRuntime&, submitted: i32) 
     let total = accel.uring_sqe_batch.len;
     let n = submitted as i64;
     if n >= total {
+        for i in total {
+            clear_sqe_tx_index(accel, accel.uring_sqe_batch[i].user_data);
+        }
         accel.uring_sqe_batch.clear();
         return;
     }
     let rem = total - n;
     guard rem > 0 && n > 0 && n + rem <= accel.uring_sqe_batch.len else {
+        for i in total {
+            clear_sqe_tx_index(accel, accel.uring_sqe_batch[i].user_data);
+        }
         accel.uring_sqe_batch.clear();
         return;
+    }
+    for i in n {
+        if i >= 0 && i < accel.uring_sqe_batch.len {
+            clear_sqe_tx_index(accel, accel.uring_sqe_batch[i].user_data);
+        }
     }
     for i in rem {
         let src_idx = i + n;
@@ -129,6 +160,7 @@ inline fn compact_uring_sqe_prefix(accel: ReactorAccelRuntime&, submitted: i32) 
             break;
         }
         accel.uring_sqe_batch[i] = accel.uring_sqe_batch[src_idx];
+        set_sqe_tx_index(accel, accel.uring_sqe_batch[i].user_data, i);
     }
     accel.uring_sqe_batch.resize(rem);
 }
@@ -161,6 +193,12 @@ fn reactor_queue_uring_sqe(accel: ReactorAccelRuntime&, sqe: const net_internal:
 inline fn ensure_reactor_accel_slab(accel: ReactorAccelRuntime&) {
     if accel.slab.len < REACTOR_ACCEL_SLAB_BYTES {
         accel.slab.resize(REACTOR_ACCEL_SLAB_BYTES, 0);
+    }
+}
+
+inline fn ensure_uring_tx_slab_small(accel: ReactorAccelRuntime&) {
+    if accel.slab.len < REACTOR_URING_LARGE_TX_BASE {
+        accel.slab.resize(REACTOR_URING_LARGE_TX_BASE, 0);
     }
 }
 
@@ -203,9 +241,11 @@ fn release_rio_tx_buf(accel: ReactorAccelRuntime&, bid: i16) {
 }
 
 fn init_uring_tx_pool(accel: ReactorAccelRuntime&) {
-    ensure_uring_tx_slab(accel);
+    // Defense(uring-rss): Defer resizing accel.slab until an async TX actually needs a slot buffer;
+    // inline non-blocking send(2) avoids allocating 1-3 MiB per worker when sockets stay writable.
     for i in REACTOR_ACCEL_SLOTS {
         accel.slot_tx_buf_id[i] = -1;
+        accel.slot_uring_tx_sqe_idx[i] = -1;
     }
     for i in REACTOR_URING_SMALL_TX_COUNT {
         accel.tx_small_free[i] = (REACTOR_URING_SMALL_TX_COUNT - 1 - i) as i16;
@@ -222,6 +262,7 @@ fn alloc_uring_tx_buf(accel: ReactorAccelRuntime&, need_len: i64) -> i16, i64 {
     if need_len <= REACTOR_URING_SMALL_TX_SIZE &&
         accel.tx_small_free_len > 0 &&
         accel.tx_small_free_len <= REACTOR_URING_SMALL_TX_COUNT {
+        ensure_uring_tx_slab_small(accel);
         let top = (accel.tx_small_free_len as i64) - 1;
         guard top >= 0 && top < accel.tx_small_free.len else { return -1, 0; }
         accel.tx_small_free_len = top as i32;
@@ -231,6 +272,7 @@ fn alloc_uring_tx_buf(accel: ReactorAccelRuntime&, need_len: i64) -> i16, i64 {
     if need_len <= REACTOR_URING_LARGE_TX_SIZE &&
         accel.tx_large_free_len > 0 &&
         accel.tx_large_free_len <= REACTOR_URING_LARGE_TX_COUNT {
+        ensure_uring_tx_slab(accel);
         let top = (accel.tx_large_free_len as i64) - 1;
         guard top >= 0 && top < accel.tx_large_free.len else { return -1, 0; }
         accel.tx_large_free_len = top as i32;
@@ -248,6 +290,7 @@ fn release_uring_tx_buf(accel: ReactorAccelRuntime&, slot: i64) {
     guard slot >= 0 && slot < REACTOR_ACCEL_SLOTS else { return; }
     accel.slot_uring_tx_rem_len[slot] = 0;
     accel.slot_uring_tx_gen[slot] = 0;
+    accel.slot_uring_tx_sqe_idx[slot] = -1;
     let bid = accel.slot_tx_buf_id[slot];
     guard bid >= 0 else { return; }
     accel.slot_tx_buf_id[slot] = -1;
@@ -319,6 +362,12 @@ inline fn next_reactor_slot_gen(cur: u16) -> u16 {
     return cur + 1;
 }
 
+inline fn ensure_ext_slot_gen(_accel: ReactorAccelRuntime&) {
+    if g_ext_slot_gen.len < REACTOR_EXT_GEN_SLOTS {
+        g_ext_slot_gen.resize(REACTOR_EXT_GEN_SLOTS, 1);
+    }
+}
+
 inline fn reactor_readiness_udata(accel: ReactorAccelRuntime&, slot: i64) -> u64 {
     if slot >= 0 && slot < REACTOR_ACCEL_SLOTS {
         return reactor_accel_slot_token(accel, slot);
@@ -326,7 +375,9 @@ inline fn reactor_readiness_udata(accel: ReactorAccelRuntime&, slot: i64) -> u64
     guard slot >= REACTOR_ACCEL_SLOTS && slot <= 0xFFFFFFFF else { return 0; }
     let ext_idx = slot - REACTOR_ACCEL_SLOTS;
     guard ext_idx >= 0 && ext_idx < REACTOR_EXT_GEN_SLOTS else { return 0; }
-    let gen = accel.ext_slot_gen[ext_idx];
+    ensure_ext_slot_gen(accel);
+    guard ext_idx < g_ext_slot_gen.len else { return 0; }
+    let gen = g_ext_slot_gen[ext_idx];
     return REACTOR_EXT_UDATA_BIT | ((gen as u64) << REACTOR_EXT_GEN_SHIFT) | (slot as u64);
 }
 
@@ -334,7 +385,9 @@ inline fn bump_ext_slot_gen(accel: ReactorAccelRuntime&, slot: i64) {
     guard slot >= REACTOR_ACCEL_SLOTS else { return; }
     let ext_idx = slot - REACTOR_ACCEL_SLOTS;
     guard ext_idx >= 0 && ext_idx < REACTOR_EXT_GEN_SLOTS else { return; }
-    accel.ext_slot_gen[ext_idx] = next_reactor_slot_gen(accel.ext_slot_gen[ext_idx]);
+    ensure_ext_slot_gen(accel);
+    guard ext_idx < g_ext_slot_gen.len else { return; }
+    g_ext_slot_gen[ext_idx] = next_reactor_slot_gen(g_ext_slot_gen[ext_idx]);
 }
 
 inline fn try_purge_slot_sqe_tag(
@@ -372,10 +425,12 @@ inline fn purge_uring_sqes_for_slot(accel: ReactorAccelRuntime&, slot: i64) {
     let total = accel.uring_sqe_batch.len;
     for i in total {
         if try_purge_slot_sqe_tag(accel, slot, accel.uring_sqe_batch[i].user_data, rx_tag, tx_tag) {
+            clear_sqe_tx_index(accel, accel.uring_sqe_batch[i].user_data);
             continue;
         }
         if write_idx != i {
             accel.uring_sqe_batch[write_idx] = accel.uring_sqe_batch[i];
+            set_sqe_tx_index(accel, accel.uring_sqe_batch[write_idx].user_data, write_idx);
         }
         write_idx += 1;
     }
@@ -603,13 +658,11 @@ fn reactor_close_accel(accel: ReactorAccelRuntime&) {
     }
     accel.kq_changes.clear();
     accel.uring_sqe_batch.clear();
-    for i in REACTOR_EXT_GEN_SLOTS {
-        accel.ext_slot_gen[i] = 1;
-    }
     accel.tx_small_free_len = 0;
     accel.tx_large_free_len = 0;
     for i in REACTOR_ACCEL_SLOTS {
         accel.slot_tx_buf_id[i] = -1;
+        accel.slot_uring_tx_sqe_idx[i] = -1;
     }
     accel.active_accel_slots = 0;
     accel.quarantined_slots = 0;
@@ -793,17 +846,9 @@ inline fn try_coalesce_staged_uring_tx(accel: ReactorAccelRuntime&, slot: i64, w
     let base_off, buf_cap = uring_tx_buf_span(bid);
     guard buf_cap > 0 else { return false; }
     let want_udata = REACTOR_URING_TAG_SEND | reactor_accel_slot_token(accel, slot);
-    var i = accel.uring_sqe_batch.len - 1;
-    var match_idx: i64 = -1;
-    while i >= 0 {
-        guard i < accel.uring_sqe_batch.len else { break; }
-        if accel.uring_sqe_batch[i].user_data == want_udata {
-            match_idx = i;
-            break;
-        }
-        i -= 1;
-    }
-    guard match_idx >= 0 && match_idx < accel.uring_sqe_batch.len else { return false; }
+    let match_idx = accel.slot_uring_tx_sqe_idx[slot] as i64;
+    guard match_idx >= 0 && match_idx < accel.uring_sqe_batch.len &&
+        accel.uring_sqe_batch[match_idx].user_data == want_udata else { return false; }
     let cur_len: i64 = accel.uring_sqe_batch[match_idx].len;
     guard cur_len == accel.slot_uring_tx_rem_len[slot] else { return false; }
     let new_len = core::add_sat_i64(cur_len, wire.len);
@@ -838,6 +883,7 @@ inline fn try_submit_uring_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64,
             sqe, conn as i32, accel.slab[tx_off..tx_end], REACTOR_URING_TAG_SEND | tok,
         );
         if reactor_queue_uring_sqe(accel, sqe) {
+            accel.slot_uring_tx_sqe_idx[slot] = (accel.uring_sqe_batch.len - 1) as i16;
             accel.slot_tx_buf_id[slot] = tx_bid;
             accel.slot_tx_inflight[slot] = true;
             accel.slot_uring_tx_rem_len[slot] = wire.len;
@@ -889,8 +935,8 @@ fn filter_readiness_udata_gen(accel: const ReactorAccelRuntime&, raw_udata: u64)
         let gen = ((raw_udata >> REACTOR_EXT_GEN_SHIFT) & REACTOR_ACCEL_GEN_MASK) as u16;
         guard slot >= REACTOR_ACCEL_SLOTS else { return 0, false; }
         let ext_idx = slot - REACTOR_ACCEL_SLOTS;
-        guard ext_idx >= 0 && ext_idx < REACTOR_EXT_GEN_SLOTS else { return 0, false; }
-        let cur_gen = accel.ext_slot_gen[ext_idx];
+        guard ext_idx >= 0 && ext_idx < g_ext_slot_gen.len else { return 0, false; }
+        let cur_gen = g_ext_slot_gen[ext_idx];
         guard gen != 0 && gen == cur_gen else {
             return 0, false;
         }

@@ -101,10 +101,8 @@ fn try_reject_sni_host_mismatch<B>(
         false
     };
     guard conflict else { return false, true; }
-    var err_resp = http::Response { status_code: rfc::STATUS_MISDIRECTED_REQUEST, .. };
-    http::set_header(err_resp, "Connection", "close");
-    let ok_ser = try_serialize_http1_response(
-        err_resp, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
+    let ok_ser = try_serialize_empty_close_response(
+        rfc::STATUS_MISDIRECTED_REQUEST, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
     );
     if ok_ser {
         server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
@@ -118,10 +116,8 @@ fn try_reject_disallowed_trace<B>(
     wire_out: B&,
 ) -> bool, bool {
     guard !server.allow_trace && method == "TRACE" else { return false, true; }
-    var err_resp = http::Response { status_code: rfc::STATUS_METHOD_NOT_ALLOWED, .. };
-    http::set_header(err_resp, "Connection", "close");
-    let ok_ser = try_serialize_http1_response(
-        err_resp, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
+    let ok_ser = try_serialize_empty_close_response(
+        rfc::STATUS_METHOD_NOT_ALLOWED, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
     );
     if ok_ser {
         server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
@@ -153,13 +149,10 @@ inline fn is_http1_ingress_ready_or_over_limit(
     }
     if pre == server::H1WireParseStatus.Ok && server.max_body_bytes >= 0
         && server.max_body_bytes < server::MAX_SERVER_BODY_LIMIT {
-        var tracker = http::HeaderPresenceTracker { .. };
-        var body_start: i64 = 0;
-        var probe = http::Request { .. };
+        let hdr_end = core::fast_find_crlfcrlf(in_buf);
         let eff_hdr = if server.max_header_bytes > 0 { server.max_header_bytes } else { 16384 };
-        if parse_http1_request_headers(in_buf, probe, tracker, body_start, eff_hdr)
-            && (tracker.mask & http::HDR_PRESENCE_CONTENT_LENGTH) != 0
-            && tracker.parsed_cl > server.max_body_bytes {
+        let probe = scan_h1_framing_probe(in_buf, hdr_end, eff_hdr);
+        if probe.ok && probe.has_cl && probe.parsed_cl > server.max_body_bytes {
             return true;
         }
     }
@@ -473,15 +466,11 @@ fn inspect_h1_expect_100_prebody(
 ) -> i32 {
     let head_end = core::add_sat_i64(hdr_end, 4);
     guard hdr_end >= 0 && head_end >= 0 && head_end <= raw.len else { return 0; }
-    var probe = http::Request { .. };
-    var tracker = http::HeaderPresenceTracker { .. };
-    var body_start: i64 = 0;
     let eff_hdr = if max_header_bytes > 0 { max_header_bytes } else { 16384 };
-    guard parse_http1_request_headers(raw[..head_end], probe, tracker, body_start, eff_hdr) else {
-        return 0;
-    }
-    guard server::validate_pipeline_expect_header(probe) else { return -1; }
-    return if server::has_expect_100_continue(probe) { 1 } else { 0 };
+    let probe = scan_h1_framing_probe(raw[..head_end], hdr_end, eff_hdr);
+    guard probe.ok else { return 0; }
+    if probe.expect_invalid { return -1; }
+    return if probe.expect_100 { 1 } else { 0 };
 }
 
 fn dispatch_h1_wire_turn_body<Stage, B>(
@@ -756,9 +745,10 @@ fn dispatch_pipelined_request<Stage, B>(
     guard try_emit_100_continue_prefix(sctx, res, already_sent_100, wire_out) else {
         return true, false;
     }
-    let ok_ser = try_serialize_http1_response(
+    let ok_ser = try_serialize_http1_response_with_date(
         res,
         server.server_name[..],
+        server.cached_date,
         wire_out,
         nanos_to_http_date_sec(now_ns),
         resolve_server_header_policy(server),

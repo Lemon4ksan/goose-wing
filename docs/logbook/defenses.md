@@ -111,17 +111,39 @@ not edit manually.
   pending_close so Effect.Close fires on the next Flush/step. Drops directly if
   Client or if `out` cannot hold the full error reply without truncation.
 
+## FastHookJwtGate
+
+- [server/server_fast_l0_internal.goose:696](../../server/server_fast_l0_internal.goose#L696):
+  Fall back to the full pipeline when the route requires JWT auth.
+
+## FastReplyPrevalidate
+
+- [server/server_fast_l0_internal.goose:570](../../server/server_fast_l0_internal.goose#L570):
+  Validate fallible reply fields before emitting any bytes, because
+  wire_buf_rollback is a no-op for grow-only `u8[>..]` output buffers.
+
 ## FlowControl/Truncation
 
 - [spar/proxy.goose:493](../../spar/proxy.goose#L493):
   cap H1 body emission inside h1_step across phase transitions (ChunkSize ->
   ChunkData) without slicing data or falsifying eof.
 
+## HandlerFail500
+
+- [h1/fast.goose:1255](../../h1/fast.goose#L1255):
+  Non-overflow handler errors emit 500 + close instead of growing TX to 16 MB.
+
 ## Integer Shift Overflow / FIND-401
 
 - [spar/hpack.goose:328](../../spar/hpack.goose#L328):
   Reject continuation bytes past shift 28 or payload > 0x0F at shift 28 before
   shifting or adding.
+
+## MemoSmuggle
+
+- [h1/fast.goose:168](../../h1/fast.goose#L168) (`H1FieldsMemo`):
+  Never stores CL or TE blocks; matches exact bytes plus trailing CRLF; always
+  re-parses the request line and re-checks HTTP/1.1 Host and max_head_bytes.
 
 ## PRIORITY Flood
 
@@ -130,11 +152,24 @@ not edit manually.
 - [spar/h2.goose:828](../../spar/h2.goose#L828):
   GCRA rate/burst cap on inbound PRIORITY frames.
 
+## PartialBatch
+
+- [h1/fast.goose:1378](../../h1/fast.goose#L1378) (`fast_serve_batch`):
+  When a reply overflows the remaining `tx` slice, `H1Reply.spill` captures the
+  full wire bytes into `ctx.pending_reply` so the handler executes once and is
+  never replayed across flushes or `tx_over` growth.
+
 ## RFC 7541 Section 5.2 EOS & Padding
 
 - [spar/hpack.goose:417](../../spar/hpack.goose#L417):
   Final state must accept EOS-prefix padding and last symbol must finish in the
   final byte (strictly <= 7 padding bits).
+
+## RouteCacheDoubleFree
+
+- [server/cache.goose:238](../../server/cache.goose#L238):
+  Clear generation before recycling so copied HttpRouteCache handles fail
+  ownership validation instead of double-freeing.
 
 ## Slowloris
 
@@ -159,6 +194,12 @@ not edit manually.
   charges non-FIN DATA payloads smaller than `pol.tiny_data_threshold`.
 - [spar/h2.goose:681](../../spar/h2.goose#L681):
   GCRA cap on non-FIN DATA frames smaller than threshold.
+
+## WsUpgradeOrigin
+
+- [server/reactor_io_internal.goose:1647](../../server/reactor_io_internal.goose#L1647):
+  Rebase `chunk` with `raw_off` so preliminary upgrade parsing and WS/h2c
+  promotion apply suffix-relative `consumed` counts past drained GET requests.
 
 ## aba-uring-tag
 
@@ -384,11 +425,11 @@ not edit manually.
 
 ## h3-sni-coalescing
 
-- [server/reactor_accel_internal.goose:1538](../../server/reactor_accel_internal.goose#L1538) (`h3_dispatch_edge_pipeline`):
+- [server/reactor_accel_internal.goose:1539](../../server/reactor_accel_internal.goose#L1539) (`h3_dispatch_edge_pipeline`):
   Rejects requests whose :authority or Host conflicts with tls_sni (or resolves
   to a configured vhost when tls_sni is empty) with 421 Misdirected Request (RFC
   9110, RFC 9114), blocking cross-vhost coalescing.
-- [server/reactor_accel_internal.goose:2087](../../server/reactor_accel_internal.goose#L2087) (`h3_small_send_response`):
+- [server/reactor_accel_internal.goose:2088](../../server/reactor_accel_internal.goose#L2088) (`h3_small_send_response`):
   Applies the same 421 Misdirected Request SNI/vhost conflict guard on the
   small-footprint HTTP/3 state path before execute_pipeline.
 
@@ -497,7 +538,7 @@ not edit manually.
   Recycles bid via uring_recycle_pbuf on every exit (out-of-range slot,
   ENOBUFS/ECANCELED, EOF, error, and post-copy). Skipping any branch permanently
   leaks provided buffers until reads fail with ENOBUFS.
-- [server/reactor_accel_internal.goose:578](../../server/reactor_accel_internal.goose#L578) (`reactor_dispatch_uring_recv_cqe`):
+- [server/reactor_accel_internal.goose:579](../../server/reactor_accel_internal.goose#L579) (`reactor_dispatch_uring_recv_cqe`):
   Arms defer uring_recycle_pbuf right after extracting bid and clears
   pbuf_pending only immediately before TLS/plain helpers that recycle bid
   unconditionally on every branch. Any missed recycle permanently exhausts
@@ -636,7 +677,7 @@ not edit manually.
 
 ## rio-slot-quarantine
 
-- [net/accel.goose:534](../../net/accel.goose#L534):
+- [net/accel.goose:589](../../net/accel.goose#L589):
   Route both IoUring and Rio through quarantine so live kernel RX/TX ops cannot
   write into a reset slot's slab or leak TX bids.
 
@@ -685,11 +726,11 @@ not edit manually.
 
 ## stale-tx-gen
 
-- [server/reactor_accel_internal.goose:781](../../server/reactor_accel_internal.goose#L781) (`try_handle_uring_short_tx_cqe`):
+- [server/reactor_accel_internal.goose:782](../../server/reactor_accel_internal.goose#L782) (`try_handle_uring_short_tx_cqe`):
   Requires !slot_tx_notif_pending and a non-zero g_uring_tx_gen[slot] matching
   slot_gen[slot] before re-sending rem_len - sent. Without the generation check,
   a recycled slot can re-send a closed conn's slab.
-- [server/reactor_accel_internal.goose:885](../../server/reactor_accel_internal.goose#L885) (`try_handle_wk_uring_short_tx_cqe`):
+- [server/reactor_accel_internal.goose:886](../../server/reactor_accel_internal.goose#L886) (`try_handle_wk_uring_short_tx_cqe`):
   Worker-local short-TX check requiring !slot_tx_notif_pending and
   wk.accel.slot_uring_tx_gen[slot] != 0 matching wk.accel.slot_gen[slot] before
   compacting and re-queuing unsent bytes.
@@ -767,7 +808,7 @@ not edit manually.
 
 ## umem-leak
 
-- [server/reactor_accel_internal.goose:2406](../../server/reactor_accel_internal.goose#L2406) (`serve_h3_af_xdp`):
+- [server/reactor_accel_internal.goose:2407](../../server/reactor_accel_internal.goose#L2407) (`serve_h3_af_xdp`):
   Returns desc.addr via af_xdp_fill_push on every drop, failed decode/write, or
   failed af_xdp_tx_submit branch, and drains completed TX frames in
   recycle_af_xdp_completions. Missing any return path permanently leaks UMEM
@@ -779,6 +820,17 @@ not edit manually.
   Blocks h2c upgrades on HTTP/1.0 and CONNECT, requires Upgrade: h2c,
   Connection: upgrade, and non-empty HTTP2-Settings, and releases the temporary
   H2 session slot if try_upgrade_h1_to_h2c fails before WS fallback.
+
+## uring-rss
+
+- [net/accel.goose:244](../../net/accel.goose#L244):
+  Defer resizing accel.slab until an async TX actually needs a slot buffer;
+  inline non-blocking send(2) avoids allocating 1-3 MiB per worker when sockets
+  stay writable.
+- [net/poller_internal.goose:52](../../net/poller_internal.goose#L52):
+  256 x 4 KiB (1 MiB) covers a full 256-CQE batch while saving 3 MiB/worker vs
+  1024 entries; ENOBUFS is cleanly re-armed after recv CQEs recycle their pbuf
+  slots immediately.
 
 ## uts46-fullwidth-delims
 
@@ -821,12 +873,12 @@ not edit manually.
   Sets tx_notif_pending on URING_CQE_F_MORE until the matching URING_CQE_F_NOTIF
   arrives. Partial-TX re-arm and Writable signaling both wait for !tx_inflight
   && !tx_notif_pending so slab bytes stay intact while pinned by the kernel.
-- [server/reactor_accel_internal.goose:836](../../server/reactor_accel_internal.goose#L836) (`reactor_dispatch_uring_send_cqe`):
+- [server/reactor_accel_internal.goose:837](../../server/reactor_accel_internal.goose#L837) (`reactor_dispatch_uring_send_cqe`):
   Legacy g_reactor_accel SEND handler sets slot_tx_notif_pending on
   URING_CQE_F_MORE and holds release_uring_tx_buf, short-TX state reset, and
   close teardown until !slot_tx_inflight && !slot_tx_notif_pending after the
   matching URING_CQE_F_NOTIF. Early release causes DMA UAF or data leaks.
-- [server/reactor_accel_internal.goose:916](../../server/reactor_accel_internal.goose#L916) (`reactor_dispatch_uring_send_cqe`):
+- [server/reactor_accel_internal.goose:917](../../server/reactor_accel_internal.goose#L917) (`reactor_dispatch_uring_send_cqe`):
   Worker-local SEND handler keeps the TX slab, pending flushes, and
   close_after_tx teardown pinned until both slot_tx_inflight and
   slot_tx_notif_pending clear after URING_CQE_F_NOTIF, preventing buffer reuse

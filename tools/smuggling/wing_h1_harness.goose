@@ -54,6 +54,7 @@ fn status_tag(st: h1::ParseStatus) -> const u8[:] {
         BadRequest => "REJECT",
         HeadersTooLarge => "REJECT_431",
         PayloadTooLarge => "REJECT_413",
+        NotImplemented => "REJECT_501",
     };
 }
 

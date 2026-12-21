@@ -942,11 +942,7 @@ fn scan_for_rst_stream(wire: const u8[:], stream_id: u32) -> bool, u32 {
 }
 
 fn count_in_use_slabs(pool: const server_internal::SpillSlabPool&) -> i64 {
-    var count: i64 = 0;
-    for &slab in pool.slabs {
-        if slab.in_use { count++; }
-    }
-    return count;
+    return server_internal::count_active_spill_slabs(pool);
 }
 
 fn test_inline_body_lifecycle() {
