@@ -210,7 +210,7 @@ fn test_737_pool_skips_peek_on_synthetic_fds() {
     let ps5, ok_p5 = net::alloc_virtual_pipe_slot();
     assert(ok_p5);
     let vp_a5 = net::virtual_pipe_to_fd(ps5, false);
-    var outer_tls = net::Transport.Tls {
+    var outer_tls: net::Transport = net::Transport.Tls {
         fd: vp_a5, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 0,
     };
     let tls_tun_fd, ok_tt = net::alloc_tunnel_fd(outer_tls);
@@ -223,7 +223,7 @@ fn test_737_pool_skips_peek_on_synthetic_fds() {
     let ps5_b_empty, ok_p5e = net::alloc_virtual_pipe_slot();
     assert(ok_p5e);
     let vp_a5e = net::virtual_pipe_to_fd(ps5_b_empty, false);
-    var outer_tls_e = net::Transport.Tls {
+    var outer_tls_e: net::Transport = net::Transport.Tls {
         fd: vp_a5e, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 0,
     };
     let tls_tun_e, ok_tte = net::alloc_tunnel_fd(outer_tls_e);
