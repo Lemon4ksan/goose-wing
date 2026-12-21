@@ -1,25 +1,25 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 465 234963 163578 1975771 18142 -1 0
+TOTAL 465 235055 163651 1976526 18144 -1 0
 DIR . 8 505 510 2687 48 0
 DIR auth 24 8259 6511 68209 779 0
 DIR cli 6 2974 2319 23879 124 0
-DIR client 30 19956 12952 156095 715 0
+DIR client 30 19970 12961 156228 719 0
 DIR cookie 8 4064 2807 32447 406 0
-DIR core 79 27831 17252 329444 2654 0
+DIR core 79 27833 17253 329452 2654 0
 DIR dns 6 1676 1269 12969 246 0
 DIR fingerprint 8 2435 1558 18050 353 0
-DIR grpc 11 8521 6136 66911 543 0
+DIR grpc 11 8523 6137 66931 543 0
 DIR h1 5 2094 1666 17273 332 0
-DIR http 57 22953 17946 185360 2625 0
+DIR http 57 22948 17946 185352 2621 0
 DIR http2 9 5952 4214 45324 458 0
 DIR http3 10 8176 5615 61932 513 0
-DIR net 42 20353 14819 165417 1531 0
+DIR net 42 20429 14878 165986 1531 0
 DIR proxy 7 8168 5260 60555 302 0
 DIR quic 21 19095 12435 147550 1146 0
 DIR realtime 10 6172 4425 48240 605 0
 DIR rfc 11 2576 1533 25583 426 0
 DIR security 14 5615 4161 46001 466 0
-DIR server 37 26041 16690 204251 1289 0
+DIR server 37 26044 16693 204284 1291 0
 DIR tls 51 27463 20749 226836 2058 0
 DIR wire 11 4084 2751 30758 523 0
 FILE core.goose 13 13 61 3 100 -1 0
@@ -65,12 +65,12 @@ FILE client/client.goose 1193 674 9671 116 56 -1 0
 FILE client/contract.goose 237 134 1971 23 57 -1 0
 FILE client/interceptor.goose 328 175 2149 16 53 -1 0
 FILE client/internal.goose 453 266 3295 21 59 -1 0
-FILE client/live_realtime.goose 809 624 6711 42 77 -1 0
+FILE client/live_realtime.goose 808 623 6695 42 77 -1 0
 FILE client/policy.goose 67 42 451 10 63 -1 0
 FILE client/redirect.goose 290 133 1603 34 46 -1 0
 FILE client/replay_guard.goose 25 16 136 9 64 -1 0
-FILE client/response_stream.goose 127 98 919 11 77 -1 0
-FILE client/stream.goose 392 233 2796 46 59 -1 0
+FILE client/response_stream.goose 128 100 942 11 78 -1 0
+FILE client/stream.goose 393 233 2802 46 59 -1 0
 FILE client/stream_facade_internal.goose 635 454 5005 28 71 -1 0
 FILE client/telemetry.goose 81 58 634 11 72 -1 0
 FILE cookie/canonical.goose 419 292 3278 49 70 -1 0
@@ -114,7 +114,7 @@ FILE grpc/framing.goose 460 396 3878 78 86 -1 0
 FILE grpc/health.goose 221 178 1575 27 81 -1 0
 FILE grpc/internal.goose 670 543 5225 73 81 -1 0
 FILE grpc/server.goose 1768 1100 13249 84 62 -1 0
-FILE grpc/server_dispatch_internal.goose 2273 1641 19021 73 72 -1 0
+FILE grpc/server_dispatch_internal.goose 2275 1642 19041 73 72 -1 0
 FILE grpc/server_internal.goose 677 499 5372 21 74 -1 0
 FILE grpc/status.goose 257 225 2073 48 88 -1 0
 FILE h1/client.goose 411 316 3397 63 77 -1 0
@@ -138,14 +138,14 @@ FILE http/headers.goose 2088 1416 16581 157 68 -1 0
 FILE http/hsts.goose 204 144 1674 39 71 -1 0
 FILE http/hsts_nvs_internal.goose 613 534 4976 65 87 -1 0
 FILE http/incremental.goose 51 45 429 20 88 -1 0
-FILE http/internal.goose 503 385 3788 42 77 -1 0
+FILE http/internal.goose 472 363 3559 37 77 -1 0
 FILE http/json_codec.goose 783 674 6565 54 86 -1 0
 FILE http/json_helpers.goose 538 465 4361 62 86 -1 0
 FILE http/layers.goose 76 50 692 11 66 -1 0
 FILE http/message_internal.goose 498 422 3977 89 85 -1 0
 FILE http/meta_internal.goose 720 654 5928 81 91 -1 0
 FILE http/mime.goose 178 179 1529 33 101 -1 0
-FILE http/multipart.goose 1110 852 8824 101 77 -1 0
+FILE http/multipart.goose 1136 874 9045 102 77 -1 0
 FILE http/negotiate.goose 267 240 2252 37 90 -1 0
 FILE http/novarysearch.goose 83 57 608 21 69 -1 0
 FILE http/ohttp.goose 444 373 3776 84 84 -1 0
@@ -201,7 +201,7 @@ FILE net/isolation.goose 124 78 881 24 63 -1 0
 FILE net/masque.goose 778 613 6621 113 79 -1 0
 FILE net/poller.goose 532 393 4664 31 74 -1 0
 FILE net/poller_internal.goose 859 630 6949 6 73 -1 0
-FILE net/pool.goose 791 443 5236 71 56 -1 0
+FILE net/pool.goose 867 502 5805 71 58 -1 0
 FILE net/pool_internal.goose 568 413 4372 9 73 -1 0
 FILE net/proxy.goose 147 121 1307 8 82 -1 0
 FILE net/proxy_protocol.goose 322 277 2878 42 86 -1 0
@@ -300,7 +300,7 @@ FILE server/pipeline_internal.goose 640 343 4550 21 54 -1 0
 FILE server/pool.goose 273 184 1938 24 67 -1 0
 FILE server/prof_hooks.goose 5 5 44 3 100 -1 0
 FILE server/reactor.goose 643 380 5115 31 59 -1 0
-FILE server/reactor_accel_internal.goose 2268 1312 17874 105 58 -1 0
+FILE server/reactor_accel_internal.goose 2271 1315 17907 107 58 -1 0
 FILE server/reactor_async_internal.goose 1314 852 11428 78 65 -1 0
 FILE server/reactor_conn_internal.goose 961 625 7593 11 65 -1 0
 FILE server/reactor_io_internal.goose 2845 1687 22907 26 59 -1 0
@@ -383,14 +383,14 @@ FILE client/session/dns_dial_internal.goose 1460 911 11394 10 62 -1 0
 FILE client/session/exec.goose 198 131 1523 8 66 -1 0
 FILE client/session/h1_h2_internal.goose 2922 2034 22623 94 70 -1 0
 FILE client/session/h3_internal.goose 153 125 1274 5 82 -1 0
-FILE client/session/h3_quic_internal.goose 1435 976 11883 16 68 -1 0
+FILE client/session/h3_quic_internal.goose 1433 974 11876 18 68 -1 0
 FILE client/session/hop_auth_internal.goose 689 483 5572 12 70 -1 0
 FILE client/session/hop_context_internal.goose 706 385 5178 26 55 -1 0
 FILE client/session/hop_dispatch_internal.goose 682 413 5281 4 61 -1 0
 FILE client/session/mock.goose 31 19 271 4 61 -1 0
 FILE client/session/pipeline_internal.goose 775 355 5008 5 46 -1 0
 FILE client/session/realtime_internal.goose 1539 1096 12573 10 71 -1 0
-FILE client/session/response_stream_internal.goose 2258 1612 19044 30 71 -1 0
+FILE client/session/response_stream_internal.goose 2273 1622 19171 32 71 -1 0
 FILE client/session/ssrf.goose 37 31 249 3 84 -1 0
 FILE client/session/stage_bricks_internal.goose 619 318 4342 18 51 -1 0
 FILE client/session/stages.goose 156 80 1072 20 51 -1 0
@@ -455,7 +455,7 @@ FILE core/time/sim.goose 80 58 479 18 73 -1 0
 FILE core/time/tick_timer.goose 50 42 406 7 84 -1 0
 FILE core/time/time.goose 203 146 1812 21 72 -1 0
 FILE core/time/token_bucket.goose 42 33 329 10 79 -1 0
-FILE core/url/idna.goose 456 425 4099 54 93 -1 0
+FILE core/url/idna.goose 458 426 4107 54 93 -1 0
 FILE core/url/ip.goose 594 543 5628 93 91 -1 0
 FILE core/url/nfc.goose 937 168 9647 21 18 -1 0
 FILE core/url/origin.goose 195 188 1783 30 96 -1 0

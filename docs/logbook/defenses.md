@@ -204,7 +204,7 @@ not edit manually.
 
 ## bidi-turn-budget
 
-- [grpc/server_dispatch_internal.goose:1824](../../grpc/server_dispatch_internal.goose#L1824) (`step_mux_stream_bidi_fn`):
+- [grpc/server_dispatch_internal.goose:1826](../../grpc/server_dispatch_internal.goose#L1826) (`step_mux_stream_bidi_fn`):
   Caps per-turn bidi dispatch at 64 LPM messages before compacting consumed RX
   slabs (mirrored in step_mux_stream_bidi_stage).
 
@@ -230,7 +230,7 @@ not edit manually.
 - [client/session/h1_h2_internal.goose:1281](../../client/session/h1_h2_internal.goose#L1281) (`process_h2_continuation_frame`):
   While state.await_cont is set, accepts only CONTINUATION frames for the
   matching stream_id and bounds accumulated bytes to state.cont_buf (64 KiB).
-- [grpc/server_dispatch_internal.goose:1649](../../grpc/server_dispatch_internal.goose#L1649) (`process_one_mux_frame`):
+- [grpc/server_dispatch_internal.goose:1651](../../grpc/server_dispatch_internal.goose#L1651) (`process_one_mux_frame`):
   While mux.await_cont is true, accepts only CONTINUATION frames for
   mux.cont_stream_id and caps mux.cont_buf at 64 KiB, sending
   GOAWAY(COMPRESSION_ERROR) if exceeded.
@@ -241,6 +241,12 @@ not edit manually.
   Clear inflight RIO flags before release/finalize because host.rio_cq is
   corrupt and closed right after this loop, so no future completion can drain
   quarantined Closing slots.
+
+## corrupt-rio-quarantine-retire
+
+- [server/reactor_accel_internal.goose:340](../../server/reactor_accel_internal.goose#L340):
+  Clear stale RIO inflight flags so reactor_reset_accel_slot clears quarantine
+  before returning slot to pool.
 
 ## creds-wipe-on-rotate
 
@@ -321,11 +327,11 @@ not edit manually.
 
 - [grpc/server_dispatch_internal.goose:1573](../../grpc/server_dispatch_internal.goose#L1573):
   Response already ended before client END_STREAM; drop post-response DATA,
-  refund conn WU, and release the slot when END_STREAM arrives.
+  refund conn and stream WU, and release the slot on END_STREAM.
 
 ## grpc-stage-pipeline-admission
 
-- [grpc/server_dispatch_internal.goose:2292](../../grpc/server_dispatch_internal.goose#L2292) (`serve_web_http1_transport_stage`):
+- [grpc/server_dispatch_internal.goose:2294](../../grpc/server_dispatch_internal.goose#L2294) (`serve_web_http1_transport_stage`):
   Match serve_web_http1_transport via execute_server_unary so Stage HTTP/1.1
   gRPC/Connect requests cannot bypass pipeline middleware.
 
@@ -357,11 +363,17 @@ not edit manually.
   16777215], clamps MAX_CONCURRENT_STREAMS to 100 (retiring on 0), and records
   shrunk HEADER_TABLE_SIZE.
 
+## h2-spill-owner
+
+- [client/session/response_stream_internal.goose:90](../../client/session/response_stream_internal.goose#L90):
+  Match session_tag so one session closing (conn_id=1, stream_id=1) cannot drop
+  another session's undrained H2 spill bytes.
+
 ## h2-spill-reclaim
 
 - [client/response_stream.goose:53](../../client/response_stream.goose#L53):
-  Reclaim process-global H2 spill bytes on every close path, including early
-  aborts and connections already evicted from `session.pool`.
+  Reclaim only this session's global H2 spill bytes on every close path,
+  including early aborts and connections already evicted from pool.
 
 ## h3-pool-isolation
 
@@ -372,11 +384,11 @@ not edit manually.
 
 ## h3-sni-coalescing
 
-- [server/reactor_accel_internal.goose:1533](../../server/reactor_accel_internal.goose#L1533) (`h3_dispatch_edge_pipeline`):
+- [server/reactor_accel_internal.goose:1538](../../server/reactor_accel_internal.goose#L1538) (`h3_dispatch_edge_pipeline`):
   Rejects requests whose :authority or Host conflicts with tls_sni (or resolves
   to a configured vhost when tls_sni is empty) with 421 Misdirected Request (RFC
   9110, RFC 9114), blocking cross-vhost coalescing.
-- [server/reactor_accel_internal.goose:2082](../../server/reactor_accel_internal.goose#L2082) (`h3_small_send_response`):
+- [server/reactor_accel_internal.goose:2087](../../server/reactor_accel_internal.goose#L2087) (`h3_small_send_response`):
   Applies the same 421 Misdirected Request SNI/vhost conflict guard on the
   small-footprint HTTP/3 state path before execute_pipeline.
 
@@ -439,7 +451,7 @@ not edit manually.
 
 ## lpm-pre-decomp-check
 
-- [grpc/server_dispatch_internal.goose:1751](../../grpc/server_dispatch_internal.goose#L1751) (`next_mux_lpm_message`):
+- [grpc/server_dispatch_internal.goose:1753](../../grpc/server_dispatch_internal.goose#L1753) (`next_mux_lpm_message`):
   Checks the 5-byte LPM length against max_message_size and validates
   compression headers before waiting for the remaining bytes or decompressing.
 
@@ -485,7 +497,7 @@ not edit manually.
   Recycles bid via uring_recycle_pbuf on every exit (out-of-range slot,
   ENOBUFS/ECANCELED, EOF, error, and post-copy). Skipping any branch permanently
   leaks provided buffers until reads fail with ENOBUFS.
-- [server/reactor_accel_internal.goose:573](../../server/reactor_accel_internal.goose#L573) (`reactor_dispatch_uring_recv_cqe`):
+- [server/reactor_accel_internal.goose:578](../../server/reactor_accel_internal.goose#L578) (`reactor_dispatch_uring_recv_cqe`):
   Arms defer uring_recycle_pbuf right after extracting bid and clears
   pbuf_pending only immediately before TLS/plain helpers that recycle bid
   unconditionally on every branch. Any missed recycle permanently exhausts
@@ -520,8 +532,8 @@ not edit manually.
 ## punycode-canonical-uts46
 
 - [core/url/idna.goose:457](../../core/url/idna.goose#L457) (`is_canonical_uts46_nfc_cps`):
-  Reject non-canonical xn-- labels whose decoded scalars are not already UTS #46
-  case-folded, free of multi-maps/separators, and NFC-normalized.
+  Reject non-canonical xn-- labels whose decoded scalars differ after UTS #46
+  mapping (label separators rejected, multi-maps + folding applied) and NFC.
 
 ## quic-alert-bound
 
@@ -643,6 +655,12 @@ not edit manually.
   intermediate leaks active_pending on every SEND_ZC request and wedges
   uring_submit_batch once room reaches 0.
 
+## shared-session-tag
+
+- [client/session/h3_quic_internal.goose:739](../../client/session/h3_quic_internal.goose#L739):
+  Use client::alloc_client_session_tag so eager factory sessions and lazy
+  zero-tag sessions never collide on the same session_tag.
+
 ## slowloris-spill-slab
 
 - [server/reactor_async_internal.goose:1171](../../server/reactor_async_internal.goose#L1171) (`evict_expired_h2_slab_stream`):
@@ -667,11 +685,11 @@ not edit manually.
 
 ## stale-tx-gen
 
-- [server/reactor_accel_internal.goose:776](../../server/reactor_accel_internal.goose#L776) (`try_handle_uring_short_tx_cqe`):
+- [server/reactor_accel_internal.goose:781](../../server/reactor_accel_internal.goose#L781) (`try_handle_uring_short_tx_cqe`):
   Requires !slot_tx_notif_pending and a non-zero g_uring_tx_gen[slot] matching
   slot_gen[slot] before re-sending rem_len - sent. Without the generation check,
   a recycled slot can re-send a closed conn's slab.
-- [server/reactor_accel_internal.goose:880](../../server/reactor_accel_internal.goose#L880) (`try_handle_wk_uring_short_tx_cqe`):
+- [server/reactor_accel_internal.goose:885](../../server/reactor_accel_internal.goose#L885) (`try_handle_wk_uring_short_tx_cqe`):
   Worker-local short-TX check requiring !slot_tx_notif_pending and
   wk.accel.slot_uring_tx_gen[slot] != 0 matching wk.accel.slot_gen[slot] before
   compacting and re-queuing unsent bytes.
@@ -686,16 +704,16 @@ not edit manually.
 
 ## stream-close-eol
 
-- [http/multipart.goose:674](../../http/multipart.goose#L674):
+- [http/multipart.goose:690](../../http/multipart.goose#L690):
   Unlike buffered parse_multipart, streaming cannot accept bare "--" or
-  "--<LWS>" before seeing CRLF/LF, or suffixes like "--smuggled" get truncated.
+  "--<LWS>" until EOF is signaled or CRLF/LF arrives, or suffixes get truncated.
 
 ## synthetic-fd-os-peek
 
-- [net/pool.goose:274](../../net/pool.goose#L274):
-  Skip OS recv(MSG_PEEK) on tagged virtual-pipe and proxy-tunnel descriptors;
-  they fail with EBADF (evicting healthy tunnels) or collide numerically with
-  unrelated Windows SOCKET handles.
+- [net/pool.goose:348](../../net/pool.goose#L348):
+  Skip OS recv(MSG_PEEK) on virtual pipes and proxy-tunnel descriptors; validate
+  transport health non-consumingly instead so closed peers are evicted while
+  live tunnels avoid EBADF or handle collisions.
 
 ## target-uri-tx
 
@@ -743,7 +761,7 @@ not edit manually.
 
 ## umem-leak
 
-- [server/reactor_accel_internal.goose:2401](../../server/reactor_accel_internal.goose#L2401) (`serve_h3_af_xdp`):
+- [server/reactor_accel_internal.goose:2406](../../server/reactor_accel_internal.goose#L2406) (`serve_h3_af_xdp`):
   Returns desc.addr via af_xdp_fill_push on every drop, failed decode/write, or
   failed af_xdp_tx_submit branch, and drains completed TX frames in
   recycle_af_xdp_completions. Missing any return path permanently leaks UMEM
@@ -797,12 +815,12 @@ not edit manually.
   Sets tx_notif_pending on URING_CQE_F_MORE until the matching URING_CQE_F_NOTIF
   arrives. Partial-TX re-arm and Writable signaling both wait for !tx_inflight
   && !tx_notif_pending so slab bytes stay intact while pinned by the kernel.
-- [server/reactor_accel_internal.goose:831](../../server/reactor_accel_internal.goose#L831) (`reactor_dispatch_uring_send_cqe`):
+- [server/reactor_accel_internal.goose:836](../../server/reactor_accel_internal.goose#L836) (`reactor_dispatch_uring_send_cqe`):
   Legacy g_reactor_accel SEND handler sets slot_tx_notif_pending on
   URING_CQE_F_MORE and holds release_uring_tx_buf, short-TX state reset, and
   close teardown until !slot_tx_inflight && !slot_tx_notif_pending after the
   matching URING_CQE_F_NOTIF. Early release causes DMA UAF or data leaks.
-- [server/reactor_accel_internal.goose:911](../../server/reactor_accel_internal.goose#L911) (`reactor_dispatch_uring_send_cqe`):
+- [server/reactor_accel_internal.goose:916](../../server/reactor_accel_internal.goose#L916) (`reactor_dispatch_uring_send_cqe`):
   Worker-local SEND handler keeps the TX slab, pending flushes, and
   close_after_tx teardown pinned until both slot_tx_inflight and
   slot_tx_notif_pending clear after URING_CQE_F_NOTIF, preventing buffer reuse
