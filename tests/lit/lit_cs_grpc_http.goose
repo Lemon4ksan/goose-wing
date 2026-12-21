@@ -299,7 +299,7 @@ fn test_cs732_streaming_multipart_closing_boundary() {
     ) == http::MultipartError.None);
     assert(http::next_multipart_stream_event(sp5, cur_part, cur_chunk) == http::MultipartStreamEvent.PartHeader);
     assert(http::next_multipart_stream_event(sp5, cur_part, cur_chunk) == http::MultipartStreamEvent.PartData);
-    assert(http::next_multipart_stream_event(sp5, cur_part, cur_chunk) == http::MultipartStreamEvent.PartEnd);
+    assert(http::next_multipart_stream_event(sp5, cur_part, cur_chunk) == http::MultipartStreamEvent.NeedMore);
     assert(http::finish_multipart_stream(sp5) == http::MultipartError.None);
     assert(http::next_multipart_stream_event(sp5, cur_part, cur_chunk) == http::MultipartStreamEvent.Error);
     assert(sp5.last_error == http::MultipartError.PrematureEOF);

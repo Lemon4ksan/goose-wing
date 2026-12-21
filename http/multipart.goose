@@ -758,7 +758,9 @@ inline fn flush_stream_body_prefix(
     flush_len: i64,
     out_data:  u8[>..]&,
 ) -> MultipartStreamEvent {
-    guard flush_len > 0 && flush_len <= p.buf.len else { return MultipartStreamEvent.NeedMore; }
+    guard flush_len > 0 && flush_len <= p.buf.len else {
+        return if p.eof { stream_fail(p, MultipartError.PrematureEOF) } else { MultipartStreamEvent.NeedMore };
+    }
     p.cur_part_bytes = core::add_sat_i64(p.cur_part_bytes, flush_len);
     if !p.cur_is_file && p.cur_part_bytes > p.options.max_non_file_field_bytes {
         return stream_fail(p, MultipartError.ExceededMaxMemory);
