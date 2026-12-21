@@ -921,6 +921,7 @@ inline fn apply_decoded_client_stream_headers(
 }
 
 inline fn dispatch_assembled_client_h2_headers(
+    conn:       net::PooledConnection&,
     target_sid: u32,
     hdr_flags:  u8,
     frag:       const u8[:],
@@ -930,7 +931,13 @@ inline fn dispatch_assembled_client_h2_headers(
     var pseudo = http2::PseudoHeaders { .. };
     var hdrs = http::HeaderMap { .. };
     let derr = wire::decode_hpack_to_map(dec_dt, frag, pseudo, hdrs, 65535, true);
-    guard derr == rfc::H2_ERR_NO_ERROR else { return false; }
+    guard derr == rfc::H2_ERR_NO_ERROR else {
+        // Defense(hpack-desync): decode_hpack_to_map aborts mid-block on errors such as
+        // H2_ERR_ENHANCE_YOUR_CALM without rolling back dec_dt, so retire the connection.
+        stream.retire_conn = true;
+        conn.no_new_exchanges = true;
+        return false;
+    }
     if target_sid == stream.stream_id {
         return apply_decoded_client_stream_headers(hdr_flags, pseudo, hdrs, stream);
     }
@@ -938,6 +945,7 @@ inline fn dispatch_assembled_client_h2_headers(
 }
 
 fn process_client_h2_headers_or_cont(
+    conn:    net::PooledConnection&,
     hdr:     const http2::FrameHeader&,
     payload: const u8[:],
     dec_dt:  http2::DynamicTable&,
@@ -960,7 +968,7 @@ fn process_client_h2_headers_or_cont(
             }
             asm.await_cont = false;
             let ok_dec = dispatch_assembled_client_h2_headers(
-                asm.cont_stream_id, asm.cont_flags, asm.cont_buf[..], dec_dt, stream,
+                conn, asm.cont_stream_id, asm.cont_flags, asm.cont_buf[..], dec_dt, stream,
             );
             asm.cont_buf.clear();
             return ok_dec, true;
@@ -982,7 +990,7 @@ fn process_client_h2_headers_or_cont(
         asm.await_cont = true;
         return true, true;
     }
-    return dispatch_assembled_client_h2_headers(hdr.stream_id, hdr.flags, frag, dec_dt, stream), true;
+    return dispatch_assembled_client_h2_headers(conn, hdr.stream_id, hdr.flags, frag, dec_dt, stream), true;
 }
 
 inline fn process_client_h2_stream_frame(
@@ -993,7 +1001,7 @@ inline fn process_client_h2_stream_frame(
     payload: const u8[:],
     stream:  ClientStream&,
 ) -> bool {
-    let ok_h, handled_h = process_client_h2_headers_or_cont(hdr, payload, dec_dt, stream);
+    let ok_h, handled_h = process_client_h2_headers_or_cont(conn, hdr, payload, dec_dt, stream);
     if handled_h { return ok_h; }
     if hdr.stream_id == 0 ||
         (hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && hdr.stream_id == stream.stream_id) {
@@ -1477,7 +1485,7 @@ fn recv_stream_message<B>(
                 let _ = cancel_stream(session, stream, rfc::H2_ERR_CANCEL);
                 stream.status = StatusCode.DeadlineExceeded;
             }
-            return read_stream_message(stream, out, out_compressed);
+            return false;
         }
         if read_stream_message(stream, out, out_compressed) { return true; }
         guard !stream.parser.has_error && !stream.recv_closed else { return false; }
