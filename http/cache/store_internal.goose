@@ -352,8 +352,15 @@ fn upsert_cache_entry(
     // Reuse any invalidated slot before expanding or evicting live entries
     for &slot, idx in cache.entries {
         if !slot.is_valid {
+            // Defense(lru-detach-before-reuse): Detach only when linked because lru_detach
+            // overwrites lru_head/lru_tail when both prev_lru and next_lru are -1.
+            let slot_i32 = idx as i32;
+            if slot.prev_lru >= 0 || slot.next_lru >= 0 ||
+               cache.lru_head == slot_i32 || cache.lru_tail == slot_i32 {
+                lru_detach(cache, slot_i32);
+            }
             slot = entry;
-            lru_push_front(cache, idx as i32);
+            lru_push_front(cache, slot_i32);
             return idx;
         }
     }
@@ -595,6 +602,7 @@ fn upsert_scalable_cache_entry(
         guard i >= 0 && i < cache.entries.len else { break; }
         let slot .= cache.entries[i];
         if !slot.is_valid {
+            detach_scalable_lru(cache, i as i32);
             slot = copy(entry);
             attach_scalable_lru_head(cache, i as i32);
             return i;
@@ -793,6 +801,9 @@ inline fn freshen_scalable_304_entry(
     guard freshen_304_entry_common(
         entry, cache.options, resp, ts, req.headers, canon_url, req.method[..], should_detach, out_resp,
     ) else {
+        if should_detach {
+            detach_scalable_lru(cache, entry_idx as i32);
+        }
         dec.response = copy(resp);
         dec.kind = http::ResponseDecisionKind.PassThrough;
         dec.entry_idx = -1;

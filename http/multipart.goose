@@ -607,11 +607,74 @@ fn resolve_boundary_eol_skip(buf: const u8[:], max_pad: i64) -> i64, i32 {
     return 0, -1;
 }
 
+// Classifies a streaming buffer positioned right after a boundary delimiter:
+// 0 = not closing, 1 = incomplete closing boundary (NeedMore), 2 = complete closing, -1 = invalid.
+fn resolve_stream_closing_boundary(buf: const u8[:], max_pad: i64) -> i32 {
+    guard buf.len >= 2 && buf[0] == '-' && buf[1] == '-' else { return 0; }
+    let buf_len = buf.len;
+    var pos: i64 = 2;
+    while pos < buf_len {
+        guard pos < buf.len else { break; }
+        guard core::is_lws(buf[pos]) else { break; }
+        pos += 1;
+    }
+    guard pos - 2 <= max_pad else { return -1; }
+    if pos == buf_len || (pos + 1 == buf_len && buf[pos] == '\r') {
+        return 1;
+    }
+    if pos < buf_len && buf[pos] == '\n' {
+        return 2;
+    }
+    if pos + 1 < buf_len && buf[pos] == '\r' && buf[pos + 1] == '\n' {
+        return 2;
+    }
+    return -1;
+}
+
+fn find_stream_pending_boundary_candidate(
+    body:        const u8[:],
+    part_delim:  const u8[:],
+    shift_table: const u16[256]&,
+    max_pad:     i64,
+) -> i64 {
+    let body_n = body.len;
+    var search_pos: i64 = 0;
+    while search_pos < body_n {
+        let found = bmh_find(body, part_delim[..], shift_table, search_pos);
+        if found < 0 { return -1; }
+        let post = found + part_delim.len;
+        guard post >= 0 && post <= body_n else {
+            search_pos = found + 1;
+            continue;
+        }
+        let tail = body[post..];
+        let tail_len = tail.len;
+        var lws_pad: i64 = 0;
+        while lws_pad < tail_len {
+            guard lws_pad < tail.len else { break; }
+            guard core::is_lws(tail[lws_pad]) else { break; }
+            lws_pad += 1;
+        }
+        let only_lws = lws_pad == tail_len && lws_pad <= max_pad;
+        let partial_cr = lws_pad < tail_len
+            && lws_pad + 1 == tail_len && lws_pad <= max_pad && tail[lws_pad] == '\r';
+        if only_lws || partial_cr { return found; }
+        let partial_close = lws_pad == 0 && tail_len >= 1 && tail[0] == '-'
+            && (tail_len == 1 || resolve_stream_closing_boundary(tail, max_pad) == 1);
+        if partial_close { return found; }
+        search_pos = found + 1;
+    }
+    return -1;
+}
+
 fn step_stream_headers(p: MultipartStreamParser&, out_part: MultipartPart&) -> MultipartStreamEvent {
     if p.buf.len < 2 {
         return MultipartStreamEvent.NeedMore;
     }
-    if http_internal::is_closing_boundary_at(p.buf[..], 0) {
+    // Defense(stream-close-eol): Unlike buffered parse_multipart, streaming cannot accept bare
+    // "--" or "--<LWS>" before seeing CRLF/LF, or suffixes like "--smuggled" get truncated.
+    let close_st = resolve_stream_closing_boundary(p.buf[..], p.options.max_header_bytes);
+    if close_st > 1 {
         let ep_len = http_internal::epilogue_bytes_after_closing(p.buf[..], 0);
         guard ep_len <= p.options.max_epilogue_bytes else {
             return stream_fail(p, MultipartError.ExceededMaxPayload);
@@ -619,6 +682,8 @@ fn step_stream_headers(p: MultipartStreamParser&, out_part: MultipartPart&) -> M
         p.state = MultipartStreamState.Done;
         return MultipartStreamEvent.Complete;
     }
+    if close_st == 1 { return MultipartStreamEvent.NeedMore; }
+    if close_st < 0 { return stream_fail(p, MultipartError.PrematureEOF); }
     let skip, eol_st = resolve_boundary_eol_skip(p.buf[..], p.options.max_header_bytes);
     if eol_st > 0 { return MultipartStreamEvent.NeedMore; }
     if eol_st < 0 { return stream_fail(p, MultipartError.PrematureEOF); }
@@ -706,7 +771,7 @@ fn step_stream_body(p: MultipartStreamParser&, out_data: u8[>..]&) -> MultipartS
         p.pending_part_end = false;
         return MultipartStreamEvent.PartEnd;
     }
-    let cand = http_internal::find_pending_boundary_candidate(
+    let cand = find_stream_pending_boundary_candidate(
         p.buf[..], p.part_delim[..], p.shift_table, min(p.options.max_header_bytes, 4096),
     );
     if cand >= 0 && cand <= p.buf.len {
