@@ -302,7 +302,7 @@ not edit manually.
 
 ## hpack-desync
 
-- [grpc/client.goose:935](../../grpc/client.goose#L935):
+- [grpc/client.goose:943](../../grpc/client.goose#L943):
   decode_hpack_to_map aborts mid-block on errors such as
   H2_ERR_ENHANCE_YOUR_CALM without rolling back dec_dt, so retire the
   connection.
@@ -397,49 +397,55 @@ not edit manually.
 
 ## quic-alert-bound
 
-- [quic/endpoint.goose:1984](../../quic/endpoint.goose#L1984) (`maybe_decode_ep_peer_tls_alert`):
+- [quic/endpoint.goose:1985](../../quic/endpoint.goose#L1985) (`maybe_decode_ep_peer_tls_alert`):
   Decodes peer TLS alerts only when Draining && !handshake_confirmed and
   close_code is inside QUIC_CRYPTO_ERROR_BASE..QUIC_EP_CRYPTO_ERROR_MAX
   (0x0100..0x01FF).
 
 ## quic-anti-amplification
 
-- [quic/endpoint.goose:2243](../../quic/endpoint.goose#L2243):
+- [quic/endpoint.goose:2244](../../quic/endpoint.goose#L2244):
   Share one 3x byte budget across PATH_RESPONSE and PATH_CHALLENGE probes
   targeting the same unvalidated address.
-- [quic/endpoint.goose:3792](../../quic/endpoint.goose#L3792):
+- [quic/endpoint.goose:3793](../../quic/endpoint.goose#L3793):
   Enforce 3x budget on server probes even before the first byte is sent, and
   clear pending probe flags when the unvalidated AA budget is exhausted.
-- [quic/endpoint.goose:3842](../../quic/endpoint.goose#L3842) (`try_emit_ep_unvalidated_path_resp_packet`):
+- [quic/endpoint.goose:3843](../../quic/endpoint.goose#L3843) (`try_emit_ep_unvalidated_path_resp_packet`):
   Clamps PATH_RESPONSE datagrams to calc_amplification_limit(path_resp_bytes_rx)
   - path_resp_bytes_tx and skips padding to 1200 B when the remaining 3x budget
   is smaller.
-- [quic/server_endpoint.goose:1444](../../quic/server_endpoint.goose#L1444):
+- [quic/server_endpoint.goose:1372](../../quic/server_endpoint.goose#L1372):
   Share one 3x byte budget across PATH_RESPONSE and PATH_CHALLENGE probes
   targeting the same unvalidated address.
 
 ## quic-close-backoff
 
-- [quic/endpoint.goose:2262](../../quic/endpoint.goose#L2262) (`maybe_schedule_ep_closing_close_tx`):
+- [quic/endpoint.goose:2263](../../quic/endpoint.goose#L2263) (`maybe_schedule_ep_closing_close_tx`):
   Throttles Closing CONNECTION_CLOSE retransmits with exponential backoff
   starting at QUIC_EP_CLOSE_MIN_RETRY_NS (5 ms) up to shift 6 (320 ms).
 
+## quic-close-delivery
+
+- [quic/endpoint.goose:405](../../quic/endpoint.goose#L405):
+  ConnectionClosed, NeedCredentials, HandshakeComplete, StreamReadable, and
+  StreamReset are non-reclaimable so reactor/TLS/H3 state cannot leak.
+- [quic/server_endpoint.goose:250](../../quic/server_endpoint.goose#L250) (`enqueue_srv_event`):
+  Preserve all accepted ConnectionClosed, NeedSniCredentials, HandshakeComplete,
+  StreamReadable, and StreamReset events in g_quic_srv_events so H3 reactor
+  cleanup, TLS credential prompts, and stream notifications are never silently
+  dropped.
+
 ## quic-event-fairness
 
-- [quic/endpoint.goose:459](../../quic/endpoint.goose#L459) (`reclaim_ep_event_from_heaviest`):
+- [quic/endpoint.goose:460](../../quic/endpoint.goose#L460) (`reclaim_ep_event_from_heaviest`):
   Reclaims only the oldest droppable event from another active endpoint strictly
   heavier than `eslot` when the global pool is full, preserving queued
-  NeedCredentials, HandshakeComplete, StreamReadable, and StreamReset events
-  intact.
-- [quic/server_endpoint.goose:296](../../quic/server_endpoint.goose#L296) (`reclaim_srv_event_from_heaviest`):
-  Reclaims only the oldest ConnectionClosed event from another active endpoint
-  strictly heavier than `eslot` when the global pool is full, preserving queued
-  NeedSniCredentials, HandshakeComplete, StreamReadable, and StreamReset events
-  intact while letting a sole endpoint fill QUIC_SRV_MAX_GLOBAL_EVENTS.
+  ConnectionClosed, NeedCredentials, HandshakeComplete, StreamReadable, and
+  StreamReset intact.
 
 ## quic-token-replay
 
-- [quic/endpoint.goose:2428](../../quic/endpoint.goose#L2428) (`open_ep_retry_token`):
+- [quic/endpoint.goose:2429](../../quic/endpoint.goose#L2429) (`open_ep_retry_token`):
   Verifies AES-128-GCM tag (AAD (peer_ip, peer_port, hdr.dcid) with peer_ip-only
   fallback), enforces 10 s Retry / 24 h NEW_TOKEN TTL, bounds odcid_len, and
   inserts into the 64-entry single-use retry_seen_hashes ring buffer.
@@ -483,7 +489,7 @@ not edit manually.
 
 ## secret-zeroize
 
-- [quic/endpoint.goose:710](../../quic/endpoint.goose#L710) (`zeroize_and_free_ep_conn_slot`):
+- [quic/endpoint.goose:711](../../quic/endpoint.goose#L711) (`zeroize_and_free_ep_conn_slot`):
   Decrements active_conns, frees stream arena slabs, closes TLS state, and wipes
   connection secrets, tx_init_crypto, tx_hs_crypto, tx_zero_rtt_keys,
   alt_reset_token, pending_dgram_tx, and per-path tokens/challenges before

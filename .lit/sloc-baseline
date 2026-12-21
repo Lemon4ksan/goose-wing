@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 465 234634 163317 1972769 18067 -1 0
+TOTAL 465 234618 163301 1972700 18068 -1 0
 DIR . 8 505 510 2687 48 0
 DIR auth 24 8259 6511 68209 779 0
 DIR cli 6 2974 2319 23879 124 0
@@ -8,14 +8,14 @@ DIR cookie 8 4064 2807 32447 406 0
 DIR core 79 27794 17199 329031 2640 0
 DIR dns 6 1676 1269 12969 246 0
 DIR fingerprint 8 2435 1558 18050 353 0
-DIR grpc 11 8454 6082 66478 540 0
+DIR grpc 11 8466 6090 66533 540 0
 DIR h1 5 2094 1666 17273 332 0
 DIR http 57 22885 17886 184822 2619 0
 DIR http2 9 5952 4214 45324 458 0
 DIR http3 10 8176 5615 61932 513 0
 DIR net 42 20372 14828 165459 1510 0
 DIR proxy 7 8168 5260 60555 302 0
-DIR quic 21 19121 12455 147640 1145 0
+DIR quic 21 19093 12431 147516 1146 0
 DIR realtime 10 6172 4425 48240 605 0
 DIR rfc 11 2576 1533 25583 426 0
 DIR security 14 5615 4161 46001 466 0
@@ -106,7 +106,7 @@ FILE fingerprint/p0f.goose 284 163 2114 39 57 -1 0
 FILE fingerprint/p0f_internal.goose 303 259 2476 52 85 -1 0
 FILE fingerprint/profile.goose 568 310 4276 66 55 -1 0
 FILE fingerprint/types.goose 195 27 1030 47 14 -1 0
-FILE grpc/client.goose 1389 996 10558 39 72 -1 0
+FILE grpc/client.goose 1401 1004 10613 39 72 -1 0
 FILE grpc/connect.goose 162 119 1223 28 73 -1 0
 FILE grpc/connect_internal.goose 532 387 4040 54 73 -1 0
 FILE grpc/constants.goose 97 43 622 16 44 -1 0
@@ -230,7 +230,7 @@ FILE quic/conn_crypto_internal.goose 1162 810 9719 52 70 -1 0
 FILE quic/conn_internal.goose 1208 817 10036 20 68 -1 0
 FILE quic/connection.goose 696 359 4888 40 52 -1 0
 FILE quic/dplpmtud.goose 119 93 835 29 78 -1 0
-FILE quic/endpoint.goose 5407 3399 42671 158 63 -1 0
+FILE quic/endpoint.goose 5426 3413 42834 160 63 -1 0
 FILE quic/endpoint_core_internal.goose 2185 1329 16901 28 61 -1 0
 FILE quic/flow_control.goose 212 125 1289 40 59 -1 0
 FILE quic/frames.goose 551 333 4007 89 60 -1 0
@@ -242,7 +242,7 @@ FILE quic/multipath.goose 696 439 4884 16 63 -1 0
 FILE quic/nat_discovery.goose 93 43 460 9 46 -1 0
 FILE quic/packet.goose 294 227 2446 39 77 -1 0
 FILE quic/packet_internal.goose 545 476 4666 79 87 -1 0
-FILE quic/server_endpoint.goose 2813 1757 21464 56 62 -1 0
+FILE quic/server_endpoint.goose 2766 1719 21177 55 62 -1 0
 FILE quic/stream.goose 374 217 2425 43 58 -1 0
 FILE quic/transport_params_internal.goose 427 375 3484 74 88 -1 0
 FILE realtime/internal.goose 576 417 4438 30 72 -1 0
