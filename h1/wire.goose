@@ -55,6 +55,7 @@ enum ParseStatus {
     BadRequest,
     HeadersTooLarge,
     PayloadTooLarge,
+    NotImplemented,
 }
 
 // 8-byte zero-copy offset span indexing a header name and trimmed value inside `raw`.
@@ -651,7 +652,10 @@ inline fn is_valid_chunk_ext(ext: const u8[:]) -> bool {
 // Example:
 //   line = "1a;foo=bar"
 //   returns: 26, ParseStatus.Complete
-fn parse_chunk_size_and_ext(line: const u8[:]) -> i64, ParseStatus {
+fn parse_chunk_size_and_ext(
+    line:           const u8[:],
+    max_body_bytes: i64 = MAX_H1_BODY_BYTES,
+) -> i64, ParseStatus {
     let sz_raw, ext_raw, has_semi = core::split_once_byte(line, ';');
     let sz_clean = if has_semi { core::trim_lws_end(sz_raw) } else { sz_raw };
     guard sz_clean.len > 0 else { return 0, ParseStatus.BadRequest; }
@@ -663,7 +667,9 @@ fn parse_chunk_size_and_ext(line: const u8[:]) -> i64, ParseStatus {
     }
     let parsed, ok_hex = core::parse_u64_hex(sz_clean);
     guard ok_hex else { return 0, ParseStatus.BadRequest; }
-    guard parsed <= (MAX_H1_BODY_BYTES as u64) else { return 0, ParseStatus.PayloadTooLarge; }
+    guard max_body_bytes >= 0 && parsed <= (max_body_bytes as u64) else {
+        return 0, ParseStatus.PayloadTooLarge;
+    }
     return parsed as i64, ParseStatus.Complete;
 }
 
@@ -776,13 +782,17 @@ inline fn verify_chunk_trailing_crlf(after_hdr: const u8[:], chunk_sz: i64) -> P
 // Example:
 //   src = "5\r\nhello\r\n", cursor = 0
 //   returns: 3, 8, ParseStatus.Complete, cursor = 10
-fn parse_next_chunk_span(src: const u8[:], cursor: i64&) -> i64, i64, ParseStatus {
+fn parse_next_chunk_span(
+    src:            const u8[:],
+    cursor:         i64&,
+    max_body_bytes: i64 = MAX_H1_BODY_BYTES,
+) -> i64, i64, ParseStatus {
     let pos = cursor;
     guard pos >= 0 && pos < src.len else { return 0, 0, ParseStatus.Incomplete; }
     let rem = src[pos..];
     let line, hdr_end, line_st = scan_strict_crlf_line(rem);
     guard line_st == ParseStatus.Complete else { return 0, 0, line_st; }
-    let chunk_sz, sz_st = parse_chunk_size_and_ext(line);
+    let chunk_sz, sz_st = parse_chunk_size_and_ext(line, max_body_bytes);
     guard sz_st == ParseStatus.Complete else { return 0, 0, sz_st; }
     guard hdr_end >= 0 && hdr_end <= rem.len else { return 0, 0, ParseStatus.BadRequest; }
     let after_hdr = rem[hdr_end..];
@@ -824,20 +834,30 @@ fn scan_chunked_framing(src: const u8[:]) -> i64, ParseStatus {
 // Example:
 //   raw_chunked = "5\r\nhello\r\n0\r\n\r\n", out = []
 //   returns: 15, ParseStatus.Complete, out = "hello"
-fn decode_chunked_body<B>(raw_chunked: const u8[:], out: B&) -> i64, ParseStatus {
+fn decode_chunked_body<B>(
+    raw_chunked:    const u8[:],
+    out:            B&,
+    max_body_bytes: i64 = MAX_H1_BODY_BYTES,
+) -> i64, ParseStatus {
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
-    var cursor: i64 = 0;
+    var cursor:  i64 = 0;
+    var decoded: i64 = 0;
     let total = raw_chunked.len;
     while cursor < total {
-        let d_start, d_end, st = parse_next_chunk_span(raw_chunked, cursor);
+        let d_start, d_end, st = parse_next_chunk_span(raw_chunked, cursor, max_body_bytes);
         guard st == ParseStatus.Complete else { return 0, st; }
         if d_start == d_end {
             committed = true;
             return cursor, ParseStatus.Complete;
         }
-        guard d_start >= 0 && d_start <= d_end && d_end <= total && buf_append(out, raw_chunked[d_start..d_end]) else {
+        guard d_start >= 0 && d_start <= d_end && d_end <= total else {
+            return 0, ParseStatus.BadRequest;
+        }
+        decoded = core::add_sat_i64(decoded, d_end - d_start);
+        guard max_body_bytes >= 0 && decoded <= max_body_bytes &&
+            buf_append(out, raw_chunked[d_start..d_end]) else {
             return 0, ParseStatus.PayloadTooLarge;
         }
     }

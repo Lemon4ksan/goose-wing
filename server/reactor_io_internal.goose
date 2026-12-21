@@ -1504,14 +1504,6 @@ inline fn reactor_handle_probe_prebody_expect(
     probe:         const server_internal::H1FramingProbe&,
     total_served:  i64&,
 ) -> bool {
-    if probe.expect_100 {
-        if !reactor_send_slot_wire(wk, server, table, slot, conn, "HTTP/1.1 100 Continue\r\n\r\n") {
-            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
-            return false;
-        }
-        if slot < table.sent_100_continue.len { table.sent_100_continue[slot] = true; }
-        return true;
-    }
     if probe.expect_invalid {
         var err_wire: u8[..256] = [];
         let _ = server_internal::try_serialize_empty_close_response(
@@ -1521,6 +1513,14 @@ inline fn reactor_handle_probe_prebody_expect(
         if err_wire.len > 0 { let _ = reactor_send_slot_wire(wk, server, table, slot, conn, err_wire[..]); }
         reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return false;
+    }
+    if probe.expect_100 {
+        if !reactor_send_slot_wire(wk, server, table, slot, conn, "HTTP/1.1 100 Continue\r\n\r\n") {
+            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+            return false;
+        }
+        if slot < table.sent_100_continue.len { table.sent_100_continue[slot] = true; }
+        return true;
     }
     return true;
 }
@@ -1602,53 +1602,75 @@ fn reactor_process_slot_plaintext<Stage>(
     let sent_100 = slot < table.sent_100_continue.len && table.sent_100_continue[slot];
     let slot_sni = server::soa_table_get_tls_sni(table, slot);
     let skip_proxy = !server.accept_proxy_protocol || (slot < table.proxy_verified.len && table.proxy_verified[slot]);
+    var raw_off: i64 = 0;
+    var active_hdr_end = hdr_end;
+    var active_sent_100 = sent_100;
     var skip_fast_l0 = false;
-    if hdr_end >= 0 && skip_proxy && !is_tls_slot && !sent_100 && slot_sni.len == 0 &&
+    if active_hdr_end >= 0 && skip_proxy && !is_tls_slot && !active_sent_100 && slot_sni.len == 0 &&
         server_internal::can_try_fast_l0_static(server, stage) {
         cork_wire.clear();
         var fast_handled:  i64 = 0;
         var fast_consumed: i64 = 0;
         var fast_close = false;
         let _, fast_done = server_internal::drain_fast_l0_static_stream(
-            server, raw, now_ns, cork_wire, fast_handled, fast_consumed, fast_close, hdr_end,
+            server, raw, now_ns, cork_wire, fast_handled, fast_consumed, fast_close, active_hdr_end,
         );
         if fast_done {
             let empty_ws = server_internal::H1WsUpgradeHandoff { .. };
             reactor_finish_h1_dispatch(
                 wk, server, epfd, table, leftover_pool, slot, conn, slot_pool, now_ns, now_ms,
-                chunk, raw, cork_wire, fast_handled, fast_consumed, true, fast_close, empty_ws, total_served, stage,
+                chunk, raw, cork_wire, fast_handled, fast_consumed, true, fast_close,
+                empty_ws, total_served, stage,
             );
             return;
         }
+        if fast_handled > 0 || fast_consumed > 0 {
+            if cork_wire.len > 0 && !reactor_send_slot_wire(wk, server, table, slot, conn, cork_wire[..]) {
+                reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+                return;
+            }
+            cork_wire.clear();
+            if slot < table.sent_100_continue.len { table.sent_100_continue[slot] = false; }
+            if fast_close {
+                reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+                return;
+            }
+            if fast_consumed > 0 && fast_consumed <= raw.len {
+                raw_off = fast_consumed;
+                active_hdr_end = core::fast_find_crlfcrlf(raw[raw_off..]);
+                active_sent_100 = false;
+            }
+        }
         skip_fast_l0 = true;
     }
-    if hdr_end >= 0 {
-        let probe = server_internal::scan_h1_framing_probe(raw, hdr_end, server.max_header_bytes);
+    let active_raw = if raw_off > 0 && raw_off <= raw.len { raw[raw_off..] } else { raw };
+    if active_hdr_end >= 0 {
+        let probe = server_internal::scan_h1_framing_probe(active_raw, active_hdr_end, server.max_header_bytes);
         let check_te = probe.ok && !probe.has_cl && probe.has_te;
         let probe_bs = probe.body_start;
-        let te_ready = if check_te && probe_bs >= 0 && probe_bs <= raw.len {
-            server::is_chunked_body_ready(raw[probe_bs..])
+        let te_ready = if check_te && probe_bs >= 0 && probe_bs <= active_raw.len {
+            server::is_chunked_body_ready(active_raw[probe_bs..])
         } else { true };
         let ready = !probe.ok ||
             (probe.has_te && probe.has_cl) ||
-            (if probe.has_cl { raw.len >= core::add_sat_i64(probe_bs, probe.parsed_cl) }
+            (if probe.has_cl { active_raw.len >= core::add_sat_i64(probe_bs, probe.parsed_cl) }
              else { te_ready });
-        if !ready && !sent_100 {
+        if !ready && !active_sent_100 {
             guard reactor_handle_probe_prebody_expect(
                 wk, server, epfd, table, leftover_pool, slot, conn, slot_pool, probe, total_served,
             ) else {
                 return;
             }
         } else if ready && probe.has_upgrade && reactor_try_upgrade_h1_slot(
-            wk, server, epfd, table, leftover_pool, slot, conn, slot_pool, now_ns, hdr_end, chunk, cork_wire,
-            total_served, stage,
+            wk, server, epfd, table, leftover_pool, slot, conn, slot_pool, now_ns, active_hdr_end,
+            chunk, cork_wire, total_served, stage,
         ) {
             return;
         }
     }
     reactor_dispatch_plaintext_h1(
         wk, server, epfd, table, leftover_pool, slot, conn, slot_pool, now_ns, now_ms,
-        chunk, raw, cork_wire, total_served, stage, hdr_end, skip_fast_l0,
+        chunk, active_raw, cork_wire, total_served, stage, active_hdr_end, skip_fast_l0,
     );
 }
 

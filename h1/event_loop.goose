@@ -164,10 +164,11 @@ fn loop_listener_port(lis_fd: i64) -> u16 {
     return native_loop_listener_port(lis_fd);
 }
 
-// Idempotently closes a listener fd returned by `bind_loop_listener`.
-fn close_loop_listener(lis_fd: i64) {
+// Idempotently closes a listener fd returned by `bind_loop_listener` and resets it to `-1`.
+fn close_loop_listener(lis_fd: i64&) {
     if lis_fd >= 0 {
         native_loop_close_listener(lis_fd);
+        lis_fd = -1;
     }
 }
 
@@ -239,6 +240,8 @@ fn dispatch_conn_rx<Ctx>(
     var rx_off: i64 = 0;
     let total = rx_all.len;
     var use_over = false;
+    var tried_over = false;
+    defer ctx.on_conn_done();
 
     loop {
         guard rx_off >= 0 && rx_off < total else { return; }
@@ -251,11 +254,17 @@ fn dispatch_conn_rx<Ctx>(
             consumed, turn = run_conn_turn(handle, slot, rx_cur, tx_fast, now_sec, ctx);
         }
         if turn == ConnTurnResult.NeedMoreTx {
+            if !tried_over && tx_over.len > 0 {
+                use_over = true;
+                tried_over = true;
+                continue;
+            }
             guard grow_tx_scratch(tx_over, max_tx_bytes) else {
                 let _ = native_loop_commit(handle, slot, "", "", LOOP_COMMIT_CLOSE);
                 return;
             }
             use_over = true;
+            tried_over = true;
             continue;
         }
         if turn == ConnTurnResult.Done {
@@ -263,6 +272,7 @@ fn dispatch_conn_rx<Ctx>(
         }
         rx_off += consumed;
         use_over = false;
+        tried_over = false;
     }
 }
 
@@ -367,7 +377,7 @@ fn run_loop_on_listener<Ctx>(cfg: const LoopConfig&, lis_fd: i64, ctx: Ctx&) -> 
 
 // Binds a listener per `cfg` and runs the reactor worker loop until stop signal/drain.
 fn serve_loop<Ctx>(cfg: const LoopConfig&, ctx: Ctx&) -> i32 {
-    let lis_fd = bind_loop_listener(cfg.host, cfg.port, cfg.backlog, cfg.reuse_port);
+    var lis_fd = bind_loop_listener(cfg.host, cfg.port, cfg.backlog, cfg.reuse_port);
     guard lis_fd >= 0 else { return -1; }
     defer close_loop_listener(lis_fd);
     return run_loop_on_listener(cfg, lis_fd, ctx);

@@ -1315,6 +1315,7 @@ fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
         table.tls_slots[0] = tslot;
         table.tls_hs_map[0] = -1;
 
+        server_internal::ensure_wk_tls_hs_stage_buf(wk);
         let hs_stage .= wk.tls_hs_stage_buf;
         let rec_hdr: u8[8] = [0x17, 0x03, 0x03, 0x00, 0x20, 0x01, 0x02, 0x03];
         for b, i in rec_hdr {

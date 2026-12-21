@@ -549,7 +549,11 @@ fn match_route_canonical(
         return RouteMatchResult.OptionsStar { allow_header: allow_buf };
     }
     if target_tree_idx >= 0 && clean_path != "*" && target_tree_idx < router.trees.len {
-        let res = match_path_resolved(router.trees[target_tree_idx].tree, clean_path, params);
+        let res = if target_tree_idx == 8 {
+            server_internal::match_custom_method_canonical(router, method, clean_path, params)
+        } else {
+            match_path_resolved(router.trees[target_tree_idx].tree, clean_path, params)
+        };
         if is_match_found(res) { return res; }
     }
     if method == "HEAD" && clean_path != "*" && router.trees.len > 0 {

@@ -194,6 +194,63 @@ fn new_http_server(
     return server;
 }
 
+fn reset_topic_tree_in_place(tree: realtime::TopicTree&) {
+    for &b in tree.buckets {
+        if b.in_use {
+            b.topic_pattern.clear();
+            b.pattern_hash = 0;
+            b.first_seg_hash = 0;
+            b.head_sub = -1;
+            b.subscriber_count = 0;
+            b.has_wildcard = false;
+            b.in_use = false;
+        }
+    }
+    for &n in tree.nodes {
+        if n.in_use {
+            n.sock_fd = -1;
+            n.transport = net::Transport.Disconnected;
+            n.permessage_deflate = false;
+            n.buffered_amount = 0;
+            n.next_sub = -1;
+            n.num_message_indices = 0;
+            n.prev_drainable = -1;
+            n.next_drainable = -1;
+            n.in_use = false;
+        }
+    }
+    for &p in tree.palette {
+        if p.in_use {
+            p.wire.clear();
+            p.compressed_wire.clear();
+            p.has_compressed = false;
+            p.in_use = false;
+        }
+    }
+    for &r in tree.retained {
+        if r.active {
+            r.topic.clear();
+            r.payload.clear();
+            r.is_binary = false;
+            r.active = false;
+        }
+    }
+    for &bp in tree.backpressure_slots {
+        if bp.in_use {
+            bp.sock_fd = -1;
+            bp.pending.clear();
+            bp.in_use = false;
+        }
+    }
+    tree.palette_len = 0;
+    tree.drainable_head = -1;
+    tree.active_buckets = 0;
+    tree.active_subscriptions = 0;
+    tree.total_publishes = 0;
+    tree.total_messages_delivered = 0;
+    tree.dropped_messages_count = 0;
+}
+
 // Initializes an existing `HttpServer` in place without allocating a multi-megabyte stack temporary.
 fn init_http_server_inplace(
     server:   HttpServer&,
@@ -209,10 +266,27 @@ fn init_http_server_inplace(
     server.timer = server_internal::new_connection_timer(30000000000, 1000000000);
     server.is_running = true;
     server.requests_processed = 0;
-    server.topic_tree_slot = -1;
-    server.topic_tree_owner = 0;
-    server.ws_comp_slot = -1;
-    server.ws_comp_owner = 0;
+    let cur_tag = server_internal::current_pool_thread_tag();
+    if server.topic_tree_owner == cur_tag &&
+        server.topic_tree_slot >= 0 && server.topic_tree_slot < g_server_topic_trees.len {
+        reset_topic_tree_in_place(g_server_topic_trees[server.topic_tree_slot]);
+    } else {
+        server.topic_tree_slot = -1;
+        server.topic_tree_owner = 0;
+    }
+    if server.ws_comp_owner == cur_tag &&
+        server.ws_comp_slot >= 0 && server.ws_comp_slot < g_server_ws_compressors.len {
+        let comp .= g_server_ws_compressors[server.ws_comp_slot];
+        comp.compress_buf.clear();
+        comp.decompress_buf.clear();
+        comp.total_compressed = 0;
+        comp.total_uncompressed = 0;
+        comp.total_decompressed = 0;
+        comp.reset_window = true;
+    } else {
+        server.ws_comp_slot = -1;
+        server.ws_comp_owner = 0;
+    }
     set_bounded_slice(server.host, host_str);
 }
 

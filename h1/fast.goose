@@ -50,6 +50,8 @@ const H1_REP_HEAD:     u16 = 1 << 1;
 const H1_REP_EMIT_KA:  u16 = 1 << 2;
 const H1_REP_FAILED:   u16 = 1 << 3;
 const H1_REP_OVERFLOW: u16 = 1 << 4;
+const H1_REP_SPILLED:  u16 = 1 << 5;
+const H1_MAX_SPILL_TX: i64 = 16777216;
 
 // Little-endian wire constants for single-compare method/version/CRLF checks.
 const H1_GET_SP_LE: u32 = 0x20544547;         // "GET "
@@ -135,6 +137,7 @@ struct H1Reply {
     status:       u16         = 200,
     flags:        u16         = 0,
     reserved:     u32         = 0,
+    spill:        u8[>..]     = [],
 }
 
 const H1_OK200_LINE: const u8[17] = [
@@ -183,6 +186,9 @@ struct H1FastCtx<Handler> {
     max_head_bytes:  i64          = MAX_H1_HEAD_BYTES,
     max_body_bytes:  i64          = MAX_H1_BODY_BYTES,
     emit_keep_alive: bool         = false,
+    pending_step:    i64          = 0,
+    pending_close:   bool         = false,
+    pending_reply:   u8[>..]      = [],
 }
 
 // Fast context option bitmask (`H1FastCtx` / `init_fast_ctx`).
@@ -687,7 +693,7 @@ fn fast_resolve_chunked_body(
     var cursor:     i64 = 0;
     var total_body: i64 = 0;
     while cursor >= 0 && cursor < src.len {
-        let d_start, d_end, c_st = parse_next_chunk_span(src, cursor);
+        let d_start, d_end, c_st = parse_next_chunk_span(src, cursor, max_body_bytes);
         guard c_st == ParseStatus.Complete else { return 0, c_st; }
         if d_start == d_end {
             let total = core::add_sat_i64(body_start, cursor);
@@ -717,8 +723,7 @@ fn fast_resolve_body(
     }
     if (req.flags & H1_FLAG_HAS_TE) != 0 {
         if (req.flags & H1_FLAG_TE_NON_CHUNKED) != 0 {
-            req.body = "";
-            return body_start, ParseStatus.Complete;
+            return 0, ParseStatus.NotImplemented;
         }
         return fast_resolve_chunked_body(wire, body_start, max_body_bytes, req);
     }
@@ -942,15 +947,37 @@ inline fn rep_overflow(rep: H1Reply&) -> bool {
     return false;
 }
 
+fn rep_overflow_spill(rep: H1Reply&, src: const u8[:]) -> bool {
+    if (rep.flags & H1_REP_SPILLED) == 0 {
+        let s = rep.start as i64;
+        let p = rep.pos as i64;
+        guard s >= 0 && s <= p && p <= rep.tx.len else { return rep_overflow(rep); }
+        let pref_len = p - s;
+        guard pref_len <= H1_MAX_SPILL_TX && src.len <= H1_MAX_SPILL_TX - pref_len else {
+            return rep_overflow(rep);
+        }
+        rep.spill.clear();
+        if pref_len > 0 { rep.spill.append(rep.tx[s..p]); }
+        rep.flags = rep.flags | H1_REP_SPILLED;
+    } else if rep.spill.len > H1_MAX_SPILL_TX || src.len > H1_MAX_SPILL_TX - rep.spill.len {
+        return rep_overflow(rep);
+    }
+    rep.spill.append(src);
+    return true;
+}
+
 inline fn rep_write(rep: H1Reply&, src: const u8[:]) -> bool {
     guard src.len > 0 else { return true; }
+    if (rep.flags & H1_REP_SPILLED) != 0 {
+        return rep_overflow_spill(rep, src);
+    }
     let p = rep.pos as i64;
     guard p >= 0 && p <= rep.tx.len && src.len <= rep.tx.len - p else {
-        return rep_overflow(rep);
+        return rep_overflow_spill(rep, src);
     }
     let end = p + src.len;
     guard end >= p && end <= rep.tx.len && end <= 0x7FFFFFFF else {
-        return rep_overflow(rep);
+        return rep_overflow_spill(rep, src);
     }
     rep.tx[p..end].copy_from(src);
     rep.pos = end as u32;
@@ -977,24 +1004,32 @@ inline fn rep_write_status(rep: H1Reply&, status: u16) -> bool {
 }
 
 inline fn rep_write_cl_digits(rep: H1Reply&, body_len: i64) -> bool {
-    let p = rep.pos as i64;
     guard body_len >= 0 else { return rep_fail(rep); }
-    guard p >= 0 && p < rep.tx.len else { return rep_overflow(rep); }
-    if body_len < 10 {
-        rep.tx[p] = ('0' + body_len) as! u8;
-        rep.pos = (p + 1) as u32;
-        return true;
+    if (rep.flags & H1_REP_SPILLED) == 0 {
+        let p = rep.pos as i64;
+        if p >= 0 && p < rep.tx.len {
+            if body_len < 10 {
+                rep.tx[p] = ('0' + body_len) as! u8;
+                rep.pos = (p + 1) as u32;
+                return true;
+            }
+            if body_len < 100 && p + 1 < rep.tx.len {
+                rep.tx[p] = ('0' + (body_len / 10)) as! u8;
+                rep.tx[p + 1] = ('0' + (body_len % 10)) as! u8;
+                rep.pos = (p + 2) as u32;
+                return true;
+            }
+            let n = core::fast_u64toa(body_len as u64, rep.tx[p..]);
+            if n > 0 && n <= rep.tx.len - p && p + n <= 0x7FFFFFFF {
+                rep.pos = (p + n) as u32;
+                return true;
+            }
+        }
     }
-    if body_len < 100 && p + 1 < rep.tx.len {
-        rep.tx[p] = ('0' + (body_len / 10)) as! u8;
-        rep.tx[p + 1] = ('0' + (body_len % 10)) as! u8;
-        rep.pos = (p + 2) as u32;
-        return true;
-    }
-    let n = core::fast_u64toa(body_len as u64, rep.tx[p..]);
-    guard n > 0 && n <= rep.tx.len - p && p + n <= 0x7FFFFFFF else { return rep_overflow(rep); }
-    rep.pos = (p + n) as u32;
-    return true;
+    var tmp: u8[32] = [0; 32];
+    let n = core::fast_u64toa(body_len as u64, tmp[..]);
+    guard n > 0 && n <= tmp.len else { return rep_fail(rep); }
+    return rep_write(rep, tmp[..n]);
 }
 
 inline fn rep_write_cl(rep: H1Reply&, body_len: i64) -> bool {
@@ -1077,8 +1112,8 @@ inline fn fast_reply_static(
     let cl_digits: i64 = if body.len < 10 { 1 } else { 2 };
     let total = common.len + ct_cl.len + cl_digits + 4 + body.len;
     let p = rep.pos as i64;
-    guard p >= 0 && p <= rep.tx.len && total <= rep.tx.len - p && p + total <= 0x7FFFFFFF else {
-        return rep_overflow(rep);
+    if p < 0 || p > rep.tx.len || total > rep.tx.len - p || p + total > 0x7FFFFFFF {
+        return fast_reply_static_slow(rep, status, content_type, body);
     }
     let c_end = p + common.len;
     let ct_end = c_end + ct_cl.len;
@@ -1187,18 +1222,26 @@ fn fast_parse_err_response(
             tx, tx_pos, 413, "Content Too Large", common_200, server_extra,
         );
     }
+    if st == ParseStatus.NotImplemented {
+        return fast_reply_error(
+            tx, tx_pos, 501, "Not Implemented", common_200, server_extra,
+        );
+    }
     return fast_reply_error(tx, tx_pos, 400, "Bad Request", common_200, server_extra);
 }
 
 inline fn finish_fast_handler_result(
     tx:         u8[:],
     tx_pos:     i64,
-    rep:        const H1Reply&,
+    rep:        H1Reply&,
     ok:         bool,
     common_200: const u8[:],
     server_hdr: const u8[:],
 ) -> bool, bool, i64, bool {
     if ok && (rep.flags & H1_REP_FAILED) == 0 {
+        if (rep.flags & H1_REP_SPILLED) != 0 {
+            return true, true, 0, (rep.flags & H1_REP_CLOSE) != 0;
+        }
         let end_pos = rep.pos as i64;
         guard end_pos >= tx_pos && end_pos <= tx.len else { return false, false, 0, true; }
         return true, false, end_pos - tx_pos, (rep.flags & H1_REP_CLOSE) != 0;
@@ -1207,15 +1250,23 @@ inline fn finish_fast_handler_result(
         return false, true, 0, false;
     }
     // Defense(HandlerFail500): Non-overflow handler errors emit 500 + close instead of growing TX to 16 MB.
-    let err_n, ok_e = fast_reply_error(
-        tx, tx_pos, 500, "Internal Server Error", common_200, server_hdr,
-    );
-    if !ok_e { return false, true, 0, false; }
-    return true, false, err_n, true;
+    rep.start = tx_pos as u32;
+    rep.pos = tx_pos as u32;
+    rep.flags = H1_REP_CLOSE;
+    rep.spill.clear();
+    guard fast_reply_static(rep, 500, "text/plain", "Internal Server Error") else {
+        return false, true, 0, true;
+    }
+    if (rep.flags & H1_REP_SPILLED) != 0 {
+        return true, true, 0, true;
+    }
+    let err_end = rep.pos as i64;
+    guard err_end >= tx_pos && err_end <= tx.len else { return false, false, 0, true; }
+    return true, false, err_end - tx_pos, true;
 }
 
 // Decodes a chunked request body outside the hot loop to keep hot-path frames free of `[>..]`.
-// Returns `(handled_ok, is_overflow, tx_bytes_written, close_after)`.
+// Returns `(handled_ok, spilled_or_overflow, tx_bytes_written, close_after)`.
 fn dispatch_fast_te_request<Handler>(
     ctx:        H1FastCtx<Handler>&,
     req:        const H1Req&,
@@ -1224,7 +1275,7 @@ fn dispatch_fast_te_request<Handler>(
 ) -> bool, bool, i64, bool {
     let start = rep.start as i64;
     var decoded: u8[>..] = [];
-    let _, dec_st = decode_chunked_body(req.body, decoded);
+    let _, dec_st = decode_chunked_body(req.body, decoded, ctx.max_body_bytes);
     if dec_st != ParseStatus.Complete {
         let err_n, ok_err = fast_parse_err_response(
             rep.tx, start, dec_st, common_200, ctx.server_hdr,
@@ -1237,70 +1288,117 @@ fn dispatch_fast_te_request<Handler>(
     return finish_fast_handler_result(rep.tx, start, rep, ok, common_200, ctx.server_hdr);
 }
 
-inline fn init_req_reply(
-    tx:              u8[:],
+inline fn reset_req_reply(
+    rep:             H1Reply&,
     tx_pos:          i64,
-    common_200:      const u8[:],
-    server_extra:    const u8[:],
     emit_keep_alive: bool,
     req:             const H1Req&,
-) -> H1Reply {
+) {
     var rflags: u16 = 0;
     if fast_wants_close(req) { rflags = rflags | H1_REP_CLOSE; }
     if req.method_id == H1_METH_HEAD { rflags = rflags | H1_REP_HEAD; }
     if emit_keep_alive { rflags = rflags | H1_REP_EMIT_KA; }
-    return H1Reply {
-        tx:           tx,
-        common_200:   common_200,
-        server_extra: server_extra,
-        start:        tx_pos as u32,
-        pos:          tx_pos as u32,
-        status:       200,
-        flags:        rflags,
-        ..
-    };
+    rep.start = tx_pos as u32;
+    rep.pos = tx_pos as u32;
+    rep.status = 200;
+    rep.flags = rflags;
+    rep.spill.clear();
 }
 
 // Handles one complete pipelined request at `tx[tx_pos..]`.
-// Returns `(handled_ok, is_overflow, tx_bytes_written, should_close)`.
+// Returns `(handled_ok, spilled_or_overflow, tx_bytes_written, should_close)`.
 inline fn dispatch_one_fast<Handler>(
     ctx:        H1FastCtx<Handler>&,
     req:        const H1Req&,
-    tx:         u8[:],
+    rep:        H1Reply&,
     tx_pos:     i64,
     common_200: const u8[:],
 ) -> bool, bool, i64, bool {
-    guard tx_pos >= 0 && tx_pos <= tx.len && tx_pos <= 0x7FFFFFFF else {
+    guard tx_pos >= 0 && tx_pos <= rep.tx.len && tx_pos <= 0x7FFFFFFF else {
         return false, true, 0, false;
     }
-    var rep = init_req_reply(tx, tx_pos, common_200, ctx.server_hdr, ctx.emit_keep_alive, req);
+    reset_req_reply(rep, tx_pos, ctx.emit_keep_alive, req);
     if (req.flags & H1_FLAG_HAS_TE) != 0 {
         if (req.flags & H1_FLAG_TE_NON_CHUNKED) != 0 {
             let err_n, ok_e = fast_reply_error(
-                tx, tx_pos, 501, "Not Implemented", common_200, ctx.server_hdr,
+                rep.tx, tx_pos, 501, "Not Implemented", common_200, ctx.server_hdr,
             );
             return ok_e, !ok_e, err_n, true;
         }
         return dispatch_fast_te_request(ctx, req, rep, common_200);
     }
     let ok = ctx.handler.handle_fast(req, rep);
-    return finish_fast_handler_result(tx, tx_pos, rep, ok, common_200, ctx.server_hdr);
+    return finish_fast_handler_result(rep.tx, tx_pos, rep, ok, common_200, ctx.server_hdr);
+}
+
+// Clears any stashed overflow response when the enclosing reactor finishes or aborts a connection turn.
+fn on_conn_done<Handler>(ctx: H1FastCtx<Handler>&) {
+    ctx.pending_reply.clear();
+    ctx.pending_step = 0;
+    ctx.pending_close = false;
+}
+
+inline fn flush_pending_reply<Handler>(
+    ctx:      H1FastCtx<Handler>&,
+    tx:       u8[:],
+    consumed: i64&,
+    tx_pos:   i64&,
+    handled:  i64&,
+    out_cl:   bool&,
+) -> bool {
+    guard ctx.pending_reply.len > 0 else { return true; }
+    guard ctx.pending_reply.len <= tx.len else { return false; }
+    let plen = ctx.pending_reply.len;
+    tx[..plen].copy_from(ctx.pending_reply[..plen]);
+    out_cl = ctx.pending_close;
+    consumed = ctx.pending_step;
+    tx_pos = plen;
+    handled = 1;
+    on_conn_done(ctx);
+    return true;
+}
+
+fn stash_pending_reply<Handler>(
+    ctx:         H1FastCtx<Handler>&,
+    spilled:     const u8[:],
+    step_len:    i64,
+    close_after: bool,
+) {
+    ctx.pending_reply.clear();
+    ctx.pending_reply.append(spilled);
+    ctx.pending_step = step_len;
+    ctx.pending_close = close_after;
 }
 
 // Parses and serializes as many pipelined HTTP/1.1 requests as fit in `tx`.
 // Returns `(consumed, tx_len, should_close, need_more_tx)` matching `h1/event_loop.goose`.
-// Defense(PartialBatch): When `handled > 0` and the next response or error reply overflows `tx`,
-//   flushes the already-serialized batch first so no response is lost or silently dropped.
+// Defense(PartialBatch): When a reply overflows the remaining `tx` slice, `H1Reply.spill`
+//   captures the full wire bytes into `ctx.pending_reply` so the handler executes once and is
+//   never replayed across flushes or `tx_over` growth.
 fn fast_serve_batch<Handler>(
     ctx:     H1FastCtx<Handler>&,
     rx:      const u8[:],
     tx:      u8[:],
     now_sec: i64,
 ) -> i64, i64, bool, bool {
-    let common_200 = fast_update_common_200(ctx.date, now_sec);
     var consumed: i64 = 0;
     var tx_pos:   i64 = 0;
     var handled:  i64 = 0;
+    var p_close = false;
+    guard flush_pending_reply(ctx, tx, consumed, tx_pos, handled, p_close) else {
+        return 0, 0, false, true;
+    }
+    if p_close { return consumed, tx_pos, true, false; }
+    let common_200 = fast_update_common_200(ctx.date, now_sec);
+    var rep = H1Reply {
+        tx:           tx,
+        common_200:   common_200,
+        server_extra: ctx.server_hdr,
+        ..
+    };
+    var stashed_step: i64 = 0;
+    var stashed_close = false;
+    var stashed = false;
     while consumed >= 0 && consumed < rx.len {
         let req, step_len, st = parse_fast_request(
             rx[consumed..], ctx.memo, ctx.max_head_bytes, ctx.max_body_bytes,
@@ -1313,14 +1411,32 @@ fn fast_serve_batch<Handler>(
             if ok_err { return rx.len, tx_pos + err_n, true, false; }
             return consumed, tx_pos, false, handled == 0;
         }
-        let ok_d, is_ovf, wrote, close_after = dispatch_one_fast(ctx, req, tx, tx_pos, common_200);
-        if !ok_d {
-            return consumed, tx_pos, !is_ovf, is_ovf && handled == 0;
+        let ok_d, spilled, wrote, close_after = dispatch_one_fast(ctx, req, rep, tx_pos, common_200);
+        if !ok_d { return consumed, tx_pos, !spilled, spilled && handled == 0; }
+        if spilled {
+            if handled == 0 && rep.spill.len <= tx.len {
+                let slen = rep.spill.len;
+                tx[..slen].copy_from(rep.spill[..slen]);
+                consumed += step_len;
+                tx_pos = slen;
+                handled = 1;
+                if close_after { return consumed, tx_pos, true, false; }
+                continue;
+            }
+            stashed_step = step_len;
+            stashed_close = close_after;
+            stashed = true;
+            break;
         }
         consumed += step_len;
         tx_pos += wrote;
         handled += 1;
         if close_after { return consumed, tx_pos, true, false; }
+    }
+    if stashed {
+        let saved_spill = copy(rep.spill);
+        stash_pending_reply(ctx, saved_spill[..], stashed_step, stashed_close);
+        return consumed, tx_pos, false, handled == 0;
     }
     return consumed, tx_pos, false, false;
 }

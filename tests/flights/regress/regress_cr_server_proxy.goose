@@ -419,6 +419,14 @@ fn test_wing_opt_invariants(t: lit::T&) {
         let r_no_sp = "GET /xXHTTP/1.1\r\nHost: a\r\nContent-Length: 500\r\n\r\n";
         let p_no_sp = server_internal::scan_h1_framing_probe(r_no_sp, core::fast_find_crlfcrlf(r_no_sp), 4096);
         sub.assert_false(p_no_sp.ok, "missing SP before HTTP/1.1 rejected");
+
+        let r_bad_host = "POST / HTTP/1.1\r\nHost: bad/host\r\nContent-Length: 5\r\n\r\n";
+        let p_bad_host = server_internal::scan_h1_framing_probe(r_bad_host, core::fast_find_crlfcrlf(r_bad_host), 4096);
+        sub.assert_false(p_bad_host.ok, "invalid Host rejected by framing probe");
+
+        let r_mix_exp = "POST /u HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: 100-continue\r\nExpect: bogus\r\n\r\n";
+        let exp_rc = server_internal::inspect_h1_expect_100_prebody(r_mix_exp, core::fast_find_crlfcrlf(r_mix_exp), 4096);
+        sub.assert_eq(exp_rc, -1, "mixed valid+invalid Expect returns 417");
     };
 
     t.run("ServerReqView fast hook, CRLF guard, HEAD suppression, and middleware bypass") { sub =>
@@ -462,8 +470,71 @@ fn test_wing_opt_invariants(t: lit::T&) {
         sub.assert_true(ok_ct && h_ct == 1 && c_ct == bad_ct_wire.len && cl_ct, "bad CT closes cleanly");
         sub.assert_eq(st.fast_hits, prev_fast_ct + 1, "bad CT handler ran once");
         sub.assert_eq(st.fallback_hits, prev_fb_ct, "bad CT did not double-execute fallback");
-        sub.assert_true(core::contains(wire_out[..], "500 "), "bad CT emitted 500");
+        sub.assert_true(core::starts_with(wire_out[..], "HTTP/1.1 500 "), "bad CT emitted single 500");
+        sub.assert_false(core::contains(wire_out[..], "HTTP/1.1 200"), "bad CT emitted no partial 200 prefix");
         sub.assert_false(core::contains(wire_out[..], "X-Injected:"), "bad CT CRLF rejected");
+
+        // Fixed 16-byte buffer cannot hold replacement 500 -> ReplyOverflow propagated.
+        var tiny_out:      u8[..16] = [];
+        var tiny_consumed: i64      = 0;
+        var tiny_close = false;
+        let tiny_st = server_internal::try_fast_server_req_turn(
+            srv, bad_ct_wire, core::fast_find_crlfcrlf(bad_ct_wire), 1700000000,
+            tiny_out, st, tiny_consumed, tiny_close,
+        );
+        sub.assert_true(tiny_st == server_internal::FastTurnStatus.ReplyOverflow, "replacement 500 overflow propagated");
+
+        // Route requiring JWT must fall back to the regular pipeline instead of running fast hook.
+        server::add_route(srv.pipeline.router, "GET", "/jwt-fast", 77, 0, server::STAGE_INGRESS_AUTH_JWT);
+        wire_out.clear();
+        let prev_fast_jwt = st.fast_hits;
+        let jwt_wire = "GET /jwt-fast HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        var jwt_consumed: i64 = 0;
+        var jwt_close = false;
+        let jwt_st = server_internal::try_fast_server_req_turn(
+            srv, jwt_wire, core::fast_find_crlfcrlf(jwt_wire), 1700000000,
+            wire_out, st, jwt_consumed, jwt_close,
+        );
+        sub.assert_true(jwt_st == server_internal::FastTurnStatus.Fallback, "JWT route falls back");
+        sub.assert_eq(st.fast_hits, prev_fast_jwt, "JWT route did not invoke fast hook");
+
+        // Canonical matching preserves custom-method tree 8 key and param shifts.
+        let _ = server::add_route(srv.pipeline.router, "PURGE", "/item/:name", 88);
+        var cp_params = http::ZeroAllocParams { .. };
+        let cp_res = server::match_route_canonical(srv.pipeline.router, "PURGE", "/item/foo", cp_params);
+        var cp_id: i32 = -1;
+        match cp_res {
+            Found f => { cp_id = f.handler_id; },
+            _ => {},
+        };
+        sub.assert_eq(cp_id, 88, "canonical match finds custom PURGE route");
+        sub.assert_eq(http::param_val(cp_params, 0, "/item/foo"), "foo", "custom route param offset shifted");
+
+        // Copied HttpRouteCache handles cannot double-free or alias backing slots.
+        var c1 = server::new_http_route_cache(1000, 5000);
+        sub.assert_true(server::cache_store(c1, 100, "resp-one", 1, "text/plain", "/a"), "c1 store ok");
+        let c1_copy = c1;
+        server::cache_invalidate(c1);
+        var c2 = server::new_http_route_cache(1000, 5000);
+        sub.assert_true(server::cache_store(c2, 200, "resp-two", 2, "text/plain", "/b"), "c2 store ok");
+        var c1_dup = c1_copy;
+        server::cache_invalidate(c1_dup);
+        var c3 = server::new_http_route_cache(1000, 5000);
+        sub.assert_true(server::cache_store(c3, 300, "resp-three", 3, "text/plain", "/c"), "c3 store ok");
+        sub.assert_true(server::cache_lookup(c2, 210, 2, "/b") == server::CacheLookup.HitFresh, "c2 intact");
+        sub.assert_eq(c2.wire[..], "resp-two", "c2 wire not aliased by stale copy invalidate");
+
+        // init_http_server_inplace reuses owned TopicTree and SharedWsCompressor slots.
+        sub.assert_true(server::subscribe(srv, 10, "news/#"), "subscribe allocates topic tree");
+        let tree_slot_before = srv.topic_tree_slot;
+        let _ = server::shared_ws_compressor(srv);
+        let comp_slot_before = srv.ws_comp_slot;
+        sub.assert_true(tree_slot_before >= 0 && comp_slot_before >= 0, "slots allocated");
+        server::init_http_server_inplace(srv, "127.0.0.1", 8081);
+        sub.assert_eq(srv.topic_tree_slot, tree_slot_before, "reinit reused topic_tree_slot");
+        sub.assert_eq(srv.ws_comp_slot, comp_slot_before, "reinit reused ws_comp_slot");
+        var sub_fds: i64[..512] = [];
+        sub.assert_eq(server::find_subscribers(srv, "news/a", sub_fds), 0, "reinit cleared topic tree");
 
         wire_out.clear();
         let h10_tok_wire = "GET /users/42 HTTP/1.0\r\nConnection: not-keep-alive\r\n\r\n";

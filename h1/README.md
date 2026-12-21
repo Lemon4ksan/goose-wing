@@ -130,6 +130,7 @@ are shared across `h1/*.goose` files.
 | `fast_reply_error` | `fast.goose` | Writes a plain-text error response with `Connection: close` into TX buffer |
 | `fast_serve_batch` | `fast.goose` | Parses and writes pipelined HTTP/1.1 batches into caller TX buffer |
 | `on_conn_data` | `fast.goose` | `h1/event_loop.goose` callback adapter for `H1FastCtx<Handler>` |
+| `on_conn_done` | `fast.goose` | Clears stashed overflow reply when a reactor turn finishes or aborts |
 | `loop_backend_available` | `event_loop.goose` | Reports whether a reactor backend is compiled and permitted |
 | `install_loop_signals` | `event_loop.goose` | Installs `SIGINT`/`SIGTERM` drain handlers and ignores `SIGPIPE` |
 | `request_loop_stop` | `event_loop.goose` | Requests graceful drain across all worker loops |
@@ -138,7 +139,7 @@ are shared across `h1/*.goose` files.
 | `loop_pin_cpu` | `event_loop.goose` | Pins the calling worker thread to a CPU core on Linux |
 | `bind_loop_listener` | `event_loop.goose` | Binds a non-blocking TCP listener with optional `SO_REUSEPORT` |
 | `loop_listener_port` | `event_loop.goose` | Returns the bound TCP port for a listener descriptor |
-| `close_loop_listener` | `event_loop.goose` | Idempotently closes a listener descriptor |
+| `close_loop_listener` | `event_loop.goose` | Idempotently closes a listener descriptor and resets it to `-1` |
 | `run_loop_on_listener` | `event_loop.goose` | Runs one reactor worker loop on an already-bound listener |
 | `serve_loop` | `event_loop.goose` | Binds a listener and runs the reactor worker loop until drain |
 
@@ -173,7 +174,7 @@ intermediate bounce buffer.
 ### `h1/wire.goose`: zero-copy HTTP/1.1 request and response codec
 
 ```goose
-enum ParseStatus { Complete, Incomplete, BadRequest, HeadersTooLarge, PayloadTooLarge }
+enum ParseStatus { Complete, Incomplete, BadRequest, HeadersTooLarge, PayloadTooLarge, NotImplemented }
 enum QueryMatch { Missing, Valueless, Value }
 struct HeaderSlice { name_start: u16, name_end: u16, val_start: u16, val_end: u16 }
 struct RequestView { raw, method, target, path, query, body, host: const u8[:], headers: HeaderSlice[..64], content_length: i64, flags: u16 }

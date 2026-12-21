@@ -181,10 +181,12 @@ fn test_memo_and_batch() {
     // Partial pipelined batch when TX only holds 1 response.
     var small_tx: u8[160] = [0; 160];
     let cp, tp, clp, nmp = h1::on_conn_data(ctx, p2, small_tx[..], 784111777);
+    h1::on_conn_done(ctx);
 
     // Oversize single response requests bigger TX buffer.
     var tiny_tx: u8[32] = [0; 32];
     let ct, tt, clt, nmt = h1::on_conn_data(ctx, pt, tiny_tx[..], 784111777);
+    h1::on_conn_done(ctx);
     let ok_sz = cp == pt.len && tp == t1 && !clp && !nmp &&
         ct == 0 && tt == 0 && !clt && nmt;
 
@@ -258,15 +260,38 @@ fn test_memo_and_batch() {
     let st_cl_hi = h1::apply_content_length_header("25000000", cl_flags2, cl_val2, 20000000);
     let root_req = "GET / HTTP/1.1\r\nHost: local:8080\r\nX-Note: a:b\r\n_Meta: ok\r\nX-Client-Region: us-east\r\n\r\n";
     let rroot, _, sroot = h1::parse_fast_request(root_req, ctx.memo);
+    let _, _, st_nc_parse = h1::parse_fast_request(nc, ctx.memo);
+    var dec_lim: u8[>..] = [];
+    let _, st_dec_hi = h1::decode_chunked_body("6\r\nhello!\r\n0\r\n\r\n", dec_lim, 5);
+    let _, st_dec_ok = h1::decode_chunked_body("5\r\nhello\r\n0\r\n\r\n", dec_lim, 5);
+    // Pipelined overflow must spill and never replay the handler.
+    var p_ctx = h1::init_fast_ctx(BenchApp { .. }, "Server: wing\r\n", 0);
+    var pipe_tx: u8[180] = [0; 180];
+    let pipe2 = "GET /plaintext HTTP/1.1\r\nHost: local\r\n\r\nGET /json HTTP/1.1\r\nHost: local\r\n\r\n";
+    let pc1, pt1, pcl1, pnm1 = h1::on_conn_data(p_ctx, pipe2, pipe_tx[..], 784111777);
+    let calls_after_1 = p_ctx.handler.calls;
+    let pr1, _, ps1 = h1::parse_response_view(pipe_tx[..pt1], false);
+    let pr1_ok = ps1 == h1::ParseStatus.Complete && pr1.body == "Hello, World!";
+    let pc2, pt2, pcl2, pnm2 = h1::on_conn_data(p_ctx, pipe2[pc1..], pipe_tx[..], 784111777);
+    let pr2, _, ps2 = h1::parse_response_view(pipe_tx[..pt2], false);
+    h1::on_conn_done(p_ctx);
+    let ok_no_replay = pc1 == 40 && !pcl1 && !pnm1 && calls_after_1 == 2 &&
+        pc2 == 35 && !pcl2 && !pnm2 && p_ctx.handler.calls == 2 &&
+        pr1_ok && ps2 == h1::ParseStatus.Complete && pr2.body == "{\"message\":\"Hello, World!\"}";
+
     let ok_edges = st_cl_ok == h1::ParseStatus.Complete && cl_val == 15000000 &&
         st_cl_hi == h1::ParseStatus.PayloadTooLarge &&
+        st_nc_parse == h1::ParseStatus.NotImplemented &&
+        st_dec_hi == h1::ParseStatus.PayloadTooLarge &&
+        st_dec_ok == h1::ParseStatus.Complete &&
         sroot == h1::ParseStatus.Complete && rroot.path == "/" &&
         h1::fast_header(rroot, "host") == "local:8080" &&
         h1::fast_header(rroot, "x-note") == "a:b" &&
         h1::fast_header(rroot, "_meta") == "ok" &&
         h1::fast_header(rroot, "X-Client-Region") == "us-east" &&
         h1::fast_header(rroot, "x-note:a") == "" &&
-        h1::fast_header(rroot, "x-missing") == "";
+        h1::fast_header(rroot, "x-missing") == "" &&
+        ok_no_replay;
 
     let ok = ok1 && ok2 && ok10 && memo_ok && ok_dyn && ok_hd && ok_sz && ok_ch && ok_nc &&
         rej_crlf && rej_after && rej_cl && rej_conn && !p_dot && !p_extra &&

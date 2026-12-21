@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 468 237725 165491 1999348 18347 -1 13
+TOTAL 468 238024 165712 2001416 18354 -1 16
 DIR . 9 531 536 2843 51 0
 DIR auth 24 8259 6511 68209 779 0
 DIR cli 6 2974 2319 23879 124 0
@@ -9,7 +9,7 @@ DIR core 79 27833 17253 329452 2654 0
 DIR dns 6 1676 1269 12969 246 0
 DIR fingerprint 8 2435 1558 18050 353 0
 DIR grpc 11 8523 6137 66931 543 0
-DIR h1 7 3552 2639 30269 481 12
+DIR h1 7 3695 2744 31259 483 13
 DIR http 57 22993 17987 185714 2621 0
 DIR http2 9 5952 4214 45324 458 0
 DIR http3 10 8176 5615 61932 513 0
@@ -19,7 +19,7 @@ DIR quic 21 19095 12435 147550 1146 0
 DIR realtime 10 6172 4425 48240 605 0
 DIR rfc 11 2576 1533 25583 426 0
 DIR security 14 5615 4161 46001 466 0
-DIR server 37 27136 17462 213224 1336 1
+DIR server 37 27292 17578 214302 1341 3
 DIR tls 51 27463 20749 226836 2058 0
 DIR wire 11 4084 2751 30758 523 0
 FILE core.goose 13 13 61 3 100 -1 0
@@ -119,12 +119,12 @@ FILE grpc/server_dispatch_internal.goose 2275 1642 19041 73 72 -1 0
 FILE grpc/server_internal.goose 677 499 5372 21 74 -1 0
 FILE grpc/status.goose 257 225 2073 48 88 -1 0
 FILE h1/client.goose 411 316 3397 63 77 -1 0
-FILE h1/event_loop.goose 311 162 1880 36 52 -1 1
-FILE h1/fast.goose 1140 811 11097 113 71 -1 11
-FILE h1/pipeline.goose 290 167 1831 30 58 -1 0
+FILE h1/event_loop.goose 321 172 1927 36 54 -1 1
+FILE h1/fast.goose 1250 901 11957 115 72 -1 11
+FILE h1/pipeline.goose 293 168 1845 30 57 -1 0
 FILE h1/router.goose 291 227 2254 39 78 -1 0
 FILE h1/transport.goose 143 126 1417 35 88 -1 0
-FILE h1/wire.goose 966 830 8393 165 86 -1 0
+FILE h1/wire.goose 986 834 8462 165 85 -1 1
 FILE http/altsvc.goose 180 133 1367 34 74 -1 0
 FILE http/bhttp.goose 232 212 2247 64 91 -1 0
 FILE http/bind.goose 759 532 6201 31 70 -1 0
@@ -285,11 +285,11 @@ FILE security/rate_limiter.goose 413 195 2851 23 47 -1 0
 FILE security/ssrf.goose 247 184 1882 21 74 -1 0
 FILE server/app.goose 417 233 3424 22 56 -1 0
 FILE server/async_reactor.goose 184 98 1396 12 53 -1 0
-FILE server/cache.goose 185 119 1450 12 64 -1 0
+FILE server/cache.goose 217 145 1707 14 67 -1 1
 FILE server/cork.goose 206 180 1746 30 87 -1 0
 FILE server/edge_filter.goose 139 77 950 7 55 -1 0
 FILE server/h1_codec.goose 484 336 3455 64 69 -1 0
-FILE server/h1_codec_internal.goose 833 611 7059 105 73 -1 0
+FILE server/h1_codec_internal.goose 836 613 7083 105 73 -1 0
 FILE server/h1_serialize_internal.goose 566 390 4209 17 69 -1 0
 FILE server/h2_mux_frames_internal.goose 774 525 5898 31 68 -1 0
 FILE server/h2_mux_streams_internal.goose 975 617 7369 51 63 -1 0
@@ -306,13 +306,13 @@ FILE server/reactor.goose 643 380 5115 31 59 -1 0
 FILE server/reactor_accel_internal.goose 2272 1316 17912 107 58 -1 0
 FILE server/reactor_async_internal.goose 1314 852 11428 78 65 -1 0
 FILE server/reactor_conn_internal.goose 984 638 7752 13 65 -1 0
-FILE server/reactor_io_internal.goose 3008 1782 24181 27 59 -1 0
+FILE server/reactor_io_internal.goose 3030 1801 24364 27 59 -1 0
 FILE server/reply.goose 217 140 2013 23 65 -1 0
-FILE server/router.goose 625 398 4822 63 64 -1 0
+FILE server/router.goose 629 399 4843 63 63 -1 0
 FILE server/router_internal.goose 721 569 6290 39 79 -1 0
-FILE server/router_l0_internal.goose 387 246 2929 22 64 -1 0
-FILE server/server.goose 1916 1206 14727 88 63 -1 0
-FILE server/server_fast_l0_internal.goose 1023 652 7365 57 64 -1 0
+FILE server/router_l0_internal.goose 396 250 2993 22 63 -1 0
+FILE server/server.goose 1989 1262 15160 88 63 -1 0
+FILE server/server_fast_l0_internal.goose 1036 660 7461 60 64 -1 1
 FILE server/server_h1_internal.goose 880 509 6244 36 58 -1 0
 FILE server/server_transport_internal.goose 1597 1049 11779 35 66 -1 0
 FILE server/sni.goose 639 437 4907 31 68 -1 0

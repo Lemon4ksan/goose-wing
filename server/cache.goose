@@ -45,22 +45,36 @@ struct HttpRouteCache {
     is_valid:        bool        = false,
     is_updating:     bool        = false,
     entry_slots:     i32[..8]    = [],
+    slot_gens:       u64[..8]    = [],
     lru_head:        i32         = -1,
     lru_tail:        i32         = -1,
     owner_tag:       u64         = 0,
 }
 
-// Thread-local route cache backing pool and freelist; entries belong to `owner_tag`.
-var g_route_cache_entries: CacheEntry[>..] = [];
-var g_route_cache_free:    i32[>..<]       = [];
+// Thread-local route cache backing pool, generation table, and freelist; entries belong to `owner_tag`.
+var g_route_cache_entries:  CacheEntry[>..] = [];
+var g_route_cache_gens:     u64[>..]        = [];
+var g_route_cache_free:     i32[>..<]       = [];
+var g_next_route_cache_gen: u64             = 1;
+
+inline fn next_route_cache_gen() -> u64 {
+    let g = g_next_route_cache_gen;
+    g_next_route_cache_gen = if g == 0xFFFFFFFFFFFFFFFF { 1 } else { g + 1 };
+    return g;
+}
 
 inline fn route_cache_entry_gidx(c: const HttpRouteCache&, idx: i64) -> i64 {
     guard c.owner_tag != 0 && c.owner_tag == server_internal::current_pool_thread_tag() else {
         return -1;
     }
-    guard idx >= 0 && idx < c.entry_slots.len else { return -1; }
+    guard idx >= 0 && idx < c.entry_slots.len && idx < c.slot_gens.len else { return -1; }
     let g_idx = c.entry_slots[idx] as i64;
-    guard g_idx >= 0 && g_idx < g_route_cache_entries.len else { return -1; }
+    let want_gen = c.slot_gens[idx];
+    guard want_gen != 0 && g_idx >= 0 &&
+        g_idx < g_route_cache_entries.len && g_idx < g_route_cache_gens.len &&
+        g_route_cache_gens[g_idx] == want_gen else {
+        return -1;
+    }
     return g_idx;
 }
 
@@ -106,15 +120,37 @@ fn cache_lookup(
     return server_internal::classify_cache_age(c, c.created_ms, now_ms);
 }
 
-fn alloc_route_cache_entry_gidx() -> i64 {
+fn alloc_route_cache_entry_gidx() -> i64, u64 {
+    let gen = next_route_cache_gen();
     if g_route_cache_free.len > 0 {
         let popped = g_route_cache_free.pop() as i64;
-        if popped >= 0 && popped < g_route_cache_entries.len {
-            return popped;
+        if popped >= 0 && popped < g_route_cache_entries.len && popped < g_route_cache_gens.len {
+            g_route_cache_gens[popped] = gen;
+            return popped, gen;
         }
     }
     let g_idx = g_route_cache_entries.len;
     g_route_cache_entries.push(CacheEntry { prev_lru: -1, next_lru: -1, .. });
+    g_route_cache_gens.push(gen);
+    return g_idx, gen;
+}
+
+fn release_route_cache_slot(g_idx: i64) {
+    if g_idx >= 0 && g_idx < g_route_cache_gens.len { g_route_cache_gens[g_idx] = 0; }
+    g_route_cache_free.push(g_idx as i32);
+}
+
+fn push_new_cache_entry_slot(c: HttpRouteCache&) -> i64 {
+    let g_idx, gen = alloc_route_cache_entry_gidx();
+    guard c.entry_slots.try_push(g_idx as i32) else {
+        release_route_cache_slot(g_idx);
+        return -1;
+    }
+    guard c.slot_gens.try_push(gen) else {
+        c.entry_slots.resize(c.entry_slots.len - 1);
+        release_route_cache_slot(g_idx);
+        return -1;
+    }
     return g_idx;
 }
 
@@ -139,6 +175,7 @@ fn cache_store(
     let cur_tag = server_internal::current_pool_thread_tag();
     if c.owner_tag != cur_tag {
         c.entry_slots.clear();
+        c.slot_gens.clear();
         c.lru_head = -1;
         c.lru_tail = -1;
         c.owner_tag = cur_tag;
@@ -157,11 +194,7 @@ fn cache_store(
 
     let new_idx = c.entry_slots.len as i32;
     if c.entry_slots.len < c.entry_slots.cap {
-        let g_idx = alloc_route_cache_entry_gidx();
-        guard c.entry_slots.try_push(g_idx as i32) else {
-            g_route_cache_free.push(g_idx as i32);
-            return false;
-        }
+        let g_idx = push_new_cache_entry_slot(c);
         guard g_idx >= 0 && g_idx < g_route_cache_entries.len else { return false; }
         let entry .= g_route_cache_entries[g_idx];
         server_internal::populate_cache_entry(entry, now_ms, wire_data, handler_id, content_type, url_key, etag);
@@ -202,10 +235,14 @@ fn cache_invalidate(c: HttpRouteCache&) {
             entry.etag.clear();
             entry.url_key.clear();
             entry.wire.clear();
+            // Defense(RouteCacheDoubleFree): Clear generation before recycling so copied
+            // HttpRouteCache handles fail ownership validation instead of double-freeing.
+            if g_idx < g_route_cache_gens.len { g_route_cache_gens[g_idx] = 0; }
             g_route_cache_free.push(g_idx as i32);
         }
     }
     c.entry_slots.clear();
+    c.slot_gens.clear();
     c.lru_head = -1;
     c.lru_tail = -1;
     c.owner_tag = 0;

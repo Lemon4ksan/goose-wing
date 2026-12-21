@@ -1293,7 +1293,7 @@ static void h1_uring_on_recv_cqe(h1_loop_t *lp, int32_t slot, int32_t res, uint3
     ev->bid = bid;
     ev->has_buf = (uint16_t)(has_buf ? 1 : 0);
     ev->len = res;
-    if ((c->flags & H1_F_RECV_ARMED) == 0 && !lp->recv_multishot) {
+    if ((c->flags & H1_F_RECV_ARMED) == 0) {
         h1_uring_arm_recv(lp, slot);
     }
 }
@@ -1911,6 +1911,8 @@ int32_t wing_h1_loop_get_pending_rx(uint64_t handle, int32_t slot, h1_bytes_rw d
     return n;
 }
 
+#define H1_MAX_PENDING_TX_BYTES (16U * 1024U * 1024U)
+
 static int h1_append_tx_pending(h1_loop_t *lp, h1_conn_t *c, const uint8_t *src, uint32_t len) {
     if (len == 0) return 0;
     if (c->tx_off > 0 && c->tx_len > c->tx_off) {
@@ -1922,6 +1924,7 @@ static int h1_append_tx_pending(h1_loop_t *lp, h1_conn_t *c, const uint8_t *src,
         c->tx_off = 0;
         c->tx_len = 0;
     }
+    if (len > H1_MAX_PENDING_TX_BYTES || c->tx_len > H1_MAX_PENDING_TX_BYTES - len) return -1;
     uint32_t need = c->tx_len + len;
     if (need < c->tx_len) return -1;
     if (h1_reserve_buf(lp, &c->tx_buf, &c->tx_cap, need) != 0) return -1;

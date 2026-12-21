@@ -111,6 +111,17 @@ not edit manually.
   pending_close so Effect.Close fires on the next Flush/step. Drops directly if
   Client or if `out` cannot hold the full error reply without truncation.
 
+## FastHookJwtGate
+
+- [server/server_fast_l0_internal.goose:696](../../server/server_fast_l0_internal.goose#L696):
+  Fall back to the full pipeline when the route requires JWT auth.
+
+## FastReplyPrevalidate
+
+- [server/server_fast_l0_internal.goose:570](../../server/server_fast_l0_internal.goose#L570):
+  Validate fallible reply fields before emitting any bytes, because
+  wire_buf_rollback is a no-op for grow-only `u8[>..]` output buffers.
+
 ## FlowControl/Truncation
 
 - [spar/proxy.goose:493](../../spar/proxy.goose#L493):
@@ -119,7 +130,7 @@ not edit manually.
 
 ## HandlerFail500
 
-- [h1/fast.goose:1209](../../h1/fast.goose#L1209):
+- [h1/fast.goose:1252](../../h1/fast.goose#L1252):
   Non-overflow handler errors emit 500 + close instead of growing TX to 16 MB.
 
 ## Integer Shift Overflow / FIND-401
@@ -130,7 +141,7 @@ not edit manually.
 
 ## MemoSmuggle
 
-- [h1/fast.goose:164](../../h1/fast.goose#L164) (`H1FieldsMemo`):
+- [h1/fast.goose:167](../../h1/fast.goose#L167) (`H1FieldsMemo`):
   Never stores CL or TE blocks; matches exact bytes plus trailing CRLF; always
   re-parses the request line and re-checks HTTP/1.1 Host and max_head_bytes.
 
@@ -143,16 +154,22 @@ not edit manually.
 
 ## PartialBatch
 
-- [h1/fast.goose:1292](../../h1/fast.goose#L1292) (`fast_serve_batch`):
-  When `handled > 0` and the next response or error reply overflows `tx`,
-  flushes the already-serialized batch first so no response is lost or silently
-  dropped.
+- [h1/fast.goose:1375](../../h1/fast.goose#L1375) (`fast_serve_batch`):
+  When a reply overflows the remaining `tx` slice, `H1Reply.spill` captures the
+  full wire bytes into `ctx.pending_reply` so the handler executes once and is
+  never replayed across flushes or `tx_over` growth.
 
 ## RFC 7541 Section 5.2 EOS & Padding
 
 - [spar/hpack.goose:417](../../spar/hpack.goose#L417):
   Final state must accept EOS-prefix padding and last symbol must finish in the
   final byte (strictly <= 7 padding bits).
+
+## RouteCacheDoubleFree
+
+- [server/cache.goose:238](../../server/cache.goose#L238):
+  Clear generation before recycling so copied HttpRouteCache handles fail
+  ownership validation instead of double-freeing.
 
 ## Slowloris
 

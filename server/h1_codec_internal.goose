@@ -685,6 +685,9 @@ fn scan_h1_framing_probe(
         let pair = scan_h1_header_pair(rest[cursor..]);
         guard pair.ok && pair.name.len <= 256 && pair.val.len <= 4096 else { return H1FramingProbe { .. }; }
         let known_id = http::identify_known_header(pair.name);
+        if known_id == http::KnownHeaderId.Host && !validate_host_fast(pair.val) {
+            return H1FramingProbe { .. };
+        }
         guard http::track_known_header_presence(tracker, known_id, pair.val, hdr_idx) else {
             return H1FramingProbe { .. };
         }

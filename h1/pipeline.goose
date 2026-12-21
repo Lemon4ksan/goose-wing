@@ -152,6 +152,9 @@ inline fn write_parse_error_response<OutBuf>(status: ParseStatus, wire_out: OutB
         PayloadTooLarge => {
             set_text_view(err_res, 413, "Content Too Large");
         },
+        NotImplemented => {
+            set_text_view(err_res, 501, "Not Implemented");
+        },
         _ => {
             set_text_view(err_res, 400, "Bad Request");
         },

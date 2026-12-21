@@ -2,12 +2,12 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Minimal HTTP/1.1 Vulkan pipeline build configuration sidecar.
-// Zero goose-crypto, zero SIMD/page_ring/spsc shims: core_base, tcp, and lean event loop.
-c_sources_windows = ["shim/core_base.c", "shim/tcp.c", "shim/h1_loop_portable.c"];
-c_sources_linux = ["shim/core_base.c", "shim/tcp.c", "shim/h1_loop_linux.c"];
-c_sources_macos = ["shim/core_base.c", "shim/tcp.c", "shim/h1_loop_portable.c"];
+// Zero goose-crypto and zero SIMD shim: core_base, core/io shims, tcp, and lean event loop.
+c_sources_windows = ["shim/core_base.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c", "shim/tcp.c", "shim/h1_loop_portable.c"];
+c_sources_linux = ["shim/core_base.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c", "shim/tcp.c", "shim/h1_loop_linux.c"];
+c_sources_macos = ["shim/core_base.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c", "shim/tcp.c", "shim/h1_loop_portable.c"];
 c_libs_windows = ["ws2_32", "mswsock"];
 c_libs_linux = ["pthread"];
 c_flags_cc_windows = ["-mstackrealign"];
 c_flags_msvc = ["/std:c11"];
-exclude = ["auth", "bench", "cli", "client", "cookie", "core/compress", "dns", "docs", "examples", "fingerprint", "grpc", "http", "http2", "http3", "net", "proxy", "quic", "realtime", "rfc", "scratch", "scripts", "security", "server", "tests", "tls", "tools", "vendor", "wire"];
+exclude = ["auth", "bench", "cli", "client", "cookie", "core/compress", "core/crypto", "dns", "docs", "examples", "fingerprint", "grpc", "http", "http2", "http3", "net", "proxy", "quic", "realtime", "rfc", "scratch", "scripts", "security", "server", "tests", "tls", "tools", "vendor", "wire"];

@@ -105,7 +105,10 @@ fn env_backend() -> h1::LoopBackend {
 
 fn run_self_test() {
     h1::reset_loop_stop();
-    let lis_fd = h1::bind_loop_listener("127.0.0.1", 0, 64, false);
+    let avail_ok = h1::loop_backend_available(h1::LoopBackend.Portable);
+    let stop_before = h1::loop_stop_requested();
+    let _ = h1::loop_pin_cpu(-1);
+    var lis_fd = h1::bind_loop_listener("127.0.0.1", 0, 64, false);
     let port = if lis_fd >= 0 { h1::loop_listener_port(lis_fd) } else { 0 as u16 };
     guard lis_fd >= 0 && port > 0 else {
         print("h1_fast_server: ok=false");
@@ -154,14 +157,15 @@ fn run_self_test() {
     let r1, n1, s1 = h1::parse_response_view(rx[..], false);
     let r2, n2, s2 = h1::parse_response_view(rx[n1..], false);
     let r3, n3, s3 = h1::parse_response_view(rx[n1 + n2..], false);
-    let ok = sent &&
+    let ok = sent && avail_ok && !stop_before &&
         s1 == h1::ParseStatus.Complete && r1.status_code == 200 && r1.body == "Hello, World!" &&
         s2 == h1::ParseStatus.Complete && r2.status_code == 200 &&
         r2.body == "{\"message\":\"Hello, World!\"}" &&
         s3 == h1::ParseStatus.Complete && r3.status_code == 200 &&
         r3.body == "{\"id\":\"42\",\"region\":\"eu-\\\"c\\\"\\\\1\",\"engine\":\"goose-wing\"}" &&
         n1 + n2 + n3 == rx.len;
-    print("h1_fast_server: ok=", ok);
+    h1::close_loop_listener(lis_fd);
+    print("h1_fast_server: ok=", ok && lis_fd == -1);
 }
 
 fn run_serve_mode(port: u16) {

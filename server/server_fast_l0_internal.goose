@@ -567,6 +567,14 @@ inline fn try_append_fast_reply_wire<B>(
     now_sec:     i64,
     wire_out:    B&,
 ) -> bool {
+    // Defense(FastReplyPrevalidate): Validate fallible reply fields before emitting any bytes,
+    // because wire_buf_rollback is a no-op for grow-only `u8[>..]` output buffers.
+    if reply.content_type.len > 0 {
+        guard core::swar_find_ctl(reply.content_type) == reply.content_type.len &&
+            !reply.content_type.contains_byte(0x7F) else {
+            return false;
+        }
+    }
     let saved_len = wire_out.len;
     var committed = false;
     defer if !committed { wire_buf_rollback(wire_out, saved_len); };
@@ -582,9 +590,7 @@ inline fn try_append_fast_reply_wire<B>(
         return false;
     }
     if reply.content_type.len > 0 {
-        guard core::swar_find_ctl(reply.content_type) == reply.content_type.len &&
-            !reply.content_type.contains_byte(0x7F) &&
-            wire_buf_try_append(wire_out, "Content-Type: ") &&
+        guard wire_buf_try_append(wire_out, "Content-Type: ") &&
             wire_buf_try_append(wire_out, reply.content_type) &&
             wire_buf_try_append(wire_out, "\r\n") else { return false; }
     }
@@ -605,31 +611,35 @@ fn match_fast_req_route(
     method: const u8[:],
     path:   const u8[:],
     params: http::ZeroAllocParams&,
-) -> i32, bool {
+) -> i32, u64, bool {
     let m_id = find_router_method_tree_index(router, method);
     if m_id >= 0 && m_id < 8 && path.len <= 16 {
         let l0_slot = match_l0(path, m_id as u8, router.l0_table);
-        if l0_slot >= 0 && l0_slot < router.l0_table.handler_id.len {
-            return router.l0_table.handler_id[l0_slot as i64], true;
+        if l0_slot >= 0 && l0_slot < router.l0_table.handler_id.len &&
+            l0_slot < router.l0_table.pso_mask.len {
+            return router.l0_table.handler_id[l0_slot as i64], router.l0_table.pso_mask[l0_slot as i64], true;
         }
     }
     let mr = server::match_route(router, method, path, params);
-    var out_id: i32 = -1;
+    var out_id:  i32 = -1;
+    var out_pso: u64 = 0;
     var found = false;
     match mr {
         Found f => {
             out_id = f.handler_id;
+            out_pso = f.pso_mask;
             found = true;
         },
         _ => {},
     };
-    return out_id, found;
+    return out_id, out_pso, found;
 }
 
 enum FastTurnStatus {
     Fallback,
     Handled,
     ReplyError,
+    ReplyOverflow,
 }
 
 fn try_fast_server_req_turn<Stage, B>(
@@ -681,8 +691,14 @@ fn try_fast_server_req_turn<Stage, B>(
         now_sec:     now_sec,
         ..
     };
-    let handler_id, matched = match_fast_req_route(server.pipeline.router, method, path, view.params);
-    if matched { view.handler_id = handler_id; }
+    let handler_id, pso_mask, matched = match_fast_req_route(server.pipeline.router, method, path, view.params);
+    if matched {
+        // Defense(FastHookJwtGate): Fall back to the full pipeline when the route requires JWT auth.
+        guard (pso_mask & server::STAGE_INGRESS_AUTH_JWT) == 0 else {
+            return FastTurnStatus.Fallback;
+        }
+        view.handler_id = handler_id;
+    }
     var reply = server::ServerReply { close: hdr_close, .. };
     guard server::on_server_fast_request(stage, view, reply) else { return FastTurnStatus.Fallback; }
     if server.allow_shutdown_route && path == "/shutdown" && reply.status_code == rfc::STATUS_OK {
@@ -694,7 +710,7 @@ fn try_fast_server_req_turn<Stage, B>(
     server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
     out_consumed = total_end;
     guard try_append_fast_reply_wire(server, reply, method, wants_close, now_sec, wire_out) else {
-        let _ = try_serialize_empty_close_response(
+        let ok_err = try_serialize_empty_close_response(
             rfc::STATUS_INTERNAL_SERVER_ERROR,
             server.server_name[..],
             wire_out,
@@ -702,7 +718,7 @@ fn try_fast_server_req_turn<Stage, B>(
             resolve_server_header_policy(server),
         );
         out_close = true;
-        return FastTurnStatus.ReplyError;
+        return if ok_err { FastTurnStatus.ReplyError } else { FastTurnStatus.ReplyOverflow };
     }
     out_close = wants_close;
     return FastTurnStatus.Handled;
@@ -747,9 +763,9 @@ fn drain_fast_server_req_stream<Stage, B>(
         total_handled += 1;
         total_consumed += st;
         stream = stream[st..];
-        if close || status == FastTurnStatus.ReplyError {
+        if close || status == FastTurnStatus.ReplyError || status == FastTurnStatus.ReplyOverflow {
             conn_wants_close = true;
-            return stream, true;
+            return stream, status != FastTurnStatus.ReplyOverflow;
         }
     }
     return stream, true;
