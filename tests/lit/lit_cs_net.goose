@@ -12,6 +12,8 @@ import wing from "../..";
 namespace core = wing_core;
 namespace net = wing_net;
 namespace net_internal = wing_net_internal;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
 
 // CHECK: #734_OK
 fn test_734_uring_send_zc_terminal_cqe() {
@@ -60,6 +62,26 @@ fn test_735_rio_slot_reset_quarantines() {
     let gen5 = accel.slot_gen[5];
     net::reactor_reset_accel_slot(accel, 5);
     assert(!accel.slot_quarantined[5] && !accel.slot_accel[5] && accel.slot_gen[5] != gen5);
+
+    var srv = server::new_http_server("127.0.0.1", 8080);
+    var wk = server_internal::ReactorWorkerContext { .. };
+    var table = server::SoAConnTable { .. };
+    var leftover_pool = slice_pool<u8> {};
+    var slot_pool = server_internal::ReactorSlotPool { .. };
+    var total_served: i64 = 0;
+    wk.accel.mode = net::ReactorAccelMode.Rio;
+    wk.accel.slot_quarantined[2] = true;
+    wk.accel.quarantined_slots = 1;
+    wk.accel.slot_rx_inflight[2] = true;
+    wk.accel.slot_tx_inflight[2] = true;
+    wk.accel.slot_rio_tx_inflight[2] = 1;
+    let q_gen = wk.accel.slot_gen[2];
+    server_internal::reactor_handle_corrupt_rio_cq(
+        wk, srv, table, leftover_pool, slot_pool, total_served,
+    );
+    assert(!wk.accel.slot_quarantined[2] && wk.accel.quarantined_slots == 0);
+    assert(!wk.accel.slot_rx_inflight[2] && !wk.accel.slot_tx_inflight[2]);
+    assert(wk.accel.slot_rio_tx_inflight[2] == 0 && wk.accel.slot_gen[2] != q_gen);
     print("#735_OK");
 }
 
@@ -137,37 +159,96 @@ fn test_736_corrupt_rio_finalizes_slots() {
 
 // CHECK: #737_OK
 fn test_737_pool_skips_peek_on_synthetic_fds() {
-    let tun_fd = net::TUNNEL_FD_TAG | (1 << 16) | 3;
-    let virt_fd = net::VIRTUAL_FD_TAG | (1 << 16) | 2;
-
+    // 1. Live vs peer-closed tunnel wrapping Transport.Virtual (exact CodeRabbit scenario).
+    var ta, tb, ok_vp1 = net::open_virtual_pipe_pair();
+    assert(ok_vp1);
+    let tun_fd, ok_tun = net::alloc_tunnel_fd(ta);
+    assert(ok_tun);
     var c_tun = net::PooledConnection {
         transport:  net::Transport.Tcp { fd: tun_fd },
         idle_at_ns: 0,
         ..
     };
-    assert(net::is_connection_healthy(c_tun, 5000000000, true));
-    assert(!c_tun.closed);
+    assert(net::is_connection_healthy(c_tun, 5000000000, true) && !c_tun.closed);
+    tb.close();
+    assert(!net::is_connection_healthy(c_tun, 5000000000, true) && c_tun.closed);
 
+    // 2. Live vs unread-H1 vs RST vs closed virtual pipe fd.
+    let ps2, ok_p2 = net::alloc_virtual_pipe_slot();
+    assert(ok_p2);
+    let vp_a2 = net::virtual_pipe_to_fd(ps2, false);
     var c_virt = net::PooledConnection {
-        transport:  net::Transport.Tcp { fd: virt_fd },
+        transport:  net::Transport.Tcp { fd: vp_a2 },
         idle_at_ns: 0,
         ..
     };
-    assert(net::is_connection_healthy(c_virt, 5000000000, true));
-    assert(!c_virt.closed);
+    assert(net::is_connection_healthy(c_virt, 5000000000, true) && !c_virt.closed);
+    assert(net::virtual_pipe_send(ps2, true, "X") == 1);
+    assert(!net::is_connection_healthy(c_virt, 5000000000, true) && c_virt.closed);
+    net::virtual_pipe_close(ps2, true);
 
-    var c_tls_tun = net::PooledConnection {
-        transport: net::Transport.Tls {
-            fd:            tun_fd,
-            record_seq_rx: 0,
-            record_seq_tx: 0,
-            cipher_slot:   0,
-        },
+    let ps3, ok_p3 = net::alloc_virtual_pipe_slot();
+    assert(ok_p3);
+    let vp_a3 = net::virtual_pipe_to_fd(ps3, false);
+    var c_rst = net::PooledConnection {
+        transport:  net::Transport.Tcp { fd: vp_a3 },
         idle_at_ns: 0,
         ..
     };
-    assert(net::is_connection_healthy(c_tls_tun, 5000000000, true));
-    assert(!c_tls_tun.closed);
+    assert(net::virtual_pipe_inject_rst(ps3, true));
+    assert(!net::is_connection_healthy(c_rst, 5000000000, true) && c_rst.closed);
+    net::virtual_pipe_close(ps3, true);
+
+    // 3. Direct Transport.Virtual and PureTls-over-virtual tunnel fd.
+    var va, vb, ok_v4 = net::open_virtual_pipe_pair();
+    assert(ok_v4);
+    var c_dv = net::PooledConnection { transport: va, idle_at_ns: 0, .. };
+    assert(net::is_connection_healthy(c_dv, 5000000000, true) && !c_dv.closed);
+    vb.close();
+    assert(!net::is_connection_healthy(c_dv, 5000000000, true) && c_dv.closed);
+
+    let ps5, ok_p5 = net::alloc_virtual_pipe_slot();
+    assert(ok_p5);
+    let vp_a5 = net::virtual_pipe_to_fd(ps5, false);
+    var outer_tls = net::Transport.Tls {
+        fd: vp_a5, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 0,
+    };
+    let tls_tun_fd, ok_tt = net::alloc_tunnel_fd(outer_tls);
+    assert(ok_tt);
+    assert(net::is_tunnel_fd_healthy(tls_tun_fd, true));
+    // Outer TLS with unread bytes (e.g. NewSessionTicket) stays healthy until peer closes.
+    assert(net::virtual_pipe_send(ps5, true, "T") == 1);
+    assert(net::is_tunnel_fd_healthy(tls_tun_fd, true));
+    net::virtual_pipe_close(ps5, true);
+    let ps5_b_empty, ok_p5e = net::alloc_virtual_pipe_slot();
+    assert(ok_p5e);
+    let vp_a5e = net::virtual_pipe_to_fd(ps5_b_empty, false);
+    var outer_tls_e = net::Transport.Tls {
+        fd: vp_a5e, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 0,
+    };
+    let tls_tun_e, ok_tte = net::alloc_tunnel_fd(outer_tls_e);
+    assert(ok_tte);
+    net::virtual_pipe_close(ps5_b_empty, true);
+    assert(!net::is_tunnel_fd_healthy(tls_tun_e, true));
+    // Free test tunnel slots without invoking tls::transport_close on dummy cipher_slot 0.
+    let idx1, ok_d1 = net::decode_tunnel_slot_fd(tls_tun_fd);
+    if ok_d1 && idx1 >= 0 && idx1 < net::g_tunnel_slots.len {
+        net::g_tunnel_slots[idx1].in_use = false;
+    }
+    let idx2, ok_d2 = net::decode_tunnel_slot_fd(tls_tun_e);
+    if ok_d2 && idx2 >= 0 && idx2 < net::g_tunnel_slots.len {
+        net::g_tunnel_slots[idx2].in_use = false;
+    }
+    net::free_virtual_pipe_slot(ps5);
+    net::free_virtual_pipe_slot(ps5_b_empty);
+
+    // 4. Stale/unallocated tagged descriptors are rejected and closed.
+    let stale_tun = net::TUNNEL_FD_TAG | (99 << 16) | 30;
+    let stale_virt = net::VIRTUAL_FD_TAG | (99 << 16) | 30;
+    var c_st = net::PooledConnection { transport: net::Transport.Tcp { fd: stale_tun }, .. };
+    var c_sv = net::PooledConnection { transport: net::Transport.Tcp { fd: stale_virt }, .. };
+    assert(!net::is_connection_healthy(c_st, 5000000000, true) && c_st.closed);
+    assert(!net::is_connection_healthy(c_sv, 5000000000, true) && c_sv.closed);
     print("#737_OK");
 }
 
