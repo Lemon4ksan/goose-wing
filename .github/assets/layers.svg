@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 238" width="700" height="238" role="img" aria-label="goose-wing entrypoint layers">
 <title>goose-wing entrypoint layers</title>
+<rect x="0.5" y="0.5" width="699" height="237" rx="4" fill="#f6f8fa" stroke="#d0d7de"/>
 <text x="24" y="26" fill="#1f2328" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13.5" font-weight="700">goose-wing entrypoint layers</text>
 <rect x="24" y="44" width="652" height="44" rx="2" fill="#e6f4f1" stroke="#0f766e" stroke-width="1.5"/>
 <text x="350.0" y="62.0" text-anchor="middle" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">wing.goose</text>
