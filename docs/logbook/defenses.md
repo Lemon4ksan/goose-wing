@@ -710,7 +710,7 @@ not edit manually.
 
 ## synthetic-fd-os-peek
 
-- [net/pool.goose:348](../../net/pool.goose#L348):
+- [net/pool.goose:360](../../net/pool.goose#L360):
   Skip OS recv(MSG_PEEK) on virtual pipes and proxy-tunnel descriptors; validate
   transport health non-consumingly instead so closed peers are evicted while
   live tunnels avoid EBADF or handle collisions.
@@ -726,6 +726,12 @@ not edit manually.
   Reschedules interval timers or retires one-shot timers onto free_timer_head
   before invoking emit_host_event so callbacks cannot re-fire the same timer or
   observe an inconsistent active timer entry.
+
+## tls-control-record-idle
+
+- [net/pool.goose:328](../../net/pool.goose#L328):
+  Bytes below Transport.Tls/TlsBackend may be post-handshake control records
+  (e.g. NewSessionTicket), not unexpected HTTP/1.1 bytes.
 
 ## tls-ticket-isolation
 
