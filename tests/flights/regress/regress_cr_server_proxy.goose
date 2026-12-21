@@ -568,6 +568,19 @@ fn test_wing_opt_invariants(t: lit::T&) {
         sub.assert_true(ok_fb && h_fb == 1 && st.fallback_hits == 1, "fallback reached on_server_stage");
         sub.assert_true(core::contains(wire_out[..], "slow-fallback"), "fallback body emitted");
 
+        var tiny_out: u8[..16] = [];
+        let _, _, ok_ovf_i, cl_ovf_i, _ = server::handle_wire_pipelined_stream_inner(
+            srv, "127.0.0.1", req_wire, 1700000000000000000, tiny_out, st,
+        );
+        sub.assert_true(!ok_ovf_i && cl_ovf_i && tiny_out.len == 0, "inner fast reply overflow fails closed");
+        var ovf_req = http::new_request("GET", "");
+        var ovf_res = http::Response { .. };
+        let _, _, ok_ovf_r, cl_ovf_r, _ = server::handle_wire_pipelined_stream_reused(
+            srv, "127.0.0.1", req_wire, 1700000000000000000, ovf_req, ovf_res, tiny_out, st,
+        );
+        sub.assert_true(!ok_ovf_r && cl_ovf_r && tiny_out.len == 0, "reused fast reply overflow fails closed");
+        assert(!ok_ovf_i && cl_ovf_i && !ok_ovf_r && cl_ovf_r && tiny_out.len == 0);
+
         srv.pipeline.enable_rate_limiter = true;
         wire_out.clear();
         let prev_fast = st.fast_hits;

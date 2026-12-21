@@ -770,10 +770,13 @@ fn handle_wire_pipelined_stream_reused<Stage, B>(
         server_internal::try_fast_server_req_enabled(server, stage) {
         let eff_hdr_hint = if total_consumed == 0 { first_hdr_end } else { -1 };
         let dyn_off = min(max(total_consumed, 0), raw_in.len);
-        let _, fast_dyn_done = server_internal::drain_fast_server_req_stream(
+        let _, fast_dyn_done, fast_dyn_ovf = server_internal::drain_fast_server_req_stream(
             server, raw_in[dyn_off..], now_ns, wire_out, stage,
             total_handled, total_consumed, conn_wants_close, eff_hdr_hint,
         );
+        if fast_dyn_ovf {
+            return total_handled, total_consumed, false, true, ws_handoff;
+        }
         if fast_dyn_done {
             return total_handled, total_consumed, true, conn_wants_close, ws_handoff;
         }
@@ -824,10 +827,13 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
         server_internal::try_fast_server_req_enabled(server, stage) {
         let eff_hdr_hint = if total_consumed == 0 { first_hdr_end } else { -1 };
         let dyn_off = min(max(total_consumed, 0), raw_in.len);
-        let _, fast_dyn_done = server_internal::drain_fast_server_req_stream(
+        let _, fast_dyn_done, fast_dyn_ovf = server_internal::drain_fast_server_req_stream(
             server, raw_in[dyn_off..], now_ns, wire_out, stage,
             total_handled, total_consumed, conn_wants_close, eff_hdr_hint,
         );
+        if fast_dyn_ovf {
+            return total_handled, total_consumed, false, true, ws_handoff;
+        }
         if fast_dyn_done {
             return total_handled, total_consumed, true, conn_wants_close, ws_handoff;
         }

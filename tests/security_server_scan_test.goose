@@ -1477,7 +1477,29 @@ fn test_pr46_fast_drain_deadline_and_ws_upgrade_rebase(t: lit::T&) {
         );
         sub.assert_true(table2.is_ws[0], "pipelined WS upgrade promoted after drained GET");
         sub.assert_eq(table2.fds[0], fd2, "WS slot stays open after pipelined PING frame");
-        sub.assert_eq(chunk2.len, 0, "rebased chunk consumed GET, WS upgrade, and PING frame");
+        sub.assert_eq(table2.leftover_lens[0], 0, "no HTTP or WS frame bytes left in leftovers");
+        var ws_rx:   u8[..4096] = [];
+        var ws_part: u8[..1024] = [];
+        let pong_frame: u8[2] = [0x8A, 0x00];
+        var pong_cnt: i64 = 0;
+        var has_200 = false;
+        var has_101 = false;
+        for _ in 4 {
+            ws_part.clear();
+            let ws_n = net::tcp_recv(cli2, ws_part, 1024, 200);
+            if ws_n <= 0 { break; }
+            guard ws_rx.try_append(ws_part[..ws_n]) else { break; }
+            pong_cnt = count_occurrences(ws_rx[..], pong_frame[..]);
+            has_200 = core::contains(ws_rx[..], "HTTP/1.1 200 OK");
+            has_101 = core::contains(ws_rx[..], "HTTP/1.1 101");
+            if has_200 && has_101 && pong_cnt >= 1 { break; }
+        }
+        sub.assert_true(has_200 && has_101 && pong_cnt == 1, "received 200, 101, and exactly one PONG");
+        assert(
+            table.phase_deadlines_ms[0] == now_ms + 5000 &&
+            table2.is_ws[0] && table2.fds[0] == fd2 && table2.leftover_lens[0] == 0 &&
+            has_200 && has_101 && pong_cnt == 1,
+        );
     };
 }
 

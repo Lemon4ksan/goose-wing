@@ -7815,8 +7815,8 @@ server/server.goose 662 wirewing_wire::handle_connection_wire 1.00 0 0.00
 server/server.goose 673 wirewing_wire::reset_server_request_fast 1.00 0 0.00
 server/server.goose 690 wirewing_wire::reset_server_request 1.00 0 0.00
 server/server.goose 695 wirewing_wire::prepare_turn_request_and_response 9.00 0 0.00
-server/server.goose 738 wirewing_wire::handle_wire_pipelined_stream_reused 121.00 0 0.00
-server/server.goose 795 wirewing_wire::handle_wire_pipelined_stream_inner 121.00 0 0.00
+server/server.goose 738 wirewing_wire::handle_wire_pipelined_stream_reused 169.00 0 0.00
+server/server.goose 798 wirewing_wire::handle_wire_pipelined_stream_inner 169.00 0 0.00
 server/server.goose 851 wirewing_wire::handle_connection_wire_pipelined_stream 16.00 0 0.00
 server/server.goose 892 wirewing_wire::handle_connection_wire_pipelined_stream 1.00 0 0.00
 server/server.goose 904 wirewing_wire::handle_connection_wire_pipelined 1.00 0 0.00

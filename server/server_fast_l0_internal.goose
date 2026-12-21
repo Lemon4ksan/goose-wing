@@ -738,37 +738,38 @@ fn drain_fast_server_req_stream<Stage, B>(
     total_consumed:   i64&,
     conn_wants_close: bool&,
     first_hdr_end:    i64 = -1,
-) -> const u8[:], bool {
+) -> const u8[:], bool, bool {
     var stream = stream_in;
     var hint_hdr = first_hdr_end;
     let now_sec = nanos_to_http_date_sec(now_ns);
     while stream.len > 0 {
-        guard wire_buf_pipeline_can_continue(wire_out, total_handled) else { return stream, true; }
+        guard wire_buf_pipeline_can_continue(wire_out, total_handled) else { return stream, true, false; }
         var crlf_skip: i64 = 0;
         stream = strip_pipelined_crlf(stream, crlf_skip);
         total_consumed += crlf_skip;
         if crlf_skip > 0 { hint_hdr = -1; }
-        if stream.len == 0 { return stream, true; }
+        if stream.len == 0 { return stream, true, false; }
         let hdr_end = if hint_hdr >= 0 { hint_hdr } else { core::fast_find_crlfcrlf(stream) };
         hint_hdr = -1;
-        if hdr_end < 0 { return stream, is_incomplete_l0_prefix(server, stream); }
+        if hdr_end < 0 { return stream, is_incomplete_l0_prefix(server, stream), false; }
         var step: i64 = 0;
         var close = false;
         let status = try_fast_server_req_turn(server, stream, hdr_end, now_sec, wire_out, stage, step, close);
         guard status != FastTurnStatus.Fallback else {
-            return stream, false;
+            return stream, false, false;
         }
         let st = step;
-        guard st > 0 && st <= stream.len else { return stream, true; }
+        guard st > 0 && st <= stream.len else { return stream, true, false; }
         total_handled += 1;
         total_consumed += st;
         stream = stream[st..];
         if close || status == FastTurnStatus.ReplyError || status == FastTurnStatus.ReplyOverflow {
             conn_wants_close = true;
-            return stream, status != FastTurnStatus.ReplyOverflow;
+            let ovf = status == FastTurnStatus.ReplyOverflow;
+            return stream, !ovf, ovf;
         }
     }
-    return stream, true;
+    return stream, true, false;
 }
 
 fn drain_fast_l0_static_stream<B>(
