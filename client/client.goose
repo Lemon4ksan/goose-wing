@@ -305,7 +305,7 @@ type Session = Client;
 
 // ---- 2. Client & Session Factories -----------------------------------------
 
-var g_next_client_session_tag: u64 = 1;
+var g_next_client_session_tag = 1 as u64;
 var g_dropped_mock_route = MockExchange { .. };
 
 inline fn alloc_client_session_tag() -> u64 {
