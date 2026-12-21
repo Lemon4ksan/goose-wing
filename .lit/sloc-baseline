@@ -1,6 +1,7 @@
 # goose-sloc baseline v1 bce_measured=0
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 TOTAL 465 235065 163654 1976556 18146 -1 0
 =======
 TOTAL 465 236132 164413 1985369 18191 -1 1
@@ -8,6 +9,9 @@ TOTAL 465 236132 164413 1985369 18191 -1 1
 =======
 TOTAL 465 236131 164412 1985364 18191 -1 1
 >>>>>>> e2b47ee0 (fix(server): materialize all tier limiters after cross-thread copy)
+=======
+TOTAL 465 236139 164416 1985411 18191 -1 1
+>>>>>>> ae66dfa9 (fix(server): honor server.server_name on L0 static fast path)
 DIR . 8 505 510 2687 48 0
 DIR auth 24 8259 6511 68209 779 0
 DIR cli 6 2974 2319 23879 124 0
@@ -29,6 +33,7 @@ DIR rfc 11 2576 1533 25583 426 0
 DIR security 14 5615 4161 46001 466 0
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 DIR server 37 26044 16693 204284 1291 0
 =======
 DIR server 37 27126 17456 213149 1334 1
@@ -36,6 +41,9 @@ DIR server 37 27126 17456 213149 1334 1
 =======
 DIR server 37 27125 17455 213144 1334 1
 >>>>>>> e2b47ee0 (fix(server): materialize all tier limiters after cross-thread copy)
+=======
+DIR server 37 27133 17459 213191 1334 1
+>>>>>>> ae66dfa9 (fix(server): honor server.server_name on L0 static fast path)
 DIR tls 51 27463 20749 226836 2058 0
 DIR wire 11 4084 2751 30758 523 0
 FILE core.goose 13 13 61 3 100 -1 0
@@ -349,7 +357,7 @@ FILE server/server_fast_l0_internal.goose 694 418 4676 41 60 -1 0
 FILE server/server_h1_internal.goose 890 516 6343 36 58 -1 0
 =======
 FILE server/server.goose 1916 1206 14727 88 63 -1 0
-FILE server/server_fast_l0_internal.goose 1015 648 7318 57 64 -1 0
+FILE server/server_fast_l0_internal.goose 1023 652 7365 57 64 -1 0
 FILE server/server_h1_internal.goose 880 509 6244 36 58 -1 0
 >>>>>>> 569da58c (fix(server): address verifier findings on lazy pools, ServerReply, and H1 probe)
 FILE server/server_transport_internal.goose 1597 1049 11779 35 66 -1 0
@@ -530,6 +538,7 @@ FILE net/driver/types.goose 88 39 477 14 44 -1 0
 FILE net/driver/uring.goose 424 310 3272 53 73 -1 0
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 SCOPE L0_Plaintext_GET bench 45624 31522 14762 3 673501488
 SCOPE L0_Plaintext_GET_Memoized bench 42821 29871 10917 3 467476857
 SCOPE L0_Plaintext_GET::http1.framing stage 22539 17000 1234 1 27813126
@@ -595,18 +604,22 @@ SCOPE L0_Plaintext_GET_Memoized bench 54208 38194 10917 2 591788736
 SCOPE L0_Plaintext_GET bench 56783 39726 14762 3 838230646
 SCOPE L0_Plaintext_GET_Memoized bench 54207 38193 10917 2 591777819
 >>>>>>> e2b47ee0 (fix(server): materialize all tier limiters after cross-thread copy)
+=======
+SCOPE L0_Plaintext_GET bench 56791 39730 14762 3 838348742
+SCOPE L0_Plaintext_GET_Memoized bench 54215 38197 10917 2 591865155
+>>>>>>> ae66dfa9 (fix(server): honor server.server_name on L0 static fast path)
 SCOPE L0_Plaintext_GET::http1.framing stage 27082 20738 1234 0 33419188
-SCOPE L0_Plaintext_GET::http1.l0_turn stage 50123 35442 8081 2 405043963
-SCOPE Dynamic_Route_JSON_Serialize bench 51955 36977 153700 30 7985483500
+SCOPE L0_Plaintext_GET::http1.l0_turn stage 50131 35446 8081 2 405108611
+SCOPE Dynamic_Route_JSON_Serialize bench 51963 36981 153700 30 7986713100
 SCOPE Dynamic_Route_JSON_Serialize::http1.req_line stage 1039 808 851 8 884189
 SCOPE Dynamic_Route_JSON_Serialize::http1.headers stage 5929 4229 24838 42 147264502
 SCOPE Dynamic_Route_JSON_Serialize::http1.host_val stage 833 611 969 12 807177
-SCOPE Full_Pipeline_Auth_Cache_Hit bench 55738 39603 181115 32 10094987870
-SCOPE Full_Pipeline_Auth_Cache_Miss bench 55738 39603 183168 33 10209417984
-SCOPE Full_Pipeline_Gzip_Compress bench 60974 42602 160473 26 9784680702
+SCOPE Full_Pipeline_Auth_Cache_Hit bench 55746 39607 181115 32 10096436790
+SCOPE Full_Pipeline_Auth_Cache_Miss bench 55746 39607 183168 33 10210883328
+SCOPE Full_Pipeline_Gzip_Compress bench 60982 42606 160473 26 9785964486
 SCOPE Full_Pipeline_Gzip_Compress::stage.compress stage 11443 7535 7961 7 91097723
-SCOPE HTTP1_Pipelined_16x bench 54207 38193 185169 34 10037455983
-SCOPE HTTP1_Pipelined_16x_Memoized bench 54207 38193 19365 4 1049718555
+SCOPE HTTP1_Pipelined_16x bench 54215 38197 185169 34 10038937335
+SCOPE HTTP1_Pipelined_16x_Memoized bench 54215 38197 19365 4 1049873475
 SCOPE Deflate_L1_4K bench 2752 1643 21295 77 58603840
 SCOPE Deflate_L6_4K bench 2752 1643 145042 527 399155584
 SCOPE Inflate_4K bench 2752 1643 97536 354 268419072

@@ -72,6 +72,9 @@ inline fn can_try_fast_l0_static<Stage>(server: const server::HttpServer&, stage
     guard server::allows_fast_l0_static(stage) && !server.omit_server_header && !server.omit_date_header else {
         return false;
     }
+    guard server.server_name[..] == "goose-wing/1.0" || server.server_name[..] == "goose-wing" else {
+        return false;
+    }
     guard server.pipeline.router.l0_table.count > 0 && server.pipeline.router.static_payloads.len > 0 else {
         return false;
     }
@@ -236,11 +239,16 @@ inline fn try_append_fast_l0_static_response<B>(
     wire_out:    B&,
 ) -> bool {
     refresh_http_server_date(server, now_sec);
+    let prefix = if server.server_name[..] == "goose-wing/1.0" {
+        server.cached_date.fast_prefix_v1[..]
+    } else {
+        server.cached_date.fast_prefix[..]
+    };
     let body_slice = if wants_close { sp.payload_close[..] } else { sp.payload_keep[..] };
-    let need = core::add_sat_i64(server.cached_date.fast_prefix.len, body_slice.len);
+    let need = core::add_sat_i64(prefix.len, body_slice.len);
     guard wire_buf_avail(wire_out) >= need else { return false; }
     let saved_len = wire_out.len;
-    if wire_buf_try_append(wire_out, server.cached_date.fast_prefix[..])
+    if wire_buf_try_append(wire_out, prefix)
         && wire_buf_try_append(wire_out, body_slice) {
         return true;
     }

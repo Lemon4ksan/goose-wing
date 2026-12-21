@@ -557,6 +557,39 @@ fn test_wing_opt_invariants(t: lit::T&) {
         let ws_comp .= server::shared_ws_compressor(srv);
         sub.assert_true(ws_comp.reset_window && ws_comp.compress_buf.len == 0, "lazy ws compressor initialized");
     };
+
+    t.run("L0 static routes honor server.server_name") { sub =>
+        var srv = server::new_http_server("127.0.0.1", 8080);
+        srv.pipeline.enable_rate_limiter = false;
+        srv.pipeline.enable_csrf_guard = false;
+        srv.pipeline.enable_cors = false;
+        server::add_static_get_route(srv, "/plaintext", "text/plain", "Hello, World!", 1001);
+        var noop = wire::NoOpStage {};
+        var wire_out: u8[>..] = [];
+        let req_wire = "GET /plaintext HTTP/1.1\r\nHost: example.com\r\n\r\n";
+
+        let _, _, ok_v1, _, _ = server::handle_wire_pipelined_stream_inner(
+            srv, "127.0.0.1", req_wire, 1700000000000000000, wire_out, noop,
+        );
+        sub.assert_true(ok_v1, "default v1.0 L0 static handled");
+        sub.assert_true(core::contains(wire_out[..], "Server: goose-wing/1.0\r\n"), "emits goose-wing/1.0");
+
+        let _ = srv.server_name.try_set("goose-wing");
+        wire_out.clear();
+        let _, _, ok_base, _, _ = server::handle_wire_pipelined_stream_inner(
+            srv, "127.0.0.1", req_wire, 1700000000000000000, wire_out, noop,
+        );
+        sub.assert_true(ok_base, "base goose-wing L0 static handled");
+        sub.assert_true(core::contains(wire_out[..], "Server: goose-wing\r\n"), "emits goose-wing");
+
+        let _ = srv.server_name.try_set("custom-edge/2.0");
+        wire_out.clear();
+        let _, _, ok_custom, _, _ = server::handle_wire_pipelined_stream_inner(
+            srv, "127.0.0.1", req_wire, 1700000000000000000, wire_out, noop,
+        );
+        sub.assert_true(ok_custom, "custom server_name L0 static fallback handled");
+        sub.assert_true(core::contains(wire_out[..], "Server: custom-edge/2.0\r\n"), "emits custom server_name");
+    };
 }
 
 fn run() -> i32 {
