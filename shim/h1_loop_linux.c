@@ -1023,6 +1023,7 @@ static int32_t h1_uring_recv_spare(const h1_loop_t *lp) {
 }
 
 static void h1_uring_drain_rearms(h1_loop_t *lp) {
+    if (__builtin_expect(lp->rearm_head == lp->rearm_tail, 1)) return;
     int32_t todo = (lp->rearm_tail - lp->rearm_head) & (lp->rearm_cap - 1);
     while (todo-- > 0 && lp->rearm_head != lp->rearm_tail) {
         if (lp->recvs_queued >= h1_uring_recv_spare(lp)) {
@@ -1755,23 +1756,24 @@ int32_t wing_h1_loop_poll(uint64_t handle, h1_i32_rw out_slots, int32_t timeout_
     lp->ready_count = 0;
     lp->ready_cur = -1;
     lp->enobufs_seen = 0;
-    h1_uring_drain_rearms(lp);
     h1_uring_drain_cqes(lp, max_ev);
-    for (int pass = 0; pass < 4 && lp->ready_count == 0 && !lp->enobufs_seen && lp->rearm_head != lp->rearm_tail;
-         pass++) {
-        int32_t prev_recvs = lp->recvs_queued;
-        h1_uring_drain_rearms(lp);
-        if (lp->recvs_queued == prev_recvs && lp->sq_pending_tail == __atomic_load_n(lp->sq_head, __ATOMIC_RELAXED)) {
-            break;
-        }
-        h1_uring_flush_sq(lp, 0U, -1);
-        h1_uring_drain_cqes(lp, max_ev);
-    }
     if (lp->ready_count == 0) {
-        h1_uring_flush_sq(lp, 1U, (int64_t)timeout_ms);
-        h1_uring_drain_cqes(lp, max_ev);
-        if (__builtin_expect(lp->cancel_pending_count > 0, 0)) {
-            h1_uring_retry_cancels(lp);
+        h1_uring_drain_rearms(lp);
+        for (int pass = 0; pass < 4 && lp->ready_count == 0 && !lp->enobufs_seen && lp->rearm_head != lp->rearm_tail;
+             pass++) {
+            h1_uring_flush_sq(lp, 0U, -1);
+            h1_uring_drain_cqes(lp, max_ev);
+            if (lp->ready_count > 0 || lp->enobufs_seen) break;
+            int32_t prev_recvs = lp->recvs_queued;
+            h1_uring_drain_rearms(lp);
+            if (lp->recvs_queued == prev_recvs) break;
+        }
+        if (lp->ready_count == 0) {
+            h1_uring_flush_sq(lp, 1U, (int64_t)timeout_ms);
+            h1_uring_drain_cqes(lp, max_ev);
+            if (__builtin_expect(lp->cancel_pending_count > 0, 0)) {
+                h1_uring_retry_cancels(lp);
+            }
         }
     }
     h1_update_clock(lp);
