@@ -112,16 +112,17 @@ fn test_pump_response_body_compound_te() {
     for _ in 2000 {
         pad_val.push('a');
     }
-    for _ in 4 {
-        assert(http::append_header_spill(resp_full.headers, arena_full, "X-Pad", pad_val[..]));
+    for _ in 127 {
+        assert(http::append_header_spill(resp_full.headers, arena_full, "x", "1"));
     }
+    assert(resp_full.headers.entries.len == 128);
     for _ in 32 {
         assert(http::append_header_spill(resp_full.headers, arena_full, "X-Pad", pad_val[..]));
     }
     let rem_raw = http::MAX_OVERFLOW_RAW_BYTES - arena_full.spill_raw.len;
     assert(rem_raw > 5 && rem_raw - 5 <= pad_val.len);
     assert(http::append_header_spill(resp_full.headers, arena_full, "X-End", pad_val[..(rem_raw - 5)]));
-    assert(arena_full.spill_raw.len == http::MAX_OVERFLOW_RAW_BYTES);
+    assert(arena_full.spill_entries.len == 33 && arena_full.spill_raw.len == http::MAX_OVERFLOW_RAW_BYTES);
     let ok_full, ka_full = wing::pump_response_body_spill(
         conn, req, resp_full, "4\r\nWiki\r\n0\r\n\r\n", 100, 0, arena_full,
     );
