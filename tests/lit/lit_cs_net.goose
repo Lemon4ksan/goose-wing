@@ -230,7 +230,12 @@ fn test_739_rio_drain_or_wait_locked_paths() {
     defer { net_internal::g_rio_hs = saved; };
 
     net_internal::g_rio_hs = net_internal::RioHsCtx { .. };
-    let cq: u64 = 99999;
+    let has_rio = net_internal::detect_target_platform() == net_internal::TargetPlatform.Windows &&
+        net_internal::native_rio_available() == 1;
+    let cq: u64 = if has_rio { net_internal::native_rio_create_cq(16) } else { 99999 };
+    assert(cq != 0);
+    defer if has_rio { net_internal::native_rio_close_cq(cq); };
+
     let item = net_internal::RioDeferredItem {
         cq_id: cq,
         res:   net_internal::RioResult { socket_context: 77, request_context: 1, .. },
@@ -245,8 +250,11 @@ fn test_739_rio_drain_or_wait_locked_paths() {
     net_internal::g_rio_hs.quarantined_rx_cq = cq;
     net_internal::g_rio_hs.quarantined_sock_ctx = 77;
     assert(net_internal::g_rio_hs.def_rx.try_push(item));
+    // Retired item leaves out empty so rio_drain_or_wait_completions falls through to dequeue.
     let n2 = net_internal::rio_drain_or_wait_completions(cq, out, 0);
-    assert(n2 == 0 && !net_internal::g_rio_hs.rx_inflight && !net_internal::g_rio_hs.slab_quarantined);
+    assert(n2 == 0 && out.len == 0 && net_internal::g_rio_hs.def_rx.len == 0);
+    assert(!net_internal::g_rio_hs.rx_inflight && !net_internal::g_rio_hs.slab_quarantined);
+    assert(!net_internal::g_rio_hs.corrupt);
     assert(net_internal::rio_drain_or_wait_completions(0, out, 0) == 0);
     print("#739_OK");
 }
