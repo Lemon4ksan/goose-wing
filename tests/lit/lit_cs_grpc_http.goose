@@ -189,6 +189,10 @@ fn test_cs730_mux_slot_release_after_end_stream_sent() {
         };
         assert(grpc_internal::handle_mux_data_frame(mux, d, tx_a, d_hdr, "abcd"));
         assert(grpc_internal::mux_slot_rx_len(mux, idx) == 0);
+        let s_idx, found_s = http2::find_stream_idx(mux.conn, sid);
+        assert(found_s && s_idx >= 0 && s_idx < mux.conn.streams.len);
+        let def_win = rfc::H2_DEFAULT_WINDOW_SIZE as i64;
+        assert(mux.conn.streams[s_idx].recv_window == def_win);
         if (i & 1) == 0 {
             let e_hdr = http2::FrameHeader {
                 length:     0,
@@ -273,6 +277,32 @@ fn test_cs732_streaming_multipart_closing_boundary() {
     assert(http::next_multipart_stream_event(sp3, cur_part, cur_chunk) == http::MultipartStreamEvent.PartEnd);
     assert(http::next_multipart_stream_event(sp3, cur_part, cur_chunk) == http::MultipartStreamEvent.Error);
     assert(sp3.last_error == http::MultipartError.ExceededMaxPayload);
+
+    // (e) Explicit EOF completes bare "--b--" (RFC 2046 Section 5.1.1) and rejects dangling "\r".
+    var sp4, err4 = http::init_multipart_stream_parser("b");
+    assert(err4 == http::MultipartError.None);
+    assert(http::feed_multipart_stream(
+        sp4, "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhi\r\n--b--",
+    ) == http::MultipartError.None);
+    assert(http::next_multipart_stream_event(sp4, cur_part, cur_chunk) == http::MultipartStreamEvent.PartHeader);
+    assert(http::next_multipart_stream_event(sp4, cur_part, cur_chunk) == http::MultipartStreamEvent.PartData);
+    assert(http::next_multipart_stream_event(sp4, cur_part, cur_chunk) == http::MultipartStreamEvent.PartEnd);
+    assert(http::next_multipart_stream_event(sp4, cur_part, cur_chunk) == http::MultipartStreamEvent.NeedMore);
+    assert(http::finish_multipart_stream(sp4) == http::MultipartError.None);
+    assert(http::next_multipart_stream_event(sp4, cur_part, cur_chunk) == http::MultipartStreamEvent.Complete);
+    assert(http::feed_multipart_stream(sp4, "x") == http::MultipartError.PrematureEOF);
+
+    var sp5, err5 = http::init_multipart_stream_parser("b");
+    assert(err5 == http::MultipartError.None);
+    assert(http::feed_multipart_stream(
+        sp5, "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhi\r\n--b--\r",
+    ) == http::MultipartError.None);
+    assert(http::next_multipart_stream_event(sp5, cur_part, cur_chunk) == http::MultipartStreamEvent.PartHeader);
+    assert(http::next_multipart_stream_event(sp5, cur_part, cur_chunk) == http::MultipartStreamEvent.PartData);
+    assert(http::next_multipart_stream_event(sp5, cur_part, cur_chunk) == http::MultipartStreamEvent.PartEnd);
+    assert(http::finish_multipart_stream(sp5) == http::MultipartError.None);
+    assert(http::next_multipart_stream_event(sp5, cur_part, cur_chunk) == http::MultipartStreamEvent.Error);
+    assert(sp5.last_error == http::MultipartError.PrematureEOF);
 
     print("CS732_MULTIPART_CLOSE: OK");
 }

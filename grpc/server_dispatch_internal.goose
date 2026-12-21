@@ -1571,10 +1571,12 @@ fn handle_mux_data_frame(
     let slot .= mux.slots[slot_idx];
     if slot.end_stream_sent {
         // Defense(grpc-mux-slot-drain): Response already ended before client END_STREAM; drop
-        // post-response DATA, refund conn WU, and release the slot when END_STREAM arrives.
+        // post-response DATA, refund conn and stream WU, and release the slot on END_STREAM.
         mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);
         if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {
             release_mux_slot(mux, slot_idx);
+        } else {
+            slot.pending_wu = core::add_sat_u32(slot.pending_wu, hdr.length);
         }
         return flush_mux_window_updates(mux, trans);
     }
