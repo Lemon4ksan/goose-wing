@@ -193,6 +193,15 @@ not edit manually.
   > 0 on ACCEPT), and calls finalize_closing_host_slot so the slot is recycled
   only once all 7 inflight flags clear.
 
+## conn-retire-on-recv-err
+
+- [grpc/client.goose:924](../../grpc/client.goose#L924):
+  Any receive failure (EOF, socket error, CONTINUATION or framing error,
+  control/window-update failure, or HPACK desync) can leave the connection
+  closed, desynchronized, or with await_cont set on the shared hpack_idx slot.
+  Setting recv_closed = true would otherwise let close_client_stream release a
+  half-closed stream.
+
 ## continuation-flood
 
 - [client/session/h1_h2_internal.goose:1277](../../client/session/h1_h2_internal.goose#L1277) (`process_h2_continuation_frame`):
@@ -299,13 +308,6 @@ not edit manually.
   error. Duplicate cookie fields join via join_existing_cookie_impl, which
   propagates HEADER_FLAG_SENSITIVE and wipes cookie_buf via secure_zeroize_slice
   (unindexed literal decoding also wipes val_buf).
-
-## hpack-desync
-
-- [grpc/client.goose:943](../../grpc/client.goose#L943):
-  decode_hpack_to_map aborts mid-block on errors such as
-  H2_ERR_ENHANCE_YOUR_CALM without rolling back dec_dt, so retire the
-  connection.
 
 ## hpack-int-overflow
 
