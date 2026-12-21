@@ -1428,6 +1428,7 @@ fn finish_mux_header_block(
 
     var pseudo = http2::PseudoHeaders { .. };
     if kind == MuxHeaderKind.Trailers {
+        pseudo.is_trailer = true;
         let d_err = wire::decode_hpack_to_map(
             mux.hpack_dec, frag, pseudo, slot.req_trailers, mux.conn.max_header_list_size, true,
         );

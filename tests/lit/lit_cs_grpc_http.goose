@@ -203,6 +203,8 @@ fn test_cs730_mux_slot_release_after_end_stream_sent() {
             ));
         }
         assert(grpc_internal::find_mux_slot(mux, sid) < 0);
+        var sink: u8[1024] = [0; 1024];
+        let _ = tx_b.recv_slice(sink[..], 0);
     }
     print("CS730_MUX_RELEASE: OK");
 }
