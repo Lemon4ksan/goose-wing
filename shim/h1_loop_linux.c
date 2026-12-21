@@ -195,6 +195,10 @@ _Static_assert(sizeof(h1_i32_rw) == sizeof(void *) + sizeof(int64_t), "h1_i32_rw
 #define H1_F_REARM_QUEUED (1U << 6)
 #define H1_F_CANCEL_SENT (1U << 7)
 
+#define H1_EF_CANCEL_PENDING (1U << 0)
+#define H1_EF_NO_EPOLLIN (1U << 1)
+#define H1_EF_EOF_PENDING (1U << 2)
+
 #define H1_OP_ACCEPT 1U
 #define H1_OP_RECV 2U
 #define H1_OP_SEND 3U
@@ -217,7 +221,7 @@ typedef struct {
     uint32_t tx_cap;
     uint16_t tx_slot;
     uint8_t flags;
-    uint8_t _pad;
+    uint8_t ext_flags;
 } h1_conn_t;
 
 _Static_assert(sizeof(h1_conn_t) == 64, "h1_conn_t must remain 64 bytes");
@@ -359,10 +363,12 @@ typedef struct {
     // FIFO ready RX queue & recv rearm queue
     h1_ready_rx_t ready_rx[H1_READY_CAP];
     int32_t ready_count;
+    int32_t ready_cur;
     int32_t *rearm_q;
     int32_t rearm_head;
     int32_t rearm_tail;
     int32_t rearm_cap;
+    uint32_t cancel_pending_count;
 
     // epoll event scratch
     struct epoll_event ep_events[H1_READY_CAP];
@@ -611,6 +617,7 @@ static void h1_free_conn_slot(h1_loop_t *lp, int32_t slot) {
         c->fd = -1;
     }
     c->flags = 0;
+    c->ext_flags = 0;
     c->gen = (c->gen + 1U) ? (c->gen + 1U) : 1U;
     c->tx_slot = H1_NO_TX_SLOT;
     c->next_link = lp->free_head;
@@ -631,6 +638,7 @@ int32_t wing_h1_loop_stop_requested(void) { return g_h1_stop ? 1 : 0; }
 
 int32_t wing_h1_loop_pin_cpu(int32_t cpu_id) {
     if (cpu_id < 0) return 0;
+    if (cpu_id >= CPU_SETSIZE) return -EINVAL;
     cpu_set_t set;
     CPU_ZERO(&set);
     CPU_SET((int)cpu_id, &set);
@@ -695,6 +703,10 @@ int64_t wing_h1_loop_bind_listener(h1_bytes_ro host, uint16_t port, int32_t back
             hints.ai_socktype = SOCK_STREAM;
             hints.ai_family = AF_UNSPEC;
             if (getaddrinfo(host_buf, NULL, &hints, &res) != 0 || !res) return -EINVAL;
+            if (res->ai_addrlen > sizeof(ss)) {
+                freeaddrinfo(res);
+                return -EINVAL;
+            }
             family = res->ai_family;
             slen = (socklen_t)res->ai_addrlen;
             memcpy(&ss, res->ai_addr, slen);
@@ -783,10 +795,12 @@ static void h1_epoll_close_conn(h1_loop_t *lp, int32_t slot) {
 static void h1_epoll_set_want_out(h1_loop_t *lp, int32_t slot, int want_out) {
     h1_conn_t *c = &lp->conns[slot];
     if ((c->flags & H1_F_IN_USE) == 0 || c->fd < 0) return;
-    int cur = (c->flags & H1_F_WANT_OUT) != 0;
-    if (cur == want_out) return;
+    int want_no_in = (c->flags & H1_F_CLOSE_AFTER_SEND) != 0;
+    int cur_out = (c->flags & H1_F_WANT_OUT) != 0;
+    int cur_no_in = (c->ext_flags & H1_EF_NO_EPOLLIN) != 0;
+    if (cur_out == want_out && cur_no_in == want_no_in) return;
     struct epoll_event ev;
-    ev.events = EPOLLIN | EPOLLRDHUP | (want_out ? EPOLLOUT : 0U);
+    ev.events = (want_no_in ? 0U : EPOLLIN) | EPOLLRDHUP | (want_out ? EPOLLOUT : 0U);
     ev.data.u64 = (uint64_t)(uint32_t)slot;
     if (epoll_ctl(lp->epfd, EPOLL_CTL_MOD, c->fd, &ev) == 0) {
         if (want_out) {
@@ -794,7 +808,23 @@ static void h1_epoll_set_want_out(h1_loop_t *lp, int32_t slot, int want_out) {
         } else {
             c->flags &= (uint8_t)~H1_F_WANT_OUT;
         }
+        if (want_no_in) {
+            c->ext_flags |= H1_EF_NO_EPOLLIN;
+        } else {
+            c->ext_flags &= (uint8_t)~H1_EF_NO_EPOLLIN;
+        }
     }
+}
+
+static void h1_epoll_on_peer_eof(h1_loop_t *lp, int32_t slot) {
+    h1_conn_t *c = &lp->conns[slot];
+    if ((c->flags & H1_F_IN_USE) == 0) return;
+    if (c->tx_len > c->tx_off) {
+        c->flags |= H1_F_CLOSE_AFTER_SEND;
+        h1_epoll_set_want_out(lp, slot, 1);
+        return;
+    }
+    h1_epoll_close_conn(lp, slot);
 }
 
 static void h1_epoll_drain_accepts(h1_loop_t *lp) {
@@ -909,12 +939,12 @@ static void h1_uring_flush_sq(h1_loop_t *lp, uint32_t min_complete, int64_t time
         ts.tv_nsec = (timeout_ms % 1000LL) * 1000000LL;
         struct h1_uring_getevents_arg arg;
         memset(&arg, 0, sizeof(arg));
-        arg.sigmask_sz = _NSIG / 8;
+        arg.sigmask_sz = 0;
         arg.ts = (uint64_t)(uintptr_t)&ts;
         (void)h1_uring_enter_raw(lp, to_submit, min_complete, flags | IORING_ENTER_EXT_ARG, &arg, sizeof(arg));
         return;
     }
-    (void)h1_uring_enter_raw(lp, to_submit, min_complete, flags, NULL, (size_t)(_NSIG / 8));
+    (void)h1_uring_enter_raw(lp, to_submit, min_complete, flags, NULL, 0);
 }
 
 static struct io_uring_sqe *h1_uring_get_sqe(h1_loop_t *lp) {
@@ -955,14 +985,14 @@ static void h1_uring_arm_accept(h1_loop_t *lp) {
     lp->accept_armed = 1;
 }
 
-static void h1_uring_arm_recv(h1_loop_t *lp, int32_t slot) {
+static int h1_uring_arm_recv(h1_loop_t *lp, int32_t slot) {
     h1_conn_t *c = &lp->conns[slot];
-    if ((c->flags & H1_F_IN_USE) == 0 || c->fd < 0) return;
-    if (c->flags & (H1_F_RECV_ARMED | H1_F_CLOSING | H1_F_CLOSE_AFTER_SEND)) return;
+    if ((c->flags & H1_F_IN_USE) == 0 || c->fd < 0) return 0;
+    if (c->flags & (H1_F_RECV_ARMED | H1_F_CLOSING | H1_F_CLOSE_AFTER_SEND)) return 0;
     struct io_uring_sqe *sqe = h1_uring_get_sqe(lp);
     if (!sqe) {
         h1_uring_rearm_enqueue(lp, slot);
-        return;
+        return -1;
     }
     sqe->opcode = IORING_OP_RECV;
     sqe->fd = c->fd;
@@ -972,17 +1002,19 @@ static void h1_uring_arm_recv(h1_loop_t *lp, int32_t slot) {
     sqe->len = lp->recv_multishot ? 0U : lp->pbuf_size;
     sqe->user_data = h1_pack_ud(c->gen, H1_OP_RECV, slot);
     c->flags |= H1_F_RECV_ARMED;
+    return 0;
 }
 
 static void h1_uring_drain_rearms(h1_loop_t *lp) {
-    while (lp->rearm_head != lp->rearm_tail) {
+    int32_t todo = (lp->rearm_tail - lp->rearm_head) & (lp->rearm_cap - 1);
+    while (todo-- > 0 && lp->rearm_head != lp->rearm_tail) {
         int32_t slot = lp->rearm_q[lp->rearm_head];
         lp->rearm_head = (lp->rearm_head + 1) & (lp->rearm_cap - 1);
         h1_conn_t *c = &lp->conns[slot];
         if ((c->flags & H1_F_REARM_QUEUED) == 0) continue;
         c->flags &= (uint8_t)~H1_F_REARM_QUEUED;
-        if ((c->flags & H1_F_IN_USE) != 0) {
-            h1_uring_arm_recv(lp, slot);
+        if ((c->flags & H1_F_IN_USE) != 0 && h1_uring_arm_recv(lp, slot) != 0) {
+            break;
         }
     }
 }
@@ -1037,11 +1069,32 @@ static void h1_uring_try_close(h1_loop_t *lp, int32_t slot) {
             sqe->addr = h1_pack_ud(c->gen, H1_OP_RECV, slot);
             sqe->user_data = h1_pack_ud(c->gen, H1_OP_CANCEL, slot);
             c->flags |= H1_F_CANCEL_SENT;
+            if (c->ext_flags & H1_EF_CANCEL_PENDING) {
+                c->ext_flags &= (uint8_t)~H1_EF_CANCEL_PENDING;
+                if (lp->cancel_pending_count > 0) lp->cancel_pending_count--;
+            }
+        } else if ((c->ext_flags & H1_EF_CANCEL_PENDING) == 0) {
+            c->ext_flags |= H1_EF_CANCEL_PENDING;
+            lp->cancel_pending_count++;
         }
         return;
     }
     if ((c->flags & (H1_F_RECV_ARMED | H1_F_SEND_ACTIVE)) == 0) {
+        if (c->ext_flags & H1_EF_CANCEL_PENDING) {
+            c->ext_flags &= (uint8_t)~H1_EF_CANCEL_PENDING;
+            if (lp->cancel_pending_count > 0) lp->cancel_pending_count--;
+        }
         h1_free_conn_slot(lp, slot);
+    }
+}
+
+static void h1_uring_retry_cancels(h1_loop_t *lp) {
+    if (lp->cancel_pending_count == 0) return;
+    for (int32_t i = 0; i < lp->conn_cap && lp->cancel_pending_count > 0; i++) {
+        h1_conn_t *c = &lp->conns[i];
+        if ((c->flags & H1_F_IN_USE) == 0 || (c->ext_flags & H1_EF_CANCEL_PENDING) == 0) continue;
+        h1_uring_try_close(lp, i);
+        if (c->ext_flags & H1_EF_CANCEL_PENDING) break;
     }
 }
 
@@ -1106,7 +1159,7 @@ static void h1_uring_resubmit_send(h1_loop_t *lp, int32_t slot) {
 static void h1_uring_on_send_cqe(h1_loop_t *lp, int32_t slot, int32_t res) {
     h1_conn_t *c = &lp->conns[slot];
     h1_uring_send_t *s = &lp->usends[slot];
-    if (res < 0) {
+    if (res <= 0) {
         if (res == -EAGAIN || res == -EINTR) {
             h1_uring_resubmit_send(lp, slot);
             return;
@@ -1175,6 +1228,13 @@ static void h1_uring_on_accept_cqe(h1_loop_t *lp, int32_t res, uint32_t flags) {
     }
 }
 
+static int h1_uring_has_queued_rx(const h1_loop_t *lp, int32_t start_idx, int32_t slot, uint32_t gen) {
+    for (int32_t i = start_idx; i < lp->ready_count; i++) {
+        if (lp->ready_rx[i].slot == slot && lp->ready_rx[i].gen == gen) return 1;
+    }
+    return 0;
+}
+
 static void h1_uring_on_recv_cqe(h1_loop_t *lp, int32_t slot, int32_t res, uint32_t flags) {
     h1_conn_t *c = &lp->conns[slot];
     int has_buf = (flags & IORING_CQE_F_BUFFER) != 0;
@@ -1195,6 +1255,10 @@ static void h1_uring_on_recv_cqe(h1_loop_t *lp, int32_t slot, int32_t res, uint3
     }
     if (res <= 0 || (c->flags & (H1_F_CLOSING | H1_F_CLOSE_AFTER_SEND))) {
         if (has_buf) h1_uring_recycle_bid(lp, bid);
+        if (res == 0 && h1_uring_has_queued_rx(lp, 0, slot, c->gen)) {
+            c->ext_flags |= H1_EF_EOF_PENDING;
+            return;
+        }
         if (res <= 0 || (c->flags & H1_F_CLOSING)) {
             h1_uring_try_close(lp, slot);
         }
@@ -1212,12 +1276,12 @@ static void h1_uring_on_recv_cqe(h1_loop_t *lp, int32_t slot, int32_t res, uint3
     }
 }
 
-static void h1_uring_drain_cqes(h1_loop_t *lp) {
+static void h1_uring_drain_cqes(h1_loop_t *lp, int32_t max_ev) {
     uint32_t head = *lp->cq_head;
     uint32_t tail = __atomic_load_n(lp->cq_tail, __ATOMIC_ACQUIRE);
     uint32_t mask = *lp->cq_ring_mask;
 
-    while (head != tail && lp->ready_count < H1_READY_CAP) {
+    while (head != tail && lp->ready_count < max_ev) {
         struct io_uring_cqe *cqe = &lp->cqes[head & mask];
         uint64_t ud = cqe->user_data;
         int32_t res = cqe->res;
@@ -1267,10 +1331,13 @@ static uint32_t h1_round_pow2(uint32_t v) {
 
 static int32_t h1_uring_init(h1_loop_t *lp, uint32_t ring_entries, uint32_t pbuf_entries, uint32_t pbuf_size) {
     if (ring_entries < 32U) ring_entries = 512U;
+    if (ring_entries > 32768U) ring_entries = 32768U;
     ring_entries = h1_round_pow2(ring_entries);
     if (pbuf_entries < 16U) pbuf_entries = 64U;
+    if (pbuf_entries > 32768U) pbuf_entries = 32768U;
     pbuf_entries = h1_round_pow2(pbuf_entries);
     if (pbuf_size < 512U) pbuf_size = 4096U;
+    if (pbuf_size > 65536U) pbuf_size = 65536U;
 
     const uint32_t flag_candidates[4] = {
         IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_DEFER_TASKRUN | IORING_SETUP_TASKRUN_FLAG | IORING_SETUP_SUBMIT_ALL |
@@ -1506,6 +1573,7 @@ uint64_t wing_h1_loop_create(int64_t lis_fd, int32_t backend, int32_t max_conns,
     (void)pthread_once(&g_h1_sig_once, h1_install_signals_once);
     if (out_backend) *out_backend = 0;
     if (lis_fd <= 0) return 0;
+    if (backend != H1_BACKEND_AUTO && backend != H1_BACKEND_EPOLL && backend != H1_BACKEND_URING) return 0;
     if (max_conns < 1) max_conns = 4096;
     if (max_conns > H1_MAX_CONNS_HARD) max_conns = H1_MAX_CONNS_HARD;
     if (max_rx_bytes < 4096) max_rx_bytes = 10493952;
@@ -1521,7 +1589,7 @@ uint64_t wing_h1_loop_create(int64_t lis_fd, int32_t backend, int32_t max_conns,
     lp->active_head = -1;
     lp->active_tail = -1;
     lp->tcp_nodelay = tcp_nodelay ? 1 : 0;
-    lp->idle_timeout_sec = (int64_t)((idle_timeout_ms + 999U) / 1000U);
+    lp->idle_timeout_sec = (int64_t)(((uint64_t)idle_timeout_ms + 999ULL) / 1000ULL);
     lp->drain_timeout_ms = (int64_t)drain_timeout_ms;
     lp->max_rx_bytes = max_rx_bytes;
     h1_update_clock(lp);
@@ -1550,7 +1618,7 @@ uint64_t wing_h1_loop_create(int64_t lis_fd, int32_t backend, int32_t max_conns,
         lp->active_head = -1;
         lp->active_tail = -1;
         lp->tcp_nodelay = tcp_nodelay ? 1 : 0;
-        lp->idle_timeout_sec = (int64_t)((idle_timeout_ms + 999U) / 1000U);
+        lp->idle_timeout_sec = (int64_t)(((uint64_t)idle_timeout_ms + 999ULL) / 1000ULL);
         lp->drain_timeout_ms = (int64_t)drain_timeout_ms;
         lp->max_rx_bytes = max_rx_bytes;
         h1_update_clock(lp);
@@ -1645,21 +1713,30 @@ int32_t wing_h1_loop_poll(uint64_t handle, h1_i32_rw out_slots, int32_t timeout_
                 out_slots.data[out_n++] = slot;
                 continue;
             }
-            if ((evf & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) != 0) {
+            if ((evf & (EPOLLERR | EPOLLHUP)) != 0) {
                 h1_epoll_close_conn(lp, slot);
+            } else if ((evf & EPOLLRDHUP) != 0) {
+                h1_epoll_on_peer_eof(lp, slot);
             }
         }
         h1_sweep_idle(lp);
         return out_n;
     }
 
-    // io_uring backend: flush queued SENDs/rearrms + wait for >= 1 CQE in one syscall.
+    // io_uring backend: flush queued SENDs/rearrms/cancels + wait for >= 1 CQE in one syscall.
+    if (__builtin_expect(lp->cancel_pending_count > 0, 0)) {
+        h1_uring_retry_cancels(lp);
+    }
     h1_uring_drain_rearms(lp);
     lp->ready_count = 0;
-    h1_uring_drain_cqes(lp);
+    lp->ready_cur = -1;
+    h1_uring_drain_cqes(lp, max_ev);
     if (lp->ready_count == 0) {
         h1_uring_flush_sq(lp, 1U, (int64_t)timeout_ms);
-        h1_uring_drain_cqes(lp);
+        h1_uring_drain_cqes(lp, max_ev);
+        if (__builtin_expect(lp->cancel_pending_count > 0, 0)) {
+            h1_uring_retry_cancels(lp);
+        }
         h1_uring_drain_rearms(lp);
     }
     h1_update_clock(lp);
@@ -1707,7 +1784,11 @@ int32_t wing_h1_loop_read_rx(uint64_t handle, int32_t idx_or_slot, h1_bytes_rw d
             do {
                 rn = recv(c->fd, c->rx_buf + c->rx_len, (size_t)chunk, 0);
             } while (rn < 0 && errno == EINTR);
-            if (rn == 0 || (rn < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+            if (rn == 0) {
+                h1_epoll_on_peer_eof(lp, slot);
+                return 0;
+            }
+            if (rn < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
                 h1_epoll_close_conn(lp, slot);
                 return 0;
             }
@@ -1723,7 +1804,7 @@ int32_t wing_h1_loop_read_rx(uint64_t handle, int32_t idx_or_slot, h1_bytes_rw d
             n = recv(c->fd, dst.data + c->rx_len, (size_t)avail, 0);
         } while (n < 0 && errno == EINTR);
         if (n == 0) {
-            h1_epoll_close_conn(lp, slot);
+            h1_epoll_on_peer_eof(lp, slot);
             return 0;
         }
         if (n < 0) {
@@ -1740,6 +1821,7 @@ int32_t wing_h1_loop_read_rx(uint64_t handle, int32_t idx_or_slot, h1_bytes_rw d
 
     // io_uring backend: idx_or_slot indexes lp->ready_rx[].
     if (idx_or_slot < 0 || idx_or_slot >= lp->ready_count) return 0;
+    lp->ready_cur = idx_or_slot;
     h1_ready_rx_t ev = lp->ready_rx[idx_or_slot];
     int32_t slot = ev.slot;
     if (out_slot) *out_slot = slot;
@@ -1814,14 +1896,18 @@ static int h1_append_tx_pending(h1_loop_t *lp, h1_conn_t *c, const uint8_t *src,
 int32_t wing_h1_loop_commit(uint64_t handle, int32_t slot, h1_bytes_ro rx_tail, h1_bytes_ro tx_data,
                             int32_t commit_flags) {
     h1_loop_t *lp = h1_lookup_loop(handle);
-    if (!lp || slot < 0 || slot >= lp->conn_cap) return -1;
+    if (!lp || slot < 0 || slot >= lp->conn_cap || rx_tail.len < 0 || tx_data.len < 0) return -1;
     h1_conn_t *c = &lp->conns[slot];
     if ((c->flags & H1_F_IN_USE) == 0) return 0;
     int should_close = (commit_flags & H1_COMMIT_CLOSE) != 0;
+    if (lp->backend == H1_BACKEND_URING && (c->ext_flags & H1_EF_EOF_PENDING) != 0 &&
+        !h1_uring_has_queued_rx(lp, lp->ready_cur + 1, slot, c->gen)) {
+        should_close = 1;
+    }
     int send_more = (!should_close && (commit_flags & H1_COMMIT_MORE) != 0);
     int send_flags = MSG_NOSIGNAL | MSG_DONTWAIT | (send_more ? MSG_MORE : 0);
 
-    if (rx_tail.len > lp->max_rx_bytes || tx_data.len > (int64_t)UINT32_MAX) {
+    if (rx_tail.len < 0 || tx_data.len < 0 || rx_tail.len > lp->max_rx_bytes || tx_data.len > 0x3FFFFFFF) {
         h1_close_conn_any(lp, slot);
         return -1;
     }
@@ -1829,6 +1915,11 @@ int32_t wing_h1_loop_commit(uint64_t handle, int32_t slot, h1_bytes_ro rx_tail, 
     if (!should_close) {
         if (rx_tail.len > 0 && rx_tail.data != NULL) {
             if (c->rx_buf != NULL && rx_tail.data >= c->rx_buf && rx_tail.data < c->rx_buf + c->rx_cap) {
+                size_t avail_tail = (size_t)((c->rx_buf + c->rx_cap) - rx_tail.data);
+                if ((size_t)rx_tail.len > avail_tail) {
+                    h1_close_conn_any(lp, slot);
+                    return -1;
+                }
                 memmove(c->rx_buf, rx_tail.data, (size_t)rx_tail.len);
                 c->rx_len = (uint32_t)rx_tail.len;
             } else {
@@ -1879,6 +1970,7 @@ int32_t wing_h1_loop_commit(uint64_t handle, int32_t slot, h1_bytes_ro rx_tail, 
         if (should_close) {
             if (c->tx_len > c->tx_off) {
                 c->flags |= H1_F_CLOSE_AFTER_SEND;
+                h1_epoll_set_want_out(lp, slot, 1);
             } else {
                 h1_epoll_close_conn(lp, slot);
             }

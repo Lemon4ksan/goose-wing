@@ -175,12 +175,13 @@ inline fn grow_tx_scratch(tx_over: u8[>..]&, max_tx_bytes: i64) -> bool {
     let cur = tx_over.len;
     guard cur < max_tx_bytes else { return false; }
     let target = if cur < 65536 {
-        65536
+        min(65536, max_tx_bytes)
     } else if cur <= max_tx_bytes / 2 {
         cur * 2
     } else {
         max_tx_bytes
     };
+    guard target > cur else { return false; }
     tx_over.resize(target);
     return true;
 }
@@ -205,7 +206,7 @@ inline fn run_conn_turn<Ctx>(
     }
     let safe_tx = if tx_len > 0 && tx_len <= tx_cur.len { tx_cur[..tx_len] } else { "" };
     if should_close {
-        let _ = native_loop_commit(handle, slot, "", safe_tx, 1);
+        let _ = native_loop_commit(handle, slot, "", safe_tx, LOOP_COMMIT_CLOSE);
         return 0, ConnTurnResult.Done;
     }
     if consumed <= 0 || consumed > rx_cur.len {
@@ -251,7 +252,7 @@ fn dispatch_conn_rx<Ctx>(
         }
         if turn == ConnTurnResult.NeedMoreTx {
             guard grow_tx_scratch(tx_over, max_tx_bytes) else {
-                let _ = native_loop_commit(handle, slot, "", "", 1);
+                let _ = native_loop_commit(handle, slot, "", "", LOOP_COMMIT_CLOSE);
                 return;
             }
             use_over = true;
@@ -293,7 +294,7 @@ fn process_ready_slot<Ctx>(
     }
     let need = -(n as i64);
     guard need > 0 && need <= max_rx_bytes else {
-        let _ = native_loop_commit(handle, slot, "", "", 1);
+        let _ = native_loop_commit(handle, slot, "", "", LOOP_COMMIT_CLOSE);
         return;
     }
     rx_over.resize(need);
