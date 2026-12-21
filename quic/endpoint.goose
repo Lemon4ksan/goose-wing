@@ -402,8 +402,9 @@ fn clear_ep_event_queue(eslot: QuicEpEndpointSlot&) {
 }
 
 inline fn is_ep_event_reclaimable(kind: QuicEndpointEventKind) -> bool {
-    return kind == QuicEndpointEventKind.ConnectionClosed
-        || kind == QuicEndpointEventKind.DatagramReceived
+    // Defense(quic-close-delivery): ConnectionClosed, NeedCredentials, HandshakeComplete,
+    // StreamReadable, and StreamReset are non-reclaimable so reactor/TLS/H3 state cannot leak.
+    return kind == QuicEndpointEventKind.DatagramReceived
         || kind == QuicEndpointEventKind.ObservedAddress
         || kind == QuicEndpointEventKind.NatAddAddress
         || kind == QuicEndpointEventKind.NatReachOut
@@ -458,7 +459,7 @@ fn unlink_oldest_reclaimable_ep_event(victim: QuicEpEndpointSlot&) -> i64 {
 
 // Defense(quic-event-fairness): Reclaims only the oldest droppable event from another active
 // endpoint strictly heavier than `eslot` when the global pool is full, preserving queued
-// NeedCredentials, HandshakeComplete, StreamReadable, and StreamReset events intact.
+// ConnectionClosed, NeedCredentials, HandshakeComplete, StreamReadable, and StreamReset intact.
 fn reclaim_ep_event_from_heaviest(eslot: const QuicEpEndpointSlot&) -> i64 {
     var victim_idx: i64 = -1;
     var best = eslot.pending_events;
@@ -4577,7 +4578,7 @@ fn process_ep_mp_timeouts(eslot: QuicEpEndpointSlot&, cslot: QuicEpConnSlot&, no
     }
 }
 
-fn retry_ep_deferred_events(eslot: QuicEpEndpointSlot&, cslot: QuicEpConnSlot&) {
+fn retry_ep_deferred_events(eslot: QuicEpEndpointSlot&, cslot: QuicEpConnSlot&, c_idx: i64) {
     if cslot.need_creds && !cslot.creds_event_emitted {
         let sni = tls::quic_tls_server_client_sni(cslot.tls_srv);
         cslot.creds_event_emitted = enqueue_ep_event(
@@ -4595,6 +4596,26 @@ fn retry_ep_deferred_events(eslot: QuicEpEndpointSlot&, cslot: QuicEpConnSlot&) 
             eslot, QuicEndpointEventKind.HandshakeComplete, cslot.conn_id, 0, sni[..],
             is_client, 0, false, tls::Alert.InternalError,
         );
+    }
+    for i in cslot.conn.stream_table.streams.len {
+        let qstream .= cslot.conn.stream_table.streams[i];
+        let sid = qstream.stream_id;
+        let s_slot = quic_internal::ep_stream_find_or_alloc(
+            g_quic_ep_streams, c_idx, cslot.conn_id, sid, false,
+        );
+        guard s_slot >= 0 && s_slot < g_quic_ep_streams.slots.len else { continue; }
+        let rx .= g_quic_ep_streams.slots[s_slot].rx;
+        guard !quic_internal::ep_is_rx_stream_aborted(qstream, rx) else { continue; }
+        if quic_internal::ep_poll_rx_readable_signal(rx) {
+            let queued = enqueue_ep_event(
+                eslot, QuicEndpointEventKind.StreamReadable, cslot.conn_id, sid, "",
+                cslot.conn.role == QuicRole.Client, 0, false, tls::Alert.InternalError,
+            );
+            if !queued {
+                rx.rx_readable_queued = false;
+                return;
+            }
+        }
     }
 }
 
@@ -4620,7 +4641,7 @@ fn process_ep_conn_timeout(eslot: QuicEpEndpointSlot&, c_idx: i64, now_ns: u64) 
         zeroize_and_free_ep_conn_slot(c_idx);
         return;
     }
-    retry_ep_deferred_events(eslot, cslot);
+    retry_ep_deferred_events(eslot, cslot, c_idx);
     let is_srv = cslot.conn.role == QuicRole.Server;
     let now_us, _ = core::div_rem_u64(now_ns, 1000);
     discard_expired_prev_keys(cslot.conn, now_us);

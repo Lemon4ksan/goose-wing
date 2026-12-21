@@ -247,84 +247,9 @@ fn clear_ep_event_queue(eslot: QuicSrvEndpointSlot&) {
     eslot.pending_events = 0;
 }
 
-inline fn is_srv_event_reclaimable(kind: QuicServerEventKind) -> bool {
-    return kind == QuicServerEventKind.ConnectionClosed;
-}
-
-fn has_reclaimable_srv_event(cand: const QuicSrvEndpointSlot&) -> bool {
-    var cur = cand.ev_head;
-    var steps: i64 = 0;
-    let ev_len = g_quic_srv_events.len;
-    while cur >= 0 && cur < ev_len && steps < QUIC_SRV_MAX_GLOBAL_EVENTS {
-        let node .= g_quic_srv_events[cur];
-        if is_srv_event_reclaimable(node.kind) {
-            return true;
-        }
-        cur = node.next_idx;
-        steps += 1;
-    }
-    return false;
-}
-
-fn unlink_oldest_reclaimable_srv_event(victim: QuicSrvEndpointSlot&) -> i64 {
-    var prev: i64 = -1;
-    var cur = victim.ev_head;
-    var steps: i64 = 0;
-    let ev_len = g_quic_srv_events.len;
-    while cur >= 0 && cur < ev_len && steps < QUIC_SRV_MAX_GLOBAL_EVENTS {
-        let node .= g_quic_srv_events[cur];
-        let nxt = node.next_idx;
-        if is_srv_event_reclaimable(node.kind) {
-            if prev >= 0 && prev < ev_len {
-                g_quic_srv_events[prev].next_idx = nxt;
-            } else {
-                victim.ev_head = nxt;
-            }
-            if victim.ev_tail == cur {
-                victim.ev_tail = prev;
-            }
-            g_quic_srv_events[cur].next_idx = -1;
-            return cur;
-        }
-        prev = cur;
-        cur = nxt;
-        steps += 1;
-    }
-    return -1;
-}
-
-// Defense(quic-event-fairness): Reclaims only the oldest ConnectionClosed event from another
-// active endpoint strictly heavier than `eslot` when the global pool is full, preserving queued
-// NeedSniCredentials, HandshakeComplete, StreamReadable, and StreamReset events intact while
-// letting a sole endpoint fill QUIC_SRV_MAX_GLOBAL_EVENTS.
-fn reclaim_srv_event_from_heaviest(eslot: const QuicSrvEndpointSlot&) -> i64 {
-    var victim_idx: i64 = -1;
-    var best = eslot.pending_events;
-    for i in g_quic_srv_endpoints.len {
-        let cand .= g_quic_srv_endpoints[i];
-        if cand.active && cand.generation != eslot.generation
-            && cand.ev_head >= 0 && cand.pending_events > best
-            && has_reclaimable_srv_event(cand) {
-            best = cand.pending_events;
-            victim_idx = i;
-        }
-    }
-    guard victim_idx >= 0 && victim_idx < g_quic_srv_endpoints.len else { return -1; }
-    let victim .= g_quic_srv_endpoints[victim_idx];
-    let ev_idx = unlink_oldest_reclaimable_srv_event(victim);
-    guard ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return -1; }
-    victim.pending_events = core::sub_sat_u32(victim.pending_events, 1);
-    g_quic_srv_events[ev_idx] = QuicSrvEventNode { active: true, .. };
-    return ev_idx;
-}
-
-fn acquire_srv_event_node(eslot: const QuicSrvEndpointSlot&) -> i64 {
-    if g_quic_srv_free_ev >= 0 || g_quic_srv_events.len < QUIC_SRV_MAX_GLOBAL_EVENTS {
-        return alloc_srv_event_node();
-    }
-    return reclaim_srv_event_from_heaviest(eslot);
-}
-
+// Defense(quic-close-delivery): Preserve all accepted ConnectionClosed, NeedSniCredentials,
+// HandshakeComplete, StreamReadable, and StreamReset events in g_quic_srv_events so H3 reactor
+// cleanup, TLS credential prompts, and stream notifications are never silently dropped.
 fn enqueue_srv_event(
     eslot:      QuicSrvEndpointSlot&,
     kind:       QuicServerEventKind,
@@ -333,7 +258,10 @@ fn enqueue_srv_event(
     sni:        const u8[:],
     error_code: u64,
 ) -> bool {
-    let ev_idx = acquire_srv_event_node(eslot);
+    guard g_quic_srv_free_ev >= 0 || g_quic_srv_events.len < QUIC_SRV_MAX_GLOBAL_EVENTS else {
+        return false;
+    }
+    let ev_idx = alloc_srv_event_node();
     guard ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return false; }
     let node .= g_quic_srv_events[ev_idx];
     node.kind = kind;
@@ -2404,7 +2332,7 @@ inline fn process_closing_conn_timeout(cslot: QuicSrvConnSlot&, c_idx: i64, now_
     }
 }
 
-fn retry_srv_deferred_events(eslot: QuicSrvEndpointSlot&, cslot: QuicSrvConnSlot&) {
+fn retry_srv_deferred_events(eslot: QuicSrvEndpointSlot&, cslot: QuicSrvConnSlot&, c_idx: i64) {
     if cslot.need_sni_creds && !cslot.sni_event_emitted {
         let sni = tls::quic_tls_server_client_sni(cslot.tls_srv);
         cslot.sni_event_emitted = enqueue_srv_event(
@@ -2416,6 +2344,25 @@ fn retry_srv_deferred_events(eslot: QuicSrvEndpointSlot&, cslot: QuicSrvConnSlot
         cslot.hs_complete_emitted = enqueue_srv_event(
             eslot, QuicServerEventKind.HandshakeComplete, cslot.conn_id, 0, sni[..], 0,
         );
+    }
+    for i in cslot.conn.stream_table.streams.len {
+        let qstream .= cslot.conn.stream_table.streams[i];
+        let sid = qstream.stream_id;
+        let s_slot = quic_internal::ep_stream_find_or_alloc(
+            g_quic_srv_streams, c_idx, cslot.conn_id, sid, false,
+        );
+        guard s_slot >= 0 && s_slot < g_quic_srv_streams.slots.len else { continue; }
+        let rx .= g_quic_srv_streams.slots[s_slot].rx;
+        guard !quic_internal::ep_is_rx_stream_aborted(qstream, rx) else { continue; }
+        if quic_internal::ep_poll_rx_readable_signal(rx) {
+            let queued = enqueue_srv_event(
+                eslot, QuicServerEventKind.StreamReadable, cslot.conn_id, sid, "", 0,
+            );
+            if !queued {
+                rx.rx_readable_queued = false;
+                return;
+            }
+        }
     }
 }
 
@@ -2441,7 +2388,7 @@ fn process_conn_timeout(eslot: QuicSrvEndpointSlot&, c_idx: i64, now_ns: u64) {
         zeroize_and_free_conn_slot(c_idx);
         return;
     }
-    retry_srv_deferred_events(eslot, cslot);
+    retry_srv_deferred_events(eslot, cslot, c_idx);
     let now_us, _ = core::div_rem_u64(now_ns, 1000);
     discard_expired_prev_keys(cslot.conn, now_us);
     on_search_timer(cslot.conn.dplpmtud, now_us / 1000);

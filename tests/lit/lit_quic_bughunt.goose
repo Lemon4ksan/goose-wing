@@ -327,12 +327,20 @@ fn test_event_queue_fairness() {
             (i + 1) as u64, 0, "", false, 0, false, tls::Alert.InternalError,
         ));
     }
-    assert(quic::enqueue_ep_event(
+    // ConnectionClosed is non-reclaimable, so ep_b must fail closed instead of dropping a close event.
+    assert(!quic::enqueue_ep_event(
         quic::g_quic_ep_endpoints[ep_b.slot_idx],
         quic::QuicEndpointEventKind.HandshakeComplete,
         999, 0, "ok.example", true, 0, false, tls::Alert.InternalError,
     ));
     var ev_b = quic::QuicEndpointEvent { .. };
+    assert(quic::quic_endpoint_poll_event(ep_a, ev_b));
+    assert(ev_b.kind == quic::QuicEndpointEventKind.ConnectionClosed);
+    assert(quic::enqueue_ep_event(
+        quic::g_quic_ep_endpoints[ep_b.slot_idx],
+        quic::QuicEndpointEventKind.HandshakeComplete,
+        999, 0, "ok.example", true, 0, false, tls::Alert.InternalError,
+    ));
     assert(quic::quic_endpoint_poll_event(ep_b, ev_b));
     assert(ev_b.kind == quic::QuicEndpointEventKind.HandshakeComplete && ev_b.conn_id == 999);
     assert(quic::g_quic_ep_events.len <= quic::QUIC_EP_MAX_GLOBAL_EVENTS);
@@ -351,12 +359,24 @@ fn test_event_queue_fairness() {
         );
     }
     assert(quic::g_quic_srv_events.len == quic::QUIC_SRV_MAX_GLOBAL_EVENTS);
-    assert(quic::enqueue_srv_event(
+    // Accepted ConnectionClosed events must not be evicted when srv_b tries to enqueue.
+    assert(!quic::enqueue_srv_event(
         quic::g_quic_srv_endpoints[srv_b.slot_idx],
         quic::QuicServerEventKind.HandshakeComplete,
         888, 0, "srv.example", 0,
     ));
     var sev_b = quic::QuicServerEvent { .. };
+    var closed_cnt: i64 = 0;
+    while quic::quic_server_poll_event(srv_a, sev_b) {
+        assert(sev_b.kind == quic::QuicServerEventKind.ConnectionClosed);
+        closed_cnt += 1;
+    }
+    assert(closed_cnt == quic::QUIC_SRV_MAX_GLOBAL_EVENTS);
+    assert(quic::enqueue_srv_event(
+        quic::g_quic_srv_endpoints[srv_b.slot_idx],
+        quic::QuicServerEventKind.HandshakeComplete,
+        888, 0, "srv.example", 0,
+    ));
     assert(quic::quic_server_poll_event(srv_b, sev_b));
     assert(sev_b.kind == quic::QuicServerEventKind.HandshakeComplete && sev_b.conn_id == 888);
     assert(quic::g_quic_srv_events.len == quic::QUIC_SRV_MAX_GLOBAL_EVENTS);
@@ -400,15 +420,21 @@ fn test_ep_event_reclaim_and_latches() {
 
     let es_a .= quic::g_quic_ep_endpoints[ep_a.slot_idx];
     let err_a = tls::Alert.InternalError;
+    let c_dummy_idx = quic::alloc_ep_conn_slot();
+    assert(c_dummy_idx >= 0);
+    let c_dummy .= quic::g_quic_ep_conns[c_dummy_idx];
+    c_dummy = quic::QuicEpConnSlot {
+        active: true, ep_idx: ep_a.slot_idx, ep_gen: ep_a.generation, conn_id: 2000, ..
+    };
+    es_a.active_conns += 1;
     assert(quic::enqueue_ep_event(es_a, quic::QuicEndpointEventKind.NeedCredentials, 101, 0, "a", false, 0, false, err_a));
     assert(quic::enqueue_ep_event(es_a, quic::QuicEndpointEventKind.HandshakeComplete, 102, 0, "a", false, 0, false, err_a));
     assert(quic::enqueue_ep_event(es_a, quic::QuicEndpointEventKind.StreamReadable, 103, 0, "", false, 0, false, err_a));
     assert(quic::enqueue_ep_event(es_a, quic::QuicEndpointEventKind.StreamReset, 104, 4, "", false, 7, false, err_a));
     for i in 1020 {
-        assert(quic::enqueue_ep_event(
-            es_a, quic::QuicEndpointEventKind.ConnectionClosed,
-            (2000 + i) as u64, 0, "", false, 0, false, err_a,
-        ));
+        quic::enqueue_ep_addr_event(
+            es_a, c_dummy, quic::QuicEndpointEventKind.NatAddAddress, 2000, (i + 1) as u64, "192.0.2.1", 4433, false,
+        );
     }
     fill_ep_protected_events(quic::g_quic_ep_endpoints[ep_c.slot_idx], 3000, 1024);
     fill_ep_protected_events(quic::g_quic_ep_endpoints[ep_d.slot_idx], 5000, 1024);
@@ -440,10 +466,23 @@ fn test_ep_event_reclaim_and_latches() {
     assert(quic::handle_ep_stream_frame(es_c, cslot, c_idx, sf, 2000000000));
     let s_slot = quic_internal::ep_stream_find_or_alloc(quic::g_quic_ep_streams, c_idx, 77010, 0, false);
     assert(s_slot >= 0 && !quic::g_quic_ep_streams.slots[s_slot].rx.rx_readable_queued);
+
+    // Poll 2 slots and run timeout WITHOUT another STREAM frame: both deferred events deliver.
     var ev_c = quic::QuicEndpointEvent { .. };
+    assert(quic::quic_endpoint_poll_event(ep_c, ev_c));
     assert(quic::quic_endpoint_poll_event(ep_c, ev_c));
     quic::quic_endpoint_on_timeout(ep_c, 2000000000);
     assert(cslot.creds_event_emitted);
+    assert(quic::g_quic_ep_streams.slots[s_slot].rx.rx_readable_queued);
+    var saw_creds = false;
+    var saw_read = false;
+    while quic::quic_endpoint_poll_event(ep_c, ev_c) {
+        if ev_c.conn_id == 77010 && ev_c.kind == quic::QuicEndpointEventKind.NeedCredentials { saw_creds = true; }
+        if ev_c.conn_id == 77010 && ev_c.kind == quic::QuicEndpointEventKind.StreamReadable && ev_c.stream_id == 0 {
+            saw_read = true;
+        }
+    }
+    assert(saw_creds && saw_read);
 }
 
 fn test_srv_event_reclaim_and_latches() {
@@ -453,30 +492,6 @@ fn test_srv_event_reclaim_and_latches() {
     defer quic::quic_server_close(srv_a);
     defer quic::quic_server_close(srv_b);
     let ss_a .= quic::g_quic_srv_endpoints[srv_a.slot_idx];
-    assert(quic::enqueue_srv_event(ss_a, quic::QuicServerEventKind.NeedSniCredentials, 201, 0, "s.example", 0));
-    assert(quic::enqueue_srv_event(ss_a, quic::QuicServerEventKind.HandshakeComplete, 202, 0, "s.example", 0));
-    assert(quic::enqueue_srv_event(ss_a, quic::QuicServerEventKind.StreamReadable, 203, 0, "", 0));
-    assert(quic::enqueue_srv_event(ss_a, quic::QuicServerEventKind.StreamReset, 204, 4, "", 9));
-    for i in 4092 {
-        assert(quic::enqueue_srv_event(
-            ss_a, quic::QuicServerEventKind.ConnectionClosed, (3000 + i) as u64, 0, "", 0,
-        ));
-    }
-    assert(quic::enqueue_srv_event(
-        quic::g_quic_srv_endpoints[srv_b.slot_idx],
-        quic::QuicServerEventKind.HandshakeComplete, 9002, 0, "sb.example", 0,
-    ));
-    var sev = quic::QuicServerEvent { .. };
-    assert(quic::quic_server_poll_event(srv_b, sev) && sev.conn_id == 9002);
-    assert(quic::quic_server_poll_event(srv_a, sev));
-    assert(sev.kind == quic::QuicServerEventKind.NeedSniCredentials && sev.conn_id == 201);
-    assert(quic::quic_server_poll_event(srv_a, sev));
-    assert(sev.kind == quic::QuicServerEventKind.HandshakeComplete && sev.conn_id == 202);
-    assert(quic::quic_server_poll_event(srv_a, sev));
-    assert(sev.kind == quic::QuicServerEventKind.StreamReadable && sev.conn_id == 203);
-    assert(quic::quic_server_poll_event(srv_a, sev));
-    assert(sev.kind == quic::QuicServerEventKind.StreamReset && sev.conn_id == 204);
-    quic::clear_ep_event_queue(ss_a);
     for i in 4096 {
         assert(quic::enqueue_srv_event(
             ss_a, quic::QuicServerEventKind.NeedSniCredentials, (9200 + i) as u64, 0, "p.example", 0,
@@ -493,11 +508,33 @@ fn test_srv_event_reclaim_and_latches() {
     });
     ss_a.active_conns += 1;
     let scslot .= quic::g_quic_srv_conns[sc_idx];
+    scslot.conn.flow_ctrl = quic::new_flow_control(65536, 65536);
+    scslot.conn.stream_table.max_streams_bidi = 100;
+    let _, ok_st = quic::get_or_open_stream(scslot.conn.stream_table, 0);
+    assert(ok_st);
+    quic::ingest_stream_frame_bytes(ss_a, scslot, sc_idx, 0, 0, "hi", false, 2000000000);
+    let s_slot = quic_internal::ep_stream_find_or_alloc(quic::g_quic_srv_streams, sc_idx, 77011, 0, false);
+    assert(s_slot >= 0 && !quic::g_quic_srv_streams.slots[s_slot].rx.rx_readable_queued);
     quic::quic_server_on_timeout(srv_a, 2000000000);
     assert(!scslot.sni_event_emitted);
+    assert(!quic::g_quic_srv_streams.slots[s_slot].rx.rx_readable_queued);
+
+    // Poll 2 slots and run timeout WITHOUT another STREAM frame: both deferred events deliver.
+    var sev = quic::QuicServerEvent { .. };
+    assert(quic::quic_server_poll_event(srv_a, sev));
     assert(quic::quic_server_poll_event(srv_a, sev));
     quic::quic_server_on_timeout(srv_a, 2000000000);
     assert(scslot.sni_event_emitted);
+    assert(quic::g_quic_srv_streams.slots[s_slot].rx.rx_readable_queued);
+    var saw_sni = false;
+    var saw_read = false;
+    while quic::quic_server_poll_event(srv_a, sev) {
+        if sev.conn_id == 77011 && sev.kind == quic::QuicServerEventKind.NeedSniCredentials { saw_sni = true; }
+        if sev.conn_id == 77011 && sev.kind == quic::QuicServerEventKind.StreamReadable && sev.stream_id == 0 {
+            saw_read = true;
+        }
+    }
+    assert(saw_sni && saw_read);
 }
 
 fn test_crypto_zeroize_and_misc_fixes() {
