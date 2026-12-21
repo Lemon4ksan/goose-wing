@@ -94,7 +94,9 @@ inline fn try_escape_json_byte<B>(b: u8, out: B&) -> bool {
         let hi = ((b >> 4) & 0x0F) as i64;
         let lo = (b & 0x0F) as i64;
         guard hi < hex.len && lo < hex.len else { return false; }
-        return out.try_append("\\u00") && out.try_push(hex[hi]) && out.try_push(hex[lo]);
+        // Defense(json-esc-atomic): Append the 6-byte escape in one call so short buffers stay unmodified.
+        let esc: u8[6] = ['\\', 'u', '0', '0', hex[hi], hex[lo]];
+        return out.try_append(esc[..]);
     }
     return out.try_push(b);
 }
