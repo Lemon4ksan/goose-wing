@@ -76,12 +76,38 @@ enum AcmePollTarget {
 
 // ---- Nonce & Problem Document Helpers (RFC 8555 §6.5 / §6.7) ---------------
 
-inline fn is_allowed_acme_session_url(sess: const Session&, url: const u8[:]) -> bool {
-    guard auth::is_valid_acme_http_url(url, !sess.https_only) else { return false; }
+inline fn acme_allow_http(sess: const Session&, ref_url: const u8[:]) -> bool {
+    // Defense(acme-https-default): RFC 8555 Section 6.1 requires HTTPS. Plaintext HTTP is
+    // allowed only when both `https_only` and `ssrf_guard` are explicitly disabled and the
+    // session origin URL already uses `http://` (preventing https->http downgrade by default).
+    return !sess.https_only && !sess.ssrf_guard.enabled && ref_url.starts_with("http://");
+}
+
+inline fn is_allowed_acme_session_url(
+    sess:    const Session&,
+    url:     const u8[:],
+    ref_url: const u8[:] = "",
+) -> bool {
+    let eff_ref = if ref_url.len > 0 { ref_url } else { url };
+    let allow_http = acme_allow_http(sess, eff_ref);
+    guard auth::is_valid_acme_http_url(url, allow_http) else { return false; }
     let parsed, err = core::parse_url(url);
     guard err == core::UrlParseError.None && parsed.valid else { return false; }
-    if sess.https_only && parsed.scheme() != "https" { return false; }
+    if !allow_http && parsed.scheme() != "https" { return false; }
     return validate_url_against_ssrf(parsed, sess.ssrf_guard) == RedirectError.None;
+}
+
+fn do_acme_no_redirect(sess: Session&, req: const http::Request&) -> http::Response, http::Error {
+    // Defense(acme-no-redirect): RFC 8555 Section 6.1 / 6.2 - disable automatic redirect
+    // following on directory, nonce, and signed JWS requests to block downgrade/SSRF pivots.
+    let saved_redirect_mode = sess.redirect_mode;
+    let saved_follow_redirects = sess.follow_redirects;
+    defer {
+        sess.redirect_mode = saved_redirect_mode;
+        sess.follow_redirects = saved_follow_redirects;
+    };
+    set_redirect_mode(sess, RedirectMode.Manual);
+    return do(sess, req);
 }
 
 inline fn is_valid_replay_nonce(raw: const u8[:]) -> bool {
@@ -139,10 +165,10 @@ fn acme_fetch_directory(
     var req = http::new_get(url);
     http::set_header(req, rfc::HEADER_ACCEPT, ACME_ACCEPT_JSON);
 
-    let resp, err = do(sess, req);
+    let resp, err = do_acme_no_redirect(sess, req);
     guard http::ok(err) && resp.status_code == rfc::STATUS_OK else { return false; }
     guard resp.body.len > 0 && resp.body.len <= ACME_MAX_RESPONSE_BYTES else { return false; }
-    guard auth::acme_parse_directory(resp.body[..], out_dir, !sess.https_only) else { return false; }
+    guard auth::acme_parse_directory(resp.body[..], out_dir, acme_allow_http(sess, url)) else { return false; }
 
     committed = true;
     return true;
@@ -161,7 +187,7 @@ fn acme_fetch_nonce(
 
     guard is_allowed_acme_session_url(sess, new_nonce_url) else { return false; }
     let req = http::new_request(rfc::METHOD_HEAD, new_nonce_url);
-    let resp, err = do(sess, req);
+    let resp, err = do_acme_no_redirect(sess, req);
     guard http::ok(err) else { return false; }
     guard resp.status_code == rfc::STATUS_OK || resp.status_code == rfc::STATUS_NO_CONTENT else {
         return false;
@@ -182,15 +208,6 @@ fn send_acme_signed_post(
     out_nonce:   u8[..128]&,
     out_resp:    http::Response&,
 ) -> bool {
-    // RFC 8555 Section 6.2 / 6.4: JWS protected "url" binds to the exact target; never auto-follow redirects.
-    let saved_redirect_mode = sess.redirect_mode;
-    let saved_follow_redirects = sess.follow_redirects;
-    defer {
-        sess.redirect_mode = saved_redirect_mode;
-        sess.follow_redirects = saved_follow_redirects;
-    };
-    set_redirect_mode(sess, RedirectMode.Manual);
-
     var req = http::new_post(url);
     http::set_stream_body(req, jws_bytes, false);
     http::set_header(req, rfc::HEADER_CONTENT_TYPE, ACME_CONTENT_TYPE_JOSE_JSON);
@@ -201,7 +218,7 @@ fn send_acme_signed_post(
     };
     http::set_header(req, rfc::HEADER_ACCEPT, accept_hdr);
 
-    let resp, err = do(sess, req);
+    let resp, err = do_acme_no_redirect(sess, req);
     guard http::ok(err) else { return false; }
     guard resp.body.len <= ACME_MAX_RESPONSE_BYTES else { return false; }
     // RFC 8555 Section 6.5: Capture fresh Replay-Nonce from every response, including 4xx errors.
@@ -223,7 +240,9 @@ fn acme_post_jws(
     out_resp:     http::Response&,
 ) -> bool {
     http::reset_response(out_resp);
-    guard is_allowed_acme_session_url(sess, url) else { return false; }
+    let ref_url = if acme.dir.new_order.len > 0 { acme.dir.new_order[..] } else { url };
+    let allow_http = acme_allow_http(sess, ref_url);
+    guard is_allowed_acme_session_url(sess, url, ref_url) else { return false; }
     guard auth_mode != AcmeAuthMode.Kid || acme.kid.len > 0 else { return false; }
     let kid_slice = if auth_mode == AcmeAuthMode.Kid { acme.kid[..] } else { "" };
 
@@ -234,7 +253,7 @@ fn acme_post_jws(
         }
         jws_buf.clear();
         guard auth::acme_sign_jws_es256(
-            priv_key, url, acme.nonce[..], kid_slice, payload_json, jws_buf, !sess.https_only,
+            priv_key, url, acme.nonce[..], kid_slice, payload_json, jws_buf, allow_http,
         ) else {
             return false;
         }
@@ -380,11 +399,14 @@ fn create_acme_order(
     guard resp.status_code == rfc::STATUS_CREATED else { return false; }
 
     var ord = auth::AcmeOrder { .. };
-    guard auth::acme_parse_order(resp.body[..], ord, !sess.https_only) else { return false; }
+    let allow_http = acme_allow_http(sess, acme.dir.new_order[..]);
+    guard auth::acme_parse_order(resp.body[..], ord, allow_http) else { return false; }
     guard ord.authz_urls.len > 0 else { return false; }
     let loc = http::header(resp, rfc::HEADER_LOCATION).trim_lws();
     if ord.order_url.len == 0 {
-        guard is_allowed_acme_session_url(sess, loc) && ord.order_url.try_set(loc) else { return false; }
+        guard is_allowed_acme_session_url(sess, loc, acme.dir.new_order[..]) && ord.order_url.try_set(loc) else {
+            return false;
+        }
     }
     guard ord.status != auth::AcmeOrderStatus.Invalid &&
         ord.status != auth::AcmeOrderStatus.Unknown else {
@@ -413,7 +435,9 @@ fn process_single_http01_authz<Hook>(
     guard resp.status_code == rfc::STATUS_OK else { return false; }
 
     var ch = auth::AcmeHttp01Challenge { .. };
-    guard auth::acme_parse_authz_http01(resp.body[..], thumbprint, ch, !sess.https_only) else { return false; }
+    guard auth::acme_parse_authz_http01(
+        resp.body[..], thumbprint, ch, acme_allow_http(sess, acme.dir.new_order[..]),
+    ) else { return false; }
     if ch.authz_status == auth::AcmeAuthzStatus.Valid {
         return true;
     }
@@ -477,7 +501,9 @@ fn poll_acme_order_until(
             return false;
         }
         guard resp.status_code == rfc::STATUS_OK else { return false; }
-        guard parse_acme_order_preserving_url(resp.body[..], order, !sess.https_only) else { return false; }
+        guard parse_acme_order_preserving_url(
+            resp.body[..], order, acme_allow_http(sess, acme.dir.new_order[..]),
+        ) else { return false; }
         if order_reached_poll_target(order.status, target) { return true; }
         guard is_pollable_order_status(order.status) else { return false; }
         sleep_acme_poll_interval(cfg.poll_interval_ms, idx, attempts);
@@ -507,7 +533,9 @@ fn finalize_acme_order(
         return false;
     }
     guard resp.status_code == rfc::STATUS_OK else { return false; }
-    guard parse_acme_order_preserving_url(resp.body[..], order, !sess.https_only) else { return false; }
+    guard parse_acme_order_preserving_url(
+        resp.body[..], order, acme_allow_http(sess, acme.dir.new_order[..]),
+    ) else { return false; }
     return order.status != auth::AcmeOrderStatus.Invalid &&
         order.status != auth::AcmeOrderStatus.Unknown;
 }
@@ -522,7 +550,8 @@ fn download_acme_cert_pem(
     out_fullchain_pem.clear();
     var committed = false;
     defer if !committed { out_fullchain_pem.clear(); };
-    guard auth::is_valid_acme_http_url(cert_url, !sess.https_only) else { return false; }
+    let ref_url = if acme.dir.new_order.len > 0 { acme.dir.new_order[..] } else { cert_url };
+    guard auth::is_valid_acme_http_url(cert_url, acme_allow_http(sess, ref_url)) else { return false; }
     var resp = http::Response { .. };
     guard acme_post_jws(
         sess, acme, account_priv, cert_url, "",

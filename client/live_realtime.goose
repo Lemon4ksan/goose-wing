@@ -238,6 +238,13 @@ fn dial_live_socks5_proxy(
     ppass:       const u8[:],
     timeout_ms:  u32,
 ) -> i64, bool {
+    if !is_socks5h {
+        // Defense(socks5-ssrf): Refuse unvalidated hostnames on local-DNS socks5:// so
+        // net::socks5_client_handshake never falls back to raw system DNS.
+        let _, ok4 = core::parse_ipv4_octets(target_host);
+        let _, ok6 = core::parse_ipv6_octets(target_host);
+        guard ok4 || ok6 else { net::tcp_close(pfd); return -1, false; }
+    }
     let sk = if is_socks5h { net::ProxyScheme.Socks5h } else { net::ProxyScheme.Socks5 };
     let serr = net::socks5_client_handshake(pfd, sk, target_host, target_port, puser, ppass, timeout_ms);
     guard serr == net::Socks5Error.None else { net::tcp_close(pfd); return -1, false; }
@@ -245,7 +252,7 @@ fn dial_live_socks5_proxy(
 }
 
 fn dial_live_via_proxy(
-    sess:        const Session&,
+    sess:        Session&,
     proxy_url:   const u8[:],
     target_host: const u8[:],
     target_port: u16,
@@ -257,6 +264,24 @@ fn dial_live_via_proxy(
     let is_http = pscheme == "http" || pscheme == "https";
     guard purl.valid && purl.hostname().len > 0 && (is_socks || is_http) else { return -1, false; }
 
+    var socks_ip_buf: u8[..128] = [];
+    if is_socks && pscheme == "socks5" {
+        // Defense(socks5-ssrf): Resolve and enforce SsrfGuardPolicy, resolve_overrides,
+        // DoH/DoT, and ip_family before dialing the SOCKS5 proxy.
+        let now_sec = div_euclid(effective_clock_us(sess), 1000000);
+        var candidates: net::DnsCandidate[..32] = [];
+        var unused_ech: u8[..512]               = [];
+        let dns_err = client_internal::resolve_and_validate_live_host(
+            sess, target_host, target_port, now_sec, candidates, unused_ech, false,
+        );
+        guard http::ok(dns_err) else { return -1, false; }
+        for &c in candidates {
+            guard socks_ip_buf.try_set(c.ip[..]) else { return -1, false; }
+            break;
+        }
+        guard socks_ip_buf.len > 0 else { return -1, false; }
+    }
+
     let pport = resolve_proxy_default_port(pscheme, purl.port);
     let pfd = net::tcp_connect(purl.hostname(), pport, timeout_ms);
     guard pfd > 0 else { return -1, false; }
@@ -267,8 +292,9 @@ fn dial_live_via_proxy(
     guard decode_proxy_credentials(purl, puser, ppass) else { net::tcp_close(pfd); return -1, false; }
 
     if is_socks {
+        let socks_target = if pscheme == "socks5h" { target_host } else { socks_ip_buf[..] };
         return dial_live_socks5_proxy(
-            pfd, pscheme == "socks5h", target_host, target_port, puser[..], ppass[..], timeout_ms,
+            pfd, pscheme == "socks5h", socks_target, target_port, puser[..], ppass[..], timeout_ms,
         );
     }
 

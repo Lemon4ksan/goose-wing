@@ -13,6 +13,7 @@ import http.response;
 import http.headers;
 import net.pool;
 import net.proxy;
+import net.http_connect;
 import net.transport;
 import fingerprint.types;
 import fingerprint.profile;
@@ -803,6 +804,9 @@ fn encode_hpack_custom_pseudo_order<B>(
     pseudo_order: const u8[:],
     out:          B&,
 ) -> bool {
+    // Defense(h2-pseudo-validate): Enforce RFC 9113 Section 8.3.1 / RFC 8441 Section 4
+    // validation on custom pseudo_header_order presets matching wire::encode_hpack_pseudo_fields.
+    guard wire::is_valid_h2_request_pseudo_fields(pseudo) else { return false; }
     let inc = http2::HpackIndexing.Incremental;
     for ch in pseudo_order {
         if ch == 'm' && pseudo.has_method {
@@ -2073,11 +2077,12 @@ struct H2MuxBodyChunk {
 }
 
 struct BatchParsedReq {
-    url:         core::Url       = core::Url { .. },
-    origin:      u8[..280]       = [],
-    proxy_url:   u8[..256]       = [],
-    proxy_chain: net::ProxyChain = net::ProxyChain { .. },
-    valid:       bool            = false,
+    url:          core::Url       = core::Url { .. },
+    origin:       u8[..280]       = [],
+    proxy_url:    u8[..256]       = [],
+    proxy_chain:  net::ProxyChain = net::ProxyChain { .. },
+    auth_binding: u64             = 0,
+    valid:        bool            = false,
 }
 
 root struct H2MuxBatchState {
@@ -2550,6 +2555,8 @@ fn mux_drain_rx_frames(
     return true;
 }
 
+// Defense(tunnel-cred-strip): Strips Proxy-Authorization and hop-by-hop headers on tunneled
+// batch HTTP/2 requests before encoding HEADERS frames (RFC 9110 Section 7.6.1).
 fn mux_open_pending_streams(
     session:     const client::Session&,
     conn:        net::PooledConnection&,
@@ -2584,6 +2591,7 @@ fn mux_open_pending_streams(
         merge_session_and_request_headers(
             req_hdrs, session.default_headers, req.headers, session.profile, session.disable_accept_encoding,
         );
+        if !parsed.proxy_chain.is_direct { net::sanitize_tunnel_headers_for_origin(req_hdrs); }
         let send_preface = !conn.h2_preface_sent;
         let end_at_headers = req.body.len == 0;
         hdr_buf.clear();
@@ -2936,6 +2944,8 @@ fn execute_h1_batch_fallback(
         if req.body.len > 0 { hop_req.body.append(req.body); }
         hop_req.timeout = req.timeout_ms;
         var ctx = init_execution_context(session, hop_req, parsed.url);
+        // Defense(tunnel-cred-strip): Strip Proxy-Authorization and hop-by-hop headers (RFC 9110 Section 7.6.1).
+        if !parsed.proxy_chain.is_direct { net::sanitize_tunnel_headers_for_origin(ctx.headers); }
         http::reset_response(tmp_resp);
         http::reset_overflow_arena(tmp_arena);
         let ok_h1 = dispatch_pooled_h1_hop(
@@ -3035,6 +3045,7 @@ fn prepare_batch_requests(
 ) {
     let empty_q: http::QueryItem[..1] = [];
     var eff_url_buf: u8[..2048] = [];
+    var merged_hdrs = http::HeaderMap { .. };
     for &req in reqs {
         let item .= out_result.items.push(client::BatchResponse { .. });
         let parsed_slot .= parsed_reqs.push(BatchParsedReq { .. });
@@ -3065,8 +3076,15 @@ fn prepare_batch_requests(
             item.err = http::make_error(rfc::STATUS_BAD_REQUEST, "proxy", "invalid origin or proxy configuration");
             continue;
         }
+        merged_hdrs.clear();
+        merge_session_and_request_headers(
+            merged_hdrs, session.default_headers, req.headers, session.profile, session.disable_accept_encoding,
+        );
         parsed_slot.url = copy(u);
         parsed_slot.proxy_chain = chain;
+        // Defense(h2-batch-auth-iso): Partition batch multiplexing by socket_auth_binding
+        // so differing Authorization/Proxy-Authorization headers never share one H2 socket.
+        parsed_slot.auth_binding = hash_socket_auth_binding(session, merged_hdrs);
         parsed_slot.valid = true;
     }
 }
@@ -3104,12 +3122,15 @@ fn execute_h2_batch(
         let ref_item .= parsed_slice[first_idx];
         let ref_origin = ref_item.origin[..];
         let ref_proxy = ref_item.proxy_url[..];
+        let ref_auth = ref_item.auth_binding;
         group_indices.clear();
         for j in first_idx..reqs.len {
             guard j >= 0 && j < processed.len && j < parsed_slice.len else { continue; }
             guard !processed[j] else { continue; }
             let cur_item .= parsed_slice[j];
-            if cur_item.origin[..] == ref_origin && cur_item.proxy_url[..] == ref_proxy {
+            if cur_item.origin[..] == ref_origin &&
+                cur_item.proxy_url[..] == ref_proxy &&
+                cur_item.auth_binding == ref_auth {
                 processed[j] = true;
                 group_indices.push(j);
             }

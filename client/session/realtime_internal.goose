@@ -557,7 +557,10 @@ fn open_h3_extended_connect_stream(
     let port_num = if eff_port > 0 && eff_port <= 65535 { eff_port as u16 } else { 443 as u16 };
     let hs_tmo = calc_phase_timeout_ms(session.tls_handshake_timeout_ms, session.timeout_ms, 0);
     let target_h3 = http::AltSvcEndpoint { port: port_num, .. };
-    let h3_idx, st = h3_begin_pooled_or_race(session, p_url, origin_buf[..], target_h3, now_sec, hs_tmo, 0);
+    let h3_idx, st = h3_begin_pooled_or_race(
+        session, p_url, origin_buf[..], target_h3, now_sec, hs_tmo, 0,
+        h3_hash_session_headers_isolation(session, headers, p_url.hostname()),
+    );
     guard h3_idx >= 0 && h3_idx < g_h3_ep_pool.len else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 dial failed");
     }
@@ -951,16 +954,21 @@ fn recv_h2_realtime_chunk<B>(
     return got_data;
 }
 
-fn recv_more_on_live_ws(session: client::Session&, slot: LiveWsSlot&) -> bool {
+fn recv_more_on_live_ws(
+    session:         client::Session&,
+    slot:            LiveWsSlot&,
+    deadline_ns:     i64,
+    step_timeout_ms: u32,
+) -> bool {
     var scratch: u8[4096] = [0; 4096];
     if slot.mode == LIVE_MODE_H1 {
-        let n = slot.tr.recv_slice(scratch[..], slot.timeout_ms);
+        let n = slot.tr.recv_slice(scratch[..], step_timeout_ms);
         guard n > 0 && n <= scratch.len else { return false; }
         return slot.rx_buf.try_append(scratch[..n]);
     }
     if slot.mode == LIVE_MODE_H2 {
         return recv_h2_realtime_chunk(
-            session, slot.conn_id, slot.h2_stream_id, slot.timeout_ms, slot.h2_rx_buf,
+            session, slot.conn_id, slot.h2_stream_id, step_timeout_ms, slot.h2_rx_buf,
             slot.h2_pending_conn_wu, slot.h2_pending_strm_wu, slot.h2_peer_eof, slot.rx_buf,
         );
     }
@@ -969,13 +977,13 @@ fn recv_more_on_live_ws(session: client::Session&, slot: LiveWsSlot&) -> bool {
         return false;
     }
     let h3_slot .= g_h3_ep_pool[h3i];
-    let dl = wing::calc_body_deadline_ns(slot.timeout_ms);
-    guard h3_ep_step_io(h3_slot, dl, slot.h3_stream_id, true) else { return false; }
+    guard h3_ep_step_io(h3_slot, deadline_ns, slot.h3_stream_id, true) else { return false; }
     var out_b: u8[>..] = [];
     let added = http3::drain_response_body(h3_slot.h3_conn, slot.h3_stream_id, out_b);
     guard added >= 0 else { return false; }
     if added > 0 { return slot.rx_buf.try_append(out_b[..]); }
-    return true;
+    let _, has_budget = wing::next_body_step_timeout_ms(deadline_ns, slot.timeout_ms);
+    return has_budget;
 }
 
 fn ws_live_send_op(
@@ -1054,13 +1062,33 @@ fn ws_live_recv_op(
     let idx = find_live_ws_slot(ws_sess.user_tag);
     guard idx >= 0 && idx < g_live_ws_slots.len else { return false; }
     let slot .= g_live_ws_slots[idx];
+    // Defense(ws-recv-bounds): Enforce overall deadline and control/fragment caps matching
+    // realtime::ws_recv_frame so H3 epoll timeouts and ping floods cannot spin indefinitely.
+    let deadline_ns = wing::calc_body_deadline_ns(slot.timeout_ms);
+    let max_ctrl = realtime::WS_LIVE_MAX_CTRL_FRAMES as i64;
+    let max_frag = realtime::WS_LIVE_MAX_FRAG_FRAMES as i64;
+    var ctrl_frames: i64 = 0;
+    var frag_frames: i64 = 0;
     loop {
+        let rem_ms, has_budget = wing::next_body_step_timeout_ms(deadline_ns, slot.timeout_ms);
+        guard has_budget else { return false; }
         if slot.rx_buf.len >= 2 {
+            let first_opcode = slot.rx_buf[0] & 0x0F;
             let ready, ok_frame = step_ws_rx_frame(session, slot, ws_sess, out_opcode, out_payload);
             if ready { return ok_frame; }
-            if ok_frame { continue; }
+            let is_frag = ok_frame && !rfc::is_ws_control_opcode(first_opcode) && slot.ws.frag_opcode != 0;
+            if is_frag {
+                frag_frames += 1;
+                guard frag_frames < max_frag else { return false; }
+                continue;
+            }
+            if ok_frame {
+                ctrl_frames += 1;
+                guard ctrl_frames < max_ctrl else { return false; }
+                continue;
+            }
         }
-        guard recv_more_on_live_ws(session, slot) else { return false; }
+        guard recv_more_on_live_ws(session, slot, deadline_ns, rem_ms) else { return false; }
     }
 }
 

@@ -107,6 +107,7 @@ struct H3PooledEndpointSlot {
     generation:                 u64                = 0,
     session_tag:                u64                = 0,
     policy_hash:                u64                = 0,
+    isolation_hash:             u64                = 0,
     origin_key:                 u8[..280]          = [],
     peer_ip:                    u8[..128]          = [],
     peer_port:                  u16                = 0,
@@ -699,6 +700,7 @@ fn h3_quic_start_tls_handshake(
     defer release_pure_tls_client_config_handles(tls_cfg, session.trust_store);
     let prep_err = prepare_pure_tls_client_config(
         session, host_str, "", eff_insecure, tls_tmo_ms, now_sec, tls_cfg, "h3",
+        current_url.effective_port() as u16, session.h3_session_tag,
     );
     guard http::ok(prep_err) && tp_wire.len > 0 else { return false; }
 
@@ -833,18 +835,81 @@ fn h3_initiate_key_update_for_origin(
     return false;
 }
 
+fn h3_hash_auth_binding(session: const client::Session&, headers: const http::HeaderMap&) -> u64 {
+    let h0: u64 = if session.creds.has_credentials {
+        core::hash_combine_u64(
+            core::hash_combine_u64(0, core::wyhash64(session.creds.username[..], 1)),
+            core::wyhash64(session.creds.password[..], 2),
+        )
+    } else {
+        0
+    };
+    let auth_hdr = http::get_header(headers, "authorization");
+    let h1 = if auth_hdr.len > 0 { core::hash_combine_u64(h0, core::wyhash64(auth_hdr, 3)) } else { h0 };
+    let pauth_hdr = http::get_header(headers, "proxy-authorization");
+    return if pauth_hdr.len > 0 { core::hash_combine_u64(h1, core::wyhash64(pauth_hdr, 4)) } else { h1 };
+}
+
+fn h3_hash_session_headers_isolation(
+    session:  const client::Session&,
+    headers:  const http::HeaderMap&,
+    host_str: const u8[:],
+) -> u64 {
+    let h0 = core::hash_combine_u64(2, core::wyhash64(host_str, 1));
+    return core::hash_combine_u64(h0, h3_hash_auth_binding(session, headers));
+}
+
+fn h3_hash_isolation(
+    session:  const client::Session&,
+    ctx:      const RequestExecutionContext&,
+    host_str: const u8[:],
+) -> u64 {
+    // Defense(h3-pool-isolation): Mirror build_live_hop_pool_key (NIK, tenant_id_hash,
+    // socket_auth_binding) so cross-site, cross-tenant, and differently-authed H3 requests
+    // never coalesce onto one QUIC connection.
+    let site_site = if ctx.top_frame_origin.host.len > 0 {
+        ctx.top_frame_origin.host[..]
+    } else if !ctx.site_for_cookies.is_null && ctx.site_for_cookies.registrable_domain.len > 0 {
+        ctx.site_for_cookies.registrable_domain[..]
+    } else {
+        host_str
+    };
+    var h = core::hash_combine_u64(1, core::wyhash64(site_site, 1));
+    h = core::hash_combine_u64(h, if ctx.had_cross_site_hop { 1 } else { 0 });
+    if ctx.has_initiator && ctx.initiator.host.len > 0 {
+        h = core::hash_combine_u64(h, core::wyhash64(ctx.initiator.host[..], ctx.initiator.port as u64));
+    }
+    if ctx.top_frame_origin.host.len > 0 {
+        h = core::hash_combine_u64(
+            h, core::wyhash64(ctx.top_frame_origin.host[..], ctx.top_frame_origin.port as u64),
+        );
+    }
+    return core::hash_combine_u64(h, h3_hash_auth_binding(session, ctx.headers));
+}
+
 fn h3_ep_find_pooled_slot(
-    session_tag: u64,
-    origin_key:  const u8[:],
-    policy_hash: u64,
-    target_port: u16,
+    session_tag:    u64,
+    origin_key:     const u8[:],
+    policy_hash:    u64,
+    target_port:    u16,
+    isolation_hash: u64         = 0,
+    chosen_ip:      const u8[:] = "",
 ) -> i64 {
+    let has_ip = chosen_ip.len > 0;
+    var c_addr = core::IpAddr { .. };
+    var ok_c = false;
+    if has_ip {
+        c_addr, ok_c = net::canonicalize_udp_peer_ip(chosen_ip);
+    }
     for i in g_h3_ep_pool.len {
         guard i >= 0 && i < g_h3_ep_pool.len else { break; }
         let s .= g_h3_ep_pool[i];
+        let ip_ok = !has_ip || (ok_c && core::ip_addr_equals(s.expected_addr, c_addr)) ||
+            s.peer_ip[..] == chosen_ip;
         if s.active && s.established && s.session_tag == session_tag &&
             s.origin_key[..] == origin_key && s.policy_hash == policy_hash &&
-            s.peer_port == target_port && s.qep.slot_idx >= 0 &&
+            s.peer_port == target_port && s.isolation_hash == isolation_hash && ip_ok &&
+            s.qep.slot_idx >= 0 &&
             s.h3_conn.state == http3::ConnState.Active && !s.h3_conn.goaway_received {
             return i;
         }
@@ -1019,19 +1084,22 @@ fn h3_ep_send_preambles(slot: H3PooledEndpointSlot&) -> bool {
 }
 
 fn h3_ep_open_and_dial_slot(
-    session:     client::Session&,
-    current_url: const core::Url&,
-    origin_buf:  const u8[:],
-    chosen_ip:   const u8[:],
-    target_port: u16,
-    hs_tmo_ms:   u32,
-    now_sec:     i64,
+    session:        client::Session&,
+    current_url:    const core::Url&,
+    origin_buf:     const u8[:],
+    chosen_ip:      const u8[:],
+    target_port:    u16,
+    hs_tmo_ms:      u32,
+    now_sec:        i64,
+    isolation_hash: u64 = 0,
 ) -> i64 {
     let host_str = current_url.hostname();
     guard !is_h3_quic_blocked_by_ech(session, host_str, now_sec) else { return -1; }
     let exp_addr, ok_exp = net::canonicalize_udp_peer_ip(chosen_ip);
     guard ok_exp else { return -1; }
 
+    let s_tag = ensure_h3_session_tag(session);
+    let ticket_tenant = core::hash_combine_u64(s_tag, isolation_hash);
     let host_is_hsts = session.enable_hsts && session.hsts.is_hsts_host(host_str, now_sec);
     let eff_insecure = session.insecure_skip_verify && !host_is_hsts;
     var tls_cfg = tls::ClientHandshakeConfig { .. };
@@ -1039,6 +1107,7 @@ fn h3_ep_open_and_dial_slot(
     defer release_pure_tls_client_config_handles(tls_cfg, session.trust_store);
     let prep_err = prepare_pure_tls_client_config(
         session, host_str, "", eff_insecure, hs_tmo_ms, now_sec, tls_cfg, "h3",
+        target_port, ticket_tenant,
     );
     guard http::ok(prep_err) else { return -1; }
 
@@ -1079,7 +1148,6 @@ fn h3_ep_open_and_dial_slot(
     }
     let _ = quic::quic_endpoint_set_cc(qep, conn_id, quic::QuicCcAlgorithm.Bbr);
 
-    let s_tag = ensure_h3_session_tag(session);
     let p_hash = h3_hash_session_tls_policy(session, host_str, now_sec);
     let slot_idx = h3_ep_alloc_slot();
     guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len else {
@@ -1102,6 +1170,7 @@ fn h3_ep_open_and_dial_slot(
         generation:                 g_h3_next_slot_gen,
         session_tag:                s_tag,
         policy_hash:                p_hash,
+        isolation_hash:             isolation_hash,
         peer_port:                  target_port,
         expected_addr:              exp_addr,
         fd:                         fd,
@@ -1336,6 +1405,7 @@ fn h3_begin_pooled_or_race(
     now_sec:          i64,
     hs_tmo_ms:        u32,
     race_deadline_ns: i64,
+    isolation_hash:   u64 = 0,
 ) -> i64, i32 {
     guard !current_url.is_secure_scheme() ||
         (session.tls_backend != tls::TlsBackendKind.SystemOnly &&
@@ -1344,23 +1414,33 @@ fn h3_begin_pooled_or_race(
         }
     let s_tag = ensure_h3_session_tag(session);
     let p_hash = h3_hash_session_tls_policy(session, current_url.hostname(), now_sec);
-    let def_port = if h3_ep.port > 0 { h3_ep.port } else { current_url.effective_port() as u16 };
-    let pooled_idx = h3_ep_find_pooled_slot(s_tag, origin_buf, p_hash, def_port);
-    if pooled_idx >= 0 {
-        return pooled_idx, 1;
-    }
+    let eff_iso = if isolation_hash != 0 {
+        isolation_hash
+    } else if session.creds.has_credentials {
+        core::hash_combine_u64(
+            3,
+            core::hash_combine_u64(
+                core::wyhash64(session.creds.username[..], 1),
+                core::wyhash64(session.creds.password[..], 2),
+            ),
+        )
+    } else {
+        3
+    };
 
     var chosen_ip: u8[..128] = [];
     let target_port, ok_ip = resolve_h3_target_ip(session, current_url, h3_ep, now_sec, chosen_ip);
     guard ok_ip else { return -1, -1; }
 
-    let pooled_resolved = h3_ep_find_pooled_slot(s_tag, origin_buf, p_hash, target_port);
+    let pooled_resolved = h3_ep_find_pooled_slot(
+        s_tag, origin_buf, p_hash, target_port, eff_iso, chosen_ip[..],
+    );
     if pooled_resolved >= 0 {
         return pooled_resolved, 1;
     }
 
     let slot_idx = h3_ep_open_and_dial_slot(
-        session, current_url, origin_buf, chosen_ip[..], target_port, hs_tmo_ms, now_sec,
+        session, current_url, origin_buf, chosen_ip[..], target_port, hs_tmo_ms, now_sec, eff_iso,
     );
     guard slot_idx >= 0 else { return -1, -1; }
 
@@ -1404,11 +1484,14 @@ fn execute_encrypted_h3_quic_hop(
     let hs_tmo = calc_phase_timeout_ms(session.tls_handshake_timeout_ms, session.timeout_ms, ctx.timeout_ms);
     let s_tag = ensure_h3_session_tag(session);
     let p_hash = h3_hash_session_tls_policy(session, current_url.hostname(), now_sec);
+    let iso_hash = h3_hash_isolation(session, ctx, current_url.hostname());
 
-    var slot_idx = h3_ep_find_pooled_slot(s_tag, eff_origin[..], p_hash, target_port);
+    var slot_idx = h3_ep_find_pooled_slot(
+        s_tag, eff_origin[..], p_hash, target_port, iso_hash, chosen_ip,
+    );
     if slot_idx < 0 {
         slot_idx = h3_ep_open_and_dial_slot(
-            session, current_url, eff_origin[..], chosen_ip, target_port, hs_tmo, now_sec,
+            session, current_url, eff_origin[..], chosen_ip, target_port, hs_tmo, now_sec, iso_hash,
         );
         guard slot_idx >= 0 else { return false; }
         let hs_dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(hs_tmo, 1000000));

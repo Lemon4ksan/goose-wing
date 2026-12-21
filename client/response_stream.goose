@@ -49,6 +49,11 @@ fn close_response_stream(session: Session&, stream: ResponseStream&) {
         return;
     }
     guard conn_id >= 0 else { return; }
+    if stream.proto == ResponseStreamProto.Http2 && stream.h2_stream_id > 0 {
+        // Defense(h2-spill-reclaim): Reclaim process-global H2 spill bytes on every close path,
+        // including early aborts and connections already evicted from `session.pool`.
+        client_internal::stream_clear_h2_spill(conn_id, stream.h2_stream_id);
+    }
 
     let c_idx = session.pool.find_connection_index(conn_id);
     guard c_idx >= 0 && c_idx < session.pool.conns.len else { return; }
