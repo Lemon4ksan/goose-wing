@@ -126,7 +126,6 @@ struct H3PooledEndpointSlot {
 }
 
 var g_h3_ep_pool: H3PooledEndpointSlot[>..] = [];
-var g_h3_next_session_tag = 1 as u64;
 var g_h3_next_slot_gen = 1 as u64;
 
 inline fn is_live_h3_ep_slot(slot_idx: i64, expected_gen: u64) -> bool {
@@ -737,8 +736,9 @@ fn h3_hash_session_tls_policy(
 
 fn ensure_h3_session_tag(session: client::Session&) -> u64 {
     if session.h3_session_tag == 0 {
-        g_h3_next_session_tag += 1;
-        session.h3_session_tag = g_h3_next_session_tag;
+        // Defense(shared-session-tag): Use client::alloc_client_session_tag so eager factory
+        // sessions and lazy zero-tag sessions never collide on the same session_tag.
+        session.h3_session_tag = client::alloc_client_session_tag();
     }
     return session.h3_session_tag;
 }

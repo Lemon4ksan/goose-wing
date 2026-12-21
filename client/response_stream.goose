@@ -50,9 +50,10 @@ fn close_response_stream(session: Session&, stream: ResponseStream&) {
     }
     guard conn_id >= 0 else { return; }
     if stream.proto == ResponseStreamProto.Http2 && stream.h2_stream_id > 0 {
-        // Defense(h2-spill-reclaim): Reclaim process-global H2 spill bytes on every close path,
-        // including early aborts and connections already evicted from `session.pool`.
-        client_internal::stream_clear_h2_spill(conn_id, stream.h2_stream_id);
+        // Defense(h2-spill-reclaim): Reclaim only this session's global H2 spill bytes on
+        // every close path, including early aborts and connections already evicted from pool.
+        let owner_tag = if stream.session_tag > 0 { stream.session_tag } else { session.h3_session_tag };
+        client_internal::stream_clear_h2_spill(owner_tag, conn_id, stream.h2_stream_id);
     }
 
     let c_idx = session.pool.find_connection_index(conn_id);

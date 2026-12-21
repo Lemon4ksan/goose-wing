@@ -270,9 +270,8 @@ fn dial_live_via_proxy(
         // DoH/DoT, and ip_family before dialing the SOCKS5 proxy.
         let now_sec = div_euclid(effective_clock_us(sess), 1000000);
         var candidates: net::DnsCandidate[..32] = [];
-        var unused_ech: u8[..512]               = [];
-        let dns_err = client_internal::resolve_and_validate_live_host(
-            sess, target_host, target_port, now_sec, candidates, unused_ech, false,
+        let dns_err = client_internal::resolve_live_host_candidates_no_ech(
+            sess, target_host, target_port, now_sec, candidates,
         );
         guard http::ok(dns_err) else { return -1, false; }
         for &c in candidates {

@@ -24,51 +24,70 @@ namespace wire = wing_wire;
 
 // CHECK: cs_705_h2_spill_reclaim: ok
 fn test_705_h2_spill_reclaim() {
-    var sess = client::new_session();
-    defer sess.close();
+    var sess_a = client::new_session();
+    defer sess_a.close();
+    var sess_b = client::new_session();
+    defer sess_b.close();
+    assert(sess_a.h3_session_tag != sess_b.h3_session_tag);
     client_internal::g_h2_stream_spill_entries.clear();
     client_internal::g_h2_stream_spill_bytes.clear();
 
-    client_internal::stream_push_h2_spill(1, 1, "stale-spill-bytes");
-    client_internal::stream_push_h2_spill(1, 3, "other-stream-bytes");
-    assert(client_internal::g_h2_stream_spill_entries.len == 2);
+    client_internal::stream_push_h2_spill(sess_a.h3_session_tag, 1, 1, "a-spill-bytes");
+    client_internal::stream_push_h2_spill(sess_b.h3_session_tag, 1, 1, "b-bytes");
+    client_internal::stream_push_h2_spill(sess_b.h3_session_tag, 1, 3, "other-b-bytes");
+    assert(client_internal::g_h2_stream_spill_entries.len == 3);
 
     var s0 = client::ResponseStream {
         active:       true,
-        proto:        client::ResponseStreamProto.Http2,
+        session_tag:  sess_b.h3_session_tag,
         conn_id:      1,
+        proto:        client::ResponseStreamProto.Http2,
         h2_stream_id: 0,
         ..
     };
-    client::close_response_stream(sess, s0);
-    assert(client_internal::g_h2_stream_spill_entries.len == 2);
+    client::close_response_stream(sess_b, s0);
+    assert(client_internal::g_h2_stream_spill_entries.len == 3);
 
-    var s1 = client::ResponseStream {
+    // Closing session A's (conn_id=1, stream_id=1) must not drop session B's spill bytes.
+    var sa = client::ResponseStream {
         active:       true,
-        proto:        client::ResponseStreamProto.Http2,
+        session_tag:  sess_a.h3_session_tag,
         conn_id:      1,
+        proto:        client::ResponseStreamProto.Http2,
         h2_stream_id: 1,
         ..
     };
-    client::close_response_stream(sess, s1);
+    client::close_response_stream(sess_a, sa);
     var dst: u8[64] = [0; 64];
-    var probe = client::ResponseStream {
+    var probe_a = client::ResponseStream {
         active:       true,
-        proto:        client::ResponseStreamProto.Http2,
+        session_tag:  sess_a.h3_session_tag,
         conn_id:      1,
+        proto:        client::ResponseStreamProto.Http2,
         h2_stream_id: 1,
         ..
     };
-    assert(client_internal::stream_drain_h2_spill(probe, dst[..]) == 0);
-
-    var s3 = client::ResponseStream {
+    assert(client_internal::stream_drain_h2_spill(probe_a, dst[..]) == 0);
+    var probe_b = client::ResponseStream {
         active:       true,
-        proto:        client::ResponseStreamProto.Http2,
+        session_tag:  sess_b.h3_session_tag,
         conn_id:      1,
+        proto:        client::ResponseStreamProto.Http2,
+        h2_stream_id: 1,
+        ..
+    };
+    let nb = client_internal::stream_drain_h2_spill(probe_b, dst[..]);
+    assert(nb == 7 && dst[..nb] == "b-bytes");
+
+    var sb3 = client::ResponseStream {
+        active:       true,
+        session_tag:  sess_b.h3_session_tag,
+        conn_id:      1,
+        proto:        client::ResponseStreamProto.Http2,
         h2_stream_id: 3,
         ..
     };
-    client::close_response_stream(sess, s3);
+    client::close_response_stream(sess_b, sb3);
     assert(client_internal::g_h2_stream_spill_entries.len == 0);
     assert(client_internal::g_h2_stream_spill_bytes.len == 0);
     print("cs_705_h2_spill_reclaim: ok\n");
@@ -87,10 +106,12 @@ fn test_706_ws_recv_bounds() {
         timeout_ms: 500,
         ..
     };
-    // 20 unmasked server Ping frames exceed WS_LIVE_MAX_CTRL_FRAMES (16).
+    // 20 unmasked server Ping frames exceed WS_LIVE_MAX_CTRL_FRAMES (16); trailing text frame
+    // distinguishes hitting the cap (returns false) from draining all Pings (returns true/"x").
     for _ in 20 {
         assert(slot.rx_buf.try_push(0x89) && slot.rx_buf.try_push(0x00));
     }
+    assert(slot.rx_buf.try_push(0x81) && slot.rx_buf.try_push(0x01) && slot.rx_buf.try_push('x'));
     client_internal::g_live_ws_slots.push(slot);
 
     var ws_sess = client_internal::g_live_ws_slots[0].ws;
@@ -98,6 +119,7 @@ fn test_706_ws_recv_bounds() {
     var op:  u8      = 0;
     var pay: u8[>..] = [];
     assert(!client_internal::ws_live_recv_op(sess, ws_sess, op, pay));
+    assert(pay.len == 0);
     client_internal::g_live_ws_slots.clear();
 
     // Fragmented TEXT message with 20 fragments (> 16 control cap) still succeeds.
@@ -120,7 +142,31 @@ fn test_706_ws_recv_bounds() {
     assert(op == rfc::WS_OPCODE_TEXT && pay.len == 20);
     client_internal::g_live_ws_slots.clear();
 
-    // Expired deadline on LIVE_MODE_H3 returns false instead of looping forever.
+    // Expired deadline on a live registered H3 endpoint slot returns false at deadline check.
+    let udp_fd = net::udp_open_dual("127.0.0.1", 0, 0);
+    assert(udp_fd > 0);
+    let ep_poll = net::epoll_create();
+    assert(ep_poll >= 0 && net::epoll_add(ep_poll, udp_fd, net::EPOLL_READ, 1));
+    let ep_cfg = quic::QuicEndpointConfig {
+        accept_incoming: false,
+        max_conns:       4,
+        ..
+    };
+    let qep, ok_q = quic::quic_endpoint_open(ep_cfg);
+    assert(ok_q);
+    let h3_idx = client_internal::h3_ep_alloc_slot();
+    assert(h3_idx >= 0);
+    let h3_gen = 777 as u64;
+    client_internal::g_h3_ep_pool[h3_idx] = client_internal::H3PooledEndpointSlot {
+        active:      true,
+        established: true,
+        generation:  h3_gen,
+        fd:          udp_fd,
+        ep_poll:     ep_poll,
+        qep:         qep,
+        ..
+    };
+    defer client_internal::h3_ep_close_slot(h3_idx);
     let expired_dl = core::sub_sat_i64(
         (core::as_nanos(core::monotonic_now()) & 0x7FFFFFFFFFFFFFFF) as i64, 1000000,
     );
@@ -128,33 +174,97 @@ fn test_706_ws_recv_bounds() {
         active:      true,
         handle_id:   44,
         mode:        client_internal::LIVE_MODE_H3,
-        h3_slot_idx: 0,
-        h3_slot_gen: 999999,
+        h3_slot_idx: h3_idx,
+        h3_slot_gen: h3_gen,
         timeout_ms:  50,
         ..
     };
+    assert(client_internal::is_live_h3_ep_slot(h3_idx, h3_gen));
     assert(!client_internal::recv_more_on_live_ws(sess, h3_slot, expired_dl, 1));
     print("cs_706_ws_recv_bounds: ok\n");
 }
 
+fn recv_exact_local(fd: i64, dst: u8[:]) -> bool {
+    var off: i64 = 0;
+    let total = dst.len;
+    while off < total {
+        let got = net::tcp_recv_slice(fd, dst[off..], 2000);
+        guard got > 0 && got <= total - off else { return false; }
+        off += got as i64;
+    }
+    return true;
+}
+
+thread_fn mock_socks5_policy_server(listener_fd: i64) {
+    // Conn 1: positive control handshake for IPv4 literal 127.0.0.1:80.
+    let c1 = net::tcp_accept(listener_fd, 5000);
+    assert(c1 > 0);
+    var gbuf: u8[3] = [0; 3];
+    assert(recv_exact_local(c1, gbuf[..]) && gbuf[0] == 0x05);
+    assert(net::tcp_send(c1, "\x05\x00") == 2);
+    var req_b: u8[10] = [0; 10];
+    assert(recv_exact_local(c1, req_b[..]) && req_b[0] == 0x05 && req_b[3] == 0x01);
+    assert(net::tcp_send(c1, "\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x50") == 10);
+    net::tcp_close(c1);
+
+    // Conn 2: rejected hostname closes before sending any SOCKS5 bytes.
+    let c2 = net::tcp_accept(listener_fd, 5000);
+    assert(c2 > 0);
+    var empty_b: u8[16] = [0; 16];
+    assert(net::tcp_recv_slice(c2, empty_b[..], 2000) <= 0);
+    net::tcp_close(c2);
+
+    // Conn 3: sentinel proves blocked dial_live_via_proxy calls never connected.
+    let c3 = net::tcp_accept(listener_fd, 5000);
+    assert(c3 > 0);
+    var sb: u8[1] = [0; 1];
+    assert(recv_exact_local(c3, sb[..]) && sb[0] == 'S');
+    net::tcp_close(c3);
+}
+
 // CHECK: cs_707_socks5_ssrf: ok
 fn test_707_socks5_ssrf() {
-    var sess = client::new_session();
-    defer sess.close();
+    let lst = net::tcp_listen("127.0.0.1", 0, 8);
+    assert(lst > 0);
+    let port = net::tcp_getsockname_port(lst);
+    assert(port > 0);
+    let tid = thread_spawn(mock_socks5_policy_server, lst);
 
-    // Direct call with unvalidated hostname under local-DNS socks5:// fails closed.
-    let fd0, ok0 = client::dial_live_socks5_proxy(-1, false, "evil.example", 80, "", "", 50);
+    // Positive control: real connected fd + IPv4 literal completes SOCKS5 handshake.
+    let pfd_ok = net::tcp_connect("127.0.0.1", port, 2000);
+    assert(pfd_ok > 0);
+    let fd_ok, ok_ok = client::dial_live_socks5_proxy(pfd_ok, false, "127.0.0.1", 80, "", "", 2000);
+    assert(fd_ok > 0 && ok_ok);
+    net::tcp_close(fd_ok);
+
+    // Negative control: real connected fd + unvalidated hostname closes with 0 bytes sent.
+    let pfd_bad = net::tcp_connect("127.0.0.1", port, 2000);
+    assert(pfd_bad > 0);
+    let fd0, ok0 = client::dial_live_socks5_proxy(pfd_bad, false, "evil.example", 80, "", "", 2000);
     assert(fd0 < 0 && !ok0);
 
-    // Default Session blocks loopback literal and resolve_override loopback under socks5://.
-    let fd1, ok1 = client::dial_live_via_proxy(sess, "socks5://127.0.0.1:1080", "127.0.0.1", 80, 50);
+    var sess = client::new_session();
+    defer sess.close();
+    var proxy_url: u8[..64] = [];
+    format(proxy_url, "socks5://127.0.0.1:", port);
+
+    // Blocked targets fail before connecting to the live SOCKS5 listener.
+    let fd1, ok1 = client::dial_live_via_proxy(sess, proxy_url[..], "127.0.0.1", 80, 2000);
     assert(fd1 < 0 && !ok1);
 
     var ov = client::ResolveOverride { port: 80, .. };
     assert(ov.host.try_set("rebind.example") && ov.ip.try_set("127.0.0.1"));
     assert(sess.resolve_overrides.try_push(ov));
-    let fd2, ok2 = client::dial_live_via_proxy(sess, "socks5://127.0.0.1:1080", "rebind.example", 80, 50);
+    let fd2, ok2 = client::dial_live_via_proxy(sess, proxy_url[..], "rebind.example", 80, 2000);
     assert(fd2 < 0 && !ok2);
+
+    // Sentinel connection verifies Conn 3 receives 'S' rather than a blocked target connection.
+    let sfd = net::tcp_connect("127.0.0.1", port, 2000);
+    assert(sfd > 0);
+    assert(net::tcp_send(sfd, "S") == 1);
+    net::tcp_close(sfd);
+    assert(thread_wait(tid));
+    net::tcp_close(lst);
     print("cs_707_socks5_ssrf: ok\n");
 }
 
@@ -278,6 +388,14 @@ fn test_711_tls_ticket_scope() {
     assert(http::ok(e1) && http::ok(e2) && http::ok(e3));
     assert(cfg1.port == 443 && cfg2.port == 8443);
     assert(cfg1.tenant_hash != 0 && cfg1.tenant_hash != cfg3.tenant_hash);
+
+    // Eager factory sessions and lazy zero-tag sessions share one monotonic allocator.
+    var lazy = client::Client { .. };
+    let lazy_tag = client_internal::ensure_h3_session_tag(lazy);
+    var eager = client::new_session();
+    defer eager.close();
+    assert(lazy_tag > 0 && eager.h3_session_tag > 0 && lazy_tag != eager.h3_session_tag);
+    assert(lazy_tag != s1.h3_session_tag && lazy_tag != s2.h3_session_tag);
     print("cs_711_tls_ticket_scope: ok\n");
 }
 
@@ -298,13 +416,21 @@ fn test_712_acme_https_and_redirect() {
 
     client::set_redirect_mode(sess, client::RedirectMode.Follow);
     let _ = sess.mock_route("GET", "https://acme.example/redir-dir", 302, "");
-    sess.add_mock_header("Location", "https://evil.example/dir");
+    sess.add_mock_header("Location", "https://acme.example/real-dir");
+    let _ = sess.mock_route(
+        "GET",
+        "https://acme.example/real-dir",
+        200,
+        "{\"newNonce\":\"https://acme.example/n\",\"newAccount\":\"https://acme.example/a\",\"newOrder\":\"https://acme.example/o\"}",
+    );
     assert(!client::acme_fetch_directory(sess, "https://acme.example/redir-dir", dir));
     assert(sess.redirect_mode == client::RedirectMode.Follow && sess.follow_redirects);
 
     var nonce: u8[..128] = [];
     let _ = sess.mock_route("HEAD", "https://acme.example/redir-nonce", 302, "");
-    sess.add_mock_header("Location", "https://evil.example/nonce");
+    sess.add_mock_header("Location", "https://acme.example/real-nonce");
+    let _ = sess.mock_route("HEAD", "https://acme.example/real-nonce", 200, "");
+    sess.add_mock_header("Replay-Nonce", "valid-redir-nonce-1");
     assert(!client::acme_fetch_nonce(sess, "https://acme.example/redir-nonce", nonce));
     assert(sess.redirect_mode == client::RedirectMode.Follow && sess.follow_redirects);
     print("cs_712_acme_https_and_redirect: ok\n");
