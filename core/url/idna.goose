@@ -455,17 +455,19 @@ inline fn punycode_decode_next_cp(
 }
 
 // Defense(punycode-canonical-uts46): Reject non-canonical xn-- labels whose decoded scalars
-// are not already UTS #46 case-folded, free of multi-maps/separators, and NFC-normalized.
+// differ after UTS #46 mapping (label separators rejected, multi-maps + folding applied) and NFC.
 fn is_canonical_uts46_nfc_cps(u_cps: const u32[:]) -> bool {
     var mapped: u32[..256] = [];
     for cp in u_cps {
         guard !uts46_is_label_separator(cp) else { return false; }
         let matched_multi, ok_multi = try_append_uts46_multi_map(cp, mapped);
-        guard ok_multi && !matched_multi else { return false; }
-        guard uts46_fold_codepoint(cp) == cp else { return false; }
+        guard ok_multi else { return false; }
+        if !matched_multi {
+            guard mapped.try_push(uts46_fold_codepoint(cp)) else { return false; }
+        }
     }
     var nfc: u32[..256] = [];
-    guard nfc_normalize_scalars(u_cps, nfc) && nfc.len == u_cps.len else { return false; }
+    guard nfc_normalize_scalars(mapped[..], nfc) && nfc.len == u_cps.len else { return false; }
     for i in nfc.len {
         guard i < u_cps.len && nfc[i] == u_cps[i] else { return false; }
     }

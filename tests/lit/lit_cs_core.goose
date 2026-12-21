@@ -49,8 +49,13 @@ fn test_idna_fullwidth_and_canonical_ace() {
     assert(!core::validate_punycode_label("xn--oh7c"));       // U+FF20 '＠'
     let bad_ace_u, bad_ace_err = core::parse_url("https://xn--wca.com/");
     assert(!bad_ace_u.valid && bad_ace_err != core::UrlParseError.None);
+    let bad_i_dot_u, bad_i_dot_err = core::parse_url("https://xn--bfa.com/");
+    assert(!bad_i_dot_u.valid && bad_i_dot_err != core::UrlParseError.None);
 
-    // Canonical lowercase NFC ACE labels still pass.
+    // Canonical lowercase NFC ACE labels still pass (including U+01F0 whose multi-map recomposes).
+    assert(core::validate_punycode_label("xn--ska"));        // U+01F0 'ǰ'
+    let good_j_caron_u, good_j_caron_err = core::parse_url("https://xn--ska.com/");
+    assert(good_j_caron_u.valid && good_j_caron_err == core::UrlParseError.None);
     assert(core::validate_punycode_label("xn--tda"));        // U+00FC 'ü'
     assert(core::validate_punycode_label("xn--bcher-kva"));  // NFC "bücher"
     assert(core::validate_punycode_label("xn--fiqs8s"));     // "中国"
