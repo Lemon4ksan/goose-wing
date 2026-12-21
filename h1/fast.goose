@@ -45,10 +45,11 @@ const H1_METH_PATCH:   u8 = 7;
 const H1_METH_CONNECT: u8 = 8;
 
 // Reply flag bitmask stored on H1Reply.flags.
-const H1_REP_CLOSE:   u16 = 1 << 0;
-const H1_REP_HEAD:    u16 = 1 << 1;
-const H1_REP_EMIT_KA: u16 = 1 << 2;
-const H1_REP_FAILED:  u16 = 1 << 3;
+const H1_REP_CLOSE:    u16 = 1 << 0;
+const H1_REP_HEAD:     u16 = 1 << 1;
+const H1_REP_EMIT_KA:  u16 = 1 << 2;
+const H1_REP_FAILED:   u16 = 1 << 3;
+const H1_REP_OVERFLOW: u16 = 1 << 4;
 
 // Little-endian wire constants for single-compare version/CRLF checks.
 const H1_VER_11_LE: u64 = 0x312E312F50545448; // "HTTP/1.1"
@@ -193,10 +194,11 @@ fn init_fast_ctx<Handler>(
     server_hdr: const u8[:] = "",
     opts:       u32         = 0,
 ) -> H1FastCtx<Handler> {
-    let srv_valid = server_hdr.len >= 2 &&
+    let srv_valid = server_hdr.len >= 9 &&
+        core::starts_with_fold(server_hdr, "server:") &&
         server_hdr[server_hdr.len - 2] == '\r' &&
         server_hdr[server_hdr.len - 1] == '\n' &&
-        is_valid_field_value(server_hdr[..server_hdr.len - 2]);
+        is_valid_field_value(server_hdr[7..server_hdr.len - 2]);
     let safe_srv = if srv_valid { server_hdr } else { server_hdr[..0] };
     var date = H1DateCache { .. };
     date.common_200[..17].copy_from(H1_OK200_LINE[..]);
@@ -677,18 +679,25 @@ fn fast_resolve_chunked_body(
     max_body_bytes: i64,
     req:            H1Req&,
 ) -> i64, ParseStatus {
-    let ch_len, c_st = scan_chunked_framing(wire[body_start..]);
-    guard c_st == ParseStatus.Complete else { return 0, c_st; }
-    let total = core::add_sat_i64(body_start, ch_len);
-    guard ch_len >= 0 && ch_len <= max_body_bytes && total >= body_start && total <= wire.len else {
-        return 0, if ch_len > max_body_bytes {
-            ParseStatus.PayloadTooLarge
-        } else {
-            ParseStatus.BadRequest
-        };
+    let src = wire[body_start..];
+    var cursor:     i64 = 0;
+    var total_body: i64 = 0;
+    while cursor >= 0 && cursor < src.len {
+        let d_start, d_end, c_st = parse_next_chunk_span(src, cursor);
+        guard c_st == ParseStatus.Complete else { return 0, c_st; }
+        if d_start == d_end {
+            let total = core::add_sat_i64(body_start, cursor);
+            guard total >= body_start && total <= wire.len else {
+                return 0, ParseStatus.BadRequest;
+            }
+            req.body = wire[body_start..total];
+            return total, ParseStatus.Complete;
+        }
+        guard d_start >= 0 && d_end >= d_start else { return 0, ParseStatus.BadRequest; }
+        total_body = core::add_sat_i64(total_body, d_end - d_start);
+        guard total_body <= max_body_bytes else { return 0, ParseStatus.PayloadTooLarge; }
     }
-    req.body = wire[body_start..total];
-    return total, ParseStatus.Complete;
+    return 0, ParseStatus.Incomplete;
 }
 
 fn fast_resolve_body(
@@ -703,6 +712,10 @@ fn fast_resolve_body(
         return body_start, ParseStatus.Complete;
     }
     if (req.flags & H1_FLAG_HAS_TE) != 0 {
+        if (req.flags & H1_FLAG_TE_NON_CHUNKED) != 0 {
+            req.body = "";
+            return body_start, ParseStatus.Complete;
+        }
         return fast_resolve_chunked_body(wire, body_start, max_body_bytes, req);
     }
     guard req.content_length >= 0 && req.content_length <= max_body_bytes else {
@@ -789,9 +802,10 @@ fn fast_header(req: const H1Req&, name: const u8[:]) -> const u8[:] {
 
 // Returns the validated `Host` header slice in O(1) without scanning `req.headers_raw`.
 inline fn fast_host(req: const H1Req&) -> const u8[:] {
-    let s = req.host_off;
-    let e = s + req.host_len;
-    guard e >= s && e <= req.headers_raw.len else { return ""; }
+    let s: i64 = req.host_off;
+    let l: i64 = req.host_len;
+    let e = s + l;
+    guard s >= 0 && e >= s && e <= req.headers_raw.len else { return ""; }
     return req.headers_raw[s..e];
 }
 
@@ -892,15 +906,21 @@ inline fn rep_fail(rep: H1Reply&) -> bool {
     return false;
 }
 
+inline fn rep_overflow(rep: H1Reply&) -> bool {
+    rep.pos = rep.start;
+    rep.flags = rep.flags | H1_REP_FAILED | H1_REP_OVERFLOW;
+    return false;
+}
+
 inline fn rep_write(rep: H1Reply&, src: const u8[:]) -> bool {
     guard src.len > 0 else { return true; }
     let p = rep.pos as i64;
     guard p >= 0 && p <= rep.tx.len && src.len <= rep.tx.len - p else {
-        return rep_fail(rep);
+        return rep_overflow(rep);
     }
     let end = p + src.len;
     guard end >= p && end <= rep.tx.len && end <= 0x7FFFFFFF else {
-        return rep_fail(rep);
+        return rep_overflow(rep);
     }
     rep.tx[p..end].copy_from(src);
     rep.pos = end as u32;
@@ -913,16 +933,19 @@ inline fn rep_write_status(rep: H1Reply&, status: u16) -> bool {
     if line.len > 0 {
         return rep_write(rep, line);
     }
-    var buf: u8[..24] = [];
+    var buf: u8[..64] = [];
     let _ = buf_append(buf, "HTTP/1.1 ");
     core::format_u64_dec(status, buf);
-    let _ = buf_append(buf, " OK\r\n");
+    let _ = buf_append(buf, " ");
+    let _ = buf_append(buf, status_phrase(status));
+    let _ = buf_append(buf, "\r\n");
     return rep_write(rep, buf[..]);
 }
 
 inline fn rep_write_cl_digits(rep: H1Reply&, body_len: i64) -> bool {
     let p = rep.pos as i64;
-    guard body_len >= 0 && p >= 0 && p < rep.tx.len else { return rep_fail(rep); }
+    guard body_len >= 0 else { return rep_fail(rep); }
+    guard p >= 0 && p < rep.tx.len else { return rep_overflow(rep); }
     if body_len < 10 {
         rep.tx[p] = ('0' + body_len) as! u8;
         rep.pos = (p + 1) as u32;
@@ -935,7 +958,7 @@ inline fn rep_write_cl_digits(rep: H1Reply&, body_len: i64) -> bool {
         return true;
     }
     let n = core::fast_u64toa(body_len as u64, rep.tx[p..]);
-    guard n > 0 && n <= rep.tx.len - p && p + n <= 0x7FFFFFFF else { return rep_fail(rep); }
+    guard n > 0 && n <= rep.tx.len - p && p + n <= 0x7FFFFFFF else { return rep_overflow(rep); }
     rep.pos = (p + n) as u32;
     return true;
 }
@@ -961,11 +984,11 @@ inline fn rep_write_head_prefix(rep: H1Reply&, status: u16, content_type: const 
         }
     }
     if content_type.len > 0 {
-        guard is_valid_field_value(content_type) &&
-              rep_write(rep, "Content-Type: ") &&
+        guard is_valid_field_value(content_type) else { return rep_fail(rep); }
+        guard rep_write(rep, "Content-Type: ") &&
               rep_write(rep, content_type) &&
               rep_write(rep, "\r\n") else {
-            return rep_fail(rep);
+            return false;
         }
     }
     return true;
@@ -1036,12 +1059,13 @@ fn fast_reply_begin(rep: H1Reply&, status: u16, content_type: const u8[:]) -> bo
 }
 
 // Appends a validated response header line directly into `rep.tx`.
-// Rejects CR/LF/CTL/invalid tchar and framing headers (`Content-Length`, `Transfer-Encoding`, `Host`).
+// Rejects CR/LF/CTL/invalid tchar and framing/connection headers to prevent smuggling.
 fn fast_reply_header(rep: H1Reply&, name: const u8[:], val: const u8[:]) -> bool {
     guard (rep.flags & H1_REP_FAILED) == 0 else { return false; }
     guard is_valid_token(name) && is_valid_field_value(val) else { return rep_fail(rep); }
     let forbidden = core::eq_ascii_fold(name, "content-length") ||
         core::eq_ascii_fold(name, "transfer-encoding") ||
+        core::eq_ascii_fold(name, "connection") ||
         core::eq_ascii_fold(name, "host");
     guard !forbidden else { return rep_fail(rep); }
     return rep_write(rep, name) &&
@@ -1111,14 +1135,38 @@ fn fast_parse_err_response(
     return fast_reply_error(tx, tx_pos, 400, "Bad Request", common_200, server_extra);
 }
 
+inline fn finish_fast_handler_result(
+    tx:         u8[:],
+    tx_pos:     i64,
+    rep:        const H1Reply&,
+    ok:         bool,
+    common_200: const u8[:],
+    server_hdr: const u8[:],
+) -> bool, bool, i64, bool {
+    if ok && (rep.flags & H1_REP_FAILED) == 0 {
+        let end_pos = rep.pos as i64;
+        guard end_pos >= tx_pos && end_pos <= tx.len else { return false, false, 0, true; }
+        return true, false, end_pos - tx_pos, (rep.flags & H1_REP_CLOSE) != 0;
+    }
+    if (rep.flags & H1_REP_OVERFLOW) != 0 {
+        return false, true, 0, false;
+    }
+    // Defense(HandlerFail500): Non-overflow handler errors emit 500 + close instead of growing TX to 16 MB.
+    let err_n, ok_e = fast_reply_error(
+        tx, tx_pos, 500, "Internal Server Error", common_200, server_hdr,
+    );
+    if !ok_e { return false, true, 0, false; }
+    return true, false, err_n, true;
+}
+
 // Decodes a chunked request body outside the hot loop to keep hot-path frames free of `[>..]`.
-// Returns `(handled_ok, tx_bytes_written, close_after)`.
+// Returns `(handled_ok, is_overflow, tx_bytes_written, close_after)`.
 fn dispatch_fast_te_request<Handler>(
     ctx:        H1FastCtx<Handler>&,
     req:        const H1Req&,
     rep:        H1Reply&,
     common_200: const u8[:],
-) -> bool, i64, bool {
+) -> bool, bool, i64, bool {
     let start = rep.start as i64;
     var decoded: u8[>..] = [];
     let _, dec_st = decode_chunked_body(req.body, decoded);
@@ -1126,17 +1174,12 @@ fn dispatch_fast_te_request<Handler>(
         let err_n, ok_err = fast_parse_err_response(
             rep.tx, start, dec_st, common_200, ctx.server_hdr,
         );
-        return ok_err, err_n, true;
+        return ok_err, !ok_err, err_n, true;
     }
     var eff = req;
     eff.body = decoded[..];
     let ok = ctx.handler.handle_fast(eff, rep);
-    guard ok && (rep.flags & H1_REP_FAILED) == 0 else {
-        return false, 0, (rep.flags & H1_REP_CLOSE) != 0;
-    }
-    let end_pos = rep.pos as i64;
-    guard end_pos >= start && end_pos <= rep.tx.len else { return false, 0, true; }
-    return true, end_pos - start, (rep.flags & H1_REP_CLOSE) != 0;
+    return finish_fast_handler_result(rep.tx, start, rep, ok, common_200, ctx.server_hdr);
 }
 
 inline fn init_req_reply(
@@ -1164,16 +1207,16 @@ inline fn init_req_reply(
 }
 
 // Handles one complete pipelined request at `tx[tx_pos..]`.
-// Returns `(handled_ok, tx_bytes_written, should_close)`.
+// Returns `(handled_ok, is_overflow, tx_bytes_written, should_close)`.
 inline fn dispatch_one_fast<Handler>(
     ctx:        H1FastCtx<Handler>&,
     req:        const H1Req&,
     tx:         u8[:],
     tx_pos:     i64,
     common_200: const u8[:],
-) -> bool, i64, bool {
+) -> bool, bool, i64, bool {
     guard tx_pos >= 0 && tx_pos <= tx.len && tx_pos <= 0x7FFFFFFF else {
-        return false, 0, false;
+        return false, true, 0, false;
     }
     var rep = init_req_reply(tx, tx_pos, common_200, ctx.server_hdr, ctx.emit_keep_alive, req);
     if (req.flags & H1_FLAG_HAS_TE) != 0 {
@@ -1181,16 +1224,12 @@ inline fn dispatch_one_fast<Handler>(
             let err_n, ok_e = fast_reply_error(
                 tx, tx_pos, 501, "Not Implemented", common_200, ctx.server_hdr,
             );
-            return ok_e, err_n, true;
+            return ok_e, !ok_e, err_n, true;
         }
         return dispatch_fast_te_request(ctx, req, rep, common_200);
     }
     let ok = ctx.handler.handle_fast(req, rep);
-    let close_after = (rep.flags & H1_REP_CLOSE) != 0;
-    guard ok && (rep.flags & H1_REP_FAILED) == 0 else { return false, 0, close_after; }
-    let end_pos = rep.pos as i64;
-    guard end_pos >= tx_pos && end_pos <= tx.len else { return false, 0, true; }
-    return true, end_pos - tx_pos, close_after;
+    return finish_fast_handler_result(tx, tx_pos, rep, ok, common_200, ctx.server_hdr);
 }
 
 // Parses and serializes as many pipelined HTTP/1.1 requests as fit in `tx`.
@@ -1219,9 +1258,9 @@ fn fast_serve_batch<Handler>(
             if ok_err { return rx.len, tx_pos + err_n, true, false; }
             return consumed, tx_pos, false, handled == 0;
         }
-        let ok_d, wrote, close_after = dispatch_one_fast(ctx, req, tx, tx_pos, common_200);
+        let ok_d, is_ovf, wrote, close_after = dispatch_one_fast(ctx, req, tx, tx_pos, common_200);
         if !ok_d {
-            return consumed, tx_pos, false, handled == 0;
+            return consumed, tx_pos, !is_ovf, is_ovf && handled == 0;
         }
         consumed += step_len;
         tx_pos += wrote;

@@ -28,13 +28,13 @@ fn handle_fast(_app: FastServerApp&, req: const h1::H1Req&, rep: h1::H1Reply&) -
     let uid, ok_id = h1::fast_match_param(req.path, "/api/v1/users/");
     if ok_id && req.method_id == h1::H1_METH_GET {
         let region = h1::fast_header(req, "X-Client-Region");
-        var body: u8[..256] = [];
+        var body: u8[..1024] = [];
         guard h1::buf_append(body, "{\"id\":\"") &&
               h1::fast_json_escape_append(body, uid) &&
               h1::buf_append(body, "\",\"region\":\"") &&
               h1::fast_json_escape_append(body, region) &&
-              h1::buf_append(body, "\"}") else {
-            return false;
+              h1::buf_append(body, "\",\"engine\":\"goose-wing\"}") else {
+            return h1::fast_reply_static(rep, 414, "text/plain", "URI Too Long");
         }
         return h1::fast_reply_static(rep, 200, "application/json", body[..]);
     }
@@ -159,7 +159,7 @@ fn run_self_test() {
         s2 == h1::ParseStatus.Complete && r2.status_code == 200 &&
         r2.body == "{\"message\":\"Hello, World!\"}" &&
         s3 == h1::ParseStatus.Complete && r3.status_code == 200 &&
-        r3.body == "{\"id\":\"42\",\"region\":\"eu-\\\"c\\\"\\\\1\"}" &&
+        r3.body == "{\"id\":\"42\",\"region\":\"eu-\\\"c\\\"\\\\1\",\"engine\":\"goose-wing\"}" &&
         n1 + n2 + n3 == rx.len;
     print("h1_fast_server: ok=", ok);
 }

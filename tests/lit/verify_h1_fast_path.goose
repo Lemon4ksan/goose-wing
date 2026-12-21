@@ -8,6 +8,7 @@
 import std;
 import wing_h1 from "../..";
 
+namespace core = wing_core;
 namespace h1 = wing_h1;
 
 struct BenchApp {
@@ -203,11 +204,53 @@ fn test_memo_and_batch() {
     let rej_after = !h1::fast_reply_end(bad_rep, "ignored") && bad_rep.pos == 0;
     var bad_rep2 = h1::H1Reply { tx: tx[..], start: 0, pos: 0, status: 200, flags: 0, .. };
     let rej_cl = !h1::fast_reply_header(bad_rep2, "Content-Length", "99");
+    var bad_rep3 = h1::H1Reply { tx: tx[..], start: 0, pos: 0, status: 200, flags: 0, .. };
+    let rej_conn = !h1::fast_reply_header(bad_rep3, "Connection", "keep-alive");
     let _, p_dot = h1::fast_match_param("/api/v1/users/..", "/api/v1/users/");
     let _, p_extra = h1::fast_match_param("/api/v1/users/42/posts", "/api/v1/users/");
 
+    // Non-overflow handler failures emit 500 + close without setting need_more_tx.
+    let bh = "GET /badhdr HTTP/1.1\r\nHost: local\r\n\r\n";
+    let _, tbh, clbh, nmbh = h1::on_conn_data(ctx, bh, tx[..], 784111777);
+    let rbh, _, sbh = h1::parse_response_view(tx[..tbh], false);
+    let ok_bh = sbh == h1::ParseStatus.Complete && clbh && !nmbh && rbh.status_code == 500;
+
+    var long_req: u8[..512] = [];
+    long_req.append("GET /api/v1/users/");
+    for _ in 260 { long_req.push('x'); }
+    long_req.append(" HTTP/1.1\r\nHost: local\r\n\r\n");
+    let _, tlr, cllr, nmlr = h1::on_conn_data(ctx, long_req[..], tx[..], 784111777);
+    let rlr, _, slr = h1::parse_response_view(tx[..tlr], false);
+    let ok_lr = slr == h1::ParseStatus.Complete && cllr && !nmlr && rlr.status_code == 500;
+
+    // Chunked max_body_bytes counts decoded bytes (5 ok, 6 -> 413); non-chunked TE returns 501 early.
+    let ch5 = "POST /echo HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+    let ch6 = "POST /echo HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nhello!\r\n0\r\n\r\n";
+    let _, _, st_ch5 = h1::parse_fast_request(ch5, ctx.memo, 8192, 5);
+    let _, _, st_ch6 = h1::parse_fast_request(ch6, ctx.memo, 8192, 5);
+    let nc_nob = "POST /echo HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: gzip, chunked\r\n\r\n";
+    let _, tnc2, clnc2, nmnc2 = h1::on_conn_data(ctx, nc_nob, tx[..], 784111777);
+    let rnc2, _, snc2 = h1::parse_response_view(tx[..tnc2], false);
+    let ok_te_lim = st_ch5 == h1::ParseStatus.Complete &&
+        st_ch6 == h1::ParseStatus.PayloadTooLarge &&
+        snc2 == h1::ParseStatus.Complete && clnc2 && !nmnc2 && rnc2.status_code == 501;
+
+    // Invalid server_hdr omitted; status_phrase used for 429; mid-batch Connection: close stops.
+    let evil_ctx = h1::init_fast_ctx(BenchApp { .. }, "X-Evil: 1\r\n", 0);
+    let ok_srv = !core::contains(evil_ctx.date.common_200[..evil_ctx.date.common_len], "X-Evil");
+    var rep429 = h1::H1Reply { tx: tx[..], start: 0, pos: 0, status: 429, flags: 0, .. };
+    let ok_429 = h1::fast_reply_begin(rep429, 429, "text/plain") &&
+        h1::fast_reply_end(rep429, "slow") &&
+        core::starts_with(tx[..rep429.pos], "HTTP/1.1 429 Too Many Requests\r\n");
+    let mid_cl = "GET /plaintext HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\nGET /json HTTP/1.1\r\nHost: local\r\n\r\n";
+    let cmid, tmid, clmid, nmmid = h1::on_conn_data(ctx, mid_cl, tx[..], 784111777);
+    let rmid, nmid, smid = h1::parse_response_view(tx[..tmid], false);
+    let ok_mid = cmid == 59 && nmid == tmid && clmid && !nmmid &&
+        smid == h1::ParseStatus.Complete && rmid.body == "Hello, World!";
+
     let ok = ok1 && ok2 && ok10 && memo_ok && ok_dyn && ok_hd && ok_sz && ok_ch && ok_nc &&
-        rej_crlf && rej_after && rej_cl && !p_dot && !p_extra;
+        rej_crlf && rej_after && rej_cl && rej_conn && !p_dot && !p_extra &&
+        ok_bh && ok_lr && ok_te_lim && ok_srv && ok_429 && ok_mid;
     print("memo_batch: ", ok);
 }
 

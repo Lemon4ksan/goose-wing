@@ -5,10 +5,10 @@ excludes `tls`, `http2`, `http3`, `quic`, `grpc`, `realtime`, `auth`, `cookie`,
 `dns`, `security`, `core.compress`, and asymmetric crypto when wiring only
 `Tcp -> Http1 -> Router`.
 
-`wing_h1.build` compiles three C shims (`shim/core_base.c`, `shim/simd.c`, and
-`shim/tcp.c`) and exports `wing_core::csprng_fill` and `wing_core::csprng_u64`
-alongside zero-copy HTTP/1.1 framing, routing, middleware chaining, and a
-minimal client exchange path.
+`wing_h1.build` compiles three C shims (`shim/core_base.c`, `shim/tcp.c`, and
+`shim/h1_loop_linux.c` on Linux or `shim/h1_loop_portable.c` on Windows/macOS)
+with zero `goose-crypto` dependency and zero mutable globals. Opt into
+`wing_core::csprng_fill` and `wing_core::csprng_u64` via `wing_h1_crypto.goose`.
 
 ## Quick start
 
@@ -96,6 +96,7 @@ are shared across `h1/*.goose` files.
 | `write_body` | `wire.goose` | Appends bytes into `ResponseView.body_buf` |
 | `add_header` | `wire.goose` | Validates and appends an extra response header |
 | `is_empty_body_status` | `wire.goose` | Checks `1xx`, `204`, `304` empty-body statuses (cross-file helper) |
+| `status_phrase` | `wire.goose` | Canonical HTTP reason phrase lookup (cross-file helper) |
 | `serialize_response_head` | `wire.goose` | Serializes status line and headers into `out` |
 | `serialize_response` | `wire.goose` | Serializes full HTTP/1.1 response into `out` |
 | `send_response_vectored` | `wire.goose` | Sends response headers and body via `send2` |
