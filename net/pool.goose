@@ -320,7 +320,19 @@ inline fn is_tunnel_fd_healthy(fd: i64, is_h1: bool) -> bool {
 }
 
 fn is_synthetic_transport_healthy(t: const Transport&, fd: i64, is_h1: bool) -> bool, bool {
-    let mode = if is_h1 { VirtualPipeIdleMode.RejectUnread } else { VirtualPipeIdleMode.AllowUnread };
+    let is_tls_outer = match t {
+        Tls _ => true,
+        TlsBackend _ => true,
+        _ => false,
+    };
+    // Defense(tls-control-record-idle): Bytes below Transport.Tls/TlsBackend may be
+    // post-handshake control records (e.g. NewSessionTicket), not unexpected HTTP/1.1 bytes.
+    let reject_unread = is_h1 && !is_tls_outer;
+    let mode = if reject_unread {
+        VirtualPipeIdleMode.RejectUnread
+    } else {
+        VirtualPipeIdleMode.AllowUnread
+    };
     let is_direct_virt = match t {
         Virtual _ => true,
         _ => false,
@@ -337,7 +349,7 @@ fn is_synthetic_transport_healthy(t: const Transport&, fd: i64, is_h1: bool) -> 
         return ok_vp && is_virtual_pipe_healthy(ps, is_b, mode), true;
     }
     if is_tunnel_fd(fd) {
-        return is_tunnel_fd_healthy(fd, is_h1), true;
+        return is_tunnel_fd_healthy(fd, reject_unread), true;
     }
     return true, false;
 }

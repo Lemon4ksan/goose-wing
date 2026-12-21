@@ -249,6 +249,46 @@ fn test_737_pool_skips_peek_on_synthetic_fds() {
     var c_sv = net::PooledConnection { transport: net::Transport.Tcp { fd: stale_virt }, .. };
     assert(!net::is_connection_healthy(c_st, 5000000000, true) && c_st.closed);
     assert(!net::is_connection_healthy(c_sv, 5000000000, true) && c_sv.closed);
+
+    // 5. Unread bytes below Transport.Tls / TlsBackend over virtual pipe or tunnel stay healthy.
+    let ps6, ok_p6 = net::alloc_virtual_pipe_slot();
+    assert(ok_p6);
+    let vp_a6 = net::virtual_pipe_to_fd(ps6, false);
+    assert(net::virtual_pipe_send(ps6, true, "R") == 1);
+    var c_tls_vp = net::PooledConnection {
+        transport: net::Transport.Tls {
+            fd: vp_a6, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 0,
+        },
+        protocol:   net::NegotiatedProtocol.Http11,
+        idle_at_ns: 0,
+        ..
+    };
+    assert(net::is_connection_healthy(c_tls_vp, 5000000000, true) && !c_tls_vp.closed);
+    var c_tb_vp = net::PooledConnection {
+        transport:  net::Transport.TlsBackend { fd: vp_a6, endpoint_slot: 0 },
+        protocol:   net::NegotiatedProtocol.Http11,
+        idle_at_ns: 0,
+        ..
+    };
+    assert(net::is_connection_healthy(c_tb_vp, 5000000000, true) && !c_tb_vp.closed);
+    net::free_virtual_pipe_slot(ps6);
+
+    var ta7, tb7, ok_vp7 = net::open_virtual_pipe_pair();
+    assert(ok_vp7);
+    let tun7, ok_tun7 = net::alloc_tunnel_fd(ta7);
+    assert(ok_tun7);
+    assert(tb7.send("R") == 1);
+    var c_tls_tun7 = net::PooledConnection {
+        transport: net::Transport.Tls {
+            fd: tun7, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 0,
+        },
+        protocol:   net::NegotiatedProtocol.Http11,
+        idle_at_ns: 0,
+        ..
+    };
+    assert(net::is_connection_healthy(c_tls_tun7, 5000000000, true) && !c_tls_tun7.closed);
+    net::tunnel_fd_close(tun7);
+    tb7.close();
     print("#737_OK");
 }
 
