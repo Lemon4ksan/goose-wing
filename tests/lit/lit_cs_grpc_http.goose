@@ -280,7 +280,8 @@ fn test_cs732_streaming_multipart_closing_boundary() {
 fn fill_128_non_age_headers(hdrs: http::HeaderMap&) {
     hdrs.clear();
     assert(http::append_header(hdrs, "ETag", "\"v1\""));
-    for _ in 127 {
+    assert(http::append_header(hdrs, "Cache-Control", "max-age=60"));
+    for _ in 126 {
         assert(http::append_header(hdrs, "X-Pad", "1"));
     }
     assert(hdrs.entries.len == 128);
