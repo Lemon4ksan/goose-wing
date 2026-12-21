@@ -76,23 +76,20 @@ fn test_psl_two_level_flags() {
 
 fn test_base64_zeroize_on_rollback() {
     // #724: overflow rollback must zeroize partial encoded bytes in slack capacity.
-    var out: u8[..8] = "ZZZZZZZZ";
-    out.resize(0);
-    assert(!core::try_base64_encode("secret-key", out));
-    assert(out.len == 0);
-    out.resize(8);
-    for b in out {
-        assert(b == 0);
+    // CorkBuffer exposes backing storage directly so the check does not mask slack via resize fill.
+    let base = core::CORK_BUFFER_CAP - 8;
+    var cb = core::new_cork_buffer();
+    cb.storage[base - 1] = 0xAA;
+    cb.len = base;
+    assert(!core::try_base64_encode("secret-key", cb));
+    assert(cb.len == base && cb.storage[base - 1] == 0xAA);
+    for i in base..core::CORK_BUFFER_CAP {
+        assert(cb.storage[i] == 0);
     }
 
-    var out_pref: u8[..8] = "XYZZZZZZ";
-    out_pref.resize(2);
+    var out_pref: u8[..8] = "XY";
     assert(!core::try_base64_encode("secret-key", out_pref));
     assert(out_pref.len == 2 && out_pref[..] == "XY");
-    out_pref.resize(8);
-    for i in 2..8 {
-        assert(out_pref[i] == 0);
-    }
 
     var dec: u8[..16] = [];
     assert(core::base64_decode("YWJjZGVm", dec) && dec[..] == "abcdef");
