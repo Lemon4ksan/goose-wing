@@ -165,6 +165,8 @@ fn is_valid_forwarded_host(val: const u8[:]) -> bool {
 }
 
 // Applies a parsed parameter key-value pair to a ForwardedElement (RFC 7239 Section 4 & Section 5.5).
+// Defense(forwarded-strict-unique): Rejects duplicate RFC 7239 parameters within an element and
+// fails closed on malformed elements so forwarding parsers cannot disagree.
 fn apply_forwarded_param(
     param_str: const u8[:],
     out:       http::ForwardedElement&,
@@ -537,6 +539,8 @@ fn read_status_param_name(raw: const u8[:], idx: i64&) -> const u8[:], bool {
 // Example:
 //   raw = "\"xyzzy\"", idx = 0
 //   returns: "xyzzy", ok = true, idx becomes 7
+// Defense(status-quoted-escape): Handles backslash escapes, rejects control bytes, and rolls back
+// idx on malformed or unclosed quoted status values.
 fn read_quoted_status_val(raw: const u8[:], idx: i64&) -> const u8[:], bool {
     let start_idx = idx;
     guard start_idx >= 0 && start_idx < raw.len && raw[start_idx] == '"' else { return raw[..0], false; }

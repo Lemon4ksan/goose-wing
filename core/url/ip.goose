@@ -118,6 +118,9 @@ fn is_ip_address_literal(host: const u8[:]) -> bool {
 // Example:
 //   host_str = "[fe80::1%25eth0]"
 //   returns: out = "[fe80::1]"
+// Defense(zone-id-bracket-guard): Searches for '%' only when host_str starts with '[' and
+// requires a closing ']' so non-bracketed hostnames containing %25 are not truncated (RFC 6874
+// Section 4).
 fn strip_ipv6_zone_id<B>(host_str: const u8[:], out: B&) {
     var committed = false;
     defer if !committed { out.clear(); };

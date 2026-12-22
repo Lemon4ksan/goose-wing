@@ -418,6 +418,8 @@ fn reset_stream(s: Connection&, stream_id: u32) {
 
 // Validates protocol and Anti-DoS invariants upon receiving a 9-byte frame header
 // strictly before buffering or parsing the frame payload.
+// Defense(h2-rst-conn-window): Charges DATA on reset streams to conn_recv_window and fails with
+// FLOW_CONTROL_ERROR on underflow (RFC 9113 Section 6.9).
 fn on_ingress_frame_header(s: Connection&, hdr: const FrameHeader&, now_ms: u64) -> u32 {
     if hdr.length > s.local_max_frame_size {
         return rfc::H2_ERR_FRAME_SIZE_ERROR;
@@ -452,6 +454,9 @@ fn on_ingress_frame_header(s: Connection&, hdr: const FrameHeader&, now_ms: u64)
 // ---- two-level flow control & signed window deltas (inv-flow-01) ----------
 
 // RFC 9113 Section 6.9.2: Initial Flow-Control Window Size - Applies signed window delta across active streams.
+// Defense(h2-window-limits): Pre-checks deltas against overflow, throttles >16
+// INITIAL_WINDOW_SIZE changes with ENHANCE_YOUR_CALM, and rejects increasing GOAWAY
+// Last-Stream-ID.
 fn apply_peer_initial_window_size_delta(s: Connection&, new_init_win: u32) -> u32 {
     let new_win_i64 = new_init_win as i64;
     guard new_win_i64 <= rfc::H2_MAX_WINDOW_SIZE else {

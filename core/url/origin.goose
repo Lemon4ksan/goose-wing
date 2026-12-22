@@ -32,6 +32,8 @@ fn format_outgoing_host<B>(url_val: const Url&, out: B&) {
     committed = true;
 }
 
+// Defense(origin-zone-strip): Strips IPv6 ZoneIDs on tuple and blob: origins so link-local zone
+// labels cannot split same-origin checks.
 fn origin_from_url(url_val: const Url&) -> Origin {
     guard url_val.valid else { return new_opaque_origin(); }
     let scheme_str = scheme(url_val);

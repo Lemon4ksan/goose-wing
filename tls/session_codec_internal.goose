@@ -170,6 +170,8 @@ fn is_valid_ee_solicited_entry(
     return false;
 }
 
+// Defense(tls13-ee-rpk-solicited): Rejects server/client_certificate_type in EncryptedExtensions
+// unless explicitly offered in ClientHello (RFC 8446 Section 4.2).
 fn validate_ee_solicited_extensions(
     entries:          const tls::ExtensionEntry[..64]&,
     offered_alpn_csv: const u8[:],

@@ -36,6 +36,8 @@ inline fn is_valid_h1_request_target(target: const u8[:]) -> bool {
     return true;
 }
 
+// Defense(h1-host-chars): Rejects CTL, SP, DEL, and URI/header delimiters in Host; removing
+// permits malformed or injected HTTP/1.1 Host lines on the wire.
 inline fn is_valid_h1_host_value(host: const u8[:]) -> bool {
     for b in host {
         guard b > 0x20 && b < 0x7F &&
@@ -72,6 +74,9 @@ struct H1HeaderScanFlags {
     cl_val:     i64  = -1,
 }
 
+// Defense(h1-cl-te-smuggle): Rejects duplicate Content-Length and
+// Content-Length+Transfer-Encoding co-presence on encode; removing enables request/response
+// smuggling (RFC 9112 Section 6.2).
 fn record_h1_framing_header(name: const u8[:], val: const u8[:], flags: H1HeaderScanFlags&) -> bool {
     if name.eq_ascii_fold("transfer-encoding") {
         guard !flags.has_cl && val.trim_lws().len > 0 else { return false; }
@@ -202,6 +207,8 @@ fn finish_h1_request_framing_and_body<B>(
     return out.try_append("\r\n") && out.try_append(body);
 }
 
+// Defense(h1-encode-atomic): Uses try_append and rolls back out.resize(start_len) on overflow or
+// validation failure; removing emits truncated HTTP/1.1 requests without terminating CRLFCRLF.
 fn encode_h1_request_slices<B>(
     method:        const u8[:],
     target:        const u8[:],
@@ -324,6 +331,8 @@ fn append_h1_response_headers<B>(
 // Example:
 //   encode_h1_response(200, "OK", "goose-wing", headers, "hello", false, out)
 //   returns: true, out = "HTTP/1.1 200 OK\r\nServer: goose-wing\r\nContent-Length: 5\r\n\r\nhello"
+// Defense(transactional-out): Uses try_append and defers out.resize(start_len) on !committed;
+// removing silently truncates HTTP/1.1 responses or corrupts pre-existing bytes in out.
 fn encode_h1_response<B>(
     status_code:     u16,
     reason:          const u8[:],
@@ -461,6 +470,9 @@ inline fn has_bare_cr_or_lf(s: const u8[:]) -> bool {
 // Example:
 //   raw = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nbody"
 //   returns: consumed = 45, err = HeaderParseError.None, out_status = 200
+// Invariant(h1-head-meta-sync): Resets out_status/out_headers on failure and populates
+// status_code/http_major/http_minor on all success exits; removing leaves stale metadata on
+// HeaderMap.
 fn decode_h1_response_head(
     raw:            const u8[:],
     out_status:     u16&,

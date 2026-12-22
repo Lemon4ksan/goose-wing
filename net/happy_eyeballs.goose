@@ -276,6 +276,8 @@ fn on_dns_aaaa_response(task: DnsRaceTask&, ips: const u8[:][:], now_ms: i64) {
 }
 
 // Handles incoming A response: if A arrives first, arms 50 ms RD timer.
+// Defense(he-rd-cad-floor): Unblocks IPv4 immediately when AAAA already settled (Failed/Negative)
+// and floors CAD at 10ms per RFC 8305 Section 8; omitting stalls IPv4 for 50ms or causes bursts.
 fn on_dns_a_response(task: DnsRaceTask&, ips: const u8[:][:], now_ms: i64) {
     if ips.len > 0 {
         task.a_status = DnsQueryStatus.Success;
@@ -460,6 +462,8 @@ fn tick_attempt_manager(manager: AttemptManager&, now_ms: i64) -> bool {
 }
 
 // Declares an attempt the winner, cancelling all other running sockets (BindJob parity).
+// Defense(he-winner-state): Rejects Failed or Cancelled attempts before setting Connected;
+// removing this guard lets dead sockets win the Happy Eyeballs race.
 fn bind_winner_attempt(manager: AttemptManager&, winner_id: i32, is_alternative_h3: bool = false) -> bool {
     var found = false;
     for &att in manager.attempts {

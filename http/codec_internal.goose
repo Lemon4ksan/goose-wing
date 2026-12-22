@@ -793,6 +793,8 @@ inline fn is_dcz_legacy_magic(wire: const u8[:]) -> bool {
            wire[2] == rfc::DCZ_MAGIC_BYTE2 && wire[3] == rfc::DCZ_MAGIC_BYTE3;
 }
 
+// Defense(comp-dict-match-bounds): Requires non-empty id on id-match, picks longest
+// match_pattern, enforces SFV types for match/ttl/type, and checks output cap in DCZ/DCB codecs.
 fn find_matching_dict_entry_index(
     cache:         const http::DictionaryCache&,
     origin:        const u8[:],
@@ -890,7 +892,7 @@ fn scan_dcb_dict_commands(
     cmds:        core::BrotliLz77Cmd[..2048]&,
 ) -> i64 {
     cmds.clear();
-    let d_len = min(dict.len, 65536);
+    let d_len = min(dict.len, 65520);
     let d_start = dict.len - d_len;
     guard d_start >= 0 && d_start <= dict.len else { return 0; }
     let d_slice = dict[d_start..];
@@ -914,7 +916,8 @@ fn scan_dcb_dict_commands(
         let h = core::hash4_brotli(combined[..], c_pos) & 4095;
         let cand = htable[h] as i64;
         let mlen = core::measure_lz77_match(combined[..], cand, c_pos);
-        if mlen >= 4 && mlen <= raw_content.len - pos && cand >= 0 && cand < c_pos {
+        if mlen >= 4 && mlen <= raw_content.len - pos && cand >= 0 && cand < c_pos &&
+            (c_pos - cand) <= 65520 {
             let cmd = core::BrotliLz77Cmd {
                 ins_start: lit_start as u32,
                 ins_len:   (pos - lit_start) as u32,

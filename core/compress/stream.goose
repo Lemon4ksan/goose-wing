@@ -285,6 +285,8 @@ fn zstream_write_brotli<B>(s: ZStreamCompressor&, chunk: const u8[:], out: B&, f
     return true;
 }
 
+// Defense(zstream-dict-seed): Seeds the 32 KiB sliding window from s.dict once when window_len ==
+// 0 (excluding Gzip) so preset dictionaries survive across sync-flush blocks.
 fn zstream_write_deflate<B>(s: ZStreamCompressor&, chunk: const u8[:], out: B&, flush: FlushMode) -> bool {
     let out_before = out.len;
     let saved_w = s.w;
@@ -401,6 +403,8 @@ fn drain_in_buf(d: ZStreamDecompressor&, consumed: i64) {
 }
 
 // Resolves `ContainerFormat.Auto` once enough magic/header bytes have arrived.
+// Defense(auto-short-raw): Delays past 2 bytes only for Zstd/Gzip/Zlib magic prefixes so valid
+// <10-byte raw DEFLATE streams are not stalled waiting for extra header bytes.
 fn try_resolve_auto_stream_format(d: ZStreamDecompressor&) -> bool {
     guard d.in_buf.len >= 2 else { return false; }
     let b0 = d.in_buf[0];
@@ -602,6 +606,8 @@ fn validate_zstream_trailer(d: ZStreamDecompressor&, resume_next_member: bool&) 
 // crafted streams of empty headers/trailers cannot spin the decompression loop indefinitely.
 const MAX_CONSECUTIVE_EMPTY_GZIP_MEMBERS: i64 = 1024;
 
+// Defense(zstream-dict-seed): Seeds d.window from d.dict when d.allow_dict is true and window_len
+// == 0 so Raw and FDICT Zlib streams resolve dictionary back-references.
 fn zstream_decompress_deflate_step<B>(
     d:                ZStreamDecompressor&,
     out:              B&,

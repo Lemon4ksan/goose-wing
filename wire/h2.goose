@@ -28,6 +28,8 @@ namespace http2 = wing_http2;
 namespace rfc = wing_rfc;
 
 // Appends 9 serialized header bytes to any buffer (RFC 9113 Section 4.1).
+// Defense(h2-wire-bounds): Guards 24-bit frame length and 31-bit stream ID MSB and rolls back
+// headers on payload overflow; removing masks 0x80000000 to stream 0 (RFC 9113 Section 4.1).
 fn encode_frame_header<B>(hdr: const WireFrameHeader&, out: B&) -> bool {
     guard hdr.length <= rfc::H2_MAX_FRAME_SIZE_LIMIT && hdr.stream_id <= 0x7FFFFFFF else {
         return false;
@@ -63,6 +65,9 @@ fn parse_frame_header(buf: const u8[:]) -> WireFrameHeader, u32, bool {
     return hdr, 0, true;
 }
 
+// Defense(h2-settings-bounds): Rejects out-of-range HTTP/2 SETTINGS values before emitting the
+// frame; removing emits invalid settings (RFC 9113 Section 6.5.2, RFC 8441 Section 3, RFC 9218
+// Section 5.1).
 inline fn is_valid_wire_setting(s: const WireSetting&) -> bool {
     if s.id == rfc::H2_SETTING_ENABLE_PUSH
         || s.id == rfc::H2_SETTING_ENABLE_CONNECT_PROTO
@@ -340,6 +345,8 @@ fn emit_h2_headers_chunks<B>(
     return true;
 }
 
+// Invariant(wire-table-tx): Snapshots dt alongside output length and restores both on
+// !committed; removing desynchronizes peer HPACK dynamic tables after overflow (RFC 7541 Section 4).
 fn encode_h2_headers_frame_from_map<B>(
     dt:             http2::DynamicTable&,
     stream_id:      u32,
@@ -379,6 +386,8 @@ fn encode_h2_headers_frame_from_map<B>(
 // Example:
 //   let ok = wire::encode_h2_headers_frame_from_map(st, 1, pseudo, hdrs, true, out);
 //   returns: true with framed HTTP/2 HEADERS (+CONTINUATION) bytes appended to `out`
+// Invariant(wire-table-tx): Snapshots state alongside output length and restores both on
+// !committed; removing desynchronizes peer HPACK dynamic tables after overflow (RFC 7541 Section 4).
 fn encode_h2_headers_frame_from_map<B>(
     state:          WireHpackState&,
     stream_id:      u32,
@@ -416,6 +425,9 @@ fn encode_h2_headers_frame_from_map<B>(
 // Example:
 //   raw = [0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01]
 //   returns: WireFrameHeader { length: 4, frame_type: 0, flags: 1, stream_id: 1 }, rfc::H2_ERR_NO_ERROR
+// Defense(h2-frame-rules): Validates frame size, stream-ID association, and frame-type length via
+// http2::validate_frame_header_rules; removing accepts illegal frames such as PING on stream 1
+// (RFC 9113 Section 4.2).
 fn decode_h2_frame_header(raw: const u8[:], max_frame_size: u32 = 16384) -> WireFrameHeader, u32 {
     let hdr, _, ok = parse_frame_header(raw);
     guard ok else {

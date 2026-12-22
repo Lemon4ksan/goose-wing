@@ -25,6 +25,8 @@ namespace rfc = wing_rfc;
 // Example:
 //   src = [0x00, 0x05], offset = 0
 //   returns: FrameHeader { frame_type: 0, payload_len: 5, header_len: 2 }, true
+// Defense(frame-chop-zero-consume): Rejects truncated H3 frame varints without advancing cursor
+// (RFC 9114 Section 7.1).
 checkfree fn parse_frame_header(src: const u8[:], offset: u64) -> FrameHeader, bool {
     let ftype, off1, ok1 = rfc::decode_varint(src, offset);
     guard ok1 else { return FrameHeader { .. }, false; }

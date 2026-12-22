@@ -200,6 +200,8 @@ fn write_slices(rb: RingBuffer&) -> u8[:], u8[:] {
 }
 
 // Commits n bytes written into the ring buffer via zero-copy write spans.
+// Defense(ring-commit-bounds): Rejects negative or over-capacity commit_written values and resets
+// head/tail to 0 on full drain to prevent wrap corruption.
 fn commit_written(rb: RingBuffer&, n: i64) -> IoError {
     guard n >= 0 else { return IoError.InvalidArgument; }
     guard n <= available(rb) else { return IoError.BufferFull; }

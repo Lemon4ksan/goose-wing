@@ -148,6 +148,8 @@ fn normalize_realtime_url<B>(url: const u8[:], out: B&) {
     let _ = out.try_append(url);
 }
 
+// Defense(ws-nonce-csprng): Generates each Sec-WebSocket-Key from CSPRNG/sim_rng, fails closed on
+// RNG error, and zeroizes the 16B nonce; removing produces predictable static handshake keys.
 fn prepare_ws_upgrade_request<B>(
     session:        client::Session&,
     url:            const u8[:],
@@ -301,7 +303,7 @@ fn dial_live_stream_socket(
     }
     let tls_tmo = calc_phase_timeout_ms(session.tls_handshake_timeout_ms, session.timeout_ms, 0);
     let tls_tr, _, t_err = establish_https_transport(
-        session, sock, host_str, ech_list[..], tls_tmo, now_sec, alpn_override,
+        session, sock, host_str, ech_list[..], tls_tmo, now_sec, alpn_override, port_num,
     );
     guard http::ok(t_err) else {
         net::fd_close(sock);
@@ -311,6 +313,8 @@ fn dial_live_stream_socket(
     return http::Error { .. };
 }
 
+// Defense(ws-subproto-exact): Rejects comma-joined or case-mismatched Sec-WebSocket-Protocol
+// tokens via exact has_subprotocol_token; removing violates RFC 6455 Section 4.2.2.
 fn validate_ws_101_response(
     req:        const http::Request&,
     resp:       const http::Response&,
@@ -473,6 +477,9 @@ fn open_h2_extended_connect_stream(
     }
     let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
     let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
+    if !proxy_chain.is_direct {
+        net::sanitize_tunnel_headers_for_origin(req.headers);
+    }
     var hdr_wire: u8[..65536] = [];
     guard encode_h2_headers_block(
         "CONNECT", p_url, p_url.is_secure_scheme(), req.headers, hpack_enc,
@@ -626,6 +633,28 @@ fn open_h3_extended_connect_stream(
     }
 }
 
+// Defense(ws-proxy-hdr-strip): Strips Proxy-Authorization, Proxy-Connection, and non-Upgrade hop-by-hop
+// headers while keeping Connection: Upgrade and Upgrade: websocket for RFC 6455 handshake.
+fn strip_ws_proxy_headers(headers: http::HeaderMap&) {
+    var orig_headers = copy(headers);
+    defer core::secure_zeroize_slice(orig_headers.raw_buf[..]);
+    var write_entry_i: i64        = 0;
+    var new_raw:       u8[..8192] = [];
+    defer core::secure_zeroize_slice(new_raw[..]);
+    for read_i in orig_headers.entries.len {
+        guard read_i < orig_headers.entries.len else { break; }
+        let h_name = http::entry_name(orig_headers, orig_headers.entries[read_i]);
+        let keep_ws = h_name.eq_ascii_fold("connection") || h_name.eq_ascii_fold("upgrade");
+        let drop_proxy = h_name.eq_ascii_fold("proxy-authorization") ||
+            h_name.eq_ascii_fold("proxy-connection") ||
+            (!keep_ws && net::is_tunnel_hop_by_hop_header(orig_headers, h_name));
+        if !drop_proxy {
+            http::compact_kept_entry_into(headers, read_i, write_entry_i, new_raw);
+        }
+    }
+    http::finish_compaction(headers, write_entry_i, new_raw);
+}
+
 fn ws_perform_handshake_h1_live(
     session:    client::Session&,
     req:        http::Request&,
@@ -656,7 +685,10 @@ fn ws_perform_handshake_h1_live(
     defer if !committed { tr.close(); };
 
     var req_wire: u8[..8192] = [];
-    guard wing::serialize_h1_request(req, p_url, req_wire) else {
+    var wire_req = copy(req);
+    defer core::secure_zeroize_slice(wire_req.headers.raw_buf[..]);
+    if !proxy_chain.is_direct { strip_ws_proxy_headers(wire_req.headers); }
+    guard wing::serialize_h1_request(wire_req, p_url, req_wire) else {
         let err = http::make_error(
             rfc::STATUS_BAD_REQUEST, "websocket_handshake", "request headers exceed capacity",
         );
@@ -1251,6 +1283,9 @@ inline fn append_masque_ipv6_encoded<B>(v6_raw: const u8[:], out: B&) -> bool {
 // Example:
 //   target_host = "[2001:db8::1]"
 //   returns: out = "2001%3Adb8%3A%3A1", ok = true
+// Defense(masque-ipv6-encode): Strips IPv6 brackets, validates syntax, rejects zone IDs, and
+// encodes ':' as %3A per RFC 9298 Section 2; removing emits unencoded IPv6 literals rejected by
+// proxies.
 fn encode_masque_target_host<B>(target_host: const u8[:], out: B&) -> bool {
     guard target_host.len > 0 && !target_host.contains_byte('%') else { return false; }
     var committed = false;

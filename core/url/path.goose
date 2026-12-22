@@ -16,6 +16,8 @@ inline fn decode_pct_byte(b1: u8, b2: u8) -> i32 {
     return if hi >= 0 && lo >= 0 { (hi << 4) | lo } else { -1 };
 }
 
+// Defense(pct-decode-cap): Checks capacity against decoded output bytes per push and clears out
+// on overflow instead of rejecting raw inputs whose decoded length fits.
 fn percent_decode<B>(input_bytes: const u8[:], out: B&) -> bool {
     out.clear();
     guard input_bytes.len > 0 else { return true; }
@@ -207,6 +209,8 @@ inline fn append_endpoint_combined_path(
 // Example:
 //   base_url = "http://example.com/api", endpoint = "/v1/users?p=1"
 //   returns: url with href "http://example.com/api/v1/users?p=1", err = UrlParseError.None
+// Defense(url-scheme-fallback): Rejects malformed explicit-scheme URLs instead of joining them as
+// relative paths and blocks CTL/space/file:port.
 fn parse_endpoint(base_url: const Url&, endpoint: const u8[:]) -> Url, UrlParseError {
     guard base_url.valid else {
         return Url { valid: false, .. }, UrlParseError.RelativeWithoutBase;

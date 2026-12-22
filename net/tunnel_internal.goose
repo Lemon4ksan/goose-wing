@@ -267,6 +267,8 @@ fn socks5_expected_frame_len_ct(buf: const u8[:]) -> u32 {
     return selected_len & is_v5_mask;
 }
 
+// Defense(socks5-rsv-nonzero): Rejects non-zero RSV bytes (buf[2] != 0) per RFC 1928 Section 6;
+// ignoring RSV accepts malformed or desynced proxy replies.
 fn socks5_needed_length(buf: const u8[:], atyp: u8) -> i64, net::Socks5Error {
     guard buf.len >= 4 else { return 0, net::Socks5Error.BufferTruncated; }
     if buf[2] != 0 {
@@ -611,6 +613,8 @@ inline fn decode_connect_udp_pct_octet(
 // Example:
 //   host_part = "2001%3Adb8%3A%3A1"
 //   returns: true, out_host = "2001:db8::1"
+// Defense(masque-uri-zone-and-range): Rejects raw ':' and decoded '%' (blocking zone IDs like
+// %253A) per RFC 9298 Section 3; omitting breaks URI target parsing.
 fn decode_connect_udp_target_host(host_part: const u8[:], out_host: u8[..256]&) -> bool {
     let saved_len = out_host.len;
     var committed = false;
@@ -724,6 +728,8 @@ fn decode_address_assign_entry(payload: const u8[:], cur: i64&, out_assign: net:
     return true;
 }
 
+// Defense(masque-uri-zone-and-range): Enforces start_ip <= end_ip for ROUTE_ADVERTISEMENT
+// entries; removing installs inverted RFC 9484 Section 4.7.3 ranges.
 fn is_valid_ip_range(start_ip: const u8[:], end_ip: const u8[:]) -> bool {
     guard start_ip.len > 0 && start_ip.len == end_ip.len else { return false; }
     for i in start_ip.len {

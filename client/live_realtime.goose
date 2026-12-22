@@ -157,6 +157,7 @@ fn upgrade_live_tls_fd(
     sess:       Session&,
     timeout_ms: u32,
     ech_list:   const u8[:] = "",
+    port:       u16         = 0,
 ) -> net::Transport, bool {
     let now_sec = div_euclid(effective_clock_us(sess), 1000000);
     var eff_ech: u8[..512] = [];
@@ -168,7 +169,7 @@ fn upgrade_live_tls_fd(
         eff_ech = resolved_ech;
     }
     let tr, _, err = client_internal::establish_https_transport(
-        sess, fd, sni, eff_ech[..], timeout_ms, now_sec, "http/1.1",
+        sess, fd, sni, eff_ech[..], timeout_ms, now_sec, "http/1.1", port,
     );
     return tr, http::ok(err);
 }
@@ -182,6 +183,7 @@ fn dial_live_http_connect_proxy(
     target_port: u16,
     pauth:       const u8[:],
     timeout_ms:  u32,
+    proxy_port:  u16 = 0,
 ) -> i64, bool {
     if !use_https {
         let cerr = net::http_connect_client_handshake(
@@ -192,7 +194,7 @@ fn dial_live_http_connect_proxy(
     }
     let now_sec = div_euclid(effective_clock_us(sess), 1000000);
     var outer_tr, err_ot = client_internal::establish_https_proxy_transport(
-        sess, pfd, proxy_host, timeout_ms, now_sec,
+        sess, pfd, proxy_host, timeout_ms, now_sec, proxy_port,
     );
     guard http::ok(err_ot) else { net::tcp_close(pfd); return -1, false; }
     let cerr = net::http_connect_transport_handshake(
@@ -304,7 +306,7 @@ fn dial_live_via_proxy(
         return -1, false;
     }
     return dial_live_http_connect_proxy(
-        sess, pfd, purl.hostname(), pscheme == "https", target_host, target_port, pauth[..], timeout_ms,
+        sess, pfd, purl.hostname(), pscheme == "https", target_host, target_port, pauth[..], timeout_ms, pport,
     );
 }
 
@@ -409,7 +411,7 @@ fn dial_live_transport(
         guard rem_ns > 0 else { net::fd_close(fd); return net::Transport.Disconnected, false; }
         tls_tmo_ms = min(max(div_euclid(rem_ns, 1000000), 1), timeout_ms) as u32;
     }
-    let tr, ok_t = upgrade_live_tls_fd(fd, sni, sess, tls_tmo_ms, ech_list[..]);
+    let tr, ok_t = upgrade_live_tls_fd(fd, sni, sess, tls_tmo_ms, ech_list[..], target_port);
     guard ok_t else { net::fd_close(fd); return net::Transport.Disconnected, false; }
     return tr, true;
 }

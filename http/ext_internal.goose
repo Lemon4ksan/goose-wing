@@ -69,6 +69,8 @@ fn parse_altsvc_param(param_str: const u8[:], ep: http::AltSvcEndpoint&) -> bool
 // Example:
 //   params_part = "; ma=86400; persist=1"
 //   returns: true, populates ep parameters
+// Defense(ext-header-quote-strict): Scans Alt-Svc and Link delimiters outside escaped quotes,
+// validates proto/host syntax, keeps first rel/as, and rejects trailing tokens in Incremental.
 fn parse_altsvc_params(params_part: const u8[:], ep: http::AltSvcEndpoint&) -> bool {
     let trimmed = params_part.trim_lws();
     if trimmed.len == 0 {
@@ -335,6 +337,8 @@ fn find_link_entry_end(s: const u8[:]) -> i64 {
     return s.len;
 }
 
+// Defense(link-param-unquoted-semi): Splits Link parameters via find_unquoted_byte(';') so
+// semicolons inside quoted values cannot inject or overwrite rel.
 fn read_next_link_param(rem: const u8[:]) -> const u8[:], const u8[:] {
     let s = rem.trim_start_bytes(" \t;");
     guard s.len > 0 else { return "", ""; }

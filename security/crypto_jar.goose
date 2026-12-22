@@ -34,6 +34,8 @@ struct KeyStore {
 
 // Appends a KeySlot to the store if capacity permits, master_key is non-zero, and key_id is unique.
 // Derives domain-separated signing and encryption subkeys via HKDF-SHA256.
+// Defense(jar-expiry-cors-auth): Wipes plaintext on expired jar cookies, blocks pre-revoked keys,
+// and forbids wildcard Authorization/credentialed CORS.
 fn add_key(store: KeyStore&, slot: const KeySlot&) -> bool {
     guard !slot.revoked && store.keys.len < store.keys.cap else { return false; }
     guard security_internal::is_nonzero_key_32(slot.master_key) else { return false; }
@@ -110,6 +112,8 @@ fn needs_rotation(slot: const KeySlot&, now_sec: i64) -> bool {
 }
 
 // Validates cookie creation timestamp against clock skew tolerance and max age TTL.
+// Invariant(jar-timestamp-u64): Keeps wire timestamps as u64 end-to-end and guards now_sec > 0
+// before casting to u64; rejects zero/negative clocks or non-positive max_age_sec.
 fn is_cookie_timestamp_valid(store: const KeyStore&, cookie_u: u64, now_sec: i64) -> bool {
     // RFC 6265 Section 5.2.2: The Max-Age Attribute - Zero or negative max-age expires immediately.
     guard now_sec > 0 && store.clock_skew_tolerance_sec >= 0 && store.max_age_sec > 0 else {
@@ -156,6 +160,8 @@ fn new_private_jar_with_context(
 }
 
 // Encrypts and authenticates cookie payload into binary wire format.
+// Defense(signed-jar-cap): Verifies out capacity before serializing signed wire bytes or copying
+// verified plaintext to prevent bounded-buffer aborts.
 fn seal_binary<B>(
     jar:         const PrivateJar&,
     cookie_name: const u8[:],

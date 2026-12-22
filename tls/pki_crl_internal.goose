@@ -83,6 +83,8 @@ fn validate_no_critical_x509_extensions(ext_seq_raw: const u8[:]) -> bool {
 }
 
 // RFC 5280 Section 5.1.1.2: signatureAlgorithm - Verifies full outer/inner AlgorithmIdentifier match.
+// Defense(fail-open-sig): Requires unused_bits == 0 and non-empty CRL signature BIT STRING;
+// removing admits empty outer CRL signatures (RFC 5280 Section 5.1).
 fn x509_crl_read_outer_sig(
     crl_seq:           core::ByteCursor&,
     crl_seq_end:       i64,

@@ -153,6 +153,8 @@ inline fn append_quoted_param_value<B>(val: const u8[:], out: B&) -> bool {
 // Example:
 //   name = "doc", filename = "a\"b.pdf", out = []
 //   returns: true, out = "form-data; name=\"doc\"; filename=\"a\\\"b.pdf\""
+// Defense(disposition-crlf): Rejects CR, LF, and NUL bytes in name and filename before quoting to
+// stop header injection.
 fn format_content_disposition<B>(name: const u8[:], filename: const u8[:], out: B&) -> bool {
     guard name.len > 0 && !has_crlf_or_nul(name) && !has_crlf_or_nul(filename) else {
         return false;
@@ -729,7 +731,7 @@ fn step_stream_headers(p: MultipartStreamParser&, out_part: MultipartPart&) -> M
     }
     let raw_hdrs = p.buf[skip..hdr_end];
     if raw_hdrs.len > 0 {
-        guard is_ok(parse_headers(raw_hdrs, part_headers)) else {
+        guard is_ok(parse_headers(raw_hdrs, part_headers, false, H1ResponseParseMode.AllowBareLf)) else {
             return stream_fail(p, MultipartError.InvalidPartHeaders);
         }
     }
@@ -797,7 +799,7 @@ fn step_stream_body(p: MultipartStreamParser&, out_data: u8[>..]&) -> MultipartS
         return MultipartStreamEvent.PartEnd;
     }
     let cand = find_stream_pending_boundary_candidate(
-        p.buf[..], p.part_delim[..], p.shift_table, min(p.options.max_header_bytes, 4096),
+        p.buf[..], p.part_delim[..], p.shift_table, p.options.max_header_bytes,
     );
     if cand >= 0 && cand <= p.buf.len {
         let hold_at = if cand > 0 && p.buf[cand - 1] == '\r' { cand - 1 } else { cand };
@@ -850,6 +852,8 @@ fn next_multipart_stream_event(
 //   body = "--boundary\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nval\r\n--boundary--\r\n"
 //   boundary = "boundary"
 //   returns: msg with 1 part, err = MultipartError.None
+// Defense(multipart-cte-and-mem): Rejects Content-Transfer-Encoding (RFC 7578 Section 4.7) and
+// counts part header bytes toward max_memory_bytes.
 fn parse_multipart(
     body:     const u8[:],
     boundary: const u8[:],
@@ -1002,6 +1006,8 @@ fn parse_i64_slice(s: const u8[:]) -> i64, bool {
 // Example:
 //   header_val = "bytes=0-499, 1000-1499", resource_len = 2000
 //   returns: RangeSet with parsed ranges, RangeError.None
+// Defense(range-len-cap): Rejects Range headers over 1024 bytes with ExceededMaxRanges to prevent
+// multi-range CPU floods.
 fn parse_range_header(
     header_val:    const u8[:],
     resource_len:  i64,

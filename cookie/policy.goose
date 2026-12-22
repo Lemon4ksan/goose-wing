@@ -138,6 +138,9 @@ fn is_schemeful_same_site(scheme1: const u8[:], host1: const u8[:], scheme2: con
 // ---- request sendability evaluation ----------------------------------------
 
 // Whether a cookie is sendable in the given request context (RFC 6265bis).
+// Defense(samesite-default-redirect): Requires !access.had_cross_site_hop before granting the
+// 2-minute Lax-allowing-unsafe window to Default cookies; removing enables CSRF across cross-site
+// 307/308 POST chains.
 fn is_sendable_for_samesite(cookie_val: const CanonicalCookie&, access: AccessOptions, now_us: i64) -> bool {
     if access.is_same_site {
         return true;
@@ -225,6 +228,8 @@ fn wing_cookie_internal::build_site_for_cookies(
     return site;
 }
 
+// Defense(cookie-psl-party): Rejects empty/dot/bare-PSL hosts and uppercase opaque schemes in
+// first-party checks.
 fn site_for_cookies_from_url(url: const u8[:]) -> http::SiteForCookies {
     let parsed = parse_canonical_cookie_url(url);
     return cookie_internal::build_site_for_cookies(

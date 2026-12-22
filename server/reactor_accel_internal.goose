@@ -359,6 +359,9 @@ fn reactor_handle_corrupt_rio_cq(
         net_internal::native_rio_close_cq(wk.accel.rio_tx_cq);
         wk.accel.rio_tx_cq = 0;
     }
+    // Defense(rio-corrupt-no-spin): Disables RIO mode and listener tag after CQ teardown so epoll waits.
+    wk.accel.rio_listener_fd = -1;
+    wk.accel.mode = net::ReactorAccelMode.PollFallback;
 }
 
 inline fn reactor_has_quarantined_rio_slot(accel: const net::ReactorAccelRuntime&) -> bool {
@@ -384,19 +387,12 @@ inline fn reactor_dispatch_rio_batch<Stage>(
     total_served:  i64&,
     stage:         Stage&,
 ) {
-    if rio_results.len <= 1 {
-        for &res in rio_results {
-            reactor_dispatch_single_rio_result(
-                wk, server, res, tls_config, table, leftover_pool, slot_pool,
-                timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
-            );
-        }
-        return;
-    }
-    for pass in 2 {
+    // Defense(rio-single-unstarve): Runs starvation recovery after 1-element TX completion batches too.
+    let n_passes = if rio_results.len <= 1 { 1 } else { 2 };
+    for pass in n_passes {
         for &res in rio_results {
             let is_tx = (res.request_context & net::REACTOR_REQ_TAG_MASK) == net::REACTOR_REQ_TX_TAG;
-            guard (pass == 0) == is_tx else { continue; }
+            if n_passes == 2 && (pass == 0) != is_tx { continue; }
             reactor_dispatch_single_rio_result(
                 wk, server, res, tls_config, table, leftover_pool, slot_pool,
                 timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
@@ -768,11 +764,13 @@ inline fn reactor_close_legacy_accel_slot(
     if slot >= 0 && slot < table.fds.len && table.fds[slot] > 0 {
         let _ = reactor_free_pooled_slice(table.leftover_lens, table.leftover_offs, leftover_pool, slot);
         reactor_free_slot_tls_ct(table, leftover_pool, slot);
+        // Defense(reactor-quarantine-order): Cancels/quarantines async ops before closing FD and
+        // only frees SoA slot when retired.
+        let accel_freed = net::reactor_quarantine_or_reset_slot(server::g_reactor_accel, slot);
         var tr = table.slot_transport(slot);
         tr.close();
-        let accel_freed = net::reactor_quarantine_or_reset_slot(server::g_reactor_accel, slot);
-        table.soa_table_free(slot);
         if accel_freed {
+            table.soa_table_free(slot);
             free_reactor_conn_slot(slot_pool, slot);
         }
     }
@@ -1196,6 +1194,8 @@ fn h3_read_pem_file_into<B>(path: const u8[:], out: B&) -> bool {
     }
     defer mf.mmap_file_close();
     var chunk: u8[4096] = [0; 4096];
+    // Defense(h3-pem-zeroize): Wipes PEM read scratch chunk before returning.
+    defer core::secure_zeroize_slice(chunk[..]);
     let total = mf.size as i64;
     var off: i64 = 0;
     while off < total {
@@ -1214,18 +1214,24 @@ inline fn h3_find_or_alloc_conn(state: H3EdgeServerState&, conn_id: u64) -> i64 
     for i in state.conns.len {
         if state.conns[i].active && state.conns[i].conn_id == conn_id { return i; }
     }
+    // Defense(h3-edge-conn-cap): Checks h3_edge_open() validity and caps tracked connections at 1024.
     for i in state.conns.len {
         guard i < state.conns.len else { break; }
         if !state.conns[i].active {
-            state.conns[i] = H3EncryptedConn {
-                active: true, conn_id: conn_id, h3_sess: http3::h3_edge_open(), ..
-            };
+            let sess = http3::h3_edge_open();
+            guard sess.slot_idx >= 0 else { return -1; }
+            guard i < state.conns.len else {
+                http3::h3_edge_close(sess);
+                return -1;
+            }
+            state.conns[i] = H3EncryptedConn { active: true, conn_id: conn_id, h3_sess: sess, .. };
             return i;
         }
     }
-    state.conns.push(H3EncryptedConn {
-        active: true, conn_id: conn_id, h3_sess: http3::h3_edge_open(), ..
-    });
+    guard state.conns.len < 1024 else { return -1; }
+    let sess = http3::h3_edge_open();
+    guard sess.slot_idx >= 0 else { return -1; }
+    state.conns.push(H3EncryptedConn { active: true, conn_id: conn_id, h3_sess: sess, .. });
     return state.conns.len - 1;
 }
 
@@ -1536,6 +1542,28 @@ fn h3_encode_and_send_edge_response(
     return ok_w;
 }
 
+fn h3_copy_edge_non_pseudo_headers(
+    headers:   const http::HeaderMap&,
+    authority: const u8[:],
+    req:       http::Request&,
+) -> bool {
+    for &e in headers.entries {
+        let k = http::entry_name(headers, e);
+        if k.len > 0 && k[0] == ':' { continue; }
+        let v = http::entry_value(headers, e);
+        // Defense(h3-host-authority-match): Rejects mismatched :authority and host and suppresses
+        // duplicate host (RFC 9114 Section 4.3.1).
+        if authority.len > 0 && k.eq_ascii_fold("host") {
+            guard v.eq_ascii_fold(authority) else { return false; }
+            continue;
+        }
+        let _ = http::append_header(req.headers, k, v);
+        let known_id = http::identify_known_header(k);
+        req.presence_mask |= http::header_id_to_bit(known_id);
+    }
+    return true;
+}
+
 // Defense(h3-sni-coalescing): Rejects requests whose :authority or Host conflicts
 // with tls_sni (or resolves to a configured vhost when tls_sni is empty) with 421
 // Misdirected Request (RFC 9110, RFC 9114), blocking cross-vhost coalescing.
@@ -1569,13 +1597,11 @@ fn h3_dispatch_edge_pipeline(
         let _ = http::append_header(req.headers, "host", authority);
         req.presence_mask |= http::HDR_PRESENCE_HOST;
     }
-    for &e in headers.entries {
-        let k = http::entry_name(headers, e);
-        if k.len > 0 && k[0] == ':' { continue; }
-        let v = http::entry_value(headers, e);
-        let _ = http::append_header(req.headers, k, v);
-        let known_id = http::identify_known_header(k);
-        req.presence_mask |= http::header_id_to_bit(known_id);
+    if !h3_copy_edge_non_pseudo_headers(headers, authority, req) {
+        let bad_res = http::Response { status_code: rfc::STATUS_BAD_REQUEST, .. };
+        return h3_encode_and_send_edge_response(
+            qep, state, conn_id, stream_id, h3_sess, bad_res, resp_wire, qpack_tx, served,
+        );
     }
     let sni_conflict = if tls_sni.len > 0 {
         server_internal::h2_stream_conflicts_with_sni(tls_sni, authority, req.headers)
@@ -1619,6 +1645,45 @@ fn h3_copy_edge_request_headers(
     dst_hdrs = hev.headers;
 }
 
+fn h3_find_active_stream_slot(state: const H3EdgeServerState&, conn_id: u64, stream_id: u64) -> i64 {
+    for si in state.streams.len {
+        if state.streams[si].active && state.streams[si].conn_id == conn_id &&
+            state.streams[si].stream_id == stream_id {
+            return si;
+        }
+    }
+    return -1;
+}
+
+fn h3_dispatch_completed_edge_stream(
+    server:       server::HttpServer&,
+    qep:          quic::QuicServerEndpoint&,
+    state:        H3EdgeServerState&,
+    conn_idx:     i64,
+    conn_id:      u64,
+    s_idx:        i64,
+    now_ns:       u64,
+    req_body_tmp: u8[>..]&,
+    served:       i64&,
+) {
+    guard conn_idx >= 0 && conn_idx < state.conns.len &&
+        s_idx >= 0 && s_idx < state.streams.len else {
+        return;
+    }
+    let conn_ent .= state.conns[conn_idx];
+    let st .= state.streams[s_idx];
+    req_body_tmp.clear();
+    let body_slice = pooled_buf_slice(state.body_buf[..], st.body_off, st.body_len);
+    if body_slice.len > 0 { req_body_tmp.append(body_slice); }
+    let _ = h3_dispatch_edge_pipeline(
+        server, qep, state, conn_id, st.stream_id, conn_ent.h3_sess,
+        conn_ent.tls_sni[..], conn_ent.peer_ip[..],
+        st.req_method[..], st.req_path[..], st.req_authority[..], st.req_headers,
+        req_body_tmp[..], now_ns, state.resp_wire, state.qpack_tx, served,
+    );
+    h3_release_stream_slot(state, s_idx);
+}
+
 fn h3_poll_conn_edge_events(
     server:   server::HttpServer&,
     qep:      quic::QuicServerEndpoint&,
@@ -1635,6 +1700,21 @@ fn h3_poll_conn_edge_events(
         let conn_id = state.conns[conn_idx].conn_id;
         let h3_sess .= state.conns[conn_idx].h3_sess;
         guard http3::h3_edge_poll_event(h3_sess, hev) else { break; }
+        // Defense(h3-edge-event-filter): Handles control/reset events before allocating stream
+        // slots and resets overflowed streams.
+        if hev.kind == http3::H3EdgeEventKind.GoAway || hev.kind == http3::H3EdgeEventKind.ProtocolError {
+            continue;
+        }
+        let existing_only = hev.kind == http3::H3EdgeEventKind.RequestEnd ||
+            hev.kind == http3::H3EdgeEventKind.StreamReset;
+        if existing_only {
+            let found_s = h3_find_active_stream_slot(state, conn_id, hev.stream_id);
+            if found_s < 0 { continue; }
+            if hev.kind == http3::H3EdgeEventKind.StreamReset {
+                h3_release_stream_slot(state, found_s);
+                continue;
+            }
+        }
         let s_idx = h3_find_or_alloc_stream(state, conn_id, hev.stream_id);
         guard s_idx >= 0 && s_idx < state.streams.len else { continue; }
         if hev.kind == http3::H3EdgeEventKind.RequestHead {
@@ -1649,6 +1729,7 @@ fn h3_poll_conn_edge_events(
                 state.body_buf, state.body_free, st.body_off, st.body_cap, st.body_len,
                 hev.data, 1024, max(server.max_body_bytes, 65536),
             ) {
+                http3::h3_edge_reset_stream(h3_sess, hev.stream_id);
                 h3_release_stream_slot(state, s_idx);
                 continue;
             }
@@ -1659,19 +1740,9 @@ fn h3_poll_conn_edge_events(
              ((hev.kind == http3::H3EdgeEventKind.RequestHead ||
                hev.kind == http3::H3EdgeEventKind.RequestData) && hev.end_stream));
         if done_req {
-            guard conn_idx >= 0 && conn_idx < state.conns.len else { break; }
-            let conn_ent .= state.conns[conn_idx];
-            let st .= state.streams[s_idx];
-            req_body_tmp.clear();
-            let body_slice = pooled_buf_slice(state.body_buf[..], st.body_off, st.body_len);
-            if body_slice.len > 0 { req_body_tmp.append(body_slice); }
-            let _ = h3_dispatch_edge_pipeline(
-                server, qep, state, conn_id, st.stream_id, conn_ent.h3_sess,
-                conn_ent.tls_sni[..], conn_ent.peer_ip[..],
-                st.req_method[..], st.req_path[..], st.req_authority[..], st.req_headers,
-                req_body_tmp[..], now_ns, state.resp_wire, state.qpack_tx, served,
+            h3_dispatch_completed_edge_stream(
+                server, qep, state, conn_idx, conn_id, s_idx, now_ns, req_body_tmp, served,
             );
-            h3_release_stream_slot(state, s_idx);
         } else if hev.kind == http3::H3EdgeEventKind.StreamReset {
             h3_release_stream_slot(state, s_idx);
         }
@@ -2172,6 +2243,16 @@ inline fn h3_small_send_413_or_response(
     }
 }
 
+fn h3_small_find_active_req(state: const H3EdgeSmallState&, conn_id: u64, stream_id: u64) -> i64 {
+    for ri in state.reqs.len {
+        if state.reqs[ri].active && state.reqs[ri].conn_id == conn_id &&
+            state.reqs[ri].stream_id == stream_id {
+            return ri;
+        }
+    }
+    return -1;
+}
+
 inline fn h3_poll_small_edge_events(
     server:    server::HttpServer&,
     qep:       quic::QuicServerEndpoint&,
@@ -2184,6 +2265,17 @@ inline fn h3_poll_small_edge_events(
     qpack_tx:  u8[>..]&,
 ) {
     while http3::h3_edge_poll_event(conn_slot.h3_sess, hev) {
+        if hev.kind == http3::H3EdgeEventKind.GoAway || hev.kind == http3::H3EdgeEventKind.ProtocolError {
+            continue;
+        }
+        if hev.kind == http3::H3EdgeEventKind.RequestEnd || hev.kind == http3::H3EdgeEventKind.StreamReset {
+            let found_r = h3_small_find_active_req(state, conn_id, hev.stream_id);
+            if found_r < 0 { continue; }
+            if hev.kind == http3::H3EdgeEventKind.StreamReset {
+                h3_small_release_req(state, found_r);
+                continue;
+            }
+        }
         let r_idx = h3_small_find_or_alloc_req(state, conn_id, hev.stream_id);
         guard r_idx >= 0 && r_idx < state.reqs.len else { continue; }
         if hev.kind == http3::H3EdgeEventKind.RequestHead {
@@ -2312,10 +2404,23 @@ fn encode_quic_version_negotiation<B>(hdr: const quic::QuicHeader&, out_wire: B&
     out_wire.append_u32_be(rfc::QUIC_VERSION_1);
 }
 
+// Defense(l2-ipv6-distinct-ip): Formats all 16 IPv6 bytes instead of a constant "ipv6-l2" tag so
+// distinct peers sharing a UDP port keep separate L2 routes and rate-limit keys.
 fn format_l2_client_ip(ep: const net_internal::L2UdpEndpoint&) -> u8[..48] {
     var out_ip: u8[..48] = [];
     if ep.is_ipv6 {
-        let _ = out_ip.try_append("ipv6-l2");
+        let hex: const u8[16] = "0123456789abcdef";
+        for g in 8 {
+            if g > 0 {
+                let _ = out_ip.try_push(':');
+            }
+            let b0 = ep.ip[g * 2] as i64;
+            let b1 = ep.ip[g * 2 + 1] as i64;
+            let _ = out_ip.try_push(hex[(b0 >> 4) & 0xF]);
+            let _ = out_ip.try_push(hex[b0 & 0xF]);
+            let _ = out_ip.try_push(hex[(b1 >> 4) & 0xF]);
+            let _ = out_ip.try_push(hex[b1 & 0xF]);
+        }
         return out_ip;
     }
     format_ipv4_octets(ep.ip[0], ep.ip[1], ep.ip[2], ep.ip[3], out_ip);

@@ -789,10 +789,12 @@ fn close_session_h3_endpoints(session: client::Session&) {
     }
 }
 
+// Defense(h3-pool-isolation-race): Matches isolation_hash on pooled H3 endpoint checks when non-zero.
 fn has_pooled_h3_endpoint(
-    session:    const client::Session&,
-    origin_buf: const u8[:],
-    now_sec:    i64 = 0,
+    session:        const client::Session&,
+    origin_buf:     const u8[:],
+    now_sec:        i64 = 0,
+    isolation_hash: u64 = 0,
 ) -> bool {
     guard session.h3_session_tag > 0 && !session.enable_ech else { return false; }
     let parsed_o, o_err = core::parse_url(origin_buf);
@@ -806,8 +808,9 @@ fn has_pooled_h3_endpoint(
     for i in g_h3_ep_pool.len {
         guard i >= 0 && i < g_h3_ep_pool.len else { break; }
         let s .= g_h3_ep_pool[i];
+        let iso_ok = isolation_hash == 0 || s.isolation_hash == isolation_hash;
         if s.active && s.established && s.session_tag == session.h3_session_tag &&
-            s.origin_key[..] == origin_buf && s.policy_hash == p_hash &&
+            s.origin_key[..] == origin_buf && s.policy_hash == p_hash && iso_ok &&
             s.h3_conn.state == http3::ConnState.Active && !s.h3_conn.goaway_received {
             return true;
         }

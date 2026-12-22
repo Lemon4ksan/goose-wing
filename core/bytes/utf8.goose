@@ -177,6 +177,8 @@ inline fn step_utf8_dfa_byte(s: u8, b: u8) -> u8 {
 // Validates a streaming UTF-8 chunk in-place using Bjoern Hoehrmann's 364-byte DFA
 // without requiring fragment reassembly across split codepoint boundaries (RFC 3629 & RFC 6455 §8.1).
 // Uses a 16-byte SWAR ASCII fast-path whenever `state == 0` (`UTF8_DFA_ACCEPT`).
+// Defense(utf8-dfa-stream): Rejects overlong prefixes and UTF-16 surrogates immediately and
+// incomplete sequences at final=true (RFC 6455 Section 8.1).
 fn validate_utf8_dfa_chunk(data: const u8[:], state: u8&, is_fin: bool) -> bool {
     let n = data.len;
     var s = state;

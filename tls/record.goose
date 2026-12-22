@@ -400,6 +400,8 @@ checkfree inline fn increment_record_seq_num(seq_num: u64&) -> bool {
 // Example:
 //   decrypted = ['o', 'k', 0x17, 0x00, 0x00]
 //   returns: plain = "ok", content_type = 0x17, alert = Alert.CloseNotify
+// Defense(tls13-empty-inner): Rejects all-zero padding and empty Handshake inner plaintexts with
+// UnexpectedMessage while permitting empty AppData (RFC 8446 Section 5.4).
 checkfree fn unpack_inner_plaintext(decrypted: const u8[:]) -> const u8[:], u8, Alert {
     guard decrypted.len > 0 else {
         return decrypted[..0], 0, Alert.UnexpectedMessage;

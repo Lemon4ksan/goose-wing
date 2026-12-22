@@ -506,6 +506,8 @@ fn build_reconstructed_ch_inner_payload(
 
 // Builds RFC 9849 ClientHelloOuter sealed with ClientHelloOuterAAD (zeroed payload bytes)
 // and records ClientHelloInner into `ech_state.inner_tr`. Fails closed on any ECH error.
+// Defense(secret-zeroize): Defers secure_zeroize_slice on ch_inner_pay so ECH inner_random, SNI,
+// and ALPN are wiped on every exit path.
 fn build_ech_sealed_client_hello(
     config:        const tls::ClientHandshakeConfig&,
     client_random: const u8[32]&,

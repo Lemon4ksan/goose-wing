@@ -14,7 +14,10 @@ namespace auth_internal = wing_auth_internal;
 namespace core = wing_core;
 
 // RFC 7638 Section 3: JSON Web Key (JWK) Thumbprint - builds minimal canonical JWK JSON in lexicographical member order.
+// Defense(jwk-valid-flag): Rejects keys with valid == false before formatting canonical JWK JSON;
+// removing lets zeroized or invalidated JwksKey structs produce thumbprints directly.
 fn compute_canonical_jwk<B>(key: const JwksKey&, out: B&) -> bool {
+    guard key.valid else { return false; }
     let is_okp = key.kty == JwkKeyType.OKP && key.crv[..] == "Ed25519" &&
         auth_internal::has_nonzero_byte_32(key.public_key);
     let is_ec_p256 = key.kty == JwkKeyType.EC && key.crv[..] == "P-256" &&
@@ -88,6 +91,8 @@ fn compute_jwk_thumbprint<B>(key: const JwksKey&, out: B&) -> bool {
 }
 
 // Zeroizes symmetric and asymmetric key buffers in `key` and resets it to invalid default state.
+// Defense(key-zeroize): Wipes ec_x, ec_y, rsa_n, and rsa_e alongside symmetric_key and public_key
+// before resetting JwksKey; omitting them leaves key coordinates on the stack.
 fn zeroize_jwks_key(key: JwksKey&) {
     core::secure_zeroize_slice(key.symmetric_key[..]);
     core::secure_zeroize_32(key.public_key);
@@ -100,6 +105,10 @@ fn zeroize_jwks_key(key: JwksKey&) {
 }
 
 // RFC 7517 Section 4.2 / RFC 8725 Section 3.1: Validates JWK usage, key_ops, pinned alg, and kty compatibility.
+// Defense(jwk-ops-x5t): Blocks encryption-only JWKs from verification and verifies x5t#S256
+// against x5c[0] leaf DER in constant time (RFC 7517 Sections 4.3, 4.7, 4.9).
+// Defense(jwks-alg-binding): Blocks OKP/oct cross-family confusion, non-Ed25519 OKP curves, and
+// <128-bit oct keys (RFC 8725 Sections 3.2 and 3.6; RFC 8037 Section 2).
 fn validate_jwks_key_compatibility(key: const JwksKey&, header_alg: JwtAlg) -> JwtError {
     guard key.valid else { return JwtError.UnsupportedAlgorithm; }
     if header_alg == JwtAlg.None || header_alg == JwtAlg.Unknown || header_alg == JwtAlg.Unspecified {

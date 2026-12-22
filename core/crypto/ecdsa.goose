@@ -90,6 +90,8 @@ fn limbs_add_inplace(dst: u32[:], m: const u32[:]) {
     }
 }
 
+// Defense(rfc6979-order-reduce): Reduces private scalars modulo curve order in constant time and
+// rejects 0/order before signing so deterministic HMAC-DRBG receives canonical int2octets(x).
 fn limbs_reduce_order_bytes(priv_key: const u8[:], order: const u32[:], out: u8[:]) -> bool {
     guard order.len > 0 && order.len <= 12 && priv_key.len == order.len * 4 && out.len == priv_key.len else {
         return false;
@@ -222,8 +224,16 @@ fn decode_p256_public_key(pub_key: const u8[:]) -> P256Point, bool {
 // Example:
 //   der_sig = [0x30, 0x44, 0x02, 0x20, R..., 0x02, 0x20, S...]
 //   returns: ok = true, out_raw = R(32) || S(32)
+// Defense(ecdsa-der-range): Rejects r or s outside [1, P256_ORDER - 1] before copying into
+// out_raw, preventing zero or out-of-range ASN.1 integers from escaping the DER decoder.
 fn ecdsa_p256_decode_der_sig(der_sig: const u8[:], out_raw: u8[64]&) -> bool {
-    return bignum::ecdsa_sig_from_der_into(C_P256, der_sig, out_raw[..]);
+    var tmp: u8[64] = [0; 64];
+    guard bignum::ecdsa_sig_from_der_into(C_P256, der_sig, tmp[..]) else { return false; }
+    let _, ok_r = bignum::ec_scalar(C_P256, tmp[..32]);
+    let _, ok_s = bignum::ec_scalar(C_P256, tmp[32..]);
+    guard ok_r && ok_s else { return false; }
+    out_raw = tmp;
+    return true;
 }
 
 // Encodes a 64-byte raw `r || s` P-256 signature into ASN.1 DER `SEQUENCE { r, s }` format.
@@ -465,8 +475,16 @@ fn decode_p384_public_key(pub_key: const u8[:]) -> P384Point, bool {
 // Example:
 //   der_sig = [0x30, 0x64, 0x02, 0x30, R..., 0x02, 0x30, S...]
 //   returns: ok = true, out_raw = R(48) || S(48)
+// Defense(ecdsa-der-range): Rejects r or s outside [1, P384_ORDER - 1] before copying into
+// out_raw, preventing zero or out-of-range ASN.1 integers from escaping the DER decoder.
 fn ecdsa_p384_decode_der_sig(der_sig: const u8[:], out_raw: u8[96]&) -> bool {
-    return bignum::ecdsa_sig_from_der_into(C_P384, der_sig, out_raw[..]);
+    var tmp: u8[96] = [0; 96];
+    guard bignum::ecdsa_sig_from_der_into(C_P384, der_sig, tmp[..]) else { return false; }
+    let _, ok_r = bignum::ec_scalar(C_P384, tmp[..48]);
+    let _, ok_s = bignum::ec_scalar(C_P384, tmp[48..]);
+    guard ok_r && ok_s else { return false; }
+    out_raw = tmp;
+    return true;
 }
 
 // Derives the 97-byte uncompressed SEC1 public key (`0x04 || X || Y`) from a 48-byte P-384 private scalar.

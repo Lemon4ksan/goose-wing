@@ -209,6 +209,8 @@ fn try_set_header(res: Response&, name: const u8[:], value: const u8[:]) -> bool
     return true;
 }
 
+// Defense(presence-mask-sync): Clears res.presence_mask when remove_header succeeds (and setters
+// check has_header before setting); removing leaves stale fast-path presence bits.
 fn remove_header(res: Response&, name: const u8[:]) -> bool {
     let removed = remove_header(res.headers, name);
     if removed {
@@ -466,6 +468,8 @@ fn should_auto_decompress(
 
 // ---- json response decoding -------------------------------------------------
 
+// Defense(resp-json-rollback): Snapshots and restores out on JSON decode failure or trailing
+// tokens.
 fn json<T>(res: const Response&, out: T&) -> Error {
     let saved = copy(out);
     var committed = false;
@@ -558,8 +562,10 @@ fn respond_redirect(
         guard b > 0x20 && b != 0x7F else { return false; }
     }
     guard !http_internal::is_unsafe_uri_scheme(location) else { return false; }
+    // Defense(redirect-try-set): Set Location before mutating status_code or clearing body so
+    // header-table overflow fails closed without corrupting the response.
+    guard try_set_header(res, "Location", location) else { return false; }
     res.status_code = status_code;
-    set_header(res, "Location", location);
     res.body.clear();
     return true;
 }

@@ -93,6 +93,9 @@ inline fn is_canonical_forwarded_metadata_header(name: const u8[:]) -> bool {
 
 // Identifies untrusted forwarding metadata headers (including underscore variants) to strip.
 // RFC 9440 Section 2.4: Processing Rules - incoming Client-Cert fields MUST be removed before forwarding.
+// Defense(via-dedup-and-spoof): Strips incoming Via and forwarding metadata before
+// inject_via_header_spill appends the chained entry; otherwise raw and chained Via duplicate (RFC
+// 9110 Section 7.6.3).
 inline fn is_forwarded_metadata_header(name: const u8[:]) -> bool {
     if !name.contains_byte('_') {
         return is_canonical_forwarded_metadata_header(name);
@@ -112,6 +115,8 @@ inline fn is_forwarded_metadata_header(name: const u8[:]) -> bool {
 }
 
 // RFC 9440 Section 2.4: Client-Cert - encodes validated end-entity DER certificate when configured.
+// Defense(client-cert-der-bounds): Clamps client_cert_der_len to client_cert_der.len before
+// slicing; mismatched length metadata otherwise triggers a slice bounds abort.
 fn append_proxy_client_cert_spill(
     config:      const Config&,
     out_headers: http::HeaderMap&,
@@ -307,6 +312,8 @@ fn serialize_upstream_request<B>(
 }
 
 // Formats upstream wire HTTP/1.1 request buffer resolving both stack `HeaderMap` and `OverflowArena`.
+// Defense(proxy-serialize-cl-check): Propagates wire serialization bool failure to trigger
+// active_conns rollback and rejects Content-Length != body.len before upstream send.
 fn serialize_upstream_request_spill<B>(
     method:       const u8[:],
     uri:          const u8[:],
@@ -559,6 +566,9 @@ fn build_and_serialize_proxy_wire<B>(
     };
 }
 
+// Defense(proxy-drop-metric): Rolls back active_conns, clears out_wire, and increments
+// total_dropped via defer on failure after target selection; otherwise aborted prepares leak
+// active_conns and drift telemetry.
 fn prepare_proxy_wire_impl<B>(
     rp:            ReverseProxy&,
     method:        const u8[:],
@@ -1263,6 +1273,7 @@ fn execute_unpooled_attempt_on_conn(
         client_ip, proto, body, wire_req, WirePrepareMode.FullRequest, HeaderSpillPolicy.StackOnly,
     );
     if prep_st != ProxyPrepareStatus.Ok {
+        rp.total_dropped = core::add_sat_u64(rp.total_dropped, 1);
         release_unpooled_conn(rp, fallback, warm_fd, true);
         release_upstream_connection(rp.cluster, target_idx);
         return false, false;
@@ -1321,6 +1332,7 @@ fn execute_pooled_attempt_on_conn(
             client_ip, proto, body, wire_req, WirePrepareMode.FullRequest, HeaderSpillPolicy.StackOnly,
         );
         if prep_st != ProxyPrepareStatus.Ok {
+            rp.total_dropped = core::add_sat_u64(rp.total_dropped, 1);
             proxy_internal::finalize_proxy_upstream_conn(rp, pool, conn_id, c_idx, warm_fd, true, now_i64);
             release_upstream_connection(rp.cluster, target_idx);
             return false, false;

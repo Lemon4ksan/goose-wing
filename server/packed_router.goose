@@ -235,14 +235,18 @@ inline fn packed_step_suffix_child(cur: const PackedRoute..&, b0: u8) -> const P
     };
 }
 
-fn packed_matches_suffix_chain(start: const PackedRoute..&, rem_seg: const u8[:]) -> bool {
+fn packed_matches_suffix_chain(
+    start:         const PackedRoute..&,
+    rem_seg:       const u8[:],
+    has_more_segs: bool,
+) -> bool {
     var cur: const PackedRoute..? = start;
     var tail = rem_seg;
     for _ in rem_seg.len {
         guard cur && tail.len > 0 else { break; }
         let pfx = packed_node_prefix(cur);
         if tail.len < pfx.len {
-            return pfx[..tail.len] == tail && pfx[tail.len] == '/';
+            return has_more_segs && pfx[..tail.len] == tail && pfx[tail.len] == '/';
         }
         if tail.len == pfx.len {
             return pfx == tail && packed_is_valid_suffix_end(cur);
@@ -261,11 +265,12 @@ fn packed_find_param_suffix_split(
     seg_end:       i64,
 ) -> i64 {
     guard seg_end >= 0 && seg_end <= rem.len else { return seg_end; }
+    let has_more_segs = seg_end < rem.len;
     for i in seg_end {
         guard i > 0 else { continue; }
         let ch = packed_node_static_child(p_first_child, rem[i]);
         guard ch else { continue; }
-        if packed_matches_suffix_chain(ch, rem[i..seg_end]) {
+        if packed_matches_suffix_chain(ch, rem[i..seg_end], has_more_segs) {
             return i;
         }
     }

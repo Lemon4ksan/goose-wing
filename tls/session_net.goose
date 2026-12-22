@@ -166,6 +166,8 @@ fn mark_send_app_data_locked(idx: i64, expected_gen: u64) {
 const MAX_TRANSPORT_SEND_BYTES: i64 = 0x7FFFFFFF;
 
 // (`TLS_DYNAMIC_RESIZE_THRESHOLD_BYTES`) to eliminate multi-packet TCP head-of-line blocking during Slow Start.
+// Defense(i32-send-cap): Clamps transmit slice to MAX_TRANSPORT_SEND_BYTES (i32::MAX) before
+// sending so returned byte count never wraps on >=2 GiB slices.
 recursive fn transport_send(fd: i64, slot_idx: u16, data: const u8[:]) -> i32 {
     let n = min(data.len, MAX_TRANSPORT_SEND_BYTES);
     guard fd > 0 && n > 0 && n <= data.len else { return 0; }
@@ -478,12 +480,23 @@ fn seal_close_notify_record_locked(slot: const CipherSlot&, out_rec: u8[..64]&) 
     return out_rec.try_append(rec_buf[..sealed_len]);
 }
 
-fn claim_close_slot_locked(idx: i64, fd: i64, out_rec: u8[..64]&) -> bool, CloseNotifyMode {
+fn claim_close_slot_locked(
+    idx:          i64,
+    fd:           i64,
+    expected_gen: u64,
+    out_rec:      u8[..64]&,
+) -> bool, CloseNotifyMode {
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return false, CloseNotifyMode.None; }
     let slot .= g_tls_cipher_slots[idx];
-    guard slot.in_use else { return false, CloseNotifyMode.None; }
+    if expected_gen != 0 {
+        guard tls_internal::slot_matches_gen_locked(idx, expected_gen) else {
+            return false, CloseNotifyMode.None;
+        }
+    } else {
+        guard slot.in_use else { return false, CloseNotifyMode.None; }
+    }
     var mode = CloseNotifyMode.None;
     if fd > 0 && !slot.peer_closed {
         if slot.ktls_tx_active {
@@ -497,9 +510,11 @@ fn claim_close_slot_locked(idx: i64, fd: i64, out_rec: u8[..64]&) -> bool, Close
 }
 
 // Sends a CloseNotify alert, wipes secrets, and closes socket idempotently (RFC 8446 Section 6.1).
-recursive fn transport_close(fd: i64, slot_idx: u16) {
+// Defense(tls-slot-gen-close): When expected_gen != 0, verifies slot generation before wiping keys
+// or closing fd so a stale close after slot reuse cannot destroy a newer connection.
+recursive fn transport_close(fd: i64, slot_idx: u16, expected_gen: u64 = 0) {
     var alert_rec: u8[..64] = [];
-    let was_in_use, mode = claim_close_slot_locked(slot_idx, fd, alert_rec);
+    let was_in_use, mode = claim_close_slot_locked(slot_idx, fd, expected_gen, alert_rec);
     guard was_in_use && fd > 0 else { return; }
     if mode == CloseNotifyMode.SendKtls {
         let alert_data: u8[2] = [1, 0];

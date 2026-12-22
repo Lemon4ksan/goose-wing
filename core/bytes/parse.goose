@@ -129,6 +129,7 @@ fn parse_i32_dec(s: const u8[:]) -> i32, bool {
 // Example:
 //   s = "0x1A2B"
 //   returns: 0x1A2B, ok = true
+// Defense(hex-overflow): Rejects >16 significant hex digits to prevent u64 wrap-around.
 fn parse_u64_hex(s: const u8[:]) -> u64, bool {
     let raw, _ = strip_prefix_fold(s, "0x");
     guard raw.len > 0 else { return 0, false; }

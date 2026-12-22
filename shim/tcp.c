@@ -1576,7 +1576,7 @@ void wing_tcp_close(int64_t sock_fd) {
         closesocket((SOCKET)sock_fd);
     }
 #else
-    if (sock_fd >= 0) {
+    if (sock_fd >= 0 && sock_fd <= (int64_t)INT_MAX) {
         closesocket((SOCKET)sock_fd);
     }
 #endif
@@ -1599,6 +1599,7 @@ int32_t wing_tcp_shutdown(int64_t sock_fd, int32_t how) {
         win_how = SD_BOTH;
     return shutdown((SOCKET)sock_fd, win_how) == 0 ? 0 : -1;
 #else
+    if (sock_fd > (int64_t)INT_MAX) return -1;
     int posix_how = SHUT_WR;
     if (how == 0)
         posix_how = SHUT_RD;
@@ -3913,8 +3914,8 @@ int32_t wing_pipe_create(int64_t *out_read_fd, int64_t *out_write_fd) {
 
 void wing_pipe_close(int64_t read_fd, int64_t write_fd) {
 #if !defined(_WIN32)
-    if (read_fd >= 0) close((int)read_fd);
-    if (write_fd >= 0) close((int)write_fd);
+    if (read_fd >= 0 && read_fd <= (int64_t)INT_MAX) close((int)read_fd);
+    if (write_fd >= 0 && write_fd <= (int64_t)INT_MAX) close((int)write_fd);
 #else
     (void)read_fd;
     (void)write_fd;
@@ -3924,8 +3925,9 @@ void wing_pipe_close(int64_t read_fd, int64_t write_fd) {
 int64_t wing_tcp_splice_chunk(int64_t src_fd, int64_t dst_fd, int64_t pipe_r, int64_t pipe_w, int64_t max_bytes,
                               int64_t *in_pipe_bytes) {
 #ifdef __linux__
-    if (src_fd < 0 || dst_fd < 0 || pipe_r < 0 || pipe_w < 0 || max_bytes <= 0 || in_pipe_bytes == NULL ||
-        *in_pipe_bytes < 0) {
+    if (src_fd < 0 || src_fd > (int64_t)INT_MAX || dst_fd < 0 || dst_fd > (int64_t)INT_MAX || pipe_r < 0 ||
+        pipe_r > (int64_t)INT_MAX || pipe_w < 0 || pipe_w > (int64_t)INT_MAX || max_bytes <= 0 ||
+        in_pipe_bytes == NULL || *in_pipe_bytes < 0) {
         return -1;
     }
     if (*in_pipe_bytes == 0) {

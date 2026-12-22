@@ -33,6 +33,8 @@ enum ChunkedDecodeError {
 const CHUNK_OVERHEAD_MIN_BYTES: i64 = 102400;
 const MAX_CHUNKED_BODY_BYTES:   i64 = 10 * 1024 * 1024; // 10 MiB hard decoded chunked payload cap
 
+// Defense(chunk-overhead-ratio): Aborts chunked streams once framing overhead hits >=100 KiB and
+// >75% of wire bytes to block micro-chunk/extension CPU DoS.
 inline fn is_chunk_overhead_excessive(total_read: i64, total_overhead: i64) -> bool {
     return total_overhead >= CHUNK_OVERHEAD_MIN_BYTES &&
            core::sub_sat_i64(total_read, total_overhead) < (total_read >> 2);
@@ -172,6 +174,8 @@ fn parse_single_trailer_field(tr_line: const u8[:], out_trailers: HeaderMap&) ->
 // Example:
 //   raw = "ETag: 123\r\n\r\n", cursor = 0
 //   returns: ChunkedDecodeError.None, out_trailers populated
+// Defense(chunk-size-trailer-strict): Rejects space-before-colon in trailers and 64-bit chunk
+// size overflow with ChunkSizeOverflow (RFC 9112 Section 7.1).
 fn parse_chunked_trailers_with_out(
     raw:          const u8[:],
     cursor:       i64&,
@@ -326,6 +330,8 @@ fn decode_chunked_body_with_trailers(
 // Example:
 //   raw = "4\r\nWiki\r\n0\r\n\r\n"
 //   returns: ChunkedDecodeError.None, out_body = "Wiki"
+// Defense(chunk-ext-cap): Rejects chunk extension lines over 1024 bytes with
+// InvalidChunkExtension (RFC 9112 Section 7.1.1).
 fn decode_chunked_body(raw: const u8[:], out_body: u8[>..]&) -> ChunkedDecodeError {
     var dummy = HeaderMap { .. };
     let err, _ = decode_chunked_body_with_trailers(raw, out_body, dummy);

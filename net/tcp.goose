@@ -778,6 +778,8 @@ fn async_socket_shutdown(fd: i64, bp: BackPressure&, cork: core::CorkBuffer&) ->
 
 // Records peer half-close (FIN received) in socket state (Go #18527, RFC 9293 Section 3.5).
 // If local write direction is already shut down, the connection is fully closed; tears down socket FD once.
+// Defense(tcp-halfclose-teardown): Closes fd only after both peer FIN and write shutdown complete
+// and clears backpressure on write error to stop spin (RFC 9293 Section 3.5).
 fn async_socket_on_peer_fin(fd: i64, bp: BackPressure&) {
     bp.peer_fin_received = true;
     if bp.write_shut && !bp.closed && fd > 0 {

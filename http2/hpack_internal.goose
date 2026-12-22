@@ -330,6 +330,9 @@ fn validate_h2_host_header_slices(
 }
 
 // RFC 9110 Section 6.5.1: Limitations on Use of Trailers - Rejects framing/routing fields in trailers.
+// Defense(h2-trailer-allowlist): Rejects connection-specific and rfc::is_disallowed_trailer_field
+// names when pseudo.is_trailer is set; removing accepts framing/auth headers in trailers (RFC
+// 9110 Section 6.5.1).
 inline fn is_forbidden_h2_trailer(name: const u8[:]) -> bool {
     return name == "content-length" || name == "host" || name == "trailer" || name == "te"
         || rfc::is_connection_specific_header(name) || rfc::is_disallowed_trailer_field(name);

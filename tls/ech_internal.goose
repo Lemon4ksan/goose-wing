@@ -496,6 +496,8 @@ struct EchClientState {
     retry_configs: tls::EchConfigList  = tls::EchConfigList { .. },
 }
 
+// Defense(ech-slot-reset): Wipes HPKE and inner transcript secrets and resets all EchClientState
+// fields so pooled PureTlsHsExt reuse cannot leak prior ECH mode, SNI, or transcript state.
 fn zeroize_ech_client_state(st: EchClientState&) {
     core::secure_zeroize_32(st.hpke_ctx.key);
     core::secure_zeroize_slice(st.hpke_ctx.base_nonce[..]);

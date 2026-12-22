@@ -104,6 +104,7 @@ fn match_dns_san(san_pattern: const u8[:], host: const u8[:]) -> bool {
 // Matches URI SAN and enforces RFC 5280 / CVE-2024-45341 / CVE-2021-3712 defense:
 // - IPv6 zone IDs (%zone) inside URIs MUST NOT bypass URI name constraints and must be rejected.
 // - Embedded NUL bytes MUST be rejected.
+// Defense(uri-san-zone): Rejects '%' zone IDs and NUL bytes in URI SAN comparisons (RFC 5280).
 fn match_uri_san(san_uri_host: const u8[:], request_host: const u8[:]) -> bool {
     if san_uri_host.contains_byte('%') || request_host.contains_byte('%') {
         return false;
@@ -232,6 +233,8 @@ fn validate_cidr_mask(mask: const u8[:]) -> bool {
 // DNS name restrictions may be indicated as "example.com" or ".example.com".
 // Normalizes trailing dots in candidate and constraint to prevent ExcludedSubtree bypass.
 // Rejects embedded NUL bytes (CVE-2021-3712 / OpenSSL #31686).
+// Defense(x509-nc-case-fold): ASCII-folds DNS and rfc822 domain comparisons against both
+// permitted and excluded subtrees (RFC 5280 Section 4.2.1.10).
 fn match_dns_name_constraint(candidate_dns: const u8[:], constraint: const u8[:]) -> bool {
     guard candidate_dns.len > 0 && constraint.len > 0 else { return false; }
     guard !constraint.contains_byte(0) else { return false; }
@@ -276,6 +279,8 @@ fn match_ip_name_constraint(candidate_ip: const u8[:], constraint: const u8[:]) 
 // RFC 5280 §4.2.1.10 & OpenSSL #31392 / CVE-2024-45341 / Go #71208: URI name constraint matching
 // Extracts the host component from candidate URI and matches it against the constraint.
 // Rejects candidate URIs with userinfo, path/query @ smuggling, or IPv4 literals for dNSName constraints.
+// Defense(uri-nc-nul-zone): Rejects embedded NUL and strips IPv6 zone IDs during constraint
+// matching so excluded subtrees cannot be bypassed (RFC 5280 Section 4.2.1.10).
 fn match_uri_name_constraint(candidate_uri: const u8[:], constraint: const u8[:]) -> bool {
     return tls_internal::x509_match_uri_nc_3state(candidate_uri, constraint) == tls_internal::NcMatchResult.Match;
 }
@@ -344,6 +349,8 @@ fn check_name_constraints(
     return !has_permitted || matched_permitted;
 }
 
+// Defense(fail-open-sig): Returns Alert.BadCertificate when signature_value or tbs_cert is empty;
+// returning CloseNotify treats unsigned certificates as valid (RFC 5280 Section 4.1.1.3).
 fn x509_verify_cert_signature(
     child_cert:  const ParsedCert&,
     child_raw:   const u8[:],

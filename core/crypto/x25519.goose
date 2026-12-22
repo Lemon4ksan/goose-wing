@@ -17,6 +17,8 @@ extern fn native_x25519_shared(scalar: const u8[:], point: const u8[:], out: u8[
     "wing_x25519_shared";
 
 // Performs constant-time Curve25519 scalar multiplication (RFC 7748 §5).
+// Defense(x25519-zero-secret): Masks non-canonical MSB and rejects all-zero shared secrets from
+// low-order points (RFC 7748 Sections 5 and 6.1).
 fn x25519_scalarmult(scalar: const u8[32]&, point: const u8[32]&) -> u8[32] {
     defer secure_scrub_stack();
     var out: u8[32] = [0; 32];

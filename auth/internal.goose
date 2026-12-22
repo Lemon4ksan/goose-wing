@@ -259,6 +259,8 @@ inline fn is_valid_quoted_digest_byte(b: u8) -> bool {
 // Example:
 //   s = "\"\\a\"", pos = 1
 //   returns: ok = true, pos = 3, out = "a"
+// Defense(header-ctl): Rejects ASCII CTLs (0x00..0x1F, 0x7F) in quoted Digest params via
+// is_valid_quoted_digest_byte to block control-byte injection.
 inline fn try_consume_quoted_char<B>(s: const u8[:], pos: i64&, out: B&) -> bool {
     let cur = pos;
     guard cur >= 0 && cur < s.len else { return false; }

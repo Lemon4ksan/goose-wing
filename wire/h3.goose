@@ -202,6 +202,9 @@ fn encode_single_h3_map_entry<B1, B2>(
 // Example:
 //   encode_h3_headers_from_map(tbl, 0, pseudo, headers, enc_stream, out)
 //   returns: true, out contains HTTP/3 HEADERS frame octets
+// Defense(h3-qpack-tx): Rejects invalid stream IDs/pseudo-headers, verifies every field grew
+// body_fields, and rolls back out_enc_stream, out_frame, and tbl on overflow (RFC 9204 Section
+// 2.1).
 fn encode_h3_headers_from_map<B1, B2>(
     tbl:            http3::QpackTable&,
     stream_id:      u64,

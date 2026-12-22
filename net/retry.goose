@@ -29,6 +29,7 @@ fn has_idempotency_key<Req>(req: const Req&) -> bool {
 // 2. Failure occurred before response headers arrived (!headers_received).
 // 3. Method is idempotent OR request has an Idempotency-Key.
 // 4. Request has no body OR body is rewindable with GetBody (prevents one-shot stream bug).
+// Defense(retry-rewindable): Blocks stale-socket replay when request.rewindable is false.
 fn should_retry_tier1_stale_socket<Req>(
     reused_connection: bool,
     req:               const Req&,
@@ -212,6 +213,9 @@ fn new_host_circuit_breaker(max_wait_ms: i64 = 60000) -> HostCircuitBreaker {
 }
 
 // Records or trips circuit breaker when Retry-After exceeds max allowable wait.
+// Defense(retry-after-no-shorten): Extends blocked_until_mono_ns monotonically via max();
+// overwriting it lets a shorter Retry-After response reopen a circuit-broken host early (RFC 9110
+// Section 10.2.3).
 fn trip_circuit_breaker_if_exceeded(
     breaker:        HostCircuitBreaker&,
     host_str:       const u8[:],

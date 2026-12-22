@@ -117,6 +117,8 @@ inline fn effective_entry_ttl(e: const dns::CacheEntry&) -> u32 {
     return max(e.ttl_sec, e.negative_ttl_sec);
 }
 
+// Defense(dns-cache-clock-skew): Rejects backward clock skew and saturates ttl + stale_ttl_sec in
+// u64; removing either returns Fresh for future timestamps or wraps large TTLs past expiry.
 inline fn eval_cache_entry_status(e: const dns::CacheEntry&, now_sec: i64) -> dns::CacheStatus {
     let eff_ttl = effective_entry_ttl(e);
     guard eff_ttl > 0 && now_sec >= e.inserted_at_sec else { return dns::CacheStatus.Expired; }
@@ -351,6 +353,8 @@ checkfree inline fn apply_known_svc_param(
 // Example:
 //   rdata = "\x00\x01\x00\x03\x02h2"
 //   returns: SvcParamStatus.Ok, ok = true, rec.alpns = ["h2"]
+// Defense(svcb-param-validation): Rejects empty ECH values and no-default-alpn without alpn;
+// accepting them violates RFC 9460 Section 7.1.1 and poisons ALPN/ECH negotiation.
 checkfree fn parse_https_svc_params_status(rec: dns::HttpsRecord&, rdata: const u8[:]) -> SvcParamStatus, bool {
     let saved_rec = rec;
     var committed = false;
@@ -1067,6 +1071,8 @@ checkfree inline fn is_supported_data_rr_type(rtype: u16) -> bool {
         rtype == rfc::DNS_QTYPE_HTTPS;
 }
 
+// Defense(dns-ttl-msb-clamp): Clamps TTLs with bit 31 set to 0 before caching; keeping the raw
+// u32 turns invalid negative TTLs into ~68-year cache lifetimes.
 checkfree inline fn process_answer_rr(
     resp:           dns::Response&,
     raw:            const u8[:],

@@ -474,6 +474,7 @@ fn slice_h2_data_payload(payload: const u8[:], flags: u8) -> const u8[:], bool {
 
 const GRPC_H2_MAX_STREAMS:       i64 = 16;
 const GRPC_H2_MAX_CONN_RX_BYTES: i64 = 16777216;
+const GRPC_H2_MAX_CONN_TX_BYTES: i64 = 16777216;
 
 struct GrpcTxSlab {
     next_idx: i32       = -1,
@@ -537,6 +538,7 @@ root struct GrpcH2MuxState {
     rx_free_slab:        i32                   = -1,
     rx_active_bytes:     i64                   = 0,
     tx_free_slab:        i32                   = -1,
+    tx_active_bytes:     i64                   = 0,
     in_buf:              u8[>..]               = [],
     cont_buf:            u8[>..]               = [],
     rx_scratch:          u8[>..]               = [],
@@ -586,6 +588,8 @@ fn release_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
     while cur >= 0 && cur < slabs_n {
         guard cur < mux.tx_slabs.len else { break; }
         let nxt = mux.tx_slabs[cur].next_idx;
+        let slen = mux.tx_slabs[cur].len;
+        mux.tx_active_bytes = core::sub_sat_i64(mux.tx_active_bytes, slen);
         mux.tx_slabs[cur].len = 0;
         core::intrusive_release(mux.tx_slabs, mux.tx_free_slab, cur);
         cur = nxt;
@@ -661,8 +665,107 @@ inline fn mux_slot_tx_len(mux: const GrpcH2MuxState&, slot_idx: i32) -> i64 {
     return if slot.tx_head_slab >= 0 { slot.tx_total_len } else { slot.tx_body.len };
 }
 
+// Defense(grpc-mux-lpm-peek): Reads a bounded byte range directly from rx_body or the slab chain
+// so header checks and LPM extraction avoid copying the full remaining chain (O(N^2) DoS).
+fn peek_mux_rx_bytes(
+    mux:      const GrpcH2MuxState&,
+    slot_idx: i32,
+    start:    i64,
+    dst:      u8[:],
+) -> bool {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len && start >= 0 else { return false; }
+    let need = dst.len;
+    guard need > 0 else { return true; }
+    let slot .= mux.slots[slot_idx];
+    if slot.rx_head_slab < 0 {
+        let end = core::add_sat_i64(start, need);
+        guard start >= 0 && need <= slot.rx_body.len - start && end >= start && end <= slot.rx_body.len else {
+            return false;
+        }
+        dst.copy_from(slot.rx_body[start..end]);
+        return true;
+    }
+    var skip = start;
+    var written: i64 = 0;
+    var cur = slot.rx_head_slab;
+    var off = slot.rx_slab_off;
+    let slabs_n = mux.rx_slabs.len;
+    while written < need && cur >= 0 && cur < slabs_n {
+        guard cur < mux.rx_slabs.len else { return false; }
+        let s .= mux.rx_slabs[cur];
+        let avail = if off >= 0 && off < s.len && s.len <= s.data.len { s.len - off } else { 0 };
+        if skip >= avail {
+            skip -= avail;
+        } else {
+            let take = min(avail - skip, need - written);
+            let rs = off + skip;
+            let re = rs + take;
+            let we = written + take;
+            guard written >= 0 && we >= written && we <= dst.len &&
+                rs >= 0 && re >= rs && re <= s.data.len else {
+                return false;
+            }
+            dst[written..we].copy_from(s.data[rs..re]);
+            written = we;
+            skip = 0;
+        }
+        off = 0;
+        cur = s.next_idx;
+    }
+    return written == need;
+}
+
+fn append_mux_rx_range(
+    mux:      const GrpcH2MuxState&,
+    slot_idx: i32,
+    start:    i64,
+    length:   i64,
+    out_buf:  u8[>..]&,
+) -> bool {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len && start >= 0 && length >= 0 else { return false; }
+    guard length > 0 else { return true; }
+    let slot .= mux.slots[slot_idx];
+    if slot.rx_head_slab < 0 {
+        let end = core::add_sat_i64(start, length);
+        guard start >= 0 && length <= slot.rx_body.len - start && end >= start && end <= slot.rx_body.len else {
+            return false;
+        }
+        out_buf.append(slot.rx_body[start..end]);
+        return true;
+    }
+    var skip = start;
+    var rem = length;
+    var cur = slot.rx_head_slab;
+    var off = slot.rx_slab_off;
+    let slabs_n = mux.rx_slabs.len;
+    while rem > 0 && cur >= 0 && cur < slabs_n {
+        guard cur < mux.rx_slabs.len else { return false; }
+        let s .= mux.rx_slabs[cur];
+        let avail = if off >= 0 && off < s.len && s.len <= s.data.len { s.len - off } else { 0 };
+        if skip >= avail {
+            skip -= avail;
+        } else {
+            let take = min(avail - skip, rem);
+            let rs = off + skip;
+            let re = rs + take;
+            guard rs >= 0 && re >= rs && re <= s.data.len else { return false; }
+            out_buf.append(s.data[rs..re]);
+            rem -= take;
+            skip = 0;
+        }
+        off = 0;
+        cur = s.next_idx;
+    }
+    return rem == 0;
+}
+
 fn append_to_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
+    // Defense(grpc-mux-tx-cap): Caps queued outbound slab bytes at GRPC_H2_MAX_CONN_TX_BYTES so
+    // INITIAL_WINDOW_SIZE=0 peers cannot grow tx_slabs without bound.
+    guard core::add_sat_i64(mux.tx_active_bytes, data.len) <= GRPC_H2_MAX_CONN_TX_BYTES else {
+        return false;
+    }
     let slot .= mux.slots[slot_idx];
     let data_n = data.len;
     var off: i64 = 0;
@@ -700,6 +803,7 @@ fn append_to_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]
         } else {
             core::I64_MAX
         };
+        mux.tx_active_bytes += take;
         off += take;
     }
     return true;
@@ -1216,6 +1320,7 @@ fn advance_mux_tx_slab_cursor(mux: GrpcH2MuxState&, slot_idx: i32, chunk: i64) {
     let h_len = mux.tx_slabs[h_idx].len;
     guard slot.tx_slab_off >= h_len else { return; }
     let nxt = mux.tx_slabs[h_idx].next_idx;
+    mux.tx_active_bytes = core::sub_sat_i64(mux.tx_active_bytes, h_len);
     mux.tx_slabs[h_idx].len = 0;
     core::intrusive_release(mux.tx_slabs, mux.tx_free_slab, h_idx);
     slot.tx_head_slab = nxt;
@@ -1364,6 +1469,17 @@ fn setup_mux_stream_route(
             "Malformed headers"
         };
         return fail_mux_stream_status(mux, trans, slot_idx, ctx_st, msg);
+    }
+    // Defense(grpc-mux-method-ct): Rejects non-POST (except Connect unary GET) and missing/unsupported
+    // content-type before routing built-in Health/Reflection or streaming handlers.
+    let is_cget = is_connect_get_request(req);
+    if !slot.method[..].eq_ascii_fold("POST") && !is_cget {
+        return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Internal, "HTTP method must be POST");
+    }
+    if !is_cget && !is_supported_rpc_content_type(slot.headers.get_header("content-type").trim_lws()) {
+        return fail_mux_stream_status(
+            mux, trans, slot_idx, grpc::StatusCode.InvalidArgument, "Invalid Content-Type header",
+        );
     }
     if slot.ctx.is_web && !d.enable_web {
         return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.PermissionDenied, "gRPC-Web disabled");
@@ -1740,14 +1856,16 @@ inline fn make_mux_stream_writer(
     return writer;
 }
 
-inline fn mux_has_complete_lpm_message(mux: GrpcH2MuxState&, slot_idx: i32) -> bool {
+inline fn mux_has_complete_lpm_message(mux: const GrpcH2MuxState&, slot_idx: i32) -> bool {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     let slot .= mux.slots[slot_idx];
-    let body = mux_slot_rx_bytes(mux, slot_idx);
+    let total_len = mux_slot_rx_len(mux, slot_idx);
     let cur = slot.lpm_cursor;
-    guard cur >= 0 && cur < body.len && body.len - cur >= 5 else { return false; }
-    let msg_len = core::read_be_u32(body, cur + 1) as i64;
-    return msg_len >= 0 && body.len - cur >= 5 + msg_len;
+    guard cur >= 0 && cur < total_len && total_len - cur >= 5 else { return false; }
+    var hdr: u8[5] = [0; 5];
+    guard peek_mux_rx_bytes(mux, slot_idx, cur, hdr[..]) else { return false; }
+    let msg_len = core::read_be_u32(hdr[..], 1) as i64;
+    return msg_len >= 0 && total_len - cur >= 5 + msg_len;
 }
 
 // Defense(lpm-pre-decomp-check): Checks the 5-byte LPM length against max_message_size and
@@ -1761,14 +1879,16 @@ fn next_mux_lpm_message(
     out_msg.clear();
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false, grpc::StatusCode.Internal; }
     let slot .= mux.slots[slot_idx];
-    let body = mux_slot_rx_bytes(mux, slot_idx);
+    let total_len = mux_slot_rx_len(mux, slot_idx);
     let cur = slot.lpm_cursor;
-    guard cur >= 0 && cur < body.len && body.len - cur >= 5 else { return false, grpc::StatusCode.Ok; }
-    let flag = body[cur];
-    let msg_len = core::read_be_u32(body, cur + 1) as i64;
+    guard cur >= 0 && cur < total_len && total_len - cur >= 5 else { return false, grpc::StatusCode.Ok; }
+    var hdr: u8[5] = [0; 5];
+    guard peek_mux_rx_bytes(mux, slot_idx, cur, hdr[..]) else { return false, grpc::StatusCode.Internal; }
+    let flag = hdr[0];
+    let msg_len = core::read_be_u32(hdr[..], 1) as i64;
     let max_sz = if d.max_message_size > 0 { d.max_message_size } else { rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE };
     guard msg_len >= 0 && msg_len <= max_sz else { return true, grpc::StatusCode.ResourceExhausted; }
-    guard body.len - cur >= 5 + msg_len else { return false, grpc::StatusCode.Ok; }
+    guard total_len - cur >= 5 + msg_len else { return false, grpc::StatusCode.Ok; }
 
     let is_comp = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
     let enc_hdr = if slot.ctx.is_connect_stream {
@@ -1781,16 +1901,22 @@ fn next_mux_lpm_message(
 
     let msg_start = cur + 5;
     let msg_end = msg_start + msg_len;
-    guard msg_start >= 0 && msg_end >= msg_start && msg_end <= body.len else {
+    guard msg_start >= 0 && msg_end >= msg_start && msg_end <= total_len else {
         return false, grpc::StatusCode.Internal;
     }
     slot.lpm_cursor = msg_end;
     if is_comp {
-        let ok_d, d_st = decompress_grpc_payload(body[msg_start..msg_end], enc_hdr, max_sz, out_msg);
+        var comp_buf: u8[>..] = [];
+        guard append_mux_rx_range(mux, slot_idx, msg_start, msg_len, comp_buf) else {
+            return false, grpc::StatusCode.Internal;
+        }
+        let ok_d, d_st = decompress_grpc_payload(comp_buf[..], enc_hdr, max_sz, out_msg);
         guard ok_d else { return true, d_st; }
         return true, grpc::StatusCode.Ok;
     }
-    out_msg.append(body[msg_start..msg_end]);
+    guard append_mux_rx_range(mux, slot_idx, msg_start, msg_len, out_msg) else {
+        return false, grpc::StatusCode.Internal;
+    }
     return true, grpc::StatusCode.Ok;
 }
 
@@ -2176,7 +2302,11 @@ inline fn mux_has_pending_bidi_messages(mux: GrpcH2MuxState&) -> bool {
         guard slot.active && !slot.request_dispatched else { continue; }
         if (slot.method_type == grpc::MethodType.BidiStreaming || slot.is_builtin_reflection)
             && mux_has_complete_lpm_message(mux, i as i32) {
-            return true;
+            let can_tx = http2::compute_stream_send_quota(mux.conn, slot.stream_id) > 0 ||
+                mux_slot_tx_len(mux, i as i32) < 65536;
+            if can_tx {
+                return true;
+            }
         }
     }
     return false;

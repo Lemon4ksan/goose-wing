@@ -175,6 +175,8 @@ fn add(time_val: Time, dur: Duration) -> Time {
 
 // The duration elapsed between two Time points (time_val - other_time).
 // Clamps to Duration.max or Duration.min if the difference exceeds the representable range.
+// Defense(time-sub-overflow): Guards cross-sign deltas in saturating u64 and uses
+// sub_sat_i64/mul_sat_i64/add_sat_i64 so extreme Time pairs clamp without signed overflow.
 fn sub(time_val: Time, other_time: Time) -> Duration {
     let nsec_diff = sub_sat_i64(time_val.nsec, other_time.nsec);
     if time_val.wall_sec >= 0 && other_time.wall_sec < 0 {

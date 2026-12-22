@@ -105,6 +105,8 @@ struct CrossOriginGuard {
 // Example:
 //   val = "same-origin"
 //   returns: SecFetchSite.SameOrigin
+// Defense(csrf-fetch-metadata): Maps empty Sec-Fetch-Site to Unknown and gates same-site
+// GET/iframe access on allow_same_site.
 fn parse_sec_fetch_site(val: const u8[:]) -> SecFetchSite {
     let clean = security_internal::strip_sf_parameters(val);
     guard clean.len > 0 else { return SecFetchSite.Unknown; }
@@ -173,6 +175,8 @@ fn is_allowed(decision: const CsrfDecision&) -> bool {
 
 // ---- CrossOriginGuard policy & CSRF tokens ---------------------------------
 
+// Defense(csrf-nonempty-rules): Rejects empty trusted origins and empty or non-'/'-prefixed
+// exempt paths so misconfiguration cannot exempt all routes.
 fn add_trusted_origin(guard_cfg: CrossOriginGuard&, origin_str: const u8[:]) -> bool {
     let trimmed = origin_str.trim_lws();
     guard trimmed.len > 0 else { return false; }
@@ -375,6 +379,8 @@ fn evaluate_fetch_metadata(guard_cfg: const CrossOriginGuard&, ctx: const FetchC
 // Example:
 //   req.method = "POST", target_host = "api.example.com"
 //   returns: ctx with method = "POST", target_host = "api.example.com"
+// Defense(csrf-path-canon): Canonicalizes extracted paths through server::canonicalize_route_path
+// (clearing ctx.path on failure) to match RadixTree routing.
 fn extract_fetch_context<Req>(
     req:              const Req&,
     target_host:      const u8[:]      = "",

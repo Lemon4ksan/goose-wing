@@ -263,10 +263,17 @@ fn test_tls_615_616_618_transport_and_fragment(t: lit::T&) {
         let fd_b = net::virtual_pipe_to_fd(vslot, true);
         let slot = tls::alloc_cipher_slot();
         sub.require_true(slot != 0xFFFF);
-
-        tls::transport_close(fd_a, slot);
-        // Second close with same (fd_a, slot) must be a no-op since slot is already inactive.
-        tls::transport_close(fd_a, slot);
+        let gen_a = tls::cipher_slot_generation(slot);
+        tls::transport_close(fd_a, slot, gen_a);
+        // Reallocate same slot_idx; stale close carrying gen_a must not wipe slot B or close fd_b.
+        let slot_b = tls::alloc_cipher_slot();
+        sub.require_true(slot_b != 0xFFFF);
+        tls::transport_close(fd_a, slot, gen_a);
+        if slot_b == slot {
+            sub.assert_true(tls::cipher_slot_generation(slot_b) != gen_a, "#616 reused slot gets new gen");
+            sub.assert_true(tls::g_tls_cipher_slots[slot_b as i64].in_use, "#616 stale close keeps slot B live");
+        }
+        tls::free_cipher_slot(slot_b);
         net::fd_close(fd_b);
 
         // #618: fragment_client_hello into undersized fixed buffer must return false and preserve prefix.

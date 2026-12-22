@@ -370,6 +370,8 @@ enum WsHeartbeatAction {
 }
 
 // Arms connection slot timeouts in modular tick wheel (uSockets loop.c / uWebSockets pattern).
+// Defense(ws-heartbeat-clamp): Clamps idle_timeout_s to 239 before halving for the modular
+// 240-slot tick wheel so multiples of 240 s cannot wrap ping_delay to 0.
 fn arm_heartbeat(ws: WebSocketSession&, wheel: const core::TickTimerWheel&) {
     if ws.idle_timeout_s > 0 {
         let idle_sec = min(ws.idle_timeout_s, 239) as u8;
@@ -511,6 +513,8 @@ fn set_user_tag(ws: WebSocketSession&, tag: u64) {
     ws.user_tag = tag;
 }
 
+// Defense(ws-ctrl-priority): Exempts Ping and Close frames from data backpressure drops so peers
+// retain liveness and clean teardown (RFC 6455 Section 5.5).
 fn set_max_backpressure(ws: WebSocketSession&, max_bytes: u64, close_on_limit: bool = false) {
     ws.max_backpressure = max_bytes;
     ws.close_on_backpressure_limit = close_on_limit;
@@ -921,43 +925,49 @@ struct WsSessionTimerState {
 }
 
 inline fn close_ws_session_timeout<OutBuf>(
-    tr:          net::Transport&,
-    ws:          WebSocketSession&,
-    reason:      const u8[:],
-    close_reply: OutBuf&,
+    tr:            net::Transport&,
+    ws:            WebSocketSession&,
+    reason:        const u8[:],
+    close_reply:   OutBuf&,
+    close_on_exit: bool = true,
 ) {
     close_reply.clear();
     close(ws, rfc::WS_STATUS_NORMAL, reason, close_reply);
     ws.is_closed = true;
     let _ = realtime_internal::flush_ws_transport(tr, close_reply[..]);
-    realtime_internal::ws_drain_and_close_transport(tr);
+    if close_on_exit {
+        realtime_internal::ws_drain_and_close_transport(tr);
+    }
 }
 
 fn step_ws_session_timers<OutBuf>(
-    tr:          net::Transport&,
-    ws:          WebSocketSession&,
-    timers:      WsSessionTimerState&,
-    close_reply: OutBuf&,
+    tr:            net::Transport&,
+    ws:            WebSocketSession&,
+    timers:        WsSessionTimerState&,
+    close_reply:   OutBuf&,
+    close_on_exit: bool = true,
 ) -> bool {
     let now_ns = core::monotonic_now().as_nanos();
     let prior_life_ns = core::mul_sat_u64(ws.elapsed_lifetime_s as u64, 1000000000);
     let life_elapsed = core::add_sat_u64(prior_life_ns, core::sub_sat_u64(now_ns, timers.start_ns));
     let max_life_ns = core::mul_sat_u64(ws.max_lifetime_s as u64, 1000000000);
     if max_life_ns > 0 && life_elapsed >= max_life_ns {
-        close_ws_session_timeout(tr, ws, "Max lifetime reached", close_reply);
+        close_ws_session_timeout(tr, ws, "Max lifetime reached", close_reply, close_on_exit);
         return false;
     }
     let now_ms = now_ns / 1000000;
     if ws.close_sent_ms > 0 && is_close_handshake_expired(ws, now_ms) {
         ws.is_closed = true;
-        realtime_internal::ws_drain_and_close_transport(tr);
+        if close_on_exit {
+            realtime_internal::ws_drain_and_close_transport(tr);
+        }
         return false;
     }
     let idle_ns = core::mul_sat_u64(ws.idle_timeout_s as u64, 1000000000);
     guard idle_ns > 0 else { return true; }
     let idle_elapsed = core::sub_sat_u64(now_ns, timers.last_activity_ns);
     if idle_elapsed >= idle_ns {
-        close_ws_session_timeout(tr, ws, "Idle timeout", close_reply);
+        close_ws_session_timeout(tr, ws, "Idle timeout", close_reply, close_on_exit);
         return false;
     }
     let ping_interval_ns = max(idle_ns / 2, 100000000);
@@ -967,7 +977,9 @@ fn step_ws_session_timers<OutBuf>(
         send_ping(ws, "", close_reply);
         if !realtime_internal::flush_ws_transport(tr, close_reply[..]) {
             ws.is_closed = true;
-            realtime_internal::ws_drain_and_close_transport(tr);
+            if close_on_exit {
+                realtime_internal::ws_drain_and_close_transport(tr);
+            }
             return false;
         }
         timers.last_ping_ns = now_ns;
@@ -975,13 +987,16 @@ fn step_ws_session_timers<OutBuf>(
     return true;
 }
 
+// Defense(ws-rx-buf-cap): Caps max_wire_cap to ws_buf_cap(in_buf) before append so
+// ws.max_payload_length > in_buf.cap cannot trigger a capacity abort.
 fn append_ws_session_rx_chunk<InBuf, OutBuf>(
-    tr:          net::Transport&,
-    ws:          WebSocketSession&,
-    in_buf:      InBuf&,
-    chunk:       const u8[:],
-    recvd:       i64,
-    close_reply: OutBuf&,
+    tr:            net::Transport&,
+    ws:            WebSocketSession&,
+    in_buf:        InBuf&,
+    chunk:         const u8[:],
+    recvd:         i64,
+    close_reply:   OutBuf&,
+    close_on_exit: bool = true,
 ) -> bool {
     let buf_cap = realtime_internal::ws_buf_cap(in_buf);
     let max_pay_i64 = min(ws.max_payload_length, 0x7FFFFFFF) as i64;
@@ -991,11 +1006,13 @@ fn append_ws_session_rx_chunk<InBuf, OutBuf>(
         close(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "frame exceeds wire buffer capacity", close_reply);
         ws.is_closed = true;
         let _ = realtime_internal::flush_ws_transport(tr, close_reply[..]);
-        realtime_internal::ws_drain_and_close_transport(tr);
+        if close_on_exit {
+            realtime_internal::ws_drain_and_close_transport(tr);
+        }
         return false;
     }
     guard recvd > 0 && recvd <= chunk.len else {
-        tr.close();
+        if close_on_exit { tr.close(); }
         return false;
     }
     in_buf.append(chunk[..recvd]);
@@ -1003,13 +1020,15 @@ fn append_ws_session_rx_chunk<InBuf, OutBuf>(
 }
 
 // Drives an upgraded RFC 6455 WebSocket session over `net::Transport` (TCP or TLS).
+// Defense(ws-single-close): close_on_exit = false lets callers holding defer tcp_close avoid double-close.
 fn serve_ws_session_buf<Stage, InBuf, FragBuf, OutBuf>(
-    tr:       net::Transport,
-    ws:       WebSocketSession&,
-    stage:    Stage&,
-    in_buf:   InBuf&,
-    frag_buf: FragBuf&,
-    out_wire: OutBuf&,
+    tr:            net::Transport,
+    ws:            WebSocketSession&,
+    stage:         Stage&,
+    in_buf:        InBuf&,
+    frag_buf:      FragBuf&,
+    out_wire:      OutBuf&,
+    close_on_exit: bool = true,
 ) {
     var eff_tr = tr;
     var chunk_buf:   u8[16384] = [0; 16384];
@@ -1030,19 +1049,21 @@ fn serve_ws_session_buf<Stage, InBuf, FragBuf, OutBuf>(
             timers.last_activity_ns = act_ns;
             timers.last_ping_ns = act_ns;
         }
-        guard step_ws_session_timers(eff_tr, ws, timers, close_reply) else { return; }
+        guard step_ws_session_timers(eff_tr, ws, timers, close_reply, close_on_exit) else { return; }
         let recvd = eff_tr.recv_slice(chunk_buf[..], 100);
         if recvd == -2 {
             continue;
         }
         if recvd <= 0 || recvd > chunk_buf.len {
-            eff_tr.close();
+            if close_on_exit { eff_tr.close(); }
             return;
         }
         let rx_ns = core::monotonic_now().as_nanos();
         timers.last_activity_ns = rx_ns;
         timers.last_ping_ns = rx_ns;
-        guard append_ws_session_rx_chunk(eff_tr, ws, in_buf, chunk_buf[..], recvd as i64, close_reply) else {
+        guard append_ws_session_rx_chunk(
+            eff_tr, ws, in_buf, chunk_buf[..], recvd as i64, close_reply, close_on_exit,
+        ) else {
             return;
         }
     }
@@ -1062,15 +1083,16 @@ fn serve_ws_session_buf<InBuf, FragBuf, OutBuf>(
 
 // Drives an upgraded RFC 6455 WebSocket session using caller-supplied wire and fragment buffers.
 fn serve_ws_session_buf<Stage, InBuf, FragBuf, OutBuf>(
-    conn_fd:  i64,
-    ws:       WebSocketSession&,
-    stage:    Stage&,
-    in_buf:   InBuf&,
-    frag_buf: FragBuf&,
-    out_wire: OutBuf&,
+    conn_fd:       i64,
+    ws:            WebSocketSession&,
+    stage:         Stage&,
+    in_buf:        InBuf&,
+    frag_buf:      FragBuf&,
+    out_wire:      OutBuf&,
+    close_on_exit: bool = true,
 ) {
     let tr = realtime_internal::transport_from_fd(conn_fd);
-    serve_ws_session_buf(tr, ws, stage, in_buf, frag_buf, out_wire);
+    serve_ws_session_buf(tr, ws, stage, in_buf, frag_buf, out_wire, close_on_exit);
 }
 
 // Drives an upgraded RFC 6455 WebSocket session with default echo behavior on wire::NoOpStage.

@@ -112,6 +112,9 @@ fn process_ingress_window_update<B>(
     return rst_and_terminate_stream(sess, pipeline, hdr.stream_id, wu_err, out_wire);
 }
 
+// Invariant(hpack-min-size-update): Records the minimum SETTINGS_HEADER_TABLE_SIZE seen before
+// the next HEADERS so emit_pending_dyn_size_updates emits min then final; removing desyncs peer
+// eviction (RFC 7541 Section 4.2).
 inline fn apply_header_table_size_setting(sess: H2ServerSession&, param_val: u32) {
     let allowed_max = min(param_val as u64, http2::HPACK_MAX_ARENA_BYTES);
     let clamped_i64 = allowed_max as i64;
@@ -147,6 +150,9 @@ inline fn active_streams_fit_window_delta(
 }
 
 // RFC 9113 Section 6.5: SETTINGS - validates all 6-byte parameters before mutating session state.
+// Defense(rfc9218-prio-setting): Validates all SETTINGS atomically and forbids toggling
+// H2_SETTING_NO_RFC7540_PRIORITIES once set; removing lets peers switch priority modes
+// mid-connection (RFC 9218 Section 2.1).
 fn check_ingress_settings_frame(sess: const H2ServerSession&, frame_payload: const u8[:]) -> u32 {
     var sim_peer_win = sess.conn.peer_initial_window_size;
     var sim_win_updates = sess.conn.initial_window_update_count;
@@ -235,9 +241,18 @@ fn process_ingress_settings<B>(
             sess.conn.peer_no_rfc7540_set = true;
         }
     }
+    // Defense(cve-2019-9515): Cap un-drained SETTINGS ACKs per ingress batch at MAX_PENDING_CTRL_FRAMES.
+    sess.conn.pending_control_frames = core::add_sat_u32(sess.conn.pending_control_frames, 1);
+    if sess.conn.pending_control_frames > http2::MAX_PENDING_CTRL_FRAMES {
+        let _ = emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_ENHANCE_YOUR_CALM, out_wire);
+        return false;
+    }
     return emit_settings_ack(out_wire);
 }
 
+// Invariant(rfc9218-prio-header): Applies Priority request header only when no explicit
+// PRIORITY_UPDATE arrived; removing drops initial priority or overrides a newer PRIORITY_UPDATE
+// (RFC 9218 Section 5).
 inline fn apply_request_priority_header(
     conn:      http2::Connection&,
     stream_id: u32,
@@ -417,6 +432,8 @@ inline fn apply_h2_request_block<B>(
     return true;
 }
 
+// Defense(h2-max-header-list-size): Passes sess.conn.max_header_list_size to decode_hpack_to_map
+// instead of a literal 16384; removing ignores server max_header_bytes settings.
 fn commit_decoded_h2_header_block<B>(
     sess:      H2ServerSession&,
     pipeline:  server::ServerPipelineConfig&,
@@ -602,6 +619,8 @@ fn process_stream_data_ingress<B>(
     return true, true;
 }
 
+// Defense(h2-conn-window-leak): Replenishes connection receive window on stream-level DATA errors
+// and resets; removing wedges the connection after 65,535 B (RFC 9113 Section 6.9).
 inline fn replenish_conn_window_direct<B>(sess: H2ServerSession&, length: u32, out_wire: B&) {
     guard length > 0 else { return; }
     if emit_window_update(0, length, out_wire) {
@@ -625,6 +644,9 @@ inline fn replenish_closed_stream_conn_window<B>(
     return true;
 }
 
+// Defense(h2-no-end-stream-wu): Skips stream window updates when is_end_stream is set and checks
+// !st.body_received before deferred flush; removing sends redundant WINDOW_UPDATE on half-closed
+// streams (RFC 9113 Section 6.9).
 inline fn replenish_ingress_data_windows<B>(
     sess:               H2ServerSession&,
     s_idx:              i32,

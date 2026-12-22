@@ -346,6 +346,8 @@ fn x509_ocsp_read_optional_certs(
     return true;
 }
 
+// Defense(fail-open-sig): Requires unused_bits == 0 and non-empty OCSP signature BIT STRING;
+// removing admits empty BasicOCSPResponse signatures (RFC 6960 Section 4.2.1).
 fn x509_ocsp_read_basic_sig(
     basic_seq: core::ByteCursor&,
     basic_end: i64,

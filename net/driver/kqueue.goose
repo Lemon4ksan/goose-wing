@@ -87,6 +87,6 @@ fn kqueue_poll_slice(
     out_events: Kevent[:],
     timeout_ns: i64,
 ) -> i32 {
-    guard kq_fd >= 0 else { return -1; }
+    guard kq_fd >= 0 && kq_fd <= 0x7FFFFFFF else { return -1; }
     return native_kqueue_kevent_slice(kq_fd, changes, out_events, timeout_ns);
 }

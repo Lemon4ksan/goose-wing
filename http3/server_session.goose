@@ -206,6 +206,7 @@ struct H3EdgeSlot {
     ctrl_remaining:          u64                      = 0,
     ctrl_payload_buf:        u8[..1024]               = [],
     ctrl_empty_streak:       u32                      = 0,
+    ctrl_glitch_count:       u32                      = 0,
     qenc_rx_buf:             u8[..4096]               = [],
     qdec_rx_buf:             u8[..1024]               = [],
     qenc_tx_buf:             u8[..4096]               = [],
@@ -1180,6 +1181,12 @@ fn start_ctrl_frame_payload(slot_idx: i64, hdr: const FrameHeader&) -> bool {
     slot.ctrl_remaining = hdr.payload_len;
     slot.ctrl_payload_buf.clear();
     if !is_known_h3_ctrl_frame(hdr.frame_type) {
+        slot.ctrl_glitch_count = min(slot.ctrl_glitch_count, 0xFFFFFFFE) + 1;
+        guard slot.ctrl_glitch_count <= 256 else {
+            return emit_h3_protocol_error(
+                slot_idx, slot.peer_ctrl_stream_id, rfc::H3_ERR_EXCESSIVE_LOAD,
+            );
+        }
         if hdr.payload_len > 0 {
             slot.ctrl_stage = H3EdgeCtrlStage.SkipUnknownPayload;
         } else {

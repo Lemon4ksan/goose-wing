@@ -40,6 +40,9 @@ inline fn digest_param_status_from_bool(ok: bool) -> DigestParamStatus {
     return if ok { DigestParamStatus.Applied } else { DigestParamStatus.Invalid };
 }
 
+// Defense(param-injection): Enforces unique Digest parameter names and non-empty qop; removing
+// seen_mask lets duplicate algorithm=MD5 silently downgrade SHA-256 challenges (RFC 9110 Section
+// 11.2).
 fn apply_digest_core_param(
     chal:      auth::DigestChallenge&,
     key:       const u8[:],
@@ -209,6 +212,9 @@ inline fn is_md5_digest_algo(algo: const u8[:]) -> bool {
     return algo.eq_ascii_fold(rfc::DIGEST_ALGO_MD5) || algo.eq_ascii_fold(rfc::DIGEST_ALGO_MD5_SESS);
 }
 
+// Defense(alg-downgrade): Keeps stored_algo when stale=true omits algorithm and rejects explicit
+// non-MD5 to MD5 downgrade; otherwise defaults silently downgrade SHA-256 to MD5 (RFC 7616
+// Section 3.3).
 fn resolve_stale_digest_algo(
     stored_algo: const u8[:],
     incoming:    const auth::DigestChallenge&,

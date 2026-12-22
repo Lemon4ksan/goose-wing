@@ -260,6 +260,10 @@ fn rsa_copy_sig_out(sig: const u8[:], out_sig: u8[..512]&) -> bool {
     return true;
 }
 
+// Defense(rsa-pss-embits): Delegates PSS encode and verify to bignum routines deriving emBits =
+// modBits - 1 and masking top zbits so non-byte-aligned moduli (e.g. 2049-bit) work.
+// Defense(rsa-pkcs1-full-em): Rebuilds canonical EM and compares whole with ct_eq_bytes so
+// Bleichenbacher cube-root suffixes and nested DigestInfo NULLs fail.
 fn rsa_verify_core(
     n_be:    const u8[:],
     e_be:    const u8[:],

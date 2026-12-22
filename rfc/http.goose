@@ -361,6 +361,8 @@ inline fn is_idempotent_method(method: const u8[:]) -> bool {
 }
 
 // RFC 8470 Section 5.2: Receiving Early Data - Determines if an HTTP method is safe for 0-RTT Early Data (RFC 10008 Section 2).
+// Invariant(rfc9110-method-case): Matches HTTP method tokens case-sensitively per RFC 9110
+// Section 9.1 so non-standard lowercase variants (e.g. "query") fail closed for 0-RTT early data.
 inline fn is_safe_for_early_data(method: const u8[:]) -> bool {
     return match method.len {
         3 => method == "GET",

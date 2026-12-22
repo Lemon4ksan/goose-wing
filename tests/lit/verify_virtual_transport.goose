@@ -126,12 +126,14 @@ fn test_tls13_over_virtual_pipe_fd() {
         record_seq_rx: 0,
         record_seq_tx: 0,
         cipher_slot:   c_slot,
+        cipher_gen:    tls::cipher_slot_generation(c_slot),
     };
     var tls_server = net::Transport.Tls {
         fd:            fd_server,
         record_seq_rx: 0,
         record_seq_tx: 0,
         cipher_slot:   s_slot,
+        cipher_gen:    tls::cipher_slot_generation(s_slot),
     };
 
     let req_plain = "GET /tunnel-in-tunnel HTTP/1.1\r\nHost: inner.example\r\n\r\n";

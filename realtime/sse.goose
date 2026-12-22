@@ -204,6 +204,8 @@ fn consume<E>(sub: SseSubscription&, chunk: const u8[:], out_events: E&) {
 }
 
 // Configures an HTTP request for SSE streaming per W3C EventSource.
+// Defense(sse-reconnect-ctl): Sanitizes last_event_id via sse_clean_token_len before emitting
+// Last-Event-ID; removing risks header injection on reconnect.
 fn prepare_request(sub: const SseSubscription&, req: http::Request&) {
     http::set_header(req, "Accept", "text/event-stream");
     http::set_header(req, "Cache-Control", "no-cache");

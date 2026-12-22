@@ -412,6 +412,8 @@ fn parse_encrypted_extensions_alpn<B>(
     return true;
 }
 
+// Defense(tls-crl-ticket): Verifies CRL issuer/signature/OID match and enforces RFC 8446 Section
+// 4.6.1 ticket lifetime <= 604800 s with STEK zeroization.
 fn verify_crl_for_chain(
     crl_der:      const u8[:],
     chain_parsed: const tls::ParsedCert[..8]&,
@@ -545,6 +547,7 @@ fn find_preferred_server_alpn(list_bytes: const u8[:], server_alpn_csv: const u8
 
 enum ServerAlpnPolicy {
     Optional,
+    RequireMatchIfOffered,
     RequireMatch,
 }
 
@@ -580,7 +583,7 @@ fn select_server_alpn_with_policy<B>(
     out_alpn.clear();
     guard server_alpn_csv.len > 0 else {
         // RFC 7301 Section 3.2: Protocol Selection - Empty server ALPN list has zero overlap when match is required.
-        if policy == ServerAlpnPolicy.RequireMatch && list_bytes.len > 0 {
+        if policy != ServerAlpnPolicy.Optional && list_bytes.len > 0 {
             return tls::Alert.NoApplicationProtocol, false;
         }
         committed = true;
@@ -594,7 +597,7 @@ fn select_server_alpn_with_policy<B>(
         return tls::Alert.CloseNotify, true;
     }
     // RFC 7301 Section 3.2: Protocol Selection - Respond with fatal no_application_protocol alert on zero overlap.
-    guard policy != ServerAlpnPolicy.RequireMatch else {
+    guard policy == ServerAlpnPolicy.Optional else {
         return tls::Alert.NoApplicationProtocol, false;
     }
     committed = true;

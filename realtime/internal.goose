@@ -199,6 +199,8 @@ fn check_ws_ext_len_error(wire: const u8[:], raw_len: u8) -> const u8[:] {
 }
 
 // RFC 6455 §5.1-§5.5 & Autobahn 3.1..3.4: fast-fail fatal header violations before full payload arrives.
+// Defense(ws-rsv-mask): Fails connection with 1002 on non-zero RSV bits or invalid client/server
+// mask bit (RFC 6455 Section 5.1).
 fn validate_ws_raw_header_invariants<B, F>(
     ws:        realtime::WebSocketSession&,
     wire:      const u8[:],

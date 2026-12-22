@@ -165,7 +165,7 @@ fn test_pipeline_64_slot_and_user_stages() {
     var srv_sctx = server::ServerStageCtx { .. };
     var srv_chain = wire::chain_stages(ServerUserStageA { .. }, ServerUserStageB { .. });
 
-    let srv_outcome, is_term = server_internal::dispatch_custom_stage_bindings(
+    let srv_outcome, is_term, _, _ = server_internal::dispatch_custom_stage_bindings(
         srv_cfg,
         req,
         srv_res,

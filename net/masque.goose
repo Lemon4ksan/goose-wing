@@ -517,10 +517,32 @@ fn encode_route_advertisement_capsule<B>(out: B&, route: const RouteAdvertisemen
     return encode_http_capsule(out, rfc::CAPSULE_ROUTE_ADVERTISEMENT, body[..]);
 }
 
+// RFC 9484 Section 4.7.3: ROUTE_ADVERTISEMENT Capsule - enforces ascending (ip_version,
+// ip_protocol, disjoint start_ip/end_ip) order across consecutive entries to prevent overlaps.
+// Defense(masque-route-order): Rejects out-of-order, adjacent-equal, or overlapping ranges in
+// both encode and decode; removing accepts malformed multi-entry capsules per RFC 9484 Section 4.7.3.
+fn is_valid_route_order(prev: const RouteAdvertisement&, next: const RouteAdvertisement&) -> bool {
+    if prev.ip_version != next.ip_version {
+        return prev.ip_version < next.ip_version;
+    }
+    if prev.ip_protocol != next.ip_protocol {
+        return prev.ip_protocol < next.ip_protocol;
+    }
+    guard prev.end_ip.len > 0 && prev.end_ip.len == next.start_ip.len else { return false; }
+    for i in prev.end_ip.len {
+        if prev.end_ip[i] < next.start_ip[i] { return true; }
+        if prev.end_ip[i] > next.start_ip[i] { return false; }
+    }
+    return false;
+}
+
 // Encodes a multi-entry ROUTE_ADVERTISEMENT Capsule containing all `routes` (RFC 9484 Section 4.7.3).
 fn encode_route_advertisement_entries<B>(out: B&, routes: const RouteAdvertisement[:]) -> bool {
     var body: u8[..512] = [];
-    for &r in routes {
+    for &r, i in routes {
+        if i > 0 {
+            guard is_valid_route_order(routes[i - 1], r) else { return false; }
+        }
         guard append_route_advertisement_wire(body, r) else { return false; }
     }
     return encode_http_capsule(out, rfc::CAPSULE_ROUTE_ADVERTISEMENT, body[..]);
@@ -544,9 +566,13 @@ fn decode_route_advertisement_entries(payload: const u8[:], out: RouteAdvertisem
     var cur: i64 = 0;
     while cur < plen {
         var entry = RouteAdvertisement { .. };
-        guard net_internal::decode_route_entry(payload, cur, entry) && out.try_push(entry) else {
+        guard net_internal::decode_route_entry(payload, cur, entry) else {
             return false;
         }
+        if out.len > 0 {
+            guard is_valid_route_order(out[out.len - 1], entry) else { return false; }
+        }
+        guard out.try_push(entry) else { return false; }
     }
     committed = cur == plen && out.len > 0;
     return committed;
@@ -615,6 +641,8 @@ struct MasqueTunnelSession {
     bytes_received:       u64                      = 0,
 }
 
+// Defense(masque-config-bounds): Uses try_append and marks config.valid=false and state=Failed on
+// proxy_url or target_host overflow; removing panics on >256B MASQUE URLs or hosts.
 fn new_connect_udp_tunnel(
     proxy_url:     const u8[:],
     target_host:   const u8[:],

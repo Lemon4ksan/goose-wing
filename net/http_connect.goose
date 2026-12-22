@@ -55,6 +55,9 @@ inline fn is_tunnel_hop_by_hop_header(headers: const http::HeaderMap&, h_name: c
 // Example:
 //   headers contains [("Proxy-Authorization", "Basic ..."), ("Host", "example.com")]
 //   after: headers contains only [("Host", "example.com")]
+// Defense(connect-header-snapshot): Checks Connection nominations against an immutable copy and
+// zeroizes scratch/raw_buf on compaction; in-place writes corrupt Connection values and leak
+// Proxy-Authorization.
 fn sanitize_tunnel_headers_for_origin(headers: http::HeaderMap&) {
     var has_hop_by_hop = false;
     for read_i in headers.entries.len {
@@ -83,6 +86,8 @@ fn sanitize_tunnel_headers_for_origin(headers: http::HeaderMap&) {
 
 // Inspects HTTP CONNECT response and defends against data injection before TLS handshake.
 // OkHttp RealConnection parity: "TLS tunnel buffered too many bytes".
+// Defense(connect-prefix-smuggle): Fails closed with TunnelBufferedTooManyBytes on trailing bytes
+// after CONNECT 200 CRLFCRLF and rejects non-200 replies.
 fn verify_connect_tunnel_response(
     raw_response:        const u8[:],
     sink_buffered_bytes: i64 = 0,
@@ -124,6 +129,8 @@ fn verify_connect_tunnel_response(
 
 // CVE-2026-56866 defense: Whether a failed or rejected CONNECT response requires
 // the underlying transport connection to be closed immediately rather than returned to pool.
+// Defense(connect-err-poison): Marks failed or 407 CONNECT sockets for closure so untrusted proxy
+// state cannot return to pool.
 fn should_close_connection_on_connect_error(err: ConnectTunnelError) -> bool {
     return err != ConnectTunnelError.None;
 }

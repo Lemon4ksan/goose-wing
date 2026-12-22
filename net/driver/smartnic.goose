@@ -67,21 +67,21 @@ fn smartnic_has_device_offload() -> bool {
 }
 
 fn smartnic_recv_record(fd: i64, dst: u8[:]) -> i32, u8 {
-    guard fd > 0 && dst.len > 0 else { return -22, 0; }
+    guard fd > 0 && fd <= 0x7FFFFFFF && dst.len > 0 else { return -22, 0; }
     var rt_buf: u8[1] = [0];
     let n = native_smartnic_recv_record(fd, dst, rt_buf[..]);
     return n, rt_buf[0];
 }
 
 fn smartnic_recv_record_timeout(fd: i64, dst: u8[:], timeout_ms: u32) -> i32, u8 {
-    guard fd > 0 && dst.len > 0 else { return -22, 0; }
+    guard fd > 0 && fd <= 0x7FFFFFFF && dst.len > 0 else { return -22, 0; }
     var rt_buf: u8[1] = [0];
     let n = native_smartnic_recv_record_timeout(fd, dst, rt_buf[..], timeout_ms);
     return n, rt_buf[0];
 }
 
 fn smartnic_send_record(fd: i64, src: const u8[:], record_type: u8) -> i32 {
-    guard fd > 0 && src.len > 0 else { return -22; }
+    guard fd > 0 && fd <= 0x7FFFFFFF && src.len > 0 else { return -22; }
     return native_smartnic_send_record(fd, src, record_type);
 }
 
@@ -150,7 +150,7 @@ fn smartnic_attach_hardware_tls(
     rx_salt: const u8[:] = "",
     rx_seq:  const u8[:] = "",
 ) -> SmartNicSession, i32 {
-    guard fd > 0 else { return new_smartnic_session(), -1; }
+    guard fd > 0 && fd <= 0x7FFFFFFF else { return new_smartnic_session(), -1; }
 
     let req_klen: i64 = match cipher {
         AesGcm128 => 16,

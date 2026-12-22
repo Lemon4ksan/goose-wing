@@ -49,6 +49,8 @@ fn concat_kdf_sha256_bytes(
 }
 
 // RFC 7518 Section 4.6.2: Key Derivation for ECDH Key Agreement - single-round 256-bit ConcatKDF-SHA256.
+// Defense(jwe-kdf-prot-uri): Rejects KDF input truncation, validates JWE protected_b64, and
+// enforces https:// with unique JSON keys in device grants.
 fn concat_kdf_sha256(
     z:        const u8[32]&,
     alg_id:   const u8[:],

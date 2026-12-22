@@ -1028,13 +1028,16 @@ fn dial_https_proxy_tunnel(
     session:     const client::Session&,
     raw_sock:    i64,
     proxy_host:  const u8[:],
+    proxy_port:  u16,
     host_str:    const u8[:],
     port_num:    u16,
     proxy_auth:  const u8[:],
     eff_timeout: u32,
     now_sec:     i64,
 ) -> i64, http::Error {
-    var outer_t, tls_err = establish_https_proxy_transport(session, raw_sock, proxy_host, eff_timeout, now_sec);
+    var outer_t, tls_err = establish_https_proxy_transport(
+        session, raw_sock, proxy_host, eff_timeout, now_sec, proxy_port,
+    );
     guard http::ok(tls_err) else {
         net::fd_close(raw_sock);
         return -1, tls_err;
@@ -1209,7 +1212,7 @@ fn dial_proxy_hop(
     if ps.scheme == net::ProxyScheme.Https {
         proxy_ready = true;
         let tun_fd, h_err = dial_https_proxy_tunnel(
-            session, sock, ps.host[..], host_str, port_num, proxy_auth[..], eff_timeout, now_sec,
+            session, sock, ps.host[..], ps.port, host_str, port_num, proxy_auth[..], eff_timeout, now_sec,
         );
         guard http::ok(h_err) else { return res, h_err; }
         res.sock = tun_fd;
@@ -1478,8 +1481,22 @@ fn register_dialed_socket_to_pool(
     var t = net::Transport.Disconnected;
     var neg_proto = net::NegotiatedProtocol.Http11;
     if spec.is_https {
+        // Defense(tls-ticket-port-nik): Key TLS 1.3 PSK tickets on port and full PoolKey partition/auth binding.
+        var t_hash = resolve_tls_tenant_hash(session, 0);
+        t_hash = core::hash_combine_u64(t_hash, pool_key.partition_key.nonce);
+        t_hash = core::hash_combine_u64(
+            t_hash,
+            core::wyhash64(
+                pool_key.partition_key.top_frame_site[..],
+                pool_key.partition_key.network_isolation_partition,
+            ),
+        );
+        t_hash = core::hash_combine_u64(t_hash, pool_key.tls_and_dns_policy.tenant_id_hash);
+        t_hash = core::hash_combine_u64(t_hash, pool_key.tls_and_dns_policy.socket_auth_binding);
+        t_hash = core::hash_combine_u64(t_hash, pool_key.tls_and_dns_policy.proxy_creds_hash);
+        if t_hash == 0 { t_hash = 1; }
         let https_t, https_proto, tls_err = establish_https_transport(
-            session, sock, spec.host_str, spec.ech_list, spec.tls_timeout_ms, spec.now_sec,
+            session, sock, spec.host_str, spec.ech_list, spec.tls_timeout_ms, spec.now_sec, "", spec.port_num, t_hash,
         );
         guard http::ok(tls_err) else {
             net::fd_close(sock);

@@ -135,6 +135,8 @@ fn new_pool_key(
     };
 }
 
+// Defense(pool-scheme-iso): Requires exact PoolScheme match so plaintext h2c never serves https
+// requests.
 fn pool_key_equals(a: const PoolKey&, b: const PoolKey&) -> bool {
     if a.scheme != b.scheme { return false; }
     if !a.origin_endpoint.origin_endpoint_equals(b.origin_endpoint) { return false; }
@@ -387,6 +389,9 @@ fn is_connection_healthy(
     max_idle_ns:          i64  = DEFAULT_IDLE_CONN_TIMEOUT_NS,
 ) -> bool {
     if conn.closed || conn.no_new_exchanges || conn.remote_rst {
+        if !conn.closed && conn.active_allocations == 0 {
+            net_internal::close_pooled_conn_fields(conn);
+        }
         return false;
     }
 
@@ -423,6 +428,8 @@ fn is_connection_healthy(
 }
 
 // Checks if a candidate host matches an active TLS Subject Alternative Name (SAN).
+// Defense(h2-coalesce-and-san): Rejects trailing-dot, IPv4/numeric-TLD, and public-suffix
+// wildcards; omitting enables overly broad wildcard matches (RFC 6125 Section 6.4.3).
 fn matches_san_pattern(pattern: const u8[:], target_host: const u8[:]) -> bool {
     // RFC 6125 Section 6.4.3: Checking of Wildcard Certificates - SAN DNSName MUST NOT end with trailing dot
     guard pattern.len > 0 && !core::ends_with(pattern, ".") else { return false; }
@@ -467,6 +474,9 @@ fn matches_san_pattern(pattern: const u8[:], target_host: const u8[:]) -> bool {
 // HTTP/2 IP-based connection coalescing (JobController & AttemptManager parity).
 // Reuses an existing HTTP/2 session to domain B if its resolved IP matches domain A,
 // its TLS certificate covers domain B, and its partition key, privacy mode, and proxy match.
+// Defense(h2-coalesce-and-san): Requires matching origin port and rejects mTLS/custom-CA
+// coalescing; omitting enables cross-port or cross-origin TLS session hijacking (RFC 9113 Section
+// 9.1.1).
 fn can_coalesce_h2_connection(
     conn:               const PooledConnection&,
     target_key:         const PoolKey&,
@@ -608,6 +618,8 @@ fn find_group_index(pool: const StreamPool&, key: const PoolKey&) -> i32 {
 
 // Finds an existing connection group or creates a new one using single-pass GetOrPut.
 fn find_or_create_group(pool: StreamPool&, key: const PoolKey&) -> i32 {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     guard !net_internal::is_pool_key_overflowed(key) else { return -1; }
     let kh = pool_key_hash(key);
     var probe = core::flat_index_get_or_put(pool.group_index[..], kh);
@@ -656,6 +668,8 @@ fn can_allocate_group_socket(
     key:            const PoolKey&,
     respect_limits: RespectLimits = RespectLimits.Enabled,
 ) -> bool {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     guard !net_internal::is_pool_key_overflowed(key) else { return false; }
     guard respect_limits == RespectLimits.Enabled else { return true; }
     guard net_internal::enforce_host_socket_quota(pool, key) else { return false; }
@@ -796,6 +810,8 @@ fn register_connection_locked(
     return install_new_pooled_conn(pool, key, slot_idx, grp_idx, proto, resolved_ip, max_streams, now_ns);
 }
 
+// Defense(pool-slot-reclaim): Reclaims closed or idle slots at pool cap 64 and returns -1 when
+// all slots are active to prevent starvation.
 fn register_connection(
     pool:           StreamPool&,
     key:            const PoolKey&,
@@ -869,6 +885,8 @@ fn register_connection(
 
 // Enqueues a waiter into the ConnectionGroup's `WantQueue` when per-group socket limits are reached.
 fn enqueue_group_waiter(pool: StreamPool&, key: const PoolKey&, req_id: u64) -> bool {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     let grp_idx = pool.find_or_create_group(key);
     guard grp_idx >= 0 && grp_idx < pool.groups.len else { return false; }
     let w = WantConn {
@@ -1016,6 +1034,8 @@ fn should_retire_connection(
 // Evicts unused ConnectionGroup entries (zero active/idle/dialing sockets and empty WantQueue)
 // so multi-origin dispatchers do not exhaust the fixed group table ceiling.
 fn reclaim_idle_origin_groups(pool: StreamPool&) -> i32 {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     var kept:      ConnectionGroup[..16] = [];
     var reclaimed: i64                   = 0;
     for &grp in pool.groups {

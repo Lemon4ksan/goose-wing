@@ -61,6 +61,9 @@ fn format_request_target<B>(
     return true;
 }
 
+// Defense(h1-te-single-chunked): Rejects duplicate Transfer-Encoding entries and non-chunked
+// final codings before serialization/send to prevent H1 request framing desync (RFC 9112 Section
+// 6.1).
 fn validate_h1_outbound_te(headers: const http::HeaderMap&) -> bool, bool {
     var te_count: i64 = 0;
     var valid = false;
@@ -217,6 +220,9 @@ fn split_next_strict_crlf_line(hb: const u8[:], offset: i64&) -> const u8[:], bo
 // Example:
 //   header_bytes = "Content-Type: text/plain\r\nContent-Length: 5\r\n"
 //   returns: ok = true, resp.headers.entries.len = 2
+// Defense(h1-header-strict): Rejects bare CR/LF, missing ':', invalid field names/values, and
+// conflicting Content-Length headers; removing enables HTTP/1.1 response smuggling and pool
+// desync.
 fn parse_h1_header_block(
     header_bytes: const u8[:],
     resp:         Response&,
@@ -446,6 +452,9 @@ inline fn record_chunk_trailers(
     return trailer_buf.try_append(remaining[..consumed]);
 }
 
+// Defense(chunked-trailers-leftover): Fails closed on trailer buffer overflow (>4096B) or
+// parse_chunked_trailers_with_out errors, preserving leftover bytes in conn.rx_buf; removing
+// allows trailer smuggling.
 fn feed_chunk_slice(
     dec:            http_internal::ChunkFsmDecoder&,
     buf:            const u8[:],
@@ -853,6 +862,9 @@ struct H1ResponseFraming {
     is_tunnel_open:  bool = false,
 }
 
+// Defense(h1-101-no-body): Ends HTTP/1.1 framing for 101/CONNECT-2xx, preserves tunnel bytes in
+// conn.rx_buf, and disables keep-alive; removing hangs on EOF or leaks tunnel bytes into the
+// pool.
 fn pump_empty_or_upgrade_response(
     conn:     net::PooledConnection&,
     status:   i32,
@@ -1090,6 +1102,8 @@ fn collect_early_hints_from_response(
 }
 
 // Executes an end-to-end HTTP/1.1 exchange over a pooled connection with zero heap allocation.
+// Defense(h1-1xx-cap): Bounds consecutive interim 1xx responses to 5 (6 iterations) and forbids
+// TE/CL on 1xx; removing allows endless 1xx streams to hang clients or desync framing.
 fn execute_h1_exchange(
     conn:           net::PooledConnection&,
     req:            const Request&,

@@ -108,6 +108,9 @@ fn populate_h3_response_from_stream(
     http::copy_headers(sent_hdrs, resp.sent_headers);
 }
 
+// Defense(altsvc-h3-ssrf): Validates Alt-Svc target host, port, and resolved IPs against
+// session.ssrf_guard before opening UDP/QUIC; removing lets Alt-Svc headers reach loopback or
+// metadata IPs.
 fn resolve_h3_target_ip(
     session:     client::Session&,
     current_url: const core::Url&,

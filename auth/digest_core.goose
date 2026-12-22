@@ -273,6 +273,8 @@ fn resolve_userhash(username: const u8[:], realm: const u8[:], algo: const u8[:]
 }
 
 // Checks whether a comma-separated RFC 7616 `qop` list contains `target` and validates all list tokens.
+// Defense(qop-validation): Validates every token in raw_qop instead of returning on first match;
+// early return accepts trailing malformed tokens (RFC 7616 Section 3.3).
 fn qop_list_has_token(raw_qop: const u8[:], target: const u8[:]) -> bool {
     guard target.len > 0 else { return false; }
     var rem = raw_qop;

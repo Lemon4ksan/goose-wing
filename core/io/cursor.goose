@@ -387,6 +387,8 @@ fn start_prefix_zeros(b: ByteBuilder&, width: i64) -> bool {
     return true;
 }
 
+// Defense(bytebuilder-prefix-pop): Pops b.offsets before bounds and max_body checks and resizes
+// b.buf to start on overflow so rejected frames cannot leak entries in the 8-slot offset stack.
 fn finish_prefix_be(b: ByteBuilder&, width: i64, max_body: i64) -> bool {
     guard width >= 1 && width <= 3 && b.offsets.len > 0 else { return false; }
     let start = b.offsets[b.offsets.len - 1];

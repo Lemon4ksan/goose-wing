@@ -410,6 +410,9 @@ inline fn is_h2_forbidden_hop_header(name_slice: const u8[:]) -> bool {
     return rfc::is_connection_specific_header(name_slice) || name_slice.eq_ascii_fold("te");
 }
 
+// Defense(hpack-dyn-size-sync): Tracks min pending size and emits 0x20 dynamic table size updates
+// after SETTINGS_HEADER_TABLE_SIZE; removing desyncs encoder/decoder dynamic tables (RFC 7541
+// Section 4.2).
 inline fn emit_pending_dyn_size_updates<B>(sess: H2ServerSession&, hpack_block: B&) -> bool {
     guard sess.pending_dyn_size_update else { return true; }
     let min_sz = if sess.min_pending_max_size >= 0 {
@@ -438,6 +441,8 @@ inline fn encode_h2_res_field<H>(
     return http2::encode_hpack_field(sess.hpack_enc, hpack_block, name, val, mode, true);
 }
 
+// Defense(h2-header-name-cap): Sizes lower_name to 256 B and guards name_slice.len <=
+// lower_name.cap before lowercasing; removing aborts on response header names > 64 B.
 fn encode_h2_response_headers_block<H>(
     sess:        H2ServerSession&,
     res:         const http::Response&,
@@ -658,6 +663,8 @@ fn emit_response_data<B>(
     return sent;
 }
 
+// Defense(h2-header-name-cap): Sizes lower_name to 256 B and guards name_slice.len <=
+// lower_name.cap before lowercasing; removing aborts on trailer header names > 64 B.
 fn encode_h2_response_trailers_block<H>(
     sess:        H2ServerSession&,
     trailers:    const http::HeaderMap&,

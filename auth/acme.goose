@@ -72,6 +72,9 @@ fn match_acme_http01(path: const u8[:], token: const u8[:]) -> bool {
 // Example:
 //   path = "/.well-known/acme-challenge/LoqXcYV8q5ONbJQxbmR7SC"
 //   returns: true, out = "<token>.<thumbprint>"
+// Defense(acme-slot-binding): Verifies key_auth matches token + '.' + valid 43-char thumbprint
+// before serving a slot; removing this lets a corrupt slot shadow a valid HTTP-01 entry (RFC 8555
+// Section 8.1).
 fn find_acme_challenge<B>(
     table: const AcmeChallenge[:],
     path:  const u8[:],

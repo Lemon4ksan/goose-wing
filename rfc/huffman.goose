@@ -170,6 +170,8 @@ checkfree fn huff_decode_packed(src: const u8[:], dst: u8[:]) -> i64 {
 // Example:
 //   src = [0x9C, 0xC5], out = []
 //   returns: ok = true, out = "www"
+// Defense(huff-out-cap): Fails closed when decoded bytes exceed output cap to prevent truncation
+// or abort (RFC 7541 Section 5.2).
 fn huff_decode_bytes<B>(src: const u8[:], out: B&) -> bool {
     if src.len == 0 {
         return true;

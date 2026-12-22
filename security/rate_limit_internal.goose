@@ -145,6 +145,8 @@ fn push_new_client_slot(
     return core::sub_sat_i64(limiter.entries.len, 1), true;
 }
 
+// Defense(gcra-slot-reuse-reset): Reuses deactivated !in_use slots before growing
+// limiter.entries, clears entries on reset, and allocates a slot when penalizing unseen clients.
 fn allocate_client_entry(
     limiter:   security::GatewayRateLimiter&,
     client_id: const u8[:],
@@ -239,6 +241,8 @@ fn find_existing_slot(
     return 0, false;
 }
 
+// Invariant(gcra-shard-alloc-order): Reuses inactive slots and grows to capacity before evicting
+// expired active entries so idle clients are not prematurely displaced.
 fn allocate_shard_slot(shard: security::GcraShard&, now_ns: u64) -> i64, bool {
     for &slot, idx in shard.slots {
         if !slot.active {

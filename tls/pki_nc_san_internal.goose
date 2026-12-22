@@ -746,6 +746,8 @@ fn check_subject_dn_emails_against_nc(
 
 // Streams and enforces parsed NameConstraints against Subject DN, Subject emailAddress (when no
 // rfc822Name SAN is present), and every SAN on `cert` without any entry-count cap (RFC 5280 §4.2.1.10).
+// Defense(x509-no-cn-fallback): Never matches Subject CN as a TLS DNS host and checks Subject
+// DN/email plus all SANs against NameConstraints (RFC 5280 Section 4.2.1.10).
 fn check_cert_sans_against_nc(
     nc_entries: const tls::NameConstraintEntry[..16]&,
     cert:       const tls::ParsedCert&,

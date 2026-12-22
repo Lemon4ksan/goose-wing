@@ -59,6 +59,8 @@ fn chacha20_xor<B>(
     return finish_crypto_out(out, start_len, input.len);
 }
 
+// Defense(chacha-poly-boundary): Enforces 2^128 Poly1305 padding and AAD length binding across
+// 16-byte boundaries (RFC 8439 Sections 2.5 and 2.8).
 fn poly1305_mac(key32: const u8[32]&, msg: const u8[:]) -> u8[16] {
     defer secure_scrub_stack();
     return bignum::poly1305(key32[..], msg);

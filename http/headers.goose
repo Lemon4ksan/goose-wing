@@ -90,6 +90,8 @@ const HEX_UPPER_DIGITS: const u8[16] = [
 // Example:
 //   input = "foo\r\nbar\x01", out = []
 //   out becomes "foo\\r\\nbar\\x01"
+// Defense(diag-crlf-escape): Escapes CR, LF, NUL, and control bytes in untrusted tokens so
+// diagnostic logs cannot forge entries.
 fn escape_diagnostic_control_chars<B>(input: const u8[:], out: B&) {
     for b in input {
         if b == '\r' || b == '\n' || b == '\t' {
@@ -242,6 +244,8 @@ checkfree fn is_ok(err: HeaderParseError) -> bool {
 // Example:
 //   input = "bad\x00input\r\n", out = []
 //   out becomes "bad?input??"
+// Defense(err-token-sanitize): Replaces CTL, CR, LF, DEL, and non-printable bytes with '?' in
+// untrusted error text.
 checkfree fn sanitize_untrusted_for_error<B>(input: const u8[:], out: B&) {
     out.clear();
     for b in input {
@@ -461,6 +465,11 @@ checkfree fn reset_for_keep_alive(map: HeaderMap&) {
         }
     } else if map.entries.len >= 32 {
         map.inline_slots = [0xFF; 64];
+    }
+    // Defense(header-keepalive-zeroize): Zeroizes raw_buf before clearing so sensitive credentials
+    // (Authorization, Cookie, Set-Cookie) do not linger in unused tail bytes across keep-alive reuse.
+    if map.raw_buf.len > 0 {
+        core::secure_zeroize_slice(map.raw_buf[..]);
     }
     map.raw_buf.clear();
     map.entries.clear();
@@ -697,6 +706,7 @@ fn validate_header_framing_conflicts_spill(
 enum H1ResponseParseMode {
     Strict,
     ClientCompat,
+    AllowBareLf,
 }
 
 // Parses an HTTP/1.x header block into map (RFC 9112 Section 5.2).
@@ -975,6 +985,8 @@ fn get_header(map: const HeaderMap&, name: const u8[:]) -> const u8[:] {
     return "";
 }
 
+// Defense(header-arena-slice-guard): Dispatches HEADER_SRC_ARENA against spill_raw bounds instead
+// of map.raw_buf so compaction and has_header never OOB-slice spilled entries.
 checkfree inline fn resolve_entry_name_buf(
     stack_raw: const u8[:],
     spill_raw: const u8[:],
@@ -1136,6 +1148,8 @@ fn get_header_slices(
     return val2;
 }
 
+// Defense(header-presence-empty-val): Checks inline slots and entry names instead of value length
+// so empty first Host headers cannot bypass duplicate Host rejection.
 fn has_header_slices(
     map:           const HeaderMap&,
     spill_entries: const HeaderEntry[:],
@@ -1400,6 +1414,8 @@ fn find_header_index(map: const HeaderMap&, name: const u8[:]) -> i64 {
     return http_internal::find_first_header_index(map, "", name);
 }
 
+// Invariant(header-raw-shift-offsets): Shifts values_begin/values_end independently of name_begin
+// so obs-folded values relocated past from_offset stay in bounds after compaction.
 fn shift_raw_buf_left(map: HeaderMap&, from_offset: u16, delta: u16) {
     let start = from_offset as i64;
     let d = delta as i64;

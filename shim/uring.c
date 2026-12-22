@@ -74,6 +74,7 @@ typedef struct {
 uint64_t wing_uring_slice_addr(wing_uring_bytes_ro buf) { return (uint64_t)(uintptr_t)buf.data; }
 
 #if defined(__linux__)
+#include <limits.h>
 #include <pthread.h>
 #include <sched.h>
 #include <unistd.h>
@@ -282,7 +283,7 @@ static __thread wing_uring_mmap_ctx *tls_ring_ctx = NULL;
 static __thread uint64_t tls_ring_gen = 0;
 
 static wing_uring_mmap_ctx *acquire_uring_ctx(int64_t ring_fd) {
-    if (ring_fd < 0) {
+    if (ring_fd < 0 || ring_fd > (int64_t)INT_MAX) {
         return NULL;
     }
     uint64_t gen = __atomic_load_n(&g_uring_close_gen, __ATOMIC_ACQUIRE);
@@ -526,29 +527,37 @@ static int32_t flush_sq_ring(wing_uring_mmap_ctx *ctx) {
     return wing_uring_enter_ext(ctx->ring_fd, to_submit, 0, enter_flags, NULL, (size_t)(_NSIG / 8));
 }
 
-static int32_t stage_sqes_ctx(wing_uring_mmap_ctx *ctx, wing_sqes_ro sqes, int32_t *out_flushed) {
+static int32_t stage_sqes_ctx(wing_uring_mmap_ctx *ctx, wing_sqes_ro sqes, int32_t *out_flushed,
+                              uint32_t *out_post_flush_tail) {
     if (out_flushed) *out_flushed = 0;
+    uint32_t tail = *ctx->sq_tail;
+    if (out_post_flush_tail) *out_post_flush_tail = tail;
     if (sqes.data == NULL || sqes.len <= 0) {
         return 0;
     }
 
-    uint32_t tail = *ctx->sq_tail;
     uint32_t head = load_sq_head(ctx);
     uint32_t mask = *ctx->sq_ring_mask;
     uint32_t ring_entries = *ctx->sq_ring_entries;
     int32_t total_staged = 0;
     int64_t flushed_acc = 0;
+    uint32_t post_flush_tail = tail;
 
     for (int64_t i = 0; i < sqes.len; i++) {
         if ((tail - head) >= ring_entries) {
             __atomic_store_n(ctx->sq_tail, tail, __ATOMIC_RELEASE);
             int32_t frc = flush_sq_ring(ctx);
             if (frc < 0) {
+                if ((ctx->setup_flags & IORING_SETUP_SQPOLL) == 0) {
+                    __atomic_store_n(ctx->sq_tail, post_flush_tail, __ATOMIC_RELEASE);
+                }
                 if (out_flushed) {
                     *out_flushed = flushed_acc > INT32_MAX ? INT32_MAX : (int32_t)flushed_acc;
                 }
-                return total_staged > 0 ? total_staged : frc;
+                if (out_post_flush_tail) *out_post_flush_tail = post_flush_tail;
+                return flushed_acc > 0 ? total_staged : frc;
             }
+            post_flush_tail = tail;
             flushed_acc += (int64_t)frc;
             head = load_sq_head(ctx);
             if ((tail - head) >= ring_entries) {
@@ -578,6 +587,7 @@ static int32_t stage_sqes_ctx(wing_uring_mmap_ctx *ctx, wing_sqes_ro sqes, int32
     if (out_flushed) {
         *out_flushed = flushed_acc > INT32_MAX ? INT32_MAX : (int32_t)flushed_acc;
     }
+    if (out_post_flush_tail) *out_post_flush_tail = post_flush_tail;
     return total_staged;
 }
 
@@ -587,7 +597,7 @@ int32_t wing_uring_stage_sqes(int64_t ring_fd, wing_sqes_ro sqes) {
         return -EBADF;
     }
     pthread_mutex_lock(&ctx->sq_lock);
-    int32_t staged = stage_sqes_ctx(ctx, sqes, NULL);
+    int32_t staged = stage_sqes_ctx(ctx, sqes, NULL, NULL);
     pthread_mutex_unlock(&ctx->sq_lock);
     release_uring_ctx(ctx);
     return staged;
@@ -606,12 +616,11 @@ int32_t wing_uring_submit_sqes(int64_t ring_fd, wing_sqes_ro sqes) {
     uint32_t saved_tail = *ctx->sq_tail;
     uint32_t saved_head = load_sq_head(ctx);
     uint32_t pre_pending = saved_tail - saved_head;
-    uint32_t ring_entries = *ctx->sq_ring_entries;
-    int can_rollback = ((ctx->setup_flags & IORING_SETUP_SQPOLL) == 0) &&
-                       ((uint64_t)pre_pending + (uint64_t)sqes.len <= (uint64_t)ring_entries);
+    int can_rollback = ((ctx->setup_flags & IORING_SETUP_SQPOLL) == 0);
 
     int32_t mid_flushed = 0;
-    int32_t staged = stage_sqes_ctx(ctx, sqes, &mid_flushed);
+    uint32_t post_flush_tail = saved_tail;
+    int32_t staged = stage_sqes_ctx(ctx, sqes, &mid_flushed, &post_flush_tail);
     if (staged <= 0) {
         pthread_mutex_unlock(&ctx->sq_lock);
         release_uring_ctx(ctx);
@@ -620,13 +629,13 @@ int32_t wing_uring_submit_sqes(int64_t ring_fd, wing_sqes_ro sqes) {
     int64_t mid_new = (int64_t)mid_flushed > (int64_t)pre_pending ? (int64_t)mid_flushed - (int64_t)pre_pending : 0;
     int32_t rc = flush_sq_ring(ctx);
     if (rc < 0) {
+        if (can_rollback) {
+            __atomic_store_n(ctx->sq_tail, post_flush_tail, __ATOMIC_RELEASE);
+        }
         if (mid_new > 0) {
             pthread_mutex_unlock(&ctx->sq_lock);
             release_uring_ctx(ctx);
             return mid_new < (int64_t)staged ? (int32_t)mid_new : staged;
-        }
-        if (can_rollback && mid_flushed == 0) {
-            __atomic_store_n(ctx->sq_tail, saved_tail, __ATOMIC_RELEASE);
         }
         pthread_mutex_unlock(&ctx->sq_lock);
         release_uring_ctx(ctx);
@@ -1048,7 +1057,7 @@ void wing_uring_recycle_pbuf(uint64_t handle, uint16_t bid) {
 }
 
 void wing_uring_close(int64_t ring_fd) {
-    if (ring_fd < 0) return;
+    if (ring_fd < 0 || ring_fd > (int64_t)INT_MAX) return;
 
     wing_uring_mmap_ctx *closing_ctx = NULL;
     uint64_t closing_ring_id = 0;
@@ -1071,7 +1080,7 @@ void wing_uring_close(int64_t ring_fd) {
     }
     pthread_mutex_unlock(&g_uring_lifecycle_lock);
 
-    if (already_closing) {
+    if (already_closing || closing_ctx == NULL) {
         return;
     }
 

@@ -468,6 +468,8 @@ inline fn append_nvs_string_item(
 // Example:
 //   raw = "(\"utm_source\" \"fbclid\");p=1", cursor = 0
 //   returns: ok = true, cursor = 27, out_strings = ["utm_source", "fbclid"], all_strings = true
+// Defense(nvs-inner-list-sfv): Parses inner-list members with parse_sfv_bare_item instead of raw
+// ')' scanning so parentheses and escaped quotes inside strings stay intact.
 fn parse_nvs_inner_list(
     raw:         const u8[:],
     cursor:      i64&,
@@ -676,6 +678,8 @@ fn decode_nvs_query_key(raw: const u8[:], out: u8[..128]&) -> bool {
 // Example:
 //   raw_query = "?a=1&b=2", nvs ignores "a"
 //   returns: true, params contains only "b=2"
+// Defense(nvs-sfv-and-filter-order): Filters ignored query keys before parsing 256 B values,
+// enforces except/params dependency and boolean params, and unescapes SFV strings.
 fn parse_and_filter_query_params(
     raw_query: const u8[:],
     nvs:       const http::NoVarySearch&,

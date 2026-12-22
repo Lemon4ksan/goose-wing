@@ -1602,6 +1602,7 @@ fn open_h3_response_stream(
 
 fn try_acquire_stream_h3_slot(
     session:     client::Session&,
+    ctx:         const RequestExecutionContext&,
     url_val:     const core::Url&,
     proxy_chain: const net::ProxyChain&,
     now_sec:     i64,
@@ -1617,11 +1618,14 @@ fn try_acquire_stream_h3_slot(
     let target_h3 = if has_h3 { h3_ep } else { http::AltSvcEndpoint { port: port_num, .. } };
     let hs_tmo_ms = calc_phase_timeout_ms(session.tls_handshake_timeout_ms, session.timeout_ms, 0);
 
+    let iso_hash = h3_hash_isolation(session, ctx, url_val.hostname());
     if session.http3_only {
         guard proxy_chain.is_direct && is_https && session.tls_backend != tls::TlsBackendKind.SystemOnly else {
             return -1, true, http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 unavailable under proxy/TLS");
         }
-        let slot_idx, st = h3_begin_pooled_or_race(session, url_val, origin_buf[..], target_h3, now_sec, hs_tmo_ms, 0);
+        let slot_idx, st = h3_begin_pooled_or_race(
+            session, url_val, origin_buf[..], target_h3, now_sec, hs_tmo_ms, 0, iso_hash,
+        );
         guard slot_idx >= 0 else {
             return -1, true, http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 handshake failed");
         }
@@ -1639,13 +1643,13 @@ fn try_acquire_stream_h3_slot(
     guard !signal.aborted else { return -1, true, make_abort_error(signal); }
     guard proxy_chain.is_direct && is_https && session.enable_protocol_racing &&
         session.tls_backend != tls::TlsBackendKind.SystemOnly &&
-        (has_h3 || has_pooled_h3_endpoint(session, origin_buf[..])) else {
+        (has_h3 || has_pooled_h3_endpoint(session, origin_buf[..], now_sec, iso_hash)) else {
         return -1, false, http::Error { .. };
     }
     let delay_ms = max(session.quic_race_delay_ms, 0);
     let race_dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(delay_ms, 1000000));
     let slot_idx, st = h3_begin_pooled_or_race(
-        session, url_val, origin_buf[..], target_h3, now_sec, hs_tmo_ms, race_dl,
+        session, url_val, origin_buf[..], target_h3, now_sec, hs_tmo_ms, race_dl, iso_hash,
     );
     if st == 1 && slot_idx >= 0 {
         return slot_idx, true, http::Error { .. };
@@ -1680,7 +1684,7 @@ fn open_single_stream_hop(
     let _ = out_stream.effective_url.try_set(url_val.href[..]);
 
     let h3_t0 = core::sim_now_ns();
-    let h3_slot, used_h3, h3_err = try_acquire_stream_h3_slot(session, url_val, proxy_chain, now_sec, signal);
+    let h3_slot, used_h3, h3_err = try_acquire_stream_h3_slot(session, ctx, url_val, proxy_chain, now_sec, signal);
     if used_h3 {
         guard http::ok(h3_err) else { return h3_err; }
         let h3_d_us = div_euclid(core::sub_sat_i64(core::sim_now_ns(), h3_t0), 1000);
@@ -1769,6 +1773,10 @@ fn step_stream_pipeline_hop(
     );
     guard ok_p else {
         return false, http::make_error(rfc::STATUS_BAD_REQUEST, "proxy", "invalid proxy configuration");
+    }
+    // Defense(stream-proxy-hdr-strip): Strips Proxy-Authorization and hop-by-hop headers before proxied stream hops.
+    if !resolved_chain.is_direct {
+        net::sanitize_tunnel_headers_for_origin(ctx.headers);
     }
     let hop_err = open_single_stream_hop(
         session, ctx, url_val, proxy_url[..], resolved_chain, hop_us, signal, out_stream,
@@ -2359,11 +2367,14 @@ fn execute_file_upload_internal(
         return http::Response { .. }, http::make_error(rfc::STATUS_BAD_REQUEST, "proxy", "invalid proxy configuration");
     }
     proxy_chain = resolved_chain;
+    if !resolved_chain.is_direct {
+        net::sanitize_tunnel_headers_for_origin(ctx.headers);
+    }
 
     var resp = http::Response { .. };
     var empty_sig = client::AbortSignal { .. };
     let h3_slot, used_h3, h3_err = try_acquire_stream_h3_slot(
-        session, url_val, proxy_chain, div_euclid(now_us, 1000000), empty_sig,
+        session, ctx, url_val, proxy_chain, div_euclid(now_us, 1000000), empty_sig,
     );
     if used_h3 {
         guard http::ok(h3_err) else { return resp, h3_err; }

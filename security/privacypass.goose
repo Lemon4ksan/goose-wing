@@ -196,6 +196,8 @@ fn unmarshal_token(data: const u8[:], key_id_len: i64, auth_len: i64) -> Token, 
 // Example:
 //   header_val = "PrivateToken challenge=\"AAIADmlzc3Vlci5leGFtcGxlAAAA\", token-key=\"ZXhhbXBsZQ==\""
 //   returns: TokenChallenge { .. }, max_age_sec = 0, ok = true (out = "example")
+// Invariant(privacypass-key-cap): Sizes token-key buffers to u8[..1024] and checks can_fit on
+// generic out so 2048-bit RSA SPKI keys (342 B) are not rejected or truncated.
 fn parse_private_token_challenge<B>(header_val: const u8[:], out: B&) -> TokenChallenge, i64, bool {
     let clean = header_val.trim_lws();
     guard clean.len > 0 else { return TokenChallenge { .. }, 0, false; }
@@ -307,6 +309,8 @@ fn format_sec_private_state_token<B>(token_bytes: const u8[:], out: B&) -> bool 
 // ---- Private Token Cache & Redemption Management -------------------------
 
 // Puts a pre-issued or blinded token into cache for a challenge.
+// Defense(privacypass-put-guards): Rejects empty raw_token, negative ttl_sec, and negative
+// now_sec so negative TTLs cannot create perpetual cache entries.
 fn put_private_token(
     cache:     PrivateTokenCache&,
     challenge: const TokenChallenge&,

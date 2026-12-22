@@ -388,10 +388,13 @@ fn test_jwks_dpop_jwt_cross_rfc() {
     let mixed_json = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"},{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\",\"d\":\"nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A\"}]}";
     let r11 = !auth::parse_jwks_json(mixed_json, jwks_mixed);
 
-    // 8. JWKS: compute_jwk_thumbprint rejects invalidated key & verify() preserves out_header on KeyNotFound
+    // 8. JWKS: compute_canonical_jwk and compute_jwk_thumbprint reject invalidated keys
     var invalid_key = auth::JwksKey { kty: auth::JwkKeyType.OKP, crv: "Ed25519", valid: false, .. };
-    var tp_out: u8[..64] = [];
-    let r12 = !auth::compute_jwk_thumbprint(invalid_key, tp_out);
+    invalid_key.public_key[0] = 1;
+    var canon_out: u8[..256] = [];
+    var tp_out:    u8[..64]  = [];
+    let r12 = !auth::compute_canonical_jwk(invalid_key, canon_out) &&
+              !auth::compute_jwk_thumbprint(invalid_key, tp_out);
 
     var jwks_v = auth::Jwks { .. };
     let pub_ed: u8[32] = [1; 32];
@@ -729,7 +732,7 @@ fn run_05_rfc_repro_auth_dpop_edge() {
     var seed: u8[32] = [0; 32];
     for i in 32 { seed[i] = key[i]; }
     let pub_key = core::ed25519_public_key(seed);
-    var key_obj = auth::JwksKey { .. };
+    var key_obj = auth::JwksKey { valid: true, .. };
     key_obj.kty = auth::JwkKeyType.OKP;
     key_obj.crv.append("Ed25519");
     key_obj.public_key = pub_key;

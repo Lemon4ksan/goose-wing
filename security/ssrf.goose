@@ -41,6 +41,9 @@ fn is_localhost_name(host: const u8[:]) -> bool {
 
 // Whether an IP address is a private, loopback, link-local, or multicast address.
 // Strips IPv6 zone identifiers before testing.
+// Defense(ssrf-ipv6-len-siit): Fails closed past 256 bytes, lowercases before matching, and
+// checks SIIT/NAT64 prefixes in both parsers; removing lets uppercase or compressed IPv6 bypass
+// SSRF checks.
 fn is_private_or_reserved_ip(ip_str: const u8[:]) -> bool {
     guard ip_str.len > 0 else { return false; }
     if is_localhost_name(ip_str) { return true; }

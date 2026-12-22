@@ -147,6 +147,8 @@ fn parse_use_as_dictionary_header(header_val: const u8[:]) -> DictionaryParams, 
 
 // Formats `Dictionary-ID` header string (RFC 9842 Section 2.3, RFC 9651 Section 3.3.3).
 // Rejects non-printable/control bytes, escapes `\` and `"`, and rolls back `out` on overflow.
+// Defense(dict-id-sfv-escape): Enforces ASCII printable bytes, escapes backslash and quote, and
+// rolls back out on overflow (RFC 9842 Section 2.1, RFC 9651 Section 3.3.3).
 fn format_dictionary_id_header<B>(out: B&, id_str: const u8[:]) -> bool {
     let saved_len = out.len;
     var committed = false;
@@ -494,6 +496,8 @@ fn dictionary_lookup_by_hash(
 }
 
 // Decompresses a DCZ (Dictionary-Compressed Zstandard) payload using the cached dictionary.
+// Invariant(dict-decompress-preserve-out): Stages decompression in a temp buffer when out_buf is
+// non-empty so corrupted DCZ/DCB input never clears caller-owned data.
 fn decompress_dcz_payload<B>(
     compressed_payload: const u8[:],
     dictionary_content: const u8[:],

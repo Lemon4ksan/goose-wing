@@ -129,6 +129,8 @@ fn find_client_slot(limiter: const GatewayRateLimiter&, client_id: const u8[:]) 
 }
 
 // Checks and updates rate limit for a client ID in the gateway limiter.
+// Defense(gcra-oversized-fallback): Routes client_id > 64B and saturated table misses to
+// persistent limiter.fallback_cell; a per-call stack cell resets TAT and bypasses rate limiting.
 fn check_gateway_rate_limit(
     limiter:   GatewayRateLimiter&,
     client_id: const u8[:],

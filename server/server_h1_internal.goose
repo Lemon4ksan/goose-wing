@@ -199,9 +199,16 @@ fn headers_have_conn_token(headers: const http::HeaderMap&, token: const u8[:]) 
 // Applies "Connection: close" to response headers if close is requested or for HTTP/1.0 without keep-alive.
 fn check_and_apply_connection_close(req: const http::Request&, res: http::Response&) -> bool {
     if res.status_code == rfc::STATUS_SWITCHING_PROTOCOLS { return true; }
-    let has_conn_hdr = http::has_header(req, "connection") ||
-        http::has_header(res, "connection") ||
+    let has_res_conn = http::has_header(res, "connection") ||
         (res.presence_mask & http::RES_PRESENCE_CONNECTION) != 0;
+    // Defense(h1-te-close-delim): Closes pipelined connection when non-chunked Transfer-Encoding
+    // forces close-delimited framing (RFC 9112 Section 6.3).
+    if !rfc::is_empty_body_status(res.status_code) && response_has_te_header(res) &&
+        !response_has_chunked_te(res) && !has_res_conn {
+        http::set_header(res, "Connection", "close");
+        return true;
+    }
+    let has_conn_hdr = http::has_header(req, "connection") || has_res_conn;
     if !has_conn_hdr && !req.is_http10 && (req.method.len == 0 || req.method[0] != 'C') {
         return false;
     }
@@ -806,7 +813,10 @@ inline fn finish_pipe_ws_attempt<B>(
     wire_out:      B&,
 ) -> PipeStepResult {
     pipe.advance_to(consumed, consumed);
-    pipe.advance_to(pipe.readable_len(), pipe.readable_len());
+    // Defense(ws-upgrade-pipeline): Preserves trailing pipelined WebSocket frames on successful Upgrade.
+    if ws_att != WsUpgradeAttempt.Upgraded {
+        pipe.advance_to(pipe.readable_len(), pipe.readable_len());
+    }
     if ws_att == WsUpgradeAttempt.Overflow {
         if total_handled == 0 {
             serialize_overflow_error_if_empty(server, wire_out);
@@ -910,6 +920,8 @@ inline fn nanos_to_http_date_sec(now_ns: u64) -> i64 {
 }
 
 // Handles incomplete pipelined HTTP stream or syntax errors.
+// Defense(h1-chunked-ready-and-hdr-cap): Bounds hdr_end + 4 <= 8192 via add_sat_i64; removing
+// aborts or misclassifies >8 KB partial bodies.
 fn handle_pipelined_parse_failure<B>(
     server_name:     const u8[:],
     stream:          const u8[:],

@@ -268,6 +268,9 @@ const DEFAULT_CLI_IN_STAGES: const u8[6] = [
     STAGE_ID_CLI_IN_INTERCEPTOR_AUTH,
 ];
 
+// Defense(dict-stage-order): Runs STAGE_ID_CLI_OUT_DECOMPRESS before STAGE_ID_CLI_OUT_ALT_SVC so
+// Use-As-Dictionary updates cannot overwrite the active dictionary before decompression (RFC 9842
+// Section 2.1).
 const DEFAULT_CLI_OUT_STAGES: const u8[6] = [
     STAGE_ID_CLI_OUT_DECOMPRESS,
     STAGE_ID_CLI_OUT_ALT_SVC,
@@ -305,6 +308,8 @@ const DEFAULT_SRV_OUT_STAGES: const u8[9] = [
 ];
 
 // Appends a stage slot ID to `pipe.ingress_stages` and enables its corresponding bit in `pipe.ingress_mask`.
+// Invariant(pipeline-stage-dedup): Skips try_push when stage_id is already present; removing
+// appends duplicate stage entries and exhausts the 64-slot array.
 fn add_ingress_stage(pipe: WirePipeline&, stage_id: u8) -> bool {
     guard pipe.is_valid && is_valid_stage_id(stage_id) else { return false; }
     if !pipe.ingress_stages[..].contains_byte(stage_id) {
@@ -315,6 +320,8 @@ fn add_ingress_stage(pipe: WirePipeline&, stage_id: u8) -> bool {
 }
 
 // Appends a stage slot ID to `pipe.egress_stages` and enables its corresponding bit in `pipe.egress_mask`.
+// Invariant(pipeline-stage-dedup): Skips try_push when stage_id is already present; removing
+// appends duplicate stage entries and exhausts the 64-slot array.
 fn add_egress_stage(pipe: WirePipeline&, stage_id: u8) -> bool {
     guard pipe.is_valid && is_valid_stage_id(stage_id) else { return false; }
     if !pipe.egress_stages[..].contains_byte(stage_id) {

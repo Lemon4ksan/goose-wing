@@ -493,6 +493,8 @@ fn read_server_hello_preamble(
 // across two or more records without altering cryptographic validity.
 // Enforces that handshake message headers (4 bytes) MUST NOT be split across records,
 // and individual record payloads must not exceed MAX_RECORD_PLAINTEXT_LEN (16384 bytes).
+// Defense(tx-out-rollback): Uses try_append with saved_len rollback so undersized fixed
+// out_records fail closed instead of aborting or leaving partial TLS records.
 fn fragment_client_hello<B>(
     raw_ch:           const u8[:],
     first_record_len: i64,
@@ -577,6 +579,8 @@ inline fn validate_key_update_state(state: tls::HsState) -> bool {
 // Tracks received KeyUpdate, enforces DoS rate limiting, and returns whether an
 // update_not_requested response is required.
 // Returns (needs_response: bool, ok: bool).
+// Defense(tls13-keyupdate-zero-app): Resets consecutive_updates only on dec_len > 0 and caps
+// empty AppData records at 32 against KeyUpdate+0 B floods.
 fn track_received_key_update(
     tracker: tls::KeyUpdateTracker&,
     state:   tls::HsState,

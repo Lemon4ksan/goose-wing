@@ -231,6 +231,8 @@ fn effective_webtransport_max_sessions(
 }
 
 // Validates whether server response accepts the WebTransport session.
+// Invariant(wt-response-reset): Resets is_draining, close_code, and close_reason on accepted 2xx
+// response and rejects body-bearing headers; removing leaves reopened sessions stuck draining.
 fn handle_webtransport_response(session: WebTransportSession&, res: const http::Response&) -> bool {
     let status_ok = res.status_code >= rfc::STATUS_OK && res.status_code < 300 &&
         res.status_code != rfc::STATUS_NO_CONTENT &&
@@ -404,6 +406,8 @@ fn encode_quic_datagram_frame<B>(
 // Example:
 //   wire = [0x31, 0x04, 't', 'e', 's', 't']
 //   returns: true, out_payload = "test"
+// Defense(quic-dgram-cap): Checks payload length against ws_buf_cap(out_payload) before
+// clear/append; removing truncates or panics on oversized RFC 9221 datagrams.
 fn decode_quic_datagram_frame<B>(
     wire:        const u8[:],
     out_payload: B&,
@@ -541,6 +545,8 @@ fn encode_webtransport_close_session<B>(
 // Example:
 //   payload = [0x00, 0x00, 0x00, 0x00, 'b', 'y', 'e']
 //   returns: true, out.error_code = 0, out.reason = "bye"
+// Defense(wt-close-be-u32): Uses core::read_be_u32 after payload.len >= 4 check instead of
+// mixed-width manual shifts.
 fn decode_webtransport_close_session(
     payload: const u8[:],
     out:     WebTransportCloseSession&,

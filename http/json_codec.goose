@@ -660,6 +660,12 @@ fn decode_tagged<B>(_t: ByteBufTag, dst: B&, r: json::Reader&) {
 // Example:
 //   r positioned at `[1,2]` -> dst = [1, 2]
 fn decode_tagged<E>(_t: ElemArrTag<E>, dst: E[>..]&, r: json::Reader&) {
+    if r.pos == 0 {
+        guard prevalidate_json_document(r.text) else {
+            json::fail(r, "invalid or deeply nested json");
+            return;
+        }
+    }
     dst.clear();
     json::each_element(r) {
         var el = default<E>();
@@ -675,6 +681,12 @@ fn decode_tagged<E>(_t: ElemArrTag<E>, dst: E[>..]&, r: json::Reader&) {
 // Example:
 //   r positioned at `[{"v":"5"}]`, dst = Item[..8] -> dst.len = 1
 fn decode_bounded_array<B, E>(dst: B&, r: json::Reader&) {
+    if r.pos == 0 {
+        guard prevalidate_json_document(r.text) else {
+            json::fail(r, "invalid or deeply nested json");
+            return;
+        }
+    }
     dst.clear();
     json::each_element(r) {
         if dst.len >= dst.cap {

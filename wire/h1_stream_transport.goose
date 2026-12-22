@@ -121,6 +121,8 @@ fn append_h1_stream_early_hints(hdrs: const http::HeaderMap&, out_hints: http::E
     }
 }
 
+// Defense(h1-stream-resp-framing): Rejects Transfer-Encoding/Content-Length on interim 1xx
+// responses and Transfer-Encoding on HTTP/1.0 (RFC 9112 Sections 6.1 and 6.3).
 fn read_h1_stream_final_head<Io>(
     io:              Io&,
     timeout_ms:      u32,
@@ -401,6 +403,8 @@ inline fn is_forbidden_trace_content(method: const u8[:], body_len: i64, has_cl:
     return method.eq_ascii_fold("TRACE") && (body_len > 0 || has_cl);
 }
 
+// Defense(h1-stream-req-framing): Rejects outbound Transfer-Encoding and requires Content-Length
+// to match req.body.len even for empty bodies before single-shot encode_h1_request.
 fn validate_h1_stream_request_framing(req: const http::Request&) -> bool {
     guard !http::has_header(req.headers, "Transfer-Encoding") else { return false; }
     let has_cl = http::has_header(req.headers, "Content-Length");

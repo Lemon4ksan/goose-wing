@@ -35,6 +35,8 @@ struct HstsDirective {
 // Example:
 //   raw = "max-age=31536000; includeSubDomains"
 //   returns: d with max_age_sec=31536000, include_subdomains=true, ok = true
+// Defense(hsts-strict-upgrade): Splits directives outside quotes, checks unique extensions,
+// lowercases scheme via core::parse_url on upgrade, and trims CRLF on cache lines.
 fn parse_hsts_header(raw: const u8[:]) -> HstsDirective, bool {
     var d = HstsDirective { .. };
     guard raw.len > 0 else { return d, false; }

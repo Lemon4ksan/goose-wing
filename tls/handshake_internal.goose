@@ -270,6 +270,8 @@ fn read_sni_entry(list_cursor: core::ByteCursor&, found_host_name: bool&, out_sn
     return true;
 }
 
+// Defense(alpn-nul-empty): Rejects empty ALPN lists and protocol names containing NUL bytes (RFC
+// 7301 Section 3.1).
 inline fn is_valid_alpn_proto(proto: const u8[:]) -> bool {
     return proto.len >= 1 && proto.len <= 255 && !proto.contains_byte(0);
 }
@@ -405,6 +407,9 @@ fn parse_key_share_server_extension(
 }
 
 // RFC 8446 Section 4.1.3: Server Hello - Reject any extension not permitted in TLS 1.3 ServerHello or HRR.
+// Defense(ext-placement): Rejects extensions disallowed by RFC 8446 Section 4.2 Table 2 in
+// ServerHello or HRR; omitting lets peers smuggle EncryptedExtensions-only extensions before
+// encryption.
 fn validate_sh_or_hrr_extensions(entries: const tls::ExtensionEntry[:], is_hrr: bool) -> bool {
     for &e in entries {
         if is_hrr {

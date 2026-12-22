@@ -90,6 +90,8 @@ fn find_raw_query_param(raw_query: const u8[:], key: const u8[:]) -> const u8[:]
 //   raw_query = "?a=1&flag", key = "a" -> QueryParamMatch.Value, out = "1"
 //   raw_query = "?a=1&flag", key = "flag" -> QueryParamMatch.Valueless, out = ""
 //   raw_query = "?a=1&flag", key = "z" -> QueryParamMatch.Missing
+// Defense(query-frag-iso): Stops query scan at '#' and fails closed on undersized output buffers
+// to stop fragment parameter injection (RFC 3986 Section 3.4).
 fn get_query_param_fast<B>(raw_query: const u8[:], key: const u8[:], out: B&) -> QueryParamMatch {
     let raw_val, match_kind = find_raw_query_param(raw_query, key);
     if match_kind == QueryParamMatch.Valueless {

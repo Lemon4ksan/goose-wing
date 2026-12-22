@@ -160,11 +160,10 @@ inline fn reactor_drain_ktls_wire<KtlsSender>(
             retries = 0;
             continue;
         }
-        guard sent == -2 && retries < 2000 else { return false; }
+        // Defense(ktls-no-worker-sleep): Bounds EAGAIN spins to 64 tries without sleeping 1.5s
+        // inside the reactor worker.
+        guard sent == -2 && retries < 64 else { return false; }
         retries += 1;
-        if retries > 512 {
-            sleep_ms(1);
-        }
     }
     return true;
 }
@@ -175,6 +174,8 @@ const REACTOR_TLS_HS_WAIT_PROXY: i16 = -3;
 
 // Drains up to 4 turns of non-blocking TCP ingress into dynamically bounded chunk buffer.
 // Returns (any_recvd, is_closed).
+// Defense(reactor-eof-after-data): Returns any_recvd || chunk.len > 0 and suppresses close when
+// EOF/-1 follows earlier bytes; removing drops complete pipelined requests.
 fn reactor_read_bounded_turns(conn: i64, chunk: ReactorIngressBuf&) -> bool, bool {
     var any_recvd = false;
     for _ in 4 {
@@ -679,7 +680,7 @@ fn reactor_send_tls_wire(
             if written > 0 && rem_off + written <= wire.len {
                 rem_off += written;
             } else if wst == tls::TlsBackendStatus.Ok {
-                break;
+                return false;
             }
             if !reactor_drain_tls_ep_tx(accel, tx_items, tx_free, table, slot, conn, ep) { return false; }
         }
@@ -1719,7 +1720,8 @@ fn reactor_handle_nonblocking_tls_ingress<Stage>(
         );
     }
     if (recvd == 0 || recvd == -1) && is_active_slot(table, slot) {
-        reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        // Defense(tls-eof-drain-tx): Uses reactor_request_slot_close so queued response bytes drain before close.
+        reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
     }
 }
 
@@ -1888,7 +1890,16 @@ fn reactor_handle_ingress<Stage>(
 
     let any_recvd, is_closed = reactor_read_slot_turns(wk, table, slot, conn, chunk);
     if is_closed {
-        reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        if prev_len > 0 && chunk.len > 0 &&
+            !(slot < table.tls_hs_map.len && table.tls_hs_map[slot] != -1) {
+            reactor_process_slot_plaintext(
+                wk, server, epfd, table, leftover_pool, slot, conn, slot_pool,
+                now_ns, chunk, cork_wire, total_served, stage,
+            );
+        }
+        if is_active_slot(table, slot) {
+            reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        }
         return;
     }
     guard any_recvd || prev_len > 0 else { return; }
@@ -1902,6 +1913,12 @@ fn reactor_handle_ingress<Stage>(
     reactor_process_slot_plaintext(
         wk, server, epfd, table, leftover_pool, slot, conn, slot_pool, now_ns, chunk, cork_wire, total_served, stage,
     );
+    // Defense(reactor-full-leftover-close): Closes the slot when leftover hits
+    // REACTOR_INGRESS_CAP with zero bytes consumed.
+    if is_active_slot(table, slot) && !any_recvd && prev_len >= REACTOR_INGRESS_CAP &&
+        slot < table.leftover_lens.len && (table.leftover_lens[slot] as i64) >= REACTOR_INGRESS_CAP {
+        reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+    }
 }
 
 fn reactor_append_chunk_bytes(chunk: ReactorIngressBuf&, src: const u8[:]) -> bool {
@@ -2329,7 +2346,9 @@ inline fn reactor_drain_tls_ep_tx(
 ) -> bool {
     var tx_all: u8[..16384] = [];
     var tx_buf: u8[8192]    = [0; 8192];
-    for _ in 8 {
+    // Defense(tls-ep-drain-all): Drains outbound BIO until n <= 0 (bounded to 1024 iterations = 8 MiB)
+    // instead of stopping at 8 iterations (64 KiB) and stranding ciphertext.
+    for _ in 1024 {
         let n, dst = tls::tls_endpoint_drain_wire(ep, tx_buf[..]);
         guard dst == tls::TlsBackendStatus.Ok else { return false; }
         if n <= 0 { break; }
@@ -2341,6 +2360,8 @@ inline fn reactor_drain_tls_ep_tx(
         tx_all.clear();
         guard tx_all.try_append(tx_buf[..n]) else { return false; }
     }
+    let rem_n, rem_st = tls::tls_endpoint_drain_wire(ep, tx_buf[..]);
+    guard rem_st == tls::TlsBackendStatus.Ok && rem_n == 0 else { return false; }
     if tx_all.len > 0 {
         return reactor_send_slot_raw_wire(accel, tx_items, tx_free, table, slot, conn, tx_all[..]);
     }
@@ -2457,6 +2478,11 @@ inline fn reactor_finish_async_tls_hs<Stage>(
     }
     if alpn_ok && ep.active_kind != tls::TlsBackendKind.PureGoose {
         let ep_slot = reactor_alloc_active_tls_ep(wk, ep);
+        // Defense(tls-ep-overflow-close): Closes the native TLS endpoint when active slots hit 32,767
+        // before clearing tls_hs_eps so the OpenSSL/SChannel handle cannot leak.
+        if ep_slot < 0 {
+            tls::tls_endpoint_close(ep);
+        }
         reactor_release_tls_hs_rsa(wk.state, hs_i);
         if hs_i >= 0 && hs_i < wk.state.tls_hs_in_use.len { wk.state.tls_hs_in_use[hs_i] = false; }
         if hs_i >= 0 && hs_i < wk.state.tls_hs_eps.len { wk.state.tls_hs_eps[hs_i] = tls::TlsEndpoint { .. }; }
@@ -2673,10 +2699,12 @@ fn reactor_open_server_backend_hs(
         reactor_csv_to_alpn_wire(tls_config.alpn[..], alpn_wire);
     }
     var bcfg = tls::TlsBackendConfig {
-        kind:                server.tls_backend,
-        min_version:         server.tls_min_version,
-        is_server:           true,
-        require_alpn_match:  server.tls_alpn_wire.len > 0 || tls_config.alpn.len > 0,
+        kind:               server.tls_backend,
+        min_version:        server.tls_min_version,
+        is_server:          true,
+        require_alpn_match: server.tls_alpn_wire.len > 0 || tls_config.alpn.len > 0,
+        // RFC 7301 Section 3.2: Proceed when a TCP TLS client omits the ALPN extension.
+        allow_missing_alpn:  true,
         require_client_cert: tls_config.require_client_cert,
         client_auth_mode:    tls_config.client_auth_mode,
         stapled_ocsp:        tls_config.stapled_ocsp,
@@ -2750,7 +2778,8 @@ fn reactor_open_sni_tls_hs_slot(
         }
         return hs_idx;
     }
-    if !has_sni && server::sni_registry_has_mtls_override(server.sni_registry) {
+    // Defense(tls-sni-mtls-strict): Rejects unregistered non-empty SNI as well as absent SNI when mTLS overrides exist.
+    if !ok_sni && server::sni_registry_has_mtls_override(server.sni_registry) {
         return -1;
     }
     return reactor_alloc_server_tls_hs(wk, server, tls_config);
@@ -2830,7 +2859,9 @@ fn reactor_step_tls_proxy_preface<Stage>(
         reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
-    guard consumed > 0 && consumed <= ct.len && slot >= 0 && slot < table.tls_hs_map.len else {
+    guard consumed > 0 && consumed <= ct.len &&
+        hdr.transport != net::ProxyTransportProtocol.Datagram &&
+        slot >= 0 && slot < table.tls_hs_map.len else {
         reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
@@ -3148,6 +3179,8 @@ fn reactor_accept_tls_client(
 }
 
 // Classifies a single kTLS `smartnic_recv_record` outcome into `(app_bytes, any_recvd, should_close)`.
+// Defense(ktls-eagain-nonfatal): Treats recvd == -2 as non-fatal in classify_ktls_recv_turn;
+// removing drops idle kTLS slots.
 fn classify_ktls_recv_turn(
     recvd:        i32,
     rtype:        u8,
@@ -3158,7 +3191,8 @@ fn classify_ktls_recv_turn(
         return 0, buffered_len > 0, false;
     }
     if recvd <= 0 || rtype == rfc::TLS_CONTENT_ALERT {
-        return 0, buffered_len > 0, buffered_len == 0;
+        // Defense(ktls-eof-alert-close): Always signals close on EOF/alert so level-triggered epoll cannot spin.
+        return 0, buffered_len > 0, true;
     }
     if rtype == rfc::TLS_CONTENT_APPLICATION_DATA {
         return recvd, true, false;

@@ -423,6 +423,8 @@ inline fn clear_in_flight(slot: proxy::TargetProbeSlot&) {
     slot.probe_start_ms = 0;
 }
 
+// Defense(health-counter-sync): Preserves failure and probe success counters across threshold
+// transitions instead of resetting to 0/1.
 inline fn sync_cluster_target_health(
     cluster:    proxy::UpstreamCluster&,
     target_idx: i32,
@@ -825,6 +827,8 @@ enum HintCaptureMode {
     Capture,
 }
 
+// Defense(proxy-exchange-1xx-cap): Resets out_resp, stages and clears conn.rx_buf before pumping
+// body, and caps consecutive interim 1xx responses at 5.
 fn exchange_prepared_wire_impl(
     conn:            net::PooledConnection&,
     method:          const u8[:],
@@ -932,6 +936,7 @@ fn setup_pure_upstream_tls_transport(
         record_seq_rx: 0,
         record_seq_tx: 0,
         cipher_slot:   slot_idx,
+        cipher_gen:    tls::cipher_slot_generation(slot_idx),
     }, neg_alpn, true;
 }
 

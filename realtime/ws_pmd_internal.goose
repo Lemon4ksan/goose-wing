@@ -249,6 +249,8 @@ fn dispatch_ws_data_turn<Stage, OutBuf, ReplyBuf>(
     }
 }
 
+// Defense(ws-frag-buf-cap): Clamps eff_frag_cap to ws_buf_cap(frag_buf) so continuation frames
+// cannot overflow fixed fragment buffers.
 fn drain_ws_session_frames_pmd<Stage, FragBuf, OutBuf>(
     tr:       net::Transport&,
     ws:       realtime::WebSocketSession&,
@@ -871,6 +873,8 @@ fn format_h2_websocket_response(res: http::Response&, subprotocol: const u8[:] =
 
 // Consumes and dispatches all complete WebSocket frames currently buffered in `in_slice`.
 // Returns the total number of bytes consumed from `in_slice`.
+// Defense(ws-unlimited-cap-state): Handles max_payload_length==0 sentinel, suppresses pings after
+// CloseSent, and resets reused WsMessage.
 fn drain_ws_session_frames<Stage, FragBuf, OutBuf>(
     conn_fd:  i64,
     ws:       realtime::WebSocketSession&,

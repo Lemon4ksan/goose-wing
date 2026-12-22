@@ -416,6 +416,9 @@ fn try_serve_stale_on_gateway_error(
     if ts.has_monotonic {
         eval_ts.now_mono_ns = ts.response_mono_ns;
         eval_ts.has_monotonic = true;
+    } else {
+        eval_ts.has_monotonic = false;
+        eval_ts.now_mono_ns = 0;
     }
 
     let date_raw = http::get_header(entry.headers, "date");
@@ -441,6 +444,10 @@ fn try_serve_stale_on_gateway_error(
     guard entry_to_response(entry, ts.response_sec, dec.response) else {
         dec.response = copy(resp);
         return false;
+    }
+    if req.method[..].eq_ascii_fold("HEAD") {
+        dec.response.body.clear();
+        let _ = dec.response.final_method.try_set(req.method[..]);
     }
     var cs_sie = http::CacheStatusEntry {
         hit:        true,
@@ -740,13 +747,59 @@ fn freshen_304_entry_common(
     out_detach = false;
     guard matches_revalidated_entry(entry, req_headers, hint_url, method) else { return false; }
     let resp_304_headers = response_headers_to_map(resp);
+    // Defense(cache-304-etag-match): Rejects 304 responses whose ETag conflicts with the stored
+    // entry per RFC 9111 Section 4.3.4 before mutating cached metadata or pairing bodies.
+    var et_cur: i64 = 0;
+    let first_etag_raw, has_etag = http::next_header_value(resp_304_headers, "", "etag", et_cur);
+    if has_etag {
+        let _, has_dup_etag = http::next_header_value(resp_304_headers, "", "etag", et_cur);
+        guard !has_dup_etag else { return false; }
+        let resp_etag = http::parse_etag(first_etag_raw.trim_lws());
+        var stored_etag = entry.etag;
+        if !stored_etag.valid {
+            var st_cur: i64 = 0;
+            let st_raw, has_st = http::next_header_value(entry.headers, "", "etag", st_cur);
+            let _, has_dup_st = http::next_header_value(entry.headers, "", "etag", st_cur);
+            guard has_st && !has_dup_st else { return false; }
+            stored_etag = http::parse_etag(st_raw.trim_lws());
+        }
+        guard resp_etag.valid && stored_etag.valid else { return false; }
+        let etag_ok = if resp_etag.is_weak {
+            http::weak_eq(resp_etag, stored_etag)
+        } else {
+            http::strong_eq(resp_etag, stored_etag)
+        };
+        guard etag_ok else { return false; }
+    }
+    let saved_entry = copy(entry);
+    var committed = false;
+    defer if !committed {
+        entry = copy(saved_entry);
+        out_detach = false;
+    };
+    let target_name = resolve_target_cache_name(options);
+    let cc_parse_opts = http::CacheControlParseOptions {
+        is_request:        false,
+        ignore_cargo_cult: options.ignore_cargo_cult,
+    };
+    let cc_304 = http::parse_targeted_cache_control_headers(
+        resp_304_headers, target_name, cc_parse_opts,
+    );
+    let resp_has_cc = http::has_header(resp_304_headers, "cache-control");
+    let resp_has_targeted = (target_name.len > 0 &&
+        http::has_header(resp_304_headers, target_name)) ||
+        http::has_header(resp_304_headers, "cdn-cache-control");
     guard entry.headers.try_merge_cached_headers_304(resp_304_headers) else { return false; }
+    if resp_has_cc && !resp_has_targeted {
+        let _ = http::remove_header(entry.headers, "cdn-cache-control");
+        if target_name.len > 0 {
+            let _ = http::remove_header(entry.headers, target_name);
+        }
+    }
 
     apply_304_timestamps(entry.timestamps, ts);
     entry.cc = http::parse_targeted_cache_control_headers(
-        entry.headers,
-        resolve_target_cache_name(options),
-        http::CacheControlParseOptions { is_request: false, ignore_cargo_cult: options.ignore_cargo_cult },
+        entry.headers, target_name, cc_parse_opts,
     );
     let merged_hdrs = copy(entry.headers);
     var check_resp = http::Response { .. };
@@ -755,16 +808,22 @@ fn freshen_304_entry_common(
     let vary_ok = refresh_entry_vary_and_nvs(entry, merged_hdrs, req_headers);
     http::sanitize_for_storage(merged_hdrs, entry.headers, options.shared, entry.cc);
     let shared_ok = is_shared_cache_permitted(options, req_headers, check_resp, entry.cc);
-    let evicted_by_cc = entry.cc.is_no_store() || !shared_ok ||
+    let resp_evicts = cc_304.is_no_store() ||
+        (options.shared && cc_304.is_private() && !options.cache_private &&
+         (cc_304.private_fields.len == 0 || cc_304.private_overflow));
+    let evicted_by_cc = resp_evicts || entry.cc.is_no_store() || !shared_ok ||
         (options.shared && entry.cc.is_private() && !options.cache_private &&
          (entry.cc.private_fields.len == 0 || entry.cc.private_overflow));
     if !vary_ok || evicted_by_cc {
         entry.is_valid = false;
         entry.security_zeroed = true;
         out_detach = true;
+        // Keep the invalidation committed even if entry_to_response fails below (e.g. 128 headers).
+        committed = true;
     }
     populate_entry_validators(entry);
     guard entry_to_response(entry, ts.response_sec, out_resp) else { return false; }
+    committed = true;
     if method.eq_ascii_fold("HEAD") {
         out_resp.body.clear();
     }

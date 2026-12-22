@@ -42,6 +42,8 @@ fn parse_sse_retry(field_val: const u8[:]) -> u32, bool {
     return num, true;
 }
 
+// Invariant(sse-pending-id-commit): Stages id: into pending_id (rejecting NUL) and commits to
+// last_event_id only in sse_dispatch_event; removing persists IDs from discarded EOF events.
 fn sse_process_field(
     p:          realtime::SseParser&,
     field_name: const u8[:],
@@ -369,6 +371,8 @@ fn migrate_drainable_queue_if_subscribed(
     }
 }
 
+// Invariant(pubsub-unsub-migrate): Calls migrate_drainable_queue_if_subscribed before clearing a
+// node; removing silently drops queued messages on partial wildcard unsubscribe.
 fn release_subscription_node(
     tree: realtime::TopicTree&,
     b:    i64,
@@ -638,6 +642,8 @@ fn deliver_subscriber_wire(
     return true;
 }
 
+// Defense(pubsub-palette-active-len): Checks msg_idx < tree.palette_len in addition to array
+// length so stale slots beyond active palette entries cannot be transmitted.
 fn send_palette_message(
     tree:     realtime::TopicTree&,
     fd:       i64,
@@ -727,6 +733,9 @@ fn find_drainable_node_for_fd(
     return fallback;
 }
 
+// Invariant(pubsub-batch-fifo): Routes all batch indices for a subscriber fd onto its existing
+// drainable node via find_drainable_node_for_fd; removing splits queues across wildcard nodes and
+// breaks FIFO order.
 fn queue_subscriber_batch(
     tree:      realtime::TopicTree&,
     cur:       i32,

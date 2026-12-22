@@ -39,7 +39,7 @@ not edit manually.
 
 ## grpc-tx-frame-cap
 
-- [grpc/server_dispatch_internal.goose:1162](../../grpc/server_dispatch_internal.goose#L1162) (`mux_tx_slice_and_consume`):
+- [grpc/server_dispatch_internal.goose:1266](../../grpc/server_dispatch_internal.goose#L1266) (`mux_tx_slice_and_consume`):
   Caps outbound DATA payloads at min(peer_max_frame_size, 16384) so encoded
   frames fit wire_chunk: u8[..16400] even when the peer negotiates larger
   frames.
@@ -81,7 +81,7 @@ not edit manually.
 
 ## h3-uni-stream-ids
 
-- [server/reactor_accel_internal.goose:1481](../../server/reactor_accel_internal.goose#L1481) (`h3_drain_qpack_streams`):
+- [server/reactor_accel_internal.goose:1487](../../server/reactor_accel_internal.goose#L1487) (`h3_drain_qpack_streams`):
   Hardcodes server-initiated QUIC unidirectional stream IDs 3 (control in
   h3_send_uni_preambles), 7 (QPACK encoder), and 11 (QPACK decoder), relying on
   opening those three streams in fixed order (RFC 9000 Section 2.1).
@@ -95,7 +95,7 @@ not edit manually.
 
 ## hpack-dt-non-rollback
 
-- [http2/hpack.goose:794](../../http2/hpack.goose#L794) (`decode_hpack_to_map_impl`):
+- [http2/hpack.goose:797](../../http2/hpack.goose#L797) (`decode_hpack_to_map_impl`):
   defer if !committed clears out_pseudo, out_headers, and out_arena on failure,
   but does not roll back dt after h2_internal::insert_header runs in
   http2/hpack_internal.goose:687. Callers continuing after errors must snapshot
@@ -111,7 +111,7 @@ not edit manually.
 
 ## hpack-non-reentrant-latch
 
-- [http2/hpack.goose:1050](../../http2/hpack.goose#L1050) (`ensure_and_get_hpack_slot`):
+- [http2/hpack.goose:1055](../../http2/hpack.goose#L1055) (`ensure_and_get_hpack_slot`):
   g_hpack_slots_busy guards pool operations without recursion:
   ensure_and_get_hpack_slot aborts via assert(!g_hpack_slots_busy),
   alloc_hpack_slot returns (-1, false), and free_hpack_slot returns without
@@ -119,10 +119,16 @@ not edit manually.
 
 ## legacy-shutdown-route
 
-- [grpc/server_dispatch_internal.goose:2424](../../grpc/server_dispatch_internal.goose#L2424) (`try_dispatch_connection_turn`):
+- [grpc/server_dispatch_internal.goose:2554](../../grpc/server_dispatch_internal.goose#L2554) (`try_dispatch_connection_turn`):
   Matches literal "GET /shutdown " on H1 input when server.allow_shutdown_route
   is enabled and sets server.is_running = false on HTTP 200 before falling
   through to serve_web_http1.
+
+## localhost-secure-cookie
+
+- [cookie/engine.goose:348](../../cookie/engine.goose#L348) (`set_cookie_header`):
+  Treats http://localhost as potentially trustworthy for Secure cookies and
+  rejects unterminated DQUOTE values (RFC 6265).
 
 ## multi-shard-poll
 

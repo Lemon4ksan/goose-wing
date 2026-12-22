@@ -103,7 +103,8 @@ struct AsyncHttpConn {
     last_active_ns:     u64          = 0,
     header_deadline_ns: u64          = 0,
     body_deadline_ns:   u64          = 0,
-    parked_count:       u16          = 0,
+    hdr_scan_cursor:    i64          = 0,
+    parked_count:       u32          = 0,
     in_use:             bool         = false,
     is_h2:              bool         = false,
     h2_init:            bool         = false,
@@ -313,13 +314,15 @@ fn reserve_parked_http_slot(
     guard slot >= 0 && slot < reactor.parked.len else { return -1, core::WakeToken { .. }; }
     let parked .= reactor.parked[slot];
     let conn .= reactor.conns[conn_idx];
+    // Defense(parked-count-u32): Rejects overflow above u32 max instead of wrapping u16 to 0 at 65,536.
+    guard conn.parked_count < 0xFFFFFFFF else { return -1, core::WakeToken { .. }; }
     let gen = next_non_zero_gen_u16(parked.gen);
     let c_seq = conn.req_seq;
     parked = ParkedHttpRequest {
         in_use: true, gen: gen, conn_idx: conn_idx as i32,
         link:   conn.link, conn_seq: c_seq, is_h2: is_h2, stream_id: stream_id, ..
     };
-    conn.parked_count = core::add_sat_u64(conn.parked_count, 1) as u16;
+    conn.parked_count = core::add_sat_u64(conn.parked_count, 1) as u32;
     return slot, core::WakeToken {
         owner:     core::IO_OWNER_HTTP_SERVER,
         gen:       gen,
@@ -687,6 +690,49 @@ inline fn queue_async_ws_continuation(reactor: server::AsyncServerReactor&, conn
     reactor.ws_pending_conns.push(target);
 }
 
+fn is_async_ws_oversize_frame(rx_slice: const u8[:], rx_len: i64, cap: i64) -> bool {
+    guard rx_len > cap && rx_slice.len >= 2 else { return false; }
+    let ws_len_code = rx_slice[1] & 0x7F;
+    let ws_masked = (rx_slice[1] & 0x80) != 0;
+    var ws_hdr_len: i64 = 2;
+    var ws_pay_len: u64 = ws_len_code;
+    if ws_len_code == 126 {
+        ws_hdr_len = 4;
+        guard rx_slice.len >= 4 else { return false; }
+        ws_pay_len = core::read_be_u16(rx_slice, 2);
+    } else if ws_len_code == 127 {
+        ws_hdr_len = 10;
+        guard rx_slice.len >= 10 else { return false; }
+        ws_pay_len = core::read_be_u64(rx_slice, 2);
+    }
+    if ws_masked { ws_hdr_len += 4; }
+    return ws_pay_len > (cap as u64) || ws_hdr_len + (ws_pay_len as i64) > cap;
+}
+
+fn finish_async_ws_turn<H>(
+    host:        H&,
+    server:      server::HttpServer&,
+    reactor:     server::AsyncServerReactor&,
+    conn_idx:    i64,
+    ws_idx:      i64,
+    frames_done: i64,
+) {
+    guard conn_idx < reactor.conns.len && reactor.conns[conn_idx].in_use &&
+        ws_idx < reactor.ws_sessions.len else { return; }
+    if reactor.ws_sessions[ws_idx].is_closed {
+        mark_async_conn_close_after_tx(host, server, reactor, conn_idx);
+        return;
+    }
+    if frames_done == 64 && !reactor.conns[conn_idx].close_after_tx {
+        let rem_rx = pooled_buf_slice(
+            reactor.buf_items[..], reactor.conns[conn_idx].rx_off, reactor.conns[conn_idx].rx_len,
+        );
+        if has_complete_ws_frame(rem_rx) {
+            queue_async_ws_continuation(reactor, conn_idx);
+        }
+    }
+}
+
 // Defense(ws-callback-reentrancy): Copies up to 65600 RX bytes onto the stack before
 // calling consume_frame_view_into and on_ws_message so pooled buffer growth or
 // consumption inside callbacks cannot invalidate the active frame slice. Yields
@@ -714,6 +760,16 @@ fn process_async_ws_conn<H, App>(
         var rx_copy: u8[..65600] = [];
         let copy_n = min(rx_len, rx_copy.cap);
         let rx_slice = pooled_buf_slice(reactor.buf_items[..], reactor.conns[conn_idx].rx_off, copy_n as i32);
+        // Defense(ws-async-oversize): Detects frames exceeding rx_copy.cap via header peek and
+        // emits Close 1009 instead of wedging.
+        if is_async_ws_oversize_frame(rx_slice, rx_len, rx_copy.cap) {
+            var close_rep: u8[..256] = [];
+            let close_msg = "frame exceeds buffer";
+            realtime::close(reactor.ws_sessions[ws_idx], rfc::WS_STATUS_MESSAGE_TOO_BIG, close_msg, close_rep);
+            let _ = send_async_http_bytes(host, server, reactor, conn_idx, close_rep[..]);
+            close_async_http_conn(host, server, reactor, conn_idx);
+            return;
+        }
         guard rx_copy.try_append(rx_slice) else { break; }
         var reply: u8[..16384] = [];
         let ws .= reactor.ws_sessions[ws_idx];
@@ -736,20 +792,7 @@ fn process_async_ws_conn<H, App>(
         pooled_buf_consume(reactor.buf_items, reactor.buf_free, conn.rx_off, conn.rx_cap, conn.rx_len, c);
         frames_done += 1;
     }
-    guard conn_idx < reactor.conns.len && reactor.conns[conn_idx].in_use &&
-        ws_idx < reactor.ws_sessions.len else { return; }
-    if reactor.ws_sessions[ws_idx].is_closed {
-        mark_async_conn_close_after_tx(host, server, reactor, conn_idx);
-        return;
-    }
-    if frames_done == 64 && !reactor.conns[conn_idx].close_after_tx {
-        let rem_rx = pooled_buf_slice(
-            reactor.buf_items[..], reactor.conns[conn_idx].rx_off, reactor.conns[conn_idx].rx_len,
-        );
-        if has_complete_ws_frame(rem_rx) {
-            queue_async_ws_continuation(reactor, conn_idx);
-        }
-    }
+    finish_async_ws_turn(host, server, reactor, conn_idx, ws_idx, frames_done);
 }
 
 fn drain_async_ws_continuations<H, App>(
@@ -827,7 +870,9 @@ fn acquire_ready_async_h1_slot<H>(
         return -1, core::WakeToken { .. };
     }
     let eff_hdr = if server.max_header_bytes > 0 { server.max_header_bytes } else { 16384 };
-    let hdr_end = core::fast_find_crlfcrlf(pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len));
+    let hdr_end = server_internal::scan_crlfcrlf_incremental(
+        pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len), conn.hdr_scan_cursor,
+    );
     if hdr_end < 0 || core::add_sat_i64(hdr_end, 4) > eff_hdr {
         if hdr_end >= 0 || conn.rx_len > eff_hdr {
             send_async_h1_error(host, server, reactor, conn_idx, rfc::STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE);
@@ -976,12 +1021,19 @@ fn step_async_h1_request<H, App>(
     pooled_buf_consume(reactor.buf_items, reactor.buf_free, conn.rx_off, conn.rx_cap, conn.rx_len, consumed);
     conn.header_deadline_ns = 0;
     conn.body_deadline_ns = 0;
-    conn.sent_100_continue = false;
+    conn.hdr_scan_cursor = 0;
+    // Defense(expect-100-no-dup): Keep sent_100_continue latched until emit_h1_response_and_check_close
+    // consumes it (or WS upgrade clears it) so split header/body requests never emit 100 Continue twice.
     if conn.rx_len > 0 &&
-        core::fast_find_crlfcrlf(pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len)) < 0 {
-        arm_deadline_ns(conn.header_deadline_ns, server.read_header_timeout_ms, reactor.cur_now_ns);
-    }
+        server_internal::scan_crlfcrlf_incremental(
+            pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len), conn.hdr_scan_cursor,
+        ) < 0 {
+            arm_deadline_ns(conn.header_deadline_ns, server.read_header_timeout_ms, reactor.cur_now_ns);
+        }
     if try_upgrade_async_h1_conn(host, server, reactor, app, conn_idx, p_slot) {
+        if conn_idx < reactor.conns.len {
+            reactor.conns[conn_idx].sent_100_continue = false;
+        }
         return false;
     }
     reactor.res_scratch = http::Response { .. };
@@ -1023,7 +1075,7 @@ fn maybe_send_async_prebody_100<H>(
     guard conn.in_use && !conn.pending_h1_sync && !conn.close_after_tx else { return true; }
     let rx = pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len);
     guard rx.len > 0 else { return true; }
-    let hdr_end = core::fast_find_crlfcrlf(rx);
+    let hdr_end = server_internal::scan_crlfcrlf_incremental(rx, conn.hdr_scan_cursor);
     if hdr_end < 0 {
         arm_deadline_ns(conn.header_deadline_ns, server.read_header_timeout_ms, reactor.cur_now_ns);
         return true;
@@ -1128,7 +1180,7 @@ inline fn detect_h2_preface_pending(
         conn.h2_init = true;
         conn.header_deadline_ns = 0;
         conn.body_deadline_ns = 0;
-    } else if core::fast_find_crlfcrlf(rx) >= 0 {
+    } else if server_internal::scan_crlfcrlf_incremental(rx, conn.hdr_scan_cursor) >= 0 {
         conn.h2_init = true;
     }
     return false;
@@ -1241,10 +1293,13 @@ fn sweep_async_reactor_timeouts<H>(
         guard c_idx < reactor.conns.len && reactor.conns[c_idx].in_use &&
             server.pipeline.enable_slowloris_timer else { continue; }
         let conn .= reactor.conns[c_idx];
+        let half_close_expired = conn.close_after_tx && conn.last_active_ns > 0 &&
+            now_ns >= conn.last_active_ns &&
+            (now_ns - conn.last_active_ns) >= max(idle_ns, 5000000000 as u64);
         let dl_expired = !conn.pending_h1_sync &&
             ((conn.header_deadline_ns > 0 && now_ns >= conn.header_deadline_ns) ||
              (conn.body_deadline_ns > 0 && now_ns >= conn.body_deadline_ns));
-        if dl_expired || is_async_conn_idle_expired(conn, now_ns, idle_ns) {
+        if half_close_expired || dl_expired || is_async_conn_idle_expired(conn, now_ns, idle_ns) {
             close_async_http_conn(host, server, reactor, c_idx);
         }
     }

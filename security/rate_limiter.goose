@@ -130,6 +130,9 @@ fn gcra_reserve_n(
     let tat_base = core::ct_max_u64(now_ns, tat_old);
 
     if delta > core::add_sat_u64(limit_window, max_wait_ns) {
+        if tat_old < cell.tat_ns {
+            cell.tat_ns = tat_old;
+        }
         let excess = core::sub_sat_u64(delta, limit_window);
         let base_wait = core::sub_sat_u64(tat_base, now_ns);
         return RateLimitDecision.Rejected {
@@ -207,6 +210,8 @@ fn format_gcra_key(key_str: const u8[:], hash_seed: u64 = 0) -> u8[..64] {
 }
 
 // Checks and updates rate limit for a specific client key (IP, API-Key, Tenant).
+// Invariant(pgcra-single-cost-admit): Checks single-request cost_n against limit_window before
+// scaling TAT by sample_rate and enforces tat_curr on unsampled requests.
 fn check_rate_limit(
     limiter: ShardedGcraLimiter&,
     key_str: const u8[:],
@@ -280,6 +285,9 @@ fn check_rate_limit(pgcra: ProbabilisticGcra&, cost_n: u64, now_ns: u64) -> Rate
     );
 
     if cost_n > max_cells || delta > limit_window {
+        if tat_curr < pgcra.cell.tat_ns {
+            pgcra.cell.tat_ns = tat_curr;
+        }
         let tat_base = core::ct_max_u64(now_ns, tat_curr);
         let excess = max(core::sub_sat_u64(delta, limit_window), 1);
         let base_wait = core::sub_sat_u64(tat_base, now_ns);

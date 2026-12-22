@@ -156,7 +156,7 @@ thread_fn tls_origin_worker(listen_fd: i64) {
         net::tcp_close(conn);
         return;
     }
-    var tr: net::Transport = net::Transport.Tls { fd: conn, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot };
+    var tr: net::Transport = net::Transport.Tls { fd: conn, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot, cipher_gen: 0 };
     defer tr.close();
     var rx: u8[1024] = [0; 1024];
     let n = tr.recv_slice(rx[..], 5000);
@@ -182,7 +182,7 @@ thread_fn https_proxy_worker(cfg: RelayTarget) {
         net::tcp_close(conn);
         return;
     }
-    var tr: net::Transport = net::Transport.Tls { fd: conn, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot };
+    var tr: net::Transport = net::Transport.Tls { fd: conn, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot, cipher_gen: 0 };
     defer tr.close();
 
     var req_buf: u8[1024] = [0; 1024];

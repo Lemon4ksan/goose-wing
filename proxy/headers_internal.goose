@@ -302,6 +302,9 @@ fn check_framing_entries(
     return true;
 }
 
+// Defense(proxy-conn-host-authority): Rejects Connection options naming
+// content-length/transfer-encoding/host/max-forwards, brackets bare IPv6 literals, and avoids
+// duplicate :port.
 fn has_consistent_framing_headers_slices(
     in_headers:    const http::HeaderMap&,
     spill_entries: const http::HeaderEntry[:],
@@ -527,6 +530,8 @@ fn has_balanced_via_comments(s: const u8[:]) -> bool {
     return paren_depth == 0;
 }
 
+// Defense(proxy-via-xff-combined): Combines multi-line Via (max 950 B) and X-Forwarded-For (max
+// 1024 B) via get_combined_slices and fails closed on overflow.
 fn inject_via_header_spill(
     out_headers:   http::HeaderMap&,
     out_arena:     http::OverflowArena&,

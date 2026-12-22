@@ -122,6 +122,8 @@ inline fn validate_stream_id_association(stream_id: u32, frame_type: u8) -> u32 
 // RFC 9113 Section 6.8: GOAWAY - Validates Last-Stream-ID based on peer stream initiation roles.
 // A client can only acknowledge peer streams (server-initiated: even or 0).
 // A server can only acknowledge peer streams (client-initiated: odd or 0, or 2^31 - 1 for graceful shutdown).
+// Defense(h2-goaway-parity): Enforces peer-initiated stream parity on GOAWAY Last-Stream-ID so
+// peers cannot acknowledge self-initiated streams (RFC 9113 Section 6.8).
 inline fn validate_goaway_last_stream_id(last_stream_id: u32, sender_is_client: bool) -> bool {
     let sid = last_stream_id & H2_MAX_STREAM_ID;
     if sid == 0 || sid == H2_MAX_STREAM_ID {

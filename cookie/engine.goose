@@ -345,6 +345,8 @@ fn wing_cookie_internal::assign_partition_key(
 }
 
 // Ingests a raw Set-Cookie header with an explicit SameSite navigation context (RFC 6265bis Section 5.5).
+// Quirk(localhost-secure-cookie): Treats http://localhost as potentially trustworthy for Secure
+// cookies and rejects unterminated DQUOTE values (RFC 6265).
 fn set_cookie_header(
     jar:            CanonicalCookieJar&,
     req_url:        const u8[:],

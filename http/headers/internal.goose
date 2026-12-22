@@ -421,7 +421,7 @@ fn parse_overflow_headers_loop(
                 is_first_header = false;
             }
         }
-        guard http::advance_crlf(active_buf, cursor, line_end) else {
+        guard http::advance_crlf(active_buf, cursor, line_end, false) else {
             return http::HeaderParseError.InvalidHeaderValue;
         }
     }
@@ -486,7 +486,7 @@ fn parse_http_status_line(
         return parse_icy_status_line(status_line, major, minor, code);
     }
 
-    let min_len: i64 = if mode == http::H1ResponseParseMode.Strict { 13 } else { 12 };
+    let min_len: i64 = if mode == http::H1ResponseParseMode.ClientCompat { 12 } else { 13 };
     guard status_line.len >= min_len && status_line[..5] == "HTTP/" else {
         return http::HeaderParseError.MalformedStatusLine;
     }
@@ -498,7 +498,7 @@ fn parse_http_status_line(
     }
 
     var sp_idx: i64 = 9;
-    if mode == http::H1ResponseParseMode.Strict {
+    if mode != http::H1ResponseParseMode.ClientCompat {
         guard status_line.len >= 13 && status_line[12] == ' ' else {
             return http::HeaderParseError.MalformedStatusLine;
         }
@@ -862,7 +862,9 @@ fn parse_headers_body_validated(
             map.raw_buf[..], cursor, line_end, allow_obs_fold, map, is_first_header, prev_was_dup_cl, mode,
         );
         guard http::is_ok(line_err) else { return line_err; }
-        guard http::advance_crlf(map.raw_buf[..], cursor, line_end) else {
+        guard http::advance_crlf(
+            map.raw_buf[..], cursor, line_end, mode != http::H1ResponseParseMode.Strict,
+        ) else {
             return http::HeaderParseError.InvalidHeaderValue;
         }
     }
@@ -872,6 +874,8 @@ fn parse_headers_body_validated(
     return http::HeaderParseError.None;
 }
 
+// Defense(header-crlf-strip): Strips CR, LF, and NUL from header names and values before
+// insertion to prevent response/request splitting (RFC 9110 Section 5.5).
 fn set_header_sanitized(map: http::HeaderMap&, name: const u8[:], value: const u8[:], is_sensitive: bool) {
     var clean_name: u8[..128]  = [];
     var clean_val:  u8[..4096] = [];

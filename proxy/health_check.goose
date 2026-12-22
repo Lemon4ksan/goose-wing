@@ -125,6 +125,8 @@ fn format_health_probe_request<B>(host: const u8[:], path: const u8[:], out: B&)
 // Example:
 //   wire = "HTTP/1.1 200 OK\r\n"
 //   returns: 200, true
+// Defense(health-sync-and-parse): Syncs Up/Probing state with cluster circuit_open, guards
+// register_target_for_probing index >= 0, and requires strict HTTP/1.x 3-digit SP status lines.
 fn parse_probe_status_code(wire: const u8[:]) -> u16, bool {
     // RFC 9112 Section 4: Status Line - status-line = HTTP-version SP status-code SP [ reason-phrase ] CRLF.
     let status_line, _, has_crlf = wire.split_once("\r\n");
@@ -203,6 +205,9 @@ fn register_target_for_probing(checker: ClusterHealthChecker&, target_idx: i32) 
     return checker.slots.try_push(new_slot);
 }
 
+// Defense(health-down-sync): Forces Probing/Up slots back to Down and clears
+// consecutive_successes when cluster_state is Down; skipping Probing lets stale successes revive
+// failed targets.
 inline fn sync_slot_from_cluster(slot: TargetProbeSlot&, cluster_state: UpstreamHealthState) {
     if cluster_state == UpstreamHealthState.Down {
         if slot.health.state != HealthState.Down {
@@ -272,6 +277,8 @@ fn record_passive_health_outcome(
 }
 
 // Handles successful probe completion.
+// Defense(probe-target-bounds): Guards target_idx < cluster.targets.len before indexing; stale
+// slot indices after target removal trigger runtime bounds aborts.
 fn on_probe_success(
     checker:    ClusterHealthChecker&,
     cluster:    UpstreamCluster&,
@@ -301,6 +308,8 @@ fn on_probe_success(
 }
 
 // Handles failed probe completion.
+// Defense(probe-target-bounds): Guards target_idx < cluster.targets.len before indexing; stale
+// slot indices after target removal trigger runtime bounds aborts.
 fn on_probe_failure(
     checker:    ClusterHealthChecker&,
     cluster:    UpstreamCluster&,
@@ -329,6 +338,8 @@ fn on_probe_failure(
 }
 
 // Checks for probe timeouts in flight.
+// Defense(probe-target-bounds): Guards target_idx < cluster.targets.len before indexing and
+// cleans up invalid slots; removing aborts after target removal.
 fn check_probe_timeouts(
     checker: ClusterHealthChecker&,
     cluster: UpstreamCluster&,

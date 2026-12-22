@@ -60,13 +60,20 @@ fn make_edge_filter_rule(
     return r;
 }
 
+// Defense(edge-prefix-boundary): Strips trailing slash on rule.path_prefix and requires
+// end-of-path or '/' boundary after canonicalization; removing lets '/admin' match
+// '/administrator'.
 fn edge_rule_scope_matches(
     rule:   const EdgeFilterRule&,
     path:   const u8[:],
     method: const u8[:],
 ) -> bool, bool {
     guard rule.enabled && rule.path_prefix.len > 0 else { return false, true; }
-    if rule.method.len > 0 && method.len > 0 && !rule.method[..].eq_ascii_fold(method) {
+    // Defense(edge-head-matches-get): Applies GET-scoped rules to HEAD because match_route falls
+    // back HEAD -> GET (RFC 9110 Section 9.3.2).
+    if rule.method.len > 0 && method.len > 0 &&
+        !rule.method[..].eq_ascii_fold(method) &&
+        !(rule.method[..].eq_ascii_fold("GET") && method.eq_ascii_fold("HEAD")) {
         return false, true;
     }
     var canon_path: u8[..2048] = [];

@@ -108,6 +108,12 @@ inline fn process_ingress_ping<B>(
 ) -> bool {
     guard frame_payload.len == 8 else { return true; }
     if (hdr.flags & rfc::H2_FLAG_ACK) == 0 {
+        // Defense(cve-2019-9512): Cap un-drained PING ACKs per ingress batch at MAX_PENDING_CTRL_FRAMES.
+        sess.conn.pending_control_frames = core::add_sat_u32(sess.conn.pending_control_frames, 1);
+        if sess.conn.pending_control_frames > http2::MAX_PENDING_CTRL_FRAMES {
+            let _ = emit_goaway(sess, rfc::H2_ERR_ENHANCE_YOUR_CALM, out_wire);
+            return false;
+        }
         var opaque: u8[8] = [0; 8];
         opaque[..].copy_from(frame_payload);
         return emit_ping_ack(opaque, out_wire);
@@ -313,6 +319,8 @@ fn flush_pending_server_stream<B>(
     complete_server_stream_response(sess, stream_idx, st, target_stream_id);
 }
 
+// Defense(h2-body-spill-isolation): Spills >8 KiB response tails into SpillSlabPool and resets
+// stream on exhaustion; removing drops or corrupts unsent HTTP/2 response bodies.
 inline fn stash_pending_response_body(
     sess:      H2ServerSession&,
     pipeline:  server::ServerPipelineConfig&,
@@ -464,6 +472,8 @@ inline fn h2_stream_conflicts_with_sni(
     return !auth_host.eq_ascii_fold(sni_host);
 }
 
+// Defense(h2-body-spill-isolation): Clears st.body after copying into out_req.body and releases
+// spill slabs; removing leaks client request bytes into response DATA on partial send.
 inline fn load_h2_stream_body(
     pipeline: server::ServerPipelineConfig&,
     st:       H2ServerStream&,
@@ -785,12 +795,15 @@ inline fn validate_continuation_boundary(sess: const H2ServerSession&, hdr: cons
     return hdr.frame_type != rfc::H2_FRAME_CONTINUATION;
 }
 
-// Accumulates or discards an HPACK header block for a rejected HEADERS frame (RFC 7540 §4.3).
+// Accumulates or discards an HPACK header block for a rejected HEADERS frame (RFC 9113 Section 4.3).
 // Leaves `offset` unchanged on `false`; advances `offset` by `total_frame_len` on `true`.
 //
 // Example:
 //   frame_payload = "\x82\x86\x84", total_frame_len = 12, offset = 0
 //   returns: true, offset = 12
+// Defense(h2-rejected-continuation): Retains continuation_stream_id until END_HEADERS on
+// stream-level rejections and decompresses rejected HEADERS; removing causes false GOAWAY and
+// HPACK desync (RFC 9113 Section 4.3).
 inline fn accumulate_rejected_headers_block<B>(
     sess:            H2ServerSession&,
     hdr:             const http2::FrameHeader&,
@@ -845,6 +858,9 @@ inline fn decompress_rejected_headers_frame<B>(
     return true;
 }
 
+// Defense(h2-stream-err-boundary): Routes PROTOCOL_ERROR on an active stream HEADERS frame
+// (except 0-byte non-END_HEADERS) to RST_STREAM instead of GOAWAY so one bad trailer cannot kill
+// the connection (RFC 9113 Section 8.1).
 inline fn is_h2_stream_level_header_error(
     sess: const H2ServerSession&,
     hdr:  const http2::FrameHeader&,
@@ -1001,6 +1017,8 @@ inline fn step_h2_server_ingress_frame<B>(
 // Example:
 //   wire = H2_CLIENT_PREFACE + SETTINGS_FRAME, offset = 0
 //   returns: consumed = 33, ok = true
+// Defense(h2-slab-reclaim-err): Reclaims 64 KiB SpillSlabs via cleanup_h2_server_session on fatal
+// ingress errors.
 fn ingest_h2_server_frames<B>(
     sess:     H2ServerSession&,
     pipeline: server::ServerPipelineConfig&,

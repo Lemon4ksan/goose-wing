@@ -113,6 +113,9 @@ checkfree fn evict_until(dt: DynamicTable&, target_size: u64) {
 // Quirk(hpack-arena-floor): arena_limit floors at 4096 B even when dt.max_allowed_size < 4096,
 // while eviction uses dt.current_max_size. Entries exceeding current_max_size empty the table
 // instead of failing (RFC 7541 Section 4.4).
+// Invariant(hpack-ring-cap-evict): Evicts oldest entries while dt.count >= HPACK_MAX_RING_ENTRIES
+// (2048); removing overwrites live ring slots when max_allowed_size permits > 2048 minimal
+// entries.
 checkfree fn insert_header(dt: DynamicTable&, name: const u8[:], val: const u8[:], never_index: bool = false) {
     let entry_weight = (name.len as u64) + (val.len as u64) + rfc::HPACK_ENTRY_OVERHEAD;
 
@@ -877,6 +880,8 @@ fn decode_hpack_to_map_with_scratch<N, B>(
 // Example:
 //   src = [0x82, 0x86, 0x84], out_pseudo = PseudoHeaders { .. }, out_headers = http::HeaderMap { .. }
 //   returns: error_code = ERR_NO_ERROR, out_pseudo.method = "GET"
+// Defense(h2-cl-path-and-txn): Rejects >19-digit Content-Length, empty/absolute :path (RFC 9113
+// Section 8.3.1), and rolls back partial headers on decode error.
 fn decode_hpack_to_map(
     dt:                   DynamicTable&,
     src:                  const u8[:],

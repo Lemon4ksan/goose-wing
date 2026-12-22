@@ -39,6 +39,8 @@ struct ClientCorsVerifyOptions {
 }
 
 // Appends an allowed origin pattern to the CORS policy.
+// Defense(cors-wildcard-lws): Trims LWS before storing and matching '*' / 'null' origin patterns
+// and rejects empty patterns so slots are not wasted or bypassed.
 fn add_allowed_origin(policy: CorsPolicy&, origin_pattern: const u8[:]) -> bool {
     let trimmed = origin_pattern.trim_lws();
     guard trimmed.len > 0 else { return false; }

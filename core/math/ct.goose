@@ -79,6 +79,8 @@ inline fn ct_max_u64(a: u64, b: u64) -> u64 {
 }
 
 // Branchless signed minimum (64-bit).
+// Defense(signed-overflow): Subtracts in wrapping u64 and folds (a ^ b) into the sign bit so
+// extreme pairs like I64_MIN - 1 do not abort in debug builds.
 inline fn ct_min_i64(a: i64, b: i64) -> i64 {
     let ua = a as! u64;
     let ub = b as! u64;
@@ -89,6 +91,8 @@ inline fn ct_min_i64(a: i64, b: i64) -> i64 {
 }
 
 // Branchless signed maximum (64-bit).
+// Defense(signed-overflow): Subtracts in wrapping u64 and folds (a ^ b) into the sign bit so
+// extreme pairs like I64_MIN - 1 do not abort in debug builds.
 inline fn ct_max_i64(a: i64, b: i64) -> i64 {
     let ua = a as! u64;
     let ub = b as! u64;
@@ -99,6 +103,8 @@ inline fn ct_max_i64(a: i64, b: i64) -> i64 {
 }
 
 // Branchless absolute value for i64 without branching.
+// Defense(signed-overflow): Computes branchless abs in wrapping u64 so I64_MIN does not trigger a
+// signed overflow abort in debug builds.
 inline fn ct_abs_i64(x: i64) -> i64 {
     let mask = x >> 63;
     let ux = x as! u64;

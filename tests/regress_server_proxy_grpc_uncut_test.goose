@@ -350,7 +350,13 @@ thread_fn tls_proxy_alpn_client_worker(cfg: TlsProxyClientCfg) {
     let slot, ok_hs = tls::client_handshake(fd, cli_cfg);
     assert(ok_hs);
 
-    var tr = net::Transport.Tls { fd: fd, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot };
+    var tr = net::Transport.Tls {
+        fd:            fd,
+        record_seq_rx: 0,
+        record_seq_tx: 0,
+        cipher_slot:   slot,
+        cipher_gen:    tls::cipher_slot_generation(slot),
+    };
     let sent = tr.send("GET /tls-proxy HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     assert(sent > 0);
     var tmp: u8[2048] = [0; 2048];

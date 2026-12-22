@@ -527,6 +527,8 @@ fn canonicalize_whatwg_ipv4_host(raw_host: u8[..256]&) -> UrlParseError {
     return UrlParseError.None;
 }
 
+// Defense(file-url-norm): Rejects any port or colon on file: URLs and lowercases before
+// collapsing localhost to empty host so file://LOCALHOST normalizes cleanly.
 fn apply_canonical_host_and_port(
     out_url:        Url&,
     scheme_str:     const u8[:],
@@ -892,6 +894,8 @@ inline fn consume_url_view_authority(
 // Example:
 //   raw_input = "https://example.com:8080/path?q=1#frag"
 //   returns: UrlView with scheme "https", host "example.com", port 8080, ...
+// Defense(url-syntax-strict): Rejects malformed IPv6 (double ::, non-hex, unclosed bracket),
+// CTLs, spaces, and file:port in URL views.
 fn parse_url_view(raw_input: const u8[:]) -> UrlView, UrlParseError {
     var view = UrlView { valid: false, .. };
     guard raw_input.len > 0 else { return view, UrlParseError.EmptyInput; }
@@ -1088,6 +1092,8 @@ fn is_single_file_drive_segment(seg_starts: const i32[..1024]&, href_slice: cons
     return is_windows_drive_segment(href_slice[first_start..]);
 }
 
+// Defense(authority-less-double-slash): Prepends '/.' to authority-less paths starting with '//'
+// so re-parsing href cannot promote the first path segment into a host.
 fn ensure_trailing_slash_if_needed(
     out_url:           Url&,
     path_start_offset: i64,

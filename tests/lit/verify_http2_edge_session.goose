@@ -92,12 +92,14 @@ fn run_alpn_loopback_case(
     require_alpn_match: bool,
     srv_kind:           tls::TlsBackendKind = tls::TlsBackendKind.PureGoose,
     cli_kind:           tls::TlsBackendKind = tls::TlsBackendKind.PureGoose,
+    allow_missing_alpn: bool                = false,
 ) -> tls::TlsBackendStatus, u8[..255], u8[..255], u8[..64] {
     var srv_cfg = tls::TlsBackendConfig {
         kind:                  srv_kind,
         is_server:             true,
         defer_sni_credentials: true,
         require_alpn_match:    require_alpn_match,
+        allow_missing_alpn:    allow_missing_alpn,
         ..
     };
     assert(srv_cfg.alpn_wire.try_set("h2,http/1.1"));
@@ -306,6 +308,33 @@ fn test_tls_alpn_hardening() {
         tls::TlsBackendKind.Auto,
     );
     assert(st_no_alpn_opt == tls::TlsBackendStatus.Ok && s_no.len == 0 && c_no.len == 0);
+
+    // 9. RequireMatchIfOffered (allow_missing_alpn: true) accepts omitted ALPN while rejecting mismatches.
+    let st_if_off_none, s_ion, c_ion, _ = run_alpn_loopback_case(
+        cert_pem[..],
+        key_pem[..],
+        trust,
+        "",
+        true,
+        tls::TlsBackendKind.PureGoose,
+        tls::TlsBackendKind.PureGoose,
+        true,
+    );
+    assert(st_if_off_none == tls::TlsBackendStatus.Ok && s_ion.len == 0 && c_ion.len == 0);
+
+    let st_if_off_bad, _, _, io_bad_al = run_alpn_loopback_case(
+        cert_pem[..],
+        key_pem[..],
+        trust,
+        "foo/1",
+        true,
+        tls::TlsBackendKind.PureGoose,
+        tls::TlsBackendKind.PureGoose,
+        true,
+    );
+    assert(st_if_off_bad == tls::TlsBackendStatus.HandshakeError);
+    assert(io_bad_al.len == 7 && io_bad_al[0] == rfc::TLS_CONTENT_ALERT);
+    assert(io_bad_al[5] == 2 && io_bad_al[6] == rfc::TLS_ALERT_NO_APPLICATION_PROTOCOL);
 
     print("TLS_ALPN_HARDENING: OK");
     // CHECK: TLS_ALPN_HARDENING: OK
@@ -1427,6 +1456,26 @@ fn test_h2_edge_rfc9113_conformance_regressions() {
     assert(ev.error_code == rfc::H2_ERR_PROTOCOL_ERROR);
 
     test_h2_edge_headers_self_dep_and_pad();
+
+    // 5. CVE-2019-9512: >64 un-drained PING frames fail connection with ENHANCE_YOUR_CALM.
+    var s_pf = http2::h2_edge_open(128, 65535);
+    defer http2::h2_edge_close(s_pf);
+    var pf_init: u8[>..] = [];
+    pf_init.append(rfc::H2_CLIENT_PREFACE[..]);
+    append_h2_frame(pf_init, rfc::H2_FRAME_SETTINGS, 0, 0, "");
+    var drain_pf: u8[>..] = [];
+    let _, ok_pfi = http2::h2_edge_feed(s_pf, pf_init[..]);
+    assert(ok_pfi);
+    let _ = http2::h2_edge_drain_wire(s_pf, drain_pf);
+    var ping_pay:   u8[8]   = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
+    var ping_flood: u8[>..] = [];
+    for _ in 66 {
+        append_h2_frame(ping_flood, rfc::H2_FRAME_PING, 0, 0, ping_pay[..]);
+    }
+    let _, ok_pf = http2::h2_edge_feed(s_pf, ping_flood[..]);
+    assert(!ok_pf);
+    assert(http2::h2_edge_poll_event(s_pf, ev) && ev.kind == http2::H2EdgeEventKind.ProtocolError);
+    assert(ev.error_code == rfc::H2_ERR_ENHANCE_YOUR_CALM);
 
     print("H2_EDGE_RFC9113_REGRESSIONS: OK");
     // CHECK: H2_EDGE_RFC9113_REGRESSIONS: OK

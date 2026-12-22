@@ -98,6 +98,8 @@ fn new_radix_tree() -> RadixTree {
 // - Greedy catch-alls: "/static/{*filepath}"
 //
 // Invariant: Insertion order does not alter matching precedence; static routes always precede dynamic parameters.
+// Defense(route-brace-validation): Rejects unclosed, stray, nested braces and '/' inside param
+// names via has_valid_route_braces; removing silently registers malformed static literals.
 fn insert_route(
     tree:         RadixTree&,
     path:         const u8[:],
@@ -107,7 +109,7 @@ fn insert_route(
     ingress_mask: u64 = wire::STAGE_SRV_IN_DEFAULT_MASK,
     egress_mask:  u64 = wire::STAGE_SRV_OUT_DEFAULT_MASK,
 ) -> bool {
-    guard path.len > 0 && path[0] == '/' && tree.root_idx >= 0
+    guard handler_id >= 0 && path.len > 0 && path[0] == '/' && tree.root_idx >= 0
         && server_internal::has_valid_route_braces(path) else { return false; }
     let ep = server_internal::RouteEndpoint {
         handler_id:   handler_id, entries_mask: entries_mask, pso_mask: pso_mask,
@@ -254,6 +256,8 @@ inline fn collect_raw_non_dot_segments(
             }
             continue;
         }
+        // Defense(router-u16-bounds): Prevents silent u16 truncation on >65,535-byte collapsing paths.
+        guard seg_start >= 0 && seg_start <= 65535 && seg.len <= 65535 else { return false; }
         guard seg_offs.try_push(seg_start as u16) && seg_lens.try_push(seg.len as u16) else { return false; }
     }
     return seg_offs.len > 0;
@@ -271,6 +275,7 @@ inline fn collect_canon_seg_bounds(
         guard c_pos < canon_n else { break; }
         let cs = c_pos;
         while c_pos < canon_n && canon_path[c_pos] != '/' { c_pos += 1; }
+        guard cs >= 0 && cs <= 65535 && c_pos <= 65535 else { return false; }
         guard c_starts.try_push(cs as u16) && c_ends.try_push(c_pos as u16) else { return false; }
     }
     return true;
@@ -282,8 +287,12 @@ fn remap_canon_param_spans(
     params:     http::ZeroAllocParams&,
 ) {
     guard params.len > 0 && canon_path.len > 0 && canon_path != raw_path else { return; }
-    let clean_raw = server_internal::strip_query_and_fragment(raw_path);
-    if canon_path.len <= clean_raw.len && clean_raw[..canon_path.len] == canon_path {
+    let clean_raw_full = server_internal::strip_query_and_fragment(raw_path);
+    // Defense(router-abs-uri-remap): Strips scheme+authority before segment matching while preserving raw_path offsets.
+    let no_auth = server_internal::strip_scheme_and_authority(clean_raw_full);
+    let auth_off = clean_raw_full.len - no_auth.len;
+    let clean_raw = no_auth;
+    if auth_off == 0 && canon_path.len <= clean_raw.len && clean_raw[..canon_path.len] == canon_path {
         return;
     }
     var seg_raw_offs: u16[..64] = [];
@@ -307,11 +316,12 @@ fn remap_canon_param_spans(
             guard si < c_starts.len && si < c_ends.len && si < seg_raw_offs.len else { break; }
             let cs = c_starts[si] as i64;
             let ce = c_ends[si] as i64;
-            let rs = seg_raw_offs[si] as i64;
+            let rs = auth_off + seg_raw_offs[si];
             if mapped_s < 0 && s >= cs && s <= ce { mapped_s = rs + (s - cs); }
             if e >= cs && e <= ce { mapped_e = rs + (e - cs); }
         }
-        guard mapped_s >= 0 && mapped_e >= mapped_s && mapped_e <= raw_path.len else {
+        guard mapped_s >= 0 && mapped_e >= mapped_s && mapped_e <= raw_path.len &&
+            mapped_s <= 65535 && mapped_e <= 65535 else {
             params.clear();
             return;
         }
@@ -457,6 +467,8 @@ fn set_static_route_payload(
     return router.static_payloads.try_push(sp);
 }
 
+// Defense(static-route-txn): Prechecks payload sizes and static_payloads capacity before
+// add_route; removing leaves dangling route entries.
 fn add_static_route(
     router:       RadixRouter&,
     method:       const u8[:],
@@ -466,7 +478,20 @@ fn add_static_route(
     handler_id:   i32 = 0,
 ) -> bool {
     guard content_type.len <= 64 && body.len <= 512 else { return false; }
-    let eff_id = if handler_id != 0 { handler_id } else { 2048 | (router.static_payloads.len as i32) };
+    // Defense(static-route-id-alloc): Finds first free ID in 2048..2079 instead of indexing by len
+    // so explicit IDs are never overwritten.
+    var eff_id = handler_id;
+    if eff_id == 0 {
+        eff_id = -1;
+        for off in 32 {
+            let cand = 2048 | (off as i32);
+            if server_internal::find_static_payload_index(router, cand) < 0 {
+                eff_id = cand;
+                break;
+            }
+        }
+    }
+    guard eff_id >= 0 else { return false; }
     guard server_internal::find_static_payload_index(router, eff_id) >= 0
         || router.static_payloads.len < router.static_payloads.cap else { return false; }
     guard add_route(router, method, path, eff_id, 0, DEFAULT_ROUTE_PSO_MASK) else { return false; }
