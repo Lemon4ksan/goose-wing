@@ -690,6 +690,49 @@ inline fn queue_async_ws_continuation(reactor: server::AsyncServerReactor&, conn
     reactor.ws_pending_conns.push(target);
 }
 
+fn is_async_ws_oversize_frame(rx_slice: const u8[:], rx_len: i64, cap: i64) -> bool {
+    guard rx_len > cap && rx_slice.len >= 2 else { return false; }
+    let ws_len_code = rx_slice[1] & 0x7F;
+    let ws_masked = (rx_slice[1] & 0x80) != 0;
+    var ws_hdr_len: i64 = 2;
+    var ws_pay_len: u64 = ws_len_code;
+    if ws_len_code == 126 {
+        ws_hdr_len = 4;
+        guard rx_slice.len >= 4 else { return false; }
+        ws_pay_len = core::read_be_u16(rx_slice, 2);
+    } else if ws_len_code == 127 {
+        ws_hdr_len = 10;
+        guard rx_slice.len >= 10 else { return false; }
+        ws_pay_len = core::read_be_u64(rx_slice, 2);
+    }
+    if ws_masked { ws_hdr_len += 4; }
+    return ws_pay_len > (cap as u64) || ws_hdr_len + (ws_pay_len as i64) > cap;
+}
+
+fn finish_async_ws_turn<H>(
+    host:        H&,
+    server:      server::HttpServer&,
+    reactor:     server::AsyncServerReactor&,
+    conn_idx:    i64,
+    ws_idx:      i64,
+    frames_done: i64,
+) {
+    guard conn_idx < reactor.conns.len && reactor.conns[conn_idx].in_use &&
+        ws_idx < reactor.ws_sessions.len else { return; }
+    if reactor.ws_sessions[ws_idx].is_closed {
+        mark_async_conn_close_after_tx(host, server, reactor, conn_idx);
+        return;
+    }
+    if frames_done == 64 && !reactor.conns[conn_idx].close_after_tx {
+        let rem_rx = pooled_buf_slice(
+            reactor.buf_items[..], reactor.conns[conn_idx].rx_off, reactor.conns[conn_idx].rx_len,
+        );
+        if has_complete_ws_frame(rem_rx) {
+            queue_async_ws_continuation(reactor, conn_idx);
+        }
+    }
+}
+
 // Defense(ws-callback-reentrancy): Copies up to 65600 RX bytes onto the stack before
 // calling consume_frame_view_into and on_ws_message so pooled buffer growth or
 // consumption inside callbacks cannot invalidate the active frame slice. Yields
@@ -719,28 +762,13 @@ fn process_async_ws_conn<H, App>(
         let rx_slice = pooled_buf_slice(reactor.buf_items[..], reactor.conns[conn_idx].rx_off, copy_n as i32);
         // Defense(ws-async-oversize): Detects frames exceeding rx_copy.cap via header peek and
         // emits Close 1009 instead of wedging.
-        if rx_len > rx_copy.cap && rx_slice.len >= 2 {
-            let ws_len_code = rx_slice[1] & 0x7F;
-            let ws_masked = (rx_slice[1] & 0x80) != 0;
-            var ws_hdr_len: i64 = 2;
-            var ws_pay_len: u64 = ws_len_code as u64;
-            var hdr_ok = true;
-            if ws_len_code == 126 {
-                ws_hdr_len = 4;
-                if rx_slice.len >= 4 { ws_pay_len = core::read_be_u16(rx_slice, 2) as u64; } else { hdr_ok = false; }
-            } else if ws_len_code == 127 {
-                ws_hdr_len = 10;
-                if rx_slice.len >= 10 { ws_pay_len = core::read_be_u64(rx_slice, 2); } else { hdr_ok = false; }
-            }
-            if ws_masked { ws_hdr_len += 4; }
-            if hdr_ok && (ws_pay_len > (rx_copy.cap as u64) || ws_hdr_len + (ws_pay_len as i64) > rx_copy.cap) {
-                var close_rep: u8[..256] = [];
-                let close_msg = "frame exceeds buffer";
-                realtime::close(reactor.ws_sessions[ws_idx], rfc::WS_STATUS_MESSAGE_TOO_BIG, close_msg, close_rep);
-                let _ = send_async_http_bytes(host, server, reactor, conn_idx, close_rep[..]);
-                close_async_http_conn(host, server, reactor, conn_idx);
-                return;
-            }
+        if is_async_ws_oversize_frame(rx_slice, rx_len, rx_copy.cap) {
+            var close_rep: u8[..256] = [];
+            let close_msg = "frame exceeds buffer";
+            realtime::close(reactor.ws_sessions[ws_idx], rfc::WS_STATUS_MESSAGE_TOO_BIG, close_msg, close_rep);
+            let _ = send_async_http_bytes(host, server, reactor, conn_idx, close_rep[..]);
+            close_async_http_conn(host, server, reactor, conn_idx);
+            return;
         }
         guard rx_copy.try_append(rx_slice) else { break; }
         var reply: u8[..16384] = [];
@@ -764,20 +792,7 @@ fn process_async_ws_conn<H, App>(
         pooled_buf_consume(reactor.buf_items, reactor.buf_free, conn.rx_off, conn.rx_cap, conn.rx_len, c);
         frames_done += 1;
     }
-    guard conn_idx < reactor.conns.len && reactor.conns[conn_idx].in_use &&
-        ws_idx < reactor.ws_sessions.len else { return; }
-    if reactor.ws_sessions[ws_idx].is_closed {
-        mark_async_conn_close_after_tx(host, server, reactor, conn_idx);
-        return;
-    }
-    if frames_done == 64 && !reactor.conns[conn_idx].close_after_tx {
-        let rem_rx = pooled_buf_slice(
-            reactor.buf_items[..], reactor.conns[conn_idx].rx_off, reactor.conns[conn_idx].rx_len,
-        );
-        if has_complete_ws_frame(rem_rx) {
-            queue_async_ws_continuation(reactor, conn_idx);
-        }
-    }
+    finish_async_ws_turn(host, server, reactor, conn_idx, ws_idx, frames_done);
 }
 
 fn drain_async_ws_continuations<H, App>(

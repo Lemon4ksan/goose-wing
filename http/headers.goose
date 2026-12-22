@@ -706,6 +706,7 @@ fn validate_header_framing_conflicts_spill(
 enum H1ResponseParseMode {
     Strict,
     ClientCompat,
+    AllowBareLf,
 }
 
 // Parses an HTTP/1.x header block into map (RFC 9112 Section 5.2).

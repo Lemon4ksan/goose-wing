@@ -486,7 +486,7 @@ fn parse_http_status_line(
         return parse_icy_status_line(status_line, major, minor, code);
     }
 
-    let min_len: i64 = if mode == http::H1ResponseParseMode.Strict { 13 } else { 12 };
+    let min_len: i64 = if mode == http::H1ResponseParseMode.ClientCompat { 12 } else { 13 };
     guard status_line.len >= min_len && status_line[..5] == "HTTP/" else {
         return http::HeaderParseError.MalformedStatusLine;
     }
@@ -498,7 +498,7 @@ fn parse_http_status_line(
     }
 
     var sp_idx: i64 = 9;
-    if mode == http::H1ResponseParseMode.Strict {
+    if mode != http::H1ResponseParseMode.ClientCompat {
         guard status_line.len >= 13 && status_line[12] == ' ' else {
             return http::HeaderParseError.MalformedStatusLine;
         }

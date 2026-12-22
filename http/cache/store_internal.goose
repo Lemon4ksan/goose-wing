@@ -755,11 +755,19 @@ fn freshen_304_entry_common(
         let _, has_dup_etag = http::next_header_value(resp_304_headers, "", "etag", et_cur);
         guard !has_dup_etag else { return false; }
         let resp_etag = http::parse_etag(first_etag_raw.trim_lws());
-        guard resp_etag.valid && entry.etag.valid else { return false; }
+        var stored_etag = entry.etag;
+        if !stored_etag.valid {
+            var st_cur: i64 = 0;
+            let st_raw, has_st = http::next_header_value(entry.headers, "", "etag", st_cur);
+            let _, has_dup_st = http::next_header_value(entry.headers, "", "etag", st_cur);
+            guard has_st && !has_dup_st else { return false; }
+            stored_etag = http::parse_etag(st_raw.trim_lws());
+        }
+        guard resp_etag.valid && stored_etag.valid else { return false; }
         let etag_ok = if resp_etag.is_weak {
-            http::weak_eq(resp_etag, entry.etag)
+            http::weak_eq(resp_etag, stored_etag)
         } else {
-            http::strong_eq(resp_etag, entry.etag)
+            http::strong_eq(resp_etag, stored_etag)
         };
         guard etag_ok else { return false; }
     }
@@ -810,6 +818,8 @@ fn freshen_304_entry_common(
         entry.is_valid = false;
         entry.security_zeroed = true;
         out_detach = true;
+        // Keep the invalidation committed even if entry_to_response fails below (e.g. 128 headers).
+        committed = true;
     }
     populate_entry_validators(entry);
     guard entry_to_response(entry, ts.response_sec, out_resp) else { return false; }

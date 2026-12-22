@@ -232,6 +232,55 @@ fn map_bound_stage_verdict(
     };
 }
 
+// Defense(dpop-uniq-and-htu): Rejects duplicate DPoP headers (RFC 9449 Section 4.3) and
+// reconstructs absolute http(s)://host+path htu from origin-form req.url.
+fn evaluate_server_dpop_auth(
+    cfg:     server::ServerPipelineConfig&,
+    req:     const http::Request&,
+    now_sec: i64,
+) -> bool {
+    var dpop_count: i64 = 0;
+    var dpop_idx:   i64 = -1;
+    for &e, ei in req.headers.entries {
+        if http::entry_name(req.headers, e).eq_ascii_fold("dpop") {
+            dpop_count += 1;
+            dpop_idx = ei;
+        }
+    }
+    guard dpop_count == 1 && dpop_idx >= 0 && dpop_idx < req.headers.entries.len else {
+        return false;
+    }
+    let dpop_jwt = http::entry_value(req.headers, req.headers.entries[dpop_idx]);
+    guard dpop_jwt.len > 0 else { return false; }
+    var target_uri: u8[..2048] = [];
+    let raw_htu = req.url[..];
+    var use_target = false;
+    if raw_htu.len > 0 && raw_htu[0] == '/' {
+        let host_hdr = http::header(req, "host").trim_lws();
+        let auth_pseudo = http::header(req, ":authority").trim_lws();
+        let eff_host = if auth_pseudo.len > 0 { auth_pseudo } else { host_hdr };
+        let scheme = if req.is_https || cfg.tls_enabled { "https://" } else { "http://" };
+        let q_pos = raw_htu.index_of_byte('?');
+        let f_pos = raw_htu.index_of_byte('#');
+        var p_end = raw_htu.len;
+        if q_pos >= 0 && q_pos < p_end { p_end = q_pos; }
+        if f_pos >= 0 && f_pos < p_end { p_end = f_pos; }
+        guard eff_host.len > 0 && target_uri.try_append(scheme) &&
+            target_uri.try_append(eff_host) && target_uri.try_append(raw_htu[..p_end]) else {
+            return false;
+        }
+        use_target = true;
+    }
+    let auth_hdr = http::header(req, rfc::HEADER_AUTHORIZATION).trim_lws();
+    let dpop_tok_rest, is_dpop_auth = auth_hdr.strip_prefix_fold("dpop ");
+    let access_tok = if is_dpop_auth { dpop_tok_rest.trim_lws() } else { "" };
+    let htu = if use_target { target_uri[..] } else { raw_htu };
+    return auth::verify_dpop_proof_with_replay_cache(
+        cfg.dpop_replay_cache, dpop_jwt, cfg.dpop_public_key[..],
+        req.method[..], htu, now_sec, access_tok,
+    );
+}
+
 fn evaluate_server_integrity_and_crypto(
     cfg:    server::ServerPipelineConfig&,
     req:    const http::Request&,
@@ -255,65 +304,9 @@ fn evaluate_server_integrity_and_crypto(
         return false;
     }
     let now_sec = resolve_auth_wall_sec(now_ns);
-    if cfg.dpop_public_key.len > 0 {
-        // Defense(dpop-uniq-and-htu): Rejects duplicate DPoP headers (RFC 9449 Section 4.3) and
-        // reconstructs absolute http(s)://host+path htu from origin-form req.url.
-        var dpop_count: i64 = 0;
-        var dpop_idx:   i64 = -1;
-        for &e, ei in req.headers.entries {
-            if http::entry_name(req.headers, e).eq_ascii_fold("dpop") {
-                dpop_count += 1;
-                dpop_idx = ei;
-            }
-        }
-        guard dpop_count == 1 && dpop_idx >= 0 && dpop_idx < req.headers.entries.len else {
-            res.status_code = rfc::STATUS_UNAUTHORIZED;
-            return false;
-        }
-        let dpop_jwt = http::entry_value(req.headers, req.headers.entries[dpop_idx]);
-        guard dpop_jwt.len > 0 else {
-            res.status_code = rfc::STATUS_UNAUTHORIZED;
-            return false;
-        }
-        var target_uri: u8[..2048] = [];
-        let raw_htu = req.url[..];
-        var use_target = false;
-        if raw_htu.len > 0 && raw_htu[0] == '/' {
-            let host_hdr = http::header(req, "host").trim_lws();
-            let auth_pseudo = http::header(req, ":authority").trim_lws();
-            let eff_host = if auth_pseudo.len > 0 { auth_pseudo } else { host_hdr };
-            let scheme = if req.is_https || cfg.tls_enabled { "https://" } else { "http://" };
-            let q_pos = raw_htu.index_of_byte('?');
-            let f_pos = raw_htu.index_of_byte('#');
-            var p_end = raw_htu.len;
-            if q_pos >= 0 && q_pos < p_end { p_end = q_pos; }
-            if f_pos >= 0 && f_pos < p_end { p_end = f_pos; }
-            if eff_host.len > 0 && target_uri.try_append(scheme) &&
-                target_uri.try_append(eff_host) && target_uri.try_append(raw_htu[..p_end]) {
-                use_target = true;
-            } else {
-                res.status_code = rfc::STATUS_UNAUTHORIZED;
-                return false;
-            }
-        }
-        let auth_hdr = http::header(req, rfc::HEADER_AUTHORIZATION).trim_lws();
-        let dpop_tok_rest, is_dpop_auth = auth_hdr.strip_prefix_fold("dpop ");
-        let access_tok = if is_dpop_auth { dpop_tok_rest.trim_lws() } else { "" };
-        let ok_dpop = if use_target {
-            auth::verify_dpop_proof_with_replay_cache(
-                cfg.dpop_replay_cache, dpop_jwt, cfg.dpop_public_key[..],
-                req.method[..], target_uri[..], now_sec, access_tok,
-            )
-        } else {
-            auth::verify_dpop_proof_with_replay_cache(
-                cfg.dpop_replay_cache, dpop_jwt, cfg.dpop_public_key[..],
-                req.method[..], raw_htu, now_sec, access_tok,
-            )
-        };
-        if !ok_dpop {
-            res.status_code = rfc::STATUS_UNAUTHORIZED;
-            return false;
-        }
+    if cfg.dpop_public_key.len > 0 && !evaluate_server_dpop_auth(cfg, req, now_sec) {
+        res.status_code = rfc::STATUS_UNAUTHORIZED;
+        return false;
     }
     if cfg.sig_public_key.len > 0 {
         if !http::verify_request_ed25519(req, cfg.sig_key_id[..], cfg.sig_public_key[..], now_sec) {

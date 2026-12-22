@@ -393,6 +393,9 @@ fn freshen_cached_entry_304(
     guard http_internal::freshen_304_entry_common(
         entry, cache.options, resp, ts, req_headers, hint_url, method, should_detach, out_resp,
     ) else {
+        if should_detach {
+            http_internal::lru_detach(cache, revalidate_entry_idx as i32);
+        }
         dec.kind = ResponseDecisionKind.PassThrough;
         dec.entry_idx = -1;
         dec.response = copy(resp);

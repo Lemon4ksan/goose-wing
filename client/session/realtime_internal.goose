@@ -633,6 +633,28 @@ fn open_h3_extended_connect_stream(
     }
 }
 
+// Defense(ws-proxy-hdr-strip): Strips Proxy-Authorization, Proxy-Connection, and non-Upgrade hop-by-hop
+// headers while keeping Connection: Upgrade and Upgrade: websocket for RFC 6455 handshake.
+fn strip_ws_proxy_headers(headers: http::HeaderMap&) {
+    var orig_headers = copy(headers);
+    defer core::secure_zeroize_slice(orig_headers.raw_buf[..]);
+    var write_entry_i: i64        = 0;
+    var new_raw:       u8[..8192] = [];
+    defer core::secure_zeroize_slice(new_raw[..]);
+    for read_i in orig_headers.entries.len {
+        guard read_i < orig_headers.entries.len else { break; }
+        let h_name = http::entry_name(orig_headers, orig_headers.entries[read_i]);
+        let keep_ws = h_name.eq_ascii_fold("connection") || h_name.eq_ascii_fold("upgrade");
+        let drop_proxy = h_name.eq_ascii_fold("proxy-authorization") ||
+            h_name.eq_ascii_fold("proxy-connection") ||
+            (!keep_ws && net::is_tunnel_hop_by_hop_header(orig_headers, h_name));
+        if !drop_proxy {
+            http::compact_kept_entry_into(headers, read_i, write_entry_i, new_raw);
+        }
+    }
+    http::finish_compaction(headers, write_entry_i, new_raw);
+}
+
 fn ws_perform_handshake_h1_live(
     session:    client::Session&,
     req:        http::Request&,
@@ -665,27 +687,7 @@ fn ws_perform_handshake_h1_live(
     var req_wire: u8[..8192] = [];
     var wire_req = copy(req);
     defer core::secure_zeroize_slice(wire_req.headers.raw_buf[..]);
-    if !proxy_chain.is_direct {
-        // Defense(ws-proxy-hdr-strip): Strips Proxy-Authorization, Proxy-Connection, and non-Upgrade hop-by-hop
-        // headers while keeping Connection: Upgrade and Upgrade: websocket for RFC 6455 handshake.
-        var orig_headers = copy(wire_req.headers);
-        defer core::secure_zeroize_slice(orig_headers.raw_buf[..]);
-        var write_entry_i: i64        = 0;
-        var new_raw:       u8[..8192] = [];
-        defer core::secure_zeroize_slice(new_raw[..]);
-        for read_i in orig_headers.entries.len {
-            guard read_i < orig_headers.entries.len else { break; }
-            let h_name = http::entry_name(orig_headers, orig_headers.entries[read_i]);
-            let keep_ws = h_name.eq_ascii_fold("connection") || h_name.eq_ascii_fold("upgrade");
-            let drop_proxy = h_name.eq_ascii_fold("proxy-authorization") ||
-                h_name.eq_ascii_fold("proxy-connection") ||
-                (!keep_ws && net::is_tunnel_hop_by_hop_header(orig_headers, h_name));
-            if !drop_proxy {
-                http::compact_kept_entry_into(wire_req.headers, read_i, write_entry_i, new_raw);
-            }
-        }
-        http::finish_compaction(wire_req.headers, write_entry_i, new_raw);
-    }
+    if !proxy_chain.is_direct { strip_ws_proxy_headers(wire_req.headers); }
     guard wing::serialize_h1_request(wire_req, p_url, req_wire) else {
         let err = http::make_error(
             rfc::STATUS_BAD_REQUEST, "websocket_handshake", "request headers exceed capacity",

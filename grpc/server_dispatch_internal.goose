@@ -678,8 +678,11 @@ fn peek_mux_rx_bytes(
     guard need > 0 else { return true; }
     let slot .= mux.slots[slot_idx];
     if slot.rx_head_slab < 0 {
-        guard start <= slot.rx_body.len && need <= slot.rx_body.len - start else { return false; }
-        dst.copy_from(slot.rx_body[start..(start + need)]);
+        let end = core::add_sat_i64(start, need);
+        guard start >= 0 && need <= slot.rx_body.len - start && end >= start && end <= slot.rx_body.len else {
+            return false;
+        }
+        dst.copy_from(slot.rx_body[start..end]);
         return true;
     }
     var skip = start;
@@ -698,7 +701,10 @@ fn peek_mux_rx_bytes(
             let rs = off + skip;
             let re = rs + take;
             let we = written + take;
-            guard rs >= 0 && re >= rs && re <= s.data.len && we <= dst.len else { return false; }
+            guard written >= 0 && we >= written && we <= dst.len &&
+                rs >= 0 && re >= rs && re <= s.data.len else {
+                return false;
+            }
             dst[written..we].copy_from(s.data[rs..re]);
             written = we;
             skip = 0;
@@ -720,8 +726,11 @@ fn append_mux_rx_range(
     guard length > 0 else { return true; }
     let slot .= mux.slots[slot_idx];
     if slot.rx_head_slab < 0 {
-        guard start <= slot.rx_body.len && length <= slot.rx_body.len - start else { return false; }
-        out_buf.append(slot.rx_body[start..(start + length)]);
+        let end = core::add_sat_i64(start, length);
+        guard start >= 0 && length <= slot.rx_body.len - start && end >= start && end <= slot.rx_body.len else {
+            return false;
+        }
+        out_buf.append(slot.rx_body[start..end]);
         return true;
     }
     var skip = start;

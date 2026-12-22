@@ -1542,6 +1542,28 @@ fn h3_encode_and_send_edge_response(
     return ok_w;
 }
 
+fn h3_copy_edge_non_pseudo_headers(
+    headers:   const http::HeaderMap&,
+    authority: const u8[:],
+    req:       http::Request&,
+) -> bool {
+    for &e in headers.entries {
+        let k = http::entry_name(headers, e);
+        if k.len > 0 && k[0] == ':' { continue; }
+        let v = http::entry_value(headers, e);
+        // Defense(h3-host-authority-match): Rejects mismatched :authority and host and suppresses
+        // duplicate host (RFC 9114 Section 4.3.1).
+        if authority.len > 0 && k.eq_ascii_fold("host") {
+            guard v.eq_ascii_fold(authority) else { return false; }
+            continue;
+        }
+        let _ = http::append_header(req.headers, k, v);
+        let known_id = http::identify_known_header(k);
+        req.presence_mask |= http::header_id_to_bit(known_id);
+    }
+    return true;
+}
+
 // Defense(h3-sni-coalescing): Rejects requests whose :authority or Host conflicts
 // with tls_sni (or resolves to a configured vhost when tls_sni is empty) with 421
 // Misdirected Request (RFC 9110, RFC 9114), blocking cross-vhost coalescing.
@@ -1575,25 +1597,7 @@ fn h3_dispatch_edge_pipeline(
         let _ = http::append_header(req.headers, "host", authority);
         req.presence_mask |= http::HDR_PRESENCE_HOST;
     }
-    var host_conflict = false;
-    for &e in headers.entries {
-        let k = http::entry_name(headers, e);
-        if k.len > 0 && k[0] == ':' { continue; }
-        let v = http::entry_value(headers, e);
-        // Defense(h3-host-authority-match): Rejects mismatched :authority and host and suppresses
-        // duplicate host (RFC 9114 Section 4.3.1).
-        if authority.len > 0 && k.eq_ascii_fold("host") {
-            if !v.eq_ascii_fold(authority) {
-                host_conflict = true;
-                break;
-            }
-            continue;
-        }
-        let _ = http::append_header(req.headers, k, v);
-        let known_id = http::identify_known_header(k);
-        req.presence_mask |= http::header_id_to_bit(known_id);
-    }
-    if host_conflict {
+    if !h3_copy_edge_non_pseudo_headers(headers, authority, req) {
         let bad_res = http::Response { status_code: rfc::STATUS_BAD_REQUEST, .. };
         return h3_encode_and_send_edge_response(
             qep, state, conn_id, stream_id, h3_sess, bad_res, resp_wire, qpack_tx, served,
@@ -1649,6 +1653,35 @@ fn h3_find_active_stream_slot(state: const H3EdgeServerState&, conn_id: u64, str
         }
     }
     return -1;
+}
+
+fn h3_dispatch_completed_edge_stream(
+    server:       server::HttpServer&,
+    qep:          quic::QuicServerEndpoint&,
+    state:        H3EdgeServerState&,
+    conn_idx:     i64,
+    conn_id:      u64,
+    s_idx:        i64,
+    now_ns:       u64,
+    req_body_tmp: u8[>..]&,
+    served:       i64&,
+) {
+    guard conn_idx >= 0 && conn_idx < state.conns.len &&
+        s_idx >= 0 && s_idx < state.streams.len else {
+        return;
+    }
+    let conn_ent .= state.conns[conn_idx];
+    let st .= state.streams[s_idx];
+    req_body_tmp.clear();
+    let body_slice = pooled_buf_slice(state.body_buf[..], st.body_off, st.body_len);
+    if body_slice.len > 0 { req_body_tmp.append(body_slice); }
+    let _ = h3_dispatch_edge_pipeline(
+        server, qep, state, conn_id, st.stream_id, conn_ent.h3_sess,
+        conn_ent.tls_sni[..], conn_ent.peer_ip[..],
+        st.req_method[..], st.req_path[..], st.req_authority[..], st.req_headers,
+        req_body_tmp[..], now_ns, state.resp_wire, state.qpack_tx, served,
+    );
+    h3_release_stream_slot(state, s_idx);
 }
 
 fn h3_poll_conn_edge_events(
@@ -1707,19 +1740,9 @@ fn h3_poll_conn_edge_events(
              ((hev.kind == http3::H3EdgeEventKind.RequestHead ||
                hev.kind == http3::H3EdgeEventKind.RequestData) && hev.end_stream));
         if done_req {
-            guard conn_idx >= 0 && conn_idx < state.conns.len else { break; }
-            let conn_ent .= state.conns[conn_idx];
-            let st .= state.streams[s_idx];
-            req_body_tmp.clear();
-            let body_slice = pooled_buf_slice(state.body_buf[..], st.body_off, st.body_len);
-            if body_slice.len > 0 { req_body_tmp.append(body_slice); }
-            let _ = h3_dispatch_edge_pipeline(
-                server, qep, state, conn_id, st.stream_id, conn_ent.h3_sess,
-                conn_ent.tls_sni[..], conn_ent.peer_ip[..],
-                st.req_method[..], st.req_path[..], st.req_authority[..], st.req_headers,
-                req_body_tmp[..], now_ns, state.resp_wire, state.qpack_tx, served,
+            h3_dispatch_completed_edge_stream(
+                server, qep, state, conn_idx, conn_id, s_idx, now_ns, req_body_tmp, served,
             );
-            h3_release_stream_slot(state, s_idx);
         } else if hev.kind == http3::H3EdgeEventKind.StreamReset {
             h3_release_stream_slot(state, s_idx);
         }

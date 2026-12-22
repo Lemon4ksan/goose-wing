@@ -731,7 +731,7 @@ fn step_stream_headers(p: MultipartStreamParser&, out_part: MultipartPart&) -> M
     }
     let raw_hdrs = p.buf[skip..hdr_end];
     if raw_hdrs.len > 0 {
-        guard is_ok(parse_headers(raw_hdrs, part_headers)) else {
+        guard is_ok(parse_headers(raw_hdrs, part_headers, false, H1ResponseParseMode.AllowBareLf)) else {
             return stream_fail(p, MultipartError.InvalidPartHeaders);
         }
     }

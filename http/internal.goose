@@ -311,7 +311,9 @@ fn parse_multipart_part(
 
     var part_headers = http::HeaderMap { .. };
     if raw_part_headers.len > 0 {
-        let h_err = http::parse_headers(raw_part_headers, part_headers);
+        let h_err = http::parse_headers(
+            raw_part_headers, part_headers, false, http::H1ResponseParseMode.AllowBareLf,
+        );
         guard http::is_ok(h_err) else {
             return http::MultipartError.InvalidPartHeaders;
         }

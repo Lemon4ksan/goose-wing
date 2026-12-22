@@ -650,17 +650,13 @@ fn wing_dto::bind_ingest_non_body_field<T>(
     } else {
         true
     };
-    var raw_val: const u8[:] = "";
-    var found = false;
-    if comb_ok && has_cookie {
-        raw_val, found = http_internal::find_raw_cookie_value(cookie_buf[..], name);
-    }
     let ok_c = if !comb_ok {
         false
-    } else if !found {
+    } else if !has_cookie {
         http::reset_field_val(dst.val)
     } else {
-        http::bind_present_field_val(dst.val, raw_val)
+        let raw_val, found = http_internal::find_raw_cookie_value(cookie_buf[..], name);
+        if !found { http::reset_field_val(dst.val) } else { http::bind_present_field_val(dst.val, raw_val) }
     };
     let loc = http::ValidationLocation.Cookie;
     return http::check_field(vp, ok_c, loc, name, "invalid_cookie", "missing or invalid cookie");

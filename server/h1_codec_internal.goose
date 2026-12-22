@@ -961,6 +961,29 @@ fn inspect_h1_wire_header_limit(wire: const u8[:], max_header_bytes: i64) -> ser
     return server::H1WireParseStatus.Ok;
 }
 
+// Defense(h1-chunked-cumul-limit): Sums partial/complete chunk sizes against eff_body on
+// UnexpectedEof so multi-chunk floods return ContentTooLarge before buffering up to 10 MiB;
+// rejects ChunkSizeOverflow as BadRequest per RFC 9112 Section 7.1.
+fn classify_partial_chunked_status(body_wire: const u8[:], eff_body: i64) -> server::H1WireParseStatus {
+    var cur:           i64 = 0;
+    var running_total: u64 = 0;
+    let max_body = max(eff_body, 0) as u64;
+    while cur >= 0 && cur < body_wire.len {
+        let csz, sz_err = http::read_chunk_size_line(body_wire, cur);
+        if sz_err == http::ChunkedDecodeError.ChunkSizeOverflow {
+            return server::H1WireParseStatus.BadRequest;
+        }
+        guard sz_err == http::ChunkedDecodeError.None else { break; }
+        running_total = core::add_sat_u64(running_total, csz);
+        if running_total > max_body { return server::H1WireParseStatus.ContentTooLarge; }
+        if csz == 0 { break; }
+        let rem = body_wire.len - cur;
+        guard (csz as i64) <= rem - 2 && csz <= 0x7FFFFFFFFFFFFFFD else { break; }
+        cur += (csz as i64) + 2;
+    }
+    return server::H1WireParseStatus.Incomplete;
+}
+
 // Parses a chunked HTTP/1.1 request body while enforcing `eff_body` bytes maximum payload size.
 //
 // Example:
@@ -993,42 +1016,14 @@ fn parse_http1_wire_chunked_body_with_limit<Req>(
         clear_request_headers_state(out_req);
         return server::H1WireParseStatus.ContentTooLarge, 0;
     }
-    if dec_err == http::ChunkedDecodeError.ChunkSizeOverflow {
-        out_req.body.clear();
-        out_req.trailers.clear();
-        clear_request_headers_state(out_req);
-        return server::H1WireParseStatus.ContentTooLarge, 0;
-    }
     if dec_err == http::ChunkedDecodeError.UnexpectedEof || dec_err == http::ChunkedDecodeError.EmptyInput {
-        // Defense(h1-chunked-cumul-limit): Sums partial/complete chunk sizes against eff_body on
-        // UnexpectedEof so multi-chunk floods return ContentTooLarge before buffering up to 10 MiB.
-        var cur:           i64 = 0;
-        var running_total: u64 = 0;
-        let max_body = max(eff_body, 0) as u64;
-        while cur >= 0 && cur < body_wire.len {
-            let csz, sz_err = http::read_chunk_size_line(body_wire, cur);
-            if sz_err == http::ChunkedDecodeError.ChunkSizeOverflow {
-                out_req.body.clear();
-                out_req.trailers.clear();
-                clear_request_headers_state(out_req);
-                return server::H1WireParseStatus.ContentTooLarge, 0;
-            }
-            guard sz_err == http::ChunkedDecodeError.None else { break; }
-            running_total = core::add_sat_u64(running_total, csz);
-            if running_total > max_body {
-                out_req.body.clear();
-                out_req.trailers.clear();
-                clear_request_headers_state(out_req);
-                return server::H1WireParseStatus.ContentTooLarge, 0;
-            }
-            if csz == 0 { break; }
-            let rem = body_wire.len - cur;
-            guard (csz as i64) <= rem - 2 && csz <= 0x7FFFFFFFFFFFFFFD else { break; }
-            cur += (csz as i64) + 2;
-        }
         out_req.body.clear();
         out_req.trailers.clear();
-        return server::H1WireParseStatus.Incomplete, 0;
+        let st = classify_partial_chunked_status(body_wire, eff_body);
+        if st != server::H1WireParseStatus.Incomplete {
+            clear_request_headers_state(out_req);
+        }
+        return st, 0;
     }
     guard dec_err == http::ChunkedDecodeError.None else {
         out_req.body.clear();
