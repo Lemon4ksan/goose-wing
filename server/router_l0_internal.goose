@@ -102,7 +102,7 @@ fn register_l0_route(
     ingress_mask: u64 = wire::STAGE_SRV_IN_DEFAULT_MASK,
     egress_mask:  u64 = wire::STAGE_SRV_OUT_DEFAULT_MASK,
 ) -> bool {
-    guard path.len <= 16 && (table.count as i64) < 16 else { return false; }
+    guard handler_id >= 0 && path.len <= 16 && (table.count as i64) < 16 else { return false; }
     guard is_pure_static_path(path) else { return false; }
 
     let existing = match_l0(path, method_id, table);
@@ -134,6 +134,11 @@ inline fn build_custom_method_route_key<B>(
     guard method.len < out_key.cap && canon_path.len <= out_key.cap - 1 - method.len else {
         return false;
     }
+    // Defense(router-custom-method-lit): Blocks radix wildcard chars ('*', '{', '}', ':') in
+    // custom HTTP method tokens so '*' or 'M*SEARCH' cannot match unrelated methods.
+    for b in method {
+        guard b != '*' && b != '{' && b != '}' && b != ':' else { return false; }
+    }
     out_key.clear();
     return out_key.try_push('/') && out_key.try_append(method) && out_key.try_append(canon_path);
 }
@@ -149,6 +154,8 @@ fn add_route_masks(
     ingress_mask: u64,
     egress_mask:  u64,
 ) -> bool {
+    // Defense(router-nonneg-handler): Rejects negative handler IDs across L0 and radix routes.
+    guard handler_id >= 0 else { return false; }
     var canon_path: u8[..512] = [];
     guard server::canonicalize_route_path(path, canon_path) else { return false; }
     let tree_i = find_router_method_tree_index(router, method) as i64;
@@ -355,7 +362,7 @@ inline fn try_match_l0_slot<B>(
 ) -> server::RouteMatchResult {
     guard path.len <= 16 && table.count > 0 else { return server::RouteMatchResult.NotFound; }
     let s = match_l0(path, method_id, table) as i64;
-    guard s >= 0 && s < 16 else { return server::RouteMatchResult.NotFound; }
+    guard s >= 0 && s < 16 && table.handler_id[s] >= 0 else { return server::RouteMatchResult.NotFound; }
 
     params.clear();
     guard out_canon_path.try_set(path) else { return server::RouteMatchResult.NotFound; }

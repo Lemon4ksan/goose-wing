@@ -172,6 +172,8 @@ const HOST_REGNAME_CLASS: u8[256] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
+// Defense(host-port-bounds): Enforces port 1..65535 and ASCII reg-name/bracket rules; removing
+// accepts :0, obs-text >= 0x80, and delimiter smuggling (RFC 3986 Section 3.2.2).
 checkfree inline fn validate_optional_host_port(port_slice: const u8[:]) -> bool {
     if port_slice.len == 0 {
         return true;
@@ -533,6 +535,8 @@ fn parse_http1_request_preamble<Req>(
 // Example:
 //   wire = "POST /api HTTP/1.1\r\nHost: loc\r\n\r\n..."
 //   returns: ok = true, body_start_idx = 33
+// Defense(h1-te-cl-limits): Validates Transfer-Encoding to reject HTTP/1.0 TE and
+// non-chunked-final TE; removing hangs TE:gzip or permits smuggling (RFC 9112 Section 6.1).
 fn parse_http1_request_headers_fixed<Req>(
     wire:             const u8[:],
     out_req:          Req&,
@@ -904,6 +908,8 @@ fn validate_span_host_header_memoized(
 // Example:
 //   active_wire = "GET / HTTP/1.1\r\nHost: a\r\n\r\n", hdr_scan_cursor = 14
 //   returns: 23, hdr_scan_cursor = 0
+// Defense(h1-incr-crlfcrlf): Resumes CRLFCRLF scans from max(hdr_scan_cursor - 3, 0) instead of
+// rescanning from offset 0 on fragmented reads.
 fn scan_crlfcrlf_incremental(active_wire: const u8[:], hdr_scan_cursor: i64&) -> i64 {
     let cur_val = hdr_scan_cursor;
     let clamped_cursor = min(max(cur_val, 0), active_wire.len);
@@ -987,15 +993,41 @@ fn parse_http1_wire_chunked_body_with_limit<Req>(
         clear_request_headers_state(out_req);
         return server::H1WireParseStatus.ContentTooLarge, 0;
     }
-    if dec_err == http::ChunkedDecodeError.UnexpectedEof || dec_err == http::ChunkedDecodeError.EmptyInput {
-        var cur: i64 = 0;
-        let csz, sz_err = http::read_chunk_size_line(body_wire, cur);
+    if dec_err == http::ChunkedDecodeError.ChunkSizeOverflow {
         out_req.body.clear();
         out_req.trailers.clear();
-        if sz_err == http::ChunkedDecodeError.None && csz > (eff_body as u64) {
-            clear_request_headers_state(out_req);
-            return server::H1WireParseStatus.ContentTooLarge, 0;
+        clear_request_headers_state(out_req);
+        return server::H1WireParseStatus.ContentTooLarge, 0;
+    }
+    if dec_err == http::ChunkedDecodeError.UnexpectedEof || dec_err == http::ChunkedDecodeError.EmptyInput {
+        // Defense(h1-chunked-cumul-limit): Sums partial/complete chunk sizes against eff_body on
+        // UnexpectedEof so multi-chunk floods return ContentTooLarge before buffering up to 10 MiB.
+        var cur:           i64 = 0;
+        var running_total: u64 = 0;
+        let max_body = max(eff_body, 0) as u64;
+        while cur >= 0 && cur < body_wire.len {
+            let csz, sz_err = http::read_chunk_size_line(body_wire, cur);
+            if sz_err == http::ChunkedDecodeError.ChunkSizeOverflow {
+                out_req.body.clear();
+                out_req.trailers.clear();
+                clear_request_headers_state(out_req);
+                return server::H1WireParseStatus.ContentTooLarge, 0;
+            }
+            guard sz_err == http::ChunkedDecodeError.None else { break; }
+            running_total = core::add_sat_u64(running_total, csz);
+            if running_total > max_body {
+                out_req.body.clear();
+                out_req.trailers.clear();
+                clear_request_headers_state(out_req);
+                return server::H1WireParseStatus.ContentTooLarge, 0;
+            }
+            if csz == 0 { break; }
+            let rem = body_wire.len - cur;
+            guard (csz as i64) <= rem - 2 && csz <= 0x7FFFFFFFFFFFFFFD else { break; }
+            cur += (csz as i64) + 2;
         }
+        out_req.body.clear();
+        out_req.trailers.clear();
         return server::H1WireParseStatus.Incomplete, 0;
     }
     guard dec_err == http::ChunkedDecodeError.None else {

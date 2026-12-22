@@ -79,18 +79,18 @@ Do not edit manually.
   close_after_tx defers teardown while tx_len > 0, pending_h1_sync is true, or
   parked_count > 0. req_seq distinguishes recycled connection slots when
   matching delayed WakeToken deliveries.
-- [server/reactor_async_internal.goose:613](../../server/reactor_async_internal.goose#L613) (`mark_async_conn_close_after_tx`):
+- [server/reactor_async_internal.goose:616](../../server/reactor_async_internal.goose#L616) (`mark_async_conn_close_after_tx`):
   Sets close_after_tx and calls close_async_http_conn immediately only when
   tx_len == 0 && !pending_h1_sync && parked_count == 0, letting queued replies
   and parked handlers finish cleanly.
-- [server/reactor_async_internal.goose:1400](../../server/reactor_async_internal.goose#L1400) (`handle_http_eof_event`):
+- [server/reactor_async_internal.goose:1440](../../server/reactor_async_internal.goose#L1440) (`handle_http_eof_event`):
   Sets close_after_tx on EOF while pending_h1_sync || tx_len > 0 || parked_count
   > 0, closing immediately only when no response bytes or parked async work
   remain.
 
 ## async-conn-teardown
 
-- [server/reactor_async_internal.goose:253](../../server/reactor_async_internal.goose#L253) (`close_async_http_conn`):
+- [server/reactor_async_internal.goose:254](../../server/reactor_async_internal.goose#L254) (`close_async_http_conn`):
   Clears link_to_conn[lslot] only if it still points to conn_idx, frees RX/TX
   pooled slices, resets the conn slot, reclaims matching parked slots, releases
   H2/WS sessions, pushes conn_idx to free_conns, and calls core::host_close last
@@ -122,6 +122,12 @@ Do not edit manually.
   Caps buffered Brotli source bytes so level-0 output fits the 16 MiB reader
   cap; removing this lets writes succeed and fail only on `FlushMode.Finish`.
 
+## cache-stale-nonneg
+
+- [http/cache/internal.goose:819](../../http/cache/internal.goose#L819) (`evaluate_stale_allowance`):
+  Requires current_age >= lifetime before checking max-stale,
+  stale-while-revalidate, or stale-if-error so fresh entries stay bound.
+
 ## closing-cancel-ops
 
 - [net/io_host_internal.goose:603](../../net/io_host_internal.goose#L603) (`cancel_closing_uring_ops`):
@@ -129,6 +135,18 @@ Do not edit manually.
   POLL_W (guarded by poll_w_canceling); RECV is canceled via
   sync_uring_slot_interest(..., 0) so quarantined Closing slots drain and
   finalize.
+
+## csrf-exempt-boundary
+
+- [security/fetch_policy_internal.goose:189](../../security/fetch_policy_internal.goose#L189) (`is_path_exempt`):
+  Matches exempt path prefixes only at '/' segment boundaries so subpaths match
+  while sibling prefixes like /api-evil do not.
+
+## csrf-trusted-first
+
+- [security/fetch_policy_internal.goose:263](../../security/fetch_policy_internal.goose#L263) (`evaluate_crosssite_fetch`):
+  Checks trusted_origins before method and destination checks so allowed
+  cross-site requests from trusted origins are not rejected.
 
 ## deflate-fast-table
 
@@ -143,60 +161,103 @@ Do not edit manually.
   Save block boundary only when byte-aligned so truncated input rolls back just
   the partial block while hard errors revert to `out_start_pos`.
 
+## dict-decompress-preserve-out
+
+- [http/compression_dict.goose:499](../../http/compression_dict.goose#L499) (`decompress_dcz_payload`):
+  Stages decompression in a temp buffer when out_buf is non-empty so corrupted
+  DCZ/DCB input never clears caller-owned data.
+
 ## expect-100-dedup
 
-- [server/reactor_async_internal.goose:1012](../../server/reactor_async_internal.goose#L1012) (`maybe_send_async_prebody_100`):
+- [server/reactor_async_internal.goose:1049](../../server/reactor_async_internal.goose#L1049) (`maybe_send_async_prebody_100`):
   Sends HTTP/1.1 100 Continue at most once per request via sent_100_continue,
   skips emission if the full request is already buffered, and returns 417
   Expectation Failed when inspect_h1_expect_100_prebody rejects headers.
 
+## gcra-shard-alloc-order
+
+- [security/rate_limit_internal.goose:244](../../security/rate_limit_internal.goose#L244) (`allocate_shard_slot`):
+  Reuses inactive slots and grows to capacity before evicting expired active
+  entries so idle clients are not prematurely displaced.
+
 ## grpc-deadline-pre-dispatch
 
-- [grpc/server_dispatch_internal.goose:2023](../../grpc/server_dispatch_internal.goose#L2023) (`step_ready_mux_streams_fn`):
+- [grpc/server_dispatch_internal.goose:2140](../../grpc/server_dispatch_internal.goose#L2140) (`step_ready_mux_streams_fn`):
   Checks slot.ctx.is_deadline_exceeded(now_ns) before invoking any bidi,
   built-in, or unary handler (mirrored in step_ready_mux_streams_stage).
 
 ## grpc-h2-pseudo-rules
 
-- [grpc/server_dispatch_internal.goose:1411](../../grpc/server_dispatch_internal.goose#L1411) (`finish_mux_header_block`):
+- [grpc/server_dispatch_internal.goose:1518](../../grpc/server_dispatch_internal.goose#L1518) (`finish_mux_header_block`):
   Trailing blocks forbid :method and :path. Initial blocks require :method,
   :scheme (http or https), and :path, and forbid :status and :protocol; any
   violation sends GOAWAY(PROTOCOL_ERROR).
 
+## grpc-lpm-transactional
+
+- [grpc/framing.goose:27](../../grpc/framing.goose#L27) (`try_encode_lpm`):
+  Validates LPM/frame bounds and out.try_set before mutating flags or cursors,
+  and includes the 5-byte LPM header in StreamParser::feed limits.
+
 ## grpc-lpm-truncation
 
-- [grpc/server_dispatch_internal.goose:1797](../../grpc/server_dispatch_internal.goose#L1797) (`finalize_mux_bidi_turn`):
+- [grpc/server_dispatch_internal.goose:1914](../../grpc/server_dispatch_internal.goose#L1914) (`finalize_mux_bidi_turn`):
   When END_STREAM arrives with no complete LPM message and unread bytes remain
   (mux_slot_rx_len > 0), ends the stream with InvalidArgument instead of
   dropping the trailing fragment.
 
+## grpc-status-parse
+
+- [grpc/client.goose:284](../../grpc/client.goose#L284) (`parse_status_code`):
+  Returns 2 (Unknown) on empty or non-numeric grpc-status strings so malformed
+  error statuses cannot masquerade as 0 (Ok).
+
+## grpc-timeout-bounds
+
+- [grpc/status.goose:91](../../grpc/status.goose#L91) (`encode_timeout`):
+  Coarsens non-round timeouts above 99999999 ms to S/M/H so encoded values never
+  exceed 8 digits; compute_safe_deadline maps 0 ms to non-zero expired.
+
+## grpc-web-text-chunks
+
+- [grpc/framing.goose:392](../../grpc/framing.goose#L392) (`decode_web_text`):
+  Splits Base64 decoding on 4-byte quantum boundaries carrying '=' padding so
+  concatenated gRPC-Web-Text frames decode strictly.
+
 ## gzip-trailer
 
-- [core/compress/stream.goose:580](../../core/compress/stream.goose#L580):
+- [core/compress/stream.goose:584](../../core/compress/stream.goose#L584):
   Compares ISIZE against bytes emitted since `member_start_out` mod 2^32 so
   concatenated multi-member Gzip streams do not fail on prior member output.
 
 ## h1-deadline-split
 
-- [server/reactor_async_internal.goose:815](../../server/reactor_async_internal.goose#L815) (`acquire_ready_async_h1_slot`):
+- [server/reactor_async_internal.goose:843](../../server/reactor_async_internal.goose#L843) (`acquire_ready_async_h1_slot`):
   Leaves header framing under header_deadline_ns until CRLFCRLF arrives (sending
   431 on oversize headers), then switches to body_deadline_ns once headers
   complete while request body bytes are still missing.
 
+## h1-head-meta-sync
+
+- [wire/h1.goose:473](../../wire/h1.goose#L473) (`decode_h1_response_head`):
+  Resets out_status/out_headers on failure and populates
+  status_code/http_major/http_minor on all success exits; removing leaves stale
+  metadata on HeaderMap.
+
 ## h1-hol-rx-pause
 
-- [server/reactor_async_internal.goose:951](../../server/reactor_async_internal.goose#L951) (`step_async_h1_request`):
+- [server/reactor_async_internal.goose:981](../../server/reactor_async_internal.goose#L981) (`step_async_h1_request`):
   Sets pending_h1_sync and pauses socket RX via host_set_rx_paused when an H1
   request parks, preserving head-of-line order until run_h1_wake_egress clears
   pending_h1_sync and resumes RX.
 
 ## h2-conn-wu-refund
 
-- [grpc/server_dispatch_internal.goose:1519](../../grpc/server_dispatch_internal.goose#L1519) (`fail_mux_data_overflow`):
+- [grpc/server_dispatch_internal.goose:1626](../../grpc/server_dispatch_internal.goose#L1626) (`fail_mux_data_overflow`):
   Adds hdr.length to mux.pending_conn_wu and flushes before failing an
   overflowed stream. Emits RST_STREAM(CANCEL) if END_STREAM has not arrived and
   the slot closed immediately, keeping the connection receive window accurate.
-- [grpc/server_dispatch_internal.goose:1542](../../grpc/server_dispatch_internal.goose#L1542) (`handle_mux_data_frame`):
+- [grpc/server_dispatch_internal.goose:1649](../../grpc/server_dispatch_internal.goose#L1649) (`handle_mux_data_frame`):
   Refunds hdr.length to mux.pending_conn_wu and flushes on every non-fatal
   dropped DATA path (H2_ERR_STREAM_CLOSED, missing slot, stream overflow) and on
   normal ingest. Stream-level pending_wu is skipped once END_STREAM is set (RFC
@@ -246,14 +307,14 @@ Do not edit manually.
 
 ## h2-preface-latch
 
-- [server/reactor_async_internal.goose:1113](../../server/reactor_async_internal.goose#L1113) (`detect_h2_preface_pending`):
+- [server/reactor_async_internal.goose:1150](../../server/reactor_async_internal.goose#L1150) (`detect_h2_preface_pending`):
   Arms header_deadline_ns during a partial 24-byte H2 client preface, promotes
   is_h2 and clears H1 deadlines on an exact match, and latches h2_init once
   CRLFCRLF confirms HTTP/1.1 traffic.
 
 ## h2-preface-strip
 
-- [grpc/server_dispatch_internal.goose:2185](../../grpc/server_dispatch_internal.goose#L2185) (`serve_h2_mux_transport_fn`):
+- [grpc/server_dispatch_internal.goose:2306](../../grpc/server_dispatch_internal.goose#L2306) (`serve_h2_mux_transport_fn`):
   Strips the 24-byte client connection preface from initial_buf before queuing
   frames and skips the 50 ms recv_slice wait whenever
   mux_has_pending_bidi_messages is true (mirrored in
@@ -294,6 +355,12 @@ Do not edit manually.
   remain (!rx_paused && !eof_received); closes only on POLL_ERROR when
   paused/EOF or POLL_HANGUP without POLL_WRITE after EOF.
 
+## header-raw-shift-offsets
+
+- [http/headers.goose:1416](../../http/headers.goose#L1416) (`shift_raw_buf_left`):
+  Shifts values_begin/values_end independently of name_begin so obs-folded
+  values relocated past from_offset stay in bounds after compaction.
+
 ## host-quarantine-flags
 
 - [net/io_host_internal.goose:595](../../net/io_host_internal.goose#L595) (`host_slot_has_inflight_ops`):
@@ -303,38 +370,52 @@ Do not edit manually.
 
 ## hpack-connect-pseudo
 
-- [http2/hpack.goose:538](../../http2/hpack.goose#L538) (`validate_header_ordering_impl`):
+- [http2/hpack.goose:541](../../http2/hpack.goose#L541) (`validate_header_ordering_impl`):
   Rejects :path and :scheme on standard CONNECT requests (!has_protocol),
   allowing them only on RFC 8441 extended CONNECT when :protocol is present.
 
 ## hpack-index-bounds
 
-- [http2/hpack.goose:174](../../http2/hpack.goose#L174) (`get_indexed_header_slices`):
+- [http2/hpack.goose:177](../../http2/hpack.goose#L177) (`get_indexed_header_slices`):
   Rejects index 0 (RFC 7541 Section 6.1), routes 1..61 to the static table, and
   bounds-checks n_off <= n_end <= arena.len and v_off <= v_end <= arena.len
   before slicing dynamic entries.
 
 ## hpack-literal-rollback
 
-- [http2/hpack.goose:614](../../http2/hpack.goose#L614) (`decode_literal_field_slices`):
+- [http2/hpack.goose:617](../../http2/hpack.goose#L617) (`decode_literal_field_slices`):
   Restores name_buf and val_buf to name_mark/val_mark on error and caps
   val_buf.len <= 65536. Static-name indices 1..61 return a static-table slice
   directly without copying into name_buf.
 
 ## hpack-mandatory-pseudo
 
-- [http2/hpack.goose:696](../../http2/hpack.goose#L696) (`validate_mandatory_pseudo_headers`):
+- [http2/hpack.goose:699](../../http2/hpack.goose#L699) (`validate_mandatory_pseudo_headers`):
   Enforces disjoint request/response pseudos, requires host:port :authority with
   no :scheme/:path for standard CONNECT, requires :scheme/:path/ :authority for
   extended CONNECT, and restricts :path == "*" to OPTIONS.
 
+## hpack-min-size-update
+
+- [server/h2_mux_frames_internal.goose:115](../../server/h2_mux_frames_internal.goose#L115) (`apply_header_table_size_setting`):
+  Records the minimum SETTINGS_HEADER_TABLE_SIZE seen before the next HEADERS so
+  emit_pending_dyn_size_updates emits min then final; removing desyncs peer
+  eviction (RFC 7541 Section 4.2).
+
 ## hpack-pool-lifetime
 
-- [http2/hpack.goose:1041](../../http2/hpack.goose#L1041) (`MAX_POOLED_HPACK_SLOTS`):
+- [http2/hpack.goose:1046](../../http2/hpack.goose#L1046) (`MAX_POOLED_HPACK_SLOTS`):
   g_hpack_slots is grow-only up to MAX_POOLED_HPACK_SLOTS (4096) so
   DynamicTable& references returned by hpack_enc_slot and hpack_dec_slot remain
   valid across pushes. client/session/h1_h2_internal.goose caps its sidecar
   tables at 64 slots.
+
+## hpack-ring-cap-evict
+
+- [http2/hpack.goose:116](../../http2/hpack.goose#L116) (`insert_header`):
+  Evicts oldest entries while dt.count >= HPACK_MAX_RING_ENTRIES (2048);
+  removing overwrites live ring slots when max_allowed_size permits > 2048
+  minimal entries.
 
 ## hpack-ring-fifo
 
@@ -354,16 +435,33 @@ Do not edit manually.
 
 ## hpack-size-update-gate
 
-- [http2/hpack.goose:735](../../http2/hpack.goose#L735) (`decode_hpack_to_map_loop`):
+- [http2/hpack.goose:738](../../http2/hpack.goose#L738) (`decode_hpack_to_map_loop`):
   decode_hpack_table_size_update permits at most 16 size updates at block start.
   Non-compression/non-calm errors latch in first_err so dt updates keep
   decoding, and pending shrunk table acks are checked before returning.
+- [wire/hpack.goose:426](../../wire/hpack.goose#L426) (`decode_hpack_to_map`):
+  Rejects pending or oversized dynamic table size updates after loop exit so
+  empty or update-only blocks cannot bypass RFC 7541 Section 4.2.
 
 ## idle-skip-parked
 
-- [server/reactor_async_internal.goose:1220](../../server/reactor_async_internal.goose#L1220) (`is_async_conn_idle_expired`):
+- [server/reactor_async_internal.goose:1257](../../server/reactor_async_internal.goose#L1257) (`is_async_conn_idle_expired`):
   Skips idle eviction while pending_h1_sync is true or parked_count > 0 so
   timeout sweeps do not close connections awaiting async wakes.
+
+## jar-timestamp-u64
+
+- [security/crypto_jar.goose:115](../../security/crypto_jar.goose#L115) (`is_cookie_timestamp_valid`):
+  Keeps wire timestamps as u64 end-to-end and guards now_sec > 0 before casting
+  to u64; rejects zero/negative clocks or non-positive max_age_sec.
+
+## jwks-skip-unusable
+
+- [auth/jwks_internal.goose:189](../../auth/jwks_internal.goose#L189) (`parse_single_jwk_element`):
+  Individual weak or unsupported keys failing finalize_jwk_key are skipped per
+  RFC 7517 Section 5 so one unusable key does not break rotation; private-key
+  fields and malformed types set has_invalid_type and fail the entire JWKS
+  parse.
 
 ## lz77-block-cap
 
@@ -392,16 +490,56 @@ Do not edit manually.
 
 ## parked-conn-identity
 
-- [server/reactor_async_internal.goose:210](../../server/reactor_async_internal.goose#L210) (`parked_matches_conn`):
+- [server/reactor_async_internal.goose:211](../../server/reactor_async_internal.goose#L211) (`parked_matches_conn`):
   Requires in_use, conn_idx, link.raw, and conn_seq to match so link/stream
   reclamation cannot release a newer connection's slots.
 
 ## parked-slot-release
 
-- [server/reactor_async_internal.goose:371](../../server/reactor_async_internal.goose#L371) (`release_parked_http_slot`):
+- [server/reactor_async_internal.goose:374](../../server/reactor_async_internal.goose#L374) (`release_parked_http_slot`):
   Decrements conn.parked_count only when the owning connection still matches
   (link.raw, req_seq), then advances parked.gen via next_non_zero_gen_u16 before
   returning slot to free_parked so stale tokens fail.
+
+## pgcra-single-cost-admit
+
+- [security/rate_limiter.goose:213](../../security/rate_limiter.goose#L213) (`check_rate_limit`):
+  Checks single-request cost_n against limit_window before scaling TAT by
+  sample_rate and enforces tat_curr on unsampled requests.
+
+## pipeline-stage-dedup
+
+- [wire/pipeline.goose:311](../../wire/pipeline.goose#L311) (`add_ingress_stage`):
+  Skips try_push when stage_id is already present; removing appends duplicate
+  stage entries and exhausts the 64-slot array.
+- [wire/pipeline.goose:323](../../wire/pipeline.goose#L323) (`add_egress_stage`):
+  Skips try_push when stage_id is already present; removing appends duplicate
+  stage entries and exhausts the 64-slot array.
+
+## privacypass-key-cap
+
+- [security/privacypass.goose:199](../../security/privacypass.goose#L199) (`parse_private_token_challenge`):
+  Sizes token-key buffers to u8[..1024] and checks can_fit on generic out so
+  2048-bit RSA SPKI keys (342 B) are not rejected or truncated.
+
+## privacypass-perpetual-evict
+
+- [security/privacypass_internal.goose:372](../../security/privacypass_internal.goose#L372) (`find_free_token_slot`):
+  Skips expires_at_sec == 0 when selecting expired or earliest-expiring slots so
+  perpetual tokens are not evicted early.
+
+## pubsub-batch-fifo
+
+- [realtime/pubsub_wt_internal.goose:736](../../realtime/pubsub_wt_internal.goose#L736) (`queue_subscriber_batch`):
+  Routes all batch indices for a subscriber fd onto its existing drainable node
+  via find_drainable_node_for_fd; removing splits queues across wildcard nodes
+  and breaks FIFO order.
+
+## pubsub-unsub-migrate
+
+- [realtime/pubsub_wt_internal.goose:374](../../realtime/pubsub_wt_internal.goose#L374) (`release_subscription_node`):
+  Calls migrate_drainable_queue_if_subscribed before clearing a node; removing
+  silently drops queued messages on partial wildcard unsubscribe.
 
 ## quic-client-dcid-vn
 
@@ -439,6 +577,12 @@ Do not edit manually.
   chunks. Clients trigger on first Handshake TX; servers on first Handshake RX
   (RFC 9001 §4.9.1).
 
+## quic-stream-evict-retire
+
+- [quic/stream.goose:413](../../quic/stream.goose#L413) (`get_or_open_stream`):
+  Appends before reusing terminal slots, tracks evicted IDs in
+  evicted_closed_ids/retired_contiguous_ord, and rolls back counters on error.
+
 ## quic-ttl-and-alert-bounds
 
 - [quic/endpoint.goose:66](../../quic/endpoint.goose#L66) (`QUIC_EP_CID_LEN`):
@@ -460,9 +604,15 @@ Do not edit manually.
   packets_rx == 0, and hdr.scid matches conn.dcid; then latches vn_processed =
   true and resets Initial TX state (RFC 9000 Section 6.2).
 
+## replay-cache
+
+- [auth/types.goose:308](../../auth/types.goose#L308) (`DPoPReplayCache`):
+  Tracks replay order solely via entries and monotonic next_seq without a
+  separate head cursor that can drift out of sync during compaction.
+
 ## rfc-9000-stream-demux
 
-- [server/reactor_accel_internal.goose:1727](../../server/reactor_accel_internal.goose#L1727) (`h3_dispatch_quic_event`):
+- [server/reactor_accel_internal.goose:1775](../../server/reactor_accel_internal.goose#L1775) (`h3_dispatch_quic_event`):
   Demuxes StreamReadable events by stream ID low bits (& 0x03): 2 routes
   client-initiated unidirectional streams to h3_edge_feed_uni_stream, 0 routes
   client-initiated bidirectional streams to h3_edge_feed_bidi_stream (RFC 9000
@@ -470,11 +620,11 @@ Do not edit manually.
 
 ## rfc-9204-qpack-order
 
-- [server/reactor_accel_internal.goose:1443](../../server/reactor_accel_internal.goose#L1443) (`h3_drain_one_qpack_stream`):
+- [server/reactor_accel_internal.goose:1449](../../server/reactor_accel_internal.goose#L1449) (`h3_drain_one_qpack_stream`):
   Peeks QPACK instructions via h3_peek_qpack_kind and consumes only bytes
   written to QUIC or queued into state.tx_streams, keeping strict in-order
   delivery on encoder/decoder unidirectional streams (RFC 9204).
-- [server/reactor_accel_internal.goose:2015](../../server/reactor_accel_internal.goose#L2015) (`h3_small_drain_one_qpack_stream`):
+- [server/reactor_accel_internal.goose:2063](../../server/reactor_accel_internal.goose#L2063) (`h3_small_drain_one_qpack_stream`):
   Mirrors peek-then-consume ordering on H3EdgeSmallState, draining queued QPACK
   bytes ahead of new direct writes.
 
@@ -484,9 +634,23 @@ Do not edit manually.
   Stored block header requires `NLEN == ~LEN`; skipping this check accepts
   desynchronized streams and advances `r.pos` past arbitrary lengths.
 
+## rfc9110-method-case
+
+- [rfc/http.goose:364](../../rfc/http.goose#L364) (`is_safe_for_early_data`):
+  Matches HTTP method tokens case-sensitively per RFC 9110 Section 9.1 so
+  non-standard lowercase variants (e.g. "query") fail closed for 0-RTT early
+  data.
+
+## rfc9218-prio-header
+
+- [server/h2_mux_frames_internal.goose:253](../../server/h2_mux_frames_internal.goose#L253) (`apply_request_priority_header`):
+  Applies Priority request header only when no explicit PRIORITY_UPDATE arrived;
+  removing drops initial priority or overrides a newer PRIORITY_UPDATE (RFC 9218
+  Section 5).
+
 ## rio-batch-order
 
-- [server/reactor_accel_internal.goose:368](../../server/reactor_accel_internal.goose#L368) (`reactor_dispatch_rio_batch`):
+- [server/reactor_accel_internal.goose:371](../../server/reactor_accel_internal.goose#L371) (`reactor_dispatch_rio_batch`):
   Runs multi-result RIO batches in two passes, dispatching TX completions (pass
   0) before RX completions (pass 1) so TX pool buffers free before RX handlers
   serialize replies. Retries queued writes if rio_tx_pool_starved and
@@ -510,9 +674,15 @@ Do not edit manually.
   Restores `out`, `pending`, counters, and flags if appending or
   `brotli_compress` fails so callers do not keep a partially written Brotli
   stream.
-- [core/compress/stream.goose:300](../../core/compress/stream.goose#L300):
+- [core/compress/stream.goose:302](../../core/compress/stream.goose#L302):
   Restores `out`, `BitWriter`, window, checksums, and flags if any write/flush
   fails so callers do not keep a partially framed DEFLATE stream.
+
+## sse-pending-id-commit
+
+- [realtime/pubsub_wt_internal.goose:45](../../realtime/pubsub_wt_internal.goose#L45) (`sse_process_field`):
+  Stages id: into pending_id (rejecting NUL) and commits to last_event_id only
+  in sse_dispatch_event; removing persists IDs from discarded EOF events.
 
 ## uring-accept-rearm
 
@@ -530,14 +700,14 @@ Do not edit manually.
 
 ## uring-cqe-priority
 
-- [server/reactor_accel_internal.goose:1080](../../server/reactor_accel_internal.goose#L1080) (`reactor_step_uring_completions`):
+- [server/reactor_accel_internal.goose:1078](../../server/reactor_accel_internal.goose#L1078) (`reactor_step_uring_completions`):
   Dispatches CQEs in two passes, handling SEND and EPOLL tags (pass 0) before
   ACCEPT, POLL, and RECV (pass 1) so completed TX slabs return to the pool
   before incoming requests allocate new send buffers.
 
 ## uring-multishot-accept
 
-- [server/reactor_accel_internal.goose:661](../../server/reactor_accel_internal.goose#L661) (`reactor_dispatch_uring_accept_cqe`):
+- [server/reactor_accel_internal.goose:657](../../server/reactor_accel_internal.goose#L657) (`reactor_dispatch_uring_accept_cqe`):
   Re-arms multishot accept only when URING_CQE_F_MORE == 0 && !draining &&
   listener_fd > 0 so kernel termination of the multishot SQE does not stop
   accepting new connections.
@@ -548,7 +718,7 @@ Do not edit manually.
   Clears rx_armed/rx_canceling and re-arms via sync_slot_interest only when
   URING_CQE_F_MORE == 0 on valid, unpaused, non-EOF slots, preventing duplicate
   SQEs and silent read stalls.
-- [server/reactor_accel_internal.goose:584](../../server/reactor_accel_internal.goose#L584) (`reactor_dispatch_uring_recv_cqe`):
+- [server/reactor_accel_internal.goose:580](../../server/reactor_accel_internal.goose#L580) (`reactor_dispatch_uring_recv_cqe`):
   Clears slot_rx_armed/slot_rx_canceling and re-arms multishot RX only when
   URING_CQE_F_MORE == 0 (including ENOBUFS/ECANCELED) on active non-closing
   slots. Re-arming while F_MORE is set duplicates SQEs; omitting re-arm when
@@ -556,7 +726,7 @@ Do not edit manually.
 
 ## uring-short-tx-compact
 
-- [server/reactor_accel_internal.goose:700](../../server/reactor_accel_internal.goose#L700) (`requeue_uring_short_tx_span`):
+- [server/reactor_accel_internal.goose:696](../../server/reactor_accel_internal.goose#L696) (`requeue_uring_short_tx_span`):
   Bounds partial-TX compaction with sub_sat_i64/add_sat_i64 and explicit checks
   against accel.slab.len, copies unsent bytes to base_off, and re-queues
   URING_OP_SEND before updating rem_len. Shifts unsent io_uring TX slab bytes to
@@ -571,7 +741,27 @@ Do not edit manually.
 
 ## wake-token-gen
 
-- [server/reactor_async_internal.goose:302](../../server/reactor_async_internal.goose#L302) (`reserve_parked_http_slot`):
+- [server/reactor_async_internal.goose:303](../../server/reactor_async_internal.goose#L303) (`reserve_parked_http_slot`):
   Advances parked.gen with next_non_zero_gen_u16 (never 0), binds the 4-tuple
   into parked and WakeToken, and increments conn.parked_count with saturating
   arithmetic so close teardown waits for the parked request.
+
+## wire-table-tx
+
+- [wire/h2.goose:348](../../wire/h2.goose#L348) (`encode_h2_headers_frame_from_map`):
+  Snapshots dt alongside output length and restores both on !committed; removing
+  desynchronizes peer HPACK dynamic tables after overflow (RFC 7541 Section 4).
+- [wire/h2.goose:389](../../wire/h2.goose#L389) (`encode_h2_headers_frame_from_map`):
+  Snapshots state alongside output length and restores both on !committed;
+  removing desynchronizes peer HPACK dynamic tables after overflow (RFC 7541
+  Section 4).
+- [wire/hpack.goose:364](../../wire/hpack.goose#L364) (`encode_hpack_from_map`):
+  Snapshots dt alongside output length and restores both on !committed; removing
+  desynchronizes peer HPACK dynamic tables after overflow (RFC 7541 Section 4).
+
+## wt-response-reset
+
+- [realtime/webtransport.goose:234](../../realtime/webtransport.goose#L234) (`handle_webtransport_response`):
+  Resets is_draining, close_code, and close_reason on accepted 2xx response and
+  rejects body-bearing headers; removing leaves reopened sessions stuck
+  draining.

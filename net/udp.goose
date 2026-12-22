@@ -60,8 +60,9 @@ struct UdpBatchQueue {
     total_recvd:     u64               = 0,
 }
 
-inline fn udp_fallback_send_batch(queue: const UdpBatchQueue&, fd: i32) -> i32 {
-    guard fd != 0 else { return queue.msgs.len as i32; }
+inline fn udp_fallback_send_batch(queue: const UdpBatchQueue&, fd: i64) -> i32 {
+    guard fd >= 0 else { return -1; }
+    if fd == 0 { return queue.msgs.len as i32; }
     var sent: i32 = 0;
     for i in queue.msgs.len {
         guard i >= 0 && i < queue.msgs.len else { break; }
@@ -77,8 +78,9 @@ inline fn udp_fallback_send_batch(queue: const UdpBatchQueue&, fd: i32) -> i32 {
     return sent;
 }
 
-fn udp_fallback_recv_batch(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
-    guard fd != 0 else { return 0, true; }
+fn udp_fallback_recv_batch(queue: UdpBatchQueue&, fd: i64) -> i32, bool {
+    guard fd >= 0 else { return 0, false; }
+    if fd == 0 { return 0, true; }
     var recvd:   i32      = 0;
     var scratch: u8[1472] = [0; 1472];
     for i in UDP_BATCH_CAPACITY {
@@ -113,7 +115,7 @@ var g_udp_batch_staged:  UdpDatagram[..32] = [];
 
 // Flushes all queued datagrams in `queue` via a single batched sendmmsg syscall transition.
 // Resets queue count to 0 on successful flush.
-fn batch_send_messages(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
+fn batch_send_messages(queue: UdpBatchQueue&, fd: i64) -> i32, bool {
     let actual_count = queue.msgs.len as i32;
     guard fd >= 0 && actual_count >= 0 && actual_count <= UDP_BATCH_CAPACITY else {
         return 0, false;
@@ -148,7 +150,7 @@ fn batch_send_messages(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
 }
 
 // Receives up to 32 datagrams in a single batched recvmmsg transition into `queue`.
-fn batch_recv_messages(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
+fn batch_recv_messages(queue: UdpBatchQueue&, fd: i64) -> i32, bool {
     guard fd >= 0 else {
         return 0, false;
     }
@@ -200,7 +202,7 @@ fn batch_recv_messages(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
 
 // Enqueues a datagram into `queue`, automatically flushing when capacity (32) is reached
 // before buffering packet 33 (enforcing Invariant 13: zero silent buffer drops).
-fn enqueue_udp_datagram(queue: UdpBatchQueue&, fd: i32, dgram: const UdpDatagram&) -> i32, bool {
+fn enqueue_udp_datagram(queue: UdpBatchQueue&, fd: i64, dgram: const UdpDatagram&) -> i32, bool {
     guard fd >= 0 && dgram.payload.len <= UDP_MAX_PAYLOAD_LEN else {
         return 0, false;
     }

@@ -76,6 +76,8 @@ fn encode_client_cert<B>(der: const u8[:], out: B&) -> bool {
 // Example:
 //   raw = ":aGVsbG8=:, :d29ybGQ=:", out_certs = []
 //   returns: ok = true, out_certs.len = 2, out_certs[0] = "hello", out_certs[1] = "world"
+// Defense(client-cert-nonempty): Rejects empty or whitespace-only Client-Cert-Chain values before
+// returning ok = true.
 fn parse_client_cert_chain(
     raw:       const u8[:],
     out_certs: u8[..4096][..4]&,

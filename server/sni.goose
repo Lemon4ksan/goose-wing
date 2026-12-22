@@ -87,6 +87,8 @@ struct SniCredentials {
     key_pem:  const u8[:] = "",
 }
 
+// Defense(sni-key-zeroize): Zeroizes key arena span before freeing or overwriting SNI entries;
+// removing leaves stale private key PEM bytes in g_sni_key_arena.
 inline fn sni_zeroize_slot_key(slot: SniCertSlot&) {
     let arena = g_sni_key_arena[..];
     let off = slot.key_off;

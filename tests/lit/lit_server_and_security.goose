@@ -14,6 +14,7 @@ namespace core = wing_core;
 namespace http = wing_http;
 namespace http2 = wing_http2;
 namespace http3 = wing_http3;
+namespace http3_internal = wing_h3_internal;
 namespace net = wing_net;
 namespace quic = wing_quic;
 namespace quic_internal = wing_quic_internal;
@@ -1281,6 +1282,18 @@ fn test_gcra_clock_drift_persist_and_probabilistic_low_burst() {
     let reclaimed = security::retain_recent_shards(sh_lim, 5000000000);
     assert(reclaimed == 2);
 
+    // Round 2 FIND-0011: insufficient_capacity early return in gcra_reserve_n and ProbabilisticGcra persists clamped tat
+    var res_cell = security::GcraCell { tat_ns: 60000000000 };
+    let res_cap_dec = security::gcra_reserve_n(quota, res_cell, 100, 10000000000, 100000000);
+    assert(security::is_insufficient_capacity(res_cap_dec));
+    assert(res_cell.tat_ns < 60000000000);
+
+    var p_clamp = security::new_probabilistic_gcra(quota, 20);
+    p_clamp.cell.tat_ns = 60000000000;
+    let p_cap_dec = security::check_rate_limit(p_clamp, 100, 10000000000);
+    assert(security::is_insufficient_capacity(p_cap_dec));
+    assert(p_clamp.cell.tat_ns < 60000000000);
+
     print("GCRA_DRIFT_AND_PROBABILISTIC_LOW_BURST: OK");
 }
 
@@ -1365,10 +1378,83 @@ fn run_08_verify_server_pipeline_edge() {
     var ctl_ff: u8[>..] = []; wire_kit::parse_hex("474554202FFF20485454502F312E310D0A0D0A", ctl_ff);
     assert(wing_validate_http1_request_wire(ctl_ff[..]) == -2);
     print("HTTP_REQ_SYNTAX: OK");
+
+    // Round 2 #817: GET-scoped EdgeFilterRule matches HEAD
+    var ef = server::EdgeFilter { .. };
+    assert(server::add_edge_filter_rule(
+        ef, server::make_edge_filter_rule("deny_get", "/secret", server::EdgeFilterVerdict.BlockForbidden, "GET"),
+    ));
+    var empty_ef_hdrs = http::HeaderMap { .. };
+    let v_head = server::evaluate_edge_filter(ef, "HEAD", "/secret", empty_ef_hdrs);
+    assert(v_head == server::EdgeFilterVerdict.BlockForbidden);
+
+    // Round 2 #820: Forwarded with 35 entries still extracts untrusted client IP instead of proxy IP
+    var fwd_long: u8[..1024] = [];
+    for _ in 34 {
+        assert(fwd_long.try_append("for=1.2.3.4, "));
+    }
+    assert(fwd_long.try_append("for=198.51.100.77, for=10.0.0.1"));
+    var trusted: u8[..64][..8] = [];
+    assert(trusted.try_push("10.0.0.0/8"));
+    let cli_fwd = server::extract_rfc7239_forwarded_for(fwd_long[..], trusted);
+    assert(cli_fwd == "198.51.100.77");
+
+    // Round 2 #826, #827, #828, #829: router wildcard methods, encoded CTLs, suffix end-of-path, negative/static IDs
+    var rtr = server::new_radix_router();
+    assert(!server::add_route(rtr, "*", "/any", 1));
+    assert(!server::add_route(rtr, "M*SEARCH", "/any", 2));
+    assert(!server::add_route(rtr, "GET", "/neg", -1));
+    assert(server::add_route(rtr, "GET", "/files/{name}", 10));
+    assert(server::add_route(rtr, "GET", "/files/{name}.json/info", 11));
+    var r_params = http::ZeroAllocParams { .. };
+    var r_canon: u8[..256] = [];
+    let mr = server::match_route(rtr, "GET", "/files/config.json", r_params, r_canon);
+    let hit_10 = match mr { Found f => f.handler_id == 10, _ => false };
+    assert(hit_10);
+    assert(r_params.param_val(0, r_canon[..]) == "config.json");
+    var pct_bad = http::ZeroAllocParams { .. };
+    var pct_canon: u8[..256] = [];
+    let mr_bad = server::match_route(rtr, "GET", "/files/bad%00name", pct_bad, pct_canon);
+    assert(match mr_bad { NotFound => true, _ => false });
+    assert(server::add_static_route(rtr, "GET", "/s-explicit", "text/plain", "orig", 2049));
+    assert(server::add_static_route(rtr, "GET", "/s-auto0", "text/plain", "a0"));
+    assert(server::add_static_route(rtr, "GET", "/s-auto1", "text/plain", "a1"));
+    let p_idx = server_internal::find_static_payload_index(rtr, 2049);
+    assert(p_idx >= 0 && p_idx < rtr.static_payloads.len && rtr.static_payloads[p_idx].body[..] == "orig");
+
+    // Round 2 QUICH3-04: http3 default SETTINGS cap lowered to 256 bytes
+    assert(http3_internal::H3_MAX_SETTINGS_PAYLOAD_SIZE == 256);
+
+    // CVE-2019-9512: H2ServerSession rejects >64 PING frames in one burst with GOAWAY(ENHANCE_YOUR_CALM)
+    var pf_sess = server_internal::new_h2_server_session("localhost");
+    var pf_pipe = server::ServerPipelineConfig { .. };
+    var pf_timer = server_internal::ConnectionTimer { .. };
+    var pf_wire: u8[>..] = [];
+    pf_wire.append(rfc::H2_CLIENT_PREFACE[..]);
+    let pf_set = http2::FrameHeader { length: 0, frame_type: rfc::H2_FRAME_SETTINGS, flags: 0, stream_id: 0 };
+    http2::encode_frame_header_to(pf_set, pf_wire);
+    let pf_ping = http2::FrameHeader { length: 8, frame_type: rfc::H2_FRAME_PING, flags: 0, stream_id: 0 };
+    var pf_pay: u8[8] = [0x01; 8];
+    for _ in 66 {
+        http2::encode_frame_header_to(pf_ping, pf_wire);
+        pf_wire.append(pf_pay[..]);
+    }
+    var pf_out: u8[>..] = [];
+    let _, ok_pf_srv = server_internal::handle_h2_server_ingress(
+        pf_sess, pf_pipe, pf_timer, "127.0.0.1", pf_wire[..], 1000, pf_out,
+    );
+    assert(!ok_pf_srv && pf_out.len >= 17);
+    let pf_tail = pf_out[(pf_out.len - 17)..];
+    let ga_hdr, ga_err = http2::parse_frame_header(pf_tail[..9]);
+    assert(ga_err == rfc::H2_ERR_NO_ERROR && ga_hdr.frame_type == rfc::H2_FRAME_GOAWAY);
+    assert(core::read_be_u32(pf_tail, 13) == rfc::H2_ERR_ENHANCE_YOUR_CALM);
+
+    print("ROUND2_SERVER_GUARDS: OK");
 }
 
 // CHECK: HTTP_REQ_SPLIT: OK
 // CHECK: HTTP_REQ_SYNTAX: OK
+// CHECK: ROUND2_SERVER_GUARDS: OK
 
 fn main() {
     print("\n=== [1/8] verify_backpressure_fsm ===\n");

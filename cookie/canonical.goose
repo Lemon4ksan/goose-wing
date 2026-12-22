@@ -238,6 +238,8 @@ fn with_source(cookie_ref: CanonicalCookie&, scheme: SourceScheme, port: i32) ->
 // ---- matching & routing predicates (ufcs) --------------------------------
 
 // Whether host matches the cookie's host-only or domain-scoped rule (RFC 6265 Section 5.1.3 & RFC 6055).
+// Defense(cookie-fqdn-dot): Does not fold trailing-dot FQDNs in host-only matching to prevent
+// cross-origin leakage (RFC 6055).
 fn matches_domain(cookie_val: const CanonicalCookie&, host: const u8[:]) -> bool {
     let clean_host, ok_h = cookie_internal::normalize_match_domain(host);
     let clean_domain, ok_d = cookie_internal::normalize_match_domain(cookie_val.domain[..]);

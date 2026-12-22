@@ -4,6 +4,7 @@
 // Layer 4 Linux AF_XDP (XSK) Kernel-Bypass C Shim.
 // Enables direct zero-copy packet exchange between userspace UMEM and NIC hardware rings
 // without passing through the Linux network stack, plus a cross-platform UMEM loopback ring.
+#include <limits.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -809,40 +810,39 @@ int32_t wing_af_xdp_umem_read(int64_t xsk_fd, uint64_t addr, uint32_t frame_len,
 }
 
 void wing_af_xdp_close(int64_t xsk_fd) {
-    if (xsk_fd >= 0) {
-        int already_closing = 0;
-        pthread_mutex_lock(&g_xsk_lock);
-        wing_xsk_ctx *ctx = NULL;
-        if (xsk_fd < WING_XSK_LOOPBACK_FD_BASE) {
-            for (int i = 0; i < WING_XSK_MAX_SOCKETS; i++) {
-                if (g_xsk_sockets[i].in_use && g_xsk_sockets[i].xsk_fd == xsk_fd) {
-                    if (g_xsk_sockets[i].state == 2) {
-                        already_closing = 1;
-                    } else {
-                        ctx = &g_xsk_sockets[i];
-                    }
-                    break;
-                }
+    if (xsk_fd < 0 || xsk_fd >= WING_XSK_LOOPBACK_FD_BASE || xsk_fd > (int64_t)INT_MAX) {
+        return;
+    }
+    int already_closing = 0;
+    pthread_mutex_lock(&g_xsk_lock);
+    wing_xsk_ctx *ctx = NULL;
+    for (int i = 0; i < WING_XSK_MAX_SOCKETS; i++) {
+        if (g_xsk_sockets[i].in_use && g_xsk_sockets[i].xsk_fd == xsk_fd) {
+            if (g_xsk_sockets[i].state == 2) {
+                already_closing = 1;
+            } else {
+                ctx = &g_xsk_sockets[i];
             }
+            break;
         }
-        if (ctx) {
-            __atomic_store_n(&ctx->state, 2, __ATOMIC_SEQ_CST);
-            while (__atomic_load_n(&ctx->refcount, __ATOMIC_ACQUIRE) > 0) {
-                pthread_mutex_unlock(&g_xsk_lock);
-                sched_yield();
-                pthread_mutex_lock(&g_xsk_lock);
-            }
-            unmap_xsk_ring(&ctx->fill);
-            unmap_xsk_ring(&ctx->comp);
-            unmap_xsk_ring(&ctx->rx);
-            unmap_xsk_ring(&ctx->tx);
-            memset(ctx, 0, sizeof(*ctx));
-            ctx->xsk_fd = -1;
+    }
+    if (ctx) {
+        __atomic_store_n(&ctx->state, 2, __ATOMIC_SEQ_CST);
+        while (__atomic_load_n(&ctx->refcount, __ATOMIC_ACQUIRE) > 0) {
+            pthread_mutex_unlock(&g_xsk_lock);
+            sched_yield();
+            pthread_mutex_lock(&g_xsk_lock);
         }
-        pthread_mutex_unlock(&g_xsk_lock);
-        if (!already_closing) {
-            close((int)xsk_fd);
-        }
+        unmap_xsk_ring(&ctx->fill);
+        unmap_xsk_ring(&ctx->comp);
+        unmap_xsk_ring(&ctx->rx);
+        unmap_xsk_ring(&ctx->tx);
+        memset(ctx, 0, sizeof(*ctx));
+        ctx->xsk_fd = -1;
+    }
+    pthread_mutex_unlock(&g_xsk_lock);
+    if (!already_closing && ctx != NULL) {
+        close((int)xsk_fd);
     }
 }
 

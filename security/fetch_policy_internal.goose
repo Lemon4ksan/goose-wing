@@ -77,6 +77,8 @@ inline fn is_valid_sf_param_tail(params: const u8[:]) -> bool {
 }
 
 // Extracts the primary token before any RFC 8941 structured field parameters (';').
+// Defense(sf-param-fail-closed): Returns non-token sentinel ';' on unquoted commas, leading ';',
+// or malformed SF parameters so callers fail closed to Unknown.
 inline fn strip_sf_parameters(val: const u8[:]) -> const u8[:] {
     let trimmed = val.trim_lws();
     guard trimmed.find_unquoted_byte(',') == trimmed.len else { return ";"; }
@@ -184,6 +186,8 @@ inline fn is_static_asset_dest(dest: security::SecFetchDest) -> bool {
         dest == security::SecFetchDest.Font;
 }
 
+// Invariant(csrf-exempt-boundary): Matches exempt path prefixes only at '/' segment boundaries so
+// subpaths match while sibling prefixes like /api-evil do not.
 fn is_path_exempt(guard_cfg: const security::CrossOriginGuard&, path_str: const u8[:]) -> bool {
     guard path_str.len > 0 else { return false; }
     for &p in guard_cfg.exempt_paths {
@@ -256,6 +260,8 @@ fn evaluate_samesite_fetch(
     return security::CsrfDecision.Allow;
 }
 
+// Invariant(csrf-trusted-first): Checks trusted_origins before method and destination checks so
+// allowed cross-site requests from trusted origins are not rejected.
 fn evaluate_crosssite_fetch(
     guard_cfg: const security::CrossOriginGuard&,
     ctx:       const security::FetchContext&,

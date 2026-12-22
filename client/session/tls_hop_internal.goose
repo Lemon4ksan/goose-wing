@@ -412,7 +412,13 @@ fn establish_https_proxy_transport(
         return net::Transport.Disconnected,
             http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "HTTPS proxy TLS 1.3 handshake failed");
     }
-    return net::Transport.Tls { fd: raw_sock, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot_idx },
+    return net::Transport.Tls {
+        fd:            raw_sock,
+        record_seq_rx: 0,
+        record_seq_tx: 0,
+        cipher_slot:   slot_idx,
+        cipher_gen:    tls::cipher_slot_generation(slot_idx),
+    },
         http::Error { .. };
 }
 
@@ -669,7 +675,11 @@ fn establish_https_transport(
         net::NegotiatedProtocol.Http11
     };
     let t = net::Transport.Tls {
-        fd: sock, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot_idx,
+        fd:            sock,
+        record_seq_rx: 0,
+        record_seq_tx: 0,
+        cipher_slot:   slot_idx,
+        cipher_gen:    tls::cipher_slot_generation(slot_idx),
     };
     return t, neg_proto, http::Error { .. };
 }

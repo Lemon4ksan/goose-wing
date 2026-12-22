@@ -223,6 +223,8 @@ fn gzip_decompress_with_limit<B>(src: const u8[:], out: B&, max_output_bytes: i6
 
 // Decompresses RFC 1952 Gzip stream from src into out.
 // Validates headers, flags (including FHCRC), concatenated members, CRC-32, and ISIZE.
+// Defense(compress-header-strict): Rejects reserved gzip FLG bits 0xE0, zlib CINFO>7, and
+// trailing garbage.
 fn gzip_decompress<B>(src: const u8[:], out: B&) -> bool, CompressError {
     let err = gzip_decompress_with_limit_impl(src, out, -1);
     return err == CompressError.None, err;

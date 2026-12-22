@@ -1260,7 +1260,7 @@ fn test_transport_tunnel_and_tcp_alert_regressions(t: lit::T&) {
         sub.assert_eq(net::fd_send(tun_fd, "nope"), -1, "stale tunnel fd send rejected");
 
         // Reject out-of-range cipher_slot in alloc_tunnel_fd
-        var bad_tls: net::Transport = net::Transport.Tls { fd: 1, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 65535 };
+        var bad_tls: net::Transport = net::Transport.Tls { fd: 1, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 65535, cipher_gen: 0 };
         let _, ok_bad = net::alloc_tunnel_fd(bad_tls);
         sub.assert_false(ok_bad, "out-of-range TLS cipher_slot rejected by alloc_tunnel_fd");
     };

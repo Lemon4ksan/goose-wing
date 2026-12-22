@@ -246,9 +246,14 @@ fn handle_h2_pipe_ingress<Stage, B>(
     );
     let consumed_h2 = core::add_sat_i64(pref_len, consumed_body);
     if ok_h2 {
-        pipe.advance_to(consumed_h2, consumed_h2);
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-        return 1, true;
+        // Defense(h2-partial-no-spin): Returns handled=0 when no bytes were consumed or emitted so loops wait in recv.
+        let prev_out = wire_out.len;
+        if consumed_h2 > 0 {
+            pipe.advance_to(consumed_h2, consumed_h2);
+            server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+            return 1, true;
+        }
+        return if prev_out > 0 { 1 } else { 0 }, true;
     }
     pipe.advance_to(consumed_h2, unread_len);
     return 0, false;
@@ -1020,6 +1025,8 @@ fn consume_tls_socket_proxy_protocol(
         guard pn > 0 && pn <= 536 else { return false; }
         let h_cur, c_cur, ok_cur = net::parse_proxy_header(peek_buf[..pn]);
         if ok_cur && c_cur > 0 && c_cur <= pn {
+            // Defense(pp2-tcp-stream): Reject PROXY v2 DATAGRAM headers on TCP listeners.
+            guard h_cur.transport != net::ProxyTransportProtocol.Datagram else { return false; }
             hdr = h_cur;
             consumed = c_cur;
             parsed = true;
@@ -1109,7 +1116,7 @@ fn serve_pipe_ws_session<Stage>(
     if take > 0 && take <= rem.len && ws_in.try_append(rem[..take]) {
         pipe.advance_to(ws_in.len, ws_in.len);
     }
-    realtime::serve_ws_session_buf(conn, ws, stage, ws_in, ws_frag, out_wire);
+    realtime::serve_ws_session_buf(conn, ws, stage, ws_in, ws_frag, out_wire, false);
 }
 
 fn serve_page_ring_ws_session<Stage>(
@@ -1129,7 +1136,7 @@ fn serve_page_ring_ws_session<Stage>(
     } else {
         ws_in.clear();
     }
-    realtime::serve_ws_session_buf(conn, ws, stage, ws_in, ws_frag, out_wire);
+    realtime::serve_ws_session_buf(conn, ws, stage, ws_in, ws_frag, out_wire, false);
 }
 
 inline fn step_tls_ws_readable_pipe<Stage>(
@@ -1160,7 +1167,13 @@ inline fn step_tls_ws_readable_pipe<Stage>(
     }
     guard handled else { return 0; }
     if realtime_internal::is_ws_data_message(view) {
-        let tls_tr = net::Transport.Tls { fd: conn, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot_idx };
+        let tls_tr = net::Transport.Tls {
+            fd:            conn,
+            record_seq_rx: 0,
+            record_seq_tx: 0,
+            cipher_slot:   slot_idx,
+            cipher_gen:    tls::cipher_slot_generation(slot_idx),
+        };
         realtime_internal::dispatch_ws_data_turn(tls_tr, ws, stage, view, pmd_state, app_buf, reply_buf);
     }
     if c > 0 { pipe.advance_to(c, c); }
@@ -1300,6 +1313,8 @@ fn step_page_ring_conn<Stage>(
     return finish_page_ring_dispatch(conn, ring, cork, big_out[..], h2_sess, ok_handle, stage);
 }
 
+// Defense(page-ring-h2-persist): Allocates one h2_idx per TCP connection across turns with
+// deferred free; removing resets H2 connection state between reads.
 fn drive_page_ring_conn<Stage>(
     server:     server::HttpServer&,
     conn:       i64,
@@ -1521,11 +1536,13 @@ fn server_accept_tls_handshake_with_sni(
         return 0xFFFF, false;
     }
 
+    var ok_sni = false;
     var sni_host: u8[..255] = [];
     let has_sni = tls::extract_client_hello_sni(ch_msg[..], sni_host);
     if has_sni {
         let _ = out_sni.try_set(sni_host[..]);
-        let creds, ok_sni = server::resolve_sni_credentials(server, sni_host[..]);
+        let creds, matched_sni = server::resolve_sni_credentials(server, sni_host[..]);
+        ok_sni = matched_sni;
         if ok_sni {
             var sni_cfg = build_sni_server_handshake_config(server, sni_host[..], default_cfg);
             defer tls::release_server_credentials(sni_cfg);
@@ -1535,7 +1552,8 @@ fn server_accept_tls_handshake_with_sni(
             return tls::server_handshake_with_ch(conn_fd, ch_msg[..], sni_cfg);
         }
     }
-    if !has_sni && server::sni_registry_has_mtls_override(server.sni_registry) {
+    // Defense(tls-sni-mtls-strict): Rejects unregistered non-empty SNI as well as absent SNI when mTLS overrides exist.
+    if !ok_sni && server::sni_registry_has_mtls_override(server.sni_registry) {
         return 0xFFFF, false;
     }
 
@@ -1655,9 +1673,10 @@ fn handle_page_ring_h2_preface<Stage, B>(
     if ok_h2 {
         if consumed_h2 > 0 {
             ring.page_ring_discard(consumed_h2);
+            server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+            return 1;
         }
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-        return 1;
+        return if wire_out.len > 0 { 1 } else { 0 };
     }
     ring.page_ring_clear();
     return 0;

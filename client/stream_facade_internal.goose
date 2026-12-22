@@ -158,6 +158,9 @@ fn step_chunk_trailer(dec: client::ChunkedStreamDecoder&, b: u8) -> bool {
     return true;
 }
 
+// Defense(chunked-premature-eof): Marks decoder Error and reader.finished on 0-byte incomplete
+// reads (and read_all rolls back partial out); removing loops infinitely and emits truncated
+// payloads.
 fn read_chunk_chunked<B>(
     reader:    client::StreamReader&,
     max_bytes: i64,
@@ -481,7 +484,7 @@ fn execute_doh_live_request(
     guard http::ok(dial_err) else { return resp, false; }
 
     let https_t, _, tls_err = establish_https_transport(
-        doh_client, dial_res.sock, host_str, "", tls_t, now_sec, "http/1.1",
+        doh_client, dial_res.sock, host_str, "", tls_t, now_sec, "http/1.1", port_num,
     );
     guard http::ok(tls_err) else {
         net::fd_close(dial_res.sock);
@@ -529,6 +532,9 @@ fn build_doh_http_request(
 
 // Dispatches a DNS-over-HTTPS wire query using an isolated HTTP client transport
 // to ensure application credentials, custom headers, and interceptors do not leak to public resolvers.
+// Defense(doh-response-verify): Validates NOERROR, question match, and tx_id (tx_id on POST, 0 on
+// GET) and clones trust_store/insecure_skip_verify; removing allows SERVFAIL acceptance or TLS
+// policy drift.
 fn doh_query(
     session: const client::Session&,
     domain:  const u8[:],

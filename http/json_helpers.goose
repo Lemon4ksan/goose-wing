@@ -357,6 +357,12 @@ fn decode_lenient_tagged<B>(_t: ByteBufTag, dst: B&, r: json::Reader&) {
 // Example:
 //   r at `["a","b"]`, dst: u8[..16][>..] -> dst.len = 2
 fn decode_lenient_tagged<E>(_t: ElemArrTag<E>, dst: E[>..]&, r: json::Reader&) {
+    if r.pos == 0 {
+        guard prevalidate_json_document(r.text) else {
+            json::fail(r, "invalid or deeply nested json");
+            return;
+        }
+    }
     dst.clear();
     guard peek_json_byte(r) == '[' else {
         skip_json_value_strict(r);
@@ -376,6 +382,12 @@ fn decode_lenient_tagged<E>(_t: ElemArrTag<E>, dst: E[>..]&, r: json::Reader&) {
 // Example:
 //   r at `[{"v":"1"},{"v":"2"}]`, dst: Item[..1] -> dst.len = 1
 fn decode_bounded_array_lenient<B, E>(dst: B&, r: json::Reader&) {
+    if r.pos == 0 {
+        guard prevalidate_json_document(r.text) else {
+            json::fail(r, "invalid or deeply nested json");
+            return;
+        }
+    }
     dst.clear();
     guard peek_json_byte(r) == '[' else {
         skip_json_value_strict(r);

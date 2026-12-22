@@ -41,6 +41,8 @@ fn error(code: StatusCode, message: const u8[:]) -> Status {
 
 // Percent-encodes message string for `grpc-message` header.
 // Characters in 0x20..0x7E except '%' remain unescaped; all others are %XX encoded.
+// Defense(grpc-message-encode-cap): Reserves 3 bytes per %XX escape against max_out_len and uses
+// try_push/try_append so encoding cannot overflow or split escapes.
 fn encode_message<B>(raw: const u8[:], out: B&, max_out_len: i64 = -1) {
     for b in raw {
         if grpc_internal::is_message_unencoded(b) {
@@ -61,6 +63,8 @@ fn encode_message<B>(raw: const u8[:], out: B&, max_out_len: i64 = -1) {
 // Example:
 //   encoded = "unknown%20error"
 //   returns: out = "unknown error"
+// Defense(grpc-message-cap): Stops decoding at 256 bytes and uses try_push so oversized
+// grpc-message headers cannot abort bounded output buffers.
 fn decode_message<B>(encoded: const u8[:], out: B&) {
     out.clear();
     var rem = encoded;
@@ -84,6 +88,8 @@ fn decode_message<B>(encoded: const u8[:], out: B&) {
 // ---- grpc-timeout Codec (Units: H, M, S, m, u, n) -----------------------
 
 // Formats millisecond duration into standard gRPC timeout string (max 8 digits per gRPC spec).
+// Invariant(grpc-timeout-bounds): Coarsens non-round timeouts above 99999999 ms to S/M/H so
+// encoded values never exceed 8 digits; compute_safe_deadline maps 0 ms to non-zero expired.
 fn encode_timeout<B>(timeout_ms: u64, out: B&) {
     if timeout_ms == 0 {
         let _ = out.try_append("0m");
@@ -213,6 +219,8 @@ fn extract_status<B>(
 // Example:
 //   code = 3, msg = "bad", dst = [0; 16]
 //   returns: (7, true), dst[0..7] = [0x08, 0x03, 0x12, 0x03, 'b', 'a', 'd']
+// Defense(grpc-status-neg-code): Rejects negative i32 status codes before casting to u64 to
+// prevent debug range-check aborts.
 fn build_status_details(code: i32, msg: const u8[:], dst: u8[:]) -> i32, bool {
     guard code >= 0 else { return 0, false; }
     let code_u64 = code as u64;

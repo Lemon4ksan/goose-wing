@@ -142,6 +142,8 @@ fn format_http<B>(out: B&, time_val: Time) {
 // Example:
 //   raw_str = "Sun, 06 Nov 1994 08:49:37 GMT"
 //   returns: Time { ... }, ok = true
+// Defense(http-date-strict): Requires a single SP after ',' without trimming, full 6..9-byte
+// weekday names for RFC 850, and fixed 2-digit days per RFC 9110 Section 5.6.7.
 fn parse_http_date(raw_str: const u8[:]) -> Time, bool {
     let text = trim_lws(raw_str);
     guard text.len >= 24 else { return Time { .. }, false; }

@@ -61,6 +61,10 @@ fn handle_peer_priority_update(conn: http3::Connection&, frame_type: u64, payloa
             return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
         }
         let _ = http3::apply_stream_priority(conn, elem_id, prio);
+        conn.control_glitch_count = min(conn.control_glitch_count, 0xFFFFFFFE) + 1;
+        guard conn.control_glitch_count <= conn.max_control_glitches else {
+            return fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
+        }
         return rfc::H3_ERR_NO_ERROR;
     }
     if !conn.has_received_max_push_id || elem_id > conn.max_push_id_received ||

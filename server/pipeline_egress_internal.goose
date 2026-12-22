@@ -115,18 +115,33 @@ fn append_vary_accept_encoding(res: http::Response&) {
             res.headers, rfc::HEADER_VARY, rfc::HEADER_ACCEPT_ENCODING,
             http::SLOT_VARY, 0, rfc::HASH_HDR_VARY, false,
         );
-    } else if cur == rfc::FETCH_METADATA_VARY_VALUE {
+        return;
+    }
+    if cur == rfc::FETCH_METADATA_VARY_VALUE {
         let combined = "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site, Origin, Accept-Encoding";
         if !res.headers.update_single_vary_value(combined) {
             let _ = http::set_or_replace(res.headers, rfc::HEADER_VARY, combined, false);
         }
-    } else if !cur.contains_fold(rfc::HEADER_ACCEPT_ENCODING) {
-        var vbuf: u8[..128] = [];
-        guard vbuf.try_set(cur) && vbuf.try_append(", Accept-Encoding") else { return; }
+        return;
+    }
+    // Defense(vary-token-exact): Matches Vary tokens on comma boundaries and preserves header
+    // overflow safety (RFC 9111 Section 4.1).
+    var tok_it = core::make_byte_tokenizer(cur, ',');
+    loop {
+        let tok, ok_t = core::token_next(tok_it);
+        guard ok_t else { break; }
+        if tok.trim_lws().eq_ascii_fold(rfc::HEADER_ACCEPT_ENCODING) {
+            return;
+        }
+    }
+    var vbuf: u8[..256] = [];
+    if vbuf.try_set(cur) && vbuf.try_append(", Accept-Encoding") {
         if !res.headers.update_single_vary_value(vbuf[..]) {
             let _ = http::set_or_replace(res.headers, rfc::HEADER_VARY, vbuf[..], false);
         }
+        return;
     }
+    let _ = http::append_header(res.headers, rfc::HEADER_VARY, rfc::HEADER_ACCEPT_ENCODING);
 }
 
 fn finalize_compressed_response(res: http::Response&, encoding: const u8[:], suffix: const u8[:]) {
@@ -376,6 +391,9 @@ fn build_route_cache_key(
 }
 
 // Stage 10 (Server Ingress): Coalescing route cache lookup via UFCS `cache.cache_lookup(now_ms)`.
+// Defense(route-cache-isolation): Keys entries on handler_id and url_key, restores
+// Content-Type/ETag on hit, and gates HitStaleNeedsUpdate with is_updating; removing allows
+// cross-route poisoning or SWR lockup.
 fn stage_server_cache_lookup(
     cache:      server::HttpRouteCache&,
     req:        const http::Request&,
@@ -531,11 +549,17 @@ fn stage_server_cache_store(
     let _prof = server_prof::lit_prof_enter("stage.cache_store");
     defer server_prof::lit_prof_leave(_prof);
     // RFC 9111 Section 3 / 4.1: Skip unkeyed Vary, Set-Cookie, and private/no-store/no-cache responses.
+    // Defense(route-cache-hdr-preserve): Skips caching responses carrying Content-Encoding, CSP,
+    // Cache-Control, or CORS headers because HttpRouteCache stores only Content-Type and ETag.
     var skip_priv = http::has_header(res.headers, rfc::HEADER_SET_COOKIE)
-        || http::has_header(res.headers, rfc::HEADER_VARY);
+        || http::has_header(res.headers, rfc::HEADER_VARY)
+        || http::has_header(res.headers, rfc::HEADER_CONTENT_ENCODING)
+        || http::has_header(res.headers, "content-security-policy")
+        || http::has_header(res.headers, "content-security-policy-report-only")
+        || http::has_header(res.headers, "access-control-allow-origin")
+        || http::has_header(res.headers, "access-control-allow-credentials");
     if !skip_priv && http::get_inline(res.headers, http::WellKnownHeader.CacheControl).len > 0 {
-        let res_cc = http::parse_cache_control_headers(res.headers);
-        skip_priv = res_cc.is_private() || res_cc.is_no_store() || res_cc.is_no_cache();
+        skip_priv = true;
     }
     if !skip_priv && res.status_code == 200 && res.body.len > 0 && url_key.len > 0 {
         let ctype = http::get_inline(res.headers, http::WellKnownHeader.ContentType);
@@ -617,6 +641,8 @@ fn stage_server_metrics_log(
 }
 
 // Executes post-handler egress stages matching the effective PSO or server egress mask.
+// Defense(egress-compress-vary-etag): Compresses and appends Accept-Encoding to existing Vary
+// before computing ETag; removing drops Vary: Origin and miscomputes ETags.
 fn dispatch_egress_pipeline(
     cfg:          server::ServerPipelineConfig&,
     req:          const http::Request&,

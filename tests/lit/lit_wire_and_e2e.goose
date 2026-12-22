@@ -1472,7 +1472,7 @@ fn test_tls_san_to_pool_coalescing() {
     let pol = net::TlsAndDnsPolicy { .. };
     var key_a = net::new_pool_key(net::PoolScheme.Https, "a.example.com", 443, direct_proxy, nak, pol);
     var key_b = net::new_pool_key(net::PoolScheme.Https, "b.example.com", 443, direct_proxy, nak, pol);
-    var tp: net::Transport = net::Transport.Tls { fd: 99, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot_idx };
+    var tp: net::Transport = net::Transport.Tls { fd: 99, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot_idx, cipher_gen: 0 };
 
     let cid = net::register_connection(g_seam_pool, key_a, net::NegotiatedProtocol.Http2, tp, "93.184.216.34", 100, 1000);
     assert(cid > 0);
@@ -2775,6 +2775,20 @@ fn test_f_wire_009_qpack_sensitive_and_rfc_headers() {
     // decode_h3_headers_to_map must reject incomplete pseudo-headers (e.g. GET without :scheme/:path)
     let incomplete_qpack: u8[3] = [0x00, 0x00, 0xD1]; // :method = GET only
     assert(wire::decode_h3_headers_to_map(qtbl_dec, 0, incomplete_qpack[..], dec_qpseudo, dec_qmap) == http3::QpackError.MessageError);
+
+    // F-WIRE-009: Trailer blocklist rejects hop-by-hop and RFC 9110 Section 6.5.1 disallowed fields
+    var bad_tr_hdrs = http::HeaderMap { .. };
+    http::append_header(bad_tr_hdrs, "Set-Cookie", "a=1");
+    h2_buf.clear();
+    assert(!wire::encode_hpack_from_map(h2_dt_enc, empty_h2_pseudo, bad_tr_hdrs, h2_buf, false));
+    var bad_tr_conn = http::HeaderMap { .. };
+    http::append_header(bad_tr_conn, "Transfer-Encoding", "chunked");
+    h2_buf.clear();
+    assert(!wire::encode_hpack_from_map(h2_dt_enc, empty_h2_pseudo, bad_tr_conn, h2_buf, false));
+    assert(wire::is_forbidden_h2_trailer_field("set-cookie"));
+    assert(wire::is_forbidden_h2_trailer_field("connection"));
+    assert(wire::is_forbidden_h2_trailer_field("authorization"));
+    assert(!wire::is_forbidden_h2_trailer_field("x-checksum"));
 
     print("F_WIRE_009_QPACK_SENSITIVE_AND_RFC: OK\n");
 }

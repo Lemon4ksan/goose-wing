@@ -388,6 +388,9 @@ fn push_log(pipeline: client::InterceptorPipeline&, msg: const u8[:]) {
     let _ = pipeline.log_entries.try_push(entry);
 }
 
+// Defense(interceptor-log-redact-clamp): Redacts sensitive headers and clamps formatted
+// names/values to h_line.cap (256B) before push_log clamps to 128B; removing panics on long
+// headers or leaks secrets.
 fn log_redacted_headers(
     pipeline: client::InterceptorPipeline&,
     headers:  const http::HeaderMap&,

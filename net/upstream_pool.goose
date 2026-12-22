@@ -77,6 +77,8 @@ fn register_upstream_conn(
 
 // Signals epoll event flags (including EPOLLRDHUP, EPOLL_ERR, EPOLL_HUP) on an upstream socket descriptor.
 // Immediately marks idle connections with disconnect/error flags as unhealthy and evicts them.
+// Defense(upstream-rdhup-loss): Accumulates epoll flags via bitwise OR while in_use and merges on
+// release; overwriting or skipping in_use sockets loses EPOLLRDHUP and re-pools dead fds.
 fn notify_upstream_epoll_events(pool: UpstreamPool&, fd: i64, events: u32) -> bool {
     net_internal::native_net_pool_lock();
     defer net_internal::native_net_pool_unlock();

@@ -410,6 +410,8 @@ inline fn find_evictable_terminal_stream_idx(tbl: const QuicStreamTable&) -> i64
 // Looks up existing stream or inserts new stream.
 // Enforces MAX_STREAMS limits for peer-initiated streams (RFC 9000 Section 4.6).
 // Returns `(stream_index, ok)`.
+// Invariant(quic-stream-evict-retire): Appends before reusing terminal slots, tracks evicted IDs
+// in evicted_closed_ids/retired_contiguous_ord, and rolls back counters on error.
 fn get_or_open_stream(
     tbl:               QuicStreamTable&,
     stream_id:         u64,

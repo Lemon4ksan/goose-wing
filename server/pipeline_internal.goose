@@ -154,11 +154,27 @@ fn execute_bound_ingress_stage_verdict<UserStage>(
         },
         wire::STAGE_ID_SRV_IN_ROUTE_MATCH => {
             var dummy_match = server::RouteMatchResult.NotFound;
-            return stage_server_route_match(cfg.router, req, ext, dummy_match, res);
+            let v = stage_server_route_match(cfg.router, req, ext, dummy_match, res);
+            match dummy_match {
+                Found f => { sctx.handler_id = f.handler_id; },
+                _ => {},
+            };
+            return v;
         },
         wire::STAGE_ID_SRV_IN_RATELIMIT_ROUTE => {
             let lim .= select_stage_limiter(cfg, b.param_slot);
-            let rpath = if ext.canon_url.len > 0 { ext.canon_url[..] } else { req.url[..] };
+            var route_key: u8[..32] = [];
+            if sctx.handler_id >= 0 {
+                let _ = route_key.try_append("route:");
+                (sctx.handler_id as u64).format_u64_dec(route_key);
+            }
+            let rpath = if route_key.len > 0 {
+                route_key[..]
+            } else if ext.canon_url.len > 0 {
+                ext.canon_url[..]
+            } else {
+                req.url[..]
+            };
             return stage_server_ratelimit_route(lim, cfg.enable_rate_limiter, ext.peer_ip[..], rpath, now_ns, res);
         },
         wire::STAGE_ID_SRV_IN_CORS => { return stage_server_cors(cfg.cors_policy, cfg.enable_cors, req, res); },
@@ -240,13 +256,60 @@ fn evaluate_server_integrity_and_crypto(
     }
     let now_sec = resolve_auth_wall_sec(now_ns);
     if cfg.dpop_public_key.len > 0 {
-        let dpop_jwt = http::header(req, "DPoP");
+        // Defense(dpop-uniq-and-htu): Rejects duplicate DPoP headers (RFC 9449 Section 4.3) and
+        // reconstructs absolute http(s)://host+path htu from origin-form req.url.
+        var dpop_count: i64 = 0;
+        var dpop_idx:   i64 = -1;
+        for &e, ei in req.headers.entries {
+            if http::entry_name(req.headers, e).eq_ascii_fold("dpop") {
+                dpop_count += 1;
+                dpop_idx = ei;
+            }
+        }
+        guard dpop_count == 1 && dpop_idx >= 0 && dpop_idx < req.headers.entries.len else {
+            res.status_code = rfc::STATUS_UNAUTHORIZED;
+            return false;
+        }
+        let dpop_jwt = http::entry_value(req.headers, req.headers.entries[dpop_idx]);
+        guard dpop_jwt.len > 0 else {
+            res.status_code = rfc::STATUS_UNAUTHORIZED;
+            return false;
+        }
+        var target_uri: u8[..2048] = [];
+        let raw_htu = req.url[..];
+        var use_target = false;
+        if raw_htu.len > 0 && raw_htu[0] == '/' {
+            let host_hdr = http::header(req, "host").trim_lws();
+            let auth_pseudo = http::header(req, ":authority").trim_lws();
+            let eff_host = if auth_pseudo.len > 0 { auth_pseudo } else { host_hdr };
+            let scheme = if req.is_https || cfg.tls_enabled { "https://" } else { "http://" };
+            let q_pos = raw_htu.index_of_byte('?');
+            let f_pos = raw_htu.index_of_byte('#');
+            var p_end = raw_htu.len;
+            if q_pos >= 0 && q_pos < p_end { p_end = q_pos; }
+            if f_pos >= 0 && f_pos < p_end { p_end = f_pos; }
+            if eff_host.len > 0 && target_uri.try_append(scheme) &&
+                target_uri.try_append(eff_host) && target_uri.try_append(raw_htu[..p_end]) {
+                use_target = true;
+            } else {
+                res.status_code = rfc::STATUS_UNAUTHORIZED;
+                return false;
+            }
+        }
         let auth_hdr = http::header(req, rfc::HEADER_AUTHORIZATION).trim_lws();
         let dpop_tok_rest, is_dpop_auth = auth_hdr.strip_prefix_fold("dpop ");
         let access_tok = if is_dpop_auth { dpop_tok_rest.trim_lws() } else { "" };
-        let ok_dpop = dpop_jwt.len > 0 && auth::verify_dpop_proof_with_replay_cache(
-            cfg.dpop_replay_cache, dpop_jwt, cfg.dpop_public_key[..], req.method[..], req.url[..], now_sec, access_tok,
-        );
+        let ok_dpop = if use_target {
+            auth::verify_dpop_proof_with_replay_cache(
+                cfg.dpop_replay_cache, dpop_jwt, cfg.dpop_public_key[..],
+                req.method[..], target_uri[..], now_sec, access_tok,
+            )
+        } else {
+            auth::verify_dpop_proof_with_replay_cache(
+                cfg.dpop_replay_cache, dpop_jwt, cfg.dpop_public_key[..],
+                req.method[..], raw_htu, now_sec, access_tok,
+            )
+        };
         if !ok_dpop {
             res.status_code = rfc::STATUS_UNAUTHORIZED;
             return false;
@@ -273,19 +336,22 @@ fn dispatch_ingress_pipeline<UserStage>(
     sctx:       server::ServerStageCtx&,
     user_stage: UserStage&,
 ) -> server::PipelineOutcome, bool {
+    // Defense(pipeline-custom-enforce): Computes ran_mask during custom_bindings so omitted PSO
+    // security stages still execute instead of silently bypassing JWT/CSRF/CORS/rate limits.
+    var ran_mask: u64 = 0;
+    var ran_edge_filter = false;
     if cfg.wire_pipeline.has_custom_order {
-        let custom_out, is_term = dispatch_custom_stage_bindings(
+        let custom_out, is_term, did_run, did_ef = dispatch_custom_stage_bindings(
             cfg, req, res, ext, now_ns, sctx, user_stage,
         );
         guard !is_term else { return custom_out, true; }
-        if !evaluate_server_integrity_and_crypto(cfg, req, now_ns, res) {
-            return server::PipelineOutcome.CsrfRejected, true;
-        }
-        return server::PipelineOutcome.Handled, false;
+        ran_mask = did_run;
+        ran_edge_filter = did_ef;
     }
+    let rem_mask = mask & (0xFFFFFFFFFFFFFFFF ^ ran_mask);
 
     // Stage: Expect 100-continue validation (RFC 9110 Section 10.1.1)
-    if (mask & server::STAGE_INGRESS_EXPECT_100) != 0 {
+    if (rem_mask & server::STAGE_INGRESS_EXPECT_100) != 0 {
         let out, term = map_bound_stage_verdict(
             wire::STAGE_ID_SRV_IN_EXPECT_100, stage_server_expect_100(req, res, sctx), res,
         );
@@ -293,15 +359,17 @@ fn dispatch_ingress_pipeline<UserStage>(
     }
 
     // Stage: EdgeFilter L7 inspection
-    let ef_out, ef_term = map_bound_stage_verdict(
-        wire::STAGE_ID_SRV_IN_EDGE_FILTER,
-        stage_server_edge_filter(cfg.edge_filter, req, res, ext.canon_url[..]),
-        res,
-    );
-    guard !ef_term else { return ef_out, true; }
+    if !ran_edge_filter {
+        let ef_out, ef_term = map_bound_stage_verdict(
+            wire::STAGE_ID_SRV_IN_EDGE_FILTER,
+            stage_server_edge_filter(cfg.edge_filter, req, res, ext.canon_url[..]),
+            res,
+        );
+        guard !ef_term else { return ef_out, true; }
+    }
 
     // Stage: Global GCRA IP rate limiter
-    if (mask & server::STAGE_INGRESS_IP_RATELIMIT) != 0 {
+    if (rem_mask & server::STAGE_INGRESS_IP_RATELIMIT) != 0 {
         let out, term = map_bound_stage_verdict(
             wire::STAGE_ID_SRV_IN_RATELIMIT_IP,
             stage_server_ratelimit_ip(cfg.limiter, cfg.enable_rate_limiter, ext.peer_ip[..], now_ns, res),
@@ -311,11 +379,19 @@ fn dispatch_ingress_pipeline<UserStage>(
     }
 
     // Stage: Per-route GCRA rate limiter
-    if (mask & server::STAGE_INGRESS_ROUTE_RATELIMIT) != 0 {
+    // Defense(ratelimit-route-key): Keys per-route GCRA buckets on matched handler_id rather than
+    // raw URL path so parameterized routes (/users/1, /users/2) share one bucket.
+    if (rem_mask & server::STAGE_INGRESS_ROUTE_RATELIMIT) != 0 {
+        var route_key: u8[..32] = [];
+        if sctx.handler_id >= 0 {
+            let _ = route_key.try_append("route:");
+            (sctx.handler_id as u64).format_u64_dec(route_key);
+        }
+        let rpath = if route_key.len > 0 { route_key[..] } else { ext.canon_url[..] };
         let out, term = map_bound_stage_verdict(
             wire::STAGE_ID_SRV_IN_RATELIMIT_ROUTE,
             stage_server_ratelimit_route(
-                cfg.limiter, cfg.enable_rate_limiter, ext.peer_ip[..], ext.canon_url[..], now_ns, res,
+                cfg.limiter, cfg.enable_rate_limiter, ext.peer_ip[..], rpath, now_ns, res,
             ),
             res,
         );
@@ -323,19 +399,19 @@ fn dispatch_ingress_pipeline<UserStage>(
     }
 
     // Stage: CORS preflight and Fetch Metadata CSRF isolation
-    let cors_csrf_mask = mask & (server::STAGE_INGRESS_CORS_PREFLIGHT | server::STAGE_INGRESS_FETCH_CSRF);
+    let cors_csrf_mask = rem_mask & (server::STAGE_INGRESS_CORS_PREFLIGHT | server::STAGE_INGRESS_FETCH_CSRF);
     if cors_csrf_mask != 0 && (cfg.enable_cors || cfg.enable_csrf_guard) {
         let sec_outcome, is_term = evaluate_pipeline_cors_and_csrf(cfg, req, res, cors_csrf_mask);
         guard !is_term else { return sec_outcome, true; }
     }
 
     // Stage: Authenticated session cookie decryption
-    if (mask & server::STAGE_INGRESS_AUTH_COOKIE) != 0 {
+    if (rem_mask & server::STAGE_INGRESS_AUTH_COOKIE) != 0 {
         let _ = stage_server_auth_cookie(cfg.private_jar, req, ext, resolve_auth_wall_ns(now_ns));
     }
 
     // Stage: JWT Bearer token verification
-    if (mask & server::STAGE_INGRESS_AUTH_JWT) != 0 {
+    if (rem_mask & server::STAGE_INGRESS_AUTH_JWT) != 0 {
         let out, term = map_bound_stage_verdict(
             wire::STAGE_ID_SRV_IN_AUTH_JWT,
             stage_server_auth_jwt(cfg.jwks, cfg.jwt_options, req, ext, now_ns, res),
@@ -518,6 +594,9 @@ fn dispatch_matched_route<UserStage>(
 }
 
 // RFC 9110 Section 9.3.2: HEAD - Suppress body for HEAD requests while preserving Content-Length.
+// Defense(head-suppress-after-egress): Defers HEAD body suppression until after
+// dispatch_egress_pipeline and PreSerialize; clearing res.body earlier breaks ETag, 304, and
+// Content-Encoding (RFC 9110 Section 9.3.2).
 fn handle_head_method_suppression(req_method: const u8[:], res: http::Response&) {
     guard req_method == rfc::METHOD_HEAD else { return; }
     if http::header(res, rfc::HEADER_CONTENT_LENGTH).len == 0 && res.body.len > 0 {
@@ -719,11 +798,24 @@ fn dispatch_custom_stage_bindings<UserStage>(
     now_ns:     u64,
     sctx:       server::ServerStageCtx&,
     user_stage: UserStage&,
-) -> server::PipelineOutcome, bool {
+) -> server::PipelineOutcome, bool, u64, bool {
+    var ran_mask: u64 = 0;
+    var ran_edge_filter = false;
     for &b in cfg.wire_pipeline.custom_bindings {
+        match b.stage_id {
+            wire::STAGE_ID_SRV_IN_EXPECT_100 => { ran_mask |= server::STAGE_INGRESS_EXPECT_100; },
+            wire::STAGE_ID_SRV_IN_EDGE_FILTER => { ran_edge_filter = true; },
+            wire::STAGE_ID_SRV_IN_RATELIMIT_IP => { ran_mask |= server::STAGE_INGRESS_IP_RATELIMIT; },
+            wire::STAGE_ID_SRV_IN_RATELIMIT_ROUTE => { ran_mask |= server::STAGE_INGRESS_ROUTE_RATELIMIT; },
+            wire::STAGE_ID_SRV_IN_CORS => { ran_mask |= server::STAGE_INGRESS_CORS_PREFLIGHT; },
+            wire::STAGE_ID_SRV_IN_CSRF => { ran_mask |= server::STAGE_INGRESS_FETCH_CSRF; },
+            wire::STAGE_ID_SRV_IN_AUTH_COOKIE => { ran_mask |= server::STAGE_INGRESS_AUTH_COOKIE; },
+            wire::STAGE_ID_SRV_IN_AUTH_JWT => { ran_mask |= server::STAGE_INGRESS_AUTH_JWT; },
+            _ => {},
+        };
         let v = execute_bound_ingress_stage_verdict(cfg, b, req, res, ext, now_ns, sctx, user_stage);
         let outcome, is_term = map_bound_stage_verdict(b.stage_id, v, res);
-        guard !is_term else { return outcome, true; }
+        guard !is_term else { return outcome, true, ran_mask, ran_edge_filter; }
     }
-    return server::PipelineOutcome.Handled, false;
+    return server::PipelineOutcome.Handled, false, ran_mask, ran_edge_filter;
 }

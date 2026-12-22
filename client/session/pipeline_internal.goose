@@ -403,6 +403,9 @@ fn run_pre_hop_stages<UserStage>(
     return wire::StageVerdict.Continue;
 }
 
+// Defense(client-egress-complete): Dispatches both STAGE_ID_CLI_OUT_ALT_SVC and
+// STAGE_ID_CLI_OUT_DECOMPRESS registered in DEFAULT_CLI_OUT_STAGES; omitting either silently
+// skips HSTS/Alt-Svc/dict or decompression.
 fn dispatch_client_egress_stage(
     stage_id:             u8,
     session:              client::Client&,

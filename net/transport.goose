@@ -35,6 +35,7 @@ struct TunnelTransportSlot {
     kind:       TunnelOuterKind = TunnelOuterKind.None,
     raw_fd:     i64             = -1,
     tls_slot:   i64             = -1,
+    cipher_gen: u64             = 0,
     pipe_slot:  u16             = 0,
     pipe_gen:   u32             = 0,
     generation: u32             = 1,
@@ -81,7 +82,7 @@ enum Transport {
     Disconnected,
     Tcp { fd: i64 },
     Unix { fd: i64 },
-    Tls { fd: i64, record_seq_rx: u64, record_seq_tx: u64, cipher_slot: u16 },
+    Tls { fd: i64, record_seq_rx: u64, record_seq_tx: u64, cipher_slot: u16, cipher_gen: u64 },
     TlsBackend { fd: i64, endpoint_slot: i64 },
     Udp { fd: i64, peer_ip4: u32, peer_port: u16 },
     Mock { route_idx: u16, cursor: u32 },
@@ -353,6 +354,7 @@ fn alloc_tunnel_fd(outer: Transport&) -> i64, bool {
             rec.kind = TunnelOuterKind.PureTls;
             rec.raw_fd = t.fd;
             rec.tls_slot = t.cipher_slot;
+            rec.cipher_gen = t.cipher_gen;
             t.fd > 0 && t.cipher_slot < (tls::MAX_CIPHER_SLOTS as u16) && !is_tunnel_fd(t.fd)
         },
         TlsBackend tb => {
@@ -427,7 +429,7 @@ recursive fn tunnel_fd_close(fd: i64) {
     let next_gen = next_virtual_pipe_gen(s.generation);
     g_tunnel_slots[idx] = TunnelTransportSlot { generation: next_gen, .. };
     match s.kind {
-        PureTls => { tls::transport_close(s.raw_fd, (s.tls_slot & 0xFFFF) as u16); },
+        PureTls => { tls::transport_close(s.raw_fd, (s.tls_slot & 0xFFFF) as u16, s.cipher_gen); },
         BackendTls => { tls::endpoint_transport_close(s.raw_fd, s.tls_slot); },
         Virtual => {
             if virtual_pipe_gen_matches(s.pipe_slot, s.pipe_gen) {
@@ -706,7 +708,7 @@ fn close(t: Transport.Unix) {
 }
 
 fn close(t: Transport.Tls) {
-    tls::transport_close(t.fd, t.cipher_slot);
+    tls::transport_close(t.fd, t.cipher_slot, t.cipher_gen);
 }
 
 fn close(t: Transport.TlsBackend) {

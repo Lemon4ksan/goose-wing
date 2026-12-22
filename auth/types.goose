@@ -305,6 +305,8 @@ struct DPoPJtiEntry {
     last_used_seq:  u64    = 0,
 }
 
+// Invariant(replay-cache): Tracks replay order solely via entries and monotonic next_seq without
+// a separate head cursor that can drift out of sync during compaction.
 struct DPoPReplayCache {
     entries:  DPoPJtiEntry[..1024] = [],
     next_seq: u64                  = 0,

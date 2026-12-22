@@ -35,6 +35,8 @@ fn build_doh_post_body<B>(domain: const u8[:], qtype: u16, tx_id: u16, out: B&) 
 
 // Formats base64url query parameter for DoH GET request (RFC 8484 Section 4.1).
 // Leaves `out` unchanged on failure.
+// Defense(doh-query-sep): Selects ?dns=, dns=, or &dns= based on base_url query state;
+// unconditionally appending ?dns= produces malformed duplicate '?' delimiters.
 fn build_doh_get_url<B>(server_url: const u8[:], domain: const u8[:], qtype: u16, out: B&) -> bool {
     // RFC 8484 Section 3: Selection of DoH Server - URI template MUST use https:// scheme
     let base_url, _ = server_url.strip_suffix("{?dns}");

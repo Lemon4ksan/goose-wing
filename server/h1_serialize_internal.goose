@@ -348,6 +348,8 @@ enum FastCtSerializeResult {
     Overflow,
 }
 
+// Defense(h1-fast-ct-and-bounds): Verifies entry 0 is Content-Type before fast-path emission;
+// removing emits wrong header names when another header occupies slot 0.
 inline fn try_serialize_http1_fast_single_ct<Res, B>(
     res:          const Res&,
     server_name:  const u8[:],

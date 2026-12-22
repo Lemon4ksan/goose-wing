@@ -77,6 +77,8 @@ inline fn has_invalid_partition_key_byte(s: const u8[:]) -> bool {
 
 // Constructs a clean NetworkIsolationKey, marking `overflowed = true` (fail-closed)
 // when either site exceeds 256 bytes or contains partition delimiters / control bytes.
+// Defense(partition-key-cap): Uses try_set/try_append and fail-closed overflowed state; raw
+// appends abort or truncate keys and collapse distinct origins into one partition.
 fn new_network_isolation_key(top_level: const u8[:], frame: const u8[:]) -> NetworkIsolationKey {
     guard top_level.len > 0 || frame.len > 0 else {
         return empty_network_isolation_key();
@@ -120,6 +122,8 @@ fn empty_network_isolation_key() -> NetworkIsolationKey {
 // Example:
 //   nik = new_network_isolation_key("https://site-a.com", "https://site-b.com"), base_key = "example.com:443"
 //   returns: true, out = "example.com:443{https://site-a.com,https://site-b.com}"
+// Defense(partition-key-cap): Rolls back out via defer on !committed so overflowed isolation keys
+// never emit partial prefixes into shared partition maps.
 fn format_partitioned_key<B>(nik: const NetworkIsolationKey&, base_key: const u8[:], out: B&) -> bool {
     let saved_len = out.len;
     var committed = false;

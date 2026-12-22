@@ -235,6 +235,8 @@ enum MetadataIpMatch {
     Blocked,
 }
 
+// Defense(cgnat-bounds): Matches 100.64.0.0/10 with 64 <= octet1 <= 127; wider masks block public
+// 100.60/14 or miss 100.108/15 and 100.118/15.
 fn is_private_ipv4_octets(octet0: i32, octet1: i32) -> bool {
     if octet0 == 0 { return true; }                                      // 0.0.0.0/8
     if octet0 == 10 { return true; }                                     // 10.0.0.0/8

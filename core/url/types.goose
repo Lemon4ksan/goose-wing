@@ -208,6 +208,8 @@ fn parse_url(raw_input: const u8[:]) -> Url, UrlParseError {
 // Example:
 //   raw_input = "/path", base_url = Url { ... }
 //   returns: Url { ... }, UrlParseError.None
+// Defense(url-resolve-cap): Returns InputTooLong when base+relative exceeds 2048-byte URL buffer
+// instead of truncating or aborting (RFC 3986 Section 5.2).
 fn parse_url_with_base(raw_input: const u8[:], base_url: const Url&) -> Url, UrlParseError {
     var out_url = Url { valid: false, .. };
     let err = parse_url_internal(raw_input, base_url, base_url.valid, out_url);

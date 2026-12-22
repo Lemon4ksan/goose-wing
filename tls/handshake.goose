@@ -33,6 +33,8 @@ namespace tls_internal = wing_tls_internal;
 // - Post-handshake: NewSessionTicket and KeyUpdate accepted; CertificateRequest requires PostHandshakeAuth.Offered.
 // - HelloRetryRequest: client transitions to ClientWaitSH waiting for ServerHello2 (not ClientWaitEE).
 // - Synthetic message_hash (254) strictly rejected from wire.
+// Defense(tls13-hs-fsm): Rejects out-of-order handshake messages, wire message_hash (254), and
+// post-Connected renegotiation (RFC 8446 Section 4).
 fn validate_client_handshake_transition(
     current:           HsState,
     incoming_msg_type: u8,
@@ -254,6 +256,8 @@ fn parse_live_server_hello(payload: const u8[:], out: ParsedServerHello&) -> boo
 // Example:
 //   payload = [0x00, 0x01, 0x00, 0x00]
 //   returns: ok = true, out populated
+// Defense(tls13-nst-strict): Rejects forbidden/duplicate NST extensions, early_data with lifetime
+// 0, and duplicate ticket nonce/payload (RFC 8446 Sections 4.2 and 4.6.1).
 fn parse_new_session_ticket(payload: const u8[:], out: NewSessionTicketMsg&) -> bool {
     let saved = out;
     out = NewSessionTicketMsg { .. };

@@ -58,6 +58,7 @@ struct Request {
     body_prechunked:      bool                     = false,
     disallow_early_data:  bool                     = false,
     is_secret_body:       bool                     = false,
+    is_https:             bool                     = false,
     body:                 u8[>..]                  = [],
 }
 
@@ -418,6 +419,8 @@ fn path_slice(req: const Request&) -> const u8[:] {
 
 // Looks up query parameter `key` in `req.query_params` or the URL query string of `req.url` into `out`.
 // Rolls back `out` on missing key or capacity overflow.
+// Defense(req-rollback-copy): Snapshots out with copy(out) before mutation to prevent resize
+// panic or stale DTO fields on error.
 fn query_param<B>(req: const Request&, key: const u8[:], out: B&) -> bool {
     let saved = copy(out);
     var committed = false;

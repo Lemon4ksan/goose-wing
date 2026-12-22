@@ -120,6 +120,8 @@ const KQUEUE_EV_ERROR_FLAG:      u16 = 0x4000;
 const NS_TO_MS_MULHI_RECIP:      u64 = 0x10C6F7A0B5EE;
 const MAX_POLL_TIMEOUT_NS:       u64 = 2147483647000000;
 
+// Defense(edge-unreported-ready): Clears only the reported triggered mask in Edge mode; clearing
+// all ready bits drops unpolled write/error readiness.
 inline fn apply_trigger_clear_mask(t: core::PollTrigger.Edge, sim: net::SimulatedReadyState&, triggered: u32) {
     sim.ready &= ~triggered;
     sim.bytes = 0;

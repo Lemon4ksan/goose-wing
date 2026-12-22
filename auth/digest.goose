@@ -108,6 +108,9 @@ fn serialize_digest_auth<B>(
 }
 
 // RFC 7616 Section 3.3: Synchronizes stored challenge with incoming `stale=true` nonce and resets `nc` to 1.
+// Defense(rfc-parity): Allows empty creds.password during stale-nonce sync; requiring
+// password.len > 0 breaks RFC 7616 Section 3.4 passwd = *OCTET accounts accepted by
+// compute_digest_response.
 fn sync_digest_stale_challenge(
     stored:   DigestChallenge&,
     incoming: const DigestChallenge&,
@@ -163,6 +166,8 @@ fn refresh_digest_stale_nonce(
 }
 
 // Computes and serializes an RFC 7616 `Authorization: Digest ...` header value into `out`.
+// Defense(digest-wipe-atomic): Clears out_header on failure and zeroizes HA1/A3 intermediates
+// before return.
 fn compute_digest_response<B>(
     challenge: const DigestChallenge&,
     creds:     const DigestCredentials&,

@@ -239,6 +239,9 @@ fn compute_401_digest_header<B>(
     return true;
 }
 
+// Defense(basic-auth-bounds-reset): Sizes buffers for 128+1+128B credentials (zeroized on exit),
+// checks auth-scheme delimiter boundaries, and resets auth_retried across redirects; removing
+// truncates valid creds.
 fn compute_401_basic_header<B>(session: const client::Client&, out: B&) -> bool {
     // RFC 7617 Section 2: The 'Basic' Authentication Scheme - user-id MUST NOT contain a colon.
     guard !session.creds.username[..].contains_byte(':') else { return false; }
@@ -409,6 +412,8 @@ fn find_auth_header_from_response<B>(
     return false;
 }
 
+// Defense(auth-retry-cookie-refresh): Removes existing Cookie header before reloading jar after
+// 401 Set-Cookie ingestion; removing keeps stale cookies when a 401 expires them.
 fn prepare_auth_retry_hop(
     session:       client::Client&,
     ctx:           RequestExecutionContext&,
@@ -609,6 +614,9 @@ fn attach_dictionary_request_headers(
 
 // RFC 9842 Section 2.1: Use-As-Dictionary - Registers a response body in `session.dict_cache` when
 // `Use-As-Dictionary` is present, and verifies/decodes `dcz` or `dcb` Content-Encoding payloads.
+// Defense(dict-decode-before-store): Decompresses dcz/dcb and verifies magic/hash before
+// inserting out[prev_len..] into dict_cache; inserting raw_body poisons the cache on decode
+// failure.
 fn process_dictionary_response<B>(
     session:          client::Session&,
     origin:           const u8[:],

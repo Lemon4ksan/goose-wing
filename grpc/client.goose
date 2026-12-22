@@ -89,6 +89,8 @@ fn resolve_client_compression(use_comp: bool, comp_enc: const u8[:]) -> const u8
 }
 
 // Builds a low-level HeaderMap for native HTTP/2 or HTTP/3 framing.
+// Defense(grpc-path-cap): Sizes path_buf to u8[..288] (max 258 bytes for two 128-byte segments
+// plus slashes) so oversized names cannot abort.
 fn build_request_headers(
     cfg:         const CallConfig&,
     host:        const u8[:],
@@ -279,6 +281,8 @@ fn parse_unary_response(
 // Example:
 //   status_val = "0"
 //   returns: 0
+// Invariant(grpc-status-parse): Returns 2 (Unknown) on empty or non-numeric grpc-status strings
+// so malformed error statuses cannot masquerade as 0 (Ok).
 fn parse_status_code(status_val: const u8[:]) -> u32 {
     let trimmed = status_val.trim_lws();
     guard trimmed.len > 0 else { return 2; }

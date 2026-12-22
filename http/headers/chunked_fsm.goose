@@ -171,6 +171,8 @@ fn feed_chunk_trailer(
 }
 
 // Consumes a single character of chunk hex size or delimiter (RFC 9112 §7.1.1).
+// Defense(chunked-ext-te-strict): Counts every chunk-size/BWS byte against ext_bytes, allows BWS
+// before '=' in chunk-ext, and validates Transfer-Encoding params during tracking.
 checkfree fn feed_chunk_hex_char(dec: ChunkFsmDecoder&, c: u8) -> bool {
     dec.ext_bytes++;
     if dec.ext_bytes > 1024 {
@@ -538,6 +540,8 @@ checkfree fn feed_chunk_body(
 // Example:
 //   data = "5\r\nhello\r\n", dec = new_chunk_fsm_decoder()
 //   returns: YieldChunk, offset = 10, chunk = "hello"
+// Defense(chunk-fsm-split-crlf): Enforces CR then LF across chunk boundaries and latches sticky
+// Error on bare LF/NUL/non-CR (RFC 9112 Section 7.1).
 fn chunk_fsm_feed(
     dec:  ChunkFsmDecoder&,
     data: const u8[:],

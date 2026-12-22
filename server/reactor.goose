@@ -124,6 +124,8 @@ fn alloc_worker_h2_session(
     return -1;
 }
 
+// Defense(reactor-h2-slab-reclaim): Calls cleanup_h2_server_session on slot teardown; removing
+// leaks 64 KiB SpillSlabs.
 fn free_worker_h2_session(
     state:    server_internal::ReactorState&,
     h2_idx:   i16,
@@ -220,6 +222,7 @@ fn slot_transport(table: const SoAConnTable&, slot: i64) -> net::Transport {
             record_seq_rx: 0,
             record_seq_tx: 0,
             cipher_slot:   table.tls_slots[slot],
+            cipher_gen:    tls::cipher_slot_generation(table.tls_slots[slot]),
         };
     }
     return net::Transport.Tcp { fd: fd };
@@ -396,6 +399,8 @@ inline fn h3_build_legacy_request(
 }
 
 // Processes an incoming HTTP/3 request stream payload through `H3Connection` and `server.pipeline` (RFC 9114).
+// Defense(h3-header-name-cap): Bounds lname to 256 B and guards hdr_name.len <= lname.cap before
+// lowercasing; removing aborts on header names > 64 B.
 fn handle_h3_server_datagram<B>(
     server:    HttpServer&,
     h3_conn:   http3::Connection&,
@@ -521,6 +526,8 @@ fn serve_h3_with_certs(
     guard net::tcp_set_nonblocking(udp_fd, true) else { return 0; }
     var cert_buf: u8[..16384] = [];
     var key_buf:  u8[..16384] = [];
+    // Defense(h3-key-zeroize): Wipes loaded PEM private key buffer before returning.
+    defer core::secure_zeroize_slice(key_buf[..]);
     h3_load_server_pem_pair(server, cert_pem, key_pem, cert_buf, key_buf);
 
     let idle_ms = if server.idle_timeout_ms > 0 { server.idle_timeout_ms } else { 30000 };
@@ -605,6 +612,8 @@ fn set_h3_endpoint_credentials_pem(
 }
 
 fn close_h3_server_endpoint(ep: H3ServerEndpoint&) {
+    core::secure_zeroize_slice(ep.key_pem[..]);
+    ep.key_pem.clear();
     server_internal::h3_cleanup_small_state(ep.edge_state);
     if ep.quic_ep.slot_idx >= 0 {
         quic::quic_server_close(ep.quic_ep);

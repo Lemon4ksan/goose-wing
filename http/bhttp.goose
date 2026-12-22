@@ -165,6 +165,8 @@ fn bhttp_encode_request_indeterminate<B>(req: const BhttpRequest&, out: B&) -> i
 // Example:
 //   raw = [0x00, 0x03, 'G','E','T', 0x05, 'h','t','t','p','s', 0x0B, ...("example.com"), 0x01, '/', 0x00]
 //   returns: ok = true, out.method = "GET", out.scheme = "https", out.authority = "example.com"
+// Defense(bhttp-decode-strict): Enforces lowercase field names via is_valid_header_name_h2,
+// decodes leading 1xx sections on known-length responses, and resets out on request error.
 fn bhttp_decode_request(raw: const u8[:], out: BhttpRequest&) -> bool {
     http_internal::reset_bhttp_request(out);
 

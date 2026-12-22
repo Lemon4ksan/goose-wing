@@ -93,6 +93,9 @@ fn generate_websocket_key<B>(random_16: const u8[16]&, out: B&) {
 
 // Checks if a requested subprotocol is present in the comma-separated Sec-WebSocket-Protocol
 // header list and consists exclusively of valid RFC 6455 §4.2.1 / RFC 9110 `tchar` token characters.
+// Defense(ws-handshake-strict): Validates every byte of target with core::is_tchar and matches
+// tokens case-sensitively so malformed or ambiguous subprotocols fail closed (RFC 6455 Section
+// 4.1).
 fn has_subprotocol_token(list: const u8[:], target: const u8[:]) -> bool {
     guard list.len > 0 && target.len > 0 else { return false; }
     for b in target {
@@ -167,6 +170,9 @@ fn validate_client_upgrade_response(
 }
 
 // Server-side WebSocket upgrade handler (RFC 6455). Validates client request and populates 101 response.
+// Defense(ws-handshake-strict): Rejects HTTP/1.0 upgrades, duplicate
+// Sec-WebSocket-Key/Version/Host/Origin headers, and non-tchar subprotocol tokens (RFC 6455
+// Sections 4.1-4.2.1).
 fn ws_upgrade_request(
     req:            const http::Request&,
     out_resp:       http::Response&,

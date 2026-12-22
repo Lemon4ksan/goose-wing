@@ -312,6 +312,9 @@ fn verify_jwt_algorithm(header_alg: JwtAlg, expected_alg: JwtAlg, allow_none: bo
 }
 
 // RFC 7515 Section 4.1.9: "typ" (Type) Header Parameter - handles optional "application/" prefix per RFC.
+// Defense(jwt-typ-confusion): Folds application/ case-insensitively and forbids / in the stripped
+// subtype; removing either mishandles APPLICATION/at+jwt or double-prefixed types (RFC 7515
+// Section 4.1.9).
 fn is_matching_jwt_typ(header_typ: const u8[:], expected_typ: const u8[:]) -> bool {
     guard expected_typ.len > 0 else { return true; }
     guard header_typ.len > 0 else { return false; }

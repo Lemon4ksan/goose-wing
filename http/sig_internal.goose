@@ -1119,14 +1119,32 @@ inline fn sf_f64_to_milliths(d: f64) -> i64 {
     return adjusted as i64;
 }
 
+// Defense(sig-item-param-escape): Re-escapes unescaped SfItemParam string values when emitting
+// @signature-params without double-escaping raw SfItem.str_val callers (RFC 9421 / RFC 9651).
+fn append_wire_escaped_sf_string<B>(s: const u8[:], out: B&) -> bool {
+    guard out.try_push('"' as u8) else { return false; }
+    for b in s {
+        if b == '"' || b == '\\' {
+            guard out.try_push('\\' as u8) && out.try_push(b) else { return false; }
+        } else {
+            guard out.try_push(b) else { return false; }
+        }
+    }
+    return out.try_push('"' as u8);
+}
+
 fn append_wire_item_params<B>(params: const http::SfItemParam[:], out: B&) -> bool {
     for &p in params {
         guard out.try_push(';' as u8) && out.try_append(p.key[..]) else { return false; }
         if p.kind == http::SfType.Boolean && p.bool_val {
             continue;
         }
-        guard out.try_push('=' as u8) &&
-              http::append_wire_sf_bare(p.kind, p.int_val, p.dec_val, p.str_val[..], p.bool_val, out) else {
+        guard out.try_push('=' as u8) else { return false; }
+        if p.kind == http::SfType.String {
+            guard append_wire_escaped_sf_string(p.str_val[..], out) else { return false; }
+            continue;
+        }
+        guard http::append_wire_sf_bare(p.kind, p.int_val, p.dec_val, p.str_val[..], p.bool_val, out) else {
             return false;
         }
     }

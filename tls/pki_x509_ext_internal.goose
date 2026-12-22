@@ -174,6 +174,8 @@ fn x509_parse_bc_path_len(bc_seq: core::ByteCursor&, cert: tls::ParsedCert&) {
     cert.path_len_constraint = min(path_len, 255) as i32;
 }
 
+// Defense(x509-bc-der-strict): Rejects truncated basicConstraints SEQUENCE and non-BOOLEAN cA by
+// flagging has_unsupported_critical (RFC 5280 Section 4.2.1.9).
 fn x509_parse_basic_constraints_ext(
     ext_val:     core::ByteCursor&,
     cert:        tls::ParsedCert&,
@@ -645,6 +647,8 @@ fn x509_parse_single_cert_extension(
 }
 
 // Parses X.509 extensions for BasicConstraints, KeyUsage, and SubjectAltName.
+// Defense(critical-ext-truncation): Returns false on malformed extension elements instead of
+// breaking; silent break skips subsequent critical extensions (RFC 5280 Section 4.2).
 fn read_cert_extensions(
     raw_cert:    const u8[:],
     ext_seq:     core::ByteCursor&,
@@ -782,6 +786,8 @@ fn x509_read_tbs_components(
     return inner_span, true;
 }
 
+// Defense(fail-open-sig): Requires unused_bits == 0 and non-empty signature BIT STRING; removing
+// lets empty or padded outer signatures pass X.509 parsing (RFC 5280 Section 4.1.1.3).
 fn x509_read_outer_signature(
     raw_cert:      const u8[:],
     cert_seq:      core::ByteCursor&,

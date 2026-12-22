@@ -162,6 +162,8 @@ fn ratchet_slot_tx_traffic_keys(slot: tls::CipherSlot&) -> bool {
     );
 }
 
+// Defense(sha384-psk-cap): Sizes resumption PSK buffer to 48 bytes and slices to hash_len; a
+// 32-byte buffer fails all TLS_AES_256_GCM_SHA384 tickets (RFC 8446 Section 4.6.1).
 fn store_slot_nst_global(slot: const tls::CipherSlot&, nst: const tls::NewSessionTicketMsg&) {
     guard slot.enable_session_tickets && slot.server_name.len > 0 && nst.ticket_lifetime > 0 else { return; }
     var ks_res = KeySchedule {

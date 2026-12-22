@@ -6,6 +6,7 @@
 // RUN: %t.exe | %FileCheck %s
 
 import std;
+import json;
 import crypto from "SorinS/goose-crypto@v0.9.9";
 import wing from "../..";
 
@@ -167,14 +168,100 @@ fn test_core_alerts_506_to_509_verified() {
     print("core_507_509: ok");
 }
 
+fn test_round2_cache_and_http_fixes() {
+    // #778: duplicate max-age must mark CC_INVALID_FRESHNESS instead of keeping laxer later value
+    var cc_hdrs = http::HeaderMap { .. };
+    assert(http::append_header(cc_hdrs, "Cache-Control", "max-age=0, max-age=86400"));
+    let cc_dup = http::parse_cache_control_headers(cc_hdrs);
+    assert((cc_dup.flags & http::CC_INVALID_FRESHNESS) != 0);
+
+    // #775: shared cache keys for HTTP vs HTTPS origin-form requests with same Host must differ
+    var req_http = http::Request { method: "GET", url: "/secret", is_https: false, .. };
+    assert(http::append_header(req_http.headers, "Host", "example.com"));
+    var req_https = http::Request { method: "GET", url: "/secret", is_https: true, .. };
+    assert(http::append_header(req_https.headers, "Host", "example.com"));
+    let opts_shared = http::CacheOptions { shared: true, .. };
+    var k_http:  u8[..2048] = [];
+    var k_https: u8[..2048] = [];
+    assert(http_internal::canonicalize_cache_key_for_request(opts_shared, req_http, k_http));
+    assert(http_internal::canonicalize_cache_key_for_request(opts_shared, req_https, k_https));
+    assert(k_http[..] != k_https[..]);
+
+    // #784: reset_for_keep_alive zeroizes raw_buf backing bytes
+    var map_sens = http::HeaderMap { .. };
+    assert(http::append_header(map_sens, "Authorization", "Bearer top-secret-token"));
+    let used_len = map_sens.raw_buf.len;
+    assert(used_len > 0);
+    http::reset_for_keep_alive(map_sens);
+    assert(map_sens.raw_buf.len == 0);
+
+    // #783: respond_redirect fails closed when headers cannot fit Location without mutating status/body
+    var full_res = http::Response { status_code: 200, body: "keep", .. };
+    for _ in 128 {
+        let _ = http::append_header(full_res.headers, "X-Fill", "1");
+    }
+    assert(!http::respond_redirect(full_res, "https://example.com/new", 302));
+    assert(full_res.status_code == 200 && full_res.body[..] == "keep");
+
+    // #780: direct array decode rejects >64 nesting depth
+    var deep_json: u8[..256] = [];
+    for _ in 70 { let _ = deep_json.try_push('['); }
+    for _ in 70 { let _ = deep_json.try_push(']'); }
+    var deep_out: i64[>..] = [];
+    var jr = json::Reader { text: deep_json[..], .. };
+    http::json_decode(deep_out, jr);
+    assert(jr.error.len > 0);
+
+    // F031: 304 ETag strong mismatch rejects update without mutating cached entry
+    var cache = http::Cache { options: http::CacheOptions { .. }, .. };
+    var get_req = http::new_request("GET", "http://example.com/item");
+    var orig_resp = http::Response { status_code: 200, body: "body-v1", .. };
+    assert(http::append_header(orig_resp.headers, "Cache-Control", "max-age=60"));
+    assert(http::append_header(orig_resp.headers, "ETag", "\"v1\""));
+    let ts_store = http::new_cache_timestamps(100, 100, 100);
+    let dec_store = http::on_response(cache, get_req, orig_resp, ts_store);
+    assert(dec_store.kind == http::ResponseDecisionKind.StoreAndReturn);
+    let lk_reval = http::lookup(cache, get_req, 200);
+    assert(lk_reval.kind == http::LookupResultKind.Revalidate);
+    var bad_304 = http::Response { status_code: 304, .. };
+    assert(http::append_header(bad_304.headers, "ETag", "\"v2\""));
+    let ts_reval = http::new_cache_timestamps(200, 200, 200);
+    let dec_304 = http::freshen_cached_entry_304(
+        cache, lk_reval.entry_idx, bad_304, ts_reval, get_req.headers, get_req.url[..],
+    );
+    assert(dec_304.kind == http::ResponseDecisionKind.PassThrough);
+
+    // #774: HEAD matching cached GET on 5xx stale-if-error returns empty body and final_method == "HEAD"
+    var sie_cache = http::Cache { options: http::CacheOptions { .. }, .. };
+    var sie_get = http::new_request("GET", "http://example.com/sie");
+    var sie_resp = http::Response { status_code: 200, body: "cached-body", .. };
+    assert(http::append_header(sie_resp.headers, "Cache-Control", "max-age=1, stale-if-error=600"));
+    let ts_sie_s = http::with_monotonic(http::new_cache_timestamps(100, 100, 100), 1000, 1000, 1000);
+    let _ = http::on_response(sie_cache, sie_get, sie_resp, ts_sie_s);
+    var sie_head = http::new_request("HEAD", "http://example.com/sie");
+    let lk_sie = http::lookup(sie_cache, sie_head, 110);
+    var gw_503 = http::Response { status_code: 503, .. };
+    let ts_sie_e = http::new_cache_timestamps(110, 110, 110);
+    let dec_sie = http::on_response(sie_cache, sie_head, gw_503, ts_sie_e, lk_sie.entry_idx);
+    assert(dec_sie.kind == http::ResponseDecisionKind.FreshenAndReturn &&
+        dec_sie.response.body.len == 0 && dec_sie.response.final_method[..] == "HEAD");
+    // #773: entry stored with monotonic=true evaluated with monotonic=false past stale-if-error window fails closed
+    let ts_sie_exp = http::new_cache_timestamps(900, 900, 900);
+    let dec_sie_exp = http::on_response(sie_cache, sie_head, gw_503, ts_sie_exp, lk_sie.entry_idx);
+    assert(dec_sie_exp.kind == http::ResponseDecisionKind.PassThrough);
+    print("round2_cache_http: ok");
+}
+
 fn main() {
     test_find_matching_entry_pre_1970_date();
     test_range_syntax_rfc9110();
     test_range_full_header_map_rollback();
     test_core_alerts_506_to_509_verified();
+    test_round2_cache_and_http_fixes();
 }
 
 // CHECK: pre_1970_date: ok
 // CHECK-NEXT: range_syntax: ok
 // CHECK-NEXT: range_full_hdr_rollback: ok
 // CHECK-NEXT: core_507_509: ok
+// CHECK-NEXT: round2_cache_http: ok

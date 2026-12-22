@@ -99,6 +99,8 @@ fn new_upstream_cluster(policy: LbPolicy = LbPolicy.RoundRobin, max_fails: i32 =
 }
 
 // Registers an upstream backend target with optional TLS, SNI override, and HTTP/2 preference.
+// Defense(upstream-host-nonempty): Rejects empty or delimiter-bearing hosts and port 0 before
+// registration; otherwise targets serialize invalid empty upstream authorities.
 fn add_upstream_target_tls(
     cluster:  UpstreamCluster&,
     host:     const u8[:],
@@ -206,6 +208,8 @@ fn select_upstream_with_key(cluster: UpstreamCluster&, hash_key: const u8[:]) ->
 }
 
 // Selects next healthy upstream target index according to configured LbPolicy.
+// Defense(lb-circuit-recover): Recomputes circuit_open from selectable targets on probing
+// transition so Open clusters can recover.
 fn select_upstream(cluster: UpstreamCluster&) -> i32, bool {
     return select_upstream_with_key(cluster, "");
 }

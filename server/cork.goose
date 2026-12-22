@@ -65,6 +65,8 @@ fn cork_send_raw2(fd: i64, head: const u8[:], body: const u8[:]) -> i32 {
         if w1 < head.len { return w1; }
         let w2 = net::virtual_fd_send(fd, body);
         if w2 > 0 { return core::add_sat_i64(w1, w2) as i32; }
+        // Defense(cork-vfd-err): Propagates virtual-pipe body errors instead of returning partial w1 as success.
+        if w2 < 0 { return w2; }
         return w1;
     }
     return net::tcp_send2(fd, head, body);
@@ -181,17 +183,35 @@ fn cork_send_chunk_direct(
 ) -> i32 {
     let w1 = cork_send_raw2(sc.sock_fd, chunk_hdr, payload);
     guard w1 >= 0 else { return w1; }
-    guard w1 == head_body_len else { return -1; }
+    // Defense(cork-chunk-partial): Buffers unsent chunk tail when it fits in sc.buffer so retries
+    // never desync the HTTP/1.1 chunk stream; returns -1 on unrecoverable partial overflow.
+    if w1 < head_body_len {
+        let unsent_total = core::add_sat_i64(head_body_len - w1, 2);
+        guard unsent_total <= sc.buffer.cork_available() else { return -1; }
+        var skip = w1 as i64;
+        if skip < chunk_hdr.len {
+            let _ = sc.buffer.cork_write(chunk_hdr[skip..]);
+            skip = 0;
+        } else {
+            skip -= chunk_hdr.len;
+        }
+        if skip < payload.len {
+            let _ = sc.buffer.cork_write(payload[skip..]);
+        }
+        let _ = sc.buffer.cork_write("\r\n");
+        return frame_len as i32;
+    }
     let w2 = cork_send_raw(sc.sock_fd, "\r\n");
     if w2 == 2 {
         return core::add_sat_i64(w1, 2) as i32;
     }
-    if w2 == CORK_WOULD_BLOCK {
-        // sc.buffer was flushed empty above; queue closing CRLF so retries never duplicate the chunk.
+    if w2 == CORK_WOULD_BLOCK || w2 == 0 {
+        guard sc.buffer.cork_available() >= 2 else { return -1; }
         let _ = sc.buffer.cork_write("\r\n");
         return frame_len as i32;
     }
     if w2 == 1 {
+        guard sc.buffer.cork_available() >= 1 else { return -1; }
         let _ = sc.buffer.cork_write("\n");
         return frame_len as i32;
     }

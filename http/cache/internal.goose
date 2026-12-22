@@ -104,17 +104,31 @@ fn apply_cache_control_boolean(name: const u8[:], val: const u8[:], cc: http::Ca
 }
 
 // Applies delta-seconds numeric Cache-Control directives.
+// Defense(cache-dup-cc-directive): Marks freshness invalid when repeated max-age, s-maxage, or
+// min-fresh directives disagree so a later laxer value cannot override an earlier stricter limit.
 fn apply_cache_control_numeric(name: const u8[:], val: const u8[:], cc: http::CacheControl&) -> bool {
     if name.eq_ascii_fold("max-age") {
         let secs, ok = http::parse_delta_seconds(val);
-        if ok { cc.flags |= http::CC_HAS_MAX_AGE; cc.max_age = secs; }
-        else { cc.flags |= http::CC_INVALID_FRESHNESS; }
+        if !ok {
+            cc.flags |= http::CC_INVALID_FRESHNESS;
+        } else if (cc.flags & http::CC_HAS_MAX_AGE) != 0 && cc.max_age != secs {
+            cc.flags |= http::CC_INVALID_FRESHNESS;
+        } else {
+            cc.flags |= http::CC_HAS_MAX_AGE;
+            cc.max_age = secs;
+        }
         return true;
     }
     if name.eq_ascii_fold("s-maxage") {
         let secs, ok = http::parse_delta_seconds(val);
-        if ok { cc.flags |= http::CC_HAS_S_MAXAGE; cc.s_maxage = secs; }
-        else { cc.flags |= http::CC_INVALID_FRESHNESS; }
+        if !ok {
+            cc.flags |= http::CC_INVALID_FRESHNESS;
+        } else if (cc.flags & http::CC_HAS_S_MAXAGE) != 0 && cc.s_maxage != secs {
+            cc.flags |= http::CC_INVALID_FRESHNESS;
+        } else {
+            cc.flags |= http::CC_HAS_S_MAXAGE;
+            cc.s_maxage = secs;
+        }
         return true;
     }
     if name.eq_ascii_fold("max-stale") {
@@ -132,8 +146,14 @@ fn apply_cache_control_numeric(name: const u8[:], val: const u8[:], cc: http::Ca
     }
     if name.eq_ascii_fold("min-fresh") {
         let secs, ok = http::parse_delta_seconds(val);
-        if ok { cc.flags |= http::CC_HAS_MIN_FRESH; cc.min_fresh = secs; }
-        else { cc.flags |= http::CC_INVALID_FRESHNESS; }
+        if !ok {
+            cc.flags |= http::CC_INVALID_FRESHNESS;
+        } else if (cc.flags & http::CC_HAS_MIN_FRESH) != 0 && cc.min_fresh != secs {
+            cc.flags |= http::CC_INVALID_FRESHNESS;
+        } else {
+            cc.flags |= http::CC_HAS_MIN_FRESH;
+            cc.min_fresh = secs;
+        }
         return true;
     }
     if name.eq_ascii_fold("stale-while-revalidate") {
@@ -416,11 +436,13 @@ inline fn is_valid_cache_host_header(host: const u8[:]) -> bool {
 fn scope_origin_cache_url_by_host(
     host_raw:   const u8[:],
     origin_key: const u8[:],
+    is_https:   bool,
     out:        u8[..2048]&,
 ) -> bool {
     guard is_valid_cache_host_header(host_raw) else { return false; }
     var candidate: u8[..2048] = [];
-    guard candidate.try_append("http://") else { return false; }
+    let scheme = if is_https { "https://" } else { "http://" };
+    guard candidate.try_append(scheme) else { return false; }
     guard candidate.try_append(host_raw) else { return false; }
     guard candidate.try_append(origin_key) else { return false; }
     let parsed, err = core::parse_url(candidate[..]);
@@ -463,7 +485,9 @@ fn canonicalize_cache_key_for_request(
     guard has_host else { return false; }
     let _, has_dup_host = http::next_header_value(req.headers, "", "host", cursor);
     guard !has_dup_host else { return false; }
-    guard scope_origin_cache_url_by_host(first_host.trim_lws(), key, out) else { return false; }
+    guard scope_origin_cache_url_by_host(first_host.trim_lws(), key, req.is_https, out) else {
+        return false;
+    }
     committed = true;
     return true;
 }
@@ -566,6 +590,9 @@ fn has_nonempty_header_entry(map: const http::HeaderMap&, name: const u8[:]) -> 
     return false;
 }
 
+// Defense(cache-reval-valid-check): Requires entry.is_valid && !entry.security_zeroed so
+// invalidated slots cannot resurrect on 304; sibling guards check Cache-Group origin and 5xx
+// codes.
 fn matches_revalidated_entry(
     entry:       const http::CachedEntry&,
     req_headers: const http::HeaderMap&,
@@ -789,6 +816,8 @@ fn compute_last_modified_heuristic(
 }
 
 // Evaluates whether serving stale response is permitted under max-stale or stale-while-revalidate.
+// Invariant(cache-stale-nonneg): Requires current_age >= lifetime before checking max-stale,
+// stale-while-revalidate, or stale-if-error so fresh entries stay bound.
 fn evaluate_stale_allowance(
     resp_cc:     const http::CacheControl&,
     req_cc:      const http::CacheControl&,
@@ -909,6 +938,8 @@ fn extract_vary_value(
 }
 
 // Checks whether a header must be stripped prior to storage in cache.
+// Defense(cache-strip-vary-304): Strips only listed private/no-cache fields, fails closed on >512
+// B combined Vary values, and merges multi-line 304 headers in two passes with rollback.
 fn should_strip_from_cache(entry_flags: u8, name: const u8[:], shared: bool, cc: const http::CacheControl&) -> bool {
     if (entry_flags & http::HEADER_FLAG_SECURITY_STATE) != 0 ||
        name.eq_ascii_fold("strict-transport-security") ||

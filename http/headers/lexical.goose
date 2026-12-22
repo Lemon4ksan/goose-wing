@@ -391,6 +391,8 @@ fn is_valid_transfer_coding(coding: const u8[:]) -> bool {
 // Validates a Transfer-Encoding header value (RFC 9112 Section 6.1, Section 7.1 & uWebSockets #1941 / #1943).
 // Allows comma-separated list of transfer codings (e.g. gzip, identity, br, deflate),
 // but requires that 'chunked' (case-insensitive) be the final coding and appear exactly once.
+// Defense(te-chunked-final): Requires chunked to appear exactly once and last in
+// Transfer-Encoding to prevent desync (RFC 9112 Section 6.1).
 fn validate_transfer_encoding_value(val: const u8[:]) -> bool {
     let trimmed = val.trim_lws();
     guard trimmed.len > 0 else { return false; }
@@ -450,7 +452,12 @@ checkfree fn hash_header_name(name: const u8[:]) -> u32 {
 
 // ---- wire parser lexical helpers -------------------------------------------
 
-checkfree fn advance_crlf(buf: const u8[:], cursor: i64&, line_end: i64) -> bool {
+checkfree fn advance_crlf(
+    buf:           const u8[:],
+    cursor:        i64&,
+    line_end:      i64,
+    allow_bare_lf: bool = true,
+) -> bool {
     cursor = line_end;
     guard line_end >= 0 && line_end <= buf.len else {
         return false;
@@ -467,6 +474,7 @@ checkfree fn advance_crlf(buf: const u8[:], cursor: i64&, line_end: i64) -> bool
         return true;
     }
     if rem[0] == '\n' {
+        guard allow_bare_lf else { return false; }
         cursor = line_end + 1;
         return true;
     }
@@ -479,6 +487,8 @@ checkfree fn advance_crlf(buf: const u8[:], cursor: i64&, line_end: i64) -> bool
 // Example:
 //   src = "Host: example.com\r\n"
 //   returns: 4, ok = true (points to ':')
+// Defense(h1-swar-tchar): Guards 8-byte header-name fast path with is_valid_token_word_swar so
+// non-tchar delimiters cannot bypass RFC 9110 Section 5.6.2.
 fn scan_header_field_name_swar(src: const u8[:]) -> i64, bool {
     let n = src.len;
     guard n > 0 else { return 0, false; }

@@ -394,6 +394,9 @@ fn link_header_entry(
     }
 }
 
+// Defense(header-hygiene-framing-flags): Rejects obs-folded Host; sibling guards mark
+// Proxy-Authenticate non-cacheable, enforce strict status lines, roll back 304 merge, and bound
+// escapes.
 fn validate_folded_framing(buf: const u8[:], begin: u16, end: u16, wk: u8) -> bool {
     if wk == http::SLOT_HOST {
         return false;

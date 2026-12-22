@@ -57,6 +57,8 @@ fn apply_cache_revalidation_headers(cond_map: const http::HeaderMap&, headers: h
 // Performs RFC 9111 HTTP cache lookup and conditional header injection via UFCS on `cache: Cache&`.
 // Returns `(StageVerdict.ShortCircuit, -1)` on fresh cache hit, `(StageVerdict.Abort, -1)` on
 // `only-if-cached` miss, or `(StageVerdict.Continue, reval_idx)`.
+// Defense(cache-vary-hop-headers): Evaluates Vary against effective hop headers (including jar
+// cookies) and rebuilds presence_mask on hits/304; removing serves cross-user Vary: Cookie hits.
 fn stage_cache_lookup<Cache>(
     req:             const http::Request&,
     eff_url:         const u8[:],
@@ -290,6 +292,8 @@ fn stage_client_ssrf_guard(
     return wire::StageVerdict.Continue;
 }
 
+// Defense(dict-stage-order): Emits or clears Dictionary-ID per active cache entry so delta
+// updates do not desync from body decompression (RFC 9842 Section 2.1).
 fn stage_client_dict_negotiate(
     headers:     http::HeaderMap&,
     dict_cache:  http::DictionaryCache&,

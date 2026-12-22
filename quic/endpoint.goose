@@ -4695,7 +4695,9 @@ fn quic_endpoint_open(cfg: const QuicEndpointConfig&) -> QuicEndpoint, bool {
         && cfg.max_conns > 0
         && cfg.max_conns <= QUIC_EP_MAX_CONNS_CAP
         && cfg.max_datagram_frame_size <= rfc::QUIC_VARINT_MAX
-        && (!cfg.enable_multipath || cfg.initial_max_path_id <= rfc::QUIC_MAX_PATH_ID) else {
+        // Defense(mp-max-path-id-bound): Caps advertised initial_max_path_id at 63 so peers cannot
+        // exhaust the 32-entry sparse abandoned_ranges table and trigger false PROTOCOL_VIOLATION.
+        && (!cfg.enable_multipath || cfg.initial_max_path_id <= 63) else {
         return QuicEndpoint { .. }, false;
     }
     var idx: i64 = -1;
@@ -5642,7 +5644,7 @@ fn quic_endpoint_set_max_path_id(ep: QuicEndpoint&, conn_id: u64, max_path_id: u
     let cslot .= g_quic_ep_conns[c_idx];
     guard cslot.conn.state == QuicConnState.Established
         && cslot.conn.mp.negotiated
-        && max_path_id <= rfc::QUIC_MAX_PATH_ID
+        && max_path_id <= 63
         && max_path_id >= cslot.conn.mp.local_max_path_id else {
         return false;
     }

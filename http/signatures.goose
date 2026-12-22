@@ -307,6 +307,8 @@ fn append_wire_sf_bare<B>(
     return out.try_append("%\"") && out.try_append(str_val) && out.try_push('"' as u8);
 }
 
+// Defense(sig-params-and-derive): Verifies alg/keyid/created/expires/nonce on combined 4096 B
+// Signature-Input/Signature, lowercases @scheme/@authority, and supports @request-target.
 fn verify_signature_input_label(
     sig_input_val: const u8[:],
     label:         const u8[:],

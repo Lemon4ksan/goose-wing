@@ -586,6 +586,8 @@ fn decode_bidi_qpack_fields<F>(
     return q_err;
 }
 
+// Defense(h3-push-qpack-sid): Keys QPACK-blocked PUSH_PROMISE on bidi stream_id rather than
+// push_id to stop cross-stream smuggling (RFC 9114).
 fn handle_bidi_push_promise(conn: http3::Connection&, s_idx: i32, payload: const u8[:]) -> u64 {
     if conn.role == http3::ConnRole.Server {
         return fail_h3_conn(conn, rfc::H3_ERR_FRAME_UNEXPECTED);

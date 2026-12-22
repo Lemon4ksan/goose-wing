@@ -149,6 +149,8 @@ inline fn record_dpop_extra_key(key: const u8[:], seen: SeenHeaderKey[..16]&, ok
     }
 }
 
+// Defense(dpop-jwk-reset): Resets info.valid=false before parsing non-object or duplicate jwk
+// members.
 fn verify_dpop_jwk(reader: json::Reader&, info: auth::DPoPJwkInfo&) -> bool {
     info = auth::DPoPJwkInfo { valid: false, .. };
     guard json::peek(reader) == '{' else {

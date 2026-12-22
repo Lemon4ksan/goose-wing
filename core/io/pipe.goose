@@ -203,6 +203,8 @@ fn peek(p: const PipeBuffer&, dst: u8[:]) -> i64 {
 }
 
 // Marks the pipe as completed by transport (no more writes will occur).
+// Defense(pipe-completed-write): Rejects write/commit_write/get_write_span after complete_pipe
+// with IoError.Closed to prevent post-FIN injection.
 fn complete_pipe(p: PipeBuffer&) {
     p.is_completed = true;
 }

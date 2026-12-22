@@ -273,6 +273,8 @@ inline fn ohttp_out_has_cap(out: const u8[>..]&, needed: i64) -> bool {
 // Example:
 //   enc_request = <7-byte hdr> || <32-byte enc> || <ct>, out = []
 //   returns: ok = true with out = original bhttp request, out_len = len(out)
+// Defense(ohttp-open-cap-zeroize): Checks plaintext length against out.cap before AEAD open and
+// zeroizes session.ctx/enc on hpke_open failure.
 fn ohttp_open_request<B>(
     skR:         const u8[:],
     enc_request: const u8[:],
@@ -343,6 +345,8 @@ fn ohttp_open_request_checked<B>(
     guard ohttp_open_request(skR, enc_request, out, out_len, session) else { return false; }
     guard http_internal::ohttp_replay_cache_insert(cache, enc_hash, now_sec) else {
         zeroize_ohttp_session(session);
+        // Defense(ohttp-replay-zeroize): Wipe decrypted plaintext before clear on replay rejection.
+        if out.len > 0 { core::secure_zeroize_slice(out[..]); }
         out.clear();
         out_len = 0;
         return false;
@@ -374,6 +378,7 @@ fn ohttp_open_request_strike<B>(
     guard ohttp_open_request(skR, enc_request, out, out_len, session) else { return false; }
     guard http_internal::ohttp_strike_record(reg, enc_hash, now_sec) else {
         zeroize_ohttp_session(session);
+        if out.len > 0 { core::secure_zeroize_slice(out[..]); }
         out.clear();
         out_len = 0;
         return false;

@@ -136,6 +136,8 @@ fn parse_jwt_claims_json(json_bytes: const u8[:], out_claims: JwtClaims&) -> boo
 }
 
 // Validates issuer, audience, and subject claims against `options` (RFC 7519 Section 4.1).
+// Defense(jwt-aud-default): Rejects non-empty aud when expected_audience and allowed_audiences
+// are unconfigured (RFC 7519 Section 4.1.3).
 fn validate_jwt_identity_claims(claims: const JwtClaims&, options: const JwtValidationOptions&) -> JwtError {
     if options.expected_issuer.len > 0 {
         guard claims.iss[..] == options.expected_issuer[..] else { return JwtError.IssuerMismatch; }
@@ -450,6 +452,8 @@ fn parse_jwt_header_only(token: const u8[:], out_header: JwtHeader&) -> JwtError
 // Example:
 //   token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.sig"
 //   returns: JwtError.None, out_header.alg = HS256, out_claims.sub = "u1"
+// Defense(transactional-parse): Rejects = padding and writes out_header/out_claims only after
+// full decode; partial writes leak untrusted data on error.
 fn parse_jwt_unverified(
     token:      const u8[:],
     out_header: JwtHeader&,
@@ -493,6 +497,9 @@ fn parse_jwt_unverified(
 }
 
 // Verifies an HMAC-SHA2 compact JWT (RFC 7518 §3.2) and populates `out_header` and `out_claims`.
+// Defense(alg-confusion): Rejects non-HMAC header.alg with AlgorithmMismatch before MAC
+// verification; removing this obscures asymmetric-token confusion as SignatureInvalid (RFC 8725
+// Section 3.1).
 fn verify_jwt_hmac(
     token:        const u8[:],
     secret_key:   const u8[:],

@@ -152,6 +152,8 @@ checkfree fn encode_ric(ric: u64, max_cap: u64) -> u64 {
 // Example:
 //   sign_bit = 0, delta_base = 0, ric = 0
 //   returns: 0, QpackError.None
+// Defense(qpack-ric-base): Rejects RIC=0 with sign=1 and derives FullRange from
+// max_capacity_bytes rather than shrunk capacity_bytes (RFC 9204 Section 4.5.1).
 checkfree fn decode_base(sign_bit: u8, delta_base: u64, ric: u64) -> u64, QpackError {
     guard sign_bit == 0 || sign_bit == 1 else {
         return 0, QpackError.DecompressionFailed;

@@ -229,6 +229,8 @@ fn try_base64url_encode<B>(data: const u8[:], out: B&) -> bool {
     return base64_encode_common(data, 45, 95, false, out);
 }
 
+// Defense(b64-canonical): Rejects non-zero padding bits, len%4==1, malformed padding, and
+// trailing bytes to prevent malleable encodings (RFC 4648 Section 3.5).
 fn base64url_decode<B>(encoded: const u8[:], out: B&) -> bool {
     return base64_decode_common(encoded, 45, 95, false, out);
 }

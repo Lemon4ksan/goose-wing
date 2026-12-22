@@ -95,6 +95,8 @@ fn round(dur: Duration, step_dur: Duration) -> Duration {
 }
 
 // Formats duration into human-readable shorthand (e.g. "0s", "250ms", "1.5s", "2h45m").
+// Defense(duration-ms-precision): Passes full nanosecond remainder with width 6 when formatting
+// milliseconds so sub-microsecond digits are not silently truncated.
 fn format_subsecond_duration<B>(out: B&, total_nanos: i64) -> bool {
     guard total_nanos < SECOND else { return false; }
     if total_nanos < MICROSECOND {

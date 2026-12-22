@@ -7,6 +7,7 @@
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
+#include <limits.h>
 #include <stdint.h>
 #include <stddef.h>
 
@@ -216,8 +217,10 @@ int32_t wing_smartnic_probe(void) {
     return rc > 0 ? 0 : rc;
 }
 
+static inline int wing_smartnic_valid_fd(int64_t fd) { return fd >= 0 && fd <= (int64_t)INT_MAX; }
+
 int32_t wing_smartnic_enable_ktls(int64_t fd) {
-    if (fd < 0) {
+    if (!wing_smartnic_valid_fd(fd)) {
         return -EINVAL;
     }
     if (setsockopt((int)fd, SOL_TCP, TCP_ULP, "tls", sizeof("tls")) < 0) {
@@ -235,7 +238,7 @@ static void wing_zeroize_mem(void *ptr, size_t len) {
 
 static int wing_has_valid_ktls_params(int64_t fd, wing_bytes_ro key, int64_t req_key_len, wing_bytes_ro iv,
                                       wing_bytes_ro salt, wing_bytes_ro rec_seq) {
-    return fd >= 0 && key.data != NULL && key.len == req_key_len && iv.data != NULL && iv.len >= 4 &&
+    return wing_smartnic_valid_fd(fd) && key.data != NULL && key.len == req_key_len && iv.data != NULL && iv.len >= 4 &&
            salt.data != NULL && salt.len >= 4 && rec_seq.data != NULL && rec_seq.len >= 8;
 }
 
@@ -271,8 +274,8 @@ int32_t wing_smartnic_set_hardware_tls(int64_t fd, int32_t is_tx, uint16_t versi
         int err = (rc < 0) ? -errno : 0;
         wing_zeroize_mem(&info, sizeof(info));
         return err;
-    } else if (cipher_type == TLS_CIPHER_CHACHA20_POLY1305 && fd >= 0 && key.data != NULL && key.len == 32 &&
-               iv.data != NULL && rec_seq.data != NULL && rec_seq.len >= 8 &&
+    } else if (cipher_type == TLS_CIPHER_CHACHA20_POLY1305 && wing_smartnic_valid_fd(fd) && key.data != NULL &&
+               key.len == 32 && iv.data != NULL && rec_seq.data != NULL && rec_seq.len >= 8 &&
                (iv.len >= 12 || (iv.len >= 8 && salt.data != NULL && salt.len >= 4))) {
         struct wing_tls_crypto_info_chacha20_poly1305 info;
         __builtin_memset(&info, 0, sizeof(info));
@@ -299,7 +302,7 @@ int32_t wing_smartnic_recv_record(int64_t fd, wing_bytes_mut dst, wing_bytes_mut
     if (out_rt.data != NULL && out_rt.len > 0) {
         out_rt.data[0] = 0;
     }
-    if (fd < 0 || dst.data == NULL || dst.len <= 0) {
+    if (!wing_smartnic_valid_fd(fd) || dst.data == NULL || dst.len <= 0) {
         return -EINVAL;
     }
     struct iovec iov;
@@ -396,7 +399,7 @@ int32_t wing_smartnic_recv_record_timeout(int64_t fd, wing_bytes_mut dst, wing_b
 }
 
 int32_t wing_smartnic_send_record(int64_t fd, wing_bytes_ro src, uint8_t record_type) {
-    if (fd < 0 || src.data == NULL || src.len <= 0) {
+    if (!wing_smartnic_valid_fd(fd) || src.data == NULL || src.len <= 0) {
         return -EINVAL;
     }
     struct iovec iov;

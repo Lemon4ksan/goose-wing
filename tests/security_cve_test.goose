@@ -727,8 +727,10 @@ fn test_adversarial_http1_headers(t: lit::T&) {
     t.run("AW-H1-04: bare LF (not CRLF) as line ending rejected or not accepted as valid framing") { sub =>
         var map = http::HeaderMap { .. };
         let err = http::parse_headers("Host: example.com\n\n", map);
-        // PARKED (Vector B): bare LF accepted; harden to reject per RFC 9112 §2.2 / desync defense.
-        sub.assert_eq(err, http::HeaderParseError.None, "current behavior: bare LF block accepted as valid framing");
+        sub.assert_eq(err, http::HeaderParseError.InvalidHeaderValue, "bare LF terminator rejected");
+        var map2 = http::HeaderMap { .. };
+        let err2 = http::parse_headers("Host: example.com\nX-B: 1\r\n\r\n", map2);
+        sub.assert_eq(err2, http::HeaderParseError.InvalidHeaderValue, "mid-block bare LF rejected");
     };
 
     t.run("AW-H1-05: 128 headers accepted, 129th causes CapacityExceeded") { sub =>

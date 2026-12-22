@@ -216,6 +216,9 @@ fn is_unsafe_uri_scheme(uri: const u8[:]) -> bool {
 }
 
 // RFC 9457 Section 3.1: Members of a Problem Details Object - Ignore members whose JSON type does not match.
+// Defense(problem-json-stream): Calls json::skip only on non-string tokens so failed
+// core::read_json_string_into reads never desync the reader; emits JSON via
+// try_format_json_string.
 fn read_problem_string_member<B>(reader: json::Reader&, dst: B&, out_err: bool&) {
     if json::peek(reader) != '"' {
         json::skip(reader);
@@ -468,6 +471,8 @@ const DEFAULT_MAX_DECOMPRESSED_BYTES: i64 = 16777216;
 // Example:
 //   tok = "gzip", res.body = <gzipped "ok">, max_decompressed_bytes = 16777216
 //   returns: true, false (res.body = "ok")
+// Defense(content-encoding-digest-order): Fails closed on unknown Content-Encoding and verifies
+// RFC 9530 Content-Digest before decompression.
 fn decode_single_standard_encoding(
     tok:                    const u8[:],
     res:                    http::Response&,

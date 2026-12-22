@@ -133,6 +133,8 @@ fn validate_x509_sig_alg_params(
     return true;
 }
 
+// Defense(x509-no-explicit-ec): Requires named-curve OID parameter for id-ecPublicKey, rejecting
+// explicit ECParameters SEQUENCE (CurveBall).
 fn validate_x509_spki_alg_params(
     spki_oid:     const u8[:],
     spki_alg:     core::ByteCursor&,

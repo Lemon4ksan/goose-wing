@@ -17,6 +17,9 @@ namespace core = wing_core;
 namespace rfc = wing_rfc;
 
 // RFC 9449 Section 4.2: Normalizes HTTP/HTTPS target URI by stripping query/fragment and default ports into `out`.
+// Defense(dpop-htu-authority): Requires ASCII VCHAR bytes and non-empty parsed host before
+// normalizing htu; otherwise empty hosts, invalid ports, or spaces bypass URI matching (RFC 9449
+// Section 4.2).
 fn normalize_dpop_target_uri<B>(raw_uri: const u8[:], out: B&) -> bool {
     var committed = false;
     defer if !committed { out.resize(0); };
@@ -131,6 +134,9 @@ fn is_matching_dpop_alg(alg_val: const u8[:], expected_alg: const u8[:]) -> bool
 // Example:
 //   header_json = "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",...}}"
 //   returns: true, out_alg = "EdDSA", out_jwk populated
+// Defense(dpop-alg-jwk-binding): Enforces is_dpop_alg_jwk_compatible and public-only JWK checks;
+// removing this allows alg/kty mismatches, use=enc, or off-curve EC points (RFC 9449 Section
+// 4.3).
 fn parse_dpop_header_jwk_info<B>(
     header_json: const u8[:],
     out_alg:     B&,

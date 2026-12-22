@@ -195,6 +195,8 @@ inline fn consume_challenge_param_delimiter(params_str: const u8[:], idx: i64&) 
     return params_str[next_pos..].trim_lws().len > 0;
 }
 
+// Defense(privacypass-dup-params): Tracks challenge, token-key, and max-age in seen_mask so
+// duplicate auth-params are rejected and both required params are enforced.
 inline fn apply_privacypass_param(
     key:            const u8[:],
     val:            const u8[:],
@@ -367,6 +369,8 @@ fn skip_other_auth_challenge_params(raw: const u8[:], idx: i64&) -> bool {
     return true;
 }
 
+// Invariant(privacypass-perpetual-evict): Skips expires_at_sec == 0 when selecting expired or
+// earliest-expiring slots so perpetual tokens are not evicted early.
 fn find_free_token_slot(cache: const security::PrivateTokenCache&, now_sec: i64) -> i64, bool {
     var earliest_idx: i64 = 0;
     var earliest_exp: i64 = 9223372036854775807;

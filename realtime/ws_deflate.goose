@@ -81,6 +81,9 @@ fn ws_deflate_message<B>(
 
 // Decompresses RFC 7692 payload by appending 0x00 0x00 0xFF 0xFF and performing raw Inflate (RFC 7692 §7.2.2).
 // With reset_window=true (Z_FULL_FLUSH equivalent), resets dictionary state immediately.
+// Defense(ws-pmd-sync-bounds): Appends 0x00 0x00 0xFF 0xFF 0x03 0x00 for BFINAL=0 sync-flush
+// termination, caps inflate at ws_buf_cap(out_plain), and skips raw fallback on
+// OutputBufferOverflow (RFC 7692 Section 7.2.2).
 fn ws_inflate_message<B>(
     shared:       SharedWsCompressor&,
     compressed:   const u8[:],
@@ -188,6 +191,9 @@ fn deflate_message_dedicated<B>(
     return true;
 }
 
+// Defense(ws-pmd-sync-bounds): Appends sync-flush terminator, caps inflate at
+// ws_buf_cap(out_plain), and clears scratch/out on failure to avoid truncating bounded outputs
+// (RFC 7692 Section 7.2.2).
 fn inflate_message_dedicated<B>(
     dedicated:    DedicatedWsCompressor&,
     compressed:   const u8[:],

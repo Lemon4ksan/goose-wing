@@ -253,6 +253,8 @@ inline fn update_bbr_on_ack(
 }
 
 // Processes a validated ACK frame in `space`, updating RTT, loss detection, and BBRv3 congestion control.
+// Defense(quic-rtt-sample-sat): Samples RTT when largest_acked is newly acked and any packet was
+// ack-eliciting, saturating ack_delay shift and min_rtt + eff_delay against u64 wrap.
 fn process_space_ack(
     conn:      quic::QuicConnection&,
     space:     quic::PnSpaceState&,
@@ -456,6 +458,8 @@ inline fn validate_stream_recv_final_size(
 }
 
 // Resolves inbound stream index, returning >=0 for active slot, -1 for evicted closed stream, -2 on error.
+// Defense(quic-stream-fc-guards): Validates stream direction, local existence
+// (STREAM_STATE_ERROR), and peer MAX_STREAMS (STREAM_LIMIT_ERROR) on stream flow-control frames.
 fn resolve_inbound_stream_idx(conn: quic::QuicConnection&, stream_id: u64, require_recv: bool) -> i64 {
     let dir_ok = if require_recv {
         quic_stream_can_recv(stream_id, conn.role)

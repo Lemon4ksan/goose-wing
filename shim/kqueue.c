@@ -64,7 +64,7 @@ int64_t wing_kqueue_create(void) {
 }
 
 int32_t wing_kqueue_kevent_slice(int64_t kq_fd, wing_kevents_ro changes, wing_kevents_rw events, int64_t timeout_ns) {
-    if (kq_fd < 0) {
+    if (kq_fd < 0 || kq_fd > (int64_t)INT_MAX) {
         return -EBADF;
     }
 
@@ -161,7 +161,7 @@ int32_t wing_kqueue_kevent_slice(int64_t kq_fd, wing_kevents_ro changes, wing_ke
 }
 
 void wing_kqueue_close(int64_t kq_fd) {
-    if (kq_fd >= 0) {
+    if (kq_fd >= 0 && kq_fd <= (int64_t)INT_MAX) {
         close((int)kq_fd);
     }
 }

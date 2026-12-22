@@ -341,6 +341,8 @@ fn add_contract_route<S>(server: HttpServer&, spec: const S&, handler_id: i32) -
 }
 
 // Registers a declarative WebSocket route on the server instance (uWebSockets app.ws pattern)
+// Defense(ws-route-dedup): Updates matching canonical WebSocket route paths in place; removing
+// allows duplicate stale route entries.
 fn add_ws_route(
     server:   HttpServer&,
     path:     const u8[:],
@@ -512,6 +514,8 @@ fn iterate_socket_topics<IterFn: fn(const u8[:])>(server: const HttpServer&, soc
 }
 
 // Asynchronous WebSocket Upgrade helpers (uWebSockets res->onAborted & res->upgrade pattern)
+// Defense(ws-ext-cap): Rejects WebSocket extensions exceeding 256 bytes before deferring upgrade;
+// removing truncates extension headers.
 fn defer_ws_upgrade(
     server:  const HttpServer&,
     req:     const http::Request&,
@@ -1186,6 +1190,9 @@ fn dispatch_server_request_with_stage<UserStage>(
 }
 
 // Probes a buffered RFC 9112 Section 7.1 chunked body slice; returns true when complete or malformed.
+// Defense(h1-chunked-ready-and-hdr-cap): Walks chunk lengths and validates trailers via
+// parse_chunked_trailers; removing misfires on embedded 0\r\n\r\n sequences inside chunk
+// payloads.
 fn is_chunked_body_ready(chunk_slice: const u8[:]) -> bool {
     var cur: i64 = 0;
     loop {
@@ -1837,6 +1844,8 @@ fn handle_connection_page_ring_scratch<Stage, B>(
     stage:      Stage&,
 ) -> i64, bool {
     var tmp_h2 = server_internal::new_h2_server_session(server.server_name[..], div_euclid(now_ns, 1000000));
+    // Defense(page-ring-h2-cleanup): Releases partial H2 streams and pipeline slabs before return.
+    defer server_internal::cleanup_h2_server_session(tmp_h2, server.pipeline);
     return handle_connection_page_ring_scratch_h2(
         server, client_ip, ring, now_ns, wire_out, peek_chunk, tmp_h2, stage,
     );
@@ -2121,6 +2130,8 @@ fn serve_static_jailed<B>(
     return emit_static_wire_range(mf, content_type, etag[..], 0, end_inc, mode, wire_out);
 }
 
+// Defense(mmap-wire-rollback): Resizes wire_out back to prev_len unless
+// verify_mmap_transfer_complete succeeds; removing leaves partial static headers in wire_out.
 fn write_static_mmap_wire_opened<B>(
     mf:           core::MmapFile&,
     content_type: const u8[:],

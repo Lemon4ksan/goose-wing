@@ -1154,6 +1154,43 @@ fn test_r004_masque_rfc_invariants() {
     let raw_inv_payload: const u8[10] = [4, 10, 0, 0, 255, 10, 0, 0, 0, 0];
     let _, inv_dec_ok = net::decode_route_advertisement_capsule(raw_inv_payload[..]);
     assert(!inv_dec_ok);
+
+    // 5. RFC 9484 §4.7.3: Multi-entry ROUTE_ADVERTISEMENT ordering (version, protocol, disjoint)
+    let r4_p6 = net::RouteAdvertisement {
+        ip_version: 4, start_ip: [10, 0, 0, 0], end_ip: [10, 0, 0, 10], ip_protocol: 6,
+    };
+    let r4_p6_overlap = net::RouteAdvertisement {
+        ip_version: 4, start_ip: [10, 0, 0, 10], end_ip: [10, 0, 0, 20], ip_protocol: 6,
+    };
+    let r4_p17 = net::RouteAdvertisement {
+        ip_version: 4, start_ip: [10, 0, 0, 0], end_ip: [10, 0, 0, 10], ip_protocol: 17,
+    };
+    let r6_p6 = net::RouteAdvertisement {
+        ip_version:  6,
+        start_ip:    [0xFD, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        end_ip:      [0xFD, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+        ip_protocol: 6,
+    };
+    var order_wire: u8[..256] = [];
+    let bad_ver:     net::RouteAdvertisement[2] = [r6_p6, r4_p6];
+    let bad_proto:   net::RouteAdvertisement[2] = [r4_p17, r4_p6];
+    let bad_overlap: net::RouteAdvertisement[2] = [r4_p6, r4_p6_overlap];
+    assert(!net::encode_route_advertisement_entries(order_wire, bad_ver[..]));
+    assert(!net::encode_route_advertisement_entries(order_wire, bad_proto[..]));
+    assert(!net::encode_route_advertisement_entries(order_wire, bad_overlap[..]));
+    let dec_bad_proto: const u8[20] = [
+        4, 10, 0, 0, 0, 10, 0, 0, 10, 17,
+        4, 10, 0, 0, 0, 10, 0, 0, 10, 6,
+    ];
+    let dec_bad_overlap: const u8[20] = [
+        4, 10, 0, 0, 0, 10, 0, 0, 10, 6,
+        4, 10, 0, 0, 10, 10, 0, 0, 20, 6,
+    ];
+    var dec_routes: net::RouteAdvertisement[..16] = [];
+    assert(!net::decode_route_advertisement_entries(dec_bad_proto[..], dec_routes));
+    assert(!net::decode_route_advertisement_entries(dec_bad_overlap[..], dec_routes));
+    let good_order: net::RouteAdvertisement[2] = [r4_p6, r4_p17];
+    assert(net::encode_route_advertisement_entries(order_wire, good_order[..]));
     print("R004_MASQUE_RFC: 1");
 }
 

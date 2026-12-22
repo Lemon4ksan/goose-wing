@@ -60,6 +60,8 @@ inline fn is_metadata_key_char(b: u8) -> bool {
     return (b >= 'a' && b <= 'z') || core::is_ascii_digit(b) || b == '-' || b == '_' || b == '.';
 }
 
+// Defense(grpc-meta-crlf): Rejects reserved keys, non-[a-z0-9._-] key bytes, and CR/LF/CTL/NUL
+// values so custom metadata cannot inject gRPC-Web trailers or spoof grpc-status.
 fn is_valid_custom_metadata(key: const u8[:], val: const u8[:]) -> bool {
     guard key.len > 0 && key[0] != ':' else { return false; }
     guard !key.eq_ascii_fold(rfc::HEADER_GRPC_STATUS) else { return false; }
@@ -168,8 +170,13 @@ fn convert_timeout_unit(num: u64, unit: u8) -> u64, bool {
     return 0, false;
 }
 
+// Defense(grpc-pseudo-status): Reads :status when headers.status_code is 0 or 200 and rejects
+// negative codes before u16 cast.
 inline fn resolve_effective_http_status(headers: const http::HeaderMap&) -> i32 {
-    if headers.status_code != 200 {
+    if headers.status_code < 0 {
+        return 500;
+    }
+    if headers.status_code != 0 && headers.status_code != 200 {
         return headers.status_code as u16;
     }
     let pseudo_st = headers.get_header(":status").trim_lws();
@@ -180,7 +187,7 @@ inline fn resolve_effective_http_status(headers: const http::HeaderMap&) -> i32 
         }
         return 500;
     }
-    return 200;
+    return if headers.status_code == 0 { 0 } else { 200 };
 }
 
 checkfree fn protowire_varint_len(val: u64) -> u64 {
@@ -345,6 +352,8 @@ fn decode_any_detail(wire: const u8[:], out_detail: grpc::ErrorDetail&) -> bool 
 // Example:
 //   wire = [0x08, 0x03], idx = 0
 //   returns: true, idx = 2, out_code = 3
+// Defense(grpc-web-framing): Rejects duplicate/reordered trailer frames, rolls back out on LPM
+// overflow, and rejects >u32 status varints.
 fn parse_status_proto_field<B>(
     wire:        const u8[:],
     idx:         i64&,

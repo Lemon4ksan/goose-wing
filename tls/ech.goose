@@ -176,6 +176,8 @@ inline fn validate_ech_early_data_placement(ch_type: EchClientHelloType, has_ear
 // When ECH is accepted, the selected ALPN must match an inner ALPN offer.
 // When ECH is bypassed or rejected, the selected ALPN must match an outer ALPN offer.
 // Pass `require_alpn = false` for RFC 7301 Section 3.2 semantics where server ALPN omission is allowed.
+// Defense(ech-alpn-isolation): Restricts accepted ECH to inner ALPN and rejected ECH to outer
+// ALPN to prevent cross-hello ALPN leakage.
 fn validate_ech_alpn_negotiation(
     is_ech_accepted: bool,
     selected_alpn:   const u8[:],

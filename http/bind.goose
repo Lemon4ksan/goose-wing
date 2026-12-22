@@ -9,6 +9,7 @@ import json;
 import core;
 import rfc.http;
 import .headers;
+import .headers.wire_internal;
 import .json_codec;
 import .problem;
 import .dto;
@@ -166,6 +167,35 @@ fn bind_query<T>(
 
 // Binds HTTP headers from `headers` into `out` (mapping `snake_case` field names to `kebab-case`).
 // Rolls back `out` on any validation error.
+// Defense(bind-header-fold): Combines repeated foldable headers per RFC 9110 Section 5.3 and fails
+// closed on overflow or HEADER_FLAG_NO_COMMA_FOLD headers falling back to single-value lookup.
+fn bind_single_header_field<F>(
+    dst:      F&,
+    headers:  const HeaderMap&,
+    hdr_name: const u8[:],
+) -> bool {
+    guard has_header(headers, hdr_name) else {
+        return reset_field_val(dst);
+    }
+    let wk_id = classify_well_known_header(hdr_name);
+    let flags = http_internal::well_known_header_flags(wk_id, hdr_name);
+    if (flags & HEADER_FLAG_NO_COMMA_FOLD) != 0 {
+        let single_val = get_header(headers, hdr_name);
+        return if single_val.len == 0 {
+            reset_field_val(dst)
+        } else {
+            bind_present_field_val(dst, single_val)
+        };
+    }
+    var comb_val: u8[..8192] = [];
+    guard get_combined(headers, hdr_name, comb_val, 8192) else { return false; }
+    return if comb_val.len == 0 {
+        reset_field_val(dst)
+    } else {
+        bind_present_field_val(dst, comb_val[..])
+    };
+}
+
 fn bind_headers<T>(
     headers: const HeaderMap&,
     out:     T&,
@@ -183,15 +213,8 @@ fn bind_headers<T>(
         if !(vp.abort_early && !all_ok) {
             var hdr_name: u8[..64] = [];
             let name_ok = http_internal::normalize_field_to_header_name(Name, hdr_name);
-            let raw_val = if name_ok { get_header(headers, hdr_name[..]) } else { "" };
+            let ok_hdr = name_ok && bind_single_header_field(out.Acc, headers, hdr_name[..]);
             let prop = if name_ok { hdr_name[..] } else { Name };
-            let ok_hdr = if !name_ok {
-                false
-            } else if raw_val.len == 0 {
-                reset_field_val(out.Acc)
-            } else {
-                bind_present_field_val(out.Acc, raw_val)
-            };
             let loc = ValidationLocation.Header;
             let ok_chk = check_field(vp, ok_hdr, loc, prop, "invalid_header", "missing or invalid request header");
             all_ok = all_ok && ok_chk;
@@ -602,15 +625,8 @@ fn wing_dto::bind_ingest_non_body_field<T>(
 ) -> bool {
     var hdr_name: u8[..64] = [];
     let name_ok = http_internal::normalize_field_to_header_name(name, hdr_name);
-    let raw_val = if name_ok { http::get_header(req.headers, hdr_name[..]) } else { "" };
+    let ok_h = name_ok && http::bind_single_header_field(dst.val, req.headers, hdr_name[..]);
     let prop = if name_ok { hdr_name[..] } else { name };
-    let ok_h = if !name_ok {
-        false
-    } else if raw_val.len == 0 {
-        http::reset_field_val(dst.val)
-    } else {
-        http::bind_present_field_val(dst.val, raw_val)
-    };
     let loc = http::ValidationLocation.Header;
     return http::check_field(vp, ok_h, loc, prop, "invalid_header", "missing or invalid request header");
 }
@@ -625,9 +641,23 @@ fn wing_dto::bind_ingest_non_body_field<T>(
     vp:            http::ValidationProblem&,
     _has_auth_err: bool&,
 ) -> bool {
-    let cookie_hdr = http::get_header(req.headers, "Cookie");
-    let raw_val, found = http_internal::find_raw_cookie_value(cookie_hdr, name);
-    let ok_c = if !found {
+    // Defense(bind-cookie-fold): Joins multiple Cookie entries with "; " per RFC 9113 Section 8.2.3
+    // and rejects overflow.
+    var cookie_buf: u8[..8192] = [];
+    let has_cookie = http::has_header(req.headers, "Cookie");
+    let comb_ok = if has_cookie {
+        http::get_combined(req.headers, "Cookie", cookie_buf, 8192)
+    } else {
+        true
+    };
+    var raw_val: const u8[:] = "";
+    var found = false;
+    if comb_ok && has_cookie {
+        raw_val, found = http_internal::find_raw_cookie_value(cookie_buf[..], name);
+    }
+    let ok_c = if !comb_ok {
+        false
+    } else if !found {
         http::reset_field_val(dst.val)
     } else {
         http::bind_present_field_val(dst.val, raw_val)

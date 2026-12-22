@@ -52,6 +52,8 @@ inline fn is_request(req: const http::Request&) -> bool {
     return is_connect_streaming_media_type(ct) || is_connect_unary_post(req, ct) || is_connect_get_request(req);
 }
 
+// Defense(grpc-server-path-cap): Guards service/method <= 128 bytes via try_set before assembling
+// full_path in u8[..260], preventing registration aborts.
 fn register_method(
     d:           grpc::ServerDispatcher&,
     service:     const u8[:],
@@ -640,6 +642,8 @@ inline fn decompress_single_lpm_payload(
 // Example:
 //   req.body = [0x00, 0x00, 0x00, 0x00, 0x04, "ping"], ctx.is_web_text = false
 //   returns: true, req_payload = "ping"
+// Defense(grpc-lpm-min-len): Rejects request bodies shorter than the 5-byte LPM header with
+// InvalidArgument so empty RPC bodies are not accepted as valid frames.
 fn decode_and_validate_single_lpm(
     d:           const grpc::ServerDispatcher&,
     req:         const http::Request&,

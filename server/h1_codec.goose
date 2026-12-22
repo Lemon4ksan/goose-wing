@@ -252,6 +252,8 @@ fn parse_http1_wire_request_with_limits<Req>(
 // Example:
 //   wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
 //   returns: true, consumed = 42
+// Defense(h1-fast-ct-and-bounds): Guards hdr_end + 4 <= 8192 before slicing header end; removing
+// accepts oversized response headers.
 fn parse_http1_wire_response<Res>(wire: const u8[:], out_res: Res&) -> bool, i64 {
     guard wire.len >= 4 else { return false, 0; }
 
@@ -424,32 +426,16 @@ fn send_http1_response<Res, B>(fd: i64, res: const Res&, server_name: const u8[:
     return net::tcp_send2(fd, wire_headers[..], res.body[..]);
 }
 
+// Defense(h1-iov-consume): Lets net::tcp_sendv consume cur in place (no double-skip) and tracks total_sent as i64.
 fn send_iovec_array_all(fd: i64, arr: core::IoVecArray&) -> i32 {
-    var total_sent: i32 = 0;
+    var total_sent: i64 = 0;
     var cur = arr;
     while cur.iovec_count() > 0 {
         let sent = net::tcp_sendv(fd, cur);
         guard sent > 0 else { return if sent < 0 { sent } else { -1 }; }
-        total_sent += sent;
-        var rem_skip = sent as i64;
-        var next_arr = core::new_iovec_array();
-        let cnt = cur.iovec_count();
-        for i in cnt {
-            let v = cur.iovec_get(i);
-            if rem_skip >= v.len {
-                rem_skip -= v.len;
-                continue;
-            }
-            if rem_skip > 0 && rem_skip < v.len {
-                next_arr.iovec_push(v[rem_skip..]);
-                rem_skip = 0;
-            } else {
-                next_arr.iovec_push(v);
-            }
-        }
-        cur = next_arr;
+        total_sent = core::add_sat_i64(total_sent, sent);
     }
-    return total_sent;
+    return min(total_sent, 0x7FFFFFFF) as i32;
 }
 
 // Sends an HTTP/1.1 response where the payload is provided as an IoVecArray of chunks,
@@ -463,12 +449,21 @@ fn send_http1_response_iov<Res, B>(
 ) -> i32 {
     wire_headers.clear();
     let is_empty_status = rfc::is_empty_body_status(res.status_code);
+    // Defense(h1-iov-framing): Rejects Transfer-Encoding/trailers and mismatched preset Content-Length
+    // before emitting raw unchunked iovec bytes (RFC 9112 Section 6.3).
+    if !is_empty_status && (server_internal::response_has_te_header(res) || res.trailers.entries.len > 0) {
+        return -1;
+    }
     let n = if is_empty_status { 0 } else { body_iov.iovec_count() };
     var iov_total: i64 = 0;
     for i in n {
         let chunk = body_iov.iovec_get(i);
         let clen = chunk.len;
-        iov_total = if iov_total <= core::I64_MAX - clen { iov_total + clen } else { core::I64_MAX };
+        iov_total = core::add_sat_i64(iov_total, clen);
+    }
+    if !is_empty_status && http::has_header(res.headers, rfc::HEADER_CONTENT_LENGTH) {
+        let cl_val, ok_cl = http::get_header(res.headers, rfc::HEADER_CONTENT_LENGTH).trim_lws().parse_u64_dec();
+        guard ok_cl && cl_val == (iov_total as u64) else { return -1; }
     }
     guard server_internal::try_serialize_http1_headers(res, server_name, wire_headers, 0, iov_total) else {
         wire_headers.clear();
@@ -477,14 +472,14 @@ fn send_http1_response_iov<Res, B>(
     guard fd > 0 else { return 0; }
     var arr = core::new_iovec_array();
     arr.iovec_push(wire_headers[..]);
-    var total_sent: i32 = 0;
+    var total_sent: i64 = 0;
     for i in n {
         let chunk = body_iov.iovec_get(i);
         if chunk.len > 0 {
             if arr.iovec_count() >= 16 {
                 let sent = send_iovec_array_all(fd, arr);
                 guard sent >= 0 else { return sent; }
-                total_sent += sent;
+                total_sent = core::add_sat_i64(total_sent, sent);
                 arr = core::new_iovec_array();
             }
             arr.iovec_push(chunk);
@@ -493,9 +488,9 @@ fn send_http1_response_iov<Res, B>(
     if arr.iovec_count() > 0 {
         let sent = send_iovec_array_all(fd, arr);
         guard sent >= 0 else { return sent; }
-        total_sent += sent;
+        total_sent = core::add_sat_i64(total_sent, sent);
     }
-    return total_sent;
+    return min(total_sent, 0x7FFFFFFF) as i32;
 }
 
 // Ends the response without emitting a body payload (RFC 9110 §9.3.2 / §15.4.5 & uWebSockets endWithoutBody pattern).

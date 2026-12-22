@@ -443,6 +443,8 @@ fn copy_inner_item_params(src: const http::SfParameter[..8]&, dst: http::SfItemP
 }
 
 // Helper: parses inner list contents (item1 item2 ...) per RFC 8941 §4.2.1.2
+// Defense(sfv-inner-decimal-b64): Enforces SP delimiters and parses item params in inner lists,
+// serializes Decimal items, and validates Base64 length and padding.
 fn sf_parse_inner_list_items(
     src:         const u8[:],
     pos:         i64,

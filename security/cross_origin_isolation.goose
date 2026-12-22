@@ -112,6 +112,8 @@ fn parse_corp(val: const u8[:]) -> CorpPolicy {
 // Example:
 //   origin_or_url = "https://example.com:8080/path"
 //   returns: "example.com"
+// Defense(origin-authority-parse): Requires http(s)://, forbids '@' and '\' in authority, and
+// requires IPv6 ']' to be followed only by end-of-authority or ':port'.
 fn extract_hostname_from_origin(origin_or_url: const u8[:]) -> const u8[:] {
     var s = origin_or_url.trim_lws();
     if s.starts_with_fold("https://") && s.len >= 8 {

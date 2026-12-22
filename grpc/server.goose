@@ -1645,6 +1645,8 @@ fn finish_h2_grpc_unary<
 // Example:
 //   frag = <HPACK POST /pkg.Svc/Call>, stream_id = 1
 //   returns: true (pending.url = "/pkg.Svc/Call", pending_stream_id = 1)
+// Defense(grpc-no-path-fallback): Clears pending.url when :path is missing so requests without
+// :path fail path validation instead of routing to a fabricated service.
 inline fn decode_hpack_request_into_pending(
     hpack_dec:         http2::DynamicTable&,
     pending:           http::Request&,

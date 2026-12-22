@@ -482,6 +482,12 @@ fn handle_peer_control_frame(conn: Connection&, hdr: const FrameHeader&, payload
            (conn.goaway_received && max_sid > conn.goaway_max_stream_id) {
             return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
         }
+        if conn.goaway_received && max_sid == conn.goaway_max_stream_id {
+            conn.control_glitch_count = min(conn.control_glitch_count, 0xFFFFFFFE) + 1;
+            guard conn.control_glitch_count <= conn.max_control_glitches else {
+                return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
+            }
+        }
         conn.goaway_received = true;
         conn.goaway_max_stream_id = max_sid;
         conn.state = ConnState.Draining;

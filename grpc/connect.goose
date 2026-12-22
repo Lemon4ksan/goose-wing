@@ -169,6 +169,8 @@ fn encode_connect_end_stream<B>(
 // Example:
 //   json_bytes = "{\"error\":{\"code\":\"unauthenticated\",\"message\":\"bad token\"}}"
 //   returns: true, out_status = StatusCode.Unauthenticated, out_message = "bad token"
+// Defense(connect-endstream-cursor): Advances past metadata without jumping to EOF so trailing
+// error objects cannot collapse to OK.
 fn parse_connect_end_stream<B>(
     json_bytes:   const u8[:],
     out_status:   StatusCode&,

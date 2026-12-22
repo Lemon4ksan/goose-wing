@@ -71,6 +71,8 @@ fn new_rio_buffer(id: u64, len: u32) -> RioBufferDescriptor {
 }
 
 // Slices a registered buffer without re-registration or memory allocation
+// Defense(rio-subbuf-overflow): Checks parent_end >= parent.offset and sub_end >= off; u64 wraps
+// silently, letting off + len bypass sub_end <= parent_end.
 fn rio_sub_buffer(parent: const RioBufferDescriptor&, off: u64, len: u32) -> RioBufferDescriptor {
     let parent_end = parent.offset + parent.length;
     let sub_end = off + len;

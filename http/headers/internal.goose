@@ -421,7 +421,7 @@ fn parse_overflow_headers_loop(
                 is_first_header = false;
             }
         }
-        guard http::advance_crlf(active_buf, cursor, line_end) else {
+        guard http::advance_crlf(active_buf, cursor, line_end, false) else {
             return http::HeaderParseError.InvalidHeaderValue;
         }
     }
@@ -862,7 +862,9 @@ fn parse_headers_body_validated(
             map.raw_buf[..], cursor, line_end, allow_obs_fold, map, is_first_header, prev_was_dup_cl, mode,
         );
         guard http::is_ok(line_err) else { return line_err; }
-        guard http::advance_crlf(map.raw_buf[..], cursor, line_end) else {
+        guard http::advance_crlf(
+            map.raw_buf[..], cursor, line_end, mode != http::H1ResponseParseMode.Strict,
+        ) else {
             return http::HeaderParseError.InvalidHeaderValue;
         }
     }
@@ -872,6 +874,8 @@ fn parse_headers_body_validated(
     return http::HeaderParseError.None;
 }
 
+// Defense(header-crlf-strip): Strips CR, LF, and NUL from header names and values before
+// insertion to prevent response/request splitting (RFC 9110 Section 5.5).
 fn set_header_sanitized(map: http::HeaderMap&, name: const u8[:], value: const u8[:], is_sensitive: bool) {
     var clean_name: u8[..128]  = [];
     var clean_val:  u8[..4096] = [];

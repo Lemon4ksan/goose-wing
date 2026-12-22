@@ -201,6 +201,25 @@ fn test_f006_status_and_client_parsers() {
     let _ = grpc::extract_status(hdrs2, trs, st_pseudo, msg);
     assert(st_pseudo == grpc::StatusCode.Unavailable);
 
+    // 2b. Round 2 grpc/F006: status_code == 0 still consults :status; negative status_code maps to Internal (500)
+    var hdrs_zero = http::HeaderMap { status_code: 0, .. };
+    let _ = http::append_header(hdrs_zero, ":status", "503");
+    var st_zero_503 = grpc::StatusCode.Ok;
+    let _ = grpc::extract_status(hdrs_zero, trs, st_zero_503, msg);
+    assert(st_zero_503 == grpc::StatusCode.Unavailable);
+
+    var hdrs_zero_ok = http::HeaderMap { status_code: 0, .. };
+    let _ = http::append_header(hdrs_zero_ok, ":status", "200");
+    let _ = http::append_header(hdrs_zero_ok, rfc::HEADER_GRPC_STATUS, "0");
+    var st_zero_ok = grpc::StatusCode.Unknown;
+    let _ = grpc::extract_status(hdrs_zero_ok, trs, st_zero_ok, msg);
+    assert(st_zero_ok == grpc::StatusCode.Ok);
+
+    var hdrs_neg = http::HeaderMap { status_code: -1, .. };
+    var st_neg = grpc::StatusCode.Ok;
+    let _ = grpc::extract_status(hdrs_neg, trs, st_neg, msg);
+    assert(st_neg == grpc::StatusCode.Unknown);
+
     // 3. process_grpc_web_response must reject invalid Base64 and truncated frames
     var resp = grpc::Response { .. };
     assert(!grpc::process_web_response("!!!not_base64!!!", rfc::GRPC_WEB_TEXT_CONTENT_TYPE, resp));
@@ -1265,6 +1284,21 @@ fn test_f001_wire_serialization_and_cl_mismatch() {
     );
     assert(!ok_cl && idx_cl == proxy::TARGET_NONE);
     assert(rp.cluster.targets[0].active_conns == 0);
+
+    // Non-prepare attempt path must also increment total_dropped on Content-Length mismatch
+    let drops_before = rp.total_dropped;
+    var dummy_pool = net::new_stream_pool(4, 16, 4);
+    var fallback = net::PooledConnection { .. };
+    var out_up = proxy::UpstreamResponse { .. };
+    rp.cluster.targets[0].active_conns = 1;
+    let ok_ex, prep_ex = proxy::execute_unpooled_attempt_on_conn(
+        rp, dummy_pool, rp.cluster.targets[0], 0, 0, fallback,
+        "POST", "/submit", bad_cl_headers, "192.0.2.10", "https", "hello",
+        full_wire, out_up, 1000,
+    );
+    assert(!ok_ex && !prep_ex);
+    assert(rp.cluster.targets[0].active_conns == 0);
+    assert(rp.total_dropped == drops_before + 1);
     print("F001_WIRE_AND_CL_GUARD: ok\n");
 }
 

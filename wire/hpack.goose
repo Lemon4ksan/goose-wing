@@ -19,6 +19,7 @@ namespace wing_wire;
 import std;
 import core;
 import rfc.h2;
+import rfc.http;
 import http.headers;
 import http2.hpack;
 
@@ -80,6 +81,8 @@ inline fn hpack_encode_indexed<B>(out: B&, index: u64) -> bool {
 }
 
 // Encodes an uncompressed octet sequence string with 7-bit prefix length (RFC 7541 Section 5.2).
+// Defense(hpack-transactional-out): Rolls back out on capacity failure; removing leaves partial
+// HPACK octets when encoding overflows.
 fn hpack_encode_string<B>(out: B&, str: const u8[:]) -> bool {
     let start_len = out.len;
     guard hpack_encode_int(out, str.len as u64, 7, 0x00) && out.try_append(str) else {
@@ -311,9 +314,13 @@ inline fn should_skip_h2_entry(
     return false;
 }
 
+// Defense(hpack-trailer-blocklist): Blocks hop-by-hop and RFC 9110 Section 6.5.1 disallowed
+// trailer fields across both H2 HPACK and H3 QPACK encoding; removing leaks forbidden trailers.
 inline fn is_forbidden_h2_trailer_field(lower_name: const u8[:]) -> bool {
     return lower_name == "content-length" || lower_name == "host"
-        || lower_name == "trailer" || lower_name == "te";
+        || lower_name == "trailer" || lower_name == "te"
+        || rfc::is_connection_specific_header(lower_name)
+        || rfc::is_disallowed_trailer_field(lower_name);
 }
 
 fn encode_single_hpack_map_entry<B>(
@@ -354,6 +361,8 @@ fn encode_single_hpack_map_entry<B>(
 // Example:
 //   encode_hpack_from_map(dt, pseudo, headers, out, true)
 //   returns: true, out contains encoded HPACK octets
+// Invariant(wire-table-tx): Snapshots dt alongside output length and restores both on !committed;
+// removing desynchronizes peer HPACK dynamic tables after overflow (RFC 7541 Section 4).
 fn encode_hpack_from_map<B>(
     dt:          http2::DynamicTable&,
     pseudo:      const http2::PseudoHeaders&,
@@ -414,6 +423,8 @@ fn coalesce_h2_cookie_headers(map: http::HeaderMap&) -> bool {
 // Example:
 //   src = [0x82, 0x86, 0x84], decode_hpack_to_map(dt, src, out_pseudo, out_headers)
 //   returns: rfc::H2_ERR_NO_ERROR, out_pseudo.method = "GET"
+// Invariant(hpack-size-update-gate): Rejects pending or oversized dynamic table size updates
+// after loop exit so empty or update-only blocks cannot bypass RFC 7541 Section 4.2.
 fn decode_hpack_to_map(
     dt:                   http2::DynamicTable&,
     src:                  const u8[:],

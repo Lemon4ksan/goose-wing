@@ -248,6 +248,8 @@ fn format_cookie_header_value<B>(cookies: const CanonicalCookie[:], out: B&) {
 // Example:
 //   raw_header = "a=1; b=2", now_us = 1000
 //   appends: CanonicalCookie{name="a", value="1"}, CanonicalCookie{name="b", value="2"}
+// Defense(cookie-count-cap): Caps server-side parsed Cookie pairs at 100 to prevent flood
+// amplification.
 fn parse_server_cookie_header<C>(
     raw_header:  const u8[:],
     now_us:      i64,
@@ -428,6 +430,8 @@ fn wing_cookie_internal::import_netscape_step(
 }
 
 // Imports cookies from Netscape cookies.txt format into CanonicalCookieJar.
+// Defense(cookie-import-psl-ctl): Rejects public-suffix supercookies and CTL bytes during
+// Netscape jar import.
 fn import_netscape(jar: CanonicalCookieJar&, content: const u8[:], now_us: i64) -> i64 {
     var imported_count: i64 = 0;
     var pos:            i64 = 0;

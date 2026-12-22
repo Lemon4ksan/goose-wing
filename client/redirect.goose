@@ -252,6 +252,8 @@ fn compute_redirect_info(
 // Example:
 //   headers = [Cookie: "id=1", Host: "a.com"], redirect_info.is_cross_origin = true
 //   headers becomes: [] (Cookie and Host stripped)
+// Defense(redirect-cred-strip): Strips Authorization, Cookie, Proxy-Authorization, API keys, and
+// stale Host on cross-origin/port/scheme changes even with trusted forwarding.
 fn sanitize_headers_on_redirect(
     headers:       http::HeaderMap&,
     redirect_info: const RedirectInfo&,

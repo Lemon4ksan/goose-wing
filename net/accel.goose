@@ -989,7 +989,7 @@ inline fn reactor_wait_epoll_events(
     timeout_ms:  i32,
 ) -> i32 {
     guard accel.epfd >= 0 && ready_udata.len > 0 else { return 0; }
-    let rio_has_work = accel.active_accel_slots > 0 || accel.rio_listener_fd > 0;
+    let rio_has_work = accel.rio_cq != 0 && (accel.active_accel_slots > 0 || accel.rio_listener_fd > 0);
     let bypass_epfd = (accel.mode == ReactorAccelMode.Rio && rio_has_work) ||
         accel.mode == ReactorAccelMode.IoUring;
     guard !(accel.epfd_registered_count == 0 && bypass_epfd) else { return 0; }

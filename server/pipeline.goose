@@ -497,31 +497,53 @@ fn validate_pipeline_expect_header(req: const http::Request&) -> bool {
     return true;
 }
 
+fn is_unescaped_quote_backward(fwd: const u8[:], i: i64) -> bool {
+    var bs_cnt: i64 = 0;
+    var j = i - 1;
+    while j >= 0 && fwd[j] == '\\' {
+        bs_cnt += 1;
+        j -= 1;
+    }
+    return (bs_cnt & 1) == 0;
+}
+
+// Defense(forwarded-rtl-unbounded): Walks RFC 7239 Forwarded right-to-left with quote-aware comma
+// splitting instead of a 32-element cap so leading entries cannot hide the real client IP.
 fn step_forwarded_header_rtl(
     fwd:                 const u8[:],
     trusted_proxy_cidrs: const u8[..64][..8],
 ) -> const u8[:], bool {
-    var elems: (const u8[:])[..32] = [];
-    var rest = fwd;
-    loop {
-        guard rest.len > 0 else { break; }
-        let elem, tail, has_comma = rest.split_once_unquoted_byte(',');
-        guard elems.try_push(elem) else { return "", true; }
-        guard has_comma else { break; }
-        rest = tail;
-    }
+    var end = fwd.len;
     var last_trusted = fwd[0..0];
-    let n = elems.len;
-    for rev in n {
-        let e_idx = n - 1 - rev;
-        guard e_idx >= 0 && e_idx < elems.len else { break; }
-        let ip = server_internal::extract_forwarded_element_ip(elems[e_idx]);
+    while end > 0 {
+        var in_quotes = false;
+        var seg_start: i64 = 0;
+        var i = end - 1;
+        while i >= 0 {
+            let b = fwd[i];
+            if in_quotes && b == '"' && is_unescaped_quote_backward(fwd, i) {
+                in_quotes = false;
+            } else if !in_quotes && b == '"' {
+                in_quotes = true;
+            } else if !in_quotes && b == ',' {
+                seg_start = i + 1;
+                break;
+            }
+            i -= 1;
+        }
+        guard seg_start >= 0 && seg_start <= end && end <= fwd.len else {
+            return last_trusted, true;
+        }
+        let elem = fwd[seg_start..end];
+        let ip = server_internal::extract_forwarded_element_ip(elem);
         guard ip.len > 0 && ip.len <= 48 else { return last_trusted, true; }
         if server_internal::is_ip_in_cidr_list(ip, trusted_proxy_cidrs) {
             last_trusted = ip;
-            continue;
+        } else {
+            return ip, true;
         }
-        return ip, true;
+        if seg_start == 0 { break; }
+        end = seg_start - 1;
     }
     return last_trusted, false;
 }
@@ -645,6 +667,8 @@ fn extract_effective_client_ip(
     return client_ip;
 }
 
+// Defense(egress-compress-vary-etag): Tokenizes Accept-Encoding strictly and checks q=0 via
+// is_zero_qvalue; removing falsely matches zstd;q=0 or x-br (RFC 9110 Section 12.5.3).
 fn client_accepts_encoding(accept_enc: const u8[:], token: const u8[:]) -> bool {
     guard accept_enc.len > 0 && token.len > 0 else { return false; }
     if accept_enc.eq_ascii_fold(token) { return true; }
@@ -803,6 +827,10 @@ fn resume_server_pipeline_egress<UserStage>(
     res:        http::Response&,
     user_stage: UserStage&,
 ) -> PipelineOutcome {
+    let saved_ext_idx = sctx.ext_slot_idx;
+    defer if saved_ext_idx >= 0 {
+        server_internal::release_extensions(cfg.ext_pool, saved_ext_idx);
+    };
     sctx.is_pending = false;
     sctx.ext_slot_idx = -1;
     sctx.now_ns = now_ns;
@@ -826,7 +854,7 @@ fn resume_server_pipeline_egress<UserStage>(
     };
     guard outcome == PipelineOutcome.Handled else {
         return server_internal::complete_pipeline_egress_and_hooks(
-            cfg, req, now_ns, res, -1, sctx.pso_mask, outcome, sctx, user_stage,
+            cfg, req, now_ns, res, saved_ext_idx, sctx.pso_mask, outcome, sctx, user_stage,
         );
     }
     if res.status_code == 0 {
@@ -844,7 +872,7 @@ fn resume_server_pipeline_egress<UserStage>(
         cfg.route_cache.is_updating = false;
     }
     return server_internal::complete_pipeline_egress_and_hooks(
-        cfg, req, now_ns, res, -1, sctx.pso_mask, outcome, sctx, user_stage,
+        cfg, req, now_ns, res, saved_ext_idx, sctx.pso_mask, outcome, sctx, user_stage,
     );
 }
 
@@ -906,6 +934,8 @@ fn try_serve_security_txt(
 
 // Executes an incoming request using a caller-owned `ServerStageCtx` carrying `wake_token`.
 // Returns `PipelineOutcome.Pending` if `suspend_server_request(sctx)` was called during handling.
+// Defense(pipeline-ext-lifetime): Keeps ext_slot_idx live via outer defer through egress and
+// PreSerialize; releasing early falls back to dummy_ext (wing;dur=0, missing X-Matched-Route).
 fn execute_server_pipeline_async<UserStage>(
     cfg:        ServerPipelineConfig&,
     conn_timer: server_internal::ConnectionTimer&,
@@ -938,9 +968,12 @@ fn execute_server_pipeline_async<UserStage>(
         res.status_code = rfc::STATUS_SERVICE_UNAVAILABLE;
         return PipelineOutcome.RateLimited;
     }
-    defer server_internal::release_extensions(cfg.ext_pool, e_idx as i32);
-    defer sctx.ext_slot_idx = -1;
-    defer server_internal::notify_pipeline_timer_end(cfg.enable_slowloris_timer, conn_timer);
+    // Defense(pipeline-pending-ext): Keeps ext_slot_idx and Slowloris timer live across Pending suspension
+    // so concurrent requests cannot alias the slot before resume_server_pipeline_egress finishes.
+    var is_pending = false;
+    defer if !is_pending { server_internal::release_extensions(cfg.ext_pool, e_idx as i32); };
+    defer if !is_pending { sctx.ext_slot_idx = -1; };
+    defer if !is_pending { server_internal::notify_pipeline_timer_end(cfg.enable_slowloris_timer, conn_timer); };
 
     guard e_idx < cfg.ext_pool.slots.len else { return PipelineOutcome.Handled; }
     let slot .= cfg.ext_pool.slots[e_idx];
@@ -976,9 +1009,13 @@ fn execute_server_pipeline_async<UserStage>(
         cfg, req, res, cfg.ext_pool.slots[e_idx], effective_pso, now_ns, sctx, user_stage,
     );
     if is_terminal { return ingress_outcome; }
-    return server_internal::finalize_post_auth_and_egress(
+    let out = server_internal::finalize_post_auth_and_egress(
         cfg, req, now_ns, res, out_future, match_res, e_idx as i32, effective_pso, sctx, user_stage,
     );
+    if out == PipelineOutcome.Pending {
+        is_pending = true;
+    }
+    return out;
 }
 
 // Executes an incoming request through the configured pipeline stages with a compile-time `<UserStage>` hook.

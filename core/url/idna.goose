@@ -514,6 +514,8 @@ fn is_valid_punycode_ace_body(ace_body: const u8[:]) -> bool {
 
 // CVE-2026-39821 defense: Validates an ACE / Punycode label starting with "xn--"
 // and enforces RFC 952 / RFC 1123 STD3 LDH + CheckHyphens rules on all labels.
+// Defense(idna-punycode-strict): Rejects pure-ASCII xn-- labels ending in '-' and invalid IDNA
+// domain label bounds.
 fn validate_punycode_label(label: const u8[:]) -> bool {
     guard label.len > 0 && label.len <= 63 else { return false; }
     guard label[0] != '-' && label[label.len - 1] != '-' else { return false; }

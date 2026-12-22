@@ -876,6 +876,8 @@ fn verify_and_decrypt_one_rtt_payload(
     );
 }
 
+// Defense(quic-long-hdr-version): parse_quic_long_header stops after invariant CIDs for unknown
+// versions, and validate_packet_route_and_rx_pn rejects hdr.version != conn.version.
 fn validate_packet_route_and_rx_pn(
     conn:        const quic::QuicConnection&,
     space:       const quic::PnSpaceState&,
@@ -1098,6 +1100,8 @@ inline fn handle_packet_decrypt_failure(
 
 // Processes a single QUIC packet slice extracted from an inbound UDP datagram and returns its
 // decrypted frame payload and header type when handled.
+// Defense(quic-ack-eliciting-only): Returns res_frames.needs_ack instead of generate_space_ack
+// presence so ACK-only or PADDING-only packets cannot trigger ACK ping-pong.
 fn process_single_coalesced_packet_with_plain(
     conn:                   quic::QuicConnection&,
     pkt_slice:              const u8[:],

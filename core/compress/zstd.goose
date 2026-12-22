@@ -68,6 +68,8 @@ checkfree fn zstd_high_bit(v: u32) -> i32 {
 
 // Extraction of nb bits (0 <= nb <= 32) from bit_container at bits_consumed.
 // Completely branchless: eliminates 19,200+ branches per 256KB block.
+// Defense(zstd-rle-shift): Shifts a zero-extended u64 by (32 - nb) & 63 so nb == 0 (RLE_Mode
+// table_log == 0) yields 0 instead of triggering a shift-by-64 UB.
 checkfree fn zstd_extract_bits(bit_container: u64, bits_consumed: u32, nb: u32) -> u32 {
     let top32 = (bit_container << (bits_consumed & 63)) >> 32;
     return (top32 >> ((32 - nb) & 63)) as u32;
@@ -848,6 +850,8 @@ fn step_huf_weight_state(
 // Example:
 //   weights = [0; 256], num_symbols = 0
 //   returns: true, num_symbols = 12
+// Defense(zstd-huf-weight-cap): Stops FSE weight decoding at 255 symbols before setting
+// tail_state so room remains for the implicit last weight without overflowing weights[256].
 fn decode_fse_huf_weights(
     weight_fse_table: const HufWeightTable&,
     r:                ZstdBitReader&,
@@ -930,6 +934,8 @@ fn read_fse_huf_weights(
 // Example:
 //   src = [0x85, 0x12, 0x34], offset = 0
 //   returns: true, offset = 4
+// Defense(zstd-huf-kraft): Requires weight_total > 0, table_log <= 11, and power-of-two remainder
+// rest so malformed Huffman weight tables fail before building HufTable.
 fn huf_read_table(src: const u8[:], offset: i64&, table: HufTable&) -> bool {
     let start = offset;
     guard start >= 0 && start < src.len else { return false; }
@@ -2941,6 +2947,8 @@ fn zstd_decompress_frames_with_dict_core<B>(
     return offset, CompressError.None;
 }
 
+// Defense(zstd-empty-input): Rejects 0-byte input with InputBufferTruncated instead of treating
+// empty data as zero valid frames.
 fn zstd_decompress_frames_core<B>(
     src:                    const u8[:],
     out_buf:                B&,

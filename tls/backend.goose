@@ -114,12 +114,29 @@ fn tls_endpoint_step_handshake(ep: TlsEndpoint&) -> TlsBackendStatus {
         return st;
     }
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = ep.pure_slot as i64;
-    guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return TlsBackendStatus.Closed; }
-    let slot .= tls_internal::g_pure_tls_slots[idx];
-    guard tls_internal::is_live_pure_slot(slot, ep.pure_gen) else { return TlsBackendStatus.Closed; }
-    let st = tls_internal::pure_step_handshake_loop(slot);
+    guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else {
+        tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+        return TlsBackendStatus.Closed;
+    }
+    guard tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
+        tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+        return TlsBackendStatus.Closed;
+    }
+    guard !tls_internal::g_pure_tls_slots[idx].in_step else {
+        tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+        return TlsBackendStatus.WantRead;
+    }
+    tls_internal::g_pure_tls_slots[idx].in_step = true;
+    tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer {
+        tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+        if idx >= 0 && idx < tls_internal::g_pure_tls_slots.len {
+            tls_internal::g_pure_tls_slots[idx].in_step = false;
+        }
+        tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    };
+    let st = tls_internal::pure_step_handshake_loop(tls_internal::g_pure_tls_slots[idx]);
     if st == TlsBackendStatus.Ok {
         ep.established = true;
     }

@@ -454,7 +454,13 @@ inline fn is_valid_suffix_segment_end(tree: const server::RadixTree&, node_idx: 
 }
 
 // Verifies that `rem_seg` matches a chain of static children starting at `child_idx`.
-fn matches_static_suffix_chain(tree: const server::RadixTree&, child_idx: i32, rem_seg: const u8[:]) -> bool {
+// Defense(router-suffix-end-seg): Requires has_more_segs before accepting a partial prefix ending in '/'.
+fn matches_static_suffix_chain(
+    tree:          const server::RadixTree&,
+    child_idx:     i32,
+    rem_seg:       const u8[:],
+    has_more_segs: bool,
+) -> bool {
     var cur = child_idx;
     var tail = rem_seg;
     while tail.len > 0 && cur >= 0 {
@@ -464,7 +470,7 @@ fn matches_static_suffix_chain(tree: const server::RadixTree&, child_idx: i32, r
         let pfx = node.prefix[..];
         guard pfx.len > 0 else { return false; }
         if tail.len < pfx.len {
-            return pfx[..tail.len] == tail && pfx[tail.len] == '/';
+            return has_more_segs && pfx[..tail.len] == tail && pfx[tail.len] == '/';
         }
         if tail.len == pfx.len {
             return pfx == tail && is_valid_suffix_segment_end(tree, cur);
@@ -482,10 +488,11 @@ fn find_param_suffix_split(tree: const server::RadixTree&, p_idx: i32, rem: cons
     let p = p_idx as i64;
     guard p >= 0 && p < tree.nodes.len && seg_end >= 0 && seg_end <= rem.len else { return rem.len; }
     let pnode .= tree.nodes[p];
+    let has_more_segs = seg_end < rem.len;
     for i in 1..seg_end {
         let child_idx = find_child_by_byte(pnode, rem[i]);
         guard child_idx >= 0 else { continue; }
-        if matches_static_suffix_chain(tree, child_idx, rem[i..seg_end]) {
+        if matches_static_suffix_chain(tree, child_idx, rem[i..seg_end], has_more_segs) {
             return i;
         }
     }
@@ -559,11 +566,14 @@ fn checked_route_u16_add(base: u16, delta: i64) -> u16, bool {
     return sum as u16, true;
 }
 
+// Defense(router-pct-ctl): Rejects percent-encoded ASCII CTLs (0x00..0x1F, 0x7F) as well as '\', '/', ';'.
 inline fn is_valid_route_pct_triplet(h1: u8, h2: u8) -> bool {
     guard core::is_ascii_hexdigit(h1) && core::is_ascii_hexdigit(h2) else { return false; }
-    let lo1 = core::to_lower_ascii_byte(h1);
-    let lo2 = core::to_lower_ascii_byte(h2);
-    return !((lo1 == '5' && lo2 == 'c') || (lo1 == '2' && lo2 == 'f') || (lo1 == '3' && lo2 == 'b'));
+    let d1 = core::hex_digit_to_val(h1);
+    let d2 = core::hex_digit_to_val(h2);
+    guard d1 >= 0 && d2 >= 0 else { return false; }
+    let b = ((d1 << 4) | d2) as u8;
+    return b >= 0x20 && b != 0x7F && b != 0x5C && b != 0x2F && b != 0x3B;
 }
 
 inline fn is_valid_canonical_path_component(s: const u8[:]) -> bool {
@@ -692,6 +702,8 @@ inline fn try_backtrack_param_branch(
     return true;
 }
 
+// Defense(radix-backtrack-stack): Maintains a 32-entry bt_stack restoring params.len and
+// preserving catch-all frames across static dead-ends; removing breaks deep wildcard matching.
 inline fn pop_route_backtrack(
     tree:       const server::RadixTree&,
     eff_path:   const u8[:],

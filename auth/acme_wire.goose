@@ -108,8 +108,9 @@ fn acme_make_p256_jwk(priv_key: const u8[32]&) -> JwksKey, bool {
     let pub_key = core::ecdsa_p256_public_key(priv_key);
     guard pub_key[0] == 0x04 else { return JwksKey { .. }, false; }
     var jwk = JwksKey {
-        kty: JwkKeyType.EC,
-        crv: "P-256",
+        kty:   JwkKeyType.EC,
+        crv:   "P-256",
+        valid: true,
         ..
     };
     guard jwk.ec_x.try_set(pub_key[1..33]) && jwk.ec_y.try_set(pub_key[33..65]) else {

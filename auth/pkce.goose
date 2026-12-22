@@ -93,6 +93,8 @@ fn validate_code_challenge(
 }
 
 // Creates a verified PKCE verifier/challenge pair using the requested method (defaults to "S256").
+// Defense(pkce-partial-leak): Zeroizes verifier and returns empty method on any error; otherwise
+// callers receive a partial PkcePair with default method=S256 (RFC 7636 Section 4.2).
 fn create_pkce_pair(entropy: const u8[:] = "", method: const u8[:] = "S256") -> PkcePair, bool {
     let empty_pair = PkcePair { method: "", .. };
     guard method == rfc::PKCE_METHOD_S256 || method == rfc::PKCE_METHOD_PLAIN else {

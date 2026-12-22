@@ -89,6 +89,22 @@ fn test_auth_cr_fixes(t: lit::T&) {
         for _ in 4096 { ok_proof.push('y'); }
         sub.assert_true(auth::try_attach_dpop(req, ok_proof[..]), "exact 4096 proof succeeds");
         sub.assert_eq(http::header(req, "DPoP").len, 4096, "complete 4096 proof preserved");
+
+        var strict_req = http::Request { .. };
+        sub.assert_false(
+            auth::try_attach_dpop(strict_req, "bad proof"),
+            "space in DPoP proof fails VCHAR check",
+        );
+        sub.assert_false(
+            auth::try_attach_dpop(strict_req, "validproof", "bad token"),
+            "space in access token fails VCHAR check",
+        );
+        sub.assert_eq(http::header(strict_req, "DPoP").len, 0, "failed attach leaves no DPoP");
+        sub.assert_false(
+            auth::try_attach_dpop(strict_req, "validproof", "tok\x80"),
+            "non-ASCII byte in access token fails VCHAR check",
+        );
+        sub.assert_eq(http::header(strict_req, "DPoP").len, 0, "non-ASCII leaves no DPoP");
     };
 
     t.run("CR-238: ACME DNS-01 name validates complete _acme-challenge length and labels") { sub =>

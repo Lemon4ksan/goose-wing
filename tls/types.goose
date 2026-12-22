@@ -733,6 +733,7 @@ struct TlsBackendConfig {
     tenant_hash:                   u64               = 0,
     alpn_wire:                     u8[..64]          = [],
     require_alpn_match:            bool              = false,
+    allow_missing_alpn:            bool              = false,
     insecure_skip_verify:          bool              = false,
     use_system_roots:              bool              = true,
     ca_file:                       u8[..256]         = [],

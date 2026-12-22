@@ -169,6 +169,8 @@ fn update_pacing_and_cwnd(bbr: BbrState&, acked_bytes: u64 = 0xFFFFFFFFFFFFFFFF)
 }
 
 // Handles packet loss (> 2%) and DCTCP/L4S ECN congestion signals.
+// Defense(bbr-ecn-alpha-bounds): Clamps ecn_ce_count to new_acked_packets, uses mul_sat_u64, and
+// caps ecn_alpha_scaled at 1024 to prevent u64 wrap and invalid ECN cuts.
 fn on_congestion_signal(
     bbr:               BbrState&,
     bytes_in_flight:   u64,

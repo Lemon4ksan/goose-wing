@@ -24,6 +24,8 @@ namespace rfc = wing_rfc;
 // [1-byte Flag] [4-byte Big-Endian Length] [Payload]
 // When `compressed` is true, `payload` is compressed using `encoding` (`gzip`, `deflate`, or `zstd`).
 // Rolls back `out` and returns `false` on overflow, unsupported encoding, or compression error.
+// Invariant(grpc-lpm-transactional): Validates LPM/frame bounds and out.try_set before mutating
+// flags or cursors, and includes the 5-byte LPM header in StreamParser::feed limits.
 fn try_encode_lpm<B>(
     payload:    const u8[:],
     out:        B&,
@@ -74,6 +76,8 @@ fn encode_lpm<B>(payload: const u8[:], out: B&, compressed: bool = false) {
 // Example:
 //   wire = [0x00, 0x00, 0x00, 0x00, 0x05, "hello"], offset = 0
 //   returns: payload = "hello", is_comp = false, consumed = 10, ok = true
+// Defense(grpc-web-strict): Rejects truncated 5-byte LPM prefixes, bad base64 padding, and
+// missing/empty grpc-status without failing open to Ok.
 fn decode_lpm_slice(wire: const u8[:], offset: u32) -> const u8[:], bool, u32, bool {
     let off = offset as i64;
     guard off <= wire.len else { return "", false, 0, false; }
@@ -385,6 +389,8 @@ fn encode_web_text<B>(binary_lpm: const u8[:], out: B&) {
 // Example:
 //   b64_stream = "AAAAAAA="
 //   returns: true, out = [0, 0, 0, 0, 0]
+// Invariant(grpc-web-text-chunks): Splits Base64 decoding on 4-byte quantum boundaries carrying
+// '=' padding so concatenated gRPC-Web-Text frames decode strictly.
 fn decode_web_text<B>(b64_stream: const u8[:], out: B&) -> bool {
     let total = b64_stream.len;
     guard (total & 3) == 0 else { return false; }
@@ -503,6 +509,8 @@ fn pb_skip_field(wire: const u8[:], idx: i64&, wire_type: u32) -> bool {
 // Example:
 //   wire = [0x08, 0x96, 0x01], field_num = 1
 //   returns: val = 150, ok = true
+// Defense(pb-tag-bounds): Validates shifted 64-bit field numbers are within 1..PB_MAX_FIELD_NUM
+// before narrowing to u32, preventing field 0 acceptance and wrap aborts.
 fn pb_read_varint_field(wire: const u8[:], field_num: u32) -> u64, bool {
     guard field_num >= 1 && field_num <= PB_MAX_FIELD_NUM else { return 0, false; }
     let wire_len = wire.len;

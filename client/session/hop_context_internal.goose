@@ -345,6 +345,8 @@ struct SameSiteEvalFlags {
     safe_method:    bool = false,
 }
 
+// Defense(samesite-cross-site-hop): Evaluates NEVER_CHANGE_FIRST_PARTY_URL and had_cross_site_hop
+// before granting SameSiteStrict; removing leaks Strict cookies after cross-site redirect chains.
 fn classify_main_frame_samesite(
     ctx:   const RequestExecutionContext&,
     flags: SameSiteEvalFlags,
@@ -544,6 +546,7 @@ fn ingest_set_cookie_header_entry<Jar>(
 }
 
 // Ingests Set-Cookie headers from an incoming response hop (stack + OverflowArena) into the canonical jar.
+// Defense(cookie-jar-disabled): Enforces session.enable_cookie_jar across all callers including streaming/upload hops.
 fn ingest_hop_response_cookies(
     session:       client::Session&,
     ctx:           const RequestExecutionContext&,
@@ -552,6 +555,7 @@ fn ingest_hop_response_cookies(
     resp_headers:  const http::HeaderMap&,
     arena:         const http::OverflowArena&,
 ) {
+    guard session.enable_cookie_jar else { return; }
     let resp_samesite = compute_hop_samesite_context_for_response(ctx, current_url, samesite_eval);
     var def_path: u8[..256] = [];
     cookie::compute_default_path(current_url.pathname(), def_path);
@@ -711,6 +715,9 @@ fn record_redirect_hop_cache_spill(
     }
 }
 
+// Defense(redirect-hsts-multi-loc): Rejects conflicting Location headers and applies HSTS upgrade
+// before compute_redirect_info; removing accepts ambiguous redirects or misclassifies HSTS
+// targets as downgrades.
 fn process_redirect_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,

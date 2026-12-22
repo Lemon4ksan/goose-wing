@@ -153,6 +153,8 @@ inline fn wing_cookie_internal::is_http_cookie_scheme(scheme: const u8[:]) -> bo
 // Example:
 //   raw_url = "https://example.com/path"
 //   returns: CanonicalCookieURL { scheme: "https", host: "example.com", path: "/path", .. }
+// Defense(cookie-url-norm): Strips userinfo/fragment from cookie URLs, normalizes dot-segments,
+// and orders query before fragment.
 fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL {
     var parsed_url = CanonicalCookieURL { .. };
     let parsed, url_err = core::parse_url(raw_url);

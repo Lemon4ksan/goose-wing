@@ -289,6 +289,9 @@ fn parse_proxy_v2(wire: const u8[:]) -> ProxyHeader, i64, bool {
     return hdr, total_required, true;
 }
 
+// Defense(pp2-unspec-transport): Forces PP2_TRANS_UNSPEC (0x00) whenever family is Unspec;
+// emitting 0x01 fails strict parse_proxy_v2_family_transport validation and breaks LOCAL/Unspec
+// round-trips.
 inline fn encode_proxy_v2_fam_trans(hdr: const ProxyHeader&) -> u8 {
     let fam_nibble: u8 = match hdr.family {
         Inet4 => net_internal::PP2_FAM_INET4,

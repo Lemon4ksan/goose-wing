@@ -283,6 +283,8 @@ fn x509_check_nc_on_prefix(
     return true;
 }
 
+// Defense(x509-nc-chain-persist): Enforces every CA's NameConstraints across all non-self-issued
+// certs below index k (RFC 5280 Section 4.2.1.10).
 fn x509_enforce_chain_name_constraints(
     chain_certs: const tls::ParsedCert[..8]&,
     raw_certs:   const u8[:][..8]&,
@@ -400,6 +402,8 @@ fn x509_verify_cert_against_anchor(
     );
 }
 
+// Defense(x509-anchor-selfsig): Verifies self-issued trust anchor signatures, resets ParsedCert
+// on reuse, and rejects duplicate AKID/SKID extensions.
 fn x509_validate_direct_anchor_node(
     chain_certs: const tls::ParsedCert[..8]&,
     raw_certs:   const u8[:][..8]&,

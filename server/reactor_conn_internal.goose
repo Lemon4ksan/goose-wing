@@ -619,13 +619,15 @@ inline fn reactor_cleanup_slot_tail(
     if epfd >= 0 && net::epoll_del(epfd, fd) {
         wk.accel.epfd_registered_count = max(0, wk.accel.epfd_registered_count - 1);
     }
+    // Defense(reactor-quarantine-order): Cancels/quarantines async ops before closing FD and only
+    // frees SoA slot when retired.
+    let accel_freed = net::reactor_quarantine_or_reset_slot(wk.accel, slot_idx);
     var tr = table.slot_transport(slot_idx);
     tr.close();
-    let accel_freed = net::reactor_quarantine_or_reset_slot(wk.accel, slot_idx);
     server::release_worker_h2_session(wk.state, table, slot_idx, pipeline);
     server_internal::free_connection_slot(wk.conn_pool, conn_slot);
-    table.soa_table_free(slot_idx);
     if accel_freed {
+        table.soa_table_free(slot_idx);
         free_reactor_conn_slot(slot_pool, slot_idx);
     }
 }

@@ -123,6 +123,8 @@ fn verify_digest_field(header_val: const u8[:], data: const u8[:]) -> bool {
 }
 
 // Verifies Request Content-Digest header against req.body.
+// Defense(digest-combined-and-cap): Combines all Digest field lines up to 4096 B before
+// verification and routes Want-*-Digest through a capacity-guarded 4096 B buffer.
 fn verify_request_content_digest(req: const Request&) -> bool {
     var combined: u8[..4096] = [];
     guard req.headers.get_combined(rfc::HEADER_CONTENT_DIGEST, combined, 4096) else { return false; }

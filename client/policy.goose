@@ -27,6 +27,8 @@ fn new_backoff(base_ns: i64, max_ns: i64, factor: f64 = 2.0) -> Backoff {
 }
 
 // The retry delay for an attempt (0-indexed) in nanoseconds, capped at max_ns.
+// Defense(policy-nan-bounds): Clamps negative, zero, and NaN backoff parameters using negated
+// comparisons (!(current < cap_f64)); removing yields negative delays or NaN.
 fn delay(backoff: const Backoff&, attempt: i64) -> i64 {
     let cap_ns = max(0, backoff.max_ns);
     let base_ns = max(0, backoff.base_ns);
@@ -68,6 +70,9 @@ fn new_rate_limiter(rate_per_sec: f64, burst: i64) -> RateLimiter {
 }
 
 // Attempts to consume one token using an explicit monotonic timestamp (for deterministic testing).
+// Defense(policy-nan-bounds): Rejects non-positive/NaN rate parameters and resets NaN/overflow
+// tokens to burst_capacity via !(new_tokens <= burst_capacity); removing poisons the token
+// bucket.
 fn allow(limiter: RateLimiter&, now_mono: i64) -> bool {
     guard now_mono >= limiter.last_update_mono_ns && limiter.rate_per_sec > 0.0 && limiter.burst_capacity >= 1.0 else {
         return false;

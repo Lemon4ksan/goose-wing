@@ -20,6 +20,8 @@ inline fn can_fit(buf: const u8[>..]&, needed: i64) -> bool {
     return needed >= 0;
 }
 
+// Defense(jar-b64url-cap): Verifies 4 * raw_len <= 3 * buf.cap before base64url encoding so
+// bounded cookie buffers fail cleanly instead of truncating or aborting.
 inline fn can_fit_base64url<B>(buf: const B&, raw_len: i64) -> bool {
     return core::mul_sat_i64(raw_len, 4) <= core::mul_sat_i64(buf.cap, 3);
 }
@@ -189,6 +191,8 @@ inline fn init_hkdf_salt_nonce(
     return true;
 }
 
+// Defense(jar-hkdf-seal-cap): Checks out capacity covers header, ciphertext, and tag before
+// sealing to prevent bounded-buffer aborts.
 fn seal_binary_hkdf_aes<B>(
     slot:        const security::KeySlot&,
     cookie_name: const u8[:],
@@ -241,6 +245,8 @@ fn seal_binary_hkdf_aes<B>(
     return true;
 }
 
+// Defense(jar-xchacha-seal-cap): Checks out capacity covers header, ciphertext, and tag before
+// sealing to prevent bounded-buffer aborts.
 fn seal_binary_xchacha20<B>(
     slot:        const security::KeySlot&,
     cookie_name: const u8[:],
@@ -287,6 +293,8 @@ fn seal_binary_xchacha20<B>(
 }
 
 // Appends decrypted XChaCha20-Poly1305 cookie payload into `out`, preserving existing contents on failure.
+// Defense(jar-open-cap): Verifies out capacity covers saved_len + ct_len before decrypting and
+// wipes partial output on failure.
 fn open_binary_xchacha20<B>(
     jar:         const security::PrivateJar&,
     slot:        const security::KeySlot&,

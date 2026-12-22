@@ -200,7 +200,7 @@ thread_fn wss_ekm_server_worker(listen_fd: i64) {
         net::tcp_close(conn);
         return;
     }
-    var tr = net::Transport.Tls { fd: conn, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot };
+    var tr = net::Transport.Tls { fd: conn, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot, cipher_gen: 0 };
     var head:  u8[..8192] = [];
     var trail: u8[>..]    = [];
     if !realtime::read_http1_head(tr, head, trail, 3000) {

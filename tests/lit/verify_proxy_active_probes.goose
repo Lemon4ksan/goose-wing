@@ -67,6 +67,7 @@ thread_fn mock_https_health_server(listener_fd: i64) {
         record_seq_rx: 0,
         record_seq_tx: 0,
         cipher_slot:   slot1,
+        cipher_gen:    0,
     };
     var rx1: u8[1024] = [0; 1024];
     let n1 = t1.recv_slice(rx1[..], 5000);

@@ -131,6 +131,9 @@ inline fn rio_hs_try_retire_quarantine() {
     if g_rio_hs.tx_inflight && !g_rio_hs.corrupt {
         rio_hs_try_retire_cq(g_rio_hs.quarantined_tx_cq, true);
     }
+    if !g_rio_hs.rx_inflight && !g_rio_hs.tx_inflight && !g_rio_hs.corrupt {
+        g_rio_hs.slab_quarantined = false;
+    }
 }
 
 // Begins TLS handshake I/O interception over an accepted Windows RIO request queue.
@@ -228,6 +231,9 @@ fn rio_hs_scan_rx_batch(batch: const RioResult[64]&, count: i64) -> RioResult, b
 
 inline fn rio_hs_stash_rx_result(mres: const RioResult&, dst: u8[:]) -> i32 {
     g_rio_hs.rx_inflight = false;
+    if g_rio_hs.slab_quarantined && !g_rio_hs.tx_inflight && !g_rio_hs.corrupt {
+        g_rio_hs.slab_quarantined = false;
+    }
     if mres.status != 0 || mres.bytes_transferred == 0 {
         return 0;
     }
@@ -250,7 +256,11 @@ inline fn rio_hs_ensure_rx_posted() -> bool {
     return true;
 }
 
-fn rio_hs_poll_rx_once(batch: RioResult[64]&, dst: u8[:]) -> i32, bool {
+fn rio_hs_poll_rx_once(sock_fd: i64, batch: RioResult[64]&, dst: u8[:]) -> i32, bool {
+    guard g_rio_hs.active && !g_rio_hs.slab_quarantined && !g_rio_hs.corrupt &&
+        g_rio_hs.fd == sock_fd else {
+        return -1, true;
+    }
     let space = RIO_HS_DEFER_CAP - g_rio_hs.def_rx.len;
     guard space > 0 else { return -1, true; }
     let cap = min(space, 64);
@@ -300,7 +310,7 @@ fn rio_hs_recv(sock_fd: i64, dst: u8[:], timeout_ms: u32) -> i32 {
 
     loop {
         native_rio_hs_lock();
-        let rc, done = rio_hs_poll_rx_once(batch, dst);
+        let rc, done = rio_hs_poll_rx_once(sock_fd, batch, dst);
         wait_cq = g_rio_hs.rx_cq;
         native_rio_hs_unlock();
         if done { return rc; }
@@ -320,6 +330,9 @@ inline fn rio_hs_scan_tx_batch(batch: const RioResult[64]&, count: i64) -> i32 {
         guard i >= 0 && i < batch.len else { break; }
         if state == 0 && batch[i].socket_context == g_rio_hs.sock_ctx && batch[i].request_context == 2 {
             g_rio_hs.tx_inflight = false;
+            if g_rio_hs.slab_quarantined && !g_rio_hs.rx_inflight && !g_rio_hs.corrupt {
+                g_rio_hs.slab_quarantined = false;
+            }
             state = if batch[i].status != 0 { -1 } else { 1 };
         } else if !rio_hs_defer_push_tx(g_rio_hs.tx_cq, batch[i]) {
             if state == 0 {
@@ -330,7 +343,11 @@ inline fn rio_hs_scan_tx_batch(batch: const RioResult[64]&, count: i64) -> i32 {
     return state;
 }
 
-inline fn rio_hs_poll_tx_cq_locked(batch: RioResult[64]&, tx_cq_out: u64&) -> i32 {
+inline fn rio_hs_poll_tx_cq_locked(sock_fd: i64, batch: RioResult[64]&, tx_cq_out: u64&) -> i32 {
+    guard g_rio_hs.active && !g_rio_hs.slab_quarantined && !g_rio_hs.corrupt &&
+        g_rio_hs.fd == sock_fd else {
+        return -1;
+    }
     let space = RIO_HS_DEFER_CAP - g_rio_hs.def_tx.len;
     guard space > 0 else { return -1; }
     let cap = min(space, 64);
@@ -348,12 +365,12 @@ inline fn rio_hs_poll_tx_cq_locked(batch: RioResult[64]&, tx_cq_out: u64&) -> i3
     return if st < 0 { -1 } else if st > 0 { 1 } else { 2 };
 }
 
-inline fn rio_hs_wait_tx_completion(batch: RioResult[64]&) -> bool {
+inline fn rio_hs_wait_tx_completion(sock_fd: i64, batch: RioResult[64]&) -> bool {
     let deadline_ns = (clock_ns() as u64) + 5000000000;
     loop {
         native_rio_hs_lock();
         var tx_cq = 0 as u64;
-        let rc = rio_hs_poll_tx_cq_locked(batch, tx_cq);
+        let rc = rio_hs_poll_tx_cq_locked(sock_fd, batch, tx_cq);
         native_rio_hs_unlock();
         if rc == 1 { return true; }
         if rc < 0 { return false; }
@@ -396,7 +413,7 @@ fn rio_hs_send(sock_fd: i64, data: const u8[:]) -> i32 {
         }
         g_rio_hs.tx_inflight = true;
         native_rio_hs_unlock();
-        guard rio_hs_wait_tx_completion(batch) else { return -1; }
+        guard rio_hs_wait_tx_completion(sock_fd, batch) else { return -1; }
         off += chunk;
     }
     return off as i32;

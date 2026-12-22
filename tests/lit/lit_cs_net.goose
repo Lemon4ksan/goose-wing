@@ -211,7 +211,7 @@ fn test_737_pool_skips_peek_on_synthetic_fds() {
     assert(ok_p5);
     let vp_a5 = net::virtual_pipe_to_fd(ps5, false);
     var outer_tls: net::Transport = net::Transport.Tls {
-        fd: vp_a5, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 0,
+        fd: vp_a5, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 0, cipher_gen: 0,
     };
     let tls_tun_fd, ok_tt = net::alloc_tunnel_fd(outer_tls);
     assert(ok_tt);
@@ -224,7 +224,7 @@ fn test_737_pool_skips_peek_on_synthetic_fds() {
     assert(ok_p5e);
     let vp_a5e = net::virtual_pipe_to_fd(ps5_b_empty, false);
     var outer_tls_e: net::Transport = net::Transport.Tls {
-        fd: vp_a5e, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 0,
+        fd: vp_a5e, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 0, cipher_gen: 0,
     };
     let tls_tun_e, ok_tte = net::alloc_tunnel_fd(outer_tls_e);
     assert(ok_tte);
@@ -257,7 +257,7 @@ fn test_737_pool_skips_peek_on_synthetic_fds() {
     assert(net::virtual_pipe_send(ps6, true, "R") == 1);
     var c_tls_vp = net::PooledConnection {
         transport: net::Transport.Tls {
-            fd: vp_a6, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 0,
+            fd: vp_a6, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 0, cipher_gen: 0,
         },
         protocol:   net::NegotiatedProtocol.Http11,
         idle_at_ns: 0,
@@ -280,7 +280,7 @@ fn test_737_pool_skips_peek_on_synthetic_fds() {
     assert(tb7.send("R") == 1);
     var c_tls_tun7 = net::PooledConnection {
         transport: net::Transport.Tls {
-            fd: tun7, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 0,
+            fd: tun7, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 0, cipher_gen: 0,
         },
         protocol:   net::NegotiatedProtocol.Http11,
         idle_at_ns: 0,

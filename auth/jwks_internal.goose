@@ -61,6 +61,9 @@ fn parse_jwk_key_core_type(
 // Example:
 //   field_key = "d", reader at "\"secret\""
 //   sets: key_item.has_invalid_type = true
+// Defense(private-jwk-leak): Rejects RSA multi-prime oth alongside d/p/q/dp/dq/qi; removing oth
+// lets private key material enter public JWKS sets (RFC 7517 Section 4, RFC 7518 Section
+// 6.3.2.7).
 fn parse_jwk_key_field(
     field_key: const u8[:],
     reader:    json::Reader&,
@@ -183,6 +186,9 @@ fn serialize_jwk_key<B>(k: const auth::JwksKey&, out: B&) -> bool {
 }
 
 // Parses one element of the JWKS `"keys"` array into `out_jwks`.
+// Invariant(jwks-skip-unusable): Individual weak or unsupported keys failing finalize_jwk_key are
+// skipped per RFC 7517 Section 5 so one unusable key does not break rotation; private-key fields
+// and malformed types set has_invalid_type and fail the entire JWKS parse.
 //
 // Example:
 //   reader at "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"...\"}"

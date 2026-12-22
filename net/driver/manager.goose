@@ -270,6 +270,8 @@ fn auto_transport_driver_config(
 }
 
 // Formats driver configuration, active backend, capabilities and status into builder
+// Defense(driver-int-format): Delegates integer formatting to core::format_i64_dec; custom while
+// v > 0 loops drop negative values and emit empty strings.
 fn format_driver_summary<B>(cfg: const TransportDriverConfig&, out: B&) {
     out.append("TransportDriver: [");
     out.append(driver_kind_name(cfg.active_kind));

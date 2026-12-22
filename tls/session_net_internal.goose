@@ -380,6 +380,8 @@ fn process_received_key_update(
     return tls::Alert.CloseNotify;
 }
 
+// Defense(role-confusion): Rejects NewSessionTicket on server slots; accepting client-sent
+// tickets violates RFC 8446 Section 4.6.1 and corrupts ticket state.
 fn process_received_nst_locked(idx: i64, msg_body: const u8[:]) -> bool {
     guard idx >= 0 && idx < tls::g_tls_cipher_slots.len && tls::g_tls_cipher_slots[idx].in_use else {
         return false;

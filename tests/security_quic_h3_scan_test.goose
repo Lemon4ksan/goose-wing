@@ -1055,13 +1055,24 @@ fn test_alert_371_mp_sparse_abandon_no_false_floor(t: lit::T&) {
         var cli_cid: u64 = 0;
         var srv_cid: u64 = 0;
         var now_ns:  u64 = 1000000000;
-        setup_scan_ep_pair(cli_ep, srv_ep, cli_cid, srv_cid, now_ns, true, 180);
+        // Round 2 #790: quic_endpoint_open rejects initial_max_path_id > 63 to protect the 32-slot abandoned_ranges table.
+        let cli_seed_r: u8[32] = [0x11; 32];
+        var cli_spki_r: u8[44] = [0; 44];
+        make_scan_rpk_spki(cli_seed_r, cli_spki_r);
+        let over_cfg = make_scan_ep_cfg(cli_seed_r, cli_spki_r, true, 180);
+        let _, ok_over = quic::quic_endpoint_open(over_cfg);
+        sub.assert_false(ok_over, "quic_endpoint_open rejects initial_max_path_id > 63 (#790)");
+
+        setup_scan_ep_pair(cli_ep, srv_ep, cli_cid, srv_cid, now_ns, true, 63);
         defer quic::quic_endpoint_close(cli_ep);
         defer quic::quic_endpoint_close(srv_ep);
 
         let cli_idx = find_ep_slot_by_cid(cli_cid);
         sub.assert_true(cli_idx >= 0, "client slot active");
         let cslot .= quic::g_quic_ep_conns[cli_idx];
+        cslot.conn.mp.local_max_path_id = 180;
+        cslot.conn.mp.remote_max_path_id = 180;
+        cslot.conn.mp.effective_max_path_id = 180;
         for b in 1..64 {
             sub.assert_true(quic::mp_mark_path_abandoned(cslot.conn.mp, b as u64), "low path marked abandoned");
         }

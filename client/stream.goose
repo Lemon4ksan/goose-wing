@@ -235,6 +235,9 @@ fn parse_content_length_value(cl: const u8[:]) -> i64, bool {
     return val as! i64, true;
 }
 
+// Defense(stream-reader-framing): Matches chunked via header_has_token and clamps non-chunked
+// raw_data to Content-Length; removing misses compound TEs (gzip, chunked) or exposes trailing
+// bytes.
 fn new_stream_reader(resp: const http::Response&) -> StreamReader {
     var reader = StreamReader { .. };
     let te = http::header(resp, "Transfer-Encoding");

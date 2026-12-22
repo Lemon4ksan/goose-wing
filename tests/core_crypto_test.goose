@@ -835,10 +835,12 @@ fn test_ecdsa_and_ecdh(t: lit::T&) {
         var out64: u8[64] = [0; 64];
         let bad_der_neg: u8[8] = [0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01];
         let bad_der_r0:  u8[8] = [0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01];
+        let bad_der_s0:  u8[8] = [0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00];
         let bad_der_tr:  u8[9] = [0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00];
         let bad_der_big: u8[8] = [0x30, 0x06, 0x02, 0x22, 0x01, 0x01, 0x02, 0x01];
         sub.assert_false(core::ecdsa_p256_decode_der_sig(bad_der_neg[..], out64));
         sub.assert_false(core::ecdsa_p256_decode_der_sig(bad_der_r0[..], out64));
+        sub.assert_false(core::ecdsa_p256_decode_der_sig(bad_der_s0[..], out64));
         sub.assert_false(core::ecdsa_p256_decode_der_sig(bad_der_tr[..], out64));
         sub.assert_false(core::ecdsa_p256_decode_der_sig(bad_der_big[..], out64));
         sub.assert_false(core::ecdsa_p256_verify(bad_pub[..], "m", out64[..]), "bad raw sig rejected");
@@ -951,12 +953,14 @@ fn test_ecdsa_and_ecdh(t: lit::T&) {
         sub.assert_false(ok_384_bp || ok_384_zk || ok_384_bl);
 
         var out96: u8[96] = [0; 96];
-        let bad_384_s0:       u8[9] = [0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00];
+        let bad_384_s0:       u8[8] = [0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00];
         let bad_384_badlen:   u8[8] = [0x30, 0x04, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01];
         let bad_384_r:        u8[8] = [0x30, 0x06, 0x03, 0x01, 0x01, 0x02, 0x01, 0x01];
         let bad_384_s:        u8[8] = [0x30, 0x06, 0x02, 0x01, 0x01, 0x03, 0x01, 0x01];
         let bad_384_tr_exact: u8[9] = [0x30, 0x07, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00];
+        let bad_384_r0:       u8[8] = [0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01];
         sub.assert_false(core::ecdsa_p384_decode_der_sig("123", out96));
+        sub.assert_false(core::ecdsa_p384_decode_der_sig(bad_384_r0[..], out96));
         sub.assert_false(core::ecdsa_p384_decode_der_sig(bad_384_badlen[..], out96));
         sub.assert_false(core::ecdsa_p384_decode_der_sig(bad_384_s0[..], out96));
         sub.assert_false(core::ecdsa_p384_decode_der_sig(bad_384_r[..], out96));

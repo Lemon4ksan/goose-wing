@@ -514,6 +514,8 @@ fn set_base_url(session: Session&, url: const u8[:]) {
 // Applies a `Profile` preset (`Wing`, `Chrome`, `Firefox`, `Safari`, `Custom`, `None`).
 // Configures default headers, Akamai HTTP/2, p0f, JA4 export, and TLS shaping flags;
 // the PureGoose TLS ClientHello emits a fixed TLS 1.3 cipher list rather than the preset list.
+// Defense(profile-custom-reset): Dispatches Profile.Custom through new_client_profile and
+// apply_profile; omitting Custom leaves prior profile_spec and default_headers active.
 fn set_profile(session: Session&, profile: fingerprint::Profile) {
     session.profile = profile;
     if profile == fingerprint::Profile.None {
@@ -1185,6 +1187,8 @@ fn add_mock_websocket(session: Session&, url_pattern: const u8[:], subprotocol: 
     let _ = session.mock_routes.try_push(route);
 }
 
+// Defense(mock-sse-cookie-bounds): Uses checked try_set/try_append into MockExchange.body (1024B)
+// and set_cookie raw_hdr (4128B); unchecked appends panic on >1024B SSE mocks or >2048B cookies.
 fn add_mock_sse(session: Session&, url_pattern: const u8[:], sample_events: const u8[:] = "") {
     var route = MockExchange {
         status_code: rfc::STATUS_OK,
@@ -1227,6 +1231,8 @@ fn default_header(session: Session&, name: const u8[:], value: const u8[:]) {
 
 // Discovers or extracts ECHConfigList for a domain.
 // Checks local `dns::Cache` first; if missing/expired and DoH is enabled, performs RFC 9460 Type 65 discovery.
+// Defense(ech-fresh-only): Queries dns_cache with now_sec and accepts only Fresh entries into a
+// clean try_set buffer; passing 0 or accepting Stale serves expired ECH configs indefinitely.
 fn resolve_ech_config(
     session: Session&,
     domain:  const u8[:],

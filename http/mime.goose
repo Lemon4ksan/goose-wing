@@ -17,6 +17,8 @@ namespace http_internal = wing_http_internal;
 
 // Unquotes a double-quoted string (RFC 9110 Section 5.6.4).
 // Rejects unclosed quotes, escaped trailing delimiters, and control characters.
+// Defense(mime-param-strict): Rejects unescaped interior quotes, empty/whitespace unquoted
+// values, and all duplicate parameter names to prevent Content-Disposition smuggling.
 fn strict_unquote<B>(input: const u8[:], out: B&, max_out_len: i64 = 65536) -> bool {
     guard input.len >= 2 else { return false; }
     guard input[0] == '"' && input[input.len - 1] == '"' else { return false; }
@@ -82,6 +84,8 @@ struct MediaType {
 // Example:
 //   raw = "text/html; charset=utf-8"
 //   returns: MediaType { type_name: "text", subtype: "html", valid: true, .. }, true
+// Defense(mime-quoted-escape): Handles escaped quotes and semicolons inside quoted MIME
+// parameters without splitting early (RFC 9110 Section 5.6.4).
 fn parse_media_type(raw: const u8[:]) -> MediaType, bool {
     var mt = MediaType { .. };
     defer if !mt.valid { mt = MediaType { .. }; };

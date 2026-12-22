@@ -128,6 +128,7 @@ thread_fn mock_https_upstream_server(listener_fd: i64) {
         record_seq_rx: 0,
         record_seq_tx: 0,
         cipher_slot:   slot1,
+        cipher_gen:    0,
     };
     for _ in 2 {
         var rx1: u8[2048] = [0; 2048];
@@ -151,6 +152,7 @@ thread_fn mock_https_upstream_server(listener_fd: i64) {
         record_seq_rx: 0,
         record_seq_tx: 0,
         cipher_slot:   slot2,
+        cipher_gen:    0,
     };
     var rx2: u8[2048] = [0; 2048];
     let n2 = trans2.recv_slice(rx2[..], 5000);

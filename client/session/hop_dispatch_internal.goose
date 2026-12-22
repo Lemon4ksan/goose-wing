@@ -493,7 +493,8 @@ fn try_staggered_h3_race_hop(
 ) -> bool {
     out_tcp_fd = -1;
     out_tcp_ip.clear();
-    if has_pooled_h3_endpoint(session, origin_buf) {
+    let iso_hash = h3_hash_isolation(session, ctx, current_url.hostname());
+    if has_pooled_h3_endpoint(session, origin_buf, now_sec, iso_hash) {
         return try_race_live_h3_hop(session, ctx, current_url, origin_buf, h3_ep, now_sec, resp);
     }
     let delay_ms = max(session.quic_race_delay_ms, 0);
@@ -503,7 +504,7 @@ fn try_staggered_h3_race_hop(
         core::sim_now_ns()
     };
     let h3_slot, st = h3_begin_pooled_or_race(
-        session, current_url, origin_buf, h3_ep, now_sec, dial_spec.tls_timeout_ms, race_dl,
+        session, current_url, origin_buf, h3_ep, now_sec, dial_spec.tls_timeout_ms, race_dl, iso_hash,
     );
     if st < 0 {
         session.altsvc.record_failure(origin_buf, now_sec);

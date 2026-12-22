@@ -88,6 +88,8 @@ fn begin_http_stream_request<Req>(
 // Feeds incoming wire slice chunks to an onData callback (uWebSockets onData(chunk, is_last) pattern).
 // Invokes `Callback(chunk, is_last)` as data arrives across packet boundaries.
 // Returns (consumed_bytes, is_last, ok).
+// Defense(h1-te-cl-limits): Completes CL:0 immediately and enforces MAX_SERVER_BODY_LIMIT in
+// stream entrypoints; removing fails empty streams or bypasses body caps.
 fn feed_http_stream_chunk<Callback: fn(const u8[:], bool)>(
     consumer: HttpStreamConsumer&,
     incoming: const u8[:],

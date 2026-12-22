@@ -139,6 +139,8 @@ fn create_dpop_proof_es256<B>(
 }
 
 // RFC 9449 Section 4.3: Verifies a DPoP proof JWT against key/jkt binding, method, normalized URI, nonce, ath, and iat.
+// Defense(dpop-jti-iat-strict): Rejects missing/empty jti, non-positive iat, symmetric algs, and
+// private-seed keys (RFC 9449 Section 4.3).
 fn verify_dpop_proof(
     jwt:             const u8[:],
     key:             const u8[:],
@@ -199,26 +201,69 @@ fn verify_dpop_token_request<B>(
     return true;
 }
 
-// RFC 9449 Section 7.1: Attaches `DPoP: <proof>` and optional `Authorization: DPoP <access_token>` headers to `req`
-// using checked header insertion so oversized values fail closed instead of storing truncated prefixes.
-fn try_attach_dpop<R>(req: R&, proof: const u8[:], access_token: const u8[:] = "") -> bool {
-    guard proof.len > 0 && proof.len <= 4096 else { return false; }
-    guard core::swar_find_ctl(proof) == proof.len && !proof.contains_byte(0x7F) else { return false; }
+inline fn is_all_ascii_vchar(s: const u8[:]) -> bool {
+    for b in s {
+        guard core::is_ascii_vchar(b) else { return false; }
+    }
+    return true;
+}
+
+fn try_attach_dpop_with_prev<R>(
+    req:          R&,
+    prev:         const u8[:],
+    proof:        const u8[:],
+    access_token: const u8[:] = "",
+) -> bool {
+    guard proof.len > 0 && proof.len <= 4096 && is_all_ascii_vchar(proof) else { return false; }
     var auth_val: u8[..4096] = [];
     defer core::secure_zeroize_slice(auth_val[..]);
+    var prev_dpop: u8[..4096] = [];
+    defer core::secure_zeroize_slice(prev_dpop[..]);
+    var had_prev_dpop = false;
     if access_token.len > 0 {
-        guard access_token.len <= 4091 &&
-            core::swar_find_ctl(access_token) == access_token.len &&
-            !access_token.contains_byte(0x7F) else {
-            return false;
+        guard access_token.len <= 4091 && is_all_ascii_vchar(access_token) else { return false; }
+        if prev.len > 0 {
+            guard prev_dpop.try_set(prev) else { return false; }
+            had_prev_dpop = true;
         }
         guard auth_val.try_append("DPoP ") && auth_val.try_append(access_token) else { return false; }
     }
     guard http::try_set_header(req, rfc::DPOP_HEADER, proof) else { return false; }
     if access_token.len > 0 {
-        return http::try_set_header(req, "Authorization", auth_val[..]);
+        if !http::try_set_header(req, "Authorization", auth_val[..]) {
+            if had_prev_dpop {
+                let _ = http::try_set_header(req, rfc::DPOP_HEADER, prev_dpop[..]);
+            } else {
+                let _ = http::remove_header(req, rfc::DPOP_HEADER);
+            }
+            return false;
+        }
     }
     return true;
+}
+
+// RFC 9449 Section 7.1: Attaches `DPoP: <proof>` and optional `Authorization: DPoP <access_token>`
+// headers to `req` using checked header insertion so oversized values fail closed.
+// Defense(dpop-attach-vchar-rollback): Requires strict VCHAR (0x21..0x7E) on proof and token,
+// rejecting spaces and non-ASCII bytes, and restores/removes DPoP if setting Authorization fails.
+fn try_attach_dpop(req: http::Request&, proof: const u8[:], access_token: const u8[:] = "") -> bool {
+    var prev_buf: u8[..4096] = [];
+    defer core::secure_zeroize_slice(prev_buf[..]);
+    let prev = http::header(req, rfc::DPOP_HEADER);
+    if prev.len > 0 {
+        guard prev_buf.try_set(prev) else { return false; }
+    }
+    return try_attach_dpop_with_prev(req, prev_buf[..], proof, access_token);
+}
+
+fn try_attach_dpop(req: http::HeaderMap&, proof: const u8[:], access_token: const u8[:] = "") -> bool {
+    var prev_buf: u8[..4096] = [];
+    defer core::secure_zeroize_slice(prev_buf[..]);
+    let prev = http::get_header(req, rfc::DPOP_HEADER);
+    if prev.len > 0 {
+        guard prev_buf.try_set(prev) else { return false; }
+    }
+    return try_attach_dpop_with_prev(req, prev_buf[..], proof, access_token);
 }
 
 // RFC 9449 Section 7.1: Attaches `DPoP: <proof>` and optional `Authorization: DPoP <access_token>` headers to `req`.
