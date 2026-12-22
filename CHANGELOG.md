@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.5.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.4.0...v0.5.0) (2026-12-22)
+
+
+### Features
+
+* **spar,logbook,tls:** add spar slice, logbook docs, flights pilot, and fix [#666](https://github.com/Lemon4ksan/goose-wing/issues/666) ([#41](https://github.com/Lemon4ksan/goose-wing/issues/41)) ([3f1a8c0](https://github.com/Lemon4ksan/goose-wing/commit/3f1a8c0ea4b3590e65b51a6d06d83f3969c7a6b8))
+* **tls,server,quic:** add server OCSP stapling, optional mTLS, and peer cert chain DER ([#39](https://github.com/Lemon4ksan/goose-wing/issues/39)) ([0b9dbd7](https://github.com/Lemon4ksan/goose-wing/commit/0b9dbd736a674f75313746d789d444303714cabb))
+* **verify,isolation,core:** module isolation, DAG decoupling, hiss v0.4.0 Lean proofs, and goose2rfc bridge ([#42](https://github.com/Lemon4ksan/goose-wing/issues/42)) ([cd39d93](https://github.com/Lemon4ksan/goose-wing/commit/cd39d931249b076d4287ed9e6af90bc35a0608f5))
+* **verify:** expand Lean 4 proofs to 395 theorems and fix gcra/cache/wire/quic bugs ([#43](https://github.com/Lemon4ksan/goose-wing/issues/43)) ([f42f644](https://github.com/Lemon4ksan/goose-wing/commit/f42f644c255cc3338ec65d53fce11d325752a39a))
+
+
+### Bug Fixes
+
+* **security:** resolve 32 of 34 code-scanning alerts ([#705](https://github.com/Lemon4ksan/goose-wing/issues/705)-[#740](https://github.com/Lemon4ksan/goose-wing/issues/740)) across client/core/grpc/http/net ([#45](https://github.com/Lemon4ksan/goose-wing/issues/45)) ([c5cdcfe](https://github.com/Lemon4ksan/goose-wing/commit/c5cdcfedcc234df438d7c36ecb88d3c24607eab7))
+* **tls,http2,server,security:** unlock pure TLS records, cap H2 PING flood, and apply audit fixes ([#47](https://github.com/Lemon4ksan/goose-wing/issues/47)) ([920eb99](https://github.com/Lemon4ksan/goose-wing/commit/920eb997a59a2f172d3a992494cd032c8a7f071b))
+
+
+### Performance Improvements
+
+* **h1,server:** lean wing_h1 reactor and wing_server optimizations vs goose-http ([#46](https://github.com/Lemon4ksan/goose-wing/issues/46)) ([df9c920](https://github.com/Lemon4ksan/goose-wing/commit/df9c920efbb5b557ab406ea031c5fa583795e526))
+
 ## [0.4.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.3.0...v0.4.0) (2026-12-17)
 
 
