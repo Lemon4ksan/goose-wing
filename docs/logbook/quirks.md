@@ -26,7 +26,7 @@ not edit manually.
   and `:path`/`:authority` with QUILL_SRC_WIRE and name_len = 0 (quill_find_id
   works; quill_name returns ""). Uses is_h2=true solely for those two start-line
   slots.
-- [spar/proxy.goose:189](../../spar/proxy.goose#L189) (`proxy_check_fwd_headers`):
+- [spar/proxy.goose:190](../../spar/proxy.goose#L190) (`proxy_check_fwd_headers`):
   spar/h1.goose stores start-line :method/:path/:authority slots with name_len =
   0, so header presence checks use quill_find_id, never quill_name.
 

@@ -565,25 +565,33 @@ fn h1_on_fixed_body(s: H1Conn&, rest: const u8[:], eof: bool, consumed: i64&) ->
     return Effect.Deliver { ev: ev };
 }
 
-inline fn h1_skip_bws(s: const u8[:], pos: i64&) {
-    while pos < s.len && core::is_lws(s[pos]) { pos += 1; }
+checkfree inline fn h1_skip_bws(s: const u8[:], pos: i64&) {
+    guard pos >= 0 && pos <= s.len else { pos = s.len; return; }
+    var p = pos;
+    while p < s.len {
+        guard p >= 0 && p < s.len else { break; }
+        if !core::is_lws(s[p]) { break; }
+        p += 1;
+    }
+    pos = p;
 }
 
 // Example:
 //   s = "\"a\\\"b\"", pos = 0
 //   returns: true, pos = 6
-fn h1_scan_chunk_ext_quoted(s: const u8[:], pos: i64&) -> bool {
+checkfree fn h1_scan_chunk_ext_quoted(s: const u8[:], pos: i64&) -> bool {
     let start = pos;
-    guard pos < s.len && s[pos] == '"' else { return false; }
-    pos += 1;
+    guard start >= 0 && start < s.len else { return false; }
+    if s[start] != '"' { return false; }
+    var p = start + 1;
     var escaped = false;
-    while pos < s.len {
-        let b = s[pos];
-        pos += 1;
+    while p >= 0 && p < s.len {
+        let b = s[p];
+        p += 1;
         guard b == '\t' || (b >= 0x20 && b != 0x7F) else { pos = start; return false; }
         if escaped { escaped = false; }
         else if b == '\\' { escaped = true; }
-        else if b == '"' { return true; }
+        else if b == '"' { pos = p; return true; }
     }
     pos = start;
     return false;
@@ -592,36 +600,40 @@ fn h1_scan_chunk_ext_quoted(s: const u8[:], pos: i64&) -> bool {
 // RFC 9112 Section 7.1.1 chunk-ext ABNF after the first ';':
 //   BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] *( BWS ";" BWS chunk-ext-name ... )
 // where name = token and val = token / quoted-string.
-fn h1_is_valid_chunk_ext(ext: const u8[:]) -> bool {
+checkfree fn h1_is_valid_chunk_ext(ext: const u8[:]) -> bool {
     let n = ext.len;
     guard n > 0 else { return false; }
     var pos: i64 = 0;
-    while pos < n {
+    while pos >= 0 && pos < n {
         h1_skip_bws(ext, pos);
+        guard pos >= 0 && pos < n else { return false; }
         let name_start = pos;
-        while pos < n && core::is_tchar(ext[pos]) { pos += 1; }
+        while pos >= 0 && pos < n && core::is_tchar(ext[pos]) { pos += 1; }
         guard pos > name_start else { return false; }
         let after_name = pos;
         h1_skip_bws(ext, pos);
-        if pos < n && ext[pos] == '=' {
+        guard pos >= 0 && pos <= n else { return false; }
+        if pos >= n { return after_name == n; }
+        guard ext[pos] == '=' || ext[pos] == ';' else { return false; }
+        if ext[pos] == '=' {
             pos += 1;
             h1_skip_bws(ext, pos);
-            if pos < n && ext[pos] == '"' {
+            guard pos >= 0 && pos < n else { return false; }
+            if ext[pos] == '"' {
                 guard h1_scan_chunk_ext_quoted(ext, pos) else { return false; }
             } else {
                 let val_start = pos;
-                while pos < n && core::is_tchar(ext[pos]) { pos += 1; }
+                while pos >= 0 && pos < n && core::is_tchar(ext[pos]) { pos += 1; }
                 guard pos > val_start else { return false; }
             }
             let after_val = pos;
             h1_skip_bws(ext, pos);
+            guard pos >= 0 && pos <= n else { return false; }
             if pos >= n { return after_val == n; }
-        } else if pos >= n {
-            return after_name == n;
+            guard ext[pos] == ';' else { return false; }
         }
-        guard ext[pos] == ';' else { return false; }
         pos += 1;
-        guard pos < n else { return false; }
+        guard pos >= 0 && pos < n else { return false; }
     }
     return false;
 }
@@ -853,7 +865,7 @@ fn h1_write_hdr_line(
     return true, ProtoError.None;
 }
 
-inline fn h1_is_valid_authority_form(target: const u8[:]) -> bool {
+checkfree inline fn h1_is_valid_authority_form(target: const u8[:]) -> bool {
     guard target.len >= 3 else { return false; }
     for b in target {
         guard b > 0x20 && b < 0x7F && b != '/' && b != '?' && b != '#' && b != '\\' &&
@@ -865,15 +877,16 @@ inline fn h1_is_valid_authority_form(target: const u8[:]) -> bool {
     var port_off: i64 = 0;
     if target[0] == '[' {
         let close_idx = core::index_of_byte(target, ']');
-        guard close_idx > 1 && close_idx + 2 < target.len && target[close_idx + 1] == ':' else {
-            return false;
-        }
-        port_off = close_idx + 2;
+        guard close_idx > 1 && close_idx < target.len - 2 else { return false; }
+        let rest = target[close_idx + 1..];
+        guard rest.len >= 2 && rest[0] == ':' else { return false; }
+        port_off = target.len - rest.len + 1;
     } else {
         let col = core::index_of_byte(target, ':');
-        guard col > 0 && col + 1 < target.len else { return false; }
+        guard col > 0 && col < target.len - 1 else { return false; }
         port_off = col + 1;
     }
+    guard port_off > 0 && port_off < target.len else { return false; }
     var port_val: i64 = 0;
     for b in target[port_off..] {
         guard core::is_ascii_digit(b) else { return false; }

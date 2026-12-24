@@ -138,7 +138,7 @@ inline fn proxy_activate_stream(p: ProxyBridge&, sid: u32, end_s: bool) {
     p.resp_end_seen = false;
 }
 
-inline fn proxy_check_req_pseudo_syntax(view: const QuillView&) -> ProtoError {
+checkfree inline fn proxy_check_req_pseudo_syntax(view: const QuillView&) -> ProtoError {
     let m_idx = quill_find_id(view, KnownId.Method);
     guard m_idx >= 0 && m_idx < view.entries.len else { return ProtoError.InvalidHeader; }
     guard is_valid_h2_method(quill_val(view, view.entries[m_idx])) else {
@@ -162,24 +162,25 @@ inline fn proxy_check_req_pseudo_syntax(view: const QuillView&) -> ProtoError {
 
 // Defense(Authority/Host Confusion): RFC 9113 Section 8.3.1 requires valid authority
 //   syntax on :authority and Host, and ASCII case-insensitive equality when both exist.
-inline fn proxy_check_req_authority(view: const QuillView&) -> ProtoError {
+checkfree inline fn proxy_check_req_authority(view: const QuillView&) -> ProtoError {
     let a_idx = quill_find_id(view, KnownId.Authority);
     let h_idx = quill_find_id(view, KnownId.Host);
-    let has_a = a_idx >= 0 && a_idx < view.entries.len;
-    let has_h = h_idx >= 0 && h_idx < view.entries.len;
-    if has_a {
-        let a_val = quill_val(view, view.entries[a_idx]);
+    if a_idx >= 0 && a_idx < view.entries.len {
+        let a_ent = view.entries[a_idx];
+        let a_val = quill_val(view, a_ent);
         guard is_valid_authority(a_val) else { return ProtoError.ProtocolError; }
-        if has_h {
-            let h_val = quill_val(view, view.entries[h_idx]);
+        if h_idx >= 0 && h_idx < view.entries.len {
+            let h_ent = view.entries[h_idx];
+            let h_val = quill_val(view, h_ent);
             guard is_valid_authority(h_val) && core::eq_ascii_fold(a_val, h_val) else {
                 return ProtoError.ProtocolError;
             }
         }
         return ProtoError.None;
     }
-    if has_h {
-        let h_val = quill_val(view, view.entries[h_idx]);
+    if h_idx >= 0 && h_idx < view.entries.len {
+        let h_ent = view.entries[h_idx];
+        let h_val = quill_val(view, h_ent);
         guard is_valid_authority(h_val) else { return ProtoError.ProtocolError; }
     }
     return ProtoError.None;

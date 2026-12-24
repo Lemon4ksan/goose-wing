@@ -38,8 +38,7 @@ inline fn is_valid_h1_request_target(target: const u8[:]) -> bool {
 
 // RFC 9112 Section 3.2.3: CONNECT request-target is authority-form `host:port`.
 checkfree inline fn is_valid_h1_authority_target(target: const u8[:]) -> bool {
-    guard target.len >= 3 && is_valid_h1_host_value(target) &&
-          core::is_valid_http_host_header(target) else { return false; }
+    guard target.len >= 3 && is_valid_h1_host_value(target) else { return false; }
     var port_off: i64 = 0;
     if target[0] == '[' {
         let close_idx = core::index_of_byte(target, ']');
