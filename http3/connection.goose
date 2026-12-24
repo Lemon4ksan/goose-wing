@@ -887,6 +887,7 @@ fn send_response_headers_body_and_trailers<B>(
         }
     }
     mark_h3_response_stream_sent(conn, s_idx);
+    h3_internal::mark_connect_tunnel_response(conn, s_idx, status_code);
     committed = true;
     return true;
 }

@@ -112,6 +112,58 @@ fn has_opened_push_id(conn: const http3::Connection&, push_id: u64) -> bool {
     return false;
 }
 
+inline fn h3_varint_wire_len(first: u8) -> i64 {
+    return 1 << ((first >> 6) & 0x03);
+}
+
+fn find_pending_uni_header(conn: const http3::Connection&, stream_id: u64) -> i64 {
+    for &p, i in conn.pending_uni_headers {
+        if p.stream_id == stream_id {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn drop_pending_uni_header(conn: http3::Connection&, idx: i64) {
+    guard idx >= 0 && idx < conn.pending_uni_headers.len else { return; }
+    let last = conn.pending_uni_headers.len - 1;
+    if idx != last {
+        conn.pending_uni_headers[idx] = conn.pending_uni_headers[last];
+    }
+    conn.pending_uni_headers.resize(last);
+}
+
+fn store_pending_uni_header(conn: http3::Connection&, stream_id: u64, head: const u8[:]) -> bool {
+    guard head.len > 0 && head.len <= 16 else { return false; }
+    let idx = find_pending_uni_header(conn, stream_id);
+    if idx >= 0 && idx < conn.pending_uni_headers.len {
+        return conn.pending_uni_headers[idx].buf.try_set(head);
+    }
+    guard conn.pending_uni_headers.len < 16 else { return false; }
+    guard conn.pending_uni_headers.try_push(PendingUniHeader { stream_id: stream_id }) else {
+        return false;
+    }
+    let new_idx = conn.pending_uni_headers.len - 1;
+    guard new_idx >= 0 && new_idx < conn.pending_uni_headers.len else { return false; }
+    return conn.pending_uni_headers[new_idx].buf.try_set(head);
+}
+
+fn save_pending_uni_or_fail(
+    conn:      http3::Connection&,
+    stream_id: u64,
+    head:      const u8[:],
+    fin:       bool,
+) -> i64, bool, u64 {
+    if fin {
+        return 0, false, fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    guard store_pending_uni_header(conn, stream_id, head) else {
+        return 0, false, fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
+    }
+    return 0, false, rfc::H3_ERR_NO_ERROR;
+}
+
 fn is_push_uni_stream(conn: const http3::Connection&, stream_id: u64) -> bool {
     for id in conn.push_uni_streams {
         if id == stream_id {
@@ -145,42 +197,38 @@ fn remove_push_uni_stream(conn: http3::Connection&, stream_id: u64) {
     let _ = swap_remove_u64_entry(conn.push_uni_streams, stream_id, true);
 }
 
-// RFC 9114 Section 6.2.2: Push Streams - Each push ID MUST only be used once in a push stream header.
-fn handle_push_stream_open(
-    conn:      http3::Connection&,
-    stream_id: u64,
-    data:      const u8[:],
-    offset:    u64,
-) -> i64, u64 {
-    if conn.role == http3::ConnRole.Server {
-        return 0, fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
-    }
-
-    let push_id, rem_off, ok_p = rfc::decode_varint(data, offset);
-    guard ok_p else {
-        return 0, fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
-    }
-
-    if !conn.max_push_id_sent || push_id > conn.max_push_id_advertised ||
-       has_opened_push_id(conn, push_id) {
-        return 0, fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
-    }
-
-    guard conn.opened_push_ids.try_push(push_id) && conn.push_uni_streams.try_push(stream_id) else {
-        return 0, fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
-    }
+fn find_reusable_h3_push_slot(conn: const http3::Connection&) -> i32 {
     var dec_tbl .= conn.qpack_table;
     if conn.local_qpack_enc_activated {
         dec_tbl .= conn.qpack_dec_table;
     }
-    var reuse_slot: i32 = -1;
     for &s, i in conn.streams {
         if s.state == http3::StreamState.Closed && !s.reset_pending &&
            !http3::qpack_is_stream_blocked(dec_tbl, s.stream_id) {
-            reuse_slot = i as i32;
-            break;
+            return i as i32;
         }
     }
+    return -1;
+}
+
+// RFC 9114 Section 6.2.2: Push Streams - Each push ID MUST only be used once in a push stream header.
+fn open_push_stream_with_id(
+    conn:      http3::Connection&,
+    stream_id: u64,
+    push_id:   u64,
+) -> u64 {
+    if conn.role == http3::ConnRole.Server {
+        return fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
+    }
+    if !conn.max_push_id_sent || push_id > conn.max_push_id_advertised ||
+       has_opened_push_id(conn, push_id) {
+        return fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
+    }
+
+    guard conn.opened_push_ids.try_push(push_id) && conn.push_uni_streams.try_push(stream_id) else {
+        return fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
+    }
+    let reuse_slot = find_reusable_h3_push_slot(conn);
     let ent = http3::StreamEntry {
         stream_id:      stream_id,
         kind:           http3::StreamKind.Push,
@@ -193,15 +241,15 @@ fn handle_push_stream_open(
     if reuse_slot >= 0 && reuse_slot < conn.streams.len {
         release_stream_large_bufs(conn.streams[reuse_slot]);
         guard reuse_slot < conn.streams.len else {
-            return 0, fail_h3_conn(conn, rfc::H3_ERR_INTERNAL);
+            return fail_h3_conn(conn, rfc::H3_ERR_INTERNAL);
         }
         conn.streams[reuse_slot] = ent;
     } else {
         guard conn.streams.try_push(ent) else {
-            return 0, fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
+            return fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
         }
     }
-    return rem_off as i64, rfc::H3_ERR_NO_ERROR;
+    return rfc::H3_ERR_NO_ERROR;
 }
 
 fn process_peer_push_stream(
@@ -674,50 +722,149 @@ fn process_peer_qpack_stream(
     return rfc::H3_ERR_NO_ERROR;
 }
 
-fn register_peer_uni_stream(
+fn resolve_push_uni_header(
     conn:      http3::Connection&,
     stream_id: u64,
-    data:      const u8[:],
-) -> i64, u64 {
-    let stype, off1, ok_type = rfc::decode_varint(data, 0);
-    guard ok_type else {
-        return 0, fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    head:      const u8[:],
+    old_len:   i64,
+    take:      i64,
+    off1:      i64,
+    fin:       bool,
+) -> i64, bool, u64 {
+    guard off1 >= 0 && off1 <= head.len && old_len >= 0 && take >= 0 else {
+        return 0, false, fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
+    if head.len == off1 {
+        return save_pending_uni_or_fail(conn, stream_id, head, fin);
+    }
+    let id_need = h3_varint_wire_len(head[off1]);
+    guard id_need > 0 && id_need <= 8 && off1 <= 16 - id_need else {
+        return 0, false, fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    let header_len = off1 + id_need;
+    if head.len < header_len {
+        return save_pending_uni_or_fail(conn, stream_id, head, fin);
+    }
+    let push_id, next_off, ok = rfc::decode_varint(head, off1 as u64);
+    let consumed_new = header_len - old_len;
+    guard ok && (next_off as i64) == header_len &&
+        consumed_new >= 0 && consumed_new <= take else {
+        return 0, false, fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    let p_idx = find_pending_uni_header(conn, stream_id);
+    if p_idx >= 0 {
+        drop_pending_uni_header(conn, p_idx);
+    }
+    let err = open_push_stream_with_id(conn, stream_id, push_id);
+    guard err == rfc::H3_ERR_NO_ERROR else { return 0, false, err; }
+    return consumed_new, true, rfc::H3_ERR_NO_ERROR;
+}
 
+fn register_peer_uni_stream_type(
+    conn:      http3::Connection&,
+    stream_id: u64,
+    stype:     u64,
+) -> u64 {
     if stype == rfc::H3_STREAM_CONTROL {
         if conn.peer_control_opened {
-            return 0, fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
+            return fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
         }
         conn.peer_control_opened = true;
         conn.peer_control_stream_id = stream_id;
-        return off1 as i64, rfc::H3_ERR_NO_ERROR;
+        return rfc::H3_ERR_NO_ERROR;
     }
     if stype == rfc::H3_STREAM_QPACK_ENCODER {
         if conn.peer_qpack_enc_opened {
-            return 0, fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
+            return fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
         }
         conn.peer_qpack_enc_opened = true;
         conn.peer_qpack_enc_stream_id = stream_id;
-        return off1 as i64, rfc::H3_ERR_NO_ERROR;
+        return rfc::H3_ERR_NO_ERROR;
     }
     if stype == rfc::H3_STREAM_QPACK_DECODER {
         if conn.peer_qpack_dec_opened {
-            return 0, fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
+            return fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
         }
         conn.peer_qpack_dec_opened = true;
         conn.peer_qpack_dec_stream_id = stream_id;
-        return off1 as i64, rfc::H3_ERR_NO_ERROR;
+        return rfc::H3_ERR_NO_ERROR;
+    }
+    // RFC 9114 Section 6.2: Unknown/GREASE uni stream types are ignored, never a connection error.
+    guard conn.ignored_uni_streams.try_push(stream_id) else {
+        return fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
+    }
+    return rfc::H3_ERR_NO_ERROR;
+}
+
+fn load_pending_uni_head(
+    conn:      const http3::Connection&,
+    stream_id: u64,
+    data:      const u8[:],
+    old_len:   i64&,
+    take:      i64&,
+    head:      u8[16]&,
+) -> bool {
+    old_len = 0;
+    take = 0;
+    for &p in conn.pending_uni_headers {
+        if p.stream_id == stream_id {
+            old_len = p.buf.len;
+            guard old_len >= 0 && old_len <= 16 else { return false; }
+            core::copy_bytes_fast(head[..], 0, p.buf[..]);
+            break;
+        }
+    }
+    let old_n = old_len;
+    guard old_n >= 0 && old_n <= 16 else { return false; }
+    let take_n = min(16 - old_n, data.len);
+    take = take_n;
+    guard take_n >= 0 && take_n <= data.len && old_n + take_n <= 16 else { return false; }
+    core::copy_bytes_fast(head[..], old_n, data[..take_n]);
+    return true;
+}
+
+// Defense(h3-split-uni-header): Buffers an incomplete unidirectional stream type or push ID
+// varint across QUIC chunks per RFC 9114 §6.2 and §6.2.2; removing rejects valid split headers.
+fn resolve_peer_uni_header(
+    conn:      http3::Connection&,
+    stream_id: u64,
+    data:      const u8[:],
+    fin:       bool,
+) -> i64, bool, u64 {
+    let p_idx = find_pending_uni_header(conn, stream_id);
+    var old_len:  i64    = 0;
+    var take:     i64    = 0;
+    var head_buf: u8[16] = [0; 16];
+    guard load_pending_uni_head(conn, stream_id, data, old_len, take, head_buf) else {
+        return 0, false, fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    let head_len = old_len + take;
+    guard head_len > 0 && head_len <= 16 else {
+        return 0, false, fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    let head = head_buf[..head_len];
+    let type_need = h3_varint_wire_len(head[0]);
+    if head.len < type_need {
+        return save_pending_uni_or_fail(conn, stream_id, head, fin);
+    }
+    let stype, off1_u, ok = rfc::decode_varint(head, 0);
+    let off1 = off1_u as i64;
+    guard ok && off1 > 0 && off1 <= head.len else {
+        return 0, false, fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
     if stype == rfc::H3_STREAM_PUSH {
-        let rem_off, p_err = handle_push_stream_open(conn, stream_id, data, off1);
-        return rem_off, p_err;
+        return resolve_push_uni_header(conn, stream_id, head, old_len, take, off1, fin);
     }
-
-    // RFC 9114 Section 6.2: Unidirectional Streams - The recipient MUST NOT consider unknown stream types to be a connection error of any kind.
-    guard conn.ignored_uni_streams.try_push(stream_id) else {
-        return 0, fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
+    let consumed_new = off1 - old_len;
+    guard consumed_new >= 0 && consumed_new <= take else {
+        return 0, false, fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
-    return 0, rfc::H3_ERR_NO_ERROR;
+    if p_idx >= 0 {
+        drop_pending_uni_header(conn, p_idx);
+    }
+    let reg_err = register_peer_uni_stream_type(conn, stream_id, stype);
+    guard reg_err == rfc::H3_ERR_NO_ERROR else { return 0, false, reg_err; }
+    return consumed_new, true, rfc::H3_ERR_NO_ERROR;
 }
 
 fn is_critical_uni_stream(conn: const http3::Connection&, stream_id: u64) -> bool {
@@ -737,6 +884,45 @@ fn consume_ignored_uni_stream(conn: http3::Connection&, stream_id: u64, fin: boo
     return swap_remove_u64_entry(conn.ignored_uni_streams, stream_id, fin);
 }
 
+fn process_push_stream_with_fin(
+    conn:      http3::Connection&,
+    stream_id: u64,
+    data:      const u8[:],
+    offset:    i64,
+    fin:       bool,
+) -> u64 {
+    let p_err = process_peer_push_stream(conn, stream_id, data, offset, fin);
+    if fin {
+        remove_push_uni_stream(conn, stream_id);
+    }
+    return p_err;
+}
+
+fn finalize_peer_uni_fin(conn: http3::Connection&, stream_id: u64, fin: bool) -> u64 {
+    if !fin { return rfc::H3_ERR_NO_ERROR; }
+    if is_critical_uni_stream(conn, stream_id) {
+        return fail_h3_conn(conn, rfc::H3_ERR_CLOSED_CRITICAL_STREAM);
+    }
+    let _ = consume_ignored_uni_stream(conn, stream_id, true);
+    return rfc::H3_ERR_NO_ERROR;
+}
+
+fn resolve_new_peer_uni_stream(
+    conn:      http3::Connection&,
+    stream_id: u64,
+    data:      const u8[:],
+    fin:       bool,
+) -> i64, bool, u64 {
+    if is_critical_uni_stream(conn, stream_id) {
+        return 0, true, rfc::H3_ERR_NO_ERROR;
+    }
+    let has_pending = find_pending_uni_header(conn, stream_id) >= 0;
+    if data.len == 0 && !has_pending {
+        return 0, false, rfc::H3_ERR_NO_ERROR;
+    }
+    return resolve_peer_uni_header(conn, stream_id, data, fin);
+}
+
 fn handle_uni_stream_data(
     conn:      http3::Connection&,
     stream_id: u64,
@@ -744,57 +930,29 @@ fn handle_uni_stream_data(
     fin:       bool,
 ) -> u64 {
     guard data.len > 0 || fin else { return rfc::H3_ERR_NO_ERROR; }
-
     if consume_ignored_uni_stream(conn, stream_id, fin) {
         return rfc::H3_ERR_NO_ERROR;
     }
+    if is_push_uni_stream(conn, stream_id) {
+        return process_push_stream_with_fin(conn, stream_id, data, 0, fin);
+    }
+
+    let offset, resolved, hdr_err = resolve_new_peer_uni_stream(conn, stream_id, data, fin);
+    guard hdr_err == rfc::H3_ERR_NO_ERROR else { return hdr_err; }
+    if !resolved { return rfc::H3_ERR_NO_ERROR; }
+
+    let fin_err = finalize_peer_uni_fin(conn, stream_id, fin);
+    guard fin_err == rfc::H3_ERR_NO_ERROR else { return fin_err; }
 
     if is_push_uni_stream(conn, stream_id) {
-        let p_err = process_peer_push_stream(conn, stream_id, data, 0, fin);
-        if fin {
-            remove_push_uni_stream(conn, stream_id);
-        }
-        return p_err;
+        return process_push_stream_with_fin(conn, stream_id, data, offset, fin);
     }
-
-    var offset = 0;
-    let is_known = is_critical_uni_stream(conn, stream_id);
-
-    // RFC 9114 Section 6.2: Unidirectional Streams - A sender can close or reset a unidirectional stream before sending the stream type.
-    if !is_known && data.len == 0 {
-        return rfc::H3_ERR_NO_ERROR;
-    }
-
-    if !is_known && data.len > 0 {
-        let next_off, reg_err = register_peer_uni_stream(conn, stream_id, data);
-        guard reg_err == rfc::H3_ERR_NO_ERROR else { return reg_err; }
-        offset = next_off;
-    }
-
-    // Critical stream closure defense (RFC 9114 Section 6.2.1)
-    if fin {
-        if is_critical_uni_stream(conn, stream_id) {
-            return fail_h3_conn(conn, rfc::H3_ERR_CLOSED_CRITICAL_STREAM);
-        }
-        let _ = consume_ignored_uni_stream(conn, stream_id, true);
-    }
-
-    if is_push_uni_stream(conn, stream_id) {
-        let p_err = process_peer_push_stream(conn, stream_id, data, offset, fin);
-        if fin {
-            remove_push_uni_stream(conn, stream_id);
-        }
-        return p_err;
-    }
-
     if stream_id == conn.peer_control_stream_id && offset < data.len {
         return process_peer_control_stream(conn, data, offset);
     }
-
     if (stream_id == conn.peer_qpack_enc_stream_id || stream_id == conn.peer_qpack_dec_stream_id) &&
        offset < data.len {
         return process_peer_qpack_stream(conn, stream_id, data, offset);
     }
-
     return rfc::H3_ERR_NO_ERROR;
 }

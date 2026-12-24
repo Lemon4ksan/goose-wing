@@ -423,6 +423,11 @@ struct PromisedPushRecord {
     field_hash: u64 = 0,
 }
 
+struct PendingUniHeader {
+    stream_id: u64      = 0,
+    buf:       u8[..16] = [],
+}
+
 struct H3HeaderCounts {
     pseudo_status:    i32  = 0,
     pseudo_method:    i32  = 0,

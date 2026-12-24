@@ -1384,6 +1384,16 @@ not edit manually.
   payload overflow; removing masks 0x80000000 to stream 0 (RFC 9113 Section
   4.1).
 
+## h3-connect-only-data
+
+- [http3/server_session.goose:3055](../../http3/server_session.goose#L3055) (`mark_edge_connect_tunnel_open`):
+  Marks the edge stream as a CONNECT tunnel after a 2xx response so later
+  HEADERS frames fail H3_FRAME_UNEXPECTED (RFC 9114 §4.4).
+- [http3/stream_internal.goose:685](../../http3/stream_internal.goose#L685) (`handle_bidi_headers`):
+  After a 2xx response to CONNECT, only DATA (and unknown extension frames) may
+  arrive on the stream; HEADERS/PUSH_PROMISE are connection errors
+  H3_FRAME_UNEXPECTED (RFC 9114 §4.4).
+
 ## h3-edge-conn-cap
 
 - [server/reactor_accel_internal.goose:1253](../../server/reactor_accel_internal.goose#L1253):
@@ -1431,7 +1441,7 @@ not edit manually.
 
 ## h3-push-qpack-sid
 
-- [http3/stream_internal.goose:589](../../http3/stream_internal.goose#L589) (`handle_bidi_push_promise`):
+- [http3/stream_internal.goose:609](../../http3/stream_internal.goose#L609) (`handle_bidi_push_promise`):
   Keys QPACK-blocked PUSH_PROMISE on bidi stream_id rather than push_id to stop
   cross-stream smuggling (RFC 9114).
 
@@ -1457,6 +1467,12 @@ not edit manually.
 - [server/reactor_accel_internal.goose:2195](../../server/reactor_accel_internal.goose#L2195) (`h3_small_send_response`):
   Applies the same 421 Misdirected Request SNI/vhost conflict guard on the
   small-footprint HTTP/3 state path before execute_pipeline.
+
+## h3-split-uni-header
+
+- [http3/connection_internal.goose:826](../../http3/connection_internal.goose#L826) (`resolve_peer_uni_header`):
+  Buffers an incomplete unidirectional stream type or push ID varint across QUIC
+  chunks per RFC 9114 §6.2 and §6.2.2; removing rejects valid split headers.
 
 ## h3-wt-server-bidi
 

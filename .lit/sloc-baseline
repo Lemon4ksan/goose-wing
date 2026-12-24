@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 468 239113 166521 2009872 19382 -1 26
+TOTAL 468 239316 166656 2011515 19387 -1 26
 DIR . 9 531 536 2843 51 0
 DIR auth 24 8296 6547 68534 841 0
 DIR cli 6 2974 2319 23879 124 0
@@ -12,7 +12,7 @@ DIR grpc 11 8648 6240 68006 607 1
 DIR h1 7 3698 2749 31306 483 13
 DIR http 57 23170 18124 187073 2828 0
 DIR http2 9 5952 4214 45328 475 0
-DIR http3 10 8197 5627 62097 523 0
+DIR http3 10 8400 5762 63740 528 0
 DIR net 42 20531 14959 166836 1590 0
 DIR proxy 7 8208 5280 60835 340 0
 DIR quic 21 19092 12435 147528 1162 0
@@ -178,16 +178,16 @@ FILE http2/hpack_internal.goose 715 443 5432 49 62 -1 0
 FILE http2/hpack_tables_internal.goose 128 35 1157 6 27 -1 0
 FILE http2/internal.goose 633 503 4906 21 79 -1 0
 FILE http2/server_session.goose 2517 1916 19781 99 76 -1 0
-FILE http3/connection.goose 900 591 6794 45 66 -1 0
-FILE http3/connection_internal.goose 716 518 5323 28 72 -1 0
+FILE http3/connection.goose 901 592 6805 45 66 -1 0
+FILE http3/connection_internal.goose 873 623 6561 28 71 -1 0
 FILE http3/framing.goose 272 251 2776 84 92 -1 0
-FILE http3/internal.goose 449 219 3559 22 49 -1 0
+FILE http3/internal.goose 453 220 3580 22 49 -1 0
 FILE http3/qpack.goose 878 619 6372 106 71 -1 0
 FILE http3/qpack_codec.goose 234 184 1784 41 79 -1 0
 FILE http3/qpack_internal.goose 468 340 3949 36 73 -1 0
-FILE http3/server_session.goose 3136 2256 22968 118 72 -1 0
-FILE http3/stream_internal.goose 945 623 7384 35 66 -1 0
-FILE http3/types.goose 199 26 1188 8 13 -1 0
+FILE http3/server_session.goose 3152 2268 23091 120 72 -1 0
+FILE http3/stream_internal.goose 968 639 7615 38 66 -1 0
+FILE http3/types.goose 201 26 1207 8 13 -1 0
 FILE net/accel.goose 960 752 7717 21 78 -1 0
 FILE net/driver.goose 12 12 76 8 100 -1 0
 FILE net/dst.goose 740 411 5859 51 56 -1 0
@@ -544,7 +544,7 @@ SCOPE QUIC_Ack_Frame_Roundtrip bench 1513 1037 7841 52 11863433
 SCOPE HTTP2_Frames_Codec bench 470 409 4781 102 2247070
 SCOPE HTTP2_Server_Session_Turn bench 3754 2788 1447687 3856 5434616998
 SCOPE HTTP3_QPACK_Encode_Decode bench 1580 1143 91301 578 144255580
-SCOPE HTTP3_Server_Session_Turn bench 4802 3349 861496 1794 4136903792
+SCOPE HTTP3_Server_Session_Turn bench 4845 3378 861496 1778 4173948120
 SCOPE Auth_JWT_Sign_Verify_HS256 bench 1628 1286 221368 1360 360387104
 SCOPE Auth_DPoP_Create_Verify bench 1557 1303 12542600 80556 19528828200
 SCOPE HTTP_Sig_Ed25519_Sign_Verify bench 1674 1237 11091969 66260 18567956106

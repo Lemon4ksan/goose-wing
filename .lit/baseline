@@ -3523,7 +3523,7 @@ http3/connection.goose 779 rfcwing_rfc::is_stream_finished 4.00 0 0.00
 http3/connection.goose 788 rfcwing_rfc::is_valid_h3_response_status 1.00 0 0.00
 http3/connection.goose 794 rfcwing_rfc::encode_h3_response_trailers 1.00 0 0.00
 http3/connection.goose 817 rfcwing_rfc::mark_h3_response_stream_sent 4.00 0 0.00
-http3/connection.goose 824 rfcwing_rfc::send_response_headers_body_and_trailers 144.00 0 0.00
+http3/connection.goose 830 rfcwing_rfc::send_response_headers_body_and_trailers 169.00 0 0.00
 http3/connection.goose 890 rfcwing_rfc::apply_stream_priority 16.00 0 0.00
 http3/connection.goose 904 rfcwing_rfc::get_stream_priority 4.00 0 0.00
 http3/connection.goose 916 rfcwing_rfc::select_next_tx_stream 96.00 0 0.00
@@ -3770,7 +3770,7 @@ http3/server_session.goose 1473 rfcwing_rfc::build_edge_request_entries 169.00 0
 http3/server_session.goose 1522 rfcwing_rfc::validate_and_build_edge_request_headers 36.00 0 0.00
 http3/server_session.goose 1557 rfcwing_rfc::validate_and_build_edge_trailers 36.00 0 0.00
 http3/server_session.goose 1584 rfcwing_rfc::enqueue_edge_headers_event 64.00 0 0.00
-http3/server_session.goose 1615 rfcwing_rfc::deliver_edge_headers_section 144.00 0 0.00
+http3/server_session.goose 1617 rfcwing_rfc::deliver_edge_headers_section 196.00 0 0.00
 http3/server_session.goose 1664 rfcwing_rfc::decode_and_deliver_headers_section 256.00 0 0.00
 http3/server_session.goose 1722 rfcwing_rfc::push_blocked_chunk 94.00 0 0.00
 http3/server_session.goose 1745 rfcwing_rfc::fill_blocked_tail_chunk 109.00 0 0.00
@@ -3780,7 +3780,7 @@ http3/server_session.goose 1787 rfcwing_rfc::ensure_stream_hdr_accum 25.00 0 0.0
 http3/server_session.goose 1801 rfcwing_rfc::enter_stream_blocked 49.00 0 0.00
 http3/server_session.goose 1826 rfcwing_rfc::begin_bidi_headers_accum 25.00 0 0.00
 http3/server_session.goose 1847 rfcwing_rfc::deliver_bidi_headers_payload 49.00 0 0.00
-http3/server_session.goose 1880 rfcwing_rfc::start_bidi_headers_frame 100.00 0 0.00
+http3/server_session.goose 1885 rfcwing_rfc::start_bidi_headers_frame 121.00 0 0.00
 http3/server_session.goose 1915 rfcwing_rfc::start_bidi_data_frame 49.00 0 0.00
 http3/server_session.goose 1945 rfcwing_rfc::parse_bidi_frame_header_step 121.00 0 0.00
 http3/server_session.goose 1982 rfcwing_rfc::track_h3_body_bytes 100.00 0 0.00
@@ -3883,8 +3883,8 @@ http3/stream_internal.goose 550 wirewing_wire::emit_or_queue_qpack_section_ack 2
 http3/stream_internal.goose 565 wirewing_wire::decode_bidi_qpack_fields 16.00 0 0.00
 http3/stream_internal.goose 591 wirewing_wire::handle_bidi_push_promise 225.00 0 0.00
 http3/stream_internal.goose 626 wirewing_wire::store_bidi_trailers 25.00 0 0.00
-http3/stream_internal.goose 643 wirewing_wire::store_bidi_headers 64.00 0 0.00
-http3/stream_internal.goose 661 wirewing_wire::handle_bidi_headers 100.00 0 0.00
+http3/stream_internal.goose 655 wirewing_wire::store_bidi_headers 100.00 0 0.00
+http3/stream_internal.goose 680 wirewing_wire::handle_bidi_headers 121.00 0 0.00
 http3/stream_internal.goose 686 wirewing_wire::check_h3_empty_streak 1.00 0 0.00
 http3/stream_internal.goose 695 wirewing_wire::is_h3_data_allowed 49.00 0 0.00
 http3/stream_internal.goose 709 wirewing_wire::append_stream_body 169.00 0 0.00

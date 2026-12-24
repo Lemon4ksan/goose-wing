@@ -586,10 +586,30 @@ fn decode_bidi_qpack_fields<F>(
     return q_err;
 }
 
+inline fn is_connect_tunnel_success(method: const u8[:], status_code: i32) -> bool {
+    return method == "CONNECT" && status_code >= 200 && status_code < 300;
+}
+
+inline fn is_connect_tunnel_stream(conn: const http3::Connection&, s_idx: i32) -> bool {
+    return s_idx >= 0 && s_idx < conn.streams.len && conn.streams[s_idx].connect_tunnel_open;
+}
+
+inline fn mark_connect_tunnel_response(conn: http3::Connection&, s_idx: i32, status_code: i32) {
+    guard s_idx >= 0 && s_idx < conn.streams.len else { return; }
+    let st .= conn.streams[s_idx];
+    if is_connect_tunnel_success(st.req_method[..], status_code) {
+        st.connect_tunnel_open = true;
+    }
+}
+
+inline fn is_valid_push_promise_id(conn: const http3::Connection&, push_id: u64) -> bool {
+    return conn.max_push_id_sent && push_id <= conn.max_push_id_advertised;
+}
+
 // Defense(h3-push-qpack-sid): Keys QPACK-blocked PUSH_PROMISE on bidi stream_id rather than
 // push_id to stop cross-stream smuggling (RFC 9114).
 fn handle_bidi_push_promise(conn: http3::Connection&, s_idx: i32, payload: const u8[:]) -> u64 {
-    if conn.role == http3::ConnRole.Server {
+    if conn.role == http3::ConnRole.Server || is_connect_tunnel_stream(conn, s_idx) {
         return fail_h3_conn(conn, rfc::H3_ERR_FRAME_UNEXPECTED);
     }
     guard payload.len > 0 && s_idx >= 0 && s_idx < conn.streams.len else {
@@ -598,7 +618,7 @@ fn handle_bidi_push_promise(conn: http3::Connection&, s_idx: i32, payload: const
     let sid = conn.streams[s_idx].stream_id;
     let push_id, qpack_off, ok_p = rfc::decode_varint(payload, 0);
     guard ok_p else { return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR); }
-    if !conn.max_push_id_sent || push_id > conn.max_push_id_advertised {
+    if !is_valid_push_promise_id(conn, push_id) {
         return fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
     }
     let qoff = qpack_off as i64;
@@ -655,15 +675,25 @@ fn store_bidi_headers<F>(conn: http3::Connection&, s_idx: i32, decoded_fields: c
             }
         }
     }
+    if conn.role == http3::ConnRole.Client &&
+       is_connect_tunnel_success(st.req_method[..], st.status_code) {
+        st.connect_tunnel_open = true;
+    }
     return rfc::H3_ERR_NO_ERROR;
 }
 
+// Defense(h3-connect-only-data): After a 2xx response to CONNECT, only DATA (and unknown
+// extension frames) may arrive on the stream; HEADERS/PUSH_PROMISE are connection errors
+// H3_FRAME_UNEXPECTED (RFC 9114 §4.4).
 fn handle_bidi_headers(conn: http3::Connection&, s_idx: i32, payload: const u8[:]) -> u64 {
     guard s_idx >= 0 && s_idx < conn.streams.len else {
         return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
     // RFC 9114 §4.1: Extra HEADERS frame after trailers is forbidden
     if conn.streams[s_idx].trailers_received {
+        return fail_h3_conn_release(conn, rfc::H3_ERR_FRAME_UNEXPECTED);
+    }
+    if conn.streams[s_idx].connect_tunnel_open {
         return fail_h3_conn_release(conn, rfc::H3_ERR_FRAME_UNEXPECTED);
     }
     let sid = conn.streams[s_idx].stream_id;

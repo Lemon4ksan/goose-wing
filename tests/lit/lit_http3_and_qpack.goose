@@ -281,6 +281,67 @@ fn test_server_initiated_bidi_stream_rejection(conn: http3::Connection&, setting
     assert(conn.streams.len == 1);
     http3::close_connection(conn);
 
+    // RFC 9114 §6.2: Split unidirectional stream type varint is buffered across chunks.
+    let uni_settings = rfc::H3Settings { .. };
+    var uni_conn = http3::new_server_connection(uni_settings);
+    let split_type_1: u8[1] = [0x40];
+    let split_type_2: u8[1] = [0x21];
+    assert(http3::handle_stream_data(uni_conn, 2, false, split_type_1[..], false) == rfc::H3_ERR_NO_ERROR);
+    assert(uni_conn.pending_uni_headers.len == 1);
+    assert(http3::handle_stream_data(uni_conn, 2, false, split_type_2[..], false) == rfc::H3_ERR_NO_ERROR);
+    assert(uni_conn.ignored_uni_streams.len == 1);
+    assert(uni_conn.pending_uni_headers.len == 0);
+
+    // RFC 9114 §6.2.2: Push ID varint may arrive in a later chunk than the push stream type.
+    let push_settings = rfc::H3Settings { .. };
+    var push_cli = http3::new_client_connection(push_settings);
+    var max_pid_wire: u8[..64] = [];
+    assert(http3::send_max_push_id(push_cli, 4, max_pid_wire));
+    let push_type:    u8[1] = [0x01];
+    let push_id_byte: u8[1] = [0x02];
+    assert(http3::handle_stream_data(push_cli, 3, false, push_type[..], false) == rfc::H3_ERR_NO_ERROR);
+    assert(push_cli.pending_uni_headers.len == 1);
+    assert(http3::handle_stream_data(push_cli, 3, false, push_id_byte[..], false) == rfc::H3_ERR_NO_ERROR);
+    assert(push_cli.push_uni_streams.len == 1 && push_cli.opened_push_ids.len == 1);
+    assert(push_cli.pending_uni_headers.len == 0);
+    http3::close_connection(push_cli);
+    http3::close_connection(uni_conn);
+
+    // RFC 9114 §4.4: After CONNECT 2xx only DATA is allowed; a second HEADERS is FRAME_UNEXPECTED.
+    let connect_settings = rfc::H3Settings { .. };
+    var cli_connect = http3::new_client_connection(connect_settings);
+    let c_sid, c_ok = http3::open_request_stream(cli_connect);
+    assert(c_ok);
+    var c_req: u8[..256] = [];
+    var empty_h = http::HeaderMap { .. };
+    assert(http3::send_extended_connect_request(
+        cli_connect, c_sid, "https", "example.com", "/", "webtransport", empty_h, false, c_req,
+    ));
+    var c_resp_qpack: u8[..64] = [0x00, 0x00];
+    http3::encode_qpack_field(c_resp_qpack, ":status", "200");
+    var c_resp_frame: u8[..128] = [];
+    assert(http3::encode_headers_frame(c_resp_frame, c_resp_qpack[..]));
+    assert(http3::handle_stream_data(cli_connect, c_sid, true, c_resp_frame[..], false) == rfc::H3_ERR_NO_ERROR);
+    assert(http3::handle_stream_data(cli_connect, c_sid, true, c_resp_frame[..], false) == rfc::H3_ERR_FRAME_UNEXPECTED);
+    assert(cli_connect.state == http3::ConnState.Closed);
+
+    let srv_connect_settings = rfc::H3Settings { enable_connect_protocol: 1, .. };
+    var srv_connect = http3::new_server_connection(srv_connect_settings);
+    var s_req_qpack: u8[..128] = [0x00, 0x00];
+    http3::encode_qpack_field(s_req_qpack, ":method", "CONNECT");
+    http3::encode_qpack_field(s_req_qpack, ":protocol", "webtransport");
+    http3::encode_qpack_field(s_req_qpack, ":scheme", "https");
+    http3::encode_qpack_field(s_req_qpack, ":authority", "example.com");
+    http3::encode_qpack_field(s_req_qpack, ":path", "/");
+    var s_req_frame: u8[..160] = [];
+    assert(http3::encode_headers_frame(s_req_frame, s_req_qpack[..]));
+    assert(http3::handle_stream_data(srv_connect, 0, true, s_req_frame[..], false) == rfc::H3_ERR_NO_ERROR);
+    var s_resp_wire: u8[..512] = [];
+    assert(http3::send_response_headers_body_and_trailers(
+        srv_connect, 0, 200, empty_h, "", empty_h, s_resp_wire,
+    ));
+    assert(http3::handle_stream_data(srv_connect, 0, true, s_req_frame[..], false) == rfc::H3_ERR_FRAME_UNEXPECTED);
+
     print("SERVER_INITIATED_BIDI_REJECTION: OK");
 }
 
