@@ -3189,9 +3189,10 @@ not edit manually.
 ## ws-status-version
 
 - [realtime/ws_live.goose:113](../../realtime/ws_live.goose#L113) (`parse_http1_status_code`):
-  Requires a numeric HTTP/1.x minor version before parsing the status code so
-  malformed status lines cannot complete a WebSocket upgrade (RFC 9112 §2.3).
-  Parses the 3-digit HTTP/1.1 status code from a raw response header block.
+  Requires HTTP/1.1 before parsing the status code so malformed or HTTP/1.0
+  status lines cannot complete a WebSocket upgrade (RFC 6455 §4.1, RFC 9112
+  §2.3). Parses the 3-digit HTTP/1.1 status code from a raw response header
+  block.
 
 ## ws-subproto-exact
 

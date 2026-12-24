@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 468 239587 166843 2013439 19391 -1 26
+TOTAL 468 239588 166843 2013441 19391 -1 26
 DIR . 9 531 536 2843 51 0
 DIR auth 24 8296 6547 68534 841 0
 DIR cli 6 2974 2319 23879 124 0
@@ -16,7 +16,7 @@ DIR http3 10 8492 5821 64380 532 0
 DIR net 42 20531 14959 166836 1590 0
 DIR proxy 7 8209 5280 60842 340 0
 DIR quic 21 19104 12443 147611 1162 0
-DIR realtime 10 6197 4436 48365 649 0
+DIR realtime 10 6198 4436 48367 649 0
 DIR rfc 11 2576 1532 25581 432 0
 DIR security 14 5673 4212 46474 517 0
 DIR server 37 27710 17878 217622 1508 12
@@ -256,7 +256,7 @@ FILE realtime/websocket.goose 891 579 7119 112 65 -1 0
 FILE realtime/webtransport.goose 763 480 5245 137 63 -1 0
 FILE realtime/ws_deflate.goose 323 227 2388 37 70 -1 0
 FILE realtime/ws_handshake.goose 348 250 2703 55 72 -1 0
-FILE realtime/ws_live.goose 658 538 5505 51 82 -1 0
+FILE realtime/ws_live.goose 659 538 5507 51 82 -1 0
 FILE realtime/ws_pmd_internal.goose 799 571 6187 45 71 -1 0
 FILE rfc/dafsa.goose 19 15 148 21 79 -1 0
 FILE rfc/dns.goose 27 27 193 45 100 -1 0

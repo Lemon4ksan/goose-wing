@@ -6360,7 +6360,7 @@ realtime/ws_handshake.goose 431 securitywing_security::ws_encapsulate_stream_dat
 realtime/ws_live.goose 49 securitywing_security::send_all_transport 84.00 0 0.00
 realtime/ws_live.goose 61 securitywing_security::send_all_conn_transport 196.00 0 0.00
 realtime/ws_live.goose 85 securitywing_security::read_http1_head 205.00 0 0.00
-realtime/ws_live.goose 117 securitywing_security::parse_http1_status_code 16.00 0 0.00
+realtime/ws_live.goose 119 securitywing_security::parse_http1_status_code 36.00 0 0.00
 realtime/ws_live.goose 132 securitywing_security::find_http1_header_counted 814.00 0 0.00
 realtime/ws_live.goose 159 securitywing_security::header_value_contains_token 25.00 0 0.00
 realtime/ws_live.goose 173 securitywing_security::http1_head_has_token 640.00 0 0.00

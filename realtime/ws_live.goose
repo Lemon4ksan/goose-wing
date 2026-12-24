@@ -110,8 +110,8 @@ fn read_http1_head(
     return false;
 }
 
-// Defense(ws-status-version): Requires a numeric HTTP/1.x minor version before parsing the
-// status code so malformed status lines cannot complete a WebSocket upgrade (RFC 9112 §2.3).
+// Defense(ws-status-version): Requires HTTP/1.1 before parsing the status code so malformed
+// or HTTP/1.0 status lines cannot complete a WebSocket upgrade (RFC 6455 §4.1, RFC 9112 §2.3).
 // Parses the 3-digit HTTP/1.1 status code from a raw response header block.
 //
 // Example:
@@ -119,11 +119,12 @@ fn read_http1_head(
 fn parse_http1_status_code(head: const u8[:]) -> i32, bool {
     let first_line, _, has_nl = head.split_once("\r\n");
     let line = if has_nl { first_line } else { head };
-    let after_ver, ok_sp = line.strip_prefix("HTTP/1.");
-    guard ok_sp && after_ver.len >= 5 && after_ver[0] >= '0' && after_ver[0] <= '9' &&
-        after_ver[1] == ' ' else { return 0, false; }
-    let code_val, ok_c = after_ver[2..5].parse_i32_dec();
-    return code_val, ok_c;
+    let after_ver, ok_sp = line.strip_prefix("HTTP/1.1 ");
+    guard ok_sp && after_ver.len >= 3 && (after_ver.len == 3 || after_ver[3] == ' ') else {
+        return 0, false;
+    }
+    let code_val, ok_c = after_ver[0..3].parse_i32_dec();
+    return code_val, ok_c && code_val >= 100 && code_val <= 599;
 }
 
 // Scans raw CRLF-separated HTTP/1.1 headers for `name` (case-insensitive) and returns the first
