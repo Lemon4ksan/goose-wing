@@ -226,7 +226,7 @@ auth/jwe.goose 477 corewing_core::jwe_seal_a256kw 25.00 0 0.00
 auth/jwe.goose 509 corewing_core::jwe_seal_a256kw_random_iv 36.00 0 0.00
 auth/jwe.goose 538 corewing_core::jwe_open_a256kw 159.00 0 0.00
 auth/jwe.goose 589 corewing_core::jwe_ecdh_agree_seal 576.00 0 0.00
-auth/jwe.goose 651 corewing_core::jwe_build_ecdh_protected_b64 100.00 0 0.00
+auth/jwe.goose 653 corewing_core::jwe_build_ecdh_protected_b64 225.00 0 0.00
 auth/jwe.goose 683 corewing_core::jwe_ecdh_agree_open_p256 261.00 0 0.00
 auth/jwe.goose 711 corewing_core::jwe_ecdh_agree_open_p384 229.00 0 0.00
 auth/jwe.goose 742 corewing_core::jwe_ecdh_agree_open 144.00 0 0.00
@@ -2388,7 +2388,7 @@ http/headers.goose 744 rfcwing_rfc::validate_header_framing_conflicts_spill 25.0
 http/headers.goose 780 rfcwing_rfc::parse_headers 4.00 0 0.00
 http/headers.goose 806 rfcwing_rfc::parse_headers_with_overflow 64.00 0 0.00
 http/headers.goose 847 rfcwing_rfc::find_line_end_idx 340.00 0 0.00
-http/headers.goose 874 rfcwing_rfc::locate_request_header_start 9.00 0 0.00
+http/headers.goose 829 rfcwing_rfc::locate_request_header_start 25.00 0 0.00
 http/headers.goose 889 rfcwing_rfc::parse_response_headers_with_mode 81.00 0 0.00
 http/headers.goose 932 rfcwing_rfc::parse_response_headers 1.00 0 0.00
 http/headers.goose 941 rfcwing_rfc::parse_response_headers_with_overflow 25.00 0 0.00
@@ -3508,7 +3508,7 @@ http3/connection.goose 429 rfcwing_rfc::send_request_data 64.00 0 0.00
 http3/connection.goose 454 rfcwing_rfc::handle_peer_control_frame 721.00 0 0.00
 http3/connection.goose 514 rfcwing_rfc::record_pending_priority 156.00 0 0.00
 http3/connection.goose 537 rfcwing_rfc::apply_pending_priority 79.00 0 0.00
-http3/connection.goose 556 rfcwing_rfc::get_or_create_bidi_stream 174.00 0 0.00
+http3/connection.goose 558 rfcwing_rfc::get_or_create_bidi_stream 255.00 0 0.00
 http3/connection.goose 605 rfcwing_rfc::finalize_h3_header_validation 169.00 0 0.00
 http3/connection.goose 643 rfcwing_rfc::validate_h3_headers 16.00 0 0.00
 http3/connection.goose 662 rfcwing_rfc::handle_bidi_stream_fin 36.00 0 0.00
@@ -4968,7 +4968,7 @@ proxy/h2_upstream.goose 1712 rfcwing_rfc::emit_up_win_update 1.00 0 0.00
 proxy/h2_upstream.goose 1719 rfcwing_rfc::replenish_up_recv_windows 100.00 0 0.00
 proxy/h2_upstream.goose 1762 rfcwing_rfc::handle_up_closed_rst_data 16.00 0 0.00
 proxy/h2_upstream.goose 1776 rfcwing_rfc::emit_up_data_events 49.00 0 0.00
-proxy/h2_upstream.goose 1808 rfcwing_rfc::validate_up_data_stream_state 100.00 0 0.00
+proxy/h2_upstream.goose 1810 rfcwing_rfc::validate_up_data_stream_state 144.00 0 0.00
 proxy/h2_upstream.goose 1835 rfcwing_rfc::handle_up_data 100.00 0 0.00
 proxy/h2_upstream.goose 1867 rfcwing_rfc::apply_up_setting_pair 81.00 0 0.00
 proxy/h2_upstream.goose 1900 rfcwing_rfc::handle_up_settings 64.00 0 0.00
@@ -5057,7 +5057,7 @@ proxy/health_check.goose 282 tlswing_tls::on_probe_success 25.00 0 0.00
 proxy/health_check.goose 313 tlswing_tls::on_probe_failure 25.00 0 0.00
 proxy/health_check.goose 343 tlswing_tls::check_probe_timeouts 189.00 0 0.00
 proxy/health_check.goose 371 tlswing_tls::unregister_target_for_probing 409.00 0 0.00
-proxy/health_check.goose 397 tlswing_tls::execute_active_health_probe 49.00 0 0.00
+proxy/health_check.goose 397 tlswing_tls::execute_active_health_probe 81.00 0 0.00
 proxy/health_check.goose 438 tlswing_tls::step_due_health_probes 234.00 0 0.00
 proxy/health_check.goose 460 tlswing_tls::resolve_slot_dns_once 36.00 0 0.00
 proxy/health_check.goose 473 tlswing_tls::find_matching_target_idx 64.00 0 0.00
@@ -5065,7 +5065,7 @@ proxy/health_check.goose 492 tlswing_tls::remove_probe_slot_at 231.00 0 0.00
 proxy/health_check.goose 504 tlswing_tls::sync_cluster_targets_with_health_checker 574.00 0 0.00
 proxy/health_check.goose 543 tlswing_tls::init_async_probe_slot 16.00 0 0.00
 proxy/health_check.goose 573 tlswing_tls::select_probe_connect_host 25.00 0 0.00
-proxy/health_check.goose 590 tlswing_tls::start_async_health_probe 169.00 0 0.00
+proxy/health_check.goose 594 tlswing_tls::start_async_health_probe 225.00 0 0.00
 proxy/health_check.goose 638 tlswing_tls::poll_async_health_probe 151.00 0 0.00
 proxy/health_check.goose 677 tlswing_tls::step_probe_slot_once 319.00 0 0.00
 proxy/health_check.goose 709 tlswing_tls::step_async_health_probes 1.00 0 0.00
@@ -5186,7 +5186,7 @@ proxy/reverse_proxy.goose 438 wirewing_wire::set_proxy_upstream_mtls_pem 49.00 0
 proxy/reverse_proxy.goose 460 wirewing_wire::step_proxy_health_probes 4.00 0 0.00
 proxy/reverse_proxy.goose 469 wirewing_wire::close_reverse_proxy 1.00 0 0.00
 proxy/reverse_proxy.goose 497 wirewing_wire::check_proxy_ingress_rate_limit 25.00 0 0.00
-proxy/reverse_proxy.goose 515 wirewing_wire::build_and_serialize_proxy_wire 169.00 0 0.00
+proxy/reverse_proxy.goose 515 wirewing_wire::build_and_serialize_proxy_wire 225.00 0 0.00
 proxy/reverse_proxy.goose 572 wirewing_wire::prepare_proxy_wire_impl 144.00 0 0.00
 proxy/reverse_proxy.goose 636 wirewing_wire::prepare_proxy_request_with_status_at 1.00 0 0.00
 proxy/reverse_proxy.goose 657 wirewing_wire::prepare_proxy_request_with_key_at 1.00 0 0.00
@@ -5205,12 +5205,12 @@ proxy/reverse_proxy.goose 900 wirewing_wire::exchange_prepared_wire_on_conn 1.00
 proxy/reverse_proxy.goose 913 wirewing_wire::exchange_prepared_wire_on_conn_with_hints 1.00 0 0.00
 proxy/reverse_proxy.goose 953 wirewing_wire::parse_x_accel_control_header 484.00 0 0.00
 proxy/reverse_proxy.goose 1000 wirewing_wire::has_leading_url_scheme 81.00 0 0.00
-proxy/reverse_proxy.goose 1014 wirewing_wire::try_rewrite_upstream_url 81.00 0 0.00
+proxy/reverse_proxy.goose 1019 wirewing_wire::try_rewrite_upstream_url 144.00 0 0.00
 proxy/reverse_proxy.goose 1042 wirewing_wire::process_and_filter_upstream_response_headers 25.00 0 0.00
 proxy/reverse_proxy.goose 1086 wirewing_wire::capture_upstream_early_hints 49.00 0 0.00
 proxy/reverse_proxy.goose 1100 wirewing_wire::run_prepared_exchange_on_conn 196.00 0 0.00
 proxy/reverse_proxy.goose 1154 wirewing_wire::is_idempotent_http_method 1.00 0 0.00
-proxy/reverse_proxy.goose 1163 wirewing_wire::resolve_h2_authority 16.00 0 0.00
+proxy/reverse_proxy.goose 1171 wirewing_wire::resolve_h2_authority 36.00 0 0.00
 proxy/reverse_proxy.goose 1177 wirewing_wire::run_h2_exchange_on_conn 169.00 0 0.00
 proxy/reverse_proxy.goose 1229 wirewing_wire::release_unpooled_conn 25.00 0 0.00
 proxy/reverse_proxy.goose 1239 wirewing_wire::execute_unpooled_attempt_on_conn 49.00 0 0.00
@@ -8911,7 +8911,7 @@ tls/pki_nc_san_internal.goose 178 tlswing_tls::x509_match_ipv6_uri_constraint_3s
 tls/pki_nc_san_internal.goose 208 tlswing_tls::x509_is_ipv4_literal 36.00 0 0.00
 tls/pki_nc_san_internal.goose 218 tlswing_tls::x509_validate_subtree_ip 4.00 0 0.00
 tls/pki_nc_san_internal.goose 224 tlswing_tls::x509_validate_subtree_nonempty_text 9.00 0 0.00
-tls/pki_nc_san_internal.goose 229 tlswing_tls::x509_parse_general_subtree_base 64.00 0 0.00
+tls/pki_nc_san_internal.goose 199 tlswing_tls::x509_parse_general_subtree_base 100.00 0 0.00
 tls/pki_nc_san_internal.goose 265 tlswing_tls::x509_parse_general_subtree_bounds 25.00 0 0.00
 tls/pki_nc_san_internal.goose 281 tlswing_tls::x509_parse_general_subtree 4.00 0 0.00
 tls/pki_nc_san_internal.goose 299 tlswing_tls::x509_parse_subtrees_sequence 241.00 0 0.00
@@ -8932,7 +8932,7 @@ tls/pki_nc_san_internal.goose 538 tlswing_tls::x509_match_dn_nc_3state 100.00 0 
 tls/pki_nc_san_internal.goose 565 tlswing_tls::match_dn_name_constraint 1.00 0 0.00
 tls/pki_nc_san_internal.goose 575 tlswing_tls::x509_dn_equal_canonical 81.00 0 0.00
 tls/pki_nc_san_internal.goose 594 tlswing_tls::x509_match_host_constraint_3state 36.00 0 0.00
-tls/pki_nc_san_internal.goose 605 tlswing_tls::x509_match_uri_nc_3state 169.00 0 0.00
+tls/pki_nc_san_internal.goose 580 tlswing_tls::x509_match_uri_nc_3state 196.00 0 0.00
 tls/pki_nc_san_internal.goose 634 tlswing_tls::x509_match_email_nc_3state 196.00 0 0.00
 tls/pki_nc_san_internal.goose 660 tlswing_tls::x509_match_constraint_entry_3state 121.00 0 0.00
 tls/pki_nc_san_internal.goose 690 tlswing_tls::x509_eval_single_nc 49.00 0 0.00
@@ -9931,7 +9931,7 @@ client/session/h1_h2_internal.goose 1114 wirewing_wire::process_h2_control_frame
 client/session/h1_h2_internal.goose 1152 wirewing_wire::record_h2_rst_stream_error 1.00 0 0.00
 client/session/h1_h2_internal.goose 1160 wirewing_wire::verify_h2_response_content_length 16.00 0 0.00
 client/session/h1_h2_internal.goose 1176 wirewing_wire::update_response_presence_spill 4.00 0 0.00
-client/session/h1_h2_internal.goose 1189 wirewing_wire::apply_initial_h2_response_headers 121.00 0 0.00
+client/session/h1_h2_internal.goose 1191 wirewing_wire::apply_initial_h2_response_headers 189.00 0 0.00
 client/session/h1_h2_internal.goose 1228 wirewing_wire::finish_h2_response_header_block 196.00 0 0.00
 client/session/h1_h2_internal.goose 1260 wirewing_wire::process_h2_response_headers_frame 9.00 0 0.00
 client/session/h1_h2_internal.goose 1283 wirewing_wire::process_h2_continuation_frame 16.00 0 0.00

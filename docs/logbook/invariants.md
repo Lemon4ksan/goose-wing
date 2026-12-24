@@ -239,7 +239,7 @@ Do not edit manually.
 
 ## h1-head-meta-sync
 
-- [wire/h1.goose:473](../../wire/h1.goose#L473) (`decode_h1_response_head`):
+- [wire/h1.goose:469](../../wire/h1.goose#L469) (`decode_h1_response_head`):
   Resets out_status/out_headers on failure and populates
   status_code/http_major/http_minor on all success exits; removing leaves stale
   metadata on HeaderMap.
@@ -265,34 +265,34 @@ Do not edit manually.
 
 ## h2-data-tx-rollback
 
-- [client/session/h1_h2_internal.goose:1510](../../client/session/h1_h2_internal.goose#L1510) (`process_h2_data_frame_tx`):
+- [client/session/h1_h2_internal.goose:1516](../../client/session/h1_h2_internal.goose#L1516) (`process_h2_data_frame_tx`):
   Snapshots resp.body.len, state.pending_conn_wu, state.pending_stream_wu,
   out_ctrl.len, and g_h2_mux_pending_conn_wu[hidx] so Error or BodyTooLarge
   restores body and flow-control state unchanged.
 
 ## h2-flow-control
 
-- [client/session/h1_h2_internal.goose:1348](../../client/session/h1_h2_internal.goose#L1348) (`credit_h2_data_window`):
+- [client/session/h1_h2_internal.goose:1354](../../client/session/h1_h2_internal.goose#L1354) (`credit_h2_data_window`):
   Batches connection and stream WINDOW_UPDATE credits up to half the window
   (capped at H2_WU_BATCH_THRESHOLD_MAX, 512 KiB) and flushes early before
   exceeding the 31-bit H2_MAX_WINDOW_SIZE ceiling (RFC 9113 Section 6.9).
 
 ## h2-goaway-retry
 
-- [client/session/h1_h2_internal.goose:2196](../../client/session/h1_h2_internal.goose#L2196) (`mux_apply_goaway_frame`):
+- [client/session/h1_h2_internal.goose:2202](../../client/session/h1_h2_internal.goose#L2202) (`mux_apply_goaway_frame`):
   Latches goaway_last_id = min(goaway_last_id, last_sid), marks
   conn.no_new_exchanges = true, and transitions Pending or stream_id >
   goaway_last_id live slots to Retryable so they replay on a new connection.
 
 ## h2-hpack-sync-discard
 
-- [client/session/h1_h2_internal.goose:2296](../../client/session/h1_h2_internal.goose#L2296) (`mux_finish_header_block`):
+- [client/session/h1_h2_internal.goose:2302](../../client/session/h1_h2_internal.goose#L2302) (`mux_finish_header_block`):
   Decodes HEADERS blocks targeting unknown or non-live slots into temporary maps
   through hpack_dec so the connection-level HPACK dynamic table stays in sync.
 
 ## h2-mux-conn-wu-first
 
-- [client/session/h1_h2_internal.goose:2413](../../client/session/h1_h2_internal.goose#L2413) (`mux_handle_data_frame`):
+- [client/session/h1_h2_internal.goose:2419](../../client/session/h1_h2_internal.goose#L2419) (`mux_handle_data_frame`):
   Credits g_h2_mux_pending_conn_wu via credit_h2_slot_conn_window before
   checking whether the target stream slot exists or is live, preventing closed
   or unknown streams from stalling the connection receive window.
@@ -322,27 +322,27 @@ Do not edit manually.
 
 ## h2-residual-demux
 
-- [client/session/h1_h2_internal.goose:1717](../../client/session/h1_h2_internal.goose#L1717) (`recv_h2_response_loop_with_state`):
+- [client/session/h1_h2_internal.goose:1723](../../client/session/h1_h2_internal.goose#L1723) (`recv_h2_response_loop_with_state`):
   When trailing rx_accum exceeds conn.rx_buf.cap after a stream finishes, parses
   complete frames with local_max_frame_size and demuxes them into
   g_h2_mux_frames before storing any partial tail in conn.rx_buf.
 
 ## h2-response-head
 
-- [client/session/h1_h2_internal.goose:1185](../../client/session/h1_h2_internal.goose#L1185) (`apply_initial_h2_response_headers`):
+- [client/session/h1_h2_internal.goose:1186](../../client/session/h1_h2_internal.goose#L1186) (`apply_initial_h2_response_headers`):
   Rejects 101 Switching Protocols, rejects 1xx with END_STREAM, and checks
   Content-Length against state.max_body_bytes before setting got_hdrs = true.
 
 ## h2-stream-id-sentinel
 
-- [client/session/h1_h2_internal.goose:1908](../../client/session/h1_h2_internal.goose#L1908) (`dispatch_pooled_h2_hop`):
+- [client/session/h1_h2_internal.goose:1914](../../client/session/h1_h2_internal.goose#L1914) (`dispatch_pooled_h2_hop`):
   Advances next_h2_stream_id by 2; past H2_MAX_STREAM_ID (0x7FFFFFFF), writes
   sentinel 0x80000001 and sets no_new_exchanges = true so stream IDs are never
   reused (same sentinel in mux_open_pending_streams).
 
 ## h2-trailers-and-retire
 
-- [client/session/h1_h2_internal.goose:1225](../../client/session/h1_h2_internal.goose#L1225) (`finish_h2_response_header_block`):
+- [client/session/h1_h2_internal.goose:1231](../../client/session/h1_h2_internal.goose#L1231) (`finish_h2_response_header_block`):
   Trailing HEADERS require END_STREAM and forbid :status. When completion is
   inferred without END_STREAM (HEAD, empty-body status, or extended CONNECT
   2xx), state.retire_conn = true prevents pooling the socket with unread stream
@@ -357,7 +357,7 @@ Do not edit manually.
 
 ## header-304-merge-rollback
 
-- [http/headers.goose:2347](../../http/headers.goose#L2347) (`try_merge_with_headers_304`):
+- [http/headers.goose:2373](../../http/headers.goose#L2373) (`try_merge_with_headers_304`):
   Snapshots cached_headers and restores it if any replacement append fails
   capacity, so callers see the complete merged cache or the original. The first
   pass removes cached headers only for names supplied by mergeable 304 entries;
@@ -387,7 +387,7 @@ Do not edit manually.
 
 ## header-raw-shift-offsets
 
-- [http/headers.goose:1482](../../http/headers.goose#L1482) (`shift_raw_buf_left`):
+- [http/headers.goose:1508](../../http/headers.goose#L1508) (`shift_raw_buf_left`):
   Shifts values_begin/values_end independently of name_begin so obs-folded
   values relocated past from_offset stay in bounds after compaction.
 
@@ -457,7 +457,7 @@ Do not edit manually.
 
 ## hpack-size-handshake
 
-- [client/session/h1_h2_internal.goose:786](../../client/session/h1_h2_internal.goose#L786) (`emit_pending_hpack_table_updates`):
+- [client/session/h1_h2_internal.goose:787](../../client/session/h1_h2_internal.goose#L787) (`emit_pending_hpack_table_updates`):
   When SETTINGS_HEADER_TABLE_SIZE shrinks below current_max_size, the next
   HEADERS block emits pending_min_table_size first (if lower) and then
   current_max_size before clearing pending_size_update_req (RFC 7541 Section
@@ -487,7 +487,7 @@ Do not edit manually.
 
 ## jwks-skip-unusable
 
-- [auth/jwks_internal.goose:189](../../auth/jwks_internal.goose#L189) (`parse_single_jwk_element`):
+- [auth/jwks_internal.goose:185](../../auth/jwks_internal.goose#L185) (`parse_single_jwk_element`):
   Individual weak or unsupported keys failing finalize_jwk_key are skipped per
   RFC 7517 Section 5 so one unusable key does not break rotation; private-key
   fields and malformed types set has_invalid_type and fail the entire JWKS

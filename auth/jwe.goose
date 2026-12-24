@@ -648,6 +648,8 @@ inline fn jwe_ecdh_agree_seal(
         epk_json.try_append(xb[..]) && epk_json.try_append("\"}");
 }
 
+// Defense(jwe-apu-apv-bounds): Bounds apu/apv to 128 bytes and checks Base64URL encoding so
+// header fields and Concat KDF inputs cannot diverge (RFC 7518 §4.6.2).
 inline fn jwe_build_ecdh_protected_b64(
     enc_alg:       const u8[:],
     epk_json:      const u8[:],
@@ -660,23 +662,24 @@ inline fn jwe_build_ecdh_protected_b64(
         core::try_format_json_string(hdr_json, enc_alg) &&
         hdr_json.try_append(",\"epk\":") &&
         hdr_json.try_append(epk_json) else { return false; }
+    guard apu.len <= 128 && apv.len <= 128 else { return false; }
     if apu.len > 0 {
         var apu_b64: u8[..256] = [];
-        core::base64url_encode(apu, apu_b64);
+        guard core::try_base64url_encode(apu, apu_b64) else { return false; }
         guard hdr_json.try_append(",\"apu\":\"") &&
             hdr_json.try_append(apu_b64[..]) &&
             hdr_json.try_push('"' as u8) else { return false; }
     }
     if apv.len > 0 {
         var apv_b64: u8[..256] = [];
-        core::base64url_encode(apv, apv_b64);
+        guard core::try_base64url_encode(apv, apv_b64) else { return false; }
         guard hdr_json.try_append(",\"apv\":\"") &&
             hdr_json.try_append(apv_b64[..]) &&
             hdr_json.try_push('"' as u8) else { return false; }
     }
     guard hdr_json.try_push('}' as u8) else { return false; }
     protected_b64.clear();
-    core::base64url_encode(hdr_json[..], protected_b64);
+    guard core::try_base64url_encode(hdr_json[..], protected_b64) else { return false; }
     return protected_b64.len > 0 && protected_b64.len <= MAX_JWT_HEADER_PART_LEN;
 }
 

@@ -195,6 +195,9 @@ fn test_h1_wire_parsers() {
     var req_map = http::HeaderMap { .. };
     let req_err = http::parse_request_headers("\r\nGET / HTTP/1.1\r\nHost: example.com\r\nConnection: X-Custom\r\n\r\n", req_map);
     assert(req_err == http::HeaderParseError.None && http::get_header(req_map, "host") == "example.com");
+    var bad_req_map = http::HeaderMap { .. };
+    assert(http::parse_request_headers("garbage\r\nHost: a\r\n\r\n", bad_req_map) == http::HeaderParseError.MalformedStatusLine);
+    assert(http::parse_request_headers("GET / HTTP/1.1\nHost: a\n\n", bad_req_map) == http::HeaderParseError.MalformedStatusLine);
     assert(!http::is_continuation(req_map.entries[0]));
     assert(!http::is_cookie_state(req_map.entries[0]));
     assert(!http::is_security_state(req_map.entries[0]));

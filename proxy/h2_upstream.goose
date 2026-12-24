@@ -1805,6 +1805,8 @@ fn emit_up_data_events(
     return true;
 }
 
+// Defense(h2-bodyless-data): Rejects upstream DATA frames on 204/205/304/1xx responses before
+// queuing body events so the proxy cannot forward content for bodyless statuses.
 fn validate_up_data_stream_state(
     slot:       H2UpSlot&,
     s_idx:      i32,
@@ -1819,6 +1821,10 @@ fn validate_up_data_stream_state(
         return fail_up_conn(slot, rfc::H2_ERR_STREAM_CLOSED);
     }
     guard st.headers_received && !(slot.stream_is_head[s_idx] != 0 && data_len > 0) else {
+        return fail_up_conn(slot, rfc::H2_ERR_PROTOCOL_ERROR);
+    }
+    let sc = st.status_code;
+    guard sc != 204 && sc != 205 && sc != 304 && !(sc >= 100 && sc < 200) else {
         return fail_up_conn(slot, rfc::H2_ERR_PROTOCOL_ERROR);
     }
     slot.empty_data_streak = if data_len == 0 && !end_stream {

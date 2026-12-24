@@ -107,6 +107,23 @@ fn bloom_hash(key: const u8[:]) -> u64 {
     return s.v0 ^ s.v1 ^ s.v2 ^ s.v3;
 }
 
+// Defense(cl-comma-canonicalize): Replaces a validated identical comma-separated
+// Content-Length list with its first decimal value so forwarding never emits the
+// invalid list form (RFC 9110 §8.6).
+inline fn canonical_content_length_value(
+    wk_id:       http::WellKnownHeader,
+    val_trimmed: const u8[:],
+) -> const u8[:] {
+    if wk_id != http::WellKnownHeader.ContentLength {
+        return val_trimmed;
+    }
+    let comma = val_trimmed.index_of_byte(',');
+    if comma < 0 || comma > val_trimmed.len {
+        return val_trimmed;
+    }
+    return val_trimmed[..comma].trim_lws();
+}
+
 // Parses a single wire header line (name: value) into HeaderMap.
 //
 // Example:
@@ -161,16 +178,17 @@ fn parse_single_header_line(
 
     guard !is_dup_cl else { return http::HeaderParseError.None; }
 
+    let stored_val = canonical_content_length_value(wk_id, val_trimmed);
     let name_begin_off = cursor as u16;
     let name_end_off = (cursor + raw_name.len) as u16;
 
     let val_start_off = (cursor + colon_pos + 1 + lws_lead) as u16;
-    let val_end_off = (val_start_off + val_trimmed.len) as u16;
+    let val_end_off = (val_start_off + stored_val.len) as u16;
 
     let flags = well_known_header_flags(wk_id, raw_name);
     let hname = well_known_header_hash(wk_id, raw_name);
 
-    let contains_comma = val_trimmed.contains_byte(',');
+    let contains_comma = stored_val.contains_byte(',');
     let entry_flags = if contains_comma { flags | http::HEADER_FLAG_CONTAINS_COMMA } else { flags };
 
     let new_entry = http::HeaderEntry {
@@ -284,16 +302,17 @@ fn parse_single_overflow_header_line(
         return http::HeaderParseError.None;
     }
 
+    let stored_val = canonical_content_length_value(wk_id, val_trimmed);
     let name_begin_off = cursor as u16;
     let name_end_off = (cursor + colon_pos) as u16;
 
     let val_start_off = (cursor + colon_pos + 1 + lws_lead) as u16;
-    let val_end_off = (val_start_off + val_trimmed.len) as u16;
+    let val_end_off = (val_start_off + stored_val.len) as u16;
 
     let flags = well_known_header_flags(wk_id, raw_name);
     let hname = well_known_header_hash(wk_id, raw_name);
 
-    let contains_comma = val_trimmed.contains_byte(',');
+    let contains_comma = stored_val.contains_byte(',');
     let entry_flags = if contains_comma { flags | http::HEADER_FLAG_CONTAINS_COMMA } else { flags };
 
     let new_entry = http::HeaderEntry {
@@ -320,7 +339,7 @@ fn parse_single_overflow_header_line(
         map.bloom.add_header(raw_name);
         return http::HeaderParseError.None;
     }
-    let spill_err = append_overflow_spill_entry(map, arena, raw_name, val_trimmed, new_entry);
+    let spill_err = append_overflow_spill_entry(map, arena, raw_name, stored_val, new_entry);
     if spill_err == http::HeaderParseError.None {
         map.bloom.add_header(raw_name);
     }

@@ -34,7 +34,6 @@ fn parse_jwk_key_core_type(
         read_nonempty_jwk_str(reader, buf, key_item.has_invalid_type);
         if !key_item.has_invalid_type {
             key_item.kty = parse_jwk_key_type(buf[..]);
-            if key_item.kty == auth::JwkKeyType.Unknown { key_item.has_invalid_type = true; }
         }
         return true;
     }
@@ -47,9 +46,6 @@ fn parse_jwk_key_core_type(
         read_nonempty_jwk_str(reader, buf, key_item.has_invalid_type);
         if !key_item.has_invalid_type {
             key_item.alg = auth::parse_jwt_alg(buf[..]);
-            if key_item.alg == auth::JwtAlg.Unknown || key_item.alg == auth::JwtAlg.None {
-                key_item.has_invalid_type = true;
-            }
         }
         return true;
     }

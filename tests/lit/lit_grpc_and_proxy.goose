@@ -15,6 +15,7 @@ namespace grpc = wing_grpc;
 namespace http = wing_http;
 namespace net = wing_net;
 namespace proxy = wing_proxy;
+namespace proxy_internal = wing_proxy_internal;
 namespace rfc = wing_rfc;
 namespace security = wing_security;
 namespace server = wing_server;
@@ -1520,6 +1521,25 @@ fn test_srvproxy_05_06_07_08_headers_crc32c_and_memo() {
     assert(accel.limit_rate_bps == 65536 && accel.accel_redirect[..] == "/internal/files/a.bin");
     assert(http::get_header(client_hdrs, "X-Accel-Buffering") == "");
     assert(http::get_header(client_hdrs, "Location") == "https://example.com/public/login");
+
+    var bad_loc_hdrs = http::HeaderMap { .. };
+    assert(http::append_header(bad_loc_hdrs, "Location", "/\t/evil.example"));
+    var bad_loc_out = http::HeaderMap { .. };
+    var bad_loc_buf: u8[..512] = [];
+    var bad_loc_accel = proxy::UpstreamAccelControl { .. };
+    assert(!proxy::process_and_filter_upstream_response_headers(
+        bad_loc_hdrs, "/", "/", bad_loc_out, bad_loc_buf, bad_loc_accel,
+    ));
+
+    var auth_buf: u8[..160] = [];
+    assert(proxy_internal::format_upstream_authority(
+        "backend", 443, proxy_internal::UpstreamScheme.Http, false, auth_buf,
+    ));
+    assert(auth_buf[..] == "backend:443");
+    assert(proxy_internal::format_upstream_authority(
+        "backend", 80, proxy_internal::UpstreamScheme.Https, false, auth_buf,
+    ));
+    assert(auth_buf[..] == "backend:80");
 
     var rp = proxy::new_reverse_proxy(proxy::LbPolicy.RoundRobin);
     assert(proxy::add_upstream_target(rp.cluster, "backend.internal", 8080, 1));

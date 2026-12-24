@@ -960,6 +960,23 @@ fn run_06_rfc_repro_auth_jwks_edge() {
     jwk_rsa_pad_e.append("\",\"e\":\"AAEAAQ\"}]}");
     var parsed_rsa_jwks = auth::Jwks { .. };
     assert(!auth::parse_jwks_json(jwk_rsa_pad_e[..], parsed_rsa_jwks));
+
+    // ---- 6. RFC 7517 §5: Skip unsupported keys while retaining valid JWKs ---
+    let jwk_mixed_unsupported = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\",\"kid\":\"valid\"},{\"kty\":\"AKP\",\"x\":\"AA\",\"kid\":\"future\"}]}";
+    var jwks_mixed_unsupported = auth::Jwks { .. };
+    assert(auth::parse_jwks_json(jwk_mixed_unsupported, jwks_mixed_unsupported));
+    assert(jwks_mixed_unsupported.keys.len == 1);
+    assert(jwks_mixed_unsupported.keys[0].kid[..] == "valid");
+
+    // ---- 7. RFC 7518 §4.6.2: Bound apu/apv to the header buffers -----------
+    let recipient_pub: u8[32] = [9; 32];
+    let epk_priv:      u8[32] = [7; 32];
+    let iv_zero:       u8[12] = [0; 12];
+    var long_apu: u8[129] = ['a'; 129];
+    var jwe_out:  u8[>..] = [];
+    assert(!auth::jwe_seal_ecdh_es_with_ephemeral(
+        recipient_pub[..], epk_priv[..], "A128GCM", long_apu[..], "", iv_zero, "msg", jwe_out,
+    ));
     print("JWKS_BOUNDS_AND_ALG_HARDENING: OK");
 }
 

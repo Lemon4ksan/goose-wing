@@ -273,6 +273,14 @@ fn test_server_initiated_bidi_stream_rejection(conn: http3::Connection&, setting
     assert(err_bidi == rfc::H3_ERR_STREAM_CREATION);
     assert(conn.state == http3::ConnState.Closed);
 
+    let wt_settings = rfc::H3Settings { enable_webtransport: 1, .. };
+    conn = http3::new_client_connection(wt_settings);
+    conn.peer_settings = wt_settings;
+    let err_wt = http3::handle_stream_data(conn, 1, true, "", false);
+    assert(err_wt == rfc::H3_ERR_NO_ERROR);
+    assert(conn.streams.len == 1);
+    http3::close_connection(conn);
+
     print("SERVER_INITIATED_BIDI_REJECTION: OK");
 }
 

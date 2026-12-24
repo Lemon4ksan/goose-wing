@@ -2628,8 +2628,10 @@ fn h2_edge_send_ping(sess: H2EdgeSession&, opaque_data: u64, ack: bool = false) 
     return emit_edge_ping(slot, opaque_data, ack);
 }
 
+// Defense(h2-settings-server-push): Validates outbound SETTINGS as receiver-is-client so a
+// server never emits SETTINGS_ENABLE_PUSH=1 (RFC 9113 §6.5.2); removing causes peer GOAWAY.
 inline fn is_supported_edge_send_setting(st: const H2Setting&) -> bool {
-    if validate_settings_parameter(st.id, st.value, false) != rfc::H2_ERR_NO_ERROR {
+    if validate_settings_parameter(st.id, st.value, true) != rfc::H2_ERR_NO_ERROR {
         return false;
     }
     if st.id == rfc::H2_SETTING_MAX_FRAME_SIZE &&

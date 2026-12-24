@@ -414,8 +414,12 @@ fn execute_active_health_probe(
     let target .= cluster.targets[target_idx];
     var host_buf: u8[..160] = [];
     var req_buf:  u8[..512] = [];
-    let ok_fmt = proxy_internal::format_upstream_authority(target.host[..], target.port, false, host_buf) &&
-        format_health_probe_request(host_buf[..], checker.config.path[..], req_buf);
+    let up_scheme = if target.use_tls { proxy_internal::UpstreamScheme.Https } else {
+        proxy_internal::UpstreamScheme.Http
+    };
+    let ok_fmt = proxy_internal::format_upstream_authority(
+        target.host[..], target.port, up_scheme, false, host_buf,
+    ) && format_health_probe_request(host_buf[..], checker.config.path[..], req_buf);
     guard ok_fmt else {
         return on_probe_failure(checker, cluster, target_idx);
     }
@@ -604,8 +608,12 @@ fn start_async_health_probe(
     let target .= cluster.targets[target_idx];
     bind_slot_target_identity(slot, target);
     var host_buf: u8[..160] = [];
-    let ok_fmt = proxy_internal::format_upstream_authority(target.host[..], target.port, false, host_buf) &&
-        format_health_probe_request(host_buf[..], checker.config.path[..], slot.tx_buf);
+    let up_scheme = if target.use_tls { proxy_internal::UpstreamScheme.Https } else {
+        proxy_internal::UpstreamScheme.Http
+    };
+    let ok_fmt = proxy_internal::format_upstream_authority(
+        target.host[..], target.port, up_scheme, false, host_buf,
+    ) && format_health_probe_request(host_buf[..], checker.config.path[..], slot.tx_buf);
     guard ok_fmt else {
         let _ = on_probe_failure(checker, cluster, target_idx);
         return false;

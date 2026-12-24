@@ -553,13 +553,19 @@ fn apply_pending_priority(conn: Connection&, entry: StreamEntry&) {
     conn.pending_priorities.resize(last);
 }
 
+// Defense(h3-wt-server-bidi): A client allocates peer-initiated WebTransport bidi streams only
+// when both sides enabled WebTransport; other server bidi streams fail H3_STREAM_CREATION.
 fn get_or_create_bidi_stream(conn: Connection&, stream_id: u64) -> i32, u64 {
     let s_idx, found = find_stream_idx(conn, stream_id);
     if found {
         return s_idx, rfc::H3_ERR_NO_ERROR;
     }
     if conn.role == ConnRole.Client {
-        return -1, h3_internal::fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
+        let wt_enabled = conn.local_settings.enable_webtransport > 0 &&
+            conn.peer_settings.enable_webtransport > 0;
+        guard wt_enabled && ((stream_id & 0x03) == 1) else {
+            return -1, h3_internal::fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
+        }
     }
     var dec_tbl .= conn.qpack_table;
     if conn.local_qpack_enc_activated {

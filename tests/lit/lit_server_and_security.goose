@@ -213,6 +213,8 @@ fn test_openssl_cve_2009_2408_uri_nul() {
     assert(!tls::match_uri_name_constraint("https://api.example.com/v1", "example.com"));
     assert(tls::match_uri_name_constraint("https://example.com/login", "example.com"));
     assert(!tls::match_uri_name_constraint("https://evil.com/login", "example.com"));
+    assert(!tls::match_uri_name_constraint("https://[::1]/", ".example.com"));
+    assert(!tls::match_uri_name_constraint("https://127.0.0.1/", ".example.com"));
     print("URI_NAME_CONSTRAINTS_DOMAINS: OK");
 
     let nul_uri: u8[29] = [

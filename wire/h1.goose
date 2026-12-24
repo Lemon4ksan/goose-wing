@@ -70,22 +70,20 @@ struct H1HeaderScanFlags {
     has_host:   bool = false,
     has_server: bool = false,
     has_cl:     bool = false,
-    has_te:     bool = false,
     cl_val:     i64  = -1,
 }
 
-// Defense(h1-cl-te-smuggle): Rejects duplicate Content-Length and
-// Content-Length+Transfer-Encoding co-presence on encode; removing enables request/response
-// smuggling (RFC 9112 Section 6.2).
+// Defense(h1-cl-te-smuggle): Rejects duplicate Content-Length, duplicate/invalid
+// Transfer-Encoding, and Content-Length+Transfer-Encoding co-presence on encode; removing
+// enables request/response smuggling or chunk-framed desync (RFC 9112 §6.1, §6.2).
 fn record_h1_framing_header(name: const u8[:], val: const u8[:], flags: H1HeaderScanFlags&) -> bool {
     if name.eq_ascii_fold("transfer-encoding") {
-        guard !flags.has_cl && val.trim_lws().len > 0 else { return false; }
-        flags.has_te = true;
-        return true;
+        // High-level encoders write raw body bytes; caller-supplied TE needs separate chunk framing.
+        return false;
     }
     if name.eq_ascii_fold("content-length") {
         // RFC 9112 Section 6.2: Content-Length - reject duplicate Content-Length or Transfer-Encoding co-presence.
-        guard !flags.has_te && !flags.has_cl else { return false; }
+        guard !flags.has_cl else { return false; }
         let trimmed_cl = val.trim_lws();
         let parsed_cl, ok_cl = trimmed_cl.parse_i64_dec();
         let _, ok_u = trimmed_cl.parse_u64_dec();
@@ -182,8 +180,6 @@ fn finish_h1_request_framing_and_body<B>(
 ) -> bool {
     // RFC 9112 Section 3.2: Request Target - an HTTP/1.1 client MUST send a Host header field in all requests.
     guard eff_ver != "HTTP/1.1" || flags.has_host || host.len > 0 else { return false; }
-    // RFC 9112 Section 6.1: Transfer-Encoding - MUST NOT apply Transfer-Encoding to an HTTP/1.0 message.
-    guard !(eff_ver == "HTTP/1.0" && flags.has_te) else { return false; }
     guard !(flags.has_cl && body.len > 0 && flags.cl_val != body.len) else { return false; }
 
     if !flags.has_host && host.len > 0 {
@@ -194,7 +190,7 @@ fn finish_h1_request_framing_and_body<B>(
         }
     }
 
-    if !flags.has_cl && !flags.has_te && body.len > 0 {
+    if !flags.has_cl && body.len > 0 {
         var cl_str: u8[..32] = [];
         body.len.format_i64_dec(cl_str);
         guard out.try_append("Content-Length: ") &&
@@ -378,7 +374,7 @@ fn encode_h1_response<B>(
         }
     }
 
-    if !is_empty_status && !flags.has_cl && !flags.has_te {
+    if !is_empty_status && !flags.has_cl {
         var cl_str: u8[..32] = [];
         body.len.format_i64_dec(cl_str);
         guard out.try_append("Content-Length: ") &&

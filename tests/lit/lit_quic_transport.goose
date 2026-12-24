@@ -805,6 +805,19 @@ fn test_f008_to_f012_conn_and_dplpmtud() {
         quic::QuicFrameType.Ping,
         quic::QuicHeaderType.Retry,
     ));
+    // RFC 9000 §12.5 Table 3: PATH_CHALLENGE and CONNECTION_CLOSE are permitted in 0-RTT.
+    assert(quic::is_frame_allowed_in_packet(
+        quic::QuicFrameType.PathChallenge,
+        quic::QuicHeaderType.ZeroRtt,
+    ));
+    assert(quic::is_frame_allowed_in_packet(
+        quic::QuicFrameType.ConnectionClose,
+        quic::QuicHeaderType.ZeroRtt,
+    ));
+    assert(quic::is_frame_allowed_in_packet(
+        quic::QuicFrameType.ConnectionCloseApp,
+        quic::QuicHeaderType.ZeroRtt,
+    ));
 
     // F011: quic_seal_packet with 200-byte Initial token and bounded out_pkt overflow rejection
     var cli = quic::new_client_connection("srv_scid", "cli_scid");
