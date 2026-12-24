@@ -20,6 +20,8 @@
 // CHECK: SPAR_DST_S9F_PROXY_FLOW_RST_OK
 // CHECK: SPAR_DST_S10_AIRBRAKE_GCRA_OK
 // CHECK: SPAR_DST_S11_H1_HEAD_OK
+// CHECK: SPAR_DST_S12_H2_RESP_META_OK
+// CHECK: SPAR_DST_S13_H1_CHUNK_EXT_OK
 // CHECK: SPAR_DST_ALL_OK
 
 import std;
@@ -711,6 +713,25 @@ fn test_s9b_authority_host() -> bool {
         return false;
     }
     spar::quill_reset(q, sc);
+    guard push_sc_quill_err(q, sc, ":method", "GE T", true) == pe &&
+          push_sc_quill_err(q, sc, ":method", "GE/T", true) == pe &&
+          push_sc_quill_err(q, sc, ":scheme", "1http", true) == pe &&
+          push_sc_quill_err(q, sc, ":scheme", "ht tp", true) == pe &&
+          push_sc_quill_err(q, sc, ":scheme", "http+unix", true) == spar::ProtoError.None else {
+        return false;
+    }
+    spar::quill_reset(q, sc);
+    let _, ok_abs = spar::tunnel_build_req(q, sc, "GET", "http://evil.local/p", "", false);
+    guard ok_abs else { return false; }
+    let qv_abs = spar::quill_view(q, "", sc[..]);
+    guard spar::proxy_check_fwd_headers(qv_abs, true) == pe else { return false; }
+    spar::quill_reset(q, sc);
+    guard push_raw_quill(q, sc, ":method", "GET", spar::KnownId.Method) &&
+          push_raw_quill(q, sc, ":path", "/ok", spar::KnownId.Path) &&
+          push_raw_quill(q, sc, ":scheme", "http", spar::KnownId.Scheme) else { return false; }
+    let qv_ok = spar::quill_view(q, "", sc[..]);
+    guard spar::proxy_check_fwd_headers(qv_ok, true) == spar::ProtoError.None else { return false; }
+    spar::quill_reset(q, sc);
     guard push_raw_quill(q, sc, ":method", "GET", spar::KnownId.Method) &&
           push_raw_quill(q, sc, ":authority", "Spar.Local", spar::KnownId.Authority) &&
           push_raw_quill(q, sc, "host", "evil.local", spar::KnownId.Host) else { return false; }
@@ -732,7 +753,25 @@ fn test_s9b_authority_host() -> bool {
           push_raw_quill(q, sc, ":path", "/", spar::KnownId.Path) &&
           push_raw_quill(q, sc, "host", "a b", spar::KnownId.Host) else { return false; }
     let qv_bad_host = spar::quill_view(q, "", sc[..]);
-    return spar::proxy_check_fwd_headers(qv_bad_host, true) == pe;
+    guard spar::proxy_check_fwd_headers(qv_bad_host, true) == pe else { return false; }
+
+    // RFC 9113 §8.3.1: HPACK decoder rejects absolute-form :path on requests.
+    var enc_q = spar::Quill { .. };
+    var enc_sc: u8[..16384] = [];
+    let _, ok_enc_q = spar::tunnel_build_req(enc_q, enc_sc, "GET", "http://evil.local/p", "", false);
+    guard ok_enc_q else { return false; }
+    let enc_view = spar::quill_view(enc_q, "", enc_sc[..]);
+    var enc_dt = spar::HpackDynTable { .. };
+    var wire: u8[512] = [0; 512];
+    let n_enc, err_enc = spar::hpack_encode_block(enc_dt, enc_view, spar::Role.Client, wire[..]);
+    guard err_enc == spar::ProtoError.None && n_enc > 0 else { return false; }
+    var dec_dt = spar::HpackDynTable { .. };
+    var dec_q = spar::Quill { .. };
+    var dec_sc: u8[..16384] = [];
+    let derr = spar::hpack_decode_block(
+        dec_dt, wire[..n_enc], dec_q, dec_sc, 16384, spar::HpackBlockKind.RequestHeaders,
+    );
+    return derr == pe;
 }
 
 fn is_goaway_proto_err(eff: spar::Effect, conn: const spar::H2Conn&) -> bool {
@@ -1344,6 +1383,148 @@ fn test_s11_h1_head_response() -> bool {
     return resp_ok && dc > 0;
 }
 
+fn test_s12_h2_response_metadata() -> bool {
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv = spar::H2Conn { role: spar::Role.Server, .. };
+    var out:  u8[20480] = [0; 20480];
+    var wire: u8[256]   = [0; 256];
+    var c:    i64       = 0;
+    guard h2_pair_handshake(cli, srv, out[..]) else { return false; }
+
+    // RFC 9113 §8.1: 1xx response HEADERS with END_STREAM is a stream protocol error.
+    let n1, ok1 = cli_encode_req(cli, 1, "GET", "/", true, "", "", wire[..], out[..]);
+    guard ok1 && n1 > 0 else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 5, spar::H2_FRAME_HEADERS,
+        spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS, 1,
+    ) else { return false; }
+    wire[9] = 0x08;
+    wire[10] = 0x03;
+    wire[11] = '1';
+    wire[12] = '0';
+    wire[13] = '0';
+    let e1 = spar::h2_step(
+        cli, spar::Input.Bytes { data: wire[..14], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    guard c == 14 && is_rst_proto_err(e1, 1) else { return false; }
+
+    // RFC 9113 §8.1 / RFC 9110 §15.4.5: 304 with Content-Length is metadata only, no body.
+    let n3, ok3 = cli_encode_req(cli, 3, "GET", "/cached", true, "", "", wire[..], out[..]);
+    guard ok3 && n3 > 0 else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 6, spar::H2_FRAME_HEADERS,
+        spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS, 3,
+    ) else { return false; }
+    wire[9] = 0x8B;
+    wire[10] = 0x0F;
+    wire[11] = 0x0D;
+    wire[12] = 0x02;
+    wire[13] = '1';
+    wire[14] = '0';
+    let e3 = spar::h2_step(
+        cli, spar::Input.Bytes { data: wire[..15], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let ok_304 = match e3 {
+        Deliver d => is_headers_match(d.ev, 3, ":status", "304"),
+        _ => false,
+    };
+    guard c == 15 && ok_304 else { return false; }
+
+    // RFC 9113 §8.1: HEAD response with non-zero Content-Length carries no body.
+    let n5, ok5 = cli_encode_req(cli, 5, "HEAD", "/file", true, "", "", wire[..], out[..]);
+    guard ok5 && n5 > 0 else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 6, spar::H2_FRAME_HEADERS,
+        spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS, 5,
+    ) else { return false; }
+    wire[9] = 0x88;
+    wire[10] = 0x0F;
+    wire[11] = 0x0D;
+    wire[12] = 0x02;
+    wire[13] = '1';
+    wire[14] = '0';
+    let e5 = spar::h2_step(
+        cli, spar::Input.Bytes { data: wire[..15], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let ok_head = match e5 {
+        Deliver d => is_headers_match(d.ev, 5, ":status", "200"),
+        _ => false,
+    };
+    guard c == 15 && ok_head else { return false; }
+
+    // Interim 1xx without END_STREAM can be followed by the final response on the same stream.
+    let n7, ok7 = cli_encode_req(cli, 7, "GET", "/interim", true, "", "", wire[..], out[..]);
+    guard ok7 && n7 > 0 else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 5, spar::H2_FRAME_HEADERS, spar::H2_FLAG_END_HEADERS, 7,
+    ) else { return false; }
+    wire[9] = 0x08;
+    wire[10] = 0x03;
+    wire[11] = '1';
+    wire[12] = '0';
+    wire[13] = '0';
+    let e_interim = spar::h2_step(
+        cli, spar::Input.Bytes { data: wire[..14], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let ok_interim = match e_interim {
+        Deliver d => is_headers_match(d.ev, 7, ":status", "100"),
+        _ => false,
+    };
+    guard c == 14 && ok_interim else { return false; }
+    guard spar::h2_write_frame_hdr(
+        wire[..], 0, 1, spar::H2_FRAME_HEADERS,
+        spar::H2_FLAG_END_STREAM | spar::H2_FLAG_END_HEADERS, 7,
+    ) else { return false; }
+    wire[9] = 0x88;
+    let e_final = spar::h2_step(
+        cli, spar::Input.Bytes { data: wire[..10], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let ok_final = match e_final {
+        Deliver d => is_headers_match(d.ev, 7, ":status", "200"),
+        _ => false,
+    };
+    return c == 10 && ok_final;
+}
+
+fn test_s13_h1_chunk_ext_and_empty_status_cl() -> bool {
+    // RFC 9112 §7.1.1 chunk-ext ABNF.
+    let sz1, ext1, err1 = spar::parse_h1_chunk_size("1a;ext=1");
+    let _, _, err2 = spar::parse_h1_chunk_size("5;=bad");
+    let _, _, err3 = spar::parse_h1_chunk_size("5;foo=\"unterminated");
+    let _, _, err4 = spar::parse_h1_chunk_size("5;foo=bar ");
+    let sz5, _, err5 = spar::parse_h1_chunk_size("5; foo = \"bar\" ;baz");
+    guard sz1 == 26 && ext1 == 5 && err1 == spar::ProtoError.None &&
+          sz5 == 5 && err5 == spar::ProtoError.None &&
+          err2 == spar::ProtoError.BadFrame && err3 == spar::ProtoError.BadFrame &&
+          err4 == spar::ProtoError.BadFrame else {
+        return false;
+    }
+
+    // RFC 9112 §6.1 / RFC 9110 §8.6: 1xx and 204 responses must not carry Content-Length.
+    var q = spar::Quill { .. };
+    var sc: u8[..16384] = [];
+    guard push_raw_quill(q, sc, ":status", "204", spar::KnownId.Status) &&
+          push_raw_quill(q, sc, "content-length", "5", spar::KnownId.ContentLength) else {
+        return false;
+    }
+    let view = spar::quill_view(q, "", sc[..]);
+    var srv = spar::H1Conn { .. };
+    spar::h1_reset(srv, spar::Role.Server, true);
+    var out: u8[512] = [0; 512];
+    var c:   i64     = 0;
+    let eff = spar::h1_step(
+        srv, spar::Input.SendHead { stream_id: 1, view: view, end_stream: true },
+        c, out[..], DST_BASE_NS,
+    );
+    let ok_204 = match eff {
+        Send s => core::contains(s.data, "HTTP/1.1 204 ") &&
+            !core::contains(s.data, "Content-Length") &&
+            !core::contains(s.data, "Transfer-Encoding"),
+        _ => false,
+    };
+    return ok_204;
+}
+
 fn main() {
     let ok = spar::run_spar_dst_suite(0x5A17C0FFEE123456);
     assert(ok);
@@ -1367,6 +1548,10 @@ fn main() {
     if ok10 { print("SPAR_DST_S10_AIRBRAKE_GCRA_OK\n"); }
     let ok11 = test_s11_h1_head_response();
     if ok11 { print("SPAR_DST_S11_H1_HEAD_OK\n"); }
-    assert(ok7 && ok8 && ok9 && ok9b && ok9c && ok9d && ok9e && ok9f && ok10 && ok11);
+    let ok12 = test_s12_h2_response_metadata();
+    if ok12 { print("SPAR_DST_S12_H2_RESP_META_OK\n"); }
+    let ok13 = test_s13_h1_chunk_ext_and_empty_status_cl();
+    if ok13 { print("SPAR_DST_S13_H1_CHUNK_EXT_OK\n"); }
+    assert(ok7 && ok8 && ok9 && ok9b && ok9c && ok9d && ok9e && ok9f && ok10 && ok11 && ok12 && ok13);
     print("SPAR_DST_ALL_OK\n");
 }

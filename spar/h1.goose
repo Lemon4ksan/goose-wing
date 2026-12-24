@@ -69,23 +69,31 @@ enum H1Phase {
 //   both expire on the next h1_step() call on the same H1Conn.
 // Quirk(Quill Scratch): quill_reset() requires u8[..16384]&, so H1Conn clears s.quill fields
 //   directly instead of embedding an unused 16 KiB scratch buffer.
+struct H1SendMode {
+    no_body_st:     bool = false,
+    forbid_cl_st:   bool = false,
+    is_connect_req: bool = false,
+    end_stream:     bool = false,
+}
+
 struct H1Conn {
-    role:              Role           = Role.Server,
-    phase:             H1Phase        = H1Phase.StartLine,
-    quill:             Quill          = Quill { .. },
-    body_rem:          i64            = 0,
-    max_data_cap:      i64            = 0,
-    tx_body_rem:       i64            = -1,
-    airbrake:          core::Airbrake = core::Airbrake { .. },
-    pending_wire_code: u32            = 0,
-    chunk_ext_bytes:   u16            = 0,
-    trailer_bytes:     u16            = 0,
-    pending_close:     ProtoError     = ProtoError.None,
-    strip_hop_by_hop:  bool           = false,
-    keep_alive:        bool           = true,
-    tx_chunked:        bool           = false,
-    active_req_head:   bool           = false,
-    http_minor:        u8             = 1,
+    role:               Role           = Role.Server,
+    phase:              H1Phase        = H1Phase.StartLine,
+    quill:              Quill          = Quill { .. },
+    body_rem:           i64            = 0,
+    max_data_cap:       i64            = 0,
+    tx_body_rem:        i64            = -1,
+    airbrake:           core::Airbrake = core::Airbrake { .. },
+    pending_wire_code:  u32            = 0,
+    chunk_ext_bytes:    u16            = 0,
+    trailer_bytes:      u16            = 0,
+    pending_close:      ProtoError     = ProtoError.None,
+    strip_hop_by_hop:   bool           = false,
+    keep_alive:         bool           = true,
+    tx_chunked:         bool           = false,
+    active_req_head:    bool           = false,
+    active_req_connect: bool           = false,
+    http_minor:         u8             = 1,
 }
 
 inline fn h1_reset_quill(q: Quill&) {
@@ -118,6 +126,7 @@ fn h1_reset(s: H1Conn&, role: Role, strip_hop_by_hop: bool) {
     s.keep_alive = true;
     s.tx_chunked = false;
     s.active_req_head = false;
+    s.active_req_connect = false;
     s.http_minor = 1;
 }
 
@@ -409,6 +418,12 @@ fn h1_finalize_head(s: H1Conn&, view: const QuillView&) -> bool, ProtoError {
         }
     }
     let st = s.quill.status_code;
+    if s.role == Role.Server {
+        s.active_req_connect = h1_view_method_is(view, "CONNECT");
+        guard !s.active_req_connect || (!is_chunked && s.quill.cl_val <= 0) else {
+            return false, ProtoError.InvalidHeader;
+        }
+    }
     if s.role == Role.Client && st >= 100 && st <= 199 {
         // Defense(1xx Desync): RFC 9110 Section 15.2 & RFC 9112 Section 6.3 forbid bodies and
         //   101 on H2-forwarded interim 1xx; keep_alive and active stream must stay intact.
@@ -417,6 +432,16 @@ fn h1_finalize_head(s: H1Conn&, view: const QuillView&) -> bool, ProtoError {
         }
         s.phase = H1Phase.StartLine;
         return false, ProtoError.None;
+    }
+    // RFC 9110 Section 9.3.6: any 2xx response to CONNECT opens a tunnel; ignore framing
+    // headers and never consume tunnel bytes as an HTTP message body.
+    if s.role == Role.Client && s.active_req_connect {
+        s.active_req_connect = false;
+        if st >= 200 && st < 300 {
+            s.keep_alive = false;
+            s.phase = H1Phase.Done;
+            return true, ProtoError.None;
+        }
     }
     if (s.quill.msg_flags & QUILL_MSG_CONN_CLOSE) != 0 {
         s.keep_alive = false;
@@ -540,6 +565,67 @@ fn h1_on_fixed_body(s: H1Conn&, rest: const u8[:], eof: bool, consumed: i64&) ->
     return Effect.Deliver { ev: ev };
 }
 
+inline fn h1_skip_bws(s: const u8[:], pos: i64&) {
+    while pos < s.len && core::is_lws(s[pos]) { pos += 1; }
+}
+
+// Example:
+//   s = "\"a\\\"b\"", pos = 0
+//   returns: true, pos = 6
+fn h1_scan_chunk_ext_quoted(s: const u8[:], pos: i64&) -> bool {
+    let start = pos;
+    guard pos < s.len && s[pos] == '"' else { return false; }
+    pos += 1;
+    var escaped = false;
+    while pos < s.len {
+        let b = s[pos];
+        pos += 1;
+        guard b == '\t' || (b >= 0x20 && b != 0x7F) else { pos = start; return false; }
+        if escaped { escaped = false; }
+        else if b == '\\' { escaped = true; }
+        else if b == '"' { return true; }
+    }
+    pos = start;
+    return false;
+}
+
+// RFC 9112 Section 7.1.1 chunk-ext ABNF after the first ';':
+//   BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] *( BWS ";" BWS chunk-ext-name ... )
+// where name = token and val = token / quoted-string.
+fn h1_is_valid_chunk_ext(ext: const u8[:]) -> bool {
+    let n = ext.len;
+    guard n > 0 else { return false; }
+    var pos: i64 = 0;
+    while pos < n {
+        h1_skip_bws(ext, pos);
+        let name_start = pos;
+        while pos < n && core::is_tchar(ext[pos]) { pos += 1; }
+        guard pos > name_start else { return false; }
+        let after_name = pos;
+        h1_skip_bws(ext, pos);
+        if pos < n && ext[pos] == '=' {
+            pos += 1;
+            h1_skip_bws(ext, pos);
+            if pos < n && ext[pos] == '"' {
+                guard h1_scan_chunk_ext_quoted(ext, pos) else { return false; }
+            } else {
+                let val_start = pos;
+                while pos < n && core::is_tchar(ext[pos]) { pos += 1; }
+                guard pos > val_start else { return false; }
+            }
+            let after_val = pos;
+            h1_skip_bws(ext, pos);
+            if pos >= n { return after_val == n; }
+        } else if pos >= n {
+            return after_name == n;
+        }
+        guard ext[pos] == ';' else { return false; }
+        pos += 1;
+        guard pos < n else { return false; }
+    }
+    return false;
+}
+
 // RFC 9112 Section 7.1: Chunked Transfer Coding - strict hex size (rejects 0x prefix/signs)
 //   and bounded optional chunk extension.
 //
@@ -549,7 +635,7 @@ fn h1_on_fixed_body(s: H1Conn&, rest: const u8[:], eof: bool, consumed: i64&) ->
 fn parse_h1_chunk_size(line: const u8[:]) -> u64, u16, ProtoError {
     let raw_sz, ext, has_ext = core::split_once_byte(line, ';');
     if has_ext {
-        guard ext.len <= H1_MAX_CHUNK_EXT && !h1_has_bad_field_val_byte(ext) else {
+        guard ext.len <= H1_MAX_CHUNK_EXT && h1_is_valid_chunk_ext(ext) else {
             return 0, 0, ProtoError.BadFrame;
         }
     }
@@ -767,6 +853,36 @@ fn h1_write_hdr_line(
     return true, ProtoError.None;
 }
 
+inline fn h1_is_valid_authority_form(target: const u8[:]) -> bool {
+    guard target.len >= 3 else { return false; }
+    for b in target {
+        guard b > 0x20 && b < 0x7F && b != '/' && b != '?' && b != '#' && b != '\\' &&
+              b != '@' && b != ',' && b != ';' && b != '=' && b != '"' && b != '<' &&
+              b != '>' else {
+            return false;
+        }
+    }
+    var port_off: i64 = 0;
+    if target[0] == '[' {
+        let close_idx = core::index_of_byte(target, ']');
+        guard close_idx > 1 && close_idx + 2 < target.len && target[close_idx + 1] == ':' else {
+            return false;
+        }
+        port_off = close_idx + 2;
+    } else {
+        let col = core::index_of_byte(target, ':');
+        guard col > 0 && col + 1 < target.len else { return false; }
+        port_off = col + 1;
+    }
+    var port_val: i64 = 0;
+    for b in target[port_off..] {
+        guard core::is_ascii_digit(b) else { return false; }
+        port_val = port_val * 10 + (b - '0');
+        guard port_val <= 65535 else { return false; }
+    }
+    return port_val > 0;
+}
+
 // Writes an HTTP/1.1 request-line (and auto Host from :authority if absent) into `out`.
 // Leaves `pos` unchanged on error.
 //
@@ -781,12 +897,16 @@ fn h1_encode_req_start(view: const QuillView&, out: u8[:], pos: i64&) -> bool, P
     for b in method {
         guard core::is_tchar(b) else { return false, ProtoError.InvalidHeader; }
     }
+    let is_connect = core::equal_short(method, "CONNECT");
     let a_idx = quill_find_id(view, KnownId.Authority);
     let p_idx = quill_find_id(view, KnownId.Path);
-    let t_idx = if core::equal_short(method, "CONNECT") && p_idx < 0 { a_idx } else { p_idx };
+    let t_idx = if is_connect { a_idx } else { p_idx };
     guard t_idx >= 0 && t_idx < view.entries.len else { return false, ProtoError.InvalidHeader; }
     let target = quill_val(view, view.entries[t_idx]);
-    guard h1_is_valid_target(target) else { return false, ProtoError.InvalidHeader; }
+    guard h1_is_valid_target(target) &&
+          (!is_connect || h1_is_valid_authority_form(target)) else {
+        return false, ProtoError.InvalidHeader;
+    }
     let saved = pos;
     let ok = h1_write_bytes(out, pos, method) &&
         h1_write_bytes(out, pos, " ") &&
@@ -835,31 +955,28 @@ fn h1_encode_resp_start(view: const QuillView&, out: u8[:], pos: i64&) -> i32, b
     return code, true, ProtoError.None;
 }
 
-fn h1_on_send_head(s: H1Conn&, view: QuillView, end_stream: bool, out: u8[:]) -> Effect {
-    guard !(view.cl_val >= 0 && (view.msg_flags & QUILL_MSG_TE_CHUNKED) != 0) else {
-        return Effect.Close { err: ProtoError.SmuggleClTe, wire_code: 0 };
-    }
-    var pos:    i64 = 0;
-    var status: i32 = 0;
-    if s.role == Role.Client {
-        let ok_s, s_err = h1_encode_req_start(view, out, pos);
-        guard ok_s else { return Effect.Close { err: s_err, wire_code: 0 }; }
-        s.active_req_head = h1_view_method_is(view, "HEAD");
-    } else {
-        let st, ok_s, s_err = h1_encode_resp_start(view, out, pos);
-        guard ok_s else { return Effect.Close { err: s_err, wire_code: 0 }; }
-        status = st;
-    }
+// Example:
+//   view has Host: a.local; out = [0; 32], pos = 0
+//   returns: (emitted_cl = false, emitted_te = false, ProtoError.None), pos = 17
+fn h1_emit_send_headers(
+    s:    const H1Conn&,
+    view: const QuillView&,
+    mode: const H1SendMode&,
+    out:  u8[:],
+    pos:  i64&,
+) -> bool, bool, ProtoError {
     let host_slot = known_id_slot(KnownId.Host);
     let cl_slot = known_id_slot(KnownId.ContentLength);
     let te_slot = known_id_slot(KnownId.TransferEncoding);
-    let no_body_st = s.role == Role.Server &&
-        ((status >= 100 && status <= 199) || status == 204 || status == 304);
     var emitted_cl = false;
     var emitted_te = false;
     for e in view.entries {
         if e.name_id < 6 { continue; }
-        if e.name_id == te_slot && (no_body_st || end_stream) { continue; }
+        if e.name_id == te_slot {
+            guard !mode.is_connect_req else { return false, false, ProtoError.InvalidHeader; }
+            if mode.no_body_st || mode.end_stream { continue; }
+        }
+        if e.name_id == cl_slot && (mode.forbid_cl_st || mode.is_connect_req) { continue; }
         let name = quill_name(view, e);
         if name.len == 0 || name[0] == ':' { continue; }
         let is_protected = e.name_id == host_slot || e.name_id == cl_slot;
@@ -869,22 +986,61 @@ fn h1_on_send_head(s: H1Conn&, view: QuillView, end_stream: bool, out: u8[:]) ->
                continue;
            }
         let ok_h, h_err = h1_write_hdr_line(out, pos, name, quill_val(view, e));
-        guard ok_h else { return Effect.Close { err: h_err, wire_code: 0 }; }
+        guard ok_h else { return false, false, h_err; }
         if e.name_id == cl_slot { emitted_cl = true; }
         if e.name_id == te_slot { emitted_te = true; }
     }
+    return emitted_cl, emitted_te, ProtoError.None;
+}
+
+fn h1_on_send_head(s: H1Conn&, view: QuillView, end_stream: bool, out: u8[:]) -> Effect {
+    guard !(view.cl_val >= 0 && (view.msg_flags & QUILL_MSG_TE_CHUNKED) != 0) else {
+        return Effect.Close { err: ProtoError.SmuggleClTe, wire_code: 0 };
+    }
+    var pos:    i64 = 0;
+    var status: i32 = 0;
+    let is_connect_req = s.role == Role.Client && h1_view_method_is(view, "CONNECT");
+    if s.role == Role.Client {
+        let ok_s, s_err = h1_encode_req_start(view, out, pos);
+        guard ok_s else { return Effect.Close { err: s_err, wire_code: 0 }; }
+        s.active_req_head = h1_view_method_is(view, "HEAD");
+        s.active_req_connect = is_connect_req;
+    } else {
+        let st, ok_s, s_err = h1_encode_resp_start(view, out, pos);
+        guard ok_s else { return Effect.Close { err: s_err, wire_code: 0 }; }
+        status = st;
+    }
+    guard !(is_connect_req && view.cl_val > 0) else {
+        return Effect.Close { err: ProtoError.InvalidHeader, wire_code: 0 };
+    }
+    let connect_tunnel_resp = s.role == Role.Server && s.active_req_connect &&
+        status >= 200 && status < 300;
+    let no_body_st = s.role == Role.Server &&
+        ((status >= 100 && status <= 199) || status == 204 || status == 304 || connect_tunnel_resp);
+    let forbid_cl_st = s.role == Role.Server &&
+        ((status >= 100 && status <= 199) || status == 204 || connect_tunnel_resp);
+    let mode = H1SendMode {
+        no_body_st:     no_body_st,
+        forbid_cl_st:   forbid_cl_st,
+        is_connect_req: is_connect_req,
+        end_stream:     end_stream,
+    };
+    let emitted_cl, emitted_te, hdr_err = h1_emit_send_headers(s, view, mode, out, pos);
+    guard hdr_err == ProtoError.None else {
+        return Effect.Close { err: hdr_err, wire_code: 0 };
+    }
     var next_chunked = false;
     var next_rem: i64 = -1;
-    if !no_body_st && view.cl_val >= 0 {
+    if !no_body_st && !is_connect_req && view.cl_val >= 0 {
         let cl_ok = emitted_cl || (h1_write_bytes(out, pos, "Content-Length: ") &&
             h1_write_u64_dec(out, pos, view.cl_val as! u64) && h1_write_bytes(out, pos, "\r\n"));
         guard cl_ok else { return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 }; }
         next_rem = view.cl_val;
-    } else if !no_body_st && !end_stream {
+    } else if !no_body_st && !is_connect_req && !end_stream {
         let te_ok = emitted_te || h1_write_bytes(out, pos, "Transfer-Encoding: chunked\r\n");
         guard te_ok else { return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 }; }
         next_chunked = true;
-    } else if !no_body_st && s.role == Role.Server {
+    } else if !no_body_st && !is_connect_req && s.role == Role.Server {
         guard h1_write_bytes(out, pos, "Content-Length: 0\r\n") else {
             return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 };
         }
@@ -894,6 +1050,7 @@ fn h1_on_send_head(s: H1Conn&, view: QuillView, end_stream: bool, out: u8[:]) ->
     }
     s.tx_chunked = next_chunked;
     s.tx_body_rem = next_rem;
+    if s.role == Role.Server && status >= 200 { s.active_req_connect = false; }
     let p = pos;
     guard p >= 0 && p <= out.len else {
         return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 };

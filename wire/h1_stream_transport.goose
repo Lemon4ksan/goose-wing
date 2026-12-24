@@ -285,10 +285,12 @@ fn read_h1_stream_body_eof<Io>(
 
 inline fn is_h1_bodyless_response(method: const u8[:], status: u16) -> bool {
     // RFC 9112 Section 6.3: Message Body Length - HEAD, 1xx, 204, and 304 responses carry no body.
+    // RFC 9110 Section 9.3.6: any 2xx response to CONNECT switches to tunnel mode.
     return method.eq_ascii_fold(rfc::METHOD_HEAD)
         || status == 204
         || status == 304
-        || (status >= 100 && status <= 199);
+        || (status >= 100 && status <= 199)
+        || (method.eq_ascii_fold(rfc::METHOD_CONNECT) && status >= 200 && status < 300);
 }
 
 fn collect_stream_te_header(headers: const http::HeaderMap&, out_te: u8[..256]&) -> bool {
@@ -325,7 +327,7 @@ fn classify_stream_te_codings(te: const u8[:]) -> i32 {
         if !has_comma { break; }
         rem = tail;
     }
-    return if last_chunked { 1 } else { 2 };
+    return if last_chunked { 1 } else { -1 };
 }
 
 fn validate_stream_content_length(headers: const http::HeaderMap&) -> u64, bool {
@@ -363,24 +365,24 @@ fn read_h1_stream_framed_body<Io>(
             return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_HEAD };
         }
         let te_mode = classify_stream_te_codings(te_combined[..]);
-        guard te_mode != 0 else {
+        // RFC 9112 Section 6.1: only chunked final transfer coding is decoded by the stream transport;
+        // non-chunked final codings would require close-delimited framing and are rejected.
+        guard te_mode == 1 else {
             return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_HEAD };
         }
-        if te_mode == 1 {
-            guard read_h1_stream_body_chunked(t.io, t.timeout_ms, leftover, res.body, res.trailers) else {
-                res.body.clear();
-                res.trailers.clear();
-                return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BODY_TRUNC };
-            }
-            let head_te, _, has_comma = te_combined[..].rsplit_once_byte(',');
-            let rem_te = head_te.trim_lws();
-            if has_comma && rem_te.len > 0 && !rem_te.eq_ascii_fold("identity") {
-                http::set_header(res.headers, "Transfer-Encoding", rem_te);
-            } else {
-                http::remove_header_by_name(res.headers, "transfer-encoding");
-            }
-            return core::LayerVerdict.Continue;
+        guard read_h1_stream_body_chunked(t.io, t.timeout_ms, leftover, res.body, res.trailers) else {
+            res.body.clear();
+            res.trailers.clear();
+            return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BODY_TRUNC };
         }
+        let head_te, _, has_comma = te_combined[..].rsplit_once_byte(',');
+        let rem_te = head_te.trim_lws();
+        if has_comma && rem_te.len > 0 && !rem_te.eq_ascii_fold("identity") {
+            http::set_header(res.headers, "Transfer-Encoding", rem_te);
+        } else {
+            http::remove_header_by_name(res.headers, "transfer-encoding");
+        }
+        return core::LayerVerdict.Continue;
     } else if has_cl {
         let cl_val, ok_cl = validate_stream_content_length(res.headers);
         guard ok_cl else { return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_HEAD }; }
@@ -409,9 +411,24 @@ fn validate_h1_stream_request_framing(req: const http::Request&) -> bool {
     guard !http::has_header(req.headers, "Transfer-Encoding") else { return false; }
     let has_cl = http::has_header(req.headers, "Content-Length");
     guard !is_forbidden_trace_content(req.method[..], req.body.len, has_cl) else { return false; }
+    if req.method[..].eq_ascii_fold(rfc::METHOD_CONNECT) {
+        guard req.body.len == 0 && !has_cl else { return false; }
+    }
     guard has_cl else { return true; }
     let cl_val, ok_cl = validate_stream_content_length(req.headers);
     return ok_cl && (cl_val as i64) == req.body.len;
+}
+
+fn format_h1_stream_connect_authority<B>(url_val: const core::Url&, out: B&) -> bool {
+    var host: u8[..280] = [];
+    core::format_outgoing_host(url_val, host);
+    guard host.len > 0 && out.try_append(host[..]) else { return false; }
+    guard url_val.port < 0 else { return true; }
+    let eff_port = core::effective_port(url_val);
+    guard eff_port > 0 && eff_port <= 65535 else { return false; }
+    var port_buf: u8[..8] = [];
+    core::format_i64_dec(eff_port as i64, port_buf);
+    return out.try_push(':') && out.try_append(port_buf[..]);
 }
 
 // Encodes `req` over `t.io` and decodes the HTTP/1.1 response into `res` (RFC 9112 Section 6.3).
@@ -430,7 +447,12 @@ fn send_exchange<Io>(
     var target: u8[>..]   = [];
     var host:   u8[..280] = [];
     core::format_outgoing_host(url_val, host);
-    guard host.len > 0 && format_h1_stream_target(url_val, target) else {
+    let target_ok = if req.method[..].eq_ascii_fold(rfc::METHOD_CONNECT) {
+        format_h1_stream_connect_authority(url_val, target)
+    } else {
+        format_h1_stream_target(url_val, target)
+    };
+    guard host.len > 0 && target_ok else {
         return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_URL };
     }
     var wire_req: u8[>..] = [];

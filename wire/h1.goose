@@ -36,6 +36,32 @@ inline fn is_valid_h1_request_target(target: const u8[:]) -> bool {
     return true;
 }
 
+// RFC 9112 Section 3.2.3: CONNECT request-target is authority-form `host:port`.
+checkfree inline fn is_valid_h1_authority_target(target: const u8[:]) -> bool {
+    guard target.len >= 3 && is_valid_h1_host_value(target) &&
+          core::is_valid_http_host_header(target) else { return false; }
+    var port_off: i64 = 0;
+    if target[0] == '[' {
+        let close_idx = core::index_of_byte(target, ']');
+        guard close_idx > 1 && close_idx < target.len - 2 else { return false; }
+        let rest = target[close_idx + 1..];
+        guard rest.len >= 2 && rest[0] == ':' else { return false; }
+        port_off = target.len - rest.len + 1;
+    } else {
+        let col = core::index_of_byte(target, ':');
+        guard col > 0 && col < target.len - 1 else { return false; }
+        port_off = col + 1;
+    }
+    guard port_off > 0 && port_off < target.len else { return false; }
+    var port_val: i64 = 0;
+    for b in target[port_off..] {
+        guard core::is_ascii_digit(b) else { return false; }
+        port_val = port_val * 10 + (b - '0');
+        guard port_val <= 65535 else { return false; }
+    }
+    return port_val > 0;
+}
+
 // Defense(h1-host-chars): Rejects CTL, SP, DEL, and URI/header delimiters in Host; removing
 // permits malformed or injected HTTP/1.1 Host lines on the wire.
 inline fn is_valid_h1_host_value(host: const u8[:]) -> bool {
@@ -245,10 +271,12 @@ fn encode_h1_request_slices<B>(
     let eff_target = if target.len > 0 { target } else { "/" };
     let eff_ver = if http_version.len > 0 { http_version } else { "HTTP/1.1" };
     let valid_ver = eff_ver == "HTTP/1.1" || eff_ver == "HTTP/1.0";
+    let is_connect = method.eq_ascii_fold("CONNECT");
     guard http::is_valid_header_name(method) &&
           is_valid_h1_request_target(eff_target) &&
           is_valid_h1_host_value(host) &&
-          valid_ver else {
+          valid_ver &&
+          (!is_connect || (body.len == 0 && is_valid_h1_authority_target(eff_target))) else {
         return false;
     }
 
@@ -262,6 +290,7 @@ fn encode_h1_request_slices<B>(
     ) else {
         return false;
     }
+    guard !(is_connect && (flags.has_te || flags.has_cl)) else { return false; }
     guard finish_h1_request_framing_and_body(eff_ver, host, body, flags, out) else {
         return false;
     }

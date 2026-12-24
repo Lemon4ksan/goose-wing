@@ -5,19 +5,19 @@ not edit manually.
 
 ## 1xx Desync
 
-- [spar/h1.goose:413](../../spar/h1.goose#L413):
+- [spar/h1.goose:428](../../spar/h1.goose#L428):
   RFC 9110 Section 15.2 & RFC 9112 Section 6.3 forbid bodies and 101 on
   H2-forwarded interim 1xx; keep_alive and active stream must stay intact.
 
 ## Active Stream Wedge
 
-- [spar/proxy.goose:460](../../spar/proxy.goose#L460):
+- [spar/proxy.goose:487](../../spar/proxy.goose#L487):
   h2_step emits Effect.Send(RST_STREAM) directly on framing violations instead
   of Deliver(StreamReset); release the proxy slot and reset H1.
 
 ## Authority/Host Confusion
 
-- [spar/proxy.goose:160](../../spar/proxy.goose#L160):
+- [spar/proxy.goose:163](../../spar/proxy.goose#L163) (`proxy_check_req_authority`):
   RFC 9113 Section 8.3.1 requires valid authority syntax on :authority and Host,
   and ASCII case-insensitive equality when both exist.
 
@@ -30,9 +30,9 @@ not edit manually.
 
 ## CL+TE Smuggling
 
-- [spar/proxy.goose:141](../../spar/proxy.goose#L141) (`proxy_check_fwd_headers`):
+- [spar/proxy.goose:188](../../spar/proxy.goose#L188) (`proxy_check_fwd_headers`):
   re-checks forwarded QuillView headers before transcoding.
-- [spar/quill.goose:513](../../spar/quill.goose#L513):
+- [spar/quill.goose:558](../../spar/quill.goose#L558):
   reject conflicting Transfer-Encoding and Content-Length in H1, and reject RFC
   9113 Section 8.2.2 connection-specific headers in H2.
 
@@ -40,19 +40,19 @@ not edit manually.
 
 - [core/time/airbrake.goose:88](../../core/time/airbrake.goose#L88) (`airbrake_note_cont`):
   increments `cont_count`; returns false once `max_cont` is reached.
-- [spar/h2.goose:621](../../spar/h2.goose#L621):
+- [spar/h2.goose:643](../../spar/h2.goose#L643):
   cap consecutive CONTINUATION frames per header block.
 
 ## CRIME/BREACH Compression Side Channel
 
-- [spar/hpack.goose:930](../../spar/hpack.goose#L930):
+- [spar/hpack.goose:939](../../spar/hpack.goose#L939):
   Disable Huffman on NeverIndexed fields.
 
 ## CVE-2019-9512 Ping Flood
 
 - [core/time/airbrake.goose:113](../../core/time/airbrake.goose#L113) (`airbrake_check_ping`):
   charges one inbound non-ACK PING against `pol.ping_rule`.
-- [spar/h2.goose:811](../../spar/h2.goose#L811):
+- [spar/h2.goose:833](../../spar/h2.goose#L833):
   GCRA rate/burst cap on inbound non-ACK PING frames.
 
 ## CVE-2019-9515 Settings Flood
@@ -68,12 +68,12 @@ not edit manually.
 - [core/time/airbrake.goose:95](../../core/time/airbrake.goose#L95) (`airbrake_note_empty`):
   caps consecutive empty non-FIN DATA frames; resets the streak on any non-empty
   frame.
-- [spar/h2.goose:683](../../spar/h2.goose#L683):
+- [spar/h2.goose:705](../../spar/h2.goose#L705):
   cap consecutive empty non-FIN DATA frames.
 
 ## CVE-2023-44487 Rapid Reset
 
-- [spar/h2.goose:740](../../spar/h2.goose#L740):
+- [spar/h2.goose:762](../../spar/h2.goose#L762):
   continuous GCRA cap on inbound RST_STREAM frames.
 
 ## CVE-2023-44487 Rapid Reset / CVE-2025-8671 MadeYouReset
@@ -106,7 +106,7 @@ not edit manually.
   Codecs never drop a connection before emitting their diagnostic reply. Store
   `pending_close` + `pending_wire_code`, return `Effect.Send`, and emit
   `Effect.Close` via `effect_close_pending()` next.
-- [spar/h1.goose:207](../../spar/h1.goose#L207) (`h1_fail`):
+- [spar/h1.goose:216](../../spar/h1.goose#L216) (`h1_fail`):
   On Role.Server, writes an HTTP/1.1 4xx/5xx diagnostic reply and latches
   pending_close so Effect.Close fires on the next Flush/step. Drops directly if
   Client or if `out` cannot hold the full error reply without truncation.
@@ -124,13 +124,13 @@ not edit manually.
 
 ## FlowControl/Truncation
 
-- [spar/proxy.goose:493](../../spar/proxy.goose#L493):
+- [spar/proxy.goose:520](../../spar/proxy.goose#L520):
   cap H1 body emission inside h1_step across phase transitions (ChunkSize ->
   ChunkData) without slicing data or falsifying eof.
 
 ## HandlerFail500
 
-- [h1/fast.goose:1255](../../h1/fast.goose#L1255):
+- [h1/fast.goose:1267](../../h1/fast.goose#L1267):
   Non-overflow handler errors emit 500 + close instead of growing TX to 16 MB.
 
 ## Integer Shift Overflow / FIND-401
@@ -141,7 +141,7 @@ not edit manually.
 
 ## MemoSmuggle
 
-- [h1/fast.goose:168](../../h1/fast.goose#L168) (`H1FieldsMemo`):
+- [h1/fast.goose:169](../../h1/fast.goose#L169) (`H1FieldsMemo`):
   Never stores CL or TE blocks; matches exact bytes plus trailing CRLF; always
   re-parses the request line and re-checks HTTP/1.1 Host and max_head_bytes.
 
@@ -149,12 +149,12 @@ not edit manually.
 
 - [core/time/airbrake.goose:142](../../core/time/airbrake.goose#L142) (`airbrake_check_prio_update`):
   charges one inbound PRIORITY or PRIORITY_UPDATE frame.
-- [spar/h2.goose:836](../../spar/h2.goose#L836):
+- [spar/h2.goose:858](../../spar/h2.goose#L858):
   GCRA rate/burst cap on inbound PRIORITY frames.
 
 ## PartialBatch
 
-- [h1/fast.goose:1378](../../h1/fast.goose#L1378) (`fast_serve_batch`):
+- [h1/fast.goose:1390](../../h1/fast.goose#L1390) (`fast_serve_batch`):
   When a reply overflows the remaining `tx` slice, `H1Reply.spill` captures the
   full wire bytes into `ctx.pending_reply` so the handler executes once and is
   never replayed across flushes or `tx_over` growth.
@@ -175,24 +175,24 @@ not edit manually.
 
 - [core/time/airbrake.goose:83](../../core/time/airbrake.goose#L83) (`airbrake_header_expired`):
   returns true when an armed header/trailer deadline has elapsed.
-- [spar/h1.goose:230](../../spar/h1.goose#L230) (`h1_wait_head_bytes`):
+- [spar/h1.goose:239](../../spar/h1.goose#L239) (`h1_wait_head_bytes`):
   Arms airbrake.header_deadline_ns once on byte 1 of an incomplete head or
   trailer block, emitting Effect.Timer; later partial reads check timeout and
   return NeedBytes.
 
 ## Stream Serialization
 
-- [spar/proxy.goose:226](../../spar/proxy.goose#L226):
+- [spar/proxy.goose:253](../../spar/proxy.goose#L253):
   Defer non-active streams even when p.queue is full so queue overflow never
   bypasses serialization or jumps ahead of queued FIFO entries.
-- [spar/proxy.goose:282](../../spar/proxy.goose#L282):
+- [spar/proxy.goose:309](../../spar/proxy.goose#L309):
   Never overwrite an active H2 stream ID.
 
 ## Tiny-DATA Flood
 
 - [core/time/airbrake.goose:128](../../core/time/airbrake.goose#L128) (`airbrake_check_tiny_data`):
   charges non-FIN DATA payloads smaller than `pol.tiny_data_threshold`.
-- [spar/h2.goose:689](../../spar/h2.goose#L689):
+- [spar/h2.goose:711](../../spar/h2.goose#L711):
   GCRA cap on non-FIN DATA frames smaller than threshold.
 
 ## WsUpgradeOrigin
@@ -428,7 +428,7 @@ not edit manually.
 
 ## chunked-trailers-leftover
 
-- [wire/h1_exchange.goose:455](../../wire/h1_exchange.goose#L455) (`feed_chunk_slice`):
+- [wire/h1_exchange.goose:462](../../wire/h1_exchange.goose#L462) (`feed_chunk_slice`):
   Fails closed on trailer buffer overflow (>4096B) or
   parse_chunked_trailers_with_out errors, preserving leftover bytes in
   conn.rx_buf; removing allows trailer smuggling.
@@ -1056,14 +1056,14 @@ not edit manually.
 
 ## h1-101-no-body
 
-- [wire/h1_exchange.goose:865](../../wire/h1_exchange.goose#L865) (`pump_empty_or_upgrade_response`):
+- [wire/h1_exchange.goose:872](../../wire/h1_exchange.goose#L872) (`pump_empty_or_upgrade_response`):
   Ends HTTP/1.1 framing for 101/CONNECT-2xx, preserves tunnel bytes in
   conn.rx_buf, and disables keep-alive; removing hangs on EOF or leaks tunnel
   bytes into the pool.
 
 ## h1-1xx-cap
 
-- [wire/h1_exchange.goose:1105](../../wire/h1_exchange.goose#L1105) (`execute_h1_exchange`):
+- [wire/h1_exchange.goose:1112](../../wire/h1_exchange.goose#L1112) (`execute_h1_exchange`):
   Bounds consecutive interim 1xx responses to 5 (6 iterations) and forbids TE/CL
   on 1xx; removing allows endless 1xx streams to hang clients or desync framing.
 
@@ -1085,14 +1085,14 @@ not edit manually.
 
 ## h1-cl-te-smuggle
 
-- [wire/h1.goose:99](../../wire/h1.goose#L99) (`record_h1_framing_header`):
+- [wire/h1.goose:124](../../wire/h1.goose#L124) (`record_h1_framing_header`):
   Rejects duplicate Content-Length, duplicate/invalid Transfer-Encoding, and
   Content-Length+Transfer-Encoding co-presence on encode; removing enables
   request/response smuggling or chunk-framed desync (RFC 9112 §6.1, §6.2).
 
 ## h1-encode-atomic
 
-- [wire/h1.goose:231](../../wire/h1.goose#L231) (`encode_h1_request_slices`):
+- [wire/h1.goose:256](../../wire/h1.goose#L256) (`encode_h1_request_slices`):
   Uses try_append and rolls back out.resize(start_len) on overflow or validation
   failure; removing emits truncated HTTP/1.1 requests without terminating
   CRLFCRLF.
@@ -1108,20 +1108,20 @@ not edit manually.
 
 ## h1-head-no-body
 
-- [spar/h1.goose:428](../../spar/h1.goose#L428):
+- [spar/h1.goose:453](../../spar/h1.goose#L453):
   RFC 9112 Section 6.3 rule 1 forbids response bodies for HEAD; consuming
   Content-Length or chunk bytes would desync the next keep-alive response.
 
 ## h1-header-strict
 
-- [wire/h1_exchange.goose:223](../../wire/h1_exchange.goose#L223) (`parse_h1_header_block`):
+- [wire/h1_exchange.goose:230](../../wire/h1_exchange.goose#L230) (`parse_h1_header_block`):
   Rejects bare CR/LF, missing ':', invalid field names/values, and conflicting
   Content-Length headers; removing enables HTTP/1.1 response smuggling and pool
   desync.
 
 ## h1-host-chars
 
-- [wire/h1.goose:39](../../wire/h1.goose#L39) (`is_valid_h1_host_value`):
+- [wire/h1.goose:64](../../wire/h1.goose#L64) (`is_valid_h1_host_value`):
   Rejects CTL, SP, DEL, and URI/header delimiters in Host; removing permits
   malformed or injected HTTP/1.1 Host lines on the wire.
 
@@ -1152,7 +1152,7 @@ not edit manually.
 
 ## h1-stream-req-framing
 
-- [wire/h1_stream_transport.goose:406](../../wire/h1_stream_transport.goose#L406) (`validate_h1_stream_request_framing`):
+- [wire/h1_stream_transport.goose:408](../../wire/h1_stream_transport.goose#L408) (`validate_h1_stream_request_framing`):
   Rejects outbound Transfer-Encoding and requires Content-Length to match
   req.body.len even for empty bodies before single-shot encode_h1_request.
 
@@ -1185,7 +1185,7 @@ not edit manually.
 
 ## h1-te-single-chunked
 
-- [wire/h1_exchange.goose:64](../../wire/h1_exchange.goose#L64) (`validate_h1_outbound_te`):
+- [wire/h1_exchange.goose:69](../../wire/h1_exchange.goose#L69) (`validate_h1_outbound_te`):
   Rejects duplicate Transfer-Encoding entries and non-chunked final codings
   before serialization/send to prevent H1 request framing desync (RFC 9112
   Section 6.1).
@@ -1267,9 +1267,9 @@ not edit manually.
 
 ## h2-head-no-body
 
-- [spar/h2.goose:492](../../spar/h2.goose#L492):
+- [spar/h2.goose:469](../../spar/h2.goose#L469) (`h2_validate_headers_body_state`):
   RFC 9113 Section 8.1 and RFC 9112 Section 6.3 rule 1 forbid a response body
-  for HEAD; keep Content-Length metadata but expect zero body bytes.
+  for HEAD/304/1xx; keep Content-Length metadata but expect zero bytes.
 
 ## h2-header-name-cap
 
@@ -2932,7 +2932,7 @@ not edit manually.
 
 ## transactional-out
 
-- [wire/h1.goose:355](../../wire/h1.goose#L355) (`encode_h1_response`):
+- [wire/h1.goose:383](../../wire/h1.goose#L383) (`encode_h1_response`):
   Uses try_append and defers out.resize(start_len) on !committed; removing
   silently truncates HTTP/1.1 responses or corrupts pre-existing bytes in out.
 - [wire/hpack.goose:64](../../wire/hpack.goose#L64):

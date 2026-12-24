@@ -36,7 +36,7 @@ Do not edit manually.
   Slices inside `HttpEvent` (`head`, `chunk`, `trailers`) borrow `input.data` or
   codec-internal `quill.entries`/`scratch` and expire on the next `step()` call
   on that codec; consume or transcode immediately.
-- [spar/h1.goose:68](../../spar/h1.goose#L68) (`H1Conn`):
+- [spar/h1.goose:68](../../spar/h1.goose#L68) (`H1SendMode`):
   Delivered QuillView slices borrow caller input.data and s.quill.entries; both
   expire on the next h1_step() call on the same H1Conn.
 - [spar/h2.goose:133](../../spar/h2.goose#L133) (`H2Conn`):
@@ -64,13 +64,13 @@ Do not edit manually.
 
 ## RFC 7541 Section 4.4 / 6.2.1
 
-- [spar/hpack.goose:945](../../spar/hpack.goose#L945):
+- [spar/hpack.goose:954](../../spar/hpack.goose#L954):
   Insert right after emitting 01xxxxxx so later fields in the same block resolve
   shifted or evicted dynamic table indices identically.
 
 ## RFC 9113 Section 6.9.1
 
-- [spar/h2.goose:665](../../spar/h2.goose#L665):
+- [spar/h2.goose:687](../../spar/h2.goose#L687):
   Flow control counts full DATA payload incl. padding.
 
 ## async-conn-close-gate
@@ -239,7 +239,7 @@ Do not edit manually.
 
 ## h1-head-meta-sync
 
-- [wire/h1.goose:494](../../wire/h1.goose#L494) (`decode_h1_response_head`):
+- [wire/h1.goose:522](../../wire/h1.goose#L522) (`decode_h1_response_head`):
   Resets out_status/out_headers on failure and populates
   status_code/http_major/http_minor on all success exits; removing leaves stale
   metadata on HeaderMap.

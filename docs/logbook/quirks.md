@@ -5,7 +5,7 @@ not edit manually.
 
 ## HPACK Static Table
 
-- [spar/hpack.goose:692](../../spar/hpack.goose#L692):
+- [spar/hpack.goose:701](../../spar/hpack.goose#L701):
   Indices 1..61 stay zero-copy in QuillView via QUILL_SRC_STATIC_BOTH; dynamic
   entries copy into scratch so later 01xxxxxx evictions cannot invalidate
   emitted slices.
@@ -15,18 +15,18 @@ not edit manually.
 
 ## Quill Scratch
 
-- [spar/h1.goose:70](../../spar/h1.goose#L70) (`H1Conn`):
+- [spar/h1.goose:70](../../spar/h1.goose#L70) (`H1SendMode`):
   quill_reset() requires u8[..16384]&, so H1Conn clears s.quill fields directly
   instead of embedding an unused 16 KiB scratch buffer.
 
 ## Quill Wire Pseudo
 
-- [spar/h1.goose:273](../../spar/h1.goose#L273) (`parse_h1_request_line`):
+- [spar/h1.goose:282](../../spar/h1.goose#L282) (`parse_h1_request_line`):
   QUILL_SRC_STATIC_NAME reads val from scratch, not wire, so H1 pushes `:method`
   and `:path`/`:authority` with QUILL_SRC_WIRE and name_len = 0 (quill_find_id
   works; quill_name returns ""). Uses is_h2=true solely for those two start-line
   slots.
-- [spar/proxy.goose:142](../../spar/proxy.goose#L142) (`proxy_check_fwd_headers`):
+- [spar/proxy.goose:189](../../spar/proxy.goose#L189) (`proxy_check_fwd_headers`):
   spar/h1.goose stores start-line :method/:path/:authority slots with name_len =
   0, so header presence checks use quill_find_id, never quill_name.
 

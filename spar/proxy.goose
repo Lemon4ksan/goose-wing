@@ -138,6 +138,53 @@ inline fn proxy_activate_stream(p: ProxyBridge&, sid: u32, end_s: bool) {
     p.resp_end_seen = false;
 }
 
+inline fn proxy_check_req_pseudo_syntax(view: const QuillView&) -> ProtoError {
+    let m_idx = quill_find_id(view, KnownId.Method);
+    guard m_idx >= 0 && m_idx < view.entries.len else { return ProtoError.InvalidHeader; }
+    guard is_valid_h2_method(quill_val(view, view.entries[m_idx])) else {
+        return ProtoError.ProtocolError;
+    }
+    let s_idx = quill_find_id(view, KnownId.Scheme);
+    if s_idx >= 0 && s_idx < view.entries.len {
+        guard is_valid_h2_scheme(quill_val(view, view.entries[s_idx])) else {
+            return ProtoError.ProtocolError;
+        }
+    }
+    let p_idx = quill_find_id(view, KnownId.Path);
+    if p_idx >= 0 && p_idx < view.entries.len {
+        guard is_valid_h2_path(quill_val(view, view.entries[p_idx])) else {
+            return ProtoError.ProtocolError;
+        }
+    }
+    let has_target = p_idx >= 0 || quill_find_id(view, KnownId.Authority) >= 0;
+    return if has_target { ProtoError.None } else { ProtoError.InvalidHeader };
+}
+
+// Defense(Authority/Host Confusion): RFC 9113 Section 8.3.1 requires valid authority
+//   syntax on :authority and Host, and ASCII case-insensitive equality when both exist.
+inline fn proxy_check_req_authority(view: const QuillView&) -> ProtoError {
+    let a_idx = quill_find_id(view, KnownId.Authority);
+    let h_idx = quill_find_id(view, KnownId.Host);
+    let has_a = a_idx >= 0 && a_idx < view.entries.len;
+    let has_h = h_idx >= 0 && h_idx < view.entries.len;
+    if has_a {
+        let a_val = quill_val(view, view.entries[a_idx]);
+        guard is_valid_authority(a_val) else { return ProtoError.ProtocolError; }
+        if has_h {
+            let h_val = quill_val(view, view.entries[h_idx]);
+            guard is_valid_authority(h_val) && core::eq_ascii_fold(a_val, h_val) else {
+                return ProtoError.ProtocolError;
+            }
+        }
+        return ProtoError.None;
+    }
+    if has_h {
+        let h_val = quill_val(view, view.entries[h_idx]);
+        guard is_valid_authority(h_val) else { return ProtoError.ProtocolError; }
+    }
+    return ProtoError.None;
+}
+
 // Defense(CL+TE Smuggling): re-checks forwarded QuillView headers before transcoding.
 // Quirk(Quill Wire Pseudo): spar/h1.goose stores start-line :method/:path/:authority
 //   slots with name_len = 0, so header presence checks use quill_find_id, never quill_name.
@@ -150,29 +197,9 @@ inline fn proxy_check_fwd_headers(view: const QuillView&, is_req: bool) -> Proto
            quill_find_id(view, KnownId.TransferEncoding) >= 0 {
             return ProtoError.ProtocolError;
         }
-        guard quill_find_id(view, KnownId.Method) >= 0 else {
-            return ProtoError.InvalidHeader;
-        }
-        let a_idx = quill_find_id(view, KnownId.Authority);
-        let h_idx = quill_find_id(view, KnownId.Host);
-        let has_target = quill_find_id(view, KnownId.Path) >= 0 || a_idx >= 0;
-        guard has_target else { return ProtoError.InvalidHeader; }
-        // Defense(Authority/Host Confusion): RFC 9113 Section 8.3.1 requires valid authority
-        //   syntax on :authority and Host, and ASCII case-insensitive equality when both exist.
-        if a_idx >= 0 && a_idx < view.entries.len {
-            let a_val = quill_val(view, view.entries[a_idx]);
-            guard is_valid_authority(a_val) else { return ProtoError.ProtocolError; }
-        }
-        if h_idx >= 0 && h_idx < view.entries.len {
-            let h_val = quill_val(view, view.entries[h_idx]);
-            guard is_valid_authority(h_val) else { return ProtoError.ProtocolError; }
-        }
-        if a_idx >= 0 && a_idx < view.entries.len && h_idx >= 0 && h_idx < view.entries.len {
-            let a_val = quill_val(view, view.entries[a_idx]);
-            let h_val = quill_val(view, view.entries[h_idx]);
-            guard core::eq_ascii_fold(a_val, h_val) else { return ProtoError.ProtocolError; }
-        }
-        return ProtoError.None;
+        let serr = proxy_check_req_pseudo_syntax(view);
+        guard serr == ProtoError.None else { return serr; }
+        return proxy_check_req_authority(view);
     }
     let st = view.status_code;
     guard (st >= 100 && st <= 599 && st != 101) ||
