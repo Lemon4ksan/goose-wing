@@ -118,7 +118,7 @@ struct Response {
 //   returns: true, out = "\x07example\x03com\x00"
 fn encode_name<B>(domain: const u8[:], out: B&) -> bool {
     let clean = dns_internal::strip_trailing_dot(domain);
-    guard core::validate_idna_domain_bounds(clean) else { return false; }
+    guard dns_internal::is_valid_wire_domain(clean) else { return false; }
     return dns_internal::encode_clean_name(clean, out);
 }
 
@@ -163,7 +163,7 @@ fn append_opt_record<B>(opt: Edns0Options, out: B&) -> bool {
 // Leaves `out` unchanged on failure.
 fn build_query<B>(domain: const u8[:], qtype: u16, tx_id: u16, out: B&) -> bool {
     let clean = dns_internal::strip_trailing_dot(domain);
-    guard core::validate_idna_domain_bounds(clean) else { return false; }
+    guard dns_internal::is_valid_wire_domain(clean) else { return false; }
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
@@ -183,7 +183,7 @@ fn build_query_edns<B>(
     out:    B&,
 ) -> bool {
     let clean = dns_internal::strip_trailing_dot(domain);
-    guard core::validate_idna_domain_bounds(clean) else { return false; }
+    guard dns_internal::is_valid_wire_domain(clean) else { return false; }
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };

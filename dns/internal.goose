@@ -410,7 +410,7 @@ checkfree fn parse_https_svc_params_status(rec: dns::HttpsRecord&, rdata: const 
 // ---- DNS Wire Helpers (RFC 1035 & RFC 2181) -----------------------------
 
 checkfree inline fn strip_trailing_dot(domain: const u8[:]) -> const u8[:] {
-    if domain.len > 1 && domain[domain.len - 1] == '.' {
+    if domain.len > 0 && domain[domain.len - 1] == '.' {
         return domain[..^1];
     }
     return domain;
@@ -421,6 +421,21 @@ checkfree inline fn is_valid_wire_label(label: const u8[:]) -> bool {
         if b <= 0x20 || b >= 0x7F || b == '.' {
             return false;
         }
+    }
+    return true;
+}
+
+// RFC 1035 §3.1: DNS wire names accept the empty root name and service labels with '_' or '--'.
+fn is_valid_wire_domain(domain: const u8[:]) -> bool {
+    guard domain.len >= 0 && domain.len <= 253 else { return false; }
+    if domain.len == 0 { return true; }
+    var rem = domain;
+    while rem.len > 0 {
+        let head, tail, has_dot = rem.split_once_byte('.');
+        let label = if has_dot { head } else { rem };
+        guard label.len > 0 && label.len <= 63 && is_valid_wire_label(label) else { return false; }
+        if !has_dot { break; }
+        rem = tail;
     }
     return true;
 }
@@ -1048,7 +1063,7 @@ checkfree inline fn advance_cname_chain(
     guard decode_cname_rdata_target(raw, rdata_off, rdlength, rem_jumps, next_target) else {
         return false;
     }
-    guard next_target.len > 0 && !is_dns_name_in_list(next_target[..], seen_owners[..]) else {
+    guard !is_dns_name_in_list(next_target[..], seen_owners[..]) else {
         return false;
     }
     guard cname_owners.try_push(copy(owner)) && seen_owners.try_push(copy(next_target)) else {
@@ -1145,7 +1160,7 @@ checkfree fn parse_answers(
 ) -> bool {
     var expected_owner: u8[..255] = [];
     if resp.answer_count > 0 {
-        guard resp.question_count == 1 && expected_qname.len > 0 else { return false; }
+        guard resp.question_count == 1 else { return false; }
         guard copy_dns_name_out(expected_owner, expected_qname) else { return false; }
     } else {
         return true;

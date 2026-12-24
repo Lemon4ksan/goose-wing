@@ -116,10 +116,33 @@ fn test_full_dns_https_response() {
     print("DNS_HTTPS_RESPONSE: OK");
 }
 
+fn test_dns_wire_names() {
+    var name_out: u8[..256] = [];
+    assert(dns::encode_name(".", name_out));
+    assert(name_out.len == 1 && name_out[0] == 0);
+
+    var query_out: u8[..256] = [];
+    assert(dns::build_query(".", dns::DNS_QTYPE_NS, 1, query_out));
+    assert(query_out.len == 17 && query_out[12] == 0);
+
+    assert(dns::encode_name("_sip._tcp.example.com", name_out));
+    assert(dns::encode_name("ab--cd.example.com", name_out));
+    assert(dns::build_query("_sip._tcp.example.com", dns::DNS_QTYPE_SRV, 1, query_out));
+
+    var root_resp: u8[>..] = [];
+    assert(wire_kit::parse_hex(
+        "0001818000010001000000000000020001C00C000200010000003C0004026E7300", root_resp,
+    ));
+    let parsed, ok = dns::parse_response(root_resp[..]);
+    assert(ok && parsed.qname.len == 0 && parsed.ns_records.len == 1);
+    print("DNS_WIRE_NAMES: OK");
+}
+
 fn run_01_verify_dns_https_svcb() {
     test_valid_svc_params();
     test_invalid_svc_params();
     test_full_dns_https_response();
+    test_dns_wire_names();
     print("DNS_HTTPS_SVCB: ALL INVARIANTS PASS");
 }
 

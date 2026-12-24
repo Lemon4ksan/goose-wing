@@ -138,13 +138,13 @@ Do not edit manually.
 
 ## csrf-exempt-boundary
 
-- [security/fetch_policy_internal.goose:189](../../security/fetch_policy_internal.goose#L189) (`is_path_exempt`):
+- [security/fetch_policy_internal.goose:245](../../security/fetch_policy_internal.goose#L245) (`is_path_exempt`):
   Matches exempt path prefixes only at '/' segment boundaries so subpaths match
   while sibling prefixes like /api-evil do not.
 
 ## csrf-trusted-first
 
-- [security/fetch_policy_internal.goose:263](../../security/fetch_policy_internal.goose#L263) (`evaluate_crosssite_fetch`):
+- [security/fetch_policy_internal.goose:319](../../security/fetch_policy_internal.goose#L319) (`evaluate_crosssite_fetch`):
   Checks trusted_origins before method and destination checks so allowed
   cross-site requests from trusted origins are not rejected.
 

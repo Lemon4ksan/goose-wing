@@ -6594,7 +6594,7 @@ security/csrf.goose 443 serverwing_server::ensure_isolation_vary_header 36.00 0 
 security/csrf.goose 468 serverwing_server::apply_isolation_headers 9.00 0 0.00
 security/fetch_policy_internal.goose 18 securitywing_security::is_valid_sf_param_key 36.00 0 0.00
 security/fetch_policy_internal.goose 30 securitywing_security::is_valid_sf_quoted_val 199.00 0 0.00
-security/fetch_policy_internal.goose 51 securitywing_security::is_valid_sf_param_val 25.00 0 0.00
+security/fetch_policy_internal.goose 101 securitywing_security::is_valid_sf_param_val 36.00 0 0.00
 security/fetch_policy_internal.goose 62 securitywing_security::is_valid_sf_param_tail 64.00 0 0.00
 security/fetch_policy_internal.goose 82 securitywing_security::strip_sf_parameters 16.00 0 0.00
 security/fetch_policy_internal.goose 93 securitywing_security::wire_token 1.00 0 0.00

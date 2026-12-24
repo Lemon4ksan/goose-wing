@@ -710,7 +710,7 @@ not edit manually.
 
 ## dns-ttl-msb-clamp
 
-- [dns/internal.goose:1074](../../dns/internal.goose#L1074) (`process_answer_rr`):
+- [dns/internal.goose:1089](../../dns/internal.goose#L1089) (`process_answer_rr`):
   Clamps TTLs with bit 31 set to 0 before caching; keeping the raw u32 turns
   invalid negative TTLs into ~68-year cache lifetimes.
 
@@ -2621,7 +2621,7 @@ not edit manually.
 
 ## sf-param-fail-closed
 
-- [security/fetch_policy_internal.goose:80](../../security/fetch_policy_internal.goose#L80) (`strip_sf_parameters`):
+- [security/fetch_policy_internal.goose:136](../../security/fetch_policy_internal.goose#L136) (`strip_sf_parameters`):
   Returns non-token sentinel ';' on unquoted commas, leading ';', or malformed
   SF parameters so callers fail closed to Unknown.
 
