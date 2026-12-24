@@ -239,7 +239,7 @@ Do not edit manually.
 
 ## h1-head-meta-sync
 
-- [wire/h1.goose:469](../../wire/h1.goose#L469) (`decode_h1_response_head`):
+- [wire/h1.goose:494](../../wire/h1.goose#L494) (`decode_h1_response_head`):
   Resets out_status/out_headers on failure and populates
   status_code/http_major/http_minor on all success exits; removing leaves stale
   metadata on HeaderMap.

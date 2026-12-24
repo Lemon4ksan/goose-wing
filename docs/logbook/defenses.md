@@ -1085,14 +1085,14 @@ not edit manually.
 
 ## h1-cl-te-smuggle
 
-- [wire/h1.goose:76](../../wire/h1.goose#L76) (`record_h1_framing_header`):
+- [wire/h1.goose:99](../../wire/h1.goose#L99) (`record_h1_framing_header`):
   Rejects duplicate Content-Length, duplicate/invalid Transfer-Encoding, and
   Content-Length+Transfer-Encoding co-presence on encode; removing enables
   request/response smuggling or chunk-framed desync (RFC 9112 §6.1, §6.2).
 
 ## h1-encode-atomic
 
-- [wire/h1.goose:206](../../wire/h1.goose#L206) (`encode_h1_request_slices`):
+- [wire/h1.goose:231](../../wire/h1.goose#L231) (`encode_h1_request_slices`):
   Uses try_append and rolls back out.resize(start_len) on overflow or validation
   failure; removing emits truncated HTTP/1.1 requests without terminating
   CRLFCRLF.
@@ -1216,8 +1216,8 @@ not edit manually.
 ## h2-bodyless-data
 
 - [http2/connection.goose:582](../../http2/connection.goose#L582) (`validate_data_stream_state`):
-  Rejects DATA frames on 204/205/304/1xx responses instead of accepting content
-  for bodyless statuses (RFC 9113 §8.1.1, RFC 9110 §15.3.6).
+  Rejects non-empty DATA frames on 205 and any DATA on 204/304/1xx responses
+  (RFC 9113 §8.1.1, RFC 9110 §15.3.6); empty 205 completion DATA stays valid.
 - [proxy/h2_upstream.goose:1808](../../proxy/h2_upstream.goose#L1808) (`validate_up_data_stream_state`):
   Rejects upstream DATA frames on 204/205/304/1xx responses before queuing body
   events so the proxy cannot forward content for bodyless statuses.
@@ -1473,6 +1473,12 @@ not edit manually.
 - [http3/connection_internal.goose:835](../../http3/connection_internal.goose#L835) (`resolve_peer_uni_header`):
   Buffers an incomplete unidirectional stream type or push ID varint across QUIC
   chunks per RFC 9114 §6.2 and §6.2.2; removing rejects valid split headers.
+
+## h3-wt-bidi-preamble
+
+- [http3/stream_internal.goose:762](../../http3/stream_internal.goose#L762) (`handle_webtransport_bidi_stream_data`):
+  Decodes the WebTransport bidi preamble (0x41 || session_id) incrementally and
+  delivers remaining bytes as application data (RFC 9297 / WebTransport).
 
 ## h3-wt-server-bidi
 
@@ -2283,7 +2289,7 @@ not edit manually.
 
 ## quic-frame-packet-matrix
 
-- [quic/connection.goose:287](../../quic/connection.goose#L287) (`is_frame_allowed_in_packet`):
+- [quic/connection.goose:297](../../quic/connection.goose#L297) (`is_frame_allowed_in_packet`):
   Validates a frame type against RFC 9000 §12.5 Table 3 before dispatch;
   removing accepts frames in packet types that must reject them. RFC 9000
   Section 12.5 (Table 3): Validates whether a frame type is permitted in a
@@ -2926,7 +2932,7 @@ not edit manually.
 
 ## transactional-out
 
-- [wire/h1.goose:330](../../wire/h1.goose#L330) (`encode_h1_response`):
+- [wire/h1.goose:355](../../wire/h1.goose#L355) (`encode_h1_response`):
   Uses try_append and defers out.resize(start_len) on !committed; removing
   silently truncates HTTP/1.1 responses or corrupts pre-existing bytes in out.
 - [wire/hpack.goose:64](../../wire/hpack.goose#L64):

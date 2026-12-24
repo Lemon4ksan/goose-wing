@@ -70,7 +70,30 @@ struct H1HeaderScanFlags {
     has_host:   bool = false,
     has_server: bool = false,
     has_cl:     bool = false,
+    has_te:     bool = false,
     cl_val:     i64  = -1,
+}
+
+inline fn h1_request_framing_valid(
+    eff_ver: const u8[:],
+    body:    const u8[:],
+    flags:   const H1HeaderScanFlags&,
+) -> bool {
+    // RFC 9112 §6.1: No Transfer-Encoding on HTTP/1.0, and TE needs explicit chunk framing.
+    guard !(eff_ver == "HTTP/1.0" && flags.has_te) else { return false; }
+    guard !(flags.has_te && body.len > 0) else { return false; }
+    guard !(flags.has_cl && body.len > 0 && flags.cl_val != body.len) else { return false; }
+    return true;
+}
+
+inline fn h1_response_framing_valid(
+    emits_body: bool,
+    body:       const u8[:],
+    flags:      const H1HeaderScanFlags&,
+) -> bool {
+    guard !(emits_body && flags.has_te && body.len > 0) else { return false; }
+    guard !(emits_body && flags.has_cl && flags.cl_val != body.len) else { return false; }
+    return true;
 }
 
 // Defense(h1-cl-te-smuggle): Rejects duplicate Content-Length, duplicate/invalid
@@ -78,12 +101,14 @@ struct H1HeaderScanFlags {
 // enables request/response smuggling or chunk-framed desync (RFC 9112 §6.1, §6.2).
 fn record_h1_framing_header(name: const u8[:], val: const u8[:], flags: H1HeaderScanFlags&) -> bool {
     if name.eq_ascii_fold("transfer-encoding") {
-        // High-level encoders write raw body bytes; caller-supplied TE needs separate chunk framing.
-        return false;
+        guard !flags.has_cl && !flags.has_te &&
+            http::validate_transfer_encoding_value(val) else { return false; }
+        flags.has_te = true;
+        return true;
     }
     if name.eq_ascii_fold("content-length") {
         // RFC 9112 Section 6.2: Content-Length - reject duplicate Content-Length or Transfer-Encoding co-presence.
-        guard !flags.has_cl else { return false; }
+        guard !flags.has_te && !flags.has_cl else { return false; }
         let trimmed_cl = val.trim_lws();
         let parsed_cl, ok_cl = trimmed_cl.parse_i64_dec();
         let _, ok_u = trimmed_cl.parse_u64_dec();
@@ -180,7 +205,7 @@ fn finish_h1_request_framing_and_body<B>(
 ) -> bool {
     // RFC 9112 Section 3.2: Request Target - an HTTP/1.1 client MUST send a Host header field in all requests.
     guard eff_ver != "HTTP/1.1" || flags.has_host || host.len > 0 else { return false; }
-    guard !(flags.has_cl && body.len > 0 && flags.cl_val != body.len) else { return false; }
+    guard h1_request_framing_valid(eff_ver, body, flags) else { return false; }
 
     if !flags.has_host && host.len > 0 {
         guard out.try_append("Host: ") &&
@@ -190,7 +215,7 @@ fn finish_h1_request_framing_and_body<B>(
         }
     }
 
-    if !flags.has_cl && body.len > 0 {
+    if !flags.has_cl && !flags.has_te && body.len > 0 {
         var cl_str: u8[..32] = [];
         body.len.format_i64_dec(cl_str);
         guard out.try_append("Content-Length: ") &&
@@ -362,7 +387,7 @@ fn encode_h1_response<B>(
     let is_empty_status = rfc::is_empty_body_status(status_code as i32);
     var flags = H1HeaderScanFlags { .. };
     guard append_h1_response_headers(headers, status_code, flags, out) else { return false; }
-    guard !(!is_head_request && !is_empty_status && flags.has_cl && flags.cl_val != body.len) else {
+    guard h1_response_framing_valid(!is_head_request && !is_empty_status, body, flags) else {
         return false;
     }
 
@@ -374,7 +399,7 @@ fn encode_h1_response<B>(
         }
     }
 
-    if !is_empty_status && !flags.has_cl {
+    if !is_empty_status && !flags.has_cl && !flags.has_te {
         var cl_str: u8[..32] = [];
         body.len.format_i64_dec(cl_str);
         guard out.try_append("Content-Length: ") &&

@@ -579,9 +579,9 @@ fn compute_stream_send_quota(s: const Connection&, stream_id: u32) -> i64 {
     return min(s.conn_send_window, st_win);
 }
 
-// Defense(h2-bodyless-data): Rejects DATA frames on 204/205/304/1xx responses instead of
-// accepting content for bodyless statuses (RFC 9113 §8.1.1, RFC 9110 §15.3.6).
-inline fn validate_data_stream_state(st: const Stream&) -> u32 {
+// Defense(h2-bodyless-data): Rejects non-empty DATA frames on 205 and any DATA on 204/304/1xx
+// responses (RFC 9113 §8.1.1, RFC 9110 §15.3.6); empty 205 completion DATA stays valid.
+inline fn validate_data_stream_state(st: const Stream&, data_len: i32) -> u32 {
     if st.state == StreamState.Idle || st.state == StreamState.ReservedRemote {
         return rfc::H2_ERR_PROTOCOL_ERROR;
     }
@@ -590,9 +590,11 @@ inline fn validate_data_stream_state(st: const Stream&) -> u32 {
        st.trailers_received {
         return rfc::H2_ERR_STREAM_CLOSED;
     }
-    // RFC 9113 §8.1.1 & RFC 9110 §15.3.6: Status 204, 205, 304, or 1xx MUST NOT contain message body / DATA frames
     let sc = st.status_code;
-    if sc == 204 || sc == 205 || sc == 304 || (sc >= 100 && sc < 200) {
+    if sc == 204 || sc == 304 || (sc >= 100 && sc < 200) {
+        return rfc::H2_ERR_PROTOCOL_ERROR;
+    }
+    if sc == 205 && data_len > 0 {
         return rfc::H2_ERR_PROTOCOL_ERROR;
     }
     return rfc::H2_ERR_NO_ERROR;
@@ -620,7 +622,7 @@ fn on_data_frame_received(s: Connection&, hdr: const FrameHeader&, payload_len: 
     }
 
     let st .= s.streams[s_idx];
-    let st_err = validate_data_stream_state(st);
+    let st_err = validate_data_stream_state(st, hdr.length as i32);
     guard st_err == rfc::H2_ERR_NO_ERROR else { return st_err; }
 
     st.recv_window -= total_consumed;

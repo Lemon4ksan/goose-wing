@@ -140,6 +140,8 @@ struct QuicConnection {
     dplpmtud:                      Dplpmtud              = Dplpmtud { .. },
     local_max_datagram_frame_size: u64                   = 0,
     peer_max_datagram_frame_size:  u64                   = 0,
+    pending_path_response:         u8[8]                 = [0; 8],
+    has_pending_path_response:     bool                  = false,
     mp:                            QuicMultipathState    = QuicMultipathState { .. },
 }
 

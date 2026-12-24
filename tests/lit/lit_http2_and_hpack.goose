@@ -2148,9 +2148,10 @@ fn test_rfc9218_and_client_h2_edge_cases() {
     let bad_push_setting = http2::H2Setting { id: rfc::H2_SETTING_ENABLE_PUSH, value: 1 };
     assert(!http2::is_supported_edge_send_setting(bad_push_setting));
 
-    // 7. RFC 9110 §15.3.6: DATA on a 205 response is a protocol error.
+    // 7. RFC 9110 §15.3.6: non-empty DATA on a 205 response is a protocol error; empty completion is valid.
     let st_205 = http2::Stream { state: http2::StreamState.Open, status_code: 205, .. };
-    assert(http2::validate_data_stream_state(st_205) == rfc::H2_ERR_PROTOCOL_ERROR);
+    assert(http2::validate_data_stream_state(st_205, 0) == rfc::H2_ERR_NO_ERROR);
+    assert(http2::validate_data_stream_state(st_205, 1) == rfc::H2_ERR_PROTOCOL_ERROR);
 
     // 8. RFC 7541 §5.2: Valid Huffman strings over 32 KiB of wire input still decode.
     var repeated:  u8[52800]   = ['a'; 52800];

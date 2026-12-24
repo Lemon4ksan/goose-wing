@@ -181,11 +181,13 @@ fn test_h2_hpack_adversarial_bounds() {
     let bad_pad_huff: const u8[1] = [0x00];
     assert(!rfc::huff_decode_bytes(bad_pad_huff[..], huff_out));
 
-    // RAM cap: > 32768-byte Huffman input would expand beyond 64 KiB cap; must fail closed
-    var huge_huff: u8[>..] = [];
-    for _ in 33000 {
-        huge_huff.push(0x00);
+    // RAM cap: valid Huffman input that expands beyond the 64 KiB output cap must fail closed.
+    var huge_plain: u8[>..] = [];
+    for _ in 66000 {
+        huge_plain.push('a');
     }
+    var huge_huff: u8[..65536] = [];
+    assert(rfc::huff_encode_bytes(huge_plain[..], huge_huff));
     huff_out.clear();
     assert(!rfc::huff_decode_bytes(huge_huff[..], huff_out) && huff_out.len == 0);
 

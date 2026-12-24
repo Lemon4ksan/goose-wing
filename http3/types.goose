@@ -140,6 +140,7 @@ struct StreamEntry {
     is_webtransport:      bool                = false,
     connect_tunnel_open:  bool                = false,
     wt_session_id:        u64                 = 0,
+    wt_preamble_ready:    bool                = false,
     push_id:              u64                 = 0,
     has_push_id:          bool                = false,
     error_code:           u64                 = rfc::H3_ERR_NO_ERROR,

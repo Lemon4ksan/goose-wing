@@ -1824,7 +1824,8 @@ fn validate_up_data_stream_state(
         return fail_up_conn(slot, rfc::H2_ERR_PROTOCOL_ERROR);
     }
     let sc = st.status_code;
-    guard sc != 204 && sc != 205 && sc != 304 && !(sc >= 100 && sc < 200) else {
+    guard sc != 204 && sc != 304 && !(sc >= 100 && sc < 200) &&
+        !(sc == 205 && data_len > 0) else {
         return fail_up_conn(slot, rfc::H2_ERR_PROTOCOL_ERROR);
     }
     slot.empty_data_streak = if data_len == 0 && !end_stream {

@@ -725,6 +725,9 @@ fn handle_stream_data(
     if st.reset_pending || st.state == StreamState.Closed {
         return rfc::H3_ERR_NO_ERROR;
     }
+    if is_server_wt_bidi {
+        return h3_internal::handle_server_wt_bidi_stream(conn, s_idx, data, fin);
+    }
 
     let f_err = h3_internal::handle_bidi_stream_frames(conn, s_idx, data, fin);
     guard f_err == rfc::H3_ERR_NO_ERROR else { return f_err; }

@@ -930,6 +930,14 @@ inline fn handle_conn_close_frame(conn: quic::QuicConnection&, frame: const quic
     return quic::ProcessResult { handled: true, needs_ack: false };
 }
 
+fn store_pending_path_challenge(conn: quic::QuicConnection&, payload: const u8[:]) {
+    guard payload.len == 8 else { return; }
+    for i in 8 {
+        conn.pending_path_response[i] = payload[i];
+    }
+    conn.has_pending_path_response = true;
+}
+
 fn dispatch_session_frame(
     conn:     quic::QuicConnection&,
     frame:    const quic::QuicFrame&,
@@ -940,7 +948,10 @@ fn dispatch_session_frame(
         ConnectionCloseApp => { return handle_conn_close_frame(conn, frame); },
         HandshakeDone => { return handle_handshake_done_frame(conn); },
         NewToken => { return handle_new_token_frame(conn, frame); },
-        PathChallenge => { return quic::ProcessResult { handled: true, needs_ack: true }; },
+        PathChallenge => {
+            store_pending_path_challenge(conn, frame.payload);
+            return quic::ProcessResult { handled: true, needs_ack: true };
+        },
         PathResponse => {
             if quic::on_path_response(conn.migration, frame.payload) {
                 quic::complete(conn.migration);

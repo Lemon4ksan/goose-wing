@@ -478,7 +478,7 @@ fn append_upstream_authority_host(host: const u8[:], out: u8[..160]&) -> bool, b
     let is_bare_ipv6 = !is_bracketed && has_colon && after_colon.contains_byte(':');
     let has_port = if is_bracketed { core::find(host, "]:") >= 0 } else { has_colon && !is_bare_ipv6 };
     if is_bare_ipv6 {
-        guard out.try_append("[") && out.try_append(host) && out.try_push(']') else {
+        guard out.try_set("[") && out.try_append(host) && out.try_push(']') else {
             return false, false;
         }
     } else {

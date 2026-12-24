@@ -3229,7 +3229,7 @@ http2/connection.goose 494 rfcwing_rfc::apply_goaway 9.00 0 0.00
 http2/connection.goose 510 rfcwing_rfc::is_conn_error_on_window_update 16.00 0 0.00
 http2/connection.goose 523 rfcwing_rfc::apply_window_update 285.00 0 0.00
 http2/connection.goose 568 rfcwing_rfc::compute_stream_send_quota 16.00 0 0.00
-http2/connection.goose 582 rfcwing_rfc::validate_data_stream_state 49.00 0 0.00
+http2/connection.goose 584 rfcwing_rfc::validate_data_stream_state 81.00 0 0.00
 http2/connection.goose 600 rfcwing_rfc::on_data_frame_received 285.00 0 0.00
 http2/connection.goose 649 rfcwing_rfc::ack_control_frame_flushed 31.00 0 0.00
 http2/connection.goose 658 rfcwing_rfc::sync_stream_urgency_node 49.00 0 0.00
@@ -3512,7 +3512,7 @@ http3/connection.goose 558 rfcwing_rfc::get_or_create_bidi_stream 255.00 0 0.00
 http3/connection.goose 605 rfcwing_rfc::finalize_h3_header_validation 169.00 0 0.00
 http3/connection.goose 643 rfcwing_rfc::validate_h3_headers 16.00 0 0.00
 http3/connection.goose 662 rfcwing_rfc::handle_bidi_stream_fin 36.00 0 0.00
-http3/connection.goose 680 rfcwing_rfc::handle_stream_data 169.00 0 0.00
+http3/connection.goose 690 rfcwing_rfc::handle_stream_data 196.00 0 0.00
 http3/connection.goose 730 rfcwing_rfc::get_status_code 4.00 0 0.00
 http3/connection.goose 738 rfcwing_rfc::get_response_body 4.00 0 0.00
 http3/connection.goose 746 rfcwing_rfc::drain_response_body 4.00 0 0.00

@@ -936,11 +936,10 @@ fn test_phase2a_pki_ocsp_dn_and_pss_sig(t: lit::T&) {
             "x509_verify_cert_signature rejects RSASSA-PSS when pss_hash_id is PSS_HASH_NONE",
         );
 
-        // 3. IPv6 URI NC keeps zone stripping for CVE-2024-45341 excluded-subtree defense while SAN URI rejects zones.
-        sub.assert_true(
-            tls_internal::x509_match_ipv6_uri_constraint_3state("[2001:db8::1%eth0]:443", "2001:db8::1") ==
-                tls_internal::NcMatchResult.Match,
-            "IPv6 URI NC strips zone ID to prevent excluded-subtree bypass",
+        // 3. RFC 5280 §4.2.1.10: URI NC rejects IP-literal authorities while SAN URI rejects zones.
+        sub.assert_false(
+            tls::match_uri_name_constraint("https://[2001:db8::1%eth0]:443/", "2001:db8::1"),
+            "URI NC rejects IPv6 literal authority",
         );
         sub.assert_false(
             tls::match_uri_san("https://[2001:db8::1%eth0]/", "https://[2001:db8::1]/"),
