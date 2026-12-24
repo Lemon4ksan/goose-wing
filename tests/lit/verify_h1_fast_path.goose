@@ -96,14 +96,34 @@ fn test_smuggling_and_limits() {
     let _, _, st_v10_te = h1::parse_fast_request(
         "POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", memo,
     );
-    let _, _, st_abs = h1::parse_fast_request(
-        "GET http://ex.test/api/v1/users/7?x=1 HTTP/1.1\r\nHost: ex.test\r\n\r\n", memo,
+    let req_abs, _, st_abs = h1::parse_fast_request(
+        "GET http://ex.test:8080/api/v1/users/7?x=1 HTTP/1.1\r\nHost: evil.test\r\n\r\n", memo,
+    );
+    let _, _, st_conn_te = h1::parse_fast_request(
+        "CONNECT ex.test:443 HTTP/1.1\r\nHost: ex.test:443\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        memo,
+    );
+    let _, _, st_conn_cl = h1::parse_fast_request(
+        "CONNECT ex.test:443 HTTP/1.1\r\nHost: ex.test:443\r\nContent-Length: 1\r\n\r\nx",
+        memo,
+    );
+    let req_view_abs, _, st_view_abs = h1::parse_request_view(
+        "GET http://ex.test:8080/a?x=1 HTTP/1.1\r\nHost: evil.test\r\n\r\n",
+    );
+    let _, _, st_view_conn_te = h1::parse_request_view(
+        "CONNECT ex.test:443 HTTP/1.1\r\nHost: ex.test:443\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
     );
     let _, _, st_ctl = h1::parse_fast_request(
         "GET / HTTP/1.1\r\nHost: a\r\nX-C: ab\x07cd\r\n\r\n", memo,
     );
 
-    let ok = st_lf1 == h1::ParseStatus.BadRequest &&
+    let ok = h1::fast_host(req_abs) == "ex.test:8080" &&
+        st_view_abs == h1::ParseStatus.Complete && req_view_abs.host == "ex.test:8080" &&
+        req_view_abs.path == "/a" &&
+        st_view_conn_te == h1::ParseStatus.BadRequest &&
+        st_conn_te == h1::ParseStatus.BadRequest &&
+        st_conn_cl == h1::ParseStatus.BadRequest &&
+        st_lf1 == h1::ParseStatus.BadRequest &&
         st_lf2 == h1::ParseStatus.BadRequest &&
         st_cr1 == h1::ParseStatus.BadRequest &&
         st_tchar == h1::ParseStatus.BadRequest &&

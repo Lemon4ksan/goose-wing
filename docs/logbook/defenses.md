@@ -1085,14 +1085,14 @@ not edit manually.
 
 ## h1-cl-te-smuggle
 
-- [wire/h1.goose:124](../../wire/h1.goose#L124) (`record_h1_framing_header`):
+- [wire/h1.goose:125](../../wire/h1.goose#L125) (`record_h1_framing_header`):
   Rejects duplicate Content-Length, duplicate/invalid Transfer-Encoding, and
   Content-Length+Transfer-Encoding co-presence on encode; removing enables
   request/response smuggling or chunk-framed desync (RFC 9112 §6.1, §6.2).
 
 ## h1-encode-atomic
 
-- [wire/h1.goose:256](../../wire/h1.goose#L256) (`encode_h1_request_slices`):
+- [wire/h1.goose:257](../../wire/h1.goose#L257) (`encode_h1_request_slices`):
   Uses try_append and rolls back out.resize(start_len) on overflow or validation
   failure; removing emits truncated HTTP/1.1 requests without terminating
   CRLFCRLF.
@@ -1121,7 +1121,7 @@ not edit manually.
 
 ## h1-host-chars
 
-- [wire/h1.goose:64](../../wire/h1.goose#L64) (`is_valid_h1_host_value`):
+- [wire/h1.goose:65](../../wire/h1.goose#L65) (`is_valid_h1_host_value`):
   Rejects CTL, SP, DEL, and URI/header delimiters in Host; removing permits
   malformed or injected HTTP/1.1 Host lines on the wire.
 
@@ -2932,7 +2932,7 @@ not edit manually.
 
 ## transactional-out
 
-- [wire/h1.goose:383](../../wire/h1.goose#L383) (`encode_h1_response`):
+- [wire/h1.goose:384](../../wire/h1.goose#L384) (`encode_h1_response`):
   Uses try_append and defers out.resize(start_len) on !committed; removing
   silently truncates HTTP/1.1 responses or corrupts pre-existing bytes in out.
 - [wire/hpack.goose:64](../../wire/hpack.goose#L64):
