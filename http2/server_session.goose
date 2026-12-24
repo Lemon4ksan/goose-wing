@@ -137,6 +137,7 @@ struct H2EdgeSlot {
     refused_cont_stream_id:        u32                         = 0,
     refused_cont_frames_cnt:       u32                         = 0,
     refused_cont_start_ms:         u64                         = 0,
+    refused_reject_code:           u32                         = rfc::H2_ERR_REFUSED_STREAM,
     hdr_stream_id:                 u32                         = 0,
     hdr_end_stream:                bool                        = false,
     hdr_is_trailer:                bool                        = false,
@@ -1282,14 +1283,16 @@ fn finish_refused_hpack_sync(slot: H2EdgeSlot&, stream_id: u32) -> bool {
         slot.conn.max_header_list_size,
         false,
     );
+    let reject_code = slot.refused_reject_code;
     core::secure_zeroize_slice(slot.header_accum[..]);
     slot.header_accum.clear();
     slot.refused_cont_stream_id = 0;
     slot.refused_cont_frames_cnt = 0;
+    slot.refused_reject_code = rfc::H2_ERR_REFUSED_STREAM;
     if dec_err == rfc::H2_ERR_COMPRESSION_ERROR || dec_err == rfc::H2_ERR_ENHANCE_YOUR_CALM {
         return fail_edge_connection(slot, dec_err);
     }
-    return reject_edge_stream(slot, stream_id, rfc::H2_ERR_REFUSED_STREAM);
+    return reject_edge_stream(slot, stream_id, reject_code);
 }
 
 fn step_refused_continuation(
@@ -1327,11 +1330,13 @@ fn step_refused_continuation(
 }
 
 fn start_refused_headers_stream(
-    slot:    H2EdgeSlot&,
-    hdr:     const FrameHeader&,
-    payload: const u8[:],
-    now_ms:  u64,
+    slot:        H2EdgeSlot&,
+    hdr:         const FrameHeader&,
+    payload:     const u8[:],
+    now_ms:      u64,
+    reject_code: u32,
 ) -> bool {
+    slot.refused_reject_code = reject_code;
     if !(slot.conn.goaway_received || slot.conn.goaway_sent) &&
        (hdr.stream_id & 1) == 1 && hdr.stream_id > slot.conn.last_peer_stream_id {
         slot.conn.last_peer_stream_id = hdr.stream_id;
@@ -1353,6 +1358,22 @@ fn start_refused_headers_stream(
     return true;
 }
 
+inline fn is_stream_scoped_edge_headers_error(
+    slot: const H2EdgeSlot&,
+    hdr:  const FrameHeader&,
+    err:  u32,
+) -> bool {
+    guard err == rfc::H2_ERR_REFUSED_STREAM || err == rfc::H2_ERR_STREAM_CLOSED ||
+        err == rfc::H2_ERR_PROTOCOL_ERROR else {
+        return false;
+    }
+    guard hdr.stream_id != 0 && (hdr.stream_id & 1) == 1 &&
+        hdr.length <= slot.conn.local_max_frame_size else {
+        return false;
+    }
+    return hdr.length != 0 || (hdr.flags & rfc::H2_FLAG_END_HEADERS) != 0;
+}
+
 fn handle_edge_ingress_error(
     slot:    H2EdgeSlot&,
     hdr:     const FrameHeader&,
@@ -1364,9 +1385,10 @@ fn handle_edge_ingress_error(
        ing_err == rfc::H2_ERR_FRAME_SIZE_ERROR && slot.conn.continuation_stream_id == 0 {
         return reject_edge_stream(slot, hdr.stream_id, ing_err);
     }
-    if hdr.frame_type == rfc::H2_FRAME_HEADERS && ing_err == rfc::H2_ERR_REFUSED_STREAM &&
+    if hdr.frame_type == rfc::H2_FRAME_HEADERS &&
+       is_stream_scoped_edge_headers_error(slot, hdr, ing_err) &&
        slot.conn.continuation_stream_id == 0 {
-        return start_refused_headers_stream(slot, hdr, payload, now_ms);
+        return start_refused_headers_stream(slot, hdr, payload, now_ms, ing_err);
     }
     return fail_edge_connection(slot, ing_err);
 }

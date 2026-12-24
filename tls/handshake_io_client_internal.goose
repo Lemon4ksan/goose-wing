@@ -115,10 +115,13 @@ fn verify_server_cert_and_signature(
     transcript_to_cert: const u8[:],
     config:             const tls::ClientHandshakeConfig&,
     slot_idx:           u16 = 0xFFFF,
+    offered_mask:       u8  = CERT_EXT_OFFER_OCSP | CERT_EXT_OFFER_SCT,
 ) -> bool {
     var chain_slices: const u8[:][..64]  = [];
     var entry_ocsps:  (const u8[:])[..8] = [];
-    let leaf_sct, ok_chain = parse_certificate_chain_and_ocsp_multi(cert_body, chain_slices, entry_ocsps);
+    let leaf_sct, ok_chain = parse_certificate_chain_and_ocsp_multi(
+        cert_body, chain_slices, entry_ocsps, offered_mask,
+    );
     guard ok_chain && chain_slices.len > 0 else { return false; }
     let leaf_der = chain_slices[0];
     var leaf_cert = tls::ParsedCert { .. };
@@ -166,20 +169,24 @@ fn has_duplicate_extension_type(ext_block: const u8[:]) -> bool {
     return false;
 }
 
-fn has_unsolicited_cert_entry_ext(ext_bytes: const u8[:]) -> bool {
+fn has_unsolicited_cert_entry_ext(
+    ext_bytes:    const u8[:],
+    offered_mask: u8 = CERT_EXT_OFFER_OCSP | CERT_EXT_OFFER_SCT,
+) -> bool {
     var cur = core::cursor_from(ext_bytes);
     while cur.cursor_len() > 0 {
         let et, ok_t = cur.read_u16();
         let _, ok_d = cur.read_u16_prefixed();
         guard ok_t && ok_d else { return false; }
-        if et != rfc::TLS_EXT_STATUS_REQUEST && et != rfc::TLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP {
-            return true;
-        }
+        if !is_solicited_cert_entry_ext(et, offered_mask) { return true; }
     }
     return false;
 }
 
-fn classify_cert_failure_alert(cert_body: const u8[:]) -> tls::Alert {
+fn classify_cert_failure_alert(
+    cert_body:    const u8[:],
+    offered_mask: u8 = CERT_EXT_OFFER_OCSP | CERT_EXT_OFFER_SCT,
+) -> tls::Alert {
     var c = core::cursor_from(cert_body);
     let ctx, ok_ctx = c.read_u8_prefixed();
     guard ok_ctx && ctx.len == 0 else { return tls::Alert.DecodeError; }
@@ -190,7 +197,7 @@ fn classify_cert_failure_alert(cert_body: const u8[:]) -> tls::Alert {
         let cert_bytes, ok_c = lc.read_u24_prefixed();
         let ext_bytes, ok_e = lc.read_u16_prefixed();
         guard ok_c && cert_bytes.len > 0 && ok_e else { return tls::Alert.DecodeError; }
-        if ext_bytes.len > 0 && has_unsolicited_cert_entry_ext(ext_bytes) {
+        if ext_bytes.len > 0 && has_unsolicited_cert_entry_ext(ext_bytes, offered_mask) {
             return tls::Alert.UnsupportedExtension;
         }
     }

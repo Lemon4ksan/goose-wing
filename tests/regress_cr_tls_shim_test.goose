@@ -233,8 +233,10 @@ fn test_tls_ch_ech_and_early_data(t: lit::T&) {
         var cfg_id:  u8  = 0;
         var kdf_id:  u16 = 0;
         var aead_id: u16 = 0;
+        var inner_invalid = false;
         sub.assert_true(tls_internal::try_decrypt_ech_ch1_with_ctx(
             ch1[..], single_ech[..], sk_ech, dec_inner, offered, srv_hpke, cfg_id, kdf_id, aead_id,
+            inner_invalid,
         ));
         sub.assert_true(offered && dec_inner.len > 544);
         let _ = ech_enc;

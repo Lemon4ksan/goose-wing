@@ -1087,9 +1087,11 @@ fn test_phase2a_quic_cert_comp_and_ech_hardening(t: lit::T&) {
         var cfg_id:  u8  = 0;
         var kdf_id:  u16 = 0;
         var aead_id: u16 = 0;
+        var inner_invalid = false;
         sub.assert_true(
             tls_internal::try_decrypt_ech_ch1_with_ctx(
-                ch_outer[..], cfg.ech_config_list[2..], srv_sk, dec_inner, offered, srv_hpke, cfg_id, kdf_id, aead_id,
+                ch_outer[..], cfg.ech_config_list[2..], srv_sk, dec_inner, offered, srv_hpke, cfg_id, kdf_id,
+                aead_id, inner_invalid,
             ),
             "server decrypts and validates max_name_len=255 ECH ClientHelloInner",
         );

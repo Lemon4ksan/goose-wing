@@ -8413,7 +8413,7 @@ tls/backend_pure_hs_internal.goose 389 tlswing_tls::pure_client_step_sh 324.00 0
 tls/backend_pure_hs_internal.goose 443 tlswing_tls::pure_client_step_ee 900.00 0 0.00
 tls/backend_pure_hs_internal.goose 510 tlswing_tls::pure_client_step_cert 16.00 0 0.00
 tls/backend_pure_hs_internal.goose 537 tlswing_tls::pure_client_step_cert_cr 4.00 0 0.00
-tls/backend_pure_hs_internal.goose 550 tlswing_tls::pure_client_verify_cv 64.00 0 0.00
+tls/backend_pure_hs_internal.goose 550 tlswing_tls::pure_client_verify_cv 144.00 0 0.00
 tls/backend_pure_hs_internal.goose 582 tlswing_tls::pure_client_emit_client_cert_flight 121.00 0 0.00
 tls/backend_pure_hs_internal.goose 625 tlswing_tls::pure_emit_finished_msg 66.00 0 0.00
 tls/backend_pure_hs_internal.goose 655 tlswing_tls::pure_client_finish_hs 256.00 0 0.00
@@ -8437,7 +8437,7 @@ tls/backend_pure_hs_internal.goose 1089 tlswing_tls::pure_check_zero_rtt_replay 
 tls/backend_pure_hs_internal.goose 1101 tlswing_tls::pure_init_server_early_rx_keys 36.00 0 0.00
 tls/backend_pure_hs_internal.goose 1125 tlswing_tls::pure_server_emit_sh_and_flight 784.00 0 0.00
 tls/backend_pure_hs_internal.goose 1233 tlswing_tls::pure_server_resolve_req_sig 16.00 0 0.00
-tls/backend_pure_hs_internal.goose 1244 tlswing_tls::pure_server_handle_ech_ch 100.00 0 0.00
+tls/backend_pure_hs_internal.goose 1251 tlswing_tls::pure_server_handle_ech_ch 144.00 0 0.00
 tls/backend_pure_hs_internal.goose 1289 tlswing_tls::pure_server_step_ch 961.00 0 0.00
 tls/backend_pure_hs_internal.goose 1370 tlswing_tls::pure_server_step_client_cert 64.00 0 0.00
 tls/backend_pure_hs_internal.goose 1399 tlswing_tls::pure_decrypt_eoed_one_record 451.00 0 0.00
@@ -8734,7 +8734,7 @@ tls/handshake_io_server_internal.goose 729 tls_internalwing_tls_internal::expand
 tls/handshake_io_server_internal.goose 768 tls_internalwing_tls_internal::reconstruct_ch_inner_from_padded 196.00 0 0.00
 tls/handshake_io_server_internal.goose 799 tls_internalwing_tls_internal::ech_srv_cfg_allows_cipher 16.00 0 0.00
 tls/handshake_io_server_internal.goose 809 tls_internalwing_tls_internal::open_ech_inner_with_ctx 109.00 0 0.00
-tls/handshake_io_server_internal.goose 840 tls_internalwing_tls_internal::try_decrypt_ech_ch1_with_ctx 196.00 0 0.00
+tls/handshake_io_server_internal.goose 840 tls_internalwing_tls_internal::try_decrypt_ech_ch1_with_ctx 256.00 0 0.00
 tls/handshake_io_server_internal.goose 906 tls_internalwing_tls_internal::try_decrypt_ech_ch2_with_ctx 49.00 0 0.00
 tls/handshake_wire_internal.goose 29 tlswing_tls::validate_server_handshake_transition_auth 25.00 0 0.00
 tls/handshake_wire_internal.goose 57 tlswing_tls::validate_handshake_record_boundary 16.00 0 0.00

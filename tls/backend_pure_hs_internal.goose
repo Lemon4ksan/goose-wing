@@ -559,8 +559,15 @@ fn pure_client_verify_cv(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::TlsBack
         }
     }
 
+    var cert_ext_offer: u8 = 0;
+    if !slot.ech_accepted {
+        cert_ext_offer = CERT_EXT_OFFER_OCSP;
+        if !ext.ech_state.active && ext.client_cfg.ct_policy != tls::CtPolicy.Disabled {
+            cert_ext_offer |= CERT_EXT_OFFER_SCT;
+        }
+    }
     let ok_v = verify_server_cert_and_signature(
-        ext.peer_cert_body[..], ext.hs_msg_body[..], h_to_cert[..], ext.client_cfg, 0xFFFF,
+        ext.peer_cert_body[..], ext.hs_msg_body[..], h_to_cert[..], ext.client_cfg, 0xFFFF, cert_ext_offer,
     );
     let pc_i = if ok_v { alloc_pure_peer_cert_slot_mt(slot) } else { -1 };
     let ok_leaf = ok_v && pc_i >= 0 && pc_i < g_pure_peer_cert_pool.len &&
@@ -568,7 +575,7 @@ fn pure_client_verify_cv(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::TlsBack
             ext.peer_cert_body[..], g_pure_peer_cert_pool[pc_i].der, g_pure_peer_cert_pool[pc_i].extra_ders,
         );
     if !ok_v || !ok_leaf {
-        let cert_alert = classify_cert_failure_alert(ext.peer_cert_body[..]);
+        let cert_alert = classify_cert_failure_alert(ext.peer_cert_body[..], cert_ext_offer);
         ext.peer_cert_body.clear();
         release_pure_peer_cert_mt(slot);
         return pure_fail_with_alert(slot, cert_alert, tls::TlsBackendStatus.VerifyError);
@@ -1259,13 +1266,14 @@ fn pure_server_handle_ech_ch(
         return tls::TlsBackendStatus.Ok;
     }
     var offered_ech = false;
+    var inner_invalid = false;
     var hpke_ctx = core::HpkeContext { .. };
     var cfg_id:  u8  = 0;
     var kdf_id:  u16 = 0;
     var aead_id: u16 = 0;
     let dec_ok = try_decrypt_ech_ch1_with_ctx(
         hs.pending_ch_msg[..], ext.ech_server_config_der[..], ext.ech_server_priv_key,
-        dec_ch, offered_ech, hpke_ctx, cfg_id, kdf_id, aead_id,
+        dec_ch, offered_ech, hpke_ctx, cfg_id, kdf_id, aead_id, inner_invalid,
     );
     if dec_ok {
         guard hs.pending_ch_msg.try_set(dec_ch[..]) else { return tls::TlsBackendStatus.Error; }
@@ -1279,6 +1287,9 @@ fn pure_server_handle_ech_ch(
     } else {
         core::secure_zeroize_32(hpke_ctx.key);
         core::secure_zeroize_slice(hpke_ctx.base_nonce[..]);
+        if inner_invalid {
+            return pure_fail_with_alert(slot, tls::Alert.IllegalParameter, tls::TlsBackendStatus.HandshakeError);
+        }
         if offered_ech && ext.ech_retry_configs.len > 0 {
             let _ = slot.ech_retry_configs_raw.try_set(ext.ech_retry_configs[..]);
         }

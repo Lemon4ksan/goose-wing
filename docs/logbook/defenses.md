@@ -1335,7 +1335,7 @@ not edit manually.
 
 ## h2-settings-server-push
 
-- [http2/server_session.goose:2631](../../http2/server_session.goose#L2631) (`is_supported_edge_send_setting`):
+- [http2/server_session.goose:2653](../../http2/server_session.goose#L2653) (`is_supported_edge_send_setting`):
   Validates outbound SETTINGS as receiver-is-client so a server never emits
   SETTINGS_ENABLE_PUSH=1 (RFC 9113 §6.5.2); removing causes peer GOAWAY.
 
@@ -2599,7 +2599,7 @@ not edit manually.
   connection secrets, tx_init_crypto, tx_hs_crypto, tx_zero_rtt_keys,
   alt_reset_token, pending_dgram_tx, and per-path tokens/challenges before
   resetting the slot.
-- [tls/handshake_io_client_internal.goose:509](../../tls/handshake_io_client_internal.goose#L509) (`build_ech_sealed_client_hello`):
+- [tls/handshake_io_client_internal.goose:516](../../tls/handshake_io_client_internal.goose#L516) (`build_ech_sealed_client_hello`):
   Defers secure_zeroize_slice on ch_inner_pay so ECH inner_random, SNI, and ALPN
   are wiped on every exit path.
 
@@ -2840,7 +2840,7 @@ not edit manually.
 
 ## tls-crl-ticket
 
-- [tls/session_wire_internal.goose:415](../../tls/session_wire_internal.goose#L415) (`verify_crl_for_chain`):
+- [tls/session_wire_internal.goose:436](../../tls/session_wire_internal.goose#L436) (`verify_crl_for_chain`):
   Verifies CRL issuer/signature/OID match and enforces RFC 8446 Section 4.6.1
   ticket lifetime <= 604800 s with STEK zeroization.
 
