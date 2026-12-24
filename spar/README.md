@@ -52,6 +52,9 @@ public; any omitted `fn` is private to its file).
 | `quill_might_have` | `quill.goose` | Queries the 2-bit folded FNV-1a header Bloom filter |
 | `known_id_slot` | `quill.goose` | Maps a `KnownId` to its bit slot (`0..37`) or sentinel `63` |
 | `is_valid_authority` | `quill.goose` | Validates an HTTP `:authority` / `Host` value |
+| `is_valid_h2_method` | `quill.goose` | Validates an HTTP/2 `:method` token value |
+| `is_valid_h2_scheme` | `quill.goose` | Validates an HTTP/2 `:scheme` RFC 3986 scheme value |
+| `is_valid_h2_path` | `quill.goose` | Validates an HTTP/2 `:path` origin-form or `*` value |
 | `is_fatal_proto_err` | `effect.goose` | Returns true for fatal errors beyond `None` and `Incomplete` |
 | `proto_err_to_h2_code` | `effect.goose` | Maps a `ProtoError` to its RFC 9113 HTTP/2 error code |
 | `proto_err_to_http_status` | `effect.goose` | Maps a `ProtoError` to its HTTP/1.1 status code or `0` |
