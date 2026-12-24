@@ -6,7 +6,7 @@ namespace wing_security_internal;
 
 import std;
 import core;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum;
 import crypto.bignum.rsa;
 import crypto.bignum.mont;
@@ -715,7 +715,7 @@ inline fn verify_pss_sha384_digest(
     }
     let pub_key, ok = bignum::rsa_public_from_bytes(n_be, e_be);
     guard ok else { return false; }
-    return bignum::rsa_verify_pss_digest(pub_key, mhash, sig, BLIND_RSA_SALT_LEN, 384);
+    return bignum::rsa_verify_pss_digest(pub_key, mhash, sig, 384, BLIND_RSA_SALT_LEN);
 }
 
 inline fn is_all_zero_bytes(buf: const u8[:]) -> bool {

@@ -7,7 +7,7 @@
 namespace wing_core;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum.ec;
 import crypto.bignum.mont;
 import core.crypto.ct;
@@ -202,7 +202,7 @@ fn p256_scalar_mul(pt: P256Point, scalar: U256) -> P256Point {
 fn p256_muladd_shamir(_g: P256Point, u1: U256, q: P256Point, u2: U256) -> P256Point {
     let eq, okq = p256_point_to_ec(q);
     guard okq else { return P256Point { infinity: true, .. }; }
-    return ec_to_p256_point(bignum::ec_mul2_vartime(C_P256, u1.v[..], eq, u2.v[..]));
+    return ec_to_p256_point(bignum_detail::ec_mul2_vartime(C_P256, u1.v[..], eq, u2.v[..]));
 }
 
 // Decodes a 65-byte uncompressed SEC1 NIST P-256 public key (`0x04 || X || Y`) and verifies it lies on the curve.
@@ -453,7 +453,7 @@ fn p384_scalar_mul(pt: P384Point, scalar: U384) -> P384Point {
 fn p384_muladd_shamir(_g: P384Point, u1: U384, q: P384Point, u2: U384) -> P384Point {
     let eq, okq = p384_point_to_ec(q);
     guard okq else { return P384Point { infinity: true, .. }; }
-    return ec_to_p384_point(bignum::ec_mul2_vartime(C_P384, u1.v[..], eq, u2.v[..]));
+    return ec_to_p384_point(bignum_detail::ec_mul2_vartime(C_P384, u1.v[..], eq, u2.v[..]));
 }
 
 // Decodes a 97-byte uncompressed SEC1 NIST P-384 public key (`0x04 || X || Y`) and verifies it lies on the curve.

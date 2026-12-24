@@ -13,7 +13,7 @@
 namespace flight_verify_regression_protocol_smuggler_c2;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 
 namespace core = wing_core;

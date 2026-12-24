@@ -9,7 +9,7 @@ Top-level sub-module aggregators (`core/bytes.goose`, `core/io.goose`,
 re-export all symbols into the `wing_core` namespace.
 
 ```goose
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import core;
 
 namespace core = wing_core;

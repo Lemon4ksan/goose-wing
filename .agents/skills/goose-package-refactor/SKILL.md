@@ -34,7 +34,7 @@ Follow these 4 ergonomic rules so packages never collide with third-party librar
    - Internal-only helpers (`IN_PKG` only, never part of the package's public contract) move to `namespace wing_<pkg>_internal;` and are excluded from `<pkg>/README.md`.
    - Inside package files, add Goose `v2026.5` file-local aliases (`namespace core = wing_core;`, `namespace dns = wing_dns;`, `namespace dns_internal = wing_dns_internal;`) for readable local calls.
 2. **Keep `wing` as a single-import facade without pass-through wrappers:**
-   - `wing.goose` still imports all subsystems so callers write only `import wing;` (plus `import crypto from "SorinS/goose-crypto@v0.9.9";`).
+   - `wing.goose` still imports all subsystems so callers write only `import wing;` (plus `import crypto from "SorinS/goose-crypto@v1.0.0";`).
    - Top-level app entrypoints (`wing::Client`, `wing::HttpServer`, `wing::Request`, `wing::Response`, `wing::HeaderMap`) can be re-exported in `wing.goose` as struct/enum `type` aliases (`type Request = http::Request;`) - verified to preserve UFCS and allowed by `lint_invariants.py` Rule 2 (which bans only primitive/slice `type` aliases). Never add pass-through wrapper functions (`lint_invariants.py` Rule 1a).
 3. **UFCS-first signatures + drop redundant prefixes:**
    - Put the primary domain struct first (`req: Request&`, `cache: Cache&`, `jar: CookieJar&`) so callers use `obj.method(...)` with zero namespace qualifier.

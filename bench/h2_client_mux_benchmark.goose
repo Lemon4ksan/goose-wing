@@ -8,7 +8,7 @@
 //   3. HTTP/2   TLS 1.3 multiplexed (1c x 16s via `send_batch`, asserting `conn_count == 1`)
 //   4. HTTP/2   TLS 1.3 multiplexed (1c x 32s via `send_batch`, asserting `conn_count == 1`)
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
 
 namespace client = wing_client;

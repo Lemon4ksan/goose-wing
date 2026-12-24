@@ -5,7 +5,7 @@
 namespace wing_tls_internal;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum.sha3;
 import crypto.bignum.mlkem;
 import core;
@@ -77,17 +77,17 @@ fn poly_sub(a: const Poly256&, b: const Poly256&) -> Poly256 {
 fn poly_ntt(f_in: const Poly256&) -> Poly256 {
     var tmp: i16[256] = [0; 256];
     for i in 256 { tmp[i] = f_in.coeffs[i] as! i16; }
-    bignum::mlkem_ntt(tmp[..]);
+    bignum_detail::mlkem_ntt(tmp[..]);
     var out = Poly256 {};
-    for i in 256 { out.coeffs[i] = bignum::mlkem_canon(tmp[i]); }
+    for i in 256 { out.coeffs[i] = bignum_detail::mlkem_canon(tmp[i]); }
     return out;
 }
 
 fn poly_invntt(f_in: const Poly256&) -> Poly256 {
     var tmp: i16[256] = [0; 256];
     for i in 256 { tmp[i] = f_in.coeffs[i] as! i16; }
-    bignum::mlkem_ntt_inv(tmp[..]);
+    bignum_detail::mlkem_ntt_inv(tmp[..]);
     var out = Poly256 {};
-    for i in 256 { out.coeffs[i] = bignum::mlkem_canon(tmp[i]); }
+    for i in 256 { out.coeffs[i] = bignum_detail::mlkem_canon(tmp[i]); }
     return out;
 }

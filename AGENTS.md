@@ -57,8 +57,8 @@ form the `goose-wing` rulebook. Both load into `<user_rules>`; keep each under
   `wing_auth.goose`, `wing_dns.goose`, `wing_http2.goose`, `wing_tls.goose`;
   `spar/` (`namespace wing_spar;`, minimal Sans-IO vertical slice).
 - Crypto in `core/crypto/*` and `tls/pq_*` delegates to
-  `SorinS/goose-crypto@v0.9.9` (`bignum::*`); root files importing `wing` or
-  `core` declare `import crypto from "SorinS/goose-crypto@v0.9.9";`.
+  `SorinS/goose-crypto@v1.0.0` (`bignum::*`); root files importing `wing` or
+  `core` declare `import crypto from "SorinS/goose-crypto@v1.0.0";`.
 
 ### Global-free import traps
 
@@ -66,7 +66,7 @@ form the `goose-wing` rulebook. Both load into `<user_rules>`; keep each under
   `g_opaque_nonce_counter` (`core/url/types.goose:126`), `G_BROTLI_DICT_IDX`
   (`core/compress/brotli.goose:1401`), and `G_CTABLES`
   (`core/compress/zstd.goose:3072`).
-- `import core.ufcs;` pulls `core.crypto` (`SorinS/goose-crypto@v0.9.9`) and
+- `import core.ufcs;` pulls `core.crypto` (`SorinS/goose-crypto@v1.0.0`) and
   `core.url` (`core/ufcs.goose:13,15`).
 - `core::ByteBuilder` contains `u8[>..]` (`core/io/cursor.goose:343`).
 - Global-free modules (e.g. `spar/`) use granular `core.bytes.*`,

@@ -5,7 +5,7 @@
 // Compiles wing once via clutch shards; run_flights.py executes each flight
 // in an isolated OS subprocess via `--flight <name>`.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import json;
 import wing from "../..";
 import wing.cli.args;
