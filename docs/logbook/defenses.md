@@ -3201,7 +3201,7 @@ not edit manually.
 
 ## ws-unlimited-cap-state
 
-- [realtime/ws_pmd_internal.goose:876](../../realtime/ws_pmd_internal.goose#L876) (`drain_ws_session_frames`):
+- [realtime/ws_pmd_internal.goose:885](../../realtime/ws_pmd_internal.goose#L885) (`drain_ws_session_frames`):
   Handles max_payload_length==0 sentinel, suppresses pings after CloseSent, and
   resets reused WsMessage.
 

@@ -106,6 +106,23 @@ fn test_wsrt01_permessage_deflate_negotiation() {
     );
     assert(!ok_zero);
 
+    var client_cfg = realtime::PerMessageDeflateConfig {
+        server_max_window_bits: 10,
+        client_max_window_bits: 10,
+        ..
+    };
+    let offer = "permessage-deflate; client_max_window_bits; server_max_window_bits=10";
+    let _, ok_too_wide = realtime_internal::validate_pmd_server_response(
+        "permessage-deflate; server_max_window_bits=15", offer, client_cfg,
+    );
+    let _, ok_missing_srv = realtime_internal::validate_pmd_server_response(
+        "permessage-deflate", offer, client_cfg,
+    );
+    let capped, ok_capped = realtime_internal::validate_pmd_server_response(
+        "permessage-deflate", "permessage-deflate; client_max_window_bits=10", client_cfg,
+    );
+    assert(!ok_too_wide && !ok_missing_srv && ok_capped && capped.client_max_window_bits == 10);
+
     print("WSRT01_PERMESSAGE_DEFLATE: ok");
 }
 
