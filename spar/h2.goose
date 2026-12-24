@@ -30,6 +30,7 @@ namespace wing_spar;
 import std;
 import core.math.arithmetic;
 import core.math.bits;
+import core.bytes.search;
 import core.io.cursor;
 import core.time.airbrake;
 import .quill;
@@ -88,6 +89,7 @@ const H2_SET_MAX_HEADER_LIST:   u16 = 0x06;
 // Per-stream internal flags.
 const H2_SF_RECV_HEAD: u8 = 1 << 0;
 const H2_SF_LOCAL_RST: u8 = 1 << 1;
+const H2_SF_REQ_HEAD:  u8 = 1 << 2;
 
 // RFC 9113 Section 3.4: HTTP/2 Connection Preface.
 const H2_CLIENT_PREFACE: const u8[24] = [
@@ -487,8 +489,14 @@ fn h2_finish_headers(
         return h2_reject_stream(s, sid, H2_ERR_REFUSED_STREAM, out, now_ns);
     }
     let st .= s.streams[idx];
+    // Defense(h2-head-no-body): RFC 9113 Section 8.1 and RFC 9112 Section 6.3 rule 1
+    // forbid a response body for HEAD; keep Content-Length metadata but expect zero body bytes.
+    let is_head_response = s.role == Role.Client && !is_trailer &&
+        (st.flags & H2_SF_REQ_HEAD) != 0;
     if !is_trailer {
-        if s.quill.cl_val >= 0 { st.cl_rem = s.quill.cl_val; }
+        if s.quill.cl_val >= 0 {
+            st.cl_rem = if is_head_response { 0 } else { s.quill.cl_val };
+        }
         if end_s && st.cl_rem > 0 {
             return h2_reject_stream(s, sid, H2_ERR_PROTOCOL_ERROR, out, now_ns);
         }
@@ -983,6 +991,12 @@ fn h2_send_head(s: H2Conn&, sid: u32, view: const QuillView&, end_s: bool, out: 
             return Effect.Close { err: ProtoError.HeadersTooLarge, wire_code: H2_ERR_CANCEL };
         }
     }
+    var is_head_req = false;
+    if !is_trailer && s.role == Role.Client {
+        let m_idx = quill_find_id(view, KnownId.Method);
+        is_head_req = m_idx >= 0 && m_idx < view.entries.len &&
+            core::equal_short(quill_val(view, view.entries[m_idx]), "HEAD");
+    }
     var enc_buf: u8[16384] = [0; 16384];
     let enc_len, enc_err = hpack_encode_block(s.hpack_enc, view, s.role, enc_buf[..]);
     guard enc_err == ProtoError.None && enc_len >= 0 && enc_len <= enc_buf.len else {
@@ -1000,6 +1014,9 @@ fn h2_send_head(s: H2Conn&, sid: u32, view: const QuillView&, end_s: bool, out: 
     if !is_trailer && s.role == Role.Client {
         s.last_local_sid = sid;
         slot = h2_alloc_stream(s, sid, false);
+        if is_head_req && slot >= 0 && slot < MAX_H2_STREAMS {
+            s.streams[slot].flags |= H2_SF_REQ_HEAD;
+        }
     }
     if end_s && slot >= 0 && slot < MAX_H2_STREAMS { h2_mark_end(s.streams[slot], true); }
     let p = pos;

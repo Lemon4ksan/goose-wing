@@ -218,10 +218,11 @@ fn copy_overflow_arena(dst: OverflowArena&, src: const OverflowArena&) {
     if src.spill_url.len > 0 { dst.spill_url.append(src.spill_url[..]); }
 }
 
-// Clears and zeroizes all overflow spill buffers while preserving capacity for reuse.
-// Invariant(overflow-arena-reset): spill_raw and spill_url are secure-zeroized before
-// clear so credentials or URLs cannot survive in retained capacity; spill_entries is
-// dropped because its name/value bytes live in spill_raw.
+// Clears and zeroizes live overflow spill slices while preserving capacity for reuse.
+// Invariant(overflow-arena-reset): the live spill_raw and spill_url slices are
+// secure-zeroized before clear; spill_entries is dropped because its name/value
+// bytes live in spill_raw. parse_url_with_overflow also zeroizes the live spill_url
+// slice before its clear so a rejected oversized parse cannot expose the prior URL.
 fn reset_overflow_arena(arena: OverflowArena&) {
     if arena.spill_raw.len > 0 {
         core::secure_zeroize_slice(arena.spill_raw[..]);
@@ -240,6 +241,9 @@ fn reset_overflow_arena(arena: OverflowArena&) {
 //   raw_input = "https://example.com/long?token=...", arena = OverflowArena { .. }
 //   returns: view.host = "example.com", view.valid = true, err = None
 fn parse_url_with_overflow(raw_input: const u8[:], arena: OverflowArena&) -> core::UrlView, core::UrlParseError {
+    if arena.spill_url.len > 0 {
+        core::secure_zeroize_slice(arena.spill_url[..]);
+    }
     arena.spill_url.clear();
     guard raw_input.len <= MAX_OVERFLOW_URL_BYTES else {
         return core::UrlView { .. }, core::UrlParseError.InputTooLong;

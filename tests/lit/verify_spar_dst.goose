@@ -1325,8 +1325,23 @@ fn test_s11_h1_head_response() -> bool {
     guard p.active_h2_stream == 1 && p.req_end_seen && !p.resp_end_seen else { return false; }
     let resp = "HTTP/1.1 200 OK\r\nContent-Length: 25\r\n\r\n";
     let r = spar::proxy_step_upstream(p, resp, false, c, out[..], DST_BASE_NS);
-    return r.status == spar::ProxyStepStatus.Progressed && c == resp.len &&
-        p.active_h2_stream == 0 && !p.resp_end_seen && r.tx_len > 0;
+    guard r.status == spar::ProxyStepStatus.Progressed && c == resp.len &&
+        p.active_h2_stream == 0 && !p.resp_end_seen && r.tx_len > 0 else { return false; }
+    cli.preface = spar::H2PrefaceState.Ready;
+    var down: u8[4096] = [0; 4096];
+    var dc:   i64      = 0;
+    let de = spar::h2_step(
+        cli, spar::Input.Bytes { data: out[..r.tx_len], eof: false }, dc, down[..], DST_BASE_NS,
+    );
+    let resp_ok = match de {
+        Deliver d => match d.ev {
+            Headers h => h.stream_id == 1 && h.end_stream && h.head.status_code == 200 &&
+                h.head.cl_val == 25,
+            _ => false,
+        },
+        _ => false,
+    };
+    return resp_ok && dc > 0;
 }
 
 fn main() {

@@ -40,7 +40,7 @@ not edit manually.
 
 - [core/time/airbrake.goose:88](../../core/time/airbrake.goose#L88) (`airbrake_note_cont`):
   increments `cont_count`; returns false once `max_cont` is reached.
-- [spar/h2.goose:613](../../spar/h2.goose#L613):
+- [spar/h2.goose:621](../../spar/h2.goose#L621):
   cap consecutive CONTINUATION frames per header block.
 
 ## CRIME/BREACH Compression Side Channel
@@ -52,7 +52,7 @@ not edit manually.
 
 - [core/time/airbrake.goose:113](../../core/time/airbrake.goose#L113) (`airbrake_check_ping`):
   charges one inbound non-ACK PING against `pol.ping_rule`.
-- [spar/h2.goose:803](../../spar/h2.goose#L803):
+- [spar/h2.goose:811](../../spar/h2.goose#L811):
   GCRA rate/burst cap on inbound non-ACK PING frames.
 
 ## CVE-2019-9515 Settings Flood
@@ -60,7 +60,7 @@ not edit manually.
 - [core/time/airbrake.goose:118](../../core/time/airbrake.goose#L118) (`airbrake_check_settings`):
   charges one inbound non-ACK SETTINGS against `pol.settings_rule`. Avoids
   monotonic pending-control counters that lock out long connections.
-- [spar/h2.goose:430](../../spar/h2.goose#L430):
+- [spar/h2.goose:432](../../spar/h2.goose#L432):
   GCRA cap on inbound non-ACK SETTINGS frames.
 
 ## CVE-2019-9518 Empty Frames
@@ -68,12 +68,12 @@ not edit manually.
 - [core/time/airbrake.goose:95](../../core/time/airbrake.goose#L95) (`airbrake_note_empty`):
   caps consecutive empty non-FIN DATA frames; resets the streak on any non-empty
   frame.
-- [spar/h2.goose:675](../../spar/h2.goose#L675):
+- [spar/h2.goose:683](../../spar/h2.goose#L683):
   cap consecutive empty non-FIN DATA frames.
 
 ## CVE-2023-44487 Rapid Reset
 
-- [spar/h2.goose:732](../../spar/h2.goose#L732):
+- [spar/h2.goose:740](../../spar/h2.goose#L740):
   continuous GCRA cap on inbound RST_STREAM frames.
 
 ## CVE-2023-44487 Rapid Reset / CVE-2025-8671 MadeYouReset
@@ -84,7 +84,7 @@ not edit manually.
 
 ## CVE-2025-8671 MadeYouReset
 
-- [spar/h2.goose:323](../../spar/h2.goose#L323) (`h2_reject_stream`):
+- [spar/h2.goose:325](../../spar/h2.goose#L325) (`h2_reject_stream`):
   peer-triggered stream rejects share `rst_rule` with inbound RST_STREAM so
   forced server resets cannot bypass the Rapid Reset GCRA budget.
 
@@ -149,7 +149,7 @@ not edit manually.
 
 - [core/time/airbrake.goose:142](../../core/time/airbrake.goose#L142) (`airbrake_check_prio_update`):
   charges one inbound PRIORITY or PRIORITY_UPDATE frame.
-- [spar/h2.goose:828](../../spar/h2.goose#L828):
+- [spar/h2.goose:836](../../spar/h2.goose#L836):
   GCRA rate/burst cap on inbound PRIORITY frames.
 
 ## PartialBatch
@@ -192,7 +192,7 @@ not edit manually.
 
 - [core/time/airbrake.goose:128](../../core/time/airbrake.goose#L128) (`airbrake_check_tiny_data`):
   charges non-FIN DATA payloads smaller than `pol.tiny_data_threshold`.
-- [spar/h2.goose:681](../../spar/h2.goose#L681):
+- [spar/h2.goose:689](../../spar/h2.goose#L689):
   GCRA cap on non-FIN DATA frames smaller than threshold.
 
 ## WsUpgradeOrigin
@@ -322,7 +322,7 @@ not edit manually.
 
 ## bidi-turn-budget
 
-- [grpc/server_dispatch_internal.goose:1975](../../grpc/server_dispatch_internal.goose#L1975) (`step_mux_stream_bidi_fn`):
+- [grpc/server_dispatch_internal.goose:1977](../../grpc/server_dispatch_internal.goose#L1977) (`step_mux_stream_bidi_fn`):
   Caps per-turn bidi dispatch at 64 LPM messages before compacting consumed RX
   slabs (mirrored in step_mux_stream_bidi_stage).
 
@@ -516,7 +516,7 @@ not edit manually.
 - [client/session/h1_h2_internal.goose:1281](../../client/session/h1_h2_internal.goose#L1281) (`process_h2_continuation_frame`):
   While state.await_cont is set, accepts only CONTINUATION frames for the
   matching stream_id and bounds accumulated bytes to state.cont_buf (64 KiB).
-- [grpc/server_dispatch_internal.goose:1790](../../grpc/server_dispatch_internal.goose#L1790) (`process_one_mux_frame`):
+- [grpc/server_dispatch_internal.goose:1792](../../grpc/server_dispatch_internal.goose#L1792) (`process_one_mux_frame`):
   While mux.await_cont is true, accepts only CONTINUATION frames for
   mux.cont_stream_id and caps mux.cont_buf at 64 KiB, sending
   GOAWAY(COMPRESSION_ERROR) if exceeded.
@@ -841,7 +841,7 @@ not edit manually.
 
 ## err-token-sanitize
 
-- [http/headers.goose:284](../../http/headers.goose#L284) (`sanitize_untrusted_for_error`):
+- [http/headers.goose:288](../../http/headers.goose#L288) (`sanitize_untrusted_for_error`):
   Replaces CTL, CR, LF, DEL, and non-printable bytes with '?' in untrusted error
   text.
 
@@ -946,7 +946,7 @@ not edit manually.
 
 ## grpc-h2-stream-admission
 
-- [grpc/server_dispatch_internal.goose:1604](../../grpc/server_dispatch_internal.goose#L1604) (`handle_mux_headers_frame`):
+- [grpc/server_dispatch_internal.goose:1606](../../grpc/server_dispatch_internal.goose#L1606) (`handle_mux_headers_frame`):
   Rejects trailing HEADERS without END_STREAM and rejects new streams that are
   even or follow mux.goaway_sent. Exceeding GRPC_H2_MAX_STREAMS (16) answers
   with RST_STREAM(REFUSED_STREAM) without closing the connection.
@@ -977,25 +977,25 @@ not edit manually.
 
 ## grpc-mux-lpm-peek
 
-- [grpc/server_dispatch_internal.goose:679](../../grpc/server_dispatch_internal.goose#L679) (`peek_mux_rx_bytes`):
+- [grpc/server_dispatch_internal.goose:680](../../grpc/server_dispatch_internal.goose#L680) (`peek_mux_rx_bytes`):
   Reads a bounded byte range directly from rx_body or the slab chain so header
   checks and LPM extraction avoid copying the full remaining chain (O(N^2) DoS).
 
 ## grpc-mux-method-ct
 
-- [grpc/server_dispatch_internal.goose:1496](../../grpc/server_dispatch_internal.goose#L1496):
+- [grpc/server_dispatch_internal.goose:1498](../../grpc/server_dispatch_internal.goose#L1498):
   Rejects non-POST (except Connect unary GET) and missing/unsupported
   content-type before routing built-in Health/Reflection or streaming handlers.
 
 ## grpc-mux-slot-drain
 
-- [grpc/server_dispatch_internal.goose:1712](../../grpc/server_dispatch_internal.goose#L1712):
+- [grpc/server_dispatch_internal.goose:1714](../../grpc/server_dispatch_internal.goose#L1714):
   Response already ended before client END_STREAM; drop post-response DATA,
   refund conn and stream WU, and release the slot on END_STREAM.
 
 ## grpc-mux-tx-cap
 
-- [grpc/server_dispatch_internal.goose:778](../../grpc/server_dispatch_internal.goose#L778):
+- [grpc/server_dispatch_internal.goose:780](../../grpc/server_dispatch_internal.goose#L780):
   Caps queued outbound slab bytes at GRPC_H2_MAX_CONN_TX_BYTES so
   INITIAL_WINDOW_SIZE=0 peers cannot grow tx_slabs without bound.
 
@@ -1025,7 +1025,7 @@ not edit manually.
 
 ## grpc-stage-pipeline-admission
 
-- [grpc/server_dispatch_internal.goose:2447](../../grpc/server_dispatch_internal.goose#L2447) (`serve_web_http1_transport_stage`):
+- [grpc/server_dispatch_internal.goose:2449](../../grpc/server_dispatch_internal.goose#L2449) (`serve_web_http1_transport_stage`):
   Match serve_web_http1_transport via execute_server_unary so Stage HTTP/1.1
   gRPC/Connect requests cannot bypass pipeline middleware.
 
@@ -1234,6 +1234,12 @@ not edit manually.
   Enforces peer-initiated stream parity on GOAWAY Last-Stream-ID so peers cannot
   acknowledge self-initiated streams (RFC 9113 Section 6.8).
 
+## h2-head-no-body
+
+- [spar/h2.goose:492](../../spar/h2.goose#L492):
+  RFC 9113 Section 8.1 and RFC 9112 Section 6.3 rule 1 forbid a response body
+  for HEAD; keep Content-Length metadata but expect zero body bytes.
+
 ## h2-header-name-cap
 
 - [server/h2_mux_types_internal.goose:444](../../server/h2_mux_types_internal.goose#L444) (`encode_h2_response_headers_block`):
@@ -1437,7 +1443,7 @@ not edit manually.
 
 ## header-arena-slice-guard
 
-- [http/headers.goose:1049](../../http/headers.goose#L1049) (`resolve_entry_name_buf`):
+- [http/headers.goose:1053](../../http/headers.goose#L1053) (`resolve_entry_name_buf`):
   Dispatches HEADER_SRC_ARENA against spill_raw bounds instead of map.raw_buf so
   compaction and has_header never OOB-slice spilled entries.
 
@@ -1467,14 +1473,14 @@ not edit manually.
 
 ## header-keepalive-zeroize
 
-- [http/headers.goose:526](../../http/headers.goose#L526):
+- [http/headers.goose:530](../../http/headers.goose#L530):
   Zeroizes raw_buf before clearing so sensitive credentials (Authorization,
   Cookie, Set-Cookie) do not linger in unused tail bytes across keep-alive
   reuse.
 
 ## header-presence-empty-val
 
-- [http/headers.goose:1212](../../http/headers.goose#L1212) (`has_header_slices`):
+- [http/headers.goose:1216](../../http/headers.goose#L1216) (`has_header_slices`):
   Checks inline slots and entry names instead of value length so empty first
   Host headers cannot bypass duplicate Host rejection.
 
@@ -1736,7 +1742,7 @@ not edit manually.
 
 ## lpm-pre-decomp-check
 
-- [grpc/server_dispatch_internal.goose:1894](../../grpc/server_dispatch_internal.goose#L1894) (`next_mux_lpm_message`):
+- [grpc/server_dispatch_internal.goose:1896](../../grpc/server_dispatch_internal.goose#L1896) (`next_mux_lpm_message`):
   Checks the 5-byte LPM length against max_message_size and validates
   compression headers before waiting for the remaining bytes or decompressing.
 
@@ -2520,7 +2526,7 @@ not edit manually.
 
 ## sensitive-header-strip
 
-- [http/headers.goose:1971](../../http/headers.goose#L1971) (`remove_sensitive_headers`):
+- [http/headers.goose:1975](../../http/headers.goose#L1975) (`remove_sensitive_headers`):
   Removes entries marked sensitive or matching the credential heuristic from
   stack entries, rewriting kept bytes through a zeroized scratch buffer. ARENA
   entries whose names live in spill_raw are checked by name_hash; skipping that
@@ -2528,7 +2534,7 @@ not edit manually.
 
 ## sensitive-header-strip-arena
 
-- [http/headers.goose:2002](../../http/headers.goose#L2002) (`remove_sensitive_headers_spill`):
+- [http/headers.goose:2006](../../http/headers.goose#L2006) (`remove_sensitive_headers_spill`):
   Same strip across map.entries and arena.spill_entries, then compacts spill_raw
   and re-adds surviving spill names to bloom. Omitting bloom re-add hides kept
   spilled headers; failing to filter either table leaves credentials reachable.

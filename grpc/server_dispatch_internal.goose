@@ -472,10 +472,11 @@ fn slice_h2_data_payload(payload: const u8[:], flags: u8) -> const u8[:], bool {
 
 // Slab ownership and buffering model: each GrpcH2StreamSlot owns a singly linked chain of
 // 32 KiB slabs from rx_slabs/tx_slabs, handed out and returned through rx_free_slab/tx_free_slab.
-// rx_active_bytes and tx_active_bytes cap total queued bytes per connection at
-// GRPC_H2_MAX_CONN_RX_BYTES and GRPC_H2_MAX_CONN_TX_BYTES (16 MiB each). Until the first spill,
-// a slot keeps RX/TX bytes in the inline 32 KiB rx_body/tx_body. Hot-path LPM reads use
-// peek_mux_rx_bytes, which copies only the requested range and never the full slab chain.
+// rx_active_bytes and tx_active_bytes track and cap bytes held in slabs per connection at
+// GRPC_H2_MAX_CONN_RX_BYTES and GRPC_H2_MAX_CONN_TX_BYTES (16 MiB each); inline rx_body and
+// tx_body bytes are not counted in these totals. Until the first spill, a slot keeps RX/TX
+// bytes in the inline 32 KiB rx_body/tx_body. Hot-path LPM reads use peek_mux_rx_bytes, which
+// copies only the requested range and never the full slab chain.
 
 // ---- Multiplexed HTTP/2 Stream Engine (Zero Global State) ---------------
 
@@ -728,7 +729,8 @@ fn peek_mux_rx_bytes(
 
 // Contract: appends exactly [start, start + length) bytes from rx_body or the slab chain into
 // out_buf without releasing slabs or moving lpm_cursor; the caller advances lpm_cursor. Returns
-// false when the range is invalid or shorter than queued bytes, which callers treat as Internal.
+// false when the range is invalid or queued bytes are shorter than the requested range, which
+// callers treat as Internal.
 fn append_mux_rx_range(
     mux:      const GrpcH2MuxState&,
     slot_idx: i32,

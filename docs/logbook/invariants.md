@@ -39,7 +39,7 @@ Do not edit manually.
 - [spar/h1.goose:68](../../spar/h1.goose#L68) (`H1Conn`):
   Delivered QuillView slices borrow caller input.data and s.quill.entries; both
   expire on the next h1_step() call on the same H1Conn.
-- [spar/h2.goose:131](../../spar/h2.goose#L131) (`H2Conn`):
+- [spar/h2.goose:133](../../spar/h2.goose#L133) (`H2Conn`):
   `H2Conn` owns fixed-size stream slots, HPACK tables, `hdr_accum`, `quill`, and
   `scratch`. Delivered `QuillView` slices expire on the next `h2_step()` call on
   this connection.
@@ -70,7 +70,7 @@ Do not edit manually.
 
 ## RFC 9113 Section 6.9.1
 
-- [spar/h2.goose:657](../../spar/h2.goose#L657):
+- [spar/h2.goose:665](../../spar/h2.goose#L665):
   Flow control counts full DATA payload incl. padding.
 
 ## async-conn-close-gate
@@ -182,13 +182,13 @@ Do not edit manually.
 
 ## grpc-deadline-pre-dispatch
 
-- [grpc/server_dispatch_internal.goose:2172](../../grpc/server_dispatch_internal.goose#L2172) (`step_ready_mux_streams_fn`):
+- [grpc/server_dispatch_internal.goose:2174](../../grpc/server_dispatch_internal.goose#L2174) (`step_ready_mux_streams_fn`):
   Checks slot.ctx.is_deadline_exceeded(now_ns) before invoking any bidi,
   built-in, or unary handler (mirrored in step_ready_mux_streams_stage).
 
 ## grpc-h2-pseudo-rules
 
-- [grpc/server_dispatch_internal.goose:1550](../../grpc/server_dispatch_internal.goose#L1550) (`finish_mux_header_block`):
+- [grpc/server_dispatch_internal.goose:1552](../../grpc/server_dispatch_internal.goose#L1552) (`finish_mux_header_block`):
   Trailing blocks forbid :method and :path. Initial blocks require :method,
   :scheme (http or https), and :path, and forbid :status and :protocol; any
   violation sends GOAWAY(PROTOCOL_ERROR).
@@ -201,7 +201,7 @@ Do not edit manually.
 
 ## grpc-lpm-truncation
 
-- [grpc/server_dispatch_internal.goose:1946](../../grpc/server_dispatch_internal.goose#L1946) (`finalize_mux_bidi_turn`):
+- [grpc/server_dispatch_internal.goose:1948](../../grpc/server_dispatch_internal.goose#L1948) (`finalize_mux_bidi_turn`):
   When END_STREAM arrives with no complete LPM message and unread bytes remain
   (mux_slot_rx_len > 0), ends the stream with InvalidArgument instead of
   dropping the trailing fragment.
@@ -253,11 +253,11 @@ Do not edit manually.
 
 ## h2-conn-wu-refund
 
-- [grpc/server_dispatch_internal.goose:1658](../../grpc/server_dispatch_internal.goose#L1658) (`fail_mux_data_overflow`):
+- [grpc/server_dispatch_internal.goose:1660](../../grpc/server_dispatch_internal.goose#L1660) (`fail_mux_data_overflow`):
   Adds hdr.length to mux.pending_conn_wu and flushes before failing an
   overflowed stream. Emits RST_STREAM(CANCEL) if END_STREAM has not arrived and
   the slot closed immediately, keeping the connection receive window accurate.
-- [grpc/server_dispatch_internal.goose:1681](../../grpc/server_dispatch_internal.goose#L1681) (`handle_mux_data_frame`):
+- [grpc/server_dispatch_internal.goose:1683](../../grpc/server_dispatch_internal.goose#L1683) (`handle_mux_data_frame`):
   Refunds hdr.length to mux.pending_conn_wu and flushes on every non-fatal
   dropped DATA path (H2_ERR_STREAM_CLOSED, missing slot, stream overflow) and on
   normal ingest. Stream-level pending_wu is skipped once END_STREAM is set (RFC
@@ -314,7 +314,7 @@ Do not edit manually.
 
 ## h2-preface-strip
 
-- [grpc/server_dispatch_internal.goose:2338](../../grpc/server_dispatch_internal.goose#L2338) (`serve_h2_mux_transport_fn`):
+- [grpc/server_dispatch_internal.goose:2340](../../grpc/server_dispatch_internal.goose#L2340) (`serve_h2_mux_transport_fn`):
   Strips the 24-byte client connection preface from initial_buf before queuing
   frames and skips the 50 ms recv_slice wait whenever
   mux_has_pending_bidi_messages is true (mirrored in
@@ -357,7 +357,7 @@ Do not edit manually.
 
 ## header-304-merge-rollback
 
-- [http/headers.goose:2343](../../http/headers.goose#L2343) (`try_merge_with_headers_304`):
+- [http/headers.goose:2347](../../http/headers.goose#L2347) (`try_merge_with_headers_304`):
   Snapshots cached_headers and restores it if any replacement append fails
   capacity, so callers see the complete merged cache or the original. The first
   pass removes cached headers only for names supplied by mergeable 304 entries;
@@ -376,7 +376,7 @@ Do not edit manually.
 
 ## header-map-index-sync
 
-- [http/headers.goose:492](../../http/headers.goose#L492) (`HeaderMap`):
+- [http/headers.goose:496](../../http/headers.goose#L496) (`HeaderMap`):
   `inline_slots` maps each well-known slot to the first index in `entries` (0xFF
   = absent) and `next_idx` links duplicates. `header_contains_comma` mirrors
   CONTAINS_COMMA per entry and must stay parallel on push, overwrite, and
@@ -387,7 +387,7 @@ Do not edit manually.
 
 ## header-raw-shift-offsets
 
-- [http/headers.goose:1478](../../http/headers.goose#L1478) (`shift_raw_buf_left`):
+- [http/headers.goose:1482](../../http/headers.goose#L1482) (`shift_raw_buf_left`):
   Shifts values_begin/values_end independently of name_begin so obs-folded
   values relocated past from_offset stay in bounds after compaction.
 
@@ -521,9 +521,10 @@ Do not edit manually.
 ## overflow-arena-reset
 
 - [http/headers.goose:222](../../http/headers.goose#L222) (`reset_overflow_arena`):
-  spill_raw and spill_url are secure-zeroized before clear so credentials or
-  URLs cannot survive in retained capacity; spill_entries is dropped because its
-  name/value bytes live in spill_raw.
+  the live spill_raw and spill_url slices are secure-zeroized before clear;
+  spill_entries is dropped because its name/value bytes live in spill_raw.
+  parse_url_with_overflow also zeroizes the live spill_url slice before its
+  clear so a rejected oversized parse cannot expose the prior URL.
 
 ## parked-conn-identity
 
