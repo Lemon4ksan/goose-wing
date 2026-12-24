@@ -1043,12 +1043,12 @@ fn hpack_encode_block(
         if p > 0 && p <= out.len { hpack_zeroize_slice(out[..p]); }
     };
     if dt.size_upd_pend {
-        guard hpack_encode_int(out, enc.pos, dt.min_pending as u64, 5, HPACK_PREFIX_SIZE_UPD) else {
+        guard hpack_encode_int(out, enc.pos, dt.min_pending, 5, HPACK_PREFIX_SIZE_UPD) else {
             return 0, ProtoError.OutputFull;
         }
         if dt.max_allowed > dt.min_pending {
             let ok_max = hpack_encode_int(
-                out, enc.pos, dt.max_allowed as u64, 5, HPACK_PREFIX_SIZE_UPD,
+                out, enc.pos, dt.max_allowed, 5, HPACK_PREFIX_SIZE_UPD,
             );
             guard ok_max else { return 0, ProtoError.OutputFull; }
         }

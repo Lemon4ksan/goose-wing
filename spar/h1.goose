@@ -84,6 +84,7 @@ struct H1Conn {
     strip_hop_by_hop:  bool           = false,
     keep_alive:        bool           = true,
     tx_chunked:        bool           = false,
+    active_req_head:   bool           = false,
     http_minor:        u8             = 1,
 }
 
@@ -116,6 +117,7 @@ fn h1_reset(s: H1Conn&, role: Role, strip_hop_by_hop: bool) {
     s.strip_hop_by_hop = strip_hop_by_hop;
     s.keep_alive = true;
     s.tx_chunked = false;
+    s.active_req_head = false;
     s.http_minor = 1;
 }
 
@@ -138,6 +140,12 @@ inline fn h1_has_bad_field_val_byte(s: const u8[:]) -> bool {
         if (b < 0x20 && b != '\t') || b == 0x7F { return true; }
     }
     return false;
+}
+
+inline fn h1_view_method_is(view: const QuillView&, method: const u8[:]) -> bool {
+    let idx = quill_find_id(view, KnownId.Method);
+    guard idx >= 0 && idx < view.entries.len else { return false; }
+    return core::equal_short(quill_val(view, view.entries[idx]), method);
 }
 
 // Appends `src` into `out` at `pos` without truncation; leaves `pos` unchanged on false.
@@ -417,8 +425,12 @@ fn h1_finalize_head(s: H1Conn&, view: const QuillView&) -> bool, ProtoError {
     } else {
         s.keep_alive = true;
     }
-    let no_body_resp = s.role == Role.Client && (st == 204 || st == 304);
+    // Defense(h1-head-no-body): RFC 9112 Section 6.3 rule 1 forbids response bodies for HEAD;
+    // consuming Content-Length or chunk bytes would desync the next keep-alive response.
+    let no_body_resp = s.role == Role.Client &&
+        (st == 204 || st == 304 || s.active_req_head);
     if no_body_resp {
+        s.active_req_head = false;
         h1_finish_msg(s);
         return true, ProtoError.None;
     }
@@ -832,6 +844,7 @@ fn h1_on_send_head(s: H1Conn&, view: QuillView, end_stream: bool, out: u8[:]) ->
     if s.role == Role.Client {
         let ok_s, s_err = h1_encode_req_start(view, out, pos);
         guard ok_s else { return Effect.Close { err: s_err, wire_code: 0 }; }
+        s.active_req_head = h1_view_method_is(view, "HEAD");
     } else {
         let st, ok_s, s_err = h1_encode_resp_start(view, out, pos);
         guard ok_s else { return Effect.Close { err: s_err, wire_code: 0 }; }

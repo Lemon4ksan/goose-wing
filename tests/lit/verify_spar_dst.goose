@@ -19,6 +19,7 @@
 // CHECK: SPAR_DST_S9E_HPACK_PROXY_OK
 // CHECK: SPAR_DST_S9F_PROXY_FLOW_RST_OK
 // CHECK: SPAR_DST_S10_AIRBRAKE_GCRA_OK
+// CHECK: SPAR_DST_S11_H1_HEAD_OK
 // CHECK: SPAR_DST_ALL_OK
 
 import std;
@@ -1264,6 +1265,85 @@ fn test_s9f_proxy_flow_and_rst() -> bool {
         p4.active_h2_stream == 0;
 }
 
+// Verifies RFC 9112 Section 6.3 rule 1: HEAD responses never carry a body regardless of
+// Content-Length or Transfer-Encoding, and ProxyBridge completes the active H2 stream.
+fn test_s11_h1_head_response() -> bool {
+    var c:   i64      = 0;
+    var out: u8[4096] = [0; 4096];
+    var q = spar::Quill { .. };
+    var sc: u8[..16384] = [];
+    let view, ok_req = spar::tunnel_build_req(q, sc, "HEAD", "/file", "", false);
+    guard ok_req else { return false; }
+    let cases: const u8[:][3] = [
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n\r\n",
+    ];
+    for resp in cases {
+        var h1 = spar::H1Conn { .. };
+        spar::h1_reset(h1, spar::Role.Client, true);
+        let es = spar::h1_step(
+            h1,
+            spar::Input.SendHead { stream_id: 1, view: view, end_stream: true },
+            c,
+            out[..],
+            DST_BASE_NS,
+        );
+        let sent = match es {
+            Send s => s.data.len > 0,
+            _ => false,
+        };
+        guard sent else { return false; }
+        let er = spar::h1_step(
+            h1, spar::Input.Bytes { data: resp, eof: false }, c, out[..], DST_BASE_NS,
+        );
+        let head_ok = match er {
+            Deliver d => match d.ev {
+                Headers h => h.end_stream && h.head.status_code == 200,
+                _ => false,
+            },
+            _ => false,
+        };
+        guard head_ok && c == resp.len && h1.phase == spar::H1Phase.StartLine && h1.keep_alive else {
+            return false;
+        }
+    }
+
+    var p = spar::ProxyBridge { .. };
+    spar::proxy_reset(p);
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var req_wire: u8[2048] = [0; 2048];
+    var tx:       u8[4096] = [0; 4096];
+    let n_req, ok_req2 = cli_encode_req(cli, 1, "HEAD", "/file", true, "", "", req_wire[..], tx[..]);
+    guard ok_req2 && n_req > 0 else { return false; }
+    var p_off: i64 = 0;
+    while p_off < n_req {
+        let _ = spar::proxy_step_client(p, req_wire[p_off..n_req], false, c, out[..], DST_BASE_NS);
+        guard c > 0 else { return false; }
+        p_off += c;
+    }
+    guard p.active_h2_stream == 1 && p.req_end_seen && !p.resp_end_seen else { return false; }
+    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 25\r\n\r\n";
+    let r = spar::proxy_step_upstream(p, resp, false, c, out[..], DST_BASE_NS);
+    guard r.status == spar::ProxyStepStatus.Progressed && c == resp.len &&
+        p.active_h2_stream == 0 && !p.resp_end_seen && r.tx_len > 0 else { return false; }
+    cli.preface = spar::H2PrefaceState.Ready;
+    var down: u8[4096] = [0; 4096];
+    var dc:   i64      = 0;
+    let de = spar::h2_step(
+        cli, spar::Input.Bytes { data: out[..r.tx_len], eof: false }, dc, down[..], DST_BASE_NS,
+    );
+    let resp_ok = match de {
+        Deliver d => match d.ev {
+            Headers h => h.stream_id == 1 && h.end_stream && h.head.status_code == 200 &&
+                h.head.cl_val == 25,
+            _ => false,
+        },
+        _ => false,
+    };
+    return resp_ok && dc > 0;
+}
+
 fn main() {
     let ok = spar::run_spar_dst_suite(0x5A17C0FFEE123456);
     assert(ok);
@@ -1285,6 +1365,8 @@ fn main() {
     if ok9f { print("SPAR_DST_S9F_PROXY_FLOW_RST_OK\n"); }
     let ok10 = test_s10_airbrake_gcra();
     if ok10 { print("SPAR_DST_S10_AIRBRAKE_GCRA_OK\n"); }
-    assert(ok7 && ok8 && ok9 && ok9b && ok9c && ok9d && ok9e && ok9f && ok10);
+    let ok11 = test_s11_h1_head_response();
+    if ok11 { print("SPAR_DST_S11_H1_HEAD_OK\n"); }
+    assert(ok7 && ok8 && ok9 && ok9b && ok9c && ok9d && ok9e && ok9f && ok10 && ok11);
     print("SPAR_DST_ALL_OK\n");
 }

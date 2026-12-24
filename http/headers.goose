@@ -4,6 +4,32 @@
 // HTTP header parsing and storage (RFC 9110, RFC 9112).
 // Stores names and values as offset slices into a contiguous buffer with
 // dedicated lookup slots for frequent standard headers.
+
+// === HTTP header storage and overflow layout ===
+//
+//   HeaderMap (value; caller-owned)                OverflowArena (root; per-connection)
+//   +--------------------------------------+       +-------------------------------------+
+//   | raw_buf: u8[..8192]                  |       | spill_raw: u8[>..]                  |
+//   |   name/value bytes for STACK entries |       |   name/value bytes for ARENA        |
+//   | entries: HeaderEntry[..128]          |       |   entries                           |
+//   |   reserved selects raw_buf/spill_raw |       | spill_entries: HeaderEntry[>..]     |
+//   |   next_idx chains duplicate names    |       |   reserved = HEADER_SRC_ARENA       |
+//   | inline_slots[64] -> first entry index|       | spill_url: u8[>..] (URL parse)      |
+//   |   0xFF = absent; chain heads         |       +-------------------------------------+
+//   | header_contains_comma[] mirrors flags|                        ^
+//   | bloom: negative pre-filter           |                        |
+//   +--------------------------------------+                        |
+//       | STACK offsets index raw_buf                              |
+//       +-- ARENA entries (in entries or spill_entries) -----------+
+//
+// Ownership and lifetime: no heap. HeaderMap and OverflowArena are values
+// whose capacities persist across keep-alive resets. ARENA offsets always
+// index arena.spill_raw even when the HeaderEntry sits in map.entries, so pass
+// the matching arena to spill-aware accessors and keep it alive while any view
+// is used. reset_for_keep_alive clears entries and zeroizes raw_buf;
+// reset_overflow_arena zeroizes spill_raw and spill_url before clearing.
+//
+// ===
 namespace wing_http;
 
 import std;
@@ -112,6 +138,11 @@ fn escape_diagnostic_control_chars<B>(input: const u8[:], out: B&) {
 
 // 256-bit fast-rejection Bloom filter for HTTP headers using keyed SipHash-1-3 (k = 2).
 // Intrinsic case-insensitivity allows O(1) non-existence verification without string comparisons.
+// Invariant(header-bloom-membership): Every live header name in both map.entries and
+// arena.spill_entries must be added at parse/append time and re-added after compaction;
+// a missing add makes might_have_header false-negative and hides a stored header. A true
+// result is only a hint because lookups still compare name_hash and folded names; stale
+// bits are safe but defeat fast rejection, so reset and compaction clear and rebuild.
 struct HeaderBloomFilter {
     bits: u64[4] = [0; 4],
 }
@@ -169,7 +200,10 @@ const MAX_OVERFLOW_SPILL_ENTRIES: i64 = 512;
 const MAX_OVERFLOW_URL_BYTES:     i64 = 65535;
 
 // Storage root for oversized HTTP headers and URLs that exceed fixed stack limits.
-// Allocated once per connection/session driver on the data stack.
+// Allocated once per connection/session driver on the data stack; buffers keep
+// capacity across resets. HEADER_SRC_ARENA entries reference spill_raw offsets and
+// may live in map.entries or spill_entries, so their views borrow this arena and
+// must not outlive a reset or compaction. spill_url is scratch for URL parsing.
 root struct OverflowArena {
     spill_raw:     u8[>..]          = [],
     spill_entries: HeaderEntry[>..] = [],
@@ -184,7 +218,11 @@ fn copy_overflow_arena(dst: OverflowArena&, src: const OverflowArena&) {
     if src.spill_url.len > 0 { dst.spill_url.append(src.spill_url[..]); }
 }
 
-// Clears and zeroizes all overflow spill buffers while preserving capacity for reuse.
+// Clears and zeroizes live overflow spill slices while preserving capacity for reuse.
+// Invariant(overflow-arena-reset): the live spill_raw and spill_url slices are
+// secure-zeroized before clear; spill_entries is dropped because its name/value
+// bytes live in spill_raw. parse_url_with_overflow also zeroizes the live spill_url
+// slice before its clear so a rejected oversized parse cannot expose the prior URL.
 fn reset_overflow_arena(arena: OverflowArena&) {
     if arena.spill_raw.len > 0 {
         core::secure_zeroize_slice(arena.spill_raw[..]);
@@ -203,6 +241,9 @@ fn reset_overflow_arena(arena: OverflowArena&) {
 //   raw_input = "https://example.com/long?token=...", arena = OverflowArena { .. }
 //   returns: view.host = "example.com", view.valid = true, err = None
 fn parse_url_with_overflow(raw_input: const u8[:], arena: OverflowArena&) -> core::UrlView, core::UrlParseError {
+    if arena.spill_url.len > 0 {
+        core::secure_zeroize_slice(arena.spill_url[..]);
+    }
     arena.spill_url.clear();
     guard raw_input.len <= MAX_OVERFLOW_URL_BYTES else {
         return core::UrlView { .. }, core::UrlParseError.InputTooLong;
@@ -397,6 +438,14 @@ fn classify_well_known_header(name: const u8[:]) -> WellKnownHeader {
 
 // ---- header entry (16 bytes aligned) ---------------------------------------
 
+// HeaderEntry stores u16 byte offsets into one backing buffer selected by
+// `reserved`: HEADER_SRC_STACK indexes map.raw_buf, HEADER_SRC_ARENA indexes
+// arena.spill_raw. `well_known_id` is the 0..62 slot for standard names (0xFF
+// otherwise) and keys inline_slots heads. `next_idx` is the 0xFF-terminated
+// duplicate chain into map.entries; spill entries are not chained. Compaction
+// rebuilds chains because removing an entry shifts every later index. Reading an
+// ARENA entry against map.raw_buf returns unrelated bytes or trips bounds guards,
+// so callers must use the spill-aware resolvers.
 struct HeaderEntry {
     name_begin:    u16 = 0,
     name_end:      u16 = 0,
@@ -444,6 +493,13 @@ checkfree fn is_non_cacheable(entry: const HeaderEntry&) -> bool {
 
 // ---- headermap data structure (two-phase zero-heap container) ---------------
 
+// Invariant(header-map-index-sync): `inline_slots` maps each well-known slot to the
+// first index in `entries` (0xFF = absent) and `next_idx` links duplicates.
+// `header_contains_comma` mirrors CONTAINS_COMMA per entry and must stay parallel on
+// push, overwrite, and compaction. `bloom` must include every live name from
+// `entries` and `arena.spill_entries`; a missing bit hides a header, while stale
+// slot/chain indices after compaction read the wrong entry or loop. `valid` is
+// cleared before parsing and set only on full success so callers discard partial maps.
 struct HeaderMap {
     raw_buf:               u8[..8192]         = [],
     entries:               HeaderEntry[..128] = [],
@@ -456,6 +512,11 @@ struct HeaderMap {
     valid:                 bool               = true,
 }
 
+// Resets map for keep-alive reuse with capacity retained. Clears slots reachable
+// from current entries (all 64 once entries >= 32); when entries is empty every
+// slot is already 0xFF by invariant. Invalidates entries, comma mirror, bloom, and
+// metadata together. Zeroizes raw_buf before clear so prior Authorization/Cookie
+// bytes cannot linger in unused capacity and reappear across keep-alive reuse.
 checkfree fn reset_for_keep_alive(map: HeaderMap&) {
     if map.entries.len > 0 && map.entries.len < 32 {
         for &e in map.entries {
@@ -734,6 +795,10 @@ fn parse_headers(
 }
 
 // Parses an HTTP/1.x header block into map, spilling into arena if headers exceed 8192 B or 128 entries.
+// Resets map and arena before parsing; on failure the defer resets both and
+// leaves map.valid false. Input longer than 8192 B is copied wholesale into
+// arena.spill_raw, so entries queued in map.entries carry HEADER_SRC_ARENA
+// offsets and must be resolved against the arena.
 //
 // Example:
 //   raw_input = "Host: api\r\nAuthorization: Bearer <jwt...>\r\n\r\n"
@@ -1537,6 +1602,12 @@ fn compact_kept_entry_into(
     write_entry_i = w + 1;
 }
 
+// Commits a compaction: swaps compacted bytes into raw_buf after zeroizing old and
+// scratch buffers, rebuilds inline_slots/next_idx chains, and refreshes bloom.
+// If spill_raw is empty while ARENA entries remain, their names cannot be reloaded
+// so existing bloom bits are kept; callers must pass the arena slice whenever
+// spilled entries can survive. Missing bloom adds hide surviving headers, and
+// skipping chain rebuild leaves dangling lookup indices.
 fn finish_compaction(
     map:           HeaderMap&,
     write_entry_i: i64,
@@ -1591,6 +1662,10 @@ fn relocate_arena_entry(entry: HeaderEntry&, src_raw: const u8[:], dst_raw: u8[>
     entry.values_end = new_ve;
 }
 
+// Relocates surviving ARENA entry offsets from spill_raw into compacted tmp_raw,
+// then swaps the buffer and zeroizes both old and scratch bytes so dropped secret
+// values do not linger. Caller must remove unwanted entries from both map.entries
+// and spill_entries first and rebuild bloom/chains afterwards.
 fn compact_arena_spill_raw(map: HeaderMap&, arena: OverflowArena&, kept_map_count: i64) {
     guard arena.spill_raw.len > 0 else { return; }
     var tmp_raw: u8[>..] = [];
@@ -1790,6 +1865,8 @@ fn remove_header_by_name(map: HeaderMap&, target_name: const u8[:]) -> bool {
     return remove_header(map, target_name);
 }
 
+// Re-appends a header with HEADER_FLAG_SENSITIVE preserved; dropping the flag
+// during copy lets later redirect stripping miss credentials.
 inline fn append_header_preserving_sensitive(
     dst:   HeaderMap&,
     name:  const u8[:],
@@ -1817,6 +1894,9 @@ fn append_all_headers(src: const HeaderMap&, dst: HeaderMap&) {
     }
 }
 
+// Keep in lockstep with is_heuristic_sensitive_header: ARENA entries use this
+// hash form when their name bytes live in spill_raw, so list drift lets sensitive
+// credentials survive redirect stripping or spill compaction.
 inline fn is_heuristic_sensitive_hash(h: u32) -> bool {
     return h == hash_header_name("authorization") ||
         h == hash_header_name("proxy-authorization") ||
@@ -1892,6 +1972,10 @@ fn readd_spill_entries_to_bloom(map: HeaderMap&, arena: const OverflowArena&) {
     }
 }
 
+// Defense(sensitive-header-strip): Removes entries marked sensitive or matching
+// the credential heuristic from stack entries, rewriting kept bytes through a
+// zeroized scratch buffer. ARENA entries whose names live in spill_raw are checked
+// by name_hash; skipping that path or clearing the flag on copy leaks secrets.
 fn remove_sensitive_headers(map: HeaderMap&) {
     let total_entries = map.entries.len;
     guard total_entries > 0 else { return; }
@@ -1919,6 +2003,10 @@ fn remove_sensitive_headers(map: HeaderMap&) {
     finish_compaction(map, write_entry_i, new_raw);
 }
 
+// Defense(sensitive-header-strip-arena): Same strip across map.entries and
+// arena.spill_entries, then compacts spill_raw and re-adds surviving spill names
+// to bloom. Omitting bloom re-add hides kept spilled headers; failing to filter
+// either table leaves credentials reachable.
 fn remove_sensitive_headers_spill(map: HeaderMap&, arena: OverflowArena&) {
     guard has_sensitive_spill_entry(map, arena) else { return; }
 
@@ -2227,6 +2315,10 @@ fn serialize_headers(map: const HeaderMap&, out: u8[>..]&) {
 
 // ---- chromium 304 not modified merge & cache persistence --------------------
 
+// RFC 9110 Section 15.4.5, RFC 9111 Section 3.2: 304 refreshes only cacheable
+// representation metadata; Set-Cookie, challenges, security state, hop-by-hop
+// headers, and content-* fields rejected by should_update_header_304 must not
+// overwrite cached values. Embedded NULs and invalid values are skipped.
 inline fn should_merge_header_304(flags: u8, name: const u8[:], val: const u8[:]) -> bool {
     guard name.len > 0 else { return false; }
     guard !http_internal::has_embedded_nulls(name) &&
@@ -2252,6 +2344,11 @@ inline fn is_persisted_header_excluded(persist_flags: u32, entry_flags: u8) -> b
 }
 
 // Merges fresh headers from a 304 Not Modified response into cached headers, rolling back on overflow.
+// Invariant(header-304-merge-rollback): Snapshots cached_headers and restores it
+// if any replacement append fails capacity, so callers see the complete merged
+// cache or the original. The first pass removes cached headers only for names
+// supplied by mergeable 304 entries; the second appends fresh values. Removing
+// either pass or the rollback leaves duplicate or partially merged cache state.
 fn try_merge_with_headers_304(cached_headers: HeaderMap&, response_304: const HeaderMap&) -> bool {
     let saved = copy(cached_headers);
     var committed = false;
@@ -2274,7 +2371,9 @@ fn try_merge_with_headers_304(cached_headers: HeaderMap&, response_304: const He
     return true;
 }
 
-// Merges fresh headers from a 304 Not Modified response into cached headers
+// Merges fresh headers from a 304 Not Modified response into cached headers.
+// Best-effort wrapper around try_merge_with_headers_304; on failure the cache is
+// already restored to its pre-merge state.
 fn merge_with_headers_304(cached_headers: HeaderMap&, response_304: const HeaderMap&) {
     let _ = try_merge_with_headers_304(cached_headers, response_304);
 }
