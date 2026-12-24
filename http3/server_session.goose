@@ -1090,7 +1090,8 @@ fn apply_h3_priority_update_ctrl(slot_idx: i64, frame_type: u64, payload: const 
         if !ok {
             return emit_h3_protocol_error(slot_idx, slot.peer_ctrl_stream_id, rfc::H3_ERR_GENERAL_PROTOCOL);
         }
-        return true;
+        // Edge server has no push-promise API, so no push ID can be promised.
+        return emit_h3_protocol_error(slot_idx, slot.peer_ctrl_stream_id, rfc::H3_ERR_ID_ERROR);
     }
     return true;
 }
@@ -1103,7 +1104,8 @@ fn apply_h3_ctrl_push_or_prio(slot_idx: i64, frame_type: u64, payload: const u8[
         if !ok {
             return emit_h3_protocol_error(slot_idx, slot.peer_ctrl_stream_id, rfc::H3_ERR_FRAME_ERROR);
         }
-        return true;
+        // Edge server has no push-promise API, so no push ID can be promised.
+        return emit_h3_protocol_error(slot_idx, slot.peer_ctrl_stream_id, rfc::H3_ERR_ID_ERROR);
     }
     if frame_type == rfc::H3_FRAME_MAX_PUSH_ID {
         let max_id, ok = parse_max_push_id(payload);

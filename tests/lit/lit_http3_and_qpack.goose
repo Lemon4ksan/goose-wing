@@ -13,6 +13,7 @@ import wire_kit from ".";
 namespace core = wing_core;
 namespace http = wing_http;
 namespace http3 = wing_http3;
+namespace h3_internal = wing_h3_internal;
 namespace quic = wing_quic;
 namespace realtime = wing_realtime;
 namespace rfc = wing_rfc;
@@ -1089,6 +1090,30 @@ fn test_priority_update_rfc9218_edge_cases() {
     var pup_wire: u8[..32] = [];
     assert(http3::encode_priority_update_push(pup_wire, 3, p_target));
     assert(http3::handle_stream_data(srv, 2, false, pup_wire[..], false) == rfc::H3_ERR_ID_ERROR);
+
+    // RFC 9218 §7.2: PRIORITY_UPDATE_PUSH ID must be in the promised set, not merely <= max promised.
+    var srv_prom = http3::new_server_connection(settings);
+    var prom_ctrl: u8[..64] = [];
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, prom_ctrl);
+    assert(http3::encode_settings_frame(prom_ctrl, settings));
+    assert(http3::handle_stream_data(srv_prom, 2, false, prom_ctrl[..], false) == rfc::H3_ERR_NO_ERROR);
+    var prom_max: u8[..32] = [];
+    assert(http3::encode_max_push_id(prom_max, 10));
+    assert(http3::handle_stream_data(srv_prom, 2, false, prom_max[..], false) == rfc::H3_ERR_NO_ERROR);
+    assert(srv_prom.promised_pushes.try_push(h3_internal::PromisedPushRecord { push_id: 5, field_hash: 0 }));
+    srv_prom.has_promised_push_id = true;
+    srv_prom.max_promised_push_id = 5;
+    assert(http3::handle_stream_data(srv_prom, 2, false, pup_wire[..], false) == rfc::H3_ERR_ID_ERROR);
+
+    // RFC 9114 §7.2.3: CANCEL_PUSH before MAX_PUSH_ID is ID_ERROR even on a server connection.
+    var srv_cp = http3::new_server_connection(settings);
+    var cp_ctrl: u8[..64] = [];
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, cp_ctrl);
+    assert(http3::encode_settings_frame(cp_ctrl, settings));
+    assert(http3::handle_stream_data(srv_cp, 2, false, cp_ctrl[..], false) == rfc::H3_ERR_NO_ERROR);
+    var cp_srv_wire: u8[..32] = [];
+    assert(http3::encode_cancel_push(cp_srv_wire, 0));
+    assert(http3::handle_stream_data(srv_cp, 2, false, cp_srv_wire[..], false) == rfc::H3_ERR_ID_ERROR);
     print("REGRESS_F005_PRIORITY_UPDATE: OK");
 }
 

@@ -1386,7 +1386,7 @@ not edit manually.
 
 ## h3-connect-only-data
 
-- [http3/server_session.goose:3055](../../http3/server_session.goose#L3055) (`mark_edge_connect_tunnel_open`):
+- [http3/server_session.goose:3057](../../http3/server_session.goose#L3057) (`mark_edge_connect_tunnel_open`):
   Marks the edge stream as a CONNECT tunnel after a 2xx response so later
   HEADERS frames fail H3_FRAME_UNEXPECTED (RFC 9114 §4.4).
 - [http3/stream_internal.goose:685](../../http3/stream_internal.goose#L685) (`handle_bidi_headers`):
@@ -1470,13 +1470,13 @@ not edit manually.
 
 ## h3-split-uni-header
 
-- [http3/connection_internal.goose:826](../../http3/connection_internal.goose#L826) (`resolve_peer_uni_header`):
+- [http3/connection_internal.goose:835](../../http3/connection_internal.goose#L835) (`resolve_peer_uni_header`):
   Buffers an incomplete unidirectional stream type or push ID varint across QUIC
   chunks per RFC 9114 §6.2 and §6.2.2; removing rejects valid split headers.
 
 ## h3-wt-server-bidi
 
-- [http3/connection.goose:556](../../http3/connection.goose#L556) (`get_or_create_bidi_stream`):
+- [http3/connection.goose:560](../../http3/connection.goose#L560) (`get_or_create_bidi_stream`):
   A client allocates peer-initiated WebTransport bidi streams only when both
   sides enabled WebTransport; other server bidi streams fail H3_STREAM_CREATION.
 

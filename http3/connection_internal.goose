@@ -68,7 +68,7 @@ fn handle_peer_priority_update(conn: http3::Connection&, frame_type: u64, payloa
         return rfc::H3_ERR_NO_ERROR;
     }
     if !conn.has_received_max_push_id || elem_id > conn.max_push_id_received ||
-       !conn.has_promised_push_id || elem_id > conn.max_promised_push_id {
+       !has_promised_push_id(conn, elem_id) {
         return fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
     }
     let _, ok_pu = parse_h3_priority_field_value(payload[off_i..], false);
@@ -106,6 +106,15 @@ fn handle_peer_extended_control_frame(conn: http3::Connection&, frame_type: u64,
 fn has_opened_push_id(conn: const http3::Connection&, push_id: u64) -> bool {
     for id in conn.opened_push_ids {
         if id == push_id {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn has_promised_push_id(conn: const http3::Connection&, push_id: u64) -> bool {
+    for &rec in conn.promised_pushes {
+        if rec.push_id == push_id {
             return true;
         }
     }

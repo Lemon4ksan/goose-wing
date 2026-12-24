@@ -499,10 +499,14 @@ fn handle_peer_control_frame(conn: Connection&, hdr: const FrameHeader&, payload
         guard ok_cp else {
             return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
         }
-        if conn.has_received_max_push_id && push_id > conn.max_push_id_received {
-            return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
+        if conn.role == ConnRole.Server {
+            guard conn.has_received_max_push_id && push_id <= conn.max_push_id_received &&
+                h3_internal::has_promised_push_id(conn, push_id) else {
+                return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
+            }
+            return rfc::H3_ERR_NO_ERROR;
         }
-        if conn.role == ConnRole.Client && (!conn.max_push_id_sent || push_id > conn.max_push_id_advertised) {
+        guard conn.max_push_id_sent && push_id <= conn.max_push_id_advertised else {
             return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
         }
         return rfc::H3_ERR_NO_ERROR;
