@@ -2289,7 +2289,7 @@ not edit manually.
 
 ## quic-frame-packet-matrix
 
-- [quic/connection.goose:297](../../quic/connection.goose#L297) (`is_frame_allowed_in_packet`):
+- [quic/connection.goose:289](../../quic/connection.goose#L289) (`is_frame_allowed_in_packet`):
   Validates a frame type against RFC 9000 §12.5 Table 3 before dispatch;
   removing accepts frames in packet types that must reject them. RFC 9000
   Section 12.5 (Table 3): Validates whether a frame type is permitted in a
