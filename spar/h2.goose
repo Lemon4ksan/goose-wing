@@ -665,7 +665,7 @@ fn h2_handle_data(
         guard payload.len > 0 && payload[0] < payload.len else {
             return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
         }
-        let app_end = payload.len - (payload[0] as i64);
+        let app_end = payload.len - payload[0];
         guard app_end >= 1 && app_end <= payload.len else {
             return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
         }
@@ -872,7 +872,7 @@ fn h2_handle_bytes(
     guard f.len <= H2_DEFAULT_MAX_FRAME else {
         return h2_fail_conn(s, ProtoError.FrameSize, H2_ERR_FRAME_SIZE_ERROR, out);
     }
-    let total = H2_FRAME_HEADER_LEN + (f.len as i64);
+    let total = H2_FRAME_HEADER_LEN + f.len;
     if data.len < total {
         if eof { return Effect.Close { err: ProtoError.Incomplete, wire_code: H2_ERR_NO_ERROR }; }
         return Effect.NeedBytes { min_bytes: total };

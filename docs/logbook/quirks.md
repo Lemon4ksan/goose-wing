@@ -21,7 +21,7 @@ not edit manually.
 
 ## Quill Wire Pseudo
 
-- [spar/h1.goose:265](../../spar/h1.goose#L265) (`parse_h1_request_line`):
+- [spar/h1.goose:273](../../spar/h1.goose#L273) (`parse_h1_request_line`):
   QUILL_SRC_STATIC_NAME reads val from scratch, not wire, so H1 pushes `:method`
   and `:path`/`:authority` with QUILL_SRC_WIRE and name_len = 0 (quill_find_id
   works; quill_name returns ""). Uses is_h2=true solely for those two start-line

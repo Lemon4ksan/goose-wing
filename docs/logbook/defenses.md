@@ -5,7 +5,7 @@ not edit manually.
 
 ## 1xx Desync
 
-- [spar/h1.goose:405](../../spar/h1.goose#L405):
+- [spar/h1.goose:413](../../spar/h1.goose#L413):
   RFC 9110 Section 15.2 & RFC 9112 Section 6.3 forbid bodies and 101 on
   H2-forwarded interim 1xx; keep_alive and active stream must stay intact.
 
@@ -106,7 +106,7 @@ not edit manually.
   Codecs never drop a connection before emitting their diagnostic reply. Store
   `pending_close` + `pending_wire_code`, return `Effect.Send`, and emit
   `Effect.Close` via `effect_close_pending()` next.
-- [spar/h1.goose:199](../../spar/h1.goose#L199) (`h1_fail`):
+- [spar/h1.goose:207](../../spar/h1.goose#L207) (`h1_fail`):
   On Role.Server, writes an HTTP/1.1 4xx/5xx diagnostic reply and latches
   pending_close so Effect.Close fires on the next Flush/step. Drops directly if
   Client or if `out` cannot hold the full error reply without truncation.
@@ -175,7 +175,7 @@ not edit manually.
 
 - [core/time/airbrake.goose:83](../../core/time/airbrake.goose#L83) (`airbrake_header_expired`):
   returns true when an armed header/trailer deadline has elapsed.
-- [spar/h1.goose:222](../../spar/h1.goose#L222) (`h1_wait_head_bytes`):
+- [spar/h1.goose:230](../../spar/h1.goose#L230) (`h1_wait_head_bytes`):
   Arms airbrake.header_deadline_ns once on byte 1 of an incomplete head or
   trailer block, emitting Effect.Timer; later partial reads check timeout and
   return NeedBytes.
@@ -1098,6 +1098,12 @@ not edit manually.
 - [server/h1_serialize_internal.goose:351](../../server/h1_serialize_internal.goose#L351) (`try_serialize_http1_fast_single_ct`):
   Verifies entry 0 is Content-Type before fast-path emission; removing emits
   wrong header names when another header occupies slot 0.
+
+## h1-head-no-body
+
+- [spar/h1.goose:428](../../spar/h1.goose#L428):
+  RFC 9112 Section 6.3 rule 1 forbids response bodies for HEAD; consuming
+  Content-Length or chunk bytes would desync the next keep-alive response.
 
 ## h1-header-strict
 
