@@ -217,6 +217,38 @@ Endpoint Contract Flow (shared across http, server, and client)
 =========================================================================
 ```
 
+## http/headers.goose
+
+Source: [http/headers.goose:8](../../http/headers.goose#L8)
+
+```text
+=== HTTP header storage and overflow layout ===
+
+  HeaderMap (value; caller-owned)                OverflowArena (root; per-connection)
+  +--------------------------------------+       +-------------------------------------+
+  | raw_buf: u8[..8192]                  |       | spill_raw: u8[>..]                  |
+  |   name/value bytes for STACK entries |       |   name/value bytes for ARENA        |
+  | entries: HeaderEntry[..128]          |       |   entries                           |
+  |   reserved selects raw_buf/spill_raw |       | spill_entries: HeaderEntry[>..]     |
+  |   next_idx chains duplicate names    |       |   reserved = HEADER_SRC_ARENA       |
+  | inline_slots[64] -> first entry index|       | spill_url: u8[>..] (URL parse)      |
+  |   0xFF = absent; chain heads         |       +-------------------------------------+
+  | header_contains_comma[] mirrors flags|                        ^
+  | bloom: negative pre-filter           |                        |
+  +--------------------------------------+                        |
+      | STACK offsets index raw_buf                              |
+      +-- ARENA entries (in entries or spill_entries) -----------+
+
+Ownership and lifetime: no heap. HeaderMap and OverflowArena are values
+whose capacities persist across keep-alive resets. ARENA offsets always
+index arena.spill_raw even when the HeaderEntry sits in map.entries, so pass
+the matching arena to spill-aware accessors and keep it alive while any view
+is used. reset_for_keep_alive clears entries and zeroizes raw_buf;
+reset_overflow_arena zeroizes spill_raw and spill_url before clearing.
+
+===
+```
+
 ## http2/hpack.goose
 
 Source: [http2/hpack.goose:22](../../http2/hpack.goose#L22)

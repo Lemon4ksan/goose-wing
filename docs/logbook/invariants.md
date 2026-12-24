@@ -182,13 +182,13 @@ Do not edit manually.
 
 ## grpc-deadline-pre-dispatch
 
-- [grpc/server_dispatch_internal.goose:2149](../../grpc/server_dispatch_internal.goose#L2149) (`step_ready_mux_streams_fn`):
+- [grpc/server_dispatch_internal.goose:2172](../../grpc/server_dispatch_internal.goose#L2172) (`step_ready_mux_streams_fn`):
   Checks slot.ctx.is_deadline_exceeded(now_ns) before invoking any bidi,
   built-in, or unary handler (mirrored in step_ready_mux_streams_stage).
 
 ## grpc-h2-pseudo-rules
 
-- [grpc/server_dispatch_internal.goose:1527](../../grpc/server_dispatch_internal.goose#L1527) (`finish_mux_header_block`):
+- [grpc/server_dispatch_internal.goose:1550](../../grpc/server_dispatch_internal.goose#L1550) (`finish_mux_header_block`):
   Trailing blocks forbid :method and :path. Initial blocks require :method,
   :scheme (http or https), and :path, and forbid :status and :protocol; any
   violation sends GOAWAY(PROTOCOL_ERROR).
@@ -201,7 +201,7 @@ Do not edit manually.
 
 ## grpc-lpm-truncation
 
-- [grpc/server_dispatch_internal.goose:1923](../../grpc/server_dispatch_internal.goose#L1923) (`finalize_mux_bidi_turn`):
+- [grpc/server_dispatch_internal.goose:1946](../../grpc/server_dispatch_internal.goose#L1946) (`finalize_mux_bidi_turn`):
   When END_STREAM arrives with no complete LPM message and unread bytes remain
   (mux_slot_rx_len > 0), ends the stream with InvalidArgument instead of
   dropping the trailing fragment.
@@ -253,11 +253,11 @@ Do not edit manually.
 
 ## h2-conn-wu-refund
 
-- [grpc/server_dispatch_internal.goose:1635](../../grpc/server_dispatch_internal.goose#L1635) (`fail_mux_data_overflow`):
+- [grpc/server_dispatch_internal.goose:1658](../../grpc/server_dispatch_internal.goose#L1658) (`fail_mux_data_overflow`):
   Adds hdr.length to mux.pending_conn_wu and flushes before failing an
   overflowed stream. Emits RST_STREAM(CANCEL) if END_STREAM has not arrived and
   the slot closed immediately, keeping the connection receive window accurate.
-- [grpc/server_dispatch_internal.goose:1658](../../grpc/server_dispatch_internal.goose#L1658) (`handle_mux_data_frame`):
+- [grpc/server_dispatch_internal.goose:1681](../../grpc/server_dispatch_internal.goose#L1681) (`handle_mux_data_frame`):
   Refunds hdr.length to mux.pending_conn_wu and flushes on every non-fatal
   dropped DATA path (H2_ERR_STREAM_CLOSED, missing slot, stream overflow) and on
   normal ingest. Stream-level pending_wu is skipped once END_STREAM is set (RFC
@@ -314,7 +314,7 @@ Do not edit manually.
 
 ## h2-preface-strip
 
-- [grpc/server_dispatch_internal.goose:2315](../../grpc/server_dispatch_internal.goose#L2315) (`serve_h2_mux_transport_fn`):
+- [grpc/server_dispatch_internal.goose:2338](../../grpc/server_dispatch_internal.goose#L2338) (`serve_h2_mux_transport_fn`):
   Strips the 24-byte client connection preface from initial_buf before queuing
   frames and skips the 50 ms recv_slice wait whenever
   mux_has_pending_bidi_messages is true (mirrored in
@@ -355,9 +355,39 @@ Do not edit manually.
   remain (!rx_paused && !eof_received); closes only on POLL_ERROR when
   paused/EOF or POLL_HANGUP without POLL_WRITE after EOF.
 
+## header-304-merge-rollback
+
+- [http/headers.goose:2343](../../http/headers.goose#L2343) (`try_merge_with_headers_304`):
+  Snapshots cached_headers and restores it if any replacement append fails
+  capacity, so callers see the complete merged cache or the original. The first
+  pass removes cached headers only for names supplied by mergeable 304 entries;
+  the second appends fresh values. Removing either pass or the rollback leaves
+  duplicate or partially merged cache state.
+
+## header-bloom-membership
+
+- [http/headers.goose:141](../../http/headers.goose#L141) (`HeaderBloomFilter`):
+  Every live header name in both map.entries and arena.spill_entries must be
+  added at parse/append time and re-added after compaction; a missing add makes
+  might_have_header false-negative and hides a stored header. A true result is
+  only a hint because lookups still compare name_hash and folded names; stale
+  bits are safe but defeat fast rejection, so reset and compaction clear and
+  rebuild.
+
+## header-map-index-sync
+
+- [http/headers.goose:492](../../http/headers.goose#L492) (`HeaderMap`):
+  `inline_slots` maps each well-known slot to the first index in `entries` (0xFF
+  = absent) and `next_idx` links duplicates. `header_contains_comma` mirrors
+  CONTAINS_COMMA per entry and must stay parallel on push, overwrite, and
+  compaction. `bloom` must include every live name from `entries` and
+  `arena.spill_entries`; a missing bit hides a header, while stale slot/chain
+  indices after compaction read the wrong entry or loop. `valid` is cleared
+  before parsing and set only on full success so callers discard partial maps.
+
 ## header-raw-shift-offsets
 
-- [http/headers.goose:1417](../../http/headers.goose#L1417) (`shift_raw_buf_left`):
+- [http/headers.goose:1478](../../http/headers.goose#L1478) (`shift_raw_buf_left`):
   Shifts values_begin/values_end independently of name_begin so obs-folded
   values relocated past from_offset stay in bounds after compaction.
 
@@ -488,6 +518,13 @@ Do not edit manually.
   onto free_link_head so prior IoLink handles and late CQEs fail generation
   checks.
 
+## overflow-arena-reset
+
+- [http/headers.goose:222](../../http/headers.goose#L222) (`reset_overflow_arena`):
+  spill_raw and spill_url are secure-zeroized before clear so credentials or
+  URLs cannot survive in retained capacity; spill_entries is dropped because its
+  name/value bytes live in spill_raw.
+
 ## parked-conn-identity
 
 - [server/reactor_async_internal.goose:211](../../server/reactor_async_internal.goose#L211) (`parked_matches_conn`):
@@ -612,7 +649,7 @@ Do not edit manually.
 
 ## rfc-9000-stream-demux
 
-- [server/reactor_accel_internal.goose:1798](../../server/reactor_accel_internal.goose#L1798) (`h3_dispatch_quic_event`):
+- [server/reactor_accel_internal.goose:1834](../../server/reactor_accel_internal.goose#L1834) (`h3_dispatch_quic_event`):
   Demuxes StreamReadable events by stream ID low bits (& 0x03): 2 routes
   client-initiated unidirectional streams to h3_edge_feed_uni_stream, 0 routes
   client-initiated bidirectional streams to h3_edge_feed_bidi_stream (RFC 9000
@@ -620,11 +657,11 @@ Do not edit manually.
 
 ## rfc-9204-qpack-order
 
-- [server/reactor_accel_internal.goose:1449](../../server/reactor_accel_internal.goose#L1449) (`h3_drain_one_qpack_stream`):
+- [server/reactor_accel_internal.goose:1485](../../server/reactor_accel_internal.goose#L1485) (`h3_drain_one_qpack_stream`):
   Peeks QPACK instructions via h3_peek_qpack_kind and consumes only bytes
   written to QUIC or queued into state.tx_streams, keeping strict in-order
   delivery on encoder/decoder unidirectional streams (RFC 9204).
-- [server/reactor_accel_internal.goose:2086](../../server/reactor_accel_internal.goose#L2086) (`h3_small_drain_one_qpack_stream`):
+- [server/reactor_accel_internal.goose:2122](../../server/reactor_accel_internal.goose#L2122) (`h3_small_drain_one_qpack_stream`):
   Mirrors peek-then-consume ordering on H3EdgeSmallState, draining queued QPACK
   bytes ahead of new direct writes.
 
@@ -700,7 +737,7 @@ Do not edit manually.
 
 ## uring-cqe-priority
 
-- [server/reactor_accel_internal.goose:1078](../../server/reactor_accel_internal.goose#L1078) (`reactor_step_uring_completions`):
+- [server/reactor_accel_internal.goose:1114](../../server/reactor_accel_internal.goose#L1114) (`reactor_step_uring_completions`):
   Dispatches CQEs in two passes, handling SEND and EPOLL tags (pass 0) before
   ACCEPT, POLL, and RECV (pass 1) so completed TX slabs return to the pool
   before incoming requests allocate new send buffers.

@@ -39,7 +39,7 @@ not edit manually.
 
 ## grpc-tx-frame-cap
 
-- [grpc/server_dispatch_internal.goose:1266](../../grpc/server_dispatch_internal.goose#L1266) (`mux_tx_slice_and_consume`):
+- [grpc/server_dispatch_internal.goose:1289](../../grpc/server_dispatch_internal.goose#L1289) (`mux_tx_slice_and_consume`):
   Caps outbound DATA payloads at min(peer_max_frame_size, 16384) so encoded
   frames fit wire_chunk: u8[..16400] even when the peer negotiates larger
   frames.
@@ -81,7 +81,7 @@ not edit manually.
 
 ## h3-uni-stream-ids
 
-- [server/reactor_accel_internal.goose:1487](../../server/reactor_accel_internal.goose#L1487) (`h3_drain_qpack_streams`):
+- [server/reactor_accel_internal.goose:1523](../../server/reactor_accel_internal.goose#L1523) (`h3_drain_qpack_streams`):
   Hardcodes server-initiated QUIC unidirectional stream IDs 3 (control in
   h3_send_uni_preambles), 7 (QPACK encoder), and 11 (QPACK decoder), relying on
   opening those three streams in fixed order (RFC 9000 Section 2.1).
@@ -119,7 +119,7 @@ not edit manually.
 
 ## legacy-shutdown-route
 
-- [grpc/server_dispatch_internal.goose:2554](../../grpc/server_dispatch_internal.goose#L2554) (`try_dispatch_connection_turn`):
+- [grpc/server_dispatch_internal.goose:2577](../../grpc/server_dispatch_internal.goose#L2577) (`try_dispatch_connection_turn`):
   Matches literal "GET /shutdown " on H1 input when server.allow_shutdown_route
   is enabled and sets server.is_running = false on HTTP 200 before falling
   through to serve_web_http1.

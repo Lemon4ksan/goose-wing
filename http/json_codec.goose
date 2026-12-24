@@ -223,6 +223,16 @@ fn prevalidate_json_document(raw: const u8[:]) -> bool {
     return depth == 0;
 }
 
+// Prevalidates `r.text` once at document start; fails `r` on invalid or deeply nested JSON.
+fn ensure_json_document_valid(r: json::Reader&) -> bool {
+    if r.pos != 0 { return true; }
+    guard prevalidate_json_document(r.text) else {
+        json::fail(r, "invalid or deeply nested json");
+        return false;
+    }
+    return true;
+}
+
 fn check_json_number_token_len(r: json::Reader&) -> bool {
     let at = skip_json_ws(r.text, r.pos);
     r.pos = at;
@@ -660,12 +670,7 @@ fn decode_tagged<B>(_t: ByteBufTag, dst: B&, r: json::Reader&) {
 // Example:
 //   r positioned at `[1,2]` -> dst = [1, 2]
 fn decode_tagged<E>(_t: ElemArrTag<E>, dst: E[>..]&, r: json::Reader&) {
-    if r.pos == 0 {
-        guard prevalidate_json_document(r.text) else {
-            json::fail(r, "invalid or deeply nested json");
-            return;
-        }
-    }
+    guard ensure_json_document_valid(r) else { return; }
     dst.clear();
     json::each_element(r) {
         var el = default<E>();
@@ -681,12 +686,7 @@ fn decode_tagged<E>(_t: ElemArrTag<E>, dst: E[>..]&, r: json::Reader&) {
 // Example:
 //   r positioned at `[{"v":"5"}]`, dst = Item[..8] -> dst.len = 1
 fn decode_bounded_array<B, E>(dst: B&, r: json::Reader&) {
-    if r.pos == 0 {
-        guard prevalidate_json_document(r.text) else {
-            json::fail(r, "invalid or deeply nested json");
-            return;
-        }
-    }
+    guard ensure_json_document_valid(r) else { return; }
     dst.clear();
     json::each_element(r) {
         if dst.len >= dst.cap {
@@ -733,12 +733,7 @@ fn from_json<T>(raw: const u8[:], out: T&) -> bool {
 // Example:
 //   r positioned at `{"id":7}` -> out.id = 7
 fn decode_json_struct<T>(out: T&, r: json::Reader&) {
-    if r.pos == 0 {
-        guard prevalidate_json_document(r.text) else {
-            json::fail(r, "invalid or deeply nested json");
-            return;
-        }
-    }
+    guard ensure_json_document_valid(r) else { return; }
     var has_more, ok_b = json_obj_begin(r);
     guard ok_b && has_more else { return; }
     var key_buf: u8[>..] = [];

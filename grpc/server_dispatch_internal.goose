@@ -470,6 +470,13 @@ fn slice_h2_data_payload(payload: const u8[:], flags: u8) -> const u8[:], bool {
     return payload[1..data_end], true;
 }
 
+// Slab ownership and buffering model: each GrpcH2StreamSlot owns a singly linked chain of
+// 32 KiB slabs from rx_slabs/tx_slabs, handed out and returned through rx_free_slab/tx_free_slab.
+// rx_active_bytes and tx_active_bytes cap total queued bytes per connection at
+// GRPC_H2_MAX_CONN_RX_BYTES and GRPC_H2_MAX_CONN_TX_BYTES (16 MiB each). Until the first spill,
+// a slot keeps RX/TX bytes in the inline 32 KiB rx_body/tx_body. Hot-path LPM reads use
+// peek_mux_rx_bytes, which copies only the requested range and never the full slab chain.
+
 // ---- Multiplexed HTTP/2 Stream Engine (Zero Global State) ---------------
 
 const GRPC_H2_MAX_STREAMS:       i64 = 16;
@@ -636,7 +643,11 @@ inline fn mux_slot_rx_len(mux: const GrpcH2MuxState&, slot_idx: i32) -> i64 {
     return if slot.rx_head_slab >= 0 { slot.rx_total_len } else { slot.rx_body.len };
 }
 
-fn mux_slot_rx_bytes(mux: GrpcH2MuxState&, slot_idx: i32) -> const u8[:] {
+// Contract: collects the unconsumed slab tail into one slice. Used only after
+// compact_mux_slot_rx_consumed has checked that rx_total_len <= slot.rx_body.cap, so the
+// chain fits in the inline rx_body buffer. Hot-path LPM reads must use peek_mux_rx_bytes,
+// which copies only the requested range instead of the whole chain.
+fn move_mux_rx_tail_to_inline(mux: GrpcH2MuxState&, slot_idx: i32) -> const u8[:] {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return ""; }
     let slot .= mux.slots[slot_idx];
     if slot.rx_head_slab < 0 {
@@ -715,6 +726,9 @@ fn peek_mux_rx_bytes(
     return written == need;
 }
 
+// Contract: appends exactly [start, start + length) bytes from rx_body or the slab chain into
+// out_buf without releasing slabs or moving lpm_cursor; the caller advances lpm_cursor. Returns
+// false when the range is invalid or shorter than queued bytes, which callers treat as Internal.
 fn append_mux_rx_range(
     mux:      const GrpcH2MuxState&,
     slot_idx: i32,
@@ -878,6 +892,11 @@ fn append_mux_stream_rx(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) 
     return append_to_mux_rx_slabs(mux, slot_idx, data);
 }
 
+// Contract: drops the first slot.lpm_cursor bytes from rx_body or the slab chain, subtracts them
+// from rx_total_len and mux.rx_active_bytes, returns emptied slabs to rx_free_slab, and resets
+// lpm_cursor to 0. If the remaining chain fits in rx_body.cap, it moves the tail inline and
+// releases the slabs. Skipping it keeps consumed slabs charged against the 16 MiB RX cap until
+// release_mux_slot.
 fn compact_mux_slot_rx_consumed(mux: GrpcH2MuxState&, slot_idx: i32) {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return; }
     let slot .= mux.slots[slot_idx];
@@ -915,7 +934,7 @@ fn compact_mux_slot_rx_consumed(mux: GrpcH2MuxState&, slot_idx: i32) {
         slot.rx_slab_off = 0;
         slot.rx_total_len = 0;
     } else if slot.rx_total_len <= slot.rx_body.cap {
-        let tail_bytes = mux_slot_rx_bytes(mux, slot_idx);
+        let tail_bytes = move_mux_rx_tail_to_inline(mux, slot_idx);
         let _ = slot.rx_body.try_set(tail_bytes);
         release_mux_rx_slabs(mux, slot_idx);
     }
@@ -1263,6 +1282,10 @@ fn queue_mux_stream_end(
     return true;
 }
 
+// Contract: encodes one DATA payload of at most min(quota, peer frame cap, 16384) bytes from
+// tx_body or the head tx slab into wire_chunk and reports is_last/end_data. It does not advance
+// out_cursor or release slabs; the caller calls advance_mux_tx_slab_cursor after a successful
+// send. The 16384-byte cap keeps the encoded frame inside wire_chunk (16400 bytes).
 // Quirk(grpc-tx-frame-cap): Caps outbound DATA payloads at min(peer_max_frame_size, 16384) so
 // encoded frames fit wire_chunk: u8[..16400] even when the peer negotiates larger frames.
 fn mux_tx_slice_and_consume(

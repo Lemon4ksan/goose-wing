@@ -73,10 +73,6 @@ namespace server = wing_server;
 namespace server_internal = wing_server_internal;
 namespace tls = wing_tls;
 
-inline fn clear_slot_proxy_verified(slot: i64) {
-    let _ = slot;
-}
-
 inline fn is_slot_proxy_verified(table: const server::SoAConnTable&, slot: i64, conn: i64) -> bool {
     guard slot >= 0 && slot < table.proxy_verified_gen.len && slot < table.proxy_verified_conn.len
         && slot < table.proxy_verified_hash.len && slot < table.generations.len
@@ -812,7 +808,6 @@ inline fn reactor_close_and_inc(
     slot_pool:     ReactorSlotPool&,
     total_served:  i64&,
 ) {
-    clear_slot_proxy_verified(slot);
     reactor_cleanup_slot(wk, epfd, table, leftover_pool, slot, slot_pool, server.pipeline);
     total_served = core::add_sat_i64(total_served, 1);
 }
