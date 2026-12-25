@@ -795,7 +795,7 @@ fn build_sse_request_wire(
 }
 
 fn validate_sse_response_head(head: const u8[:]) -> bool, bool {
-    let status, ok_st = realtime::parse_http1_status_code(head);
+    let status, ok_st = realtime::parse_http1_status_code(head, true);
     let ctype, ct_cnt = realtime::find_http1_header_counted(head, "Content-Type");
     guard ok_st && status == 200 && ct_cnt >= 1 && ctype.starts_with_fold("text/event-stream") else {
         return false, false;

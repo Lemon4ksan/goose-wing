@@ -80,10 +80,8 @@ fn test_realtime_ws_pmd_and_topic_tree(t: lit::T&) {
         var sess = client::new_session(client::Config { .. });
         defer sess.close();
         var slot = client_internal::LiveWsSlot {
-            active:    true,
-            handle_id: 1,
-            mode:      client_internal::LIVE_MODE_H1,
-            ws:        realtime::new_websocket_session(false),
+            mode: client_internal::LIVE_MODE_H1,
+            ws:   realtime::new_websocket_session(false),
             ..
         };
         // Masked client->server fragmented text: frame 1 ("he", fin=0), frame 2 ("llo", fin=1), frame 3 ("!", fin=1)

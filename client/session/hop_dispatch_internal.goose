@@ -443,11 +443,12 @@ fn race_h3_and_tcp_until_winner(
         return false, -1, win_ip;
     }
     defer net::epoll_close(race_ep);
-    guard h3_slot >= 0 && h3_slot < g_h3_ep_pool.len else {
+    guard h3_slot >= 0 && h3_slot < g_h3_ep_pool.len &&
+        g_h3_ep_pool[h3_slot].molt.phase == core::MoltPhase.Live else {
         if tcp_fd > 0 { net::fd_close(tcp_fd); }
         return false, -1, win_ip;
     }
-    let _ = net::epoll_add(race_ep, g_h3_ep_pool[h3_slot].fd, net::EPOLL_READ, 1);
+    let _ = net::epoll_add(race_ep, g_h3_ep_pool[h3_slot].value.fd, net::EPOLL_READ, 1);
     if tcp_st == 1 && tcp_fd > 0 {
         let _ = net::epoll_add(race_ep, tcp_fd, net::EPOLL_WRITE, 2);
     }

@@ -186,7 +186,7 @@ fn send_h2_rst_cancel(conn: net::PooledConnection&, stream_id: u32) {
 fn retire_h3_ep_stream(slot_idx: i64, slot_gen: u64, stream_id: u64) {
     guard stream_id > 0 && slot_idx >= 0 && slot_idx < g_h3_ep_pool.len &&
         is_live_h3_ep_slot(slot_idx, slot_gen) else { return; }
-    let slot .= g_h3_ep_pool[slot_idx];
+    let slot .= g_h3_ep_pool[slot_idx].value;
     let _ = http3::cancel_request_stream(slot.h3_conn, stream_id);
     var dec_bytes: u8[>..] = [];
     let _ = http3::drain_qpack_decoder_stream(slot.h3_conn, dec_bytes);
@@ -1400,7 +1400,7 @@ fn close_h3_response_stream(stream: client::ResponseStream&) {
     guard s_idx >= 0 && s_idx < g_h3_ep_pool.len && is_live_h3_ep_slot(s_idx, stream.h3_slot_gen) else {
         return;
     }
-    let slot .= g_h3_ep_pool[s_idx];
+    let slot .= g_h3_ep_pool[s_idx].value;
     if slot.in_use > 0 {
         slot.in_use -= 1;
     }
@@ -1473,7 +1473,7 @@ fn read_h3_body_chunk(
     guard s_idx >= 0 && s_idx < g_h3_ep_pool.len && is_live_h3_ep_slot(s_idx, stream.h3_slot_gen) else {
         return 0, client::ResponseStreamReadStatus.Error;
     }
-    let slot .= g_h3_ep_pool[s_idx];
+    let slot .= g_h3_ep_pool[s_idx].value;
     let deadline_ns = wing::calc_body_deadline_ns(stream.read_timeout_ms);
     let max_cap: i64 = if stream.max_body_bytes > 0 && stream.max_body_bytes <= 0x7FFFFFFFFFFFFFFF {
         stream.max_body_bytes as! i64
@@ -1519,6 +1519,7 @@ fn read_h3_body_chunk(
 fn populate_opened_h3_stream(
     session:    client::Session&,
     slot_idx:   i64,
+    slot_gen:   u64,
     slot:       H3PooledEndpointSlot&,
     q_sid:      u64,
     is_head:    bool,
@@ -1528,7 +1529,7 @@ fn populate_opened_h3_stream(
     out_stream.proto = client::ResponseStreamProto.Http3;
     out_stream.framing = client::ResponseBodyFraming.Http3Stream;
     out_stream.h3_slot_idx = slot_idx;
-    out_stream.h3_slot_gen = slot.generation;
+    out_stream.h3_slot_gen = slot_gen;
     out_stream.h3_stream_id = q_sid;
     out_stream.h3_is_head = is_head;
     out_stream.keep_alive = true;
@@ -1568,17 +1569,18 @@ fn open_h3_response_stream(
     signal:     const client::AbortSignal&,
     out_stream: client::ResponseStream&,
 ) -> http::Error {
-    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len && g_h3_ep_pool[slot_idx].active else {
+    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len &&
+        g_h3_ep_pool[slot_idx].molt.phase == core::MoltPhase.Live else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 endpoint inactive");
     }
-    let slot .= g_h3_ep_pool[slot_idx];
+    let slot_gen = g_h3_ep_pool[slot_idx].molt.generation;
+    let slot .= g_h3_ep_pool[slot_idx].value;
     let q_sid, ok_qs = quic::quic_endpoint_open_bidi_stream(slot.qep, slot.conn_id);
     let h_sid, ok_hs = http3::open_request_stream(slot.h3_conn);
     guard ok_qs && ok_hs && q_sid == h_sid else {
         h3_ep_close_slot(slot_idx);
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to open HTTP/3 request stream");
     }
-    let slot_gen = slot.generation;
     var committed = false;
     defer if !committed { retire_h3_ep_stream(slot_idx, slot_gen, q_sid); };
     let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
@@ -1592,8 +1594,12 @@ fn open_h3_response_stream(
         guard !signal.aborted else { return make_abort_error(signal); }
         let sc, has_sc = http3::get_status_code(slot.h3_conn, q_sid);
         if has_sc && (sc >= 200 || sc == rfc::STATUS_SWITCHING_PROTOCOLS) {
-            let pop_err = populate_opened_h3_stream(session, slot_idx, slot, q_sid, is_head, sc, out_stream);
-            if !http::ok(pop_err) { h3_ep_close_slot(slot_idx); } else { committed = true; }
+            let pop_err = populate_opened_h3_stream(session, slot_idx, slot_gen, slot, q_sid, is_head, sc, out_stream);
+            if !http::ok(pop_err) {
+                h3_ep_close_slot(slot_idx);
+                return pop_err;
+            }
+            committed = true;
             return pop_err;
         }
         let now_ns = core::sim_now_ns();
@@ -2276,8 +2282,9 @@ fn send_h3_mmap_upload(
     mf:       const core::MmapFile&,
     out_resp: http::Response&,
 ) -> bool {
-    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len && g_h3_ep_pool[slot_idx].active else { return false; }
-    let slot .= g_h3_ep_pool[slot_idx];
+    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len &&
+        g_h3_ep_pool[slot_idx].molt.phase == core::MoltPhase.Live else { return false; }
+    let slot .= g_h3_ep_pool[slot_idx].value;
     let q_sid, ok_qs = quic::quic_endpoint_open_bidi_stream(slot.qep, slot.conn_id);
     let h_sid, ok_hs = http3::open_request_stream(slot.h3_conn);
     guard ok_qs && ok_hs && q_sid == h_sid else { return false; }
