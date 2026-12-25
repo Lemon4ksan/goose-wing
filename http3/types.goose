@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === HTTP/3 Framing, QPACK & Connection Public Types (RFC 9114/9204) ===
+//
+// Module map:
+//   framing -> FrameHeader
+//   QPACK   -> QpackStaticEntry / QpackError / PseudoHeaders / HeaderField / QpackTable
+//   conn    -> StreamKind / H3BidiRxStage / H3CtrlRxStage / StreamState / StreamEntry / ConnRole
+//
+// Usage:
+//   var pseudo = http3::PseudoHeaders { .. };
+//   var tbl = http3::QpackTable { .. };
+
 // Public HTTP/3 framing, QPACK, and connection types and enums (RFC 9114, RFC 9204).
 namespace wing_http3;
 

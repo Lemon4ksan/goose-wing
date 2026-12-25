@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === HTTP/3 Framing, QPACK Arena & Validator Internal Helpers ===
+//
+// Module map:
+//   framing/settings -> append_h3_frame_parts / record_setting_identifier / apply_parsed_h3_setting
+//   QPACK pools      -> qpack_{alloc,free}_blocked_buf / qpack_entry_cost / qpack_candidate_range
+//   field checks     -> is_valid_{authority_or_host,h3_path_bytes,http_method_token,uri_scheme}
+//
+// Usage:
+//   let ok = h3_internal::is_valid_authority_or_host("example.com:443");
+//   let cost = h3_internal::qpack_entry_cost(name.len as u64, val.len as u64);
+
 // Internal constants, tables, bounded arena descriptors, and shared helpers for `http3`.
 namespace wing_h3_internal;
 

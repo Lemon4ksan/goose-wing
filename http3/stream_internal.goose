@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === HTTP/3 Outbound Headers, Validation & Bidi Stream Internal Helpers ===
+//
+// Module map:
+//   buffers  -> get_stream_body_slice / drain_stream_body_slice / release_stream_large_bufs
+//   validate -> validate_h3_{pseudo_headers,push_promise_fields} / validate_single_h3_header
+//   dispatch -> handle_bidi_{headers,stream_frames} / handle_server_wt_bidi_stream / fail_h3_*
+//
+// Usage:
+//   let err = h3_internal::handle_bidi_stream_frames(conn, s_idx, data, fin);
+//   let code = h3_internal::fail_h3_conn(conn, rfc::H3_ERR_FRAME_UNEXPECTED);
+
 // Internal HTTP/3 outbound header encoding, request/trailer/push validation,
 // and bidirectional stream frame dispatch helpers (RFC 9114, RFC 9204).
 namespace wing_h3_internal;

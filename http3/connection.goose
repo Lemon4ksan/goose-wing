@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === HTTP/3 Connection Coordinator & Stream Multiplexer (RFC 9114) ===
+//
+// Module map:
+//   lifecycle -> new_{client,server}_connection / encode_client_preambles / close_connection
+//   streams   -> open_request_stream / handle_stream_data / send_{request,response}_*
+//   priority  -> apply_stream_priority / select_next_tx_stream
+//
+// Usage:
+//   var conn = http3::new_client_connection(settings);
+//   let sid, ok = http3::open_request_stream(conn);
+
 // Deterministic zero-allocation HTTP/3 Connection Coordinator and Stream Multiplexer.
 // Conforms to RFC 9114 (HTTP/3), RFC 9204 (QPACK), and RFC 9000 (QUIC Streams).
 namespace wing_http3;

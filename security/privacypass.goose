@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Privacy Pass Token Protocol & Blind RSA (RFC 9576/9577/9578/9474) ===
+//
+// Module map:
+//   wire codec -> marshal/unmarshal_token[_challenge] / compute_challenge_digest
+//   HTTP auth  -> parse_private_token_challenge / format_private_token_authorization
+//   cache/req  -> {put,get,pop}_private_token / attach_private_token / has_private_token_challenge
+//
+// Usage:
+//   let chal, off, ok = security::parse_private_token_challenge(hdr, out_key);
+//   let tok, hit = security::get_private_token(cache, chal, now_sec, out_raw);
+
 // RFC 9576 Privacy Pass Architecture, RFC 9577 PrivateToken HTTP Authentication,
 // RFC 9578 Token wire formats, and RFC 9474 Blind RSA Type 0x0002 cryptography.
 namespace wing_security;

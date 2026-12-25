@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === gRPC & gRPC-Web Client (Unary and Streaming RPCs) ===
+//
+// Module map:
+//   config/req -> new_call_config / build_request_headers / build_http_request
+//   unary RPC  -> parse_unary_response / process_web_response / unary_call
+//   streaming  -> {open,close}_client_stream / {send,recv}_stream_message / cancel_stream
+//
+// Usage:
+//   let cfg = grpc::new_call_config("helloworld.Greeter", "SayHello");
+//   grpc::build_http_request(cfg, "https://api.example.com", payload, req);
+
 // High-level ergonomic gRPC client abstractions for Unary and Streaming RPCs.
 // Supports native gRPC over HTTP/2 & HTTP/3 and gRPC-Web (binary and text).
 namespace wing_grpc;

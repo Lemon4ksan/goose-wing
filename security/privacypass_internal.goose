@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Privacy Pass & Blind RSA Internal Helpers ===
+//
+// Module map:
+//   challenge -> read_param_key / parse_challenge_params / skip_other_auth_challenge_params
+//   cache     -> find_free_token_slot / entry_matches_challenge / header_contains_private_token_scheme
+//   blind RSA -> {encode,parse}_blind_rsa_pss_spki_der / blind_rsa_* / verify_pss_sha384_digest
+//
+// Usage:
+//   let n_be, e_be, ok = security_internal::parse_blind_rsa_spki_der(spki_der);
+//   let input = security_internal::build_blind_rsa_token_input(0x0002, nonce, digest, key_id);
+
 // Internal helpers for Privacy Pass (RFC 9577) challenge parsing and token cache lookup.
 namespace wing_security_internal;
 

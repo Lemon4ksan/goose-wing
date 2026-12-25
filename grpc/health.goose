@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === gRPC Health Checking & Server Reflection Wire Codecs ===
+//
+// Module map:
+//   health     -> ServingStatus / encode_health_{check,list}_payload / try_decode_health_list_request
+//   reflection -> decode_reflection_request / encode_reflection_{list_services,file_descriptors,error}
+//
+// Usage:
+//   let ok = grpc::encode_health_check_payload(grpc::ServingStatus.Serving, out_pb);
+//   let parsed = grpc::decode_reflection_request(wire, out_req);
+
 // Built-in gRPC Health Checking Protocol (`Check`, `Watch`, `List`) and
 // Server Reflection (`grpc.reflection.v1` / `v1alpha`, gRFC A66 / A88).
 namespace wing_grpc;

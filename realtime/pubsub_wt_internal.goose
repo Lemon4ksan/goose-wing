@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === SSE, TopicTree Pub/Sub & WebTransport Internal Helpers ===
+//
+// Module map:
+//   SSE       -> sse_process_line / sse_clean_token_len / sse_format_data_lines
+//   TopicTree -> find_topic_bucket / get_or_create_topic_bucket / deliver_subscriber_wire
+//   WebTrans  -> {read,write}_varint / route_{existing,new}_stream / close_session_streams
+//
+// Usage:
+//   let val, ok = realtime_internal::read_varint(wire, idx);
+//   let b, found = realtime_internal::find_topic_bucket(tree, "sensors/+/temp");
+
 // Internal helpers for Server-Sent Events, TopicTree pub/sub, and WebTransport.
 namespace wing_realtime_internal;
 

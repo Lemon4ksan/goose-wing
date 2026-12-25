@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === HTTP/3 Edge Server Session (Pooled 64 KiB Header Sections) ===
+//
+// Module map:
+//   events -> H3EdgeEvent / H3EdgeEventView / h3_edge_poll_event[_spill,_view]
+//   encode -> h3_edge_encode_response_headers[_spill]
+//   pool   -> H3EdgeSession / ensure_h3_uni_bufs / release_h3_uni_bufs / alloc_h3_chunk
+//
+// Usage:
+//   var ev = http3::H3EdgeEvent { .. };
+//   let got = http3::h3_edge_poll_event(sess, ev);
+
 namespace wing_http3;
 
 import core.bytes;

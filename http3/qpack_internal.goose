@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === QPACK Arena, Eviction & Field-Line Decoder Internal Helpers ===
+//
+// Module map:
+//   arena   -> qpack_evict_until / copy_to_arena / prepare_table_for_entry
+//   unacked -> find_unacked_stream_idx / release_section_refs / release_and_remove_unacked
+//   decode  -> clear_h3_pseudo_headers / decode_qpack_field_line[_to_map]
+//
+// Usage:
+//   let ok = h3_internal::qpack_evict_until(tbl, target_bytes);
+//   let err = h3_internal::decode_qpack_field_line_to_map(tbl, src, idx, base, ric, ...);
+
 // Internal QPACK arena management, eviction, unacked section tracking, and field-line decoders.
 namespace wing_h3_internal;
 

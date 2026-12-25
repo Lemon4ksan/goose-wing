@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === gRPC Canonical Status Codes & Wire Helpers ===
+//
+// Module map:
+//   types   -> StatusCode / Metadata / ErrorDetail / Status
+//   mapping -> status_{name,to_code,from_code,from_http} / h2_error_to_status
+//   MIME    -> is_content_type
+//
+// Usage:
+//   let code = grpc::status_from_http(429); // StatusCode.ResourceExhausted
+//   let wire = grpc::status_to_code(code);
+
 // gRPC wire framing constants, canonical status codes, and HTTP/2 / HTTP/3 content types.
 // Conforms to gRPC Over HTTP/2 Specification and gRPC-Web Specification.
 namespace wing_grpc;

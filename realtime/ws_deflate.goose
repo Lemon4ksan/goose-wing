@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === WebSocket permessage-deflate Extension (RFC 7692) ===
+//
+// Module map:
+//   shared    -> ws_{deflate,inflate}_message[_slice] / encode_ws_frame_compressed
+//   dedicated -> new_dedicated_ws_compressor / {deflate,inflate}_message_dedicated
+//   negotiate -> negotiate_permessage_deflate / append_permessage_deflate_response
+//
+// Usage:
+//   let neg, ok = realtime::negotiate_permessage_deflate(ext_hdr, server_cfg);
+//   let zipped = realtime::ws_deflate_message(shared, raw, out_wire);
+
 // RFC 7692 Compression Extensions for WebSocket (`permessage-deflate`) negotiation,
 // shared reactor-level compressor, and dedicated sliding-window compressor/decompressor.
 namespace wing_realtime;

@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === WebSocket Framing & Session Engine (RFC 6455 & RFC 8441) ===
+//
+// Module map:
+//   framing -> apply_mask_in_place / parse_ws_frame_header / encode_ws_frame / *_close_payload
+//   session -> new_websocket_session / send_{text,binary,ping,pong,fragment} / close[_at]
+//   rx loop -> receive[_view] / consume_frame_view / serve_ws_session_buf
+//
+// Usage:
+//   var ws = realtime::new_websocket_session(true);
+//   realtime::send_text(ws, "hello", out);
+
 // WebSocket Protocol Framing and Session Engine (RFC 6455 & RFC 8441).
 // Features:
 // - Zero-copy in-place 64-bit unrolled payload masking / unmasking

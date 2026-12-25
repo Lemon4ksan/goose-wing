@@ -67,6 +67,9 @@ namespace wire = wing_wire;
 //
 // =========================================================================
 
+// Usage:
+//   grpc_internal::serve_transport_fn<my_handler>(server, d, trans, peer_ip, false);
+
 fn build_connect_unary_get_response(
     st:          const grpc::Status&,
     res_payload: const u8[:],

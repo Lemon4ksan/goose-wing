@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Connect-RPC Internal Codec Helpers ===
+//
+// Module map:
+//   status/MIME -> connect_status_name / connect_error_http_status / is_connect_*_media_type
+//   GET query   -> scan_connect_query_pairs / decode_connect_get_payload
+//   EndStream   -> append_connect_end_stream_{error,metadata} / parse_connect_*_member
+//
+// Usage:
+//   let http_st = grpc_internal::connect_error_http_status(code);
+//   let ok = grpc_internal::is_connect_get_request(req);
+
 // Internal helpers for Connect-RPC query decoding, JSON error codecs, and EndStream envelopes.
 namespace wing_grpc_internal;
 

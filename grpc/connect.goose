@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Connect-RPC Query & EndStream Envelope Codec ===
+//
+// Module map:
+//   GET query -> is_connect_content_type / parse_connect_get_query
+//   framing   -> {encode,decode}_connect_stream_frame
+//   EndStream -> encode_connect_end_stream[_with_status] / parse_connect_end_stream
+//
+// Usage:
+//   var params = grpc::ConnectUnaryGetParams { .. };
+//   let st = grpc::parse_connect_get_query(query, params, out_payload);
+
 // Connect Protocol (connectrpc.com) status mapping, unary HTTP GET query codec,
 // and streaming EndStream (`0x02`) JSON envelope framer.
 namespace wing_grpc;

@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Sharded & Probabilistic GCRA Rate Limiter ===
+//
+// Module map:
+//   quota/cell -> new_gcra_quota / gcra_check_n / gcra_reserve_n
+//   limiters   -> new_sharded_limiter / new_probabilistic_gcra / check_rate_limit
+//   headers    -> apply_jitter_to_decision / retain_recent_shards / apply_rate_limit_headers
+//
+// Usage:
+//   let quota = security::new_gcra_quota(100, wing::secs(60), 20);
+//   var limiter = security::new_sharded_limiter(quota);
+//   let dec = security::check_rate_limit(limiter, "tenant-42", 1, now_ns);
+
 // Generic Cell Rate Algorithm (GCRA) leaky-bucket rate limiter.
 namespace wing_security;
 

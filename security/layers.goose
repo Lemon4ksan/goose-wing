@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === SSRF Request Guard Middleware Layer ===
+//
+// Module map:
+//   SsrfRequestLayer -> on_request (URL parse, scheme, port, SSRF host/IP checks)
+//   response hook    -> on_response (pass-through LayerVerdict.Continue)
+//
+// Usage:
+//   var layer = security::SsrfRequestLayer { .. };
+//   let verdict = security::on_request(layer, req, res);
+
 // Decoupled SOLID SSRF request-guard middleware layer (zero knowledge of HTTP, auth, cookies, or sockets).
 namespace wing_security;
 

@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === WebSocket Upgrade Handshakes (RFC 6455 / 8441 / 9220) ===
+//
+// Module map:
+//   keys/check -> compute_websocket_accept / validate_websocket_accept / generate_websocket_key
+//   H1 upgrade -> validate_client_upgrade_response / ws_upgrade_request
+//   H2/H3      -> format_h{2,3}_websocket_request / ws_h{2,3}_upgrade_request
+//
+// Usage:
+//   let ws, ok = realtime::ws_upgrade_request(req, resp, "chat");
+//   let sub, err = realtime::validate_client_upgrade_response(101, hdrs, raw, key, "chat");
+
 // WebSocket opening handshake and Extended CONNECT upgrade engines across HTTP/1.1 (RFC 6455),
 // HTTP/2 (RFC 8441), and HTTP/3 (RFC 9220).
 namespace wing_realtime;

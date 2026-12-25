@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === gRPC Status, Message, Timeout & Details Codecs (RFC 3986) ===
+//
+// Module map:
+//   status  -> ok / error / extract_status
+//   headers -> {encode,decode}_message / {encode,parse}_timeout
+//   details -> build_status_details / encode_status_details_bin / decode_status_details
+//
+// Usage:
+//   let st = grpc::error(grpc::StatusCode.InvalidArgument, "bad input");
+//   let ms, ok = grpc::parse_timeout("500m");
+
 // gRPC status code management, percent-encoded grpc-message, and grpc-timeout codecs.
 // Conforms to gRPC Over HTTP/2 Specification and RFC 3986.
 namespace wing_grpc;

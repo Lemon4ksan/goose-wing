@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === HTTP/3 Frame Codec & Stream Invariants (RFC 9114 §7) ===
+//
+// Module map:
+//   core frames -> parse_frame_header / encode_{frame_header,data_frame,headers_frame,push_promise}
+//   control     -> {encode,parse}_{settings_frame,goaway_frame,cancel_push,max_push_id,origin_frame}
+//   ext/WT      -> {encode,parse}_priority_update_{request,push} / *_wt_{uni,bidi}_stream_header
+//
+// Usage:
+//   let hdr, ok = http3::parse_frame_header(src, 0);
+//   let wrote = http3::encode_data_frame(out, payload);
+
 // Deterministic zero-allocation HTTP/3 Frame Codec and Stream Invariant Enforcer.
 // Conforms to RFC 9114 Section 7 (HTTP/3 Framing) and RFC 9204 Section 5.
 namespace wing_http3;

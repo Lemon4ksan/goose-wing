@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === GCRA Rate Limiter Internal Math, Slots & Arena ===
+//
+// Module map:
+//   math/eval -> clamp_clock_drift / calc_remaining_burst / eval_gcra_config / sample_gcra_jitter_ns
+//   slots     -> allocate_client_entry / admit_or_reject_new_rate_limit_slot / find_existing_slot
+//   edge/hdr  -> {alloc,release}_edge_arena_slot / edge_lookup_or_insert / set_ratelimit_u64_header
+//
+// Usage:
+//   let tat = security_internal::clamp_clock_drift(tat_old, now_ns, window_ns);
+//   let dec = security_internal::eval_gcra_config(cfg, tat, cost, now_ns);
+
 // Internal math, slot management, and header-formatting helpers for GCRA rate limiters.
 namespace wing_security_internal;
 

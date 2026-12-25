@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === gRPC Server Dispatcher (HTTP/2, Connect-RPC & gRPC-Web) ===
+//
+// Module map:
+//   registry -> new_server_dispatcher / register_{unary,server_*,client_*,bidi_*} / set_service_health
+//   dispatch -> dispatch_{unary,server_streaming,client_streaming,bidi_streaming}[_stage]
+//   serve    -> emit_h2_response_frames / serve_{h2_transport,listener,tls_listener}[_stage]
+//
+// Usage:
+//   var d = grpc::new_server_dispatcher();
+//   let _ = grpc::register_unary(d, "echo.Echo", "Ping", 1);
+//   let handled = grpc::dispatch_unary<my_handler>(d, req, now_ns, res);
+
 // gRPC server dispatcher.
 // Implements RFC gRPC over HTTP/2, RFC 7540/9113 framing, and RFC gRPC-Web (binary and text).
 namespace wing_grpc;

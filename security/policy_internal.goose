@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === CORS & SSRF Policy Internal Helpers ===
+//
+// Module map:
+//   CORS helpers -> match_cors_wildcard_host / validate_cors_token_list / merge_response_vary_tokens
+//   header scan  -> find_unique_cors_header[_spill] / apply_cors_preflight_headers
+//   IP/DNS SSRF  -> parse_flexible_ipv4 / is_private_ipv4 / is_{private,cloud_metadata}_*_ipv6_*
+//
+// Usage:
+//   let ok = security_internal::is_valid_cors_token("content-type");
+//   let parsed = security_internal::parse_flexible_ipv4("127.0.0.1", octets);
+
 // Internal helpers for CORS origin/header policy and SSRF IP/domain validation.
 namespace wing_security_internal;
 

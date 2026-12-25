@@ -145,3 +145,96 @@ storage reclaimed on poll, reset, or close. `h3_edge_poll_event_spill` populates
 `http::OverflowArena`, `h3_edge_poll_event_view` yields zero-copy
 `http::HeaderView` slices backed by slot staging buffers, and
 `h3_edge_encode_response_headers_spill` encodes up to 64 KiB response headers.
+
+### Internal cross-file contracts
+
+`scripts/check_module_isolation.py` treats this table and the blocks above as
+the visibility boundary for cross-file calls inside `http3/`.
+
+| Function | File | Description |
+| :--- | :--- | :--- |
+| `encode_h3_preambles_with_settings` | `connection.goose` | Encodes control, QPACK encoder, and decoder stream preambles |
+| `find_stream_idx` | `connection.goose` | Finds an active `StreamEntry` slot by QUIC `stream_id` |
+| `handle_peer_control_frame` | `connection.goose` | Processes one frame from the peer HTTP/3 control stream |
+| `validate_h3_headers` | `connection.goose` | Validates decoded HTTP/3 pseudo and regular headers |
+| `check_bidi_stream_fin_complete` | `connection_internal.goose` | Checks bidirectional stream framing completion on FIN |
+| `handle_peer_extended_control_frame` | `connection_internal.goose` | Processes `ORIGIN`, `PRIORITY_UPDATE`, and extension frames |
+| `handle_uni_stream_data` | `connection_internal.goose` | Advances control, push, and QPACK unidirectional streams |
+| `has_promised_push_id` | `connection_internal.goose` | Checks whether `push_id` has been promised on the connection |
+| `is_qpack_dec_instr_incomplete` | `connection_internal.goose` | Detects truncated QPACK decoder-stream instructions |
+| `is_qpack_enc_instr_incomplete` | `connection_internal.goose` | Detects truncated QPACK encoder-stream instructions |
+| `pop_ready_blocked_qpack_stream` | `connection_internal.goose` | Pops one blocked stream whose RIC is now satisfied |
+| `decode_wt_bidi_stream_header` | `framing.goose` | Decodes WebTransport bidi stream header (`0x41` + session ID) |
+| `encode_wt_bidi_stream_header` | `framing.goose` | Encodes WebTransport bidi stream header (`0x41` + session ID) |
+| `encode_wt_uni_stream_header` | `framing.goose` | Encodes WebTransport uni stream preamble (`0x54` + session ID) |
+| `append_h3_frame_parts` | `internal.goose` | Appends HTTP/3 frame header and payload bytes atomically |
+| `apply_parsed_h3_setting` | `internal.goose` | Applies one validated HTTP/3 setting ID/value pair |
+| `encode_qpack_dyn_index_line` | `internal.goose` | Encodes a QPACK dynamic-indexed field line |
+| `has_blocked_stream_before` | `internal.goose` | Checks earlier blocked entries for the same `stream_id` |
+| `has_ctl_chars` | `internal.goose` | Rejects prohibited control characters in field values |
+| `is_forbidden_connection_header` | `internal.goose` | Rejects forbidden connection-specific HTTP/3 headers |
+| `is_qpack_token_char` | `internal.goose` | Matches RFC 9110 `tchar` bytes for QPACK names |
+| `is_valid_ascii_origin` | `internal.goose` | Validates ASCII origin strings in `ORIGIN` frames |
+| `is_valid_authority_or_host` | `internal.goose` | Validates `:authority` and `host` header syntax |
+| `is_valid_h3_path_bytes` | `internal.goose` | Validates `:path` byte constraints for HTTP/3 |
+| `is_valid_http_method_token` | `internal.goose` | Validates `:method` token characters |
+| `is_valid_uri_scheme` | `internal.goose` | Validates `:scheme` RFC 3986 syntax |
+| `parse_h3_priority_field_value` | `internal.goose` | Parses RFC 9218 `Priority` Structured Field value |
+| `qpack_alloc_blocked_buf` | `internal.goose` | Allocates a pooled buffer slot for a blocked field section |
+| `qpack_blocked_entry_data` | `internal.goose` | Returns the borrowed bytes slice for a blocked entry |
+| `qpack_candidate_range` | `internal.goose` | Looks up static-table candidate range for `name_len` |
+| `qpack_entry_cost` | `internal.goose` | Computes RFC 9204 entry size (`name_len + val_len + 32`) |
+| `qpack_free_blocked_buf` | `internal.goose` | Returns a blocked-stream buffer slot to the pool |
+| `record_dynamic_abs_used` | `internal.goose` | Tracks highest dynamic table absolute index referenced |
+| `record_setting_identifier` | `internal.goose` | Records seen `SETTINGS` IDs and rejects duplicates |
+| `decode_qpack_section_ric` | `qpack.goose` | Decodes Required Insert Count prefix from a field section |
+| `encode_qpack_insert_count_inc` | `qpack.goose` | Encodes QPACK Insert Count Increment instruction |
+| `encode_qpack_section_ack` | `qpack.goose` | Encodes QPACK Section Acknowledgment instruction |
+| `encode_qpack_set_capacity` | `qpack.goose` | Encodes Set Dynamic Table Capacity and updates table limit |
+| `encode_qpack_stream_cancel` | `qpack.goose` | Encodes QPACK Stream Cancellation instruction |
+| `prepend_qpack_section_prefix` | `qpack.goose` | Prepends `RIC || S|DeltaBase` and tracks unacked refs |
+| `qpack_is_stream_blocked` | `qpack.goose` | Checks whether `stream_id` has a queued blocked section |
+| `qpack_release_all_blocked` | `qpack.goose` | Frees all pooled blocked-stream buffers on a `QpackTable` |
+| `qpack_unblock_stream` | `qpack.goose` | Removes and frees all blocked entries for `stream_id` |
+| `qpack_unpin_entry` | `qpack.goose` | Decrements pin count for a referenced dynamic entry |
+| `decode_base` | `qpack_codec.goose` | Decodes QPACK `Base` index from sign bit, delta, and RIC |
+| `decode_qpack_string` | `qpack_codec.goose` | Decodes raw or Huffman QPACK string literal |
+| `decode_ric` | `qpack_codec.goose` | Decodes QPACK Required Insert Count per RFC 9204 §4.5.1 |
+| `emit_field_checked` | `qpack_codec.goose` | Emits one decoded field while enforcing section byte budget |
+| `encode_base` | `qpack_codec.goose` | Encodes QPACK `Base` relative to RIC as sign and delta |
+| `encode_ric` | `qpack_codec.goose` | Encodes QPACK Required Insert Count per RFC 9204 §4.5.1.1 |
+| `find_qpack_static_field` | `qpack_codec.goose` | Finds QPACK static table index by name and optional value |
+| `get_qpack_static_field` | `qpack_codec.goose` | Returns a QPACK static table entry at index `0..98` |
+| `qpack_decode_int` | `qpack_codec.goose` | Decodes RFC 9204 prefix-coded integer |
+| `validate_qpack_field_name` | `qpack_codec.goose` | Validates lowercase HTTP/3 field name bytes |
+| `validate_qpack_field_val` | `qpack_codec.goose` | Validates HTTP/3 field value bytes |
+| `clear_h3_pseudo_headers` | `qpack_internal.goose` | Resets `PseudoHeaders` fields between sections |
+| `copy_to_arena` | `qpack_internal.goose` | Copies name and value bytes into the dynamic table arena |
+| `decode_qpack_field_line` | `qpack_internal.goose` | Decodes one QPACK field line into a generic sink |
+| `decode_qpack_field_line_to_map` | `qpack_internal.goose` | Decodes one QPACK field line into `PseudoHeaders`/`HeaderMap` |
+| `find_unacked_stream_idx` | `qpack_internal.goose` | Finds unacknowledged section tracking entry by `stream_id` |
+| `prepare_table_for_entry` | `qpack_internal.goose` | Evicts and checks arena room before dynamic insertion |
+| `qpack_count_blocked_streams` | `qpack_internal.goose` | Counts distinct streams queued as QPACK-blocked |
+| `qpack_evict_until` | `qpack_internal.goose` | Evicts oldest unpinned entries until `target_bytes` fits |
+| `qpack_lookup_name_absolute` | `qpack_internal.goose` | Reads only the name slice for an absolute dynamic entry |
+| `release_and_remove_unacked` | `qpack_internal.goose` | Unpins dynamic refs and removes unacked tracking for a stream |
+| `release_section_refs` | `qpack_internal.goose` | Decrements pin counts for a section's referenced entries |
+| `validate_literal_inputs` | `qpack_internal.goose` | Validates name and value before dynamic table insertion |
+| `drain_stream_body_slice` | `stream_internal.goose` | Copies and drains buffered request/response body bytes |
+| `emit_or_queue_qpack_section_ack` | `stream_internal.goose` | Emits or queues a QPACK Section Acknowledgment |
+| `encode_h3_extra_headers` | `stream_internal.goose` | Encodes non-pseudo headers into a QPACK field section |
+| `fail_h3_conn` | `stream_internal.goose` | Marks an HTTP/3 `Connection` failed and returns error code |
+| `fail_h3_stream_or_conn` | `stream_internal.goose` | Maps message errors to stream or connection error codes |
+| `get_stream_body_slice` | `stream_internal.goose` | Returns a borrowed slice of buffered stream body bytes |
+| `handle_bidi_headers` | `stream_internal.goose` | Decodes and validates a `HEADERS` frame on a bidi stream |
+| `handle_bidi_stream_frames` | `stream_internal.goose` | Parses and dispatches framed data on a bidi stream |
+| `handle_server_wt_bidi_stream` | `stream_internal.goose` | Handles server-side WebTransport bidi stream preambles |
+| `is_better_h3_tx_candidate` | `stream_internal.goose` | Compares two streams by RFC 9218 transmit priority |
+| `mark_connect_tunnel_response` | `stream_internal.goose` | Transitions a stream into tunnel mode on 2xx `CONNECT` |
+| `prepend_partial_wire` | `stream_internal.goose` | Prepends residual partial frame bytes ahead of incoming data |
+| `read_h3_varint_hdr_step` | `stream_internal.goose` | Reads an incremental varint frame header across chunks |
+| `record_or_verify_promised_push` | `stream_internal.goose` | Records a `PUSH_PROMISE` or checks duplicate equality |
+| `release_stream_large_bufs` | `stream_internal.goose` | Returns pooled large body buffers owned by a `StreamEntry` |
+| `validate_h3_pseudo_headers` | `stream_internal.goose` | Validates HTTP/3 request/response/CONNECT pseudo-headers |
+| `validate_h3_push_promise_fields` | `stream_internal.goose` | Validates required pseudo-headers on `PUSH_PROMISE` |
+| `validate_single_h3_header` | `stream_internal.goose` | Validates one regular or pseudo field line against RFC 9114 |

@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Gateway GCRA Rate Limiter & Client Shield ===
+//
+// Module map:
+//   single cell -> new_gcra_config / gcra_{check,peek,penalize,reset}
+//   per-client  -> new_gateway_rate_limiter / check_gateway_rate_limit / evict_idle_gateway_clients
+//   edge arena  -> EdgeRateLimiter via security_internal arena slots
+//
+// Usage:
+//   var limiter = security::new_gateway_rate_limiter(100, 20);
+//   let dec = security::check_gateway_rate_limit(limiter, "198.51.100.7", 1, now_ns);
+
 // Generic Cell Rate Algorithm (GCRA) Rate Limiter and Gateway Sentinel Shield.
 // Implements zero-allocation rate limiting with burst tolerance (tau),
 // emission interval (T), Theoretical Arrival Time (TAT) tracking,

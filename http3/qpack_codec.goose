@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === QPACK Primitive Codecs, Static Table & Field Validators (RFC 9204) ===
+//
+// Module map:
+//   static  -> get_qpack_static_field / find_qpack_static_field
+//   prefix  -> qpack_decode_int / {decode,encode}_ric / {decode,encode}_base / decode_qpack_string
+//   checked -> validate_qpack_field_{name,val} / emit_field_checked
+//
+// Usage:
+//   let entry, ok = http3::get_qpack_static_field(0);
+//   let val, consumed, valid = http3::qpack_decode_int(src, 0, 7);
+
 // Leaf QPACK primitive codecs, static/dynamic lookups, and syntax validators (RFC 9204).
 namespace wing_http3;
 

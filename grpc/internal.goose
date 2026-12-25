@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === gRPC Framing, Status, Health & Client Internal Helpers ===
+//
+// Module map:
+//   MIME/meta  -> matches_media_type / is_web[_text] / is_valid_custom_metadata
+//   codec/pb   -> {compress,decompress}_grpc_payload / read_pb_{tag,len_bytes} / write_pb_*
+//   unary/web  -> parse_status_proto_field / parse_web_{trailer_line,unary_body} / decode_native_*
+//
+// Usage:
+//   let tag_num, wire_ty, ok = grpc_internal::read_pb_tag(wire, idx);
+//   let ok_meta = grpc_internal::is_valid_custom_metadata("x-trace-id", "abc");
+
 // Internal helpers for gRPC framing, status codecs, health checks, and client parsing.
 namespace wing_grpc_internal;
 
