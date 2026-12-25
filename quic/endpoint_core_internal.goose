@@ -2673,7 +2673,7 @@ fn ep_cid_map_remove(
         if ep_cid_entry_matches(e, ep_idx, ep_gen, cid) {
             guard e.c_idx == c_idx else { return; }
             ep_cid_map_shift_delete(entries, p_i, mask);
-            count = core::sub_sat_i64(count, 1);
+            if count > 0 { count -= 1; }
             return;
         }
         pos = (pos + 1) & mask;

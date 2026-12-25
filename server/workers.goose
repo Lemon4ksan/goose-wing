@@ -90,7 +90,13 @@ fn serve_workers(
     var total_served: i64 = 0;
     for _ in eff_workers {
         let res = qget<ReactorWorkerResult>();
-        total_served = core::add_sat_i64(total_served, res.served);
+        if res.served > 0 {
+            total_served = if total_served <= core::I64_MAX - res.served {
+                total_served + res.served
+            } else {
+                core::I64_MAX
+            };
+        }
     }
     for id in ids {
         thread_wait(id);

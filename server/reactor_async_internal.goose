@@ -696,7 +696,7 @@ fn is_async_ws_oversize_frame(rx_slice: const u8[:], rx_len: i64, cap: i64) -> b
     let ws_len_code = rx_slice[1] & 0x7F;
     let ws_masked = (rx_slice[1] & 0x80) != 0;
     var ws_hdr_len: i64 = 2;
-    var ws_pay_len: u64 = ws_len_code;
+    var ws_pay_len = ws_len_code as u64;
     if ws_len_code == 126 {
         ws_hdr_len = 4;
         guard rx_slice.len >= 4 else { return false; }

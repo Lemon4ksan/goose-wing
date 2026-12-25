@@ -444,7 +444,8 @@ fn send_iovec_array_all(fd: i64, arr: core::IoVecArray&) -> i32 {
     while cur.iovec_count() > 0 {
         let sent = net::tcp_sendv(fd, cur);
         guard sent > 0 else { return if sent < 0 { sent } else { -1 }; }
-        total_sent = core::add_sat_i64(total_sent, sent);
+        let s = sent as i64;
+        total_sent = if total_sent <= core::I64_MAX - s { total_sent + s } else { core::I64_MAX };
     }
     return min(total_sent, 0x7FFFFFFF) as i32;
 }
@@ -470,7 +471,7 @@ fn send_http1_response_iov<Res, B>(
     for i in n {
         let chunk = body_iov.iovec_get(i);
         let clen = chunk.len;
-        iov_total = core::add_sat_i64(iov_total, clen);
+        iov_total = if iov_total <= core::I64_MAX - clen { iov_total + clen } else { core::I64_MAX };
     }
     if !is_empty_status && http::has_header(res.headers, rfc::HEADER_CONTENT_LENGTH) {
         let cl_val, ok_cl = http::get_header(res.headers, rfc::HEADER_CONTENT_LENGTH).trim_lws().parse_u64_dec();
@@ -490,7 +491,8 @@ fn send_http1_response_iov<Res, B>(
             if arr.iovec_count() >= 16 {
                 let sent = send_iovec_array_all(fd, arr);
                 guard sent >= 0 else { return sent; }
-                total_sent = core::add_sat_i64(total_sent, sent);
+                let s = sent as i64;
+                total_sent = if total_sent <= core::I64_MAX - s { total_sent + s } else { core::I64_MAX };
                 arr = core::new_iovec_array();
             }
             arr.iovec_push(chunk);

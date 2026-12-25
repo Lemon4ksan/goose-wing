@@ -60,13 +60,6 @@ const REACTOR_MAX_H2_SESSIONS: i64 = 128;
 // Upper bound matching `ASYNC_REACTOR_MAX_H2` when `HttpServer.max_h2_sessions` opts in.
 const REACTOR_MAX_H2_SESSIONS_CEIL: i64 = 4096;
 
-// Legacy single-threaded reactor state retained for `alloc_reactor_h2_session`,
-// `ensure_h2_session`, `drive_page_ring_conn`, and `tools/tls/server.goose`.
-// Multi-connection `serve_reactor_loop` workers use stack-local `wk.state` instead.
-var g_default_reactor: server_internal::ReactorState = server_internal::ReactorState { .. };
-
-var g_reactor_chunk: server_internal::ReactorIngressBuf = server_internal::ReactorIngressBuf { .. };
-
 var g_reactor_cork_bufs: u8[..65536][>..] = [];
 
 var g_reactor_tls_plain_bufs: u8[..32768][>..] = [];
@@ -229,37 +222,6 @@ fn release_worker_h2_session(
         table.is_h2[slot] = false;
         free_worker_h2_session(state, h2_idx, pipeline);
     }
-}
-
-fn alloc_reactor_h2_session(
-    pipeline:    ServerPipelineConfig&,
-    server_name: const u8[:],
-    now_ms:      u64,
-    max_streams: u32 = 0,
-) -> i16 {
-    let idx = alloc_worker_h2_session(g_default_reactor, pipeline, server_name, now_ms, max_streams);
-    guard idx >= 0 && idx <= 32767 else { return -1; }
-    return idx as i16;
-}
-
-fn free_reactor_h2_session(h2_idx: i16, pipeline: ServerPipelineConfig&) {
-    free_worker_h2_session(g_default_reactor, h2_idx, pipeline);
-}
-
-// Encapsulated UFCS method on SoAConnTable: acquires or returns the persistent H2ServerSession index for `slot`.
-fn ensure_h2_session(
-    table:       SoAConnTable&,
-    slot:        i64,
-    pipeline:    ServerPipelineConfig&,
-    server_name: const u8[:],
-    now_ms:      u64,
-) -> i64 {
-    return ensure_worker_h2_session(g_default_reactor, table, slot, pipeline, server_name, now_ms);
-}
-
-// Encapsulated UFCS method on SoAConnTable: detaches and cleans up any H2ServerSession bound to `slot`.
-fn release_h2_session(table: SoAConnTable&, slot: i64, pipeline: ServerPipelineConfig&) {
-    release_worker_h2_session(g_default_reactor, table, slot, pipeline);
 }
 
 // Encapsulated UFCS method on SoAConnTable: construct a polymorphic net::Transport for `slot`.

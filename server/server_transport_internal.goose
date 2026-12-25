@@ -1291,18 +1291,19 @@ fn finish_page_ring_dispatch<Stage>(
 }
 
 fn step_page_ring_conn<Stage>(
-    server:     server::HttpServer&,
-    conn:       i64,
-    peer_ip:    const u8[:],
-    ring:       core::PageRingBuffer&,
-    cork:       core::CorkBuffer&,
-    big_out:    u8[>..]&,
-    peek_chunk: ReactorIngressBuf&,
-    h2_idx:     i64,
-    stage:      Stage&,
+    server:        server::HttpServer&,
+    conn:          i64,
+    peer_ip:       const u8[:],
+    ring:          core::PageRingBuffer&,
+    cork:          core::CorkBuffer&,
+    big_out:       u8[>..]&,
+    peek_chunk:    ReactorIngressBuf&,
+    reactor_state: ReactorState&,
+    h2_idx:        i64,
+    stage:         Stage&,
 ) -> bool {
-    guard h2_idx >= 0 && h2_idx < server::g_default_reactor.h2_sessions.len else { return false; }
-    let h2_sess .= server::g_default_reactor.h2_sessions[h2_idx];
+    guard h2_idx >= 0 && h2_idx < reactor_state.h2_sessions.len else { return false; }
+    let h2_sess .= reactor_state.h2_sessions[h2_idx];
     if ring.count > 0 {
         big_out.clear();
         let handled, ok_buf = server::handle_connection_page_ring_scratch_h2(
@@ -1326,14 +1327,15 @@ fn step_page_ring_conn<Stage>(
 // Defense(page-ring-h2-persist): Allocates one h2_idx per TCP connection across turns with
 // deferred free; removing resets H2 connection state between reads.
 fn drive_page_ring_conn<Stage>(
-    server:     server::HttpServer&,
-    conn:       i64,
-    ring:       core::PageRingBuffer&,
-    cork:       core::CorkBuffer&,
-    big_out:    u8[>..]&,
-    peek_chunk: ReactorIngressBuf&,
-    peer_ip:    u8[..64]&,
-    stage:      Stage&,
+    server:        server::HttpServer&,
+    conn:          i64,
+    ring:          core::PageRingBuffer&,
+    cork:          core::CorkBuffer&,
+    big_out:       u8[>..]&,
+    peek_chunk:    ReactorIngressBuf&,
+    reactor_state: ReactorState&,
+    peer_ip:       u8[..64]&,
+    stage:         Stage&,
 ) {
     configure_accepted_tcp_conn(conn, server);
     defer net::tcp_close(conn);
@@ -1342,16 +1344,19 @@ fn drive_page_ring_conn<Stage>(
     cork.cork_reset();
     net::tcp_get_peer_ip(conn, peer_ip);
     let h2_idx = server::alloc_temp_h2_session(
+        reactor_state,
         server.pipeline,
         server.server_name[..],
         core::monotonic_now().as_nanos(),
         server.max_h2_concurrent_streams,
     );
-    guard h2_idx >= 0 && h2_idx < server::REACTOR_MAX_H2_SESSIONS else { return; }
-    defer server::free_reactor_h2_session(h2_idx as i16, server.pipeline);
+    guard h2_idx >= 0 && h2_idx < reactor_state.h2_sessions.len else { return; }
+    defer server::free_worker_h2_session(reactor_state, h2_idx as i32, server.pipeline);
 
     while !server::should_stop(server) {
-        if !step_page_ring_conn(server, conn, peer_ip[..], ring, cork, big_out, peek_chunk, h2_idx, stage) {
+        if !step_page_ring_conn(
+            server, conn, peer_ip[..], ring, cork, big_out, peek_chunk, reactor_state, h2_idx, stage,
+        ) {
             break;
         }
     }
@@ -1368,6 +1373,7 @@ fn serve_page_ring_loop<Stage>(
     var cork = core::new_cork_buffer();
     var big_out: u8[>..] = [];
     var peek_chunk = ReactorIngressBuf { .. };
+    var reactor_state = ReactorState { .. };
     var peer_ip:      u8[..64] = [];
     var total_served: i64      = 0;
     server::init_run_state(server);
@@ -1377,7 +1383,7 @@ fn serve_page_ring_loop<Stage>(
         if conn <= 0 {
             continue;
         }
-        drive_page_ring_conn(server, conn, ring, cork, big_out, peek_chunk, peer_ip, stage);
+        drive_page_ring_conn(server, conn, ring, cork, big_out, peek_chunk, reactor_state, peer_ip, stage);
         if total_served < core::I64_MAX {
             total_served += 1;
         }

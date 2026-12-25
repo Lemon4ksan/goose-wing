@@ -10,6 +10,7 @@ import wing from "../..";
 namespace core = wing_core;
 namespace net = wing_net;
 namespace server = wing_server;
+namespace server_internal = wing_server_internal;
 namespace tls = wing_tls;
 
 const NST_LIFETIME_SEC: u32 = 3600;
@@ -44,19 +45,20 @@ fn issue_session_ticket(conn: i64, slot_idx: u16, seq: u64) {
 }
 
 fn run_session_io(
-    conn:     i64,
-    slot_idx: u16,
-    server:   server::HttpServer&,
-    pipe:     core::PipeBuffer&,
-    cork:     core::CorkBuffer&,
+    conn:          i64,
+    slot_idx:      u16,
+    server:        server::HttpServer&,
+    pipe:          core::PipeBuffer&,
+    cork:          core::CorkBuffer&,
+    reactor_state: server_internal::ReactorState&,
 ) {
     defer tls::transport_close(conn, slot_idx);
     pipe.pipe_reset();
     cork.cork_reset();
 
-    let h2_idx = server::alloc_temp_h2_session(server.pipeline, server.server_name[..], 0);
-    guard h2_idx >= 0 && h2_idx < server::REACTOR_MAX_H2_SESSIONS else { return; }
-    defer server::free_reactor_h2_session(h2_idx as i16, server.pipeline);
+    let h2_idx = server::alloc_worker_h2_session(reactor_state, server.pipeline, server.server_name[..], 0);
+    guard h2_idx >= 0 && h2_idx < reactor_state.h2_sessions.len else { return; }
+    defer server::free_worker_h2_session(reactor_state, h2_idx, server.pipeline);
 
     loop {
         let recvd = server::tls_recv_pipe(conn, slot_idx, pipe, RECV_BUF_BYTES, RECV_TIMEOUT_MS);
@@ -69,7 +71,7 @@ fn run_session_io(
             pipe,
             now_ns,
             cork,
-            server::g_default_reactor.h2_sessions[h2_idx],
+            reactor_state.h2_sessions[h2_idx],
         );
         let should_close = !ok || server::response_wire_has_connection_close(cork.cork_as_slice());
         if cork.cork_pending() > 0 {
@@ -126,6 +128,7 @@ fn main() {
 
     var pipe = core::new_pipe_buffer();
     var cork = core::new_cork_buffer();
+    var reactor_state = server_internal::ReactorState { .. };
     var ticket_seq: u64 = 0;
 
     loop {
@@ -139,6 +142,6 @@ fn main() {
         }
         ticket_seq = core::add_sat_u64(ticket_seq, 1);
         issue_session_ticket(conn, slot_idx, ticket_seq);
-        run_session_io(conn, slot_idx, server, pipe, cork);
+        run_session_io(conn, slot_idx, server, pipe, cork, reactor_state);
     }
 }

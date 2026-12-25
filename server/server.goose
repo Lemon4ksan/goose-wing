@@ -1219,12 +1219,13 @@ fn handle_connection_pipe<B>(
 }
 
 inline fn alloc_temp_h2_session(
+    state:       server_internal::ReactorState&,
     pipeline:    ServerPipelineConfig&,
     server_name: const u8[:],
     now_ns:      u64,
     max_streams: u32 = 0,
 ) -> i64 {
-    return alloc_reactor_h2_session(pipeline, server_name, div_euclid(now_ns, 1000000), max_streams);
+    return alloc_worker_h2_session(state, pipeline, server_name, div_euclid(now_ns, 1000000), max_streams);
 }
 
 fn handle_connection_pipe_with_stage<Stage, B>(

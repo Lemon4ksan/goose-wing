@@ -11,6 +11,7 @@ namespace core = wing_core;
 namespace net = wing_net;
 namespace rfc = wing_rfc;
 namespace server = wing_server;
+namespace server_internal = wing_server_internal;
 namespace tls = wing_tls;
 
 // RFC 8446 Section 6.2: Alert Descriptions used for fail-closed state-machine rejections.
@@ -203,9 +204,10 @@ fn serve_live_tls13_session(
 
     var pipe = core::new_pipe_buffer();
     var cork = core::new_cork_buffer();
+    var reactor_state = server_internal::ReactorState { .. };
     let is_h2_alpn = tls::session_alpn(slot_idx) == "h2";
-    let h2_idx = server::alloc_temp_h2_session(server.pipeline, server.server_name[..], 0);
-    guard h2_idx >= 0 && h2_idx < server::REACTOR_MAX_H2_SESSIONS else {
+    let h2_idx = server::alloc_worker_h2_session(reactor_state, server.pipeline, server.server_name[..], 0);
+    guard h2_idx >= 0 && h2_idx < reactor_state.h2_sessions.len else {
         tls::free_cipher_slot(slot_idx);
         return;
     }
@@ -214,7 +216,7 @@ fn serve_live_tls13_session(
         let recvd = server::tls_recv_pipe(conn, slot_idx, pipe, 4096, 2000);
         if recvd <= 0 { break; }
 
-        if is_h2_alpn && !server::g_default_reactor.h2_sessions[h2_idx].preface_handled {
+        if is_h2_alpn && !reactor_state.h2_sessions[h2_idx].preface_handled {
             let unread = pipe.readable_slice();
             if unread.len > 0
                 && !server::is_partial_h2_client_preface(unread)
@@ -225,7 +227,7 @@ fn serve_live_tls13_session(
 
         let now_ns = core::as_nanos(core::monotonic_now());
         let _, ok = server::handle_connection_pipe(
-            server, "127.0.0.1", pipe, now_ns, cork, server::g_default_reactor.h2_sessions[h2_idx],
+            server, "127.0.0.1", pipe, now_ns, cork, reactor_state.h2_sessions[h2_idx],
         );
         let should_close = !ok || server::response_wire_has_connection_close(core::cork_as_slice(cork));
         if !ok {
@@ -239,7 +241,7 @@ fn serve_live_tls13_session(
             break;
         }
     }
-    server::free_reactor_h2_session(h2_idx as i16, server.pipeline);
+    server::free_worker_h2_session(reactor_state, h2_idx, server.pipeline);
     tls::free_cipher_slot(slot_idx);
 }
 
