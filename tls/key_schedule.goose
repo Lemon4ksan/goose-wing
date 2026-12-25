@@ -44,8 +44,35 @@ const KS_STAGE_RESUMPTION: u8 = 4;
 //     opaque label<7..255> = "tls13 " + Label;
 //     opaque context<0..255> = Context;
 // } HkdfLabel;
+// RFC 8446 Section 7.1: Precomputed Transcript-Hash("") digests for SHA-256 and SHA-384.
+const EMPTY_SHA256_HASH: u8[32] = [
+    0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24,
+    0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55,
+];
+
+const EMPTY_SHA384_HASH: u8[48] = [
+    0x38, 0xb0, 0x60, 0xa7, 0x51, 0xac, 0x96, 0x38, 0x4c, 0xd9, 0x32, 0x7e, 0xb1, 0xb1, 0xe3, 0x6a,
+    0x21, 0xfd, 0xb7, 0x11, 0x14, 0xbe, 0x07, 0x43, 0x4c, 0x0c, 0xc7, 0xbf, 0x63, 0xf6, 0xe1, 0xda,
+    0x27, 0x4e, 0xde, 0xbf, 0xe7, 0x6f, 0x65, 0xfb, 0xd5, 0x1a, 0xd2, 0xf1, 0x48, 0x98, 0xb9, 0x5b,
+];
+
 inline fn is_all_zero_slice(data: const u8[:]) -> bool {
     return core::ct_declassify_u8(core::ct_is_zero_bit(data)) == 1;
+}
+
+inline fn build_hkdf_label_into<B>(
+    info:           B&,
+    length:         u16,
+    full_label_len: i64,
+    label:          const u8[:],
+    context:        const u8[:],
+) {
+    info.append_u16_be(length);
+    info.push(full_label_len as u8);
+    info.append("tls13 ");
+    info.append(label);
+    info.push(context.len as u8);
+    info.append(context);
 }
 
 fn hkdf_expand_label(
@@ -75,23 +102,21 @@ fn hkdf_expand_label(
     let total_info_len = 2 + 1 + full_label_len + 1 + context.len;
     guard total_info_len <= 516 else { return false; }
 
-    var info: u8[..516] = [];
-    // uint16 length
-    info.append_u16_be(length);
-    // opaque label<7..255> = "tls13 " + Label
-    info.push(full_label_len as u8);
-    info.append("tls13 ");
-    info.append(label);
-    // opaque context<0..255>
-    info.push(context.len as u8);
-    info.append(context);
+    if total_info_len <= 96 {
+        var info_s: u8[..96] = [];
+        build_hkdf_label_into(info_s, length, full_label_len, label, context);
+        if hash_id == HASH_SHA256 {
+            return core::hkdf_expand_bytes_256(secret, info_s[..], length, out);
+        }
+        return core::hkdf_expand_bytes_384(secret, info_s[..], length, out);
+    }
 
+    var info: u8[..516] = [];
+    build_hkdf_label_into(info, length, full_label_len, label, context);
     if hash_id == HASH_SHA256 {
         return core::hkdf_expand_bytes_256(secret, info[..], length, out);
-    } else if hash_id == HASH_SHA384 {
-        return core::hkdf_expand_bytes_384(secret, info[..], length, out);
     }
-    return false;
+    return core::hkdf_expand_bytes_384(secret, info[..], length, out);
 }
 
 // Derive-Secret(Secret, Label, Messages) = HKDF-Expand-Label(Secret, Label, Transcript-Hash(Messages), Hash.length)
@@ -110,11 +135,9 @@ fn derive_secret(
 
     if transcript_hash.len == 0 {
         if hash_id == HASH_SHA256 {
-            let empty_h = core::sha256([]);
-            return hkdf_expand_label(hash_id, secret, label, empty_h[..], hash_len, out);
+            return hkdf_expand_label(hash_id, secret, label, EMPTY_SHA256_HASH[..], hash_len, out);
         } else if hash_id == HASH_SHA384 {
-            let empty_h = core::sha384([]);
-            return hkdf_expand_label(hash_id, secret, label, empty_h[..], hash_len, out);
+            return hkdf_expand_label(hash_id, secret, label, EMPTY_SHA384_HASH[..], hash_len, out);
         }
         return false;
     }
@@ -158,13 +181,13 @@ fn ks_init(cipher_suite: u16) -> KeySchedule, bool {
 fn ks_hkdf_extract_to_48(hash_id: u8, salt: const u8[:], ikm: const u8[:], out: u8[48]&) -> bool {
     if hash_id == HASH_SHA256 {
         var es = core::hkdf_extract(salt, ikm);
-        for i in 32 { out[i] = es[i]; }
+        out[..32].copy_from(es[..]);
         core::secure_zeroize_32(es);
         return true;
     }
     if hash_id == HASH_SHA384 {
         var es = core::hkdf_extract_384(salt, ikm);
-        for i in 48 { out[i] = es[i]; }
+        out[..48].copy_from(es[..]);
         core::secure_zeroize_48(es);
         return true;
     }

@@ -440,41 +440,33 @@ checkfree inline fn varint_read_8(src: const u8[:], idx: i64, first: u8) -> u64 
 // Encodes a 62-bit unsigned integer into big-endian wire format.
 fn encode_varint<B>(val: u64, out: B&) -> bool {
     guard val <= 0x3FFFFFFFFFFFFFFF else { return false; }
-
     if val <= 63 {
         return out.try_push(val as u8);
     }
-    if val <= 16383 {
-        guard out.cap - out.len >= 2 else { return false; }
+    let need: i64 = if val <= 16383 { 2 } else if val <= 1073741823 { 4 } else { 8 };
+    guard out.cap - out.len >= need else { return false; }
+    if need == 2 {
         let masked = (0x4000 | val) as u16;
-        let b: u8[2] = [(masked >> 8) as u8, (masked & 0xFF) as u8];
-        return out.try_append(b[..]);
-    }
-    if val <= 1073741823 {
-        guard out.cap - out.len >= 4 else { return false; }
+        out.push((masked >> 8) as u8);
+        out.push((masked & 0xFF) as u8);
+    } else if need == 4 {
         let masked = (0x80000000 | val) as u32;
-        let b: u8[4] = [
-            ((masked >> 24) & 0xFF) as u8,
-            ((masked >> 16) & 0xFF) as u8,
-            ((masked >> 8) & 0xFF) as u8,
-            (masked & 0xFF) as u8,
-        ];
-        return out.try_append(b[..]);
+        out.push(((masked >> 24) & 0xFF) as u8);
+        out.push(((masked >> 16) & 0xFF) as u8);
+        out.push(((masked >> 8) & 0xFF) as u8);
+        out.push((masked & 0xFF) as u8);
+    } else {
+        let masked = 0xC000000000000000 | val;
+        out.push(((masked >> 56) & 0xFF) as u8);
+        out.push(((masked >> 48) & 0xFF) as u8);
+        out.push(((masked >> 40) & 0xFF) as u8);
+        out.push(((masked >> 32) & 0xFF) as u8);
+        out.push(((masked >> 24) & 0xFF) as u8);
+        out.push(((masked >> 16) & 0xFF) as u8);
+        out.push(((masked >> 8) & 0xFF) as u8);
+        out.push((masked & 0xFF) as u8);
     }
-
-    guard out.cap - out.len >= 8 else { return false; }
-    let masked = 0xC000000000000000 | val;
-    let b: u8[8] = [
-        ((masked >> 56) & 0xFF) as u8,
-        ((masked >> 48) & 0xFF) as u8,
-        ((masked >> 40) & 0xFF) as u8,
-        ((masked >> 32) & 0xFF) as u8,
-        ((masked >> 24) & 0xFF) as u8,
-        ((masked >> 16) & 0xFF) as u8,
-        ((masked >> 8) & 0xFF) as u8,
-        (masked & 0xFF) as u8,
-    ];
-    return out.try_append(b[..]);
+    return true;
 }
 
 // Decodes a QUIC variable-length integer directly from a byte slice with an in-out cursor (RFC 9000 §16).

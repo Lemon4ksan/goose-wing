@@ -25,17 +25,17 @@ inline fn zeroize_aes256_ks(ks: Aes256KeySchedule&) {
 }
 
 fn aes256_key_schedule(key: const u8[32]&) -> Aes256KeySchedule {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return Aes256KeySchedule { inner: bignum::aes_init(key[..]) };
 }
 
 fn aes_encrypt_block(ks: const Aes256KeySchedule&, input: const u8[16]&) -> u8[16] {
-    defer secure_scrub_stack_bytes(2048);
+    defer secure_scrub_stack_bytes(1024);
     return bignum::aes_encrypt_block(ks.inner, input[..]);
 }
 
 fn aes256_decrypt_block(ks: const Aes256KeySchedule&, input: const u8[16]&) -> u8[16] {
-    defer secure_scrub_stack_bytes(2048);
+    defer secure_scrub_stack_bytes(1024);
     return bignum::aes_decrypt_block(ks.inner, input[..]);
 }
 
@@ -48,12 +48,12 @@ inline fn zeroize_aes128_ks(ks: Aes128KeySchedule&) {
 }
 
 fn aes128_key_schedule(key: const u8[16]&) -> Aes128KeySchedule {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return Aes128KeySchedule { inner: bignum::aes_init(key[..]) };
 }
 
 fn aes128_encrypt_block(ks: const Aes128KeySchedule&, input: const u8[16]&) -> u8[16] {
-    defer secure_scrub_stack_bytes(2048);
+    defer secure_scrub_stack_bytes(1024);
     return bignum::aes_encrypt_block(ks.inner, input[..]);
 }
 
@@ -78,7 +78,7 @@ fn aes_gcm_prepare_key(key: const u8[:], ctx: AesGcmKey&) -> bool {
         zeroize_aes_gcm_key(ctx);
         return false;
     }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1536);
     ctx.inner = bignum::aes_gcm_init(key);
     ctx.key_len = key.len as u8;
     ctx.valid = true;
@@ -102,7 +102,7 @@ fn aes_gcm_seal_prepared(
         return tag, 0, false;
     }
     let out_slice = dst[..plaintext.len];
-    ct_copy_bytes(out_slice, plaintext);
+    out_slice.copy_from(plaintext);
     return aes_gcm_seal_prepared_inplace(ctx, iv12, out_slice, aad);
 }
 
@@ -123,7 +123,7 @@ fn aes_gcm_open_prepared_into(
         return 0, false;
     }
     let out_slice = dst[..ciphertext.len];
-    ct_copy_bytes(out_slice, ciphertext);
+    out_slice.copy_from(ciphertext);
     return aes_gcm_open_prepared_inplace(ctx, iv12, out_slice, aad, tag);
 }
 
@@ -144,7 +144,7 @@ fn aes_gcm_open_prepared_inplace(
         secure_zeroize_slice(in_out);
         return 0, false;
     }
-    defer secure_scrub_stack_bytes(2048);
+    defer secure_scrub_stack_bytes(1024);
     guard bignum::aes_gcm_decrypt(ctx.inner, iv12[..], aad, in_out, tag[..]) else {
         secure_zeroize_slice(in_out);
         return 0, false;
@@ -167,7 +167,7 @@ fn aes_gcm_seal_prepared_inplace(
     guard ctx.valid && buf.len <= AES_GCM_MAX_BYTES else {
         return tag, 0, false;
     }
-    defer secure_scrub_stack_bytes(2048);
+    defer secure_scrub_stack_bytes(1024);
     tag = bignum::aes_gcm_encrypt(ctx.inner, iv12[..], aad, buf);
     return tag, buf.len, true;
 }
@@ -184,7 +184,7 @@ fn aes_gcm_seal_inplace_raw(
     guard (key.len == 16 || key.len == 32) && in_out.len <= AES_GCM_MAX_BYTES else {
         return tag, false;
     }
-    defer secure_scrub_stack_bytes(2048);
+    defer secure_scrub_stack_bytes(1536);
     var g = bignum::aes_gcm_init(key);
     defer bignum::aes_gcm_zeroize(g);
     tag = bignum::aes_gcm_encrypt(g, nonce12[..], aad, in_out);
@@ -207,7 +207,7 @@ fn aes_gcm_open_inplace_raw(
         secure_zeroize_slice(in_out);
         return 0, false;
     }
-    defer secure_scrub_stack_bytes(2048);
+    defer secure_scrub_stack_bytes(1536);
     var g = bignum::aes_gcm_init(key);
     defer bignum::aes_gcm_zeroize(g);
     guard bignum::aes_gcm_decrypt(g, nonce12[..], aad, in_out, tag[..]) else {
@@ -229,7 +229,7 @@ fn aes_gcm_seal_pure(
         return empty_tag, 0, false;
     }
     let out_slice = dst[..plaintext.len];
-    ct_copy_bytes(out_slice, plaintext);
+    out_slice.copy_from(plaintext);
     let tag, ok = aes_gcm_seal_inplace_raw(key, nonce12, out_slice, aad);
     guard ok else { return empty_tag, 0, false; }
     return tag, plaintext.len, true;
@@ -247,7 +247,7 @@ fn aes_gcm_open_pure(
         return 0, false;
     }
     let out_slice = dst[..ciphertext.len];
-    ct_copy_bytes(out_slice, ciphertext);
+    out_slice.copy_from(ciphertext);
     return aes_gcm_open_inplace_raw(key, nonce12, out_slice, aad, tag);
 }
 

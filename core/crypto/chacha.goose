@@ -14,12 +14,12 @@ import core.crypto.ct;
 namespace core = wing_core;
 
 fn hchacha20(key: const u8[32]&, nonce16: const u8[16]&) -> u8[32] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return bignum::hchacha20(key[..], nonce16[..]);
 }
 
 fn chacha20_block(key: const u8[32]&, counter: u32, nonce12: const u8[12]&) -> u8[64] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return bignum::chacha20_block(key[..], counter, nonce12[..]);
 }
 
@@ -33,13 +33,13 @@ fn chacha20_xor<B>(
     guard crypto_buf_has_room(out, input.len) else {
         return false;
     }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     let start_len = out.len;
     if input.len <= 2048 {
         var tmp: u8[2048] = [0; 2048];
         let s = tmp[..input.len];
         defer secure_zeroize_slice(s);
-        for i in input.len { s[i] = input[i]; }
+        s.copy_from(input);
         guard bignum::chacha20_try_xor(key[..], counter, nonce12[..], s) else {
             out.resize(start_len);
             return false;
@@ -49,7 +49,7 @@ fn chacha20_xor<B>(
         var tmp: u8[>..] = [];
         tmp.resize(input.len, 0);
         defer secure_zeroize_slice(tmp[..]);
-        for i in input.len { tmp[i] = input[i]; }
+        tmp[..].copy_from(input);
         guard bignum::chacha20_try_xor(key[..], counter, nonce12[..], tmp[..]) else {
             out.resize(start_len);
             return false;
@@ -62,7 +62,7 @@ fn chacha20_xor<B>(
 // Defense(chacha-poly-boundary): Enforces 2^128 Poly1305 padding and AAD length binding across
 // 16-byte boundaries (RFC 8439 Sections 2.5 and 2.8).
 fn poly1305_mac(key32: const u8[32]&, msg: const u8[:]) -> u8[16] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return bignum::poly1305(key32[..], msg);
 }
 
@@ -77,21 +77,21 @@ fn xchacha20_poly1305_seal<B>(
     guard bignum::chacha20_fits(1, plaintext.len) && crypto_buf_has_room(out_ciphertext, plaintext.len) else {
         return empty_tag, false;
     }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     let start_len = out_ciphertext.len;
     var tag: u8[16] = [0; 16];
     if plaintext.len <= 2048 {
         var tmp: u8[2048] = [0; 2048];
         let s = tmp[..plaintext.len];
         defer secure_zeroize_slice(s);
-        for i in plaintext.len { s[i] = plaintext[i]; }
+        s.copy_from(plaintext);
         tag = bignum::xchacha20_poly1305_encrypt(key[..], nonce24[..], aad, s);
         out_ciphertext.append(s);
     } else {
         var tmp: u8[>..] = [];
         tmp.resize(plaintext.len, 0);
         defer secure_zeroize_slice(tmp[..]);
-        for i in plaintext.len { tmp[i] = plaintext[i]; }
+        tmp[..].copy_from(plaintext);
         tag = bignum::xchacha20_poly1305_encrypt(key[..], nonce24[..], aad, tmp[..]);
         out_ciphertext.append(tmp[..]);
     }
@@ -114,13 +114,13 @@ fn xchacha20_poly1305_open<B>(
     guard crypto_buf_has_room(out_plaintext, ciphertext.len) else {
         return false;
     }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     let start_len = out_plaintext.len;
     if ciphertext.len <= 2048 {
         var tmp: u8[2048] = [0; 2048];
         let s = tmp[..ciphertext.len];
         defer secure_zeroize_slice(s);
-        for i in ciphertext.len { s[i] = ciphertext[i]; }
+        s.copy_from(ciphertext);
         guard bignum::xchacha20_poly1305_decrypt(key[..], nonce24[..], aad, s, tag[..]) else {
             return false;
         }
@@ -129,7 +129,7 @@ fn xchacha20_poly1305_open<B>(
         var tmp: u8[>..] = [];
         tmp.resize(ciphertext.len, 0);
         defer secure_zeroize_slice(tmp[..]);
-        for i in ciphertext.len { tmp[i] = ciphertext[i]; }
+        tmp[..].copy_from(ciphertext);
         guard bignum::xchacha20_poly1305_decrypt(key[..], nonce24[..], aad, tmp[..], tag[..]) else {
             out_plaintext.resize(start_len);
             return false;
@@ -150,9 +150,9 @@ fn chacha20_poly1305_seal_pure(
     guard bignum::chacha20_fits(1, plaintext.len) && dst.len >= plaintext.len else {
         return empty_tag, 0, false;
     }
-    defer secure_scrub_stack_bytes(2048);
+    defer secure_scrub_stack_bytes(1024);
     let out_slice = dst[..plaintext.len];
-    ct_copy_bytes(out_slice, plaintext);
+    out_slice.copy_from(plaintext);
     let tag = bignum::chacha20_poly1305_encrypt(key[..], nonce12[..], aad, out_slice);
     return tag, plaintext.len, true;
 }
@@ -168,9 +168,9 @@ fn chacha20_poly1305_open_pure(
     guard dst.len >= ciphertext.len else {
         return 0, false;
     }
-    defer secure_scrub_stack_bytes(2048);
+    defer secure_scrub_stack_bytes(1024);
     let out_slice = dst[..ciphertext.len];
-    ct_copy_bytes(out_slice, ciphertext);
+    out_slice.copy_from(ciphertext);
     guard bignum::chacha20_poly1305_decrypt(key[..], nonce12[..], aad, out_slice, tag[..]) else {
         secure_zeroize_slice(out_slice);
         return 0, false;
@@ -187,7 +187,7 @@ fn chacha20_poly1305_open_inplace(
     aad:     const u8[:],
     tag:     const u8[16]&,
 ) -> i64, bool {
-    defer secure_scrub_stack_bytes(2048);
+    defer secure_scrub_stack_bytes(1024);
     guard bignum::chacha20_poly1305_decrypt(key[..], nonce12[..], aad, in_out, tag[..]) else {
         secure_zeroize_slice(in_out);
         return 0, false;
@@ -204,7 +204,7 @@ fn chacha20_poly1305_seal_inplace(
 ) -> u8[16], bool {
     var tag: u8[16] = [0; 16];
     guard bignum::chacha20_fits(1, in_out.len) else { return tag, false; }
-    defer secure_scrub_stack_bytes(2048);
+    defer secure_scrub_stack_bytes(1024);
     tag = bignum::chacha20_poly1305_encrypt(key[..], nonce12[..], aad, in_out);
     return tag, true;
 }
@@ -243,7 +243,7 @@ fn chacha20_poly1305_open<B>(
     guard crypto_buf_has_room(out_plaintext, ciphertext.len) else {
         return false;
     }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     let start_len = out_plaintext.len;
     if ciphertext.len <= 2048 {
         var tmp: u8[2048] = [0; 2048];

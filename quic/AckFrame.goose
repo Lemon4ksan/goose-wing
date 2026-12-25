@@ -262,25 +262,16 @@ fn encode_ack_frame<B>(ack: const AckFrame&, out: B&) -> bool {
 //   src = [0x05, 0x00, 0x00, 0x00], offset = 0, is_ecn = false
 //   returns: AckFrame { largest_acked: 5 }, next_offset = 4, ok = true
 fn decode_ack_body(src: const u8[:], offset: u64, is_ecn: bool) -> AckFrame, u64, bool {
-    var cur = offset;
-    let largest_acked, next_cur1, ok1 = rfc::decode_varint(src, cur);
+    guard offset <= (src.len as u64) else { return AckFrame {}, offset, false; }
+    var idx = offset as i64;
+    let largest_acked, ok1 = rfc::decode_varint_cursor(src, idx);
     guard ok1 else { return AckFrame {}, offset, false; }
-    cur = next_cur1;
-
-    let ack_delay, next_cur2, ok2 = rfc::decode_varint(src, cur);
+    let ack_delay, ok2 = rfc::decode_varint_cursor(src, idx);
     guard ok2 else { return AckFrame {}, offset, false; }
-    cur = next_cur2;
-
-    let range_cnt, next_cur3, ok3 = rfc::decode_varint(src, cur);
+    let range_cnt, ok3 = rfc::decode_varint_cursor(src, idx);
     guard ok3 && range_cnt <= rfc::QUIC_VARINT_MAX else { return AckFrame {}, offset, false; }
-    cur = next_cur3;
-
-    let first_range, next_cur4, ok4 = rfc::decode_varint(src, cur);
-    guard ok4 else { return AckFrame {}, offset, false; }
-    cur = next_cur4;
-
-    // RFC 9000 §19.3.1: Largest Acknowledged MUST be >= First ACK Range
-    guard largest_acked >= first_range else { return AckFrame {}, offset, false; }
+    let first_range, ok4 = rfc::decode_varint_cursor(src, idx);
+    guard ok4 && largest_acked >= first_range else { return AckFrame {}, offset, false; }
 
     var ack = AckFrame {
         is_ecn:          is_ecn,
@@ -290,23 +281,23 @@ fn decode_ack_body(src: const u8[:], offset: u64, is_ecn: bool) -> AckFrame, u64
         ..
     };
 
+    var cur = idx as u64;
     guard quic_internal::decode_ack_frame_ranges(src, cur, range_cnt, largest_acked, first_range, ack) else {
         return AckFrame {}, offset, false;
     }
 
     if ack.is_ecn {
-        let e0, next_cur_e0, oke0 = rfc::decode_varint(src, cur);
+        var eidx = cur as i64;
+        let e0, oke0 = rfc::decode_varint_cursor(src, eidx);
         guard oke0 else { return AckFrame {}, offset, false; }
-        cur = next_cur_e0;
-        let e1, next_cur_e1, oke1 = rfc::decode_varint(src, cur);
+        let e1, oke1 = rfc::decode_varint_cursor(src, eidx);
         guard oke1 else { return AckFrame {}, offset, false; }
-        cur = next_cur_e1;
-        let ce, next_cur_ce, okce = rfc::decode_varint(src, cur);
+        let ce, okce = rfc::decode_varint_cursor(src, eidx);
         guard okce else { return AckFrame {}, offset, false; }
-        cur = next_cur_ce;
         ack.ect0_count = e0;
         ack.ect1_count = e1;
         ack.ecn_ce_count = ce;
+        cur = eidx as u64;
     }
     return ack, cur, true;
 }
