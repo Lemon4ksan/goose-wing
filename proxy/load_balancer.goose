@@ -185,8 +185,10 @@ inline fn evaluate_two_choice(
 ) -> i32 {
     let w1 = max(target1.weight as u64, 1);
     let w2 = max(target2.weight as u64, 1);
-    let load1 = core::mul_sat_u64(target1.active_conns as u64, w2);
-    let load2 = core::mul_sat_u64(target2.active_conns as u64, w1);
+    let c1 = max(target1.active_conns, 0) as u64;
+    let c2 = max(target2.active_conns, 0) as u64;
+    let load1 = core::mul_sat_u64(c1, w2);
+    let load2 = core::mul_sat_u64(c2, w1);
     return if load1 <= load2 { r1 } else { r2 };
 }
 
@@ -255,10 +257,8 @@ fn select_untried_upstream_with_key(
         }
         proxy_internal::record_target_dispatch(cluster.targets[cand]);
         if cand < cluster.dyn_balancer.entries.len {
-            let inf = cluster.dyn_balancer.entries[cand].active_inflight;
-            if inf < 2147483647 {
-                cluster.dyn_balancer.entries[cand].active_inflight = inf + 1;
-            }
+            let inf: i64 = max(cluster.dyn_balancer.entries[cand].active_inflight, 0);
+            cluster.dyn_balancer.entries[cand].active_inflight = min(inf + 1, 2147483647) as i32;
         }
         return cand as i32, true;
     }
@@ -583,7 +583,7 @@ fn penalize_upstream_weight(bal: DynamicWeightBalancer&, idx: i64) {
     guard idx >= 0 && idx < bal.entries.len else { return; }
     let penalty = max(bal.error_penalty, 1);
     let reduced = core::sub_sat_i64(bal.entries[idx].effective_weight, penalty);
-    bal.entries[idx].effective_weight = max(reduced as i32, 1);
+    bal.entries[idx].effective_weight = min(max(reduced, 1), 2147483647) as i32;
     recompute_balancer_ratios(bal);
 }
 
@@ -593,7 +593,7 @@ fn reward_upstream_weight(bal: DynamicWeightBalancer&, idx: i64) {
     let step = max(bal.error_penalty, 1);
     let cap = max(bal.max_weight_per_server, 1);
     let raised = core::add_sat_i64(bal.entries[idx].effective_weight, step);
-    bal.entries[idx].effective_weight = min(raised as i32, cap);
+    bal.entries[idx].effective_weight = min(max(raised, 1), cap) as i32;
     recompute_balancer_ratios(bal);
 }
 

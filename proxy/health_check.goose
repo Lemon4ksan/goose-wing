@@ -616,6 +616,7 @@ fn start_async_health_probe(
     guard slot_idx >= 0 && slot_idx < checker.slots.len else { return false; }
     let slot .= checker.slots[slot_idx];
     guard !slot.active_in_flight else { return false; }
+    slot.health.last_probe_time_ms = now_ms;
 
     let target .= cluster.targets[target_idx];
     bind_slot_target_identity(slot, target);

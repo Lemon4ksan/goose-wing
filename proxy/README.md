@@ -209,6 +209,7 @@ listed above plus `wing_proxy_internal` routines invoked by sibling files):
 | `h2_pool_has_active_streams` | `proxy/h2_upstream.goose` | `wing_proxy` | Reports whether a pooled HTTP/2 slot has active streams |
 | `h2_pool_release_stream` | `proxy/h2_upstream.goose` | `wing_proxy` | Releases a stream lease on a pooled HTTP/2 slot |
 | `h2_upstream_execute_exchange` | `proxy/h2_upstream.goose` | `wing_proxy` | Runs one HTTP/2 exchange into `UpstreamResponse` |
+| `apply_max_forwards_policy` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Decrements `Max-Forwards` and halts zero-hop requests on stack `HeaderMap` |
 | `apply_max_forwards_policy_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Decrements `Max-Forwards` and halts zero-hop requests |
 | `copy_filtered_headers_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Copies allowed request headers into spill-backed map |
 | `ensure_forwarded_body_framing_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Writes framing headers for forwarded body requests |
@@ -269,8 +270,10 @@ listed above plus `wing_proxy_internal` routines invoked by sibling files):
 | `select_upstream_with_key` | `proxy/load_balancer.goose` | `wing_proxy` | Selects healthy target using policy and hash key |
 | `configure_nonblocking_if_tcp` | `proxy/stream_relay.goose` | `wing_proxy` | Sets non-blocking mode on plain TCP transports |
 | `parse_upstream_response_head_with_rewrite` | `proxy/stream_relay.goose` | `wing_proxy` | Parses upstream response head and rewrites URLs |
+| `relay_advance_client` | `proxy/stream_relay.goose` | `wing_proxy` | Advances upstream-to-client ring read cursor |
 | `relay_advance_upstream` | `proxy/stream_relay.goose` | `wing_proxy` | Advances client-to-upstream ring read cursor |
 | `relay_drain_c2u_to_transport` | `proxy/stream_relay.goose` | `wing_proxy` | Flushes buffered client bytes to upstream socket |
+| `relay_drain_to_client` | `proxy/stream_relay.goose` | `wing_proxy` | Returns readable slice from upstream-to-client ring |
 | `relay_drain_to_upstream` | `proxy/stream_relay.goose` | `wing_proxy` | Returns readable slice from client-to-upstream ring |
 | `relay_feed_client` | `proxy/stream_relay.goose` | `wing_proxy` | Feeds client bytes into client-to-upstream ring |
 | `relay_feed_upstream` | `proxy/stream_relay.goose` | `wing_proxy` | Feeds upstream bytes into upstream-to-client ring |

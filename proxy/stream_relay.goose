@@ -122,14 +122,11 @@ fn resolve_upstream_head_framing(
 ) -> bool {
     let has_te = http::has_header(raw_hdrs, "transfer-encoding");
     let has_cl = http::has_header(raw_hdrs, "content-length");
-    // RFC 9112 Section 6.3: Message Body Length - reject co-present Transfer-Encoding and Content-Length.
-    guard !(has_te && has_cl) else { return false; }
-    let is_h10 = (raw_hdrs.http_major == 1 && raw_hdrs.http_minor == 0);
-    guard !(is_h10 && has_te) else { return false; }
-
-    let is_101 = (sc == rfc::STATUS_SWITCHING_PROTOCOLS);
-    // RFC 9112 Section 6.1: Transfer-Encoding - 1xx responses MUST NOT carry Transfer-Encoding or Content-Length.
-    guard !(is_101 && (has_te || has_cl)) else { return false; }
+    let is_h10 = raw_hdrs.http_major == 1 && raw_hdrs.http_minor == 0;
+    let is_101 = sc == rfc::STATUS_SWITCHING_PROTOCOLS;
+    // RFC 9112 Section 6.1/6.3: reject TE+CL, HTTP/1.0 TE, and 101 responses with TE or CL.
+    guard !has_te || (!has_cl && !is_h10 && !is_101) else { return false; }
+    guard !(is_101 && has_cl) else { return false; }
     out_res.is_upgrade_101 = is_101;
     let empty_body = method.eq_ascii_fold("HEAD") || rfc::is_empty_body_status(sc);
     if empty_body {
@@ -141,6 +138,11 @@ fn resolve_upstream_head_framing(
     }
 
     if has_te {
+        // RFC 9112 Section 6.1: Transfer-Encoding - stream relay emits bare "chunked",
+        // so reject compound upstream codings (e.g. "gzip, chunked") instead of dropping them.
+        guard http::get_header(raw_hdrs, "transfer-encoding").trim_lws().eq_ascii_fold("chunked") else {
+            return false;
+        }
         out_res.is_chunked = true;
         out_res.content_length = -1;
         out_res.keep_alive = compute_upstream_keep_alive(raw_hdrs, sc);
