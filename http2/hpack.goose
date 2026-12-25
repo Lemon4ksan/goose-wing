@@ -8,6 +8,8 @@ namespace wing_http2;
 
 import std;
 import core;
+import core.io.molt;
+import core.io.nest;
 import .framing;
 import rfc.huffman;
 import .hpack_tables_internal;
@@ -32,16 +34,16 @@ namespace rfc = wing_rfc;
 //
 //   decode_hpack_to_map_impl
 //     +-> decode_hpack_to_map_loop (<=16 size updates at block start only)
-//     |     +-> insert_header mutates dt BEFORE error rollback boundary
+//     |     +-> insert_header mutates dt (kept synced on stream PROTOCOL_ERROR)
 //     |     +-> cookie join sets HEADER_FLAG_SENSITIVE + secure_zeroize
-//     +-> defer !committed clears out_pseudo/out_headers/out_arena ONLY
-//         (caller must snapshot copy(dt) if inspecting dt after error)
+//     +-> defer restores dt on COMPRESSION_ERROR/ENHANCE_YOUR_CALM and clears
+//         out_pseudo/out_headers/out_arena on every error exit
 //
 //   encode_hpack_field
 //     +-> NeverIndexed disables Huffman (eff_huffman = false)
 //
-//   g_hpack_slots (grow-only PooledHpackState[>..], cap 4096)
-//     +-> g_hpack_slots_busy non-reentrant latch (asserts in getter)
+//   g_hpack_slots (grow-only core::NestSlot<PooledHpackState>[>..], cap 4096)
+//     +-> g_hpack_free (core::NestFreeState O(1) freelist & generation counter)
 //
 // =========================================================================
 
@@ -730,6 +732,70 @@ fn validate_mandatory_pseudo_headers(pseudo: const PseudoHeaders&) -> u32 {
     return rfc::H2_ERR_PROTOCOL_ERROR;
 }
 
+struct HpackLoopState {
+    offset:          i64  = 0,
+    updates_allowed: bool = true,
+    update_count:    u32  = 0,
+    first_err:       u32  = 0,
+}
+
+// Continues decoding from the first HPACK instruction that may mutate `dt` (`01xxxxxx` or
+// `001xxxxx`), snapshotting `dt` only on that path so static/unindexed blocks stay zero-copy.
+// Restores `dt = saved_dt` on COMPRESSION_ERROR / ENHANCE_YOUR_CALM; keeps `dt` synchronized on
+// stream-level errors (e.g. PROTOCOL_ERROR) per Section 4.3 of RFC 9113.
+//
+// Example:
+//   src = [0x40, 0x03, 'f', 'o', 'o', 0x81] (truncated/invalid Huffman)
+//   returns: H2_ERR_COMPRESSION_ERROR, with `dt` restored to its pre-block state
+fn decode_hpack_loop_with_rollback<N, B, C>(
+    dt:                   DynamicTable&,
+    src:                  const u8[:],
+    st:                   HpackLoopState&,
+    out_pseudo:           PseudoHeaders&,
+    out_headers:          http::HeaderMap&,
+    out_arena:            http::OverflowArena&,
+    spill_mode:           h2_internal::HpackSpillMode,
+    name_buf:             N&,
+    val_buf:              B&,
+    cookie_buf:           C&,
+    max_header_list_size: u32,
+    validate_http2_rules: bool,
+) -> u32 {
+    let saved_dt = dt;
+    let src_len = src.len;
+    while st.offset < src_len {
+        let next_off, err = h2_internal::decode_hpack_field_step_impl(
+            dt,
+            src,
+            st.offset as u64,
+            st.updates_allowed,
+            st.update_count,
+            out_pseudo,
+            out_headers,
+            out_arena,
+            spill_mode,
+            max_header_list_size,
+            validate_http2_rules,
+            name_buf,
+            val_buf,
+            cookie_buf,
+        );
+        if err == rfc::H2_ERR_COMPRESSION_ERROR || err == rfc::H2_ERR_ENHANCE_YOUR_CALM {
+            dt = saved_dt;
+            return err;
+        }
+        if err != rfc::H2_ERR_NO_ERROR && st.first_err == rfc::H2_ERR_NO_ERROR {
+            st.first_err = err;
+        }
+        st.offset = next_off as i64;
+    }
+    guard !dt.pending_size_update_req && dt.current_max_size <= dt.max_allowed_size else {
+        dt = saved_dt;
+        return rfc::H2_ERR_COMPRESSION_ERROR;
+    }
+    return st.first_err;
+}
+
 // Decodes a complete HPACK block into `out_pseudo`, `out_headers`, and optional `out_arena`.
 //
 // Example:
@@ -751,19 +817,23 @@ fn decode_hpack_to_map_loop<N, B, C>(
     max_header_list_size: u32,
     validate_http2_rules: bool,
 ) -> u32 {
-    var offset: i64 = 0;
+    var st = HpackLoopState { .. };
     let src_len = src.len;
-    var updates_allowed = true;
-    var update_count: u32 = 0;
-    var first_err:    u32 = rfc::H2_ERR_NO_ERROR;
 
-    while offset < src_len {
+    while st.offset < src_len {
+        let b = src[st.offset];
+        if (b & 0xC0) == 0x40 || (b & 0xE0) == 0x20 {
+            return decode_hpack_loop_with_rollback(
+                dt, src, st, out_pseudo, out_headers, out_arena, spill_mode,
+                name_buf, val_buf, cookie_buf, max_header_list_size, validate_http2_rules,
+            );
+        }
         let next_off, err = h2_internal::decode_hpack_field_step_impl(
             dt,
             src,
-            offset as u64,
-            updates_allowed,
-            update_count,
+            st.offset as u64,
+            st.updates_allowed,
+            st.update_count,
             out_pseudo,
             out_headers,
             out_arena,
@@ -777,16 +847,16 @@ fn decode_hpack_to_map_loop<N, B, C>(
         if err == rfc::H2_ERR_COMPRESSION_ERROR || err == rfc::H2_ERR_ENHANCE_YOUR_CALM {
             return err;
         }
-        if err != rfc::H2_ERR_NO_ERROR && first_err == rfc::H2_ERR_NO_ERROR {
-            first_err = err;
+        if err != rfc::H2_ERR_NO_ERROR && st.first_err == rfc::H2_ERR_NO_ERROR {
+            st.first_err = err;
         }
-        offset = next_off as i64;
+        st.offset = next_off as i64;
     }
 
     guard !dt.pending_size_update_req && dt.current_max_size <= dt.max_allowed_size else {
         return rfc::H2_ERR_COMPRESSION_ERROR;
     }
-    return first_err;
+    return st.first_err;
 }
 
 // Decodes and validates a complete HPACK block into `out_pseudo`, `out_headers`, and optional `out_arena`.
@@ -794,9 +864,11 @@ fn decode_hpack_to_map_loop<N, B, C>(
 // Example:
 //   src = [0x82, 0x86, 0x84], out_pseudo = PseudoHeaders { .. }, out_headers = http::HeaderMap { .. }
 //   returns: error_code = ERR_NO_ERROR, out_pseudo.method = "GET"
-// Quirk(hpack-dt-non-rollback): defer if !committed clears out_pseudo, out_headers, and out_arena
-// on failure, but does not roll back dt after h2_internal::insert_header runs in
-// http2/hpack_internal.goose:687. Callers continuing after errors must snapshot copy(dt).
+// Invariant(hpack-dt-error-rollback): Lazily snapshots dt on the first mutating instruction
+// (`01xxxxxx` or `001xxxxx`) and restores it on COMPRESSION_ERROR / ENHANCE_YOUR_CALM so
+// half-decoded mutations never leak, while static/unindexed blocks stay zero-copy. Stream-level
+// errors (e.g. PROTOCOL_ERROR on an otherwise decodable block) keep dt synchronized per
+// Section 4.3 of RFC 9113 so subsequent streams on the same connection stay in sync.
 fn decode_hpack_to_map_impl<N, B, C>(
     dt:                   DynamicTable&,
     src:                  const u8[:],
@@ -1037,10 +1109,8 @@ fn select_hpack_indexing(name: const u8[:], val: const u8[:], max_table_size: i6
 // ---- pooled HPACK dynamic table slots (owned by wing_http2) ----------------
 
 struct PooledHpackState {
-    enc:        DynamicTable = new_dynamic_table(4096),
-    dec:        DynamicTable = new_dynamic_table(4096),
-    in_use:     bool         = false,
-    generation: u64          = 0,
+    enc: DynamicTable = new_dynamic_table(4096),
+    dec: DynamicTable = new_dynamic_table(4096),
 }
 
 // Invariant(hpack-pool-lifetime): g_hpack_slots is grow-only up to MAX_POOLED_HPACK_SLOTS (4096)
@@ -1048,56 +1118,103 @@ struct PooledHpackState {
 // pushes. client/session/h1_h2_internal.goose caps its sidecar tables at 64 slots.
 const MAX_POOLED_HPACK_SLOTS: i64 = 4096;
 
-var g_hpack_slots:      PooledHpackState[>..] = [];
-var g_hpack_slots_busy: bool                  = false;
-var g_hpack_next_gen = 0 as u64;
+var g_hpack_slots: core::NestSlot<PooledHpackState>[>..] = [];
+var g_hpack_free = core::NestFreeState { .. };
 
-// Quirk(hpack-non-reentrant-latch): g_hpack_slots_busy guards pool operations without recursion:
-// ensure_and_get_hpack_slot aborts via assert(!g_hpack_slots_busy), alloc_hpack_slot returns
-// (-1, false), and free_hpack_slot returns without freeing the slot.
+fn unlink_hpack_free_slot(target: i32) {
+    var prev: i32 = core::NEST_INVALID_IDX;
+    var cur = g_hpack_free.free_head;
+    for _ in g_hpack_slots.len {
+        guard cur >= 0 && cur < g_hpack_slots.len else { return; }
+        let nxt = g_hpack_slots[cur].next_idx;
+        if cur == target {
+            if prev >= 0 && prev < g_hpack_slots.len {
+                g_hpack_slots[prev].next_idx = nxt;
+            } else {
+                g_hpack_free.free_head = nxt;
+            }
+            g_hpack_slots[cur].next_idx = core::NEST_INVALID_IDX;
+            return;
+        }
+        prev = cur;
+        cur = nxt;
+    }
+}
+
+fn grow_hpack_slots_to(idx: i64) {
+    while g_hpack_slots.len <= idx {
+        let new_i = g_hpack_slots.len;
+        g_hpack_slots.push(core::NestSlot<PooledHpackState> { .. });
+        if new_i < idx && new_i >= g_hpack_free.hw_mark {
+            g_hpack_slots[new_i].next_idx = g_hpack_free.free_head;
+            g_hpack_free.free_head = new_i as! i32;
+        }
+    }
+    if idx >= g_hpack_free.hw_mark {
+        g_hpack_free.hw_mark = (idx + 1) as! i32;
+    }
+}
+
+// Invariant(hpack-nest-pool): Uses core::NestSlot + core::NestFreeState without a global busy
+// latch; direct-index callers (reset_hpack_slot) unlink/arm skipped slots so alloc_hpack_slot
+// stays O(1) and never aliases a live slot.
 fn ensure_and_get_hpack_slot(slot_idx: i32) -> PooledHpackState& {
     assert(slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS);
-    assert(!g_hpack_slots_busy);
-    g_hpack_slots_busy = true;
-    defer g_hpack_slots_busy = false;
     let idx = slot_idx as i64;
-    while g_hpack_slots.len <= idx {
-        g_hpack_slots.push(PooledHpackState { .. });
+    if idx >= g_hpack_slots.len {
+        grow_hpack_slots_to(idx);
     }
     guard idx >= 0 && idx < g_hpack_slots.len else {
         abort("hpack slot allocation failed");
     }
-    return g_hpack_slots[idx];
-}
-
-// Allocates a pooled HPACK dynamic table slot with non-aliasing index bounds.
-fn alloc_hpack_slot() -> i32, bool {
-    guard !g_hpack_slots_busy else { return -1, false; }
-    g_hpack_slots_busy = true;
-    defer g_hpack_slots_busy = false;
-    let gen = core::next_generation(g_hpack_next_gen);
-    for i in g_hpack_slots.len {
-        let slot .= g_hpack_slots[i];
-        if !slot.in_use {
-            slot = PooledHpackState { in_use: true, generation: gen, .. };
-            return i as i32, true;
+    let ns .= g_hpack_slots[idx];
+    if ns.molt.phase == core::MoltPhase.Free {
+        if idx < g_hpack_free.hw_mark {
+            unlink_hpack_free_slot(slot_idx);
+        } else {
+            g_hpack_free.hw_mark = (idx + 1) as! i32;
         }
+        let _, ok = core::molt_arm(ns.molt);
+        assert(ok);
+        let gen = if g_hpack_free.next_gen == 0 { 1 } else { g_hpack_free.next_gen };
+        ns.molt.generation = gen;
+        g_hpack_free.next_gen = core::molt_next_gen(gen);
+        ns.next_idx = core::NEST_INVALID_IDX;
+        g_hpack_free.live_count += 1;
     }
-    guard g_hpack_slots.len < MAX_POOLED_HPACK_SLOTS else { return -1, false; }
-    let idx = g_hpack_slots.len;
-    g_hpack_slots.push(PooledHpackState { in_use: true, generation: gen, .. });
-    return idx as i32, true;
+    return ns.value;
 }
 
-// Releases a pooled HPACK slot allocated via `alloc_hpack_slot` (idempotent).
+// Allocates a pooled HPACK dynamic table slot in O(1) with non-aliasing index bounds.
+fn alloc_hpack_slot() -> i32, bool {
+    let h, ok = core::nest_arena_acquire(
+        g_hpack_slots, g_hpack_free, MAX_POOLED_HPACK_SLOTS as i32, PooledHpackState { .. },
+    );
+    guard ok else { return -1, false; }
+    return h.slot_idx as i32, true;
+}
+
+// Releases a pooled HPACK slot allocated via `alloc_hpack_slot` in O(1) (idempotent).
 fn free_hpack_slot(slot_idx: i32) {
-    guard slot_idx >= 0 && slot_idx < g_hpack_slots.len else { return; }
-    guard !g_hpack_slots_busy else { return; }
-    g_hpack_slots_busy = true;
-    defer g_hpack_slots_busy = false;
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_hpack_slots.len else { return; }
-    g_hpack_slots[idx] = PooledHpackState { .. };
+    let ns .= g_hpack_slots[idx];
+    guard ns.molt.phase == core::MoltPhase.Live else { return; }
+    let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
+    guard core::nest_begin_drain(g_hpack_slots[..], h) else { return; }
+    let _ = core::nest_reclaim(g_hpack_slots[..], g_hpack_free, h);
+    if g_hpack_free.live_count == 0 {
+        let _ = hpack_pool_trim();
+    }
+}
+
+// Reclaims pooled HPACK arena backing storage when no slots remain live while preserving `next_gen`.
+fn hpack_pool_trim() -> bool {
+    guard g_hpack_free.live_count == 0 else { return false; }
+    let keep_gen = g_hpack_free.next_gen;
+    g_hpack_slots.clear();
+    g_hpack_free = core::NestFreeState { next_gen: keep_gen, .. };
+    return true;
 }
 
 fn reset_hpack_slot(slot_idx: i32) {
@@ -1105,10 +1222,6 @@ fn reset_hpack_slot(slot_idx: i32) {
     let slot .= ensure_and_get_hpack_slot(slot_idx);
     slot.enc = new_dynamic_table(4096);
     slot.dec = new_dynamic_table(4096);
-    slot.in_use = true;
-    if slot.generation == 0 {
-        slot.generation = core::next_generation(g_hpack_next_gen);
-    }
 }
 
 fn hpack_enc_slot(slot_idx: i32) -> DynamicTable& {
