@@ -82,9 +82,7 @@ fn reactor_listen_accelerated(server: const HttpServer&, backlog: i32 = 0) -> i6
     };
     let fd = net::listen_accelerated_tcp(server.host[..], server.port, server.accel_mode, eff_backlog);
     guard fd > 0 else { return -1; }
-    if server.so_reuseport {
-        let _ = net::tcp_set_reuseport(fd, true);
-    }
+    // server.so_reuseport: set pre-bind (shim/tcp.c:837); Windows exclusive (shim/rio.c:1224).
     let _ = net::tcp_set_nodelay(fd, server.tcp_nodelay);
     if server.tcp_user_timeout_ms > 0 {
         let _ = net::tcp_set_user_timeout(fd, server.tcp_user_timeout_ms);

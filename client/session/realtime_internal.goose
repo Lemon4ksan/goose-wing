@@ -471,9 +471,13 @@ fn open_h2_extended_connect_stream(
         net::sanitize_tunnel_headers_for_origin(req.headers);
     }
     var hdr_wire: u8[..65536] = [];
-    guard hpack_idx < g_h2_mux_peer_max_frame.len && encode_h2_headers_block(
+    guard hpack_idx >= 0 && hpack_idx < g_h2_mux_peer_max_frame.len else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "connect", "HPACK slot exhausted");
+    }
+    let peer_mf = g_h2_mux_peer_max_frame[hpack_idx];
+    guard encode_h2_headers_block(
         "CONNECT", p_url, p_url.is_secure_scheme(), req.headers, hpack_enc,
-        sid, false, !conn.h2_preface_sent, hdr_wire, g_h2_mux_peer_max_frame[hpack_idx], shaping.h2,
+        sid, false, !conn.h2_preface_sent, hdr_wire, peer_mf, shaping.h2,
     ) else {
         return http::make_error(rfc::STATUS_BAD_REQUEST, "connect", "failed to encode HTTP/2 Extended CONNECT");
     }
