@@ -1817,13 +1817,14 @@ fn pure_deliver_inplace_app_plaintext(
     return tls::TlsBackendStatus.Ok;
 }
 
-// Defense(tls-fatal-latch): Latches slot.stage=Failed alongside slot.peer_closed and
-// cs.peer_closed so write_app and shutdown refuse sealing after fatal read errors (RFC 8446
-// Section 6.2).
+// Defense(tls-fatal-latch): Latches slot.stage=Failed alongside slot.peer_closed,
+// cs.peer_closed, and cs.fatal_closed so write_app and close_notify refuse sealing after
+// fatal read errors (RFC 8446 Section 6.2).
 inline fn mark_pure_slot_fatal(cs: tls::CipherSlot&, slot: PureTlsSlot&) {
     slot.peer_closed = true;
     slot.stage = PureHsStage.Failed;
     cs.peer_closed = true;
+    cs.fatal_closed = true;
 }
 
 fn pure_handle_inplace_non_app_or_empty(

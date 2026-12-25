@@ -294,6 +294,7 @@ fn send_request_headers<B>(
     guard s_idx >= 0 && s_idx < conn.streams.len else { return false; }
     let st .= conn.streams[s_idx];
     let _ = st.req_method.try_set(method);
+    let _ = st.req_scheme.try_set(scheme);
     st.headers_sent = true;
     if end_stream {
         mark_stream_fin_sent(st);
@@ -391,6 +392,7 @@ fn send_extended_connect_request<B>(
     guard s_idx >= 0 && s_idx < conn.streams.len else { return false; }
     let st .= conn.streams[s_idx];
     let _ = st.req_method.try_set("CONNECT");
+    let _ = st.req_scheme.try_set(scheme);
     let _ = st.req_protocol.try_set(protocol);
     st.is_webtransport = protocol.eq_ascii_fold(rfc::WEBTRANSPORT_PROTOCOL);
     st.headers_sent = true;

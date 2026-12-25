@@ -3906,7 +3906,7 @@ http3/stream_internal.goose 293 wirewing_wire::validate_pseudo_scheme 16.00 0 0.
 http3/stream_internal.goose 298 wirewing_wire::validate_pseudo_authority 19.00 0 0.00
 http3/stream_internal.goose 304 wirewing_wire::validate_pseudo_path 16.00 0 0.00
 http3/stream_internal.goose 309 wirewing_wire::validate_pseudo_protocol 25.00 0 0.00
-http3/stream_internal.goose 323 wirewing_wire::apply_h3_pseudo_field 289.00 0 0.00
+http3/stream_internal.goose 323 wirewing_wire::apply_h3_pseudo_field 324.00 0 0.00
 http3/stream_internal.goose 365 wirewing_wire::process_h3_pseudo_field 1.00 0 0.00
 http3/stream_internal.goose 378 wirewing_wire::apply_h3_content_length 36.00 0 0.00
 http3/stream_internal.goose 391 wirewing_wire::process_h3_regular_field 121.00 0 0.00

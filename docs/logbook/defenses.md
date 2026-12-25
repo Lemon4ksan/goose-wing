@@ -1443,7 +1443,7 @@ not edit manually.
 
 ## h3-header-name-cap
 
-- [server/reactor.goose:410](../../server/reactor.goose#L410) (`handle_h3_server_datagram`):
+- [server/reactor.goose:412](../../server/reactor.goose#L412) (`handle_h3_server_datagram`):
   Bounds lname to 256 B and guards hdr_name.len <= lname.cap before lowercasing;
   removing aborts on header names > 64 B.
 
@@ -1455,8 +1455,14 @@ not edit manually.
 
 ## h3-key-zeroize
 
-- [server/reactor.goose:537](../../server/reactor.goose#L537):
+- [server/reactor.goose:539](../../server/reactor.goose#L539):
   Wipes loaded PEM private key buffer before returning.
+
+## h3-legacy-scheme
+
+- [server/reactor.goose:401](../../server/reactor.goose#L401):
+  Reads st.req_scheme because store_bidi_headers excludes pseudo-headers from
+  st.headers; preserves :scheme=http for DPoP URI reconstruction.
 
 ## h3-pem-zeroize
 
@@ -1518,7 +1524,7 @@ not edit manually.
 
 ## h3-wt-server-bidi
 
-- [http3/connection.goose:571](../../http3/connection.goose#L571) (`get_or_create_bidi_stream`):
+- [http3/connection.goose:573](../../http3/connection.goose#L573) (`get_or_create_bidi_stream`):
   A client allocates peer-initiated WebTransport bidi streams only when both
   sides enabled WebTransport; other server bidi streams fail H3_STREAM_CREATION.
 
@@ -2269,7 +2275,7 @@ not edit manually.
 
 - [tls/backend_pure_internal.goose:1642](../../tls/backend_pure_internal.goose#L1642):
   Seal app-data outside global TLS_LOCK_* once `in_step` pins this slot.
-- [tls/backend_pure_internal.goose:1941](../../tls/backend_pure_internal.goose#L1941):
+- [tls/backend_pure_internal.goose:1942](../../tls/backend_pure_internal.goose#L1942):
   Decrypt app-data records outside global TLS_LOCK_* once `in_step` pins this
   slot.
 
@@ -2599,7 +2605,7 @@ not edit manually.
 
 ## role-confusion
 
-- [tls/session_net_internal.goose:395](../../tls/session_net_internal.goose#L395) (`process_received_nst_locked`):
+- [tls/session_net_internal.goose:403](../../tls/session_net_internal.goose#L403) (`process_received_nst_locked`):
   Rejects NewSessionTicket on server slots; accepting client-sent tickets
   violates RFC 8446 Section 4.6.1 and corrupts ticket state.
 
@@ -2956,9 +2962,9 @@ not edit manually.
 ## tls-fatal-latch
 
 - [tls/backend_pure_internal.goose:1820](../../tls/backend_pure_internal.goose#L1820) (`mark_pure_slot_fatal`):
-  Latches slot.stage=Failed alongside slot.peer_closed and cs.peer_closed so
-  write_app and shutdown refuse sealing after fatal read errors (RFC 8446
-  Section 6.2).
+  Latches slot.stage=Failed alongside slot.peer_closed, cs.peer_closed, and
+  cs.fatal_closed so write_app and close_notify refuse sealing after fatal read
+  errors (RFC 8446 Section 6.2).
 
 ## tls-slot-gen-close
 

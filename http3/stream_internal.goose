@@ -340,7 +340,7 @@ inline fn apply_h3_pseudo_field(
         return validate_pseudo_method(field, counts) && st.req_method.try_set(field.value[..]);
     }
     if fname == ":scheme" {
-        return validate_pseudo_scheme(field, counts);
+        return validate_pseudo_scheme(field, counts) && st.req_scheme.try_set(field.value[..]);
     }
     if fname == ":authority" {
         return validate_pseudo_authority(field, counts, auth_val)

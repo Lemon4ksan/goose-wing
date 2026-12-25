@@ -398,7 +398,9 @@ inline fn h3_build_legacy_request(
         req.presence_mask |= http::HDR_PRESENCE_HOST;
     }
     let _ = http3::copy_stream_headers(h3_conn, stream_id, req.headers);
-    req.is_https = !http::get_header(req.headers, ":scheme").eq_ascii_fold("http");
+    // Defense(h3-legacy-scheme): Reads st.req_scheme because store_bidi_headers excludes
+    // pseudo-headers from st.headers; preserves :scheme=http for DPoP URI reconstruction.
+    req.is_https = !st.req_scheme[..].eq_ascii_fold("http");
     for &e in req.headers.entries {
         let known_id = http::identify_known_header(http::entry_name(req.headers, e));
         req.presence_mask |= http::header_id_to_bit(known_id);
