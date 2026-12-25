@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal live TLS 1.3 server handshake flight, client auth verification, and key setup.
+// ============================================================================
+// Internal Server Handshake Helpers (tls/handshake_io_server_internal.goose)
+// ----------------------------------------------------------------------------
+//   CH bytes -> parse_server_client_hello / try_decrypt_ech_ch1/ch2_with_ctx
+//   keygen   -> generate_server_handshake_keys_for_group
+//   mTLS/key -> verify_client_cert_and_signature / tls_setup_server_cipher_slot
+//
+// Usage:
+//   let ok = parse_server_client_hello(ch_msg, cfg, choice);
+//   zeroize_server_ch_choice(choice);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

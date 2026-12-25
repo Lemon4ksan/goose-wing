@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal X.509 Subject Alternative Name and Name Constraints parsing and matching helpers.
+// ============================================================================
+// Internal SAN and Name Constraints (tls/pki_nc_san_internal.goose, RFC 5280)
+// ----------------------------------------------------------------------------
+//   SAN ext -> x509_open_san_sequence / x509_next_san_entry / x509_parse_single_san
+//   match   -> match_ip_san_text / x509_match_dns_* / uri and email 3-state
+//   DN / NC -> x509_dn_equal_canonical / check_cert_sans_against_nc
+//
+// Usage:
+//   let eq = x509_dn_equal_canonical(a_dn, b_dn);
+//   let ok = match_ip_san_text(san_ip, host);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

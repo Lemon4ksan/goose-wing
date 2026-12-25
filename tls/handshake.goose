@@ -3,6 +3,17 @@
 
 // Deterministic zero-allocation TLS 1.3 Handshake State Machine and Extensions.
 // Conforms to RFC 8446 Sections 4 and 4.4, RFC 9001 (QUIC), RFC 6066 (SNI), and RFC 7301 (ALPN).
+// ============================================================================
+// TLS 1.3 Handshake Codecs (tls/handshake.goose, RFC 8446 Section 4)
+// ----------------------------------------------------------------------------
+//   header/body -> parse_handshake_header / parse_extensions_block
+//   SH / HRR    -> parse_live_server_hello / validate_server_random_downgrade
+//   auth / NST  -> parse/encode CertificateRequest, CV, KeyUpdate, ticket
+//
+// Usage:
+//   let msg_type, msg_len, ok = parse_handshake_header(data);
+//   let ext, found = find_extension(entries, 0x0010);
+// ============================================================================
 namespace wing_tls;
 
 import std;

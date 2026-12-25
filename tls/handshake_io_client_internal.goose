@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal live TLS 1.3 client handshake flight, HRR, certificate verification, and key setup.
+// ============================================================================
+// Internal Client Handshake Helpers (tls/handshake_io_client_internal.goose)
+// ----------------------------------------------------------------------------
+//   ECH client -> build_ech_sealed_client_hello / GREASE / SH confirm
+//   HRR / PSK  -> regenerate_client_hrr_keyshare / patch_client_hello_psk_binder
+//   verify     -> verify_server_cert_and_signature / tls_setup_client_cipher_slot
+//
+// Usage:
+//   let alert = classify_sh_failure_alert(sh_msg);
+//   let ok = is_group_offered_in_client_hello(sel, offered, pq);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

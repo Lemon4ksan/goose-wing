@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // PKCS#10 Certification Request (CSR) ASN.1 DER builder for ECDSA P-256 (RFC 2986).
+// ============================================================================
+// PKCS#10 ECDSA P-256 CSR Builder (tls/csr.goose, RFC 2986)
+// ----------------------------------------------------------------------------
+//   domain + SANs + P-256 pub/priv -> csr_validate_inputs
+//     -> csr_encode_p256_spki / csr_encode_san_attributes -> DER CSR
+//
+// Usage:
+//   var der: u8[>..] = [];
+//   let ok = tls::build_pkcs10_csr_p256_der(cn, sans, pub_xy, priv_d, der);
+// ============================================================================
 namespace wing_tls;
 
 import std;

@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Public domain types, enums, constants, and session storage for `tls`.
+// ============================================================================
+// Public TLS Types and Nest Pools (tls/types.goose)
+// ----------------------------------------------------------------------------
+//   PKI / ECH / CT structs -> ParsedCert, EchConfig, CtLogStore, TrustStoreHandle
+//   configs                -> ClientHandshakeConfig, ServerHandshakeConfig
+//   Nest arenas            -> g_tls_rsa_keys / g_tls_cipher_slots
+//
+// Usage:
+//   let idx, gen = alloc_rsa_key_slot(n_be, e_be, d_be);
+//   release_rsa_key_slot(idx, gen);
+// ============================================================================
 namespace wing_tls;
 
 import std;

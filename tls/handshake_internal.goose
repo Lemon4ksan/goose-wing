@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS 1.3 handshake state-machine and extension parsing helpers.
+// ============================================================================
+// Internal Handshake FSM and Parsers (tls/handshake_internal.goose)
+// ----------------------------------------------------------------------------
+//   client/server HsState -> client_wait_* / server_wait_* transitions
+//   extensions            -> check_and_add_extension / SNI / ALPN / key_share
+//   NewSessionTicket      -> read_ticket_* / validate_ticket_tls_flags
+//
+// Usage:
+//   let next_st, ok = client_wait_pre_transition(st, msg_type, is_hrr);
+//   let valid = validate_sni_host_bytes(host);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

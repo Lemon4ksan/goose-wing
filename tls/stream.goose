@@ -4,6 +4,17 @@
 // Non-blocking socket <-> sans-IO TlsEndpoint reactor stream pump.
 // Drives live non-blocking TCP descriptors and virtual DST pipes uniformly across
 // PureGoose, SystemOpenSsl (with client/server mTLS), SystemSchannel, and SecureTransport.
+// ============================================================================
+// Non-Blocking TLS Reactor Stream (tls/stream.goose)
+// ----------------------------------------------------------------------------
+//   fd + TlsBackendConfig -> tls_stream_open -> TlsStream
+//   poll loop -> tls_stream_step_handshake / write / read / flush_wire
+//   events    -> tls_stream_poll_events / shutdown / close
+//
+// Usage:
+//   var s, st = tls::tls_stream_open(fd, cfg);
+//   let ev = tls::tls_stream_poll_events(s);
+// ============================================================================
 namespace wing_tls;
 
 import std;

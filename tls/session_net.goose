@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Socket/FD TLS 1.3 transport operations and Linux kTLS offload over net FDs.
+// ============================================================================
+// Socket TLS 1.3 Transport and kTLS (tls/session_net.goose, RFC 8446)
+// ----------------------------------------------------------------------------
+//   fd + slot -> transport_send / transport_recv_slice / transport_close
+//   control   -> send_key_update / send_new_session_ticket
+//   offload   -> try_enable_ktls (Linux SmartNIC snapshot and commit)
+//
+// Usage:
+//   let n = tls::transport_send(fd, slot, payload);
+//   tls::transport_close(fd, slot);
+// ============================================================================
 namespace wing_tls;
 
 import std;

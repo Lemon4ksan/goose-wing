@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal PureGoose sans-IO TLS 1.3 endpoint slot storage, record framing, and key setup.
+// ============================================================================
+// PureGoose Endpoint Slots and I/O (tls/backend_pure_internal.goose)
+// ----------------------------------------------------------------------------
+//   PureTlsSlot arena -> alloc_pure_tls_slot / reset_and_wipe_pure_slot_locked
+//   wire_in/wire_out  -> pure_endpoint_feed_wire / drain_wire / read / write
+//   key setup         -> pure_derive_hs_traffic_keys / pure_install_app_keys
+//
+// Usage:
+//   let n, st = pure_endpoint_feed_wire(ep, ciphertext);
+//   let m, out_st = pure_endpoint_drain_wire(ep, dst[..]);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

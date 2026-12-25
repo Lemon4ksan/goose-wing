@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 5280 Section 5 X.509 Certificate Revocation List (CRL) DER parser and O(log N) binary-search lookup.
+// ============================================================================
+// X.509 CRL API and Handle Pool (tls/crl.goose, RFC 5280 Section 5)
+// ----------------------------------------------------------------------------
+//   CRL DER  -> parse_x509_crl -> ParsedCrl -> crl_is_revoked (binary search)
+//   raw CRL  -> check_crl_der_revocation / x509_verify_crl_signature
+//   CrlHandle -> crl_alloc / crl_retain / crl_release / crl_len
+//
+// Usage:
+//   var crl = tls::ParsedCrl { .. };
+//   let ok = tls::parse_x509_crl(raw_crl, crl);
+// ============================================================================
 namespace wing_tls;
 
 import std;

@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal socket-bridged transport adapter slots and fd handshake loops for TlsEndpoint.
+// ============================================================================
+// Endpoint Transport Slot Loops (tls/backend_transport_internal.goose)
+// ----------------------------------------------------------------------------
+//   slot_id -> get/set/release_backend_transport_ep (generation checked)
+//   fd + ep -> endpoint_run_handshake_fd -> tls_drive_blocking_endpoint_handshake
+//   pure    -> pure_open_blocking_client/server_endpoint
+//
+// Usage:
+//   let ep, gen, ok = get_backend_transport_ep(slot_id);
+//   let st = endpoint_run_handshake_fd(ep, fd, 5000);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

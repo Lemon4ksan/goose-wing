@@ -3,6 +3,17 @@
 
 // Deterministic zero-allocation Encrypted Client Hello (ECH, RFC 9849).
 // Provides privacy-preserving SNI encryption via HPKE (RFC 9180) and DNS HTTPS RR (Type 65).
+// ============================================================================
+// Encrypted Client Hello API (tls/ech.goose, RFC 9849)
+// ----------------------------------------------------------------------------
+//   HTTPS RR bytes -> parse_ech_config_list -> select_ech_config
+//   inner CH       -> seal_ech_inner (HPKE RFC 9180)
+//   ServerHello/EE -> verify_ech_acceptance_confirmation / retry configs
+//
+// Usage:
+//   var list = tls::EchConfigList { .. };
+//   let ok = tls::parse_ech_config_list(raw, list);
+// ============================================================================
 namespace wing_tls;
 
 import std;

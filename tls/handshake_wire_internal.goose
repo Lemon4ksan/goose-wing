@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS 1.3 handshake wire-codec, extension, HRR, KeyUpdate, and certificate helpers.
+// ============================================================================
+// Internal Handshake Wire Codecs (tls/handshake_wire_internal.goose)
+// ----------------------------------------------------------------------------
+//   SH/HRR     -> apply_hrr/regular_server_hello_exts / compress_hrr_transcript
+//   extensions -> encode/parse supported_groups, versions, key_share, quic_tp
+//   post-HS    -> encode_new_session_ticket / KeyUpdate / early_data / CV verify
+//
+// Usage:
+//   let ok = encode_handshake_header(msg_type, body_len, hdr);
+//   let ver, ok2 = parse_server_supported_versions(ext_bytes);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

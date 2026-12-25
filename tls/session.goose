@@ -3,6 +3,17 @@
 
 // Live TLS 1.3 Transport Session, Cipher Slot Storage, and Handshake Wire Codecs.
 // Conforms to RFC 8446 (TLS 1.3), RFC 6066 (SNI), RFC 7301 (ALPN), and RFC 5280 / RFC 6125 (X.509 PKI).
+// ============================================================================
+// TLS 1.3 Session and Cipher Slot API (tls/session.goose, RFC 8446)
+// ----------------------------------------------------------------------------
+//   pool  -> alloc_cipher_slot / alloc_cipher_slot_handle / free_cipher_slot
+//   data  -> cipher_slot_seal_app_data / unseal_records / seal_close_notify
+//   state -> session_alpn / session_is_resumed / session_export_keying_material
+//
+// Usage:
+//   let h = alloc_cipher_slot_handle();
+//   let _ = free_cipher_slot_handle(h);
+// ============================================================================
 namespace wing_tls;
 
 import std;

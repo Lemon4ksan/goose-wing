@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal X.509 TBSCertificate and v3 extension DER parsing helpers (RFC 5280).
+// ============================================================================
+// Internal X.509 TBS and Extension Parsers (tls/pki_x509_ext_internal.goose)
+// ----------------------------------------------------------------------------
+//   raw cert -> x509_read_outer_sequence -> x509_read_tbs_components
+//   outer    -> x509_read_outer_signature
+//   exts     -> x509_check_ext_critical / is_known_pki_extension_oid
+//
+// Usage:
+//   var seq = core::make_byte_cursor("");
+//   let ok = x509_read_outer_sequence(raw_cert, seq);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

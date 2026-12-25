@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal socket/FD and kTLS transport helpers bridging sans-IO TLS cipher slots to net FDs.
+// ============================================================================
+// Internal Socket Record Transport (tls/session_net_internal.goose)
+// ----------------------------------------------------------------------------
+//   fd -> tls_fd_recv_deadline / tls_read_exact_status / tls_write_all
+//   HS -> read_plaintext_handshake_record / send_encrypted_record*
+//   rx -> tls_recv_app_record (unseal into caller buffer)
+//
+// Usage:
+//   let ok = read_plaintext_handshake_record(fd, timeout_ms, out, alert);
+//   let n = tls_recv_app_record(fd, slot_idx, idx, dst, timeout_ms);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

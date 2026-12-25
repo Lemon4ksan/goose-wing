@@ -3,6 +3,16 @@
 
 // RFC 8446 §4.6.1 Stateless Session Ticket Encryption Key (STEK) rotation
 // and TLS 1.3 resumption session ticket cache.
+// ============================================================================
+// Session Ticket Cache and STEK API (tls/ticket.goose, RFC 8446 Section 4.6.1)
+// ----------------------------------------------------------------------------
+//   server -> seal_stateless_ticket / open_stateless_ticket (AES-256-GCM)
+//   client -> store_session_ticket / lookup_session_ticket* / clear
+//
+// Usage:
+//   let ok = tls::seal_stateless_ticket(ring, psk, 0x1301, now, iv, out);
+//   let tkt, found = tls::open_stateless_ticket(ring, raw, now);
+// ============================================================================
 namespace wing_tls;
 
 import std;

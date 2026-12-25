@@ -3,6 +3,17 @@
 
 // X.509 Subject Alternative Name (RFC 6125), Name Constraints (RFC 5280 §4.2.1.10),
 // trust anchor matching, and certificate signature verification APIs.
+// ============================================================================
+// X.509 SAN and Name Constraints API (tls/x509_san.goose, RFC 6125, RFC 5280)
+// ----------------------------------------------------------------------------
+//   SAN match   -> match_cert_san_host / match_dns_san / match_ip_san
+//   constraints -> parse_name_constraints / check_name_constraints
+//   anchors     -> matches_trust_anchor / validate_cidr_mask / validate_san_dns_name
+//
+// Usage:
+//   let ok = tls::match_cert_san_host(cert, raw_cert, "example.com");
+//   let valid = validate_cidr_mask(mask);
+// ============================================================================
 namespace wing_tls;
 
 import std;

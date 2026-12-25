@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 6962 Certificate Transparency v1 SignedCertificateTimestamp (SCT) wire parser.
+// ============================================================================
+// Certificate Transparency SCT API (tls/sct.goose, RFC 6962)
+// ----------------------------------------------------------------------------
+//   raw bytes -> parse_sct_list -> ParsedSct[..8]
+//   policy    -> verify_cert_ct_policy (quorum + operator diversity)
+//   encoding  -> encode_sct_v1_entry / encode_sct_list / precert TBS
+//
+// Usage:
+//   var scts: tls::ParsedSct[..8] = [];
+//   let ok = parse_sct_list(raw_list, scts);
+// ============================================================================
 namespace wing_tls;
 
 import std;

@@ -3,6 +3,18 @@
 
 // Deterministic zero-allocation TLS 1.3 Key Schedule and RFC 9001 QUIC Key Derivation.
 // Conforms to RFC 8446 Section 7.1, RFC 9001 Section 5.1-5.4, and BoringSSL HKDF layout.
+// ============================================================================
+// TLS 1.3 Key Schedule (tls/key_schedule.goose, RFC 8446 Section 7)
+// ----------------------------------------------------------------------------
+//   PSK -> ks_init_early_secret -> ks_derive_early_traffic
+//   ECDHE -> ks_advance_to_handshake -> ks_derive_handshake_traffic
+//   transcript -> ks_advance_to_master -> resumption / exporter / Finished
+//   0-RTT -> strike_register_init / strike_register_check_and_insert
+//
+// Usage:
+//   var ks, ok = ks_init(0x1301);
+//   let ok2 = ks_init_early_secret(ks, "");
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

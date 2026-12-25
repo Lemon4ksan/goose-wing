@@ -3,6 +3,17 @@
 
 // Deterministic zero-allocation X.509 PKI certificate parser and RFC 5280 chain validator.
 // Conforms to RFC 5280, RFC 6125 (SAN matching), and RFC 8446 Section 4.4.3 (CertificateVerify).
+// ============================================================================
+// X.509 Certificate API and Trust Pool (tls/x509.goose, RFC 5280)
+// ----------------------------------------------------------------------------
+//   cert DER -> parse_x509_certificate -> verify_certificate_chain
+//   anchors  -> add_trust_anchor* / trust_store_alloc / retain / release
+//   signing  -> build_certificate_verify_message / verify_signature_scheme_*
+//
+// Usage:
+//   let h, ok = trust_store_alloc();
+//   defer trust_store_release(h);
+// ============================================================================
 namespace wing_tls;
 
 import std;

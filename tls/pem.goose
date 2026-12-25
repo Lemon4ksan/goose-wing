@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 7468 PEM textual encoding decoder and PKCS#8 / SEC 1 private key DER loaders.
+// ============================================================================
+// PEM Decoder and Credential Loader (tls/pem.goose, RFC 7468)
+// ----------------------------------------------------------------------------
+//   PEM text -> pem_next_block -> DER certificate or private key bytes
+//   anchors  -> add_trust_anchors_pem / trust_store_add_pem / load_pem_file
+//   server   -> parse_private_key_pem / load_server_credentials_pem
+//
+// Usage:
+//   var label: u8[..64] = [];
+//   let ok = tls::pem_next_block(pem, idx, label, der);
+// ============================================================================
 namespace wing_tls;
 
 import std;

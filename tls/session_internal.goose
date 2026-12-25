@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS 1.3 session locks, CSPRNG, socket I/O, handshake framing, and revocation checks.
+// ============================================================================
+// Internal Session State and Checks (tls/session_internal.goose)
+// ----------------------------------------------------------------------------
+//   transcript -> transcript_update* / current_hash / replace_with_message_hash
+//   rx / aux   -> ensure_cipher_slot_aux_locked / stage_rx_buf / drain_rx_buf
+//   revocation -> verify_chain_ocsp_and_crl / verify_crl_for_chain_with_store
+//   CSPRNG     -> random_bytes_32_checked / wipe_and_reset_tls_cipher_slot
+//
+// Usage:
+//   var rnd: u8[32] = [0; 32];
+//   let ok = random_bytes_32_checked(rnd);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

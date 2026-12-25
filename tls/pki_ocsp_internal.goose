@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal OCSP response (RFC 6960) DER parsing and verification helpers.
+// ============================================================================
+// Internal OCSP Response Verifier (tls/pki_ocsp_internal.goose, RFC 6960)
+// ----------------------------------------------------------------------------
+//   request  -> x509_encode_ocsp_request_core / encode_der_name_tlv
+//   response -> parse_ocsp_response_for_serial / x509_validate_ocsp_temporal
+//   binding  -> verify_delegated_ocsp_responder / cert_id / signature checks
+//
+// Usage:
+//   let ok = parse_ocsp_response_for_serial(raw, serial, true, out);
+//   let alert = x509_validate_ocsp_temporal(out, now_unix);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

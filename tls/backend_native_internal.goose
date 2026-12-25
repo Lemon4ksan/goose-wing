@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal native C-shim FFI bindings and flag/enum conversions for OpenSSL/Schannel backends.
+// ============================================================================
+// Native TLS C-Shim Bindings (tls/backend_native_internal.goose)
+// ----------------------------------------------------------------------------
+//   TlsBackendKind / TlsMinVersion -> kind/status/flag i32 codecs
+//   resolve_native_open_kind -> OpenSSL / Schannel / SecureTransport FFI
+//   wing_tls_backend_* / wing_tls_client_ctx_* / wing_tls_server_ctx_*
+//
+// Usage:
+//   let code, ok = resolve_native_open_kind(cfg, false);
+//   let avail = native_tls_backend_available(code);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

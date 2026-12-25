@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS 1.3 ClientHello, PSK binder, ALPN, cipher-suite, and keylog codec helpers.
+// ============================================================================
+// Internal Session Handshake Codecs (tls/session_codec_internal.goose)
+// ----------------------------------------------------------------------------
+//   CH preamble -> decode_ch_legacy/server_preamble / select_cipher_suite
+//   PSK / ALPN  -> encode_psk_client_extensions / encode_alpn_extension_from_csv
+//   validators  -> validate_live/quic_client_sh / validate_ee_solicited_extensions
+//   keylog      -> emit_tls13_hs_keylog / emit_tls13_app_keylog
+//
+// Usage:
+//   let suite, ok = select_cipher_suite_from_list(cs_bytes);
+//   let scheme = detect_cert_sig_scheme(leaf_der);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

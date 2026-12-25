@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal X.509 CRL (RFC 5280) DER parsing, serial tracking, and signature helpers.
+// ============================================================================
+// Internal X.509 CRL Engine (tls/pki_crl_internal.goose, RFC 5280 Section 5)
+// ----------------------------------------------------------------------------
+//   raw CRL -> crl_peek_issuer_dn / x509_crl_read_outer_sig
+//   entries -> parse_crl_revoked_entries (sorted serial array)
+//   verify  -> crl_check_der_revocation_core / x509_verify_crl_signature_with_pubkey
+//
+// Usage:
+//   let dn, ok = crl_peek_issuer_dn(raw_crl);
+//   let ok2 = parse_crl_revoked_entries(revoked_raw, true, out_crl);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS 1.3 cipher-slot record sealing, unsealing, key-ratchet, and post-handshake helpers.
+// ============================================================================
+// Internal Cipher Slot Record Engine (tls/session_slot_internal.goose)
+// ----------------------------------------------------------------------------
+//   gen   -> cipher_slot_ensure_gen_locked / slot_matches_gen_locked
+//   seal  -> tls_seal_app_data_direct / seal_key_update_record_direct
+//   open  -> tls_unseal_records_direct / apply_unsealed_slot_handshake_control
+//   keys  -> prepare_cipher_aes_key / ratchet_slot_rx_traffic_keys
+//
+// Usage:
+//   let ok = slot_matches_gen_locked(idx, expected_gen);
+//   let ok2 = ratchet_slot_rx_traffic_keys(slot);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

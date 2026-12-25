@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS 1.3 ClientHello, ServerHello, EncryptedExtensions, and certificate wire-codec helpers.
+// ============================================================================
+// Internal Session Wire Builders (tls/session_wire_internal.goose, RFC 8446)
+// ----------------------------------------------------------------------------
+//   client -> build_client_hello_payload / generate_client_handshake_keys
+//   server -> build_hrr_payload / build_server_hello_payload_for_group
+//   certs  -> encode_server_cert_chain_msg / parse_certificate_chain_and_ocsp*
+//   sign   -> sign_certificate_verify / sign_rsa_pss_with_slot
+//
+// Usage:
+//   let ok = has_complete_plaintext_handshake_msg(raw_msg);
+//   let ok2 = parse_encrypted_extensions_alpn(ee_body, alpn);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

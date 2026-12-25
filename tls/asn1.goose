@@ -3,6 +3,18 @@
 
 // Strict canonical ASN.1 DER parser (X.690 §8 & §10), zero-allocation Span16 slice descriptors,
 // and RFC 5280 §4.1.2.5 UTCTime / GeneralizedTime Unix epoch parsers.
+// ============================================================================
+// Strict ASN.1 DER and Time Parser (tls/asn1.goose, X.690, RFC 5280)
+// ----------------------------------------------------------------------------
+//   ByteCursor -> get_asn1_element / get_any_asn1_element / get_asn1_integer
+//   BIT STRING -> get_asn1_bit_string / validate_asn1_bit_string
+//   Span16     -> span_from_end / span_slice (zero-copy DER sub-slices)
+//   time bytes -> parse_asn1_time / parse_generalized_time -> Unix seconds
+//
+// Usage:
+//   var elem = core::make_byte_cursor("");
+//   let ok = get_asn1_element(c, 0x30, elem);
+// ============================================================================
 namespace wing_tls;
 
 import std;

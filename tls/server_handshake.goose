@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Live TLS 1.3 Server Handshake Orchestrator over unified sans-IO TlsEndpoint engine.
+// ============================================================================
+// Blocking TLS 1.3 Server Handshake (tls/server_handshake.goose, RFC 8446)
+// ----------------------------------------------------------------------------
+//   fd -> read_client_hello -> extract_client_hello_sni
+//   fd + ch_msg + ServerHandshakeConfig -> server_handshake_with_ch -> slot
+//   fd + ServerHandshakeConfig          -> server_handshake -> slot
+//
+// Usage:
+//   let slot, ok = tls::server_handshake(fd, srv_cfg);
+//   if ok { tls::transport_close(fd, slot); }
+// ============================================================================
 namespace wing_tls;
 
 import std;

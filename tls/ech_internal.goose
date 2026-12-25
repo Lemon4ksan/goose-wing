@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal Encrypted Client Hello (ECH, RFC 9849) config parsing and FSM helpers.
+// ============================================================================
+// Internal ECH Parsing and FSM (tls/ech_internal.goose, RFC 9849)
+// ----------------------------------------------------------------------------
+//   ECHConfig bytes -> parse_ech_config_entry / parse_ech_config_list_syntax
+//   inner/outer CH  -> build_encoded_client_hello_inner / outer extension
+//   SH/HRR confirm  -> compute_ech_confirm_from_transcript / ech_fsm_on_server_hello
+//
+// Usage:
+//   let st = parse_ech_config_entry(raw, cfg);
+//   zeroize_ech_client_state(ech_state);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

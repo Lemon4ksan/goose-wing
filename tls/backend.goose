@@ -3,6 +3,17 @@
 
 // Pluggable sans-IO TLS backend contract supporting PureGoose (RFC 8446 native TLS 1.3),
 // dynamically-loaded OpenSSL/BoringSSL, and Windows Schannel without changing caller code.
+// ============================================================================
+// Pluggable Sans-IO TLS Backend (tls/backend.goose, RFC 8446)
+// ----------------------------------------------------------------------------
+//   TlsBackendConfig -> tls_endpoint_open -> TlsEndpoint handle
+//   wire bytes <-> feed_wire / step_handshake / drain_wire
+//   app bytes  <-> write_app / read_app / shutdown / close
+//
+// Usage:
+//   let ep, st = tls::tls_endpoint_open(cfg);
+//   let step = tls::tls_endpoint_step_handshake(ep);
+// ============================================================================
 namespace wing_tls;
 
 import std;

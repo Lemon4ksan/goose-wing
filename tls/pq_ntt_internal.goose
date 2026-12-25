@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // FIPS 202 SHA3/SHAKE and FIPS 203 ML-KEM polynomial helpers backed by SorinS/goose-crypto.
+// ============================================================================
+// Post-Quantum SHA3 and Poly256 Helpers (tls/pq_ntt_internal.goose, FIPS 202)
+// ----------------------------------------------------------------------------
+//   data -> sha3_256 -> 32-byte digest (backed by SorinS/goose-crypto)
+//   FIPS 203 modulus constant FIPS203_Q and Poly256 layout
+//
+// Usage:
+//   let digest = sha3_256(msg);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

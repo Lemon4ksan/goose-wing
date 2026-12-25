@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal PureGoose sans-IO client and server handshake state machine steps.
+// ============================================================================
+// PureGoose Handshake Engine (tls/backend_pure_hs_internal.goose, RFC 8446)
+// ----------------------------------------------------------------------------
+//   TlsBackendConfig -> open_endpoint_with_role -> PureTlsSlot
+//   PureTlsSlot -> pure_step_handshake_loop (client and server FSM)
+//   0-RTT ticket_id -> pure_check_zero_rtt_replay (strike register)
+//
+// Usage:
+//   let ep, st = open_endpoint_with_role(cfg, false);
+//   let next_st = pure_step_handshake_loop(slot);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;
