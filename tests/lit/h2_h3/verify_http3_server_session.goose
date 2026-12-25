@@ -1278,7 +1278,7 @@ fn test_h3_edge_review_regressions() {
     assert(http3::h3_edge_poll_event(s_conn, pev));
     assert(pev.kind == http3::H3EdgeEventKind.StreamReset && pev.error_code == rfc::H3_ERR_MESSAGE_ERROR);
 
-    http3::g_h3_edge_slots[s_conn.slot_idx].local_settings.enable_connect_protocol = 0;
+    http3::g_h3_edge_slots[s_conn.slot_idx].value.local_settings.enable_connect_protocol = 0;
     assert(http3::h3_edge_feed_bidi_stream(s_conn, 8, ext_ok_wire[..], false));
     assert(http3::h3_edge_poll_event(s_conn, pev));
     assert(pev.kind == http3::H3EdgeEventKind.StreamReset && pev.error_code == rfc::H3_ERR_MESSAGE_ERROR);
@@ -1459,7 +1459,7 @@ fn test_h3_edge_final_fix_regressions() {
         http3::h3_edge_reset_stream(sess, sid);
         http3::h3_edge_reset_stream(sess, sid); // Idempotent second reset
     }
-    let slot .= http3::g_h3_edge_slots[sess.slot_idx];
+    let slot .= http3::g_h3_edge_slots[sess.slot_idx].value;
     assert(slot.stream_count == 1); // Stream 0 from subtest 2 remains retained until reaped; all 40 aborted streams freed.
     assert(slot.qpack_dec_table.blocked_streams.len == 0);
     http3::h3_edge_reset_stream(sess, 0);
@@ -1473,7 +1473,7 @@ fn test_h3_edge_final_fix_regressions() {
         assert(http3::h3_edge_poll_event(sess, pev));
         assert(pev.kind == http3::H3EdgeEventKind.RequestHead && pev.stream_id == sid && pev.end_stream);
     }
-    assert(http3::g_h3_edge_slots[sess.slot_idx].stream_count <= 128);
+    assert(http3::g_h3_edge_slots[sess.slot_idx].value.stream_count <= 128);
     assert(http3::g_h3_edge_streams.len <= 130);
 
     // 4. Resetting unknown uni stream succeeds cleanly; resetting critical uni stream emits H3_ERR_CLOSED_CRITICAL_STREAM.
@@ -1488,15 +1488,15 @@ fn test_h3_edge_final_fix_regressions() {
 
     // 5. Wrapping non-zero session generation, oversized SETTINGS -> EXCESSIVE_LOAD,
     //    and non-client-bidi PRIORITY_UPDATE element ID -> ID_ERROR.
-    let saved_gen = http3::g_h3_edge_next_gen;
-    http3::g_h3_edge_next_gen = (0xFFFFFFFFFFFFFFFF as u64);
+    let saved_gen = http3::g_h3_edge_slots_fs.next_gen;
+    http3::g_h3_edge_slots_fs.next_gen = (0xFFFFFFFFFFFFFFFF as u64);
     var gen_a = http3::h3_edge_open();
     var gen_b = http3::h3_edge_open();
     assert(gen_a.generation == (0xFFFFFFFFFFFFFFFF as u64));
     assert(gen_b.generation == 1);
     http3::h3_edge_close(gen_a);
     http3::h3_edge_close(gen_b);
-    http3::g_h3_edge_next_gen = saved_gen;
+    http3::g_h3_edge_slots_fs.next_gen = saved_gen;
 
     var s_big = http3::h3_edge_open();
     defer http3::h3_edge_close(s_big);
@@ -1521,24 +1521,16 @@ fn test_h3_edge_final_fix_regressions() {
     assert(http3::h3_edge_poll_event(s_pu, pev));
     assert(pev.kind == http3::H3EdgeEventKind.ProtocolError && pev.error_code == rfc::H3_ERR_ID_ERROR);
 
-    // Alert #255: Global H3EdgeHdrAccum freelist ceiling prevents unbounded pool growth.
-    let saved_accum_len = http3::g_h3_edge_hdr_accums.len;
-    let orig_free = copy(http3::g_h3_edge_free_hdr_accums);
-    http3::g_h3_edge_free_hdr_accums.clear();
-    while http3::g_h3_edge_hdr_accums.len < http3::H3_EDGE_MAX_GLOBAL_HDR_ACCUMS {
-        http3::g_h3_edge_hdr_accums.push(http3::H3EdgeHdrAccum { in_use: true, .. });
-    }
+    // Alert #255: Global H3EdgeHdrAccum live-count ceiling prevents unbounded pool growth.
+    let saved_accum_live = http3::g_h3_edge_hdr_accums_fs.live_count;
+    http3::g_h3_edge_hdr_accums_fs.live_count = http3::H3_EDGE_MAX_GLOBAL_HDR_ACCUMS as i32;
     var s_cap = http3::h3_edge_open();
     let part_hdr: u8[4] = [0x01, 0x20, 0x00, 0x00];
     assert(!http3::h3_edge_feed_bidi_stream(s_cap, 0, part_hdr[..], false));
     assert(http3::h3_edge_poll_event(s_cap, pev));
     assert(pev.kind == http3::H3EdgeEventKind.ProtocolError && pev.error_code == rfc::H3_ERR_EXCESSIVE_LOAD);
     http3::h3_edge_close(s_cap);
-    http3::g_h3_edge_hdr_accums.resize(saved_accum_len);
-    http3::g_h3_edge_free_hdr_accums.clear();
-    for v in orig_free {
-        http3::g_h3_edge_free_hdr_accums.push(v);
-    }
+    http3::g_h3_edge_hdr_accums_fs.live_count = saved_accum_live;
 
     print("H3_EDGE_FINAL_FIXES: OK\n");
     // CHECK: H3_EDGE_FINAL_FIXES: OK

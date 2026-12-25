@@ -3123,12 +3123,8 @@ fn test_h3_empty_frame_flooding(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_h3_security_regressions_255_to_259(t: lit::T&) {
     t.run("#255: Global H3EdgeHdrAccum cap blocks unbounded allocations") { sub =>
-        let saved_len = http3::g_h3_edge_hdr_accums.len;
-        let saved_free = copy(http3::g_h3_edge_free_hdr_accums);
-        http3::g_h3_edge_free_hdr_accums.clear();
-        while http3::g_h3_edge_hdr_accums.len < http3::H3_EDGE_MAX_GLOBAL_HDR_ACCUMS {
-            http3::g_h3_edge_hdr_accums.push(http3::H3EdgeHdrAccum { in_use: true, .. });
-        }
+        let saved_live = http3::g_h3_edge_hdr_accums_fs.live_count;
+        http3::g_h3_edge_hdr_accums_fs.live_count = http3::H3_EDGE_MAX_GLOBAL_HDR_ACCUMS as i32;
         var sess = http3::h3_edge_open();
         let split_hdr: u8[4] = [0x01, 0x20, 0x00, 0x00];
         sub.assert_false(http3::h3_edge_feed_bidi_stream(sess, 0, split_hdr[..], false), "hdr accum cap rejects");
@@ -3137,9 +3133,7 @@ fn test_h3_security_regressions_255_to_259(t: lit::T&) {
         sub.assert_eq(ev.kind, http3::H3EdgeEventKind.ProtocolError, "ProtocolError kind");
         sub.assert_eq(ev.error_code, rfc::H3_ERR_EXCESSIVE_LOAD, "H3_ERR_EXCESSIVE_LOAD on cap");
         http3::h3_edge_close(sess);
-        http3::g_h3_edge_hdr_accums.resize(saved_len);
-        http3::g_h3_edge_free_hdr_accums.clear();
-        for v in saved_free { http3::g_h3_edge_free_hdr_accums.push(v); }
+        http3::g_h3_edge_hdr_accums_fs.live_count = saved_live;
     };
 
     t.run("#256 & #259: Early response HalfClosedLocal + unopened PRIORITY_UPDATE") { sub =>

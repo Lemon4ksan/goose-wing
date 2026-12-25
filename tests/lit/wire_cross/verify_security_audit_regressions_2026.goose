@@ -687,7 +687,7 @@ fn probe_h4_c14_h3_edge_hardened() {
     }
     http3::h3_edge_reset_stream(s2, 0);
     assert(http3::h3_edge_feed_bidi_stream(s2, 0, part[..], true));
-    let count_after_reset = http3::g_h3_edge_slots[s2.slot_idx].stream_count;
+    let count_after_reset = http3::g_h3_edge_slots[s2.slot_idx].value.stream_count;
     var s3 = http3::h3_edge_open();
     defer http3::h3_edge_close(s3);
     for i in 128 {

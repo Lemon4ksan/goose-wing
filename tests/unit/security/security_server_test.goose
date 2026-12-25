@@ -598,8 +598,8 @@ fn test_alert_386_uring_short_tx_requeue(t: lit::T&) {
             server::g_reactor_accel.uring_sqe_batch.clear();
             server::g_reactor_accel.uring_fd = -1;
             server::g_reactor_accel.mode = net::ReactorAccelMode.PollFallback;
-            server_internal::g_uring_tx_rem_len[slot] = 0;
-            server_internal::g_uring_tx_gen[slot] = 0;
+            server::g_reactor_accel.slot_uring_tx_rem_len[slot] = 0;
+            server::g_reactor_accel.slot_uring_tx_gen[slot] = 0;
         }
         server::g_reactor_accel.mode = net::ReactorAccelMode.IoUring;
         server::g_reactor_accel.uring_fd = 1;
@@ -616,8 +616,8 @@ fn test_alert_386_uring_short_tx_requeue(t: lit::T&) {
         table.fds[slot] = 77;
         server::g_reactor_accel.slot_accel[slot] = true;
         server::g_reactor_accel.slot_gen[slot] = 1;
-        server_internal::g_uring_tx_rem_len[slot] = 0;
-        server_internal::g_uring_tx_gen[slot] = 0;
+        server::g_reactor_accel.slot_uring_tx_rem_len[slot] = 0;
+        server::g_reactor_accel.slot_uring_tx_gen[slot] = 0;
 
         let wire = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nPING";
         sub.assert_true(
@@ -626,7 +626,7 @@ fn test_alert_386_uring_short_tx_requeue(t: lit::T&) {
         );
         let bid = server::g_reactor_accel.slot_tx_buf_id[slot];
         sub.assert_true(bid >= 0, "TX slab buffer assigned");
-        sub.assert_eq(server_internal::g_uring_tx_rem_len[slot], wire.len, "tracks full wire len");
+        sub.assert_eq(server::g_reactor_accel.slot_uring_tx_rem_len[slot], wire.len, "tracks full wire len");
         let free_before = server::g_reactor_accel.tx_small_free_len;
         server::g_reactor_accel.uring_sqe_batch.clear();
 
@@ -647,7 +647,7 @@ fn test_alert_386_uring_short_tx_requeue(t: lit::T&) {
             free_before,
             "slab buffer not returned to free list early",
         );
-        sub.assert_eq(server_internal::g_uring_tx_rem_len[slot], 25, "remaining length decremented");
+        sub.assert_eq(server::g_reactor_accel.slot_uring_tx_rem_len[slot], 25, "remaining length decremented");
         sub.assert_eq(server::g_reactor_accel.uring_sqe_batch.len, 1, "re-queued short write SQE");
         let sqe = server::g_reactor_accel.uring_sqe_batch[0];
         sub.assert_eq(sqe.fd, 77 as i32, "re-queued SQE targets slot fd");
@@ -675,7 +675,7 @@ fn test_alert_386_uring_short_tx_requeue(t: lit::T&) {
             free_before + 1,
             "slab returned to free list once tail completes",
         );
-        sub.assert_eq(server_internal::g_uring_tx_rem_len[slot], 0, "remaining length cleared");
+        sub.assert_eq(server::g_reactor_accel.slot_uring_tx_rem_len[slot], 0, "remaining length cleared");
     };
 }
 

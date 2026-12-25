@@ -1151,8 +1151,11 @@ fn test_h2_edge_zero_data_and_chunk_reclaim() {
     assert(ok_fill && sent_fill == 143279);
     // Ensure remaining free room in wire_out is within H2_EDGE_CTRL_HEADROOM (4096) + 9 bytes.
     let s_slot_idx = s.slot_idx;
-    let wire_cap = http2::g_h2_edge_slots[s_slot_idx].wire_out.cap;
-    let rem_room = wire_cap - http2::g_h2_edge_slots[s_slot_idx].wire_out.len;
+    let s_slot .= http2::g_h2_edge_slots[s_slot_idx].value;
+    let wire_cap = http2::H2_EDGE_WIRE_OUT_CAP;
+    let wire_out_idx = s_slot.wire_out_h.slot_idx;
+    assert(wire_out_idx >= 0 && wire_out_idx < http2::g_h2_edge_wire_outs.len);
+    let rem_room = wire_cap - http2::g_h2_edge_wire_outs[wire_out_idx].value.buf.len;
     assert(rem_room >= 4096 && rem_room < 4096 + rfc::H2_FRAME_HEADER_LEN);
 
     let nz, ok_z = http2::h2_edge_send_data(s, 3, "", true);

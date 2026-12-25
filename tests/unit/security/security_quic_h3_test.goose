@@ -160,7 +160,7 @@ fn setup_scan_ep_pair(
 
 fn find_ep_slot_by_cid(conn_id: u64) -> i64 {
     for i in quic::g_quic_ep_conns.len {
-        let c .= quic::g_quic_ep_conns[i];
+        let c .= quic::g_quic_ep_conns[i].value;
         if c.active && c.conn_id == conn_id {
             return i;
         }
@@ -421,7 +421,7 @@ fn test_alert_372_ep_max_data_accounting(t: lit::T&) {
 
         let cli_idx = find_ep_slot_by_cid(cli_cid);
         sub.assert_true(cli_idx >= 0, "client slot active");
-        quic::g_quic_ep_conns[cli_idx].conn.flow_ctrl.max_data_remote = 100;
+        quic::g_quic_ep_conns[cli_idx].value.conn.flow_ctrl.max_data_remote = 100;
 
         let s0, ok0 = quic::quic_endpoint_open_bidi_stream(cli_ep, cli_cid);
         let s1, ok1 = quic::quic_endpoint_open_bidi_stream(cli_ep, cli_cid);
@@ -433,7 +433,7 @@ fn test_alert_372_ep_max_data_accounting(t: lit::T&) {
         sub.assert_true(w_ok0 && w_ok1 && w0 == 80 && w1 == 80, "buffered 160 bytes across two streams");
 
         pump_cli_to_srv_scan(cli_ep, srv_ep, now_ns);
-        let fc .= quic::g_quic_ep_conns[cli_idx].conn.flow_ctrl;
+        let fc .= quic::g_quic_ep_conns[cli_idx].value.conn.flow_ctrl;
         sub.assert_eq(fc.bytes_sent_total, 100 as u64, "bytes_sent_total capped at peer MAX_DATA=100");
         sub.assert_eq(quic::remaining_conn_credit(fc), 0 as u64, "remaining_conn_credit reaches 0");
         sub.assert_true(fc.is_data_blocked, "connection marked data blocked");
@@ -456,7 +456,7 @@ fn test_alert_373_protocol_error_emits_close(t: lit::T&) {
         let srv_idx = find_ep_slot_by_cid(srv_cid);
         sub.assert_true(cli_idx >= 0 && srv_idx >= 0, "both slots active");
 
-        let cslot .= quic::g_quic_ep_conns[cli_idx];
+        let cslot .= quic::g_quic_ep_conns[cli_idx].value;
         var hdr = quic::QuicHeader {
             header_type:   quic::QuicHeaderType.OneRtt,
             packet_number: cslot.next_tx_pn_app,
@@ -477,9 +477,9 @@ fn test_alert_373_protocol_error_emits_close(t: lit::T&) {
         );
 
         let _ = quic::quic_endpoint_feed_datagram(srv_ep, bad_pkt[..], "127.0.0.1", 55000, now_ns);
-        let sslot .= quic::g_quic_ep_conns[srv_idx];
+        let sslot .= quic::g_quic_ep_conns[srv_idx].value;
         sub.assert_true(sslot.conn.state == quic::QuicConnState.Closing, "server entered Closing");
-        sub.assert_true(sslot.pending_close_tx, "pending_close_tx armed despite Closing transition");
+        sub.assert_true(quic::ep_close_pending_tx(sslot.close_state), "pending_close_tx armed despite Closing transition");
         sub.assert_true(sslot.close_error != 0, "close_error populated");
 
         var close_pkt: u8[..1500] = [];
@@ -510,7 +510,7 @@ fn test_alert_375_closed_slot_cleanup_zero_idle(t: lit::T&) {
 
         let cli_idx = find_ep_slot_by_cid(cli_cid);
         sub.assert_true(cli_idx >= 0, "client slot active");
-        let cslot .= quic::g_quic_ep_conns[cli_idx];
+        let cslot .= quic::g_quic_ep_conns[cli_idx].value;
         if cslot.conn.peer_reset_tokens.len == 0 {
             let tok: u8[16] = [0xA5; 16];
             sub.assert_true(cslot.conn.peer_reset_tokens.try_push(tok), "install reset token");
@@ -586,8 +586,8 @@ fn test_alert_365_empty_tp_fails_closed(t: lit::T&) {
         sub.assert_true(cli_idx >= 0, "client slot active");
         sub.assert_eq(quic::quic_endpoint_peer_tp(cli_ep, cli_cid).len, 0 as i64, "peer TP starts empty");
 
-        let eslot .= quic::g_quic_ep_endpoints[cli_ep.slot_idx];
-        let cslot .= quic::g_quic_ep_conns[cli_idx];
+        let eslot .= quic::g_quic_ep_endpoints[cli_ep.slot_idx].value;
+        let cslot .= quic::g_quic_ep_conns[cli_idx].value;
         sub.assert_true(
             quic::apply_ep_tls_status(eslot, cslot, tls::QuicTlsStatus.WantMore, now_ns),
             "WantMore defers empty TP check",
@@ -602,7 +602,7 @@ fn test_alert_365_empty_tp_fails_closed(t: lit::T&) {
         sub.assert_true(cslot.conn.state == quic::QuicConnState.Closing, "connection transitioned to Closing");
         sub.assert_eq(cslot.close_error, rfc::QUIC_ERR_TRANSPORT_PARAMETER, "TRANSPORT_PARAMETER_ERROR set");
         sub.assert_false(cslot.peer_tp_applied, "peer_tp_applied remains false");
-        sub.assert_false(cslot.hs_complete_emitted, "HandshakeComplete never emitted");
+        sub.assert_false(quic::ep_hs_is_complete_emitted(cslot.hs_phase), "HandshakeComplete never emitted");
 
         var cli_hs = false;
         var srv_hs = false;
@@ -622,7 +622,7 @@ fn test_alert_365_empty_tp_fails_closed(t: lit::T&) {
         sub.assert_true(ok_srv, "open server endpoint");
         defer quic::quic_endpoint_close(srv_ep);
 
-        let eslot .= quic::g_quic_ep_endpoints[srv_ep.slot_idx];
+        let eslot .= quic::g_quic_ep_endpoints[srv_ep.slot_idx].value;
         var dummy_srv = quic::QuicEpConnSlot {
             active:  true,
             ep_idx:  srv_ep.slot_idx,
@@ -677,8 +677,8 @@ fn test_alert_366_mp_unvalidated_path_aa_budget(t: lit::T&) {
         let cli_idx = find_ep_slot_by_cid(cli_cid);
         let srv_idx = find_ep_slot_by_cid(srv_cid);
         sub.assert_true(cli_idx >= 0 && srv_idx >= 0, "both slots active");
-        let cli_slot .= quic::g_quic_ep_conns[cli_idx];
-        let srv_slot .= quic::g_quic_ep_conns[srv_idx];
+        let cli_slot .= quic::g_quic_ep_conns[cli_idx].value;
+        let srv_slot .= quic::g_quic_ep_conns[srv_idx].value;
         sub.assert_true(srv_slot.conn.validated_address, "path 0 is validated");
         sub.assert_eq(quic_internal::ep_calc_remaining_aa_budget(srv_slot.conn, 1280), 1280 as u64, "path 0 full budget");
 
@@ -755,8 +755,8 @@ fn test_alert_366_mp_unvalidated_path_aa_budget(t: lit::T&) {
         let cli_idx = find_ep_slot_by_cid(cli_cid);
         let srv_idx = find_ep_slot_by_cid(srv_cid);
         sub.assert_true(cli_idx >= 0 && srv_idx >= 0, "both slots active");
-        let cli_slot .= quic::g_quic_ep_conns[cli_idx];
-        let srv_slot .= quic::g_quic_ep_conns[srv_idx];
+        let cli_slot .= quic::g_quic_ep_conns[cli_idx].value;
+        let srv_slot .= quic::g_quic_ep_conns[srv_idx].value;
         let srv_p1_idx = quic::mp_find_path_slot(srv_slot.conn.mp, 1);
         sub.assert_true(srv_p1_idx >= 0, "server path 1 CID provisioned");
         let srv_p1 .= srv_slot.conn.mp.paths[srv_p1_idx];
@@ -832,8 +832,8 @@ fn test_alert_367_probe_packet_no_app_piggyback(t: lit::T&) {
         let cli_idx = find_ep_slot_by_cid(cli_cid);
         let srv_idx = find_ep_slot_by_cid(srv_cid);
         sub.assert_true(cli_idx >= 0 && srv_idx >= 0, "both slots active");
-        let cslot .= quic::g_quic_ep_conns[cli_idx];
-        let sslot .= quic::g_quic_ep_conns[srv_idx];
+        let cslot .= quic::g_quic_ep_conns[cli_idx].value;
+        let sslot .= quic::g_quic_ep_conns[srv_idx].value;
 
         let s0, ok_s0 = quic::quic_endpoint_open_bidi_stream(cli_ep, cli_cid);
         let s1, ok_s1 = quic::quic_endpoint_open_bidi_stream(cli_ep, cli_cid);
@@ -861,7 +861,7 @@ fn test_alert_367_probe_packet_no_app_piggyback(t: lit::T&) {
             "probe routed to probing_path.remote_addr",
         );
         sub.assert_true(pkt1.len < 64, "probe datagram is minimal");
-        sub.assert_false(cslot.tx_override_probing, "tx_override_probing cleared after poll");
+        sub.assert_false(cslot.path_probe_state == quic::QuicEpPathProbeState.OverrideProbing, "tx_override_probing cleared after poll");
 
         var plain1: u8[..16384] = [];
         sub.assert_true(
@@ -929,8 +929,8 @@ fn test_alert_367_probe_packet_no_app_piggyback(t: lit::T&) {
         let cli_idx = find_ep_slot_by_cid(cli_cid);
         let srv_idx = find_ep_slot_by_cid(srv_cid);
         sub.assert_true(cli_idx >= 0 && srv_idx >= 0, "both slots active");
-        let cslot .= quic::g_quic_ep_conns[cli_idx];
-        let sslot .= quic::g_quic_ep_conns[srv_idx];
+        let cslot .= quic::g_quic_ep_conns[cli_idx].value;
+        let sslot .= quic::g_quic_ep_conns[srv_idx].value;
 
         let hs_k:  u8[16] = [0x61; 16];
         let hs_iv: u8[12] = [0x62; 12];
@@ -941,7 +941,7 @@ fn test_alert_367_probe_packet_no_app_piggyback(t: lit::T&) {
         cslot.tx_hs_crypto.clear();
         cslot.tx_hs_crypto_sent = 0;
         sub.assert_true(cslot.tx_hs_crypto.try_append("hs-pending"), "queue pending tx_hs_crypto");
-        cslot.needs_ack_hs = true;
+        cslot.ack_pending_mask |= quic::QUIC_EP_ACK_PENDING_HS;
         sub.assert_true(quic::quic_endpoint_probe_path(cli_ep, cli_cid, "127.0.0.55", 7777), "start probing path");
 
         var pkt1:      u8[..1500] = [];
@@ -956,7 +956,7 @@ fn test_alert_367_probe_packet_no_app_piggyback(t: lit::T&) {
             core::ct_eq_bytes(dst_ip1[..], "127.0.0.1") && dst_port1 == 4433,
             "Handshake packet routed to validated peer_ip/port",
         );
-        sub.assert_true(cslot.has_path_challenge && cslot.probe_uses_probing_addr, "probe stays deferred");
+        sub.assert_true(cslot.path_probe_state == quic::QuicEpPathProbeState.ChallengeProbing, "probe stays deferred");
 
         var pkt2:      u8[..1500] = [];
         var dst_ip2:   u8[..64]   = [];
@@ -1069,7 +1069,7 @@ fn test_alert_371_mp_sparse_abandon_no_false_floor(t: lit::T&) {
 
         let cli_idx = find_ep_slot_by_cid(cli_cid);
         sub.assert_true(cli_idx >= 0, "client slot active");
-        let cslot .= quic::g_quic_ep_conns[cli_idx];
+        let cslot .= quic::g_quic_ep_conns[cli_idx].value;
         cslot.conn.mp.local_max_path_id = 180;
         cslot.conn.mp.remote_max_path_id = 180;
         cslot.conn.mp.effective_max_path_id = 180;
@@ -1210,7 +1210,7 @@ fn make_scan_srv_p256_creds(
 
 fn find_srv_slot_by_cid(conn_id: u64) -> i64 {
     for i in quic::g_quic_srv_conns.len {
-        let c .= quic::g_quic_srv_conns[i];
+        let c .= quic::g_quic_srv_conns[i].value;
         if c.active && c.conn_id == conn_id {
             return i;
         }
@@ -1346,8 +1346,8 @@ fn test_alert_462_ep_close_stops_trailing_frames(t: lit::T&) {
         sub.assert_true(quic::encode_datagram_frame("EVIL_AFTER_CLOSE", plain, true), "encode trailing DGRAM");
 
         quic::handle_ep_decrypted_plain_frames(
-            quic::g_quic_ep_endpoints[cli_ep.slot_idx],
-            quic::g_quic_ep_conns[cli_idx],
+            quic::g_quic_ep_endpoints[cli_ep.slot_idx].value,
+            quic::g_quic_ep_conns[cli_idx].value,
             cli_idx,
             quic::QuicHeaderType.OneRtt,
             plain[..],
@@ -1390,8 +1390,8 @@ fn test_alert_463_srv_close_stops_trailing_frames(t: lit::T&) {
 
         var non_probing = false;
         quic::handle_decrypted_plain_frames(
-            quic::g_quic_srv_endpoints[srv_ep.slot_idx],
-            quic::g_quic_srv_conns[srv_idx],
+            quic::g_quic_srv_endpoints[srv_ep.slot_idx].value,
+            quic::g_quic_srv_conns[srv_idx].value,
             srv_idx,
             quic::QuicHeaderType.OneRtt,
             plain[..],
@@ -1541,7 +1541,7 @@ fn test_alert_376_srv_closed_slot_cleanup_zero_idle(t: lit::T&) {
 
         let srv_idx = find_srv_slot_by_cid(srv_cid);
         sub.assert_true(srv_idx >= 0, "server slot active");
-        let sslot .= quic::g_quic_srv_conns[srv_idx];
+        let sslot .= quic::g_quic_srv_conns[srv_idx].value;
         sub.assert_eq(sslot.idle_timeout_ms, 0 as u64, "idle_timeout_ms == 0 configured");
         if sslot.conn.peer_reset_tokens.len == 0 {
             let tok: u8[16] = [0xB6; 16];
@@ -1576,7 +1576,7 @@ fn test_alert_376_srv_closed_slot_cleanup_zero_idle(t: lit::T&) {
 
         quic::quic_server_on_timeout(srv_ep, next_dl);
         sub.assert_eq(find_srv_slot_by_cid(srv_cid), -1, "Closed server slot freed on deadline");
-        sub.assert_eq(quic::g_quic_srv_endpoints[srv_ep.slot_idx].active_conns, 0 as u32, "active_conns == 0");
+        sub.assert_eq(quic::g_quic_srv_endpoints[srv_ep.slot_idx].value.active_conns, 0 as u32, "active_conns == 0");
     };
 }
 
@@ -1622,8 +1622,8 @@ fn test_alert_377_srv_close_pre_confirm_downgrade(t: lit::T&) {
         let srv_idx = find_srv_slot_by_cid(srv_cid);
         let cli_idx = find_ep_slot_by_cid(cli_cid);
         sub.assert_true(srv_idx >= 0 && cli_idx >= 0, "both slots active");
-        let sslot .= quic::g_quic_srv_conns[srv_idx];
-        let cslot .= quic::g_quic_ep_conns[cli_idx];
+        let sslot .= quic::g_quic_srv_conns[srv_idx].value;
+        let cslot .= quic::g_quic_ep_conns[cli_idx].value;
         sub.assert_false(sslot.handshake_confirmed, "handshake_confirmed is false before ClientFinished");
         sub.assert_true(sslot.conn.tx_handshake_space.keys_installed, "tx_handshake_space keys installed");
         sub.assert_true(sslot.conn.tx_app_space.keys_installed, "tx_app_space keys already installed");
@@ -1670,7 +1670,7 @@ fn test_alert_377_srv_close_pre_confirm_downgrade(t: lit::T&) {
         let srv_idx = find_srv_slot_by_cid(srv_cid);
         let cli_idx = find_ep_slot_by_cid(cli_cid);
         sub.assert_true(srv_idx >= 0 && cli_idx >= 0, "both slots active");
-        sub.assert_true(quic::g_quic_srv_conns[srv_idx].handshake_confirmed, "handshake confirmed");
+        sub.assert_true(quic::g_quic_srv_conns[srv_idx].value.handshake_confirmed, "handshake confirmed");
 
         quic::quic_server_close_conn(srv_ep, srv_cid, 0x1337, "post-hs-reason");
         var close_pkt: u8[..1500] = [];
@@ -1681,7 +1681,7 @@ fn test_alert_377_srv_close_pre_confirm_downgrade(t: lit::T&) {
             "emit post-confirm 1-RTT CONNECTION_CLOSE_APP",
         );
 
-        let cslot .= quic::g_quic_ep_conns[cli_idx];
+        let cslot .= quic::g_quic_ep_conns[cli_idx].value;
         var plain: u8[..16384] = [];
         sub.assert_true(
             open_one_rtt_pkt_for_scan(cslot.conn.app_space, cslot.conn.scid.len as u8, close_pkt[..], plain),

@@ -1837,7 +1837,7 @@ fn count_active_quic_srv_slabs() -> i64 {
 
 fn find_srv_conn_slot_idx(conn_id: u64) -> i64 {
     for i in quic::g_quic_srv_conns.len {
-        let cs .= quic::g_quic_srv_conns[i];
+        let cs .= quic::g_quic_srv_conns[i].value;
         if cs.active && cs.conn_id == conn_id { return i; }
     }
     return -1;
@@ -1904,7 +1904,7 @@ fn test_persistent_max_streams_beyond_128() {
 
     assert(c.conn.stream_table.remote_max_streams_bidi >= 135);
     let cs_idx = find_srv_conn_slot_idx(conn_id);
-    assert(cs_idx >= 0 && quic::g_quic_srv_conns[cs_idx].conn.stream_table.streams.len == 0);
+    assert(cs_idx >= 0 && quic::g_quic_srv_conns[cs_idx].value.conn.stream_table.streams.len == 0);
     assert(count_active_quic_srv_slabs() == base_slabs);
 
     net::tcp_close(srv_fd);
@@ -1993,7 +1993,7 @@ fn test_stop_sending_halts_tx_and_emits_reset_stream() {
     client_send_app_ack_and_fc(c, c.conn.dcid[..], 0, 0, now_ns / 1000);
     assert(drain_udp_into_server(srv_fd, ep, now_ns) == 1);
     let cs_idx = find_srv_conn_slot_idx(conn_id);
-    assert(cs_idx >= 0 && quic::g_quic_srv_conns[cs_idx].conn.stream_table.streams.len == 0);
+    assert(cs_idx >= 0 && quic::g_quic_srv_conns[cs_idx].value.conn.stream_table.streams.len == 0);
     assert(count_active_quic_srv_slabs() == base_slabs);
 
     net::tcp_close(srv_fd);
@@ -2001,7 +2001,7 @@ fn test_stop_sending_halts_tx_and_emits_reset_stream() {
 }
 
 fn verify_quic_ack_and_padding_guards(ep: quic::QuicServerEndpoint&, conn_id: u64, cs_idx: i64) {
-    let cs .= quic::g_quic_srv_conns[cs_idx];
+    let cs .= quic::g_quic_srv_conns[cs_idx].value;
     // 1. Coalesced Initial + ACK-only Handshake (!hs_ack_el) pads datagram >= 1200B
     cs.tx_hs_crypto.clear();
     cs.tx_hs_crypto_sent = 0;
@@ -2101,7 +2101,7 @@ fn test_quic_ack_padding_max_plain_and_aa_pto() {
     verify_quic_ack_and_padding_guards(ep, ev.conn_id, cs_idx);
 
     // Remaining AA budget below oversized lost CRYPTO chunk avoids pto_count spin
-    let cs .= quic::g_quic_srv_conns[cs_idx];
+    let cs .= quic::g_quic_srv_conns[cs_idx].value;
     cs.conn.validated_address = false;
     cs.conn.state = quic::QuicConnState.Handshake;
     cs.conn.bytes_received = 1200;

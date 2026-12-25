@@ -501,10 +501,10 @@ fn test_mp_endpoint_spoof_and_abandon_flood() {
 
     let s_cidx = quic::find_ep_conn_idx_by_id(ep_s.slot_idx, ep_s.generation, st_s.srv_cid);
     assert(s_cidx >= 0);
-    let s_p1 = quic::mp_find_path_slot(quic::g_quic_ep_conns[s_cidx].conn.mp, 1);
+    let s_p1 = quic::mp_find_path_slot(quic::g_quic_ep_conns[s_cidx].value.conn.mp, 1);
     assert(s_p1 >= 0);
     var spoof_hs: u8[..64] = [];
-    let p1_lcid = quic::g_quic_ep_conns[s_cidx].conn.mp.paths[s_p1].local_cid;
+    let p1_lcid = quic::g_quic_ep_conns[s_cidx].value.conn.mp.paths[s_p1].local_cid;
     let hs_pfx: u8[5] = [0xE1, 0x00, 0x00, 0x00, 0x01];
     assert(spoof_hs.try_append(hs_pfx[..]) && spoof_hs.try_push(p1_lcid.len as u8));
     assert(spoof_hs.try_append(p1_lcid[..]) && spoof_hs.try_push(4));
@@ -523,8 +523,8 @@ fn test_mp_endpoint_spoof_and_abandon_flood() {
     for _ in 12 {
         assert(quic::encode_path_abandon_frame(1, 7, ab_plain));
     }
-    let ab_pn = quic::g_quic_ep_conns[c_cidx].conn.mp.paths[1].next_tx_pn;
-    quic::g_quic_ep_conns[c_cidx].conn.mp.paths[1].next_tx_pn = ab_pn + 1;
+    let ab_pn = quic::g_quic_ep_conns[c_cidx].value.conn.mp.paths[1].next_tx_pn;
+    quic::g_quic_ep_conns[c_cidx].value.conn.mp.paths[1].next_tx_pn = ab_pn + 1;
     var ab_hdr = quic::QuicHeader {
         header_type:   quic::QuicHeaderType.OneRtt,
         version:       rfc::QUIC_VERSION_1,
@@ -533,7 +533,7 @@ fn test_mp_endpoint_spoof_and_abandon_flood() {
     };
     assert(ab_hdr.dcid.try_set(p1_lcid[..]));
     var ab_pkt: u8[..256] = [];
-    assert(quic::seal_packet(quic::g_quic_ep_conns[c_cidx].conn.tx_app_space, ab_hdr, 2, ab_plain[..], ab_pkt, 1));
+    assert(quic::seal_packet(quic::g_quic_ep_conns[c_cidx].value.conn.tx_app_space, ab_hdr, 2, ab_plain[..], ab_pkt, 1));
     assert(quic::quic_endpoint_feed_datagram(ep_s, ab_pkt[..], "127.0.0.10", 6001, now_ns));
     drain_mp_events(ep_s, st_s, true);
     assert(st_s.aband_cnt == 1);
@@ -541,19 +541,20 @@ fn test_mp_endpoint_spoof_and_abandon_flood() {
     // Unpolled PathOpened/PathAbandoned/PathStatusChanged events cap at QUIC_EP_MAX_CONN_ADDR_EV.
     for k in 24 {
         quic::enqueue_ep_mp_event(
-            quic::g_quic_ep_endpoints[ep_s.slot_idx], quic::g_quic_ep_conns[s_cidx],
+            quic::g_quic_ep_endpoints[ep_s.slot_idx].value, quic::g_quic_ep_conns[s_cidx].value,
             quic::QuicEndpointEventKind.PathAbandoned, 10 + (k as u64),
             quic::QuicPathStatus.Backup, "", 0, 0,
         );
     }
-    assert(quic::g_quic_ep_conns[s_cidx].pending_addr_events == quic::QUIC_EP_MAX_CONN_ADDR_EV);
+    assert(quic::g_quic_ep_conns[s_cidx].value.pending_addr_events == quic::QUIC_EP_MAX_CONN_ADDR_EV);
+    assert(quic::quic_endpoint_conn_drop_stats(ep_s, st_s.srv_cid).addr_events == 8);
     var ev_cap = quic::QuicEndpointEvent { .. };
     var polled_cnt: u16 = 0;
     while quic::quic_endpoint_poll_event(ep_s, ev_cap) {
         polled_cnt += 1;
     }
     assert(polled_cnt == quic::QUIC_EP_MAX_CONN_ADDR_EV);
-    assert(quic::g_quic_ep_conns[s_cidx].pending_addr_events == 0);
+    assert(quic::g_quic_ep_conns[s_cidx].value.pending_addr_events == 0);
 }
 
 fn test_mp_abandon_blocks_path_response_reactivation() {
@@ -578,28 +579,28 @@ fn test_mp_abandon_blocks_path_response_reactivation() {
     assert(ok_p1 && pid1 == 1);
     let c_cidx = quic::find_ep_conn_idx_by_id(ep_c.slot_idx, ep_c.generation, cid_c);
     assert(c_cidx >= 0);
-    let c_p1 = quic::mp_find_path_slot(quic::g_quic_ep_conns[c_cidx].conn.mp, 1);
+    let c_p1 = quic::mp_find_path_slot(quic::g_quic_ep_conns[c_cidx].value.conn.mp, 1);
     assert(c_p1 >= 0);
-    let saved_chal = copy(quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].challenge_data);
-    assert(quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].has_challenge);
+    let saved_chal = copy(quic::g_quic_ep_conns[c_cidx].value.conn.mp.paths[c_p1].challenge_data);
+    assert(quic::g_quic_ep_conns[c_cidx].value.conn.mp.paths[c_p1].has_challenge);
 
     // Abandon before PATH_RESPONSE arrives: challenge cleared, lifecycle Draining.
     assert(quic::quic_endpoint_abandon_path(ep_c, cid_c, 1, 9));
-    assert(!quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].has_challenge);
-    assert(quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].lifecycle == quic::QuicMpPathLifecycle.Draining);
+    assert(!quic::g_quic_ep_conns[c_cidx].value.conn.mp.paths[c_p1].has_challenge);
+    assert(quic::g_quic_ep_conns[c_cidx].value.conn.mp.paths[c_p1].lifecycle == quic::QuicMpPathLifecycle.Draining);
 
     // Peer sends matching PATH_RESPONSE + PATH_CHALLENGE on draining path 1 -> must NOT reactivate.
     let s_cidx = quic::find_ep_conn_idx_by_id(ep_s.slot_idx, ep_s.generation, st_s.srv_cid);
     assert(s_cidx >= 0);
-    let s_p1 = quic::mp_find_path_slot(quic::g_quic_ep_conns[s_cidx].conn.mp, 1);
+    let s_p1 = quic::mp_find_path_slot(quic::g_quic_ep_conns[s_cidx].value.conn.mp, 1);
     assert(s_p1 >= 0);
-    let c_lcid = copy(quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].local_cid);
+    let c_lcid = copy(quic::g_quic_ep_conns[c_cidx].value.conn.mp.paths[c_p1].local_cid);
     let p_chal: u8[8] = [0x99; 8];
     var f_buf: u8[..64] = [];
     assert(quic::encode_path_response_frame(saved_chal, f_buf));
     assert(quic::encode_path_challenge_frame(p_chal, f_buf));
-    let pn_s = quic::g_quic_ep_conns[s_cidx].conn.mp.paths[s_p1].next_tx_pn;
-    quic::g_quic_ep_conns[s_cidx].conn.mp.paths[s_p1].next_tx_pn = pn_s + 1;
+    let pn_s = quic::g_quic_ep_conns[s_cidx].value.conn.mp.paths[s_p1].next_tx_pn;
+    quic::g_quic_ep_conns[s_cidx].value.conn.mp.paths[s_p1].next_tx_pn = pn_s + 1;
     var r_hdr = quic::QuicHeader {
         header_type:   quic::QuicHeaderType.OneRtt,
         version:       rfc::QUIC_VERSION_1,
@@ -608,21 +609,21 @@ fn test_mp_abandon_blocks_path_response_reactivation() {
     };
     assert(r_hdr.dcid.try_set(c_lcid[..]));
     var r_pkt: u8[..128] = [];
-    assert(quic::seal_packet(quic::g_quic_ep_conns[s_cidx].conn.tx_app_space, r_hdr, 2, f_buf[..], r_pkt, 1));
+    assert(quic::seal_packet(quic::g_quic_ep_conns[s_cidx].value.conn.tx_app_space, r_hdr, 2, f_buf[..], r_pkt, 1));
     assert(quic::quic_endpoint_feed_datagram(ep_c, r_pkt[..], "127.0.0.10", 5211, now_ns));
     drain_mp_events(ep_c, st_c, false);
 
-    let slot_after .= quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1];
+    let slot_after .= quic::g_quic_ep_conns[c_cidx].value.conn.mp.paths[c_p1];
     assert(slot_after.lifecycle == quic::QuicMpPathLifecycle.Draining);
     assert(!slot_after.validated && !slot_after.has_challenge && !slot_after.has_resp && st_c.opened_cnt == 0);
 
     // Timeout drains and reclaims slot cleanly.
     quic::quic_endpoint_on_timeout(ep_c, now_ns);
-    let drain_dl = quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].drain_deadline_ns;
+    let drain_dl = quic::g_quic_ep_conns[c_cidx].value.conn.mp.paths[c_p1].drain_deadline_ns;
     assert(drain_dl > 0);
     quic::quic_endpoint_on_timeout(ep_c, drain_dl + 1);
-    assert(!quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].active);
-    assert(quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].lifecycle == quic::QuicMpPathLifecycle.Abandoned);
+    assert(!quic::g_quic_ep_conns[c_cidx].value.conn.mp.paths[c_p1].active);
+    assert(quic::g_quic_ep_conns[c_cidx].value.conn.mp.paths[c_p1].lifecycle == quic::QuicMpPathLifecycle.Abandoned);
 }
 
 fn main() {

@@ -96,10 +96,14 @@ fn test_srv_shared_unvalidated_3x_budget() {
     var srv_ep = quic::quic_server_open(BH_ALPN, 8, 120000);
     assert(srv_ep.slot_idx >= 0);
     defer quic::quic_server_close(srv_ep);
-    let eslot .= quic::g_quic_srv_endpoints[srv_ep.slot_idx];
+    let eslot .= quic::g_quic_srv_endpoints[srv_ep.slot_idx].value;
 
-    let c_idx = quic::g_quic_srv_conns.len;
-    quic::g_quic_srv_conns.push(quic::QuicSrvConnSlot {
+    let c_h, ok_ch = core::nest_arena_acquire(
+        quic::g_quic_srv_conns, quic::g_quic_srv_conns_fs, 0, quic::QuicSrvConnSlot { .. },
+    );
+    assert(ok_ch);
+    let c_idx = c_h.slot_idx;
+    quic::g_quic_srv_conns[c_idx].value = quic::QuicSrvConnSlot {
         active:              true,
         ep_idx:              srv_ep.slot_idx,
         ep_gen:              srv_ep.generation,
@@ -108,9 +112,10 @@ fn test_srv_shared_unvalidated_3x_budget() {
         peer_port:           4444,
         handshake_confirmed: true,
         ..
-    });
+    };
     eslot.active_conns += 1;
-    let cslot .= quic::g_quic_srv_conns[c_idx];
+    quic::srv_index_conn_slot(c_idx);
+    let cslot .= quic::g_quic_srv_conns[c_idx].value;
     assert(cslot.peer_ip.try_set("127.0.0.1"));
     assert(cslot.conn.dcid.try_set("BHCLI001"));
     cslot.conn.state = quic::QuicConnState.Established;
@@ -169,23 +174,24 @@ fn test_ep_shared_unvalidated_3x_and_server_probe_aa() {
     var ep, ok_ep = quic::quic_endpoint_open(ep_cfg);
     assert(ok_ep);
     defer quic::quic_endpoint_close(ep);
-    let eslot .= quic::g_quic_ep_endpoints[ep.slot_idx];
+    let eslot .= quic::g_quic_ep_endpoints[ep.slot_idx].value;
 
     let c_idx = quic::alloc_ep_conn_slot();
     assert(c_idx >= 0);
-    let cslot .= quic::g_quic_ep_conns[c_idx];
+    let cslot .= quic::g_quic_ep_conns[c_idx].value;
     cslot = quic::QuicEpConnSlot {
-        active:              true,
-        ep_idx:              ep.slot_idx,
-        ep_gen:              ep.generation,
-        conn_id:             77002,
-        conn:                quic::new_server_connection("BHEP0001"),
-        peer_port:           4444,
-        idle_timeout_ms:     120000,
-        handshake_confirmed: true,
+        active:          true,
+        ep_idx:          ep.slot_idx,
+        ep_gen:          ep.generation,
+        conn_id:         77002,
+        conn:            quic::new_server_connection("BHEP0001"),
+        peer_port:       4444,
+        idle_timeout_ms: 120000,
+        hs_phase:        quic::QuicEpHandshakePhase.ConfirmedPendingEmit,
         ..
     };
     eslot.active_conns += 1;
+    quic::ep_index_conn_slot(c_idx);
     assert(cslot.peer_ip.try_set("127.0.0.1"));
     assert(cslot.conn.dcid.try_set("BHEPCLI1"));
     cslot.conn.state = quic::QuicConnState.Established;
@@ -198,13 +204,12 @@ fn test_ep_shared_unvalidated_3x_and_server_probe_aa() {
     let zero_addr = quic::new_endpoint_addr("203.0.113.10", 6000);
     let tok0: u8[8] = [0xAA; 8];
     quic::start_probing(cslot.conn.migration, zero_addr, tok0);
-    cslot.has_path_challenge = true;
-    cslot.probe_uses_probing_addr = true;
+    cslot.path_probe_state = quic::QuicEpPathProbeState.ChallengeProbing;
     var out_pkt: u8[..1500] = [];
     var ack_el = false;
     assert(!quic::try_emit_ep_probe_packet(cslot, 1280, 1000, out_pkt, ack_el));
-    assert(!cslot.has_path_challenge);
-    assert(!cslot.probe_uses_probing_addr);
+    assert(cslot.path_probe_state != quic::QuicEpPathProbeState.ChallengeActive
+        && cslot.path_probe_state != quic::QuicEpPathProbeState.ChallengeProbing);
 
     // Exact pn_len == 4 overhead: 17 + 4 + 8 + 9 = 38 bytes; p_rem == 37 must fail and clear flags.
     cslot.next_tx_pn_app = 0x10000000;
@@ -212,12 +217,11 @@ fn test_ep_shared_unvalidated_3x_and_server_probe_aa() {
     cslot.conn.app_space.has_acked_packets = true;
     cslot.conn.migration.probing_path.bytes_received = 13; // 3 * 13 = 39
     cslot.conn.migration.probing_path.bytes_sent = 2;      // p_rem = 37 < 38
-    cslot.has_path_challenge = true;
-    cslot.probe_uses_probing_addr = true;
+    cslot.path_probe_state = quic::QuicEpPathProbeState.ChallengeProbing;
     out_pkt.clear();
     assert(!quic::try_emit_ep_probe_packet(cslot, 1280, 1000, out_pkt, ack_el));
-    assert(!cslot.has_path_challenge);
-    assert(!cslot.probe_uses_probing_addr);
+    assert(cslot.path_probe_state != quic::QuicEpPathProbeState.ChallengeActive
+        && cslot.path_probe_state != quic::QuicEpPathProbeState.ChallengeProbing);
 
     // Reset probing and verify shared 3x budget across PATH_RESPONSE + PATH_CHALLENGE retries.
     cslot.next_tx_pn_app = 1;
@@ -254,11 +258,11 @@ fn test_probe_path_respects_migration_disabled() {
     var ep, ok_ep = quic::quic_endpoint_open(ep_cfg);
     assert(ok_ep);
     defer quic::quic_endpoint_close(ep);
-    let eslot .= quic::g_quic_ep_endpoints[ep.slot_idx];
+    let eslot .= quic::g_quic_ep_endpoints[ep.slot_idx].value;
 
     let c_idx = quic::alloc_ep_conn_slot();
     assert(c_idx >= 0);
-    let cslot .= quic::g_quic_ep_conns[c_idx];
+    let cslot .= quic::g_quic_ep_conns[c_idx].value;
     cslot = quic::QuicEpConnSlot {
         active:  true,
         ep_idx:  ep.slot_idx,
@@ -268,11 +272,12 @@ fn test_probe_path_respects_migration_disabled() {
         ..
     };
     eslot.active_conns += 1;
+    quic::ep_index_conn_slot(c_idx);
     cslot.conn.migration.migration_disabled = true;
 
     assert(!quic::quic_endpoint_probe_path(ep, 77003, "203.0.113.55", 9000));
-    assert(!cslot.has_path_challenge);
-    assert(!cslot.probe_uses_probing_addr);
+    assert(cslot.path_probe_state != quic::QuicEpPathProbeState.ChallengeActive
+        && cslot.path_probe_state != quic::QuicEpPathProbeState.ChallengeProbing);
     assert(!cslot.conn.migration.has_probing_path);
 }
 
@@ -302,34 +307,35 @@ fn test_event_queue_fairness() {
 
     for i in 1200 {
         let _ = quic::enqueue_ep_event(
-            quic::g_quic_ep_endpoints[ep_a.slot_idx],
+            quic::g_quic_ep_endpoints[ep_a.slot_idx].value,
             quic::QuicEndpointEventKind.ConnectionClosed,
             (i + 1) as u64, 0, "", false, 0, false, tls::Alert.InternalError,
         );
     }
-    assert(quic::g_quic_ep_endpoints[ep_a.slot_idx].pending_events == quic::QUIC_EP_MAX_EP_EVENTS);
+    assert(quic::g_quic_ep_endpoints[ep_a.slot_idx].value.pending_events == quic::QUIC_EP_MAX_EP_EVENTS);
+    assert(quic::quic_endpoint_drop_stats(ep_a).ep_quota_events == 176);
 
     // Fill the remaining global pool across ep_c, ep_d, ep_e (4 * 1024 == 4096).
     for i in 1024 {
         assert(quic::enqueue_ep_event(
-            quic::g_quic_ep_endpoints[ep_c.slot_idx],
+            quic::g_quic_ep_endpoints[ep_c.slot_idx].value,
             quic::QuicEndpointEventKind.ConnectionClosed,
             (i + 1) as u64, 0, "", false, 0, false, tls::Alert.InternalError,
         ));
         assert(quic::enqueue_ep_event(
-            quic::g_quic_ep_endpoints[ep_d.slot_idx],
+            quic::g_quic_ep_endpoints[ep_d.slot_idx].value,
             quic::QuicEndpointEventKind.ConnectionClosed,
             (i + 1) as u64, 0, "", false, 0, false, tls::Alert.InternalError,
         ));
         assert(quic::enqueue_ep_event(
-            quic::g_quic_ep_endpoints[ep_e.slot_idx],
+            quic::g_quic_ep_endpoints[ep_e.slot_idx].value,
             quic::QuicEndpointEventKind.ConnectionClosed,
             (i + 1) as u64, 0, "", false, 0, false, tls::Alert.InternalError,
         ));
     }
     // ConnectionClosed is non-reclaimable, so ep_b must fail closed instead of dropping a close event.
     assert(!quic::enqueue_ep_event(
-        quic::g_quic_ep_endpoints[ep_b.slot_idx],
+        quic::g_quic_ep_endpoints[ep_b.slot_idx].value,
         quic::QuicEndpointEventKind.HandshakeComplete,
         999, 0, "ok.example", true, 0, false, tls::Alert.InternalError,
     ));
@@ -337,7 +343,7 @@ fn test_event_queue_fairness() {
     assert(quic::quic_endpoint_poll_event(ep_a, ev_b));
     assert(ev_b.kind == quic::QuicEndpointEventKind.ConnectionClosed);
     assert(quic::enqueue_ep_event(
-        quic::g_quic_ep_endpoints[ep_b.slot_idx],
+        quic::g_quic_ep_endpoints[ep_b.slot_idx].value,
         quic::QuicEndpointEventKind.HandshakeComplete,
         999, 0, "ok.example", true, 0, false, tls::Alert.InternalError,
     ));
@@ -353,15 +359,16 @@ fn test_event_queue_fairness() {
 
     for i in 4200 {
         let _ = quic::enqueue_srv_event(
-            quic::g_quic_srv_endpoints[srv_a.slot_idx],
+            quic::g_quic_srv_endpoints[srv_a.slot_idx].value,
             quic::QuicServerEventKind.ConnectionClosed,
             (i + 1) as u64, 0, "", 0,
         );
     }
     assert(quic::g_quic_srv_events.len == quic::QUIC_SRV_MAX_GLOBAL_EVENTS);
+    assert(quic::quic_server_drop_stats(srv_a).global_pool_full == 104);
     // Accepted ConnectionClosed events must not be evicted when srv_b tries to enqueue.
     assert(!quic::enqueue_srv_event(
-        quic::g_quic_srv_endpoints[srv_b.slot_idx],
+        quic::g_quic_srv_endpoints[srv_b.slot_idx].value,
         quic::QuicServerEventKind.HandshakeComplete,
         888, 0, "srv.example", 0,
     ));
@@ -373,7 +380,7 @@ fn test_event_queue_fairness() {
     }
     assert(closed_cnt == quic::QUIC_SRV_MAX_GLOBAL_EVENTS);
     assert(quic::enqueue_srv_event(
-        quic::g_quic_srv_endpoints[srv_b.slot_idx],
+        quic::g_quic_srv_endpoints[srv_b.slot_idx].value,
         quic::QuicServerEventKind.HandshakeComplete,
         888, 0, "srv.example", 0,
     ));
@@ -418,15 +425,16 @@ fn test_ep_event_reclaim_and_latches() {
     defer quic::quic_endpoint_close(ep_d);
     defer quic::quic_endpoint_close(ep_e);
 
-    let es_a .= quic::g_quic_ep_endpoints[ep_a.slot_idx];
+    let es_a .= quic::g_quic_ep_endpoints[ep_a.slot_idx].value;
     let err_a = tls::Alert.InternalError;
     let c_dummy_idx = quic::alloc_ep_conn_slot();
     assert(c_dummy_idx >= 0);
-    let c_dummy .= quic::g_quic_ep_conns[c_dummy_idx];
+    let c_dummy .= quic::g_quic_ep_conns[c_dummy_idx].value;
     c_dummy = quic::QuicEpConnSlot {
         active: true, ep_idx: ep_a.slot_idx, ep_gen: ep_a.generation, conn_id: 2000, ..
     };
     es_a.active_conns += 1;
+    quic::ep_index_conn_slot(c_dummy_idx);
     assert(quic::enqueue_ep_event(es_a, quic::QuicEndpointEventKind.NeedCredentials, 101, 0, "a", false, 0, false, err_a));
     assert(quic::enqueue_ep_event(es_a, quic::QuicEndpointEventKind.HandshakeComplete, 102, 0, "a", false, 0, false, err_a));
     assert(quic::enqueue_ep_event(es_a, quic::QuicEndpointEventKind.StreamReadable, 103, 0, "", false, 0, false, err_a));
@@ -436,30 +444,33 @@ fn test_ep_event_reclaim_and_latches() {
             es_a, c_dummy, quic::QuicEndpointEventKind.NatAddAddress, 2000, (i + 1) as u64, "192.0.2.1", 4433, false,
         );
     }
-    fill_ep_protected_events(quic::g_quic_ep_endpoints[ep_c.slot_idx], 3000, 1024);
-    fill_ep_protected_events(quic::g_quic_ep_endpoints[ep_d.slot_idx], 5000, 1024);
-    fill_ep_protected_events(quic::g_quic_ep_endpoints[ep_e.slot_idx], 7000, 1024);
+    fill_ep_protected_events(quic::g_quic_ep_endpoints[ep_c.slot_idx].value, 3000, 1024);
+    fill_ep_protected_events(quic::g_quic_ep_endpoints[ep_d.slot_idx].value, 5000, 1024);
+    fill_ep_protected_events(quic::g_quic_ep_endpoints[ep_e.slot_idx].value, 7000, 1024);
 
     assert(quic::enqueue_ep_event(
-        quic::g_quic_ep_endpoints[ep_b.slot_idx], quic::QuicEndpointEventKind.HandshakeComplete,
+        quic::g_quic_ep_endpoints[ep_b.slot_idx].value, quic::QuicEndpointEventKind.HandshakeComplete,
         9001, 0, "b.example", true, 0, false, err_a,
     ));
     assert_ep_head_protected_order(ep_a);
 
-    let es_c .= quic::g_quic_ep_endpoints[ep_c.slot_idx];
+    let es_c .= quic::g_quic_ep_endpoints[ep_c.slot_idx].value;
     assert(!quic::enqueue_ep_event(es_c, quic::QuicEndpointEventKind.NeedCredentials, 9999, 0, "d", false, 0, false, err_a));
     let c_idx = quic::alloc_ep_conn_slot();
     assert(c_idx >= 0);
-    let cslot .= quic::g_quic_ep_conns[c_idx];
+    let cslot .= quic::g_quic_ep_conns[c_idx].value;
     cslot = quic::QuicEpConnSlot {
-        active: true, ep_idx: ep_c.slot_idx, ep_gen: ep_c.generation, conn_id: 77010,
-        conn:   quic::new_server_connection("BHLATCH1"), need_creds: true, last_activity_ns: 1000000000, ..
+        active:           true, ep_idx: ep_c.slot_idx, ep_gen: ep_c.generation, conn_id: 77010,
+        conn:             quic::new_server_connection("BHLATCH1"),
+        creds_state:      quic::QuicEpCredsState.Needed,
+        last_activity_ns: 1000000000, ..
     };
     es_c.active_conns += 1;
+    quic::ep_index_conn_slot(c_idx);
     cslot.conn.flow_ctrl = quic::new_flow_control(65536, 65536);
     cslot.conn.stream_table.max_streams_bidi = 100;
     quic::quic_endpoint_on_timeout(ep_c, 2000000000);
-    assert(!cslot.creds_event_emitted);
+    assert(cslot.creds_state != quic::QuicEpCredsState.Emitted);
     let _, ok_st = quic::get_or_open_stream(cslot.conn.stream_table, 0);
     assert(ok_st);
     let sf = quic::QuicFrame { frame_type: quic::QuicFrameType.Stream, stream_id: 0, offset: 0, payload: "hi", .. };
@@ -472,7 +483,7 @@ fn test_ep_event_reclaim_and_latches() {
     assert(quic::quic_endpoint_poll_event(ep_c, ev_c));
     assert(quic::quic_endpoint_poll_event(ep_c, ev_c));
     quic::quic_endpoint_on_timeout(ep_c, 2000000000);
-    assert(cslot.creds_event_emitted);
+    assert(cslot.creds_state == quic::QuicEpCredsState.Emitted);
     assert(quic::g_quic_ep_streams.slots[s_slot].rx.rx_readable_queued);
     var saw_creds = false;
     var saw_read = false;
@@ -491,23 +502,28 @@ fn test_srv_event_reclaim_and_latches() {
     assert(srv_a.slot_idx >= 0 && srv_b.slot_idx >= 0);
     defer quic::quic_server_close(srv_a);
     defer quic::quic_server_close(srv_b);
-    let ss_a .= quic::g_quic_srv_endpoints[srv_a.slot_idx];
+    let ss_a .= quic::g_quic_srv_endpoints[srv_a.slot_idx].value;
     for i in 4096 {
         assert(quic::enqueue_srv_event(
             ss_a, quic::QuicServerEventKind.NeedSniCredentials, (9200 + i) as u64, 0, "p.example", 0,
         ));
     }
     assert(!quic::enqueue_srv_event(
-        quic::g_quic_srv_endpoints[srv_b.slot_idx],
+        quic::g_quic_srv_endpoints[srv_b.slot_idx].value,
         quic::QuicServerEventKind.HandshakeComplete, 9003, 0, "blocked.example", 0,
     ));
-    let sc_idx = quic::g_quic_srv_conns.len;
-    quic::g_quic_srv_conns.push(quic::QuicSrvConnSlot {
+    let sc_h, ok_sch = core::nest_arena_acquire(
+        quic::g_quic_srv_conns, quic::g_quic_srv_conns_fs, 0, quic::QuicSrvConnSlot { .. },
+    );
+    assert(ok_sch);
+    let sc_idx = sc_h.slot_idx;
+    quic::g_quic_srv_conns[sc_idx].value = quic::QuicSrvConnSlot {
         active: true, ep_idx: srv_a.slot_idx, ep_gen: srv_a.generation, conn_id: 77011,
         conn:   quic::new_server_connection("BHSLATCH"), need_sni_creds: true, last_activity_ns: 1000000000, ..
-    });
+    };
     ss_a.active_conns += 1;
-    let scslot .= quic::g_quic_srv_conns[sc_idx];
+    quic::srv_index_conn_slot(sc_idx);
+    let scslot .= quic::g_quic_srv_conns[sc_idx].value;
     scslot.conn.flow_ctrl = quic::new_flow_control(65536, 65536);
     scslot.conn.stream_table.max_streams_bidi = 100;
     let _, ok_st = quic::get_or_open_stream(scslot.conn.stream_table, 0);
@@ -622,20 +638,20 @@ fn test_crypto_zeroize_and_misc_fixes() {
     defer quic::quic_endpoint_close(ep);
     var out_tok: u8[..128] = [];
     assert(!quic::seal_ep_retry_token(
-        quic::g_quic_ep_endpoints[ep.slot_idx], "ODCID123", "192.0.2.1", 4444, 0, "RSCID123", out_tok,
+        quic::g_quic_ep_endpoints[ep.slot_idx].value, "ODCID123", "192.0.2.1", 4444, 0, "RSCID123", out_tok,
     ));
     var srv_ep = quic::quic_server_open(BH_ALPN, 4, 30000, true);
     assert(srv_ep.slot_idx >= 0);
     defer quic::quic_server_close(srv_ep);
     assert(!quic::seal_srv_address_token(
-        quic::g_quic_srv_endpoints[srv_ep.slot_idx],
+        quic::g_quic_srv_endpoints[srv_ep.slot_idx].value,
         quic::QUIC_SRV_RETRY_TOKEN_VERSION, "ODCID123", "192.0.2.1", 4444, 0, "RSCID123", out_tok,
     ));
 
     // 6. handle_ep_mp_path_response zeroizes challenge_data upon valid match.
     let c_idx = quic::alloc_ep_conn_slot();
     assert(c_idx >= 0);
-    let cslot .= quic::g_quic_ep_conns[c_idx];
+    let cslot .= quic::g_quic_ep_conns[c_idx].value;
     cslot = quic::QuicEpConnSlot {
         active:  true,
         ep_idx:  ep.slot_idx,
@@ -644,13 +660,14 @@ fn test_crypto_zeroize_and_misc_fixes() {
         conn:    quic::new_server_connection("BHMP0001"),
         ..
     };
-    quic::g_quic_ep_endpoints[ep.slot_idx].active_conns += 1;
+    quic::g_quic_ep_endpoints[ep.slot_idx].value.active_conns += 1;
+    quic::ep_index_conn_slot(c_idx);
     let p_idx = quic::mp_ensure_path_slot(cslot.conn.mp, 1);
     assert(p_idx >= 0);
     let mp_tok: u8[8] = [0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04];
     cslot.conn.mp.paths[p_idx].challenge_data = mp_tok;
     cslot.conn.mp.paths[p_idx].has_challenge = true;
-    quic::handle_ep_mp_path_response(quic::g_quic_ep_endpoints[ep.slot_idx], cslot, 1, mp_tok[..]);
+    quic::handle_ep_mp_path_response(quic::g_quic_ep_endpoints[ep.slot_idx].value, cslot, 1, mp_tok[..]);
     assert(!cslot.conn.mp.paths[p_idx].has_challenge);
     for b in cslot.conn.mp.paths[p_idx].challenge_data {
         assert(b == 0);

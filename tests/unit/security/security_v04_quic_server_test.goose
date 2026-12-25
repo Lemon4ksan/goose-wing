@@ -481,8 +481,10 @@ fn test_srv_603_604_605_h2_mux(t: lit::T&) {
         let p_idx = server_internal::h2_stream_pool_idx(sess, s_idx as i64);
         let st .= server_internal::g_h2_srv_streams[p_idx];
         st.headers_sent = true;
+        let ext_i = server_internal::ensure_h2_stream_ext(st);
+        sub.assert_true(ext_i >= 0, "allocated H2 stream extra");
         st.pending_has_trailers = true;
-        let _ = st.trailers.append_header("x-trail", "done");
+        let _ = server_internal::g_h2_srv_stream_ext[ext_i].trailers.append_header("x-trail", "done");
         sess.conn.conn_send_window = 0;
 
         var out_tr: u8[>..] = [];
@@ -733,7 +735,7 @@ fn qv04_build_sealed_1rtt(
 
 fn qv04_find_ep_slot(conn_id: u64) -> i64 {
     for i in quic::g_quic_ep_conns.len {
-        if quic::g_quic_ep_conns[i].active && quic::g_quic_ep_conns[i].conn_id == conn_id {
+        if quic::g_quic_ep_conns[i].value.active && quic::g_quic_ep_conns[i].value.conn_id == conn_id {
             return i;
         }
     }
@@ -754,8 +756,8 @@ fn test_quic_v04_alert_564_ep_migration_and_client_spoof(t: lit::T&) {
     t.assert_true(c_idx >= 0, "#564 client slot found");
 
     // Off-path attacker spoofs Initial from foreign IP/port using observed ODCID
-    let orig_dcid = copy(quic::g_quic_ep_conns[c_idx].conn.dcid);
-    let cli_scid = copy(quic::g_quic_ep_conns[c_idx].conn.scid);
+    let orig_dcid = copy(quic::g_quic_ep_conns[c_idx].value.conn.dcid);
+    let cli_scid = copy(quic::g_quic_ep_conns[c_idx].value.conn.scid);
     var srv_spoof = quic::new_server_connection("EVILSCID");
     t.assert_true(
         quic::install_initial_keys(srv_spoof, orig_dcid[..], rfc::QUIC_VERSION_1),
@@ -779,8 +781,8 @@ fn test_quic_v04_alert_564_ep_migration_and_client_spoof(t: lit::T&) {
         cli_ep, spoof_pkt[..], "198.51.100.99", 9999, 1001000000,
     );
     t.assert_false(handled_spoof, "#564 spoofed foreign Initial rejected by client");
-    t.assert_false(quic::g_quic_ep_conns[c_idx].client_dcid_locked, "#564 client DCID not locked by spoof");
-    t.assert_bytes_eq(quic::g_quic_ep_conns[c_idx].conn.dcid[..], orig_dcid[..], "#564 client DCID unchanged");
+    t.assert_false(quic::g_quic_ep_conns[c_idx].value.client_dcid_locked, "#564 client DCID not locked by spoof");
+    t.assert_bytes_eq(quic::g_quic_ep_conns[c_idx].value.conn.dcid[..], orig_dcid[..], "#564 client DCID unchanged");
 
     // Server-side 1-RTT migration guards: pre-confirmation and probing-only must not migrate
     let srv_cfg = quic::QuicEndpointConfig { accept_incoming: true, .. };
@@ -790,7 +792,7 @@ fn test_quic_v04_alert_564_ep_migration_and_client_spoof(t: lit::T&) {
     let srv_c_idx = quic::alloc_ep_conn_slot();
     t.assert_true(srv_c_idx >= 0, "#564 alloc server slot");
     let srv_cid: u64 = 999001;
-    let sslot .= quic::g_quic_ep_conns[srv_c_idx];
+    let sslot .= quic::g_quic_ep_conns[srv_c_idx].value;
     sslot = quic::QuicEpConnSlot {
         active:    true,
         ep_idx:    srv_ep.slot_idx,
@@ -803,7 +805,8 @@ fn test_quic_v04_alert_564_ep_migration_and_client_spoof(t: lit::T&) {
     let _ = sslot.peer_ip.try_set("127.0.0.1");
     sslot.conn.state = quic::QuicConnState.Established;
     sslot.conn.validated_address = true;
-    quic::g_quic_ep_endpoints[srv_ep.slot_idx].active_conns += 1;
+    quic::g_quic_ep_endpoints[srv_ep.slot_idx].value.active_conns += 1;
+    quic::ep_index_conn_slot(srv_c_idx);
 
     let app_sec: u8[32] = [0x42; 32];
     t.assert_true(
@@ -833,7 +836,7 @@ fn test_quic_v04_alert_564_ep_migration_and_client_spoof(t: lit::T&) {
     t.assert_bytes_eq(sslot.peer_ip[..], "127.0.0.1", "#564 peer_ip unchanged before confirmation");
 
     // 2) After confirmation, probing-only 1-RTT packet (PATH_CHALLENGE + PADDING) must NOT trigger migration
-    sslot.handshake_confirmed = true;
+    quic::ep_hs_mark_server_established(sslot.hs_phase);
     var probe_plain: u8[..32] = [];
     let ch_tok: u8[8] = [1, 2, 3, 4, 5, 6, 7, 8];
     t.assert_true(quic::encode_path_challenge_frame(ch_tok, probe_plain), "#564 encode PATH_CHALLENGE");
@@ -863,9 +866,12 @@ fn test_quic_v04_alert_565_srv_migration_guards(t: lit::T&) {
     t.assert_true(srv_ep.generation != 0, "#565 server endpoint opens");
     defer quic::quic_server_close(srv_ep);
 
-    let s_idx = quic::g_quic_srv_conns.len;
-    quic::g_quic_srv_conns.push(quic::QuicSrvConnSlot { .. });
-    let sslot .= quic::g_quic_srv_conns[s_idx];
+    let s_h, ok_sh = core::nest_arena_acquire(
+        quic::g_quic_srv_conns, quic::g_quic_srv_conns_fs, 0, quic::QuicSrvConnSlot { .. },
+    );
+    t.assert_true(ok_sh, "#565 acquire server slot");
+    let s_idx = s_h.slot_idx;
+    let sslot .= quic::g_quic_srv_conns[s_idx].value;
     sslot = quic::QuicSrvConnSlot {
         active:    true,
         ep_idx:    srv_ep.slot_idx,
@@ -878,7 +884,8 @@ fn test_quic_v04_alert_565_srv_migration_guards(t: lit::T&) {
     let _ = sslot.peer_ip.try_set("127.0.0.1");
     sslot.conn.state = quic::QuicConnState.Established;
     sslot.conn.validated_address = true;
-    quic::g_quic_srv_endpoints[srv_ep.slot_idx].active_conns += 1;
+    quic::g_quic_srv_endpoints[srv_ep.slot_idx].value.active_conns += 1;
+    quic::srv_index_conn_slot(s_idx);
 
     let app_sec: u8[32] = [0x53; 32];
     t.assert_true(
@@ -1222,7 +1229,7 @@ fn test_quic_v04_alert_585_retry_token_zero_now_ns(t: lit::T&) {
     var ep, ok_ep = quic::quic_endpoint_open(ep_cfg);
     t.assert_true(ok_ep, "#585 open endpoint with retry");
     defer quic::quic_endpoint_close(ep);
-    let eslot .= quic::g_quic_ep_endpoints[ep.slot_idx];
+    let eslot .= quic::g_quic_ep_endpoints[ep.slot_idx].value;
     var tok: u8[..128] = [];
     t.assert_true(
         quic::seal_ep_retry_token(eslot, "ODCID585", "192.0.2.5", 4444, 1000000000, "RSCID585", tok),
@@ -1254,17 +1261,17 @@ fn test_quic_v04_alert_586_tx_rollback_on_seal_failure(t: lit::T&) {
     defer quic::quic_endpoint_close(ep);
     let c_idx = quic::alloc_ep_conn_slot();
     t.assert_true(c_idx >= 0, "#586 alloc slot");
-    let cslot .= quic::g_quic_ep_conns[c_idx];
+    let cslot .= quic::g_quic_ep_conns[c_idx].value;
     cslot = quic::QuicEpConnSlot {
-        active:                true,
-        ep_idx:                ep.slot_idx,
-        ep_gen:                ep.generation,
-        conn_id:               586001,
-        conn:                  quic::new_server_connection("RB586001"),
-        peer_port:             5000,
-        handshake_done_queued: true,
-        need_max_data_tx:      true,
-        max_data_tx_val:       131072,
+        active:          true,
+        ep_idx:          ep.slot_idx,
+        ep_gen:          ep.generation,
+        conn_id:         586001,
+        conn:            quic::new_server_connection("RB586001"),
+        peer_port:       5000,
+        hs_phase:        quic::QuicEpHandshakePhase.ConfirmedQueuedDone,
+        flow_tx_mask:    quic::QUIC_EP_FLOW_TX_MAX_DATA,
+        max_data_tx_val: 131072,
         ..
     };
     let _ = cslot.peer_ip.try_set("127.0.0.1");
@@ -1273,7 +1280,7 @@ fn test_quic_v04_alert_586_tx_rollback_on_seal_failure(t: lit::T&) {
     cslot.conn.validated_address = true;
     cslot.conn.peer_max_datagram_frame_size = 1200;
     cslot.conn.mp.negotiated = true;
-    quic::g_quic_ep_endpoints[ep.slot_idx].active_conns += 1;
+    quic::g_quic_ep_endpoints[ep.slot_idx].value.active_conns += 1;
 
     let sec: u8[32] = [0x66; 32];
     t.assert_true(
@@ -1295,8 +1302,8 @@ fn test_quic_v04_alert_586_tx_rollback_on_seal_failure(t: lit::T&) {
         quic::try_emit_ep_app_packet(cslot, c_idx, 1200, 1000, out_pkt, ack_el),
         "#586 app packet seal fails at AEAD limit",
     );
-    t.assert_true(cslot.handshake_done_queued, "#586 handshake_done_queued rolled back");
-    t.assert_true(cslot.need_max_data_tx, "#586 need_max_data_tx rolled back");
+    t.assert_true(quic::ep_hs_is_done_queued(cslot.hs_phase), "#586 handshake_done_queued rolled back");
+    t.assert_true((cslot.flow_tx_mask & quic::QUIC_EP_FLOW_TX_MAX_DATA) != 0, "#586 need_max_data_tx rolled back");
     t.assert_eq(cslot.pending_dgram_tx.len, 1, "#586 pending_dgram_tx preserved on path 0 failure");
 
     // Also verify multipath single path TX rollback preserves pending_dgram_tx and status flags
