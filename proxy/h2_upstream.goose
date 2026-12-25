@@ -2671,23 +2671,27 @@ fn h2_receive_response_loop(
     return reuse, true;
 }
 
+struct H2UpstreamReqMeta {
+    method:      const u8[:] = "",
+    scheme:      const u8[:] = "",
+    authority:   const u8[:] = "",
+    path:        const u8[:] = "",
+    client_ip:   const u8[:] = "",
+    body:        const u8[:] = "",
+    target_host: const u8[:] = "",
+    timeout_ms:  u32         = 0,
+}
+
 // Executes a full HTTP/2 upstream exchange (multiplexed over `sess`) and populates `out_upstream`.
 fn h2_upstream_execute_exchange(
     h2p:          H2UpstreamPool&,
     conn_id:      i32,
     sess:         H2UpstreamSession&,
     trans:        net::Transport&,
-    method:       const u8[:],
-    scheme:       const u8[:],
-    authority:    const u8[:],
-    path:         const u8[:],
+    req_meta:     const H2UpstreamReqMeta&,
     in_headers:   const http::HeaderMap&,
-    client_ip:    const u8[:],
-    body:         const u8[:],
     proxy_cfg:    const Config&,
-    target_host:  const u8[:],
     out_upstream: UpstreamResponse&,
-    timeout_ms:   u32,
 ) -> WireReuse, bool {
     http::reset_response(out_upstream.resp);
     out_upstream.resp.status_code = 0;
@@ -2697,27 +2701,36 @@ fn h2_upstream_execute_exchange(
 
     if http::has_header(in_headers, "content-length") {
         let parsed_cl, ok_cl = http::validate_content_length_value(http::get_header(in_headers, "content-length"));
-        guard ok_cl && parsed_cl == body.len else {
+        guard ok_cl && parsed_cl == req_meta.body.len else {
             return WireReuse.Close, false;
         }
     }
-    let end_mode = if body.len == 0 { H2UpstreamStreamEnd.EndStream } else { H2UpstreamStreamEnd.OpenBody };
+    let end_mode = if req_meta.body.len == 0 {
+        H2UpstreamStreamEnd.EndStream
+    } else {
+        H2UpstreamStreamEnd.OpenBody
+    };
     let sid, ok_open = h2_upstream_open_stream(
-        sess, method, scheme, authority, path, in_headers, client_ip,
-        end_mode, H2UpstreamHeaderFilter.ApplyProxyFilters,
+        sess, req_meta.method, req_meta.scheme, req_meta.authority, req_meta.path,
+        in_headers, req_meta.client_ip, end_mode, H2UpstreamHeaderFilter.ApplyProxyFilters,
     );
     guard ok_open && sid > 0 else {
         return WireReuse.Close, false;
     }
 
     var scratch_wire: u8[>..] = [];
-    let deadline_ms = core::add_sat_i64(proxy_internal::current_monotonic_ms(), max(timeout_ms as i64, 1));
-    guard h2_send_request_body_loop(h2p, conn_id, sess, sid, trans, body, scratch_wire, deadline_ms) else {
+    let deadline_ms = core::add_sat_i64(
+        proxy_internal::current_monotonic_ms(),
+        max(req_meta.timeout_ms as i64, 1),
+    );
+    guard h2_send_request_body_loop(
+        h2p, conn_id, sess, sid, trans, req_meta.body, scratch_wire, deadline_ms,
+    ) else {
         let _ = h2_upstream_reset_stream(sess, sid, rfc::H2_ERR_CANCEL);
         return WireReuse.Close, false;
     }
 
     return h2_receive_response_loop(
-        h2p, conn_id, sess, sid, trans, proxy_cfg, target_host, out_upstream, scratch_wire, deadline_ms,
+        h2p, conn_id, sess, sid, trans, proxy_cfg, req_meta.target_host, out_upstream, scratch_wire, deadline_ms,
     );
 }

@@ -13,6 +13,7 @@ namespace core = wing_core;
 namespace http = wing_http;
 namespace net = wing_net;
 namespace server = wing_server;
+namespace server_internal = wing_server_internal;
 namespace wire = wing_wire;
 
 struct SplitKeepAliveStage {
@@ -89,8 +90,10 @@ fn wing_server::on_server_stage(
 fn verify_startup_lazy_footprint() {
     assert(server::SOA_TABLE_CAP == 4096);
     assert(server::REACTOR_MAX_H2_SESSIONS == 128);
-    assert(server::g_default_reactor.h2_sessions.len == 0);
-    assert(server::g_reactor_chunk.bytes.len == 0);
+    var reactor_state = server_internal::ReactorState { .. };
+    var reactor_chunk = server_internal::ReactorIngressBuf { .. };
+    assert(reactor_state.h2_sessions.len == 0);
+    assert(reactor_chunk.bytes.len == 0);
     assert(server::g_reactor_cork_bufs.len == 0);
     assert(server::g_reactor_tls_plain_bufs.len == 0);
     assert(server::g_reactor_tls_seal_bufs.len == 0);
@@ -217,7 +220,8 @@ fn verify_split_keepalive_and_lazy_h2() {
     server::add_get_route(srv, "/done", 5);
 
     run_split_keepalive_round(srv);
-    assert(server::g_default_reactor.h2_sessions.len == 0);
+    var reactor_state = server_internal::ReactorState { .. };
+    assert(reactor_state.h2_sessions.len == 0);
     assert(server::g_reactor_cork_bufs.len == 0);
     assert(server::g_reactor_tls_plain_bufs.len == 0);
     assert(server::g_reactor_tls_seal_bufs.len == 0);
@@ -239,19 +243,19 @@ fn verify_split_keepalive_and_lazy_h2() {
     drain_client_socket(cli_direct, rx_direct);
     assert(core::contains(rx_direct[..], "PONG_KEEPALIVE"));
     assert(static_srv.pipeline.reactor_leftover_leased_bytes == 0);
-    assert(server::g_default_reactor.h2_sessions.len == 0);
+    assert(reactor_state.h2_sessions.len == 0);
     net::tcp_close(cli_direct);
     net::tcp_close(lfd_direct);
 
-    let h2_0 = server::alloc_reactor_h2_session(srv.pipeline, "localhost", 1000);
+    let h2_0 = server::alloc_worker_h2_session(reactor_state, srv.pipeline, "localhost", 1000);
     assert(h2_0 == 0);
-    assert(server::g_default_reactor.h2_sessions.len == 1);
-    server::free_reactor_h2_session(h2_0, srv.pipeline);
+    assert(reactor_state.h2_sessions.len == 1);
+    server::free_worker_h2_session(reactor_state, h2_0, srv.pipeline);
 
-    let h2_reused = server::alloc_reactor_h2_session(srv.pipeline, "localhost", 2000);
+    let h2_reused = server::alloc_worker_h2_session(reactor_state, srv.pipeline, "localhost", 2000);
     assert(h2_reused == 0);
-    assert(server::g_default_reactor.h2_sessions.len == 1);
-    server::free_reactor_h2_session(h2_reused, srv.pipeline);
+    assert(reactor_state.h2_sessions.len == 1);
+    server::free_worker_h2_session(reactor_state, h2_reused, srv.pipeline);
     print("SPLIT_KEEPALIVE_SLICE_POOL: OK");
     print("LAZY_H2_SESSION_GROWTH: OK");
 }

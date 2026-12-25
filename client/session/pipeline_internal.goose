@@ -673,27 +673,31 @@ fn resolve_client_verdict_outcome(
     return true;
 }
 
+struct ClientAuthRetryMeta {
+    current_url:   core::Url                     = core::Url { .. },
+    samesite_eval: cookie::SameSiteCookieContext = cookie::SameSiteCookieContext { .. },
+    safe_method:   bool                          = false,
+    hop_reval_idx: i64                           = -1,
+}
+
 fn run_client_auth_retry_loop<UserStage>(
-    session:       client::Client&,
-    ctx:           RequestExecutionContext&,
-    req:           const http::Request&,
-    current_url:   const core::Url&,
-    samesite_eval: const cookie::SameSiteCookieContext&,
-    safe_method:   bool,
-    cache_ts:      http::CacheTimestamps&,
-    hop_reval_idx: i64,
-    resp:          http::Response&,
-    hop_err:       http::Error&,
-    user_stage:    UserStage&,
-    post_v:        wire::StageVerdict&,
-    out_arena:     http::OverflowArena&,
+    session:    client::Client&,
+    ctx:        RequestExecutionContext&,
+    req:        const http::Request&,
+    meta:       const ClientAuthRetryMeta&,
+    cache_ts:   http::CacheTimestamps&,
+    resp:       http::Response&,
+    hop_err:    http::Error&,
+    user_stage: UserStage&,
+    post_v:     wire::StageVerdict&,
+    out_arena:  http::OverflowArena&,
 ) -> bool {
     for _ in 2 {
         let is_retry_auth = match post_v { RetryAuth => true, _ => false };
         guard is_retry_auth else { break; }
         let next_v, retry_ok = execute_client_auth_retry_hop(
-            session, ctx, req, current_url, samesite_eval, safe_method,
-            cache_ts, hop_reval_idx, resp, hop_err, user_stage, out_arena,
+            session, ctx, req, meta.current_url, meta.samesite_eval, meta.safe_method,
+            cache_ts, meta.hop_reval_idx, resp, hop_err, user_stage, out_arena,
         );
         guard retry_ok else { return false; }
         post_v = next_v;
@@ -799,9 +803,14 @@ fn execute_single_client_hop_iteration<UserStage>(
         session, ctx, req, current_url, samesite_eval, safe_method,
         cache_ts, hop_reval_idx, resp, hop_err, user_stage, out_arena,
     );
+    let auth_meta = ClientAuthRetryMeta {
+        current_url:   current_url,
+        samesite_eval: samesite_eval,
+        safe_method:   safe_method,
+        hop_reval_idx: hop_reval_idx,
+    };
     guard run_client_auth_retry_loop(
-        session, ctx, req, current_url, samesite_eval, safe_method,
-        cache_ts, hop_reval_idx, resp, hop_err, user_stage, post_v, out_arena,
+        session, ctx, req, auth_meta, cache_ts, resp, hop_err, user_stage, post_v, out_arena,
     ) else {
         return true;
     }

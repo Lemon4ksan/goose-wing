@@ -754,8 +754,9 @@ fn test_alert_381_reactor_proxy_protocol_h2(t: lit::T&) {
         table.soa_table_set_peer_ip(0, "198.51.100.7");
         chunk.bytes[..h2_preface.len].copy_from(h2_preface);
         chunk.len = h2_preface.len;
+        let step0 = server_internal::ReactorSlotStep { epfd: -1, slot: 0, conn: fd1, now_ns: 1000000000 };
         server_internal::reactor_process_slot_plaintext(
-            wk, srv, -1, table, leftover_pool, 0, fd1, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+            wk, srv, table, leftover_pool, slot_pool, step0, chunk, cork_wire, total_served, noop,
         );
         sub.assert_false(table.is_h2[0], "untrusted direct H2 preface blocked");
         sub.assert_false(server_internal::is_active_slot(table, 0), "untrusted peer slot closed");
@@ -771,8 +772,9 @@ fn test_alert_381_reactor_proxy_protocol_h2(t: lit::T&) {
         table.soa_table_set_peer_ip(1, "10.0.0.5");
         chunk.bytes[..h2_preface.len].copy_from(h2_preface);
         chunk.len = h2_preface.len;
+        let step1 = server_internal::ReactorSlotStep { epfd: -1, slot: 1, conn: fd2, now_ns: 1000000000 };
         server_internal::reactor_process_slot_plaintext(
-            wk, srv, -1, table, leftover_pool, 1, fd2, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+            wk, srv, table, leftover_pool, slot_pool, step1, chunk, cork_wire, total_served, noop,
         );
         sub.assert_false(table.is_h2[1], "trusted peer direct un-proxied H2 preface rejected");
         sub.assert_false(server_internal::is_active_slot(table, 1), "missing PROXY header closes slot");
@@ -787,8 +789,9 @@ fn test_alert_381_reactor_proxy_protocol_h2(t: lit::T&) {
         let proxied_h2 = "PROXY TCP4 203.0.113.9 10.0.0.5 54321 443\r\nPRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
         chunk.bytes[..proxied_h2.len].copy_from(proxied_h2);
         chunk.len = proxied_h2.len;
+        let step2 = server_internal::ReactorSlotStep { epfd: -1, slot: 2, conn: fd3, now_ns: 1000000000 };
         server_internal::reactor_process_slot_plaintext(
-            wk, srv, -1, table, leftover_pool, 2, fd3, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+            wk, srv, table, leftover_pool, slot_pool, step2, chunk, cork_wire, total_served, noop,
         );
         sub.assert_true(server_internal::is_active_slot(table, 2), "trusted PROXY + H2 keeps slot open");
         sub.assert_true(table.is_h2[2], "trusted PROXY + H2 enters H2 ingress");
@@ -1102,8 +1105,9 @@ fn test_alert_476_reactor_tls_hs_over_16k(t: lit::T&) {
         chunk.bytes[5] = 0x01; // ClientHello
         chunk.bytes[6] = 0x00; chunk.bytes[7] = 0x3F; chunk.bytes[8] = 0xF0; // msg_len = 16368
         chunk.len = 16648;
+        let feed_step = server_internal::ReactorSlotStep { epfd: -1, slot: 0, conn: fd, now_ns: 1000000000 };
         server_internal::reactor_feed_tls_hs_staged(
-            wk, srv, -1, table, leftover_pool, 0, fd, tls_cfg, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+            wk, srv, table, leftover_pool, slot_pool, feed_step, tls_cfg, chunk, total_served, noop,
         );
         sub.assert_true(server_internal::is_active_slot(table, 0), "16648B partial TLS ClientHello stays active");
 
@@ -1112,7 +1116,7 @@ fn test_alert_476_reactor_tls_hs_over_16k(t: lit::T&) {
         sub.assert_eq(stage_buf.len, 65536, "lazy TLS handshake staging buffer holds full REACTOR_INGRESS_CAP");
         // Verify oversized 17000B chunk is safely checked without instant abort before feeding (closes only if CT_CAP exceeded on second wave).
         server_internal::reactor_feed_tls_hs_staged(
-            wk, srv, -1, table, leftover_pool, 0, fd, tls_cfg, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+            wk, srv, table, leftover_pool, slot_pool, feed_step, tls_cfg, chunk, total_served, noop,
         );
         sub.assert_eq(chunk.len, 0, "chunk drained into staged handshake buffer");
     };
@@ -1337,11 +1341,18 @@ fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
 
         wk.accel.slot_close_after_tx[0] = true;
         defer { wk.accel.slot_close_after_tx[0] = false; }
+        let hs_step = server_internal::ReactorTlsHsStep {
+            epfd:     -1,
+            slot:     0,
+            conn:     fd,
+            hs_stage: hs_stage,
+            rx_len:   8,
+            now_ns:   1000000000,
+        };
         var off: i64 = 0;
         sub.assert_false(
             server_internal::reactor_step_tls_hs_chunk(
-                wk, srv, -1, table, leftover_pool, 0, fd, hs_stage, 8, off,
-                tls_cfg, slot_pool, 1000000000, total_served, noop,
+                wk, srv, table, leftover_pool, slot_pool, hs_step, off, tls_cfg, total_served, noop,
             ),
             "deferred close stops staged TLS HS chunk immediately",
         );
@@ -1350,8 +1361,7 @@ fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
 
         wk.accel.slot_close_after_tx[0] = false;
         let cont = server_internal::reactor_step_tls_hs_chunk(
-            wk, srv, -1, table, leftover_pool, 0, fd, hs_stage, 8, off,
-            tls_cfg, slot_pool, 1000000000, total_served, noop,
+            wk, srv, table, leftover_pool, slot_pool, hs_step, off, tls_cfg, total_served, noop,
         );
         let _ = cont;
         sub.assert_eq(wk.chunk.len, 9, "leftover reloaded without stale chunk duplicate");
@@ -1397,8 +1407,9 @@ fn test_alert_500_tls_reactor_ignores_decrypted_proxy_protocol(t: lit::T&) {
         let spoof = "PROXY TCP4 203.0.113.9 10.0.0.1 12345 443\r\nGET / HTTP/1.1\r\nHost: x\r\n\r\n";
         chunk.bytes[..spoof.len].copy_from(spoof);
         chunk.len = spoof.len;
+        let step = server_internal::ReactorSlotStep { epfd: -1, slot: 0, conn: fd, now_ns: 1000000000 };
         server_internal::reactor_process_slot_plaintext(
-            wk, srv, -1, table, leftover_pool, 0, fd, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+            wk, srv, table, leftover_pool, slot_pool, step, chunk, cork_wire, total_served, noop,
         );
         sub.assert_eq(table.peer_ips[0][..], "10.0.0.5", "TLS decrypted payload cannot spoof peer_ips");
         sub.assert_false(
@@ -1444,8 +1455,9 @@ fn test_pr46_fast_drain_deadline_and_ws_upgrade_rebase(t: lit::T&) {
         pipe_post.append("POST /up HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\n123");
         chunk.bytes[..pipe_post.len].copy_from(pipe_post[..]);
         chunk.len = pipe_post.len;
+        let step1 = server_internal::ReactorSlotStep { epfd: -1, slot: 0, conn: fd, now_ns: now_ns };
         server_internal::reactor_process_slot_plaintext(
-            wk, srv, -1, table, leftover_pool, 0, fd, slot_pool, now_ns, chunk, cork_wire, total_served, noop,
+            wk, srv, table, leftover_pool, slot_pool, step1, chunk, cork_wire, total_served, noop,
         );
         sub.assert_eq(
             table.phase_deadlines_ms[0],
@@ -1474,8 +1486,9 @@ fn test_pr46_fast_drain_deadline_and_ws_upgrade_rebase(t: lit::T&) {
         wk2.chunk.bytes[..ws_head.len].copy_from(ws_head[..]);
         wk2.chunk.bytes[ws_head.len..ws_head.len + ping_frame.len].copy_from(ping_frame[..]);
         wk2.chunk.len = ws_head.len + ping_frame.len;
+        let step2 = server_internal::ReactorSlotStep { epfd: -1, slot: 0, conn: fd2, now_ns: now_ns };
         server_internal::reactor_process_slot_plaintext(
-            wk2, srv, -1, table2, leftover2, 0, fd2, slot_pool2, now_ns, wk2.chunk, wk2.wire_cork, served2, noop,
+            wk2, srv, table2, leftover2, slot_pool2, step2, wk2.chunk, wk2.wire_cork, served2, noop,
         );
         sub.assert_true(table2.is_ws[0], "pipelined WS upgrade promoted after drained GET");
         sub.assert_eq(table2.fds[0], fd2, "WS slot stays open after pipelined PING frame");

@@ -818,16 +818,12 @@ fn test_negative_rfc9001_guards() {
     var tcp_ch: u8[..4096] = [];
     build_custom_quic_ch_msg(rand_b, "neg.example.test", "h3", "\x01\x01\x02", true, rand_b[..], tcp_ch);
     var tcp_choice = tls_internal::ServerClientHelloChoice { .. };
-    assert(
-        !tls_internal::parse_server_client_hello(
-            tcp_ch[..],
-            "h3",
-            0,
-            0,
-            tls_internal::ServerHrrMode.Allow,
-            tcp_choice,
-        ),
-    );
+    let tcp_opts = tls_internal::ServerChParseOpts {
+        server_alpn_csv: "h3",
+        hrr_mode:        tls_internal::ServerHrrMode.Allow,
+        ..
+    };
+    assert(!tls_internal::parse_server_client_hello(tcp_ch[..], tcp_opts, tcp_choice));
     assert(tcp_choice.failure_alert == tls::Alert.UnsupportedExtension);
 
     print("CHECK_QUIC_NEGATIVE_OK\n");

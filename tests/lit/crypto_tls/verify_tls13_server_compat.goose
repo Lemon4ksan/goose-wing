@@ -1191,11 +1191,13 @@ fn test_pure_endpoint_psk_requires_sig_alg(cert_path: const u8[:], key_path: con
     // Control: with AllowResumption the ticket/binder match bypasses RSA signature_algorithms.
     var ch_probe = tls_internal::ServerClientHelloChoice { .. };
     defer tls_internal::zeroize_server_ch_choice(ch_probe);
-    assert(tls_internal::parse_server_client_hello(
-        ch_psk[..], "", rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256, 0,
-        tls_internal::ServerHrrMode.Allow, ch_probe, false,
-        tls_internal::ServerPskPolicy.AllowResumption,
-    ));
+    let probe_opts = tls_internal::ServerChParseOpts {
+        required_sig_scheme: rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256,
+        hrr_mode:            tls_internal::ServerHrrMode.Allow,
+        psk_policy:          tls_internal::ServerPskPolicy.AllowResumption,
+        ..
+    };
+    assert(tls_internal::parse_server_client_hello(ch_psk[..], probe_opts, ch_probe));
     assert(ch_probe.psk_resumed);
 
     // Regression: TlsEndpoint disables half-wired PSK resumption and enforces RSA signature_algorithms.
@@ -1626,10 +1628,13 @@ fn drive_pure_client_with_big_cert(
 
     var ch_choice = tls_internal::ServerClientHelloChoice { .. };
     defer tls_internal::zeroize_server_ch_choice(ch_choice);
-    assert(tls_internal::parse_server_client_hello(
-        ch_msg, "", rfc::SIG_SCHEME_ED25519, 0, tls_internal::ServerHrrMode.Allow, ch_choice, false,
-        tls_internal::ServerPskPolicy.DisableResumption,
-    ));
+    let ch_opts = tls_internal::ServerChParseOpts {
+        required_sig_scheme: rfc::SIG_SCHEME_ED25519,
+        hrr_mode:            tls_internal::ServerHrrMode.Allow,
+        psk_policy:          tls_internal::ServerPskPolicy.DisableResumption,
+        ..
+    };
+    assert(tls_internal::parse_server_client_hello(ch_msg, ch_opts, ch_choice));
 
     var srv_rand:  u8[32]     = [0; 32];
     var srv_share: u8[..1280] = [];

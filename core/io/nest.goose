@@ -418,10 +418,11 @@ checkfree inline fn nest_fifo_detach<T>(
 // Unlinks the first Live node in `fifo` for which `F(&slot.value)` returns true, preserving
 // `NEST_FIFO_TAIL` (`-2`) on any promoted tail. Fails closed on corrupt links or cycles.
 checkfree fn nest_fifo_unlink_if<T, F>(slots: NestSlot<T>[:], fifo: NestFifo&) -> NestHandle, bool {
+    let n_slots = slots.len;
     var prev:  i64 = -1;
     var cur:   i64 = fifo.head as i64;
     var steps: i64 = 0;
-    while cur >= 0 && cur < slots.len && steps < slots.len {
+    while cur >= 0 && cur < n_slots && steps < n_slots {
         let slot .= slots[cur];
         let nxt = slot.next_idx;
         let gen = slot.molt.generation;
@@ -456,10 +457,11 @@ checkfree fn nest_fifo_unlink<T>(slots: NestSlot<T>[:], fifo: NestFifo&, h: Nest
           (t_next == NEST_FIFO_TAIL || t_next >= 0) else {
         return false;
     }
+    let n_slots = slots.len;
     var prev:  i64 = -1;
     var cur:   i64 = fifo.head as i64;
     var steps: i64 = 0;
-    while cur >= 0 && cur < slots.len && steps < slots.len {
+    while cur >= 0 && cur < n_slots && steps < n_slots {
         let slot .= slots[cur];
         let nxt = slot.next_idx;
         let gen = slot.molt.generation;

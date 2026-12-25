@@ -342,7 +342,7 @@ fn dispatch_ingress_pipeline<UserStage>(
 ) -> server::PipelineOutcome, bool {
     // Defense(pipeline-custom-enforce): Computes ran_mask during custom_bindings so omitted PSO
     // security stages still execute instead of silently bypassing JWT/CSRF/CORS/rate limits.
-    var ran_mask: u64 = 0;
+    var ran_mask = 0 as u64;
     var ran_edge_filter = false;
     if cfg.wire_pipeline.has_custom_order {
         let custom_out, is_term, did_run, did_ef = dispatch_custom_stage_bindings(
@@ -803,7 +803,7 @@ fn dispatch_custom_stage_bindings<UserStage>(
     sctx:       server::ServerStageCtx&,
     user_stage: UserStage&,
 ) -> server::PipelineOutcome, bool, u64, bool {
-    var ran_mask: u64 = 0;
+    var ran_mask = 0 as u64;
     var ran_edge_filter = false;
     for &b in cfg.wire_pipeline.custom_bindings {
         match b.stage_id {

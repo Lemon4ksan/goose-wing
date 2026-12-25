@@ -462,14 +462,14 @@ fn test_status_request_wire_parsing() {
 
     var ch_yes = tls_internal::ServerClientHelloChoice { .. };
     var ch_no = tls_internal::ServerClientHelloChoice { .. };
-    let py = tls_internal::parse_server_client_hello(
-        rec_yes[5..], "http/1.1", rfc::SIG_SCHEME_ECDSA_SECP256R1_SHA256, 0,
-        tls_internal::ServerHrrMode.Reject, ch_yes,
-    );
-    let pn = tls_internal::parse_server_client_hello(
-        rec_no[5..], "http/1.1", rfc::SIG_SCHEME_ECDSA_SECP256R1_SHA256, 0,
-        tls_internal::ServerHrrMode.Reject, ch_no,
-    );
+    let ch_opts = tls_internal::ServerChParseOpts {
+        server_alpn_csv:     "http/1.1",
+        required_sig_scheme: rfc::SIG_SCHEME_ECDSA_SECP256R1_SHA256,
+        hrr_mode:            tls_internal::ServerHrrMode.Reject,
+        ..
+    };
+    let py = tls_internal::parse_server_client_hello(rec_yes[5..], ch_opts, ch_yes);
+    let pn = tls_internal::parse_server_client_hello(rec_no[5..], ch_opts, ch_no);
 
     // Corrupt status_request inside ClientHello -> Alert.DecodeError.
     var bad_pay: u8[..4096] = [];
@@ -485,10 +485,7 @@ fn test_status_request_wire_parsing() {
     bad_pay[45] = ((new_ext_len >> 8) & 0xFF) as u8;
     bad_pay[46] = (new_ext_len & 0xFF) as u8;
     var ch_bad = tls_internal::ServerClientHelloChoice { .. };
-    let pbad = tls_internal::parse_server_client_hello(
-        bad_pay[..], "http/1.1", rfc::SIG_SCHEME_ECDSA_SECP256R1_SHA256, 0,
-        tls_internal::ServerHrrMode.Reject, ch_bad,
-    );
+    let pbad = tls_internal::parse_server_client_hello(bad_pay[..], ch_opts, ch_bad);
 
     print(
         "sr_valid=", r1 && ok1 && r2 && ok2,

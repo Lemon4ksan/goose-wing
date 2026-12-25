@@ -134,6 +134,18 @@ struct RedirectInfo {
 
 // ---- pure function compute_redirect_info -----------------------------------
 
+struct RedirectEvalCtx {
+    url_chain:                         const core::Url[:],
+    response_referrer_policy_header:   const u8[:]              = "",
+    current_referrer_policy:           ReferrerPolicy           = ReferrerPolicy.StrictOriginWhenCrossOrigin,
+    current_referrer:                  const u8[:]              = "",
+    current_site_for_cookies:          http::SiteForCookies     = http::SiteForCookies { .. },
+    first_party_policy:                rfc::FirstPartyURLPolicy = rfc::FirstPartyURLPolicy.NEVER_CHANGE_FIRST_PARTY_URL,
+    initiator:                         core::Origin             = core::Origin { .. },
+    options:                           RedirectOptions          = RedirectOptions { .. },
+    preserve_fragment_on_redirect_url: const u8[:]              = "",
+}
+
 // Computes redirect metadata for an HTTP redirect response (RFC 9110, WHATWG Fetch).
 // Mutates method and body flags, sets cross-origin status, and calculates referrer.
 fn compute_redirect_info(
@@ -149,47 +161,37 @@ fn compute_redirect_info(
     let sfc = cookie::site_for_cookies_from_url(current_url_str);
     var dummy_chain: core::Url[..1] = [];
     var dummy_orig = core::new_opaque_origin();
-    return compute_redirect_info(
-        status_code,
-        current_method,
-        cur_u,
-        location_header,
-        "",
-        current_referrer_policy,
-        current_referrer,
-        sfc,
-        rfc::FirstPartyURLPolicy.NEVER_CHANGE_FIRST_PARTY_URL,
-        dummy_chain[..],
-        dummy_orig,
-        options,
-        "",
-    );
+    let eval_ctx = RedirectEvalCtx {
+        url_chain:                dummy_chain[..],
+        current_referrer_policy:  current_referrer_policy,
+        current_referrer:         current_referrer,
+        current_site_for_cookies: sfc,
+        first_party_policy:       rfc::FirstPartyURLPolicy.NEVER_CHANGE_FIRST_PARTY_URL,
+        initiator:                dummy_orig,
+        options:                  options,
+        ..
+    };
+    return compute_redirect_info(status_code, current_method, cur_u, location_header, eval_ctx);
 }
 
 // Computes redirect metadata for an HTTP redirect response (RFC 9110, WHATWG Fetch).
 // Mutates method and body flags, sets cross-origin status, and calculates referrer.
 fn compute_redirect_info(
-    status_code:                       i32,
-    current_method:                    const u8[:],
-    current_url:                       const core::Url&,
-    location_header:                   const u8[:],
-    response_referrer_policy_header:   const u8[:],
-    current_referrer_policy:           ReferrerPolicy,
-    current_referrer:                  const u8[:],
-    current_site_for_cookies:          const http::SiteForCookies&,
-    first_party_policy:                rfc::FirstPartyURLPolicy,
-    url_chain:                         const core::Url[:],
-    initiator:                         const core::Origin&,
-    options:                           RedirectOptions,
-    preserve_fragment_on_redirect_url: const u8[:] = "",
+    status_code:     i32,
+    current_method:  const u8[:],
+    current_url:     const core::Url&,
+    location_header: const u8[:],
+    eval_ctx:        const RedirectEvalCtx&,
 ) -> RedirectInfo {
     var info = RedirectInfo {
         status_code:         status_code,
-        new_referrer_policy: current_referrer_policy,
+        new_referrer_policy: eval_ctx.current_referrer_policy,
         ..
     };
 
-    let parsed_target, val_err = client_internal::validate_redirect_target(location_header, current_url, options);
+    let parsed_target, val_err = client_internal::validate_redirect_target(
+        location_header, current_url, eval_ctx.options,
+    );
     guard val_err == RedirectError.None else {
         info.error = val_err;
         return info;
@@ -197,7 +199,9 @@ fn compute_redirect_info(
 
     info.new_url = parsed_target;
     let loc_trimmed = location_header.trim_ascii_space();
-    client_internal::inherit_target_fragment(info.new_url, current_url, loc_trimmed, preserve_fragment_on_redirect_url);
+    client_internal::inherit_target_fragment(
+        info.new_url, current_url, loc_trimmed, eval_ctx.preserve_fragment_on_redirect_url,
+    );
     let body_act = client_internal::mutate_redirect_method(status_code, current_method, info.new_method);
     info.clear_body = body_act == client_internal::RedirectBodyAction.Clear;
 
@@ -206,18 +210,18 @@ fn compute_redirect_info(
     info.is_cross_origin = rel.is_cross_origin;
     info.is_port_changed = rel.is_port_changed;
 
-    if response_referrer_policy_header.len > 0 {
+    if eval_ctx.response_referrer_policy_header.len > 0 {
         info.new_referrer_policy = parse_referrer_policy_with_fallback(
-            response_referrer_policy_header,
-            current_referrer_policy,
+            eval_ctx.response_referrer_policy_header,
+            eval_ctx.current_referrer_policy,
         );
     }
 
     var ref_source = current_url;
     var ref_is_cross_origin = info.is_cross_origin;
     var ref_is_downgrade = info.is_scheme_downgrade;
-    if current_referrer.len > 0 {
-        let parsed_ref = core::new_url(current_referrer);
+    if eval_ctx.current_referrer.len > 0 {
+        let parsed_ref = core::new_url(eval_ctx.current_referrer);
         if parsed_ref.valid {
             ref_source = parsed_ref;
             let ref_rel = client_internal::classify_redirect_origin_relation(parsed_ref, info.new_url);
@@ -240,13 +244,13 @@ fn compute_redirect_info(
     let sfc, tainted = client_internal::compute_redirect_site_for_cookies(
         current_url,
         info.new_url,
-        first_party_policy,
-        current_site_for_cookies,
-        url_chain,
-        initiator,
+        eval_ctx.first_party_policy,
+        eval_ctx.current_site_for_cookies,
+        eval_ctx.url_chain,
+        eval_ctx.initiator,
         client_internal::RedirectSiteOptions {
-            has_initiator:      options.has_initiator,
-            had_cross_site_hop: options.had_cross_site_hop,
+            has_initiator:      eval_ctx.options.has_initiator,
+            had_cross_site_hop: eval_ctx.options.had_cross_site_hop,
         },
     );
     info.new_site_for_cookies = sfc;

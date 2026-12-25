@@ -567,25 +567,29 @@ fn decode_hpack_table_size_update(
     return next_off, rfc::H2_ERR_NO_ERROR;
 }
 
+struct HpackStepOpts {
+    src:                  const u8[:]    = "",
+    offset:               u64            = 0,
+    first_byte:           u8             = 0,
+    spill_mode:           HpackSpillMode = HpackSpillMode.StackOnly,
+    max_header_list_size: u32            = 0,
+    validate_http2_rules: bool           = false,
+}
+
 // Decodes HPACK Literal without Indexing (0000xxxx) or Never Indexed (0001xxxx) (RFC 7541 Section 6.2.2/6.2.3).
 //
 // Example:
 //   src = [0x10, 0x01, 'k', 0x01, 'v'], offset = 0
 //   returns: next_offset = 5, error_code = ERR_NO_ERROR (HEADER_FLAG_SENSITIVE set)
 fn decode_hpack_literal_unindexed<N, B, C>(
-    dt:                   const http2::DynamicTable&,
-    src:                  const u8[:],
-    offset:               u64,
-    first_byte:           u8,
-    out_pseudo:           http2::PseudoHeaders&,
-    out_headers:          http::HeaderMap&,
-    out_arena:            http::OverflowArena&,
-    spill_mode:           HpackSpillMode,
-    max_header_list_size: u32,
-    validate_http2_rules: bool,
-    name_buf:             N&,
-    val_buf:              B&,
-    cookie_buf:           C&,
+    dt:          const http2::DynamicTable&,
+    step:        const HpackStepOpts&,
+    out_pseudo:  http2::PseudoHeaders&,
+    out_headers: http::HeaderMap&,
+    out_arena:   http::OverflowArena&,
+    name_buf:    N&,
+    val_buf:     B&,
+    cookie_buf:  C&,
 ) -> u64, u32 {
     name_buf.clear();
     if val_buf.len > 0 {
@@ -600,24 +604,24 @@ fn decode_hpack_literal_unindexed<N, B, C>(
     };
     let val_next_off, name_slice, origin, err_dec = http2::decode_literal_field_slices(
         dt,
-        src,
-        offset,
+        step.src,
+        step.offset,
         4,
         name_buf,
         val_buf,
     );
-    guard err_dec == rfc::H2_ERR_NO_ERROR else { return offset, err_dec; }
-    let extra_flags: u8 = if (first_byte & 0x10) != 0 { http::HEADER_FLAG_SENSITIVE } else { 0 };
+    guard err_dec == rfc::H2_ERR_NO_ERROR else { return step.offset, err_dec; }
+    let extra_flags: u8 = if (step.first_byte & 0x10) != 0 { http::HEADER_FLAG_SENSITIVE } else { 0 };
     let err = append_decoded_header_impl(
         out_pseudo,
         out_headers,
         out_arena,
-        spill_mode,
+        step.spill_mode,
         cookie_buf,
         name_slice,
         val_buf[..],
-        max_header_list_size,
-        validate_http2_rules,
+        step.max_header_list_size,
+        step.validate_http2_rules,
         origin,
         extra_flags,
     );
@@ -630,52 +634,48 @@ fn decode_hpack_literal_unindexed<N, B, C>(
 //   src = [0x82], offset = 0, name_buf = [], val_buf = []
 //   returns: next_offset = 1, error_code = ERR_NO_ERROR, out_pseudo.method = "GET"
 fn decode_hpack_field_step_impl<N, B, C>(
-    dt:                   http2::DynamicTable&,
-    src:                  const u8[:],
-    offset:               u64,
-    updates_allowed:      bool&,
-    update_count:         u32&,
-    out_pseudo:           http2::PseudoHeaders&,
-    out_headers:          http::HeaderMap&,
-    out_arena:            http::OverflowArena&,
-    spill_mode:           HpackSpillMode,
-    max_header_list_size: u32,
-    validate_http2_rules: bool,
-    name_buf:             N&,
-    val_buf:              B&,
-    cookie_buf:           C&,
+    dt:              http2::DynamicTable&,
+    step:            const HpackStepOpts&,
+    updates_allowed: bool&,
+    update_count:    u32&,
+    out_pseudo:      http2::PseudoHeaders&,
+    out_headers:     http::HeaderMap&,
+    out_arena:       http::OverflowArena&,
+    name_buf:        N&,
+    val_buf:         B&,
+    cookie_buf:      C&,
 ) -> u64, u32 {
-    guard offset <= 0x7FFFFFFFFFFFFFFF else { return offset, rfc::H2_ERR_COMPRESSION_ERROR; }
-    let off_i = offset as i64;
-    guard off_i >= 0 && off_i < src.len else { return offset, rfc::H2_ERR_COMPRESSION_ERROR; }
-    let b = src[off_i];
+    guard step.offset <= 0x7FFFFFFFFFFFFFFF else { return step.offset, rfc::H2_ERR_COMPRESSION_ERROR; }
+    let off_i = step.offset as i64;
+    guard off_i >= 0 && off_i < step.src.len else { return step.offset, rfc::H2_ERR_COMPRESSION_ERROR; }
+    let b = step.src[off_i];
     if (b & 0xE0) != 0x20 {
         // RFC 7541 Section 4.2: Maximum Table Size - Reject missing or oversized dynamic table size update.
         guard !dt.pending_size_update_req && dt.current_max_size <= dt.max_allowed_size else {
-            return offset, rfc::H2_ERR_COMPRESSION_ERROR;
+            return step.offset, rfc::H2_ERR_COMPRESSION_ERROR;
         }
     }
 
     // 1. Indexed Header Field Representation: 1xxxxxxx (7-bit prefix)
     if (b & 0x80) != 0 {
         updates_allowed = false;
-        let idx, next_off, ok_int = rfc::hpack_decode_int(src, offset, 7);
-        guard ok_int && idx != 0 else { return offset, rfc::H2_ERR_COMPRESSION_ERROR; }
+        let idx, next_off, ok_int = rfc::hpack_decode_int(step.src, step.offset, 7);
+        guard ok_int && idx != 0 else { return step.offset, rfc::H2_ERR_COMPRESSION_ERROR; }
 
         let name_slice, val_slice, ok_get = http2::get_indexed_header_slices(dt, idx);
-        guard ok_get else { return offset, rfc::H2_ERR_COMPRESSION_ERROR; }
+        guard ok_get else { return step.offset, rfc::H2_ERR_COMPRESSION_ERROR; }
 
         let origin = hpack_indexed_origin(idx);
         let err = append_decoded_header_impl(
             out_pseudo,
             out_headers,
             out_arena,
-            spill_mode,
+            step.spill_mode,
             cookie_buf,
             name_slice,
             val_slice,
-            max_header_list_size,
-            validate_http2_rules,
+            step.max_header_list_size,
+            step.validate_http2_rules,
             origin,
         );
         return next_off, err;
@@ -688,25 +688,25 @@ fn decode_hpack_field_step_impl<N, B, C>(
         val_buf.clear();
         let val_next_off, name_slice, origin, err_dec = http2::decode_literal_field_slices(
             dt,
-            src,
-            offset,
+            step.src,
+            step.offset,
             6,
             name_buf,
             val_buf,
         );
-        guard err_dec == rfc::H2_ERR_NO_ERROR else { return offset, err_dec; }
+        guard err_dec == rfc::H2_ERR_NO_ERROR else { return step.offset, err_dec; }
 
         http2::insert_header(dt, name_slice, val_buf[..], false);
         let err = append_decoded_header_impl(
             out_pseudo,
             out_headers,
             out_arena,
-            spill_mode,
+            step.spill_mode,
             cookie_buf,
             name_slice,
             val_buf[..],
-            max_header_list_size,
-            validate_http2_rules,
+            step.max_header_list_size,
+            step.validate_http2_rules,
             origin,
         );
         return val_next_off, err;
@@ -714,25 +714,21 @@ fn decode_hpack_field_step_impl<N, B, C>(
 
     // 3. Dynamic Table Size Update: 001xxxxx (5-bit prefix)
     if (b & 0xE0) == 0x20 {
-        return decode_hpack_table_size_update(dt, src, offset, updates_allowed, update_count);
+        return decode_hpack_table_size_update(dt, step.src, step.offset, updates_allowed, update_count);
     }
 
     // 4. Literal Header without Indexing (0000xxxx) or Never Indexed (0001xxxx)
     updates_allowed = false;
+    let lit_step = HpackStepOpts {
+        src:                  step.src,
+        offset:               step.offset,
+        first_byte:           b,
+        spill_mode:           step.spill_mode,
+        max_header_list_size: step.max_header_list_size,
+        validate_http2_rules: step.validate_http2_rules,
+    };
     return decode_hpack_literal_unindexed(
-        dt,
-        src,
-        offset,
-        b,
-        out_pseudo,
-        out_headers,
-        out_arena,
-        spill_mode,
-        max_header_list_size,
-        validate_http2_rules,
-        name_buf,
-        val_buf,
-        cookie_buf,
+        dt, lit_step, out_pseudo, out_headers, out_arena, name_buf, val_buf, cookie_buf,
     );
 }
 
@@ -756,21 +752,16 @@ fn decode_hpack_field_step_with_scratch<N, B>(
 ) -> u64, u32 {
     var unused_arena = http::OverflowArena { .. };
     var ck: u8[..8192] = [];
+    let step = HpackStepOpts {
+        src:                  src,
+        offset:               offset,
+        first_byte:           0,
+        spill_mode:           HpackSpillMode.StackOnly,
+        max_header_list_size: max_header_list_size,
+        validate_http2_rules: validate_http2_rules,
+    };
     return decode_hpack_field_step_impl(
-        dt,
-        src,
-        offset,
-        updates_allowed,
-        update_count,
-        out_pseudo,
-        out_headers,
-        unused_arena,
-        HpackSpillMode.StackOnly,
-        max_header_list_size,
-        validate_http2_rules,
-        name_buf,
-        val_buf,
-        ck,
+        dt, step, updates_allowed, update_count, out_pseudo, out_headers, unused_arena, name_buf, val_buf, ck,
     );
 }
 

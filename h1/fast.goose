@@ -455,7 +455,7 @@ inline fn check_partial_http_ver(tail: const u8[:]) -> ParseStatus {
 // Example:
 //   wire = "GET / HTTP/1.1\r\nHost: x\r\n\r\n", v_start = 6, max_head = 8192
 //   returns: 16, ParseStatus.Complete
-inline fn fast_parse_http_ver_crlf(
+fn fast_parse_http_ver_crlf(
     wire:     const u8[:],
     v_start:  i64,
     max_head: i64,
@@ -701,22 +701,24 @@ fn fast_resolve_chunked_body(
     req:            H1Req&,
 ) -> i64, ParseStatus {
     let src = wire[body_start..];
+    let src_len = src.len;
     var cursor:     i64 = 0;
-    var total_body: i64 = 0;
-    while cursor >= 0 && cursor < src.len {
-        let d_start, d_end, c_st = parse_next_chunk_span(src, cursor, max_body_bytes);
+    var rem_budget: i64 = max_body_bytes;
+    while cursor >= 0 && cursor < src_len {
+        let d_start, d_end, c_st = parse_next_chunk_span(src, cursor, rem_budget);
         guard c_st == ParseStatus.Complete else { return 0, c_st; }
         if d_start == d_end {
-            let total = core::add_sat_i64(body_start, cursor);
-            guard total >= body_start && total <= wire.len else {
+            guard cursor >= 0 && cursor <= src_len else {
                 return 0, ParseStatus.BadRequest;
             }
+            let total = body_start + cursor;
             req.body = wire[body_start..total];
             return total, ParseStatus.Complete;
         }
-        guard d_start >= 0 && d_end >= d_start else { return 0, ParseStatus.BadRequest; }
-        total_body = core::add_sat_i64(total_body, d_end - d_start);
-        guard total_body <= max_body_bytes else { return 0, ParseStatus.PayloadTooLarge; }
+        guard d_start >= 0 && d_end >= d_start && d_end <= src_len else {
+            return 0, ParseStatus.BadRequest;
+        }
+        rem_budget -= d_end - d_start;
     }
     return 0, ParseStatus.Incomplete;
 }
@@ -754,14 +756,15 @@ fn fast_resolve_body(
 // Example:
 //   wire = "GET /plaintext HTTP/1.1\r\nHost: x\r\n\r\n"
 //   returns: H1Req { method: "GET", path: "/plaintext", .. }, 36, ParseStatus.Complete
-inline fn parse_fast_request(
+fn parse_fast_request(
     wire:           const u8[:],
     memo:           H1FieldsMemo&,
     max_head_bytes: i64 = MAX_H1_HEAD_BYTES,
     max_body_bytes: i64 = MAX_H1_BODY_BYTES,
 ) -> H1Req, i64, ParseStatus {
     var req = H1Req { .. };
-    guard wire.len > 0 else { return req, 0, ParseStatus.Incomplete; }
+    let wire_len = wire.len;
+    guard wire_len > 0 else { return req, 0, ParseStatus.Incomplete; }
     let max_head = min<i64>(max_head_bytes, 65535);
     let hdr_start, rl_st = fast_parse_req_line(wire, max_head, req);
     guard rl_st == ParseStatus.Complete else { return req, 0, rl_st; }
@@ -771,10 +774,10 @@ inline fn parse_fast_request(
 
     var pos = hdr_start;
     var fields_left: i64 = MAX_H1_HEADERS;
-    while pos >= 0 && pos < wire.len {
+    while pos >= 0 && pos < wire_len {
         guard pos < max_head else { return req, 0, ParseStatus.HeadersTooLarge; }
         if wire[pos] == '\r' {
-            guard pos + 1 < wire.len else { return req, 0, fast_incomplete_or_431(wire.len, max_head); }
+            guard pos + 1 < wire_len else { return req, 0, fast_incomplete_or_431(wire_len, max_head); }
             guard wire[pos + 1] == '\n' else { return req, 0, ParseStatus.BadRequest; }
             let body_start = pos + 2;
             guard body_start <= max_head else { return req, 0, ParseStatus.HeadersTooLarge; }
@@ -798,14 +801,15 @@ inline fn parse_fast_request(
 // Returns `""` if absent.
 inline fn fast_header(req: const H1Req&, name: const u8[:]) -> const u8[:] {
     let raw = req.headers_raw;
+    let raw_len = raw.len;
     let nlen = name.len;
-    guard nlen > 0 && raw.len > 0 && core::index_of_byte(name, ':') < 0 else { return ""; }
+    guard nlen > 0 && raw_len > 0 && core::index_of_byte(name, ':') < 0 else { return ""; }
     let first_lo = core::to_lower_ascii_byte(name[0]);
     var pos: i64 = 0;
-    while pos >= 0 && pos < raw.len {
-        let rem = raw.len - pos;
+    while pos >= 0 && pos < raw_len {
+        let rem = raw_len - pos;
         let name_end = pos + nlen;
-        if name_end >= pos && name_end < raw.len &&
+        if name_end >= pos && name_end < raw_len &&
            core::to_lower_ascii_byte(raw[pos]) == first_lo &&
            raw[name_end] == ':' &&
            core::eq_ascii_fold(raw[pos..name_end], name) {
@@ -848,7 +852,7 @@ inline fn fast_wants_close(req: const H1Req&) -> bool {
 // Example:
 //   path = "/api/v1/users/42", prefix = "/api/v1/users/"
 //   returns: "42", true
-inline fn fast_match_param(path: const u8[:], prefix: const u8[:]) -> const u8[:], bool {
+fn fast_match_param(path: const u8[:], prefix: const u8[:]) -> const u8[:], bool {
     guard path.len > prefix.len && core::starts_with(path, prefix) else { return "", false; }
     let seg = path[prefix.len..];
     guard core::index_of_byte(seg, '/') < 0 && seg != "." && seg != ".." else { return "", false; }
@@ -1245,7 +1249,7 @@ fn fast_parse_err_response(
     return fast_reply_error(tx, tx_pos, 400, "Bad Request", common_200, server_extra);
 }
 
-inline fn finish_fast_handler_result(
+fn finish_fast_handler_result(
     tx:         u8[:],
     tx_pos:     i64,
     rep:        H1Reply&,
@@ -1322,7 +1326,7 @@ inline fn reset_req_reply(
 
 // Handles one complete pipelined request at `tx[tx_pos..]`.
 // Returns `(handled_ok, spilled_or_overflow, tx_bytes_written, should_close)`.
-inline fn dispatch_one_fast<Handler>(
+fn dispatch_one_fast<Handler>(
     ctx:        H1FastCtx<Handler>&,
     req:        const H1Req&,
     rep:        H1Reply&,
@@ -1405,25 +1409,21 @@ fn fast_serve_batch<Handler>(
     }
     if p_close { return consumed, tx_pos, true, false; }
     let common_200 = fast_update_common_200(ctx.date, now_sec);
-    var rep = H1Reply {
-        tx:           tx,
-        common_200:   common_200,
-        server_extra: ctx.server_hdr,
-        ..
-    };
+    var rep = H1Reply { tx: tx, common_200: common_200, server_extra: ctx.server_hdr, .. };
     var stashed_step: i64 = 0;
     var stashed_close = false;
     var stashed = false;
-    while consumed >= 0 && consumed < rx.len {
+    let rx_len = rx.len;
+    while consumed >= 0 && consumed < rx_len {
         let req, step_len, st = parse_fast_request(
             rx[consumed..], ctx.memo, ctx.max_head_bytes, ctx.max_body_bytes,
         );
         if st == ParseStatus.Incomplete { break; }
-        if st != ParseStatus.Complete || step_len <= 0 || step_len > rx.len - consumed {
+        if st != ParseStatus.Complete || step_len <= 0 || step_len > rx_len - consumed {
             let err_n, ok_err = fast_parse_err_response(
                 tx, tx_pos, st, common_200, ctx.server_hdr,
             );
-            if ok_err { return rx.len, tx_pos + err_n, true, false; }
+            if ok_err { return rx_len, tx_pos + err_n, true, false; }
             return consumed, tx_pos, false, handled == 0;
         }
         let ok_d, spilled, wrote, close_after = dispatch_one_fast(ctx, req, rep, tx_pos, common_200);

@@ -975,17 +975,18 @@ fn inspect_h1_wire_header_limit(wire: const u8[:], max_header_bytes: i64) -> ser
 // UnexpectedEof so multi-chunk floods return ContentTooLarge before buffering up to 10 MiB;
 // rejects ChunkSizeOverflow as BadRequest per RFC 9112 Section 7.1.
 fn classify_partial_chunked_status(body_wire: const u8[:], eff_body: i64) -> server::H1WireParseStatus {
-    var cur:           i64 = 0;
-    var running_total: u64 = 0;
+    var cur: i64 = 0;
+    var running_total = 0 as u64;
     let max_body = max(eff_body, 0) as u64;
-    while cur >= 0 && cur < body_wire.len {
+    for _ in body_wire.len {
+        guard cur >= 0 && cur < body_wire.len else { break; }
         let csz, sz_err = http::read_chunk_size_line(body_wire, cur);
         if sz_err == http::ChunkedDecodeError.ChunkSizeOverflow {
             return server::H1WireParseStatus.BadRequest;
         }
         guard sz_err == http::ChunkedDecodeError.None else { break; }
-        running_total = core::add_sat_u64(running_total, csz);
-        if running_total > max_body { return server::H1WireParseStatus.ContentTooLarge; }
+        if csz > max_body - running_total { return server::H1WireParseStatus.ContentTooLarge; }
+        running_total += csz;
         if csz == 0 { break; }
         let rem = body_wire.len - cur;
         guard (csz as i64) <= rem - 2 && csz <= 0x7FFFFFFFFFFFFFFD else { break; }

@@ -38,7 +38,7 @@ struct PooledHeaderMap {
 }
 
 // Thread-local tag distinguishing pool owners across copied worker structs.
-var g_pool_thread_tag: u64 = 0;
+var g_pool_thread_tag = 0 as u64;
 
 fn current_pool_thread_tag() -> u64 {
     if g_pool_thread_tag != 0 {

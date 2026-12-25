@@ -631,8 +631,8 @@ fn match_fast_req_route(
         }
     }
     let mr = server::match_route(router, method, path, params);
-    var out_id:  i32 = -1;
-    var out_pso: u64 = 0;
+    var out_id: i32 = -1;
+    var out_pso = 0 as u64;
     var found = false;
     match mr {
         Found f => {

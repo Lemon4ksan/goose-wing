@@ -113,25 +113,29 @@ fn apply_attempt_deadline_budget(
     return true;
 }
 
+struct RetryLoopCtx {
+    eff_url:      const u8[:] = "",
+    target_host:  const u8[:] = "",
+    deadline_ns:  i64         = 0,
+    max_attempts: i64         = 0,
+    retry_pol:    RetryPolicy = RetryPolicy { .. },
+    has_retry:    bool        = false,
+}
+
 fn run_retry_attempt_loop(
-    session:      Client&,
-    req:          const http::Request&,
-    eff_url:      const u8[:],
-    target_host:  const u8[:],
-    deadline_ns:  i64,
-    max_attempts: i64,
-    retry_pol:    const RetryPolicy&,
-    has_retry:    bool,
-    rng:          core::WyRand&,
-    out_arena:    http::OverflowArena&,
-    final_req:    http::Request&,
-    final_resp:   http::Response&,
-    final_err:    http::Error&,
+    session:    Client&,
+    req:        const http::Request&,
+    loop_ctx:   const RetryLoopCtx&,
+    rng:        core::WyRand&,
+    out_arena:  http::OverflowArena&,
+    final_req:  http::Request&,
+    final_resp: http::Response&,
+    final_err:  http::Error&,
 ) {
     var prev_sleep_ms: i64 = 0;
     let max_us_to_ns = core::I64_MAX / 1000;
     let max_ms_to_ns = core::I64_MAX / 1000000;
-    for attempt_idx in max_attempts {
+    for attempt_idx in loop_ctx.max_attempts {
         let clk_us = effective_clock_us(session);
         var now_ns = if clk_us >= max_us_to_ns { core::I64_MAX } else if clk_us <= 0 { 0 } else { clk_us * 1000 };
         if attempt_idx > 0 {
@@ -139,19 +143,22 @@ fn run_retry_attempt_loop(
             var reset_req = copy(req);
             final_req = copy(reset_req);
         }
-        guard apply_attempt_deadline_budget(deadline_ns, now_ns, final_req, final_err) else { break; }
+        guard apply_attempt_deadline_budget(loop_ctx.deadline_ns, now_ns, final_req, final_err) else { break; }
         let attempts = attempt_idx as i32;
-        let resp, err = run_request_attempt(session, eff_url, target_host, attempts, final_req, out_arena);
+        let resp, err = run_request_attempt(
+            session, loop_ctx.eff_url, loop_ctx.target_host, attempts, final_req, out_arena,
+        );
         final_resp = copy(resp);
         final_err = err;
         let clk_us2 = effective_clock_us(session);
         now_ns = if clk_us2 >= max_us_to_ns { core::I64_MAX } else if clk_us2 <= 0 { 0 } else { clk_us2 * 1000 };
-        guard target_host.len == 0 || !net::is_host_circuit_broken(session.circuit_breaker, target_host, now_ns) else {
+        guard loop_ctx.target_host.len == 0 ||
+            !net::is_host_circuit_broken(session.circuit_breaker, loop_ctx.target_host, now_ns) else {
             break;
         }
         let retry = client_internal::should_retry_request(
             final_resp.status_code, final_err, final_req.method[..], final_req,
-            attempts, has_retry, retry_pol.max_retries, retry_pol.retry_on_5xx,
+            attempts, loop_ctx.has_retry, loop_ctx.retry_pol.max_retries, loop_ctx.retry_pol.retry_on_5xx,
         );
         guard retry && net::allow_retry_budget(session.retry_budget, now_ns) else { break; }
         let sleep_ms = compute_effective_retry_delay_ms(
@@ -164,7 +171,7 @@ fn run_retry_attempt_loop(
         } else {
             sleep_ms * 1000000
         };
-        if deadline_ns > 0 && (now_ns >= deadline_ns || sleep_ns >= deadline_ns - now_ns) {
+        if loop_ctx.deadline_ns > 0 && (now_ns >= loop_ctx.deadline_ns || sleep_ns >= loop_ctx.deadline_ns - now_ns) {
             break;
         }
         prev_sleep_ms = sleep_ms;
@@ -211,9 +218,16 @@ fn execute_request_with_arena(
     defer zeroize_secret_request_bufs(final_req, req.is_secret_body);
     var final_resp = http::Response { .. };
     var final_err = http::Error { .. };
+    let loop_ctx = RetryLoopCtx {
+        eff_url:      eff_url_buf[..],
+        target_host:  target_host,
+        deadline_ns:  deadline_ns,
+        max_attempts: max_attempts,
+        retry_pol:    retry_pol,
+        has_retry:    has_retry,
+    };
     run_retry_attempt_loop(
-        session, req, eff_url_buf[..], target_host, deadline_ns, max_attempts,
-        retry_pol, has_retry, rng, out_arena, final_req, final_resp, final_err,
+        session, req, loop_ctx, rng, out_arena, final_req, final_resp, final_err,
     );
 
     let total_dur_us = core::sub_sat_i64(effective_clock_us(session), start_us);

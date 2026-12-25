@@ -1262,6 +1262,16 @@ fn run_h2_exchange_on_conn(
         ..
     };
 
+    let req_meta = H2UpstreamReqMeta {
+        method:      attempt.method,
+        scheme:      scheme,
+        authority:   authority,
+        path:        attempt.uri,
+        client_ip:   attempt.client_ip,
+        body:        attempt.body,
+        target_host: target.host[..],
+        timeout_ms:  attempt.timeout_ms,
+    };
     var reuse = WireReuse.Close;
     var ok_ex = false;
     if conn_id > 0 {
@@ -1270,9 +1280,7 @@ fn run_h2_exchange_on_conn(
         );
         guard ok_sess else { return false, false, 0; }
         reuse, ok_ex = h2_upstream_execute_exchange(
-            rp.h2_pool, conn_id, sess, conn.transport, attempt.method, scheme, authority, attempt.uri,
-            in_headers, attempt.client_ip, attempt.body, rp.config, target.host[..],
-            out_upstream, attempt.timeout_ms,
+            rp.h2_pool, conn_id, sess, conn.transport, req_meta, in_headers, rp.config, out_upstream,
         );
         h2_pool_release_stream(rp.h2_pool, conn_id, reuse == WireReuse.Close);
     } else {
@@ -1280,9 +1288,7 @@ fn run_h2_exchange_on_conn(
         guard sess.slot_idx >= 0 else { return false, false, 0; }
         defer h2_upstream_close(sess);
         reuse, ok_ex = h2_upstream_execute_exchange(
-            rp.h2_pool, 0, sess, conn.transport, attempt.method, scheme, authority, attempt.uri,
-            in_headers, attempt.client_ip, attempt.body, rp.config, target.host[..],
-            out_upstream, attempt.timeout_ms,
+            rp.h2_pool, 0, sess, conn.transport, req_meta, in_headers, rp.config, out_upstream,
         );
     }
     let rtt_us = if ok_ex { proxy_internal::calc_probe_rtt_us(start_inst) } else { 0 };
@@ -1482,31 +1488,16 @@ fn try_single_upstream_target(
 fn execute_hop_with_failover(
     rp:           ReverseProxy&,
     pool:         net::StreamPool&,
-    method:       const u8[:],
-    uri:          const u8[:],
+    attempt_ctx:  const ProxyAttemptCtx&,
     in_headers:   const http::HeaderMap&,
-    client_ip:    const u8[:],
-    proto:        const u8[:],
     hash_key:     const u8[:],
-    body:         const u8[:],
     wire_req:     u8[>..]&,
     out_upstream: UpstreamResponse&,
-    timeout_ms:   u32,
-    now_i64:      i64,
 ) -> bool {
     var tried_mask: u32 = 0;
     let max_attempts = core::add_sat_i64(1, max(rp.config.max_retries as i64, 0));
     var has_response = false;
     var fallback_conn = net::PooledConnection { .. };
-    let attempt_ctx = ProxyAttemptCtx {
-        method:     method,
-        uri:        uri,
-        client_ip:  client_ip,
-        proto:      proto,
-        body:       body,
-        timeout_ms: timeout_ms,
-        now_i64:    now_i64,
-    };
 
     for attempt in max_attempts {
         let target_idx, ok_sel = select_untried_upstream_with_key(rp.cluster, hash_key, tried_mask);
@@ -1524,7 +1515,7 @@ fn execute_hop_with_failover(
                 return true;
             }
         }
-        let can_retry = is_idempotent_http_method(method) || rp.config.retry_non_idempotent;
+        let can_retry = is_idempotent_http_method(attempt_ctx.method) || rp.config.retry_non_idempotent;
         let retry_5xx = !valid || (rp.config.retry_on_5xx && attempt_resp.resp.status_code >= 500);
         guard can_retry && retry_5xx && attempt < max_attempts - 1 else {
             return has_response;
@@ -1601,15 +1592,22 @@ fn execute_proxy_exchange_with_key_full(
 
     let total_hops = core::add_sat_i64(max_redir, 1);
     for hop in total_hops {
+        let attempt_ctx = ProxyAttemptCtx {
+            method:     cur_method[..],
+            uri:        cur_uri[..],
+            client_ip:  client_ip,
+            proto:      proto,
+            body:       if hop == 0 { body } else { "" },
+            timeout_ms: timeout_ms,
+            now_i64:    now_i64,
+        };
         let ok_hop_exec = if hop == 0 {
             execute_hop_with_failover(
-                rp, pool, cur_method[..], cur_uri[..], in_headers, client_ip, proto,
-                hash_key, body, wire_req, out_upstream, timeout_ms, now_i64,
+                rp, pool, attempt_ctx, in_headers, hash_key, wire_req, out_upstream,
             )
         } else {
             execute_hop_with_failover(
-                rp, pool, cur_method[..], cur_uri[..], cur_headers, client_ip, proto,
-                hash_key, "", wire_req, out_upstream, timeout_ms, now_i64,
+                rp, pool, attempt_ctx, cur_headers, hash_key, wire_req, out_upstream,
             )
         };
         guard ok_hop_exec else {

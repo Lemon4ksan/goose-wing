@@ -187,9 +187,18 @@ fn test_proxy_grpc_and_client_alerts(t: lit::T&) {
         var resp = proxy::UpstreamResponse { .. };
         var tr = net::Transport.Disconnected;
         var pcfg = proxy::Config { .. };
+        let req_meta = proxy::H2UpstreamReqMeta {
+            method:      "POST",
+            scheme:      "http",
+            authority:   "127.0.0.1",
+            path:        "/up",
+            client_ip:   "127.0.0.1",
+            body:        "short",
+            target_host: "127.0.0.1",
+            timeout_ms:  1000,
+        };
         let reuse, ok_ex = proxy::h2_upstream_execute_exchange(
-            h2p, 0, sess, tr, "POST", "http", "127.0.0.1", "/up", hdrs, "127.0.0.1",
-            "short", pcfg, "127.0.0.1", resp, 1000,
+            h2p, 0, sess, tr, req_meta, hdrs, pcfg, resp,
         );
         sub.assert_false(ok_ex, "CL=10 with 5-byte body rejected");
         sub.assert_eq(reuse, proxy::WireReuse.Close, "aborted before wire emit");
@@ -714,9 +723,16 @@ fn test_round4_server_alerts(t: lit::T&) {
         assert(chunk.bytes.try_append("Sec-WebSocket-Version: 13\r\n\r\n"));
         chunk.len = chunk.bytes.len;
         let hdr_end = core::fast_find_crlfcrlf(chunk.bytes[..]);
+        let h1_step = server_internal::ReactorH1DispatchMeta {
+            epfd:          -1,
+            slot:          slot,
+            conn:          -1,
+            now_ns:        1000,
+            first_hdr_end: hdr_end,
+            ..
+        };
         let handled = server_internal::reactor_try_upgrade_h1_slot(
-            wk, srv, -1, table, leftover_pool, slot, -1, slot_pool, 1000, hdr_end, chunk, cork_wire,
-            total_served, noop,
+            wk, srv, table, leftover_pool, slot_pool, h1_step, chunk, cork_wire, total_served, noop,
         );
         sub.assert_true(handled, "#651 mismatched SNI/Host WS upgrade intercepted");
         sub.assert_true(

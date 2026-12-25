@@ -512,6 +512,13 @@ fn emit_qpack_field_to_map(
     return http3::QpackError.None;
 }
 
+struct QpackFieldLineOpts {
+    src:        const u8[:]    = "",
+    base:       u64            = 0,
+    ric:        u64            = 0,
+    spill_mode: QpackSpillMode = QpackSpillMode.StackOnly,
+}
+
 // Decodes a single QPACK field line directly into `out_headers` and optional `out_arena` (RFC 9204 §4.5.2–4.5.6).
 // Advances `idx` past the decoded field line.
 //
@@ -520,26 +527,23 @@ fn emit_qpack_field_to_map(
 //   returns: QpackError.None, idx = 1, out_pseudo.method = "GET"
 fn decode_qpack_field_line_to_map<B>(
     tbl:              const http3::QpackTable&,
-    src:              const u8[:],
+    opts:             const QpackFieldLineOpts&,
     idx:              i64&,
-    base:             u64,
-    ric:              u64,
     budget:           u64&,
     out_pseudo:       http3::PseudoHeaders&,
     out_headers:      http::HeaderMap&,
     out_arena:        http::OverflowArena&,
-    spill_mode:       QpackSpillMode,
     val_buf:          B&,
     max_dyn_abs_used: u64&,
     used_any_dyn:     bool&,
 ) -> http3::QpackError {
     var name_buf: u8[..256] = [];
     let n, v, never_idx, dyn_abs, dyn_used, next_off, ok = resolve_qpack_field_line(
-        tbl, src, idx, base, ric, name_buf, val_buf, 65536,
+        tbl, opts.src, idx, opts.base, opts.ric, name_buf, val_buf, 65536,
     );
     guard ok else { return http3::QpackError.DecompressionFailed; }
     let err = emit_qpack_field_to_map(
-        out_pseudo, out_headers, out_arena, spill_mode, budget, n, v, never_idx,
+        out_pseudo, out_headers, out_arena, opts.spill_mode, budget, n, v, never_idx,
     );
     guard err == http3::QpackError.None else { return err; }
     if dyn_used {

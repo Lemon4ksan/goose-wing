@@ -764,25 +764,29 @@ fn process_redirect_hop(
 
     var combined_ref_policy: u8[..1024] = [];
     collect_redirect_referrer_policy(resp, arena, combined_ref_policy);
-    var redirect_info = client::compute_redirect_info(
-        resp.status_code,
-        ctx.current_method[..],
-        current_url,
-        eff_loc,
-        combined_ref_policy[..],
-        ctx.current_referrer_policy,
-        ctx.current_referrer[..],
-        ctx.site_for_cookies,
-        ctx.first_party_policy,
-        ctx.url_chain[..],
-        ctx.initiator,
-        client::RedirectOptions {
+    let eval_ctx = client::RedirectEvalCtx {
+        url_chain:                       ctx.url_chain[..],
+        response_referrer_policy_header: combined_ref_policy[..],
+        current_referrer_policy:         ctx.current_referrer_policy,
+        current_referrer:                ctx.current_referrer[..],
+        current_site_for_cookies:        ctx.site_for_cookies,
+        first_party_policy:              ctx.first_party_policy,
+        initiator:                       ctx.initiator,
+        options: client::RedirectOptions {
             has_initiator:      ctx.has_initiator,
             cors_mode:          ctx.cors_mode,
             tainted_origin:     ctx.tainted_origin,
             is_main_frame:      ctx.is_main_frame,
             had_cross_site_hop: ctx.had_cross_site_hop,
         },
+        ..
+    };
+    var redirect_info = client::compute_redirect_info(
+        resp.status_code,
+        ctx.current_method[..],
+        current_url,
+        eff_loc,
+        eval_ctx,
     );
     redirect_info.insecure_scheme_was_upgraded = hsts_upgraded;
 

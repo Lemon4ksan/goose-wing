@@ -302,13 +302,14 @@ fn test_server_time_methods_h2_and_memo() {
     server::set_header_memoization(srv_opt, false);
     assert(!srv_opt.enable_header_memoization && !server::g_h1_parse_cache.enabled);
 
+    var reactor_state = server_internal::ReactorState { .. };
     for i in server::REACTOR_MAX_H2_SESSIONS {
-        let idx = server::alloc_reactor_h2_session(srv_opt.pipeline, "example.com", 1000);
+        let idx = server::alloc_worker_h2_session(reactor_state, srv_opt.pipeline, "example.com", 1000);
         assert(idx == i);
     }
-    assert(server::alloc_reactor_h2_session(srv_opt.pipeline, "example.com", 1000) == -1);
+    assert(server::alloc_worker_h2_session(reactor_state, srv_opt.pipeline, "example.com", 1000) == -1);
     for i in server::REACTOR_MAX_H2_SESSIONS {
-        server::free_reactor_h2_session(i as i16, srv_opt.pipeline);
+        server::free_worker_h2_session(reactor_state, i as i32, srv_opt.pipeline);
     }
 
     print(

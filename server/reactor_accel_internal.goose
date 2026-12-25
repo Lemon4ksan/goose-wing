@@ -521,9 +521,9 @@ inline fn reactor_dispatch_uring_plain_recv_cqe<Stage>(
         }
     }
     if wk.chunk.len > 0 {
+        let step = ReactorSlotStep { epfd: epfd, slot: slot, conn: conn, now_ns: turn.cached_now_ns };
         reactor_process_slot_plaintext(
-            wk, server, epfd, table, leftover_pool, slot, conn, slot_pool,
-            turn.cached_now_ns, wk.chunk, wk.wire_cork, turn.total_served, stage,
+            wk, server, table, leftover_pool, slot_pool, step, wk.chunk, wk.wire_cork, turn.total_served, stage,
         );
     }
 }
@@ -884,9 +884,9 @@ fn reactor_dispatch_uring_poll_cqe<Stage>(
         reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
         return;
     }
+    let step = ReactorSlotStep { epfd: epfd, slot: slot, conn: -1, now_ns: turn.cached_now_ns };
     reactor_handle_ingress(
-        wk, server, epfd, table, leftover_pool, slot, slot_pool,
-        turn.timer_wheel, tls_config, turn.cached_now_ns, wk.chunk, wk.wire_cork, turn.total_served, stage,
+        wk, server, table, leftover_pool, slot_pool, step, turn.timer_wheel, tls_config, turn.total_served, stage,
     );
     if is_active_slot(table, slot) && !wk.accel.slot_close_after_tx[slot] && slot < table.fds.len {
         net::reactor_arm_uring_slot_rx(wk.accel, slot, table.fds[slot]);
@@ -1404,6 +1404,18 @@ fn h3_copy_edge_non_pseudo_headers(
     return true;
 }
 
+struct H3EdgePipelineReq {
+    conn_id:   u64         = 0,
+    stream_id: u64         = 0,
+    tls_sni:   const u8[:] = "",
+    peer_ip:   const u8[:] = "",
+    method:    const u8[:] = "",
+    path:      const u8[:] = "",
+    authority: const u8[:] = "",
+    body:      const u8[:] = "",
+    now_ns:    u64         = 0,
+}
+
 // Defense(h3-sni-coalescing): Rejects requests whose :authority or Host conflicts
 // with tls_sni (or resolves to a configured vhost when tls_sni is empty) with 421
 // Misdirected Request (RFC 9110, RFC 9114), blocking cross-vhost coalescing.
@@ -1411,17 +1423,9 @@ fn h3_dispatch_edge_pipeline(
     server:    server::HttpServer&,
     qep:       quic::QuicServerEndpoint&,
     state:     H3EdgeServerState&,
-    conn_id:   u64,
-    stream_id: u64,
     h3_sess:   http3::H3EdgeSession&,
-    tls_sni:   const u8[:],
-    peer_ip:   const u8[:],
-    method:    const u8[:],
-    path:      const u8[:],
-    authority: const u8[:],
+    req_meta:  const H3EdgePipelineReq&,
     headers:   const http::HeaderMap&,
-    body:      const u8[:],
-    now_ns:    u64,
     resp_wire: u8[>..]&,
     qpack_tx:  u8[>..]&,
     served:    i64&,
@@ -1430,23 +1434,23 @@ fn h3_dispatch_edge_pipeline(
         server.pipeline.trust_proxy_headers = true;
     }
     var req = http::new_request(
-        if method.len > 0 { method } else { "GET" },
-        if path.len > 0 { path } else { "/" },
+        if req_meta.method.len > 0 { req_meta.method } else { "GET" },
+        if req_meta.path.len > 0 { req_meta.path } else { "/" },
     );
-    if authority.len > 0 {
-        let _ = http::append_header(req.headers, "host", authority);
+    if req_meta.authority.len > 0 {
+        let _ = http::append_header(req.headers, "host", req_meta.authority);
         req.presence_mask |= http::HDR_PRESENCE_HOST;
     }
-    if !h3_copy_edge_non_pseudo_headers(headers, authority, req) {
+    if !h3_copy_edge_non_pseudo_headers(headers, req_meta.authority, req) {
         let bad_res = http::Response { status_code: rfc::STATUS_BAD_REQUEST, .. };
         return h3_encode_and_send_edge_response(
-            qep, state, conn_id, stream_id, h3_sess, bad_res, resp_wire, qpack_tx, served,
+            qep, state, req_meta.conn_id, req_meta.stream_id, h3_sess, bad_res, resp_wire, qpack_tx, served,
         );
     }
-    let sni_conflict = if tls_sni.len > 0 {
-        server_internal::h2_stream_conflicts_with_sni(tls_sni, authority, req.headers)
+    let sni_conflict = if req_meta.tls_sni.len > 0 {
+        server_internal::h2_stream_conflicts_with_sni(req_meta.tls_sni, req_meta.authority, req.headers)
     } else if server::sni_registry_count(server.sni_registry) > 0 {
-        let raw_h = if authority.len > 0 { authority } else { http::header(req, "host") };
+        let raw_h = if req_meta.authority.len > 0 { req_meta.authority } else { http::header(req, "host") };
         let norm_h = server_internal::strip_authority_port_and_dot(raw_h);
         let _, has_vhost = server::resolve_sni_credentials(server, norm_h);
         has_vhost
@@ -1456,16 +1460,16 @@ fn h3_dispatch_edge_pipeline(
     if sni_conflict {
         let mis_res = http::Response { status_code: rfc::STATUS_MISDIRECTED_REQUEST, .. };
         return h3_encode_and_send_edge_response(
-            qep, state, conn_id, stream_id, h3_sess, mis_res, resp_wire, qpack_tx, served,
+            qep, state, req_meta.conn_id, req_meta.stream_id, h3_sess, mis_res, resp_wire, qpack_tx, served,
         );
     }
-    if body.len > 0 { req.body.append(body); }
+    if req_meta.body.len > 0 { req.body.append(req_meta.body); }
     var res = http::Response { .. };
     var future = server_internal::new_inline_handler_future(0);
-    server::execute_pipeline(server.pipeline, server.timer, peer_ip, req, now_ns, res, future);
+    server::execute_pipeline(server.pipeline, server.timer, req_meta.peer_ip, req, req_meta.now_ns, res, future);
     server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
     return h3_encode_and_send_edge_response(
-        qep, state, conn_id, stream_id, h3_sess, res, resp_wire, qpack_tx, served,
+        qep, state, req_meta.conn_id, req_meta.stream_id, h3_sess, res, resp_wire, qpack_tx, served,
     );
 }
 
@@ -1515,11 +1519,19 @@ fn h3_dispatch_completed_edge_stream(
     req_body_tmp.clear();
     let body_slice = pooled_buf_slice(state.body_buf[..], st.body_off, st.body_len);
     if body_slice.len > 0 { req_body_tmp.append(body_slice); }
+    let req_meta = H3EdgePipelineReq {
+        conn_id:   conn_id,
+        stream_id: st.stream_id,
+        tls_sni:   conn_ent.tls_sni[..],
+        peer_ip:   conn_ent.peer_ip[..],
+        method:    st.req_method[..],
+        path:      st.req_path[..],
+        authority: st.req_authority[..],
+        body:      req_body_tmp[..],
+        now_ns:    now_ns,
+    };
     let _ = h3_dispatch_edge_pipeline(
-        server, qep, state, conn_id, st.stream_id, conn_ent.h3_sess,
-        conn_ent.tls_sni[..], conn_ent.peer_ip[..],
-        st.req_method[..], st.req_path[..], st.req_authority[..], st.req_headers,
-        req_body_tmp[..], now_ns, state.resp_wire, state.qpack_tx, served,
+        server, qep, state, conn_ent.h3_sess, req_meta, st.req_headers, state.resp_wire, state.qpack_tx, served,
     );
     h3_release_stream_slot(state, s_idx);
 }

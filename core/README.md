@@ -661,6 +661,11 @@ fn nest_finish_op<T>(slots: NestSlot<T>[:], h: NestHandle) -> bool
 fn nest_finish_op_bit<T>(slots: NestSlot<T>[:], h: NestHandle, bit: u8) -> bool
 fn nest_reclaim_with<T, F>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestHandle) -> bool
 fn nest_reclaim<T>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestHandle) -> bool
+fn nest_release_with<T, F>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestHandle) -> bool
+fn nest_release<T>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestHandle) -> bool
+fn nest_arena_trim<T>(items: NestSlot<T>[>..]&, fs: NestFreeState&) -> i64
 fn nest_fifo_push<T>(slots: NestSlot<T>[:], fifo: NestFifo&, h: NestHandle) -> bool
 fn nest_fifo_pop<T>(slots: NestSlot<T>[:], fifo: NestFifo&) -> NestHandle, bool
+fn nest_fifo_unlink_if<T, F>(slots: NestSlot<T>[:], fifo: NestFifo&) -> NestHandle, bool
+fn nest_fifo_unlink<T>(slots: NestSlot<T>[:], fifo: NestFifo&, h: NestHandle) -> bool
 ```

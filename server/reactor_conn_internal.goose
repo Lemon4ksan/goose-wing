@@ -320,9 +320,9 @@ struct CqeRecvMeta {
     res:     i32  = 0,
 }
 
-// Ordinary struct (not `root struct`) so global `g_default_reactor` stays off the
-// worker thread-copy forbid list; fixed free stacks keep alloc/free O(1) while
-// `h2_sessions` grows lazily from 0 bytes up to `max_h2_sessions` (<= 4096).
+// Ordinary struct (not `root struct`) so worker states stay off the thread-copy
+// forbid list; fixed free stacks keep alloc/free O(1) while `h2_sessions` grows
+// lazily from 0 bytes up to `max_h2_sessions` (<= 4096).
 struct ReactorState {
     max_h2_sessions:       i64                                   = server::REACTOR_MAX_H2_SESSIONS,
     h2_in_use:             bool[4096]                            = [false; 4096],

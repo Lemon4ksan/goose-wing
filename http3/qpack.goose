@@ -573,19 +573,22 @@ fn decode_qpack_to_map_impl<B>(
     var max_dyn_abs_used = 0 as u64;
     var used_any_dyn = false;
 
+    let line_opts = h3_internal::QpackFieldLineOpts {
+        src:        src,
+        base:       base,
+        ric:        ric,
+        spill_mode: spill_mode,
+    };
     for _ in src.len {
         if offset >= src.len { break; }
         let f_err = h3_internal::decode_qpack_field_line_to_map(
             tbl,
-            src,
+            line_opts,
             offset,
-            base,
-            ric,
             budget,
             out_pseudo,
             out_headers,
             out_arena,
-            spill_mode,
             val_buf,
             max_dyn_abs_used,
             used_any_dyn,

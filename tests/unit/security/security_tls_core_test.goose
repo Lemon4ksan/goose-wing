@@ -474,10 +474,12 @@ fn test_alert_411_psk_checked_when_disabled(t: lit::T&) {
     build_custom_ch_msg(rfc::TLS_CIPHER_AES_128_GCM_SHA256, "edge.example.test", "", non_final_ext[..], ch_non_final);
 
     var out = tls_internal::ServerClientHelloChoice { .. };
-    let ok_nf = tls_internal::parse_server_client_hello(
-        ch_non_final[..], "", 0, 0, tls_internal::ServerHrrMode.Reject, out,
-        false, tls_internal::ServerPskPolicy.DisableResumption,
-    );
+    let dis_opts = tls_internal::ServerChParseOpts {
+        hrr_mode:   tls_internal::ServerHrrMode.Reject,
+        psk_policy: tls_internal::ServerPskPolicy.DisableResumption,
+        ..
+    };
+    let ok_nf = tls_internal::parse_server_client_hello(ch_non_final[..], dis_opts, out);
     t.assert_false(ok_nf, "non-final PSK rejected when DisableResumption");
     t.assert_true(out.failure_alert == tls::Alert.IllegalParameter, "non-final PSK sets IllegalParameter");
 
@@ -495,11 +497,15 @@ fn test_alert_411_psk_checked_when_disabled(t: lit::T&) {
     for _ in 32 { no_modes_ext.push(0x11); }
     var ch_no_modes: u8[..4096] = [];
     build_custom_ch_msg(rfc::TLS_CIPHER_AES_128_GCM_SHA256, "edge.example.test", "h3", no_modes_ext[..], ch_no_modes);
-    let ok_nm = tls_internal::parse_server_client_hello(
-        ch_no_modes[..], "h3", 0, 0, tls_internal::ServerHrrMode.Reject, out,
-        false, tls_internal::ServerPskPolicy.DisableResumption,
-        tls_internal::ServerAlpnPolicy.RequireMatch, tls::QuicExtensionMode.Quic,
-    );
+    let quic_dis_opts = tls_internal::ServerChParseOpts {
+        server_alpn_csv: "h3",
+        hrr_mode:        tls_internal::ServerHrrMode.Reject,
+        psk_policy:      tls_internal::ServerPskPolicy.DisableResumption,
+        alpn_policy:     tls_internal::ServerAlpnPolicy.RequireMatch,
+        quic_mode:       tls::QuicExtensionMode.Quic,
+        ..
+    };
+    let ok_nm = tls_internal::parse_server_client_hello(ch_no_modes[..], quic_dis_opts, out);
     t.assert_false(ok_nm, "QUIC CH missing psk_key_exchange_modes rejected");
     t.assert_true(out.failure_alert == tls::Alert.IllegalParameter, "missing modes sets IllegalParameter");
 
@@ -520,10 +526,7 @@ fn test_alert_411_psk_checked_when_disabled(t: lit::T&) {
     for _ in 15 { bad_psk_ext.push(0x22); }
     var ch_bad_psk: u8[..4096] = [];
     build_custom_ch_msg(rfc::TLS_CIPHER_AES_128_GCM_SHA256, "edge.example.test", "", bad_psk_ext[..], ch_bad_psk);
-    let ok_bp = tls_internal::parse_server_client_hello(
-        ch_bad_psk[..], "", 0, 0, tls_internal::ServerHrrMode.Reject, out,
-        false, tls_internal::ServerPskPolicy.DisableResumption,
-    );
+    let ok_bp = tls_internal::parse_server_client_hello(ch_bad_psk[..], dis_opts, out);
     t.assert_false(ok_bp, "malformed OfferedPsks rejected when DisableResumption");
     t.assert_true(out.failure_alert == tls::Alert.IllegalParameter, "malformed OfferedPsks sets IllegalParameter");
 
@@ -532,10 +535,7 @@ fn test_alert_411_psk_checked_when_disabled(t: lit::T&) {
     tls_internal::encode_psk_client_extensions(good_ext, fake_tkt[..], 0, 32);
     var ch_good: u8[..4096] = [];
     build_custom_ch_msg(rfc::TLS_CIPHER_AES_128_GCM_SHA256, "edge.example.test", "", good_ext[..], ch_good);
-    let ok_good = tls_internal::parse_server_client_hello(
-        ch_good[..], "", 0, 0, tls_internal::ServerHrrMode.Reject, out,
-        false, tls_internal::ServerPskPolicy.DisableResumption,
-    );
+    let ok_good = tls_internal::parse_server_client_hello(ch_good[..], dis_opts, out);
     t.assert_true(ok_good && !out.psk_resumed, "well-formed PSK ignored cleanly when DisableResumption");
 }
 
