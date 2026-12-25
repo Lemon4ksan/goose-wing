@@ -1,0 +1,11 @@
+name = "wing-proofs"
+defaultTargets = ["WingProofs"]
+
+[[require]]
+name = "hiss"
+git = "https://github.com/Lemon4ksan/hiss"
+rev = "v0.5.0"
+subDir = "lean"
+
+[[lean_lib]]
+name = "WingProofs"
