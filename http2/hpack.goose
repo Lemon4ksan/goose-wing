@@ -9,7 +9,6 @@ namespace wing_http2;
 import std;
 import core;
 import core.io.molt;
-import core.io.nest;
 import .framing;
 import rfc.huffman;
 import .hpack_tables_internal;
@@ -821,7 +820,11 @@ fn decode_hpack_to_map_loop<N, B, C>(
     let src_len = src.len;
 
     while st.offset < src_len {
-        let b = src[st.offset];
+        let off = st.offset;
+        guard off >= 0 && off < src.len else {
+            return rfc::H2_ERR_COMPRESSION_ERROR;
+        }
+        let b = src[off];
         if (b & 0xC0) == 0x40 || (b & 0xE0) == 0x20 {
             return decode_hpack_loop_with_rollback(
                 dt, src, st, out_pseudo, out_headers, out_arena, spill_mode,
@@ -1201,8 +1204,7 @@ fn free_hpack_slot(slot_idx: i32) {
     let ns .= g_hpack_slots[idx];
     guard ns.molt.phase == core::MoltPhase.Live else { return; }
     let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
-    guard core::nest_begin_drain(g_hpack_slots[..], h) else { return; }
-    let _ = core::nest_reclaim(g_hpack_slots[..], g_hpack_free, h);
+    guard core::nest_release(g_hpack_slots[..], g_hpack_free, h) else { return; }
     if g_hpack_free.live_count == 0 {
         let _ = hpack_pool_trim();
     }
@@ -1211,10 +1213,7 @@ fn free_hpack_slot(slot_idx: i32) {
 // Reclaims pooled HPACK arena backing storage when no slots remain live while preserving `next_gen`.
 fn hpack_pool_trim() -> bool {
     guard g_hpack_free.live_count == 0 else { return false; }
-    let keep_gen = g_hpack_free.next_gen;
-    g_hpack_slots.clear();
-    g_hpack_free = core::NestFreeState { next_gen: keep_gen, .. };
-    return true;
+    return core::nest_arena_trim(g_hpack_slots, g_hpack_free) > 0;
 }
 
 fn reset_hpack_slot(slot_idx: i32) {

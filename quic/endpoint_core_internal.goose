@@ -7,7 +7,6 @@ namespace wing_quic_internal;
 
 import std;
 import core;
-import core.io.nest;
 import rfc.h3_quic;
 import .packet;
 import .packet_internal;
@@ -2672,36 +2671,6 @@ fn ep_cid_map_remove(
 fn ep_cid_map_clear(entries: QuicCidMapEntry[>..]&, count: i64&) {
     entries.clear();
     count = 0;
-}
-
-// Local candidate for core/io/nest.goose:
-//   checkfree fn nest_arena_trim<T>(items: NestSlot<T>[>..]&, fs: NestFreeState&) -> i64
-// Defense(nest-trim-aba): Preserves fs.next_gen across clear/resize so stale handles remain invalid
-// even after trailing Free slots are dropped, and rebuilds fs.free_head over 0..new_len.
-fn ep_nest_arena_trim<T>(items: core::NestSlot<T>[>..]&, fs: core::NestFreeState&) -> i64 {
-    let old_len = items.len;
-    guard old_len > 0 else { return 0; }
-    var high = old_len;
-    while high > 0 && items[high - 1].molt.phase == core::MoltPhase.Free {
-        high -= 1;
-    }
-    guard high < old_len else { return 0; }
-    if high == 0 {
-        items.clear();
-        fs.free_head = core::NEST_INVALID_IDX;
-        fs.hw_mark = 0;
-        return old_len;
-    }
-    items.resize(high);
-    fs.hw_mark = high as! i32;
-    fs.free_head = core::NEST_INVALID_IDX;
-    for i in high {
-        if items[i].molt.phase == core::MoltPhase.Free {
-            items[i].next_idx = fs.free_head;
-            fs.free_head = i as! i32;
-        }
-    }
-    return old_len - high;
 }
 
 // Reclaims trailing inactive slabs and rebuilds the intrusive freelist over 0..new_len.

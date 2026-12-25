@@ -8,7 +8,6 @@ namespace wing_quic;
 
 import std;
 import core;
-import core.io.nest;
 import rfc.h3_quic;
 import .packet;
 import .packet_internal;
@@ -634,8 +633,7 @@ fn alloc_ep_event_node() -> core::NestHandle, bool {
 }
 
 fn free_ep_event_node(ev_h: core::NestHandle) {
-    guard core::nest_begin_drain(g_quic_ep_events[..], ev_h) else { return; }
-    let _ = core::nest_reclaim(g_quic_ep_events[..], g_quic_ep_events_fs, ev_h);
+    let _ = core::nest_release(g_quic_ep_events[..], g_quic_ep_events_fs, ev_h);
 }
 
 fn clear_ep_event_queue(eslot: QuicEpEndpointSlot&) {
@@ -676,51 +674,6 @@ fn has_reclaimable_ep_event(cand: const QuicEpEndpointSlot&) -> bool {
     return false;
 }
 
-inline fn ep_nest_fifo_detach(
-    slots: core::NestSlot<QuicEpEventNode>[:],
-    fifo:  core::NestFifo&,
-    prev:  i64,
-    cur:   i64,
-    nxt:   i32,
-) {
-    if prev >= 0 && prev < slots.len {
-        slots[prev].next_idx = if nxt >= 0 { nxt } else { core::NEST_FIFO_TAIL };
-    } else {
-        fifo.head = if nxt >= 0 { nxt } else { core::NEST_INVALID_IDX };
-    }
-    if fifo.tail == (cur as! i32) {
-        fifo.tail = if prev >= 0 { prev as! i32 } else { core::NEST_INVALID_IDX };
-    }
-    if cur >= 0 && cur < slots.len {
-        slots[cur].next_idx = core::NEST_INVALID_IDX;
-    }
-}
-
-// Local candidate for core/io/nest.goose:
-//   checkfree fn nest_fifo_unlink_if<T, F>(slots: NestSlot<T>[:], fifo: NestFifo&) -> NestHandle, bool
-fn ep_nest_fifo_unlink_reclaimable(
-    slots: core::NestSlot<QuicEpEventNode>[:],
-    fifo:  core::NestFifo&,
-) -> core::NestHandle, bool {
-    var prev: i64 = -1;
-    var cur = fifo.head as i64;
-    var steps: i64 = 0;
-    while cur >= 0 && cur < slots.len && steps < QUIC_EP_MAX_GLOBAL_EVENTS {
-        let slot .= slots[cur];
-        let nxt = slot.next_idx;
-        let gen = slot.molt.generation;
-        if gen != 0 && slot.molt.phase == core::MoltPhase.Live
-            && is_ep_event_reclaimable(slot.value.kind) {
-            ep_nest_fifo_detach(slots, fifo, prev, cur, nxt);
-            return core::NestHandle { slot_idx: cur, generation: gen }, true;
-        }
-        prev = cur;
-        cur = nxt;
-        steps += 1;
-    }
-    return core::NestHandle { .. }, false;
-}
-
 // Defense(quic-event-fairness): Reclaims only the oldest droppable event from another active
 // endpoint strictly heavier than `eslot` when the global pool is full, preserving queued
 // ConnectionClosed, NeedCredentials, HandshakeComplete, StreamReadable, and StreamReset intact.
@@ -740,7 +693,9 @@ fn reclaim_ep_event_from_heaviest(eslot: const QuicEpEndpointSlot&) -> core::Nes
         return core::NestHandle { .. }, false;
     }
     let victim .= g_quic_ep_endpoints[victim_idx].value;
-    let ev_h, ok_u = ep_nest_fifo_unlink_reclaimable(g_quic_ep_events[..], victim.ev_fifo);
+    let ev_h, ok_u = core::nest_fifo_unlink_if(g_quic_ep_events[..], victim.ev_fifo) { node =>
+        is_ep_event_reclaimable(node.kind)
+    };
     let ev_idx = ev_h.slot_idx;
     guard ok_u && ev_idx >= 0 && ev_idx < g_quic_ep_events.len else {
         return core::NestHandle { .. }, false;
@@ -1088,10 +1043,7 @@ fn zeroize_and_free_ep_conn_slot(c_idx: i64) {
         core::secure_zeroize_slice(cslot.conn.mp.paths[i].resp_data[..]);
     }
     let c_h = core::NestHandle { slot_idx: c_idx, generation: gen };
-    guard core::nest_begin_drain(g_quic_ep_conns[..], c_h) else { return; }
-    let _ = core::nest_reclaim_with(g_quic_ep_conns[..], g_quic_ep_conns_fs, c_h) { v =>
-        v = QuicEpConnSlot { .. };
-    };
+    let _ = core::nest_release(g_quic_ep_conns[..], g_quic_ep_conns_fs, c_h);
 }
 // ---- Single-Namespace CID Demultiplexing & Connection Slot Init ----------
 
@@ -5135,8 +5087,7 @@ fn quic_endpoint_open(cfg: const QuicEndpointConfig&) -> QuicEndpoint, bool {
     guard eslot.alpn_wire.try_set(cfg.alpn_wire[..])
         && core::csprng_fill(eslot.reset_secret[..])
         && core::csprng_fill(eslot.retry_secret[..]) else {
-        let _ = core::nest_begin_drain(g_quic_ep_endpoints[..], ep_h);
-        let _ = core::nest_reclaim_with(g_quic_ep_endpoints[..], g_quic_ep_endpoints_fs, ep_h) { v =>
+        let _ = core::nest_release_with(g_quic_ep_endpoints[..], g_quic_ep_endpoints_fs, ep_h) { v =>
             zeroize_ep_creds(v.default_creds);
             core::secure_zeroize_32(v.reset_secret);
             core::secure_zeroize_16(v.retry_secret);
@@ -5164,13 +5115,13 @@ fn quic_endpoint_close(ep: QuicEndpoint&) {
     guard ep_idx >= 0 && ep_idx < g_quic_ep_endpoints.len else { return; }
     clear_ep_event_queue(g_quic_ep_endpoints[ep_idx].value);
     ep = QuicEndpoint { .. };
-    guard core::nest_begin_drain(g_quic_ep_endpoints[..], ep_h) else { return; }
-    let _ = core::nest_reclaim_with(g_quic_ep_endpoints[..], g_quic_ep_endpoints_fs, ep_h) { v =>
+    let ok = core::nest_release_with(g_quic_ep_endpoints[..], g_quic_ep_endpoints_fs, ep_h) { v =>
         zeroize_ep_creds(v.default_creds);
         core::secure_zeroize_32(v.reset_secret);
         core::secure_zeroize_16(v.retry_secret);
         v = QuicEpEndpointSlot { .. };
     };
+    guard ok else { return; }
     if g_quic_ep_endpoints_fs.live_count == 0 {
         let _ = quic_endpoint_trim_arenas();
     }
@@ -6293,9 +6244,9 @@ fn quic_endpoint_conn_drop_stats(ep: const QuicEndpoint&, conn_id: u64) -> QuicE
 // Reclaims trailing free slots across global endpoint, connection, event, slab, and stream
 // arenas while preserving ABA generation counters. Returns total reclaimed slots.
 fn quic_endpoint_trim_arenas() -> i64 {
-    var trimmed = quic_internal::ep_nest_arena_trim(g_quic_ep_conns, g_quic_ep_conns_fs);
-    trimmed += quic_internal::ep_nest_arena_trim(g_quic_ep_events, g_quic_ep_events_fs);
-    trimmed += quic_internal::ep_nest_arena_trim(g_quic_ep_endpoints, g_quic_ep_endpoints_fs);
+    var trimmed = core::nest_arena_trim(g_quic_ep_conns, g_quic_ep_conns_fs);
+    trimmed += core::nest_arena_trim(g_quic_ep_events, g_quic_ep_events_fs);
+    trimmed += core::nest_arena_trim(g_quic_ep_endpoints, g_quic_ep_endpoints_fs);
     trimmed += quic_internal::ep_slab_pool_trim(g_quic_ep_slabs, g_quic_ep_free_slab);
     trimmed += quic_internal::ep_stream_arena_trim(g_quic_ep_streams);
     if g_quic_ep_conns_fs.live_count == 0 {

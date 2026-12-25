@@ -8,7 +8,6 @@ namespace wing_h3_internal;
 import std;
 import core;
 import core.io.molt;
-import core.io.nest;
 import rfc.h2;
 import rfc.h3_quic;
 import http.headers;
@@ -42,9 +41,10 @@ fn acquire_large_buf(
     fs:   core::NestFreeState&,
 ) -> i64 {
     let h, ok = core::nest_arena_acquire(pool, fs, 0, H3ConnLargeBuf { .. });
-    guard ok && h.slot_idx >= 0 && h.slot_idx < pool.len else { return -1; }
-    pool[h.slot_idx].value.data.clear();
-    return h.slot_idx;
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < pool.len else { return -1; }
+    pool[idx].value.data.clear();
+    return idx;
 }
 
 fn free_large_buf(
@@ -58,10 +58,10 @@ fn free_large_buf(
     let ns .= pool[idx];
     guard ns.molt.phase == core::MoltPhase.Live else { return; }
     let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
-    guard core::nest_begin_drain(pool[..], h) else { return; }
-    let _ = core::nest_reclaim_with(pool[..], fs, h) { v =>
+    let ok = core::nest_release_with(pool[..], fs, h) { v =>
         v.data.clear();
     };
+    guard ok else { return; }
 }
 
 fn release_stream_large_bufs(st: http3::StreamEntry&) {

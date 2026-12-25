@@ -9,7 +9,6 @@ namespace wing_proxy;
 import std;
 import core;
 import core.io.molt;
-import core.io.nest;
 import rfc.http;
 import rfc.h2;
 import http.headers;
@@ -223,8 +222,7 @@ fn recycle_up_hdr(hdr_idx: i32) {
     let ns .= g_h2_up_headers[idx];
     guard ns.molt.phase == core::MoltPhase.Live else { return; }
     let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
-    guard core::nest_begin_drain(g_h2_up_headers[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h2_up_headers[..], g_h2_up_headers_fs, h) { node =>
+    let _ = core::nest_release_with(g_h2_up_headers[..], g_h2_up_headers_fs, h) { node =>
         core::secure_zeroize_slice(node.hdr.raw_buf[..]);
         node.hdr = http::HeaderMap { .. };
     };
@@ -235,13 +233,14 @@ fn alloc_up_chunk(data: const u8[:]) -> i32 {
     let h, ok = core::nest_arena_acquire(
         g_h2_up_chunks, g_h2_up_chunks_fs, 0, H2UpDataChunk { .. },
     );
-    guard ok && h.slot_idx >= 0 && h.slot_idx < g_h2_up_chunks.len else {
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h2_up_chunks.len else {
         return H2_UP_INVALID_IDX;
     }
-    let ch .= g_h2_up_chunks[h.slot_idx].value;
+    let ch .= g_h2_up_chunks[idx].value;
     ch.len = data.len;
     ch.data[..data.len].copy_from(data);
-    return h.slot_idx as! i32;
+    return idx as! i32;
 }
 
 fn recycle_up_chunk(chunk_idx: i32) {
@@ -250,8 +249,7 @@ fn recycle_up_chunk(chunk_idx: i32) {
     let ns .= g_h2_up_chunks[idx];
     guard ns.molt.phase == core::MoltPhase.Live else { return; }
     let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
-    guard core::nest_begin_drain(g_h2_up_chunks[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h2_up_chunks[..], g_h2_up_chunks_fs, h) { ch =>
+    let _ = core::nest_release_with(g_h2_up_chunks[..], g_h2_up_chunks_fs, h) { ch =>
         let ch_len = ch.len;
         if ch_len > 0 && ch_len <= ch.data.len {
             core::secure_zeroize_slice(ch.data[..ch_len]);
@@ -268,8 +266,7 @@ fn recycle_up_event_node(ev_idx: i32) {
     let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
     let hdr_i = ns.value.hdr_idx;
     let chk_i = ns.value.chunk_idx;
-    guard core::nest_begin_drain(g_h2_up_events[..], h) else { return; }
-    let ok = core::nest_reclaim_with(g_h2_up_events[..], g_h2_up_events_fs, h) { node =>
+    let ok = core::nest_release_with(g_h2_up_events[..], g_h2_up_events_fs, h) { node =>
         node.hdr_idx = H2_UP_INVALID_IDX;
         node.chunk_idx = H2_UP_INVALID_IDX;
         node.kind = H2UpstreamEventKind.None;
@@ -294,28 +291,16 @@ fn push_up_event(slot: H2UpSlot&, ev_idx: i32) {
 fn h2_upstream_trim_pools_locked() -> bool {
     var trimmed = false;
     if g_h2_up_slots_fs.live_count == 0 {
-        let keep_gen = g_h2_up_slots_fs.next_gen;
-        g_h2_up_slots.clear();
-        g_h2_up_slots_fs = core::NestFreeState { next_gen: keep_gen, .. };
-        trimmed = true;
+        if core::nest_arena_trim(g_h2_up_slots, g_h2_up_slots_fs) > 0 { trimmed = true; }
     }
     if g_h2_up_events_fs.live_count == 0 {
-        let keep_gen = g_h2_up_events_fs.next_gen;
-        g_h2_up_events.clear();
-        g_h2_up_events_fs = core::NestFreeState { next_gen: keep_gen, .. };
-        trimmed = true;
+        if core::nest_arena_trim(g_h2_up_events, g_h2_up_events_fs) > 0 { trimmed = true; }
     }
     if g_h2_up_headers_fs.live_count == 0 {
-        let keep_gen = g_h2_up_headers_fs.next_gen;
-        g_h2_up_headers.clear();
-        g_h2_up_headers_fs = core::NestFreeState { next_gen: keep_gen, .. };
-        trimmed = true;
+        if core::nest_arena_trim(g_h2_up_headers, g_h2_up_headers_fs) > 0 { trimmed = true; }
     }
     if g_h2_up_chunks_fs.live_count == 0 {
-        let keep_gen = g_h2_up_chunks_fs.next_gen;
-        g_h2_up_chunks.clear();
-        g_h2_up_chunks_fs = core::NestFreeState { next_gen: keep_gen, .. };
-        trimmed = true;
+        if core::nest_arena_trim(g_h2_up_chunks, g_h2_up_chunks_fs) > 0 { trimmed = true; }
     }
     return trimmed;
 }
@@ -445,13 +430,14 @@ fn h2_upstream_open(cfg: H2UpstreamConfig) -> H2UpstreamSession {
     let h, ok = core::nest_arena_acquire(
         g_h2_up_slots, g_h2_up_slots_fs, 0, H2UpSlot { .. },
     );
-    guard ok && h.slot_idx >= 0 && h.slot_idx < g_h2_up_slots.len else {
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h2_up_slots.len else {
         return H2UpstreamSession { .. };
     }
-    let slot .= g_h2_up_slots[h.slot_idx].value;
+    let slot .= g_h2_up_slots[idx].value;
     reset_up_slot(slot, cfg);
     let _ = emit_up_initial_preface(slot);
-    return H2UpstreamSession { slot_idx: h.slot_idx, generation: h.generation };
+    return H2UpstreamSession { slot_idx: idx, generation: h.generation };
 }
 
 // Idempotently closes an upstream session, wiping sensitive state and recycling pooled nodes.
@@ -468,11 +454,11 @@ fn h2_upstream_close(sess: H2UpstreamSession&) {
         recycle_up_event_node(cur_h.slot_idx as! i32);
         cur_h, has_ev = core::nest_fifo_pop(g_h2_up_events[..], slot.ev_fifo);
     }
-    guard core::nest_begin_drain(g_h2_up_slots[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h2_up_slots[..], g_h2_up_slots_fs, h) { v =>
+    let ok = core::nest_release_with(g_h2_up_slots[..], g_h2_up_slots_fs, h) { v =>
         wipe_up_slot_buffers(v);
         v = H2UpSlot { .. };
     };
+    guard ok else { return; }
     if g_h2_up_slots_fs.live_count == 0 {
         let _ = h2_upstream_trim_pools_locked();
     }
@@ -524,41 +510,20 @@ fn h2_upstream_poll_event(sess: H2UpstreamSession&, out_ev: H2UpstreamEvent&) ->
     return true;
 }
 
-inline fn unlink_up_event_node(fifo: core::NestFifo&, prev: i32, cur: i32, nxt: i32) {
-    if prev < 0 {
-        fifo.head = if nxt >= 0 { nxt } else { core::NEST_INVALID_IDX };
-    } else if prev < g_h2_up_events.len {
-        g_h2_up_events[prev].next_idx = nxt;
-    }
-    if cur == fifo.tail {
-        fifo.tail = if prev >= 0 { prev } else { core::NEST_INVALID_IDX };
-    }
-    g_h2_up_events[cur].next_idx = core::NEST_INVALID_IDX;
-}
-
 inline fn pop_up_event_for_stream(
     slot:      H2UpSlot&,
     stream_id: u32,
     out_ev:    H2UpstreamEvent&,
     data_buf:  u8[16384]&,
 ) -> bool {
-    var prev: i32 = core::NEST_INVALID_IDX;
-    var cur = slot.ev_fifo.head;
-    let ev_n = g_h2_up_events.len;
-    while cur >= 0 && cur < ev_n {
-        guard cur < g_h2_up_events.len else { break; }
-        let nxt = g_h2_up_events[cur].next_idx;
-        guard nxt == core::NEST_FIFO_TAIL || nxt >= 0 else { break; }
-        if g_h2_up_events[cur].value.stream_id == stream_id {
-            unlink_up_event_node(slot.ev_fifo, prev, cur, nxt);
-            fill_up_event_from_node(g_h2_up_events[cur].value, out_ev, data_buf);
-            recycle_up_event_node(cur);
-            return true;
-        }
-        prev = cur;
-        cur = nxt;
-    }
-    return false;
+    let ev_h, has_ev = core::nest_fifo_unlink_if(g_h2_up_events[..], slot.ev_fifo) { node =>
+        node.stream_id == stream_id
+    };
+    let idx = ev_h.slot_idx;
+    guard has_ev && idx >= 0 && idx < g_h2_up_events.len else { return false; }
+    fill_up_event_from_node(g_h2_up_events[idx].value, out_ev, data_buf);
+    recycle_up_event_node(idx as! i32);
+    return true;
 }
 
 // Polls the next buffered event specifically for `stream_id` (copying payload into caller `data_buf`).

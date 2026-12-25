@@ -295,8 +295,7 @@ fn ensure_h3_uni_bufs(slot: H3EdgeSlot&) -> i64 {
 fn release_h3_uni_bufs(slot: H3EdgeSlot&) {
     let h = slot.uni_bufs_h;
     slot.uni_bufs_h = core::NestHandle { .. };
-    guard h.generation != 0 && core::nest_begin_drain(g_h3_edge_uni_bufs[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h3_edge_uni_bufs[..], g_h3_edge_uni_bufs_fs, h) { u =>
+    let _ = core::nest_release_with(g_h3_edge_uni_bufs[..], g_h3_edge_uni_bufs_fs, h) { u =>
         zero_clear(u.ctrl_payload_buf);
         zero_clear(u.qenc_rx_buf);
         zero_clear(u.qdec_rx_buf);
@@ -309,11 +308,12 @@ fn alloc_h3_chunk() -> i64 {
     let h, ok = core::nest_arena_acquire(
         g_h3_edge_chunks, g_h3_edge_chunks_fs, H3_EDGE_MAX_GLOBAL_CHUNKS as i32, H3EdgeChunk { .. },
     );
-    guard ok && h.slot_idx >= 0 && h.slot_idx < g_h3_edge_chunks.len else { return -1; }
-    let ch .= g_h3_edge_chunks[h.slot_idx].value;
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h3_edge_chunks.len else { return -1; }
+    let ch .= g_h3_edge_chunks[idx].value;
     ch.next_chunk = -1;
     ch.buf.clear();
-    return h.slot_idx;
+    return idx;
 }
 
 fn free_h3_chunk(idx: i64) {
@@ -321,8 +321,7 @@ fn free_h3_chunk(idx: i64) {
     let ns .= g_h3_edge_chunks[idx];
     guard ns.molt.phase == core::MoltPhase.Live else { return; }
     let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
-    guard core::nest_begin_drain(g_h3_edge_chunks[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h3_edge_chunks[..], g_h3_edge_chunks_fs, h) { ch =>
+    let _ = core::nest_release_with(g_h3_edge_chunks[..], g_h3_edge_chunks_fs, h) { ch =>
         ch.next_chunk = -1;
         zero_clear(ch.buf);
     };
@@ -343,9 +342,10 @@ fn alloc_h3_hdr_accum() -> i64 {
         g_h3_edge_hdr_accums, g_h3_edge_hdr_accums_fs,
         H3_EDGE_MAX_GLOBAL_HDR_ACCUMS as i32, H3EdgeHdrAccum { .. },
     );
-    guard ok && h.slot_idx >= 0 && h.slot_idx < g_h3_edge_hdr_accums.len else { return -1; }
-    g_h3_edge_hdr_accums[h.slot_idx].value.buf.clear();
-    return h.slot_idx;
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h3_edge_hdr_accums.len else { return -1; }
+    g_h3_edge_hdr_accums[idx].value.buf.clear();
+    return idx;
 }
 
 fn free_h3_hdr_accum(idx: i64) {
@@ -353,8 +353,7 @@ fn free_h3_hdr_accum(idx: i64) {
     let ns .= g_h3_edge_hdr_accums[idx];
     guard ns.molt.phase == core::MoltPhase.Live else { return; }
     let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
-    guard core::nest_begin_drain(g_h3_edge_hdr_accums[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h3_edge_hdr_accums[..], g_h3_edge_hdr_accums_fs, h) { acc =>
+    let _ = core::nest_release_with(g_h3_edge_hdr_accums[..], g_h3_edge_hdr_accums_fs, h) { acc =>
         zero_clear(acc.buf);
     };
 }
@@ -363,11 +362,12 @@ fn alloc_h3_hdr_buf() -> i64 {
     let h, ok = core::nest_arena_acquire(
         g_h3_edge_hdr_bufs, g_h3_edge_hdr_bufs_fs, H3_EDGE_MAX_GLOBAL_HDR_BUFS as i32, H3EdgeHdrBuf { .. },
     );
-    guard ok && h.slot_idx >= 0 && h.slot_idx < g_h3_edge_hdr_bufs.len else { return -1; }
-    let slot .= g_h3_edge_hdr_bufs[h.slot_idx].value;
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h3_edge_hdr_bufs.len else { return -1; }
+    let slot .= g_h3_edge_hdr_bufs[idx].value;
     slot.entries.clear();
     slot.raw.clear();
-    return h.slot_idx;
+    return idx;
 }
 
 fn free_h3_hdr_buf(idx: i64) {
@@ -375,8 +375,7 @@ fn free_h3_hdr_buf(idx: i64) {
     let ns .= g_h3_edge_hdr_bufs[idx];
     guard ns.molt.phase == core::MoltPhase.Live else { return; }
     let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
-    guard core::nest_begin_drain(g_h3_edge_hdr_bufs[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h3_edge_hdr_bufs[..], g_h3_edge_hdr_bufs_fs, h) { hb =>
+    let _ = core::nest_release_with(g_h3_edge_hdr_bufs[..], g_h3_edge_hdr_bufs_fs, h) { hb =>
         hb.entries.clear();
         zero_clear(hb.raw);
     };
@@ -398,8 +397,7 @@ fn free_h3_event_node(idx: i64) {
     let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
     let hdr_i = ns.value.hdr_idx;
     let chk_i = ns.value.chunk_idx;
-    guard core::nest_begin_drain(g_h3_edge_events[..], h) else { return; }
-    guard core::nest_reclaim(g_h3_edge_events[..], g_h3_edge_events_fs, h) else { return; }
+    guard core::nest_release(g_h3_edge_events[..], g_h3_edge_events_fs, h) else { return; }
     if hdr_i >= 0 { free_h3_hdr_buf(hdr_i); }
     if chk_i >= 0 { free_h3_chunk(chk_i); }
 }
@@ -562,8 +560,7 @@ fn free_h3_stream_slot(st_idx: i64) {
     let acc_i = ns.value.hdr_accum_idx;
     let blk_h = ns.value.blocked_head;
     let tr_i = ns.value.deferred_trailers_idx;
-    guard core::nest_begin_drain(g_h3_edge_streams[..], h) else { return; }
-    guard core::nest_reclaim(g_h3_edge_streams[..], g_h3_edge_streams_fs, h) else { return; }
+    guard core::nest_release(g_h3_edge_streams[..], g_h3_edge_streams_fs, h) else { return; }
     release_h3_stream_handles(acc_i, blk_h, tr_i);
 }
 
@@ -741,44 +738,30 @@ fn find_or_create_h3_stream(slot_idx: i64, stream_id: u64) -> i64, bool {
 fn h3_edge_trim_pools() -> bool {
     var trimmed = false;
     if g_h3_edge_slots_fs.live_count == 0 {
-        let keep_gen = g_h3_edge_slots_fs.next_gen;
-        g_h3_edge_slots.clear();
-        g_h3_edge_slots_fs = core::NestFreeState { next_gen: keep_gen, .. };
+        if core::nest_arena_trim(g_h3_edge_slots, g_h3_edge_slots_fs) > 0 { trimmed = true; }
         zero_clear(g_h3_edge_replay_scratch);
         zero_clear(g_h3_edge_cookie_scratch);
         zero_clear(g_h3_resp_qpack_scratch);
         zero_clear(g_h3_resp_fields_scratch);
-        trimmed = true;
     }
     if g_h3_edge_streams_fs.live_count == 0 {
-        let keep_gen = g_h3_edge_streams_fs.next_gen;
-        g_h3_edge_streams.clear();
-        g_h3_edge_streams_fs = core::NestFreeState { next_gen: keep_gen, .. };
-        trimmed = true;
+        if core::nest_arena_trim(g_h3_edge_streams, g_h3_edge_streams_fs) > 0 { trimmed = true; }
     }
     if g_h3_edge_events_fs.live_count == 0 {
-        let keep_gen = g_h3_edge_events_fs.next_gen;
-        g_h3_edge_events.clear();
-        g_h3_edge_events_fs = core::NestFreeState { next_gen: keep_gen, .. };
-        trimmed = true;
+        if core::nest_arena_trim(g_h3_edge_events, g_h3_edge_events_fs) > 0 { trimmed = true; }
     }
     if g_h3_edge_hdr_accums_fs.live_count == 0 {
-        let keep_gen = g_h3_edge_hdr_accums_fs.next_gen;
-        g_h3_edge_hdr_accums.clear();
-        g_h3_edge_hdr_accums_fs = core::NestFreeState { next_gen: keep_gen, .. };
-        trimmed = true;
+        if core::nest_arena_trim(g_h3_edge_hdr_accums, g_h3_edge_hdr_accums_fs) > 0 {
+            trimmed = true;
+        }
     }
     if g_h3_edge_ignored_uni_fs.live_count == 0 {
-        let keep_gen = g_h3_edge_ignored_uni_fs.next_gen;
-        g_h3_edge_ignored_uni.clear();
-        g_h3_edge_ignored_uni_fs = core::NestFreeState { next_gen: keep_gen, .. };
-        trimmed = true;
+        if core::nest_arena_trim(g_h3_edge_ignored_uni, g_h3_edge_ignored_uni_fs) > 0 {
+            trimmed = true;
+        }
     }
     if g_h3_edge_uni_bufs_fs.live_count == 0 {
-        let keep_gen = g_h3_edge_uni_bufs_fs.next_gen;
-        g_h3_edge_uni_bufs.clear();
-        g_h3_edge_uni_bufs_fs = core::NestFreeState { next_gen: keep_gen, .. };
-        trimmed = true;
+        if core::nest_arena_trim(g_h3_edge_uni_bufs, g_h3_edge_uni_bufs_fs) > 0 { trimmed = true; }
     }
     return trimmed;
 }
@@ -861,8 +844,7 @@ fn free_h3_ignored_uni_node(idx: i64) {
     let ns .= g_h3_edge_ignored_uni[idx];
     guard ns.molt.phase == core::MoltPhase.Live else { return; }
     let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
-    guard core::nest_begin_drain(g_h3_edge_ignored_uni[..], h) else { return; }
-    let _ = core::nest_reclaim(g_h3_edge_ignored_uni[..], g_h3_edge_ignored_uni_fs, h);
+    let _ = core::nest_release(g_h3_edge_ignored_uni[..], g_h3_edge_ignored_uni_fs, h);
 }
 
 fn clear_ignored_uni_streams(slot: H3EdgeSlot&) {
@@ -898,11 +880,11 @@ fn h3_edge_close(sess: H3EdgeSession&) {
         ev_h, has_ev = core::nest_fifo_pop(g_h3_edge_events[..], slot.ev_fifo);
     }
     clear_ignored_uni_streams(slot);
-    guard core::nest_begin_drain(g_h3_edge_slots[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h3_edge_slots[..], g_h3_edge_slots_fs, h) { v =>
+    let ok_rel = core::nest_release_with(g_h3_edge_slots[..], g_h3_edge_slots_fs, h) { v =>
         wipe_h3_edge_slot_secrets(v);
         v = H3EdgeSlot { .. };
     };
+    guard ok_rel else { return; }
     if g_h3_edge_slots_fs.live_count == 0 {
         let _ = h3_edge_trim_pools();
     }
@@ -1380,12 +1362,14 @@ fn step_ctrl_payload_bytes(slot_idx: i64, data: const u8[:], pos: i64&) -> bool 
     }
     let ub_idx = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
     guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return false; }
-    guard apply_h3_control_frame(
-        slot_idx, slot.ctrl_frame_type, g_h3_edge_uni_bufs[ub_idx].value.ctrl_payload_buf[..],
-    ) else {
+    let ctrl_ft = slot.ctrl_frame_type;
+    let ctrl_buf .= g_h3_edge_uni_bufs[ub_idx].value.ctrl_payload_buf;
+    guard apply_h3_control_frame(slot_idx, ctrl_ft, ctrl_buf[..]) else {
         return false;
     };
-    g_h3_edge_uni_bufs[ub_idx].value.ctrl_payload_buf.clear();
+    let ub_post = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    guard ub_post >= 0 && ub_post < g_h3_edge_uni_bufs.len else { return true; }
+    g_h3_edge_uni_bufs[ub_post].value.ctrl_payload_buf.clear();
     return true;
 }
 
@@ -2923,10 +2907,10 @@ fn pop_h3_event_for_poll(sess: H3EdgeSession&) -> i64, i64, bool {
     }
     let slot .= g_h3_edge_slots[slot_idx].value;
     let ev_h, has_ev = core::nest_fifo_pop(g_h3_edge_events[..], slot.ev_fifo);
-    guard has_ev && ev_h.slot_idx >= 0 && ev_h.slot_idx < g_h3_edge_events.len else {
+    let ev_idx = ev_h.slot_idx;
+    guard has_ev && ev_idx >= 0 && ev_idx < g_h3_edge_events.len else {
         return -1, -1, false;
     }
-    let ev_idx = ev_h.slot_idx;
     let ev .= g_h3_edge_events[ev_idx].value;
     slot.queued_events = core::sub_sat_i64(slot.queued_events, 1);
     if ev.chunk_idx >= 0 {

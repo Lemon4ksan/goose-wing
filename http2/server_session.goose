@@ -8,7 +8,6 @@ namespace wing_http2;
 import std;
 import core;
 import core.io.molt;
-import core.io.nest;
 import rfc.h2;
 import http.headers;
 import .internal;
@@ -208,17 +207,17 @@ fn ensure_edge_wire_out(slot: H2EdgeSlot&) -> i64 {
     let h, ok = core::nest_arena_acquire(
         g_h2_edge_wire_outs, g_h2_edge_wire_outs_fs, MAX_H2_EDGE_SLOTS as i32, H2EdgeWireOut { .. },
     );
-    guard ok && h.slot_idx >= 0 && h.slot_idx < g_h2_edge_wire_outs.len else { return -1; }
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h2_edge_wire_outs.len else { return -1; }
     slot.wire_out_h = h;
-    g_h2_edge_wire_outs[h.slot_idx].value.buf.clear();
-    return h.slot_idx;
+    g_h2_edge_wire_outs[idx].value.buf.clear();
+    return idx;
 }
 
 fn release_edge_wire_out(slot: H2EdgeSlot&) {
     let h = slot.wire_out_h;
     slot.wire_out_h = core::NestHandle { .. };
-    guard h.generation != 0 && core::nest_begin_drain(g_h2_edge_wire_outs[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h2_edge_wire_outs[..], g_h2_edge_wire_outs_fs, h) { v =>
+    let _ = core::nest_release_with(g_h2_edge_wire_outs[..], g_h2_edge_wire_outs_fs, h) { v =>
         zero_clear_h2(v.buf);
     };
 }
@@ -235,17 +234,17 @@ fn ensure_edge_wire_in(slot: H2EdgeSlot&) -> i64 {
     let h, ok = core::nest_arena_acquire(
         g_h2_edge_wire_ins, g_h2_edge_wire_ins_fs, MAX_H2_EDGE_SLOTS as i32, H2EdgeWireIn { .. },
     );
-    guard ok && h.slot_idx >= 0 && h.slot_idx < g_h2_edge_wire_ins.len else { return -1; }
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h2_edge_wire_ins.len else { return -1; }
     slot.wire_in_h = h;
-    g_h2_edge_wire_ins[h.slot_idx].value.buf.clear();
-    return h.slot_idx;
+    g_h2_edge_wire_ins[idx].value.buf.clear();
+    return idx;
 }
 
 fn release_edge_wire_in(slot: H2EdgeSlot&) {
     let h = slot.wire_in_h;
     slot.wire_in_h = core::NestHandle { .. };
-    guard h.generation != 0 && core::nest_begin_drain(g_h2_edge_wire_ins[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h2_edge_wire_ins[..], g_h2_edge_wire_ins_fs, h) { v =>
+    let _ = core::nest_release_with(g_h2_edge_wire_ins[..], g_h2_edge_wire_ins_fs, h) { v =>
         zero_clear_h2(v.buf);
     };
 }
@@ -262,17 +261,17 @@ fn ensure_edge_hdr_accum(slot: H2EdgeSlot&) -> i64 {
     let h, ok = core::nest_arena_acquire(
         g_h2_edge_hdr_accums, g_h2_edge_hdr_accums_fs, MAX_H2_EDGE_SLOTS as i32, H2EdgeHdrAccum { .. },
     );
-    guard ok && h.slot_idx >= 0 && h.slot_idx < g_h2_edge_hdr_accums.len else { return -1; }
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h2_edge_hdr_accums.len else { return -1; }
     slot.header_accum_h = h;
-    g_h2_edge_hdr_accums[h.slot_idx].value.buf.clear();
-    return h.slot_idx;
+    g_h2_edge_hdr_accums[idx].value.buf.clear();
+    return idx;
 }
 
 fn release_edge_hdr_accum(slot: H2EdgeSlot&) {
     let h = slot.header_accum_h;
     slot.header_accum_h = core::NestHandle { .. };
-    guard h.generation != 0 && core::nest_begin_drain(g_h2_edge_hdr_accums[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h2_edge_hdr_accums[..], g_h2_edge_hdr_accums_fs, h) { v =>
+    let _ = core::nest_release_with(g_h2_edge_hdr_accums[..], g_h2_edge_hdr_accums_fs, h) { v =>
         zero_clear_h2(v.buf);
     };
 }
@@ -281,26 +280,25 @@ fn alloc_edge_hdr_buf() -> core::NestHandle {
     let h, ok = core::nest_arena_acquire(
         g_h2_edge_hdr_bufs, g_h2_edge_hdr_bufs_fs, H2_EDGE_MAX_GLOBAL_HDR_BUFS as i32, H2EdgeHdrBuf { .. },
     );
-    if !ok || h.slot_idx < 0 || h.slot_idx >= g_h2_edge_hdr_bufs.len {
+    let idx = h.slot_idx;
+    if !ok || idx < 0 || idx >= g_h2_edge_hdr_bufs.len {
         return core::NestHandle { slot_idx: -1, generation: 0 };
     }
-    let hb .= g_h2_edge_hdr_bufs[h.slot_idx].value;
+    let hb .= g_h2_edge_hdr_bufs[idx].value;
     hb.entries.clear();
     hb.raw.clear();
     return h;
 }
 
 fn free_edge_hdr_buf(h: core::NestHandle) {
-    guard h.generation != 0 && core::nest_begin_drain(g_h2_edge_hdr_bufs[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h2_edge_hdr_bufs[..], g_h2_edge_hdr_bufs_fs, h) { hb =>
+    let _ = core::nest_release_with(g_h2_edge_hdr_bufs[..], g_h2_edge_hdr_bufs_fs, h) { hb =>
         hb.entries.clear();
         zero_clear_h2(hb.raw);
     };
 }
 
 fn free_edge_data_chunk(h: core::NestHandle, zeroize: bool = false) {
-    guard h.generation != 0 && core::nest_begin_drain(g_h2_edge_data_chunks[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h2_edge_data_chunks[..], g_h2_edge_data_chunks_fs, h) { ch =>
+    let _ = core::nest_release_with(g_h2_edge_data_chunks[..], g_h2_edge_data_chunks_fs, h) { ch =>
         if zeroize {
             zero_clear_h2(ch.buf);
         } else {
@@ -315,10 +313,11 @@ fn alloc_edge_data_chunk(payload: const u8[:]) -> core::NestHandle {
         g_h2_edge_data_chunks, g_h2_edge_data_chunks_fs, H2_EDGE_MAX_GLOBAL_CHUNKS as i32,
         H2EdgeDataChunk { .. },
     );
-    guard ok && h.slot_idx >= 0 && h.slot_idx < g_h2_edge_data_chunks.len else {
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h2_edge_data_chunks.len else {
         return core::NestHandle { .. };
     }
-    let ch .= g_h2_edge_data_chunks[h.slot_idx].value;
+    let ch .= g_h2_edge_data_chunks[idx].value;
     guard ch.buf.try_set(payload) else {
         free_edge_data_chunk(h, false);
         return core::NestHandle { .. };
@@ -327,8 +326,7 @@ fn alloc_edge_data_chunk(payload: const u8[:]) -> core::NestHandle {
 }
 
 fn free_edge_tx_chunk(h: core::NestHandle) {
-    guard h.generation != 0 && core::nest_begin_drain(g_h2_edge_tx_chunks[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h2_edge_tx_chunks[..], g_h2_edge_tx_chunks_fs, h) { ch =>
+    let _ = core::nest_release_with(g_h2_edge_tx_chunks[..], g_h2_edge_tx_chunks_fs, h) { ch =>
         ch.buf.clear();
     };
 }
@@ -339,10 +337,11 @@ fn alloc_edge_tx_chunk(payload: const u8[:]) -> core::NestHandle {
         g_h2_edge_tx_chunks, g_h2_edge_tx_chunks_fs, H2_EDGE_MAX_GLOBAL_CHUNKS as i32,
         H2EdgeDataChunk { .. },
     );
-    guard ok && h.slot_idx >= 0 && h.slot_idx < g_h2_edge_tx_chunks.len else {
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h2_edge_tx_chunks.len else {
         return core::NestHandle { .. };
     }
-    let ch .= g_h2_edge_tx_chunks[h.slot_idx].value;
+    let ch .= g_h2_edge_tx_chunks[idx].value;
     guard ch.buf.try_set(payload) else {
         free_edge_tx_chunk(h);
         return core::NestHandle { .. };
@@ -356,8 +355,9 @@ fn clear_stream_tx_queue(slot: H2EdgeSlot&, s_idx: i32) {
     var off = slot.stream_tx_off[s_idx];
     var cur_h, has_ch = core::nest_fifo_pop(g_h2_edge_tx_chunks[..], slot.stream_tx_fifo[s_idx]);
     while has_ch {
-        if cur_h.slot_idx >= 0 && cur_h.slot_idx < g_h2_edge_tx_chunks.len {
-            let blen = g_h2_edge_tx_chunks[cur_h.slot_idx].value.buf.len;
+        let ch_idx = cur_h.slot_idx;
+        if ch_idx >= 0 && ch_idx < g_h2_edge_tx_chunks.len {
+            let blen = g_h2_edge_tx_chunks[ch_idx].value.buf.len;
             if off >= 0 && off < blen {
                 let rem = blen - off;
                 dropped = if dropped <= core::I64_MAX - rem { dropped + rem } else { core::I64_MAX };
@@ -393,11 +393,11 @@ fn alloc_edge_event_node(allow_fatal: bool = false) -> core::NestHandle {
 }
 
 fn free_edge_event_node(h: core::NestHandle) {
-    guard h.generation != 0 && h.slot_idx >= 0 && h.slot_idx < g_h2_edge_events.len else { return; }
-    let hdr_h = g_h2_edge_events[h.slot_idx].value.header_h;
-    let chk_h = g_h2_edge_events[h.slot_idx].value.chunk_h;
-    guard core::nest_begin_drain(g_h2_edge_events[..], h) else { return; }
-    guard core::nest_reclaim(g_h2_edge_events[..], g_h2_edge_events_fs, h) else { return; }
+    let idx = h.slot_idx;
+    guard h.generation != 0 && idx >= 0 && idx < g_h2_edge_events.len else { return; }
+    let hdr_h = g_h2_edge_events[idx].value.header_h;
+    let chk_h = g_h2_edge_events[idx].value.chunk_h;
+    guard core::nest_release(g_h2_edge_events[..], g_h2_edge_events_fs, h) else { return; }
     if hdr_h.generation != 0 { free_edge_hdr_buf(hdr_h); }
     if chk_h.generation != 0 { free_edge_data_chunk(chk_h, false); }
 }
@@ -458,12 +458,13 @@ fn enqueue_edge_event(
     }
 
     let ev_h = alloc_edge_event_node(is_fatal);
-    guard ev_h.generation != 0 && ev_h.slot_idx >= 0 && ev_h.slot_idx < g_h2_edge_events.len else {
+    let ev_idx = ev_h.slot_idx;
+    guard ev_h.generation != 0 && ev_idx >= 0 && ev_idx < g_h2_edge_events.len else {
         free_edge_hdr_buf(header_h);
         free_edge_data_chunk(chunk_h, false);
         return false;
     }
-    g_h2_edge_events[ev_h.slot_idx].value = H2EdgeEventNode {
+    g_h2_edge_events[ev_idx].value = H2EdgeEventNode {
         kind:       kind,
         stream_id:  stream_id,
         header_h:   header_h,
@@ -530,42 +531,30 @@ fn enqueue_edge_request_data(slot: H2EdgeSlot&, stream_id: u32, payload: const u
 fn h2_edge_trim_pools() -> bool {
     var trimmed = false;
     if g_h2_edge_slots_fs.live_count == 0 {
-        let keep_gen = g_h2_edge_slots_fs.next_gen;
-        g_h2_edge_slots.clear();
-        g_h2_edge_slots_fs = core::NestFreeState { next_gen: keep_gen, .. };
+        if core::nest_arena_trim(g_h2_edge_slots, g_h2_edge_slots_fs) > 0 { trimmed = true; }
         zero_clear_h2(g_h2_edge_hpack_scratch);
         zero_clear_h2(g_h2_edge_tx_scratch);
-        trimmed = true;
     }
     if g_h2_edge_events_fs.live_count == 0 {
-        let keep_gen = g_h2_edge_events_fs.next_gen;
-        g_h2_edge_events.clear();
-        g_h2_edge_events_fs = core::NestFreeState { next_gen: keep_gen, .. };
-        trimmed = true;
+        if core::nest_arena_trim(g_h2_edge_events, g_h2_edge_events_fs) > 0 { trimmed = true; }
     }
     if g_h2_edge_tx_chunks_fs.live_count == 0 {
-        let keep_gen = g_h2_edge_tx_chunks_fs.next_gen;
-        g_h2_edge_tx_chunks.clear();
-        g_h2_edge_tx_chunks_fs = core::NestFreeState { next_gen: keep_gen, .. };
-        trimmed = true;
+        if core::nest_arena_trim(g_h2_edge_tx_chunks, g_h2_edge_tx_chunks_fs) > 0 {
+            trimmed = true;
+        }
     }
     if g_h2_edge_wire_outs_fs.live_count == 0 {
-        let keep_gen = g_h2_edge_wire_outs_fs.next_gen;
-        g_h2_edge_wire_outs.clear();
-        g_h2_edge_wire_outs_fs = core::NestFreeState { next_gen: keep_gen, .. };
-        trimmed = true;
+        if core::nest_arena_trim(g_h2_edge_wire_outs, g_h2_edge_wire_outs_fs) > 0 {
+            trimmed = true;
+        }
     }
     if g_h2_edge_hdr_accums_fs.live_count == 0 {
-        let keep_gen = g_h2_edge_hdr_accums_fs.next_gen;
-        g_h2_edge_hdr_accums.clear();
-        g_h2_edge_hdr_accums_fs = core::NestFreeState { next_gen: keep_gen, .. };
-        trimmed = true;
+        if core::nest_arena_trim(g_h2_edge_hdr_accums, g_h2_edge_hdr_accums_fs) > 0 {
+            trimmed = true;
+        }
     }
     if g_h2_edge_wire_ins_fs.live_count == 0 {
-        let keep_gen = g_h2_edge_wire_ins_fs.next_gen;
-        g_h2_edge_wire_ins.clear();
-        g_h2_edge_wire_ins_fs = core::NestFreeState { next_gen: keep_gen, .. };
-        trimmed = true;
+        if core::nest_arena_trim(g_h2_edge_wire_ins, g_h2_edge_wire_ins_fs) > 0 { trimmed = true; }
     }
     return trimmed;
 }
@@ -1037,11 +1026,14 @@ fn finalize_edge_header_block(slot: H2EdgeSlot&) -> bool {
         core::secure_zeroize_slice(decoded.raw_buf[..]);
     };
     let acc_idx = core::nest_lookup(g_h2_edge_hdr_accums[..], slot.header_accum_h);
-    let src_bytes: const u8[:] = if acc_idx >= 0 && acc_idx < g_h2_edge_hdr_accums.len {
-        g_h2_edge_hdr_accums[acc_idx].value.buf[..]
-    } else {
-        ""
-    };
+    var src_bytes: const u8[:] = "";
+    if acc_idx >= 0 && acc_idx < g_h2_edge_hdr_accums.len {
+        let acc .= g_h2_edge_hdr_accums[acc_idx].value;
+        let alen = acc.buf.len;
+        if alen >= 0 && alen <= acc.buf.cap {
+            src_bytes = acc.buf[..alen];
+        }
+    }
     // RFC 9113 Section 4.3: Field Section Compression and Decompression - Keep HPACK table state synchronized.
     let dec_err = decode_hpack_to_map_spill(
         slot.conn.hpack_dec,
@@ -1422,11 +1414,14 @@ fn finish_refused_hpack_sync(slot: H2EdgeSlot&, stream_id: u32) -> bool {
         core::secure_zeroize_slice(tmp_hdrs.raw_buf[..]);
     };
     let acc_idx = core::nest_lookup(g_h2_edge_hdr_accums[..], slot.header_accum_h);
-    let src_bytes: const u8[:] = if acc_idx >= 0 && acc_idx < g_h2_edge_hdr_accums.len {
-        g_h2_edge_hdr_accums[acc_idx].value.buf[..]
-    } else {
-        ""
-    };
+    var src_bytes: const u8[:] = "";
+    if acc_idx >= 0 && acc_idx < g_h2_edge_hdr_accums.len {
+        let acc .= g_h2_edge_hdr_accums[acc_idx].value;
+        let alen = acc.buf.len;
+        if alen >= 0 && alen <= acc.buf.cap {
+            src_bytes = acc.buf[..alen];
+        }
+    }
     let dec_err = decode_hpack_to_map_spill(
         slot.conn.hpack_dec,
         src_bytes,
@@ -1786,13 +1781,16 @@ fn process_buffered_wire_in_frame(
     let hdr_ready, ok_hdr = pull_into_wire_in(slot, chunk, pos, rfc::H2_FRAME_HEADER_LEN);
     guard ok_hdr else { return false, false; }
     let wi_idx = core::nest_lookup(g_h2_edge_wire_ins[..], slot.wire_in_h);
-    guard hdr_ready && wi_idx >= 0 && wi_idx < g_h2_edge_wire_ins.len &&
-          g_h2_edge_wire_ins[wi_idx].value.buf.len >= rfc::H2_FRAME_HEADER_LEN else {
+    guard hdr_ready && wi_idx >= 0 && wi_idx < g_h2_edge_wire_ins.len else {
+        return false, true;
+    }
+    let wi_buf .= g_h2_edge_wire_ins[wi_idx].value.buf;
+    guard wi_buf.len >= rfc::H2_FRAME_HEADER_LEN else {
         return false, true;
     }
 
     let hdr, hdr_err = parse_frame_header(
-        g_h2_edge_wire_ins[wi_idx].value.buf[..rfc::H2_FRAME_HEADER_LEN], slot.conn.local_max_frame_size,
+        wi_buf[..rfc::H2_FRAME_HEADER_LEN], slot.conn.local_max_frame_size,
     );
     if hdr_err != rfc::H2_ERR_NO_ERROR {
         release_edge_wire_in(slot);
@@ -1806,12 +1804,15 @@ fn process_buffered_wire_in_frame(
     let frame_ready, ok_pay = pull_into_wire_in(slot, chunk, pos, total_len);
     guard ok_pay else { return false, false; }
     let wi_idx2 = core::nest_lookup(g_h2_edge_wire_ins[..], slot.wire_in_h);
-    guard frame_ready && wi_idx2 >= 0 && wi_idx2 < g_h2_edge_wire_ins.len &&
-          total_len >= 0 && total_len <= g_h2_edge_wire_ins[wi_idx2].value.buf.len else {
+    guard frame_ready && wi_idx2 >= 0 && wi_idx2 < g_h2_edge_wire_ins.len else {
+        return false, true;
+    }
+    let wi_buf2 .= g_h2_edge_wire_ins[wi_idx2].value.buf;
+    guard total_len >= 0 && total_len <= wi_buf2.len else {
         return false, true;
     }
 
-    let ok_disp = dispatch_edge_frame(slot, g_h2_edge_wire_ins[wi_idx2].value.buf[..total_len], now_ms);
+    let ok_disp = dispatch_edge_frame(slot, wi_buf2[..total_len], now_ms);
     release_edge_wire_in(slot);
     return ok_disp && (pos < chunk.len), ok_disp;
 }
@@ -2068,11 +2069,12 @@ fn h2_edge_open(
     let h, ok = core::nest_arena_acquire(
         g_h2_edge_slots, g_h2_edge_slots_fs, MAX_H2_EDGE_SLOTS as i32, H2EdgeSlot { .. },
     );
-    guard ok && h.slot_idx >= 0 && h.slot_idx < g_h2_edge_slots.len else {
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h2_edge_slots.len else {
         return H2EdgeSession { .. };
     }
 
-    let slot .= g_h2_edge_slots[h.slot_idx].value;
+    let slot .= g_h2_edge_slots[idx].value;
     slot = H2EdgeSlot {
         conn:      new_h2_connection(now_ms, H2_EDGE_MAX_HEADER_LIST, false),
         hpack_enc: new_dynamic_table(rfc::HPACK_DEFAULT_MAX_DYN_SIZE),
@@ -2113,10 +2115,7 @@ fn h2_edge_close(sess: H2EdgeSession&) {
     release_edge_hdr_accum(slot);
     release_edge_wire_in(slot);
     release_edge_wire_out(slot);
-    guard core::nest_begin_drain(g_h2_edge_slots[..], h) else { return; }
-    let _ = core::nest_reclaim_with(g_h2_edge_slots[..], g_h2_edge_slots_fs, h) { v =>
-        v = H2EdgeSlot { .. };
-    };
+    guard core::nest_release(g_h2_edge_slots[..], g_h2_edge_slots_fs, h) else { return; }
     if g_h2_edge_slots_fs.live_count == 0 {
         let _ = h2_edge_trim_pools();
     }
@@ -2170,15 +2169,16 @@ fn pop_edge_event_head(
     let slot .= g_h2_edge_slots[idx].value;
     release_staged_edge_data_chunk(slot, false);
     let ev_h, has_ev = core::nest_fifo_pop(g_h2_edge_events[..], slot.ev_fifo);
-    guard has_ev && ev_h.slot_idx >= 0 && ev_h.slot_idx < g_h2_edge_events.len else { return false; }
+    let ev_idx = ev_h.slot_idx;
+    guard has_ev && ev_idx >= 0 && ev_idx < g_h2_edge_events.len else { return false; }
 
-    let node = g_h2_edge_events[ev_h.slot_idx].value;
+    let node = g_h2_edge_events[ev_idx].value;
     slot.queued_events = core::sub_sat_i64(slot.queued_events, 1);
     let c_idx = core::nest_lookup(g_h2_edge_data_chunks[..], node.chunk_h);
     if c_idx >= 0 && c_idx < g_h2_edge_data_chunks.len {
         let chunk_len = g_h2_edge_data_chunks[c_idx].value.buf.len;
         slot.ev_data_h = node.chunk_h;
-        g_h2_edge_events[ev_h.slot_idx].value.chunk_h = core::NestHandle { .. };
+        g_h2_edge_events[ev_idx].value.chunk_h = core::NestHandle { .. };
         slot.queued_data_chunks = core::sub_sat_i64(slot.queued_data_chunks, 1);
         slot.pending_data_bytes = core::sub_sat_i64(slot.pending_data_bytes, chunk_len);
         if !slot.conn_failed && slot.pending_data_bytes <= H2_EDGE_MAX_UNPOLLED_REPLENISH_BYTES {
@@ -2202,7 +2202,10 @@ inline fn stage_edge_event_data(
     }
     let ci = core::nest_lookup(g_h2_edge_data_chunks[..], slot.ev_data_h);
     guard ci >= 0 && ci < g_h2_edge_data_chunks.len else { return false; }
-    out_data = g_h2_edge_data_chunks[ci].value.buf[..];
+    let ch_buf .= g_h2_edge_data_chunks[ci].value.buf;
+    let blen = ch_buf.len;
+    guard blen >= 0 && blen <= ch_buf.cap else { return false; }
+    out_data = ch_buf[..blen];
     return true;
 }
 
@@ -2344,10 +2347,11 @@ fn h2_edge_poll_event_view(sess: H2EdgeSession&, out_ev: H2EdgeEventView&) -> bo
         ..
     };
     let hi = core::nest_lookup(g_h2_edge_hdr_bufs[..], node.header_h);
-    if hi >= 0 && hi < g_h2_edge_hdr_bufs.len {
+    let ev_idx = ev_h.slot_idx;
+    if hi >= 0 && hi < g_h2_edge_hdr_bufs.len && ev_idx >= 0 && ev_idx < g_h2_edge_events.len {
         let hb .= g_h2_edge_hdr_bufs[hi].value;
         slot.ev_hdr_h = node.header_h;
-        g_h2_edge_events[ev_h.slot_idx].value.header_h = core::NestHandle { .. };
+        g_h2_edge_events[ev_idx].value.header_h = core::NestHandle { .. };
         out_ev.headers = http::HeaderView { entries: hb.entries[..], raw: hb.raw[..] };
     }
     guard stage_edge_event_data(slot, out_ev.data) else { return false; }

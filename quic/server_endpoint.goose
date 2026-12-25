@@ -8,7 +8,6 @@ namespace wing_quic;
 
 import std;
 import core;
-import core.io.nest;
 import rfc.h3_quic;
 import .packet;
 import .packet_internal;
@@ -308,8 +307,7 @@ fn alloc_srv_event_node() -> core::NestHandle, bool {
 }
 
 fn free_srv_event_node(ev_h: core::NestHandle) {
-    guard core::nest_begin_drain(g_quic_srv_events[..], ev_h) else { return; }
-    let _ = core::nest_reclaim(g_quic_srv_events[..], g_quic_srv_events_fs, ev_h);
+    let _ = core::nest_release(g_quic_srv_events[..], g_quic_srv_events_fs, ev_h);
 }
 
 fn clear_ep_event_queue(eslot: QuicSrvEndpointSlot&) {
@@ -375,10 +373,7 @@ fn zeroize_and_free_conn_slot(c_idx: i64) {
     core::secure_zeroize_slice(cslot.tx_hs_crypto[..]);
     core::secure_zeroize_16(cslot.alt_reset_token);
     let c_h = core::NestHandle { slot_idx: c_idx, generation: gen };
-    guard core::nest_begin_drain(g_quic_srv_conns[..], c_h) else { return; }
-    let _ = core::nest_reclaim_with(g_quic_srv_conns[..], g_quic_srv_conns_fs, c_h) { v =>
-        v = QuicSrvConnSlot { .. };
-    };
+    let _ = core::nest_release(g_quic_srv_conns[..], g_quic_srv_conns_fs, c_h);
 }
 
 // ---- Connection Slot Initialization & CID Demuxing -------------------------
@@ -744,10 +739,7 @@ fn accept_new_initial_conn(
         if c_idx >= 0 && c_idx < g_quic_srv_conns.len
             && g_quic_srv_conns[c_idx].molt.phase == core::MoltPhase.Live
             && !g_quic_srv_conns[c_idx].value.active {
-            let _ = core::nest_begin_drain(g_quic_srv_conns[..], c_h);
-            let _ = core::nest_reclaim_with(g_quic_srv_conns[..], g_quic_srv_conns_fs, c_h) { v =>
-                v = QuicSrvConnSlot { .. };
-            };
+            let _ = core::nest_release(g_quic_srv_conns[..], g_quic_srv_conns_fs, c_h);
         }
         return -1;
     }
@@ -2578,8 +2570,7 @@ fn quic_server_open(
     guard eslot.alpn_wire.try_set(alpn_wire)
         && core::csprng_fill(eslot.reset_secret[..])
         && core::csprng_fill(eslot.retry_secret[..]) else {
-        let _ = core::nest_begin_drain(g_quic_srv_endpoints[..], ep_h);
-        let _ = core::nest_reclaim_with(g_quic_srv_endpoints[..], g_quic_srv_endpoints_fs, ep_h) { v =>
+        let _ = core::nest_release_with(g_quic_srv_endpoints[..], g_quic_srv_endpoints_fs, ep_h) { v =>
             core::secure_zeroize_32(v.reset_secret);
             core::secure_zeroize_16(v.retry_secret);
             v = QuicSrvEndpointSlot { .. };
@@ -2614,12 +2605,12 @@ fn quic_server_close(ep: QuicServerEndpoint&) {
     }
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return; }
     clear_ep_event_queue(g_quic_srv_endpoints[ep_idx].value);
-    guard core::nest_begin_drain(g_quic_srv_endpoints[..], ep_h) else { return; }
-    let _ = core::nest_reclaim_with(g_quic_srv_endpoints[..], g_quic_srv_endpoints_fs, ep_h) { v =>
+    let ok = core::nest_release_with(g_quic_srv_endpoints[..], g_quic_srv_endpoints_fs, ep_h) { v =>
         core::secure_zeroize_32(v.reset_secret);
         core::secure_zeroize_16(v.retry_secret);
         v = QuicSrvEndpointSlot { .. };
     };
+    guard ok else { return; }
     if g_quic_srv_endpoints_fs.live_count == 0 {
         let _ = quic_server_trim_arenas();
     }
@@ -2635,9 +2626,9 @@ fn quic_server_drop_stats(ep: const QuicServerEndpoint&) -> QuicServerDropStats 
 // Reclaims trailing free slots across global server endpoint, connection, event, slab, and stream
 // arenas while preserving ABA generation counters. Returns total reclaimed slots.
 fn quic_server_trim_arenas() -> i64 {
-    var trimmed = quic_internal::ep_nest_arena_trim(g_quic_srv_conns, g_quic_srv_conns_fs);
-    trimmed += quic_internal::ep_nest_arena_trim(g_quic_srv_events, g_quic_srv_events_fs);
-    trimmed += quic_internal::ep_nest_arena_trim(g_quic_srv_endpoints, g_quic_srv_endpoints_fs);
+    var trimmed = core::nest_arena_trim(g_quic_srv_conns, g_quic_srv_conns_fs);
+    trimmed += core::nest_arena_trim(g_quic_srv_events, g_quic_srv_events_fs);
+    trimmed += core::nest_arena_trim(g_quic_srv_endpoints, g_quic_srv_endpoints_fs);
     trimmed += quic_internal::ep_slab_pool_trim(g_quic_srv_slabs, g_quic_srv_free_slab);
     trimmed += quic_internal::ep_stream_arena_trim(g_quic_srv_streams);
     if g_quic_srv_conns_fs.live_count == 0 {
