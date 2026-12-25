@@ -256,8 +256,8 @@ fn allow(limiter: RateLimiter&, now_mono: i64) -> bool
 Check RFC 8470 0-RTT safety (`client/replay_guard.goose`), stream live HTTP/1.1
 and HTTP/2 response bodies incrementally with `AbortSignal` cancellation
 (`client/stream.goose`, `client/response_stream.goose`), call typed JSON
-contracts (`client/contract.goose`, using `http/contract.goose` spec types),
-and serialize HAR 1.2 entries (`client/telemetry.goose`).
+contracts (`client/contract.goose`, using `http/contract.goose` spec types), and
+serialize HAR 1.2 entries (`client/telemetry.goose`).
 
 ```goose
 enum EarlyDataDecision { Allow, RejectMutating, RetryOn1Rtt }

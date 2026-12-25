@@ -460,7 +460,7 @@ the visibility boundary for cross-file calls inside `net/`.
 | :--- | :--- | :--- |
 | `alloc_rio_tx_buf` | `net/accel.goose` | Pops a 4 KB TX buffer slot and slab offset from the RIO free list |
 | `ensure_reactor_accel_slab` | `net/accel.goose` | Grows `accel.slab` lazily to `REACTOR_ACCEL_SLAB_BYTES` |
-| `init_rio_tx_pool` | `net/accel.goose` | Ensures the accelerator slab exists and fills the RIO TX free list |
+| `init_rio_tx_pool` | `net/accel.goose` | Allocates the accelerator slab and fills the RIO TX free list |
 | `init_uring_tx_pool` | `net/accel.goose` | Marks all `io_uring` per-slot TX buffer IDs unused without allocating the slab |
 | `reactor_accel_slot_token` | `net/accel.goose` | Packs slot generation and index into a 64-bit `io_uring` or RIO token |
 | `reactor_arm_uring_accept` | `net/accel.goose` | Queues a multishot `io_uring` accept SQE for `listener_fd` |
@@ -497,8 +497,8 @@ the visibility boundary for cross-file calls inside `net/`.
 | `rio_wait_cq` | `net/driver/rio.goose` | Arms `RIONotify` and waits up to `timeout_ms` for CQ completions |
 | `rio_drain_completions` | `net/driver/rio_hs_internal.goose` | Drains completed RIO operations into `out_results` and reports CQ corruption as `-1` |
 | `rio_hs_is_active` | `net/driver/rio_hs_internal.goose` | Reports whether `fd` owns the active non-quarantined RIO handshake bridge |
-| `rio_hs_recv` | `net/driver/rio_hs_internal.goose` | Performs a blocking receive over Windows RIO during TLS server handshake |
-| `rio_hs_send` | `net/driver/rio_hs_internal.goose` | Performs a blocking send over Windows RIO during TLS server handshake |
+| `rio_hs_recv` | `net/driver/rio_hs_internal.goose` | Does a blocking receive over Windows RIO during TLS server handshake |
+| `rio_hs_send` | `net/driver/rio_hs_internal.goose` | Does a blocking send over Windows RIO during TLS server handshake |
 | `native_smartnic_probe` | `net/driver/smartnic.goose` | Probes SmartNIC hardware offload support in `shim/smartnic.c` |
 | `smartnic_has_device_offload` | `net/driver/smartnic.goose` | Reports whether inline SmartNIC TLS device offload is available |
 | `smartnic_probe_ktls` | `net/driver/smartnic.goose` | Reports whether Linux kTLS socket offload is available |
@@ -579,7 +579,7 @@ the visibility boundary for cross-file calls inside `net/`.
 | `native_shutdown_requested` | `net/internal.goose` | Reports whether a shutdown signal has been latched |
 | `native_tcp_accept` | `net/internal.goose` | Accepts a TCP connection with optional millisecond timeout |
 | `native_tcp_accept_info` | `net/internal.goose` | Accepts a TCP connection and returns peer and local address metadata |
-| `native_tcp_accept_nonblocking` | `net/internal.goose` | Performs a non-blocking `accept` on `listener_fd` |
+| `native_tcp_accept_nonblocking` | `net/internal.goose` | Does a non-blocking `accept` on `listener_fd` |
 | `native_tcp_cleanup` | `net/internal.goose` | Shuts down platform socket subsystem state |
 | `native_tcp_close` | `net/internal.goose` | Closes a native OS socket descriptor |
 | `native_tcp_connect_begin` | `net/internal.goose` | Starts a non-blocking TCP connect and writes initial state to `out_state` |
@@ -665,7 +665,7 @@ the visibility boundary for cross-file calls inside `net/`.
 | `link_shutdown_write` | `net/io_host.goose` | Half-closes the write direction of `link` |
 | `alloc_host_slot` | `net/io_host_internal.goose` | Allocates or reuses an `IoLinkSlot` with a non-zero generation |
 | `clamp_host_timeout` | `net/io_host_internal.goose` | Clamps poll timeout to zero when wakes or virtual work are pending, or to next timer |
-| `ensure_rx_scratch` | `net/io_host_internal.goose` | Ensures the host RX scratch buffer holds at least `NET_HOST_RX_CAP` bytes |
+| `ensure_rx_scratch` | `net/io_host_internal.goose` | Makes sure the host RX scratch buffer holds at least `NET_HOST_RX_CAP` bytes |
 | `finalize_closing_host_slot` | `net/io_host_internal.goose` | Completes quarantine and recycles a closing slot once all inflight flags clear |
 | `host_match_any_link` | `net/io_host_internal.goose` | Validates an `IoLink` against active or closing slots matching its generation |
 | `host_match_any_uring_tag` | `net/io_host_internal.goose` | Unpacks and generation-validates an `io_uring` CQE `user_data` tag |
@@ -852,3 +852,4 @@ the visibility boundary for cross-file calls inside `net/`.
 | `wasm_tcp_send` | `net/wasm_loopback_internal.goose` | Writes bytes into the peer 16 KB WASM loopback ring (`-2` if full) |
 | `wasm_tcp_set_nonblocking` | `net/wasm_loopback_internal.goose` | Sets the non-blocking flag on a WASM loopback socket |
 | `wasm_tcp_shutdown` | `net/wasm_loopback_internal.goose` | Sets `write_shut` on a WASM loopback socket for `how` 1 or 2 |
+| `fd_close` | `net/transport.goose` | Closes a native, virtual pipe, or tunnel file descriptor |

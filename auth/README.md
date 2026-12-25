@@ -424,8 +424,8 @@ Cross-file helpers shared inside `auth/` (mostly `wing_auth_internal` plus
 | `serialize_digest_challenge_opt_kv` | `auth/digest_internal.goose` | Appends optional `domain`, `opaque`, `qop`, `stale`, and `userhash` challenge fields |
 | `serialize_digest_core_kv` | `auth/digest_internal.goose` | Appends required `username`, `realm`, `nonce`, `uri`, `algorithm`, and `response` fields |
 | `serialize_digest_opt_kv` | `auth/digest_internal.goose` | Appends optional `qop`, `nc`, `cnonce`, `opaque`, and `userhash` auth header fields |
-| `skip_digest_scheme` | `auth/digest_internal.goose` | Advances `idx` past an optional leading `Digest ` scheme prefix (RFC 7616 §3.3) |
-| `skip_required_digest_scheme` | `auth/digest_internal.goose` | Advances `idx` past the required `Digest ` scheme prefix (RFC 7616 §3.4) |
+| `skip_digest_scheme` | `auth/digest_internal.goose` | Advances `idx` past an optional leading `"Digest "` scheme prefix (RFC 7616 §3.3) |
+| `skip_required_digest_scheme` | `auth/digest_internal.goose` | Advances `idx` past the required `"Digest "` scheme prefix (RFC 7616 §3.4) |
 | `skip_whitespace_and_commas` | `auth/digest_internal.goose` | Advances `idx` past leading whitespace, commas, and line breaks (RFC 7616 §3.3) |
 | `sync_opt_buf` | `auth/digest_internal.goose` | Copies `src` into `dst` when `src` is non-empty |
 | `verify_dpop_proof_core` | `auth/dpop_internal.goose` | Verifies DPoP header, JWK signature, claims, and thumbprint, writing `out_jkt` and `out_claims` |

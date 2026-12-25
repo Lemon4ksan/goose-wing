@@ -439,8 +439,8 @@ fn resolve_sni_credentials<S>(server: const S&, hostname: const u8[:]) -> SniCre
 
 ### 8. Internal cross-file contracts
 
-Cross-file functions shared across `server/*.goose` (both `wing_server`
-helpers and `wing_server_internal` or `wing_server_prof` routines):
+Cross-file functions shared across `server/*.goose` (both `wing_server` helpers
+and `wing_server_internal` or `wing_server_prof` routines):
 
 | Symbol | File | Namespace | Role |
 | :--- | :--- | :--- | :--- |
@@ -651,7 +651,7 @@ helpers and `wing_server_internal` or `wing_server_prof` routines):
 | `lit_prof_leave` | `server/prof_hooks.goose` | `wing_server_prof` | Weak-linked C hook leaving profiler span |
 | `lit_rdtsc` | `server/prof_hooks.goose` | `wing_server_prof` | Weak-linked C hook reading CPU cycle counter |
 | `alloc_reactor_h2_session` | `server/reactor.goose` | `wing_server` | Allocates lazy worker HTTP/2 session slot |
-| `ensure_worker_h2_session` | `server/reactor.goose` | `wing_server` | Ensures H2 session exists for reactor slot |
+| `ensure_worker_h2_session` | `server/reactor.goose` | `wing_server` | Makes sure H2 session exists for reactor slot |
 | `free_reactor_h2_session` | `server/reactor.goose` | `wing_server` | Frees worker HTTP/2 session slot and state |
 | `handle_h3_quic_datagram_peer` | `server/reactor.goose` | `wing_server` | Handles one HTTP/3 QUIC datagram with peer IP |
 | `release_worker_h2_session` | `server/reactor.goose` | `wing_server` | Detaches and frees H2 session from slot |
@@ -679,9 +679,9 @@ helpers and `wing_server_internal` or `wing_server_prof` routines):
 | `detach_reactor_tls_hs_slot` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Detaches TLS handshake slot from connection |
 | `ensure_reactor_chunk_cap` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Grows ingress chunk buffer to needed capacity |
 | `ensure_reactor_ingress_buf` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Initializes worker reactor ingress buffer |
-| `ensure_wk_tls_bufs` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Ensures worker TLS staging and RX buffers |
-| `ensure_wk_tls_hs_stage_buf` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Ensures worker TLS handshake staging buffer |
-| `ensure_wk_tls_rx_buf` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Ensures worker TLS plaintext receive buffer |
+| `ensure_wk_tls_bufs` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Allocates worker TLS staging and RX buffers |
+| `ensure_wk_tls_hs_stage_buf` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Allocates worker TLS handshake staging buffer |
+| `ensure_wk_tls_rx_buf` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Allocates worker TLS plaintext receive buffer |
 | `free_reactor_conn_slot` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Returns reactor connection slot to free list |
 | `next_non_zero_gen_u16` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Increments `u16` generation skipping zero |
 | `next_non_zero_seq_u32` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Increments `u32` sequence skipping zero |

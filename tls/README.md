@@ -454,7 +454,7 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `native_tls_client_ctx_close` | `tls/backend_native_internal.goose` | FFI `wing_tls_client_ctx_close`: releases a native client context |
 | `native_tls_client_ctx_create` | `tls/backend_native_internal.goose` | FFI `wing_tls_client_ctx_create`: allocates a native client context |
 | `native_tls_client_ctx_open_endpoint` | `tls/backend_native_internal.goose` | FFI `wing_tls_client_ctx_open_endpoint`: opens endpoint from ctx |
-| `native_tls_client_ctx_retain` | `tls/backend_native_internal.goose` | FFI `wing_tls_client_ctx_retain`: retains a native client context |
+| `native_tls_client_ctx_retain` | `tls/backend_native_internal.goose` | FFI `wing_tls_client_ctx_retain`: keeps a native client context |
 | `native_tls_client_ctx_set_client_cert_pem` | `tls/backend_native_internal.goose` | FFI `wing_tls_client_ctx_set_client_cert_pem`: sets mTLS PEM |
 | `native_tls_openssl_supports_mlkem` | `tls/backend_native_internal.goose` | FFI `wing_tls_openssl_supports_mlkem`: probes ML-KEM support |
 | `native_tls_server_ctx_add_sni_cert_file` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_add_sni_cert_file`: loads SNI cert file |
@@ -463,7 +463,7 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `native_tls_server_ctx_close` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_close`: releases a native server context |
 | `native_tls_server_ctx_create` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_create`: allocates a native server context |
 | `native_tls_server_ctx_open_endpoint` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_open_endpoint`: opens endpoint from ctx |
-| `native_tls_server_ctx_retain` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_retain`: retains a native server context |
+| `native_tls_server_ctx_retain` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_retain`: keeps a native server context |
 | `native_tls_server_ctx_set_acme_cert_pem` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_set_acme_cert_pem`: sets ACME cert PEM |
 | `native_tls_server_ctx_set_default_cert_pem` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_set_default_cert_pem`: sets default PEM |
 | `native_tls_server_ctx_set_default_ocsp_response` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_set_default_ocsp_response`: sets OCSP |
@@ -544,7 +544,7 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `compute_ech_confirm_from_transcript` | `tls/ech_internal.goose` | Computes the 8-byte ECH accept confirmation from transcript |
 | `ech_config_allows_cipher` | `tls/ech_internal.goose` | Checks whether an `EchConfig` advertises the given HPKE suite |
 | `ech_fsm_on_server_hello` | `tls/ech_internal.goose` | Advances the ECH client FSM on ServerHello or HRR confirmation |
-| `find_hrr_ech_confirm_offset` | `tls/ech_internal.goose` | Locates the 8-byte ECH confirmation field inside an HRR body |
+| `find_hrr_ech_confirm_offset` | `tls/ech_internal.goose` | Finds the 8-byte ECH confirmation field inside an HRR body |
 | `is_supported_ech_cipher` | `tls/ech_internal.goose` | Reports whether this build supports the given HPKE cipher suite |
 | `parse_ech_config_entry` | `tls/ech_internal.goose` | Parses one ECHConfig entry into `Accepted`, `Skipped`, or `Invalid` |
 | `parse_ech_config_list_syntax` | `tls/ech_internal.goose` | Validates ECHConfigList wire framing and parses entries |
@@ -740,9 +740,9 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `ocsp_staple_release_slot_locked` | `tls/pki_slot_internal.goose` | Decrements OCSP staple refcount and clears (locked) |
 | `ocsp_staple_slot_index_locked` | `tls/pki_slot_internal.goose` | Resolves a live `OcspStapleHandle` index (locked) |
 | `pki_crl_release` | `tls/pki_slot_internal.goose` | Releases one reference on a pooled `CrlHandle` |
-| `pki_crl_retain_index` | `tls/pki_slot_internal.goose` | Retains a live `CrlHandle` and returns its pool index |
+| `pki_crl_retain_index` | `tls/pki_slot_internal.goose` | Keeps a live `CrlHandle` and returns its pool index |
 | `pki_trust_store_release` | `tls/pki_slot_internal.goose` | Releases one reference on a pooled `TrustStoreHandle` |
-| `pki_trust_store_retain_index` | `tls/pki_slot_internal.goose` | Retains a live `TrustStoreHandle` and returns its index |
+| `pki_trust_store_retain_index` | `tls/pki_slot_internal.goose` | Keeps a live `TrustStoreHandle` and returns its index |
 | `sha256_update_trust_store` | `tls/pki_slot_internal.goose` | Feeds trust anchor entries into a SHA-256 hash context |
 | `trust_store_alloc_slot_locked` | `tls/pki_slot_internal.goose` | Allocates a pooled `TrustStoreSlot` (locked) |
 | `trust_store_policy_hash_locked` | `tls/pki_slot_internal.goose` | Returns cached trust-store policy hash (locked) |
@@ -901,3 +901,10 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `validate_cidr_mask` | `tls/x509_san.goose` | Checks a CIDR subnet mask has contiguous leading 1 bits |
 | `validate_san_dns_name` | `tls/x509_san.goose` | Validates RFC 6125 DNS SAN syntax and label rules |
 | `x509_strip_trailing_dot` | `tls/x509_san.goose` | Strips one optional trailing root dot from a DNS name |
+| `endpoint_drain_to_fd` | `tls/backend_transport_internal.goose` | Drains pending TLS endpoint output bytes to `fd` |
+| `endpoint_feed_slot_rx` | `tls/backend_transport_internal.goose` | Feeds received ciphertext bytes into a backend endpoint slot |
+| `tls_drive_blocking_endpoint_handshake` | `tls/backend_transport_internal.goose` | Drives a blocking TLS endpoint handshake loop to completion |
+| `send_encrypted_record` | `tls/session_net_internal.goose` | Encrypts and sends a TLS record on a session socket |
+| `send_encrypted_record_raw` | `tls/session_net_internal.goose` | Encrypts and sends raw TLS record payload bytes on `fd` |
+| `tls_fd_recv_deadline` | `tls/session_net_internal.goose` | Receives bytes from `fd` with a monotonic deadline bound |
+| `tls_write_all` | `tls/session_net_internal.goose` | Writes all bytes in `data` to `fd` across partial sends |

@@ -551,7 +551,7 @@ the visibility boundary for cross-file calls inside `http/`.
 | `parse_named_cache_control` | `http/ext_internal.goose` | Parses a named RFC 9213 targeted cache header as an SF dictionary |
 | `parse_single_altsvc_entry` | `http/ext_internal.goose` | Parses one `proto=authority[; params]` Alt-Svc entry (RFC 7838) |
 | `parse_single_link` | `http/ext_internal.goose` | Parses one RFC 8288 `<URI>; params` entry into `EarlyHintLink` |
-| `read_next_altsvc_entry` | `http/ext_internal.goose` | Reads the next unquoted comma-delimited Alt-Svc entry and trailing remainder |
+| `read_next_altsvc_entry` | `http/ext_internal.goose` | Reads the next unquoted comma-delimited Alt-Svc entry and trailing rest |
 | `update_altsvc_entry` | `http/ext_internal.goose` | Replaces endpoints on an `AltSvcOriginEntry` and clears expired failure state |
 | `add_header` | `http/headers.goose` | Sets Bloom filter bits for a header name in `HeaderBloomFilter` |
 | `classify_well_known_header` | `http/headers.goose` | Maps a header name slice to a `WellKnownHeader` enum variant |
@@ -578,7 +578,7 @@ the visibility boundary for cross-file calls inside `http/`.
 | `is_chunk_overhead_excessive` | `http/headers/chunked.goose` | Detects chunked streams with >=100 KiB and >75% framing overhead |
 | `parse_chunk_ext_quoted_val` | `http/headers/chunked.goose` | Advances `cursor` past a quoted chunk-extension value with escape handling |
 | `chunk_fsm_feed` | `http/headers/chunked_fsm.goose` | Advances the 64-bit FSM chunked decoder over incoming bytes without allocation |
-| `append_folded_header_values` | `http/headers/internal.goose` | Joins duplicate header values with `; ` (for `Cookie`) or `, ` |
+| `append_folded_header_values` | `http/headers/internal.goose` | Joins duplicate header values with `"; "` (for `Cookie`) or `", "` |
 | `bloom_hash` | `http/headers/internal.goose` | Computes keyed SipHash-1-3 over ASCII-lowercased header names |
 | `can_insert_header` | `http/headers/internal.goose` | Checks whether `HeaderMap` has room to insert or replace `(name, value)` |
 | `connection_val_has_token` | `http/headers/internal.goose` | Checks comma-separated `Connection` header membership case-insensitively |
@@ -586,7 +586,7 @@ the visibility boundary for cross-file calls inside `http/`.
 | `find_first_header_index` | `http/headers/internal.goose` | Finds the first `HeaderMap` entry index matching `name` via slots or scan |
 | `needs_header_byte_sanitization` | `http/headers/internal.goose` | Checks whether a slice contains CR, LF, or NUL bytes |
 | `parse_headers_body_validated` | `http/headers/internal.goose` | Parses a pre-validated NUL-free HTTP/1.x header block into `HeaderMap` |
-| `parse_http_status_line` | `http/headers/internal.goose` | Parses an HTTP/1.x (or `ICY ` in compat mode) status line |
+| `parse_http_status_line` | `http/headers/internal.goose` | Parses an HTTP/1.x (or `"ICY "` in compat mode) status line |
 | `parse_overflow_headers_loop` | `http/headers/internal.goose` | Loops over header lines, writing into `HeaderMap` or `OverflowArena` |
 | `rebuild_inline_slots_and_chains` | `http/headers/internal.goose` | Rebuilds `HeaderMap.inline_slots` and duplicate `next_idx` chains |
 | `set_header_sanitized` | `http/headers/internal.goose` | Strips CR, LF, and NUL from name and value before calling `set_or_replace` |
@@ -693,7 +693,7 @@ the visibility boundary for cross-file calls inside `http/`.
 | `decode_token_or_quoted_param` | `http/message_internal.goose` | Decodes an RFC 9110 parameter token or quoted-string into `out` |
 | `dict_entry_matches_response_origin` | `http/message_internal.goose` | Checks TTL and response-origin match for dictionary decompression |
 | `error_stage_to_kind` | `http/message_internal.goose` | Maps a string error stage name to an `ErrorKind` variant |
-| `extract_bearer_token` | `http/message_internal.goose` | Extracts a non-empty CTL-free token after the `Bearer ` prefix |
+| `extract_bearer_token` | `http/message_internal.goose` | Extracts a non-empty CTL-free token after the `"Bearer "` prefix |
 | `extract_request_path` | `http/message_internal.goose` | Extracts the zero-copy path slice from an origin-form or absolute URL |
 | `find_raw_cookie_value` | `http/message_internal.goose` | Finds a named cookie value in a `Cookie` header, stripping optional quotes |
 | `is_unsafe_uri_scheme` | `http/message_internal.goose` | Flags control bytes and `javascript:`, `data:`, or `vbscript:` URIs |
@@ -713,7 +713,7 @@ the visibility boundary for cross-file calls inside `http/`.
 | `apply_forwarded_param` | `http/meta_internal.goose` | Applies one unique `Forwarded` parameter onto `ForwardedElement` |
 | `apply_proxy_status_param` | `http/meta_internal.goose` | Applies one parsed `Proxy-Status` parameter onto `ProxyStatusEntry` |
 | `copy_valid_timing_desc` | `http/meta_internal.goose` | Copies a `Server-Timing` description omitting CR/LF/NUL and rejecting CTLs |
-| `find_tracestate_entry_bounds` | `http/meta_internal.goose` | Locates the first `=` and `,` delimiters of a `tracestate` list member |
+| `find_tracestate_entry_bounds` | `http/meta_internal.goose` | Finds the first `=` and `,` delimiters of a `tracestate` list member |
 | `format_cache_status_flags` | `http/meta_internal.goose` | Appends `; hit`, `; stored`, and flag parameters for `Cache-Status` |
 | `format_cache_status_meta` | `http/meta_internal.goose` | Appends `; fwd=...` and metadata parameters for `Cache-Status` |
 | `has_security_txt_ctl` | `http/meta_internal.goose` | Checks whether a `security.txt` value contains ASCII control characters |
@@ -799,3 +799,6 @@ the visibility boundary for cross-file calls inside `http/`.
 | `extract_signature_value` | `http/signatures.goose` | Extracts the Base64 `SfType.Binary` entry for `label` from a `Signature` header |
 | `matches_signature_component` | `http/signatures.goose` | Checks that an SF item matches an expected RFC 9421 component and params |
 | `traceparent_is_sampled` | `http/trace.goose` | Checks `TRACE_FLAG_SAMPLED` on `Traceparent.trace_flags` |
+| `encode_json_struct_unredacted` | `http/secret.goose` | Encodes struct fields as JSON without redacting secret wrappers |
+| `zeroize_field_val` | `http/secret.goose` | Wipes secret bytes recursively inside a single struct field |
+| `zeroize_struct_secrets` | `http/secret.goose` | Wipes secret fields recursively across a struct value |
