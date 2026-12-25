@@ -19,37 +19,38 @@ const DIGITS_LUT: const u8[200] = [
     '9', '0', '9', '1', '9', '2', '9', '3', '9', '4', '9', '5', '9', '6', '9', '7', '9', '8', '9', '9',
 ];
 
-checkfree inline fn push_digit_pair(digits: u8[24]&, count: i64&, r: i64) -> bool {
-    let c0 = count;
-    let c1 = c0 + 1;
+checkfree inline fn write_digit_pair_back(digits: u8[24]&, pos: i64&, r: i64) -> bool {
+    let p = pos - 2;
+    let p1 = p + 1;
     let l0 = r * 2;
     let l1 = l0 + 1;
-    guard c0 >= 0 && c0 < 23 && c1 > 0 && c1 < 24 && r >= 0 && r < 100 &&
+    guard p >= 0 && p < 23 && p1 > 0 && p1 < 24 && r >= 0 && r < 100 &&
           l0 >= 0 && l0 < 199 && l1 > 0 && l1 < 200 else {
         return false;
     }
-    digits[c0] = DIGITS_LUT[l1];
-    digits[c1] = DIGITS_LUT[l0];
-    count = c0 + 2;
+    digits[p] = DIGITS_LUT[l0];
+    digits[p1] = DIGITS_LUT[l1];
+    pos = p;
     return true;
 }
 
-inline fn u64_dec_digits_rev(val: u64, digits: u8[24]&) -> i64 {
-    var count = 0;
+checkfree inline fn u64_dec_digits_back(val: u64, digits: u8[24]&) -> i64 {
+    var pos: i64 = 24;
     var v = val;
-    while v >= 100 && count <= 20 {
+    while v >= 100 && pos >= 2 {
         let q = v / 100;
         let r = (v - q * 100) as i64;
         v = q;
-        guard push_digit_pair(digits, count, r) else { break; }
+        guard write_digit_pair_back(digits, pos, r) else { break; }
     }
     if v < 10 {
-        guard count >= 0 && count < 24 else { return 0; }
-        digits[count] = '0' + (v as u8);
-        return count + 1;
+        guard pos >= 1 && pos <= 24 else { return 24; }
+        pos -= 1;
+        digits[pos] = '0' + (v as u8);
+        return pos;
     }
-    guard push_digit_pair(digits, count, v as i64) else { return 0; }
-    return count;
+    guard write_digit_pair_back(digits, pos, v as i64) else { return 24; }
+    return pos;
 }
 
 // Formats an unsigned 64-bit integer in decimal notation into appendable buffer out.
@@ -60,18 +61,9 @@ fn format_u64_dec<B>(val: u64, out: B&) {
         return;
     }
     var digits: u8[24] = [0; 24];
-    let count = u64_dec_digits_rev(val, digits);
-    var left = 0;
-    var right = min(count - 1, 23);
-    while left >= 0 && left < right {
-        let tmp = digits[left];
-        digits[left] = digits[right];
-        digits[right] = tmp;
-        left++;
-        right--;
-    }
-    guard count > 0 && count <= 24 else { return; }
-    out.append(digits[..count]);
+    let start = u64_dec_digits_back(val, digits);
+    guard start >= 0 && start < 24 else { return; }
+    out.append(digits[start..24]);
 }
 
 // Formats a signed 64-bit integer in decimal notation into appendable buffer out.
@@ -98,18 +90,16 @@ const HEX_DIGITS_CASE: const u8[16][2] = [
     ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'],
 ];
 
-inline fn u64_hex_digits_rev(val: u64, digits: u8[16]&, uppercase: bool) -> i64 {
+checkfree inline fn u64_hex_digits_back(val: u64, digits: u8[16]&, uppercase: bool) -> i64 {
     let hex_chars = HEX_DIGITS_CASE[if uppercase { 1 } else { 0 }];
-    var count = 0;
+    var pos: i64 = 16;
     var v = val;
-    while v > 0 && count < 16 {
-        let hex_idx = (v & 0x0F) as! i64;
-        guard hex_idx >= 0 && hex_idx < 16 else { break; }
-        digits[count] = hex_chars[hex_idx];
+    while v > 0 && pos > 0 {
+        pos -= 1;
+        digits[pos] = hex_chars[(v & 0x0F) as! i64];
         v = v >> 4;
-        count++;
     }
-    return count;
+    return pos;
 }
 
 // Formats an unsigned 64-bit integer in hexadecimal notation into appendable buffer out.
@@ -120,13 +110,9 @@ fn format_u64_hex<B>(val: u64, out: B&, uppercase: bool = false) {
         return;
     }
     var digits: u8[16] = [0; 16];
-    let count = u64_hex_digits_rev(val, digits, uppercase);
-    guard count >= 0 && count <= 16 else { return; }
-    var j = count - 1;
-    while j >= 0 && j < 16 {
-        out.push(digits[j]);
-        j -= 1;
-    }
+    let start = u64_hex_digits_back(val, digits, uppercase);
+    guard start >= 0 && start < 16 else { return; }
+    out.append(digits[start..16]);
 }
 
 // Formats an unsigned 32-bit integer in hexadecimal notation into appendable buffer out.
@@ -140,44 +126,38 @@ fn format_u8_hex<B>(val: u8, out: B&, uppercase: bool = false) {
     let hi = ((val >> 4) & 0x0F) as! i64;
     let lo = (val & 0x0F) as! i64;
     guard hi >= 0 && hi < 16 && lo >= 0 && lo < 16 else { return; }
-    out.push(hex_chars[hi]);
-    out.push(hex_chars[lo]);
+    let pair: u8[2] = [hex_chars[hi], hex_chars[lo]];
+    out.append(pair[..]);
 }
 
 // Formats an unsigned 64-bit integer with leading zero padding to fixed width.
 fn format_u64_hex_fixed<B>(val: u64, width: i64, out: B&, uppercase: bool = false) {
     guard width > 0 else { return; }
     var digits: u8[16] = [0; 16];
-    let count = u64_hex_digits_rev(val, digits, uppercase);
+    let start = u64_hex_digits_back(val, digits, uppercase);
+    let count = 16 - start;
     let pad_count = max(0, width - count);
     for _ in pad_count {
         out.push('0');
     }
     let take = min(count, width);
-    guard take >= 0 && take <= 16 else { return; }
-    var j = take - 1;
-    while j >= 0 && j < 16 {
-        out.push(digits[j]);
-        j -= 1;
-    }
+    let from = 16 - take;
+    guard from >= 0 && from <= 16 else { return; }
+    out.append(digits[from..16]);
 }
 
 // Fast integer-to-ASCII serialization into a pre-allocated slice without heap allocations.
 // Returns number of bytes written, or 0 if `dst` is too small.
-fn fast_u64toa(val: u64, dst: u8[:]) -> i64 {
+checkfree fn fast_u64toa(val: u64, dst: u8[:]) -> i64 {
     guard dst.len >= 1 else { return 0; }
     if val == 0 {
         dst[0] = '0';
         return 1;
     }
     var digits: u8[24] = [0; 24];
-    let count = u64_dec_digits_rev(val, digits);
-    guard count > 0 && count <= 24 && count <= dst.len else { return 0; }
-    var j = count - 1;
-    for k in count {
-        guard j >= 0 && j < 24 else { break; }
-        dst[k] = digits[j];
-        j -= 1;
-    }
+    let start = u64_dec_digits_back(val, digits);
+    let count = 24 - start;
+    guard start >= 0 && start <= 24 && count > 0 && count <= dst.len else { return 0; }
+    dst[..count].copy_from(digits[start..24]);
     return count;
 }

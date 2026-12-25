@@ -499,9 +499,9 @@ fn parse_stream_header(d: ZStreamDecompressor&) -> CompressError {
 fn calc_stream_step_limit(total_out: u64, max_output_bytes: i64, rem_cap: i64) -> i64, bool {
     var limit: i64 = -1;
     if max_output_bytes >= 0 {
-        let produced = total_out as i64;
-        guard produced <= max_output_bytes else { return 0, false; }
-        limit = max_output_bytes - produced;
+        let max_u64 = max_output_bytes as u64;
+        guard total_out <= max_u64 else { return 0, false; }
+        limit = (max_u64 - total_out) as i64;
     }
     if rem_cap >= 0 {
         limit = if limit >= 0 { min(limit, rem_cap) } else { rem_cap };
@@ -635,7 +635,7 @@ fn zstream_decompress_deflate_step<B>(
         guard out.try_append(temp_out[..]) else {
             return CompressError.OutputBufferOverflow, false;
         }
-        d.total_out += temp_out.len as u64;
+        d.total_out = add_sat_u64(d.total_out, temp_out.len as u64);
         if d.format == ContainerFormat.Zlib {
             d.adler = adler32_update(d.adler, temp_out[..]);
         } else if d.format == ContainerFormat.Gzip {

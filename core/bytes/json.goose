@@ -345,13 +345,24 @@ fn validate_json_string_body(text: const u8[:], at: i64, end: i64) -> bool {
     return true;
 }
 
-// Scans a JSON string token starting at `r.pos`, advancing `r.pos` past the closing quote.
+// Scans a JSON string token starting at `r.pos` (skipping leading RFC 8259 whitespace),
+// advancing `r.pos` past the closing quote.
 //
 // Example:
-//   r at "\"HS256\"" -> returns start = 1, end = 6, escaped = false, ok = true
+//   r at " \"HS256\"" -> returns start = 2, end = 7, escaped = false, ok = true
 fn scan_json_string_token(r: json::Reader&) -> i64, i64, bool, bool {
-    let qpos = r.pos;
-    guard qpos >= 0 && qpos < r.text.len && r.text[qpos] == '"' else {
+    var qpos = r.pos;
+    let tlen = r.text.len;
+    while qpos >= 0 && qpos < tlen {
+        let c = r.text[qpos];
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            qpos += 1;
+        } else {
+            break;
+        }
+    }
+    r.pos = qpos;
+    guard qpos >= 0 && qpos < tlen && r.text[qpos] == '"' else {
         json::fail(r, "expected a string");
         return 0, 0, false, false;
     }
