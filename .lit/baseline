@@ -12094,7 +12094,7 @@ http/cache/store_internal.goose 658 rfcwing_rfc::resolve_target_cache_name 4.00 
 http/cache/store_internal.goose 666 rfcwing_rfc::invalidate_scalable_matching_url 204.00 0 0.00
 http/cache/store_internal.goose 686 rfcwing_rfc::invalidate_scalable_group 126.00 0 0.00
 http/cache/store_internal.goose 709 rfcwing_rfc::invalidate_scalable_on_unsafe 289.00 0 0.00
-http/cache/store_internal.goose 745 rfcwing_rfc::freshen_304_entry_common 1681.00 0 0.00
+http/cache/store_internal.goose 745 rfcwing_rfc::freshen_304_entry_common 1764.00 0 0.00
 http/cache/store_internal.goose 849 rfcwing_rfc::freshen_scalable_304_entry 81.00 0 0.00
 http/cache/store_internal.goose 891 rfcwing_rfc::store_scalable_response_with_ts 121.00 0 0.00
 http/cache/validators.goose 43 http_internalwing_http_internal::parse_etag 171.00 0 0.00

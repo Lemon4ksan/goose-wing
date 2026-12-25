@@ -787,8 +787,11 @@ fn freshen_304_entry_common(
         out_detach = false;
     };
     let target_name = resolve_target_cache_name(options);
+    let is_custom_target = target_name.len > 0 && !target_name.eq_ascii_fold("cdn") &&
+        !target_name.eq_ascii_fold("cdn-cache-control") &&
+        !target_name.eq_ascii_fold("cache-control");
     var target_hdr: u8[..64] = [];
-    if target_name.len > 0 && !target_name.ends_with_fold("-cache-control") && target_name.len <= 48 {
+    if is_custom_target && !target_name.ends_with_fold("-cache-control") && target_name.len <= 48 {
         if !(target_hdr.try_append(target_name) && target_hdr.try_append("-cache-control")) {
             target_hdr.clear();
         }
@@ -801,7 +804,7 @@ fn freshen_304_entry_common(
         resp_304_headers, target_name, cc_parse_opts,
     );
     let resp_has_cc = http::has_header(resp_304_headers, "cache-control");
-    let resp_has_bare = target_name.len > 0 && http::has_header(resp_304_headers, target_name);
+    let resp_has_bare = is_custom_target && http::has_header(resp_304_headers, target_name);
     let resp_has_suffixed = target_hdr.len > 0 && http::has_header(resp_304_headers, target_hdr[..]);
     let resp_has_cdn = http::has_header(resp_304_headers, "cdn-cache-control");
     // Defense(cache-304-target-suffix): Matches and strips stale bare/suffixed target headers.
@@ -810,7 +813,7 @@ fn freshen_304_entry_common(
     if resp_has_cc && !resp_has_targeted {
         let _ = http::remove_header(entry.headers, "cdn-cache-control");
     }
-    if target_name.len > 0 && !resp_has_bare && (resp_has_cc || resp_has_suffixed) {
+    if is_custom_target && !resp_has_bare && (resp_has_cc || resp_has_suffixed) {
         let _ = http::remove_header(entry.headers, target_name);
     }
     if target_hdr.len > 0 && !resp_has_suffixed && (resp_has_cc || resp_has_bare) {

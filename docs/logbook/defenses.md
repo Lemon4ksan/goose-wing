@@ -353,7 +353,7 @@ not edit manually.
 
 ## cache-304-target-suffix
 
-- [http/cache/store_internal.goose:807](../../http/cache/store_internal.goose#L807):
+- [http/cache/store_internal.goose:810](../../http/cache/store_internal.goose#L810):
   Matches and strips stale bare/suffixed target headers.
 
 ## cache-dup-cc-directive

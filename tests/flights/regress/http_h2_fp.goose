@@ -788,6 +788,30 @@ fn test_http_scan_residuals(t: lit::T&) {
         );
         sub.assert_true(ok_b && !http::has_header(entry_b.headers, "fastly"), "stale bare target header removed");
         sub.assert_true(http::has_header(entry_b.headers, "Fastly-Cache-Control"), "new suffixed target header kept");
+
+        let shared_opts = http::CacheOptions { shared: true, .. };
+        var entry_c = http::CachedEntry {
+            url_hash:    http_internal::hash_fnv1a("http://example.com/item"),
+            status_code: 200,
+            is_valid:    true,
+            ..
+        };
+        let _ = entry_c.url.try_set("http://example.com/item");
+        let _ = entry_c.method.try_set("GET");
+        let _ = http::append_header(entry_c.headers, "Cache-Control", "max-age=600");
+        let _ = http::append_header(entry_c.headers, "CDN-Cache-Control", "max-age=10");
+        var resp304_c = http::Response { status_code: 304, .. };
+        let _ = http::append_header(resp304_c.headers, "CDN", "edge");
+        let ok_c = http_internal::freshen_304_entry_common(
+            entry_c, shared_opts, resp304_c, ts, empty_hdrs, "http://example.com/item", "GET",
+            should_detach, out_resp,
+        );
+        sub.assert_true(ok_c && !should_detach, "bare CDN 304 freshen succeeded");
+        sub.assert_true(
+            http::has_header(entry_c.headers, "CDN-Cache-Control"),
+            "bare CDN header does not strip CDN-Cache-Control",
+        );
+        sub.assert_eq(entry_c.cc.max_age, 10, "CDN-Cache-Control max-age=10 retained");
     };
 
     t.run("#780 ensure_json_document_valid validates r.pos > 0 and preserves nested callers") { sub =>

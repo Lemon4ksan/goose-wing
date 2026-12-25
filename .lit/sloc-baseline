@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 470 241852 168371 2034673 22985 -1 0
+TOTAL 470 241855 168372 2034694 22985 -1 0
 DIR . 10 524 529 2780 78 0
 DIR auth 24 8306 6553 68622 1118 0
 DIR cli 6 2974 2319 23879 124 0
@@ -10,7 +10,7 @@ DIR dns 6 1688 1285 13070 320 0
 DIR fingerprint 8 2435 1558 18050 353 0
 DIR grpc 11 8668 6246 68082 713 0
 DIR h1 7 3728 2786 31606 490 0
-DIR http 57 23195 18145 187339 3330 0
+DIR http 57 23198 18146 187360 3330 0
 DIR http2 9 6182 4280 47509 574 0
 DIR http3 10 8655 5962 66475 637 0
 DIR net 42 20521 14954 167001 2004 0
@@ -474,7 +474,7 @@ FILE http/cache/cache_groups.goose 106 110 876 46 104 -1 0
 FILE http/cache/engine.goose 618 348 4321 59 56 -1 0
 FILE http/cache/freshness.goose 178 106 1272 46 60 -1 0
 FILE http/cache/internal.goose 824 702 6884 82 85 -1 0
-FILE http/cache/store_internal.goose 875 586 6741 33 67 -1 0
+FILE http/cache/store_internal.goose 878 587 6762 33 67 -1 0
 FILE http/cache/validators.goose 179 150 1365 49 84 -1 0
 FILE http/headers/chunked.goose 333 272 2490 78 82 -1 0
 FILE http/headers/chunked_fsm.goose 486 347 3143 65 71 -1 0
