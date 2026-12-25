@@ -787,8 +787,10 @@ fn close_session_h3_endpoints(session: client::Session&) {
     guard session.h3_session_tag > 0 else { return; }
     var i = g_h3_ep_pool.len;
     while i > 0 {
+        if i > g_h3_ep_pool.len { i = g_h3_ep_pool.len; }
+        guard i > 0 else { break; }
         i -= 1;
-        guard i >= 0 && i < g_h3_ep_pool.len else { break; }
+        guard i < g_h3_ep_pool.len else { break; }
         let ns .= g_h3_ep_pool[i];
         if ns.molt.phase == core::MoltPhase.Live && ns.value.session_tag == session.h3_session_tag {
             h3_ep_close_slot(i);

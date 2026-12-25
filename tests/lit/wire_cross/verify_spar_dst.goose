@@ -1549,6 +1549,8 @@ fn test_s14_h1_connect_tunnel() -> bool {
     var p = spar::ProxyBridge { .. };
     spar::proxy_reset(p);
     var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var out: u8[4096] = [0; 4096];
+    guard h2_pair_handshake(cli, p.h2, out[..]) else { return false; }
     var req_q = spar::Quill { .. };
     var req_sc: u8[..16384] = [];
     guard spar::tunnel_push_hdr(req_q, req_sc, ":method", "CONNECT", true) &&
@@ -1557,7 +1559,6 @@ fn test_s14_h1_connect_tunnel() -> bool {
     }
     var req_wire: u8[2048] = [0; 2048];
     var tx:       u8[4096] = [0; 4096];
-    var out:      u8[4096] = [0; 4096];
     var c:        i64      = 0;
     let n_req, ok_req = copy_send_eff(
         spar::h2_step(
@@ -1580,15 +1581,56 @@ fn test_s14_h1_connect_tunnel() -> bool {
     let resp = "HTTP/1.1 200 Connection Established\r\nContent-Length: 5\r\n\r\ntunnel-ok";
     let r_hdr = spar::proxy_step_upstream(p, resp, false, c, out[..], DST_BASE_NS);
     guard r_hdr.status == spar::ProxyStepStatus.Progressed && c > 0 && c < resp.len &&
+          r_hdr.tx_len > 0 && r_hdr.tx_len <= out.len &&
           p.active_h2_stream == 1 && !p.resp_end_seen && !p.h1.keep_alive &&
           p.h1.phase == spar::H1Phase.FixedBody && p.h1.body_rem == -1 else { return false; }
     let b_off = c;
+    var cli_c: i64 = 0;
+    let e_hdr = spar::h2_step(
+        cli, spar::Input.Bytes { data: out[..r_hdr.tx_len], eof: false },
+        cli_c, tx[..], DST_BASE_NS,
+    );
+    let ok_hdr = match e_hdr {
+        Deliver d => match d.ev {
+            Headers h => h.stream_id == 1 && !h.end_stream &&
+                header_matches(h.head, ":status", "200") &&
+                spar::quill_find_id(h.head, spar::KnownId.ContentLength) < 0 &&
+                spar::quill_find_id(h.head, spar::KnownId.TransferEncoding) < 0,
+            _ => false,
+        },
+        _ => false,
+    };
+    guard cli_c == r_hdr.tx_len && ok_hdr else { return false; }
     let r_data = spar::proxy_step_upstream(p, resp[b_off..], false, c, out[..], DST_BASE_NS);
     guard r_data.status == spar::ProxyStepStatus.Progressed && c == 9 &&
           r_data.tx_len == 18 && p.active_h2_stream == 1 && !p.resp_end_seen else { return false; }
+    let e_data = spar::h2_step(
+        cli, spar::Input.Bytes { data: out[..18], eof: false }, cli_c, tx[..], DST_BASE_NS,
+    );
+    let ok_data = match e_data {
+        Deliver d => match d.ev {
+            Data dt => dt.stream_id == 1 && !dt.end_stream && dt.chunk == "tunnel-ok",
+            _ => false,
+        },
+        _ => false,
+    };
+    guard cli_c == 18 && ok_data else { return false; }
     let r_eof = spar::proxy_step_upstream(p, "", true, c, out[..], DST_BASE_NS);
-    return r_eof.status == spar::ProxyStepStatus.Progressed && p.resp_end_seen &&
-        p.h1.phase == spar::H1Phase.Done;
+    guard r_eof.status == spar::ProxyStepStatus.Progressed && r_eof.tx_len > 0 &&
+          r_eof.tx_len <= out.len && p.resp_end_seen &&
+          p.h1.phase == spar::H1Phase.Done else { return false; }
+    let e_eof = spar::h2_step(
+        cli, spar::Input.Bytes { data: out[..r_eof.tx_len], eof: false },
+        cli_c, tx[..], DST_BASE_NS,
+    );
+    let ok_eof = match e_eof {
+        Deliver d => match d.ev {
+            Data dt => dt.stream_id == 1 && dt.end_stream && dt.chunk.len == 0,
+            _ => false,
+        },
+        _ => false,
+    };
+    return cli_c == r_eof.tx_len && ok_eof;
 }
 
 fn main() {

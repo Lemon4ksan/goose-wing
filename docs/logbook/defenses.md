@@ -11,7 +11,7 @@ not edit manually.
 
 ## Active Stream Wedge
 
-- [spar/proxy.goose:488](../../spar/proxy.goose#L488):
+- [spar/proxy.goose:530](../../spar/proxy.goose#L530):
   h2_step emits Effect.Send(RST_STREAM) directly on framing violations instead
   of Deliver(StreamReset); release the proxy slot and reset H1.
 
@@ -124,7 +124,7 @@ not edit manually.
 
 ## FlowControl/Truncation
 
-- [spar/proxy.goose:521](../../spar/proxy.goose#L521):
+- [spar/proxy.goose:563](../../spar/proxy.goose#L563):
   cap H1 body emission inside h1_step across phase transitions (ChunkSize ->
   ChunkData) without slicing data or falsifying eof.
 
@@ -167,7 +167,7 @@ not edit manually.
 
 ## RouteCacheDoubleFree
 
-- [server/cache.goose:227](../../server/cache.goose#L227):
+- [server/cache.goose:228](../../server/cache.goose#L228):
   Clear generation before recycling so copied HttpRouteCache handles fail
   ownership validation instead of double-freeing.
 
@@ -1455,14 +1455,14 @@ not edit manually.
 
 ## h3-pool-isolation
 
-- [client/session/h3_quic_internal.goose:881](../../client/session/h3_quic_internal.goose#L881):
+- [client/session/h3_quic_internal.goose:883](../../client/session/h3_quic_internal.goose#L883):
   Mirror build_live_hop_pool_key (NIK, tenant_id_hash, socket_auth_binding) so
   cross-site, cross-tenant, and differently-authed H3 requests never coalesce
   onto one QUIC connection.
 
 ## h3-pool-isolation-race
 
-- [client/session/h3_quic_internal.goose:799](../../client/session/h3_quic_internal.goose#L799) (`has_pooled_h3_endpoint`):
+- [client/session/h3_quic_internal.goose:801](../../client/session/h3_quic_internal.goose#L801) (`has_pooled_h3_endpoint`):
   Matches isolation_hash on pooled H3 endpoint checks when non-zero.
 
 ## h3-push-qpack-sid

@@ -220,6 +220,7 @@ fn cache_invalidate(c: HttpRouteCache&) {
     if c.owner_tag != 0 && c.owner_tag == server_internal::current_pool_thread_tag() {
         let slot_n = min(c.entry_slots.len, c.slot_gens.len);
         for i in slot_n {
+            guard i < c.entry_slots.len && i < c.slot_gens.len else { break; }
             let h = core::NestHandle {
                 slot_idx:   c.entry_slots[i],
                 generation: c.slot_gens[i],

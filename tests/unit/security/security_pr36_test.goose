@@ -504,7 +504,6 @@ fn test_round3_tls_quic_alerts(t: lit::T&) {
         sub.assert_bytes_eq(got_cli_tp[..], cli_tp[..], "#628 copied peer TP remains valid after slot close");
 
         var q_cli_slot = tls::QuicTlsClientSlot {
-            active:             true,
             early_data_offered: true,
             psk_resumed:        false,
             ..

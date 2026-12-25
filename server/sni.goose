@@ -488,13 +488,21 @@ fn sni_registry_has_mtls_override(reg: const SniRegistry&) -> bool {
 // and resets `reg` to an unallocated empty state. Ignores stale handles whose generation no longer matches.
 fn clear_sni_registry(reg: SniRegistry&) {
     let h = core::NestHandle { slot_idx: reg.arena_slot, generation: reg.generation };
-    let _ = core::nest_release_with(g_sni_regs[..], g_sni_regs_fs, h) { meta =>
-        sni_clear_meta_slots(meta);
-        meta.count = 0;
-    };
+    let slot_i = core::nest_lookup(g_sni_regs[..], h);
     reg.count = 0;
     reg.arena_slot = -1;
     reg.generation = 0;
+    guard slot_i >= 0 && slot_i < g_sni_regs.len else { return; }
+    let meta = g_sni_regs[slot_i].value;
+    guard core::nest_release(g_sni_regs[..], g_sni_regs_fs, h) else { return; }
+    if slot_i < g_sni_regs.len {
+        g_sni_regs[slot_i].value = SniRegistryMeta {
+            slots_off: meta.slots_off,
+            slots_cap: meta.slots_cap,
+            count:     0,
+        };
+    }
+    sni_clear_meta_slots(meta);
 }
 
 inline fn compute_sni_ca_policy_hash(

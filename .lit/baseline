@@ -6984,7 +6984,7 @@ server/cache.goose 113 server_internalwing_server_internal::reset_cache_entry_in
 server/cache.goose 123 server_internalwing_server_internal::release_route_cache_slot 1.00 0 0.00
 server/cache.goose 129 server_internalwing_server_internal::push_new_cache_entry_slot 39.00 0 0.00
 server/cache.goose 152 server_internalwing_server_internal::cache_store 400.00 0 0.00
-server/cache.goose 214 server_internalwing_server_internal::cache_invalidate 16.00 0 0.00
+server/cache.goose 214 server_internalwing_server_internal::cache_invalidate 49.00 0 0.00
 server/cork.goose 35 server_internalwing_server_internal::new_server_cork 1.00 0 0.00
 server/cork.goose 39 server_internalwing_server_internal::cork_ensure_flushed 4.00 0 0.00
 server/cork.goose 49 server_internalwing_server_internal::cork_send_raw 9.00 0 0.00
@@ -8181,7 +8181,7 @@ server/sni.goose 430 tlswing_tls::sni_find_free_slot 61.00 0 0.00
 server/sni.goose 445 tlswing_tls::sni_pattern_matches 25.00 0 0.00
 server/sni.goose 462 tlswing_tls::sni_registry_count 4.00 0 0.00
 server/sni.goose 469 tlswing_tls::sni_registry_has_mtls_override 64.00 0 0.00
-server/sni.goose 489 tlswing_tls::clear_sni_registry 1.00 0 0.00
+server/sni.goose 489 tlswing_tls::clear_sni_registry 16.00 0 0.00
 server/sni.goose 500 tlswing_tls::compute_sni_ca_policy_hash 4.00 0 0.00
 server/sni.goose 518 tlswing_tls::sni_slot_mtls_policy 4.00 0 0.00
 server/sni.goose 534 tlswing_tls::add_sni_registry_entry_with_policy 289.00 0 0.00
@@ -10161,7 +10161,7 @@ client/session/h3_quic_internal.goose 713 tlswing_tls::h3_hash_session_tls_polic
 client/session/h3_quic_internal.goose 737 tlswing_tls::ensure_h3_session_tag 1.00 0 0.00
 client/session/h3_quic_internal.goose 746 tlswing_tls::h3_ep_flush_tx 121.00 0 0.00
 client/session/h3_quic_internal.goose 761 tlswing_tls::h3_ep_close_slot 81.00 0 0.00
-client/session/h3_quic_internal.goose 786 tlswing_tls::close_session_h3_endpoints 94.00 0 0.00
+client/session/h3_quic_internal.goose 786 tlswing_tls::close_session_h3_endpoints 166.00 0 0.00
 client/session/h3_quic_internal.goose 800 tlswing_tls::has_pooled_h3_endpoint 256.00 0 0.00
 client/session/h3_quic_internal.goose 830 tlswing_tls::h3_initiate_key_update_for_origin 169.00 0 0.00
 client/session/h3_quic_internal.goose 852 tlswing_tls::h3_hash_auth_binding 36.00 0 0.00
