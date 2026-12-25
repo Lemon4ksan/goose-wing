@@ -1076,7 +1076,7 @@ not edit manually.
 
 ## h1-chunked-ready-and-hdr-cap
 
-- [server/server.goose:1289](../../server/server.goose#L1289) (`is_chunked_body_ready`):
+- [server/server.goose:1290](../../server/server.goose#L1290) (`is_chunked_body_ready`):
   Walks chunk lengths and validates trailers via parse_chunked_trailers;
   removing misfires on embedded 0\r\n\r\n sequences inside chunk payloads.
 - [server/server_h1_internal.goose:923](../../server/server_h1_internal.goose#L923) (`handle_pipelined_parse_failure`):
@@ -1200,7 +1200,7 @@ not edit manually.
 
 ## h2-batch-auth-iso
 
-- [client/session/h1_h2_internal.goose:3237](../../client/session/h1_h2_internal.goose#L3237):
+- [client/session/h1_h2_internal.goose:3234](../../client/session/h1_h2_internal.goose#L3234):
   Partition batch multiplexing by socket_auth_binding so differing
   Authorization/Proxy-Authorization headers never share one H2 socket.
 
@@ -1886,7 +1886,7 @@ not edit manually.
 
 ## mmap-wire-rollback
 
-- [server/server.goose:2229](../../server/server.goose#L2229) (`write_static_mmap_wire_opened`):
+- [server/server.goose:2230](../../server/server.goose#L2230) (`write_static_mmap_wire_opened`):
   Resizes wire_out back to prev_len unless verify_mmap_transfer_complete
   succeeds; removing leaves partial static headers in wire_out.
 
@@ -1915,7 +1915,7 @@ not edit manually.
 
 ## mp-max-path-id-bound
 
-- [quic/endpoint.goose:5052](../../quic/endpoint.goose#L5052):
+- [quic/endpoint.goose:5073](../../quic/endpoint.goose#L5073):
   Caps advertised initial_max_path_id at 63 so peers cannot exhaust the 32-entry
   sparse abandoned_ranges table and trigger false PROTOCOL_VIOLATION.
 
@@ -1993,7 +1993,7 @@ not edit manually.
 
 ## page-ring-h2-cleanup
 
-- [server/server.goose:1943](../../server/server.goose#L1943):
+- [server/server.goose:1944](../../server/server.goose#L1944):
   Releases partial H2 streams and pipeline slabs before return.
 
 ## page-ring-h2-persist
@@ -2272,20 +2272,20 @@ not edit manually.
 
 ## quic-alert-bound
 
-- [quic/endpoint.goose:2325](../../quic/endpoint.goose#L2325) (`maybe_decode_ep_peer_tls_alert`):
+- [quic/endpoint.goose:2342](../../quic/endpoint.goose#L2342) (`maybe_decode_ep_peer_tls_alert`):
   Decodes peer TLS alerts only when Draining && !handshake_confirmed and
   close_code is inside QUIC_CRYPTO_ERROR_BASE..QUIC_EP_CRYPTO_ERROR_MAX
   (0x0100..0x01FF).
 
 ## quic-anti-amplification
 
-- [quic/endpoint.goose:2584](../../quic/endpoint.goose#L2584):
+- [quic/endpoint.goose:2601](../../quic/endpoint.goose#L2601):
   Share one 3x byte budget across PATH_RESPONSE and PATH_CHALLENGE probes
   targeting the same unvalidated address.
-- [quic/endpoint.goose:4143](../../quic/endpoint.goose#L4143):
+- [quic/endpoint.goose:4160](../../quic/endpoint.goose#L4160):
   Enforce 3x budget on server probes even before the first byte is sent, and
   clear pending probe flags when the unvalidated AA budget is exhausted.
-- [quic/endpoint.goose:4190](../../quic/endpoint.goose#L4190) (`try_emit_ep_unvalidated_path_resp_packet`):
+- [quic/endpoint.goose:4207](../../quic/endpoint.goose#L4207) (`try_emit_ep_unvalidated_path_resp_packet`):
   Clamps PATH_RESPONSE datagrams to calc_amplification_limit(path_resp_bytes_rx)
   - path_resp_bytes_tx and skips padding to 1200 B when the remaining 3x budget
   is smaller.
@@ -2293,15 +2293,29 @@ not edit manually.
   Share one 3x byte budget across PATH_RESPONSE and PATH_CHALLENGE probes
   targeting the same unvalidated address.
 
+## quic-cid-map-retire-leak
+
+- [quic/endpoint.goose:1379](../../quic/endpoint.goose#L1379) (`ep_retire_mp_path_cid`):
+  Removes a path > 0 local CID from g_quic_ep_cid_map (even when
+  local_cid_retired is true, since handle_mp_retire_conn_id_frame does not
+  unindex it) and clears it so rotations and drain-expiry slot reuse cannot leak
+  global map entries.
+- [quic/endpoint.goose:1423](../../quic/endpoint.goose#L1423):
+  Unindex replaced CID before inserting the new one so PathRetireConnectionId
+  floods cannot exhaust QUIC_EP_INDEX_MAX_CAP across endpoints.
+- [quic/endpoint.goose:4911](../../quic/endpoint.goose#L4911):
+  Unindex and clear path > 0 local_cid on drain expiry so mp_ensure_path_slot
+  cannot overwrite the inactive slot and leak its CID entry.
+
 ## quic-close-backoff
 
-- [quic/endpoint.goose:2602](../../quic/endpoint.goose#L2602) (`maybe_schedule_ep_closing_close_tx`):
+- [quic/endpoint.goose:2619](../../quic/endpoint.goose#L2619) (`maybe_schedule_ep_closing_close_tx`):
   Throttles Closing CONNECTION_CLOSE retransmits with exponential backoff
   starting at QUIC_EP_CLOSE_MIN_RETRY_NS (5 ms) up to shift 6 (320 ms).
 
 ## quic-close-delivery
 
-- [quic/endpoint.goose:649](../../quic/endpoint.goose#L649):
+- [quic/endpoint.goose:647](../../quic/endpoint.goose#L647):
   ConnectionClosed, NeedCredentials, HandshakeComplete, StreamReadable, and
   StreamReset are non-reclaimable so reactor/TLS/H3 state cannot leak.
 - [quic/server_endpoint.goose:322](../../quic/server_endpoint.goose#L322) (`enqueue_srv_event`):
@@ -2318,7 +2332,7 @@ not edit manually.
 
 ## quic-event-fairness
 
-- [quic/endpoint.goose:677](../../quic/endpoint.goose#L677) (`reclaim_ep_event_from_heaviest`):
+- [quic/endpoint.goose:675](../../quic/endpoint.goose#L675) (`reclaim_ep_event_from_heaviest`):
   Reclaims only the oldest droppable event from another active endpoint strictly
   heavier than `eslot` when the global pool is full, preserving queued
   ConnectionClosed, NeedCredentials, HandshakeComplete, StreamReadable, and
@@ -2353,7 +2367,7 @@ not edit manually.
 
 ## quic-token-replay
 
-- [quic/endpoint.goose:2768](../../quic/endpoint.goose#L2768) (`open_ep_retry_token`):
+- [quic/endpoint.goose:2785](../../quic/endpoint.goose#L2785) (`open_ep_retry_token`):
   Verifies AES-128-GCM tag (AAD (peer_ip, peer_port, hdr.dcid) with peer_ip-only
   fallback), enforces 10 s Retry / 24 h NEW_TOKEN TTL, bounds odcid_len, and
   inserts into the 64-entry single-use retry_seen_hashes ring buffer.
@@ -2639,7 +2653,7 @@ not edit manually.
 
 ## secret-zeroize
 
-- [quic/endpoint.goose:1009](../../quic/endpoint.goose#L1009) (`zeroize_and_free_ep_conn_slot`):
+- [quic/endpoint.goose:1007](../../quic/endpoint.goose#L1007) (`zeroize_and_free_ep_conn_slot`):
   Decrements active_conns, frees stream arena slabs, closes TLS state, and wipes
   connection secrets, tx_init_crypto, tx_hs_crypto, tx_zero_rtt_keys,
   alt_reset_token, pending_dgram_tx, and per-path tokens/challenges before
@@ -2994,7 +3008,7 @@ not edit manually.
 - [client/session/h1_h2_internal.goose:2711](../../client/session/h1_h2_internal.goose#L2711) (`mux_open_pending_streams`):
   Strips Proxy-Authorization and hop-by-hop headers on tunneled batch HTTP/2
   requests before encoding HEADERS frames (RFC 9110 Section 7.6.1).
-- [client/session/h1_h2_internal.goose:3099](../../client/session/h1_h2_internal.goose#L3099):
+- [client/session/h1_h2_internal.goose:3096](../../client/session/h1_h2_internal.goose#L3096):
   Strip Proxy-Authorization and hop-by-hop headers (RFC 9110 Section 7.6.1).
 
 ## tx-out-rollback
@@ -3150,7 +3164,7 @@ not edit manually.
 
 ## ws-ext-cap
 
-- [server/server.goose:613](../../server/server.goose#L613) (`defer_ws_upgrade`):
+- [server/server.goose:614](../../server/server.goose#L614) (`defer_ws_upgrade`):
   Rejects WebSocket extensions exceeding 256 bytes before deferring upgrade;
   removing truncates extension headers.
 
@@ -3210,7 +3224,7 @@ not edit manually.
 
 ## ws-route-dedup
 
-- [server/server.goose:440](../../server/server.goose#L440) (`add_ws_route`):
+- [server/server.goose:441](../../server/server.goose#L441) (`add_ws_route`):
   Updates matching canonical WebSocket route paths in place; removing allows
   duplicate stale route entries.
 

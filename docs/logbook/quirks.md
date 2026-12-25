@@ -118,7 +118,7 @@ not edit manually.
 
 ## quic-probe-flag-handoff
 
-- [quic/endpoint.goose:4125](../../quic/endpoint.goose#L4125) (`try_emit_ep_probe_packet`):
+- [quic/endpoint.goose:4142](../../quic/endpoint.goose#L4142) (`try_emit_ep_probe_packet`):
   Transitions path_probe_state ChallengeProbing -> OverrideProbing after sealing
   a probing PATH_CHALLENGE; dplpmtud_state transitions share the same 1-RTT
   builder.
