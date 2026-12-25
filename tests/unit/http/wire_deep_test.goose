@@ -397,10 +397,104 @@ fn test_wire_h1_and_exchange(t: lit::T&) {
     };
 }
 
+struct MockConnectIo {
+    tx:      u8[..1024] = [],
+    rx:      u8[..1024] = [],
+    rx_pos:  i64        = 0,
+    split_n: i64        = 0,
+    step:    i64        = 0,
+    closed:  bool       = false,
+}
+
+fn wing_core::send(io: MockConnectIo&, data: const u8[:]) -> i32 {
+    guard io.tx.try_append(data) else { return -1; }
+    return data.len as i32;
+}
+
+fn wing_core::recv_slice(io: MockConnectIo&, dst: u8[:], _timeout_ms: u32 = 5000) -> i32 {
+    guard dst.len > 0 else { return 0; }
+    let rem = io.rx.len - io.rx_pos;
+    guard rem > 0 else { return 0; }
+    let cap = if io.split_n > 0 && io.step == 0 { min(rem, io.split_n) } else { rem };
+    let take = min(dst.len, cap);
+    dst[..take].copy_from(io.rx[io.rx_pos..io.rx_pos + take]);
+    io.rx_pos += take;
+    io.step += 1;
+    return take as i32;
+}
+
+fn wing_core::close(io: MockConnectIo&) {
+    io.closed = true;
+}
+
+fn is_layer_continue(v: core::LayerVerdict) -> bool {
+    return match v {
+        Continue => true,
+        _ => false,
+    };
+}
+
+fn test_h1_stream_connect_handoff(t: lit::T&) {
+    t.run("H1StreamTransport.recv_slice CONNECT 2xx tunnel handoff") { sub =>
+        let req = http::new_request("CONNECT", "https://tunnel.example.com:443");
+        let head_and_banner = "HTTP/1.1 200 Connection Established\r\n\r\nSSH-2.0-TUNNEL-BANNER\r\n";
+
+        var io1 = MockConnectIo { split_n: head_and_banner.len, .. };
+        sub.assert_true(io1.rx.try_append(head_and_banner), "seed CONNECT 200 + banner");
+        sub.assert_true(io1.rx.try_append("AFTER"), "seed post-banner bytes");
+        var t1 = wire::H1StreamTransport<MockConnectIo> { io: io1, timeout_ms: 1000 };
+        var res1 = http::Response { .. };
+        sub.assert_true(is_layer_continue(wire::send_exchange(t1, req, res1)), "CONNECT 200 ok");
+        sub.assert_true(core::starts_with(t1.io.tx[..], "CONNECT tunnel.example.com:443 HTTP/1.1\r\n"), "request line");
+        sub.assert_true(res1.status_code == 200 && res1.body.len == 0, "no banner leak into res.body");
+        sub.assert_bytes_eq(t1.pending_tunnel_rx[..], "SSH-2.0-TUNNEL-BANNER\r\n", "post-header bytes retained");
+
+        var part1: u8[8] = [0; 8];
+        sub.assert_true(wire::recv_slice(t1, part1[..], 100) == 8, "drain first 8 tunnel bytes");
+        sub.assert_bytes_eq(part1[..], "SSH-2.0-", "first drained slice");
+        sub.assert_bytes_eq(t1.pending_tunnel_rx[..], "TUNNEL-BANNER\r\n", "remaining buffered bytes");
+        var part2: u8[64] = [0; 64];
+        let n2 = wire::recv_slice(t1, part2[..], 100);
+        sub.assert_true(n2 == 15 && t1.pending_tunnel_rx.len == 0, "drain remaining buffered bytes");
+        sub.assert_bytes_eq(part2[..n2], "TUNNEL-BANNER\r\n", "second drained slice");
+        let n3 = wire::recv_slice(t1, part2[..], 100);
+        sub.assert_true(n3 == 5, "falls through to underlying io after drain");
+        sub.assert_bytes_eq(part2[..n3], "AFTER", "underlying io slice");
+        sub.assert_true(wire::recv_slice(t1, part2[..], 100) == 0, "EOF after tunnel drain");
+
+        // Empty immediate 200 completion leaves no pending bytes and returns EOF immediately.
+        var io2 = MockConnectIo { .. };
+        sub.assert_true(io2.rx.try_append("HTTP/1.1 200 Connection Established\r\n\r\n"), "seed empty CONNECT 200");
+        var t2 = wire::H1StreamTransport<MockConnectIo> { io: io2, timeout_ms: 1000 };
+        sub.assert_true(t2.pending_tunnel_rx.try_append("STALE"), "seed stale buffer");
+        var res2 = http::Response { .. };
+        sub.assert_true(is_layer_continue(wire::send_exchange(t2, req, res2)), "empty CONNECT 200 ok");
+        sub.assert_true(res2.status_code == 200 && res2.body.len == 0, "empty CONNECT body");
+        sub.assert_true(t2.pending_tunnel_rx.len == 0, "stale buffer cleared and none retained");
+        sub.assert_true(wire::recv_slice(t2, part2[..], 100) == 0, "immediate EOF");
+
+        // 100 Continue followed by 200 and tunnel banner retains only the post-200 bytes.
+        var io3 = MockConnectIo { .. };
+        let cont_wire = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\nTUNNEL-PAYLOAD";
+        sub.assert_true(io3.rx.try_append(cont_wire), "seed 100 + 200 + banner");
+        var t3 = wire::H1StreamTransport<MockConnectIo> { io: io3, timeout_ms: 1000 };
+        var res3 = http::Response { .. };
+        sub.assert_true(is_layer_continue(wire::send_exchange(t3, req, res3)), "100 + 200 CONNECT ok");
+        sub.assert_true(res3.status_code == 200 && res3.body.len == 0, "100 + 200 body empty");
+        sub.assert_bytes_eq(t3.pending_tunnel_rx[..], "TUNNEL-PAYLOAD", "post-200 banner retained");
+        sub.assert_true(wire::recv_slice(t3, part2[..0], 100) == 0, "zero-length recv_slice keeps buffer");
+        let n_cont = wire::recv_slice(t3, part2[..], 100);
+        sub.assert_true(n_cont == 14 && t3.pending_tunnel_rx.len == 0, "drain 100 + 200 banner");
+        sub.assert_bytes_eq(part2[..n_cont], "TUNNEL-PAYLOAD", "100 + 200 drained bytes");
+        sub.assert_true(wire::recv_slice(t3, part2[..], 100) == 0, "EOF after 100 + 200 banner");
+    };
+}
+
 fn main() {
     let runner = lit::new_runner("Wire Deep Verification Suite");
     lit::run_case(runner, "1. HPACK & HTTP/2 Framing", test_wire_hpack_and_h2);
     lit::run_case(runner, "2. Pipeline & HTTP/3 QPACK", test_wire_pipeline_and_h3);
     lit::run_case(runner, "3. HTTP/1.1 Framing & Exchange Helpers", test_wire_h1_and_exchange);
+    lit::run_case(runner, "4. H1StreamTransport CONNECT 2xx Handoff", test_h1_stream_connect_handoff);
     assert(lit::finish(runner));
 }

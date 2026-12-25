@@ -1267,6 +1267,7 @@ fn quic_tls_server_open(
             let _ = core::nest_arena_trim(g_quic_tls_srv_slots, g_quic_tls_srv_slots_fs);
         }
     };
+    guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return QuicTlsServer { .. }; }
     let slot .= g_quic_tls_srv_slots[idx].value;
     tls_internal::decode_alpn_wire_to_csv(alpn_wire, slot.alpn_csv);
     guard slot.local_tp.try_set(local_tp) else { return QuicTlsServer { .. }; }
@@ -2576,6 +2577,7 @@ fn quic_tls_client_open_with_config(
             let _ = core::nest_arena_trim(g_quic_tls_cli_slots, g_quic_tls_cli_slots_fs);
         }
     };
+    guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return QuicTlsClient { .. }; }
     let slot .= g_quic_tls_cli_slots[idx].value;
     slot.client_cfg = cfg;
     slot.client_cfg.trust_store = retained_ts;

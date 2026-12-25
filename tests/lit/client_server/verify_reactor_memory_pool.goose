@@ -95,8 +95,8 @@ fn verify_startup_lazy_footprint() {
     assert(server::g_reactor_tls_plain_bufs.len == 0);
     assert(server::g_reactor_tls_seal_bufs.len == 0);
     assert(server::g_reactor_conn_pool.slots.len == 0);
-    var local_accel = net::ReactorAccelRuntime { .. };
-    assert(local_accel.slab.len == 0);
+    assert(server::g_reactor_tls_rx_bufs.len == 0);
+    assert(server::g_reactor_tls_hs_bufs.len == 0);
     print("STARTUP_LAZY_FOOTPRINT: OK");
 }
 
@@ -218,8 +218,11 @@ fn verify_split_keepalive_and_lazy_h2() {
 
     run_split_keepalive_round(srv);
     assert(server::g_default_reactor.h2_sessions.len == 0);
-    var local_accel = net::ReactorAccelRuntime { .. };
-    assert(local_accel.slab.len == 0);
+    assert(server::g_reactor_cork_bufs.len == 0);
+    assert(server::g_reactor_tls_plain_bufs.len == 0);
+    assert(server::g_reactor_tls_seal_bufs.len == 0);
+    assert(server::g_reactor_tls_rx_bufs.len == 0);
+    assert(server::g_reactor_tls_hs_bufs.len == 0);
 
     var static_srv = server::new_http_server("127.0.0.1", 0);
     server::add_static_get_route(static_srv, "/ping", "text/plain", "PONG_KEEPALIVE", 1);

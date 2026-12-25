@@ -9,11 +9,14 @@
 // CHECK: EDGE_RL_IDLE_EVICT: OK
 // CHECK: EDGE_RL_FALLBACK_AND_VEC: OK
 // CHECK: EDGE_RL_ABA_AND_THREAD_FN: OK
+// CHECK: EDGE_RL_FREELIST_REUSE_TRIM: OK
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 
+namespace core = wing_core;
 namespace security = wing_security;
+namespace security_internal = wing_security_internal;
 
 fn format_ipv4_10_0(idx: i64, out: u8[..64]&) {
     out.clear();
@@ -230,10 +233,84 @@ fn test_aba_generation_and_thread_fn() {
     print("EDGE_RL_ABA_AND_THREAD_FN: OK");
 }
 
+fn test_freelist_reuse_and_trim() {
+    assert(security_internal::g_edge_rl_slots.len == 0);
+    assert(security_internal::g_edge_rl_entries.len == 0);
+    assert(security_internal::g_edge_rl_buckets.len == 0);
+
+    let t0: u64 = 5000000000;
+    var anchor = security::new_edge_rate_limiter(10, 1, 16);
+    var large = security::new_edge_rate_limiter(10, 1, 1000);
+    var small = security::new_edge_rate_limiter(10, 1, 10);
+    let large_slot = large.arena_slot;
+    let small_slot = small.arena_slot;
+    assert(security::check_edge_rate_limit(anchor, "198.18.0.1", 1, t0).allowed);
+    assert(security::check_edge_rate_limit(anchor, "198.18.0.1", 1, t0).allowed);
+    assert(!security::check_edge_rate_limit(anchor, "198.18.0.1", 1, t0).allowed);
+
+    // Free large then small so LIFO free_head points at the small slot.
+    security::release_edge_rate_limiter(large);
+    security::release_edge_rate_limiter(small);
+    assert(security_internal::g_edge_rl_slots_fs.free_head == small_slot);
+    let e_len = security_internal::g_edge_rl_entries.len;
+    let b_len = security_internal::g_edge_rl_buckets.len;
+    let s_len = security_internal::g_edge_rl_slots.len;
+
+    // Reallocating cap 1000 must reuse the non-head large slot with zero arena growth.
+    var large2 = security::new_edge_rate_limiter(10, 1, 1000);
+    assert(large2.arena_slot == large_slot);
+    assert(security_internal::g_edge_rl_entries.len == e_len);
+    assert(security_internal::g_edge_rl_buckets.len == b_len);
+    assert(security_internal::g_edge_rl_slots.len == s_len);
+    assert(security_internal::g_edge_rl_slots_fs.free_head == small_slot);
+
+    // Allocating cap 2000 must push at tail without clobbering free_head or its span.
+    var huge = security::new_edge_rate_limiter(10, 1, 2000);
+    assert(huge.arena_slot == s_len);
+    assert(security_internal::g_edge_rl_slots.len == s_len + 1);
+    assert(security_internal::g_edge_rl_entries.len == e_len + 2000);
+    assert(security_internal::g_edge_rl_buckets.len == b_len + 4096);
+    assert(security_internal::g_edge_rl_slots_fs.free_head == small_slot);
+    assert(security_internal::g_edge_rl_slots[small_slot].value.entries_cap == 10);
+
+    // Reallocating cap 10 must reuse the small slot with zero further arena growth.
+    let e_after_huge = security_internal::g_edge_rl_entries.len;
+    let b_after_huge = security_internal::g_edge_rl_buckets.len;
+    let s_after_huge = security_internal::g_edge_rl_slots.len;
+    var small2 = security::new_edge_rate_limiter(10, 1, 10);
+    assert(small2.arena_slot == small_slot);
+    assert(security_internal::g_edge_rl_entries.len == e_after_huge);
+    assert(security_internal::g_edge_rl_buckets.len == b_after_huge);
+    assert(security_internal::g_edge_rl_slots.len == s_after_huge);
+    assert(security_internal::g_edge_rl_slots_fs.free_head == core::NEST_INVALID_IDX);
+
+    // Verify slot isolation after non-head reuse and tail growth.
+    assert(security::check_edge_rate_limit(large2, "198.18.0.2", 1, t0).allowed);
+    assert(security::check_edge_rate_limit(large2, "198.18.0.2", 1, t0).allowed);
+    assert(!security::check_edge_rate_limit(large2, "198.18.0.2", 1, t0).allowed);
+    assert(security::check_edge_rate_limit(huge, "198.18.0.2", 1, t0).allowed);
+    assert(security::check_edge_rate_limit(small2, "198.18.0.2", 1, t0).allowed);
+    assert(security::check_edge_rate_limit(anchor, "198.18.0.2", 1, t0).allowed);
+    assert(!security::check_edge_rate_limit(anchor, "198.18.0.1", 1, t0).allowed);
+
+    // Freeing all limiters trims all three arenas while preserving CSPRNG generation seeding.
+    security::release_edge_rate_limiter(anchor);
+    security::release_edge_rate_limiter(large2);
+    security::release_edge_rate_limiter(huge);
+    security::release_edge_rate_limiter(small2);
+    assert(security_internal::g_edge_rl_entries.len == 0);
+    assert(security_internal::g_edge_rl_buckets.len == 0);
+    assert(security_internal::g_edge_rl_slots.len == 0);
+    assert(security_internal::g_edge_rl_slots_fs.live_count == 0);
+    assert(security_internal::g_edge_rl_slots_fs.next_gen != 0 && security_internal::g_edge_rl_gen_seeded);
+    print("EDGE_RL_FREELIST_REUSE_TRIM: OK");
+}
+
 fn main() {
     test_1500_clients_and_eviction();
     test_4096_default_capacity();
     test_idle_eviction_keeps_active();
     test_fallback_vec_and_slot_reuse();
     test_aba_generation_and_thread_fn();
+    test_freelist_reuse_and_trim();
 }

@@ -69,8 +69,6 @@ var g_reactor_tls_hs_bufs: u8[65536][>..] = [];
 
 var g_reactor_conn_pool: server_internal::ReactorConnectionPool = server_internal::ReactorConnectionPool { .. };
 
-var g_reactor_accel: net::ReactorAccelRuntime = net::ReactorAccelRuntime { .. };
-
 // Releases per-thread legacy reactor scratch buffers when no slices into them are held.
 fn trim_reactor_thread_bufs() {
     g_reactor_cork_bufs.clear();
