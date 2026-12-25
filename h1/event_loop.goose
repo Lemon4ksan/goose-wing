@@ -193,7 +193,7 @@ enum ConnTurnResult {
     NeedMoreTx,
 }
 
-inline fn run_conn_turn<Ctx>(
+fn run_conn_turn<Ctx>(
     handle:  u64,
     slot:    i32,
     rx_cur:  const u8[:],

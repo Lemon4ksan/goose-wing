@@ -545,10 +545,11 @@ fn clear_edge_arena_slot(slot_idx: i64) {
 }
 
 fn edge_pop_fitting_free_slot(eff_max: i64, req_buckets: i64) -> i64, i64 {
+    let slots_len = g_edge_rl_slots.len;
     var prev:  i64 = -1;
     var cur:   i64 = g_edge_rl_slots_fs.free_head;
     var steps: i64 = 0;
-    while cur >= 0 && cur < g_edge_rl_slots.len && steps < g_edge_rl_slots.len {
+    while cur >= 0 && cur < slots_len && steps < slots_len {
         let slot .= g_edge_rl_slots[cur];
         let nxt = slot.next_idx;
         guard slot.molt.phase == core::MoltPhase.Free else { return -1, -1; }

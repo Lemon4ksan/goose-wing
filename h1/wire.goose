@@ -842,11 +842,11 @@ fn decode_chunked_body<B>(
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
-    var cursor:  i64 = 0;
-    var decoded: i64 = 0;
+    var cursor:     i64 = 0;
+    var rem_budget: i64 = max_body_bytes;
     let total = raw_chunked.len;
     while cursor < total {
-        let d_start, d_end, st = parse_next_chunk_span(raw_chunked, cursor, max_body_bytes);
+        let d_start, d_end, st = parse_next_chunk_span(raw_chunked, cursor, rem_budget);
         guard st == ParseStatus.Complete else { return 0, st; }
         if d_start == d_end {
             committed = true;
@@ -855,11 +855,10 @@ fn decode_chunked_body<B>(
         guard d_start >= 0 && d_start <= d_end && d_end <= total else {
             return 0, ParseStatus.BadRequest;
         }
-        decoded = core::add_sat_i64(decoded, d_end - d_start);
-        guard max_body_bytes >= 0 && decoded <= max_body_bytes &&
-            buf_append(out, raw_chunked[d_start..d_end]) else {
+        guard buf_append(out, raw_chunked[d_start..d_end]) else {
             return 0, ParseStatus.PayloadTooLarge;
         }
+        rem_budget -= d_end - d_start;
     }
     return 0, ParseStatus.Incomplete;
 }

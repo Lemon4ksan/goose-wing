@@ -571,12 +571,15 @@ fn release_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
     while cur >= 0 && cur < slabs_n {
         guard cur < mux.tx_slabs.len else { break; }
         let nxt = mux.tx_slabs[cur].next_idx;
-        let slen = mux.tx_slabs[cur].len;
-        mux.tx_active_bytes = core::sub_sat_i64(mux.tx_active_bytes, slen);
         mux.tx_slabs[cur].len = 0;
         core::intrusive_release(mux.tx_slabs, mux.tx_free_slab, cur);
         cur = nxt;
     }
+    // Invariant(grpc-mux-tx-release): Remaining slab chain length equals
+    // tx_total_len - (out_cursor - tx_slab_off), and is 0 when tx_head_slab < 0.
+    let popped = max(core::sub_sat_i64(slot.out_cursor, slot.tx_slab_off), 0);
+    let rem = max(core::sub_sat_i64(slot.tx_total_len, popped), 0);
+    mux.tx_active_bytes = max(core::sub_sat_i64(mux.tx_active_bytes, rem), 0);
     slot.tx_head_slab = -1;
     slot.tx_tail_slab = -1;
     slot.tx_slab_off = 0;
