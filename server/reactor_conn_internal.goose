@@ -773,7 +773,7 @@ inline fn sweep_expired_h2_slot_slabs(
     for i in sess.stream_slots.len {
         let p_idx = h2_stream_pool_idx(sess, i);
         guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { continue; }
-        let st .= g_h2_srv_streams[p_idx];
+        let st .= g_h2_srv_streams[p_idx].value;
         if st.active && st.spill_slab_idx >= 0 && st.slab_lease_deadline_ns > 0 && now_ns > st.slab_lease_deadline_ns {
             let sid = st.stream_id;
             var rst_wire: u8[..16] = [];

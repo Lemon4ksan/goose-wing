@@ -475,7 +475,7 @@ fn abort_async_h2_park_overflow<H>(
     let h2_sess .= reactor.h2_sessions[h2_idx];
     let p_idx = server_internal::h2_stream_pool_idx(h2_sess, st_idx);
     if p_idx >= 0 && p_idx < server_internal::g_h2_srv_streams.len {
-        let st .= server_internal::g_h2_srv_streams[p_idx];
+        let st .= server_internal::g_h2_srv_streams[p_idx].value;
         st.pending_async = false;
         let _ = server_internal::emit_h2_stream_response(
             h2_sess, server.pipeline, st_idx, st, st.stream_id, err_res, reactor.tx_wire_buf,
@@ -537,7 +537,7 @@ fn step_async_h2_ready_stream<H, App>(
     let st_idx = server_internal::next_ready_h2_stream(reactor.h2_sessions[h2_idx]);
     let p_idx = server_internal::h2_stream_pool_idx(reactor.h2_sessions[h2_idx], st_idx);
     guard p_idx >= 0 && p_idx < server_internal::g_h2_srv_streams.len else { return false; }
-    let target_sid = server_internal::g_h2_srv_streams[p_idx].stream_id;
+    let target_sid = server_internal::g_h2_srv_streams[p_idx].value.stream_id;
     let p_slot, tok = reserve_parked_http_slot(reactor, conn_idx, true, target_sid);
     return dispatch_async_h2_ready_stream(host, server, reactor, app, conn_idx, h2_idx, st_idx, p_slot, tok, now_ms);
 }
@@ -1257,8 +1257,8 @@ fn sweep_async_h2_conn_slabs<H>(
     for i in reactor.h2_sessions[h2_idx].stream_slots.len {
         guard h2_idx < reactor.h2_sessions.len else { break; }
         let p_idx = h2_stream_pool_idx(reactor.h2_sessions[h2_idx], i);
-        guard p_idx >= 0 else { continue; }
-        let st .= g_h2_srv_streams[p_idx];
+        guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { continue; }
+        let st .= g_h2_srv_streams[p_idx].value;
         if is_h2_stream_slab_expired(st, mono_now_ns) &&
             !evict_expired_h2_slab_stream(host, server, reactor, conn_idx, h2_idx, st.stream_id) {
             break;

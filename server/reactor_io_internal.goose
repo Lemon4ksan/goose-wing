@@ -97,34 +97,6 @@ inline fn mark_slot_proxy_verified(table: server::SoAConnTable&, slot: i64, conn
     table.proxy_verified_hash[slot] = table.peer_ip_hashes[slot];
 }
 
-// Tracks remaining TX bytes per io_uring slot directly in `server::g_reactor_accel.slot_uring_tx_*`
-// (same fields worker paths use on `wk.accel`).
-inline fn reactor_submit_slot_accel_tx(slot: i64, conn: i64, wire: const u8[:]) -> bool {
-    guard slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS else {
-        return net::reactor_submit_accel_tx(server::g_reactor_accel, slot, conn, wire);
-    }
-    let gen = server::g_reactor_accel.slot_gen[slot];
-    let is_uring = server::g_reactor_accel.mode == net::ReactorAccelMode.IoUring
-        && server::g_reactor_accel.uring_fd >= 0;
-    let was_inflight = server::g_reactor_accel.slot_tx_inflight[slot];
-    let ok = net::reactor_submit_accel_tx(server::g_reactor_accel, slot, conn, wire);
-    guard ok && is_uring else { return ok; }
-    if server::g_reactor_accel.slot_tx_inflight[slot] {
-        if was_inflight && server::g_reactor_accel.slot_uring_tx_gen[slot] == gen {
-            server::g_reactor_accel.slot_uring_tx_rem_len[slot] = core::add_sat_i64(
-                server::g_reactor_accel.slot_uring_tx_rem_len[slot], wire.len,
-            );
-        } else {
-            server::g_reactor_accel.slot_uring_tx_gen[slot] = gen;
-            server::g_reactor_accel.slot_uring_tx_rem_len[slot] = wire.len;
-        }
-    } else {
-        server::g_reactor_accel.slot_uring_tx_rem_len[slot] = 0;
-        server::g_reactor_accel.slot_uring_tx_gen[slot] = 0;
-    }
-    return true;
-}
-
 struct SmartNicKtlsSender {
     _unused: u8 = 0,
 }
@@ -710,19 +682,8 @@ fn reactor_send_slot_wire<KtlsSender>(
     wire:   const u8[:],
 ) -> bool {
     guard slot >= 0 && wire.len > 0 else { return slot >= 0; }
-    if slot < net::REACTOR_ACCEL_SLOTS &&
-        (wk.accel.slot_ktls_rx[slot] || server::g_reactor_accel.slot_ktls_rx[slot]) {
+    if slot < net::REACTOR_ACCEL_SLOTS && wk.accel.slot_ktls_rx[slot] {
         return reactor_drain_ktls_wire(sender, conn, wire);
-    }
-    if slot < net::REACTOR_ACCEL_SLOTS && wk.accel.slot_accel[slot] {
-        return reactor_send_slot_raw_wire(
-            wk.accel, wk.tx_items, wk.tx_free,
-            table, slot, conn, wire,
-        );
-    }
-    // Legacy `server::g_reactor_accel` fallback retained for tests mutating the global accel runtime directly.
-    if slot < net::REACTOR_ACCEL_SLOTS && server::g_reactor_accel.slot_accel[slot] {
-        return reactor_submit_slot_accel_tx(slot, conn, wire);
     }
     return reactor_send_slot_raw_wire(
         wk.accel, wk.tx_items, wk.tx_free,
@@ -1704,8 +1665,6 @@ fn reactor_handle_nonblocking_tls_ingress<Stage>(
     conn:          i64,
     slot_pool:     ReactorSlotPool&,
     now_ns:        u64,
-    chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[>..]&,
     total_served:  i64&,
     stage:         Stage&,
 ) {
@@ -1719,10 +1678,10 @@ fn reactor_handle_nonblocking_tls_ingress<Stage>(
         );
         return;
     }
-    if chunk.len > 0 {
+    if wk.chunk.len > 0 {
         reactor_process_slot_plaintext(
             wk, server, epfd, table, leftover_pool, slot, conn, slot_pool,
-            now_ns, chunk, cork_wire, total_served, stage,
+            now_ns, wk.chunk, wk.wire_cork, total_served, stage,
         );
     }
     if (recvd == 0 || recvd == -1) && is_active_slot(table, slot) {
@@ -1745,9 +1704,7 @@ fn calc_tls_hs_chunk_end(hs_state: i32, prev_ct: i64, start_off: i64, total_n: i
 }
 
 inline fn is_slot_closing_after_tx(wk: const ReactorWorkerContext&, slot: i64) -> bool {
-    // Legacy `server::g_reactor_accel` fallback retained for tests mutating the global accel runtime directly.
-    return slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS &&
-        (wk.accel.slot_close_after_tx[slot] || server::g_reactor_accel.slot_close_after_tx[slot]);
+    return slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS && wk.accel.slot_close_after_tx[slot];
 }
 
 fn reactor_step_tls_hs_chunk<Stage>(
@@ -1764,8 +1721,6 @@ fn reactor_step_tls_hs_chunk<Stage>(
     tls_config:    const tls::ServerHandshakeConfig&,
     slot_pool:     ReactorSlotPool&,
     now_ns:        u64,
-    chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[>..]&,
     total_served:  i64&,
     stage:         Stage&,
 ) -> bool {
@@ -1847,7 +1802,7 @@ fn reactor_feed_tls_hs_staged<Stage>(
     while off < rx_len {
         guard reactor_step_tls_hs_chunk(
             wk, server, epfd, table, leftover_pool, slot, conn, hs_stage[..], rx_len, off,
-            tls_config, slot_pool, now_ns, chunk, cork_wire, total_served, stage,
+            tls_config, slot_pool, now_ns, total_served, stage,
         ) else {
             break;
         }
@@ -1888,7 +1843,7 @@ fn reactor_handle_ingress<Stage>(
           table.has_tls[slot] && table.tls_slots[slot] != 0xFFFF)) {
             reactor_handle_nonblocking_tls_ingress(
                 wk, server, epfd, table, leftover_pool, slot, conn, slot_pool,
-                now_ns, chunk, cork_wire, total_served, stage,
+                now_ns, total_served, stage,
             );
             return;
         }

@@ -46,27 +46,27 @@ struct H2ServerStreamExtra {
 }
 
 struct H2ServerStream {
-    stream_id:               u32             = 0,
-    phase:                   H2StreamPhase   = H2StreamPhase.Idle,
-    active:                  bool            = false,
-    headers_received:        bool            = false,
-    body_received:           bool            = false,
-    headers_sent:            bool            = false,
-    response_sent:           bool            = false,
-    pending_has_trailers:    bool            = false,
-    pending_async:           bool            = false,
-    declared_content_length: i64             = -1,
-    unclaimed_local_window:  i64             = 0,
-    spill_slab_idx:          i32             = -1,
-    spill_tail_idx:          i32             = -1,
-    ext_idx:                 i32             = -1,
-    body_bytes_len:          i64             = 0,
-    slab_lease_deadline_ns:  u64             = 0,
-    method:                  u8[..16]        = [],
-    path:                    u8[..2048]      = [],
-    scheme:                  u8[..16]        = [],
-    authority:               u8[..256]       = [],
-    headers:                 http::HeaderMap = http::HeaderMap { .. },
+    stream_id:               u32              = 0,
+    phase:                   H2StreamPhase    = H2StreamPhase.Idle,
+    active:                  bool             = false,
+    headers_received:        bool             = false,
+    body_received:           bool             = false,
+    headers_sent:            bool             = false,
+    response_sent:           bool             = false,
+    pending_has_trailers:    bool             = false,
+    pending_async:           bool             = false,
+    declared_content_length: i64              = -1,
+    unclaimed_local_window:  i64              = 0,
+    spill_slab_idx:          i32              = -1,
+    spill_tail_idx:          i32              = -1,
+    ext_h:                   core::NestHandle = core::NestHandle { .. },
+    body_bytes_len:          i64              = 0,
+    slab_lease_deadline_ns:  u64              = 0,
+    method:                  u8[..16]         = [],
+    path:                    u8[..2048]       = [],
+    scheme:                  u8[..16]         = [],
+    authority:               u8[..256]        = [],
+    headers:                 http::HeaderMap  = http::HeaderMap { .. },
 }
 
 enum H1TransportSecurity {
@@ -100,38 +100,38 @@ struct H1WsUpgradeHandoff {
 
 const MAX_H2_SERVER_STREAMS: i64 = 128;
 
-var g_h2_srv_streams:         H2ServerStream[>..]      = [];
-var g_h2_srv_stream_free:     i32[>..<]                = [];
-var g_h2_srv_stream_ext:      H2ServerStreamExtra[>..] = [];
-var g_h2_srv_stream_ext_free: i32[>..<]                = [];
+var g_h2_srv_streams:       core::NestSlot<H2ServerStream>[>..]      = [];
+var g_h2_srv_streams_fs:    core::NestFreeState                      = core::NestFreeState { .. };
+var g_h2_srv_stream_ext:    core::NestSlot<H2ServerStreamExtra>[>..] = [];
+var g_h2_srv_stream_ext_fs: core::NestFreeState                      = core::NestFreeState { .. };
 
 struct H2ServerSession {
-    conn:                         http2::Connection   = http2::Connection { .. },
-    hpack_enc:                    http2::DynamicTable = http2::DynamicTable { .. },
-    stream_slots:                 i32[..128]          = [],
-    preface_handled:              bool                = false,
-    awaiting_h2c_preface:         bool                = false,
-    server_settings_sent:         bool                = false,
-    client_settings_acked:        bool                = false,
-    pending_settings_ack:         bool                = false,
-    pending_dyn_size_update:      bool                = false,
-    pending_min_dyn_size:         u64                 = 4096,
-    min_pending_max_size:         i64                 = 4096,
-    server_name:                  u8[..64]            = "goose-wing/1.0",
-    header_accumulator:           u8[..16384]         = [],
-    header_accum_stream_id:       u32                 = 0,
-    header_accum_rejected_err:    u32                 = 0,
-    header_accum_end_stream:      bool                = false,
-    header_accum_is_trailer:      bool                = false,
-    tls_sni:                      u8[..255]           = [],
-    is_tls_conn:                  bool                = false,
-    sni_registry:                 server::SniRegistry = server::SniRegistry { .. },
-    ws_handoff:                   H1WsUpgradeHandoff  = H1WsUpgradeHandoff { .. },
-    proxy_done:                   bool                = false,
-    proxy_prefix_end:             i64                 = 0,
-    proxy_ip:                     u8[..64]            = [],
-    defer_ingress_window_updates: bool                = false,
-    h1_mode_locked:               bool                = false,
+    conn:                         http2::Connection       = http2::Connection { .. },
+    hpack_enc:                    http2::DynamicTable     = http2::DynamicTable { .. },
+    stream_slots:                 core::NestHandle[..128] = [],
+    preface_handled:              bool                    = false,
+    awaiting_h2c_preface:         bool                    = false,
+    server_settings_sent:         bool                    = false,
+    client_settings_acked:        bool                    = false,
+    pending_settings_ack:         bool                    = false,
+    pending_dyn_size_update:      bool                    = false,
+    pending_min_dyn_size:         u64                     = 4096,
+    min_pending_max_size:         i64                     = 4096,
+    server_name:                  u8[..64]                = "goose-wing/1.0",
+    header_accumulator:           u8[..16384]             = [],
+    header_accum_stream_id:       u32                     = 0,
+    header_accum_rejected_err:    u32                     = 0,
+    header_accum_end_stream:      bool                    = false,
+    header_accum_is_trailer:      bool                    = false,
+    tls_sni:                      u8[..255]               = [],
+    is_tls_conn:                  bool                    = false,
+    sni_registry:                 server::SniRegistry     = server::SniRegistry { .. },
+    ws_handoff:                   H1WsUpgradeHandoff      = H1WsUpgradeHandoff { .. },
+    proxy_done:                   bool                    = false,
+    proxy_prefix_end:             i64                     = 0,
+    proxy_ip:                     u8[..64]                = [],
+    defer_ingress_window_updates: bool                    = false,
+    h1_mode_locked:               bool                    = false,
 }
 
 fn flush_server_control_frames(sess: H2ServerSession&) {
@@ -172,44 +172,37 @@ inline fn reset_h2_stream_ext_entry(ext: H2ServerStreamExtra&) {
 }
 
 inline fn h2_stream_ext_idx(st: const H2ServerStream&) -> i64 {
-    let idx = st.ext_idx as i64;
-    guard idx >= 0 && idx < g_h2_srv_stream_ext.len else { return -1; }
-    return idx;
+    return core::nest_lookup(g_h2_srv_stream_ext[..], st.ext_h);
 }
 
 inline fn ensure_h2_stream_ext(st: H2ServerStream&) -> i64 {
-    let cur = st.ext_idx as i64;
+    let cur = core::nest_lookup(g_h2_srv_stream_ext[..], st.ext_h);
     if cur >= 0 && cur < g_h2_srv_stream_ext.len {
         return cur;
     }
-    while g_h2_srv_stream_ext_free.len > 0 {
-        let cand = g_h2_srv_stream_ext_free.pop();
-        let idx = cand as i64;
-        if idx >= 0 && idx < g_h2_srv_stream_ext.len {
-            reset_h2_stream_ext_entry(g_h2_srv_stream_ext[idx]);
-            st.ext_idx = cand;
-            return idx;
-        }
-    }
-    let idx = g_h2_srv_stream_ext.len;
-    guard idx <= 0x7FFFFFFF else { return -1; }
-    g_h2_srv_stream_ext.push(H2ServerStreamExtra { .. });
-    st.ext_idx = idx as i32;
+    let h, ok = core::nest_arena_acquire(
+        g_h2_srv_stream_ext, g_h2_srv_stream_ext_fs, 0, H2ServerStreamExtra { .. },
+    );
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h2_srv_stream_ext.len else { return -1; }
+    reset_h2_stream_ext_entry(g_h2_srv_stream_ext[idx].value);
+    st.ext_h = h;
     return idx;
 }
 
 inline fn release_h2_stream_ext(st: H2ServerStream&) {
-    let idx = st.ext_idx as i64;
-    st.ext_idx = -1;
-    guard idx >= 0 && idx < g_h2_srv_stream_ext.len else { return; }
-    reset_h2_stream_ext_entry(g_h2_srv_stream_ext[idx]);
-    g_h2_srv_stream_ext_free.push(idx as i32);
+    let h = st.ext_h;
+    st.ext_h = core::NestHandle { .. };
+    guard h.generation != 0 else { return; }
+    let _ = core::nest_release_with(g_h2_srv_stream_ext[..], g_h2_srv_stream_ext_fs, h) { v =>
+        reset_h2_stream_ext_entry(v);
+    };
 }
 
 inline fn maybe_release_h2_stream_ext_if_empty(st: H2ServerStream&) {
     let idx = h2_stream_ext_idx(st);
     guard idx >= 0 && idx < g_h2_srv_stream_ext.len && !st.pending_has_trailers else { return; }
-    let ext .= g_h2_srv_stream_ext[idx];
+    let ext .= g_h2_srv_stream_ext[idx].value;
     if ext.body.len == 0 && ext.trailers.entries.len == 0 {
         release_h2_stream_ext(st);
     }
@@ -219,7 +212,7 @@ inline fn append_h2_inline_body(st: H2ServerStream&, payload: const u8[:], total
     if payload.len > 0 {
         let ext_i = ensure_h2_stream_ext(st);
         guard ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len else { return false; }
-        g_h2_srv_stream_ext[ext_i].body.append(payload);
+        g_h2_srv_stream_ext[ext_i].value.body.append(payload);
     }
     st.body_bytes_len = total_bytes;
     return true;
@@ -228,7 +221,7 @@ inline fn append_h2_inline_body(st: H2ServerStream&, payload: const u8[:], total
 inline fn spill_h2_inline_body(pool: SpillSlabPool&, st: H2ServerStream&) -> bool {
     let ext_i = h2_stream_ext_idx(st);
     if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
-        let ext_body .= g_h2_srv_stream_ext[ext_i].body;
+        let ext_body .= g_h2_srv_stream_ext[ext_i].value.body;
         let body_n = ext_body.len;
         guard body_n >= 0 && body_n <= ext_body.len else { return false; }
         guard lease_spill_slab_with_data(pool, st, ext_body[..body_n]) else { return false; }
@@ -265,41 +258,37 @@ inline fn reset_h2_stream_entry(st: H2ServerStream&, stream_id: u32, active: boo
 
 inline fn h2_stream_pool_idx(sess: const H2ServerSession&, local_idx: i64) -> i64 {
     guard local_idx >= 0 && local_idx < sess.stream_slots.len else { return -1; }
-    let p_idx = sess.stream_slots[local_idx] as i64;
-    guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { return -1; }
-    return p_idx;
+    return core::nest_lookup(g_h2_srv_streams[..], sess.stream_slots[local_idx]);
 }
 
-inline fn alloc_h2_stream_pool_slot(stream_id: u32) -> i32 {
-    if g_h2_srv_stream_free.len > 0 {
-        let p_idx = g_h2_srv_stream_free.pop() as i64;
-        if p_idx >= 0 && p_idx < g_h2_srv_streams.len {
-            reset_h2_stream_entry(g_h2_srv_streams[p_idx], stream_id, true);
-            return p_idx as i32;
-        }
-    }
-    g_h2_srv_streams.push(H2ServerStream {
-        stream_id: stream_id,
-        phase:     H2StreamPhase.Open,
-        active:    true,
-        ..
-    });
-    return (g_h2_srv_streams.len - 1) as i32;
+inline fn alloc_h2_stream_pool_slot(stream_id: u32) -> core::NestHandle {
+    let h, ok = core::nest_arena_acquire(
+        g_h2_srv_streams,
+        g_h2_srv_streams_fs,
+        0,
+        H2ServerStream {
+            stream_id: stream_id,
+            phase:     H2StreamPhase.Open,
+            active:    true,
+            ..
+        },
+    );
+    guard ok else { return core::NestHandle { .. }; }
+    return h;
 }
 
-inline fn release_h2_stream_pool_slot(pool_idx: i32) {
-    let p_idx = pool_idx as i64;
-    guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { return; }
-    guard g_h2_srv_streams[p_idx].active else { return; }
-    reset_h2_stream_entry(g_h2_srv_streams[p_idx], 0, false);
-    g_h2_srv_stream_free.push(pool_idx);
+inline fn release_h2_stream_pool_slot(pool_h: core::NestHandle) {
+    guard pool_h.generation != 0 else { return; }
+    let _ = core::nest_release_with(g_h2_srv_streams[..], g_h2_srv_streams_fs, pool_h) { v =>
+        reset_h2_stream_entry(v, 0, false);
+    };
 }
 
 inline fn detach_h2_stream_at(sess: H2ServerSession&, local_idx: i64) {
     guard local_idx >= 0 && local_idx < sess.stream_slots.len else { return; }
-    let p_idx = sess.stream_slots[local_idx];
-    sess.stream_slots[local_idx] = -1;
-    release_h2_stream_pool_slot(p_idx);
+    let pool_h = sess.stream_slots[local_idx];
+    sess.stream_slots[local_idx] = core::NestHandle { .. };
+    release_h2_stream_pool_slot(pool_h);
 }
 
 fn release_all_h2_session_streams(sess: H2ServerSession&) {
@@ -354,7 +343,7 @@ fn find_active_h2_stream_by_id(sess: const H2ServerSession&, target_stream_id: u
     for i in sess.stream_slots.len {
         let p_idx = h2_stream_pool_idx(sess, i);
         guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { continue; }
-        let st .= g_h2_srv_streams[p_idx];
+        let st .= g_h2_srv_streams[p_idx].value;
         if st.active && st.stream_id == target_stream_id {
             return i;
         }
@@ -372,20 +361,25 @@ fn find_or_alloc_stream(sess: H2ServerSession&, stream_id: u32) -> i32, bool {
     let slot_count = sess.stream_slots.len;
     for i in slot_count {
         guard i < sess.stream_slots.len else { break; }
-        if sess.stream_slots[i] < 0 {
-            let pool_idx = alloc_h2_stream_pool_slot(stream_id);
+        if sess.stream_slots[i].generation == 0 {
+            let pool_h = alloc_h2_stream_pool_slot(stream_id);
+            guard pool_h.generation != 0 else { return -1, false; }
             guard i < sess.stream_slots.len else {
-                release_h2_stream_pool_slot(pool_idx);
+                release_h2_stream_pool_slot(pool_h);
                 return -1, false;
             }
-            sess.stream_slots[i] = pool_idx;
+            sess.stream_slots[i] = pool_h;
             return i as i32, true;
         }
     }
 
     if sess.stream_slots.len < sess.stream_slots.cap {
-        let pool_idx = alloc_h2_stream_pool_slot(stream_id);
-        let _ = sess.stream_slots.try_push(pool_idx);
+        let pool_h = alloc_h2_stream_pool_slot(stream_id);
+        guard pool_h.generation != 0 else { return -1, false; }
+        guard sess.stream_slots.try_push(pool_h) else {
+            release_h2_stream_pool_slot(pool_h);
+            return -1, false;
+        }
         return (sess.stream_slots.len - 1) as i32, true;
     }
 
@@ -936,7 +930,7 @@ fn terminate_server_stream(
     let s_idx = find_active_h2_stream_by_id(sess, stream_id);
     let p_idx = h2_stream_pool_idx(sess, s_idx);
     if p_idx >= 0 && p_idx < g_h2_srv_streams.len {
-        let st .= g_h2_srv_streams[p_idx];
+        let st .= g_h2_srv_streams[p_idx].value;
         if st.spill_slab_idx >= 0 {
             release_spill_slab_chain(pipeline.slab_pool, st.spill_slab_idx);
         }
@@ -944,11 +938,22 @@ fn terminate_server_stream(
     }
 }
 
+// Reclaims trailing free H2 server stream and extra slots while preserving ABA generations.
+// Caller must hold no references or slices into `g_h2_srv_streams` or `g_h2_srv_stream_ext`.
+fn trim_h2_srv_stream_pools() {
+    if g_h2_srv_streams_fs.live_count == 0 {
+        let _ = core::nest_arena_trim(g_h2_srv_streams, g_h2_srv_streams_fs);
+    }
+    if g_h2_srv_stream_ext_fs.live_count == 0 {
+        let _ = core::nest_arena_trim(g_h2_srv_stream_ext, g_h2_srv_stream_ext_fs);
+    }
+}
+
 fn cleanup_h2_server_session(sess: H2ServerSession&, pipeline: server::ServerPipelineConfig&) {
     for i in sess.stream_slots.len {
         let p_idx = h2_stream_pool_idx(sess, i);
         if p_idx >= 0 && p_idx < g_h2_srv_streams.len {
-            let st .= g_h2_srv_streams[p_idx];
+            let st .= g_h2_srv_streams[p_idx].value;
             if st.active && st.spill_slab_idx >= 0 {
                 release_spill_slab_chain(pipeline.slab_pool, st.spill_slab_idx);
             }

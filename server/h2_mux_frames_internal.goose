@@ -34,7 +34,7 @@ inline fn count_active_conn_spill_slabs(sess: const H2ServerSession&) -> i64 {
     for i in sess.stream_slots.len {
         let p_idx = h2_stream_pool_idx(sess, i);
         guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { continue; }
-        let st .= g_h2_srv_streams[p_idx];
+        let st .= g_h2_srv_streams[p_idx].value;
         if st.active && st.spill_slab_idx >= 0 {
             count++;
         }
@@ -355,13 +355,13 @@ inline fn apply_h2_trailer_block<B>(
     guard validate_decoded_map_bounds(dec_headers) else {
         return rst_and_terminate_stream(sess, pipeline, stream_id, rfc::H2_ERR_INTERNAL_ERROR, out_wire);
     }
-    let st .= g_h2_srv_streams[p_idx];
+    let st .= g_h2_srv_streams[p_idx].value;
     if dec_headers.entries.len > 0 {
         let ext_i = ensure_h2_stream_ext(st);
         guard ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len else {
             return rst_and_terminate_stream(sess, pipeline, stream_id, rfc::H2_ERR_INTERNAL_ERROR, out_wire);
         }
-        guard append_h2_headers_checked(dec_headers, g_h2_srv_stream_ext[ext_i].trailers) else {
+        guard append_h2_headers_checked(dec_headers, g_h2_srv_stream_ext[ext_i].value.trailers) else {
             return rst_and_terminate_stream(sess, pipeline, stream_id, rfc::H2_ERR_INTERNAL_ERROR, out_wire);
         }
     }
@@ -421,7 +421,7 @@ inline fn apply_h2_request_block<B>(
         }
         return rst_and_terminate_stream(sess, pipeline, stream_id, rfc::H2_ERR_REFUSED_STREAM, out_wire);
     }
-    let st .= g_h2_srv_streams[p_idx];
+    let st .= g_h2_srv_streams[p_idx].value;
     guard validate_decoded_map_bounds(dec_headers) && apply_decoded_pseudo_to_stream(st, pseudo) &&
         append_h2_headers_checked(dec_headers, st.headers) else {
         return rst_and_terminate_stream(sess, pipeline, stream_id, rfc::H2_ERR_INTERNAL_ERROR, out_wire);
@@ -482,7 +482,7 @@ inline fn detect_h2_trailer_and_reject(
     let s_idx = find_active_h2_stream_by_id(sess, hdr.stream_id);
     let p_idx = h2_stream_pool_idx(sess, s_idx);
     guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { return false; }
-    let st .= g_h2_srv_streams[p_idx];
+    let st .= g_h2_srv_streams[p_idx].value;
     guard st.headers_received else { return false; }
     if st.body_received {
         sess.header_accum_rejected_err = rfc::H2_ERR_STREAM_CLOSED;
@@ -591,7 +591,7 @@ fn process_stream_data_ingress<B>(
 ) -> bool, bool {
     let p_idx = h2_stream_pool_idx(sess, s_idx as i64);
     guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { return false, true; }
-    let st .= g_h2_srv_streams[p_idx];
+    let st .= g_h2_srv_streams[p_idx].value;
 
     let total_bytes = core::add_sat_i64(st.body_bytes_len, payload.len);
     let body_cap = if max_body_bytes > 0 { min(max_body_bytes, 1048576) } else { 1048576 };
@@ -677,7 +677,7 @@ inline fn replenish_ingress_data_windows<B>(
     guard !skip_stream_window else { return; }
     let p_idx = h2_stream_pool_idx(sess, s_idx as i64);
     guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { return; }
-    let st .= g_h2_srv_streams[p_idx];
+    let st .= g_h2_srv_streams[p_idx].value;
     st.unclaimed_local_window = core::add_sat_i64(st.unclaimed_local_window, f_len);
     guard !sess.defer_ingress_window_updates && st.unclaimed_local_window >= threshold else { return; }
     let st_inc = st.unclaimed_local_window;
@@ -710,7 +710,7 @@ fn flush_pending_ingress_windows<B>(sess: H2ServerSession&, out_wire: B&) {
     for i in sess.stream_slots.len {
         let p_idx = h2_stream_pool_idx(sess, i);
         guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { continue; }
-        let st .= g_h2_srv_streams[p_idx];
+        let st .= g_h2_srv_streams[p_idx].value;
         guard st.active && !st.body_received && st.unclaimed_local_window >= threshold else { continue; }
         let st_inc = st.unclaimed_local_window;
         guard emit_window_update(st.stream_id, st_inc as u32, out_wire) else { continue; }
@@ -763,7 +763,7 @@ inline fn finalize_h2_data_end_stream<B>(
     let actual_len = if st.spill_slab_idx >= 0 {
         st.body_bytes_len
     } else if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
-        g_h2_srv_stream_ext[ext_i].body.len
+        g_h2_srv_stream_ext[ext_i].value.body.len
     } else {
         0
     };
@@ -820,7 +820,7 @@ fn resolve_open_h2_data_stream<B>(
         emit_goaway(sess, rfc::H2_ERR_PROTOCOL_ERROR, out_wire);
         return -1, false, false;
     }
-    if g_h2_srv_streams[p_idx].body_received {
+    if g_h2_srv_streams[p_idx].value.body_received {
         terminate_server_stream(sess, pipeline, hdr.stream_id);
         return reject_closed_data_stream(sess, hdr.stream_id, hdr.length, out_wire);
     }
@@ -854,7 +854,7 @@ fn process_ingress_data<B>(
     guard ready else { return conn_ok; }
     let p_idx = h2_stream_pool_idx(sess, s_idx as i64);
     guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { return true; }
-    let st .= g_h2_srv_streams[p_idx];
+    let st .= g_h2_srv_streams[p_idx].value;
 
     let d_len = data_slice.len;
     let flow_err = http2::on_data_frame_received(sess.conn, hdr, d_len as u32);

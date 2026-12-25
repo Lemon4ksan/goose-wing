@@ -157,7 +157,7 @@ inline fn process_ingress_rst_stream(
     for i in sess.stream_slots.len {
         let p_idx = h2_stream_pool_idx(sess, i);
         guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { continue; }
-        let st .= g_h2_srv_streams[p_idx];
+        let st .= g_h2_srv_streams[p_idx].value;
         guard st.active && st.stream_id == stream_id else { continue; }
         if st.spill_slab_idx >= 0 {
             release_spill_slab_chain(pipeline.slab_pool, st.spill_slab_idx);
@@ -210,7 +210,7 @@ inline fn copy_stream_headers_and_trailers(st: const H2ServerStream&, req: http:
     }
     let ext_i = h2_stream_ext_idx(st);
     if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
-        http::append_all_headers(g_h2_srv_stream_ext[ext_i].trailers, req.trailers);
+        http::append_all_headers(g_h2_srv_stream_ext[ext_i].value.trailers, req.trailers);
     }
     return true;
 }
@@ -282,7 +282,7 @@ inline fn flush_pending_inline_body<B>(
     out_wire:         B&,
 ) -> bool {
     guard ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len else { return true; }
-    let ext_body .= g_h2_srv_stream_ext[ext_i].body;
+    let ext_body .= g_h2_srv_stream_ext[ext_i].value.body;
     let sent = emit_response_data(
         sess, target_stream_id, ext_body[..], sess.conn.peer_max_frame_size, out_wire, !has_trailers,
     );
@@ -301,7 +301,7 @@ inline fn flush_pending_trailers<B>(
     out_wire:         B&,
 ) -> bool {
     guard ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len else { return true; }
-    return try_emit_response_trailers(sess, target_stream_id, g_h2_srv_stream_ext[ext_i].trailers, out_wire);
+    return try_emit_response_trailers(sess, target_stream_id, g_h2_srv_stream_ext[ext_i].value.trailers, out_wire);
 }
 
 fn flush_pending_server_stream<B>(
@@ -312,7 +312,7 @@ fn flush_pending_server_stream<B>(
 ) {
     let p_idx = h2_stream_pool_idx(sess, stream_idx);
     guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { return; }
-    let st .= g_h2_srv_streams[p_idx];
+    let st .= g_h2_srv_streams[p_idx].value;
     let target_stream_id = st.stream_id;
 
     // Enforce SpillSlab lease expiry even when peer send quota is 0 so stalled peers cannot pin slabs.
@@ -326,7 +326,8 @@ fn flush_pending_server_stream<B>(
 
     let has_trailers = st.pending_has_trailers;
     let ext_i = h2_stream_ext_idx(st);
-    let has_inline_body = ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len && g_h2_srv_stream_ext[ext_i].body.len > 0;
+    let has_inline_body = ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len &&
+        g_h2_srv_stream_ext[ext_i].value.body.len > 0;
     if st.spill_slab_idx >= 0 || has_inline_body {
         guard http2::compute_stream_send_quota(sess.conn, target_stream_id) > 0 else { return; }
         let flushed = if st.spill_slab_idx >= 0 {
@@ -354,7 +355,7 @@ inline fn stash_pending_response_body(
     if rem_slice.len <= H2_SERVER_STREAM_INLINE_BODY_CAP {
         let ext_i = ensure_h2_stream_ext(st);
         if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len &&
-            g_h2_srv_stream_ext[ext_i].body.try_set(rem_slice) {
+            g_h2_srv_stream_ext[ext_i].value.body.try_set(rem_slice) {
             return true;
         }
     }
@@ -366,7 +367,7 @@ inline fn stash_pending_trailers(st: H2ServerStream&, trailers: const http::Head
     if has_trailers {
         let ext_i = ensure_h2_stream_ext(st);
         if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
-            let ext_tr .= g_h2_srv_stream_ext[ext_i].trailers;
+            let ext_tr .= g_h2_srv_stream_ext[ext_i].value.trailers;
             ext_tr.reset_for_keep_alive();
             http::append_all_headers(trailers, ext_tr);
             st.pending_has_trailers = true;
@@ -375,7 +376,7 @@ inline fn stash_pending_trailers(st: H2ServerStream&, trailers: const http::Head
     }
     let ext_i = h2_stream_ext_idx(st);
     if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
-        g_h2_srv_stream_ext[ext_i].trailers.reset_for_keep_alive();
+        g_h2_srv_stream_ext[ext_i].value.trailers.reset_for_keep_alive();
     }
     st.pending_has_trailers = false;
     maybe_release_h2_stream_ext_if_empty(st);
@@ -446,7 +447,7 @@ fn next_ready_h2_stream(sess: const H2ServerSession&) -> i64 {
     for i in sess.stream_slots.len {
         let p_idx = h2_stream_pool_idx(sess, i);
         guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { continue; }
-        let st .= g_h2_srv_streams[p_idx];
+        let st .= g_h2_srv_streams[p_idx].value;
         if st.active && !st.response_sent && !st.headers_sent &&
            !st.pending_async && st.headers_received && st.body_received {
             return i;
@@ -463,7 +464,7 @@ fn flush_h2_stream_tails<B>(
     for i in sess.stream_slots.len {
         let p_idx = h2_stream_pool_idx(sess, i);
         guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { continue; }
-        let st .= g_h2_srv_streams[p_idx];
+        let st .= g_h2_srv_streams[p_idx].value;
         if st.active && !st.response_sent && st.headers_sent {
             flush_pending_server_stream(sess, pipeline, i, out_wire);
         }
@@ -532,7 +533,7 @@ inline fn load_h2_stream_body(
     } else {
         let ext_i = h2_stream_ext_idx(st);
         if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
-            let ext_body .= g_h2_srv_stream_ext[ext_i].body;
+            let ext_body .= g_h2_srv_stream_ext[ext_i].value.body;
             let body_n = ext_body.len;
             guard body_n >= 0 && body_n <= ext_body.len else { return false; }
             out_req.body.append(ext_body[..body_n]);
@@ -561,7 +562,7 @@ fn execute_h2_stream_async<Stage, B>(
     guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else {
         return server::PipelineOutcome.RateLimited;
     }
-    let st .= g_h2_srv_streams[p_idx];
+    let st .= g_h2_srv_streams[p_idx].value;
     let target_stream_id = st.stream_id;
     server::reset_server_request_fast(out_req);
     out_req.body_consumed = false;
@@ -628,10 +629,10 @@ fn complete_pending_h2_stream_response<Stage, B>(
 ) -> bool {
     let stream_idx = find_active_h2_stream_by_id(sess, target_stream_id);
     let p_idx = h2_stream_pool_idx(sess, stream_idx);
-    guard p_idx >= 0 && p_idx < g_h2_srv_streams.len && g_h2_srv_streams[p_idx].pending_async else {
+    guard p_idx >= 0 && p_idx < g_h2_srv_streams.len && g_h2_srv_streams[p_idx].value.pending_async else {
         return false;
     }
-    let st .= g_h2_srv_streams[p_idx];
+    let st .= g_h2_srv_streams[p_idx].value;
     st.pending_async = false;
 
     var res = http::Response { .. };
@@ -659,7 +660,7 @@ fn dispatch_ready_server_streams<Stage, B>(
     for i in sess.stream_slots.len {
         let p_idx = h2_stream_pool_idx(sess, i);
         guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { continue; }
-        let st .= g_h2_srv_streams[p_idx];
+        let st .= g_h2_srv_streams[p_idx].value;
         guard st.active && !st.response_sent else { continue; }
         if st.headers_sent {
             flush_pending_server_stream(sess, pipeline, i, out_wire);
@@ -727,7 +728,7 @@ inline fn h2c_copy_upgrade_request_to_stream(
 ) -> bool {
     let p_idx = h2_stream_pool_idx(sess, st_idx);
     guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { return false; }
-    let st .= g_h2_srv_streams[p_idx];
+    let st .= g_h2_srv_streams[p_idx].value;
     let path_str = if req.url.len > 0 { req.url[..] } else { "/" };
     let host_str = http::header(req, "host").trim_lws();
     guard st.method.try_set(req.method[..]) && st.path.try_set(path_str) &&

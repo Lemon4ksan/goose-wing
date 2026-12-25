@@ -1778,7 +1778,7 @@ fn test_graceful_shutdown_and_protocol_guards() {
         wu_wire.len == 26 &&
             sess2.conn.unclaimed_recv_window == 0 &&
             p_slot >= 0 &&
-            server_internal::g_h2_srv_streams[p_slot].unclaimed_local_window == 0,
+            server_internal::g_h2_srv_streams[p_slot].value.unclaimed_local_window == 0,
     );
 
     // Exercise HuffContext / huff_decode_step & has_lower_urgency_ready

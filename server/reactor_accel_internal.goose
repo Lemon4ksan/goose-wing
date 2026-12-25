@@ -112,16 +112,6 @@ inline fn reactor_finalize_quarantined(
     }
 }
 
-inline fn reactor_finalize_quarantined_accel(
-    accel:     net::ReactorAccelRuntime&,
-    slot_pool: ReactorSlotPool&,
-    slot:      i64,
-) {
-    if net::reactor_finalize_quarantined_slot(accel, slot) {
-        free_reactor_conn_slot(slot_pool, slot);
-    }
-}
-
 // Invariant(rio-completion-drain): Matches socket_context with
 // reactor_accel_match_any_token so quarantined slots still drain with matching
 // non-zero slot_gen. When rio_tx_cq == 0, releases the TX pool bid from bits 8..23
@@ -699,94 +689,6 @@ fn requeue_uring_short_tx_span(
     return true;
 }
 
-fn requeue_uring_short_tx(
-    accel: net::ReactorAccelRuntime&,
-    table: server::SoAConnTable&,
-    slot:  i64,
-    sent:  i64,
-) -> bool {
-    guard slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS else { return false; }
-    return requeue_uring_short_tx_span(accel, table, slot, sent, accel.slot_uring_tx_rem_len[slot]);
-}
-
-inline fn reactor_close_legacy_accel_slot(
-    table:         server::SoAConnTable&,
-    leftover_pool: slice_pool<u8>&,
-    slot_pool:     ReactorSlotPool&,
-    slot:          i64,
-    total_served:  i64&,
-) {
-    if slot >= 0 && slot < table.fds.len && table.fds[slot] > 0 {
-        let _ = reactor_free_pooled_slice(table.leftover_lens, table.leftover_offs, leftover_pool, slot);
-        reactor_free_slot_tls_ct(table, leftover_pool, slot);
-        // Defense(reactor-quarantine-order): Cancels/quarantines async ops before closing FD and
-        // only frees SoA slot when retired.
-        let accel_freed = net::reactor_quarantine_or_reset_slot(server::g_reactor_accel, slot);
-        var tr = table.slot_transport(slot);
-        tr.close();
-        if accel_freed {
-            table.soa_table_free(slot);
-            free_reactor_conn_slot(slot_pool, slot);
-        }
-    }
-    total_served = core::add_sat_i64(total_served, 1);
-}
-
-// Defense(stale-tx-gen): Requires !slot_tx_notif_pending and a non-zero
-// slot_uring_tx_gen[slot] matching slot_gen[slot] before re-sending rem_len - sent.
-// Without the generation check, a recycled slot can re-send a closed conn's slab.
-fn try_handle_uring_short_tx_cqe(
-    cqe:           const net_internal::UringCqe&,
-    table:         server::SoAConnTable&,
-    leftover_pool: slice_pool<u8>&,
-    slot_pool:     ReactorSlotPool&,
-    slot:          i64,
-    total_served:  i64&,
-) -> bool {
-    guard is_active_slot(table, slot) && cqe.res > 0
-        && !server::g_reactor_accel.slot_tx_notif_pending[slot] else {
-        return false;
-    }
-    let sent = cqe.res as i64;
-    guard server::g_reactor_accel.slot_uring_tx_gen[slot] != 0
-        && server::g_reactor_accel.slot_uring_tx_gen[slot] == server::g_reactor_accel.slot_gen[slot]
-        && sent < server::g_reactor_accel.slot_uring_tx_rem_len[slot] else {
-        return false;
-    }
-    if requeue_uring_short_tx(server::g_reactor_accel, table, slot, sent) {
-        return true;
-    }
-    server::g_reactor_accel.slot_uring_tx_rem_len[slot] = 0;
-    server::g_reactor_accel.slot_uring_tx_gen[slot] = 0;
-    server::g_reactor_accel.slot_tx_inflight[slot] = false;
-    net::release_uring_tx_buf(server::g_reactor_accel, slot);
-    reactor_close_legacy_accel_slot(table, leftover_pool, slot_pool, slot, total_served);
-    return true;
-}
-
-fn finish_uring_send_cqe_slot(
-    cqe_res:       i32,
-    is_notif:      bool,
-    table:         server::SoAConnTable&,
-    leftover_pool: slice_pool<u8>&,
-    slot_pool:     ReactorSlotPool&,
-    slot:          i64,
-    total_served:  i64&,
-) {
-    guard is_active_slot(table, slot) else { return; }
-    if is_notif {
-        if server::g_reactor_accel.slot_close_after_tx[slot] &&
-            !server::g_reactor_accel.slot_tx_inflight[slot] {
-            reactor_close_legacy_accel_slot(table, leftover_pool, slot_pool, slot, total_served);
-        }
-        return;
-    }
-    if (cqe_res <= 0 || server::g_reactor_accel.slot_close_after_tx[slot]) &&
-        !server::g_reactor_accel.slot_tx_notif_pending[slot] {
-        reactor_close_legacy_accel_slot(table, leftover_pool, slot_pool, slot, total_served);
-    }
-}
-
 inline fn update_uring_send_cqe_pending(
     accel:     net::ReactorAccelRuntime&,
     slot:      i64,
@@ -815,40 +717,6 @@ inline fn release_uring_tx_if_idle(
         table.tx_stall_deadlines_ms[slot] = 0;
     }
     return true;
-}
-
-// Defense(zerocopy-notif-lifetime): Legacy g_reactor_accel SEND handler sets
-// slot_tx_notif_pending on URING_CQE_F_MORE and holds release_uring_tx_buf, short-TX
-// state reset, and close teardown until !slot_tx_inflight && !slot_tx_notif_pending
-// after the matching URING_CQE_F_NOTIF. Early release causes DMA UAF or data leaks.
-fn reactor_dispatch_uring_send_cqe(
-    _server:       server::HttpServer&,
-    cqe:           const net_internal::UringCqe&,
-    table:         server::SoAConnTable&,
-    leftover_pool: slice_pool<u8>&,
-    slot_pool:     ReactorSlotPool&,
-    total_served:  i64&,
-) {
-    let slot, ok_tok, is_quarantined = net::reactor_accel_match_any_token(
-        server::g_reactor_accel, cqe.user_data,
-    );
-    guard ok_tok && slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS else { return; }
-    let is_notif = (cqe.flags & net_internal::URING_CQE_F_NOTIF) != 0;
-    let has_more = (cqe.flags & net_internal::URING_CQE_F_MORE) != 0;
-    if !is_notif && !has_more && !is_quarantined && try_handle_uring_short_tx_cqe(
-        cqe, table, leftover_pool, slot_pool, slot, total_served,
-    ) {
-        return;
-    }
-    update_uring_send_cqe_pending(server::g_reactor_accel, slot, cqe.flags);
-    let _ = release_uring_tx_if_idle(server::g_reactor_accel, table, slot);
-    if is_quarantined {
-        reactor_finalize_quarantined_accel(server::g_reactor_accel, slot_pool, slot);
-        return;
-    }
-    finish_uring_send_cqe_slot(
-        cqe.res, is_notif, table, leftover_pool, slot_pool, slot, total_served,
-    );
 }
 
 // Defense(stale-tx-gen): Worker-local short-TX check requiring !slot_tx_notif_pending
