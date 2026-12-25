@@ -13,7 +13,8 @@ link-time OpenSSL, Schannel, or `liburing` dependencies.
 Supported platforms: Linux `x86_64`, macOS `arm64`, and Windows `x86_64` (GCC or
 Clang compiles C11 shims in `shim/`).
 
-![goose-wing entrypoint layers](.github/assets/layers.svg)
+![goose-wing layers](.github/assets/layers-light.svg#gh-light-mode-only)
+![goose-wing layers](.github/assets/layers-dark.svg#gh-dark-mode-only)
 
 ## Quick start
 
