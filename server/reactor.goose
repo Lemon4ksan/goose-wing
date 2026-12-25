@@ -69,7 +69,15 @@ var g_reactor_tls_hs_bufs: u8[65536][>..] = [];
 
 var g_reactor_conn_pool: server_internal::ReactorConnectionPool = server_internal::ReactorConnectionPool { .. };
 
-var g_reactor_accel: net::ReactorAccelRuntime = net::ReactorAccelRuntime { .. };
+// Releases per-thread legacy reactor scratch buffers when no slices into them are held.
+fn trim_reactor_thread_bufs() {
+    g_reactor_cork_bufs.clear();
+    g_reactor_tls_plain_bufs.clear();
+    g_reactor_tls_seal_bufs.clear();
+    g_reactor_tls_rx_bufs.clear();
+    g_reactor_tls_hs_bufs.clear();
+    server_internal::g_reactor_wire_cork.clear();
+}
 
 // Opens a listening TCP socket configured for OS completion accelerators when supported.
 fn reactor_listen_accelerated(server: const HttpServer&, backlog: i32 = 0) -> i64 {
@@ -360,6 +368,8 @@ fn serve_reactor_loop<Stage>(
         wk, wk.accel.epfd, table, leftover_pool, slot_pool, server.pipeline,
     );
     server_internal::reactor_sync_leftover_telemetry(wk, server);
+    server_internal::trim_h2_srv_stream_pools();
+    trim_reactor_thread_bufs();
     return turn.total_served;
 }
 

@@ -755,7 +755,7 @@ fn client_complete_with_ch1(
 
     var ep, ok_ep = tls_internal::pure_open_blocking_client_endpoint(cli_cfg, slot_idx);
     guard ok_ep && ep.pure_slot >= 0 else { return false; }
-    let slot .= tls_internal::g_pure_tls_slots[ep.pure_slot as i64];
+    let slot .= tls_internal::g_pure_tls_slots[ep.pure_slot as i64].value;
     slot.stage = tls_internal::PureHsStage.ClientWaitEE;
     slot.client_random = cli_rand;
     slot.cipher_suite = sh.cipher_suite;
@@ -1255,7 +1255,7 @@ fn test_pure_endpoint_compat() {
     assert(srv_cfg.key_pem_file.try_set(key_path));
     var srv, srv_st = tls::tls_endpoint_open(srv_cfg);
     assert(srv_st == tls::TlsBackendStatus.Ok && srv.pure_slot >= 0);
-    let ep_rsa_slot = tls_internal::g_pure_tls_slots[srv.pure_slot as i64].rsa_key_slot;
+    let ep_rsa_slot = tls_internal::g_pure_tls_slots[srv.pure_slot as i64].value.rsa_key_slot;
     assert(ep_rsa_slot >= 0 && tls::g_tls_rsa_keys[ep_rsa_slot as i64].in_use);
 
     let store, ok_st = tls::trust_store_alloc();
@@ -1278,7 +1278,7 @@ fn test_pure_endpoint_compat() {
     assert(pump_pure_endpoints(cli, srv));
 
     // RSA key slot and priv_seed MUST already be reclaimed immediately after handshake completion.
-    let srv_slot .= tls_internal::g_pure_tls_slots[srv.pure_slot as i64];
+    let srv_slot .= tls_internal::g_pure_tls_slots[srv.pure_slot as i64].value;
     assert(srv_slot.rsa_key_slot == -1);
     assert(!tls::g_tls_rsa_keys[ep_rsa_slot as i64].in_use);
     assert(tls::g_tls_rsa_keys[ep_rsa_slot as i64].d.len == 0);
@@ -1463,7 +1463,7 @@ fn test_oversized_hs_msg_fails_immediately() {
     let s_iv:  u8[12] = [0x31; 12];
     let c_key: u8[16] = [0x41; 16];
     let c_iv:  u8[12] = [0x51; 12];
-    let slot .= tls_internal::g_pure_tls_slots[ep.pure_slot as i64];
+    let slot .= tls_internal::g_pure_tls_slots[ep.pure_slot as i64].value;
     let init_ks, ok_iks = tls_internal::ks_init(rfc::TLS_CIPHER_AES_128_GCM_SHA256);
     assert(ok_iks);
     slot.stage = tls_internal::PureHsStage.ServerWaitClientFinished;

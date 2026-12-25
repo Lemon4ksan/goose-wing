@@ -692,14 +692,20 @@ fn test_phase2a_trust_store_handle_pool(t: lit::T&) {
         sub.assert_eq(tls::trust_store_len(h1), 1, "trust store len == 1");
         let idx1 = h1.slot_idx as i64;
         sub.require_true(idx1 >= 0 && idx1 < tls_internal::g_tls_trust_stores.len);
-        sub.assert_true(tls_internal::g_tls_trust_stores[idx1].policy_hash_dirty, "mutation marks hash dirty");
+        sub.assert_true(
+            tls_internal::g_tls_trust_stores[idx1].value.policy_hash_dirty,
+            "mutation marks hash dirty",
+        );
 
         var inline_store = tls::TrustAnchorStore { .. };
         sub.require_true(tls::add_trust_anchor_cert_der(inline_store, cert1[..]));
         let expect_h1 = tls_internal::compute_trust_store_policy_hash(inline_store);
         let got_h1 = tls::trust_store_policy_hash(h1);
         sub.assert_eq(got_h1, expect_h1, "cached policy_hash matches inline computation");
-        sub.assert_false(tls_internal::g_tls_trust_stores[idx1].policy_hash_dirty, "hash cached after read");
+        sub.assert_false(
+            tls_internal::g_tls_trust_stores[idx1].value.policy_hash_dirty,
+            "hash cached after read",
+        );
         sub.assert_eq(tls::trust_store_policy_hash(h1), expect_h1, "second policy_hash read uses cache");
 
         // 2. Second mutation invalidates cache and updates policy_hash.
@@ -1157,7 +1163,7 @@ fn test_pack5_fragmented_post_hs_and_eoed_scrub(t: lit::T&) {
             tls_internal::pure_install_server_cred_pem(p_idx, p_gen + 1, "cert", "key"),
             "pure_install_server_cred_pem rejects stale generation",
         );
-        tls_internal::reset_and_wipe_pure_slot(tls_internal::g_pure_tls_slots[p_idx as i64]);
+        tls_internal::reset_and_wipe_pure_slot(p_idx as i64);
 
         // 3. pure_decrypt_eoed_one_record scrubs consumed EOED bytes from io.wire_in.
         var pslot = tls_internal::PureTlsSlot {

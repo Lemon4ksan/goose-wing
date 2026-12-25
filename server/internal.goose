@@ -32,7 +32,7 @@ inline fn unlink_cache_prev(cache: server::HttpRouteCache&, idx: i32, prev: i64,
     } else {
         let pg = server::route_cache_entry_gidx(cache, prev);
         if pg >= 0 && pg < server::g_route_cache_entries.len {
-            server::g_route_cache_entries[pg].next_lru = next as i32;
+            server::g_route_cache_entries[pg].value.next_lru = next as i32;
         }
     }
 }
@@ -41,7 +41,7 @@ inline fn unlink_cache_prev(cache: server::HttpRouteCache&, idx: i32, prev: i64,
 fn detach_cache_lru(cache: server::HttpRouteCache&, idx: i32) {
     let g_idx = server::route_cache_entry_gidx(cache, idx);
     guard g_idx >= 0 && g_idx < server::g_route_cache_entries.len else { return; }
-    let node .= server::g_route_cache_entries[g_idx];
+    let node .= server::g_route_cache_entries[g_idx].value;
     let prev: i64 = node.prev_lru;
     let next: i64 = node.next_lru;
     node.prev_lru = -1;
@@ -52,7 +52,7 @@ fn detach_cache_lru(cache: server::HttpRouteCache&, idx: i32) {
     } else {
         let ng = server::route_cache_entry_gidx(cache, next);
         if ng >= 0 && ng < server::g_route_cache_entries.len {
-            server::g_route_cache_entries[ng].prev_lru = prev as i32;
+            server::g_route_cache_entries[ng].value.prev_lru = prev as i32;
         }
     }
 }
@@ -62,7 +62,7 @@ fn attach_cache_lru_tail(cache: server::HttpRouteCache&, idx: i32) {
     let g_idx = server::route_cache_entry_gidx(cache, idx);
     guard g_idx >= 0 && g_idx < server::g_route_cache_entries.len else { return; }
     let tail = cache.lru_tail;
-    let node .= server::g_route_cache_entries[g_idx];
+    let node .= server::g_route_cache_entries[g_idx].value;
     node.prev_lru = tail;
     node.next_lru = -1;
     if tail < 0 {
@@ -70,7 +70,7 @@ fn attach_cache_lru_tail(cache: server::HttpRouteCache&, idx: i32) {
     } else {
         let tg = server::route_cache_entry_gidx(cache, tail);
         if tg >= 0 && tg < server::g_route_cache_entries.len {
-            server::g_route_cache_entries[tg].next_lru = idx;
+            server::g_route_cache_entries[tg].value.next_lru = idx;
         }
     }
     cache.lru_tail = idx;

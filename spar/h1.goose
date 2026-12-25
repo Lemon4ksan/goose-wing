@@ -434,13 +434,14 @@ fn h1_finalize_head(s: H1Conn&, view: const QuillView&) -> bool, ProtoError {
         return false, ProtoError.None;
     }
     // RFC 9110 Section 9.3.6: any 2xx response to CONNECT opens a tunnel; ignore framing
-    // headers and never consume tunnel bytes as an HTTP message body.
+    // headers and pass subsequent raw tunnel bytes through until EOF.
     if s.role == Role.Client && s.active_req_connect {
         s.active_req_connect = false;
         if st >= 200 && st < 300 {
             s.keep_alive = false;
-            s.phase = H1Phase.Done;
-            return true, ProtoError.None;
+            s.phase = H1Phase.FixedBody;
+            s.body_rem = -1;
+            return false, ProtoError.None;
         }
     }
     if (s.quill.msg_flags & QUILL_MSG_CONN_CLOSE) != 0 {

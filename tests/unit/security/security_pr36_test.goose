@@ -403,8 +403,7 @@ fn test_round3_client_alerts(t: lit::T&) {
 
         let ep_slot = client_internal::h3_ep_alloc_slot();
         sub.assert_ge(ep_slot, 0 as i64, "alloc H3 pool slot");
-        client_internal::g_h3_ep_pool[ep_slot] = client_internal::H3PooledEndpointSlot {
-            active:      true,
+        client_internal::g_h3_ep_pool[ep_slot].value = client_internal::H3PooledEndpointSlot {
             established: true,
             session_tag: 77,
             policy_hash: 11,
@@ -413,20 +412,21 @@ fn test_round3_client_alerts(t: lit::T&) {
             h3_conn:     http3::Connection { state: http3::ConnState.Active, .. },
             ..
         };
-        let _ = client_internal::g_h3_ep_pool[ep_slot].origin_key.try_set("https://dead-h3.example:443");
+        let _ = client_internal::g_h3_ep_pool[ep_slot].value.origin_key.try_set("https://dead-h3.example:443");
         sub.assert_eq(
             client_internal::h3_ep_find_pooled_slot(77, "https://dead-h3.example:443", 11, 443),
             ep_slot,
             "active H3 slot matches pool",
         );
-        client_internal::g_h3_ep_pool[ep_slot].established = false;
-        client_internal::g_h3_ep_pool[ep_slot].h3_conn.state = http3::ConnState.Closed;
+        client_internal::g_h3_ep_pool[ep_slot].value.established = false;
+        client_internal::g_h3_ep_pool[ep_slot].value.h3_conn.state = http3::ConnState.Closed;
         sub.assert_lt(
             client_internal::h3_ep_find_pooled_slot(77, "https://dead-h3.example:443", 11, 443),
             0 as i64,
             "#624 closed/unestablished H3 slot evicted from pool match",
         );
-        client_internal::g_h3_ep_pool[ep_slot] = client_internal::H3PooledEndpointSlot { .. };
+        client_internal::g_h3_ep_pool[ep_slot].value.qep.slot_idx = -1;
+        client_internal::h3_ep_close_slot(ep_slot);
 
         var ctx_a = client_internal::RequestExecutionContext {
             had_cross_site_hop: false,
@@ -504,7 +504,6 @@ fn test_round3_tls_quic_alerts(t: lit::T&) {
         sub.assert_bytes_eq(got_cli_tp[..], cli_tp[..], "#628 copied peer TP remains valid after slot close");
 
         var q_cli_slot = tls::QuicTlsClientSlot {
-            active:             true,
             early_data_offered: true,
             psk_resumed:        false,
             ..

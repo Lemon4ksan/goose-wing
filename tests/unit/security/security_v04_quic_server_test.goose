@@ -479,12 +479,12 @@ fn test_srv_603_604_605_h2_mux(t: lit::T&) {
         let s_idx, ok_s = server_internal::find_or_alloc_stream(sess, 1);
         sub.assert_true(ok_s, "allocated H2 stream 1");
         let p_idx = server_internal::h2_stream_pool_idx(sess, s_idx as i64);
-        let st .= server_internal::g_h2_srv_streams[p_idx];
+        let st .= server_internal::g_h2_srv_streams[p_idx].value;
         st.headers_sent = true;
         let ext_i = server_internal::ensure_h2_stream_ext(st);
         sub.assert_true(ext_i >= 0, "allocated H2 stream extra");
         st.pending_has_trailers = true;
-        let _ = server_internal::g_h2_srv_stream_ext[ext_i].trailers.append_header("x-trail", "done");
+        let _ = server_internal::g_h2_srv_stream_ext[ext_i].value.trailers.append_header("x-trail", "done");
         sess.conn.conn_send_window = 0;
 
         var out_tr: u8[>..] = [];
@@ -501,7 +501,7 @@ fn test_srv_603_604_605_h2_mux(t: lit::T&) {
         let s2_idx, ok_s2 = server_internal::find_or_alloc_stream(sess, 3);
         sub.assert_true(ok_s2, "allocated H2 stream 3");
         let p2_idx = server_internal::h2_stream_pool_idx(sess, s2_idx as i64);
-        let st2 .= server_internal::g_h2_srv_streams[p2_idx];
+        let st2 .= server_internal::g_h2_srv_streams[p2_idx].value;
         st2.headers_sent = true;
         sub.assert_true(
             server_internal::lease_spill_slab_with_data(cfg.slab_pool, st2, "queued-body"),

@@ -774,7 +774,7 @@ inline fn pure_early_data_state(ep: const tls::TlsEndpoint&) -> tls::EarlyDataSt
     guard tls_internal::is_live_pure_slot(slot, ep.pure_gen) else {
         return tls::EarlyDataState.None;
     }
-    return slot.early_data.state;
+    return slot.value.early_data.state;
 }
 
 fn check_bogo_ech_and_early_data(

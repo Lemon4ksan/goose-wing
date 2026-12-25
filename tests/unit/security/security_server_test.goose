@@ -593,69 +593,69 @@ fn test_alert_389_rio_tls_slot_pool_no_leak(t: lit::T&) {
 fn test_alert_386_uring_short_tx_requeue(t: lit::T&) {
     t.run("Alert #386: URING SEND short write preserves slab and re-queues unsent tail") { sub =>
         let slot: i64 = 3;
-        defer {
-            net::reactor_reset_accel_slot(server::g_reactor_accel, slot);
-            server::g_reactor_accel.uring_sqe_batch.clear();
-            server::g_reactor_accel.uring_fd = -1;
-            server::g_reactor_accel.mode = net::ReactorAccelMode.PollFallback;
-            server::g_reactor_accel.slot_uring_tx_rem_len[slot] = 0;
-            server::g_reactor_accel.slot_uring_tx_gen[slot] = 0;
-        }
-        server::g_reactor_accel.mode = net::ReactorAccelMode.IoUring;
-        server::g_reactor_accel.uring_fd = 1;
-        server::g_reactor_accel.uring_sqe_batch.clear();
-        net::init_uring_tx_pool(server::g_reactor_accel);
-
         var srv = server::new_http_server("127.0.0.1", 8080);
         var wk = server_internal::ReactorWorkerContext { .. };
+        defer {
+            net::reactor_reset_accel_slot(wk.accel, slot);
+            wk.accel.uring_sqe_batch.clear();
+            wk.accel.uring_fd = -1;
+            wk.accel.mode = net::ReactorAccelMode.PollFallback;
+            wk.accel.slot_uring_tx_rem_len[slot] = 0;
+            wk.accel.slot_uring_tx_gen[slot] = 0;
+        }
+        wk.accel.mode = net::ReactorAccelMode.IoUring;
+        wk.accel.uring_fd = 1;
+        wk.accel.uring_sqe_batch.clear();
+        net::init_uring_tx_pool(wk.accel);
+
         var table = server::SoAConnTable { .. };
         var leftover_pool = slice_pool<u8> {};
         var slot_pool = server_internal::ReactorSlotPool { .. };
         var total_served: i64 = 0;
         sub.assert_true(server::soa_table_ensure_slot(table, slot), "slot ensured in SoAConnTable");
         table.fds[slot] = 77;
-        server::g_reactor_accel.slot_accel[slot] = true;
-        server::g_reactor_accel.slot_gen[slot] = 1;
-        server::g_reactor_accel.slot_uring_tx_rem_len[slot] = 0;
-        server::g_reactor_accel.slot_uring_tx_gen[slot] = 0;
+        wk.accel.slot_accel[slot] = true;
+        wk.accel.slot_gen[slot] = 1;
+        wk.accel.slot_uring_tx_rem_len[slot] = 0;
+        wk.accel.slot_uring_tx_gen[slot] = 0;
 
         let wire = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nPING";
         sub.assert_true(
-            server_internal::reactor_submit_slot_accel_tx(slot, 77, wire),
+            net::reactor_submit_accel_tx(wk.accel, slot, 77, wire),
             "initial io_uring TX queued",
         );
-        let bid = server::g_reactor_accel.slot_tx_buf_id[slot];
+        let bid = wk.accel.slot_tx_buf_id[slot];
         sub.assert_true(bid >= 0, "TX slab buffer assigned");
-        sub.assert_eq(server::g_reactor_accel.slot_uring_tx_rem_len[slot], wire.len, "tracks full wire len");
-        let free_before = server::g_reactor_accel.tx_small_free_len;
-        server::g_reactor_accel.uring_sqe_batch.clear();
+        sub.assert_eq(wk.accel.slot_uring_tx_rem_len[slot], wire.len, "tracks full wire len");
+        let free_before = wk.accel.tx_small_free_len;
+        wk.accel.uring_sqe_batch.clear();
 
-        let tok = net::reactor_accel_slot_token(server::g_reactor_accel, slot);
+        let tok = net::reactor_accel_slot_token(wk.accel, slot);
         let short_cqe = net_internal::UringCqe {
             user_data: net::REACTOR_URING_TAG_SEND | tok,
             res:       17,
             flags:     0,
         };
         server_internal::reactor_dispatch_uring_send_cqe(
-            srv, short_cqe, table, leftover_pool, slot_pool, total_served,
+            wk, srv, short_cqe, table, leftover_pool, slot_pool, total_served,
         );
         sub.assert_true(server_internal::is_active_slot(table, slot), "slot stays open on partial SEND");
-        sub.assert_true(server::g_reactor_accel.slot_tx_inflight[slot], "TX stays inflight");
-        sub.assert_eq(server::g_reactor_accel.slot_tx_buf_id[slot], bid, "slab buffer retained");
+        sub.assert_true(wk.accel.slot_tx_inflight[slot], "TX stays inflight");
+        sub.assert_eq(wk.accel.slot_tx_buf_id[slot], bid, "slab buffer retained");
         sub.assert_eq(
-            server::g_reactor_accel.tx_small_free_len,
+            wk.accel.tx_small_free_len,
             free_before,
             "slab buffer not returned to free list early",
         );
-        sub.assert_eq(server::g_reactor_accel.slot_uring_tx_rem_len[slot], 25, "remaining length decremented");
-        sub.assert_eq(server::g_reactor_accel.uring_sqe_batch.len, 1, "re-queued short write SQE");
-        let sqe = server::g_reactor_accel.uring_sqe_batch[0];
+        sub.assert_eq(wk.accel.slot_uring_tx_rem_len[slot], 25, "remaining length decremented");
+        sub.assert_eq(wk.accel.uring_sqe_batch.len, 1, "re-queued short write SQE");
+        let sqe = wk.accel.uring_sqe_batch[0];
         sub.assert_eq(sqe.fd, 77 as i32, "re-queued SQE targets slot fd");
         sub.assert_eq(sqe.len, 25 as u32, "re-queued SQE carries 25 unsent bytes");
         sub.assert_eq(sqe.user_data, net::REACTOR_URING_TAG_SEND | tok, "re-queued SQE keeps slot token");
         let base_off, _ = net::uring_tx_buf_span(bid);
         sub.assert_eq(
-            server::g_reactor_accel.slab[base_off..(base_off + 25)],
+            wk.accel.slab[base_off..(base_off + 25)],
             "Content-Length: 4\r\n\r\nPING",
             "slab shifted remaining unsent bytes to base offset",
         );
@@ -666,16 +666,16 @@ fn test_alert_386_uring_short_tx_requeue(t: lit::T&) {
             flags:     0,
         };
         server_internal::reactor_dispatch_uring_send_cqe(
-            srv, final_cqe, table, leftover_pool, slot_pool, total_served,
+            wk, srv, final_cqe, table, leftover_pool, slot_pool, total_served,
         );
-        sub.assert_false(server::g_reactor_accel.slot_tx_inflight[slot], "TX completes after tail");
-        sub.assert_eq(server::g_reactor_accel.slot_tx_buf_id[slot], -1 as i16, "slab detached");
+        sub.assert_false(wk.accel.slot_tx_inflight[slot], "TX completes after tail");
+        sub.assert_eq(wk.accel.slot_tx_buf_id[slot], -1 as i16, "slab detached");
         sub.assert_eq(
-            server::g_reactor_accel.tx_small_free_len,
+            wk.accel.tx_small_free_len,
             free_before + 1,
             "slab returned to free list once tail completes",
         );
-        sub.assert_eq(server::g_reactor_accel.slot_uring_tx_rem_len[slot], 0, "remaining length cleared");
+        sub.assert_eq(wk.accel.slot_uring_tx_rem_len[slot], 0, "remaining length cleared");
     };
 }
 
@@ -685,11 +685,11 @@ fn test_alert_386_uring_short_tx_requeue(t: lit::T&) {
 fn test_alert_385_ktls_partial_and_eagain(t: lit::T&) {
     t.run("Alert #385: kTLS send drains partial writes and transient EAGAIN (-2)") { sub =>
         let slot: i64 = 2;
-        defer { server::g_reactor_accel.slot_ktls_rx[slot] = false; }
         var wk = server_internal::ReactorWorkerContext { .. };
+        defer { wk.accel.slot_ktls_rx[slot] = false; }
         var table = server::SoAConnTable { .. };
         sub.assert_true(server::soa_table_ensure_slot(table, slot), "slot ensured");
-        server::g_reactor_accel.slot_ktls_rx[slot] = true;
+        wk.accel.slot_ktls_rx[slot] = true;
 
         let wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nHELLO";
         var sender = MockKtlsSender { .. };
@@ -1162,7 +1162,7 @@ fn test_alert_473_h2_rst_overflow_propagates_failure(t: lit::T&) {
             sub.assert_true(oki, "allocate auxiliary stream");
             let pi = server_internal::h2_stream_pool_idx(sess, si as i64);
             if pi >= 0 {
-                server_internal::g_h2_srv_streams[pi].spill_slab_idx = 0;
+                server_internal::g_h2_srv_streams[pi].value.spill_slab_idx = 0;
             }
         }
 
@@ -1173,7 +1173,7 @@ fn test_alert_473_h2_rst_overflow_propagates_failure(t: lit::T&) {
         var tiny_wire: u8[..8] = [];
         let ok_buf = if p0 >= 0 {
             server_internal::buffer_unsent_response_tail(
-                sess, pipeline, server_internal::g_h2_srv_streams[p0], 1, 0, res, false, tiny_wire,
+                sess, pipeline, server_internal::g_h2_srv_streams[p0].value, 1, 0, res, false, tiny_wire,
             )
         } else {
             true
@@ -1294,8 +1294,7 @@ fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
         var table = server::SoAConnTable { .. };
         var leftover_pool = slice_pool<u8> {};
         var slot_pool = server_internal::ReactorSlotPool { .. };
-        var cork_wire:    u8[>..] = [];
-        var total_served: i64     = 0;
+        var total_served: i64 = 0;
         var noop = wire::NoOpStage {};
         var tls_cfg = tls::ServerHandshakeConfig { .. };
         server_internal::ensure_reactor_ingress_buf(wk.chunk);
@@ -1330,23 +1329,23 @@ fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
             "saved leftover into slice_pool",
         );
 
-        server::g_reactor_accel.slot_close_after_tx[0] = true;
-        defer { server::g_reactor_accel.slot_close_after_tx[0] = false; }
+        wk.accel.slot_close_after_tx[0] = true;
+        defer { wk.accel.slot_close_after_tx[0] = false; }
         var off: i64 = 0;
         sub.assert_false(
             server_internal::reactor_step_tls_hs_chunk(
                 wk, srv, -1, table, leftover_pool, 0, fd, hs_stage, 8, off,
-                tls_cfg, slot_pool, 1000000000, wk.chunk, cork_wire, total_served, noop,
+                tls_cfg, slot_pool, 1000000000, total_served, noop,
             ),
             "deferred close stops staged TLS HS chunk immediately",
         );
         sub.assert_eq(off, 0, "deferred close leaves hs_stage offset untouched");
         sub.assert_eq(wk.chunk.len, stale.len, "deferred close does not mutate chunk");
 
-        server::g_reactor_accel.slot_close_after_tx[0] = false;
+        wk.accel.slot_close_after_tx[0] = false;
         let cont = server_internal::reactor_step_tls_hs_chunk(
             wk, srv, -1, table, leftover_pool, 0, fd, hs_stage, 8, off,
-            tls_cfg, slot_pool, 1000000000, wk.chunk, cork_wire, total_served, noop,
+            tls_cfg, slot_pool, 1000000000, total_served, noop,
         );
         let _ = cont;
         sub.assert_eq(wk.chunk.len, 9, "leftover reloaded without stale chunk duplicate");
@@ -1500,6 +1499,60 @@ fn test_pr46_fast_drain_deadline_and_ws_upgrade_rebase(t: lit::T&) {
     };
 }
 
+fn test_h2_nest_aba_trim_and_reactor_buf_trim(t: lit::T&) {
+    t.run("H2 stream NestSlot ABA safety, arena trim, and reactor thread buf trim") { sub =>
+        var sess = server_internal::new_h2_server_session("goose-wing/1.0", 1000);
+        var pipeline = server::ServerPipelineConfig { .. };
+        let s0, ok0 = server_internal::find_or_alloc_stream(sess, 1);
+        sub.assert_true(ok0 && s0 >= 0, "allocate H2 stream 1");
+        let stale_st_h = sess.stream_slots[s0 as i64];
+        sub.assert_true(stale_st_h.generation != 0, "stream NestHandle has non-zero generation");
+        let p0 = server_internal::h2_stream_pool_idx(sess, s0 as i64);
+        sub.assert_true(p0 >= 0, "stream pool index valid");
+        let ext0 = server_internal::ensure_h2_stream_ext(server_internal::g_h2_srv_streams[p0].value);
+        sub.assert_true(ext0 >= 0, "stream ext allocated");
+        let stale_ext_h = server_internal::g_h2_srv_streams[p0].value.ext_h;
+        sub.assert_true(stale_ext_h.generation != 0, "ext NestHandle has non-zero generation");
+
+        server_internal::cleanup_h2_server_session(sess, pipeline);
+        server_internal::trim_h2_srv_stream_pools();
+        sub.assert_eq(server_internal::g_h2_srv_streams.len, 0, "stream arena trimmed at live_count 0");
+        sub.assert_eq(server_internal::g_h2_srv_stream_ext.len, 0, "ext arena trimmed at live_count 0");
+
+        let s1, ok1 = server_internal::find_or_alloc_stream(sess, 3);
+        sub.assert_true(ok1 && s1 >= 0, "re-allocate H2 stream 3");
+        let p1 = server_internal::h2_stream_pool_idx(sess, s1 as i64);
+        let ext1 = server_internal::ensure_h2_stream_ext(server_internal::g_h2_srv_streams[p1].value);
+        sub.assert_true(p1 == 0 && ext1 == 0, "reused slot index 0 after trim");
+        sub.assert_eq(
+            core::nest_lookup(server_internal::g_h2_srv_streams[..], stale_st_h),
+            -1,
+            "stale stream NestHandle rejected after trim and reuse",
+        );
+        sub.assert_eq(
+            core::nest_lookup(server_internal::g_h2_srv_stream_ext[..], stale_ext_h),
+            -1,
+            "stale ext NestHandle rejected after trim and reuse",
+        );
+        server_internal::cleanup_h2_server_session(sess, pipeline);
+        server_internal::trim_h2_srv_stream_pools();
+
+        server::g_reactor_cork_bufs.push([]);
+        server::g_reactor_tls_plain_bufs.push([]);
+        server::g_reactor_tls_seal_bufs.push([]);
+        server::g_reactor_tls_rx_bufs.push([0; 16648]);
+        server::g_reactor_tls_hs_bufs.push([0; 65536]);
+        server_internal::g_reactor_wire_cork.push('x');
+        server::trim_reactor_thread_bufs();
+        sub.assert_eq(server::g_reactor_cork_bufs.len, 0, "cork bufs trimmed");
+        sub.assert_eq(server::g_reactor_tls_plain_bufs.len, 0, "tls plain bufs trimmed");
+        sub.assert_eq(server::g_reactor_tls_seal_bufs.len, 0, "tls seal bufs trimmed");
+        sub.assert_eq(server::g_reactor_tls_rx_bufs.len, 0, "tls rx bufs trimmed");
+        sub.assert_eq(server::g_reactor_tls_hs_bufs.len, 0, "tls hs bufs trimmed");
+        sub.assert_eq(server_internal::g_reactor_wire_cork.len, 0, "wire cork trimmed");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("Server Security Scan Regressions (#380-#390)", lit::Verbosity.Verbose);
 
@@ -1543,6 +1596,11 @@ fn main() {
         runner,
         "PR #46: fast drain deadline clear and WS upgrade chunk rebase",
         test_pr46_fast_drain_deadline_and_ws_upgrade_rebase,
+    );
+    lit::run_case(
+        runner,
+        "PR #2: H2 NestSlot ABA trim and reactor thread buf trim",
+        test_h2_nest_aba_trim_and_reactor_buf_trim,
     );
 
     let ok = lit::finish(runner);

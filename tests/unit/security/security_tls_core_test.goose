@@ -199,15 +199,15 @@ fn test_alert_392_hs_error_wipes_secrets(t: lit::T&) {
         "client emits CH",
     );
     let cli_i = cli.pure_slot as i64;
-    let hs_i = tls_internal::g_pure_tls_slots[cli_i].hs_scratch_idx as i64;
-    let ext_i = tls_internal::g_pure_tls_hs_pool[hs_i].ext_idx as i64;
+    let hs_i = tls_internal::g_pure_tls_slots[cli_i].value.hs_scratch_idx as i64;
+    let ext_i = tls_internal::g_pure_tls_hs_pool[hs_i].value.ext_idx as i64;
     t.assert_eq(
         core::ct_is_zero_bit(tls_internal::g_pure_tls_hs_ext_pool[ext_i].pq_priv[..]),
         0,
         "pq_priv populated before error",
     );
     t.assert_eq(
-        core::ct_is_zero_bit(tls_internal::g_pure_tls_slots[cli_i].eph_priv[..]),
+        core::ct_is_zero_bit(tls_internal::g_pure_tls_slots[cli_i].value.eph_priv[..]),
         0,
         "eph_priv populated before error",
     );
@@ -218,8 +218,11 @@ fn test_alert_392_hs_error_wipes_secrets(t: lit::T&) {
 
     let fail_st = tls::tls_endpoint_step_handshake(cli);
     t.assert_true(fail_st == tls::TlsBackendStatus.VerifyError, "untrusted cert triggers VerifyError");
-    t.assert_eq(tls_internal::g_pure_tls_slots[cli_i].hs_scratch_idx, -1, "hs_scratch released");
-    t.assert_false(tls_internal::g_pure_tls_hs_pool[hs_i].in_use, "hs slot returned");
+    t.assert_eq(tls_internal::g_pure_tls_slots[cli_i].value.hs_scratch_idx, -1, "hs_scratch released");
+    t.assert_true(
+        tls_internal::g_pure_tls_hs_pool[hs_i].molt.phase != core::MoltPhase.Live,
+        "hs slot returned",
+    );
     t.assert_false(tls_internal::g_pure_tls_hs_ext_pool[ext_i].in_use, "ext slot returned");
     t.assert_eq(
         core::ct_is_zero_bit(tls_internal::g_pure_tls_hs_ext_pool[ext_i].pq_priv[..]),
@@ -232,17 +235,17 @@ fn test_alert_392_hs_error_wipes_secrets(t: lit::T&) {
         "pq_pub zeroized on handshake error",
     );
     t.assert_eq(
-        core::ct_is_zero_bit(tls_internal::g_pure_tls_slots[cli_i].eph_priv[..]),
+        core::ct_is_zero_bit(tls_internal::g_pure_tls_slots[cli_i].value.eph_priv[..]),
         1,
         "eph_priv zeroized on handshake error",
     );
     t.assert_eq(
-        core::ct_is_zero_bit(tls_internal::g_pure_tls_slots[cli_i].hs_tx_key[..]),
+        core::ct_is_zero_bit(tls_internal::g_pure_tls_slots[cli_i].value.hs_tx_key[..]),
         1,
         "hs_tx_key zeroized on handshake error",
     );
     t.assert_eq(
-        core::ct_is_zero_bit(tls_internal::g_pure_tls_slots[cli_i].hs_rx_key[..]),
+        core::ct_is_zero_bit(tls_internal::g_pure_tls_slots[cli_i].value.hs_rx_key[..]),
         1,
         "hs_rx_key zeroized on handshake error",
     );
@@ -367,7 +370,7 @@ fn test_alert_401_wire_in_zeroized(t: lit::T&) {
     t.require_true(drain_to_peer(cli, srv));
 
     let srv_slot_i = srv.pure_slot as i64;
-    let io_i = tls_internal::g_pure_tls_slots[srv_slot_i].io_buf_idx as i64;
+    let io_i = tls_internal::g_pure_tls_slots[srv_slot_i].value.io_buf_idx as i64;
     t.require_true(io_i >= 0, "server allocated IO buf");
 
     var part1: u8[16] = [0; 16];
@@ -396,7 +399,7 @@ fn test_alert_401_wire_in_zeroized(t: lit::T&) {
     let wn2, wst2 = tls::tls_endpoint_write_app(cli, secret_msg);
     t.require_true(wst2 == tls::TlsBackendStatus.Ok && wn2 == secret_msg.len);
     t.require_true(drain_to_peer(cli, srv));
-    let io_i2 = tls_internal::g_pure_tls_slots[srv_slot_i].io_buf_idx as i64;
+    let io_i2 = tls_internal::g_pure_tls_slots[srv_slot_i].value.io_buf_idx as i64;
     let r3, rs3 = tls::tls_endpoint_read_app(srv, part1[..]);
     t.require_true(rs3 == tls::TlsBackendStatus.Ok && r3 == 16);
     tls::tls_endpoint_close(srv);
@@ -417,7 +420,7 @@ fn test_alert_406_fatal_close_notify(t: lit::T&) {
     t.require_true(pump_pure_handshake(cli, srv), "handshake establishes");
 
     let cli_slot_i = cli.pure_slot as i64;
-    let cs_i = tls_internal::g_pure_tls_slots[cli_slot_i].cipher_slot as i64;
+    let cs_i = tls_internal::g_pure_tls_slots[cli_slot_i].value.cipher_slot as i64;
     t.require_true(cs_i >= 0 && cs_i < tls::g_tls_cipher_slots.len);
     let cs .= tls::g_tls_cipher_slots[cs_i];
     let klen = cs.key_len as i64;
@@ -845,7 +848,7 @@ fn check_quic_sni_ee_case(
 
     let idx = tls::lookup_live_cli_slot_idx(cli);
     t.require_true(idx >= 0);
-    let al, ok_ee = tls::parse_cli_ee_for_slot(tls::g_quic_tls_cli_slots[idx], ee_with_sn);
+    let al, ok_ee = tls::parse_cli_ee_for_slot(tls::g_quic_tls_cli_slots[idx].value, ee_with_sn);
     if expect_ok {
         t.assert_true(ok_ee && al == tls::Alert.CloseNotify, label);
     } else {
@@ -1134,11 +1137,13 @@ fn test_alert_423_backend_transport_no_31bit_wrap(t: lit::T&) {
     t.assert_true(core::ct_eq_bytes(rx[..msg.len], msg[..]), "endpoint_transport payload intact");
 
     t.require_true(
-        tls::tls_endpoint_shutdown(tls_internal::g_backend_transport_slots[cli_slot].ep) ==
+        tls::tls_endpoint_shutdown(tls_internal::g_backend_transport_slots[cli_slot].value.ep) ==
         tls::TlsBackendStatus.Ok,
     );
     t.require_true(
-        tls_internal::endpoint_drain_to_fd(tls_internal::g_backend_transport_slots[cli_slot].ep, fd_cli),
+        tls_internal::endpoint_drain_to_fd(
+            tls_internal::g_backend_transport_slots[cli_slot].value.ep, fd_cli,
+        ),
     );
     t.assert_eq(
         tls::endpoint_transport_recv_slice(fd_srv, srv_slot, rx[..], 0),

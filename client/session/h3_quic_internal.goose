@@ -101,10 +101,8 @@ struct H3QuicHopState {
 }
 
 struct H3PooledEndpointSlot {
-    active:                     bool               = false,
     established:                bool               = false,
     preambles_sent:             bool               = false,
-    generation:                 u64                = 0,
     session_tag:                u64                = 0,
     policy_hash:                u64                = 0,
     isolation_hash:             u64                = 0,
@@ -125,13 +123,14 @@ struct H3PooledEndpointSlot {
     local_max_dgram_frame_size: u64                = 0,
 }
 
-var g_h3_ep_pool: H3PooledEndpointSlot[>..] = [];
-var g_h3_ep_free: i32[>..<]                 = [];
-var g_h3_next_slot_gen = 1 as u64;
+var g_h3_ep_pool: core::NestSlot<H3PooledEndpointSlot>[>..] = [];
+var g_h3_ep_fs:   core::NestFreeState                       = core::NestFreeState { .. };
 
 inline fn is_live_h3_ep_slot(slot_idx: i64, expected_gen: u64) -> bool {
-    return slot_idx >= 0 && slot_idx < g_h3_ep_pool.len && expected_gen > 0
-        && g_h3_ep_pool[slot_idx].active && g_h3_ep_pool[slot_idx].generation == expected_gen;
+    return core::nest_lookup(
+        g_h3_ep_pool[..],
+        core::NestHandle { slot_idx: slot_idx, generation: expected_gen },
+    ) >= 0;
 }
 
 fn remove_interval_at<I>(intervals: I&, pos: i64) {
@@ -761,7 +760,9 @@ fn h3_ep_flush_tx(slot: H3PooledEndpointSlot&, now_ns: u64) {
 
 fn h3_ep_close_slot(slot_idx: i64) {
     guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len else { return; }
-    let slot .= g_h3_ep_pool[slot_idx];
+    guard g_h3_ep_pool[slot_idx].molt.phase == core::MoltPhase.Live else { return; }
+    let gen = g_h3_ep_pool[slot_idx].molt.generation;
+    let slot .= g_h3_ep_pool[slot_idx].value;
     if slot.qep.slot_idx >= 0 {
         if slot.conn_id > 0 {
             quic::quic_endpoint_close_conn(slot.qep, slot.conn_id, rfc::H3_ERR_NO_ERROR, "");
@@ -776,19 +777,22 @@ fn h3_ep_close_slot(slot_idx: i64) {
     if slot.fd > 0 {
         net::tcp_close(slot.fd);
     }
-    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len else { return; }
-    let was_active = g_h3_ep_pool[slot_idx].active;
-    g_h3_ep_pool[slot_idx] = H3PooledEndpointSlot { .. };
-    if was_active && slot_idx < 0x7FFFFFFF {
-        g_h3_ep_free.push(slot_idx as! i32);
+    let h = core::NestHandle { slot_idx: slot_idx, generation: gen };
+    if core::nest_release(g_h3_ep_pool[..], g_h3_ep_fs, h) {
+        let _ = core::nest_arena_trim(g_h3_ep_pool, g_h3_ep_fs);
     }
 }
 
 fn close_session_h3_endpoints(session: client::Session&) {
     guard session.h3_session_tag > 0 else { return; }
-    for i in g_h3_ep_pool.len {
-        guard i >= 0 && i < g_h3_ep_pool.len else { break; }
-        if g_h3_ep_pool[i].active && g_h3_ep_pool[i].session_tag == session.h3_session_tag {
+    var i = g_h3_ep_pool.len;
+    while i > 0 {
+        if i > g_h3_ep_pool.len { i = g_h3_ep_pool.len; }
+        guard i > 0 else { break; }
+        i -= 1;
+        guard i < g_h3_ep_pool.len else { break; }
+        let ns .= g_h3_ep_pool[i];
+        if ns.molt.phase == core::MoltPhase.Live && ns.value.session_tag == session.h3_session_tag {
             h3_ep_close_slot(i);
         }
     }
@@ -812,9 +816,11 @@ fn has_pooled_h3_endpoint(
     let p_hash = h3_hash_session_tls_policy(session, host_str, eff_now_sec);
     for i in g_h3_ep_pool.len {
         guard i >= 0 && i < g_h3_ep_pool.len else { break; }
-        let s .= g_h3_ep_pool[i];
+        let ns .= g_h3_ep_pool[i];
+        guard ns.molt.phase == core::MoltPhase.Live else { continue; }
+        let s .= ns.value;
         let iso_ok = isolation_hash == 0 || s.isolation_hash == isolation_hash;
-        if s.active && s.established && s.session_tag == session.h3_session_tag &&
+        if s.established && s.session_tag == session.h3_session_tag &&
             s.origin_key[..] == origin_buf && s.policy_hash == p_hash && iso_ok &&
             s.h3_conn.state == http3::ConnState.Active && !s.h3_conn.goaway_received {
             return true;
@@ -830,8 +836,10 @@ fn h3_initiate_key_update_for_origin(
     guard session.h3_session_tag > 0 else { return false; }
     for i in g_h3_ep_pool.len {
         guard i >= 0 && i < g_h3_ep_pool.len else { break; }
-        let s .= g_h3_ep_pool[i];
-        if s.active && s.established && s.session_tag == session.h3_session_tag &&
+        let ns .= g_h3_ep_pool[i];
+        guard ns.molt.phase == core::MoltPhase.Live else { continue; }
+        let s .= ns.value;
+        if s.established && s.session_tag == session.h3_session_tag &&
             s.origin_key[..] == origin_buf && s.conn_id > 0 {
             let ok = quic::quic_endpoint_initiate_key_update(s.qep, s.conn_id);
             if ok {
@@ -911,10 +919,12 @@ fn h3_ep_find_pooled_slot(
     }
     for i in g_h3_ep_pool.len {
         guard i >= 0 && i < g_h3_ep_pool.len else { break; }
-        let s .= g_h3_ep_pool[i];
+        let ns .= g_h3_ep_pool[i];
+        guard ns.molt.phase == core::MoltPhase.Live else { continue; }
+        let s .= ns.value;
         let ip_ok = !has_ip || (ok_c && core::ip_addr_equals(s.expected_addr, c_addr)) ||
             s.peer_ip[..] == chosen_ip;
-        if s.active && s.established && s.session_tag == session_tag &&
+        if s.established && s.session_tag == session_tag &&
             s.origin_key[..] == origin_key && s.policy_hash == policy_hash &&
             s.peer_port == target_port && s.isolation_hash == isolation_hash && ip_ok &&
             s.qep.slot_idx >= 0 &&
@@ -926,40 +936,28 @@ fn h3_ep_find_pooled_slot(
 }
 
 fn h3_ep_alloc_slot() -> i64 {
-    if g_h3_ep_pool.len == 0 {
-        g_h3_ep_free.clear();
-    }
-    while g_h3_ep_free.len > 0 {
-        let idx = g_h3_ep_free.pop() as i64;
-        if idx >= 0 && idx < g_h3_ep_pool.len && !g_h3_ep_pool[idx].active {
-            return idx;
-        }
-    }
-    if g_h3_ep_pool.len < H3_QUIC_POOL_CAP {
-        g_h3_ep_pool.push(H3PooledEndpointSlot { .. });
-        return g_h3_ep_pool.len - 1;
-    }
-    // Fallback catches slots cleared directly by tests without calling h3_ep_close_slot.
-    for i in g_h3_ep_pool.len {
-        if !g_h3_ep_pool[i].active {
-            return i;
-        }
+    let h, ok = core::nest_arena_acquire(
+        g_h3_ep_pool, g_h3_ep_fs, H3_QUIC_POOL_CAP as i32, H3PooledEndpointSlot { .. },
+    );
+    if ok {
+        return h.slot_idx;
     }
     var oldest_idx: i64 = -1;
     var oldest_ns:  i64 = 0;
     for i in g_h3_ep_pool.len {
-        guard g_h3_ep_pool[i].in_use <= 0 else { continue; }
-        if oldest_idx < 0 || g_h3_ep_pool[i].last_used_ns < oldest_ns {
-            oldest_ns = g_h3_ep_pool[i].last_used_ns;
+        let ns .= g_h3_ep_pool[i];
+        guard ns.molt.phase == core::MoltPhase.Live && ns.value.in_use <= 0 else { continue; }
+        if oldest_idx < 0 || ns.value.last_used_ns < oldest_ns {
+            oldest_ns = ns.value.last_used_ns;
             oldest_idx = i;
         }
     }
     guard oldest_idx >= 0 else { return -1; }
     h3_ep_close_slot(oldest_idx);
-    if g_h3_ep_free.len > 0 && g_h3_ep_free[g_h3_ep_free.len - 1] == oldest_idx {
-        g_h3_ep_free.pop();
-    }
-    return oldest_idx;
+    let h2, ok2 = core::nest_arena_acquire(
+        g_h3_ep_pool, g_h3_ep_fs, H3_QUIC_POOL_CAP as i32, H3PooledEndpointSlot { .. },
+    );
+    return if ok2 { h2.slot_idx } else { -1 };
 }
 
 fn h3_ep_recv_dgrams(slot: H3PooledEndpointSlot&, wait_ms: i32, now_ns: u64) -> i32 {
@@ -1171,7 +1169,8 @@ fn h3_ep_open_and_dial_slot(
 
     let p_hash = h3_hash_session_tls_policy(session, host_str, now_sec);
     let slot_idx = h3_ep_alloc_slot();
-    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len else {
+    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len &&
+        g_h3_ep_pool[slot_idx].molt.phase == core::MoltPhase.Live else {
         net::epoll_close(ep_poll);
         net::tcp_close(fd);
         quic::quic_endpoint_close(qep);
@@ -1182,13 +1181,7 @@ fn h3_ep_open_and_dial_slot(
     } else {
         rfc::H3Settings { .. }
     };
-    g_h3_next_slot_gen = core::add_sat_u64(g_h3_next_slot_gen, 1);
-    if g_h3_next_slot_gen == 0 {
-        g_h3_next_slot_gen = 1;
-    }
-    g_h3_ep_pool[slot_idx] = H3PooledEndpointSlot {
-        active:                     true,
-        generation:                 g_h3_next_slot_gen,
+    g_h3_ep_pool[slot_idx].value = H3PooledEndpointSlot {
         session_tag:                s_tag,
         policy_hash:                p_hash,
         isolation_hash:             isolation_hash,
@@ -1203,22 +1196,23 @@ fn h3_ep_open_and_dial_slot(
         local_max_dgram_frame_size: ep_cfg.max_datagram_frame_size,
         ..
     };
-    guard g_h3_ep_pool[slot_idx].origin_key.try_set(origin_buf) &&
-        g_h3_ep_pool[slot_idx].peer_ip.try_set(chosen_ip) else {
+    guard g_h3_ep_pool[slot_idx].value.origin_key.try_set(origin_buf) &&
+        g_h3_ep_pool[slot_idx].value.peer_ip.try_set(chosen_ip) else {
         h3_ep_close_slot(slot_idx);
         return -1;
     }
-    h3_ep_flush_tx(g_h3_ep_pool[slot_idx], now_ns);
+    h3_ep_flush_tx(g_h3_ep_pool[slot_idx].value, now_ns);
     return slot_idx;
 }
 
 // Drives an in-progress pooled QUIC endpoint handshake up to `deadline_ns`.
 // Returns `(established, failed)`.
 fn h3_ep_drive_handshake_until(slot_idx: i64, deadline_ns: i64) -> bool, bool {
-    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len && g_h3_ep_pool[slot_idx].active else {
+    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len &&
+        g_h3_ep_pool[slot_idx].molt.phase == core::MoltPhase.Live else {
         return false, true;
     }
-    let slot .= g_h3_ep_pool[slot_idx];
+    let slot .= g_h3_ep_pool[slot_idx].value;
     if slot.established {
         return h3_ep_send_preambles(slot), !slot.preambles_sent;
     }
@@ -1365,10 +1359,11 @@ fn h3_ep_exchange_on_slot(
     deadline_ns: i64,
     resp:        http::Response&,
 ) -> bool {
-    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len && g_h3_ep_pool[slot_idx].active else {
+    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len &&
+        g_h3_ep_pool[slot_idx].molt.phase == core::MoltPhase.Live else {
         return false;
     }
-    let slot .= g_h3_ep_pool[slot_idx];
+    let slot .= g_h3_ep_pool[slot_idx].value;
     let q_sid, ok_qs = quic::quic_endpoint_open_bidi_stream(slot.qep, slot.conn_id);
     let h_sid, ok_hs = http3::open_request_stream(slot.h3_conn);
     guard ok_qs && ok_hs && q_sid == h_sid else { return false; }

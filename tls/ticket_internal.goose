@@ -527,7 +527,7 @@ fn sha256_update_client_auth_ext(ctx: core::Sha256Ctx&, cfg: const tls::ClientHa
     defer if has_crl { pki_crl_release(cfg.crl); };
     if has_crl {
         if crl_i >= 0 && crl_i < g_tls_crls.len {
-            let cslot .= g_tls_crls[crl_i];
+            let cslot .= g_tls_crls[crl_i].value;
             if cslot.der.len > 0 { core::sha256_update(ctx, cslot.der[..]); }
         }
     }
@@ -553,7 +553,7 @@ fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
     var crl_len: u32 = 0;
     if has_crl {
         if crl_i >= 0 && crl_i < g_tls_crls.len {
-            crl_len = g_tls_crls[crl_i].der.len as u32;
+            crl_len = g_tls_crls[crl_i].value.der.len as u32;
         }
     }
     let ts_i, has_ts = pki_trust_store_retain_index(cfg.trust_store);
@@ -561,7 +561,7 @@ fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
     var ts_len: u32 = 0;
     if has_ts {
         if ts_i >= 0 && ts_i < g_tls_trust_stores.len {
-            ts_len = g_tls_trust_stores[ts_i].store.anchors.len as u32;
+            ts_len = g_tls_trust_stores[ts_i].value.store.anchors.len as u32;
         }
     }
 
@@ -588,7 +588,7 @@ fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
 
     sha256_update_client_auth_ext(ctx, cfg);
     if has_ts && ts_i >= 0 && ts_i < g_tls_trust_stores.len {
-        sha256_update_trust_store(ctx, g_tls_trust_stores[ts_i].store);
+        sha256_update_trust_store(ctx, g_tls_trust_stores[ts_i].value.store);
     } else {
         let zero_cnt: u8[8] = [0; 8];
         core::sha256_update(ctx, zero_cnt[..]);

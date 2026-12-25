@@ -168,7 +168,7 @@ fn tls_ocsp_staple_update(h: OcspStapleHandle, ocsp_der: const u8[:]) -> bool {
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
     let idx, ok = tls_internal::ocsp_staple_slot_index_locked(h);
     guard ok && idx >= 0 && idx < tls_internal::g_tls_ocsp_staples.len else { return false; }
-    return tls_internal::g_tls_ocsp_staples[idx].der.try_set(ocsp_der);
+    return tls_internal::g_tls_ocsp_staples[idx].value.der.try_set(ocsp_der);
 }
 
 // Copies currently stapled OCSP DER bytes into `out` transactionally; clears `out` and returns false if empty/stale.
@@ -179,7 +179,7 @@ fn tls_ocsp_staple_read_into<B>(h: OcspStapleHandle, out: B&) -> bool {
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
     let idx, ok = tls_internal::ocsp_staple_slot_index_locked(h);
     guard ok && idx >= 0 && idx < tls_internal::g_tls_ocsp_staples.len else { return false; }
-    let der .= tls_internal::g_tls_ocsp_staples[idx].der;
+    let der .= tls_internal::g_tls_ocsp_staples[idx].value.der;
     guard der.len > 0 && out.try_set(der[..]) else {
         out.clear();
         return false;
@@ -193,7 +193,7 @@ fn tls_ocsp_staple_retain(h: OcspStapleHandle) -> bool {
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
     let idx, ok = tls_internal::ocsp_staple_slot_index_locked(h);
     guard ok && idx >= 0 && idx < tls_internal::g_tls_ocsp_staples.len else { return false; }
-    let slot .= tls_internal::g_tls_ocsp_staples[idx];
+    let slot .= tls_internal::g_tls_ocsp_staples[idx].value;
     guard slot.ref_count < tls_internal::MAX_PKI_REF_COUNT else { return false; }
     slot.ref_count += 1;
     return true;
@@ -227,5 +227,5 @@ fn tls_ocsp_staple_len(h: OcspStapleHandle) -> i64 {
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
     let idx, ok = tls_internal::ocsp_staple_slot_index_locked(h);
     guard ok && idx >= 0 && idx < tls_internal::g_tls_ocsp_staples.len else { return 0; }
-    return tls_internal::g_tls_ocsp_staples[idx].der.len;
+    return tls_internal::g_tls_ocsp_staples[idx].value.der.len;
 }

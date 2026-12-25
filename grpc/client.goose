@@ -611,8 +611,7 @@ inline fn reset_cli_mux_hpack_headers(hpack_idx: i32, stream_id: u32 = 0) {
     for &entry in g_grpc_cli_mux_decoded {
         guard entry.hpack_idx >= 0 else { continue; }
         if entry.hpack_idx == (hpack_idx as i16) && (stream_id == 0 || entry.stream_id == stream_id) {
-            entry.hpack_idx = -1;
-            entry.stream_id = 0;
+            entry = GrpcClientMuxDecodedHdr { .. };
         }
     }
     trim_cli_mux_headers();
@@ -666,8 +665,8 @@ inline fn pop_cli_mux_decoded_hdr(
             out_flags = entry.flags;
             out_pseudo = entry.pseudo;
             out_hdrs = entry.hdrs;
-            entry.hpack_idx = -1;
-            entry.stream_id = 0;
+            entry = GrpcClientMuxDecodedHdr { .. };
+            trim_cli_mux_headers();
             return true;
         }
     }
@@ -1012,7 +1011,10 @@ fn process_client_h2_headers_or_cont(
             let ok_dec = dispatch_assembled_client_h2_headers(
                 conn, asm.cont_stream_id, asm.cont_flags, asm.cont_buf[..], dec_dt, stream,
             );
+            asm.cont_stream_id = 0;
+            asm.cont_flags = 0;
             asm.cont_buf.clear();
+            trim_cli_mux_headers();
             return ok_dec, true;
         }
     }

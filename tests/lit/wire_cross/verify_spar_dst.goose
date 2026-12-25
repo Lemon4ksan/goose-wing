@@ -22,6 +22,7 @@
 // CHECK: SPAR_DST_S11_H1_HEAD_OK
 // CHECK: SPAR_DST_S12_H2_RESP_META_OK
 // CHECK: SPAR_DST_S13_H1_CHUNK_EXT_OK
+// CHECK: SPAR_DST_S14_H1_CONNECT_TUNNEL_OK
 // CHECK: SPAR_DST_ALL_OK
 
 import std;
@@ -1486,6 +1487,24 @@ fn test_s12_h2_response_metadata() -> bool {
     return c == 10 && ok_final;
 }
 
+fn raw_resp_has_header_ci(wire: const u8[:], name: const u8[:]) -> bool {
+    var rest = wire;
+    while rest.len > 0 {
+        let line, tail, has_nl = core::split_once_byte(rest, '\n');
+        let stripped = if line.len > 0 && line[line.len - 1] == '\r' {
+            line[..line.len - 1]
+        } else {
+            line
+        };
+        guard stripped.len > 0 else { break; }
+        let h_name, _, has_col = core::split_once_byte(stripped, ':');
+        if has_col && core::eq_ascii_fold(core::trim_lws(h_name), name) { return true; }
+        guard has_nl else { break; }
+        rest = tail;
+    }
+    return false;
+}
+
 fn test_s13_h1_chunk_ext_and_empty_status_cl() -> bool {
     // RFC 9112 §7.1.1 chunk-ext ABNF.
     let sz1, ext1, err1 = spar::parse_h1_chunk_size("1a;ext=1");
@@ -1518,11 +1537,100 @@ fn test_s13_h1_chunk_ext_and_empty_status_cl() -> bool {
     );
     let ok_204 = match eff {
         Send s => core::contains(s.data, "HTTP/1.1 204 ") &&
-            !core::contains(s.data, "Content-Length") &&
-            !core::contains(s.data, "Transfer-Encoding"),
+            !raw_resp_has_header_ci(s.data, "content-length") &&
+            !raw_resp_has_header_ci(s.data, "transfer-encoding"),
         _ => false,
     };
     return ok_204;
+}
+
+// RFC 9110 §9.3.6: 2xx CONNECT responses keep the tunnel open and pass raw bytes until EOF.
+fn test_s14_h1_connect_tunnel() -> bool {
+    var p = spar::ProxyBridge { .. };
+    spar::proxy_reset(p);
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var out: u8[4096] = [0; 4096];
+    guard h2_pair_handshake(cli, p.h2, out[..]) else { return false; }
+    var req_q = spar::Quill { .. };
+    var req_sc: u8[..16384] = [];
+    guard spar::tunnel_push_hdr(req_q, req_sc, ":method", "CONNECT", true) &&
+          spar::tunnel_push_hdr(req_q, req_sc, ":authority", "origin.test:443", true) else {
+        return false;
+    }
+    var req_wire: u8[2048] = [0; 2048];
+    var tx:       u8[4096] = [0; 4096];
+    var c:        i64      = 0;
+    let n_req, ok_req = copy_send_eff(
+        spar::h2_step(
+            cli,
+            spar::Input.SendHead {
+                stream_id: 1, view: spar::quill_view(req_q, "", req_sc[..]), end_stream: false,
+            },
+            c, tx[..], DST_BASE_NS,
+        ),
+        req_wire[..],
+    );
+    guard ok_req && n_req > 0 else { return false; }
+    var off: i64 = 0;
+    while off < n_req {
+        let _ = spar::proxy_step_client(p, req_wire[off..n_req], false, c, out[..], DST_BASE_NS);
+        guard c > 0 else { return false; }
+        off += c;
+    }
+    guard p.active_h2_stream == 1 && p.h1.active_req_connect else { return false; }
+    let resp = "HTTP/1.1 200 Connection Established\r\nContent-Length: 5\r\n\r\ntunnel-ok";
+    let r_hdr = spar::proxy_step_upstream(p, resp, false, c, out[..], DST_BASE_NS);
+    guard r_hdr.status == spar::ProxyStepStatus.Progressed && c > 0 && c < resp.len &&
+          r_hdr.tx_len > 0 && r_hdr.tx_len <= out.len &&
+          p.active_h2_stream == 1 && !p.resp_end_seen && !p.h1.keep_alive &&
+          p.h1.phase == spar::H1Phase.FixedBody && p.h1.body_rem == -1 else { return false; }
+    let b_off = c;
+    var cli_c: i64 = 0;
+    let e_hdr = spar::h2_step(
+        cli, spar::Input.Bytes { data: out[..r_hdr.tx_len], eof: false },
+        cli_c, tx[..], DST_BASE_NS,
+    );
+    let ok_hdr = match e_hdr {
+        Deliver d => match d.ev {
+            Headers h => h.stream_id == 1 && !h.end_stream &&
+                header_matches(h.head, ":status", "200") &&
+                spar::quill_find_id(h.head, spar::KnownId.ContentLength) < 0 &&
+                spar::quill_find_id(h.head, spar::KnownId.TransferEncoding) < 0,
+            _ => false,
+        },
+        _ => false,
+    };
+    guard cli_c == r_hdr.tx_len && ok_hdr else { return false; }
+    let r_data = spar::proxy_step_upstream(p, resp[b_off..], false, c, out[..], DST_BASE_NS);
+    guard r_data.status == spar::ProxyStepStatus.Progressed && c == 9 &&
+          r_data.tx_len == 18 && p.active_h2_stream == 1 && !p.resp_end_seen else { return false; }
+    let e_data = spar::h2_step(
+        cli, spar::Input.Bytes { data: out[..18], eof: false }, cli_c, tx[..], DST_BASE_NS,
+    );
+    let ok_data = match e_data {
+        Deliver d => match d.ev {
+            Data dt => dt.stream_id == 1 && !dt.end_stream && dt.chunk == "tunnel-ok",
+            _ => false,
+        },
+        _ => false,
+    };
+    guard cli_c == 18 && ok_data else { return false; }
+    let r_eof = spar::proxy_step_upstream(p, "", true, c, out[..], DST_BASE_NS);
+    guard r_eof.status == spar::ProxyStepStatus.Progressed && r_eof.tx_len > 0 &&
+          r_eof.tx_len <= out.len && p.resp_end_seen &&
+          p.h1.phase == spar::H1Phase.Done else { return false; }
+    let e_eof = spar::h2_step(
+        cli, spar::Input.Bytes { data: out[..r_eof.tx_len], eof: false },
+        cli_c, tx[..], DST_BASE_NS,
+    );
+    let ok_eof = match e_eof {
+        Deliver d => match d.ev {
+            Data dt => dt.stream_id == 1 && dt.end_stream && dt.chunk.len == 0,
+            _ => false,
+        },
+        _ => false,
+    };
+    return cli_c == r_eof.tx_len && ok_eof;
 }
 
 fn main() {
@@ -1552,6 +1660,8 @@ fn main() {
     if ok12 { print("SPAR_DST_S12_H2_RESP_META_OK\n"); }
     let ok13 = test_s13_h1_chunk_ext_and_empty_status_cl();
     if ok13 { print("SPAR_DST_S13_H1_CHUNK_EXT_OK\n"); }
-    assert(ok7 && ok8 && ok9 && ok9b && ok9c && ok9d && ok9e && ok9f && ok10 && ok11 && ok12 && ok13);
+    let ok14 = test_s14_h1_connect_tunnel();
+    if ok14 { print("SPAR_DST_S14_H1_CONNECT_TUNNEL_OK\n"); }
+    assert(ok7 && ok8 && ok9 && ok9b && ok9c && ok9d && ok9e && ok9f && ok10 && ok11 && ok12 && ok13 && ok14);
     print("SPAR_DST_ALL_OK\n");
 }

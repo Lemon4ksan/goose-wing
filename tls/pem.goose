@@ -127,7 +127,7 @@ fn trust_store_add_pem(h: TrustStoreHandle, pem_bundle: const u8[:]) -> i64, boo
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
     let idx, ok = tls_internal::trust_store_slot_index_locked(h);
     guard ok && idx >= 0 && idx < tls_internal::g_tls_trust_stores.len else { return 0, false; }
-    let slot .= tls_internal::g_tls_trust_stores[idx];
+    let slot .= tls_internal::g_tls_trust_stores[idx].value;
     guard slot.ref_count == 1 else { return 0, false; }
     let saved_len = slot.store.anchors.len;
     let added, ok_pem = add_trust_anchors_pem(slot.store, pem_bundle);

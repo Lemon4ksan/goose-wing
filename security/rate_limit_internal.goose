@@ -453,18 +453,17 @@ struct EdgeRateSlotMeta {
     buckets_offset: i64  = 0,
     buckets_cap:    i64  = 0,
     tombstones:     i64  = 0,
-    generation:     u64  = 0,
     hash_seed:      u64  = 0,
     thread_tag:     u64  = 0,
-    active:         bool = false,
     busy:           bool = false,
 }
 
 // Separate top-level resizable arrays avoid placing a `root struct` global on the worker thread-copy forbid list.
-var g_edge_rl_slots:   EdgeRateSlotMeta[>..]             = [];
-var g_edge_rl_entries: security::GatewayClientEntry[>..] = [];
-var g_edge_rl_buckets: i64[>..]                          = [];
-var g_edge_rl_next_gen = 0 as u64;
+var g_edge_rl_slots:      core::NestSlot<EdgeRateSlotMeta>[>..] = [];
+var g_edge_rl_slots_fs:   core::NestFreeState                   = core::NestFreeState { .. };
+var g_edge_rl_gen_seeded: bool                                  = false;
+var g_edge_rl_entries:    security::GatewayClientEntry[>..]     = [];
+var g_edge_rl_buckets:    i64[>..]                              = [];
 var g_rl_hash_seed = 0 as u64;
 var g_rl_thread_tag = 0 as u64;
 
@@ -494,15 +493,20 @@ inline fn keyed_hash_u64(data: const u8[:], seed: u64) -> u64 {
     return core::wyhash64(data, eff_seed);
 }
 
-inline fn edge_next_generation() -> u64 {
-    if g_edge_rl_next_gen == 0 {
-        g_edge_rl_next_gen = generate_rl_csprng_seed();
+inline fn ensure_edge_rl_gen_seeded() {
+    if !g_edge_rl_gen_seeded {
+        g_edge_rl_slots_fs.next_gen = generate_rl_csprng_seed();
+        g_edge_rl_gen_seeded = true;
     }
-    g_edge_rl_next_gen = core::add_sat_u64(g_edge_rl_next_gen, 1);
-    if g_edge_rl_next_gen == 0 {
-        g_edge_rl_next_gen = 1;
-    }
-    return g_edge_rl_next_gen;
+}
+
+fn trim_edge_rl_arenas() -> bool {
+    guard g_edge_rl_slots_fs.live_count == 0 else { return false; }
+    let trimmed = core::nest_arena_trim(g_edge_rl_slots, g_edge_rl_slots_fs);
+    let had_sub = g_edge_rl_entries.len > 0 || g_edge_rl_buckets.len > 0;
+    g_edge_rl_entries.clear();
+    g_edge_rl_buckets.clear();
+    return trimmed > 0 || had_sub;
 }
 
 inline fn clamp_edge_max_clients(max_clients: i64) -> i64 {
@@ -516,7 +520,7 @@ fn calc_edge_bucket_cap(eff_max: i64) -> i64 {
 
 fn clear_edge_arena_slot(slot_idx: i64) {
     guard slot_idx >= 0 && slot_idx < g_edge_rl_slots.len else { return; }
-    let meta .= g_edge_rl_slots[slot_idx];
+    let meta .= g_edge_rl_slots[slot_idx].value;
     let e_end = min(meta.entries_offset + meta.entries_len, g_edge_rl_entries.len);
     for e_idx in meta.entries_offset..e_end {
         reset_entry_slot(g_edge_rl_entries[e_idx]);
@@ -529,58 +533,144 @@ fn clear_edge_arena_slot(slot_idx: i64) {
     meta.tombstones = 0;
 }
 
+fn edge_pop_fitting_free_slot(eff_max: i64, req_buckets: i64) -> i64, i64 {
+    var prev:  i64 = -1;
+    var cur:   i64 = g_edge_rl_slots_fs.free_head;
+    var steps: i64 = 0;
+    while cur >= 0 && cur < g_edge_rl_slots.len && steps < g_edge_rl_slots.len {
+        let slot .= g_edge_rl_slots[cur];
+        let nxt = slot.next_idx;
+        guard slot.molt.phase == core::MoltPhase.Free else { return -1, -1; }
+        if slot.value.entries_cap >= eff_max && slot.value.buckets_cap >= req_buckets {
+            return prev, cur;
+        }
+        prev = cur;
+        cur = nxt;
+        steps += 1;
+    }
+    return -1, -1;
+}
+
+fn reuse_edge_free_slot(
+    prev_idx: i64,
+    slot_idx: i64,
+    hseed:    u64,
+    ttag:     u64,
+) -> i64, u64, bool {
+    guard slot_idx >= 0 && slot_idx < g_edge_rl_slots.len &&
+          g_edge_rl_slots_fs.live_count >= 0 &&
+          g_edge_rl_slots_fs.live_count < core::NEST_MAX_SLOTS else {
+        return -1, 0, false;
+    }
+    let nxt = g_edge_rl_slots[slot_idx].next_idx;
+    let _, ok = core::molt_arm(g_edge_rl_slots[slot_idx].molt);
+    guard ok else { return -1, 0, false; }
+    if prev_idx >= 0 && prev_idx < g_edge_rl_slots.len {
+        g_edge_rl_slots[prev_idx].next_idx = nxt;
+    } else {
+        g_edge_rl_slots_fs.free_head = nxt;
+    }
+    clear_edge_arena_slot(slot_idx);
+    let gen = if g_edge_rl_slots_fs.next_gen == 0 { 1 } else { g_edge_rl_slots_fs.next_gen };
+    g_edge_rl_slots_fs.next_gen = core::molt_next_gen(gen);
+    let slot .= g_edge_rl_slots[slot_idx];
+    slot.molt.generation = gen;
+    slot.next_idx = core::NEST_INVALID_IDX;
+    slot.value.entries_len = 0;
+    slot.value.tombstones = 0;
+    slot.value.hash_seed = hseed;
+    slot.value.thread_tag = ttag;
+    slot.value.busy = false;
+    g_edge_rl_slots_fs.live_count += 1;
+    return slot_idx, gen, true;
+}
+
 fn alloc_edge_arena_slot(max_clients: i64) -> i64, u64, u64 {
     let eff_max = clamp_edge_max_clients(max_clients);
     let req_buckets = calc_edge_bucket_cap(eff_max);
     let ttag = get_or_init_rl_thread_tag();
     let hseed = generate_rl_csprng_seed();
+    ensure_edge_rl_gen_seeded();
 
-    for &meta, i in g_edge_rl_slots {
-        if !meta.active && meta.entries_cap >= eff_max && meta.buckets_cap >= req_buckets {
-            clear_edge_arena_slot(i);
-            let gen = edge_next_generation();
-            g_edge_rl_slots[i].active = true;
-            g_edge_rl_slots[i].generation = gen;
-            g_edge_rl_slots[i].hash_seed = hseed;
-            g_edge_rl_slots[i].thread_tag = ttag;
-            return i, gen, ttag;
-        }
+    let prev_idx, fit_idx = edge_pop_fitting_free_slot(eff_max, req_buckets);
+    if fit_idx >= 0 {
+        let r_idx, r_gen, ok_r = reuse_edge_free_slot(prev_idx, fit_idx, hseed, ttag);
+        guard ok_r else { return -1, 0, 0; }
+        return r_idx, r_gen, ttag;
     }
 
+    guard g_edge_rl_slots_fs.live_count >= 0 &&
+          g_edge_rl_slots_fs.live_count < core::NEST_MAX_SLOTS &&
+          g_edge_rl_slots.len < core::NEST_MAX_SLOTS else {
+        return -1, 0, 0;
+    }
     let entries_off = g_edge_rl_entries.len;
     let buckets_off = g_edge_rl_buckets.len;
+    var committed = false;
+    defer if !committed {
+        g_edge_rl_entries.resize(entries_off);
+        g_edge_rl_buckets.resize(buckets_off);
+    };
     for _ in eff_max {
         g_edge_rl_entries.push(security::GatewayClientEntry { in_use: false, .. });
     }
     for _ in req_buckets {
         g_edge_rl_buckets.push(EDGE_BUCKET_EMPTY);
     }
-    let gen = edge_next_generation();
-    g_edge_rl_slots.push(EdgeRateSlotMeta {
+    let init_meta = EdgeRateSlotMeta {
         entries_offset: entries_off,
         entries_len:    0,
         entries_cap:    eff_max,
         buckets_offset: buckets_off,
         buckets_cap:    req_buckets,
         tombstones:     0,
-        generation:     gen,
         hash_seed:      hseed,
         thread_tag:     ttag,
-        active:         true,
-    });
-    return core::sub_sat_i64(g_edge_rl_slots.len, 1), gen, ttag;
+        busy:           false,
+    };
+    // Defense(edge-rl-preserve-freelist): Temporarily clear free_head around nest_arena_acquire
+    // so pushing a new larger slot never pops and orphans a smaller free slot's sub-arena spans.
+    let saved_free_head = g_edge_rl_slots_fs.free_head;
+    g_edge_rl_slots_fs.free_head = core::NEST_INVALID_IDX;
+    defer g_edge_rl_slots_fs.free_head = saved_free_head;
+    let h, ok = core::nest_arena_acquire(g_edge_rl_slots, g_edge_rl_slots_fs, 0, init_meta);
+    guard ok else { return -1, 0, 0; }
+    committed = true;
+    return h.slot_idx, h.generation, ttag;
+}
+
+fn lookup_edge_rl_slot(slot_idx: i64, generation: u64, thread_tag: u64) -> i64 {
+    guard thread_tag != 0 && thread_tag == get_or_init_rl_thread_tag() else { return -1; }
+    let idx = core::nest_lookup(
+        g_edge_rl_slots[..],
+        core::NestHandle { slot_idx: slot_idx, generation: generation },
+    );
+    guard idx >= 0 && idx < g_edge_rl_slots.len else { return -1; }
+    let meta .= g_edge_rl_slots[idx].value;
+    guard !meta.busy && meta.thread_tag == thread_tag else { return -1; }
+    return idx;
 }
 
 fn release_edge_arena_slot(slot_idx: i64, generation: u64, thread_tag: u64) {
-    guard generation != 0 && thread_tag != 0 && thread_tag == get_or_init_rl_thread_tag() &&
-        slot_idx >= 0 && slot_idx < g_edge_rl_slots.len else { return; }
-    let meta .= g_edge_rl_slots[slot_idx];
-    guard meta.active && !meta.busy && meta.generation == generation && meta.thread_tag == thread_tag else { return; }
-    meta.busy = true;
-    defer meta.busy = false;
-    clear_edge_arena_slot(slot_idx);
-    meta.active = false;
-    meta.generation = edge_next_generation();
+    let idx = lookup_edge_rl_slot(slot_idx, generation, thread_tag);
+    guard idx >= 0 && idx < g_edge_rl_slots.len else { return; }
+    let h = core::NestHandle { slot_idx: idx, generation: generation };
+    g_edge_rl_slots[idx].value.busy = true;
+    clear_edge_arena_slot(idx);
+    let released = core::nest_release_with(g_edge_rl_slots[..], g_edge_rl_slots_fs, h) { m =>
+        m.entries_len = 0;
+        m.tombstones = 0;
+        m.hash_seed = 0;
+        m.thread_tag = 0;
+        m.busy = false;
+    };
+    if !released {
+        g_edge_rl_slots[idx].value.busy = false;
+        return;
+    }
+    if g_edge_rl_slots_fs.live_count == 0 {
+        let _ = trim_edge_rl_arenas();
+    }
 }
 
 fn edge_hash_start_pos(client_id: const u8[:], hash_seed: u64, buckets_cap: i64) -> i64 {
@@ -601,7 +691,7 @@ inline fn edge_bucket_matches(
 }
 
 fn edge_probe_bucket(slot_idx: i64, client_id: const u8[:]) -> i64, i64, i64, bool {
-    let meta .= g_edge_rl_slots[slot_idx];
+    let meta .= g_edge_rl_slots[slot_idx].value;
     guard meta.buckets_cap > 0 else { return 0, -1, -1, false; }
     var pos = edge_hash_start_pos(client_id, meta.hash_seed, meta.buckets_cap);
     var first_tomb: i64 = -1;
@@ -621,7 +711,7 @@ fn edge_probe_bucket(slot_idx: i64, client_id: const u8[:]) -> i64, i64, i64, bo
 }
 
 fn edge_insert_clean_bucket(slot_idx: i64, client_id: const u8[:], local_idx: i64) {
-    let meta .= g_edge_rl_slots[slot_idx];
+    let meta .= g_edge_rl_slots[slot_idx].value;
     guard meta.buckets_cap > 0 else { return; }
     var pos = edge_hash_start_pos(client_id, meta.hash_seed, meta.buckets_cap);
     for _ in meta.buckets_cap {
@@ -636,7 +726,7 @@ fn edge_insert_clean_bucket(slot_idx: i64, client_id: const u8[:], local_idx: i6
 }
 
 fn rebuild_edge_slot_buckets(slot_idx: i64) {
-    let meta .= g_edge_rl_slots[slot_idx];
+    let meta .= g_edge_rl_slots[slot_idx].value;
     for b in meta.buckets_cap {
         g_edge_rl_buckets[meta.buckets_offset + b] = EDGE_BUCKET_EMPTY;
     }
@@ -652,7 +742,7 @@ fn rebuild_edge_slot_buckets(slot_idx: i64) {
 fn edge_remove_bucket_key(slot_idx: i64, client_id: const u8[:]) {
     let _, hit_pos, _, found = edge_probe_bucket(slot_idx, client_id);
     guard found && hit_pos >= 0 else { return; }
-    let meta .= g_edge_rl_slots[slot_idx];
+    let meta .= g_edge_rl_slots[slot_idx].value;
     g_edge_rl_buckets[meta.buckets_offset + hit_pos] = EDGE_BUCKET_TOMBSTONE;
     meta.tombstones += 1;
 }
@@ -663,7 +753,7 @@ fn edge_pick_clock_victim(
     eff_max:      i64,
     now_ns:       u64,
 ) -> i64, i64, bool {
-    let meta .= g_edge_rl_slots[slot_idx];
+    let meta .= g_edge_rl_slots[slot_idx].value;
     let count = min(meta.entries_len, eff_max);
     guard count > 0 else { return 0, 0, false; }
     var idx = if start_cursor >= 0 && start_cursor < count { start_cursor } else { 0 };
@@ -690,7 +780,7 @@ fn edge_pick_clock_victim(
 }
 
 inline fn edge_write_bucket_slot(slot_idx: i64, bucket_rel: i64, local_idx: i64) {
-    let meta .= g_edge_rl_slots[slot_idx];
+    let meta .= g_edge_rl_slots[slot_idx].value;
     let abs_b = core::add_sat_i64(meta.buckets_offset, bucket_rel);
     if g_edge_rl_buckets[abs_b] == EDGE_BUCKET_TOMBSTONE {
         meta.tombstones = core::sub_sat_i64(meta.tombstones, 1);
@@ -706,7 +796,7 @@ fn edge_evict_and_insert(
     eff_max:    i64,
     now_ns:     u64,
 ) -> i64, bool, bool {
-    let meta .= g_edge_rl_slots[slot_idx];
+    let meta .= g_edge_rl_slots[slot_idx].value;
     let victim_local, next_cur, found_idle = edge_pick_clock_victim(
         slot_idx,
         limiter.next_evict_cursor,
@@ -733,29 +823,23 @@ fn edge_lookup_or_insert(
     client_id: const u8[:],
     now_ns:    u64,
 ) -> i64, bool, bool {
-    let slot_idx = limiter.arena_slot;
-    guard limiter.generation != 0 && limiter.thread_tag != 0 &&
-        limiter.thread_tag == get_or_init_rl_thread_tag() &&
-        slot_idx >= 0 && slot_idx < g_edge_rl_slots.len else {
+    let idx = lookup_edge_rl_slot(limiter.arena_slot, limiter.generation, limiter.thread_tag);
+    guard idx >= 0 && idx < g_edge_rl_slots.len else {
         return 0, false, false;
     }
-    let meta .= g_edge_rl_slots[slot_idx];
-    guard meta.active && !meta.busy && meta.generation == limiter.generation &&
-        meta.thread_tag == limiter.thread_tag else {
-        return 0, false, false;
-    }
+    let meta .= g_edge_rl_slots[idx].value;
     meta.busy = true;
     defer meta.busy = false;
 
-    let local_idx, empty_pos, first_tomb, found = edge_probe_bucket(slot_idx, client_id);
+    let local_idx, empty_pos, first_tomb, found = edge_probe_bucket(idx, client_id);
     if found {
         return core::add_sat_i64(meta.entries_offset, local_idx), false, true;
     }
 
     var ins_bucket = if first_tomb >= 0 { first_tomb } else { empty_pos };
     if meta.tombstones > (meta.buckets_cap >> 2) || ins_bucket < 0 {
-        rebuild_edge_slot_buckets(slot_idx);
-        let _, re_empty, re_tomb, _ = edge_probe_bucket(slot_idx, client_id);
+        rebuild_edge_slot_buckets(idx);
+        let _, re_empty, re_tomb, _ = edge_probe_bucket(idx, client_id);
         ins_bucket = if re_tomb >= 0 { re_tomb } else { re_empty };
     }
     guard ins_bucket >= 0 else { return 0, false, false; }
@@ -767,11 +851,11 @@ fn edge_lookup_or_insert(
         guard populate_entry(g_edge_rl_entries[abs_entry], client_id, now_ns) else {
             return 0, false, false;
         }
-        edge_write_bucket_slot(slot_idx, ins_bucket, new_local);
+        edge_write_bucket_slot(idx, ins_bucket, new_local);
         meta.entries_len = core::add_sat_i64(meta.entries_len, 1);
         return abs_entry, false, true;
     }
-    return edge_evict_and_insert(limiter, slot_idx, client_id, ins_bucket, eff_max, now_ns);
+    return edge_evict_and_insert(limiter, idx, client_id, ins_bucket, eff_max, now_ns);
 }
 
 inline fn record_edge_admission(
@@ -807,12 +891,9 @@ fn evict_idle_edge_arena_clients(
     max_idle_ns: u64,
     now_ns:      u64,
 ) -> i32 {
-    guard generation != 0 && thread_tag != 0 && thread_tag == get_or_init_rl_thread_tag() &&
-        slot_idx >= 0 && slot_idx < g_edge_rl_slots.len else { return 0; }
-    let meta .= g_edge_rl_slots[slot_idx];
-    guard meta.active && !meta.busy && meta.generation == generation && meta.thread_tag == thread_tag else {
-        return 0;
-    }
+    let idx = lookup_edge_rl_slot(slot_idx, generation, thread_tag);
+    guard idx >= 0 && idx < g_edge_rl_slots.len else { return 0; }
+    let meta .= g_edge_rl_slots[idx].value;
     meta.busy = true;
     defer meta.busy = false;
 
@@ -835,7 +916,7 @@ fn evict_idle_edge_arena_clients(
         }
     }
     if evicted > 0 {
-        rebuild_edge_slot_buckets(slot_idx);
+        rebuild_edge_slot_buckets(idx);
     }
     return evicted as i32;
 }

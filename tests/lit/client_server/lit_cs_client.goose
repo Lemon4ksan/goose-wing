@@ -97,11 +97,9 @@ fn test_705_h2_spill_reclaim() {
 fn test_706_ws_recv_bounds() {
     var sess = client::new_session();
     defer sess.close();
-    client_internal::g_live_ws_slots.clear();
+    assert(client_internal::g_live_ws_slots.len == 0);
 
     var slot = client_internal::LiveWsSlot {
-        active:     true,
-        handle_id:  42,
         mode:       client_internal::LIVE_MODE_H1,
         timeout_ms: 500,
         ..
@@ -112,20 +110,27 @@ fn test_706_ws_recv_bounds() {
         assert(slot.rx_buf.try_push(0x89) && slot.rx_buf.try_push(0x00));
     }
     assert(slot.rx_buf.try_push(0x81) && slot.rx_buf.try_push(0x01) && slot.rx_buf.try_push('x'));
-    client_internal::g_live_ws_slots.push(slot);
+    let ws_h1, ok_ws1 = client_internal::alloc_live_rt_slot(
+        client_internal::g_live_ws_slots, client_internal::g_live_ws_fs,
+    );
+    assert(ok_ws1);
+    let ws_tag1 = client_internal::pack_live_rt_handle(ws_h1);
+    assert(ws_tag1 > 0);
+    client_internal::g_live_ws_slots[ws_h1.slot_idx].value = slot;
 
-    var ws_sess = client_internal::g_live_ws_slots[0].ws;
-    ws_sess.user_tag = 42;
+    var ws_sess = client_internal::g_live_ws_slots[ws_h1.slot_idx].value.ws;
+    ws_sess.user_tag = ws_tag1;
     var op:  u8      = 0;
     var pay: u8[>..] = [];
     assert(!client_internal::ws_live_recv_op(sess, ws_sess, op, pay));
     assert(pay.len == 0);
-    client_internal::g_live_ws_slots.clear();
+    client_internal::release_live_rt_slot(
+        client_internal::g_live_ws_slots, client_internal::g_live_ws_fs, ws_h1,
+    );
+    assert(client_internal::g_live_ws_slots.len == 0);
 
     // Fragmented TEXT message with 20 fragments (> 16 control cap) still succeeds.
     var fslot = client_internal::LiveWsSlot {
-        active:     true,
-        handle_id:  43,
         mode:       client_internal::LIVE_MODE_H1,
         timeout_ms: 500,
         ..
@@ -135,12 +140,22 @@ fn test_706_ws_recv_bounds() {
         assert(fslot.rx_buf.try_push(0x00) && fslot.rx_buf.try_push(0x01) && fslot.rx_buf.try_push('b'));
     }
     assert(fslot.rx_buf.try_push(0x80) && fslot.rx_buf.try_push(0x01) && fslot.rx_buf.try_push('c'));
-    client_internal::g_live_ws_slots.push(fslot);
-    ws_sess = client_internal::g_live_ws_slots[0].ws;
-    ws_sess.user_tag = 43;
+    let ws_h2, ok_ws2 = client_internal::alloc_live_rt_slot(
+        client_internal::g_live_ws_slots, client_internal::g_live_ws_fs,
+    );
+    assert(ok_ws2);
+    let ws_tag2 = client_internal::pack_live_rt_handle(ws_h2);
+    assert(ws_tag2 > 0);
+    client_internal::g_live_ws_slots[ws_h2.slot_idx].value = fslot;
+    ws_sess = client_internal::g_live_ws_slots[ws_h2.slot_idx].value.ws;
+    ws_sess.user_tag = ws_tag2;
     assert(client_internal::ws_live_recv_op(sess, ws_sess, op, pay));
     assert(op == rfc::WS_OPCODE_TEXT && pay.len == 20);
-    client_internal::g_live_ws_slots.clear();
+    client_internal::release_live_rt_slot(
+        client_internal::g_live_ws_slots, client_internal::g_live_ws_fs, ws_h2,
+    );
+    assert(client_internal::g_live_ws_slots.len == 0);
+    assert(!client_internal::ws_live_recv_op(sess, ws_sess, op, pay));
 
     // Expired deadline on a live registered H3 endpoint slot returns false at deadline check.
     let udp_fd = net::udp_open_dual("127.0.0.1", 0, 0);
@@ -156,11 +171,9 @@ fn test_706_ws_recv_bounds() {
     assert(ok_q);
     let h3_idx = client_internal::h3_ep_alloc_slot();
     assert(h3_idx >= 0);
-    let h3_gen = 777 as u64;
-    client_internal::g_h3_ep_pool[h3_idx] = client_internal::H3PooledEndpointSlot {
-        active:      true,
+    let h3_gen = client_internal::g_h3_ep_pool[h3_idx].molt.generation;
+    client_internal::g_h3_ep_pool[h3_idx].value = client_internal::H3PooledEndpointSlot {
         established: true,
-        generation:  h3_gen,
         fd:          udp_fd,
         ep_poll:     ep_poll,
         qep:         qep,
@@ -171,8 +184,6 @@ fn test_706_ws_recv_bounds() {
         (core::as_nanos(core::monotonic_now()) & 0x7FFFFFFFFFFFFFFF) as i64, 1000000,
     );
     var h3_slot = client_internal::LiveWsSlot {
-        active:      true,
-        handle_id:   44,
         mode:        client_internal::LIVE_MODE_H3,
         h3_slot_idx: h3_idx,
         h3_slot_gen: h3_gen,
@@ -335,8 +346,8 @@ fn test_710_h3_pool_isolation() {
     assert(idx >= 0);
     let addr, ok_a = net::canonicalize_udp_peer_ip("203.0.113.10");
     assert(ok_a);
-    client_internal::g_h3_ep_pool[idx] = client_internal::H3PooledEndpointSlot {
-        active:         true,
+    let old_gen = client_internal::g_h3_ep_pool[idx].molt.generation;
+    client_internal::g_h3_ep_pool[idx].value = client_internal::H3PooledEndpointSlot {
         established:    true,
         session_tag:    9901,
         policy_hash:    7,
@@ -347,14 +358,16 @@ fn test_710_h3_pool_isolation() {
         h3_conn:        http3::Connection { state: http3::ConnState.Active, .. },
         ..
     };
-    assert(client_internal::g_h3_ep_pool[idx].origin_key.try_set("https://iso.example:443"));
-    assert(client_internal::g_h3_ep_pool[idx].peer_ip.try_set("203.0.113.10"));
+    assert(client_internal::g_h3_ep_pool[idx].value.origin_key.try_set("https://iso.example:443"));
+    assert(client_internal::g_h3_ep_pool[idx].value.peer_ip.try_set("203.0.113.10"));
 
     assert(client_internal::h3_ep_find_pooled_slot(9901, "https://iso.example:443", 7, 443, 500, "203.0.113.10") == idx);
     assert(client_internal::h3_ep_find_pooled_slot(9901, "https://iso.example:443", 7, 443, 501, "203.0.113.10") < 0);
     assert(client_internal::h3_ep_find_pooled_slot(9901, "https://iso.example:443", 7, 443, 0, "203.0.113.10") < 0);
     assert(client_internal::h3_ep_find_pooled_slot(9901, "https://iso.example:443", 7, 443, 500, "203.0.113.20") < 0);
-    client_internal::g_h3_ep_pool[idx] = client_internal::H3PooledEndpointSlot { .. };
+    client_internal::g_h3_ep_pool[idx].value.qep.slot_idx = -1;
+    client_internal::h3_ep_close_slot(idx);
+    assert(!client_internal::is_live_h3_ep_slot(idx, old_gen));
 
     var ctx_a = client_internal::RequestExecutionContext { .. };
     var ctx_b = client_internal::RequestExecutionContext { had_cross_site_hop: true, .. };

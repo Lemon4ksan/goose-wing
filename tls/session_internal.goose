@@ -820,7 +820,7 @@ fn verify_chain_with_store(
     var crl_bytes: const u8[:] = "";
     if has_crl {
         if crl_i >= 0 && crl_i < g_tls_crls.len {
-            let cslot .= g_tls_crls[crl_i];
+            let cslot .= g_tls_crls[crl_i].value;
             crl_bytes = cslot.der[..];
         }
     }
@@ -859,10 +859,10 @@ fn verify_chain_ocsp_and_crl(
     let ts_i, has_ts = pki_trust_store_retain_index(config.trust_store);
     defer if has_ts { pki_trust_store_release(config.trust_store); };
     if has_ts && ts_i >= 0 && ts_i < g_tls_trust_stores.len &&
-        g_tls_trust_stores[ts_i].store.anchors.len > 0 {
+        g_tls_trust_stores[ts_i].value.store.anchors.len > 0 {
         return verify_chain_with_store(
             chain_parsed, chain_slices, entry_ocsps, leaf_sct, config, eff_clock,
-            g_tls_trust_stores[ts_i].store,
+            g_tls_trust_stores[ts_i].value.store,
         );
     }
     if !config.use_system_roots {

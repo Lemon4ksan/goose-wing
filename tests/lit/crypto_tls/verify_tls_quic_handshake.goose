@@ -626,7 +626,7 @@ fn run_rsa_key_format_case(use_pkcs8: bool) {
     assert(tls::quic_tls_server_provide_crypto(srv, tls::QuicTlsLevel.Initial, buf[..]) == tls::QuicTlsStatus.Ok);
     // Server already emitted CertificateVerify; RSA key slot and priv_seed MUST already be scrubbed before close().
     assert(count_active_rsa_slots() == base_rsa_slots);
-    let qslot .= tls::g_quic_tls_srv_slots[srv.slot_idx as i64];
+    let qslot .= tls::g_quic_tls_srv_slots[srv.slot_idx as i64].value;
     assert(qslot.rsa_key_slot == -1);
     for sb in qslot.priv_seed { assert(sb == 0); }
 

@@ -224,6 +224,25 @@ fn test_h1_wire_parsers() {
     let st_h10, ok_h10 = realtime::parse_http1_status_code("HTTP/1.0 101 Switching Protocols\r\n\r\n");
     let st_bad, ok_bad = realtime::parse_http1_status_code("HTTP/1.1 101X Switching\r\n\r\n");
     assert(ok_101 && st_101 == 101 && !ok_h10 && st_h10 == 0 && !ok_bad);
+    let st_s10, ok_s10 = realtime::parse_http1_status_code("HTTP/1.0 200 OK\r\n\r\n", true);
+    let st_sb, ok_sb = realtime::parse_http1_status_code("HTTP/1.0 200X OK\r\n\r\n", true);
+    let _, ok_s12 = realtime::parse_http1_status_code("HTTP/1.2 200 OK\r\n\r\n", true);
+    assert(ok_s10 && st_s10 == 200 && !ok_sb && st_sb == 0 && !ok_s12);
+    let sse10_ok, sse10_ch = client::validate_sse_response_head(
+        "HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n",
+    );
+    let sse_bad_ok, _ = client::validate_sse_response_head(
+        "HTTP/1.0 200X OK\r\nContent-Type: text/event-stream\r\n\r\n",
+    );
+    assert(sse10_ok && !sse10_ch && !sse_bad_ok);
+    var ws_proto: u8[..64] = [];
+    let ws10_ok = client::validate_ws_client_upgrade_head(
+        "HTTP/1.0 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
+        "dGhlIHNhbXBsZSBub25jZQ==",
+        "",
+        ws_proto,
+    );
+    assert(!ws10_ok);
     print("H1_WIRE_PARSERS: OK");
 }
 

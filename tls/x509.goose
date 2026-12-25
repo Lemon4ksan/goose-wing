@@ -232,7 +232,7 @@ fn trust_store_from(store: const TrustAnchorStore&) -> TrustStoreHandle, bool {
     guard ok && idx >= 0 && idx < tls_internal::g_tls_trust_stores.len else {
         return TrustStoreHandle { .. }, false;
     }
-    let slot .= tls_internal::g_tls_trust_stores[idx];
+    let slot .= tls_internal::g_tls_trust_stores[idx].value;
     slot.store = copy(store);
     slot.policy_hash = 0;
     slot.policy_hash_dirty = true;
@@ -245,7 +245,7 @@ fn trust_store_retain(h: TrustStoreHandle) -> bool {
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
     let idx, ok = tls_internal::trust_store_slot_index_locked(h);
     guard ok && idx >= 0 && idx < tls_internal::g_tls_trust_stores.len else { return false; }
-    let slot .= tls_internal::g_tls_trust_stores[idx];
+    let slot .= tls_internal::g_tls_trust_stores[idx].value;
     guard slot.ref_count < tls_internal::MAX_PKI_REF_COUNT else { return false; }
     slot.ref_count += 1;
     return true;
@@ -272,7 +272,7 @@ fn trust_store_len(h: TrustStoreHandle) -> i64 {
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
     let idx, ok = tls_internal::trust_store_slot_index_locked(h);
     guard ok && idx >= 0 && idx < tls_internal::g_tls_trust_stores.len else { return 0; }
-    return tls_internal::g_tls_trust_stores[idx].store.anchors.len;
+    return tls_internal::g_tls_trust_stores[idx].value.store.anchors.len;
 }
 
 // Adds a DER-encoded trust anchor to a uniquely owned (`ref_count == 1`) TrustStoreHandle.
@@ -282,7 +282,7 @@ fn trust_store_add_cert_der(h: TrustStoreHandle, raw_cert: const u8[:]) -> bool 
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
     let idx, ok = tls_internal::trust_store_slot_index_locked(h);
     guard ok && idx >= 0 && idx < tls_internal::g_tls_trust_stores.len else { return false; }
-    let slot .= tls_internal::g_tls_trust_stores[idx];
+    let slot .= tls_internal::g_tls_trust_stores[idx].value;
     guard slot.ref_count == 1 else { return false; }
     guard add_trust_anchor_cert_der(slot.store, raw_cert) else { return false; }
     slot.policy_hash_dirty = true;
@@ -304,7 +304,7 @@ fn trust_store_add_anchor(h: TrustStoreHandle, anchor: const TrustAnchor&) -> bo
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
     let idx, ok = tls_internal::trust_store_slot_index_locked(h);
     guard ok && idx >= 0 && idx < tls_internal::g_tls_trust_stores.len else { return false; }
-    let slot .= tls_internal::g_tls_trust_stores[idx];
+    let slot .= tls_internal::g_tls_trust_stores[idx].value;
     guard slot.ref_count == 1 && slot.store.anchors.try_push(anchor) else { return false; }
     slot.policy_hash_dirty = true;
     return true;
@@ -316,7 +316,7 @@ fn trust_store_clear(h: TrustStoreHandle) -> bool {
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
     let idx, ok = tls_internal::trust_store_slot_index_locked(h);
     guard ok && idx >= 0 && idx < tls_internal::g_tls_trust_stores.len else { return false; }
-    let slot .= tls_internal::g_tls_trust_stores[idx];
+    let slot .= tls_internal::g_tls_trust_stores[idx].value;
     guard slot.ref_count == 1 else { return false; }
     slot.store.anchors.clear();
     slot.policy_hash = 0;
@@ -337,8 +337,8 @@ fn trust_store_clone(h: TrustStoreHandle) -> TrustStoreHandle, bool {
         src_idx < tls_internal::g_tls_trust_stores.len else {
         return TrustStoreHandle { .. }, false;
     }
-    let dst .= tls_internal::g_tls_trust_stores[dst_idx];
-    let src .= tls_internal::g_tls_trust_stores[src_idx];
+    let dst .= tls_internal::g_tls_trust_stores[dst_idx].value;
+    let src .= tls_internal::g_tls_trust_stores[src_idx].value;
     dst.store = copy(src.store);
     dst.policy_hash = src.policy_hash;
     dst.policy_hash_dirty = src.policy_hash_dirty;

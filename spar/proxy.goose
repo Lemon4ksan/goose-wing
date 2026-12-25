@@ -397,11 +397,64 @@ fn proxy_on_h1_data(
     return proxy_result_from_effect(eff, ProxySide.Client);
 }
 
+// RFC 9110 Section 9.3.6: 2xx CONNECT responses establish a tunnel; strip framing headers
+//   before forwarding to H2 so the peer never rejects raw tunnel bytes against Content-Length.
+checkfree fn proxy_strip_framing_headers(src: const QuillView&, dst: Quill&) -> QuillView {
+    let cl_slot = known_id_slot(KnownId.ContentLength);
+    let te_slot = known_id_slot(KnownId.TransferEncoding);
+    let strip_mask = ((1 as u64) << cl_slot) | ((1 as u64) << te_slot);
+    dst = Quill {
+        known_mask:  src.known_mask & (src.known_mask ^ strip_mask),
+        bloom:       src.bloom,
+        cl_val:      -1,
+        status_code: src.status_code,
+        msg_flags:   src.msg_flags & (src.msg_flags ^ QUILL_MSG_TE_CHUNKED),
+        ..
+    };
+    for e in src.entries {
+        if e.name_id == cl_slot || e.name_id == te_slot { continue; }
+        guard dst.entries.len < MAX_QUILL_HEADERS else { break; }
+        dst.entries.push(e);
+    }
+    return quill_view(dst, src.wire, src.scratch);
+}
+
+fn proxy_on_h1_headers(
+    p:           ProxyBridge&,
+    was_connect: bool,
+    sid:         u32,
+    head:        const QuillView&,
+    end_s:       bool,
+    out:         u8[:],
+    now_ns:      u64,
+) -> ProxyStepResult {
+    let chk = proxy_check_fwd_headers(head, false);
+    guard chk == ProtoError.None else {
+        proxy_finish_active(p);
+        h1_reset(p.h1, Role.Client, true);
+        p.upstream_reset = true;
+        return proxy_reject_h2_stream(p, sid, chk, out, now_ns);
+    }
+    var fwd_q = Quill { .. };
+    let fwd_view = if was_connect && head.status_code >= 200 && head.status_code < 300 {
+        proxy_strip_framing_headers(head, fwd_q)
+    } else {
+        head
+    };
+    var dummy: i64 = 0;
+    let fwd = Input.SendHead { stream_id: sid, view: fwd_view, end_stream: end_s };
+    let eff = h2_step(p.h2, fwd, dummy, out, now_ns);
+    if end_s { p.resp_end_seen = true; }
+    if p.req_end_seen && p.resp_end_seen { proxy_finish_active(p); }
+    return proxy_result_from_effect(eff, ProxySide.Client);
+}
+
 fn proxy_handle_h1_event(
-    p:      ProxyBridge&,
-    ev:     HttpEvent,
-    out:    u8[:],
-    now_ns: u64,
+    p:           ProxyBridge&,
+    ev:          HttpEvent,
+    was_connect: bool,
+    out:         u8[:],
+    now_ns:      u64,
 ) -> ProxyStepResult {
     guard p.active_h2_stream != 0 else {
         return ProxyStepResult {
@@ -415,18 +468,7 @@ fn proxy_handle_h1_event(
     var dummy: i64 = 0;
     match ev {
         Headers h => {
-            let chk = proxy_check_fwd_headers(h.head, false);
-            guard chk == ProtoError.None else {
-                proxy_finish_active(p);
-                h1_reset(p.h1, Role.Client, true);
-                p.upstream_reset = true;
-                return proxy_reject_h2_stream(p, sid, chk, out, now_ns);
-            }
-            let fwd = Input.SendHead { stream_id: sid, view: h.head, end_stream: h.end_stream };
-            let eff = h2_step(p.h2, fwd, dummy, out, now_ns);
-            if h.end_stream { p.resp_end_seen = true; }
-            if p.req_end_seen && p.resp_end_seen { proxy_finish_active(p); }
-            return proxy_result_from_effect(eff, ProxySide.Client);
+            return proxy_on_h1_headers(p, was_connect, sid, h.head, h.end_stream, out, now_ns);
         },
         Data d => { return proxy_on_h1_data(p, sid, d.chunk, d.end_stream, out, now_ns); },
         Trailers t => {
@@ -527,10 +569,11 @@ fn proxy_step_upstream(
     } else {
         -1
     };
+    let was_connect = p.h1.active_req_connect;
     let eff = h1_step(p.h1, Input.Bytes { data: data, eof: eof }, consumed, out, now_ns);
     p.h1.max_data_cap = 0;
     return match eff {
-        Deliver d => proxy_handle_h1_event(p, d.ev, out, now_ns),
+        Deliver d => proxy_handle_h1_event(p, d.ev, was_connect, out, now_ns),
         Close c => {
             if is_fatal_proto_err(c.err) && p.active_h2_stream != 0 {
                 let sid = p.active_h2_stream;

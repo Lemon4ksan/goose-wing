@@ -97,7 +97,7 @@ fn new_circuit_breaker_service<Inner>(inner: Inner, failure_threshold: u32 = 5, 
   `encode_rst_stream_frame`, `encode_ping_frame`, `encode_data_frame`,
   `encode_h2_headers_frame_from_map`).
 - `wire/h1_stream_transport.goose`: Transport-agnostic HTTP/1.1 exchange driver
-  over any compile-time `<Io>` stream (`send_exchange`).
+  over any compile-time `<Io>` stream (`send_exchange`, `recv_slice`).
 - `wire/h3.goose`: RFC 9114 and RFC 9204 HTTP/3 and QPACK `HeaderMap` codecs
   (`encode_h3_headers_from_map`, `decode_h3_headers_to_map`,
   `encode_h3_data_frame`).
@@ -122,6 +122,7 @@ fn decode_h1_response_head(
 fn send_exchange<Io>(
     t: H1StreamTransport<Io>&, req: const http::Request&, res: http::Response&,
 ) -> core::LayerVerdict
+fn recv_slice<Io>(t: H1StreamTransport<Io>&, dst: u8[:], timeout_ms: u32 = 5000) -> i32
 
 // wire/hpack.goose
 fn hpack_encode_int<B>(out: B&, val: u64, prefix_bits: u8, prefix_mask: u8) -> bool
