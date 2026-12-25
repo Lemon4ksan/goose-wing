@@ -136,7 +136,7 @@ fn page_ring_write(pr: PageRingBuffer&, data: const u8[:]) -> i64 {
 // Inspects bytes without advancing read cursor.
 checkfree fn page_ring_peek(pr: const PageRingBuffer&, dst: u8[:]) -> i64 {
     guard pr.is_open && pr.count > 0 && dst.len > 0 else { return 0; }
-    let to_read = min(dst.len, pr.count as i64);
+    let to_read = min(dst.len as u64, pr.count) as i64;
     guard to_read > 0 && to_read <= dst.len else { return 0; }
     return native_page_ring_peek(pr.handle, pr.head, dst[..to_read]);
 }
@@ -157,7 +157,7 @@ fn page_ring_peek_at(
     let avail = pr.total_written - abs_offset;
     guard avail > 0 else { return 0, PageRingReadStatus.Empty; }
 
-    let to_read = min(dst.len, avail as i64);
+    let to_read = min(dst.len as u64, avail) as i64;
     guard to_read > 0 && to_read <= dst.len else { return 0, PageRingReadStatus.Empty; }
     let phys_off = abs_offset % pr.capacity;
     let n = native_page_ring_peek(pr.handle, phys_off, dst[..to_read]);
@@ -168,7 +168,7 @@ fn page_ring_peek_at(
 // Advances read cursor, discarding n bytes.
 fn page_ring_discard(pr: PageRingBuffer&, n: i64) -> i64 {
     guard pr.is_open && n > 0 && pr.count > 0 else { return 0; }
-    let to_drop = min(n, pr.count as i64) as u64;
+    let to_drop = min(n as u64, pr.count);
     pr.head = ring_advance_cursor(pr.head, to_drop, pr.capacity);
     pr.count -= to_drop;
     return to_drop as i64;

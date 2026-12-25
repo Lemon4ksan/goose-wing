@@ -144,7 +144,7 @@ fn check_probe_rtt(bbr: BbrState&, now_us: u64, rtt_sample_us: u64) {
     // 5-second ProbeRTT filter expiration check
     if bbr.min_rtt_stamp_us != 0 && now_us >= bbr.min_rtt_stamp_us && (now_us - bbr.min_rtt_stamp_us) >= 5000000 {
         bbr.mode = BbrMode.ProbeRtt;
-        bbr.probe_rtt_done_stamp_us = now_us + 200000; // Hold ProbeRTT for 200 ms
+        bbr.probe_rtt_done_stamp_us = core::add_sat_u64(now_us, 200000); // Hold ProbeRTT for 200 ms
         let bdp = bbr_bdp(bbr.bw_hi_bps, bbr.min_rtt_us);
         let probe_target = (bdp * 50) / 100; // 0.5 BDP floor
         bbr.cwnd_bytes = max(probe_target, BBR_MIN_CWND_BYTES);

@@ -205,7 +205,57 @@ checkfree inline fn swar_cand_mask(w: u64, spread: u64) -> u64 {
     return (x - 0x0101010101010101) & (~x) & 0x8080808080808080;
 }
 
-// 64-bit SWAR packed-pair forward substring search (memchr rare-pair algorithm).
+// Verifies SWAR candidate bitmask hits against exact needle equality.
+checkfree inline fn verify_pair_hits(
+    s:      const u8[:],
+    base:   i64,
+    mask:   u64,
+    needle: const u8[:],
+) -> i64 {
+    let nlen = needle.len;
+    var hit = mask;
+    while hit != 0 {
+        let cand = base + (ctz(hit) >> 3);
+        let end = cand + nlen;
+        if cand >= 0 && end >= cand && end <= s.len && equal_short(s[cand..end], needle) {
+            return cand;
+        }
+        hit &= hit - 1;
+    }
+    return -1;
+}
+
+inline fn verify_pair_quad(
+    s:      const u8[:],
+    i:      i64,
+    off2:   i64,
+    m0:     u64,
+    m1:     u64,
+    m2:     u64,
+    m3:     u64,
+    sp2:    u64,
+    needle: const u8[:],
+) -> i64 {
+    if m0 != 0 {
+        let r0 = verify_pair_hits(s, i, m0 & swar_cand_mask(read_le_u64(s, i + off2), sp2), needle);
+        if r0 >= 0 { return r0; }
+    }
+    if m1 != 0 {
+        let r1 = verify_pair_hits(s, i + 8, m1 & swar_cand_mask(read_le_u64(s, i + 8 + off2), sp2), needle);
+        if r1 >= 0 { return r1; }
+    }
+    if m2 != 0 {
+        let r2 = verify_pair_hits(s, i + 16, m2 & swar_cand_mask(read_le_u64(s, i + 16 + off2), sp2), needle);
+        if r2 >= 0 { return r2; }
+    }
+    if m3 != 0 {
+        let r3 = verify_pair_hits(s, i + 24, m3 & swar_cand_mask(read_le_u64(s, i + 24 + off2), sp2), needle);
+        if r3 >= 0 { return r3; }
+    }
+    return -1;
+}
+
+// 64-bit SWAR packed-pair forward substring search (32-byte unrolled primary filter + pair verify).
 inline fn find_pair_swar(
     s:      const u8[:],
     b1:     u8,
@@ -218,55 +268,39 @@ inline fn find_pair_swar(
     guard nlen > 0 else { return 0; }
     guard s.len >= nlen && off1 >= 0 && off1 < nlen && off2 >= 0 && off2 < nlen else { return -1; }
     let limit = s.len - nlen + 1;
-    if limit >= 32 {
-        var pos: i64 = 0;
-        while pos >= 0 && pos < limit {
-            let s1 = pos + off1;
-            let e1 = limit + off1;
-            guard s1 >= 0 && e1 >= s1 && e1 <= s.len else { return -1; }
-            let rel = index_of_byte(s[s1..e1], b1);
-            if rel < 0 { return -1; }
-            let cand = pos + rel;
-            let p2 = cand + off2;
-            let end = cand + nlen;
-            guard cand >= 0 && p2 >= 0 && p2 < s.len && end >= cand && end <= s.len else {
-                return -1;
-            }
-            if s[p2] == b2 && equal_short(s[cand..end], needle) {
-                return cand;
-            }
-            pos = cand + 1;
-        }
-        return -1;
-    }
     let sp1 = 0x0101010101010101 * (b1 as u64);
     let sp2 = 0x0101010101010101 * (b2 as u64);
     var i: i64 = 0;
+    while i + 32 <= limit {
+        let p = i + off1;
+        let m0 = swar_cand_mask(read_le_u64(s, p), sp1);
+        let m1 = swar_cand_mask(read_le_u64(s, p + 8), sp1);
+        let m2 = swar_cand_mask(read_le_u64(s, p + 16), sp1);
+        let m3 = swar_cand_mask(read_le_u64(s, p + 24), sp1);
+        if (m0 | m1 | m2 | m3) != 0 {
+            let hit = verify_pair_quad(s, i, off2, m0, m1, m2, m3, sp2, needle);
+            if hit >= 0 { return hit; }
+        }
+        i += 32;
+    }
     while i + 8 <= limit {
-        let m1 = swar_cand_mask(read_le_u64(s, i + off1), sp1);
-        let m2 = swar_cand_mask(read_le_u64(s, i + off2), sp2);
-        var hit = m1 & m2;
-        while hit != 0 {
-            let cand = i + (ctz(hit) >> 3);
-            let end = cand + nlen;
-            if cand >= 0 && end >= cand && end <= s.len && equal_short(s[cand..end], needle) {
-                return cand;
-            }
-            hit &= hit - 1;
+        let m = swar_cand_mask(read_le_u64(s, i + off1), sp1);
+        if m != 0 {
+            let r = verify_pair_hits(s, i, m & swar_cand_mask(read_le_u64(s, i + off2), sp2), needle);
+            if r >= 0 { return r; }
         }
         i += 8;
     }
-    while i >= 0 && i < limit {
-        let p1 = i + off1;
-        let p2 = i + off2;
-        let end = i + nlen;
-        guard p1 >= 0 && p1 < s.len && p2 >= 0 && p2 < s.len && end >= i && end <= s.len else {
-            break;
+    guard i >= 0 else { return -1; }
+    for pos in i..limit {
+        let p1 = pos + off1;
+        let p2 = pos + off2;
+        let end = pos + nlen;
+        if p1 >= 0 && p1 < s.len && p2 >= 0 && p2 < s.len && pos >= 0 && end >= pos && end <= s.len {
+            if s[p1] == b1 && s[p2] == b2 && equal_short(s[pos..end], needle) {
+                return pos;
+            }
         }
-        if s[p1] == b1 && s[p2] == b2 && equal_short(s[i..end], needle) {
-            return i;
-        }
-        i += 1;
     }
     return -1;
 }
@@ -680,6 +714,22 @@ fn rfind_two_way(haystack: const u8[:], needle: const u8[:]) -> i64 {
     };
 }
 
+// O(1) 3-probe pair picker for short haystacks: picks the rarest primary byte from {0, mid, last}.
+checkfree fn fast_pair_offsets(needle: const u8[:]) -> i64, i64 {
+    let last = needle.len - 1;
+    let mid = needle.len >> 1;
+    let r0 = BYTE_RANK[needle[0]];
+    let rm = BYTE_RANK[needle[mid]];
+    let rl = BYTE_RANK[needle[last]];
+    if r0 <= rm && r0 <= rl {
+        return 0, if rl <= rm { last } else { mid };
+    }
+    if rl <= rm {
+        return last, if r0 <= rm { 0 } else { mid };
+    }
+    return mid, if r0 <= rl { 0 } else { last };
+}
+
 // Searches for needle in haystack using 64-bit SWAR packed-pair (<= 32 bytes) or Two-Way (> 32 bytes).
 // Returns the 0-based byte index of the first match, or -1 if not found.
 fn find(haystack: const u8[:], needle: const u8[:]) -> i64 {
@@ -689,7 +739,13 @@ fn find(haystack: const u8[:], needle: const u8[:]) -> i64 {
         return index_of_byte(haystack, needle[0]);
     }
     if needle.len <= 32 {
-        let a, b = rare_pair(needle);
+        var a: i64 = 0;
+        var b: i64 = needle.len - 1;
+        if haystack.len >= 512 {
+            a, b = rare_pair(needle);
+        } else {
+            a, b = fast_pair_offsets(needle);
+        }
         guard a >= 0 && a < needle.len && b >= 0 && b < needle.len else { return -1; }
         return find_pair_swar(haystack, needle[a], a, needle[b], b, needle);
     }

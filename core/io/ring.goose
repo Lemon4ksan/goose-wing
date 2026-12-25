@@ -151,7 +151,7 @@ fn peek(rb: const RingBuffer&, dst: u8[:]) -> i64 {
 // Discards n bytes from the front of the ring buffer.
 // Resets head and tail to 0 when count reaches 0 to avoid artificial fragmentation.
 fn discard(rb: RingBuffer&, n: i64) -> i64 {
-    guard n > 0 else { return 0; }
+    guard n > 0 && rb.count > 0 else { return 0; }
     let to_drop = min(n, rb.count);
     rb.head = core::add_sat_i64(rb.head, to_drop) & 4095;
     rb.count = core::sub_sat_i64(rb.count, to_drop);

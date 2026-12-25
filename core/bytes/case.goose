@@ -102,39 +102,19 @@ checkfree inline fn swar_to_lower_64(v: u64) -> u64 {
     return v | (is_upper >> 2);
 }
 
-// 64-bit SWAR parallel ASCII uppercase transform (clears bit 5 on 'a'..'z' in 8 bytes).
-checkfree inline fn swar_to_upper_64(v: u64) -> u64 {
-    let ascii = v & 0x7F7F7F7F7F7F7F7F;
-    let not_high = (~v) & 0x8080808080808080;
-    let is_lower = (ascii + 0x1F1F1F1F1F1F1F1F) & (~(ascii + 0x0505050505050505)) & not_high;
-    return v ^ (is_lower >> 2);
-}
-
-// Transforms byte slice in-place to ASCII lowercase using 64-bit SWAR.
-fn make_ascii_lowercase(buf: u8[:]) {
-    guard buf.len > 0 else { return; }
-    var i: i64 = 0;
-    while i + 8 <= buf.len {
-        write_le_u64_at(buf, i, swar_to_lower_64(read_le_u64(buf, i)));
-        i += 8;
-    }
-    guard i >= 0 && i <= buf.len else { return; }
-    for &b in buf[i..] {
-        if b >= 'A' && b <= 'Z' { b |= 32; }
+// Transforms byte slice in-place to ASCII lowercase using auto-vectorizable branchless ops.
+checkfree fn make_ascii_lowercase(buf: u8[:]) {
+    for &b in buf {
+        let mask: u8 = if b >= 'A' && b <= 'Z' { 32 } else { 0 };
+        b |= mask;
     }
 }
 
-// Transforms byte slice in-place to ASCII uppercase using 64-bit SWAR.
-fn make_ascii_uppercase(buf: u8[:]) {
-    guard buf.len > 0 else { return; }
-    var i: i64 = 0;
-    while i + 8 <= buf.len {
-        write_le_u64_at(buf, i, swar_to_upper_64(read_le_u64(buf, i)));
-        i += 8;
-    }
-    guard i >= 0 && i <= buf.len else { return; }
-    for &b in buf[i..] {
-        if b >= 'a' && b <= 'z' { b -= 32; }
+// Transforms byte slice in-place to ASCII uppercase using auto-vectorizable branchless ops.
+checkfree fn make_ascii_uppercase(buf: u8[:]) {
+    for &b in buf {
+        let mask: u8 = if b >= 'a' && b <= 'z' { 32 } else { 0 };
+        b ^= mask;
     }
 }
 

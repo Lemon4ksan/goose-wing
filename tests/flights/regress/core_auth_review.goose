@@ -8,6 +8,7 @@
 namespace flight_core_auth_review;
 
 import std;
+import json;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
@@ -20,6 +21,7 @@ namespace dns = wing_dns;
 namespace http = wing_http;
 namespace net = wing_net;
 namespace net_internal = wing_net_internal;
+namespace quic = wing_quic;
 namespace rfc = wing_rfc;
 namespace security = wing_security;
 namespace security_internal = wing_security_internal;
@@ -210,6 +212,45 @@ fn test_core_and_cookie_cr_fixes(t: lit::T&) {
         var tiny_rt: u8[..16] = [];
         let ok_rt, _ = core::brotli_decompress(tiny_out[..], tiny_rt);
         sub.assert_true(ok_rt && tiny_rt[..] == tiny_in[..]);
+
+        // Formal-proof regressions (#15, #18, #20): u64 quota limit, ring discard, JSON whitespace, BBR ProbeRTT
+        let lim_u64max, ok_u64max = core::calc_stream_step_limit(0xFFFFFFFFFFFFFFFF, 1000, -1);
+        sub.assert_true(!ok_u64max && lim_u64max == 0, "calc_stream_step_limit rejects U64_MAX wrap");
+        let lim_hi, ok_hi = core::calc_stream_step_limit(0x8000000000000000, 1000, -1);
+        sub.assert_true(!ok_hi && lim_hi == 0, "calc_stream_step_limit rejects 2^63 wrap");
+        let lim_ok, ok_ok = core::calc_stream_step_limit(400, 1000, 200);
+        sub.assert_true(ok_ok && lim_ok == 200, "calc_stream_step_limit intersects quota and cap");
+
+        var neg_rb = core::RingBuffer { head: 10, count: -1, .. };
+        sub.assert_eq(core::discard(neg_rb, 5), 0, "RingBuffer.discard ignores negative count");
+        sub.assert_eq(neg_rb.head, 10, "RingBuffer.discard leaves head intact");
+
+        var pr_big = core::PageRingBuffer { is_open: true, capacity: 4096, count: 0x8000000000000000, .. };
+        sub.assert_eq(core::page_ring_discard(pr_big, 64), 64, "page_ring_discard handles u64 count safely");
+
+        var jr = json::reader("{\"kty\": \"OKP\", \"x\":\n\t\"abc\"}");
+        var j_kty: u8[..16] = [];
+        var j_x:   u8[..16] = [];
+        json::each_member(jr) { key =>
+            if key == "kty" {
+                sub.assert_true(core::read_json_string_into(jr, j_kty), "read_json_string_into skips spaces");
+            } else if key == "x" {
+                sub.assert_true(core::read_json_string_into(jr, j_x), "read_json_string_into skips newline/tab");
+            } else {
+                json::skip(jr);
+            }
+        };
+        sub.assert_true(json::finish(jr) && j_kty[..] == "OKP" && j_x[..] == "abc", "RFC 8259 whitespace parsed");
+
+        // SWAR trim_bytes exactness (no Mycroft borrow on ' ' + '!') & >4-byte cutset
+        sub.assert_bytes_eq(core::trim_bytes(" \t\r\n!hello! \t\r\n", " \t\r\n"), "!hello!", "SWAR trim exact");
+        sub.assert_bytes_eq(core::trim_bytes("ab_cd_xyz_cd_ba", "abcd_"), "xyz", "trim_bytes >4 cutset");
+
+        var bbr_w = quic::BbrState { mode: quic::BbrMode.ProbeBwCruise, min_rtt_stamp_us: 1, min_rtt_us: 1000, .. };
+        let near_max: u64 = 0xFFFFFFFFFFFFFFFF - 199999;
+        quic::check_probe_rtt(bbr_w, near_max, 1000);
+        sub.assert_true(bbr_w.mode == quic::BbrMode.ProbeRtt, "BBR enters ProbeRtt near U64_MAX");
+        sub.assert_eq(bbr_w.probe_rtt_done_stamp_us, 0xFFFFFFFFFFFFFFFF, "probe_rtt_done_stamp_us saturates");
     };
 
     t.run("CR-036/CR-274/CR-275/CR-276: UTS46 NFC, U+0130, U+3002 origin & trailing dot") { sub =>

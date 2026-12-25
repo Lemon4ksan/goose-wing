@@ -152,15 +152,15 @@ let UTF8_DFA_TABLE: const u8[364] = [
 inline fn skip_utf8_dfa_ascii_run(data: const u8[:], n: i64, start_i: i64) -> i64 {
     var i = start_i;
     while i >= 0 && i <= n - 16 {
-        let w1 = core::read_be_u64(data, i);
-        let w2 = core::read_be_u64(data, i + 8);
+        let w1 = core::read_le_u64(data, i);
+        let w2 = core::read_le_u64(data, i + 8);
         if ((w1 | w2) & 0x8080808080808080) != 0 {
             break;
         }
         i += 16;
     }
     if i >= 0 && i <= n - 8 {
-        if (core::read_be_u64(data, i) & 0x8080808080808080) == 0 {
+        if (core::read_le_u64(data, i) & 0x8080808080808080) == 0 {
             i += 8;
         }
     }
