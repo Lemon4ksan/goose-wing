@@ -42,22 +42,24 @@ Total: 205 `.goose` files (down from 232) and 4 `.check` files (down from 7).
 `tests/flights/regress/` (`core_auth_review` had +16 lines and
 `server_proxy_review` had +391 lines newer in `flights/`):
 
-- `tests/regress_anti_cut_corners_test.goose` -> `tests/flights/regress/anti_cut_corners.goose`
-- `tests/regress_core_auth_sec_uncut_test.goose` -> `tests/flights/regress/core_auth_sec.goose`
-- `tests/regress_cr_client_cli_test.goose` -> `tests/flights/regress/client_cli_review.goose`
-- `tests/regress_cr_core_auth_test.goose` -> `tests/flights/regress/core_auth_review.goose`
-- `tests/regress_cr_quic_http_test.goose` -> `tests/flights/regress/quic_http_review.goose`
-- `tests/regress_cr_server_proxy_test.goose` -> `tests/flights/regress/server_proxy_review.goose`
-- `tests/regress_cr_tls_shim_test.goose` -> `tests/flights/regress/tls_shim_review.goose`
-- `tests/regress_h1_uncut_test.goose` -> `tests/flights/regress/h1_modular.goose`
-- `tests/regress_h2_window_recv_test.goose` -> `tests/flights/regress/h2_window_recv.goose`
-- `tests/regress_http_h2_fp_uncut_test.goose` -> `tests/flights/regress/http_h2_fp.goose`
-- `tests/regress_quic_h3_masque_uncut_test.goose` -> `tests/flights/regress/quic_h3_masque.goose`
-- `tests/regress_tls_simd_uncut_test.goose` -> `tests/flights/regress/tls_simd.goose`
-- `tests/lit/verify_regression_app_builder_c1.goose` + `_c2.goose` -> `tests/flights/regress/app_builder.goose`
-- `tests/lit/verify_regression_crypto_auth_c1.goose` + `_c2.goose` -> `tests/flights/regress/crypto_auth.goose`
-- `tests/lit/verify_regression_protocol_smuggler_c1.goose` + `_c2.goose` -> `tests/flights/regress/protocol_smuggler.goose`
-- `tests/lit/verify_regression_review_fixes.goose` -> `tests/flights/regress/review_fixes.goose`
+| Old path | New path |
+| :--- | :--- |
+| `tests/regress_anti_cut_corners_test.goose` | `tests/flights/regress/anti_cut_corners.goose` |
+| `tests/regress_core_auth_sec_uncut_test.goose` | `tests/flights/regress/core_auth_sec.goose` |
+| `tests/regress_cr_client_cli_test.goose` | `tests/flights/regress/client_cli_review.goose` |
+| `tests/regress_cr_core_auth_test.goose` | `tests/flights/regress/core_auth_review.goose` |
+| `tests/regress_cr_quic_http_test.goose` | `tests/flights/regress/quic_http_review.goose` |
+| `tests/regress_cr_server_proxy_test.goose` | `tests/flights/regress/server_proxy_review.goose` |
+| `tests/regress_cr_tls_shim_test.goose` | `tests/flights/regress/tls_shim_review.goose` |
+| `tests/regress_h1_uncut_test.goose` | `tests/flights/regress/h1_modular.goose` |
+| `tests/regress_h2_window_recv_test.goose` | `tests/flights/regress/h2_window_recv.goose` |
+| `tests/regress_http_h2_fp_uncut_test.goose` | `tests/flights/regress/http_h2_fp.goose` |
+| `tests/regress_quic_h3_masque_uncut_test.goose` | `tests/flights/regress/quic_h3_masque.goose` |
+| `tests/regress_tls_simd_uncut_test.goose` | `tests/flights/regress/tls_simd.goose` |
+| `tests/lit/verify_regression_app_builder_c1.goose` + `_c2.goose` | `tests/flights/regress/app_builder.goose` |
+| `tests/lit/verify_regression_crypto_auth_c1.goose` + `_c2.goose` | `tests/flights/regress/crypto_auth.goose` |
+| `tests/lit/verify_regression_protocol_smuggler_c1.goose` + `_c2.goose` | `tests/flights/regress/protocol_smuggler.goose` |
+| `tests/lit/verify_regression_review_fixes.goose` | `tests/flights/regress/review_fixes.goose` |
 
 ### Merged unit suites
 

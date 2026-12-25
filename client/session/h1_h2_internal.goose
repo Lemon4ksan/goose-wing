@@ -2740,6 +2740,7 @@ fn mux_open_pending_streams(
         }
         let req .= reqs[r_idx];
         let parsed .= parsed_reqs[r_idx];
+        let res_item .= out_result.items[r_idx];
         req_hdrs.clear();
         merge_session_and_request_headers(
             req_hdrs, session.default_headers, req.headers, session.profile, session.disable_accept_encoding,
@@ -2748,12 +2749,12 @@ fn mux_open_pending_streams(
         let send_preface = !conn.h2_preface_sent;
         let end_at_headers = req.body.len == 0;
         hdr_buf.clear();
-        guard hpack_idx < g_h2_mux_peer_max_frame.len && encode_h2_headers_block(
+        guard hpack_idx >= 0 && hpack_idx < g_h2_mux_peer_max_frame.len else { return false; }
+        let peer_mf = g_h2_mux_peer_max_frame[hpack_idx];
+        guard encode_h2_headers_block(
             req.method[..], parsed.url, parsed.url.is_secure_scheme(), req_hdrs, hpack_enc, stream_id,
-            end_at_headers, send_preface, hdr_buf, g_h2_mux_peer_max_frame[hpack_idx], shaping,
-        ) else {
-            return false;
-        }
+            end_at_headers, send_preface, hdr_buf, peer_mf, shaping,
+        ) else { return false; }
         mux.tx_wire.append(hdr_buf[..]);
         mark_client_h2_preface_sent(conn, hpack_idx, shaping);
         let next_sid = (stream_id as u64) + 2;
@@ -2769,9 +2770,8 @@ fn mux_open_pending_streams(
         slot.phase = if end_at_headers { H2MuxStreamPhase.Open } else { H2MuxStreamPhase.Sending };
         mux.active_count += 1;
         out_result.stream_count += 1;
-        guard r_idx >= 0 && r_idx < out_result.items.len else { return false; }
-        let _ = out_result.items[r_idx].protocol.try_set("HTTP/2");
-        let _ = out_result.items[r_idx].effective_url.try_set(parsed.url.href[..]);
+        let _ = res_item.protocol.try_set("HTTP/2");
+        let _ = res_item.effective_url.try_set(parsed.url.href[..]);
     }
     return true;
 }
@@ -2783,6 +2783,7 @@ fn mux_queue_sending_bodies(
     mux:       H2MuxBatchState&,
 ) -> bool {
     guard ensure_h2_mux_slot(hpack_idx) else { return false; }
+    guard hpack_idx >= 0 && hpack_idx < g_h2_mux_peer_max_frame.len else { return false; }
     let max_f = g_h2_mux_peer_max_frame[hpack_idx] as i64;
     let max_frame_cap = min(max(max_f, rfc::H2_DEFAULT_MAX_FRAME_SIZE), 65520);
     var data_buf: u8[..65536] = [];
@@ -2808,12 +2809,8 @@ fn mux_queue_sending_bodies(
                 return false;
             }
             mux.tx_wire.append(data_buf[..]);
-            conn.h2_peer_conn_send_window = if chunk_len < conn.h2_peer_conn_send_window {
-                conn.h2_peer_conn_send_window - chunk_len
-            } else {
-                0
-            };
-            slot.peer_send_win = if chunk_len < slot.peer_send_win { slot.peer_send_win - chunk_len } else { 0 };
+            conn.h2_peer_conn_send_window -= chunk_len;
+            slot.peer_send_win -= chunk_len;
             slot.body_sent_off = send_end;
             if is_fin {
                 slot.phase = H2MuxStreamPhase.Open;

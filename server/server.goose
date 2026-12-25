@@ -97,14 +97,15 @@ inline fn ensure_server_topic_tree_slot(server: HttpServer&) -> i64 {
 }
 
 inline fn server_topic_tree_slot(server: const HttpServer&) -> i64 {
+    let slot = server.topic_tree_slot;
     guard server.topic_tree_owner != 0 &&
         server.topic_tree_owner == server_internal::current_pool_thread_tag() &&
-        server.topic_tree_slot >= 0 && server.topic_tree_slot < g_server_topic_trees.len &&
-        server.topic_tree_slot < g_server_topic_tree_in_use.len &&
-        g_server_topic_tree_in_use[server.topic_tree_slot] else {
+        slot >= 0 && slot < g_server_topic_trees.len &&
+        slot < g_server_topic_tree_in_use.len &&
+        g_server_topic_tree_in_use[slot] else {
         return -1;
     }
-    return server.topic_tree_slot;
+    return slot;
 }
 
 // Lazily allocates and returns the server's shared WebSocket permessage-deflate compressor.

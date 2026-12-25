@@ -1779,8 +1779,8 @@ fn reactor_step_tls_hs_chunk<Stage>(
     let hs_state = table.tls_hs_map[slot];
     if hs_state == -1 {
         if slot < table.has_tls.len && table.has_tls[slot] {
-            chunk.len = 0;
-            reactor_load_leftover(wk, table, leftover_pool, slot, chunk);
+            wk.chunk.len = 0;
+            reactor_load_leftover(wk, table, leftover_pool, slot, wk.chunk);
             reactor_unseal_completed_tls_rx(
                 wk, server, table, leftover_pool, slot_pool, ReactorConnRef { slot: slot, conn: conn },
                 hs_stage[start_off..total_n], now_ns, total_served, stage,
