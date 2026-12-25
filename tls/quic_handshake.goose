@@ -2658,6 +2658,7 @@ fn quic_tls_client_open(
             let _ = core::nest_arena_trim(g_quic_tls_cli_slots, g_quic_tls_cli_slots_fs);
         }
     };
+    guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return QuicTlsClient { .. }; }
     let slot .= g_quic_tls_cli_slots[idx].value;
     slot.client_cfg.use_system_roots = trust_pem.len == 0;
     slot.client_cfg.verify_mode = verify_mode;

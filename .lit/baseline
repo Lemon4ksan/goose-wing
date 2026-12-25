@@ -9300,7 +9300,7 @@ tls/quic_handshake.goose 2499 tls_internalwing_tls_internal::is_valid_cli_cert_v
 tls/quic_handshake.goose 2511 tls_internalwing_tls_internal::is_supported_quic_group 1.00 0 0.00
 tls/quic_handshake.goose 2518 tls_internalwing_tls_internal::is_valid_quic_cli_open_params 9.00 0 0.00
 tls/quic_handshake.goose 2534 tls_internalwing_tls_internal::quic_tls_client_open_with_config 349.00 0 0.00
-tls/quic_handshake.goose 2610 tls_internalwing_tls_internal::quic_tls_client_open 285.00 0 0.00
+tls/quic_handshake.goose 2610 tls_internalwing_tls_internal::quic_tls_client_open 349.00 0 0.00
 tls/quic_handshake.goose 2683 tls_internalwing_tls_internal::quic_tls_client_close 16.00 0 0.00
 tls/quic_handshake.goose 2699 tls_internalwing_tls_internal::quic_tls_client_start 324.00 0 0.00
 tls/quic_handshake.goose 2757 tls_internalwing_tls_internal::validate_quic_nst_extension 16.00 0 0.00
