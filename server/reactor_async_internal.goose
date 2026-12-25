@@ -170,25 +170,21 @@ fn find_conn_idx_by_link(reactor: const server::AsyncServerReactor&, link: core:
     return idx;
 }
 
-fn reuse_free_h2_session(reactor: server::AsyncServerReactor&, server_name: const u8[:], now_ms: u64) -> i32 {
-    for i in reactor.h2_in_use.len {
-        guard i < reactor.h2_in_use.len && i < reactor.h2_sessions.len else { break; }
-        if !reactor.h2_in_use[i] {
-            reactor.h2_in_use[i] = true;
-            server_internal::reset_h2_server_session_inplace(reactor.h2_sessions[i], server_name, now_ms);
-            return i as i32;
-        }
-    }
-    return -1;
-}
-
 fn alloc_async_h2_session(
     reactor:     server::AsyncServerReactor&,
     server_name: const u8[:],
     now_ms:      u64,
 ) -> i32 {
-    let reused = reuse_free_h2_session(reactor, server_name, now_ms);
-    guard reused < 0 else { return reused; }
+    while reactor.h2_free.len > 0 {
+        let idx: i64 = reactor.h2_free.pop();
+        guard idx >= 0 && idx < reactor.h2_in_use.len && idx < reactor.h2_sessions.len else {
+            continue;
+        }
+        guard !reactor.h2_in_use[idx] else { continue; }
+        reactor.h2_in_use[idx] = true;
+        server_internal::reset_h2_server_session_inplace(reactor.h2_sessions[idx], server_name, now_ms);
+        return idx as i32;
+    }
     guard reactor.h2_in_use.len < server::ASYNC_REACTOR_MAX_H2 else { return -1; }
     let idx = reactor.h2_sessions.len;
     reactor.h2_sessions.push(server_internal::H2ServerSession { .. });
@@ -205,6 +201,7 @@ fn free_async_h2_session(reactor: server::AsyncServerReactor&, server: server::H
     if reactor.h2_in_use[idx] {
         reactor.h2_in_use[idx] = false;
         server_internal::cleanup_h2_server_session(reactor.h2_sessions[idx], server.pipeline);
+        reactor.h2_free.push(h2_idx);
     }
 }
 

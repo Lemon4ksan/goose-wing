@@ -36,6 +36,15 @@ enum H2StreamPhase {
     Closed,
 }
 
+const H2_SERVER_STREAM_INLINE_BODY_CAP: i64 = 8192;
+
+// Lazily attached per-stream buffers kept out of `H2ServerStream` so GET/HEAD streams
+// skip ~18 KiB of unused `HeaderMap` trailers and inline 8 KiB body storage.
+struct H2ServerStreamExtra {
+    trailers: http::HeaderMap = http::HeaderMap { .. },
+    body:     u8[..8192]      = [],
+}
+
 struct H2ServerStream {
     stream_id:               u32             = 0,
     phase:                   H2StreamPhase   = H2StreamPhase.Idle,
@@ -50,6 +59,7 @@ struct H2ServerStream {
     unclaimed_local_window:  i64             = 0,
     spill_slab_idx:          i32             = -1,
     spill_tail_idx:          i32             = -1,
+    ext_idx:                 i32             = -1,
     body_bytes_len:          i64             = 0,
     slab_lease_deadline_ns:  u64             = 0,
     method:                  u8[..16]        = [],
@@ -57,8 +67,6 @@ struct H2ServerStream {
     scheme:                  u8[..16]        = [],
     authority:               u8[..256]       = [],
     headers:                 http::HeaderMap = http::HeaderMap { .. },
-    trailers:                http::HeaderMap = http::HeaderMap { .. },
-    body:                    u8[..8192]      = [],
 }
 
 enum H1TransportSecurity {
@@ -92,8 +100,10 @@ struct H1WsUpgradeHandoff {
 
 const MAX_H2_SERVER_STREAMS: i64 = 128;
 
-var g_h2_srv_streams:     H2ServerStream[>..] = [];
-var g_h2_srv_stream_free: i32[>..<]           = [];
+var g_h2_srv_streams:         H2ServerStream[>..]      = [];
+var g_h2_srv_stream_free:     i32[>..<]                = [];
+var g_h2_srv_stream_ext:      H2ServerStreamExtra[>..] = [];
+var g_h2_srv_stream_ext_free: i32[>..<]                = [];
 
 struct H2ServerSession {
     conn:                         http2::Connection   = http2::Connection { .. },
@@ -156,7 +166,81 @@ fn new_h2_server_session(
     return sess;
 }
 
+inline fn reset_h2_stream_ext_entry(ext: H2ServerStreamExtra&) {
+    ext.trailers.reset_for_keep_alive();
+    ext.body.clear();
+}
+
+inline fn h2_stream_ext_idx(st: const H2ServerStream&) -> i64 {
+    let idx = st.ext_idx as i64;
+    guard idx >= 0 && idx < g_h2_srv_stream_ext.len else { return -1; }
+    return idx;
+}
+
+inline fn ensure_h2_stream_ext(st: H2ServerStream&) -> i64 {
+    let cur = st.ext_idx as i64;
+    if cur >= 0 && cur < g_h2_srv_stream_ext.len {
+        return cur;
+    }
+    while g_h2_srv_stream_ext_free.len > 0 {
+        let cand = g_h2_srv_stream_ext_free.pop();
+        let idx = cand as i64;
+        if idx >= 0 && idx < g_h2_srv_stream_ext.len {
+            reset_h2_stream_ext_entry(g_h2_srv_stream_ext[idx]);
+            st.ext_idx = cand;
+            return idx;
+        }
+    }
+    let idx = g_h2_srv_stream_ext.len;
+    guard idx <= 0x7FFFFFFF else { return -1; }
+    g_h2_srv_stream_ext.push(H2ServerStreamExtra { .. });
+    st.ext_idx = idx as i32;
+    return idx;
+}
+
+inline fn release_h2_stream_ext(st: H2ServerStream&) {
+    let idx = st.ext_idx as i64;
+    st.ext_idx = -1;
+    guard idx >= 0 && idx < g_h2_srv_stream_ext.len else { return; }
+    reset_h2_stream_ext_entry(g_h2_srv_stream_ext[idx]);
+    g_h2_srv_stream_ext_free.push(idx as i32);
+}
+
+inline fn maybe_release_h2_stream_ext_if_empty(st: H2ServerStream&) {
+    let idx = h2_stream_ext_idx(st);
+    guard idx >= 0 && idx < g_h2_srv_stream_ext.len && !st.pending_has_trailers else { return; }
+    let ext .= g_h2_srv_stream_ext[idx];
+    if ext.body.len == 0 && ext.trailers.entries.len == 0 {
+        release_h2_stream_ext(st);
+    }
+}
+
+inline fn append_h2_inline_body(st: H2ServerStream&, payload: const u8[:], total_bytes: i64) -> bool {
+    if payload.len > 0 {
+        let ext_i = ensure_h2_stream_ext(st);
+        guard ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len else { return false; }
+        g_h2_srv_stream_ext[ext_i].body.append(payload);
+    }
+    st.body_bytes_len = total_bytes;
+    return true;
+}
+
+inline fn spill_h2_inline_body(pool: SpillSlabPool&, st: H2ServerStream&) -> bool {
+    let ext_i = h2_stream_ext_idx(st);
+    if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
+        let ext_body .= g_h2_srv_stream_ext[ext_i].body;
+        let body_n = ext_body.len;
+        guard body_n >= 0 && body_n <= ext_body.len else { return false; }
+        guard lease_spill_slab_with_data(pool, st, ext_body[..body_n]) else { return false; }
+        ext_body.clear();
+        maybe_release_h2_stream_ext_if_empty(st);
+        return true;
+    }
+    return lease_spill_slab_with_data(pool, st, "");
+}
+
 inline fn reset_h2_stream_entry(st: H2ServerStream&, stream_id: u32, active: bool) {
+    release_h2_stream_ext(st);
     st.stream_id = stream_id;
     st.phase = if active { H2StreamPhase.Open } else { H2StreamPhase.Idle };
     st.active = active;
@@ -177,8 +261,6 @@ inline fn reset_h2_stream_entry(st: H2ServerStream&, stream_id: u32, active: boo
     st.scheme.clear();
     st.authority.clear();
     st.headers.clear();
-    st.trailers.clear();
-    st.body.clear();
 }
 
 inline fn h2_stream_pool_idx(sess: const H2ServerSession&, local_idx: i64) -> i64 {

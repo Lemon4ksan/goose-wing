@@ -98,13 +98,6 @@ namespace server = wing_server;
 namespace server_internal = wing_server_internal;
 namespace tls = wing_tls;
 
-// Quirk(uring-tx-split-brain): These globals hardcode 2048 elements separately from
-// wk.accel.slot_uring_tx_rem_len/gen in net/accel.goose (also 2048). Legacy
-// server::g_reactor_accel short-TX handlers read these arrays while worker handlers
-// read wk.accel.slot_uring_tx_*; keep both sizes aligned with REACTOR_ACCEL_SLOTS.
-var g_uring_tx_rem_len: i64[2048] = [0; 2048];
-var g_uring_tx_gen:     u16[2048] = [0; 2048];
-
 // Defense(uaf-quarantine): Frees the reactor slot only after
 // net::reactor_finalize_quarantined_slot verifies slot_rx_inflight, slot_rx_armed,
 // slot_tx_inflight, and slot_tx_notif_pending are all false and bumps slot_gen.
@@ -137,16 +130,12 @@ inline fn reactor_finalize_quarantined_accel(
 fn reactor_dispatch_single_rio_result<Stage>(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
-    res:           const net_internal::RioResult&,
-    tls_config:    const tls::ServerHandshakeConfig&,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
     slot_pool:     ReactorSlotPool&,
-    timer_wheel:   core::TickTimerWheel&,
-    now_ns:        u64,
-    chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[>..]&,
-    total_served:  i64&,
+    res:           const net_internal::RioResult&,
+    tls_config:    const tls::ServerHandshakeConfig&,
+    turn:          ReactorTurnMeta&,
     stage:         Stage&,
 ) {
     let slot, ok_tok, is_quarantined = net::reactor_accel_match_any_token(
@@ -176,16 +165,16 @@ fn reactor_dispatch_single_rio_result<Stage>(
             table.tx_stall_deadlines_ms[slot] = 0;
         }
         if res.status != 0 {
-            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
             return;
         }
         if slot < table.tx_lens.len && table.tx_lens[slot] > 0 {
-            let _ = reactor_flush_slot_tx(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+            let _ = reactor_flush_slot_tx(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
             return;
         }
         if !wk.accel.slot_tx_inflight[slot] &&
             (wk.accel.slot_close_after_tx[slot] || (slot < table.close_after_tx.len && table.close_after_tx[slot])) {
-            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
         }
         return;
     }
@@ -198,7 +187,7 @@ fn reactor_dispatch_single_rio_result<Stage>(
     guard is_active_slot(table, slot) && !is_slot_closing_after_tx(wk, slot) &&
         !(slot < table.close_after_tx.len && table.close_after_tx[slot]) else { return; }
     if res.status != 0 || res.bytes_transferred == 0 {
-        reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
         return;
     }
 
@@ -207,13 +196,13 @@ fn reactor_dispatch_single_rio_result<Stage>(
     let rx_end = rx_off + rx_len;
     guard rx_off >= 0 && rx_len >= 0 && rx_end <= wk.accel.slab.len else { return; }
     reactor_handle_completed_rx(
-        wk, server, epfd, table, leftover_pool, slot, wk.accel.slab[rx_off..rx_end],
-        tls_config, slot_pool, timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
+        wk, server, table, leftover_pool, slot_pool, slot, wk.accel.slab[rx_off..rx_end],
+        tls_config, turn, stage,
     );
     if is_active_slot(table, slot) && !is_slot_closing_after_tx(wk, slot) &&
         !(slot < table.close_after_tx.len && table.close_after_tx[slot]) {
         if !net::reactor_post_rio_slot_rx(wk.accel, slot) {
-            reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+            reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
         }
     }
 }
@@ -375,16 +364,12 @@ inline fn reactor_has_quarantined_rio_slot(accel: const net::ReactorAccelRuntime
 inline fn reactor_dispatch_rio_batch<Stage>(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
-    rio_results:   const net_internal::RioResult[:],
-    tls_config:    const tls::ServerHandshakeConfig&,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
     slot_pool:     ReactorSlotPool&,
-    timer_wheel:   core::TickTimerWheel&,
-    now_ns:        u64,
-    chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[>..]&,
-    total_served:  i64&,
+    rio_results:   const net_internal::RioResult[:],
+    tls_config:    const tls::ServerHandshakeConfig&,
+    turn:          ReactorTurnMeta&,
     stage:         Stage&,
 ) {
     // Defense(rio-single-unstarve): Runs starvation recovery after 1-element TX completion batches too.
@@ -394,8 +379,7 @@ inline fn reactor_dispatch_rio_batch<Stage>(
             let is_tx = (res.request_context & net::REACTOR_REQ_TAG_MASK) == net::REACTOR_REQ_TX_TAG;
             if n_passes == 2 && (pass == 0) != is_tx { continue; }
             reactor_dispatch_single_rio_result(
-                wk, server, res, tls_config, table, leftover_pool, slot_pool,
-                timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
+                wk, server, table, leftover_pool, slot_pool, res, tls_config, turn, stage,
             );
         }
     }
@@ -408,7 +392,7 @@ inline fn reactor_dispatch_rio_batch<Stage>(
                 continue;
             }
             if wk.accel.tx_small_free_len > 0 {
-                let _ = reactor_flush_slot_tx(wk, server, epfd, table, leftover_pool, s, slot_pool, total_served);
+                let _ = reactor_flush_slot_tx(wk, server, epfd, table, leftover_pool, s, slot_pool, turn.total_served);
             }
             if s < table.tx_lens.len && table.tx_lens[s] > 0 && wk.accel.slot_rio_tx_inflight[s] == 0 {
                 still_starved = true;
@@ -421,18 +405,11 @@ inline fn reactor_dispatch_rio_batch<Stage>(
 fn reactor_step_rio_completions<Stage>(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
-    draining:      bool,
-    tls_config:    const tls::ServerHandshakeConfig&,
-    is_tls:        bool,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
     slot_pool:     ReactorSlotPool&,
-    timer_wheel:   core::TickTimerWheel&,
-    timeout_ms:    i32,
-    now_ns:        u64,
-    chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[>..]&,
-    total_served:  i64&,
+    tls_config:    const tls::ServerHandshakeConfig&,
+    turn:          ReactorTurnMeta&,
     stage:         Stage&,
 ) -> u32 {
     guard wk.accel.mode == net::ReactorAccelMode.Rio &&
@@ -440,16 +417,16 @@ fn reactor_step_rio_completions<Stage>(
         return 0;
     }
     reactor_poll_rio_listener(
-        wk, server, draining, tls_config, is_tls, timeout_ms,
-        table, leftover_pool, slot_pool, timer_wheel, total_served,
+        wk, server, turn.draining, tls_config, turn.is_tls, turn.wait_ms,
+        table, leftover_pool, slot_pool, turn.timer_wheel, turn.total_served,
     );
     guard wk.accel.active_accel_slots > 0 || reactor_has_quarantined_rio_slot(wk.accel) else {
         return 0;
     }
     var rio_results:      net_internal::RioResult[..64] = [];
     var total_dispatched: u32                           = 0;
-    let eff_wait = if timeout_ms > 0 && wk.accel.active_accel_slots > 0 {
-        min(timeout_ms, 5)
+    let eff_wait = if turn.wait_ms > 0 && wk.accel.active_accel_slots > 0 {
+        min(turn.wait_ms, 5)
     } else {
         0
     };
@@ -461,13 +438,12 @@ fn reactor_step_rio_completions<Stage>(
             net_internal::rio_drain_completions(wk.accel.rio_cq, rio_results)
         };
         if n < 0 {
-            reactor_handle_corrupt_rio_cq(wk, server, table, leftover_pool, slot_pool, total_served);
+            reactor_handle_corrupt_rio_cq(wk, server, table, leftover_pool, slot_pool, turn.total_served);
             return total_dispatched;
         }
         if n == 0 { break; }
         reactor_dispatch_rio_batch(
-            wk, server, rio_results[..], tls_config, table, leftover_pool, slot_pool,
-            timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
+            wk, server, table, leftover_pool, slot_pool, rio_results[..], tls_config, turn, stage,
         );
         total_dispatched += n as u32;
     }
@@ -480,33 +456,25 @@ fn reactor_step_rio_completions<Stage>(
 inline fn reactor_dispatch_uring_tls_recv_cqe<Stage>(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
-    epfd:          i64,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
-    slot:          i64,
-    has_buf:       bool,
-    bid:           u16,
-    cqe_res:       i32,
-    tls_config:    const tls::ServerHandshakeConfig&,
     slot_pool:     ReactorSlotPool&,
-    timer_wheel:   core::TickTimerWheel&,
-    now_ns:        u64,
-    chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[>..]&,
-    total_served:  i64&,
+    recv:          CqeRecvMeta,
+    tls_config:    const tls::ServerHandshakeConfig&,
+    turn:          ReactorTurnMeta&,
     stage:         Stage&,
 ) {
     var copied: i64 = 0;
-    if has_buf {
+    if recv.has_buf {
         ensure_wk_tls_rx_buf(wk);
-        copied = net_internal::uring_read_pbuf(wk.accel.uring_pbuf, bid, cqe_res, wk.tls_rx_buf[..]);
-        net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, bid);
+        copied = net_internal::uring_read_pbuf(wk.accel.uring_pbuf, recv.bid, recv.res, wk.tls_rx_buf[..]);
+        net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, recv.bid);
     }
     if copied > 0 {
         let rx_n = min(copied, wk.tls_rx_buf.len);
         reactor_handle_completed_rx(
-            wk, server, epfd, table, leftover_pool, slot, wk.tls_rx_buf[..rx_n],
-            tls_config, slot_pool, timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
+            wk, server, table, leftover_pool, slot_pool, recv.slot, wk.tls_rx_buf[..rx_n],
+            tls_config, turn, stage,
         );
     }
 }
@@ -514,60 +482,54 @@ inline fn reactor_dispatch_uring_tls_recv_cqe<Stage>(
 inline fn reactor_dispatch_uring_plain_recv_cqe<Stage>(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
-    epfd:          i64,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
-    slot:          i64,
-    has_buf:       bool,
-    bid:           u16,
-    cqe_res:       i32,
     slot_pool:     ReactorSlotPool&,
-    timer_wheel:   core::TickTimerWheel&,
-    now_ns:        u64,
-    chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[>..]&,
-    total_served:  i64&,
+    recv:          CqeRecvMeta,
+    turn:          ReactorTurnMeta&,
     stage:         Stage&,
 ) {
+    let epfd = wk.accel.epfd;
+    let slot = recv.slot;
     guard slot >= 0 && slot < table.fds.len && table.fds[slot] > 0 else {
-        if has_buf {
-            net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, bid);
+        if recv.has_buf {
+            net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, recv.bid);
         }
         return;
     }
     let conn = table.fds[slot];
     if server.pipeline.enable_slowloris_timer {
         let phase_sec = resolve_slot_phase_timeout_sec(server, table, slot);
-        table.soa_table_touch(slot, core::tick_timer_arm(timer_wheel, phase_sec));
+        table.soa_table_touch(slot, core::tick_timer_arm(turn.timer_wheel, phase_sec));
     }
-    chunk.len = 0;
-    reactor_load_leftover(wk, table, leftover_pool, slot, chunk);
-    if has_buf {
-        let start = chunk.len;
-        let need_n = max(cqe_res as i64, 4096);
-        guard start >= 0 && ensure_reactor_chunk_cap(chunk, start + need_n) else {
-            net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, bid);
-            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+    wk.chunk.len = 0;
+    reactor_load_leftover(wk, table, leftover_pool, slot, wk.chunk);
+    if recv.has_buf {
+        let start = wk.chunk.len;
+        let need_n = max(recv.res as i64, 4096);
+        guard start >= 0 && ensure_reactor_chunk_cap(wk.chunk, start + need_n) else {
+            net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, recv.bid);
+            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
             return;
         }
-        let cap = min(REACTOR_INGRESS_CAP, chunk.bytes.len);
-        guard start >= 0 && start <= cap && cap <= chunk.bytes.len else {
-            net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, bid);
-            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        let cap = min(REACTOR_INGRESS_CAP, wk.chunk.bytes.len);
+        guard start >= 0 && start <= cap && cap <= wk.chunk.bytes.len else {
+            net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, recv.bid);
+            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
             return;
         }
         let copied: i64 = net_internal::uring_read_pbuf(
-            wk.accel.uring_pbuf, bid, cqe_res, chunk.bytes[start..cap],
+            wk.accel.uring_pbuf, recv.bid, recv.res, wk.chunk.bytes[start..cap],
         );
-        net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, bid);
+        net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, recv.bid);
         if copied > 0 {
-            chunk.len = min(start + copied, cap);
+            wk.chunk.len = min(start + copied, cap);
         }
     }
-    if chunk.len > 0 {
+    if wk.chunk.len > 0 {
         reactor_process_slot_plaintext(
             wk, server, epfd, table, leftover_pool, slot, conn, slot_pool,
-            now_ns, chunk, cork_wire, total_served, stage,
+            turn.cached_now_ns, wk.chunk, wk.wire_cork, turn.total_served, stage,
         );
     }
 }
@@ -584,16 +546,12 @@ inline fn reactor_dispatch_uring_plain_recv_cqe<Stage>(
 fn reactor_dispatch_uring_recv_cqe<Stage>(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
-    cqe:           const net_internal::UringCqe&,
-    tls_config:    const tls::ServerHandshakeConfig&,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
     slot_pool:     ReactorSlotPool&,
-    timer_wheel:   core::TickTimerWheel&,
-    now_ns:        u64,
-    chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[>..]&,
-    total_served:  i64&,
+    cqe:           const net_internal::UringCqe&,
+    tls_config:    const tls::ServerHandshakeConfig&,
+    turn:          ReactorTurnMeta&,
     stage:         Stage&,
 ) {
     let has_buf = (cqe.flags & net_internal::URING_CQE_F_BUFFER) != 0;
@@ -626,24 +584,23 @@ fn reactor_dispatch_uring_recv_cqe<Stage>(
     }
     if slot_closing { return; }
     if cqe.res <= 0 {
-        reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
         return;
     }
 
     pbuf_pending = false;
+    let recv = CqeRecvMeta { slot: slot, has_buf: has_buf, bid: bid, res: cqe.res };
     let is_tls_hs = slot < table.tls_hs_map.len && table.tls_hs_map[slot] != -1;
     let is_tls = (slot < table.tls_ep_map.len && table.tls_ep_map[slot] >= 0) ||
         (slot < table.has_tls.len && slot < table.tls_slots.len &&
          table.has_tls[slot] && table.tls_slots[slot] != 0xFFFF);
     if is_tls || is_tls_hs {
         reactor_dispatch_uring_tls_recv_cqe(
-            wk, server, epfd, table, leftover_pool, slot, has_buf, bid, cqe.res,
-            tls_config, slot_pool, timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
+            wk, server, table, leftover_pool, slot_pool, recv, tls_config, turn, stage,
         );
     } else {
         reactor_dispatch_uring_plain_recv_cqe(
-            wk, server, epfd, table, leftover_pool, slot, has_buf, bid, cqe.res,
-            slot_pool, timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
+            wk, server, table, leftover_pool, slot_pool, recv, turn, stage,
         );
     }
 
@@ -660,16 +617,12 @@ fn reactor_dispatch_uring_recv_cqe<Stage>(
 fn reactor_dispatch_uring_accept_cqe(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
-    listener_fd:   i64,
-    draining:      bool,
-    tls_config:    const tls::ServerHandshakeConfig&,
-    is_tls:        bool,
-    cqe:           const net_internal::UringCqe&,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
     slot_pool:     ReactorSlotPool&,
-    timer_wheel:   core::TickTimerWheel&,
-    total_served:  i64&,
+    cqe:           const net_internal::UringCqe&,
+    tls_config:    const tls::ServerHandshakeConfig&,
+    turn:          ReactorTurnMeta&,
 ) {
     let epfd = wk.accel.epfd;
     if cqe.res > 0 {
@@ -680,16 +633,19 @@ fn reactor_dispatch_uring_accept_cqe(
         if server.tcp_user_timeout_ms > 0 {
             let _ = net::tcp_set_user_timeout(cfd, server.tcp_user_timeout_ms);
         }
-        if is_tls {
+        if turn.is_tls {
             reactor_accept_single_tls_fd(
-                wk, server, cfd, epfd, table, leftover_pool, slot_pool, timer_wheel, tls_config, total_served,
+                wk, server, cfd, epfd, table, leftover_pool, slot_pool,
+                turn.timer_wheel, tls_config, turn.total_served,
             );
         } else {
-            reactor_accept_plain_fd(wk, server, cfd, epfd, table, leftover_pool, slot_pool, timer_wheel, total_served);
+            reactor_accept_plain_fd(
+                wk, server, cfd, epfd, table, leftover_pool, slot_pool, turn.timer_wheel, turn.total_served,
+            );
         }
     }
-    if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 && !draining && listener_fd > 0 {
-        net::reactor_arm_uring_accept(wk.accel, listener_fd);
+    if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 && !turn.draining && turn.listener_fd > 0 {
+        net::reactor_arm_uring_accept(wk.accel, turn.listener_fd);
     }
 }
 
@@ -749,8 +705,8 @@ fn requeue_uring_short_tx(
     slot:  i64,
     sent:  i64,
 ) -> bool {
-    guard slot >= 0 && slot < g_uring_tx_rem_len.len else { return false; }
-    return requeue_uring_short_tx_span(accel, table, slot, sent, g_uring_tx_rem_len[slot]);
+    guard slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS else { return false; }
+    return requeue_uring_short_tx_span(accel, table, slot, sent, accel.slot_uring_tx_rem_len[slot]);
 }
 
 inline fn reactor_close_legacy_accel_slot(
@@ -777,7 +733,7 @@ inline fn reactor_close_legacy_accel_slot(
 }
 
 // Defense(stale-tx-gen): Requires !slot_tx_notif_pending and a non-zero
-// g_uring_tx_gen[slot] matching slot_gen[slot] before re-sending rem_len - sent.
+// slot_uring_tx_gen[slot] matching slot_gen[slot] before re-sending rem_len - sent.
 // Without the generation check, a recycled slot can re-send a closed conn's slab.
 fn try_handle_uring_short_tx_cqe(
     cqe:           const net_internal::UringCqe&,
@@ -792,16 +748,16 @@ fn try_handle_uring_short_tx_cqe(
         return false;
     }
     let sent = cqe.res as i64;
-    guard g_uring_tx_gen[slot] != 0
-        && g_uring_tx_gen[slot] == server::g_reactor_accel.slot_gen[slot]
-        && sent < g_uring_tx_rem_len[slot] else {
+    guard server::g_reactor_accel.slot_uring_tx_gen[slot] != 0
+        && server::g_reactor_accel.slot_uring_tx_gen[slot] == server::g_reactor_accel.slot_gen[slot]
+        && sent < server::g_reactor_accel.slot_uring_tx_rem_len[slot] else {
         return false;
     }
     if requeue_uring_short_tx(server::g_reactor_accel, table, slot, sent) {
         return true;
     }
-    g_uring_tx_rem_len[slot] = 0;
-    g_uring_tx_gen[slot] = 0;
+    server::g_reactor_accel.slot_uring_tx_rem_len[slot] = 0;
+    server::g_reactor_accel.slot_uring_tx_gen[slot] = 0;
     server::g_reactor_accel.slot_tx_inflight[slot] = false;
     net::release_uring_tx_buf(server::g_reactor_accel, slot);
     reactor_close_legacy_accel_slot(table, leftover_pool, slot_pool, slot, total_served);
@@ -853,6 +809,8 @@ inline fn release_uring_tx_if_idle(
 ) -> bool {
     guard !accel.slot_tx_inflight[slot] && !accel.slot_tx_notif_pending[slot] else { return false; }
     net::release_uring_tx_buf(accel, slot);
+    accel.slot_uring_tx_rem_len[slot] = 0;
+    accel.slot_uring_tx_gen[slot] = 0;
     if slot < table.tx_stall_deadlines_ms.len {
         table.tx_stall_deadlines_ms[slot] = 0;
     }
@@ -883,10 +841,7 @@ fn reactor_dispatch_uring_send_cqe(
         return;
     }
     update_uring_send_cqe_pending(server::g_reactor_accel, slot, cqe.flags);
-    if release_uring_tx_if_idle(server::g_reactor_accel, table, slot) {
-        g_uring_tx_rem_len[slot] = 0;
-        g_uring_tx_gen[slot] = 0;
-    }
+    let _ = release_uring_tx_if_idle(server::g_reactor_accel, table, slot);
     if is_quarantined {
         reactor_finalize_quarantined_accel(server::g_reactor_accel, slot_pool, slot);
         return;
@@ -1028,16 +983,12 @@ fn reactor_dispatch_uring_send_cqe(
 fn reactor_dispatch_uring_poll_cqe<Stage>(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
-    cqe:           const net_internal::UringCqe&,
-    tls_config:    const tls::ServerHandshakeConfig&,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
     slot_pool:     ReactorSlotPool&,
-    timer_wheel:   core::TickTimerWheel&,
-    now_ns:        u64,
-    chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[>..]&,
-    total_served:  i64&,
+    cqe:           const net_internal::UringCqe&,
+    tls_config:    const tls::ServerHandshakeConfig&,
+    turn:          ReactorTurnMeta&,
     stage:         Stage&,
 ) {
     let slot, ok_tok, is_quarantined = net::reactor_accel_match_any_token(
@@ -1058,12 +1009,12 @@ fn reactor_dispatch_uring_poll_cqe<Stage>(
         return;
     }
     if cqe.res < 0 {
-        reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
         return;
     }
     reactor_handle_ingress(
         wk, server, epfd, table, leftover_pool, slot, slot_pool,
-        timer_wheel, tls_config, now_ns, chunk, cork_wire, total_served, stage,
+        turn.timer_wheel, tls_config, turn.cached_now_ns, wk.chunk, wk.wire_cork, turn.total_served, stage,
     );
     if is_active_slot(table, slot) && !wk.accel.slot_close_after_tx[slot] && slot < table.fds.len {
         net::reactor_arm_uring_slot_rx(wk.accel, slot, table.fds[slot]);
@@ -1073,40 +1024,30 @@ fn reactor_dispatch_uring_poll_cqe<Stage>(
 fn reactor_dispatch_single_uring_cqe<Stage>(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
-    listener_fd:   i64,
-    draining:      bool,
-    tls_config:    const tls::ServerHandshakeConfig&,
-    is_tls:        bool,
-    cqe:           const net_internal::UringCqe&,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
     slot_pool:     ReactorSlotPool&,
-    timer_wheel:   core::TickTimerWheel&,
-    now_ns:        u64,
-    chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[>..]&,
-    total_served:  i64&,
+    cqe:           const net_internal::UringCqe&,
+    tls_config:    const tls::ServerHandshakeConfig&,
+    turn:          ReactorTurnMeta&,
     stage:         Stage&,
 ) {
     let kind = cqe.user_data & net::REACTOR_URING_TAG_KIND_MASK;
     if kind == net::REACTOR_URING_TAG_ACCEPT {
         reactor_dispatch_uring_accept_cqe(
-            wk, server, listener_fd, draining, tls_config, is_tls, cqe,
-            table, leftover_pool, slot_pool, timer_wheel, total_served,
+            wk, server, table, leftover_pool, slot_pool, cqe, tls_config, turn,
         );
     } else if kind == net::REACTOR_URING_TAG_SEND {
-        reactor_dispatch_uring_send_cqe(wk, server, cqe, table, leftover_pool, slot_pool, total_served);
+        reactor_dispatch_uring_send_cqe(wk, server, cqe, table, leftover_pool, slot_pool, turn.total_served);
     } else if kind == net::REACTOR_URING_TAG_POLL {
         reactor_dispatch_uring_poll_cqe(
-            wk, server, cqe, tls_config, table, leftover_pool, slot_pool,
-            timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
+            wk, server, table, leftover_pool, slot_pool, cqe, tls_config, turn, stage,
         );
     } else if kind == net::REACTOR_URING_TAG_EPOLL {
         wk.accel.uring_epoll_armed = false;
     } else if kind == net::REACTOR_URING_TAG_RECV {
         reactor_dispatch_uring_recv_cqe(
-            wk, server, cqe, tls_config, table, leftover_pool, slot_pool,
-            timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
+            wk, server, table, leftover_pool, slot_pool, cqe, tls_config, turn, stage,
         );
     }
 }
@@ -1117,19 +1058,11 @@ fn reactor_dispatch_single_uring_cqe<Stage>(
 fn reactor_step_uring_completions<Stage>(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
-    listener_fd:   i64,
-    draining:      bool,
-    tls_config:    const tls::ServerHandshakeConfig&,
-    is_tls:        bool,
-    timeout_ms:    i32,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
     slot_pool:     ReactorSlotPool&,
-    timer_wheel:   core::TickTimerWheel&,
-    now_ns:        u64,
-    chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[>..]&,
-    total_served:  i64&,
+    tls_config:    const tls::ServerHandshakeConfig&,
+    turn:          ReactorTurnMeta&,
     stage:         Stage&,
 ) -> i32 {
     guard wk.accel.mode == net::ReactorAccelMode.IoUring &&
@@ -1139,8 +1072,8 @@ fn reactor_step_uring_completions<Stage>(
     net::reactor_arm_uring_epoll_poll(wk.accel);
     let _ = net::reactor_stage_uring_sqes(wk.accel);
     var cqes: net_internal::UringCqe[256] = [net_internal::UringCqe { .. }; 256];
-    let min_c: u32 = if timeout_ms > 0 { 1 } else { 0 };
-    let timeout_ns = net_internal::timeout_ms_to_ns(timeout_ms);
+    let min_c: u32 = if turn.wait_ms > 0 { 1 } else { 0 };
+    let timeout_ns = net_internal::timeout_ms_to_ns(turn.wait_ms);
     let n = net_internal::uring_wait_cqes(wk.accel.uring_fd, cqes[..], min_c, timeout_ns);
     guard n > 0 else { return 0; }
     let n64: i64 = n;
@@ -1151,8 +1084,7 @@ fn reactor_step_uring_completions<Stage>(
             let is_prio = kind == net::REACTOR_URING_TAG_SEND || kind == net::REACTOR_URING_TAG_EPOLL;
             guard (pass == 0) == is_prio else { continue; }
             reactor_dispatch_single_uring_cqe(
-                wk, server, listener_fd, draining, tls_config, is_tls, cqes[i], table,
-                leftover_pool, slot_pool, timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
+                wk, server, table, leftover_pool, slot_pool, cqes[i], tls_config, turn, stage,
             );
         }
     }

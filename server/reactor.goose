@@ -44,8 +44,15 @@ namespace server_internal = wing_server_internal;
 namespace tls = wing_tls;
 namespace wire = wing_wire;
 
+// Default per-worker H2 session ceiling (retained as 128 for external API/test compatibility).
 const REACTOR_MAX_H2_SESSIONS: i64 = 128;
 
+// Upper bound matching `ASYNC_REACTOR_MAX_H2` when `HttpServer.max_h2_sessions` opts in.
+const REACTOR_MAX_H2_SESSIONS_CEIL: i64 = 4096;
+
+// Legacy single-threaded reactor state retained for `alloc_reactor_h2_session`,
+// `ensure_h2_session`, `drive_page_ring_conn`, and `tools/tls/server.goose`.
+// Multi-connection `serve_reactor_loop` workers use stack-local `wk.state` instead.
 var g_default_reactor: server_internal::ReactorState = server_internal::ReactorState { .. };
 
 var g_reactor_chunk: server_internal::ReactorIngressBuf = server_internal::ReactorIngressBuf { .. };
@@ -85,13 +92,36 @@ fn reactor_listen_accelerated(server: const HttpServer&, backlog: i32 = 0) -> i6
     return fd;
 }
 
+inline fn resolve_worker_h2_cap(state: const server_internal::ReactorState&) -> i64 {
+    let raw = if state.max_h2_sessions > 0 { state.max_h2_sessions } else { REACTOR_MAX_H2_SESSIONS };
+    return min(max(raw, 1), REACTOR_MAX_H2_SESSIONS_CEIL);
+}
+
+inline fn pop_worker_h2_slot(state: server_internal::ReactorState&, eff_max: i64) -> i64 {
+    while state.h2_free_len > 0 {
+        let top = (state.h2_free_len - 1) as i64;
+        state.h2_free_len = top as i32;
+        guard top >= 0 && top < state.h2_free.len else { break; }
+        let cand = state.h2_free[top] as i64;
+        if cand >= 0 && cand < eff_max && !state.h2_in_use[cand] {
+            return cand;
+        }
+    }
+    if state.h2_high < eff_max {
+        let idx: i64 = state.h2_high;
+        state.h2_high += 1;
+        return idx;
+    }
+    return -1;
+}
+
 fn alloc_worker_h2_session(
     state:       server_internal::ReactorState&,
     pipeline:    ServerPipelineConfig&,
     server_name: const u8[:],
     now_ms:      u64,
     max_streams: u32 = 0,
-) -> i16 {
+) -> i32 {
     let eff_streams = min(
         if max_streams > 0 {
             max_streams
@@ -107,37 +137,42 @@ fn alloc_worker_h2_session(
     } else {
         16384
     };
-    for i in REACTOR_MAX_H2_SESSIONS {
-        guard !state.h2_in_use[i] else { continue; }
-        for _ in state.h2_sessions.len..(i + 1) {
-            state.h2_sessions.push(server_internal::H2ServerSession { .. });
-        }
-        guard i < state.h2_sessions.len else { return -1; }
-        let sess .= state.h2_sessions[i];
-        server_internal::cleanup_h2_server_session(sess, pipeline);
-        state.h2_in_use[i] = true;
-        server_internal::reset_h2_server_session_inplace(sess, server_name, now_ms);
-        sess.conn.max_concurrent_streams = eff_streams;
-        sess.conn.max_header_list_size = eff_hdr_list;
-        return i as i16;
+    let eff_max = resolve_worker_h2_cap(state);
+    let slot_idx = pop_worker_h2_slot(state, eff_max);
+    guard slot_idx >= 0 && slot_idx < eff_max else { return -1; }
+    for _ in state.h2_sessions.len..(slot_idx + 1) {
+        state.h2_sessions.push(server_internal::H2ServerSession { .. });
     }
-    return -1;
+    guard slot_idx < state.h2_sessions.len else { return -1; }
+    let sess .= state.h2_sessions[slot_idx];
+    server_internal::cleanup_h2_server_session(sess, pipeline);
+    state.h2_in_use[slot_idx] = true;
+    server_internal::reset_h2_server_session_inplace(sess, server_name, now_ms);
+    sess.conn.max_concurrent_streams = eff_streams;
+    sess.conn.max_header_list_size = eff_hdr_list;
+    return slot_idx as i32;
 }
 
 // Defense(reactor-h2-slab-reclaim): Calls cleanup_h2_server_session on slot teardown; removing
 // leaks 64 KiB SpillSlabs.
 fn free_worker_h2_session(
     state:    server_internal::ReactorState&,
-    h2_idx:   i16,
+    h2_idx:   i32,
     pipeline: ServerPipelineConfig&,
 ) {
+    let eff_max = resolve_worker_h2_cap(state);
     let idx = h2_idx as i64;
     guard idx >= 0 && idx < state.h2_sessions.len &&
-        idx < REACTOR_MAX_H2_SESSIONS && state.h2_in_use[idx] else {
+        idx < eff_max && idx < state.h2_in_use.len && state.h2_in_use[idx] else {
         return;
     }
     server_internal::cleanup_h2_server_session(state.h2_sessions[idx], pipeline);
     state.h2_in_use[idx] = false;
+    let free_top = state.h2_free_len as i64;
+    if free_top >= 0 && free_top < state.h2_free.len {
+        state.h2_free[free_top] = idx as i32;
+        state.h2_free_len = (free_top + 1) as i32;
+    }
 }
 
 fn ensure_worker_h2_session(
@@ -151,8 +186,9 @@ fn ensure_worker_h2_session(
 ) -> i64 {
     guard slot >= 0 && slot < table.fds.len
         && slot < table.h2_slot_map.len && slot < table.is_h2.len else { return -1; }
+    let eff_max = resolve_worker_h2_cap(state);
     var h2_idx = table.h2_slot_map[slot];
-    if !table.is_h2[slot] || h2_idx < 0 || h2_idx >= REACTOR_MAX_H2_SESSIONS {
+    if !table.is_h2[slot] || h2_idx < 0 || h2_idx >= eff_max {
         h2_idx = alloc_worker_h2_session(state, pipeline, server_name, now_ms, max_streams);
         guard h2_idx >= 0 && slot < table.h2_slot_map.len && slot < table.is_h2.len else {
             return -1;
@@ -185,7 +221,9 @@ fn alloc_reactor_h2_session(
     now_ms:      u64,
     max_streams: u32 = 0,
 ) -> i16 {
-    return alloc_worker_h2_session(g_default_reactor, pipeline, server_name, now_ms, max_streams);
+    let idx = alloc_worker_h2_session(g_default_reactor, pipeline, server_name, now_ms, max_streams);
+    guard idx >= 0 && idx <= 32767 else { return -1; }
+    return idx as i16;
 }
 
 fn free_reactor_h2_session(h2_idx: i16, pipeline: ServerPipelineConfig&) {
@@ -240,63 +278,47 @@ inline fn resolve_accel_wait_ms(
     return wait_ms;
 }
 
-struct ReactorTurnState {
-    timer_wheel:       core::TickTimerWheel = core::TickTimerWheel { .. },
-    last_sweep_sec:    i64                  = 0,
-    turn_counter:      i64                  = 0,
-    cached_now_ns:     u64                  = 0,
-    cached_now_sec:    i64                  = 0,
-    draining:          bool                 = false,
-    drain_deadline_ns: u64                  = 0,
-    prev_had_work:     bool                 = false,
-    total_served:      i64                  = 0,
-}
-
 inline fn step_reactor_turn<Stage>(
     wk:            server_internal::ReactorWorkerContext&,
     server:        HttpServer&,
-    epfd:          i64,
-    listener_fd:   i64,
-    is_tls:        bool,
     table:         SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
     slot_pool:     server_internal::ReactorSlotPool&,
     tls_config:    const tls::ServerHandshakeConfig&,
     ready_udata:   u64[4096]&,
-    st:            ReactorTurnState&,
+    turn:          server_internal::ReactorTurnMeta&,
     stage:         Stage&,
 ) {
-    let ws_now_ns = if st.cached_now_ns > 0 { st.cached_now_ns } else { core::monotonic_now().as_nanos() };
+    let epfd = wk.accel.epfd;
+    turn.epfd = epfd;
+    let ws_now_ns = if turn.cached_now_ns > 0 { turn.cached_now_ns } else { core::monotonic_now().as_nanos() };
     server_internal::reactor_drain_pending_ws_slots(
         wk, server, epfd, table, leftover_pool, slot_pool, ws_now_ns, wk.chunk, wk.wire_cork,
-        st.total_served, stage,
+        turn.total_served, stage,
     );
-    let wait_ms: i32 = if wk.ws_pending_slots.len > 0 { 0 } else if is_tls { 10 } else { 200 };
+    let wait_ms: i32 = if wk.ws_pending_slots.len > 0 { 0 } else if turn.is_tls { 10 } else { 200 };
     let n_ready = net::reactor_wait_readiness_events(wk.accel, ready_udata[..], wait_ms);
-    st.turn_counter = (st.turn_counter + 1) & 511;
-    let poll_hint: i32 = if n_ready > 0 || st.prev_had_work { 1 } else { 0 };
+    turn.turn_counter = (turn.turn_counter + 1) & 511;
+    let poll_hint: i32 = if n_ready > 0 || turn.prev_had_work { 1 } else { 0 };
     server_internal::reactor_poll_sweep(
-        wk, server, epfd, table, leftover_pool, slot_pool, server.pipeline, st.timer_wheel, poll_hint,
-        st.turn_counter, st.last_sweep_sec, st.total_served, st.cached_now_ns, st.cached_now_sec,
+        wk, server, epfd, table, leftover_pool, slot_pool, server.pipeline, turn.timer_wheel, poll_hint,
+        turn.turn_counter, turn.last_sweep_sec, turn.total_served, turn.cached_now_ns, turn.cached_now_sec,
         server.pipeline.enable_slowloris_timer,
     );
     if n_ready > 0 {
         let n_cap = min(n_ready as i64, ready_udata.len);
         server_internal::reactor_dispatch_events(
-            wk, server, epfd, listener_fd, table, leftover_pool, slot_pool, st.timer_wheel, tls_config, is_tls,
-            ready_udata[..n_cap], st.cached_now_ns, wk.chunk, wk.wire_cork, st.total_served, stage,
+            wk, server, table, leftover_pool, slot_pool, tls_config, ready_udata[..n_cap], turn, stage,
         );
     }
-    let accel_wait_ms = resolve_accel_wait_ms(wk.accel, n_ready, wait_ms);
+    turn.wait_ms = resolve_accel_wait_ms(wk.accel, n_ready, wait_ms);
     let n_rio = server_internal::reactor_step_rio_completions(
-        wk, server, st.draining, tls_config, is_tls, table, leftover_pool, slot_pool, st.timer_wheel, accel_wait_ms,
-        st.cached_now_ns, wk.chunk, wk.wire_cork, st.total_served, stage,
+        wk, server, table, leftover_pool, slot_pool, tls_config, turn, stage,
     );
     let n_uring = server_internal::reactor_step_uring_completions(
-        wk, server, listener_fd, st.draining, tls_config, is_tls, accel_wait_ms, table, leftover_pool, slot_pool,
-        st.timer_wheel, st.cached_now_ns, wk.chunk, wk.wire_cork, st.total_served, stage,
+        wk, server, table, leftover_pool, slot_pool, tls_config, turn, stage,
     );
-    st.prev_had_work = n_ready > 0 || n_rio > 0 || n_uring > 0;
+    turn.prev_had_work = n_ready > 0 || n_rio > 0 || n_uring > 0;
 }
 
 fn serve_reactor_loop<Stage>(
@@ -308,6 +330,9 @@ fn serve_reactor_loop<Stage>(
     max_connections: i64,
 ) -> i64 {
     var wk = server_internal::ReactorWorkerContext { .. };
+    if server.max_h2_sessions > 0 {
+        wk.state.max_h2_sessions = min(max(server.max_h2_sessions as i64, 1), REACTOR_MAX_H2_SESSIONS_CEIL);
+    }
     guard listener_fd > 0 && server_internal::reactor_prepare_loop(wk, server, listener_fd) else { return 0; }
     defer net::reactor_close_accel(wk.accel);
 
@@ -316,18 +341,20 @@ fn serve_reactor_loop<Stage>(
     var slot_pool = server_internal::ReactorSlotPool { max_slots: slot_cap, .. };
     var leftover_pool = slice_pool<u8> {};
     var ready_udata: u64[4096] = [0; 4096];
-    var st = ReactorTurnState {
+    var turn = server_internal::ReactorTurnMeta {
+        listener_fd: listener_fd,
+        is_tls:      is_tls,
         timer_wheel: core::TickTimerWheel { idle_timeout_sec: server_internal::resolve_reactor_idle_sec(server), .. },
         ..
     };
 
-    while max_connections == 0 || st.total_served < max_connections {
+    while max_connections == 0 || turn.total_served < max_connections {
         let epfd = wk.accel.epfd;
         if server_internal::reactor_step_drain_gate(
-            wk, server, epfd, listener_fd, table, wk.wire_cork, st.draining, st.drain_deadline_ns,
+            wk, server, epfd, listener_fd, table, wk.wire_cork, turn.draining, turn.drain_deadline_ns,
         ) { break; }
         step_reactor_turn(
-            wk, server, epfd, listener_fd, is_tls, table, leftover_pool, slot_pool, tls_config, ready_udata, st, stage,
+            wk, server, table, leftover_pool, slot_pool, tls_config, ready_udata, turn, stage,
         );
     }
     let _ = net::reactor_flush_uring_sqes(wk.accel);
@@ -335,7 +362,7 @@ fn serve_reactor_loop<Stage>(
         wk, wk.accel.epfd, table, leftover_pool, slot_pool, server.pipeline,
     );
     server_internal::reactor_sync_leftover_telemetry(wk, server);
-    return st.total_served;
+    return turn.total_served;
 }
 
 // Executes a share-nothing reactor loop with OS completion/readiness acceleration and a `<Stage>` hook.

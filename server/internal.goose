@@ -408,6 +408,31 @@ inline fn collect_wheel_bucket_expired(
     return count;
 }
 
+// Verifies all 34 per-slot SoA columns and timer_links remain aligned with fds.len.
+fn soa_table_columns_aligned(table: const server::SoAConnTable&) -> bool {
+    let n = table.fds.len;
+    let io_ok = table.generations.len == n && table.timeout_ticks.len == n &&
+        table.half_close_deadlines_ms.len == n && table.tx_stall_deadlines_ms.len == n &&
+        table.phase_deadlines_ms.len == n && table.leftover_lens.len == n &&
+        table.leftover_offs.len == n && table.tls_ct_lens.len == n &&
+        table.tls_ct_offs.len == n && table.tx_offs.len == n &&
+        table.tx_caps.len == n && table.tx_lens.len == n &&
+        table.tx_write_armed.len == n && table.close_after_tx.len == n &&
+        table.conn_slots.len == n && table.timer_links.len == n;
+    let proto_ok = table.is_ws.len == n && table.ws_slot_map.len == n &&
+        table.proxy_verified.len == n && table.proxy_verified_gen.len == n &&
+        table.proxy_verified_conn.len == n && table.proxy_verified_hash.len == n &&
+        table.sent_100_continue.len == n && table.tls_ep_map.len == n &&
+        table.tls_alpn_is_h1.len == n && table.is_h2.len == n &&
+        table.h2_slot_map.len == n && table.has_tls.len == n &&
+        table.tls_slots.len == n && table.tls_hs_map.len == n &&
+        table.tls_sni_idx.len == n && table.has_peer_ip.len == n &&
+        table.peer_ip_hashes.len == n && table.peer_ips.len == n;
+    return io_ok && proto_ok;
+}
+
+// Appends one inactive row across all 34 per-slot columns plus timer_links in exact lockstep
+// with reset_soa_slot_fields. Sparse tls_snis entries grow lazily in soa_table_set_tls_sni.
 fn push_inactive_soa_slot(table: server::SoAConnTable&) {
     let slot = table.fds.len;
     table.fds.push(server::SOA_INVALID_FD);

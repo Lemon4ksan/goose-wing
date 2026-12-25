@@ -356,8 +356,14 @@ inline fn apply_h2_trailer_block<B>(
         return rst_and_terminate_stream(sess, pipeline, stream_id, rfc::H2_ERR_INTERNAL_ERROR, out_wire);
     }
     let st .= g_h2_srv_streams[p_idx];
-    guard append_h2_headers_checked(dec_headers, st.trailers) else {
-        return rst_and_terminate_stream(sess, pipeline, stream_id, rfc::H2_ERR_INTERNAL_ERROR, out_wire);
+    if dec_headers.entries.len > 0 {
+        let ext_i = ensure_h2_stream_ext(st);
+        guard ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len else {
+            return rst_and_terminate_stream(sess, pipeline, stream_id, rfc::H2_ERR_INTERNAL_ERROR, out_wire);
+        }
+        guard append_h2_headers_checked(dec_headers, g_h2_srv_stream_ext[ext_i].trailers) else {
+            return rst_and_terminate_stream(sess, pipeline, stream_id, rfc::H2_ERR_INTERNAL_ERROR, out_wire);
+        }
     }
     st.body_received = true;
     st.phase = H2StreamPhase.HalfClosedRemote;
@@ -592,20 +598,18 @@ fn process_stream_data_ingress<B>(
     guard total_bytes <= body_cap else {
         return false, emit_rate_limited_rst_stream(sess, stream_id, rfc::H2_ERR_CANCEL, out_wire);
     }
-    if st.spill_slab_idx < 0 && total_bytes <= st.body.cap {
-        st.body.append(payload);
-        st.body_bytes_len = total_bytes;
+    if st.spill_slab_idx < 0 && total_bytes <= H2_SERVER_STREAM_INLINE_BODY_CAP {
+        guard append_h2_inline_body(st, payload, total_bytes) else {
+            return false, emit_rate_limited_rst_stream(sess, stream_id, rfc::H2_ERR_REFUSED_STREAM, out_wire);
+        }
         return true, true;
     }
 
     if st.spill_slab_idx < 0 {
-        guard count_active_conn_spill_slabs(sess) < MAX_H2_CONN_SPILL_SLABS else {
+        guard count_active_conn_spill_slabs(sess) < MAX_H2_CONN_SPILL_SLABS &&
+            spill_h2_inline_body(pool, st) else {
             return false, emit_rate_limited_rst_stream(sess, stream_id, rfc::H2_ERR_REFUSED_STREAM, out_wire);
         }
-        guard lease_spill_slab_with_data(pool, st, st.body[..]) else {
-            return false, emit_rate_limited_rst_stream(sess, stream_id, rfc::H2_ERR_REFUSED_STREAM, out_wire);
-        }
-        st.body.clear();
     }
 
     if core::monotonic_now().as_nanos() > st.slab_lease_deadline_ns {
@@ -755,7 +759,14 @@ inline fn finalize_h2_data_end_stream<B>(
     stream_id: u32,
     out_wire:  B&,
 ) -> bool {
-    let actual_len = if st.spill_slab_idx >= 0 { st.body_bytes_len } else { st.body.len };
+    let ext_i = h2_stream_ext_idx(st);
+    let actual_len = if st.spill_slab_idx >= 0 {
+        st.body_bytes_len
+    } else if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
+        g_h2_srv_stream_ext[ext_i].body.len
+    } else {
+        0
+    };
     if st.declared_content_length >= 0 && st.declared_content_length != actual_len {
         return rst_and_terminate_stream(sess, pipeline, stream_id, rfc::H2_ERR_PROTOCOL_ERROR, out_wire);
     }

@@ -27,6 +27,10 @@ struct SoATimerLink {
 }
 
 // Structure-of-Arrays connection state table.
+// Invariant(soa-column-lockstep): All 34 per-slot columns (fds..peer_ips) plus timer_links
+// grow and reset in exact lockstep via push_inactive_soa_slot and reset_soa_slot_fields
+// (verified by soa_table_columns_aligned). Sparse sidecar tls_snis is indexed by tls_sni_idx,
+// and free_l0/free_l1/wheel_heads/wheel_mask store allocator and wheel metadata.
 root struct SoAConnTable {
     fds:                     i64[>..]          = [],
     generations:             u32[>..]          = [],
@@ -44,20 +48,20 @@ root struct SoAConnTable {
     tx_write_armed:          bool[>..]         = [],
     close_after_tx:          bool[>..]         = [],
     is_ws:                   bool[>..]         = [],
-    ws_slot_map:             i16[>..]          = [],
+    ws_slot_map:             i32[>..]          = [],
     proxy_verified:          bool[>..]         = [],
     proxy_verified_gen:      u32[>..]          = [],
     proxy_verified_conn:     i64[>..]          = [],
     proxy_verified_hash:     u64[>..]          = [],
     sent_100_continue:       bool[>..]         = [],
-    tls_ep_map:              i16[>..]          = [],
+    tls_ep_map:              i32[>..]          = [],
     tls_alpn_is_h1:          bool[>..]         = [],
     conn_slots:              i32[>..]          = [],
     is_h2:                   bool[>..]         = [],
-    h2_slot_map:             i16[>..]          = [],
+    h2_slot_map:             i32[>..]          = [],
     has_tls:                 bool[>..]         = [],
     tls_slots:               u16[>..]          = [],
-    tls_hs_map:              i16[>..]          = [],
+    tls_hs_map:              i32[>..]          = [],
     tls_sni_idx:             i32[>..]          = [],
     tls_snis:                u8[..255][>..]    = [],
     has_peer_ip:             bool[>..]         = [],
@@ -112,7 +116,7 @@ fn soa_table_ensure_slot(table: SoAConnTable&, slot: i64) -> bool {
     for _ in table.fds.len..(slot + 1) {
         server_internal::push_inactive_soa_slot(table);
     }
-    return true;
+    return server_internal::soa_table_columns_aligned(table);
 }
 
 // Allocates an active connection slot in the SoA table, growing lazily up to `table.max_slots`.

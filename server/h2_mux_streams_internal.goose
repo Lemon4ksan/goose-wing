@@ -208,7 +208,10 @@ inline fn copy_stream_headers_and_trailers(st: const H2ServerStream&, req: http:
         let known_id = http::identify_known_header(name);
         req.presence_mask |= http::header_id_to_bit(known_id);
     }
-    http::append_all_headers(st.trailers, req.trailers);
+    let ext_i = h2_stream_ext_idx(st);
+    if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
+        http::append_all_headers(g_h2_srv_stream_ext[ext_i].trailers, req.trailers);
+    }
     return true;
 }
 
@@ -271,6 +274,36 @@ fn flush_pending_slab_stream<B>(
     return st.spill_slab_idx < 0;
 }
 
+inline fn flush_pending_inline_body<B>(
+    sess:             H2ServerSession&,
+    ext_i:            i64,
+    target_stream_id: u32,
+    has_trailers:     bool,
+    out_wire:         B&,
+) -> bool {
+    guard ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len else { return true; }
+    let ext_body .= g_h2_srv_stream_ext[ext_i].body;
+    let sent = emit_response_data(
+        sess, target_stream_id, ext_body[..], sess.conn.peer_max_frame_size, out_wire, !has_trailers,
+    );
+    if sent < ext_body.len {
+        ext_body.compact_wire_buffer(sent);
+        return false;
+    }
+    ext_body.clear();
+    return true;
+}
+
+inline fn flush_pending_trailers<B>(
+    sess:             H2ServerSession&,
+    ext_i:            i64,
+    target_stream_id: u32,
+    out_wire:         B&,
+) -> bool {
+    guard ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len else { return true; }
+    return try_emit_response_trailers(sess, target_stream_id, g_h2_srv_stream_ext[ext_i].trailers, out_wire);
+}
+
 fn flush_pending_server_stream<B>(
     sess:       H2ServerSession&,
     pipeline:   server::ServerPipelineConfig&,
@@ -292,29 +325,20 @@ fn flush_pending_server_stream<B>(
     }
 
     let has_trailers = st.pending_has_trailers;
-    let has_body = st.spill_slab_idx >= 0 || st.body.len > 0;
-    if has_body {
+    let ext_i = h2_stream_ext_idx(st);
+    let has_inline_body = ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len && g_h2_srv_stream_ext[ext_i].body.len > 0;
+    if st.spill_slab_idx >= 0 || has_inline_body {
         guard http2::compute_stream_send_quota(sess.conn, target_stream_id) > 0 else { return; }
-        if st.spill_slab_idx >= 0 {
-            guard flush_pending_slab_stream(sess, pipeline, st, target_stream_id, has_trailers, out_wire) else {
-                return;
-            }
+        let flushed = if st.spill_slab_idx >= 0 {
+            flush_pending_slab_stream(sess, pipeline, st, target_stream_id, has_trailers, out_wire)
         } else {
-            let sent = emit_response_data(
-                sess, target_stream_id, st.body[..], sess.conn.peer_max_frame_size, out_wire, !has_trailers,
-            );
-            if sent < st.body.len {
-                st.body.compact_wire_buffer(sent);
-                return;
-            }
-            st.body.clear();
-        }
+            flush_pending_inline_body(sess, ext_i, target_stream_id, has_trailers, out_wire)
+        };
+        guard flushed else { return; }
     }
     // RFC 9113 Section 6.9: Trailing HEADERS frames are exempt from flow control.
     if has_trailers {
-        guard try_emit_response_trailers(sess, target_stream_id, st.trailers, out_wire) else {
-            return;
-        }
+        guard flush_pending_trailers(sess, ext_i, target_stream_id, out_wire) else { return; }
     }
     complete_server_stream_response(sess, stream_idx, st, target_stream_id);
 }
@@ -327,19 +351,34 @@ inline fn stash_pending_response_body(
     st:        H2ServerStream&,
     rem_slice: const u8[:],
 ) -> bool {
-    if st.body.try_set(rem_slice) {
-        return true;
+    if rem_slice.len <= H2_SERVER_STREAM_INLINE_BODY_CAP {
+        let ext_i = ensure_h2_stream_ext(st);
+        if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len &&
+            g_h2_srv_stream_ext[ext_i].body.try_set(rem_slice) {
+            return true;
+        }
     }
     guard count_active_conn_spill_slabs(sess) < MAX_H2_CONN_SPILL_SLABS else { return false; }
     return lease_spill_slab_with_data(pipeline.slab_pool, st, rem_slice);
 }
 
 inline fn stash_pending_trailers(st: H2ServerStream&, trailers: const http::HeaderMap&, has_trailers: bool) {
-    st.trailers.clear();
     if has_trailers {
-        http::append_all_headers(trailers, st.trailers);
+        let ext_i = ensure_h2_stream_ext(st);
+        if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
+            let ext_tr .= g_h2_srv_stream_ext[ext_i].trailers;
+            ext_tr.reset_for_keep_alive();
+            http::append_all_headers(trailers, ext_tr);
+            st.pending_has_trailers = true;
+            return;
+        }
     }
-    st.pending_has_trailers = has_trailers;
+    let ext_i = h2_stream_ext_idx(st);
+    if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
+        g_h2_srv_stream_ext[ext_i].trailers.reset_for_keep_alive();
+    }
+    st.pending_has_trailers = false;
+    maybe_release_h2_stream_ext_if_empty(st);
 }
 
 inline fn buffer_unsent_response_tail<B>(
@@ -491,8 +530,15 @@ inline fn load_h2_stream_body(
         st.spill_slab_idx = -1;
         st.spill_tail_idx = -1;
     } else {
-        out_req.body.append(st.body[..]);
-        st.body.clear();
+        let ext_i = h2_stream_ext_idx(st);
+        if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
+            let ext_body .= g_h2_srv_stream_ext[ext_i].body;
+            let body_n = ext_body.len;
+            guard body_n >= 0 && body_n <= ext_body.len else { return false; }
+            out_req.body.append(ext_body[..body_n]);
+            ext_body.clear();
+            maybe_release_h2_stream_ext_if_empty(st);
+        }
     }
     return true;
 }
@@ -698,14 +744,12 @@ inline fn h2c_copy_upgrade_request_to_stream(
         guard http::append_header(st.headers, n, v) else { return false; }
     }
     if req.body.len > 0 {
-        if req.body.len <= st.body.cap {
-            st.body.append(req.body[..]);
-            st.body_bytes_len = req.body.len;
+        let stored = if req.body.len <= H2_SERVER_STREAM_INLINE_BODY_CAP {
+            append_h2_inline_body(st, req.body[..], req.body.len)
         } else {
-            guard lease_spill_slab_with_data(pipeline.slab_pool, st, req.body[..]) else {
-                return false;
-            }
-        }
+            lease_spill_slab_with_data(pipeline.slab_pool, st, req.body[..])
+        };
+        guard stored else { return false; }
     }
     st.headers_received = true;
     st.body_received = true;
