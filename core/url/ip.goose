@@ -253,23 +253,6 @@ fn find_longest_zero_run(pieces: const u16[8]&) -> i64, i64 {
     return best_start, best_len;
 }
 
-// Parses a 1-4 char hex piece of an IPv6 address.
-//
-// Example:
-//   piece_str = "1a2b", out_val = 0
-//   returns: true, out_val = 0x1a2b
-fn parse_ipv6_hex_piece(piece_str: const u8[:], out_val: u16&) -> bool {
-    guard piece_str.len > 0 && piece_str.len <= 4 else { return false; }
-    var piece_val: u32 = 0;
-    for char_byte in piece_str {
-        let hex_digit = hex_digit_to_val(char_byte);
-        guard hex_digit >= 0 else { return false; }
-        piece_val = (piece_val << 4) | (hex_digit as u32);
-    }
-    out_val = piece_val as u16;
-    return true;
-}
-
 fn expand_ipv6_double_colon(pieces: u16[8]&, piece_count: i64&, double_colon_pos: i64) -> bool {
     guard piece_count >= 0 && piece_count < 8 && double_colon_pos >= 0 && double_colon_pos <= piece_count else {
         return false;
@@ -290,78 +273,97 @@ fn expand_ipv6_double_colon(pieces: u16[8]&, piece_count: i64&, double_colon_pos
     return true;
 }
 
+const IPV6_HEX_LOWER: const u8[16] = [
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+];
+
+checkfree inline fn append_ipv6_hextet<B>(val: u16, out: B&) {
+    guard out.len >= 0 && out.len <= out.cap - 4 else { return; }
+    if val >= 0x1000 { out.push(IPV6_HEX_LOWER[(val >> 12) & 0xF]); }
+    if val >= 0x100 { out.push(IPV6_HEX_LOWER[(val >> 8) & 0xF]); }
+    if val >= 0x10 { out.push(IPV6_HEX_LOWER[(val >> 4) & 0xF]); }
+    out.push(IPV6_HEX_LOWER[val & 0xF]);
+}
+
 fn format_compressed_ipv6<B>(pieces: const u16[8]&, out: B&) {
     let best_start, best_len = find_longest_zero_run(pieces);
     let best_end = best_start + best_len;
     var format_idx: i64 = 0;
     while format_idx >= 0 && format_idx < 8 {
         if format_idx == best_start {
-            out.append("::");
+            guard out.try_append("::") else { return; }
             format_idx += best_len;
             continue;
         }
-        let is_skip_zero_tail = format_idx == best_end && best_start == 0;
-        if format_idx > 0 && !is_skip_zero_tail && !ends_with(out[..], ":") {
-            out.push(':');
+        if format_idx > 0 && format_idx != best_end {
+            guard out.try_push(':') else { return; }
         }
-        format_u64_hex(pieces[format_idx] as u64, out, false);
+        append_ipv6_hextet(pieces[format_idx], out);
         format_idx += 1;
     }
 }
 
-fn advance_after_ipv6_colon(
-    rem_slice:        const u8[:],
-    colon_idx:        i64,
+// Scans one IPv6 hextet (or IPv4-mapped tail) at `raw_ipv6[pos..]`.
+// Returns 1 if hex piece consumed, 2 if IPv4 tail consumed (pos = n), 0 on error.
+//
+// Example:
+//   raw_ipv6 = "2001:db8::1", pos = 0 -> returns 1, pos = 4, pieces[0] = 0x2001
+fn scan_ipv6_piece_at(
+    raw_ipv6:    const u8[:],
+    pos:         i64&,
+    pieces:      u16[8]&,
+    piece_count: i64&,
+) -> i32 {
+    let n = raw_ipv6.len;
+    var p = pos;
+    var val:    u32 = 0;
+    var digits: i64 = 0;
+    while p >= 0 && p < n {
+        let b = raw_ipv6[p];
+        if b == ':' { break; }
+        if b == '.' {
+            let start = pos;
+            guard start >= 0 && start <= n &&
+                  parse_ipv4_mapped_pieces(raw_ipv6[start..], pieces, piece_count) else {
+                return 0;
+            }
+            pos = n;
+            return 2;
+        }
+        let d = hex_digit_to_val(b);
+        guard d >= 0 && digits < 4 else { return 0; }
+        val = (val << 4) | (d as u32);
+        digits += 1;
+        p += 1;
+    }
+    let idx = piece_count;
+    guard digits > 0 && idx >= 0 && idx < 8 else { return 0; }
+    pieces[idx] = val as u16;
+    piece_count = idx + 1;
+    pos = p;
+    return 1;
+}
+
+// Consumes `:` or `::` at `raw_ipv6[pos..]`, advancing `pos` past the delimiter.
+//
+// Example:
+//   raw_ipv6 = "2001::1", pos = 4 -> returns true, pos = 6, double_colon_pos = piece_count
+inline fn step_ipv6_colon_sep(
+    raw_ipv6:         const u8[:],
+    pos:              i64&,
     piece_count:      i64,
     double_colon_pos: i64&,
-) -> const u8[:], bool {
-    guard colon_idx >= 0 else { return rem_slice[rem_slice.len..], true; }
-    let next_idx = colon_idx + 1;
-    guard next_idx > 0 && next_idx < rem_slice.len else { return "", false; }
-    if rem_slice[next_idx] == ':' {
-        guard double_colon_pos < 0 && next_idx + 1 <= rem_slice.len else { return "", false; }
+) -> bool {
+    let next = pos + 1;
+    guard next > 0 && next < raw_ipv6.len else { return false; }
+    if raw_ipv6[next] == ':' {
+        guard double_colon_pos < 0 else { return false; }
         double_colon_pos = piece_count;
-        return rem_slice[next_idx + 1..], true;
+        pos = next + 1;
+        return true;
     }
-    return rem_slice[next_idx..], true;
-}
-
-fn consume_leading_ipv6_double_colon(
-    raw_ipv6:         const u8[:],
-    double_colon_pos: i64&,
-) -> const u8[:], bool {
-    if raw_ipv6.len == 0 || raw_ipv6[0] != ':' { return raw_ipv6, true; }
-    guard raw_ipv6.len >= 2 && raw_ipv6[1] == ':' else { return "", false; }
-    double_colon_pos = 0;
-    return raw_ipv6[2..], true;
-}
-
-// Parses raw IPv6 text (with optional `::` and IPv4-mapped tail) into 8 host-order 16-bit groups.
-//
-fn step_ipv6_piece(
-    rem_slice:        const u8[:],
-    pieces:           u16[8]&,
-    piece_count:      i64&,
-    double_colon_pos: i64&,
-) -> const u8[:], bool {
-    let colon_idx = index_of_byte(rem_slice, ':');
-    let piece_str = if colon_idx >= 0 && colon_idx <= rem_slice.len { rem_slice[..colon_idx] } else { rem_slice };
-    if piece_str.len == 0 {
-        guard double_colon_pos < 0 && rem_slice.len >= 1 else { return "", false; }
-        double_colon_pos = piece_count;
-        return rem_slice[1..], true;
-    }
-    if contains_byte(piece_str, '.') {
-        guard parse_ipv4_mapped_pieces(rem_slice, pieces, piece_count) else { return "", false; }
-        return "", true;
-    }
-    var piece_val: u16 = 0;
-    guard parse_ipv6_hex_piece(piece_str, piece_val) else { return "", false; }
-    let p_idx = piece_count;
-    guard p_idx >= 0 && p_idx < 8 else { return "", false; }
-    pieces[p_idx] = piece_val;
-    piece_count = p_idx + 1;
-    return advance_after_ipv6_colon(rem_slice, colon_idx, piece_count, double_colon_pos);
+    pos = next;
+    return true;
 }
 
 // Parses IPv6 text into 8 host-order 16-bit hextets (RFC 4291 / RFC 5952).
@@ -370,18 +372,26 @@ fn step_ipv6_piece(
 //   raw_ipv6 = "2001:db8::1", pieces = [0; 8]
 //   returns: true, pieces = [0x2001, 0x0db8, 0, 0, 0, 0, 0, 1]
 fn parse_ipv6_pieces(raw_ipv6: const u8[:], pieces: u16[8]&) -> bool {
+    let n = raw_ipv6.len;
+    guard n >= 2 && n <= 45 else { return false; }
+    var pos:              i64 = 0;
     var piece_count:      i64 = 0;
     var double_colon_pos: i64 = -1;
-    let init_rem, ok_init = consume_leading_ipv6_double_colon(raw_ipv6, double_colon_pos);
-    guard ok_init else { return false; }
-    var rem_slice = init_rem;
-
-    while rem_slice.len > 0 && piece_count < 8 {
-        let next_rem, ok_step = step_ipv6_piece(rem_slice, pieces, piece_count, double_colon_pos);
-        guard ok_step else { return false; }
-        rem_slice = next_rem;
+    if raw_ipv6[0] == ':' {
+        guard raw_ipv6[1] == ':' else { return false; }
+        double_colon_pos = 0;
+        pos = 2;
     }
-    guard rem_slice.len == 0 else { return false; }
+
+    while pos >= 0 && pos < n && piece_count < 8 {
+        let kind = scan_ipv6_piece_at(raw_ipv6, pos, pieces, piece_count);
+        guard kind > 0 else { return false; }
+        if kind == 2 || pos >= n { break; }
+        guard step_ipv6_colon_sep(raw_ipv6, pos, piece_count, double_colon_pos) else {
+            return false;
+        }
+    }
+    guard pos == n else { return false; }
     if double_colon_pos >= 0 {
         guard expand_ipv6_double_colon(pieces, piece_count, double_colon_pos) else { return false; }
     }
@@ -397,13 +407,15 @@ fn parse_and_compress_ipv6<B>(raw_ipv6: const u8[:], out: B&) -> bool {
     out.clear();
     var pieces: u16[8] = [0; 8];
     guard parse_ipv6_pieces(raw_ipv6, pieces) else { return false; }
+    if out.cap >= 39 {
+        format_compressed_ipv6(pieces, out);
+        return true;
+    }
     // RFC 5952 Section 4: A Recommendation for IPv6 Text Representation - Canonical IPv6 text is at most 39 bytes.
     var formatted: u8[..40] = [];
     format_compressed_ipv6(pieces, formatted);
     let f = formatted[..];
-    guard out.len >= 0 && out.len <= out.cap && f.len >= 0 && f.len <= out.cap - out.len else {
-        return false;
-    }
+    guard f.len <= out.cap else { return false; }
     out.append(f);
     return true;
 }
@@ -671,11 +683,11 @@ fn format_ip_addr<B>(ip: const IpAddr&, out: B&) -> bool {
     return false;
 }
 
-// Host reg-name lookup table: 0=invalid, 1=valid reg-name byte, 2=':', 3='%'.
+// Host reg-name lookup table: 0=invalid, 1=valid reg-name byte, 2=':', 4='%'.
 const HTTP_HOST_REGNAME_CLASS: u8[256] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 1, 0, 0, 1, 3, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0,
+    0, 1, 0, 0, 1, 4, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 0, 1, 0, 0,
     0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1,
@@ -706,22 +718,32 @@ checkfree inline fn validate_http_host_port(port_slice: const u8[:]) -> bool {
 }
 
 checkfree fn is_valid_http_host_regname(host_val: const u8[:]) -> bool {
-    for i in host_val.len {
+    let n = host_val.len;
+    var i: i64 = 0;
+    while i >= 0 && i <= n - 4 {
+        let w = host_val[i..];
+        let m = HTTP_HOST_REGNAME_CLASS[w[0]] & HTTP_HOST_REGNAME_CLASS[w[1]] &
+            HTTP_HOST_REGNAME_CLASS[w[2]] & HTTP_HOST_REGNAME_CLASS[w[3]];
+        if m != 1 { break; }
+        i += 4;
+    }
+    while i >= 0 && i < n {
         let cls = HTTP_HOST_REGNAME_CLASS[host_val[i]];
         guard cls != 0 else { return false; }
-        if cls == 3 {
+        if cls == 4 {
             let p1 = i + 1;
             let p2 = i + 2;
-            guard p1 > 0 && p2 > 0 && p2 < host_val.len && p1 < host_val.len &&
+            guard p1 > 0 && p2 > 0 && p2 < n && p1 < n &&
                   is_ascii_hexdigit(host_val[p1]) &&
                   is_ascii_hexdigit(host_val[p2]) else {
                 return false;
             }
         } else if cls == 2 {
             let next = i + 1;
-            guard i > 0 && next > 0 && next <= host_val.len else { return false; }
+            guard i > 0 && next > 0 && next <= n else { return false; }
             return validate_http_host_port(host_val[next..]);
         }
+        i += 1;
     }
     return true;
 }

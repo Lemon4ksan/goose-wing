@@ -61,8 +61,121 @@ fn clean_input_string<B>(raw: const u8[:], out: B&) -> bool {
     return true;
 }
 
+// Combined WHATWG URL byte-class LUT:
+// bit0(0x01): C0/SP/DEL (<=0x20, 0x7F) | bit1(0x02): TAB/CR/LF | bit2(0x04): '/', '?', '#'
+// bit3(0x08): '\\'                     | bit4(0x10): '?', '#'  | bit5(0x20): '.', '%', '\\'
+// bit6(0x40): forbidden host code point| bit7(0x80): lowercase ASCII domain byte (a-z, 0-9, '-', '.')
+const URL_CHAR_CLS: const u8[256] = [
+    0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x43, 0x43, 0x41, 0x41, 0x43, 0x41, 0x41,
+    0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41,
+    0x41, 0x00, 0x00, 0x54, 0x00, 0x60, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xA0, 0x44,
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x40, 0x00, 0x40, 0x00, 0x40, 0x54,
+    0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x68, 0x40, 0x40, 0x00,
+    0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x40, 0x00, 0x00, 0x41,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+const URL_HTTPS_PREFIX_LE: u64 = 0x2F2F3A7370747468; // "https://"
+const URL_HTTP_WORD_LE:    u32 = 0x70747468;         // "http"
+
+checkfree inline fn has_url_tab_crlf(s: const u8[:]) -> bool {
+    let n = s.len;
+    var i: i64 = 0;
+    while i >= 0 && i <= n - 8 {
+        if swar_has_ctl_or_del(read_le_u64(s, i)) { break; }
+        i += 8;
+    }
+    while i >= 0 && i < n {
+        if (URL_CHAR_CLS[s[i]] & 0x02) != 0 { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+checkfree inline fn scan_url_auth_end(s: const u8[:], is_spec: bool) -> i64 {
+    let mask: u8 = if is_spec { 0x0C } else { 0x04 };
+    let n = s.len;
+    var i: i64 = 0;
+    while i >= 0 && i < n {
+        if (URL_CHAR_CLS[s[i]] & mask) != 0 { return i; }
+        i += 1;
+    }
+    return n;
+}
+
+checkfree inline fn host_ends_with_digit_label(host: const u8[:]) -> bool {
+    var end = host.len;
+    if end > 0 && host[end - 1] == '.' { end -= 1; }
+    guard end > 0 && host[end - 1] != '.' else { return false; }
+    var pos = end - 1;
+    while pos > 0 && host[pos - 1] != '.' { pos -= 1; }
+    let b = host[pos];
+    return b >= '0' && b <= '9';
+}
+
+// Returns 8 for "https://<non-slash>", 7 for "http://<non-slash>", or 0 otherwise.
+checkfree inline fn match_http_fast_prefix(s: const u8[:]) -> i64 {
+    let n = s.len;
+    if n > 8 && read_le_u64(s, 0) == URL_HTTPS_PREFIX_LE && s[8] != '/' && s[8] != '\\' {
+        return 8;
+    }
+    if n > 7 && read_le_u32(s, 0) == URL_HTTP_WORD_LE &&
+       s[4] == ':' && s[5] == '/' && s[6] == '/' && s[7] != '/' && s[7] != '\\' {
+        return 7;
+    }
+    return 0;
+}
+
+checkfree inline fn step_plain_domain_byte(b: u8, label_len: i64&, prev_b: u8&) -> bool {
+    guard (URL_CHAR_CLS[b] & 0x80) != 0 else { return false; }
+    if b == '.' {
+        guard label_len > 0 && label_len <= 63 && prev_b != '-' else { return false; }
+        label_len = 0;
+        prev_b = b;
+        return true;
+    }
+    guard !(label_len == 0 && b == '-') && !(label_len == 3 && b == '-' && prev_b == '-') else {
+        return false;
+    }
+    label_len += 1;
+    prev_b = b;
+    return true;
+}
+
+// Single-pass fast validator for already-lowercase plain ASCII domains (no IPv4/punycode/upper/non-ASCII).
+checkfree fn is_plain_lower_ascii_domain(host: const u8[:]) -> bool {
+    var end = host.len;
+    if end > 0 && host[end - 1] == '.' { end -= 1; }
+    guard end > 0 && end <= 253 else { return false; }
+    var label_len:  i64 = 0;
+    var prev_b:     u8  = 0;
+    var last_start: i64 = 0;
+    for i in end {
+        let b = host[i];
+        guard step_plain_domain_byte(b, label_len, prev_b) else { return false; }
+        if b == '.' { last_start = i + 1; }
+    }
+    guard label_len > 0 && label_len <= 63 && prev_b != '-' && last_start >= 0 && last_start < end else {
+        return false;
+    }
+    let lb = host[last_start];
+    return !(lb >= '0' && lb <= '9');
+}
+
 fn has_forbidden_host_code_point(host_str: const u8[:]) -> bool {
-    return find_any(host_str, URL_FORBIDDEN_HOST_SET) >= 0;
+    for b in host_str {
+        if (URL_CHAR_CLS[b] & 0x40) != 0 { return true; }
+    }
+    return false;
 }
 
 struct UrlPathSplit {
@@ -72,20 +185,27 @@ struct UrlPathSplit {
 }
 
 fn split_url_path_query_hash(s: const u8[:]) -> UrlPathSplit {
-    let first = find_any(s, URL_QUERY_HASH_SET);
-    guard first >= 0 && first < s.len else {
+    let n = s.len;
+    var first: i64 = -1;
+    for i in n {
+        if (URL_CHAR_CLS[s[i]] & 0x10) != 0 {
+            first = i;
+            break;
+        }
+    }
+    guard first >= 0 && first < n else {
         return UrlPathSplit { path: s, .. };
     }
     if s[first] == '#' {
         return UrlPathSplit { path: s[..first], hash: s[first..], .. };
     }
     let tail = s[first + 1..];
-    let frag = find_any(tail, URL_HASH_SET);
+    let frag = index_of_byte(tail, '#');
     guard frag >= 0 && frag < tail.len else {
         return UrlPathSplit { path: s[..first], query: s[first..], .. };
     }
     let h_pos = first + 1 + frag;
-    guard h_pos > first && h_pos < s.len else {
+    guard h_pos > first && h_pos < n else {
         return UrlPathSplit { path: s[..first], query: s[first..], .. };
     }
     return UrlPathSplit { path: s[..first], query: s[first..h_pos], hash: s[h_pos..], .. };
@@ -208,8 +328,7 @@ inline fn is_url_precleaned(raw: const u8[:]) -> bool {
     guard raw.len > 0 else {
         return false;
     }
-    let tail = raw[^1..];
-    return raw[0] > 0x20 && tail[0] > 0x20 && find_any(raw, URL_TAB_CRLF_SET) < 0;
+    return raw[0] > 0x20 && raw[raw.len - 1] > 0x20 && !has_url_tab_crlf(raw);
 }
 
 // Parses the `file:` special scheme per WHATWG URL Standard (authority only after `//`).
@@ -417,6 +536,25 @@ fn parse_url_dirty_fallback(
     return parse_url_trimmed(cleaned[..], base_url, has_base, out_url);
 }
 
+// Fast-paths pre-cleaned `https://` and `http://` URLs directly into authority parsing.
+//
+// Example:
+//   input_bytes = "https://example.com/api", has_base = false -> UrlParseError.None
+inline fn parse_url_trimmed_fast(
+    input_bytes: const u8[:],
+    base_url:    const Url&,
+    has_base:    bool,
+    out_url:     Url&,
+) -> UrlParseError {
+    let fast_off = match_http_fast_prefix(input_bytes);
+    if fast_off > 0 && fast_off <= input_bytes.len {
+        out_url.is_special = true;
+        let sch: const u8[:] = if fast_off == 8 { "https" } else { "http" };
+        return parse_absolute_authority_url(out_url, sch, true, input_bytes[fast_off..]);
+    }
+    return parse_url_trimmed(input_bytes, base_url, has_base, out_url);
+}
+
 // Parses input string into `out_url` relative to an optional base URL.
 // Rolls back `out_url` to a clean invalid state on any parse error.
 //
@@ -437,7 +575,7 @@ fn parse_url_internal(
         if raw_input.len > 2048 {
             err = UrlParseError.InputTooLong;
         } else {
-            err = parse_url_trimmed(raw_input, base_url, has_base, out_url);
+            err = parse_url_trimmed_fast(raw_input, base_url, has_base, out_url);
         }
     } else {
         err = parse_url_dirty_fallback(raw_input, base_url, has_base, out_url);
@@ -527,6 +665,32 @@ fn canonicalize_whatwg_ipv4_host(raw_host: u8[..256]&) -> UrlParseError {
     return UrlParseError.None;
 }
 
+fn try_apply_plain_ascii_host(
+    out_url:        Url&,
+    scheme_str:     const u8[:],
+    host_port_part: const u8[:],
+) -> bool, UrlParseError {
+    guard host_port_part.len > 0 && host_port_part[0] != '[' else {
+        return false, UrlParseError.None;
+    }
+    let colon_idx = index_of_byte(host_port_part, ':');
+    let h_slice = if colon_idx >= 0 && colon_idx < host_port_part.len {
+        host_port_part[..colon_idx]
+    } else {
+        host_port_part
+    };
+    guard is_plain_lower_ascii_domain(h_slice) else { return false, UrlParseError.None; }
+    var port_val: i32 = -1;
+    if colon_idx >= 0 && colon_idx < host_port_part.len {
+        let p_err = parse_optional_port(host_port_part[colon_idx + 1..], port_val);
+        guard p_err == UrlParseError.None else { return true, p_err; }
+    }
+    out_url.host_start = out_url.href.len as i32;
+    guard out_url.href.try_append(h_slice) else { return true, UrlParseError.InputTooLong; }
+    out_url.host_end = out_url.href.len as i32;
+    return true, apply_canonical_port_suffix(out_url, scheme_str, false, port_val);
+}
+
 // Defense(file-url-norm): Rejects any port or colon on file: URLs and lowercases before
 // collapsing localhost to empty host so file://LOCALHOST normalizes cleanly.
 fn apply_canonical_host_and_port(
@@ -534,8 +698,6 @@ fn apply_canonical_host_and_port(
     scheme_str:     const u8[:],
     host_port_part: const u8[:],
 ) -> UrlParseError {
-    var raw_host: u8[..256] = [];
-    var port_val: i32       = -1;
     let is_file = scheme_str == "file";
     let is_spec = is_special_scheme(scheme_str);
 
@@ -549,6 +711,13 @@ fn apply_canonical_host_and_port(
         return UrlParseError.None;
     }
 
+    if !is_file {
+        let handled, fast_err = try_apply_plain_ascii_host(out_url, scheme_str, host_port_part);
+        if handled { return fast_err; }
+    }
+
+    var port_val: i32       = -1;
+    var raw_host: u8[..256] = [];
     let extract_err = extract_host_and_port_canonical(host_port_part, raw_host, port_val);
     guard extract_err == UrlParseError.None else {
         return extract_err;
@@ -563,7 +732,7 @@ fn apply_canonical_host_and_port(
         return UrlParseError.InvalidPort;
     }
 
-    if is_spec && !is_file {
+    if is_spec && !is_file && host_ends_with_digit_label(raw_host[..]) {
         let ipv4_err = canonicalize_whatwg_ipv4_host(raw_host);
         guard ipv4_err == UrlParseError.None else {
             return ipv4_err;
@@ -586,7 +755,15 @@ fn apply_canonical_host_and_port(
         return UrlParseError.InputTooLong;
     }
     out_url.host_end = out_url.href.len as i32;
+    return apply_canonical_port_suffix(out_url, scheme_str, is_file, port_val);
+}
 
+inline fn apply_canonical_port_suffix(
+    out_url:    Url&,
+    scheme_str: const u8[:],
+    is_file:    bool,
+    port_val:   i32,
+) -> UrlParseError {
     let def_port = default_port_for_scheme(scheme_str);
     if !is_file && port_val >= 0 && port_val != def_port {
         guard out_url.href.len + 6 <= out_url.href.cap else {
@@ -619,12 +796,10 @@ fn parse_absolute_authority_url(
     }
     out_url.scheme_end = scheme_str.len as i32;
 
-    let rel_delim = if is_spec {
-        find_any(auth_and_path, URL_AUTH_SPECIAL_DELIM_SET)
-    } else {
-        find_any(auth_and_path, URL_AUTH_GENERIC_DELIM_SET)
-    };
-    let end_of_auth = if rel_delim >= 0 && rel_delim <= auth_and_path.len { rel_delim } else { auth_and_path.len };
+    let end_of_auth = scan_url_auth_end(auth_and_path, is_spec);
+    guard end_of_auth >= 0 && end_of_auth <= auth_and_path.len else {
+        return UrlParseError.InvalidHost;
+    }
 
     let auth_str = auth_and_path[..end_of_auth];
     let path_and_beyond = auth_and_path[end_of_auth..];
@@ -781,10 +956,13 @@ fn resolve_regular_host_port(view: UrlView&, host_port_slice: const u8[:]) -> Ur
     if view.is_special && !eq_ascii_fold(view.scheme, "file") && view.host.len == 0 {
         return UrlParseError.MissingHost;
     }
+    if is_plain_lower_ascii_domain(view.host) {
+        return UrlParseError.None;
+    }
     var dummy_host: u8[..1] = [];
     let host_err = normalize_url_domain_host(view.host, dummy_host, false);
     guard host_err == UrlParseError.None else { return host_err; }
-    if view.is_special && !eq_ascii_fold(view.scheme, "file") {
+    if view.is_special && !eq_ascii_fold(view.scheme, "file") && host_ends_with_digit_label(view.host) {
         var canon_host: u8[..256] = [];
         guard canon_host.try_set(view.host) else {
             return UrlParseError.InvalidHost;
@@ -826,9 +1004,38 @@ inline fn split_url_view_path_query_hash(view: UrlView&, rest: const u8[:]) {
     view.hash = parts.hash;
 }
 
-inline fn has_unencoded_control_byte(s: const u8[:]) -> bool {
-    for b in s {
-        if b <= 0x20 || b == 0x7F { return true; }
+checkfree inline fn has_unencoded_control_byte(s: const u8[:]) -> bool {
+    let n = s.len;
+    var i: i64 = 0;
+    while i >= 0 && i <= n - 8 {
+        let w = read_le_u64(s, i);
+        let x20 = w ^ 0x2020202020202020;
+        let has_sp = ((x20 - 0x0101010101010101) & (~x20) & 0x8080808080808080) != 0;
+        if swar_has_ctl_or_del(w) || has_sp { break; }
+        i += 8;
+    }
+    while i >= 0 && i < n {
+        if (URL_CHAR_CLS[s[i]] & 0x01) != 0 { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+checkfree inline fn has_url_ctl_or_backslash(s: const u8[:]) -> bool {
+    let n = s.len;
+    var i: i64 = 0;
+    while i >= 0 && i <= n - 8 {
+        let w = read_le_u64(s, i);
+        let x20 = w ^ 0x2020202020202020;
+        let xbs = w ^ 0x5C5C5C5C5C5C5C5C;
+        let m20 = (x20 - 0x0101010101010101) & (~x20);
+        let mbs = (xbs - 0x0101010101010101) & (~xbs);
+        if swar_has_ctl_or_del(w) || (((m20 | mbs) & 0x8080808080808080) != 0) { break; }
+        i += 8;
+    }
+    while i >= 0 && i < n {
+        if (URL_CHAR_CLS[s[i]] & 0x09) != 0 { return true; }
+        i += 1;
     }
     return false;
 }
@@ -872,20 +1079,45 @@ inline fn consume_url_view_authority(
     let auth_start = pos + auth_skip;
     guard auth_start >= 0 && auth_start <= raw_input.len else { return UrlParseError.MissingHost; }
     let auth_slice = raw_input[auth_start..];
-    let rel_delim = if view.is_special {
-        find_any(auth_slice, URL_AUTH_SPECIAL_DELIM_SET)
-    } else {
-        find_any(auth_slice, URL_AUTH_GENERIC_DELIM_SET)
-    };
+    let rel_delim = scan_url_auth_end(auth_slice, view.is_special);
     var auth_view_slice = auth_slice;
     var next_cursor = raw_input.len;
-    if rel_delim >= 0 && rel_delim <= auth_slice.len {
+    if rel_delim >= 0 && rel_delim < auth_slice.len {
         auth_view_slice = auth_slice[..rel_delim];
         next_cursor = auth_start + rel_delim;
     }
     let auth_err = resolve_url_view_authority(view, auth_view_slice);
     guard auth_err == UrlParseError.None else { return auth_err; }
     cursor = next_cursor;
+    return UrlParseError.None;
+}
+
+// Parses a pre-matched `https://` or `http://` URL directly into `view`.
+//
+// Example:
+//   raw_input = "https://example.com/a", fast_auth_start = 8 -> UrlParseError.None
+inline fn parse_url_view_fast_http(
+    view:            UrlView&,
+    raw_input:       const u8[:],
+    fast_auth_start: i64,
+) -> UrlParseError {
+    guard fast_auth_start >= 7 && fast_auth_start <= raw_input.len else {
+        return UrlParseError.InvalidScheme;
+    }
+    view.scheme = raw_input[..fast_auth_start - 3];
+    view.is_special = true;
+    guard !has_url_ctl_or_backslash(raw_input[fast_auth_start..]) else {
+        return UrlParseError.ForbiddenHostCodePoint;
+    }
+    let auth_slice = raw_input[fast_auth_start..];
+    let rel_delim = scan_url_auth_end(auth_slice, true);
+    guard rel_delim >= 0 && rel_delim <= auth_slice.len else {
+        return UrlParseError.InvalidHost;
+    }
+    let auth_err = resolve_url_view_authority(view, auth_slice[..rel_delim]);
+    guard auth_err == UrlParseError.None else { return auth_err; }
+    split_url_view_path_query_hash(view, auth_slice[rel_delim..]);
+    view.valid = true;
     return UrlParseError.None;
 }
 
@@ -899,13 +1131,18 @@ inline fn consume_url_view_authority(
 fn parse_url_view(raw_input: const u8[:]) -> UrlView, UrlParseError {
     var view = UrlView { valid: false, .. };
     guard raw_input.len > 0 else { return view, UrlParseError.EmptyInput; }
+    view.raw = raw_input;
+
+    let fast_auth_start = match_http_fast_prefix(raw_input);
+    if fast_auth_start > 0 {
+        let fast_err = parse_url_view_fast_http(view, raw_input, fast_auth_start);
+        return view, fast_err;
+    }
 
     // RFC 3986 §2 & CVE-2023-26159: Reject unencoded CRLF or NUL control characters (smuggling defense)
     guard !has_unencoded_control_byte(raw_input) else {
         return view, UrlParseError.ForbiddenHostCodePoint;
     }
-
-    view.raw = raw_input;
 
     // Find scheme separator ':'
     let first_delim = find_any(raw_input, URL_SCHEME_DELIM_SET);
@@ -1180,6 +1417,13 @@ fn collapse_path_with_segments(
     return ensure_trailing_slash_if_needed(out_url, path_start_offset, needs_slash);
 }
 
+checkfree inline fn is_plain_url_path(raw_path: const u8[:]) -> bool {
+    for b in raw_path {
+        if (URL_CHAR_CLS[b] & 0x20) != 0 { return false; }
+    }
+    return true;
+}
+
 fn collapse_path_directly(out_url: Url&, is_spec: bool, raw_path: const u8[:]) -> UrlParseError {
     let path_start_offset: i64 = out_url.href.len;
     guard raw_path.len > 0 else {
@@ -1192,7 +1436,7 @@ fn collapse_path_directly(out_url: Url&, is_spec: bool, raw_path: const u8[:]) -
     let is_file = out_url.scheme_end == 4 && out_url.href.len >= 4 && out_url.href[..4] == "file";
     let no_double_lead = out_url.host_start >= 0 || raw_path.len < 2 || raw_path[1] != '/';
     if !is_file && raw_path[0] == '/' && no_double_lead && raw_path.len <= 1024 &&
-       core::find_byteset(raw_path, ".%\\") < 0 {
+       is_plain_url_path(raw_path) {
         guard out_url.href.try_append(raw_path) else {
             out_url.valid = false;
             return UrlParseError.InputTooLong;

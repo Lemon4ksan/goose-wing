@@ -69,7 +69,7 @@ struct Uts46FoldRange {
     delta: i32,
 }
 
-const UTS46_FOLD_RANGES: Uts46FoldRange[18] = [
+const UTS46_FOLD_RANGES: Uts46FoldRange[22] = [
     Uts46FoldRange { lo: 'A', hi: 'Z', step: 1, delta: 32 },
     Uts46FoldRange { lo: 0x00C0, hi: 0x00D6, step: 1, delta: 32 },
     Uts46FoldRange { lo: 0x00D8, hi: 0x00DE, step: 1, delta: 32 },
@@ -88,28 +88,39 @@ const UTS46_FOLD_RANGES: Uts46FoldRange[18] = [
     Uts46FoldRange { lo: 0x04C1, hi: 0x04CD, step: 2, delta: 1 },
     Uts46FoldRange { lo: 0x04D0, hi: 0x04FE, step: 2, delta: 1 },
     Uts46FoldRange { lo: 0x0531, hi: 0x0556, step: 1, delta: 48 },
+    Uts46FoldRange { lo: 0xFF0D, hi: 0xFF0D, step: 1, delta: -65248 },
+    Uts46FoldRange { lo: 0xFF10, hi: 0xFF19, step: 1, delta: -65248 },
+    Uts46FoldRange { lo: 0xFF21, hi: 0xFF3A, step: 1, delta: -65216 },
+    Uts46FoldRange { lo: 0xFF41, hi: 0xFF5A, step: 1, delta: -65248 },
 ];
 
-// Applies UTS #46 case-folding and fullwidth ASCII normalization to a Unicode scalar.
-//
-// Example:
-//   cp = 0x00DC ('Ü') -> returns 0x00FC ('ü')
-fn uts46_fold_codepoint(cp: u32) -> u32 {
-    if cp == 0x1E9E { return 0x00DF; }
-    if cp == 0x0178 { return 0x00FF; }
-    if cp == 0x2126 { return 0x03C9; }
-    if cp == 0x212A { return 'k'; }
-    if cp == 0x212B { return 0x00E5; }
-    if cp == 0xFF0D { return '-'; }
-    if cp >= 0xFF21 && cp <= 0xFF3A { return cp - 0xFF21 + 'a'; }
-    if cp >= 0xFF41 && cp <= 0xFF5A { return cp - 0xFF41 + 'a'; }
-    if cp >= 0xFF10 && cp <= 0xFF19 { return cp - 0xFF10 + '0'; }
+fn uts46_fold_non_ascii(cp: u32) -> u32 {
+    let exact: u32 = match cp {
+        0x1E9E => 0x00DF,
+        0x0178 => 0x00FF,
+        0x2126 => 0x03C9,
+        0x212A => 'k',
+        0x212B => 0x00E5,
+        _ => 0,
+    };
+    if exact != 0 { return exact; }
     for &r in UTS46_FOLD_RANGES {
         if cp >= r.lo && cp <= r.hi && (r.step == 1 || ((cp - r.lo) & 1) == 0) {
             return ((cp as i64) + r.delta) as u32;
         }
     }
     return cp;
+}
+
+// Applies UTS #46 case-folding and fullwidth ASCII normalization to a Unicode scalar.
+//
+// Example:
+//   cp = 0x00DC ('Ü') -> returns 0x00FC ('ü')
+inline fn uts46_fold_codepoint(cp: u32) -> u32 {
+    if cp < 0x80 {
+        return if cp >= 'A' && cp <= 'Z' { cp + 32 } else { cp };
+    }
+    return uts46_fold_non_ascii(cp);
 }
 
 inline fn uts46_is_label_separator(cp: u32) -> bool {
@@ -224,6 +235,29 @@ fn punycode_encode_non_ascii_cps(cps: const u32[:], out_ace: u8[..63]&) -> bool 
     return true;
 }
 
+// Fast path for pure-ASCII DNS labels: returns 1 if encoded ok, 0 if non-ASCII seen, -1 if invalid.
+fn try_encode_ascii_label(utf8_label: const u8[:], out_ace: u8[..63]&) -> i32 {
+    let n = utf8_label.len;
+    guard n > 0 else { return -1; }
+    for b in utf8_label {
+        if b >= 0x80 {
+            out_ace.clear();
+            return 0;
+        }
+        let low = if b >= 'A' && b <= 'Z' { b | 0x20 } else { b };
+        guard n <= 63 && (is_ascii_alphanumeric(low) || low == '-') else {
+            out_ace.clear();
+            return -1;
+        }
+        out_ace.push(low);
+    }
+    guard out_ace.len > 0 && out_ace[0] != '-' && out_ace[out_ace.len - 1] != '-' else {
+        out_ace.clear();
+        return -1;
+    }
+    return 1;
+}
+
 // Encodes a single UTF-8 domain label into an ASCII/ACE Punycode label (`xn--...`, RFC 3492).
 //
 // Example:
@@ -231,7 +265,18 @@ fn punycode_encode_non_ascii_cps(cps: const u32[:], out_ace: u8[..63]&) -> bool 
 //   returns: true, out_ace = "xn--fiqs8s"
 fn punycode_encode_label(utf8_label: const u8[:], out_ace: u8[..63]&) -> bool {
     out_ace.clear();
-    guard utf8_label.len > 0 && validate_utf8(utf8_label) else { return false; }
+    let ascii_rc = try_encode_ascii_label(utf8_label, out_ace);
+    if ascii_rc < 0 { return false; }
+    if ascii_rc > 0 {
+        if out_ace.len >= 4 && out_ace[2] == '-' && out_ace[3] == '-' {
+            guard out_ace[0] == 'x' && out_ace[1] == 'n' && is_valid_punycode_ace_body(out_ace[4..]) else {
+                out_ace.clear();
+                return false;
+            }
+        }
+        return true;
+    }
+    guard validate_utf8(utf8_label) else { return false; }
     var cps: u32[..63] = [];
     var has_non_ascii = false;
     guard punycode_extract_codepoints(utf8_label, cps, has_non_ascii) else { return false; }
@@ -255,6 +300,12 @@ fn punycode_encode_label(utf8_label: const u8[:], out_ace: u8[..63]&) -> bool {
     return true;
 }
 
+inline fn maybe_ip_address_literal(host: const u8[:]) -> bool {
+    guard host.len > 0 else { return false; }
+    let b0 = host[0];
+    return (b0 >= '0' && b0 <= '9') || b0 == '[' || contains_byte(host, ':');
+}
+
 // Normalizes a UTF-8 or ASCII domain into lowercase Punycode/ACE (`xn--...`) labels (RFC 3492).
 //
 // Example:
@@ -265,9 +316,11 @@ fn punycode_encode_domain(utf8_domain: const u8[:], out_ace: u8[..256]&) -> bool
     defer if !committed { out_ace.clear(); };
     out_ace.clear();
     let total = utf8_domain.len;
-    guard total > 0 && total <= 253 && validate_utf8(utf8_domain) else { return false; }
+    guard total > 0 && total <= 253 else { return false; }
     guard utf8_domain[0] != '.' && utf8_domain[total - 1] != '.' else { return false; }
-    guard !is_ip_address_literal(utf8_domain) else { return false; }
+    guard !maybe_ip_address_literal(utf8_domain) || !is_ip_address_literal(utf8_domain) else {
+        return false;
+    }
     var rem = utf8_domain;
     while rem.len > 0 {
         let label, tail, _ = rem.split_once_byte('.');
