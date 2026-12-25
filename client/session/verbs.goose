@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // High-level HTTP verbs, streaming uploads/downloads, and realtime protocol sessions (WebSocket, SSE, MASQUE).
+// ============================================================================
+// Client HTTP Verbs & Realtime Facade (client/session/verbs.goose)
+// ----------------------------------------------------------------------------
+//   HTTP: do / do_with_arena / do_intercepted / get / post / put / delete / query
+//   Streaming: post_chunked / execute_file_upload / download_stream
+//   Realtime: ws / sse / connect_{udp,ip,webtransport} (+ send/recv/close ops)
+//
+// Usage:
+//   let resp, err = session.get("/v1/health");
+// ============================================================================
 namespace wing_client;
 
 import std;

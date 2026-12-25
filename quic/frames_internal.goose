@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal QUIC frame range validation and dedicated frame sub-decoders (RFC 9000 Section 19).
+// ============================================================================
+// Frame Sub-Decoders (quic/frames_internal.goose, RFC 9000 §19)
+// ----------------------------------------------------------------------------
+//   Bounds: quic_valid_offset_len (62-bit VarInt sum <= 2^62 - 1)
+//   Encode: encode_stream_frame_explicit
+//   Decode: decode_{ack,new_token,reset_stream,stop_sending,crypto,stream}_frame
+//     -> decode_{max_data,max_stream_data,new_conn_id,retire_conn_id}_frame
+//     -> demux_{datagram,ack_frequency}_frame
+//
+// Usage:
+//   let ok = quic_internal::quic_valid_offset_len(offset, len);
+// ============================================================================
 namespace wing_quic_internal;
 
 import std;

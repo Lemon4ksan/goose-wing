@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal L7 client stage evaluation bricks (cache, cookies, CORS/CORP, signatures, Alt-Svc, decompress, auth).
+// ============================================================================
+// L7 Client Stage Bricks (client/session/stage_bricks_internal.goose)
+// ----------------------------------------------------------------------------
+//   Ingress: stage_cache_lookup / stage_cookie_load / stage_client_ssrf_guard
+//     -> stage_client_dict_negotiate / stage_client_auth_header
+//   Egress: stage_client_cookie_store / stage_client_alt_svc / CORS+CORP+Sig
+//     -> run_client_decompress_and_limit_stage -> auth_challenge / redirect / cache
+//
+// Usage:
+//   let ok = client_internal::prepare_unframed_h2_h3_request(req, out_headers, out_body);
+// ============================================================================
 namespace wing_client_internal;
 
 import std;

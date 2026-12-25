@@ -4,6 +4,17 @@
 // Deterministic Flow Control Credit Management (RFC 9000 §4).
 // Enforces connection-level and stream-level byte budgets,
 // detects credit exhaustion, and generates window update thresholds.
+// ============================================================================
+// QUIC Flow Control (quic/flow_control.goose, RFC 9000 §4)
+// ----------------------------------------------------------------------------
+//   new_flow_control -> remaining_{conn,stream}_credit -> can_send
+//     -> record_send / record_recv_{stream,reset} / on_app_read
+//     -> update_{remote,send}_max_data -> check_{conn,stream}_window_update
+//
+// Usage:
+//   var fc = quic::new_flow_control(1048576, 65536);
+//   let rem = fc.remaining_conn_credit();
+// ============================================================================
 namespace wing_quic;
 
 import std;

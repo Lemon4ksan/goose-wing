@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Pooled HTTP/3 over QUIC v1/v2 + TLS 1.3 client engine backed by `quic::QuicEndpoint`.
+// ============================================================================
+// Pooled HTTP/3 QUIC Engine (client/session/h3_quic_internal.goose, RFC 9114)
+// ----------------------------------------------------------------------------
+//   h3_begin_pooled_or_race -> H3PooledEndpointSlot (quic::QuicEndpoint)
+//     -> h3_ep_drive_handshake_until -> h3_ep_send_request_stream
+//     -> h3_ep_step_io / h3_ep_flush_tx -> h3_ep_exchange_on_slot
+//     -> h3_ep_close_slot / close_session_h3_endpoints
+//
+// Usage:
+//   client_internal::close_session_h3_endpoints(session);
+// ============================================================================
 namespace wing_client_internal;
 
 import std;

@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal VarInt, Long/Short header, Header Protection, and SegmentedArena helpers for `quic`.
+// ============================================================================
+// Packet & Arena Internals (quic/packet_internal.goose, RFC 9000/9001)
+// ----------------------------------------------------------------------------
+//   Headers: parse_quic_{long,short}_header / encode_quic_long_header / BE u16/u32
+//   HP masks: {aes128,aes256,chacha20}_header_protect_mask / batch AES masks
+//   Arena: arena_{ensure_bytes,consume_front,write_uncovered_gaps}
+//     -> merge_reassembly_interval / validate_fin_constraints / shift_remove_at
+//
+// Usage:
+//   let v = quic_internal::quic_read_be_u32(src);
+// ============================================================================
 namespace wing_quic_internal;
 
 import std;

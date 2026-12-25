@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS handshake, ALPN wire encoding, mTLS/CRL loading, HSTS, ECH lookup, and config knob sync helpers.
+// ============================================================================
+// TLS Hop & Policy Internals (client/session/tls_hop_internal.goose)
+// ----------------------------------------------------------------------------
+//   Config: prepare_client_knob_init / sync_session_pool_knobs / build_pool
+//   Creds: load_client_mtls_pem_files / load_crl_handle_from_file / encode_alpn
+//   Handshake: prepare_pure_tls_client_config -> establish_https{,_proxy}_transport
+//     -> stage_client_url_hsts / lookup_cached_ech_config
+//
+// Usage:
+//   let ok = client_internal::encode_alpn_csv_to_wire("h2,http/1.1", out_wire);
+// ============================================================================
 namespace wing_client_internal;
 
 import std;

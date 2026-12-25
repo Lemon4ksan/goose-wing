@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal request execution context, URL/query/origin helpers, redirect transitions, and RFC 6265bis cookie bridge.
+// ============================================================================
+// Hop Context & Cookie Bridge (client/session/hop_context_internal.goose)
+// ----------------------------------------------------------------------------
+//   init_execution_context -> build_effective_url -> validate_hop_prerequisites
+//     -> format_url_origin / format_h2_request_target_path
+//     -> compute_hop_{samesite_context,partition_key} -> prepare_hop_cookie_header
+//     -> ingest_hop_response_cookies / process_redirect_hop / finalize_success
+//
+// Usage:
+//   let ok = client_internal::format_url_origin(parsed_url, out);
+// ============================================================================
 namespace wing_client_internal;
 
 import std;

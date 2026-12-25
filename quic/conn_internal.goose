@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal QUIC connection recovery, ACK space tracking, and inbound frame dispatchers.
+// ============================================================================
+// Connection Recovery & Dispatch (quic/conn_internal.goose, RFC 9000/9002)
+// ----------------------------------------------------------------------------
+//   Amplification: calc_amplification_limit / is_within_amplification_budget
+//   ACK/TX: record_space_sent_packet / calc_encoded_ack_delay / process_space_ack
+//   Dispatch: dispatch_packet_type -> dispatch_inbound_{frame,ack_frame,path_ack}
+//     -> CID rotation / peer reset tokens / header_type_to_space_id
+//
+// Usage:
+//   let limit = quic_internal::calc_amplification_limit(rx_bytes);
+// ============================================================================
 namespace wing_quic_internal;
 
 import std;

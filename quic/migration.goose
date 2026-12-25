@@ -4,6 +4,18 @@
 // QUIC Connection Migration and Path Validation FSM (RFC 9000 Section 9 & Section 8.2).
 // Implements zero-allocation path validation state machine, unpredictable challenge token generation,
 // constant-time response verification, anti-amplification limits, and address migration.
+// ============================================================================
+// Connection Migration & Path Probe (quic/migration.goose, RFC 9000 §8.2, §9)
+// ----------------------------------------------------------------------------
+//   Initiated -> start_probing (PATH_CHALLENGE) -> Validating
+//     -> on_path_response (CT verify) -> Validated -> complete()
+//     -> fail_probing / retry_probe (bounded anti-amplification path state)
+//   Preferred address: decode_preferred_address -> probe_preferred_address
+//
+// Usage:
+//   let addr = quic::new_endpoint_addr("203.0.113.10", 443);
+//   var mgr = quic::new_migration_manager(addr);
+// ============================================================================
 namespace wing_quic;
 
 import std;

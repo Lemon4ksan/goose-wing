@@ -5,6 +5,16 @@
 // - Protects state-mutating requests from network replay attacks during TLS 1.3 / QUIC 0-RTT handshakes
 // - Signals `Early-Data: 1` header per RFC 8470 Section 5.1
 // - Detects HTTP 425 (Too Early) and triggers automatic transparent safe retry over 1-RTT
+// ============================================================================
+// 0-RTT Early Data Replay Guard (client/replay_guard.goose, RFC 8470)
+// ----------------------------------------------------------------------------
+//   request method -> evaluate_early_data_request -> Allow | RejectMutating
+//     -> append_early_data_header ("Early-Data: 1")
+//   response 425 -> evaluate_early_data_response -> RetryOn1Rtt
+//
+// Usage:
+//   let dec = client::evaluate_early_data_request("GET");
+// ============================================================================
 namespace wing_client;
 
 import std;

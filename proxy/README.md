@@ -195,3 +195,85 @@ KB chunk buffers, and `h2_upstream_validate_alpn` verifies negotiated ALPN
 tokens against `transport`. It preserves `te: trailers` and
 `HEADER_FLAG_SENSITIVE` (`NeverIndexed`) across gRPC, Connect-RPC, full-duplex
 streaming, coalesced `WINDOW_UPDATE` WAN fan-out, and graceful `GOAWAY` drain.
+
+### Internal cross-file contracts
+
+Cross-file helpers shared inside `proxy/` (public `wing_proxy` helpers not
+listed above plus `wing_proxy_internal` routines invoked by sibling files):
+
+| Symbol | File | Namespace | Role |
+| :--- | :--- | :--- | :--- |
+| `h2_pool_bind_or_acquire` | `proxy/h2_upstream.goose` | `wing_proxy` | Binds or acquires a pooled HTTP/2 upstream connection |
+| `h2_pool_close_conn` | `proxy/h2_upstream.goose` | `wing_proxy` | Closes one pooled HTTP/2 upstream connection slot |
+| `h2_pool_drain` | `proxy/h2_upstream.goose` | `wing_proxy` | Drains and closes all pooled HTTP/2 upstream connections |
+| `h2_pool_has_active_streams` | `proxy/h2_upstream.goose` | `wing_proxy` | Reports whether a pooled HTTP/2 slot has active streams |
+| `h2_pool_release_stream` | `proxy/h2_upstream.goose` | `wing_proxy` | Releases a stream lease on a pooled HTTP/2 slot |
+| `h2_upstream_execute_exchange` | `proxy/h2_upstream.goose` | `wing_proxy` | Runs one HTTP/2 exchange into `UpstreamResponse` |
+| `apply_max_forwards_policy_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Decrements `Max-Forwards` and halts zero-hop requests |
+| `copy_filtered_headers_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Copies allowed request headers into spill-backed map |
+| `ensure_forwarded_body_framing_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Writes framing headers for forwarded body requests |
+| `ensure_forwarded_head_framing_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Writes framing headers for forwarded head-only requests |
+| `filter_single_upstream_response_header` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Filters and rewrites one upstream response header |
+| `has_consistent_framing_headers` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Validates framing header integrity before forwarding |
+| `has_consistent_framing_headers_slices` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Validates framing header slices before forwarding |
+| `inject_forwarded_metadata_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Appends `X-Forwarded-*` or RFC 7239 `Forwarded` fields |
+| `inject_via_header_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Checks `Via` loops and appends proxy pseudonym |
+| `is_cache_group_header` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Matches RFC 9875 cache-group field names |
+| `is_valid_accel_redirect_target` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Validates `X-Accel-Redirect` internal path target |
+| `is_valid_websocket_upgrade_headers_slices` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Validates RFC 6455 WebSocket upgrade header slices |
+| `matches_backend_url_prefix` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Checks whether a URL matches the backend prefix |
+| `record_passive_health_outcome` | `proxy/health_check.goose` | `wing_proxy` | Updates passive health without touching active probes |
+| `step_async_health_probes` | `proxy/health_check.goose` | `wing_proxy` | Advances due non-blocking active health probes |
+| `sync_cluster_targets_with_health_checker` | `proxy/health_check.goose` | `wing_proxy` | Aligns probe slots with cluster target entries |
+| `acquire_or_dial_upstream_conn` | `proxy/internal.goose` | `wing_proxy_internal` | Reuses a warm upstream socket or dials a new one |
+| `calc_ketama_target_points` | `proxy/internal.goose` | `wing_proxy_internal` | Computes virtual-node count for one Ketama target |
+| `calc_probe_rtt_us` | `proxy/internal.goose` | `wing_proxy_internal` | Computes elapsed probe RTT in microseconds |
+| `cleanup_async_probe_slot` | `proxy/internal.goose` | `wing_proxy_internal` | Closes and clears an async health-probe slot |
+| `clear_in_flight` | `proxy/internal.goose` | `wing_proxy_internal` | Clears the in-flight flag on a probe slot |
+| `current_monotonic_ms` | `proxy/internal.goose` | `wing_proxy_internal` | Returns monotonic clock timestamp in milliseconds |
+| `dec_active_conns` | `proxy/internal.goose` | `wing_proxy_internal` | Decrements target active connection count at floor 0 |
+| `drain_warm_upstream_pool` | `proxy/internal.goose` | `wing_proxy_internal` | Closes all idle sockets in a warm upstream pool |
+| `evaluate_circuit_breaker` | `proxy/internal.goose` | `wing_proxy_internal` | Updates target circuit state from failure thresholds |
+| `exchange_prepared_wire_impl` | `proxy/internal.goose` | `wing_proxy_internal` | Sends prepared wire bytes and parses response + 1xx |
+| `finalize_proxy_upstream_conn` | `proxy/internal.goose` | `wing_proxy_internal` | Returns reusable socket to pool or closes it |
+| `find_ketama_start_idx` | `proxy/internal.goose` | `wing_proxy_internal` | Binary-searches first Ketama point at or past hash |
+| `find_probe_slot` | `proxy/internal.goose` | `wing_proxy_internal` | Finds probe slot index for a cluster target index |
+| `format_upstream_authority` | `proxy/internal.goose` | `wing_proxy_internal` | Formats `host:port` authority with IPv6 bracketing |
+| `gcd_positive_i32` | `proxy/internal.goose` | `wing_proxy_internal` | Computes GCD of two positive 32-bit weights |
+| `handle_down_success` | `proxy/internal.goose` | `wing_proxy_internal` | Advances a `Down` target after a passing probe |
+| `handle_probing_success` | `proxy/internal.goose` | `wing_proxy_internal` | Advances a `Probing` target after a passing probe |
+| `inc_target_fails` | `proxy/internal.goose` | `wing_proxy_internal` | Increments target consecutive failure counter |
+| `inc_target_successes` | `proxy/internal.goose` | `wing_proxy_internal` | Increments target consecutive success counter |
+| `inc_timeouts_count` | `proxy/internal.goose` | `wing_proxy_internal` | Increments probe timeout counter with saturation |
+| `init_probe_slot` | `proxy/internal.goose` | `wing_proxy_internal` | Initializes a probe slot for a target index |
+| `insert_ketama_point` | `proxy/internal.goose` | `wing_proxy_internal` | Inserts a sorted deduplicated point into Ketama ring |
+| `is_backend_routable` | `proxy/internal.goose` | `wing_proxy_internal` | Checks whether a backend is healthy and not ejected |
+| `is_ip_literal_or_localhost` | `proxy/internal.goose` | `wing_proxy_internal` | Matches IP literals and `localhost` hostnames |
+| `is_target_concurrency_saturated` | `proxy/internal.goose` | `wing_proxy_internal` | Checks if target active count hits concurrency cap |
+| `is_target_selectable` | `proxy/internal.goose` | `wing_proxy_internal` | Checks if target is eligible for load balancing |
+| `is_valid_probe_path` | `proxy/internal.goose` | `wing_proxy_internal` | Validates health-probe request path bytes |
+| `is_valid_probe_reason_phrase` | `proxy/internal.goose` | `wing_proxy_internal` | Validates health-probe HTTP reason phrase bytes |
+| `is_valid_upstream_host` | `proxy/internal.goose` | `wing_proxy_internal` | Validates upstream host string length and bytes |
+| `open_async_probe_tls` | `proxy/internal.goose` | `wing_proxy_internal` | Opens TLS state for an async health probe |
+| `record_target_dispatch` | `proxy/internal.goose` | `wing_proxy_internal` | Increments target active and total request counters |
+| `run_active_probe_io` | `proxy/internal.goose` | `wing_proxy_internal` | Sends a blocking health probe and reads status wire |
+| `select_least_connections` | `proxy/internal.goose` | `wing_proxy_internal` | Selects healthy target with fewest active conns |
+| `select_p2c` | `proxy/internal.goose` | `wing_proxy_internal` | Selects lower-load target of two random candidates |
+| `select_round_robin` | `proxy/internal.goose` | `wing_proxy_internal` | Selects next healthy target in round-robin order |
+| `select_weighted_rr_dynamic` | `proxy/internal.goose` | `wing_proxy_internal` | Selects target using dynamic weighted round-robin |
+| `step_async_probe_state` | `proxy/internal.goose` | `wing_proxy_internal` | Drives one step of an async health-probe FSM |
+| `step_weighted_round_robin` | `proxy/internal.goose` | `wing_proxy_internal` | Steps GCD smooth weighted round-robin selection |
+| `sync_cluster_target_health` | `proxy/internal.goose` | `wing_proxy_internal` | Mirrors probe health state back to cluster target |
+| `update_cluster_circuit_state` | `proxy/internal.goose` | `wing_proxy_internal` | Recomputes aggregate cluster circuit-open flag |
+| `select_untried_upstream_with_key` | `proxy/load_balancer.goose` | `wing_proxy` | Selects healthy target absent from `tried_mask` |
+| `select_upstream_with_key` | `proxy/load_balancer.goose` | `wing_proxy` | Selects healthy target using policy and hash key |
+| `configure_nonblocking_if_tcp` | `proxy/stream_relay.goose` | `wing_proxy` | Sets non-blocking mode on plain TCP transports |
+| `parse_upstream_response_head_with_rewrite` | `proxy/stream_relay.goose` | `wing_proxy` | Parses upstream response head and rewrites URLs |
+| `relay_advance_upstream` | `proxy/stream_relay.goose` | `wing_proxy` | Advances client-to-upstream ring read cursor |
+| `relay_drain_c2u_to_transport` | `proxy/stream_relay.goose` | `wing_proxy` | Flushes buffered client bytes to upstream socket |
+| `relay_drain_to_upstream` | `proxy/stream_relay.goose` | `wing_proxy` | Returns readable slice from client-to-upstream ring |
+| `relay_feed_client` | `proxy/stream_relay.goose` | `wing_proxy` | Feeds client bytes into client-to-upstream ring |
+| `relay_feed_upstream` | `proxy/stream_relay.goose` | `wing_proxy` | Feeds upstream bytes into upstream-to-client ring |
+| `relay_init` | `proxy/stream_relay.goose` | `wing_proxy` | Initializes bidirectional stream relay state |
+| `relay_pull_client_into_ring` | `proxy/stream_relay.goose` | `wing_proxy` | Reads non-blocking client bytes into relay ring |
+| `relay_run_bidirectional` | `proxy/stream_relay.goose` | `wing_proxy` | Pumps relay both ways until EOF or idle timeout |

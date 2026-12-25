@@ -3,6 +3,18 @@
 
 // Internal QUIC packet protection key derivation, AEAD, header protection,
 // and coalesced packet decryption helpers (RFC 9001, RFC 9369).
+// ============================================================================
+// QUIC Packet Crypto Internals (quic/conn_crypto_internal.goose, RFC 9001)
+// ----------------------------------------------------------------------------
+//   Keys: quic_derive_initial_space_keys / quic_derive_and_install_keys
+//     -> quic_ratchet_space_keys / quic_aead_confidentiality_limit
+//   Seal/Open: quic_compute_hp_mask / quic_aead_seal_payload_inplace
+//     -> process_single_coalesced_packet{,_with_plain}
+//     -> is_stateless_reset_datagram / verify_closing_datagram_authentic
+//
+// Usage:
+//   let ok = quic_internal::quic_derive_initial_space_keys(conn, dcid, ver);
+// ============================================================================
 namespace wing_quic_internal;
 
 import std;

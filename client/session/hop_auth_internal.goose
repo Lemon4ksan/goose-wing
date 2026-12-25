@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal 401/Digest/Basic/DPoP/Early-Data/Signature auth, retry policy, HAR telemetry, and compression dict.
+// ============================================================================
+// Hop Auth, Retry & Dict Helpers (client/session/hop_auth_internal.goose)
+// ----------------------------------------------------------------------------
+//   Pre-hop: apply_client_early_data_and_dpop_headers / request_signature
+//     -> attach_dictionary_request_headers (RFC 9842)
+//   401/425: find_auth_header_from_response -> prepare_auth_retry_hop
+//     -> try_handle_early_data_or_dpop_challenge
+//   Post-hop: should_retry_request / evaluate_response_retry_after / HAR log
+//
+// Usage:
+//   let retry = client_internal::should_retry_request(cfg, status, attempt);
+// ============================================================================
 namespace wing_client_internal;
 
 import std;

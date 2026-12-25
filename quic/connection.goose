@@ -3,6 +3,18 @@
 
 // Deterministic QUIC Connection Engine, Packet Number Spaces,
 // Loss Recovery Coordinator, and Path Validation Reactor (RFC 9000, RFC 9002).
+// ============================================================================
+// QUIC Connection Engine (quic/connection.goose, RFC 9000, RFC 9001, RFC 9002)
+// ----------------------------------------------------------------------------
+//   new_{client,server}_connection -> install_{initial,tls_secret,zero_rtt}_keys
+//     -> process_datagram -> process_coalesced_packet{,_on_path} -> process_payload
+//     -> seal_packet{,_tracked} / on_ack / record_sent / initiate_key_update
+//     -> discard_expired_prev_keys / zeroize_connection_secrets / close
+//
+// Usage:
+//   var conn = quic::new_client_connection(server_dcid, client_scid);
+//   let ok = conn.install_initial_keys(server_dcid);
+// ============================================================================
 namespace wing_quic;
 
 import std;

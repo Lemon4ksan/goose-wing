@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal live network hop orchestration (DNS, H3 racing, pool, H2/H1 dispatch) and offline MockExchange.
+// ============================================================================
+// Hop Dispatch & Mock Router (client/session/hop_dispatch_internal.goose)
+// ----------------------------------------------------------------------------
+//   execute_mock_or_echo_hop (MockExchange routes, offline DNS/racing checks)
+//   execute_live_network_hop -> validate_live_hop_target
+//     -> build_live_hop_pool_key -> acquire_primary_pooled_connection
+//     -> race H3/TCP or dispatch pooled H2/H1 hop
+//
+// Usage:
+//   let h = client_internal::hash_socket_auth_binding(session, headers);
+// ============================================================================
 namespace wing_client_internal;
 
 import std;

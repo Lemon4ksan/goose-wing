@@ -61,6 +61,8 @@ namespace wire = wing_wire;
 //     +-> mux_queue_sending_bodies (<=65520 B)      -> demux to sidecar
 //     +-> next_h2_stream_id -> 0x80000001
 //
+// Usage:
+//   let ok = client_internal::ensure_h2_mux_slot(hpack_idx);
 // =========================================================================
 
 const MAX_H2_MUX_QUEUE_BYTES:      i64 = 33554432;

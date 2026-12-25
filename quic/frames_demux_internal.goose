@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal QUIC frame demuxer dispatch subroutines (RFC 9000 Section 19).
+// ============================================================================
+// Frame Demux Dispatchers (quic/frames_demux_internal.goose, RFC 9000 §19)
+// ----------------------------------------------------------------------------
+//   ftype -> demux_core_frame / demux_streams_limit_frame / demux_blocked_frame
+//     -> demux_session_frame / is_nat_discovery_frame_type -> decode_nat_*
+//     -> is_multipath_frame_type -> demux_multipath_frame
+//
+// Usage:
+//   let ok = quic_internal::is_multipath_frame_type(ftype);
+// ============================================================================
 namespace wing_quic_internal;
 
 import std;

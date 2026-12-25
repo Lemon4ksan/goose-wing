@@ -5,6 +5,18 @@
 // Implements 7-state BBR FSM (draft-ietf-ccwg-bbr-06), dual-envelope [inflight_lo, inflight_hi],
 // 2% loss threshold, DCTCP/L4S ECN, 5s ProbeRTT, RFC 9438 CUBIC with app-limited freeze,
 // and picoquic-style user-space leaky-bucket pacing.
+// ============================================================================
+// Congestion Control & Pacer (quic/bbr.goose, BBRv3, RFC 9438 CUBIC)
+// ----------------------------------------------------------------------------
+//   BbrState: Startup -> Drain -> ProbeBw{Down,Cruise,Refill,Up} <-> ProbeRtt
+//     -> record_bw_sample / step_bbr_on_ack / on_congestion_signal / advance_cycle
+//   CubicState: on_ack / on_loss (app-limited epoch freeze)
+//   Pacer: new_pacer -> can_send(now_us, packet_bytes)
+//
+// Usage:
+//   var pacer = quic::new_pacer(10000000);
+//   let wait_us, ok = pacer.can_send(now_us, 1200);
+// ============================================================================
 namespace wing_quic;
 
 import std;

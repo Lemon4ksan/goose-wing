@@ -4,6 +4,16 @@
 // Network Telemetry, Microsecond Waterfall Timings, and HAR 1.2 Log Engine.
 // Provides zero-allocation metrics collection across request lifecycle stages:
 // Blocked -> DNS -> Connect -> SSL -> Send -> Wait (TTFB) -> Receive
+// ============================================================================
+// Waterfall Timings & HAR 1.2 Telemetry (client/telemetry.goose)
+// ----------------------------------------------------------------------------
+//   RequestTimings -> compute_total_timing_us
+//   HarEntry -> try_serialize_har_entry_json / serialize_har_entry_json
+//
+// Usage:
+//   let total_us = client::compute_total_timing_us(timings);
+//   client::serialize_har_entry_json(entry, out);
+// ============================================================================
 namespace wing_client;
 
 import std;

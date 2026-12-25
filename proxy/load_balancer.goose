@@ -3,6 +3,19 @@
 
 // Layer 7 Load Balancer, Upstream Health Tracking, and Circuit Breaker Engine.
 // Implements Round-Robin, Power-of-Two-Random (P2C), Least-Connections, and Ketama balancing.
+// ============================================================================
+// Upstream Load Balancer & Circuit Breaker (proxy/load_balancer.goose)
+// ----------------------------------------------------------------------------
+//   UpstreamCluster (<= 16 targets)
+//     -> select_upstream{,_with_key} / select_untried_upstream_with_key
+//     -> record_upstream_{success,failure} / record_probe_result
+//   KetamaRing (<= 1024 vnodes): build_ketama_ring -> select_consistent_backend
+//   DynamicWeightBalancer: recompute_balancer_ratios -> select_weighted_upstream
+//
+// Usage:
+//   var cluster = proxy::new_upstream_cluster(proxy::LbPolicy.RoundRobin);
+//   let _ = cluster.add_upstream_target("10.0.0.1", 8080, 1);
+// ============================================================================
 namespace wing_proxy;
 
 import std;

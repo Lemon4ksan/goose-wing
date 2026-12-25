@@ -6,6 +6,18 @@
 // - Application Interceptors: Run once per logical call, observe uncompressed/unrouted intent,
 //   can rewrite/short-circuit.
 // - Network Interceptors: Run on each wire hop (redirects, retries, Alt-Svc racing), observe wire headers & transport.
+// ============================================================================
+// Two-Tier Interceptor Pipeline (client/interceptor.goose)
+// ----------------------------------------------------------------------------
+//   InterceptorPipeline (Application | Network)
+//     -> add_{logging,bearer_auth,scoped_bearer_auth,header,request_id}
+//     -> add_{traceparent,retry,metrics} -> find_retry_policy
+//     -> apply_{app,network}_interceptors_request
+//
+// Usage:
+//   let _ = pipeline.add_bearer_auth(token);
+//   let _ = pipeline.add_retry(2, true);
+// ============================================================================
 namespace wing_client;
 
 import std;

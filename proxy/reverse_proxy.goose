@@ -4,6 +4,18 @@
 // Layer 7 Reverse Proxy Engine, Hop-by-Hop Header Stripping,
 // Forwarded/Via Chaining, Upstream Request Dispatcher,
 // Connection Leak Defense, and Backpressure Shield.
+// ============================================================================
+// Reverse Proxy Gateway (proxy/reverse_proxy.goose, RFC 9110 §7.6, RFC 8297)
+// ----------------------------------------------------------------------------
+//   in_headers -> filter_and_forward_headers{,_spill} -> serialize_upstream_request
+//     -> prepare_proxy_request{,_at} -> acquire upstream -> exchange_prepared_wire
+//     -> process_and_filter_upstream_response_headers + capture_upstream_early_hints
+//     -> complete_upstream_exchange / abort_proxy_request / StreamRing (16 KiB)
+//
+// Usage:
+//   var rp = proxy::new_reverse_proxy(proxy::LbPolicy.RoundRobin);
+//   let _ = rp.cluster.add_upstream_target("10.0.0.1", 8080, 1);
+// ============================================================================
 namespace wing_proxy;
 
 import std;

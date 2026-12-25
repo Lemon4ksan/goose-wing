@@ -3,6 +3,17 @@
 
 // HTTP redirect state machine and header sanitization (RFC 9110 Section 15.4, WHATWG Fetch Section 4.5).
 // Handles method rewriting, referrer policy calculation, and sensitive header stripping.
+// ============================================================================
+// Redirect FSM & Header Sanitizer (client/redirect.goose, RFC 9110 §15.4)
+// ----------------------------------------------------------------------------
+//   parse_referrer_policy_with_fallback -> compute_redirect_info
+//     -> method rewrite + cross-origin flag + referrer calculation
+//     -> sanitize_headers_on_redirect / apply_custom_redirect_strip
+//     -> record_redirect_hop_cache_headers (taint uncacheable redirect chains)
+//
+// Usage:
+//   let info = client::compute_redirect_info(status, method, src_url, loc, pol);
+// ============================================================================
 namespace wing_client;
 
 import std;

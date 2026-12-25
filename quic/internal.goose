@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for ACK recovery, congestion control, DPLPMTUD, migration, flow control, and streams.
+// ============================================================================
+// QUIC Shared Internals (quic/internal.goose)
+// ----------------------------------------------------------------------------
+//   ACK/PTO: step_descending_ack_range / decode_ack_frame_ranges / loss & PTO
+//   CC/PMTU/Path: pacer_set_rate / cubic_compute_k / get_candidate_pmtu / 3x AA
+//   Flow/Stream: unspent credit / window renewal / stream limits / evicted IDs
+//   Secret wipe: zeroize_clear_buf
+//
+// Usage:
+//   let ok = quic_internal::is_within_limit(offset, len, limit);
+// ============================================================================
 namespace wing_quic_internal;
 
 import std;

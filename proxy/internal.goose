@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal load-balancer, health-check, and upstream wire exchange helpers for package proxy.
+// ============================================================================
+// Proxy Shared Internals (proxy/internal.goose)
+// ----------------------------------------------------------------------------
+//   LB helpers: select_{round_robin,weighted_rr_dynamic,least_connections,p2c}
+//     -> evaluate_circuit_breaker / Ketama insert & lookup / GCD WRR step
+//   Probe helpers: find/init/clear_in_flight / run_active_probe_io / async TLS
+//   Upstream IO: acquire_or_dial_upstream_conn -> exchange_prepared_wire_impl
+//     -> finalize_proxy_upstream_conn / drain_warm_upstream_pool
+//
+// Usage:
+//   let ok = proxy_internal::is_valid_upstream_host(host);
+// ============================================================================
 namespace wing_proxy_internal;
 
 import std;

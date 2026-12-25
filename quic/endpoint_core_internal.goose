@@ -3,6 +3,18 @@
 
 // Role-agnostic QUIC endpoint transport core shared by server_endpoint and endpoint:
 // slab buffers, sent-chunk retirement, stream RX/TX framing, flow control, and PTO/loss math.
+// ============================================================================
+// Endpoint Transport Core (quic/endpoint_core_internal.goose, RFC 9000/9002)
+// ----------------------------------------------------------------------------
+//   Slabs/Streams: ep_slab_pool_trim / ep_stream_{find_or_alloc,arena_trim}
+//     -> ep_{read,write,ingest}_stream_bytes / ep_apply_{reset,stop_sending}_frame
+//   TX/Recovery: ep_encode_app_* / ep_seal_and_track_packet / ep_run_loss_detection
+//     -> ep_retire_acked_chunks_in_space / ep_mark_lost_chunks_in_space / PTO
+//   Index maps: ep_{conn_id,cid}_map_{find,insert,remove,clear}
+//
+// Usage:
+//   let n = quic_internal::ep_calc_total_in_flight_bytes(conn);
+// ============================================================================
 namespace wing_quic_internal;
 
 import std;

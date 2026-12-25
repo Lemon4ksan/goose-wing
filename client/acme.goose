@@ -3,6 +3,16 @@
 
 // Live RFC 8555 ACME v2 HTTP-01 client over `client::Session` with JWS ES256 signing,
 // automatic Replay-Nonce tracking, badNonce retry, and defer-guaranteed challenge cleanup.
+// ============================================================================
+// ACME v2 HTTP-01 Client (client/acme.goose, RFC 8555)
+// ----------------------------------------------------------------------------
+//   directory -> fetch_nonce -> ensure_account -> create_order
+//     -> run_http01_authorizations (badNonce retry + defer cleanup)
+//     -> poll_acme_order_until -> finalize_acme_order -> download_acme_cert_pem
+//
+// Usage:
+//   let cert, ok = client::acme_obtain_cert_http01(session, cfg);
+// ============================================================================
 namespace wing_client;
 
 import std;

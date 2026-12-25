@@ -3,6 +3,18 @@
 
 // Incremental streaming, chunked transfer encoding (RFC 9112 Section 7.1),
 // and chunked upload/download progress pipeline.
+// ============================================================================
+// Client Streaming & Chunked Codec (client/stream.goose, RFC 9112 §7.1)
+// ----------------------------------------------------------------------------
+//   Upload: ChunkWriter -> write_chunk / add_trailer / finish_chunk_writer
+//   Download: ChunkedStreamDecoder -> feed_chunked_stream -> is_complete/has_error
+//     -> StreamReader -> read_chunk / read_all / trailer / stream_progress
+//   Flow & cancel: ClientStreamWindow / AbortSignal (trigger_abort, reset_abort)
+//
+// Usage:
+//   var reader = client::new_stream_reader(resp);
+//   let prog = reader.stream_progress();
+// ============================================================================
 namespace wing_client;
 
 import std;

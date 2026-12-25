@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal reverse-proxy header filtering, Via loop detection, Forwarded metadata, and rewriting helpers.
+// ============================================================================
+// Proxy Header Internals (proxy/headers_internal.goose, RFC 9110, RFC 7239)
+// ----------------------------------------------------------------------------
+//   Request headers -> framing/WS checks -> copy_filtered_headers_spill
+//     -> inject_via_header_spill (loop check) -> inject_forwarded_metadata_spill
+//     -> ensure_forwarded_{head,body}_framing_spill -> apply_max_forwards_policy_spill
+//   Response headers -> filter_single_upstream_response_header / accel checks
+//
+// Usage:
+//   let ok = proxy_internal::has_consistent_framing_headers(in_headers);
+// ============================================================================
 namespace wing_proxy_internal;
 
 import std;

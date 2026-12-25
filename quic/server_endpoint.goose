@@ -4,6 +4,18 @@
 // Sans-IO multi-client QUIC server endpoint with DCID demultiplexing, RFC 9001 TLS CRYPTO
 // handshake, deferred SNI credentials, flow-controlled bidirectional/unidirectional streams,
 // 3x anti-amplification, and RFC 9002 PTO/loss recovery (RFC 9000, RFC 9001, RFC 9002).
+// ============================================================================
+// QUIC Server Endpoint (quic/server_endpoint.goose, RFC 9000/9001/9002)
+// ----------------------------------------------------------------------------
+//   Initial DCID demux -> Retry token issue/open -> accept_new_initial_conn
+//     -> pump_conn_tls_crypto -> discard Initial/HS keys -> established streams
+//     -> 3x anti-amplification / PTO recovery / path validation / closing retry
+//     -> quic_server_drop_stats / quic_server_trim_arenas
+//
+// Usage:
+//   let stats = quic::quic_server_drop_stats(ep);
+//   let _ = quic::quic_server_trim_arenas();
+// ============================================================================
 namespace wing_quic;
 
 import std;

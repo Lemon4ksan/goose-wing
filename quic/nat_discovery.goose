@@ -3,6 +3,17 @@
 
 // QUIC Address Discovery (draft-ietf-quic-address-discovery-00) and
 // n0 NAT traversal (ADD_ADDRESS, REACH_OUT, REMOVE_ADDRESS) wire codecs.
+// ============================================================================
+// Address Discovery & NAT Codecs (quic/nat_discovery.goose)
+// ----------------------------------------------------------------------------
+//   encode_observed_address_frame (0x9f81a6 / 0x9f81a7, IPv4/IPv6 + port)
+//   encode_add_address_frame (0x3d7f90 / 0x3d7f91)
+//   encode_reach_out_frame (0x3d7f92 / 0x3d7f93)
+//   encode_remove_address_frame (0x3d7f94, sequence id)
+//
+// Usage:
+//   let ok = quic::encode_remove_address_frame(seq, out);
+// ============================================================================
 namespace wing_quic;
 
 import std;
