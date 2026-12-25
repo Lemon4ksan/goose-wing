@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Copyright (c) 2026 Lemon4ksan
+
+-- Root module importing generated goose-wing models and their Lean 4 proofs.
+import WingProofs.Gen.ChunkedFsm
+import WingProofs.Gen.Gcra
+import WingProofs.Gen.H1Wire
+import WingProofs.Gen.H2Framing
+import WingProofs.Gen.H3Quic
+import WingProofs.Gen.HttpLexical
+import WingProofs.Gen.MathArith
+import WingProofs.Gen.MathCt
+import WingProofs.Gen.QpackCodec
+import WingProofs.Gen.QuicFlow
+import WingProofs.Gen.QuicPacket
+import WingProofs.Gen.RateLimitLegacy
+import WingProofs.Gen.RfcH2
+import WingProofs.Gen.RfcHttp
+import WingProofs.Gen.RfcTls
+import WingProofs.Gen.RfcWs
+import WingProofs.Gen.TlsAsn1
+import WingProofs.Gen.TokenBucket
+import WingProofs.Gen.UrlIp
+import WingProofs.Gen.WingBase64
+import WingProofs.Gen.WingBits
+import WingProofs.Gen.WingChecksum
+import WingProofs.Gen.WingParse
+import WingProofs.Gen.WingUtf8
+import WingProofs.Gen.WireBudget
+import WingProofs.Gen.WireH1
+import WingProofs.ChunkedFsmProps
+import WingProofs.GcraProps
+import WingProofs.H1WireProps
+import WingProofs.H2FramingProps
+import WingProofs.H3QuicProps
+import WingProofs.HttpLexicalProps
+import WingProofs.MathArithProps
+import WingProofs.MathCtProps
+import WingProofs.QpackCodecProps
+import WingProofs.QuicFlowProps
+import WingProofs.QuicPacketProps
+import WingProofs.RateLimitLegacyProps
+import WingProofs.RfcH2Props
+import WingProofs.RfcHttpProps
+import WingProofs.RfcTlsProps
+import WingProofs.RfcWsProps
+import WingProofs.TlsAsn1Props
+import WingProofs.TokenBucketProps
+import WingProofs.UrlIpProps
+import WingProofs.WingBase64Props
+import WingProofs.WingBitsProps
+import WingProofs.WingChecksumProps
+import WingProofs.WingParseProps
+import WingProofs.WingUtf8Props
+import WingProofs.WireBudgetProps
+import WingProofs.WireH1Props

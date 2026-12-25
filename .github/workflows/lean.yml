@@ -1,0 +1,58 @@
+name: Lean 4 Proofs
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lean-proofs:
+    name: Build Lean 4 proofs and verify hiss provenance
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Verify committed Gen modules match hiss v0.5.0
+        run: |
+          python tools/verify_lean.py --check
+
+      - name: Ensure no proof shortcuts or Mathlib imports
+        run: |
+          python3 - <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          forbidden = re.compile(r"\b(sorry|axiom|native_decide|admit|unsafe|implemented_by|extern)\b")
+          bad = []
+          for p in sorted((Path("lean") / "WingProofs").rglob("*.lean")):
+              text = p.read_text(encoding="utf-8")
+              if re.search(r"(?m)^import\s+Mathlib\b", text):
+                  bad.append(f"{p}: forbidden Mathlib import")
+              for i, line in enumerate(text.splitlines(), 1):
+                  code = line.split("--", 1)[0]
+                  m = forbidden.search(code)
+                  if m:
+                      bad.append(f"{p}:{i}: forbidden token `{m.group(1)}`")
+          if bad:
+              print("\n".join(bad))
+              sys.exit(1)
+          print("OK: zero proof shortcuts or Mathlib imports.")
+          PY
+
+      - name: Build WingProofs
+        uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: lean
+          build: WingProofs

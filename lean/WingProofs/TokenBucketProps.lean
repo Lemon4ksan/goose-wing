@@ -1,0 +1,398 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Copyright (c) 2026 Lemon4ksan
+
+-- Formal proofs over `WingProofs.Gen.TokenBucket` (translated from goose-wing/core/time/token_bucket.goose).
+import Std.Tactic.BVDecide
+import WingProofs.Gen.TokenBucket
+
+namespace WingProofs.TokenBucketProps
+
+open Hiss
+open WingProofs.Gen.TokenBucket
+
+private theorem shr_u64_63 (x : UInt64) : Hiss.shr x 63 = x >>> 63 := by
+  rw [shr_u64_nat_eq]; rfl
+
+private theorem ct_lt_u64_spec (a b : UInt64) :
+    ct_lt_u64 a b = if a < b then 1 else 0 := by
+  simp only [ct_lt_u64, shr_u64_63, Id.run, pure, Pure.pure]
+  bv_decide
+
+private theorem ct_is_zero_u64_spec (x : UInt64) :
+    ct_is_zero_u64 x = if x == 0 then 1 else 0 := by
+  simp only [ct_is_zero_u64, shr_u64_63, Id.run, pure, Pure.pure]
+  bv_decide
+
+private theorem mul_wide_u64_eq_hiss (a b : UInt64) :
+    Gen.TokenBucket.mul_wide_u64 a b = Hiss.mul_wide_u64 a b := by
+  unfold Gen.TokenBucket.mul_wide_u64 Hiss.mul_wide_u64 Hiss.mulhi_u64
+  simp only [Id.run, pure, Pure.pure]
+  apply Prod.ext
+  · apply UInt64.toNat_inj.mp
+    simp [UInt64.toNat_mul, UInt64.toNat_ofNat']
+  · rfl
+
+private theorem add_sat_u64_toNat (a b : UInt64) :
+    (add_sat_u64 a b).toNat = Nat.min (a.toNat + b.toNat) (2 ^ 64 - 1) := by
+  have h : add_sat_u64 a b = if (a + b) < a then 0xFFFFFFFFFFFFFFFF else a + b := by
+    simp only [add_sat_u64, sat_mask_u64, ct_lt_u64_spec, Id.run, pure, Pure.pure]
+    bv_decide
+  rw [h]
+  have ha : a.toNat < 2 ^ 64 := a.toBitVec.isLt
+  have hb : b.toNat < 2 ^ 64 := b.toBitVec.isLt
+  by_cases hov : 2 ^ 64 ≤ a.toNat + b.toNat
+  · have hlt : (a + b) < a := UInt64.lt_iff_toNat_lt.mpr (by rw [UInt64.toNat_add]; omega)
+    rw [if_pos hlt, show (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 by decide]
+    simp only [Nat.min_def]; split <;> omega
+  · have hge : ¬ ((a + b) < a) := fun hl => by
+      have := UInt64.lt_iff_toNat_lt.mp hl; rw [UInt64.toNat_add] at this; omega
+    rw [if_neg hge, UInt64.toNat_add]
+    simp only [Nat.min_def]; split <;> omega
+
+private theorem sub_sat_u64_toNat (a b : UInt64) :
+    (sub_sat_u64 a b).toNat = a.toNat - b.toNat := by
+  have h : sub_sat_u64 a b = if a < b then 0 else a - b := by
+    simp only [sub_sat_u64, sat_mask_u64, ct_lt_u64_spec, Id.run, pure, Pure.pure]
+    bv_decide
+  rw [h]
+  have ha : a.toNat < 2 ^ 64 := a.toBitVec.isLt
+  have hb : b.toNat < 2 ^ 64 := b.toBitVec.isLt
+  by_cases hlt : a.toNat < b.toNat
+  · rw [if_pos (UInt64.lt_iff_toNat_lt.mpr hlt), UInt64.toNat_zero]; omega
+  · have hge : ¬ (a < b) := fun hl => hlt (UInt64.lt_iff_toNat_lt.mp hl)
+    rw [if_neg hge]
+    change (a.toBitVec - b.toBitVec).toNat = a.toNat - b.toNat
+    have ha' : a.toBitVec.toNat = a.toNat := rfl
+    have hb' : b.toBitVec.toNat = b.toNat := rfl
+    rw [BitVec.toNat_sub, ha', hb']; omega
+
+private theorem mul_sat_u64_toNat (a b : UInt64) :
+    (mul_sat_u64 a b).toNat = Nat.min (a.toNat * b.toNat) (2 ^ 64 - 1) := by
+  have hbv : ∀ (lo hi : UInt64),
+      (lo ||| (0 - ((1 ^^^ (if hi == 0 then 1 else 0)) &&& 1))) =
+      if hi == 0 then lo else 0xFFFFFFFFFFFFFFFF := by
+    intro lo hi; bv_decide
+  have hspec := Hiss.mul_wide_u64_spec a b
+  rw [← mul_wide_u64_eq_hiss] at hspec
+  simp only [mul_sat_u64, sat_mask_u64, ct_is_zero_u64_spec, Id.run, pure, Pure.pure]
+  rw [hbv]
+  split
+  · rename_i hzero
+    have hhz : (Gen.TokenBucket.mul_wide_u64 a b).2.toNat = 0 := by
+      have := congrArg UInt64.toNat (beq_iff_eq.mp hzero); simpa using this
+    rw [hhz, Nat.zero_mul, Nat.add_zero] at hspec
+    have hlo_lt : (Gen.TokenBucket.mul_wide_u64 a b).1.toNat < 2 ^ 64 :=
+      (Gen.TokenBucket.mul_wide_u64 a b).1.toBitVec.isLt
+    simp only [Nat.min_def]; split <;> omega
+  · rename_i hnz
+    have hge : 1 ≤ (Gen.TokenBucket.mul_wide_u64 a b).2.toNat := by
+      have hne0 : (Gen.TokenBucket.mul_wide_u64 a b).2.toNat ≠ 0 := fun hz =>
+        hnz (beq_iff_eq.mpr (by rw [← UInt64.toNat_inj]; simpa using hz))
+      omega
+    rw [show (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 by decide]
+    have hmul_ge : 2 ^ 64 ≤ a.toNat * b.toNat := by
+      have h1 : 1 * 2 ^ 64 ≤ (Gen.TokenBucket.mul_wide_u64 a b).2.toNat * 2 ^ 64 :=
+        Nat.mul_le_mul_right (2 ^ 64) hge
+      omega
+    simp only [Nat.min_def]; split <;> omega
+
+private theorem int_tdiv_nat_eq (a b : Nat) :
+    Int.tdiv (a : Int) (b : Int) = ((a / b : Nat) : Int) := by
+  rw [Int.tdiv_eq_ediv_of_nonneg (Int.natCast_nonneg a)]
+  exact (Int.natCast_ediv a b).symm
+
+private theorem div_rem_u64_pos (n d : UInt64) (hd : 0 < d.toNat) :
+    ∃ q r, div_rem_u64 n d = .ok (q, r) ∧
+      q.toNat = n.toNat / d.toNat ∧ r.toNat = n.toNat % d.toNat := by
+  have hpos : (0 : UInt64) < d := UInt64.lt_iff_toNat_lt.mpr hd
+  have hdne : (d.toNat : Int) ≠ 0 := by omega
+  have hdiv : Hiss.div n d = .ok (UInt64.ofNat (n.toNat / d.toNat)) := by
+    unfold Hiss.div
+    simp only [GooseInt.toInt, GooseInt.signed, GooseInt.ofIntWrap, hdne, beq_iff_eq,
+      Bool.false_and, ↓reduceIte]
+    apply congrArg Except.ok
+    have heq : (BitVec.ofInt 64 (Int.tdiv (n.toNat : Int) (d.toNat : Int))).toNat =
+        (UInt64.ofNat (n.toNat / d.toNat)).toNat := by
+      rw [int_tdiv_nat_eq, BitVec.ofInt_natCast]
+      simp [BitVec.toNat_ofNat]
+    rw [← UInt64.toNat_inj]
+    exact heq
+  have hmod : Hiss.emod n d = .ok (UInt64.ofNat (n.toNat % d.toNat)) := by
+    unfold Hiss.emod
+    simp only [GooseInt.toInt, GooseInt.ofIntWrap, hdne, beq_iff_eq, ↓reduceIte]
+    apply congrArg Except.ok
+    have heq : (BitVec.ofInt 64 (Int.emod (n.toNat : Int) (d.toNat : Int))).toNat =
+        (UInt64.ofNat (n.toNat % d.toNat)).toNat := by
+      rw [show (n.toNat : Int).emod (d.toNat : Int) = ((n.toNat % d.toNat : Nat) : Int) from
+        (Int.natCast_emod n.toNat d.toNat).symm, BitVec.ofInt_natCast]
+      simp [BitVec.toNat_ofNat]
+    rw [← UInt64.toNat_inj]
+    exact heq
+  refine ⟨UInt64.ofNat (n.toNat / d.toNat), UInt64.ofNat (n.toNat % d.toNat), ?_, ?_, ?_⟩
+  · simp [div_rem_u64, hpos, hdiv, hmod, bind, Except.bind, pure, Except.pure]
+  · have := Nat.lt_of_le_of_lt (Nat.div_le_self n.toNat d.toNat) n.toBitVec.isLt
+    simp [UInt64.toNat_ofNat', Nat.mod_eq_of_lt this]
+  · have := Nat.lt_trans (Nat.mod_lt n.toNat hd) d.toBitVec.isLt
+    simp [UInt64.toNat_ofNat', Nat.mod_eq_of_lt this]
+
+-- Concrete ground-truth checks.
+#guard token_bucket_refill { tokens := 0, burst := 10, rate_per_sec := 5, last_refill_ms := 0 } 1000
+  == .ok { tokens := 5, burst := 10, rate_per_sec := 5, last_refill_ms := 1000 }
+#guard token_bucket_refill { tokens := 8, burst := 10, rate_per_sec := 5, last_refill_ms := 0 } 1000
+  == .ok { tokens := 10, burst := 10, rate_per_sec := 5, last_refill_ms := 1000 }
+#guard token_bucket_consume { tokens := 2, burst := 10, rate_per_sec := 1, last_refill_ms := 0 } 500 3
+  == .ok (false, { tokens := 2, burst := 10, rate_per_sec := 1, last_refill_ms := 0 })
+#guard token_bucket_consume { tokens := 2, burst := 10, rate_per_sec := 1, last_refill_ms := 0 } 1000 3
+  == .ok (true, { tokens := 0, burst := 10, rate_per_sec := 1, last_refill_ms := 1000 })
+#guard token_bucket_refill { tokens := 0, burst := 10, rate_per_sec := 0, last_refill_ms := 0 } 5000
+  == .ok { tokens := 0, burst := 10, rate_per_sec := 0, last_refill_ms := 0 }
+
+-- Core 128-bit exactness identity: 2^64 = 18446744073709551 * 1000 + 616.
+theorem div_128_by_1000_exact (lo hi : Nat) (hlo : lo < 2 ^ 64) (hhi : hi < 1000) :
+    let q_lo := lo / 1000
+    let r_lo := lo % 1000
+    let carry_q := (hi * 616 + r_lo) / 1000
+    let rem := (hi * 616 + r_lo) % 1000
+    let q := hi * 18446744073709551 + q_lo + carry_q
+    q = (lo + hi * 2 ^ 64) / 1000 ∧
+    rem = (lo + hi * 2 ^ 64) % 1000 ∧
+    q < 2 ^ 64 := by
+  have h264 : (2 ^ 64 : Nat) = 18446744073709551 * 1000 + 616 := by decide
+  have hlo_dm : lo = 1000 * (lo / 1000) + lo % 1000 := (Nat.div_add_mod lo 1000).symm
+  have hr_dm : hi * 616 + lo % 1000 = 1000 * ((hi * 616 + lo % 1000) / 1000) + (hi * 616 + lo % 1000) % 1000 :=
+    (Nat.div_add_mod (hi * 616 + lo % 1000) 1000).symm
+  have hrem_lt : (hi * 616 + lo % 1000) % 1000 < 1000 := Nat.mod_lt _ (by decide)
+  have hident : lo + hi * 2 ^ 64 =
+      1000 * (hi * 18446744073709551 + lo / 1000 + (hi * 616 + lo % 1000) / 1000) +
+      (hi * 616 + lo % 1000) % 1000 := by
+    rw [h264]
+    omega
+  refine ⟨?_, ?_, ?_⟩
+  · have hq := congrArg (· / 1000) hident
+    rw [Nat.mul_add_div (by decide : 0 < 1000), Nat.div_eq_of_lt hrem_lt, Nat.add_zero] at hq
+    exact hq.symm
+  · have hr := congrArg (· % 1000) hident
+    rw [Nat.mul_add_mod, Nat.mod_eq_of_lt hrem_lt] at hr
+    exact hr.symm
+  · omega
+
+-- Refill is a no-op when clock has not advanced or rate_per_sec == 0.
+theorem token_bucket_refill_noop (tb : TokenBucket) (now_ms : UInt64)
+    (h : ¬ (now_ms > tb.last_refill_ms && tb.rate_per_sec > 0) = true) :
+    token_bucket_refill tb now_ms = .ok tb := by
+  simp [token_bucket_refill, h, pure, Except.pure]
+
+private def refill_post (tb : TokenBucket) (now_ms : UInt64) (r : Res TokenBucket) : Prop :=
+  ∃ tb' : TokenBucket, r = .ok tb' ∧
+    tb'.burst = tb.burst ∧
+    tb'.rate_per_sec = tb.rate_per_sec ∧
+    tb'.tokens ≤ tb'.burst ∧
+    (tb.last_refill_ms < now_ms →
+      tb.last_refill_ms ≤ tb'.last_refill_ms ∧ tb'.last_refill_ms ≤ now_ms)
+
+private theorem add_sat_u64_ge_left (a b : UInt64) : a ≤ add_sat_u64 a b := by
+  rw [UInt64.le_iff_toNat_le, add_sat_u64_toNat]
+  have ha : a.toNat < 2 ^ 64 := a.toBitVec.isLt
+  exact Nat.le_min.mpr ⟨Nat.le_add_right _ _, by omega⟩
+
+private theorem hiss_min_bounds (a b c : UInt64) (ha : c ≤ a) (hb : c ≤ b) :
+    c ≤ Hiss.min a b ∧ Hiss.min a b ≤ a := by
+  unfold Hiss.min
+  by_cases h : b < a
+  · rw [if_pos h]; exact ⟨hb, UInt64.le_of_lt h⟩
+  · rw [if_neg h]; exact ⟨ha, UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)⟩
+
+private theorem u64_le_of_not_ge (a b : UInt64) (h : ¬ (a >= b)) : a ≤ b := by
+  have hnotle : ¬ (b.toNat ≤ a.toNat) := fun hle => h (UInt64.le_iff_toNat_le.mpr hle)
+  exact UInt64.le_iff_toNat_le.mpr (by omega)
+
+private theorem refill_tail_ok (tb : TokenBucket) (now_ms elapsed_ms added rem_1000 : UInt64)
+    (htb : tb.tokens ≤ tb.burst) (hlt_ms : tb.last_refill_ms < now_ms)
+    (hrate : 0 < tb.rate_per_sec.toNat) :
+    refill_post tb now_ms (do
+      let mut tb := tb
+      if added > 0 then
+        let next_tokens := add_sat_u64 tb.tokens added
+        if next_tokens >= tb.burst then
+          tb := { tb with tokens := tb.burst }
+          tb := { tb with last_refill_ms := now_ms }
+        else
+          tb := { tb with tokens := next_tokens }
+          let (leftover_ms, _) := (← div_rem_u64 rem_1000 tb.rate_per_sec)
+          let step_ms := sub_sat_u64 elapsed_ms leftover_ms
+          tb := { tb with last_refill_ms := Hiss.min now_ms (add_sat_u64 tb.last_refill_ms step_ms) }
+      return tb) := by
+  by_cases hadd : added > 0
+  · rw [if_pos hadd]
+    by_cases hcap : add_sat_u64 tb.tokens added >= tb.burst
+    · rw [if_pos hcap]
+      exact ⟨_, rfl, rfl, rfl, UInt64.le_iff_toNat_le.mpr (Nat.le_refl _),
+        fun _ => ⟨UInt64.le_of_lt hlt_ms, UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)⟩⟩
+    · rw [if_neg hcap]
+      obtain ⟨lm, lr, hdiv, _, _⟩ := div_rem_u64_pos rem_1000 tb.rate_per_sec hrate
+      simp only [hdiv, bind, Except.bind, pure, Except.pure]
+      exact ⟨_, rfl, rfl, rfl, u64_le_of_not_ge _ _ hcap,
+        fun _ => hiss_min_bounds _ _ _ (UInt64.le_of_lt hlt_ms) (add_sat_u64_ge_left _ _)⟩
+  · rw [if_neg hadd]
+    exact ⟨tb, rfl, rfl, rfl, htb,
+      fun _ => ⟨UInt64.le_iff_toNat_le.mpr (Nat.le_refl _), UInt64.le_of_lt hlt_ms⟩⟩
+
+private theorem div_rem_u64_bind_ok {β : Type} (n d : UInt64) (hd : 0 < d.toNat)
+    (f : UInt64 × UInt64 → Res β) (P : Res β → Prop)
+    (hf : ∀ q r, div_rem_u64 n d = .ok (q, r) → P (f (q, r))) :
+    P (div_rem_u64 n d >>= f) := by
+  obtain ⟨q, r, h, _, _⟩ := div_rem_u64_pos n d hd
+  rw [h]
+  exact hf q r h
+
+private theorem refill_after_hi (tb : TokenBucket) (now_ms elapsed_ms prod_lo prod_hi : UInt64)
+    (htb : tb.tokens ≤ tb.burst) (hlt_ms : tb.last_refill_ms < now_ms)
+    (hrate : 0 < tb.rate_per_sec.toNat) :
+    refill_post tb now_ms (do
+      let mut tb := tb
+      if prod_hi >= 1000 then
+        tb := { tb with tokens := tb.burst }
+        tb := { tb with last_refill_ms := now_ms }
+        return tb
+      let (q_lo, r_lo) := (← div_rem_u64 prod_lo 1000)
+      let (carry_q, rem_1000) := (← div_rem_u64 (add_sat_u64 (mul_sat_u64 prod_hi 616) r_lo) 1000)
+      let added := add_sat_u64 (add_sat_u64 (mul_sat_u64 prod_hi 18446744073709551) q_lo) carry_q
+      if added > 0 then
+        let next_tokens := add_sat_u64 tb.tokens added
+        if next_tokens >= tb.burst then
+          tb := { tb with tokens := tb.burst }
+          tb := { tb with last_refill_ms := now_ms }
+        else
+          tb := { tb with tokens := next_tokens }
+          let (leftover_ms, _) := (← div_rem_u64 rem_1000 tb.rate_per_sec)
+          let step_ms := sub_sat_u64 elapsed_ms leftover_ms
+          tb := { tb with last_refill_ms := Hiss.min now_ms (add_sat_u64 tb.last_refill_ms step_ms) }
+      return tb) := by
+  by_cases hhi : prod_hi >= 1000
+  · rw [if_pos hhi]
+    exact ⟨_, rfl, rfl, rfl, UInt64.le_iff_toNat_le.mpr (Nat.le_refl _),
+      fun _ => ⟨UInt64.le_of_lt hlt_ms, UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)⟩⟩
+  · rw [if_neg hhi]
+    have h1000 : 0 < (1000 : UInt64).toNat := by
+      rw [show (1000 : UInt64).toNat = 1000 by decide]; exact Nat.zero_lt_succ 999
+    apply div_rem_u64_bind_ok _ 1000 h1000 _ (refill_post tb now_ms)
+    intro q_lo r_lo _
+    apply div_rem_u64_bind_ok _ 1000 h1000 _ (refill_post tb now_ms)
+    intro carry_q rem_1000 _
+    exact refill_tail_ok tb now_ms elapsed_ms
+      (add_sat_u64 (add_sat_u64 (mul_sat_u64 prod_hi 18446744073709551) q_lo) carry_q)
+      rem_1000 htb hlt_ms hrate
+
+-- Refill never aborts, preserves burst & rate, keeps tokens <= burst,
+-- and advances last_refill_ms within [tb.last_refill_ms, now_ms] when now_ms > tb.last_refill_ms.
+theorem token_bucket_refill_invariant (tb : TokenBucket) (now_ms : UInt64)
+    (htb : tb.tokens ≤ tb.burst) :
+    ∃ tb', token_bucket_refill tb now_ms = .ok tb' ∧
+      tb'.burst = tb.burst ∧
+      tb'.rate_per_sec = tb.rate_per_sec ∧
+      tb'.tokens ≤ tb'.burst ∧
+      (tb.last_refill_ms < now_ms → tb.last_refill_ms ≤ tb'.last_refill_ms ∧ tb'.last_refill_ms ≤ now_ms) := by
+  change refill_post tb now_ms (token_bucket_refill tb now_ms)
+  unfold token_bucket_refill
+  by_cases hcond : (!((now_ms > tb.last_refill_ms) && (tb.rate_per_sec > 0))) = true
+  · rw [if_pos hcond]
+    exact ⟨tb, rfl, rfl, rfl, htb,
+      fun hlt => ⟨UInt64.le_iff_toNat_le.mpr (Nat.le_refl _), UInt64.le_of_lt hlt⟩⟩
+  · rw [if_neg hcond]
+    have htrue : ((now_ms > tb.last_refill_ms) && (tb.rate_per_sec > 0)) = true := by
+      cases hc : ((now_ms > tb.last_refill_ms) && (tb.rate_per_sec > 0))
+      · exact absurd (by simp [hc]) hcond
+      · rfl
+    have hparts := (Bool.and_eq_true _ _).mp htrue
+    have hlt_ms : tb.last_refill_ms < now_ms := by simpa using hparts.1
+    have hrate : 0 < tb.rate_per_sec.toNat := by
+      have hgt : (0 : UInt64) < tb.rate_per_sec := by simpa using hparts.2
+      exact UInt64.lt_iff_toNat_lt.mp hgt
+    dsimp only [bind, Except.bind, pure, Except.pure]
+    exact refill_after_hi tb now_ms _ _ _ htb hlt_ms hrate
+
+-- Exactness of token_bucket_refill's computed `added` and `rem_1000` whenever prod_hi < 1000.
+theorem token_bucket_refill_added_exact (elapsed_ms rate_per_sec : UInt64)
+    (hhi : (Gen.TokenBucket.mul_wide_u64 elapsed_ms rate_per_sec).2.toNat < 1000) :
+    let prod := Gen.TokenBucket.mul_wide_u64 elapsed_ms rate_per_sec
+    let prod_lo := prod.1
+    let prod_hi := prod.2
+    let q_lo := prod_lo.toNat / 1000
+    let r_lo := prod_lo.toNat % 1000
+    let cnum := add_sat_u64 (mul_sat_u64 prod_hi 616) (UInt64.ofNat r_lo)
+    let carry_q := cnum.toNat / 1000
+    let rem_1000 := cnum.toNat % 1000
+    let added := add_sat_u64 (add_sat_u64 (mul_sat_u64 prod_hi 18446744073709551) (UInt64.ofNat q_lo))
+      (UInt64.ofNat carry_q)
+    added.toNat = (elapsed_ms.toNat * rate_per_sec.toNat) / 1000 ∧
+    rem_1000 = (elapsed_ms.toNat * rate_per_sec.toNat) % 1000 := by
+  intro prod prod_lo prod_hi q_lo r_lo cnum carry_q rem_1000 added
+  have hspec := Hiss.mul_wide_u64_spec elapsed_ms rate_per_sec
+  rw [← mul_wide_u64_eq_hiss] at hspec
+  have hlo_lt : prod_lo.toNat < 2 ^ 64 := prod_lo.toBitVec.isLt
+  have h128 := div_128_by_1000_exact prod_lo.toNat prod_hi.toNat hlo_lt hhi
+  have hr_lt : r_lo < 1000 := Nat.mod_lt _ (by decide)
+  have hq_lt : q_lo < 2 ^ 64 := Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hlo_lt
+  have hm1 : (mul_sat_u64 prod_hi 616).toNat = prod_hi.toNat * 616 := by
+    rw [mul_sat_u64_toNat, show (616 : UInt64).toNat = 616 by decide]
+    exact Nat.min_eq_left (by omega)
+  have hcnum_eq : cnum.toNat = prod_hi.toNat * 616 + r_lo := by
+    rw [show cnum = add_sat_u64 (mul_sat_u64 prod_hi 616) (UInt64.ofNat r_lo) from rfl,
+      add_sat_u64_toNat, hm1, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega : r_lo < 2 ^ 64)]
+    exact Nat.min_eq_left (by omega)
+  have hcarry_eq : carry_q = (prod_hi.toNat * 616 + r_lo) / 1000 := by
+    simp [carry_q, hcnum_eq]
+  have hc_lt : carry_q < 2 ^ 64 := by rw [hcarry_eq]; omega
+  have hsum_lt : prod_hi.toNat * 18446744073709551 + q_lo + carry_q < 2 ^ 64 := by
+    rw [hcarry_eq]; exact h128.2.2
+  have hm2 : (mul_sat_u64 prod_hi 18446744073709551).toNat = prod_hi.toNat * 18446744073709551 := by
+    rw [mul_sat_u64_toNat, show (18446744073709551 : UInt64).toNat = 18446744073709551 by decide]
+    exact Nat.min_eq_left (by omega)
+  have hadd1 : (add_sat_u64 (mul_sat_u64 prod_hi 18446744073709551) (UInt64.ofNat q_lo)).toNat =
+      prod_hi.toNat * 18446744073709551 + q_lo := by
+    rw [add_sat_u64_toNat, hm2, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hq_lt]
+    exact Nat.min_eq_left (by omega)
+  have hadded_eq : added.toNat = prod_hi.toNat * 18446744073709551 + q_lo + carry_q := by
+    rw [show added = add_sat_u64 (add_sat_u64 (mul_sat_u64 prod_hi 18446744073709551) (UInt64.ofNat q_lo)) (UInt64.ofNat carry_q) from rfl,
+      add_sat_u64_toNat, hadd1, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hc_lt]
+    exact Nat.min_eq_left (by omega)
+  rw [hadded_eq, show rem_1000 = (prod_hi.toNat * 616 + r_lo) % 1000 by simp [rem_1000, hcnum_eq],
+    hcarry_eq, ← hspec]
+  exact ⟨h128.1, h128.2.1⟩
+
+-- No double-credit on fractional remainder: leftover_ms * rate_per_sec <= rem_1000.
+theorem token_bucket_no_double_credit (rem_1000 rate_per_sec : Nat) :
+    (rem_1000 / rate_per_sec) * rate_per_sec ≤ rem_1000 :=
+  Nat.div_mul_le_self rem_1000 rate_per_sec
+
+-- Transactional atomicity: a rejected consume leaves tb completely unchanged.
+theorem token_bucket_consume_atomic_on_fail (tb tb' : TokenBucket) (now_ms count : UInt64)
+    (h : token_bucket_consume tb now_ms count = .ok (false, tb')) :
+    tb' = tb := by
+  unfold token_bucket_consume at h
+  cases href : token_bucket_refill tb now_ms with
+  | error e => simp [href, bind, Except.bind] at h
+  | ok next =>
+    simp only [href, bind, Except.bind] at h
+    split at h
+    · simp [pure, Except.pure] at h; exact h.symm
+    · simp [pure, Except.pure] at h
+
+-- Successful consume preserves tb.tokens <= tb.burst and returns burst/rate intact.
+theorem token_bucket_consume_ok_invariant (tb tb' : TokenBucket) (now_ms count : UInt64)
+    (htb : tb.tokens ≤ tb.burst)
+    (h : token_bucket_consume tb now_ms count = .ok (true, tb')) :
+    tb'.burst = tb.burst ∧ tb'.rate_per_sec = tb.rate_per_sec ∧ tb'.tokens ≤ tb'.burst := by
+  obtain ⟨next, href, hb, hr, hle, _⟩ := token_bucket_refill_invariant tb now_ms htb
+  unfold token_bucket_consume at h
+  simp only [href, bind, Except.bind] at h
+  split at h
+  · simp [pure, Except.pure] at h
+  · simp [pure, Except.pure] at h
+    subst h
+    refine ⟨hb, hr, UInt64.le_iff_toNat_le.mpr ?_⟩
+    rw [sub_sat_u64_toNat]
+    have hle' := UInt64.le_iff_toNat_le.mp hle
+    exact Nat.le_trans (Nat.sub_le _ _) hle'
+
+end WingProofs.TokenBucketProps
