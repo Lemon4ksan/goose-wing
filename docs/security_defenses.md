@@ -242,44 +242,44 @@ modules:
 ## 17. Test coverage
 
 The defenses in this document are tested across unit and LIT verification suites
-in `tests/` and `tests/lit/`. The generated defense logbook
-(`docs/logbook/defenses.md`) is checked in and verified by `just logbook-check`.
+in `tests/unit/`, `tests/flights/`, and `tests/lit/`. The generated defense
+logbook (`docs/logbook/defenses.md`) is checked in and verified by
+`just logbook-check`.
 
-- Protocol regression suites: `tests/http1_test.goose`,
-  `tests/http2_test.goose`, `tests/http3_test.goose`,
-  `tests/http_cache_test.goose`, `tests/quic_test.goose`,
-  `tests/core_url_test.goose`,
-  `tests/lit/verify_regression_protocol_smuggler_c1.goose`,
-  `tests/lit/verify_regression_protocol_smuggler_c2.goose`,
-  `tests/lit/verify_regression_crypto_auth_c1.goose`,
-  `tests/lit/verify_regression_crypto_auth_c2.goose`,
-  `tests/lit/verify_regression_app_builder_c1.goose`,
-  `tests/lit/verify_regression_app_builder_c2.goose`.
-- HTTP/2 reference suites: `tests/http2_test.goose` and
-  `tests/lit/lit_http2_and_hpack.goose` (consolidated `verify_h2_spec`,
+- Protocol regression suites: `tests/unit/http/http1_test.goose`,
+  `tests/unit/http/http2_test.goose`, `tests/unit/http/http3_test.goose`,
+  `tests/unit/http/http_cache_test.goose`, `tests/unit/net/quic_test.goose`,
+  `tests/unit/core/core_url_test.goose`,
+  `tests/flights/regress/protocol_smuggler.goose`,
+  `tests/flights/regress/crypto_auth.goose`, and
+  `tests/flights/regress/app_builder.goose`.
+- HTTP/2 reference suites: `tests/unit/http/http2_test.goose` and
+  `tests/lit/h2_h3/lit_http2_and_hpack.goose` (consolidated `verify_h2_spec`,
   `verify_h2_continuation_fsm`, `verify_h2_control_frames`, and
   `verify_http2_audit_regressions`).
-- HTTP/3, QUIC, and WebTransport suites: `tests/http3_test.goose`,
-  `tests/quic_test.goose`, `tests/lit/lit_http3_and_qpack.goose`
-  (`verify_http3_framing`), and `tests/lit/lit_quic_transport.goose`
+- HTTP/3, QUIC, and WebTransport suites: `tests/unit/http/http3_test.goose`,
+  `tests/unit/net/quic_test.goose`, `tests/lit/h2_h3/lit_http3_and_qpack.goose`
+  (`verify_http3_framing`), and `tests/lit/quic/lit_quic_transport.goose`
   (`verify_quic_frames_rfc9000`,
   `verify_quic_ecn_and_amplification_regress`).
-- WebSocket and realtime suites: `tests/websocket_test.goose`,
-  `tests/compat_uwebsockets_test.goose`, and
-  `tests/lit/lit_websocket_and_sse.goose` (`verify_ws_autobahn`,
+- WebSocket and realtime suites: `tests/unit/net/websocket_test.goose`,
+  `tests/unit/app/compat_uwebsockets_test.goose`, and
+  `tests/lit/client_server/lit_websocket_and_sse.goose` (`verify_ws_autobahn`,
   `verify_ws_autobahn_exhaustive`).
-- Security and perimeter suites: `tests/security_cve_test.goose`,
-  `tests/security_historical_bugs_test.goose`,
-  `tests/security_perimeter_test.goose`, `tests/fuzz_test.goose`,
-  `tests/regress_anti_cut_corners_test.goose`, `tests/cookie_test.goose`,
-  `tests/lit/lit_http1_and_sfv.goose`,
-  `tests/lit/lit_server_and_security.goose` (`verify_historical_cves`,
-  `verify_security_bug_hunter`), `tests/lit/verify_code_scan_2026.goose`,
-  `tests/lit/verify_security_audit_regressions_2026.goose`, and
-  `tests/lit/verify_constant_time_dudect.goose`.
-- Core transport and pool suites: `tests/net_transport_test.goose`,
-  `tests/net_proxy_test.goose`, `tests/net_tcp_test.goose`,
-  `tests/lit/lit_grpc_and_proxy.goose` (`verify_proxy_regressions`),
-  `tests/lit/verify_proxy_primitives.goose`,
-  `tests/lit/verify_proxy_tunnels.goose`, and
-  `tests/lit/verify_proxy_lb_lifecycle.goose`.
+- Security and perimeter suites: `tests/unit/security/security_cve_test.goose`,
+  `tests/unit/security/security_historical_bugs_test.goose`,
+  `tests/unit/security/security_perimeter_test.goose`,
+  `tests/unit/app/fuzz_test.goose`,
+  `tests/flights/regress/anti_cut_corners.goose`,
+  `tests/unit/auth/cookie_test.goose`, `tests/lit/http/lit_http1_and_sfv.goose`,
+  `tests/lit/client_server/lit_server_and_security.goose`
+  (`verify_historical_cves`, `verify_security_bug_hunter`),
+  `tests/lit/wire_cross/verify_code_scan_2026.goose`,
+  `tests/lit/wire_cross/verify_security_audit_regressions_2026.goose`, and
+  `tests/lit/crypto_tls/verify_constant_time_dudect.goose`.
+- Core transport and pool suites: `tests/unit/net/net_transport_test.goose`,
+  `tests/unit/net/net_proxy_test.goose`, `tests/unit/net/net_tcp_test.goose`,
+  `tests/lit/proxy_grpc/lit_grpc_and_proxy.goose` (`verify_proxy_regressions`),
+  `tests/lit/proxy_grpc/verify_proxy_primitives.goose`,
+  `tests/lit/proxy_grpc/verify_proxy_tunnels.goose`, and
+  `tests/lit/proxy_grpc/verify_proxy_lb_lifecycle.goose`.

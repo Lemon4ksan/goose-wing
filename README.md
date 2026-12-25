@@ -73,7 +73,9 @@ See [`examples/standalone_server.goose`](examples/standalone_server.goose) for a
 socket-free H1/H2 example,
 [`examples/resilient_client.goose`](examples/resilient_client.goose) for retry
 budgets and circuit breakers, and [`spar/README.md`](spar/README.md) for the
-zero-crypto `wing_spar` slice.
+zero-crypto `wing_spar` slice. For opt-in `SO_REUSEPORT` multi-worker scaling
+(requires `goose build`), import `server.workers` and call
+`server::serve_workers`.
 
 > [!NOTE]
 > `tls::TlsBackendKind.Auto` loads OpenSSL at runtime when available, falls back
@@ -92,7 +94,7 @@ compiles. Every root except `wing_spar.goose` requires
 | :--- | :--- | ---: | :--- | :--- |
 | [`wing.goose`](wing.goose) | `wing` | 14 | Yes | Full client, server, TLS, H1-H3, QUIC, gRPC |
 | [`wing_tls.goose`](wing_tls.goose) | `wing_tls` | 7 | Yes | Sans-IO TLS 1.3, X.509/PKI, ECH, ML-KEM-768 |
-| [`wing_h1.goose`](wing_h1.goose) | `wing_h1` | 3 | Yes | Minimal HTTP/1.1 client/server with TCP |
+| [`wing_h1.goose`](wing_h1.goose) | `wing_h1` | 6 | No | Minimal HTTP/1.1 client/server with TCP |
 | [`wing_auth.goose`](wing_auth.goose) | `wing_auth` | 6 | Yes | JWT/JWS/JWE, JWKS, PKCE, DPoP, Digest, ACME |
 | [`wing_dns.goose`](wing_dns.goose) | `wing_dns` | 5 | Yes | DNS wire codec, SVCB/HTTPS, DoH, DoT, cache |
 | [`wing_http2.goose`](wing_http2.goose) | `wing_http2` | 5 | Yes | Sans-IO HTTP/2 framing, HPACK, stream FSM |
@@ -123,9 +125,9 @@ shorter calls.
 
 | Directory | Goose files | Contents |
 | :--- | ---: | :--- |
-| [`core/`](core/README.md) | 75 | Bytes, math, URLs, compression, crypto, rings |
+| [`core/`](core/README.md) | 79 | Bytes, math, URLs, compression, crypto, rings |
 | [`rfc/`](rfc/README.md) | 11 | Wire constants, DAFSA, PSL, Huffman tables |
-| [`http/`](http/README.md) | 56 | `HeaderMap`, scanners, cache, OHTTP/BHTTP |
+| [`http/`](http/README.md) | 57 | `HeaderMap`, scanners, cache, OHTTP/BHTTP |
 | [`http2/`](http2/README.md) | 9 | RFC 9113 framing, HPACK, session FSMs |
 | [`http3/`](http3/README.md) | 10 | RFC 9114 framing, QPACK, session FSMs |
 | [`quic/`](quic/README.md) | 21 | Packets, ACK tracker, BBR, migration |
@@ -136,14 +138,14 @@ shorter calls.
 | [`dns/`](dns/README.md) | 6 | Wire codec, SVCB/HTTPS, DoH, DoT, cache |
 | [`net/`](net/README.md) | 42 | TCP/UDP, poller, pool, SOCKS5, PROXY, DST |
 | [`client/`](client/README.md) | 30 | `Session`, stages, redirects, streaming |
-| [`server/`](server/README.md) | 37 | `HttpServer`, radix router, reactor, H2 mux |
+| [`server/`](server/README.md) | 38 | `HttpServer`, radix router, reactor, H2 mux |
 | [`proxy/`](proxy/README.md) | 7 | Reverse proxy, LB, health, stream relay |
 | [`grpc/`](grpc/README.md) | 11 | Framing, status codes, Connect, dispatch |
 | [`realtime/`](realtime/README.md) | 10 | WebSocket, SSE, `TopicTree`, WebTransport |
 | [`fingerprint/`](fingerprint/README.md) | 8 | JA4, p0f, Akamai H2 fingerprints, profiles |
 | [`wire/`](wire/README.md) | 11 | Sans-IO codecs, RAM budgets, `WirePipeline` |
-| [`h1/`](h1/README.md) | 5 | Standalone `wing_h1` HTTP/1.1 package |
-| [`spar/`](spar/README.md) | 7 | Zero-global, zero-crypto Sans-IO H1/H2 slice |
+| [`h1/`](h1/README.md) | 7 | Standalone `wing_h1` HTTP/1.1 package |
+| [`spar/`](spar/README.md) | 10 | Zero-global, zero-crypto Sans-IO H1/H2 slice |
 | [`cli/`](cli/README.md) | 6 | Standalone `wing` CLI |
 
 Internal names: `spar` (crypto-free Sans-IO slice), `quill` (12-byte offset
@@ -158,7 +160,7 @@ and Rapid Reset limiter).
 just check                                     # goose-lit check .
 just lit                                       # goose-lit tests
 goose check --bce-lines wing_spar.goose        # standalone wing_spar BCE check
-goose-lit tests/lit/verify_spar_dst.goose      # wing_spar DST suite (8 checks)
+goose-lit tests/lit/wire_cross/verify_spar_dst.goose  # wing_spar DST suite
 just fmt-check                                 # goose format --check .
 just md-lint                                   # goosemarklint check .
 just logbook-check                             # verify docs/logbook/ has no drift

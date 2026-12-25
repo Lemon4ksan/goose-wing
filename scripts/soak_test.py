@@ -6,7 +6,7 @@
 """scripts/soak_test.py.
 
 Adversarial reactor soak, memory RSS stability & SoAConnTable slot-leak verifier.
-1. Executes native LIT soak verification (tests/lit/verify_reactor_soa_soak.goose)
+1. Executes native LIT soak verification (tests/lit/client_server/verify_reactor_soa_soak.goose)
    testing 10,240 connection slot allocations/releases, TickTimerWheel Slowloris
    reaping, and server pool zeroization (HeaderMapPool, ExtensionsPool, SpillSlabPool).
 2. Spawns a live `goose_chaos_server` process over OS TCP sockets.
@@ -731,7 +731,7 @@ leaks in [goose-wing](../README.md) under multi-wave adversarial traffic.
 `goose-wing` enforces compile-time zero-heap ingress wire processing.
 Memory resilience is validated across two complementary test layers:
 
-1. Deterministic LIT verification (`tests/lit/verify_reactor_soa_soak.goose`):
+1. Deterministic LIT verification (`tests/lit/client_server/verify_reactor_soa_soak.goose`):
    - Exercises 10 waves of 4,096 connection allocations and releases in
      `wing::SoAConnTable` (10,240 total churn).
    - Validates that saturation beyond 4,096 slots fails closed with
@@ -859,7 +859,7 @@ def main() -> int:
         return 1
 
     root = Path(__file__).resolve().parent.parent
-    lit_file = root / "tests" / "lit" / "verify_reactor_soa_soak.goose"
+    lit_file = root / "tests" / "lit" / "client_server" / "verify_reactor_soa_soak.goose"
     lit_success = True
 
     # 1. Run deterministic LIT SoAConnTable 10,240-slot soak & pool zeroization suite

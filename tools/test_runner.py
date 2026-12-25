@@ -166,7 +166,7 @@ def main() -> int:
         "-p",
         "--pattern",
         default="*_test.goose",
-        help="Glob pattern(s) for test files in tests/ (comma- or pipe-separated)",
+        help="Glob pattern(s) for test files in tests/unit/ (comma- or pipe-separated)",
     )
     parser.add_argument(
         "--check-only",
@@ -286,8 +286,13 @@ def main() -> int:
         raw_patterns = ["*_test.goose"]
     pats = [p if ("*" in p or "?" in p) else f"*{p}*" for p in raw_patterns]
 
+    excluded_dirs = {"lit", "flights", "fuzz"}
     all_test_files = [
-        f for f in sorted(tests_dir.glob("*.goose")) if any(fnmatch.fnmatch(f.name, p) for p in pats)
+        f
+        for f in sorted(tests_dir.rglob("*.goose"))
+        if not any(part in excluded_dirs for part in f.relative_to(tests_dir).parts)
+        and f.name != "wasm_runner.goose"
+        and any(fnmatch.fnmatch(f.name, p) for p in pats)
     ]
 
     if shard_total > 0:
@@ -419,7 +424,8 @@ def main() -> int:
                 failed_count += 1
                 continue
 
-            print(f"\n{cyan(f'Running tests/{f.name}...')}")
+            rel_f = f.relative_to(root_dir).as_posix()
+            print(f"\n{cyan(f'Running {rel_f}...')}")
             code, out, err = run_command([str(exe_path)], cwd=root_dir)
 
             if out:
@@ -432,7 +438,7 @@ def main() -> int:
             if code == 0:
                 passed_count += 1
             else:
-                print(red(f"  FAIL: tests/{f.name} exited with code {code}"))
+                print(red(f"  FAIL: {rel_f} exited with code {code}"))
                 failed_count += 1
         finally:
             if not args.keep_binaries and exe_path.exists():

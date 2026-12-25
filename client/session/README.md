@@ -207,5 +207,5 @@ conveyor), and `realtime_internal.goose` (WebSocket, SSE, and MASQUE setup).
 
 ```bash
 python tools/test_runner.py -p client_pipeline_test
-goose-lit tests/lit/lit_client_pipeline.goose
+goose-lit tests/lit/client_server/lit_client_pipeline.goose
 ```

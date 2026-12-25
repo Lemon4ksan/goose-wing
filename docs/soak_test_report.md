@@ -23,7 +23,8 @@ leaks in [goose-wing](../README.md) under multi-wave adversarial traffic.
 `goose-wing` enforces compile-time zero-heap ingress wire processing. Memory
 resilience is validated across two complementary test layers:
 
-1. Deterministic LIT verification (`tests/lit/verify_reactor_soa_soak.goose`):
+1. Deterministic LIT verification
+   (`tests/lit/client_server/verify_reactor_soa_soak.goose`):
 
    - Exercises 10 waves of 4,096 connection allocations and releases in
      `wing::SoAConnTable` (10,240 total churn).

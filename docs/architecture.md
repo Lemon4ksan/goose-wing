@@ -32,9 +32,12 @@ slice-driven (`const u8[:]`) codecs in `wire/` across `client/`, `server/`,
 `client/session/stages.goose`, and `server/pipeline.goose`, so callers can
 preprocess raw buffers or configure L7 stages at the application boundary
 without forking `goose-wing`. `wire/service.goose` (`LayeredService`) and
-`wire/compose.goose` (`LayerStack`, `WireEngine`) are exported by `wing.goose`
-but have no production callers outside `wire/` and tests; `h1/` /
-`wing_h1.goose` lives outside `wing.goose`.
+`wire/compose.goose` (`LayerStack`, `WireEngine`) are exported by `wing.goose`;
+`auth/layers.goose` (`BearerAuthLayer`), `http/layers.goose`
+(`DefaultHeaderLayer`, HSTS), and `security/layers.goose` (`SsrfRequestLayer`)
+implement layer hooks against them, and `wire/h1_stream_transport.goose` adapts
+stream transports for `WireEngine`. `h1/` / `wing_h1.goose` lives outside
+`wing.goose`.
 
 ## Module layout
 
@@ -61,7 +64,10 @@ but have no production callers outside `wire/` and tests; `h1/` /
   `shim/uring.c` for Linux `io_uring`, `shim/kqueue.c` for macOS/BSD,
   `shim/af_xdp.c`, `shim/dpdk.c`, `shim/smartnic.c`, `shim/page_mem.c`,
   `shim/page_ring.c`, `shim/spsc.c`, `shim/tcp.c`, `shim/tls_backend.c`, and
-  SIMD/crypto helpers in `shim/simd.c`).
+  SIMD/crypto helpers in `shim/simd.c`). `wing.build` lists all 14 C shims on
+  every OS because the 6 OS-specific shims (`rio.c`, `uring.c`, `kqueue.c`,
+  `af_xdp.c`, `dpdk.c`, `smartnic.c`) compile `#else` stubs for unconditional
+  `extern fn` bindings in `net/driver/*.goose`.
 - `rfc/`: Standardized IETF RFC wire constants namespace (`rfc/http.goose`,
   `rfc/h2.goose`, `rfc/h3_quic.goose`, `rfc/tls.goose`, `rfc/ws.goose`,
   `rfc/grpc.goose`).
@@ -97,14 +103,21 @@ but have no production callers outside `wire/` and tests; `h1/` /
   `WirePipeline` stage bitmasks and bindings (`wire/pipeline.goose`), used by
   `client/client.goose`, `client/session/stages.goose`, and
   `server/pipeline.goose`; `wire/service.goose` (`LayeredService`) and
-  `wire/compose.goose` (`LayerStack`, `WireEngine`) are exported by `wing.goose`
-  with no production callers outside `wire/` and tests.
+  `wire/compose.goose` (`LayerStack`, `WireEngine`) are exported by
+  `wing.goose` and paired with `auth/layers.goose`, `http/layers.goose`,
+  `security/layers.goose`, and `wire/h1_stream_transport.goose`.
 - `client/`: connection pool, redirect policy, 3-tier SSRF guard, replay
   protection, composable L7 client stages (`client/session/stages.goose`),
   request/response interceptors, and retry backoff.
-- `server/`: compressed radix trie router (`ZeroAllocParams`), Tako v2
+- `server/`: compressed radix trie router (`ZeroAllocParams`), self-relative
+  packed route snapshot (`server/packed_router.goose`, exported by
+  `wing.goose`, compiling `RadixTree` into `PackedRoute..[>..]`), Tako v2
   connection pool, composable L7 server pipeline (`server/pipeline.goose`), and
-  HTTP/2 server frame multiplexer.
+  HTTP/2 server frame multiplexer. Opt-in `SO_REUSEPORT` multi-worker serving
+  lives in `server/workers.goose` (`serve_workers`) and stays outside
+  `wing.goose` because Goose's TinyCC JIT (`goose run`) rejects programs
+  containing `thread_fn` / `thread_spawn`; compile executables importing
+  `server.workers` with `goose build`.
 - `realtime/` and `grpc/`: RFC 6455 WebSocket codec with 64-bit XOR masking,
   OASIS MQTT-style `TopicTree` pub/sub router, Server-Sent Events (SSE),
   WebTransport over H3, and gRPC / gRPC-Web length-prefixed framing.
@@ -138,10 +151,18 @@ framed response back via `wire/`.
 
 Non-RFC mechanisms use internal names while RFC terms stay standard:
 
-- `spar`: planned minimal Sans-IO HTTP/1.1, HTTP/2, and proxy vertical slice.
-- `quill`: zero-copy header record table planned for `spar`.
-- `tunnel`: planned deterministic simulated wire transport for `spar` tests.
+- `spar`: zero-global, zero-crypto, zero-`[>..]` Sans-IO HTTP/1.1, HTTP/2,
+  HPACK, and proxy slice (`spar/`, entrypoint `wing_spar.goose`).
+- `quill`: zero-copy 12-byte offset header record table (`spar/quill.goose`).
+- `tunnel`: seeded deterministic simulated wire transport for `spar` tests
+  (`spar/tunnel.goose`).
 - `logbook`: source-tag extractor and generated index under `docs/logbook/`.
-- `molt`: quarantine and generation-drain slot lifecycle (existing pattern).
-- `nest`: planned unified typed pool replacing per-engine `g_*` freelists.
-- `airbrake`: planned unified burst, Slowloris, and Rapid Reset limiter.
+- `molt`: quarantine and generation-drain slot lifecycle
+  (`core/io/molt.goose`, re-exported by `spar/molt.goose`).
+- `nest`: O(1) intrusive generational typed pool (`core/io/nest.goose`,
+  re-exported by `spar/nest.goose`), adopted in `http2/hpack.goose`,
+  `http2/server_session.goose`, `http3/server_session.goose`,
+  `http3/stream_internal.goose`, `proxy/h2_upstream.goose`, and
+  `quic/{endpoint,endpoint_core_internal,server_endpoint}.goose`.
+- `airbrake`: per-connection Slowloris and GCRA flood limiter
+  (`core/time/{gcra,airbrake}.goose`, used by `spar/{airbrake,h1,h2}.goose`).

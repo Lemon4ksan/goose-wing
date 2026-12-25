@@ -45,13 +45,13 @@ namespace wire = wing_wire;
 // -------------------------------------------------------------------------
 //
 //   dispatch_pooled_h1_hop              dispatch_pooled_h2_hop
-//     |                                   |  (hpack_idx < 64 sidecar cap)
+//     |                                   |  (hpack_idx < MAX_POOLED_HPACK_SLOTS)
 //     +-> keep-alive/101/rx_buf=0         +-> encode_h2_headers_block
 //           |                                   | (RFC 7541 size handshake)
 //           v                                   v
 //     pool.release / defer close          recv_h2_response_loop_with_state
 //                                               |
-//   execute_h2_batch -> H2MuxBatchState         +-> g_h2_mux_*[64] sidecars
+//   execute_h2_batch -> H2MuxBatchState         +-> g_h2_mux_*[>..] sidecars
 //     |                                         |   - local/peer max frame
 //     +-> mux_drain_rx_frames                   |   - pending_conn_wu batch
 //     |     +-> cont_stream_id lock (64 KiB)    |   - residual frame queue
@@ -95,11 +95,11 @@ struct H2MuxRawSlot {
     len:  i64 = 0,
 }
 
-var g_h2_mux_peer_max_frame:  u32[64]              = [rfc::H2_DEFAULT_MAX_FRAME_SIZE; 64];
-var g_h2_mux_local_max_frame: u32[64]              = [H2_DEFAULT_CLIENT_MAX_FRAME_SIZE; 64];
-var g_h2_mux_local_init_win:  u32[64]              = [H2_DEFAULT_CLIENT_INITIAL_WINDOW_SIZE; 64];
-var g_h2_mux_local_conn_win:  u32[64]              = [H2_DEFAULT_CLIENT_CONN_WINDOW_TOTAL; 64];
-var g_h2_mux_pending_conn_wu: u32[64]              = [0; 64];
+var g_h2_mux_peer_max_frame:  u32[>..]             = [];
+var g_h2_mux_local_max_frame: u32[>..]             = [];
+var g_h2_mux_local_init_win:  u32[>..]             = [];
+var g_h2_mux_local_conn_win:  u32[>..]             = [];
+var g_h2_mux_pending_conn_wu: u32[>..]             = [];
 var g_h2_mux_wins:            H2MuxWinEntry[>..]   = [];
 var g_h2_mux_frames:          H2MuxFrameEntry[>..] = [];
 var g_h2_mux_frame_bytes:     u8[>..]              = [];
@@ -112,15 +112,113 @@ inline fn calc_h2_wu_threshold(window_size: u32) -> u32 {
     return min(half, H2_WU_BATCH_THRESHOLD_MAX);
 }
 
-// Quirk(h2-mux-slot-cap): Sidecar arrays g_h2_mux_* hold exactly 64 entries (hpack_idx < 64),
-// whereas http2/hpack.goose allows MAX_POOLED_HPACK_SLOTS = 4096. Calls in dispatch_pooled_h2_hop
-// and run_h2_mux_attempt reject slot 64+, while recv_h2_response_loop_with_state only guards
-// hpack_idx >= 0 and bypasses sidecar tracking on slot 64+.
+// Invariant(h2-mux-slot-cap): Sidecar vectors g_h2_mux_* grow lazily up to
+// http2::MAX_POOLED_HPACK_SLOTS (4096) so slots 64+ stay tracked without silent bypass.
+// Note: net/pool.goose currently caps acquire_hpack_slot_id at 64; bumping it unlocks all 4096.
+fn ensure_h2_mux_slot(hpack_idx: i32) -> bool {
+    guard hpack_idx >= 0 && hpack_idx < http2::MAX_POOLED_HPACK_SLOTS else {
+        return false;
+    }
+    let idx = hpack_idx as i64;
+    while g_h2_mux_peer_max_frame.len <= idx {
+        g_h2_mux_peer_max_frame.push(rfc::H2_DEFAULT_MAX_FRAME_SIZE);
+    }
+    while g_h2_mux_local_max_frame.len <= idx {
+        g_h2_mux_local_max_frame.push(H2_DEFAULT_CLIENT_MAX_FRAME_SIZE);
+    }
+    while g_h2_mux_local_init_win.len <= idx {
+        g_h2_mux_local_init_win.push(H2_DEFAULT_CLIENT_INITIAL_WINDOW_SIZE);
+    }
+    while g_h2_mux_local_conn_win.len <= idx {
+        g_h2_mux_local_conn_win.push(H2_DEFAULT_CLIENT_CONN_WINDOW_TOTAL);
+    }
+    while g_h2_mux_pending_conn_wu.len <= idx {
+        g_h2_mux_pending_conn_wu.push(0);
+    }
+    return true;
+}
+
 inline fn get_h2_local_max_frame(hpack_idx: i32) -> u32 {
-    if hpack_idx >= 0 && hpack_idx < 64 {
+    if hpack_idx >= 0 && hpack_idx < g_h2_mux_local_max_frame.len {
         return g_h2_mux_local_max_frame[hpack_idx];
     }
     return H2_DEFAULT_CLIENT_MAX_FRAME_SIZE;
+}
+
+fn compact_h2_mux_wins() {
+    var w_idx: i64 = 0;
+    for i in g_h2_mux_wins.len {
+        guard i < g_h2_mux_wins.len && w_idx <= i else { break; }
+        let entry = g_h2_mux_wins[i];
+        if entry.slot >= 0 && entry.delta > 0 {
+            if w_idx != i {
+                g_h2_mux_wins[w_idx] = entry;
+            }
+            w_idx += 1;
+        }
+    }
+    if w_idx == 0 {
+        g_h2_mux_wins.clear();
+    } else if w_idx < g_h2_mux_wins.len {
+        g_h2_mux_wins.resize(w_idx);
+    }
+}
+
+fn h2_mux_highest_live_slot() -> i64 {
+    var max_slot: i64 = -1;
+    for &w in g_h2_mux_wins {
+        if w.slot >= 0 && w.slot > max_slot { max_slot = w.slot; }
+    }
+    for &f in g_h2_mux_frames {
+        if f.slot >= 0 && f.slot > max_slot { max_slot = f.slot; }
+    }
+    for &r in g_h2_mux_raw_slots {
+        if r.slot >= 0 && r.len > 0 && r.slot > max_slot { max_slot = r.slot; }
+    }
+    return max_slot;
+}
+
+// Reclaims dead entries from g_h2_mux_* queues and shrinks trailing default per-slot vectors.
+fn trim_h2_mux_sidecars() {
+    compact_h2_mux_wins();
+    mux_compact_frame_storage();
+    mux_compact_raw_storage();
+    let min_keep = h2_mux_highest_live_slot() + 1;
+    var keep = max(
+        max(g_h2_mux_peer_max_frame.len, g_h2_mux_local_max_frame.len),
+        max(
+            max(g_h2_mux_local_init_win.len, g_h2_mux_local_conn_win.len),
+            g_h2_mux_pending_conn_wu.len,
+        ),
+    );
+    while keep > min_keep {
+        let i = keep - 1;
+        guard i >= 0 else { break; }
+        let def_peer = i >= g_h2_mux_peer_max_frame.len ||
+            g_h2_mux_peer_max_frame[i] == rfc::H2_DEFAULT_MAX_FRAME_SIZE;
+        let def_lmf = i >= g_h2_mux_local_max_frame.len ||
+            g_h2_mux_local_max_frame[i] == H2_DEFAULT_CLIENT_MAX_FRAME_SIZE;
+        let def_iw = i >= g_h2_mux_local_init_win.len ||
+            g_h2_mux_local_init_win[i] == H2_DEFAULT_CLIENT_INITIAL_WINDOW_SIZE;
+        let def_cw = i >= g_h2_mux_local_conn_win.len ||
+            g_h2_mux_local_conn_win[i] == H2_DEFAULT_CLIENT_CONN_WINDOW_TOTAL;
+        let def_wu = i >= g_h2_mux_pending_conn_wu.len || g_h2_mux_pending_conn_wu[i] == 0;
+        if !(def_peer && def_lmf && def_iw && def_cw && def_wu) { break; }
+        keep -= 1;
+    }
+    if keep == 0 {
+        g_h2_mux_peer_max_frame.clear();
+        g_h2_mux_local_max_frame.clear();
+        g_h2_mux_local_init_win.clear();
+        g_h2_mux_local_conn_win.clear();
+        g_h2_mux_pending_conn_wu.clear();
+        return;
+    }
+    if keep < g_h2_mux_peer_max_frame.len { g_h2_mux_peer_max_frame.resize(keep); }
+    if keep < g_h2_mux_local_max_frame.len { g_h2_mux_local_max_frame.resize(keep); }
+    if keep < g_h2_mux_local_init_win.len { g_h2_mux_local_init_win.resize(keep); }
+    if keep < g_h2_mux_local_conn_win.len { g_h2_mux_local_conn_win.resize(keep); }
+    if keep < g_h2_mux_pending_conn_wu.len { g_h2_mux_pending_conn_wu.resize(keep); }
 }
 
 // Invariant(h2-mux-queue-cap): Queued cross-stream frames live in g_h2_mux_frame_bytes under
@@ -166,7 +264,15 @@ fn mux_slot_queued_bytes(hpack_idx: i32) -> i64 {
 }
 
 fn mux_reset_slot(hpack_idx: i32) {
-    guard hpack_idx >= 0 && hpack_idx < 64 else { return; }
+    guard ensure_h2_mux_slot(hpack_idx) else { return; }
+    guard hpack_idx >= 0 &&
+        hpack_idx < g_h2_mux_peer_max_frame.len &&
+        hpack_idx < g_h2_mux_local_max_frame.len &&
+        hpack_idx < g_h2_mux_local_init_win.len &&
+        hpack_idx < g_h2_mux_local_conn_win.len &&
+        hpack_idx < g_h2_mux_pending_conn_wu.len else {
+        return;
+    }
     g_h2_mux_peer_max_frame[hpack_idx] = rfc::H2_DEFAULT_MAX_FRAME_SIZE;
     g_h2_mux_local_max_frame[hpack_idx] = H2_DEFAULT_CLIENT_MAX_FRAME_SIZE;
     g_h2_mux_local_init_win[hpack_idx] = H2_DEFAULT_CLIENT_INITIAL_WINDOW_SIZE;
@@ -180,6 +286,7 @@ fn mux_reset_slot(hpack_idx: i32) {
             w.delta = 0;
         }
     }
+    compact_h2_mux_wins();
     var any_frame_left = false;
     var freed_bytes: i64 = 0;
     for &f in g_h2_mux_frames {
@@ -195,7 +302,6 @@ fn mux_reset_slot(hpack_idx: i32) {
         }
     }
     if !any_frame_left {
-        g_h2_mux_wins.clear();
         g_h2_mux_frames.clear();
         g_h2_mux_frame_bytes.clear();
     } else if freed_bytes > 0 {
@@ -295,7 +401,7 @@ fn mux_try_append_raw_tail(slot16: i16, data: const u8[:]) -> bool, bool {
 
 fn mux_raw_rx_append(hpack_idx: i32, data: const u8[:]) -> bool {
     guard data.len > 0 else { return true; }
-    guard hpack_idx >= 0 && hpack_idx < 64 else { return false; }
+    guard hpack_idx >= 0 && hpack_idx < http2::MAX_POOLED_HPACK_SLOTS else { return false; }
     let slot16 = hpack_idx as i16;
     if g_h2_mux_raw_bytes.len > MAX_H2_MUX_SLOT_QUEUE_BYTES {
         mux_compact_raw_storage();
@@ -357,7 +463,7 @@ fn mux_raw_rx_pop_frame<B>(
     out_hdr:   http2::FrameHeader&,
     out_pay:   B&,
 ) -> bool, bool {
-    guard hpack_idx >= 0 && hpack_idx < 64 else { return false, true; }
+    guard hpack_idx >= 0 && (hpack_idx as i64) < http2::MAX_POOLED_HPACK_SLOTS else { return false, true; }
     let slot16 = hpack_idx as i16;
     var did_pop = false;
     var ok_slot = true;
@@ -373,7 +479,7 @@ fn mux_raw_rx_pop_frame<B>(
 }
 
 fn mux_raw_rx_take_all<B>(hpack_idx: i32, dst: B&) -> bool {
-    guard hpack_idx >= 0 && hpack_idx < 64 else { return true; }
+    guard hpack_idx >= 0 && (hpack_idx as i64) < http2::MAX_POOLED_HPACK_SLOTS else { return true; }
     let slot16 = hpack_idx as i16;
     for &r in g_h2_mux_raw_slots {
         guard r.slot == slot16 && r.len > 0 else { continue; }
@@ -442,7 +548,9 @@ fn mux_pop_next_frame_for_stream<B>(
     out_hdr:   http2::FrameHeader&,
     out_pay:   B&,
 ) -> bool, bool {
-    guard hpack_idx >= 0 && hpack_idx < 64 && stream_id > 0 else { return false, true; }
+    guard hpack_idx >= 0 && (hpack_idx as i64) < http2::MAX_POOLED_HPACK_SLOTS && stream_id > 0 else {
+        return false, true;
+    }
     let slot16 = hpack_idx as i16;
     var found = false;
     var ok_pop = true;
@@ -459,7 +567,9 @@ fn mux_pop_next_frame_for_stream<B>(
 }
 
 fn mux_add_stream_window(hpack_idx: i32, stream_id: u32, delta: i64) {
-    guard hpack_idx >= 0 && hpack_idx < 64 && stream_id > 0 && delta > 0 else { return; }
+    guard hpack_idx >= 0 && hpack_idx < http2::MAX_POOLED_HPACK_SLOTS && stream_id > 0 && delta > 0 else {
+        return;
+    }
     let slot16 = hpack_idx as i16;
     for &w in g_h2_mux_wins {
         if w.slot == slot16 && w.sid == stream_id {
@@ -471,7 +581,7 @@ fn mux_add_stream_window(hpack_idx: i32, stream_id: u32, delta: i64) {
 }
 
 fn mux_take_stream_window(hpack_idx: i32, stream_id: u32) -> i64 {
-    guard hpack_idx >= 0 && hpack_idx < 64 && stream_id > 0 else { return 0; }
+    guard hpack_idx >= 0 && hpack_idx < http2::MAX_POOLED_HPACK_SLOTS && stream_id > 0 else { return 0; }
     let slot16 = hpack_idx as i16;
     for &w in g_h2_mux_wins {
         if w.slot == slot16 && w.sid == stream_id {
@@ -488,7 +598,9 @@ fn mux_queue_other_stream_frame(
     hdr:       const http2::FrameHeader&,
     payload:   const u8[:],
 ) -> bool {
-    guard hpack_idx >= 0 && hpack_idx < 64 && hdr.stream_id > 0 else { return false; }
+    guard hpack_idx >= 0 && hpack_idx < http2::MAX_POOLED_HPACK_SLOTS && hdr.stream_id > 0 else {
+        return false;
+    }
     let frame_len = core::add_sat_i64(9, payload.len);
     guard core::add_sat_i64(mux_slot_queued_bytes(hpack_idx), frame_len) <= MAX_H2_MUX_SLOT_QUEUE_BYTES else {
         return false;
@@ -519,7 +631,7 @@ fn mux_queue_other_stream_frame(
 }
 
 fn mux_pop_frames_for_stream<B>(hpack_idx: i32, stream_id: u32, dst: B&) -> bool {
-    guard hpack_idx >= 0 && hpack_idx < 64 && stream_id > 0 else { return true; }
+    guard hpack_idx >= 0 && (hpack_idx as i64) < http2::MAX_POOLED_HPACK_SLOTS && stream_id > 0 else { return true; }
     let slot16 = hpack_idx as i16;
     var any_left = false;
     for &f in g_h2_mux_frames {
@@ -973,7 +1085,14 @@ inline fn mark_client_h2_preface_sent(
             local_iw = min(s.val, rfc::H2_MAX_WINDOW_SIZE);
         }
     }
-    if hpack_idx >= 0 && hpack_idx < 64 {
+    if ensure_h2_mux_slot(hpack_idx) {
+        guard hpack_idx >= 0 &&
+            hpack_idx < g_h2_mux_local_max_frame.len &&
+            hpack_idx < g_h2_mux_local_init_win.len &&
+            hpack_idx < g_h2_mux_local_conn_win.len else {
+            conn.h2_preface_sent = true;
+            return;
+        }
         g_h2_mux_local_max_frame[hpack_idx] = local_mf;
         g_h2_mux_local_init_win[hpack_idx] = local_iw;
         let total_cw = core::add_sat_u64(rfc::H2_DEFAULT_WINDOW_SIZE, conn_wu);
@@ -1085,10 +1204,10 @@ inline fn apply_h2_server_setting(
         guard val >= rfc::H2_DEFAULT_MAX_FRAME_SIZE && val <= rfc::H2_MAX_FRAME_SIZE_LIMIT else {
             return false;
         }
-        let hslot = conn.hpack_slot as i64;
-        if hslot >= 0 && hslot < 64 {
-            g_h2_mux_peer_max_frame[hslot] = val;
-        }
+        let hslot = conn.hpack_slot as i32;
+        guard hslot >= 0 && ensure_h2_mux_slot(hslot) else { return true; }
+        guard hslot >= 0 && hslot < g_h2_mux_peer_max_frame.len else { return true; }
+        g_h2_mux_peer_max_frame[hslot] = val;
         return true;
     }
     if id == rfc::H2_SETTING_MAX_CONCURRENT_STREAMS {
@@ -1334,20 +1453,27 @@ inline fn credit_h2_slot_conn_window<B>(
     frame_len: u32,
     out_ctrl:  B&,
 ) -> bool {
-    guard hpack_idx >= 0 && hpack_idx < 64 && frame_len > 0 else { return true; }
+    guard hpack_idx >= 0 && hpack_idx < http2::MAX_POOLED_HPACK_SLOTS && frame_len > 0 else { return true; }
+    guard ensure_h2_mux_slot(hpack_idx) else { return false; }
+    guard hpack_idx >= 0 &&
+        hpack_idx < g_h2_mux_local_conn_win.len &&
+        hpack_idx < g_h2_mux_pending_conn_wu.len else {
+        return false;
+    }
     let conn_thr = calc_h2_wu_threshold(g_h2_mux_local_conn_win[hpack_idx]);
-    let cur = g_h2_mux_pending_conn_wu[hpack_idx];
+    var cur = g_h2_mux_pending_conn_wu[hpack_idx];
     let next = core::add_sat_u64(cur as u64, frame_len as u64);
     if next > (rfc::H2_MAX_WINDOW_SIZE as u64) && cur > 0 {
         guard wire::encode_window_update_frame(0, cur, out_ctrl) else { return false; }
-        g_h2_mux_pending_conn_wu[hpack_idx] = 0;
+        cur = 0;
     }
-    let updated = core::add_sat_u64(g_h2_mux_pending_conn_wu[hpack_idx] as u64, frame_len as u64) as u32;
-    g_h2_mux_pending_conn_wu[hpack_idx] = updated;
+    var updated = core::add_sat_u64(cur as u64, frame_len as u64) as u32;
     if updated >= conn_thr {
         guard wire::encode_window_update_frame(0, updated, out_ctrl) else { return false; }
-        g_h2_mux_pending_conn_wu[hpack_idx] = 0;
+        updated = 0;
     }
+    guard hpack_idx >= 0 && hpack_idx < g_h2_mux_pending_conn_wu.len else { return false; }
+    g_h2_mux_pending_conn_wu[hpack_idx] = updated;
     return true;
 }
 
@@ -1364,12 +1490,14 @@ inline fn credit_h2_data_window<B>(
     guard frame_len > 0 else { return true; }
     guard frame_len <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
     let hidx = state.hpack_idx;
-    if hidx >= 0 && hidx < 64 {
+    if hidx >= 0 && hidx < http2::MAX_POOLED_HPACK_SLOTS {
+        guard ensure_h2_mux_slot(hidx) else { return false; }
         guard credit_h2_slot_conn_window(hidx, frame_len, out_ctrl) else { return false; }
         if end_d {
             state.pending_stream_wu = 0;
             return true;
         }
+        guard hidx >= 0 && hidx < g_h2_mux_local_init_win.len else { return false; }
         let strm_thr = calc_h2_wu_threshold(g_h2_mux_local_init_win[hidx]);
         let next_s = core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64);
         if next_s > (rfc::H2_MAX_WINDOW_SIZE as u64) && state.pending_stream_wu > 0 {
@@ -1531,14 +1659,19 @@ fn process_h2_data_frame_tx<B>(
     let saved_stream_wu = state.pending_stream_wu;
     let saved_ctrl_len = out_ctrl.len;
     let hidx = state.hpack_idx;
-    let saved_slot_wu = if hidx >= 0 && hidx < 64 { g_h2_mux_pending_conn_wu[hidx] } else { 0 };
+    let has_slot = hidx >= 0 && ensure_h2_mux_slot(hidx);
+    let saved_slot_wu = if has_slot && hidx >= 0 && hidx < g_h2_mux_pending_conn_wu.len {
+        g_h2_mux_pending_conn_wu[hidx]
+    } else {
+        0
+    };
     var committed = false;
     defer if !committed {
         resp.body.resize(saved_body_len);
         state.pending_conn_wu = saved_conn_wu;
         state.pending_stream_wu = saved_stream_wu;
         out_ctrl.resize(saved_ctrl_len);
-        if hidx >= 0 && hidx < 64 {
+        if has_slot && hidx >= 0 && hidx < g_h2_mux_pending_conn_wu.len {
             g_h2_mux_pending_conn_wu[hidx] = saved_slot_wu;
         }
     };
@@ -1804,35 +1937,41 @@ fn recv_h2_response_loop(
     );
 }
 
+struct H2StreamTxCtx {
+    hpack_idx:         i32  = -1,
+    stream_id:         u32  = 0,
+    is_head:           bool = false,
+    eff_timeout:       u32  = 0,
+    wr_tmo_ms:         i64  = 0,
+    deadline_ns:       i64  = 0,
+    end_stream_at_eof: bool = true,
+}
+
 fn pump_h2_flow_control_wait(
-    conn:        net::PooledConnection&,
-    hpack_idx:   i32,
-    rx_accum:    u8[>..]&,
-    stream_id:   u32,
-    is_head:     bool,
-    eff_timeout: u32,
-    hpack_enc:   http2::DynamicTable&,
-    hpack_dec:   http2::DynamicTable&,
-    resp:        http::Response&,
-    out_arena:   http::OverflowArena&,
-    state:       H2RecvState&,
-    stream_win:  i64&,
-    deadline_ns: i64,
+    conn:       net::PooledConnection&,
+    tx:         const H2StreamTxCtx&,
+    rx_accum:   u8[>..]&,
+    hpack_enc:  http2::DynamicTable&,
+    hpack_dec:  http2::DynamicTable&,
+    resp:       http::Response&,
+    out_arena:  http::OverflowArena&,
+    state:      H2RecvState&,
+    stream_win: i64&,
 ) -> bool {
     var chunk:    u8[32768]  = [0; 32768];
     var ctrl_out: u8[..4096] = [];
     loop {
-        let step_tmo, ok_tmo = wing::next_body_step_timeout_ms(deadline_ns, eff_timeout);
+        let step_tmo, ok_tmo = wing::next_body_step_timeout_ms(tx.deadline_ns, tx.eff_timeout);
         guard ok_tmo else { return false; }
         let n = conn.transport.recv_slice(chunk[..], step_tmo);
         guard n > 0 && n <= chunk.len else { return false; }
         rx_accum.append(chunk[..n]);
         state.peer_stream_wu_inc = 0;
         let st = pump_h2_response_frames(
-            conn, rx_accum, stream_id, is_head, hpack_enc, hpack_dec, resp, out_arena, state, ctrl_out,
+            conn, rx_accum, tx.stream_id, tx.is_head, hpack_enc, hpack_dec, resp, out_arena, state, ctrl_out,
         );
         guard st != H2RecvStatus.Error && st != H2RecvStatus.BodyTooLarge else { return false; }
-        let q_wu = mux_take_stream_window(hpack_idx, stream_id);
+        let q_wu = mux_take_stream_window(tx.hpack_idx, tx.stream_id);
         let inc_a = state.peer_stream_wu_inc;
         let inc_total = if q_wu > 0 && inc_a > core::I64_MAX - q_wu { core::I64_MAX } else { inc_a + q_wu };
         if inc_total > 0 {
@@ -1850,56 +1989,52 @@ fn pump_h2_flow_control_wait(
 // to leave 16 B headroom in data_frame: u8[..65536] for the 9-byte H2 frame header.
 // mux_queue_sending_bodies applies the same 65520 B cap.
 fn send_h2_chunked_request_body(
-    conn:              net::PooledConnection&,
-    hpack_idx:         i32,
-    stream_id:         u32,
-    is_head:           bool,
-    body:              const u8[:],
-    eff_timeout:       u32,
-    wr_tmo_ms:         i64,
-    rx_accum:          u8[>..]&,
-    hpack_enc:         http2::DynamicTable&,
-    hpack_dec:         http2::DynamicTable&,
-    resp:              http::Response&,
-    out_arena:         http::OverflowArena&,
-    state:             H2RecvState&,
-    end_stream_at_eof: bool = true,
+    conn:      net::PooledConnection&,
+    tx:        H2StreamTxCtx&,
+    body:      const u8[:],
+    rx_accum:  u8[>..]&,
+    hpack_enc: http2::DynamicTable&,
+    hpack_dec: http2::DynamicTable&,
+    resp:      http::Response&,
+    out_arena: http::OverflowArena&,
+    state:     H2RecvState&,
 ) -> bool {
     var stream_win: i64 = conn.h2_peer_initial_window_size;
-    stream_win = core::add_sat_i64(stream_win, mux_take_stream_window(hpack_idx, stream_id));
-    let body_dl = wing::calc_body_deadline_ns(eff_timeout);
-    let wr_dl = if wr_tmo_ms > 0 {
-        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(wr_tmo_ms, 1000000))
+    stream_win = core::add_sat_i64(stream_win, mux_take_stream_window(tx.hpack_idx, tx.stream_id));
+    let body_dl = wing::calc_body_deadline_ns(tx.eff_timeout);
+    tx.deadline_ns = if tx.wr_tmo_ms > 0 {
+        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(tx.wr_tmo_ms, 1000000))
     } else {
         body_dl
     };
-    guard hpack_idx >= 0 && hpack_idx < 64 else { return false; }
+    guard ensure_h2_mux_slot(tx.hpack_idx) else { return false; }
     let body_n = body.len;
     var data_frame: u8[..65536] = [];
     var sent_off:   i64         = 0;
     while sent_off >= 0 && sent_off < body_n {
         if conn.h2_peer_conn_send_window <= 0 || stream_win <= 0 {
             guard pump_h2_flow_control_wait(
-                conn, hpack_idx, rx_accum, stream_id, is_head, eff_timeout,
-                hpack_enc, hpack_dec, resp, out_arena, state, stream_win, wr_dl,
+                conn, tx, rx_accum, hpack_enc, hpack_dec, resp, out_arena, state, stream_win,
             ) else {
                 return false;
             }
         }
-        let max_f = g_h2_mux_peer_max_frame[hpack_idx] as i64;
+        let hidx = tx.hpack_idx;
+        guard hidx >= 0 && hidx < g_h2_mux_peer_max_frame.len else { return false; }
+        let max_f = g_h2_mux_peer_max_frame[hidx] as i64;
         let avail_win = min(conn.h2_peer_conn_send_window, stream_win);
         let max_frame_capped = min(max(max_f, rfc::H2_DEFAULT_MAX_FRAME_SIZE), 65520);
         let chunk_len = min(body_n - sent_off, min(avail_win, max_frame_capped));
         guard chunk_len > 0 && chunk_len <= body_n - sent_off else { return false; }
         let sent_end = sent_off + chunk_len;
         guard sent_end >= sent_off && sent_end <= body.len else { return false; }
-        let end_s = end_stream_at_eof && sent_end >= body_n;
+        let end_s = tx.end_stream_at_eof && sent_end >= body_n;
         data_frame.clear();
         let data_chunk = body[sent_off..sent_end];
-        guard wire::encode_data_frame(stream_id, data_chunk, end_s, data_frame) else {
+        guard wire::encode_data_frame(tx.stream_id, data_chunk, end_s, data_frame) else {
             return false;
         }
-        guard send_all_deadline(conn.transport, data_frame[..], wr_dl) else { return false; }
+        guard send_all_deadline(conn.transport, data_frame[..], tx.deadline_ns) else { return false; }
         conn.h2_peer_conn_send_window = if chunk_len < conn.h2_peer_conn_send_window {
             conn.h2_peer_conn_send_window - chunk_len
         } else {
@@ -1911,20 +2046,22 @@ fn send_h2_chunked_request_body(
     return true;
 }
 
+struct PooledH2HopTarget {
+    method:   const u8[:] = "",
+    is_https: bool        = false,
+    now_sec:  i64         = 0,
+    now_ns:   i64         = 0,
+}
+
 // Invariant(h2-stream-id-sentinel): Advances next_h2_stream_id by 2; past H2_MAX_STREAM_ID
 // (0x7FFFFFFF), writes sentinel 0x80000001 and sets no_new_exchanges = true so stream IDs are
 // never reused (same sentinel in mux_open_pending_streams).
 fn dispatch_pooled_h2_hop(
     session:     client::Session&,
     conn_id:     i32,
-    curr_method: const u8[:],
+    target:      const PooledH2HopTarget&,
     ctx:         RequestExecutionContext&,
     current_url: const core::Url&,
-    is_https:    bool,
-    origin_buf:  const u8[:],
-    curr_path:   const u8[:],
-    now_sec:     i64,
-    now_ns:      i64,
     resp:        http::Response&,
     out_arena:   http::OverflowArena&,
 ) -> bool {
@@ -1941,7 +2078,7 @@ fn dispatch_pooled_h2_hop(
         return false;
     }
     let hpack_idx, is_new_hpack = net::acquire_hpack_slot_id(conn);
-    guard hpack_idx >= 0 && hpack_idx < 64 else { return false; }
+    guard ensure_h2_mux_slot(hpack_idx) else { return false; }
     if is_new_hpack {
         http2::reset_hpack_slot(hpack_idx);
         mux_reset_slot(hpack_idx);
@@ -1966,15 +2103,17 @@ fn dispatch_pooled_h2_hop(
     let end_at_headers = eff_body.len == 0 && !has_trailers;
 
     var hdr_wire: u8[..65536] = [];
+    guard hpack_idx >= 0 && hpack_idx < g_h2_mux_peer_max_frame.len else { return false; }
+    let peer_mf = g_h2_mux_peer_max_frame[hpack_idx];
     let ok_hdrs = if ctx.body_prechunked {
         encode_h2_headers_block(
-            curr_method, current_url, is_https, hop_hdrs, hpack_enc, stream_id,
-            end_at_headers, send_preface, hdr_wire, g_h2_mux_peer_max_frame[hpack_idx], shaping.h2,
+            target.method, current_url, target.is_https, hop_hdrs, hpack_enc, stream_id,
+            end_at_headers, send_preface, hdr_wire, peer_mf, shaping.h2,
         )
     } else {
         encode_h2_headers_block(
-            curr_method, current_url, is_https, ctx.headers, hpack_enc, stream_id,
-            end_at_headers, send_preface, hdr_wire, g_h2_mux_peer_max_frame[hpack_idx], shaping.h2,
+            target.method, current_url, target.is_https, ctx.headers, hpack_enc, stream_id,
+            end_at_headers, send_preface, hdr_wire, peer_mf, shaping.h2,
         )
     };
     guard ok_hdrs else { return false; }
@@ -2002,18 +2141,26 @@ fn dispatch_pooled_h2_hop(
         ..
     };
     var rx_accum: u8[>..] = [];
-    let is_head = curr_method == "HEAD";
+    let is_head = target.method == "HEAD";
     if eff_body.len > 0 {
+        var tx_ctx = H2StreamTxCtx {
+            hpack_idx:         hpack_idx,
+            stream_id:         stream_id,
+            is_head:           is_head,
+            eff_timeout:       eff_timeout,
+            wr_tmo_ms:         session.write_timeout_ms,
+            end_stream_at_eof: !has_trailers,
+            ..
+        };
         guard send_h2_chunked_request_body(
-            conn, hpack_idx, stream_id, is_head, eff_body, eff_timeout, session.write_timeout_ms,
-            rx_accum, hpack_enc, hpack_dec, resp, out_arena, state, !has_trailers,
+            conn, tx_ctx, eff_body, rx_accum, hpack_enc, hpack_dec, resp, out_arena, state,
         ) else {
             return false;
         }
     }
     if has_trailers {
         var tr_wire: u8[..65536] = [];
-        guard send_h2_trailers_block(
+        guard hpack_idx < g_h2_mux_peer_max_frame.len && send_h2_trailers_block(
             hpack_enc, stream_id, req_trailers, g_h2_mux_peer_max_frame[hpack_idx], tr_wire,
         ) && send_all_deadline(conn.transport, tr_wire[..], wr_dl) else {
             return false;
@@ -2042,7 +2189,7 @@ fn dispatch_pooled_h2_hop(
     resp.effective_url = copy(current_url.href);
     http::copy_headers(ctx.headers, resp.sent_headers);
     if !conn.no_new_exchanges {
-        session.pool.release_connection(conn_id, now_ns);
+        session.pool.release_connection(conn_id, target.now_ns);
         released = true;
     }
     return true;
@@ -2393,7 +2540,7 @@ fn mux_credit_stream_data_window(
         slot.pending_stream_wu = 0;
         return true;
     }
-    let strm_win = if hpack_idx >= 0 && hpack_idx < 64 {
+    let strm_win = if hpack_idx >= 0 && hpack_idx < g_h2_mux_local_init_win.len {
         g_h2_mux_local_init_win[hpack_idx]
     } else {
         H2_DEFAULT_CLIENT_INITIAL_WINDOW_SIZE
@@ -2575,7 +2722,7 @@ fn mux_open_pending_streams(
     out_result:  client::BatchResult&,
 ) -> bool {
     guard !mux.saw_goaway && !conn.no_new_exchanges else { return true; }
-    guard hpack_idx >= 0 && hpack_idx < 64 else { return false; }
+    guard ensure_h2_mux_slot(hpack_idx) else { return false; }
     let max_conc = max(conn.max_concurrent_streams, 1) as i64;
     var req_hdrs = http::HeaderMap { .. };
     var hdr_buf: u8[..65536] = [];
@@ -2593,6 +2740,7 @@ fn mux_open_pending_streams(
         }
         let req .= reqs[r_idx];
         let parsed .= parsed_reqs[r_idx];
+        let res_item .= out_result.items[r_idx];
         req_hdrs.clear();
         merge_session_and_request_headers(
             req_hdrs, session.default_headers, req.headers, session.profile, session.disable_accept_encoding,
@@ -2601,12 +2749,12 @@ fn mux_open_pending_streams(
         let send_preface = !conn.h2_preface_sent;
         let end_at_headers = req.body.len == 0;
         hdr_buf.clear();
+        guard hpack_idx >= 0 && hpack_idx < g_h2_mux_peer_max_frame.len else { return false; }
+        let peer_mf = g_h2_mux_peer_max_frame[hpack_idx];
         guard encode_h2_headers_block(
             req.method[..], parsed.url, parsed.url.is_secure_scheme(), req_hdrs, hpack_enc, stream_id,
-            end_at_headers, send_preface, hdr_buf, g_h2_mux_peer_max_frame[hpack_idx], shaping,
-        ) else {
-            return false;
-        }
+            end_at_headers, send_preface, hdr_buf, peer_mf, shaping,
+        ) else { return false; }
         mux.tx_wire.append(hdr_buf[..]);
         mark_client_h2_preface_sent(conn, hpack_idx, shaping);
         let next_sid = (stream_id as u64) + 2;
@@ -2622,9 +2770,8 @@ fn mux_open_pending_streams(
         slot.phase = if end_at_headers { H2MuxStreamPhase.Open } else { H2MuxStreamPhase.Sending };
         mux.active_count += 1;
         out_result.stream_count += 1;
-        guard r_idx >= 0 && r_idx < out_result.items.len else { return false; }
-        let _ = out_result.items[r_idx].protocol.try_set("HTTP/2");
-        let _ = out_result.items[r_idx].effective_url.try_set(parsed.url.href[..]);
+        let _ = res_item.protocol.try_set("HTTP/2");
+        let _ = res_item.effective_url.try_set(parsed.url.href[..]);
     }
     return true;
 }
@@ -2635,7 +2782,8 @@ fn mux_queue_sending_bodies(
     reqs:      const client::BatchRequest[:],
     mux:       H2MuxBatchState&,
 ) -> bool {
-    guard hpack_idx >= 0 && hpack_idx < 64 else { return false; }
+    guard ensure_h2_mux_slot(hpack_idx) else { return false; }
+    guard hpack_idx >= 0 && hpack_idx < g_h2_mux_peer_max_frame.len else { return false; }
     let max_f = g_h2_mux_peer_max_frame[hpack_idx] as i64;
     let max_frame_cap = min(max(max_f, rfc::H2_DEFAULT_MAX_FRAME_SIZE), 65520);
     var data_buf: u8[..65536] = [];
@@ -2661,12 +2809,8 @@ fn mux_queue_sending_bodies(
                 return false;
             }
             mux.tx_wire.append(data_buf[..]);
-            conn.h2_peer_conn_send_window = if chunk_len < conn.h2_peer_conn_send_window {
-                conn.h2_peer_conn_send_window - chunk_len
-            } else {
-                0
-            };
-            slot.peer_send_win = if chunk_len < slot.peer_send_win { slot.peer_send_win - chunk_len } else { 0 };
+            conn.h2_peer_conn_send_window -= chunk_len;
+            slot.peer_send_win -= chunk_len;
             slot.body_sent_off = send_end;
             if is_fin {
                 slot.phase = H2MuxStreamPhase.Open;
@@ -2731,61 +2875,63 @@ fn mux_finalize_unfinished_slots(
     }
 }
 
+struct H2MuxRunConfig {
+    hpack_idx:      i32                       = -1,
+    shaping:        fingerprint::H2WireConfig = fingerprint::H2WireConfig { .. },
+    eff_timeout:    u32                       = 0,
+    wr_dl:          i64                       = 0,
+    max_body_bytes: u64                       = wing::DEFAULT_MAX_RESPONSE_BODY_BYTES,
+}
+
 inline fn mux_step_tx_and_pre_drain(
-    session:        const client::Session&,
-    conn:           net::PooledConnection&,
-    hpack_idx:      i32,
-    hpack_enc:      http2::DynamicTable&,
-    hpack_dec:      http2::DynamicTable&,
-    shaping:        const fingerprint::H2WireConfig&,
-    reqs:           const client::BatchRequest[:],
-    parsed_reqs:    const BatchParsedReq[:],
-    wr_dl:          i64,
-    max_body_bytes: u64,
-    mux:            H2MuxBatchState&,
-    out_result:     client::BatchResult&,
+    session:     const client::Session&,
+    conn:        net::PooledConnection&,
+    cfg:         const H2MuxRunConfig&,
+    hpack_enc:   http2::DynamicTable&,
+    hpack_dec:   http2::DynamicTable&,
+    reqs:        const client::BatchRequest[:],
+    parsed_reqs: const BatchParsedReq[:],
+    mux:         H2MuxBatchState&,
+    out_result:  client::BatchResult&,
 ) -> bool {
     mux.tx_wire.clear();
     let ok_open = mux_open_pending_streams(
-        session, conn, hpack_idx, hpack_enc, shaping, reqs, parsed_reqs, mux, out_result,
+        session, conn, cfg.hpack_idx, hpack_enc, cfg.shaping, reqs, parsed_reqs, mux, out_result,
     );
-    guard ok_open && mux_queue_sending_bodies(conn, hpack_idx, reqs, mux) else { return false; }
+    guard ok_open && mux_queue_sending_bodies(conn, cfg.hpack_idx, reqs, mux) else { return false; }
     if mux.tx_wire.len > 0 {
-        guard send_all_deadline(conn.transport, mux.tx_wire[..], wr_dl) else { return false; }
+        guard send_all_deadline(conn.transport, mux.tx_wire[..], cfg.wr_dl) else { return false; }
         mux.tx_wire.clear();
     }
     if mux.active_count > 0 && mux.rx_accum.len >= 9 {
-        return mux_drain_rx_frames(conn, hpack_idx, hpack_enc, hpack_dec, max_body_bytes, wr_dl, mux, out_result);
+        return mux_drain_rx_frames(
+            conn, cfg.hpack_idx, hpack_enc, hpack_dec, cfg.max_body_bytes, cfg.wr_dl, mux, out_result,
+        );
     }
     return true;
 }
 
 fn run_h2_mux_io_loop(
-    session:        const client::Session&,
-    conn:           net::PooledConnection&,
-    hpack_idx:      i32,
-    hpack_enc:      http2::DynamicTable&,
-    hpack_dec:      http2::DynamicTable&,
-    shaping:        const fingerprint::H2WireConfig&,
-    reqs:           const client::BatchRequest[:],
-    parsed_reqs:    const BatchParsedReq[:],
-    eff_timeout:    u32,
-    wr_dl:          i64,
-    max_body_bytes: u64,
-    mux:            H2MuxBatchState&,
-    out_result:     client::BatchResult&,
+    session:     const client::Session&,
+    conn:        net::PooledConnection&,
+    cfg:         const H2MuxRunConfig&,
+    hpack_enc:   http2::DynamicTable&,
+    hpack_dec:   http2::DynamicTable&,
+    reqs:        const client::BatchRequest[:],
+    parsed_reqs: const BatchParsedReq[:],
+    mux:         H2MuxBatchState&,
+    out_result:  client::BatchResult&,
 ) {
-    let deadline_ns = wing::calc_body_deadline_ns(eff_timeout);
+    let deadline_ns = wing::calc_body_deadline_ns(cfg.eff_timeout);
     let slots_n = mux.slots.len;
     var chunk: u8[32768] = [0; 32768];
     while mux.finished_count < slots_n {
         let ok_tx = mux_step_tx_and_pre_drain(
-            session, conn, hpack_idx, hpack_enc, hpack_dec, shaping, reqs, parsed_reqs,
-            wr_dl, max_body_bytes, mux, out_result,
+            session, conn, cfg, hpack_enc, hpack_dec, reqs, parsed_reqs, mux, out_result,
         );
         guard ok_tx else { mux.conn_failed = true; return; }
         if mux.finished_count >= mux.slots.len || mux.active_count == 0 { break; }
-        let step_tmo, ok_tmo = wing::next_body_step_timeout_ms(deadline_ns, eff_timeout);
+        let step_tmo, ok_tmo = wing::next_body_step_timeout_ms(deadline_ns, cfg.eff_timeout);
         guard ok_tmo else { mux.conn_failed = true; return; }
         let n = conn.transport.recv_slice(chunk[..], step_tmo);
         if n > 0 {
@@ -2793,7 +2939,7 @@ fn run_h2_mux_io_loop(
             mux.rx_accum.append(chunk[..n]);
         }
         let ok_rx = mux_drain_rx_frames(
-            conn, hpack_idx, hpack_enc, hpack_dec, max_body_bytes, wr_dl, mux, out_result,
+            conn, cfg.hpack_idx, hpack_enc, hpack_dec, cfg.max_body_bytes, cfg.wr_dl, mux, out_result,
         );
         guard ok_rx else { mux.conn_failed = true; return; }
         if n <= 0 && mux.active_count > 0 { mux.conn_failed = true; return; }
@@ -2817,7 +2963,7 @@ fn run_h2_mux_attempt(
     let conn .= session.pool.conns[c_idx];
     record_session_transport_meta(session, conn);
     let hpack_idx, is_new = net::acquire_hpack_slot_id(conn);
-    guard hpack_idx >= 0 && hpack_idx < 64 else { return; }
+    guard ensure_h2_mux_slot(hpack_idx) else { return; }
     if is_new {
         http2::reset_hpack_slot(hpack_idx);
         mux_reset_slot(hpack_idx);
@@ -2837,19 +2983,16 @@ fn run_h2_mux_attempt(
     }
     let max_body_bytes: u64 = if session.max_response_body_bytes > 0 {
         session.max_response_body_bytes as u64
-    } else {
-        wing::DEFAULT_MAX_RESPONSE_BODY_BYTES
-    };
+    } else { wing::DEFAULT_MAX_RESPONSE_BODY_BYTES };
     let eff_timeout = calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, 0);
     let wr_dl = if session.write_timeout_ms > 0 {
         core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(session.write_timeout_ms, 1000000))
-    } else {
-        0
+    } else { 0 };
+    let run_cfg = H2MuxRunConfig {
+        hpack_idx:      hpack_idx, shaping: shaping.h2, eff_timeout: eff_timeout, wr_dl: wr_dl,
+        max_body_bytes: wing::resolve_max_body_bytes(max_body_bytes),
     };
-    run_h2_mux_io_loop(
-        session, conn, hpack_idx, hpack_enc, hpack_dec, shaping.h2, reqs, parsed_reqs,
-        eff_timeout, wr_dl, wing::resolve_max_body_bytes(max_body_bytes), mux, out_result,
-    );
+    run_h2_mux_io_loop(session, conn, run_cfg, hpack_enc, hpack_dec, reqs, parsed_reqs, mux, out_result);
     mux_linearize_bodies(mux, out_result);
     mux_finalize_unfinished_slots(mux, out_result, out_retries);
 

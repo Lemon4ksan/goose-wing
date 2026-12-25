@@ -6,13 +6,13 @@
 """scripts/verify_ct_asm.py.
 
 Machine-level constant-time assembly and Dudect statistical timing verifier.
-1. Emits C source from tests/lit/verify_constant_time_dudect.goose via `goose --standalone`.
+1. Emits C source from tests/lit/crypto_tls/verify_constant_time_dudect.goose via `goose --standalone`.
 2. Compiles to x86_64 assembly (`gcc -O3 -S`) and inspects the generated instruction
    stream of `wing_ct_eq_tag16_asm` and `wing_ct_eq_tag32_asm` to verify that after the
    initial public-length guard (`len == 16` / `len == 32`), all secret-byte comparisons
    compile to branchless bitwise XOR/OR/SHIFT/SETCC instructions with zero secret-dependent
    conditional jumps.
-3. Executes the native LIT suite `tests/lit/verify_constant_time_dudect.goose` (Welch's t-test).
+3. Executes the native LIT suite `tests/lit/crypto_tls/verify_constant_time_dudect.goose` (Welch's t-test).
 """
 
 import argparse
@@ -123,7 +123,7 @@ def main() -> int:
     cache_dir = root / ".lit" / "cache" / "ct_asm"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    lit_src = root / "tests" / "lit" / "verify_constant_time_dudect.goose"
+    lit_src = root / "tests" / "lit" / "crypto_tls" / "verify_constant_time_dudect.goose"
     c_out = cache_dir / "ct_asm.c"
     h_out = cache_dir / "ct_asm.h"
 

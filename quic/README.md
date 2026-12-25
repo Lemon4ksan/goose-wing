@@ -290,3 +290,32 @@ search, and blackhole recovery. `bbr.goose` provides a leaky-bucket `Pacer`, a
 BBRv3 controller (`BbrState`) with bandwidth-delay product estimation and
 ECN/loss response, and an RFC 9438 `CubicState` controller with
 application-limited epoch freezing.
+
+### Endpoint Telemetry & Arena Reclamation (`endpoint.goose`, `server_endpoint.goose`)
+
+```goose
+struct QuicEndpointDropStats {
+    addr_events:       u64 = 0,
+    dgram_events:      u64 = 0,
+    ep_quota_events:   u64 = 0,
+    global_pool_full:  u64 = 0,
+    reclaimed_by_peer: u64 = 0,
+}
+
+struct QuicServerDropStats {
+    global_pool_full: u64 = 0,
+}
+
+fn quic_endpoint_drop_stats(ep: const QuicEndpoint&) -> QuicEndpointDropStats
+fn quic_endpoint_conn_drop_stats(ep: const QuicEndpoint&, conn_id: u64) -> QuicEndpointDropStats
+fn quic_endpoint_trim_arenas() -> i64
+fn quic_server_drop_stats(ep: const QuicServerEndpoint&) -> QuicServerDropStats
+fn quic_server_trim_arenas() -> i64
+```
+
+Both endpoints store endpoint, connection, and event pools in
+`core::NestSlot<T>` arenas with O(1) open-addressed `conn_id` and CID lookup
+tables. Drop counters track every bounded-queue drop (`16` addr, `32` dgram,
+`1024` per-endpoint, `4096` global) and peer fairness reclamation. The
+`*_trim_arenas()` helpers shrink trailing free slots while preserving ABA
+generation counters and clearing empty index maps.

@@ -35,14 +35,14 @@ under 10.8 KB (hard cap: 13.5 KB) so neither truncates. See
   goose check --bce-lines wing_h1.goose      # plus standalone roots (e.g. wing_spar.goose)
   goose-lit gate auth/jwks.goose 25
   goose-lit crap http/headers.goose --threshold 25.0
-  goose-lit tests/lit/lit_wire_and_e2e.goose
+  goose-lit tests/lit/wire_cross/lit_wire_and_e2e.goose
   python scripts/test_lit.py                 # just lit
   just logbook                               # regen docs/logbook/ with --lint
   just logbook-check                         # CI drift check (--check)
   ```
 - `scripts/verify_wing_gate.py` fails closed on `goose check` errors and missing
   `goose-lit`. Run `goose check --bce-lines` explicitly on standalone roots
-  such as `wing_h1.goose` (and planned `wing_spar.goose`).
+  such as `wing_h1.goose` (and `wing_spar.goose`).
 - LIT directives: `// RUN: goose %s | %FileCheck %s`, `// RUN: goose check %s`,
   `// CHECK:`, `// CHECK-NEXT:`, `// CHECK-NOT:`.
 
@@ -62,9 +62,8 @@ under 10.8 KB (hard cap: 13.5 KB) so neither truncates. See
 
 ## Tests, `tests/flights/`, and honest skips
 
-- Add new tests to the domain flight under `tests/flights/` (once landed) rather
-  than creating new `tests/*regress*.goose` or
-  `tests/lit/verify_regression_*_c1/_c2.goose` files.
+- Add new tests to the domain flight under `tests/flights/` rather than
+  creating new `tests/unit/regress/*` files or standalone `_c1`/`_c2` LIT files.
 - Never print fake `=true` assertions when an OS dependency (OpenSSL, SChannel,
   Docker) is missing. Fail, or emit an explicit `SKIP` outside `=true` checks.
 

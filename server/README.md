@@ -172,7 +172,11 @@ Constructs and configures `HttpServer`, applies timeouts, payload limits,
 TLS/mTLS policies, and runs synchronous or Sans-IO serving entrypoints.
 
 ```goose
-struct HttpServer { ... }
+struct HttpServer {
+    ...
+    max_h2_sessions: i32 = 0, // 0 => 128 default; opt-in ceiling 4096
+    ...
+}
 enum ServerHeaderPolicy { Standard, OmitServer, OmitDate, OmitBoth }
 enum H1WireParseStatus { Ok, Incomplete, BadRequest, HeadersTooLarge, ContentTooLarge }
 struct ServerSocketOptions {
@@ -180,6 +184,8 @@ struct ServerSocketOptions {
 }
 
 fn new_http_server(host_str: const u8[:] = "127.0.0.1", port_num: u16 = 8080) -> HttpServer
+fn destroy_http_server(server: HttpServer&)
+fn trim_server_thread_pools()
 fn init_http_server_inplace(server: HttpServer&, host_str: const u8[:] = "127.0.0.1", port_num: u16 = 8080)
 fn new_http_server_with_quota<Q>(host_str: const u8[:], port_num: u16, quota: Q) -> HttpServer
 fn set_header_memoization(server: HttpServer&, enabled: bool)
@@ -203,6 +209,14 @@ fn accept_tls_backend_connection(srv: const HttpServer&, client_fd: i64, alpn_wi
 fn handle_connection_wire<B>(server: HttpServer&, client_ip: const u8[:], wire_in: const u8[:], now_ns: u64, wire_out: B&) -> PipelineOutcome, bool
 fn serve_static_mmap_file<B>(filepath: const u8[:], content_type: const u8[:], server_name: const u8[:], wire_out: B&) -> bool
 ```
+
+`HttpServer.max_h2_sessions` defaults to `0`, which resolves to
+`REACTOR_MAX_H2_SESSIONS` (`128`) in `server/reactor.goose`. Set it between `1`
+and `REACTOR_MAX_H2_SESSIONS_CEIL` (`4096`) to opt into higher per-worker HTTP/2
+session limits (`h2_sessions` grows lazily from 0 bytes up to that ceiling).
+`destroy_http_server` idempotently resets and releases thread-local `TopicTree`
+and `SharedWsCompressor` slots owned by `server`; `trim_server_thread_pools`
+shrinks trailing unused slots and rebuilds their free-index stacks.
 
 ### 2. Reactors, async host loop, and HTTP/3 (`server/reactor.goose`, `server/async_reactor.goose`, `server/soa_timer.goose`)
 
@@ -262,6 +276,52 @@ fn add_delete_route(server: HttpServer&, path: const u8[:], handler_id: i32)
 fn make_route_group(prefix: const u8[:], pso_mask: u64 = DEFAULT_ROUTE_PSO_MASK, ingress_mask: u64 = wire::STAGE_SRV_IN_DEFAULT_MASK, egress_mask: u64 = wire::STAGE_SRV_OUT_DEFAULT_MASK) -> RouteGroup
 fn add_group_route(router: RadixRouter&, group: const RouteGroup&, method: const u8[:], sub_path: const u8[:], handler_id: i32) -> bool
 fn match_route(router: const RadixRouter&, method: const u8[:], path: const u8[:], params: http::ZeroAllocParams&) -> RouteMatchResult
+```
+
+### 3b. Opt-in multi-worker runner (`server/workers.goose`)
+
+Share-nothing `SO_REUSEPORT` multi-worker launcher. Intentionally not imported
+by `wing.goose` because Goose's TinyCC JIT (`goose run`) rejects any program
+containing `thread_fn` or `thread_spawn`; compile executables importing
+`server.workers` with `goose build`. Each worker calls `destroy_http_server` and
+`trim_server_thread_pools` on exit.
+
+```goose
+import wing;
+import server.workers;
+
+struct ReactorWorkerPoolConfig {
+    worker_count:               i32                   = 0,
+    max_connections_per_worker: i64                   = 0,
+    listen_backlog:             i32                   = 128,
+    tcp_nodelay:                bool                  = true,
+    accel_mode:                 net::ReactorAccelMode = net::ReactorAccelMode.Auto,
+}
+
+fn serve_workers(srv: const HttpServer&, cfg: ReactorWorkerPoolConfig = ReactorWorkerPoolConfig { .. }) -> i64
+```
+
+### 3c. Packed route snapshot (`server/packed_router.goose`)
+
+Compiles a builder `RadixTree` bottom-up into a self-relative variable-size enum
+arena (`PackedRoute..[>..]`) linked via backward varint offsets
+(`PackedRoute..&<varint>?`), supporting zero-copy `bytes_of` and verified
+`from_bytes` snapshots.
+
+```goose
+struct PackedRouteMeta {
+    handler_id:   i32 = -1,
+    entries_mask: u32 = 0,
+    pso_mask:     u64 = 0,
+    ingress_mask: u64 = 0,
+    egress_mask:  u64 = 0,
+}
+
+enum PackedRoute { Leaf, Branch, Param, CatchAll, Sib }
+
+fn compile_packed_route_tree(tree: const RadixTree&, out: PackedRoute..[>..]&) -> bool
+fn find_packed_route_root(arena: const PackedRoute..[>..]&) -> const PackedRoute..?
+fn match_packed_route(arena: const PackedRoute..[>..]&, path: const u8[:], params: http::ZeroAllocParams&) -> RouteMatchResult
 ```
 
 ### 4. Middleware pipeline and request context (`server/pipeline.goose`)

@@ -320,10 +320,13 @@ fn dispatch_acquired_pooled_hop(
     let is_h2 = c_idx >= 0 && c_idx < session.pool.conns.len &&
         session.pool.conns[c_idx].protocol == net::NegotiatedProtocol.Http2;
     if is_h2 {
-        let ok_h2 = dispatch_pooled_h2_hop(
-            session, conn_id, ctx.current_method[..], ctx, current_url, is_https,
-            origin_buf, curr_path, now_sec, now_ns, resp, out_arena,
-        );
+        let h2_target = PooledH2HopTarget {
+            method:   ctx.current_method[..],
+            is_https: is_https,
+            now_sec:  now_sec,
+            now_ns:   now_ns,
+        };
+        let ok_h2 = dispatch_pooled_h2_hop(session, conn_id, h2_target, ctx, current_url, resp, out_arena);
         guard ok_h2 else {
             return make_pooled_exchange_error(resp, "HTTP/2 exchange failed");
         }

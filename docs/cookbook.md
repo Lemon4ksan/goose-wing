@@ -315,7 +315,7 @@ Gotcha: `tls_server_ctx_set_default_ocsp_response` and
 `configure_server_mtls_mode` rejects an empty `ca_pem_file` whenever `mode !=
 TlsClientAuthMode.None`. For QUIC servers, staple via
 `tls::tls_ocsp_staple_create` and `tls::quic_tls_server_set_ocsp_response`. See
-[`tests/lit/verify_tls_ocsp_mtls_chain.goose`](../tests/lit/verify_tls_ocsp_mtls_chain.goose),
+[`tests/lit/crypto_tls/verify_tls_ocsp_mtls_chain.goose`](../tests/lit/crypto_tls/verify_tls_ocsp_mtls_chain.goose),
 [`tls/backend.goose`](../tls/backend.goose), and
 [`server/sni.goose`](../server/sni.goose).
 
@@ -796,7 +796,7 @@ them before stepping again. Fatal errors emit `Effect.Send` (4xx or GOAWAY)
 first and `Effect.Close` on the following step or `Input.Flush`. To construct
 synthetic requests for deterministic tests, see `spar::tunnel_build_req`,
 `spar::tunnel_push_hdr`, and `spar::ChaosConfig` in
-[`tests/lit/verify_spar_dst.goose`](../tests/lit/verify_spar_dst.goose).
+[`tests/lit/wire_cross/verify_spar_dst.goose`](../tests/lit/wire_cross/verify_spar_dst.goose).
 
 ## 12. Common pitfalls checklist
 

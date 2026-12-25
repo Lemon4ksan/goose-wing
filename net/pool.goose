@@ -179,10 +179,10 @@ enum NegotiatedProtocol {
     Http3Quic,
 }
 
-const MAX_POOLED_HPACK_SLOTS: i64 = 64;
+const MAX_POOLED_HPACK_SLOTS: i64 = 4096;
 
 // L4 occupancy bitmap for per-connection protocol header-compression slots (storage lives in wing_http2).
-var g_hpack_slot_used: bool[64] = [false; 64];
+var g_hpack_slot_used: bool[4096] = [false; 4096];
 
 // Active or idle pooled TCP/TLS/QUIC connection representation.
 struct PooledConnection {

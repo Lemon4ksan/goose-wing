@@ -96,10 +96,10 @@ Forwarders: `airbrake.goose` defines `SPAR_AIRBRAKE_POLICY` and imports
 
 ```bash
 goose check --bce-lines wing_spar.goose
-goose-lit tests/lit/verify_spar_dst.goose
+goose-lit tests/lit/wire_cross/verify_spar_dst.goose
 ```
 
-[`tests/lit/verify_spar_dst.goose`](../tests/lit/verify_spar_dst.goose) checks
+[`tests/lit/wire_cross/verify_spar_dst.goose`](../tests/lit/wire_cross/verify_spar_dst.goose) checks
 nine deterministic scenarios: muxed H2-to-H1 forwarding, 1-byte split reads,
 jittered coalescing, Slowloris timeouts, Rapid Reset, CL+TE and TE+CL smuggling
 rejection, H2 trailers, HPACK dynamic table size updates, and `molt`/`nest`/

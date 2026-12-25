@@ -55,6 +55,7 @@ root struct AsyncServerReactor {
     free_conns:            i32[>..<]                               = [],
     h2_sessions:           server_internal::H2ServerSession[>..]   = [],
     h2_in_use:             bool[>..]                               = [],
+    h2_free:               i32[>..<]                               = [],
     ws_sessions:           realtime::WebSocketSession[>..]         = [],
     ws_in_use:             bool[>..]                               = [],
     free_ws:               i32[>..<]                               = [],

@@ -12,6 +12,7 @@ import rfc.h2;
 import rfc.grpc;
 import wire.types;
 import wire.h2;
+import http2.framing;
 import http2.hpack;
 import http.headers;
 import http.request;
@@ -1694,8 +1695,17 @@ fn decode_h2_grpc_headers_frame(
         && pending.headers.entries.len == 0 else {
         return false;
     }
-    let frag, ok_frag = grpc_internal::slice_h2_headers_fragment(payload, hdr.flags, hdr.stream_id);
-    guard ok_frag else { return false; }
+    // Defense(h2-headers-bounds): Passes no_rfc7540_priorities=false so RFC 9113 Section 6.2
+    // padding bounds (1 + prio + pad_len <= payload.len) and self-dependency rejection
+    // (stream_dep != hdr.stream_id) are both enforced by the shared http2 helper.
+    let fh = http2::FrameHeader {
+        length:     hdr.length,
+        frame_type: hdr.frame_type,
+        flags:      hdr.flags,
+        stream_id:  hdr.stream_id,
+    };
+    let frag, f_err = http2::extract_headers_frame_payload(fh, payload, false);
+    guard f_err == rfc::H2_ERR_NO_ERROR else { return false; }
     if (hdr.flags & rfc::H2_FLAG_END_HEADERS) == 0 {
         http::reset_request(pending);
         guard pending.body.try_append(frag) else { return false; }

@@ -7,6 +7,7 @@ namespace wing_h3_internal;
 
 import std;
 import core;
+import core.io.molt;
 import rfc.h2;
 import rfc.h3_quic;
 import http.headers;
@@ -27,45 +28,53 @@ namespace wire = wing_wire;
 // ---- Large Body / Header Pools & Stream Error Isolation ----------------
 
 struct H3ConnLargeBuf {
-    in_use: bool        = false,
-    data:   u8[..65536] = [],
+    data: u8[..65536] = [],
 }
 
-var g_h3_conn_bodies:      H3ConnLargeBuf[>..] = [];
-var g_h3_conn_free_bodies: i64[>..]            = [];
-var g_h3_conn_hdrs:        H3ConnLargeBuf[>..] = [];
-var g_h3_conn_free_hdrs:   i64[>..]            = [];
+var g_h3_conn_bodies: core::NestSlot<H3ConnLargeBuf>[>..] = [];
+var g_h3_conn_bodies_fs = core::NestFreeState { .. };
+var g_h3_conn_hdrs: core::NestSlot<H3ConnLargeBuf>[>..] = [];
+var g_h3_conn_hdrs_fs = core::NestFreeState { .. };
 
-fn acquire_large_buf(pool: H3ConnLargeBuf[>..]&, free_list: i64[>..]&) -> i64 {
-    let idx = core::freelist_acquire(pool, free_list);
-    guard idx >= 0 && idx < pool.len else { return -1; }
-    pool[idx].in_use = true;
-    pool[idx].data.clear();
+fn acquire_large_buf(
+    pool: core::NestSlot<H3ConnLargeBuf>[>..]&,
+    fs:   core::NestFreeState&,
+) -> i64 {
+    let h, ok = core::nest_arena_acquire(pool, fs, 0, H3ConnLargeBuf { .. });
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < pool.len else { return -1; }
+    pool[idx].value.data.clear();
     return idx;
 }
 
-fn free_large_buf(pool: H3ConnLargeBuf[>..]&, free_list: i64[>..]&, buf_slot: i64&) {
+fn free_large_buf(
+    pool:     core::NestSlot<H3ConnLargeBuf>[>..]&,
+    fs:       core::NestFreeState&,
+    buf_slot: i64&,
+) {
     let idx = buf_slot;
-    guard idx >= 0 && idx < pool.len else { buf_slot = -1; return; }
-    if pool[idx].in_use {
-        pool[idx].in_use = false;
-        pool[idx].data.clear();
-        free_list.push(idx);
-    }
     buf_slot = -1;
+    guard idx >= 0 && idx < pool.len else { return; }
+    let ns .= pool[idx];
+    guard ns.molt.phase == core::MoltPhase.Live else { return; }
+    let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
+    let ok = core::nest_release_with(pool[..], fs, h) { v =>
+        v.data.clear();
+    };
+    guard ok else { return; }
 }
 
 fn release_stream_large_bufs(st: http3::StreamEntry&) {
-    free_large_buf(g_h3_conn_bodies, g_h3_conn_free_bodies, st.body_buf_idx);
-    free_large_buf(g_h3_conn_hdrs, g_h3_conn_free_hdrs, st.hdr_buf_idx);
+    free_large_buf(g_h3_conn_bodies, g_h3_conn_bodies_fs, st.body_buf_idx);
+    free_large_buf(g_h3_conn_hdrs, g_h3_conn_hdrs_fs, st.hdr_buf_idx);
 }
 
 fn get_stream_body_slice(st: const http3::StreamEntry&) -> const u8[:] {
     let idx = st.body_buf_idx;
     if idx >= 0 && idx < g_h3_conn_bodies.len {
         let entry .= g_h3_conn_bodies[idx];
-        if entry.in_use {
-            return entry.data[..];
+        if entry.molt.phase == core::MoltPhase.Live {
+            return entry.value.data[..];
         }
     }
     let rlen = st.received_body.len;
@@ -77,8 +86,9 @@ fn get_stream_body_slice(st: const http3::StreamEntry&) -> const u8[:] {
 
 fn drain_stream_body_slice(st: http3::StreamEntry&, out: u8[>..]&) -> i64 {
     let idx = st.body_buf_idx;
-    if idx >= 0 && idx < g_h3_conn_bodies.len && g_h3_conn_bodies[idx].in_use {
-        let buf .= g_h3_conn_bodies[idx].data;
+    if idx >= 0 && idx < g_h3_conn_bodies.len &&
+       g_h3_conn_bodies[idx].molt.phase == core::MoltPhase.Live {
+        let buf .= g_h3_conn_bodies[idx].value.data;
         let n = buf.len;
         if n > 0 {
             out.append(buf[..]);
@@ -821,7 +831,7 @@ fn append_stream_body(stream: http3::StreamEntry&, payload: const u8[:]) -> u64 
     guard payload.len > 0 else { return rfc::H3_ERR_NO_ERROR; }
     let b_slot = stream.body_buf_idx;
     if b_slot >= 0 && b_slot < g_h3_conn_bodies.len {
-        let buf .= g_h3_conn_bodies[b_slot].data;
+        let buf .= g_h3_conn_bodies[b_slot].value.data;
         guard buf.try_append(payload) else {
             return rfc::H3_ERR_EXCESSIVE_LOAD;
         }
@@ -830,13 +840,13 @@ fn append_stream_body(stream: http3::StreamEntry&, payload: const u8[:]) -> u64 
             return rfc::H3_ERR_EXCESSIVE_LOAD;
         }
     } else {
-        let b_idx = acquire_large_buf(g_h3_conn_bodies, g_h3_conn_free_bodies);
+        let b_idx = acquire_large_buf(g_h3_conn_bodies, g_h3_conn_bodies_fs);
         guard b_idx >= 0 && b_idx < g_h3_conn_bodies.len else {
             return rfc::H3_ERR_EXCESSIVE_LOAD;
         }
-        let buf .= g_h3_conn_bodies[b_idx].data;
+        let buf .= g_h3_conn_bodies[b_idx].value.data;
         guard buf.try_append(stream.received_body[..]) && buf.try_append(payload) else {
-            free_large_buf(g_h3_conn_bodies, g_h3_conn_free_bodies, b_idx);
+            free_large_buf(g_h3_conn_bodies, g_h3_conn_bodies_fs, b_idx);
             return rfc::H3_ERR_EXCESSIVE_LOAD;
         }
         stream.received_body.clear();
@@ -987,7 +997,7 @@ inline fn start_bidi_frame_payload(
         }
         st.rx_partial_buf.clear();
         if hdr.payload_len > (st.rx_partial_buf.cap as u64) {
-            let h_idx = acquire_large_buf(g_h3_conn_hdrs, g_h3_conn_free_hdrs);
+            let h_idx = acquire_large_buf(g_h3_conn_hdrs, g_h3_conn_hdrs_fs);
             guard h_idx >= 0 else { return fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD); }
             st.hdr_buf_idx = h_idx;
         }
@@ -1029,7 +1039,7 @@ inline fn step_bidi_payload_chunk(
     } else if st.rx_stage == http3::H3BidiRxStage.ReadHeadersPayload {
         let h_slot = st.hdr_buf_idx;
         if h_slot >= 0 && h_slot < g_h3_conn_hdrs.len {
-            guard g_h3_conn_hdrs[h_slot].data.try_append(buf[cur..next_pos]) else {
+            guard g_h3_conn_hdrs[h_slot].value.data.try_append(buf[cur..next_pos]) else {
                 return fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
             }
         } else {
@@ -1049,12 +1059,12 @@ inline fn step_bidi_payload_chunk(
 
     let h_idx = st.hdr_buf_idx;
     if h_idx >= 0 && h_idx < g_h3_conn_hdrs.len {
-        let h_entry .= g_h3_conn_hdrs[h_idx];
+        let h_entry .= g_h3_conn_hdrs[h_idx].value;
         let hdr = http3::FrameHeader {
             frame_type: ftype, payload_len: h_entry.data.len as u64, header_len: 0,
         };
         let d_err = dispatch_bidi_stream_frame(conn, s_idx, hdr, h_entry.data[..]);
-        free_large_buf(g_h3_conn_hdrs, g_h3_conn_free_hdrs, st.hdr_buf_idx);
+        free_large_buf(g_h3_conn_hdrs, g_h3_conn_hdrs_fs, st.hdr_buf_idx);
         return d_err;
     }
     let hdr = http3::FrameHeader { frame_type: ftype, payload_len: st.rx_partial_buf.len as u64, header_len: 0 };

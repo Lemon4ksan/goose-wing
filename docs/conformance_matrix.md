@@ -19,7 +19,7 @@ against [goose-wing](../README.md).
 | QPACK differential (nghttp3) | RFC 9204 | 185 (plus quiche check) | 185 | 0 | 100.0% | `python scripts/qpack_differential.py` |
 | H2 + TLS 1.3 differential | RFC 8446 / RFC 9113 | 17 (13 Go/Wing + 4 OpenSSL/Wing) | 17 | 0 | 100.0% | `python scripts/h2_tls_differential.py -v` |
 | BoGo TLS 1.3 shim (local) | RFC 8446 / RFC 9849 / RFC 6960 | 31 local shim cases (mTLS, ECH, OCSP, alerts) | 31 | 0 | 100.0% (local shim) | `python tools/bogo.py --local` |
-| Curated BoGo & x509-limbo | RFC 8446, RFC 5280, RFC 6125 | 13 curated LIT checks | 13 | 0 | 100.0% of subset | `goose-lit tests/lit/verify_bogo_x509_limbo.goose` |
+| Curated BoGo & x509-limbo | RFC 8446, RFC 5280, RFC 6125 | 13 curated LIT checks | 13 | 0 | 100.0% of subset | `goose-lit tests/lit/crypto_tls/verify_bogo_x509_limbo.goose` |
 
 ---
 
@@ -148,13 +148,13 @@ BoringSSL BoGo and Trail of Bits x509-limbo run through two entrypoints:
    reconstruction remains blocked by `tls/` ClientHello inner compression;
    containerized upstream BoGo runs via `python tools/bogo.py`.
 2. Curated LIT checks via
-   [tests/lit/verify_bogo_x509_limbo.goose](../tests/lit/verify_bogo_x509_limbo.goose)
+   [tests/lit/crypto_tls/verify_bogo_x509_limbo.goose](../tests/lit/crypto_tls/verify_bogo_x509_limbo.goose)
    (13/13 passed inside the LIT suite rather than the external Go/Python
    corpora):
 
 ```bash
 python tools/bogo.py --local
-goose-lit tests/lit/verify_bogo_x509_limbo.goose
+goose-lit tests/lit/crypto_tls/verify_bogo_x509_limbo.goose
 ```
 
 - Local BoGo shim suite: 31/31 passed (100.0%).

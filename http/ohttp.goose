@@ -46,7 +46,8 @@ struct OhttpSession {
 const OHTTP_REPLAY_CACHE_CAP: i64 = 256;
 
 // Bounded exact fail-closed replay cache of SHA-256(`enc`) digests with TTL (RFC 9458 §6.5.2).
-// Exact capacity saturation fail-closed is locked by tests/security_http_scan_test.goose (Alert #440);
+// Exact capacity saturation fail-closed is locked by
+// tests/unit/security/security_http_test.goose (Alert #440);
 // high-throughput gateways should use `OhttpStrikeRegister` + `ohttp_open_request_strike`.
 struct OhttpReplayCache {
     enc_hashes:   u8[32][256] = [[0; 32]; 256],

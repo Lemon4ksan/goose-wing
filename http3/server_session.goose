@@ -4,6 +4,8 @@
 namespace wing_http3;
 
 import core.bytes;
+import core.io.molt;
+import core.io.nest;
 import core.math;
 import core.ufcs;
 import http.headers;
@@ -80,7 +82,6 @@ struct H3EdgeEventView {
 }
 
 struct H3EdgeHdrBuf {
-    in_use:  bool                     = false,
     entries: http::HeaderEntry[..512] = [],
     raw:     u8[..65536]              = [],
 }
@@ -132,25 +133,28 @@ struct H3EdgeUniPending {
 }
 
 struct H3EdgeIgnoredUni {
-    in_use:    bool = false,
-    next_idx:  i64  = -1,
-    stream_id: u64  = 0,
+    next_idx:  i64 = -1,
+    stream_id: u64 = 0,
 }
 
 struct H3EdgeChunk {
-    in_use:     bool        = false,
     next_chunk: i64         = -1,
     buf:        u8[..16384] = [],
 }
 
 struct H3EdgeHdrAccum {
-    in_use: bool        = false,
-    buf:    u8[..65536] = [],
+    buf: u8[..65536] = [],
+}
+
+struct H3EdgeUniBufs {
+    ctrl_payload_buf: u8[..1024] = [],
+    qenc_rx_buf:      u8[..4096] = [],
+    qdec_rx_buf:      u8[..1024] = [],
+    qenc_tx_buf:      u8[..4096] = [],
+    qdec_tx_buf:      u8[..1024] = [],
 }
 
 struct H3EdgeQueuedEvent {
-    in_use:     bool            = false,
-    next_idx:   i64             = -1,
     kind:       H3EdgeEventKind = H3EdgeEventKind.None,
     stream_id:  u64             = 0,
     hdr_idx:    i64             = -1,
@@ -160,7 +164,6 @@ struct H3EdgeQueuedEvent {
 }
 
 struct H3EdgeStreamSlot {
-    in_use:                  bool            = false,
     next_stream:             i64             = -1,
     stream_id:               u64             = 0,
     stage:                   H3EdgeBidiStage = H3EdgeBidiStage.ReadHeader,
@@ -186,57 +189,50 @@ struct H3EdgeStreamSlot {
 }
 
 struct H3EdgeSlot {
-    active:                  bool                     = false,
-    generation:              u64                      = 0,
-    conn_failed:             bool                     = false,
-    has_peer_ctrl:           bool                     = false,
-    peer_ctrl_stream_id:     u64                      = 0,
-    has_peer_qenc:           bool                     = false,
-    peer_qenc_stream_id:     u64                      = 0,
-    has_peer_qdec:           bool                     = false,
-    peer_qdec_stream_id:     u64                      = 0,
-    peer_settings_received:  bool                     = false,
-    peer_settings:           rfc::H3Settings          = rfc::H3Settings { .. },
-    local_settings:          rfc::H3Settings          = rfc::H3Settings { .. },
-    peer_goaway_seen:        bool                     = false,
-    peer_goaway_id:          u64                      = 0,
-    has_max_push_id:         bool                     = false,
-    max_push_id:             u64                      = 0,
-    ctrl_stage:              H3EdgeCtrlStage          = H3EdgeCtrlStage.ReadHeader,
-    ctrl_hdr_buf:            u8[..16]                 = [],
-    ctrl_frame_type:         u64                      = 0,
-    ctrl_remaining:          u64                      = 0,
-    ctrl_payload_buf:        u8[..1024]               = [],
-    ctrl_empty_streak:       u32                      = 0,
-    ctrl_glitch_count:       u32                      = 0,
-    qenc_rx_buf:             u8[..4096]               = [],
-    qdec_rx_buf:             u8[..1024]               = [],
-    qenc_tx_buf:             u8[..4096]               = [],
-    qdec_tx_buf:             u8[..1024]               = [],
-    pending_qpack_acks:      u64[..16]                = [],
-    pending_qpack_ack_rics:  u64[..16]                = [],
-    pending_qpack_cancels:   u64[..16]                = [],
-    qpack_dec_acked_count:   u64                      = 0,
-    allow_dynamic_qpack_enc: bool                     = false,
-    qpack_enc_activated:     bool                     = false,
-    uni_pending:             H3EdgeUniPending[..16]   = [],
-    ignored_uni_head:        i64                      = -1,
-    ignored_uni_count:       i64                      = 0,
-    qpack_dec_table:         QpackTable               = QpackTable { .. },
-    qpack_enc_table:         QpackTable               = QpackTable { .. },
-    stream_head:             i64                      = -1,
-    stream_count:            i64                      = 0,
-    reset_bidi_ids:          u64[..128]               = [],
-    has_reset_bidi_floor:    bool                     = false,
-    reset_bidi_floor:        u64                      = 0,
-    ev_head:                 i64                      = -1,
-    ev_tail:                 i64                      = -1,
-    queued_events:           i64                      = 0,
-    queued_data_chunks:      i64                      = 0,
-    ev_data_buf:             u8[..16384]              = [],
-    ev_hdr_entries:          http::HeaderEntry[..512] = [],
-    ev_hdr_raw:              u8[..65536]              = [],
-    tls_sni:                 u8[..255]                = [],
+    conn_failed:            bool            = false,
+    has_peer_ctrl:          bool            = false,
+    peer_ctrl_stream_id:    u64             = 0,
+    has_peer_qenc:          bool            = false,
+    peer_qenc_stream_id:    u64             = 0,
+    has_peer_qdec:          bool            = false,
+    peer_qdec_stream_id:    u64             = 0,
+    peer_settings_received: bool            = false,
+    peer_settings:          rfc::H3Settings = rfc::H3Settings { .. },
+    local_settings:         rfc::H3Settings = rfc::H3Settings { .. },
+    peer_goaway_seen:       bool            = false,
+    peer_goaway_id:         u64             = 0,
+    has_max_push_id:        bool            = false,
+    max_push_id:            u64             = 0,
+    ctrl_stage:             H3EdgeCtrlStage = H3EdgeCtrlStage.ReadHeader,
+    ctrl_hdr_buf:           u8[..16]        = [],
+    ctrl_frame_type:        u64             = 0,
+    ctrl_remaining:         u64             = 0,
+    ctrl_empty_streak:      u32             = 0,
+    ctrl_glitch_count:      u32             = 0,
+    // Uni/QPACK/control buffers and polled event views live in lazy Nest slabs (101,376 B -> 48 B inline).
+    uni_bufs_h:              core::NestHandle       = core::NestHandle { .. },
+    pending_qpack_acks:      u64[..16]              = [],
+    pending_qpack_ack_rics:  u64[..16]              = [],
+    pending_qpack_cancels:   u64[..16]              = [],
+    qpack_dec_acked_count:   u64                    = 0,
+    allow_dynamic_qpack_enc: bool                   = false,
+    qpack_enc_activated:     bool                   = false,
+    uni_pending:             H3EdgeUniPending[..16] = [],
+    ignored_uni_head:        i64                    = -1,
+    ignored_uni_count:       i64                    = 0,
+    qpack_dec_table:         QpackTable             = QpackTable { .. },
+    qpack_enc_table:         QpackTable             = QpackTable { .. },
+    stream_head:             i64                    = -1,
+    stream_count:            i64                    = 0,
+    reset_bidi_ids:          u64[..128]             = [],
+    has_reset_bidi_floor:    bool                   = false,
+    reset_bidi_floor:        u64                    = 0,
+    ev_fifo:                 core::NestFifo         = core::NestFifo { .. },
+    queued_events:           i64                    = 0,
+    queued_data_chunks:      i64                    = 0,
+    ev_data_h:               core::NestHandle       = core::NestHandle { .. },
+    ev_hdr_h:                core::NestHandle       = core::NestHandle { .. },
+    tls_sni:                 u8[..255]              = [],
     tiny_data_limiter: core::TokenBucket = core::TokenBucket {
         tokens:         H3_EDGE_TINY_DATA_BURST,
         burst:          H3_EDGE_TINY_DATA_BURST,
@@ -245,128 +241,163 @@ struct H3EdgeSlot {
     },
 }
 
-var g_h3_edge_slots:      H3EdgeSlot[>..] = [];
-var g_h3_edge_free_slots: i64[>..]        = [];
-var g_h3_edge_next_gen = 1 as u64;
+var g_h3_edge_slots: core::NestSlot<H3EdgeSlot>[>..] = [];
+var g_h3_edge_slots_fs = core::NestFreeState { .. };
 
-var g_h3_edge_streams:      H3EdgeStreamSlot[>..] = [];
-var g_h3_edge_free_streams: i64[>..]              = [];
+var g_h3_edge_streams: core::NestSlot<H3EdgeStreamSlot>[>..] = [];
+var g_h3_edge_streams_fs = core::NestFreeState { .. };
 
-var g_h3_edge_events:      H3EdgeQueuedEvent[>..] = [];
-var g_h3_edge_free_events: i64[>..]               = [];
+var g_h3_edge_events: core::NestSlot<H3EdgeQueuedEvent>[>..] = [];
+var g_h3_edge_events_fs = core::NestFreeState { .. };
 
-var g_h3_edge_hdr_bufs:  H3EdgeHdrBuf[>..] = [];
-var g_h3_edge_free_hdrs: i64[>..]          = [];
+var g_h3_edge_hdr_bufs: core::NestSlot<H3EdgeHdrBuf>[>..] = [];
+var g_h3_edge_hdr_bufs_fs = core::NestFreeState { .. };
 
-var g_h3_edge_chunks:      H3EdgeChunk[>..] = [];
-var g_h3_edge_free_chunks: i64[>..]         = [];
+var g_h3_edge_chunks: core::NestSlot<H3EdgeChunk>[>..] = [];
+var g_h3_edge_chunks_fs = core::NestFreeState { .. };
 
-var g_h3_edge_hdr_accums:      H3EdgeHdrAccum[>..] = [];
-var g_h3_edge_free_hdr_accums: i64[>..]            = [];
+var g_h3_edge_hdr_accums: core::NestSlot<H3EdgeHdrAccum>[>..] = [];
+var g_h3_edge_hdr_accums_fs = core::NestFreeState { .. };
 
-var g_h3_edge_ignored_uni:      H3EdgeIgnoredUni[>..] = [];
-var g_h3_edge_free_ignored_uni: i64[>..]              = [];
+var g_h3_edge_ignored_uni: core::NestSlot<H3EdgeIgnoredUni>[>..] = [];
+var g_h3_edge_ignored_uni_fs = core::NestFreeState { .. };
+
+var g_h3_edge_uni_bufs: core::NestSlot<H3EdgeUniBufs>[>..] = [];
+var g_h3_edge_uni_bufs_fs = core::NestFreeState { .. };
 
 var g_h3_edge_replay_scratch: u8[..16384] = [];
 var g_h3_edge_cookie_scratch: u8[>..]     = [];
 var g_h3_resp_qpack_scratch:  u8[>..]     = [];
 var g_h3_resp_fields_scratch: u8[>..]     = [];
 
-fn resolve_h3_edge_slot(sess: const H3EdgeSession&) -> i64, bool {
-    let idx = core::lookup_gen_slot(g_h3_edge_slots, sess);
-    return idx, idx >= 0;
-}
-
-fn alloc_h3_chunk() -> i64 {
-    let idx = core::freelist_acquire(g_h3_edge_chunks, g_h3_edge_free_chunks, H3_EDGE_MAX_GLOBAL_CHUNKS);
-    guard idx >= 0 && idx < g_h3_edge_chunks.len else { return -1; }
-    let ch .= g_h3_edge_chunks[idx];
-    ch.in_use = true;
-    ch.next_chunk = -1;
-    ch.buf.clear();
-    return idx;
-}
-
 inline fn zero_clear<B>(buf: B&) {
     if buf.len > 0 { core::secure_zeroize_slice(buf[..]); }
     buf.clear();
 }
 
-fn free_h3_chunk(idx: i64) {
-    guard idx >= 0 && idx < g_h3_edge_chunks.len && g_h3_edge_chunks[idx].in_use else { return; }
-    let ch .= g_h3_edge_chunks[idx];
-    ch.in_use = false;
+fn resolve_h3_edge_slot(sess: const H3EdgeSession&) -> i64, bool {
+    let h = core::NestHandle { slot_idx: sess.slot_idx, generation: sess.generation };
+    let idx = core::nest_lookup(g_h3_edge_slots[..], h);
+    return idx, idx >= 0;
+}
+
+fn ensure_h3_uni_bufs(slot: H3EdgeSlot&) -> i64 {
+    let cur = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    if cur >= 0 { return cur; }
+    let h, ok = core::nest_arena_acquire(
+        g_h3_edge_uni_bufs, g_h3_edge_uni_bufs_fs, 0, H3EdgeUniBufs { .. },
+    );
+    guard ok && h.slot_idx >= 0 && h.slot_idx < g_h3_edge_uni_bufs.len else { return -1; }
+    slot.uni_bufs_h = h;
+    return h.slot_idx;
+}
+
+fn release_h3_uni_bufs(slot: H3EdgeSlot&) {
+    let h = slot.uni_bufs_h;
+    slot.uni_bufs_h = core::NestHandle { .. };
+    let _ = core::nest_release_with(g_h3_edge_uni_bufs[..], g_h3_edge_uni_bufs_fs, h) { u =>
+        zero_clear(u.ctrl_payload_buf);
+        zero_clear(u.qenc_rx_buf);
+        zero_clear(u.qdec_rx_buf);
+        zero_clear(u.qenc_tx_buf);
+        zero_clear(u.qdec_tx_buf);
+    };
+}
+
+fn alloc_h3_chunk() -> i64 {
+    let h, ok = core::nest_arena_acquire(
+        g_h3_edge_chunks, g_h3_edge_chunks_fs, H3_EDGE_MAX_GLOBAL_CHUNKS as i32, H3EdgeChunk { .. },
+    );
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h3_edge_chunks.len else { return -1; }
+    let ch .= g_h3_edge_chunks[idx].value;
     ch.next_chunk = -1;
-    zero_clear(ch.buf);
-    g_h3_edge_free_chunks.push(idx);
+    ch.buf.clear();
+    return idx;
+}
+
+fn free_h3_chunk(idx: i64) {
+    guard idx >= 0 && idx < g_h3_edge_chunks.len else { return; }
+    let ns .= g_h3_edge_chunks[idx];
+    guard ns.molt.phase == core::MoltPhase.Live else { return; }
+    let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
+    let _ = core::nest_release_with(g_h3_edge_chunks[..], g_h3_edge_chunks_fs, h) { ch =>
+        ch.next_chunk = -1;
+        zero_clear(ch.buf);
+    };
 }
 
 fn free_h3_chunk_chain(head: i64) {
     var curr = head;
     for _ in g_h3_edge_chunks.len {
         guard curr >= 0 && curr < g_h3_edge_chunks.len else { break; }
-        let next_id = g_h3_edge_chunks[curr].next_chunk;
+        let next_id = g_h3_edge_chunks[curr].value.next_chunk;
         free_h3_chunk(curr);
         curr = next_id;
     }
 }
 
 fn alloc_h3_hdr_accum() -> i64 {
-    let idx = core::freelist_acquire(
-        g_h3_edge_hdr_accums, g_h3_edge_free_hdr_accums, H3_EDGE_MAX_GLOBAL_HDR_ACCUMS,
+    let h, ok = core::nest_arena_acquire(
+        g_h3_edge_hdr_accums, g_h3_edge_hdr_accums_fs,
+        H3_EDGE_MAX_GLOBAL_HDR_ACCUMS as i32, H3EdgeHdrAccum { .. },
     );
-    guard idx >= 0 && idx < g_h3_edge_hdr_accums.len else { return -1; }
-    let acc .= g_h3_edge_hdr_accums[idx];
-    acc.in_use = true;
-    acc.buf.clear();
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h3_edge_hdr_accums.len else { return -1; }
+    g_h3_edge_hdr_accums[idx].value.buf.clear();
     return idx;
 }
 
 fn free_h3_hdr_accum(idx: i64) {
     guard idx >= 0 && idx < g_h3_edge_hdr_accums.len else { return; }
-    let acc .= g_h3_edge_hdr_accums[idx];
-    guard acc.in_use else { return; }
-    acc.in_use = false;
-    zero_clear(acc.buf);
-    g_h3_edge_free_hdr_accums.push(idx);
+    let ns .= g_h3_edge_hdr_accums[idx];
+    guard ns.molt.phase == core::MoltPhase.Live else { return; }
+    let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
+    let _ = core::nest_release_with(g_h3_edge_hdr_accums[..], g_h3_edge_hdr_accums_fs, h) { acc =>
+        zero_clear(acc.buf);
+    };
 }
 
 fn alloc_h3_hdr_buf() -> i64 {
-    let idx = core::freelist_acquire(g_h3_edge_hdr_bufs, g_h3_edge_free_hdrs, H3_EDGE_MAX_GLOBAL_HDR_BUFS);
-    guard idx >= 0 && idx < g_h3_edge_hdr_bufs.len else { return -1; }
-    let slot .= g_h3_edge_hdr_bufs[idx];
-    slot.in_use = true;
+    let h, ok = core::nest_arena_acquire(
+        g_h3_edge_hdr_bufs, g_h3_edge_hdr_bufs_fs, H3_EDGE_MAX_GLOBAL_HDR_BUFS as i32, H3EdgeHdrBuf { .. },
+    );
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_h3_edge_hdr_bufs.len else { return -1; }
+    let slot .= g_h3_edge_hdr_bufs[idx].value;
     slot.entries.clear();
     slot.raw.clear();
     return idx;
 }
 
 fn free_h3_hdr_buf(idx: i64) {
-    guard idx >= 0 && idx < g_h3_edge_hdr_bufs.len && g_h3_edge_hdr_bufs[idx].in_use else { return; }
-    let hb .= g_h3_edge_hdr_bufs[idx];
-    hb.in_use = false;
-    hb.entries.clear();
-    zero_clear(hb.raw);
-    g_h3_edge_free_hdrs.push(idx);
+    guard idx >= 0 && idx < g_h3_edge_hdr_bufs.len else { return; }
+    let ns .= g_h3_edge_hdr_bufs[idx];
+    guard ns.molt.phase == core::MoltPhase.Live else { return; }
+    let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
+    let _ = core::nest_release_with(g_h3_edge_hdr_bufs[..], g_h3_edge_hdr_bufs_fs, h) { hb =>
+        hb.entries.clear();
+        zero_clear(hb.raw);
+    };
 }
 
 fn alloc_h3_event_node(allow_fatal: bool = false) -> i64 {
-    let limit = if allow_fatal { 0 } else { H3_EDGE_MAX_GLOBAL_EVENTS };
-    let idx = core::freelist_acquire(g_h3_edge_events, g_h3_edge_free_events, limit);
-    guard idx >= 0 && idx < g_h3_edge_events.len else { return -1; }
-    g_h3_edge_events[idx] = H3EdgeQueuedEvent { in_use: true, .. };
-    return idx;
+    let limit = if allow_fatal { 0 } else { H3_EDGE_MAX_GLOBAL_EVENTS as i32 };
+    let h, ok = core::nest_arena_acquire(
+        g_h3_edge_events, g_h3_edge_events_fs, limit, H3EdgeQueuedEvent { .. },
+    );
+    guard ok && h.slot_idx >= 0 && h.slot_idx < g_h3_edge_events.len else { return -1; }
+    return h.slot_idx;
 }
 
 fn free_h3_event_node(idx: i64) {
-    if idx < 0 || idx >= g_h3_edge_events.len || !g_h3_edge_events[idx].in_use {
-        return;
-    }
-    let ev .= g_h3_edge_events[idx];
-    let hdr_i = ev.hdr_idx;
-    let chk_i = ev.chunk_idx;
-    g_h3_edge_events[idx] = H3EdgeQueuedEvent { .. };
-    g_h3_edge_free_events.push(idx);
+    guard idx >= 0 && idx < g_h3_edge_events.len else { return; }
+    let ns .= g_h3_edge_events[idx];
+    guard ns.molt.phase == core::MoltPhase.Live else { return; }
+    let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
+    let hdr_i = ns.value.hdr_idx;
+    let chk_i = ns.value.chunk_idx;
+    guard core::nest_release(g_h3_edge_events[..], g_h3_edge_events_fs, h) else { return; }
     if hdr_i >= 0 { free_h3_hdr_buf(hdr_i); }
     if chk_i >= 0 { free_h3_chunk(chk_i); }
 }
@@ -386,7 +417,7 @@ fn enqueue_h3_event(
         free_h3_chunk(chunk_idx);
     };
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     let is_fatal = kind == H3EdgeEventKind.ProtocolError;
     if !is_fatal && slot.queued_events >= H3_EDGE_MAX_QUEUED_EVENTS_PER_SESSION {
         return false;
@@ -396,26 +427,29 @@ fn enqueue_h3_event(
     }
     let ev_idx = alloc_h3_event_node(is_fatal);
     guard ev_idx >= 0 && ev_idx < g_h3_edge_events.len else { return false; }
-    let ev .= g_h3_edge_events[ev_idx];
-    ev.kind = kind;
-    ev.stream_id = stream_id;
-    ev.hdr_idx = hdr_idx;
-    ev.chunk_idx = chunk_idx;
-    ev.end_stream = end_stream;
-    ev.error_code = error_code;
+    let ev_ns .= g_h3_edge_events[ev_idx];
+    ev_ns.value = H3EdgeQueuedEvent {
+        kind:       kind,
+        stream_id:  stream_id,
+        hdr_idx:    hdr_idx,
+        chunk_idx:  chunk_idx,
+        end_stream: end_stream,
+        error_code: error_code,
+    };
 
     slot.queued_events = core::add_sat_i64(slot.queued_events, 1);
     if chunk_idx >= 0 {
         slot.queued_data_chunks = core::add_sat_i64(slot.queued_data_chunks, 1);
     }
-    core::fifo_push(g_h3_edge_events, slot.ev_head, slot.ev_tail, ev_idx);
+    let ev_h = core::NestHandle { slot_idx: ev_idx, generation: ev_ns.molt.generation };
+    let _ = core::nest_fifo_push(g_h3_edge_events[..], slot.ev_fifo, ev_h);
     committed = true;
     return true;
 }
 
 fn emit_h3_protocol_error(slot_idx: i64, stream_id: u64, error_code: u64) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if !slot.conn_failed {
         slot.conn_failed = true;
         let _ = enqueue_h3_event(
@@ -435,8 +469,8 @@ fn cleanup_h3_stream_resources(slot_idx: i64, st_idx: i64) {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
         return;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
-    let st .= g_h3_edge_streams[st_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let st .= g_h3_edge_streams[st_idx].value;
     let acc_i = st.hdr_accum_idx;
     let blk_h = st.blocked_head;
     let tr_i = st.deferred_trailers_idx;
@@ -456,8 +490,8 @@ fn emit_h3_stream_reset(slot_idx: i64, st_idx: i64, error_code: u64) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
         return false;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
-    let st .= g_h3_edge_streams[st_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let st .= g_h3_edge_streams[st_idx].value;
     if st.errored { return !slot.conn_failed; }
     st.errored = true;
     st.finished = true;
@@ -468,28 +502,34 @@ fn emit_h3_stream_reset(slot_idx: i64, st_idx: i64, error_code: u64) -> bool {
     return !slot.conn_failed;
 }
 
+inline fn release_h3_slot_ev_hdr(slot: H3EdgeSlot&) {
+    let h = slot.ev_hdr_h;
+    slot.ev_hdr_h = core::NestHandle { .. };
+    if h.generation != 0 { free_h3_hdr_buf(h.slot_idx); }
+}
+
+inline fn release_h3_slot_ev_data(slot: H3EdgeSlot&) {
+    let h = slot.ev_data_h;
+    slot.ev_data_h = core::NestHandle { .. };
+    if h.generation != 0 { free_h3_chunk(h.slot_idx); }
+}
+
 fn wipe_h3_edge_slot_secrets(slot: H3EdgeSlot&) {
-    zero_clear(slot.ev_data_buf);
-    zero_clear(slot.ev_hdr_raw);
-    zero_clear(slot.qenc_rx_buf);
-    zero_clear(slot.qdec_rx_buf);
-    zero_clear(slot.qenc_tx_buf);
-    zero_clear(slot.qdec_tx_buf);
-    zero_clear(slot.ctrl_payload_buf);
+    release_h3_slot_ev_data(slot);
+    release_h3_slot_ev_hdr(slot);
+    release_h3_uni_bufs(slot);
     qpack_release_all_blocked(slot.qpack_dec_table);
     qpack_release_all_blocked(slot.qpack_enc_table);
     core::secure_zeroize_slice(slot.qpack_dec_table.arena[..]);
     core::secure_zeroize_slice(slot.qpack_enc_table.arena[..]);
 }
 
-fn reset_h3_edge_slot(slot_idx: i64, gen: u64) {
+fn reset_h3_edge_slot(slot_idx: i64) {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     wipe_h3_edge_slot_secrets(slot);
     // RFC 9204 Section 3.2.1: Dynamic Table Capacity - Initial decoder capacity MUST be 0 until instructed.
     slot = H3EdgeSlot {
-        active:     true,
-        generation: gen,
         qpack_dec_table: QpackTable {
             capacity_bytes:     0,
             max_capacity_bytes: H3_EDGE_QPACK_DEFAULT_CAP,
@@ -513,23 +553,22 @@ fn reset_h3_edge_slot(slot_idx: i64, gen: u64) {
 }
 
 fn free_h3_stream_slot(st_idx: i64) {
-    if st_idx < 0 || st_idx >= g_h3_edge_streams.len || !g_h3_edge_streams[st_idx].in_use {
-        return;
-    }
-    let st .= g_h3_edge_streams[st_idx];
-    let acc_i = st.hdr_accum_idx;
-    let blk_h = st.blocked_head;
-    let tr_i = st.deferred_trailers_idx;
-    g_h3_edge_streams[st_idx] = H3EdgeStreamSlot { .. };
-    g_h3_edge_free_streams.push(st_idx);
+    guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return; }
+    let ns .= g_h3_edge_streams[st_idx];
+    guard ns.molt.phase == core::MoltPhase.Live else { return; }
+    let h = core::NestHandle { slot_idx: st_idx, generation: ns.molt.generation };
+    let acc_i = ns.value.hdr_accum_idx;
+    let blk_h = ns.value.blocked_head;
+    let tr_i = ns.value.deferred_trailers_idx;
+    guard core::nest_release(g_h3_edge_streams[..], g_h3_edge_streams_fs, h) else { return; }
     release_h3_stream_handles(acc_i, blk_h, tr_i);
 }
 
 fn unlink_h3_stream_node(slot: H3EdgeSlot&, prev_idx: i64, target_idx: i64) {
     guard target_idx >= 0 && target_idx < g_h3_edge_streams.len else { return; }
-    let next_id = g_h3_edge_streams[target_idx].next_stream;
+    let next_id = g_h3_edge_streams[target_idx].value.next_stream;
     if prev_idx >= 0 && prev_idx < g_h3_edge_streams.len {
-        g_h3_edge_streams[prev_idx].next_stream = next_id;
+        g_h3_edge_streams[prev_idx].value.next_stream = next_id;
     } else {
         slot.stream_head = next_id;
     }
@@ -539,14 +578,14 @@ fn unlink_h3_stream_node(slot: H3EdgeSlot&, prev_idx: i64, target_idx: i64) {
 
 fn reap_oldest_finished_stream(slot_idx: i64) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     var prev: i64 = -1;
     var curr = slot.stream_head;
     var target_prev: i64 = -1;
     var target:      i64 = -1;
     for _ in g_h3_edge_streams.len {
         guard curr >= 0 && curr < g_h3_edge_streams.len else { break; }
-        let cur_st .= g_h3_edge_streams[curr];
+        let cur_st .= g_h3_edge_streams[curr].value;
         if cur_st.finished || cur_st.errored {
             target_prev = prev;
             target = curr;
@@ -555,20 +594,20 @@ fn reap_oldest_finished_stream(slot_idx: i64) -> bool {
         curr = cur_st.next_stream;
     }
     guard target >= 0 && target < g_h3_edge_streams.len else { return false; }
-    let target_sid = g_h3_edge_streams[target].stream_id;
+    let target_sid = g_h3_edge_streams[target].value.stream_id;
     unlink_h3_stream_node(slot, target_prev, target);
     return record_reset_bidi_stream(slot, target_sid);
 }
 
 fn find_h3_stream(slot_idx: i64, stream_id: u64) -> i64 {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return -1; }
-    var curr = g_h3_edge_slots[slot_idx].stream_head;
+    var curr = g_h3_edge_slots[slot_idx].value.stream_head;
     for _ in g_h3_edge_streams.len {
         guard curr >= 0 && curr < g_h3_edge_streams.len else { break; }
-        if g_h3_edge_streams[curr].stream_id == stream_id {
+        if g_h3_edge_streams[curr].value.stream_id == stream_id {
             return curr;
         }
-        curr = g_h3_edge_streams[curr].next_stream;
+        curr = g_h3_edge_streams[curr].value.next_stream;
     }
     return -1;
 }
@@ -577,10 +616,10 @@ fn has_active_h3_stream(slot: const H3EdgeSlot&, stream_id: u64) -> bool {
     var curr = slot.stream_head;
     for _ in g_h3_edge_streams.len {
         guard curr >= 0 && curr < g_h3_edge_streams.len else { break; }
-        if g_h3_edge_streams[curr].stream_id == stream_id {
+        if g_h3_edge_streams[curr].value.stream_id == stream_id {
             return true;
         }
-        curr = g_h3_edge_streams[curr].next_stream;
+        curr = g_h3_edge_streams[curr].value.next_stream;
     }
     return false;
 }
@@ -588,15 +627,15 @@ fn has_active_h3_stream(slot: const H3EdgeSlot&, stream_id: u64) -> bool {
 fn lowest_active_h3_stream_id(slot: const H3EdgeSlot&) -> u64, bool {
     var curr = slot.stream_head;
     guard curr >= 0 && curr < g_h3_edge_streams.len else { return 0, false; }
-    var min_id = g_h3_edge_streams[curr].stream_id;
-    curr = g_h3_edge_streams[curr].next_stream;
+    var min_id = g_h3_edge_streams[curr].value.stream_id;
+    curr = g_h3_edge_streams[curr].value.next_stream;
     for _ in g_h3_edge_streams.len {
         guard curr >= 0 && curr < g_h3_edge_streams.len else { break; }
-        let sid = g_h3_edge_streams[curr].stream_id;
+        let sid = g_h3_edge_streams[curr].value.stream_id;
         if sid < min_id {
             min_id = sid;
         }
-        curr = g_h3_edge_streams[curr].next_stream;
+        curr = g_h3_edge_streams[curr].value.next_stream;
     }
     return min_id, true;
 }
@@ -674,30 +713,69 @@ fn find_or_create_h3_stream(slot_idx: i64, stream_id: u64) -> i64, bool {
     if existing >= 0 {
         return existing, false;
     }
-    if g_h3_edge_slots[slot_idx].stream_count >= H3_EDGE_MAX_RETAINED_STREAMS {
+    if g_h3_edge_slots[slot_idx].value.stream_count >= H3_EDGE_MAX_RETAINED_STREAMS {
         guard reap_oldest_finished_stream(slot_idx) else {
             return -1, false;
         }
     }
     guard slot_idx < g_h3_edge_slots.len else { return -1, false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if slot.stream_count >= H3_EDGE_MAX_RETAINED_STREAMS {
         return -1, false;
     }
-    let st_idx = core::freelist_acquire(g_h3_edge_streams, g_h3_edge_free_streams);
-    guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return -1, false; }
-    g_h3_edge_streams[st_idx] = H3EdgeStreamSlot { in_use: true, stream_id: stream_id, next_stream: slot.stream_head };
-    slot.stream_head = st_idx;
+    let init_st = H3EdgeStreamSlot { stream_id: stream_id, next_stream: slot.stream_head, .. };
+    let st_h, ok = core::nest_arena_acquire(g_h3_edge_streams, g_h3_edge_streams_fs, 0, init_st);
+    guard ok && st_h.slot_idx >= 0 && st_h.slot_idx < g_h3_edge_streams.len else { return -1, false; }
+    slot.stream_head = st_h.slot_idx;
     slot.stream_count = core::add_sat_i64(slot.stream_count, 1);
-    return st_idx, true;
+    return st_h.slot_idx, true;
+}
+
+// Reclaims HTTP/3 edge arena backing storage for empty non-event-view pools while preserving
+// `next_gen` for ABA safety. `g_h3_edge_chunks` and `g_h3_edge_hdr_bufs` keep their arena
+// backing because callers may hold event slices across close (§5.1); their payloads are zeroized
+// and cleared on release.
+fn h3_edge_trim_pools() -> bool {
+    var trimmed = false;
+    if g_h3_edge_slots_fs.live_count == 0 {
+        if core::nest_arena_trim(g_h3_edge_slots, g_h3_edge_slots_fs) > 0 { trimmed = true; }
+        zero_clear(g_h3_edge_replay_scratch);
+        zero_clear(g_h3_edge_cookie_scratch);
+        zero_clear(g_h3_resp_qpack_scratch);
+        zero_clear(g_h3_resp_fields_scratch);
+    }
+    if g_h3_edge_streams_fs.live_count == 0 {
+        if core::nest_arena_trim(g_h3_edge_streams, g_h3_edge_streams_fs) > 0 { trimmed = true; }
+    }
+    if g_h3_edge_events_fs.live_count == 0 {
+        if core::nest_arena_trim(g_h3_edge_events, g_h3_edge_events_fs) > 0 { trimmed = true; }
+    }
+    if g_h3_edge_hdr_accums_fs.live_count == 0 {
+        if core::nest_arena_trim(g_h3_edge_hdr_accums, g_h3_edge_hdr_accums_fs) > 0 {
+            trimmed = true;
+        }
+    }
+    if g_h3_edge_ignored_uni_fs.live_count == 0 {
+        if core::nest_arena_trim(g_h3_edge_ignored_uni, g_h3_edge_ignored_uni_fs) > 0 {
+            trimmed = true;
+        }
+    }
+    if g_h3_edge_uni_bufs_fs.live_count == 0 {
+        if core::nest_arena_trim(g_h3_edge_uni_bufs, g_h3_edge_uni_bufs_fs) > 0 { trimmed = true; }
+    }
+    return trimmed;
 }
 
 // Opens a new streaming HTTP/3 server edge session.
 fn h3_edge_open() -> H3EdgeSession {
-    let gen = core::next_generation(g_h3_edge_next_gen);
-    let idx = core::freelist_acquire(g_h3_edge_slots, g_h3_edge_free_slots);
-    reset_h3_edge_slot(idx, gen);
-    return H3EdgeSession { slot_idx: idx, generation: gen };
+    let h, ok = core::nest_arena_acquire(
+        g_h3_edge_slots, g_h3_edge_slots_fs, 0, H3EdgeSlot { .. },
+    );
+    if !ok || h.slot_idx < 0 || h.slot_idx >= g_h3_edge_slots.len {
+        return H3EdgeSession { slot_idx: -1, generation: 0 };
+    }
+    reset_h3_edge_slot(h.slot_idx);
+    return H3EdgeSession { slot_idx: h.slot_idx, generation: h.generation };
 }
 
 inline fn normalize_h3_host_slice(raw: const u8[:]) -> const u8[:] {
@@ -727,7 +805,7 @@ fn h3_edge_set_tls_sni(sess: H3EdgeSession&, tls_sni: const u8[:]) -> bool {
     let slot_idx, ok = resolve_h3_edge_slot(sess);
     guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
     let norm = normalize_h3_host_slice(tls_sni);
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     slot.tls_sni.clear();
     guard norm.len == 0 || slot.tls_sni.try_set(norm) else { return false; }
     return true;
@@ -740,7 +818,7 @@ fn h3_edge_validate_authority_sni(sess: const H3EdgeSession&, headers: const htt
     guard ok else { return rfc::STATUS_BAD_REQUEST; }
     let slots = g_h3_edge_slots[..];
     guard slot_idx >= 0 && slot_idx < slots.len else { return rfc::STATUS_BAD_REQUEST; }
-    let slot = &slots[slot_idx];
+    let slot = &slots[slot_idx].value;
     let sni_host = normalize_h3_host_slice(slot.tls_sni[..]);
     guard sni_host.len > 0 else { return 0; }
     var auth_val: const u8[:] = headers.raw[..0];
@@ -761,13 +839,20 @@ fn h3_edge_validate_authority_sni(sess: const H3EdgeSession&, headers: const htt
     return 0;
 }
 
+fn free_h3_ignored_uni_node(idx: i64) {
+    guard idx >= 0 && idx < g_h3_edge_ignored_uni.len else { return; }
+    let ns .= g_h3_edge_ignored_uni[idx];
+    guard ns.molt.phase == core::MoltPhase.Live else { return; }
+    let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
+    let _ = core::nest_release(g_h3_edge_ignored_uni[..], g_h3_edge_ignored_uni_fs, h);
+}
+
 fn clear_ignored_uni_streams(slot: H3EdgeSlot&) {
     var curr = slot.ignored_uni_head;
     for _ in g_h3_edge_ignored_uni.len {
         guard curr >= 0 && curr < g_h3_edge_ignored_uni.len else { break; }
-        let next_node = g_h3_edge_ignored_uni[curr].next_idx;
-        g_h3_edge_ignored_uni[curr] = H3EdgeIgnoredUni { .. };
-        g_h3_edge_free_ignored_uni.push(curr);
+        let next_node = g_h3_edge_ignored_uni[curr].value.next_idx;
+        free_h3_ignored_uni_node(curr);
         curr = next_node;
     }
     slot.ignored_uni_head = -1;
@@ -776,55 +861,55 @@ fn clear_ignored_uni_streams(slot: H3EdgeSlot&) {
 
 // Closes an HTTP/3 edge session and reclaims its state idempotently.
 fn h3_edge_close(sess: H3EdgeSession&) {
+    let h = core::NestHandle { slot_idx: sess.slot_idx, generation: sess.generation };
     let slot_idx, ok = resolve_h3_edge_slot(sess);
-    if !ok || slot_idx < 0 || slot_idx >= g_h3_edge_slots.len {
-        sess.slot_idx = -1;
-        sess.generation = 0;
-        return;
-    }
-    let slot .= g_h3_edge_slots[slot_idx];
+    sess.slot_idx = -1;
+    sess.generation = 0;
+    guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return; }
+    let slot .= g_h3_edge_slots[slot_idx].value;
     var st = slot.stream_head;
     for _ in g_h3_edge_streams.len {
         guard st >= 0 && st < g_h3_edge_streams.len else { break; }
-        let next_st = g_h3_edge_streams[st].next_stream;
+        let next_st = g_h3_edge_streams[st].value.next_stream;
         free_h3_stream_slot(st);
         st = next_st;
     }
-    var ev = core::fifo_pop(g_h3_edge_events, slot.ev_head, slot.ev_tail);
-    while ev >= 0 {
-        free_h3_event_node(ev);
-        ev = core::fifo_pop(g_h3_edge_events, slot.ev_head, slot.ev_tail);
+    var ev_h, has_ev = core::nest_fifo_pop(g_h3_edge_events[..], slot.ev_fifo);
+    while has_ev {
+        free_h3_event_node(ev_h.slot_idx);
+        ev_h, has_ev = core::nest_fifo_pop(g_h3_edge_events[..], slot.ev_fifo);
     }
     clear_ignored_uni_streams(slot);
-    wipe_h3_edge_slot_secrets(slot);
-    slot = H3EdgeSlot { .. };
-    g_h3_edge_free_slots.push(slot_idx);
-    sess.slot_idx = -1;
-    sess.generation = 0;
+    let ok_rel = core::nest_release_with(g_h3_edge_slots[..], g_h3_edge_slots_fs, h) { v =>
+        wipe_h3_edge_slot_secrets(v);
+        v = H3EdgeSlot { .. };
+    };
+    guard ok_rel else { return; }
+    if g_h3_edge_slots_fs.live_count == 0 {
+        let _ = h3_edge_trim_pools();
+    }
 }
 
 fn is_ignored_uni_stream(slot: const H3EdgeSlot&, stream_id: u64) -> bool {
     var curr = slot.ignored_uni_head;
     for _ in g_h3_edge_ignored_uni.len {
         guard curr >= 0 && curr < g_h3_edge_ignored_uni.len else { break; }
-        if g_h3_edge_ignored_uni[curr].stream_id == stream_id {
+        if g_h3_edge_ignored_uni[curr].value.stream_id == stream_id {
             return true;
         }
-        curr = g_h3_edge_ignored_uni[curr].next_idx;
+        curr = g_h3_edge_ignored_uni[curr].value.next_idx;
     }
     return false;
 }
 
 fn add_ignored_uni_stream(slot: H3EdgeSlot&, stream_id: u64) -> bool {
     guard slot.ignored_uni_count < H3_EDGE_MAX_IGNORED_UNI else { return false; }
-    let node_idx = core::freelist_acquire(g_h3_edge_ignored_uni, g_h3_edge_free_ignored_uni);
-    guard node_idx >= 0 && node_idx < g_h3_edge_ignored_uni.len else { return false; }
-    g_h3_edge_ignored_uni[node_idx] = H3EdgeIgnoredUni {
-        in_use:    true,
-        next_idx:  slot.ignored_uni_head,
-        stream_id: stream_id,
-    };
-    slot.ignored_uni_head = node_idx;
+    let init = H3EdgeIgnoredUni { next_idx: slot.ignored_uni_head, stream_id: stream_id };
+    let node_h, ok = core::nest_arena_acquire(
+        g_h3_edge_ignored_uni, g_h3_edge_ignored_uni_fs, 0, init,
+    );
+    guard ok && node_h.slot_idx >= 0 && node_h.slot_idx < g_h3_edge_ignored_uni.len else { return false; }
+    slot.ignored_uni_head = node_h.slot_idx;
     slot.ignored_uni_count = core::add_sat_i64(slot.ignored_uni_count, 1);
     return true;
 }
@@ -834,15 +919,14 @@ fn remove_ignored_uni_stream(slot: H3EdgeSlot&, stream_id: u64) {
     var curr = slot.ignored_uni_head;
     for _ in g_h3_edge_ignored_uni.len {
         guard curr >= 0 && curr < g_h3_edge_ignored_uni.len else { break; }
-        let next_node = g_h3_edge_ignored_uni[curr].next_idx;
-        if g_h3_edge_ignored_uni[curr].stream_id == stream_id {
+        let next_node = g_h3_edge_ignored_uni[curr].value.next_idx;
+        if g_h3_edge_ignored_uni[curr].value.stream_id == stream_id {
             if prev < 0 {
                 slot.ignored_uni_head = next_node;
             } else if prev < g_h3_edge_ignored_uni.len {
-                g_h3_edge_ignored_uni[prev].next_idx = next_node;
+                g_h3_edge_ignored_uni[prev].value.next_idx = next_node;
             }
-            g_h3_edge_ignored_uni[curr] = H3EdgeIgnoredUni { .. };
-            g_h3_edge_free_ignored_uni.push(curr);
+            free_h3_ignored_uni_node(curr);
             slot.ignored_uni_count = max(slot.ignored_uni_count - 1, 0);
             return;
         }
@@ -1003,7 +1087,7 @@ fn decode_uni_stream_type_step(
     end_flag:  H3EdgeEndFlag,
 ) -> u64, bool, bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return 0, false, false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     let p_idx = find_pending_uni_idx(slot, stream_id);
     if p_idx < 0 {
         return start_uni_stream_type(slot, stream_id, data, pos, end_flag);
@@ -1069,7 +1153,7 @@ fn read_varint_frame_hdr_step(
 
 fn apply_h3_priority_update_ctrl(slot_idx: i64, frame_type: u64, payload: const u8[:]) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if frame_type == rfc::H3_FRAME_PRIORITY_UPDATE_REQUEST {
         let elem_id, _, ok_id = rfc::decode_varint(payload, 0);
         if !ok_id {
@@ -1098,7 +1182,7 @@ fn apply_h3_priority_update_ctrl(slot_idx: i64, frame_type: u64, payload: const 
 
 fn apply_h3_ctrl_push_or_prio(slot_idx: i64, frame_type: u64, payload: const u8[:]) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if frame_type == rfc::H3_FRAME_CANCEL_PUSH {
         let _, ok = parse_cancel_push(payload);
         if !ok {
@@ -1124,7 +1208,7 @@ fn apply_h3_ctrl_push_or_prio(slot_idx: i64, frame_type: u64, payload: const u8[
 
 fn apply_h3_goaway_frame(slot_idx: i64, payload: const u8[:]) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     // RFC 9114 Section 7.2.6: GOAWAY - Subsequent GOAWAY MUST NOT carry a larger ID.
     let gid, ok = parse_goaway_frame(payload);
     if !ok {
@@ -1145,7 +1229,7 @@ fn apply_h3_goaway_frame(slot_idx: i64, payload: const u8[:]) -> bool {
 // RFC 9114 Section 6.2.1: Control Streams - First frame MUST be SETTINGS; duplicates fail.
 fn apply_h3_control_frame(slot_idx: i64, frame_type: u64, payload: const u8[:]) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if !slot.peer_settings_received && frame_type != rfc::H3_FRAME_SETTINGS {
         return emit_h3_protocol_error(slot_idx, slot.peer_ctrl_stream_id, rfc::H3_ERR_MISSING_SETTINGS);
     }
@@ -1180,10 +1264,13 @@ fn is_known_h3_ctrl_frame(frame_type: u64) -> bool {
 
 fn start_ctrl_frame_payload(slot_idx: i64, hdr: const FrameHeader&) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     slot.ctrl_frame_type = hdr.frame_type;
     slot.ctrl_remaining = hdr.payload_len;
-    slot.ctrl_payload_buf.clear();
+    let ub_idx = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    if ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len {
+        g_h3_edge_uni_bufs[ub_idx].value.ctrl_payload_buf.clear();
+    }
     if !is_known_h3_ctrl_frame(hdr.frame_type) {
         slot.ctrl_glitch_count = min(slot.ctrl_glitch_count, 0xFFFFFFFE) + 1;
         guard slot.ctrl_glitch_count <= 256 else {
@@ -1216,7 +1303,7 @@ fn start_ctrl_frame_payload(slot_idx: i64, hdr: const FrameHeader&) -> bool {
 //   returns: ok = true, ctrl_stage = ReadHeader, peer_settings_received = true
 fn parse_ctrl_frame_header_step(slot_idx: i64, data: const u8[:], pos: i64&) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     var hdr = FrameHeader { .. };
     let rstate = read_varint_frame_hdr_step(slot.ctrl_hdr_buf, data, pos, hdr);
     if rstate == H3HdrReadState.Error {
@@ -1251,14 +1338,16 @@ fn step_ctrl_payload_bytes(slot_idx: i64, data: const u8[:], pos: i64&) -> bool 
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && cur >= 0 && cur <= data.len else {
         return false;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     let avail = (data.len - cur) as u64;
     let take = min(slot.ctrl_remaining, avail) as i64;
     let next_pos = cur + take;
     guard next_pos >= cur && next_pos <= data.len else { return false; }
     let skip_only = slot.ctrl_stage == H3EdgeCtrlStage.SkipUnknownPayload;
     if !skip_only {
-        guard slot.ctrl_payload_buf.try_append(data[cur..next_pos]) else {
+        let ub_idx = ensure_h3_uni_bufs(slot);
+        guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len &&
+              g_h3_edge_uni_bufs[ub_idx].value.ctrl_payload_buf.try_append(data[cur..next_pos]) else {
             return emit_h3_protocol_error(slot_idx, slot.peer_ctrl_stream_id, rfc::H3_ERR_FRAME_ERROR);
         };
     }
@@ -1271,10 +1360,16 @@ fn step_ctrl_payload_bytes(slot_idx: i64, data: const u8[:], pos: i64&) -> bool 
     if skip_only {
         return true;
     }
-    guard apply_h3_control_frame(slot_idx, slot.ctrl_frame_type, slot.ctrl_payload_buf[..]) else {
+    let ub_idx = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return false; }
+    let ctrl_ft = slot.ctrl_frame_type;
+    let ctrl_buf .= g_h3_edge_uni_bufs[ub_idx].value.ctrl_payload_buf;
+    guard apply_h3_control_frame(slot_idx, ctrl_ft, ctrl_buf[..]) else {
         return false;
     };
-    slot.ctrl_payload_buf.clear();
+    let ub_post = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    guard ub_post >= 0 && ub_post < g_h3_edge_uni_bufs.len else { return true; }
+    g_h3_edge_uni_bufs[ub_post].value.ctrl_payload_buf.clear();
     return true;
 }
 
@@ -1284,7 +1379,7 @@ fn feed_h3_control_bytes(slot_idx: i64, data: const u8[:]) -> bool {
     for _ in data.len {
         if pos >= data.len { break; }
         guard slot_idx < g_h3_edge_slots.len else { return false; }
-        if g_h3_edge_slots[slot_idx].ctrl_stage == H3EdgeCtrlStage.ReadHeader {
+        if g_h3_edge_slots[slot_idx].value.ctrl_stage == H3EdgeCtrlStage.ReadHeader {
             guard parse_ctrl_frame_header_step(slot_idx, data, pos) else { return false; };
             continue;
         }
@@ -1429,7 +1524,7 @@ fn validate_edge_req_host_or_cl(
     }
     if name == "content-length" {
         guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return false; }
-        let st .= g_h3_edge_streams[st_idx];
+        let st .= g_h3_edge_streams[st_idx].value;
         let cl_val, cl_ok = val.parse_u64_dec();
         if !cl_ok || (st.has_content_length && st.expected_content_length != cl_val) {
             return false;
@@ -1595,7 +1690,7 @@ fn enqueue_edge_headers_event(
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
         return false;
     }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     if role == H3EdgeSectionRole.Request {
         guard enqueue_h3_event(slot_idx, H3EdgeEventKind.RequestHead, st.stream_id, h_idx, -1, end_now, 0) else {
             return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
@@ -1628,18 +1723,18 @@ fn deliver_edge_headers_section(
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
         return false;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
-    let st .= g_h3_edge_streams[st_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let st .= g_h3_edge_streams[st_idx].value;
     let h_idx = alloc_h3_hdr_buf();
     guard h_idx >= 0 && h_idx < g_h3_edge_hdr_bufs.len else {
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
     }
     let build_err = if role == H3EdgeSectionRole.Request {
         validate_and_build_edge_request_headers(
-            slot, pseudo, raw_hdrs, raw_arena, st_idx, g_h3_edge_hdr_bufs[h_idx],
+            slot, pseudo, raw_hdrs, raw_arena, st_idx, g_h3_edge_hdr_bufs[h_idx].value,
         )
     } else {
-        validate_and_build_edge_trailers(pseudo, raw_hdrs, raw_arena, g_h3_edge_hdr_bufs[h_idx])
+        validate_and_build_edge_trailers(pseudo, raw_hdrs, raw_arena, g_h3_edge_hdr_bufs[h_idx].value)
     };
     if build_err != rfc::H3_ERR_NO_ERROR {
         free_h3_hdr_buf(h_idx);
@@ -1678,8 +1773,8 @@ fn decode_and_deliver_headers_section(
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
         return false, false;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
-    let st .= g_h3_edge_streams[st_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let st .= g_h3_edge_streams[st_idx].value;
     var pseudo = PseudoHeaders { is_trailer: role == H3EdgeSectionRole.Trailers, .. };
     var raw_hdrs = http::HeaderMap { .. };
     var raw_arena = http::OverflowArena { .. };
@@ -1710,7 +1805,10 @@ fn decode_and_deliver_headers_section(
     }
     let ric, r_err = decode_qpack_section_ric(slot.qpack_dec_table, section);
     if r_err == QpackError.None && ric > 0 {
-        if encode_qpack_section_ack(slot.qdec_tx_buf, st.stream_id) {
+        let ub_idx = ensure_h3_uni_bufs(slot);
+        let enc_ok = ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len &&
+            encode_qpack_section_ack(g_h3_edge_uni_bufs[ub_idx].value.qdec_tx_buf, st.stream_id);
+        if enc_ok {
             if ric > slot.qpack_dec_acked_count {
                 slot.qpack_dec_acked_count = ric;
             }
@@ -1729,7 +1827,7 @@ fn decode_and_deliver_headers_section(
 fn push_blocked_chunk(st_idx: i64, chunk: const u8[:]) -> bool {
     let c_idx = alloc_h3_chunk();
     guard c_idx >= 0 && c_idx < g_h3_edge_chunks.len else { return false; }
-    guard g_h3_edge_chunks[c_idx].buf.try_append(chunk) else {
+    guard g_h3_edge_chunks[c_idx].value.buf.try_append(chunk) else {
         free_h3_chunk(c_idx);
         return false;
     };
@@ -1737,11 +1835,11 @@ fn push_blocked_chunk(st_idx: i64, chunk: const u8[:]) -> bool {
         free_h3_chunk(c_idx);
         return false;
     }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     st.blocked_bytes += chunk.len as u64;
     let prev_tail = st.blocked_tail;
     if prev_tail >= 0 && prev_tail < g_h3_edge_chunks.len {
-        g_h3_edge_chunks[prev_tail].next_chunk = c_idx;
+        g_h3_edge_chunks[prev_tail].value.next_chunk = c_idx;
     } else {
         st.blocked_head = c_idx;
     }
@@ -1751,10 +1849,10 @@ fn push_blocked_chunk(st_idx: i64, chunk: const u8[:]) -> bool {
 
 fn fill_blocked_tail_chunk(st_idx: i64, tail: const u8[:]) -> i64, bool {
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return 0, false; }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     let bt = st.blocked_tail;
     guard bt >= 0 && bt < g_h3_edge_chunks.len && tail.len > 0 else { return 0, true; }
-    let tail_ch .= g_h3_edge_chunks[bt];
+    let tail_ch .= g_h3_edge_chunks[bt].value;
     let take = min(max(tail_ch.buf.cap - tail_ch.buf.len, 0), tail.len);
     guard take > 0 else { return 0, true; }
     guard take <= tail.len && tail_ch.buf.try_append(tail[..take]) else { return 0, false; }
@@ -1775,7 +1873,7 @@ fn push_blocked_chunk_step(st_idx: i64, tail: const u8[:], off: i64&) -> bool {
 
 fn queue_stream_blocked_tail(st_idx: i64, tail: const u8[:], end_flag: H3EdgeEndFlag) -> bool {
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return false; }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     guard core::add_sat_u64(st.blocked_bytes, tail.len as u64) <= H3_EDGE_MAX_BLOCKED_BYTES_PER_STREAM else {
         return false;
     }
@@ -1793,7 +1891,7 @@ fn queue_stream_blocked_tail(st_idx: i64, tail: const u8[:], end_flag: H3EdgeEnd
 
 fn ensure_stream_hdr_accum(slot_idx: i64, st_idx: i64) -> i64 {
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return -1; }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     if st.hdr_accum_idx < 0 {
         st.hdr_accum_idx = alloc_h3_hdr_accum();
     }
@@ -1814,11 +1912,11 @@ fn enter_stream_blocked(
     end_flag: H3EdgeEndFlag,
 ) -> bool {
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return false; }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     if st.hdr_accum_idx < 0 {
         let acc_i = ensure_stream_hdr_accum(slot_idx, st_idx);
         guard acc_i >= 0 && acc_i < g_h3_edge_hdr_accums.len else { return false; }
-        guard g_h3_edge_hdr_accums[acc_i].buf.try_append(section) else {
+        guard g_h3_edge_hdr_accums[acc_i].value.buf.try_append(section) else {
             return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
         };
     }
@@ -1838,10 +1936,10 @@ fn begin_bidi_headers_accum(
     rem_data:    const u8[:],
 ) -> bool {
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return false; }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     let acc_i = ensure_stream_hdr_accum(slot_idx, st_idx);
     guard acc_i >= 0 && acc_i < g_h3_edge_hdr_accums.len else { return false; }
-    let accum .= g_h3_edge_hdr_accums[acc_i];
+    let accum .= g_h3_edge_hdr_accums[acc_i].value;
     accum.buf.clear();
     guard accum.buf.try_append(rem_data) else {
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
@@ -1893,7 +1991,7 @@ fn start_bidi_headers_frame(
     end_flag:    H3EdgeEndFlag,
 ) -> bool {
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return false; }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     if st.msg_phase == H3EdgeMsgPhase.ExpectEofAfterTrailers ||
        st.connect_tunnel_open {
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_FRAME_UNEXPECTED);
@@ -1930,13 +2028,13 @@ fn start_bidi_data_frame(
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
         return false;
     }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     if st.msg_phase != H3EdgeMsgPhase.ReadingBody {
         // RFC 9114 Section 4.1: HTTP Message Framing - DATA requires prior HEADERS and precedes trailers.
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_FRAME_UNEXPECTED);
     }
     let is_final_frame = end_flag == H3EdgeEndFlag.Fin && payload_len >= rem_avail;
-    if !check_h3_tiny_data_budget(g_h3_edge_slots[slot_idx], payload_len, is_final_frame) {
+    if !check_h3_tiny_data_budget(g_h3_edge_slots[slot_idx].value, payload_len, is_final_frame) {
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
     }
     st.frame_remaining = payload_len;
@@ -1960,7 +2058,7 @@ fn parse_bidi_frame_header_step(
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
         return false;
     }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     var hdr = FrameHeader { .. };
     let rstate = read_varint_frame_hdr_step(st.hdr_buf, data, pos, hdr);
     if rstate == H3HdrReadState.Error {
@@ -2005,11 +2103,11 @@ fn coalesce_h3_tail_data_chunk(slot_idx: i64, st_idx: i64, chunk: const u8[:]) -
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
         return 0, false;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
-    let tail_ev_idx = slot.ev_tail;
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let tail_ev_idx = slot.ev_fifo.tail as i64;
     guard tail_ev_idx >= 0 && tail_ev_idx < g_h3_edge_events.len && chunk.len > 0 else { return 0, true; }
-    let tail_ev .= g_h3_edge_events[tail_ev_idx];
-    let st .= g_h3_edge_streams[st_idx];
+    let tail_ev .= g_h3_edge_events[tail_ev_idx].value;
+    let st .= g_h3_edge_streams[st_idx].value;
     let ch_idx = tail_ev.chunk_idx;
     guard tail_ev.kind == H3EdgeEventKind.RequestData
         && tail_ev.stream_id == st.stream_id
@@ -2017,7 +2115,7 @@ fn coalesce_h3_tail_data_chunk(slot_idx: i64, st_idx: i64, chunk: const u8[:]) -
         && ch_idx < g_h3_edge_chunks.len else {
         return 0, true;
     }
-    let tail_ch .= g_h3_edge_chunks[ch_idx];
+    let tail_ch .= g_h3_edge_chunks[ch_idx].value;
     let free_space = tail_ch.buf.cap - tail_ch.buf.len;
     guard free_space > 0 else { return 0, true; }
     let take = min(free_space, chunk.len);
@@ -2034,8 +2132,8 @@ fn emit_single_data_chunk(slot_idx: i64, st_idx: i64, chunk: const u8[:]) -> boo
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
         return false;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
-    let st .= g_h3_edge_streams[st_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let st .= g_h3_edge_streams[st_idx].value;
     guard track_h3_body_bytes(st, chunk.len) else {
         return emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_MESSAGE_ERROR);
     }
@@ -2046,7 +2144,7 @@ fn emit_single_data_chunk(slot_idx: i64, st_idx: i64, chunk: const u8[:]) -> boo
     guard c_idx >= 0 && c_idx < g_h3_edge_chunks.len else {
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
     }
-    guard g_h3_edge_chunks[c_idx].buf.try_append(chunk) else {
+    guard g_h3_edge_chunks[c_idx].value.buf.try_append(chunk) else {
         free_h3_chunk(c_idx);
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_INTERNAL);
     };
@@ -2089,7 +2187,7 @@ fn emit_bidi_fin_request_end(slot_idx: i64, st_idx: i64) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
         return false;
     }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     var tr_idx: i64 = -1;
     if st.msg_phase == H3EdgeMsgPhase.ExpectEofAfterTrailers {
         tr_idx = st.deferred_trailers_idx;
@@ -2108,8 +2206,8 @@ fn handle_bidi_fin(slot_idx: i64, st_idx: i64) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
         return false;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
-    let st .= g_h3_edge_streams[st_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let st .= g_h3_edge_streams[st_idx].value;
     if st.errored { return true; }
     if st.blocked_on_qpack {
         st.blocked_has_fin = true;
@@ -2145,7 +2243,7 @@ fn finish_bidi_headers_payload(
           accum_idx >= 0 && accum_idx < g_h3_edge_hdr_accums.len else {
         return false;
     }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     let role = if st.msg_phase == H3EdgeMsgPhase.ExpectHeaders {
         H3EdgeSectionRole.Request
     } else {
@@ -2156,7 +2254,7 @@ fn finish_bidi_headers_payload(
     } else {
         H3EdgeEndFlag.Open
     };
-    let acc_buf .= g_h3_edge_hdr_accums[accum_idx].buf;
+    let acc_buf .= g_h3_edge_hdr_accums[accum_idx].value.buf;
     let alen = acc_buf.len;
     guard alen >= 0 && alen <= acc_buf.cap else { return false; }
     let blocked, ok = decode_and_deliver_headers_section(slot_idx, st_idx, acc_buf[..alen], role, at_end);
@@ -2191,7 +2289,7 @@ fn step_bidi_headers_payload(
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len && cur >= 0 && cur <= data.len else {
         return false;
     }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     let accum_idx = st.hdr_accum_idx;
     guard accum_idx >= 0 && accum_idx < g_h3_edge_hdr_accums.len else {
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_INTERNAL);
@@ -2200,7 +2298,7 @@ fn step_bidi_headers_payload(
     let take = min(st.frame_remaining, avail) as i64;
     let next_pos = cur + take;
     guard next_pos >= cur && next_pos <= data.len &&
-          g_h3_edge_hdr_accums[accum_idx].buf.try_append(data[cur..next_pos]) else {
+          g_h3_edge_hdr_accums[accum_idx].value.buf.try_append(data[cur..next_pos]) else {
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
     };
     pos = next_pos;
@@ -2223,7 +2321,7 @@ fn step_bidi_body_or_skip(slot_idx: i64, st_idx: i64, data: const u8[:], pos: i6
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len && cur >= 0 && cur <= data.len else {
         return false;
     }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     let avail = (data.len - cur) as u64;
     let take = min(st.frame_remaining, avail) as i64;
     let next_pos = cur + take;
@@ -2248,7 +2346,7 @@ fn feed_blocked_bidi_bytes(
     end_flag: H3EdgeEndFlag,
 ) -> bool {
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return false; }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     if st.blocked_has_fin && data.len > 0 {
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_FRAME_UNEXPECTED);
     }
@@ -2272,7 +2370,7 @@ fn dispatch_bidi_frame_step(
     end_flag: H3EdgeEndFlag,
 ) -> bool {
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return false; }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     if st.stage == H3EdgeBidiStage.ReadHeader {
         return parse_bidi_frame_header_step(slot_idx, st_idx, data, pos, end_flag);
     }
@@ -2289,7 +2387,7 @@ fn feed_bidi_stream_bytes(
     end_flag: H3EdgeEndFlag,
 ) -> bool {
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return false; }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     if st.blocked_on_qpack {
         return feed_blocked_bidi_bytes(slot_idx, st_idx, data, end_flag);
     }
@@ -2308,7 +2406,7 @@ fn find_chunk_chain_tail(chain_head: i64) -> i64 {
     var tail = chain_head;
     for _ in g_h3_edge_chunks.len {
         guard tail >= 0 && tail < g_h3_edge_chunks.len else { break; }
-        let nxt = g_h3_edge_chunks[tail].next_chunk;
+        let nxt = g_h3_edge_chunks[tail].value.next_chunk;
         if nxt < 0 { break; }
         tail = nxt;
     }
@@ -2317,13 +2415,13 @@ fn find_chunk_chain_tail(chain_head: i64) -> i64 {
 
 fn attach_blocked_chunk_chain(st_idx: i64, chain_head: i64, saved_fin: bool) {
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return; }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     if chain_head >= 0 {
         let bt = st.blocked_tail;
         if bt < 0 || bt >= g_h3_edge_chunks.len {
             st.blocked_head = chain_head;
         } else {
-            g_h3_edge_chunks[bt].next_chunk = chain_head;
+            g_h3_edge_chunks[bt].value.next_chunk = chain_head;
         }
         st.blocked_tail = find_chunk_chain_tail(chain_head);
     }
@@ -2337,14 +2435,14 @@ fn replay_blocked_header_section(
     saved_fin: bool,
 ) -> bool, bool {
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return false, false; }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     let h_idx = st.hdr_accum_idx;
     if h_idx < 0 || h_idx >= g_h3_edge_hdr_accums.len {
         return false, true;
     }
     let role = if st.blocked_is_trailers { H3EdgeSectionRole.Trailers } else { H3EdgeSectionRole.Request };
     let at_end = if ch < 0 && saved_fin { H3EdgeEndFlag.Fin } else { H3EdgeEndFlag.Open };
-    let acc_buf .= g_h3_edge_hdr_accums[h_idx].buf;
+    let acc_buf .= g_h3_edge_hdr_accums[h_idx].value.buf;
     let alen = acc_buf.len;
     guard alen >= 0 && alen <= acc_buf.cap else { return false, false; }
     let still_blocked, ok = decode_and_deliver_headers_section(
@@ -2374,7 +2472,7 @@ fn replay_blocked_chunk_step(slot_idx: i64, st_idx: i64, ch: i64, saved_fin: boo
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len && ch >= 0 && ch < g_h3_edge_chunks.len else {
         return -1, true, true;
     }
-    let ch_slot .= g_h3_edge_chunks[ch];
+    let ch_slot .= g_h3_edge_chunks[ch].value;
     g_h3_edge_replay_scratch.clear();
     let _ = g_h3_edge_replay_scratch.try_append(ch_slot.buf[..]);
     let next_ch = ch_slot.next_chunk;
@@ -2385,7 +2483,7 @@ fn replay_blocked_chunk_step(slot_idx: i64, st_idx: i64, ch: i64, saved_fin: boo
         return -1, true, false;
     };
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return -1, true, false; }
-    if g_h3_edge_streams[st_idx].blocked_on_qpack {
+    if g_h3_edge_streams[st_idx].value.blocked_on_qpack {
         attach_blocked_chunk_chain(st_idx, next_ch, saved_fin);
         return -1, true, true;
     }
@@ -2397,7 +2495,7 @@ fn replay_unblocked_stream(slot_idx: i64, blocked_stream_id: u64) -> bool {
     if st_idx < 0 || st_idx >= g_h3_edge_streams.len {
         return true;
     }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     if !st.blocked_on_qpack || st.errored {
         return true;
     }
@@ -2431,7 +2529,7 @@ fn step_qpack_stream_instr(slot_idx: i64, buf: const u8[:], off: i64&, kind: H3Q
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && cur >= 0 && cur < buf.len else {
         return true, true;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if kind == H3QpackStreamKind.Encoder {
         let next_off, qerr = qpack_process_encoder_instruction(slot.qpack_dec_table, buf, cur as u64);
         if qerr == QpackError.None {
@@ -2476,7 +2574,7 @@ fn drain_qpack_stream_buf<B>(slot_idx: i64, rx_buf: B&, kind: H3QpackStreamKind)
 
 fn replay_ready_qpack_streams(slot_idx: i64) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     // RFC 9204 Section 2.2.1: Blocked Decoding - Unblock streams satisfied by new encoder instructions.
     loop {
         let b_entry, has_ready = h3_internal::pop_ready_blocked_qpack_stream(slot.qpack_dec_table);
@@ -2491,7 +2589,7 @@ fn replay_ready_qpack_streams(slot_idx: i64) -> bool {
 
 fn emit_qpack_rx_overflow(slot_idx: i64, kind: H3QpackStreamKind) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if kind == H3QpackStreamKind.Encoder {
         return emit_h3_protocol_error(
             slot_idx, slot.peer_qenc_stream_id, rfc::H3_ERR_QPACK_ENCODER_STREAM_ERROR,
@@ -2550,10 +2648,12 @@ fn feed_h3_qpack_stream_bytes<B>(
     if kind == H3QpackStreamKind.Encoder {
         guard replay_ready_qpack_streams(slot_idx) else { return false; }
         guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-        let slot .= g_h3_edge_slots[slot_idx];
+        let slot .= g_h3_edge_slots[slot_idx].value;
         if slot.qpack_dec_table.insert_count > slot.qpack_dec_acked_count {
             let inc = slot.qpack_dec_table.insert_count - slot.qpack_dec_acked_count;
-            if encode_qpack_insert_count_inc(slot.qdec_tx_buf, inc) {
+            let ub_idx = ensure_h3_uni_bufs(slot);
+            if ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len &&
+               encode_qpack_insert_count_inc(g_h3_edge_uni_bufs[ub_idx].value.qdec_tx_buf, inc) {
                 slot.qpack_dec_acked_count = slot.qpack_dec_table.insert_count;
             }
         }
@@ -2568,14 +2668,20 @@ fn feed_known_uni_stream_bytes(
     data:      const u8[:],
 ) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if slot.has_peer_ctrl && slot.peer_ctrl_stream_id == stream_id {
         return feed_h3_control_bytes(slot_idx, data);
     }
+    let ub_idx = ensure_h3_uni_bufs(slot);
+    guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return false; }
     if slot.has_peer_qenc && slot.peer_qenc_stream_id == stream_id {
-        return feed_h3_qpack_stream_bytes(slot_idx, slot.qenc_rx_buf, data, H3QpackStreamKind.Encoder);
+        return feed_h3_qpack_stream_bytes(
+            slot_idx, g_h3_edge_uni_bufs[ub_idx].value.qenc_rx_buf, data, H3QpackStreamKind.Encoder,
+        );
     }
-    return feed_h3_qpack_stream_bytes(slot_idx, slot.qdec_rx_buf, data, H3QpackStreamKind.Decoder);
+    return feed_h3_qpack_stream_bytes(
+        slot_idx, g_h3_edge_uni_bufs[ub_idx].value.qdec_rx_buf, data, H3QpackStreamKind.Decoder,
+    );
 }
 
 fn dispatch_uni_stream_payload(
@@ -2585,7 +2691,7 @@ fn dispatch_uni_stream_payload(
     end_flag:  H3EdgeEndFlag,
 ) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     let is_ctrl = slot.has_peer_ctrl && slot.peer_ctrl_stream_id == stream_id;
     let is_qenc = slot.has_peer_qenc && slot.peer_qenc_stream_id == stream_id;
     let is_qdec = slot.has_peer_qdec && slot.peer_qdec_stream_id == stream_id;
@@ -2612,7 +2718,7 @@ fn assign_uni_stream_type(
     end_flag:  H3EdgeEndFlag,
 ) -> bool, bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false, false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if stype == rfc::H3_STREAM_CONTROL {
         if slot.has_peer_ctrl {
             return false, emit_h3_protocol_error(slot_idx, stream_id, rfc::H3_ERR_STREAM_CREATION);
@@ -2689,7 +2795,7 @@ fn h3_edge_feed_uni_stream(
     if !ok || slot_idx < 0 || slot_idx >= g_h3_edge_slots.len {
         return false;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if slot.conn_failed {
         return false;
     }
@@ -2717,7 +2823,7 @@ fn h3_edge_feed_bidi_stream(
     if !ok || slot_idx < 0 || slot_idx >= g_h3_edge_slots.len {
         return false;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if slot.conn_failed {
         return false;
     }
@@ -2731,7 +2837,7 @@ fn h3_edge_feed_bidi_stream(
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
         return emit_h3_protocol_error(slot_idx, stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
     }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     if st.errored {
         return true;
     }
@@ -2744,7 +2850,7 @@ fn h3_edge_feed_bidi_stream(
 
 fn reset_h3_uni_stream(slot_idx: i64, stream_id: u64) {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if is_critical_uni_stream(slot, stream_id) {
         // RFC 9114 Section 6.2.1 & RFC 9204 Section 4.2: Critical uni streams MUST NOT close.
         let _ = emit_h3_protocol_error(slot_idx, stream_id, rfc::H3_ERR_CLOSED_CRITICAL_STREAM);
@@ -2761,7 +2867,7 @@ fn reset_h3_uni_stream(slot_idx: i64, stream_id: u64) {
 fn h3_edge_reset_stream(sess: H3EdgeSession&, stream_id: u64) {
     let slot_idx, ok = resolve_h3_edge_slot(sess);
     guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if (stream_id & rfc::QUIC_STREAM_TYPE_MASK) == rfc::QUIC_CLIENT_UNI_TYPE {
         reset_h3_uni_stream(slot_idx, stream_id);
         return;
@@ -2771,15 +2877,17 @@ fn h3_edge_reset_stream(sess: H3EdgeSession&, stream_id: u64) {
     var curr = slot.stream_head;
     for _ in g_h3_edge_streams.len {
         guard curr >= 0 && curr < g_h3_edge_streams.len else { break; }
-        let st .= g_h3_edge_streams[curr];
+        let st .= g_h3_edge_streams[curr].value;
         let next_st = st.next_stream;
         if st.stream_id == stream_id {
             st.errored = true;
             st.finished = true;
             cleanup_h3_stream_resources(slot_idx, curr);
             unlink_h3_stream_node(slot, prev, curr);
-            if !encode_qpack_stream_cancel(slot.qdec_tx_buf, stream_id) &&
-               !slot.pending_qpack_cancels.try_push(stream_id) {
+            let ub_idx = ensure_h3_uni_bufs(slot);
+            let cancel_ok = ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len &&
+                encode_qpack_stream_cancel(g_h3_edge_uni_bufs[ub_idx].value.qdec_tx_buf, stream_id);
+            if !cancel_ok && !slot.pending_qpack_cancels.try_push(stream_id) {
                 let _ = emit_h3_protocol_error(slot_idx, stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
             }
             break;
@@ -2797,32 +2905,38 @@ fn pop_h3_event_for_poll(sess: H3EdgeSession&) -> i64, i64, bool {
     if !ok || slot_idx < 0 || slot_idx >= g_h3_edge_slots.len {
         return -1, -1, false;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
-    let ev_idx = core::fifo_pop(g_h3_edge_events, slot.ev_head, slot.ev_tail);
-    guard ev_idx >= 0 && ev_idx < g_h3_edge_events.len else { return -1, -1, false; }
-    let ev .= g_h3_edge_events[ev_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let ev_h, has_ev = core::nest_fifo_pop(g_h3_edge_events[..], slot.ev_fifo);
+    let ev_idx = ev_h.slot_idx;
+    guard has_ev && ev_idx >= 0 && ev_idx < g_h3_edge_events.len else {
+        return -1, -1, false;
+    }
+    let ev .= g_h3_edge_events[ev_idx].value;
     slot.queued_events = core::sub_sat_i64(slot.queued_events, 1);
     if ev.chunk_idx >= 0 {
         slot.queued_data_chunks = core::sub_sat_i64(slot.queued_data_chunks, 1);
     }
-    slot.ev_hdr_entries.clear();
-    zero_clear(slot.ev_hdr_raw);
+    release_h3_slot_ev_hdr(slot);
+    release_h3_slot_ev_data(slot);
     return slot_idx, ev_idx, true;
 }
 
-fn stage_h3_event_data(slot: H3EdgeSlot&, ev: const H3EdgeQueuedEvent&) -> const u8[:] {
-    slot.ev_data_buf.clear();
+fn stage_h3_event_data(slot: H3EdgeSlot&, ev: H3EdgeQueuedEvent&) -> const u8[:] {
     let ch_idx = ev.chunk_idx;
     if ch_idx < 0 || ch_idx >= g_h3_edge_chunks.len {
         return "";
     }
-    let ch_buf .= g_h3_edge_chunks[ch_idx].buf;
+    let ch_ns .= g_h3_edge_chunks[ch_idx];
+    guard ch_ns.molt.phase == core::MoltPhase.Live else { return ""; }
+    slot.ev_data_h = core::NestHandle { slot_idx: ch_idx, generation: ch_ns.molt.generation };
+    ev.chunk_idx = -1;
+    let ch_buf .= ch_ns.value.buf;
     let blen = ch_buf.len;
-    guard blen >= 0 && blen <= ch_buf.cap && slot.ev_data_buf.try_append(ch_buf[..blen]) else {
-        slot.ev_data_buf.clear();
+    guard blen >= 0 && blen <= ch_buf.cap else {
+        release_h3_slot_ev_data(slot);
         return "";
     };
-    return slot.ev_data_buf[..];
+    return ch_buf[..blen];
 }
 
 fn copy_header_view_to_stack_map(hv: const http::HeaderView&, out_map: http::HeaderMap&) -> bool {
@@ -2845,12 +2959,12 @@ fn copy_header_view_to_stack_map(hv: const http::HeaderView&, out_map: http::Hea
 fn can_legacy_poll_h3_head(sess: const H3EdgeSession&) -> bool {
     let slot_idx, ok = resolve_h3_edge_slot(sess);
     guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return true; }
-    let slot .= g_h3_edge_slots[slot_idx];
-    let head = slot.ev_head;
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let head = slot.ev_fifo.head as i64;
     guard head >= 0 && head < g_h3_edge_events.len else { return true; }
-    let h_idx = g_h3_edge_events[head].hdr_idx;
+    let h_idx = g_h3_edge_events[head].value.hdr_idx;
     guard h_idx >= 0 && h_idx < g_h3_edge_hdr_bufs.len else { return true; }
-    let hb .= g_h3_edge_hdr_bufs[h_idx];
+    let hb .= g_h3_edge_hdr_bufs[h_idx].value;
     return hb.raw.len <= 8192 && hb.entries.len <= 128;
 }
 
@@ -2863,7 +2977,7 @@ inline fn set_h3_event_meta(out_ev: H3EdgeEvent&, ev: const H3EdgeQueuedEvent&) 
 
 fn finish_h3_poll_event(
     slot:   H3EdgeSlot&,
-    ev:     const H3EdgeQueuedEvent&,
+    ev:     H3EdgeQueuedEvent&,
     ev_idx: i64,
     out_ev: H3EdgeEvent&,
     hdr_ok: bool,
@@ -2887,13 +3001,13 @@ fn h3_edge_poll_event(sess: H3EdgeSession&, out_ev: H3EdgeEvent&) -> bool {
           ev_idx >= 0 && ev_idx < g_h3_edge_events.len else {
         return false;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
-    let ev .= g_h3_edge_events[ev_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let ev .= g_h3_edge_events[ev_idx].value;
     set_h3_event_meta(out_ev, ev);
     var hdr_ok = true;
     let h_idx = ev.hdr_idx;
     if h_idx >= 0 && h_idx < g_h3_edge_hdr_bufs.len {
-        let hb .= g_h3_edge_hdr_bufs[h_idx];
+        let hb .= g_h3_edge_hdr_bufs[h_idx].value;
         let hv = http::HeaderView { entries: hb.entries[..], raw: hb.raw[..] };
         hdr_ok = copy_header_view_to_stack_map(hv, out_ev.headers);
     }
@@ -2913,13 +3027,13 @@ fn h3_edge_poll_event_spill(
           ev_idx >= 0 && ev_idx < g_h3_edge_events.len else {
         return false;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
-    let ev .= g_h3_edge_events[ev_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let ev .= g_h3_edge_events[ev_idx].value;
     set_h3_event_meta(out_ev, ev);
     var hdr_ok = true;
     let h_idx = ev.hdr_idx;
     if h_idx >= 0 && h_idx < g_h3_edge_hdr_bufs.len {
-        let hb .= g_h3_edge_hdr_bufs[h_idx];
+        let hb .= g_h3_edge_hdr_bufs[h_idx].value;
         let hv = http::HeaderView { entries: hb.entries[..], raw: hb.raw[..] };
         hdr_ok = http::header_view_copy_to_spill(hv, out_ev.headers, out_arena);
         if !hdr_ok { http::reset_overflow_arena(out_arena); }
@@ -2927,7 +3041,7 @@ fn h3_edge_poll_event_spill(
     return finish_h3_poll_event(slot, ev, ev_idx, out_ev, hdr_ok);
 }
 
-// Polls the next queued HTTP/3 server event into a zero-HeaderMap-copy `H3EdgeEventView`.
+// Polls the next queued HTTP/3 server event into a zero-copy `H3EdgeEventView`.
 fn h3_edge_poll_event_view(sess: H3EdgeSession&, out_ev: H3EdgeEventView&) -> bool {
     out_ev = H3EdgeEventView { .. };
     let slot_idx, ev_idx, ok = pop_h3_event_for_poll(sess);
@@ -2935,21 +3049,18 @@ fn h3_edge_poll_event_view(sess: H3EdgeSession&, out_ev: H3EdgeEventView&) -> bo
        ev_idx < 0 || ev_idx >= g_h3_edge_events.len {
         return false;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
-    let ev .= g_h3_edge_events[ev_idx];
-    slot.ev_hdr_entries.clear();
-    slot.ev_hdr_raw.clear();
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let ev .= g_h3_edge_events[ev_idx].value;
     var hdr_view = http::HeaderView { .. };
     let h_idx = ev.hdr_idx;
     if h_idx >= 0 && h_idx < g_h3_edge_hdr_bufs.len {
-        let hb .= g_h3_edge_hdr_bufs[h_idx];
-        guard slot.ev_hdr_entries.try_append(hb.entries[..]) && slot.ev_hdr_raw.try_append(hb.raw[..]) else {
-            slot.ev_hdr_entries.clear();
-            zero_clear(slot.ev_hdr_raw);
-            free_h3_event_node(ev_idx);
-            return false;
-        };
-        hdr_view = http::HeaderView { entries: slot.ev_hdr_entries[..], raw: slot.ev_hdr_raw[..] };
+        let hb_ns .= g_h3_edge_hdr_bufs[h_idx];
+        if hb_ns.molt.phase == core::MoltPhase.Live {
+            slot.ev_hdr_h = core::NestHandle { slot_idx: h_idx, generation: hb_ns.molt.generation };
+            ev.hdr_idx = -1;
+            let hb .= hb_ns.value;
+            hdr_view = http::HeaderView { entries: hb.entries[..], raw: hb.raw[..] };
+        }
     }
     out_ev = H3EdgeEventView {
         kind:       ev.kind,
@@ -3011,9 +3122,11 @@ fn encode_edge_resp_header_entry(
             return false;
         }
     } else if mode == H3EdgeRespIndexMode.AllowDynamic && slot.qpack_enc_table.capacity_bytes > 0 {
+        let ub_idx = ensure_h3_uni_bufs(slot);
+        guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return false; }
         guard encode_qpack_field_dynamic(
             slot.qpack_enc_table, stream_id, base, lower_name[..], val,
-            out_qpack, slot.qenc_tx_buf, max_dyn_abs, used_any_dyn, true,
+            out_qpack, g_h3_edge_uni_bufs[ub_idx].value.qenc_tx_buf, max_dyn_abs, used_any_dyn, true,
         ) else { return false; }
     } else {
         guard encode_qpack_field(out_qpack, lower_name[..], val, true, QpackIndexingPolicy.Default) else {
@@ -3060,7 +3173,7 @@ fn mark_edge_connect_tunnel_open(slot_idx: i64, stream_id: u64, status_code: i32
     guard status_code >= 200 && status_code < 300 else { return; }
     let st_idx = find_h3_stream(slot_idx, stream_id);
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return; }
-    let st .= g_h3_edge_streams[st_idx];
+    let st .= g_h3_edge_streams[st_idx].value;
     if st.is_connect {
         st.connect_tunnel_open = true;
     }
@@ -3078,7 +3191,7 @@ fn h3_edge_encode_response_headers_slices(
 ) -> bool {
     let slot_idx, ok = resolve_h3_edge_slot(sess);
     guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; };
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     // RFC 9114 Section 4.3.2: Response Pseudo-Header Fields - Reject status outside 100..599 and forbid 101.
     if slot.conn_failed || status_code < H3_EDGE_STATUS_MIN || status_code > H3_EDGE_STATUS_MAX
         || status_code == rfc::STATUS_SWITCHING_PROTOCOLS
@@ -3086,12 +3199,20 @@ fn h3_edge_encode_response_headers_slices(
         return false;
     }
     let saved_len = out_wire.len;
-    let saved_enc_len = slot.qenc_tx_buf.len;
+    let ub_pre = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    let saved_enc_len = if ub_pre >= 0 && ub_pre < g_h3_edge_uni_bufs.len {
+        g_h3_edge_uni_bufs[ub_pre].value.qenc_tx_buf.len
+    } else {
+        0
+    };
     let saved_tbl = slot.qpack_enc_table;
     var committed = false;
     defer if !committed {
         out_wire.resize(saved_len);
-        slot.qenc_tx_buf.resize(saved_enc_len);
+        let ub_rb = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+        if ub_rb >= 0 && ub_rb < g_h3_edge_uni_bufs.len {
+            g_h3_edge_uni_bufs[ub_rb].value.qenc_tx_buf.resize(saved_enc_len);
+        }
         slot.qpack_enc_table = saved_tbl;
     };
     var status_buf: u8[..8] = [];
@@ -3106,9 +3227,12 @@ fn h3_edge_encode_response_headers_slices(
     var max_dyn_abs = 0 as u64;
     var used_any_dyn = false;
     if allow_dynamic && slot.qpack_enc_table.capacity_bytes > 0 {
+        let ub_idx = ensure_h3_uni_bufs(slot);
+        guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return false; }
         guard encode_qpack_field_dynamic(
             slot.qpack_enc_table, stream_id, base, ":status", status_buf[..],
-            g_h3_resp_fields_scratch, slot.qenc_tx_buf, max_dyn_abs, used_any_dyn, true,
+            g_h3_resp_fields_scratch, g_h3_edge_uni_bufs[ub_idx].value.qenc_tx_buf,
+            max_dyn_abs, used_any_dyn, true,
         ) else { return false; }
     } else {
         guard encode_qpack_field(g_h3_resp_fields_scratch, ":status", status_buf[..], true) else {
@@ -3195,7 +3319,12 @@ inline fn maybe_activate_edge_qpack_enc(slot: H3EdgeSlot&) {
         return;
     }
     let eff_cap = min(slot.peer_settings.qpack_max_table_capacity, slot.qpack_enc_table.max_capacity_bytes);
-    if eff_cap > 0 && encode_qpack_set_capacity(slot.qpack_enc_table, eff_cap, slot.qenc_tx_buf) {
+    guard eff_cap > 0 else { return; }
+    let ub_idx = ensure_h3_uni_bufs(slot);
+    guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return; }
+    if encode_qpack_set_capacity(
+        slot.qpack_enc_table, eff_cap, g_h3_edge_uni_bufs[ub_idx].value.qenc_tx_buf,
+    ) {
         slot.qpack_enc_activated = true;
     }
 }
@@ -3209,7 +3338,7 @@ fn h3_edge_set_local_settings(sess: H3EdgeSession&, settings: const rfc::H3Setti
         && settings.enable_webtransport <= 1 else {
         return false;
     }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     slot.local_settings = settings;
     slot.qpack_dec_table.max_capacity_bytes = settings.qpack_max_table_capacity;
     slot.qpack_dec_table.max_blocked = min(settings.qpack_blocked_streams, 0xFFFFFFFF) as u32;
@@ -3227,7 +3356,7 @@ fn h3_edge_encode_uni_preambles(
 ) -> bool {
     let slot_idx, ok = resolve_h3_edge_slot(sess);
     guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     var c_buf: u8[..256] = [];
     var e_buf: u8[..16]  = [];
     var d_buf: u8[..16]  = [];
@@ -3248,7 +3377,7 @@ fn h3_edge_encode_response_trailers_impl(
 ) -> bool {
     let slot_idx, ok = resolve_h3_edge_slot(sess);
     guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     guard !slot.conn_failed else { return false; }
     for &ent in trailers.entries {
         let name = http::entry_name(trailers, ent);
@@ -3261,12 +3390,20 @@ fn h3_edge_encode_response_trailers_impl(
         }
     }
     let saved_len = out_wire.len;
-    let saved_enc_len = slot.qenc_tx_buf.len;
+    let ub_pre = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    let saved_enc_len = if ub_pre >= 0 && ub_pre < g_h3_edge_uni_bufs.len {
+        g_h3_edge_uni_bufs[ub_pre].value.qenc_tx_buf.len
+    } else {
+        0
+    };
     let saved_tbl = slot.qpack_enc_table;
     var committed = false;
     defer if !committed {
         out_wire.resize(saved_len);
-        slot.qenc_tx_buf.resize(saved_enc_len);
+        let ub_rb = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+        if ub_rb >= 0 && ub_rb < g_h3_edge_uni_bufs.len {
+            g_h3_edge_uni_bufs[ub_rb].value.qenc_tx_buf.resize(saved_enc_len);
+        }
         slot.qpack_enc_table = saved_tbl;
     };
     g_h3_resp_fields_scratch.clear();
@@ -3311,8 +3448,12 @@ fn h3_edge_encode_response_trailers(
 }
 
 inline fn flush_pending_edge_qdec_tx(slot: H3EdgeSlot&) {
+    guard slot.pending_qpack_cancels.len > 0 || slot.pending_qpack_acks.len > 0 else { return; }
+    let ub_idx = ensure_h3_uni_bufs(slot);
+    guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return; }
+    let qdec .= g_h3_edge_uni_bufs[ub_idx].value.qdec_tx_buf;
     while slot.pending_qpack_cancels.len > 0 {
-        guard encode_qpack_stream_cancel(slot.qdec_tx_buf, slot.pending_qpack_cancels[0]) else { break; }
+        guard encode_qpack_stream_cancel(qdec, slot.pending_qpack_cancels[0]) else { break; }
         let n = slot.pending_qpack_cancels.len;
         for i in 1..n {
             let w = i - 1;
@@ -3324,7 +3465,7 @@ inline fn flush_pending_edge_qdec_tx(slot: H3EdgeSlot&) {
     while slot.pending_qpack_acks.len > 0 && slot.pending_qpack_ack_rics.len == slot.pending_qpack_acks.len {
         let sid = slot.pending_qpack_acks[0];
         let ric = slot.pending_qpack_ack_rics[0];
-        guard encode_qpack_section_ack(slot.qdec_tx_buf, sid) else { break; }
+        guard encode_qpack_section_ack(qdec, sid) else { break; }
         if ric > slot.qpack_dec_acked_count {
             slot.qpack_dec_acked_count = ric;
         }
@@ -3360,10 +3501,13 @@ inline fn consume_qpack_tx_prefix<B>(buf: B&, n_bytes: i64) -> bool {
 fn h3_edge_peek_qpack_decoder(sess: H3EdgeSession&, out: u8[>..]&) -> i64 {
     let slot_idx, ok = resolve_h3_edge_slot(sess);
     guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return 0; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     flush_pending_edge_qdec_tx(slot);
-    let n = slot.qdec_tx_buf.len;
-    if n > 0 { out.append(slot.qdec_tx_buf[..]); }
+    let ub_idx = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return 0; }
+    let buf .= g_h3_edge_uni_bufs[ub_idx].value.qdec_tx_buf;
+    let n = buf.len;
+    if n > 0 { out.append(buf[..]); }
     return n;
 }
 
@@ -3371,8 +3515,12 @@ fn h3_edge_peek_qpack_decoder(sess: H3EdgeSession&, out: u8[>..]&) -> i64 {
 fn h3_edge_consume_qpack_decoder(sess: H3EdgeSession&, n_bytes: i64) -> bool {
     let slot_idx, ok = resolve_h3_edge_slot(sess);
     guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    let slot .= g_h3_edge_slots[slot_idx];
-    guard consume_qpack_tx_prefix(slot.qdec_tx_buf, n_bytes) else { return false; }
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let ub_idx = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return n_bytes == 0; }
+    guard consume_qpack_tx_prefix(g_h3_edge_uni_bufs[ub_idx].value.qdec_tx_buf, n_bytes) else {
+        return false;
+    }
     flush_pending_edge_qdec_tx(slot);
     return true;
 }
@@ -3381,13 +3529,16 @@ fn h3_edge_consume_qpack_decoder(sess: H3EdgeSession&, n_bytes: i64) -> bool {
 fn h3_edge_peek_qpack_encoder(sess: H3EdgeSession&, out: u8[>..]&) -> i64 {
     let slot_idx, ok = resolve_h3_edge_slot(sess);
     guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return 0; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if !slot.allow_dynamic_qpack_enc {
         slot.allow_dynamic_qpack_enc = true;
         maybe_activate_edge_qpack_enc(slot);
     }
-    let n = slot.qenc_tx_buf.len;
-    if n > 0 { out.append(slot.qenc_tx_buf[..]); }
+    let ub_idx = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return 0; }
+    let buf .= g_h3_edge_uni_bufs[ub_idx].value.qenc_tx_buf;
+    let n = buf.len;
+    if n > 0 { out.append(buf[..]); }
     return n;
 }
 
@@ -3395,16 +3546,20 @@ fn h3_edge_peek_qpack_encoder(sess: H3EdgeSession&, out: u8[>..]&) -> i64 {
 fn h3_edge_consume_qpack_encoder(sess: H3EdgeSession&, n_bytes: i64) -> bool {
     let slot_idx, ok = resolve_h3_edge_slot(sess);
     guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
-    return consume_qpack_tx_prefix(g_h3_edge_slots[slot_idx].qenc_tx_buf, n_bytes);
+    let ub_idx = core::nest_lookup(g_h3_edge_uni_bufs[..], g_h3_edge_slots[slot_idx].value.uni_bufs_h);
+    guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return n_bytes == 0; }
+    return consume_qpack_tx_prefix(g_h3_edge_uni_bufs[ub_idx].value.qenc_tx_buf, n_bytes);
 }
 
 // Drains queued outbound QPACK Decoder Stream instructions from `sess` into `out`.
 fn h3_edge_drain_qpack_decoder(sess: H3EdgeSession&, out: u8[>..]&) -> i64 {
     let slot_idx, ok = resolve_h3_edge_slot(sess);
     guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return 0; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     flush_pending_edge_qdec_tx(slot);
-    let buf .= slot.qdec_tx_buf;
+    let ub_idx = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return 0; }
+    let buf .= g_h3_edge_uni_bufs[ub_idx].value.qdec_tx_buf;
     let n = buf.len;
     if n > 0 {
         out.append(buf[..]);
@@ -3419,12 +3574,14 @@ fn h3_edge_drain_qpack_decoder(sess: H3EdgeSession&, out: u8[>..]&) -> i64 {
 fn h3_edge_drain_qpack_encoder(sess: H3EdgeSession&, out: u8[>..]&) -> i64 {
     let slot_idx, ok = resolve_h3_edge_slot(sess);
     guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return 0; }
-    let slot .= g_h3_edge_slots[slot_idx];
+    let slot .= g_h3_edge_slots[slot_idx].value;
     if !slot.allow_dynamic_qpack_enc {
         slot.allow_dynamic_qpack_enc = true;
         maybe_activate_edge_qpack_enc(slot);
     }
-    let buf .= slot.qenc_tx_buf;
+    let ub_idx = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return 0; }
+    let buf .= g_h3_edge_uni_bufs[ub_idx].value.qenc_tx_buf;
     let n = buf.len;
     if n > 0 {
         out.append(buf[..]);

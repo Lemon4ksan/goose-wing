@@ -376,34 +376,6 @@ fn validate_and_decompress_client_stream(
 
 // ---- HTTP/2 & gRPC-Web Connection Loop Helpers --------------------------
 
-// Quirk(dup-headers-slice): Duplicates http2::extract_headers_frame_payload (used by
-// handle_mux_headers_frame) with padding bounds (pad_len < payload.len) and self-dependency
-// rejection (dep_id != stream_id).
-fn slice_h2_headers_fragment(
-    payload:   const u8[:],
-    flags:     u8,
-    stream_id: u32 = 0,
-) -> const u8[:], bool {
-    var pad_offset: i64 = 0;
-    var pay_end:    i64 = payload.len;
-    if (flags & rfc::H2_FLAG_PADDED) != 0 {
-        guard payload.len > 0 else { return "", false; }
-        let pad_len = payload[0] as i64;
-        guard pad_len < payload.len else { return "", false; }
-        pad_offset = core::add_sat_i64(pad_offset, 1);
-        pay_end = core::sub_sat_i64(pay_end, pad_len);
-    }
-    if (flags & rfc::H2_FLAG_PRIORITY) != 0 {
-        let next_off = core::add_sat_i64(pad_offset, 5);
-        guard next_off <= pay_end else { return "", false; }
-        let dep_id = core::read_be_u32(payload, pad_offset) & 0x7FFFFFFF;
-        guard stream_id == 0 || dep_id != stream_id else { return "", false; }
-        pad_offset = next_off;
-    }
-    guard pad_offset >= 0 && pad_offset <= pay_end && pay_end <= payload.len else { return "", false; }
-    return payload[pad_offset..pay_end], true;
-}
-
 inline fn run_server_pipeline_admission(
     server:    server::HttpServer&,
     client_ip: const u8[:],

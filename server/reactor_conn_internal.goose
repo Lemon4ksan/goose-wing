@@ -273,9 +273,55 @@ struct ReactorSlotPool {
 
 const REACTOR_MAX_TLS_HANDSHAKES: i64 = 512;
 
+struct ReactorConnRef {
+    slot: i64 = -1,
+    conn: i64 = -1,
+}
+
+struct ReactorTurnMeta {
+    epfd:              i64                  = -1,
+    listener_fd:       i64                  = -1,
+    is_tls:            bool                 = false,
+    draining:          bool                 = false,
+    drain_deadline_ns: u64                  = 0,
+    timer_wheel:       core::TickTimerWheel = core::TickTimerWheel { .. },
+    last_sweep_sec:    i64                  = 0,
+    turn_counter:      i64                  = 0,
+    cached_now_ns:     u64                  = 0,
+    cached_now_sec:    i64                  = 0,
+    prev_had_work:     bool                 = false,
+    total_served:      i64                  = 0,
+    wait_ms:           i32                  = 0,
+}
+
+struct H1DispatchOutcome {
+    handled:     i64                = 0,
+    consumed:    i64                = 0,
+    ok:          bool               = false,
+    wants_close: bool               = false,
+    ws_handoff:  H1WsUpgradeHandoff = H1WsUpgradeHandoff { .. },
+}
+
+struct CqeRecvMeta {
+    slot:    i64  = -1,
+    has_buf: bool = false,
+    bid:     u16  = 0,
+    res:     i32  = 0,
+}
+
+// Ordinary struct (not `root struct`) so global `g_default_reactor` stays off the
+// worker thread-copy forbid list; fixed free stacks keep alloc/free O(1) while
+// `h2_sessions` grows lazily from 0 bytes up to `max_h2_sessions` (<= 4096).
 struct ReactorState {
-    h2_in_use:             bool[128]                             = [false; 128],
+    max_h2_sessions:       i64                                   = server::REACTOR_MAX_H2_SESSIONS,
+    h2_in_use:             bool[4096]                            = [false; 4096],
+    h2_free:               i32[4096]                             = [0; 4096],
+    h2_free_len:           i32                                   = 0,
+    h2_high:               i32                                   = 0,
     tls_hs_in_use:         bool[512]                             = [false; 512],
+    tls_hs_free:           i32[512]                              = [0; 512],
+    tls_hs_free_len:       i32                                   = 0,
+    tls_hs_high:           i32                                   = 0,
     tls_hs_rsa_slots:      i32[512]                              = [-1; 512],
     tls_hs_rsa_gens:       u32[512]                              = [0; 512],
     ktls_probe_state:      i8                                    = 0,
@@ -304,15 +350,18 @@ root struct ReactorWorkerContext {
     tx_free:          PooledBufSpan[>..<]             = [],
     ws_sessions:      realtime::WebSocketSession[>..] = [],
     ws_in_use:        bool[>..]                       = [],
+    ws_free:          i32[>..<]                       = [],
     ws_pending_slots: i64[>..]                        = [],
     tls_active_eps:   tls::TlsEndpoint[>..]           = [],
     tls_ep_in_use:    bool[>..]                       = [],
+    tls_ep_free:      i32[>..<]                       = [],
     h1_parse_cache:   H1HeaderParseCache              = H1HeaderParseCache { .. },
     cached_date:      server::CachedHttpDate          = server::CachedHttpDate { .. },
 }
 
 // Demand-paged thread-local request/response scratch reused across dynamic H1 turns.
-// Guarded by `g_wk_scratch_busy` so any re-entrant call falls back to stack locals.
+// Guarded by `g_wk_scratch_busy` (reset unconditionally via `defer`) so any re-entrant call
+// falls back to stack locals; Goose gives each worker thread its own copy of globals.
 var g_wk_req_scratch:  http::Request  = http::Request { .. };
 var g_wk_res_scratch:  http::Response = http::Response { .. };
 var g_wk_scratch_busy: bool           = false;
@@ -343,17 +392,28 @@ fn alloc_reactor_tls_hs_slot(
     ep:       tls::TlsEndpoint,
     rsa_slot: i32 = -1,
     rsa_gen:  u32 = 0,
-) -> i16 {
-    for i in REACTOR_MAX_TLS_HANDSHAKES {
-        if !state.tls_hs_in_use[i] {
-            state.tls_hs_in_use[i] = true;
-            state.tls_hs_eps[i] = ep;
-            state.tls_hs_rsa_slots[i] = rsa_slot;
-            state.tls_hs_rsa_gens[i] = rsa_gen;
-            return i as i16;
+) -> i32 {
+    var slot_idx: i64 = -1;
+    while state.tls_hs_free_len > 0 {
+        let top = (state.tls_hs_free_len - 1) as i64;
+        state.tls_hs_free_len = top as i32;
+        guard top >= 0 && top < state.tls_hs_free.len else { break; }
+        let cand = state.tls_hs_free[top] as i64;
+        if cand >= 0 && cand < REACTOR_MAX_TLS_HANDSHAKES && !state.tls_hs_in_use[cand] {
+            slot_idx = cand;
+            break;
         }
     }
-    return -1;
+    if slot_idx < 0 && state.tls_hs_high < REACTOR_MAX_TLS_HANDSHAKES {
+        slot_idx = state.tls_hs_high;
+        state.tls_hs_high += 1;
+    }
+    guard slot_idx >= 0 && slot_idx < REACTOR_MAX_TLS_HANDSHAKES else { return -1; }
+    state.tls_hs_in_use[slot_idx] = true;
+    state.tls_hs_eps[slot_idx] = ep;
+    state.tls_hs_rsa_slots[slot_idx] = rsa_slot;
+    state.tls_hs_rsa_gens[slot_idx] = rsa_gen;
+    return slot_idx as i32;
 }
 
 inline fn reactor_release_tls_hs_rsa(state: ReactorState&, hs_i: i64) {
@@ -367,16 +427,35 @@ inline fn reactor_release_tls_hs_rsa(state: ReactorState&, hs_i: i64) {
     }
 }
 
+// Releases a handshake slot back to the O(1) free stack without closing the endpoint handle
+// (used after ownership moves to `tls_active_eps` or `server_handshake_finish_slot` consumes it).
+inline fn detach_reactor_tls_hs_slot(state: ReactorState&, hs_i: i64, clear_ep: bool = false) {
+    guard hs_i >= 0 && hs_i < REACTOR_MAX_TLS_HANDSHAKES else { return; }
+    reactor_release_tls_hs_rsa(state, hs_i);
+    if clear_ep {
+        state.tls_hs_eps[hs_i] = tls::TlsEndpoint { .. };
+    }
+    guard state.tls_hs_in_use[hs_i] else { return; }
+    state.tls_hs_in_use[hs_i] = false;
+    let free_top = state.tls_hs_free_len as i64;
+    if free_top >= 0 && free_top < state.tls_hs_free.len {
+        state.tls_hs_free[free_top] = hs_i as i32;
+        state.tls_hs_free_len = (free_top + 1) as i32;
+    }
+}
+
+// Closes an active handshake endpoint handle, releases its RSA key slot, and pushes `hs_i` onto `tls_hs_free`.
+inline fn release_reactor_tls_hs_slot(state: ReactorState&, hs_i: i64) {
+    guard hs_i >= 0 && hs_i < REACTOR_MAX_TLS_HANDSHAKES && state.tls_hs_in_use[hs_i] else { return; }
+    tls::tls_endpoint_close(state.tls_hs_eps[hs_i]);
+    detach_reactor_tls_hs_slot(state, hs_i, true);
+}
+
 inline fn reactor_release_slot_tls_hs(wk: ReactorWorkerContext&, table: server::SoAConnTable&, slot: i64) {
     guard slot >= 0 && slot < table.tls_hs_map.len else { return; }
     let hs_i = table.tls_hs_map[slot] as i64;
     table.tls_hs_map[slot] = -1;
-    guard hs_i >= 0 && hs_i < REACTOR_MAX_TLS_HANDSHAKES else { return; }
-    if wk.state.tls_hs_in_use[hs_i] {
-        tls::tls_endpoint_close(wk.state.tls_hs_eps[hs_i]);
-        reactor_release_tls_hs_rsa(wk.state, hs_i);
-        wk.state.tls_hs_in_use[hs_i] = false;
-    }
+    release_reactor_tls_hs_slot(wk.state, hs_i);
 }
 
 inline fn reactor_release_slot_tls_ep(wk: ReactorWorkerContext&, table: server::SoAConnTable&, slot: i64) {
@@ -388,23 +467,26 @@ inline fn reactor_release_slot_tls_ep(wk: ReactorWorkerContext&, table: server::
         tls::tls_endpoint_close(wk.tls_active_eps[ep_i]);
         if ep_i < wk.tls_ep_in_use.len {
             wk.tls_ep_in_use[ep_i] = false;
+            wk.tls_ep_free.push(ep_i as i32);
         }
     }
 }
 
-inline fn reactor_alloc_active_tls_ep(wk: ReactorWorkerContext&, ep: const tls::TlsEndpoint&) -> i16 {
-    for i in wk.tls_ep_in_use.len {
-        if !wk.tls_ep_in_use[i] && i < wk.tls_active_eps.len {
-            wk.tls_active_eps[i] = ep;
-            wk.tls_ep_in_use[i] = true;
-            return i as i16;
+inline fn reactor_alloc_active_tls_ep(wk: ReactorWorkerContext&, ep: const tls::TlsEndpoint&) -> i32 {
+    while wk.tls_ep_free.len > 0 {
+        let cand = wk.tls_ep_free.pop() as i64;
+        if cand >= 0 && cand < wk.tls_active_eps.len && cand < wk.tls_ep_in_use.len &&
+            !wk.tls_ep_in_use[cand] {
+            wk.tls_active_eps[cand] = ep;
+            wk.tls_ep_in_use[cand] = true;
+            return cand as i32;
         }
     }
-    guard wk.tls_active_eps.len < 32767 else { return -1; }
+    guard wk.tls_active_eps.len < 0x7FFFFFFF else { return -1; }
     let idx = wk.tls_active_eps.len;
     wk.tls_active_eps.push(ep);
     wk.tls_ep_in_use.push(true);
-    return idx as i16;
+    return idx as i32;
 }
 
 inline fn reactor_release_slot_ws(wk: ReactorWorkerContext&, table: server::SoAConnTable&, slot: i64) {
@@ -412,22 +494,25 @@ inline fn reactor_release_slot_ws(wk: ReactorWorkerContext&, table: server::SoAC
     let ws_i = table.ws_slot_map[slot] as i64;
     table.is_ws[slot] = false;
     table.ws_slot_map[slot] = -1;
-    guard ws_i >= 0 && ws_i < wk.ws_in_use.len else { return; }
+    guard ws_i >= 0 && ws_i < wk.ws_in_use.len && wk.ws_in_use[ws_i] else { return; }
     wk.ws_in_use[ws_i] = false;
+    wk.ws_free.push(ws_i as i32);
 }
 
 inline fn reactor_alloc_ws_slot(
     wk:   ReactorWorkerContext&,
     sess: const realtime::WebSocketSession&,
 ) -> i64 {
-    for i in wk.ws_in_use.len {
-        if !wk.ws_in_use[i] && i < wk.ws_sessions.len {
-            wk.ws_sessions[i] = sess;
-            wk.ws_in_use[i] = true;
-            return i;
+    while wk.ws_free.len > 0 {
+        let cand = wk.ws_free.pop() as i64;
+        if cand >= 0 && cand < wk.ws_sessions.len && cand < wk.ws_in_use.len &&
+            !wk.ws_in_use[cand] {
+            wk.ws_sessions[cand] = sess;
+            wk.ws_in_use[cand] = true;
+            return cand;
         }
     }
-    guard wk.ws_sessions.len < 32767 else { return -1; }
+    guard wk.ws_sessions.len < 0x7FFFFFFF else { return -1; }
     let idx = wk.ws_sessions.len;
     wk.ws_sessions.push(sess);
     wk.ws_in_use.push(true);
@@ -992,15 +1077,20 @@ inline fn reactor_poll_sweep(
 }
 
 inline fn reset_reactor_worker(wk: ReactorWorkerContext&, enable_memo: bool) {
-    wk.state.h2_in_use = [false; 128];
-    wk.ws_pending_slots.clear();
-    for i in REACTOR_MAX_TLS_HANDSHAKES {
-        if wk.state.tls_hs_in_use[i] {
-            tls::tls_endpoint_close(wk.state.tls_hs_eps[i]);
-            reactor_release_tls_hs_rsa(wk.state, i);
-            wk.state.tls_hs_in_use[i] = false;
-        }
+    let h2_used = min(max(wk.state.h2_high as i64, 0), wk.state.h2_in_use.len);
+    for i in h2_used {
+        wk.state.h2_in_use[i] = false;
     }
+    wk.state.h2_free_len = 0;
+    wk.state.h2_high = 0;
+    wk.ws_pending_slots.clear();
+    wk.ws_free.clear();
+    let hs_used = min(max(wk.state.tls_hs_high as i64, 0), REACTOR_MAX_TLS_HANDSHAKES);
+    for i in hs_used {
+        release_reactor_tls_hs_slot(wk.state, i);
+    }
+    wk.state.tls_hs_free_len = 0;
+    wk.state.tls_hs_high = 0;
     for i in wk.tls_active_eps.len {
         if i < wk.tls_active_eps.len && i < wk.tls_ep_in_use.len && wk.tls_ep_in_use[i] {
             tls::tls_endpoint_close(wk.tls_active_eps[i]);
@@ -1009,6 +1099,7 @@ inline fn reset_reactor_worker(wk: ReactorWorkerContext&, enable_memo: bool) {
             }
         }
     }
+    wk.tls_ep_free.clear();
     wk.state.ktls_probe_state = 0;
     wk.state.leftover_leased_bytes = 0;
     wk.state.leftover_leased_slots = 0;

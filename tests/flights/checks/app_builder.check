@@ -1,0 +1,8 @@
+// CHECK: BUG1_CONTENT_DECODE: unknown_rejected=true hdr_preserved=true body_intact=true chain_rollback=true cd_gz_ok=true strict_unknown_rejected=true
+// CHECK: BUG2_JSON_ROLLBACK: rejected=true rolled_back=true
+// CHECK: BUG3_H2_SLAB_GOAWAY: leased=true reclaimed=true
+// CHECK: BUG4_PROXY_HEALTH_SYNC: fails_preserved=true tripped_down=true probing_count_two=true recovered_at_three=true
+// CHECK: AB-C2-01: setup=true gz=10:archive tar=12:archive.tar t=12:archive.t p=21:icon.p
+// CHECK-NEXT: AB-C2-02: miss=true url_ovf=true loc_ovf=true flag_ok=true json_rollback=true
+// CHECK-NEXT: AB-C2-03: tripped=true probe_transition=true probe_selectable=true ch_built=true weighted_ok=true
+// CHECK-NEXT: AB-C2-04: frag_unlimited=true no_ghost_ping=true msg_cleaned=true

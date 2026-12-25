@@ -91,7 +91,7 @@ fi
 
 for file in $STAGED_FILES; do
     case "$file" in
-        tests/*.goose|examples/*.goose)
+        tests/wasm_runner.goose|tests/**/*.goose|examples/*.goose)
             if [ -f "$file" ]; then
                 if ! goose check "$file" >/dev/null 2>&1; then
                     echo "[pre-commit] ERROR: Typecheck failed for $file"

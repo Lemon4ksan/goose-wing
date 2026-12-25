@@ -544,12 +544,12 @@ fn flush_h2_realtime_window_updates(
     stream_ended: bool,
 ) -> bool {
     let hidx = conn.hpack_slot as i64;
-    let conn_thr = if hidx >= 0 && hidx < 64 {
+    let conn_thr = if hidx >= 0 && hidx < g_h2_mux_local_conn_win.len {
         calc_h2_wu_threshold(g_h2_mux_local_conn_win[hidx])
     } else {
         H2_STREAM_WU_THRESHOLD_FALLBACK
     };
-    let strm_thr = if hidx >= 0 && hidx < 64 {
+    let strm_thr = if hidx >= 0 && hidx < g_h2_mux_local_init_win.len {
         calc_h2_wu_threshold(g_h2_mux_local_init_win[hidx])
     } else {
         H2_STREAM_WU_THRESHOLD_FALLBACK
@@ -764,13 +764,14 @@ fn read_h2_frame_abortable<B>(
         if priv_ready { return true, false; }
     }
     if read_mode == H2FrameReadMode.MuxWithQueued &&
-        hpack_idx >= 0 && hpack_idx < 64 && stream.h2_stream_id > 0 {
+        hpack_idx >= 0 && (hpack_idx as i64) < http2::MAX_POOLED_HPACK_SLOTS && stream.h2_stream_id > 0 {
         let q_ready, q_ok = mux_pop_next_frame_for_stream(hpack_idx, stream.h2_stream_id, out_hdr, out_pay);
         guard q_ok else { return false, false; }
         if q_ready { return true, false; }
     }
     let eff_deadline = if deadline_ns > 0 { deadline_ns } else { wing::calc_body_deadline_ns(timeout_ms) };
-    if read_mode != H2FrameReadMode.PrivateBufOnly && hpack_idx >= 0 && hpack_idx < 64 {
+    if read_mode != H2FrameReadMode.PrivateBufOnly &&
+        hpack_idx >= 0 && (hpack_idx as i64) < http2::MAX_POOLED_HPACK_SLOTS {
         return read_h2_mux_raw_frame_abortable(
             conn, stream, hpack_idx, timeout_ms, signal, out_hdr, out_pay, eff_deadline,
         );
@@ -998,7 +999,7 @@ fn send_h2_stream_body_abortable(
     out_stream:        client::ResponseStream&,
     end_stream_at_eof: bool,
 ) -> http::Error {
-    guard hpack_idx >= 0 && hpack_idx < 64 else {
+    guard ensure_h2_mux_slot(hpack_idx) else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "invalid HPACK slot");
     }
     var stream_win: i64 = core::add_sat_i64(
@@ -1014,6 +1015,9 @@ fn send_h2_stream_body_abortable(
                 conn, hpack_idx, timeout_ms, signal, out_stream, stream_win, wr_dl,
             );
             guard http::ok(w_err) else { return w_err; }
+        }
+        guard hpack_idx >= 0 && hpack_idx < g_h2_mux_peer_max_frame.len else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "invalid HPACK slot");
         }
         let max_f = g_h2_mux_peer_max_frame[hpack_idx] as i64;
         let max_cap = min(max(max_f, rfc::H2_DEFAULT_MAX_FRAME_SIZE), 65520);
@@ -1057,7 +1061,7 @@ fn open_h2_response_stream(
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 stream ID exhausted");
     }
     let hpack_idx, is_new = net::acquire_hpack_slot_id(conn);
-    guard hpack_idx >= 0 && hpack_idx < 64 else {
+    guard ensure_h2_mux_slot(hpack_idx) else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HPACK slot exhausted");
     }
     if is_new {
@@ -1082,15 +1086,19 @@ fn open_h2_response_stream(
     let end_at_headers = eff_body.len == 0 && !has_trailers;
 
     var hdr_wire: u8[..65536] = [];
+    guard hpack_idx >= 0 && hpack_idx < g_h2_mux_peer_max_frame.len else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "invalid HPACK slot");
+    }
+    let peer_mf = g_h2_mux_peer_max_frame[hpack_idx];
     let ok_hdrs = if ctx.body_prechunked {
         encode_h2_headers_block(
             ctx.current_method[..], url_val, is_https, hop_hdrs, hpack_enc, stream_id,
-            end_at_headers, !conn.h2_preface_sent, hdr_wire, g_h2_mux_peer_max_frame[hpack_idx], shaping.h2,
+            end_at_headers, !conn.h2_preface_sent, hdr_wire, peer_mf, shaping.h2,
         )
     } else {
         encode_h2_headers_block(
             ctx.current_method[..], url_val, is_https, ctx.headers, hpack_enc, stream_id,
-            end_at_headers, !conn.h2_preface_sent, hdr_wire, g_h2_mux_peer_max_frame[hpack_idx], shaping.h2,
+            end_at_headers, !conn.h2_preface_sent, hdr_wire, peer_mf, shaping.h2,
         )
     };
     guard ok_hdrs else {
@@ -1138,9 +1146,12 @@ fn open_h2_response_stream(
     }
     if has_trailers {
         var tr_wire: u8[..65536] = [];
-        guard send_h2_trailers_block(
-            hpack_enc, stream_id, req_trailers, g_h2_mux_peer_max_frame[hpack_idx], tr_wire,
-        ) && send_all_deadline(conn.transport, tr_wire[..], wr_dl) else {
+        guard hpack_idx >= 0 && hpack_idx < g_h2_mux_peer_max_frame.len else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "invalid HPACK slot");
+        }
+        let tr_peer_mf = g_h2_mux_peer_max_frame[hpack_idx];
+        guard send_h2_trailers_block(hpack_enc, stream_id, req_trailers, tr_peer_mf, tr_wire) &&
+            send_all_deadline(conn.transport, tr_wire[..], wr_dl) else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/2 trailers");
         }
     }
@@ -2106,6 +2117,7 @@ fn send_h2_mmap_upload_chunks(
             );
             guard http::ok(w_err) else { return false; }
         }
+        guard hpack_idx >= 0 && hpack_idx < g_h2_mux_peer_max_frame.len else { return false; }
         let max_f = g_h2_mux_peer_max_frame[hpack_idx] as i64;
         let max_cap = min(max(max_f, rfc::H2_DEFAULT_MAX_FRAME_SIZE), 32768);
         let avail_win = min(conn.h2_peer_conn_send_window, stream_win);
@@ -2153,7 +2165,7 @@ fn send_h2_mmap_upload(
         return false;
     }
     let hpack_idx, is_new = net::acquire_hpack_slot_id(conn);
-    guard hpack_idx >= 0 && hpack_idx < 64 else { return false; }
+    guard ensure_h2_mux_slot(hpack_idx) else { return false; }
     if is_new {
         http2::reset_hpack_slot(hpack_idx);
         mux_reset_slot(hpack_idx);
@@ -2162,10 +2174,12 @@ fn send_h2_mmap_upload(
     let hpack_dec .= http2::hpack_dec_slot(hpack_idx);
     let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
     var hdr_wire: u8[..65536] = [];
+    guard hpack_idx >= 0 && hpack_idx < g_h2_mux_peer_max_frame.len else { return false; }
+    let peer_mf = g_h2_mux_peer_max_frame[hpack_idx];
     guard encode_h2_headers_block(
         ctx.current_method[..], url_val, url_val.is_secure_scheme(), ctx.headers, hpack_enc,
         stream_id, mf.size == 0, !conn.h2_preface_sent, hdr_wire,
-        g_h2_mux_peer_max_frame[hpack_idx], shaping.h2,
+        peer_mf, shaping.h2,
     ) else {
         return false;
     }
