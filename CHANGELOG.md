@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.6.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.5.0...v0.6.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* Removed legacy globals g_default_reactor and g_reactor_chunk and legacy wrappers alloc_reactor_h2_session, free_reactor_h2_session, ensure_h2_session, and release_h2_session from wing_server. alloc_temp_h2_session now requires state: server_internal::ReactorState&.
+
+### Features
+
+* remove legacy g_default_reactor, reach 0 smells, group 22 high-arity fns ([#57](https://github.com/Lemon4ksan/goose-wing/issues/57)) ([8687ff2](https://github.com/Lemon4ksan/goose-wing/commit/8687ff2f4fe905944c3888040a7e48ea7a8df814))
+
+
+### Bug Fixes
+
+* resolve RFC audit discrepancies across protocol packages ([#50](https://github.com/Lemon4ksan/goose-wing/issues/50)) ([7bc9fb7](https://github.com/Lemon4ksan/goose-wing/commit/7bc9fb7810b0f6eedd40784428baa374e421d936))
+* **spar:** keep HEAD responses bodyless and clean up audit paths ([#836](https://github.com/Lemon4ksan/goose-wing/issues/836)) ([#48](https://github.com/Lemon4ksan/goose-wing/issues/48)) ([8de2c4c](https://github.com/Lemon4ksan/goose-wing/commit/8de2c4c4da7d4f3c8c31ee5f3372fa6a1a78ab31))
+
 ## [0.5.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.4.0...v0.5.0) (2026-12-22)
 
 
