@@ -5,7 +5,7 @@ not edit manually.
 
 ## HPACK Static Table
 
-- [spar/hpack.goose:692](../../spar/hpack.goose#L692):
+- [spar/hpack.goose:701](../../spar/hpack.goose#L701):
   Indices 1..61 stay zero-copy in QuillView via QUILL_SRC_STATIC_BOTH; dynamic
   entries copy into scratch so later 01xxxxxx evictions cannot invalidate
   emitted slices.
@@ -15,18 +15,18 @@ not edit manually.
 
 ## Quill Scratch
 
-- [spar/h1.goose:70](../../spar/h1.goose#L70) (`H1Conn`):
+- [spar/h1.goose:70](../../spar/h1.goose#L70) (`H1SendMode`):
   quill_reset() requires u8[..16384]&, so H1Conn clears s.quill fields directly
   instead of embedding an unused 16 KiB scratch buffer.
 
 ## Quill Wire Pseudo
 
-- [spar/h1.goose:273](../../spar/h1.goose#L273) (`parse_h1_request_line`):
+- [spar/h1.goose:282](../../spar/h1.goose#L282) (`parse_h1_request_line`):
   QUILL_SRC_STATIC_NAME reads val from scratch, not wire, so H1 pushes `:method`
   and `:path`/`:authority` with QUILL_SRC_WIRE and name_len = 0 (quill_find_id
   works; quill_name returns ""). Uses is_h2=true solely for those two start-line
   slots.
-- [spar/proxy.goose:142](../../spar/proxy.goose#L142) (`proxy_check_fwd_headers`):
+- [spar/proxy.goose:190](../../spar/proxy.goose#L190) (`proxy_check_fwd_headers`):
   spar/h1.goose stores start-line :method/:path/:authority slots with name_len =
   0, so header presence checks use quill_find_id, never quill_name.
 
@@ -44,15 +44,9 @@ not edit manually.
   frames fit wire_chunk: u8[..16400] even when the peer negotiates larger
   frames.
 
-## h2-1xx-unbounded
-
-- [client/session/h1_h2_internal.goose:1187](../../client/session/h1_h2_internal.goose#L1187) (`apply_initial_h2_response_headers`):
-  Interim 1xx responses clear headers and out_arena and return Continue with no
-  count cap, so repeated 1xx blocks continue until the read deadline expires.
-
 ## h2-data-frame-65520
 
-- [client/session/h1_h2_internal.goose:1843](../../client/session/h1_h2_internal.goose#L1843) (`send_h2_chunked_request_body`):
+- [client/session/h1_h2_internal.goose:1849](../../client/session/h1_h2_internal.goose#L1849) (`send_h2_chunked_request_body`):
   Caps outbound DATA payload at 65520 B (below H2_MAX_FRAME_SIZE_LIMIT) to leave
   16 B headroom in data_frame: u8[..65536] for the 9-byte H2 frame header.
   mux_queue_sending_bodies applies the same 65520 B cap.
@@ -68,14 +62,14 @@ not edit manually.
 
 ## h2-outbound-frame-cap
 
-- [client/session/h1_h2_internal.goose:1000](../../client/session/h1_h2_internal.goose#L1000) (`encode_h2_request`):
+- [client/session/h1_h2_internal.goose:1001](../../client/session/h1_h2_internal.goose#L1001) (`encode_h2_request`):
   Ignores max_send_window and splits outbound DATA and trailers at
   rfc::H2_DEFAULT_MAX_FRAME_SIZE (16384 B) instead of the peer
   SETTINGS_MAX_FRAME_SIZE. On any error, defer clears out and restores saved_dt.
 
 ## h2-rst-trailer-channel
 
-- [client/session/h1_h2_internal.goose:1624](../../client/session/h1_h2_internal.goose#L1624) (`reset_h2_response_preserving_rst`):
+- [client/session/h1_h2_internal.goose:1630](../../client/session/h1_h2_internal.goose#L1630) (`reset_h2_response_preserving_rst`):
   Preserves the peer RST_STREAM error code across http::reset_response by
   copying synthetic trailer x-wing-h2-rst-code back into resp.trailers.
 

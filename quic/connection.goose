@@ -140,6 +140,8 @@ struct QuicConnection {
     dplpmtud:                      Dplpmtud              = Dplpmtud { .. },
     local_max_datagram_frame_size: u64                   = 0,
     peer_max_datagram_frame_size:  u64                   = 0,
+    pending_path_response:         u8[8]                 = [0; 8],
+    has_pending_path_response:     bool                  = false,
     mp:                            QuicMultipathState    = QuicMultipathState { .. },
 }
 
@@ -284,6 +286,8 @@ fn on_probe_lost(conn: QuicConnection&, lost_size: u32, now_ms: u64 = 0) -> bool
     return on_probe_lost(conn.dplpmtud, lost_size, now_ms);
 }
 
+// Defense(quic-frame-packet-matrix): Validates a frame type against RFC 9000 §12.5 Table 3
+// before dispatch; removing accepts frames in packet types that must reject them.
 // RFC 9000 Section 12.5 (Table 3): Validates whether a frame type is permitted in a packet type.
 inline fn is_frame_allowed_in_packet(ftype: QuicFrameType, htype: QuicHeaderType) -> bool {
     guard ftype != QuicFrameType.Unknown else { return false; }
@@ -304,11 +308,8 @@ inline fn is_frame_allowed_in_packet(ftype: QuicFrameType, htype: QuicHeaderType
             || ftype == QuicFrameType.Crypto
             || ftype == QuicFrameType.HandshakeDone
             || ftype == QuicFrameType.NewToken
-            || ftype == QuicFrameType.PathChallenge
             || ftype == QuicFrameType.PathResponse
             || ftype == QuicFrameType.RetireConnectionId
-            || ftype == QuicFrameType.ConnectionClose
-            || ftype == QuicFrameType.ConnectionCloseApp
             || ftype == QuicFrameType.ImmediateAck
             || ftype == QuicFrameType.AckFrequency
             || ftype == QuicFrameType.ObservedAddress

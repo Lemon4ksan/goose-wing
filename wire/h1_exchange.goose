@@ -45,8 +45,13 @@ fn format_request_target<B>(
     if req.method == "CONNECT" {
         var host_buf: u8[..280] = [];
         core::format_outgoing_host(url_val, host_buf);
-        guard host_buf.len > 0 else { return false; }
-        return out.try_append(host_buf[..]);
+        guard host_buf.len > 0 && out.try_append(host_buf[..]) else { return false; }
+        guard url_val.port < 0 else { return true; }
+        let eff_port = core::effective_port(url_val);
+        guard eff_port > 0 && eff_port <= 65535 else { return false; }
+        var port_buf: u8[..8] = [];
+        core::format_i64_dec(eff_port as i64, port_buf);
+        return out.try_push(':') && out.try_append(port_buf[..]);
     }
     let p = url_val.pathname();
     if p.len == 0 {
@@ -91,6 +96,8 @@ fn serialize_h1_request<B>(
     let has_cl = http::has_header(req.headers, "Content-Length");
     let has_te, te_ok = validate_h1_outbound_te(req.headers);
     guard te_ok else { return false; }
+    let is_connect = req.method[..].eq_ascii_fold("CONNECT");
+    guard !(is_connect && (req.body.len > 0 || has_te || has_cl)) else { return false; }
     guard !(req.method[..].eq_ascii_fold("TRACE") && (req.body.len > 0 || has_cl || has_te)) else {
         return false;
     }

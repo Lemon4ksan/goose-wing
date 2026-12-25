@@ -456,6 +456,39 @@ fn h2_handle_settings(
     return Effect.Send { data: out[..H2_FRAME_HEADER_LEN] };
 }
 
+inline fn h2_status_is_interim(s: const H2Conn&) -> bool {
+    return s.role == Role.Client && s.quill.status_code >= 100 && s.quill.status_code < 200;
+}
+
+inline fn h2_response_has_no_body(s: const H2Conn&, st: const H2Stream&, is_interim: bool) -> bool {
+    if is_interim { return true; }
+    if s.role != Role.Client { return false; }
+    return (st.flags & H2_SF_REQ_HEAD) != 0 || s.quill.status_code == 304;
+}
+
+// Defense(h2-head-no-body): RFC 9113 Section 8.1 and RFC 9112 Section 6.3 rule 1
+// forbid a response body for HEAD/304/1xx; keep Content-Length metadata but expect zero bytes.
+inline fn h2_validate_headers_body_state(
+    s:         const H2Conn&,
+    st:        H2Stream&,
+    hdr_flags: u8,
+) -> ProtoError {
+    let is_trailer = (hdr_flags & H2_HF_TRAILER) != 0;
+    let end_s = (hdr_flags & H2_FLAG_END_STREAM) != 0;
+    if is_trailer {
+        return if st.cl_rem > 0 { ProtoError.ProtocolError } else { ProtoError.None };
+    }
+    let is_interim = h2_status_is_interim(s);
+    guard !(is_interim && end_s) else { return ProtoError.ProtocolError; }
+    let bodyless = h2_response_has_no_body(s, st, is_interim);
+    if s.quill.cl_val >= 0 {
+        st.cl_rem = if bodyless { 0 } else { s.quill.cl_val };
+    }
+    guard !(end_s && st.cl_rem > 0) else { return ProtoError.ProtocolError; }
+    if !is_interim { st.flags |= H2_SF_RECV_HEAD; }
+    return ProtoError.None;
+}
+
 fn h2_finish_headers(
     s:         H2Conn&,
     sid:       u32,
@@ -489,19 +522,8 @@ fn h2_finish_headers(
         return h2_reject_stream(s, sid, H2_ERR_REFUSED_STREAM, out, now_ns);
     }
     let st .= s.streams[idx];
-    // Defense(h2-head-no-body): RFC 9113 Section 8.1 and RFC 9112 Section 6.3 rule 1
-    // forbid a response body for HEAD; keep Content-Length metadata but expect zero body bytes.
-    let is_head_response = s.role == Role.Client && !is_trailer &&
-        (st.flags & H2_SF_REQ_HEAD) != 0;
-    if !is_trailer {
-        if s.quill.cl_val >= 0 {
-            st.cl_rem = if is_head_response { 0 } else { s.quill.cl_val };
-        }
-        if end_s && st.cl_rem > 0 {
-            return h2_reject_stream(s, sid, H2_ERR_PROTOCOL_ERROR, out, now_ns);
-        }
-        if s.quill.status_code < 100 || s.quill.status_code >= 200 { st.flags |= H2_SF_RECV_HEAD; }
-    } else if st.cl_rem > 0 {
+    let body_err = h2_validate_headers_body_state(s, st, hdr_flags);
+    guard body_err == ProtoError.None else {
         return h2_reject_stream(s, sid, H2_ERR_PROTOCOL_ERROR, out, now_ns);
     }
     let _ = core::airbrake_note_empty(s.airbrake, false, SPAR_AIRBRAKE_POLICY.max_empty_streak);

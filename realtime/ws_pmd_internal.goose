@@ -525,7 +525,8 @@ fn is_pmd_response_compatible_with_offer(
             guard resp_cfg.client_max_window_bits <= off_cfg.client_max_window_bits else { return false; }
         }
     }
-    if (resp_mask & PMD_SEEN_SERVER_MAX_WIN) != 0 && (off_mask & PMD_SEEN_SERVER_MAX_WIN) != 0 {
+    if (off_mask & PMD_SEEN_SERVER_MAX_WIN) != 0 {
+        guard (resp_mask & PMD_SEEN_SERVER_MAX_WIN) != 0 else { return false; }
         guard resp_cfg.server_max_window_bits <= off_cfg.server_max_window_bits else { return false; }
     }
     if (off_mask & PMD_SEEN_SERVER_NO_CTX) != 0 {
@@ -550,7 +551,12 @@ fn validate_pmd_server_response(
     guard !has_comma else { return realtime::PerMessageDeflateConfig { .. }, false; }
 
     var resp_mask: u8 = 0;
-    let resp_cfg, ok_resp = parse_pmd_element(trimmed, client_cfg, true, resp_mask);
+    let neutral_cfg = realtime::PerMessageDeflateConfig {
+        server_max_window_bits: rfc::WS_PMD_MAX_WINDOW_BITS,
+        client_max_window_bits: rfc::WS_PMD_MAX_WINDOW_BITS,
+        ..
+    };
+    let resp_cfg, ok_resp = parse_pmd_element(trimmed, neutral_cfg, true, resp_mask);
     guard ok_resp else { return realtime::PerMessageDeflateConfig { .. }, false; }
 
     var rem = offered_extensions.trim_lws();
@@ -561,6 +567,9 @@ fn validate_pmd_server_response(
         let off_cfg, ok_off = parse_pmd_element(offer_raw, client_cfg, false, off_mask);
         if ok_off && is_pmd_response_compatible_with_offer(resp_cfg, resp_mask, off_cfg, off_mask) {
             var merged = copy(resp_cfg);
+            if (resp_mask & PMD_SEEN_CLIENT_MAX_WIN) == 0 {
+                merged.client_max_window_bits = off_cfg.client_max_window_bits;
+            }
             merged.client_no_context_takeover =
                 resp_cfg.client_no_context_takeover || off_cfg.client_no_context_takeover;
             return merged, true;

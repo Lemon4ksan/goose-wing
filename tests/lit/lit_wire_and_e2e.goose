@@ -2820,6 +2820,15 @@ fn test_f_wire_010_h1_head_sync_and_smuggling() {
     assert(!wire::encode_h1_request("POST", "/upload", "example.com", mismatch_cl, "hello", wire::H1HeaderFilterMode.PreserveAll, h1_out));
     assert(!wire::encode_h1_response(200, "OK", "wing", mismatch_cl, "hello", false, h1_out));
 
+    var te_only = http::HeaderMap { .. };
+    http::append_header(te_only, "Transfer-Encoding", "chunked");
+    assert(!wire::encode_h1_request("POST", "/upload", "example.com", te_only, "hello", wire::H1HeaderFilterMode.PreserveAll, h1_out));
+    assert(!wire::encode_h1_response(200, "OK", "wing", te_only, "hello", false, h1_out));
+    var bad_te = http::HeaderMap { .. };
+    http::append_header(bad_te, "Transfer-Encoding", "gzip, chunked");
+    http::append_header(bad_te, "Transfer-Encoding", "identity");
+    assert(!wire::encode_h1_request("POST", "/upload", "example.com", bad_te, "", wire::H1HeaderFilterMode.PreserveAll, h1_out));
+
     print("F_WIRE_010_H1_SYNC_AND_SMUGGLING: OK\n");
 }
 

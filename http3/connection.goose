@@ -499,10 +499,14 @@ fn handle_peer_control_frame(conn: Connection&, hdr: const FrameHeader&, payload
         guard ok_cp else {
             return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
         }
-        if conn.has_received_max_push_id && push_id > conn.max_push_id_received {
-            return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
+        if conn.role == ConnRole.Server {
+            guard conn.has_received_max_push_id && push_id <= conn.max_push_id_received &&
+                h3_internal::has_promised_push_id(conn, push_id) else {
+                return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
+            }
+            return rfc::H3_ERR_NO_ERROR;
         }
-        if conn.role == ConnRole.Client && (!conn.max_push_id_sent || push_id > conn.max_push_id_advertised) {
+        guard conn.max_push_id_sent && push_id <= conn.max_push_id_advertised else {
             return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
         }
         return rfc::H3_ERR_NO_ERROR;
@@ -553,13 +557,19 @@ fn apply_pending_priority(conn: Connection&, entry: StreamEntry&) {
     conn.pending_priorities.resize(last);
 }
 
+// Defense(h3-wt-server-bidi): A client allocates peer-initiated WebTransport bidi streams only
+// when both sides enabled WebTransport; other server bidi streams fail H3_STREAM_CREATION.
 fn get_or_create_bidi_stream(conn: Connection&, stream_id: u64) -> i32, u64 {
     let s_idx, found = find_stream_idx(conn, stream_id);
     if found {
         return s_idx, rfc::H3_ERR_NO_ERROR;
     }
     if conn.role == ConnRole.Client {
-        return -1, h3_internal::fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
+        let wt_enabled = conn.local_settings.enable_webtransport > 0 &&
+            conn.peer_settings.enable_webtransport > 0;
+        guard wt_enabled && ((stream_id & 0x03) == 1) else {
+            return -1, h3_internal::fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
+        }
     }
     var dec_tbl .= conn.qpack_table;
     if conn.local_qpack_enc_activated {
@@ -714,6 +724,9 @@ fn handle_stream_data(
     }
     if st.reset_pending || st.state == StreamState.Closed {
         return rfc::H3_ERR_NO_ERROR;
+    }
+    if is_server_wt_bidi {
+        return h3_internal::handle_server_wt_bidi_stream(conn, s_idx, data, fin);
     }
 
     let f_err = h3_internal::handle_bidi_stream_frames(conn, s_idx, data, fin);
@@ -881,6 +894,7 @@ fn send_response_headers_body_and_trailers<B>(
         }
     }
     mark_h3_response_stream_sent(conn, s_idx);
+    h3_internal::mark_connect_tunnel_response(conn, s_idx, status_code);
     committed = true;
     return true;
 }

@@ -208,11 +208,11 @@ fn huff_decode_bytes(src: const u8[:], out: u8[>..]&) -> bool {
     }
     let start_len = out.len;
     let max_out = core::add_sat_i64(src.len, src.len);
-    let max_src = HPACK_MAX_HUFF_OUT_BYTES >> 1;
-    let target_len = core::add_sat_i64(start_len, max_out);
-    guard src.len <= max_src && start_len >= 0 && target_len <= HPACK_MAX_HUFF_OUT_BYTES else {
+    guard src.len <= HPACK_MAX_HUFF_OUT_BYTES &&
+        start_len >= 0 && start_len < HPACK_MAX_HUFF_OUT_BYTES else {
         return false;
     }
+    let target_len = min(core::add_sat_i64(start_len, max_out), HPACK_MAX_HUFF_OUT_BYTES);
     out.resize(target_len, 0);
     guard start_len >= 0 && start_len <= out.len else {
         out.resize(start_len);

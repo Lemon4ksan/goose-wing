@@ -2119,6 +2119,48 @@ fn test_rfc9218_and_client_h2_edge_cases() {
         hdr_100, payload_100[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, arena, st_1xx, out_ctrl,
     );
     assert(st_res_100 == client_internal::H2RecvStatus.Error);
+
+    // 4. Client H2 non-streaming 1xx flood cap (RFC 9110 §15.2, Go #65035)
+    var st_cap = client_internal::H2RecvState { .. };
+    let hdr_100_cont = http2::FrameHeader {
+        length:     5,
+        frame_type: rfc::H2_FRAME_HEADERS,
+        flags:      rfc::H2_FLAG_END_HEADERS,
+        stream_id:  1,
+    };
+    for i in 0..6 {
+        let st_i = client_internal::process_h2_response_frame(
+            hdr_100_cont, payload_100[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, arena, st_cap, out_ctrl,
+        );
+        if i < 5 {
+            assert(st_i == client_internal::H2RecvStatus.Continue);
+        } else {
+            assert(st_i == client_internal::H2RecvStatus.Error);
+        }
+    }
+
+    // 5. Canonicalize identical comma-list Content-Length before forwarding.
+    var cl_map = http::HeaderMap { .. };
+    assert(http::parse_headers("Content-Length: 42, 42\r\n\r\n", cl_map) == http::HeaderParseError.None);
+    assert(http::get_header(cl_map, "content-length") == "42");
+
+    // 6. HTTP/2 server must reject SETTINGS_ENABLE_PUSH=1 when sending.
+    let bad_push_setting = http2::H2Setting { id: rfc::H2_SETTING_ENABLE_PUSH, value: 1 };
+    assert(!http2::is_supported_edge_send_setting(bad_push_setting));
+
+    // 7. RFC 9110 §15.3.6: non-empty DATA on a 205 response is a protocol error; empty completion is valid.
+    let st_205 = http2::Stream { state: http2::StreamState.Open, status_code: 205, .. };
+    assert(http2::validate_data_stream_state(st_205, 0) == rfc::H2_ERR_NO_ERROR);
+    assert(http2::validate_data_stream_state(st_205, 1) == rfc::H2_ERR_PROTOCOL_ERROR);
+
+    // 8. RFC 7541 §5.2: Valid Huffman strings over 32 KiB of wire input still decode.
+    var repeated:  u8[52800]   = ['a'; 52800];
+    var huff_wire: u8[..65536] = [];
+    assert(rfc::huff_encode_bytes(repeated[..], huff_wire));
+    assert(huff_wire.len == 33000);
+    var huff_plain: u8[>..] = [];
+    assert(rfc::huff_decode_bytes(huff_wire[..], huff_plain));
+    assert(huff_plain.len == 52800);
     print("TEST_5_6_RFC9218_AND_CLIENT_H2: OK\n");
 }
 

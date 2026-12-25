@@ -37,19 +37,34 @@ namespace core = wing_core;
 namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 
+const CERT_EXT_OFFER_OCSP: u8 = 1;
+const CERT_EXT_OFFER_SCT:  u8 = 2;
+
+inline fn is_solicited_cert_entry_ext(ext_type: u16, offered_mask: u8) -> bool {
+    if ext_type == rfc::TLS_EXT_STATUS_REQUEST {
+        return (offered_mask & CERT_EXT_OFFER_OCSP) != 0;
+    }
+    if ext_type == rfc::TLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP {
+        return (offered_mask & CERT_EXT_OFFER_SCT) != 0;
+    }
+    return false;
+}
+
 // Extracts stapled OCSP and SCT extensions from a CertificateEntry block (RFC 8446 §4.4.2.1, RFC 6962 §3.3).
 //
 // Example:
 //   ext_bytes = [0x00, 0x05, 0x00, 0x06, 0x01, 0x00, 0x00, 0x02, 0x30, 0x00]
 //   returns: ocsp = [0x30, 0x00], sct = "", ok = true
-fn extract_leaf_cert_extensions(ext_bytes: const u8[:]) -> const u8[:], const u8[:], bool {
+fn extract_leaf_cert_extensions(
+    ext_bytes:    const u8[:],
+    offered_mask: u8 = CERT_EXT_OFFER_OCSP | CERT_EXT_OFFER_SCT,
+) -> const u8[:], const u8[:], bool {
     var entries: tls::ExtensionEntry[..64] = [];
     var cursor = core::cursor_from(ext_bytes);
     while cursor.cursor_len() > 0 {
         let ext_type, ok_t = cursor.read_u16();
         let ext_data, ok_d = cursor.read_u16_sub_cursor();
-        guard ok_t && ok_d &&
-            (ext_type == rfc::TLS_EXT_STATUS_REQUEST || ext_type == rfc::TLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP) &&
+        guard ok_t && ok_d && is_solicited_cert_entry_ext(ext_type, offered_mask) &&
             check_and_add_extension(entries, ext_type, ext_data.buf) else {
             return "", "", false;
         }
@@ -68,9 +83,13 @@ fn extract_leaf_cert_extensions(ext_bytes: const u8[:]) -> const u8[:], const u8
 // Example:
 //   payload = [0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x04, 'C', 'E', 'R', 'T', 0x00, 0x00]
 //   returns: out_leaf_ocsp = "", out_leaf_sct = "", ok = true, out_certs.len = 1
-fn read_cert_entry_extensions(ext_bytes: const u8[:], is_leaf: bool) -> const u8[:], const u8[:], bool {
+fn read_cert_entry_extensions(
+    ext_bytes:    const u8[:],
+    is_leaf:      bool,
+    offered_mask: u8 = CERT_EXT_OFFER_OCSP | CERT_EXT_OFFER_SCT,
+) -> const u8[:], const u8[:], bool {
     guard ext_bytes.len > 0 else { return "", "", true; }
-    let ocsp_der, sct_list, ok_ext = extract_leaf_cert_extensions(ext_bytes);
+    let ocsp_der, sct_list, ok_ext = extract_leaf_cert_extensions(ext_bytes, offered_mask);
     guard ok_ext else { return "", "", false; }
     if is_leaf {
         return ocsp_der, sct_list, true;
@@ -84,9 +103,10 @@ fn read_cert_entry_extensions(ext_bytes: const u8[:], is_leaf: bool) -> const u8
 //   payload = [0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x04, 'C', 'E', 'R', 'T', 0x00, 0x00]
 //   returns: out_leaf_sct = "", ok = true, out_certs.len = 1, out_ocsps.len = 1
 fn parse_certificate_chain_and_ocsp_multi<CertList>(
-    payload:   const u8[:],
-    out_certs: CertList&,
-    out_ocsps: (const u8[:])[..8]&,
+    payload:      const u8[:],
+    out_certs:    CertList&,
+    out_ocsps:    (const u8[:])[..8]&,
+    offered_mask: u8 = CERT_EXT_OFFER_OCSP | CERT_EXT_OFFER_SCT,
 ) -> const u8[:], bool {
     var committed = false;
     defer if !committed {
@@ -108,7 +128,7 @@ fn parse_certificate_chain_and_ocsp_multi<CertList>(
         let ext_bytes, ok_ext = lc.read_u16_prefixed();
         guard ok_cert && cert_bytes.len > 0 && ok_ext else { return "", false; }
         let is_leaf = out_certs.len == 0;
-        let ocsp_der, sct_list, ok_ce = read_cert_entry_extensions(ext_bytes, true);
+        let ocsp_der, sct_list, ok_ce = read_cert_entry_extensions(ext_bytes, true, offered_mask);
         guard ok_ce && out_certs.try_push(cert_bytes) else { return "", false; }
         if out_ocsps.len < 8 {
             let _ = out_ocsps.try_push(ocsp_der);
@@ -128,11 +148,12 @@ fn parse_certificate_chain_and_ocsp_multi<CertList>(
 //   payload = [0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x04, 'C', 'E', 'R', 'T', 0x00, 0x00]
 //   returns: out_leaf_ocsp = "", out_leaf_sct = "", ok = true, out_certs.len = 1
 fn parse_certificate_chain_and_ocsp<CertList>(
-    payload:   const u8[:],
-    out_certs: CertList&,
+    payload:      const u8[:],
+    out_certs:    CertList&,
+    offered_mask: u8 = CERT_EXT_OFFER_OCSP | CERT_EXT_OFFER_SCT,
 ) -> const u8[:], const u8[:], bool {
     var ocsps: (const u8[:])[..8] = [];
-    let leaf_sct, ok = parse_certificate_chain_and_ocsp_multi(payload, out_certs, ocsps);
+    let leaf_sct, ok = parse_certificate_chain_and_ocsp_multi(payload, out_certs, ocsps, offered_mask);
     guard ok && ocsps.len > 0 else { return "", "", false; }
     return ocsps[0], leaf_sct, true;
 }

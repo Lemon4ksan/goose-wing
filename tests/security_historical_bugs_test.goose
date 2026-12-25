@@ -145,13 +145,13 @@ fn test_openssl_31392_uri_name_constraints_nul(t: lit::T&) {
     };
 
     t.run("CVE-2024-45341 / Go #71208: IPv6 Zone ID URI Name Constraints Bypass Defense") { sub =>
-        sub.assert_true(
+        sub.assert_false(
             tls::match_uri_name_constraint("https://[2001:db8::1%25eth0]:8443/api", "2001:db8::1"),
-            "IPv6 URI with encoded zone ID matches IP constraint",
+            "IPv6 URI literal host is rejected by URI name constraints",
         );
-        sub.assert_true(
+        sub.assert_false(
             tls::match_uri_name_constraint("https://[2001:db8::1%eth0]/status", "[2001:db8::1]"),
-            "IPv6 URI with raw zone ID matches bracketed constraint",
+            "bracketed IPv6 URI literal host is rejected by URI name constraints",
         );
         sub.assert_false(
             tls::match_uri_name_constraint("https://[2001:db8::2%eth0]/api", "2001:db8::1"),

@@ -48,15 +48,71 @@ inline fn is_valid_sf_quoted_val(val: const u8[:]) -> bool {
     return !escaped;
 }
 
+inline fn is_valid_sf_bool(val: const u8[:]) -> bool {
+    return val.len == 2 && val[0] == '?' && (val[1] == '0' || val[1] == '1');
+}
+
+inline fn is_valid_sf_token(val: const u8[:]) -> bool {
+    guard val.len > 0 else { return false; }
+    guard core::is_ascii_alpha(val[0]) || val[0] == '*' else { return false; }
+    for b in val {
+        guard core::is_tchar(b) || b == ':' || b == '/' else { return false; }
+    }
+    return true;
+}
+
+inline fn is_valid_sf_binary(val: const u8[:]) -> bool {
+    guard val.len >= 2 && val[0] == ':' && val[val.len - 1] == ':' else { return false; }
+    let inner = val[1..val.len - 1];
+    var pad_count = 0;
+    var seen_pad = false;
+    for b in inner {
+        if b == '=' {
+            seen_pad = true;
+            pad_count += 1;
+            guard pad_count <= 2 else { return false; }
+        } else {
+            guard !seen_pad && (core::is_ascii_alphanumeric(b) || b == '+' || b == '/') else {
+                return false;
+            }
+        }
+    }
+    return inner.len % 4 == 0;
+}
+
+inline fn is_valid_sf_number(val: const u8[:]) -> bool {
+    var s = val;
+    if s.len > 0 && s[0] == '-' {
+        s = s[1..];
+    }
+    let int_part, frac, has_dot = s.split_once_byte('.');
+    guard int_part.len > 0 && int_part.len <= 15 else { return false; }
+    for b in int_part {
+        guard core::is_ascii_digit(b) else { return false; }
+    }
+    if !has_dot { return true; }
+    guard int_part.len <= 12 && frac.len > 0 && frac.len <= 3 else { return false; }
+    for b in frac {
+        guard core::is_ascii_digit(b) else { return false; }
+    }
+    return true;
+}
+
 inline fn is_valid_sf_param_val(val: const u8[:]) -> bool {
     guard val.len > 0 else { return false; }
     if val[0] == '"' {
         return is_valid_sf_quoted_val(val);
     }
-    for b in val {
-        guard core::is_ascii_vchar(b) && b != '"' && b != ';' && b != ',' else { return false; }
+    if val[0] == '?' {
+        return is_valid_sf_bool(val);
     }
-    return true;
+    if val[0] == ':' {
+        return is_valid_sf_binary(val);
+    }
+    if val[0] == '-' || core::is_ascii_digit(val[0]) {
+        return is_valid_sf_number(val);
+    }
+    return is_valid_sf_token(val);
 }
 
 inline fn is_valid_sf_param_tail(params: const u8[:]) -> bool {

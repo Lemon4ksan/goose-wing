@@ -1481,6 +1481,56 @@ fn test_h2_edge_rfc9113_conformance_regressions() {
     // CHECK: H2_EDGE_RFC9113_REGRESSIONS: OK
 }
 
+fn test_h2_edge_stream_scoped_headers_error() {
+    var sess = http2::h2_edge_open(128, 65535);
+    defer http2::h2_edge_close(sess);
+    var wire: u8[>..] = [];
+    wire.append(rfc::H2_CLIENT_PREFACE[..]);
+    append_h2_frame(wire, rfc::H2_FRAME_SETTINGS, 0, 0, "");
+    var dt = http2::new_dynamic_table(4096);
+    var empty_h = http::HeaderMap { .. };
+    append_h2_req_headers(wire, dt, 1, "GET", "/done", empty_h, true);
+    let _, ok_first = http2::h2_edge_feed(sess, wire[..]);
+    assert(ok_first);
+    var ev = http2::H2EdgeEvent { .. };
+    while http2::h2_edge_poll_event(sess, ev) {}
+    var out: u8[>..] = [];
+    let _ = http2::h2_edge_drain_wire(sess, out);
+
+    var dup: u8[>..] = [];
+    append_h2_req_headers(dup, dt, 1, "GET", "/again", empty_h, false);
+    let consumed, ok_dup = http2::h2_edge_feed(sess, dup[..]);
+    assert(ok_dup && consumed == dup.len);
+    while http2::h2_edge_poll_event(sess, ev) {
+        if ev.kind == http2::H2EdgeEventKind.StreamReset {
+            assert(ev.stream_id == 1 && ev.error_code == rfc::H2_ERR_STREAM_CLOSED);
+        }
+    }
+    out.clear();
+    let _ = http2::h2_edge_drain_wire(sess, out);
+
+    var saw_rst = false;
+    var saw_goaway = false;
+    var r = wire::new_wire_h2_frame_reader(out[..]);
+    loop {
+        let fh, fp, ok_f = wire::next_frame(r);
+        guard ok_f else { break; }
+        if fh.frame_type == rfc::H2_FRAME_GOAWAY { saw_goaway = true; }
+        if fh.frame_type == rfc::H2_FRAME_RST_STREAM && fh.stream_id == 1 {
+            assert(fp.len == 4 && core::read_be_u32(fp, 0) == rfc::H2_ERR_STREAM_CLOSED);
+            saw_rst = true;
+        }
+    }
+    assert(saw_rst && !saw_goaway);
+
+    var next: u8[>..] = [];
+    append_h2_req_headers(next, dt, 3, "GET", "/still-open", empty_h, true);
+    let _, ok_next = http2::h2_edge_feed(sess, next[..]);
+    assert(ok_next);
+    assert(http2::h2_edge_poll_event(sess, ev) && ev.kind == http2::H2EdgeEventKind.RequestHead);
+    assert(ev.stream_id == 3);
+}
+
 fn main() {
     test_tls_alpn_hardening();
     test_h2_edge_preface_multiplex_upload_sse();
@@ -1490,4 +1540,5 @@ fn main() {
     test_h2_edge_thread_safety();
     test_h2_edge_rfc9218_and_hpack_regressions();
     test_h2_edge_rfc9113_conformance_regressions();
+    test_h2_edge_stream_scoped_headers_error();
 }

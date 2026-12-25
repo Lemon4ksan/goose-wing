@@ -548,6 +548,22 @@ checkfree fn hpack_valid_field(name: const u8[:], val: const u8[:], check_name: 
     return true;
 }
 
+fn hpack_pseudo_syntax_ok(bit: u8, val: const u8[:]) -> bool {
+    if bit == HPACK_PSEUDO_STATUS {
+        guard val.len == 3 && val[0] >= '0' && val[0] <= '9' &&
+              val[1] >= '0' && val[1] <= '9' && val[2] >= '0' && val[2] <= '9' else {
+            return false;
+        }
+        let code = ((val[0] - 48) as i32) * 100 +
+            ((val[1] - 48) as i32) * 10 + (val[2] - 48);
+        return code >= 100 && code <= 599 && code != 101;
+    }
+    if bit == HPACK_PSEUDO_METHOD { return is_valid_h2_method(val); }
+    if bit == HPACK_PSEUDO_SCHEME { return is_valid_h2_scheme(val); }
+    if bit == HPACK_PSEUDO_PATH { return is_valid_h2_path(val); }
+    return true;
+}
+
 fn hpack_record_pseudo(st: HpackBlockState&, name: const u8[:], val: const u8[:]) -> ProtoError {
     // RFC 9113 Section 8.1: HTTP Message Framing - Trailers MUST NOT contain pseudo-header fields.
     guard st.kind != HpackBlockKind.Trailers && !st.seen_regular && val.len > 0 else {
@@ -561,16 +577,9 @@ fn hpack_record_pseudo(st: HpackBlockState&, name: const u8[:], val: const u8[:]
         else if name == ":protocol" { HPACK_PSEUDO_PROTOCOL }
         else { 0 };
     guard bit != 0 && (st.pseudo_mask & bit) == 0 else { return ProtoError.ProtocolError; }
+    guard hpack_pseudo_syntax_ok(bit, val) else { return ProtoError.ProtocolError; }
     st.pseudo_mask |= bit;
-    if bit == HPACK_PSEUDO_STATUS {
-        guard val.len == 3 && val[0] >= '0' && val[0] <= '9' &&
-              val[1] >= '0' && val[1] <= '9' && val[2] >= '0' && val[2] <= '9' else {
-            return ProtoError.ProtocolError;
-        }
-        let code = ((val[0] - 48) as i32) * 100 +
-            ((val[1] - 48) as i32) * 10 + (val[2] - 48);
-        guard code >= 100 && code <= 599 && code != 101 else { return ProtoError.ProtocolError; }
-    } else if bit == HPACK_PSEUDO_METHOD {
+    if bit == HPACK_PSEUDO_METHOD {
         st.seen_connect = val == "CONNECT";
         st.seen_options = val == "OPTIONS";
     } else if bit == HPACK_PSEUDO_PATH {

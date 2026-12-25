@@ -301,6 +301,14 @@ fn run_01_verify_tls_handshake_wire() {
     let bad_cert_ext: u8[3] = [0x00, 0x05, 0xFF];
     let _, _, ok_bad_ocsp_ext = tls_internal::extract_leaf_cert_extensions(bad_cert_ext[..]);
     assert(!ok_bad_ocsp_ext);
+    let sct_ext: u8[5] = [0x00, 0x12, 0x00, 0x01, 0x00];
+    let _, _, ok_sct_unoffered = tls_internal::extract_leaf_cert_extensions(
+        sct_ext[..], tls_internal::CERT_EXT_OFFER_OCSP,
+    );
+    let _, _, ok_sct_offered = tls_internal::extract_leaf_cert_extensions(
+        sct_ext[..], tls_internal::CERT_EXT_OFFER_OCSP | tls_internal::CERT_EXT_OFFER_SCT,
+    );
+    assert(!ok_sct_unoffered && ok_sct_offered);
     print("LEAF_OCSP_EXT_REJECT_MALFORMED: OK");
 
     // 18. Regression (TLS-BUG-003): x509_verify_cert_signature must reject unhandled signature algorithm OIDs

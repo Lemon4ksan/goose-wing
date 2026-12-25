@@ -901,6 +901,24 @@ fn extract_target_path_query(
     query_out = q;
 }
 
+// RFC 9112 Section 3.2.2: extracts the authority component of an absolute-form target.
+// Example:
+//   target = "http://ex.test:8080/path", method = "GET"
+//   returns: "ex.test:8080"
+inline fn extract_absolute_target_authority(target: const u8[:], method: const u8[:]) -> const u8[:] {
+    if method == "CONNECT" || (target.len == 1 && target[0] == '*') { return ""; }
+    let scheme_len = absolute_target_scheme_len(target);
+    guard scheme_len > 0 && scheme_len < target.len else { return ""; }
+    let rest = target[scheme_len..];
+    let sl = core::index_of_byte(rest, '/');
+    let qm = core::index_of_byte(rest, '?');
+    var auth_end = rest.len;
+    if sl >= 0 && sl < auth_end { auth_end = sl; }
+    if qm >= 0 && qm < auth_end { auth_end = qm; }
+    guard auth_end > 0 && auth_end <= rest.len else { return ""; }
+    return rest[..auth_end];
+}
+
 // Parses the HTTP/1.x request line (`METHOD SP target SP HTTP/1.x`) into `req`.
 //
 // Example:
@@ -999,9 +1017,18 @@ fn decode_request_head_block(wire: const u8[:], head: const u8[:], hdr_end: i64,
     guard (req.flags & H1_FLAG_HTTP10) != 0 || (req.flags & H1_FLAG_HAS_HOST) != 0 else {
         return ParseStatus.BadRequest;
     }
+    // RFC 9112 Section 3.2.2: absolute-form authority overrides the received Host header.
+    let abs_auth = extract_absolute_target_authority(req.target, req.method);
+    if abs_auth.len > 0 { req.host = abs_auth; }
     // RFC 9112 Section 6.3: If Transfer-Encoding is present in a request, chunked MUST be final.
     if (req.flags & H1_FLAG_HAS_TE) != 0 {
         guard (req.flags & H1_FLAG_TE_CHUNKED) != 0 else { return ParseStatus.BadRequest; }
+    }
+    // RFC 9110 Section 9.3.6: CONNECT requests carry no content.
+    if req.method == "CONNECT" {
+        guard (req.flags & H1_FLAG_HAS_TE) == 0 && req.content_length <= 0 else {
+            return ParseStatus.BadRequest;
+        }
     }
     return ParseStatus.Complete;
 }

@@ -723,6 +723,7 @@ struct H2RecvState {
     defer_window_updates: bool               = false,
     body_limit_exceeded:  bool               = false,
     is_extended_connect:  bool               = false,
+    interim_count:        i32                = 0,
     hpack_idx:            i32                = -1,
     peer_stream_wu_inc:   i64                = 0,
     pending_conn_wu:      u32                = 0,
@@ -1184,8 +1185,9 @@ inline fn update_response_presence_spill(resp: http::Response&, out_arena: const
 
 // Invariant(h2-response-head): Rejects 101 Switching Protocols, rejects 1xx with END_STREAM, and
 // checks Content-Length against state.max_body_bytes before setting got_hdrs = true.
-// Quirk(h2-1xx-unbounded): Interim 1xx responses clear headers and out_arena and return Continue
-// with no count cap, so repeated 1xx blocks continue until the read deadline expires.
+// Defense(h2-1xx-cap): Bounds consecutive interim 1xx responses to 5 via
+// http::validate_informational_response_count; without it a peer can stream unlimited
+// 1xx header blocks until the read deadline expires (RFC 9110 Section 15.2, Go #65035).
 inline fn apply_initial_h2_response_headers(
     hdr:       const http2::FrameHeader&,
     frag:      const u8[:],
@@ -1205,6 +1207,10 @@ inline fn apply_initial_h2_response_headers(
     update_response_presence_spill(resp, out_arena);
     if pseudo.status >= 100 && pseudo.status < 200 {
         guard (hdr.flags & rfc::H2_FLAG_END_STREAM) == 0 else { return H2RecvStatus.Error; }
+        state.interim_count += 1;
+        guard http::validate_informational_response_count(state.interim_count) else {
+            return H2RecvStatus.Error;
+        }
         resp.headers.clear();
         http::reset_overflow_arena(out_arena);
         resp.presence_mask = 0;

@@ -530,8 +530,11 @@ fn build_and_serialize_proxy_wire<B>(
     var forward_headers = http::HeaderMap { .. };
     var forward_arena = http::OverflowArena { .. };
     var host_buf: u8[..160] = [];
+    let up_scheme = if target.use_tls { proxy_internal::UpstreamScheme.Https } else {
+        proxy_internal::UpstreamScheme.Http
+    };
     guard proxy_internal::format_upstream_authority(
-        target.host[..], target.port, rp.config.preserve_host, host_buf,
+        target.host[..], target.port, up_scheme, rp.config.preserve_host, host_buf,
     ) else { return ProxyPrepareStatus.BadRequest400; }
     let hdr_st = filter_and_forward_headers_status_impl(
         in_headers, spill_entries, spill_raw, forward_headers, forward_arena,
@@ -1011,6 +1014,8 @@ inline fn has_leading_url_scheme(s: const u8[:]) -> bool {
     return true;
 }
 
+// Defense(proxy-location-control): Rejects raw control/space bytes in rewritten redirects so a
+// backend cannot turn stripped tabs into a scheme-relative cross-origin Location (RFC 9110 §10.2.2).
 fn try_rewrite_upstream_url<B>(
     url_val:            const u8[:],
     backend_url_prefix: const u8[:],
@@ -1027,6 +1032,9 @@ fn try_rewrite_upstream_url<B>(
     defer if !committed { out.clear(); };
     guard out.try_set(public_url_prefix) else { return "", false; }
     guard out.try_append(suffix) else { return "", false; }
+    for b in out[..] {
+        guard b > 0x20 && b != 0x7F else { return "", false; }
+    }
     if !has_leading_url_scheme(out[..]) {
         guard !core::starts_with(out[..], "//") && !core::starts_with(out[..], "/\\")
             && !core::starts_with(out[..], "\\/") && !core::starts_with(out[..], "\\\\") else {
@@ -1166,8 +1174,11 @@ fn resolve_h2_authority(
     in_headers: const http::HeaderMap&,
     auth_buf:   u8[..160]&,
 ) -> const u8[:], bool {
+    let up_scheme = if target.use_tls { proxy_internal::UpstreamScheme.Https } else {
+        proxy_internal::UpstreamScheme.Http
+    };
     guard proxy_internal::format_upstream_authority(
-        target.host[..], target.port, rp.config.preserve_host, auth_buf,
+        target.host[..], target.port, up_scheme, rp.config.preserve_host, auth_buf,
     ) else { return "", false; }
     let orig_host = http::get_header(in_headers, "Host");
     let authority = if rp.config.preserve_host && orig_host.len > 0 { orig_host } else { auth_buf[..] };

@@ -458,6 +458,40 @@ checkfree inline fn is_valid_authority(val: const u8[:]) -> bool {
     return true;
 }
 
+// RFC 9113 Section 8.3.1: `:method` uses the HTTP token syntax.
+fn is_valid_h2_method(val: const u8[:]) -> bool {
+    guard val.len > 0 else { return false; }
+    for b in val {
+        guard core::is_tchar(b) else { return false; }
+    }
+    return true;
+}
+
+// RFC 3986 Section 3.1: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
+fn is_valid_h2_scheme(val: const u8[:]) -> bool {
+    guard val.len > 0 else { return false; }
+    let first = val[0];
+    guard (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') else { return false; }
+    for b in val[1..] {
+        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') ||
+            (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.';
+        guard ok else { return false; }
+    }
+    return true;
+}
+
+// RFC 9113 Section 8.3.1: `:path` is origin-form (absolute path plus optional query) or `*`.
+// Absolute-form targets are rejected so H2->H1 transcoding cannot emit a conflicting target.
+fn is_valid_h2_path(val: const u8[:]) -> bool {
+    guard val.len > 0 else { return false; }
+    if val.len == 1 && val[0] == '*' { return true; }
+    guard val[0] == '/' else { return false; }
+    for b in val {
+        guard b > 0x20 && b != 0x7F && b != '#' else { return false; }
+    }
+    return true;
+}
+
 inline fn has_conn_close_token(val: const u8[:]) -> bool {
     var tok = core::make_byte_tokenizer(val, ',');
     while true {
@@ -466,6 +500,19 @@ inline fn has_conn_close_token(val: const u8[:]) -> bool {
         if core::eq_ascii_fold(core::trim_lws(part), "close") { return true; }
     }
     return false;
+}
+
+inline fn validate_quill_pseudo_value(id: KnownId, val: const u8[:]) -> ProtoError {
+    if id == KnownId.Method {
+        return if is_valid_h2_method(val) { ProtoError.None } else { ProtoError.ProtocolError };
+    }
+    if id == KnownId.Scheme {
+        return if is_valid_h2_scheme(val) { ProtoError.None } else { ProtoError.ProtocolError };
+    }
+    if id == KnownId.Authority {
+        return if is_valid_authority(val) { ProtoError.None } else { ProtoError.ProtocolError };
+    }
+    return ProtoError.None;
 }
 
 inline fn validate_quill_pseudo(
@@ -484,10 +531,8 @@ inline fn validate_quill_pseudo(
     guard (q.known_mask & ((1 as u64) << slot)) == 0 else {
         return q.status_code, ProtoError.ProtocolError;
     }
-    if id == KnownId.Authority {
-        guard is_valid_authority(val) else { return q.status_code, ProtoError.ProtocolError; }
-        return q.status_code, ProtoError.None;
-    }
+    let verr = validate_quill_pseudo_value(id, val);
+    guard verr == ProtoError.None else { return q.status_code, verr; }
     if id != KnownId.Status { return q.status_code, ProtoError.None; }
     guard val.len == 3 else { return q.status_code, ProtoError.InvalidHeader; }
     let code, ok = core::parse_u64_dec(val);

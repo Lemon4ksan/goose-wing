@@ -467,24 +467,42 @@ inline fn is_target_concurrency_saturated(target: const proxy::UpstreamTarget&, 
     return target.active_conns > max_conns;
 }
 
-// Formats upstream Host authority per RFC 9110 §7.2 and RFC 3986 §3.2.2,
-// bracketing bare IPv6 literals and avoiding duplicate :port suffixes.
-fn format_upstream_authority(host: const u8[:], port: u16, preserve_host: bool, out: u8[..160]&) -> bool {
-    guard host.len > 0 && host.len <= 128 else { return false; }
-    var committed = false;
-    defer if !committed { out.clear(); };
+enum UpstreamScheme {
+    Http,
+    Https,
+}
+
+fn append_upstream_authority_host(host: const u8[:], out: u8[..160]&) -> bool, bool {
     let _, after_colon, has_colon = host.split_once_byte(':');
     let is_bracketed = host[0] == '[';
     let is_bare_ipv6 = !is_bracketed && has_colon && after_colon.contains_byte(':');
-    if is_bare_ipv6 {
-        guard out.try_set("[") else { return false; }
-        guard out.try_append(host) else { return false; }
-        guard out.try_push(']') else { return false; }
-    } else {
-        guard out.try_set(host) else { return false; }
-    }
     let has_port = if is_bracketed { core::find(host, "]:") >= 0 } else { has_colon && !is_bare_ipv6 };
-    if !preserve_host && !has_port && port != 80 && port != 443 && port > 0 {
+    if is_bare_ipv6 {
+        guard out.try_set("[") && out.try_append(host) && out.try_push(']') else {
+            return false, false;
+        }
+    } else {
+        guard out.try_set(host) else { return false, false; }
+    }
+    return has_port, true;
+}
+
+// Formats upstream Host authority per RFC 9110 §7.2 and RFC 3986 §3.2.2,
+// bracketing bare IPv6 literals and avoiding duplicate :port suffixes.
+fn format_upstream_authority(
+    host:          const u8[:],
+    port:          u16,
+    scheme:        UpstreamScheme,
+    preserve_host: bool,
+    out:           u8[..160]&,
+) -> bool {
+    guard host.len > 0 && host.len <= 128 else { return false; }
+    var committed = false;
+    defer if !committed { out.clear(); };
+    let has_port, ok_host = append_upstream_authority_host(host, out);
+    guard ok_host else { return false; }
+    let default_port: u16 = if scheme == UpstreamScheme.Https { 443 } else { 80 };
+    if !preserve_host && !has_port && port != default_port && port > 0 {
         guard out.try_append(":") else { return false; }
         port.format_u64_dec(out);
     }

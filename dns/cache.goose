@@ -161,8 +161,7 @@ fn insert_negative(
 
 // Caches a parsed DNS response (positive A/AAAA/HTTPS or RFC 2308 NXDOMAIN/NODATA negative).
 fn cache_response(cache: Cache&, resp: const Response&, now_sec: i64) -> bool {
-    guard resp.is_response && !resp.truncated && resp.qname.len > 0 &&
-        resp.extended_rcode == resp.rcode else {
+    guard resp.is_response && !resp.truncated && resp.extended_rcode == resp.rcode else {
         return false;
     }
     let has_positive_rr = resp.a_records.len > 0 || resp.aaaa_records.len > 0 ||

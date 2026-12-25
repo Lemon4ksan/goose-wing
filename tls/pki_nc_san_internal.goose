@@ -175,36 +175,6 @@ fn x509_extract_uri_authority(candidate_uri: const u8[:]) -> const u8[:] {
     return s[..auth_end];
 }
 
-fn x509_match_ipv6_uri_constraint_3state(host_part: const u8[:], constraint: const u8[:]) -> NcMatchResult {
-    let close_bracket = host_part.index_of_byte(']');
-    guard close_bracket > 1 && close_bracket < host_part.len else { return NcMatchResult.Invalid; }
-    let after_bracket = close_bracket + 1;
-    if after_bracket < host_part.len {
-        guard host_part[after_bracket] == ':' else { return NcMatchResult.Invalid; }
-    }
-    var inner_ip = host_part[1..close_bracket];
-    // Preserve zone-ID stripping here (CVE-2024-45341 / Go #71208) so excluded IPv6 URI
-    // constraints cannot be bypassed via `%eth0`/`%25eth0`; `x509_validate_san_uri` and
-    // `match_uri_san` separately reject IPv6 zone IDs in SAN URIs.
-    let pct_idx = inner_ip.index_of_byte('%');
-    if pct_idx >= 0 {
-        guard pct_idx > 0 && pct_idx < inner_ip.len && pct_idx + 1 < inner_ip.len else {
-            return NcMatchResult.Invalid;
-        }
-        inner_ip = inner_ip[..pct_idx];
-    }
-    let cand_v6, ok_cand = core::parse_ipv6_octets(inner_ip);
-    guard ok_cand else { return NcMatchResult.Invalid; }
-
-    var cons_cmp = constraint;
-    if cons_cmp.len > 2 && cons_cmp[0] == '[' && cons_cmp[cons_cmp.len - 1] == ']' {
-        cons_cmp = cons_cmp[1..^1];
-    }
-    let cons_v6, ok_cons = core::parse_ipv6_octets(cons_cmp);
-    guard ok_cons else { return NcMatchResult.NoMatch; }
-    return if cand_v6[..] == cons_v6[..] { NcMatchResult.Match } else { NcMatchResult.NoMatch };
-}
-
 inline fn x509_is_ipv4_literal(host_part: const u8[:]) -> bool {
     guard host_part.len > 0 else { return false; }
     for b in host_part {
@@ -253,7 +223,10 @@ fn x509_parse_general_subtree_base(
     }
     if base_tag == 0x86 { // uniformResourceIdentifier [6] IMPLICIT IA5String
         out_type = tls::SanType.Uri;
-        return x509_validate_subtree_nonempty_text(out_val.buf, false);
+        guard x509_validate_subtree_nonempty_text(out_val.buf, false) else { return false; }
+        // RFC 5280 §4.2.1.10: URI constraints must use a DNS name, not an IP literal.
+        return out_val.buf.index_of_byte('[') < 0 && out_val.buf.index_of_byte(']') < 0 &&
+            !x509_is_ipv4_literal(out_val.buf);
     }
     guard base_tag == 0xA0 || base_tag == 0xA3 || base_tag == 0xA5 || base_tag == 0x88 else {
         return false;
@@ -602,6 +575,8 @@ inline fn x509_match_host_constraint_3state(cand_host: const u8[:], cons_host: c
     return if matched { NcMatchResult.Match } else { NcMatchResult.NoMatch };
 }
 
+// Defense(uri-nc-ip-literal): Rejects IPv4/IPv6 literal URI authorities whenever URI name
+// constraints apply (RFC 5280 §4.2.1.10); removing enables constraint bypass.
 fn x509_match_uri_nc_3state(candidate_uri: const u8[:], constraint: const u8[:]) -> NcMatchResult {
     guard x509_validate_subtree_nonempty_text(candidate_uri, false)
         && x509_validate_subtree_nonempty_text(constraint, false) else {
@@ -613,8 +588,9 @@ fn x509_match_uri_nc_3state(candidate_uri: const u8[:], constraint: const u8[:])
         return NcMatchResult.Invalid;
     }
 
-    if host_part[0] == '[' {
-        return x509_match_ipv6_uri_constraint_3state(host_part, constraint);
+    // RFC 5280 §4.2.1.10: Reject URI name constraints when the URI authority host is an IP literal.
+    guard host_part[0] != '[' && !x509_is_ipv4_literal(host_part) else {
+        return NcMatchResult.Invalid;
     }
 
     let colon_idx = host_part.index_of_byte(':');

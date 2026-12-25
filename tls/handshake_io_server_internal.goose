@@ -838,24 +838,32 @@ fn open_ech_inner_with_ctx(
 //   outer_ch_msg = [0x01, ...ECH outer extension...], ech_srv_cfg_der, ech_srv_sk
 //   returns: decrypted = true, out_offered_ech = true, out_inner_ch and out_hpke_ctx populated
 fn try_decrypt_ech_ch1_with_ctx(
-    outer_ch_msg:    const u8[:],
-    ech_srv_cfg_der: const u8[:],
-    ech_srv_sk:      const u8[32]&,
-    out_inner_ch:    u8[..4096]&,
-    out_offered_ech: bool&,
-    out_hpke_ctx:    core::HpkeContext&,
-    out_cfg_id:      u8&,
-    out_kdf_id:      u16&,
-    out_aead_id:     u16&,
+    outer_ch_msg:      const u8[:],
+    ech_srv_cfg_der:   const u8[:],
+    ech_srv_sk:        const u8[32]&,
+    out_inner_ch:      u8[..4096]&,
+    out_offered_ech:   bool&,
+    out_hpke_ctx:      core::HpkeContext&,
+    out_cfg_id:        u8&,
+    out_kdf_id:        u16&,
+    out_aead_id:       u16&,
+    out_inner_invalid: bool&,
 ) -> bool {
     out_inner_ch.clear();
     out_offered_ech = false;
+    out_inner_invalid = false;
     var outer_sid:     u8[..32]                  = [];
     var outer_entries: tls::ExtensionEntry[..64] = [];
     let _, ok_pre = decode_ch_server_preamble(outer_ch_msg, outer_sid, outer_entries);
     guard ok_pre else { return false; }
     let ech_ext, has_ech = tls::find_extension(outer_entries, rfc::EXT_ENCRYPTED_CLIENT_HELLO);
-    guard has_ech && ech_ext.len > 0 && ech_ext[0] == rfc::ECH_CLIENT_OUTER else { return false; }
+    guard has_ech && ech_ext.len > 0 else { return false; }
+    if ech_ext[0] == rfc::ECH_CLIENT_INNER {
+        out_offered_ech = true;
+        out_inner_invalid = true;
+        return false;
+    }
+    guard ech_ext[0] == rfc::ECH_CLIENT_OUTER else { return false; }
     out_offered_ech = true;
     guard ech_srv_cfg_der.len > 0 else { return false; }
 
@@ -889,6 +897,7 @@ fn try_decrypt_ech_ch1_with_ctx(
     guard open_ech_inner_with_ctx(
         outer_ch_msg, outer_sid[..], outer_entries, payload, out_hpke_ctx, out_inner_ch,
     ) else {
+        out_inner_invalid = true;
         return false;
     }
     out_cfg_id = cfg_id;

@@ -179,6 +179,8 @@ struct H3EdgeStreamSlot {
     blocked_tail:            i64             = -1,
     blocked_bytes:           u64             = 0,
     deferred_trailers_idx:   i64             = -1,
+    is_connect:              bool            = false,
+    connect_tunnel_open:     bool            = false,
     errored:                 bool            = false,
     finished:                bool            = false,
 }
@@ -1088,7 +1090,8 @@ fn apply_h3_priority_update_ctrl(slot_idx: i64, frame_type: u64, payload: const 
         if !ok {
             return emit_h3_protocol_error(slot_idx, slot.peer_ctrl_stream_id, rfc::H3_ERR_GENERAL_PROTOCOL);
         }
-        return true;
+        // Edge server has no push-promise API, so no push ID can be promised.
+        return emit_h3_protocol_error(slot_idx, slot.peer_ctrl_stream_id, rfc::H3_ERR_ID_ERROR);
     }
     return true;
 }
@@ -1101,7 +1104,8 @@ fn apply_h3_ctrl_push_or_prio(slot_idx: i64, frame_type: u64, payload: const u8[
         if !ok {
             return emit_h3_protocol_error(slot_idx, slot.peer_ctrl_stream_id, rfc::H3_ERR_FRAME_ERROR);
         }
-        return true;
+        // Edge server has no push-promise API, so no push ID can be promised.
+        return emit_h3_protocol_error(slot_idx, slot.peer_ctrl_stream_id, rfc::H3_ERR_ID_ERROR);
     }
     if frame_type == rfc::H3_FRAME_MAX_PUSH_ID {
         let max_id, ok = parse_max_push_id(payload);
@@ -1641,6 +1645,9 @@ fn deliver_edge_headers_section(
         free_h3_hdr_buf(h_idx);
         return emit_h3_stream_reset(slot_idx, st_idx, build_err);
     }
+    if role == H3EdgeSectionRole.Request && pseudo.method[..] == "CONNECT" {
+        st.is_connect = true;
+    }
     let end_now = at_msg_end == H3EdgeEndFlag.Fin;
     // RFC 9114 Section 4.1: HTTP Message Framing - Verify Content-Length at message completion or trailers.
     let cl_bad = if role == H3EdgeSectionRole.Request {
@@ -1887,7 +1894,8 @@ fn start_bidi_headers_frame(
 ) -> bool {
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return false; }
     let st .= g_h3_edge_streams[st_idx];
-    if st.msg_phase == H3EdgeMsgPhase.ExpectEofAfterTrailers {
+    if st.msg_phase == H3EdgeMsgPhase.ExpectEofAfterTrailers ||
+       st.connect_tunnel_open {
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_FRAME_UNEXPECTED);
     }
     if payload_len > H3_EDGE_HDR_SECTION_CAP {
@@ -3046,6 +3054,18 @@ fn encode_edge_resp_entries<B>(
     return true;
 }
 
+// Defense(h3-connect-only-data): Marks the edge stream as a CONNECT tunnel after a 2xx response
+// so later HEADERS frames fail H3_FRAME_UNEXPECTED (RFC 9114 §4.4).
+fn mark_edge_connect_tunnel_open(slot_idx: i64, stream_id: u64, status_code: i32) {
+    guard status_code >= 200 && status_code < 300 else { return; }
+    let st_idx = find_h3_stream(slot_idx, stream_id);
+    guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return; }
+    let st .= g_h3_edge_streams[st_idx];
+    if st.is_connect {
+        st.connect_tunnel_open = true;
+    }
+}
+
 fn h3_edge_encode_response_headers_slices(
     sess:          H3EdgeSession&,
     status_code:   i32,
@@ -3110,6 +3130,7 @@ fn h3_edge_encode_response_headers_slices(
         return false;
     }
     guard encode_headers_frame(out_wire, g_h3_resp_qpack_scratch[..]) else { return false; };
+    mark_edge_connect_tunnel_open(slot_idx, stream_id, status_code);
     committed = true;
     return true;
 }

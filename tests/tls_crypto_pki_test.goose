@@ -466,7 +466,7 @@ fn test_tls_pki_ocsp_crl_and_alerts(t: lit::T&) {
 
         // Name Constraints 3-state (URI, Email, DirName, wildcard overlap)
         sub.assert_true(tls_internal::x509_match_uri_nc_3state("https://api.example.com:8443/v1", ".example.com") == tls_internal::NcMatchResult.Match);
-        sub.assert_true(tls_internal::x509_match_uri_nc_3state("https://[::1%eth0]:8443/", "[::1]") == tls_internal::NcMatchResult.Match);
+        sub.assert_true(tls_internal::x509_match_uri_nc_3state("https://[::1%eth0]:8443/", "[::1]") == tls_internal::NcMatchResult.Invalid);
         sub.assert_true(tls_internal::x509_match_email_nc_3state("a@b.example.com", ".example.com") == tls_internal::NcMatchResult.Match);
         sub.assert_true(tls_internal::x509_match_email_nc_3state("alice@example.com", "alice@example.com") == tls_internal::NcMatchResult.Match);
         sub.assert_true(tls_internal::x509_match_email_nc_3state("bad_no_at", ".example.com") == tls_internal::NcMatchResult.Invalid);

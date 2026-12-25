@@ -123,6 +123,7 @@ struct H1Req {
     flags:          u16         = 0,
     host_off:       u16         = 0,
     host_len:       u16         = 0,
+    host_override:  const u8[:] = "",
     method_id:      u8          = H1_METH_OTHER,
     hdr_count:      u8          = 0,
 }
@@ -388,6 +389,10 @@ inline fn fast_extract_abs_pq(target: const u8[:], req: H1Req&) {
     let rest = target[sl_off..];
     let sl = core::index_of_byte(rest, '/');
     let qm = core::index_of_byte(rest, '?');
+    var auth_end = rest.len;
+    if sl >= 0 && sl < auth_end { auth_end = sl; }
+    if qm >= 0 && qm < auth_end { auth_end = qm; }
+    if auth_end > 0 && auth_end <= rest.len { req.host_override = rest[..auth_end]; }
     if sl >= 0 && sl < rest.len && (qm < 0 || sl < qm) {
         let p, q, _ = core::split_once_byte(rest[sl..], '?');
         req.path = p;
@@ -675,6 +680,11 @@ inline fn finalize_fast_head(
     if (req.flags & H1_FLAG_HAS_TE) != 0 {
         guard (req.flags & H1_FLAG_TE_CHUNKED) != 0 else { return ParseStatus.BadRequest; }
     }
+    if req.method_id == H1_METH_CONNECT {
+        guard (req.flags & H1_FLAG_HAS_TE) == 0 && req.content_length <= 0 else {
+            return ParseStatus.BadRequest;
+        }
+    }
     guard hdr_start >= 0 && hdr_start <= hdr_end && hdr_end <= wire.len else {
         return ParseStatus.BadRequest;
     }
@@ -816,8 +826,10 @@ inline fn fast_header(req: const H1Req&, name: const u8[:]) -> const u8[:] {
     return "";
 }
 
-// Returns the validated `Host` header slice in O(1) without scanning `req.headers_raw`.
+// Returns the validated effective host in O(1) without scanning `req.headers_raw`.
+// RFC 9112 §3.2.2: an absolute-form target authority overrides the Host header.
 inline fn fast_host(req: const H1Req&) -> const u8[:] {
+    if req.host_override.len > 0 { return req.host_override; }
     let s: i64 = req.host_off;
     let l: i64 = req.host_len;
     let e = s + l;

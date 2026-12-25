@@ -213,6 +213,8 @@ fn test_openssl_cve_2009_2408_uri_nul() {
     assert(!tls::match_uri_name_constraint("https://api.example.com/v1", "example.com"));
     assert(tls::match_uri_name_constraint("https://example.com/login", "example.com"));
     assert(!tls::match_uri_name_constraint("https://evil.com/login", "example.com"));
+    assert(!tls::match_uri_name_constraint("https://[::1]/", ".example.com"));
+    assert(!tls::match_uri_name_constraint("https://127.0.0.1/", ".example.com"));
     print("URI_NAME_CONSTRAINTS_DOMAINS: OK");
 
     let nul_uri: u8[29] = [
@@ -1094,6 +1096,13 @@ fn test_cross_origin_isolation_edge_cases() {
     assert(security::parse_corp("same-origin; report-to=\"a\", cross-origin") == security::CorpPolicy.Unknown);
     assert(security::parse_coop(";same-origin") == security::CoopPolicy.Unknown);
     assert(security::parse_coep(";require-corp") == security::CoepPolicy.Unknown);
+    assert(security::parse_coop("same-origin; x=@") == security::CoopPolicy.Unknown);
+    assert(security::parse_coep("require-corp; x=@") == security::CoepPolicy.Unknown);
+    assert(security::parse_corp("same-origin; x=@") == security::CorpPolicy.Unknown);
+    assert(security::parse_coep("require-corp; x=?1") == security::CoepPolicy.RequireCorp);
+    assert(security::parse_coep("require-corp; x=:YWJj:") == security::CoepPolicy.RequireCorp);
+    assert(security::parse_coep("require-corp; x=1.5") == security::CoepPolicy.RequireCorp);
+    assert(security::parse_coep("require-corp; x=token") == security::CoepPolicy.RequireCorp);
 
     var ctx = security::CrossOriginIsolationContext { .. };
     security::update_isolation_context(ctx, "unsafe-none", "unsafe-none", "https://app.example.com");

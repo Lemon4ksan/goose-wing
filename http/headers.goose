@@ -866,6 +866,26 @@ checkfree inline fn find_line_end_idx(raw: const u8[:], start: i64) -> i64 {
     return n;
 }
 
+// Defense(h1-request-line-syntax): Validates request-line = method SP request-target SP
+// HTTP-version and requires CRLF so malformed request lines cannot reach body framing
+// (RFC 9112 §3, §3.1, §2.3).
+inline fn is_valid_request_line(line: const u8[:]) -> bool {
+    let sp1 = line.index_of_byte(' ');
+    guard sp1 > 0 && sp1 < line.len else { return false; }
+    let rest = line[sp1 + 1..];
+    let sp2 = rest.index_of_byte(' ');
+    guard sp2 > 0 && sp2 < rest.len else { return false; }
+    let method = line[..sp1];
+    let target = rest[..sp2];
+    let version = rest[sp2 + 1..];
+    guard is_valid_token_swar(method) else { return false; }
+    guard version == "HTTP/1.1" || version == "HTTP/1.0" else { return false; }
+    for b in target {
+        guard b > 0x20 && b != 0x7F else { return false; }
+    }
+    return true;
+}
+
 // Validates non-empty NUL-free request input and locates the byte offset after the request-line CRLF.
 //
 // Example:
@@ -874,8 +894,14 @@ checkfree inline fn find_line_end_idx(raw: const u8[:], start: i64) -> i64 {
 fn locate_request_header_start(raw_input: const u8[:]) -> i64, HeaderParseError {
     guard raw_input.len > 0 else { return 0, HeaderParseError.EmptyInput; }
     if http_internal::has_embedded_nulls(raw_input) { return 0, HeaderParseError.EmbeddedNull; }
-    var header_start = find_line_end_idx(raw_input, http_internal::skip_single_preamble_empty_line(raw_input));
-    guard advance_crlf(raw_input, header_start, header_start) else {
+    let line_start = http_internal::skip_single_preamble_empty_line(raw_input);
+    let line_end = find_line_end_idx(raw_input, line_start);
+    guard line_end >= line_start && line_end <= raw_input.len &&
+        is_valid_request_line(raw_input[line_start..line_end]) else {
+        return 0, HeaderParseError.MalformedStatusLine;
+    }
+    var header_start = line_end;
+    guard advance_crlf(raw_input, header_start, line_end, false) else {
         return 0, HeaderParseError.MalformedStatusLine;
     }
     return header_start, HeaderParseError.None;

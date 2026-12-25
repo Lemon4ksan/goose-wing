@@ -62,7 +62,7 @@ modules:
 | Chunk Extension Whitespace Tolerance | RFC 9112 §7.1.1, Go #82257 | Bad whitespace (`' '` or `\t`) preceding the semicolon in chunk extensions parses without failing or causing parser desynchronization. |
 | Hop-by-Hop Header Stripping | RFC 9110 §7.6.1 | Strips all standard hop-by-hop headers (`Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailers`, `Transfer-Encoding`, `Upgrade`) along with any custom headers named in the `Connection` header token list before forwarding. |
 | Diagnostic Error Control Character Escaping | Log injection (CVE-2026-42507, Go #79346) | Untrusted header names and tokens included in diagnostic error messages escape ASCII control characters (< 0x20 and 0x7F) as hexadecimal `\xHH` sequences. |
-| Excessive 1xx Informational Response Limit | RFC 9110 §15.2, Go #65035 | `http::validate_informational_response_count` defaults to 5 (`http/response.goose`), and the streaming HTTP/2 response path in `client/session/response_stream_internal.goose` aborts after 5 consecutive 1xx interim responses. The non-streaming HTTP/2 client paths in `client/session/h1_h2_internal.goose` clear headers and continue without enforcing a 1xx count cap. |
+| Excessive 1xx Informational Response Limit | RFC 9110 §15.2, Go #65035 | `http::validate_informational_response_count` defaults to 5 (`http/response.goose`). Both the streaming HTTP/2 response path in `client/session/response_stream_internal.goose` and the non-streaming HTTP/2 client path in `client/session/h1_h2_internal.goose` abort after 5 consecutive 1xx interim responses. |
 | Chunked Trailer Bombs | Unbounded memory exhaustion (CWE-400 / RFC 9112 §7.1.2) | Trailers are capped at 16 headers and 4,096 bytes total. Exceeding these bounds aborts parsing with a framing error. |
 | Sensitive Header Bans in Trailers | RFC 9110 §6.5.2 | These headers are rejected in chunked trailers: `Authorization`, `Set-Cookie`, `Cookie`, `Content-Range`, `TE`, `Host`, and `Transfer-Encoding`. |
 | Comma-Fold Isolation | RFC 9110 §5.3, RFC 6265bis | `Set-Cookie`, `WWW-Authenticate`, and `Proxy-Authenticate` headers are flagged with `HEADER_FLAG_NO_COMMA_FOLD`. They are never joined with commas, so cookie attributes stay intact. |
@@ -242,8 +242,8 @@ modules:
 ## 17. Test coverage
 
 The defenses in this document are tested across unit and LIT verification suites
-in `tests/` and `tests/lit/`. A generated defense logbook
-(`docs/logbook/defenses.md`) is planned but not checked into this branch.
+in `tests/` and `tests/lit/`. The generated defense logbook
+(`docs/logbook/defenses.md`) is checked in and verified by `just logbook-check`.
 
 - Protocol regression suites: `tests/http1_test.goose`,
   `tests/http2_test.goose`, `tests/http3_test.goose`,

@@ -2338,9 +2338,12 @@ fn handle_cli_wait_cv(slot: QuicTlsClientSlot&, msg_type: u8, msg_slice: const u
     }
     let ok_v = tls_internal::verify_server_cert_and_signature(
         slot.peer_cert_body[..], body, slot.ts_to_cert[..], slot.client_cfg, 0xFFFF,
+        tls_internal::CERT_EXT_OFFER_OCSP,
     );
     if !ok_v {
-        let ca = tls_internal::classify_cert_failure_alert(slot.peer_cert_body[..]);
+        let ca = tls_internal::classify_cert_failure_alert(
+            slot.peer_cert_body[..], tls_internal::CERT_EXT_OFFER_OCSP,
+        );
         return quic_cli_fail(slot, ca);
     }
     core::secure_zeroize_slice(slot.peer_cert_body[..]);
