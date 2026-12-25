@@ -393,12 +393,12 @@ inline fn h3_build_legacy_request(
         if st.req_method.len > 0 { st.req_method[..] } else { "GET" },
         if st.req_path.len > 0 { st.req_path[..] } else { "/" },
     );
-    req.is_https = true;
     if st.req_authority.len > 0 {
         let _ = http::append_header(req.headers, "host", st.req_authority[..]);
         req.presence_mask |= http::HDR_PRESENCE_HOST;
     }
     let _ = http3::copy_stream_headers(h3_conn, stream_id, req.headers);
+    req.is_https = !http::get_header(req.headers, ":scheme").eq_ascii_fold("http");
     for &e in req.headers.entries {
         let known_id = http::identify_known_header(http::entry_name(req.headers, e));
         req.presence_mask |= http::header_id_to_bit(known_id);

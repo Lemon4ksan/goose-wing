@@ -747,7 +747,12 @@ fn test_http_scan_residuals(t: lit::T&) {
     t.run("#776 freshen_304_entry_common strips <target>-cache-control on 304 Cache-Control") { sub =>
         var opts = http::CacheOptions { shared: true, .. };
         let _ = opts.target_name.try_set("fastly");
-        var entry = http::CachedEntry { status_code: 200, is_valid: true, .. };
+        var entry = http::CachedEntry {
+            url_hash:    http_internal::hash_fnv1a("http://example.com/item"),
+            status_code: 200,
+            is_valid:    true,
+            ..
+        };
         let _ = entry.url.try_set("http://example.com/item");
         let _ = entry.method.try_set("GET");
         let _ = http::append_header(entry.headers, "Fastly-Cache-Control", "max-age=600");
@@ -764,6 +769,25 @@ fn test_http_scan_residuals(t: lit::T&) {
         sub.assert_true(ok, "304 freshen succeeded");
         sub.assert_true(should_detach && !entry.is_valid, "no-store 304 evicts entry despite stale Fastly-Cache-Control");
         sub.assert_false(http::has_header(entry.headers, "Fastly-Cache-Control"), "Fastly-Cache-Control stripped");
+
+        var entry_b = http::CachedEntry {
+            url_hash:    http_internal::hash_fnv1a("http://example.com/item"),
+            status_code: 200,
+            is_valid:    true,
+            ..
+        };
+        let _ = entry_b.url.try_set("http://example.com/item");
+        let _ = entry_b.method.try_set("GET");
+        let _ = http::append_header(entry_b.headers, "fastly", "max-age=600");
+        var resp304_b = http::Response { status_code: 304, .. };
+        let _ = http::append_header(resp304_b.headers, "Cache-Control", "max-age=60");
+        let _ = http::append_header(resp304_b.headers, "Fastly-Cache-Control", "max-age=10");
+        let ok_b = http_internal::freshen_304_entry_common(
+            entry_b, opts, resp304_b, ts, empty_hdrs, "http://example.com/item", "GET",
+            should_detach, out_resp,
+        );
+        sub.assert_true(ok_b && !http::has_header(entry_b.headers, "fastly"), "stale bare target header removed");
+        sub.assert_true(http::has_header(entry_b.headers, "Fastly-Cache-Control"), "new suffixed target header kept");
     };
 
     t.run("#780 ensure_json_document_valid validates r.pos > 0 and preserves nested callers") { sub =>

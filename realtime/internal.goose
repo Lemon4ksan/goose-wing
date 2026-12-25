@@ -603,7 +603,7 @@ inline fn transport_from_fd(conn_fd: i64) -> net::Transport {
 
 // Drains trailing transport bytes after sending a Close frame so the peer receives
 // the Close frame instead of an immediate TCP RST (RFC 6455 §7.1.1).
-fn ws_drain_and_close_transport(tr: net::Transport&) {
+fn ws_drain_and_close_transport(tr: net::Transport&, close_on_exit: bool = true) {
     match tr {
         Tcp t => {
             if t.fd > 0 && !net::is_virtual_pipe_fd(t.fd) && !net::is_tunnel_fd(t.fd) {
@@ -624,7 +624,9 @@ fn ws_drain_and_close_transport(tr: net::Transport&) {
             break;
         }
     }
-    tr.close();
+    if close_on_exit {
+        tr.close();
+    }
 }
 
 inline fn is_ws_data_message(view: const realtime::WsMessageView&) -> bool {

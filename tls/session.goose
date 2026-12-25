@@ -281,7 +281,7 @@ fn cipher_slot_seal_close_notify<B>(slot_idx: u16, out_cipher: B&) -> bool {
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return false; }
     let ns .= g_tls_cipher_slots[idx];
     let slot .= ns.value;
-    guard ns.molt.phase == core::MoltPhase.Live && !slot.peer_closed &&
+    guard ns.molt.phase == core::MoltPhase.Live && !slot.fatal_closed &&
         !aead_exceeds_hard_limit(slot.cipher_suite, slot.tx_seq) else {
         return false;
     }

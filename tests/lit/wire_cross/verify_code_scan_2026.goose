@@ -1173,7 +1173,7 @@ fn probe_accel_pool_and_drivers_net() {
     let _, ok_zero = net::filter_readiness_udata_gen(accel, 2050);
     net::reactor_reset_accel_slot(accel, 2050);
     let _, ok_stale = net::filter_readiness_udata_gen(accel, udata_ext);
-    assert(ok_m && slot_m == 2050 && !ok_zero && !ok_stale);
+    assert(ok_m && net::readiness_udata_slot(slot_m) == 2050 && !ok_zero && !ok_stale);
 
     var ustate = net_internal::RingQueueState { .. };
     var ucqes: net_internal::UringCqe[..32] = [];
@@ -1407,7 +1407,7 @@ fn probe_260_to_270_net_io() {
     var accel = net::ReactorAccelRuntime { mode: net::ReactorAccelMode.Rio, .. };
     let ud_ext = net::reactor_readiness_udata(accel, 8500);
     let sl_ext, ok_ext = net::filter_readiness_udata_gen(accel, ud_ext);
-    assert(ok_ext && sl_ext == 8500);
+    assert(ok_ext && net::readiness_udata_slot(sl_ext) == 8500);
     net::reactor_reset_accel_slot(accel, 8500);
     let _, ok_stale_ext = net::filter_readiness_udata_gen(accel, ud_ext);
     assert(!ok_stale_ext);

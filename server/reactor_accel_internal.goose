@@ -1442,7 +1442,7 @@ fn h3_dispatch_edge_pipeline(
         if req_meta.method.len > 0 { req_meta.method } else { "GET" },
         if req_meta.path.len > 0 { req_meta.path } else { "/" },
     );
-    req.is_https = true;
+    req.is_https = !http::get_header(headers, ":scheme").eq_ascii_fold("http");
     if req_meta.authority.len > 0 {
         let _ = http::append_header(req.headers, "host", req_meta.authority);
         req.presence_mask |= http::HDR_PRESENCE_HOST;
@@ -2001,7 +2001,7 @@ fn h3_build_small_request(req_rec: const H3EdgeSmallReq&) -> http::Request, bool
         if req_rec.req_method.len > 0 { req_rec.req_method[..] } else { "GET" },
         if req_rec.req_path.len > 0 { req_rec.req_path[..] } else { "/" },
     );
-    req.is_https = true;
+    req.is_https = !http::get_header(req_rec.req_headers, ":scheme").eq_ascii_fold("http");
     if req_rec.req_authority.len > 0 {
         let _ = http::append_header(req.headers, "host", req_rec.req_authority[..]);
         req.presence_mask |= http::HDR_PRESENCE_HOST;

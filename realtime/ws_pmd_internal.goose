@@ -297,10 +297,8 @@ fn drain_ws_session_frames_pmd<Stage, FragBuf, OutBuf>(
             dispatch_ws_data_turn(tr, ws, stage, view, pmd, out_wire, reply);
         }
         if ws.is_closed {
-            // Defense(ws-single-close): Skip tr.close() when caller owns defer net::tcp_close(conn).
-            if close_on_exit {
-                ws_drain_and_close_transport(tr);
-            }
+            // Defense(ws-single-close): Drain unread bytes and half-close, skipping tr.close() when caller owns fd.
+            ws_drain_and_close_transport(tr, close_on_exit);
             break;
         }
     }

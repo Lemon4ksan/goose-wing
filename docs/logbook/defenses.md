@@ -353,8 +353,8 @@ not edit manually.
 
 ## cache-304-target-suffix
 
-- [http/cache/store_internal.goose:804](../../http/cache/store_internal.goose#L804):
-  Matches and strips both exact target_name and its suffixed header.
+- [http/cache/store_internal.goose:807](../../http/cache/store_internal.goose#L807):
+  Matches and strips stale bare/suffixed target headers.
 
 ## cache-dup-cc-directive
 
@@ -1755,7 +1755,7 @@ not edit manually.
 
 ## json-preval-nonzero-pos
 
-- [http/json_codec.goose:285](../../http/json_codec.goose#L285) (`ensure_json_document_valid`):
+- [http/json_codec.goose:248](../../http/json_codec.goose#L248) (`ensure_json_document_valid`):
   Closes depth/number/surrogate bypass for callers starting at r.pos > 0.
 
 ## jwe-apu-apv-bounds
@@ -2735,7 +2735,7 @@ not edit manually.
 
 ## sha384-psk-cap
 
-- [tls/session_slot_internal.goose:160](../../tls/session_slot_internal.goose#L160) (`store_slot_nst_global`):
+- [tls/session_slot_internal.goose:161](../../tls/session_slot_internal.goose#L161) (`store_slot_nst_global`):
   Sizes resumption PSK buffer to 48 bytes and slices to hash_len; a 32-byte
   buffer fails all TLS_AES_256_GCM_SHA384 tickets (RFC 8446 Section 4.6.1).
 
@@ -3278,7 +3278,7 @@ not edit manually.
 - [realtime/websocket.goose:1034](../../realtime/websocket.goose#L1034) (`serve_ws_session_buf`):
   close_on_exit = false lets callers holding defer tcp_close avoid double-close.
 - [realtime/ws_pmd_internal.goose:300](../../realtime/ws_pmd_internal.goose#L300):
-  Skip tr.close() when caller owns defer net::tcp_close(conn).
+  Drain unread bytes and half-close, skipping tr.close() when caller owns fd.
 
 ## ws-status-version
 
@@ -3296,7 +3296,7 @@ not edit manually.
 
 ## ws-unlimited-cap-state
 
-- [realtime/ws_pmd_internal.goose:900](../../realtime/ws_pmd_internal.goose#L900) (`drain_ws_session_frames`):
+- [realtime/ws_pmd_internal.goose:898](../../realtime/ws_pmd_internal.goose#L898) (`drain_ws_session_frames`):
   Handles max_payload_length==0 sentinel, suppresses pings after CloseSent, and
   resets reused WsMessage.
 
