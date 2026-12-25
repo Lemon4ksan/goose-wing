@@ -7,6 +7,7 @@ namespace wing_quic_internal;
 
 import std;
 import core;
+import core.io.nest;
 import rfc.h3_quic;
 import .packet;
 import .packet_internal;
@@ -2327,4 +2328,411 @@ fn ep_retire_local_cid_seq(
         alt_cid.clear();
     }
     return "", true;
+}
+
+// ---- O(1) Connection-ID / CID Open-Addressed Indexes & Arena Trimmers -------
+
+struct QuicConnIdMapEntry {
+    occupied: bool = false,
+    ep_idx:   i64  = -1,
+    ep_gen:   u64  = 0,
+    conn_id:  u64  = 0,
+    c_idx:    i64  = -1,
+}
+
+struct QuicCidMapEntry {
+    occupied: bool     = false,
+    ep_idx:   i64      = -1,
+    ep_gen:   u64      = 0,
+    cid:      u8[..20] = [],
+    c_idx:    i64      = -1,
+}
+
+const QUIC_EP_INDEX_INIT_CAP: i64 = 64;
+const QUIC_EP_INDEX_MAX_CAP:  i64 = 1048576;
+
+inline fn ep_hash_conn_id_key(ep_idx: i64, ep_gen: u64, conn_id: u64) -> u64 {
+    let h0 = core::flat_index_hash_u64(conn_id ^ ep_gen);
+    return core::flat_index_hash_u64(h0 ^ ((ep_idx as u64) + 0x9E3779B97F4A7C15));
+}
+
+inline fn ep_hash_cid_key(ep_idx: i64, ep_gen: u64, cid: const u8[:]) -> u64 {
+    let h0 = core::fnv1a_64(cid);
+    let h1 = core::flat_index_hash_u64(h0 ^ ep_gen);
+    return core::flat_index_hash_u64(h1 ^ ((ep_idx as u64) + 0x9E3779B97F4A7C15));
+}
+
+fn ep_conn_id_map_rehash(
+    entries: QuicConnIdMapEntry[>..]&,
+    count:   i64&,
+    new_cap: i64,
+) {
+    guard new_cap > 0 && new_cap <= QUIC_EP_INDEX_MAX_CAP else { return; }
+    let cap_u = new_cap as u64;
+    guard core::is_pow2_u64(cap_u) else { return; }
+    var next: QuicConnIdMapEntry[>..] = [];
+    for _ in new_cap {
+        next.push(QuicConnIdMapEntry { .. });
+    }
+    let mask = cap_u - 1;
+    var placed: i64 = 0;
+    for i in entries.len {
+        let e = entries[i];
+        guard e.occupied else { continue; }
+        var pos = ep_hash_conn_id_key(e.ep_idx, e.ep_gen, e.conn_id) & mask;
+        for _ in new_cap {
+            let p_i = pos as i64;
+            if p_i >= 0 && p_i < next.len && !next[p_i].occupied {
+                next[p_i] = e;
+                placed += 1;
+                break;
+            }
+            pos = (pos + 1) & mask;
+        }
+    }
+    entries = copy(next);
+    count = placed;
+}
+
+fn ep_conn_id_map_maybe_grow(entries: QuicConnIdMapEntry[>..]&, count: i64&) {
+    if entries.len == 0 {
+        ep_conn_id_map_rehash(entries, count, QUIC_EP_INDEX_INIT_CAP);
+        return;
+    }
+    if core::mul_sat_u64(core::add_sat_u64(count as u64, 1), 2) >= (entries.len as u64) {
+        let doubled = entries.len * 2;
+        if doubled <= QUIC_EP_INDEX_MAX_CAP {
+            ep_conn_id_map_rehash(entries, count, doubled);
+        }
+    }
+}
+
+fn ep_conn_id_map_insert(
+    entries: QuicConnIdMapEntry[>..]&,
+    count:   i64&,
+    ep_idx:  i64,
+    ep_gen:  u64,
+    conn_id: u64,
+    c_idx:   i64,
+) {
+    guard conn_id != 0 && ep_idx >= 0 && c_idx >= 0 else { return; }
+    ep_conn_id_map_maybe_grow(entries, count);
+    let cap_u = entries.len as u64;
+    guard cap_u > 0 && core::is_pow2_u64(cap_u) else { return; }
+    let mask = cap_u - 1;
+    var pos = ep_hash_conn_id_key(ep_idx, ep_gen, conn_id) & mask;
+    for _ in entries.len {
+        let p_i = pos as i64;
+        guard p_i >= 0 && p_i < entries.len else { return; }
+        let e .= entries[p_i];
+        if !e.occupied {
+            e = QuicConnIdMapEntry {
+                occupied: true, ep_idx: ep_idx, ep_gen: ep_gen, conn_id: conn_id, c_idx: c_idx,
+            };
+            count += 1;
+            return;
+        }
+        if e.ep_idx == ep_idx && e.ep_gen == ep_gen && e.conn_id == conn_id {
+            e.c_idx = c_idx;
+            return;
+        }
+        pos = (pos + 1) & mask;
+    }
+}
+
+fn ep_conn_id_map_find(
+    entries: const QuicConnIdMapEntry[>..]&,
+    ep_idx:  i64,
+    ep_gen:  u64,
+    conn_id: u64,
+) -> i64 {
+    guard conn_id != 0 && entries.len > 0 else { return -1; }
+    let cap_u = entries.len as u64;
+    guard core::is_pow2_u64(cap_u) else { return -1; }
+    let mask = cap_u - 1;
+    var pos = ep_hash_conn_id_key(ep_idx, ep_gen, conn_id) & mask;
+    for _ in entries.len {
+        let p_i = pos as i64;
+        guard p_i >= 0 && p_i < entries.len else { return -1; }
+        let e .= entries[p_i];
+        guard e.occupied else { return -1; }
+        if e.ep_idx == ep_idx && e.ep_gen == ep_gen && e.conn_id == conn_id {
+            return e.c_idx;
+        }
+        pos = (pos + 1) & mask;
+    }
+    return -1;
+}
+
+fn ep_conn_id_map_shift_delete(entries: QuicConnIdMapEntry[>..]&, init_h: i64, mask: u64) {
+    entries[init_h] = QuicConnIdMapEntry { .. };
+    var hole = init_h as u64;
+    var j = (hole + 1) & mask;
+    for _ in entries.len {
+        let j_idx = j as i64;
+        let h_idx = hole as i64;
+        guard j_idx >= 0 && j_idx < entries.len && h_idx >= 0 && h_idx < entries.len else { return; }
+        guard entries[j_idx].occupied else { return; }
+        let e = entries[j_idx];
+        let home = ep_hash_conn_id_key(e.ep_idx, e.ep_gen, e.conn_id) & mask;
+        if ((hole - home) & mask) < ((j - home) & mask) {
+            entries[h_idx] = e;
+            entries[j_idx] = QuicConnIdMapEntry { .. };
+            hole = j;
+        }
+        j = (j + 1) & mask;
+    }
+}
+
+fn ep_conn_id_map_remove(
+    entries: QuicConnIdMapEntry[>..]&,
+    count:   i64&,
+    ep_idx:  i64,
+    ep_gen:  u64,
+    conn_id: u64,
+) {
+    guard conn_id != 0 && entries.len > 0 else { return; }
+    let cap_u = entries.len as u64;
+    guard core::is_pow2_u64(cap_u) else { return; }
+    let mask = cap_u - 1;
+    var pos = ep_hash_conn_id_key(ep_idx, ep_gen, conn_id) & mask;
+    for _ in entries.len {
+        let p_i = pos as i64;
+        guard p_i >= 0 && p_i < entries.len else { return; }
+        let e .= entries[p_i];
+        guard e.occupied else { return; }
+        if e.ep_idx == ep_idx && e.ep_gen == ep_gen && e.conn_id == conn_id {
+            ep_conn_id_map_shift_delete(entries, p_i, mask);
+            if count > 0 { count -= 1; }
+            return;
+        }
+        pos = (pos + 1) & mask;
+    }
+}
+
+fn ep_conn_id_map_clear(entries: QuicConnIdMapEntry[>..]&, count: i64&) {
+    entries.clear();
+    count = 0;
+}
+
+fn ep_cid_map_rehash(entries: QuicCidMapEntry[>..]&, count: i64&, new_cap: i64) {
+    guard new_cap > 0 && new_cap <= QUIC_EP_INDEX_MAX_CAP else { return; }
+    let cap_u = new_cap as u64;
+    guard core::is_pow2_u64(cap_u) else { return; }
+    var next: QuicCidMapEntry[>..] = [];
+    for _ in new_cap {
+        next.push(QuicCidMapEntry { .. });
+    }
+    let mask = cap_u - 1;
+    var placed: i64 = 0;
+    for i in entries.len {
+        let e = entries[i];
+        guard e.occupied else { continue; }
+        var pos = ep_hash_cid_key(e.ep_idx, e.ep_gen, e.cid[..]) & mask;
+        for _ in new_cap {
+            let p_i = pos as i64;
+            if p_i >= 0 && p_i < next.len && !next[p_i].occupied {
+                next[p_i] = e;
+                placed += 1;
+                break;
+            }
+            pos = (pos + 1) & mask;
+        }
+    }
+    entries = copy(next);
+    count = placed;
+}
+
+inline fn ep_cid_entry_matches(
+    e:      const QuicCidMapEntry&,
+    ep_idx: i64,
+    ep_gen: u64,
+    cid:    const u8[:],
+) -> bool {
+    return e.ep_idx == ep_idx && e.ep_gen == ep_gen && core::ct_eq_bytes(e.cid[..], cid);
+}
+
+fn ep_cid_map_maybe_grow(entries: QuicCidMapEntry[>..]&, count: i64&) {
+    if entries.len == 0 {
+        ep_cid_map_rehash(entries, count, QUIC_EP_INDEX_INIT_CAP);
+        return;
+    }
+    if core::mul_sat_u64(core::add_sat_u64(count as u64, 1), 2) >= (entries.len as u64) {
+        let doubled = entries.len * 2;
+        if doubled <= QUIC_EP_INDEX_MAX_CAP {
+            ep_cid_map_rehash(entries, count, doubled);
+        }
+    }
+}
+
+fn ep_cid_map_insert(
+    entries: QuicCidMapEntry[>..]&,
+    count:   i64&,
+    ep_idx:  i64,
+    ep_gen:  u64,
+    cid:     const u8[:],
+    c_idx:   i64,
+) {
+    guard ep_idx >= 0 && c_idx >= 0 && cid.len <= 20 else { return; }
+    ep_cid_map_maybe_grow(entries, count);
+    let cap_u = entries.len as u64;
+    guard cap_u > 0 && core::is_pow2_u64(cap_u) else { return; }
+    let mask = cap_u - 1;
+    var pos = ep_hash_cid_key(ep_idx, ep_gen, cid) & mask;
+    for _ in entries.len {
+        let p_i = pos as i64;
+        guard p_i >= 0 && p_i < entries.len else { return; }
+        let e .= entries[p_i];
+        if !e.occupied {
+            e = QuicCidMapEntry { occupied: true, ep_idx: ep_idx, ep_gen: ep_gen, c_idx: c_idx, .. };
+            let _ = e.cid.try_set(cid);
+            count += 1;
+            return;
+        }
+        if ep_cid_entry_matches(e, ep_idx, ep_gen, cid) {
+            e.c_idx = c_idx;
+            return;
+        }
+        pos = (pos + 1) & mask;
+    }
+}
+
+fn ep_cid_map_find(
+    entries: const QuicCidMapEntry[>..]&,
+    ep_idx:  i64,
+    ep_gen:  u64,
+    cid:     const u8[:],
+) -> i64 {
+    guard entries.len > 0 && cid.len <= 20 else { return -1; }
+    let cap_u = entries.len as u64;
+    guard core::is_pow2_u64(cap_u) else { return -1; }
+    let mask = cap_u - 1;
+    var pos = ep_hash_cid_key(ep_idx, ep_gen, cid) & mask;
+    for _ in entries.len {
+        let p_i = pos as i64;
+        guard p_i >= 0 && p_i < entries.len else { return -1; }
+        let e .= entries[p_i];
+        guard e.occupied else { return -1; }
+        if ep_cid_entry_matches(e, ep_idx, ep_gen, cid) {
+            return e.c_idx;
+        }
+        pos = (pos + 1) & mask;
+    }
+    return -1;
+}
+
+fn ep_cid_map_shift_delete(entries: QuicCidMapEntry[>..]&, init_h: i64, mask: u64) {
+    entries[init_h] = QuicCidMapEntry { .. };
+    var hole = init_h as u64;
+    var j = (hole + 1) & mask;
+    for _ in entries.len {
+        let j_idx = j as i64;
+        let h_idx = hole as i64;
+        guard j_idx >= 0 && j_idx < entries.len && h_idx >= 0 && h_idx < entries.len else { return; }
+        guard entries[j_idx].occupied else { return; }
+        let e = entries[j_idx];
+        let home = ep_hash_cid_key(e.ep_idx, e.ep_gen, e.cid[..]) & mask;
+        if ((hole - home) & mask) < ((j - home) & mask) {
+            entries[h_idx] = e;
+            entries[j_idx] = QuicCidMapEntry { .. };
+            hole = j;
+        }
+        j = (j + 1) & mask;
+    }
+}
+
+fn ep_cid_map_remove(
+    entries: QuicCidMapEntry[>..]&,
+    count:   i64&,
+    ep_idx:  i64,
+    ep_gen:  u64,
+    cid:     const u8[:],
+    c_idx:   i64,
+) {
+    guard entries.len > 0 && cid.len <= 20 else { return; }
+    let cap_u = entries.len as u64;
+    guard core::is_pow2_u64(cap_u) else { return; }
+    let mask = cap_u - 1;
+    var pos = ep_hash_cid_key(ep_idx, ep_gen, cid) & mask;
+    for _ in entries.len {
+        let p_i = pos as i64;
+        guard p_i >= 0 && p_i < entries.len else { return; }
+        let e .= entries[p_i];
+        guard e.occupied else { return; }
+        if ep_cid_entry_matches(e, ep_idx, ep_gen, cid) {
+            guard e.c_idx == c_idx else { return; }
+            ep_cid_map_shift_delete(entries, p_i, mask);
+            count = core::sub_sat_i64(count, 1);
+            return;
+        }
+        pos = (pos + 1) & mask;
+    }
+}
+
+fn ep_cid_map_clear(entries: QuicCidMapEntry[>..]&, count: i64&) {
+    entries.clear();
+    count = 0;
+}
+
+// Local candidate for core/io/nest.goose:
+//   checkfree fn nest_arena_trim<T>(items: NestSlot<T>[>..]&, fs: NestFreeState&) -> i64
+// Defense(nest-trim-aba): Preserves fs.next_gen across clear/resize so stale handles remain invalid
+// even after trailing Free slots are dropped, and rebuilds fs.free_head over 0..new_len.
+fn ep_nest_arena_trim<T>(items: core::NestSlot<T>[>..]&, fs: core::NestFreeState&) -> i64 {
+    let old_len = items.len;
+    guard old_len > 0 else { return 0; }
+    var high = old_len;
+    while high > 0 && items[high - 1].molt.phase == core::MoltPhase.Free {
+        high -= 1;
+    }
+    guard high < old_len else { return 0; }
+    if high == 0 {
+        items.clear();
+        fs.free_head = core::NEST_INVALID_IDX;
+        fs.hw_mark = 0;
+        return old_len;
+    }
+    items.resize(high);
+    fs.hw_mark = high as! i32;
+    fs.free_head = core::NEST_INVALID_IDX;
+    for i in high {
+        if items[i].molt.phase == core::MoltPhase.Free {
+            items[i].next_idx = fs.free_head;
+            fs.free_head = i as! i32;
+        }
+    }
+    return old_len - high;
+}
+
+// Reclaims trailing inactive slabs and rebuilds the intrusive freelist over 0..new_len.
+fn ep_slab_pool_trim(slabs: QuicEpSlab[>..]&, free_slab: i64&) -> i64 {
+    let old_len = slabs.len;
+    guard old_len > 0 else { return 0; }
+    var high = old_len;
+    while high > 0 && !slabs[high - 1].active {
+        high -= 1;
+    }
+    guard high < old_len else { return 0; }
+    slabs.resize(high);
+    free_slab = -1;
+    for i in high {
+        if !slabs[i].active {
+            slabs[i].next_idx = free_slab;
+            free_slab = i;
+        }
+    }
+    return old_len - high;
+}
+
+// Reclaims trailing inactive stream slots from `arena`.
+fn ep_stream_arena_trim(arena: QuicEpStreamArena&) -> i64 {
+    let old_len = arena.slots.len;
+    guard old_len > 0 else { return 0; }
+    var high = old_len;
+    while high > 0 && !arena.slots[high - 1].rx.active && !arena.slots[high - 1].tx.active {
+        high -= 1;
+    }
+    guard high < old_len else { return 0; }
+    arena.slots.resize(high);
+    return old_len - high;
 }

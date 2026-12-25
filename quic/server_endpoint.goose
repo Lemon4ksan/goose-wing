@@ -8,6 +8,7 @@ namespace wing_quic;
 
 import std;
 import core;
+import core.io.nest;
 import rfc.h3_quic;
 import .packet;
 import .packet_internal;
@@ -78,7 +79,10 @@ struct QuicSrvEventNode {
     stream_id:  u64                 = 0,
     sni:        u8[..255]           = [],
     error_code: u64                 = 0,
-    next_idx:   i64                 = -1,
+}
+
+struct QuicServerDropStats {
+    global_pool_full: u64 = 0,
 }
 
 struct QuicSrvStatelessTx {
@@ -101,9 +105,9 @@ struct QuicSrvEndpointSlot {
     active_conns:              u32                     = 0,
     idle_timeout_ms:           u64                     = 30000,
     alpn_wire:                 u8[..255]               = [],
-    ev_head:                   i64                     = -1,
-    ev_tail:                   i64                     = -1,
+    ev_fifo:                   core::NestFifo          = core::NestFifo { .. },
     pending_events:            u32                     = 0,
+    drops:                     QuicServerDropStats     = QuicServerDropStats { .. },
     tx_rr_cursor:              i64                     = 0,
     stateless_tx:              QuicSrvStatelessTx[..4] = [],
     reset_secret:              u8[32]                  = [0; 32],
@@ -195,54 +199,124 @@ struct QuicSrvConnSlot {
     alt_reset_token:               u8[16]               = [0; 16],
 }
 
-var g_quic_srv_endpoints: QuicSrvEndpointSlot[>..] = [];
-var g_quic_srv_ep_next_gen = 0 as u64;
-var g_quic_srv_conns: QuicSrvConnSlot[>..] = [];
+var g_quic_srv_endpoints:    core::NestSlot<QuicSrvEndpointSlot>[>..] = [];
+var g_quic_srv_endpoints_fs: core::NestFreeState                      = core::NestFreeState { .. };
+var g_quic_srv_conns:        core::NestSlot<QuicSrvConnSlot>[>..]     = [];
+var g_quic_srv_conns_fs:     core::NestFreeState                      = core::NestFreeState { .. };
 var g_quic_srv_next_conn_id = 0 as u64;
-var g_quic_srv_events:    QuicSrvEventNode[>..]            = [];
-var g_quic_srv_free_ev:   i64                              = -1;
-var g_quic_srv_streams:   quic_internal::QuicEpStreamArena = quic_internal::QuicEpStreamArena { .. };
-var g_quic_srv_slabs:     quic_internal::QuicEpSlab[>..]   = [];
-var g_quic_srv_free_slab: i64                              = -1;
+var g_quic_srv_events:        core::NestSlot<QuicSrvEventNode>[>..]  = [];
+var g_quic_srv_events_fs:     core::NestFreeState                    = core::NestFreeState { .. };
+var g_quic_srv_conn_id_map:   quic_internal::QuicConnIdMapEntry[>..] = [];
+var g_quic_srv_conn_id_count: i64                                    = 0;
+var g_quic_srv_cid_map:       quic_internal::QuicCidMapEntry[>..]    = [];
+var g_quic_srv_cid_count:     i64                                    = 0;
+var g_quic_srv_streams:       quic_internal::QuicEpStreamArena       = quic_internal::QuicEpStreamArena { .. };
+var g_quic_srv_slabs:         quic_internal::QuicEpSlab[>..]         = [];
+var g_quic_srv_free_slab:     i64                                    = -1;
 
 // ---- Generation & Arena Lookup Helpers -------------------------------------
 
 fn lookup_live_ep_idx(ep: const QuicServerEndpoint&) -> i64 {
-    return core::lookup_gen_slot(g_quic_srv_endpoints, ep);
+    return core::nest_lookup(
+        g_quic_srv_endpoints[..],
+        core::NestHandle { slot_idx: ep.slot_idx, generation: ep.generation },
+    );
+}
+
+fn srv_index_conn_slot(c_idx: i64) {
+    guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return; }
+    let slot .= g_quic_srv_conns[c_idx];
+    guard slot.molt.phase == core::MoltPhase.Live && slot.value.active else { return; }
+    let cslot .= slot.value;
+    quic_internal::ep_conn_id_map_insert(
+        g_quic_srv_conn_id_map, g_quic_srv_conn_id_count,
+        cslot.ep_idx, cslot.ep_gen, cslot.conn_id, c_idx,
+    );
+    if !cslot.scid_retired {
+        quic_internal::ep_cid_map_insert(
+            g_quic_srv_cid_map, g_quic_srv_cid_count,
+            cslot.ep_idx, cslot.ep_gen, cslot.conn.scid[..], c_idx,
+        );
+    }
+    if cslot.conn.original_dcid.len > 0 {
+        quic_internal::ep_cid_map_insert(
+            g_quic_srv_cid_map, g_quic_srv_cid_count,
+            cslot.ep_idx, cslot.ep_gen, cslot.conn.original_dcid[..], c_idx,
+        );
+    }
+    for i in cslot.conn.alt_scids.len {
+        guard i < cslot.conn.alt_scids.len else { break; }
+        let alt .= cslot.conn.alt_scids[i];
+        if alt.len > 0 {
+            quic_internal::ep_cid_map_insert(
+                g_quic_srv_cid_map, g_quic_srv_cid_count,
+                cslot.ep_idx, cslot.ep_gen, alt[..], c_idx,
+            );
+        }
+    }
+}
+
+fn srv_unindex_conn_slot(c_idx: i64) {
+    guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return; }
+    let cslot .= g_quic_srv_conns[c_idx].value;
+    quic_internal::ep_conn_id_map_remove(
+        g_quic_srv_conn_id_map, g_quic_srv_conn_id_count,
+        cslot.ep_idx, cslot.ep_gen, cslot.conn_id,
+    );
+    quic_internal::ep_cid_map_remove(
+        g_quic_srv_cid_map, g_quic_srv_cid_count,
+        cslot.ep_idx, cslot.ep_gen, cslot.conn.scid[..], c_idx,
+    );
+    if cslot.conn.original_dcid.len > 0 {
+        quic_internal::ep_cid_map_remove(
+            g_quic_srv_cid_map, g_quic_srv_cid_count,
+            cslot.ep_idx, cslot.ep_gen, cslot.conn.original_dcid[..], c_idx,
+        );
+    }
+    for i in cslot.conn.alt_scids.len {
+        guard i < cslot.conn.alt_scids.len else { break; }
+        let alt .= cslot.conn.alt_scids[i];
+        if alt.len > 0 {
+            quic_internal::ep_cid_map_remove(
+                g_quic_srv_cid_map, g_quic_srv_cid_count,
+                cslot.ep_idx, cslot.ep_gen, alt[..], c_idx,
+            );
+        }
+    }
 }
 
 fn find_conn_idx_by_id(ep_idx: i64, ep_gen: u64, conn_id: u64) -> i64 {
     guard conn_id != 0 else { return -1; }
-    for i in g_quic_srv_conns.len {
-        let cslot .= g_quic_srv_conns[i];
-        if cslot.active && cslot.ep_idx == ep_idx && cslot.ep_gen == ep_gen && cslot.conn_id == conn_id {
-            return i;
-        }
-    }
-    return -1;
-}
-
-fn alloc_srv_event_node() -> i64 {
-    guard g_quic_srv_free_ev >= 0 || g_quic_srv_events.len < QUIC_SRV_MAX_GLOBAL_EVENTS else {
+    let c_idx = quic_internal::ep_conn_id_map_find(g_quic_srv_conn_id_map, ep_idx, ep_gen, conn_id);
+    guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return -1; }
+    let slot .= g_quic_srv_conns[c_idx];
+    let cslot .= slot.value;
+    guard slot.molt.phase == core::MoltPhase.Live && cslot.active
+        && cslot.ep_idx == ep_idx && cslot.ep_gen == ep_gen && cslot.conn_id == conn_id else {
         return -1;
     }
-    let idx = core::intrusive_acquire(g_quic_srv_events, g_quic_srv_free_ev);
-    guard idx >= 0 && idx < g_quic_srv_events.len else { return -1; }
-    g_quic_srv_events[idx] = QuicSrvEventNode { active: true, .. };
-    return idx;
+    return c_idx;
 }
 
-fn free_srv_event_node(ev_idx: i64) {
-    guard ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return; }
-    g_quic_srv_events[ev_idx] = QuicSrvEventNode { .. };
-    core::intrusive_release(g_quic_srv_events, g_quic_srv_free_ev, ev_idx);
+fn alloc_srv_event_node() -> core::NestHandle, bool {
+    return core::nest_arena_acquire(
+        g_quic_srv_events,
+        g_quic_srv_events_fs,
+        QUIC_SRV_MAX_GLOBAL_EVENTS as! i32,
+        QuicSrvEventNode { active: true, .. },
+    );
+}
+
+fn free_srv_event_node(ev_h: core::NestHandle) {
+    guard core::nest_begin_drain(g_quic_srv_events[..], ev_h) else { return; }
+    let _ = core::nest_reclaim(g_quic_srv_events[..], g_quic_srv_events_fs, ev_h);
 }
 
 fn clear_ep_event_queue(eslot: QuicSrvEndpointSlot&) {
-    var cur = core::fifo_pop(g_quic_srv_events, eslot.ev_head, eslot.ev_tail);
-    while cur >= 0 {
-        free_srv_event_node(cur);
-        cur = core::fifo_pop(g_quic_srv_events, eslot.ev_head, eslot.ev_tail);
+    var ev_h, ok = core::nest_fifo_pop(g_quic_srv_events[..], eslot.ev_fifo);
+    while ok {
+        free_srv_event_node(ev_h);
+        ev_h, ok = core::nest_fifo_pop(g_quic_srv_events[..], eslot.ev_fifo);
     }
     eslot.pending_events = 0;
 }
@@ -258,28 +332,37 @@ fn enqueue_srv_event(
     sni:        const u8[:],
     error_code: u64,
 ) -> bool {
-    guard g_quic_srv_free_ev >= 0 || g_quic_srv_events.len < QUIC_SRV_MAX_GLOBAL_EVENTS else {
+    let ev_h, ok_ev = alloc_srv_event_node();
+    let ev_idx = ev_h.slot_idx;
+    guard ok_ev && ev_idx >= 0 && ev_idx < g_quic_srv_events.len else {
+        eslot.drops.global_pool_full = core::add_sat_u64(eslot.drops.global_pool_full, 1);
         return false;
     }
-    let ev_idx = alloc_srv_event_node();
-    guard ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return false; }
-    let node .= g_quic_srv_events[ev_idx];
+    let node .= g_quic_srv_events[ev_idx].value;
     node.kind = kind;
     node.conn_id = conn_id;
     node.stream_id = stream_id;
     node.error_code = error_code;
     quic_internal::quic_try_set_capped(node.sni, sni);
+    guard core::nest_fifo_push(g_quic_srv_events[..], eslot.ev_fifo, ev_h) else {
+        free_srv_event_node(ev_h);
+        eslot.drops.global_pool_full = core::add_sat_u64(eslot.drops.global_pool_full, 1);
+        return false;
+    }
     eslot.pending_events = core::add_sat_u32(eslot.pending_events, 1);
-    core::fifo_push(g_quic_srv_events, eslot.ev_head, eslot.ev_tail, ev_idx);
     return true;
 }
 
 fn zeroize_and_free_conn_slot(c_idx: i64) {
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return; }
-    let cslot .= g_quic_srv_conns[c_idx];
+    let gen = g_quic_srv_conns[c_idx].molt.generation;
+    let phase = g_quic_srv_conns[c_idx].molt.phase;
+    guard phase == core::MoltPhase.Live && gen != 0 else { return; }
+    let cslot .= g_quic_srv_conns[c_idx].value;
     let ep_i = cslot.ep_idx;
     guard cslot.active && ep_i >= 0 && ep_i < g_quic_srv_endpoints.len else { return; }
-    let eslot .= g_quic_srv_endpoints[ep_i];
+    srv_unindex_conn_slot(c_idx);
+    let eslot .= g_quic_srv_endpoints[ep_i].value;
     if eslot.active && eslot.generation == cslot.ep_gen && eslot.active_conns > 0 {
         eslot.active_conns = core::sub_sat_u32(eslot.active_conns, 1);
     }
@@ -291,7 +374,11 @@ fn zeroize_and_free_conn_slot(c_idx: i64) {
     core::secure_zeroize_slice(cslot.tx_init_crypto[..]);
     core::secure_zeroize_slice(cslot.tx_hs_crypto[..]);
     core::secure_zeroize_16(cslot.alt_reset_token);
-    cslot = QuicSrvConnSlot { .. };
+    let c_h = core::NestHandle { slot_idx: c_idx, generation: gen };
+    guard core::nest_begin_drain(g_quic_srv_conns[..], c_h) else { return; }
+    let _ = core::nest_reclaim_with(g_quic_srv_conns[..], g_quic_srv_conns_fs, c_h) { v =>
+        v = QuicSrvConnSlot { .. };
+    };
 }
 
 // ---- Connection Slot Initialization & CID Demuxing -------------------------
@@ -304,6 +391,7 @@ fn cid_matches_conn(cslot: const QuicSrvConnSlot&, cid: const u8[:], is_initial:
         return true;
     }
     for i in cslot.conn.alt_scids.len {
+        guard i < cslot.conn.alt_scids.len else { break; }
         let alt .= cslot.conn.alt_scids[i];
         if alt.len > 0 && core::ct_eq_bytes(cid, alt[..]) {
             return true;
@@ -316,15 +404,16 @@ fn cid_matches_conn(cslot: const QuicSrvConnSlot&, cid: const u8[:], is_initial:
 }
 
 fn find_conn_by_dcid(ep_idx: i64, ep_gen: u64, cid: const u8[:], is_initial: bool) -> i64 {
-    for i in g_quic_srv_conns.len {
-        let cslot .= g_quic_srv_conns[i];
-        if cslot.active && cslot.ep_idx == ep_idx && cslot.ep_gen == ep_gen {
-            if cid_matches_conn(cslot, cid, is_initial) {
-                return i;
-            }
-        }
+    let c_idx = quic_internal::ep_cid_map_find(g_quic_srv_cid_map, ep_idx, ep_gen, cid);
+    guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return -1; }
+    let slot .= g_quic_srv_conns[c_idx];
+    let cslot .= slot.value;
+    guard slot.molt.phase == core::MoltPhase.Live && cslot.active
+        && cslot.ep_idx == ep_idx && cslot.ep_gen == ep_gen
+        && cid_matches_conn(cslot, cid, is_initial) else {
+        return -1;
     }
-    return -1;
+    return c_idx;
 }
 
 fn generate_unique_server_cid(ep_idx: i64, ep_gen: u64, out_cid: u8[..20]&) -> bool {
@@ -557,7 +646,7 @@ fn reset_conn_slot_for_initial(
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len && c_idx >= 0 && c_idx < g_quic_srv_conns.len else {
         return false;
     }
-    let eslot .= g_quic_srv_endpoints[ep_idx];
+    let eslot .= g_quic_srv_endpoints[ep_idx].value;
     var scid: u8[..20] = [];
     guard generate_unique_server_cid(ep_idx, eslot.generation, scid) else {
         return false;
@@ -579,7 +668,7 @@ fn reset_conn_slot_for_initial(
     let tls_srv = tls::quic_tls_server_open(eslot.alpn_wire[..], local_tp[..], true);
     guard tls_srv.generation != 0 && c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return false; }
 
-    let cslot .= g_quic_srv_conns[c_idx];
+    let cslot .= g_quic_srv_conns[c_idx].value;
     cslot = QuicSrvConnSlot {
         active:                  true,
         ep_idx:                  ep_idx,
@@ -605,6 +694,7 @@ fn reset_conn_slot_for_initial(
         zeroize_and_free_conn_slot(c_idx);
         return false;
     }
+    srv_index_conn_slot(c_idx);
     return true;
 }
 
@@ -617,7 +707,7 @@ fn accept_new_initial_conn(
     now_ns:    u64,
 ) -> i64 {
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return -1; }
-    let eslot .= g_quic_srv_endpoints[ep_idx];
+    let eslot .= g_quic_srv_endpoints[ep_idx].value;
     // RFC 9000 Section 14.1: Initial Datagram Size - Discard unvalidated Initial datagrams < 1200 bytes.
     guard pkt.len >= (rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN as i64) else { return -1; }
     guard hdr.dcid.len >= QUIC_SRV_CID_LEN && eslot.active_conns < (eslot.max_conns as u32) else { return -1; }
@@ -643,20 +733,22 @@ fn accept_new_initial_conn(
         guard orig_dcid.try_set(hdr.dcid[..]) else { return -1; }
     }
 
-    var c_idx: i64 = -1;
-    for i in g_quic_srv_conns.len {
-        if !g_quic_srv_conns[i].active {
-            c_idx = i;
-            break;
-        }
-    }
-    if c_idx < 0 {
-        c_idx = g_quic_srv_conns.len;
-        g_quic_srv_conns.push(QuicSrvConnSlot { .. });
-    }
+    let c_h, ok_ch = core::nest_arena_acquire(
+        g_quic_srv_conns, g_quic_srv_conns_fs, 0, QuicSrvConnSlot { .. },
+    );
+    guard ok_ch else { return -1; }
+    let c_idx = c_h.slot_idx;
     guard reset_conn_slot_for_initial(
         c_idx, ep_idx, hdr, orig_dcid[..], retry_scid[..], validated, peer_ip, peer_port, now_ns,
     ) else {
+        if c_idx >= 0 && c_idx < g_quic_srv_conns.len
+            && g_quic_srv_conns[c_idx].molt.phase == core::MoltPhase.Live
+            && !g_quic_srv_conns[c_idx].value.active {
+            let _ = core::nest_begin_drain(g_quic_srv_conns[..], c_h);
+            let _ = core::nest_reclaim_with(g_quic_srv_conns[..], g_quic_srv_conns_fs, c_h) { v =>
+                v = QuicSrvConnSlot { .. };
+            };
+        }
         return -1;
     }
     return c_idx;
@@ -862,12 +954,33 @@ fn handle_retire_conn_id_frame(
     seq:      u64,
     now_ns:   u64,
 ) -> bool {
+    var retired_cid: u8[..20] = [];
+    if seq == 0 {
+        let _ = retired_cid.try_set(cslot.conn.scid[..]);
+    } else {
+        for i in cslot.conn.alt_scids.len {
+            if (i as u64) == seq - 1 {
+                let alt .= cslot.conn.alt_scids[i];
+                let _ = retired_cid.try_set(alt[..]);
+                break;
+            }
+        }
+    }
     let reason, ok = quic_internal::ep_retire_local_cid_seq(
         cslot.conn, cslot.issued_cid_max_seq, cslot.scid_retired, cslot.alt_cid, pkt_dcid, seq,
     );
     guard ok else {
         close_conn_with_error(eslot, cslot, rfc::QUIC_ERR_PROTOCOL_VIOLATION, reason, false, now_ns);
         return false;
+    }
+    if retired_cid.len > 0 {
+        let c_idx = find_conn_idx_by_id(cslot.ep_idx, cslot.ep_gen, cslot.conn_id);
+        if c_idx >= 0 {
+            quic_internal::ep_cid_map_remove(
+                g_quic_srv_cid_map, g_quic_srv_cid_count,
+                cslot.ep_idx, cslot.ep_gen, retired_cid[..], c_idx,
+            );
+        }
     }
     return true;
 }
@@ -1121,6 +1234,25 @@ fn drain_tls_secrets_and_crypto(cslot: QuicSrvConnSlot&) -> bool {
     return true;
 }
 
+fn queue_srv_alt_cid(eslot: const QuicSrvEndpointSlot&, cslot: QuicSrvConnSlot&) {
+    guard cslot.peer_active_cid_limit >= 2 && cslot.alt_cid.len == 0 else { return; }
+    var new_cid: u8[..20] = [];
+    guard generate_unique_server_cid(cslot.ep_idx, cslot.ep_gen, new_cid) else { return; }
+    var new_tok = derive_srv_reset_token(eslot, new_cid[..]);
+    defer core::secure_zeroize_16(new_tok);
+    guard cslot.conn.alt_scids.try_push(new_cid) && cslot.alt_cid.try_set(new_cid[..]) else { return; }
+    cslot.alt_reset_token = new_tok;
+    cslot.issued_cid_max_seq = 1;
+    cslot.new_cid_queued = true;
+    let c_idx = find_conn_idx_by_id(cslot.ep_idx, cslot.ep_gen, cslot.conn_id);
+    if c_idx >= 0 {
+        quic_internal::ep_cid_map_insert(
+            g_quic_srv_cid_map, g_quic_srv_cid_count,
+            cslot.ep_idx, cslot.ep_gen, new_cid[..], c_idx,
+        );
+    }
+}
+
 fn on_tls_handshake_established(eslot: QuicSrvEndpointSlot&, cslot: QuicSrvConnSlot&) {
     cslot.conn.state = QuicConnState.Established;
     cslot.handshake_confirmed = true;
@@ -1129,18 +1261,7 @@ fn on_tls_handshake_established(eslot: QuicSrvEndpointSlot&, cslot: QuicSrvConnS
         cslot.handshake_done_sent_or_queued = true;
         cslot.handshake_done_queued = true;
     }
-    if cslot.peer_active_cid_limit >= 2 && cslot.alt_cid.len == 0 {
-        var new_cid: u8[..20] = [];
-        if generate_unique_server_cid(cslot.ep_idx, cslot.ep_gen, new_cid) {
-            var new_tok = derive_srv_reset_token(eslot, new_cid[..]);
-            defer core::secure_zeroize_16(new_tok);
-            if cslot.conn.alt_scids.try_push(new_cid) && cslot.alt_cid.try_set(new_cid[..]) {
-                cslot.alt_reset_token = new_tok;
-                cslot.issued_cid_max_seq = 1;
-                cslot.new_cid_queued = true;
-            }
-        }
-    }
+    queue_srv_alt_cid(eslot, cslot);
     if !cslot.hs_complete_emitted {
         let sni = tls::quic_tls_server_client_sni(cslot.tls_srv);
         cslot.hs_complete_emitted = enqueue_srv_event(
@@ -1408,7 +1529,7 @@ fn process_conn_datagram_packets(
     is_new:    bool,
 ) -> bool {
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return false; }
-    let cslot .= g_quic_srv_conns[c_idx];
+    let cslot .= g_quic_srv_conns[c_idx].value;
     if !cslot.conn.validated_address && cslot.conn.state != QuicConnState.Established {
         guard peer_addr_matches_conn(cslot, peer_ip, peer_port) else { return false; }
     }
@@ -2263,7 +2384,7 @@ fn emit_conn_closing_datagram(cslot: QuicSrvConnSlot&, now_ns: u64, now_us: u64,
 
 fn try_build_conn_datagram(c_idx: i64, now_ns: u64, out_pkt: u8[..1500]&) -> bool {
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return false; }
-    let cslot .= g_quic_srv_conns[c_idx];
+    let cslot .= g_quic_srv_conns[c_idx].value;
     let now_us, _ = core::div_rem_u64(now_ns, 1000);
     guard cslot.conn.state != QuicConnState.Draining && cslot.conn.state != QuicConnState.Closed else {
         return false;
@@ -2369,7 +2490,7 @@ fn retry_srv_deferred_events(eslot: QuicSrvEndpointSlot&, cslot: QuicSrvConnSlot
 
 fn process_conn_timeout(eslot: QuicSrvEndpointSlot&, c_idx: i64, now_ns: u64) {
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return; }
-    let cslot .= g_quic_srv_conns[c_idx];
+    let cslot .= g_quic_srv_conns[c_idx].value;
     if cslot.conn.state == QuicConnState.Closing ||
         cslot.conn.state == QuicConnState.Draining ||
         cslot.conn.state == QuicConnState.Closed {
@@ -2433,21 +2554,19 @@ fn quic_server_open(
     enable_retry:    bool = false,
 ) -> QuicServerEndpoint {
     guard alpn_wire.len <= 255 && max_conns > 0 else { return QuicServerEndpoint { .. }; }
-    var idx: i64 = -1;
-    for i in g_quic_srv_endpoints.len {
-        if !g_quic_srv_endpoints[i].active {
-            idx = i;
-            break;
-        }
+    let ep_h, ok_ep = core::nest_arena_acquire(
+        g_quic_srv_endpoints,
+        g_quic_srv_endpoints_fs,
+        QUIC_SRV_MAX_ENDPOINTS as! i32,
+        QuicSrvEndpointSlot { .. },
+    );
+    guard ok_ep && ep_h.slot_idx >= 0 && ep_h.slot_idx < g_quic_srv_endpoints.len else {
+        return QuicServerEndpoint { .. };
     }
-    if idx < 0 {
-        guard g_quic_srv_endpoints.len < QUIC_SRV_MAX_ENDPOINTS else { return QuicServerEndpoint { .. }; }
-        idx = g_quic_srv_endpoints.len;
-        g_quic_srv_endpoints.push(QuicSrvEndpointSlot { .. });
-    }
+    let idx = ep_h.slot_idx;
+    let gen = ep_h.generation;
     guard idx >= 0 && idx < g_quic_srv_endpoints.len else { return QuicServerEndpoint { .. }; }
-    let gen = core::next_generation(g_quic_srv_ep_next_gen);
-    let eslot .= g_quic_srv_endpoints[idx];
+    let eslot .= g_quic_srv_endpoints[idx].value;
     eslot = QuicSrvEndpointSlot {
         active:          true,
         generation:      gen,
@@ -2459,9 +2578,12 @@ fn quic_server_open(
     guard eslot.alpn_wire.try_set(alpn_wire)
         && core::csprng_fill(eslot.reset_secret[..])
         && core::csprng_fill(eslot.retry_secret[..]) else {
-        core::secure_zeroize_32(eslot.reset_secret);
-        core::secure_zeroize_16(eslot.retry_secret);
-        eslot = QuicSrvEndpointSlot { .. };
+        let _ = core::nest_begin_drain(g_quic_srv_endpoints[..], ep_h);
+        let _ = core::nest_reclaim_with(g_quic_srv_endpoints[..], g_quic_srv_endpoints_fs, ep_h) { v =>
+            core::secure_zeroize_32(v.reset_secret);
+            core::secure_zeroize_16(v.retry_secret);
+            v = QuicSrvEndpointSlot { .. };
+        };
         return QuicServerEndpoint { .. };
     }
     return QuicServerEndpoint { slot_idx: idx, generation: gen };
@@ -2471,27 +2593,58 @@ fn quic_server_open(
 fn quic_server_set_retry(ep: QuicServerEndpoint&, enabled: bool) -> bool {
     let ep_idx = lookup_live_ep_idx(ep);
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return false; }
-    g_quic_srv_endpoints[ep_idx].enable_retry = enabled;
+    g_quic_srv_endpoints[ep_idx].value.enable_retry = enabled;
     return true;
 }
 
 // Closes `ep`, releasing all connections and zeroizing all QUIC and TLS cryptographic secrets.
 fn quic_server_close(ep: QuicServerEndpoint&) {
     let ep_idx = lookup_live_ep_idx(ep);
+    let ep_h = core::NestHandle { slot_idx: ep.slot_idx, generation: ep.generation };
     ep = QuicServerEndpoint { .. };
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return; }
-    let eslot .= g_quic_srv_endpoints[ep_idx];
+    let ep_gen = g_quic_srv_endpoints[ep_idx].value.generation;
     for i in g_quic_srv_conns.len {
         guard i < g_quic_srv_conns.len else { break; }
-        let cslot .= g_quic_srv_conns[i];
-        if cslot.active && cslot.ep_idx == ep_idx && cslot.ep_gen == eslot.generation {
+        let slot .= g_quic_srv_conns[i];
+        if slot.molt.phase == core::MoltPhase.Live
+            && slot.value.active && slot.value.ep_idx == ep_idx && slot.value.ep_gen == ep_gen {
             zeroize_and_free_conn_slot(i);
         }
     }
-    clear_ep_event_queue(eslot);
-    core::secure_zeroize_32(eslot.reset_secret);
-    core::secure_zeroize_16(eslot.retry_secret);
-    eslot = QuicSrvEndpointSlot { .. };
+    guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return; }
+    clear_ep_event_queue(g_quic_srv_endpoints[ep_idx].value);
+    guard core::nest_begin_drain(g_quic_srv_endpoints[..], ep_h) else { return; }
+    let _ = core::nest_reclaim_with(g_quic_srv_endpoints[..], g_quic_srv_endpoints_fs, ep_h) { v =>
+        core::secure_zeroize_32(v.reset_secret);
+        core::secure_zeroize_16(v.retry_secret);
+        v = QuicSrvEndpointSlot { .. };
+    };
+    if g_quic_srv_endpoints_fs.live_count == 0 {
+        let _ = quic_server_trim_arenas();
+    }
+}
+
+// Returns cumulative event-drop counters for `ep`.
+fn quic_server_drop_stats(ep: const QuicServerEndpoint&) -> QuicServerDropStats {
+    let ep_idx = lookup_live_ep_idx(ep);
+    guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return QuicServerDropStats { .. }; }
+    return g_quic_srv_endpoints[ep_idx].value.drops;
+}
+
+// Reclaims trailing free slots across global server endpoint, connection, event, slab, and stream
+// arenas while preserving ABA generation counters. Returns total reclaimed slots.
+fn quic_server_trim_arenas() -> i64 {
+    var trimmed = quic_internal::ep_nest_arena_trim(g_quic_srv_conns, g_quic_srv_conns_fs);
+    trimmed += quic_internal::ep_nest_arena_trim(g_quic_srv_events, g_quic_srv_events_fs);
+    trimmed += quic_internal::ep_nest_arena_trim(g_quic_srv_endpoints, g_quic_srv_endpoints_fs);
+    trimmed += quic_internal::ep_slab_pool_trim(g_quic_srv_slabs, g_quic_srv_free_slab);
+    trimmed += quic_internal::ep_stream_arena_trim(g_quic_srv_streams);
+    if g_quic_srv_conns_fs.live_count == 0 {
+        quic_internal::ep_conn_id_map_clear(g_quic_srv_conn_id_map, g_quic_srv_conn_id_count);
+        quic_internal::ep_cid_map_clear(g_quic_srv_cid_map, g_quic_srv_cid_count);
+    }
+    return trimmed;
 }
 
 fn push_vn_u32_be(out: u8[..540]&, val: u32) -> bool {
@@ -2646,7 +2799,7 @@ fn quic_server_feed_datagram(
         && pkt.len > 0 && peer_ip.len > 0 && peer_ip.len <= 64 && peer_port != 0 else {
         return false;
     }
-    let eslot .= g_quic_srv_endpoints[ep_idx];
+    let eslot .= g_quic_srv_endpoints[ep_idx].value;
 
     if (pkt[0] & 0x80) == 0 {
         guard pkt.len >= QUIC_SRV_SHORT_PKT_MIN_LEN else { return false; }
@@ -2668,7 +2821,7 @@ fn complete_stream_reset_on_poll(
     guard node.kind == QuicServerEventKind.StreamReset else { return; }
     let c_idx = find_conn_idx_by_id(ep_idx, eslot.generation, node.conn_id);
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return; }
-    let cslot .= g_quic_srv_conns[c_idx];
+    let cslot .= g_quic_srv_conns[c_idx].value;
     let st_idx, found = find_stream(cslot.conn.stream_table, node.stream_id);
     if found && st_idx >= 0 && st_idx < cslot.conn.stream_table.streams.len {
         let _ = on_app_read_reset(cslot.conn.stream_table.streams[st_idx]);
@@ -2681,12 +2834,13 @@ fn quic_server_poll_event(ep: QuicServerEndpoint&, out_ev: QuicServerEvent&) -> 
     out_ev = QuicServerEvent { .. };
     let ep_idx = lookup_live_ep_idx(ep);
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return false; }
-    let eslot .= g_quic_srv_endpoints[ep_idx];
-    let ev_idx = core::fifo_pop(g_quic_srv_events, eslot.ev_head, eslot.ev_tail);
-    guard ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return false; }
+    let eslot .= g_quic_srv_endpoints[ep_idx].value;
+    let ev_h, ok_ev = core::nest_fifo_pop(g_quic_srv_events[..], eslot.ev_fifo);
+    let ev_idx = ev_h.slot_idx;
+    guard ok_ev && ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return false; }
     eslot.pending_events = core::sub_sat_u32(eslot.pending_events, 1);
 
-    let node = g_quic_srv_events[ev_idx];
+    let node = g_quic_srv_events[ev_idx].value;
     out_ev = QuicServerEvent {
         kind:       node.kind,
         conn_id:    node.conn_id,
@@ -2695,7 +2849,7 @@ fn quic_server_poll_event(ep: QuicServerEndpoint&, out_ev: QuicServerEvent&) -> 
         error_code: node.error_code,
     };
     complete_stream_reset_on_poll(eslot, ep_idx, node);
-    free_srv_event_node(ev_idx);
+    free_srv_event_node(ev_h);
     return true;
 }
 
@@ -2708,10 +2862,10 @@ fn quic_server_set_credentials_pem(
 ) -> bool {
     let ep_idx = lookup_live_ep_idx(ep);
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return false; }
-    let eslot .= g_quic_srv_endpoints[ep_idx];
+    let eslot .= g_quic_srv_endpoints[ep_idx].value;
     let c_idx = find_conn_idx_by_id(ep_idx, eslot.generation, conn_id);
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return false; }
-    let cslot .= g_quic_srv_conns[c_idx];
+    let cslot .= g_quic_srv_conns[c_idx].value;
     guard cslot.need_sni_creds else { return false; }
 
     cslot.need_sni_creds = false;
@@ -2729,7 +2883,7 @@ fn try_poll_conn_slot_transmit(
     out_peer_port: u16&,
 ) -> bool {
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return false; }
-    let cslot .= g_quic_srv_conns[c_idx];
+    let cslot .= g_quic_srv_conns[c_idx].value;
     guard cslot.active && cslot.ep_idx == ep_idx && cslot.ep_gen == eslot.generation else { return false; }
     cslot.tx_override_probing = false;
     let had_resp = cslot.has_path_resp;
@@ -2776,7 +2930,7 @@ fn quic_server_poll_transmit(
 
     let ep_idx = lookup_live_ep_idx(ep);
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return false; }
-    let eslot .= g_quic_srv_endpoints[ep_idx];
+    let eslot .= g_quic_srv_endpoints[ep_idx].value;
     if poll_stateless_tx(eslot, out_pkt, out_peer_ip, out_peer_port) {
         committed = true;
         return true;
@@ -2824,11 +2978,11 @@ inline fn calc_single_conn_deadline_ns(cslot: const QuicSrvConnSlot&) -> u64 {
 fn quic_server_next_timeout_ns(ep: const QuicServerEndpoint&) -> u64 {
     let ep_idx = lookup_live_ep_idx(ep);
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return 0; }
-    let eslot .= g_quic_srv_endpoints[ep_idx];
+    let eslot .= g_quic_srv_endpoints[ep_idx].value;
     var earliest = 0 as u64;
 
     for i in g_quic_srv_conns.len {
-        let cslot .= g_quic_srv_conns[i];
+        let cslot .= g_quic_srv_conns[i].value;
         guard cslot.active && cslot.ep_idx == ep_idx && cslot.ep_gen == eslot.generation else { continue; }
         let conn_dl = calc_single_conn_deadline_ns(cslot);
         if conn_dl > 0 && (earliest == 0 || conn_dl < earliest) {
@@ -2842,10 +2996,10 @@ fn quic_server_next_timeout_ns(ep: const QuicServerEndpoint&) -> u64 {
 fn quic_server_on_timeout(ep: QuicServerEndpoint&, now_ns: u64) {
     let ep_idx = lookup_live_ep_idx(ep);
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return; }
-    let eslot .= g_quic_srv_endpoints[ep_idx];
+    let eslot .= g_quic_srv_endpoints[ep_idx].value;
     for i in g_quic_srv_conns.len {
         guard i < g_quic_srv_conns.len else { break; }
-        let cslot .= g_quic_srv_conns[i];
+        let cslot .= g_quic_srv_conns[i].value;
         if cslot.active && cslot.ep_idx == ep_idx && cslot.ep_gen == eslot.generation {
             process_conn_timeout(eslot, i, now_ns);
         }
@@ -2863,10 +3017,10 @@ fn quic_server_stream_read(
     out_fin = false;
     let ep_idx = lookup_live_ep_idx(ep);
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return -1; }
-    let eslot .= g_quic_srv_endpoints[ep_idx];
+    let eslot .= g_quic_srv_endpoints[ep_idx].value;
     let c_idx = find_conn_idx_by_id(ep_idx, eslot.generation, conn_id);
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return -1; }
-    let cslot .= g_quic_srv_conns[c_idx];
+    let cslot .= g_quic_srv_conns[c_idx].value;
     guard !quic_internal::quic_conn_is_closing_or_closed(cslot.conn.state) else { return -1; }
 
     let n_read, need_md, new_md = quic_internal::ep_read_stream_bytes(
@@ -2892,10 +3046,10 @@ fn quic_server_stream_write(
 ) -> i64, bool {
     let ep_idx = lookup_live_ep_idx(ep);
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return 0, false; }
-    let eslot .= g_quic_srv_endpoints[ep_idx];
+    let eslot .= g_quic_srv_endpoints[ep_idx].value;
     let c_idx = find_conn_idx_by_id(ep_idx, eslot.generation, conn_id);
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return 0, false; }
-    let cslot .= g_quic_srv_conns[c_idx];
+    let cslot .= g_quic_srv_conns[c_idx].value;
     guard cslot.conn.state == QuicConnState.Established && cslot.conn.tx_app_space.keys_installed else {
         return 0, false;
     }
@@ -2914,10 +3068,10 @@ fn quic_server_close_conn(
 ) {
     let ep_idx = lookup_live_ep_idx(ep);
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return; }
-    let eslot .= g_quic_srv_endpoints[ep_idx];
+    let eslot .= g_quic_srv_endpoints[ep_idx].value;
     let c_idx = find_conn_idx_by_id(ep_idx, eslot.generation, conn_id);
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return; }
-    let cslot .= g_quic_srv_conns[c_idx];
+    let cslot .= g_quic_srv_conns[c_idx].value;
     close_conn_with_error(eslot, cslot, app_error, reason, true, 0);
     cslot.drain_deadline_ns = 0;
 }
@@ -2926,18 +3080,18 @@ fn quic_server_close_conn(
 fn quic_server_initiate_key_update(ep: QuicServerEndpoint&, conn_id: u64) -> bool {
     let ep_idx = lookup_live_ep_idx(ep);
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return false; }
-    let c_idx = find_conn_idx_by_id(ep_idx, g_quic_srv_endpoints[ep_idx].generation, conn_id);
+    let c_idx = find_conn_idx_by_id(ep_idx, g_quic_srv_endpoints[ep_idx].value.generation, conn_id);
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return false; }
-    return initiate_connection_key_update(g_quic_srv_conns[c_idx].conn);
+    return initiate_connection_key_update(g_quic_srv_conns[c_idx].value.conn);
 }
 
 // Selects the active congestion control algorithm (`Bbr` or `Cubic`) for `conn_id`.
 fn quic_server_set_cc(ep: QuicServerEndpoint&, conn_id: u64, algo: QuicCcAlgorithm) -> bool {
     let ep_idx = lookup_live_ep_idx(ep);
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return false; }
-    let c_idx = find_conn_idx_by_id(ep_idx, g_quic_srv_endpoints[ep_idx].generation, conn_id);
+    let c_idx = find_conn_idx_by_id(ep_idx, g_quic_srv_endpoints[ep_idx].value.generation, conn_id);
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return false; }
-    set_congestion_control(g_quic_srv_conns[c_idx].conn, algo);
+    set_congestion_control(g_quic_srv_conns[c_idx].value.conn, algo);
     return true;
 }
 
@@ -2945,10 +3099,10 @@ fn quic_server_set_cc(ep: QuicServerEndpoint&, conn_id: u64, algo: QuicCcAlgorit
 fn quic_server_send_new_token(ep: QuicServerEndpoint&, conn_id: u64, now_ns: u64) -> bool {
     let ep_idx = lookup_live_ep_idx(ep);
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return false; }
-    let eslot .= g_quic_srv_endpoints[ep_idx];
+    let eslot .= g_quic_srv_endpoints[ep_idx].value;
     let c_idx = find_conn_idx_by_id(ep_idx, eslot.generation, conn_id);
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return false; }
-    let cslot .= g_quic_srv_conns[c_idx];
+    let cslot .= g_quic_srv_conns[c_idx].value;
     guard cslot.conn.state == QuicConnState.Established else { return false; }
     var tok: u8[..128] = [];
     guard seal_srv_address_token(
@@ -2965,9 +3119,9 @@ fn quic_server_send_new_token(ep: QuicServerEndpoint&, conn_id: u64, now_ns: u64
 fn quic_server_trigger_pmtu_probe(ep: QuicServerEndpoint&, conn_id: u64) -> bool {
     let ep_idx = lookup_live_ep_idx(ep);
     guard ep_idx >= 0 && ep_idx < g_quic_srv_endpoints.len else { return false; }
-    let c_idx = find_conn_idx_by_id(ep_idx, g_quic_srv_endpoints[ep_idx].generation, conn_id);
+    let c_idx = find_conn_idx_by_id(ep_idx, g_quic_srv_endpoints[ep_idx].value.generation, conn_id);
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return false; }
-    let cslot .= g_quic_srv_conns[c_idx];
+    let cslot .= g_quic_srv_conns[c_idx].value;
     guard cslot.conn.state == QuicConnState.Established
         && cslot.conn.dplpmtud.probed_size <= (cslot.peer_max_udp_payload as u32) else {
         return false;
