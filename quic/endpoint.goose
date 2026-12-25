@@ -584,8 +584,7 @@ fn ep_unindex_conn_slot(c_idx: i64) {
             cslot.ep_idx, cslot.ep_gen, cslot.conn.original_dcid[..], c_idx,
         );
     }
-    for i in cslot.conn.alt_scids.len {
-        let alt .= cslot.conn.alt_scids[i];
+    for &alt in cslot.conn.alt_scids {
         if alt.len > 0 {
             quic_internal::ep_cid_map_remove(
                 g_quic_ep_cid_map, g_quic_ep_cid_count,
@@ -593,8 +592,7 @@ fn ep_unindex_conn_slot(c_idx: i64) {
             );
         }
     }
-    for i in cslot.conn.mp.paths.len {
-        let mp_p .= cslot.conn.mp.paths[i];
+    for &mp_p in cslot.conn.mp.paths {
         if mp_p.local_cid.len > 0 {
             quic_internal::ep_cid_map_remove(
                 g_quic_ep_cid_map, g_quic_ep_cid_count,
@@ -1017,11 +1015,11 @@ fn zeroize_and_free_ep_conn_slot(c_idx: i64) {
     let cslot .= g_quic_ep_conns[c_idx].value;
     let ep_i = cslot.ep_idx;
     guard cslot.active && ep_i >= 0 && ep_i < g_quic_ep_endpoints.len else { return; }
-    ep_unindex_conn_slot(c_idx);
     let eslot .= g_quic_ep_endpoints[ep_i].value;
     if eslot.active && eslot.generation == cslot.ep_gen && eslot.active_conns > 0 {
         eslot.active_conns = core::sub_sat_u32(eslot.active_conns, 1);
     }
+    ep_unindex_conn_slot(c_idx);
     quic_internal::ep_stream_free_conn(
         g_quic_ep_streams, g_quic_ep_slabs, g_quic_ep_free_slab, c_idx, cslot.conn_id,
     );
@@ -1378,6 +1376,21 @@ fn queue_ep_alt_cid(eslot: const QuicEpEndpointSlot&, cslot: QuicEpConnSlot&) {
     }
 }
 
+// Defense(quic-cid-map-retire-leak): Removes a path > 0 local CID from g_quic_ep_cid_map (even
+// when local_cid_retired is true, since handle_mp_retire_conn_id_frame does not unindex it) and
+// clears it so rotations and drain-expiry slot reuse cannot leak global map entries.
+fn ep_retire_mp_path_cid(cslot: const QuicEpConnSlot&, path_id: u64, cid: u8[..20]&) {
+    guard path_id > 0 && cid.len > 0 else { return; }
+    let c_idx = find_ep_conn_idx_by_id(cslot.ep_idx, cslot.ep_gen, cslot.conn_id);
+    if c_idx >= 0 {
+        quic_internal::ep_cid_map_remove(
+            g_quic_ep_cid_map, g_quic_ep_cid_count,
+            cslot.ep_idx, cslot.ep_gen, cid[..], c_idx,
+        );
+    }
+    cid.clear();
+}
+
 fn provision_ep_single_mp_cid(
     eslot:   const QuicEpEndpointSlot&,
     cslot:   QuicEpConnSlot&,
@@ -1395,6 +1408,7 @@ fn provision_ep_single_mp_cid(
     for k in 16 { tok_buf[k] = hmac[k]; }
     guard p_idx >= 0 && p_idx < cslot.conn.mp.paths.len else { return false; }
     let slot .= cslot.conn.mp.paths[p_idx];
+    var prev_cid = slot.local_cid;
     if slot.lifecycle == QuicMpPathLifecycle.Unused {
         slot.lifecycle = QuicMpPathLifecycle.CidReady;
     }
@@ -1406,6 +1420,9 @@ fn provision_ep_single_mp_cid(
     if slot.cwnd_bytes == 0 {
         slot.cwnd_bytes = QUIC_MP_INITIAL_CWND;
     }
+    // Defense(quic-cid-map-retire-leak): Unindex replaced CID before inserting the new one so
+    // PathRetireConnectionId floods cannot exhaust QUIC_EP_INDEX_MAX_CAP across endpoints.
+    ep_retire_mp_path_cid(cslot, pid, prev_cid);
     let c_idx = find_ep_conn_idx_by_id(cslot.ep_idx, cslot.ep_gen, cslot.conn_id);
     if c_idx >= 0 {
         quic_internal::ep_cid_map_insert(
@@ -4875,27 +4892,31 @@ inline fn step_ep_mp_slot_timeout(cslot: QuicEpConnSlot&, p_idx: i64, now_ns: u6
     guard p_idx >= 0 && p_idx < cslot.conn.mp.paths.len else { return; }
     let slot .= cslot.conn.mp.paths[p_idx];
     guard slot.active else { return; }
-    if slot.lifecycle == QuicMpPathLifecycle.Draining {
-        if slot.drain_deadline_ns == 0 && now_ns > 0 {
-            slot.drain_deadline_ns = core::add_sat_u64(
-                now_ns, quic_internal::ep_calc_drain_duration_ns(cslot.conn),
+    if slot.lifecycle != QuicMpPathLifecycle.Draining {
+        guard slot.path_id > 0 && !slot.local_abandoned && slot.tx_has_acked else { return; }
+        if mp_detect_lost_path_packets(slot, now_us) {
+            quic_internal::ep_mark_lost_chunks_in_space(
+                cslot.conn, cslot.sent_chunks, PnSpaceId.ApplicationData, slot.path_id,
             );
-        } else if slot.drain_deadline_ns > 0 && now_ns >= slot.drain_deadline_ns {
-            core::secure_zeroize_16(slot.local_reset_token);
-            core::secure_zeroize_16(slot.peer_reset_token);
-            core::secure_zeroize_slice(slot.challenge_data[..]);
-            core::secure_zeroize_slice(slot.resp_data[..]);
-            slot.active = false;
-            slot.lifecycle = QuicMpPathLifecycle.Abandoned;
         }
         return;
     }
-    guard slot.path_id > 0 && !slot.local_abandoned && slot.tx_has_acked else { return; }
-    if mp_detect_lost_path_packets(slot, now_us) {
-        quic_internal::ep_mark_lost_chunks_in_space(
-            cslot.conn, cslot.sent_chunks, PnSpaceId.ApplicationData, slot.path_id,
+    if slot.drain_deadline_ns == 0 && now_ns > 0 {
+        slot.drain_deadline_ns = core::add_sat_u64(
+            now_ns, quic_internal::ep_calc_drain_duration_ns(cslot.conn),
         );
+        return;
     }
+    guard slot.drain_deadline_ns > 0 && now_ns >= slot.drain_deadline_ns else { return; }
+    // Defense(quic-cid-map-retire-leak): Unindex and clear path > 0 local_cid on drain expiry
+    // so mp_ensure_path_slot cannot overwrite the inactive slot and leak its CID entry.
+    ep_retire_mp_path_cid(cslot, slot.path_id, slot.local_cid);
+    core::secure_zeroize_16(slot.local_reset_token);
+    core::secure_zeroize_16(slot.peer_reset_token);
+    core::secure_zeroize_slice(slot.challenge_data[..]);
+    core::secure_zeroize_slice(slot.resp_data[..]);
+    slot.active = false;
+    slot.lifecycle = QuicMpPathLifecycle.Abandoned;
 }
 
 fn process_ep_mp_timeouts(eslot: QuicEpEndpointSlot&, cslot: QuicEpConnSlot&, now_ns: u64, now_us: u64) {

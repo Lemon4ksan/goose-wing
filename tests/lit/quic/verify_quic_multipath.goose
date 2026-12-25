@@ -14,6 +14,7 @@ import wing from "../../..";
 namespace core = wing_core;
 namespace tls = wing_tls;
 namespace quic = wing_quic;
+namespace quic_internal = wing_quic_internal;
 namespace rfc = wing_rfc;
 
 const ALPN_MP_P2P: const u8[:] = "\x06mp/p2p";
@@ -626,6 +627,108 @@ fn test_mp_abandon_blocks_path_response_reactivation() {
     assert(quic::g_quic_ep_conns[c_cidx].value.conn.mp.paths[c_p1].lifecycle == quic::QuicMpPathLifecycle.Abandoned);
 }
 
+fn test_mp_cid_rotation_no_map_leak() {
+    let cid_count_before = quic::g_quic_ep_cid_count;
+    let seed_c: u8[32] = [0x81; 32];
+    let seed_s: u8[32] = [0x82; 32];
+    var ep_c = quic::QuicEndpoint { .. };
+    var ep_s = quic::QuicEndpoint { .. };
+    var tls_cli = tls::ClientHandshakeConfig { .. };
+    setup_mp_rpk_endpoints(seed_c, seed_s, 4, 4, ep_c, ep_s, tls_cli);
+
+    var now_ns: u64 = 4000000000;
+    let cid_c, ok_d = quic::quic_endpoint_dial(ep_c, "127.0.0.2", 5202, ALPN_MP_P2P, tls_cli, now_ns);
+    assert(ok_d);
+    var st_c = MpStats { .. };
+    var st_s = MpStats { .. };
+    pump_mp_pair(ep_c, st_c, ep_s, st_s, now_ns);
+    assert(st_c.cli_hs && st_s.srv_hs);
+    let pid1, ok_p1 = quic::quic_endpoint_open_path(ep_c, cid_c, "127.0.0.10", 6001);
+    assert(ok_p1 && pid1 == 1);
+    pump_mp_pair(ep_c, st_c, ep_s, st_s, now_ns);
+
+    let c_cidx = quic::find_ep_conn_idx_by_id(ep_c.slot_idx, ep_c.generation, cid_c);
+    let s_cidx = quic::find_ep_conn_idx_by_id(ep_s.slot_idx, ep_s.generation, st_s.srv_cid);
+    assert(c_cidx >= 0 && s_cidx >= 0);
+    let s_p1 = quic::mp_find_path_slot(quic::g_quic_ep_conns[s_cidx].value.conn.mp, 1);
+    assert(s_p1 >= 0);
+    let s_scid = copy(quic::g_quic_ep_conns[s_cidx].value.conn.scid);
+    let base_count = quic::g_quic_ep_cid_count;
+    let base_map_cap = quic::g_quic_ep_cid_map.len;
+    let init_cid = copy(quic::g_quic_ep_conns[s_cidx].value.conn.mp.paths[s_p1].local_cid);
+    let init_hit = quic_internal::ep_cid_map_find(
+        quic::g_quic_ep_cid_map, ep_s.slot_idx, ep_s.generation, init_cid[..],
+    );
+    assert(init_hit == s_cidx);
+
+    for iter in 250 {
+        let p_slot .= quic::g_quic_ep_conns[s_cidx].value.conn.mp.paths[s_p1];
+        let prev_cid = copy(p_slot.local_cid);
+        let prev_seq = p_slot.local_cid_seq;
+        var f_ret: u8[..32] = [];
+        assert(quic::encode_path_retire_conn_id_frame(1, prev_seq, f_ret));
+        let pn = quic::g_quic_ep_conns[c_cidx].value.next_tx_pn_app;
+        quic::g_quic_ep_conns[c_cidx].value.next_tx_pn_app = pn + 1;
+        var hdr = quic::QuicHeader {
+            header_type: quic::QuicHeaderType.OneRtt, version: rfc::QUIC_VERSION_1, packet_number: pn, ..
+        };
+        assert(hdr.dcid.try_set(s_scid[..]));
+        var pkt: u8[..128] = [];
+        assert(quic::seal_packet(quic::g_quic_ep_conns[c_cidx].value.conn.tx_app_space, hdr, 2, f_ret[..], pkt, 0));
+        assert(quic::quic_endpoint_feed_datagram(ep_s, pkt[..], "127.0.0.2", 5202, now_ns + (iter as u64)));
+        let after .= quic::g_quic_ep_conns[s_cidx].value.conn.mp.paths[s_p1];
+        assert(after.local_cid_seq == prev_seq + 1 && !after.local_cid_retired);
+        assert(!core::ct_eq_bytes(after.local_cid[..], prev_cid[..]));
+        let old_hit = quic_internal::ep_cid_map_find(
+            quic::g_quic_ep_cid_map, ep_s.slot_idx, ep_s.generation, prev_cid[..],
+        );
+        let new_hit = quic_internal::ep_cid_map_find(
+            quic::g_quic_ep_cid_map, ep_s.slot_idx, ep_s.generation, after.local_cid[..],
+        );
+        assert(old_hit < 0 && new_hit == s_cidx);
+        assert(quic::g_quic_ep_cid_count == base_count && quic::g_quic_ep_cid_map.len == base_map_cap);
+    }
+
+    verify_mp_cid_drain_and_close(
+        ep_c, ep_s, st_s.srv_cid, s_cidx, s_p1, s_scid[..], now_ns, base_count, cid_count_before,
+    );
+}
+
+fn verify_mp_cid_drain_and_close(
+    ep_c:             quic::QuicEndpoint&,
+    ep_s:             quic::QuicEndpoint&,
+    srv_cid:          u64,
+    s_cidx:           i64,
+    s_p1:             i64,
+    s_scid:           const u8[:],
+    now_ns:           u64,
+    base_count:       i64,
+    cid_count_before: i64,
+) {
+    let final_cid = copy(quic::g_quic_ep_conns[s_cidx].value.conn.mp.paths[s_p1].local_cid);
+    assert(quic::quic_endpoint_abandon_path(ep_s, srv_cid, 1, 0));
+    quic::quic_endpoint_on_timeout(ep_s, now_ns + 1000);
+    let dl = quic::g_quic_ep_conns[s_cidx].value.conn.mp.paths[s_p1].drain_deadline_ns;
+    assert(dl > 0);
+    quic::quic_endpoint_on_timeout(ep_s, dl + 1);
+    assert(quic::g_quic_ep_conns[s_cidx].value.conn.mp.paths[s_p1].local_cid.len == 0);
+    let drained_hit = quic_internal::ep_cid_map_find(
+        quic::g_quic_ep_cid_map, ep_s.slot_idx, ep_s.generation, final_cid[..],
+    );
+    assert(drained_hit < 0 && quic::g_quic_ep_cid_count == base_count - 1);
+
+    quic::quic_endpoint_close(ep_c);
+    quic::quic_endpoint_close(ep_s);
+    assert(quic::g_quic_ep_cid_count == cid_count_before);
+    let scid_hit = quic_internal::ep_cid_map_find(
+        quic::g_quic_ep_cid_map, ep_s.slot_idx, ep_s.generation, s_scid,
+    );
+    let final_hit = quic_internal::ep_cid_map_find(
+        quic::g_quic_ep_cid_map, ep_s.slot_idx, ep_s.generation, final_cid[..],
+    );
+    assert(scid_hit < 0 && final_hit < 0);
+}
+
 fn main() {
     test_multipath_tp_nonce_and_codecs();
     test_live_multipath_lifecycle_and_failover();
@@ -634,5 +737,6 @@ fn main() {
     test_mp_abandoned_extra_and_event_caps();
     test_mp_endpoint_spoof_and_abandon_flood();
     test_mp_abandon_blocks_path_response_reactivation();
+    test_mp_cid_rotation_no_map_leak();
     print("CHECK_QUIC_MULTIPATH_OK\n");
 }
