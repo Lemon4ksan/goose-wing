@@ -225,7 +225,7 @@ fn verify_pure_cred_cache_pinning_regression() {
         let idx, gen = tls_internal::alloc_pure_tls_slot();
         assert(idx >= 0 && gen != 0);
         assert(slot_ids.try_push(idx));
-        let slot .= tls_internal::g_pure_tls_slots[idx as i64];
+        let slot .= tls_internal::g_pure_tls_slots[idx as i64].value;
         slot.is_server = true;
         assert(tls_internal::pure_install_server_cred_pem(idx, gen, cert_pem[..], key_pem[..]));
         if i < 64 {
@@ -241,7 +241,7 @@ fn verify_pure_cred_cache_pinning_regression() {
             assert(tls_internal::g_pure_parsed_creds[0].pin_count == 1);
             assert(tls_internal::g_pure_parsed_creds[0].cert_hash1 == c0_hash);
             assert(tls_internal::g_pure_parsed_creds[0].priv_seed == c0_seed);
-            tls_internal::reset_and_wipe_pure_slot(tls_internal::g_pure_tls_slots[slot_ids[0] as i64]);
+            tls_internal::reset_and_wipe_pure_slot(slot_ids[0] as i64);
             assert(tls_internal::g_pure_parsed_creds[0].pin_count == 0);
         } else {
             assert(slot.cred_cache_idx == 0);
@@ -250,8 +250,9 @@ fn verify_pure_cred_cache_pinning_regression() {
     }
     for j in slot_ids.len {
         let s = slot_ids[j] as i64;
-        if tls_internal::g_pure_tls_slots[s].in_use {
-            tls_internal::reset_and_wipe_pure_slot(tls_internal::g_pure_tls_slots[s]);
+        if s < tls_internal::g_pure_tls_slots.len &&
+            tls_internal::g_pure_tls_slots[s].molt.phase == core::MoltPhase.Live {
+            tls_internal::reset_and_wipe_pure_slot(s);
         }
     }
     print("PURE_CRED_PINNING_OK=true");

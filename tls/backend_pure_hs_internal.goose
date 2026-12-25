@@ -1503,7 +1503,7 @@ fn pure_server_step_client_cv(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::Tl
     let ok_cli = if has_ts && ts_i >= 0 && ts_i < g_tls_trust_stores.len {
         verify_client_cert_and_signature(
             ext.peer_cert_body[..], ext.hs_msg_body[..], h_to_cert[..],
-            g_tls_trust_stores[ts_i].store, now_unix,
+            g_tls_trust_stores[ts_i].value.store, now_unix,
         )
     } else {
         false
@@ -1609,7 +1609,7 @@ fn pure_step_handshake_loop(slot: PureTlsSlot&) -> tls::TlsBackendStatus {
     if slot.stage == PureHsStage.Failed { return tls::TlsBackendStatus.HandshakeError; }
     let hs_i = slot.hs_scratch_idx as i64;
     guard hs_i >= 0 && hs_i < g_pure_tls_hs_pool.len else { return tls::TlsBackendStatus.HandshakeError; }
-    let hs .= g_pure_tls_hs_pool[hs_i];
+    let hs .= g_pure_tls_hs_pool[hs_i].value;
     for _ in 16 {
         let st = pure_step_handshake_stage(slot, hs);
         if st != tls::TlsBackendStatus.Ok {
@@ -1811,10 +1811,12 @@ fn open_pure_endpoint_locked(
     defer native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
     let idx, gen = alloc_pure_tls_slot();
     let idx_i = idx as i64;
+    var committed = false;
+    defer if !committed && idx_i >= 0 { reset_and_wipe_pure_slot_locked(idx_i); };
     guard idx_i >= 0 && idx_i < g_pure_tls_slots.len else {
         return tls::TlsEndpoint { .. }, tls::TlsBackendStatus.Error;
     }
-    let slot .= g_pure_tls_slots[idx_i];
+    let slot .= g_pure_tls_slots[idx_i].value;
     slot.is_server = is_server;
     slot.defer_sni_credentials = is_server && cfg.defer_sni_credentials;
     slot.enable_pq_hybrid = cfg.enable_pq_hybrid;
@@ -1846,10 +1848,9 @@ fn open_pure_endpoint_locked(
     let _ = slot.server_name.try_set(cfg.server_name[..]);
     let hs_i = slot.hs_scratch_idx as i64;
     guard hs_i >= 0 && hs_i < g_pure_tls_hs_pool.len else {
-        reset_and_wipe_pure_slot_locked(slot);
         return tls::TlsEndpoint { .. }, tls::TlsBackendStatus.Error;
     }
-    let hs .= g_pure_tls_hs_pool[hs_i];
+    let hs .= g_pure_tls_hs_pool[hs_i].value;
     let _ = hs.keylog_file.try_set(cfg.keylog_file[..]);
     decode_alpn_wire_to_csv(cfg.alpn_wire[..], hs.alpn_csv);
     let cred_st = if is_server {
@@ -1858,9 +1859,9 @@ fn open_pure_endpoint_locked(
         pure_init_client_credentials(hs, cfg, pem_cfg, ca_handle)
     };
     guard cred_st == tls::TlsBackendStatus.Ok else {
-        reset_and_wipe_pure_slot_locked(slot);
         return tls::TlsEndpoint { .. }, cred_st;
     }
+    committed = true;
     return tls::TlsEndpoint {
         kind:        cfg.kind,
         active_kind: tls::TlsBackendKind.PureGoose,

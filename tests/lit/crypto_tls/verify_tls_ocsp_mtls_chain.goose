@@ -717,7 +717,7 @@ fn test_live_pure_ocsp_stapling() {
     build_ch_record("ocsp.pure.test", false, rec_no_sr);
     let _, _ = tls::tls_endpoint_feed_wire(s4, rec_no_sr[..]);
     let _ = tls::tls_endpoint_step_handshake(s4);
-    let s4_slot = tls_internal::g_pure_tls_slots[s4.pure_slot as i64];
+    let s4_slot = tls_internal::g_pure_tls_slots[s4.pure_slot as i64].value;
     let ok_no_sr_omitted = !s4_slot.client_requested_status_request &&
         s4_slot.stage == tls_internal::PureHsStage.ServerWaitClientFinished;
     tls::tls_endpoint_close(s4);

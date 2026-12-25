@@ -203,7 +203,7 @@ fn crl_retain(h: CrlHandle) -> bool {
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
     let idx, ok = tls_internal::crl_slot_index_locked(h);
     guard ok && idx >= 0 && idx < tls_internal::g_tls_crls.len else { return false; }
-    let slot .= tls_internal::g_tls_crls[idx];
+    let slot .= tls_internal::g_tls_crls[idx].value;
     guard slot.ref_count < tls_internal::MAX_PKI_REF_COUNT else { return false; }
     slot.ref_count += 1;
     return true;
@@ -230,5 +230,5 @@ fn crl_len(h: CrlHandle) -> i64 {
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
     let idx, ok = tls_internal::crl_slot_index_locked(h);
     guard ok && idx >= 0 && idx < tls_internal::g_tls_crls.len else { return 0; }
-    return tls_internal::g_tls_crls[idx].der.len;
+    return tls_internal::g_tls_crls[idx].value.der.len;
 }
