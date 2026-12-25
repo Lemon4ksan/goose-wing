@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/2 server session and stream descriptors, lifecycle, and response frame emitters.
+// ============================================================================
+// Internal HTTP/2 Session & Stream Types (server/h2_mux_types_internal.goose)
+// ----------------------------------------------------------------------------
+//   H2ServerSession -> H2ServerStream (+ lazy H2ServerStreamExtra & SpillSlab)
+//     -> emit_server_settings / emit_response_data / try_emit_response_headers
+//     -> initiate_graceful_shutdown / terminate_server_stream / cleanup
+//
+// Usage:
+//   let sid, ok = server_internal::find_or_alloc_stream(sess, stream_id);
+//   let _ = server_internal::emit_rst_stream(stream_id, code, out);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for server cache, cork, edge_filter, profiler, sni, soa_timer, and stream_consumer.
+// ============================================================================
+// Shared Internal Server Helpers (server/internal.goose)
+// ----------------------------------------------------------------------------
+//   cache LRU list helpers | cork chunked writer | SNI pattern checks
+//   SoAConnTable timer-wheel & free-slot helpers | fixed/chunked stream readers
+//
+// Usage:
+//   server_internal::touch_cache_lru(cache, idx);
+//   let valid = server_internal::is_active_slot(table, slot);
+// ============================================================================
 namespace wing_server_internal;
 
 import core;

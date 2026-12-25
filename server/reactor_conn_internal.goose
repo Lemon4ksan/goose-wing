@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal reactor state, pooled buffers, SoA slot lifecycle, TLS ciphertext ring, timeouts, and accept/drain.
+// ============================================================================
+// Internal Reactor State, Buffers & Slot Lifecycle (server/reactor_conn_internal.goose)
+// ----------------------------------------------------------------------------
+//   ReactorSlotPool + pooled_buf_* spans + TLS handshake/CT slots
+//     -> reactor_drain_listener -> accept/init/evict slot -> phase deadlines
+//     -> reactor_step_drain_gate -> reactor_cleanup_slot / reactor_cleanup_all
+//
+// Usage:
+//   server_internal::free_reactor_conn_slot(slot_pool, slot);
+//   let gen = server_internal::next_non_zero_gen_u16(cur_gen);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

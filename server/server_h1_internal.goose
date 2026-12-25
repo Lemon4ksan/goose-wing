@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/1.1 wire turn execution, policy helpers, and pipelined parse failure recovery.
+// ============================================================================
+// Internal HTTP/1.1 Wire Turn Execution (server/server_h1_internal.goose)
+// ----------------------------------------------------------------------------
+//   policy & timeout resolution -> SNI/TRACE/WS/Expect-100 checks
+//     -> execute_single_h1_wire_turn / dispatch_pipelined_request
+//     -> parse failure errors & Connection: close handling
+//
+// Usage:
+//   let pol = server_internal::resolve_server_header_policy(srv);
+//   let closed = server_internal::check_and_apply_connection_close(req, res);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

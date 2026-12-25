@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/2 stream dispatch, async pipeline integration, response flushing, and ingress loop.
+// ============================================================================
+// Internal HTTP/2 Stream Dispatch & Ingress (server/h2_mux_streams_internal.goose)
+// ----------------------------------------------------------------------------
+//   ingest_h2_server_frames -> next_ready_h2_stream -> execute_h2_stream_async
+//     -> complete_pending_h2_stream_response -> emit_h2_stream_response / tails
+//   H1 upgrade probe -> try_upgrade_h1_to_h2c
+//
+// Usage:
+//   let ok = server_internal::handle_h2_server_ingress(sess, in_wire, out, stage);
+//   let idx = server_internal::next_ready_h2_stream(sess);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

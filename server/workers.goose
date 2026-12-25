@@ -12,6 +12,16 @@
 //   var srv = server::new_http_server("0.0.0.0", 8080);
 //   server::add_static_get_route(srv, "/healthz", "text/plain", "ok");
 //   let _ = server::serve_workers(srv, server::ReactorWorkerPoolConfig { worker_count: 4, .. });
+// ============================================================================
+// Opt-In SO_REUSEPORT Multi-Worker Launcher (server/workers.goose)
+// ----------------------------------------------------------------------------
+//   ReactorWorkerPoolConfig -> spawn worker threads (goose build only)
+//     -> per-worker reactor loop -> destroy_http_server + trim pools on exit
+//
+// Usage:
+//   let cfg = server::ReactorWorkerPoolConfig { worker_count: 4, .. };
+//   let _ = server::serve_workers(srv, cfg);
+// ============================================================================
 namespace wing_server;
 
 import std;

@@ -3,6 +3,17 @@
 
 // Server request execution pipeline with Tier 2 L7 stage bricks, UFCS-replaceable subsystems,
 // rate limiting, CORS/CSRF evaluation, routing, JWT/cookie auth, route caching, and pooling.
+// ============================================================================
+// Server L7 Execution Pipeline & Stage Context (server/pipeline.goose)
+// ----------------------------------------------------------------------------
+//   req -> ServerPipelineConfig (tiers, router, auth, cache, filters)
+//     -> execute_server_pipeline_with_stage / execute_server_pipeline_async
+//     -> suspend_server_request -> resume_server_pipeline_egress -> PipelineOutcome
+//
+// Usage:
+//   var cfg = server::new_default_server_pipeline_config("127.0.0.1");
+//   let outcome = server::execute_pipeline(cfg, timer, ip, req, now, res, fut);
+// ============================================================================
 namespace wing_server;
 
 import std;

@@ -25,6 +25,10 @@
 //   Close gate (close_after_tx):
 //     defers close_async_http_conn while tx_len > 0 || pending_h1_sync
 //     || parked_count > 0. Teardown clears link_to_conn only if it matches.
+//
+// Usage:
+//   server_internal::handle_async_reactor_event(host, srv, reactor, app, ev);
+//   server_internal::sweep_async_reactor_timeouts(host, reactor, now_ns);
 // ============================================================================
 
 namespace wing_server_internal;

@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Typed route enum registration and transport-free `Reply<T>` dispatchers over `RadixRouter`.
+// ============================================================================
+// Typed Route Enum Registration & Reply Dispatch (server/app.goose)
+// ----------------------------------------------------------------------------
+//   EmptyRoute / QueryRoute / JsonRoute + route_enum_id<E> -> RadixRouter
+//     -> route_get / route_post / route_put / route_delete / route_method
+//     -> dispatch via Reply<T> (transport-free domain reply values)
+//
+// Usage:
+//   server::route_get(srv, "/healthz", AppRoute.Health);
+//   let route = server::route_from_id<AppRoute>(ctx.handler_id);
+// ============================================================================
 namespace wing_server;
 
 import std;

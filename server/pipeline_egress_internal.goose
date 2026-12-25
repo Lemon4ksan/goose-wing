@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal server pipeline egress stages: cache, ETag, compression, security headers, and metrics.
+// ============================================================================
+// Internal Pipeline Egress Stages (server/pipeline_egress_internal.goose)
+// ----------------------------------------------------------------------------
+//   route cache lookup/store -> ETag + Content-Digest -> body stream decompress
+//     -> compression + Vary + security headers -> dispatch_egress_pipeline
+//
+// Usage:
+//   let key, ok = server_internal::build_route_cache_key(req, hid, out);
+//   let st = server_internal::dispatch_egress_pipeline(cfg, req, ctx, res, now);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

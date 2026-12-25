@@ -3,6 +3,16 @@
 
 // Internal L0 SWAR register table matching, static route payload framing,
 // and HTTP method tree / Allow header resolution.
+// ============================================================================
+// Internal L0 SWAR Table & Method Dispatch (server/router_l0_internal.goose)
+// ----------------------------------------------------------------------------
+//   match_l0 (packed word lanes) | static route payload lookup
+//     -> custom method tree match | Allow header builder (405 resolution)
+//
+// Usage:
+//   let idx = server_internal::find_router_method_tree_index(router, "GET");
+//   let ok = server_internal::match_l0(tbl, path, out_res);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

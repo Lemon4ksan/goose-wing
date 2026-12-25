@@ -30,6 +30,10 @@
 //     SEND CQE -> tx_inflight = false
 //       |-- F_MORE set   -> tx_notif_pending = true (slab & close held)
 //       |-- F_NOTIF CQE  -> tx_notif_pending = false -> release slab / close
+//
+// Usage:
+//   let n = server_internal::reactor_step_uring_completions(wk, srv, stage);
+//   let _ = server_internal::serve_h3_af_xdp(srv, ep, cfg, xsk, 64);
 // ============================================================================
 
 namespace wing_server_internal;

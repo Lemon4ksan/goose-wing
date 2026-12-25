@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal server pipeline ingress/egress dispatch and route handler orchestration.
+// ============================================================================
+// Internal Pipeline Dispatch & Orchestration (server/pipeline_internal.goose)
+// ----------------------------------------------------------------------------
+//   resolve_pipeline_route_match -> dispatch_ingress_pipeline
+//     -> finalize_post_auth_and_egress -> complete_pipeline_egress_and_hooks
+//     -> handle_head_method_suppression / maybe_store_server_route_cache
+//
+// Usage:
+//   let pso = server_internal::resolve_route_effective_pso(match_res, caps);
+//   server_internal::handle_head_method_suppression(req.method[..], res);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

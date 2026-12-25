@@ -4,6 +4,17 @@
 // Goose-exclusive self-relative packed radix route tree (`PackedRoute..[>..]`).
 // Compiles a builder `RadixTree` into a variable-size enum arena linked via varint relative
 // offsets (`PackedRoute..&<varint>?`), supporting zero-copy `bytes_of` and verified `from_bytes`.
+// ============================================================================
+// Self-Relative Packed Radix Route Arena (server/packed_router.goose)
+// ----------------------------------------------------------------------------
+//   RadixTree -> compile_packed_route_tree (bottom-up) -> PackedRoute..[>..]
+//     -> find_packed_route_root -> match_packed_route (backward varint links)
+//
+// Usage:
+//   var arena: server::PackedRoute..[>..] = [];
+//   let ok = server::compile_packed_route_tree(tree, arena);
+//   let m = server::match_packed_route(arena, "/users/42", params);
+// ============================================================================
 namespace wing_server;
 
 import std;

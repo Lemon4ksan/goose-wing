@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal reactor socket/kTLS/TLS ingress reads, H1/H2 dispatch, TLS unsealing, and readiness event loops.
+// ============================================================================
+// Internal Reactor Socket/kTLS/TLS I/O Loops (server/reactor_io_internal.goose)
+// ----------------------------------------------------------------------------
+//   reactor_dispatch_events -> accept TLS / handle completed RX / flush TX
+//     -> reactor_handle_ingress -> reactor_process_slot_plaintext (H1/H2/WS)
+//     -> reactor_send_slot_wire / reactor_request_slot_close
+//
+// Usage:
+//   server_internal::reactor_dispatch_events(wk, srv, stage, n_events);
+//   server_internal::reactor_request_slot_close(wk, slot);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

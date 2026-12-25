@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/1.1 response status, header, date-cache, and chunked serializers.
+// ============================================================================
+// Internal HTTP/1.1 Response & Date Serializers (server/h1_serialize_internal.goose)
+// ----------------------------------------------------------------------------
+//   wire_buf_* traits + ResponseHeaderFilter + ServerHeaderPolicy
+//     -> update_server_cached_date -> try_serialize_http1_{headers,response,chunked}
+//
+// Usage:
+//   let ok = server_internal::try_serialize_http1_headers(res, "srv", out);
+//   let mask = server_internal::detect_response_presence_mask(res.headers);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

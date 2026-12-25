@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Dynamic Runtime SNI Multi-Certificate Registry & Wildcard Matcher (RFC 6066 Section 3, RFC 6125 Section 6.4.3).
+// ============================================================================
+// Dynamic Runtime SNI Multi-Cert Registry (server/sni.goose)
+// ----------------------------------------------------------------------------
+//   SniRegistry (nest arena + wildcard matcher, RFC 6066 / RFC 6125)
+//     -> add_server_name / remove_server_name / resolve_sni_credentials
+//     -> resolve_sni_mtls_policy / lookup_sni_ocsp_handle
+//
+// Usage:
+//   let _ = server::add_server_name(srv, "*.example.com", cert_pem, key_pem);
+//   let creds, ok = server::resolve_sni_credentials(srv, "api.example.com");
+// ============================================================================
 namespace wing_server;
 
 import std;
