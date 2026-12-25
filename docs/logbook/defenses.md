@@ -1830,10 +1830,10 @@ not edit manually.
 
 ## lock-order
 
-- [tls/backend_pure_internal.goose:1456](../../tls/backend_pure_internal.goose#L1456):
+- [tls/backend_pure_internal.goose:1457](../../tls/backend_pure_internal.goose#L1457):
   ensure IO buffer before acquiring CIPHER_SLOTS so lock order stays ENDPOINT ->
   CIPHER.
-- [tls/backend_pure_internal.goose:1689](../../tls/backend_pure_internal.goose#L1689):
+- [tls/backend_pure_internal.goose:1690](../../tls/backend_pure_internal.goose#L1690):
   ensure IO buffer before acquiring CIPHER_SLOTS so lock order stays ENDPOINT ->
   CIPHER.
 
@@ -2252,9 +2252,9 @@ not edit manually.
 
 ## pure-tls-scaling
 
-- [tls/backend_pure_internal.goose:1641](../../tls/backend_pure_internal.goose#L1641):
+- [tls/backend_pure_internal.goose:1642](../../tls/backend_pure_internal.goose#L1642):
   Seal app-data outside global TLS_LOCK_* once `in_step` pins this slot.
-- [tls/backend_pure_internal.goose:1940](../../tls/backend_pure_internal.goose#L1940):
+- [tls/backend_pure_internal.goose:1941](../../tls/backend_pure_internal.goose#L1941):
   Decrypt app-data records outside global TLS_LOCK_* once `in_step` pins this
   slot.
 
@@ -2428,7 +2428,7 @@ not edit manually.
 
 ## reassembly-overhead
 
-- [tls/backend_pure_internal.goose:1160](../../tls/backend_pure_internal.goose#L1160) (`pure_decrypt_one_hs_record_buf`):
+- [tls/backend_pure_internal.goose:1161](../../tls/backend_pure_internal.goose#L1161) (`pure_decrypt_one_hs_record_buf`):
   Checks decrypted dec_len against hs_plain capacity after AEAD open; checking
   pre-decrypt ciphertext length rejects valid near-cap multi-record flights (RFC
   8446 Section 5.1).
@@ -2934,7 +2934,7 @@ not edit manually.
 
 ## tls-fatal-latch
 
-- [tls/backend_pure_internal.goose:1819](../../tls/backend_pure_internal.goose#L1819) (`mark_pure_slot_fatal`):
+- [tls/backend_pure_internal.goose:1820](../../tls/backend_pure_internal.goose#L1820) (`mark_pure_slot_fatal`):
   Latches slot.stage=Failed alongside slot.peer_closed and cs.peer_closed so
   write_app and shutdown refuse sealing after fatal read errors (RFC 8446
   Section 6.2).
