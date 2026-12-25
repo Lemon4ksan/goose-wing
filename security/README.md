@@ -503,7 +503,7 @@ the visibility boundary for cross-file calls inside `security/`.
 | `parse_blind_rsa_spki_der` | `privacypass_internal.goose` | Extracts `(n_be, e_be)` from RSASSA-PSS SPKI DER |
 | `parse_challenge_params` | `privacypass_internal.goose` | Parses `challenge`, `token-key`, and `max-age` parameters |
 | `read_param_key` | `privacypass_internal.goose` | Reads an auth-param key token before `=` |
-| `sha384_prefixed` | `privacypass_internal.goose` | Computes SHA-384 over `prefix || msg` |
+| `sha384_prefixed` | `privacypass_internal.goose` | Computes SHA-384 over `prefix` followed by `msg` |
 | `skip_other_auth_challenge_params` | `privacypass_internal.goose` | Skips non-`PrivateToken` auth challenge parameters |
 | `verify_pss_sha384_digest` | `privacypass_internal.goose` | Verifies an RSA-PSS SHA-384 signature against `(n_be, e_be)` |
 | `zeroize_blind_rsa_private_key` | `privacypass_internal.goose` | Wipes `bignum::RsaPrivateKey` fields in memory |

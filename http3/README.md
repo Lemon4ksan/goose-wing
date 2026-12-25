@@ -192,7 +192,7 @@ the visibility boundary for cross-file calls inside `http3/`.
 | `encode_qpack_section_ack` | `qpack.goose` | Encodes QPACK Section Acknowledgment instruction |
 | `encode_qpack_set_capacity` | `qpack.goose` | Encodes Set Dynamic Table Capacity and updates table limit |
 | `encode_qpack_stream_cancel` | `qpack.goose` | Encodes QPACK Stream Cancellation instruction |
-| `prepend_qpack_section_prefix` | `qpack.goose` | Prepends `RIC || S|DeltaBase` and tracks unacked refs |
+| `prepend_qpack_section_prefix` | `qpack.goose` | Prepends `RIC`, `S`, and `DeltaBase` and tracks unacked refs |
 | `qpack_is_stream_blocked` | `qpack.goose` | Checks whether `stream_id` has a queued blocked section |
 | `qpack_release_all_blocked` | `qpack.goose` | Frees all pooled blocked-stream buffers on a `QpackTable` |
 | `qpack_unblock_stream` | `qpack.goose` | Removes and frees all blocked entries for `stream_id` |
@@ -229,7 +229,7 @@ the visibility boundary for cross-file calls inside `http3/`.
 | `handle_bidi_headers` | `stream_internal.goose` | Decodes and validates a `HEADERS` frame on a bidi stream |
 | `handle_bidi_stream_frames` | `stream_internal.goose` | Parses and dispatches framed data on a bidi stream |
 | `handle_server_wt_bidi_stream` | `stream_internal.goose` | Handles server-side WebTransport bidi stream preambles |
-| `is_better_h3_tx_candidate` | `stream_internal.goose` | Compares two streams by RFC 9218 transmit priority |
+| `is_better_h3_tx_candidate` | `stream_internal.goose` | Compares two streams by RFC 9218 send priority |
 | `mark_connect_tunnel_response` | `stream_internal.goose` | Transitions a stream into tunnel mode on 2xx `CONNECT` |
 | `prepend_partial_wire` | `stream_internal.goose` | Prepends residual partial frame bytes ahead of incoming data |
 | `read_h3_varint_hdr_step` | `stream_internal.goose` | Reads an incremental varint frame header across chunks |

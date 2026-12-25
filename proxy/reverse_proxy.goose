@@ -727,9 +727,9 @@ fn prepare_proxy_head_with_key_at_spill<B>(
     now_ns:     u64,
 ) -> i32, bool {
     let req = ProxyWireReq {
+        spill_entries: in_arena.spill_entries[..],
         method:        method,
         uri:           uri,
-        spill_entries: in_arena.spill_entries[..],
         spill_raw:     in_arena.spill_raw[..],
         client_ip:     client_ip,
         proto:         proto,

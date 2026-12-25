@@ -176,7 +176,7 @@ Cross-file helpers shared within `dns/` (public `build_query_edns` plus
 | `parse_answers` | `dns/internal.goose` | `wing_dns_internal` | Parses DNS answer section records into `Response` |
 | `parse_https_svc_params_status` | `dns/internal.goose` | `wing_dns_internal` | Parses HTTPS `SvcParams` with status code |
 | `parse_questions` | `dns/internal.goose` | `wing_dns_internal` | Validates and skips DNS question section entries |
-| `parse_trailing_sections` | `dns/internal.goose` | `wing_dns_internal` | Parses authority and additional sections |
+| `parse_trailing_sections` | `dns/internal.goose` | `wing_dns_internal` | Parses authority and more sections |
 | `place_entry_at_tail` | `dns/internal.goose` | `wing_dns_internal` | Writes entry into slot and links at LRU tail |
 | `read_dns_u16` | `dns/internal.goose` | `wing_dns_internal` | Reads big-endian `u16` at offset |
 | `serialize_header` | `dns/internal.goose` | `wing_dns_internal` | Writes 12-byte RFC 1035 DNS header |
