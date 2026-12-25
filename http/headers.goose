@@ -78,21 +78,27 @@ checkfree inline fn val_slice(s: HeaderSpan, raw: const u8[:]) -> const u8[:] {
 // cross-origin redirects or scheme downgrades.
 fn is_heuristic_sensitive_header(name: const u8[:]) -> bool {
     // RFC 9421 Section 7.2.1: Insufficient Coverage - Strip Signature and Signature-Input on cross-origin redirects
-    return name.eq_ascii_fold("authorization") ||
-           name.eq_ascii_fold("proxy-authorization") ||
-           name.eq_ascii_fold("cookie") ||
-           name.eq_ascii_fold("dpop") ||
-           name.eq_ascii_fold("signature") ||
-           name.eq_ascii_fold("signature-input") ||
-           name.eq_ascii_fold("x-api-key") ||
-           name.eq_ascii_fold("x-auth-token") ||
-           name.eq_ascii_fold("x-access-token") ||
-           name.eq_ascii_fold("x-signature-256") ||
-           name.eq_ascii_fold("x-csrf-token") ||
-           name.eq_ascii_fold("x-xsrf-token") ||
-           name.eq_ascii_fold("www-authenticate") ||
-           name.eq_ascii_fold("proxy-authenticate") ||
-           name.eq_ascii_fold("x-amz-security-token");
+    let n = name.len;
+    guard n >= 4 && n <= 20 else { return false; }
+    let key = ((n as u16) << 8) | (name[0] | 0x20);
+    return match key {
+        0x0464 => name.eq_ascii_fold("dpop"),
+        0x0663 => name.eq_ascii_fold("cookie"),
+        0x0973 => name.eq_ascii_fold("signature"),
+        0x0978 => name.eq_ascii_fold("x-api-key"),
+        0x0C78 => name.eq_ascii_fold("x-auth-token") ||
+            name.eq_ascii_fold("x-csrf-token") ||
+            name.eq_ascii_fold("x-xsrf-token"),
+        0x0D61 => name.eq_ascii_fold("authorization"),
+        0x0E78 => name.eq_ascii_fold("x-access-token"),
+        0x0F73 => name.eq_ascii_fold("signature-input"),
+        0x0F78 => name.eq_ascii_fold("x-signature-256"),
+        0x1077 => name.eq_ascii_fold("www-authenticate"),
+        0x1270 => name.eq_ascii_fold("proxy-authenticate"),
+        0x1370 => name.eq_ascii_fold("proxy-authorization"),
+        0x1478 => name.eq_ascii_fold("x-amz-security-token"),
+        _ => false,
+    };
 }
 
 // Appends src to out with CR, LF, and NUL bytes omitted, clamped to out.cap (RFC 9110 Section 5.5).
@@ -154,11 +160,11 @@ checkfree fn clear(bf: HeaderBloomFilter&) {
     bf.bits = [0; 4];
 }
 
-checkfree fn is_empty(bf: const HeaderBloomFilter&) -> bool {
+checkfree inline fn is_empty(bf: const HeaderBloomFilter&) -> bool {
     return (bf.bits[0] | bf.bits[1] | bf.bits[2] | bf.bits[3]) == 0;
 }
 
-fn add_header(bf: HeaderBloomFilter&, key: const u8[:]) {
+inline fn add_header(bf: HeaderBloomFilter&, key: const u8[:]) {
     guard key.len > 0 else { return; }
     let h = http_internal::bloom_hash(key);
     let p0 = (h & 0xFF) as i64;
@@ -167,7 +173,7 @@ fn add_header(bf: HeaderBloomFilter&, key: const u8[:]) {
     bf.bits[(p1 >> 6) & 3] |= (1 as u64) << (p1 & 63);
 }
 
-fn might_have_header(bf: const HeaderBloomFilter&, key: const u8[:]) -> bool {
+inline fn might_have_header(bf: const HeaderBloomFilter&, key: const u8[:]) -> bool {
     guard key.len > 0 else { return false; }
     let h = http_internal::bloom_hash(key);
     let p0 = (h & 0xFF) as i64;
@@ -420,23 +426,29 @@ const WK_HEADER_HASH_SLOTS: const u8[256] = [
     63, 63, 63, 49, 63, 63, 63, 63, 63, 45, 63, 63, 63, 63, 63, 63,
 ];
 
-fn classify_well_known_header(name: const u8[:]) -> WellKnownHeader {
+checkfree inline fn classify_well_known_slot(name: const u8[:]) -> i64 {
     let n = name.len;
-    guard n >= 2 && n <= 32 else { return WellKnownHeader.Unknown; }
+    guard n >= 2 && n <= 32 else { return 63; }
     let b0 = (name[0] | 32) as u32;
     let b1 = (name[1] | 32) as u32;
     let b2 = (name[n - 2] | 32) as u32;
     let b3 = (name[n - 1] | 32) as u32;
     let mid_idx = n - 1 - (n >> 2);
-    guard mid_idx >= 0 && mid_idx < name.len else { return WellKnownHeader.Unknown; }
+    guard mid_idx >= 0 && mid_idx < name.len else { return 63; }
     let bm = (name[mid_idx] | 32) as u32;
     let sig = (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) ^ (bm << 12) ^ ((n as u32) * 0x9e3779b1);
     let slot = WK_HEADER_HASH_SLOTS[(((sig * 0x442d425d) >> 24) & 0xFF) as i64];
-    guard slot < 63 else { return WellKnownHeader.Unknown; }
+    guard slot < 63 else { return 63; }
     if name.eq_ascii_fold(WELL_KNOWN_HEADER_NAMES[slot]) {
-        return slot_to_well_known(slot);
+        return slot;
     }
-    return WellKnownHeader.Unknown;
+    return 63;
+}
+
+checkfree fn classify_well_known_header(name: const u8[:]) -> WellKnownHeader {
+    let slot = classify_well_known_slot(name);
+    if slot >= 63 { return WellKnownHeader.Unknown; }
+    return slot_to_well_known(slot);
 }
 
 // ---- header entry (16 bytes aligned) ---------------------------------------
@@ -515,24 +527,31 @@ struct HeaderMap {
     valid:                 bool               = true,
 }
 
+const HEADER_WIPE_MASK: u8 = HEADER_FLAG_SENSITIVE | HEADER_FLAG_COOKIE_STATE | HEADER_FLAG_CHALLENGE;
+
 // Resets map for keep-alive reuse with capacity retained. Clears slots reachable
 // from current entries (all 64 once entries >= 32); when entries is empty every
 // slot is already 0xFF by invariant. Invalidates entries, comma mirror, bloom, and
-// metadata together. Zeroizes raw_buf before clear so prior Authorization/Cookie
-// bytes cannot linger in unused capacity and reappear across keep-alive reuse.
+// metadata together. Zeroizes raw_buf before clear whenever any sensitive/cookie/challenge
+// header was stored or the map was left invalid (partial/failed parse).
 checkfree fn reset_for_keep_alive(map: HeaderMap&) {
+    var needs_wipe = !map.valid;
     if map.entries.len > 0 && map.entries.len < 32 {
         for &e in map.entries {
             if e.well_known_id < 64 {
                 map.inline_slots[(e.well_known_id & 63) as i64] = 0xFF;
             }
+            if (e.flags & HEADER_WIPE_MASK) != 0 {
+                needs_wipe = true;
+            }
         }
     } else if map.entries.len >= 32 {
         map.inline_slots = [0xFF; 64];
+        needs_wipe = true;
     }
-    // Defense(header-keepalive-zeroize): Zeroizes raw_buf before clearing so sensitive credentials
-    // (Authorization, Cookie, Set-Cookie) do not linger in unused tail bytes across keep-alive reuse.
-    if map.raw_buf.len > 0 {
+    // Defense(header-keepalive-zeroize): Zeroizes raw_buf before clearing whenever sensitive credentials
+    // (Authorization, Cookie, Set-Cookie, challenges) or unparsed failed wire bytes were present.
+    if needs_wipe && map.raw_buf.len > 0 {
         core::secure_zeroize_slice(map.raw_buf[..]);
     }
     map.raw_buf.clear();
@@ -1039,11 +1058,11 @@ fn parse_request_headers_with_overflow(
 // ---- headermap accessors & mutations ---------------------------------------
 
 fn has_header(map: const HeaderMap&, name: const u8[:]) -> bool {
-    let wk_id = classify_well_known_header(name);
-    if wk_id != WellKnownHeader.Unknown {
-        return has_inline_slot(map, well_known_to_slot(wk_id) as u8);
+    let slot = classify_well_known_slot(name);
+    if slot < 63 {
+        return has_inline_slot(map, slot as u8);
     }
-    guard map.bloom.might_have_header(name) else { return false; }
+    guard !map.bloom.is_empty() && map.bloom.might_have_header(name) else { return false; }
     let hname = hash_header_name(name);
     for &entry in map.entries {
         if entry.name_hash == hname {
@@ -1057,15 +1076,15 @@ fn has_header(map: const HeaderMap&, name: const u8[:]) -> bool {
 }
 
 fn get_header(map: const HeaderMap&, name: const u8[:]) -> const u8[:] {
-    let wk_id = classify_well_known_header(name);
-    if wk_id != WellKnownHeader.Unknown {
-        let idx = map.inline_slots[well_known_to_slot(wk_id) & 63];
+    let slot = classify_well_known_slot(name);
+    if slot < 63 {
+        let idx = map.inline_slots[slot & 63];
         if idx != 0xFF && idx < map.entries.len {
             return entry_value(map, map.entries[idx]);
         }
         return "";
     }
-    guard map.bloom.might_have_header(name) else { return ""; }
+    guard !map.bloom.is_empty() && map.bloom.might_have_header(name) else { return ""; }
 
     let hname = hash_header_name(name);
     for &entry in map.entries {
@@ -1223,14 +1242,15 @@ fn get_header_slices(
     spill_raw:     const u8[:],
     name:          const u8[:],
 ) -> const u8[:] {
-    let wk_id = classify_well_known_header(name);
-    if wk_id != WellKnownHeader.Unknown {
-        let idx = map.inline_slots[well_known_to_slot(wk_id) & 63];
+    let slot = classify_well_known_slot(name);
+    if slot < 63 {
+        let idx = map.inline_slots[slot & 63];
         if idx != 0xFF && idx < map.entries.len {
             return resolve_entry_value_buf(map.raw_buf[..], spill_raw, map.entries[idx]);
         }
+        if spill_entries.len == 0 { return ""; }
     }
-    guard map.bloom.might_have_header(name) else { return ""; }
+    guard !map.bloom.is_empty() && map.bloom.might_have_header(name) else { return ""; }
     let hname = hash_header_name(name);
     let val1, found1 = http_internal::find_entry_in_entries(
         map.entries[..], map.raw_buf[..], spill_raw, name, hname,
@@ -1250,11 +1270,12 @@ fn has_header_slices(
     spill_raw:     const u8[:],
     name:          const u8[:],
 ) -> bool {
-    let wk_id = classify_well_known_header(name);
-    if wk_id != WellKnownHeader.Unknown && has_inline_slot(map, well_known_to_slot(wk_id) as u8) {
-        return true;
+    let slot = classify_well_known_slot(name);
+    if slot < 63 {
+        if has_inline_slot(map, slot as u8) { return true; }
+        if spill_entries.len == 0 { return false; }
     }
-    guard map.bloom.might_have_header(name) else { return false; }
+    guard !map.bloom.is_empty() && map.bloom.might_have_header(name) else { return false; }
     let hname = hash_header_name(name);
     return entries_have_header_name(map.entries[..], map.raw_buf[..], spill_raw, name, hname) ||
         entries_have_header_name(spill_entries, map.raw_buf[..], spill_raw, name, hname);
@@ -1277,6 +1298,50 @@ checkfree fn get_inline(map: const HeaderMap&, id: WellKnownHeader) -> const u8[
     return entry_value(map, map.entries[idx]);
 }
 
+fn make_header_entry_by_slot(
+    slot:           i64,
+    name:           const u8[:],
+    n_begin:        u16,
+    n_end:          u16,
+    v_begin:        u16,
+    v_end:          u16,
+    src_type:       u8,
+    extra_flags:    u8,
+    contains_comma: bool,
+) -> HeaderEntry, u32 {
+    let is_wk = slot >= 0 && slot < 63;
+    let flags = if is_wk {
+        http_internal::WELL_KNOWN_HEADER_FLAGS_LUT[slot & 63]
+    } else {
+        http_internal::well_known_header_flags(WellKnownHeader.Unknown, name)
+    };
+    let check_heur = !is_wk && (extra_flags & HEADER_FLAG_SENSITIVE) == 0;
+    let sens_flag: u8 = if check_heur && is_heuristic_sensitive_header(name) {
+        HEADER_FLAG_SENSITIVE
+    } else {
+        0
+    };
+    let hname = if is_wk {
+        http_internal::WELL_KNOWN_HEADER_HASH_LUT[slot & 63]
+    } else {
+        hash_header_name(name)
+    };
+    let comma_flag = if contains_comma { HEADER_FLAG_CONTAINS_COMMA } else { 0 };
+    let entry_flags = flags | sens_flag | comma_flag | extra_flags;
+    let entry = HeaderEntry {
+        name_begin:    n_begin,
+        name_end:      n_end,
+        values_begin:  v_begin,
+        values_end:    v_end,
+        next_idx:      0xFF,
+        flags:         entry_flags,
+        well_known_id: if is_wk { slot as u8 } else { 0xFF },
+        reserved:      src_type,
+        name_hash:     hname,
+    };
+    return entry, hname;
+}
+
 fn make_header_entry(
     name:        const u8[:],
     trimmed:     const u8[:],
@@ -1287,24 +1352,38 @@ fn make_header_entry(
     src_type:    u8,
     extra_flags: u8,
 ) -> HeaderEntry, WellKnownHeader, u32 {
-    let wk_id = classify_well_known_header(name);
-    let flags = http_internal::well_known_header_flags(wk_id, name);
-    let sens_flag: u8 = if is_heuristic_sensitive_header(name) { HEADER_FLAG_SENSITIVE } else { 0 };
-    let hname = http_internal::well_known_header_hash(wk_id, name);
-    let comma_flag = if trimmed.contains_byte(',') { HEADER_FLAG_CONTAINS_COMMA } else { 0 };
-    let entry_flags = flags | sens_flag | comma_flag | extra_flags;
-    let entry = HeaderEntry {
-        name_begin:    n_begin,
-        name_end:      n_end,
-        values_begin:  v_begin,
-        values_end:    v_end,
-        next_idx:      0xFF,
-        flags:         entry_flags,
-        well_known_id: if wk_id != WellKnownHeader.Unknown { well_known_to_slot(wk_id) as u8 } else { 0xFF },
-        reserved:      src_type,
-        name_hash:     hname,
-    };
+    let slot = classify_well_known_slot(name);
+    let wk_id = if slot < 63 { slot_to_well_known(slot) } else { WellKnownHeader.Unknown };
+    let entry, hname = make_header_entry_by_slot(
+        slot, name, n_begin, n_end, v_begin, v_end, src_type, extra_flags, trimmed.contains_byte(','),
+    );
     return entry, wk_id, hname;
+}
+
+fn append_slot_to_stack_raw(
+    map:            HeaderMap&,
+    spill_raw:      const u8[:],
+    slot:           i64,
+    name:           const u8[:],
+    trimmed:        const u8[:],
+    extra_flags:    u8,
+    contains_comma: bool,
+) {
+    let n_begin = map.raw_buf.len as u16;
+    map.raw_buf.append(name);
+    let n_end = map.raw_buf.len as u16;
+    map.raw_buf.append(trimmed);
+    let v_end = map.raw_buf.len as u16;
+    let entry, hname = make_header_entry_by_slot(
+        slot, name, n_begin, n_end, n_end, v_end, HEADER_SRC_STACK, extra_flags, contains_comma,
+    );
+    let new_idx = map.entries.len as u8;
+    http_internal::link_header_entry_by_slot(map, slot, name, hname, new_idx, spill_raw);
+    map.entries.push(entry);
+    map.header_contains_comma.push(contains_comma);
+    if slot >= 63 {
+        map.bloom.add_header(name);
+    }
 }
 
 fn append_to_stack_raw(
@@ -1314,19 +1393,10 @@ fn append_to_stack_raw(
     trimmed:     const u8[:],
     extra_flags: u8,
 ) {
-    let n_begin = map.raw_buf.len as u16;
-    map.raw_buf.append(name);
-    let n_end = map.raw_buf.len as u16;
-    map.raw_buf.append(trimmed);
-    let v_end = map.raw_buf.len as u16;
-    let entry, wk_id, hname = make_header_entry(
-        name, trimmed, n_begin, n_end, n_end, v_end, HEADER_SRC_STACK, extra_flags,
+    let slot = classify_well_known_slot(name);
+    append_slot_to_stack_raw(
+        map, spill_raw, slot, name, trimmed, extra_flags, trimmed.contains_byte(','),
     );
-    let new_idx = map.entries.len as u8;
-    http_internal::link_header_entry(map, wk_id, name, hname, new_idx, spill_raw);
-    map.entries.push(entry);
-    map.header_contains_comma.push((entry.flags & HEADER_FLAG_CONTAINS_COMMA) != 0);
-    map.bloom.add_header(name);
 }
 
 fn append_validated_header(map: HeaderMap&, name: const u8[:], trimmed: const u8[:]) -> bool {
@@ -1384,18 +1454,28 @@ fn append_validated_header_spill(
         http_internal::link_header_entry(map, wk_id, name, hname, new_idx, arena.spill_raw[..]);
         map.entries.push(entry);
         map.header_contains_comma.push((entry.flags & HEADER_FLAG_CONTAINS_COMMA) != 0);
+        if wk_id == WellKnownHeader.Unknown {
+            map.bloom.add_header(name);
+        }
     } else {
         arena.spill_entries.push(entry);
+        map.bloom.add_header(name);
     }
-    map.bloom.add_header(name);
     committed = true;
     return true;
 }
 
 fn append_header(map: HeaderMap&, name: const u8[:], value: const u8[:]) -> bool {
     let valid_name = is_valid_header_name(name) || is_valid_header_name_h2(name);
-    guard valid_name && is_valid_header_value(value) else { return false; }
-    return append_validated_header(map, name, value.trim_lws());
+    var has_comma = false;
+    let trimmed = value.trim_lws();
+    guard valid_name && scan_hdr_val_and_comma(value, has_comma) else { return false; }
+    guard map.entries.len < 128 else { return false; }
+    let needed = core::add_sat_i64(name.len, trimmed.len);
+    guard core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else { return false; }
+    let slot = classify_well_known_slot(name);
+    append_slot_to_stack_raw(map, "", slot, name, trimmed, 0, has_comma);
+    return true;
 }
 
 fn append_header_spill(
@@ -1452,7 +1532,9 @@ fn append_known_pipeline_header(
         name_hash:     hname,
     });
     map.header_contains_comma.push(contains_comma);
-    map.bloom.add_header(name);
+    if slot >= 64 {
+        map.bloom.add_header(name);
+    }
     return true;
 }
 
@@ -1536,10 +1618,27 @@ fn shift_raw_buf_left(map: HeaderMap&, from_offset: u16, delta: u16) {
     }
 }
 
+inline fn is_header_absent_fast(map: const HeaderMap&, slot: i64, name: const u8[:]) -> bool {
+    if slot >= 0 && slot < 63 {
+        return !has_inline_slot(map, slot as u8);
+    }
+    return map.bloom.is_empty() || !map.bloom.might_have_header(name);
+}
+
 fn replace_header_with_flags(map: HeaderMap&, name: const u8[:], value: const u8[:], extra_flags: u8) -> bool {
     let valid_name = is_valid_header_name(name) || is_valid_header_name_h2(name);
-    guard valid_name && is_valid_header_value(value) else { return false; }
+    var has_comma = false;
+    guard valid_name && scan_hdr_val_and_comma(value, has_comma) else { return false; }
     let trimmed = value.trim_lws();
+    let slot = classify_well_known_slot(name);
+    let needed = core::add_sat_i64(name.len, trimmed.len);
+    if is_header_absent_fast(map, slot, name) {
+        guard map.entries.len < 128 && core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else {
+            return false;
+        }
+        append_slot_to_stack_raw(map, "", slot, name, trimmed, extra_flags, has_comma);
+        return true;
+    }
     if http_internal::try_overwrite_single_header_in_place(map, name, trimmed, extra_flags != 0) {
         return true;
     }
@@ -1547,11 +1646,11 @@ fn replace_header_with_flags(map: HeaderMap&, name: const u8[:], value: const u8
     if map.has_header(name) {
         map.remove_header(name);
     }
-    let ok = append_validated_header(map, name, trimmed);
-    if ok && extra_flags != 0 && map.entries.len > 0 {
-        map.entries[map.entries.len - 1].flags |= extra_flags;
+    guard map.entries.len < 128 && core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else {
+        return false;
     }
-    return ok;
+    append_slot_to_stack_raw(map, "", slot, name, trimmed, extra_flags, has_comma);
+    return true;
 }
 
 fn insert_header(map: HeaderMap&, name: const u8[:], value: const u8[:]) -> bool {
@@ -1559,7 +1658,7 @@ fn insert_header(map: HeaderMap&, name: const u8[:], value: const u8[:]) -> bool
 }
 
 fn set_or_replace(map: HeaderMap&, name: const u8[:], value: const u8[:], is_sensitive: bool = false) -> bool {
-    let extra: u8 = if is_sensitive || is_heuristic_sensitive_header(name) { HEADER_FLAG_SENSITIVE } else { 0 };
+    let extra: u8 = if is_sensitive { HEADER_FLAG_SENSITIVE } else { 0 };
     return replace_header_with_flags(map, name, value, extra);
 }
 
@@ -1663,9 +1762,11 @@ fn finish_compaction(
         map.bloom.clear();
     }
     for &e in map.entries {
-        let ename = resolve_entry_name_buf(map.raw_buf[..], spill_raw, e);
-        if ename.len > 0 {
-            map.bloom.add_header(ename);
+        if e.well_known_id >= 64 {
+            let ename = resolve_entry_name_buf(map.raw_buf[..], spill_raw, e);
+            if ename.len > 0 {
+                map.bloom.add_header(ename);
+            }
         }
     }
 }

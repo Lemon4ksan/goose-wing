@@ -156,27 +156,28 @@ inline fn track_header_presence(
     return track_known_header_presence(tracker, id, val, hdr_idx);
 }
 
-const HEADER_VAL_LUT: const bool[256] = [
-    false, false, false, false, false, false, false, false, false, true, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+// Combined RFC 9110/9113 byte-class LUT (bit0: tchar, bit1: field-val, bit2: h2 lowercase tchar).
+const HDR_LEX_CLS: const u8[256] = [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x02, 0x07, 0x02, 0x07, 0x07, 0x07, 0x07, 0x07, 0x02, 0x02, 0x07, 0x07, 0x02, 0x07, 0x07, 0x02,
+    0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+    0x02, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03,
+    0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x02, 0x02, 0x02, 0x07, 0x07,
+    0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07,
+    0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x02, 0x07, 0x02, 0x07, 0x00,
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
 ];
 
 checkfree inline fn is_valid_header_value_byte(b: u8) -> bool {
-    return HEADER_VAL_LUT[b];
+    return (HDR_LEX_CLS[b] & 0x02) != 0;
 }
 
 // RFC 9112 Section 3: Request Line - Matches common HTTP methods via 32-bit little-endian integer bitcasting.
@@ -222,58 +223,52 @@ checkfree fn match_http_method_u32(raw: const u8[:]) -> const u8[:], i64, bool {
     return "", 0, false;
 }
 
-// RFC 9110 Section 5.6.2: Tokens - Validates an 8-byte SWAR chunk of tchar bytes.
+// RFC 9110 Section 5.6.2: Tokens - Branchless 8-byte tchar chunk check via HDR_LEX_CLS.
 checkfree inline fn is_valid_token_word_swar(src: const u8[:], i: i64) -> bool {
-    guard i >= 0 && i <= src.len else { return false; }
-    let chunk = src[i..];
-    guard chunk.len >= 8 else { return false; }
-    let w = http_internal::h1_read_le_u64(chunk);
-    guard !core::swar_has_ctl_or_del(w) else { return false; }
-    guard core::is_tchar(chunk[0]) && core::is_tchar(chunk[1]) &&
-        core::is_tchar(chunk[2]) && core::is_tchar(chunk[3]) else {
-        return false;
-    }
-    guard core::is_tchar(chunk[4]) && core::is_tchar(chunk[5]) &&
-        core::is_tchar(chunk[6]) && core::is_tchar(chunk[7]) else {
-        return false;
-    }
-    return true;
+    guard i >= 0 && i <= src.len - 8 else { return false; }
+    let lo = HDR_LEX_CLS[src[i]] & HDR_LEX_CLS[src[i + 1]] &
+        HDR_LEX_CLS[src[i + 2]] & HDR_LEX_CLS[src[i + 3]];
+    let hi = HDR_LEX_CLS[src[i + 4]] & HDR_LEX_CLS[src[i + 5]] &
+        HDR_LEX_CLS[src[i + 6]] & HDR_LEX_CLS[src[i + 7]];
+    return ((lo & hi) & 0x01) != 0;
 }
 
-// RFC 9110 Section 5.6.2: Tokens - Validates an HTTP token using 8-byte SWAR chunks and core::TCHAR_LUT.
+// RFC 9110 Section 5.6.2: Tokens - Validates an HTTP token using 4/1-byte branchless LUT steps.
 checkfree fn is_valid_token_swar(src: const u8[:]) -> bool {
     let n = src.len;
     guard n > 0 else { return false; }
     var i: i64 = 0;
-    while i >= 0 && i <= n && i + 8 <= n {
-        guard is_valid_token_word_swar(src, i) else { return false; }
-        i += 8;
+    while i >= 0 && i <= n - 4 {
+        let m = HDR_LEX_CLS[src[i]] & HDR_LEX_CLS[src[i + 1]] &
+            HDR_LEX_CLS[src[i + 2]] & HDR_LEX_CLS[src[i + 3]];
+        guard (m & 0x01) != 0 else { return false; }
+        i += 4;
     }
-    guard i >= 0 && i <= n else { return false; }
-    for b in src[i..] {
-        guard core::is_tchar(b) else { return false; }
+    while i >= 0 && i < n {
+        guard (HDR_LEX_CLS[src[i]] & 0x01) != 0 else { return false; }
+        i += 1;
     }
     return true;
 }
 
-// RFC 9110 Section 5.6.2: Tokens - Scans a valid token prefix using 8-byte SWAR acceleration.
+// RFC 9110 Section 5.6.2: Tokens - Scans a valid tchar prefix and returns its byte length.
+//
+// Example:
+//   src = "Content-Length: 42\r\n" -> returns 14
+checkfree inline fn scan_tchar_prefix_len(src: const u8[:]) -> i64 {
+    let n = src.len;
+    var i: i64 = 0;
+    while i >= 0 && i < n && (HDR_LEX_CLS[src[i]] & 0x01) != 0 { i += 1; }
+    return i;
+}
+
+// RFC 9110 Section 5.6.2: Tokens - Scans a valid token prefix using LUT classification.
 //
 // Example:
 //   src = "Content-Length: 42\r\n"
 //   returns: 14, true
 checkfree fn scan_token_swar(src: const u8[:]) -> i64, bool {
-    let n = src.len;
-    guard n > 0 else { return 0, false; }
-    var i: i64 = 0;
-    while i >= 0 && i <= n && i + 8 <= n {
-        if !is_valid_token_word_swar(src, i) {
-            break;
-        }
-        i += 8;
-    }
-    while i >= 0 && i < n && core::is_tchar(src[i]) {
-        i += 1;
-    }
+    let i = scan_tchar_prefix_len(src);
     guard i > 0 else { return 0, false; }
     return i, true;
 }
@@ -283,21 +278,63 @@ checkfree fn is_valid_header_name(name: const u8[:]) -> bool {
     return is_valid_token_swar(name);
 }
 
-// RFC 9113 Section 8.2.1: Wire lowercase ASCII validation for HTTP/2 & HTTP/3 headers
+// RFC 9113 Section 8.2.1: Wire lowercase ASCII validation for HTTP/2 & HTTP/3 headers.
 checkfree fn is_valid_header_name_h2(name: const u8[:]) -> bool {
     guard name.len > 0 else { return false; }
     let body = if name[0] == ':' { name[1..] } else { name };
-    guard body.len > 0 else { return false; }
-    for b in body {
-        if b >= 'A' && b <= 'Z' { return false; }
-        guard core::is_tchar(b) else { return false; }
+    let n = body.len;
+    guard n > 0 else { return false; }
+    var i: i64 = 0;
+    while i >= 0 && i <= n - 4 {
+        let m = HDR_LEX_CLS[body[i]] & HDR_LEX_CLS[body[i + 1]] &
+            HDR_LEX_CLS[body[i + 2]] & HDR_LEX_CLS[body[i + 3]];
+        guard (m & 0x04) != 0 else { return false; }
+        i += 4;
+    }
+    while i >= 0 && i < n {
+        guard (HDR_LEX_CLS[body[i]] & 0x04) != 0 else { return false; }
+        i += 1;
     }
     return true;
 }
 
 checkfree fn is_valid_header_value(val: const u8[:]) -> bool {
-    for b in val {
-        guard is_valid_header_value_byte(b) else { return false; }
+    let n = val.len;
+    var i: i64 = 0;
+    while i >= 0 && i <= n - 8 {
+        let w = core::read_le_u64(val, i);
+        if core::swar_has_ctl_or_del(w) { break; }
+        i += 8;
+    }
+    while i >= 0 && i < n {
+        guard (HDR_LEX_CLS[val[i]] & 0x02) != 0 else { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// Single-pass 64-bit SWAR header-value validator and comma detector (RFC 9110 Section 5.5).
+//
+// Example:
+//   val = "gzip, br" -> returns true, has_comma = true
+checkfree inline fn scan_hdr_val_and_comma(val: const u8[:], has_comma: bool&) -> bool {
+    has_comma = false;
+    let n = val.len;
+    var i: i64 = 0;
+    while i >= 0 && i <= n - 8 {
+        let w = core::read_le_u64(val, i);
+        if core::swar_has_ctl_or_del(w) { break; }
+        let xc = w ^ 0x2C2C2C2C2C2C2C2C;
+        if ((xc - 0x0101010101010101) & (~xc) & 0x8080808080808080) != 0 {
+            has_comma = true;
+        }
+        i += 8;
+    }
+    while i >= 0 && i < n {
+        let b = val[i];
+        guard (HDR_LEX_CLS[b] & 0x02) != 0 else { return false; }
+        if b == ',' { has_comma = true; }
+        i += 1;
     }
     return true;
 }
@@ -450,7 +487,7 @@ fn validate_transfer_encoding_value(val: const u8[:]) -> bool {
 }
 
 // Fast header name hash (FNV-1a 32-bit case-folded)
-checkfree fn hash_header_name(name: const u8[:]) -> u32 {
+checkfree inline fn hash_header_name(name: const u8[:]) -> u32 {
     var h: u32 = core::FNV1A_32_OFFSET;
     for b in name {
         let folded = if b >= 'A' && b <= 'Z' { b | 0x20 } else { b };

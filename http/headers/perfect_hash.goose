@@ -50,44 +50,144 @@ checkfree inline fn header_id_to_bit(id: KnownHeaderId) -> u32 {
     return 0;
 }
 
+checkfree inline fn eq_hdr6(s: const u8[:], e0: u32, e1: u16) -> bool {
+    guard s.len >= 6 else { return false; }
+    let d0 = (core::read_le_u32(s, 0) | 0x20202020) ^ e0;
+    let d1 = ((core::read_le_u16(s, 4) | 0x2020) ^ e1) as u32;
+    return (d0 | d1) == 0;
+}
+
+checkfree inline fn eq_hdr7(s: const u8[:], e0: u32, e1: u32) -> bool {
+    guard s.len >= 7 else { return false; }
+    let d0 = (core::read_le_u32(s, 0) | 0x20202020) ^ e0;
+    let d1 = (core::read_le_u32(s, 3) | 0x20202020) ^ e1;
+    return (d0 | d1) == 0;
+}
+
+checkfree inline fn eq_hdr10(s: const u8[:], m0: u64, e0: u64, e1: u16) -> bool {
+    guard s.len >= 10 else { return false; }
+    let d0 = (core::read_le_u64(s, 0) | m0) ^ e0;
+    let d1 = ((core::read_le_u16(s, 8) | 0x2020) ^ e1) as u64;
+    return (d0 | d1) == 0;
+}
+
+checkfree inline fn eq_hdr_2w(s: const u8[:], off2: i64, m0: u64, e0: u64, m1: u64, e1: u64) -> bool {
+    guard off2 >= 0 && s.len >= 8 && off2 <= s.len - 8 else { return false; }
+    let d0 = (core::read_le_u64(s, 0) | m0) ^ e0;
+    let d1 = (core::read_le_u64(s, off2) | m1) ^ e1;
+    return (d0 | d1) == 0;
+}
+
+checkfree inline fn eq_hdr17(
+    s:        const u8[:],
+    m0:       u64,
+    e0:       u64,
+    mid_mask: u8,
+    mid_exp:  u8,
+    m1:       u64,
+    e1:       u64,
+) -> bool {
+    guard s.len >= 17 else { return false; }
+    let d0 = (core::read_le_u64(s, 0) | m0) ^ e0;
+    let dm = ((s[8] | mid_mask) ^ mid_exp) as u64;
+    let d1 = (core::read_le_u64(s, 9) | m1) ^ e1;
+    return (d0 | dm | d1) == 0;
+}
+
 // Identifies hot-path HTTP headers in O(1) via (len, lowercase first byte) dispatch
-// and direct ASCII case-folded comparison without scanning the 63-header table.
+// and branchless masked little-endian integer comparisons (0x00 mask on '-' to prevent '\r' alias).
 //
 // Example:
 //   name = "Content-Length"
 //   returns: KnownHeaderId.ContentLength
-inline fn identify_known_header(name: const u8[:]) -> KnownHeaderId {
+checkfree inline fn identify_known_header(name: const u8[:]) -> KnownHeaderId {
     let n = name.len;
     guard n >= 4 && n <= 17 else { return KnownHeaderId.Unknown; }
-    let key = ((n as u16) << 8) | core::to_lower_ascii_byte(name[0]);
+    let key = ((n as u16) << 8) | (name[0] | 0x20);
     return match key {
-        0x0468 => if name.eq_ascii_fold("host") { KnownHeaderId.Host } else { KnownHeaderId.Unknown },
-        0x0464 => if name.eq_ascii_fold("date") { KnownHeaderId.Date } else { KnownHeaderId.Unknown },
-        0x0661 => if name.eq_ascii_fold("accept") { KnownHeaderId.Accept } else { KnownHeaderId.Unknown },
-        0x0663 => if name.eq_ascii_fold("cookie") { KnownHeaderId.Cookie } else { KnownHeaderId.Unknown },
-        0x066F => if name.eq_ascii_fold("origin") { KnownHeaderId.Origin } else { KnownHeaderId.Unknown },
-        0x0673 => if name.eq_ascii_fold("server") { KnownHeaderId.Server } else { KnownHeaderId.Unknown },
-        0x0665 => if name.eq_ascii_fold("expect") { KnownHeaderId.Expect } else { KnownHeaderId.Unknown },
-        0x0775 => if name.eq_ascii_fold("upgrade") { KnownHeaderId.Upgrade } else { KnownHeaderId.Unknown },
-        0x0A63 => if name.eq_ascii_fold("connection") { KnownHeaderId.Connection } else { KnownHeaderId.Unknown },
-        0x0A75 => if name.eq_ascii_fold("user-agent") { KnownHeaderId.UserAgent } else { KnownHeaderId.Unknown },
-        0x0C63 => if name.eq_ascii_fold("content-type") { KnownHeaderId.ContentType } else { KnownHeaderId.Unknown },
-        0x0D61 => if name.eq_ascii_fold("authorization") {
+        0x0468 => if (core::read_le_u32(name, 0) | 0x20202020) == 0x74736F68 {
+            KnownHeaderId.Host
+        } else {
+            KnownHeaderId.Unknown
+        },
+        0x0464 => if (core::read_le_u32(name, 0) | 0x20202020) == 0x65746164 {
+            KnownHeaderId.Date
+        } else {
+            KnownHeaderId.Unknown
+        },
+        0x0661 => if eq_hdr6(name, 0x65636361, 0x7470) {
+            KnownHeaderId.Accept
+        } else {
+            KnownHeaderId.Unknown
+        },
+        0x0663 => if eq_hdr6(name, 0x6B6F6F63, 0x6569) {
+            KnownHeaderId.Cookie
+        } else {
+            KnownHeaderId.Unknown
+        },
+        0x066F => if eq_hdr6(name, 0x6769726F, 0x6E69) {
+            KnownHeaderId.Origin
+        } else {
+            KnownHeaderId.Unknown
+        },
+        0x0673 => if eq_hdr6(name, 0x76726573, 0x7265) {
+            KnownHeaderId.Server
+        } else {
+            KnownHeaderId.Unknown
+        },
+        0x0665 => if eq_hdr6(name, 0x65707865, 0x7463) {
+            KnownHeaderId.Expect
+        } else {
+            KnownHeaderId.Unknown
+        },
+        0x0775 => if eq_hdr7(name, 0x72677075, 0x65646172) {
+            KnownHeaderId.Upgrade
+        } else {
+            KnownHeaderId.Unknown
+        },
+        0x0A63 => if eq_hdr10(name, 0x2020202020202020, 0x697463656E6E6F63, 0x6E6F) {
+            KnownHeaderId.Connection
+        } else {
+            KnownHeaderId.Unknown
+        },
+        0x0A75 => if eq_hdr10(name, 0x2020200020202020, 0x6567612D72657375, 0x746E) {
+            KnownHeaderId.UserAgent
+        } else {
+            KnownHeaderId.Unknown
+        },
+        0x0C63 => if eq_hdr_2w(
+            name, 4, 0x0020202020202020, 0x2D746E65746E6F63, 0x2020202000202020, 0x657079742D746E65,
+        ) {
+            KnownHeaderId.ContentType
+        } else {
+            KnownHeaderId.Unknown
+        },
+        0x0D61 => if eq_hdr_2w(
+            name, 5, 0x2020202020202020, 0x7A69726F68747561, 0x2020202020202020, 0x6E6F6974617A6972,
+        ) {
             KnownHeaderId.Authorization
         } else {
             KnownHeaderId.Unknown
         },
-        0x0E63 => if name.eq_ascii_fold("content-length") {
+        0x0E63 => if eq_hdr_2w(
+            name, 6, 0x0020202020202020, 0x2D746E65746E6F63, 0x2020202020200020, 0x6874676E656C2D74,
+        ) {
             KnownHeaderId.ContentLength
         } else {
             KnownHeaderId.Unknown
         },
-        0x1174 => if name.eq_ascii_fold("transfer-encoding") {
+        0x1174 => if eq_hdr17(
+            name, 0x2020202020202020, 0x726566736E617274, 0x00, '-',
+            0x2020202020202020, 0x676E69646F636E65,
+        ) {
             KnownHeaderId.TransferEncoding
         } else {
             KnownHeaderId.Unknown
         },
-        0x1173 => if name.eq_ascii_fold("sec-websocket-key") {
+        0x1173 => if eq_hdr17(
+            name, 0x2020202000202020, 0x736265772D636573, 0x20, 'o',
+            0x2020200020202020, 0x79656B2D74656B63,
+        ) {
             KnownHeaderId.SecWebSocketKey
         } else {
             KnownHeaderId.Unknown
