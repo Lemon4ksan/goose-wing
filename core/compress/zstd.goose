@@ -3339,7 +3339,7 @@ fn encode_sequences(seqs: const ZstdSeq[:], rep_initial: u32[3], out_buf: u8[>..
     let _ = bw_finish_direct(container, bit_count, out_buf);
 }
 
-fn count_match_len(src: const u8[:], p: i64, curr: i64, n: i64) -> i64 {
+checkfree fn count_match_len(src: const u8[:], p: i64, curr: i64, n: i64) -> i64 {
     let avail = n - curr;
     let p_end = p + avail;
     guard p >= 0 && curr >= 0 && curr <= n && n <= src.len && p <= p_end && p_end <= src.len else {
@@ -3348,7 +3348,19 @@ fn count_match_len(src: const u8[:], p: i64, curr: i64, n: i64) -> i64 {
     let ps = src[p..p_end];
     let cs = src[curr..n];
     let limit = min(ps.len, cs.len);
+    guard limit >= 0 && limit <= ps.len && limit <= cs.len else { return 0; }
     var m: i64 = 0;
+    while m >= 0 && m + 32 <= limit {
+        let d0 = read_le_u64(ps, m) ^ read_le_u64(cs, m);
+        if d0 != 0 { return m + (ctz(d0) >> 3); }
+        let d1 = read_le_u64(ps, m + 8) ^ read_le_u64(cs, m + 8);
+        if d1 != 0 { return m + 8 + (ctz(d1) >> 3); }
+        let d2 = read_le_u64(ps, m + 16) ^ read_le_u64(cs, m + 16);
+        if d2 != 0 { return m + 16 + (ctz(d2) >> 3); }
+        let d3 = read_le_u64(ps, m + 24) ^ read_le_u64(cs, m + 24);
+        if d3 != 0 { return m + 24 + (ctz(d3) >> 3); }
+        m += 32;
+    }
     while m >= 0 && m + 8 <= limit {
         let diff = read_le_u64(ps, m) ^ read_le_u64(cs, m);
         if diff != 0 {
@@ -3607,11 +3619,11 @@ fn encode_huf_stream_backwards<B>(
     return bw_finish_direct(container, bit_count, out_buf);
 }
 
-fn encode_huf_4streams_payload(
+fn encode_huf_4streams_payload<B>(
     lits:    const u8[:],
     codes:   const u16[256]&,
     nbits:   const u8[256]&,
-    payload: u8[>..]&,
+    payload: B&,
 ) -> bool {
     let n = lits.len;
     let c1 = (n + 3) / 4;
@@ -3667,13 +3679,13 @@ fn emit_compressed_literals_header<B>(size_fmt: u32, regen: i64, comp: i64, out_
     return comp_try_write_le_u32(out_buf, lo as u32) && out_buf.try_push(hi);
 }
 
-fn encode_huf_literals_body(
+fn encode_huf_literals_body<B>(
     lits:     const u8[:],
     codes:    const u16[256]&,
     nbits:    const u8[256]&,
     weights:  const u8[256]&,
     num_syms: i32,
-    payload:  u8[>..]&,
+    payload:  B&,
 ) -> bool {
     guard write_direct_huf_weights(weights, num_syms, payload) else { return false; }
     if lits.len < 1024 {
@@ -3693,7 +3705,21 @@ fn resolve_huf_literals_format(regen: i64, comp: i64) -> u32, i64, bool {
     return 3, 5, true;
 }
 
-fn try_encode_huffman_literals(lits: const u8[:], lit_sec: u8[>..]&) -> bool {
+fn finish_huf_literals_section<B>(r_sz: i64, payload: const u8[:], lit_sec: B&) -> bool {
+    let c_sz = payload.len;
+    let sfmt, hdr_len, ok_fmt = resolve_huf_literals_format(r_sz, c_sz);
+    guard ok_fmt && hdr_len + c_sz < raw_literals_encoded_size(r_sz) else { return false; }
+
+    let mark = lit_sec.len;
+    guard emit_compressed_literals_header(sfmt, r_sz, c_sz, lit_sec) &&
+          lit_sec.try_append(payload) else {
+        lit_sec.resize(mark);
+        return false;
+    }
+    return true;
+}
+
+fn try_encode_huffman_literals<B>(lits: const u8[:], lit_sec: B&) -> bool {
     guard lits.len >= 32 else { return false; }
     var codes:    u16[256] = [0; 256];
     var nbits:    u8[256]  = [0; 256];
@@ -3701,25 +3727,22 @@ fn try_encode_huffman_literals(lits: const u8[:], lit_sec: u8[>..]&) -> bool {
     var num_syms: i32      = 0;
     guard build_zstd_lit_huf_model(lits, codes, nbits, weights, num_syms) else { return false; }
 
+    if lits.len <= 4096 {
+        var payload_s: u8[..4224] = [];
+        guard encode_huf_literals_body(lits, codes, nbits, weights, num_syms, payload_s) else {
+            return false;
+        }
+        return finish_huf_literals_section(lits.len, payload_s[..], lit_sec);
+    }
+
     var payload: u8[>..] = [];
     guard encode_huf_literals_body(lits, codes, nbits, weights, num_syms, payload) else {
         return false;
     }
-    let c_sz = payload.len;
-    let r_sz = lits.len;
-    let sfmt, hdr_len, ok_fmt = resolve_huf_literals_format(r_sz, c_sz);
-    guard ok_fmt && hdr_len + c_sz < raw_literals_encoded_size(r_sz) else { return false; }
-
-    let mark = lit_sec.len;
-    guard emit_compressed_literals_header(sfmt, r_sz, c_sz, lit_sec) &&
-          lit_sec.try_append(payload[..]) else {
-        lit_sec.resize(mark);
-        return false;
-    }
-    return true;
+    return finish_huf_literals_section(lits.len, payload[..], lit_sec);
 }
 
-fn encode_zstd_literals_section(lits: const u8[:], lit_sec: u8[>..]&) -> bool {
+fn encode_zstd_literals_section<B>(lits: const u8[:], lit_sec: B&) -> bool {
     if lits.len >= 2 && is_uniform_bytes(lits) {
         return emit_literals_header_type(lits.len, 1, lit_sec) && lit_sec.try_push(lits[0]);
     }
@@ -3810,7 +3833,13 @@ fn find_matches_small(
 ) -> i64 {
     let n = src.len;
     let hash_mask = (table.len - 1) as u32;
-    let hash_shift: u32 = if table.len == 1024 { 22 } else { 20 };
+    let hash_shift: u32 = if table.len == 1024 {
+        22
+    } else if table.len == 2048 {
+        21
+    } else {
+        20
+    };
     var nb_seq:  i64 = 0;
     var lit_sum: i64 = 0;
     var anchor:  i64 = 0;
@@ -3964,11 +3993,14 @@ fn emit_small_literals_smart<B>(
         return emit_raw_literals_header(n_lit, out_buf) &&
                emit_small_literals(chunk, seqs, nb_seq, tail_pos, out_buf);
     }
+    if n_lit <= 4096 {
+        var lits_s: u8[..4096] = [];
+        guard emit_small_literals(chunk, seqs, nb_seq, tail_pos, lits_s) else { return false; }
+        return encode_zstd_literals_section(lits_s[..], out_buf);
+    }
     var lits: u8[>..] = [];
     guard emit_small_literals(chunk, seqs, nb_seq, tail_pos, lits) else { return false; }
-    var lit_sec: u8[>..] = [];
-    guard encode_zstd_literals_section(lits[..], lit_sec) else { return false; }
-    return out_buf.try_append(lit_sec[..]);
+    return encode_zstd_literals_section(lits[..], out_buf);
 }
 
 fn compress_block_with_scratch<B>(
@@ -4042,6 +4074,18 @@ fn compress_block_tiny<B>(
     return compress_block_with_scratch(chunk, rep, is_last, level, out_buf, table[..], seqs[..]);
 }
 
+fn compress_block_small4k<B>(
+    chunk:   const u8[:],
+    rep:     u32[3]&,
+    is_last: bool,
+    level:   i32,
+    out_buf: B&,
+) -> bool {
+    var table: u16[2048]           = [0; 2048];
+    var seqs:  CodedSmallSeq[1024] = [CodedSmallSeq {}; 1024];
+    return compress_block_with_scratch(chunk, rep, is_last, level, out_buf, table[..], seqs[..]);
+}
+
 fn compress_block_medium<B>(
     chunk:   const u8[:],
     rep:     u32[3]&,
@@ -4089,6 +4133,9 @@ fn compress_block<B>(
 ) -> bool {
     if chunk.len <= 2048 {
         return compress_block_tiny(chunk, rep, is_last, level, out_buf);
+    }
+    if chunk.len <= 4096 {
+        return compress_block_small4k(chunk, rep, is_last, level, out_buf);
     }
     if chunk.len <= 16384 {
         return compress_block_medium(chunk, rep, is_last, level, out_buf);
