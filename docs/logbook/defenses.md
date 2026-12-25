@@ -167,7 +167,7 @@ not edit manually.
 
 ## RouteCacheDoubleFree
 
-- [server/cache.goose:238](../../server/cache.goose#L238):
+- [server/cache.goose:227](../../server/cache.goose#L227):
   Clear generation before recycling so copied HttpRouteCache handles fail
   ownership validation instead of double-freeing.
 
@@ -197,7 +197,7 @@ not edit manually.
 
 ## WsUpgradeOrigin
 
-- [server/reactor_io_internal.goose:1654](../../server/reactor_io_internal.goose#L1654):
+- [server/reactor_io_internal.goose:1615](../../server/reactor_io_internal.goose#L1615):
   Rebase `chunk` with `raw_off` so preliminary upgrade parsing and WS/h2c
   promotion apply suffix-relative `consumed` counts past drained GET requests.
 
@@ -480,7 +480,7 @@ not edit manually.
 
 ## conn-retire-on-recv-err
 
-- [grpc/client.goose:955](../../grpc/client.goose#L955):
+- [grpc/client.goose:954](../../grpc/client.goose#L954):
   Any receive failure (EOF, socket error, CONTINUATION or framing error,
   control/window-update failure, or HPACK desync) can leave the connection
   closed, desynchronized, or with await_cont set on the shared hpack_idx slot.
@@ -511,6 +511,12 @@ not edit manually.
 - [net/http_connect.goose:89](../../net/http_connect.goose#L89) (`verify_connect_tunnel_response`):
   Fails closed with TunnelBufferedTooManyBytes on trailing bytes after CONNECT
   200 CRLFCRLF and rejects non-200 replies.
+
+## connect-tunnel-handoff
+
+- [wire/h1_stream_transport.goose:454](../../wire/h1_stream_transport.goose#L454):
+  RFC 9110 Section 9.3.6 bytes arriving after a 2xx CONNECT head belong to the
+  tunnel, never res.body; keep them for subsequent recv_slice.
 
 ## content-encoding-digest-order
 
@@ -583,7 +589,7 @@ not edit manually.
 
 ## corrupt-rio-quarantine-retire
 
-- [server/reactor_accel_internal.goose:329](../../server/reactor_accel_internal.goose#L329):
+- [server/reactor_accel_internal.goose:319](../../server/reactor_accel_internal.goose#L319):
   Clear stale RIO inflight flags so reactor_reset_accel_slot clears quarantine
   before returning slot to pool.
 
@@ -823,6 +829,12 @@ not edit manually.
   Strips trailing slash on rule.path_prefix and requires end-of-path or '/'
   boundary after canonicalization; removing lets '/admin' match
   '/administrator'.
+
+## edge-rl-preserve-freelist
+
+- [security/rate_limit_internal.goose:631](../../security/rate_limit_internal.goose#L631):
+  Temporarily clear free_head around nest_arena_acquire so pushing a new larger
+  slot never pops and orphans a smaller free slot's sub-arena spans.
 
 ## edge-unreported-ready
 
@@ -1076,7 +1088,7 @@ not edit manually.
 
 ## h1-chunked-ready-and-hdr-cap
 
-- [server/server.goose:1290](../../server/server.goose#L1290) (`is_chunked_body_ready`):
+- [server/server.goose:1255](../../server/server.goose#L1255) (`is_chunked_body_ready`):
   Walks chunk lengths and validates trailers via parse_chunked_trailers;
   removing misfires on embedded 0\r\n\r\n sequences inside chunk payloads.
 - [server/server_h1_internal.goose:923](../../server/server_h1_internal.goose#L923) (`handle_pipelined_parse_failure`):
@@ -1108,7 +1120,7 @@ not edit manually.
 
 ## h1-head-no-body
 
-- [spar/h1.goose:453](../../spar/h1.goose#L453):
+- [spar/h1.goose:454](../../spar/h1.goose#L454):
   RFC 9112 Section 6.3 rule 1 forbids response bodies for HEAD; consuming
   Content-Length or chunk bytes would desync the next keep-alive response.
 
@@ -1152,13 +1164,13 @@ not edit manually.
 
 ## h1-stream-req-framing
 
-- [wire/h1_stream_transport.goose:408](../../wire/h1_stream_transport.goose#L408) (`validate_h1_stream_request_framing`):
+- [wire/h1_stream_transport.goose:421](../../wire/h1_stream_transport.goose#L421) (`validate_h1_stream_request_framing`):
   Rejects outbound Transfer-Encoding and requires Content-Length to match
   req.body.len even for empty bodies before single-shot encode_h1_request.
 
 ## h1-stream-resp-framing
 
-- [wire/h1_stream_transport.goose:124](../../wire/h1_stream_transport.goose#L124) (`read_h1_stream_final_head`):
+- [wire/h1_stream_transport.goose:137](../../wire/h1_stream_transport.goose#L137) (`read_h1_stream_final_head`):
   Rejects Transfer-Encoding/Content-Length on interim 1xx responses and
   Transfer-Encoding on HTTP/1.0 (RFC 9112 Sections 6.1 and 6.3).
 
@@ -1206,10 +1218,10 @@ not edit manually.
 
 ## h2-body-spill-isolation
 
-- [server/h2_mux_streams_internal.goose:346](../../server/h2_mux_streams_internal.goose#L346) (`stash_pending_response_body`):
+- [server/h2_mux_streams_internal.goose:347](../../server/h2_mux_streams_internal.goose#L347) (`stash_pending_response_body`):
   Spills >8 KiB response tails into SpillSlabPool and resets stream on
   exhaustion; removing drops or corrupts unsent HTTP/2 response bodies.
-- [server/h2_mux_streams_internal.goose:514](../../server/h2_mux_streams_internal.goose#L514) (`load_h2_stream_body`):
+- [server/h2_mux_streams_internal.goose:515](../../server/h2_mux_streams_internal.goose#L515) (`load_h2_stream_body`):
   Clears st.body after copying into out_req.body and releases spill slabs;
   removing leaks client request bytes into response DATA on partial send.
 
@@ -1273,10 +1285,10 @@ not edit manually.
 
 ## h2-header-name-cap
 
-- [server/h2_mux_types_internal.goose:526](../../server/h2_mux_types_internal.goose#L526) (`encode_h2_response_headers_block`):
+- [server/h2_mux_types_internal.goose:520](../../server/h2_mux_types_internal.goose#L520) (`encode_h2_response_headers_block`):
   Sizes lower_name to 256 B and guards name_slice.len <= lower_name.cap before
   lowercasing; removing aborts on response header names > 64 B.
-- [server/h2_mux_types_internal.goose:748](../../server/h2_mux_types_internal.goose#L748) (`encode_h2_response_trailers_block`):
+- [server/h2_mux_types_internal.goose:742](../../server/h2_mux_types_internal.goose#L742) (`encode_h2_response_trailers_block`):
   Sizes lower_name to 256 B and guards name_slice.len <= lower_name.cap before
   lowercasing; removing aborts on trailer header names > 64 B.
 
@@ -1314,7 +1326,7 @@ not edit manually.
 
 ## h2-rejected-continuation
 
-- [server/h2_mux_streams_internal.goose:848](../../server/h2_mux_streams_internal.goose#L848) (`accumulate_rejected_headers_block`):
+- [server/h2_mux_streams_internal.goose:849](../../server/h2_mux_streams_internal.goose#L849) (`accumulate_rejected_headers_block`):
   Retains continuation_stream_id until END_HEADERS on stream-level rejections
   and decompresses rejected HEADERS; removing causes false GOAWAY and HPACK
   desync (RFC 9113 Section 4.3).
@@ -1348,7 +1360,7 @@ not edit manually.
 
 ## h2-slab-reclaim-err
 
-- [server/h2_mux_streams_internal.goose:1064](../../server/h2_mux_streams_internal.goose#L1064) (`ingest_h2_server_frames`):
+- [server/h2_mux_streams_internal.goose:1065](../../server/h2_mux_streams_internal.goose#L1065) (`ingest_h2_server_frames`):
   Reclaims 64 KiB SpillSlabs via cleanup_h2_server_session on fatal ingress
   errors.
 
@@ -1366,7 +1378,7 @@ not edit manually.
 
 ## h2-stream-err-boundary
 
-- [server/h2_mux_streams_internal.goose:905](../../server/h2_mux_streams_internal.goose#L905) (`is_h2_stream_level_header_error`):
+- [server/h2_mux_streams_internal.goose:906](../../server/h2_mux_streams_internal.goose#L906) (`is_h2_stream_level_header_error`):
   Routes PROTOCOL_ERROR on an active stream HEADERS frame (except 0-byte
   non-END_HEADERS) to RST_STREAM instead of GOAWAY so one bad trailer cannot
   kill the connection (RFC 9113 Section 8.1).
@@ -1410,47 +1422,47 @@ not edit manually.
 
 ## h3-edge-conn-cap
 
-- [server/reactor_accel_internal.goose:1185](../../server/reactor_accel_internal.goose#L1185):
+- [server/reactor_accel_internal.goose:1053](../../server/reactor_accel_internal.goose#L1053):
   Checks h3_edge_open() validity and caps tracked connections at 1024.
 
 ## h3-edge-event-filter
 
-- [server/reactor_accel_internal.goose:1671](../../server/reactor_accel_internal.goose#L1671):
+- [server/reactor_accel_internal.goose:1539](../../server/reactor_accel_internal.goose#L1539):
   Handles control/reset events before allocating stream slots and resets
   overflowed streams.
 
 ## h3-header-name-cap
 
-- [server/reactor.goose:427](../../server/reactor.goose#L427) (`handle_h3_server_datagram`):
+- [server/reactor.goose:437](../../server/reactor.goose#L437) (`handle_h3_server_datagram`):
   Bounds lname to 256 B and guards hdr_name.len <= lname.cap before lowercasing;
   removing aborts on header names > 64 B.
 
 ## h3-host-authority-match
 
-- [server/reactor_accel_internal.goose:1522](../../server/reactor_accel_internal.goose#L1522):
+- [server/reactor_accel_internal.goose:1390](../../server/reactor_accel_internal.goose#L1390):
   Rejects mismatched :authority and host and suppresses duplicate host (RFC 9114
   Section 4.3.1).
 
 ## h3-key-zeroize
 
-- [server/reactor.goose:554](../../server/reactor.goose#L554):
+- [server/reactor.goose:564](../../server/reactor.goose#L564):
   Wipes loaded PEM private key buffer before returning.
 
 ## h3-pem-zeroize
 
-- [server/reactor_accel_internal.goose:1165](../../server/reactor_accel_internal.goose#L1165):
+- [server/reactor_accel_internal.goose:1033](../../server/reactor_accel_internal.goose#L1033):
   Wipes PEM read scratch chunk before returning.
 
 ## h3-pool-isolation
 
-- [client/session/h3_quic_internal.goose:875](../../client/session/h3_quic_internal.goose#L875):
+- [client/session/h3_quic_internal.goose:881](../../client/session/h3_quic_internal.goose#L881):
   Mirror build_live_hop_pool_key (NIK, tenant_id_hash, socket_auth_binding) so
   cross-site, cross-tenant, and differently-authed H3 requests never coalesce
   onto one QUIC connection.
 
 ## h3-pool-isolation-race
 
-- [client/session/h3_quic_internal.goose:797](../../client/session/h3_quic_internal.goose#L797) (`has_pooled_h3_endpoint`):
+- [client/session/h3_quic_internal.goose:799](../../client/session/h3_quic_internal.goose#L799) (`has_pooled_h3_endpoint`):
   Matches isolation_hash on pooled H3 endpoint checks when non-zero.
 
 ## h3-push-qpack-sid
@@ -1474,11 +1486,11 @@ not edit manually.
 
 ## h3-sni-coalescing
 
-- [server/reactor_accel_internal.goose:1535](../../server/reactor_accel_internal.goose#L1535) (`h3_dispatch_edge_pipeline`):
+- [server/reactor_accel_internal.goose:1403](../../server/reactor_accel_internal.goose#L1403) (`h3_dispatch_edge_pipeline`):
   Rejects requests whose :authority or Host conflicts with tls_sni (or resolves
   to a configured vhost when tls_sni is empty) with 421 Misdirected Request (RFC
   9110, RFC 9114), blocking cross-vhost coalescing.
-- [server/reactor_accel_internal.goose:2127](../../server/reactor_accel_internal.goose#L2127) (`h3_small_send_response`):
+- [server/reactor_accel_internal.goose:1995](../../server/reactor_accel_internal.goose#L1995) (`h3_small_send_response`):
   Applies the same 421 Misdirected Request SNI/vhost conflict guard on the
   small-footprint HTTP/3 state path before execute_pipeline.
 
@@ -1604,7 +1616,7 @@ not edit manually.
 
 ## hpack-dyn-size-sync
 
-- [server/h2_mux_types_internal.goose:495](../../server/h2_mux_types_internal.goose#L495) (`emit_pending_dyn_size_updates`):
+- [server/h2_mux_types_internal.goose:489](../../server/h2_mux_types_internal.goose#L489) (`emit_pending_dyn_size_updates`):
   Tracks min pending size and emits 0x20 dynamic table size updates after
   SETTINGS_HEADER_TABLE_SIZE; removing desyncs encoder/decoder dynamic tables
   (RFC 7541 Section 4.2).
@@ -1783,24 +1795,24 @@ not edit manually.
 
 ## ktls-eagain-nonfatal
 
-- [server/reactor_io_internal.goose:3155](../../server/reactor_io_internal.goose#L3155) (`classify_ktls_recv_turn`):
+- [server/reactor_io_internal.goose:3110](../../server/reactor_io_internal.goose#L3110) (`classify_ktls_recv_turn`):
   Treats recvd == -2 as non-fatal in classify_ktls_recv_turn; removing drops
   idle kTLS slots.
 
 ## ktls-eof-alert-close
 
-- [server/reactor_io_internal.goose:3167](../../server/reactor_io_internal.goose#L3167):
+- [server/reactor_io_internal.goose:3122](../../server/reactor_io_internal.goose#L3122):
   Always signals close on EOF/alert so level-triggered epoll cannot spin.
 
 ## ktls-no-worker-sleep
 
-- [server/reactor_io_internal.goose:161](../../server/reactor_io_internal.goose#L161):
+- [server/reactor_io_internal.goose:133](../../server/reactor_io_internal.goose#L133):
   Bounds EAGAIN spins to 64 tries without sleeping 1.5s inside the reactor
   worker.
 
 ## l2-ipv6-distinct-ip
 
-- [server/reactor_accel_internal.goose:2375](../../server/reactor_accel_internal.goose#L2375) (`format_l2_client_ip`):
+- [server/reactor_accel_internal.goose:2243](../../server/reactor_accel_internal.goose#L2243) (`format_l2_client_ip`):
   Formats all 16 IPv6 bytes instead of a constant "ipv6-l2" tag so distinct
   peers sharing a UDP port keep separate L2 routes and rate-limit keys.
 
@@ -1818,10 +1830,10 @@ not edit manually.
 
 ## lock-order
 
-- [tls/backend_pure_internal.goose:1428](../../tls/backend_pure_internal.goose#L1428):
+- [tls/backend_pure_internal.goose:1443](../../tls/backend_pure_internal.goose#L1443):
   ensure IO buffer before acquiring CIPHER_SLOTS so lock order stays ENDPOINT ->
   CIPHER.
-- [tls/backend_pure_internal.goose:1658](../../tls/backend_pure_internal.goose#L1658):
+- [tls/backend_pure_internal.goose:1673](../../tls/backend_pure_internal.goose#L1673):
   ensure IO buffer before acquiring CIPHER_SLOTS so lock order stays ENDPOINT ->
   CIPHER.
 
@@ -1851,7 +1863,7 @@ not edit manually.
 
 ## masque-ipv6-encode
 
-- [client/session/realtime_internal.goose:1302](../../client/session/realtime_internal.goose#L1302) (`encode_masque_target_host`):
+- [client/session/realtime_internal.goose:1254](../../client/session/realtime_internal.goose#L1254) (`encode_masque_target_host`):
   Strips IPv6 brackets, validates syntax, rejects zone IDs, and encodes ':' as
   %3A per RFC 9298 Section 2; removing emits unencoded IPv6 literals rejected by
   proxies.
@@ -1886,7 +1898,7 @@ not edit manually.
 
 ## mmap-wire-rollback
 
-- [server/server.goose:2230](../../server/server.goose#L2230) (`write_static_mmap_wire_opened`):
+- [server/server.goose:2195](../../server/server.goose#L2195) (`write_static_mmap_wire_opened`):
   Resizes wire_out back to prev_len unless verify_mmap_transfer_complete
   succeeds; removing leaves partial static headers in wire_out.
 
@@ -1993,7 +2005,7 @@ not edit manually.
 
 ## page-ring-h2-cleanup
 
-- [server/server.goose:1944](../../server/server.goose#L1944):
+- [server/server.goose:1909](../../server/server.goose#L1909):
   Releases partial H2 streams and pipeline slabs before return.
 
 ## page-ring-h2-persist
@@ -2035,7 +2047,7 @@ not edit manually.
   Recycles bid via uring_recycle_pbuf on every exit (out-of-range slot,
   ENOBUFS/ECANCELED, EOF, error, and post-copy). Skipping any branch permanently
   leaks provided buffers until reads fail with ENOBUFS.
-- [server/reactor_accel_internal.goose:537](../../server/reactor_accel_internal.goose#L537) (`reactor_dispatch_uring_recv_cqe`):
+- [server/reactor_accel_internal.goose:527](../../server/reactor_accel_internal.goose#L527) (`reactor_dispatch_uring_recv_cqe`):
   Arms defer uring_recycle_pbuf right after extracting bid and clears
   pbuf_pending only immediately before TLS/plain helpers that recycle bid
   unconditionally on every branch. Any missed recycle permanently exhausts
@@ -2240,9 +2252,9 @@ not edit manually.
 
 ## pure-tls-scaling
 
-- [tls/backend_pure_internal.goose:1611](../../tls/backend_pure_internal.goose#L1611):
+- [tls/backend_pure_internal.goose:1626](../../tls/backend_pure_internal.goose#L1626):
   Seal app-data outside global TLS_LOCK_* once `in_step` pins this slot.
-- [tls/backend_pure_internal.goose:1909](../../tls/backend_pure_internal.goose#L1909):
+- [tls/backend_pure_internal.goose:1924](../../tls/backend_pure_internal.goose#L1924):
   Decrypt app-data records outside global TLS_LOCK_* once `in_step` pins this
   slot.
 
@@ -2392,34 +2404,31 @@ not edit manually.
 
 ## reactor-eof-after-data
 
-- [server/reactor_io_internal.goose:175](../../server/reactor_io_internal.goose#L175) (`reactor_read_bounded_turns`):
+- [server/reactor_io_internal.goose:147](../../server/reactor_io_internal.goose#L147) (`reactor_read_bounded_turns`):
   Returns any_recvd || chunk.len > 0 and suppresses close when EOF/-1 follows
   earlier bytes; removing drops complete pipelined requests.
 
 ## reactor-full-leftover-close
 
-- [server/reactor_io_internal.goose:1921](../../server/reactor_io_internal.goose#L1921):
+- [server/reactor_io_internal.goose:1876](../../server/reactor_io_internal.goose#L1876):
   Closes the slot when leftover hits REACTOR_INGRESS_CAP with zero bytes
   consumed.
 
 ## reactor-h2-slab-reclaim
 
-- [server/reactor.goose:154](../../server/reactor.goose#L154) (`free_worker_h2_session`):
+- [server/reactor.goose:162](../../server/reactor.goose#L162) (`free_worker_h2_session`):
   Calls cleanup_h2_server_session on slot teardown; removing leaks 64 KiB
   SpillSlabs.
 
 ## reactor-quarantine-order
 
-- [server/reactor_accel_internal.goose:722](../../server/reactor_accel_internal.goose#L722):
-  Cancels/quarantines async ops before closing FD and only frees SoA slot when
-  retired.
 - [server/reactor_conn_internal.goose:707](../../server/reactor_conn_internal.goose#L707):
   Cancels/quarantines async ops before closing FD and only frees SoA slot when
   retired.
 
 ## reassembly-overhead
 
-- [tls/backend_pure_internal.goose:1134](../../tls/backend_pure_internal.goose#L1134) (`pure_decrypt_one_hs_record_buf`):
+- [tls/backend_pure_internal.goose:1149](../../tls/backend_pure_internal.goose#L1149) (`pure_decrypt_one_hs_record_buf`):
   Checks decrypted dec_len against hs_plain capacity after AEAD open; checking
   pre-decrypt ciphertext length rejects valid near-cap multi-record flights (RFC
   8446 Section 5.1).
@@ -2529,7 +2538,7 @@ not edit manually.
 
 ## rio-corrupt-no-spin
 
-- [server/reactor_accel_internal.goose:351](../../server/reactor_accel_internal.goose#L351):
+- [server/reactor_accel_internal.goose:341](../../server/reactor_accel_internal.goose#L341):
   Disables RIO mode and listener tag after CQ teardown so epoll waits.
 
 ## rio-cq-teardown
@@ -2538,7 +2547,7 @@ not edit manually.
   Releases all active RIO link slots before calling
   native_rio_close_cq(host.rio_cq) and zeroing rio_cq so corrupt-CQ recovery
   leaves no live link referencing a closed completion queue.
-- [server/reactor_accel_internal.goose:310](../../server/reactor_accel_internal.goose#L310) (`reactor_handle_corrupt_rio_cq`):
+- [server/reactor_accel_internal.goose:300](../../server/reactor_accel_internal.goose#L300) (`reactor_handle_corrupt_rio_cq`):
   Closes active slots with slot_rio_rq != 0 and resets quarantined slots before
   deregistering the slab buffer and closing RIO CQs. Reversing this order leaves
   live request queues pointing at deregistered memory.
@@ -2552,7 +2561,7 @@ not edit manually.
 
 ## rio-single-unstarve
 
-- [server/reactor_accel_internal.goose:375](../../server/reactor_accel_internal.goose#L375):
+- [server/reactor_accel_internal.goose:365](../../server/reactor_accel_internal.goose#L365):
   Runs starvation recovery after 1-element TX completion batches too.
 
 ## rio-slot-quarantine
@@ -2591,6 +2600,13 @@ not edit manually.
   Keys entries on handler_id and url_key, restores Content-Type/ETag on hit, and
   gates HitStaleNeedsUpdate with is_updating; removing allows cross-route
   poisoning or SWR lockup.
+
+## route-cache-trim-s51
+
+- [server/cache.goose:137](../../server/cache.goose#L137):
+  Defer nest_arena_trim to cache_invalidate because cache_store runs inside
+  drain_pipelined_stream_turns while `rem: const u8[:]` is still live (Goose
+  §5.1).
 
 ## router-abs-uri-remap
 
@@ -2704,7 +2720,7 @@ not edit manually.
 
 ## shared-session-tag
 
-- [client/session/h3_quic_internal.goose:740](../../client/session/h3_quic_internal.goose#L740):
+- [client/session/h3_quic_internal.goose:739](../../client/session/h3_quic_internal.goose#L739):
   Use client::alloc_client_session_tag so eager factory sessions and lazy
   zero-tag sessions never collide on the same session_tag.
 
@@ -2754,7 +2770,7 @@ not edit manually.
 
 ## sni-key-zeroize
 
-- [server/sni.goose:90](../../server/sni.goose#L90) (`sni_zeroize_slot_key`):
+- [server/sni.goose:88](../../server/sni.goose#L88) (`sni_zeroize_slot_key`):
   Zeroizes key arena span before freeing or overwriting SNI entries; removing
   leaves stale private key PEM bytes in g_sni_key_arena.
 
@@ -2794,11 +2810,7 @@ not edit manually.
 
 ## stale-tx-gen
 
-- [server/reactor_accel_internal.goose:735](../../server/reactor_accel_internal.goose#L735) (`try_handle_uring_short_tx_cqe`):
-  Requires !slot_tx_notif_pending and a non-zero slot_uring_tx_gen[slot]
-  matching slot_gen[slot] before re-sending rem_len - sent. Without the
-  generation check, a recycled slot can re-send a closed conn's slab.
-- [server/reactor_accel_internal.goose:854](../../server/reactor_accel_internal.goose#L854) (`try_handle_wk_uring_short_tx_cqe`):
+- [server/reactor_accel_internal.goose:722](../../server/reactor_accel_internal.goose#L722) (`try_handle_wk_uring_short_tx_cqe`):
   Worker-local short-TX check requiring !slot_tx_notif_pending and
   wk.accel.slot_uring_tx_gen[slot] != 0 matching wk.accel.slot_gen[slot] before
   compacting and re-queuing unsent bytes.
@@ -2837,7 +2849,7 @@ not edit manually.
 
 ## stream-proxy-hdr-strip
 
-- [client/session/response_stream_internal.goose:1788](../../client/session/response_stream_internal.goose#L1788):
+- [client/session/response_stream_internal.goose:1794](../../client/session/response_stream_internal.goose#L1794):
   Strips Proxy-Authorization and hop-by-hop headers before proxied stream hops.
 
 ## stream-reader-framing
@@ -2905,24 +2917,24 @@ not edit manually.
 
 ## tls-eof-drain-tx
 
-- [server/reactor_io_internal.goose:1729](../../server/reactor_io_internal.goose#L1729):
+- [server/reactor_io_internal.goose:1688](../../server/reactor_io_internal.goose#L1688):
   Uses reactor_request_slot_close so queued response bytes drain before close.
 
 ## tls-ep-drain-all
 
-- [server/reactor_io_internal.goose:2346](../../server/reactor_io_internal.goose#L2346):
+- [server/reactor_io_internal.goose:2301](../../server/reactor_io_internal.goose#L2301):
   Drains outbound BIO until n <= 0 (bounded to 1024 iterations = 8 MiB) instead
   of stopping at 8 iterations (64 KiB) and stranding ciphertext.
 
 ## tls-ep-overflow-close
 
-- [server/reactor_io_internal.goose:2476](../../server/reactor_io_internal.goose#L2476):
+- [server/reactor_io_internal.goose:2431](../../server/reactor_io_internal.goose#L2431):
   Closes the native TLS endpoint when active slots overflow before clearing
   tls_hs_eps so the OpenSSL/SChannel handle cannot leak.
 
 ## tls-fatal-latch
 
-- [tls/backend_pure_internal.goose:1788](../../tls/backend_pure_internal.goose#L1788) (`mark_pure_slot_fatal`):
+- [tls/backend_pure_internal.goose:1803](../../tls/backend_pure_internal.goose#L1803) (`mark_pure_slot_fatal`):
   Latches slot.stage=Failed alongside slot.peer_closed and cs.peer_closed so
   write_app and shutdown refuse sealing after fatal read errors (RFC 8446
   Section 6.2).
@@ -2935,7 +2947,7 @@ not edit manually.
 
 ## tls-sni-mtls-strict
 
-- [server/reactor_io_internal.goose:2767](../../server/reactor_io_internal.goose#L2767):
+- [server/reactor_io_internal.goose:2722](../../server/reactor_io_internal.goose#L2722):
   Rejects unregistered non-empty SNI as well as absent SNI when mTLS overrides
   exist.
 - [server/server_transport_internal.goose:1555](../../server/server_transport_internal.goose#L1555):
@@ -3032,7 +3044,7 @@ not edit manually.
 
 ## umem-leak
 
-- [server/reactor_accel_internal.goose:2480](../../server/reactor_accel_internal.goose#L2480) (`serve_h3_af_xdp`):
+- [server/reactor_accel_internal.goose:2348](../../server/reactor_accel_internal.goose#L2348) (`serve_h3_af_xdp`):
   Returns desc.addr via af_xdp_fill_push on every drop, failed decode/write, or
   failed af_xdp_tx_submit branch, and drains completed TX frames in
   recycle_af_xdp_completions. Missing any return path permanently leaks UMEM
@@ -3164,7 +3176,7 @@ not edit manually.
 
 ## ws-ext-cap
 
-- [server/server.goose:614](../../server/server.goose#L614) (`defer_ws_upgrade`):
+- [server/server.goose:579](../../server/server.goose#L579) (`defer_ws_upgrade`):
   Rejects WebSocket extensions exceeding 256 bytes before deferring upgrade;
   removing truncates extension headers.
 
@@ -3192,7 +3204,7 @@ not edit manually.
 
 ## ws-nonce-csprng
 
-- [client/session/realtime_internal.goose:159](../../client/session/realtime_internal.goose#L159) (`prepare_ws_upgrade_request`):
+- [client/session/realtime_internal.goose:157](../../client/session/realtime_internal.goose#L157) (`prepare_ws_upgrade_request`):
   Generates each Sec-WebSocket-Key from CSPRNG/sim_rng, fails closed on RNG
   error, and zeroizes the 16B nonce; removing produces predictable static
   handshake keys.
@@ -3210,21 +3222,21 @@ not edit manually.
 
 ## ws-proxy-hdr-strip
 
-- [client/session/realtime_internal.goose:630](../../client/session/realtime_internal.goose#L630) (`strip_ws_proxy_headers`):
+- [client/session/realtime_internal.goose:583](../../client/session/realtime_internal.goose#L583) (`strip_ws_proxy_headers`):
   Strips Proxy-Authorization, Proxy-Connection, and non-Upgrade hop-by-hop
   headers while keeping Connection: Upgrade and Upgrade: websocket for RFC 6455
   handshake.
 
 ## ws-recv-bounds
 
-- [client/session/realtime_internal.goose:1110](../../client/session/realtime_internal.goose#L1110):
+- [client/session/realtime_internal.goose:1059](../../client/session/realtime_internal.goose#L1059):
   Enforce overall deadline and control/fragment caps matching
   realtime::ws_recv_frame so H3 epoll timeouts and ping floods cannot spin
   indefinitely.
 
 ## ws-route-dedup
 
-- [server/server.goose:441](../../server/server.goose#L441) (`add_ws_route`):
+- [server/server.goose:406](../../server/server.goose#L406) (`add_ws_route`):
   Updates matching canonical WebSocket route paths in place; removing allows
   duplicate stale route entries.
 
@@ -3248,14 +3260,14 @@ not edit manually.
 ## ws-status-version
 
 - [realtime/ws_live.goose:113](../../realtime/ws_live.goose#L113) (`parse_http1_status_code`):
-  Requires HTTP/1.1 before parsing the status code so malformed or HTTP/1.0
-  status lines cannot complete a WebSocket upgrade (RFC 6455 §4.1, RFC 9112
-  §2.3). Parses the 3-digit HTTP/1.1 status code from a raw response header
-  block.
+  Defaults to HTTP/1.1 only so malformed or HTTP/1.0 status lines cannot
+  complete a WebSocket upgrade (RFC 6455 §4.1, RFC 9112 §2.3); SSE callers opt
+  in via `allow_http10 = true` while malformed status lines remain rejected.
+  Parses the 3-digit HTTP/1.x status code from a raw response header block.
 
 ## ws-subproto-exact
 
-- [client/session/realtime_internal.goose:306](../../client/session/realtime_internal.goose#L306) (`validate_ws_101_response`):
+- [client/session/realtime_internal.goose:258](../../client/session/realtime_internal.goose#L258) (`validate_ws_101_response`):
   Rejects comma-joined or case-mismatched Sec-WebSocket-Protocol tokens via
   exact has_subprotocol_token; removing violates RFC 6455 Section 4.2.2.
 
@@ -3324,12 +3336,7 @@ not edit manually.
   Sets tx_notif_pending on URING_CQE_F_MORE until the matching URING_CQE_F_NOTIF
   arrives. Partial-TX re-arm and Writable signaling both wait for !tx_inflight
   && !tx_notif_pending so slab bytes stay intact while pinned by the kernel.
-- [server/reactor_accel_internal.goose:820](../../server/reactor_accel_internal.goose#L820) (`reactor_dispatch_uring_send_cqe`):
-  Legacy g_reactor_accel SEND handler sets slot_tx_notif_pending on
-  URING_CQE_F_MORE and holds release_uring_tx_buf, short-TX state reset, and
-  close teardown until !slot_tx_inflight && !slot_tx_notif_pending after the
-  matching URING_CQE_F_NOTIF. Early release causes DMA UAF or data leaks.
-- [server/reactor_accel_internal.goose:941](../../server/reactor_accel_internal.goose#L941) (`reactor_dispatch_uring_send_cqe`):
+- [server/reactor_accel_internal.goose:809](../../server/reactor_accel_internal.goose#L809) (`reactor_dispatch_uring_send_cqe`):
   Worker-local SEND handler keeps the TX slab, pending flushes, and
   close_after_tx teardown pinned until both slot_tx_inflight and
   slot_tx_notif_pending clear after URING_CQE_F_NOTIF, preventing buffer reuse

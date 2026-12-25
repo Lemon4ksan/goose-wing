@@ -674,7 +674,7 @@ Do not edit manually.
 
 ## rfc-9000-stream-demux
 
-- [server/reactor_accel_internal.goose:1766](../../server/reactor_accel_internal.goose#L1766) (`h3_dispatch_quic_event`):
+- [server/reactor_accel_internal.goose:1634](../../server/reactor_accel_internal.goose#L1634) (`h3_dispatch_quic_event`):
   Demuxes StreamReadable events by stream ID low bits (& 0x03): 2 routes
   client-initiated unidirectional streams to h3_edge_feed_uni_stream, 0 routes
   client-initiated bidirectional streams to h3_edge_feed_bidi_stream (RFC 9000
@@ -682,11 +682,11 @@ Do not edit manually.
 
 ## rfc-9204-qpack-order
 
-- [server/reactor_accel_internal.goose:1417](../../server/reactor_accel_internal.goose#L1417) (`h3_drain_one_qpack_stream`):
+- [server/reactor_accel_internal.goose:1285](../../server/reactor_accel_internal.goose#L1285) (`h3_drain_one_qpack_stream`):
   Peeks QPACK instructions via h3_peek_qpack_kind and consumes only bytes
   written to QUIC or queued into state.tx_streams, keeping strict in-order
   delivery on encoder/decoder unidirectional streams (RFC 9204).
-- [server/reactor_accel_internal.goose:2054](../../server/reactor_accel_internal.goose#L2054) (`h3_small_drain_one_qpack_stream`):
+- [server/reactor_accel_internal.goose:1922](../../server/reactor_accel_internal.goose#L1922) (`h3_small_drain_one_qpack_stream`):
   Mirrors peek-then-consume ordering on H3EdgeSmallState, draining queued QPACK
   bytes ahead of new direct writes.
 
@@ -712,7 +712,7 @@ Do not edit manually.
 
 ## rio-batch-order
 
-- [server/reactor_accel_internal.goose:360](../../server/reactor_accel_internal.goose#L360) (`reactor_dispatch_rio_batch`):
+- [server/reactor_accel_internal.goose:350](../../server/reactor_accel_internal.goose#L350) (`reactor_dispatch_rio_batch`):
   Runs multi-result RIO batches in two passes, dispatching TX completions (pass
   0) before RX completions (pass 1) so TX pool buffers free before RX handlers
   serialize replies. Retries queued writes if rio_tx_pool_starved and
@@ -720,7 +720,7 @@ Do not edit manually.
 
 ## rio-completion-drain
 
-- [server/reactor_accel_internal.goose:125](../../server/reactor_accel_internal.goose#L125) (`reactor_dispatch_single_rio_result`):
+- [server/reactor_accel_internal.goose:115](../../server/reactor_accel_internal.goose#L115) (`reactor_dispatch_single_rio_result`):
   Matches socket_context with reactor_accel_match_any_token so quarantined slots
   still drain with matching non-zero slot_gen. When rio_tx_cq == 0, releases the
   TX pool bid from bits 8..23 of request_context and decrements
@@ -771,14 +771,14 @@ Do not edit manually.
 
 ## uring-cqe-priority
 
-- [server/reactor_accel_internal.goose:1055](../../server/reactor_accel_internal.goose#L1055) (`reactor_step_uring_completions`):
+- [server/reactor_accel_internal.goose:923](../../server/reactor_accel_internal.goose#L923) (`reactor_step_uring_completions`):
   Dispatches CQEs in two passes, handling SEND and EPOLL tags (pass 0) before
   ACCEPT, POLL, and RECV (pass 1) so completed TX slabs return to the pool
   before incoming requests allocate new send buffers.
 
 ## uring-multishot-accept
 
-- [server/reactor_accel_internal.goose:614](../../server/reactor_accel_internal.goose#L614) (`reactor_dispatch_uring_accept_cqe`):
+- [server/reactor_accel_internal.goose:604](../../server/reactor_accel_internal.goose#L604) (`reactor_dispatch_uring_accept_cqe`):
   Re-arms multishot accept only when URING_CQE_F_MORE == 0 && !draining &&
   listener_fd > 0 so kernel termination of the multishot SQE does not stop
   accepting new connections.
@@ -789,7 +789,7 @@ Do not edit manually.
   Clears rx_armed/rx_canceling and re-arms via sync_slot_interest only when
   URING_CQE_F_MORE == 0 on valid, unpaused, non-EOF slots, preventing duplicate
   SQEs and silent read stalls.
-- [server/reactor_accel_internal.goose:542](../../server/reactor_accel_internal.goose#L542) (`reactor_dispatch_uring_recv_cqe`):
+- [server/reactor_accel_internal.goose:532](../../server/reactor_accel_internal.goose#L532) (`reactor_dispatch_uring_recv_cqe`):
   Clears slot_rx_armed/slot_rx_canceling and re-arms multishot RX only when
   URING_CQE_F_MORE == 0 (including ENOBUFS/ECANCELED) on active non-closing
   slots. Re-arming while F_MORE is set duplicates SQEs; omitting re-arm when
@@ -797,7 +797,7 @@ Do not edit manually.
 
 ## uring-short-tx-compact
 
-- [server/reactor_accel_internal.goose:652](../../server/reactor_accel_internal.goose#L652) (`requeue_uring_short_tx_span`):
+- [server/reactor_accel_internal.goose:642](../../server/reactor_accel_internal.goose#L642) (`requeue_uring_short_tx_span`):
   Bounds partial-TX compaction with sub_sat_i64/add_sat_i64 and explicit checks
   against accel.slab.len, copies unsent bytes to base_off, and re-queues
   URING_OP_SEND before updating rem_len. Shifts unsent io_uring TX slab bytes to
