@@ -708,7 +708,7 @@ fn ensure_forwarded_head_framing_spill(
 ) -> bool {
     let has_cl = http::has_header_spill(forward_headers, forward_arena, "content-length");
     if http::has_header_slices(in_headers, spill_entries, spill_raw, "transfer-encoding") {
-        guard !has_cl && http_version != "HTTP/1.0" else { return false; }
+        guard !has_cl && !http_version.eq_ascii_fold("HTTP/1.0") else { return false; }
         if !http::has_header_spill(forward_headers, forward_arena, "transfer-encoding") {
             let te_val = http::get_header_slices(in_headers, spill_entries, spill_raw, "transfer-encoding").trim_lws();
             guard te_val.len > 0 else { return false; }
@@ -748,6 +748,43 @@ fn ensure_forwarded_body_framing_spill(
     var cl_buf: u8[..32] = [];
     body.len.format_i64_dec(cl_buf);
     return http::append_header_spill(forward_headers, forward_arena, "Content-Length", cl_buf[..]);
+}
+
+// Enforces RFC 9110 Section 7.6.2 Max-Forwards hop decrement and zero-hop halt on stack `HeaderMap`.
+fn apply_max_forwards_policy(
+    method:          const u8[:],
+    forward_headers: http::HeaderMap&,
+) -> proxy::ProxyPrepareStatus {
+    guard method.eq_ascii_fold("TRACE") || method.eq_ascii_fold("OPTIONS") else {
+        return proxy::ProxyPrepareStatus.Ok;
+    }
+    var found = false;
+    var hops = 0 as u64;
+    for &entry in forward_headers.entries {
+        guard http::entry_name(forward_headers, entry).eq_ascii_fold("max-forwards") else {
+            continue;
+        }
+        let val = http::entry_value(forward_headers, entry).trim_lws();
+        let parsed, ok = val.parse_u64_dec();
+        guard ok else { return proxy::ProxyPrepareStatus.BadRequest400; }
+        if !found {
+            hops = parsed;
+            found = true;
+        } else {
+            guard parsed == hops else { return proxy::ProxyPrepareStatus.BadRequest400; }
+        }
+    }
+    guard found else { return proxy::ProxyPrepareStatus.Ok; }
+    // RFC 9110 Section 7.6.2: Max-Forwards - MUST NOT forward the request when Max-Forwards is zero.
+    guard hops > 0 else { return proxy::ProxyPrepareStatus.MaxForwardsZeroLocal; }
+    var mf_buf: u8[..24] = [];
+    let next_hops = core::sub_sat_u64(hops, 1);
+    next_hops.format_u64_dec(mf_buf);
+    return if http::set_or_replace(forward_headers, "Max-Forwards", mf_buf[..]) {
+        proxy::ProxyPrepareStatus.Ok
+    } else {
+        proxy::ProxyPrepareStatus.BadRequest400
+    };
 }
 
 // Enforces RFC 9110 Section 7.6.2 Max-Forwards hop decrement and zero-hop halt on TRACE and OPTIONS.

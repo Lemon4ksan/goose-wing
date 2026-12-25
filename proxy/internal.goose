@@ -65,7 +65,7 @@ inline fn is_valid_upstream_host(host: const u8[:]) -> bool {
 }
 
 inline fn record_target_dispatch(target: proxy::UpstreamTarget&) {
-    target.active_conns = (core::add_sat_u64(target.active_conns as u64, 1)) as i32;
+    target.active_conns = min(core::add_sat_i64(max(target.active_conns, 0), 1), 2147483647) as i32;
     target.total_requests = core::add_sat_u64(target.total_requests, 1);
 }
 
@@ -75,12 +75,12 @@ inline fn dec_active_conns(target: proxy::UpstreamTarget&) {
 }
 
 inline fn inc_target_successes(target: proxy::UpstreamTarget&) -> i32 {
-    target.successes = (core::add_sat_u64(target.successes as u64, 1)) as i32;
+    target.successes = min(core::add_sat_i64(max(target.successes, 0), 1), 2147483647) as i32;
     return target.successes;
 }
 
 inline fn inc_target_fails(target: proxy::UpstreamTarget&) -> i32 {
-    target.fails = (core::add_sat_u64(target.fails as u64, 1)) as i32;
+    target.fails = min(core::add_sat_i64(max(target.fails, 0), 1), 2147483647) as i32;
     return target.fails;
 }
 
@@ -163,7 +163,8 @@ fn select_weighted_rr_dynamic(cluster: proxy::UpstreamCluster&, n: i32) -> i32, 
     record_target_dispatch(cluster.targets[chosen]);
     if chosen < cluster.dyn_balancer.entries.len {
         let cur_inf = cluster.dyn_balancer.entries[chosen].active_inflight;
-        cluster.dyn_balancer.entries[chosen].active_inflight = (core::add_sat_u64(cur_inf as u64, 1)) as i32;
+        cluster.dyn_balancer.entries[chosen].active_inflight =
+            min(core::add_sat_i64(max(cur_inf, 0), 1), 2147483647) as i32;
     }
     return chosen, true;
 }
@@ -355,10 +356,10 @@ fn gcd_positive_i32(a_in: i32, b_in: i32) -> i32 {
 }
 
 inline fn step_weighted_round_robin(bal: proxy::DynamicWeightBalancer&, n: i32) -> i64 {
-    let next_idx = core::add_sat_i64(bal.current_index, 1) as i32;
-    bal.current_index = if next_idx >= n || next_idx < 0 { 0 } else { next_idx };
+    let next_idx = core::add_sat_i64(bal.current_index, 1);
+    bal.current_index = if next_idx >= n || next_idx < 0 { 0 } else { next_idx as i32 };
     if bal.current_index == 0 {
-        bal.current_weight = core::sub_sat_i64(bal.current_weight, bal.weight_gcd) as i32;
+        bal.current_weight = min(max(core::sub_sat_i64(bal.current_weight, bal.weight_gcd), 0), 2147483647) as i32;
         if bal.current_weight <= 0 {
             bal.current_weight = bal.max_effective_weight;
         }
@@ -447,18 +448,20 @@ inline fn sync_cluster_target_health(
     let target .= cluster.targets[target_idx];
     let is_up = (new_state == proxy::HealthState.Up);
     target.is_healthy = is_up;
+    let fails_i32 = min(health.consecutive_failures, 2147483647) as i32;
+    let succ_i32 = min(health.consecutive_successes, 2147483647) as i32;
     if is_up {
         if health.consecutive_failures == 0 {
             target.fails = 0;
         } else {
-            target.fails = max(target.fails, health.consecutive_failures as i32);
+            target.fails = max(target.fails, fails_i32);
         }
         target.health_state = proxy::UpstreamHealthState.Up;
     } else if new_state == proxy::HealthState.Probing {
         target.health_state = proxy::UpstreamHealthState.Probing;
-        target.successes = max(health.consecutive_successes as i32, 1);
+        target.successes = max(succ_i32, 1);
     } else {
-        target.fails = max(cluster.max_fails, health.consecutive_failures as i32);
+        target.fails = max(cluster.max_fails, fails_i32);
         target.health_state = proxy::UpstreamHealthState.Down;
     }
     if target_idx < cluster.dyn_balancer.entries.len {
@@ -469,7 +472,8 @@ inline fn sync_cluster_target_health(
 }
 
 inline fn inc_timeouts_count(cnt: i32&) {
-    cnt = (core::add_sat_u64(cnt as u64, 1)) as i32;
+    let cur: i64 = cnt;
+    cnt = min(core::add_sat_i64(max(cur, 0), 1), 2147483647) as i32;
 }
 
 // ---- Upstream Authority & Connection Exchange Helpers ---------------------
@@ -628,13 +632,25 @@ enum UpstreamProtoMode {
     Http1Only,
 }
 
+inline fn alpn_csv_has_token(alpn_csv: const u8[:], target: const u8[:]) -> bool {
+    var tok = core::make_byte_tokenizer(alpn_csv, ',');
+    loop {
+        let raw_tok, ok = core::token_next(tok);
+        guard ok else { break; }
+        if raw_tok.trim_lws().eq_ascii_fold(target) {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn resolve_alpn_csv_for_mode(
     up_tls:     const proxy::UpstreamTlsConfig&,
     allow_h2:   bool,
     proto_mode: UpstreamProtoMode,
 ) -> const u8[:], bool {
     if proto_mode == UpstreamProtoMode.Http1Only {
-        if up_tls.alpn.len > 0 && !up_tls.alpn[..].contains_fold("http/1.1") {
+        if up_tls.alpn.len > 0 && !alpn_csv_has_token(up_tls.alpn[..], "http/1.1") {
             return "", false;
         }
         return "http/1.1", true;
@@ -1198,17 +1214,7 @@ fn open_async_probe_tls(
     return true;
 }
 
-fn flush_async_probe_tls_tx(slot: proxy::TargetProbeSlot&) -> i32 {
-    if slot.tls_tx_sent >= slot.tls_tx_buf.len {
-        slot.tls_tx_buf.clear();
-        slot.tls_tx_sent = 0;
-        var tmp: u8[2048] = [0; 2048];
-        let n, st = tls::tls_endpoint_drain_wire(slot.tls_ep, tmp[..]);
-        guard st == tls::TlsBackendStatus.Ok else { return -1; }
-        if n > 0 {
-            guard n <= tmp.len && slot.tls_tx_buf.try_set(tmp[..n]) else { return -1; }
-        }
-    }
+inline fn send_async_probe_tls_tx_buf(slot: proxy::TargetProbeSlot&) -> i32 {
     let tx_len = slot.tls_tx_buf.len;
     while slot.tls_tx_sent >= 0 && slot.tls_tx_sent < tx_len {
         let tx_off = slot.tls_tx_sent;
@@ -1222,6 +1228,19 @@ fn flush_async_probe_tls_tx(slot: proxy::TargetProbeSlot&) -> i32 {
     slot.tls_tx_buf.clear();
     slot.tls_tx_sent = 0;
     return 1;
+}
+
+fn flush_async_probe_tls_tx(slot: proxy::TargetProbeSlot&) -> i32 {
+    var tmp: u8[2048] = [0; 2048];
+    for _ in 32 {
+        let rc = send_async_probe_tls_tx_buf(slot);
+        guard rc > 0 else { return rc; }
+        let n, st = tls::tls_endpoint_drain_wire(slot.tls_ep, tmp[..]);
+        guard st == tls::TlsBackendStatus.Ok else { return -1; }
+        if n == 0 { return 1; }
+        guard n > 0 && n <= tmp.len && slot.tls_tx_buf.try_set(tmp[..n]) else { return -1; }
+    }
+    return 0;
 }
 
 inline fn feed_async_probe_hs_rx(slot: proxy::TargetProbeSlot&, rx_tmp: u8[4096]&) -> i32 {
@@ -1320,45 +1339,44 @@ fn feed_async_probe_tls_wire(slot: proxy::TargetProbeSlot&) -> i64, bool {
     let n_w = net::fd_recv(slot.probe_fd, wire_in[..], 0);
     guard n_w != -1 else { return -1, false; }
     if n_w > 0 && n_w <= wire_in.len {
-        let _, fst = tls::tls_endpoint_feed_wire(slot.tls_ep, wire_in[..n_w]);
-        guard fst == tls::TlsBackendStatus.Ok || fst == tls::TlsBackendStatus.WantWrite else {
+        let fed_n, fst = tls::tls_endpoint_feed_wire(slot.tls_ep, wire_in[..n_w]);
+        guard fed_n == n_w && (fst == tls::TlsBackendStatus.Ok || fst == tls::TlsBackendStatus.WantWrite) else {
             return n_w, false;
         }
     }
     return n_w, true;
 }
 
-inline fn read_async_probe_tls_app(
-    slot:            proxy::TargetProbeSlot&,
-    n_w:             i64,
-    rem:             i64,
-    expected_status: u16,
+inline fn read_async_probe_tls_app_step(
+    slot:  proxy::TargetProbeSlot&,
+    n_w:   i64,
+    chunk: u8[512]&,
 ) -> i32 {
-    var chunk: u8[512] = [0; 512];
+    let rem = core::sub_sat_i64(slot.rx_buf.cap, slot.rx_buf.len);
     let take = min(rem, chunk.len);
-    guard take > 0 && take <= chunk.len else { return -1; }
+    guard take > 0 && take <= chunk.len else { return 2; }
     let nr, rst = tls::tls_endpoint_read_app(slot.tls_ep, chunk[..take]);
     if nr > 0 && nr <= take {
         guard slot.rx_buf.try_append(chunk[..nr]) else { return -1; }
-        return 0;
+        return if core::find_crlf(slot.rx_buf[..]) >= 0 { 2 } else { 3 };
     }
-    if rst == tls::TlsBackendStatus.Closed || (n_w == 0 && nr == 0) {
-        return if proxy::evaluate_probe_response(slot.rx_buf[..], expected_status) { 1 } else { -1 };
-    }
-    guard rst == tls::TlsBackendStatus.WantRead || rst == tls::TlsBackendStatus.Ok else { return -1; }
-    return 0;
+    if rst == tls::TlsBackendStatus.Ok { return 3; }
+    if rst == tls::TlsBackendStatus.Closed { return 2; }
+    guard rst == tls::TlsBackendStatus.WantRead else { return -1; }
+    return if n_w == 0 { 2 } else { 0 };
 }
 
 fn step_async_probe_recv_tls(slot: proxy::TargetProbeSlot&, expected_status: u16) -> i32 {
     let n_w, ok_feed = feed_async_probe_tls_wire(slot);
     guard ok_feed else { return -1; }
-    let rem = core::sub_sat_i64(slot.rx_buf.cap, slot.rx_buf.len);
-    if rem > 0 {
-        let app_rc = read_async_probe_tls_app(slot, n_w, rem, expected_status);
-        if app_rc != 0 { return app_rc; }
-    }
-    if core::find_crlf(slot.rx_buf[..]) >= 0 {
-        return if proxy::evaluate_probe_response(slot.rx_buf[..], expected_status) { 1 } else { -1 };
+    var chunk: u8[512] = [0; 512];
+    for _ in 16 {
+        let rc = read_async_probe_tls_app_step(slot, n_w, chunk);
+        if rc == 3 { continue; }
+        if rc == 2 {
+            return if proxy::evaluate_probe_response(slot.rx_buf[..], expected_status) { 1 } else { -1 };
+        }
+        return rc;
     }
     return 0;
 }

@@ -539,6 +539,27 @@ inline fn pop_up_event_for_stream(
     return true;
 }
 
+// Reclaims unread per-stream events and 16 KiB data chunks (including trailing ResponseEnd
+// after ResponseData(end_stream=true)) so pooled keep-alive H2 conns do not leak NestArena nodes.
+fn purge_up_stream_events_locked(slot: H2UpSlot&, stream_id: u32) {
+    loop {
+        let ev_h, has_ev = core::nest_fifo_unlink_if(g_h2_up_events[..], slot.ev_fifo) { node =>
+            node.stream_id == stream_id
+        };
+        let idx = ev_h.slot_idx;
+        guard has_ev && idx >= 0 && idx < g_h2_up_events.len else { break; }
+        recycle_up_event_node(idx as! i32);
+    }
+}
+
+fn h2_upstream_purge_stream_events(sess: H2UpstreamSession&, stream_id: u32) {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
+    let slot_idx = resolve_up_slot_idx(sess);
+    guard slot_idx >= 0 && slot_idx < g_h2_up_slots.len else { return; }
+    purge_up_stream_events_locked(g_h2_up_slots[slot_idx].value, stream_id);
+}
+
 // Polls the next buffered event specifically for `stream_id` (copying payload into caller `data_buf`).
 fn h2_upstream_poll_stream_event(
     sess:      H2UpstreamSession&,
@@ -1126,6 +1147,9 @@ fn h2_upstream_open_stream(
     ) else {
         return 0, false;
     }
+    guard proxy_internal::apply_max_forwards_policy(method, filtered) == ProxyPrepareStatus.Ok else {
+        return 0, false;
+    }
     return open_up_stream_with_hdrs(
         slot, sid, method, scheme, authority, path, filtered, in_headers, end_stream, header_filter,
     );
@@ -1385,6 +1409,7 @@ fn h2_upstream_reset_stream(
         return false;
     }
     record_local_rst_sid(slot, stream_id);
+    purge_up_stream_events_locked(slot, stream_id);
     close_and_reset_up_stream(slot, s_idx, stream_id);
     return true;
 }
@@ -2262,7 +2287,7 @@ inline fn try_reuse_h2_pool_entry(
         guard !h2_upstream_is_draining(ent.sess) && h2_upstream_can_open_stream(ent.sess) else {
             return false;
         }
-        ent.active_streams = (core::add_sat_u64(ent.active_streams as u64, 1)) as i32;
+        ent.active_streams = min(core::add_sat_i64(max(ent.active_streams, 0), 1), 2147483647) as i32;
         out_sess = ent.sess;
         return true;
     }
@@ -2642,6 +2667,7 @@ fn h2_receive_response_loop(
     scratch_wire: u8[>..]&,
     deadline_ms:  i64,
 ) -> WireReuse, bool {
+    defer h2_upstream_purge_stream_events(sess, sid);
     var got_head = false;
     var got_end = false;
     var ev = H2UpstreamEvent { .. };

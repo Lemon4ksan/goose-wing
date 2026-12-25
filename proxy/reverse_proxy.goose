@@ -123,7 +123,12 @@ inline fn is_forwarded_metadata_header(name: const u8[:]) -> bool {
         return folded[..].eq_ascii_fold("proxy-authorization") ||
             folded[..].eq_ascii_fold("proxy-authenticate");
     }
-    return false;
+    // Fold the 12-byte prefix even when name.len > 64 so long X_Forwarded_* headers
+    // are stripped symmetrically with X-Forwarded-*.
+    for b in name[..12] {
+        let _ = folded.try_push(if b == '_' { '-' } else { b });
+    }
+    return folded[..].eq_ascii_fold("x-forwarded-");
 }
 
 // RFC 9440 Section 2.4: Client-Cert - encodes validated end-entity DER certificate when configured.
@@ -1320,11 +1325,16 @@ fn execute_unpooled_attempt_on_conn(
     var valid = false;
     var can_reuse = false;
     var rtt_us: u32 = 0;
+    let can_retry_stale = acq.reused &&
+        (is_idempotent_http_method(attempt.method) || rp.config.retry_non_idempotent);
     if fallback.protocol == net::NegotiatedProtocol.Http2 {
         valid, can_reuse, rtt_us = run_h2_exchange_on_conn(
             rp, pool, target, target_idx, 0, fallback, in_headers, attempt, out_upstream,
         );
         release_unpooled_conn(rp, fallback, acq.warm_fd, can_reuse);
+        if can_retry_stale && !valid && out_upstream.resp.status_code == 0 {
+            return false, true;
+        }
         let rec_st = if valid { out_upstream.resp.status_code } else { 0 };
         complete_upstream_exchange(rp, target_idx, rec_st, valid, rtt_us);
         return valid, true;
@@ -1351,6 +1361,9 @@ fn execute_unpooled_attempt_on_conn(
         rp, target, fallback, attempt.method, wire_req[..], out_upstream, attempt.timeout_ms,
     );
     release_unpooled_conn(rp, fallback, acq.warm_fd, can_reuse);
+    if can_retry_stale && !valid && out_upstream.resp.status_code == 0 {
+        return false, true;
+    }
     let rec_st = if valid { out_upstream.resp.status_code } else { 0 };
     complete_upstream_exchange(rp, target_idx, rec_st, valid, rtt_us);
     return valid, true;
@@ -1367,6 +1380,8 @@ fn execute_pooled_attempt_on_conn(
     wire_req:     u8[>..]&,
     out_upstream: UpstreamResponse&,
 ) -> bool, bool {
+    let can_retry_stale = acq.reused &&
+        (is_idempotent_http_method(attempt.method) || rp.config.retry_non_idempotent);
     let c_idx = pool.find_connection_index(acq.conn_id);
     guard c_idx >= 0 && c_idx < pool.conns.len else {
         if acq.warm_fd > 0 {
@@ -1374,7 +1389,7 @@ fn execute_pooled_attempt_on_conn(
         } else {
             pool.close_pooled_connection(acq.conn_id);
         }
-        if !acq.reused { complete_upstream_exchange(rp, target_idx, 0, false); }
+        if !can_retry_stale { complete_upstream_exchange(rp, target_idx, 0, false); }
         return false, true;
     }
 
@@ -1413,7 +1428,6 @@ fn execute_pooled_attempt_on_conn(
     proxy_internal::finalize_proxy_upstream_conn(
         rp, pool, acq.conn_id, c_idx, acq.warm_fd, can_reuse, attempt.now_i64,
     );
-    let can_retry_stale = acq.reused && (is_idempotent_http_method(attempt.method) || rp.config.retry_non_idempotent);
     if can_retry_stale && !valid && out_upstream.resp.status_code == 0 {
         return false, true;
     }
@@ -1793,7 +1807,7 @@ fn resolve_stream_req_body_mode(in_headers: const http::HeaderMap&, is_101: bool
     }
     let cl_raw = http::get_header(in_headers, "content-length").trim_lws();
     if cl_raw.len > 0 {
-        let cl_val, ok_cl = cl_raw.parse_i64_dec();
+        let cl_val, ok_cl = http::validate_content_length_value(cl_raw);
         if ok_cl && cl_val >= 0 {
             return StreamBodyMode.FixedLength, cl_val;
         }
@@ -1814,6 +1828,69 @@ fn resolve_stream_resp_body_mode(head_res: const UpstreamHeadResult&) -> StreamB
     return StreamBodyMode.UntilEof, 0;
 }
 
+inline fn flush_initial_client_bytes(
+    upstream_t: net::Transport&,
+    data:       const u8[:],
+    st:         StreamRelayState&,
+    timeout_ms: u32,
+) -> bool {
+    var off: i64 = 0;
+    let data_n = data.len;
+    while off >= 0 && off < data_n {
+        let acc, ok_c = relay_feed_client(st, data[off..]);
+        guard ok_c && acc > 0 && acc <= data_n - off else { return false; }
+        off += acc;
+        let pending = relay_drain_to_upstream(st);
+        if pending.len > 0 {
+            guard send_all_stream_transport(upstream_t, pending, timeout_ms) else { return false; }
+            let _ = relay_advance_upstream(st, pending.len);
+        }
+    }
+    return true;
+}
+
+inline fn flush_initial_upstream_tail(
+    client_t:   net::Transport&,
+    tail:       const u8[:],
+    out_state:  StreamRelayState&,
+    timeout_ms: u32,
+) -> bool {
+    var off: i64 = 0;
+    let tail_n = tail.len;
+    while off >= 0 && off < tail_n {
+        let acc_u, ok_u = relay_feed_upstream(out_state, tail[off..]);
+        guard ok_u else { return false; }
+        if acc_u == 0 {
+            out_state.poisoned = true;
+            break;
+        }
+        guard acc_u > 0 && acc_u <= tail_n - off else { return false; }
+        off += acc_u;
+        if off < tail_n {
+            let pending = relay_drain_to_client(out_state);
+            guard pending.len > 0 else { return false; }
+            guard send_all_stream_transport(client_t, pending, timeout_ms) else { return false; }
+            let _ = relay_advance_client(out_state, pending.len);
+        }
+    }
+    return true;
+}
+
+inline fn has_websocket_upgrade_token(hdrs: const http::HeaderMap&) -> bool {
+    for &entry in hdrs.entries {
+        guard http::entry_name(hdrs, entry).eq_ascii_fold("upgrade") else { continue; }
+        var tok = core::make_byte_tokenizer(http::entry_value(hdrs, entry), ',');
+        loop {
+            let item, ok = core::token_next(tok);
+            guard ok else { break; }
+            if item.trim_lws().eq_ascii_fold("websocket") {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 inline fn send_initial_stream_request(
     upstream_t:      net::Transport&,
     is_ws_req:       bool,
@@ -1824,14 +1901,7 @@ inline fn send_initial_stream_request(
 ) -> bool {
     guard send_all_stream_transport(upstream_t, req_head_wire, timeout_ms) else { return false; }
     guard client_leftover.len > 0 && !is_ws_req else { return true; }
-    let acc_c, ok_c = relay_feed_client(st, client_leftover);
-    guard ok_c && acc_c == client_leftover.len else { return false; }
-    let pending = relay_drain_to_upstream(st);
-    if pending.len > 0 {
-        guard send_all_stream_transport(upstream_t, pending, timeout_ms) else { return false; }
-        let _ = relay_advance_upstream(st, pending.len);
-    }
-    return true;
+    return flush_initial_client_bytes(upstream_t, client_leftover, st, timeout_ms);
 }
 
 inline fn forward_stream_resp_preamble(
@@ -1855,11 +1925,14 @@ inline fn forward_stream_resp_preamble(
 }
 
 inline fn seed_stream_relay_state(
+    upstream_t:      net::Transport&,
+    client_t:        net::Transport&,
     is_ws_req:       bool,
     head_res:        const UpstreamHeadResult&,
     client_leftover: const u8[:],
     head_rx:         const u8[:],
     out_state:       StreamRelayState&,
+    timeout_ms:      u32,
 ) -> bool {
     if head_res.is_upgrade_101 {
         guard is_ws_req else { return false; }
@@ -1867,8 +1940,9 @@ inline fn seed_stream_relay_state(
         out_state.req_remaining = 0;
         out_state.req_done = false;
         if client_leftover.len > 0 {
-            let _, ok_cl = relay_feed_client(out_state, client_leftover);
-            guard ok_cl else { return false; }
+            guard flush_initial_client_bytes(upstream_t, client_leftover, out_state, timeout_ms) else {
+                return false;
+            }
         }
     }
     let resp_mode, resp_len = resolve_stream_resp_body_mode(head_res);
@@ -1877,12 +1951,7 @@ inline fn seed_stream_relay_state(
     out_state.resp_done = (resp_mode == StreamBodyMode.FixedLength && out_state.resp_remaining == 0);
     let body_off = head_res.body_offset;
     if body_off >= 0 && body_off < head_rx.len {
-        let tail = head_rx[body_off..];
-        let acc_u, ok_u = relay_feed_upstream(out_state, tail);
-        guard ok_u else { return false; }
-        if acc_u < tail.len {
-            out_state.poisoned = true;
-        }
+        return flush_initial_upstream_tail(client_t, head_rx[body_off..], out_state, timeout_ms);
     }
     return true;
 }
@@ -1912,9 +1981,11 @@ fn drive_stream_relay_on_conn(
     guard read_stream_upstream_head(rp, method, upstream_t, client_t, st, head_rx, head_res, timeout_ms) else {
         return false, false;
     }
-    if head_res.is_upgrade_101 && (!is_ws_req || rp.config.upgrade_policy != UpgradePolicy.AllowWebSocket) {
-        return false, false;
-    }
+    if head_res.is_upgrade_101 &&
+        (!is_ws_req || rp.config.upgrade_policy != UpgradePolicy.AllowWebSocket ||
+         !has_websocket_upgrade_token(head_res.headers)) {
+            return false, false;
+        }
     if head_res.accel.accel_redirect.len > 0 && rp.config.max_accel_redirects > 0 {
         return true, false;
     }
@@ -1922,7 +1993,9 @@ fn drive_stream_relay_on_conn(
         rp, target, client_t, in_headers, head_res, resp_head_wire, timeout_ms,
     ) else { return false, false; }
 
-    guard seed_stream_relay_state(is_ws_req, head_res, client_leftover, head_rx[..], st) else {
+    guard seed_stream_relay_state(
+        upstream_t, client_t, is_ws_req, head_res, client_leftover, head_rx[..], st, timeout_ms,
+    ) else {
         return false, false;
     }
     let t_kind = if head_res.is_upgrade_101 {
