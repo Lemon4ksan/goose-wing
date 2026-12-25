@@ -3,6 +3,17 @@
 
 // Streaming HTTP/1.1 request body consumer and asynchronous backpressure / abort context
 // (uWebSockets onData / onWritable / onAborted pattern).
+// ============================================================================
+// Streaming Request Body Consumer & Flow Windows (server/stream_consumer.goose)
+// ----------------------------------------------------------------------------
+//   HttpStreamConsumer: begin_http_stream_request -> feed_http_stream_chunk
+//   RequestStreamWindow: ingress -> consume -> WindowReplenishment (H2/QUIC)
+//
+// Usage:
+//   var win = server::make_request_stream_window(server::WindowProtocol.Http2, 1);
+//   let ok = server::request_window_on_ingress(win, recv_len);
+//   let avail = server::request_window_available(win);
+// ============================================================================
 namespace wing_server;
 
 import std;

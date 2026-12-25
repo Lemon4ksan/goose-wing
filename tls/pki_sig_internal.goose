@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal X.509 signature algorithm validation, SPKI extraction, and PKCS#8/SEC1 key parsers.
+// ============================================================================
+// Internal X.509 Signature and Key Parsers (tls/pki_sig_internal.goose)
+// ----------------------------------------------------------------------------
+//   SPKI / alg -> validate_x509_sig_alg_params / extract_spki_pubkey_material
+//   priv keys  -> parse_pkcs8_* / parse_rsa_pkcs1_* / parse_sec1_ec_*
+//   verify     -> x509_verify_signature_by_oid
+//
+// Usage:
+//   var pk: u8[..600] = [];
+//   let ok = extract_spki_pubkey_material(spki_raw, pk);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

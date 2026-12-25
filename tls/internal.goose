@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal leaf helpers and protocol constants for the `tls` package.
+// ============================================================================
+// TLS Internal Leaf Helpers (tls/internal.goose)
+// ----------------------------------------------------------------------------
+//   locks / time -> native_tls_state_lock / unlock / parse_2digit / epoch math
+//   PKI / PEM    -> crl_find_serial_slot / pem_find_* / rsa and p256 checks
+//   constants    -> ASN.1 mask LUT, revocation age limit, SHA-512 RSA OID
+//
+// Usage:
+//   let val, ok = parse_2digit(buf, 0);
+//   let idx, found = crl_find_serial_slot(serials, serial);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

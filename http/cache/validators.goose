@@ -4,6 +4,16 @@
 // RFC 9110 & RFC 9111 Section 4.1: Conditional request validators and Vary matching engine.
 // Implements EntityTag (ETag) weak/strong comparisons, Last-Modified revalidation,
 // RFC 9111 Section 4.1 Vary-star poisoning defense, and 304 merge filtering.
+// === Conditional Validators & Vary (http/cache/validators.goose, RFC 9110/9111) ===
+//
+//   ETag -> parse_etag -> {weak,strong}_eq / match_if_{,none_}match
+//   If-Range -> evaluate_cache_if_range
+//   Vary -> record_vary_snapshot -> matches_vary / sanitize_for_storage
+//
+// Usage:
+//   let tag = http::parse_etag("\"abc\"");
+//   let matched = http::match_if_none_match("\"abc\"", tag);
+// ===
 namespace wing_http;
 
 import std;

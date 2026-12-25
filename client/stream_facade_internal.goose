@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for package client (chunked streaming, contract expansion, and client facade).
+// ============================================================================
+// Stream & Facade Internals (client/stream_facade_internal.goose)
+// ----------------------------------------------------------------------------
+//   Chunked FSM: step_chunk_{size_line,data_crlf,trailer} / read_chunk_{chunked,identity}
+//   Contracts & profiles: expand_contract_path / apply_contract_query / apply_profile
+//   DNS/ECH/Dict: doh_query / discover_{and_cache_}ech_config / decode_dict_body
+//
+// Usage:
+//   let ok = client_internal::is_secure_dict_origin(origin);
+// ============================================================================
 namespace wing_client_internal;
 
 import std;

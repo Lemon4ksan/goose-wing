@@ -1414,13 +1414,13 @@ fn test_bug4_sha384_nst_resumption_psk() {
     let slot_idx = tls::alloc_cipher_slot();
     assert(slot_idx != 0xFFFF);
     let idx = slot_idx as i64;
-    tls::g_tls_cipher_slots[idx].cipher_suite = rfc::TLS_CIPHER_AES_256_GCM_SHA384;
-    tls::g_tls_cipher_slots[idx].hash_id = 2;
-    tls::g_tls_cipher_slots[idx].hash_len = 48;
-    tls::g_tls_cipher_slots[idx].key_len = 32;
-    let _ = tls::g_tls_cipher_slots[idx].server_name.try_set("sha384.example.com");
+    tls::g_tls_cipher_slots[idx].value.cipher_suite = rfc::TLS_CIPHER_AES_256_GCM_SHA384;
+    tls::g_tls_cipher_slots[idx].value.hash_id = 2;
+    tls::g_tls_cipher_slots[idx].value.hash_len = 48;
+    tls::g_tls_cipher_slots[idx].value.key_len = 32;
+    let _ = tls::g_tls_cipher_slots[idx].value.server_name.try_set("sha384.example.com");
     for i in 48 {
-        tls::g_tls_cipher_slots[idx].resumption_secret[i] = (0xA0 + i) as u8;
+        tls::g_tls_cipher_slots[idx].value.resumption_secret[i] = (0xA0 + i) as u8;
     }
 
     var nst_body: u8[..128] = [];
@@ -1447,7 +1447,7 @@ fn test_bug5_post_handshake_server_rejects_client_nst() {
     let slot_idx = tls::alloc_cipher_slot();
     assert(slot_idx != 0xFFFF);
     let idx = slot_idx as i64;
-    tls::g_tls_cipher_slots[idx].is_server = true;
+    tls::g_tls_cipher_slots[idx].value.is_server = true;
 
     var nst_body: u8[..128] = [];
     let nonce: u8[2] = [0x01, 0x02];

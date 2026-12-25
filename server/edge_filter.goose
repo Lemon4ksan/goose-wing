@@ -4,6 +4,17 @@
 // Programmable zero-allocation L7 Edge Filter for Goose-Wing.
 // Provides sandboxed L7 request inspection, rule evaluation,
 // and path/header filtering without heap allocations.
+// ============================================================================
+// Zero-Allocation L7 Edge Filter (server/edge_filter.goose)
+// ----------------------------------------------------------------------------
+//   (method, path, HeaderMap) -> EdgeFilterRule[] (scope + constraints)
+//     -> EdgeFilterVerdict: Pass | BlockForbidden | ThrottleRate | DropConnection
+//
+// Usage:
+//   let rule = server::make_edge_filter_rule("deny", "/admin",
+//       server::EdgeFilterVerdict.BlockForbidden);
+//   let _ = server::add_edge_filter_rule(filter, rule);
+// ============================================================================
 namespace wing_server;
 
 import std;

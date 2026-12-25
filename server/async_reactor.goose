@@ -4,6 +4,16 @@
 // Inversion-of-control async HTTP/1.1 & HTTP/2 server reactor built over `core::host_*` push links.
 // Coexists with external protocol drivers (DB pools, timers, custom sockets) on one `NetHost` loop,
 // suspending async route handlers via `WakeToken` and resuming HTTP egress on `LinkEventKind.Wake`.
+// ============================================================================
+// Async Server Reactor over core::host_* Push Links (server/async_reactor.goose)
+// ----------------------------------------------------------------------------
+//   NetHost push events -> AsyncServerReactor -> StageDriverBridge<Stage, Driver>
+//     -> suspend route handler -> WakeToken -> LinkEventKind.Wake -> resume egress
+//
+// Usage:
+//   let ok = server::async_reactor_listen_http(host, reactor, addr);
+//   let n = server::async_reactor_step(host, srv, reactor, app, 10, now_ns);
+// ============================================================================
 namespace wing_server;
 
 import std;

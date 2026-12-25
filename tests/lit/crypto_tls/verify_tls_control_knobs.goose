@@ -365,7 +365,7 @@ thread_fn ticket_loopback_server_worker(listener_fd: i64) {
         assert(conn > 0);
         let slot, ok = tls::server_handshake(conn, srv_cfg);
         assert(ok && slot != 0xFFFF);
-        tls::g_tls_cipher_slots[slot as i64].server_name.clear();
+        tls::g_tls_cipher_slots[slot as i64].value.server_name.clear();
         let nonce: u8[4] = [0x01, 0x02, 0x03, i as u8];
         let tkt_id = if i == 2 { "SERVER_ISSUED_TKT_STORE_OK" } else { "SERVER_ISSUED_TKT_NO_STORE" };
         assert(tls::send_new_session_ticket(conn, slot, 3600, nonce[..], tkt_id));

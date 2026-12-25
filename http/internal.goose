@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/internal.goose).
+// === Multipart & Range Internal Helpers (http/internal.goose) ===
+//
+//   Shared helpers for http/multipart.goose (namespace wing_http_internal):
+//     boundary validation/scanning, part metadata parsing,
+//     range normalization, coalescing, bounds checks, and multipart ranges
+//
+// Usage:
+//   let ok = http_internal::validate_raw_boundary_chars("----bound");
+// ===
 namespace wing_http_internal;
 
 import std;

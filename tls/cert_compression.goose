@@ -3,6 +3,17 @@
 
 // RFC 8879 TLS Certificate Compression Engine.
 // Supports Brotli and Zstandard decompression of X.509 Certificate chains in TLS 1.3.
+// ============================================================================
+// TLS Certificate Compression (tls/cert_compression.goose, RFC 8879)
+// ----------------------------------------------------------------------------
+//   raw msg -> parse_compressed_certificate_msg -> CompressedCertificate
+//   payload -> decompress_certificate_payload (Brotli / Zstd quota check)
+//   bytes   -> encode_compressed_certificate -> handshake body
+//
+// Usage:
+//   let msg, ok = parse_compressed_certificate_msg(payload);
+//   let ok2 = decompress_certificate_payload(msg, out);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

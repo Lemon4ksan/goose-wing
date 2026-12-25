@@ -4,6 +4,15 @@
 // Client-Cert / Client-Cert-Chain HTTP header codec (RFC 9440).
 // Zero-heap SFV Byte Sequence (`:<base64>:`) and List decode/encode for
 // DER-encoded X.509 client certificates carried by a TLS-terminating reverse proxy.
+// === Client-Cert Header Codec (http/client_cert.goose, RFC 9440) ===
+//
+//   SFV Byte Sequence <-> parse_client_cert / encode_client_cert
+//   SFV List -> parse_client_cert_chain (up to 4 DER certs, <= 4096 B each)
+//
+// Usage:
+//   var der: u8[..4096] = [];
+//   let ok = http::parse_client_cert(":aGVsbG8=:", der);
+// ===
 namespace wing_http;
 
 import std;

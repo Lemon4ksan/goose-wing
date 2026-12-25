@@ -1776,8 +1776,8 @@ fn test_grpc_h2_large_multiframe_and_sni_ip_seam() {
     let sfd_tls = net::tcp_accept(lfd_tls, 200);
     assert(cfd_tls > 0 && sfd_tls > 0);
     let slot_t = tls::alloc_cipher_slot();
-    tls::g_tls_cipher_slots[slot_t as i64].cipher_suite = rfc::TLS_CIPHER_AES_128_GCM_SHA256;
-    tls::g_tls_cipher_slots[slot_t as i64].key_len = 16;
+    tls::g_tls_cipher_slots[slot_t as i64].value.cipher_suite = rfc::TLS_CIPHER_AES_128_GCM_SHA256;
+    tls::g_tls_cipher_slots[slot_t as i64].value.key_len = 16;
     assert(tls_internal::send_encrypted_record(cfd_tls, slot_t, rfc::TLS_CONTENT_APPLICATION_DATA, "HELLO_TLS13"));
     tls::free_cipher_slot(slot_t);
     net::tcp_close(cfd_tls);

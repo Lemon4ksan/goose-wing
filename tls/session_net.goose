@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Socket/FD TLS 1.3 transport operations and Linux kTLS offload over net FDs.
+// ============================================================================
+// Socket TLS 1.3 Transport and kTLS (tls/session_net.goose, RFC 8446)
+// ----------------------------------------------------------------------------
+//   fd + slot -> transport_send / transport_recv_slice / transport_close
+//   control   -> send_key_update / send_new_session_ticket
+//   offload   -> try_enable_ktls (Linux SmartNIC snapshot and commit)
+//
+// Usage:
+//   let n = tls::transport_send(fd, slot, payload);
+//   tls::transport_close(fd, slot);
+// ============================================================================
 namespace wing_tls;
 
 import std;
@@ -56,8 +67,10 @@ fn snapshot_ktls_keys_locked(idx: i64) -> KtlsAttachSnapshot {
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return snap; }
-    let slot .= g_tls_cipher_slots[idx];
-    guard slot.in_use && !slot.peer_closed && !tls_internal::cipher_slot_rx_plain_pending_locked(slot) else {
+    let ns .= g_tls_cipher_slots[idx];
+    let slot .= ns.value;
+    guard ns.molt.phase == core::MoltPhase.Live && !slot.peer_closed &&
+        !tls_internal::cipher_slot_rx_plain_pending_locked(slot) else {
         return snap;
     }
     if slot.cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256 {
@@ -88,7 +101,7 @@ fn commit_ktls_flags_locked(idx: i64, expected_gen: u64, sess: const net_interna
         tls_internal::slot_matches_gen_locked(idx, expected_gen) else {
         return false;
     }
-    let slot .= g_tls_cipher_slots[idx];
+    let slot .= g_tls_cipher_slots[idx].value;
     slot.ktls_tx_active = sess.tx_offloaded;
     slot.ktls_rx_active = sess.rx_offloaded;
     return true;
@@ -136,7 +149,7 @@ fn read_send_slot_cursor_locked(idx: i64, expected_gen: u64) -> SendSlotCursor {
         tls_internal::slot_matches_gen_locked(idx, expected_gen) else {
         return SendSlotCursor { .. };
     }
-    let slot .= g_tls_cipher_slots[idx];
+    let slot .= g_tls_cipher_slots[idx].value;
     guard !slot.peer_closed else { return SendSlotCursor { .. }; }
     let gen = if expected_gen != 0 { expected_gen } else { tls_internal::cipher_slot_ensure_gen_locked(idx) };
     return SendSlotCursor { ok: true, gen: gen, bytes_sent: slot.bytes_sent };
@@ -149,7 +162,7 @@ fn update_send_slot_bytes_locked(idx: i64, expected_gen: u64, next_bytes: u64) -
         tls_internal::slot_matches_gen_locked(idx, expected_gen) else {
         return false;
     }
-    g_tls_cipher_slots[idx].bytes_sent = next_bytes;
+    g_tls_cipher_slots[idx].value.bytes_sent = next_bytes;
     return true;
 }
 
@@ -160,7 +173,7 @@ fn mark_send_app_data_locked(idx: i64, expected_gen: u64) {
         tls_internal::slot_matches_gen_locked(idx, expected_gen) else {
         return;
     }
-    tls_internal::on_key_update_app_data(g_tls_cipher_slots[idx].key_update_tracker);
+    tls_internal::on_key_update_app_data(g_tls_cipher_slots[idx].value.key_update_tracker);
 }
 
 const MAX_TRANSPORT_SEND_BYTES: i64 = 0x7FFFFFFF;
@@ -212,8 +225,8 @@ fn check_server_slot_for_nst_locked(idx: i64) -> u64, bool {
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return 0, false; }
-    let slot .= g_tls_cipher_slots[idx];
-    guard slot.in_use && slot.is_server else { return 0, false; }
+    let ns .= g_tls_cipher_slots[idx];
+    guard ns.molt.phase == core::MoltPhase.Live && ns.value.is_server else { return 0, false; }
     return tls_internal::cipher_slot_ensure_gen_locked(idx), true;
 }
 
@@ -225,7 +238,7 @@ fn snapshot_server_nst_locked(idx: i64, expected_gen: u64) -> ServerNstSnapshot 
         tls_internal::slot_matches_gen_locked(idx, expected_gen) else {
         return snap;
     }
-    let slot .= g_tls_cipher_slots[idx];
+    let slot .= g_tls_cipher_slots[idx].value;
     guard slot.is_server && slot.server_name.len > 0 else { return snap; }
     let _ = snap.server_name.try_set(slot.server_name[..]);
     snap.hash_id = slot.hash_id;
@@ -330,7 +343,7 @@ fn snapshot_key_update_locked(idx: i64, expected_gen: u64 = 0) -> KeyUpdateSnaps
         tls_internal::slot_matches_gen_locked(idx, expected_gen) else {
         return snap;
     }
-    let slot .= g_tls_cipher_slots[idx];
+    let slot .= g_tls_cipher_slots[idx].value;
     guard !slot.ktls_tx_active && !slot.peer_closed else { return snap; }
     snap.gen = tls_internal::cipher_slot_ensure_gen_locked(idx);
     snap.hash_id = slot.hash_id;
@@ -357,7 +370,7 @@ fn install_updated_tx_keys_locked(
         k_len_i64 >= 0 && k_len_i64 <= 32 else {
         return false;
     }
-    let slot .= g_tls_cipher_slots[idx];
+    let slot .= g_tls_cipher_slots[idx].value;
     slot.tx_traffic_secret = next_secret;
     slot.tx_key = next_key;
     slot.tx_iv = next_iv;
@@ -424,10 +437,11 @@ enum SlotRecvState {
 fn check_recv_slot_state_locked(idx: i64) -> SlotRecvState {
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else {
+    guard idx >= 0 && idx < g_tls_cipher_slots.len &&
+        g_tls_cipher_slots[idx].molt.phase == core::MoltPhase.Live else {
         return SlotRecvState.Invalid;
     }
-    return if g_tls_cipher_slots[idx].peer_closed {
+    return if g_tls_cipher_slots[idx].value.peer_closed {
         SlotRecvState.Closed
     } else {
         SlotRecvState.Active
@@ -489,13 +503,14 @@ fn claim_close_slot_locked(
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return false, CloseNotifyMode.None; }
-    let slot .= g_tls_cipher_slots[idx];
+    let ns .= g_tls_cipher_slots[idx];
+    let slot .= ns.value;
     if expected_gen != 0 {
         guard tls_internal::slot_matches_gen_locked(idx, expected_gen) else {
             return false, CloseNotifyMode.None;
         }
     } else {
-        guard slot.in_use else { return false, CloseNotifyMode.None; }
+        guard ns.molt.phase == core::MoltPhase.Live else { return false, CloseNotifyMode.None; }
     }
     var mode = CloseNotifyMode.None;
     if fd > 0 && !slot.peer_closed {

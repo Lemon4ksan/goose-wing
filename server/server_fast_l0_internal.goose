@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal fast L0 static GET path, header memoization, batching, and pipelined stream turns.
+// ============================================================================
+// Internal Fast L0 Static & Pipelined Turns (server/server_fast_l0_internal.goose)
+// ----------------------------------------------------------------------------
+//   is_noop_server_stage + can_try_fast_l0_static -> drain_fast_l0_static_stream
+//     -> drain_fast_server_req_stream | drain_pipelined_stream_turns
+//
+// Usage:
+//   let ok = server_internal::can_try_fast_l0_static(srv, stage);
+//   let n = server_internal::drain_pipelined_stream_turns(srv, in_s, out, stage);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

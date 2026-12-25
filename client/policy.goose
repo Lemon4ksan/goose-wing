@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Networking and retry policies: exponential backoff and token bucket rate limiting.
+// ============================================================================
+// Backoff & Rate-Limit Policies (client/policy.goose)
+// ----------------------------------------------------------------------------
+//   Backoff: new_backoff(base_ns, max_ns, factor) -> delay(attempt)
+//   RateLimiter: new_rate_limiter(rate_per_sec, burst) -> allow(now_mono)
+//
+// Usage:
+//   let b = client::new_backoff(100 * core::MILLISECOND, 10 * core::SECOND);
+//   let wait_ns = b.delay(attempt);
+// ============================================================================
 namespace wing_client;
 
 import std;

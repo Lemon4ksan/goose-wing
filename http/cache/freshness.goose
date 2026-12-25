@@ -4,6 +4,15 @@
 // RFC 9111 Section 4.2: Mathematical time and freshness calculation engine.
 // Implements apparent age, response delay, corrected initial age, resident time,
 // and hierarchical freshness lifetime calculations with clock skew & monotonic protection.
+// === Cache Freshness Calculator (http/cache/freshness.goose, RFC 9111) ===
+//
+//   CacheTimestamps + CacheControl + HeaderMap
+//     -> parse_age_header -> compute_{apparent,current}_age
+//     -> compute_freshness_lifetime -> evaluate_freshness
+//
+// Usage:
+//   let m = http::evaluate_freshness(resp_cc, req_cc, resp.headers, ts);
+// ===
 namespace wing_http;
 
 import std;

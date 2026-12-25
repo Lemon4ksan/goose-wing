@@ -4,6 +4,16 @@
 // Layer 4 OS Socket Parameter Tuning & p0f SYN Real Wire Alignment.
 // Configures kernel socket options (TTL, Window Size, Don't Fragment, TCP_NODELAY)
 // matching target browser OS profiles for passive network inspection evasion (p0f v3).
+// ============================================================================
+// OS Socket Options & p0f Profiles (net/sockopt.goose)
+// ----------------------------------------------------------------------------
+//   SocketP0fKind -> p0f_socket_config / validate_p0f_socket_invariants
+//   SocketOptions -> apply_socket_options (keepalive, buffers, tuning)
+//
+// Usage:
+//   let prof = net_internal::p0f_socket_config(net_internal::SocketP0fKind.Linux);
+//   let ok = net_internal::validate_p0f_socket_invariants(prof);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

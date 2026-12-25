@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal radix trie, L0 SWAR matching, and route canonicalization helpers for `server/router.goose`.
+// ============================================================================
+// Internal Radix Trie & Path Helpers (server/router_internal.goose)
+// ----------------------------------------------------------------------------
+//   PSO/ingress/egress mask codecs | path normalization & dot-dot checks
+//     -> traverse_or_insert_static / insert_route_dynamic_step
+//     -> step_route_node / pop_route_backtrack
+//
+// Usage:
+//   let mask = server_internal::pso_mask_to_srv_ingress(pso_mask);
+//   let clean, ok = server_internal::extract_valid_route_path_component(raw);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

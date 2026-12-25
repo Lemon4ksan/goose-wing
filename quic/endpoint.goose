@@ -56,6 +56,9 @@ namespace tls = wing_tls;
 //     Closing -> CONNECTION_CLOSE backoff: 5 ms << min(count, 6) (320 ms)
 //     Teardown -> zeroize keys, crypto bufs, reset tokens, dgrams, paths
 //
+// Usage:
+//   let stats = quic::quic_endpoint_drop_stats(ep);
+//   let _ = quic::quic_endpoint_trim_arenas();
 // =========================================================================
 
 // ---- Public Endpoint Limits & Types ----------------------------------------

@@ -4,6 +4,17 @@
 // QUIC Transport Framing, Packet Headers, Header Protection & Stream Reassembly (RFC 9000, RFC 9001).
 // Implements VarInt codecs, Long/Short header parsers, AES/ChaCha Header Protection,
 // packet number reconstruction, path anti-amplification 3x limits, and zero-heap reassembler.
+// ============================================================================
+// Packet Framing, HP & Reassembly (quic/packet.goose, RFC 9000 §17, RFC 9001)
+// ----------------------------------------------------------------------------
+//   Stream bits: is_{client,server,bidi,uni}_stream
+//   Headers: parse_header / encode_header / encode_stateless_reset_packet
+//   HP & PN: compute_hp_masks_batch / {apply,remove}_header_protection / decode_pn
+//   Path & Arena: PathState (3x AA) / ReassemblyBuffer (16 KiB SegmentedArena)
+//
+// Usage:
+//   let hdr, ok = quic::parse_header(src, 8);
+// ============================================================================
 namespace wing_quic;
 
 import std;

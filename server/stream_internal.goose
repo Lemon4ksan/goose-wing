@@ -3,6 +3,16 @@
 
 // Internal protocol-specific streaming emitters, H1 chunked wire writers,
 // cork error classification, and request flow-control window helpers.
+// ============================================================================
+// Internal Protocol Streaming Emitters (server/stream_internal.goose)
+// ----------------------------------------------------------------------------
+//   stream_begin_http{1,2,3} | stream_write_http{1,2,3} | stream_end_http1
+//     -> stream_emit_h2_frame | stream_flush_pending_ctrl | replenish_single_window
+//
+// Usage:
+//   let st = server_internal::stream_flush_pending_ctrl(stream);
+//   let rc = server_internal::cork_flush_error_code(flushed, false);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

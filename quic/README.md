@@ -231,7 +231,8 @@ fn seal_packet<B>(space: const PnSpaceState&, hdr: const QuicHeader&, pn_len: u8
 fn seal_packet_tracked<B>(space: PnSpaceState&, hdr: const QuicHeader&, pn_len: u8, plaintext: const u8[:], out: B&) -> bool
 fn process_datagram(conn: QuicConnection&, dgram: const u8[:], now_us: u64, ack: AckFrame&) -> ProcessResult
 
-// quic/migration.goose (RFC 9000 §9)
+// quic/migration.goose
+// RFC 9000 Section 9
 enum PathValidationState { Initiated, Validating, Validated, Failed }
 struct QuicEndpointAddr
 struct QuicPath
@@ -252,7 +253,8 @@ fn complete(mgr: QuicMigrationManager&) -> bool
 fn fail_probing(mgr: QuicMigrationManager&)
 fn retry_probe(mgr: QuicMigrationManager&) -> bool
 
-// quic/dplpmtud.goose (RFC 8899)
+// quic/dplpmtud.goose
+// RFC 8899
 enum DplpmtudState { Search, Base, SearchComplete, Error }
 struct Dplpmtud
 
@@ -319,3 +321,220 @@ tables. Drop counters track every bounded-queue drop (`16` addr, `32` dgram,
 `1024` per-endpoint, `4096` global) and peer fairness reclamation. The
 `*_trim_arenas()` helpers shrink trailing free slots while preserving ABA
 generation counters and clearing empty index maps.
+
+### Internal cross-file contracts
+
+Cross-file helpers shared inside `quic/` (public `wing_quic` helpers not listed
+above plus `wing_quic_internal` routines invoked by sibling files):
+
+| Symbol | File | Namespace | Role |
+| :--- | :--- | :--- | :--- |
+| `decode_ack_body` | `quic/AckFrame.goose` | `wing_quic` | Decodes ACK or ACK_ECN body after frame type byte |
+| `encode_ack_body` | `quic/AckFrame.goose` | `wing_quic` | Encodes ACK or ACK_ECN body without frame type |
+| `parse_and_validate_ack_bounds` | `quic/AckFrame.goose` | `wing_quic` | Validates ACK range bounds and skipped-PN guard |
+| `record_skipped_pn` | `quic/AckFrame.goose` | `wing_quic` | Records skipped PN in 16-entry OACK FIFO ring |
+| `record_tracked_received_pn` | `quic/AckFrame.goose` | `wing_quic` | Inserts received PN and advances eviction floor |
+| `record_bw_sample` | `quic/bbr.goose` | `wing_quic` | Adds delivery-rate sample to 10-round max-BW filter |
+| `step_bbr_on_ack` | `quic/bbr.goose` | `wing_quic` | Advances BBR state machine on ACK delivery |
+| `is_stateless_reset_datagram` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Checks trailing 16-byte stateless reset token |
+| `parse_quic_packet_pre_hp` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Parses packet header fields before HP removal |
+| `process_single_coalesced_packet` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Decrypts and processes one coalesced packet slice |
+| `process_single_coalesced_packet_with_plain` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Processes one packet slice and returns plaintext |
+| `quic_aead_confidentiality_limit` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Returns AEAD confidentiality limit per cipher suite |
+| `quic_aead_seal_payload_inplace` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Seals packet payload AEAD in place with tag |
+| `quic_compute_hp_mask` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Computes 5-byte header protection mask from sample |
+| `quic_derive_and_install_keys` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Derives and installs TLS traffic keys into space |
+| `quic_derive_initial_space_keys` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Derives Initial space keys from DCID and version |
+| `quic_ratchet_space_keys` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Advances 1-RTT traffic keys to next key phase |
+| `verify_closing_datagram_authentic` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Verifies closing datagram authenticity read-only |
+| `bind_initial_server_cids` | `quic/conn_internal.goose` | `wing_quic_internal` | Binds server initial DCID/SCID from client packet |
+| `calc_amplification_limit` | `quic/conn_internal.goose` | `wing_quic_internal` | Computes 3x anti-amplification byte budget |
+| `calc_encoded_ack_delay` | `quic/conn_internal.goose` | `wing_quic_internal` | Encodes ACK delay shifted by exponent |
+| `dispatch_inbound_ack_frame` | `quic/conn_internal.goose` | `wing_quic_internal` | Dispatches decoded ACK frame to packet space |
+| `dispatch_inbound_frame` | `quic/conn_internal.goose` | `wing_quic_internal` | Dispatches one decoded non-ACK inbound frame |
+| `dispatch_inbound_path_ack_frame` | `quic/conn_internal.goose` | `wing_quic_internal` | Dispatches multipath `PATH_ACK` frame to path slot |
+| `dispatch_packet_type` | `quic/conn_internal.goose` | `wing_quic_internal` | Routes decrypted packet payload by header type |
+| `get_packet_payload` | `quic/conn_internal.goose` | `wing_quic_internal` | Extracts bounded payload slice from datagram |
+| `header_type_to_space_id` | `quic/conn_internal.goose` | `wing_quic_internal` | Maps `QuicHeaderType` to `PnSpaceId` |
+| `is_within_amplification_budget` | `quic/conn_internal.goose` | `wing_quic_internal` | Checks whether sent bytes stay under 3x budget |
+| `process_space_ack` | `quic/conn_internal.goose` | `wing_quic_internal` | Applies ACK to space recovery, RTT, and BBR state |
+| `push_peer_reset_token` | `quic/conn_internal.goose` | `wing_quic_internal` | Stores peer stateless reset token on connection |
+| `quic_conn_is_closing_or_closed` | `quic/conn_internal.goose` | `wing_quic_internal` | Matches `Closing`, `Draining`, or `Closed` state |
+| `record_space_sent_packet` | `quic/conn_internal.goose` | `wing_quic_internal` | Records sent packet metadata in packet space |
+| `retire_peer_cid_seq` | `quic/conn_internal.goose` | `wing_quic_internal` | Retires peer connection ID by sequence number |
+| `clear_space_keys` | `quic/connection.goose` | `wing_quic` | Zeroizes and clears keys for one packet space |
+| `discard_expired_prev_keys` | `quic/connection.goose` | `wing_quic` | Drops previous 1-RTT keys after 3x PTO window |
+| `initiate_connection_key_update` | `quic/connection.goose` | `wing_quic` | Starts connection 1-RTT key update when allowed |
+| `install_tls_secret` | `quic/connection.goose` | `wing_quic` | Derives and installs TLS 1.3 secret for space |
+| `is_valid_quic_cipher_key_lens` | `quic/connection.goose` | `wing_quic` | Checks HP, AEAD key, and IV lengths for suite |
+| `process_coalesced_packet` | `quic/connection.goose` | `wing_quic` | Processes one coalesced packet slice on path 0 |
+| `process_coalesced_packet_on_path` | `quic/connection.goose` | `wing_quic` | Processes one coalesced packet and returns path ID |
+| `set_congestion_control` | `quic/connection.goose` | `wing_quic` | Selects BBR or CUBIC and resets initial cwnd |
+| `zeroize_connection_secrets` | `quic/connection.goose` | `wing_quic` | Zeroizes keys, secrets, tokens, and CRYPTO buffers |
+| `ep_advance_app_tx_pn` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Advances app-space TX PN skipping reserved values |
+| `ep_apply_common_peer_tp` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Applies shared peer transport parameters to conn |
+| `ep_apply_reset_stream_frame` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Applies inbound `RESET_STREAM` to stream slot |
+| `ep_apply_stop_sending_frame` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Applies inbound `STOP_SENDING` to stream slot |
+| `ep_calc_drain_duration_ns` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Computes 3x PTO drain duration in nanoseconds |
+| `ep_calc_idle_deadline_ns` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Computes idle timeout deadline in nanoseconds |
+| `ep_calc_pn_len` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Computes minimal packet-number wire byte length |
+| `ep_calc_remaining_aa_budget` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Computes remaining anti-amplification TX bytes |
+| `ep_calc_total_in_flight_bytes` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Sums in-flight bytes across all packet spaces |
+| `ep_can_reclaim_stream_slot` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Reports whether a stream slot is safe to reclaim |
+| `ep_cid_map_clear` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Clears open-addressed CID lookup table |
+| `ep_cid_map_find` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Finds connection slot by DCID in O(1) map |
+| `ep_cid_map_insert` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Inserts CID-to-slot entry into open-addressed map |
+| `ep_cid_map_remove` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Removes CID entry from open-addressed lookup map |
+| `ep_commit_retx_chunk` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Marks retransmission chunk committed to packet |
+| `ep_commit_tracked_ctrl_frame` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Records sent control frame chunk for retransmit |
+| `ep_conn_id_map_clear` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Clears open-addressed `conn_id` lookup table |
+| `ep_conn_id_map_find` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Finds connection slot by `conn_id` in O(1) map |
+| `ep_conn_id_map_insert` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Inserts `conn_id` entry into open-addressed map |
+| `ep_conn_id_map_remove` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Removes `conn_id` entry from open-addressed map |
+| `ep_encode_app_stream_resets` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Encodes pending `RESET_STREAM` frames into packet |
+| `ep_encode_app_stream_stop_sendings` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Encodes pending `STOP_SENDING` frames into packet |
+| `ep_encode_app_stream_window_updates` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Encodes pending `MAX_STREAM_DATA` frames |
+| `ep_encode_app_unsent_stream_data` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Encodes queued unsent stream bytes into frames |
+| `ep_encode_space_ack` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Encodes ACK frame for space when ack-needed |
+| `ep_ensure_role_writable_stream` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Opens or verifies writable stream slot for role |
+| `ep_eval_role_pto` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Evaluates PTO timer decision for endpoint role |
+| `ep_find_pending_retx_chunk` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Finds next lost chunk waiting for retransmit |
+| `ep_has_sent_chunk_room` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Checks whether sent-chunk queue has free slots |
+| `ep_ingest_stream_bytes` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Merges inbound stream frame bytes into slab RX |
+| `ep_is_pn_in_ack_ranges` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Checks whether PN falls inside ACK interval list |
+| `ep_is_rx_stream_aborted` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Reports whether stream RX was reset or aborted |
+| `ep_mark_lost_chunks_in_space` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Flags sent chunks on lost packets for retransmit |
+| `ep_poll_rx_readable_signal` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Pops pending readable edge flag for stream RX |
+| `ep_populate_crypto_space_frames` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Fills CRYPTO and ACK frames for Initial/HS packet |
+| `ep_read_stream_bytes` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Reads contiguous RX stream bytes from slab arena |
+| `ep_reclaim_stream_at_idx` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Reclaims finished stream slot and its slabs |
+| `ep_replay_cache_check_and_insert` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Checks and records token hash in replay cache |
+| `ep_requeue_drained_path_chunks` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Requeues in-flight chunks from abandoned path |
+| `ep_reset_stream_tx` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Queues local `RESET_STREAM` on stream TX side |
+| `ep_retire_acked_chunks_in_space` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Retires sent chunks confirmed by inbound ACK |
+| `ep_retire_local_cid_seq` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Retires local connection ID sequence entry |
+| `ep_retire_space_chunks` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Retires all tracked chunks for a discarded space |
+| `ep_rollback_app_tx_pn_chunks` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Rolls back stream TX chunks after seal failure |
+| `ep_rotate_active_peer_cid` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Rotates active peer DCID to next available seq |
+| `ep_run_loss_detection` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Runs loss detection and marks lost chunks |
+| `ep_schedule_pto_probe` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Schedules PTO probe work for due packet space |
+| `ep_seal_and_track_packet` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Seals packet and records sent metadata and chunks |
+| `ep_slab_pool_trim` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Shrinks trailing free slabs and rebuilds freelist |
+| `ep_stop_sending_stream_rx` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Queues local `STOP_SENDING` on stream RX side |
+| `ep_stream_arena_trim` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Shrinks trailing inactive slots from stream arena |
+| `ep_stream_find_or_alloc` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Finds existing stream slot or allocates a new one |
+| `ep_stream_free_conn` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Frees all stream slots and slabs for a connection |
+| `ep_try_emit_max_streams_kind` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Emits `MAX_STREAMS` frame when credit threshold hits |
+| `ep_try_retx_max_streams_chunk` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Retransmits lost `MAX_STREAMS` control chunk |
+| `ep_try_retx_reset_stream_chunk` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Retransmits lost `RESET_STREAM` control chunk |
+| `ep_try_retx_stop_sending_chunk` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Retransmits lost `STOP_SENDING` control chunk |
+| `ep_try_retx_stream_data_chunk` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Retransmits lost `STREAM` data chunk |
+| `ep_try_retx_window_chunk` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Retransmits lost flow-control window update chunk |
+| `ep_write_stream_bytes` | `quic/endpoint_core_internal.goose` | `wing_quic_internal` | Appends outbound stream bytes into slab TX queue |
+| `encode_new_token_frame` | `quic/frames.goose` | `wing_quic` | Encodes non-empty `NEW_TOKEN` frame |
+| `decode_nat_discovery_frame_cursor` | `quic/frames_demux_internal.goose` | `wing_quic_internal` | Decodes QAD or n0 NAT traversal frame at cursor |
+| `demux_blocked_frame` | `quic/frames_demux_internal.goose` | `wing_quic_internal` | Decodes `DATA_BLOCKED` and `STREAM*_BLOCKED` frames |
+| `demux_core_frame` | `quic/frames_demux_internal.goose` | `wing_quic_internal` | Dispatches core RFC 9000 transport frame types |
+| `demux_multipath_frame` | `quic/frames_demux_internal.goose` | `wing_quic_internal` | Dispatches draft multipath frame types |
+| `demux_session_frame` | `quic/frames_demux_internal.goose` | `wing_quic_internal` | Dispatches CID, path, close, and session frames |
+| `demux_streams_limit_frame` | `quic/frames_demux_internal.goose` | `wing_quic_internal` | Decodes `MAX_STREAMS` bidi and uni frames |
+| `is_multipath_frame_type` | `quic/frames_demux_internal.goose` | `wing_quic_internal` | Matches draft-ietf-quic-multipath-21 frame codes |
+| `is_nat_discovery_frame_type` | `quic/frames_demux_internal.goose` | `wing_quic_internal` | Matches QAD and n0 NAT traversal frame codes |
+| `decode_ack_frame_cursor` | `quic/frames_internal.goose` | `wing_quic_internal` | Decodes ACK or ACK_ECN frame advancing cursor |
+| `decode_crypto_frame` | `quic/frames_internal.goose` | `wing_quic_internal` | Decodes `CRYPTO` frame offset and payload slice |
+| `decode_max_data_frame` | `quic/frames_internal.goose` | `wing_quic_internal` | Decodes `MAX_DATA` VarInt limit |
+| `decode_max_stream_data_frame` | `quic/frames_internal.goose` | `wing_quic_internal` | Decodes `MAX_STREAM_DATA` stream ID and limit |
+| `decode_new_conn_id_frame` | `quic/frames_internal.goose` | `wing_quic_internal` | Decodes `NEW_CONNECTION_ID` fields and reset token |
+| `decode_new_token_frame` | `quic/frames_internal.goose` | `wing_quic_internal` | Decodes `NEW_TOKEN` length-prefixed slice |
+| `decode_reset_stream_frame` | `quic/frames_internal.goose` | `wing_quic_internal` | Decodes `RESET_STREAM` ID, error, and final size |
+| `decode_retire_conn_id_frame` | `quic/frames_internal.goose` | `wing_quic_internal` | Decodes `RETIRE_CONNECTION_ID` sequence number |
+| `decode_stop_sending_frame` | `quic/frames_internal.goose` | `wing_quic_internal` | Decodes `STOP_SENDING` stream ID and error code |
+| `decode_stream_frame` | `quic/frames_internal.goose` | `wing_quic_internal` | Decodes `STREAM` frame flags, offset, and slice |
+| `demux_ack_frequency_frame` | `quic/frames_internal.goose` | `wing_quic_internal` | Decodes `ACK_FREQUENCY` frame into `QuicFrame` |
+| `demux_datagram_frame` | `quic/frames_internal.goose` | `wing_quic_internal` | Decodes RFC 9221 `DATAGRAM` frame slice |
+| `encode_stream_frame_explicit` | `quic/frames_internal.goose` | `wing_quic_internal` | Encodes `STREAM` frame with explicit OFF/LEN flags |
+| `quic_valid_offset_len` | `quic/frames_internal.goose` | `wing_quic_internal` | Checks 62-bit VarInt offset + length sum bound |
+| `advance_stream_counter` | `quic/internal.goose` | `wing_quic_internal` | Steps local stream ID counter by 4 |
+| `calc_advertised_window_candidate` | `quic/internal.goose` | `wing_quic_internal` | Computes next window limit clamped to 2^62 - 1 |
+| `calc_safe_accumulate_bytes` | `quic/internal.goose` | `wing_quic_internal` | Adds byte delta with u64 wrap protection |
+| `calc_space_loss_delay` | `quic/internal.goose` | `wing_quic_internal` | Computes 9/8 max RTT loss-delay threshold |
+| `calc_unspent_credit` | `quic/internal.goose` | `wing_quic_internal` | Computes remaining credit without underflow |
+| `calc_window_renewal_threshold` | `quic/internal.goose` | `wing_quic_internal` | Computes flow-control window renewal threshold |
+| `can_record_evicted_closed_stream` | `quic/internal.goose` | `wing_quic_internal` | Checks room to record an evicted closed stream ID |
+| `compact_remaining_sent_packets` | `quic/internal.goose` | `wing_quic_internal` | Compacts surviving sent packets in space array |
+| `count_in_flight_eliciting` | `quic/internal.goose` | `wing_quic_internal` | Counts ack-eliciting packets across all spaces |
+| `cubic_compute_k` | `quic/internal.goose` | `wing_quic_internal` | Computes CUBIC `K` inflection interval in ms |
+| `decode_ack_frame_ranges` | `quic/internal.goose` | `wing_quic_internal` | Decodes gap/range pairs from ACK frame wire bytes |
+| `find_earliest_standard_pto` | `quic/internal.goose` | `wing_quic_internal` | Finds earliest standard PTO deadline across spaces |
+| `get_candidate_pmtu` | `quic/internal.goose` | `wing_quic_internal` | Returns candidate PMTU size by probe step index |
+| `get_earliest_loss_time` | `quic/internal.goose` | `wing_quic_internal` | Finds earliest loss timer across packet spaces |
+| `is_peer_initiated_stream` | `quic/internal.goose` | `wing_quic_internal` | Reports whether stream ID was opened by peer |
+| `is_sent_packet_lost` | `quic/internal.goose` | `wing_quic_internal` | Checks packet and time loss thresholds for packet |
+| `is_within_limit` | `quic/internal.goose` | `wing_quic_internal` | Checks whether `offset + len` fits within limit |
+| `pacer_set_rate` | `quic/internal.goose` | `wing_quic_internal` | Sets pacing rate with 64 kbps lower floor |
+| `path_amplification_limit` | `quic/internal.goose` | `wing_quic_internal` | Computes 3x amplification limit for path bytes |
+| `quic_stream_can_recv` | `quic/internal.goose` | `wing_quic_internal` | Reports whether role can receive on stream ID |
+| `quic_stream_can_send` | `quic/internal.goose` | `wing_quic_internal` | Reports whether role can send on stream ID |
+| `quic_stream_type` | `quic/internal.goose` | `wing_quic_internal` | Classifies stream ID directionality and initiator |
+| `quic_table_insert_stream` | `quic/internal.goose` | `wing_quic_internal` | Inserts initialized stream into `QuicStreamTable` |
+| `quic_table_new_stream_for_table` | `quic/internal.goose` | `wing_quic_internal` | Builds stream seeded with table peer send limits |
+| `record_evicted_closed_stream` | `quic/internal.goose` | `wing_quic_internal` | Records evicted terminal ID to block reopening |
+| `record_stream_recv_range` | `quic/internal.goose` | `wing_quic_internal` | Records received byte interval on stream state |
+| `rtt_abs_diff` | `quic/internal.goose` | `wing_quic_internal` | Computes absolute difference between two u64 RTTs |
+| `step_descending_ack_range` | `quic/internal.goose` | `wing_quic_internal` | Advances descending ACK interval checking underflow |
+| `update_space_next_loss_time` | `quic/internal.goose` | `wing_quic_internal` | Updates earliest pending loss timer for space |
+| `validate_peer_stream_limit` | `quic/internal.goose` | `wing_quic_internal` | Checks peer stream ordinal against max-streams cap |
+| `validate_recv_final_size` | `quic/internal.goose` | `wing_quic_internal` | Enforces final-size rules on FIN or `RESET_STREAM` |
+| `zeroize_clear_buf` | `quic/internal.goose` | `wing_quic_internal` | Wipes secret bytes in buffer before clearing length |
+| `compute_multipath_nonce` | `quic/multipath.goose` | `wing_quic` | Computes 96-bit multipath AEAD nonce from path ID |
+| `encode_max_path_id_frame` | `quic/multipath.goose` | `wing_quic` | Encodes `MAX_PATH_ID` frame (`0x3e7a`) |
+| `encode_path_abandon_frame` | `quic/multipath.goose` | `wing_quic` | Encodes `PATH_ABANDON` frame (`0x3e75`) |
+| `encode_path_ack_frame` | `quic/multipath.goose` | `wing_quic` | Encodes `PATH_ACK` or `PATH_ACK_ECN` frame |
+| `encode_path_cids_blocked_frame` | `quic/multipath.goose` | `wing_quic` | Encodes `PATH_CIDS_BLOCKED` frame (`0x3e7c`) |
+| `encode_path_new_conn_id_frame` | `quic/multipath.goose` | `wing_quic` | Encodes `PATH_NEW_CONNECTION_ID` frame (`0x3e78`) |
+| `encode_path_retire_conn_id_frame` | `quic/multipath.goose` | `wing_quic` | Encodes `PATH_RETIRE_CONNECTION_ID` frame (`0x3e79`) |
+| `encode_path_status_frame` | `quic/multipath.goose` | `wing_quic` | Encodes `PATH_STATUS_AVAILABLE` or `BACKUP` frame |
+| `encode_paths_blocked_frame` | `quic/multipath.goose` | `wing_quic` | Encodes `PATHS_BLOCKED` frame (`0x3e7b`) |
+| `mp_apply_path_ack` | `quic/multipath.goose` | `wing_quic` | Applies `PATH_ACK` to multipath slot recovery state |
+| `mp_apply_path_status` | `quic/multipath.goose` | `wing_quic` | Updates multipath slot status and backup priority |
+| `mp_begin_slot_drain` | `quic/multipath.goose` | `wing_quic` | Transitions multipath slot into draining state |
+| `mp_count_open_paths` | `quic/multipath.goose` | `wing_quic` | Counts active non-abandoned multipath slots |
+| `mp_detect_lost_path_packets` | `quic/multipath.goose` | `wing_quic` | Detects lost packets on one multipath slot |
+| `mp_ensure_path_slot` | `quic/multipath.goose` | `wing_quic` | Finds or allocates multipath slot for `path_id` |
+| `mp_find_next_open_path_id` | `quic/multipath.goose` | `wing_quic` | Finds lowest open path ID in multipath state |
+| `mp_find_path_slot` | `quic/multipath.goose` | `wing_quic` | Finds existing multipath slot index by `path_id` |
+| `mp_is_path_abandoned` | `quic/multipath.goose` | `wing_quic` | Checks whether `path_id` is marked abandoned |
+| `mp_is_slot_abandoned` | `quic/multipath.goose` | `wing_quic` | Reports whether a multipath slot is abandoned |
+| `mp_mark_path_abandoned` | `quic/multipath.goose` | `wing_quic` | Marks `path_id` abandoned in compressed ranges |
+| `mp_next_open_path_id` | `quic/multipath.goose` | `wing_quic` | Picks next open path ID skipping one candidate |
+| `mp_record_path_rx_pn` | `quic/multipath.goose` | `wing_quic` | Records received packet number on multipath slot |
+| `mp_record_path_tx_packet` | `quic/multipath.goose` | `wing_quic` | Records sent packet metadata on multipath slot |
+| `encode_add_address_frame` | `quic/nat_discovery.goose` | `wing_quic` | Encodes n0 `ADD_ADDRESS` frame for IPv4 or IPv6 |
+| `encode_observed_address_frame` | `quic/nat_discovery.goose` | `wing_quic` | Encodes QAD `OBSERVED_ADDRESS` frame |
+| `encode_reach_out_frame` | `quic/nat_discovery.goose` | `wing_quic` | Encodes n0 `REACH_OUT` hole-punch frame |
+| `encode_remove_address_frame` | `quic/nat_discovery.goose` | `wing_quic` | Encodes n0 `REMOVE_ADDRESS` sequence withdrawal |
+| `aes128_header_protect_mask` | `quic/packet_internal.goose` | `wing_quic_internal` | Computes AES-128-ECB header protection mask |
+| `aes256_header_protect_mask` | `quic/packet_internal.goose` | `wing_quic_internal` | Computes AES-256-ECB header protection mask |
+| `arena_consume_front` | `quic/packet_internal.goose` | `wing_quic_internal` | Shifts consumed bytes off front of segmented arena |
+| `arena_ensure_bytes` | `quic/packet_internal.goose` | `wing_quic_internal` | Reserves arena chunks up to 16 KiB limit |
+| `arena_write_uncovered_gaps` | `quic/packet_internal.goose` | `wing_quic_internal` | Writes fragment bytes only into uncovered ranges |
+| `chacha20_header_protect_mask` | `quic/packet_internal.goose` | `wing_quic_internal` | Computes ChaCha20 header protection mask |
+| `compute_batch_aes128_masks` | `quic/packet_internal.goose` | `wing_quic_internal` | Computes batch of AES-128 header protection masks |
+| `compute_batch_aes256_masks` | `quic/packet_internal.goose` | `wing_quic_internal` | Computes batch of AES-256 header protection masks |
+| `encode_packet_number` | `quic/packet_internal.goose` | `wing_quic_internal` | Encodes truncated 1-to-4-byte big-endian PN |
+| `encode_quic_long_header` | `quic/packet_internal.goose` | `wing_quic_internal` | Serializes QUIC long-header prefix and CIDs |
+| `merge_reassembly_interval` | `quic/packet_internal.goose` | `wing_quic_internal` | Merges byte interval into sorted reassembly list |
+| `parse_quic_long_header` | `quic/packet_internal.goose` | `wing_quic_internal` | Parses QUIC long-header fields and token slice |
+| `parse_quic_short_header` | `quic/packet_internal.goose` | `wing_quic_internal` | Parses QUIC 1-RTT short-header DCID and flags |
+| `quic_read_be_u32` | `quic/packet_internal.goose` | `wing_quic_internal` | Reads big-endian `u32` from packet slice |
+| `quic_shift_remove_at` | `quic/packet_internal.goose` | `wing_quic_internal` | Shifts array left to drop element without keep BCE |
+| `quic_try_set_capped` | `quic/packet_internal.goose` | `wing_quic_internal` | Copies up to `dst.cap` bytes without keep BCE |
+| `toggle_first_byte_protection` | `quic/packet_internal.goose` | `wing_quic_internal` | Applies or strips HP mask bits on packet byte 0 |
+| `validate_fin_constraints` | `quic/packet_internal.goose` | `wing_quic_internal` | Checks fragment end against known stream FIN size |
+| `decode_single_tp` | `quic/transport_params_internal.goose` | `wing_quic_internal` | Decodes one transport parameter checking duplicates |
+| `encode_tp_bytes` | `quic/transport_params_internal.goose` | `wing_quic_internal` | Appends raw byte-slice transport parameter |
+| `encode_tp_cids_and_server` | `quic/transport_params_internal.goose` | `wing_quic_internal` | Encodes CID and server-only transport parameters |
+| `encode_tp_extensions` | `quic/transport_params_internal.goose` | `wing_quic_internal` | Encodes extension transport parameters |
+| `encode_tp_flow_data` | `quic/transport_params_internal.goose` | `wing_quic_internal` | Encodes connection and stream data flow limits |
+| `encode_tp_streams_and_ack` | `quic/transport_params_internal.goose` | `wing_quic_internal` | Encodes stream-count and ACK timing parameters |
+| `encode_tp_version_info` | `quic/transport_params_internal.goose` | `wing_quic_internal` | Encodes RFC 9368 `version_information` parameter |

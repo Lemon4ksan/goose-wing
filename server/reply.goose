@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Transport-free server domain reply and error types with RFC 9457 boundary serialization.
+// ============================================================================
+// Transport-Free Reply<T> & RFC 9457 Errors (server/reply.goose)
+// ----------------------------------------------------------------------------
+//   DomainError (4xx/5xx helpers) + Reply<T> -> write_reply / write_out_reply
+//     -> HTTP status, headers, and RFC 9457 problem JSON body
+//
+// Usage:
+//   let err = server::err_not_found("missing item");
+//   let rep = server::fail<server::EmptyBody>(err);
+//   server::write_reply(res, rep);
+// ============================================================================
 namespace wing_server;
 
 import std;

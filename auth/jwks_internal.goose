@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal JWKS JSON parsing, serialization, and verification dispatch helpers.
+// ============================================================================
+// Internal JWKS Helpers (auth/jwks_internal.goose, wing_auth_internal)
+// ----------------------------------------------------------------------------
+//   parse/encode -> parse_jwks_keys_array / serialize_jwk_key
+//   JWT verify   -> verify_jwt_with_matching_kid -> dispatch_jwks_verification
+//
+// Usage:
+//   var out: u8[..2048] = [];
+//   let ok = auth_internal::serialize_jwk_key(jwks.keys[0], out);
+// ============================================================================
 namespace wing_auth_internal;
 
 import std;

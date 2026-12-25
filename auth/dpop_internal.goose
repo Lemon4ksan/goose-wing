@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal end-to-end DPoP proof verifier outputting parsed claims for replay protection.
+// ============================================================================
+// Internal DPoP Proof Verifier (auth/dpop_internal.goose, wing_auth_internal)
+// ----------------------------------------------------------------------------
+//   DpopVerifyCtx -> verify_dpop_proof_core -> (out_jkt, out_claims, ok)
+//                 -> verify_dpop_proof_into_claims -> (out_claims, ok)
+//
+// Usage:
+//   var claims = auth::DPoPClaims { .. };
+//   let ok = auth_internal::verify_dpop_proof_into_claims(ctx, claims);
+// ============================================================================
 namespace wing_auth_internal;
 
 import std;

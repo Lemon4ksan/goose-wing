@@ -3,6 +3,16 @@
 
 // Resilient connection pooling, 5-dimensional PoolKey partitioning,
 // two-slice WantQueue, liveness health checks, and HTTP/2 IP coalescing.
+// ============================================================================
+// Partitioned Client Connection Pool (net/pool.goose)
+// ----------------------------------------------------------------------------
+//   PoolKey (scheme, origin, proxy, NAK, TLS/DNS policy) -> ConnectionGroup
+//     -> acquire_pooled_connection / h2 coalescing / release_connection
+//
+// Usage:
+//   var pool = net::new_stream_pool();
+//   let id, hit = net::acquire_pooled_connection(pool, key, ip, now_ns);
+// ============================================================================
 namespace wing_net;
 
 import std;

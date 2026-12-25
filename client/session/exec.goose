@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Top-level client request execution entrypoint with interceptors, retries, and circuit breaking.
+// ============================================================================
+// Client Request Execution (client/session/exec.goose)
+// ----------------------------------------------------------------------------
+//   execute_request / execute_request_with_arena
+//     -> apply_app_interceptors_request -> run_retry_attempt_loop
+//     -> apply_attempt_deadline_budget -> execute_request_inner_with_arena
+//     -> zeroize_secret_request_bufs / apply_app_interceptors_response
+//
+// Usage:
+//   let resp, err = client::execute_request(session, req);
+// ============================================================================
 namespace wing_client;
 
 import std;

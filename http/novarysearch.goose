@@ -5,6 +5,15 @@
 // Enables HTTP cache hits across query string variations by stripping ignored tracking
 // parameters (e.g. `utm_*`, `fbclid`) and normalizing parameter ordering.
 // Conforms to W3C Navigation & Cache No-Vary-Search Specification.
+// === No-Vary-Search Normalization (http/novarysearch.goose, W3C NVS) ===
+//
+//   header -> parse_no_vary_search -> NoVarySearch
+//   query -> is_param_ignored / normalize_query_for_cache
+//   compare -> are_urls_nvs_equivalent
+//
+// Usage:
+//   let nvs, ok = http::parse_no_vary_search("params=(\"utm_source\")");
+// ===
 namespace wing_http;
 
 import std;

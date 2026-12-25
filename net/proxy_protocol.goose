@@ -4,6 +4,16 @@
 // Deterministic zero-allocation HAProxy PROXY Protocol v1 (text) and v2 (binary) parser & serializer.
 // Conforms to the official HAProxy PROXY Protocol specification (Versions 1 and 2),
 // supporting IPv4, IPv6, UNIX domain, and Type-Length-Value (TLV) metadata (ALPN, SNI, Unique ID, SSL/TLS).
+// ============================================================================
+// HAProxy PROXY Protocol v1/v2 Codec (net/proxy_protocol.goose)
+// ----------------------------------------------------------------------------
+//   wire bytes -> detect_proxy_protocol -> parse_proxy_{v1,v2,header}
+//   ProxyHeader -> format_proxy_{v1,v2} / append_proxy_v2_crc32c
+//
+// Usage:
+//   var hdr = net::ProxyHeader { .. };
+//   let payload, has_proxy = net::detect_and_strip_proxy_header(wire, hdr);
+// ============================================================================
 namespace wing_net;
 
 import std;

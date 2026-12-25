@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal WebSocket upgrade handshake, SSE connection setup, and MASQUE tunnel CONNECT helpers.
+// ============================================================================
+// Realtime Protocol Internals (client/session/realtime_internal.goose)
+// ----------------------------------------------------------------------------
+//   WebSocket (RFC 6455/8441): prepare_ws_upgrade_request -> ws_perform_handshake
+//     -> ws_live_{send_op,recv_op,close_op}
+//   SSE: sse_perform_connect -> sse_live_{read_events,close}
+//   MASQUE/WT (RFC 9298/9484): execute_masque_connect / wt_live_connect
+//
+// Usage:
+//   let ok = client_internal::encode_masque_target_host(host, out);
+// ============================================================================
 namespace wing_client_internal;
 
 import std;

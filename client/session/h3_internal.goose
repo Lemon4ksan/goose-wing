@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/3 request encoding and live UDP datagram hop execution.
+// ============================================================================
+// HTTP/3 Datagram Helpers (client/session/h3_internal.goose, RFC 9114)
+// ----------------------------------------------------------------------------
+//   resolve_h3_target_ip (SSRF-checked) -> encode_h3_request
+//     -> execute_cleartext_h3_datagram_hop (http:// dev/test endpoints only)
+//     -> populate_h3_response_from_stream
+//
+// Usage:
+//   let ok = client_internal::populate_h3_response_from_stream(st, resp);
+// ============================================================================
 namespace wing_client_internal;
 
 import std;

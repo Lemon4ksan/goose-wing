@@ -4,6 +4,16 @@
 // Layer 4 Cross-Platform TCP Socket Engine for goose-wing.
 // Synchronous and non-blocking socket wrappers
 // supporting live OS TCP connections over Windows Winsock2 and POSIX.
+// ============================================================================
+// Cross-Platform TCP & Unix Socket Engine (net/tcp.goose)
+// ----------------------------------------------------------------------------
+//   listen / accept / resolve_host_ips / connect_ip / connect_resolved
+//     -> send{,2,v} / recv / epoll_* / sockopt / BackPressure async corking
+//
+// Usage:
+//   let fd = net::tcp_connect("93.184.216.34", 80, 5000);
+//   defer net::tcp_close(fd);
+// ============================================================================
 namespace wing_net;
 
 import std;

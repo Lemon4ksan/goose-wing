@@ -8,6 +8,15 @@
 // - Embedded static Chromium/IETF Preload List (top secure domains & .dev / .app HSTS TLDs)
 // - Pre-flight transparent URL upgrade (rewriting http:// to https:// before network dispatch)
 // - RFC 6797 Section 8.1 transport security constraint (insecure HTTP HSTS rejection)
+// === HSTS Engine & Preload Cache (http/hsts.goose, RFC 6797) ===
+//
+//   Strict-Transport-Security -> parse_hsts_header -> HstsCache
+//   http:// URL -> is_hsts_host -> hsts_upgrade_url -> https:// URL
+//   persistence -> save_hsts_cache / load_hsts_cache
+//
+// Usage:
+//   let d, ok = http::parse_hsts_header("max-age=31536000; includeSubDomains");
+// ===
 namespace wing_http;
 
 import std;

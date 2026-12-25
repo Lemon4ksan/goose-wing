@@ -4,6 +4,15 @@
 // RFC 7239: Forwarded HTTP Extension.
 // Standardized proxy forwarding metadata header (obsoleting X-Forwarded-For,
 // X-Forwarded-Proto, and X-Forwarded-Host).
+// === Forwarded Header Codec (http/forwarded.goose, RFC 7239) ===
+//
+//   wire header -> parse_forwarded_{element,header} -> ForwardedElement[..8]
+//   ForwardedElement -> format_forwarded_element / append_forwarded_header
+//
+// Usage:
+//   var hops: http::ForwardedElement[..8] = [];
+//   let n = http::parse_forwarded_header("for=192.0.2.60;proto=https", hops);
+// ===
 namespace wing_http;
 
 import std;

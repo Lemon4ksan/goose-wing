@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Layer 4 Transport Driver manager: platform probing, graceful fallback, and diagnostics.
+// ============================================================================
+// Transport Driver Manager (net/driver/manager.goose)
+// ----------------------------------------------------------------------------
+//   TargetPlatform -> probe_transport_driver -> DriverProbeResult
+//     -> init_transport_driver / auto_transport_driver_config
+//
+// Usage:
+//   var cfg = net_internal::auto_transport_driver_config();
+//   let ok = net_internal::init_transport_driver(cfg);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

@@ -5,6 +5,16 @@
 // and HTTP/3 UDP datagram server engine.
 // Encapsulates worker-local SoAConnTable, slice_pool<u8> leftover preservation,
 // and lazily materialized HTTP/2 session slots behind zero-cost UFCS methods.
+// ============================================================================
+// Non-Blocking Reactor, TLS Multiplexer & HTTP/3 UDP (server/reactor.goose)
+// ----------------------------------------------------------------------------
+//   HttpServer + listener -> SoAConnTable + worker H2 session pool
+//     -> serve_reactor / serve_reactor_tls / serve_h3 / serve_h3_l2
+//
+// Usage:
+//   let lfd = server::reactor_listen_accelerated(srv);
+//   let _ = server::serve_reactor(srv, lfd);
+// ============================================================================
 namespace wing_server;
 
 import std;

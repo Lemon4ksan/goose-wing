@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal DNS cache/SVCB/override/system resolution, SSRF IP sweep, proxy dialing, and pool establishment.
+// ============================================================================
+// DNS, SSRF & Proxy Dialer (client/session/dns_dial_internal.goose)
+// ----------------------------------------------------------------------------
+//   resolve_and_validate_live_host (override/SVCB/DoT/DoH/system + SSRF check)
+//     -> resolve_effective_hop_proxy (env/NO_PROXY/chain)
+//     -> race_ssrf_candidates_happy_eyeballs / dial_live_tcp_or_proxy
+//     -> establish_pooled_connection -> register_dialed_socket_to_pool
+//
+// Usage:
+//   let tmo = client_internal::calc_effective_timeout_ms(sess_tmo, req_tmo);
+// ============================================================================
 namespace wing_client_internal;
 
 import std;

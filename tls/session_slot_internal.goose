@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS 1.3 cipher-slot record sealing, unsealing, key-ratchet, and post-handshake helpers.
+// ============================================================================
+// Internal Cipher Slot Record Engine (tls/session_slot_internal.goose)
+// ----------------------------------------------------------------------------
+//   gen   -> cipher_slot_ensure_gen_locked / slot_matches_gen_locked
+//   seal  -> tls_seal_app_data_direct / seal_key_update_record_direct
+//   open  -> tls_unseal_records_direct / apply_unsealed_slot_handshake_control
+//   keys  -> prepare_cipher_aes_key / ratchet_slot_rx_traffic_keys
+//
+// Usage:
+//   let ok = slot_matches_gen_locked(idx, expected_gen);
+//   let ok2 = ratchet_slot_rx_traffic_keys(slot);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;
@@ -29,37 +41,19 @@ enum SlotLockMode {
     Locked,
 }
 
-var g_tls_cipher_slot_gens: u64[>..] = [];
-
-inline fn cipher_slot_bump_gen_locked(idx: i64) -> u64 {
-    guard idx >= 0 && idx < tls::MAX_CIPHER_SLOTS else { return 0; }
-    while g_tls_cipher_slot_gens.len <= idx {
-        g_tls_cipher_slot_gens.push(0);
-    }
-    guard idx < g_tls_cipher_slot_gens.len else { return 0; }
-    let cur = g_tls_cipher_slot_gens[idx];
-    let next_gen = if cur >= 0xFFFFFFFFFFFFFFFE { 1 } else { cur + 1 };
-    g_tls_cipher_slot_gens[idx] = next_gen;
-    return next_gen;
-}
-
 inline fn cipher_slot_ensure_gen_locked(idx: i64) -> u64 {
     guard idx >= 0 && idx < tls::g_tls_cipher_slots.len && idx < tls::MAX_CIPHER_SLOTS else { return 0; }
-    while g_tls_cipher_slot_gens.len <= idx {
-        g_tls_cipher_slot_gens.push(0);
-    }
-    guard idx < g_tls_cipher_slot_gens.len else { return 0; }
-    if g_tls_cipher_slot_gens[idx] == 0 {
-        g_tls_cipher_slot_gens[idx] = 1;
-    }
-    return g_tls_cipher_slot_gens[idx];
+    let ns .= tls::g_tls_cipher_slots[idx];
+    guard ns.molt.phase == core::MoltPhase.Live && ns.molt.generation != 0 else { return 0; }
+    return ns.molt.generation;
 }
 
 inline fn slot_matches_gen_locked(idx: i64, expected_gen: u64) -> bool {
     guard idx >= 0 && idx < tls::g_tls_cipher_slots.len else { return false; }
-    guard tls::g_tls_cipher_slots[idx].in_use else { return false; }
+    let ns .= tls::g_tls_cipher_slots[idx];
+    guard ns.molt.phase == core::MoltPhase.Live && ns.molt.generation != 0 else { return false; }
     if expected_gen == 0 { return true; }
-    return idx < g_tls_cipher_slot_gens.len && g_tls_cipher_slot_gens[idx] == expected_gen;
+    return ns.molt.generation == expected_gen;
 }
 
 inline fn prepare_cipher_aes_key(cipher_suite: u16, key: const u8[:], ctx: core::AesGcmKey&) {
@@ -81,8 +75,9 @@ fn init_cipher_slot_for_test(
     native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
     defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
-    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len && tls::g_tls_cipher_slots[idx].in_use else { return; }
-    let slot .= tls::g_tls_cipher_slots[idx];
+    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len &&
+        tls::g_tls_cipher_slots[idx].molt.phase == core::MoltPhase.Live else { return; }
+    let slot .= tls::g_tls_cipher_slots[idx].value;
     let klen: i64 = if cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384 ||
         cipher_suite == rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256 {
         32

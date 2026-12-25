@@ -3,6 +3,18 @@
 
 // Unified zero-copy streaming response API with explicit flow-control backpressure
 // across HTTP/1.1, HTTP/2 (RFC 9113), and HTTP/3 over QUIC (RFC 9114 / RFC 9000).
+// ============================================================================
+// Unified Streaming Response API (server/stream.goose)
+// ----------------------------------------------------------------------------
+//   ResponseStream (Http1 | Http2 | Http3 flow-control backpressure)
+//     -> stream_begin -> stream_write / stream_flush -> stream_end
+//     -> stream_on_window_update / stream_on_quic_max_data
+//
+// Usage:
+//   var s = server::make_http1_response_stream(sock_fd);
+//   let _ = server::stream_begin(s, res);
+//   let _, _ = server::stream_write(s, payload);
+// ============================================================================
 namespace wing_server;
 
 import std;

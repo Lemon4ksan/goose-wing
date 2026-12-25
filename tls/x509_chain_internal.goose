@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal X.509 certificate chain validation, linkage, and cycle-detection helpers (RFC 5280 §6).
+// ============================================================================
+// Internal X.509 Chain Builder (tls/x509_chain_internal.goose, RFC 5280)
+// ----------------------------------------------------------------------------
+//   root check -> validate_self_signed_root_anchor / x509_validate_anchor_validity
+//   path order -> x509_validate_ordered_path
+//   reordering -> x509_find_valid_reordered_path (bounded DFS)
+//
+// Usage:
+//   let alert = x509_validate_anchor_validity(anchor, now_unix);
+//   let ok = validate_self_signed_root_anchor(cert, raw_der);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

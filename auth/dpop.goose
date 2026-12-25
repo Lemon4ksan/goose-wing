@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // OAuth 2.0 DPoP proof creation, request attachment, and replay protection (RFC 9449).
+// ============================================================================
+// OAuth 2.0 DPoP Proofs (auth/dpop.goose, RFC 9449)
+// ----------------------------------------------------------------------------
+//   mint   -> create_dpop_proof / create_dpop_proof_es256
+//   attach -> try_attach_dpop{,_with_prev} / attach_dpop / extract_dpop_nonce{,_spill}
+//   verify -> verify_dpop_{proof,token_request}{,_with_replay_cache}
+//   replay -> check_and_record_dpop_jti{,_for_jkt} (DPoPReplayCache)
+//
+// Usage:
+//   var proof: u8[..2048] = [];
+//   let ok = auth::create_dpop_proof(sk, "POST", uri, tok, nonce, now_sec, jti, proof);
+// ============================================================================
 namespace wing_auth;
 
 import std;

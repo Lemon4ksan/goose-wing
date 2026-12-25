@@ -4,6 +4,15 @@
 // RFC 9211 (Cache-Status HTTP Response Header) and RFC 9209 (Proxy-Status HTTP Response Header).
 // Provides standardized zero-heap diagnostic inspection and formatting for intermediary caches,
 // proxies, CDN edge nodes, and next-hop failure reporting.
+// === Cache-Status & Proxy-Status (http/status_diagnostics.goose, RFC 9211/9209) ===
+//
+//   Cache-Status <-> parse_cache_status_header / format_cache_status
+//   Proxy-Status <-> parse_proxy_status_header / format_proxy_status
+//
+// Usage:
+//   var entries: http::CacheStatusEntry[..8] = [];
+//   let n = http::parse_cache_status_header("edge; hit", entries);
+// ===
 namespace wing_http;
 
 import std;

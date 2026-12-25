@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 9110 §9.3.6 HTTP CONNECT tunnel codec and header sanitizer.
+// ============================================================================
+// HTTP CONNECT Tunnel Codec (net/http_connect.goose, RFC 9110 §9.3.6)
+// ----------------------------------------------------------------------------
+//   authority + proxy_auth -> build_http_connect_request -> send
+//     -> verify_connect_tunnel_response (rejects trailing smuggled bytes)
+//
+// Usage:
+//   let err = net::http_connect_client_handshake(fd, "example.com", 443, "", "", 5000);
+// ============================================================================
 namespace wing_net;
 
 import std;

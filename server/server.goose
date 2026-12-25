@@ -3,6 +3,18 @@
 
 // Standalone zero-allocation HTTP server engine, wire protocol serializer, and connection coordinator.
 // Conforms to RFC 9110 (HTTP Semantics), RFC 9112 (HTTP/1.1 Framing), and RFC 9113 (HTTP/2 Preface Detection).
+// ============================================================================
+// Core HttpServer Engine & Wire Coordinator (server/server.goose)
+// ----------------------------------------------------------------------------
+//   HttpServer (routes, WS pub/sub, TLS/SNI, limits, timeouts, run state)
+//     -> serve / serve_tls / handle_connection_wire / handle_connection_pipe
+//     -> static mmap transfer | H1 readiness probes | proxy-protocol checks
+//
+// Usage:
+//   var srv = server::new_http_server("127.0.0.1", 8080);
+//   server::add_static_get_route(srv, "/healthz", "text/plain", "ok");
+//   let lfd = server::listen_http_server(srv);
+// ============================================================================
 namespace wing_server;
 
 import std;

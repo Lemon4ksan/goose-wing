@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS 1.3 ClientHello, ServerHello, EncryptedExtensions, and certificate wire-codec helpers.
+// ============================================================================
+// Internal Session Wire Builders (tls/session_wire_internal.goose, RFC 8446)
+// ----------------------------------------------------------------------------
+//   client -> build_client_hello_payload / generate_client_handshake_keys
+//   server -> build_hrr_payload / build_server_hello_payload_for_group
+//   certs  -> encode_server_cert_chain_msg / parse_certificate_chain_and_ocsp*
+//   sign   -> sign_certificate_verify / sign_rsa_pss_with_slot
+//
+// Usage:
+//   let ok = has_complete_plaintext_handshake_msg(raw_msg);
+//   let ok2 = parse_encrypted_extensions_alpn(ee_body, alpn);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;
@@ -459,11 +471,12 @@ fn sign_rsa_pss_with_slot<B>(
     out_sig:      B&,
 ) -> u16, bool {
     let slot_i = rsa_key_slot as i64;
-    guard rsa_key_gen != 0 && slot_i >= 0 && slot_i < tls::g_tls_rsa_keys.len else {
-        return 0, false;
-    }
-    let rkey .= tls::g_tls_rsa_keys[slot_i];
-    guard rkey.in_use && rkey.generation == rsa_key_gen else { return 0, false; }
+    let r_idx = core::nest_lookup(
+        tls::g_tls_rsa_keys[..],
+        core::NestHandle { slot_idx: slot_i, generation: rsa_key_gen as u64 },
+    );
+    guard r_idx >= 0 && r_idx < tls::g_tls_rsa_keys.len else { return 0, false; }
+    let rkey .= tls::g_tls_rsa_keys[r_idx].value;
     let bits: i64 = if scheme == SIG_SCHEME_RSA_PSS_RSAE_SHA512 {
         512
     } else if scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA384 {

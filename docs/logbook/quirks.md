@@ -39,27 +39,27 @@ not edit manually.
 
 ## h2-data-frame-65520
 
-- [client/session/h1_h2_internal.goose:1988](../../client/session/h1_h2_internal.goose#L1988) (`send_h2_chunked_request_body`):
+- [client/session/h1_h2_internal.goose:1990](../../client/session/h1_h2_internal.goose#L1990) (`send_h2_chunked_request_body`):
   Caps outbound DATA payload at 65520 B (below H2_MAX_FRAME_SIZE_LIMIT) to leave
   16 B headroom in data_frame: u8[..65536] for the 9-byte H2 frame header.
   mux_queue_sending_bodies applies the same 65520 B cap.
 
 ## h2-outbound-frame-cap
 
-- [client/session/h1_h2_internal.goose:1120](../../client/session/h1_h2_internal.goose#L1120) (`encode_h2_request`):
+- [client/session/h1_h2_internal.goose:1122](../../client/session/h1_h2_internal.goose#L1122) (`encode_h2_request`):
   Ignores max_send_window and splits outbound DATA and trailers at
   rfc::H2_DEFAULT_MAX_FRAME_SIZE (16384 B) instead of the peer
   SETTINGS_MAX_FRAME_SIZE. On any error, defer clears out and restores saved_dt.
 
 ## h2-rst-trailer-channel
 
-- [client/session/h1_h2_internal.goose:1763](../../client/session/h1_h2_internal.goose#L1763) (`reset_h2_response_preserving_rst`):
+- [client/session/h1_h2_internal.goose:1765](../../client/session/h1_h2_internal.goose#L1765) (`reset_h2_response_preserving_rst`):
   Preserves the peer RST_STREAM error code across http::reset_response by
   copying synthetic trailer x-wing-h2-rst-code back into resp.trailers.
 
 ## h3-uni-stream-ids
 
-- [server/reactor_accel_internal.goose:1323](../../server/reactor_accel_internal.goose#L1323) (`h3_drain_qpack_streams`):
+- [server/reactor_accel_internal.goose:1327](../../server/reactor_accel_internal.goose#L1327) (`h3_drain_qpack_streams`):
   Hardcodes server-initiated QUIC unidirectional stream IDs 3 (control in
   h3_send_uni_preambles), 7 (QPACK encoder), and 11 (QPACK decoder), relying on
   opening those three streams in fixed order (RFC 9000 Section 2.1).
@@ -94,14 +94,14 @@ not edit manually.
 
 ## multi-shard-poll
 
-- [net/io_host_loop_internal.goose:531](../../net/io_host_loop_internal.goose#L531) (`poll_multi_epoll_shards`):
+- [net/io_host_loop_internal.goose:535](../../net/io_host_loop_internal.goose#L535) (`poll_multi_epoll_shards`):
   Drains every non-empty shard with timeout 0 first, then sleeps at most 5 ms on
   the first non-empty shard only if all shards returned 0. Prevents a blocking
   wait on shard 0 from starving sockets on higher shards.
 
 ## quic-bool-collapse-map
 
-- [quic/endpoint.goose:246](../../quic/endpoint.goose#L246) (`QuicEpCredsState`):
+- [quic/endpoint.goose:249](../../quic/endpoint.goose#L249) (`QuicEpCredsState`):
   Resolved - 23 bool fields collapsed into 8 enum/mask fields (creds_state,
   hs_phase, close_state+close_kind, key_discard_mask, ack_pending_mask,
   path_probe_state, dplpmtud_state, flow_tx_mask); 13 orthogonal bool fields
@@ -109,7 +109,7 @@ not edit manually.
 
 ## quic-event-drops
 
-- [quic/endpoint.goose:63](../../quic/endpoint.goose#L63) (`QUIC_EP_CID_LEN`):
+- [quic/endpoint.goose:66](../../quic/endpoint.goose#L66) (`QUIC_EP_CID_LEN`):
   Unpolled events drop once pending_addr_events >= 16 or pending_dgram_events >=
   32 per connection, pending_events >= 1024 per endpoint, or
   g_quic_ep_events.len >= 4096 with no free/reclaimable nodes. Drops increment
@@ -118,14 +118,14 @@ not edit manually.
 
 ## quic-probe-flag-handoff
 
-- [quic/endpoint.goose:4142](../../quic/endpoint.goose#L4142) (`try_emit_ep_probe_packet`):
+- [quic/endpoint.goose:4145](../../quic/endpoint.goose#L4145) (`try_emit_ep_probe_packet`):
   Transitions path_probe_state ChallengeProbing -> OverrideProbing after sealing
   a probing PATH_CHALLENGE; dplpmtud_state transitions share the same 1-RTT
   builder.
 
 ## wsapoll-sharding
 
-- [net/io_host_internal.goose:489](../../net/io_host_internal.goose#L489) (`host_epoll_shard_cap`):
+- [net/io_host_internal.goose:493](../../net/io_host_internal.goose#L493) (`host_epoll_shard_cap`):
   Returns HOST_EPFD_SHARD_CAP (4096) on non-Linux hosts (NET_HOST_MAX_LINKS on
   Linux). On Windows, shim/tcp.c allocates a dynamic WSAPoll array per handle
   inside g_win_poll_table (WING_POLL_MAX_HANDLES = 4096 handles); the inline

@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Layer 4 Transport Driver types, capabilities, and configurations.
+// ============================================================================
+// Transport Driver Types & Platform Info (net/driver/types.goose)
+// ----------------------------------------------------------------------------
+//   TransportDriverKind + CAP_* flags + TargetPlatform + DriverProbeResult
+//     -> detect_target_platform / driver_kind_name / timeout_ms_to_ns
+//
+// Usage:
+//   let plat = net_internal::detect_target_platform();
+//   let t_ns = net_internal::timeout_ms_to_ns(100);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

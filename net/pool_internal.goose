@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for WantQueue, UpstreamPool, Happy Eyeballs, StreamPool, and Retry-After.
+// ============================================================================
+// Pool, Upstream, Happy Eyeballs & Retry Helpers (net/pool_internal.goose)
+// ----------------------------------------------------------------------------
+//   WantQueue compaction + UpstreamPool RDHUP eviction + SVCB/NAT64 helpers
+//   StreamPool slot/quota/eviction/coalescing + Retry-After parsers
+//
+// Usage:
+//   let ok = net_internal::try_handoff_to_group_waiter(pool, conn, waiter);
+//   let ms, valid = net_internal::try_parse_retry_after_seconds("120");
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

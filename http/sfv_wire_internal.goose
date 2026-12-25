@@ -2,6 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/sfv_wire_internal.goose).
+// === SFV Wire Internal Helpers (http/sfv_wire_internal.goose) ===
+//
+//   Sfv* typed parser and serializer helpers for http/sfv.goose
+//   (namespace wing_http_internal): params, inner lists, dict upserts
+//
+// Usage:
+//   let ok = http_internal::skip_sfv_parameters(raw, cursor);
+// ===
 namespace wing_http_internal;
 
 import std;

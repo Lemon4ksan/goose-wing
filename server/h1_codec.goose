@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // HTTP/1.1 wire request parser, status/header serializer, chunked framer, and date cache (RFC 9110, RFC 9112).
+// ============================================================================
+// HTTP/1.1 Wire Parser & Response Serializer (server/h1_codec.goose)
+// ----------------------------------------------------------------------------
+//   wire bytes -> parse_http1_request_line -> parse_http1_headers_stream
+//     -> parse_http1_wire_request_with_limits (RFC 9110 / RFC 9112 checks)
+//   response + CachedHttpDate -> serialize_http1_response / error serializers
+//
+// Usage:
+//   let st = server::parse_http1_wire_request_with_limits(wire, req, 16384, 65536);
+//   let ok = server::is_h2_client_preface(wire);
+// ============================================================================
 namespace wing_server;
 
 import std;

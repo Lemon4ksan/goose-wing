@@ -5,6 +5,18 @@
 // Implements active background health probing, HTTP wire probe generation,
 // response status code validation, consecutive success/failure thresholds,
 // and state machine transitions: UP, DOWN, PROBING (RFC 9110).
+// ============================================================================
+// Active Health Checker (proxy/health_check.goose, RFC 9110)
+// ----------------------------------------------------------------------------
+//   Down --(healthy_threshold passes)--> Up
+//   Up --(unhealthy_threshold fails/timeouts)--> Down
+//   Down / Up -> enter_probing_state -> Probing -> on_probe_{success,failure}
+//   ClusterHealthChecker: sync_cluster_targets -> step_async_health_probes
+//
+// Usage:
+//   var hc = proxy::new_cluster_health_checker();
+//   let _ = hc.register_target_for_probing(0);
+// ============================================================================
 namespace wing_proxy;
 
 import std;

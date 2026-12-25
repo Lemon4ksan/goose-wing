@@ -4,6 +4,15 @@
 // Minimal Perfect Hashing & O(1) Dispatcher for Well-Known HTTP Headers.
 // Replaces multi-pass string comparisons and case-folding loops with a
 // deterministic length + leading-byte discriminator and single-shot verification.
+// === Well-Known Header Dispatch (http/headers/perfect_hash.goose) ===
+//
+//   (name.len, lowercase name[0]) -> identify_known_header -> KnownHeaderId
+//     -> header_id_to_bit (32-bit presence mask flag)
+//
+// Usage:
+//   let id = http::identify_known_header("Content-Length");
+//   let bit = http::header_id_to_bit(id);
+// ===
 namespace wing_http;
 
 import std;

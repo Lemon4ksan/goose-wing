@@ -4,6 +4,15 @@
 // Zero-allocation `goose-io` v0.1 contract adapter over `net::Host`.
 // Enables standalone `goose-io` protocol libraries (HTTP servers, database wire
 // clients, RPC engines) to compose side-by-side on a single `goose-wing` event loop.
+// ============================================================================
+// goose-io v0.1 Adapter over net::Host (net/goose_io.goose)
+// ----------------------------------------------------------------------------
+//   Link / Listener / Address / Event / parse_address
+//     -> Host loop adapter, pool spans, pause/resume RX, half-close, abort
+//
+// Usage:
+//   let ep, ok = goose_io::parse_address("127.0.0.1:8080");
+// ============================================================================
 namespace wing_io;
 
 import std;

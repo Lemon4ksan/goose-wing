@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal Digest header serialization and challenge resolution helpers.
+// ============================================================================
+// Internal Digest Helpers (auth/digest_internal.goose, wing_auth_internal)
+// ----------------------------------------------------------------------------
+//   scheme/sep scan -> skip_{required_digest_scheme,digest_scheme,whitespace_and_commas}
+//   param dispatch  -> apply_digest_{param,auth_param,auth_info_param}
+//   stale/qop rules -> resolve_{active_qop,digest_user,stale_digest_algo}
+//   header encode   -> append_escaped_digest_param / serialize_digest_*_kv
+//
+// Usage:
+//   let qop = auth_internal::resolve_active_qop(chal.qop[..]);
+// ============================================================================
 namespace wing_auth_internal;
 
 import std;

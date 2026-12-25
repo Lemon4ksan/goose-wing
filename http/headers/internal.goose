@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/headers/internal.goose).
+// === Header Storage Internal Helpers (http/headers/internal.goose) ===
+//
+//   Shared helpers for http/headers.goose (namespace wing_http_internal):
+//     SipHash Bloom hash, status/header line parsing, chain rebuild,
+//     in-place overwrite, 304 merge checks, and header byte sanitization
+//
+// Usage:
+//   let h = http_internal::bloom_hash("host");
+// ===
 namespace wing_http_internal;
 
 import std;

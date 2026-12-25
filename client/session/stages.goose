@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Public programmable L7 client stage context, compile-time stage hooks, and pipeline runner.
+// ============================================================================
+// Programmable Client Stages (client/session/stages.goose)
+// ----------------------------------------------------------------------------
+//   NoOpStage | UserStage
+//     -> is_noop_stage / on_stage / invoke_stage_hook / on_custom_slot
+//     -> execute_pipeline_with_stage{,_and_arena}
+//
+// Usage:
+//   let resp, err = client::execute_pipeline_with_stage(session, req, stage);
+// ============================================================================
 namespace wing_client;
 
 import std;

@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/2 inbound frame validators and decoders (RFC 9113 SETTINGS, WINDOW_UPDATE, HEADERS, DATA).
+// ============================================================================
+// Internal HTTP/2 Inbound Frame Decoders (server/h2_mux_frames_internal.goose)
+// ----------------------------------------------------------------------------
+//   SETTINGS / WINDOW_UPDATE / HEADERS / CONTINUATION / DATA frames
+//     -> pseudo-header & flow-control checks -> spill slabs / RST_STREAM
+//
+// Usage:
+//   let err = server_internal::process_ingress_headers(sess, hdr, pay, out);
+//   server_internal::flush_pending_ingress_windows(sess, out);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

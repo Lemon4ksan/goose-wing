@@ -3,6 +3,17 @@
 
 // Generational, refcounted data-stack pools for X.509 TrustAnchorStore and CRL DER blobs.
 // Keeps handshake configs compact (<20 KiB) without copying 444 KiB trust stores or 64 KiB CRLs.
+// ============================================================================
+// Pooled PKI Handle Arenas (tls/pki_slot_internal.goose)
+// ----------------------------------------------------------------------------
+//   TrustAnchorStore -> trust_store_*_slot_locked / policy_hash_locked
+//   CRL DER blobs    -> crl_*_slot_locked / pki_crl_retain_index / release
+//   OCSP staples     -> ocsp_staple_*_slot_locked (generational refcounts)
+//
+// Usage:
+//   let idx, ok = pki_trust_store_retain_index(h);
+//   if ok { pki_trust_store_release(h); }
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

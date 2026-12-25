@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for package client (telemetry, redirect, and interceptor).
+// ============================================================================
+// Client Shared Internals (client/internal.goose)
+// ----------------------------------------------------------------------------
+//   Telemetry: format_us_as_ms
+//   Redirect: mutate_redirect_method / validate_redirect_target / referrer
+//     -> remove_payload_and_conditional_headers / remove_sec_headers_on_downgrade
+//   Interceptors: upsert_interceptor_header / generate_traceparent
+//     -> log_interceptor_* / apply_{app,network}_interceptors_response
+//
+// Usage:
+//   let msg = client_internal::redirect_error_to_string(err);
+// ============================================================================
 namespace wing_client_internal;
 
 import std;

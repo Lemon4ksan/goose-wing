@@ -6,6 +6,17 @@
 // - Supports `h3=":443"; ma=86400; persist=1`, `clear`, multiple alternative entries
 // - Manages per-origin alternative service mapping with TTL (`ma`) and failure backoff
 // - Promotes TCP (H1/H2) connections to UDP (HTTP/3 / QUIC)
+// === Alt-Svc Parser and Origin Cache (http/altsvc.goose, RFC 7838) ===
+//
+//   Alt-Svc field -> parse_altsvc_header -> AltSvcEndpoint[]
+//     -> AltSvcCache.update / lookup_proto / lookup_h3
+//     -> record_failure / record_success / is_broken (backoff)
+//     -> format_altsvc_header
+//
+// Usage:
+//   var eps: http::AltSvcEndpoint[..8] = [];
+//   let ok, clear = http::parse_altsvc_header("h3=\":443\"; ma=86400", eps);
+// ===
 namespace wing_http;
 
 import std;

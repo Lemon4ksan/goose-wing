@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Built-in Chromium CT v3 usable log registry (12 logs across 6 operators) and ASN.1 DER TLV helpers.
+// ============================================================================
+// Built-In CT v3 Log Registry (tls/sct_logs_internal.goose, RFC 6962)
+// ----------------------------------------------------------------------------
+//   log_id -> lookup_default_ct_log -> (operator_id, SPKI DER)
+//   idx    -> append_default_ct_log_spki (12 logs across 6 operators)
+//   TLV    -> append_der_tlv (canonical ASN.1 DER encoder)
+//
+// Usage:
+//   var spki: u8[..320] = [];
+//   let op, ok = lookup_default_ct_log(log_id, spki);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

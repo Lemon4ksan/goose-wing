@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal STEK selection, plaintext unpacking, and session ticket cache storage (RFC 8446 §4.6.1).
+// ============================================================================
+// Internal STEK Ring and Ticket Cache (tls/ticket_internal.goose, RFC 8446)
+// ----------------------------------------------------------------------------
+//   STEK   -> install_pure_process_ticket_keys / rotate / select / wipe
+//   server -> seal_pure_server_stateless_ticket / open_pure_server_*
+//   client -> lookup_client_ticket_scoped / lookup_client_ticket_for_ch_with_early
+//
+// Usage:
+//   let stek, ok = select_matching_stek(ring, key_name);
+//   let h = compute_alpn_scope_hash("h2,http/1.1");
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

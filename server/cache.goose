@@ -7,6 +7,17 @@
 // Uses dual-expiry windows (lower_expiry_ms, upper_expiry_ms):
 // - lower_expiry_ms: Freshness window; requests served instantly from cache.
 // - upper_expiry_ms: Maximum staleness; served during background refresh to prevent herd spikes.
+// ============================================================================
+// Coalescing HTTP Route Cache with Dual-Expiry Windows (server/cache.goose)
+// ----------------------------------------------------------------------------
+//   HttpRouteCache (LRU list + nest slots, lower_expiry_ms / upper_expiry_ms)
+//     -> cache_lookup: HitFresh | HitStaleNeedsUpdate | Miss
+//     -> cache_store / cache_invalidate
+//
+// Usage:
+//   var cache = server::new_http_route_cache(1000, 5000);
+//   let hit = server::cache_lookup(cache, now_ms, 10, "/items");
+// ============================================================================
 namespace wing_server;
 
 import std;

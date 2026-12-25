@@ -2,6 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // HTTP JSON/query redaction, decoding, and struct zeroization hooks for `core::Secret<B>`.
+// === Secret Redaction & Zeroization Hooks (http/secret.goose) ===
+//
+//   core::Secret<B> overloads for http/json_codec.goose:
+//     zeroize_if_secret / encode_json_field_unredacted / decode / query hooks
+//
+// Usage:
+//   http::zeroize_if_secret(secret_field);
+// ===
 namespace wing_http;
 
 import std;

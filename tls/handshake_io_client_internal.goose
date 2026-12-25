@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal live TLS 1.3 client handshake flight, HRR, certificate verification, and key setup.
+// ============================================================================
+// Internal Client Handshake Helpers (tls/handshake_io_client_internal.goose)
+// ----------------------------------------------------------------------------
+//   ECH client -> build_ech_sealed_client_hello / GREASE / SH confirm
+//   HRR / PSK  -> regenerate_client_hrr_keyshare / patch_client_hello_psk_binder
+//   verify     -> verify_server_cert_and_signature / tls_setup_client_cipher_slot
+//
+// Usage:
+//   let alert = classify_sh_failure_alert(sh_msg);
+//   let ok = is_group_offered_in_client_hello(sel, offered, pq);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;
@@ -276,8 +287,9 @@ fn tls_setup_client_cipher_slot(
     defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < tls::g_tls_cipher_slots.len else { return; }
-    let slot .= tls::g_tls_cipher_slots[idx];
-    guard slot.in_use else { return; }
+    let ns .= tls::g_tls_cipher_slots[idx];
+    guard ns.molt.phase == core::MoltPhase.Live else { return; }
+    let slot .= ns.value;
     let _ = slot.server_name.try_set(server_name);
     let _ = slot.negotiated_alpn.try_set(neg_alpn);
     slot.resumed = psk_resumed;

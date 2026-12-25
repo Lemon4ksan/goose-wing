@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Server state, connection timers, and pooled buffers for request processing.
+// ============================================================================
+// Pooled Request State, Slabs & Timers (server/pool.goose)
+// ----------------------------------------------------------------------------
+//   HeaderMapPool | ExtensionsPool | SpillSlabPool (linked body slabs)
+//   ReactorConnectionPool | ConnectionTimer | InlineHandlerFuture
+//
+// Usage:
+//   let idx = server_internal::acquire_spill_slab(pool);
+//   server_internal::release_spill_slab_chain(pool, idx);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

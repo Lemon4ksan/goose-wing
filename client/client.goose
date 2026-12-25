@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Client session facade, configuration models, and lifecycle methods.
+// ============================================================================
+// Client Session Facade (client/client.goose)
+// ----------------------------------------------------------------------------
+//   Config -> new_client / new_session -> Client (Session)
+//     -> TLS/CA/mTLS/CRL, proxy/NO_PROXY, DoH/DoT/ECH/Alt-Svc, HSTS, SSRF
+//     -> interceptors, credentials (Digest/DPoP/Sig), clock & session tag
+//     -> drain_session_connections / close
+//
+// Usage:
+//   var c = client::new_client("https://api.example.com");
+//   defer c.close();
+// ============================================================================
 namespace wing_client;
 
 import std;

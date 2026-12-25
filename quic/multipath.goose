@@ -3,6 +3,18 @@
 
 // Multipath QUIC (draft-ietf-quic-multipath-21) wire codecs, 96-bit PPN AEAD nonce
 // calculation, per-path packet number spaces, and path lifecycle state management.
+// ============================================================================
+// Multipath QUIC (quic/multipath.goose, draft-ietf-quic-multipath-21)
+// ----------------------------------------------------------------------------
+//   Nonce: compute_multipath_nonce (IV XOR path_id + 0b00 + pn)
+//   Codecs: encode_{path_ack,path_abandon,path_status,path_*_conn_id}_frame
+//     -> encode_{max_path_id,paths_blocked,path_cids_blocked}_frame
+//   Slots: mp_{ensure,find}_path_slot / mp_record_path_{rx_pn,tx_packet}
+//     -> mp_apply_path_{ack,status} / mp_detect_lost_path_packets / abandon
+//
+// Usage:
+//   let nonce = quic::compute_multipath_nonce(iv, path_id, pn);
+// ============================================================================
 namespace wing_quic;
 
 import std;

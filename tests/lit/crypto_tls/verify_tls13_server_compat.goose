@@ -431,8 +431,8 @@ fn test_rsa_key_slot_aba_guard(
     );
     assert(!ok_post);
     tls::release_server_credentials(held_stale);
-    assert(tls::g_tls_rsa_keys[aba_slot as i64].in_use &&
-        tls::g_tls_rsa_keys[aba_slot as i64].generation == live_cfg.rsa_key_gen);
+    assert(tls::g_tls_rsa_keys[aba_slot as i64].molt.phase == core::MoltPhase.Live &&
+        tls::g_tls_rsa_keys[aba_slot as i64].molt.generation == (live_cfg.rsa_key_gen as u64));
 
     let live_sc, ok_live = tls_internal::sign_certificate_verify(
         rsa_der, live_cfg.priv_seed, dummy_msg[..], sig_out, live_cfg.rsa_key_slot, live_cfg.rsa_key_gen,
@@ -495,9 +495,10 @@ fn test_pem_fullchain_rsa_and_expiry() {
     tls::release_server_credentials(rsa_cfg);
     assert(rsa_cfg.rsa_key_slot == -1 && rsa_cfg.key_kind == tls::PrivateKeyKind.Unknown);
     assert(is_all_zero(rsa_cfg.priv_seed[..]));
-    assert(!tls::g_tls_rsa_keys[slot_p8 as i64].in_use);
-    assert(tls::g_tls_rsa_keys[slot_p8 as i64].n.len == 0);
-    assert(tls::g_tls_rsa_keys[slot_p8 as i64].d.len == 0);
+    assert(tls::g_tls_rsa_keys.len == 0 ||
+        (tls::g_tls_rsa_keys[slot_p8 as i64].molt.phase != core::MoltPhase.Live &&
+            tls::g_tls_rsa_keys[slot_p8 as i64].value.n.len == 0 &&
+            tls::g_tls_rsa_keys[slot_p8 as i64].value.d.len == 0));
     tls::release_server_credentials(rsa_cfg); // idempotent
 
     // PKCS#1 RSA PRIVATE KEY reuses released slot 0.
@@ -518,7 +519,8 @@ fn test_pem_fullchain_rsa_and_expiry() {
     assert(!tls::load_server_credentials_pem(rsa_pem[..], bad_rsa_pem[..], rsa_cfg));
     assert(rsa_cfg.rsa_key_slot == -1 && rsa_cfg.key_kind == tls::PrivateKeyKind.Unknown);
     assert(rsa_cfg.cert_der.len == 0 && rsa_cfg.extra_certs_der.len == 0);
-    assert(!tls::g_tls_rsa_keys[slot_p8 as i64].in_use);
+    assert(tls::g_tls_rsa_keys.len == 0 ||
+        tls::g_tls_rsa_keys[slot_p8 as i64].molt.phase != core::MoltPhase.Live);
 
     // Negative: malformed second PEM block after valid leaf MUST fail closed and roll back.
     var bad_tail_pem: u8[>..] = [];
@@ -1256,7 +1258,7 @@ fn test_pure_endpoint_compat() {
     var srv, srv_st = tls::tls_endpoint_open(srv_cfg);
     assert(srv_st == tls::TlsBackendStatus.Ok && srv.pure_slot >= 0);
     let ep_rsa_slot = tls_internal::g_pure_tls_slots[srv.pure_slot as i64].value.rsa_key_slot;
-    assert(ep_rsa_slot >= 0 && tls::g_tls_rsa_keys[ep_rsa_slot as i64].in_use);
+    assert(ep_rsa_slot >= 0 && tls::g_tls_rsa_keys[ep_rsa_slot as i64].molt.phase == core::MoltPhase.Live);
 
     let store, ok_st = tls::trust_store_alloc();
     assert(ok_st && tls::trust_store_add_cert_der(store, rsa_der[..]));
@@ -1280,8 +1282,9 @@ fn test_pure_endpoint_compat() {
     // RSA key slot and priv_seed MUST already be reclaimed immediately after handshake completion.
     let srv_slot .= tls_internal::g_pure_tls_slots[srv.pure_slot as i64].value;
     assert(srv_slot.rsa_key_slot == -1);
-    assert(!tls::g_tls_rsa_keys[ep_rsa_slot as i64].in_use);
-    assert(tls::g_tls_rsa_keys[ep_rsa_slot as i64].d.len == 0);
+    assert(tls::g_tls_rsa_keys.len == 0 ||
+        (tls::g_tls_rsa_keys[ep_rsa_slot as i64].molt.phase != core::MoltPhase.Live &&
+            tls::g_tls_rsa_keys[ep_rsa_slot as i64].value.d.len == 0));
     for sb in srv_slot.priv_seed { assert(sb == 0); }
 
     let n_wr, st_wr = tls::tls_endpoint_write_app(cli, "PING-PURE");
@@ -1295,8 +1298,9 @@ fn test_pure_endpoint_compat() {
     let n_rd, st_rd = tls::tls_endpoint_read_app(srv, pt_app[..]);
     assert(st_rd == tls::TlsBackendStatus.Ok && n_rd == 9 && pt_app[..n_rd] == "PING-PURE");
     tls::tls_endpoint_close(srv);
-    assert(!tls::g_tls_rsa_keys[ep_rsa_slot as i64].in_use &&
-        tls::g_tls_rsa_keys[ep_rsa_slot as i64].d.len == 0);
+    assert(tls::g_tls_rsa_keys.len == 0 ||
+        (tls::g_tls_rsa_keys[ep_rsa_slot as i64].molt.phase != core::MoltPhase.Live &&
+            tls::g_tls_rsa_keys[ep_rsa_slot as i64].value.d.len == 0));
 
     // 2. Sans-IO TlsEndpoint Ed25519 2-cert fullchain PEM handshake (trusting only Root CA)
     let root_seed:  u8[32] = [0x11; 32];

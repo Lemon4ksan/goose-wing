@@ -69,7 +69,8 @@ fn test_csprng_checked_dst_and_fail_closed() {
     var cli_cfg = tls::ClientHandshakeConfig { enable_pq_hybrid: true, .. };
     let cli_slot, ok_cli = tls::client_handshake(-1, cli_cfg);
     assert(!ok_cli && cli_slot == 0xFFFF);
-    assert(tls::g_tls_cipher_slots.len > 0 && !tls::g_tls_cipher_slots[0].in_use);
+    assert(tls::g_tls_cipher_slots.len == 0 && tls::g_tls_cipher_slots_fs.live_count == 0 &&
+        tls::g_tls_cipher_slots_fs.next_gen > 1);
 
     var srv_cfg = tls::ServerHandshakeConfig { .. };
     var ch_payload: u8[..4096] = [];
@@ -82,7 +83,7 @@ fn test_csprng_checked_dst_and_fail_closed() {
     ch_msg.append(ch_payload[..]);
     let srv_slot, ok_srv = tls::server_handshake_with_ch(-1, ch_msg[..], srv_cfg);
     assert(!ok_srv && srv_slot == 0xFFFF);
-    assert(!tls::g_tls_cipher_slots[0].in_use);
+    assert(tls::g_tls_cipher_slots.len == 0 && tls::g_tls_cipher_slots_fs.live_count == 0);
 
     // Recovery after fault cleared.
     tls_internal::tls_set_csprng_fault_for_test(false);
@@ -236,33 +237,33 @@ fn test_auto_key_update_and_hard_limit_fail_closed() {
 
     let c_idx = slot_c as i64;
     let s_idx = slot_s as i64;
-    tls::g_tls_cipher_slots[s_idx].is_server = true;
+    tls::g_tls_cipher_slots[s_idx].value.is_server = true;
     for i in 32 {
-        tls::g_tls_cipher_slots[c_idx].tx_traffic_secret[i] = c2s_sec[i];
-        tls::g_tls_cipher_slots[c_idx].rx_traffic_secret[i] = s2c_sec[i];
-        tls::g_tls_cipher_slots[s_idx].tx_traffic_secret[i] = s2c_sec[i];
-        tls::g_tls_cipher_slots[s_idx].rx_traffic_secret[i] = c2s_sec[i];
+        tls::g_tls_cipher_slots[c_idx].value.tx_traffic_secret[i] = c2s_sec[i];
+        tls::g_tls_cipher_slots[c_idx].value.rx_traffic_secret[i] = s2c_sec[i];
+        tls::g_tls_cipher_slots[s_idx].value.tx_traffic_secret[i] = s2c_sec[i];
+        tls::g_tls_cipher_slots[s_idx].value.rx_traffic_secret[i] = c2s_sec[i];
     }
 
     // 3a. Automatic TX KeyUpdate when tx_seq reaches TLS_AES_GCM_KEY_UPDATE_LIMIT.
-    tls::g_tls_cipher_slots[c_idx].tx_seq = tls::TLS_AES_GCM_KEY_UPDATE_LIMIT;
-    tls::g_tls_cipher_slots[s_idx].rx_seq = tls::TLS_AES_GCM_KEY_UPDATE_LIMIT;
+    tls::g_tls_cipher_slots[c_idx].value.tx_seq = tls::TLS_AES_GCM_KEY_UPDATE_LIMIT;
+    tls::g_tls_cipher_slots[s_idx].value.rx_seq = tls::TLS_AES_GCM_KEY_UPDATE_LIMIT;
 
     let msg = "AUTO_KEY_UPDATE_ROUNDTRIP_PAYLOAD";
     let sent = tls::transport_send(fd_c, slot_c, msg);
     assert(sent == (msg.len as i32));
     // KeyUpdate reset tx_seq to 0, then sealing `msg` incremented tx_seq to 1.
-    assert(tls::g_tls_cipher_slots[c_idx].tx_seq == 1);
-    assert(!core::ct_eq_bytes(tls::g_tls_cipher_slots[c_idx].tx_key[..16], c2s_key[..]));
+    assert(tls::g_tls_cipher_slots[c_idx].value.tx_seq == 1);
+    assert(!core::ct_eq_bytes(tls::g_tls_cipher_slots[c_idx].value.tx_key[..16], c2s_key[..]));
 
     var rx_buf: u8[128] = [0; 128];
     let recvd = tls::transport_recv_slice(fd_s, slot_s, rx_buf[..], 1000);
     assert(recvd == (msg.len as i32));
     assert(rx_buf[..recvd as i64] == msg);
-    assert(tls::g_tls_cipher_slots[s_idx].rx_seq == 1);
+    assert(tls::g_tls_cipher_slots[s_idx].value.rx_seq == 1);
     assert(core::ct_eq_bytes(
-        tls::g_tls_cipher_slots[s_idx].rx_key[..16],
-        tls::g_tls_cipher_slots[c_idx].tx_key[..16],
+        tls::g_tls_cipher_slots[s_idx].value.rx_key[..16],
+        tls::g_tls_cipher_slots[c_idx].value.tx_key[..16],
     ));
     print("AUTO_KEY_UPDATE_ROTATION: OK");
 }
@@ -288,13 +289,13 @@ fn test_hard_limit_fail_closed() {
     let s_idx = slot_s as i64;
 
     // Socket TX and KeyUpdate fail closed at TLS_AES_GCM_HARD_RECORD_LIMIT.
-    tls::g_tls_cipher_slots[c_idx].tx_seq = tls::TLS_AES_GCM_HARD_RECORD_LIMIT;
+    tls::g_tls_cipher_slots[c_idx].value.tx_seq = tls::TLS_AES_GCM_HARD_RECORD_LIMIT;
     assert(!tls_internal::send_encrypted_record(fd_c, slot_c, rfc::TLS_CONTENT_APPLICATION_DATA, "blocked"));
     assert(tls::transport_send(fd_c, slot_c, "blocked") == -1);
     assert(!tls::send_key_update(fd_c, slot_c, rfc::KEY_UPDATE_NOT_REQUESTED));
 
     // Socket RX fails closed at TLS_AES_GCM_HARD_RECORD_LIMIT.
-    tls::g_tls_cipher_slots[s_idx].rx_seq = tls::TLS_AES_GCM_HARD_RECORD_LIMIT;
+    tls::g_tls_cipher_slots[s_idx].value.rx_seq = tls::TLS_AES_GCM_HARD_RECORD_LIMIT;
     var rx_buf: u8[64] = [0; 64];
     assert(tls::transport_recv_slice(fd_s, slot_s, rx_buf[..], 50) == -1);
 
@@ -325,8 +326,8 @@ fn test_hard_limit_fail_closed() {
     let k32: u8[32] = [0x66; 32];
     tls_internal::init_cipher_slot_for_test(slot_c, rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256, k32[..], iv, k32[..], iv);
     tls_internal::init_cipher_slot_for_test(slot_s, rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256, k32[..], iv, k32[..], iv);
-    tls::g_tls_cipher_slots[c_idx].tx_seq = tls::TLS_CHACHA20_HARD_RECORD_LIMIT - 1;
-    tls::g_tls_cipher_slots[s_idx].rx_seq = tls::TLS_CHACHA20_HARD_RECORD_LIMIT - 1;
+    tls::g_tls_cipher_slots[c_idx].value.tx_seq = tls::TLS_CHACHA20_HARD_RECORD_LIMIT - 1;
+    tls::g_tls_cipher_slots[s_idx].value.rx_seq = tls::TLS_CHACHA20_HARD_RECORD_LIMIT - 1;
 
     assert(tls::cipher_slot_seal_app_data(slot_c, "last-ok", out_ct));
     let n_ch, st_ch = tls::cipher_slot_unseal_records(slot_s, out_ct[..], out_plain);
@@ -360,10 +361,10 @@ fn test_wave2_key_update_and_backend_guards() {
     let c_idx = slot_c as i64;
     let s_idx = slot_s as i64;
     for i in 32 {
-        tls::g_tls_cipher_slots[c_idx].tx_traffic_secret[i] = sec_a[i];
-        tls::g_tls_cipher_slots[c_idx].rx_traffic_secret[i] = sec_b[i];
-        tls::g_tls_cipher_slots[s_idx].tx_traffic_secret[i] = sec_b[i];
-        tls::g_tls_cipher_slots[s_idx].rx_traffic_secret[i] = sec_a[i];
+        tls::g_tls_cipher_slots[c_idx].value.tx_traffic_secret[i] = sec_a[i];
+        tls::g_tls_cipher_slots[c_idx].value.rx_traffic_secret[i] = sec_b[i];
+        tls::g_tls_cipher_slots[s_idx].value.tx_traffic_secret[i] = sec_b[i];
+        tls::g_tls_cipher_slots[s_idx].value.rx_traffic_secret[i] = sec_a[i];
     }
 
     // Trailing coalesced bytes after KeyUpdate inside one handshake record MUST fail closed (RFC 8446 §5.1).
@@ -381,8 +382,8 @@ fn test_wave2_key_update_and_backend_guards() {
     // Reset slot_s after fatal protocol error, then test valid KeyUpdate(update_requested=1) -> reply.
     tls_internal::init_cipher_slot_for_test(slot_s, rfc::TLS_CIPHER_AES_128_GCM_SHA256, kb[..], ivb, ka[..], iva);
     for i in 32 {
-        tls::g_tls_cipher_slots[s_idx].tx_traffic_secret[i] = sec_b[i];
-        tls::g_tls_cipher_slots[s_idx].rx_traffic_secret[i] = sec_a[i];
+        tls::g_tls_cipher_slots[s_idx].value.tx_traffic_secret[i] = sec_b[i];
+        tls::g_tls_cipher_slots[s_idx].value.rx_traffic_secret[i] = sec_a[i];
     }
 
     // Valid KeyUpdate(update_requested=1) from C -> S sets pending reply on S; S emits KeyUpdate(0) on next seal.
@@ -395,11 +396,11 @@ fn test_wave2_key_update_and_backend_guards() {
     assert(ok_ku && ku_len > 0);
     let c_ku, st_ku = tls::cipher_slot_unseal_records(slot_s, ku_rec[..ku_len], out_plain);
     assert(st_ku == tls::SliceUnsealStatus.ControlHandled && c_ku == ku_len && out_plain.len == 0);
-    assert(tls::g_tls_cipher_slots[s_idx].key_update_tracker.pending_response);
+    assert(tls::g_tls_cipher_slots[s_idx].value.key_update_tracker.pending_response);
 
     var s_out: u8[..256] = [];
     assert(tls::cipher_slot_seal_app_data(slot_s, "after-ku-reply", s_out));
-    assert(!tls::g_tls_cipher_slots[s_idx].key_update_tracker.pending_response);
+    assert(!tls::g_tls_cipher_slots[s_idx].value.key_update_tracker.pending_response);
     out_plain.clear();
     let c_reply, st_reply = tls::cipher_slot_unseal_records(slot_c, s_out[..], out_plain);
     assert(st_reply == tls::SliceUnsealStatus.Ok && c_reply == s_out.len && out_plain[..] == "after-ku-reply");

@@ -4,6 +4,16 @@
 // Oblivious HTTP (RFC 9458): key configuration parsing and request/response
 // encapsulation over HPKE (RFC 9180), protecting binary HTTP (RFC 9292).
 // Supports DHKEM(X25519, HKDF-SHA256) with AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305.
+// === Oblivious HTTP (http/ohttp.goose, RFC 9458) ===
+//
+//   keys -> parse_ohttp_key_config{,s} -> OhttpKeyConfig
+//   req/res -> ohttp_{seal,open}_{request,response} (+ replay/strike checks)
+//   bhttp helpers -> ohttp_{seal,open}_bhttp_{request,response}
+//
+// Usage:
+//   var cfg = http::OhttpKeyConfig { .. };
+//   let ok = http::parse_ohttp_key_config(raw_key_cfg, cfg);
+// ===
 namespace wing_http;
 
 import std;

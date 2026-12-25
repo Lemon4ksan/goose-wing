@@ -5,6 +5,16 @@
 // Parses and serializes List-of-Strings field values (RFC 9875 §2 and §3), attaches groups to
 // stored responses, and invalidates stored responses by group membership. Group names are opaque
 // strings compared case-sensitively (RFC 9875 §2.1).
+// === HTTP Cache Groups (http/cache/cache_groups.goose, RFC 9875) ===
+//
+//   Cache-Groups / Cache-Group-Invalidation
+//     -> parse_cache_group_list -> CacheGroupTag[..32]
+//     -> entry_has_group / invalidate_group / serialize_cache_group_list
+//
+// Usage:
+//   var tags: http::CacheGroupTag[..32] = [];
+//   let ok = http::parse_cache_group_list("\"assets\"", tags);
+// ===
 namespace wing_http;
 
 import std;

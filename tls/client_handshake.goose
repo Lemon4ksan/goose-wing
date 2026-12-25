@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Live TLS 1.3 Client Handshake Orchestrator over unified sans-IO TlsEndpoint engine.
+// ============================================================================
+// Blocking TLS 1.3 Client Handshake (tls/client_handshake.goose, RFC 8446)
+// ----------------------------------------------------------------------------
+//   fd + ClientHandshakeConfig -> client_handshake
+//     -> TlsEndpoint client handshake -> CipherSlot handle
+//
+// Usage:
+//   let slot, ok = tls::client_handshake(fd, cfg);
+//   if ok { tls::transport_close(fd, slot); }
+// ============================================================================
 namespace wing_tls;
 
 import std;

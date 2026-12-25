@@ -359,17 +359,18 @@ fn test_vendor_tls13_keyupdate_and_unknown_psk(t: lit::T&) {
         var sender_iv:  u8[12] = [0; 12];
         tls_internal::ks_derive_key_iv(1, sender_sec[..], 16, sender_key[..], sender_iv);
 
-        tls::g_tls_cipher_slots[idx].cipher_suite = rfc::TLS_CIPHER_AES_128_GCM_SHA256;
-        tls::g_tls_cipher_slots[idx].hash_id = 1;
-        tls::g_tls_cipher_slots[idx].hash_len = 32;
-        tls::g_tls_cipher_slots[idx].key_len = 16;
-        for i in 32 { tls::g_tls_cipher_slots[idx].rx_traffic_secret[i] = sender_sec[i]; }
-        for i in 16 { tls::g_tls_cipher_slots[idx].rx_key[i] = sender_key[i]; }
-        tls::g_tls_cipher_slots[idx].rx_iv = sender_iv;
+        let slot .= tls::g_tls_cipher_slots[idx].value;
+        slot.cipher_suite = rfc::TLS_CIPHER_AES_128_GCM_SHA256;
+        slot.hash_id = 1;
+        slot.hash_len = 32;
+        slot.key_len = 16;
+        for i in 32 { slot.rx_traffic_secret[i] = sender_sec[i]; }
+        for i in 16 { slot.rx_key[i] = sender_key[i]; }
+        slot.rx_iv = sender_iv;
         tls_internal::prepare_cipher_aes_key(
             rfc::TLS_CIPHER_AES_128_GCM_SHA256,
-            tls::g_tls_cipher_slots[idx].rx_key[..16],
-            tls::g_tls_cipher_slots[idx].rx_aes_key,
+            slot.rx_key[..16],
+            slot.rx_aes_key,
         );
 
         // Seal Record 0: user_canceled warning alert [level=1, desc=90]
@@ -403,13 +404,13 @@ fn test_vendor_tls13_keyupdate_and_unknown_psk(t: lit::T&) {
         var scratch:   u8[128]   = [0; 128];
         var out_plain: u8[..128] = [];
         let st0 = tls_internal::unseal_single_slot_record(
-            tls::g_tls_cipher_slots[idx], rec0[..5], rec0[5..len0], scratch[..], out_plain,
+            slot, rec0[..5], rec0[5..len0], scratch[..], out_plain,
         );
         let st1 = tls_internal::unseal_single_slot_record(
-            tls::g_tls_cipher_slots[idx], rec1[..5], rec1[5..len1], scratch[..], out_plain,
+            slot, rec1[..5], rec1[5..len1], scratch[..], out_plain,
         );
         let st2 = tls_internal::unseal_single_slot_record(
-            tls::g_tls_cipher_slots[idx], rec2[..5], rec2[5..len2], scratch[..], out_plain,
+            slot, rec2[..5], rec2[5..len2], scratch[..], out_plain,
         );
         sub.assert_true(st0 == tls::SliceUnsealStatus.ControlHandled, "user_canceled warning ignored");
         sub.assert_true(st1 == tls::SliceUnsealStatus.ControlHandled, "KeyUpdate handled without closing");

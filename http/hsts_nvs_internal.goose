@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/hsts_nvs_internal.goose).
+// === HSTS & No-Vary-Search Internal Helpers (http/hsts_nvs_internal.goose) ===
+//
+//   Shared helpers for http/hsts.goose and http/novarysearch.goose
+//   (namespace wing_http_internal): preload match, arena compaction,
+//   authority splitting, SFV dict member parse, and query normalization
+//
+// Usage:
+//   let ok = http_internal::is_valid_hsts_hostname("example.com");
+// ===
 namespace wing_http_internal;
 
 import std;

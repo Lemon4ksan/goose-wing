@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Native C shims (shim/tcp.c) and internal TCP, UDP batch, and transport helpers.
+// ============================================================================
+// Native C Shims & Internal Net Helpers (net/internal.goose)
+// ----------------------------------------------------------------------------
+//   shim/tcp.c externs (TCP, Unix, epoll, splice, signals, UDP batching)
+//     + IPv4 parser, sendv helpers, backpressure/cork, UDP arena packers
+//
+// Usage:
+//   let ip4, ok = net_internal::parse_ipv4_literal("127.0.0.1");
+//   let n = net_internal::epoll_wait_direct(epfd, fds, udata, 100);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

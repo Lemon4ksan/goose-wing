@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal L7 client pipeline conveyor (preflight, ingress/egress dispatch, auth-retry loop, and single-hop driver).
+// ============================================================================
+// L7 Client Pipeline Conveyor (client/session/pipeline_internal.goose)
+// ----------------------------------------------------------------------------
+//   execute_request_inner_with_arena
+//     -> run_client_preflight_stages (cache lookup + user hook)
+//     -> execute_single_client_hop_iteration:
+//        run_pre_hop_stages -> auth/retry loop -> post-hop stages -> redirect
+//
+// Usage:
+//   let resp, err = client_internal::execute_request_inner_with_arena(s, req, a);
+// ============================================================================
 namespace wing_client_internal;
 
 import std;

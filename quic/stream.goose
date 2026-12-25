@@ -4,6 +4,17 @@
 // QUIC Stream State Machine & Flow Control Invariants (RFC 9000 Section 3 & 4).
 // Implements Sending and Receiving stream state machines, final size enforcement,
 // stream directionality / role validation, and zero-allocation stream table.
+// ============================================================================
+// QUIC Stream State Machine (quic/stream.goose, RFC 9000 §3-4)
+// ----------------------------------------------------------------------------
+//   Send: Ready -> Send -> DataSent -> DataRecvd | ResetSent -> ResetRecvd
+//   Recv: Receive -> SizeKnown -> DataRecvd -> DataRead | ResetRecvd -> ResetRead
+//   QuicStreamTable: get_or_open_stream / open_local_stream / evicted ID tracking
+//
+// Usage:
+//   var tbl = quic::new_stream_table(quic::QuicRole.Client);
+//   let sid, idx, ok = tbl.open_local_stream(true);
+// ============================================================================
 namespace wing_quic;
 
 import std;

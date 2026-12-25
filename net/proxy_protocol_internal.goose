@@ -3,6 +3,16 @@
 
 // Internal PROXY protocol wire constants, nibbles, magic preambles, TLV subtypes,
 // and internal v1/v2 parsing and serialization helpers.
+// ============================================================================
+// PROXY Protocol v1/v2 Wire Helpers (net/proxy_protocol_internal.goose)
+// ----------------------------------------------------------------------------
+//   v1 span tokenizer + IPv4/IPv6/port codecs
+//   v2 preamble/cmd/family/addr parsers + TLV codec + CRC32c checksum
+//
+// Usage:
+//   let ok = net_internal::validate_proxy_v2_preamble(wire);
+//   let crc = net_internal::compute_proxy_v2_crc32c(frame, tlv_limit, zero_off);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

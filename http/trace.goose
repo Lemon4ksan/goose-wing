@@ -4,6 +4,14 @@
 // W3C Trace Context (RFC 9239 / W3C Recommendation 23 November 2021).
 // Provides zero-heap parsing, validation, and generation of `traceparent`
 // and `tracestate` distributed tracing headers.
+// === W3C Trace Context Codec (http/trace.goose) ===
+//
+//   traceparent <-> parse_traceparent / format_traceparent / new_traceparent
+//   tracestate <-> parse_tracestate / format_tracestate / tracestate_{get,set}
+//
+// Usage:
+//   let tp, ok = http::parse_traceparent(raw_tp);
+// ===
 namespace wing_http;
 
 import std;

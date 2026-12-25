@@ -4,6 +4,14 @@
 // RFC 9218 Extensible HTTP Priority.
 // Defines structured priority parameters (urgency 0..7 and incremental boolean flag),
 // structured field parsing/serialization, and priority update frame handling.
+// === Extensible HTTP Priority (http/priority.goose, RFC 9218) ===
+//
+//   header -> parse_priority -> PriorityParam (urgency 0..7, incremental)
+//   PriorityParam -> serialize_priority / priority_default / priority_is_default
+//
+// Usage:
+//   let prio, ok = http::parse_priority("u=1, i");
+// ===
 namespace wing_http;
 
 import std;

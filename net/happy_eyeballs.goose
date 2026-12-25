@@ -3,6 +3,16 @@
 
 // Happy Eyeballs v2 (RFC 8305) and v3 connection racing, DNS resolution delay,
 // CAD pacing with absolute floor, candidate interleaving, and Chromium AttemptManager coordination.
+// ============================================================================
+// Happy Eyeballs v2/v3 Racing (net/happy_eyeballs.goose)
+// ----------------------------------------------------------------------------
+//   DnsRaceTask (AAAA/A + HTTPS SVCB) -> interleave_candidates_he / hev3
+//     -> AttemptManager (CAD floor >= 10 ms) -> tcp_connect_happy_eyeballs
+//
+// Usage:
+//   var mgr = net::new_attempt_manager(rfc::HE_DEFAULT_CAD_MS);
+//   net::start_attempt_race(mgr, candidates, now_ms);
+// ============================================================================
 namespace wing_net;
 
 import std;

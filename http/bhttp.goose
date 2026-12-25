@@ -3,6 +3,16 @@
 
 // Binary HTTP messages (RFC 9292), known-length (0/1) and indeterminate-length (2/3) framing.
 // Supports informational 1xx responses, trailers, and payloads up to 64 KiB.
+// === Binary HTTP Codec (http/bhttp.goose, RFC 9292) ===
+//
+//   known-length (0/1) & indeterminate-length (2/3) framing
+//     -> bhttp_encode_{request,response}{,_indeterminate}
+//     -> bhttp_decode_{request,response} (+ 1xx info & trailers)
+//
+// Usage:
+//   var wire: u8[..8192] = [];
+//   let n = http::bhttp_encode_request(req, wire);
+// ===
 namespace wing_http;
 
 import std;

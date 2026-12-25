@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Core JWT types constructors, claim/header accessors, and signature primitives (RFC 7515 / RFC 7518 / RFC 7519).
+// ============================================================================
+// JWT Core Constructors & Primitives (auth/jwt_core.goose)
+// ----------------------------------------------------------------------------
+//   header  -> parse_jwt_alg / new_jwt_header / add_header_crit / serialize_jwt_header
+//   claims  -> set_{audience,claim,claim_int,claim_bool} / claim_{str,int,bool}
+//   checks  -> split_jwt_parts / validate_jwt_{expiration,not_before} / verify_jwt_algorithm
+//   verify  -> verify_jwt_{hmac,eddsa,rsa}_signature
+//
+// Usage:
+//   var hdr = auth::new_jwt_header(auth::JwtAlg.HS256, "k1");
+//   let err = auth::verify_jwt_algorithm(hdr.alg, auth::JwtAlg.HS256, false);
+// ============================================================================
 namespace wing_auth;
 
 import std;

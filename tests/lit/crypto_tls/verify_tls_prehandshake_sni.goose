@@ -519,7 +519,7 @@ fn pump_until_established(cli: tls::TlsEndpoint&, srv: tls::TlsEndpoint&) -> boo
 fn count_active_rsa_slots() -> i64 {
     var cnt: i64 = 0;
     for i in tls::g_tls_rsa_keys.len {
-        if tls::g_tls_rsa_keys[i].in_use {
+        if tls::g_tls_rsa_keys[i].molt.phase == core::MoltPhase.Live {
             cnt += 1;
         }
     }

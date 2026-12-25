@@ -2,6 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/meta_internal.goose).
+// === Metadata Header Internal Helpers (http/meta_internal.goose) ===
+//
+//   Shared helpers for forwarded, priority, security_txt, server_timing,
+//   status_diagnostics, and trace (namespace wing_http_internal)
+//
+// Usage:
+//   let ok = http_internal::is_valid_tracestate_key("vendor@tenant");
+// ===
 namespace wing_http_internal;
 
 import std;

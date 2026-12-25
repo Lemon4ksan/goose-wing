@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Module: ProxyChain — proxy scheme, node specification, and ordered forwarding chain.
+// ============================================================================
+// Proxy Chain & NO_PROXY Rules (net/proxy.goose)
+// ----------------------------------------------------------------------------
+//   ProxyScheme + ProxyServer -> ProxyChain (Direct or ordered hops)
+//     -> proxy_chain_equals / matches_no_proxy_rule / should_bypass_proxy
+//
+// Usage:
+//   let chain = net::new_direct_proxy_chain();
+//   let bypass = net::should_bypass_proxy("localhost", 80, "localhost,127.0.0.1");
+// ============================================================================
 namespace wing_net;
 
 import std;

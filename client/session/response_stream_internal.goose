@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal live HTTP/1.1 and HTTP/2 incremental response streaming and AbortSignal helpers.
+// ============================================================================
+// Response Stream Internals (client/session/response_stream_internal.goose)
+// ----------------------------------------------------------------------------
+//   open_stream_with_pipeline -> prepare_stream_url_and_proxy
+//     -> open_{h1,h2,h3}_response_stream (AbortSignal-aware header wait)
+//     -> read_h1_{fixed,chunked,eof}_chunk / read_{h2,h3}_body_chunk
+//     -> stream_drain_decoded_buf / send_h2_rst_cancel / close_h3_response_stream
+//
+// Usage:
+//   let n = client_internal::stream_drain_decoded_buf(stream, dst);
+// ============================================================================
 namespace wing_client_internal;
 
 import std;

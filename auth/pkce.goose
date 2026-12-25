@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // OAuth 2.0 Proof Key for Code Exchange (PKCE) with S256 default (RFC 7636 / RFC 9700 Section 2.1.1).
+// ============================================================================
+// OAuth 2.0 PKCE (auth/pkce.goose, RFC 7636 / RFC 9700 Section 2.1.1)
+// ----------------------------------------------------------------------------
+//   entropy -> generate_code_verifier -> compute_code_challenge (S256 / plain)
+//           -> create_pkce_pair -> PkcePair
+//   verify  -> validate_code_challenge{,_strict} (strict rejects "plain")
+//
+// Usage:
+//   let pair, ok = auth::create_pkce_pair();
+//   let valid = auth::validate_code_challenge_strict(pair.verifier[..], pair.challenge[..]);
+// ============================================================================
 namespace wing_auth;
 
 import std;

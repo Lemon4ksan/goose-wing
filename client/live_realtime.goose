@@ -3,6 +3,16 @@
 
 // Live WebSocket (`dial_ws`) and streaming SSE (`dial_sse`) client connections over `client::Session`.
 // Reuses `Session` proxy (`socks5`/`socks5h`/`http`/`https`), `trust_store`, and timeout settings.
+// ============================================================================
+// Live WebSocket & SSE Client (client/live_realtime.goose, RFC 6455)
+// ----------------------------------------------------------------------------
+//   dial_live_transport (direct | HTTP CONNECT | SOCKS5 + ECH/TLS upgrade)
+//     -> dial_ws -> build_ws_client_upgrade_wire -> validate 101 head
+//     -> dial_sse -> chunked SSE decode -> sse_recv_event / sse_close
+//
+// Usage:
+//   let conn, ok = client::dial_ws(session, "wss://example.com/socket");
+// ============================================================================
 namespace wing_client;
 
 import std;

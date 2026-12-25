@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal QUIC transport parameter codec helpers (RFC 9000 Section 18).
+// ============================================================================
+// Transport Params Internals (quic/transport_params_internal.goose, RFC 9000)
+// ----------------------------------------------------------------------------
+//   Encode: encode_tp_{bytes,flow_data,streams_and_ack,extensions}
+//     -> encode_tp_{version_info,cids_and_server}
+//   Decode: decode_single_tp (duplicate bitmask + role checks + preferred addr)
+//
+// Usage:
+//   let ok = quic_internal::encode_tp_bytes(id, slice, out);
+// ============================================================================
 namespace wing_quic_internal;
 
 import std;

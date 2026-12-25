@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Windows Registered I/O (RIO) kernel bypass driver and page-locked buffers.
+// ============================================================================
+// Windows Registered I/O Driver (net/driver/rio.goose)
+// ----------------------------------------------------------------------------
+//   page-locked slab -> native_rio_register_slice -> CQ / RQ context
+//     -> post_recv / post_send / dequeue / rio_listen / rio_wait_cq
+//
+// Usage:
+//   let lst = net_internal::rio_listen("127.0.0.1", 8080, 128);
+//   let rc = net_internal::rio_wait_cq(cq_id, 50);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

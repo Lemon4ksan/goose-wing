@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Mock exchange definitions for deterministic offline client simulation.
+// ============================================================================
+// Offline Mock Exchange (client/session/mock.goose)
+// ----------------------------------------------------------------------------
+//   MockExchange -> add_mock_{set_cookie,header,resolved_ip}
+//     -> set_mock_quic_blocked (deterministic H1/H2 fallback simulation)
+//
+// Usage:
+//   var mx = session.mock_route("GET", "https://example.com/", 200, "ok");
+//   mx.add_mock_header("Content-Type", "text/plain");
+// ============================================================================
 namespace wing_client;
 
 import std;

@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // JSON Web Key Set (JWKS) key management, parsing, SSRF URL checks, and JWT verification (RFC 7517 / RFC 8725).
+// ============================================================================
+// JSON Web Key Set Manager (auth/jwks.goose, RFC 7517 / RFC 8725)
+// ----------------------------------------------------------------------------
+//   insert     -> add_{ed25519,es256,es384,rsa,symmetric}_key -> Jwks (max 16)
+//   wire codec -> parse_jwks_json / serialize_jwks / is_safe_remote_jwks_url
+//   lookup     -> find_key / resolve_jwks_key_index / verify_jwt
+//   cleanup    -> zeroize_jwks
+//
+// Usage:
+//   var jwks = auth::Jwks { .. };
+//   let ok = auth::parse_jwks_json(json_bytes, jwks);
+// ============================================================================
 namespace wing_auth;
 
 import std;

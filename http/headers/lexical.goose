@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // HTTP header lexical validation, SWAR scanning, and framing checks (RFC 9110, RFC 9112, RFC 9113).
+// === Header Lexical Validation (http/headers/lexical.goose, RFC 9110/9112/9113) ===
+//
+//   SWAR scans -> swar_to_lower_64 / is_valid_token_swar / scan_header_field_*
+//   validators -> is_valid_header_{name,name_h2,value}
+//     / validate_{content_length,transfer_encoding}_value
+//
+// Usage:
+//   let ok = http::is_valid_header_name("Content-Type");
+// ===
 namespace wing_http;
 
 import std;

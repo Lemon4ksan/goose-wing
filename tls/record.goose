@@ -3,6 +3,18 @@
 
 // Deterministic zero-allocation TLS 1.3 Record Layer and RFC 9001 QUIC Crypto adapter.
 // Conforms to RFC 8446 Section 5, RFC 9001 Section 5.4, and BoringSSL/BearSSL safety models.
+// ============================================================================
+// TLS 1.3 Record Layer (tls/record.goose, RFC 8446 Section 5, RFC 9001)
+// ----------------------------------------------------------------------------
+//   header  -> parse_record_header / encode_ciphertext_header
+//   AEAD    -> compute_record_nonce / record_seal_into / record_decrypt_into
+//   control -> unpack_inner_plaintext / parse_alert_message / CCS check
+//   QUIC    -> quic_crypto_stream_ingest / quic_extract_hp_sample
+//
+// Usage:
+//   let ct, al, ok = parse_record_header(hdr_bytes);
+//   let code = alert_to_u8(tls::Alert.DecodeError);
+// ============================================================================
 namespace wing_tls;
 
 import std;

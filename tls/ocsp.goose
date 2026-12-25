@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 6066 §8 & RFC 6960 Online Certificate Status Protocol (OCSP) Stapling parser and validator.
+// ============================================================================
+// OCSP Stapling API and Handle Pool (tls/ocsp.goose, RFC 6960)
+// ----------------------------------------------------------------------------
+//   OCSP DER -> parse_ocsp_response / validate_ocsp_stapling / verify signature
+//   ext data -> unwrap_ocsp_response
+//   handle   -> tls_ocsp_staple_retain / release / len / is_valid / read_into
+//
+// Usage:
+//   let alert = tls::validate_ocsp_stapling(der, leaf, leaf_der, now, issuer);
+//   let ok = tls_ocsp_staple_read_into(h, out);
+// ============================================================================
 namespace wing_tls;
 
 import std;

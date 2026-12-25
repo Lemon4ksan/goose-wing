@@ -5,6 +5,18 @@
 // Eliminates cache pollution during 1-second timeout sweeps by decoupling
 // 1-byte timeout ticks and 8-byte file descriptors from large payload buffers.
 // Lazily allocates parallel columns on demand with zero startup footprint.
+// ============================================================================
+// Structure-of-Arrays Connection & Timer Table (server/soa_timer.goose)
+// ----------------------------------------------------------------------------
+//   root struct SoAConnTable (lazy parallel fd, tick, peer_ip, sni columns)
+//     -> soa_table_alloc / soa_table_touch / soa_table_free
+//     -> soa_table_sweep_expired (1-byte tick wheel sweep)
+//
+// Usage:
+//   let slot = server::soa_table_alloc(table, fd, tick);
+//   server::soa_table_touch(table, slot, next_tick);
+//   let n = server::soa_table_sweep_expired(table, wheel, out_expired);
+// ============================================================================
 namespace wing_server;
 
 import std;

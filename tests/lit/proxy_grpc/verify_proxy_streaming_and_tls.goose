@@ -122,7 +122,7 @@ thread_fn mock_https_upstream_server(listener_fd: i64) {
     assert(conn1 > 0);
     let slot1, ok_hs1 = tls::server_handshake(conn1, srv_cfg);
     assert(ok_hs1);
-    assert(tls::g_tls_cipher_slots[slot1].server_name[..] == "upstream.internal.test");
+    assert(tls::g_tls_cipher_slots[slot1].value.server_name[..] == "upstream.internal.test");
     var trans1: net::Transport = net::Transport.Tls {
         fd:            conn1,
         record_seq_rx: 0,
@@ -146,7 +146,7 @@ thread_fn mock_https_upstream_server(listener_fd: i64) {
     assert(conn2 > 0);
     let slot2, ok_hs2 = tls::server_handshake(conn2, srv_cfg);
     assert(ok_hs2);
-    assert(tls::g_tls_cipher_slots[slot2].server_name[..] == "upstream.internal.test");
+    assert(tls::g_tls_cipher_slots[slot2].value.server_name[..] == "upstream.internal.test");
     var trans2: net::Transport = net::Transport.Tls {
         fd:            conn2,
         record_seq_rx: 0,
@@ -177,7 +177,7 @@ thread_fn mock_https_upstream_server(listener_fd: i64) {
 fn count_active_tls_slots() -> i64 {
     var active: i64 = 0;
     for &slot in tls::g_tls_cipher_slots {
-        if slot.in_use {
+        if slot.molt.phase == core::MoltPhase.Live {
             active = core::add_sat_i64(active, 1);
         }
     }

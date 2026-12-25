@@ -102,23 +102,25 @@ fn test_tls13_over_virtual_pipe_fd() {
 
     let c_idx = c_slot as i64;
     let s_idx = s_slot as i64;
-    tls::g_tls_cipher_slots[c_idx].cipher_suite = rfc::TLS_CIPHER_AES_128_GCM_SHA256;
-    tls::g_tls_cipher_slots[c_idx].key_len = 16;
-    tls::g_tls_cipher_slots[s_idx].cipher_suite = rfc::TLS_CIPHER_AES_128_GCM_SHA256;
-    tls::g_tls_cipher_slots[s_idx].key_len = 16;
-    tls::g_tls_cipher_slots[s_idx].is_server = true;
+    let c_slot_ref .= tls::g_tls_cipher_slots[c_idx].value;
+    let s_slot_ref .= tls::g_tls_cipher_slots[s_idx].value;
+    c_slot_ref.cipher_suite = rfc::TLS_CIPHER_AES_128_GCM_SHA256;
+    c_slot_ref.key_len = 16;
+    s_slot_ref.cipher_suite = rfc::TLS_CIPHER_AES_128_GCM_SHA256;
+    s_slot_ref.key_len = 16;
+    s_slot_ref.is_server = true;
 
     for i in 16 {
-        tls::g_tls_cipher_slots[c_idx].tx_key[i] = (0x10 + i) as u8;
-        tls::g_tls_cipher_slots[s_idx].rx_key[i] = (0x10 + i) as u8;
-        tls::g_tls_cipher_slots[s_idx].tx_key[i] = (0x30 + i) as u8;
-        tls::g_tls_cipher_slots[c_idx].rx_key[i] = (0x30 + i) as u8;
+        c_slot_ref.tx_key[i] = (0x10 + i) as u8;
+        s_slot_ref.rx_key[i] = (0x10 + i) as u8;
+        s_slot_ref.tx_key[i] = (0x30 + i) as u8;
+        c_slot_ref.rx_key[i] = (0x30 + i) as u8;
     }
     for i in 12 {
-        tls::g_tls_cipher_slots[c_idx].tx_iv[i] = (0xA0 + i) as u8;
-        tls::g_tls_cipher_slots[s_idx].rx_iv[i] = (0xA0 + i) as u8;
-        tls::g_tls_cipher_slots[s_idx].tx_iv[i] = (0xB0 + i) as u8;
-        tls::g_tls_cipher_slots[c_idx].rx_iv[i] = (0xB0 + i) as u8;
+        c_slot_ref.tx_iv[i] = (0xA0 + i) as u8;
+        s_slot_ref.rx_iv[i] = (0xA0 + i) as u8;
+        s_slot_ref.tx_iv[i] = (0xB0 + i) as u8;
+        c_slot_ref.rx_iv[i] = (0xB0 + i) as u8;
     }
 
     var tls_client = net::Transport.Tls {

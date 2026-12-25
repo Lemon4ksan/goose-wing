@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 9001 TLS 1.3-over-QUIC CRYPTO handshake engine with 0x0039 and pre-handshake SNI.
+// ============================================================================
+// TLS 1.3 over QUIC CRYPTO (tls/quic_handshake.goose, RFC 9001)
+// ----------------------------------------------------------------------------
+//   client/server slots -> lookup_live_cli/srv_slot_idx / zeroize_*_slot
+//   CRYPTO frames       -> 0x0039 transport params and pre-handshake SNI
+//   secrets queue       -> enqueue_quic_secret_pair (Initial/HS/1-RTT)
+//
+// Usage:
+//   let idx, ok = lookup_live_srv_slot_idx(slot_id, gen);
+//   if !ok { quic_srv_fail(slot, alert); }
+// ============================================================================
 namespace wing_tls;
 
 import std;

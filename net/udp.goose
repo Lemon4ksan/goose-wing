@@ -3,6 +3,16 @@
 
 // Layer 4 Batched UDP Datagram & GSO Engine (RFC 9000 Section 14, sendmmsg / recvmmsg).
 // Zero-allocation batching up to 32 packets per syscall transition.
+// ============================================================================
+// Batched UDP & GSO Engine (net/udp.goose, RFC 9000 Section 14)
+// ----------------------------------------------------------------------------
+//   UdpDatagram[..32] + 47104 B arena -> batch_send_messages / batch_recv_messages
+//     -> sendmmsg / recvmmsg with pure-Goose fallback + ECN/GSO/GRO options
+//
+// Usage:
+//   let dgram, ok = net::build_udp_datagram("ping", 0x7F000001, 9000);
+//   let _, _ = net::enqueue_udp_datagram(queue, fd as i32, dgram);
+// ============================================================================
 namespace wing_net;
 
 import std;

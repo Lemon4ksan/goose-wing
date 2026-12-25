@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Shared end-to-end client/server endpoint contracts without code generation.
+// ============================================================================
+// Typed Endpoint Contracts (client/contract.goose)
+// ----------------------------------------------------------------------------
+//   EndpointSpec<Params, Query, ReqBody, ResBody>
+//     -> build_contract_request (path/query expand + JSON body)
+//     -> call_endpoint / call_session / call_secret / call_{get,query,body}
+//     -> decode_contract_response -> (ResBody, http::Response, http::Error)
+//
+// Usage:
+//   let res, resp, err = client::call_endpoint(c, spec, base, p, q, body);
+// ============================================================================
 namespace wing_client;
 
 import std;

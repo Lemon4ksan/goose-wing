@@ -4,6 +4,17 @@
 // QUIC ACK Framing, Optimistic ACK Defense, RTT Estimation & PTO Engine (RFC 9000, RFC 9002).
 // Implements ACK/ACK_ECN codec, OACK validation (ANRW 2025), RTT estimators,
 // packet/time threshold loss detection, and 5-priority PTO state machine.
+// ============================================================================
+// ACK, Loss Recovery & PTO (quic/AckFrame.goose, RFC 9000 §19.3, RFC 9002)
+// ----------------------------------------------------------------------------
+//   PnSpaceState: install_keys{,_with_secret} / record_skipped_pn (OACK guard)
+//   ACK codec: build_ack_frame -> encode_ack_frame / decode_ack_frame
+//     -> parse_and_validate_ack{,_bounds} -> record_tracked_received_pn
+//   Recovery: update_rtt / validate_ecn / detect_lost_packets / evaluate_pto_timer
+//
+// Usage:
+//   let ack, ok = quic::build_ack_frame(ranges, 0, false);
+// ============================================================================
 namespace wing_quic;
 
 import std;

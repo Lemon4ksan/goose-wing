@@ -4,6 +4,14 @@
 // RFC 10036: Incremental Forwarding of HTTP Messages.
 // Defines the "Incremental" HTTP header field which instructs intermediaries
 // to forward messages incrementally rather than buffering the entire message.
+// === Incremental Forwarding Header (http/incremental.goose, RFC 10036) ===
+//
+//   SFV boolean -> parse_incremental_header / is_incremental_requested
+//   output -> append_incremental_header / format_incremental_*_proxy_status
+//
+// Usage:
+//   let inc, ok = http::parse_incremental_header("?1");
+// ===
 namespace wing_http;
 
 import std;

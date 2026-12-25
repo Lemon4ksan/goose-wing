@@ -54,7 +54,7 @@ DEFAULT_PACKAGES: tuple[str, ...] = ("spar",)
 DOC_SCAN_LINES = 80
 
 FN_DECL_RE = re.compile(
-    r"^\s*(?:(?:pub|export|checkfree|inline|const|extern|generic)\s+)*"
+    r"^\s*(?:(?:pub|export|checkfree|inline|const|extern|generic|recursive)\s+)*"
     r"fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\b",
     re.MULTILINE,
 )

@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Public domain types, enums, constants, and session storage for `tls`.
+// ============================================================================
+// Public TLS Types and Nest Pools (tls/types.goose)
+// ----------------------------------------------------------------------------
+//   PKI / ECH / CT structs -> ParsedCert, EchConfig, CtLogStore, TrustStoreHandle
+//   configs                -> ClientHandshakeConfig, ServerHandshakeConfig
+//   Nest arenas            -> g_tls_rsa_keys / g_tls_cipher_slots
+//
+// Usage:
+//   let idx, gen = alloc_rsa_key_slot(n_be, e_be, d_be);
+//   release_rsa_key_slot(idx, gen);
+// ============================================================================
 namespace wing_tls;
 
 import std;
@@ -465,7 +476,6 @@ enum SliceUnsealStatus {
 }
 
 struct CipherSlot {
-    in_use:                 bool             = false,
     is_server:              bool             = false,
     ktls_tx_active:         bool             = false,
     ktls_rx_active:         bool             = false,
@@ -546,11 +556,9 @@ struct ClientHandshakeConfig {
 const MAX_RSA_SERVER_KEYS: i64 = 256;
 
 struct RsaServerKey {
-    in_use:     bool      = false,
-    generation: u32       = 0,
-    n:          u8[..512] = [],
-    e:          u8[..512] = [],
-    d:          u8[..512] = [],
+    n: u8[..512] = [],
+    e: u8[..512] = [],
+    d: u8[..512] = [],
 }
 
 struct ServerHandshakeConfig {
@@ -582,18 +590,10 @@ enum SniOfferState {
 
 var g_tls_entropy_pool: u8[32] = [0; 32];
 var g_tls_entropy_counter = 0 as u64;
-var g_tls_cipher_slots: CipherSlot[>..]   = [];
-var g_tls_rsa_keys:     RsaServerKey[>..] = [];
-var g_tls_rsa_next_gen: u32               = 0;
-
-inline fn next_rsa_key_generation() -> u32 {
-    g_tls_rsa_next_gen = if g_tls_rsa_next_gen == 0xFFFFFFFF {
-        1
-    } else {
-        core::add_sat_u32(g_tls_rsa_next_gen, 1)
-    };
-    return g_tls_rsa_next_gen;
-}
+var g_tls_cipher_slots:    core::NestSlot<CipherSlot>[>..]   = [];
+var g_tls_cipher_slots_fs: core::NestFreeState               = core::NestFreeState { .. };
+var g_tls_rsa_keys:        core::NestSlot<RsaServerKey>[>..] = [];
+var g_tls_rsa_keys_fs:     core::NestFreeState               = core::NestFreeState { .. };
 
 fn zeroize_rsa_server_key(key: RsaServerKey&) {
     core::secure_zeroize_slice(key.n[..]);
@@ -602,7 +602,6 @@ fn zeroize_rsa_server_key(key: RsaServerKey&) {
     key.n.clear();
     key.e.clear();
     key.d.clear();
-    key.in_use = false;
 }
 
 fn fill_rsa_server_key(
@@ -616,7 +615,6 @@ fn fill_rsa_server_key(
         zeroize_rsa_server_key(key);
         return false;
     }
-    key.in_use = true;
     return true;
 }
 
@@ -626,23 +624,27 @@ fn alloc_rsa_key_slot_locked(n_be: const u8[:], e_be: const u8[:], d_be: const u
         d_be.len >= 1 && d_be.len <= 512 else {
         return -1, 0;
     }
-    for &slot, i in g_tls_rsa_keys {
-        if !slot.in_use {
-            guard fill_rsa_server_key(slot, n_be, e_be, d_be) else { return -1, 0; }
-            let gen = next_rsa_key_generation();
-            slot.generation = gen;
-            return i as i32, gen;
-        }
+    if g_tls_rsa_keys_fs.next_gen == 0 || g_tls_rsa_keys_fs.next_gen >= 0xFFFFFFFF {
+        g_tls_rsa_keys_fs.next_gen = 1;
     }
-    guard g_tls_rsa_keys.len < MAX_RSA_SERVER_KEYS else { return -1, 0; }
-    let new_idx = g_tls_rsa_keys.len;
-    g_tls_rsa_keys.push(RsaServerKey { .. });
-    guard new_idx < g_tls_rsa_keys.len else { return -1, 0; }
-    let slot .= g_tls_rsa_keys[new_idx];
-    guard fill_rsa_server_key(slot, n_be, e_be, d_be) else { return -1, 0; }
-    let gen = next_rsa_key_generation();
-    slot.generation = gen;
-    return new_idx as i32, gen;
+    let h, ok = core::nest_arena_acquire(
+        g_tls_rsa_keys,
+        g_tls_rsa_keys_fs,
+        MAX_RSA_SERVER_KEYS as! i32,
+        RsaServerKey { .. },
+    );
+    let idx = h.slot_idx;
+    guard ok && idx >= 0 && idx < g_tls_rsa_keys.len else { return -1, 0; }
+    guard fill_rsa_server_key(g_tls_rsa_keys[idx].value, n_be, e_be, d_be) else {
+        let _ = core::nest_release_with(g_tls_rsa_keys[..], g_tls_rsa_keys_fs, h) { slot =>
+            zeroize_rsa_server_key(slot);
+        };
+        if g_tls_rsa_keys_fs.live_count == 0 {
+            let _ = core::nest_arena_trim(g_tls_rsa_keys, g_tls_rsa_keys_fs);
+        }
+        return -1, 0;
+    }
+    return idx as! i32, h.generation as! u32;
 }
 
 fn alloc_rsa_key_slot(n_be: const u8[:], e_be: const u8[:], d_be: const u8[:]) -> i32, u32 {
@@ -652,12 +654,13 @@ fn alloc_rsa_key_slot(n_be: const u8[:], e_be: const u8[:], d_be: const u8[:]) -
 }
 
 fn release_rsa_key_slot_locked(slot_idx: i32, generation: u32) {
-    let idx = slot_idx as i64;
-    guard generation != 0 && idx >= 0 && idx < g_tls_rsa_keys.len else { return; }
-    let slot .= g_tls_rsa_keys[idx];
-    guard slot.in_use && slot.generation == generation else { return; }
-    zeroize_rsa_server_key(slot);
-    slot.generation = next_rsa_key_generation();
+    let h = core::NestHandle { slot_idx: slot_idx as i64, generation: generation as u64 };
+    let released = core::nest_release_with(g_tls_rsa_keys[..], g_tls_rsa_keys_fs, h) { slot =>
+        zeroize_rsa_server_key(slot);
+    };
+    if released && g_tls_rsa_keys_fs.live_count == 0 {
+        let _ = core::nest_arena_trim(g_tls_rsa_keys, g_tls_rsa_keys_fs);
+    }
 }
 
 fn release_rsa_key_slot(slot_idx: i32, generation: u32) {
@@ -669,13 +672,16 @@ fn release_rsa_key_slot(slot_idx: i32, generation: u32) {
 fn clone_rsa_key_slot(slot_idx: i32, generation: u32) -> i32, u32 {
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    let idx = slot_idx as i64;
-    guard generation != 0 && idx >= 0 && idx < g_tls_rsa_keys.len else { return -1, 0; }
-    let src .= g_tls_rsa_keys[idx];
-    guard src.in_use && src.generation == generation else { return -1, 0; }
+    let idx = core::nest_lookup(
+        g_tls_rsa_keys[..],
+        core::NestHandle { slot_idx: slot_idx as i64, generation: generation as u64 },
+    );
+    guard idx >= 0 && idx < g_tls_rsa_keys.len else { return -1, 0; }
+    let src .= g_tls_rsa_keys[idx].value;
     let n = src.n;
     let e = src.e;
-    let d = src.d;
+    var d = src.d;
+    defer core::secure_zeroize_slice(d[..]);
     return alloc_rsa_key_slot_locked(n[..], e[..], d[..]);
 }
 

@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal prepared-key AES-GCM record helpers and QUIC level dispatch for `tls`.
+// ============================================================================
+// Internal Prepared-Key Records and QUIC OOO (tls/record_internal.goose)
+// ----------------------------------------------------------------------------
+//   AesGcmKey -> record_seal/decrypt_prepared_into / decrypt_prepared_inplace
+//   QUIC OOO  -> quic_crypto_frame_end / stage_ooo / drain_ooo / buf_append
+//   integers  -> tls_be_u16_head / tls_be_u24_head / tls_be_u32_head
+//
+// Usage:
+//   let end, ok = quic_crypto_frame_end(offset, data.len);
+//   let n = tls_be_u24_head(hdr);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

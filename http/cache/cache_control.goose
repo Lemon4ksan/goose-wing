@@ -3,6 +3,16 @@
 
 // RFC 9111 Section 5.2: Cache-Control and Pragma zero-heap parser.
 // Compresses directives into a 16-bit bitmask and handles delta-seconds overflow clamping.
+// === Cache-Control & Pragma Parser (http/cache/cache_control.goose, RFC 9111) ===
+//
+//   HeaderMap / field text -> parse_cache_control_{str,headers{,_spill}}
+//     -> CacheControl (bitmask flags + delta-seconds)
+//     -> is_* / has_* / is_private_field / is_no_cache_field
+//
+// Usage:
+//   let cc = http::parse_cache_control_headers(resp.headers);
+//   let no_store = http::is_no_store(cc);
+// ===
 namespace wing_http;
 
 import std;

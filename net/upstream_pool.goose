@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Server-side warm upstream connection pool with EPOLLRDHUP eviction.
+// ============================================================================
+// Server-Side Upstream Pool (net/upstream_pool.goose)
+// ----------------------------------------------------------------------------
+//   (OriginEndpoint, tls_fingerprint, nik) -> UpstreamConnEntry[..64]
+//     -> register / acquire / release + EPOLLRDHUP health eviction
+//
+// Usage:
+//   let fd, hit = net::acquire_upstream_conn(pool, endpoint, tls_fp, nik);
+//   let _ = net::release_upstream_conn(pool, fd, events);
+// ============================================================================
 namespace wing_net;
 
 import std;

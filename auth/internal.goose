@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Shared internal JOSE, JWE, key validation, JSON formatting, and Digest lexer helpers.
+// ============================================================================
+// Shared Auth Internal Primitives (auth/internal.goose, wing_auth_internal)
+// ----------------------------------------------------------------------------
+//   dup-key/JSON -> each_json_member / is_header_key_present / seen_custom_keys_contains
+//   key checks   -> hmac_min_key_len / is_valid_jwk_ec_* / is_canonical_jwk_rsa_params
+//   JWE framing  -> split_jwe_compact_parts / parse_jwe_protected_header / build_concat_kdf_input
+//   Digest lexer -> scan_{digest,qop}_token_len / try_consume_quoted_char / append_digest_*
+//
+// Usage:
+//   let min_bytes = auth_internal::hmac_min_key_len(auth::JwtAlg.HS256);
+// ============================================================================
 namespace wing_auth_internal;
 
 import std;

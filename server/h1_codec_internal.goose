@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/1.1 lexical parsing, framing validation, and serialization helpers for `server/h1_codec.goose`.
+// ============================================================================
+// Internal HTTP/1.1 Lexical & Framing Helpers (server/h1_codec_internal.goose)
+// ----------------------------------------------------------------------------
+//   SWAR space/method scan -> request-target/host/TE checks
+//     -> header-pair parse + H1HeaderParseCache -> chunked/framing validation
+//
+// Usage:
+//   let pos = server_internal::swar_find_space(line, 0);
+//   let ok = server_internal::parse_http1_request_headers(wire, req, end);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

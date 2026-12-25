@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // JSON Web Token (JWT/JWS) signing, parsing, and verification (RFC 7515 / RFC 7519 / RFC 8725).
+// ============================================================================
+// JWT/JWS Signing & Verification (auth/jwt.goose, RFC 7515 / 7519 / 8725)
+// ----------------------------------------------------------------------------
+//   parse  -> parse_jwt_{header_json,claims_json,header_only,unverified}
+//   sign   -> sign_jwt_{hmac,eddsa,es256,es384,rsa,rs256,rs384,rs512,ps256}
+//   verify -> verify_jwt_{hmac,eddsa,es256,es384,rsa} -> validate_jwt_claims_rules
+//
+// Usage:
+//   var tok: u8[>..] = [];
+//   let ok = auth::sign_jwt_hmac(header, claims, secret, tok);
+// ============================================================================
 namespace wing_auth;
 
 import std;

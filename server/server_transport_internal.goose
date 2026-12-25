@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal WebSocket upgrade, TLS backend/loop, HTTP/2 session loop, and page-ring/pipe accept loops.
+// ============================================================================
+// Internal WS/TLS/H2 Transport & Accept Loops (server/server_transport_internal.goose)
+// ----------------------------------------------------------------------------
+//   WS upgrade + compression | TLS backend config + SNI accept handshake
+//   H2 preface/pipe ingress | serve_page_ring_loop | serve_pipe_loop
+//
+// Usage:
+//   let ok = server_internal::is_valid_alpn_wire(alpn_wire);
+//   server_internal::configure_accepted_tcp_conn(conn_fd, srv);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

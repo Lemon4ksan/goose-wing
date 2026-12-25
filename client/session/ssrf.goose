@@ -2,6 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Client-session URL SSRF enforcement returning RedirectError.
+// ============================================================================
+// Session SSRF URL Guard (client/session/ssrf.goose)
+// ----------------------------------------------------------------------------
+//   core::Url + SsrfGuardPolicy -> validate_url_against_ssrf -> RedirectError
+//
+// Usage:
+//   let err = client::validate_url_against_ssrf(parsed_url, session.ssrf_policy);
+// ============================================================================
 namespace wing_client;
 
 import std;

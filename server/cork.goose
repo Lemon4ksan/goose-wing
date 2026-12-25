@@ -4,6 +4,17 @@
 // Outbound ServerCork Buffer Manager for TCP connections (uWebSockets 16 KB ServerCork Buffer pattern).
 // Aggregates headers, frames, and small payload chunks into a single 16384-byte buffer
 // before flushing via 1 system call.
+// ============================================================================
+// Outbound 16 KiB ServerCork Buffer Manager (server/cork.goose)
+// ----------------------------------------------------------------------------
+//   headers + frames + chunks -> ServerCork (16384-byte buffer)
+//     -> cork_send_raw / server_cork_flush (single socket write)
+//
+// Usage:
+//   var sc = server::new_server_cork(client_fd);
+//   let _ = server::cork_begin_http1_chunked(sc, res, "goose-wing");
+//   let _ = server::cork_write_sse_chunk(sc, "hello", "message", "1");
+// ============================================================================
 namespace wing_server;
 
 import std;

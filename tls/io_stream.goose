@@ -3,6 +3,16 @@
 
 // Zero-allocation generic TLS 1.3 stream wrapping any compile-time <Io> transport.
 // Satisfies core::stream_send, core::stream_recv, and core::stream_close with zero net dependency.
+// ============================================================================
+// Generic TLS <Io> Stream Adapter (tls/io_stream.goose)
+// ----------------------------------------------------------------------------
+//   <Io> + TlsEndpoint -> TlsIoStream<Io>
+//   stream ops         -> tls_io_open / handshake / send / recv_slice / close
+//
+// Usage:
+//   var s, st = tls::tls_io_open(io, cfg);
+//   let hs_st = tls::tls_io_handshake(s);
+// ============================================================================
 namespace wing_tls;
 
 import std;

@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal RFC 10024 hybrid key shares, secret combiners, and FIPS 203 ML-KEM-768 KEM operations.
+// ============================================================================
+// Hybrid Post-Quantum ML-KEM-768 (tls/pq_mlkem_internal.goose, FIPS 203)
+// ----------------------------------------------------------------------------
+//   keypair  -> mlkem768_keygen_checked (PCT verified)
+//   KEM ops  -> mlkem768_encapsulate / mlkem768_decapsulate / verify_ek768
+//   wire     -> format_hybrid_key_share / parse_hybrid_server_key_share
+//
+// Usage:
+//   let ek, dk, ok = mlkem768_keygen_checked(d_seed, z_seed);
+//   let valid = verify_ek768_poly_modulus(ek[..]);
+// ============================================================================
 namespace wing_tls_internal;
 
 import std;

@@ -271,7 +271,10 @@ fn test_tls_615_616_618_transport_and_fragment(t: lit::T&) {
         tls::transport_close(fd_a, slot, gen_a);
         if slot_b == slot {
             sub.assert_true(tls::cipher_slot_generation(slot_b) != gen_a, "#616 reused slot gets new gen");
-            sub.assert_true(tls::g_tls_cipher_slots[slot_b as i64].in_use, "#616 stale close keeps slot B live");
+            sub.assert_true(
+                tls::g_tls_cipher_slots[slot_b as i64].molt.phase == core::MoltPhase.Live,
+                "#616 stale close keeps slot B live",
+            );
         }
         tls::free_cipher_slot(slot_b);
         net::fd_close(fd_b);
@@ -1130,14 +1133,14 @@ fn test_pack5_fragmented_post_hs_and_eoed_scrub(t: lit::T&) {
         sub.require_true(s1 != 0xFFFF);
         defer tls::free_cipher_slot(s1);
         let st1_a = tls_internal::apply_unsealed_slot_handshake_control(
-            tls::g_tls_cipher_slots[s1 as i64], nst_msg[..9],
+            tls::g_tls_cipher_slots[s1 as i64].value, nst_msg[..9],
         );
         sub.assert_true(st1_a == tls::SliceUnsealStatus.ControlHandled, "frag 1 buffered without error");
         let st1_b = tls_internal::apply_unsealed_slot_handshake_control(
-            tls::g_tls_cipher_slots[s1 as i64], nst_msg[9..],
+            tls::g_tls_cipher_slots[s1 as i64].value, nst_msg[9..],
         );
         sub.assert_true(st1_b == tls::SliceUnsealStatus.ControlHandled, "frag 2 completes NST cleanly");
-        let aux1_i = tls::g_tls_cipher_slots[s1 as i64].aux_idx as i64;
+        let aux1_i = tls::g_tls_cipher_slots[s1 as i64].value.aux_idx as i64;
         sub.require_true(aux1_i >= 0 && aux1_i < tls_internal::g_tls_cipher_aux_pool.len);
         sub.assert_eq(tls_internal::g_tls_cipher_aux_pool[aux1_i].post_hs_buf.len, 0, "slot1 post_hs_buf drained");
         sub.assert_eq(tls_internal::g_tls_cipher_aux_pool[aux1_i].ticket_cache.tickets.len, 1, "slot1 cached 1 ticket");
@@ -1151,7 +1154,7 @@ fn test_pack5_fragmented_post_hs_and_eoed_scrub(t: lit::T&) {
         sub.assert_true(a2_a == tls::Alert.CloseNotify, "dispatch frag 1 buffered cleanly");
         let a2_b = tls_internal::dispatch_post_handshake_record(s2, nst_msg[9..], gen2);
         sub.assert_true(a2_b == tls::Alert.CloseNotify, "dispatch frag 2 completes NST cleanly");
-        let aux2_i = tls::g_tls_cipher_slots[s2 as i64].aux_idx as i64;
+        let aux2_i = tls::g_tls_cipher_slots[s2 as i64].value.aux_idx as i64;
         sub.require_true(aux2_i >= 0 && aux2_i < tls_internal::g_tls_cipher_aux_pool.len);
         sub.assert_eq(tls_internal::g_tls_cipher_aux_pool[aux2_i].post_hs_buf.len, 0, "slot2 post_hs_buf drained");
         sub.assert_eq(tls_internal::g_tls_cipher_aux_pool[aux2_i].ticket_cache.tickets.len, 1, "slot2 cached 1 ticket");

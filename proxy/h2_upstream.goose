@@ -4,6 +4,18 @@
 // Opt-in sans-IO HTTP/2 upstream client/multiplexer (RFC 9113, RFC 7541).
 // Supports gRPC & Connect-RPC proxying, slow WAN stream fan-out, and
 // full-duplex bidirectional HTTP/2 streaming over a pooled connection.
+// ============================================================================
+// HTTP/2 Upstream Client & Pool (proxy/h2_upstream.goose, RFC 9113, RFC 7541)
+// ----------------------------------------------------------------------------
+//   H2UpstreamConfig -> h2_upstream_open -> H2UpstreamSession
+//     -> h2_upstream_open_stream / send_data / send_trailers / drain_wire
+//     <- h2_upstream_feed <- h2_upstream_poll_event (Response* / GoAway)
+//   H2UpstreamPool: h2_pool_bind_or_acquire -> release_stream / close / drain
+//
+// Usage:
+//   var sess = proxy::h2_upstream_open(cfg);
+//   defer proxy::h2_upstream_close(sess);
+// ============================================================================
 namespace wing_proxy;
 
 import std;

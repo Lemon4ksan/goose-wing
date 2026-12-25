@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 1928 & RFC 1929 SOCKS5/5h wire codecs and client handshake.
+// ============================================================================
+// SOCKS4/5 Wire Codecs & Handshake (net/socks5.goose, RFC 1928/1929)
+// ----------------------------------------------------------------------------
+//   client: greeting -> optional user/pass auth -> CONNECT -> reply parse
+//   server: parse greeting/auth/request + encode reply + UDP header codec
+//
+// Usage:
+//   let err = net::socks5_client_handshake(fd, scheme, host, port, "", "", 5000);
+// ============================================================================
 namespace wing_net;
 
 import std;

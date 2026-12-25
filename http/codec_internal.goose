@@ -2,6 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/codec_internal.goose).
+// === Codec Internal Helpers (http/codec_internal.goose) ===
+//
+//   Shared helpers for bhttp, client_cert, compression_dict,
+//   digest_fields, and ohttp (namespace wing_http_internal)
+//
+// Usage:
+//   let digest, ok = http_internal::compute_digest_bytes(body, "sha-256");
+// ===
 namespace wing_http_internal;
 
 import std;

@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal server pipeline ingress stages, Forwarded/IP parsing, and cookie/JWT auth.
+// ============================================================================
+// Internal Pipeline Ingress Stages (server/pipeline_ingress_internal.goose)
+// ----------------------------------------------------------------------------
+//   Forwarded/CIDR IP checks -> slowloris -> expect-100 -> edge filter
+//     -> rate limit (IP/route/subject) -> route match -> CORS/CSRF -> cookie/JWT
+//
+// Usage:
+//   let ip = server_internal::normalize_forwarded_ip(raw_val);
+//   let ok = server_internal::is_ip_in_cidr_list(ip_str, cidrs);
+// ============================================================================
 namespace wing_server_internal;
 
 import std;

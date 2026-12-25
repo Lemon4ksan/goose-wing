@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Linux io_uring asynchronous submission and completion ring driver.
+// ============================================================================
+// Linux io_uring Driver (net/driver/uring.goose)
+// ----------------------------------------------------------------------------
+//   UringSqe prep (accept/recv/send/poll/cancel) -> submit_sqes -> wait_cqes
+//   provided-buffer ring -> alloc / read / recycle / free
+//
+// Usage:
+//   var sqe = net_internal::UringSqe { .. };
+//   net_internal::uring_prep_poll_add(sqe, fd, mask, tag);
+//   let rc = net_internal::uring_submit_sqes(ring_fd, sqes[..]);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

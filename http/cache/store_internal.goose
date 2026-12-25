@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/cache/store_internal.goose).
+// === Cache Store Internal Helpers (http/cache/store_internal.goose) ===
+//
+//   Cache and ScalableCache mutation helpers (wing_http_internal):
+//     writer lock acquisition, cacheability checks, 304 freshening,
+//     stale-if-error fallback, upsert, and unsafe-method invalidation
+//
+// Usage:
+//   let ok = http_internal::is_response_cacheable(opts, req_cc, req.headers, resp, rcc);
+// ===
 namespace wing_http_internal;
 
 import std;

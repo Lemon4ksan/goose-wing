@@ -3,6 +3,18 @@
 
 // Non-blocking HTTP/1.1 upstream head parser and bidirectional streaming relay state
 // over bounded 16 KiB `StreamRing` buffers and 64-bit `ChunkFsmDecoder` framing.
+// ============================================================================
+// Bidirectional Stream Relay (proxy/stream_relay.goose, RFC 9112 §7.1)
+// ----------------------------------------------------------------------------
+//   upstream wire -> parse_upstream_response_head_with_rewrite (1xx/101/SSE)
+//   relay_init -> StreamRelayState (c2u & u2c 16 KiB rings + ChunkFsmDecoder)
+//     -> relay_feed_{client,upstream} <-> relay_drain_to_{upstream,client}
+//     -> relay_step_nonblocking / relay_run_bidirectional (rate-limited)
+//
+// Usage:
+//   var st = proxy::StreamRelayState { .. };
+//   proxy::relay_init(st, framing, is_sse);
+// ============================================================================
 namespace wing_proxy;
 
 import std;

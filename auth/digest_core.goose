@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // HTTP Digest parameter parsing and RFC 7616 cryptographic hash helpers.
+// ============================================================================
+// HTTP Digest Core Primitives (auth/digest_core.goose, RFC 7616)
+// ----------------------------------------------------------------------------
+//   auth-param lexer -> parse_digest_param_key / parse_quoted_param / parse_digest_param_val
+//   hash pipeline    -> digest_hash_hex -> calculate_digest_{ha1,ha2,response}
+//   identity/qop     -> resolve_userhash / qop_list_has_token / append_digest_uri
+//
+// Usage:
+//   let ha1 = auth::calculate_digest_ha1("SHA-256", user, realm, pass, nonce, cnonce);
+//   let ha2 = auth::calculate_digest_ha2("SHA-256", "GET", "/", false, "");
+// ============================================================================
 namespace wing_auth;
 
 import std;

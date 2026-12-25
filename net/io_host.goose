@@ -5,6 +5,17 @@
 // Delivers zero-copy `LinkEvent` push notifications across Linux epoll & io_uring
 // (pbuf_ring multishot recv + async send), Windows WSAPoll & RIO, macOS kqueue,
 // and deterministic in-memory virtual duplex pipes.
+// ============================================================================
+// Unified Async I/O Host (net/io_host.goose)
+// ----------------------------------------------------------------------------
+//   Host -> link_listen / link_connect / open_virtual_pair
+//        -> link_send{,2} / link_close / link_abort / timers / wakes
+//        -> link_poll_dispatch (epoll, io_uring, kqueue, RIO, virtual)
+//
+// Usage:
+//   var host = net::new_host(net_internal::auto_transport_driver_config());
+//   defer net::close_host(host);
+// ============================================================================
 namespace wing_net;
 
 import std;

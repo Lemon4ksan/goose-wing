@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Live incremental HTTP/1.1 and HTTP/2 response body streaming with in-flight AbortSignal cancellation.
+// ============================================================================
+// Incremental Response Stream API (client/response_stream.goose)
+// ----------------------------------------------------------------------------
+//   open_response_stream (pipeline + H1/H2/H3 head)
+//     -> read_response_stream_chunk (checks AbortSignal each read)
+//     -> close_response_stream (cancels H2/H3 or releases socket)
+//
+// Usage:
+//   var st = client::ResponseStream { .. };
+//   let err = client::open_response_stream(session, req, sig, st);
+// ============================================================================
 namespace wing_client;
 
 import std;

@@ -3,6 +3,15 @@
 
 // Zero-allocation Layer 2/3/4 Ethernet II + IPv4/IPv6 + UDP packet codec
 // for AF_XDP UMEM and DPDK mbuf kernel-bypass datapaths.
+// ============================================================================
+// L2/L3/L4 Ethernet Packet Codec (net/driver/l2_frame.goose)
+// ----------------------------------------------------------------------------
+//   [Eth II / optional 802.1Q VLAN][IPv4 or IPv6][UDP or ICMP] | [ARP]
+//     -> decode_l2_{udp,arp,icmp}_frame / encode_l2_{udp,udp_vlan,arp,icmp}_frame
+//
+// Usage:
+//   let parsed, ok = net_internal::decode_l2_udp_frame(frame_bytes);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

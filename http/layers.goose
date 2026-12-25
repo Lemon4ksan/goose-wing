@@ -3,6 +3,16 @@
 
 // Decoupled SOLID HTTP middleware layers: static default header injection and RFC 6797 HSTS upgrades.
 // Zero knowledge of auth, SSRF, cookies, TLS, or sockets.
+// === HTTP Middleware Layers (http/layers.goose) ===
+//
+//   DefaultHeaderLayer: on_request injects missing static header
+//   HstsUpgradeLayer: on_request upgrades http://, on_response updates cache
+//   is_retryable_request: checks safe/idempotent retry eligibility
+//
+// Usage:
+//   var layer = http::DefaultHeaderLayer { name: "X-App", value: "wing" };
+//   let verdict = http::on_request(layer, req, res);
+// ===
 namespace wing_http;
 
 import std;

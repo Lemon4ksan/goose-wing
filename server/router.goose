@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Compressed radix trie router with parameter extraction and path canonicalization.
+// ============================================================================
+// Method-Segregated Radix Router & L0 Table (server/router.goose)
+// ----------------------------------------------------------------------------
+//   add_route / add_static_route / RouteGroup -> L0RegisterTable + RadixTree
+//     -> canonicalize_route_path -> match_route -> Found | NotFound | 405
+//
+// Usage:
+//   var r = server::new_radix_router();
+//   let _ = server::add_route(r, "GET", "/users/:id", 10);
+//   let m = server::match_route(r, "GET", "/users/42", params);
+// ============================================================================
 namespace wing_server;
 
 import std;

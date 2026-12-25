@@ -6,6 +6,16 @@
 // - Connection Pools (preventing cross-site socket reuse and timing attacks)
 // - DNS Cache partitioning (preventing DNS cache side-channel sniffing)
 // - Cookie Jar partitioning (RFC 6265bis Partitioned / CHIPS cookies)
+// ============================================================================
+// Network Isolation & Anonymization Keys (net/isolation.goose)
+// ----------------------------------------------------------------------------
+//   (top_frame_site, cross_site, nonce, partition, worker_id) -> NAK
+//   (top_level, frame) -> NIK -> nik_to_anonymization_key / format_partitioned_key
+//
+// Usage:
+//   let nak = net::new_network_anonymization_key("https://example.com");
+//   let same = net::network_anonymization_key_equals(nak, nak);
+// ============================================================================
 namespace wing_net;
 
 import std;

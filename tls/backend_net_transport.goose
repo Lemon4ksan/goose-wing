@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Socket/FD transport bridge driving sans-IO TlsEndpoint over net FDs.
+// ============================================================================
+// Blocking FD Bridge for TlsEndpoint (tls/backend_net_transport.goose)
+// ----------------------------------------------------------------------------
+//   fd + TlsBackendConfig -> endpoint_client/server_handshake_fd -> slot_id
+//   slot_id -> endpoint_transport_send / recv_slice / close / active_kind
+//
+// Usage:
+//   let slot_id, alpn, st = tls::endpoint_client_handshake_fd(fd, cfg, 5000);
+//   let n = tls::endpoint_transport_recv_slice(fd, slot_id, buf[..], 5000);
+// ============================================================================
 namespace wing_tls;
 
 import std;

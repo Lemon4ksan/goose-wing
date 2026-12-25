@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // ACME HTTP-01 challenge token validation and responder helpers (RFC 8555 Section 8.3).
+// ============================================================================
+// ACME HTTP-01 Challenge Helpers (auth/acme.goose, RFC 8555 Section 8.3)
+// ----------------------------------------------------------------------------
+//   token + JWK thumbprint -> validate_acme_token / build_acme_key_authorization
+//   request path           -> build_acme_http01_path / match_acme_http01
+//   challenge table        -> find_acme_challenge (constant-time scan)
+//
+// Usage:
+//   let ok = auth::validate_acme_token(token);
+//   var key_auth: u8[..256] = [];
+//   let built = auth::find_acme_challenge(challenges[..], req_path, key_auth);
+// ============================================================================
 namespace wing_auth;
 
 import std;

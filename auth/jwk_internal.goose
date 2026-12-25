@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal JWK JSON parsing, validation, and X.509 SPKI binding helpers.
+// ============================================================================
+// Internal JWK Parsing & Finalization (auth/jwk_internal.goose)
+// ----------------------------------------------------------------------------
+//   JSON object -> parse_jwk_key_{ident,material} -> validate_jwk_x5c_and_ops
+//               -> finalize_{okp,oct,ec,rsa}_key -> JwksKey
+//   kty codec   -> parse_jwk_key_type / jwk_key_type_to_string
+//
+// Usage:
+//   let kty = auth_internal::parse_jwk_key_type("EC");
+// ============================================================================
 namespace wing_auth_internal;
 
 import std;

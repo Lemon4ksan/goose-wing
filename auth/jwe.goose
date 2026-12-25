@@ -3,6 +3,18 @@
 
 // JWE compact encryption/decryption (dir, A256KW, ECDH-ES with A128GCM/A256GCM, RFC 7516 / RFC 7518)
 // and ConcatKDF SHA-256 (RFC 7518 Section 4.6.2).
+// ============================================================================
+// JWE Compact Encryption (auth/jwe.goose, RFC 7516 / RFC 7518)
+// ----------------------------------------------------------------------------
+//   dir        -> jwe_{seal,open}_dir_{a128gcm,a256gcm} (+ _random_iv)
+//   A256KW     -> aes256_kw_{wrap,unwrap} -> jwe_{seal,open}_a256kw
+//   ECDH-ES    -> concat_kdf_sha256{,_bytes} -> jwe_{seal,open}_ecdh_es
+//   AEAD core  -> jwe_aead_{seal,open} (5-part compact JWE framing)
+//
+// Usage:
+//   var tok: u8[>..] = [];
+//   let ok = auth::jwe_seal_dir_a256gcm_random_iv(hdr_b64, cek, plaintext, tok);
+// ============================================================================
 namespace wing_auth;
 
 import std;

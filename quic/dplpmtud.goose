@@ -4,6 +4,16 @@
 // Datagram Packetization Layer PMTU Discovery (DPLPMTUD, RFC 8899) Engine for QUIC.
 // Implements zero-allocation state machine (Search, Base, SearchComplete, Error),
 // padded probe frame generation, probe acknowledgement tracking, and search interval timers.
+// ============================================================================
+// DPLPMTUD Probe Engine (quic/dplpmtud.goose, RFC 8899)
+// ----------------------------------------------------------------------------
+//   Base -> Search (calc_dplpmtud_probe_payload_size / generate_*_probe)
+//     -> on_probe_acked (step up) / on_probe_lost (fallback / Error)
+//     -> SearchComplete <-> on_search_timer
+//
+// Usage:
+//   let size = quic::calc_dplpmtud_probe_payload_size(target_mtu, overhead);
+// ============================================================================
 namespace wing_quic;
 
 import std;
