@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Generic zero-allocation slot pool, intrusive freelist, generation-handle lookup,
-// and intrusive FIFO queue primitives for protocol edge sessions (HTTP/2, HTTP/3, QUIC, proxy).
+// Generic zero-allocation intrusive freelist and intrusive FIFO queue primitives
+// for protocol edge sessions (HTTP/2, HTTP/3, QUIC, proxy).
 namespace wing_core;
 
 import std;
@@ -19,37 +19,6 @@ fn next_generation(counter: u64&) -> u64 {
         counter = 1;
     }
     return gen;
-}
-
-// Validates a generational handle (`slot_idx`, `generation`) against a grow-only slot arena
-// whose elements expose `active: bool` and `generation: u64`. Returns `slot_idx` or `-1`.
-fn lookup_gen_slot<T, H>(slots: const T[>..]&, handle: const H&) -> i64 {
-    let idx = handle.slot_idx;
-    guard handle.generation != 0 && idx >= 0 && idx < slots.len else {
-        return -1;
-    }
-    let slot .= slots[idx];
-    guard slot.active && slot.generation == handle.generation else {
-        return -1;
-    }
-    return idx;
-}
-
-// Acquires a slot index from a grow-only arena paired with a LIFO `free_ids` stack.
-// Enforces `max_live > 0` without copying `T` onto the caller stack. Returns `-1` when full.
-fn freelist_acquire<T>(items: T[>..]&, free_ids: i64[>..]&, max_live: i64 = 0) -> i64 {
-    if max_live > 0 && sub_sat_i64(items.len, free_ids.len) >= max_live {
-        return -1;
-    }
-    if free_ids.len > 0 {
-        let last = free_ids.len - 1;
-        let idx = free_ids[last];
-        free_ids.pop();
-        return idx;
-    }
-    let idx = items.len;
-    items.push(T { .. });
-    return idx;
 }
 
 // Acquires a slot index from an intrusive single-linked freelist (`free_head` + `.next_idx`).

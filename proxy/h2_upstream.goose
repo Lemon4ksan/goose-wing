@@ -287,12 +287,13 @@ fn push_up_event(slot: H2UpSlot&, ev_idx: i32) {
     let _ = core::nest_fifo_push(g_h2_up_events[..], slot.ev_fifo, h);
 }
 
-// Reclaims upstream pool arena backing arrays when empty while preserving `next_gen` (caller holds pool lock).
+// Reclaims empty upstream event/header/chunk arena backing arrays while preserving `next_gen`
+// for ABA safety (caller holds pool lock).
+// Defense(h2-up-ev-slice-lifetime): Keeps `g_h2_up_slots` arena backing alive across close because
+// `h2_upstream_poll_event` returns `ev.data` slices into `slot.ev_data_buf` (§5.1); slot buffers
+// are zeroized and reset on release in `h2_upstream_close`.
 fn h2_upstream_trim_pools_locked() -> bool {
     var trimmed = false;
-    if g_h2_up_slots_fs.live_count == 0 {
-        if core::nest_arena_trim(g_h2_up_slots, g_h2_up_slots_fs) > 0 { trimmed = true; }
-    }
     if g_h2_up_events_fs.live_count == 0 {
         if core::nest_arena_trim(g_h2_up_events, g_h2_up_events_fs) > 0 { trimmed = true; }
     }
