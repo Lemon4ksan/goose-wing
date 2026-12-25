@@ -7,7 +7,7 @@
 // the 2,430 real OSS-Fuzz binary corpus files in `vendor/*/fuzz/corpus`.
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import os;
 import wing from "../..";
 import .oss_fuzz;

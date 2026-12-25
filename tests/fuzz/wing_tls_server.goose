@@ -4,7 +4,7 @@
 // Live TLS 1.3 + HTTP/1.1 / HTTP/2 interop server for OpenSSL differential testing.
 // Issues post-handshake NewSessionTicket and handles KeyUpdate and 1-RTT resumption.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
 
 namespace core = wing_core;

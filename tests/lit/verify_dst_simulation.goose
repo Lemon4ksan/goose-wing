@@ -8,7 +8,7 @@
 // RUN: goose %s | %FileCheck %s
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import os;
 import wing from "../..";
 

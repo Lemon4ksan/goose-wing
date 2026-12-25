@@ -6,7 +6,7 @@
 // AES-128-GCM / ChaCha20-Poly1305 packet protection, Retry Integrity Tags,
 // RFC 9001 Section 6 Key Updates, and RFC 9114 HTTP/3 over loopback UDP.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
 
 namespace core = wing_core;

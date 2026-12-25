@@ -6,7 +6,7 @@
 // RUN: %t.exe | %FileCheck %s
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum.mlkem;
 import wing from "../..";
 
@@ -93,10 +93,10 @@ fn test_mlkem_barrett_and_compress_exactness() {
         let ref_1 = ((((cu << 1) + 1664) / 3329) & 1) as u16;
         let ref_4 = ((((cu << 4) + 1664) / 3329) & 0x0F) as u16;
         let ref_10 = ((((cu << 10) + 1664) / 3329) & 0x3FF) as u16;
-        assert(bignum::mlkem_canon(c as! i16) == (c as! i16));
-        assert(bignum::mlkem_compress(c as! i16, 1) == ref_1);
-        assert(bignum::mlkem_compress(c as! i16, 4) == ref_4);
-        assert(bignum::mlkem_compress(c as! i16, 10) == ref_10);
+        assert(bignum_detail::mlkem_canon(c as! i16) == (c as! i16));
+        assert(bignum_detail::mlkem_compress(c as! i16, 1) == ref_1);
+        assert(bignum_detail::mlkem_compress(c as! i16, 4) == ref_4);
+        assert(bignum_detail::mlkem_compress(c as! i16, 10) == ref_10);
     }
 
     var d_seed: u8[32] = [0x11; 32];

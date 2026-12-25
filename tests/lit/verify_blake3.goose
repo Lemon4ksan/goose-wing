@@ -7,7 +7,7 @@
 // CHECK: CHECK_BLAKE3_VECTORS_OK
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
 
 namespace core = wing_core;

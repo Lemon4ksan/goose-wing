@@ -451,9 +451,9 @@ fn parse_rpk_spki(spki_der: const u8[:], out_scheme: u16&, out_pub: u8[..512]&) 
     let pk_bytes = spki_pk.buf[1..];
     let oid = span_slice(spki_der, alg_span);
     if oid == rfc::OID_ED25519[..] {
-        guard pk_bytes.len == 32 && bignum::ed25519_public_key(pk_bytes).ok && out_pub.try_set(pk_bytes) else {
-            return false;
-        }
+        guard pk_bytes.len == 32 else { return false; }
+        let _, ok_vk = bignum::ed25519_verifying_key(pk_bytes);
+        guard ok_vk && out_pub.try_set(pk_bytes) else { return false; }
         out_scheme = rfc::SIG_SCHEME_ED25519;
         return true;
     }

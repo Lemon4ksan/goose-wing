@@ -15,7 +15,7 @@ sidecar [`wing_spar.build`](../wing_spar.build) compiles only
 and `wing_ct_copy_bytes`).
 
 To avoid pulling in `core::` globals (`g_sim`, `g_opaque_nonce_counter`,
-`G_BROTLI_DICT_IDX`, `G_CTABLES`) or `SorinS/goose-crypto@v0.9.9`,
+`G_BROTLI_DICT_IDX`, `G_CTABLES`) or `SorinS/goose-crypto@v1.0.0`,
 `wing_spar.goose` imports only granular `core.bytes.*`, `core.math.*`,
 `core.io.cursor`, `core.ufcs_base`, and `rfc.huffman_tables_internal`.
 

@@ -13,7 +13,7 @@ zero-copy byte slices (`const u8[:]`). Internal-only wire and LRU helpers live
 in `namespace dns_internal`.
 
 ```goose
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing;
 
 namespace dns = wing_dns;

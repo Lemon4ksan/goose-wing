@@ -5,7 +5,7 @@
 namespace wing_auth_internal;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum.rsa;
 import json;
 import core;

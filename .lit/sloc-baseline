@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 468 239673 166934 2014406 19402 -1 26
+TOTAL 468 239673 166937 2014417 19402 -1 26
 DIR . 9 531 536 2843 51 0
 DIR auth 24 8296 6547 68534 841 0
 DIR cli 6 2974 2319 23879 124 0
@@ -20,7 +20,7 @@ DIR realtime 10 6198 4436 48367 649 0
 DIR rfc 11 2576 1532 25581 432 0
 DIR security 14 5673 4212 46474 517 0
 DIR server 37 27710 17878 217622 1508 12
-DIR tls 51 27625 20852 227749 2130 0
+DIR tls 51 27625 20855 227760 2130 0
 DIR wire 11 4157 2820 31532 587 0
 FILE core.goose 13 13 61 3 100 -1 0
 FILE rfc.goose 15 15 69 4 100 -1 0
@@ -351,7 +351,7 @@ FILE tls/pki_slot_internal.goose 237 204 1911 18 86 -1 0
 FILE tls/pki_x509_ext_internal.goose 717 510 5645 46 71 -1 0
 FILE tls/pq_mlkem_internal.goose 317 300 3235 59 95 -1 0
 FILE tls/pq_ntt_internal.goose 75 76 684 4 101 -1 0
-FILE tls/quic_handshake.goose 2680 2026 22357 103 76 -1 0
+FILE tls/quic_handshake.goose 2680 2029 22368 103 76 -1 0
 FILE tls/record.goose 825 526 6165 150 64 -1 0
 FILE tls/record_internal.goose 452 330 3822 16 73 -1 0
 FILE tls/sct.goose 521 398 4522 53 76 -1 0

@@ -7,7 +7,7 @@
 namespace wing_core;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum.rsa;
 import crypto.bignum.mont;
 import core.crypto.ct;
@@ -276,7 +276,7 @@ fn rsa_verify_core(
     let pub_key, ok = bignum::rsa_public_from_bytes(n_be, e_be);
     guard ok else { return false; }
     if is_pss {
-        return bignum::rsa_verify_pss(pub_key, message, sig, bits / 8, bits);
+        return bignum::rsa_verify_pss(pub_key, message, sig, bits, bits / 8);
     }
     return bignum::rsa_verify_pkcs1(pub_key, message, sig, bits);
 }

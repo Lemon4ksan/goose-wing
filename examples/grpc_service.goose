@@ -5,7 +5,7 @@
 // High-performance, zero-allocation gRPC Unary RPC dispatching,
 // Length-Prefixed Message (LPM) framing, metadata propagation, and trailers.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
 
 namespace grpc = wing_grpc;

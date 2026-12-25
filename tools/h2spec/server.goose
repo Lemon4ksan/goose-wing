@@ -4,7 +4,7 @@
 // Dedicated HTTP/2 Server for h2spec Conformance Testing (RFC 9113 & RFC 7540).
 // HTTP/2 implementation in pure Goose for h2spec testing.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
 
 namespace net = wing_net;

@@ -7,7 +7,7 @@
 namespace wing_core;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum.aes;
 import crypto.bignum.gcm;
 import core.crypto.ct;
@@ -67,7 +67,7 @@ struct AesGcmKey {
 
 // Securely wipes pre-expanded AES-GCM round keys and GHASH subkeys.
 fn zeroize_aes_gcm_key(ctx: AesGcmKey&) {
-    bignum::gcm_zeroize(ctx.inner);
+    bignum::aes_gcm_zeroize(ctx.inner);
     ctx.key_len = 0;
     ctx.valid = false;
 }
@@ -79,7 +79,7 @@ fn aes_gcm_prepare_key(key: const u8[:], ctx: AesGcmKey&) -> bool {
         return false;
     }
     defer secure_scrub_stack();
-    ctx.inner = bignum::gcm_init(key);
+    ctx.inner = bignum::aes_gcm_init(key);
     ctx.key_len = key.len as u8;
     ctx.valid = true;
     return true;
@@ -145,7 +145,7 @@ fn aes_gcm_open_prepared_inplace(
         return 0, false;
     }
     defer secure_scrub_stack_bytes(2048);
-    guard bignum::gcm_decrypt(ctx.inner, iv12[..], aad, in_out, tag[..]) else {
+    guard bignum::aes_gcm_decrypt(ctx.inner, iv12[..], aad, in_out, tag[..]) else {
         secure_zeroize_slice(in_out);
         return 0, false;
     }
@@ -168,7 +168,7 @@ fn aes_gcm_seal_prepared_inplace(
         return tag, 0, false;
     }
     defer secure_scrub_stack_bytes(2048);
-    tag = bignum::gcm_encrypt(ctx.inner, iv12[..], aad, buf);
+    tag = bignum::aes_gcm_encrypt(ctx.inner, iv12[..], aad, buf);
     return tag, buf.len, true;
 }
 
@@ -185,9 +185,9 @@ fn aes_gcm_seal_inplace_raw(
         return tag, false;
     }
     defer secure_scrub_stack_bytes(2048);
-    var g = bignum::gcm_init(key);
-    defer bignum::gcm_zeroize(g);
-    tag = bignum::gcm_encrypt(g, nonce12[..], aad, in_out);
+    var g = bignum::aes_gcm_init(key);
+    defer bignum::aes_gcm_zeroize(g);
+    tag = bignum::aes_gcm_encrypt(g, nonce12[..], aad, in_out);
     return tag, true;
 }
 
@@ -208,9 +208,9 @@ fn aes_gcm_open_inplace_raw(
         return 0, false;
     }
     defer secure_scrub_stack_bytes(2048);
-    var g = bignum::gcm_init(key);
-    defer bignum::gcm_zeroize(g);
-    guard bignum::gcm_decrypt(g, nonce12[..], aad, in_out, tag[..]) else {
+    var g = bignum::aes_gcm_init(key);
+    defer bignum::aes_gcm_zeroize(g);
+    guard bignum::aes_gcm_decrypt(g, nonce12[..], aad, in_out, tag[..]) else {
         secure_zeroize_slice(in_out);
         return 0, false;
     }

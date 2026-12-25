@@ -5,7 +5,7 @@
 namespace wing_tls_internal;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum.mlkem;
 import core;
 import .pq_ntt_internal;
@@ -417,7 +417,7 @@ fn mlkem768_keygen_checked(d_seed: const u8[32]&, z_seed: const u8[32]&) -> u8[1
     core::ct_copy_bytes(seed64[32..64], z_seed[..]);
     var ek: u8[1184] = [0; 1184];
     var dk: u8[2400] = [0; 2400];
-    let ok_k = bignum::mlkem_keys_from_seed_into(3, seed64[..], ek[..], dk[..]);
+    let ok_k = bignum::mlkem_key_from_seed_into(3, seed64[..], dk[..], ek[..]);
     if !ok_k || !mlkem768_verify_pct(ek, dk) {
         core::secure_zeroize_slice(ek[..]);
         core::secure_zeroize_slice(dk[..]);

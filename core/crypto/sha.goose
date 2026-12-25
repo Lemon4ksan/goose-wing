@@ -7,7 +7,7 @@
 namespace wing_core;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum.sha256;
 import crypto.bignum.sha512;
 import crypto.bignum.sha1;
@@ -84,7 +84,7 @@ fn hmac_sha256(key: const u8[:], message: const u8[:]) -> u8[32] {
     if native_hmac_sha256_hw(key, message, "", "", out[..]) != 0 {
         return out;
     }
-    return bignum::hmac_sha256_32(key, message);
+    return bignum::hmac_sha256(key, message);
 }
 
 // Evaluates HMAC-SHA256 across up to three sequential byte slices without heap allocations.
@@ -94,7 +94,7 @@ fn hmac_sha256_parts(key: const u8[:], p1: const u8[:], p2: const u8[:], p3: con
     if native_hmac_sha256_hw(key, p1, p2, p3, out[..]) != 0 {
         return out;
     }
-    return bignum::hmac_sha256_3(key, p1, p2, p3);
+    return bignum_detail::hmac_sha256_3(key, p1, p2, p3);
 }
 
 fn hkdf_extract(salt: const u8[:], ikm: const u8[:]) -> u8[32] {
@@ -158,7 +158,7 @@ fn sha384_final(ctx: Sha384Ctx&) -> u8[48] {
 
 fn sha384(data: const u8[:]) -> u8[48] {
     defer secure_scrub_stack_bytes(1024);
-    return bignum::sha384_48(data);
+    return bignum::sha384(data);
 }
 
 struct Sha512Ctx {
@@ -180,12 +180,12 @@ fn sha512_update(ctx: Sha512Ctx&, data: const u8[:]) {
 
 fn sha512_final(ctx: Sha512Ctx&) -> u8[64] {
     defer secure_scrub_stack_bytes(1024);
-    return bignum::sha512_final_64(ctx.inner);
+    return bignum::sha512_final(ctx.inner);
 }
 
 fn sha512(data: const u8[:]) -> u8[64] {
     defer secure_scrub_stack_bytes(1024);
-    return bignum::sha512_64(data);
+    return bignum::sha512(data);
 }
 
 struct Sha512_256Ctx {
@@ -219,18 +219,18 @@ fn sha512_256(data: const u8[:]) -> u8[32] {
 
 fn hmac_sha512(key: const u8[:], message: const u8[:]) -> u8[64] {
     defer secure_scrub_stack_bytes(2048);
-    return bignum::hmac_sha512_64(key, message);
+    return bignum::hmac_sha512(key, message);
 }
 
 fn hmac_sha384(key: const u8[:], message: const u8[:]) -> u8[48] {
     defer secure_scrub_stack_bytes(2048);
-    return bignum::hmac_sha384_48(key, message);
+    return bignum::hmac_sha384(key, message);
 }
 
 // Evaluates HMAC-SHA384 across up to three sequential byte slices without heap allocations.
 fn hmac_sha384_parts(key: const u8[:], p1: const u8[:], p2: const u8[:], p3: const u8[:]) -> u8[48] {
     defer secure_scrub_stack_bytes(2048);
-    var full = bignum::hmac_sha512_3(384, key, p1, p2, p3);
+    var full = bignum_detail::hmac_sha512_3(384, key, p1, p2, p3);
     defer secure_zeroize_64(full);
     var out: u8[48] = [0; 48];
     for i in 48 {
@@ -267,7 +267,7 @@ fn hkdf_expand_bytes_384(prk: const u8[:], info: const u8[:], length: u16, out: 
 
 fn sha1_compress(state: u32[5]&, chunk: const u8[:]) {
     guard chunk.len >= 64 else { return; }
-    bignum::sha1_blocks(state, chunk[..64]);
+    bignum_detail::sha1_blocks(state, chunk[..64]);
 }
 
 fn sha1(data: const u8[:]) -> u8[20] {

@@ -7,7 +7,7 @@
 // RUN: goose build -o %t.exe %s
 // RUN: %t.exe
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum.ed25519;
 import crypto.bignum.mont;
 import core from "..";
@@ -763,7 +763,8 @@ fn test_x25519_and_ed25519(t: lit::T&) {
 
         var y_sqrt_m1: u8[32] = [0; 32];
         y_sqrt_m1[0] = 3;
-        sub.assert_true(bignum::ed25519_public_key(y_sqrt_m1[..]).ok, "sqrt(-1) decompress branch");
+        let _, sqrt_m1_ok = bignum::ed25519_verifying_key(y_sqrt_m1[..]);
+        sub.assert_true(sqrt_m1_ok, "sqrt(-1) decompress branch");
 
         var x0_neg: u8[32] = [0; 32];
         x0_neg[0] = 1;
@@ -793,7 +794,7 @@ fn test_x25519_and_ed25519(t: lit::T&) {
         var y_mid: u8[32] = [0xFF; 32];
         y_mid[30] = 0xFE;
         y_mid[31] = 0x7F;
-        let _ = bignum::ed25519_public_key(y_mid[..]);
+        let _ = bignum::ed25519_verifying_key(y_mid[..]);
     };
 }
 

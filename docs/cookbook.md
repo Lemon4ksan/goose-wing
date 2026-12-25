@@ -6,7 +6,7 @@ imports verified against the source tree. See
 contracts.
 
 Every root entrypoint except [`wing_spar.goose`](../wing_spar.goose) pulls
-`SorinS/goose-crypto@v0.9.9` through `core.crypto`, so callers importing
+`SorinS/goose-crypto@v1.0.0` through `core.crypto`, so callers importing
 [`wing.goose`](../wing.goose), [`wing_h1.goose`](../wing_h1.goose),
 [`wing_auth.goose`](../wing_auth.goose), [`wing_dns.goose`](../wing_dns.goose),
 [`wing_http2.goose`](../wing_http2.goose),
@@ -14,7 +14,7 @@ Every root entrypoint except [`wing_spar.goose`](../wing_spar.goose) pulls
 [`rfc.goose`](../rfc.goose) must also declare:
 
 ```goose
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 ```
 
 The recipes below assume a file located one directory below the repository root
@@ -26,11 +26,11 @@ layout.
 Goal: send GET and JSON POST requests with a request timeout, redirect mode, and
 redirect cap, then decode the JSON body.
 
-Root imports: `std`, `crypto` (`SorinS/goose-crypto@v0.9.9`), `wing`.
+Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
 
 namespace client = wing_client;
@@ -98,11 +98,11 @@ Goal: register GET, POST, and parameterized routes on `HttpServer` and return a
 JSON response from `wing_server::on_server_stage` (works both in-memory via
 `handle_connection_wire` and over TCP via `serve_reactor_with_stage`).
 
-Root imports: `std`, `crypto` (`SorinS/goose-crypto@v0.9.9`), `wing`.
+Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
 
 namespace http = wing_http;
@@ -173,11 +173,11 @@ Goal: configure GCRA rate limiting, CORS, Fetch Metadata CSRF defense, Slowloris
 deadlines, size caps, and response isolation headers through
 `ServerPipelineConfig`.
 
-Root imports: `std`, `crypto` (`SorinS/goose-crypto@v0.9.9`), `wing`.
+Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
 
 namespace security = wing_security;
@@ -232,12 +232,12 @@ default and per-SNI OCSP stapling plus `TlsClientAuthMode.Optional` or
 `TlsClientAuthMode.Required`, then inspect the verified client certificate chain
 (`PeerCertChain`).
 
-Root imports: `std`, `crypto` (`SorinS/goose-crypto@v0.9.9`), `wing` (or
+Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing` (or
 `wing_tls` for Sans-IO TLS without sockets).
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
 
 namespace tls = wing_tls;
@@ -324,12 +324,12 @@ TlsClientAuthMode.None`. For QUIC servers, staple via
 Goal: drive Sans-IO HTTP/2 (`H2EdgeSession`), QUIC (`QuicServerEndpoint`), and
 HTTP/3 (`H3EdgeSession`) servers without coupling the codec to sockets.
 
-Root imports: `std`, `crypto` (`SorinS/goose-crypto@v0.9.9`), and `wing` (or
+Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), and `wing` (or
 `wing_http2` when you only need HTTP/2).
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
 
 namespace http = wing_http;
@@ -402,11 +402,11 @@ completing the handshake. ALPN wire format is length-prefixed (`"\x02h3"`). See
 Goal: route pub/sub topics and encode/unmask RFC 6455 WebSocket frames, and
 format or parse W3C `text/event-stream` (SSE) chunks.
 
-Root imports: `std`, `crypto` (`SorinS/goose-crypto@v0.9.9`), `wing`.
+Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
 
 namespace realtime = wing_realtime;
@@ -457,11 +457,11 @@ Goal: balance HTTP/1.1 upstream traffic with `LbPolicy`, strip hop-by-hop
 headers (including custom headers named in `Connection`), and trip health status
 after repeated failures.
 
-Root imports: `std`, `crypto` (`SorinS/goose-crypto@v0.9.9`), `wing`.
+Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
 
 namespace http = wing_http;
@@ -512,11 +512,11 @@ and [`proxy/load_balancer.goose`](../proxy/load_balancer.goose).
 Goal: register and dispatch a unary gRPC handler, issue a unary client call, and
 encode/decode Connect streaming envelope frames.
 
-Root imports: `std`, `crypto` (`SorinS/goose-crypto@v0.9.9`), `wing`.
+Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
 
 namespace client = wing_client;
@@ -589,12 +589,12 @@ Goal: verify a compact JWT via JWKS, generate/check strict S256 PKCE pairs,
 create and replay-check DPoP proofs, store browser cookies, and AEAD-seal
 cookies with `PrivateJar`.
 
-Root imports: `std`, `crypto` (`SorinS/goose-crypto@v0.9.9`), and `wing` (or
+Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), and `wing` (or
 `wing_auth` for standalone JWT, PKCE, and DPoP without cookies/sockets).
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
 
 namespace auth = wing_auth;
@@ -682,12 +682,12 @@ Goal: encode DNS queries, format DoH GET/POST payloads or DoT length-prefixed
 frames, parse and cache DNS responses, and block private, metadata, or
 non-canonical targets before dialing.
 
-Root imports: `std`, `crypto` (`SorinS/goose-crypto@v0.9.9`), and `wing` (or
+Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), and `wing` (or
 `wing_dns` when you only need DNS without `security`).
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
 
 namespace dns = wing_dns;
@@ -800,7 +800,7 @@ synthetic requests for deterministic tests, see `spar::tunnel_build_req`,
 
 ## 12. Common pitfalls checklist
 
-- Missing `import crypto from "SorinS/goose-crypto@v0.9.9";`: required in every
+- Missing `import crypto from "SorinS/goose-crypto@v1.0.0";`: required in every
   root file that imports `wing`, `wing_h1`, `wing_auth`, `wing_dns`,
   `wing_http2`, `wing_tls`, `core`, or `rfc`. Omit it only with `wing_spar`.
 - `import core;` pulls mutable globals and heavy dependencies:

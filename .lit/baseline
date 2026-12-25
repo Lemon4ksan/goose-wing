@@ -9089,7 +9089,7 @@ tls/quic_handshake.goose 321 tls_internalwing_tls_internal::enqueue_quic_secret_
 tls/quic_handshake.goose 350 tls_internalwing_tls_internal::pop_quic_secret 124.00 0 0.00
 tls/quic_handshake.goose 366 tls_internalwing_tls_internal::queue_srv_app_read_secret 64.00 0 0.00
 tls/quic_handshake.goose 387 tls_internalwing_tls_internal::emit_srv_hrr_initial 36.00 0 0.00
-tls/quic_handshake.goose 429 tls_internalwing_tls_internal::parse_rpk_spki 576.00 0 0.00
+tls/quic_handshake.goose 429 tls_internalwing_tls_internal::parse_rpk_spki 625.00 0 0.00
 tls/quic_handshake.goose 487 tls_internalwing_tls_internal::parse_rpk_spki_scheme 1.00 0 0.00
 tls/quic_handshake.goose 499 tls_internalwing_tls_internal::parse_cert_type_list_ext 184.00 0 0.00
 tls/quic_handshake.goose 515 tls_internalwing_tls_internal::emit_srv_ee_optional_exts 100.00 0 0.00

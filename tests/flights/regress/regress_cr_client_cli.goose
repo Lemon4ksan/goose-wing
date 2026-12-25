@@ -9,7 +9,7 @@
 namespace flight_regress_cr_client_cli;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import wing.cli.args;
 import wing.cli.rules;

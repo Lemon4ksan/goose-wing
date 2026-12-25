@@ -7,7 +7,7 @@
 namespace wing;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import json;
 
 // ---- core & rfc subsystems (Layers 0-1) ------------------------------------

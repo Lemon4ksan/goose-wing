@@ -21,7 +21,7 @@ Clang compiles C11 shims in `shim/`).
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "github.com/Lemon4ksan/goose-wing@v0.4.0";
 
 namespace client = wing_client;
@@ -49,7 +49,7 @@ fn main() {
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "github.com/Lemon4ksan/goose-wing@v0.4.0";
 
 namespace net = wing_net;
@@ -85,7 +85,7 @@ zero-crypto `wing_spar` slice.
 
 Every root entrypoint pairs with a `.build` file listing the C11 shims it
 compiles. Every root except `wing_spar.goose` requires
-`import crypto from "SorinS/goose-crypto@v0.9.9";`.
+`import crypto from "SorinS/goose-crypto@v1.0.0";`.
 
 | Entrypoint | Namespace | C shims | `goose-crypto` | Best for |
 | :--- | :--- | ---: | :--- | :--- |

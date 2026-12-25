@@ -6,7 +6,7 @@
 namespace wing_h1_crypto;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 
 import core.bytes.case;
 import core.bytes.trim;
