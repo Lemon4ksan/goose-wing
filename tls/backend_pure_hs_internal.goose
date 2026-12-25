@@ -1069,11 +1069,21 @@ fn pure_server_parse_ch(
         ServerPqPolicy.Disabled
     };
     let comp_algo = if req_sig != 0 { slot.compressed_cert_algo } else { 0 };
-    return parse_server_client_hello(
-        hs.pending_ch_msg[..], hs.alpn_csv[..], req_sig, comp_algo, hrr_mode,
-        out_choice, slot.require_client_cert, psk_policy, alpn_policy,
-        tls::QuicExtensionMode.Tcp, slot.hrr_sent, slot.transcript, slot.ca_policy_hash, pq_policy,
-    );
+    let opts = ServerChParseOpts {
+        server_alpn_csv:     hs.alpn_csv[..],
+        required_sig_scheme: req_sig,
+        config_comp_algo:    comp_algo,
+        hrr_mode:            hrr_mode,
+        require_client_cert: slot.require_client_cert,
+        psk_policy:          psk_policy,
+        alpn_policy:         alpn_policy,
+        quic_mode:           tls::QuicExtensionMode.Tcp,
+        has_hrr_prefix:      slot.hrr_sent,
+        hrr_prefix_tr:       slot.transcript,
+        ca_policy_hash:      slot.ca_policy_hash,
+        pq_policy:           pq_policy,
+    };
+    return parse_server_client_hello(hs.pending_ch_msg[..], opts, out_choice);
 }
 
 fn pure_server_stash_deferred_sni(

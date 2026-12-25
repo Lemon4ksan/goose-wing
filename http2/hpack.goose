@@ -766,21 +766,17 @@ fn decode_hpack_loop_with_rollback<N, B, C>(
     let saved_dt = dt;
     let src_len = src.len;
     while st.offset < src_len {
+        let step = h2_internal::HpackStepOpts {
+            src:                  src,
+            offset:               st.offset as u64,
+            first_byte:           0,
+            spill_mode:           spill_mode,
+            max_header_list_size: max_header_list_size,
+            validate_http2_rules: validate_http2_rules,
+        };
         let next_off, err = h2_internal::decode_hpack_field_step_impl(
-            dt,
-            src,
-            st.offset as u64,
-            st.updates_allowed,
-            st.update_count,
-            out_pseudo,
-            out_headers,
-            out_arena,
-            spill_mode,
-            max_header_list_size,
-            validate_http2_rules,
-            name_buf,
-            val_buf,
-            cookie_buf,
+            dt, step, st.updates_allowed, st.update_count, out_pseudo, out_headers, out_arena,
+            name_buf, val_buf, cookie_buf,
         );
         if err == rfc::H2_ERR_COMPRESSION_ERROR || err == rfc::H2_ERR_ENHANCE_YOUR_CALM {
             dt = saved_dt;
@@ -834,21 +830,17 @@ fn decode_hpack_to_map_loop<N, B, C>(
                 name_buf, val_buf, cookie_buf, max_header_list_size, validate_http2_rules,
             );
         }
+        let step = h2_internal::HpackStepOpts {
+            src:                  src,
+            offset:               st.offset as u64,
+            first_byte:           0,
+            spill_mode:           spill_mode,
+            max_header_list_size: max_header_list_size,
+            validate_http2_rules: validate_http2_rules,
+        };
         let next_off, err = h2_internal::decode_hpack_field_step_impl(
-            dt,
-            src,
-            st.offset as u64,
-            st.updates_allowed,
-            st.update_count,
-            out_pseudo,
-            out_headers,
-            out_arena,
-            spill_mode,
-            max_header_list_size,
-            validate_http2_rules,
-            name_buf,
-            val_buf,
-            cookie_buf,
+            dt, step, st.updates_allowed, st.update_count, out_pseudo, out_headers, out_arena,
+            name_buf, val_buf, cookie_buf,
         );
         if err == rfc::H2_ERR_COMPRESSION_ERROR || err == rfc::H2_ERR_ENHANCE_YOUR_CALM {
             return err;

@@ -1102,22 +1102,23 @@ fn test_pq_server_hrr_fips203_and_quic() {
     var hrr_ch: u8[..1024] = [];
     pq_build_hrr_empty_share_ch(hrr_ch);
     var c_pq = tls_internal::ServerClientHelloChoice { .. };
-    assert(
-        tls_internal::parse_server_client_hello(
-            hrr_ch[..], "", rfc::SIG_SCHEME_ED25519, 0, tls_internal::ServerHrrMode.Allow, c_pq,
-            false, tls_internal::ServerPskPolicy.DisableResumption, tls_internal::ServerAlpnPolicy.Optional,
-            tls::QuicExtensionMode.Tcp, false, tls::Transcript { .. }, 0,
-            tls_internal::ServerPqPolicy.PreferX25519Mlkem768,
-        ),
-    );
+    let pq_opts = tls_internal::ServerChParseOpts {
+        required_sig_scheme: rfc::SIG_SCHEME_ED25519,
+        hrr_mode:            tls_internal::ServerHrrMode.Allow,
+        psk_policy:          tls_internal::ServerPskPolicy.DisableResumption,
+        pq_policy:           tls_internal::ServerPqPolicy.PreferX25519Mlkem768,
+        ..
+    };
+    assert(tls_internal::parse_server_client_hello(hrr_ch[..], pq_opts, c_pq));
     assert(c_pq.needs_hrr && c_pq.selected_group == rfc::GROUP_X25519_MLKEM768);
 
     var c_cls = tls_internal::ServerClientHelloChoice { .. };
-    assert(
-        tls_internal::parse_server_client_hello(
-            hrr_ch[..], "", rfc::SIG_SCHEME_ED25519, 0, tls_internal::ServerHrrMode.Allow, c_cls,
-        ),
-    );
+    let cls_opts = tls_internal::ServerChParseOpts {
+        required_sig_scheme: rfc::SIG_SCHEME_ED25519,
+        hrr_mode:            tls_internal::ServerHrrMode.Allow,
+        ..
+    };
+    assert(tls_internal::parse_server_client_hello(hrr_ch[..], cls_opts, c_cls));
     assert(c_cls.needs_hrr && c_cls.selected_group == rfc::GROUP_X25519);
 
     // 2. FIPS 203 malformed ek (>= 3329) MUST fail closed (never downgrade to X25519).
@@ -1151,14 +1152,17 @@ fn test_pq_server_hrr_fips203_and_quic() {
     var bad_qch: u8[..4096] = [];
     pq_build_mixed_quic_ch(bad_ek[..], x_pub, "\x01\x01\x00", bad_qch);
     var c_bad = tls_internal::ServerClientHelloChoice { .. };
-    assert(
-        !tls_internal::parse_server_client_hello(
-            bad_qch[..], "h3", rfc::SIG_SCHEME_ED25519, 0, tls_internal::ServerHrrMode.Allow, c_bad,
-            false, tls_internal::ServerPskPolicy.DisableResumption, tls_internal::ServerAlpnPolicy.RequireMatch,
-            tls::QuicExtensionMode.Quic, false, tls::Transcript { .. }, 0,
-            tls_internal::ServerPqPolicy.PreferX25519Mlkem768,
-        ),
-    );
+    let bad_qch_opts = tls_internal::ServerChParseOpts {
+        server_alpn_csv:     "h3",
+        required_sig_scheme: rfc::SIG_SCHEME_ED25519,
+        hrr_mode:            tls_internal::ServerHrrMode.Allow,
+        psk_policy:          tls_internal::ServerPskPolicy.DisableResumption,
+        alpn_policy:         tls_internal::ServerAlpnPolicy.RequireMatch,
+        quic_mode:           tls::QuicExtensionMode.Quic,
+        pq_policy:           tls_internal::ServerPqPolicy.PreferX25519Mlkem768,
+        ..
+    };
+    assert(!tls_internal::parse_server_client_hello(bad_qch[..], bad_qch_opts, c_bad));
 
     // 3. QUIC server X25519MLKEM768 handshake + decapsulation + Disabled contrast.
     let cert_seed: u8[32] = [0x61; 32];

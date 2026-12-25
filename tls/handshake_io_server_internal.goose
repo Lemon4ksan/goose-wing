@@ -223,10 +223,19 @@ fn eval_ch_psk_policy(
     } else {
         ServerPskLookupMode.StatefulAndStateless
     };
+    let eval_ctx = ServerPskEvalCtx {
+        ch_msg:              payload,
+        selected_cs:         sel_cs,
+        require_client_cert: require_client_cert,
+        client_sni:          out.client_sni[..],
+        has_hrr_prefix:      has_hrr_prefix,
+        hrr_prefix_tr:       hrr_prefix_tr,
+        ca_policy_hash:      ca_policy_hash,
+        lookup_mode:         lmode,
+    };
     var psk_meta = ServerPskMatchMeta { .. };
     let psk_matched, psk_ok = eval_client_hello_psk_entry(
-        entries, payload, psk_ext, sel_cs, out.psk_secret, out.selected_psk_id, psk_meta,
-        require_client_cert, out.client_sni[..], has_hrr_prefix, hrr_prefix_tr, ca_policy_hash, lmode,
+        entries, psk_ext, eval_ctx, out.psk_secret, out.selected_psk_id, psk_meta,
     );
     guard psk_ok else { return false; }
     out.psk_resumed = psk_matched;
@@ -287,6 +296,21 @@ inline fn eval_ch_early_data_and_status_req(
     return true;
 }
 
+struct ServerChParseOpts {
+    server_alpn_csv:     const u8[:]            = "",
+    required_sig_scheme: u16                    = 0,
+    config_comp_algo:    u16                    = 0,
+    hrr_mode:            ServerHrrMode          = ServerHrrMode.Reject,
+    require_client_cert: bool                   = false,
+    psk_policy:          ServerPskPolicy        = ServerPskPolicy.AllowResumption,
+    alpn_policy:         ServerAlpnPolicy       = ServerAlpnPolicy.Optional,
+    quic_mode:           tls::QuicExtensionMode = tls::QuicExtensionMode.Tcp,
+    has_hrr_prefix:      bool                   = false,
+    hrr_prefix_tr:       tls::Transcript        = tls::Transcript { .. },
+    ca_policy_hash:      u64                    = 0,
+    pq_policy:           ServerPqPolicy         = ServerPqPolicy.Disabled,
+}
+
 // Parses a TLS 1.3 ClientHello for server negotiation supporting X25519, secp256r1, and HRR
 // (RFC 8446 Section 4.1.2 & RFC 8446 Section 4.1.4).
 //
@@ -294,20 +318,9 @@ inline fn eval_ch_early_data_and_status_req(
 //   payload = [0x01, 0x00, 0x00, 0x46, 0x03, 0x03, ...0x13, 0x01...]
 //   returns: true, out.cipher_suite = 0x1301
 fn parse_server_client_hello(
-    payload:             const u8[:],
-    server_alpn_csv:     const u8[:],
-    required_sig_scheme: u16,
-    config_comp_algo:    u16,
-    hrr_mode:            ServerHrrMode,
-    out:                 ServerClientHelloChoice&,
-    require_client_cert: bool                   = false,
-    psk_policy:          ServerPskPolicy        = ServerPskPolicy.AllowResumption,
-    alpn_policy:         ServerAlpnPolicy       = ServerAlpnPolicy.Optional,
-    quic_mode:           tls::QuicExtensionMode = tls::QuicExtensionMode.Tcp,
-    has_hrr_prefix:      bool                   = false,
-    hrr_prefix_tr:       const tls::Transcript  = tls::Transcript { .. },
-    ca_policy_hash:      u64                    = 0,
-    pq_policy:           ServerPqPolicy         = ServerPqPolicy.Disabled,
+    payload: const u8[:],
+    opts:    const ServerChParseOpts&,
+    out:     ServerClientHelloChoice&,
 ) -> bool {
     zeroize_server_ch_choice(out);
     var committed = false;
@@ -320,9 +333,9 @@ fn parse_server_client_hello(
     var entries: tls::ExtensionEntry[..64] = [];
     let sel_cs, ok_pre = decode_ch_server_preamble(payload, out.session_id, entries);
     guard ok_pre else { return false; }
-    let allow_hrr = hrr_mode == ServerHrrMode.Allow;
+    let allow_hrr = opts.hrr_mode == ServerHrrMode.Allow;
     let sig_ext, ok_mand = extract_ch_mandatory_exts(
-        entries, allow_hrr, out.selected_group, out.needs_hrr, out.client_share, pq_policy,
+        entries, allow_hrr, out.selected_group, out.needs_hrr, out.client_share, opts.pq_policy,
     );
     guard ok_mand else { return false; }
 
@@ -331,29 +344,29 @@ fn parse_server_client_hello(
         guard tls::parse_sni_extension(sni_ext, out.client_sni) else { return false; }
     }
     let qa_alert, ok_qa = eval_ch_quic_and_alpn(
-        entries, server_alpn_csv, alpn_policy, quic_mode, out,
+        entries, opts.server_alpn_csv, opts.alpn_policy, opts.quic_mode, out,
     );
     guard ok_qa else {
         fail_alert = qa_alert;
         return false;
     }
     guard eval_ch_psk_policy(
-        entries, payload, sel_cs, psk_policy, require_client_cert,
-        ca_policy_hash, has_hrr_prefix, hrr_prefix_tr, out,
+        entries, payload, sel_cs, opts.psk_policy, opts.require_client_cert,
+        opts.ca_policy_hash, opts.has_hrr_prefix, opts.hrr_prefix_tr, out,
     ) else {
         fail_alert = tls::Alert.IllegalParameter;
         return false;
     }
-    if !out.psk_resumed && required_sig_scheme != 0 {
-        guard validate_ch_sig_algorithms(sig_ext, required_sig_scheme) else {
+    if !out.psk_resumed && opts.required_sig_scheme != 0 {
+        guard validate_ch_sig_algorithms(sig_ext, opts.required_sig_scheme) else {
             fail_alert = tls::Alert.HandshakeFailure;
             return false;
         }
-        if required_sig_scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 {
+        if opts.required_sig_scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 {
             out.preferred_rsa_scheme = select_rsa_pss_scheme_from_ext(sig_ext);
         }
     }
-    out.cert_comp_algo = select_server_cert_comp_algo_from_entries(entries, config_comp_algo);
+    out.cert_comp_algo = select_server_cert_comp_algo_from_entries(entries, opts.config_comp_algo);
     guard eval_ch_early_data_and_status_req(entries, out, fail_alert) else { return false; }
     let _ = extract_ch_client_random(payload, out.client_random);
     out.cipher_suite = sel_cs;
@@ -395,10 +408,13 @@ fn parse_client_hello_for_server_full<A>(
 
     var ch = ServerClientHelloChoice { .. };
     defer zeroize_server_ch_choice(ch);
-    guard parse_server_client_hello(
-        payload, server_alpn_csv, required_sig_scheme, 0, ServerHrrMode.Reject, ch,
-        require_client_cert, ServerPskPolicy.AllowResumption,
-    ) else { return false; }
+    let opts = ServerChParseOpts {
+        server_alpn_csv:     server_alpn_csv,
+        required_sig_scheme: required_sig_scheme,
+        require_client_cert: require_client_cert,
+        ..
+    };
+    guard parse_server_client_hello(payload, opts, ch) else { return false; }
     guard !ch.needs_hrr && ch.selected_group == rfc::GROUP_X25519 && ch.client_share.len == 32 else {
         return false;
     }

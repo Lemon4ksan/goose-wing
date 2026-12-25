@@ -64,11 +64,17 @@ fn test_f002_psl_dafsa_redirect_isolation() {
     var chain: core::Url[..4] = [];
     chain.push(u_a);
     let sfc_a = cookie::site_for_cookies_from_parsed_url(u_a);
+    let eval_ctx = client::RedirectEvalCtx {
+        url_chain:                chain[..],
+        current_referrer_policy:  client::ReferrerPolicy.StrictOriginWhenCrossOrigin,
+        current_site_for_cookies: sfc_a,
+        first_party_policy:       rfc::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT,
+        initiator:                orig_a,
+        options:                  client::RedirectOptions { has_initiator: true, is_main_frame: true, .. },
+        ..
+    };
     let r_info = client::compute_redirect_info(
-        302, "GET", u_a, "https://tenant-b.onrender.com/finish", "",
-        client::ReferrerPolicy.StrictOriginWhenCrossOrigin, "", sfc_a,
-        rfc::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT, chain[..], orig_a,
-        client::RedirectOptions { has_initiator: true, is_main_frame: true, .. },
+        302, "GET", u_a, "https://tenant-b.onrender.com/finish", eval_ctx,
     );
     assert(r_info.is_cross_site_tainted);
     assert(cookie::is_first_party(r_info.new_site_for_cookies, "https://tenant-b.onrender.com/finish", true));

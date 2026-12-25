@@ -1003,22 +1003,21 @@ fn eval_srv_ch_choice(
     } else {
         tls_internal::ServerPskPolicy.DisableResumption
     };
-    let ok_ch = tls_internal::parse_server_client_hello(
-        ch_msg,
-        slot.alpn_csv[..],
-        req_sig,
-        0,
-        hrr_mode,
-        out_choice,
-        rpk_auth,
-        psk_pol,
-        alpn_policy,
-        QuicExtensionMode.Quic,
-        slot.stage == QuicSrvStage.WaitClientHello2,
-        slot.ts,
-        0,
-        pq_policy,
-    );
+    let ch_opts = tls_internal::ServerChParseOpts {
+        server_alpn_csv:     slot.alpn_csv[..],
+        required_sig_scheme: req_sig,
+        config_comp_algo:    0,
+        hrr_mode:            hrr_mode,
+        require_client_cert: rpk_auth,
+        psk_policy:          psk_pol,
+        alpn_policy:         alpn_policy,
+        quic_mode:           QuicExtensionMode.Quic,
+        has_hrr_prefix:      slot.stage == QuicSrvStage.WaitClientHello2,
+        hrr_prefix_tr:       slot.ts,
+        ca_policy_hash:      0,
+        pq_policy:           pq_policy,
+    };
+    let ok_ch = tls_internal::parse_server_client_hello(ch_msg, ch_opts, out_choice);
     guard ok_ch else {
         let fail_a = if out_choice.failure_alert != Alert.CloseNotify {
             out_choice.failure_alert

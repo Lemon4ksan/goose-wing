@@ -299,21 +299,25 @@ struct ServerPskMatchMeta {
     ticket_id:            u8[..1536] = [],
 }
 
+struct ServerPskEvalCtx {
+    ch_msg:              const u8[:]         = "",
+    selected_cs:         u16                 = 0,
+    require_client_cert: bool                = false,
+    client_sni:          const u8[:]         = "",
+    has_hrr_prefix:      bool                = false,
+    hrr_prefix_tr:       tls::Transcript     = tls::Transcript { .. },
+    ca_policy_hash:      u64                 = 0,
+    lookup_mode:         ServerPskLookupMode = ServerPskLookupMode.StatefulAndStateless,
+}
+
 fn try_match_single_psk_binder(
-    ticket_id:           const u8[:],
-    obfuscated_age:      u32,
-    binder_slice:        const u8[:],
-    ch_msg:              const u8[:],
-    binders_len:         u16,
-    selected_cs:         u16,
-    out_psk:             u8[..48]&,
-    out_meta:            ServerPskMatchMeta&,
-    require_client_cert: bool                  = false,
-    client_sni:          const u8[:]           = "",
-    has_hrr_prefix:      bool                  = false,
-    hrr_prefix_tr:       const tls::Transcript = tls::Transcript { .. },
-    ca_policy_hash:      u64                   = 0,
-    lookup_mode:         ServerPskLookupMode   = ServerPskLookupMode.StatefulAndStateless,
+    ticket_id:      const u8[:],
+    obfuscated_age: u32,
+    binder_slice:   const u8[:],
+    binders_len:    u16,
+    eval_ctx:       const ServerPskEvalCtx&,
+    out_psk:        u8[..48]&,
+    out_meta:       ServerPskMatchMeta&,
 ) -> bool, bool {
     out_psk.clear();
     out_meta = ServerPskMatchMeta { .. };
@@ -321,20 +325,23 @@ fn try_match_single_psk_binder(
     defer core::secure_zeroize_slice(full_psk[..]);
     var open_meta = PureTicketOpenMeta { .. };
     let cur_ms = core::unix_milli(core::now());
-    let found_ticket = if lookup_mode == ServerPskLookupMode.StatelessOnly {
+    let found_ticket = if eval_ctx.lookup_mode == ServerPskLookupMode.StatelessOnly {
         open_pure_server_stateless_ticket_meta(
-            ticket_id, require_client_cert, cur_ms, client_sni, ca_policy_hash, full_psk, open_meta,
+            ticket_id, eval_ctx.require_client_cert, cur_ms, eval_ctx.client_sni,
+            eval_ctx.ca_policy_hash, full_psk, open_meta,
         )
     } else {
         lookup_server_ticket_open_meta(
-            ticket_id, require_client_cert, full_psk, open_meta, cur_ms, client_sni, ca_policy_hash,
+            ticket_id, eval_ctx.require_client_cert, full_psk, open_meta, cur_ms,
+            eval_ctx.client_sni, eval_ctx.ca_policy_hash,
         )
     };
     if !found_ticket || (full_psk.len != 32 && full_psk.len != 48) {
         return false, true;
     }
     let suite = if open_meta.cipher_suite != 0 { open_meta.cipher_suite } else { rfc::TLS_CIPHER_AES_128_GCM_SHA256 };
-    if selected_cs != 0 && rfc::tls13_cipher_suite_hash_len(suite) != rfc::tls13_cipher_suite_hash_len(selected_cs) {
+    if eval_ctx.selected_cs != 0 &&
+        rfc::tls13_cipher_suite_hash_len(suite) != rfc::tls13_cipher_suite_hash_len(eval_ctx.selected_cs) {
         return false, true;
     }
     var ks_early, ok_kse = tls_internal::ks_init(suite);
@@ -343,11 +350,11 @@ fn try_match_single_psk_binder(
     let hlen = ks_early.hash_len as i64;
     guard (hlen == 32 || hlen == 48) && hlen <= 48 && binder_slice.len == hlen else { return false, false; }
 
-    let trunc_ch, ok_tr = tls_internal::truncate_client_hello_for_binder(ch_msg, binders_len);
+    let trunc_ch, ok_tr = tls_internal::truncate_client_hello_for_binder(eval_ctx.ch_msg, binders_len);
     guard ok_tr else { return false, false; }
     var ok_binder = false;
-    if has_hrr_prefix {
-        var tr_copy = hrr_prefix_tr;
+    if eval_ctx.has_hrr_prefix {
+        var tr_copy = eval_ctx.hrr_prefix_tr;
         transcript_update(tr_copy, trunc_ch);
         var tr_hash: u8[..48] = [];
         transcript_current_hash(tr_copy, ks_early.hash_id, tr_hash);
@@ -404,18 +411,11 @@ fn parse_psk_extension_lists(psk_ext: const u8[:]) -> const u8[:], const u8[:], 
 }
 
 fn eval_client_hello_psk_binders(
-    ch_msg:              const u8[:],
-    psk_ext:             const u8[:],
-    selected_cs:         u16,
-    out_psk:             u8[..48]&,
-    out_selected_id:     u16&,
-    out_meta:            ServerPskMatchMeta&,
-    require_client_cert: bool                  = false,
-    client_sni:          const u8[:]           = "",
-    has_hrr_prefix:      bool                  = false,
-    hrr_prefix_tr:       const tls::Transcript = tls::Transcript { .. },
-    ca_policy_hash:      u64                   = 0,
-    lookup_mode:         ServerPskLookupMode   = ServerPskLookupMode.StatefulAndStateless,
+    psk_ext:         const u8[:],
+    eval_ctx:        const ServerPskEvalCtx&,
+    out_psk:         u8[..48]&,
+    out_selected_id: u16&,
+    out_meta:        ServerPskMatchMeta&,
 ) -> bool, bool {
     core::secure_zeroize_slice(out_psk[..]);
     out_psk.clear();
@@ -440,9 +440,8 @@ fn eval_client_hello_psk_binders(
         if !matched {
             var tmp_meta = ServerPskMatchMeta { .. };
             let entry_matched, entry_ok = try_match_single_psk_binder(
-                ticket_id, obf_age, binder_slice, ch_msg, binders_bytes.len as u16, selected_cs,
-                matched_psk, tmp_meta, require_client_cert, client_sni, has_hrr_prefix, hrr_prefix_tr,
-                ca_policy_hash, lookup_mode,
+                ticket_id, obf_age, binder_slice, binders_bytes.len as u16, eval_ctx,
+                matched_psk, tmp_meta,
             );
             guard entry_ok else { return false, false; }
             if entry_matched {
@@ -476,27 +475,19 @@ fn has_valid_psk_dhe_ke_mode(modes_ext: const u8[:]) -> bool {
 }
 
 fn eval_client_hello_psk_entry(
-    entries:             const tls::ExtensionEntry[..64]&,
-    payload:             const u8[:],
-    psk_ext:             const u8[:],
-    selected_cs:         u16,
-    out_psk:             u8[..48]&,
-    out_selected_id:     u16&,
-    out_meta:            ServerPskMatchMeta&,
-    require_client_cert: bool                  = false,
-    client_sni:          const u8[:]           = "",
-    has_hrr_prefix:      bool                  = false,
-    hrr_prefix_tr:       const tls::Transcript = tls::Transcript { .. },
-    ca_policy_hash:      u64                   = 0,
-    lookup_mode:         ServerPskLookupMode   = ServerPskLookupMode.StatefulAndStateless,
+    entries:         const tls::ExtensionEntry[..64]&,
+    psk_ext:         const u8[:],
+    eval_ctx:        const ServerPskEvalCtx&,
+    out_psk:         u8[..48]&,
+    out_selected_id: u16&,
+    out_meta:        ServerPskMatchMeta&,
 ) -> bool, bool {
     guard entries.len > 0 else { return false, false; }
     guard entries[entries.len - 1].ext_type == rfc::TLS_EXT_PRE_SHARED_KEY else { return false, false; }
     let modes_ext, has_modes = tls::find_extension(entries, rfc::TLS_EXT_PSK_KEY_EXCHANGE_MODES);
     guard has_modes && has_valid_psk_dhe_ke_mode(modes_ext) else { return false, false; }
     return eval_client_hello_psk_binders(
-        payload, psk_ext, selected_cs, out_psk, out_selected_id, out_meta,
-        require_client_cert, client_sni, has_hrr_prefix, hrr_prefix_tr, ca_policy_hash, lookup_mode,
+        psk_ext, eval_ctx, out_psk, out_selected_id, out_meta,
     );
 }
 
