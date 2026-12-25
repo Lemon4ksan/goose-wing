@@ -276,8 +276,9 @@ fn tls_setup_client_cipher_slot(
     defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < tls::g_tls_cipher_slots.len else { return; }
-    let slot .= tls::g_tls_cipher_slots[idx];
-    guard slot.in_use else { return; }
+    let ns .= tls::g_tls_cipher_slots[idx];
+    guard ns.molt.phase == core::MoltPhase.Live else { return; }
+    let slot .= ns.value;
     let _ = slot.server_name.try_set(server_name);
     let _ = slot.negotiated_alpn.try_set(neg_alpn);
     slot.resumed = psk_resumed;

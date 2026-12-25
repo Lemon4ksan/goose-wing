@@ -133,7 +133,9 @@ fn ensure_cipher_slot_aux_locked(slot: tls::CipherSlot&) -> i64 {
     }
     for &aux, i in g_tls_cipher_aux_pool {
         if !aux.in_use {
-            reset_cipher_slot_aux_locked(aux);
+            // Invariant(aux-reset-on-release): `release_cipher_slot_aux_locked` calls
+            // `reset_cipher_slot_aux_locked` before setting `in_use = false`, keeping
+            // `release_rsa_key_slot_locked` (`nest_arena_trim`) out of `tls_unseal_records_direct`.
             aux.in_use = true;
             slot.aux_idx = i as i32;
             return i;
@@ -285,8 +287,9 @@ fn select_tls_outbound_chunk_len(rem: i64, bytes_sent: u64) -> i64, u64 {
 }
 
 fn tls_drain_rx_buf_locked(idx: i64, dst: u8[:]) -> i32 {
-    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len && tls::g_tls_cipher_slots[idx].in_use else { return 0; }
-    let aux_i = tls::g_tls_cipher_slots[idx].aux_idx as i64;
+    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len &&
+        tls::g_tls_cipher_slots[idx].molt.phase == core::MoltPhase.Live else { return 0; }
+    let aux_i = tls::g_tls_cipher_slots[idx].value.aux_idx as i64;
     guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return 0; }
     let aux .= g_tls_cipher_aux_pool[aux_i];
     let start = aux.rx_plain_pos;

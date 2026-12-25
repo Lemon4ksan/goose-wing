@@ -419,8 +419,9 @@ fn tls_setup_server_cipher_slot(
     defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < tls::g_tls_cipher_slots.len else { return; }
-    let slot .= tls::g_tls_cipher_slots[idx];
-    guard slot.in_use else { return; }
+    let ns .= tls::g_tls_cipher_slots[idx];
+    guard ns.molt.phase == core::MoltPhase.Live else { return; }
+    let slot .= ns.value;
     tls_populate_cipher_slot_keys(slot, true, cipher_suite, key_len_u16, ks, s_ap_key, s_ap_iv, c_ap_key, c_ap_iv);
 }
 

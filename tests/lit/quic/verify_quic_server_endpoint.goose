@@ -403,7 +403,7 @@ fn build_rsa_leaf_cert_der(common_name: const u8[:], dns_san: const u8[:], out_d
 fn count_active_rsa_slots() -> i64 {
     var count: i64 = 0;
     for i in tls::g_tls_rsa_keys.len {
-        if tls::g_tls_rsa_keys[i].in_use { count += 1; }
+        if tls::g_tls_rsa_keys[i].molt.phase == core::MoltPhase.Live { count += 1; }
     }
     return count;
 }

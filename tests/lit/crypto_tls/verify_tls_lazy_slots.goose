@@ -145,17 +145,18 @@ fn test_tls_lazy_slot_seal_unseal_wipe_and_reuse() {
     );
 
     let c_idx = slot_c as i64;
+    let c_slot .= tls::g_tls_cipher_slots[c_idx].value;
     for i in 48 {
-        tls::g_tls_cipher_slots[c_idx].tx_traffic_secret[i] = (0x50 + i) as u8;
-        tls::g_tls_cipher_slots[c_idx].rx_traffic_secret[i] = (0x70 + i) as u8;
-        tls::g_tls_cipher_slots[c_idx].exporter_secret[i] = (0x90 + i) as u8;
-        tls::g_tls_cipher_slots[c_idx].resumption_secret[i] = (0xB0 + i) as u8;
+        c_slot.tx_traffic_secret[i] = (0x50 + i) as u8;
+        c_slot.rx_traffic_secret[i] = (0x70 + i) as u8;
+        c_slot.exporter_secret[i] = (0x90 + i) as u8;
+        c_slot.resumption_secret[i] = (0xB0 + i) as u8;
     }
-    let aux_i = tls_internal::ensure_cipher_slot_aux(tls::g_tls_cipher_slots[c_idx]);
+    let aux_i = tls_internal::ensure_cipher_slot_aux(c_slot);
     assert(aux_i >= 0);
     let _ = tls_internal::g_tls_cipher_aux_pool[aux_i].rx_plain_buf.try_set("SENSITIVE_BEARER_SECRET");
-    let _ = tls::g_tls_cipher_slots[c_idx].negotiated_alpn.try_set("h2");
-    let _ = tls::g_tls_cipher_slots[c_idx].server_name.try_set("lazy.example.com");
+    let _ = c_slot.negotiated_alpn.try_set("h2");
+    let _ = c_slot.server_name.try_set("lazy.example.com");
     assert(tls::session_alpn(slot_c) == "h2");
 
     let msg = "LAZY_SLOT_TLS13_APP_PAYLOAD";
@@ -172,20 +173,21 @@ fn test_tls_lazy_slot_seal_unseal_wipe_and_reuse() {
     // Release slot_c and verify every secret and residual buffer is wiped.
     tls::free_cipher_slot(slot_c);
     assert(tls::g_tls_cipher_slots.len == 2);
-    assert(!tls::g_tls_cipher_slots[c_idx].in_use);
-    assert(!tls::g_tls_cipher_slots[c_idx].tx_aes_key.valid);
-    assert(!tls::g_tls_cipher_slots[c_idx].rx_aes_key.valid);
-    assert(all_bytes_zero(tls::g_tls_cipher_slots[c_idx].tx_key[..]));
-    assert(all_bytes_zero(tls::g_tls_cipher_slots[c_idx].rx_key[..]));
-    assert(all_bytes_zero(tls::g_tls_cipher_slots[c_idx].tx_iv[..]));
-    assert(all_bytes_zero(tls::g_tls_cipher_slots[c_idx].rx_iv[..]));
-    assert(all_bytes_zero(tls::g_tls_cipher_slots[c_idx].tx_traffic_secret[..]));
-    assert(all_bytes_zero(tls::g_tls_cipher_slots[c_idx].rx_traffic_secret[..]));
-    assert(all_bytes_zero(tls::g_tls_cipher_slots[c_idx].exporter_secret[..]));
-    assert(all_bytes_zero(tls::g_tls_cipher_slots[c_idx].resumption_secret[..]));
-    assert(aes_gcm_key_wiped(tls::g_tls_cipher_slots[c_idx].tx_aes_key));
-    assert(aes_gcm_key_wiped(tls::g_tls_cipher_slots[c_idx].rx_aes_key));
-    assert(tls::g_tls_cipher_slots[c_idx].aux_idx == -1);
+    assert(tls::g_tls_cipher_slots[c_idx].molt.phase != core::MoltPhase.Live);
+    let wiped .= tls::g_tls_cipher_slots[c_idx].value;
+    assert(!wiped.tx_aes_key.valid);
+    assert(!wiped.rx_aes_key.valid);
+    assert(all_bytes_zero(wiped.tx_key[..]));
+    assert(all_bytes_zero(wiped.rx_key[..]));
+    assert(all_bytes_zero(wiped.tx_iv[..]));
+    assert(all_bytes_zero(wiped.rx_iv[..]));
+    assert(all_bytes_zero(wiped.tx_traffic_secret[..]));
+    assert(all_bytes_zero(wiped.rx_traffic_secret[..]));
+    assert(all_bytes_zero(wiped.exporter_secret[..]));
+    assert(all_bytes_zero(wiped.resumption_secret[..]));
+    assert(aes_gcm_key_wiped(wiped.tx_aes_key));
+    assert(aes_gcm_key_wiped(wiped.rx_aes_key));
+    assert(wiped.aux_idx == -1);
     assert(!tls_internal::g_tls_cipher_aux_pool[aux_i].in_use);
     assert(tls_internal::g_tls_cipher_aux_pool[aux_i].rx_plain_buf.len == 0);
     assert(tls::session_alpn(slot_c) == "");

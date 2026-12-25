@@ -189,7 +189,7 @@ fn prepare_encrypted_fatal_alert_locked(
         slot_matches_gen_locked(idx, expected_gen) else {
         return 0, AlertSendAction.None;
     }
-    let slot .= tls::g_tls_cipher_slots[idx];
+    let slot .= tls::g_tls_cipher_slots[idx].value;
     if slot.ktls_tx_active {
         slot.peer_closed = true;
         return 0, AlertSendAction.SendKtls;
@@ -258,7 +258,7 @@ fn prepare_encrypted_record_locked(
         payload.len <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else {
         return 0, RecordSendPrep.Invalid;
     }
-    let slot .= tls::g_tls_cipher_slots[idx];
+    let slot .= tls::g_tls_cipher_slots[idx].value;
     if slot.ktls_tx_active { return 0, RecordSendPrep.SendKtls; }
     guard !tls::aead_exceeds_hard_limit(slot.cipher_suite, slot.tx_seq) else {
         return 0, RecordSendPrep.Invalid;
@@ -320,10 +320,11 @@ fn prepare_send_encrypted_state_locked(fd: i64, slot_idx: u16, inner_type: u8) -
     native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
     defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
-    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len && tls::g_tls_cipher_slots[idx].in_use else {
+    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len &&
+        tls::g_tls_cipher_slots[idx].molt.phase == core::MoltPhase.Live else {
         return SlotSendPrep { .. };
     }
-    let slot .= tls::g_tls_cipher_slots[idx];
+    let slot .= tls::g_tls_cipher_slots[idx].value;
     let gen = cipher_slot_ensure_gen_locked(idx);
     if slot.ktls_tx_active {
         return SlotSendPrep { ok: true, gen: gen, ktls_tx: true, needs_ku: false };
@@ -383,10 +384,11 @@ fn process_received_key_update(
 // Defense(role-confusion): Rejects NewSessionTicket on server slots; accepting client-sent
 // tickets violates RFC 8446 Section 4.6.1 and corrupts ticket state.
 fn process_received_nst_locked(idx: i64, msg_body: const u8[:]) -> bool {
-    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len && tls::g_tls_cipher_slots[idx].in_use else {
+    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len &&
+        tls::g_tls_cipher_slots[idx].molt.phase == core::MoltPhase.Live else {
         return false;
     }
-    let slot .= tls::g_tls_cipher_slots[idx];
+    let slot .= tls::g_tls_cipher_slots[idx].value;
     guard !slot.is_server else { return false; }
     var nst = tls::NewSessionTicketMsg { .. };
     guard tls::parse_new_session_ticket(msg_body, nst) else { return false; }
@@ -436,7 +438,7 @@ fn dispatch_post_handshake_record(
         slot_matches_gen_locked(idx, expected_gen) else {
         return tls::Alert.InternalError;
     }
-    let slot .= tls::g_tls_cipher_slots[idx];
+    let slot .= tls::g_tls_cipher_slots[idx].value;
     let aux_i = ensure_cipher_slot_aux_locked(slot);
     guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return tls::Alert.InternalError; }
     let aux .= g_tls_cipher_aux_pool[aux_i];
@@ -487,7 +489,7 @@ fn check_slot_rx_ready_locked(idx: i64, expected_gen: u64) -> SlotRxCheck {
         slot_matches_gen_locked(idx, expected_gen) else {
         return SlotRxCheck { .. };
     }
-    let slot .= tls::g_tls_cipher_slots[idx];
+    let slot .= tls::g_tls_cipher_slots[idx].value;
     guard !tls::aead_exceeds_hard_limit(slot.cipher_suite, slot.rx_seq) else {
         return SlotRxCheck { .. };
     }
@@ -502,7 +504,7 @@ fn mark_slot_peer_closed_locked(idx: i64, expected_gen: u64) {
         slot_matches_gen_locked(idx, expected_gen) else {
         return;
     }
-    tls::g_tls_cipher_slots[idx].peer_closed = true;
+    tls::g_tls_cipher_slots[idx].value.peer_closed = true;
 }
 
 fn unseal_rx_record_locked(
@@ -521,7 +523,7 @@ fn unseal_rx_record_locked(
         out_alert = tls::Alert.InternalError;
         return -1;
     }
-    let slot .= tls::g_tls_cipher_slots[idx];
+    let slot .= tls::g_tls_cipher_slots[idx].value;
     let klen = slot.key_len as i64;
     guard klen >= 0 && klen <= slot.rx_key.len else {
         out_alert = tls::Alert.InternalError;
@@ -647,7 +649,7 @@ fn apply_rx_alert_locked(
         slot_matches_gen_locked(idx, expected_gen) else {
         return tls::Alert.CloseNotify, RxAlertAction.FatalLocal;
     }
-    let slot .= tls::g_tls_cipher_slots[idx];
+    let slot .= tls::g_tls_cipher_slots[idx].value;
     let alert_level, alert_code, is_fatal, ok_a = tls::parse_alert_message(alert_bytes);
     if ok_a && !is_fatal && alert_code == tls::Alert.CloseNotify {
         slot.peer_closed = true;
@@ -714,7 +716,7 @@ fn tls_deliver_rx_app_data(
         return -1;
     }
     return commit_rx_app_data_locked(
-        tls::g_tls_cipher_slots[idx], plain, dst, min(plain.len, dst.len),
+        tls::g_tls_cipher_slots[idx].value, plain, dst, min(plain.len, dst.len),
     );
 }
 
@@ -725,7 +727,7 @@ fn bump_empty_app_records_locked(idx: i64, expected_gen: u64) -> bool {
         slot_matches_gen_locked(idx, expected_gen) else {
         return false;
     }
-    let slot .= tls::g_tls_cipher_slots[idx];
+    let slot .= tls::g_tls_cipher_slots[idx].value;
     if slot.empty_app_records < 32 {
         slot.empty_app_records += 1;
         return true;

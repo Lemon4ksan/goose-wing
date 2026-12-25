@@ -422,7 +422,7 @@ fn test_alert_406_fatal_close_notify(t: lit::T&) {
     let cli_slot_i = cli.pure_slot as i64;
     let cs_i = tls_internal::g_pure_tls_slots[cli_slot_i].value.cipher_slot as i64;
     t.require_true(cs_i >= 0 && cs_i < tls::g_tls_cipher_slots.len);
-    let cs .= tls::g_tls_cipher_slots[cs_i];
+    let cs .= tls::g_tls_cipher_slots[cs_i].value;
     let klen = cs.key_len as i64;
     var sealed: u8[64] = [0; 64];
     let slen, _, ok_s = tls_internal::record_seal_prepared_into(

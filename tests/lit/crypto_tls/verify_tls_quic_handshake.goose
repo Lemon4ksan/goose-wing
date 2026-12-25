@@ -481,7 +481,7 @@ fn build_custom_quic_ch_msg(
 fn count_active_rsa_slots() -> i64 {
     var count: i64 = 0;
     for i in tls::g_tls_rsa_keys.len {
-        if tls::g_tls_rsa_keys[i].in_use {
+        if tls::g_tls_rsa_keys[i].molt.phase == core::MoltPhase.Live {
             count += 1;
         }
     }

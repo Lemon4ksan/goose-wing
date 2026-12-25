@@ -459,11 +459,12 @@ fn sign_rsa_pss_with_slot<B>(
     out_sig:      B&,
 ) -> u16, bool {
     let slot_i = rsa_key_slot as i64;
-    guard rsa_key_gen != 0 && slot_i >= 0 && slot_i < tls::g_tls_rsa_keys.len else {
-        return 0, false;
-    }
-    let rkey .= tls::g_tls_rsa_keys[slot_i];
-    guard rkey.in_use && rkey.generation == rsa_key_gen else { return 0, false; }
+    let r_idx = core::nest_lookup(
+        tls::g_tls_rsa_keys[..],
+        core::NestHandle { slot_idx: slot_i, generation: rsa_key_gen as u64 },
+    );
+    guard r_idx >= 0 && r_idx < tls::g_tls_rsa_keys.len else { return 0, false; }
+    let rkey .= tls::g_tls_rsa_keys[r_idx].value;
     let bits: i64 = if scheme == SIG_SCHEME_RSA_PSS_RSAE_SHA512 {
         512
     } else if scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA384 {

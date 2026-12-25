@@ -75,14 +75,14 @@ fn setup_tls_pipe_pair() -> u16, i64, i64, u16, u16 {
 
     let c_idx = slot_c as i64;
     let s_idx = slot_s as i64;
-    tls::g_tls_cipher_slots[s_idx].is_server = true;
+    tls::g_tls_cipher_slots[s_idx].value.is_server = true;
     for i in 32 {
-        tls::g_tls_cipher_slots[c_idx].tx_traffic_secret[i] = c2s_sec[i];
-        tls::g_tls_cipher_slots[c_idx].rx_traffic_secret[i] = s2c_sec[i];
-        tls::g_tls_cipher_slots[c_idx].resumption_secret[i] = res_sec[i];
-        tls::g_tls_cipher_slots[s_idx].tx_traffic_secret[i] = s2c_sec[i];
-        tls::g_tls_cipher_slots[s_idx].rx_traffic_secret[i] = c2s_sec[i];
-        tls::g_tls_cipher_slots[s_idx].resumption_secret[i] = res_sec[i];
+        tls::g_tls_cipher_slots[c_idx].value.tx_traffic_secret[i] = c2s_sec[i];
+        tls::g_tls_cipher_slots[c_idx].value.rx_traffic_secret[i] = s2c_sec[i];
+        tls::g_tls_cipher_slots[c_idx].value.resumption_secret[i] = res_sec[i];
+        tls::g_tls_cipher_slots[s_idx].value.tx_traffic_secret[i] = s2c_sec[i];
+        tls::g_tls_cipher_slots[s_idx].value.rx_traffic_secret[i] = c2s_sec[i];
+        tls::g_tls_cipher_slots[s_idx].value.resumption_secret[i] = res_sec[i];
     }
     return vslot, fd_c, fd_s, slot_c, slot_s;
 }
@@ -101,7 +101,7 @@ fn test_alert_399_new_session_ticket(t: lit::T&) {
 
         let c_idx = slot_c as i64;
         let s_idx = slot_s as i64;
-        assert(tls::g_tls_cipher_slots[c_idx].server_name.try_set("client-only.example"));
+        assert(tls::g_tls_cipher_slots[c_idx].value.server_name.try_set("client-only.example"));
 
         var out_psk: u8[..48] = [];
         var out_cs:  u16      = 0;
@@ -125,7 +125,7 @@ fn test_alert_399_new_session_ticket(t: lit::T&) {
         );
 
         // Server with empty SNI transmits NST on wire without registering under literal 'server'.
-        tls::g_tls_cipher_slots[s_idx].server_name.clear();
+        tls::g_tls_cipher_slots[s_idx].value.server_name.clear();
         sub.assert_true(
             tls::send_new_session_ticket(fd_s, slot_s, 3600, "n2", "empty-sni-tkt"),
             "server without SNI can emit wire NewSessionTicket",
@@ -149,8 +149,8 @@ fn test_alert_399_new_session_ticket(t: lit::T&) {
         sub.assert_eq(tls::transport_recv_slice(fd_c, slot_c, rx_ack[..], 1000), 4, "client receives ACK1");
 
         // Server with validated SNI and max 1536-byte ticket succeeds and binds exact SNI.
-        assert(tls::g_tls_cipher_slots[s_idx].server_name.try_set("tickets.api.internal"));
-        assert(tls::g_tls_cipher_slots[c_idx].server_name.try_set("tickets.api.internal"));
+        assert(tls::g_tls_cipher_slots[s_idx].value.server_name.try_set("tickets.api.internal"));
+        assert(tls::g_tls_cipher_slots[c_idx].value.server_name.try_set("tickets.api.internal"));
         let max_tkt:  u8[1536] = [0xAB; 1536];
         let nonce_16: u8[16]   = [0x5C; 16];
         sub.assert_true(
@@ -192,11 +192,12 @@ fn test_alert_397_send_key_update_ktls(t: lit::T&) {
         defer tls::free_cipher_slot(slot_s);
 
         let c_idx = slot_c as i64;
-        let orig_secret = tls::g_tls_cipher_slots[c_idx].tx_traffic_secret;
-        let orig_key = tls::g_tls_cipher_slots[c_idx].tx_key;
-        let orig_iv = tls::g_tls_cipher_slots[c_idx].tx_iv;
-        tls::g_tls_cipher_slots[c_idx].tx_seq = 7;
-        tls::g_tls_cipher_slots[c_idx].ktls_tx_active = true;
+        let c_slot .= tls::g_tls_cipher_slots[c_idx].value;
+        let orig_secret = c_slot.tx_traffic_secret;
+        let orig_key = c_slot.tx_key;
+        let orig_iv = c_slot.tx_iv;
+        c_slot.tx_seq = 7;
+        c_slot.ktls_tx_active = true;
 
         sub.assert_false(
             tls::send_key_update(fd_c, slot_c, rfc::KEY_UPDATE_NOT_REQUESTED),
@@ -209,35 +210,35 @@ fn test_alert_397_send_key_update_ktls(t: lit::T&) {
             "rejected kTLS send_key_update must transmit zero bytes",
         );
         sub.assert_true(
-            core::ct_eq_bytes(tls::g_tls_cipher_slots[c_idx].tx_traffic_secret[..], orig_secret[..]),
+            core::ct_eq_bytes(c_slot.tx_traffic_secret[..], orig_secret[..]),
             "rejected kTLS send_key_update must not mutate tx_traffic_secret",
         );
         sub.assert_true(
-            core::ct_eq_bytes(tls::g_tls_cipher_slots[c_idx].tx_key[..], orig_key[..]),
+            core::ct_eq_bytes(c_slot.tx_key[..], orig_key[..]),
             "rejected kTLS send_key_update must not mutate tx_key",
         );
         sub.assert_true(
-            core::ct_eq_bytes(tls::g_tls_cipher_slots[c_idx].tx_iv[..], orig_iv[..]),
+            core::ct_eq_bytes(c_slot.tx_iv[..], orig_iv[..]),
             "rejected kTLS send_key_update must not mutate tx_iv",
         );
-        sub.assert_eq(tls::g_tls_cipher_slots[c_idx].tx_seq, 7, "tx_seq must remain untouched");
+        sub.assert_eq(c_slot.tx_seq, 7, "tx_seq must remain untouched");
 
         // Non-kTLS slot still rotates keys and round-trips encrypted traffic cleanly.
-        tls::g_tls_cipher_slots[c_idx].ktls_tx_active = false;
-        tls::g_tls_cipher_slots[c_idx].peer_closed = true;
+        c_slot.ktls_tx_active = false;
+        c_slot.peer_closed = true;
         sub.assert_false(
             tls::send_key_update(fd_c, slot_c, rfc::KEY_UPDATE_NOT_REQUESTED),
             "send_key_update must reject slot with peer_closed=true",
         );
-        tls::g_tls_cipher_slots[c_idx].peer_closed = false;
+        c_slot.peer_closed = false;
 
         sub.assert_true(
             tls::send_key_update(fd_c, slot_c, rfc::KEY_UPDATE_NOT_REQUESTED),
             "software TLS send_key_update must succeed",
         );
-        sub.assert_eq(tls::g_tls_cipher_slots[c_idx].tx_seq, 0, "tx_seq resets to 0 after KeyUpdate");
+        sub.assert_eq(c_slot.tx_seq, 0, "tx_seq resets to 0 after KeyUpdate");
         sub.assert_false(
-            core::ct_eq_bytes(tls::g_tls_cipher_slots[c_idx].tx_key[..16], orig_key[..16]),
+            core::ct_eq_bytes(c_slot.tx_key[..16], orig_key[..16]),
             "software TLS KeyUpdate must rotate tx_key",
         );
         sub.assert_eq(tls::transport_send(fd_c, slot_c, "POST-KU"), 7, "send after KeyUpdate succeeds");
@@ -269,22 +270,22 @@ fn test_alert_408_fatal_close_notify(t: lit::T&) {
             -1,
             "fatal close_notify must return -1 error",
         );
-        sub.assert_true(tls::g_tls_cipher_slots[s_idx].peer_closed, "fatal close_notify marks slot closed");
-        tls::g_tls_cipher_slots[s_idx].peer_closed = false;
+        sub.assert_true(tls::g_tls_cipher_slots[s_idx].value.peer_closed, "fatal close_notify marks slot closed");
+        tls::g_tls_cipher_slots[s_idx].value.peer_closed = false;
 
         sub.assert_eq(
             tls_internal::tls_handle_rx_alert_record(fd_s, slot_s, fatal_uc[..]),
             -1,
             "fatal user_canceled must return -1",
         );
-        tls::g_tls_cipher_slots[s_idx].peer_closed = false;
+        tls::g_tls_cipher_slots[s_idx].value.peer_closed = false;
 
         sub.assert_eq(
             tls_internal::tls_handle_rx_alert_record(fd_s, slot_s, warn_de[..]),
             -1,
             "warning decode_error treated as fatal (-1) in TLS 1.3",
         );
-        tls::g_tls_cipher_slots[s_idx].peer_closed = false;
+        tls::g_tls_cipher_slots[s_idx].value.peer_closed = false;
 
         // Warning user_canceled continues reading (1) up to 4 times, 5th fails (-1).
         for _ in 4 {
@@ -299,8 +300,8 @@ fn test_alert_408_fatal_close_notify(t: lit::T&) {
             -1,
             "excess warning user_canceled fails closed",
         );
-        tls::g_tls_cipher_slots[s_idx].peer_closed = false;
-        tls::g_tls_cipher_slots[s_idx].warning_alerts = 0;
+        tls::g_tls_cipher_slots[s_idx].value.peer_closed = false;
+        tls::g_tls_cipher_slots[s_idx].value.warning_alerts = 0;
 
         // Wire roundtrip: encrypted fatal close_notify [0x02, 0x00] causes transport_recv_slice -> -1.
         sub.assert_true(
@@ -513,14 +514,14 @@ fn test_stale_gen_blocks_control_alert_and_key_update(t: lit::T&) {
         tls_internal::init_cipher_slot_for_test(
             reused_slot, rfc::TLS_CIPHER_AES_128_GCM_SHA256, key16[..], iv12, key16[..], iv12,
         );
-        let new_rx_key = tls::g_tls_cipher_slots[orig_c_idx].rx_key;
-        let new_tx_key = tls::g_tls_cipher_slots[orig_c_idx].tx_key;
+        let new_rx_key = tls::g_tls_cipher_slots[orig_c_idx].value.rx_key;
+        let new_tx_key = tls::g_tls_cipher_slots[orig_c_idx].value.tx_key;
 
         let ku_hs: u8[5] = [rfc::TLS_HS_KEY_UPDATE, 0x00, 0x00, 0x01, rfc::KEY_UPDATE_REQUESTED];
         let dis_alert = tls_internal::dispatch_post_handshake_record(reused_slot, ku_hs[..], stale_gen);
         sub.assert_eq(dis_alert, tls::Alert.InternalError, "stale gen rejected in dispatch_post_handshake_record");
         sub.assert_true(
-            core::ct_eq_bytes(tls::g_tls_cipher_slots[orig_c_idx].rx_key[..], new_rx_key[..]),
+            core::ct_eq_bytes(tls::g_tls_cipher_slots[orig_c_idx].value.rx_key[..], new_rx_key[..]),
             "stale post-handshake dispatch must not ratchet new session rx_key",
         );
 
@@ -530,8 +531,8 @@ fn test_stale_gen_blocks_control_alert_and_key_update(t: lit::T&) {
         );
         sub.assert_eq(slen, 0, "stale gen fatal alert seals 0 bytes");
         sub.assert_eq(act, tls_internal::AlertSendAction.None, "stale gen fatal alert action is None");
-        sub.assert_false(tls::g_tls_cipher_slots[orig_c_idx].peer_closed, "new session not closed by stale alert");
-        sub.assert_eq(tls::g_tls_cipher_slots[orig_c_idx].tx_seq, 0, "new session tx_seq untouched by stale alert");
+        sub.assert_false(tls::g_tls_cipher_slots[orig_c_idx].value.peer_closed, "new session not closed by stale alert");
+        sub.assert_eq(tls::g_tls_cipher_slots[orig_c_idx].value.tx_seq, 0, "new session tx_seq untouched by stale alert");
 
         sub.assert_false(
             tls::send_key_update(fd_c, reused_slot, rfc::KEY_UPDATE_NOT_REQUESTED, stale_gen),
@@ -540,7 +541,7 @@ fn test_stale_gen_blocks_control_alert_and_key_update(t: lit::T&) {
         var wire_probe: u8[32] = [0; 32];
         sub.assert_eq(net::fd_recv(fd_s, wire_probe[..]), -2, "stale key update emits 0 wire bytes");
         sub.assert_true(
-            core::ct_eq_bytes(tls::g_tls_cipher_slots[orig_c_idx].tx_key[..], new_tx_key[..]),
+            core::ct_eq_bytes(tls::g_tls_cipher_slots[orig_c_idx].value.tx_key[..], new_tx_key[..]),
             "stale send_key_update must not rotate new session tx_key",
         );
     };
@@ -1127,7 +1128,7 @@ fn seal_slot_control_record<B>(
 ) -> bool {
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < tls::g_tls_cipher_slots.len else { return false; }
-    let slot .= tls::g_tls_cipher_slots[idx];
+    let slot .= tls::g_tls_cipher_slots[idx].value;
     let klen = slot.key_len as i64;
     var rec_buf: u8[256] = [0; 256];
     let sealed_len, _, ok = tls_internal::record_seal_prepared_into(
@@ -1184,7 +1185,7 @@ fn verify_active_slot_aux_and_ekm(
     sub.assert_bytes_eq(sans[0][..], "slot.example", "SAN matches");
 
     let tx_idx = h_tx.slot_idx as i64;
-    tls::g_tls_cipher_slots[tx_idx].exporter_secret[0] = 0x99;
+    tls::g_tls_cipher_slots[tx_idx].value.exporter_secret[0] = 0x99;
     var ekm: u8[..256] = [];
     sub.assert_true(
         tls::session_export_keying_material(h_tx.slot_idx, "EXPORTER-Test", "", 32, ekm),
@@ -1244,8 +1245,8 @@ fn test_alert_391_handle_generation_and_locks(t: lit::T&) {
         sub.assert_eq(cs, 0, "stale handle unseal consumes 0");
         sub.assert_eq(sts, tls::SliceUnsealStatus.Error, "stale handle unseal errors");
         let h2_idx = h2.slot_idx as i64;
-        sub.assert_eq(tls::g_tls_cipher_slots[h2_idx].rx_seq, 0, "h2 rx_seq untouched");
-        sub.assert_false(tls::g_tls_cipher_slots[h2_idx].peer_closed, "h2 not closed by stale handle");
+        sub.assert_eq(tls::g_tls_cipher_slots[h2_idx].value.rx_seq, 0, "h2 rx_seq untouched");
+        sub.assert_false(tls::g_tls_cipher_slots[h2_idx].value.peer_closed, "h2 not closed by stale handle");
 
         let h_zero = tls::CipherSlotHandle { slot_idx: h2.slot_idx, generation: 0 };
         let h_oob = tls::CipherSlotHandle { slot_idx: 0xFFFF, generation: h2.generation };
@@ -1278,7 +1279,7 @@ fn test_alert_407_fatal_close_notify(t: lit::T&) {
         defer tls::free_cipher_slot_handle(h_tx);
         defer tls::free_cipher_slot_handle(h_rx);
         let rx_idx = h_rx.slot_idx as i64;
-        let rx_slot .= tls::g_tls_cipher_slots[rx_idx];
+        let rx_slot .= tls::g_tls_cipher_slots[rx_idx].value;
 
         // 1. Warning user_canceled [0x01, 0x5A] -> ControlHandled; warning close_notify [0x01, 0x00] -> Closed.
         let warn_uc: u8[2] = [0x01, 0x5A];
@@ -1308,7 +1309,7 @@ fn test_alert_407_fatal_close_notify(t: lit::T&) {
         defer tls::free_cipher_slot_handle(h_tx);
         defer tls::free_cipher_slot_handle(h_rx);
         let rx_idx = h_rx.slot_idx as i64;
-        let rx_slot .= tls::g_tls_cipher_slots[rx_idx];
+        let rx_slot .= tls::g_tls_cipher_slots[rx_idx].value;
 
         let fatal_cn: u8[2] = [0x02, 0x00];
         var fcn_rec1: u8[..128] = [];
@@ -1352,7 +1353,7 @@ fn test_alert_403_short_out_plain_capacity(t: lit::T&) {
         defer tls::free_cipher_slot_handle(h_tx);
         defer tls::free_cipher_slot_handle(h_rx);
         let rx_idx = h_rx.slot_idx as i64;
-        let rx_slot .= tls::g_tls_cipher_slots[rx_idx];
+        let rx_slot .= tls::g_tls_cipher_slots[rx_idx].value;
 
         var wire: u8[..256] = [];
         sub.assert_true(
@@ -1387,7 +1388,7 @@ fn test_alert_403_short_out_plain_capacity(t: lit::T&) {
         defer tls::free_cipher_slot_handle(h_tx);
         defer tls::free_cipher_slot_handle(h_rx);
         let rx_idx = h_rx.slot_idx as i64;
-        let rx_slot .= tls::g_tls_cipher_slots[rx_idx];
+        let rx_slot .= tls::g_tls_cipher_slots[rx_idx].value;
 
         var rec3: u8[..128] = [];
         sub.assert_true(
@@ -1429,7 +1430,7 @@ fn check_solo_malformed_header(
     defer tls::free_cipher_slot_handle(h_tx);
     defer tls::free_cipher_slot_handle(h_rx);
     let rx_idx = h_rx.slot_idx as i64;
-    let rx_slot .= tls::g_tls_cipher_slots[rx_idx];
+    let rx_slot .= tls::g_tls_cipher_slots[rx_idx].value;
 
     var out_plain: u8[..128] = [];
     let c, st = tls::cipher_slot_unseal_records(h_rx.slot_idx, bad_rec, out_plain);
@@ -1448,7 +1449,7 @@ fn check_coalesced_malformed_header(
     defer tls::free_cipher_slot_handle(h_tx);
     defer tls::free_cipher_slot_handle(h_rx);
     let rx_idx = h_rx.slot_idx as i64;
-    let rx_slot .= tls::g_tls_cipher_slots[rx_idx];
+    let rx_slot .= tls::g_tls_cipher_slots[rx_idx].value;
 
     var wire: u8[..256] = [];
     sub.assert_true(tls::cipher_slot_seal_app_data(h_tx.slot_idx, "SENSITIVE-398", wire), label);
