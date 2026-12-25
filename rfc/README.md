@@ -15,7 +15,7 @@ root file:
 
 ```goose
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import rfc from "github.com/Lemon4ksan/goose-wing@v0.4.0";
+import rfc from "github.com/Lemon4ksan/goose-wing@v0.6.0";
 
 if wing_rfc::is_safe_http_method(wing_rfc::METHOD_GET) &&
     wing_rfc::is_redirect_status(302) {
