@@ -827,11 +827,20 @@ fn read_complex_prefix_code(
     return construct_brotli_huffman_table(main_lengths[..alphabet_size], alphabet_size, table) == 0;
 }
 
-fn build_brotli_tree_from_lengths(
+inline fn brotli_push_table(tables: BrotliHuffmanTable[>..]&, val: BrotliHuffmanTable) -> bool {
+    tables.push(val);
+    return true;
+}
+
+inline fn brotli_push_table(tables: BrotliHuffmanTable[..3]&, val: BrotliHuffmanTable) -> bool {
+    return tables.try_push(val);
+}
+
+fn build_brotli_tree_from_lengths<T>(
     lengths:       const u8[:],
     alphabet_size: i32,
     desc:          BrotliTreeDesc&,
-    tables:        BrotliHuffmanTable[>..]&,
+    tables:        T&,
 ) -> bool {
     var count:     i32[16] = [0; 16];
     var non_zeros: i32     = 0;
@@ -857,7 +866,8 @@ fn build_brotli_tree_from_lengths(
         return true;
     }
     let idx = tables.len;
-    tables.push(BrotliHuffmanTable { .. });
+    guard brotli_push_table(tables, BrotliHuffmanTable { .. }) else { return false; }
+    guard idx >= 0 && idx < tables.len else { return false; }
     guard construct_brotli_huffman_table(lengths, alphabet_size, tables[idx]) == 0 else {
         return false;
     }
@@ -865,18 +875,19 @@ fn build_brotli_tree_from_lengths(
     return true;
 }
 
-fn read_brotli_tree_desc(
+fn read_brotli_tree_desc<T>(
     r:             BrotliBitReader&,
     alphabet_size: i32,
     desc:          BrotliTreeDesc&,
-    tables:        BrotliHuffmanTable[>..]&,
+    tables:        T&,
     scratch_lens:  u8[704]&,
 ) -> bool {
     let hskip = brotli_read_bits(r, 2);
     guard !r.underflow else { return false; }
     if hskip == 1 {
         let idx = tables.len;
-        tables.push(BrotliHuffmanTable { .. });
+        guard brotli_push_table(tables, BrotliHuffmanTable { .. }) else { return false; }
+        guard idx >= 0 && idx < tables.len else { return false; }
         let tbl .= tables[idx];
         guard build_simple_prefix_code(r, alphabet_size, tbl) else { return false; }
         desc = BrotliTreeDesc {
@@ -1542,7 +1553,7 @@ inline fn hash4_brotli(chunk: const u8[:], pos: i64, shift: u32 = 20) -> i64 {
     return (v * 0x1E35A7BD) >> shift;
 }
 
-fn measure_lz77_match(chunk: const u8[:], cand: i64, pos: i64, limit_end: i64 = -1) -> i64 {
+checkfree fn measure_lz77_match(chunk: const u8[:], cand: i64, pos: i64, limit_end: i64 = -1) -> i64 {
     let bound = if limit_end >= 0 && limit_end <= chunk.len { limit_end } else { chunk.len };
     guard cand >= 0 && pos > cand && (pos - cand) <= 65520 && pos <= bound else { return 0; }
     let max_m = min(bound - pos, 2048);
@@ -1554,8 +1565,20 @@ fn measure_lz77_match(chunk: const u8[:], cand: i64, pos: i64, limit_end: i64 = 
     let cs = chunk[cand..c_end];
     let ps = chunk[pos..p_end];
     let limit = min(cs.len, ps.len);
+    guard limit >= 0 && limit <= cs.len && limit <= ps.len else { return 0; }
     var mlen: i64 = 0;
-    while mlen + 8 <= limit {
+    while mlen >= 0 && mlen + 32 <= limit {
+        let d0 = read_le_u64(cs, mlen) ^ read_le_u64(ps, mlen);
+        if d0 != 0 { return mlen + (ctz(d0) >> 3); }
+        let d1 = read_le_u64(cs, mlen + 8) ^ read_le_u64(ps, mlen + 8);
+        if d1 != 0 { return mlen + 8 + (ctz(d1) >> 3); }
+        let d2 = read_le_u64(cs, mlen + 16) ^ read_le_u64(ps, mlen + 16);
+        if d2 != 0 { return mlen + 16 + (ctz(d2) >> 3); }
+        let d3 = read_le_u64(cs, mlen + 24) ^ read_le_u64(ps, mlen + 24);
+        if d3 != 0 { return mlen + 24 + (ctz(d3) >> 3); }
+        mlen += 32;
+    }
+    while mlen >= 0 && mlen + 8 <= limit {
         let diff = read_le_u64(cs, mlen) ^ read_le_u64(ps, mlen);
         if diff != 0 {
             return mlen + (ctz(diff) >> 3);
@@ -1930,26 +1953,35 @@ fn write_brotli_best_chunk<B>(
     emit_brotli_uncompressed_chunk(w, chunk, out);
 }
 
-// Scans `chunk` (`<= 2048` bytes) with a 2 KiB L1 hash table into `cmds`.
+// Scans `chunk` (`<= 4096` bytes) with a caller-sized `u16` L1 hash table into `cmds`.
 //
 // Example:
-//   chunk = "AAAAAAAA", cmds = []
+//   chunk = "AAAAAAAA", htable = [0; 1024], cmds = []
 //   returns: 4 (`cmds` holds 1 match command)
-fn scan_brotli_lz77_l1_small(chunk: const u8[:], cmds: BrotliLz77Cmd[..512]&) -> i64 {
+fn scan_brotli_lz77_l1_u16<C>(
+    chunk:    const u8[:],
+    htable:   u16[:],
+    h_shift:  u32,
+    h_mask:   u32,
+    max_cmds: i64,
+    cmds:     C&,
+) -> i64 {
     cmds.clear();
-    var htable:        u16[1024] = [0; 1024];
-    var pos:           i64       = 0;
-    var lit_start:     i64       = 0;
-    var matched_bytes: i64       = 0;
+    var pos:           i64 = 0;
+    var lit_start:     i64 = 0;
+    var matched_bytes: i64 = 0;
+    let h_len = htable.len;
 
     while pos + 4 <= chunk.len {
-        if cmds.len >= 510 { break; }
-        let h = hash4_brotli(chunk, pos, 22) & 1023;
+        if cmds.len >= max_cmds { break; }
+        let v4 = read_le_u32(chunk, pos);
+        let h = (((v4 * 0x1E35A7BD) >> (h_shift & 31)) & h_mask) as i64;
+        guard h >= 0 && h < h_len else { break; }
         let stored = htable[h];
-        let cand = if stored == 0 { -1 } else { (stored - 1) as i64 };
         htable[h] = (pos + 1) as u16;
-        let mlen = measure_lz77_match(chunk, cand, pos);
-        if mlen >= 4 {
+        let cand = (stored as i64) - 1;
+        if stored > 0 && cand < pos && read_le_u32(chunk, cand) == v4 {
+            let mlen = 4 + measure_lz77_match(chunk, cand + 4, pos + 4);
             let cmd = BrotliLz77Cmd {
                 ins_start: lit_start as u32,
                 ins_len:   (pos - lit_start) as u32,
@@ -1977,7 +2009,7 @@ fn scan_brotli_lz77_l1_small(chunk: const u8[:], cmds: BrotliLz77Cmd[..512]&) ->
     return matched_bytes;
 }
 
-// Scans `chunk` (`> 2048` bytes) with a 16 KiB L1 hash table into `cmds`.
+// Scans `chunk` (`> 4096` bytes) with a 16 KiB L1 hash table into `cmds`.
 //
 // Example:
 //   chunk = "AAAAAAAA...", htable = [-1; 4096], cmds = []
@@ -1994,11 +2026,12 @@ fn scan_brotli_lz77_l1_large(
 
     while pos + 4 <= chunk.len {
         if cmds.len >= 4094 { break; }
-        let h = hash4_brotli(chunk, pos, 20) & 4095;
+        let v4 = read_le_u32(chunk, pos);
+        let h = (((v4 * 0x1E35A7BD) >> 20) & 4095) as i64;
         let cand = htable[h] as i64;
         htable[h] = pos as i32;
-        let mlen = measure_lz77_match(chunk, cand, pos);
-        if mlen >= 4 {
+        if cand >= 0 && cand < pos && (pos - cand) <= 65520 && read_le_u32(chunk, cand) == v4 {
+            let mlen = 4 + measure_lz77_match(chunk, cand + 4, pos + 4);
             let cmd = BrotliLz77Cmd {
                 ins_start: lit_start as u32,
                 ins_len:   (pos - lit_start) as u32,
@@ -2079,9 +2112,17 @@ fn encode_brotli_level1_stream<B>(
             emit_brotli_uncompressed_chunk(w, src, out);
             return !w.overflow;
         }
-        var cmds_s: BrotliLz77Cmd[..512] = [];
-        let matched = scan_brotli_lz77_l1_small(src, cmds_s);
+        var htable_2k: u16[1024]            = [0; 1024];
+        var cmds_s:    BrotliLz77Cmd[..512] = [];
+        let matched = scan_brotli_lz77_l1_u16(src, htable_2k[..], 22, 1023, 510, cmds_s);
         emit_brotli_l1_best_chunk(w, src, cmds_s[..], matched, dist_ring, out);
+        return !w.overflow;
+    }
+    if total <= 4096 {
+        var htable_4k: u16[2048]             = [0; 2048];
+        var cmds_4k:   BrotliLz77Cmd[..1024] = [];
+        let matched = scan_brotli_lz77_l1_u16(src, htable_4k[..], 21, 2047, 1022, cmds_4k);
+        emit_brotli_l1_best_chunk(w, src, cmds_4k[..], matched, dist_ring, out);
         return !w.overflow;
     }
     var htable: i32[4096]             = [-1; 4096];
@@ -2210,7 +2251,7 @@ fn decode_brotli_window_bits(r: BrotliBitReader&, out_wbits: u32&) -> CompressEr
     return CompressError.None;
 }
 
-root struct BrotliBlockState {
+struct BrotliBlockState {
     num_block_types: u32[3]                  = [1, 1, 1],
     block_type:      u32[3]                  = [0, 0, 0],
     prev_type0:      u32[3]                  = [1, 1, 1],
@@ -2222,13 +2263,13 @@ root struct BrotliBlockState {
     lit0_desc:       BrotliTreeDesc          = BrotliTreeDesc { .. },
     cmd0_desc:       BrotliTreeDesc          = BrotliTreeDesc { .. },
     dist0_desc:      BrotliTreeDesc          = BrotliTreeDesc { .. },
-    bt_tables:       BrotliHuffmanTable[>..] = [],
-    bl_tables:       BrotliHuffmanTable[>..] = [],
-    c_map_lit:       u8[>..]                 = [],
-    c_map_dist:      u8[>..]                 = [],
-    lit_descs:       BrotliTreeDesc[>..]     = [],
-    cmd_descs:       BrotliTreeDesc[>..]     = [],
-    dist_descs:      BrotliTreeDesc[>..]     = [],
+    bt_tables:       BrotliHuffmanTable[..3] = [],
+    bl_tables:       BrotliHuffmanTable[..3] = [],
+    c_map_lit:       u8[..16384]             = [],
+    c_map_dist:      u8[..1024]              = [],
+    lit_descs:       BrotliTreeDesc[..255]   = [],
+    cmd_descs:       BrotliTreeDesc[..255]   = [],
+    dist_descs:      BrotliTreeDesc[..255]   = [],
     tables:          BrotliHuffmanTable[>..] = [],
 }
 
@@ -2402,19 +2443,20 @@ fn decode_context_map_entries(
 // Example:
 //   num_trees = 1, map_size = 64
 //   returns: true
-fn decode_brotli_context_map(
+fn decode_brotli_context_map<M>(
     r:         BrotliBitReader&,
     num_trees: u32,
     map_size:  i64,
-    out_map:   u8[>..]&,
+    out_map:   M&,
 ) -> bool {
     if num_trees <= 1 {
         return true;
     }
+    guard map_size >= 0 && map_size <= out_map.cap else { return false; }
     if out_map.len < map_size {
         out_map.resize(map_size, 0);
     }
-    guard map_size >= 0 && map_size <= out_map.len else { return false; }
+    guard map_size <= out_map.len else { return false; }
 
     let use_rle = brotli_read_bits(r, 1) != 0;
     guard !r.underflow else { return false; }
@@ -2486,19 +2528,20 @@ fn read_brotli_tree_group(
     alphabet_size: i32,
     count:         u32,
     first_desc:    BrotliTreeDesc&,
-    extra_descs:   BrotliTreeDesc[>..]&,
+    extra_descs:   BrotliTreeDesc[..255]&,
     tables:        BrotliHuffmanTable[>..]&,
     scratch_lens:  u8[704]&,
 ) -> bool {
     guard read_brotli_tree_desc(r, alphabet_size, first_desc, tables, scratch_lens) else { return false; }
     if count > 1 {
         let need = sub_sat_u32(count, 1) as i64;
+        guard need >= 0 && need <= extra_descs.cap else { return false; }
         if extra_descs.len < need {
             extra_descs.resize(need, BrotliTreeDesc { .. });
         }
-        guard need >= 0 && extra_descs.len >= need else { return false; }
-        for i in need {
-            guard read_brotli_tree_desc(r, alphabet_size, extra_descs[i], tables, scratch_lens) else {
+        guard extra_descs.len >= need else { return false; }
+        for &ed in extra_descs[..need] {
+            guard read_brotli_tree_desc(r, alphabet_size, ed, tables, scratch_lens) else {
                 return false;
             }
         }
@@ -3084,12 +3127,12 @@ fn execute_brotli_command_step<B>(
 
 // Decodes a compressed Brotli meta-block after block header parsing (RFC 7932 Section 9.2).
 
-fn read_brotli_htree_context_map(
+fn read_brotli_htree_context_map<M>(
     r:               BrotliBitReader&,
     num_block_types: u32,
     ctx_stride:      i64,
     num_htrees:      u32&,
-    c_map:           u8[>..]&,
+    c_map:           M&,
 ) -> CompressError {
     num_htrees = add_sat_u32(decode_varlen_uint8(r), 1);
     guard !r.underflow else { return CompressError.InputBufferTruncated; }
@@ -3140,6 +3183,120 @@ fn read_brotli_meta_block_header(
     return CompressError.None;
 }
 
+fn execute_brotli_simple_step<B>(
+    r:                    BrotliBitReader&,
+    lit_desc:             const BrotliTreeDesc&,
+    cmd_desc:             const BrotliTreeDesc&,
+    dist_desc:            const BrotliTreeDesc&,
+    tables:               const BrotliHuffmanTable[:],
+    npostfix:             u32,
+    ndirect:              u32,
+    max_window_distance:  u32,
+    max_output_bytes:     i64,
+    dist_ring:            u32[4]&,
+    prev_p1:              u8&,
+    prev_p2:              u8&,
+    out:                  B&,
+    dict:                 const u8[:],
+    out_start_pos:        i64,
+    meta_block_remaining: u32&,
+) -> CompressError {
+    let rem_before = meta_block_remaining;
+    let cmd_code, ok_c = decode_brotli_tree_symbol(r, cmd_desc, tables);
+    guard !r.underflow else { return CompressError.InputBufferTruncated; }
+    guard ok_c && cmd_code >= 0 && cmd_code < 704 else { return CompressError.CorruptedBitstream; }
+
+    let ins_len, copy_len, dist_zero = read_brotli_cmd_lengths(r, cmd_code as u32);
+    guard !r.underflow else { return CompressError.InputBufferTruncated; }
+    guard meta_block_remaining >= ins_len else { return CompressError.CorruptedBitstream; }
+
+    if ins_len > 0 {
+        let produced = sub_sat_i64(out.len, out_start_pos);
+        if max_output_bytes >= 0 && add_sat_i64(produced, ins_len as i64) > max_output_bytes {
+            return CompressError.OutputBufferOverflow;
+        }
+        let ins_err = insert_brotli_fast_literals(r, ins_len, lit_desc, tables, out);
+        guard !r.underflow else { return CompressError.InputBufferTruncated; }
+        guard ins_err == CompressError.None else { return ins_err; }
+        update_brotli_prev_bytes(out[..], ins_len as i64, prev_p1, prev_p2);
+    }
+
+    meta_block_remaining = sub_sat_u32(meta_block_remaining, ins_len);
+    if meta_block_remaining == 0 {
+        return CompressError.None;
+    }
+
+    var dist_ring_prev = dist_ring;
+    var distance = dist_ring[0];
+    if !dist_zero {
+        let dcode, ok_d = decode_brotli_tree_symbol(r, dist_desc, tables);
+        guard !r.underflow else { return CompressError.InputBufferTruncated; }
+        guard ok_d && dcode >= 0 else { return CompressError.CorruptedBitstream; }
+        distance = decode_brotli_distance(r, dcode as u32, npostfix, ndirect, dist_ring);
+        guard !r.underflow else { return CompressError.InputBufferTruncated; }
+        guard distance > 0 else { return CompressError.DistanceOutOfBounds; }
+    }
+
+    let produced = out.len - out_start_pos;
+    let total_hist = min(produced + dict.len, max_window_distance as i64);
+    let copy_err = apply_brotli_copy(
+        out, out_start_pos, dict, distance, copy_len, total_hist as u32,
+        max_output_bytes, meta_block_remaining, dist_ring, dist_ring_prev,
+        prev_p1, prev_p2,
+    );
+    guard !r.underflow else { return CompressError.InputBufferTruncated; }
+    guard copy_err == CompressError.None else { return copy_err; }
+    guard meta_block_remaining < rem_before else { return CompressError.CorruptedBitstream; }
+    return CompressError.None;
+}
+
+// Fast zero-data-stack path for single-block-type, single-htree Brotli meta-blocks.
+//
+// Example:
+//   hdr13 = 0 (nbt=[1,1,1], dist_params=0, ctx_mode=0, lit_htrees=1, dist_htrees=1)
+//   returns: CompressError.None
+fn decode_brotli_simple_metablock<B>(
+    r:                   BrotliBitReader&,
+    hdr13:               u32,
+    mlen:                u32,
+    max_window_distance: u32,
+    max_output_bytes:    i64,
+    dist_ring:           u32[4]&,
+    prev_p1:             u8&,
+    prev_p2:             u8&,
+    out:                 B&,
+    dict:                const u8[:],
+    out_start_pos:       i64,
+) -> CompressError {
+    let npostfix = (hdr13 >> 3) & 3;
+    let ndirect = (shl_sat_u64((hdr13 >> 5) & 15, npostfix) as u32) & 0xFFFF;
+    let dist_alpha = (16 + ndirect + ((48 as u32) << (npostfix & 3))) as i32;
+
+    var lit_desc = BrotliTreeDesc { .. };
+    var cmd_desc = BrotliTreeDesc { .. };
+    var dist_desc = BrotliTreeDesc { .. };
+    var tables:       BrotliHuffmanTable[..3] = [];
+    var scratch_lens: u8[704]                 = [0; 704];
+    guard read_brotli_tree_desc(r, 256, lit_desc, tables, scratch_lens)
+        && read_brotli_tree_desc(r, 704, cmd_desc, tables, scratch_lens)
+        && read_brotli_tree_desc(r, dist_alpha, dist_desc, tables, scratch_lens) else {
+        if r.underflow { return CompressError.InputBufferTruncated; }
+        return CompressError.InvalidHuffmanCode;
+    }
+    guard !r.underflow else { return CompressError.InputBufferTruncated; }
+
+    var meta_block_remaining = mlen;
+    while meta_block_remaining > 0 {
+        let step_err = execute_brotli_simple_step(
+            r, lit_desc, cmd_desc, dist_desc, tables[..], npostfix, ndirect,
+            max_window_distance, max_output_bytes, dist_ring, prev_p1, prev_p2,
+            out, dict, out_start_pos, meta_block_remaining,
+        );
+        guard step_err == CompressError.None else { return step_err; }
+    }
+    return CompressError.None;
+}
+
 // Decodes a compressed Brotli meta-block after block header parsing (RFC 7932 Section 9.2).
 //
 // Example:
@@ -3157,6 +3314,21 @@ fn decode_brotli_compressed_metablock<B>(
     dict:                const u8[:],
     out_start_pos:       i64,
 ) -> CompressError {
+    if r.bit_count < 13 {
+        brotli_fill_bits(r);
+    }
+    if r.bit_count >= 13 {
+        let hdr13 = (r.bit_buf & 0x1FFF) as u32;
+        if (hdr13 & 0x1807) == 0 {
+            r.bit_buf >>= 13;
+            r.bit_count -= 13;
+            return decode_brotli_simple_metablock(
+                r, hdr13, mlen, max_window_distance, max_output_bytes,
+                dist_ring, prev_p1, prev_p2, out, dict, out_start_pos,
+            );
+        }
+    }
+
     var bs = BrotliBlockState { .. };
     var npostfix: u32 = 0;
     var ndirect:  u32 = 0;
