@@ -481,14 +481,18 @@ fn record_prepare_seal(
     let nonce, ok_nonce = compute_record_nonce(iv, seq_num);
     guard ok_nonce else { return zero_nonce, 0, 0, Alert.UnexpectedMessage, false; }
 
-    var hdr_buf: u8[..5] = [];
-    guard encode_ciphertext_header(hdr_buf, rfc::TLS_CONTENT_APPLICATION_DATA, (ct_body_len & 0xFFFF) as u16) else {
+    let ct_len_u16 = (ct_body_len & 0xFFFF) as u16;
+    guard ct_len_u16 >= 17 && ct_len_u16 <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN else {
         return zero_nonce, 0, 0, Alert.InternalError, false;
     }
     let plain_end = 5 + plen;
     let inner_end = 5 + inner_len;
-    core::ct_copy_bytes(out_ciphertext[..5], hdr_buf[..]);
-    core::ct_copy_bytes(out_ciphertext[5..plain_end], plaintext);
+    out_ciphertext[0] = rfc::TLS_CONTENT_APPLICATION_DATA;
+    out_ciphertext[1] = (rfc::TLS_LEGACY_VERSION_1_2 >> 8) as u8;
+    out_ciphertext[2] = (rfc::TLS_LEGACY_VERSION_1_2 & 0xFF) as u8;
+    out_ciphertext[3] = (ct_len_u16 >> 8) as u8;
+    out_ciphertext[4] = (ct_len_u16 & 0xFF) as u8;
+    out_ciphertext[5..plain_end].copy_from(plaintext);
     out_ciphertext[plain_end] = inner_type;
     return nonce, inner_end, total_len, Alert.CloseNotify, true;
 }
@@ -507,7 +511,8 @@ fn record_finish_seal(
         core::secure_zeroize_slice(out_ciphertext[..total_len]);
         return 0, Alert.InternalError, false;
     }
-    core::ct_copy_bytes(out_ciphertext[inner_end..total_len], tag[..]);
+    guard total_len - inner_end == 16 else { return 0, Alert.InternalError, false; }
+    out_ciphertext[inner_end..total_len].copy_from(tag[..]);
     return total_len, Alert.CloseNotify, true;
 }
 
@@ -535,7 +540,7 @@ fn record_prepare_decrypt(
     guard ok_nonce else { return zero_nonce, tag, 0, Alert.UnexpectedMessage, false; }
     let tag_slice = record_payload[ct_len..];
     guard tag_slice.len == 16 else { return zero_nonce, tag, 0, Alert.DecodeError, false; }
-    for i in 16 { tag[i] = tag_slice[i]; }
+    tag[..].copy_from(tag_slice);
     return nonce, tag, ct_len, Alert.CloseNotify, true;
 }
 

@@ -33,14 +33,6 @@ typedef struct {
     int64_t len;
 } wing_u16_rw;
 typedef struct {
-    uint32_t *data;
-    int64_t len;
-} wing_u32_rw;
-typedef struct {
-    uint64_t *data;
-    int64_t len;
-} wing_u64_rw;
-typedef struct {
     int32_t *data;
     int64_t len;
 } wing_i32_rw;
@@ -50,8 +42,6 @@ _Static_assert(sizeof(wing_bytes_rw) == sizeof(void *) + sizeof(int64_t), "wing_
 _Static_assert(offsetof(wing_bytes_rw, len) == sizeof(void *), "wing_bytes_rw len offset mismatch");
 _Static_assert(sizeof(wing_bytes_ro) == sizeof(void *) + sizeof(int64_t), "wing_bytes_ro ABI mismatch");
 _Static_assert(sizeof(wing_u16_rw) == sizeof(void *) + sizeof(int64_t), "wing_u16_rw ABI mismatch");
-_Static_assert(sizeof(wing_u32_rw) == sizeof(void *) + sizeof(int64_t), "wing_u32_rw ABI mismatch");
-_Static_assert(sizeof(wing_u64_rw) == sizeof(void *) + sizeof(int64_t), "wing_u64_rw ABI mismatch");
 _Static_assert(sizeof(wing_i32_rw) == sizeof(void *) + sizeof(int64_t), "wing_i32_rw ABI mismatch");
 
 uint64_t wing_mulhi_u64(uint64_t a, uint64_t b) {
@@ -83,6 +73,9 @@ static inline void wing_zeroize_raw(void *ptr, size_t byte_len) {
     if (!ptr || byte_len == 0) return;
 #if defined(_MSC_VER)
     SecureZeroMemory(ptr, byte_len);
+#elif (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+    memset(ptr, 0, byte_len);
+    __asm__ __volatile__("" : : "r"(ptr) : "memory");
 #elif defined(__STDC_LIB_EXT1__)
     memset_s(ptr, (rsize_t)byte_len, 0, (rsize_t)byte_len);
 #else
@@ -91,9 +84,6 @@ static inline void wing_zeroize_raw(void *ptr, size_t byte_len) {
     while (len--) {
         *p++ = 0;
     }
-#if defined(__GNUC__) || defined(__clang__)
-    __asm__ __volatile__("" : : "r"(ptr) : "memory");
-#endif
 #endif
 }
 
@@ -106,16 +96,6 @@ void wing_secure_zeroize(wing_bytes_rw slice) {
 void wing_secure_zeroize_u16(wing_u16_rw slice) {
     if (!slice.data || slice.len <= 0 || (uint64_t)slice.len > SIZE_MAX / sizeof(uint16_t)) return;
     wing_zeroize_raw(slice.data, (size_t)slice.len * sizeof(uint16_t));
-}
-
-void wing_secure_zeroize_u32(wing_u32_rw slice) {
-    if (!slice.data || slice.len <= 0 || (uint64_t)slice.len > SIZE_MAX / sizeof(uint32_t)) return;
-    wing_zeroize_raw(slice.data, (size_t)slice.len * sizeof(uint32_t));
-}
-
-void wing_secure_zeroize_u64(wing_u64_rw slice) {
-    if (!slice.data || slice.len <= 0 || (uint64_t)slice.len > SIZE_MAX / sizeof(uint64_t)) return;
-    wing_zeroize_raw(slice.data, (size_t)slice.len * sizeof(uint64_t));
 }
 
 void wing_secure_zeroize_i32(wing_i32_rw slice) {

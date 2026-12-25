@@ -79,43 +79,38 @@ fn sha256(data: const u8[:]) -> u8[32] {
 // ---- hmac-sha256 & hkdf-sha256 (rfc 2104 / rfc 5869) -----------------------
 
 fn hmac_sha256(key: const u8[:], message: const u8[:]) -> u8[32] {
-    defer secure_scrub_stack_bytes(2048);
     var out: u8[32] = [0; 32];
     if native_hmac_sha256_hw(key, message, "", "", out[..]) != 0 {
         return out;
     }
+    defer secure_scrub_stack_bytes(2048);
     return bignum::hmac_sha256(key, message);
 }
 
 // Evaluates HMAC-SHA256 across up to three sequential byte slices without heap allocations.
 fn hmac_sha256_parts(key: const u8[:], p1: const u8[:], p2: const u8[:], p3: const u8[:]) -> u8[32] {
-    defer secure_scrub_stack_bytes(2048);
     var out: u8[32] = [0; 32];
     if native_hmac_sha256_hw(key, p1, p2, p3, out[..]) != 0 {
         return out;
     }
+    defer secure_scrub_stack_bytes(2048);
     return bignum_detail::hmac_sha256_3(key, p1, p2, p3);
 }
 
 fn hkdf_extract(salt: const u8[:], ikm: const u8[:]) -> u8[32] {
-    defer secure_scrub_stack_bytes(2048);
     var prk: u8[32] = [0; 32];
     let zeros: u8[32] = [0; 32];
     let eff_salt = if salt.len > 0 { salt } else { zeros[..] };
     if native_hmac_sha256_hw(eff_salt, ikm, "", "", prk[..]) != 0 {
         return prk;
     }
-    let _ = bignum::hkdf_extract_into(256, salt, ikm, prk[..]);
-    return prk;
+    defer secure_scrub_stack_bytes(2048);
+    return bignum::hmac_sha256(eff_salt, ikm);
 }
 
 fn hkdf_expand_32(prk: const u8[32]&, info: const u8[:]) -> u8[32] {
-    defer secure_scrub_stack_bytes(2048);
     var okm: u8[32] = [0; 32];
-    if native_hkdf_expand_sha256_hw(prk[..], info, okm[..]) != 0 {
-        return okm;
-    }
-    let _ = bignum::hkdf_expand_into(256, prk[..], info, okm[..]);
+    let _ = hkdf_expand_bytes_256(prk[..], info, 32, okm[..]);
     return okm;
 }
 
@@ -240,27 +235,62 @@ fn hmac_sha384_parts(key: const u8[:], p1: const u8[:], p2: const u8[:], p3: con
 }
 
 fn hkdf_extract_384(salt: const u8[:], ikm: const u8[:]) -> u8[48] {
-    defer secure_scrub_stack_bytes(2048);
-    var prk: u8[48] = [0; 48];
-    let _ = bignum::hkdf_extract_into(384, salt, ikm, prk[..]);
-    return prk;
+    let zeros: u8[48] = [0; 48];
+    let eff_salt = if salt.len > 0 { salt } else { zeros[..] };
+    return hmac_sha384(eff_salt, ikm);
 }
 
 fn hkdf_expand_bytes_256(prk: const u8[:], info: const u8[:], length: u16, out: u8[:]) -> bool {
     let len_i64 = length as i64;
     guard prk.len >= 32 && len_i64 <= 255 * 32 && out.len >= len_i64 else { return false; }
+    guard len_i64 > 0 else { return true; }
     if native_hkdf_expand_sha256_hw(prk, info, out[..len_i64]) != 0 {
         return true;
     }
     defer secure_scrub_stack_bytes(2048);
-    return bignum::hkdf_expand_into(256, prk, info, out[..len_i64]);
+    var prev: u8[32] = [0; 32];
+    defer secure_zeroize_32(prev);
+    var prev_len: i64   = 0;
+    var pos:      i64   = 0;
+    var ctr:      u8[1] = [1];
+    while pos >= 0 && pos < len_i64 {
+        guard prev_len >= 0 && prev_len <= 32 else { return false; }
+        prev = bignum_detail::hmac_sha256_3(prk, prev[..prev_len], info, ctr[..]);
+        prev_len = 32;
+        let take = min(32, len_i64 - pos);
+        let next_pos = pos + take;
+        guard take > 0 && take <= 32 && next_pos >= pos && next_pos <= out.len else { return false; }
+        out[pos..next_pos].copy_from(prev[..take]);
+        pos = next_pos;
+        ctr[0] += 1;
+    }
+    return true;
 }
 
 fn hkdf_expand_bytes_384(prk: const u8[:], info: const u8[:], length: u16, out: u8[:]) -> bool {
     let len_i64 = length as i64;
     guard prk.len >= 48 && len_i64 <= 255 * 48 && out.len >= len_i64 else { return false; }
+    guard len_i64 > 0 else { return true; }
     defer secure_scrub_stack_bytes(2048);
-    return bignum::hkdf_expand_into(384, prk, info, out[..len_i64]);
+    var prev: u8[48] = [0; 48];
+    defer secure_zeroize_48(prev);
+    var prev_len: i64   = 0;
+    var pos:      i64   = 0;
+    var ctr:      u8[1] = [1];
+    while pos >= 0 && pos < len_i64 {
+        guard prev_len >= 0 && prev_len <= 48 else { return false; }
+        var full = bignum_detail::hmac_sha512_3(384, prk, prev[..prev_len], info, ctr[..]);
+        prev[..].copy_from(full[..48]);
+        secure_zeroize_64(full);
+        prev_len = 48;
+        let take = min(48, len_i64 - pos);
+        let next_pos = pos + take;
+        guard take > 0 && take <= 48 && next_pos >= pos && next_pos <= out.len else { return false; }
+        out[pos..next_pos].copy_from(prev[..take]);
+        pos = next_pos;
+        ctr[0] += 1;
+    }
+    return true;
 }
 
 // ---- sha-1 (rfc 3174, for rfc 6455 websocket handshakes) --------------------

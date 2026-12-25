@@ -476,7 +476,7 @@ inline fn compute_batch_aes128_masks(
     guard hp_key.len == 16 else { return 0; }
     var k16: u8[16] = [0; 16];
     defer core::secure_zeroize_16(k16);
-    for i in 16 { k16[i] = hp_key[i]; }
+    k16[..].copy_from(hp_key);
     var ks = core::aes128_key_schedule(k16);
     defer core::zeroize_aes128_ks(ks);
     let count = min(n, min(samples.len, masks.len));
@@ -499,7 +499,7 @@ inline fn compute_batch_aes256_masks(
     guard hp_key.len == 32 else { return 0; }
     var k32: u8[32] = [0; 32];
     defer core::secure_zeroize_32(k32);
-    for i in 32 { k32[i] = hp_key[i]; }
+    k32[..].copy_from(hp_key);
     var ks = core::aes256_key_schedule(k32);
     defer core::zeroize_aes256_ks(ks);
     let count = min(n, min(samples.len, masks.len));
