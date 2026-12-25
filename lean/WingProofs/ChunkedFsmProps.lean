@@ -5,7 +5,6 @@
 -- (translated from goose-wing/http/headers/chunked_fsm.goose).
 -- Covers RFC 9112 §7.1/§7.1.1 FSM invariants: reset, size mask, sticky Error,
 -- bare-LF rejection (CVE-2023-45287), BWS guards, hex/LF overflow guards, and split-CRLF checks.
-import Std.Tactic.BVDecide
 import WingProofs.Gen.ChunkedFsm
 
 namespace WingProofs.ChunkedFsmProps
@@ -57,7 +56,7 @@ theorem chunk_fsm_reset_eq_new (dec : ChunkFsmDecoder) :
 theorem chunk_fsm_size_le_mask (s : UInt64) :
     chunk_fsm_size s ≤ CHUNK_STATE_SIZE_MASK := by
   simp only [chunk_fsm_size, CHUNK_STATE_SIZE_MASK, Id.run, pure, Pure.pure]
-  bv_decide
+  exact UInt64.le_iff_toNat_le.mpr (by rw [UInt64.toNat_and]; exact Nat.and_le_right)
 
 theorem chunk_fsm_has_size_spec (s : UInt64) :
     chunk_fsm_has_size s = ((s &&& CHUNK_STATE_HAS_SIZE) != 0) := rfl

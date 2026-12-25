@@ -2,7 +2,6 @@
 -- Copyright (c) 2026 Lemon4ksan
 
 -- Formal proofs over `WingProofs.Gen.WingParse` (translated from goose-wing/core/bytes/parse.goose).
-import Std.Tactic.BVDecide
 import WingProofs.Gen.WingParse
 
 namespace WingProofs.WingParseProps
@@ -204,13 +203,24 @@ theorem hex_digit_to_val_spec (b : UInt8) :
 /-- `hex_digit_to_val` is ASCII case-insensitive on `'A'..'F'` / `'a'..'f'`. -/
 theorem hex_digit_to_val_case_insensitive (b : UInt8) (hlo : 65 ≤ b) (hhi : b ≤ 70) :
     hex_digit_to_val (b + 32) = hex_digit_to_val b := by
+  have hlo' : 65 ≤ b.toNat := by
+    have := UInt8.le_iff_toNat_le.mp hlo
+    rwa [show (65 : UInt8).toNat = 65 by decide] at this
+  have hhi' : b.toNat ≤ 70 := by
+    have := UInt8.le_iff_toNat_le.mp hhi
+    rwa [show (70 : UInt8).toNat = 70 by decide] at this
+  have h6 : b = 65 ∨ b = 66 ∨ b = 67 ∨ b = 68 ∨ b = 69 ∨ b = 70 := by
+    have hn : b.toNat = 65 ∨ b.toNat = 66 ∨ b.toNat = 67 ∨
+        b.toNat = 68 ∨ b.toNat = 69 ∨ b.toNat = 70 := by omega
+    rcases hn with h | h | h | h | h | h
+    · exact Or.inl (UInt8.toNat_inj.mp h)
+    · exact Or.inr (Or.inl (UInt8.toNat_inj.mp h))
+    · exact Or.inr (Or.inr (Or.inl (UInt8.toNat_inj.mp h)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl (UInt8.toNat_inj.mp h))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (UInt8.toNat_inj.mp h)))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (UInt8.toNat_inj.mp h)))))
   rw [hex_digit_to_val_spec, hex_digit_to_val_spec]
-  have h1 : ¬ (48 ≤ b ∧ b ≤ 57) := by bv_decide
-  have h2 : ¬ (48 ≤ b + 32 ∧ b + 32 ≤ 57) := by bv_decide
-  have h3 : ¬ (65 ≤ b + 32 ∧ b + 32 ≤ 70) := by bv_decide
-  have h4 : 97 ≤ b + 32 ∧ b + 32 ≤ 102 := by bv_decide
-  have hsub : b + 32 - 87 = b - 55 := by bv_decide
-  simp [hlo, hhi, h1, h2, h3, h4, hsub]
+  rcases h6 with rfl | rfl | rfl | rfl | rfl | rfl <;> decide
 
 -- ---------------------------------------------------------------------------
 -- Pure recursive decimal model and full soundness/exactness proofs

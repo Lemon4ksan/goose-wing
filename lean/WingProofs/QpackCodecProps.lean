@@ -5,7 +5,6 @@
 -- (translated from goose-wing/http3/qpack_codec.goose).
 -- Covers RFC 9204 §4.1.1 (prefix integers), §4.5.1.1 (RIC round-trip & bounds),
 -- §4.5.1.2 (Base sign/delta round-trip & RIC=0/S=1 defense), and field-line syntax validation.
-import Std.Tactic.BVDecide
 import WingProofs.Gen.QpackCodec
 
 namespace WingProofs.QpackCodecProps
@@ -369,7 +368,12 @@ theorem decode_base_encode_base_roundtrip (base ric : UInt64)
     have hge_n : ric.toNat ≤ base.toNat := UInt64.le_iff_toNat_le.mp hge
     have hd_n : (base - ric).toNat = base.toNat - ric.toNat :=
       UInt64.toNat_sub_of_le base ric hge
-    have hsum : ric + (base - ric) = base := by bv_decide
+    have hsum : ric + (base - ric) = base := by
+      apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+      change (ric + (base - ric)).toNat = base.toNat
+      have hblt : base.toNat < 2 ^ 64 := base.toBitVec.isLt
+      rw [UInt64.toNat_add, hd_n, show ric.toNat + (base.toNat - ric.toNat) = base.toNat by omega,
+        Nat.mod_eq_of_lt hblt]
     have hno_ovf_f : (!decide ((0xFFFFFFFFFFFFFFFF - ric) ≥ base - ric)) = false := by
       have h62 : (0x3FFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 62 - 1 := rfl
       have hle : base - ric ≤ 0xFFFFFFFFFFFFFFFF - ric := by
@@ -397,7 +401,19 @@ theorem decode_base_encode_base_roundtrip (base ric : UInt64)
           omega),
         h1, UInt64.toNat_sub_of_le ric base (by rw [UInt64.le_iff_toNat_le]; omega)]
       omega
-    have hback : ric - (ric - base - 1) - 1 = base := by bv_decide
+    have hback : ric - (ric - base - 1) - 1 = base := by
+      have hsub1 : (ric - base).toNat = ric.toNat - base.toNat :=
+        UInt64.toNat_sub_of_le ric base (UInt64.le_iff_toNat_le.mpr (by omega))
+      have hsub2 : (ric - base - 1).toNat = ric.toNat - base.toNat - 1 := by
+        rw [UInt64.toNat_sub_of_le (ric - base) 1 (UInt64.le_iff_toNat_le.mpr (by rw [h1, hsub1]; omega)),
+          h1, hsub1]
+      have hsub3 : (ric - (ric - base - 1)).toNat = base.toNat + 1 := by
+        rw [UInt64.toNat_sub_of_le ric (ric - base - 1) (UInt64.le_of_lt hd_gt), hsub2]; omega
+      apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+      change (ric - (ric - base - 1) - 1).toNat = base.toNat
+      rw [UInt64.toNat_sub_of_le (ric - (ric - base - 1)) 1
+          (UInt64.le_iff_toNat_le.mpr (by rw [h1, hsub3]; omega)),
+        h1, hsub3]; omega
     simp [hd_gt, hback]
 
 /-- RFC 9204 §4.5.1.2: Any successfully decoded Base fits in 62 bits (`≤ 2^62 - 1`)

@@ -2,7 +2,6 @@
 -- Copyright (c) 2026 Lemon4ksan
 
 -- Formal proofs over `WingProofs.Gen.WingChecksum` (translated from goose-wing/core/compress/checksum.goose).
-import Std.Tactic.BVDecide
 import WingProofs.Gen.WingChecksum
 
 namespace WingProofs.WingChecksumProps
@@ -77,31 +76,98 @@ private theorem shr_u64_u64_eq' (x s : UInt64) :
   change s.toNat % 64 = s.toNat &&& (2 ^ 6 - 1)
   rw [Nat.and_two_pow_sub_one_eq_mod]
 
+private theorem bv_getLsbD_rotl {w : Nat} (x : BitVec w) (k i : Nat) (hk : k < w) (hi : i < w) :
+    ((x <<< k) ||| (x >>> ((w - k) % w))).getLsbD i =
+      x.getLsbD ((i + w - k) % w) := by
+  rw [BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight]
+  by_cases h0 : k = 0
+  · subst h0
+    simp only [Nat.sub_zero, Nat.mod_self, Nat.add_zero, Nat.mod_eq_of_lt hi,
+      Nat.not_lt_zero, decide_false, Bool.false_and, hi, decide_true, Bool.true_and,
+      Bool.false_or]
+    have hadd_mod : (i + w) % w = i := by rw [Nat.add_mod_right, Nat.mod_eq_of_lt hi]
+    simp [hadd_mod, Nat.not_lt.mpr (Nat.zero_le i)]
+  · have hinv : (w - k) % w = w - k := Nat.mod_eq_of_lt (by omega)
+    rw [hinv]
+    by_cases hlt : i < k
+    · simp only [show i < k from hlt, decide_true, Bool.not_true, Bool.false_and,
+        Bool.false_or, decide_eq_true hi, Bool.true_and]
+      rw [show w - k + i = (i + w - k) % w by rw [Nat.mod_eq_of_lt (by omega)]; omega]
+    · have hof : x.getLsbD (w - k + i) = false := BitVec.getLsbD_of_ge x _ (by omega)
+      simp only [show ¬(i < k) from hlt, decide_false, Bool.not_false, Bool.true_and,
+        decide_eq_true hi, hof, Bool.or_false]
+      rw [show i - k = (i + w - k) % w by
+        rw [show i + w - k = (i - k) + w by omega, Nat.add_mod_right,
+          Nat.mod_eq_of_lt (by omega)]]
+
+private theorem xxh64_rotl_getLsbD (x r : UInt64) (i : Nat) (hi : i < 64) :
+    (xxh64_rotl x r).toBitVec.getLsbD i = x.toBitVec.getLsbD ((i + 64 - r.toNat % 64) % 64) := by
+  simp only [xxh64_rotl, rotl64, cast_u64_u32_eq, cast_u32_u64_eq, shl_u64_u64_eq', shr_u64_u64_eq',
+    Id.run, pure, Pure.pure, UInt64.toBitVec_or, UInt64.toBitVec_shiftLeft,
+    UInt64.toBitVec_shiftRight, BitVec.shiftLeft_eq', BitVec.ushiftRight_eq']
+  have hr32 : (UInt32.ofBitVec (r.toBitVec.setWidth 32)).toNat = r.toNat % 2 ^ 32 := by
+    change (r.toBitVec.setWidth 32).toNat = _; rw [BitVec.toNat_setWidth]; rfl
+  have h1 : (((UInt64.ofBitVec ((UInt32.ofBitVec (r.toBitVec.setWidth 32) &&& 63).toBitVec.setWidth 64) &&& 63).toBitVec % 64).toNat) =
+      r.toNat % 64 := by
+    rw [BitVec.toNat_umod, UInt64.toBitVec_and, BitVec.toNat_and,
+      show (64 : BitVec 64).toNat = 64 from rfl,
+      show (63 : UInt64).toBitVec.toNat = 63 from rfl,
+      UInt64.toBitVec_ofBitVec, BitVec.toNat_setWidth,
+      show (UInt32.ofBitVec (r.toBitVec.setWidth 32) &&& 63).toBitVec.toNat =
+        (UInt32.ofBitVec (r.toBitVec.setWidth 32) &&& 63).toNat from rfl,
+      UInt32.toNat_and, show (63 : UInt32).toNat = 63 from rfl, hr32,
+      show (63 : Nat) = 2 ^ 6 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod,
+      Nat.and_two_pow_sub_one_eq_mod]
+    omega
+  have h2 : (((UInt64.ofBitVec (((0 - UInt32.ofBitVec (r.toBitVec.setWidth 32)) &&& 63).toBitVec.setWidth 64) &&& 63).toBitVec % 64).toNat) =
+      (64 - r.toNat % 64) % 64 := by
+    rw [BitVec.toNat_umod, UInt64.toBitVec_and, BitVec.toNat_and,
+      show (64 : BitVec 64).toNat = 64 from rfl,
+      show (63 : UInt64).toBitVec.toNat = 63 from rfl,
+      UInt64.toBitVec_ofBitVec, BitVec.toNat_setWidth,
+      show ((0 - UInt32.ofBitVec (r.toBitVec.setWidth 32)) &&& 63).toBitVec.toNat =
+        ((0 - UInt32.ofBitVec (r.toBitVec.setWidth 32)) &&& 63).toNat from rfl,
+      UInt32.toNat_and, show (63 : UInt32).toNat = 63 from rfl, UInt32.toNat_sub,
+      show (0 : UInt32).toNat = 0 from rfl, hr32,
+      show (63 : Nat) = 2 ^ 6 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod,
+      Nat.and_two_pow_sub_one_eq_mod]
+    have : r.toNat % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+    omega
+  rw [h1, h2]
+  exact bv_getLsbD_rotl x.toBitVec (r.toNat % 64) i (Nat.mod_lt _ (by decide)) hi
+
 /-- `xxh64_rotl` by 0 is the identity. -/
 theorem xxh64_rotl_zero (x : UInt64) : xxh64_rotl x 0 = x := by
-  simp only [xxh64_rotl, rotl64, cast_u64_u32_eq, cast_u32_u64_eq, shl_u64_u64_eq', shr_u64_u64_eq',
-    Id.run, pure, Pure.pure]
-  bv_decide
+  apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  rw [xxh64_rotl_getLsbD x 0 i hi]; congr 1
+  change (i + 64 - 0 % 64) % 64 = i; omega
 
 /-- `xxh64_rotl` by 64 is the identity. -/
 theorem xxh64_rotl_64 (x : UInt64) : xxh64_rotl x 64 = x := by
-  simp only [xxh64_rotl, rotl64, cast_u64_u32_eq, cast_u32_u64_eq, shl_u64_u64_eq', shr_u64_u64_eq',
-    Id.run, pure, Pure.pure]
-  bv_decide
+  apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  rw [xxh64_rotl_getLsbD x 64 i hi]; congr 1
+  change (i + 64 - 64 % 64) % 64 = i; omega
 
 /-- `xxh64_rotl` is periodic modulo 64. -/
 theorem xxh64_rotl_periodic (x r : UInt64) :
     xxh64_rotl x (r + 64) = xxh64_rotl x r := by
-  simp only [xxh64_rotl, rotl64, cast_u64_u32_eq, cast_u32_u64_eq, shl_u64_u64_eq', shr_u64_u64_eq',
-    Id.run, pure, Pure.pure]
-  bv_decide
+  apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  rw [xxh64_rotl_getLsbD x (r + 64) i hi, xxh64_rotl_getLsbD x r i hi]
+  congr 1
+  rw [UInt64.toNat_add, show (64 : UInt64).toNat = 64 from rfl]
+  have hr : r.toNat < 2 ^ 64 := r.toBitVec.isLt
+  omega
 
 /-- Rotating left by `r` then by `64 - r` recovers the original 64-bit word. -/
 theorem xxh64_rotl_inverse (x r : UInt64) :
     xxh64_rotl (xxh64_rotl x r) (0 - r) = x := by
-  simp only [xxh64_rotl, rotl64, cast_u64_u32_eq, cast_u32_u64_eq, shl_u64_u64_eq', shr_u64_u64_eq',
-    Id.run, pure, Pure.pure]
-  bv_decide
+  apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  rw [xxh64_rotl_getLsbD _ (0 - r) i hi, xxh64_rotl_getLsbD x r _ (Nat.mod_lt _ (by decide))]
+  congr 1
+  have hr : r.toNat < 2 ^ 64 := r.toBitVec.isLt
+  have hneg : (0 - r).toNat % 64 = (64 - r.toNat % 64) % 64 := by
+    change (2 ^ 64 - r.toNat + 0) % 2 ^ 64 % 64 = (64 - r.toNat % 64) % 64; omega
+  rw [hneg]; omega
 
 private def P1_INV : UInt64 := 0x0887493432BADB37
 private def P2_INV : UInt64 := 0x0BA79078168D4BAF
@@ -141,7 +207,11 @@ theorem xxh64_merge_round_injective_acc (val a₁ a₂ : UInt64)
   have h2 : a₁ ^^^ xxh64_round 0 val = a₂ ^^^ xxh64_round 0 val :=
     mul_right_cancel_of_inv p1_mul_inv h1
   have h3 := congrArg (fun x => x ^^^ xxh64_round 0 val) h2
-  bv_decide
+  apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  have hb := congrArg (fun v => v.toBitVec.getLsbD i) h3
+  simp only [UInt64.toBitVec_xor, BitVec.getLsbD_xor] at hb
+  cases h1 : a₁.toBitVec.getLsbD i <;> cases h2' : a₂.toBitVec.getLsbD i <;>
+    cases h3' : (xxh64_round 0 val).toBitVec.getLsbD i <;> simp_all
 
 /-- `xxh64_avalanche` maps `0` to `0`. -/
 theorem xxh64_avalanche_zero : xxh64_avalanche 0 = 0 := by
@@ -159,23 +229,57 @@ def xxh64_unavalanche (h : UInt64) : UInt64 :=
   let h := h * P2_INV
   unxorshift33 h
 
-private theorem unxorshift33_inv (x : UInt64) : unxorshift33 (x ^^^ (x >>> 33)) = x := by
-  unfold unxorshift33; bv_decide
+private theorem u64_shr_getLsbD (x : UInt64) (s i : Nat) (hs : s < 64) :
+    (x >>> UInt64.ofNat s).toBitVec.getLsbD i = x.toBitVec.getLsbD (s + i) := by
+  rw [UInt64.toBitVec_shiftRight, BitVec.ushiftRight_eq',
+    show ((UInt64.ofNat s).toBitVec % 64).toNat = s by
+      rw [BitVec.toNat_umod]; simp [UInt64.toBitVec_ofNat, BitVec.toNat_ofNat]; omega,
+    BitVec.getLsbD_ushiftRight]
 
-private theorem unxorshift33_rinv (y : UInt64) : unxorshift33 y ^^^ (unxorshift33 y >>> 33) = y := by
-  unfold unxorshift33; bv_decide
+private theorem xorshift_inv_half (s : Nat) (hs_lo : 32 ≤ s) (hs_hi : s < 64) (x : UInt64) :
+    (x ^^^ (x >>> UInt64.ofNat s)) ^^^ ((x ^^^ (x >>> UInt64.ofNat s)) >>> UInt64.ofNat s) = x := by
+  apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [UInt64.toBitVec_xor, BitVec.getLsbD_xor, u64_shr_getLsbD _ s _ hs_hi,
+    BitVec.getLsbD_of_ge x.toBitVec (s + (s + i)) (by omega)]
+  cases (x.toBitVec.getLsbD i) <;> cases (x.toBitVec.getLsbD (s + i)) <;> rfl
+
+private theorem unxorshift33_inv (x : UInt64) : unxorshift33 (x ^^^ (x >>> 33)) = x :=
+  xorshift_inv_half 33 (by decide) (by decide) x
+
+private theorem unxorshift33_rinv (y : UInt64) : unxorshift33 y ^^^ (unxorshift33 y >>> 33) = y :=
+  xorshift_inv_half 33 (by decide) (by decide) y
 
 private theorem unxorshift29_inv (x : UInt64) : unxorshift29 (x ^^^ (x >>> 29)) = x := by
-  unfold unxorshift29; bv_decide
+  unfold unxorshift29
+  apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  have h29 : (29 : UInt64) = UInt64.ofNat 29 := rfl
+  have h58 : (58 : UInt64) = UInt64.ofNat 58 := rfl
+  rw [h29, h58]
+  simp only [UInt64.toBitVec_xor, BitVec.getLsbD_xor,
+    u64_shr_getLsbD _ 29 _ (by decide), u64_shr_getLsbD _ 58 _ (by decide),
+    show 29 + (29 + i) = 58 + i by omega,
+    BitVec.getLsbD_of_ge x.toBitVec (29 + (58 + i)) (by omega)]
+  cases (x.toBitVec.getLsbD i) <;> cases (x.toBitVec.getLsbD (29 + i)) <;>
+    cases (x.toBitVec.getLsbD (58 + i)) <;> rfl
 
 private theorem unxorshift29_rinv (y : UInt64) : unxorshift29 y ^^^ (unxorshift29 y >>> 29) = y := by
-  unfold unxorshift29; bv_decide
+  unfold unxorshift29
+  apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  have h29 : (29 : UInt64) = UInt64.ofNat 29 := rfl
+  have h58 : (58 : UInt64) = UInt64.ofNat 58 := rfl
+  rw [h29, h58]
+  simp only [UInt64.toBitVec_xor, BitVec.getLsbD_xor,
+    u64_shr_getLsbD _ 29 _ (by decide), u64_shr_getLsbD _ 58 _ (by decide),
+    show 29 + (29 + i) = 58 + i by omega,
+    BitVec.getLsbD_of_ge y.toBitVec (58 + (29 + i)) (by omega)]
+  cases (y.toBitVec.getLsbD i) <;> cases (y.toBitVec.getLsbD (29 + i)) <;>
+    cases (y.toBitVec.getLsbD (58 + i)) <;> rfl
 
-private theorem unxorshift32_inv (x : UInt64) : unxorshift32 (x ^^^ (x >>> 32)) = x := by
-  unfold unxorshift32; bv_decide
+private theorem unxorshift32_inv (x : UInt64) : unxorshift32 (x ^^^ (x >>> 32)) = x :=
+  xorshift_inv_half 32 (by decide) (by decide) x
 
-private theorem unxorshift32_rinv (y : UInt64) : unxorshift32 y ^^^ (unxorshift32 y >>> 32) = y := by
-  unfold unxorshift32; bv_decide
+private theorem unxorshift32_rinv (y : UInt64) : unxorshift32 y ^^^ (unxorshift32 y >>> 32) = y :=
+  xorshift_inv_half 32 (by decide) (by decide) y
 
 /-- `xxh64_unavalanche` is a left inverse of `xxh64_avalanche` over all `UInt64`. -/
 theorem xxh64_unavalanche_avalanche (x : UInt64) :
@@ -217,6 +321,9 @@ theorem xxh64_digest_32_eq_low32 (buf : Array UInt8) (h : UInt64)
   rw [heval]
   simp only [bind, Except.bind, pure, Except.pure, Except.ok.injEq, cast_u64_u32_eq]
   apply UInt32.toBitVec_inj.mp
-  bv_decide
+  apply BitVec.eq_of_toNat_eq
+  simp only [UInt32.toBitVec_ofBitVec, BitVec.toNat_setWidth, UInt64.toBitVec_and, BitVec.toNat_and]
+  change (h.toNat &&& (2 ^ 32 - 1)) % 2 ^ 32 = h.toNat % 2 ^ 32
+  rw [Nat.and_two_pow_sub_one_eq_mod, Nat.mod_mod]
 
 end WingProofs.WingChecksumProps

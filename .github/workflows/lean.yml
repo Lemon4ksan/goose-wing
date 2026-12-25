@@ -34,21 +34,84 @@ jobs:
           import sys
           from pathlib import Path
 
-          forbidden = re.compile(r"\b(sorry|axiom|native_decide|admit|unsafe|implemented_by|extern)\b")
+          def strip_lean_comments_and_strings(src: str) -> str:
+              out: list[str] = []
+              i = 0
+              n = len(src)
+              while i < n:
+                  ch = src[i]
+                  nxt = src[i + 1] if i + 1 < n else ""
+                  if ch == "-" and nxt == "-":
+                      out.append("  ")
+                      i += 2
+                      while i < n and src[i] != "\n":
+                          out.append(" ")
+                          i += 1
+                  elif ch == "/" and nxt == "-":
+                      depth = 1
+                      out.append("  ")
+                      i += 2
+                      while i < n and depth > 0:
+                          if src[i] == "/" and i + 1 < n and src[i + 1] == "-":
+                              depth += 1
+                              out.append("  ")
+                              i += 2
+                          elif src[i] == "-" and i + 1 < n and src[i + 1] == "/":
+                              depth -= 1
+                              out.append("  ")
+                              i += 2
+                          else:
+                              out.append("\n" if src[i] == "\n" else " ")
+                              i += 1
+                  elif ch == '"':
+                      out.append(" ")
+                      i += 1
+                      while i < n:
+                          cur = src[i]
+                          if cur == "\\" and i + 1 < n:
+                              out.append(" ")
+                              out.append("\n" if src[i + 1] == "\n" else " ")
+                              i += 2
+                              continue
+                          if cur == '"':
+                              out.append(" ")
+                              i += 1
+                              break
+                          out.append("\n" if cur == "\n" else " ")
+                          i += 1
+                  elif ch == "'" and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] in ("_", "'"))):
+                      if i + 2 < n and src[i + 1] != "\\" and src[i + 1] != "'" and src[i + 2] == "'":
+                          out.append("\n" if src[i + 1] == "\n" else "   ")
+                          i += 3
+                      elif i + 3 < n and src[i + 1] == "\\" and src[i + 3] == "'":
+                          out.append("    ")
+                          i += 4
+                      else:
+                          out.append(ch)
+                          i += 1
+                  else:
+                      out.append(ch)
+                      i += 1
+              return "".join(out)
+
+          forbidden = re.compile(
+              r"\b(sorry|admit|axiom|unsafe|implemented_by|extern|opaque|partial|native_decide|bv_decide|skipKernelTC)\b"
+          )
+          files = [Path("lean") / "WingProofs.lean", *sorted((Path("lean") / "WingProofs").rglob("*.lean"))]
           bad = []
-          for p in sorted((Path("lean") / "WingProofs").rglob("*.lean")):
-              text = p.read_text(encoding="utf-8")
-              if re.search(r"(?m)^import\s+Mathlib\b", text):
+          for p in files:
+              if not p.is_file():
+                  continue
+              cleaned = strip_lean_comments_and_strings(p.read_text(encoding="utf-8"))
+              if re.search(r"(?m)^\s*import\s+Mathlib\b", cleaned):
                   bad.append(f"{p}: forbidden Mathlib import")
-              for i, line in enumerate(text.splitlines(), 1):
-                  code = line.split("--", 1)[0]
-                  m = forbidden.search(code)
-                  if m:
+              for i, line in enumerate(cleaned.splitlines(), 1):
+                  for m in forbidden.finditer(line):
                       bad.append(f"{p}:{i}: forbidden token `{m.group(1)}`")
           if bad:
               print("\n".join(bad))
               sys.exit(1)
-          print("OK: zero proof shortcuts or Mathlib imports.")
+          print(f"OK: zero proof shortcuts or Mathlib imports across {len(files)} file(s).")
           PY
 
       - name: Build WingProofs
@@ -56,3 +119,196 @@ jobs:
         with:
           lake-package-directory: lean
           build: WingProofs
+
+      - name: Audit kernel axioms on all public WingProofs theorems
+        run: |
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          ALLOWED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
+          NS_RE = re.compile(r"^\s*namespace\s+([A-Za-z_][A-Za-z0-9_'.]*)\b")
+          SEC_RE = re.compile(r"^\s*section(?:\s+([A-Za-z_][A-Za-z0-9_'.]*))?\b")
+          END_RE = re.compile(r"^\s*end(?:\s+([A-Za-z_][A-Za-z0-9_'.]*))?\b")
+          THM_RE = re.compile(
+              r"^\s*(?:@\[[^\]]*\]\s+)*(?:(?:protected|noncomputable|unsafe)\s+)*(private\s+)?(?:theorem|lemma)\s+"
+              r"([A-Za-z_][A-Za-z0-9_'.]*)\b"
+          )
+          DEP_RE = re.compile(r"^'([^']+)'\s+depends on axioms:\s*\[([^\]]*)\]\s*$")
+          NONE_RE = re.compile(r"^'([^']+)'\s+does not depend on any axioms\s*$")
+          ERR_RE = re.compile(r"(?:unknown identifier|unknown constant)\s+'([^']+)'")
+
+          def strip_lean_comments_and_strings(src: str) -> str:
+              out: list[str] = []
+              i = 0
+              n = len(src)
+              while i < n:
+                  ch = src[i]
+                  nxt = src[i + 1] if i + 1 < n else ""
+                  if ch == "-" and nxt == "-":
+                      out.append("  ")
+                      i += 2
+                      while i < n and src[i] != "\n":
+                          out.append(" ")
+                          i += 1
+                  elif ch == "/" and nxt == "-":
+                      depth = 1
+                      out.append("  ")
+                      i += 2
+                      while i < n and depth > 0:
+                          if src[i] == "/" and i + 1 < n and src[i + 1] == "-":
+                              depth += 1
+                              out.append("  ")
+                              i += 2
+                          elif src[i] == "-" and i + 1 < n and src[i + 1] == "/":
+                              depth -= 1
+                              out.append("  ")
+                              i += 2
+                          else:
+                              out.append("\n" if src[i] == "\n" else " ")
+                              i += 1
+                  elif ch == '"':
+                      out.append(" ")
+                      i += 1
+                      while i < n:
+                          cur = src[i]
+                          if cur == "\\" and i + 1 < n:
+                              out.append(" ")
+                              out.append("\n" if src[i + 1] == "\n" else " ")
+                              i += 2
+                              continue
+                          if cur == '"':
+                              out.append(" ")
+                              i += 1
+                              break
+                          out.append("\n" if cur == "\n" else " ")
+                          i += 1
+                  elif ch == "'" and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] in ("_", "'"))):
+                      if i + 2 < n and src[i + 1] != "\\" and src[i + 1] != "'" and src[i + 2] == "'":
+                          out.append("\n" if src[i + 1] == "\n" else "   ")
+                          i += 3
+                      elif i + 3 < n and src[i + 1] == "\\" and src[i + 3] == "'":
+                          out.append("    ")
+                          i += 4
+                      else:
+                          out.append(ch)
+                          i += 1
+                  else:
+                      out.append(ch)
+                      i += 1
+              return "".join(out)
+
+          lean_dir = Path("lean").resolve()
+          proof_root = lean_dir / "WingProofs"
+          modules: list[str] = []
+          expected: list[str] = []
+
+          for lean_file in sorted(proof_root.rglob("*.lean")):
+              rel_under = lean_file.relative_to(proof_root)
+              if "Gen" in rel_under.parts:
+                  continue
+              mod = ".".join(lean_file.relative_to(lean_dir).with_suffix("").parts)
+              modules.append(mod)
+              cleaned = strip_lean_comments_and_strings(lean_file.read_text(encoding="utf-8"))
+              stack: list[tuple[str, str]] = []
+              for line in cleaned.splitlines():
+                  m_ns = NS_RE.match(line)
+                  if m_ns:
+                      for part in m_ns.group(1).split("."):
+                          stack.append(("ns", part))
+                      continue
+                  m_sec = SEC_RE.match(line)
+                  if m_sec:
+                      stack.append(("sec", m_sec.group(1) or ""))
+                      continue
+                  m_end = END_RE.match(line)
+                  if m_end and stack:
+                      end_name = m_end.group(1)
+                      if end_name:
+                          for _ in end_name.split("."):
+                              if stack:
+                                  stack.pop()
+                      else:
+                          stack.pop()
+                      continue
+                  m_thm = THM_RE.match(line)
+                  if m_thm and m_thm.group(1) is None:
+                      ns = [name for kind, name in stack if kind == "ns"]
+                      qual = ".".join([*ns, m_thm.group(2)]) if ns else m_thm.group(2)
+                      expected.append(qual)
+
+          expected_set = set(expected)
+          if not expected_set:
+              print("ERROR: no public theorems discovered under lean/WingProofs/", file=sys.stderr)
+              sys.exit(1)
+
+          script_lines = ["import WingProofs"]
+          script_lines.extend(f"import {m}" for m in sorted(set(modules)))
+          script_lines.extend(f"#print axioms {thm}" for thm in sorted(expected_set))
+          audit_src = "\n".join(script_lines) + "\n"
+
+          with tempfile.TemporaryDirectory(prefix="wing_axioms_") as td:
+              audit_file = Path(td) / "AuditAxioms.lean"
+              audit_file.write_text(audit_src, encoding="utf-8")
+              res = subprocess.run(
+                  ["lake", "env", "lean", str(audit_file)],
+                  cwd=lean_dir,
+                  capture_output=True,
+                  text=True,
+                  encoding="utf-8",
+                  errors="replace",
+              )
+
+          combined = f"{res.stdout}\n{res.stderr}"
+          axiom_map: dict[str, list[str]] = {}
+          errors: list[str] = []
+          lines = combined.splitlines()
+          idx = 0
+          while idx < len(lines):
+              line = lines[idx].strip()
+              idx += 1
+              if not line:
+                  continue
+              if " depends on axioms: [" in line and "]" not in line.split(" depends on axioms: [", 1)[1]:
+                  buf = line
+                  while idx < len(lines) and "]" not in buf.split(" depends on axioms: [", 1)[1]:
+                      buf += " " + lines[idx].strip()
+                      idx += 1
+                  line = buf
+              m_dep = DEP_RE.match(line)
+              if m_dep:
+                  raw = m_dep.group(2).strip()
+                  axiom_map[m_dep.group(1)] = [a.strip() for a in raw.split(",") if a.strip()]
+                  continue
+              m_none = NONE_RE.match(line)
+              if m_none:
+                  axiom_map[m_none.group(1)] = []
+                  continue
+              if ERR_RE.search(line) or ": error:" in line:
+                  errors.append(line)
+
+          violations: list[str] = []
+          if res.returncode != 0:
+              violations.append(f"`lake env lean` exited with code {res.returncode}")
+          violations.extend(f"Lean error: {e}" for e in errors)
+          for thm in sorted(expected_set):
+              if thm not in axiom_map:
+                  violations.append(f"Missing '#print axioms' output for '{thm}'")
+          union: set[str] = set()
+          for thm, axs in sorted(axiom_map.items()):
+              union.update(axs)
+              bad = [a for a in axs if a not in ALLOWED_AXIOMS]
+              if bad:
+                  violations.append(f"Theorem '{thm}' uses disallowed axiom(s): {', '.join(bad)}")
+
+          if violations:
+              print("\n".join(violations), file=sys.stderr)
+              sys.exit(1)
+          print(
+              f"OK: audited {len(expected_set)} public theorems across {len(modules)} modules; "
+              f"axiom union = {sorted(union)}"
+          )
+          PY

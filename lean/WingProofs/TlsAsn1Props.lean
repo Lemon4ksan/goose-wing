@@ -12,7 +12,6 @@
 --    `civil_to_epoch_seconds`, `parse_asn1_date_tail`, `parse_utc_time`, `parse_generalized_time`,
 --    and `parse_asn1_time`.
 -- 3. `is_leap_year` lives in `core/time/calendar.goose` and is omitted by `hiss --fn` on `tls/asn1.goose`.
-import Std.Tactic.BVDecide
 import WingProofs.Gen.TlsAsn1
 
 namespace WingProofs.TlsAsn1Props
@@ -111,8 +110,54 @@ theorem asn1_read_be_u24_le_max (buf : Array UInt8) (hsz : buf.size < 2 ^ 63) :
     simp only [cast_u8_u16_eq, cast_u16_u32_eq, cast_u8_u32_eq, shl_u16_nat_eq, shl_u32_nat_eq]
     have hc8_16 : UInt16.ofNat (8 % 16) = 8 := by decide
     have hc8_32 : UInt32.ofNat (8 % 32) = 8 := by decide
-    rw [hc8_16, hc8_32]
-    bv_decide
+    rw [hc8_16, hc8_32, show buf[(2 : Int64).toInt.toNat] = buf[2] from rfl]
+    apply UInt32.le_iff_toNat_le.mpr
+    rw [UInt32.toNat_or, UInt32.toNat_shiftLeft]
+    have hhi16 : (UInt16.ofBitVec (buf[0].toBitVec.setWidth 16) <<< 8 |||
+        UInt16.ofBitVec (buf[1].toBitVec.setWidth 16)).toNat < 2 ^ 16 :=
+      (UInt16.ofBitVec (buf[0].toBitVec.setWidth 16) <<< 8 |||
+        UInt16.ofBitVec (buf[1].toBitVec.setWidth 16)).toBitVec.isLt
+    have hhi32 : (UInt32.ofBitVec ((UInt16.ofBitVec (buf[0].toBitVec.setWidth 16) <<< 8 |||
+        UInt16.ofBitVec (buf[1].toBitVec.setWidth 16)).toBitVec.setWidth 32)).toNat < 2 ^ 16 := by
+      change (((UInt16.ofBitVec (buf[0].toBitVec.setWidth 16) <<< 8 |||
+        UInt16.ofBitVec (buf[1].toBitVec.setWidth 16)).toBitVec.setWidth 32)).toNat < 2 ^ 16
+      rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by omega)]
+      exact hhi16
+    have hb2 : (UInt32.ofBitVec (buf[2].toBitVec.setWidth 32)).toNat < 2 ^ 8 := by
+      change (buf[2].toBitVec.setWidth 32).toNat < 2 ^ 8
+      have h2lt : buf[2].toNat < 2 ^ 8 := buf[2].toBitVec.isLt
+      rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by omega)]
+      exact h2lt
+    have hsh : ((UInt32.ofBitVec ((UInt16.ofBitVec (buf[0].toBitVec.setWidth 16) <<< 8 |||
+        UInt16.ofBitVec (buf[1].toBitVec.setWidth 16)).toBitVec.setWidth 32)).toNat <<<
+        ((8 : UInt32).toNat % 32)) % 2 ^ 32 < 2 ^ 24 := by
+      rw [show (8 : UInt32).toNat % 32 = 8 from rfl, Nat.shiftLeft_eq,
+        Nat.mod_eq_of_lt (by omega)]
+      omega
+    have hor_lt : (((UInt32.ofBitVec ((UInt16.ofBitVec (buf[0].toBitVec.setWidth 16) <<< 8 |||
+        UInt16.ofBitVec (buf[1].toBitVec.setWidth 16)).toBitVec.setWidth 32)).toNat <<<
+        ((8 : UInt32).toNat % 32)) % 2 ^ 32 |||
+        (UInt32.ofBitVec (buf[2].toBitVec.setWidth 32)).toNat) < 2 ^ 24 := by
+      have hmod : ((((UInt32.ofBitVec ((UInt16.ofBitVec (buf[0].toBitVec.setWidth 16) <<< 8 |||
+          UInt16.ofBitVec (buf[1].toBitVec.setWidth 16)).toBitVec.setWidth 32)).toNat <<<
+          ((8 : UInt32).toNat % 32)) % 2 ^ 32 |||
+          (UInt32.ofBitVec (buf[2].toBitVec.setWidth 32)).toNat) % 2 ^ 24) =
+          ((((UInt32.ofBitVec ((UInt16.ofBitVec (buf[0].toBitVec.setWidth 16) <<< 8 |||
+          UInt16.ofBitVec (buf[1].toBitVec.setWidth 16)).toBitVec.setWidth 32)).toNat <<<
+          ((8 : UInt32).toNat % 32)) % 2 ^ 32 |||
+          (UInt32.ofBitVec (buf[2].toBitVec.setWidth 32)).toNat)) := by
+        apply Nat.eq_of_testBit_eq; intro i
+        rw [Nat.testBit_mod_two_pow]
+        by_cases hi : i < 24
+        · simp [hi]
+        · have hle : 24 ≤ i := by omega
+          rw [Nat.testBit_or,
+            Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hsh (Nat.pow_le_pow_right (by omega) hle)),
+            Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le (by omega : _ < 2 ^ 24) (Nat.pow_le_pow_right (by omega) hle))]
+          simp [hi]
+      rw [← hmod]; exact Nat.mod_lt _ (by decide)
+    have hmax : (0xFFFFFF : UInt32).toNat = 2 ^ 24 - 1 := by decide
+    omega
 
 -- ---- Minimal DER INTEGER rules (X.690 §8.3 & RFC 5280 §4.1.2.2) ----
 

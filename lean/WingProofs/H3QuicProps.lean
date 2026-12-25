@@ -3,7 +3,6 @@
 
 -- Formal proofs over `WingProofs.Gen.H3Quic` (translated from goose-wing/rfc/h3_quic.goose).
 -- Covers RFC 9000 §16 varint decoding and RFC 9114 §7.2 / §7.2.8 frame placement and GREASE.
-import Std.Tactic.BVDecide
 import WingProofs.Gen.H3Quic
 
 namespace WingProofs.H3QuicProps
@@ -86,12 +85,62 @@ private theorem emod_u64_ok (a b : UInt64) (hb : b ≠ 0) :
 
 -- ---- `quic_varint_len` (RFC 9000 §16) ----
 
+private theorem u8_forall_fin (p : UInt8 → Bool)
+    (h : ∀ hi : Fin 16, ∀ lo : Fin 16, p (UInt8.ofNat (hi.val * 16 + lo.val)) = true)
+    (b : UInt8) : p b = true := by
+  have hlt : b.toNat < 256 := b.toBitVec.isLt
+  have hb : UInt8.ofNat ((b.toNat / 16) * 16 + b.toNat % 16) = b := by
+    apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+    change ((b.toNat / 16) * 16 + b.toNat % 16) % 256 = b.toNat
+    rw [show (b.toNat / 16) * 16 + b.toNat % 16 = b.toNat by omega, Nat.mod_eq_of_lt hlt]
+  rw [← hb]; exact h ⟨b.toNat / 16, by omega⟩ ⟨b.toNat % 16, by omega⟩
+
+private theorem nat_or_lt_two_pow (a b k : Nat) (ha : a < 2 ^ k) (hb : b < 2 ^ k) :
+    a ||| b < 2 ^ k := by
+  have hmod : (a ||| b) % 2 ^ k = a ||| b := by
+    apply Nat.eq_of_testBit_eq; intro i
+    rw [Nat.testBit_mod_two_pow]
+    by_cases hi : i < k
+    · simp [hi]
+    · have hle : k ≤ i := by omega
+      rw [Nat.testBit_or,
+        Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le ha (Nat.pow_le_pow_right (by omega) hle)),
+        Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hb (Nat.pow_le_pow_right (by omega) hle))]
+      simp [hi]
+  rw [← hmod]; exact Nat.mod_lt _ (Nat.two_pow_pos k)
+
+private theorem u64_shl8_or_u8_lt (a : UInt64) (b : UInt8) (k : Nat) (hk : k ≤ 56)
+    (ha : a.toNat < 2 ^ k) :
+    ((a <<< (8 : UInt64)) ||| UInt64.ofBitVec (b.toBitVec.setWidth 64)).toNat < 2 ^ (k + 8) := by
+  have hb : (UInt64.ofBitVec (b.toBitVec.setWidth 64)).toNat < 2 ^ 8 := by
+    change (b.toBitVec.setWidth 64).toNat < 2 ^ 8
+    have hlt : b.toNat < 2 ^ 8 := b.toBitVec.isLt
+    rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by omega)]; exact hlt
+  have hpow : 2 ^ (k + 8) = 2 ^ k * 2 ^ 8 := Nat.pow_add 2 k 8
+  have hpow64 : 2 ^ (k + 8) ≤ 2 ^ 64 := Nat.pow_le_pow_right (by decide) (by omega)
+  have hsh_lt : a.toNat * 2 ^ 8 < 2 ^ (k + 8) := by
+    rw [hpow]; exact Nat.mul_lt_mul_of_pos_right ha (by decide)
+  have hsh : (a <<< (8 : UInt64)).toNat = a.toNat * 2 ^ 8 := by
+    rw [UInt64.toNat_shiftLeft, show (8 : UInt64).toNat % 64 = 8 from rfl,
+      Nat.shiftLeft_eq, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hsh_lt hpow64)]
+  rw [UInt64.toNat_or, hsh]
+  exact nat_or_lt_two_pow _ _ (k + 8) hsh_lt
+    (Nat.lt_of_lt_of_le hb (Nat.pow_le_pow_right (by decide) (by omega)))
+
 private theorem varint_tag_cases (b : UInt8) :
     let tag := (b >>> (UInt8.ofNat (6 % 8))) &&& 0x03
     tag = 0 ∨ tag = 1 ∨ tag = 2 ∨ tag = 3 := by
   dsimp only
   rw [show UInt8.ofNat (6 % 8) = 6 by decide]
-  bv_decide
+  have hall := u8_forall_fin (fun x =>
+    let t := (x >>> 6) &&& 0x03
+    (t == 0) || (t == 1) || (t == 2) || (t == 3)) (by decide) b
+  simp only [Bool.or_eq_true, beq_iff_eq] at hall
+  rcases hall with (((h | h) | h) | h)
+  · exact Or.inl h
+  · exact Or.inr (Or.inl h)
+  · exact Or.inr (Or.inr (Or.inl h))
+  · exact Or.inr (Or.inr (Or.inr h))
 
 theorem quic_varint_len_cases (b : UInt8) :
     quic_varint_len b = 1 ∨ quic_varint_len b = 2 ∨ quic_varint_len b = 4 ∨ quic_varint_len b = 8 := by
@@ -103,28 +152,10 @@ theorem quic_varint_len_exact (b : UInt8) :
       if b < 0x40 then 1
       else if b < 0x80 then 2
       else if b < 0xC0 then 4
-      else 8 := by
-  simp only [quic_varint_len, Id.run, pure, Pure.pure, shr_u8_nat_eq, shl_u8_u8_eq]
-  have hc6 : UInt8.ofNat (6 % 8) = 6 := by decide
-  rw [hc6]
-  rcases varint_tag_cases b with ht | ht | ht | ht
-  · have ht' : b >>> 6 &&& 0x03 = 0 := by simpa [hc6] using ht
-    have hb : b < 0x40 := by bv_decide
-    rw [ht']; simp [hb]
-  · have ht' : b >>> 6 &&& 0x03 = 1 := by simpa [hc6] using ht
-    have h1 : ¬ (b < 0x40) := by bv_decide
-    have h2 : b < 0x80 := by bv_decide
-    rw [ht']; simp [h1, h2]
-  · have ht' : b >>> 6 &&& 0x03 = 2 := by simpa [hc6] using ht
-    have h1 : ¬ (b < 0x40) := by bv_decide
-    have h2 : ¬ (b < 0x80) := by bv_decide
-    have h3 : b < 0xC0 := by bv_decide
-    rw [ht']; simp [h1, h2, h3]
-  · have ht' : b >>> 6 &&& 0x03 = 3 := by simpa [hc6] using ht
-    have h1 : ¬ (b < 0x40) := by bv_decide
-    have h2 : ¬ (b < 0x80) := by bv_decide
-    have h3 : ¬ (b < 0xC0) := by bv_decide
-    rw [ht']; simp [h1, h2, h3]
+      else 8 :=
+  beq_iff_eq.mp (u8_forall_fin (fun x =>
+    quic_varint_len x ==
+      (if x < 0x40 then 1 else if x < 0x80 then 2 else if x < 0xC0 then 4 else 8)) (by decide) b)
 
 theorem quic_varint_len_bounds (b : UInt8) :
     1 ≤ (quic_varint_len b).toNat ∧ (quic_varint_len b).toNat ≤ 8 := by
@@ -169,7 +200,18 @@ private theorem varint_read_2_ok (src : Array UInt8) (idx : Int64) (first : UInt
   simp only [cast_u8_u64_eq, shl_u64_nat_eq]
   have hc8 : UInt64.ofNat (8 % 64) = 8 := by decide
   rw [hc8]
-  bv_decide
+  have hf : (UInt64.ofBitVec ((first &&& 0x3F).toBitVec.setWidth 64)).toNat < 2 ^ 6 := by
+    change ((first &&& 0x3F).toBitVec.setWidth 64).toNat < 2 ^ 6
+    rw [BitVec.toNat_setWidth]
+    have h6 : (first &&& 0x3F).toNat < 2 ^ 6 := by
+      rw [UInt8.toNat_and, show (0x3F : UInt8).toNat = 2 ^ 6 - 1 from rfl,
+        Nat.and_two_pow_sub_one_eq_mod]
+      exact Nat.mod_lt _ (by decide)
+    rw [Nat.mod_eq_of_lt (by omega)]; exact h6
+  apply UInt64.le_iff_toNat_le.mpr
+  have hm : (0x3FFF : UInt64).toNat = 2 ^ 14 - 1 := by decide
+  rw [hm]
+  exact Nat.le_sub_one_of_lt (u64_shl8_or_u8_lt _ _ 6 (by omega) hf)
 
 private theorem varint_read_4_ok (src : Array UInt8) (idx : Int64) (first : UInt8)
     (hlo : 0 ≤ idx.toInt) (hhi : idx.toInt.toNat + 4 ≤ src.size) (hsz : src.size < 2 ^ 63) :
@@ -215,7 +257,15 @@ private theorem varint_read_4_ok (src : Array UInt8) (idx : Int64) (first : UInt
   simp only [cast_u8_u64_eq, shl_u64_nat_eq]
   have hc8 : UInt64.ofNat (8 % 64) = 8 := by decide
   rw [hc8]
-  bv_decide
+  have h1 : v1.toNat < 2 ^ 14 := by
+    have := UInt64.le_iff_toNat_le.mp hv1_le
+    have hm : (0x3FFF : UInt64).toNat = 2 ^ 14 - 1 := by decide
+    omega
+  apply UInt64.le_iff_toNat_le.mpr
+  have hm : (0x3FFFFFFF : UInt64).toNat = 2 ^ 30 - 1 := by decide
+  rw [hm]
+  exact Nat.le_sub_one_of_lt
+    (u64_shl8_or_u8_lt _ _ 22 (by omega) (u64_shl8_or_u8_lt _ _ 14 (by omega) h1))
 
 private theorem varint_read_8_ok (src : Array UInt8) (idx : Int64) (first : UInt8)
     (hlo : 0 ≤ idx.toInt) (hhi : idx.toInt.toNat + 8 ≤ src.size) (hsz : src.size < 2 ^ 63) :
@@ -267,7 +317,18 @@ private theorem varint_read_8_ok (src : Array UInt8) (idx : Int64) (first : UInt
   simp only [QUIC_VARINT_MAX, cast_u8_u64_eq, shl_u64_nat_eq]
   have hc8 : UInt64.ofNat (8 % 64) = 8 := by decide
   rw [hc8]
-  bv_decide
+  have h1 : v3.toNat < 2 ^ 30 := by
+    have := UInt64.le_iff_toNat_le.mp hv3_le
+    have hm : (0x3FFFFFFF : UInt64).toNat = 2 ^ 30 - 1 := by decide
+    omega
+  apply UInt64.le_iff_toNat_le.mpr
+  have hm : (0x3FFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 62 - 1 := by decide
+  rw [hm]
+  exact Nat.le_sub_one_of_lt
+    (u64_shl8_or_u8_lt _ _ 54 (by omega)
+      (u64_shl8_or_u8_lt _ _ 46 (by omega)
+        (u64_shl8_or_u8_lt _ _ 38 (by omega)
+          (u64_shl8_or_u8_lt _ _ 30 (by omega) h1))))
 
 -- ---- `decode_varint_cursor` & `decode_varint` (RFC 9000 §16) ----
 
@@ -358,7 +419,13 @@ theorem decode_varint_cursor_ok_spec (src : Array UInt8) (idx : Int64)
     refine ⟨(Hiss.cast (first &&& 0x3F) : UInt64), idx + Int64.ofNat vl, ?_, ?_, hnext_to, by omega⟩
     · simp only [hvl, show (Int64.ofNat 1 == 1) = true by decide, ↓reduceIte]
       rfl
-    · simp only [QUIC_VARINT_MAX, cast_u8_u64_eq]; bv_decide
+    · simp only [QUIC_VARINT_MAX, cast_u8_u64_eq]
+      apply UInt64.le_iff_toNat_le.mpr
+      change ((first &&& 0x3F).toBitVec.setWidth 64).toNat ≤ (0x3FFFFFFFFFFFFFFF : UInt64).toNat
+      have hlt : (first &&& 0x3F).toNat < 256 := (first &&& 0x3F).toBitVec.isLt
+      rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by omega)]
+      have hm : (0x3FFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 62 - 1 := by decide
+      omega
   · have hvl : vl = 2 := by simp [vl, h2]
     obtain ⟨v, hv, hv_le⟩ := varint_read_2_ok src idx first hlo (by omega) (by omega)
     refine ⟨v, idx + Int64.ofNat vl, ?_,

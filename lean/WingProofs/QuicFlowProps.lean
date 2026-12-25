@@ -3,7 +3,6 @@
 
 -- Formal proofs over `WingProofs.Gen.QuicFlow` (translated from goose-wing/quic/flow_control.goose).
 -- Covers RFC 9000 §4.1/§4.2/§19.9 connection flow-control monotonicity, credit conservation, and window updates.
-import Std.Tactic.BVDecide
 import WingProofs.Gen.QuicFlow
 
 namespace WingProofs.QuicFlowProps
@@ -190,10 +189,22 @@ theorem calc_window_renewal_threshold_zero :
 
 theorem calc_window_renewal_threshold_bounds (w : UInt64) (hw : 0 < w) :
     1 ≤ calc_window_renewal_threshold w ∧ calc_window_renewal_threshold w ≤ w := by
-  simp only [calc_window_renewal_threshold, Hiss.max, shr_u64_nat_eq, Id.run, pure, Pure.pure]
+  have hw_pos : 0 < w.toNat := UInt64.lt_iff_toNat_lt.mp hw
+  have hne : (w == 0) = false := beq_false_of_ne (fun h => by subst h; exact absurd hw_pos (by decide))
+  simp only [calc_window_renewal_threshold, Hiss.max, shr_u64_nat_eq, hne,
+             Bool.false_eq_true, ↓reduceIte, Id.run, pure, Pure.pure]
   have hc1 : UInt64.ofNat (1 % 64) = 1 := by decide
   rw [hc1]
-  refine ⟨?_, ?_⟩ <;> repeat' split <;> bv_decide
+  have hsh : (w >>> (1 : UInt64)).toNat = w.toNat / 2 := by
+    rw [UInt64.toNat_shiftRight, show (1 : UInt64).toNat % 64 = 1 from rfl,
+      Nat.shiftRight_eq_div_pow]
+  split
+  · rename_i hlt
+    have hlt_n : (1 : UInt64).toNat < (w >>> (1 : UInt64)).toNat := UInt64.lt_iff_toNat_lt.mp hlt
+    exact ⟨UInt64.le_iff_toNat_le.mpr (by omega),
+           UInt64.le_iff_toNat_le.mpr (by rw [hsh]; omega)⟩
+  · exact ⟨UInt64.le_refl _,
+           UInt64.le_iff_toNat_le.mpr (by change 1 ≤ w.toNat; omega)⟩
 
 theorem calc_window_renewal_threshold_half (w : UInt64) (hw : 2 ≤ w) :
     (calc_window_renewal_threshold w).toNat = w.toNat / 2 := by
@@ -224,7 +235,11 @@ theorem calc_window_renewal_threshold_half (w : UInt64) (hw : 2 ≤ w) :
 theorem calc_advertised_window_candidate_le_max (base w : UInt64) :
     calc_advertised_window_candidate base w ≤ QUIC_VARINT_MAX := by
   simp only [calc_advertised_window_candidate, QUIC_VARINT_MAX, Id.run, pure, Pure.pure]
-  split <;> bv_decide
+  split
+  · exact UInt64.le_refl _
+  · rename_i h
+    simp only [Bool.or_eq_true, not_or] at h
+    exact UInt64.not_lt.mp (fun hlt => h.2 (decide_eq_true hlt))
 
 theorem calc_advertised_window_candidate_exact (base w : UInt64)
     (h : base.toNat + w.toNat ≤ QUIC_VARINT_MAX.toNat) :
