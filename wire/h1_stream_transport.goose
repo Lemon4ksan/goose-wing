@@ -41,8 +41,21 @@ const H1_STREAM_MAX_BODY_BYTES: i64 = 67108864;
 // Zero-allocation HTTP/1.1 exchange driver wrapping any `<Io>` implementing
 // `core::stream_send`, `core::stream_recv`, and `core::stream_close`.
 struct H1StreamTransport<Io> {
-    io:         Io,
-    timeout_ms: u32 = 5000,
+    io:                Io,
+    timeout_ms:        u32        = 5000,
+    pending_tunnel_rx: u8[..4096] = [],
+}
+
+// Drains buffered post-CONNECT tunnel bytes before delegating subsequent reads to `t.io`.
+fn recv_slice<Io>(t: H1StreamTransport<Io>&, dst: u8[:], timeout_ms: u32 = 5000) -> i32 {
+    guard dst.len > 0 else { return 0; }
+    if t.pending_tunnel_rx.len > 0 {
+        let take = min(dst.len, t.pending_tunnel_rx.len);
+        dst[..take].copy_from(t.pending_tunnel_rx[..take]);
+        t.pending_tunnel_rx.compact_wire_buffer(take);
+        return take as i32;
+    }
+    return core::stream_recv(t.io, dst, timeout_ms);
 }
 
 fn stream_send_all<Io>(io: Io&, data: const u8[:]) -> bool {
@@ -431,12 +444,34 @@ fn format_h1_stream_connect_authority<B>(url_val: const core::Url&, out: B&) -> 
     return out.try_push(':') && out.try_append(port_buf[..]);
 }
 
+fn finish_h1_stream_exchange<Io>(
+    t:        H1StreamTransport<Io>&,
+    method:   const u8[:],
+    status:   u16,
+    res:      http::Response&,
+    leftover: const u8[:],
+) -> core::LayerVerdict {
+    // Defense(connect-tunnel-handoff): RFC 9110 Section 9.3.6 bytes arriving after a 2xx
+    // CONNECT head belong to the tunnel, never res.body; keep them for subsequent recv_slice.
+    if method.eq_ascii_fold(rfc::METHOD_CONNECT) && status >= 200 && status < 300 {
+        if leftover.len > 0 && !t.pending_tunnel_rx.try_append(leftover) {
+            return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_HEAD };
+        }
+        return core::LayerVerdict.Continue;
+    }
+    if is_h1_bodyless_response(method, status) {
+        return core::LayerVerdict.Continue;
+    }
+    return read_h1_stream_framed_body(t, res, leftover);
+}
+
 // Encodes `req` over `t.io` and decodes the HTTP/1.1 response into `res` (RFC 9112 Section 6.3).
 fn send_exchange<Io>(
     t:   H1StreamTransport<Io>&,
     req: const http::Request&,
     res: http::Response&,
 ) -> core::LayerVerdict {
+    t.pending_tunnel_rx.clear();
     guard validate_h1_stream_request_framing(req) else {
         return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_ENCODE };
     }
@@ -478,8 +513,5 @@ fn send_exchange<Io>(
         return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_HEAD };
     }
     res.status_code = status as i32;
-    if is_h1_bodyless_response(req.method[..], status) {
-        return core::LayerVerdict.Continue;
-    }
-    return read_h1_stream_framed_body(t, res, rx_buf[body_off..]);
+    return finish_h1_stream_exchange(t, req.method[..], status, res, rx_buf[body_off..]);
 }
