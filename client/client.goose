@@ -590,6 +590,7 @@ fn set_timeout_ms(session: Session&, ms: i64) {
 inline fn drain_session_connections(session: Session&) {
     net::drain_stream_pool(session.pool);
     client_internal::close_session_h3_endpoints(session);
+    client_internal::trim_h2_mux_sidecars();
 }
 
 // Closes all idle and active connections in the session's TCP/H2 and QUIC/H3 pools

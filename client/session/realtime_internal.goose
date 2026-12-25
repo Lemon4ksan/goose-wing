@@ -119,9 +119,17 @@ struct LiveWtSlot {
 }
 
 var g_live_ws_slots:     LiveWsSlot[>..]     = [];
+var g_live_ws_free:      i32[>..<]           = [];
+var g_live_ws_hint:      i32[16]             = [-1; 16];
 var g_live_sse_slots:    LiveSseSlot[>..]    = [];
+var g_live_sse_free:     i32[>..<]           = [];
+var g_live_sse_hint:     i32[16]             = [-1; 16];
 var g_live_masque_slots: LiveMasqueSlot[>..] = [];
+var g_live_masque_free:  i32[>..<]           = [];
+var g_live_masque_hint:  i32[16]             = [-1; 16];
 var g_live_wt_slots:     LiveWtSlot[>..]     = [];
+var g_live_wt_free:      i32[>..<]           = [];
+var g_live_wt_hint:      i32[16]             = [-1; 16];
 var g_live_next_handle = 1 as u64;
 
 fn next_live_rt_handle() -> u64 {
@@ -181,88 +189,70 @@ fn prepare_ws_upgrade_request<B>(
     return req, true;
 }
 
-fn find_live_ws_slot(handle_id: u64) -> i64 {
+inline fn record_live_rt_hint(hint: i32[:], handle_id: u64, idx: i64) {
+    guard handle_id > 0 && idx >= 0 && idx < 0x7FFFFFFF && hint.len > 0 else { return; }
+    let bucket = (handle_id % (hint.len as u64)) as i64;
+    guard bucket >= 0 && bucket < hint.len else { return; }
+    hint[bucket] = idx as! i32;
+}
+
+fn find_live_rt_slot<T>(slots: const T[:], hint: const i32[:], handle_id: u64) -> i64 {
     guard handle_id > 0 else { return -1; }
-    for i in g_live_ws_slots.len {
-        if g_live_ws_slots[i].active && g_live_ws_slots[i].handle_id == handle_id {
+    if hint.len > 0 {
+        let bucket = (handle_id % (hint.len as u64)) as i64;
+        if bucket >= 0 && bucket < hint.len {
+            let h_idx = hint[bucket] as i64;
+            if h_idx >= 0 && h_idx < slots.len && slots[h_idx].active && slots[h_idx].handle_id == handle_id {
+                return h_idx;
+            }
+        }
+    }
+    // Fallback handles hint collisions and slots pushed directly by white-box tests.
+    for i in slots.len {
+        if slots[i].active && slots[i].handle_id == handle_id {
             return i;
         }
     }
     return -1;
 }
 
-fn alloc_live_ws_slot() -> i64 {
-    for i in g_live_ws_slots.len {
-        if !g_live_ws_slots[i].active { return i; }
+fn alloc_live_rt_slot<T>(slots: T[>..]&, free_stack: i32[>..<]&, hint: i32[:]) -> i64 {
+    if slots.len == 0 {
+        free_stack.clear();
+        for &h in hint { h = -1; }
     }
-    if g_live_ws_slots.len < LIVE_RT_CAP {
-        g_live_ws_slots.push(LiveWsSlot { .. });
-        return g_live_ws_slots.len - 1;
-    }
-    return -1;
-}
-
-fn find_live_sse_slot(handle_id: u64) -> i64 {
-    guard handle_id > 0 else { return -1; }
-    for i in g_live_sse_slots.len {
-        if g_live_sse_slots[i].active && g_live_sse_slots[i].handle_id == handle_id {
-            return i;
+    while free_stack.len > 0 {
+        let idx = free_stack.pop() as i64;
+        if idx >= 0 && idx < slots.len && !slots[idx].active {
+            return idx;
         }
     }
-    return -1;
-}
-
-fn alloc_live_sse_slot() -> i64 {
-    for i in g_live_sse_slots.len {
-        if !g_live_sse_slots[i].active { return i; }
-    }
-    if g_live_sse_slots.len < LIVE_RT_CAP {
-        g_live_sse_slots.push(LiveSseSlot { .. });
-        return g_live_sse_slots.len - 1;
+    if slots.len < LIVE_RT_CAP {
+        slots.push(default<T>());
+        return slots.len - 1;
     }
     return -1;
 }
 
-fn find_live_masque_slot(handle_id: u64) -> i64 {
-    guard handle_id > 0 else { return -1; }
-    for i in g_live_masque_slots.len {
-        if g_live_masque_slots[i].active && g_live_masque_slots[i].handle_id == handle_id {
-            return i;
+fn release_live_rt_slot<T>(slots: T[>..]&, free_stack: i32[>..<]&, hint: i32[:], idx: i64) {
+    guard idx >= 0 && idx < slots.len && idx < 0x7FFFFFFF else { return; }
+    let hid = slots[idx].handle_id;
+    let was_active = slots[idx].active;
+    if hid > 0 && hint.len > 0 {
+        let bucket = (hid % (hint.len as u64)) as i64;
+        if bucket >= 0 && bucket < hint.len && (hint[bucket] as i64) == idx {
+            hint[bucket] = -1;
         }
     }
-    return -1;
+    slots[idx] = default<T>();
+    if was_active {
+        free_stack.push(idx as! i32);
+    }
 }
 
-fn alloc_live_masque_slot() -> i64 {
-    for i in g_live_masque_slots.len {
-        if !g_live_masque_slots[i].active { return i; }
-    }
-    if g_live_masque_slots.len < LIVE_RT_CAP {
-        g_live_masque_slots.push(LiveMasqueSlot { .. });
-        return g_live_masque_slots.len - 1;
-    }
-    return -1;
-}
-
-fn find_live_wt_slot(handle_id: u64) -> i64 {
-    guard handle_id > 0 else { return -1; }
-    for i in g_live_wt_slots.len {
-        if g_live_wt_slots[i].active && g_live_wt_slots[i].handle_id == handle_id {
-            return i;
-        }
-    }
-    return -1;
-}
-
-fn alloc_live_wt_slot() -> i64 {
-    for i in g_live_wt_slots.len {
-        if !g_live_wt_slots[i].active { return i; }
-    }
-    if g_live_wt_slots.len < LIVE_RT_CAP {
-        g_live_wt_slots.push(LiveWtSlot { .. });
-        return g_live_wt_slots.len - 1;
-    }
-    return -1;
+inline fn reclaim_unused_live_rt_slot<T>(slots: const T[:], free_stack: i32[>..<]&, idx: i64) {
+    guard idx >= 0 && idx < slots.len && idx < 0x7FFFFFFF && !slots[idx].active else { return; }
+    free_stack.push(idx as! i32);
 }
 
 fn dial_live_stream_socket(
@@ -402,7 +392,7 @@ fn release_h2_realtime_stream(
         }
         if h2_rx_buf.len > 0 {
             let hidx = conn.hpack_slot as i32;
-            let kept = if hidx >= 0 && hidx < 64 {
+            let kept = if hidx >= 0 && hidx < http2::MAX_POOLED_HPACK_SLOTS {
                 mux_raw_rx_append(hidx, h2_rx_buf)
             } else {
                 conn.rx_buf.len == 0 && conn.rx_buf.try_set(h2_rx_buf)
@@ -468,7 +458,7 @@ fn open_h2_extended_connect_stream(
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "connect", "HTTP/2 stream ID exhausted");
     }
     let hpack_idx, is_new = net::acquire_hpack_slot_id(conn);
-    guard hpack_idx >= 0 && hpack_idx < 64 else {
+    guard ensure_h2_mux_slot(hpack_idx) else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "connect", "HPACK slot exhausted");
     }
     if is_new {
@@ -481,7 +471,7 @@ fn open_h2_extended_connect_stream(
         net::sanitize_tunnel_headers_for_origin(req.headers);
     }
     var hdr_wire: u8[..65536] = [];
-    guard encode_h2_headers_block(
+    guard hpack_idx < g_h2_mux_peer_max_frame.len && encode_h2_headers_block(
         "CONNECT", p_url, p_url.is_secure_scheme(), req.headers, hpack_enc,
         sid, false, !conn.h2_preface_sent, hdr_wire, g_h2_mux_peer_max_frame[hpack_idx], shaping.h2,
     ) else {
@@ -663,13 +653,17 @@ fn ws_perform_handshake_h1_live(
 ) -> realtime::WebSocketSession, http::Response, http::Error {
     var resp = http::Response { .. };
     var ws_sess = realtime::new_websocket_session(true);
-    let ls_idx = alloc_live_ws_slot();
+    let ls_idx = alloc_live_rt_slot(g_live_ws_slots, g_live_ws_free, g_live_ws_hint[..]);
     guard ls_idx >= 0 else {
         let err = http::make_error(
             rfc::STATUS_SERVICE_UNAVAILABLE, "websocket_handshake", "WebSocket handle table full",
         );
         return ws_sess, resp, err;
     }
+    var slot_committed = false;
+    defer if !slot_committed {
+        reclaim_unused_live_rt_slot(g_live_ws_slots[..], g_live_ws_free, ls_idx);
+    };
     var proxy_url: u8[..256] = [];
     var proxy_chain = net::ProxyChain { .. };
     var p_url = copy(url_val);
@@ -752,6 +746,8 @@ fn ws_perform_handshake_h1_live(
             return realtime::new_websocket_session(true), resp, err;
         }
     }
+    record_live_rt_hint(g_live_ws_hint[..], hid, ls_idx);
+    slot_committed = true;
     committed = true;
     return ws_sess, resp, http::Error { .. };
 }
@@ -761,96 +757,109 @@ fn ws_perform_handshake(
     req:        http::Request&,
     client_key: const u8[:],
 ) -> realtime::WebSocketSession, http::Response, http::Error {
-    if session.mock_routes.len == 0 {
-        let parsed, url_err = core::parse_url(req.url[..]);
-        guard url_err == core::UrlParseError.None && parsed.valid else {
-            return realtime::new_websocket_session(true), http::Response { .. }, http::make_error(
-                rfc::STATUS_BAD_REQUEST, "websocket_handshake", "invalid WebSocket URL",
-            );
+    if session.mock_routes.len > 0 {
+        let resp, err = client::do(session, req);
+        guard http::ok(err) else {
+            return realtime::new_websocket_session(true), resp, err;
         }
-        let ls_idx = alloc_live_ws_slot();
+        var ws_sess = realtime::new_websocket_session(true);
+        let v_err = validate_ws_101_response(req, resp, client_key, ws_sess);
+        guard http::ok(v_err) else {
+            return realtime::new_websocket_session(true), resp, v_err;
+        }
+        return ws_sess, resp, http::Error { .. };
+    }
+    let parsed, url_err = core::parse_url(req.url[..]);
+    guard url_err == core::UrlParseError.None && parsed.valid else {
+        return realtime::new_websocket_session(true), http::Response { .. }, http::make_error(
+            rfc::STATUS_BAD_REQUEST, "websocket_handshake", "invalid WebSocket URL",
+        );
+    }
+    let read_tmo = calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, 0);
+    if session.http3_only {
+        let ls_idx = alloc_live_rt_slot(g_live_ws_slots, g_live_ws_free, g_live_ws_hint[..]);
         guard ls_idx >= 0 else {
             return realtime::new_websocket_session(true), http::Response { .. }, http::make_error(
                 rfc::STATUS_SERVICE_UNAVAILABLE, "websocket_handshake", "WebSocket handle table full",
             );
         }
-        let read_tmo = calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, 0);
-        if session.http3_only {
-            var h3_slot: i64 = -1;
-            var h3_gen = 0 as u64;
-            var h3_sid = 0 as u64;
-            var resp3 = http::Response { .. };
-            let h3_err = open_h3_extended_connect_stream(
-                session, parsed, req.headers, "websocket", h3_slot, h3_gen, h3_sid, resp3,
-            );
-            guard http::ok(h3_err) else { return realtime::new_websocket_session(true), resp3, h3_err; }
-            var h3_committed = false;
-            defer if !h3_committed { retire_h3_ep_stream(h3_slot, h3_gen, h3_sid); };
-            var ws3 = realtime::new_websocket_session(true);
-            let v3 = validate_ws_h2_h3_200_response(req, resp3, ws3);
-            guard http::ok(v3) else { return realtime::new_websocket_session(true), resp3, v3; }
-            let hid = next_live_rt_handle();
-            ws3.user_tag = hid;
-            let tbl_err = http::make_error(
+        var slot_committed = false;
+        defer if !slot_committed { reclaim_unused_live_rt_slot(g_live_ws_slots[..], g_live_ws_free, ls_idx); };
+        var h3_slot: i64 = -1;
+        var h3_gen = 0 as u64;
+        var h3_sid = 0 as u64;
+        var resp3 = http::Response { .. };
+        let h3_err = open_h3_extended_connect_stream(
+            session, parsed, req.headers, "websocket", h3_slot, h3_gen, h3_sid, resp3,
+        );
+        guard http::ok(h3_err) else { return realtime::new_websocket_session(true), resp3, h3_err; }
+        var h3_committed = false;
+        defer if !h3_committed { retire_h3_ep_stream(h3_slot, h3_gen, h3_sid); };
+        var ws3 = realtime::new_websocket_session(true);
+        let v3 = validate_ws_h2_h3_200_response(req, resp3, ws3);
+        guard http::ok(v3) else { return realtime::new_websocket_session(true), resp3, v3; }
+        let hid = next_live_rt_handle();
+        ws3.user_tag = hid;
+        let tbl_err = http::make_error(
+            rfc::STATUS_SERVICE_UNAVAILABLE, "websocket_handshake", "WebSocket handle table full",
+        );
+        guard ls_idx >= 0 && ls_idx < g_live_ws_slots.len else {
+            return realtime::new_websocket_session(true), resp3, tbl_err;
+        }
+        if h3_slot >= 0 && h3_slot < g_h3_ep_pool.len && is_live_h3_ep_slot(h3_slot, h3_gen) {
+            g_h3_ep_pool[h3_slot].in_use = core::add_sat_i64(g_h3_ep_pool[h3_slot].in_use, 1) as i32;
+        }
+        g_live_ws_slots[ls_idx] = LiveWsSlot {
+            active:      true, handle_id: hid, mode: LIVE_MODE_H3, ws: ws3,
+            h3_slot_idx: h3_slot, h3_slot_gen: h3_gen, h3_stream_id: h3_sid, timeout_ms: read_tmo, ..
+        };
+        record_live_rt_hint(g_live_ws_hint[..], hid, ls_idx);
+        slot_committed = true;
+        h3_committed = true;
+        return ws3, resp3, http::Error { .. };
+    }
+    if session.http2_prior_knowledge || session.tls_alpn[..] == "h2" {
+        let ls_idx = alloc_live_rt_slot(g_live_ws_slots, g_live_ws_free, g_live_ws_hint[..]);
+        guard ls_idx >= 0 else {
+            return realtime::new_websocket_session(true), http::Response { .. }, http::make_error(
                 rfc::STATUS_SERVICE_UNAVAILABLE, "websocket_handshake", "WebSocket handle table full",
             );
-            guard ls_idx >= 0 && ls_idx < g_live_ws_slots.len else {
-                return realtime::new_websocket_session(true), resp3, tbl_err;
-            }
-            if h3_slot >= 0 && h3_slot < g_h3_ep_pool.len && is_live_h3_ep_slot(h3_slot, h3_gen) {
-                g_h3_ep_pool[h3_slot].in_use = core::add_sat_i64(g_h3_ep_pool[h3_slot].in_use, 1) as i32;
-            }
-            g_live_ws_slots[ls_idx] = LiveWsSlot {
-                active:      true, handle_id: hid, mode: LIVE_MODE_H3, ws: ws3,
-                h3_slot_idx: h3_slot, h3_slot_gen: h3_gen, h3_stream_id: h3_sid, timeout_ms: read_tmo, ..
-            };
-            h3_committed = true;
-            return ws3, resp3, http::Error { .. };
         }
-        if session.http2_prior_knowledge || session.tls_alpn[..] == "h2" {
-            var cid: i32 = -1;
-            var sid: u32 = 0;
-            var resp2 = http::Response { .. };
-            var h2_left: u8[..65536] = [];
-            let h2_err = open_h2_extended_connect_stream(
-                session, parsed, req.headers, "websocket", cid, sid, resp2, h2_left,
-            );
-            guard http::ok(h2_err) else { return realtime::new_websocket_session(true), resp2, h2_err; }
-            var ws2 = realtime::new_websocket_session(true);
-            let v2 = validate_ws_h2_h3_200_response(req, resp2, ws2);
-            guard http::ok(v2) else {
-                release_h2_realtime_stream(session, cid, sid, true, h2_left[..]);
-                return realtime::new_websocket_session(true), resp2, v2;
-            }
-            let hid = next_live_rt_handle();
-            ws2.user_tag = hid;
-            let tbl_err = http::make_error(
-                rfc::STATUS_SERVICE_UNAVAILABLE, "websocket_handshake", "WebSocket handle table full",
-            );
-            guard ls_idx >= 0 && ls_idx < g_live_ws_slots.len else {
-                release_h2_realtime_stream(session, cid, sid, true, h2_left[..]);
-                return realtime::new_websocket_session(true), resp2, tbl_err;
-            }
-            g_live_ws_slots[ls_idx] = LiveWsSlot {
-                active:    true, handle_id: hid, mode: LIVE_MODE_H2, ws: ws2,
-                conn_id:   cid, h2_stream_id: sid, timeout_ms: read_tmo,
-                h2_rx_buf: copy(h2_left), ..
-            };
-            return ws2, resp2, http::Error { .. };
+        var slot_committed = false;
+        defer if !slot_committed { reclaim_unused_live_rt_slot(g_live_ws_slots[..], g_live_ws_free, ls_idx); };
+        var cid: i32 = -1;
+        var sid: u32 = 0;
+        var resp2 = http::Response { .. };
+        var h2_left: u8[..65536] = [];
+        let h2_err = open_h2_extended_connect_stream(
+            session, parsed, req.headers, "websocket", cid, sid, resp2, h2_left,
+        );
+        guard http::ok(h2_err) else { return realtime::new_websocket_session(true), resp2, h2_err; }
+        var ws2 = realtime::new_websocket_session(true);
+        let v2 = validate_ws_h2_h3_200_response(req, resp2, ws2);
+        guard http::ok(v2) else {
+            release_h2_realtime_stream(session, cid, sid, true, h2_left[..]);
+            return realtime::new_websocket_session(true), resp2, v2;
         }
-        return ws_perform_handshake_h1_live(session, req, parsed, client_key);
+        let hid = next_live_rt_handle();
+        ws2.user_tag = hid;
+        let tbl_err = http::make_error(
+            rfc::STATUS_SERVICE_UNAVAILABLE, "websocket_handshake", "WebSocket handle table full",
+        );
+        guard ls_idx >= 0 && ls_idx < g_live_ws_slots.len else {
+            release_h2_realtime_stream(session, cid, sid, true, h2_left[..]);
+            return realtime::new_websocket_session(true), resp2, tbl_err;
+        }
+        g_live_ws_slots[ls_idx] = LiveWsSlot {
+            active:    true, handle_id: hid, mode: LIVE_MODE_H2, ws: ws2,
+            conn_id:   cid, h2_stream_id: sid, timeout_ms: read_tmo,
+            h2_rx_buf: copy(h2_left), ..
+        };
+        record_live_rt_hint(g_live_ws_hint[..], hid, ls_idx);
+        slot_committed = true;
+        return ws2, resp2, http::Error { .. };
     }
-
-    let resp, err = client::do(session, req);
-    guard http::ok(err) else {
-        return realtime::new_websocket_session(true), resp, err;
-    }
-    var ws_sess = realtime::new_websocket_session(true);
-    let v_err = validate_ws_101_response(req, resp, client_key, ws_sess);
-    guard http::ok(v_err) else {
-        return realtime::new_websocket_session(true), resp, v_err;
-    }
-    return ws_sess, resp, http::Error { .. };
+    return ws_perform_handshake_h1_live(session, req, parsed, client_key);
 }
 
 fn send_raw_on_live_ws(session: client::Session&, slot: LiveWsSlot&, data: const u8[:]) -> bool {
@@ -951,7 +960,7 @@ fn recv_h2_realtime_chunk<B>(
     guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
     let conn .= session.pool.conns[c_idx];
     let hpack_idx, _ = net::acquire_hpack_slot_id(conn);
-    guard hpack_idx >= 0 && hpack_idx < 64 else { return false; }
+    guard hpack_idx >= 0 && (hpack_idx as i64) < http2::MAX_POOLED_HPACK_SLOTS else { return false; }
     let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
 
     var tmp_s = client::ResponseStream { h2_stream_id: stream_id, read_timeout_ms: timeout_ms, .. };
@@ -1024,7 +1033,7 @@ fn ws_live_send_op(
     opcode:  u8,
     payload: const u8[:],
 ) -> bool {
-    let idx = find_live_ws_slot(ws_sess.user_tag);
+    let idx = find_live_rt_slot(g_live_ws_slots[..], g_live_ws_hint[..], ws_sess.user_tag);
     guard idx >= 0 && idx < g_live_ws_slots.len else { return false; }
     let slot .= g_live_ws_slots[idx];
     if opcode == rfc::WS_OPCODE_TEXT {
@@ -1091,7 +1100,7 @@ fn ws_live_recv_op(
     out_payload: u8[>..]&,
 ) -> bool {
     out_payload.clear();
-    let idx = find_live_ws_slot(ws_sess.user_tag);
+    let idx = find_live_rt_slot(g_live_ws_slots[..], g_live_ws_hint[..], ws_sess.user_tag);
     guard idx >= 0 && idx < g_live_ws_slots.len else { return false; }
     let slot .= g_live_ws_slots[idx];
     // Defense(ws-recv-bounds): Enforce overall deadline and control/fragment caps matching
@@ -1130,7 +1139,7 @@ fn ws_live_close_op(
     code:    u16,
     reason:  const u8[:],
 ) {
-    let idx = find_live_ws_slot(ws_sess.user_tag);
+    let idx = find_live_rt_slot(g_live_ws_slots[..], g_live_ws_hint[..], ws_sess.user_tag);
     guard idx >= 0 && idx < g_live_ws_slots.len else { return; }
     let slot .= g_live_ws_slots[idx];
     var close_wire: u8[..256] = [];
@@ -1154,8 +1163,7 @@ fn ws_live_close_op(
     ws_sess = slot.ws;
     ws_sess.is_closed = true;
     ws_sess.user_tag = 0;
-    guard idx >= 0 && idx < g_live_ws_slots.len else { return; }
-    g_live_ws_slots[idx] = LiveWsSlot { .. };
+    release_live_rt_slot(g_live_ws_slots, g_live_ws_free, g_live_ws_hint[..], idx);
 }
 
 fn sse_perform_connect(
@@ -1165,12 +1173,16 @@ fn sse_perform_connect(
 ) -> realtime::SseSubscription, http::Response, http::Error {
     var eff_sub = sub;
     if session.mock_routes.len == 0 {
-        let ls_idx = alloc_live_sse_slot();
+        let ls_idx = alloc_live_rt_slot(g_live_sse_slots, g_live_sse_free, g_live_sse_hint[..]);
         guard ls_idx >= 0 else {
             return eff_sub, http::Response { .. }, http::make_error(
                 rfc::STATUS_SERVICE_UNAVAILABLE, "sse_connect", "SSE handle table full",
             );
         }
+        var slot_committed = false;
+        defer if !slot_committed {
+            reclaim_unused_live_rt_slot(g_live_sse_slots[..], g_live_sse_free, ls_idx);
+        };
         var sig = client::AbortSignal { .. };
         var stream = client::ResponseStream { .. };
         let open_err = open_stream_with_pipeline(session, req, sig, stream);
@@ -1203,6 +1215,8 @@ fn sse_perform_connect(
             );
         }
         g_live_sse_slots[ls_idx] = LiveSseSlot { active: true, handle_id: hid, stream: copy(stream) };
+        record_live_rt_hint(g_live_sse_hint[..], hid, ls_idx);
+        slot_committed = true;
         return eff_sub, resp, http::Error { .. };
     }
 
@@ -1228,7 +1242,7 @@ fn sse_live_read_events<E>(
     sub:        realtime::SseSubscription&,
     out_events: E&,
 ) -> bool {
-    let idx = find_live_sse_slot(sub.handle_id);
+    let idx = find_live_rt_slot(g_live_sse_slots[..], g_live_sse_hint[..], sub.handle_id);
     guard idx >= 0 && idx < g_live_sse_slots.len else { return false; }
     let slot .= g_live_sse_slots[idx];
     var buf: u8[8192] = [0; 8192];
@@ -1243,8 +1257,7 @@ fn sse_live_read_events<E>(
         }
         if st == client::ResponseStreamReadStatus.Eof {
             sub.connected = false;
-            guard idx >= 0 && idx < g_live_sse_slots.len else { return out_events.len > init_len; }
-            g_live_sse_slots[idx] = LiveSseSlot { .. };
+            release_live_rt_slot(g_live_sse_slots, g_live_sse_free, g_live_sse_hint[..], idx);
             return out_events.len > init_len;
         }
         return out_events.len > init_len;
@@ -1252,11 +1265,10 @@ fn sse_live_read_events<E>(
 }
 
 fn sse_live_close(session: client::Session&, sub: realtime::SseSubscription&) {
-    let idx = find_live_sse_slot(sub.handle_id);
+    let idx = find_live_rt_slot(g_live_sse_slots[..], g_live_sse_hint[..], sub.handle_id);
     guard idx >= 0 && idx < g_live_sse_slots.len else { return; }
     client::close_response_stream(session, g_live_sse_slots[idx].stream);
-    guard idx >= 0 && idx < g_live_sse_slots.len else { return; }
-    g_live_sse_slots[idx] = LiveSseSlot { .. };
+    release_live_rt_slot(g_live_sse_slots, g_live_sse_free, g_live_sse_hint[..], idx);
     sub.connected = false;
     sub.handle_id = 0;
 }
@@ -1330,13 +1342,17 @@ fn execute_masque_connect_live(
             rfc::STATUS_BAD_REQUEST, "masque", "invalid proxy URL",
         );
     }
-    let m_idx = alloc_live_masque_slot();
+    let m_idx = alloc_live_rt_slot(g_live_masque_slots, g_live_masque_free, g_live_masque_hint[..]);
     guard m_idx >= 0 else {
         tunnel.state = net::MasqueTunnelState.Failed;
         return tunnel, http::Response { .. }, http::make_error(
             rfc::STATUS_SERVICE_UNAVAILABLE, "masque", "MASQUE handle table full",
         );
     }
+    var slot_committed = false;
+    defer if !slot_committed {
+        reclaim_unused_live_rt_slot(g_live_masque_slots[..], g_live_masque_free, m_idx);
+    };
     let proto_name: const u8[:] = if tunnel.config.mode == net::MasqueProtocolMode.ConnectIp {
         "connect-ip"
     } else {
@@ -1369,6 +1385,8 @@ fn execute_masque_connect_live(
                 active:      true, handle_id: hid, mode: LIVE_MODE_H3,
                 h3_slot_idx: h3_slot, h3_slot_gen: h3_gen, h3_stream_id: h3_sid, timeout_ms: tmo, ..
             };
+            record_live_rt_hint(g_live_masque_hint[..], hid, m_idx);
+            slot_committed = true;
             return tunnel, resp3, http::Error { .. };
         }
         if http::ok(e3) {
@@ -1415,6 +1433,8 @@ fn execute_masque_connect_live(
         active:     true, handle_id: hid, mode: LIVE_MODE_H2, conn_id: cid, h2_stream_id: sid,
         timeout_ms: tmo, h2_rx_buf: copy(h2_left), ..
     };
+    record_live_rt_hint(g_live_masque_hint[..], hid, m_idx);
+    slot_committed = true;
     return tunnel, resp2, http::Error { .. };
 }
 
@@ -1483,7 +1503,7 @@ fn masque_live_send_capsule(
     tunnel:  const net::MasqueTunnelSession&,
     data:    const u8[:],
 ) -> bool {
-    let idx = find_live_masque_slot(tunnel.stream_id);
+    let idx = find_live_rt_slot(g_live_masque_slots[..], g_live_masque_hint[..], tunnel.stream_id);
     guard idx >= 0 && idx < g_live_masque_slots.len else { return false; }
     let slot .= g_live_masque_slots[idx];
     if slot.mode == LIVE_MODE_H2 {
@@ -1511,7 +1531,7 @@ fn masque_live_recv_capsule(
     out_buf: u8[>..]&,
 ) -> bool {
     out_buf.clear();
-    let idx = find_live_masque_slot(tunnel.stream_id);
+    let idx = find_live_rt_slot(g_live_masque_slots[..], g_live_masque_hint[..], tunnel.stream_id);
     guard idx >= 0 && idx < g_live_masque_slots.len else { return false; }
     let slot .= g_live_masque_slots[idx];
     if slot.mode == LIVE_MODE_H2 {
@@ -1531,7 +1551,7 @@ fn masque_live_recv_capsule(
 }
 
 fn masque_live_close(session: client::Session&, tunnel: net::MasqueTunnelSession&) {
-    let idx = find_live_masque_slot(tunnel.stream_id);
+    let idx = find_live_rt_slot(g_live_masque_slots[..], g_live_masque_hint[..], tunnel.stream_id);
     guard idx >= 0 && idx < g_live_masque_slots.len else { return; }
     let slot .= g_live_masque_slots[idx];
     if slot.mode == LIVE_MODE_H2 && slot.conn_id >= 0 {
@@ -1545,8 +1565,7 @@ fn masque_live_close(session: client::Session&, tunnel: net::MasqueTunnelSession
             retire_h3_ep_stream(h3i, slot.h3_slot_gen, slot.h3_stream_id);
         }
     }
-    guard idx >= 0 && idx < g_live_masque_slots.len else { return; }
-    g_live_masque_slots[idx] = LiveMasqueSlot { .. };
+    release_live_rt_slot(g_live_masque_slots, g_live_masque_free, g_live_masque_hint[..], idx);
     tunnel.state = net::MasqueTunnelState.Closed;
     tunnel.stream_id = 0;
 }
@@ -1562,13 +1581,17 @@ fn wt_live_connect(
     guard url_err == core::UrlParseError.None && parsed.valid else {
         return wt, resp, http::make_error(rfc::STATUS_BAD_REQUEST, "webtransport", "invalid WebTransport URL");
     }
-    let w_idx = alloc_live_wt_slot();
+    let w_idx = alloc_live_rt_slot(g_live_wt_slots, g_live_wt_free, g_live_wt_hint[..]);
     guard w_idx >= 0 else {
         let err = http::make_error(
             rfc::STATUS_SERVICE_UNAVAILABLE, "webtransport", "WebTransport handle table full",
         );
         return wt, resp, err;
     }
+    var slot_committed = false;
+    defer if !slot_committed {
+        reclaim_unused_live_rt_slot(g_live_wt_slots[..], g_live_wt_free, w_idx);
+    };
     var req = http::new_request("CONNECT", url);
     realtime::format_webtransport_connect_request(req, url, origin);
     var h3_slot: i64 = -1;
@@ -1608,12 +1631,14 @@ fn wt_live_connect(
         active:       true, handle_id: hid, h3_slot_idx: h3_slot, h3_slot_gen: h3_gen,
         h3_stream_id: h3_sid, max_sessions: max_sess, timeout_ms: tmo, ..
     };
+    record_live_rt_hint(g_live_wt_hint[..], hid, w_idx);
+    slot_committed = true;
     committed = true;
     return wt, resp, http::Error { .. };
 }
 
 fn wt_live_pump_capsules(wt: realtime::WebTransportSession&) -> bool {
-    let idx = find_live_wt_slot(wt.handle_id);
+    let idx = find_live_rt_slot(g_live_wt_slots[..], g_live_wt_hint[..], wt.handle_id);
     guard idx >= 0 && idx < g_live_wt_slots.len else { return false; }
     let slot .= g_live_wt_slots[idx];
     let h3i = slot.h3_slot_idx;
@@ -1642,7 +1667,7 @@ fn wt_live_pump_capsules(wt: realtime::WebTransportSession&) -> bool {
 }
 
 fn wt_live_close(wt: realtime::WebTransportSession&) {
-    let idx = find_live_wt_slot(wt.handle_id);
+    let idx = find_live_rt_slot(g_live_wt_slots[..], g_live_wt_hint[..], wt.handle_id);
     guard idx >= 0 && idx < g_live_wt_slots.len else { return; }
     let slot .= g_live_wt_slots[idx];
     let h3i = slot.h3_slot_idx;
@@ -1652,8 +1677,7 @@ fn wt_live_close(wt: realtime::WebTransportSession&) {
         }
         retire_h3_ep_stream(h3i, slot.h3_slot_gen, slot.h3_stream_id);
     }
-    guard idx >= 0 && idx < g_live_wt_slots.len else { return; }
-    g_live_wt_slots[idx] = LiveWtSlot { .. };
+    release_live_rt_slot(g_live_wt_slots, g_live_wt_free, g_live_wt_hint[..], idx);
     wt.is_active = false;
     wt.handle_id = 0;
 }

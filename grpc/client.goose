@@ -564,8 +564,36 @@ struct GrpcClientMuxDecodedHdr {
 var g_grpc_cli_mux_hdr_asm: GrpcClientMuxHeaderAsm[>..]  = [];
 var g_grpc_cli_mux_decoded: GrpcClientMuxDecodedHdr[>..] = [];
 
+// Compacts free entries in g_grpc_cli_mux_decoded and shrinks trailing idle header assembly slots.
+fn trim_cli_mux_headers() {
+    var w: i64 = 0;
+    for i in g_grpc_cli_mux_decoded.len {
+        guard i < g_grpc_cli_mux_decoded.len && w <= i else { break; }
+        if g_grpc_cli_mux_decoded[i].hpack_idx >= 0 {
+            if w != i {
+                g_grpc_cli_mux_decoded[w] = g_grpc_cli_mux_decoded[i];
+            }
+            w += 1;
+        }
+    }
+    if w == 0 {
+        g_grpc_cli_mux_decoded.clear();
+    } else if w < g_grpc_cli_mux_decoded.len {
+        g_grpc_cli_mux_decoded.resize(w);
+    }
+    var asm_len = g_grpc_cli_mux_hdr_asm.len;
+    while asm_len > 0 && !g_grpc_cli_mux_hdr_asm[asm_len - 1].await_cont {
+        asm_len -= 1;
+    }
+    if asm_len == 0 {
+        g_grpc_cli_mux_hdr_asm.clear();
+    } else if asm_len < g_grpc_cli_mux_hdr_asm.len {
+        g_grpc_cli_mux_hdr_asm.resize(asm_len);
+    }
+}
+
 inline fn ensure_cli_mux_hdr_slot(hpack_idx: i32) -> i64 {
-    guard hpack_idx >= 0 && hpack_idx < 64 else { return -1; }
+    guard hpack_idx >= 0 && hpack_idx < http2::MAX_POOLED_HPACK_SLOTS else { return -1; }
     while g_grpc_cli_mux_hdr_asm.len <= hpack_idx {
         g_grpc_cli_mux_hdr_asm.push(GrpcClientMuxHeaderAsm { .. });
     }
@@ -580,19 +608,14 @@ inline fn reset_cli_mux_hpack_headers(hpack_idx: i32, stream_id: u32 = 0) {
         asm.cont_flags = 0;
         asm.cont_buf.clear();
     }
-    var any_left = false;
     for &entry in g_grpc_cli_mux_decoded {
         guard entry.hpack_idx >= 0 else { continue; }
         if entry.hpack_idx == (hpack_idx as i16) && (stream_id == 0 || entry.stream_id == stream_id) {
             entry.hpack_idx = -1;
             entry.stream_id = 0;
-        } else {
-            any_left = true;
         }
     }
-    if !any_left {
-        g_grpc_cli_mux_decoded.clear();
-    }
+    trim_cli_mux_headers();
 }
 
 inline fn push_cli_mux_decoded_hdr(
@@ -602,7 +625,9 @@ inline fn push_cli_mux_decoded_hdr(
     pseudo:    const http2::PseudoHeaders&,
     hdrs:      const http::HeaderMap&,
 ) -> bool {
-    guard hpack_idx >= 0 && hpack_idx < 64 && stream_id > 0 else { return false; }
+    guard hpack_idx >= 0 && hpack_idx < http2::MAX_POOLED_HPACK_SLOTS && stream_id > 0 else {
+        return false;
+    }
     for &entry in g_grpc_cli_mux_decoded {
         if entry.hpack_idx < 0 {
             entry = GrpcClientMuxDecodedHdr {
@@ -633,7 +658,9 @@ inline fn pop_cli_mux_decoded_hdr(
     out_pseudo: http2::PseudoHeaders&,
     out_hdrs:   http::HeaderMap&,
 ) -> bool {
-    guard hpack_idx >= 0 && hpack_idx < 64 && stream_id > 0 else { return false; }
+    guard hpack_idx >= 0 && hpack_idx < http2::MAX_POOLED_HPACK_SLOTS && stream_id > 0 else {
+        return false;
+    }
     for &entry in g_grpc_cli_mux_decoded {
         if entry.hpack_idx == (hpack_idx as i16) && entry.stream_id == stream_id {
             out_flags = entry.flags;

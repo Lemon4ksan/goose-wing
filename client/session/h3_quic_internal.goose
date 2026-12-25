@@ -126,6 +126,7 @@ struct H3PooledEndpointSlot {
 }
 
 var g_h3_ep_pool: H3PooledEndpointSlot[>..] = [];
+var g_h3_ep_free: i32[>..<]                 = [];
 var g_h3_next_slot_gen = 1 as u64;
 
 inline fn is_live_h3_ep_slot(slot_idx: i64, expected_gen: u64) -> bool {
@@ -776,7 +777,11 @@ fn h3_ep_close_slot(slot_idx: i64) {
         net::tcp_close(slot.fd);
     }
     guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len else { return; }
+    let was_active = g_h3_ep_pool[slot_idx].active;
     g_h3_ep_pool[slot_idx] = H3PooledEndpointSlot { .. };
+    if was_active && slot_idx < 0x7FFFFFFF {
+        g_h3_ep_free.push(slot_idx as! i32);
+    }
 }
 
 fn close_session_h3_endpoints(session: client::Session&) {
@@ -921,14 +926,24 @@ fn h3_ep_find_pooled_slot(
 }
 
 fn h3_ep_alloc_slot() -> i64 {
-    for i in g_h3_ep_pool.len {
-        if !g_h3_ep_pool[i].active {
-            return i;
+    if g_h3_ep_pool.len == 0 {
+        g_h3_ep_free.clear();
+    }
+    while g_h3_ep_free.len > 0 {
+        let idx = g_h3_ep_free.pop() as i64;
+        if idx >= 0 && idx < g_h3_ep_pool.len && !g_h3_ep_pool[idx].active {
+            return idx;
         }
     }
     if g_h3_ep_pool.len < H3_QUIC_POOL_CAP {
         g_h3_ep_pool.push(H3PooledEndpointSlot { .. });
         return g_h3_ep_pool.len - 1;
+    }
+    // Fallback catches slots cleared directly by tests without calling h3_ep_close_slot.
+    for i in g_h3_ep_pool.len {
+        if !g_h3_ep_pool[i].active {
+            return i;
+        }
     }
     var oldest_idx: i64 = -1;
     var oldest_ns:  i64 = 0;
@@ -941,6 +956,9 @@ fn h3_ep_alloc_slot() -> i64 {
     }
     guard oldest_idx >= 0 else { return -1; }
     h3_ep_close_slot(oldest_idx);
+    if g_h3_ep_free.len > 0 && g_h3_ep_free[g_h3_ep_free.len - 1] == oldest_idx {
+        g_h3_ep_free.pop();
+    }
     return oldest_idx;
 }
 
