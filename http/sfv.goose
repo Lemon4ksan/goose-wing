@@ -36,6 +36,16 @@ enum SfType {
     DisplayString,
 }
 
+// Bare SFV value without nested parameters (RFC 8941 Section 3.1.2 forbids nested params).
+struct SfBareValue {
+    kind:        SfType      = SfType.Token,
+    int_val:     i64         = 0,
+    dec_val:     f64         = 0.0,
+    str_val:     const u8[:] = "",
+    bool_val:    bool        = false,
+    raw_escaped: bool        = false,
+}
+
 struct SfItemParam {
     key:      u8[..32] = [],
     kind:     SfType   = SfType.Boolean,
@@ -57,7 +67,7 @@ struct SfItem {
 
 struct SfParameter {
     key:  const u8[:] = "",
-    item: SfItem      = SfItem { .. },
+    item: SfBareValue = SfBareValue { .. },
 }
 
 struct SfParameterizedItem {
@@ -192,12 +202,12 @@ fn sf_unescape_string<B>(raw: const u8[:], out: B&) -> bool {
     defer if !committed { out.clear(); };
     var i: i64 = 0;
     let total = raw.len;
+    let esc_limit = total - 2;
     while i < total {
         let ch = raw[i];
         if ch == '\\' {
-            let next_i = i + 1;
-            guard next_i < total else { return false; }
-            let esc = raw[next_i];
+            guard i <= esc_limit else { return false; }
+            let esc = raw[i + 1];
             guard (esc == '"' || esc == '\\') && out.try_push(esc) else { return false; }
             i += 2;
         } else if ch == '"' || !core::is_ascii_printable(ch) {
@@ -223,11 +233,12 @@ fn sf_decode_display_string<B>(raw: const u8[:], out: B&) -> bool {
     var state: i64 = 0;
     var i:     i64 = 0;
     let total = raw.len;
+    let pct_limit = total - 3;
     while i < total {
         var dec_b = raw[i];
         var step: i64 = 1;
         if dec_b == '%' {
-            guard i + 2 < total else { return false; }
+            guard i <= pct_limit else { return false; }
             let pct = http_internal::sf_decode_pct_hex(raw[i + 1], raw[i + 2]);
             guard pct >= 0 else { return false; }
             dec_b = pct as u8;
@@ -256,17 +267,13 @@ fn parse_sf_item(input: const u8[:]) -> SfParameterizedItem, bool {
     if trimmed.len == 0 {
         return result, false;
     }
-    var pos: i64 = 0;
-    var bare_item = SfItem { .. };
     var n_pos: i64 = 0;
-    if !http_internal::sf_parse_bare_item(trimmed, pos, bare_item, n_pos) {
+    if !http_internal::sf_parse_bare_item(trimmed, 0, result.item, n_pos) {
         return result, false;
     }
-    result.item = bare_item;
-    pos = n_pos;
 
     var params_next: i64 = 0;
-    if !http_internal::sf_parse_parameters(trimmed, pos, result.params, params_next) {
+    if !http_internal::sf_parse_parameters(trimmed, n_pos, result.params, params_next) {
         return result, false;
     }
     let end_p = http_internal::sf_skip_ws(trimmed, params_next);
@@ -317,26 +324,26 @@ inline fn sf_advance_member_comma(src: const u8[:], pos: i64&) -> bool {
 //   input = "a=1, b=2"
 //   returns: true, out_entries has 2 dictionary entries
 fn parse_sf_dict(input: const u8[:], out_entries: SfDictEntry[..16]&) -> bool {
-    out_entries.clear();
     let trimmed = input.trim_lws();
     let limit = trimmed.len;
     if limit == 0 {
+        out_entries.clear();
         return true;
     }
     var committed = false;
     defer if !committed { out_entries.clear(); };
-    var p: i64 = 0;
+    var count: i64 = 0;
+    var p:     i64 = 0;
     while p < limit {
         let key, k_next, ok_k = http_internal::sf_parse_key(trimmed, p);
         guard ok_k else { return false; }
-        let slot_idx = http_internal::find_or_alloc_sf_dict_slot(out_entries, key);
+        let slot_idx = http_internal::find_or_alloc_sf_dict_slot(out_entries, count, key);
         guard slot_idx >= 0 && slot_idx < out_entries.len else { return false; }
         let slot .= out_entries[slot_idx];
-        slot = SfDictEntry {
-            key:  key,
-            item: SfItem { kind: SfType.Boolean, bool_val: true },
-            ..
-        };
+        slot.key = key;
+        slot.is_inner_list = false;
+        http_internal::sf_reset_item(slot.item);
+        slot.params.clear();
         var entry_next: i64 = 0;
         guard http_internal::sf_parse_dict_entry_value(trimmed, k_next, slot, entry_next) else {
             return false;
@@ -344,6 +351,7 @@ fn parse_sf_dict(input: const u8[:], out_entries: SfDictEntry[..16]&) -> bool {
         p = entry_next;
         guard sf_advance_member_comma(trimmed, p) else { return false; }
     }
+    out_entries.resize(count);
     committed = true;
     return true;
 }
@@ -354,24 +362,27 @@ fn parse_sf_dict(input: const u8[:], out_entries: SfDictEntry[..16]&) -> bool {
 //   input = "1, 2, \"three\""
 //   returns: true, out_items has 3 elements
 fn parse_sf_list(input: const u8[:], out_items: SfParameterizedItem[..16]&) -> bool {
-    out_items.clear();
     let trimmed = input.trim_lws();
     let limit = trimmed.len;
     if limit == 0 {
+        out_items.clear();
         return true;
     }
     var committed = false;
     defer if !committed { out_items.clear(); };
-    var p: i64 = 0;
+    var count: i64 = 0;
+    var p:     i64 = 0;
     while p < limit {
-        var p_item = SfParameterizedItem { .. };
+        let idx = http_internal::alloc_sf_list_slot(out_items, count);
+        guard idx >= 0 && idx < out_items.len else { return false; }
         var item_next: i64 = 0;
-        guard http_internal::sf_parse_single_list_entry(trimmed, p, p_item, item_next) else { return false; }
+        guard http_internal::sf_parse_single_list_entry(trimmed, p, out_items[idx], item_next) else {
+            return false;
+        }
         p = item_next;
-
-        guard out_items.try_push(p_item) else { return false; }
         guard sf_advance_member_comma(trimmed, p) else { return false; }
     }
+    out_items.resize(count);
     committed = true;
     return true;
 }
@@ -624,14 +635,14 @@ fn serialize_sfv_decimal<B>(scaled_milli: i64, out: B&) -> bool {
     return true;
 }
 
-inline fn sf_serialize_item<B>(kind: SfType.Integer, item: const SfItem&, out: B&) -> bool {
+inline fn sf_serialize_item<Item, B>(kind: SfType.Integer, item: const Item&, out: B&) -> bool {
     guard item.int_val >= SF_MIN_INTEGER && item.int_val <= SF_MAX_INTEGER else { return false; }
     var num_buf: u8[..32] = [];
     item.int_val.format_i64_dec(num_buf);
     return out.try_append(num_buf[..]);
 }
 
-inline fn sf_serialize_item<B>(kind: SfType.Decimal, item: const SfItem&, out: B&) -> bool {
+inline fn sf_serialize_item<Item, B>(kind: SfType.Decimal, item: const Item&, out: B&) -> bool {
     var milli = item.int_val;
     if item.dec_val != 0.0 || item.int_val == 0 {
         guard item.dec_val >= SF_MIN_DEC_FLOAT && item.dec_val <= SF_MAX_DEC_FLOAT else { return false; }
@@ -642,11 +653,11 @@ inline fn sf_serialize_item<B>(kind: SfType.Decimal, item: const SfItem&, out: B
     return serialize_sfv_decimal(milli, out);
 }
 
-inline fn sf_serialize_item<B>(kind: SfType.Boolean, item: const SfItem&, out: B&) -> bool {
+inline fn sf_serialize_item<Item, B>(kind: SfType.Boolean, item: const Item&, out: B&) -> bool {
     return out.try_append(if item.bool_val { "?1" } else { "?0" });
 }
 
-inline fn sf_serialize_item<B>(kind: SfType.Token, item: const SfItem&, out: B&) -> bool {
+inline fn sf_serialize_item<Item, B>(kind: SfType.Token, item: const Item&, out: B&) -> bool {
     guard http_internal::is_valid_sf_token(item.str_val) else { return false; }
     return out.try_append(item.str_val);
 }
@@ -680,9 +691,11 @@ inline fn emit_raw_sf_string_step<B>(src: const u8[:], i: i64&, out: B&) -> bool
     guard cur >= 0 && cur < src.len else { return false; }
     let ch = src[cur];
     if ch == '\\' {
-        let nxt = cur + 1;
-        guard nxt < src.len && (src[nxt] == '\\' || src[nxt] == '"') else { return false; }
-        guard out.try_push('\\' as u8) && out.try_push(src[nxt]) else { return false; }
+        guard cur < src.len - 1 else { return false; }
+        let esc = src[cur + 1];
+        guard (esc == '\\' || esc == '"') && out.try_push('\\' as u8) && out.try_push(esc) else {
+            return false;
+        }
         i = cur + 2;
         return true;
     }
@@ -691,7 +704,7 @@ inline fn emit_raw_sf_string_step<B>(src: const u8[:], i: i64&, out: B&) -> bool
     return true;
 }
 
-inline fn sf_serialize_item<B>(kind: SfType.String, item: const SfItem&, out: B&) -> bool {
+inline fn sf_serialize_item<Item, B>(kind: SfType.String, item: const Item&, out: B&) -> bool {
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
@@ -711,7 +724,7 @@ inline fn sf_serialize_item<B>(kind: SfType.String, item: const SfItem&, out: B&
     return true;
 }
 
-inline fn sf_serialize_item<B>(kind: SfType.Binary, item: const SfItem&, out: B&) -> bool {
+inline fn sf_serialize_item<Item, B>(kind: SfType.Binary, item: const Item&, out: B&) -> bool {
     guard http_internal::is_valid_sf_base64(item.str_val) else { return false; }
     let saved_len = out.len;
     guard out.try_push(':' as u8) && out.try_append(item.str_val) && out.try_push(':' as u8) else {
@@ -721,14 +734,14 @@ inline fn sf_serialize_item<B>(kind: SfType.Binary, item: const SfItem&, out: B&
     return true;
 }
 
-inline fn sf_serialize_item<B>(kind: SfType.Date, item: const SfItem&, out: B&) -> bool {
+inline fn sf_serialize_item<Item, B>(kind: SfType.Date, item: const Item&, out: B&) -> bool {
     var num_buf: u8[..32] = [];
     num_buf.push('@' as u8);
     item.int_val.format_i64_dec(num_buf);
     return out.try_append(num_buf[..]);
 }
 
-inline fn sf_serialize_item<B>(kind: SfType.DisplayString, item: const SfItem&, out: B&) -> bool {
+inline fn sf_serialize_item<Item, B>(kind: SfType.DisplayString, item: const Item&, out: B&) -> bool {
     guard http_internal::validate_display_string(item.str_val) else { return false; }
     let saved_len = out.len;
     guard out.try_append("%\"") && out.try_append(item.str_val) && out.try_push('"' as u8) else {
@@ -738,7 +751,7 @@ inline fn sf_serialize_item<B>(kind: SfType.DisplayString, item: const SfItem&, 
     return true;
 }
 
-fn sf_serialize_item<B>(item: const SfItem&, out: B&) -> bool {
+fn sf_serialize_item<Item, B>(item: const Item&, out: B&) -> bool {
     return sf_serialize_item(item.kind, item, out);
 }
 
