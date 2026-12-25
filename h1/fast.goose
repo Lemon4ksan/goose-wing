@@ -54,53 +54,6 @@ const H1_REP_SPILLED:  u16 = 1 << 5;
 const H1_REP_NO_SPILL: u16 = 1 << 6;
 const H1_MAX_SPILL_TX: i64 = 16777216;
 
-// Little-endian wire constants for single-compare method/version/CRLF checks.
-const H1_GET_SP_LE: u32 = 0x20544547;         // "GET "
-const H1_VER_11_LE: u64 = 0x312E312F50545448; // "HTTP/1.1"
-const H1_VER_10_LE: u64 = 0x302E312F50545448; // "HTTP/1.0"
-const H1_CRLF_LE:   u16 = 0x0A0D;             // "\r\n"
-
-// Request-target origin-form character classes: 0=invalid/SP, 1=plain, 2='%', 3='?'.
-// Rejects CTL, SP, '#', '\\', DEL, and non-ASCII bytes in one table lookup.
-const TARGET_CHAR_CLS: const u8[256] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 1, 1, 0, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-];
-
-// RFC 9110 Section 5.5 field-value byte table: permits HTAB, SP, VCHAR, obs-text (0x80..0xFF).
-const FIELD_VAL_OK: const bool[256] = [
-    false, false, false, false, false, false, false, false, false, true, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-];
-
 const HTTP_DAYS: const u8[3][7] = [
     ['S', 'u', 'n'], ['M', 'o', 'n'], ['T', 'u', 'e'], ['W', 'e', 'd'],
     ['T', 'h', 'u'], ['F', 'r', 'i'], ['S', 'a', 't'],
@@ -331,58 +284,6 @@ inline fn fast_incomplete_or_431(wire_len: i64, max_head: i64) -> ParseStatus {
     return if wire_len >= max_head { ParseStatus.HeadersTooLarge } else { ParseStatus.Incomplete };
 }
 
-// Validates a `%XX` percent-escape starting at `wire[i] == '%'` (RFC 3986 Section 2.1).
-//
-// Example:
-//   wire = "/%2F", i = 1, max_head = 8192
-//   returns: ParseStatus.Complete
-inline fn validate_pct_escape(wire: const u8[:], i: i64, max_head: i64) -> ParseStatus {
-    guard i >= 0 && i + 1 < wire.len else { return fast_incomplete_or_431(wire.len, max_head); }
-    guard core::is_ascii_hexdigit(wire[i + 1]) else { return ParseStatus.BadRequest; }
-    guard i + 2 < wire.len else { return fast_incomplete_or_431(wire.len, max_head); }
-    guard core::is_ascii_hexdigit(wire[i + 2]) else { return ParseStatus.BadRequest; }
-    return ParseStatus.Complete;
-}
-
-// Scans and validates an origin-form request target (`/...`) in one pass.
-// Records the first `?` split index in `q_pos`; returns `(target_end, status)`.
-//
-// Example:
-//   wire = "GET /api/v1/users/42?a=1 HTTP/1.1\r\n", start = 4, max_head = 8192
-//   returns: 24, q_pos = 20, ParseStatus.Complete
-fn scan_origin_target(
-    wire:     const u8[:],
-    start:    i64,
-    max_head: i64,
-    q_pos:    i64&,
-) -> i64, ParseStatus {
-    let limit = min(wire.len, max_head);
-    var i = start;
-    q_pos = -1;
-    while i >= 0 && i < limit {
-        let b = wire[i];
-        let cls = TARGET_CHAR_CLS[b];
-        if cls == 1 {
-            i += 1;
-            continue;
-        }
-        if cls == 3 {
-            if q_pos < 0 { q_pos = i; }
-            i += 1;
-            continue;
-        }
-        if cls == 2 {
-            let p_st = validate_pct_escape(wire, i, max_head);
-            guard p_st == ParseStatus.Complete else { return 0, p_st; }
-            i += 3;
-            continue;
-        }
-        if b == ' ' { return i, ParseStatus.Complete; }
-        return 0, ParseStatus.BadRequest;
-    }
-    return 0, fast_incomplete_or_431(wire.len, max_head);
-}
-
 inline fn fast_extract_abs_pq(target: const u8[:], req: H1Req&) {
     let sl_off = if core::starts_with_fold(target, "https://") { 8 } else { 7 };
     guard sl_off >= 0 && sl_off <= target.len else { return; }
@@ -436,53 +337,6 @@ fn scan_non_origin_target(
     return i, ParseStatus.Complete;
 }
 
-inline fn check_partial_http_ver(tail: const u8[:]) -> ParseStatus {
-    let pat = "HTTP/1.1\r\n";
-    for b, k in tail {
-        if k == 7 {
-            guard b == '0' || b == '1' else { return ParseStatus.BadRequest; }
-        } else if k < pat.len {
-            guard b == pat[k] else { return ParseStatus.BadRequest; }
-        } else {
-            return ParseStatus.BadRequest;
-        }
-    }
-    return ParseStatus.Incomplete;
-}
-
-// Validates `HTTP/1.x\r\n` starting at `wire[v_start]` and records `H1_FLAG_HTTP10` if 1.0.
-//
-// Example:
-//   wire = "GET / HTTP/1.1\r\nHost: x\r\n\r\n", v_start = 6, max_head = 8192
-//   returns: 16, ParseStatus.Complete
-fn fast_parse_http_ver_crlf(
-    wire:     const u8[:],
-    v_start:  i64,
-    max_head: i64,
-    req:      H1Req&,
-) -> i64, ParseStatus {
-    guard v_start >= 0 && v_start <= wire.len else {
-        return 0, fast_incomplete_or_431(wire.len, max_head);
-    }
-    if wire.len - v_start < 10 {
-        let p_st = check_partial_http_ver(wire[v_start..]);
-        if p_st == ParseStatus.BadRequest { return 0, ParseStatus.BadRequest; }
-        return 0, fast_incomplete_or_431(wire.len, max_head);
-    }
-    let vw = core::read_le_u64(wire, v_start);
-    if vw == H1_VER_10_LE {
-        req.flags = req.flags | H1_FLAG_HTTP10;
-    } else if vw != H1_VER_11_LE {
-        return 0, ParseStatus.BadRequest;
-    }
-    guard core::read_le_u16(wire, v_start + 8) == H1_CRLF_LE else {
-        return 0, ParseStatus.BadRequest;
-    }
-    let hdr_start = v_start + 10;
-    guard hdr_start <= max_head else { return 0, ParseStatus.HeadersTooLarge; }
-    return hdr_start, ParseStatus.Complete;
-}
-
 // Parses `METHOD SP target SP HTTP/1.x\r\n` directly from `wire`, populating `req`.
 //
 // Example:
@@ -490,25 +344,26 @@ fn fast_parse_http_ver_crlf(
 //   returns: 25, ParseStatus.Complete
 fn fast_parse_req_line(wire: const u8[:], max_head: i64, req: H1Req&) -> i64, ParseStatus {
     let limit = min(wire.len, max_head);
+    let inc_st = fast_incomplete_or_431(wire.len, max_head);
     var sp1: i64 = 0;
     if limit >= 4 && core::read_le_u32(wire, 0) == H1_GET_SP_LE {
         req.method = wire[..3];
         req.method_id = H1_METH_GET;
         sp1 = 3;
     } else {
-        while sp1 >= 0 && sp1 < limit && core::is_tchar(wire[sp1]) { sp1 += 1; }
-        guard sp1 < limit else { return 0, fast_incomplete_or_431(wire.len, max_head); }
+        h1_scan_tchars(wire, sp1, limit);
+        guard sp1 < limit else { return 0, inc_st; }
         guard sp1 > 0 && wire[sp1] == ' ' else { return 0, ParseStatus.BadRequest; }
         req.method = wire[..sp1];
         req.method_id = classify_method(req.method);
     }
 
     let t_start = sp1 + 1;
-    guard t_start < limit else { return 0, fast_incomplete_or_431(wire.len, max_head); }
+    guard t_start < limit else { return 0, inc_st; }
     var t_end: i64 = 0;
     if wire[t_start] == '/' && req.method_id != H1_METH_CONNECT {
         var q_pos: i64 = -1;
-        let end_i, st_t = scan_origin_target(wire, t_start + 1, max_head, q_pos);
+        let end_i, st_t = scan_origin_target(wire, t_start + 1, max_head, inc_st, q_pos);
         guard st_t == ParseStatus.Complete else { return 0, st_t; }
         t_end = end_i;
         let p_end = if q_pos >= 0 && q_pos <= t_end { q_pos } else { t_end };
@@ -527,7 +382,7 @@ fn fast_parse_req_line(wire: const u8[:], max_head: i64, req: H1Req&) -> i64, Pa
         guard st_t == ParseStatus.Complete else { return 0, st_t; }
         t_end = end_i;
     }
-    return fast_parse_http_ver_crlf(wire, t_end + 1, max_head, req);
+    return parse_http_ver_crlf(wire, t_end + 1, max_head, inc_st, req.flags);
 }
 
 inline fn fast_apply_host(
@@ -560,20 +415,17 @@ inline fn fast_apply_framing(
     let nlen = name.len;
     guard nlen > 0 else { return ParseStatus.BadRequest; }
     let first = name[0] | 0x20;
-    if nlen == 4 && first == 'h' && core::eq_ascii_fold(name, "host") {
+    if nlen == 4 && first == 'h' && is_hdr_host(name) {
         return fast_apply_host(hdr_start, val_start, val, req);
     }
-    if nlen == 10 && first == 'c' && core::eq_ascii_fold(name, "connection") {
-        if header_value_has_token(val, "close") { req.flags = req.flags | H1_FLAG_CONN_CLOSE; }
-        if header_value_has_token(val, "keep-alive") {
-            req.flags = req.flags | H1_FLAG_CONN_KEEP_ALIVE;
-        }
+    if nlen == 10 && first == 'c' && is_hdr_connection(name) {
+        apply_connection_header(val, req.flags);
         return ParseStatus.Complete;
     }
-    if nlen == 14 && first == 'c' && core::eq_ascii_fold(name, "content-length") {
+    if nlen == 14 && first == 'c' && is_hdr_content_length(name) {
         return apply_content_length_header(val, req.flags, req.content_length, max_body_bytes);
     }
-    if nlen == 17 && first == 't' && core::eq_ascii_fold(name, "transfer-encoding") {
+    if nlen == 17 && first == 't' && is_hdr_transfer_encoding(name) {
         return apply_transfer_encoding_header(val, req.flags);
     }
     return ParseStatus.Complete;
@@ -598,22 +450,23 @@ fn scan_one_fast_header(
     guard name_start >= 0 && limit >= 0 && limit <= wire.len else {
         return ParseStatus.BadRequest;
     }
-    while p >= name_start && p < limit && core::is_tchar(wire[p]) { p += 1; }
+    let s = wire[..limit];
+    h1_scan_tchars(s, p, limit);
     guard p < limit else { return fast_incomplete_or_431(wire.len, max_head); }
-    guard p > name_start && wire[p] == ':' else { return ParseStatus.BadRequest; }
-    let name = wire[name_start..p];
+    guard p > name_start && s[p] == ':' else { return ParseStatus.BadRequest; }
+    let name = s[name_start..p];
     p += 1;
-    while p >= 0 && p < limit && core::is_lws(wire[p]) { p += 1; }
+    h1_skip_lws(s, p);
     let val_start = p;
-    while p >= val_start && p < limit && FIELD_VAL_OK[wire[p]] { p += 1; }
+    h1_scan_field_val(s, p, limit);
     guard p < limit else { return fast_incomplete_or_431(wire.len, max_head); }
-    guard wire[p] == '\r' else { return ParseStatus.BadRequest; }
+    guard s[p] == '\r' else { return ParseStatus.BadRequest; }
     guard p + 1 < wire.len else { return fast_incomplete_or_431(wire.len, max_head); }
     guard wire[p + 1] == '\n' else { return ParseStatus.BadRequest; }
-    guard val_start <= p && p <= wire.len else { return ParseStatus.BadRequest; }
-    let trimmed_val = core::trim_lws_end(wire[val_start..p]);
+    guard val_start <= p && p <= limit else { return ParseStatus.BadRequest; }
+    let val_end = h1_trim_lws_end(s, val_start, p);
     let st = fast_apply_framing(
-        name, hdr_start, val_start, trimmed_val, max_body_bytes, req,
+        name, hdr_start, val_start, s[val_start..val_end], max_body_bytes, req,
     );
     guard st == ParseStatus.Complete else { return st; }
     pos = p + 2;

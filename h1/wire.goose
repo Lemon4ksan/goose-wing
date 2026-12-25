@@ -29,6 +29,7 @@ import core.bytes.parse;
 import core.bytes.format;
 import core.bytes.utf8;
 import core.math.arithmetic;
+import core.math.bits;
 import core.url.ip;
 import .transport;
 
@@ -133,23 +134,165 @@ inline fn buf_set<B>(dst: B&, src: const u8[:]) -> bool {
     return true;
 }
 
-// ---- RFC 9110 / RFC 9112 Lexical Validators ---------------------------------
+// ---- RFC 9110 / RFC 9112 Lexical Validators & SWAR Tables -------------------
+
+// Little-endian wire constants for single-compare method, version, and CRLF matching.
+const H1_GET_SP_LE: u32 = 0x20544547;          // "GET "
+const H1_POST_LE:   u32 = 0x54534F50;          // "POST"
+const H1_VER_11_LE: u64 = 0x312E312F50545448;  // "HTTP/1.1"
+const H1_VER_10_LE: u64 = 0x302E312F50545448;  // "HTTP/1.0"
+const H1_CRLF_LE:   u16 = 0x0A0D;              // "\r\n"
+
+// RFC 9110 / RFC 9112 / RFC 3986 combined byte classification LUT (fits in 4 cache lines).
+// Bit 0 (0x01): origin-form plain target byte (0x21..0x7E except '#', '%', '?', '\\').
+// Bit 1 (0x02): RFC 9110 tchar. Bit 2 (0x04): RFC 9110 field-value byte (HTAB/SP/VCHAR/obs-text).
+// Bit 3 (0x08): ASCII hex digit; bits 4..7 hold the hex nibble value (0..15).
+const H1_BYTE_CLS: const u8[256] = [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x04, 0x07, 0x05, 0x06, 0x07, 0x06, 0x07, 0x07, 0x05, 0x05, 0x07, 0x07, 0x05, 0x07, 0x07, 0x05,
+    0x0F, 0x1F, 0x2F, 0x3F, 0x4F, 0x5F, 0x6F, 0x7F, 0x8F, 0x9F, 0x05, 0x05, 0x05, 0x05, 0x05, 0x04,
+    0x05, 0xAF, 0xBF, 0xCF, 0xDF, 0xEF, 0xFF, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07,
+    0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x05, 0x04, 0x05, 0x07, 0x07,
+    0x07, 0xAF, 0xBF, 0xCF, 0xDF, 0xEF, 0xFF, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07,
+    0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x05, 0x07, 0x05, 0x07, 0x00,
+    0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04,
+    0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04,
+    0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04,
+    0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04,
+    0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04,
+    0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04,
+    0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04,
+    0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04,
+];
+
+// Branchless 8-byte HTTP tchar run check via H1_BYTE_CLS bit 1 (0x02).
+checkfree inline fn h1_tchar8(s: const u8[:], p: i64) -> bool {
+    guard p >= 0 && p <= s.len - 8 else { return false; }
+    let w = s[p..p + 8];
+    let lo = H1_BYTE_CLS[w[0]] & H1_BYTE_CLS[w[1]] & H1_BYTE_CLS[w[2]] & H1_BYTE_CLS[w[3]];
+    let hi = H1_BYTE_CLS[w[4]] & H1_BYTE_CLS[w[5]] & H1_BYTE_CLS[w[6]] & H1_BYTE_CLS[w[7]];
+    return ((lo & hi) & 0x02) != 0;
+}
+
+// Advances `p` across valid RFC 9110 tchar bytes inside `wire[..limit]` in 8/4/1-byte steps.
+//
+// Example:
+//   wire = "Content-Length: 42\r\n", p = 0, limit = 20
+//   returns: p = 14
+checkfree inline fn h1_scan_tchars(wire: const u8[:], p: i64&, limit: i64) {
+    let lim = min(limit, wire.len);
+    guard lim >= 0 && lim <= wire.len else { return; }
+    let s = wire[..lim];
+    let slen = s.len;
+    var i = p;
+    guard i >= 0 else { return; }
+    while i <= slen - 8 && h1_tchar8(s, i) { i += 8; }
+    if i <= slen - 4 {
+        let w = s[i..i + 4];
+        let m = H1_BYTE_CLS[w[0]] & H1_BYTE_CLS[w[1]] & H1_BYTE_CLS[w[2]] & H1_BYTE_CLS[w[3]];
+        if (m & 0x02) != 0 { i += 4; }
+    }
+    while i >= 0 && i < slen && (H1_BYTE_CLS[s[i]] & 0x02) != 0 { i += 1; }
+    p = i;
+}
+
+// Advances `p` past OWS (' ' or '\t') inside `s` (RFC 9110 Section 5.6.3).
+//
+// Example:
+//   s = "  value", p = 0 -> p = 2
+checkfree inline fn h1_skip_lws(s: const u8[:], p: i64&) {
+    let slen = s.len;
+    var i = p;
+    while i >= 0 && i < slen && (s[i] == ' ' || s[i] == '\t') { i += 1; }
+    p = i;
+}
+
+// Rewinds `end` backward past trailing OWS (' ' or '\t') down to `start`.
+checkfree inline fn h1_trim_lws_end(s: const u8[:], start: i64, end: i64) -> i64 {
+    let slen = s.len;
+    var v = min(end, slen);
+    while v > start && v > 0 {
+        let prev = v - 1;
+        guard prev >= 0 && prev < slen else { break; }
+        if s[prev] != ' ' && s[prev] != '\t' { break; }
+        v = prev;
+    }
+    return v;
+}
+
+// Advances `p` across valid RFC 9110 field-value bytes inside `wire[..limit]` using 64-bit SWAR.
+//
+// Example:
+//   wire = "application/json\r\n", p = 0, limit = 18
+//   returns: p = 16
+checkfree inline fn h1_scan_field_val(wire: const u8[:], p: i64&, limit: i64) {
+    let lim = min(limit, wire.len);
+    guard lim >= 0 && lim <= wire.len else { return; }
+    let s = wire[..lim];
+    let slen = s.len;
+    var i = p;
+    guard i >= 0 else { return; }
+    while i <= slen - 8 && !core::swar_has_ctl_or_del(core::read_le_u64(s, i)) { i += 8; }
+    while i >= 0 && i < slen && (H1_BYTE_CLS[s[i]] & 0x04) != 0 { i += 1; }
+    p = i;
+}
+
+// Exact masked-integer ASCII case-folded framing-header matchers (0x00 mask on '-').
+checkfree inline fn is_hdr_host(name: const u8[:]) -> bool {
+    return name.len == 4 && (core::read_le_u32(name, 0) | 0x20202020) == 0x74736F68;
+}
+
+checkfree inline fn is_hdr_connection(name: const u8[:]) -> bool {
+    return name.len == 10 &&
+        (core::read_le_u64(name, 0) | 0x2020202020202020) == 0x697463656E6E6F63 &&
+        (core::read_le_u16(name, 8) | 0x2020) == 0x6E6F;
+}
+
+checkfree inline fn is_hdr_content_length(name: const u8[:]) -> bool {
+    return name.len == 14 &&
+        (core::read_le_u64(name, 0) | 0x0020202020202020) == 0x2D746E65746E6F63 &&
+        (core::read_le_u64(name, 6) | 0x2020202020200020) == 0x6874676E656C2D74;
+}
+
+checkfree inline fn is_hdr_transfer_encoding(name: const u8[:]) -> bool {
+    return name.len == 17 &&
+        (core::read_le_u64(name, 0) | 0x2020202020202020) == 0x726566736E617274 &&
+        name[8] == '-' &&
+        (core::read_le_u64(name, 9) | 0x2020202020202020) == 0x676E69646F636E65;
+}
+
+// Applies `Connection` header tokens (`close`, `keep-alive`) with O(1) exact fast paths.
+inline fn apply_connection_header(val: const u8[:], flags: u16&) {
+    if val.len == 10 &&
+       (core::read_le_u64(val, 0) | 0x2020200020202020) == 0x696C612D7065656B &&
+       (core::read_le_u16(val, 8) | 0x2020) == 0x6576 {
+        flags = flags | H1_FLAG_CONN_KEEP_ALIVE;
+        return;
+    }
+    if val.len == 5 &&
+       (core::read_le_u32(val, 0) | 0x20202020) == 0x736F6C63 &&
+       (val[4] | 0x20) == 'e' {
+        flags = flags | H1_FLAG_CONN_CLOSE;
+        return;
+    }
+    if header_value_has_token(val, "close") { flags = flags | H1_FLAG_CONN_CLOSE; }
+    if header_value_has_token(val, "keep-alive") { flags = flags | H1_FLAG_CONN_KEEP_ALIVE; }
+}
 
 // RFC 9110 Section 5.6.2: Tokens - verifies non-empty HTTP token characters.
-fn is_valid_token(s: const u8[:]) -> bool {
+checkfree fn is_valid_token(s: const u8[:]) -> bool {
     guard s.len > 0 else { return false; }
-    for b in s {
-        guard core::is_tchar(b) else { return false; }
-    }
-    return true;
+    var p: i64 = 0;
+    h1_scan_tchars(s, p, s.len);
+    return p == s.len;
 }
 
 // RFC 9110 Section 5.5: Field Values - permits HTAB, SP, VCHAR, and obs-text (0x80..0xFF).
-fn is_valid_field_value(s: const u8[:]) -> bool {
-    for b in s {
-        guard b == '\t' || (b >= 0x20 && b <= 0x7E) || b >= 0x80 else { return false; }
-    }
-    return true;
+checkfree fn is_valid_field_value(s: const u8[:]) -> bool {
+    var p: i64 = 0;
+    h1_scan_field_val(s, p, s.len);
+    return p == s.len;
 }
 
 inline fn absolute_target_scheme_len(target: const u8[:]) -> i64 {
@@ -256,10 +399,18 @@ inline fn header_slice_val(raw: const u8[:], hs: HeaderSlice) -> const u8[:] {
 
 // Looks up the first header matching `name` (ASCII case-insensitive) as a zero-copy slice.
 fn header(req: const RequestView&, name: const u8[:]) -> const u8[:] {
-    for i in req.headers.len {
-        let hs = req.headers[i];
-        if core::eq_ascii_fold(header_slice_name(req.raw, hs), name) {
-            return header_slice_val(req.raw, hs);
+    let nlen = name.len;
+    guard nlen > 0 else { return ""; }
+    let raw = req.raw;
+    let raw_len = raw.len;
+    let first_lo = name[0] | 0x20;
+    for &hs in req.headers {
+        let s = hs.name_start as i64;
+        let e = hs.name_end as i64;
+        if s >= 0 && s < e && e <= raw_len && e - s == nlen &&
+           (raw[s] | 0x20) == first_lo &&
+           core::eq_ascii_fold(raw[s..e], name) {
+            return header_slice_val(raw, hs);
         }
     }
     return "";
@@ -267,8 +418,17 @@ fn header(req: const RequestView&, name: const u8[:]) -> const u8[:] {
 
 // Returns true when `req` contains at least one header matching `name` (case-insensitive).
 fn has_header(req: const RequestView&, name: const u8[:]) -> bool {
-    for i in req.headers.len {
-        if core::eq_ascii_fold(header_slice_name(req.raw, req.headers[i]), name) {
+    let nlen = name.len;
+    guard nlen > 0 else { return false; }
+    let raw = req.raw;
+    let raw_len = raw.len;
+    let first_lo = name[0] | 0x20;
+    for &hs in req.headers {
+        let s = hs.name_start as i64;
+        let e = hs.name_end as i64;
+        if s >= 0 && s < e && e <= raw_len && e - s == nlen &&
+           (raw[s] | 0x20) == first_lo &&
+           core::eq_ascii_fold(raw[s..e], name) {
             return true;
         }
     }
@@ -349,38 +509,6 @@ fn query_param<B>(req: const RequestView&, key: const u8[:], out: B&) -> QueryMa
 }
 
 // ---- RFC 9112 Zero-Copy Request Parser --------------------------------------
-
-// Parses a single header line at `wire[line_start..line_end]` and updates framing flags.
-fn record_request_header_line(
-    wire:       const u8[:],
-    line_start: i64,
-    line_end:   i64,
-    req:        RequestView&,
-) -> ParseStatus {
-    guard line_start >= 0 && line_start < line_end && line_end <= wire.len && line_end <= MAX_H1_HEAD_BYTES else {
-        return ParseStatus.BadRequest;
-    }
-    let line = wire[line_start..line_end];
-    let col = core::index_of_byte(line, ':');
-    guard col > 0 && col < line.len else { return ParseStatus.BadRequest; }
-
-    let name = line[..col];
-    guard is_valid_token(name) else { return ParseStatus.BadRequest; }
-    let raw_val = line[col + 1..];
-    let lead = core::trim_lws_start(raw_val);
-    let trimmed = core::trim_lws_end(lead);
-    guard is_valid_field_value(trimmed) else { return ParseStatus.BadRequest; }
-
-    let v_start = line_start + col + 1 + (raw_val.len - lead.len);
-    let hs = HeaderSlice {
-        name_start: line_start as u16,
-        name_end:   (line_start + col) as u16,
-        val_start:  v_start as u16,
-        val_end:    (v_start + trimmed.len) as u16,
-    };
-    guard buf_push(req.headers, hs) else { return ParseStatus.HeadersTooLarge; }
-    return apply_request_framing_header(name, trimmed, req);
-}
 
 // Parses a single decimal Content-Length item (RFC 9112 Section 6.2).
 //
@@ -534,8 +662,11 @@ fn apply_transfer_encoding_header(val: const u8[:], flags: u16&) -> ParseStatus 
 }
 
 // Validates Host, Content-Length, Transfer-Encoding, and Connection framing semantics.
-fn apply_request_framing_header(name: const u8[:], val: const u8[:], req: RequestView&) -> ParseStatus {
-    if core::eq_ascii_fold(name, "host") {
+inline fn apply_request_framing_header(name: const u8[:], val: const u8[:], req: RequestView&) -> ParseStatus {
+    let nlen = name.len;
+    guard nlen > 0 else { return ParseStatus.BadRequest; }
+    let first = name[0] | 0x20;
+    if nlen == 4 && first == 'h' && is_hdr_host(name) {
         // RFC 9112 Section 3.2: Request Target - reject missing, malformed, or duplicate Host headers.
         guard (req.flags & H1_FLAG_HAS_HOST) == 0 && core::is_valid_http_host_header(val) else {
             return ParseStatus.BadRequest;
@@ -544,19 +675,15 @@ fn apply_request_framing_header(name: const u8[:], val: const u8[:], req: Reques
         req.host = val;
         return ParseStatus.Complete;
     }
-    if core::eq_ascii_fold(name, "content-length") {
+    if nlen == 10 && first == 'c' && is_hdr_connection(name) {
+        apply_connection_header(val, req.flags);
+        return ParseStatus.Complete;
+    }
+    if nlen == 14 && first == 'c' && is_hdr_content_length(name) {
         return apply_content_length_header(val, req.flags, req.content_length);
     }
-    if core::eq_ascii_fold(name, "transfer-encoding") {
+    if nlen == 17 && first == 't' && is_hdr_transfer_encoding(name) {
         return apply_transfer_encoding_header(val, req.flags);
-    }
-    if core::eq_ascii_fold(name, "connection") {
-        if header_value_has_token(val, "close") {
-            req.flags = req.flags | H1_FLAG_CONN_CLOSE;
-        }
-        if header_value_has_token(val, "keep-alive") {
-            req.flags = req.flags | H1_FLAG_CONN_KEEP_ALIVE;
-        }
     }
     return ParseStatus.Complete;
 }
@@ -574,19 +701,6 @@ fn advance_h1_lws(s: const u8[:], pos: i64&) {
     pos = p;
 }
 
-// Advances cursor `pos` past RFC 9110 tchar token bytes in `s`.
-//
-// Example:
-//   s = "name=val", pos = 0
-//   returns: pos = 4
-fn advance_h1_tchar(s: const u8[:], pos: i64&) {
-    var p = pos;
-    let n = s.len;
-    guard p >= 0 && p < n else { return; }
-    while p < n && core::is_tchar(s[p]) { p += 1; }
-    pos = p;
-}
-
 // Parses an RFC 9112 §7.1.1 chunk-ext-val (token or quoted-string) starting after OWS.
 // Advances `pos` past the value on success; restores `pos` on failure.
 //
@@ -600,7 +714,7 @@ fn scan_chunk_ext_val(ext: const u8[:], pos: i64&) -> bool {
     let p0 = pos;
     guard p0 >= 0 && p0 < n else { pos = saved; return false; }
     if ext[p0] != '"' {
-        advance_h1_tchar(ext, pos);
+        h1_scan_tchars(ext, pos, n);
         guard pos > p0 else { pos = saved; return false; }
         return true;
     }
@@ -631,7 +745,7 @@ inline fn is_valid_chunk_ext(ext: const u8[:]) -> bool {
     while pos >= 0 && pos < n {
         advance_h1_lws(ext, pos);
         let name_start = pos;
-        advance_h1_tchar(ext, pos);
+        h1_scan_tchars(ext, pos, n);
         guard pos > name_start else { return false; }
         advance_h1_lws(ext, pos);
         if pos >= 0 && pos < n && ext[pos] == '=' {
@@ -765,13 +879,80 @@ fn parse_chunk_trailer_section(after_hdr: const u8[:]) -> i64, ParseStatus {
     return 0, ParseStatus.Incomplete;
 }
 
-inline fn verify_chunk_trailing_crlf(after_hdr: const u8[:], chunk_sz: i64) -> ParseStatus {
-    guard chunk_sz > 0 && chunk_sz <= after_hdr.len else { return ParseStatus.Incomplete; }
-    let trail = after_hdr[chunk_sz..];
-    if trail.len > 0 && trail[0] != '\r' { return ParseStatus.BadRequest; }
-    guard trail.len >= 2 else { return ParseStatus.Incomplete; }
-    guard trail[0] == '\r' && trail[1] == '\n' else { return ParseStatus.BadRequest; }
-    return ParseStatus.Complete;
+// Parses a chunk-size line containing RFC 9112 §7.1.1 chunk extensions or BWS.
+//
+// Example:
+//   src = "5;ext=1\r\nhello\r\n", pos = 0 -> 5, 9, ParseStatus.Complete
+fn scan_chunk_ext_head(
+    src:            const u8[:],
+    pos:            i64,
+    max_body_bytes: i64,
+) -> i64, i64, ParseStatus {
+    let line, hdr_end, line_st = scan_strict_crlf_line(src[pos..]);
+    guard line_st == ParseStatus.Complete else { return 0, 0, line_st; }
+    let ext_sz, sz_st = parse_chunk_size_and_ext(line, max_body_bytes);
+    guard sz_st == ParseStatus.Complete else { return 0, 0, sz_st; }
+    let data_start = core::add_sat_i64(pos, hdr_end);
+    guard data_start >= pos && data_start <= src.len else { return 0, 0, ParseStatus.BadRequest; }
+    return ext_sz, data_start, ParseStatus.Complete;
+}
+
+fn finish_plain_chunk_head(
+    src:            const u8[:],
+    pos:            i64,
+    p:              i64,
+    chunk_sz:       i64,
+    sig_digits:     i64,
+    too_large:      bool,
+    max_body_bytes: i64,
+) -> i64, i64, ParseStatus {
+    guard p > pos && sig_digits <= 16 else { return 0, 0, ParseStatus.BadRequest; }
+    guard p <= src.len - 2 else { return 0, 0, ParseStatus.Incomplete; }
+    guard src[p + 1] == '\n' else { return 0, 0, ParseStatus.BadRequest; }
+    guard max_body_bytes >= 0 && !too_large && chunk_sz <= max_body_bytes else {
+        return 0, 0, ParseStatus.PayloadTooLarge;
+    }
+    return chunk_sz, p + 2, ParseStatus.Complete;
+}
+
+inline fn accum_chunk_hex_digit(d: i64, chunk_sz: i64&, sig_digits: i64&, too_large: bool&) {
+    if sig_digits > 0 || d != 0 { sig_digits += 1; }
+    if sig_digits > 16 || chunk_sz > 0x07FFFFFFFFFFFFFF {
+        too_large = true;
+    } else {
+        chunk_sz = (chunk_sz << 4) | d;
+    }
+}
+
+// Scans hex chunk-size digits at `src[pos..]`, returning `(chunk_sz, data_start, status)`.
+//
+// Example:
+//   src = "1a\r\n...", pos = 0 -> 26, 4, ParseStatus.Complete
+fn scan_chunk_hex_head(
+    src:            const u8[:],
+    pos:            i64,
+    max_body_bytes: i64,
+) -> i64, i64, ParseStatus {
+    let n = src.len;
+    var p = pos;
+    var chunk_sz:   i64  = 0;
+    var sig_digits: i64  = 0;
+    var too_large:  bool = false;
+    while p >= 0 && p < n {
+        let cls = H1_BYTE_CLS[src[p]];
+        if (cls & 0x08) == 0 { break; }
+        accum_chunk_hex_digit(cls >> 4, chunk_sz, sig_digits, too_large);
+        p += 1;
+    }
+    guard p < n else { return 0, 0, ParseStatus.Incomplete; }
+    let sep = src[p];
+    if sep == '\r' {
+        return finish_plain_chunk_head(src, pos, p, chunk_sz, sig_digits, too_large, max_body_bytes);
+    }
+    guard p > pos && (sep == ';' || sep == ' ' || sep == '\t') else {
+        return 0, 0, ParseStatus.BadRequest;
+    }
+    return scan_chunk_ext_head(src, pos, max_body_bytes);
 }
 
 // Parses one RFC 9112 Section 7.1 chunk at `src[cursor..]`, advancing `cursor` past its trailing CRLF
@@ -787,26 +968,27 @@ fn parse_next_chunk_span(
     cursor:         i64&,
     max_body_bytes: i64 = MAX_H1_BODY_BYTES,
 ) -> i64, i64, ParseStatus {
+    let n = src.len;
     let pos = cursor;
-    guard pos >= 0 && pos < src.len else { return 0, 0, ParseStatus.Incomplete; }
-    let rem = src[pos..];
-    let line, hdr_end, line_st = scan_strict_crlf_line(rem);
-    guard line_st == ParseStatus.Complete else { return 0, 0, line_st; }
-    let chunk_sz, sz_st = parse_chunk_size_and_ext(line, max_body_bytes);
-    guard sz_st == ParseStatus.Complete else { return 0, 0, sz_st; }
-    guard hdr_end >= 0 && hdr_end <= rem.len else { return 0, 0, ParseStatus.BadRequest; }
-    let after_hdr = rem[hdr_end..];
-    let data_start = core::add_sat_i64(pos, hdr_end);
+    guard pos >= 0 && pos < n else { return 0, 0, ParseStatus.Incomplete; }
+    let chunk_sz, data_start, head_st = scan_chunk_hex_head(src, pos, max_body_bytes);
+    guard head_st == ParseStatus.Complete else { return 0, 0, head_st; }
     if chunk_sz == 0 {
-        let tr_len, tr_st = parse_chunk_trailer_section(after_hdr);
+        if data_start <= n - 2 && src[data_start] == '\r' && src[data_start + 1] == '\n' {
+            cursor = data_start + 2;
+            return data_start, data_start, ParseStatus.Complete;
+        }
+        let tr_len, tr_st = parse_chunk_trailer_section(src[data_start..]);
         guard tr_st == ParseStatus.Complete else { return 0, 0, tr_st; }
         cursor = core::add_sat_i64(data_start, tr_len);
         return data_start, data_start, ParseStatus.Complete;
     }
-    let tr_st = verify_chunk_trailing_crlf(after_hdr, chunk_sz);
-    guard tr_st == ParseStatus.Complete else { return 0, 0, tr_st; }
-    let data_end = core::add_sat_i64(data_start, chunk_sz);
-    cursor = core::add_sat_i64(data_end, 2);
+    guard chunk_sz > 0 && chunk_sz <= n - data_start else { return 0, 0, ParseStatus.Incomplete; }
+    let data_end = data_start + chunk_sz;
+    if data_end < n && src[data_end] != '\r' { return 0, 0, ParseStatus.BadRequest; }
+    guard data_end <= n - 2 else { return 0, 0, ParseStatus.Incomplete; }
+    guard src[data_end + 1] == '\n' else { return 0, 0, ParseStatus.BadRequest; }
+    cursor = data_end + 2;
     return data_start, data_end, ParseStatus.Complete;
 }
 
@@ -918,58 +1100,6 @@ inline fn extract_absolute_target_authority(target: const u8[:], method: const u
     return rest[..auth_end];
 }
 
-// Parses the HTTP/1.x request line (`METHOD SP target SP HTTP/1.x`) into `req`.
-//
-// Example:
-//   line = "GET /users/42?role=admin HTTP/1.1"
-//   returns: true, req.method = "GET", req.path = "/users/42", req.query = "role=admin"
-fn parse_request_line(line: const u8[:], req: RequestView&) -> bool {
-    let sp1 = core::index_of_byte(line, ' ');
-    guard sp1 > 0 && sp1 < line.len else { return false; }
-    let method = line[..sp1];
-    guard is_valid_token(method) else { return false; }
-
-    let after_m = sp1 + 1;
-    guard after_m > 0 && after_m <= line.len else { return false; }
-    let sp2_rel = core::index_of_byte(line[after_m..], ' ');
-    guard sp2_rel > 0 && sp2_rel < line.len - after_m else { return false; }
-    let sp2 = after_m + sp2_rel;
-    guard sp2 > after_m && sp2 < line.len else { return false; }
-    let target = line[after_m..sp2];
-    guard is_valid_request_target(target, method) else { return false; }
-
-    let ver_s = sp2 + 1;
-    guard ver_s > 0 && ver_s <= line.len else { return false; }
-    let ver = line[ver_s..];
-    guard ver == "HTTP/1.1" || ver == "HTTP/1.0" else { return false; }
-    req.method = method;
-    req.target = target;
-    extract_target_path_query(target, method, req.path, req.query);
-    if ver == "HTTP/1.0" {
-        req.flags = req.flags | H1_FLAG_HTTP10;
-    }
-    return true;
-}
-
-// Loops through all header lines inside `wire[start..hdr_end]` and records offset spans into `req`.
-//
-// Example:
-//   wire = "GET / HTTP/1.1\r\nHost: a\r\n\r\n", start = 16, hdr_end = 23
-//   returns: ParseStatus.Complete, req.headers.len = 1
-fn collect_request_headers(wire: const u8[:], start: i64, hdr_end: i64, req: RequestView&) -> ParseStatus {
-    guard start >= 0 && hdr_end <= wire.len else { return ParseStatus.BadRequest; }
-    var cursor = start;
-    while cursor >= 0 && cursor < hdr_end {
-        let rel = core::find_crlf(wire[cursor..hdr_end]);
-        let line_end = if rel >= 0 && rel <= hdr_end - cursor { cursor + rel } else { hdr_end };
-        let st = record_request_header_line(wire, cursor, line_end, req);
-        guard st == ParseStatus.Complete else { return st; }
-        if rel < 0 { break; }
-        cursor = line_end + 2;
-    }
-    return ParseStatus.Complete;
-}
-
 // Resolves framed body bounds (chunked or Content-Length) for a parsed request head.
 //
 // Example:
@@ -996,72 +1126,332 @@ fn resolve_request_body_bounds(wire: const u8[:], body_start: i64, req: RequestV
     return total, ParseStatus.Complete;
 }
 
-// Parses the request line, header lines, Host presence, and final-chunked TE check for `head`.
+inline fn view_incomplete_or_431(wire_len: i64) -> ParseStatus {
+    return if wire_len > MAX_H1_HEAD_BYTES { ParseStatus.HeadersTooLarge } else { ParseStatus.Incomplete };
+}
+
+checkfree inline fn validate_h1_pct_escape(wire: const u8[:], i: i64, inc_st: ParseStatus) -> ParseStatus {
+    guard i >= 0 && i <= wire.len - 2 else { return inc_st; }
+    guard (H1_BYTE_CLS[wire[i + 1]] & 0x08) != 0 else { return ParseStatus.BadRequest; }
+    guard i <= wire.len - 3 else { return inc_st; }
+    guard (H1_BYTE_CLS[wire[i + 2]] & 0x08) != 0 else { return ParseStatus.BadRequest; }
+    return ParseStatus.Complete;
+}
+
+checkfree inline fn skip_origin_plain4(s: const u8[:], pos: i64&) {
+    let slen = s.len;
+    var i = pos;
+    while i >= 0 && i <= slen - 4 {
+        let w = s[i..i + 4];
+        let m = H1_BYTE_CLS[w[0]] & H1_BYTE_CLS[w[1]] & H1_BYTE_CLS[w[2]] & H1_BYTE_CLS[w[3]];
+        if (m & 0x01) == 0 { break; }
+        i += 4;
+    }
+    pos = i;
+}
+
+checkfree inline fn step_origin_special(
+    wire:   const u8[:],
+    b:      u8,
+    i:      i64&,
+    q_pos:  i64&,
+    inc_st: ParseStatus,
+) -> ParseStatus {
+    if b == '?' {
+        if q_pos < 0 { q_pos = i; }
+        i += 1;
+        return ParseStatus.Complete;
+    }
+    guard b == '%' else { return ParseStatus.BadRequest; }
+    let p_st = validate_h1_pct_escape(wire, i, inc_st);
+    guard p_st == ParseStatus.Complete else { return p_st; }
+    i += 3;
+    return ParseStatus.Complete;
+}
+
+// Scans and validates an origin-form request target (`/...`) in one pass with 4-byte unrolling.
+// Shared between `RequestView` (`h1/wire.goose`) and `H1Req` (`h1/fast.goose`).
 //
 // Example:
-//   wire = "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n", hdr_end = 37
-//   returns: ParseStatus.Complete
-fn decode_request_head_block(wire: const u8[:], head: const u8[:], hdr_end: i64, req: RequestView&) -> ParseStatus {
-    let rl_end = core::find_crlf(head);
-    if rl_end < 0 {
-        guard parse_request_line(head, req) else { return ParseStatus.BadRequest; }
-    } else {
-        guard rl_end <= head.len && parse_request_line(head[..rl_end], req) else {
+//   wire = "GET /api/v1/orders?page=2 HTTP/1.1\r\n", start = 5, max_head = 8192
+//   returns: 25, q_pos = 18, ParseStatus.Complete
+checkfree fn scan_origin_target(
+    wire:     const u8[:],
+    start:    i64,
+    max_head: i64,
+    inc_st:   ParseStatus,
+    q_pos:    i64&,
+) -> i64, ParseStatus {
+    let lim = min(max_head, wire.len);
+    guard lim >= 0 && lim <= wire.len else { return 0, inc_st; }
+    let s = wire[..lim];
+    let slen = s.len;
+    var i = start;
+    q_pos = -1;
+    while i >= 0 && i < slen {
+        skip_origin_plain4(s, i);
+        guard i >= 0 && i < slen else { break; }
+        let b = s[i];
+        if (H1_BYTE_CLS[b] & 0x01) != 0 { i += 1; continue; }
+        if b == ' ' { return i, ParseStatus.Complete; }
+        let st = step_origin_special(wire, b, i, q_pos, inc_st);
+        guard st == ParseStatus.Complete else { return 0, st; }
+    }
+    return 0, inc_st;
+}
+
+inline fn check_partial_http_ver(tail: const u8[:]) -> ParseStatus {
+    let pat = "HTTP/1.1\r\n";
+    for b, k in tail {
+        if k == 7 {
+            guard b == '0' || b == '1' else { return ParseStatus.BadRequest; }
+        } else if k < pat.len {
+            guard b == pat[k] else { return ParseStatus.BadRequest; }
+        } else {
             return ParseStatus.BadRequest;
         }
-        let h_st = collect_request_headers(wire, core::add_sat_i64(rl_end, 2), hdr_end, req);
-        guard h_st == ParseStatus.Complete else { return h_st; }
     }
+    return ParseStatus.Incomplete;
+}
+
+// Validates `HTTP/1.x\r\n` at `wire[v_start]` and records `H1_FLAG_HTTP10` if 1.0.
+//
+// Example:
+//   wire = "GET / HTTP/1.1\r\nHost: x\r\n\r\n", v_start = 6, max_head = 8192
+//   returns: 16, ParseStatus.Complete
+fn parse_http_ver_crlf(
+    wire:     const u8[:],
+    v_start:  i64,
+    max_head: i64,
+    inc_st:   ParseStatus,
+    flags:    u16&,
+) -> i64, ParseStatus {
+    guard v_start >= 0 && v_start <= wire.len else { return 0, inc_st; }
+    if wire.len - v_start < 10 {
+        let p_st = check_partial_http_ver(wire[v_start..]);
+        if p_st == ParseStatus.BadRequest { return 0, ParseStatus.BadRequest; }
+        return 0, inc_st;
+    }
+    let vw = core::read_le_u64(wire, v_start);
+    if vw == H1_VER_10_LE {
+        flags = flags | H1_FLAG_HTTP10;
+    } else if vw != H1_VER_11_LE {
+        return 0, ParseStatus.BadRequest;
+    }
+    guard core::read_le_u16(wire, v_start + 8) == H1_CRLF_LE else {
+        return 0, ParseStatus.BadRequest;
+    }
+    let hdr_start = v_start + 10;
+    guard hdr_start <= max_head else { return 0, ParseStatus.HeadersTooLarge; }
+    return hdr_start, ParseStatus.Complete;
+}
+
+// Scans and validates a non-origin request target (absolute, authority, or `*`) for `RequestView`.
+//
+// Example:
+//   wire = "GET http://ex.test/a HTTP/1.1\r\n", t_start = 4, limit = 31
+//   returns: 20, ParseStatus.Complete
+fn scan_view_non_origin_target(
+    wire:    const u8[:],
+    t_start: i64,
+    limit:   i64,
+    req:     RequestView&,
+) -> i64, ParseStatus {
+    let lim = min(max(limit, 0), wire.len);
+    let s = wire[..lim];
+    let slen = s.len;
+    var i = t_start;
+    while i >= 0 && i < slen && s[i] != ' ' { i += 1; }
+    guard i >= t_start && i < slen else { return 0, view_incomplete_or_431(wire.len); }
+    let target = s[t_start..i];
+    guard is_valid_request_target(target, req.method) else { return 0, ParseStatus.BadRequest; }
+    req.target = target;
+    extract_target_path_query(target, req.method, req.path, req.query);
+    return i, ParseStatus.Complete;
+}
+
+// Scans the HTTP method token at the start of `wire[..limit]` up to `' '`.
+//
+// Example:
+//   wire = "GET / HTTP/1.1\r\n", limit = 16 -> 3, ParseStatus.Complete
+fn scan_view_method(wire: const u8[:], limit: i64, inc_st: ParseStatus) -> i64, ParseStatus {
+    if limit >= 4 && core::read_le_u32(wire, 0) == H1_GET_SP_LE { return 3, ParseStatus.Complete; }
+    if limit >= 5 && core::read_le_u32(wire, 0) == H1_POST_LE && wire[4] == ' ' {
+        return 4, ParseStatus.Complete;
+    }
+    var sp1: i64 = 0;
+    h1_scan_tchars(wire, sp1, limit);
+    guard sp1 < limit else { return 0, inc_st; }
+    guard sp1 > 0 && wire[sp1] == ' ' else { return 0, ParseStatus.BadRequest; }
+    return sp1, ParseStatus.Complete;
+}
+
+inline fn apply_view_origin_target(
+    wire:    const u8[:],
+    t_start: i64,
+    t_end:   i64,
+    q_pos:   i64,
+    req:     RequestView&,
+) -> bool {
+    let p_end = if q_pos >= 0 && q_pos <= t_end { q_pos } else { t_end };
+    guard t_start >= 0 && t_start <= p_end && p_end <= t_end && t_end <= wire.len else { return false; }
+    req.target = wire[t_start..t_end];
+    req.path = wire[t_start..p_end];
+    if q_pos >= 0 && q_pos < t_end { req.query = wire[q_pos + 1..t_end]; }
+    return true;
+}
+
+// Parses a single-pass `METHOD SP target SP HTTP/1.x\r\n` request line directly into `req`.
+//
+// Example:
+//   wire = "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"
+//   returns: 22, is_origin = true, ParseStatus.Complete
+fn scan_view_request_line(wire: const u8[:], req: RequestView&) -> i64, bool, ParseStatus {
+    let limit = min(wire.len, MAX_H1_HEAD_BYTES);
+    let inc_st = view_incomplete_or_431(wire.len);
+    let sp1, m_st = scan_view_method(wire, limit, inc_st);
+    guard m_st == ParseStatus.Complete else { return 0, false, m_st; }
+    req.method = wire[..sp1];
+
+    let t_start = sp1 + 1;
+    guard t_start < limit else { return 0, false, inc_st; }
+    var t_end: i64 = 0;
+    var is_origin = false;
+    if wire[t_start] == '/' && req.method != "CONNECT" {
+        is_origin = true;
+        var q_pos: i64 = -1;
+        let end_i, st_t = scan_origin_target(wire, t_start + 1, limit, inc_st, q_pos);
+        guard st_t == ParseStatus.Complete else { return 0, false, st_t; }
+        t_end = end_i;
+        guard apply_view_origin_target(wire, t_start, t_end, q_pos, req) else {
+            return 0, false, ParseStatus.BadRequest;
+        }
+    } else {
+        let end_i, st_t = scan_view_non_origin_target(wire, t_start, limit, req);
+        guard st_t == ParseStatus.Complete else { return 0, false, st_t; }
+        t_end = end_i;
+    }
+    let hdr_start, v_st = parse_http_ver_crlf(wire, t_end + 1, MAX_H1_HEAD_BYTES, inc_st, req.flags);
+    return hdr_start, is_origin, v_st;
+}
+
+inline fn commit_view_header_span(
+    s:          const u8[:],
+    name_start: i64,
+    name_end:   i64,
+    val_start:  i64,
+    val_end:    i64,
+    req:        RequestView&,
+) -> ParseStatus {
+    let hs = HeaderSlice {
+        name_start: name_start as u16,
+        name_end:   name_end as u16,
+        val_start:  val_start as u16,
+        val_end:    val_end as u16,
+    };
+    guard buf_push(req.headers, hs) else { return ParseStatus.HeadersTooLarge; }
+    let nlen = name_end - name_start;
+    if nlen == 4 || nlen == 10 || nlen == 14 || nlen == 17 {
+        guard name_start >= 0 && name_start <= name_end && name_end <= s.len &&
+              val_start >= 0 && val_start <= val_end && val_end <= s.len else {
+            return ParseStatus.BadRequest;
+        }
+        return apply_request_framing_header(s[name_start..name_end], s[val_start..val_end], req);
+    }
+    return ParseStatus.Complete;
+}
+
+// Scans one strict CRLF-terminated header line at `s[pos..]`, pushing its span into `req`.
+//
+// Example:
+//   wire = "Host: api.example.com\r\n\r\n", s = wire, pos = 0
+//   returns: ParseStatus.Complete, pos = 23
+inline fn scan_view_one_header(wire: const u8[:], s: const u8[:], pos: i64&, req: RequestView&) -> ParseStatus {
+    let slen = s.len;
+    let inc_st = view_incomplete_or_431(wire.len);
+    let name_start = pos;
+    var p = pos;
+    guard name_start >= 0 && name_start < slen else { return inc_st; }
+    h1_scan_tchars(s, p, slen);
+    guard p >= name_start && p < slen else { return inc_st; }
+    guard p > name_start && s[p] == ':' else { return ParseStatus.BadRequest; }
+    let name_end = p;
+    p += 1;
+    h1_skip_lws(s, p);
+    let val_start = p;
+    h1_scan_field_val(s, p, slen);
+    guard p >= val_start && p < slen else { return inc_st; }
+    guard s[p] == '\r' else { return ParseStatus.BadRequest; }
+    guard p <= wire.len - 2 else { return inc_st; }
+    guard wire[p + 1] == '\n' else { return ParseStatus.BadRequest; }
+    let val_end = h1_trim_lws_end(s, val_start, p);
+    let st = commit_view_header_span(s, name_start, name_end, val_start, val_end, req);
+    guard st == ParseStatus.Complete else { return st; }
+    pos = p + 2;
+    return ParseStatus.Complete;
+}
+
+inline fn finalize_view_request_head(req: RequestView&, is_origin: bool) -> ParseStatus {
     // RFC 9112 Section 3.2: Request Target - HTTP/1.1 requests MUST include a Host header field.
     guard (req.flags & H1_FLAG_HTTP10) != 0 || (req.flags & H1_FLAG_HAS_HOST) != 0 else {
         return ParseStatus.BadRequest;
     }
-    // RFC 9112 Section 3.2.2: absolute-form authority overrides the received Host header.
-    let abs_auth = extract_absolute_target_authority(req.target, req.method);
-    if abs_auth.len > 0 { req.host = abs_auth; }
+    if !is_origin {
+        // RFC 9112 Section 3.2.2: absolute-form authority overrides the received Host header.
+        let abs_auth = extract_absolute_target_authority(req.target, req.method);
+        if abs_auth.len > 0 { req.host = abs_auth; }
+        // RFC 9110 Section 9.3.6: CONNECT requests carry no content.
+        if req.method == "CONNECT" {
+            guard (req.flags & H1_FLAG_HAS_TE) == 0 && req.content_length <= 0 else {
+                return ParseStatus.BadRequest;
+            }
+        }
+    }
     // RFC 9112 Section 6.3: If Transfer-Encoding is present in a request, chunked MUST be final.
     if (req.flags & H1_FLAG_HAS_TE) != 0 {
         guard (req.flags & H1_FLAG_TE_CHUNKED) != 0 else { return ParseStatus.BadRequest; }
-    }
-    // RFC 9110 Section 9.3.6: CONNECT requests carry no content.
-    if req.method == "CONNECT" {
-        guard (req.flags & H1_FLAG_HAS_TE) == 0 && req.content_length <= 0 else {
-            return ParseStatus.BadRequest;
-        }
     }
     return ParseStatus.Complete;
 }
 
 // Parses a raw HTTP/1.1 request directly into a zero-copy `RequestView` over `wire` (RFC 9112).
-// Returns `(RequestView, bytes_consumed, ParseStatus)`. Zero copies on request path, headers, or body.
+// Single-pass SWAR scanner with zero copies on request path, headers, or body.
 //
 // Example:
 //   wire = "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"
 //   returns: RequestView { method: "GET", path: "/health", .. }, 41, ParseStatus.Complete
 fn parse_request_view(wire: const u8[:]) -> RequestView, i64, ParseStatus {
-    var empty = RequestView { .. };
-    guard wire.len > 0 else { return empty, 0, ParseStatus.Incomplete; }
-    let hdr_end = core::fast_find_crlfcrlf(wire);
-    if hdr_end < 0 {
-        return empty, 0, if wire.len > MAX_H1_HEAD_BYTES {
-            ParseStatus.HeadersTooLarge
-        } else {
-            ParseStatus.Incomplete
-        };
-    }
-    let body_start = core::add_sat_i64(hdr_end, 4);
-    guard hdr_end <= wire.len && body_start <= MAX_H1_HEAD_BYTES else {
-        return empty, 0, ParseStatus.HeadersTooLarge;
-    }
-    let head = wire[..hdr_end];
-    guard !has_bare_cr_or_lf(head) else { return empty, 0, ParseStatus.BadRequest; }
-
+    guard wire.len > 0 else { return RequestView { .. }, 0, ParseStatus.Incomplete; }
     var req = RequestView { raw: wire, .. };
-    let head_st = decode_request_head_block(wire, head, hdr_end, req);
-    guard head_st == ParseStatus.Complete else { return empty, 0, head_st; }
-    let total, b_st = resolve_request_body_bounds(wire, body_start, req);
-    guard b_st == ParseStatus.Complete else { return empty, 0, b_st; }
-    return req, total, ParseStatus.Complete;
+    let hdr_start, is_origin, rl_st = scan_view_request_line(wire, req);
+    guard rl_st == ParseStatus.Complete else { return RequestView { .. }, 0, rl_st; }
+
+    let limit = min(wire.len, MAX_H1_HEAD_BYTES);
+    let head = wire[..limit];
+    var pos = hdr_start;
+    while pos >= 0 && pos < limit {
+        if head[pos] == '\r' {
+            guard pos + 1 < wire.len else {
+                return RequestView { .. }, 0, view_incomplete_or_431(wire.len);
+            }
+            guard wire[pos + 1] == '\n' else { return RequestView { .. }, 0, ParseStatus.BadRequest; }
+            let body_start = pos + 2;
+            guard body_start <= MAX_H1_HEAD_BYTES else {
+                return RequestView { .. }, 0, ParseStatus.HeadersTooLarge;
+            }
+            let f_st = finalize_view_request_head(req, is_origin);
+            guard f_st == ParseStatus.Complete else { return RequestView { .. }, 0, f_st; }
+            if (req.flags & (H1_FLAG_HAS_TE | H1_FLAG_HAS_CL)) == 0 {
+                return req, body_start, ParseStatus.Complete;
+            }
+            let total, b_st = resolve_request_body_bounds(wire, body_start, req);
+            guard b_st == ParseStatus.Complete else { return RequestView { .. }, 0, b_st; }
+            return req, total, ParseStatus.Complete;
+        }
+        let h_st = scan_view_one_header(wire, head, pos, req);
+        guard h_st == ParseStatus.Complete else { return RequestView { .. }, 0, h_st; }
+    }
+    return RequestView { .. }, 0, view_incomplete_or_431(wire.len);
 }
 
 // ---- Zero-Copy / Stack-Bounded Response Serializer --------------------------
@@ -1170,6 +1560,52 @@ inline fn active_response_body(res: const ResponseView&) -> const u8[:] {
     return if res.body.len > 0 { res.body } else { res.body_buf[..] };
 }
 
+const H1_200_JSON_CL: const u8[:] = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ";
+const H1_200_TEXT_CL: const u8[:] = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ";
+
+inline fn append_cl_digits<B>(body_len: i64, out: B&) -> bool {
+    if body_len < 10 { return buf_push(out, ('0' + body_len) as! u8); }
+    if body_len < 100 {
+        return buf_push(out, ('0' + (body_len / 10)) as! u8) &&
+            buf_push(out, ('0' + (body_len % 10)) as! u8);
+    }
+    var num: u8[24] = [0; 24];
+    let n = core::fast_u64toa(body_len as u64, num[..]);
+    return n > 0 && n <= num.len && buf_append(out, num[..n]);
+}
+
+inline fn serialize_response_head_slow<B>(res: const ResponseView&, body_len: i64, out: B&) -> bool {
+    var code_buf: u8[..8] = [];
+    core::format_u64_dec(res.status_code as u64, code_buf);
+    guard buf_append(out, "HTTP/1.1 ") && buf_append(out, code_buf[..]) &&
+          buf_append(out, " ") && buf_append(out, status_phrase(res.status_code)) &&
+          buf_append(out, "\r\n") else {
+        return false;
+    }
+    if res.content_type.len > 0 {
+        guard buf_append(out, "Content-Type: ") && buf_append(out, res.content_type[..]) &&
+              buf_append(out, "\r\n") else {
+            return false;
+        }
+    }
+    if !is_empty_body_status(res.status_code) {
+        guard buf_append(out, "Content-Length: ") && append_cl_digits(body_len, out) &&
+              buf_append(out, "\r\n") else {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline fn serialize_response_head_prefix<B>(res: const ResponseView&, body_len: i64, out: B&) -> bool {
+    let ct = res.content_type[..];
+    if res.status_code == 200 && (ct == "application/json" || ct == "text/plain") {
+        let pfx = if ct == "application/json" { H1_200_JSON_CL } else { H1_200_TEXT_CL };
+        return buf_append(out, pfx) && append_cl_digits(body_len, out) && buf_append(out, "\r\n");
+    }
+    return serialize_response_head_slow(res, body_len, out);
+}
+
 // Serializes an HTTP/1.1 response status line and headers into `out` (RFC 9112 Section 4).
 // Rolls back `out` on capacity overflow.
 //
@@ -1183,40 +1619,16 @@ fn serialize_response_head<B>(res: const ResponseView&, is_head_req: bool, out: 
     var committed = false;
     defer if !committed { out.resize(saved_len); };
 
-    var code_buf: u8[..8] = [];
-    core::format_u64_dec(res.status_code as u64, code_buf);
-    guard buf_append(out, "HTTP/1.1 ") &&
-          buf_append(out, code_buf[..]) &&
-          buf_append(out, " ") &&
-          buf_append(out, status_phrase(res.status_code)) &&
-          buf_append(out, "\r\n") else {
-        return false;
-    }
-
-    if res.content_type.len > 0 {
-        guard buf_append(out, "Content-Type: ") &&
-              buf_append(out, res.content_type[..]) &&
+    guard serialize_response_head_prefix(res, active_response_body(res).len, out) else { return false; }
+    if res.extra_hdrs.len == 0 {
+        let end_conn = if res.close_conn { "Connection: close\r\n\r\n" } else { "Connection: keep-alive\r\n\r\n" };
+        guard buf_append(out, end_conn) else { return false; }
+    } else {
+        let conn_hdr = if res.close_conn { "Connection: close\r\n" } else { "Connection: keep-alive\r\n" };
+        guard buf_append(out, conn_hdr) && buf_append(out, res.extra_hdrs[..]) &&
               buf_append(out, "\r\n") else {
             return false;
         }
-    }
-
-    let body = active_response_body(res);
-    if !is_empty_body_status(res.status_code) {
-        var cl_buf: u8[..24] = [];
-        core::format_i64_dec(body.len, cl_buf);
-        guard buf_append(out, "Content-Length: ") &&
-              buf_append(out, cl_buf[..]) &&
-              buf_append(out, "\r\n") else {
-            return false;
-        }
-    }
-
-    let conn_hdr = if res.close_conn { "Connection: close\r\n" } else { "Connection: keep-alive\r\n" };
-    guard buf_append(out, conn_hdr) &&
-          buf_append(out, res.extra_hdrs[..]) &&
-          buf_append(out, "\r\n") else {
-        return false;
     }
     committed = true;
     return true;
