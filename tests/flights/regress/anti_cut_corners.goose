@@ -20,9 +20,12 @@ namespace http2 = wing_http2;
 namespace http3 = wing_http3;
 namespace net = wing_net;
 namespace net_internal = wing_net_internal;
+namespace proxy = wing_proxy;
+namespace proxy_internal = wing_proxy_internal;
 namespace rfc = wing_rfc;
 namespace security = wing_security;
 namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
 namespace wire = wing_wire;
 
 struct FailingDummyInner {
@@ -369,6 +372,360 @@ fn test_hpack_slots_non_aliasing_past_64(t: lit::T&) {
     };
 }
 
+fn test_proxy_i32_saturation_and_wrr_bounds(t: lit::T&) {
+    t.run("ACC-10: proxy i32 counters saturate at I32_MAX without wrapping negative") { sub =>
+        var cluster = proxy::new_upstream_cluster(proxy::LbPolicy.WeightedRoundRobin, 3);
+        sub.require_true(proxy::add_upstream_target(cluster, "10.0.10.1", 8080, 2), "add target 0");
+        sub.require_true(proxy::add_upstream_target(cluster, "10.0.10.2", 8080, 2), "add target 1");
+
+        cluster.targets[0].active_conns = 2147483647;
+        proxy_internal::record_target_dispatch(cluster.targets[0]);
+        sub.assert_eq(cluster.targets[0].active_conns, 2147483647, "active_conns saturates at I32_MAX");
+        sub.assert_eq(
+            proxy::evaluate_two_choice(cluster.targets[0], 0, cluster.targets[1], 1),
+            1,
+            "evaluate_two_choice avoids saturated backend instead of picking wrapped negative",
+        );
+        proxy_internal::dec_active_conns(cluster.targets[0]);
+        sub.assert_eq(cluster.targets[0].active_conns, 2147483646, "dec_active_conns decrements saturated count");
+
+        cluster.targets[1].active_conns = -5;
+        sub.assert_eq(
+            proxy::evaluate_two_choice(cluster.targets[0], 0, cluster.targets[1], 1),
+            1,
+            "evaluate_two_choice clamps negative active_conns safely",
+        );
+        proxy_internal::record_target_dispatch(cluster.targets[1]);
+        sub.assert_eq(cluster.targets[1].active_conns, 1, "negative active_conns recovers to 1");
+
+        cluster.targets[0].fails = 2147483647;
+        sub.assert_eq(proxy_internal::inc_target_fails(cluster.targets[0]), 2147483647, "fails saturates");
+        sub.assert_false(
+            proxy_internal::evaluate_circuit_breaker(cluster.targets[0], 3),
+            "saturated fails still trips circuit breaker",
+        );
+        sub.assert_eq(
+            cluster.targets[0].health_state,
+            proxy::UpstreamHealthState.Down,
+            "target marked Down at I32_MAX fails",
+        );
+
+        cluster.targets[0].successes = 2147483647;
+        sub.assert_eq(proxy_internal::inc_target_successes(cluster.targets[0]), 2147483647, "successes saturates");
+
+        var tmo_cnt: i32 = 2147483647;
+        proxy_internal::inc_timeouts_count(tmo_cnt);
+        sub.assert_eq(tmo_cnt, 2147483647, "timeout count saturates at I32_MAX");
+
+        cluster.targets[0].health_state = proxy::UpstreamHealthState.Up;
+        cluster.targets[0].is_healthy = true;
+        cluster.targets[0].fails = 0;
+        cluster.dyn_balancer.entries[0].active_inflight = 2147483647;
+        cluster.dyn_balancer.entries[1].need_drain = true;
+        cluster.targets[1].draining = true;
+        let chosen, ok_wrr = proxy::select_upstream(cluster);
+        sub.assert_true(ok_wrr && chosen == 0, "WRR selects target 0");
+        sub.assert_eq(
+            cluster.dyn_balancer.entries[0].active_inflight,
+            2147483647,
+            "active_inflight saturates at I32_MAX",
+        );
+
+        var bal = proxy::DynamicWeightBalancer { max_weight_per_server: 2147483647, error_penalty: 15, .. };
+        sub.require_true(
+            bal.entries.try_push(proxy::DynamicWeightEntry { effective_weight: -2147483648, .. }),
+            "push entry",
+        );
+        proxy::penalize_upstream_weight(bal, 0);
+        sub.assert_eq(bal.entries[0].effective_weight, 1, "penalize_upstream_weight clamps I32_MIN to 1");
+        bal.entries[0].effective_weight = 2147483640;
+        proxy::reward_upstream_weight(bal, 0);
+        sub.assert_eq(bal.entries[0].effective_weight, 2147483647, "reward_upstream_weight clamps to cap");
+        bal.current_index = 2147483647;
+        bal.current_weight = -2147483648;
+        bal.weight_gcd = 1;
+        bal.max_effective_weight = 100;
+        sub.assert_eq(proxy_internal::step_weighted_round_robin(bal, 2), 0, "WRR index wraps cleanly from I32_MAX");
+        sub.assert_eq(bal.current_weight, 100, "WRR weight resets cleanly from I32_MIN");
+
+        let huge_health = proxy::UpstreamHealth {
+            state:                 proxy::HealthState.Down,
+            consecutive_failures:  0xFFFFFFFF,
+            consecutive_successes: 0xFFFFFFFF,
+            ..
+        };
+        proxy_internal::sync_cluster_target_health(cluster, 0, huge_health, proxy::HealthState.Down);
+        sub.assert_eq(cluster.targets[0].fails, 2147483647, "sync_cluster_target_health clamps u32 fails to I32_MAX");
+    };
+}
+
+fn test_proxy_metadata_te_and_stream_framing(t: lit::T&) {
+    t.run("ACC-11: long X_Forwarded_* strip, compound upstream TE reject, comma-CL stream mode") { sub =>
+        var long_xf_under: u8[..80] = [];
+        sub.require_true(long_xf_under.try_set("X_Forwarded_"), "prefix");
+        for _ in 53 { sub.require_true(long_xf_under.try_push('a'), "pad"); }
+        sub.assert_eq(long_xf_under.len, 65, "65-byte underscore header");
+        sub.assert_true(
+            proxy::is_forwarded_metadata_header(long_xf_under[..]),
+            "65-byte X_Forwarded_* stripped symmetrically with X-Forwarded-*",
+        );
+
+        var long_custom: u8[..80] = [];
+        sub.require_true(long_custom.try_set("X_Custom_"), "custom prefix");
+        for _ in 56 { sub.require_true(long_custom.try_push('a'), "pad custom"); }
+        sub.assert_false(
+            proxy::is_forwarded_metadata_header(long_custom[..]),
+            "non-forwarded >64B underscore header allowed",
+        );
+
+        var in_hdrs = http::HeaderMap { .. };
+        var out_hdrs = http::HeaderMap { .. };
+        sub.require_true(http::append_header(in_hdrs, "Host", "edge.test"), "host");
+        sub.require_true(http::append_header(in_hdrs, long_xf_under[..], "spoof"), "long xf");
+        sub.require_true(http::append_header(in_hdrs, long_custom[..], "keep"), "long custom");
+        let cfg = proxy::Config { .. };
+        sub.assert_true(
+            proxy::filter_and_forward_headers(in_hdrs, out_hdrs, "203.0.113.10", "https", "up.test", cfg, "GET"),
+            "filter succeeds",
+        );
+        sub.assert_false(http::has_header(out_hdrs, long_xf_under[..]), "long X_Forwarded_* stripped from output");
+        sub.assert_true(http::has_header(out_hdrs, long_custom[..]), "long X_Custom_* preserved");
+
+        var head_res = proxy::UpstreamHeadResult { .. };
+        let compound_te = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n";
+        sub.assert_eq(
+            proxy::parse_upstream_response_head(compound_te, "GET", head_res),
+            -1,
+            "compound upstream TE (gzip, chunked) rejected by stream relay head parser",
+        );
+        let pure_te = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        sub.assert_eq(
+            proxy::parse_upstream_response_head(pure_te, "GET", head_res),
+            1,
+            "pure upstream chunked TE accepted",
+        );
+        sub.assert_true(head_res.is_chunked, "pure TE marks is_chunked");
+
+        var cl_hdrs = http::HeaderMap { .. };
+        sub.require_true(http::append_header(cl_hdrs, "Content-Length", "5, 5"), "comma CL");
+        let req_mode, req_len = proxy::resolve_stream_req_body_mode(cl_hdrs, false);
+        sub.assert_true(
+            req_mode == proxy::StreamBodyMode.FixedLength && req_len == 5,
+            "identical comma-list Content-Length resolves to exact length 5",
+        );
+
+        var h10_in = http::HeaderMap { .. };
+        var h10_out = http::HeaderMap { .. };
+        var h10_arena = http::OverflowArena { .. };
+        sub.require_true(http::append_header(h10_in, "Transfer-Encoding", "chunked"), "te");
+        sub.assert_false(
+            proxy_internal::ensure_forwarded_head_framing_spill(
+                h10_in, h10_in.entries[..0], "", h10_out, h10_arena, "POST", "http/1.0",
+            ),
+            "lowercase http/1.0 rejects Transfer-Encoding forwarding",
+        );
+
+        // Exact ALPN token matching (reject substring false positive "not-http/1.1")
+        var alpn_cfg = proxy::UpstreamTlsConfig { .. };
+        sub.require_true(alpn_cfg.alpn.try_set("not-http/1.1"), "alpn substr");
+        let _, ok_substr = proxy_internal::resolve_alpn_csv_for_mode(
+            alpn_cfg, false, proxy_internal::UpstreamProtoMode.Http1Only,
+        );
+        sub.assert_false(ok_substr, "Http1Only rejects substring match not-http/1.1");
+        sub.require_true(alpn_cfg.alpn.try_set("h2, http/1.1"), "alpn valid");
+        let tok_out, ok_tok = proxy_internal::resolve_alpn_csv_for_mode(
+            alpn_cfg, false, proxy_internal::UpstreamProtoMode.Http1Only,
+        );
+        sub.assert_true(ok_tok && tok_out == "http/1.1", "Http1Only accepts comma-delimited http/1.1");
+
+        // Async health probe immediate failure updates last_probe_time_ms to avoid tight-loop retries
+        var hc_cluster = proxy::new_upstream_cluster(proxy::LbPolicy.RoundRobin, 3);
+        sub.require_true(proxy::add_upstream_target(hc_cluster, "unresolved.example.invalid", 8080, 1), "add hc");
+        var hc = proxy::new_cluster_health_checker(proxy::new_health_check_config(5000, 1000, 2, 3));
+        sub.require_true(proxy::register_target_for_probing(hc, 0), "reg hc");
+        let _, comp1 = proxy::step_async_health_probes(hc, hc_cluster, 10000);
+        sub.assert_eq(comp1, 1, "first async probe fails immediately without resolved IP");
+        sub.assert_eq(hc.slots[0].health.last_probe_time_ms, 10000, "last_probe_time_ms recorded on failure");
+        let act2, comp2 = proxy::step_async_health_probes(hc, hc_cluster, 10001);
+        sub.assert_true(act2 == 0 && comp2 == 0, "second tick within interval_ms does not storm-retry");
+
+        // 101 Upgrade token enforcement under AllowWebSocket
+        var upg_h2c = http::HeaderMap { .. };
+        sub.require_true(http::append_header(upg_h2c, "Upgrade", "h2c"), "h2c upg");
+        sub.assert_false(proxy::has_websocket_upgrade_token(upg_h2c), "101 Upgrade: h2c rejected for AllowWebSocket");
+        var upg_ws = http::HeaderMap { .. };
+        sub.require_true(http::append_header(upg_ws, "Upgrade", "h2c, WebSocket"), "ws upg");
+        sub.assert_true(proxy::has_websocket_upgrade_token(upg_ws), "101 Upgrade with websocket token accepted");
+    };
+}
+
+fn test_proxy_h2_max_forwards_and_ev_purge(t: lit::T&) {
+    t.run("ACC-12: H2 upstream enforces Max-Forwards, purges stream events, saturates active_streams") { sub =>
+        let h2_cfg = proxy::H2UpstreamConfig { transport: proxy::H2UpstreamTransport.H2c, .. };
+        var up = proxy::h2_upstream_open(h2_cfg);
+        defer proxy::h2_upstream_close(up);
+
+        var mf0_hdrs = http::HeaderMap { .. };
+        sub.require_true(http::append_header(mf0_hdrs, "Max-Forwards", "0"), "mf0");
+        let _, ok_mf0 = proxy::h2_upstream_open_stream(up, "OPTIONS", "https", "ex.test", "/", mf0_hdrs, "198.51.100.1");
+        sub.assert_false(ok_mf0, "H2 upstream rejects OPTIONS with Max-Forwards: 0");
+
+        var mf_bad = http::HeaderMap { .. };
+        sub.require_true(http::append_header(mf_bad, "Max-Forwards", "not-a-num"), "mf_bad");
+        let _, ok_bad = proxy::h2_upstream_open_stream(up, "TRACE", "https", "ex.test", "/", mf_bad, "198.51.100.1");
+        sub.assert_false(ok_bad, "H2 upstream rejects malformed Max-Forwards");
+
+        var mf3_hdrs = http::HeaderMap { .. };
+        sub.require_true(http::append_header(mf3_hdrs, "Max-Forwards", "3"), "mf3");
+        let sid1, ok_mf3 = proxy::h2_upstream_open_stream(
+            up, "OPTIONS", "https", "ex.test", "/", mf3_hdrs, "198.51.100.1", proxy::H2UpstreamStreamEnd.EndStream,
+        );
+        sub.assert_true(ok_mf3 && sid1 == 1, "H2 upstream opens stream for Max-Forwards: 3");
+
+        var wire_out: u8[>..] = [];
+        sub.assert_true(proxy::h2_upstream_drain_wire(up, wire_out) > 24, "drained preface + HEADERS");
+        var edge = http2::h2_edge_open();
+        defer http2::h2_edge_close(edge);
+        let fed, ok_fed = http2::h2_edge_feed(edge, wire_out[..]);
+        sub.assert_true(ok_fed && fed == wire_out.len, "edge parsed H2 client wire");
+        var edge_ev = http2::H2EdgeEvent { .. };
+        sub.assert_true(http2::h2_edge_poll_event(edge, edge_ev), "edge emitted RequestHead");
+        sub.assert_bytes_eq(http::get_header(edge_ev.headers, "max-forwards"), "2", "Max-Forwards decremented 3 -> 2");
+
+        // Feed response HEADERS(200) + DATA("ok", END_STREAM) and verify reset purges queued events.
+        var srv_dt = http2::new_dynamic_table(4096);
+        var srv_hdrs = http::HeaderMap { .. };
+        let srv_pseudo = http2::PseudoHeaders { status: 200, has_status: true, .. };
+        var hpack_b: u8[..256] = [];
+        sub.require_true(wire::encode_hpack_from_map(srv_dt, srv_pseudo, srv_hdrs, hpack_b, true), "encode resp");
+        var srv_wire: u8[>..] = [];
+        let fh_h = wire::WireFrameHeader {
+            length:     hpack_b.len as u32,
+            frame_type: rfc::H2_FRAME_HEADERS,
+            flags:      rfc::H2_FLAG_END_HEADERS,
+            stream_id:  sid1,
+        };
+        sub.require_true(wire::encode_frame_header(fh_h, srv_wire), "hdr frame");
+        srv_wire.append(hpack_b[..]);
+        let fh_d = wire::WireFrameHeader {
+            length:     2,
+            frame_type: rfc::H2_FRAME_DATA,
+            flags:      rfc::H2_FLAG_END_STREAM,
+            stream_id:  sid1,
+        };
+        sub.require_true(wire::encode_frame_header(fh_d, srv_wire), "data frame");
+        srv_wire.append("ok");
+        sub.assert_true(proxy::h2_upstream_feed(up, srv_wire[..]), "fed response head + data");
+        proxy::h2_upstream_purge_stream_events(up, sid1);
+        var leftover_ev = proxy::H2UpstreamEvent { .. };
+        sub.assert_false(proxy::h2_upstream_poll_event(up, leftover_ev), "purge removes queued ResponseData/ResponseEnd");
+
+        // H2UpstreamPool active_streams saturation at I32_MAX
+        var h2p = proxy::H2UpstreamPool { .. };
+        defer proxy::h2_pool_drain(h2p);
+        var sp = net::new_stream_pool();
+        let _, ok_bind = proxy::h2_pool_bind_or_acquire(h2p, sp, 7, 1000, 0, h2_cfg);
+        sub.require_true(ok_bind, "bound h2 pool entry");
+        h2p.entries[0].active_streams = 2147483647;
+        let _, ok_reuse = proxy::h2_pool_bind_or_acquire(h2p, sp, 7, 1000, 0, h2_cfg);
+        sub.assert_true(ok_reuse, "reused h2 pool entry at I32_MAX");
+        sub.assert_eq(h2p.entries[0].active_streams, 2147483647, "active_streams saturates at I32_MAX");
+    };
+}
+
+fn test_x509_cycle_spki_and_quic_tls_wipe(t: lit::T&) {
+    t.run("ACC-13: X.509 cycle reject, EC/Ed25519 SPKI validation, QUIC TLS fail secret wipe") { sub =>
+        // 1. Cycle [leaf, leaf] rejected even though [leaf] alone matches trust anchor
+        let leaf_seed: u8[32] = [0x31; 32];
+        var leaf_der: u8[..2048] = [];
+        sub.require_true(
+            tls::build_test_ed25519_cert_der(leaf_seed, "cycle.test", "cycle.test", "", leaf_der),
+            "build leaf",
+        );
+        var store = tls::TrustAnchorStore { .. };
+        sub.require_true(tls::add_trust_anchor_cert_der(store, leaf_der[..]), "add anchor");
+        var leaf_cert = tls::ParsedCert { .. };
+        sub.require_true(tls::parse_x509_certificate(leaf_der[..], leaf_cert), "parse leaf");
+
+        var ok_chain: tls::ParsedCert[..8] = [];
+        var ok_raws:  const u8[:][..8]     = [];
+        sub.require_true(ok_chain.try_push(leaf_cert) && ok_raws.try_push(leaf_der[..]), "push ok");
+        sub.assert_eq(
+            tls::verify_certificate_chain(ok_chain, ok_raws, store, core::now().wall_sec, tls::CertValidationRole.Any),
+            tls::Alert.CloseNotify,
+            "non-cyclic single cert verifies",
+        );
+
+        var cyc_chain: tls::ParsedCert[..8] = [];
+        var cyc_raws:  const u8[:][..8]     = [];
+        sub.require_true(cyc_chain.try_push(leaf_cert) && cyc_chain.try_push(leaf_cert), "push cycle certs");
+        sub.require_true(cyc_raws.try_push(leaf_der[..]) && cyc_raws.try_push(leaf_der[..]), "push cycle raws");
+        sub.assert_eq(
+            tls::verify_certificate_chain(cyc_chain, cyc_raws, store, core::now().wall_sec, tls::CertValidationRole.Any),
+            tls::Alert.BadCertificate,
+            "duplicate/cyclic chain rejected with BadCertificate (not bypassed by reorder)",
+        );
+
+        // 2. x509_check_cert_spki_policy rejects invalid Ed25519 and off-curve P-256/P-384 SPKI keys
+        var bad_ed_buf: u8[64] = [0; 64];
+        bad_ed_buf[..3].copy_from(rfc::OID_ED25519[..]);
+        bad_ed_buf[10] = 0x00;
+        var bad_ed_cert = tls::ParsedCert {
+            spki_alg_oid: tls::Span16 { offset: 0, length: 3 },
+            spki_pubkey:  tls::Span16 { offset: 10, length: 17 },
+            ..
+        };
+        sub.assert_false(
+            tls_internal::x509_check_cert_spki_policy(bad_ed_cert, bad_ed_buf[..]),
+            "16-byte Ed25519 SPKI pubkey rejected",
+        );
+        sub.assert_true(
+            tls_internal::x509_check_cert_spki_policy(leaf_cert, leaf_der[..]),
+            "valid Ed25519 SPKI pubkey accepted",
+        );
+
+        var bad_p256_buf: u8[96] = [0; 96];
+        bad_p256_buf[..8].copy_from(rfc::OID_SECP256R1[..]);
+        bad_p256_buf[16] = 0x00;
+        bad_p256_buf[17] = 0x04;
+        var bad_p256_cert = tls::ParsedCert {
+            spki_alg_oid: tls::Span16 { offset: 0, length: 8 },
+            spki_pubkey:  tls::Span16 { offset: 16, length: 66 },
+            ..
+        };
+        sub.assert_false(
+            tls_internal::x509_check_cert_spki_policy(bad_p256_cert, bad_p256_buf[..]),
+            "off-curve all-zero P-256 SPKI point rejected",
+        );
+
+        // 3. quic_cli_fail and quic_srv_fail zeroize p384_priv, pq_priv, and psk_secret
+        var cli_slot = tls::QuicTlsClientSlot { .. };
+        for i in 48 { cli_slot.p384_priv[i] = 0xA5; }
+        for i in 2400 { cli_slot.pq_priv[i] = 0x5A; }
+        sub.require_true(cli_slot.psk_secret.try_set("super-secret-psk-32-bytes-value!"), "set cli psk");
+        let _ = tls::quic_cli_fail(cli_slot, tls::Alert.HandshakeFailure);
+        var cli_nonzero: i32 = 0;
+        for b in cli_slot.p384_priv { if b != 0 { cli_nonzero += 1; } }
+        for b in cli_slot.pq_priv { if b != 0 { cli_nonzero += 1; } }
+        sub.assert_eq(cli_nonzero, 0, "quic_cli_fail zeroizes p384_priv and pq_priv");
+        sub.assert_eq(cli_slot.psk_secret.len, 0, "quic_cli_fail clears psk_secret");
+
+        var srv_slot = tls::QuicTlsServerSlot { .. };
+        sub.require_true(srv_slot.psk_secret.try_set("server-psk-secret-32-bytes-here!"), "set srv psk");
+        let _ = tls::quic_srv_fail(srv_slot, tls::Alert.HandshakeFailure);
+        sub.assert_eq(srv_slot.psk_secret.len, 0, "quic_srv_fail clears psk_secret");
+
+        // 4. RFC 8446 Section 4.4.2.4: X.509 QUIC client emits empty Certificate on CertificateRequest
+        var cr_slot = tls::QuicTlsClientSlot { got_cert_req: true, negotiated_cli_rpk: false, .. };
+        sub.assert_true(
+            tls::emit_cli_cert_and_cv_if_requested(cr_slot),
+            "X.509 QUIC client emits empty Certificate instead of failing",
+        );
+        sub.assert_eq(cr_slot.tx_hs_buf.len, 8, "empty Certificate message is 4B HS header + 1B ctx len + 3B list len");
+        sub.assert_eq(cr_slot.tx_hs_buf[0], rfc::TLS_HS_CERTIFICATE, "message type is TLS_HS_CERTIFICATE");
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("Anti-Cut-Corners Wave 1 & Wave 2 Regression Suite");
     lit::run_case(runner, "1. DPDK/SmartNIC -ENOSYS Probes", test_driver_probes_return_enosys);
@@ -380,5 +737,9 @@ fn run() -> i32 {
     lit::run_case(runner, "7. Forged x5c Signature Rejection", test_forged_x5c_signature_rejected);
     lit::run_case(runner, "8. TrustAnchorStore >100 Roots (256 Capacity)", test_trust_anchor_store_capacity_256);
     lit::run_case(runner, "9. g_hpack_slots Non-Aliasing Past Slot 64", test_hpack_slots_non_aliasing_past_64);
+    lit::run_case(runner, "10. Proxy i32 Saturation & WRR Bounds", test_proxy_i32_saturation_and_wrr_bounds);
+    lit::run_case(runner, "11. Proxy Metadata, Compound TE & Comma-CL", test_proxy_metadata_te_and_stream_framing);
+    lit::run_case(runner, "12. Proxy H2 Max-Forwards & Event Purge", test_proxy_h2_max_forwards_and_ev_purge);
+    lit::run_case(runner, "13. X.509 Cycle/SPKI & QUIC TLS Wipe", test_x509_cycle_spki_and_quic_tls_wipe);
     return if lit::finish(runner) { 0 } else { 1 };
 }

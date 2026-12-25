@@ -344,7 +344,7 @@ fn bench_auth_dpop_create_verify(suite: lit::BenchSuite&) {
         for i in 32 { seed[i] = key[i]; }
         let pub_key = core::ed25519_public_key(seed);
 
-        var key_obj = auth::JwksKey { kty: auth::JwkKeyType.OKP, public_key: pub_key, .. };
+        var key_obj = auth::JwksKey { kty: auth::JwkKeyType.OKP, public_key: pub_key, valid: true, .. };
         assert(key_obj.crv.try_set("Ed25519"));
         var expected_jkt: u8[..64] = [];
         assert(auth::compute_jwk_thumbprint(key_obj, expected_jkt));

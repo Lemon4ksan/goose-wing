@@ -340,11 +340,81 @@ fn test_client_pipeline_and_cli_regressions(t: lit::T&) {
     };
 }
 
+fn build_test_pem_block(label: const u8[:], der: const u8[:], out: u8[>..]&) {
+    out.clear();
+    out.append("-----BEGIN ");
+    out.append(label);
+    out.append("-----\n");
+    var b64: u8[>..] = [];
+    core::base64_encode(der, b64);
+    out.append(b64[..]);
+    out.append("\n-----END ");
+    out.append(label);
+    out.append("-----\n");
+}
+
+fn test_client_mtls_pem_pubkey_binding(t: lit::T&) {
+    t.run("CLIENT-MTLS-01: load_client_mtls_pem_files binds derived pubkey and sets client_key_kind") { sub =>
+        let seed_a: u8[32] = [0x41; 32];
+        let seed_b: u8[32] = [0x42; 32];
+        var cert_der: u8[..2048] = [];
+        sub.require_true(
+            tls::build_test_ed25519_cert_der(seed_a, "mtls.client.test", "mtls.client.test", "", cert_der),
+            "build client cert",
+        );
+
+        let pkcs8_hdr: u8[16] = [
+            0x30, 0x2E, 0x02, 0x01, 0x00,
+            0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70,
+            0x04, 0x22, 0x04, 0x20,
+        ];
+        var key_a_der: u8[..64] = [];
+        var key_b_der: u8[..64] = [];
+        sub.require_true(key_a_der.try_set(pkcs8_hdr[..]) && key_a_der.try_append(seed_a[..]), "key_a der");
+        sub.require_true(key_b_der.try_set(pkcs8_hdr[..]) && key_b_der.try_append(seed_b[..]), "key_b der");
+
+        var cert_pem:  u8[>..] = [];
+        var key_a_pem: u8[>..] = [];
+        var key_b_pem: u8[>..] = [];
+        build_test_pem_block("CERTIFICATE", cert_der[..], cert_pem);
+        build_test_pem_block("PRIVATE KEY", key_a_der[..], key_a_pem);
+        build_test_pem_block("PRIVATE KEY", key_b_der[..], key_b_pem);
+
+        let cert_path = "tmp_mtls_test_cert.pem";
+        let key_a_path = "tmp_mtls_test_key_a.pem";
+        let key_b_path = "tmp_mtls_test_key_b.pem";
+        defer {
+            let _ = delete_file(cert_path);
+            let _ = delete_file(key_a_path);
+            let _ = delete_file(key_b_path);
+        };
+        sub.require_true(write_file(cert_path, cert_pem[..]), "write cert pem");
+        sub.require_true(write_file(key_a_path, key_a_pem[..]), "write key_a pem");
+        sub.require_true(write_file(key_b_path, key_b_pem[..]), "write key_b pem");
+
+        var cfg_bad = tls::ClientHandshakeConfig { .. };
+        sub.assert_false(
+            client_internal::load_client_mtls_pem_files(cert_path, key_b_path, cfg_bad),
+            "mismatched Ed25519 private key rejected",
+        );
+        sub.assert_eq(cfg_bad.client_key_kind, tls::PrivateKeyKind.Unknown, "rejected cfg leaves key_kind Unknown");
+
+        var cfg_ok = tls::ClientHandshakeConfig { .. };
+        sub.assert_true(
+            client_internal::load_client_mtls_pem_files(cert_path, key_a_path, cfg_ok),
+            "matching Ed25519 private key accepted",
+        );
+        sub.assert_eq(cfg_ok.client_key_kind, tls::PrivateKeyKind.Ed25519, "matching key sets client_key_kind");
+        sub.assert_bytes_eq(cfg_ok.client_priv_seed[..], seed_a[..], "matching key sets client_priv_seed");
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("CodeRabbit PR #36 & Security #661-#665 Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Realtime WS/PMD/WT/TopicTree regressions", test_realtime_ws_pmd_and_topic_tree);
     lit::run_case(runner, "2. HTTP/2 flow control, shared conn release, TLS early_data, WS wire", test_h2_flow_control_and_stream_safety);
     lit::run_case(runner, "3. Client pipeline & CLI flags/SSE regressions", test_client_pipeline_and_cli_regressions);
+    lit::run_case(runner, "4. Client mTLS PEM pubkey binding", test_client_mtls_pem_pubkey_binding);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

@@ -220,6 +220,28 @@ fn parse_client_pem_cert_chain(
     return true;
 }
 
+fn verify_client_leaf_key_match(
+    leaf_der:    const u8[:],
+    parsed_leaf: const tls::ParsedCert&,
+    key_kind:    tls::PrivateKeyKind,
+    priv_seed:   const u8[32]&,
+) -> bool {
+    let spki_oid = tls::span_slice(leaf_der, parsed_leaf.spki_alg_oid);
+    var cert_pub = tls::span_slice(leaf_der, parsed_leaf.spki_pubkey);
+    if cert_pub.len >= 2 && cert_pub[0] == 0 {
+        cert_pub = cert_pub[1..];
+    }
+    if key_kind == tls::PrivateKeyKind.Ed25519 {
+        let derived_ed = core::ed25519_public_key(priv_seed);
+        return spki_oid == rfc::OID_ED25519[..] && core::ct_eq_bytes(derived_ed[..], cert_pub);
+    }
+    if key_kind == tls::PrivateKeyKind.EcdsaP256 {
+        let derived_p256 = core::ecdsa_p256_public_key(priv_seed);
+        return spki_oid == rfc::OID_SECP256R1[..] && core::ct_eq_bytes(derived_p256[..], cert_pub);
+    }
+    return false;
+}
+
 fn load_client_mtls_pem_files(
     cert_file: const u8[:],
     key_file:  const u8[:],
@@ -245,14 +267,13 @@ fn load_client_mtls_pem_files(
     var priv_seed: u8[32] = [0; 32];
     defer core::secure_zeroize_32(priv_seed);
     let key_kind, ok_key = tls::parse_private_key_pem(raw_key[..], priv_seed);
-    guard ok_key else { return false; }
-    let spki_oid = tls::span_slice(leaf_der[..], parsed_leaf.spki_alg_oid);
-    let valid_alg = (key_kind == tls::PrivateKeyKind.Ed25519 && spki_oid == rfc::OID_ED25519[..]) ||
-        (key_kind == tls::PrivateKeyKind.EcdsaP256 && spki_oid == rfc::OID_SECP256R1[..]);
-    guard valid_alg else { return false; }
+    guard ok_key && verify_client_leaf_key_match(leaf_der[..], parsed_leaf, key_kind, priv_seed) else {
+        return false;
+    }
     guard cfg.client_cert_der.try_set(leaf_der[..]) else { return false; }
     cfg.client_chain_der = copy(chain_ders);
     cfg.client_priv_seed = priv_seed;
+    cfg.client_key_kind = key_kind;
     return true;
 }
 

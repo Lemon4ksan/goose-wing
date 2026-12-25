@@ -210,7 +210,7 @@ fn resolve_jwks_key_index(jwks: const Jwks&, kid: const u8[:]) -> i64, bool {
     return 0, false;
 }
 
-// Verifies a compact JWT against `jwks` using `kid` dispatch, clearing `out_claims` on any error.
+// Verifies a compact JWT against `jwks` using `kid` dispatch, clearing `out_header` and `out_claims` on any error.
 fn verify_jwt(
     jwks:         const Jwks&,
     token:        const u8[:],
@@ -221,6 +221,7 @@ fn verify_jwt(
 ) -> JwtError {
     var err = JwtError.MalformedToken;
     defer if err != JwtError.None {
+        out_header = JwtHeader { .. };
         out_claims = JwtClaims { .. };
     };
     var hdr = JwtHeader { .. };

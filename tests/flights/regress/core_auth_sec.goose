@@ -782,6 +782,65 @@ fn test_auth_uncut_fixes(t: lit::T&) {
     test_auth_digest_acme_device_layer(t);
 }
 
+fn test_jwks_cors_dns_hygiene(t: lit::T&) {
+    t.run("AUTH-CORS-DNS-01: verify_jwt wipes out_header, CORS checks expose_headers, DNS skips TXT-only positive cache") { sub =>
+        // 1. auth::verify_jwt clears stale out_header and out_claims on error (Rule 18)
+        let jwks = auth::Jwks { .. };
+        let opts = auth::JwtValidationOptions { .. };
+        var out_h = auth::JwtHeader { alg: auth::JwtAlg.HS256, .. };
+        sub.require_true(out_h.kid.try_set("stale-kid"), "set stale kid");
+        var out_c = auth::JwtClaims { .. };
+        sub.require_true(out_c.sub.try_set("stale-sub"), "set stale sub");
+        let err = auth::verify_jwt(jwks, "not-a-valid-jwt", opts, 1700000000, out_h, out_c);
+        sub.assert_true(err != auth::JwtError.None, "malformed token fails");
+        sub.assert_eq(out_h.kid.len, 0, "stale out_header.kid cleared on error");
+        sub.assert_eq(out_h.alg, auth::JwtAlg.Unknown, "stale out_header.alg cleared on error");
+        sub.assert_eq(out_c.sub.len, 0, "stale out_claims.sub cleared on error");
+
+        // 2. security::validate_cors_policy validates expose_headers against wildcard+creds and CTL injection
+        var cors_wild_creds = security::CorsPolicy { allow_credentials: true, .. };
+        sub.require_true(cors_wild_creds.allowed_origins.try_push("https://app.example"), "origin");
+        sub.require_true(cors_wild_creds.expose_headers.try_set("*"), "wild expose");
+        sub.assert_false(
+            security::validate_cors_policy(cors_wild_creds),
+            "expose_headers='*' with allow_credentials=true rejected",
+        );
+
+        var cors_crlf = security::CorsPolicy { allow_credentials: false, .. };
+        sub.require_true(cors_crlf.expose_headers.try_set("X-Good\r\nX-Injected: 1"), "crlf expose");
+        sub.assert_false(
+            security::validate_cors_policy(cors_crlf),
+            "CRLF injection in expose_headers rejected",
+        );
+
+        var cors_ok = security::CorsPolicy { allow_credentials: true, .. };
+        sub.require_true(cors_ok.allowed_origins.try_push("https://app.example"), "origin ok");
+        sub.require_true(cors_ok.expose_headers.try_set("X-Request-Id, ETag"), "valid expose");
+        sub.assert_true(security::validate_cors_policy(cors_ok), "valid expose_headers accepted");
+
+        // 3. dns::cache_response must not cache empty Fresh entry for TXT-only positive answers
+        var dcache = dns::Cache { .. };
+        var txt_resp = dns::Response {
+            is_response:  true,
+            rcode:        rfc::DNS_RCODE_NOERROR,
+            qtype:        dns::DNS_QTYPE_TXT,
+            answer_count: 1,
+            min_ttl_sec:  300,
+            ..
+        };
+        sub.require_true(txt_resp.qname.try_set("txt-only.example"), "qname");
+        var txt_rec = dns::TxtRecord { .. };
+        sub.require_true(txt_rec.data.try_set("v=spf1 -all"), "txt");
+        sub.require_true(txt_resp.txt_records.try_push(txt_rec), "push txt");
+        sub.assert_false(
+            dns::cache_response(dcache, txt_resp, 1000),
+            "TXT-only response is not inserted as empty positive A/AAAA/HTTPS entry",
+        );
+        let _, st = dns::lookup(dcache, "txt-only.example", dns::DNS_QTYPE_TXT, 1001);
+        sub.assert_eq(st, dns::CacheStatus.Expired, "TXT-only response stays uncached (CacheStatus.Expired)");
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("regress_core_auth_sec_uncut_test", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. PSL Full Coverage & Unification", test_psl_full_coverage_and_unification);
@@ -791,6 +850,7 @@ fn run() -> i32 {
     lit::run_case(runner, "5. DNS Uncut Fixes", test_dns_uncut_fixes);
     lit::run_case(runner, "6. Security Uncut Fixes", test_security_uncut_fixes);
     lit::run_case(runner, "7. Auth Uncut Fixes", test_auth_uncut_fixes);
+    lit::run_case(runner, "8. JWKS/CORS/DNS Hygiene Regressions", test_jwks_cors_dns_hygiene);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }
