@@ -13,6 +13,7 @@ namespace client_internal = wing_client_internal;
 namespace cookie = wing_cookie;
 namespace core = wing_core;
 namespace http = wing_http;
+namespace http_internal = wing_http_internal;
 namespace rfc = wing_rfc;
 namespace security = wing_security;
 namespace server = wing_server;
@@ -353,6 +354,22 @@ fn test_http_sfv_dcb_and_cache_lru() {
     assert(!http::verify_signature_input_label(sig_input_hdr, "sig1", expected_sig_params));
     let sig_input_req_only = "sig1=(\"@authority\";req \"@path\";req);created=1618884473;keyid=\"test-key\"";
     assert(http::verify_signature_input_label(sig_input_req_only, "sig1", expected_sig_params));
+
+    // 3a-ii. SFV signed-overflow / boundary bounds guards (pos == i64::MAX and truncated inputs)
+    var b_item = http::SfItem { .. };
+    var b_next: i64 = 0;
+    assert(!http_internal::sf_parse_boolean("?1", 9223372036854775807, b_item, b_next));
+    assert(!http_internal::sf_check_escape("\\\"", 9223372036854775807));
+    assert(!http_internal::sf_parse_display_string("%\"ok\"", 9223372036854775807, b_item, b_next));
+    assert(!http_internal::sf_parse_boolean("?", 0, b_item, b_next));
+    assert(!http_internal::sf_parse_display_string("%", 0, b_item, b_next));
+    assert(!http_internal::sf_parse_display_string("%\"%a\"", 0, b_item, b_next));
+    var unesc_out: u8[..32] = [];
+    assert(!http::sf_unescape_string("\\", unesc_out));
+    assert(!http::sf_decode_display_string("%a", unesc_out));
+    assert(http::parse_sf_dict("a=(1 2), b=3", sf_entries) && sf_entries.len == 2);
+    assert(http::parse_sf_dict("b=9", sf_entries) && sf_entries.len == 1 && !sf_entries[0].is_inner_list);
+    assert(sf_entries[0].inner_items.len == 0 && sf_entries[0].item.int_val == 9);
 
     // 3b. cache_group_list_wire_len (RFC 9875)
     var groups: http::CacheGroupTag[..32] = [];

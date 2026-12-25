@@ -1194,7 +1194,7 @@ fn serialize_wire_sig_params<B>(entry: const http::SfDictEntry&, out: B&) -> boo
     return true;
 }
 
-inline fn sf_str_param_matches(item: const http::SfItem&, expected: const u8[:]) -> bool {
+inline fn sf_str_param_matches(item: const http::SfBareValue&, expected: const u8[:]) -> bool {
     var unq: u8[..128] = [];
     return item.kind == http::SfType.String && http::sf_unescape_string(item.str_val, unq) && unq[..] == expected;
 }
