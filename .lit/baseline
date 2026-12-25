@@ -8600,7 +8600,7 @@ tls/backend_pure_internal.goose 270 tlswing_tls::hash_pem_pair 1.00 0 0.00
 tls/backend_pure_internal.goose 274 tlswing_tls::find_cached_pure_cred 16.00 0 0.00
 tls/backend_pure_internal.goose 297 tlswing_tls::install_pure_server_cred_unpinned_ext 25.00 0 0.00
 tls/backend_pure_internal.goose 322 tlswing_tls::select_pure_cred_evict_slot 261.00 0 0.00
-tls/backend_pure_internal.goose 344 tlswing_tls::pin_cached_pure_cred_locked 31.00 0 0.00
+tls/backend_pure_internal.goose 344 tlswing_tls::pin_cached_pure_cred_locked 54.00 0 0.00
 tls/backend_pure_internal.goose 354 tlswing_tls::pure_install_parsed_cred_locked 25.00 0 0.00
 tls/backend_pure_internal.goose 400 tlswing_tls::reset_pure_hs_ext_light 100.00 0 0.00
 tls/backend_pure_internal.goose 476 tlswing_tls::ensure_pure_hs_ext 36.00 0 0.00

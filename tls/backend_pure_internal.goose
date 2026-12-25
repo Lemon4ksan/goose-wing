@@ -346,6 +346,7 @@ fn pin_cached_pure_cred_locked(slot: PureTlsSlot&, hit: i32) {
     let prev_ci = slot.cred_cache_idx as i64;
     if prev_ci != hit_i {
         release_pure_server_signing_creds(slot);
+        guard hit_i >= 0 && hit_i < g_pure_parsed_creds.len else { return; }
         g_pure_parsed_creds[hit_i].pin_count += 1;
         slot.cred_cache_idx = hit;
     }

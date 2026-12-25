@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 470 241672 168218 2032932 22978 -1 30
+TOTAL 470 241673 168220 2032947 22978 -1 30
 DIR . 10 524 529 2780 78 0
 DIR auth 24 8306 6553 68622 1118 0
 DIR cli 6 2974 2319 23879 124 0
@@ -20,7 +20,7 @@ DIR realtime 10 6203 4440 48401 751 0
 DIR rfc 11 2576 1532 25581 432 0
 DIR security 14 5748 4283 47090 662 1
 DIR server 38 27882 18104 219634 1934 12
-DIR tls 51 27730 20810 228817 2699 0
+DIR tls 51 27731 20812 228832 2699 0
 DIR wire 11 4184 2836 31783 590 0
 FILE core.goose 13 13 61 3 100 -1 0
 FILE core_base.goose 7 7 39 26 100 -1 0
@@ -327,7 +327,7 @@ FILE tls/backend.goose 603 503 5126 72 83 -1 0
 FILE tls/backend_native_internal.goose 310 157 2377 32 51 -1 0
 FILE tls/backend_net_transport.goose 104 83 776 24 80 -1 0
 FILE tls/backend_pure_hs_internal.goose 1921 1352 16617 31 70 -1 0
-FILE tls/backend_pure_internal.goose 2230 1709 18355 63 77 -1 0
+FILE tls/backend_pure_internal.goose 2231 1711 18370 63 77 -1 0
 FILE tls/backend_transport_internal.goose 498 427 4136 15 86 -1 0
 FILE tls/cert_compression.goose 134 91 909 29 68 -1 0
 FILE tls/client_handshake.goose 35 38 233 14 109 -1 0
@@ -540,7 +540,7 @@ SCOPE HPACK_Decode_Huffman_Scratch bench 1824 1058 125376 687 228685824
 SCOPE TLS_Record_AES128_Seal_Open_1K bench 1277 856 152667 1196 194955759
 SCOPE TLS_X509_Cert_Parse_Verify bench 3308 2532 6343503 19176 20984307924
 SCOPE TLS_KeySchedule_Derive_13 bench 499 443 1326700 26587 662023300
-SCOPE TLS_Pure_Handshake_Full bench 5047 3838 50647310 100351 255616973570
+SCOPE TLS_Pure_Handshake_Full bench 5048 3840 50647310 100331 255667620880
 SCOPE QUIC_Packet_Header_Protect bench 1234 1057 109558 888 135194572
 SCOPE QUIC_Ack_Frame_Roundtrip bench 1513 1037 7841 52 11863433
 SCOPE HTTP2_Frames_Codec bench 470 409 4781 102 2247070
