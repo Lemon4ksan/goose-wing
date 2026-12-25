@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Minimal "Vulkan Pipeline" HTTP/1.1 package entrypoint for goose-wing.
-// Zero goose-crypto dependency, zero mutable globals, only shim/core_base.c + shim/tcp.c.
+// Zero goose-crypto dependency, zero mutable globals, and 6 C shims per OS
+// (core_base, page_mem, page_ring, spsc, tcp, and h1_loop_{linux,portable}).
 // Opt into core::csprng_* and core::ct_* via wing_h1_crypto.goose.
 namespace wing_h1;
 

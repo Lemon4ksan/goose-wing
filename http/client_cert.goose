@@ -87,7 +87,7 @@ fn parse_client_cert_chain(
     out_certs.clear();
 
     let trimmed = raw.trim_lws();
-    // Trailing comma compatibility is locked by tests/net_proxy_test.goose:2213-2214.
+    // Trailing comma compatibility is locked by tests/unit/net/net_proxy_test.goose:2213-2214.
     let without_comma, _ = trimmed.strip_suffix(",");
     let cleaned = without_comma.trim_lws();
     guard cleaned.len > 0 else { return false; }

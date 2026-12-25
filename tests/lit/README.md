@@ -146,7 +146,7 @@ print("HIST_BUG_123: DEFENDED");
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// tests/lit/verify_wire_framing.goose
+// tests/lit/<domain>/verify_wire_framing.goose
 // Verification of wire framing primitives: gRPC LPM, TLS record headers, and SIMD CRLFCRLF scanning.
 //
 // RUN: goose build --cc gcc -O2 -o %t.exe %s
@@ -225,7 +225,7 @@ elimination invariants on production modules:
 
 ```bash
 goose-lit gate auth/jwks.goose 25
-goose-lit cov auth --tests tests/auth_test.goose --out .lit/cache/cov/auth.gcrap-cov
+goose-lit cov auth --tests tests/unit/auth/auth_test.goose --out .lit/cache/cov/auth.gcrap-cov
 goose-lit gate auth/jwks.goose 25 --cov .lit/cache/cov/auth.gcrap-cov
 goose-lit crap . --baseline .lit/baseline --delta 5.0
 ```

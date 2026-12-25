@@ -58,7 +58,8 @@ frame decoding, and serialization paths. Memory is managed via:
 ## Microbenchmark wire latency budgets
 
 Verified on every CI run via
-[tests/lit/verify_wire_benchmarks.goose](file:///tests/lit/verify_wire_benchmarks.goose):
+[tests/lit/wire_cross/lit_wire_and_e2e.goose](../tests/lit/wire_cross/lit_wire_and_e2e.goose)
+(`run_06_verify_wire_benchmarks`):
 
 | Component / Function | Specification | Budget limit | Measured average | Allocations |
 | :--- | :--- | :--- | :--- | :--- |
@@ -374,6 +375,6 @@ python scripts/bench_footprint.py
 just bench pipelined 5
 just bench all 10
 
-# Microbenchmark latency budget validation
-goose-lit tests/lit/verify_wire_benchmarks.goose
+# Microbenchmark latency budget validation (section 6/11: verify_wire_benchmarks)
+goose-lit tests/lit/wire_cross/lit_wire_and_e2e.goose
 ```

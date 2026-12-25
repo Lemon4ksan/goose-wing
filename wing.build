@@ -3,6 +3,9 @@
 
 // goose-wing package build configuration sidecar.
 // Configures platform-specific system libraries, compiler flags, and exclusions.
+// All 14 C shims stay listed on every OS because the 6 OS-specific shims
+// (rio, uring, kqueue, af_xdp, dpdk, smartnic) compile #else stubs for
+// unconditional `extern fn` bindings in `net/driver/*.goose`.
 c_sources_windows = ["shim/rio.c", "shim/uring.c", "shim/kqueue.c", "shim/core_base.c", "shim/simd.c", "shim/tcp.c", "shim/tls_lock.c", "shim/af_xdp.c", "shim/dpdk.c", "shim/smartnic.c", "shim/page_ring.c", "shim/page_mem.c", "shim/spsc.c", "shim/tls_backend.c"];
 c_sources_linux = ["shim/rio.c", "shim/uring.c", "shim/kqueue.c", "shim/core_base.c", "shim/simd.c", "shim/tcp.c", "shim/tls_lock.c", "shim/af_xdp.c", "shim/dpdk.c", "shim/smartnic.c", "shim/page_ring.c", "shim/page_mem.c", "shim/spsc.c", "shim/tls_backend.c"];
 c_sources_macos = ["shim/rio.c", "shim/uring.c", "shim/kqueue.c", "shim/core_base.c", "shim/simd.c", "shim/tcp.c", "shim/tls_lock.c", "shim/af_xdp.c", "shim/dpdk.c", "shim/smartnic.c", "shim/page_ring.c", "shim/page_mem.c", "shim/spsc.c", "shim/tls_backend.c"];

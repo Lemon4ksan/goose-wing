@@ -420,7 +420,7 @@ goose check wing.goose
 goose format --check auth
 goosemarklint check auth/README.md
 python scripts/verify_readme_signatures.py
-goose-lit tests/auth_test.goose
-goose-lit tests/lit/lit_auth_and_jwt.goose
-goose-lit tests/lit/verify_rfc7520_jose.goose
+goose-lit tests/unit/auth/auth_test.goose
+goose-lit tests/lit/auth/lit_auth_and_jwt.goose
+goose-lit tests/lit/auth/verify_rfc7520_jose.goose
 ```
