@@ -3,6 +3,16 @@
 
 // HTTP request representation with headers, query parameters, body rewind,
 // and security context metadata (RFC 9110).
+// === HTTP Request Model (http/request.goose, RFC 9110) ===
+//
+//   builders -> new_{request,get,post} / bearer / query / json / basic_auth
+//   headers -> header / set_header / try_set_header / remove_header
+//   helpers -> path_slice / query_param / rewind_body / reset_request
+//
+// Usage:
+//   let req = http::new_get("https://example.com/items");
+//   let host = req.header("Host");
+// ===
 namespace wing_http;
 
 import std;

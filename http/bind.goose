@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Declarative zero-allocation request binding (Query, Headers, Params, Cookies, JSON) via const for.
+// === Declarative Request Binding (http/bind.goose) ===
+//
+//   Request -> bind_{query,headers,params,cookies,json{,_strict}}
+//     -> ingest_dto (const for over dto::* field wrappers)
+//     -> validate / validate_code -> ValidationProblem
+//
+// Usage:
+//   var dto_val = MyQuery { .. };
+//   let ok = http::bind_query(req, dto_val);
+// ===
 namespace wing_http;
 
 import std;

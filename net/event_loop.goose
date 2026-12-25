@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Buffered connection event loop and deferred task queue over Poller.
+// ============================================================================
+// Buffered Event Loop over Poller (net/event_loop.goose)
+// ----------------------------------------------------------------------------
+//   EventLoop = Poller + ConnectionBuffer[..64] + DeferredTask queue
+//     -> bind_connection / queue_write / run_loop_once / drain_deferred_tasks
+//
+// Usage:
+//   var ev = net::new_event_loop(net_internal::auto_transport_driver_config());
+//   defer net::close_event_loop(ev);
+// ============================================================================
 namespace wing_net;
 
 import std;

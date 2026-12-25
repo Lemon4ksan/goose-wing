@@ -3,6 +3,14 @@
 
 // RFC 9116: A File Format to Aid in Security Vulnerability Disclosure (security.txt).
 // Zero-heap parser, validator, and formatter for /.well-known/security.txt.
+// === security.txt Codec (http/security_txt.goose, RFC 9116) ===
+//
+//   path check -> is_security_txt_path
+//   document <-> parse_security_txt / format_security_txt -> SecurityTxt
+//
+// Usage:
+//   let sec = http::parse_security_txt(raw_doc, now_epoch);
+// ===
 namespace wing_http;
 
 import std;

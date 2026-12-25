@@ -4,6 +4,16 @@
 // RFC 9530 Digest Fields for HTTP (obsoleting RFC 3230 and RFC 5843).
 // Defines Content-Digest and Repr-Digest headers using RFC 8941 Structured Fields
 // Dictionary syntax with byte sequences (:base64:) for sha-256 and sha-512.
+// === HTTP Digest Fields (http/digest_fields.goose, RFC 9530) ===
+//
+//   Request/Response body -> set_{content,repr}_digest / format_digest_field_value
+//   Wire headers -> verify_{request,response}_{content,repr}_digest
+//   Chunked stream -> begin/update/finish_streaming_digest & HashingSink
+//
+// Usage:
+//   let ok = http::set_content_digest(req, "sha-256");
+//   let valid = http::verify_request_content_digest(req);
+// ===
 namespace wing_http;
 
 import std;

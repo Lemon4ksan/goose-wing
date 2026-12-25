@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for ReactorAccelRuntime, Poller, UringPoller, and EventLoop.
+// ============================================================================
+// Poller & Reactor Accelerator Internals (net/poller_internal.goose)
+// ----------------------------------------------------------------------------
+//   reactor_try_open_{uring,rio,kqueue} + reactor_submit_rio_tx
+//   interest masks, native bind/mod/del, timer/wake/coarse timeout collectors
+//
+// Usage:
+//   let ok = net_internal::reactor_try_open_uring(accel, listener_fd);
+//   net_internal::poller_poll_native_drivers(poller, timeout_ms, out_events);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

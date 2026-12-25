@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // JSON Web Key (JWK) thumbprints (RFC 7638), zeroization, and key/algorithm compatibility checks (RFC 7517 / RFC 8725).
+// ============================================================================
+// JWK Thumbprints & Policy Checks (auth/jwk.goose, RFC 7517 / RFC 7638)
+// ----------------------------------------------------------------------------
+//   JwksKey -> compute_canonical_jwk -> compute_jwk_thumbprint (SHA-256 b64url)
+//           -> validate_jwks_key_compatibility (kty / alg / use / key_ops)
+//           -> zeroize_jwks_key (wipes secret material)
+//
+// Usage:
+//   var jkt: u8[..64] = [];
+//   let ok = auth::compute_jwk_thumbprint(key, jkt);
+// ============================================================================
 namespace wing_auth;
 
 import std;

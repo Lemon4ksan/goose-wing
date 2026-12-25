@@ -4,6 +4,16 @@
 // Layer 4 SmartNIC & Hardware TLS Crypto Offload Driver.
 // Offloads TCP stream state and TLS 1.2 / 1.3 AES-GCM record encryption/decryption
 // directly onto SmartNIC ASICs (Mellanox ConnectX-6/7 Dx, NVIDIA BlueField-2/3 DPU, Intel Mount Evans).
+// ============================================================================
+// SmartNIC & kTLS Offload Driver (net/driver/smartnic.goose)
+// ----------------------------------------------------------------------------
+//   probe_ktls / has_device_offload -> SmartNicSession
+//     -> attach_hardware_tls / recv_record / send_record
+//
+// Usage:
+//   let has_ktls = net_internal::smartnic_probe_ktls();
+//   let n, rt = net_internal::smartnic_recv_record(fd, dst[..]);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

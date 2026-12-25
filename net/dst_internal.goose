@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal event queue, deterministic fault sampling, trace digesting, and link delivery helpers for `net::DstWorld`.
+// ============================================================================
+// DST Event Queue & Fault Internals (net/dst_internal.goose)
+// ----------------------------------------------------------------------------
+//   DstEvent arena -> pop earliest (deliver_ns, seq) -> sync virtual clock
+//     -> dispatch tcp_data / tcp_fin / tcp_rst / udp_dgram + trace digest
+//
+// Usage:
+//   let ev, ok = net_internal::dst_pop_earliest_event(world);
+//   let _ = net_internal::dst_dispatch_tcp_data(world, ev);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

@@ -2,6 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 9110 Section 12.5: Content Negotiation Fields - Accept, Accept-Encoding, and Accept-Language.
+// === Content Negotiation (http/negotiate.goose, RFC 9110 Section 12.5) ===
+//
+//   qvalue -> parse_qvalue_{token,milliths}
+//   headers -> negotiate_{accept,encoding,language} -> selected offer
+//
+// Usage:
+//   let q, ok = http::parse_qvalue_token("0.8");
+// ===
 namespace wing_http;
 
 import std;

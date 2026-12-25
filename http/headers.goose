@@ -29,6 +29,9 @@
 // is used. reset_for_keep_alive clears entries and zeroizes raw_buf;
 // reset_overflow_arena zeroizes spill_raw and spill_url before clearing.
 //
+// Usage:
+//   var headers = http::HeaderMap { .. };
+//   let err = http::parse_request_headers(raw_wire, headers);
 // ===
 namespace wing_http;
 

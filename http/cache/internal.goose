@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/cache/internal.goose).
+// === Cache Internal Helpers (http/cache/internal.goose) ===
+//
+//   Shared helpers for wing_http cache modules (wing_http_internal):
+//     directive parsing, LRU list ops, URL canonicalization,
+//     range slicing, Vary matching, and header strip checks
+//
+// Usage:
+//   let h = http_internal::hash_fnv1a(canon_url);
+// ===
 namespace wing_http_internal;
 
 import std;

@@ -3,6 +3,16 @@
 
 // Layer 4 Linux AF_XDP (XSK) Zero-Copy Kernel-Bypass Driver.
 // Routes Ethernet frames directly between NIC hardware queues and userspace UMEM rings.
+// ============================================================================
+// AF_XDP Zero-Copy Driver (net/driver/af_xdp.goose)
+// ----------------------------------------------------------------------------
+//   UMEM chunk runs -> fill ring -> NIC RX ring -> tx submit / complete pop
+//   native shim/af_xdp.c bindings + in-memory XskLoopbackTable fallback
+//
+// Usage:
+//   let code = net_internal::native_af_xdp_probe();
+//   let sock = net_internal::new_af_xdp_socket();
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

@@ -4,6 +4,16 @@
 // Pure-Goose in-memory loopback virtual sockets and epoll multiplexer for WebAssembly.
 // Lazily allocates a 512 KB shared ring slab on first use so native Windows/Linux builds
 // incur zero static BSS overhead.
+// ============================================================================
+// Pure-Goose WASM Loopback Sockets (net/wasm_loopback_internal.goose)
+// ----------------------------------------------------------------------------
+//   lazy 512 KB slab -> 32 WasmSocket rings + 8 WasmEpollSlot multiplexers
+//     -> wasm_tcp_{listen,accept,connect,send,recv,close} / wasm_epoll_*
+//
+// Usage:
+//   let lst = net_internal::wasm_tcp_listen("127.0.0.1", 0, 16);
+//   let n = net_internal::wasm_epoll_wait(epfd, fds, udata, events);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

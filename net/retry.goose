@@ -4,6 +4,16 @@
 // Two-tier resilience retry architecture: Tier 1 zero-delay stale socket recovery
 // with one-shot stream guards and QUIC protocol fallback; Tier 2 exponential backoff
 // with Full/Equal/Decorrelated Jitter, RFC 9110 Retry-After parser, and Google SRE retry budgets.
+// ============================================================================
+// Retry Policy, Backoff & Circuit Breaker (net/retry.goose)
+// ----------------------------------------------------------------------------
+//   Tier 1: stale keep-alive recovery + QUIC fallback
+//   Tier 2: jittered backoff + Retry-After + HostCircuitBreaker + retry budget
+//
+// Usage:
+//   let cfg = net::new_backoff_config(100, 10000, net::JitterStrategy.FullJitter);
+//   let wait_ms = net::compute_backoff_jitter_ms(cfg, 1, prev, seed);
+// ============================================================================
 namespace wing_net;
 
 import std;

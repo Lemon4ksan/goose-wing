@@ -2,6 +2,19 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // OAuth 2.0 Token Introspection (RFC 7662), Token Revocation (RFC 7009), and Basic client auth (RFC 6749).
+// ============================================================================
+// OAuth 2.0 Introspection & Client Auth (auth/introspection.goose)
+// ----------------------------------------------------------------------------
+//   token form    -> encode_token_endpoint_form (RFC 7009 / RFC 7662)
+//   introspection -> parse_introspection_response -> validate_introspection_response
+//   scope/aud     -> scope_list_contains / has_required_scopes / matches_introspection_aud
+//   client Basic  -> encode_oauth2_basic_auth / decode_oauth2_basic_auth (RFC 6749 §2.3.1)
+//
+// Usage:
+//   let resp, ok = auth::parse_introspection_response(raw_json);
+//   var hdr: u8[..256] = [];
+//   let encoded = auth::encode_oauth2_basic_auth(client_id, client_secret, hdr);
+// ============================================================================
 namespace wing_auth;
 
 import std;

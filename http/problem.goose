@@ -3,6 +3,15 @@
 
 // RFC 9457: Problem Details for HTTP APIs (obsoleting RFC 7807).
 // Standardized machine-readable JSON representation for HTTP error responses.
+// === Problem Details & Validation (http/problem.goose, RFC 9457) ===
+//
+//   ProblemDetails <-> parse_problem_details / serialize_problem_details
+//   Response -> {new,write}_problem_response / respond_problem
+//   ValidationProblem -> check_field / serialize_validation_problem
+//
+// Usage:
+//   http::respond_problem(res, 404, "Not Found", "Item missing");
+// ===
 namespace wing_http;
 
 import std;

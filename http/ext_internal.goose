@@ -2,6 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/ext_internal.goose).
+// === HTTP Extension Internal Helpers (http/ext_internal.goose) ===
+//
+//   Shared helpers for altsvc, early_hints (CASPER), and targeted_cache
+//   (namespace wing_http_internal)
+//
+// Usage:
+//   let ok = http_internal::parse_named_cache_control(map, "cdn-cache-control", cc);
+// ===
 namespace wing_http_internal;
 
 import std;

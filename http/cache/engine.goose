@@ -4,6 +4,16 @@
 // RFC 9111: HTTP Caching engine, transaction state machine, and storage coordinator.
 // Implements lookup, freshness evaluation, conditional revalidation, 304 header merge,
 // cascade invalidation for unsafe methods, single-flight request collapsing, and O(1) LRU eviction.
+// === HTTP Cache Engine (http/cache/engine.goose, RFC 9111) ===
+//
+//   Request -> lookup -> LookupDecision (Hit / Revalidate / Miss)
+//   Response -> on_response -> store / freshen 304 / invalidate
+//   CacheWriters coordinates single-flight collapsing and lock expiry
+//
+// Usage:
+//   let dec = cache.lookup(req, now_sec);
+//   let rdec = cache.on_response(req, resp, ts);
+// ===
 namespace wing_http;
 
 import std;

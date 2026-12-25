@@ -3,6 +3,14 @@
 
 // Declarative multi-source DTO extractors and validators (`Path`, `Query`, `Header`, `Cookie`,
 // `Bearer`, `ClientIp`, `NonEmpty`, `Positive`) in `namespace dto` to avoid `http` UFCS ambiguity.
+// === DTO Extractor Wrappers (http/dto.goose, namespace wing_dto) ===
+//
+//   Field wrappers inspected via const for in http/bind.goose:
+//     Path / Query / Header / Cookie / Bearer / ClientIp / NonEmpty / Positive
+//
+// Usage:
+//   struct GetUser { id: dto::Path<i64> = default<dto::Path<i64>>(), }
+// ===
 namespace wing_dto;
 
 import std;

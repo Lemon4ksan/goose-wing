@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Conditional mid-stream HTTP byte-range resumption with strong ETag validation (RFC 9110 Section 8.8.3, 14.2).
+// === Conditional Range Resumption (http/range_resume.goose, RFC 9110) ===
+//
+//   strong ETag -> is_strong_etag_validator -> arm_range_resume
+//     -> RangeResumeTracker -> build_range_resume_headers (Range + If-Match)
+//
+// Usage:
+//   var tr = http::RangeResumeTracker { .. };
+//   let ok = http::arm_range_resume(tr, "\"v1\"", 1024);
+// ===
 namespace wing_http;
 
 import std;

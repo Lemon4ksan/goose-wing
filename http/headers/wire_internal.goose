@@ -2,6 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/headers/wire_internal.goose).
+// === Header Wire Internal Helpers (http/headers/wire_internal.goose) ===
+//
+//   Low-level helpers for chunked decoding and HeaderMap (wing_http_internal):
+//     chunk hex/ext scanners, obs-fold handling, entry chaining, well-known LUTs
+//
+// Usage:
+//   let ok = http_internal::has_embedded_nulls(raw_line);
+// ===
 namespace wing_http_internal;
 
 import std;

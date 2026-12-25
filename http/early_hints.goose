@@ -6,6 +6,14 @@
 // - Extracts `Link: <uri>; rel=preload; as=...` and `Link: <origin>; rel=preconnect`
 // - Enables client-side speculative connection pre-warming and asset prefetching
 //   before the final 200 OK response arrives.
+// === 103 Early Hints & CASPER (http/early_hints.goose, RFC 8297) ===
+//
+//   Link header -> parse_link_header / parse_early_hints -> format_early_hints_http1
+//   Asset cache -> CasperSet -> casper_lookup_and_insert / {encode,decode}_casper_cookie
+//
+// Usage:
+//   let hints, ok = http::parse_early_hints(103, link_val);
+// ===
 namespace wing_http;
 
 import std;

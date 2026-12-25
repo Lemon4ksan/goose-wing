@@ -8,6 +8,15 @@
 // - `Dictionary-ID` request header generator (RFC 9842 Section 2.3)
 // - `dcz` (Dictionary-Compressed Zstandard) frame codec and validator (RFC 9842 Section 5)
 // - `dcb` (Dictionary-Compressed Brotli) frame header codec (RFC 9842 Section 4)
+// === Compression Dictionary Transport (http/compression_dict.goose, RFC 9842) ===
+//
+//   Use-As-Dictionary -> parse_use_as_dictionary_header -> DictionaryCache
+//   lookup -> format_{available_dictionary,dictionary_id}_header
+//   body <-> {encode,decode}_{dcz,dcb}_{frame,header}
+//
+// Usage:
+//   let params, ok = http::parse_use_as_dictionary_header(hdr_val);
+// ===
 namespace wing_http;
 
 import std;

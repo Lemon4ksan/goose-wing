@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Public types, enums, and protocol bounds for HTTP and OAuth 2.0 authentication.
+// ============================================================================
+// Shared Auth Public Types (auth/types.goose)
+// ----------------------------------------------------------------------------
+//   ACME          -> AcmeChallenge
+//   Device Grant  -> DeviceAuthResponse / DevicePollStatus / DeviceTokenResponse
+//   Digest        -> DigestChallenge / DigestCredentials / DigestAuthorization / DigestAuthInfo
+//   PKCE/OAuth    -> PkcePair / TokenTypeHint / IntrospectionResponse
+//   DPoP/JWK/JWT  -> DPoPJwkInfo / DPoPClaims / DPoPReplayCache / Jwks / Jwt* / JweHeader
+//
+// Usage:
+//   var claims = auth::JwtClaims { sub: "user_1", exp: 1800000000, .. };
+// ============================================================================
 namespace wing_auth;
 
 import std;

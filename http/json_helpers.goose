@@ -3,6 +3,16 @@
 
 // Ergonomic application-layer JSON helpers: DOM path extraction, lenient reflective decoding,
 // and an auto-comma streaming JsonWriter.
+// === Application JSON Helpers (http/json_helpers.goose) ===
+//
+//   DOM paths -> json_path / json_{str_or,str_into,i64_or,bool_or}
+//   lenient decode -> from_json_lenient
+//   streaming write -> json_writer -> begin_obj / field_* / end_obj
+//
+// Usage:
+//   var w = http::json_writer(out);
+//   w.begin_obj(); w.field_str("ok", "true"); w.end_obj();
+// ===
 namespace wing_http;
 
 import std;

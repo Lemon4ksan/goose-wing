@@ -5,6 +5,17 @@
 // Encapsulates Linux io_uring, Windows RIO, macOS kqueue, and epoll/WSAPoll
 // registration, lazy slab buffer ownership, and transmit/receive submission behind
 // `ReactorAccelRuntime` so server engines stay independent of driver rings.
+// ============================================================================
+// Reactor Accelerator Runtime (net/accel.goose)
+// ----------------------------------------------------------------------------
+//   ReactorAccelMode (Auto -> IoUring | Rio | Kqueue | PollFallback)
+//     -> listen_accelerated_tcp / reactor_init_accel / reactor_close_accel
+//     -> slab TX pools + SQE staging + slot gen quarantine
+//
+// Usage:
+//   var accel = net::ReactorAccelRuntime { .. };
+//   let ok = net::reactor_init_accel(accel, net::ReactorAccelMode.Auto, fd);
+// ============================================================================
 namespace wing_net;
 
 import std;

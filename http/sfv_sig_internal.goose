@@ -2,6 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/sfv_sig_internal.goose).
+// === SFV Parser Internal Helpers (http/sfv_sig_internal.goose) ===
+//
+//   Low-level SFV lexical parsers for http/sfv.goose and signatures
+//   (namespace wing_http_internal): bare items, keys, params, UTF-8 DFA
+//
+// Usage:
+//   let pos = http_internal::sf_skip_ws(raw, 0);
+// ===
 namespace wing_http_internal;
 
 import std;

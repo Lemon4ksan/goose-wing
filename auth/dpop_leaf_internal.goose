@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal DPoP JWK parsing, signature verification, and thumbprint matching helpers.
+// ============================================================================
+// Internal DPoP JWK & Signature Helpers (auth/dpop_leaf_internal.goose)
+// ----------------------------------------------------------------------------
+//   header/JWK   -> read_dpop_header_member / verify_dpop_jwk / is_dpop_alg_jwk_compatible
+//   claims parse -> parse_dpop_claim_str / parse_dpop_iat_field / is_valid_dpop_method
+//   binding/sig  -> compute_dpop_jwk_thumbprint / matches_dpop_jkt_thumbprint_jwk
+//                   -> verify_dpop_{eddsa_key_binding,ec_key_binding,signature_with_jwk}
+//
+// Usage:
+//   var jkt: u8[..64] = [];
+//   let ok = auth_internal::compute_dpop_jwk_thumbprint(jwk_info, jkt);
+// ============================================================================
 namespace wing_auth_internal;
 
 import std;

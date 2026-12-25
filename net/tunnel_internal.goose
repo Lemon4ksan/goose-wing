@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for Slowloris defense, HTTP CONNECT, SOCKS4/5, and MASQUE tunnels.
+// ============================================================================
+// Proxy, Slowloris & MASQUE Internals (net/tunnel_internal.goose)
+// ----------------------------------------------------------------------------
+//   Slowloris deadlines + HTTP CONNECT host/response validators
+//   SOCKS4/5 target/reply helpers + MASQUE URI, CIDR, IP, and route decoders
+//
+// Usage:
+//   let code, end, err = net_internal::parse_connect_response_block(buf);
+//   let ok = net_internal::decode_connect_udp_target_host(raw_host, out_host);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

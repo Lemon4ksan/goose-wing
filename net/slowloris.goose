@@ -3,6 +3,16 @@
 
 // 4-tier Slowloris and Reverse-Slowloris tarpit defense.
 // Tracks cumulative header deadlines, byte ceilings, minimum ingress rates, and line counts.
+// ============================================================================
+// Slowloris Header-Rate Defense (net/slowloris.goose)
+// ----------------------------------------------------------------------------
+//   SlowlorisDefenseConfig -> HeaderReader -> feed_header_bytes
+//     -> header deadline / 100-continue / max bytes / min bps / max count
+//
+// Usage:
+//   var r = net::new_header_reader(net::SlowlorisDefenseConfig { .. }, now_ns);
+//   let v = net::feed_header_bytes(r, chunk, now_ns);
+// ============================================================================
 namespace wing_net;
 
 import std;

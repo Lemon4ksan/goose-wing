@@ -28,6 +28,10 @@
 //        |      until handle_closing_uring_cqe / RIO drain clears all 7 flags
 //        v
 //     finalize_host_slot: gen = next_link_gen(gen), push to free_link_head
+//
+// Usage:
+//   let slot, ok = net_internal::host_match_link(host, link);
+//   net_internal::release_host_slot(host, slot);
 // ============================================================================
 
 namespace wing_net_internal;

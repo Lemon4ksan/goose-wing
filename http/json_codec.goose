@@ -3,6 +3,16 @@
 
 // Compile-time reflective JSON and query codec via Goose `const for` and receiver-namespace UFCS.
 // Supports scalars, `u8[..N]`, `u8[>..]`, `T[>..]`, `core::Opt<T>`, nested structs, and user enums.
+// === Reflective JSON & Query Codec (http/json_codec.goose) ===
+//
+//   value -> to_json / encode_json_struct (const for + UFCS)
+//   JSON -> prevalidate_json_document -> from_json / decode_json_struct
+//   query -> query_parse / query_bind_field / query_format
+//
+// Usage:
+//   var out: u8[>..] = [];
+//   http::to_json(item, out);
+// ===
 namespace wing_http;
 
 import std;

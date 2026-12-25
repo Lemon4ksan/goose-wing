@@ -6,6 +6,15 @@
 // using RFC 8941 Structured Fields formatting for Signature-Input and Signature headers.
 // Supports HMAC-SHA256, Ed25519, ECDSA-P256, ECDSA-P384, RSA-PSS, RSA-v1.5,
 // request and response signing, @query-param, and component parameters (;sf, ;bs, ;key, ;tr, ;req).
+// === HTTP Message Signatures (http/signatures.goose, RFC 9421) ===
+//
+//   base -> build_signature_base -> compute_raw_signature
+//   sign -> sign_{request,response}{,_with,_ed25519}
+//   verify -> verify_{signature,response_signature}{,_with,_ed25519}
+//
+// Usage:
+//   let ok = http::sign_request_ed25519(req, "k1", priv_key);
+// ===
 namespace wing_http;
 
 import std;

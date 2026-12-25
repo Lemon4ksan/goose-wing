@@ -450,3 +450,405 @@ fn dst_step(world: DstWorld&) -> DstStepResult
 fn dst_run_until(world: DstWorld&, max_ns: u64, max_steps: i64 = 100000) -> i64
 fn dst_step_host<D>(world: DstWorld&, host: Host&, driver: D&) -> i32
 ```
+
+### Internal cross-file contracts
+
+`scripts/check_module_isolation.py` treats this table and the blocks above as
+the visibility boundary for cross-file calls inside `net/`.
+
+| Function | File | Description |
+| :--- | :--- | :--- |
+| `alloc_rio_tx_buf` | `net/accel.goose` | Pops a 4 KB TX buffer slot and slab offset from the RIO free list |
+| `ensure_reactor_accel_slab` | `net/accel.goose` | Grows `accel.slab` lazily to `REACTOR_ACCEL_SLAB_BYTES` |
+| `init_rio_tx_pool` | `net/accel.goose` | Ensures the accelerator slab exists and fills the RIO TX free list |
+| `init_uring_tx_pool` | `net/accel.goose` | Marks all `io_uring` per-slot TX buffer IDs unused without allocating the slab |
+| `reactor_accel_slot_token` | `net/accel.goose` | Packs slot generation and index into a 64-bit `io_uring` or RIO token |
+| `reactor_arm_uring_accept` | `net/accel.goose` | Queues a multishot `io_uring` accept SQE for `listener_fd` |
+| `reactor_drain_rio_tx_cq_slots` | `net/accel.goose` | Drains completed RIO TX CQ entries into `out_done_slots` |
+| `reactor_queue_kq_change` | `net/accel.goose` | Appends a `EVFILT_READ` kqueue change entry to the reactor batch |
+| `release_rio_tx_buf` | `net/accel.goose` | Returns a RIO TX buffer index to the reactor free stack |
+| `native_af_xdp_probe` | `net/driver/af_xdp.goose` | Probes host AF_XDP support in `shim/af_xdp.c` |
+| `native_dpdk_probe` | `net/driver/dpdk.goose` | Probes host DPDK support in `shim/dpdk.c` |
+| `kevent_bytes_available` | `net/driver/kqueue.goose` | Returns kernel-buffered readable byte count from an `EVFILT_READ` kevent |
+| `kevent_prep_read` | `net/driver/kqueue.goose` | Populates a `Kevent` for `EVFILT_READ` registration |
+| `kevent_prep_write` | `net/driver/kqueue.goose` | Populates a `Kevent` for `EVFILT_WRITE` registration |
+| `kqueue_poll_slice` | `net/driver/kqueue.goose` | Submits `changes` and waits for kernel events on `kq_fd` |
+| `native_kqueue_close` | `net/driver/kqueue.goose` | Closes a native kqueue descriptor |
+| `native_kqueue_create` | `net/driver/kqueue.goose` | Creates a native kqueue descriptor |
+| `native_kqueue_probe` | `net/driver/kqueue.goose` | Probes host kqueue support |
+| `init_transport_driver` | `net/driver/manager.goose` | Detects the host platform and initializes the configured transport driver |
+| `native_rio_available` | `net/driver/rio.goose` | Reports whether Windows RIO entrypoints loaded from `mswsock.dll` |
+| `native_rio_cancel_accept` | `net/driver/rio.goose` | Cancels pending RIO accept operations on `listen_fd` |
+| `native_rio_close_cq` | `net/driver/rio.goose` | Closes a native Windows RIO completion queue handle |
+| `native_rio_create_cq` | `net/driver/rio.goose` | Creates a native Windows RIO completion queue of size `queue_size` |
+| `native_rio_create_rq_ctx` | `net/driver/rio.goose` | Creates a Windows RIO request queue bound to `sock_fd` and CQs |
+| `native_rio_dequeue_or_wait` | `net/driver/rio.goose` | Dequeues RIO completions or waits up to `timeout_ms` on `cq_id` |
+| `native_rio_dequeue_slice` | `net/driver/rio.goose` | Non-blocking dequeue of completed entries from a Windows RIO CQ |
+| `native_rio_deregister_buffer` | `net/driver/rio.goose` | Deregisters a page-locked Windows RIO memory buffer handle |
+| `native_rio_hs_lock` | `net/driver/rio.goose` | Acquires the mutex guarding the TLS-over-RIO handshake bridge and CQ drain |
+| `native_rio_hs_unlock` | `net/driver/rio.goose` | Releases the mutex guarding the TLS-over-RIO handshake bridge and CQ drain |
+| `native_rio_is_listener` | `net/driver/rio.goose` | Reports whether `sock_fd` was opened as a RIO listener socket |
+| `native_rio_poll_accept` | `net/driver/rio.goose` | Polls a RIO listener socket for an accepted descriptor |
+| `native_rio_post_recv` | `net/driver/rio.goose` | Posts an asynchronous RIO receive into a registered buffer slice |
+| `native_rio_post_send` | `net/driver/rio.goose` | Posts an asynchronous RIO send from a registered buffer slice |
+| `native_rio_probe` | `net/driver/rio.goose` | Probes host Windows RIO support |
+| `native_rio_register_slice` | `net/driver/rio.goose` | Registers a byte slice as a page-locked Windows RIO buffer |
+| `rio_listen` | `net/driver/rio.goose` | Creates a Windows RIO TCP listening socket after validating host and backlog |
+| `rio_wait_cq` | `net/driver/rio.goose` | Arms `RIONotify` and waits up to `timeout_ms` for CQ completions |
+| `rio_drain_completions` | `net/driver/rio_hs_internal.goose` | Drains completed RIO operations into `out_results` and reports CQ corruption as `-1` |
+| `rio_hs_is_active` | `net/driver/rio_hs_internal.goose` | Reports whether `fd` owns the active non-quarantined RIO handshake bridge |
+| `rio_hs_recv` | `net/driver/rio_hs_internal.goose` | Performs a blocking receive over Windows RIO during TLS server handshake |
+| `rio_hs_send` | `net/driver/rio_hs_internal.goose` | Performs a blocking send over Windows RIO during TLS server handshake |
+| `native_smartnic_probe` | `net/driver/smartnic.goose` | Probes SmartNIC hardware offload support in `shim/smartnic.c` |
+| `smartnic_has_device_offload` | `net/driver/smartnic.goose` | Reports whether inline SmartNIC TLS device offload is available |
+| `smartnic_probe_ktls` | `net/driver/smartnic.goose` | Reports whether Linux kTLS socket offload is available |
+| `detect_target_platform` | `net/driver/types.goose` | Maps `native_host_platform()` to `TargetPlatform` |
+| `driver_has_cap` | `net/driver/types.goose` | Tests whether capability bit `cap` is set in `caps` |
+| `driver_kind_name` | `net/driver/types.goose` | Returns a display name for a `TransportDriverKind` value |
+| `native_host_platform` | `net/driver/types.goose` | Returns the compile-time OS platform code from `shim/tcp.c` |
+| `timeout_ms_to_ns` | `net/driver/types.goose` | Converts millisecond timeout (`< 0` infinite) to nanoseconds with saturation |
+| `native_uring_close` | `net/driver/uring.goose` | Closes a native Linux `io_uring` ring descriptor |
+| `native_uring_create` | `net/driver/uring.goose` | Creates a native Linux `io_uring` ring with `entries` and `flags` |
+| `native_uring_probe` | `net/driver/uring.goose` | Probes host Linux `io_uring` support |
+| `native_uring_stage_sqes` | `net/driver/uring.goose` | Stages SQEs into the mmap submission ring without calling `io_uring_enter` |
+| `uring_alloc_pbuf_ring` | `net/driver/uring.goose` | Allocates and registers a power-of-two `IORING_REGISTER_PBUF_RING` slab |
+| `uring_free_pbuf_ring` | `net/driver/uring.goose` | Unregisters and unmaps a provided-buffer ring handle |
+| `uring_prep_accept_multishot` | `net/driver/uring.goose` | Prepares a multishot `IORING_OP_ACCEPT` SQE |
+| `uring_prep_cancel` | `net/driver/uring.goose` | Prepares an `IORING_OP_ASYNC_CANCEL` SQE for `tag_to_cancel` |
+| `uring_prep_poll_add` | `net/driver/uring.goose` | Prepares an `IORING_OP_POLL_ADD` SQE for `poll_mask` |
+| `uring_prep_poll_remove` | `net/driver/uring.goose` | Prepares an `IORING_OP_POLL_REMOVE` SQE targeting `target_user_data` |
+| `uring_prep_send_slice` | `net/driver/uring.goose` | Prepares a `URING_OP_SEND` SQE referencing `buf` until CQE completion |
+| `uring_prep_sqe_recv_multishot` | `net/driver/uring.goose` | Prepares a multishot provided-buffer `IORING_OP_RECV` SQE |
+| `uring_read_pbuf` | `net/driver/uring.goose` | Copies up to `len` bytes from provided buffer `bid` into `dst` |
+| `uring_recycle_pbuf` | `net/driver/uring.goose` | Returns provided buffer `bid` to the kernel ring tail |
+| `uring_submit_sqes` | `net/driver/uring.goose` | Submits staged SQEs into `ring_fd` via `io_uring_enter` |
+| `uring_wait_cqes` | `net/driver/uring.goose` | Waits up to `timeout_ns` for `min_complete` CQEs from `ring_fd` |
+| `dst_apply_ecn_fault` | `net/dst_internal.goose` | Applies configured ECN bleaching or modification faults to a 2-bit ECN mark |
+| `dst_check_transient_io_fault` | `net/dst_internal.goose` | Increments `io_op_seq` and injects periodic `EINTR` faults |
+| `dst_dispatch_tcp_data` | `net/dst_internal.goose` | Delivers one scheduled TCP chunk from the payload arena to its destination queue or bridge |
+| `dst_dispatch_tcp_fin` | `net/dst_internal.goose` | Delivers a scheduled TCP FIN event and propagates clean or unclean EOF |
+| `dst_dispatch_tcp_rst` | `net/dst_internal.goose` | Delivers a scheduled TCP RST event and marks the link direction reset |
+| `dst_dispatch_udp_dgram` | `net/dst_internal.goose` | Delivers one scheduled UDP datagram into `world.udp_inbox` |
+| `dst_find_earliest_event_idx` | `net/dst_internal.goose` | Finds the index of the event with lowest `(deliver_ns, seq)` |
+| `dst_maybe_rebind_udp_port` | `net/dst_internal.goose` | Randomly rebinds a DST endpoint's ephemeral UDP port using `prob_ppm` |
+| `dst_maybe_reclaim_arena` | `net/dst_internal.goose` | Clears `world.payload_arena` when no pending DST events remain |
+| `dst_mix_event` | `net/dst_internal.goose` | Mixes event metadata and payload bytes into `world.trace_digest` |
+| `dst_pop_earliest_event` | `net/dst_internal.goose` | Removes and returns the earliest scheduled event in `(deliver_ns, seq)` order |
+| `dst_push_event` | `net/dst_internal.goose` | Appends a `DstEvent` with captured pipe generation if queue capacity allows |
+| `dst_roll_ppm` | `net/dst_internal.goose` | Samples a Bernoulli trial with probability `prob_ppm / 1_000_000` |
+| `dst_sample_latency_ns` | `net/dst_internal.goose` | Samples a nanosecond latency uniformly in `[min_ns, max_ns]` |
+| `dst_schedule_tcp_chunks` | `net/dst_internal.goose` | Fragments `data` and schedules ordered TCP delivery events for `dir` |
+| `dst_schedule_udp_copy` | `net/dst_internal.goose` | Copies UDP payload into the arena and schedules one datagram delivery event |
+| `dst_sync_clock` | `net/dst_internal.goose` | Advances `world.now_ns` to `target_ns` and records skipped virtual time |
+| `dst_tcp_dir_avail_window` | `net/dst_internal.goose` | Computes available receive window bytes for a TCP link direction |
+| `dst_tcp_next_fifo_ns` | `net/dst_internal.goose` | Samples the next FIFO delivery timestamp for a TCP link direction |
+| `dst_tcp_schedule_rst` | `net/dst_internal.goose` | Schedules a TCP RST delivery event if one has not already been sent on `dir` |
+| `new_dns_candidate` | `net/happy_eyeballs.goose` | Constructs a `DnsCandidate` with family, IP, port, protocol, and precedence |
+| `build_http_connect_request` | `net/http_connect.goose` | Builds a sanitized HTTP CONNECT request for tunneling through a proxy |
+| `verify_connect_tunnel_response` | `net/http_connect.goose` | Validates HTTP CONNECT status and rejects trailing buffered bytes |
+| `async_write_direct` | `net/internal.goose` | Writes directly to a non-blocking TCP socket and buffers unsent bytes in `BackPressure` |
+| `async_write_drain_existing` | `net/internal.goose` | Attempts to flush queued `BackPressure` bytes before writing new data |
+| `async_write_spill_cork` | `net/internal.goose` | Flushes `CorkBuffer` before writing new data or spilling into `BackPressure` |
+| `backpressure_compact` | `net/internal.goose` | Compacts consumed prefix bytes out of `bp.data` and resets `pending_removal` |
+| `backpressure_data` | `net/internal.goose` | Returns the unconsumed byte slice remaining in `BackPressure` |
+| `backpressure_erase` | `net/internal.goose` | Advances `bp.pending_removal` and `bp.total_drained` by `n` bytes |
+| `check_execute_deferred_shutdown` | `net/internal.goose` | Issues `SHUT_WR` when `bp.shutdown_pending` is set and the socket stays open |
+| `copy_datagram_to_arena` | `net/internal.goose` | Copies one `UdpDatagram` into a fixed slot of the 47104-byte batch arena |
+| `ensure_shared_buf_len` | `net/internal.goose` | Resizes the shared 64 KB recv buffer up to `eff_max` bytes |
+| `epoll_wait_direct` | `net/internal.goose` | Waits for epoll or WASM loopback readiness into parallel fd and udata slices |
+| `epoll_wait_events_direct` | `net/internal.goose` | Waits for epoll or WASM loopback readiness including per-event flag masks |
+| `ip_family_to_native_i32` | `net/internal.goose` | Maps `IpFamily` enum values to `shim/tcp.c` integer codes |
+| `native_adopt_socket` | `net/internal.goose` | Wraps a raw OS socket handle in `shim/tcp.c` |
+| `native_consume_reload_signal` | `net/internal.goose` | Reads and clears a pending reload signal flag in `shim/tcp.c` |
+| `native_epoll_add` | `net/internal.goose` | Registers a socket descriptor and event mask on an epoll handle |
+| `native_epoll_close` | `net/internal.goose` | Closes an epoll or WSAPoll multiplexer handle |
+| `native_epoll_create` | `net/internal.goose` | Creates an epoll or WSAPoll multiplexer handle |
+| `native_epoll_del` | `net/internal.goose` | Removes a socket descriptor from an epoll handle |
+| `native_epoll_mod` | `net/internal.goose` | Updates interest flags and user data for a registered epoll descriptor |
+| `native_fs_disk_usage_percent` | `net/internal.goose` | Queries filesystem disk usage percentage for `path` |
+| `native_fs_file_mtime` | `net/internal.goose` | Queries file modification timestamp for `path` |
+| `native_install_shutdown_signals` | `net/internal.goose` | Installs OS shutdown and reload signal handlers |
+| `native_net_get_local_ips` | `net/internal.goose` | Writes local interface IP addresses into `out_buf` |
+| `native_net_pool_lock` | `net/internal.goose` | Acquires the global mutex guarding shared connection pool state |
+| `native_net_pool_unlock` | `net/internal.goose` | Releases the global mutex guarding shared connection pool state |
+| `native_net_resolve_host` | `net/internal.goose` | Resolves hostname records for `ip_family` into `out_buf` |
+| `native_online_cpu_count` | `net/internal.goose` | Returns the number of online logical CPUs |
+| `native_pipe_close` | `net/internal.goose` | Closes both descriptors of an OS pipe created for splicing |
+| `native_pipe_create` | `net/internal.goose` | Creates an OS pipe pair for zero-copy TCP splicing |
+| `native_set_cpu_affinity` | `net/internal.goose` | Pins the calling thread to `cpu_id` |
+| `native_shutdown_requested` | `net/internal.goose` | Reports whether a shutdown signal has been latched |
+| `native_tcp_accept` | `net/internal.goose` | Accepts a TCP connection with optional millisecond timeout |
+| `native_tcp_accept_info` | `net/internal.goose` | Accepts a TCP connection and returns peer and local address metadata |
+| `native_tcp_accept_nonblocking` | `net/internal.goose` | Performs a non-blocking `accept` on `listener_fd` |
+| `native_tcp_cleanup` | `net/internal.goose` | Shuts down platform socket subsystem state |
+| `native_tcp_close` | `net/internal.goose` | Closes a native OS socket descriptor |
+| `native_tcp_connect_begin` | `net/internal.goose` | Starts a non-blocking TCP connect and writes initial state to `out_state` |
+| `native_tcp_connect_ex` | `net/internal.goose` | Connects a TCP socket with timeout, IP family, and optional local bind address |
+| `native_tcp_connect_ip` | `net/internal.goose` | Connects a TCP socket directly to a numeric IP literal |
+| `native_tcp_connect_opts_begin` | `net/internal.goose` | Starts a non-blocking TCP connect with mark, TTL, MSS, buffers, and keepalive options |
+| `native_tcp_connect_poll` | `net/internal.goose` | Polls completion of an in-flight non-blocking TCP connect |
+| `native_tcp_connect_status` | `net/internal.goose` | Reads `SO_ERROR` connect status for an async TCP socket |
+| `native_tcp_connect_unix` | `net/internal.goose` | Connects a blocking Unix domain stream socket to `path` |
+| `native_tcp_get_notsent_bytes` | `net/internal.goose` | Queries unsent bytes queued in the kernel TCP send buffer |
+| `native_tcp_get_peer_ip` | `net/internal.goose` | Writes the connected peer IP string into `out_ip` |
+| `native_tcp_get_peer_port` | `net/internal.goose` | Returns the connected peer TCP port |
+| `native_tcp_get_readable_bytes` | `net/internal.goose` | Queries readable bytes available in the kernel receive buffer |
+| `native_tcp_getsockname_port` | `net/internal.goose` | Returns the local bound TCP port for `sock_fd` |
+| `native_tcp_init` | `net/internal.goose` | Initializes platform socket subsystem state |
+| `native_tcp_last_error` | `net/internal.goose` | Returns the last platform socket error code |
+| `native_tcp_listen` | `net/internal.goose` | Creates a TCP listening socket on `host:port` |
+| `native_tcp_listen_dual` | `net/internal.goose` | Creates a dual-stack TCP listening socket with flags |
+| `native_tcp_listen_unix` | `net/internal.goose` | Creates a Unix domain stream listening socket at `path` |
+| `native_tcp_recv` | `net/internal.goose` | Reads bytes from a TCP socket with millisecond timeout |
+| `native_tcp_recv_peek` | `net/internal.goose` | Peeks bytes from a TCP socket using `MSG_PEEK` |
+| `native_tcp_send` | `net/internal.goose` | Sends bytes on a TCP socket |
+| `native_tcp_send2` | `net/internal.goose` | Sends header followed by payload bytes on a TCP socket |
+| `native_tcp_send_fastopen` | `net/internal.goose` | Sends data with TCP Fast Open on `sock_fd` |
+| `native_tcp_send_fastopen_to` | `net/internal.goose` | Sends TCP Fast Open data to `host:port` |
+| `native_tcp_set_cork` | `net/internal.goose` | Toggles `TCP_CORK` or `TCP_NOPUSH` on `sock_fd` |
+| `native_tcp_set_defer_accept` | `net/internal.goose` | Sets `TCP_DEFER_ACCEPT` timeout in seconds |
+| `native_tcp_set_fastopen` | `net/internal.goose` | Enables server-side TCP Fast Open with queue length `qlen` |
+| `native_tcp_set_incoming_cpu` | `net/internal.goose` | Sets `SO_INCOMING_CPU` steering on `sock_fd` |
+| `native_tcp_set_keepalive_params` | `net/internal.goose` | Configures `SO_KEEPALIVE` idle, interval, and probe count |
+| `native_tcp_set_linger` | `net/internal.goose` | Configures `SO_LINGER` enable flag and timeout seconds |
+| `native_tcp_set_mss` | `net/internal.goose` | Sets `TCP_MAXSEG` maximum segment size on `sock_fd` |
+| `native_tcp_set_nodelay` | `net/internal.goose` | Toggles `TCP_NODELAY` on `sock_fd` |
+| `native_tcp_set_nonblocking` | `net/internal.goose` | Toggles non-blocking mode on `sock_fd` |
+| `native_tcp_set_quickack` | `net/internal.goose` | Toggles `TCP_QUICKACK` on `sock_fd` |
+| `native_tcp_set_rcvbuf` | `net/internal.goose` | Sets `SO_RCVBUF` size in bytes on `sock_fd` |
+| `native_tcp_set_reuseaddr` | `net/internal.goose` | Toggles `SO_REUSEADDR` on `sock_fd` |
+| `native_tcp_set_reuseport` | `net/internal.goose` | Toggles `SO_REUSEPORT` on `sock_fd` |
+| `native_tcp_set_sndbuf` | `net/internal.goose` | Sets `SO_SNDBUF` size in bytes on `sock_fd` |
+| `native_tcp_set_syn_retries` | `net/internal.goose` | Sets `TCP_SYNCNT` SYN retry limit on `sock_fd` |
+| `native_tcp_set_tclass` | `net/internal.goose` | Sets `IPV6_TCLASS` traffic class byte on `sock_fd` |
+| `native_tcp_set_tos` | `net/internal.goose` | Sets `IP_TOS` type-of-service byte on `sock_fd` |
+| `native_tcp_set_ttl` | `net/internal.goose` | Sets IPv4 TTL or IPv6 hop limit on `sock_fd` |
+| `native_tcp_set_user_timeout` | `net/internal.goose` | Sets `TCP_USER_TIMEOUT` in milliseconds on `sock_fd` |
+| `native_tcp_shutdown` | `net/internal.goose` | Calls `shutdown(2)` with mode `how` on `sock_fd` |
+| `native_tcp_splice_chunk` | `net/internal.goose` | Splices up to `max_bytes` between sockets through an OS pipe |
+| `native_udp_bind` | `net/internal.goose` | Binds a UDP socket to `host:port` |
+| `native_udp_open_dual` | `net/internal.goose` | Opens a dual-stack UDP socket bound to `bind_ip:bind_port` |
+| `native_udp_recvfrom` | `net/internal.goose` | Receives one IPv4 UDP datagram with timeout |
+| `native_udp_recvfrom_dual` | `net/internal.goose` | Receives one dual-stack UDP datagram and peer address |
+| `native_udp_recvfrom_meta` | `net/internal.goose` | Receives one UDP datagram with peer address, ECN, and local IP metadata |
+| `native_udp_recvmmsg` | `net/internal.goose` | Receives a batch of UDP datagrams into parallel arena arrays |
+| `native_udp_sendmmsg` | `net/internal.goose` | Sends a batch of UDP datagrams from parallel arena arrays |
+| `native_udp_sendto_dual` | `net/internal.goose` | Sends one dual-stack UDP datagram to `dst_ip:dst_port` |
+| `native_udp_sendto_ip4` | `net/internal.goose` | Sends one IPv4 UDP datagram to numeric address and port |
+| `native_udp_set_ecn` | `net/internal.goose` | Enables or disables UDP ECN ancillary control data |
+| `native_udp_set_gro` | `net/internal.goose` | Enables or disables `UDP_GRO` receive offloading |
+| `native_udp_set_gso` | `net/internal.goose` | Sets `UDP_SEGMENT` GSO segment size in bytes |
+| `native_udp_set_pktinfo` | `net/internal.goose` | Enables or disables local destination address `PKTINFO` metadata |
+| `parse_ipv4_literal` | `net/internal.goose` | Parses a strict dotted-decimal IPv4 literal into 4 network-order octets |
+| `promote_pending_cork_to_bp` | `net/internal.goose` | Moves stashed `pending_cork` bytes into `bp.data` once `bp.data` empties |
+| `record_batch_recv_stats` | `net/internal.goose` | Updates receive counters and batch count on `UdpBatchQueue` |
+| `record_batch_sent_stats` | `net/internal.goose` | Updates send counters and shifts unsent entries on `UdpBatchQueue` |
+| `remaining_connect_timeout_ms` | `net/internal.goose` | Computes remaining milliseconds until `deadline_ns` |
+| `stash_remaining_cork_for_shutdown` | `net/internal.goose` | Copies unsent `CorkBuffer` bytes into `bp.pending_cork` without aliasing |
+| `tcp_connect_finish` | `net/internal.goose` | Finalizes a non-blocking TCP connect and returns true on success |
+| `tcp_connect_unix_begin` | `net/internal.goose` | Starts a non-blocking Unix domain socket connect after path-length check |
+| `tcp_sendv_multi` | `net/internal.goose` | Loops over an `IoVecArray` sending chunks sequentially |
+| `tcp_sendv_one` | `net/internal.goose` | Sends the first vector chunk in an `IoVecArray` via `tcp_send` |
+| `tcp_sendv_two` | `net/internal.goose` | Sends the first two chunks in an `IoVecArray` via `tcp_send2` |
+| `tunnel_slot_to_fd` | `net/internal.goose` | Packs `TUNNEL_FD_TAG`, generation, and slot index into a tunnel descriptor |
+| `uncork_flush_direct` | `net/internal.goose` | Flushes pending `CorkBuffer` bytes directly onto `fd` |
+| `uncork_spill_to_bp` | `net/internal.goose` | Spills remaining `CorkBuffer` bytes into `BackPressure` |
+| `unpack_arena_to_datagram` | `net/internal.goose` | Copies one received slot from the batch arena into a `UdpDatagram` |
+| `host_next_timer_ns` | `net/io_host.goose` | Returns the earliest active timer deadline on `host` in nanoseconds |
+| `link_abort` | `net/io_host.goose` | Aborts `link` with `SO_LINGER(1, 0)` RST or virtual RST and releases its slot |
+| `link_add_timer` | `net/io_host.goose` | Schedules a one-shot or periodic timer routed to `owner` on `host` |
+| `link_cancel_timer` | `net/io_host.goose` | Cancels an active timer on `host` by `timer_id` |
+| `link_local_port` | `net/io_host.goose` | Returns the OS-assigned local TCP port for a listening or connected `link` |
+| `link_peer_ip_port` | `net/io_host.goose` | Writes the remote peer IP string and returns the peer port for `link` |
+| `link_send2` | `net/io_host.goose` | Sends `head` followed by `tail` in one atomic submission on `link` |
+| `link_set_rx_paused` | `net/io_host.goose` | Pauses or resumes incoming byte delivery for `link` |
+| `link_shutdown_write` | `net/io_host.goose` | Half-closes the write direction of `link` |
+| `alloc_host_slot` | `net/io_host_internal.goose` | Allocates or reuses an `IoLinkSlot` with a non-zero generation |
+| `clamp_host_timeout` | `net/io_host_internal.goose` | Clamps poll timeout to zero when wakes or virtual work are pending, or to next timer |
+| `ensure_rx_scratch` | `net/io_host_internal.goose` | Ensures the host RX scratch buffer holds at least `NET_HOST_RX_CAP` bytes |
+| `finalize_closing_host_slot` | `net/io_host_internal.goose` | Completes quarantine and recycles a closing slot once all inflight flags clear |
+| `host_match_any_link` | `net/io_host_internal.goose` | Validates an `IoLink` against active or closing slots matching its generation |
+| `host_match_any_uring_tag` | `net/io_host_internal.goose` | Unpacks and generation-validates an `io_uring` CQE `user_data` tag |
+| `host_match_link` | `net/io_host_internal.goose` | Validates an `IoLink` against active `in_use` slots matching its generation |
+| `host_rio_rx_offset` | `net/io_host_internal.goose` | Returns the 8 KB-strided RX slab offset for `slot` |
+| `host_rio_tx_offset` | `net/io_host_internal.goose` | Returns the 8 KB-strided TX slab offset (`+4096`) for `slot` |
+| `host_slot_link` | `net/io_host_internal.goose` | Builds a packed `IoLink` handle from `host.links[slot]` |
+| `init_host_backend` | `net/io_host_internal.goose` | Opens epoll shards and probes preferred `io_uring`, RIO, or kqueue backends |
+| `io_error_from_errno` | `net/io_host_internal.goose` | Maps a POSIX errno code to `core::IoError` |
+| `io_error_from_uring_res` | `net/io_host_internal.goose` | Maps a negative `io_uring` CQE result code to `core::IoError` |
+| `make_host_accel_slab` | `net/io_host_internal.goose` | Allocates the 2 MB accelerator slab when `io_uring` or RIO is enabled |
+| `post_rio_slot_recv` | `net/io_host_internal.goose` | Posts an asynchronous RIO receive for an open slot if none is inflight |
+| `rearm_uring_partial_tx` | `net/io_host_internal.goose` | Re-arms an `io_uring` send SQE for the unsent tail of a slot TX buffer |
+| `release_host_slot` | `net/io_host_internal.goose` | Quarantines non-virtual slots or frees virtual slots back to the freelist |
+| `send_accel_slab_tx` | `net/io_host_internal.goose` | Copies data into the slot TX slab and submits via RIO or `io_uring` |
+| `submit_accel_uring_tx` | `net/io_host_internal.goose` | Submits an `io_uring` send SQE referencing `[tx_off..tx_end]` of `accel_slab` |
+| `sync_slot_interest` | `net/io_host_internal.goose` | Updates epoll, kqueue, or `io_uring` readiness interest for a slot |
+| `virt_link_insert` | `net/io_host_internal.goose` | Inserts a virtual link slot at the head of the intrusive `virt_head` list |
+| `dispatch_host_timers` | `net/io_host_loop_internal.goose` | Reschedules or retires expired timers before emitting timer events |
+| `dispatch_host_wakes` | `net/io_host_loop_internal.goose` | Snapshots and dispatches queued wakes while keeping re-entrant wakes |
+| `dispatch_virtual_links` | `net/io_host_loop_internal.goose` | Snapshots the virtual link list and emits writable and readable events |
+| `poll_epoll_backend` | `net/io_host_loop_internal.goose` | Polls single or sharded epoll handles and dispatches readiness events |
+| `poll_kqueue_backend` | `net/io_host_loop_internal.goose` | Flushes kqueue changes, waits for kevents, and dispatches readiness events |
+| `poll_rio_backend` | `net/io_host_loop_internal.goose` | Drains or waits on the Windows RIO CQ and dispatches completions |
+| `poll_uring_backend` | `net/io_host_loop_internal.goose` | Waits for Linux `io_uring` CQEs and dispatches completions |
+| `network_anonymization_key_equals` | `net/isolation.goose` | Compares all partition fields of two `NetworkAnonymizationKey` values |
+| `decode_address_assign_entries` | `net/masque.goose` | Decodes RFC 9484 `ADDRESS_ASSIGN` entries transactionally into `out` |
+| `decode_route_advertisement_entries` | `net/masque.goose` | Decodes RFC 9484 `ROUTE_ADVERTISEMENT` entries transactionally into `out` |
+| `find_by_tag` | `net/poller.goose` | Looks up an active registration slot index by event `tag` |
+| `find_registration` | `net/poller.goose` | Looks up an active registration slot index by socket `fd` |
+| `poller_deregister_fd` | `net/poller.goose` | Validates an `i64` descriptor fits `i32` and deregisters it from `Poller` |
+| `poller_register_fd` | `net/poller.goose` | Registers an `i64` descriptor with `core::POLL_*` flags on `Poller` |
+| `set_socket_timeout` | `net/poller.goose` | Sets or clears a 4-second coarse timeout on a registered socket |
+| `simulate_read_ready` | `net/poller.goose` | Marks a registered socket read-ready in simulated poller state |
+| `simulate_write_ready` | `net/poller.goose` | Marks a registered socket write-ready in simulated poller state |
+| `advance_coarse_clock` | `net/poller_internal.goose` | Advances the 4-second coarse timeout wheel tick counter |
+| `apply_trigger_clear_mask` | `net/poller_internal.goose` | Clears reported readiness bits in Edge mode or write bit in Level mode |
+| `check_expired_timers` | `net/poller_internal.goose` | Emits events for active `Poller` timers whose deadline has elapsed |
+| `check_wake_events` | `net/poller_internal.goose` | Drains queued wake tags into `out_events` |
+| `clamp_timeout_to_timers` | `net/poller_internal.goose` | Clamps poll timeout to zero for pending work or to the earliest timer |
+| `dispatch_expired_registration` | `net/poller_internal.goose` | Emits a timeout event for a registration whose coarse deadline expired |
+| `dispatch_pending_coarse_timeout` | `net/poller_internal.goose` | Emits a queued `COARSE_TIMEOUT_PENDING` event for a registration |
+| `flush_socket_writes` | `net/poller_internal.goose` | Sends buffered connection bytes directly on `fd` and handles would-block |
+| `is_live_os_socket_fd` | `net/poller_internal.goose` | Checks whether `fd` refers to a live OS socket descriptor |
+| `next_poller_reg_gen` | `net/poller_internal.goose` | Increments a non-zero 32-bit `Poller` registration generation |
+| `poll_flags_to_interest` | `net/poller_internal.goose` | Maps `core::POLL_READ` and `core::POLL_WRITE` flags to `PollInterest` |
+| `poller_bind_native_deregister` | `net/poller_internal.goose` | Removes a registration from epoll, kqueue, or `io_uring` backends |
+| `poller_bind_native_registration` | `net/poller_internal.goose` | Adds a registration to epoll, kqueue, or `io_uring` backends |
+| `poller_mod_native_registration` | `net/poller_internal.goose` | Updates a registration on epoll, kqueue, or `io_uring` backends |
+| `poller_poll_native_drivers` | `net/poller_internal.goose` | Polls RIO, `io_uring`, kqueue, and epoll backends into `out_events` |
+| `poller_submit_uring_poll_remove` | `net/poller_internal.goose` | Submits an `IORING_OP_POLL_REMOVE` SQE for `old_tag` |
+| `poller_uring_user_data` | `net/poller_internal.goose` | Packs registration generation and index into an `io_uring` `user_data` value |
+| `reactor_cancel_uring_slot` | `net/poller_internal.goose` | Submits `io_uring` async cancels for an accelerated or quarantined slot |
+| `reactor_submit_rio_tx` | `net/poller_internal.goose` | Copies `wire` into a RIO TX buffer and posts a RIO send |
+| `reactor_try_open_kqueue` | `net/poller_internal.goose` | Creates a kqueue descriptor and activates `ReactorAccelMode.Kqueue` |
+| `reactor_try_open_rio` | `net/poller_internal.goose` | Creates a RIO CQ, registers the slab, and activates `ReactorAccelMode.Rio` |
+| `reactor_try_open_uring` | `net/poller_internal.goose` | Creates an `io_uring` ring with `pbuf_ring` and arms multishot accept |
+| `uring_consume_poll_cqe` | `net/poller_internal.goose` | Decodes one `io_uring` poll CQE into `UringPoller` output arrays |
+| `uring_submit_fd_poll` | `net/poller_internal.goose` | Submits a one-shot `io_uring` poll SQE for `fd` and `events` |
+| `can_coalesce_h2_connection` | `net/pool.goose` | Checks RFC 9113 Section 9.1.1 HTTP/2 coalescing eligibility and SAN match |
+| `find_group_index` | `net/pool.goose` | Looks up an existing `ConnectionGroup` slot index by `PoolKey` |
+| `is_connection_healthy` | `net/pool.goose` | Validates pooled socket liveness, peeking when idle exceeds threshold |
+| `origin_endpoint_equals` | `net/pool.goose` | Compares two non-overflowed `OriginEndpoint` values by port and folded host |
+| `pool_key_equals` | `net/pool.goose` | Compares all 5 `PoolKey` dimensions for exact partition isolation |
+| `reclaim_idle_origin_groups` | `net/pool.goose` | Evicts empty unused `ConnectionGroup` entries from `StreamPool` |
+| `release_hpack_slot` | `net/pool.goose` | Releases any HPACK slot bound to `conn` under the pool lock |
+| `acquire_connection_slot` | `net/pool_internal.goose` | Finds a closed or evictable slot index when `pool.conns` reaches capacity |
+| `close_pooled_conn_fields` | `net/pool_internal.goose` | Closes transport, releases HPACK slot, clears `rx_buf`, and marks closed |
+| `close_upstream_entry_fd` | `net/pool_internal.goose` | Closes and clears `entry.fd` on an `UpstreamConnEntry` |
+| `compact_want_queue` | `net/pool_internal.goose` | Shifts unconsumed `WantQueue.head` entries down to index 0 |
+| `enforce_group_socket_quota` | `net/pool_internal.goose` | Evicts idle sockets or blocks dial when a group hits `max_sockets_per_group` |
+| `enforce_host_socket_quota` | `net/pool_internal.goose` | Evicts idle sockets or blocks dial when a host hits `max_conns_per_host` |
+| `enforce_proxy_chain_socket_quota` | `net/pool_internal.goose` | Enforces `max_sockets_per_proxy` across non-direct proxy chains |
+| `ensure_group_table_capacity` | `net/pool_internal.goose` | Reclaims idle groups when `pool.groups` is full for a new key |
+| `evict_oldest_idle_connection` | `net/pool_internal.goose` | Closes the oldest idle connection across `pool.conns` |
+| `evict_upstream_rdhup` | `net/pool_internal.goose` | Closes an upstream fd and increments `evicted_rdhup` after hangup or error |
+| `finalize_idle_or_draining_conn` | `net/pool_internal.goose` | Closes draining or non-keepalive connections on release, or returns them idle |
+| `find_group_slot_by_hash` | `net/pool_internal.goose` | Checks `hint_idx` then scans `pool.groups` for an exact `PoolKey` match |
+| `group_record_closed` | `net/pool_internal.goose` | Decrements active or idle connection counts for a group on close |
+| `has_empty_dns_label` | `net/pool_internal.goose` | Detects leading, trailing, or consecutive dots in a DNS hostname |
+| `has_in_flight_attempt` | `net/pool_internal.goose` | Reports whether `AttemptManager` has a connecting or handshaking attempt |
+| `is_all_numeric_dot_host` | `net/pool_internal.goose` | Reports whether a host string consists only of ASCII digits and dots |
+| `is_epoll_rdhup_signaled` | `net/pool_internal.goose` | Tests whether event flags signal `POLL_ERROR`, `POLL_HANGUP`, or `EPOLLRDHUP` |
+| `is_origin_group_unused` | `net/pool_internal.goose` | Reports whether a group has zero active, idle, dialing, and waiting entries |
+| `is_pool_key_overflowed` | `net/pool_internal.goose` | Reports whether any string component in `PoolKey` overflowed capacity |
+| `launch_next_candidate_attempt` | `net/pool_internal.goose` | Starts the next pending `AttemptManager` candidate at `now_ms` |
+| `matches_upstream_partition` | `net/pool_internal.goose` | Matches an `UpstreamConnEntry` by NIK, TLS fingerprint, and endpoint |
+| `pool_scheme_to_u64` | `net/pool_internal.goose` | Maps `PoolScheme` variants to stable integer hash tags |
+| `populate_svcb_alpn_flags` | `net/pool_internal.goose` | Extracts `h3`, `h2`, and `http/1.1` ALPN flags from an HTTPS SVCB record |
+| `populate_svcb_ip_hints` | `net/pool_internal.goose` | Formats IPv6 and IPv4 hints from an HTTPS SVCB record into metadata |
+| `set_canonical_host` | `net/pool_internal.goose` | Copies `raw_host` into `dst` and ASCII-lowercases it |
+| `synthesize_nat64_candidate` | `net/pool_internal.goose` | Synthesizes a NAT64 IPv6 candidate from an IPv4 seed when none is queued |
+| `try_acquire_coalesced_conn` | `net/pool_internal.goose` | Attempts HTTP/2 coalesced acquisition and tracks negative pool matches |
+| `try_acquire_direct_conn` | `net/pool_internal.goose` | Attempts exact-key pooled acquisition with optional liveness checks |
+| `try_handoff_to_group_waiter` | `net/pool_internal.goose` | Hands a released healthy connection directly to the next queued waiter |
+| `try_parse_retry_after_http_date` | `net/pool_internal.goose` | Parses an HTTP-date `Retry-After` value relative to `now_unix_ms` |
+| `try_parse_retry_after_seconds` | `net/pool_internal.goose` | Parses a digit-only delta-seconds `Retry-After` value |
+| `wyhash64_ascii_fold` | `net/pool_internal.goose` | ASCII-lowercases up to 256 bytes and computes a seeded 64-bit hash |
+| `proxy_chain_equals` | `net/proxy.goose` | Compares two `ProxyChain` instances for directness and ordered hop equality |
+| `parse_proxy_v2_ssl_tlv` | `net/proxy_protocol.goose` | Parses a PROXY protocol v2 `PP2_TYPE_SSL` TLV payload into `ProxySslInfo` |
+| `compute_proxy_v2_crc32c` | `net/proxy_protocol_internal.goose` | Computes PROXY v2 CRC32c with the 4-byte checksum field treated as zero |
+| `format_ipv4` | `net/proxy_protocol_internal.goose` | Formats 4 IPv4 octets as dotted-decimal ASCII into `out` |
+| `format_ipv6` | `net/proxy_protocol_internal.goose` | Formats 16 IPv6 bytes as colon-separated hex groups into `out` |
+| `format_proxy_v2_addresses` | `net/proxy_protocol_internal.goose` | Serializes PROXY v2 address and port bytes for the header family |
+| `format_proxy_v2_tlvs` | `net/proxy_protocol_internal.goose` | Serializes ALPN, authority, unique ID, netns, and SSL PROXY v2 TLVs |
+| `parse_ipv6_hex` | `net/proxy_protocol_internal.goose` | Parses an IPv6 text literal into 16 network-order bytes |
+| `parse_port_decimal` | `net/proxy_protocol_internal.goose` | Parses a decimal TCP/UDP port in `0..65535` without leading zeros |
+| `parse_proxy_v2_addresses` | `net/proxy_protocol_internal.goose` | Parses PROXY v2 address payloads (skipping interpretation on `LOCAL`) |
+| `parse_proxy_v2_command` | `net/proxy_protocol_internal.goose` | Decodes version nibble `2` and `LOCAL`/`PROXY` command nibble |
+| `parse_proxy_v2_family_transport` | `net/proxy_protocol_internal.goose` | Validates and decodes exact PROXY v2 address family and transport combinations |
+| `parse_proxy_v2_tlvs` | `net/proxy_protocol_internal.goose` | Parses PROXY v2 TLV records from `tlv_offset` to `tlv_limit` into `hdr` |
+| `pp2_write_u16_be` | `net/proxy_protocol_internal.goose` | Appends a big-endian `u16` to `out` |
+| `pp2_write_u32_be` | `net/proxy_protocol_internal.goose` | Appends a big-endian `u32` to `out` |
+| `proxy_span_slice` | `net/proxy_protocol_internal.goose` | Slices `raw` using a bounds-checked `ProxyTokenSpan` |
+| `tokenize_proxy_v1_spans` | `net/proxy_protocol_internal.goose` | Splits a PROXY v1 text line into space-delimited token spans |
+| `validate_proxy_v2_preamble` | `net/proxy_protocol_internal.goose` | Checks the 12-byte PROXY v2 magic preamble and 16-byte minimum header |
+| `backpressure_append` | `net/tcp.goose` | Appends bytes to `BackPressure`, compacting consumed prefixes if needed |
+| `backpressure_len` | `net/tcp.goose` | Returns queued unsent bytes remaining in `BackPressure` |
+| `epoll_add` | `net/tcp.goose` | Registers a socket descriptor in epoll or WASM loopback |
+| `epoll_close` | `net/tcp.goose` | Closes an epoll or WASM loopback handle |
+| `epoll_create` | `net/tcp.goose` | Creates an epoll, WSAPoll, or WASM loopback handle |
+| `epoll_del` | `net/tcp.goose` | Removes a socket descriptor from epoll or WASM loopback |
+| `epoll_mod` | `net/tcp.goose` | Updates interest flags and user data on epoll or WASM loopback |
+| `tcp_connect_status` | `net/tcp.goose` | Reads async connect `SO_ERROR` status (`0` ok, `1` refused, `2` unreachable, `3` timeout, `-1` invalid) |
+| `tcp_recv_nonblocking_slice` | `net/tcp.goose` | Receives bytes from a non-blocking socket into `dst` |
+| `tcp_recv_peek` | `net/tcp.goose` | Peeks bytes from a socket without consuming them (`-2` on would-block) |
+| `tcp_set_linger` | `net/tcp.goose` | Configures `SO_LINGER` enable flag and linger timeout in seconds |
+| `tcp_set_nonblocking` | `net/tcp.goose` | Configures non-blocking mode on a TCP or WASM loopback socket |
+| `alloc_virtual_pipe_slot` | `net/transport.goose` | Allocates an unused virtual duplex pipe slot and resets its rings |
+| `decode_tunnel_slot_fd` | `net/transport.goose` | Decodes a tunnel fd into its slot index while checking generation |
+| `decode_virtual_pipe_fd` | `net/transport.goose` | Decodes a virtual pipe fd into slot index and endpoint flag with generation check |
+| `free_virtual_pipe_slot` | `net/transport.goose` | Zeroizes ring storage and frees a virtual pipe slot |
+| `is_tunnel_fd` | `net/transport.goose` | Tests whether `fd` carries `TUNNEL_FD_TAG` |
+| `is_virtual_pipe_fd` | `net/transport.goose` | Tests whether `fd` carries `VIRTUAL_FD_TAG` |
+| `virtual_pipe_close` | `net/transport.goose` | Closes one endpoint of a virtual duplex pipe |
+| `virtual_pipe_gen_matches` | `net/transport.goose` | Checks that a virtual pipe slot is active with matching non-zero generation |
+| `virtual_pipe_inject_rst` | `net/transport.goose` | Marks a virtual pipe endpoint reset to simulate TCP RST |
+| `virtual_pipe_recv` | `net/transport.goose` | Reads bytes from the peer ring of a virtual duplex pipe |
+| `virtual_pipe_send` | `net/transport.goose` | Writes bytes into the peer ring of a virtual duplex pipe |
+| `append_connect_line` | `net/tunnel_internal.goose` | Validates host and appends `CONNECT host:port HTTP/1.1` and `Host` lines |
+| `append_sanitized_header` | `net/tunnel_internal.goose` | Appends a prefixed header line after rejecting CR, LF, and NUL bytes |
+| `append_socks5_addr_and_port` | `net/tunnel_internal.goose` | Appends SOCKS5 ATYP, address bytes, and big-endian port to `out` |
+| `apply_assigned_ip` | `net/tunnel_internal.goose` | Applies an RFC 9484 `ADDRESS_ASSIGN` capsule payload to `MasqueTunnelSession` |
+| `apply_route_advertisements` | `net/tunnel_internal.goose` | Applies an RFC 9484 `ROUTE_ADVERTISEMENT` capsule payload to `MasqueTunnelSession` |
+| `check_slowloris_deadlines` | `net/tunnel_internal.goose` | Poisons `HeaderReader` if elapsed time exceeds header deadline |
+| `decode_address_assign_entry` | `net/tunnel_internal.goose` | Decodes one RFC 9484 `ADDRESS_ASSIGN` entry and advances `cur` |
+| `decode_address_request_entry` | `net/tunnel_internal.goose` | Decodes one RFC 9484 `ADDRESS_REQUEST` entry and advances `cur` |
+| `decode_connect_udp_target_host` | `net/tunnel_internal.goose` | Percent-decodes an RFC 9298 target host while rejecting raw `:` and decoded `%` |
+| `decode_route_entry` | `net/tunnel_internal.goose` | Decodes one RFC 9484 `ROUTE_ADVERTISEMENT` entry and advances `cur` |
+| `decode_socks5_atyp_target` | `net/tunnel_internal.goose` | Decodes a SOCKS5 ATYP address and port starting at `atyp_off` |
+| `detect_header_end_across_chunks` | `net/tunnel_internal.goose` | Detects `\r\n\r\n` across chunk boundaries using `HeaderReader` tail bytes |
+| `find_null_byte_bounded` | `net/tunnel_internal.goose` | Scans for a NUL terminator starting at `start` within `max_len` bytes |
+| `has_ctrl_or_space_bytes` | `net/tunnel_internal.goose` | Reports whether a slice is empty or contains CTL, space, or DEL bytes |
+| `has_final_connect_header_terminator` | `net/tunnel_internal.goose` | Checks that the final non-1xx CONNECT response block ends with `\r\n\r\n` |
+| `has_zero_host_bits` | `net/tunnel_internal.goose` | Checks that IP address host bits outside `prefix_len` are zero (RFC 9484) |
+| `is_valid_connect_host` | `net/tunnel_internal.goose` | Validates an unbracketed host or bracketed IPv6 literal for HTTP CONNECT |
+| `is_valid_ip_range` | `net/tunnel_internal.goose` | Checks that `start_ip <= end_ip` for equal-length IP byte slices |
+| `is_valid_unbracketed_host` | `net/tunnel_internal.goose` | Rejects CTL, space, userinfo, path, query, and fragment bytes in hostnames |
+| `parse_bracketed_authority` | `net/tunnel_internal.goose` | Parses `[ipv6]` or `[ipv6]:port` authority strings under `PortRequirement` |
+| `parse_connect_response_block` | `net/tunnel_internal.goose` | Parses status code and block end offset from one HTTP CONNECT response block |
+| `parse_strict_port_u16` | `net/tunnel_internal.goose` | Parses an ASCII decimal port in `1..65535` with strict digit validation |
+| `read_socks4a_domain_target` | `net/tunnel_internal.goose` | Reads a NUL-terminated SOCKS4a domain name into `SocksTarget` |
+| `recv_exact_socks5_bytes` | `net/tunnel_internal.goose` | Reads exactly `dst.len` bytes from `sock_fd` within `timeout_ms` |
+| `recv_socks5_connect_reply_wire` | `net/tunnel_internal.goose` | Reads a 4-byte SOCKS5 reply header then exact address and port bytes |
+| `socks5_needed_length` | `net/tunnel_internal.goose` | Computes total SOCKS5 reply length for `atyp` and rejects non-zero `RSV` |
+| `socks5_rep_to_error` | `net/tunnel_internal.goose` | Maps an RFC 1928 `REP` status byte to `Socks5Error` |
+| `is_queue_empty` | `net/want_queue.goose` | Reports whether a `WantQueue` holds zero pending waiters |
+| `pop_want` | `net/want_queue.goose` | Pops the front waiter from `head`, promoting `tail` when exhausted |
+| `push_want` | `net/want_queue.goose` | Appends a `WantConn` entry to the `tail` slice |
+| `wasm_epoll_add` | `net/wasm_loopback_internal.goose` | Registers a WASM loopback socket in a virtual epoll slot |
+| `wasm_epoll_close` | `net/wasm_loopback_internal.goose` | Resets and frees a virtual WASM epoll slot |
+| `wasm_epoll_create` | `net/wasm_loopback_internal.goose` | Allocates a virtual WASM epoll slot and returns its 1-based handle |
+| `wasm_epoll_del` | `net/wasm_loopback_internal.goose` | Removes a WASM loopback socket from a virtual epoll slot |
+| `wasm_epoll_mod` | `net/wasm_loopback_internal.goose` | Updates event mask and user data in a virtual WASM epoll slot |
+| `wasm_epoll_wait` | `net/wasm_loopback_internal.goose` | Polls readiness events from registered WASM loopback sockets without blocking |
+| `wasm_slot_valid` | `net/wasm_loopback_internal.goose` | Checks whether `fd` names an active WASM loopback socket slot |
+| `wasm_tcp_accept` | `net/wasm_loopback_internal.goose` | Accepts a queued loopback connection from a WASM listener (`0` if empty) |
+| `wasm_tcp_close` | `net/wasm_loopback_internal.goose` | Closes a WASM loopback socket and drains unaccepted child slots on listeners |
+| `wasm_tcp_connect` | `net/wasm_loopback_internal.goose` | Connects to an active WASM loopback listener if backlog permits |
+| `wasm_tcp_get_readable_bytes` | `net/wasm_loopback_internal.goose` | Returns readable byte count in a WASM socket ring |
+| `wasm_tcp_getsockname_port` | `net/wasm_loopback_internal.goose` | Returns the local port bound to a WASM loopback socket |
+| `wasm_tcp_listen` | `net/wasm_loopback_internal.goose` | Opens a virtual loopback listener on `host:port` (ephemeral if `port == 0`) |
+| `wasm_tcp_recv` | `net/wasm_loopback_internal.goose` | Reads or peeks bytes from a WASM loopback socket receive ring |
+| `wasm_tcp_send` | `net/wasm_loopback_internal.goose` | Writes bytes into the peer 16 KB WASM loopback ring (`-2` if full) |
+| `wasm_tcp_set_nonblocking` | `net/wasm_loopback_internal.goose` | Sets the non-blocking flag on a WASM loopback socket |
+| `wasm_tcp_shutdown` | `net/wasm_loopback_internal.goose` | Sets `write_shut` on a WASM loopback socket for `how` 1 or 2 |

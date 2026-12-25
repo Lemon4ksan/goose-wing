@@ -2,6 +2,19 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // DPoP target URI normalization, JTI generation, header/claims parsing, and key-binding validation (RFC 9449).
+// ============================================================================
+// DPoP Claims & Header Verification (auth/dpop_claims.goose, RFC 9449)
+// ----------------------------------------------------------------------------
+//   claims build -> normalize_dpop_target_uri / compute_dpop_ath / generate_dpop_jti
+//                   -> build_dpop_claims_json
+//   header check -> parse_dpop_header_jwk_info / verify_dpop_header
+//   claims check -> parse_dpop_claims / verify_dpop_{jti,method,uri,iat,jkt,claims}
+//   key binding  -> matches_dpop_jkt_thumbprint / verify_dpop_key_binding
+//
+// Usage:
+//   var norm: u8[..256] = [];
+//   let ok = auth::normalize_dpop_target_uri("https://api.example.com/tok?a=1#f", norm);
+// ============================================================================
 namespace wing_auth;
 
 import std;

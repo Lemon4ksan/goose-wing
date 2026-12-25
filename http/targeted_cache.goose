@@ -3,6 +3,14 @@
 
 // RFC 9213: Targeted HTTP Cache-Control.
 // Zero-allocation parser and precedence evaluator for CDN-Cache-Control and targeted cache headers.
+// === Targeted Cache-Control (http/targeted_cache.goose, RFC 9213) ===
+//
+//   <target>-Cache-Control > CDN-Cache-Control > Cache-Control
+//     -> check_target_cache_control / parse_targeted_cache_control_headers
+//
+// Usage:
+//   let cc = http::parse_targeted_cache_control_headers(resp.headers, "cdn");
+// ===
 namespace wing_http;
 
 import std;

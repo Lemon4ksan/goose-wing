@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // W3C Server-Timing header telemetry recorder and formatter.
+// === W3C Server-Timing Recorder (http/server_timing.goose) ===
+//
+//   ServerTimingRecorder -> start_span / end_span / record_duration_ns
+//     -> format_server_timing / emit_server_timing
+//
+// Usage:
+//   var rec = http::ServerTimingRecorder { .. };
+//   let idx = rec.start_span("db", 1000);
+// ===
 namespace wing_http;
 
 import std;

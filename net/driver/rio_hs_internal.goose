@@ -4,6 +4,16 @@
 // Synchronous TLS-over-RIO handshake bridge and CQ completion deferral queue.
 // Uses a thread-local page-locked 8 KB slab registered lazily on first handshake so
 // tls::server_handshake can drive blocking TCP sends/recvs over an accepted RIO RQ.
+// ============================================================================
+// TLS-over-RIO Handshake Bridge (net/driver/rio_hs_internal.goose)
+// ----------------------------------------------------------------------------
+//   rio_hs_begin -> 8 KB registered slab -> rio_hs_send / rio_hs_recv
+//     -> defer non-handshake CQEs into RioDeferredItem queue -> rio_hs_end
+//
+// Usage:
+//   let n = net_internal::rio_hs_recv(sock_fd, dst[..], 5000);
+//   let got = net_internal::rio_drain_completions(cq_id, out_results);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

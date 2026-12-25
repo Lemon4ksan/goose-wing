@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // OAuth 2.0 Device Authorization Grant helpers (RFC 8628).
+// ============================================================================
+// OAuth 2.0 Device Grant Flow (auth/device_grant.goose, RFC 8628)
+// ----------------------------------------------------------------------------
+//   auth request  -> build_device_auth_request_form
+//   auth response -> parse_device_auth_response -> DeviceAuthResponse
+//   poll loop     -> build_device_token_poll_form / parse_device_poll_{response,error}
+//                    -> step_device_poll_interval (+5s on SlowDown)
+//
+// Usage:
+//   let resp, ok = auth::parse_device_auth_response(raw_json);
+//   let next_sec, keep = auth::step_device_poll_interval(status, resp.interval_sec, 60);
+// ============================================================================
 namespace wing_auth;
 
 import std;

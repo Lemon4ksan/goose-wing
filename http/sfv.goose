@@ -4,6 +4,15 @@
 // RFC 8941 & RFC 9651 Structured Field Values for HTTP.
 // Provides zero-allocation parsing, inspection, and serialization of HTTP
 // structured fields (sf-item, sf-list, sf-dictionary, sf-inner-list, sf-parameters).
+// === Structured Field Values (http/sfv.goose, RFC 8941/9651) ===
+//
+//   decode -> parse_sf_{item,list,dict} / parse_sfv_{key,item,list,dict}
+//   encode -> sf_serialize_{item,parameters,inner_list,dict_entry,list,dict}
+//   inspect -> sf_dict_get_{int,bool,token,string} / sf_dict_has_key
+//
+// Usage:
+//   let item, ok = http::parse_sf_item("?1;foo=bar");
+// ===
 namespace wing_http;
 
 import std;

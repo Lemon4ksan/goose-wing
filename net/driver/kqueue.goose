@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // macOS / Darwin kqueue event multiplexing driver.
+// ============================================================================
+// Darwin kqueue Driver (net/driver/kqueue.goose)
+// ----------------------------------------------------------------------------
+//   Kevent prep (EVFILT_READ / EVFILT_WRITE / EVFILT_TIMER)
+//     -> kqueue_poll_slice -> native_kqueue_kevent_slice
+//
+// Usage:
+//   var ev = net_internal::Kevent { .. };
+//   net_internal::kevent_prep_read(ev, fd, tag, false);
+//   let n = net_internal::kqueue_poll_slice(kq, changes, out, timeout_ns);
+// ============================================================================
 namespace wing_net_internal;
 
 import std;

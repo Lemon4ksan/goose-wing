@@ -4,6 +4,17 @@
 // Zero-allocation polymorphic transport representation and case functions.
 // Provides closed polymorphism over live L4 TCP sockets, Unix domain sockets,
 // TLS record channels, and synthetic mock exchanges without vtable indirection.
+// ============================================================================
+// Unified Transport & Virtual Pipes (net/transport.goose)
+// ----------------------------------------------------------------------------
+//   Transport (Tcp | Unix | Tls | TlsBackend | Udp | Mock | Virtual)
+//     -> send / recv_slice / close / open_virtual_pipe_pair / alloc_tunnel_fd
+//
+// Usage:
+//   var a, b, ok = net::open_virtual_pipe_pair();
+//   defer a.close();
+//   defer b.close();
+// ============================================================================
 namespace wing_net;
 
 import std;

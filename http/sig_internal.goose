@@ -2,6 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/sig_internal.goose).
+// === HTTP Signatures Internal Helpers (http/sig_internal.goose, RFC 9421) ===
+//
+//   Signature base, component parsing, timestamp checks, header attach,
+//   and SFV wire parameter checks (namespace wing_http_internal)
+//
+// Usage:
+//   let spec = http_internal::parse_sig_component_spec("\"@method\"");
+// ===
 namespace wing_http_internal;
 
 import std;

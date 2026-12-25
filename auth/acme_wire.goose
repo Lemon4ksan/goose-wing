@@ -4,6 +4,18 @@
 // RFC 8555 ACME v2 wire codecs: RFC 7638 P-256 thumbprint, Flattened JWS ES256 signing,
 // and structured JSON parsers for Directory, Order, HTTP-01/DNS-01/TLS-ALPN-01 Challenges,
 // certificate revocation, and account key rollover.
+// ============================================================================
+// ACME v2 Wire Codecs (auth/acme_wire.goose, RFC 8555)
+// ----------------------------------------------------------------------------
+//   P-256 key      -> acme_make_p256_jwk / acme_jwk_thumbprint_p256
+//   JWS ES256      -> acme_sign_jws_es256 / acme_sign_{revoke_cert,key_change}_jws
+//   JSON resources -> acme_parse_{directory,order,authz_http01,authz_dns01,authz_tls_alpn01}
+//   proof builders -> build_acme_{dns01_record_name,tls_alpn01_ext_der}
+//
+// Usage:
+//   var jwk_thumb: u8[..64] = [];
+//   let ok = auth::acme_jwk_thumbprint_p256(account_sk, jwk_thumb);
+// ============================================================================
 namespace wing_auth;
 
 import std;

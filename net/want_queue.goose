@@ -3,6 +3,16 @@
 
 // Zero-allocation dual-slice waiter queue for connection pools.
 // Separates consumer (head, head_pos) and producer (tail) cache lines to avoid false sharing.
+// ============================================================================
+// Dual-Slice Connection Waiter Queue (net/want_queue.goose)
+// ----------------------------------------------------------------------------
+//   consumer [head, head_pos] | 56 B pad | producer [tail]
+//     -> push_want / pop_want / cancel_want / is_queue_empty
+//
+// Usage:
+//   let ok = net::push_want(q, net::WantConn { req_id: 1, .. });
+//   let item, popped = net::pop_want(q);
+// ============================================================================
 namespace wing_net;
 
 import std;

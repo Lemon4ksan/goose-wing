@@ -2,6 +2,20 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // HTTP Digest Access Authentication (RFC 7616) challenge parser, stale sync, and response builder.
+// ============================================================================
+// HTTP Digest Auth (auth/digest.goose, RFC 7616)
+// ----------------------------------------------------------------------------
+//   WWW-Authenticate     -> parse_digest_challenge -> format_digest_challenge
+//   stale nonce retry    -> sync_digest_stale_challenge / refresh_digest_stale_nonce
+//   Authorization header -> compute_digest_response / serialize_digest_auth
+//   server verify        -> parse_digest_authorization / verify_digest_authorization
+//   Authentication-Info  -> parse_digest_auth_info
+//
+// Usage:
+//   let chal, ok = auth::parse_digest_challenge(www_auth);
+//   var out: u8[..512] = [];
+//   let built = auth::compute_digest_response(chal, creds, "GET", "/", 1, cnonce, "", out);
+// ============================================================================
 namespace wing_auth;
 
 import std;

@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // HTTP response representation, header inspectors, and JSON decoding (RFC 9110).
+// === HTTP Response Model (http/response.goose, RFC 9110) ===
+//
+//   inspectors -> status / is_success / is_redirect / header / has_header
+//   decoding -> decode_body{,_with_dictionary} / json / decode_json
+//   builders -> respond_{text,json,html,bytes,no_content,not_found,redirect}
+//
+// Usage:
+//   var res = http::Response { .. };
+//   http::respond_text(res, 200, "ok");
+// ===
 namespace wing_http;
 
 import std;

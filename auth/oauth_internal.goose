@@ -2,6 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal OAuth 2.0 helpers for ACME, Device Grant, PKCE, Introspection, and Basic Auth.
+// ============================================================================
+// Internal OAuth 2.0 Helpers (auth/oauth_internal.goose, wing_auth_internal)
+// ----------------------------------------------------------------------------
+//   ACME          -> is_acme_base64url_chars / is_valid_acme_{thumbprint,challenge_slot}
+//   PKCE          -> is_uri_unreserved_bytes / generate_derived_verifier
+//   Device Grant  -> is_valid_device_verification_uri / parse_device_{auth,token}_field
+//   Introspection -> parse_introspection_field / append_form_urlencoded
+//   Basic Auth    -> is_valid_basic_auth_credential
+//
+// Usage:
+//   let ok = auth_internal::is_valid_basic_auth_credential(client_id);
+// ============================================================================
 namespace wing_auth_internal;
 
 import std;

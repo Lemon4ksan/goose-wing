@@ -4,6 +4,17 @@
 // Deterministic Simulation Testing (DST) network, timer, clock, and fault-injection engine.
 // Controlled by a single `seed: u64` across L4 TCP streams, UDP datagrams, virtual timers,
 // per-endpoint clock skew/jumps, `net::Host` virtual pairs, and deterministic trace digests.
+// ============================================================================
+// Deterministic Simulation Testing API (net/dst.goose)
+// ----------------------------------------------------------------------------
+//   DstWorld (single u64 seed) -> endpoints / TCP & UDP links / fault configs
+//     -> dst_tcp_send / dst_udp_send / dst_schedule_timer -> dst_step / run
+//
+// Usage:
+//   var world = net::DstWorld { .. };
+//   net::dst_init(world, 0xC0FFEE_2026, 1700000000000000000);
+//   let _ = net::dst_run_until(world, world.now_ns + 500000000);
+// ============================================================================
 namespace wing_net;
 
 import std;

@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal JSON parsing, claim serialization, and signature-input helpers for JWT.
+// ============================================================================
+// Internal JWT Helpers (auth/jwt_internal.goose, wing_auth_internal)
+// ----------------------------------------------------------------------------
+//   header/claims -> parse_jwt_{header_member,standard_claim,cnf_claim} / record_custom_claim
+//   policy checks -> verify_jwt_header_rules / claims_match_{issuer,audience}_allowlist
+//   sign finish   -> jwt_fits_stack_4096 -> finish_sign_jwt_{hmac,eddsa,es256,es384,rsa_*}
+//
+// Usage:
+//   let err = auth_internal::verify_jwt_header_rules(hdr, opts);
+// ============================================================================
 namespace wing_auth_internal;
 
 import std;

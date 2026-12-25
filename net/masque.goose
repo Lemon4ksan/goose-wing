@@ -3,6 +3,16 @@
 
 // HTTP Datagrams and Capsules (RFC 9297), MASQUE CONNECT-UDP (RFC 9298), & MASQUE CONNECT-IP (RFC 9484).
 // Zero-heap protocol codec for modern privacy proxies and UDP/IP tunneling over HTTP/2 and HTTP/3.
+// ============================================================================
+// HTTP Capsules & MASQUE Tunnels (net/masque.goose, RFC 9297/9298/9484)
+// ----------------------------------------------------------------------------
+//   [type varint][len varint][payload] -> parse/encode_http_capsule
+//   connect-udp / connect-ip -> request headers, datagrams, IP/route capsules
+//
+// Usage:
+//   var tun = net::new_connect_udp_tunnel("https://proxy.example:443", "1.1.1.1", 53);
+//   let ok = net::send_packet(tun, pkt, wire_out);
+// ============================================================================
 namespace wing_net;
 
 import std;

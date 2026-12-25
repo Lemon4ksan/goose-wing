@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 9112 chunked transfer coding & smuggling defense engine.
+// === Chunked Transfer Coding (http/headers/chunked.goose, RFC 9112) ===
+//
+//   wire bytes -> parse_chunk_size_hex -> parse_chunk_extensions
+//     -> decode_chunked_body{,_with_trailers} -> body + trailers
+//   payload -> encode_chunk / encode_chunk_end / encode_chunked_payload
+//
+// Usage:
+//   var body: u8[>..] = [];
+//   let consumed, err = http::decode_chunked_body(wire, body);
+// ===
 namespace wing_http;
 
 import std;

@@ -20,6 +20,10 @@
 //          |-- RECV    -> recycle pbuf bid on EVERY exit; re-arm if F_MORE==0
 //          +-- SEND    -> F_MORE sets tx_notif_pending; partial re-arm and
 //                         Writable wait until !tx_inflight && !tx_notif_pending
+//
+// Usage:
+//   net_internal::dispatch_host_wakes(host, driver, a, b, count);
+//   net_internal::poll_uring_backend(host, driver, a, b, rx, timeout_ms, count);
 // ============================================================================
 
 namespace wing_net_internal;

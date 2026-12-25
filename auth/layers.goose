@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Decoupled SOLID Bearer authorization middleware layer (zero knowledge of SSRF, cookies, TLS, or sockets).
+// ============================================================================
+// Bearer Authorization Layer (auth/layers.goose)
+// ----------------------------------------------------------------------------
+//   BearerAuthLayer { token: u8[..4096] }
+//     -> on_request: sets Authorization: Bearer <token> when absent
+//     -> on_response: pass-through
+//
+// Usage:
+//   let layer = auth::BearerAuthLayer { token: "eyJ..." };
+//   layer.on_request(req);
+// ============================================================================
 namespace wing_auth;
 
 import std;

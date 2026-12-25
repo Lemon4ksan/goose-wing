@@ -4,6 +4,17 @@
 // Non-blocking I/O multiplexer and event loop engine over Layer 4 drivers.
 // Manages I/O readiness notifications and high-resolution timer queues
 // across Windows RIO, Linux io_uring, macOS kqueue, and Standard POSIX sockets.
+// ============================================================================
+// Non-Blocking I/O Poller & UringPoller (net/poller.goose)
+// ----------------------------------------------------------------------------
+//   register / modify / deregister socket + coarse 4s timers + wake tags
+//     -> poll_events across io_uring, RIO, kqueue, epoll, and sim state
+//
+// Usage:
+//   var p = net::new_poller(net_internal::auto_transport_driver_config());
+//   defer p.close_poller();
+//   let ready = p.poll_events(100, now_ns, events);
+// ============================================================================
 namespace wing_net;
 
 import std;

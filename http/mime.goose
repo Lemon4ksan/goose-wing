@@ -4,6 +4,15 @@
 // Media types (RFC 9110 Section 8.3) and Content-Disposition (RFC 6266, RFC 7578).
 // Provides media type and disposition parameter parsing, strict unquoting,
 // and case-insensitive parameter lookup.
+// === Media Types & Content-Disposition (http/mime.goose, RFC 9110/6266/7578) ===
+//
+//   header value -> parse_{media_type,content_disposition} -> MediaType
+//     -> param / has_param / is_multipart / boundary / charset / filename
+//   quoted-string -> strict_unquote / decode_rfc5987_ext_value
+//
+// Usage:
+//   let mt, ok = http::parse_media_type("text/plain; charset=utf-8");
+// ===
 namespace wing_http;
 
 import std;

@@ -3,6 +3,15 @@
 
 // Multipart form-data parsing (RFC 7578, RFC 2046) and HTTP range request
 // handling (RFC 9110 Section 14, Section 13.1.5).
+// === Multipart Form-Data & Byte Ranges (http/multipart.goose, RFC 7578/9110) ===
+//
+//   upload -> new_multipart_writer -> write_{field,file} -> finish
+//   parse -> parse_multipart / {init,feed,finish}_multipart_stream
+//   ranges -> parse_range_header / evaluate_if_range / serve_range_request
+//
+// Usage:
+//   let msg, err = http::parse_multipart(body, boundary);
+// ===
 namespace wing_http;
 
 import std;

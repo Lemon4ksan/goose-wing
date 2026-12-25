@@ -4,6 +4,15 @@
 // IETF draft-ietf-httpbis-resumable-upload-14 (Resumable Uploads for HTTP).
 // Standardizes chunked, interrupted, and resumable data uploads replacing legacy protocols (tus.io).
 // Uses RFC 8941 Structured Fields for Upload-Offset and Upload-Complete (?0 / ?1).
+// === Resumable Uploads (http/resumable_upload.goose, draft-14) ===
+//
+//   init_resumable_upload -> format_upload_creation_request
+//     -> handle_creation_response -> format_upload_chunk_request
+//     -> handle_chunk_response / offset query / cancel request
+//
+// Usage:
+//   let st = http::init_resumable_upload(4096, 1024);
+// ===
 namespace wing_http;
 
 import std;

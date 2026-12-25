@@ -2,6 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/message_internal.goose).
+// === Message & Codec Internal Helpers (http/message_internal.goose) ===
+//
+//   Shared helpers for bind, mime, problem, request, response, and
+//   compression_dict (namespace wing_http_internal)
+//
+// Usage:
+//   let tok, ok = http_internal::extract_bearer_token("Bearer abc");
+// ===
 namespace wing_http_internal;
 
 import std;
