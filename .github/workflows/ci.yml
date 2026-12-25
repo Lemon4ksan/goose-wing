@@ -236,7 +236,7 @@ jobs:
           python scripts/verify_readme_signatures.py
           python scripts/audit_rfc_citations.py
           python scripts/gen_encyclopedia_docs.py --check
-          python scripts/check_module_isolation.py --pkg spar --pkg rfc --pkg h1 --pkg fingerprint --pkg wire --files core/time/gcra.goose core/time/airbrake.goose core/io/molt.goose core/io/nest.goose --require-usage
+          python scripts/check_module_isolation.py --pkg spar --pkg rfc --pkg h1 --pkg fingerprint --pkg wire --pkg dns --pkg cookie --pkg http2 --pkg security --pkg grpc --pkg realtime --pkg http3 --files core/time/gcra.goose core/time/airbrake.goose core/io/molt.goose core/io/nest.goose --require-usage
           python scripts/verify_hiss_rfc.py check-axioms
           python -m unittest scripts/test_module_isolation.py scripts/test_verify_hiss_rfc.py
 

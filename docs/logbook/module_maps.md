@@ -32,6 +32,147 @@ client/session/h1_h2_internal.goose - Pooled H1/H2 Hop & Batch Mux Engine
 =========================================================================
 ```
 
+## cookie/canonical.goose
+
+Source: [cookie/canonical.goose:5](../../cookie/canonical.goose#L5)
+
+```text
+============================================================================
+Canonical Cookie Model & Delta Jar (cookie/canonical.goose, RFC 6265bis)
+----------------------------------------------------------------------------
+  CanonicalCookie (name/value/domain/path/timestamps/SameSite/CHIPS flags)
+    -> builder helpers (with_*) -> matches_domain / matches_path / format
+  ServerCookieDeltaJar -> add_original / add / remove -> flush_deltas
+
+Usage:
+  var c = cookie::new_canonical_cookie("sid", "abc");
+  let _ = c.with_domain("example.com").with_secure(true);
+============================================================================
+```
+
+## cookie/constants.goose
+
+Source: [cookie/constants.goose:5](../../cookie/constants.goose#L5)
+
+```text
+============================================================================
+Cookie Enumerations & Attribute Parsers (cookie/constants.goose)
+----------------------------------------------------------------------------
+  SameSite / Priority / SourceScheme / DeleteCause
+    -> parse_same_site / parse_priority / same_site_to_string
+
+Usage:
+  let mode = cookie::parse_same_site("Lax");
+  let prio = cookie::parse_priority("High");
+============================================================================
+```
+
+## cookie/engine.goose
+
+Source: [cookie/engine.goose:6](../../cookie/engine.goose#L6)
+
+```text
+============================================================================
+In-Memory Cookie Jar Engine (cookie/engine.goose, RFC 6265bis, CHIPS)
+----------------------------------------------------------------------------
+  CanonicalCookieJar.cookies[>..]
+    -> set_cookie_header / set_canonical_cookie -> domain/global/CHIPS GC
+    -> get_canonical_cookies_for_request (longest path, earliest creation)
+    -> build_cookie_header / encode_cookie_header_to_map
+
+Usage:
+  var jar = cookie::CanonicalCookieJar { .. };
+  let _ = jar.set_cookie_header("https://example.com/", "a=1; Secure", now_us);
+============================================================================
+```
+
+## cookie/limits.goose
+
+Source: [cookie/limits.goose:6](../../cookie/limits.goose#L6)
+
+```text
+============================================================================
+Internal Cookie Limits & Syntax Validators (cookie/limits.goose)
+----------------------------------------------------------------------------
+  Quotas/windows: 400d Max-Age, 4096 B name+val, 180/150 domain, 3300 global
+  Validators: has_prohibited_ctl / is_cookie_octet / is_valid_cookie_{name,val,pair}
+              is_valid_domain_attr / normalize_match_domain / remove_ordered_at
+
+Usage:
+  let ok = cookie_internal::is_valid_cookie_pair(name, val);
+============================================================================
+```
+
+## cookie/parser.goose
+
+Source: [cookie/parser.goose:5](../../cookie/parser.goose#L5)
+
+```text
+============================================================================
+Set-Cookie & Cookie Header Parser (cookie/parser.goose, RFC 6265bis §5.5)
+----------------------------------------------------------------------------
+  Set-Cookie header -> parse_canonical_set_cookie -> (CanonicalCookie, DeleteCause, ok)
+  Cookie header     -> next_span -> zero-copy (span_name, span_value)
+  Date / URL / %xx  -> parse_date_us / parse_canonical_cookie_url / {de,en}code_percent
+
+Usage:
+  let c, cause, ok = cookie::parse_canonical_set_cookie(hdr, "example.com", "/", now_us);
+============================================================================
+```
+
+## cookie/policy.goose
+
+Source: [cookie/policy.goose:6](../../cookie/policy.goose#L6)
+
+```text
+============================================================================
+Cookie Security & SameSite Policy (cookie/policy.goose, RFC 6265bis)
+----------------------------------------------------------------------------
+  validate_security (__Secure-/__Host-/__Http-/Secure)
+  is_schemeful_same_site / is_sendable_for_samesite / can_set_for_context
+  site_for_cookies_from_url -> compute_site_for_cookies_with_ancestors
+
+Usage:
+  let ok = cookie::validate_security(c, cookie::SourceOptions { .. });
+============================================================================
+```
+
+## cookie/psl.goose
+
+Source: [cookie/psl.goose:5](../../cookie/psl.goose#L5)
+
+```text
+============================================================================
+Public Suffix List & Domain/Path Matching (cookie/psl.goose, RFC 6265 §5.1)
+----------------------------------------------------------------------------
+  PslDatabase (DAFSA + dynamic PslRule[..64])
+    -> normalize_domain -> find_public_suffix / extract_etld_plus_one
+    -> domain_match / compute_default_path / path_match
+
+Usage:
+  var etld: u8[..256] = [];
+  cookie::extract_etld_plus_one("app.example.com", etld);
+============================================================================
+```
+
+## cookie/store.goose
+
+Source: [cookie/store.goose:6](../../cookie/store.goose#L6)
+
+```text
+============================================================================
+Cookie Persistence & Batch Writer (cookie/store.goose, RFC 6265bis §5.4)
+----------------------------------------------------------------------------
+  WriteBackBatcher.ops[..256] -> queue_{insert,delete} -> SQLite v24 SQL
+  Serialization: {export,import}_netscape / {export,import}_json
+  Request header: parse_server_cookie_header / get_server_cookie
+
+Usage:
+  var out: u8[..4096] = [];
+  let ok = cookie::export_netscape(jar, out);
+============================================================================
+```
+
 ## core/compress/deflate.goose
 
 Source: [core/compress/deflate.goose:6](../../core/compress/deflate.goose#L6)
@@ -177,6 +318,113 @@ Source: [core/url/psl_dafsa.goose:7](../../core/url/psl_dafsa.goose#L7)
 ============================================================================
 ```
 
+## dns/cache.goose
+
+Source: [dns/cache.goose:6](../../dns/cache.goose#L6)
+
+```text
+============================================================================
+DNS Cache with TTL, Negative Caching, and SWR (dns/cache.goose)
+----------------------------------------------------------------------------
+  Cache.entries[..128] + intrusive doubly-linked LRU (lru_head <-> lru_tail)
+    -> insert: invalidate conflicts -> find/alloc/evict slot -> place at tail
+    -> lookup: scan/match (domain, qtype) -> Fresh / Stale / Expired
+
+Usage:
+  var cache = dns::Cache { .. };
+  cache.insert(entry);
+  let hit, status = cache.lookup("example.com", rfc::DNS_QTYPE_A, now_sec);
+============================================================================
+```
+
+## dns/doh.goose
+
+Source: [dns/doh.goose:6](../../dns/doh.goose#L6)
+
+```text
+============================================================================
+DNS over HTTPS Wire Helpers (dns/doh.goose, RFC 8484)
+----------------------------------------------------------------------------
+  POST: build_query -> application/dns-message body in `out`
+  GET:  build_query -> Base64URL encode -> "<server_url>?dns=<b64url>"
+
+Usage:
+  var body: u8[..512] = [];
+  let ok = dns::build_doh_post_body("example.com", rfc::DNS_QTYPE_A, 1, body);
+============================================================================
+```
+
+## dns/dot.goose
+
+Source: [dns/dot.goose:7](../../dns/dot.goose#L7)
+
+```text
+============================================================================
+DNS over TLS Wire Framing & Stream Exchange (dns/dot.goose, RFC 7858)
+----------------------------------------------------------------------------
+  [u16 BE len][DNS message] <-> encode_dot_frame / decode_dot_frame
+  dot_exchange_stream<Io>: build_dot_query -> send -> recv frame -> parse
+
+Usage:
+  var frame: u8[..514] = [];
+  let ok = dns::build_dot_query("example.com", rfc::DNS_QTYPE_A, 1, frame);
+============================================================================
+```
+
+## dns/internal.goose
+
+Source: [dns/internal.goose:5](../../dns/internal.goose#L5)
+
+```text
+============================================================================
+DNS Internal Wire, SVCB & LRU Mechanics (dns/internal.goose)
+----------------------------------------------------------------------------
+  Wire:   strip_trailing_dot / is_valid_wire_domain / encode_clean_name
+          decode_name_with_budget (<=127 hops) / serialize_{header,question}
+          parse_{questions,answers,trailing_sections} / skip_*
+  SVCB:   parse_https_svc_params_status (ascending SvcParamKey + mandatory)
+  Cache:  find_cache_slot / detach_lru / place_entry_at_tail / init_slot
+
+Usage:
+  let clean = dns_internal::strip_trailing_dot("example.com.");
+  let ok = dns_internal::is_valid_wire_domain(clean);
+============================================================================
+```
+
+## dns/svcb.goose
+
+Source: [dns/svcb.goose:6](../../dns/svcb.goose#L6)
+
+```text
+============================================================================
+RFC 9460 HTTPS/SVCB Resource Records (dns/svcb.goose, Type 65)
+----------------------------------------------------------------------------
+  rdata -> [u16 key][u16 len][value]* (strictly ascending SvcParamKey)
+    -> parse_mandatory_svc_param / parse_https_svc_params -> HttpsRecord
+
+Usage:
+  var rec = dns::HttpsRecord { .. };
+  let ok = rec.parse_https_svc_params(rdata);
+============================================================================
+```
+
+## dns/wire.goose
+
+Source: [dns/wire.goose:6](../../dns/wire.goose#L6)
+
+```text
+============================================================================
+RFC 1035 DNS Wire Codec (dns/wire.goose)
+----------------------------------------------------------------------------
+  [12 B header][questions][answers][authority][additional / EDNS0 OPT]
+    -> encode_name / decode_name / build_query{,_edns} / parse_response
+
+Usage:
+  var q: u8[..512] = [];
+  let ok = dns::build_query("example.com", rfc::DNS_QTYPE_A, 0x1234, q);
+============================================================================
+```
+
 ## grpc/server_dispatch_internal.goose
 
 Source: [grpc/server_dispatch_internal.goose:46](../../grpc/server_dispatch_internal.goose#L46)
@@ -254,6 +502,75 @@ reset_overflow_arena zeroizes spill_raw and spill_url before clearing.
 ===
 ```
 
+## http2/connection.goose
+
+Source: [http2/connection.goose:6](../../http2/connection.goose#L6)
+
+```text
+============================================================================
+HTTP/2 Connection & RFC 9218 Scheduler (http2/connection.goose)
+----------------------------------------------------------------------------
+  Connection (streams, flow-control windows, TokenBucket flood defenses)
+    -> on_ingress_frame_header / on_data_frame_received / apply_*
+    -> enqueue_stream_send_bytes -> schedule_next_write (urgency 0..7)
+
+Usage:
+  var conn = http2::new_h2_connection(now_ms, 8192, false);
+  let err = conn.on_ingress_frame_header(hdr, now_ms);
+============================================================================
+```
+
+## http2/frames.goose
+
+Source: [http2/frames.goose:8](../../http2/frames.goose#L8)
+
+```text
+============================================================================
+HTTP/2 Extension Frames (http2/frames.goose, RFC 8336, RFC 7838)
+----------------------------------------------------------------------------
+  ORIGIN (0x0C, stream 0): [u16 len][ASCII origin]*
+  ALTSVC (0x0A):           [u16 origin_len][origin][alt-svc field value]
+
+Usage:
+  let frame, err = http2::parse_altsvc_frame(payload, stream_id);
+============================================================================
+```
+
+## http2/frames_internal.goose
+
+Source: [http2/frames_internal.goose:5](../../http2/frames_internal.goose#L5)
+
+```text
+============================================================================
+Internal HTTP/2 Frame Codecs & Checks (http2/frames_internal.goose)
+----------------------------------------------------------------------------
+  BE readers: h2_read_be_{u16,u24,u32}
+  ORIGIN:     decode_origin_slice / is_valid_h2_origin_entry / {sum,encode}_origin*
+  ALTSVC:     calc_altsvc_payload_len / encode_altsvc_payload
+  Framing:    validate_frame_type_length
+
+Usage:
+  let len = h2_internal::h2_read_be_u24(buf);
+============================================================================
+```
+
+## http2/framing.goose
+
+Source: [http2/framing.goose:6](../../http2/framing.goose#L6)
+
+```text
+============================================================================
+HTTP/2 9-Byte Framing & Priority (http2/framing.goose, RFC 9113, RFC 9218)
+----------------------------------------------------------------------------
+  [24-bit len][u8 type][u8 flags][R:1 | 31-bit stream_id]
+    -> parse_frame_header / encode_frame_header{,_to} / validate_*
+    -> extract_{padded,headers}_frame_payload / {parse,encode}_priority_update_payload
+
+Usage:
+  let hdr, err = http2::parse_frame_header(wire_buf, 16384);
+============================================================================
+```
+
 ## http2/hpack.goose
 
 Source: [http2/hpack.goose:23](../../http2/hpack.goose#L23)
@@ -283,7 +600,78 @@ http2/hpack.goose - HPACK Codec, Dynamic Table & Slot Pool (RFC 7541)
   g_hpack_slots (grow-only core::NestSlot<PooledHpackState>[>..], cap 4096)
     +-> g_hpack_free (core::NestFreeState O(1) freelist & generation counter)
 
+Usage:
+  var dt = http2::new_dynamic_table(4096);
+  let err = http2::decode_hpack_to_map(dt, block, pseudo, headers);
 =========================================================================
+```
+
+## http2/hpack_internal.goose
+
+Source: [http2/hpack_internal.goose:5](../../http2/hpack_internal.goose#L5)
+
+```text
+============================================================================
+Internal HPACK Table & Field Validators (http2/hpack_internal.goose)
+----------------------------------------------------------------------------
+  Table:     compute_hpack_hash_slot / next_hpack_generation / pack_header_into_arena
+             compact_hpack_arena / evict_oldest_entry / hpack_hash_lookup / find_*
+  Decode:    decode_hpack_field_step_{impl,with_scratch} / join_existing_cookie_impl
+  Validate:  validate_{h2_field_*,pseudo_*,regular_header_slices} / is_{forbidden,valid}_*
+  Usage:     let ok = h2_internal::validate_h2_field_name(name);
+============================================================================
+```
+
+## http2/hpack_tables_internal.goose
+
+Source: [http2/hpack_tables_internal.goose:5](../../http2/hpack_tables_internal.goose#L5)
+
+```text
+============================================================================
+Internal HPACK Static Table & Ring Constants (http2/hpack_tables_internal.goose)
+----------------------------------------------------------------------------
+  HPACK_STATIC_TABLE[62] (RFC 7541 Appendix A)
+    -> get_hpack_static_field(idx) / find_hpack_static_field(name, val)
+
+Usage:
+  let field, ok = h2_internal::get_hpack_static_field(2);
+============================================================================
+```
+
+## http2/internal.goose
+
+Source: [http2/internal.goose:5](../../http2/internal.goose#L5)
+
+```text
+============================================================================
+Internal HTTP/2 Connection & Scheduler Helpers (http2/internal.goose)
+----------------------------------------------------------------------------
+  Ingress:   validate_h2_{continuation_state,empty_frame_streak}
+             check_h2_control_frame_flood / handle_h2_{headers,push_promise,rst_stream}_*
+  Scheduler: {link,unlink}_stream_to_urgency_bucket / refresh_active_urgency_buckets
+             apply_urgency_anti_starvation / scan_urgency_mask_for_write / idle prio
+
+Usage:
+  let closed = h2_internal::is_closed_stream_id(conn, stream_id);
+============================================================================
+```
+
+## http2/server_session.goose
+
+Source: [http2/server_session.goose:6](../../http2/server_session.goose#L6)
+
+```text
+============================================================================
+Sans-IO HTTP/2 Edge Server Session (http2/server_session.goose)
+----------------------------------------------------------------------------
+  H2EdgeSession (wire_in 16 KiB, wire_out 144 KiB, pooled 64 KiB header blocks)
+    -> feed bytes -> h2_edge_poll_event{,_spill,_view}
+    -> h2_edge_send_headers{,_spill} (HEADERS + CONTINUATION)
+
+Usage:
+  var ev = http2::H2EdgeEvent { .. };
+  let has_ev = http2::h2_edge_poll_event(sess, ev);
+============================================================================
 ```
 
 ## net/io_host_internal.goose
