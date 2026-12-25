@@ -155,20 +155,21 @@ fn verify_dpop_proof(
     expected_alg:    const u8[:] = "EdDSA",
 ) -> bool {
     var parsed_claims = DPoPClaims { .. };
-    return auth_internal::verify_dpop_proof_into_claims(
-        jwt,
-        key,
-        expected_method,
-        expected_uri,
-        access_token,
-        expected_nonce,
-        now_sec,
-        max_age_sec,
-        max_skew_sec,
-        expected_jkt,
-        expected_alg,
-        parsed_claims,
-    );
+    let ctx = auth_internal::DpopVerifyCtx {
+        jwt:             jwt,
+        key:             key,
+        expected_method: expected_method,
+        expected_uri:    expected_uri,
+        access_token:    access_token,
+        expected_nonce:  expected_nonce,
+        now_sec:         now_sec,
+        max_age_sec:     max_age_sec,
+        max_skew_sec:    max_skew_sec,
+        expected_jkt:    expected_jkt,
+        expected_alg:    expected_alg,
+        ..
+    };
+    return auth_internal::verify_dpop_proof_into_claims(ctx, parsed_claims);
 }
 
 // RFC 9449 Section 5: Verifies an initial AS token-endpoint self-bound JWK proof (without `ath`),
@@ -186,11 +187,19 @@ fn verify_dpop_token_request<B>(
 ) -> bool {
     var jkt_buf: u8[..64] = [];
     var parsed_claims = DPoPClaims { .. };
-    guard auth_internal::verify_dpop_proof_core(
-        jwt, "", expected_method, expected_uri, "", expected_nonce,
-        now_sec, max_age_sec, max_skew_sec, "", expected_alg,
-        true, jkt_buf, parsed_claims,
-    ) else {
+    let ctx = auth_internal::DpopVerifyCtx {
+        jwt:              jwt,
+        expected_method:  expected_method,
+        expected_uri:     expected_uri,
+        expected_nonce:   expected_nonce,
+        now_sec:          now_sec,
+        max_age_sec:      max_age_sec,
+        max_skew_sec:     max_skew_sec,
+        expected_alg:     expected_alg,
+        allow_self_bound: true,
+        ..
+    };
+    guard auth_internal::verify_dpop_proof_core(ctx, jkt_buf, parsed_claims) else {
         out_jkt.resize(0);
         return false;
     }
@@ -493,22 +502,21 @@ fn verify_dpop_proof_with_replay_cache(
     guard now_sec > 0 else { return false; }
     var jkt_buf: u8[..64] = [];
     var parsed_claims = DPoPClaims { .. };
-    guard auth_internal::verify_dpop_proof_core(
-        jwt,
-        key,
-        expected_method,
-        expected_uri,
-        access_token,
-        expected_nonce,
-        now_sec,
-        max_age_sec,
-        max_skew_sec,
-        expected_jkt,
-        expected_alg,
-        false,
-        jkt_buf,
-        parsed_claims,
-    ) else { return false; }
+    let ctx = auth_internal::DpopVerifyCtx {
+        jwt:             jwt,
+        key:             key,
+        expected_method: expected_method,
+        expected_uri:    expected_uri,
+        access_token:    access_token,
+        expected_nonce:  expected_nonce,
+        now_sec:         now_sec,
+        max_age_sec:     max_age_sec,
+        max_skew_sec:    max_skew_sec,
+        expected_jkt:    expected_jkt,
+        expected_alg:    expected_alg,
+        ..
+    };
+    guard auth_internal::verify_dpop_proof_core(ctx, jkt_buf, parsed_claims) else { return false; }
     return check_and_record_dpop_jti_for_jkt(
         cache, jkt_buf[..], parsed_claims.jti[..], now_sec, max_age_sec, max_skew_sec, parsed_claims.iat,
     );
@@ -533,11 +541,19 @@ fn verify_dpop_token_request_with_replay_cache<B>(
     }
     var jkt_buf: u8[..64] = [];
     var parsed_claims = DPoPClaims { .. };
-    guard auth_internal::verify_dpop_proof_core(
-        jwt, "", expected_method, expected_uri, "", expected_nonce,
-        now_sec, max_age_sec, max_skew_sec, "", expected_alg,
-        true, jkt_buf, parsed_claims,
-    ) else {
+    let ctx = auth_internal::DpopVerifyCtx {
+        jwt:              jwt,
+        expected_method:  expected_method,
+        expected_uri:     expected_uri,
+        expected_nonce:   expected_nonce,
+        now_sec:          now_sec,
+        max_age_sec:      max_age_sec,
+        max_skew_sec:     max_skew_sec,
+        expected_alg:     expected_alg,
+        allow_self_bound: true,
+        ..
+    };
+    guard auth_internal::verify_dpop_proof_core(ctx, jkt_buf, parsed_claims) else {
         out_jkt.resize(0);
         return false;
     }

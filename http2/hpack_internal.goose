@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HPACK dynamic table mechanics and HTTP/2 header validation helpers.
+// ============================================================================
+// Internal HPACK Table & Field Validators (http2/hpack_internal.goose)
+// ----------------------------------------------------------------------------
+//   Table:     compute_hpack_hash_slot / next_hpack_generation / pack_header_into_arena
+//              compact_hpack_arena / evict_oldest_entry / hpack_hash_lookup / find_*
+//   Decode:    decode_hpack_field_step_{impl,with_scratch} / join_existing_cookie_impl
+//   Validate:  validate_{h2_field_*,pseudo_*,regular_header_slices} / is_{forbidden,valid}_*
+//   Usage:     let ok = h2_internal::validate_h2_field_name(name);
+// ============================================================================
 namespace wing_h2_internal;
 
 import std;

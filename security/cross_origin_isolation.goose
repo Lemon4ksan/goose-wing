@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === W3C Cross-Origin Isolation Engine (COOP, COEP, CORP) ===
+//
+// Module map:
+//   header parse -> parse_coop / parse_coep / parse_corp
+//   doc state    -> update_isolation_context / update_from_headers
+//   enforcement  -> is_subresource_allowed / apply_strict_cross_origin_isolation
+//
+// Usage:
+//   var ctx = security::CrossOriginIsolationContext { .. };
+//   let ok = security::update_from_headers(ctx, resp.headers, "https://app.example");
+//   let allow = security::is_subresource_allowed(ctx, "https://cdn.example", "cross-origin");
+
 // W3C Cross-Origin Isolation Engine (COOP, COEP, CORP).
 // Enforces HTML5 §7.2 Cross-Origin-Opener-Policy, Cross-Origin-Embedder-Policy,
 // and Cross-Origin-Resource-Policy for Spectre process sandboxing and secure context verification.

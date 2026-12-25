@@ -327,3 +327,73 @@ fn drain_webtransport_demuxer_session(demuxer: WebTransportDemuxer&, session_id:
 fn close_webtransport_demuxer_session(demuxer: WebTransportDemuxer&, session_id: u64, code: u32, reason: const u8[:]) -> bool
 fn demux_webtransport_stream(demuxer: WebTransportDemuxer&, stream_id: u64, wire: const u8[:], fin: bool, out: WebTransportStreamPayload&) -> bool
 ```
+
+### Internal cross-file contracts
+
+`scripts/check_module_isolation.py` treats this table and the blocks above as
+the visibility boundary for cross-file calls inside `realtime/`.
+
+| Function | File | Description |
+| :--- | :--- | :--- |
+| `calc_ws_frame_len` | `internal.goose` | Computes exact RFC 6455 frame wire length |
+| `consume_frame_view_into` | `internal.goose` | Decodes one zero-copy frame view into caller fragment buffer |
+| `flush_ws_transport` | `internal.goose` | Writes buffered WebSocket bytes over `net::Transport` |
+| `has_ws_header_ctl` | `internal.goose` | Rejects CTL bytes in WebSocket handshake headers |
+| `is_ws_data_message` | `internal.goose` | Checks whether a `WsMessageView` carries text or binary data |
+| `on_ws_message` | `internal.goose` | Default WebSocket message stage hook (RFC 6455 echo) |
+| `receive_view_into` | `internal.goose` | Receives a zero-copy WebSocket message slice with `frag_buf` |
+| `transport_from_fd` | `internal.goose` | Wraps a raw socket fd as a `net::Transport` |
+| `try_encode_ws_frame` | `internal.goose` | Encodes an RFC 6455 frame with atomic overflow rollback |
+| `try_encode_ws_header` | `internal.goose` | Encodes an RFC 6455 frame header with capacity rollback |
+| `ws_buf_cap` | `internal.goose` | Returns writable capacity for fixed or resizable buffers |
+| `ws_drain_and_close_transport` | `internal.goose` | Drains Close frame bytes before tearing down `net::Transport` |
+| `ws_next_mask_key` | `internal.goose` | Returns CSPRNG client mask key or zero key for server |
+| `close_session_streams` | `pubsub_wt_internal.goose` | Closes tracked streams belonging to a WebTransport session |
+| `compute_topic_first_seg_hash` | `pubsub_wt_internal.goose` | Hashes first MQTT topic segment for bucket pre-filtering |
+| `deliver_subscriber_wire` | `pubsub_wt_internal.goose` | Writes pre-encoded frame wire bytes to a subscriber |
+| `does_bucket_match_topic` | `pubsub_wt_internal.goose` | Checks whether a `TopicBucket` matches a published topic |
+| `enqueue_retained_to_subscriber` | `pubsub_wt_internal.goose` | Queues a retained message onto a new matching subscriber |
+| `find_retained_slot_for_topic` | `pubsub_wt_internal.goose` | Finds the retained message slot matching an exact topic |
+| `find_session_entry_index` | `pubsub_wt_internal.goose` | Finds a session entry index in `WebTransportDemuxer` |
+| `find_stream_route_index` | `pubsub_wt_internal.goose` | Finds a stream route index in `WebTransportDemuxer` |
+| `find_subscriber_endpoint_info` | `pubsub_wt_internal.goose` | Resolves transport and backpressure metadata for a subscriber |
+| `find_topic_bucket` | `pubsub_wt_internal.goose` | Finds an existing `TopicBucket` index by pattern |
+| `flush_node_palette_messages` | `pubsub_wt_internal.goose` | Flushes queued palette frames for a subscription node |
+| `flush_subscriber_backpressure_slot` | `pubsub_wt_internal.goose` | Drains pending backpressure bytes for a subscriber transport |
+| `get_or_create_topic_bucket` | `pubsub_wt_internal.goose` | Retrieves or allocates a `TopicBucket` for a filter pattern |
+| `is_subscribed_in_bucket` | `pubsub_wt_internal.goose` | Checks whether `sock_fd` is already listed in a bucket |
+| `is_valid_webtransport_session_id` | `pubsub_wt_internal.goose` | Validates client-initiated bidi QUIC stream ID (`low bits == 0`) |
+| `is_valid_wildcard_char` | `pubsub_wt_internal.goose` | Validates MQTT `+`/`#` wildcard placement rules |
+| `queue_subscriber_batch` | `pubsub_wt_internal.goose` | Queues one batched frame node onto a subscriber FIFO |
+| `read_varint` | `pubsub_wt_internal.goose` | Reads an RFC 9000 variable-length integer |
+| `reclaim_empty_bucket` | `pubsub_wt_internal.goose` | Reclaims a `TopicBucket` once its subscriber list empties |
+| `record_publish_stats` | `pubsub_wt_internal.goose` | Updates `TopicTree` publish counters after fan-out |
+| `release_subscription_node` | `pubsub_wt_internal.goose` | Unlinks and frees a `SubscriptionNode` from bucket and queues |
+| `route_existing_stream` | `pubsub_wt_internal.goose` | Routes bytes on an already-bound WebTransport stream |
+| `route_new_stream` | `pubsub_wt_internal.goose` | Parses header and binds a new WebTransport stream route |
+| `scan_topic_segment_end` | `pubsub_wt_internal.goose` | Scans to the next `/` delimiter or end of topic string |
+| `sse_clean_token_len` | `pubsub_wt_internal.goose` | Finds trimmed SSE event/id field length without CR/LF |
+| `sse_format_data_lines` | `pubsub_wt_internal.goose` | Splits multiline SSE payloads into `data:` wire lines |
+| `sse_process_line` | `pubsub_wt_internal.goose` | Processes one buffered line inside `SseParser` |
+| `transport_subscriber_id` | `pubsub_wt_internal.goose` | Returns subscriber ID key derived from `net::Transport` |
+| `unlink_drainable_node` | `pubsub_wt_internal.goose` | Removes a subscription node from the `TopicTree` drain list |
+| `write_varint` | `pubsub_wt_internal.goose` | Writes an RFC 9000 variable-length integer |
+| `drain_subscriber` | `topic_tree.goose` | Flushes pending queued frames for one subscription node |
+| `is_ws_masking_valid` | `websocket.goose` | Enforces RFC 6455 masking direction rules by `WsRole` |
+| `validate_ws_upgrade_headers` | `ws_live.goose` | Validates live HTTP/1.1 WebSocket upgrade headers and origin |
+| `drain_ws_session_frames_pmd` | `ws_pmd_internal.goose` | Drains inbound frames with RFC 7692 PMD decompression |
+| `format_h2_websocket_response` | `ws_pmd_internal.goose` | Formats HTTP/2 Extended CONNECT `200` upgrade response |
+| `is_forbidden_h2_ws_header` | `ws_pmd_internal.goose` | Rejects hop-by-hop headers in HTTP/2 WebSocket upgrades |
+| `map_extract_single_header` | `ws_pmd_internal.goose` | Extracts one unique header slice and count from `HeaderMap` |
+| `map_has_header_token` | `ws_pmd_internal.goose` | Checks comma-separated token presence in `HeaderMap` |
+| `parse_single_pmd_offer` | `ws_pmd_internal.goose` | Parses one `permessage-deflate` extension offer |
+| `pmd_window_bits_to_bytes` | `ws_pmd_internal.goose` | Converts RFC 7692 `max_window_bits` (8..15) to byte count |
+| `req_count_header` | `ws_pmd_internal.goose` | Counts matching header entries on an `http::Request` |
+| `req_has_header_token` | `ws_pmd_internal.goose` | Checks comma-separated token presence on an `http::Request` |
+| `req_has_subprotocol` | `ws_pmd_internal.goose` | Checks `Sec-WebSocket-Protocol` membership on `http::Request` |
+| `req_has_valid_ws_subprotocols` | `ws_pmd_internal.goose` | Validates subprotocol token syntax on `http::Request` |
+| `strip_pmd_sync_flush_tail` | `ws_pmd_internal.goose` | Strips trailing RFC 7692 `00 00 FF FF` sync-flush marker |
+| `update_dedicated_history` | `ws_pmd_internal.goose` | Updates `DedicatedWsCompressor` sliding window history |
+| `update_pmd_window_history` | `ws_pmd_internal.goose` | Appends bytes to a bounded 32 KiB PMD window buffer |
+| `validate_pmd_server_response` | `ws_pmd_internal.goose` | Validates server `permessage-deflate` response against offer |
+| `validate_response_ws_extensions` | `ws_pmd_internal.goose` | Validates server `Sec-WebSocket-Extensions` header |

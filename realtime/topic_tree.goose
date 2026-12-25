@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === MQTT v5.0 Wildcard Pub/Sub TopicTree Engine ===
+//
+// Module map:
+//   match/sub -> match_topic / is_valid_topic_filter / subscribe[_ex] / unsubscribe[_all]
+//   publish   -> publish[_text,_binary,_prepared,_batch] / prepare_message / drain
+//   retained  -> publish_retained / subscribe_with_retained
+//
+// Usage:
+//   var tree = realtime::TopicTree { .. };
+//   let _ = realtime::subscribe(tree, conn_fd, "sensors/+/temp");
+//   let _ = realtime::publish_text(tree, "sensors/room1/temp", "21.5");
+
 // Pub/sub topic tree engine for goose-wing based on the uWebSockets TopicTree design.
 // Conforms to RFC 6455 and MQTT Topic Specification (OASIS MQTT v5.0 §4.7):
 // - Multi-level wildcard '#' matches arbitrary trailing topic hierarchy

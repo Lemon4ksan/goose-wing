@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Isolation, Structured Fields & Fetch Metadata Internal Helpers ===
+//
+// Module map:
+//   SF / tokens  -> strip_sf_parameters / wire_token / is_valid_{origin_port,reg_hostname}
+//   CSRF matrix  -> evaluate_{samesite,crosssite,fallback_origin}_fetch / is_path_exempt
+//   request scan -> apply_sec_fetch_{site_mode,dest_user} / scan_request_sec_fetch_site
+//
+// Usage:
+//   let tok = security_internal::strip_sf_parameters(val);
+//   let site = security_internal::scan_request_sec_fetch_site(req);
+
 // Internal helpers for Cross-Origin Isolation, RFC 8941 Structured Fields, and CSRF Fetch Metadata.
 namespace wing_security_internal;
 

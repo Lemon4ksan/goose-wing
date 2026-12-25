@@ -597,39 +597,43 @@ fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
     return core::read_le_u64(dig[..], 0);
 }
 
+struct TicketSlotSpec {
+    server_name:          const u8[:] = "",
+    ticket:               const u8[:] = "",
+    psk:                  const u8[:] = "",
+    age_add:              u32         = 0,
+    lifetime:             u32         = 0,
+    cipher_suite:         u16         = 0,
+    stamp_ms:             i64         = 0,
+    client_authenticated: bool        = false,
+    port:                 u16         = 0,
+    tenant_hash:          u64         = 0,
+    alpn_hash:            u64         = 0,
+    policy_hash:          u64         = 0,
+    ca_policy_hash:       u64         = 0,
+    max_early_data_size:  u32         = 0,
+}
+
 inline fn populate_cached_ticket_slot(
-    slot:                 tls::CachedSessionTicket&,
-    server_name:          const u8[:],
-    ticket:               const u8[:],
-    psk:                  const u8[:],
-    age_add:              u32,
-    lifetime:             u32,
-    cipher_suite:         u16,
-    stamp_ms:             i64,
-    client_authenticated: bool = false,
-    port:                 u16  = 0,
-    tenant_hash:          u64  = 0,
-    alpn_hash:            u64  = 0,
-    policy_hash:          u64  = 0,
-    ca_policy_hash:       u64  = 0,
-    max_early_data_size:  u32  = 0,
+    slot: tls::CachedSessionTicket&,
+    spec: const TicketSlotSpec&,
 ) {
     core::secure_zeroize_slice(slot.psk[..]);
     slot.in_use = true;
-    slot.client_authenticated = client_authenticated;
-    let _ = slot.server_name.try_set(server_name);
-    let _ = slot.ticket.try_set(ticket);
-    let _ = slot.psk.try_set(psk);
-    slot.age_add = age_add;
-    slot.lifetime = lifetime;
-    slot.cipher_suite = cipher_suite;
-    slot.issued_at_ms = stamp_ms;
-    slot.port = port;
-    slot.tenant_hash = tenant_hash;
-    slot.alpn_hash = alpn_hash;
-    slot.policy_hash = policy_hash;
-    slot.ca_policy_hash = ca_policy_hash;
-    slot.max_early_data_size = max_early_data_size;
+    slot.client_authenticated = spec.client_authenticated;
+    let _ = slot.server_name.try_set(spec.server_name);
+    let _ = slot.ticket.try_set(spec.ticket);
+    let _ = slot.psk.try_set(spec.psk);
+    slot.age_add = spec.age_add;
+    slot.lifetime = spec.lifetime;
+    slot.cipher_suite = spec.cipher_suite;
+    slot.issued_at_ms = spec.stamp_ms;
+    slot.port = spec.port;
+    slot.tenant_hash = spec.tenant_hash;
+    slot.alpn_hash = spec.alpn_hash;
+    slot.policy_hash = spec.policy_hash;
+    slot.ca_policy_hash = spec.ca_policy_hash;
+    slot.max_early_data_size = spec.max_early_data_size;
     bump_ticket_lru(slot);
 }
 
@@ -657,35 +661,37 @@ fn store_server_session_ticket(
         return;
     }
     let stamp_ms = if issued_at_ms > 0 { issued_at_ms } else { core::unix_milli(core::now()) };
+    let spec = TicketSlotSpec {
+        server_name:          server_name,
+        ticket:               ticket,
+        psk:                  psk,
+        age_add:              age_add,
+        lifetime:             lifetime,
+        cipher_suite:         cipher_suite,
+        stamp_ms:             stamp_ms,
+        client_authenticated: client_authenticated,
+        alpn_hash:            alpn_hash,
+        ca_policy_hash:       ca_policy_hash,
+        max_early_data_size:  max_early_data_size,
+        ..
+    };
     native_tls_state_lock(TLS_LOCK_TICKET_CACHE);
     defer native_tls_state_unlock(TLS_LOCK_TICKET_CACHE);
     for &entry in g_tls13_server_tickets {
         if entry.in_use && core::ct_eq_bytes(entry.ticket[..], ticket) {
-            populate_cached_ticket_slot(
-                entry, server_name, ticket, psk, age_add, lifetime,
-                cipher_suite, stamp_ms, client_authenticated, 0, 0, alpn_hash, 0,
-                ca_policy_hash, max_early_data_size,
-            );
+            populate_cached_ticket_slot(entry, spec);
             return;
         }
     }
     for &entry in g_tls13_server_tickets {
         if !entry.in_use {
-            populate_cached_ticket_slot(
-                entry, server_name, ticket, psk, age_add, lifetime,
-                cipher_suite, stamp_ms, client_authenticated, 0, 0, alpn_hash, 0,
-                ca_policy_hash, max_early_data_size,
-            );
+            populate_cached_ticket_slot(entry, spec);
             return;
         }
     }
     let evict_idx = select_lru_ticket_slot(g_tls13_server_tickets);
     guard evict_idx >= 0 && evict_idx < g_tls13_server_tickets.len else { return; }
-    populate_cached_ticket_slot(
-        g_tls13_server_tickets[evict_idx], server_name, ticket, psk, age_add,
-        lifetime, cipher_suite, stamp_ms, client_authenticated, 0, 0, alpn_hash, 0,
-        ca_policy_hash, max_early_data_size,
-    );
+    populate_cached_ticket_slot(g_tls13_server_tickets[evict_idx], spec);
 }
 
 fn lookup_server_ticket_open_meta(

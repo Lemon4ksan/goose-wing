@@ -3,6 +3,16 @@
 
 // Deterministic zero-allocation RFC 9460 HTTPS/SVCB Resource Records (Type 65) parser.
 // Supports ALPN extraction, IPv4/IPv6 hints, SvcParams ordering, and raw ECHConfigList.
+// ============================================================================
+// RFC 9460 HTTPS/SVCB Resource Records (dns/svcb.goose, Type 65)
+// ----------------------------------------------------------------------------
+//   rdata -> [u16 key][u16 len][value]* (strictly ascending SvcParamKey)
+//     -> parse_mandatory_svc_param / parse_https_svc_params -> HttpsRecord
+//
+// Usage:
+//   var rec = dns::HttpsRecord { .. };
+//   let ok = rec.parse_https_svc_params(rdata);
+// ============================================================================
 namespace wing_dns;
 
 import std;

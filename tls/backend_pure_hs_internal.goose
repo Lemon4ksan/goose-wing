@@ -117,10 +117,25 @@ fn pure_client_build_initial_ch(
     let offer_early_data = slot.has_psk_ticket && ext.client_cfg.enable_early_data && slot.psk_max_early > 0;
     var ch_payload: u8[..4096] = [];
     build_client_hello_payload(
-        slot.client_random, slot.eph_pub, ext.client_cfg.server_name[..], hs.alpn_csv[..], ch_payload,
-        ext.psk_ticket[..], slot.psk_age_add, slot.offered_pq_ch, pq_pub_slice,
-        grease_ech[..], "", slot.pha_offered, slot.psk_hash_len, "", request_sct,
-        ChShareSelection.Standard, slot.legacy_sid[..], offer_early_data,
+        slot.client_random,
+        slot.eph_pub,
+        ext.client_cfg.server_name[..],
+        hs.alpn_csv[..],
+        ch_payload,
+        ClientHelloBuildOpts {
+            psk_ticket:       ext.psk_ticket[..],
+            psk_age_add:      slot.psk_age_add,
+            enable_pq:        slot.offered_pq_ch,
+            pq_pub:           pq_pub_slice,
+            ech_ext_raw:      grease_ech[..],
+            offer_pha:        slot.pha_offered,
+            psk_binder_len:   slot.psk_hash_len,
+            request_sct:      request_sct,
+            share_sel:        ChShareSelection.Standard,
+            legacy_sid:       slot.legacy_sid[..],
+            offer_early_data: offer_early_data,
+            ..
+        },
     );
     guard frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, ch_payload[..], out_ch) else {
         return false;
@@ -283,10 +298,20 @@ fn pure_client_build_hrr_ch2(
         }
         var bypass_ch2: u8[..4096] = [];
         build_client_hello_payload(
-            slot.client_random, slot.eph_pub, ext.ech_state.cfg.public_name[..], "",
-            bypass_ch2, "", 0, slot.offered_pq_ch, pq_pub_slice,
-            "", sh.hrr_cookie[..], false, 32, nist_pub, false,
-            share_sel, slot.legacy_sid[..], false,
+            slot.client_random,
+            slot.eph_pub,
+            ext.ech_state.cfg.public_name[..],
+            "",
+            bypass_ch2,
+            ClientHelloBuildOpts {
+                enable_pq:  slot.offered_pq_ch,
+                pq_pub:     pq_pub_slice,
+                hrr_cookie: sh.hrr_cookie[..],
+                p256_pub:   nist_pub,
+                share_sel:  share_sel,
+                legacy_sid: slot.legacy_sid[..],
+                ..
+            },
         );
         return frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, bypass_ch2[..], out_ch2);
     }
@@ -298,10 +323,25 @@ fn pure_client_build_hrr_ch2(
     let psk_age = if slot.has_psk_ticket { slot.psk_age_add } else { 0 };
     var ch2_payload: u8[..4096] = [];
     build_client_hello_payload(
-        slot.client_random, slot.eph_pub, ext.client_cfg.server_name[..], hs.alpn_csv[..],
-        ch2_payload, psk_tkt, psk_age, slot.offered_pq_ch, pq_pub_slice,
-        "", sh.hrr_cookie[..], offer_pha, slot.psk_hash_len, nist_pub, request_sct,
-        share_sel, slot.legacy_sid[..], false,
+        slot.client_random,
+        slot.eph_pub,
+        ext.client_cfg.server_name[..],
+        hs.alpn_csv[..],
+        ch2_payload,
+        ClientHelloBuildOpts {
+            psk_ticket:     psk_tkt,
+            psk_age_add:    psk_age,
+            enable_pq:      slot.offered_pq_ch,
+            pq_pub:         pq_pub_slice,
+            hrr_cookie:     sh.hrr_cookie[..],
+            offer_pha:      offer_pha,
+            psk_binder_len: slot.psk_hash_len,
+            p256_pub:       nist_pub,
+            request_sct:    request_sct,
+            share_sel:      share_sel,
+            legacy_sid:     slot.legacy_sid[..],
+            ..
+        },
     );
     guard frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, ch2_payload[..], out_ch2) else {
         return false;

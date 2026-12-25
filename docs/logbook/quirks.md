@@ -32,7 +32,7 @@ not edit manually.
 
 ## grpc-tx-frame-cap
 
-- [grpc/server_dispatch_internal.goose:1263](../../grpc/server_dispatch_internal.goose#L1263) (`mux_tx_slice_and_consume`):
+- [grpc/server_dispatch_internal.goose:1266](../../grpc/server_dispatch_internal.goose#L1266) (`mux_tx_slice_and_consume`):
   Caps outbound DATA payloads at min(peer_max_frame_size, 16384) so encoded
   frames fit wire_chunk: u8[..16400] even when the peer negotiates larger
   frames.
@@ -66,14 +66,14 @@ not edit manually.
 
 ## hpack-arena-floor
 
-- [http2/hpack.goose:114](../../http2/hpack.goose#L114) (`insert_header`):
+- [http2/hpack.goose:117](../../http2/hpack.goose#L117) (`insert_header`):
   arena_limit floors at 4096 B even when dt.max_allowed_size < 4096, while
   eviction uses dt.current_max_size. Entries exceeding current_max_size empty
   the table instead of failing (RFC 7541 Section 4.4).
 
 ## hpack-gen-wrap
 
-- [http2/hpack.goose:75](../../http2/hpack.goose#L75) (`DynamicTable`):
+- [http2/hpack.goose:78](../../http2/hpack.goose#L78) (`DynamicTable`):
   next_hpack_generation in http2/hpack_internal.goose skips 0 and wraps 255 ->
   1. A u8 generation can repeat after 255 inserts; hpack_hash_lookup guards
   against stale hits with entry_ref, dist < dt.count, !entry.never_index, and
@@ -81,14 +81,14 @@ not edit manually.
 
 ## legacy-shutdown-route
 
-- [grpc/server_dispatch_internal.goose:2551](../../grpc/server_dispatch_internal.goose#L2551) (`try_dispatch_connection_turn`):
+- [grpc/server_dispatch_internal.goose:2554](../../grpc/server_dispatch_internal.goose#L2554) (`try_dispatch_connection_turn`):
   Matches literal "GET /shutdown " on H1 input when server.allow_shutdown_route
   is enabled and sets server.is_running = false on HTTP 200 before falling
   through to serve_web_http1.
 
 ## localhost-secure-cookie
 
-- [cookie/engine.goose:348](../../cookie/engine.goose#L348) (`set_cookie_header`):
+- [cookie/engine.goose:360](../../cookie/engine.goose#L360) (`set_cookie_header`):
   Treats http://localhost as potentially trustworthy for Secure cookies and
   rejects unterminated DQUOTE values (RFC 6265).
 

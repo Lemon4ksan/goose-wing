@@ -102,9 +102,18 @@ fn test_tls_ch_ech_and_early_data(t: lit::T&) {
 
         var ch_std: u8[..4096] = [];
         tls_internal::build_client_hello_payload(
-            crand, xpub, "example.com", "h2", ch_std,
-            "", 0, true, pqpub[..], "", "cookie-1", false, 32, "", false,
-            tls_internal::ChShareSelection.Standard,
+            crand,
+            xpub,
+            "example.com",
+            "h2",
+            ch_std,
+            tls_internal::ClientHelloBuildOpts {
+                enable_pq:  true,
+                pq_pub:     pqpub[..],
+                hrr_cookie: "cookie-1",
+                share_sel:  tls_internal::ChShareSelection.Standard,
+                ..
+            },
         );
         var std_exts: tls::ExtensionEntry[..64] = [];
         sub.assert_true(parse_ch_payload_exts(ch_std[..], std_exts));
@@ -115,9 +124,18 @@ fn test_tls_ch_ech_and_early_data(t: lit::T&) {
 
         var ch_pq: u8[..4096] = [];
         tls_internal::build_client_hello_payload(
-            crand, xpub, "example.com", "h2", ch_pq,
-            "", 0, true, pqpub[..], "", "cookie-1", false, 32, "", false,
-            tls_internal::ChShareSelection.PqOnly,
+            crand,
+            xpub,
+            "example.com",
+            "h2",
+            ch_pq,
+            tls_internal::ClientHelloBuildOpts {
+                enable_pq:  true,
+                pq_pub:     pqpub[..],
+                hrr_cookie: "cookie-1",
+                share_sel:  tls_internal::ChShareSelection.PqOnly,
+                ..
+            },
         );
         var pq_exts: tls::ExtensionEntry[..64] = [];
         sub.assert_true(parse_ch_payload_exts(ch_pq[..], pq_exts));

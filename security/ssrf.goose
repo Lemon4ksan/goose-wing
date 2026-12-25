@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === SSRF Protection Policy & IP/Domain Classifier ===
+//
+// Module map:
+//   policy -> new_ssrf_guard_policy (SsrfGuardPolicy defaults)
+//   hosts  -> is_localhost_name / is_cloud_metadata_domain / is_forbidden_internal_host
+//   IPs    -> is_private_or_reserved_ip / is_cloud_metadata_or_reserved_ip / is_non_canonical_ipv4
+//
+// Usage:
+//   let policy = security::new_ssrf_guard_policy();
+//   let blocked = security::is_forbidden_internal_host(host);
+
 // SSRF (Server-Side Request Forgery) protection policy and IP address validation.
 namespace wing_security;
 

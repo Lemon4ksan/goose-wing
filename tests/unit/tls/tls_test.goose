@@ -4520,8 +4520,12 @@ fn test_live_tls_transport_session(t: lit::T&) {
 
         var ch_payload: u8[..2048] = [];
         tls_internal::build_client_hello_payload(
-            cli_rand, cli_pub, "example.com", "h2,http/1.1",
-            ch_payload, out_ticket[..], out_age,
+            cli_rand,
+            cli_pub,
+            "example.com",
+            "h2,http/1.1",
+            ch_payload,
+            tls_internal::ClientHelloBuildOpts { psk_ticket: out_ticket[..], psk_age_add: out_age, .. },
         );
         var ch_msg: u8[..2048] = [];
         ch_msg.push(rfc::TLS_HS_CLIENT_HELLO);

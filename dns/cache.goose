@@ -3,6 +3,18 @@
 
 // Deterministic zero-allocation DNS cache with TTL, RFC 2308 negative caching, and SWR (RFC 1035, 2308, 5861).
 // Backed by an intrusive doubly-linked LRU list and monotonic `lru_tick` over a 128-entry array.
+// ============================================================================
+// DNS Cache with TTL, Negative Caching, and SWR (dns/cache.goose)
+// ----------------------------------------------------------------------------
+//   Cache.entries[..128] + intrusive doubly-linked LRU (lru_head <-> lru_tail)
+//     -> insert: invalidate conflicts -> find/alloc/evict slot -> place at tail
+//     -> lookup: scan/match (domain, qtype) -> Fresh / Stale / Expired
+//
+// Usage:
+//   var cache = dns::Cache { .. };
+//   cache.insert(entry);
+//   let hit, status = cache.lookup("example.com", rfc::DNS_QTYPE_A, now_sec);
+// ============================================================================
 namespace wing_dns;
 
 import std;

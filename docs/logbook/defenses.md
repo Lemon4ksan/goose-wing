@@ -322,7 +322,7 @@ not edit manually.
 
 ## bidi-turn-budget
 
-- [grpc/server_dispatch_internal.goose:1949](../../grpc/server_dispatch_internal.goose#L1949) (`step_mux_stream_bidi_fn`):
+- [grpc/server_dispatch_internal.goose:1952](../../grpc/server_dispatch_internal.goose#L1952) (`step_mux_stream_bidi_fn`):
   Caps per-turn bidi dispatch at 64 LPM messages before compacting consumed RX
   slabs (mirrored in step_mux_stream_bidi_stage).
 
@@ -379,7 +379,7 @@ not edit manually.
 
 ## cgnat-bounds
 
-- [security/policy_internal.goose:238](../../security/policy_internal.goose#L238) (`is_private_ipv4_octets`):
+- [security/policy_internal.goose:249](../../security/policy_internal.goose#L249) (`is_private_ipv4_octets`):
   Matches 100.64.0.0/10 with 64 <= octet1 <= 127; wider masks block public
   100.60/14 or miss 100.108/15 and 100.118/15.
 
@@ -480,7 +480,7 @@ not edit manually.
 
 ## conn-retire-on-recv-err
 
-- [grpc/client.goose:954](../../grpc/client.goose#L954):
+- [grpc/client.goose:965](../../grpc/client.goose#L965):
   Any receive failure (EOF, socket error, CONTINUATION or framing error,
   control/window-update failure, or HPACK desync) can leave the connection
   closed, desynchronized, or with await_cont set on the shared hpack_idx slot.
@@ -489,7 +489,7 @@ not edit manually.
 
 ## connect-endstream-cursor
 
-- [grpc/connect.goose:172](../../grpc/connect.goose#L172) (`parse_connect_end_stream`):
+- [grpc/connect.goose:183](../../grpc/connect.goose#L183) (`parse_connect_end_stream`):
   Advances past metadata without jumping to EOF so trailing error objects cannot
   collapse to OK.
 
@@ -529,25 +529,25 @@ not edit manually.
 - [client/session/h1_h2_internal.goose:1406](../../client/session/h1_h2_internal.goose#L1406) (`process_h2_continuation_frame`):
   While state.await_cont is set, accepts only CONTINUATION frames for the
   matching stream_id and bounds accumulated bytes to state.cont_buf (64 KiB).
-- [grpc/server_dispatch_internal.goose:1764](../../grpc/server_dispatch_internal.goose#L1764) (`process_one_mux_frame`):
+- [grpc/server_dispatch_internal.goose:1767](../../grpc/server_dispatch_internal.goose#L1767) (`process_one_mux_frame`):
   While mux.await_cont is true, accepts only CONTINUATION frames for
   mux.cont_stream_id and caps mux.cont_buf at 64 KiB, sending
   GOAWAY(COMPRESSION_ERROR) if exceeded.
 
 ## cookie-count-cap
 
-- [cookie/store.goose:251](../../cookie/store.goose#L251) (`parse_server_cookie_header`):
+- [cookie/store.goose:262](../../cookie/store.goose#L262) (`parse_server_cookie_header`):
   Caps server-side parsed Cookie pairs at 100 to prevent flood amplification.
 
 ## cookie-fqdn-dot
 
-- [cookie/canonical.goose:241](../../cookie/canonical.goose#L241) (`matches_domain`):
+- [cookie/canonical.goose:252](../../cookie/canonical.goose#L252) (`matches_domain`):
   Does not fold trailing-dot FQDNs in host-only matching to prevent cross-origin
   leakage (RFC 6055).
 
 ## cookie-import-psl-ctl
 
-- [cookie/store.goose:433](../../cookie/store.goose#L433) (`import_netscape`):
+- [cookie/store.goose:444](../../cookie/store.goose#L444) (`import_netscape`):
   Rejects public-suffix supercookies and CTL bytes during Netscape jar import.
 
 ## cookie-jar-disabled
@@ -558,13 +558,13 @@ not edit manually.
 
 ## cookie-psl-party
 
-- [cookie/policy.goose:231](../../cookie/policy.goose#L231) (`site_for_cookies_from_url`):
+- [cookie/policy.goose:241](../../cookie/policy.goose#L241) (`site_for_cookies_from_url`):
   Rejects empty/dot/bare-PSL hosts and uppercase opaque schemes in first-party
   checks.
 
 ## cookie-url-norm
 
-- [cookie/parser.goose:156](../../cookie/parser.goose#L156) (`parse_canonical_cookie_url`):
+- [cookie/parser.goose:166](../../cookie/parser.goose#L166) (`parse_canonical_cookie_url`):
   Strips userinfo/fragment from cookie URLs, normalizes dot-segments, and orders
   query before fragment.
 
@@ -595,7 +595,7 @@ not edit manually.
 
 ## cors-wildcard-lws
 
-- [security/cors.goose:42](../../security/cors.goose#L42) (`add_allowed_origin`):
+- [security/cors.goose:54](../../security/cors.goose#L54) (`add_allowed_origin`):
   Trims LWS before storing and matching '*' / 'null' origin patterns and rejects
   empty patterns so slots are not wasted or bypassed.
 
@@ -613,19 +613,19 @@ not edit manually.
 
 ## csrf-fetch-metadata
 
-- [security/csrf.goose:108](../../security/csrf.goose#L108) (`parse_sec_fetch_site`):
+- [security/csrf.goose:119](../../security/csrf.goose#L119) (`parse_sec_fetch_site`):
   Maps empty Sec-Fetch-Site to Unknown and gates same-site GET/iframe access on
   allow_same_site.
 
 ## csrf-nonempty-rules
 
-- [security/csrf.goose:178](../../security/csrf.goose#L178) (`add_trusted_origin`):
+- [security/csrf.goose:189](../../security/csrf.goose#L189) (`add_trusted_origin`):
   Rejects empty trusted origins and empty or non-'/'-prefixed exempt paths so
   misconfiguration cannot exempt all routes.
 
 ## csrf-path-canon
 
-- [security/csrf.goose:382](../../security/csrf.goose#L382) (`extract_fetch_context`):
+- [security/csrf.goose:393](../../security/csrf.goose#L393) (`extract_fetch_context`):
   Canonicalizes extracted paths through server::canonicalize_route_path
   (clearing ctx.path on failure) to match RadixTree routing.
 
@@ -641,7 +641,7 @@ not edit manually.
 
 ## decomp-bomb-4gib
 
-- [grpc/server_dispatch_internal.goose:275](../../grpc/server_dispatch_internal.goose#L275) (`append_decompressed_stream_span`):
+- [grpc/server_dispatch_internal.goose:278](../../grpc/server_dispatch_internal.goose#L278) (`append_decompressed_stream_span`):
   Rejects byte offsets above 0xFFFFFFFF (4 GiB) before narrowing to
   MessageSpan.offset: u32, caps stream entries via MessageSpan[..32], and bounds
   gzip expansion with calc_grpc_gzip_limit.
@@ -710,19 +710,19 @@ not edit manually.
 
 ## dns-cache-clock-skew
 
-- [dns/internal.goose:120](../../dns/internal.goose#L120) (`eval_cache_entry_status`):
+- [dns/internal.goose:133](../../dns/internal.goose#L133) (`eval_cache_entry_status`):
   Rejects backward clock skew and saturates ttl + stale_ttl_sec in u64; removing
   either returns Fresh for future timestamps or wraps large TTLs past expiry.
 
 ## dns-ttl-msb-clamp
 
-- [dns/internal.goose:1089](../../dns/internal.goose#L1089) (`process_answer_rr`):
+- [dns/internal.goose:1102](../../dns/internal.goose#L1102) (`process_answer_rr`):
   Clamps TTLs with bit 31 set to 0 before caching; keeping the raw u32 turns
   invalid negative TTLs into ~68-year cache lifetimes.
 
 ## doh-query-sep
 
-- [dns/doh.goose:38](../../dns/doh.goose#L38) (`build_doh_get_url`):
+- [dns/doh.goose:48](../../dns/doh.goose#L48) (`build_doh_get_url`):
   Selects ?dns=, dns=, or &dns= based on base_url query state; unconditionally
   appending ?dns= produces malformed duplicate '?' delimiters.
 
@@ -748,7 +748,7 @@ not edit manually.
 
 ## dpop-attach-vchar-rollback
 
-- [auth/dpop.goose:247](../../auth/dpop.goose#L247) (`try_attach_dpop`):
+- [auth/dpop.goose:256](../../auth/dpop.goose#L256) (`try_attach_dpop`):
   Requires strict VCHAR (0x21..0x7E) on proof and token, rejecting spaces and
   non-ASCII bytes, and restores/removes DPoP if setting Authorization fails.
 
@@ -832,7 +832,7 @@ not edit manually.
 
 ## edge-rl-preserve-freelist
 
-- [security/rate_limit_internal.goose:631](../../security/rate_limit_internal.goose#L631):
+- [security/rate_limit_internal.goose:642](../../security/rate_limit_internal.goose#L642):
   Temporarily clear free_head around nest_arena_acquire so pushing a new larger
   slot never pops and orphans a smaller free slot's sub-arena spans.
 
@@ -928,7 +928,7 @@ not edit manually.
 
 ## frame-chop-zero-consume
 
-- [http3/framing.goose:28](../../http3/framing.goose#L28) (`parse_frame_header`):
+- [http3/framing.goose:39](../../http3/framing.goose#L39) (`parse_frame_header`):
   Rejects truncated H3 frame varints without advancing cursor (RFC 9114 Section
   7.1).
 
@@ -939,7 +939,7 @@ not edit manually.
 
 ## gcra-oversized-fallback
 
-- [security/gcra.goose:132](../../security/gcra.goose#L132) (`check_gateway_rate_limit`):
+- [security/gcra.goose:143](../../security/gcra.goose#L143) (`check_gateway_rate_limit`):
   Routes client_id > 64B and saturated table misses to persistent
   limiter.fallback_cell; a per-call stack cell resets TAT and bypasses rate
   limiting.
@@ -953,116 +953,116 @@ not edit manually.
 
 ## gcra-slot-reuse-reset
 
-- [security/rate_limit_internal.goose:148](../../security/rate_limit_internal.goose#L148) (`allocate_client_entry`):
+- [security/rate_limit_internal.goose:159](../../security/rate_limit_internal.goose#L159) (`allocate_client_entry`):
   Reuses deactivated !in_use slots before growing limiter.entries, clears
   entries on reset, and allocates a slot when penalizing unseen clients.
 
 ## grpc-encoding-mismatch
 
-- [grpc/server_dispatch_internal.goose:325](../../grpc/server_dispatch_internal.goose#L325) (`validate_and_decompress_client_stream`):
+- [grpc/server_dispatch_internal.goose:328](../../grpc/server_dispatch_internal.goose#L328) (`validate_and_decompress_client_stream`):
   Rejects unsupported grpc-encoding values with gRPC status 12 and rejects
   frames carrying the compressed flag when encoding is identity.
 
 ## grpc-h2-stream-admission
 
-- [grpc/server_dispatch_internal.goose:1578](../../grpc/server_dispatch_internal.goose#L1578) (`handle_mux_headers_frame`):
+- [grpc/server_dispatch_internal.goose:1581](../../grpc/server_dispatch_internal.goose#L1581) (`handle_mux_headers_frame`):
   Rejects trailing HEADERS without END_STREAM and rejects new streams that are
   even or follow mux.goaway_sent. Exceeding GRPC_H2_MAX_STREAMS (16) answers
   with RST_STREAM(REFUSED_STREAM) without closing the connection.
 
 ## grpc-lpm-min-len
 
-- [grpc/server_internal.goose:645](../../grpc/server_internal.goose#L645) (`decode_and_validate_single_lpm`):
+- [grpc/server_internal.goose:656](../../grpc/server_internal.goose#L656) (`decode_and_validate_single_lpm`):
   Rejects request bodies shorter than the 5-byte LPM header with InvalidArgument
   so empty RPC bodies are not accepted as valid frames.
 
 ## grpc-message-cap
 
-- [grpc/status.goose:66](../../grpc/status.goose#L66) (`decode_message`):
+- [grpc/status.goose:77](../../grpc/status.goose#L77) (`decode_message`):
   Stops decoding at 256 bytes and uses try_push so oversized grpc-message
   headers cannot abort bounded output buffers.
 
 ## grpc-message-encode-cap
 
-- [grpc/status.goose:44](../../grpc/status.goose#L44) (`encode_message`):
+- [grpc/status.goose:55](../../grpc/status.goose#L55) (`encode_message`):
   Reserves 3 bytes per %XX escape against max_out_len and uses
   try_push/try_append so encoding cannot overflow or split escapes.
 
 ## grpc-meta-crlf
 
-- [grpc/internal.goose:63](../../grpc/internal.goose#L63) (`is_valid_custom_metadata`):
+- [grpc/internal.goose:74](../../grpc/internal.goose#L74) (`is_valid_custom_metadata`):
   Rejects reserved keys, non-[a-z0-9._-] key bytes, and CR/LF/CTL/NUL values so
   custom metadata cannot inject gRPC-Web trailers or spoof grpc-status.
 
 ## grpc-mux-lpm-peek
 
-- [grpc/server_dispatch_internal.goose:652](../../grpc/server_dispatch_internal.goose#L652) (`peek_mux_rx_bytes`):
+- [grpc/server_dispatch_internal.goose:655](../../grpc/server_dispatch_internal.goose#L655) (`peek_mux_rx_bytes`):
   Reads a bounded byte range directly from rx_body or the slab chain so header
   checks and LPM extraction avoid copying the full remaining chain (O(N^2) DoS).
 
 ## grpc-mux-method-ct
 
-- [grpc/server_dispatch_internal.goose:1470](../../grpc/server_dispatch_internal.goose#L1470):
+- [grpc/server_dispatch_internal.goose:1473](../../grpc/server_dispatch_internal.goose#L1473):
   Rejects non-POST (except Connect unary GET) and missing/unsupported
   content-type before routing built-in Health/Reflection or streaming handlers.
 
 ## grpc-mux-slot-drain
 
-- [grpc/server_dispatch_internal.goose:1686](../../grpc/server_dispatch_internal.goose#L1686):
+- [grpc/server_dispatch_internal.goose:1689](../../grpc/server_dispatch_internal.goose#L1689):
   Response already ended before client END_STREAM; drop post-response DATA,
   refund conn and stream WU, and release the slot on END_STREAM.
 
 ## grpc-mux-tx-cap
 
-- [grpc/server_dispatch_internal.goose:752](../../grpc/server_dispatch_internal.goose#L752):
+- [grpc/server_dispatch_internal.goose:755](../../grpc/server_dispatch_internal.goose#L755):
   Caps queued outbound slab bytes at GRPC_H2_MAX_CONN_TX_BYTES so
   INITIAL_WINDOW_SIZE=0 peers cannot grow tx_slabs without bound.
 
 ## grpc-no-path-fallback
 
-- [grpc/server.goose:1649](../../grpc/server.goose#L1649) (`decode_hpack_request_into_pending`):
+- [grpc/server.goose:1661](../../grpc/server.goose#L1661) (`decode_hpack_request_into_pending`):
   Clears pending.url when :path is missing so requests without :path fail path
   validation instead of routing to a fabricated service.
 
 ## grpc-path-cap
 
-- [grpc/client.goose:92](../../grpc/client.goose#L92) (`build_request_headers`):
+- [grpc/client.goose:103](../../grpc/client.goose#L103) (`build_request_headers`):
   Sizes path_buf to u8[..288] (max 258 bytes for two 128-byte segments plus
   slashes) so oversized names cannot abort.
 
 ## grpc-pseudo-status
 
-- [grpc/internal.goose:173](../../grpc/internal.goose#L173) (`resolve_effective_http_status`):
+- [grpc/internal.goose:184](../../grpc/internal.goose#L184) (`resolve_effective_http_status`):
   Reads :status when headers.status_code is 0 or 200 and rejects negative codes
   before u16 cast.
 
 ## grpc-server-path-cap
 
-- [grpc/server_internal.goose:55](../../grpc/server_internal.goose#L55) (`register_method`):
+- [grpc/server_internal.goose:66](../../grpc/server_internal.goose#L66) (`register_method`):
   Guards service/method <= 128 bytes via try_set before assembling full_path in
   u8[..260], preventing registration aborts.
 
 ## grpc-stage-pipeline-admission
 
-- [grpc/server_dispatch_internal.goose:2421](../../grpc/server_dispatch_internal.goose#L2421) (`serve_web_http1_transport_stage`):
+- [grpc/server_dispatch_internal.goose:2424](../../grpc/server_dispatch_internal.goose#L2424) (`serve_web_http1_transport_stage`):
   Match serve_web_http1_transport via execute_server_unary so Stage HTTP/1.1
   gRPC/Connect requests cannot bypass pipeline middleware.
 
 ## grpc-status-neg-code
 
-- [grpc/status.goose:222](../../grpc/status.goose#L222) (`build_status_details`):
+- [grpc/status.goose:233](../../grpc/status.goose#L233) (`build_status_details`):
   Rejects negative i32 status codes before casting to u64 to prevent debug
   range-check aborts.
 
 ## grpc-web-framing
 
-- [grpc/internal.goose:355](../../grpc/internal.goose#L355) (`parse_status_proto_field`):
+- [grpc/internal.goose:366](../../grpc/internal.goose#L366) (`parse_status_proto_field`):
   Rejects duplicate/reordered trailer frames, rolls back out on LPM overflow,
   and rejects >u32 status varints.
 
 ## grpc-web-strict
 
-- [grpc/framing.goose:79](../../grpc/framing.goose#L79) (`decode_lpm_slice`):
+- [grpc/framing.goose:90](../../grpc/framing.goose#L90) (`decode_lpm_slice`):
   Rejects truncated 5-byte LPM prefixes, bad base64 padding, and missing/empty
   grpc-status without failing open to Ok.
 
@@ -1088,7 +1088,7 @@ not edit manually.
 
 ## h1-chunked-ready-and-hdr-cap
 
-- [server/server.goose:1255](../../server/server.goose#L1255) (`is_chunked_body_ready`):
+- [server/server.goose:1274](../../server/server.goose#L1274) (`is_chunked_body_ready`):
   Walks chunk lengths and validates trailers via parse_chunked_trailers;
   removing misfires on embedded 0\r\n\r\n sequences inside chunk payloads.
 - [server/server_h1_internal.goose:923](../../server/server_h1_internal.goose#L923) (`handle_pipelined_parse_failure`):
@@ -1227,7 +1227,7 @@ not edit manually.
 
 ## h2-bodyless-data
 
-- [http2/connection.goose:582](../../http2/connection.goose#L582) (`validate_data_stream_state`):
+- [http2/connection.goose:593](../../http2/connection.goose#L593) (`validate_data_stream_state`):
   Rejects non-empty DATA frames on 205 and any DATA on 204/304/1xx responses
   (RFC 9113 §8.1.1, RFC 9110 §15.3.6); empty 205 completion DATA stays valid.
 - [proxy/h2_upstream.goose:1837](../../proxy/h2_upstream.goose#L1837) (`validate_up_data_stream_state`):
@@ -1236,7 +1236,7 @@ not edit manually.
 
 ## h2-cl-path-and-txn
 
-- [http2/hpack.goose:958](../../http2/hpack.goose#L958) (`decode_hpack_to_map`):
+- [http2/hpack.goose:961](../../http2/hpack.goose#L961) (`decode_hpack_to_map`):
   Rejects >19-digit Content-Length, empty/absolute :path (RFC 9113 Section
   8.3.1), and rolls back partial headers on decode error.
 
@@ -1294,7 +1294,7 @@ not edit manually.
 
 ## h2-headers-bounds
 
-- [grpc/server.goose:1698](../../grpc/server.goose#L1698):
+- [grpc/server.goose:1710](../../grpc/server.goose#L1710):
   Passes no_rfc7540_priorities=false so RFC 9113 Section 6.2 padding bounds (1 +
   prio + pad_len <= payload.len) and self-dependency rejection (stream_dep !=
   hdr.stream_id) are both enforced by the shared http2 helper.
@@ -1333,7 +1333,7 @@ not edit manually.
 
 ## h2-rst-conn-window
 
-- [http2/connection.goose:421](../../http2/connection.goose#L421) (`on_ingress_frame_header`):
+- [http2/connection.goose:432](../../http2/connection.goose#L432) (`on_ingress_frame_header`):
   Charges DATA on reset streams to conn_recv_window and fails with
   FLOW_CONTROL_ERROR on underflow (RFC 9113 Section 6.9).
 
@@ -1354,7 +1354,7 @@ not edit manually.
 
 ## h2-settings-server-push
 
-- [http2/server_session.goose:2799](../../http2/server_session.goose#L2799) (`is_supported_edge_send_setting`):
+- [http2/server_session.goose:2810](../../http2/server_session.goose#L2810) (`is_supported_edge_send_setting`):
   Validates outbound SETTINGS as receiver-is-client so a server never emits
   SETTINGS_ENABLE_PUSH=1 (RFC 9113 §6.5.2); removing causes peer GOAWAY.
 
@@ -1385,7 +1385,7 @@ not edit manually.
 
 ## h2-trailer-allowlist
 
-- [http2/hpack_internal.goose:333](../../http2/hpack_internal.goose#L333) (`is_forbidden_h2_trailer`):
+- [http2/hpack_internal.goose:342](../../http2/hpack_internal.goose#L342) (`is_forbidden_h2_trailer`):
   Rejects connection-specific and rfc::is_disallowed_trailer_field names when
   pseudo.is_trailer is set; removing accepts framing/auth headers in trailers
   (RFC 9110 Section 6.5.1).
@@ -1399,7 +1399,7 @@ not edit manually.
 
 ## h2-window-limits
 
-- [http2/connection.goose:457](../../http2/connection.goose#L457) (`apply_peer_initial_window_size_delta`):
+- [http2/connection.goose:468](../../http2/connection.goose#L468) (`apply_peer_initial_window_size_delta`):
   Pre-checks deltas against overflow, throttles >16 INITIAL_WINDOW_SIZE changes
   with ENHANCE_YOUR_CALM, and rejects increasing GOAWAY Last-Stream-ID.
 
@@ -1412,10 +1412,10 @@ not edit manually.
 
 ## h3-connect-only-data
 
-- [http3/server_session.goose:3170](../../http3/server_session.goose#L3170) (`mark_edge_connect_tunnel_open`):
+- [http3/server_session.goose:3181](../../http3/server_session.goose#L3181) (`mark_edge_connect_tunnel_open`):
   Marks the edge stream as a CONNECT tunnel after a 2xx response so later
   HEADERS frames fail H3_FRAME_UNEXPECTED (RFC 9114 §4.4).
-- [http3/stream_internal.goose:695](../../http3/stream_internal.goose#L695) (`handle_bidi_headers`):
+- [http3/stream_internal.goose:706](../../http3/stream_internal.goose#L706) (`handle_bidi_headers`):
   After a 2xx response to CONNECT, only DATA (and unknown extension frames) may
   arrive on the stream; HEADERS/PUSH_PROMISE are connection errors
   H3_FRAME_UNEXPECTED (RFC 9114 §4.4).
@@ -1467,7 +1467,7 @@ not edit manually.
 
 ## h3-push-qpack-sid
 
-- [http3/stream_internal.goose:619](../../http3/stream_internal.goose#L619) (`handle_bidi_push_promise`):
+- [http3/stream_internal.goose:630](../../http3/stream_internal.goose#L630) (`handle_bidi_push_promise`):
   Keys QPACK-blocked PUSH_PROMISE on bidi stream_id rather than push_id to stop
   cross-stream smuggling (RFC 9114).
 
@@ -1480,7 +1480,7 @@ not edit manually.
 
 ## h3-settings-cap
 
-- [http3/internal.goose:22](../../http3/internal.goose#L22) (`H3_MAX_SETTINGS_PAYLOAD_SIZE`):
+- [http3/internal.goose:33](../../http3/internal.goose#L33) (`H3_MAX_SETTINGS_PAYLOAD_SIZE`):
   Caps SETTINGS frame payload at 256 bytes per connection to block oversized
   control-frame memory/CPU floods while covering all defined HTTP/3 settings.
 
@@ -1496,19 +1496,19 @@ not edit manually.
 
 ## h3-split-uni-header
 
-- [http3/connection_internal.goose:835](../../http3/connection_internal.goose#L835) (`resolve_peer_uni_header`):
+- [http3/connection_internal.goose:846](../../http3/connection_internal.goose#L846) (`resolve_peer_uni_header`):
   Buffers an incomplete unidirectional stream type or push ID varint across QUIC
   chunks per RFC 9114 §6.2 and §6.2.2; removing rejects valid split headers.
 
 ## h3-wt-bidi-preamble
 
-- [http3/stream_internal.goose:772](../../http3/stream_internal.goose#L772) (`handle_webtransport_bidi_stream_data`):
+- [http3/stream_internal.goose:783](../../http3/stream_internal.goose#L783) (`handle_webtransport_bidi_stream_data`):
   Decodes the WebTransport bidi preamble (0x41 || session_id) incrementally and
   delivers remaining bytes as application data (RFC 9297 / WebTransport).
 
 ## h3-wt-server-bidi
 
-- [http3/connection.goose:560](../../http3/connection.goose#L560) (`get_or_create_bidi_stream`):
+- [http3/connection.goose:571](../../http3/connection.goose#L571) (`get_or_create_bidi_stream`):
   A client allocates peer-initiated WebTransport bidi streams only when both
   sides enabled WebTransport; other server bidi streams fail H3_STREAM_CREATION.
 
@@ -1608,7 +1608,7 @@ not edit manually.
 
 ## hpack-cookie-zeroize
 
-- [http2/hpack.goose:490](../../http2/hpack.goose#L490) (`record_validated_regular_field`):
+- [http2/hpack.goose:493](../../http2/hpack.goose#L493) (`record_validated_regular_field`):
   Rolls back has_regular_header, has_content_length, and content_length_val on
   error. Duplicate cookie fields join via join_existing_cookie_impl, which
   propagates HEADER_FLAG_SENSITIVE and wipes cookie_buf via secure_zeroize_slice
@@ -1623,19 +1623,19 @@ not edit manually.
 
 ## hpack-int-overflow
 
-- [http2/hpack.goose:282](../../http2/hpack.goose#L282) (`decode_hpack_string`):
+- [http2/hpack.goose:285](../../http2/hpack.goose#L285) (`decode_hpack_string`):
   Guards offset, next_off, and str_len against 0x7FFFFFFFFFFFFFFF before casting
   u64 to i64, caps str_len at HPACK_MAX_HUFF_OUT_BYTES, and uses add_sat_i64.
 
 ## hpack-never-index-huff
 
-- [http2/hpack.goose:1021](../../http2/hpack.goose#L1021) (`encode_hpack_field`):
+- [http2/hpack.goose:1024](../../http2/hpack.goose#L1024) (`encode_hpack_field`):
   Disables Huffman encoding (eff_huffman = false) whenever indexing is
   NeverIndexed and rolls back out to start_len on failure.
 
 ## hpack-sensitive-policy
 
-- [http2/hpack.goose:1095](../../http2/hpack.goose#L1095) (`select_hpack_indexing`):
+- [http2/hpack.goose:1098](../../http2/hpack.goose#L1098) (`select_hpack_indexing`):
   Classifies authorization, proxy-authorization, cookie, and set-cookie as
   NeverIndexed (RFC 7541 Section 7.1.3), and marks volatile headers or entries
   above 3/4 of max_table_size as None.
@@ -1710,31 +1710,31 @@ not edit manually.
 
 ## jar-b64url-cap
 
-- [security/crypto_internal.goose:23](../../security/crypto_internal.goose#L23) (`can_fit_base64url`):
+- [security/crypto_internal.goose:34](../../security/crypto_internal.goose#L34) (`can_fit_base64url`):
   Verifies 4 * raw_len <= 3 * buf.cap before base64url encoding so bounded
   cookie buffers fail cleanly instead of truncating or aborting.
 
 ## jar-expiry-cors-auth
 
-- [security/crypto_jar.goose:37](../../security/crypto_jar.goose#L37) (`add_key`):
+- [security/crypto_jar.goose:49](../../security/crypto_jar.goose#L49) (`add_key`):
   Wipes plaintext on expired jar cookies, blocks pre-revoked keys, and forbids
   wildcard Authorization/credentialed CORS.
 
 ## jar-hkdf-seal-cap
 
-- [security/crypto_internal.goose:194](../../security/crypto_internal.goose#L194) (`seal_binary_hkdf_aes`):
+- [security/crypto_internal.goose:205](../../security/crypto_internal.goose#L205) (`seal_binary_hkdf_aes`):
   Checks out capacity covers header, ciphertext, and tag before sealing to
   prevent bounded-buffer aborts.
 
 ## jar-open-cap
 
-- [security/crypto_internal.goose:296](../../security/crypto_internal.goose#L296) (`open_binary_xchacha20`):
+- [security/crypto_internal.goose:307](../../security/crypto_internal.goose#L307) (`open_binary_xchacha20`):
   Verifies out capacity covers saved_len + ct_len before decrypting and wipes
   partial output on failure.
 
 ## jar-xchacha-seal-cap
 
-- [security/crypto_internal.goose:248](../../security/crypto_internal.goose#L248) (`seal_binary_xchacha20`):
+- [security/crypto_internal.goose:259](../../security/crypto_internal.goose#L259) (`seal_binary_xchacha20`):
   Checks out capacity covers header, ciphertext, and tag before sealing to
   prevent bounded-buffer aborts.
 
@@ -1839,7 +1839,7 @@ not edit manually.
 
 ## lpm-pre-decomp-check
 
-- [grpc/server_dispatch_internal.goose:1868](../../grpc/server_dispatch_internal.goose#L1868) (`next_mux_lpm_message`):
+- [grpc/server_dispatch_internal.goose:1871](../../grpc/server_dispatch_internal.goose#L1871) (`next_mux_lpm_message`):
   Checks the 5-byte LPM length against max_message_size and validates
   compression headers before waiting for the remaining bytes or decompressing.
 
@@ -1898,7 +1898,7 @@ not edit manually.
 
 ## mmap-wire-rollback
 
-- [server/server.goose:2195](../../server/server.goose#L2195) (`write_static_mmap_wire_opened`):
+- [server/server.goose:2214](../../server/server.goose#L2214) (`write_static_mmap_wire_opened`):
   Resizes wire_out back to prev_len unless verify_mmap_transfer_complete
   succeeds; removing leaves partial static headers in wire_out.
 
@@ -1993,7 +1993,7 @@ not edit manually.
 
 ## origin-authority-parse
 
-- [security/cross_origin_isolation.goose:115](../../security/cross_origin_isolation.goose#L115) (`extract_hostname_from_origin`):
+- [security/cross_origin_isolation.goose:127](../../security/cross_origin_isolation.goose#L127) (`extract_hostname_from_origin`):
   Requires http(s)://, forbids '@' and '\' in authority, and requires IPv6 ']'
   to be followed only by end-of-authority or ':port'.
 
@@ -2005,7 +2005,7 @@ not edit manually.
 
 ## page-ring-h2-cleanup
 
-- [server/server.goose:1909](../../server/server.goose#L1909):
+- [server/server.goose:1928](../../server/server.goose#L1928):
   Releases partial H2 streams and pipeline slabs before return.
 
 ## page-ring-h2-persist
@@ -2037,7 +2037,7 @@ not edit manually.
 
 ## pb-tag-bounds
 
-- [grpc/framing.goose:512](../../grpc/framing.goose#L512) (`pb_read_varint_field`):
+- [grpc/framing.goose:523](../../grpc/framing.goose#L523) (`pb_read_varint_field`):
   Validates shifted 64-bit field numbers are within 1..PB_MAX_FIELD_NUM before
   narrowing to u32, preventing field 0 acceptance and wrap aborts.
 
@@ -2151,13 +2151,13 @@ not edit manually.
 
 ## privacypass-dup-params
 
-- [security/privacypass_internal.goose:198](../../security/privacypass_internal.goose#L198) (`apply_privacypass_param`):
+- [security/privacypass_internal.goose:209](../../security/privacypass_internal.goose#L209) (`apply_privacypass_param`):
   Tracks challenge, token-key, and max-age in seen_mask so duplicate auth-params
   are rejected and both required params are enforced.
 
 ## privacypass-put-guards
 
-- [security/privacypass.goose:312](../../security/privacypass.goose#L312) (`put_private_token`):
+- [security/privacypass.goose:323](../../security/privacypass.goose#L323) (`put_private_token`):
   Rejects empty raw_token, negative ttl_sec, and negative now_sec so negative
   TTLs cannot create perpetual cache entries.
 
@@ -2202,7 +2202,7 @@ not edit manually.
 
 ## proxy-drop-metric
 
-- [proxy/reverse_proxy.goose:572](../../proxy/reverse_proxy.goose#L572) (`prepare_proxy_wire_impl`):
+- [proxy/reverse_proxy.goose:579](../../proxy/reverse_proxy.goose#L579) (`prepare_proxy_wire_impl`):
   Rolls back active_conns, clears out_wire, and increments total_dropped via
   defer on failure after target selection; otherwise aborted prepares leak
   active_conns and drift telemetry.
@@ -2215,7 +2215,7 @@ not edit manually.
 
 ## proxy-location-control
 
-- [proxy/reverse_proxy.goose:1017](../../proxy/reverse_proxy.goose#L1017) (`try_rewrite_upstream_url`):
+- [proxy/reverse_proxy.goose:1046](../../proxy/reverse_proxy.goose#L1046) (`try_rewrite_upstream_url`):
   Rejects raw control/space bytes in rewritten redirects so a backend cannot
   turn stripped tabs into a scheme-relative cross-origin Location (RFC 9110
   §10.2.2).
@@ -2240,7 +2240,7 @@ not edit manually.
 
 ## pubsub-palette-active-len
 
-- [realtime/pubsub_wt_internal.goose:645](../../realtime/pubsub_wt_internal.goose#L645) (`send_palette_message`):
+- [realtime/pubsub_wt_internal.goose:656](../../realtime/pubsub_wt_internal.goose#L656) (`send_palette_message`):
   Checks msg_idx < tree.palette_len in addition to array length so stale slots
   beyond active palette entries cannot be transmitted.
 
@@ -2266,7 +2266,7 @@ not edit manually.
 
 ## qpack-ric-base
 
-- [http3/qpack_codec.goose:155](../../http3/qpack_codec.goose#L155) (`decode_base`):
+- [http3/qpack_codec.goose:166](../../http3/qpack_codec.goose#L166) (`decode_base`):
   Rejects RIC=0 with sign=1 and derives FullRange from max_capacity_bytes rather
   than shrunk capacity_bytes (RFC 9204 Section 4.5.1).
 
@@ -2338,7 +2338,7 @@ not edit manually.
 
 ## quic-dgram-cap
 
-- [realtime/webtransport.goose:409](../../realtime/webtransport.goose#L409) (`decode_quic_datagram_frame`):
+- [realtime/webtransport.goose:421](../../realtime/webtransport.goose#L421) (`decode_quic_datagram_frame`):
   Checks payload length against ws_buf_cap(out_payload) before clear/append;
   removing truncates or panics on oversized RFC 9221 datagrams.
 
@@ -2662,7 +2662,7 @@ not edit manually.
 
 ## samesite-default-redirect
 
-- [cookie/policy.goose:141](../../cookie/policy.goose#L141) (`is_sendable_for_samesite`):
+- [cookie/policy.goose:151](../../cookie/policy.goose#L151) (`is_sendable_for_samesite`):
   Requires !access.had_cross_site_hop before granting the 2-minute
   Lax-allowing-unsafe window to Default cookies; removing enables CSRF across
   cross-site 307/308 POST chains.
@@ -2702,7 +2702,7 @@ not edit manually.
 
 ## sf-param-fail-closed
 
-- [security/fetch_policy_internal.goose:136](../../security/fetch_policy_internal.goose#L136) (`strip_sf_parameters`):
+- [security/fetch_policy_internal.goose:147](../../security/fetch_policy_internal.goose#L147) (`strip_sf_parameters`):
   Returns non-token sentinel ';' on unquoted commas, leading ';', or malformed
   SF parameters so callers fail closed to Unknown.
 
@@ -2745,7 +2745,7 @@ not edit manually.
 
 ## signed-jar-cap
 
-- [security/crypto_jar.goose:163](../../security/crypto_jar.goose#L163) (`seal_binary`):
+- [security/crypto_jar.goose:175](../../security/crypto_jar.goose#L175) (`seal_binary`):
   Verifies out capacity before serializing signed wire bytes or copying verified
   plaintext to prevent bounded-buffer aborts.
 
@@ -2791,13 +2791,13 @@ not edit manually.
 
 ## sse-reconnect-ctl
 
-- [realtime/sse.goose:207](../../realtime/sse.goose#L207) (`prepare_request`):
+- [realtime/sse.goose:217](../../realtime/sse.goose#L217) (`prepare_request`):
   Sanitizes last_event_id via sse_clean_token_len before emitting Last-Event-ID;
   removing risks header injection on reconnect.
 
 ## ssrf-ipv6-len-siit
 
-- [security/ssrf.goose:44](../../security/ssrf.goose#L44) (`is_private_or_reserved_ip`):
+- [security/ssrf.goose:55](../../security/ssrf.goose#L55) (`is_private_or_reserved_ip`):
   Fails closed past 256 bytes, lowercases before matching, and checks SIIT/NAT64
   prefixes in both parsers; removing lets uppercase or compressed IPv6 bypass
   SSRF checks.
@@ -2861,7 +2861,7 @@ not edit manually.
 
 ## svcb-param-validation
 
-- [dns/internal.goose:356](../../dns/internal.goose#L356) (`parse_https_svc_params_status`):
+- [dns/internal.goose:369](../../dns/internal.goose#L369) (`parse_https_svc_params_status`):
   Rejects empty ECH values and no-default-alpn without alpn; accepting them
   violates RFC 9460 Section 7.1.1 and poisons ALPN/ECH negotiation.
 
@@ -2911,7 +2911,7 @@ not edit manually.
 
 ## tls-crl-ticket
 
-- [tls/session_wire_internal.goose:436](../../tls/session_wire_internal.goose#L436) (`verify_crl_for_chain`):
+- [tls/session_wire_internal.goose:442](../../tls/session_wire_internal.goose#L442) (`verify_crl_for_chain`):
   Verifies CRL issuer/signature/OID match and enforces RFC 8446 Section 4.6.1
   ticket lifetime <= 604800 s with STEK zeroization.
 
@@ -2985,7 +2985,7 @@ not edit manually.
 
 ## tls13-key-epoch-boundary
 
-- [tls/backend_pure_hs_internal.goose:387](../../tls/backend_pure_hs_internal.goose#L387) (`pure_client_step_sh`):
+- [tls/backend_pure_hs_internal.goose:427](../../tls/backend_pure_hs_internal.goose#L427) (`pure_client_step_sh`):
   Rejects leftover plaintext/handshake bytes after CH, SH, or Finished so
   messages cannot cross key epochs (RFC 8446 Section 5.1).
 
@@ -3170,7 +3170,7 @@ not edit manually.
 
 ## ws-ctrl-priority
 
-- [realtime/websocket.goose:516](../../realtime/websocket.goose#L516) (`set_max_backpressure`):
+- [realtime/websocket.goose:527](../../realtime/websocket.goose#L527) (`set_max_backpressure`):
   Exempts Ping and Close frames from data backpressure drops so peers retain
   liveness and clean teardown (RFC 6455 Section 5.5).
 
@@ -3182,23 +3182,23 @@ not edit manually.
 
 ## ws-frag-buf-cap
 
-- [realtime/ws_pmd_internal.goose:252](../../realtime/ws_pmd_internal.goose#L252) (`drain_ws_session_frames_pmd`):
+- [realtime/ws_pmd_internal.goose:263](../../realtime/ws_pmd_internal.goose#L263) (`drain_ws_session_frames_pmd`):
   Clamps eff_frag_cap to ws_buf_cap(frag_buf) so continuation frames cannot
   overflow fixed fragment buffers.
 
 ## ws-handshake-strict
 
-- [realtime/ws_handshake.goose:96](../../realtime/ws_handshake.goose#L96) (`has_subprotocol_token`):
+- [realtime/ws_handshake.goose:107](../../realtime/ws_handshake.goose#L107) (`has_subprotocol_token`):
   Validates every byte of target with core::is_tchar and matches tokens
   case-sensitively so malformed or ambiguous subprotocols fail closed (RFC 6455
   Section 4.1).
-- [realtime/ws_handshake.goose:173](../../realtime/ws_handshake.goose#L173) (`ws_upgrade_request`):
+- [realtime/ws_handshake.goose:184](../../realtime/ws_handshake.goose#L184) (`ws_upgrade_request`):
   Rejects HTTP/1.0 upgrades, duplicate Sec-WebSocket-Key/Version/Host/Origin
   headers, and non-tchar subprotocol tokens (RFC 6455 Sections 4.1-4.2.1).
 
 ## ws-heartbeat-clamp
 
-- [realtime/websocket.goose:373](../../realtime/websocket.goose#L373) (`arm_heartbeat`):
+- [realtime/websocket.goose:384](../../realtime/websocket.goose#L384) (`arm_heartbeat`):
   Clamps idle_timeout_s to 239 before halving for the modular 240-slot tick
   wheel so multiples of 240 s cannot wrap ping_delay to 0.
 
@@ -3211,11 +3211,11 @@ not edit manually.
 
 ## ws-pmd-sync-bounds
 
-- [realtime/ws_deflate.goose:84](../../realtime/ws_deflate.goose#L84) (`ws_inflate_message`):
+- [realtime/ws_deflate.goose:95](../../realtime/ws_deflate.goose#L95) (`ws_inflate_message`):
   Appends 0x00 0x00 0xFF 0xFF 0x03 0x00 for BFINAL=0 sync-flush termination,
   caps inflate at ws_buf_cap(out_plain), and skips raw fallback on
   OutputBufferOverflow (RFC 7692 Section 7.2.2).
-- [realtime/ws_deflate.goose:194](../../realtime/ws_deflate.goose#L194) (`inflate_message_dedicated`):
+- [realtime/ws_deflate.goose:205](../../realtime/ws_deflate.goose#L205) (`inflate_message_dedicated`):
   Appends sync-flush terminator, caps inflate at ws_buf_cap(out_plain), and
   clears scratch/out on failure to avoid truncating bounded outputs (RFC 7692
   Section 7.2.2).
@@ -3242,24 +3242,24 @@ not edit manually.
 
 ## ws-rsv-mask
 
-- [realtime/internal.goose:202](../../realtime/internal.goose#L202) (`validate_ws_raw_header_invariants`):
+- [realtime/internal.goose:213](../../realtime/internal.goose#L213) (`validate_ws_raw_header_invariants`):
   Fails connection with 1002 on non-zero RSV bits or invalid client/server mask
   bit (RFC 6455 Section 5.1).
 
 ## ws-rx-buf-cap
 
-- [realtime/websocket.goose:990](../../realtime/websocket.goose#L990) (`append_ws_session_rx_chunk`):
+- [realtime/websocket.goose:1001](../../realtime/websocket.goose#L1001) (`append_ws_session_rx_chunk`):
   Caps max_wire_cap to ws_buf_cap(in_buf) before append so ws.max_payload_length
   > in_buf.cap cannot trigger a capacity abort.
 
 ## ws-single-close
 
-- [realtime/websocket.goose:1023](../../realtime/websocket.goose#L1023) (`serve_ws_session_buf`):
+- [realtime/websocket.goose:1034](../../realtime/websocket.goose#L1034) (`serve_ws_session_buf`):
   close_on_exit = false lets callers holding defer tcp_close avoid double-close.
 
 ## ws-status-version
 
-- [realtime/ws_live.goose:113](../../realtime/ws_live.goose#L113) (`parse_http1_status_code`):
+- [realtime/ws_live.goose:124](../../realtime/ws_live.goose#L124) (`parse_http1_status_code`):
   Defaults to HTTP/1.1 only so malformed or HTTP/1.0 status lines cannot
   complete a WebSocket upgrade (RFC 6455 §4.1, RFC 9112 §2.3); SSE callers opt
   in via `allow_http10 = true` while malformed status lines remain rejected.
@@ -3273,7 +3273,7 @@ not edit manually.
 
 ## ws-unlimited-cap-state
 
-- [realtime/ws_pmd_internal.goose:885](../../realtime/ws_pmd_internal.goose#L885) (`drain_ws_session_frames`):
+- [realtime/ws_pmd_internal.goose:896](../../realtime/ws_pmd_internal.goose#L896) (`drain_ws_session_frames`):
   Handles max_payload_length==0 sentinel, suppresses pings after CloseSent, and
   resets reused WsMessage.
 
@@ -3284,7 +3284,7 @@ not edit manually.
 
 ## wt-close-be-u32
 
-- [realtime/webtransport.goose:548](../../realtime/webtransport.goose#L548) (`decode_webtransport_close_session`):
+- [realtime/webtransport.goose:560](../../realtime/webtransport.goose#L560) (`decode_webtransport_close_session`):
   Uses core::read_be_u32 after payload.len >= 4 check instead of mixed-width
   manual shifts.
 

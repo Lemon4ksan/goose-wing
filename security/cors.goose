@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Cross-Origin Resource Sharing (CORS) Policy Engine ===
+//
+// Module map:
+//   policy config -> add_allowed_origin / validate_cors_policy
+//   origin/header -> match_cors_origin_pattern / is_origin_allowed
+//   HTTP exchange -> evaluate_cors / verify_client_cors_response
+//
+// Usage:
+//   var policy = security::CorsPolicy { .. };
+//   let _ = security::add_allowed_origin(policy, "https://*.example.com");
+//   let res = security::evaluate_cors(policy, req, resp);
+
 // Cross-Origin Resource Sharing (CORS) policy engine.
 namespace wing_security;
 

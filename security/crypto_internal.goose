@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Cryptographic Cookie Jar Internal Helpers ===
+//
+// Module map:
+//   capacity/keys -> can_fit / can_fit_base64url / find_{active_,}key_idx / zeroize_jar_key_slot
+//   AEAD wire     -> {seal,open}_binary_{xchacha20,hkdf_aes}
+//   HMAC / b64url -> compute_signed_jar_mac / decode_jar_base64url
+//
+// Usage:
+//   let idx, ok = security_internal::find_active_key_idx(store);
+//   let fit = security_internal::can_fit_base64url(out, raw_len);
+
 // Internal helpers for shared buffer capacity checks and cryptographic cookie jars.
 namespace wing_security_internal;
 

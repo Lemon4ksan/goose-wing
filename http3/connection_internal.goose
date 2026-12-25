@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === HTTP/3 Control, Push & Unidirectional Stream Internal Helpers ===
+//
+// Module map:
+//   control/push -> handle_peer_extended_control_frame / has_promised_push_id
+//   uni/QPACK    -> handle_uni_stream_data / is_qpack_{enc,dec}_instr_incomplete
+//   resume/fin   -> pop_ready_blocked_qpack_stream / check_bidi_stream_fin_complete
+//
+// Usage:
+//   let err = h3_internal::handle_uni_stream_data(conn, stream_id, data, fin);
+//   let entry, ok = h3_internal::pop_ready_blocked_qpack_stream(conn.qpack_dec);
+
 // Internal HTTP/3 control, push, and QPACK unidirectional stream state machines
 // and blocked stream resumption helpers (RFC 9114, RFC 9204, RFC 9218).
 namespace wing_h3_internal;

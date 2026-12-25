@@ -1292,10 +1292,18 @@ fn test_f001_wire_serialization_and_cl_mismatch() {
     var fallback = net::PooledConnection { .. };
     var out_up = proxy::UpstreamResponse { .. };
     rp.cluster.targets[0].active_conns = 1;
+    let acq = proxy_internal::AcquiredUpstreamConn { .. };
+    let attempt = proxy::ProxyAttemptCtx {
+        method:     "POST",
+        uri:        "/submit",
+        client_ip:  "192.0.2.10",
+        proto:      "https",
+        body:       "hello",
+        timeout_ms: 1000,
+        ..
+    };
     let ok_ex, prep_ex = proxy::execute_unpooled_attempt_on_conn(
-        rp, dummy_pool, rp.cluster.targets[0], 0, 0, fallback,
-        "POST", "/submit", bad_cl_headers, "192.0.2.10", "https", "hello",
-        full_wire, out_up, 1000,
+        rp, dummy_pool, rp.cluster.targets[0], 0, acq, fallback, bad_cl_headers, attempt, full_wire, out_up,
     );
     assert(!ok_ex && !prep_ex);
     assert(rp.cluster.targets[0].active_conns == 0);

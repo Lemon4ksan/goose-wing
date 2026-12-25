@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/2 connection state, ingress validation, and RFC 9218 scheduler helpers.
+// ============================================================================
+// Internal HTTP/2 Connection & Scheduler Helpers (http2/internal.goose)
+// ----------------------------------------------------------------------------
+//   Ingress:   validate_h2_{continuation_state,empty_frame_streak}
+//              check_h2_control_frame_flood / handle_h2_{headers,push_promise,rst_stream}_*
+//   Scheduler: {link,unlink}_stream_to_urgency_bucket / refresh_active_urgency_buckets
+//              apply_urgency_anti_starvation / scan_urgency_mask_for_write / idle prio
+//
+// Usage:
+//   let closed = h2_internal::is_closed_stream_id(conn, stream_id);
+// ============================================================================
 namespace wing_h2_internal;
 
 import std;

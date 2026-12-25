@@ -476,7 +476,12 @@ fn run_01_verify_tls_handshake_wire() {
     let ch_pub:  u8[32] = [0x22; 32];
     var ch_pay: u8[..1024] = [];
     tls_internal::build_client_hello_payload(
-        ch_rand, ch_pub, "example.com", "h2", ch_pay, "", 0, false, "", "", "cookie123", true,
+        ch_rand,
+        ch_pub,
+        "example.com",
+        "h2",
+        ch_pay,
+        tls_internal::ClientHelloBuildOpts { hrr_cookie: "cookie123", offer_pha: true, .. },
     );
     var ch_full: u8[..1028] = [];
     ch_full.push(rfc::TLS_HS_CLIENT_HELLO);

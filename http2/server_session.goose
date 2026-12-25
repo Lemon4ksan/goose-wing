@@ -3,6 +3,17 @@
 
 // Sans-IO event-driven HTTP/2 server session with incremental streaming ingress/egress,
 // CONTINUATION reassembly, HPACK header codecs, and Rapid Reset defense (RFC 9113, RFC 7541).
+// ============================================================================
+// Sans-IO HTTP/2 Edge Server Session (http2/server_session.goose)
+// ----------------------------------------------------------------------------
+//   H2EdgeSession (wire_in 16 KiB, wire_out 144 KiB, pooled 64 KiB header blocks)
+//     -> feed bytes -> h2_edge_poll_event{,_spill,_view}
+//     -> h2_edge_send_headers{,_spill} (HEADERS + CONTINUATION)
+//
+// Usage:
+//   var ev = http2::H2EdgeEvent { .. };
+//   let has_ev = http2::h2_edge_poll_event(sess, ev);
+// ============================================================================
 namespace wing_http2;
 
 import std;

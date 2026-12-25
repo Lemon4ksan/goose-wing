@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === WebSocket PMD, Handshake & Header Internal Helpers ===
+//
+// Module map:
+//   PMD codec -> strip_pmd_sync_flush_tail / update_{dedicated,pmd_window}_history / drain_ws_*
+//   negotiate -> parse_single_pmd_offer / validate_pmd_server_response
+//   headers   -> req_{count_header,has_header_token,has_subprotocol} / format_h2_websocket_response
+//
+// Usage:
+//   let end = realtime_internal::strip_pmd_sync_flush_tail(buf);
+//   let ok = realtime_internal::req_has_header_token(req, "connection", "upgrade");
+
 // Internal helpers for WebSocket PMD sessions, RFC 7692 permessage-deflate, and handshakes.
 namespace wing_realtime_internal;
 

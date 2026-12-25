@@ -155,3 +155,32 @@ fn dot_exchange_stream<Io>(io: Io&, domain: const u8[:], qtype: u16, tx_id: u16,
 query/response exchange over any established `<Io>` stream conforming to
 `core::stream_send` and `core::stream_recv` (such as
 `tls::TlsIoStream<net::Transport.Tcp>`).
+
+### Internal cross-file contracts
+
+Cross-file helpers shared within `dns/` (public `build_query_edns` plus
+`wing_dns_internal` routines invoked by `dns/{cache,dot,svcb,wire}.goose`):
+
+| Symbol | File | Namespace | Role |
+| :--- | :--- | :--- | :--- |
+| `build_query_edns` | `dns/wire.goose` | `wing_dns` | Builds RFC 6891 EDNS0 query with OPT pseudo-RR |
+| `bump_cache_lru_tick` | `dns/internal.goose` | `wing_dns_internal` | Updates monotonic LRU tick for a cache slot |
+| `decode_name_with_budget` | `dns/internal.goose` | `wing_dns_internal` | Decodes compressed DNS name under jump budget |
+| `detach_lru` | `dns/internal.goose` | `wing_dns_internal` | Unlinks a cache slot from the LRU list |
+| `effective_entry_ttl` | `dns/internal.goose` | `wing_dns_internal` | Computes effective positive or negative entry TTL |
+| `encode_clean_name` | `dns/internal.goose` | `wing_dns_internal` | Encodes validated dot-trimmed wire domain labels |
+| `find_cache_slot` | `dns/internal.goose` | `wing_dns_internal` | Looks up matching `(domain, qtype)` cache slot |
+| `init_slot_at_tail` | `dns/internal.goose` | `wing_dns_internal` | Initializes a free cache slot at LRU tail |
+| `invalidate_conflicting_cache_entries` | `dns/internal.goose` | `wing_dns_internal` | Drops entries invalidated by a new insert |
+| `is_valid_wire_domain` | `dns/internal.goose` | `wing_dns_internal` | Validates DNS wire label and length bounds |
+| `parse_answers` | `dns/internal.goose` | `wing_dns_internal` | Parses DNS answer section records into `Response` |
+| `parse_https_svc_params_status` | `dns/internal.goose` | `wing_dns_internal` | Parses HTTPS `SvcParams` with status code |
+| `parse_questions` | `dns/internal.goose` | `wing_dns_internal` | Validates and skips DNS question section entries |
+| `parse_trailing_sections` | `dns/internal.goose` | `wing_dns_internal` | Parses authority and more sections |
+| `place_entry_at_tail` | `dns/internal.goose` | `wing_dns_internal` | Writes entry into slot and links at LRU tail |
+| `read_dns_u16` | `dns/internal.goose` | `wing_dns_internal` | Reads big-endian `u16` at offset |
+| `serialize_header` | `dns/internal.goose` | `wing_dns_internal` | Writes 12-byte RFC 1035 DNS header |
+| `serialize_question` | `dns/internal.goose` | `wing_dns_internal` | Writes DNS question section tuple |
+| `skip_questions` | `dns/internal.goose` | `wing_dns_internal` | Skips question section during CNAME scan |
+| `skip_records_detect_cname` | `dns/internal.goose` | `wing_dns_internal` | Skips records while flagging CNAME presence |
+| `strip_trailing_dot` | `dns/internal.goose` | `wing_dns_internal` | Strips one trailing `.` from a domain slice |

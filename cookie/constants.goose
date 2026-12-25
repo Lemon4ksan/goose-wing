@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Cookie enumerations and attribute parsing (RFC 6265bis, CHIPS).
+// ============================================================================
+// Cookie Enumerations & Attribute Parsers (cookie/constants.goose)
+// ----------------------------------------------------------------------------
+//   SameSite / Priority / SourceScheme / DeleteCause
+//     -> parse_same_site / parse_priority / same_site_to_string
+//
+// Usage:
+//   let mode = cookie::parse_same_site("Lax");
+//   let prio = cookie::parse_priority("High");
+// ============================================================================
 namespace wing_cookie;
 
 import std;

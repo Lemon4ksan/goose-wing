@@ -3,6 +3,17 @@
 
 // Cookie persistence, SQLite schema generation, batching, and file formats
 // (RFC 6265bis Section 5.4, Netscape cookies.txt).
+// ============================================================================
+// Cookie Persistence & Batch Writer (cookie/store.goose, RFC 6265bis §5.4)
+// ----------------------------------------------------------------------------
+//   WriteBackBatcher.ops[..256] -> queue_{insert,delete} -> SQLite v24 SQL
+//   Serialization: {export,import}_netscape / {export,import}_json
+//   Request header: parse_server_cookie_header / get_server_cookie
+//
+// Usage:
+//   var out: u8[..4096] = [];
+//   let ok = cookie::export_netscape(jar, out);
+// ============================================================================
 namespace wing_cookie;
 
 import std;

@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === WebTransport over HTTP/3 & QUIC Datagrams ===
+//
+// Module map:
+//   handshake -> format_webtransport_connect_{request,response} / handle_webtransport_response
+//   wire      -> {encode,decode}_webtransport_{uni,bidi}_stream_header / *_datagram / *_close_session
+//   demux     -> register_webtransport_session / demux_webtransport_stream / close_*_session
+//
+// Usage:
+//   var demux = realtime::WebTransportDemuxer { .. };
+//   let _ = realtime::register_webtransport_session(demux, 4);
+//   let ok = realtime::demux_webtransport_stream(demux, 8, wire, false, out_stream);
+
 // W3C / IETF draft-ietf-webtrans-http3-16 (WebTransport over HTTP/3)
 // and RFC 9221 (An Unreliable Datagram Extension to QUIC).
 // Implements extended CONNECT session bootstrapping (:protocol = webtransport),

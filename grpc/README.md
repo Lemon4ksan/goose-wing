@@ -276,3 +276,92 @@ built-in `Health/Check|List` (with `Health/Watch` returning `Unimplemented`) and
 (h2c and TLS), Connect-RPC GET/POST (unary and streaming), and gRPC-Web, with
 flow-control accounting, `CONTINUATION` frames, response compression (`gzip`,
 `deflate`, `zstd`), and per-call monotonic deadlines in `ServerContext`.
+
+### Internal cross-file contracts
+
+`scripts/check_module_isolation.py` treats this table and the blocks above as
+the visibility boundary for cross-file calls inside `grpc/`.
+
+| Function | File | Description |
+| :--- | :--- | :--- |
+| `append_connect_end_stream_error` | `connect_internal.goose` | Appends Connect `error` JSON object to an `EndStream` envelope |
+| `append_connect_end_stream_metadata` | `connect_internal.goose` | Appends Connect `metadata` JSON object to an `EndStream` envelope |
+| `connect_encoding_from_ct` | `connect_internal.goose` | Extracts `proto` or `json` encoding from Connect `Content-Type` |
+| `connect_error_http_status` | `connect_internal.goose` | Maps a gRPC `StatusCode` to its Connect HTTP status code |
+| `decode_connect_get_payload` | `connect_internal.goose` | Decodes raw or base64url Connect unary GET `message` payload |
+| `decode_connect_member_key` | `connect_internal.goose` | Decodes and validates a JSON member key in Connect envelopes |
+| `encode_connect_unary_error_json` | `connect_internal.goose` | Encodes a unary Connect JSON error response body |
+| `is_connect_get_request` | `connect_internal.goose` | Identifies HTTP `GET` requests carrying Connect query params |
+| `is_connect_streaming_media_type` | `connect_internal.goose` | Matches `application/connect+*` streaming media types |
+| `is_connect_unary_media_type` | `connect_internal.goose` | Matches Connect unary `application/proto` or `application/json` |
+| `parse_connect_error_member` | `connect_internal.goose` | Parses the Connect `EndStream` `error` JSON member |
+| `parse_connect_metadata_member` | `connect_internal.goose` | Parses the Connect `EndStream` `metadata` JSON member |
+| `scan_connect_query_pairs` | `connect_internal.goose` | Scans Connect unary GET query parameters and `message` span |
+| `decode_reflection_request` | `health.goose` | Decodes a `ServerReflectionRequest` protobuf payload |
+| `encode_health_check_payload` | `health.goose` | Encodes `grpc.health.v1.HealthCheckResponse` |
+| `encode_health_list_payload` | `health.goose` | Encodes `grpc.health.v1.HealthListResponse` |
+| `encode_reflection_error` | `health.goose` | Encodes a `ServerReflectionResponse` `ErrorResponse` |
+| `encode_reflection_file_descriptors` | `health.goose` | Encodes `ServerReflectionResponse` file descriptor list |
+| `encode_reflection_list_services` | `health.goose` | Encodes `ServerReflectionResponse` `ListServiceResponse` |
+| `try_decode_health_list_request` | `health.goose` | Validates an empty `HealthListRequest` protobuf message |
+| `append_custom_metadata_to_request` | `internal.goose` | Appends validated custom gRPC metadata entries to a request |
+| `append_pb_header_and_payload` | `internal.goose` | Atomically appends protobuf tag header and payload with rollback |
+| `clamp_utf8_prefix_len` | `internal.goose` | Truncates a byte length to a valid UTF-8 codepoint boundary |
+| `compress_grpc_payload` | `internal.goose` | Compresses an RPC payload with `gzip`, `deflate`, or `zstd` |
+| `convert_timeout_unit` | `internal.goose` | Converts `grpc-timeout` value and unit char to milliseconds |
+| `count_header_occurrences` | `internal.goose` | Counts header entries matching `name` in `HeaderMap` |
+| `decode_base64_into` | `internal.goose` | Decodes padded or unpadded Base64 into an output buffer |
+| `decode_native_unary_body` | `internal.goose` | Decodes and optionally decompresses a native unary gRPC body |
+| `decompress_grpc_payload` | `internal.goose` | Decompresses an RPC payload within `max_bytes` bomb limits |
+| `extract_client_response_status` | `internal.goose` | Extracts client status and message from an HTTP response |
+| `fail_web_decode` | `internal.goose` | Sets `StatusCode.Internal` on failed gRPC-Web frame decode |
+| `is_compressed_grpc_encoding` | `internal.goose` | Matches non-identity gRPC compression encoding names |
+| `is_message_unencoded` | `internal.goose` | Identifies RFC 3986 unencoded `grpc-message` bytes |
+| `is_valid_custom_metadata` | `internal.goose` | Rejects reserved keys and CTL bytes in custom metadata |
+| `is_web` | `internal.goose` | Matches `application/grpc-web*` media types |
+| `is_web_text` | `internal.goose` | Matches `application/grpc-web-text*` media types |
+| `matches_media_type` | `internal.goose` | Matches a MIME prefix followed by end, `;`, `+`, or OWS |
+| `merge_varint_septet` | `internal.goose` | Merges one 7-bit protobuf varint payload group |
+| `parse_status_proto_field` | `internal.goose` | Parses one field of `google.rpc.Status` protobuf wire |
+| `parse_web_trailer_line` | `internal.goose` | Parses one CRLF-delimited line of a gRPC-Web trailer frame |
+| `parse_web_unary_body` | `internal.goose` | Parses data and trailer frames from a gRPC-Web unary body |
+| `protowire_varint_len` | `internal.goose` | Computes encoded byte length of a protobuf varint |
+| `read_pb_len_bytes` | `internal.goose` | Reads a length-delimited protobuf byte slice |
+| `read_pb_tag` | `internal.goose` | Reads a protobuf field number and 3-bit wire type |
+| `resolve_effective_http_status` | `internal.goose` | Extracts numeric `:status` header value from `HeaderMap` |
+| `scan_web_unary_frames` | `internal.goose` | Scans gRPC-Web unary data and trailer frames sequentially |
+| `try_decode_health_check_request` | `internal.goose` | Decodes service name from `HealthCheckRequest` |
+| `write_pb_bytes_field_buf` | `internal.goose` | Writes a length-delimited protobuf field into a buffer |
+| `write_pb_varint_field_buf` | `internal.goose` | Writes a varint protobuf field into a buffer |
+| `write_protowire_varint` | `internal.goose` | Writes a raw protobuf varint into a mutable byte slice |
+| `dispatch_unary` | `server.goose` | Dispatches a unary RPC (repeated here for `<... -> ...>` parser) |
+| `build_connect_unary_get_response` | `server_dispatch_internal.goose` | Formats Connect unary GET success or JSON error responses |
+| `dispatch_connect_unary_get` | `server_dispatch_internal.goose` | Runs handler and response build for Connect unary GET |
+| `execute_server_unary` | `server_dispatch_internal.goose` | Executes one unary gRPC/Connect/Web request on the server |
+| `is_valid_h2_settings_frame` | `server_dispatch_internal.goose` | Validates HTTP/2 `SETTINGS` frame stream ID and length |
+| `prepare_connect_unary_get_call` | `server_dispatch_internal.goose` | Validates Connect GET query and resolves target method |
+| `prepare_method_dispatch` | `server_dispatch_internal.goose` | Extracts context, checks built-ins, and resolves RPC method |
+| `reply_method_not_found` | `server_dispatch_internal.goose` | Builds `Unimplemented` response for unknown RPC paths |
+| `send_transport_all` | `server_dispatch_internal.goose` | Writes full buffer over `net::Transport` with optional deadline |
+| `serve_connection` | `server_dispatch_internal.goose` | Serves a raw TCP socket fd with `ServerDispatcher` |
+| `serve_transport_fn` | `server_dispatch_internal.goose` | Serves a `net::Transport` using a generic handler function |
+| `serve_transport_stage` | `server_dispatch_internal.goose` | Serves a `net::Transport` using a pipeline `Stage` |
+| `slice_h2_data_payload` | `server_dispatch_internal.goose` | Strips HTTP/2 `DATA` frame `PADDED` length and trailing pad |
+| `validate_and_decompress_client_stream` | `server_dispatch_internal.goose` | Validates and decompresses frames in `ClientStreamReader` |
+| `validate_h2_settings_payload` | `server_dispatch_internal.goose` | Rejects malformed HTTP/2 `SETTINGS` parameter values |
+| `append_metadata_headers` | `server_internal.goose` | Appends `grpc::Metadata` entries onto a `HeaderMap` |
+| `append_status_details_header` | `server_internal.goose` | Encodes and appends `grpc-status-details-bin` when present |
+| `build_trailers_only_response` | `server_internal.goose` | Builds a gRPC Trailers-Only error response |
+| `build_trailers_only_response_status` | `server_internal.goose` | Builds a Trailers-Only response from `grpc::Status` |
+| `build_wire_response_status` | `server_internal.goose` | Builds a gRPC/Web response carrying LPM body and status |
+| `calc_grpc_gzip_limit` | `server_internal.goose` | Computes bounded decompressed byte cap for compressed LPM |
+| `decode_and_validate_single_lpm` | `server_internal.goose` | Decodes and validates one unary LPM frame from request body |
+| `extract_server_context_status` | `server_internal.goose` | Populates `ServerContext` service, method, metadata, and deadline |
+| `finalize_unary_response_status` | `server_internal.goose` | Encodes unary payload, compression, and trailers from `Status` |
+| `init_context_transport` | `server_internal.goose` | Records transport mode flags (`web`, `connect`) on `ServerContext` |
+| `is_request` | `server_internal.goose` | Identifies gRPC, gRPC-Web, or Connect requests |
+| `is_supported_encoding` | `server_internal.goose` | Checks support for `identity`, `gzip`, `deflate`, or `zstd` |
+| `is_valid_path_segment` | `server_internal.goose` | Validates gRPC service and method path segments |
+| `register_method` | `server_internal.goose` | Registers a method entry in `ServerDispatcher` with bounds checks |
+| `resolve_lpm_encoding_header` | `server_internal.goose` | Returns the inbound `grpc-encoding` header for LPM decode |
+| `resolve_response_encoding` | `server_internal.goose` | Selects outbound compression encoding from dispatcher and context |

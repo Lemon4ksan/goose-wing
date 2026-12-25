@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === gRPC Server Registration & Response Builder Internal Helpers ===
+//
+// Module map:
+//   ingress  -> is_request / is_valid_path_segment / register_method / extract_server_context_status
+//   decode   -> decode_and_validate_single_lpm / calc_grpc_gzip_limit / resolve_lpm_encoding_header
+//   response -> append_metadata_headers / build_{trailers_only,wire}_response* / finalize_unary_*
+//
+// Usage:
+//   let ok = grpc_internal::is_request(req);
+//   grpc_internal::build_trailers_only_response(grpc::StatusCode.Unimplemented, "missing", ctx, res);
+
 // Internal gRPC server registration, wire response builders, and request ingress helpers.
 namespace wing_grpc_internal;
 

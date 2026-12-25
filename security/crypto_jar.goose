@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Cryptographic Cookie Jars (PrivateJar AEAD & SignedJar HMAC) ===
+//
+// Module map:
+//   KeyStore   -> add_key / active_key / set_active_key_id / revoke_key / needs_rotation
+//   PrivateJar -> new_private_jar / seal[_binary] / open[_binary] (XChaCha20 or HKDF+AES)
+//   SignedJar  -> new_signed_jar / seal[_binary] / open[_binary] (HMAC-SHA256)
+//
+// Usage:
+//   let jar = security::new_private_jar(store);
+//   let ok = security::seal(jar, "sid", payload, now_sec, nonce_seed, out);
+//   let opened = security::open(jar, "sid", out[..], now_sec, plain);
+
 // Cryptographic cookie containers (PrivateJar AEAD and SignedJar HMAC) with key rotation.
 namespace wing_security;
 

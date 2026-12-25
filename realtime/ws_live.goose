@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Live WebSocket Transport (WsConn over TCP / TLS 1.3) ===
+//
+// Module map:
+//   HTTP head -> read_http1_head / parse_http1_status_code / find_http1_header_counted
+//   transport -> send_all_transport / send_all_conn_transport
+//   upgrade   -> validate_ws_upgrade_headers
+//
+// Usage:
+//   let code, ok = realtime::parse_http1_status_code(head);
+//   let sent = realtime::send_all_conn_transport(conn, wire);
+
 // Live RFC 6455 WebSocket transport (`WsConn`) over TCP or TLS 1.3 `net::Transport`.
 namespace wing_realtime;
 

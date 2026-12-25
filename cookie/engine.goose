@@ -3,6 +3,18 @@
 
 // In-memory cookie jar with hierarchical indexing and priority eviction
 // (RFC 6265bis, CHIPS).
+// ============================================================================
+// In-Memory Cookie Jar Engine (cookie/engine.goose, RFC 6265bis, CHIPS)
+// ----------------------------------------------------------------------------
+//   CanonicalCookieJar.cookies[>..]
+//     -> set_cookie_header / set_canonical_cookie -> domain/global/CHIPS GC
+//     -> get_canonical_cookies_for_request (longest path, earliest creation)
+//     -> build_cookie_header / encode_cookie_header_to_map
+//
+// Usage:
+//   var jar = cookie::CanonicalCookieJar { .. };
+//   let _ = jar.set_cookie_header("https://example.com/", "a=1; Secure", now_us);
+// ============================================================================
 namespace wing_cookie;
 
 import std;

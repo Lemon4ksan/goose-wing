@@ -3,6 +3,17 @@
 
 // HTTP/2 connection session coordinator, RFC 9218 write scheduler,
 // two-level credit-based flow control, and defense-in-depth Anti-DoS mitigations (RFC 9113, RFC 9218).
+// ============================================================================
+// HTTP/2 Connection & RFC 9218 Scheduler (http2/connection.goose)
+// ----------------------------------------------------------------------------
+//   Connection (streams, flow-control windows, TokenBucket flood defenses)
+//     -> on_ingress_frame_header / on_data_frame_received / apply_*
+//     -> enqueue_stream_send_bytes -> schedule_next_write (urgency 0..7)
+//
+// Usage:
+//   var conn = http2::new_h2_connection(now_ms, 8192, false);
+//   let err = conn.on_ingress_frame_header(hdr, now_ms);
+// ============================================================================
 namespace wing_http2;
 
 import std;

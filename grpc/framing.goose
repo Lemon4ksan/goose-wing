@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === gRPC LPM Framing, gRPC-Web & Protobuf Primitives ===
+//
+// Module map:
+//   LPM frames -> {try_,}encode_lpm / decode_lpm[_slice] / StreamParser (new/reset/feed/next)
+//   gRPC-Web   -> encode_web_trailers* / decode_web_frame / parse_web_trailers* / *_web_text
+//   Protobuf   -> pb_{read,write}_varint[_field] / pb_{read,write}_bytes_field / pb_skip_field
+//
+// Usage:
+//   let ok = grpc::try_encode_lpm(payload, out);
+//   let msg, comp, consumed, valid = grpc::decode_lpm_slice(out[..], 0);
+
 // gRPC Length-Prefixed Message (LPM) binary framer, gRPC-Web codec, and Protobuf primitives.
 // Conforms to gRPC HTTP/2 Wire Protocol Specification and gRPC-Web Protocol.
 namespace wing_grpc;

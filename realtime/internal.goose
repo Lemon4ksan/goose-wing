@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === WebSocket Framing & Transport Internal Helpers ===
+//
+// Module map:
+//   frame wire -> calc_ws_frame_len / try_encode_ws_{header,frame} / ws_next_mask_key
+//   session    -> receive_view_into / consume_frame_view_into / on_ws_message
+//   transport  -> transport_from_fd / flush_ws_transport / ws_drain_and_close_transport
+//
+// Usage:
+//   let n = realtime_internal::calc_ws_frame_len(payload.len as u64, true);
+//   let ok = realtime_internal::try_encode_ws_frame(out, opcode, payload);
+
 // Native shims and WebSocket framing and session core internal helpers.
 namespace wing_realtime_internal;
 

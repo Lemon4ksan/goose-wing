@@ -3,6 +3,16 @@
 
 // Deterministic zero-allocation DNS wire message codec conforming to RFC 1035 and RFC 2181.
 // Supports wire message decoding, name compression pointer resolution, and query building.
+// ============================================================================
+// RFC 1035 DNS Wire Codec (dns/wire.goose)
+// ----------------------------------------------------------------------------
+//   [12 B header][questions][answers][authority][additional / EDNS0 OPT]
+//     -> encode_name / decode_name / build_query{,_edns} / parse_response
+//
+// Usage:
+//   var q: u8[..512] = [];
+//   let ok = dns::build_query("example.com", rfc::DNS_QTYPE_A, 0x1234, q);
+// ============================================================================
 namespace wing_dns;
 
 import std;

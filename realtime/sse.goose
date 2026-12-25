@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === Server-Sent Events (SSE) Protocol Engine (W3C EventSource) ===
+//
+// Module map:
+//   parser/emit -> sse_feed / sse_flush / sse_format_event
+//   client/resp -> new_sse_subscription / consume / prepare_request / init_response
+//
+// Usage:
+//   var sub = realtime::new_sse_subscription("https://api.example.com/events");
+//   realtime::consume(sub, "data: hello\n\n", events);
+
 // Server-Sent Events (SSE) Protocol Engine (W3C EventSource Specification).
 // Zero-heap, streaming line-based parser and serializer for `text/event-stream`:
 // - Accurate handling of CR, LF, and CRLF line endings

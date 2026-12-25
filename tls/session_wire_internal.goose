@@ -281,13 +281,7 @@ fn encode_ch_key_share_entries(
     encode_key_share_client_extension(ext_buf, shares[..]);
 }
 
-// Serializes a TLS 1.3 ClientHello payload with standard extensions (RFC 8446 §4.1.2).
-fn build_client_hello_payload<B>(
-    random:           const u8[32]&,
-    client_pub:       const u8[32]&,
-    server_name:      const u8[:],
-    alpn:             const u8[:],
-    out:              B&,
+struct ClientHelloBuildOpts {
     psk_ticket:       const u8[:]      = "",
     psk_age_add:      u32              = 0,
     enable_pq:        bool             = false,
@@ -301,13 +295,23 @@ fn build_client_hello_payload<B>(
     share_sel:        ChShareSelection = ChShareSelection.Standard,
     legacy_sid:       const u8[:]      = "",
     offer_early_data: bool             = false,
+}
+
+// Serializes a TLS 1.3 ClientHello payload with standard extensions (RFC 8446 §4.1.2).
+fn build_client_hello_payload<B>(
+    random:      const u8[32]&,
+    client_pub:  const u8[32]&,
+    server_name: const u8[:],
+    alpn:        const u8[:],
+    out:         B&,
+    opts:        ClientHelloBuildOpts = ClientHelloBuildOpts { .. },
 ) {
     out.clear();
     out.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
     out.append(random[..]);
     out.push(32);
-    if legacy_sid.len == 32 {
-        out.append(legacy_sid);
+    if opts.legacy_sid.len == 32 {
+        out.append(opts.legacy_sid);
     } else {
         out.append(random[..]);
     }
@@ -320,15 +324,17 @@ fn build_client_hello_payload<B>(
     out.push(0);
 
     var ext_buf: u8[..4096] = [];
-    encode_ch_core_extensions(ext_buf, enable_pq);
-    if request_sct {
+    encode_ch_core_extensions(ext_buf, opts.enable_pq);
+    if opts.request_sct {
         // RFC 6962 Section 3.3.1: Empty signed_certificate_timestamp extension solicits stapled SCTs.
         ext_buf.append_u16_be(rfc::TLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP);
         ext_buf.append_u16_be(0);
     }
-    if offer_pha { encode_post_handshake_auth_extension(ext_buf); }
-    if hrr_cookie.len > 0 { let _ = serialize_cookie_extension(ext_buf, hrr_cookie); }
-    encode_ch_key_share_entries(ext_buf, client_pub, enable_pq, pq_pub, p256_pub, share_sel);
+    if opts.offer_pha { encode_post_handshake_auth_extension(ext_buf); }
+    if opts.hrr_cookie.len > 0 { let _ = serialize_cookie_extension(ext_buf, opts.hrr_cookie); }
+    encode_ch_key_share_entries(
+        ext_buf, client_pub, opts.enable_pq, opts.pq_pub, opts.p256_pub, opts.share_sel,
+    );
 
     if validate_sni_host_bytes(server_name) {
         ext_buf.append_u16_be(rfc::TLS_EXT_SERVER_NAME);
@@ -340,17 +346,17 @@ fn build_client_hello_payload<B>(
         ext_buf.append(server_name);
     }
     if alpn.len > 0 && alpn.len <= 255 { encode_alpn_extension_from_csv(ext_buf, alpn); }
-    if ech_ext_raw.len > 0 && ech_ext_raw.len <= 1024 {
+    if opts.ech_ext_raw.len > 0 && opts.ech_ext_raw.len <= 1024 {
         ext_buf.append_u16_be(rfc::EXT_ENCRYPTED_CLIENT_HELLO);
-        ext_buf.append_u16_be(ech_ext_raw.len as u16);
-        ext_buf.append(ech_ext_raw);
+        ext_buf.append_u16_be(opts.ech_ext_raw.len as u16);
+        ext_buf.append(opts.ech_ext_raw);
     }
-    if offer_early_data {
+    if opts.offer_early_data {
         // RFC 8446 Section 4.2.10: Early Data Indication in ClientHello has empty extension_data.
         ext_buf.append_u16_be(rfc::TLS_EXT_EARLY_DATA);
         ext_buf.append_u16_be(0);
     }
-    encode_psk_client_extensions(ext_buf, psk_ticket, psk_age_add, psk_binder_len);
+    encode_psk_client_extensions(ext_buf, opts.psk_ticket, opts.psk_age_add, opts.psk_binder_len);
     out.append_u16_be(ext_buf.len as u16);
     out.append(ext_buf[..]);
 }

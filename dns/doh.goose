@@ -3,6 +3,16 @@
 
 // DNS over HTTPS (DoH, RFC 8484) wire helpers and resolver configuration.
 // Supports application/dns-message payload serialization and Base64URL query formatting.
+// ============================================================================
+// DNS over HTTPS Wire Helpers (dns/doh.goose, RFC 8484)
+// ----------------------------------------------------------------------------
+//   POST: build_query -> application/dns-message body in `out`
+//   GET:  build_query -> Base64URL encode -> "<server_url>?dns=<b64url>"
+//
+// Usage:
+//   var body: u8[..512] = [];
+//   let ok = dns::build_doh_post_body("example.com", rfc::DNS_QTYPE_A, 1, body);
+// ============================================================================
 namespace wing_dns;
 
 import std;

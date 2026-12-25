@@ -138,13 +138,13 @@ Do not edit manually.
 
 ## csrf-exempt-boundary
 
-- [security/fetch_policy_internal.goose:245](../../security/fetch_policy_internal.goose#L245) (`is_path_exempt`):
+- [security/fetch_policy_internal.goose:256](../../security/fetch_policy_internal.goose#L256) (`is_path_exempt`):
   Matches exempt path prefixes only at '/' segment boundaries so subpaths match
   while sibling prefixes like /api-evil do not.
 
 ## csrf-trusted-first
 
-- [security/fetch_policy_internal.goose:319](../../security/fetch_policy_internal.goose#L319) (`evaluate_crosssite_fetch`):
+- [security/fetch_policy_internal.goose:330](../../security/fetch_policy_internal.goose#L330) (`evaluate_crosssite_fetch`):
   Checks trusted_origins before method and destination checks so allowed
   cross-site requests from trusted origins are not rejected.
 
@@ -176,51 +176,51 @@ Do not edit manually.
 
 ## gcra-shard-alloc-order
 
-- [security/rate_limit_internal.goose:244](../../security/rate_limit_internal.goose#L244) (`allocate_shard_slot`):
+- [security/rate_limit_internal.goose:255](../../security/rate_limit_internal.goose#L255) (`allocate_shard_slot`):
   Reuses inactive slots and grows to capacity before evicting expired active
   entries so idle clients are not prematurely displaced.
 
 ## grpc-deadline-pre-dispatch
 
-- [grpc/server_dispatch_internal.goose:2146](../../grpc/server_dispatch_internal.goose#L2146) (`step_ready_mux_streams_fn`):
+- [grpc/server_dispatch_internal.goose:2149](../../grpc/server_dispatch_internal.goose#L2149) (`step_ready_mux_streams_fn`):
   Checks slot.ctx.is_deadline_exceeded(now_ns) before invoking any bidi,
   built-in, or unary handler (mirrored in step_ready_mux_streams_stage).
 
 ## grpc-h2-pseudo-rules
 
-- [grpc/server_dispatch_internal.goose:1524](../../grpc/server_dispatch_internal.goose#L1524) (`finish_mux_header_block`):
+- [grpc/server_dispatch_internal.goose:1527](../../grpc/server_dispatch_internal.goose#L1527) (`finish_mux_header_block`):
   Trailing blocks forbid :method and :path. Initial blocks require :method,
   :scheme (http or https), and :path, and forbid :status and :protocol; any
   violation sends GOAWAY(PROTOCOL_ERROR).
 
 ## grpc-lpm-transactional
 
-- [grpc/framing.goose:27](../../grpc/framing.goose#L27) (`try_encode_lpm`):
+- [grpc/framing.goose:38](../../grpc/framing.goose#L38) (`try_encode_lpm`):
   Validates LPM/frame bounds and out.try_set before mutating flags or cursors,
   and includes the 5-byte LPM header in StreamParser::feed limits.
 
 ## grpc-lpm-truncation
 
-- [grpc/server_dispatch_internal.goose:1920](../../grpc/server_dispatch_internal.goose#L1920) (`finalize_mux_bidi_turn`):
+- [grpc/server_dispatch_internal.goose:1923](../../grpc/server_dispatch_internal.goose#L1923) (`finalize_mux_bidi_turn`):
   When END_STREAM arrives with no complete LPM message and unread bytes remain
   (mux_slot_rx_len > 0), ends the stream with InvalidArgument instead of
   dropping the trailing fragment.
 
 ## grpc-status-parse
 
-- [grpc/client.goose:284](../../grpc/client.goose#L284) (`parse_status_code`):
+- [grpc/client.goose:295](../../grpc/client.goose#L295) (`parse_status_code`):
   Returns 2 (Unknown) on empty or non-numeric grpc-status strings so malformed
   error statuses cannot masquerade as 0 (Ok).
 
 ## grpc-timeout-bounds
 
-- [grpc/status.goose:91](../../grpc/status.goose#L91) (`encode_timeout`):
+- [grpc/status.goose:102](../../grpc/status.goose#L102) (`encode_timeout`):
   Coarsens non-round timeouts above 99999999 ms to S/M/H so encoded values never
   exceed 8 digits; compute_safe_deadline maps 0 ms to non-zero expired.
 
 ## grpc-web-text-chunks
 
-- [grpc/framing.goose:392](../../grpc/framing.goose#L392) (`decode_web_text`):
+- [grpc/framing.goose:403](../../grpc/framing.goose#L403) (`decode_web_text`):
   Splits Base64 decoding on 4-byte quantum boundaries carrying '=' padding so
   concatenated gRPC-Web-Text frames decode strictly.
 
@@ -253,11 +253,11 @@ Do not edit manually.
 
 ## h2-conn-wu-refund
 
-- [grpc/server_dispatch_internal.goose:1632](../../grpc/server_dispatch_internal.goose#L1632) (`fail_mux_data_overflow`):
+- [grpc/server_dispatch_internal.goose:1635](../../grpc/server_dispatch_internal.goose#L1635) (`fail_mux_data_overflow`):
   Adds hdr.length to mux.pending_conn_wu and flushes before failing an
   overflowed stream. Emits RST_STREAM(CANCEL) if END_STREAM has not arrived and
   the slot closed immediately, keeping the connection receive window accurate.
-- [grpc/server_dispatch_internal.goose:1655](../../grpc/server_dispatch_internal.goose#L1655) (`handle_mux_data_frame`):
+- [grpc/server_dispatch_internal.goose:1658](../../grpc/server_dispatch_internal.goose#L1658) (`handle_mux_data_frame`):
   Refunds hdr.length to mux.pending_conn_wu and flushes on every non-fatal
   dropped DATA path (H2_ERR_STREAM_CLOSED, missing slot, stream overflow) and on
   normal ingest. Stream-level pending_wu is skipped once END_STREAM is set (RFC
@@ -321,7 +321,7 @@ Do not edit manually.
 
 ## h2-preface-strip
 
-- [grpc/server_dispatch_internal.goose:2312](../../grpc/server_dispatch_internal.goose#L2312) (`serve_h2_mux_transport_fn`):
+- [grpc/server_dispatch_internal.goose:2315](../../grpc/server_dispatch_internal.goose#L2315) (`serve_h2_mux_transport_fn`):
   Strips the 24-byte client connection preface from initial_buf before queuing
   frames and skips the 50 ms recv_slice wait whenever
   mux_has_pending_bidi_messages is true (mirrored in
@@ -407,13 +407,13 @@ Do not edit manually.
 
 ## hpack-connect-pseudo
 
-- [http2/hpack.goose:542](../../http2/hpack.goose#L542) (`validate_header_ordering_impl`):
+- [http2/hpack.goose:545](../../http2/hpack.goose#L545) (`validate_header_ordering_impl`):
   Rejects :path and :scheme on standard CONNECT requests (!has_protocol),
   allowing them only on RFC 8441 extended CONNECT when :protocol is present.
 
 ## hpack-dt-error-rollback
 
-- [http2/hpack.goose:870](../../http2/hpack.goose#L870) (`decode_hpack_to_map_impl`):
+- [http2/hpack.goose:873](../../http2/hpack.goose#L873) (`decode_hpack_to_map_impl`):
   Lazily snapshots dt on the first mutating instruction (`01xxxxxx` or
   `001xxxxx`) and restores it on COMPRESSION_ERROR / ENHANCE_YOUR_CALM so
   half-decoded mutations never leak, while static/unindexed blocks stay
@@ -423,21 +423,21 @@ Do not edit manually.
 
 ## hpack-index-bounds
 
-- [http2/hpack.goose:178](../../http2/hpack.goose#L178) (`get_indexed_header_slices`):
+- [http2/hpack.goose:181](../../http2/hpack.goose#L181) (`get_indexed_header_slices`):
   Rejects index 0 (RFC 7541 Section 6.1), routes 1..61 to the static table, and
   bounds-checks n_off <= n_end <= arena.len and v_off <= v_end <= arena.len
   before slicing dynamic entries.
 
 ## hpack-literal-rollback
 
-- [http2/hpack.goose:618](../../http2/hpack.goose#L618) (`decode_literal_field_slices`):
+- [http2/hpack.goose:621](../../http2/hpack.goose#L621) (`decode_literal_field_slices`):
   Restores name_buf and val_buf to name_mark/val_mark on error and caps
   val_buf.len <= 65536. Static-name indices 1..61 return a static-table slice
   directly without copying into name_buf.
 
 ## hpack-mandatory-pseudo
 
-- [http2/hpack.goose:700](../../http2/hpack.goose#L700) (`validate_mandatory_pseudo_headers`):
+- [http2/hpack.goose:703](../../http2/hpack.goose#L703) (`validate_mandatory_pseudo_headers`):
   Enforces disjoint request/response pseudos, requires host:port :authority with
   no :scheme/:path for standard CONNECT, requires :scheme/:path/ :authority for
   extended CONNECT, and restricts :path == "*" to OPTIONS.
@@ -451,14 +451,14 @@ Do not edit manually.
 
 ## hpack-nest-pool
 
-- [http2/hpack.goose:1161](../../http2/hpack.goose#L1161) (`ensure_and_get_hpack_slot`):
+- [http2/hpack.goose:1164](../../http2/hpack.goose#L1164) (`ensure_and_get_hpack_slot`):
   Uses core::NestSlot + core::NestFreeState without a global busy latch;
   direct-index callers (reset_hpack_slot) unlink/arm skipped slots so
   alloc_hpack_slot stays O(1) and never aliases a live slot.
 
 ## hpack-pool-lifetime
 
-- [http2/hpack.goose:1119](../../http2/hpack.goose#L1119) (`MAX_POOLED_HPACK_SLOTS`):
+- [http2/hpack.goose:1122](../../http2/hpack.goose#L1122) (`MAX_POOLED_HPACK_SLOTS`):
   g_hpack_slots is grow-only up to MAX_POOLED_HPACK_SLOTS (4096) so
   DynamicTable& references returned by hpack_enc_slot and hpack_dec_slot remain
   valid across pushes. client/session/h1_h2_internal.goose caps its sidecar
@@ -466,14 +466,14 @@ Do not edit manually.
 
 ## hpack-ring-cap-evict
 
-- [http2/hpack.goose:117](../../http2/hpack.goose#L117) (`insert_header`):
+- [http2/hpack.goose:120](../../http2/hpack.goose#L120) (`insert_header`):
   Evicts oldest entries while dt.count >= HPACK_MAX_RING_ENTRIES (2048);
   removing overwrites live ring slots when max_allowed_size permits > 2048
   minimal entries.
 
 ## hpack-ring-fifo
 
-- [http2/hpack.goose:72](../../http2/hpack.goose#L72) (`DynamicTable`):
+- [http2/hpack.goose:75](../../http2/hpack.goose#L75) (`DynamicTable`):
   entries is a 2048-slot ring indexed by (head + k) & 2047. In
   http2/hpack_internal.goose, hpack_arena_shift_left requires dst_off < src_off,
   which holds because compact_hpack_arena iterates strictly from oldest (head)
@@ -489,7 +489,7 @@ Do not edit manually.
 
 ## hpack-size-update-gate
 
-- [http2/hpack.goose:803](../../http2/hpack.goose#L803) (`decode_hpack_to_map_loop`):
+- [http2/hpack.goose:806](../../http2/hpack.goose#L806) (`decode_hpack_to_map_loop`):
   decode_hpack_table_size_update permits at most 16 size updates at block start.
   Non-compression/non-calm errors latch in first_err so dt updates keep
   decoding, and pending shrunk table acks are checked before returning.
@@ -505,7 +505,7 @@ Do not edit manually.
 
 ## jar-timestamp-u64
 
-- [security/crypto_jar.goose:115](../../security/crypto_jar.goose#L115) (`is_cookie_timestamp_valid`):
+- [security/crypto_jar.goose:127](../../security/crypto_jar.goose#L127) (`is_cookie_timestamp_valid`):
   Keeps wire timestamps as u64 end-to-end and guards now_sec > 0 before casting
   to u64; rejects zero/negative clocks or non-positive max_age_sec.
 
@@ -565,7 +565,7 @@ Do not edit manually.
 
 ## pgcra-single-cost-admit
 
-- [security/rate_limiter.goose:213](../../security/rate_limiter.goose#L213) (`check_rate_limit`):
+- [security/rate_limiter.goose:225](../../security/rate_limiter.goose#L225) (`check_rate_limit`):
   Checks single-request cost_n against limit_window before scaling TAT by
   sample_rate and enforces tat_curr on unsampled requests.
 
@@ -580,26 +580,26 @@ Do not edit manually.
 
 ## privacypass-key-cap
 
-- [security/privacypass.goose:199](../../security/privacypass.goose#L199) (`parse_private_token_challenge`):
+- [security/privacypass.goose:210](../../security/privacypass.goose#L210) (`parse_private_token_challenge`):
   Sizes token-key buffers to u8[..1024] and checks can_fit on generic out so
   2048-bit RSA SPKI keys (342 B) are not rejected or truncated.
 
 ## privacypass-perpetual-evict
 
-- [security/privacypass_internal.goose:372](../../security/privacypass_internal.goose#L372) (`find_free_token_slot`):
+- [security/privacypass_internal.goose:383](../../security/privacypass_internal.goose#L383) (`find_free_token_slot`):
   Skips expires_at_sec == 0 when selecting expired or earliest-expiring slots so
   perpetual tokens are not evicted early.
 
 ## pubsub-batch-fifo
 
-- [realtime/pubsub_wt_internal.goose:736](../../realtime/pubsub_wt_internal.goose#L736) (`queue_subscriber_batch`):
+- [realtime/pubsub_wt_internal.goose:747](../../realtime/pubsub_wt_internal.goose#L747) (`queue_subscriber_batch`):
   Routes all batch indices for a subscriber fd onto its existing drainable node
   via find_drainable_node_for_fd; removing splits queues across wildcard nodes
   and breaks FIFO order.
 
 ## pubsub-unsub-migrate
 
-- [realtime/pubsub_wt_internal.goose:374](../../realtime/pubsub_wt_internal.goose#L374) (`release_subscription_node`):
+- [realtime/pubsub_wt_internal.goose:385](../../realtime/pubsub_wt_internal.goose#L385) (`release_subscription_node`):
   Calls migrate_drainable_queue_if_subscribed before clearing a node; removing
   silently drops queued messages on partial wildcard unsubscribe.
 
@@ -751,7 +751,7 @@ Do not edit manually.
 
 ## sse-pending-id-commit
 
-- [realtime/pubsub_wt_internal.goose:45](../../realtime/pubsub_wt_internal.goose#L45) (`sse_process_field`):
+- [realtime/pubsub_wt_internal.goose:56](../../realtime/pubsub_wt_internal.goose#L56) (`sse_process_field`):
   Stages id: into pending_id (rejecting NUL) and commits to last_event_id only
   in sse_dispatch_event; removing persists IDs from discarded EOF events.
 
@@ -832,7 +832,7 @@ Do not edit manually.
 
 ## wt-response-reset
 
-- [realtime/webtransport.goose:234](../../realtime/webtransport.goose#L234) (`handle_webtransport_response`):
+- [realtime/webtransport.goose:246](../../realtime/webtransport.goose#L246) (`handle_webtransport_response`):
   Resets is_draining, close_code, and close_reason on accepted 2xx response and
   rejects body-bearing headers; removing leaves reopened sessions stuck
   draining.

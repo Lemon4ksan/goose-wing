@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === QPACK Field Compression & Dynamic Table Engine (RFC 9204) ===
+//
+// Module map:
+//   table  -> new_qpack_table / qpack_set_capacity / qpack_insert_* / qpack_lookup_absolute
+//   stream -> qpack_process_{encoder,decoder}_instruction / qpack_{is_stream_,release_all_}blocked
+//   codec  -> decode[_or_block,_or_track_blocked]_qpack_* / encode_qpack_field[_dynamic]
+//
+// Usage:
+//   var tbl = http3::new_qpack_table();
+//   let err = http3::decode_qpack_to_map(tbl, section, pseudo, headers);
+
 // HTTP/3 QPACK Field Compression Engine (RFC 9204).
 // Implements zero-allocation dynamic table ring, blocked streams manager,
 // encoder/decoder stream instruction processors, and Header Accordion defenses.

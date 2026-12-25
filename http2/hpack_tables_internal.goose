@@ -2,6 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HPACK Huffman codec tables and static table (RFC 7541 Appendix A & B).
+// ============================================================================
+// Internal HPACK Static Table & Ring Constants (http2/hpack_tables_internal.goose)
+// ----------------------------------------------------------------------------
+//   HPACK_STATIC_TABLE[62] (RFC 7541 Appendix A)
+//     -> get_hpack_static_field(idx) / find_hpack_static_field(name, val)
+//
+// Usage:
+//   let field, ok = h2_internal::get_hpack_static_field(2);
+// ============================================================================
 namespace wing_h2_internal;
 
 import std;

@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// === W3C Fetch Metadata & Masked CSRF Token Protection ===
+//
+// Module map:
+//   header parse -> parse_sec_fetch_{site,mode,dest} / extract_fetch_context
+//   policy eval  -> evaluate_fetch_metadata / evaluate_request_csrf / apply_isolation_headers
+//   CSRF tokens  -> mask_csrf_token / generate_masked_csrf_token / verify_masked_csrf_token
+//
+// Usage:
+//   let dec = security::evaluate_request_csrf(guard_cfg, req, "app.example");
+//   let ok = security::verify_masked_csrf_token(masked, expected_secret);
+
 // Fetch Metadata resource isolation and cross-origin request protection.
 namespace wing_security;
 
