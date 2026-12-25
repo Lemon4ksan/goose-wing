@@ -33,19 +33,13 @@ struct BloomKeyState {
 
 var g_bloom_key: BloomKeyState = BloomKeyState { .. };
 
-fn ensure_bloom_key() -> u64, u64 {
-    if core::sim_rng_is_active() {
-        return 0x0706050403020100, 0x0f0e0d0c0b0a0908;
-    }
-    if !g_bloom_key.init {
-        let r0, ok0 = core::csprng_u64();
-        let r1, ok1 = core::csprng_u64();
-        let fallback = clock_ns() as! u64;
-        g_bloom_key.k0 = if ok0 { r0 } else { fallback };
-        g_bloom_key.k1 = if ok1 { r1 } else { core::rotl64(fallback, 29) };
-        g_bloom_key.init = true;
-    }
-    return g_bloom_key.k0, g_bloom_key.k1;
+fn init_bloom_key() {
+    let r0, ok0 = core::csprng_u64();
+    let r1, ok1 = core::csprng_u64();
+    let fallback = clock_ns() as! u64;
+    g_bloom_key.k0 = if ok0 { r0 } else { fallback };
+    g_bloom_key.k1 = if ok1 { r1 } else { core::rotl64(fallback, 29) };
+    g_bloom_key.init = true;
 }
 
 struct SipHashState {
@@ -77,9 +71,25 @@ checkfree inline fn read_le_u64_lower(key: const u8[:], off: i64) -> u64 {
     return core::swar_to_lower_64(core::read_le_u64(key, off));
 }
 
+checkfree inline fn read_short_lower_u64(key: const u8[:]) -> u64 {
+    let n = key.len;
+    if n >= 4 {
+        let w0 = core::swar_to_lower_64(core::read_le_u32(key, 0));
+        let w1 = core::swar_to_lower_64(core::read_le_u32(key, n - 4));
+        return w0 | (w1 << (((n - 4) << 3) as u32));
+    }
+    let b0: u64 = if n > 0 { core::to_lower_ascii_byte(key[0]) } else { 0 };
+    let b1: u64 = if n > 1 { (core::to_lower_ascii_byte(key[1]) as u64) << 8 } else { 0 };
+    let b2: u64 = if n > 2 { (core::to_lower_ascii_byte(key[2]) as u64) << 16 } else { 0 };
+    return b0 | b1 | b2;
+}
+
 // Keyed SipHash-1-3 over ASCII-lowercased header names (DoS collision defense).
 fn bloom_hash(key: const u8[:]) -> u64 {
-    let k0, k1 = ensure_bloom_key();
+    let sim = core::sim_rng_is_active();
+    if !sim && !g_bloom_key.init { init_bloom_key(); }
+    let k0: u64 = if sim { 0x0706050403020100 } else { g_bloom_key.k0 };
+    let k1: u64 = if sim { 0x0f0e0d0c0b0a0908 } else { g_bloom_key.k1 };
     let n = key.len;
     var s = SipHashState {
         v0:   k0 ^ 0x736f6d6570736575,
@@ -97,13 +107,14 @@ fn bloom_hash(key: const u8[:]) -> u64 {
         s.v0 ^= m;
     }
 
-    let tail_off = full_blocks << 3;
-    let rem = n - tail_off;
-    for j in rem {
-        let idx = tail_off + j;
-        guard idx >= 0 && idx < key.len else { break; }
-        let ch = core::to_lower_ascii_byte(key[idx]);
-        s.tail |= (ch as u64) << ((j * 8) as u32);
+    let rem = n & 7;
+    if rem > 0 {
+        if n >= 8 {
+            let w = core::swar_to_lower_64(core::read_le_u64(key, n - 8));
+            s.tail |= w >> (((8 - rem) << 3) as u32);
+        } else {
+            s.tail |= read_short_lower_u64(key);
+        }
     }
     s.v3 ^= s.tail;
     siphash_round(s);
@@ -133,6 +144,96 @@ inline fn canonical_content_length_value(
     return val_trimmed[..comma].trim_lws();
 }
 
+// Skips optional ClientCompat whitespace between header name and ':'.
+//
+// Example:
+//   line = "icy-name : stream", name_len = 8, mode = ClientCompat -> returns 9
+checkfree fn skip_compat_name_ws_to_colon(
+    line:     const u8[:],
+    name_len: i64,
+    mode:     http::H1ResponseParseMode,
+) -> i64 {
+    guard mode == http::H1ResponseParseMode.ClientCompat else { return -1; }
+    var col = name_len;
+    let n = line.len;
+    while col >= 0 && col < n && (line[col] == ' ' || line[col] == '\t') { col += 1; }
+    guard col >= 0 && col < n && line[col] == ':' else { return -1; }
+    return col;
+}
+
+fn link_header_entry_by_slot(
+    map:       http::HeaderMap&,
+    slot:      i64,
+    raw_name:  const u8[:],
+    hname:     u32,
+    new_idx:   u8,
+    spill_raw: const u8[:] = "",
+) {
+    if slot >= 0 && slot < 63 {
+        let existing = map.inline_slots[slot & 63];
+        if existing == 0xFF {
+            map.inline_slots[slot & 63] = new_idx;
+        } else {
+            append_to_entry_chain(map, existing, new_idx);
+        }
+        return;
+    }
+    for prev_i in map.entries.len {
+        let pe .= map.entries[prev_i];
+        guard pe.name_hash == hname else { continue; }
+        let prev_name = http::resolve_entry_name_buf(map.raw_buf[..], spill_raw, pe);
+        guard prev_name.eq_ascii_fold(raw_name) else { continue; }
+        append_to_entry_chain(map, prev_i as u8, new_idx);
+        break;
+    }
+}
+
+inline fn check_slot_framing_conflict(
+    map:         http::HeaderMap&,
+    slot:        i64,
+    val_trimmed: const u8[:],
+    is_dup_cl:   bool&,
+) -> http::HeaderParseError {
+    is_dup_cl = false;
+    guard slot == http::SLOT_HOST || slot == http::SLOT_CONTENT_LENGTH ||
+          slot == http::SLOT_TRANSFER_ENCODING else {
+        return http::HeaderParseError.None;
+    }
+    let wk_id = http::slot_to_well_known(slot);
+    return http::validate_header_framing_conflicts(map, wk_id, val_trimmed, is_dup_cl);
+}
+
+inline fn build_wire_header_entry(
+    slot:           i64,
+    raw_name:       const u8[:],
+    name_begin_off: u16,
+    name_end_off:   u16,
+    val_start_off:  u16,
+    val_end_off:    u16,
+    final_comma:    bool,
+    src_type:       u8,
+) -> http::HeaderEntry {
+    let is_wk = slot >= 0 && slot < 63;
+    let flags = if is_wk {
+        WELL_KNOWN_HEADER_FLAGS_LUT[slot & 63]
+    } else {
+        well_known_header_flags(http::WellKnownHeader.Unknown, raw_name)
+    };
+    let hname = if is_wk { WELL_KNOWN_HEADER_HASH_LUT[slot & 63] } else { http::hash_header_name(raw_name) };
+    let entry_flags = if final_comma { flags | http::HEADER_FLAG_CONTAINS_COMMA } else { flags };
+    return http::HeaderEntry {
+        name_begin:    name_begin_off,
+        name_end:      name_end_off,
+        values_begin:  val_start_off,
+        values_end:    val_end_off,
+        next_idx:      0xFF,
+        flags:         entry_flags,
+        well_known_id: if is_wk { slot as u8 } else { 0xFF },
+        reserved:      src_type,
+        name_hash:     hname,
+    };
+}
+
 // Parses a single wire header line (name: value) into HeaderMap.
 //
 // Example:
@@ -145,23 +246,20 @@ fn parse_single_header_line(
     is_dup_cl: bool&,
     mode:      http::H1ResponseParseMode = http::H1ResponseParseMode.Strict,
 ) -> http::HeaderParseError {
-    let colon_pos = line.index_of_byte(':');
-    guard colon_pos > 0 && colon_pos < line.len else {
+    let name_len = http::scan_tchar_prefix_len(line);
+    guard name_len > 0 && name_len < line.len else {
         map.valid = false;
         return http::HeaderParseError.InvalidHeaderName;
     }
-
-    var raw_name = line[..colon_pos];
-    if mode == http::H1ResponseParseMode.ClientCompat {
-        raw_name = raw_name.trim_lws_end();
-    } else if raw_name.len > 0 && (raw_name[raw_name.len - 1] == ' ' || raw_name[raw_name.len - 1] == '\t') {
-        map.valid = false;
-        return http::HeaderParseError.InvalidHeaderName;
+    var colon_pos = name_len;
+    if line[colon_pos] != ':' {
+        colon_pos = skip_compat_name_ws_to_colon(line, name_len, mode);
+        guard colon_pos > 0 && colon_pos < line.len else {
+            map.valid = false;
+            return http::HeaderParseError.InvalidHeaderName;
+        }
     }
-    guard http::is_valid_header_name(raw_name) else {
-        map.valid = false;
-        return http::HeaderParseError.InvalidHeaderName;
-    }
+    let raw_name = line[..name_len];
 
     let after_colon = core::add_sat_i64(colon_pos, 1);
     guard after_colon >= 0 && after_colon <= line.len else {
@@ -172,7 +270,8 @@ fn parse_single_header_line(
     let trimmed_start = raw_val.trim_lws_start();
     let lws_lead = raw_val.len - trimmed_start.len;
     let val_trimmed = trimmed_start.trim_lws_end();
-    guard http::is_valid_header_value(val_trimmed) else {
+    var contains_comma = false;
+    guard http::scan_hdr_val_and_comma(val_trimmed, contains_comma) else {
         map.valid = false;
         return http::HeaderParseError.InvalidHeaderValue;
     }
@@ -181,46 +280,30 @@ fn parse_single_header_line(
         return http::HeaderParseError.CapacityExceeded;
     }
 
-    let wk_id = http::classify_well_known_header(raw_name);
-    let conflict_err = http::validate_header_framing_conflicts(map, wk_id, val_trimmed, is_dup_cl);
+    let slot = http::classify_well_known_slot(raw_name);
+    let conflict_err = check_slot_framing_conflict(map, slot, val_trimmed, is_dup_cl);
     guard http::is_ok(conflict_err) else { return conflict_err; }
-
     guard !is_dup_cl else { return http::HeaderParseError.None; }
 
-    let stored_val = canonical_content_length_value(wk_id, val_trimmed);
-    let name_begin_off = cursor as u16;
-    let name_end_off = (cursor + raw_name.len) as u16;
-
-    let val_start_off = (cursor + colon_pos + 1 + lws_lead) as u16;
-    let val_end_off = (val_start_off + stored_val.len) as u16;
-
-    let flags = well_known_header_flags(wk_id, raw_name);
-    let hname = well_known_header_hash(wk_id, raw_name);
-
-    let contains_comma = stored_val.contains_byte(',');
-    let entry_flags = if contains_comma { flags | http::HEADER_FLAG_CONTAINS_COMMA } else { flags };
-
-    let new_entry = http::HeaderEntry {
-        name_begin:   name_begin_off,
-        name_end:     name_end_off,
-        values_begin: val_start_off,
-        values_end:   val_end_off,
-        next_idx:     0xFF,
-        flags:        entry_flags,
-        well_known_id: if wk_id != http::WellKnownHeader.Unknown {
-            http::well_known_to_slot(wk_id) as u8
-        } else {
-            0xFF
-        },
-        reserved:  0,
-        name_hash: hname,
+    let stored_val = if slot == http::SLOT_CONTENT_LENGTH {
+        canonical_content_length_value(http::WellKnownHeader.ContentLength, val_trimmed)
+    } else {
+        val_trimmed
     };
+    let final_comma = contains_comma && slot != http::SLOT_CONTENT_LENGTH;
+    let val_start_off = (cursor + colon_pos + 1 + lws_lead) as u16;
+    let new_entry = build_wire_header_entry(
+        slot, raw_name, cursor as u16, (cursor + raw_name.len) as u16,
+        val_start_off, (val_start_off + stored_val.len) as u16, final_comma, 0,
+    );
 
     let new_idx = map.entries.len as u8;
-    link_header_entry(map, wk_id, raw_name, hname, new_idx);
+    link_header_entry_by_slot(map, slot, raw_name, new_entry.name_hash, new_idx);
     map.entries.push(new_entry);
-    map.header_contains_comma.push(contains_comma);
-    map.bloom.add_header(raw_name);
+    map.header_contains_comma.push(final_comma);
+    if slot >= 63 {
+        map.bloom.add_header(raw_name);
+    }
     return http::HeaderParseError.None;
 }
 
@@ -271,21 +354,13 @@ fn parse_single_overflow_header_line(
     is_dup_cl: i32&,
 ) -> http::HeaderParseError {
     is_dup_cl = 0;
-    let colon_pos = line.index_of_byte(':');
-    guard colon_pos > 0 && colon_pos < line.len else {
+    let name_len = http::scan_tchar_prefix_len(line);
+    guard name_len > 0 && name_len < line.len && line[name_len] == ':' else {
         map.valid = false;
         return http::HeaderParseError.InvalidHeaderName;
     }
-
-    let raw_name = line[0..colon_pos];
-    if raw_name.len > 0 && (raw_name[raw_name.len - 1] == ' ' || raw_name[raw_name.len - 1] == '\t') {
-        map.valid = false;
-        return http::HeaderParseError.InvalidHeaderName;
-    }
-    guard http::is_valid_header_name(raw_name) else {
-        map.valid = false;
-        return http::HeaderParseError.InvalidHeaderName;
-    }
+    let colon_pos = name_len;
+    let raw_name = line[..name_len];
 
     let val_start = colon_pos + 1;
     guard val_start >= 0 && val_start <= line.len else {
@@ -296,7 +371,8 @@ fn parse_single_overflow_header_line(
     let trimmed_start = raw_val.trim_lws_start();
     let lws_lead = raw_val.len - trimmed_start.len;
     let val_trimmed = trimmed_start.trim_lws_end();
-    guard http::is_valid_header_value(val_trimmed) else {
+    var contains_comma = false;
+    guard http::scan_hdr_val_and_comma(val_trimmed, contains_comma) else {
         map.valid = false;
         return http::HeaderParseError.InvalidHeaderValue;
     }
@@ -312,6 +388,11 @@ fn parse_single_overflow_header_line(
     }
 
     let stored_val = canonical_content_length_value(wk_id, val_trimmed);
+    let final_comma = if wk_id == http::WellKnownHeader.ContentLength {
+        false
+    } else {
+        contains_comma
+    };
     let name_begin_off = cursor as u16;
     let name_end_off = (cursor + colon_pos) as u16;
 
@@ -320,9 +401,7 @@ fn parse_single_overflow_header_line(
 
     let flags = well_known_header_flags(wk_id, raw_name);
     let hname = well_known_header_hash(wk_id, raw_name);
-
-    let contains_comma = stored_val.contains_byte(',');
-    let entry_flags = if contains_comma { flags | http::HEADER_FLAG_CONTAINS_COMMA } else { flags };
+    let entry_flags = if final_comma { flags | http::HEADER_FLAG_CONTAINS_COMMA } else { flags };
 
     let new_entry = http::HeaderEntry {
         name_begin:   name_begin_off,
@@ -344,8 +423,10 @@ fn parse_single_overflow_header_line(
         let new_idx = map.entries.len as u8;
         link_header_entry(map, wk_id, raw_name, hname, new_idx, arena.spill_raw[..]);
         map.entries.push(new_entry);
-        map.header_contains_comma.push(contains_comma);
-        map.bloom.add_header(raw_name);
+        map.header_contains_comma.push(final_comma);
+        if wk_id == http::WellKnownHeader.Unknown {
+            map.bloom.add_header(raw_name);
+        }
         return http::HeaderParseError.None;
     }
     let spill_err = append_overflow_spill_entry(map, arena, raw_name, stored_val, new_entry);
@@ -677,10 +758,16 @@ fn try_overwrite_single_header_in_place(
 }
 
 checkfree inline fn needs_header_byte_sanitization(s: const u8[:]) -> bool {
-    for b in s {
-        if b == '\r' || b == '\n' || b == 0 {
-            return true;
-        }
+    let n = s.len;
+    var i: i64 = 0;
+    while i >= 0 && i <= n - 8 {
+        if core::swar_has_ctl_or_del(core::read_le_u64(s, i)) { break; }
+        i += 8;
+    }
+    while i >= 0 && i < n {
+        let b = s[i];
+        if b == '\r' || b == '\n' || b == 0 { return true; }
+        i += 1;
     }
     return false;
 }
@@ -763,16 +850,16 @@ fn find_first_header_index(
     raw:  const u8[:],
     name: const u8[:],
 ) -> i64 {
-    let wk_id = http::classify_well_known_header(name);
-    if wk_id != http::WellKnownHeader.Unknown {
-        let slot = http::well_known_to_slot(wk_id) & 63;
-        let first = map.inline_slots[slot];
+    let slot = http::classify_well_known_slot(name);
+    if slot < 63 {
+        let first = map.inline_slots[slot & 63];
         if first != 0xFF && first < map.entries.len {
             return first;
         }
         return -1;
     }
 
+    guard !map.bloom.is_empty() && map.bloom.might_have_header(name) else { return -1; }
     let hname = http::hash_header_name(name);
     for i in map.entries.len {
         let e .= map.entries[i];
