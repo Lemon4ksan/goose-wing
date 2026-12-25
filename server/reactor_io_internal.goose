@@ -1044,7 +1044,7 @@ struct ReactorTlsFinishMeta {
     now_ns: u64            = 0,
 }
 
-inline fn reactor_step_one_ws_frame<Stage>(
+fn reactor_step_one_ws_frame<Stage>(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     table:         server::SoAConnTable&,

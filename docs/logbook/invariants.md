@@ -189,13 +189,13 @@ Do not edit manually.
 
 ## grpc-deadline-pre-dispatch
 
-- [grpc/server_dispatch_internal.goose:2149](../../grpc/server_dispatch_internal.goose#L2149) (`step_ready_mux_streams_fn`):
+- [grpc/server_dispatch_internal.goose:2152](../../grpc/server_dispatch_internal.goose#L2152) (`step_ready_mux_streams_fn`):
   Checks slot.ctx.is_deadline_exceeded(now_ns) before invoking any bidi,
   built-in, or unary handler (mirrored in step_ready_mux_streams_stage).
 
 ## grpc-h2-pseudo-rules
 
-- [grpc/server_dispatch_internal.goose:1527](../../grpc/server_dispatch_internal.goose#L1527) (`finish_mux_header_block`):
+- [grpc/server_dispatch_internal.goose:1530](../../grpc/server_dispatch_internal.goose#L1530) (`finish_mux_header_block`):
   Trailing blocks forbid :method and :path. Initial blocks require :method,
   :scheme (http or https), and :path, and forbid :status and :protocol; any
   violation sends GOAWAY(PROTOCOL_ERROR).
@@ -208,10 +208,16 @@ Do not edit manually.
 
 ## grpc-lpm-truncation
 
-- [grpc/server_dispatch_internal.goose:1923](../../grpc/server_dispatch_internal.goose#L1923) (`finalize_mux_bidi_turn`):
+- [grpc/server_dispatch_internal.goose:1926](../../grpc/server_dispatch_internal.goose#L1926) (`finalize_mux_bidi_turn`):
   When END_STREAM arrives with no complete LPM message and unread bytes remain
   (mux_slot_rx_len > 0), ends the stream with InvalidArgument instead of
   dropping the trailing fragment.
+
+## grpc-mux-tx-release
+
+- [grpc/server_dispatch_internal.goose:578](../../grpc/server_dispatch_internal.goose#L578):
+  Remaining slab chain length equals tx_total_len - (out_cursor - tx_slab_off),
+  and is 0 when tx_head_slab < 0.
 
 ## grpc-status-parse
 
@@ -260,11 +266,11 @@ Do not edit manually.
 
 ## h2-conn-wu-refund
 
-- [grpc/server_dispatch_internal.goose:1635](../../grpc/server_dispatch_internal.goose#L1635) (`fail_mux_data_overflow`):
+- [grpc/server_dispatch_internal.goose:1638](../../grpc/server_dispatch_internal.goose#L1638) (`fail_mux_data_overflow`):
   Adds hdr.length to mux.pending_conn_wu and flushes before failing an
   overflowed stream. Emits RST_STREAM(CANCEL) if END_STREAM has not arrived and
   the slot closed immediately, keeping the connection receive window accurate.
-- [grpc/server_dispatch_internal.goose:1658](../../grpc/server_dispatch_internal.goose#L1658) (`handle_mux_data_frame`):
+- [grpc/server_dispatch_internal.goose:1661](../../grpc/server_dispatch_internal.goose#L1661) (`handle_mux_data_frame`):
   Refunds hdr.length to mux.pending_conn_wu and flushes on every non-fatal
   dropped DATA path (H2_ERR_STREAM_CLOSED, missing slot, stream overflow) and on
   normal ingest. Stream-level pending_wu is skipped once END_STREAM is set (RFC
@@ -328,7 +334,7 @@ Do not edit manually.
 
 ## h2-preface-strip
 
-- [grpc/server_dispatch_internal.goose:2315](../../grpc/server_dispatch_internal.goose#L2315) (`serve_h2_mux_transport_fn`):
+- [grpc/server_dispatch_internal.goose:2318](../../grpc/server_dispatch_internal.goose#L2318) (`serve_h2_mux_transport_fn`):
   Strips the 24-byte client connection preface from initial_buf before queuing
   frames and skips the 50 ms recv_slice wait whenever
   mux_has_pending_bidi_messages is true (mirrored in
@@ -420,7 +426,7 @@ Do not edit manually.
 
 ## hpack-dt-error-rollback
 
-- [http2/hpack.goose:873](../../http2/hpack.goose#L873) (`decode_hpack_to_map_impl`):
+- [http2/hpack.goose:865](../../http2/hpack.goose#L865) (`decode_hpack_to_map_impl`):
   Lazily snapshots dt on the first mutating instruction (`01xxxxxx` or
   `001xxxxx`) and restores it on COMPRESSION_ERROR / ENHANCE_YOUR_CALM so
   half-decoded mutations never leak, while static/unindexed blocks stay
@@ -458,14 +464,14 @@ Do not edit manually.
 
 ## hpack-nest-pool
 
-- [http2/hpack.goose:1164](../../http2/hpack.goose#L1164) (`ensure_and_get_hpack_slot`):
+- [http2/hpack.goose:1156](../../http2/hpack.goose#L1156) (`ensure_and_get_hpack_slot`):
   Uses core::NestSlot + core::NestFreeState without a global busy latch;
   direct-index callers (reset_hpack_slot) unlink/arm skipped slots so
   alloc_hpack_slot stays O(1) and never aliases a live slot.
 
 ## hpack-pool-lifetime
 
-- [http2/hpack.goose:1122](../../http2/hpack.goose#L1122) (`MAX_POOLED_HPACK_SLOTS`):
+- [http2/hpack.goose:1114](../../http2/hpack.goose#L1114) (`MAX_POOLED_HPACK_SLOTS`):
   g_hpack_slots is grow-only up to MAX_POOLED_HPACK_SLOTS (4096) so
   DynamicTable& references returned by hpack_enc_slot and hpack_dec_slot remain
   valid across pushes. client/session/h1_h2_internal.goose caps its sidecar
@@ -496,7 +502,7 @@ Do not edit manually.
 
 ## hpack-size-update-gate
 
-- [http2/hpack.goose:806](../../http2/hpack.goose#L806) (`decode_hpack_to_map_loop`):
+- [http2/hpack.goose:802](../../http2/hpack.goose#L802) (`decode_hpack_to_map_loop`):
   decode_hpack_table_size_update permits at most 16 size updates at block start.
   Non-compression/non-calm errors latch in first_err so dt updates keep
   decoding, and pending shrunk table acks are checked before returning.
@@ -681,7 +687,7 @@ Do not edit manually.
 
 ## rfc-9000-stream-demux
 
-- [server/reactor_accel_internal.goose:1638](../../server/reactor_accel_internal.goose#L1638) (`h3_dispatch_quic_event`):
+- [server/reactor_accel_internal.goose:1650](../../server/reactor_accel_internal.goose#L1650) (`h3_dispatch_quic_event`):
   Demuxes StreamReadable events by stream ID low bits (& 0x03): 2 routes
   client-initiated unidirectional streams to h3_edge_feed_uni_stream, 0 routes
   client-initiated bidirectional streams to h3_edge_feed_bidi_stream (RFC 9000
@@ -693,7 +699,7 @@ Do not edit manually.
   Peeks QPACK instructions via h3_peek_qpack_kind and consumes only bytes
   written to QUIC or queued into state.tx_streams, keeping strict in-order
   delivery on encoder/decoder unidirectional streams (RFC 9204).
-- [server/reactor_accel_internal.goose:1926](../../server/reactor_accel_internal.goose#L1926) (`h3_small_drain_one_qpack_stream`):
+- [server/reactor_accel_internal.goose:1938](../../server/reactor_accel_internal.goose#L1938) (`h3_small_drain_one_qpack_stream`):
   Mirrors peek-then-consume ordering on H3EdgeSmallState, draining queued QPACK
   bytes ahead of new direct writes.
 
