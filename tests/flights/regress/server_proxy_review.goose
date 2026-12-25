@@ -107,12 +107,19 @@ fn test_proxy_cr_fixes(t: lit::T&) {
         let ok_rl = proxy::check_proxy_ingress_rate_limit(rp, "10.0.0.5", 1000000000);
         sub.assert_true(ok_rl, "CR-115 first ingress rate limit check succeeds with burst=1");
 
-        let target_i, prep_st = proxy::prepare_proxy_wire_impl(
-            rp, "GET", "/once", req.headers, req.headers.entries[..0], "", "10.0.0.5", "http",
-            "localhost:80", "", out_head, 1000000000,
-            proxy::WirePrepareMode.HeadOnly, proxy::HeaderSpillPolicy.StackOnly,
-            proxy::RateLimitPolicy.AlreadyChecked,
-        );
+        let wire_spec = proxy::ProxyWireReq {
+            spill_entries: req.headers.entries[..0],
+            method:        "GET",
+            uri:           "/once",
+            client_ip:     "10.0.0.5",
+            proto:         "http",
+            hash_key:      "localhost:80",
+            now_ns:        1000000000,
+            mode:          proxy::WirePrepareMode.HeadOnly,
+            rate_policy:   proxy::RateLimitPolicy.AlreadyChecked,
+            ..
+        };
+        let target_i, prep_st = proxy::prepare_proxy_wire_impl(rp, wire_spec, req.headers, out_head);
         sub.assert_true(target_i == 0 && prep_st == proxy::ProxyPrepareStatus.Ok, "CR-115 AlreadyChecked skips second rate-limit charge");
         sub.assert_false(
             proxy::check_proxy_ingress_rate_limit(rp, "10.0.0.5", 1000000000),

@@ -450,17 +450,23 @@ fn test_alert_387_cork_overflow_consumes_request(t: lit::T&) {
         var req = http::Request { .. };
         var res = http::Response { .. };
         var cork = core::new_cork_buffer();
-        var total_handled:  i64 = 1;
-        var total_consumed: i64 = 0;
-        var wants_close = false;
+        let meta = server_internal::StreamTurnMeta {
+            client_ip:   "127.0.0.1",
+            wire_in_len: wire_big.len,
+            now_ns:      1000000000,
+            ..
+        };
+        var turn = server_internal::StreamTurnState {
+            total_handled: 1,
+            ..
+        };
         let turn_res, step_consumed = server_internal::process_pipelined_stream_turn(
-            srv, "127.0.0.1", wire_big, 1000000000, req, res, cork, wire_big.len,
-            total_handled, total_consumed, wants_close, stage,
+            srv, wire_big, req, res, cork, stage, meta, turn,
         );
         sub.assert_true(is_stream_turn_parse_fail(turn_res), "overflow returns ParseFail to close");
         sub.assert_eq(step_consumed, wire_big.len, "step_consumed equals full executed request length");
-        sub.assert_eq(total_consumed, wire_big.len, "total_consumed advances past executed request");
-        sub.assert_true(wants_close, "conn_wants_close set on CorkBuffer overflow");
+        sub.assert_eq(turn.total_consumed, wire_big.len, "total_consumed advances past executed request");
+        sub.assert_true(turn.conn_wants_close, "conn_wants_close set on CorkBuffer overflow");
     };
 }
 

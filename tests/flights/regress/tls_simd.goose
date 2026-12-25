@@ -388,8 +388,12 @@ fn test_pure_kex_ku_comp_sid(t: lit::T&) {
         let pub384_dum: u8[32] = [0x32; 32];
         var ch384_pay: u8[..4096] = [];
         tls_internal::build_client_hello_payload(
-            rnd384, pub384_dum, "uncut.example", "", ch384_pay, "", 0, false, "", "", "", false, 32,
-            cli_p384_pub[..],
+            rnd384,
+            pub384_dum,
+            "uncut.example",
+            "",
+            ch384_pay,
+            tls_internal::ClientHelloBuildOpts { p256_pub: cli_p384_pub[..], .. },
         );
         var ch384_msg: u8[..4096] = [];
         assert(tls_internal::frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, ch384_pay[..], ch384_msg));
@@ -555,8 +559,17 @@ fn test_pure_hrr_ech_and_mtls(t: lit::T&) {
         let pq_pub: u8[1184] = [0x56; 1184];
         var ch2: u8[..4096] = [];
         tls_internal::build_client_hello_payload(
-            rnd, pub32, "uncut.example", "", ch2, "", 0, true, pq_pub[..], "", "", false, 32, "", false,
-            tls_internal::ChShareSelection.PqOnly,
+            rnd,
+            pub32,
+            "uncut.example",
+            "",
+            ch2,
+            tls_internal::ClientHelloBuildOpts {
+                enable_pq: true,
+                pq_pub:    pq_pub[..],
+                share_sel: tls_internal::ChShareSelection.PqOnly,
+                ..
+            },
         );
         var ch2_msg: u8[..4096] = [];
         sub.assert_true(tls_internal::frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, ch2[..], ch2_msg));

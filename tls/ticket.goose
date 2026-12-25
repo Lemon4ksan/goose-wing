@@ -144,6 +144,21 @@ fn store_session_ticket(
         return;
     }
     let stamp_ms = if issued_at_ms > 0 { issued_at_ms } else { core::unix_milli(core::now()) };
+    let spec = tls_internal::TicketSlotSpec {
+        server_name:         server_name,
+        ticket:              ticket,
+        psk:                 psk,
+        age_add:             age_add,
+        lifetime:            lifetime,
+        cipher_suite:        cipher_suite,
+        stamp_ms:            stamp_ms,
+        port:                port,
+        tenant_hash:         tenant_hash,
+        alpn_hash:           alpn_hash,
+        policy_hash:         policy_hash,
+        max_early_data_size: max_early_data_size,
+        ..
+    };
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_TICKET_CACHE);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_TICKET_CACHE);
     for &entry in tls_internal::g_tls13_client_tickets {
@@ -153,28 +168,19 @@ fn store_session_ticket(
             entry.tenant_hash == tenant_hash &&
             entry.alpn_hash == alpn_hash &&
             entry.policy_hash == policy_hash {
-            tls_internal::populate_cached_ticket_slot(
-                entry, server_name, ticket, psk, age_add, lifetime,
-                cipher_suite, stamp_ms, false, port, tenant_hash, alpn_hash, policy_hash, 0, max_early_data_size,
-            );
+            tls_internal::populate_cached_ticket_slot(entry, spec);
             return;
         }
     }
     for &entry in tls_internal::g_tls13_client_tickets {
         if !entry.in_use {
-            tls_internal::populate_cached_ticket_slot(
-                entry, server_name, ticket, psk, age_add, lifetime,
-                cipher_suite, stamp_ms, false, port, tenant_hash, alpn_hash, policy_hash, 0, max_early_data_size,
-            );
+            tls_internal::populate_cached_ticket_slot(entry, spec);
             return;
         }
     }
     let evict_idx = tls_internal::select_lru_ticket_slot(tls_internal::g_tls13_client_tickets);
     guard evict_idx >= 0 && evict_idx < tls_internal::g_tls13_client_tickets.len else { return; }
-    tls_internal::populate_cached_ticket_slot(
-        tls_internal::g_tls13_client_tickets[evict_idx], server_name, ticket, psk, age_add, lifetime,
-        cipher_suite, stamp_ms, false, port, tenant_hash, alpn_hash, policy_hash, 0, max_early_data_size,
-    );
+    tls_internal::populate_cached_ticket_slot(tls_internal::g_tls13_client_tickets[evict_idx], spec);
 }
 
 // Looks up a cached TLS 1.3 session ticket by scoped target, returning the full PSK and cipher suite.

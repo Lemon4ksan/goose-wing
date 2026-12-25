@@ -759,43 +759,38 @@ inline fn reset_server_request(sreq: ServerRequest&) {
 }
 
 inline fn prepare_turn_request_and_response<Stage, B>(
-    server:           HttpServer&,
-    client_ip:        const u8[:],
-    raw_in:           const u8[:],
-    rem_off:          i64,
-    wire_in_len:      i64,
-    saved_consumed:   i64,
-    now_ns:           u64,
-    req:              http::Request&,
-    res:              http::Response&,
-    wire_out:         B&,
-    total_handled:    i64&,
-    total_consumed:   i64&,
-    conn_wants_close: bool&,
-    stage:            Stage&,
-    ws_handoff:       server_internal::H1WsUpgradeHandoff&,
-    tls_sni:          const u8[:],
-    already_sent_100: bool,
-    transport:        server_internal::H1TransportSecurity,
+    server:    HttpServer&,
+    stream_in: const u8[:],
+    req:       http::Request&,
+    res:       http::Response&,
+    wire_out:  B&,
+    stage:     Stage&,
+    meta:      const server_internal::StreamTurnMeta&,
+    turn:      server_internal::StreamTurnState&,
 ) -> bool {
     var has_fast_req = false;
-    let is_fast = !already_sent_100 && server_internal::try_prepare_single_pipeline_turn(
-        server, raw_in[rem_off..], req, wire_out, total_consumed, has_fast_req,
+    let is_fast = !meta.already_sent_100 && server_internal::try_prepare_single_pipeline_turn(
+        server, stream_in, req, wire_out, turn.total_consumed, has_fast_req,
     );
     var local_ip: u8[..64] = [];
-    set_bounded_slice(local_ip, client_ip);
+    set_bounded_slice(local_ip, meta.client_ip);
+    let local_meta = server_internal::StreamTurnMeta {
+        client_ip:        local_ip[..],
+        wire_in_len:      meta.wire_in_len,
+        saved_consumed:   meta.saved_consumed,
+        now_ns:           meta.now_ns,
+        tls_sni:          meta.tls_sni,
+        already_sent_100: meta.already_sent_100,
+        transport:        meta.transport,
+    };
     if !is_fast {
         return server_internal::drain_pipelined_stream_turns(
-            server, local_ip[..], raw_in[rem_off..], wire_in_len, now_ns,
-            req, res, wire_out,
-            total_handled, total_consumed, conn_wants_close, stage, ws_handoff,
-            tls_sni, already_sent_100, transport,
+            server, stream_in, req, res, wire_out, stage, local_meta, turn,
         );
     }
     if has_fast_req {
         return server_internal::finish_single_pipeline_turn(
-            server, local_ip[..], wire_in_len, saved_consumed, now_ns, req, res, wire_out,
-            total_handled, total_consumed, conn_wants_close, stage, ws_handoff, tls_sni, transport,
+            server, req, res, wire_out, stage, local_meta, turn,
         );
     }
     return true;
@@ -852,13 +847,25 @@ fn handle_wire_pipelined_stream_reused<Stage, B>(
     let saved_consumed = total_consumed;
     http::reset_request(req);
     http::reset_response(res);
+    let meta = server_internal::StreamTurnMeta {
+        client_ip:        client_ip,
+        wire_in_len:      wire_in_len,
+        saved_consumed:   saved_consumed,
+        now_ns:           now_ns,
+        tls_sni:          tls_sni,
+        already_sent_100: already_sent_100,
+        transport:        transport,
+    };
+    var turn = server_internal::StreamTurnState {
+        total_handled:    total_handled,
+        total_consumed:   total_consumed,
+        conn_wants_close: conn_wants_close,
+        ws_handoff:       ws_handoff,
+    };
     let ok_turn = prepare_turn_request_and_response(
-        server, client_ip, raw_in, rem_off, wire_in_len, saved_consumed, now_ns,
-        req, res, wire_out,
-        total_handled, total_consumed, conn_wants_close, stage, ws_handoff,
-        tls_sni, already_sent_100, transport,
+        server, raw_in[rem_off..], req, res, wire_out, stage, meta, turn,
     );
-    return total_handled, total_consumed, ok_turn, conn_wants_close, ws_handoff;
+    return turn.total_handled, turn.total_consumed, ok_turn, turn.conn_wants_close, turn.ws_handoff;
 }
 
 fn handle_wire_pipelined_stream_inner<Stage, B>(
@@ -909,13 +916,25 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
     let saved_consumed = total_consumed;
     var req = http::new_request("GET", "");
     var res = http::Response { .. };
+    let meta = server_internal::StreamTurnMeta {
+        client_ip:        client_ip,
+        wire_in_len:      wire_in_len,
+        saved_consumed:   saved_consumed,
+        now_ns:           now_ns,
+        tls_sni:          tls_sni,
+        already_sent_100: already_sent_100,
+        transport:        transport,
+    };
+    var turn = server_internal::StreamTurnState {
+        total_handled:    total_handled,
+        total_consumed:   total_consumed,
+        conn_wants_close: conn_wants_close,
+        ws_handoff:       ws_handoff,
+    };
     let ok_turn = prepare_turn_request_and_response(
-        server, client_ip, raw_in, rem_off, wire_in_len, saved_consumed, now_ns,
-        req, res, wire_out,
-        total_handled, total_consumed, conn_wants_close, stage, ws_handoff,
-        tls_sni, already_sent_100, transport,
+        server, raw_in[rem_off..], req, res, wire_out, stage, meta, turn,
     );
-    return total_handled, total_consumed, ok_turn, conn_wants_close, ws_handoff;
+    return turn.total_handled, turn.total_consumed, ok_turn, turn.conn_wants_close, turn.ws_handoff;
 }
 
 // Processes an incoming connection stream that may contain multiple pipelined HTTP requests with `<Stage>`.

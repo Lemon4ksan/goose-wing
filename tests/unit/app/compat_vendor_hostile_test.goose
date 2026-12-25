@@ -426,7 +426,12 @@ fn test_vendor_tls13_keyupdate_and_unknown_psk(t: lit::T&) {
 
         var ch_payload: u8[..1024] = [];
         tls_internal::build_client_hello_payload(
-            cli_rand, cli_pub, "api.example.com", "h2", ch_payload, "expired-ticket-id", 100,
+            cli_rand,
+            cli_pub,
+            "api.example.com",
+            "h2",
+            ch_payload,
+            tls_internal::ClientHelloBuildOpts { psk_ticket: "expired-ticket-id", psk_age_add: 100, .. },
         );
         var ch_msg: u8[..1024] = [];
         ch_msg.push(rfc::TLS_HS_CLIENT_HELLO);

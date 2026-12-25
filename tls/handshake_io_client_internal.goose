@@ -561,11 +561,21 @@ fn build_ech_sealed_client_hello(
     // RFC 9849 Section 5.2: Outer SNI MUST be public_name and outer ALPN/PHA omitted to protect inner intent.
     var ch_outer_pay: u8[..4096] = [];
     build_client_hello_payload(
-        client_random, client_pub, ech_state.cfg.public_name[..], "",
-        ch_outer_pay, "", 0, enable_pq, pq_pub, placeholder_ext[..],
-        hrr_cookie, false, 32, nist_pub, false,
-        share_sel,
-        legacy_sid,
+        client_random,
+        client_pub,
+        ech_state.cfg.public_name[..],
+        "",
+        ch_outer_pay,
+        ClientHelloBuildOpts {
+            enable_pq:   enable_pq,
+            pq_pub:      pq_pub,
+            ech_ext_raw: placeholder_ext[..],
+            hrr_cookie:  hrr_cookie,
+            p256_pub:    nist_pub,
+            share_sel:   share_sel,
+            legacy_sid:  legacy_sid,
+            ..
+        },
     );
     var ch_inner_pay: u8[..4096] = [];
     defer core::secure_zeroize_slice(ch_inner_pay[..]);
