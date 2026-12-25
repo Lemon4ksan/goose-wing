@@ -669,7 +669,8 @@ fn clone_rsa_key_slot(slot_idx: i32, generation: u32) -> i32, u32 {
     let src .= g_tls_rsa_keys[idx].value;
     let n = src.n;
     let e = src.e;
-    let d = src.d;
+    var d = src.d;
+    defer core::secure_zeroize_slice(d[..]);
     return alloc_rsa_key_slot_locked(n[..], e[..], d[..]);
 }
 
