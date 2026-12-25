@@ -80,7 +80,7 @@ fn compute_trust_store_policy_hash(store: const tls::TrustAnchorStore&) -> u64 {
 fn trust_store_slot_index_locked(h: tls::TrustStoreHandle) -> i64, bool {
     let idx = core::nest_lookup(
         g_tls_trust_stores[..],
-        core::NestHandle { slot_idx: h.slot_idx as i64, generation: h.generation as u64 },
+        core::NestHandle { slot_idx: h.slot_idx, generation: h.generation },
     );
     guard idx >= 0 && idx < g_tls_trust_stores.len &&
         g_tls_trust_stores[idx].value.ref_count > 0 else {
@@ -112,7 +112,7 @@ fn trust_store_release_slot_locked(h: tls::TrustStoreHandle) {
     let slot .= g_tls_trust_stores[idx].value;
     slot.ref_count -= 1;
     if slot.ref_count == 0 {
-        let nh = core::NestHandle { slot_idx: idx, generation: h.generation as u64 };
+        let nh = core::NestHandle { slot_idx: idx, generation: h.generation };
         let _ = core::nest_release_with(g_tls_trust_stores[..], g_tls_trust_stores_fs, nh) { s =>
             s.store.anchors.clear();
             s.policy_hash = 0;
@@ -140,7 +140,7 @@ fn trust_store_policy_hash_locked(idx: i64) -> u64 {
 fn crl_slot_index_locked(h: tls::CrlHandle) -> i64, bool {
     let idx = core::nest_lookup(
         g_tls_crls[..],
-        core::NestHandle { slot_idx: h.slot_idx as i64, generation: h.generation as u64 },
+        core::NestHandle { slot_idx: h.slot_idx, generation: h.generation },
     );
     guard idx >= 0 && idx < g_tls_crls.len && g_tls_crls[idx].value.ref_count > 0 else {
         return -1, false;
@@ -179,7 +179,7 @@ fn crl_release_slot_locked(h: tls::CrlHandle) {
     let slot .= g_tls_crls[idx].value;
     slot.ref_count -= 1;
     if slot.ref_count == 0 {
-        let nh = core::NestHandle { slot_idx: idx, generation: h.generation as u64 };
+        let nh = core::NestHandle { slot_idx: idx, generation: h.generation };
         let _ = core::nest_release_with(g_tls_crls[..], g_tls_crls_fs, nh) { s =>
             s.der.clear();
             s.ref_count = 0;
@@ -232,7 +232,7 @@ fn pki_crl_release(h: tls::CrlHandle) {
 fn ocsp_staple_slot_index_locked(h: tls::OcspStapleHandle) -> i64, bool {
     let idx = core::nest_lookup(
         g_tls_ocsp_staples[..],
-        core::NestHandle { slot_idx: h.slot_idx as i64, generation: h.generation as u64 },
+        core::NestHandle { slot_idx: h.slot_idx, generation: h.generation },
     );
     guard idx >= 0 && idx < g_tls_ocsp_staples.len &&
         g_tls_ocsp_staples[idx].value.ref_count > 0 else {
@@ -275,7 +275,7 @@ fn ocsp_staple_release_slot_locked(h: tls::OcspStapleHandle) {
     let slot .= g_tls_ocsp_staples[idx].value;
     slot.ref_count -= 1;
     if slot.ref_count == 0 {
-        let nh = core::NestHandle { slot_idx: idx, generation: h.generation as u64 };
+        let nh = core::NestHandle { slot_idx: idx, generation: h.generation };
         let _ = core::nest_release_with(g_tls_ocsp_staples[..], g_tls_ocsp_staples_fs, nh) { s =>
             s.der.clear();
             s.ref_count = 0;

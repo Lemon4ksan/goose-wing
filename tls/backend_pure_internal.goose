@@ -264,7 +264,7 @@ var g_pure_zero_rtt_strike: ZeroRttStrikeRegister = ZeroRttStrikeRegister { .. }
 var g_pure_parsed_cred_cursor: i64 = 0;
 
 inline fn is_live_pure_slot(ns: const core::NestSlot<PureTlsSlot>&, gen: u32) -> bool {
-    return ns.molt.phase == core::MoltPhase.Live && ns.molt.generation == (gen as u64) && gen != 0;
+    return ns.molt.phase == core::MoltPhase.Live && ns.molt.generation == gen && gen != 0;
 }
 
 fn hash_pem_pair(data: const u8[:]) -> u64, u64 {
@@ -639,7 +639,7 @@ fn release_pure_hs_scratch_by_idx(idx: i64) {
 }
 
 fn release_pure_hs_scratch(slot: PureTlsSlot&) {
-    release_pure_hs_scratch_by_idx(slot.hs_scratch_idx as i64);
+    release_pure_hs_scratch_by_idx(slot.hs_scratch_idx);
     slot.hs_scratch_idx = -1;
 }
 
@@ -803,7 +803,7 @@ fn alloc_pure_tls_slot() -> i32, u32 {
         PureTlsSlot { hs_scratch_idx: hs_idx, .. },
     );
     guard ok && h.slot_idx >= 0 && h.slot_idx < g_pure_tls_slots.len else {
-        release_pure_hs_scratch_by_idx(hs_idx as i64);
+        release_pure_hs_scratch_by_idx(hs_idx);
         return -1, 0;
     }
     return h.slot_idx as! i32, h.generation as! u32;

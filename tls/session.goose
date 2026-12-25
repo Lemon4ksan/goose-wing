@@ -147,7 +147,7 @@ fn free_cipher_slot_handle(handle: CipherSlotHandle) -> bool {
     guard handle.generation != 0 else { return false; }
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    let h = core::NestHandle { slot_idx: handle.slot_idx as i64, generation: handle.generation };
+    let h = core::NestHandle { slot_idx: handle.slot_idx, generation: handle.generation };
     let released = core::nest_release_with(g_tls_cipher_slots[..], g_tls_cipher_slots_fs, h) { slot =>
         tls_internal::wipe_and_reset_tls_cipher_slot(slot);
     };

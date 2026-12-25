@@ -654,7 +654,7 @@ fn alloc_rsa_key_slot(n_be: const u8[:], e_be: const u8[:], d_be: const u8[:]) -
 }
 
 fn release_rsa_key_slot_locked(slot_idx: i32, generation: u32) {
-    let h = core::NestHandle { slot_idx: slot_idx as i64, generation: generation as u64 };
+    let h = core::NestHandle { slot_idx: slot_idx, generation: generation };
     let released = core::nest_release_with(g_tls_rsa_keys[..], g_tls_rsa_keys_fs, h) { slot =>
         zeroize_rsa_server_key(slot);
     };
@@ -674,7 +674,7 @@ fn clone_rsa_key_slot(slot_idx: i32, generation: u32) -> i32, u32 {
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     let idx = core::nest_lookup(
         g_tls_rsa_keys[..],
-        core::NestHandle { slot_idx: slot_idx as i64, generation: generation as u64 },
+        core::NestHandle { slot_idx: slot_idx, generation: generation },
     );
     guard idx >= 0 && idx < g_tls_rsa_keys.len else { return -1, 0; }
     let src .= g_tls_rsa_keys[idx].value;
