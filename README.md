@@ -23,7 +23,7 @@ Clang compiles C11 shims in `shim/`).
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import wing from "github.com/Lemon4ksan/goose-wing@v0.4.0";
+import wing from "github.com/Lemon4ksan/goose-wing@v0.6.0";
 
 namespace client = wing_client;
 namespace fingerprint = wing_fingerprint;
@@ -51,7 +51,7 @@ fn main() {
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import wing from "github.com/Lemon4ksan/goose-wing@v0.4.0";
+import wing from "github.com/Lemon4ksan/goose-wing@v0.6.0";
 
 namespace net = wing_net;
 namespace server = wing_server;

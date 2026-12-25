@@ -251,14 +251,14 @@ fn zeroize_cli_slot(slot: QuicTlsClientSlot&) {
 fn lookup_live_srv_slot_idx(srv: const QuicTlsServer&) -> i64 {
     return core::nest_lookup(
         g_quic_tls_srv_slots[..],
-        core::NestHandle { slot_idx: srv.slot_idx as i64, generation: srv.generation },
+        core::NestHandle { slot_idx: srv.slot_idx, generation: srv.generation },
     );
 }
 
 fn lookup_live_cli_slot_idx(cli: const QuicTlsClient&) -> i64 {
     return core::nest_lookup(
         g_quic_tls_cli_slots[..],
-        core::NestHandle { slot_idx: cli.slot_idx as i64, generation: cli.generation },
+        core::NestHandle { slot_idx: cli.slot_idx, generation: cli.generation },
     );
 }
 
@@ -1295,7 +1295,7 @@ fn quic_tls_server_close(srv: QuicTlsServer&) {
     defer if old_rsa_slot >= 0 { release_rsa_key_slot(old_rsa_slot, old_rsa_gen); };
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
-    let h = core::NestHandle { slot_idx: srv.slot_idx as i64, generation: srv.generation };
+    let h = core::NestHandle { slot_idx: srv.slot_idx, generation: srv.generation };
     let idx = lookup_live_srv_slot_idx(srv);
     srv = QuicTlsServer { .. };
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return; }
@@ -2694,7 +2694,7 @@ fn quic_tls_client_open(
 fn quic_tls_client_close(cli: QuicTlsClient&) {
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
-    let h = core::NestHandle { slot_idx: cli.slot_idx as i64, generation: cli.generation };
+    let h = core::NestHandle { slot_idx: cli.slot_idx, generation: cli.generation };
     let idx = lookup_live_cli_slot_idx(cli);
     cli = QuicTlsClient { .. };
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return; }
