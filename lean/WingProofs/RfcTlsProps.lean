@@ -2,7 +2,6 @@
 -- Copyright (c) 2026 Lemon4ksan
 
 -- Formal proofs over `WingProofs.Gen.RfcTls` (translated from goose-wing/rfc/tls.goose).
-import Std.Tactic.BVDecide
 import WingProofs.Gen.RfcTls
 
 namespace WingProofs.RfcTlsProps
@@ -148,6 +147,10 @@ private theorem is_known_tls_extension_eq (ext : UInt16) :
     EXT_ENCRYPTED_CLIENT_HELLO, TLS_EXT_RENEGOTIATION_INFO]
   simp only [Bool.or_assoc]
 
+private theorem ite_true_bool (p : Prop) [Decidable p] (r : Bool) :
+    (if p then true else r) = true ↔ p ∨ r = true := by
+  by_cases hp : p <;> simp [hp]
+
 /-- Every permitted extension across CertReq, SH, HRR, EE, and forbidden CH is a known TLS extension. -/
 theorem permitted_extensions_are_known (ext : UInt16) :
     (is_permitted_cert_req_extension ext = true → is_known_tls_extension ext = true) ∧
@@ -161,46 +164,51 @@ theorem permitted_extensions_are_known (ext : UInt16) :
     simp only [is_permitted_cert_req_extension, TLS_EXT_STATUS_REQUEST,
       TLS_EXT_SIGNATURE_ALGORITHMS, TLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP,
       TLS_EXT_COMPRESS_CERTIFICATE, TLS_EXT_CERTIFICATE_AUTHORITIES,
-      TLS_EXT_OID_FILTERS, TLS_EXT_SIGNATURE_ALGORITHMS_CERT, Id.run, pure, Pure.pure] at h
-    bv_decide
+      TLS_EXT_OID_FILTERS, TLS_EXT_SIGNATURE_ALGORITHMS_CERT, Id.run, pure, Pure.pure,
+      ite_true_bool, beq_iff_eq, Bool.false_eq_true, or_false] at h
+    rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
   · intro h
     simp only [is_permitted_sh_extension, TLS_EXT_KEY_SHARE,
-      TLS_EXT_PRE_SHARED_KEY, TLS_EXT_SUPPORTED_VERSIONS, Id.run, pure, Pure.pure] at h
-    bv_decide
+      TLS_EXT_PRE_SHARED_KEY, TLS_EXT_SUPPORTED_VERSIONS, Id.run, pure, Pure.pure,
+      ite_true_bool, beq_iff_eq, Bool.false_eq_true, or_false] at h
+    rcases h with rfl | rfl | rfl <;> decide
   · intro h
     simp only [is_permitted_hrr_extension, TLS_EXT_KEY_SHARE,
       TLS_EXT_COOKIE, TLS_EXT_SUPPORTED_VERSIONS, EXT_ENCRYPTED_CLIENT_HELLO,
-      Id.run, pure, Pure.pure] at h
-    bv_decide
+      Id.run, pure, Pure.pure, ite_true_bool, beq_iff_eq, Bool.false_eq_true, or_false] at h
+    rcases h with rfl | rfl | rfl | rfl <;> decide
   · intro h
     simp only [is_permitted_ee_extension, TLS_EXT_SERVER_NAME, TLS_EXT_MAX_FRAGMENT_LENGTH,
       TLS_EXT_SUPPORTED_GROUPS, TLS_EXT_USE_SRTP, TLS_EXT_HEARTBEAT, TLS_EXT_ALPN,
       TLS_EXT_CLIENT_CERTIFICATE_TYPE, TLS_EXT_SERVER_CERTIFICATE_TYPE, TLS_EXT_EARLY_DATA,
       TLS_EXT_QUIC_TRANSPORT_PARAMETERS, EXT_ENCRYPTED_CLIENT_HELLO,
-      Id.run, pure, Pure.pure] at h
-    bv_decide
+      Id.run, pure, Pure.pure, ite_true_bool, beq_iff_eq, Bool.false_eq_true, or_false] at h
+    rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
   · intro h
     simp only [is_forbidden_ch_extension, TLS_EXT_OID_FILTERS,
-      TLS_EXT_ECH_OUTER_EXTENSIONS, Id.run, pure, Pure.pure] at h
-    bv_decide
+      TLS_EXT_ECH_OUTER_EXTENSIONS, Id.run, pure, Pure.pure, Bool.or_eq_true, beq_iff_eq] at h
+    rcases h with rfl | rfl <;> decide
 
 /-- No extension is simultaneously permitted in `ServerHello` and `CertificateRequest`. -/
 theorem sh_cert_req_disjoint (ext : UInt16) :
     ¬ (is_permitted_sh_extension ext = true ∧ is_permitted_cert_req_extension ext = true) := by
-  simp only [is_permitted_sh_extension, is_permitted_cert_req_extension,
-    TLS_EXT_KEY_SHARE, TLS_EXT_PRE_SHARED_KEY, TLS_EXT_SUPPORTED_VERSIONS,
-    TLS_EXT_STATUS_REQUEST, TLS_EXT_SIGNATURE_ALGORITHMS, TLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP,
-    TLS_EXT_COMPRESS_CERTIFICATE, TLS_EXT_CERTIFICATE_AUTHORITIES, TLS_EXT_OID_FILTERS,
-    TLS_EXT_SIGNATURE_ALGORITHMS_CERT, Id.run, pure, Pure.pure]
-  bv_decide
+  intro ⟨hsh, hcr⟩
+  simp only [is_permitted_sh_extension, TLS_EXT_KEY_SHARE, TLS_EXT_PRE_SHARED_KEY,
+    TLS_EXT_SUPPORTED_VERSIONS, Id.run, pure, Pure.pure,
+    ite_true_bool, beq_iff_eq, Bool.false_eq_true, or_false] at hsh
+  rcases hsh with rfl | rfl | rfl <;> exact absurd hcr (by decide)
 
 /-- RFC 8446 Appendix B.4: exact characterization of supported TLS 1.3 cipher suites. -/
 theorem supported_cipher_suite_iff (cs : UInt16) :
     is_supported_tls13_cipher_suite cs = true ↔
       (cs = 0x1301 ∨ cs = 0x1302 ∨ cs = 0x1303) := by
+  have c1 : (0x1301 : UInt16).toNat = 0x1301 := rfl
+  have c2 : (0x1302 : UInt16).toNat = 0x1302 := rfl
+  have c3 : (0x1303 : UInt16).toNat = 0x1303 := rfl
   simp only [is_supported_tls13_cipher_suite, TLS_CIPHER_AES_128_GCM_SHA256,
-    TLS_CIPHER_CHACHA20_POLY1305_SHA256, Id.run, pure, Pure.pure]
-  bv_decide
+    TLS_CIPHER_CHACHA20_POLY1305_SHA256, Id.run, pure, Pure.pure,
+    Bool.and_eq_true, decide_eq_true_eq, UInt16.le_iff_toNat_le, ← UInt16.toNat_inj, c1, c2, c3]
+  omega
 
 /-- Cipher suite key length is nonzero iff the suite is supported, and always in `{0, 16, 32}`. -/
 theorem cipher_suite_key_len_spec (cs : UInt16) :
@@ -208,10 +216,19 @@ theorem cipher_suite_key_len_spec (cs : UInt16) :
     (tls13_cipher_suite_key_len cs = 0 ∨
      tls13_cipher_suite_key_len cs = 16 ∨
      tls13_cipher_suite_key_len cs = 32) := by
-  simp only [tls13_cipher_suite_key_len, is_supported_tls13_cipher_suite,
-    TLS_CIPHER_AES_128_GCM_SHA256, TLS_CIPHER_AES_256_GCM_SHA384,
-    TLS_CIPHER_CHACHA20_POLY1305_SHA256, Id.run, pure, Pure.pure]
-  bv_decide
+  rw [supported_cipher_suite_iff]
+  by_cases h1 : cs = 0x1301
+  · subst h1; decide
+  by_cases h2 : cs = 0x1302
+  · subst h2; decide
+  by_cases h3 : cs = 0x1303
+  · subst h3; decide
+  have hkl : tls13_cipher_suite_key_len cs = 0 := by
+    simp only [tls13_cipher_suite_key_len, TLS_CIPHER_AES_128_GCM_SHA256,
+      TLS_CIPHER_AES_256_GCM_SHA384, TLS_CIPHER_CHACHA20_POLY1305_SHA256,
+      Id.run, pure, Pure.pure, beq_false_of_ne h1, beq_false_of_ne h2, beq_false_of_ne h3,
+      Bool.false_eq_true, ↓reduceIte]
+  simp [hkl, h1, h2, h3]
 
 /-- Cipher suite HKDF hash length is nonzero iff the suite is supported, and always in `{0, 32, 48}`. -/
 theorem cipher_suite_hash_len_spec (cs : UInt16) :
@@ -219,17 +236,35 @@ theorem cipher_suite_hash_len_spec (cs : UInt16) :
     (tls13_cipher_suite_hash_len cs = 0 ∨
      tls13_cipher_suite_hash_len cs = 32 ∨
      tls13_cipher_suite_hash_len cs = 48) := by
-  simp only [tls13_cipher_suite_hash_len, is_supported_tls13_cipher_suite,
-    TLS_CIPHER_AES_128_GCM_SHA256, TLS_CIPHER_AES_256_GCM_SHA384,
-    TLS_CIPHER_CHACHA20_POLY1305_SHA256, Id.run, pure, Pure.pure]
-  bv_decide
+  rw [supported_cipher_suite_iff]
+  by_cases h1 : cs = 0x1301
+  · subst h1; decide
+  by_cases h2 : cs = 0x1302
+  · subst h2; decide
+  by_cases h3 : cs = 0x1303
+  · subst h3; decide
+  have hhl : tls13_cipher_suite_hash_len cs = 0 := by
+    simp only [tls13_cipher_suite_hash_len, TLS_CIPHER_AES_128_GCM_SHA256,
+      TLS_CIPHER_AES_256_GCM_SHA384, TLS_CIPHER_CHACHA20_POLY1305_SHA256,
+      Id.run, pure, Pure.pure, beq_false_of_ne h1, beq_false_of_ne h2, beq_false_of_ne h3,
+      Bool.false_eq_true, ↓reduceIte]
+  simp [hhl, h1, h2, h3]
 
 /-- RFC 8879 §3: valid certificate compression algorithms are exactly zlib(1), brotli(2), zstd(3). -/
 theorem valid_compression_algorithm_iff (algo : UInt16) :
     is_valid_compression_algorithm algo = true ↔ (algo = 1 ∨ algo = 2 ∨ algo = 3) := by
   simp only [is_valid_compression_algorithm, CERT_COMPRESSION_BROTLI,
-    CERT_COMPRESSION_ZSTD, CERT_COMPRESSION_ZLIB, Id.run, pure, Pure.pure]
-  bv_decide
+    CERT_COMPRESSION_ZSTD, CERT_COMPRESSION_ZLIB, Id.run, pure, Pure.pure,
+    Bool.or_eq_true, beq_iff_eq]
+  constructor
+  · rintro ((h | h) | h)
+    · exact Or.inr (Or.inl h)
+    · exact Or.inr (Or.inr h)
+    · exact Or.inl h
+  · rintro (h | h | h)
+    · exact Or.inr h
+    · exact Or.inl (Or.inl h)
+    · exact Or.inl (Or.inr h)
 
 /-- RFC 8446 §4: exact `Nat` characterization of `is_within_decompression_ratio`. -/
 theorem decompression_ratio_spec (u c : UInt32) :
@@ -320,18 +355,51 @@ theorem decompression_ratio_rejects_bomb (u c : UInt32)
 /-- Every X25519 hybrid PQ group is classified as a post-quantum group. -/
 theorem x25519_pq_subset_pq (g : UInt16) (h : is_x25519_pq_group g = true) :
     is_post_quantum_group g = true := by
-  simp only [is_x25519_pq_group, is_post_quantum_group, Id.run, pure, Pure.pure] at *
-  bv_decide
+  simp only [is_x25519_pq_group, Id.run, pure, Pure.pure, Bool.or_eq_true, beq_iff_eq] at h
+  rcases h with rfl | rfl <;> decide
 
 /-- RFC 8446 §4.4.3: legacy schemes (`hi ≤ 0x03`) and PKCS#1/anon/DSA below `0x0800` are forbidden. -/
 theorem forbidden_tls13_sig_scheme_spec (s : UInt16) :
     is_forbidden_tls13_sig_scheme s = true ↔
       ((s >>> 8) ≤ 0x03 ∨ ((s >>> 8) < 0x08 ∧
         ((s &&& 0xFF) = 0x00 ∨ (s &&& 0xFF) = 0x01 ∨ (s &&& 0xFF) = 0x02))) := by
+  have hs : s.toNat < 65536 := s.toBitVec.isLt
+  have hhi16 : (s >>> (8 : UInt16)).toNat = s.toNat / 256 := by
+    rw [UInt16.toNat_shiftRight, show (8 : UInt16).toNat % 16 = 8 from rfl,
+      Nat.shiftRight_eq_div_pow]
+  have hlo16 : (s &&& (0xFF : UInt16)).toNat = s.toNat % 256 := by
+    rw [UInt16.toNat_and, show (0xFF : UInt16).toNat = 2 ^ 8 - 1 from rfl,
+      Nat.and_two_pow_sub_one_eq_mod]
+  have hhi8 : (UInt8.ofBitVec ((s >>> (8 : UInt16)).toBitVec.setWidth 8)).toNat = s.toNat / 256 := by
+    change ((s >>> (8 : UInt16)).toBitVec.setWidth 8).toNat = s.toNat / 256
+    rw [BitVec.toNat_setWidth]
+    change (s >>> (8 : UInt16)).toNat % 256 = s.toNat / 256
+    rw [hhi16, Nat.mod_eq_of_lt (by omega)]
+  have hlo8 : (UInt8.ofBitVec ((s &&& (0xFF : UInt16)).toBitVec.setWidth 8)).toNat = s.toNat % 256 := by
+    change ((s &&& (0xFF : UInt16)).toBitVec.setWidth 8).toNat = s.toNat % 256
+    rw [BitVec.toNat_setWidth]
+    change (s &&& (0xFF : UInt16)).toNat % 256 = s.toNat % 256
+    rw [hlo16, Nat.mod_eq_of_lt (Nat.mod_lt _ (by decide))]
+  have c0_8 : (0x00 : UInt8).toNat = 0 := rfl
+  have c1_8 : (0x01 : UInt8).toNat = 1 := rfl
+  have c2_8 : (0x02 : UInt8).toNat = 2 := rfl
+  have c3_8 : (0x03 : UInt8).toNat = 3 := rfl
+  have c8_8 : (0x08 : UInt8).toNat = 8 := rfl
+  have c0_16 : (0x00 : UInt16).toNat = 0 := rfl
+  have c1_16 : (0x01 : UInt16).toNat = 1 := rfl
+  have c2_16 : (0x02 : UInt16).toNat = 2 := rfl
+  have c3_16 : (0x03 : UInt16).toNat = 3 := rfl
+  have c8_16 : (0x08 : UInt16).toNat = 8 := rfl
   unfold is_forbidden_tls13_sig_scheme
   simp only [shr_u16_nat_eq, cast_u16_u8_eq, show UInt16.ofNat (8 % 16) = 8 from rfl,
     Id.run, pure, Pure.pure]
-  bv_decide
+  repeat' split
+  all_goals
+    simp only [Bool.false_eq_true, false_iff, true_iff, Bool.and_eq_true, Bool.or_eq_true,
+      decide_eq_true_eq, beq_iff_eq, UInt8.le_iff_toNat_le, UInt8.lt_iff_toNat_lt,
+      UInt16.le_iff_toNat_le, UInt16.lt_iff_toNat_lt, ← UInt8.toNat_inj, ← UInt16.toNat_inj,
+      hhi16, hlo16, hhi8, hlo8, c0_8, c1_8, c2_8, c3_8, c8_8, c0_16, c1_16, c2_16, c3_16, c8_16] at *
+    omega
 
 private theorem slice_oid_self (a : Array UInt8) (h : a.size < 2 ^ 63) :
     Hiss.slice a 0 (Hiss.len a) = .ok a := by
@@ -376,20 +444,52 @@ theorem is_grease_u16_spec (val : UInt16) :
     is_grease_u16 val = true ↔
       (val &&& 0x0F0F = 0x0A0A ∧ (val >>> 8) = (val &&& 0x00FF)) := by
   simp only [is_grease_u16, shr_u16_nat_eq, show UInt16.ofNat (8 % 16) = 8 from rfl,
-    Id.run, pure, Pure.pure]
-  bv_decide
+    Id.run, pure, Pure.pure, Bool.and_eq_true, beq_iff_eq]
 
 /-- RFC 8701 §2: no GREASE value collides with any known TLS extension, supported cipher suite, or PQ group. -/
 theorem grease_disjoint_from_protocol_ids (val : UInt16) (h : is_grease_u16 val = true) :
     is_known_tls_extension val = false ∧
     is_supported_tls13_cipher_suite val = false ∧
     is_post_quantum_group val = false := by
-  rw [is_known_tls_extension_eq]
-  simp only [is_grease_u16, is_supported_tls13_cipher_suite, is_post_quantum_group,
-    shr_u16_nat_eq, show UInt16.ofNat (8 % 16) = 8 from rfl,
-    TLS_CIPHER_AES_128_GCM_SHA256, TLS_CIPHER_CHACHA20_POLY1305_SHA256,
-    GROUP_SECP256R1_MLKEM768, GROUP_X25519_MLKEM768, GROUP_SECP384R1_MLKEM1024,
-    GROUP_X25519_KYBER768_DRAFT00, Id.run, pure, Pure.pure] at h ⊢
-  bv_decide
+  obtain ⟨hmask, heq⟩ := (is_grease_u16_spec val).mp h
+  have hv_lt : val.toNat < 65536 := val.toBitVec.isLt
+  have hhi_lo : val.toNat / 256 = val.toNat % 256 := by
+    have h1 := congrArg UInt16.toNat heq
+    rw [UInt16.toNat_shiftRight, show (8 : UInt16).toNat % 16 = 8 from rfl,
+      Nat.shiftRight_eq_div_pow, UInt16.toNat_and,
+      show (0x00FF : UInt16).toNat = 2 ^ 8 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod] at h1
+    exact h1
+  have hmod16 : (val.toNat % 256) % 16 = 10 := by
+    have h1 := congrArg (fun x : UInt16 => x.toNat % 16) hmask
+    have hand16 : (val &&& 0x0F0F).toNat % 16 = val.toNat % 16 := by
+      rw [UInt16.toNat_and]
+      apply Nat.eq_of_testBit_eq; intro i
+      rw [show (16 : Nat) = 2 ^ 4 from rfl, Nat.testBit_mod_two_pow, Nat.testBit_mod_two_pow,
+        Nat.testBit_and]
+      by_cases hi : i < 4
+      · have hm : (0x0F0F : Nat).testBit i = true := by
+          have : ∀ k : Fin 4, (0x0F0F : Nat).testBit k.val = true := by decide
+          exact this ⟨i, hi⟩
+        rw [show (0x0F0F : UInt16).toNat = 0x0F0F from rfl]
+        simp [hi, hm]
+      · simp [hi]
+    rw [hand16] at h1
+    have hc : (0x0A0A : UInt16).toNat % 16 = 10 := by decide
+    rw [hc] at h1; omega
+  have hval_eq : val = UInt16.ofNat (257 * ((val.toNat % 256 / 16) * 16 + 10)) := by
+    apply UInt16.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+    change val.toNat = (257 * ((val.toNat % 256 / 16) * 16 + 10)) % 65536
+    have hb : val.toNat % 256 < 256 := Nat.mod_lt _ (by decide)
+    rw [Nat.mod_eq_of_lt (by omega)]
+    omega
+  have hall : ∀ k : Fin 16,
+      let v := UInt16.ofNat (257 * (k.val * 16 + 10))
+      (is_known_tls_extension v == false &&
+       is_supported_tls13_cipher_suite v == false &&
+       is_post_quantum_group v == false) = true := by decide
+  have hk := hall ⟨(val.toNat % 256) / 16, by have := Nat.mod_lt val.toNat (by decide : 0 < 256); omega⟩
+  rw [← hval_eq] at hk
+  simp only [Bool.and_eq_true, beq_iff_eq] at hk
+  exact ⟨hk.1.1, hk.1.2, hk.2⟩
 
 end WingProofs.RfcTlsProps

@@ -2,7 +2,6 @@
 -- Copyright (c) 2026 Lemon4ksan
 
 -- Formal proofs over `WingProofs.Gen.MathArith` (translated from goose-wing/core/math/arithmetic.goose).
-import Std.Tactic.BVDecide
 import WingProofs.Gen.MathArith
 
 namespace WingProofs.MathArithProps
@@ -28,25 +27,175 @@ private theorem mul_wide_u64_eq_hiss (a b : UInt64) :
     simp [UInt64.toNat_mul, UInt64.toNat_ofNat']
   · rfl
 
+private theorem bv_top_bit_eq {w : Nat} (hw : 0 < w) (x : BitVec w) :
+    (x >>> (w - 1)) &&& 1 = if x.msb then 1 else 0 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  rw [BitVec.getLsbD_and, BitVec.getLsbD_ushiftRight]
+  cases i with
+  | zero =>
+    have h1 : (1 : BitVec w).getLsbD 0 = true := by
+      rw [show (1 : BitVec w) = BitVec.ofNat w 1 from rfl, BitVec.getLsbD_ofNat]
+      simp [Nat.testBit_zero]; exact hw
+    have hms : x.getLsbD (w - 1) = x.msb := (BitVec.msb_eq_getLsbD_last x).symm
+    rw [show w - 1 + 0 = w - 1 by omega, h1, hms]
+    cases x.msb <;> simp [hw]
+  | succ k =>
+    have h1 : (1 : BitVec w).getLsbD (k + 1) = false := by
+      rw [show (1 : BitVec w) = BitVec.ofNat w 1 from rfl, BitVec.getLsbD_ofNat]
+      simp [Nat.testBit_succ]
+    rw [h1]
+    cases x.msb <;> simp [hw]
+
+private theorem bv_ct_lt_eq {w : Nat} (hw : 0 < w) (a b : BitVec w) :
+    ((((~~~a) &&& b) ||| (((~~~a) ^^^ b) &&& (a - b))) >>> (w - 1)) &&& 1 =
+      if a < b then 1 else 0 := by
+  rw [bv_top_bit_eq hw]
+  have hms : (((~~~a) &&& b) ||| (((~~~a) ^^^ b) &&& (a - b))).msb = decide (a.toNat < b.toNat) := by
+    have ha : a.toNat < 2 ^ w := a.isLt
+    have hb : b.toNat < 2 ^ w := b.isLt
+    have hp : 2 ^ w = 2 * 2 ^ (w - 1) := by
+      calc 2 ^ w = 2 ^ ((w - 1) + 1) := by congr 1; omega
+        _ = 2 * 2 ^ (w - 1) := Nat.pow_succ' ..
+    have ha' : a.toNat < 2 * 2 ^ (w - 1) := by omega
+    have hb' : b.toNat < 2 * 2 ^ (w - 1) := by omega
+    have hmsb_def : ∀ z : BitVec w, z.msb = decide (z.toNat ≥ 2 ^ (w - 1)) := fun z => by
+      rw [BitVec.msb_eq_decide]
+    simp only [BitVec.msb_or, BitVec.msb_and, BitVec.msb_xor, BitVec.msb_not]
+    simp only [hmsb_def]
+    have hsub : (a - b).toNat = (2 ^ w - b.toNat + a.toNat) % 2 ^ w := rfl
+    have hd : (a - b).toNat =
+        if a.toNat < b.toNat then 2 ^ w + a.toNat - b.toNat else a.toNat - b.toNat := by
+      rw [hsub]
+      split
+      · rw [Nat.mod_eq_of_lt (by omega)]; omega
+      · rw [show 2 ^ w - b.toNat + a.toNat = (a.toNat - b.toNat) + 2 ^ w by omega,
+          Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+    by_cases h1 : a.toNat ≥ 2 ^ (w - 1) <;> by_cases h2 : b.toNat ≥ 2 ^ (w - 1)
+    · by_cases hlt : a.toNat < b.toNat
+      · rw [ite_eq_left hlt] at hd; simp [h1, h2, hlt]; rw [← hsub, hd]; omega
+      · rw [ite_eq_right hlt] at hd; simp [h1, h2, hlt]; omega
+    · have hlt : ¬(a.toNat < b.toNat) := by omega
+      rw [ite_eq_right hlt] at hd; simp [h1, h2, hlt]
+    · have hlt : a.toNat < b.toNat := by omega
+      simp [h1, h2, hlt]; exact Or.inl hw
+    · by_cases hlt : a.toNat < b.toNat
+      · rw [ite_eq_left hlt] at hd; simp [h1, h2, hlt]; exact ⟨hw, by rw [← hsub, hd]; omega⟩
+      · rw [ite_eq_right hlt] at hd; simp [h1, h2, hlt]; omega
+  rw [hms]
+  by_cases hlt : a < b
+  · have : a.toNat < b.toNat := hlt
+    simp [hlt, this]
+  · have : ¬(a.toNat < b.toNat) := hlt
+    simp [hlt, this]
+
+private theorem bv_ct_is_zero_eq {w : Nat} (hw : 0 < w) (x : BitVec w) :
+    (1 : BitVec w) ^^^ (((x ||| (0 - x)) >>> (w - 1)) &&& 1) = if x = 0 then 1 else 0 := by
+  rw [bv_top_bit_eq hw]
+  by_cases hx : x = 0
+  · subst hx
+    have h0 : ((0 : BitVec w) ||| ((0 : BitVec w) - (0 : BitVec w))).msb = false := by simp
+    rw [h0]; simp
+  · have hx_pos : 0 < x.toNat := Nat.pos_of_ne_zero (fun h => hx (BitVec.eq_of_toNat_eq h))
+    have hx_lt : x.toNat < 2 ^ w := x.isLt
+    have hpow : 2 ^ w = 2 * 2 ^ (w - 1) := by
+      calc 2 ^ w = 2 ^ ((w - 1) + 1) := by congr 1; omega
+        _ = 2 * 2 ^ (w - 1) := Nat.pow_succ' ..
+    have hmsb : (x ||| (0 - x)).msb = true := by
+      rw [BitVec.msb_or, BitVec.msb_eq_decide, BitVec.msb_eq_decide]
+      have hneg : (0 - x).toNat = 2 ^ w - x.toNat := by
+        change (2 ^ w - x.toNat + 0) % 2 ^ w = _
+        rw [Nat.add_zero, Nat.mod_eq_of_lt (by omega)]
+      rw [hneg]
+      by_cases h1 : x.toNat ≥ 2 ^ (w - 1) <;> simp <;> omega
+    rw [if_pos hmsb, if_neg hx]
+    simp
+
+private theorem bv_and_one_idem {w : Nat} (x : BitVec w) : (x &&& 1) &&& 1 = x &&& 1 := by
+  apply BitVec.eq_of_getLsbD_eq; intro i _
+  simp only [BitVec.getLsbD_and]
+  cases ((1 : BitVec w).getLsbD i) <;> simp
+
+private theorem bv_sat_mask_eq {w : Nat} (p : Bool) :
+    (0 : BitVec w) - (if p then 1 else 0) = if p then BitVec.allOnes w else 0 := by
+  cases p
+  · simp
+  · simp only [↓reduceIte]
+    apply BitVec.eq_of_toNat_eq
+    change (2 ^ w - 1 % 2 ^ w) % 2 ^ w = 2 ^ w - 1
+    by_cases hw : w = 0
+    · subst hw; decide
+    · have hp : 1 < 2 ^ w := Nat.one_lt_two_pow hw
+      rw [Nat.mod_eq_of_lt hp, Nat.mod_eq_of_lt (by omega)]
+
+private theorem bv_select_eq {w : Nat} (p : Bool) (t f : BitVec w) :
+    let m := if p then BitVec.allOnes w else 0
+    (f &&& (~~~m)) ||| (t &&& m) = if p then t else f := by
+  cases p
+  · simp [BitVec.not_zero, BitVec.and_zero, BitVec.or_zero]
+  · simp [BitVec.not_allOnes, BitVec.and_zero, BitVec.zero_or]
+
 private theorem ct_lt_u32_spec (a b : UInt32) :
     ct_lt_u32 a b = if a < b then 1 else 0 := by
-  simp only [ct_lt_u32, shr_u32_31, Id.run, pure, Pure.pure]
-  bv_decide
+  apply UInt32.eq_of_toBitVec_eq
+  simp only [ct_lt_u32, shr_u32_31, Id.run, pure, Pure.pure,
+    UInt32.toBitVec_and, UInt32.toBitVec_shiftRight, UInt32.toBitVec_or,
+    UInt32.toBitVec_not, UInt32.toBitVec_xor, UInt32.toBitVec_sub]
+  rw [show (31 : UInt32).toBitVec = 31#32 from rfl, BitVec.ushiftRight_eq',
+    show (31#32 % 32).toNat = 31 from by decide,
+    show (1 : UInt32).toBitVec = 1 from rfl,
+    show (31 : Nat) = 32 - 1 from rfl, bv_ct_lt_eq (w := 32) (by omega)]
+  by_cases h : a < b
+  · have hbv : a.toBitVec < b.toBitVec := UInt32.lt_iff_toBitVec_lt.mp h
+    simp [h, hbv]
+  · have hbv : ¬ (a.toBitVec < b.toBitVec) := fun hl => h (UInt32.lt_iff_toBitVec_lt.mpr hl)
+    simp [h, hbv]
 
 private theorem ct_lt_u64_spec (a b : UInt64) :
     ct_lt_u64 a b = if a < b then 1 else 0 := by
-  simp only [ct_lt_u64, shr_u64_63, Id.run, pure, Pure.pure]
-  bv_decide
+  apply UInt64.eq_of_toBitVec_eq
+  simp only [ct_lt_u64, shr_u64_63, Id.run, pure, Pure.pure,
+    UInt64.toBitVec_and, UInt64.toBitVec_shiftRight, UInt64.toBitVec_or,
+    UInt64.toBitVec_not, UInt64.toBitVec_xor, UInt64.toBitVec_sub]
+  rw [show (63 : UInt64).toBitVec = 63#64 from rfl, BitVec.ushiftRight_eq',
+    show (63#64 % 64).toNat = 63 from by decide,
+    show (1 : UInt64).toBitVec = 1 from rfl,
+    show (63 : Nat) = 64 - 1 from rfl, bv_ct_lt_eq (w := 64) (by omega)]
+  by_cases h : a < b
+  · have hbv : a.toBitVec < b.toBitVec := UInt64.lt_iff_toBitVec_lt.mp h
+    simp [h, hbv]
+  · have hbv : ¬ (a.toBitVec < b.toBitVec) := fun hl => h (UInt64.lt_iff_toBitVec_lt.mpr hl)
+    simp [h, hbv]
 
 private theorem ct_is_zero_u32_spec (x : UInt32) :
     ct_is_zero_u32 x = if x == 0 then 1 else 0 := by
-  simp only [ct_is_zero_u32, shr_u32_31, Id.run, pure, Pure.pure]
-  bv_decide
+  apply UInt32.eq_of_toBitVec_eq
+  simp only [ct_is_zero_u32, shr_u32_31, Id.run, pure, Pure.pure,
+    UInt32.toBitVec_xor, UInt32.toBitVec_and, UInt32.toBitVec_shiftRight,
+    UInt32.toBitVec_or, UInt32.toBitVec_sub]
+  rw [show (31 : UInt32).toBitVec = 31#32 from rfl, BitVec.ushiftRight_eq',
+    show (31#32 % 32).toNat = 31 from by decide,
+    show (0 : UInt32).toBitVec = 0 from rfl, show (1 : UInt32).toBitVec = 1 from rfl,
+    show (31 : Nat) = 32 - 1 from rfl, bv_ct_is_zero_eq (w := 32) (by omega)]
+  by_cases hx : x = 0
+  · subst hx; simp
+  · have hbv : x.toBitVec ≠ 0 := fun h => hx (UInt32.eq_of_toBitVec_eq h)
+    rw [ite_eq_right hbv, beq_false_of_ne hx]; rfl
 
 private theorem ct_is_zero_u64_spec (x : UInt64) :
     ct_is_zero_u64 x = if x == 0 then 1 else 0 := by
-  simp only [ct_is_zero_u64, shr_u64_63, Id.run, pure, Pure.pure]
-  bv_decide
+  apply UInt64.eq_of_toBitVec_eq
+  simp only [ct_is_zero_u64, shr_u64_63, Id.run, pure, Pure.pure,
+    UInt64.toBitVec_xor, UInt64.toBitVec_and, UInt64.toBitVec_shiftRight,
+    UInt64.toBitVec_or, UInt64.toBitVec_sub]
+  rw [show (63 : UInt64).toBitVec = 63#64 from rfl, BitVec.ushiftRight_eq',
+    show (63#64 % 64).toNat = 63 from by decide,
+    show (0 : UInt64).toBitVec = 0 from rfl, show (1 : UInt64).toBitVec = 1 from rfl,
+    show (63 : Nat) = 64 - 1 from rfl, bv_ct_is_zero_eq (w := 64) (by omega)]
+  by_cases hx : x = 0
+  · subst hx; simp
+  · have hbv : x.toBitVec ≠ 0 := fun h => hx (UInt64.eq_of_toBitVec_eq h)
+    rw [ite_eq_right hbv, beq_false_of_ne hx]; rfl
 
 private theorem int_tdiv_nat_eq (a b : Nat) :
     Int.tdiv (a : Int) (b : Int) = ((a / b : Nat) : Int) := by
@@ -92,7 +241,12 @@ theorem add_sat_u32_toNat (a b : UInt32) :
     (add_sat_u32 a b).toNat = Nat.min (a.toNat + b.toNat) (2 ^ 32 - 1) := by
   have h : add_sat_u32 a b = if (a + b) < a then 0xFFFFFFFF else a + b := by
     simp only [add_sat_u32, sat_mask_u32, ct_lt_u32_spec, Id.run, pure, Pure.pure]
-    bv_decide
+    by_cases hlt : a + b < a
+    · simp only [hlt, ↓reduceIte]
+      apply UInt32.eq_of_toBitVec_eq
+      rw [UInt32.toBitVec_or, show ((0 : UInt32) - ((1 : UInt32) &&& 1)).toBitVec = BitVec.allOnes 32 from by decide,
+        BitVec.or_allOnes]; rfl
+    · simp only [hlt, ↓reduceIte, show (0 : UInt32) - ((0 : UInt32) &&& 1) = 0 from by decide, UInt32.or_zero]
   rw [h]
   have ha : a.toNat < 2 ^ 32 := a.toBitVec.isLt
   have hb : b.toNat < 2 ^ 32 := b.toBitVec.isLt
@@ -109,7 +263,12 @@ theorem add_sat_u64_toNat (a b : UInt64) :
     (add_sat_u64 a b).toNat = Nat.min (a.toNat + b.toNat) (2 ^ 64 - 1) := by
   have h : add_sat_u64 a b = if (a + b) < a then 0xFFFFFFFFFFFFFFFF else a + b := by
     simp only [add_sat_u64, sat_mask_u64, ct_lt_u64_spec, Id.run, pure, Pure.pure]
-    bv_decide
+    by_cases hlt : a + b < a
+    · simp only [hlt, ↓reduceIte]
+      apply UInt64.eq_of_toBitVec_eq
+      rw [UInt64.toBitVec_or, show ((0 : UInt64) - ((1 : UInt64) &&& 1)).toBitVec = BitVec.allOnes 64 from by decide,
+        BitVec.or_allOnes]; rfl
+    · simp only [hlt, ↓reduceIte, show (0 : UInt64) - ((0 : UInt64) &&& 1) = 0 from by decide, UInt64.or_zero]
   rw [h]
   have ha : a.toNat < 2 ^ 64 := a.toBitVec.isLt
   have hb : b.toNat < 2 ^ 64 := b.toBitVec.isLt
@@ -126,7 +285,15 @@ theorem sub_sat_u32_toNat (a b : UInt32) :
     (sub_sat_u32 a b).toNat = a.toNat - b.toNat := by
   have h : sub_sat_u32 a b = if a < b then 0 else a - b := by
     simp only [sub_sat_u32, sat_mask_u32, ct_lt_u32_spec, Id.run, pure, Pure.pure]
-    bv_decide
+    by_cases hlt : a < b
+    · simp only [hlt, ↓reduceIte]
+      apply UInt32.eq_of_toBitVec_eq
+      rw [UInt32.toBitVec_and, show (~~~((0 : UInt32) - ((1 : UInt32) &&& 1))).toBitVec = 0#32 from by decide,
+        BitVec.and_zero]; rfl
+    · simp only [hlt, ↓reduceIte]
+      apply UInt32.eq_of_toBitVec_eq
+      rw [UInt32.toBitVec_and, show (~~~((0 : UInt32) - ((0 : UInt32) &&& 1))).toBitVec = BitVec.allOnes 32 from by decide,
+        BitVec.and_allOnes]
   rw [h]
   have ha : a.toNat < 2 ^ 32 := a.toBitVec.isLt
   have hb : b.toNat < 2 ^ 32 := b.toBitVec.isLt
@@ -143,7 +310,15 @@ theorem sub_sat_u64_toNat (a b : UInt64) :
     (sub_sat_u64 a b).toNat = a.toNat - b.toNat := by
   have h : sub_sat_u64 a b = if a < b then 0 else a - b := by
     simp only [sub_sat_u64, sat_mask_u64, ct_lt_u64_spec, Id.run, pure, Pure.pure]
-    bv_decide
+    by_cases hlt : a < b
+    · simp only [hlt, ↓reduceIte]
+      apply UInt64.eq_of_toBitVec_eq
+      rw [UInt64.toBitVec_and, show (~~~((0 : UInt64) - ((1 : UInt64) &&& 1))).toBitVec = 0#64 from by decide,
+        BitVec.and_zero]; rfl
+    · simp only [hlt, ↓reduceIte]
+      apply UInt64.eq_of_toBitVec_eq
+      rw [UInt64.toBitVec_and, show (~~~((0 : UInt64) - ((0 : UInt64) &&& 1))).toBitVec = BitVec.allOnes 64 from by decide,
+        BitVec.and_allOnes]
   rw [h]
   have ha : a.toNat < 2 ^ 64 := a.toBitVec.isLt
   have hb : b.toNat < 2 ^ 64 := b.toBitVec.isLt
@@ -198,7 +373,14 @@ theorem mul_sat_u32_toNat (a b : UInt32) :
   have hbv : ∀ (lo hi : UInt32),
       (lo ||| (0 - ((1 ^^^ (if hi == 0 then 1 else 0)) &&& 1))) =
       if hi == 0 then lo else 0xFFFFFFFF := by
-    intro lo hi; bv_decide
+    intro lo hi
+    by_cases hz : (hi == 0) = true
+    · simp only [hz, ↓reduceIte, show (0 : UInt32) - ((1 ^^^ 1) &&& 1) = 0 from by decide, UInt32.or_zero]
+    · have hzf : (hi == 0) = false := Bool.eq_false_iff.mpr hz
+      simp only [hzf, Bool.false_eq_true, ↓reduceIte]
+      apply UInt32.eq_of_toBitVec_eq
+      rw [UInt32.toBitVec_or, show ((0 : UInt32) - ((1 ^^^ 0) &&& 1)).toBitVec = BitVec.allOnes 32 from by decide,
+        BitVec.or_allOnes]; rfl
   rw [hbv]
   split
   · rename_i hzero
@@ -225,7 +407,14 @@ theorem mul_sat_u64_toNat (a b : UInt64) :
   have hbv : ∀ (lo hi : UInt64),
       (lo ||| (0 - ((1 ^^^ (if hi == 0 then 1 else 0)) &&& 1))) =
       if hi == 0 then lo else 0xFFFFFFFFFFFFFFFF := by
-    intro lo hi; bv_decide
+    intro lo hi
+    by_cases hz : (hi == 0) = true
+    · simp only [hz, ↓reduceIte, show (0 : UInt64) - ((1 ^^^ 1) &&& 1) = 0 from by decide, UInt64.or_zero]
+    · have hzf : (hi == 0) = false := Bool.eq_false_iff.mpr hz
+      simp only [hzf, Bool.false_eq_true, ↓reduceIte]
+      apply UInt64.eq_of_toBitVec_eq
+      rw [UInt64.toBitVec_or, show ((0 : UInt64) - ((1 ^^^ 0) &&& 1)).toBitVec = BitVec.allOnes 64 from by decide,
+        BitVec.or_allOnes]; rfl
   have hspec := mul_wide_u64_spec a b
   simp only [mul_sat_u64, sat_mask_u64, ct_is_zero_u64_spec, Id.run, pure, Pure.pure]
   rw [hbv]
@@ -343,85 +532,155 @@ private theorem int_bmod_2_64_eq (x : Int) (hlo : -(2 ^ 64 : Int) ≤ x) (hhi : 
   dsimp only
   split <;> (try split) <;> omega
 
+private theorem sadd_ovf_msb (a b : BitVec 64) :
+    (((a ^^^ (a + b)) &&& (b ^^^ (a + b))).msb) = a.saddOverflow b := by
+  simp only [BitVec.msb_and, BitVec.msb_xor, BitVec.saddOverflow]
+  have ha_lo := a.le_toInt; have ha_hi := a.toInt_lt
+  have hb_lo := b.le_toInt; have hb_hi := b.toInt_lt
+  have hms : ∀ z : BitVec 64, z.msb = decide (z.toInt < 0) := fun z => BitVec.msb_eq_toInt
+  rw [hms a, hms b, hms (a + b), BitVec.toInt_add,
+    int_bmod_2_64_eq (a.toInt + b.toInt) (by omega) (by omega)]
+  apply Bool.eq_iff_iff.mpr
+  have hxor : ∀ p q : Bool, (p ^^ q) = true ↔ p ≠ q := by decide
+  simp only [Bool.and_eq_true, Bool.or_eq_true, hxor, ne_eq, decide_eq_decide]
+  split
+  · have hgt : 2 ^ 63 - 1 < a.toInt + b.toInt := by assumption
+    simp [show ¬(a.toInt < 0) by omega, show ¬(b.toInt < 0) by omega]; omega
+  · split
+    · have hlt : a.toInt + b.toInt < -(2 ^ 63 : Int) := by assumption
+      simp [show a.toInt < 0 by omega, show b.toInt < 0 by omega]; omega
+    · by_cases h1 : a.toInt < 0 <;> by_cases h2 : b.toInt < 0 <;>
+        by_cases h3 : a.toInt + b.toInt < 0 <;>
+        simp [h1, h2, h3] <;> omega
+
+private theorem ssub_ovf_msb (a b : BitVec 64) :
+    (((a ^^^ b) &&& (a ^^^ (a - b))).msb) = a.ssubOverflow b := by
+  simp only [BitVec.msb_and, BitVec.msb_xor, BitVec.ssubOverflow]
+  have ha_lo := a.le_toInt; have ha_hi := a.toInt_lt
+  have hb_lo := b.le_toInt; have hb_hi := b.toInt_lt
+  have hms : ∀ z : BitVec 64, z.msb = decide (z.toInt < 0) := fun z => BitVec.msb_eq_toInt
+  rw [hms a, hms b, hms (a - b), BitVec.toInt_sub,
+    int_bmod_2_64_eq (a.toInt - b.toInt) (by omega) (by omega)]
+  apply Bool.eq_iff_iff.mpr
+  have hxor : ∀ p q : Bool, (p ^^ q) = true ↔ p ≠ q := by decide
+  simp only [Bool.and_eq_true, Bool.or_eq_true, hxor, ne_eq, decide_eq_decide]
+  split
+  · have hgt : 2 ^ 63 - 1 < a.toInt - b.toInt := by assumption
+    simp [show ¬(a.toInt < 0) by omega, show b.toInt < 0 by omega]; omega
+  · split
+    · have hlt : a.toInt - b.toInt < -(2 ^ 63 : Int) := by assumption
+      simp [show a.toInt < 0 by omega, show ¬(b.toInt < 0) by omega]; omega
+    · by_cases h1 : a.toInt < 0 <;> by_cases h2 : b.toInt < 0 <;>
+        by_cases h3 : a.toInt - b.toInt < 0 <;>
+        simp [h1, h2, h3] <;> omega
+
 theorem add_sat_i64_toInt (a b : Int64) :
     (add_sat_i64 a b).toInt =
       Max.max (-(2 ^ 63 : Int)) (Min.min (2 ^ 63 - 1 : Int) (a.toInt + b.toInt)) := by
-  have hbv : ∀ (x y : Int64),
-      add_sat_i64 x y =
-      if (x > 0 && y > 0 && (x + y) < 0) then I64_MAX
-      else if (x < 0 && y < 0 && (x + y) >= 0) then I64_MIN
-      else x + y := by
-    intro x y
-    simp only [add_sat_i64, sat_mask_u64, ct_select_u64, I64_MIN, I64_MAX,
-      cast_i64_u64_eq, cast_u64_i64_eq, shr_u64_63, Id.run, pure, Pure.pure]
-    bv_decide
-  rw [hbv, int_clamp_i64_eq]
+  have hbv : (add_sat_i64 a b).toBitVec =
+      if a.toBitVec.saddOverflow b.toBitVec then
+        if a.toBitVec.msb then I64_MIN.toBitVec else I64_MAX.toBitVec
+      else
+        a.toBitVec + b.toBitVec := by
+    have htop64 : ∀ x : BitVec 64, (x >>> 63) &&& 1 = if x.msb then 1 else 0 :=
+      bv_top_bit_eq (w := 64) (by omega)
+    unfold add_sat_i64 ct_select_u64 sat_mask_u64 I64_MIN I64_MAX
+    dsimp only [Id.run, pure, Pure.pure]
+    simp only [cast_i64_u64_eq, cast_u64_i64_eq, shr_u64_63,
+      UInt64.toBitVec_or, UInt64.toBitVec_and, UInt64.toBitVec_not, UInt64.toBitVec_sub,
+      UInt64.toBitVec_xor, UInt64.toBitVec_add, UInt64.toBitVec_shiftRight]
+    rw [show (63 : UInt64).toBitVec = 63#64 from rfl]
+    simp only [BitVec.ushiftRight_eq', show (63#64 % 64).toNat = 63 from by decide]
+    rw [show (0 : UInt64).toBitVec = 0 from rfl, show (1 : UInt64).toBitVec = 1 from rfl,
+      bv_and_one_idem, bv_and_one_idem, htop64, htop64,
+      sadd_ovf_msb, bv_sat_mask_eq (w := 64) (a.toBitVec.saddOverflow b.toBitVec),
+      bv_sat_mask_eq (w := 64) a.toBitVec.msb, bv_select_eq, bv_select_eq]
+    rfl
+  rw [int_clamp_i64_eq]
+  change (add_sat_i64 a b).toBitVec.toInt = _
+  rw [hbv]
   have halo := Hiss.int64_ge_neg a
   have hahi := Hiss.int64_toInt_lt a
   have hblo := Hiss.int64_ge_neg b
   have hbhi := Hiss.int64_toInt_lt b
-  have hadd : (a + b).toInt =
-      if 2 ^ 63 - 1 < a.toInt + b.toInt then a.toInt + b.toInt - 2 ^ 64
-      else if a.toInt + b.toInt < -(2 ^ 63) then a.toInt + b.toInt + 2 ^ 64
-      else a.toInt + b.toInt := by
-    have h0 : (a + b).toInt = (a.toInt + b.toInt).bmod (2 ^ 64) := by
-      change (a.toBitVec + b.toBitVec).toInt = (a.toBitVec.toInt + b.toBitVec.toInt).bmod (2 ^ 64)
-      rw [BitVec.toInt_add]
-    rw [h0, int_bmod_2_64_eq _ (by omega) (by omega)]
-  have hmax : I64_MAX.toInt = 2 ^ 63 - 1 := by decide
-  have hmin : I64_MIN.toInt = -(2 ^ 63) := by decide
-  simp only [Bool.and_eq_true, decide_eq_true_eq, Int64.lt_iff_toInt_lt, Int64.le_iff_toInt_le,
-    show (0 : Int64).toInt = 0 by decide]
-  rw [hadd]
+  have hmax : I64_MAX.toBitVec.toInt = 2 ^ 63 - 1 := by decide
+  have hmin : I64_MIN.toBitVec.toInt = -(2 ^ 63) := by decide
+  have hovf : a.toBitVec.saddOverflow b.toBitVec =
+      decide (a.toInt + b.toInt < -(2 ^ 63 : Int) ∨ 2 ^ 63 - 1 < a.toInt + b.toInt) := by
+    unfold BitVec.saddOverflow
+    apply Bool.eq_iff_iff.mpr
+    simp only [Bool.or_eq_true, decide_eq_true_eq]
+    have ha : a.toBitVec.toInt = a.toInt := rfl
+    have hb : b.toBitVec.toInt = b.toInt := rfl
+    rw [ha, hb]; omega
+  have hmsb : a.toBitVec.msb = decide (a.toInt < 0) := BitVec.msb_eq_toInt
+  have ha_eq : a.toBitVec.toInt = a.toInt := rfl
+  have hb_eq : b.toBitVec.toInt = b.toInt := rfl
+  rw [hovf, hmsb]
   by_cases hgt : 2 ^ 63 - 1 < a.toInt + b.toInt
-  · simp only [hgt, ↓reduceIte]
-    rw [if_pos (by omega), hmax]
+  · rw [ite_eq_left hgt, decide_eq_true (Or.inr hgt), ite_eq_left rfl,
+      decide_eq_false (by omega : ¬(a.toInt < 0)), ite_eq_right Bool.false_ne_true, hmax]
   · by_cases hlt : a.toInt + b.toInt < -(2 ^ 63)
-    · simp only [hgt, hlt, ↓reduceIte]
-      rw [if_neg (by omega), if_pos (by omega), hmin]
-    · simp only [hgt, hlt, ↓reduceIte]
-      rw [if_neg (by omega), if_neg (by omega), hadd]
-      simp only [hgt, hlt, ↓reduceIte]
+    · rw [ite_eq_right hgt, ite_eq_left hlt, decide_eq_true (Or.inl hlt), ite_eq_left rfl,
+        decide_eq_true (by omega : a.toInt < 0), ite_eq_left rfl, hmin]
+    · rw [ite_eq_right hgt, ite_eq_right hlt,
+        decide_eq_false (by omega : ¬(a.toInt + b.toInt < -(2 ^ 63 : Int) ∨ 2 ^ 63 - 1 < a.toInt + b.toInt)),
+        ite_eq_right Bool.false_ne_true, BitVec.toInt_add, ha_eq, hb_eq,
+        int_bmod_2_64_eq _ (by omega) (by omega), ite_eq_right hgt, ite_eq_right hlt]
 
 theorem sub_sat_i64_toInt (a b : Int64) :
     (sub_sat_i64 a b).toInt =
       Max.max (-(2 ^ 63 : Int)) (Min.min (2 ^ 63 - 1 : Int) (a.toInt - b.toInt)) := by
-  have hbv : ∀ (x y : Int64),
-      sub_sat_i64 x y =
-      if (x >= 0 && y < 0 && (x - y) < 0) then I64_MAX
-      else if (x < 0 && y > 0 && (x - y) >= 0) then I64_MIN
-      else x - y := by
-    intro x y
-    simp only [sub_sat_i64, sat_mask_u64, ct_select_u64, I64_MIN, I64_MAX,
-      cast_i64_u64_eq, cast_u64_i64_eq, shr_u64_63, Id.run, pure, Pure.pure]
-    bv_decide
-  rw [hbv, int_clamp_i64_eq]
+  have hbv : (sub_sat_i64 a b).toBitVec =
+      if a.toBitVec.ssubOverflow b.toBitVec then
+        if a.toBitVec.msb then I64_MIN.toBitVec else I64_MAX.toBitVec
+      else
+        a.toBitVec - b.toBitVec := by
+    have htop64 : ∀ x : BitVec 64, (x >>> 63) &&& 1 = if x.msb then 1 else 0 :=
+      bv_top_bit_eq (w := 64) (by omega)
+    unfold sub_sat_i64 ct_select_u64 sat_mask_u64 I64_MIN I64_MAX
+    dsimp only [Id.run, pure, Pure.pure]
+    simp only [cast_i64_u64_eq, cast_u64_i64_eq, shr_u64_63,
+      UInt64.toBitVec_or, UInt64.toBitVec_and, UInt64.toBitVec_not, UInt64.toBitVec_sub,
+      UInt64.toBitVec_xor, UInt64.toBitVec_shiftRight]
+    rw [show (63 : UInt64).toBitVec = 63#64 from rfl]
+    simp only [BitVec.ushiftRight_eq', show (63#64 % 64).toNat = 63 from by decide]
+    rw [show (0 : UInt64).toBitVec = 0 from rfl, show (1 : UInt64).toBitVec = 1 from rfl,
+      bv_and_one_idem, bv_and_one_idem, htop64, htop64,
+      ssub_ovf_msb, bv_sat_mask_eq (w := 64) (a.toBitVec.ssubOverflow b.toBitVec),
+      bv_sat_mask_eq (w := 64) a.toBitVec.msb, bv_select_eq, bv_select_eq]
+    rfl
+  rw [int_clamp_i64_eq]
+  change (sub_sat_i64 a b).toBitVec.toInt = _
+  rw [hbv]
   have halo := Hiss.int64_ge_neg a
   have hahi := Hiss.int64_toInt_lt a
   have hblo := Hiss.int64_ge_neg b
   have hbhi := Hiss.int64_toInt_lt b
-  have hsub : (a - b).toInt =
-      if 2 ^ 63 - 1 < a.toInt - b.toInt then a.toInt - b.toInt - 2 ^ 64
-      else if a.toInt - b.toInt < -(2 ^ 63) then a.toInt - b.toInt + 2 ^ 64
-      else a.toInt - b.toInt := by
-    have h0 : (a - b).toInt = (a.toInt - b.toInt).bmod (2 ^ 64) := by
-      change (a.toBitVec - b.toBitVec).toInt = (a.toBitVec.toInt - b.toBitVec.toInt).bmod (2 ^ 64)
-      rw [BitVec.toInt_sub]
-    rw [h0, int_bmod_2_64_eq _ (by omega) (by omega)]
-  have hmax : I64_MAX.toInt = 2 ^ 63 - 1 := by decide
-  have hmin : I64_MIN.toInt = -(2 ^ 63) := by decide
-  simp only [Bool.and_eq_true, decide_eq_true_eq, Int64.lt_iff_toInt_lt, Int64.le_iff_toInt_le,
-    show (0 : Int64).toInt = 0 by decide]
-  rw [hsub]
+  have hmax : I64_MAX.toBitVec.toInt = 2 ^ 63 - 1 := by decide
+  have hmin : I64_MIN.toBitVec.toInt = -(2 ^ 63) := by decide
+  have hovf : a.toBitVec.ssubOverflow b.toBitVec =
+      decide (a.toInt - b.toInt < -(2 ^ 63 : Int) ∨ 2 ^ 63 - 1 < a.toInt - b.toInt) := by
+    unfold BitVec.ssubOverflow
+    apply Bool.eq_iff_iff.mpr
+    simp only [Bool.or_eq_true, decide_eq_true_eq]
+    have ha : a.toBitVec.toInt = a.toInt := rfl
+    have hb : b.toBitVec.toInt = b.toInt := rfl
+    rw [ha, hb]; omega
+  have hmsb : a.toBitVec.msb = decide (a.toInt < 0) := BitVec.msb_eq_toInt
+  have ha_eq : a.toBitVec.toInt = a.toInt := rfl
+  have hb_eq : b.toBitVec.toInt = b.toInt := rfl
+  rw [hovf, hmsb]
   by_cases hgt : 2 ^ 63 - 1 < a.toInt - b.toInt
-  · simp only [hgt, ↓reduceIte]
-    rw [if_pos (by omega), hmax]
+  · rw [ite_eq_left hgt, decide_eq_true (Or.inr hgt), ite_eq_left rfl,
+      decide_eq_false (by omega : ¬(a.toInt < 0)), ite_eq_right Bool.false_ne_true, hmax]
   · by_cases hlt : a.toInt - b.toInt < -(2 ^ 63)
-    · simp only [hgt, hlt, ↓reduceIte]
-      rw [if_neg (by omega), if_pos (by omega), hmin]
-    · simp only [hgt, hlt, ↓reduceIte]
-      rw [if_neg (by omega), if_neg (by omega), hsub]
-      simp only [hgt, hlt, ↓reduceIte]
+    · rw [ite_eq_right hgt, ite_eq_left hlt, decide_eq_true (Or.inl hlt), ite_eq_left rfl,
+        decide_eq_true (by omega : a.toInt < 0), ite_eq_left rfl, hmin]
+    · rw [ite_eq_right hgt, ite_eq_right hlt,
+        decide_eq_false (by omega : ¬(a.toInt - b.toInt < -(2 ^ 63 : Int) ∨ 2 ^ 63 - 1 < a.toInt - b.toInt)),
+        ite_eq_right Bool.false_ne_true, BitVec.toInt_sub, ha_eq, hb_eq,
+        int_bmod_2_64_eq _ (by omega) (by omega), ite_eq_right hgt, ite_eq_right hlt]
 
 theorem add_checked_u64_spec (a b : UInt64) :
     (add_checked_u64 a b).value = a + b ∧

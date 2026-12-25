@@ -3,7 +3,6 @@
 
 -- Formal proofs over `WingProofs.Gen.RfcH2` (translated from goose-wing/rfc/h2.goose).
 -- Covers RFC 9113 §4.1 (stream-ID/frame-type association) and §6.8 (GOAWAY Last-Stream-ID parity).
-import Std.Tactic.BVDecide
 import WingProofs.Gen.RfcH2
 
 namespace WingProofs.RfcH2Props
@@ -39,14 +38,36 @@ open WingProofs.Gen.RfcH2
 #guard validate_goaway_last_stream_id 0x80000002 true == true
 #guard validate_goaway_last_stream_id 0x80000001 false == true
 
+private theorem u32_rbit_mask (sid : UInt32) :
+    (sid ||| 0x80000000) &&& H2_MAX_STREAM_ID = sid &&& H2_MAX_STREAM_ID := by
+  apply UInt32.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [H2_MAX_STREAM_ID, UInt32.toBitVec_and, UInt32.toBitVec_or,
+    BitVec.getLsbD_and, BitVec.getLsbD_or]
+  have h31 : (0x80000000 : UInt32).toBitVec.getLsbD i = decide (i = 31) := by
+    change (2 ^ 31 : Nat).testBit i = decide (i = 31)
+    rw [Nat.testBit_two_pow]
+    by_cases h : i = 31
+    · subst h; decide
+    · simp [h, Ne.symm h]
+  have hm : (0x7FFFFFFF : UInt32).toBitVec.getLsbD i = decide (i < 31) := by
+    change (2 ^ 31 - 1 : Nat).testBit i = decide (i < 31)
+    rw [Nat.testBit_two_pow_sub_one]
+  rw [h31, hm]
+  by_cases hlt : i < 31
+  · simp [hlt, show i ≠ 31 by omega]
+  · simp [hlt]
+
+private theorem u32_mask_lsb (sid : UInt32) :
+    ((sid &&& H2_MAX_STREAM_ID) &&& 1) = (sid &&& 1) := by
+  apply UInt32.eq_of_toBitVec_eq
+  simp only [H2_MAX_STREAM_ID, UInt32.toBitVec_and, BitVec.and_assoc]
+  rw [show (0x7FFFFFFF : UInt32).toBitVec &&& (1 : UInt32).toBitVec = (1 : UInt32).toBitVec by decide]
+
 /-- RFC 9113 §4.1: The reserved high bit (R) of Stream Identifier MUST be ignored. -/
 theorem validate_stream_id_ignores_r_bit (sid : UInt32) (ft : UInt8) :
     validate_stream_id_association (sid ||| 0x80000000) ft =
     validate_stream_id_association sid ft := by
-  have hmask : (sid ||| 0x80000000) &&& H2_MAX_STREAM_ID = sid &&& H2_MAX_STREAM_ID := by
-    simp only [H2_MAX_STREAM_ID]
-    bv_decide
-  simp only [validate_stream_id_association, hmask]
+  simp only [validate_stream_id_association, u32_rbit_mask]
 
 /-- RFC 9113 §4.1: Stream-associated frames are forbidden on stream 0 (including R-bit set). -/
 theorem validate_stream_id_zero_forbids (sid : UInt32) (ft : UInt8)
@@ -82,10 +103,7 @@ theorem validate_stream_id_result_range (sid : UInt32) (ft : UInt8) :
 theorem validate_goaway_ignores_r_bit (sid : UInt32) (isClient : Bool) :
     validate_goaway_last_stream_id (sid ||| 0x80000000) isClient =
     validate_goaway_last_stream_id sid isClient := by
-  have hmask : (sid ||| 0x80000000) &&& H2_MAX_STREAM_ID = sid &&& H2_MAX_STREAM_ID := by
-    simp only [H2_MAX_STREAM_ID]
-    bv_decide
-  simp only [validate_goaway_last_stream_id, hmask]
+  simp only [validate_goaway_last_stream_id, u32_rbit_mask]
 
 /-- RFC 9113 §6.8: `0` and `2^31 - 1` (graceful shutdown) are accepted for both roles. -/
 theorem validate_goaway_special_ids (isClient : Bool) :
@@ -100,9 +118,7 @@ theorem validate_goaway_client_parity (sid : UInt32)
     validate_goaway_last_stream_id sid true = ((sid &&& 1) == 0) := by
   have hb0 : ((sid &&& H2_MAX_STREAM_ID) == 0) = false := beq_false_of_ne h0
   have hbmax : ((sid &&& H2_MAX_STREAM_ID) == H2_MAX_STREAM_ID) = false := beq_false_of_ne hmax
-  have hlsb : ((sid &&& H2_MAX_STREAM_ID) &&& 1) = (sid &&& 1) := by
-    simp only [H2_MAX_STREAM_ID]
-    bv_decide
+  have hlsb : ((sid &&& H2_MAX_STREAM_ID) &&& 1) = (sid &&& 1) := u32_mask_lsb sid
   simp [validate_goaway_last_stream_id, hb0, hbmax, hlsb]
 
 /-- RFC 9113 §6.8: Servers may only acknowledge client-initiated (odd) peer streams. -/
@@ -112,9 +128,7 @@ theorem validate_goaway_server_parity (sid : UInt32)
     validate_goaway_last_stream_id sid false = ((sid &&& 1) != 0) := by
   have hb0 : ((sid &&& H2_MAX_STREAM_ID) == 0) = false := beq_false_of_ne h0
   have hbmax : ((sid &&& H2_MAX_STREAM_ID) == H2_MAX_STREAM_ID) = false := beq_false_of_ne hmax
-  have hlsb : ((sid &&& H2_MAX_STREAM_ID) &&& 1) = (sid &&& 1) := by
-    simp only [H2_MAX_STREAM_ID]
-    bv_decide
+  have hlsb : ((sid &&& H2_MAX_STREAM_ID) &&& 1) = (sid &&& 1) := u32_mask_lsb sid
   simp [validate_goaway_last_stream_id, hb0, hbmax, hlsb]
 
 /-- Client and server GOAWAY parity rules are exact complements for interior stream IDs. -/

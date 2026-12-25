@@ -2,7 +2,6 @@
 -- Copyright (c) 2026 Lemon4ksan
 
 -- Formal proofs over `WingProofs.Gen.WingBase64` (translated from goose-wing/core/crypto/base64.goose).
-import Std.Tactic.BVDecide
 import WingProofs.Gen.WingBase64
 
 namespace WingProofs.WingBase64Props
@@ -104,13 +103,47 @@ private theorem b64_decode_eq (ch : UInt8) (ch62 ch63 : UInt32) :
     UInt32.toBitVec_and, UInt32.toBitVec_not, UInt32.toBitVec_shiftRight, UInt32.toBitVec_add]
   rfl
 
+private theorem bv8_forall_fin (p : BitVec 8 → Bool)
+    (h : ∀ hi : Fin 16, ∀ lo : Fin 16, p (BitVec.ofNat 8 (hi.val * 16 + lo.val)) = true)
+    (c : BitVec 8) : p c = true := by
+  have hc : c.toNat < 256 := c.isLt
+  have heq : BitVec.ofNat 8 ((c.toNat / 16) * 16 + c.toNat % 16) = c := by
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_ofNat, show (c.toNat / 16) * 16 + c.toNat % 16 = c.toNat by omega,
+      Nat.mod_eq_of_lt hc]
+  rw [← heq]; exact h ⟨c.toNat / 16, by omega⟩ ⟨c.toNat % 16, by omega⟩
+
+private theorem b64EncodeBv_mod64 (v ch62 ch63 : BitVec 32) :
+    b64EncodeBv v ch62 ch63 = b64EncodeBv (BitVec.ofNat 32 (v.toNat % 64)) ch62 ch63 := by
+  have hm : v &&& 63#32 = BitVec.ofNat 32 (v.toNat % 64) &&& 63#32 := by
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_and, BitVec.toNat_and, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
+      show (63 : Nat) % 2 ^ 32 = 2 ^ 6 - 1 from rfl,
+      Nat.and_two_pow_sub_one_eq_mod, Nat.and_two_pow_sub_one_eq_mod]
+    omega
+  unfold b64EncodeBv
+  dsimp only
+  rw [hm]
+
 private theorem b64_dec_enc_std_bv (v : BitVec 32) (hv : v < 64#32) :
     b64DecodeBv (b64EncodeBv v 43#32 47#32) 43#32 47#32 = v := by
-  unfold b64DecodeBv b64EncodeBv; bv_decide
+  have hlt : v.toNat < 64 := hv
+  have hv_eq : BitVec.ofNat 32 v.toNat = v :=
+    BitVec.eq_of_toNat_eq (by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)])
+  have hall : ∀ k : Fin 64,
+      b64DecodeBv (b64EncodeBv (BitVec.ofNat 32 k.val) 43#32 47#32) 43#32 47#32 =
+        BitVec.ofNat 32 k.val := by decide
+  rw [← hv_eq]; exact hall ⟨v.toNat, hlt⟩
 
 private theorem b64_dec_enc_url_bv (v : BitVec 32) (hv : v < 64#32) :
     b64DecodeBv (b64EncodeBv v 45#32 95#32) 45#32 95#32 = v := by
-  unfold b64DecodeBv b64EncodeBv; bv_decide
+  have hlt : v.toNat < 64 := hv
+  have hv_eq : BitVec.ofNat 32 v.toNat = v :=
+    BitVec.eq_of_toNat_eq (by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)])
+  have hall : ∀ k : Fin 64,
+      b64DecodeBv (b64EncodeBv (BitVec.ofNat 32 k.val) 45#32 95#32) 45#32 95#32 =
+        BitVec.ofNat 32 k.val := by decide
+  rw [← hv_eq]; exact hall ⟨v.toNat, hlt⟩
 
 /-- Standard Base64 (RFC 4648 §4) sextet encode -> decode round-trip for all `v ∈ 0..63`. -/
 theorem base64_std_decode_encode_sextet (v : UInt32) (hv : v < 64) :
@@ -131,16 +164,20 @@ theorem base64_url_decode_encode_sextet (v : UInt32) (hv : v < 64) :
 private theorem b64_enc_dec_std_bv (c : BitVec 8)
     (h : (0#32 : BitVec 32).sle (b64DecodeBv c 43#32 47#32) = true) :
     b64EncodeBv (b64DecodeBv c 43#32 47#32) 43#32 47#32 = c := by
-  unfold b64DecodeBv at h ⊢
-  unfold b64EncodeBv
-  bv_decide
+  have hall := bv8_forall_fin (fun x =>
+    !((0#32 : BitVec 32).sle (b64DecodeBv x 43#32 47#32)) ||
+    (b64EncodeBv (b64DecodeBv x 43#32 47#32) 43#32 47#32 == x)) (by decide) c
+  simp only [h, Bool.not_true, Bool.false_or, beq_iff_eq] at hall
+  exact hall
 
 private theorem b64_enc_dec_url_bv (c : BitVec 8)
     (h : (0#32 : BitVec 32).sle (b64DecodeBv c 45#32 95#32) = true) :
     b64EncodeBv (b64DecodeBv c 45#32 95#32) 45#32 95#32 = c := by
-  unfold b64DecodeBv at h ⊢
-  unfold b64EncodeBv
-  bv_decide
+  have hall := bv8_forall_fin (fun x =>
+    !((0#32 : BitVec 32).sle (b64DecodeBv x 45#32 95#32)) ||
+    (b64EncodeBv (b64DecodeBv x 45#32 95#32) 45#32 95#32 == x)) (by decide) c
+  simp only [h, Bool.not_true, Bool.false_or, beq_iff_eq] at hall
+  exact hall
 
 /-- Standard Base64 decode -> encode round-trip on every accepted ASCII byte. -/
 theorem base64_std_encode_decode_sextet (ch : UInt8) (h : 0 ≤ base64_val ch) :
@@ -178,7 +215,19 @@ theorem base64_std_alphabet_spec (v : UInt32) :
   rw [b64_encode_eq]
   have h : let c := b64EncodeBv v.toBitVec 43#32 47#32
       (65#8 ≤ c ∧ c ≤ 90#8) ∨ (97#8 ≤ c ∧ c ≤ 122#8) ∨ (48#8 ≤ c ∧ c ≤ 57#8) ∨ c = 43#8 ∨ c = 47#8 := by
-    unfold b64EncodeBv; bv_decide
+    rw [b64EncodeBv_mod64]
+    have hall : ∀ k : Fin 64,
+        let c := b64EncodeBv (BitVec.ofNat 32 k.val) 43#32 47#32
+        ((65#8 ≤ c && c ≤ 90#8) || (97#8 ≤ c && c ≤ 122#8) || (48#8 ≤ c && c ≤ 57#8) ||
+          c == 43#8 || c == 47#8) = true := by decide
+    have hk := hall ⟨v.toBitVec.toNat % 64, Nat.mod_lt _ (by decide)⟩
+    simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hk
+    rcases hk with ((((h | h) | h) | h) | h)
+    · exact Or.inl h
+    · exact Or.inr (Or.inl h)
+    · exact Or.inr (Or.inr (Or.inl h))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr h)))
   rcases h with ⟨a, b⟩ | ⟨a, b⟩ | ⟨a, b⟩ | h | h
   · exact Or.inl ⟨UInt8.le_iff_toBitVec_le.mpr a, UInt8.le_iff_toBitVec_le.mpr b⟩
   · exact Or.inr (Or.inl ⟨UInt8.le_iff_toBitVec_le.mpr a, UInt8.le_iff_toBitVec_le.mpr b⟩)
@@ -194,7 +243,19 @@ theorem base64_url_alphabet_spec (v : UInt32) :
   rw [b64_encode_eq]
   have h : let c := b64EncodeBv v.toBitVec 45#32 95#32
       (65#8 ≤ c ∧ c ≤ 90#8) ∨ (97#8 ≤ c ∧ c ≤ 122#8) ∨ (48#8 ≤ c ∧ c ≤ 57#8) ∨ c = 45#8 ∨ c = 95#8 := by
-    unfold b64EncodeBv; bv_decide
+    rw [b64EncodeBv_mod64]
+    have hall : ∀ k : Fin 64,
+        let c := b64EncodeBv (BitVec.ofNat 32 k.val) 45#32 95#32
+        ((65#8 ≤ c && c ≤ 90#8) || (97#8 ≤ c && c ≤ 122#8) || (48#8 ≤ c && c ≤ 57#8) ||
+          c == 45#8 || c == 95#8) = true := by decide
+    have hk := hall ⟨v.toBitVec.toNat % 64, Nat.mod_lt _ (by decide)⟩
+    simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hk
+    rcases hk with ((((h | h) | h) | h) | h)
+    · exact Or.inl h
+    · exact Or.inr (Or.inl h)
+    · exact Or.inr (Or.inr (Or.inl h))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr h)))
   rcases h with ⟨a, b⟩ | ⟨a, b⟩ | ⟨a, b⟩ | h | h
   · exact Or.inl ⟨UInt8.le_iff_toBitVec_le.mpr a, UInt8.le_iff_toBitVec_le.mpr b⟩
   · exact Or.inr (Or.inl ⟨UInt8.le_iff_toBitVec_le.mpr a, UInt8.le_iff_toBitVec_le.mpr b⟩)
@@ -210,10 +271,16 @@ theorem base64_decode_range (ch : UInt8) :
   rw [b64_decode_eq, b64_decode_eq]
   have h1 : (-1#32 : BitVec 32).sle (b64DecodeBv ch.toBitVec 43#32 47#32) = true ∧
       (b64DecodeBv ch.toBitVec 43#32 47#32).sle 63#32 = true := by
-    unfold b64DecodeBv; bv_decide
+    have hall := bv8_forall_fin (fun x =>
+      (-1#32 : BitVec 32).sle (b64DecodeBv x 43#32 47#32) &&
+      (b64DecodeBv x 43#32 47#32).sle 63#32) (by decide) ch.toBitVec
+    exact (Bool.and_eq_true _ _).mp hall
   have h2 : (-1#32 : BitVec 32).sle (b64DecodeBv ch.toBitVec 45#32 95#32) = true ∧
       (b64DecodeBv ch.toBitVec 45#32 95#32).sle 63#32 = true := by
-    unfold b64DecodeBv; bv_decide
+    have hall := bv8_forall_fin (fun x =>
+      (-1#32 : BitVec 32).sle (b64DecodeBv x 45#32 95#32) &&
+      (b64DecodeBv x 45#32 95#32).sle 63#32) (by decide) ch.toBitVec
+    exact (Bool.and_eq_true _ _).mp hall
   simp only [Int32.le_iff_toInt_le]
   refine ⟨⟨?_, ?_⟩, ⟨?_, ?_⟩⟩
   · simpa [b64DecodeBv, BitVec.sle_eq_decide] using h1.1
@@ -232,7 +299,16 @@ theorem base64_std_url_agree (ch : UInt8)
     ⟨fun e => h.1 (UInt8.toBitVec_inj.mp e), fun e => h.2.1 (UInt8.toBitVec_inj.mp e),
      fun e => h.2.2.1 (UInt8.toBitVec_inj.mp e), fun e => h.2.2.2 (UInt8.toBitVec_inj.mp e)⟩
   have hbv : b64DecodeBv ch.toBitVec 43#32 47#32 = b64DecodeBv ch.toBitVec 45#32 95#32 := by
-    unfold b64DecodeBv; bv_decide
+    have hall := bv8_forall_fin (fun x =>
+      (x == 43#8) || (x == 47#8) || (x == 45#8) || (x == 95#8) ||
+      (b64DecodeBv x 43#32 47#32 == b64DecodeBv x 45#32 95#32)) (by decide) ch.toBitVec
+    simp only [Bool.or_eq_true, beq_iff_eq] at hall
+    rcases hall with ((((h1 | h2) | h3) | h4) | heq)
+    · exact absurd h1 hne.1
+    · exact absurd h2 hne.2.1
+    · exact absurd h3 hne.2.2.1
+    · exact absurd h4 hne.2.2.2
+    · exact heq
   simpa [b64DecodeBv] using hbv
 
 /-- `base64_unpadded_len` accepts empty input with length `0`. -/

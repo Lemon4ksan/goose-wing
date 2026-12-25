@@ -10,6 +10,7 @@ import difflib
 import hashlib
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -387,6 +388,25 @@ def _download_hiss(cache_dir: Path) -> Path:
     return exe_path
 
 
+def _hiss_version_matches(exe: Path) -> bool:
+    expected = HISS_VERSION.lstrip("v")
+    try:
+        res = subprocess.run(
+            [str(exe), "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if res.returncode != 0:
+        return False
+    combined = f"{res.stdout}\n{res.stderr}"
+    return bool(re.search(rf"(?:^|\s)v?{re.escape(expected)}(?:\s|$)", combined))
+
+
 def find_hiss_bin(repo_root: Path, explicit: str | None) -> Path:
     if explicit:
         p = Path(explicit)
@@ -402,12 +422,14 @@ def find_hiss_bin(repo_root: Path, explicit: str | None) -> Path:
         return p
 
     local_bin = repo_root / "bin" / _exe_name()
-    if local_bin.is_file():
+    if local_bin.is_file() and _hiss_version_matches(local_bin):
         return local_bin
 
     on_path = shutil.which(_exe_name())
     if on_path:
-        return Path(on_path)
+        path_bin = Path(on_path)
+        if _hiss_version_matches(path_bin):
+            return path_bin
 
     cache_root = Path(os.environ.get("HISS_CACHE_DIR", repo_root / "lean" / ".lake" / "hiss-bin"))
     return _download_hiss(cache_root)

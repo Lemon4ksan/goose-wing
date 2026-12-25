@@ -2,7 +2,6 @@
 -- Copyright (c) 2026 Lemon4ksan
 
 -- Formal proofs over `WingProofs.Gen.RfcWs` (translated from goose-wing/rfc/ws.goose).
-import Std.Tactic.BVDecide
 import WingProofs.Gen.RfcWs
 
 namespace WingProofs.RfcWsProps
@@ -50,23 +49,43 @@ open WingProofs.Gen.RfcWs
 #guard is_valid_ws_close_code 4999 == true
 #guard is_valid_ws_close_code 5000 == false
 
+private theorem u8_forall (p : UInt8 → Bool)
+    (h : ∀ hi : Fin 16, ∀ lo : Fin 16, p (UInt8.ofNat (hi.val * 16 + lo.val)) = true)
+    (b : UInt8) : p b = true := by
+  have hlt : b.toNat < 256 := b.toBitVec.isLt
+  have hb : UInt8.ofNat ((b.toNat / 16) * 16 + b.toNat % 16) = b := by
+    apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+    change ((b.toNat / 16) * 16 + b.toNat % 16) % 256 = b.toNat
+    rw [show (b.toNat / 16) * 16 + b.toNat % 16 = b.toNat by omega, Nat.mod_eq_of_lt hlt]
+  rw [← hb]; exact h ⟨b.toNat / 16, by omega⟩ ⟨b.toNat % 16, by omega⟩
+
 /-- RFC 6455 §5.2: `is_ws_control_opcode` matches exactly the 4-bit control range `0x08..0x0F`. -/
 theorem is_ws_control_opcode_spec (opcode : UInt8) :
     is_ws_control_opcode opcode = true ↔ (0x08 ≤ opcode ∧ opcode ≤ 0x0F) := by
-  simp only [is_ws_control_opcode, Id.run, pure, Pure.pure]
-  bv_decide
+  have h := u8_forall (fun x => is_ws_control_opcode x == (decide (0x08 ≤ x) && decide (x ≤ 0x0F)))
+    (by decide) opcode
+  simp only [beq_iff_eq] at h
+  rw [h, Bool.and_eq_true, decide_eq_true_eq, decide_eq_true_eq]
 
 /-- No data opcode (`0x0..0x7`) is classified as a control opcode. -/
 theorem data_opcodes_not_control (opcode : UInt8) (h : opcode ≤ 0x07) :
     is_ws_control_opcode opcode = false := by
-  simp only [is_ws_control_opcode, Id.run, pure, Pure.pure]
-  bv_decide
+  cases hval : is_ws_control_opcode opcode
+  · rfl
+  · rw [is_ws_control_opcode_spec] at hval
+    have h1 : 8 ≤ opcode.toNat := UInt8.le_iff_toNat_le.mp hval.1
+    have h2 : opcode.toNat ≤ 7 := UInt8.le_iff_toNat_le.mp h
+    omega
 
 /-- Any opcode with reserved upper bits (`≥ 0x10`) is rejected by `is_ws_control_opcode`. -/
 theorem upper_bits_not_control (opcode : UInt8) (h : 0x10 ≤ opcode) :
     is_ws_control_opcode opcode = false := by
-  simp only [is_ws_control_opcode, Id.run, pure, Pure.pure]
-  bv_decide
+  cases hval : is_ws_control_opcode opcode
+  · rfl
+  · rw [is_ws_control_opcode_spec] at hval
+    have h1 : opcode.toNat ≤ 15 := UInt8.le_iff_toNat_le.mp hval.2
+    have h2 : 16 ≤ opcode.toNat := UInt8.le_iff_toNat_le.mp h
+    omega
 
 set_option maxRecDepth 2048 in
 private theorem ws_opcode_lut_size : WS_OPCODE_LUT.size = 256 := rfl
@@ -151,10 +170,27 @@ theorem is_valid_ws_close_code_spec (code : UInt16) :
       ((1000 ≤ code ∧ code ≤ 1003) ∨
        (1007 ≤ code ∧ code ≤ 1014) ∨
        (3000 ≤ code ∧ code ≤ 4999)) := by
+  have c1000 : (1000 : UInt16).toNat = 1000 := rfl
+  have c1003 : (1003 : UInt16).toNat = 1003 := rfl
+  have c1004 : (1004 : UInt16).toNat = 1004 := rfl
+  have c1005 : (1005 : UInt16).toNat = 1005 := rfl
+  have c1006 : (1006 : UInt16).toNat = 1006 := rfl
+  have c1007 : (1007 : UInt16).toNat = 1007 := rfl
+  have c1014 : (1014 : UInt16).toNat = 1014 := rfl
+  have c1015 : (1015 : UInt16).toNat = 1015 := rfl
+  have c1016 : (1016 : UInt16).toNat = 1016 := rfl
+  have c3000 : (3000 : UInt16).toNat = 3000 := rfl
+  have c4999 : (4999 : UInt16).toNat = 4999 := rfl
+  have c5000 : (5000 : UInt16).toNat = 5000 := rfl
   unfold is_valid_ws_close_code
   simp only [Id.run, pure, Pure.pure]
   repeat' split
-  all_goals bv_decide
+  all_goals
+    simp only [Bool.false_eq_true, false_iff, true_iff, Bool.or_eq_true, Bool.and_eq_true,
+      decide_eq_true_eq, beq_iff_eq, UInt16.le_iff_toNat_le, UInt16.lt_iff_toNat_lt,
+      ← UInt16.toNat_inj, c1000, c1003, c1004, c1005, c1006, c1007, c1014, c1015, c1016,
+      c3000, c4999, c5000] at *
+    omega
 
 /-- RFC 6455 §7.4.1: forbidden close codes `1004, 1005, 1006, 1015` are rejected. -/
 theorem forbidden_ws_close_codes_rejected (code : UInt16)
@@ -168,7 +204,12 @@ theorem reserved_ws_close_codes_rejected (code : UInt16) (hlo : 1016 ≤ code) (
   cases hval : is_valid_ws_close_code code
   · rfl
   · rw [is_valid_ws_close_code_spec] at hval
-    bv_decide
+    have hlo' : 1016 ≤ code.toNat := UInt16.le_iff_toNat_le.mp hlo
+    have hhi' : code.toNat < 3000 := UInt16.lt_iff_toNat_lt.mp hhi
+    simp only [UInt16.le_iff_toNat_le] at hval
+    change (1000 ≤ code.toNat ∧ code.toNat ≤ 1003) ∨
+      (1007 ≤ code.toNat ∧ code.toNat ≤ 1014) ∨ (3000 ≤ code.toNat ∧ code.toNat ≤ 4999) at hval
+    omega
 
 /-- RFC 6455 §7.4.2: out-of-range close codes (`< 1000` or `≥ 5000`) are rejected. -/
 theorem out_of_range_ws_close_codes_rejected (code : UInt16) (h : code < 1000 ∨ code ≥ 5000) :
@@ -176,7 +217,14 @@ theorem out_of_range_ws_close_codes_rejected (code : UInt16) (h : code < 1000 �
   cases hval : is_valid_ws_close_code code
   · rfl
   · rw [is_valid_ws_close_code_spec] at hval
-    bv_decide
+    have h' : code.toNat < 1000 ∨ 5000 ≤ code.toNat := by
+      rcases h with h1 | h2
+      · left; exact UInt16.lt_iff_toNat_lt.mp h1
+      · right; exact UInt16.le_iff_toNat_le.mp h2
+    simp only [UInt16.le_iff_toNat_le] at hval
+    change (1000 ≤ code.toNat ∧ code.toNat ≤ 1003) ∨
+      (1007 ≤ code.toNat ∧ code.toNat ≤ 1014) ∨ (3000 ≤ code.toNat ∧ code.toNat ≤ 4999) at hval
+    omega
 
 /-- Private-use / registered close codes `3000..4999` are always valid on the wire. -/
 theorem app_ws_close_codes_valid (code : UInt16) (hlo : 3000 ≤ code) (hhi : code ≤ 4999) :

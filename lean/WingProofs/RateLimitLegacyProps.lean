@@ -5,7 +5,6 @@
 -- (translated from goose-wing/security/rate_limit_internal.goose).
 -- Documents the `gcra-floor-clamp` bug absent from `security/rate_limit_internal.goose:24`
 -- (fixed in `core/time/gcra.goose:74`).
-import Std.Tactic.BVDecide
 import WingProofs.Gen.RateLimitLegacy
 
 namespace WingProofs.RateLimitLegacyProps
@@ -16,26 +15,121 @@ open WingProofs.Gen.RateLimitLegacy
 private theorem shr_u64_63 (x : UInt64) : Hiss.shr x 63 = x >>> 63 := by
   rw [shr_u64_nat_eq]; rfl
 
+private theorem bv_top_bit_eq {w : Nat} (hw : 0 < w) (x : BitVec w) :
+    (x >>> (w - 1)) &&& 1 = if x.msb then 1 else 0 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  rw [BitVec.getLsbD_and, BitVec.getLsbD_ushiftRight]
+  cases i with
+  | zero =>
+    have h1 : (1 : BitVec w).getLsbD 0 = true := by
+      rw [show (1 : BitVec w) = BitVec.ofNat w 1 from rfl, BitVec.getLsbD_ofNat]
+      simp [Nat.testBit_zero]; exact hw
+    have hms : x.getLsbD (w - 1) = x.msb := (BitVec.msb_eq_getLsbD_last x).symm
+    rw [show w - 1 + 0 = w - 1 by omega, h1, hms]
+    cases x.msb <;> simp [hw]
+  | succ k =>
+    have h1 : (1 : BitVec w).getLsbD (k + 1) = false := by
+      rw [show (1 : BitVec w) = BitVec.ofNat w 1 from rfl, BitVec.getLsbD_ofNat]
+      simp [Nat.testBit_succ]
+    rw [h1]
+    cases x.msb <;> simp [hw]
+
+private theorem bv_ct_lt_eq {w : Nat} (hw : 0 < w) (a b : BitVec w) :
+    ((((~~~a) &&& b) ||| (((~~~a) ^^^ b) &&& (a - b))) >>> (w - 1)) &&& 1 =
+      if a < b then 1 else 0 := by
+  rw [bv_top_bit_eq hw]
+  have hms : (((~~~a) &&& b) ||| (((~~~a) ^^^ b) &&& (a - b))).msb = decide (a.toNat < b.toNat) := by
+    have ha : a.toNat < 2 ^ w := a.isLt
+    have hb : b.toNat < 2 ^ w := b.isLt
+    have hp : 2 ^ w = 2 * 2 ^ (w - 1) := by
+      calc 2 ^ w = 2 ^ ((w - 1) + 1) := by congr 1; omega
+        _ = 2 * 2 ^ (w - 1) := Nat.pow_succ' ..
+    have ha' : a.toNat < 2 * 2 ^ (w - 1) := by omega
+    have hb' : b.toNat < 2 * 2 ^ (w - 1) := by omega
+    have hmsb_def : ∀ z : BitVec w, z.msb = decide (z.toNat ≥ 2 ^ (w - 1)) := fun z => by
+      rw [BitVec.msb_eq_decide]
+    simp only [BitVec.msb_or, BitVec.msb_and, BitVec.msb_xor, BitVec.msb_not]
+    simp only [hmsb_def]
+    have hsub : (a - b).toNat = (2 ^ w - b.toNat + a.toNat) % 2 ^ w := rfl
+    have hd : (a - b).toNat =
+        if a.toNat < b.toNat then 2 ^ w + a.toNat - b.toNat else a.toNat - b.toNat := by
+      rw [hsub]
+      split
+      · rw [Nat.mod_eq_of_lt (by omega)]; omega
+      · rw [show 2 ^ w - b.toNat + a.toNat = (a.toNat - b.toNat) + 2 ^ w by omega,
+          Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+    by_cases h1 : a.toNat ≥ 2 ^ (w - 1) <;> by_cases h2 : b.toNat ≥ 2 ^ (w - 1)
+    · by_cases hlt : a.toNat < b.toNat
+      · rw [ite_eq_left hlt] at hd; simp [h1, h2, hlt]; rw [← hsub, hd]; omega
+      · rw [ite_eq_right hlt] at hd; simp [h1, h2, hlt]; omega
+    · have hlt : ¬(a.toNat < b.toNat) := by omega
+      rw [ite_eq_right hlt] at hd; simp [h1, h2, hlt]
+    · have hlt : a.toNat < b.toNat := by omega
+      simp [h1, h2, hlt]; exact Or.inl hw
+    · by_cases hlt : a.toNat < b.toNat
+      · rw [ite_eq_left hlt] at hd; simp [h1, h2, hlt]; exact ⟨hw, by rw [← hsub, hd]; omega⟩
+      · rw [ite_eq_right hlt] at hd; simp [h1, h2, hlt]; omega
+  rw [hms]
+  by_cases hlt : a < b
+  · have : a.toNat < b.toNat := hlt
+    simp [hlt, this]
+  · have : ¬(a.toNat < b.toNat) := hlt
+    simp [hlt, this]
+
 private theorem ct_lt_u64_spec (a b : UInt64) :
     ct_lt_u64 a b = if a < b then 1 else 0 := by
-  simp only [ct_lt_u64, shr_u64_63, Id.run, pure, Pure.pure]
-  bv_decide
+  apply UInt64.eq_of_toBitVec_eq
+  simp only [ct_lt_u64, shr_u64_63, Id.run, pure, Pure.pure,
+    UInt64.toBitVec_and, UInt64.toBitVec_shiftRight, UInt64.toBitVec_or,
+    UInt64.toBitVec_not, UInt64.toBitVec_xor, UInt64.toBitVec_sub]
+  rw [show (63 : UInt64).toBitVec = 63#64 from rfl, BitVec.ushiftRight_eq',
+    show (63#64 % 64).toNat = 63 from by decide,
+    show (1 : UInt64).toBitVec = 1 from rfl,
+    show (63 : Nat) = 64 - 1 from rfl, bv_ct_lt_eq (w := 64) (by omega)]
+  by_cases h : a < b
+  · have hbv : a.toBitVec < b.toBitVec := UInt64.lt_iff_toBitVec_lt.mp h
+    simp [h, hbv]
+  · have hbv : ¬ (a.toBitVec < b.toBitVec) := fun hl => h (UInt64.lt_iff_toBitVec_lt.mpr hl)
+    simp [h, hbv]
 
 private theorem ct_mask_u64_spec (bit : UInt64) :
     ct_mask_u64 bit = if (bit &&& 1) == 1 then 0xFFFFFFFFFFFFFFFF else 0 := by
   simp only [ct_mask_u64, id, Id.run, pure, Pure.pure]
-  bv_decide
+  have hmod : (bit &&& 1).toNat = bit.toNat % 2 := by
+    rw [UInt64.toNat_and, show (1 : UInt64).toNat = 1 from rfl]
+    exact Nat.and_two_pow_sub_one_eq_mod bit.toNat 1
+  have hcases : (bit &&& 1) = 0 ∨ (bit &&& 1) = 1 := by
+    by_cases h : bit.toNat % 2 = 0
+    · left; exact UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (by change (bit &&& 1).toNat = 0; omega))
+    · right; exact UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (by change (bit &&& 1).toNat = 1; omega))
+  rcases hcases with h | h <;> rw [h] <;> decide
 
 private theorem ct_max_u64_spec (a b : UInt64) :
     ct_max_u64 a b = if b < a then a else b := by
   simp only [ct_max_u64, ct_mask_u64_spec, ct_lt_u64_spec, ct_select_u64, Id.run, pure, Pure.pure]
-  bv_decide
+  by_cases h : b < a
+  · simp only [h, ↓reduceIte, show ((1 : UInt64) &&& 1 == 1) = true by decide]
+    apply UInt64.eq_of_toBitVec_eq
+    simp only [UInt64.toBitVec_or, UInt64.toBitVec_and, UInt64.toBitVec_not]
+    rw [show (0xFFFFFFFFFFFFFFFF : UInt64).toBitVec = BitVec.allOnes 64 from by decide,
+      BitVec.not_allOnes, BitVec.and_zero, BitVec.and_allOnes, BitVec.zero_or]
+  · simp only [h, ↓reduceIte, show ((0 : UInt64) &&& 1 == 1) = false by decide, Bool.false_eq_true]
+    apply UInt64.eq_of_toBitVec_eq
+    simp only [UInt64.toBitVec_or, UInt64.toBitVec_and, UInt64.toBitVec_not]
+    rw [show (0 : UInt64).toBitVec = 0#64 from rfl,
+      BitVec.not_zero, BitVec.and_allOnes, BitVec.and_zero, BitVec.or_zero]
 
 private theorem add_sat_u64_toNat (a b : UInt64) :
     (add_sat_u64 a b).toNat = Nat.min (a.toNat + b.toNat) (2 ^ 64 - 1) := by
   have h : add_sat_u64 a b = if (a + b) < a then 0xFFFFFFFFFFFFFFFF else a + b := by
     simp only [add_sat_u64, sat_mask_u64, ct_lt_u64_spec, Id.run, pure, Pure.pure]
-    bv_decide
+    by_cases hlt : a + b < a
+    · simp only [hlt, ↓reduceIte]
+      apply UInt64.eq_of_toBitVec_eq
+      rw [UInt64.toBitVec_or, show ((0 : UInt64) - ((1 : UInt64) &&& 1)).toBitVec = BitVec.allOnes 64 from by decide,
+        BitVec.or_allOnes]; rfl
+    · simp only [hlt, ↓reduceIte, show (0 : UInt64) - ((0 : UInt64) &&& 1) = 0 from by decide, UInt64.or_zero]
   rw [h]
   have ha : a.toNat < 2 ^ 64 := a.toBitVec.isLt
   have hb : b.toNat < 2 ^ 64 := b.toBitVec.isLt
