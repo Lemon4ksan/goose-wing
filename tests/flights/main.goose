@@ -17,25 +17,22 @@ import wing.h1.pipeline;
 import wing.h1.client;
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
-import regress.verify_regression_app_builder_c1;
-import regress.verify_regression_app_builder_c2;
-import regress.verify_regression_crypto_auth_c1;
-import regress.verify_regression_crypto_auth_c2;
-import regress.verify_regression_protocol_smuggler_c1;
-import regress.verify_regression_protocol_smuggler_c2;
-import regress.verify_regression_review_fixes;
-import regress.regress_anti_cut_corners;
-import regress.regress_core_auth_sec_uncut;
-import regress.regress_cr_client_cli;
-import regress.regress_cr_core_auth;
-import regress.regress_cr_quic_http;
-import regress.regress_cr_server_proxy;
-import regress.regress_cr_tls_shim;
-import regress.regress_h1_uncut;
-import regress.regress_h2_window_recv;
-import regress.regress_http_h2_fp_uncut;
-import regress.regress_quic_h3_masque_uncut;
-import regress.regress_tls_simd_uncut;
+import regress.anti_cut_corners;
+import regress.app_builder;
+import regress.client_cli_review;
+import regress.core_auth_review;
+import regress.core_auth_sec;
+import regress.crypto_auth;
+import regress.h1_modular;
+import regress.h2_window_recv;
+import regress.http_h2_fp;
+import regress.protocol_smuggler;
+import regress.quic_h3_masque;
+import regress.quic_http_review;
+import regress.review_fixes;
+import regress.server_proxy_review;
+import regress.tls_shim_review;
+import regress.tls_simd;
 
 namespace core = wing_core;
 
@@ -46,84 +43,72 @@ namespace core = wing_core;
 // =============================================================================
 
 fn write_flight_list() {
-    write_stdout("verify_regression_app_builder_c1\n");
-    write_stdout("verify_regression_app_builder_c2\n");
-    write_stdout("verify_regression_crypto_auth_c1\n");
-    write_stdout("verify_regression_crypto_auth_c2\n");
-    write_stdout("verify_regression_protocol_smuggler_c1\n");
-    write_stdout("verify_regression_protocol_smuggler_c2\n");
-    write_stdout("verify_regression_review_fixes\n");
-    write_stdout("regress_anti_cut_corners\n");
-    write_stdout("regress_core_auth_sec_uncut\n");
-    write_stdout("regress_cr_client_cli\n");
-    write_stdout("regress_cr_core_auth\n");
-    write_stdout("regress_cr_quic_http\n");
-    write_stdout("regress_cr_server_proxy\n");
-    write_stdout("regress_cr_tls_shim\n");
-    write_stdout("regress_h1_uncut\n");
-    write_stdout("regress_h2_window_recv\n");
-    write_stdout("regress_http_h2_fp_uncut\n");
-    write_stdout("regress_quic_h3_masque_uncut\n");
-    write_stdout("regress_tls_simd_uncut\n");
+    write_stdout("anti_cut_corners\n");
+    write_stdout("app_builder\n");
+    write_stdout("client_cli_review\n");
+    write_stdout("core_auth_review\n");
+    write_stdout("core_auth_sec\n");
+    write_stdout("crypto_auth\n");
+    write_stdout("h1_modular\n");
+    write_stdout("h2_window_recv\n");
+    write_stdout("http_h2_fp\n");
+    write_stdout("protocol_smuggler\n");
+    write_stdout("quic_h3_masque\n");
+    write_stdout("quic_http_review\n");
+    write_stdout("review_fixes\n");
+    write_stdout("server_proxy_review\n");
+    write_stdout("tls_shim_review\n");
+    write_stdout("tls_simd\n");
 }
 
 fn dispatch_flight(name: const u8[:]) -> i32, bool {
-    if name == "verify_regression_app_builder_c1" {
-        return flight_verify_regression_app_builder_c1::run(), true;
+    if name == "anti_cut_corners" {
+        return flight_anti_cut_corners::run(), true;
     }
-    if name == "verify_regression_app_builder_c2" {
-        return flight_verify_regression_app_builder_c2::run(), true;
+    if name == "app_builder" {
+        return flight_app_builder::run(), true;
     }
-    if name == "verify_regression_crypto_auth_c1" {
-        return flight_verify_regression_crypto_auth_c1::run(), true;
+    if name == "client_cli_review" {
+        return flight_client_cli_review::run(), true;
     }
-    if name == "verify_regression_crypto_auth_c2" {
-        return flight_verify_regression_crypto_auth_c2::run(), true;
+    if name == "core_auth_review" {
+        return flight_core_auth_review::run(), true;
     }
-    if name == "verify_regression_protocol_smuggler_c1" {
-        return flight_verify_regression_protocol_smuggler_c1::run(), true;
+    if name == "core_auth_sec" {
+        return flight_core_auth_sec::run(), true;
     }
-    if name == "verify_regression_protocol_smuggler_c2" {
-        return flight_verify_regression_protocol_smuggler_c2::run(), true;
+    if name == "crypto_auth" {
+        return flight_crypto_auth::run(), true;
     }
-    if name == "verify_regression_review_fixes" {
-        return flight_verify_regression_review_fixes::run(), true;
+    if name == "h1_modular" {
+        return flight_h1_modular::run(), true;
     }
-    if name == "regress_anti_cut_corners" {
-        return flight_regress_anti_cut_corners::run(), true;
+    if name == "h2_window_recv" {
+        return flight_h2_window_recv::run(), true;
     }
-    if name == "regress_core_auth_sec_uncut" {
-        return flight_regress_core_auth_sec_uncut::run(), true;
+    if name == "http_h2_fp" {
+        return flight_http_h2_fp::run(), true;
     }
-    if name == "regress_cr_client_cli" {
-        return flight_regress_cr_client_cli::run(), true;
+    if name == "protocol_smuggler" {
+        return flight_protocol_smuggler::run(), true;
     }
-    if name == "regress_cr_core_auth" {
-        return flight_regress_cr_core_auth::run(), true;
+    if name == "quic_h3_masque" {
+        return flight_quic_h3_masque::run(), true;
     }
-    if name == "regress_cr_quic_http" {
-        return flight_regress_cr_quic_http::run(), true;
+    if name == "quic_http_review" {
+        return flight_quic_http_review::run(), true;
     }
-    if name == "regress_cr_server_proxy" {
-        return flight_regress_cr_server_proxy::run(), true;
+    if name == "review_fixes" {
+        return flight_review_fixes::run(), true;
     }
-    if name == "regress_cr_tls_shim" {
-        return flight_regress_cr_tls_shim::run(), true;
+    if name == "server_proxy_review" {
+        return flight_server_proxy_review::run(), true;
     }
-    if name == "regress_h1_uncut" {
-        return flight_regress_h1_uncut::run(), true;
+    if name == "tls_shim_review" {
+        return flight_tls_shim_review::run(), true;
     }
-    if name == "regress_h2_window_recv" {
-        return flight_regress_h2_window_recv::run(), true;
-    }
-    if name == "regress_http_h2_fp_uncut" {
-        return flight_regress_http_h2_fp_uncut::run(), true;
-    }
-    if name == "regress_quic_h3_masque_uncut" {
-        return flight_regress_quic_h3_masque_uncut::run(), true;
-    }
-    if name == "regress_tls_simd_uncut" {
-        return flight_regress_tls_simd_uncut::run(), true;
+    if name == "tls_simd" {
+        return flight_tls_simd::run(), true;
     }
     return 0, false;
 }

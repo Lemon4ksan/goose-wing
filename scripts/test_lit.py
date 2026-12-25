@@ -167,14 +167,15 @@ def main() -> int:
         ]
         for fut in as_completed(futures):
             tf, rc, ms, stdout, stderr = fut.result()
+            rel_tf = tf.relative_to(lit_dir).as_posix()
             if rc == 0:
                 passed += 1
-                print_colored(f"  [PASS] {tf.name} ({ms} ms)", "green")
+                print_colored(f"  [PASS] {rel_tf} ({ms} ms)", "green")
                 if args.verbose and stdout:
                     print(stdout)
             else:
                 failed += 1
-                print_colored(f"  [FAIL] {tf.name} (exit {rc}, {ms} ms)", "red")
+                print_colored(f"  [FAIL] {rel_tf} (exit {rc}, {ms} ms)", "red")
                 if stdout:
                     print_colored(stdout, "yellow")
                 if stderr:

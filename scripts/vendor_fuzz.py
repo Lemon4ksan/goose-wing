@@ -394,7 +394,7 @@ def main() -> int:
         flush=True,
     )
     res_bogo = subprocess.run(
-        ["goose-lit", "tests/lit/verify_bogo_x509_limbo.goose"],
+        ["goose-lit", "tests/lit/crypto_tls/verify_bogo_x509_limbo.goose"],
         cwd=root,
     )
     if res_bogo.returncode != 0:

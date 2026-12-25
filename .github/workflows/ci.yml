@@ -424,12 +424,12 @@ jobs:
             python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$LIT_DIR/lit.zip" "$LIT_DIR"
             LIT_BIN="$LIT_DIR/goose-lit.exe"
           fi
-          "$LIT_BIN" tests/lit/verify_prerelease_fixes.goose
-          "$LIT_BIN" tests/lit/verify_vulkan_h1_pipeline.goose
-          "$LIT_BIN" tests/lit/verify_dst_simulation.goose
-          "$LIT_BIN" tests/lit/verify_checkfree_ingress_budget.goose
-          "$LIT_BIN" tests/lit/verify_streaming_and_tls_backend.goose
-          "$LIT_BIN" tests/lit/verify_solid_composition.goose
+          "$LIT_BIN" tests/lit/wire_cross/verify_prerelease_fixes.goose
+          "$LIT_BIN" tests/lit/http/verify_vulkan_h1_pipeline.goose
+          "$LIT_BIN" tests/lit/net_dns/verify_dst_simulation.goose
+          "$LIT_BIN" tests/lit/wire_cross/verify_checkfree_ingress_budget.goose
+          "$LIT_BIN" tests/lit/wire_cross/verify_streaming_and_tls_backend.goose
+          "$LIT_BIN" tests/lit/wire_cross/verify_solid_composition.goose
 
   fuzz-ram-and-time:
     name: Fuzz constant-RAM and O(n) time budget
@@ -488,8 +488,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .lit/cache/cov
-          goose-lit cov auth --tests tests/auth_test.goose -j 2 --lcov .lit/cache/cov/auth.info
-          goose-lit cov http --tests tests/http1_test.goose --tests tests/http_cache_test.goose --tests tests/http_multipart_test.goose --tests tests/http_ohttp_test.goose -j 2 --lcov .lit/cache/cov/http.info
+          goose-lit cov auth --tests tests/unit/auth/auth_test.goose -j 2 --lcov .lit/cache/cov/auth.info
+          goose-lit cov http --tests tests/unit/http/http1_test.goose --tests tests/unit/http/http_cache_test.goose --tests tests/unit/http/http_multipart_test.goose --tests tests/unit/http/http_ohttp_test.goose -j 2 --lcov .lit/cache/cov/http.info
           cat .lit/cache/cov/auth.info .lit/cache/cov/http.info > .lit/cache/cov/merged.info
           goose-lit gate auth/pkce.goose 25 --require-cov
           goose-lit gate http/digest_fields.goose 25 --require-cov
@@ -512,7 +512,7 @@ jobs:
       - name: Enforce zero kept bounds checks across all targets
         run: |
           goose fetch wing.goose
-          goose fetch tests/security_pr36_regress_test.goose
+          goose fetch tests/unit/security/security_pr36_test.goose
           python scripts/check_zero_bce.py --all
 
   unit-tests:
@@ -561,6 +561,33 @@ jobs:
       - name: Run sharded LIT verification suites
         run: |
           python scripts/test_lit.py --pattern "${{ needs.changes.outputs.lit_pattern }}" --shard "${{ matrix.shard }}/4" -j 3
+
+  flights:
+    name: Regression flights
+    needs: changes
+    if: needs.changes.outputs.lit == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
+
+      - name: Install goose-lit v0.1.0
+        run: |
+          curl -sSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/Lemon4ksan/goose-lit/releases/download/v0.1.0/goose-lit-v0.1.0-linux-x64.tar.gz | sudo tar -xz -C /usr/local/bin
+          sudo chmod +x /usr/local/bin/goose-lit
+
+      - name: Build and run regression flights
+        run: |
+          python scripts/run_flights.py -f
 
   differential-oracles:
     name: Differential oracle suites
