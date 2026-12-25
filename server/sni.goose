@@ -53,11 +53,9 @@ struct SniMtlsPolicy {
 }
 
 struct SniRegistryMeta {
-    slots_off:  i64  = 0,
-    slots_cap:  i64  = 0,
-    count:      i32  = 0,
-    generation: u64  = 0,
-    active:     bool = false,
+    slots_off: i64 = 0,
+    slots_cap: i64 = 0,
+    count:     i32 = 0,
 }
 
 struct SniArenaFreeSpan {
@@ -66,13 +64,13 @@ struct SniArenaFreeSpan {
 }
 
 // Separate top-level resizable arrays avoid placing a `root struct` global on the worker thread-copy forbid list.
-var g_sni_regs:       SniRegistryMeta[>..]   = [];
-var g_sni_slots:      SniCertSlot[>..]       = [];
-var g_sni_cert_arena: u8[>..]                = [];
-var g_sni_key_arena:  u8[>..]                = [];
-var g_sni_cert_free:  SniArenaFreeSpan[>..<] = [];
-var g_sni_key_free:   SniArenaFreeSpan[>..<] = [];
-var g_sni_next_gen = 0 as u64;
+var g_sni_regs:       core::NestSlot<SniRegistryMeta>[>..] = [];
+var g_sni_regs_fs:    core::NestFreeState                  = core::NestFreeState { .. };
+var g_sni_slots:      SniCertSlot[>..]                     = [];
+var g_sni_cert_arena: u8[>..]                              = [];
+var g_sni_key_arena:  u8[>..]                              = [];
+var g_sni_cert_free:  SniArenaFreeSpan[>..<]               = [];
+var g_sni_key_free:   SniArenaFreeSpan[>..<]               = [];
 
 // Fixed-size SNI registry handle referencing a lazily allocated, generation-tagged slot in `g_sni_regs`.
 struct SniRegistry {
@@ -255,12 +253,84 @@ inline fn sni_effective_cap(reg: const SniRegistry&) -> i64 {
     return if reg.max_entries > 0 { min(reg.max_entries as i64, MAX_SNI_DOMAINS) } else { MAX_SNI_DOMAINS };
 }
 
+inline fn sni_lookup_reg_slot(reg: const SniRegistry&) -> i64 {
+    let h = core::NestHandle { slot_idx: reg.arena_slot, generation: reg.generation };
+    return core::nest_lookup(g_sni_regs[..], h);
+}
+
 inline fn sni_is_live_handle(reg: const SniRegistry&) -> bool {
-    let regs = g_sni_regs[..];
-    let slot_i = reg.arena_slot;
-    guard slot_i >= 0 && slot_i < regs.len && reg.generation != 0 else { return false; }
-    let meta = &regs[slot_i];
-    return meta.active && meta.generation == reg.generation;
+    return sni_lookup_reg_slot(reg) >= 0;
+}
+
+fn sni_find_fitting_free_reg(want_cap: i64) -> i64, i64 {
+    let n = g_sni_regs.len;
+    var prev:  i64 = -1;
+    var cur:   i64 = g_sni_regs_fs.free_head;
+    var steps: i64 = 0;
+    while cur >= 0 && cur < n && steps < n {
+        guard cur < g_sni_regs.len else { break; }
+        let nxt = g_sni_regs[cur].next_idx;
+        if g_sni_regs[cur].molt.phase == core::MoltPhase.Free &&
+            g_sni_regs[cur].value.slots_cap >= want_cap {
+            return prev, cur;
+        }
+        prev = cur;
+        cur = nxt;
+        steps += 1;
+    }
+    return -1, -1;
+}
+
+fn sni_pop_fitting_free_slot(want_cap: i64) -> core::NestHandle, bool {
+    guard g_sni_regs_fs.live_count >= 0 && g_sni_regs_fs.live_count < core::NEST_MAX_SLOTS else {
+        return core::NestHandle { .. }, false;
+    }
+    let prev, cur = sni_find_fitting_free_reg(want_cap);
+    guard cur >= 0 && cur < g_sni_regs.len else {
+        return core::NestHandle { .. }, false;
+    }
+    let _, ok = core::molt_arm(g_sni_regs[cur].molt);
+    guard ok else { return core::NestHandle { .. }, false; }
+    let gen = if g_sni_regs_fs.next_gen == 0 { 1 } else { g_sni_regs_fs.next_gen };
+    g_sni_regs[cur].molt.generation = gen;
+    g_sni_regs_fs.next_gen = core::molt_next_gen(gen);
+    let nxt = g_sni_regs[cur].next_idx;
+    g_sni_regs[cur].next_idx = core::NEST_INVALID_IDX;
+    g_sni_regs[cur].value.count = 0;
+    if prev >= 0 && prev < g_sni_regs.len {
+        g_sni_regs[prev].next_idx = nxt;
+    } else {
+        g_sni_regs_fs.free_head = nxt;
+    }
+    sni_clear_meta_slots(g_sni_regs[cur].value);
+    g_sni_regs_fs.live_count += 1;
+    return core::NestHandle { slot_idx: cur, generation: gen }, true;
+}
+
+fn sni_push_new_reg_slot(want_cap: i64) -> core::NestHandle, bool {
+    guard g_sni_regs_fs.live_count >= 0 && g_sni_regs_fs.live_count < core::NEST_MAX_SLOTS &&
+        g_sni_regs.len < core::NEST_MAX_SLOTS &&
+        g_sni_regs_fs.hw_mark == g_sni_regs.len else {
+        return core::NestHandle { .. }, false;
+    }
+    let slots_off = g_sni_slots.len;
+    for _ in want_cap {
+        g_sni_slots.push(SniCertSlot { .. });
+    }
+    let meta = SniRegistryMeta {
+        slots_off: slots_off,
+        slots_cap: want_cap,
+        count:     0,
+    };
+    let saved_free = g_sni_regs_fs.free_head;
+    g_sni_regs_fs.free_head = core::NEST_INVALID_IDX;
+    defer g_sni_regs_fs.free_head = saved_free;
+    let h, ok = core::nest_arena_acquire(g_sni_regs, g_sni_regs_fs, 0, meta);
+    guard ok else {
+        g_sni_slots.resize(slots_off);
+        return core::NestHandle { .. }, false;
+    }
+    return h, true;
 }
 
 fn sni_ensure_arena_slot(reg: SniRegistry&) -> bool {
@@ -268,33 +338,15 @@ fn sni_ensure_arena_slot(reg: SniRegistry&) -> bool {
         return sni_is_live_handle(reg);
     }
     let want_cap = sni_effective_cap(reg);
-    for &meta, i in g_sni_regs {
-        if !meta.active && meta.slots_cap >= want_cap {
-            sni_clear_meta_slots(meta);
-            let gen = core::next_generation(g_sni_next_gen);
-            meta.active = true;
-            meta.count = 0;
-            meta.generation = gen;
-            reg.arena_slot = i;
-            reg.generation = gen;
-            reg.count = 0;
-            return true;
-        }
+    let fit_h, ok_fit = sni_pop_fitting_free_slot(want_cap);
+    var h = fit_h;
+    if !ok_fit {
+        let new_h, ok_new = sni_push_new_reg_slot(want_cap);
+        guard ok_new else { return false; }
+        h = new_h;
     }
-    let slots_off = g_sni_slots.len;
-    for _ in want_cap {
-        g_sni_slots.push(SniCertSlot { .. });
-    }
-    let gen = core::next_generation(g_sni_next_gen);
-    g_sni_regs.push(SniRegistryMeta {
-        slots_off:  slots_off,
-        slots_cap:  want_cap,
-        count:      0,
-        generation: gen,
-        active:     true,
-    });
-    reg.arena_slot = core::sub_sat_i64(g_sni_regs.len, 1);
-    reg.generation = gen;
+    reg.arena_slot = h.slot_idx;
+    reg.generation = h.generation;
     reg.count = 0;
     return true;
 }
@@ -408,18 +460,16 @@ fn sni_pattern_matches(pattern: const u8[:], hostname: const u8[:]) -> bool {
 
 // Returns the authoritative count of registered SNI entries in `reg`, or 0 for unallocated/stale handles.
 fn sni_registry_count(reg: const SniRegistry&) -> i32 {
-    let regs = g_sni_regs[..];
-    let slot_i = reg.arena_slot;
-    guard sni_is_live_handle(reg) && slot_i >= 0 && slot_i < regs.len else { return 0; }
-    return regs[slot_i].count;
+    let slot_i = sni_lookup_reg_slot(reg);
+    guard slot_i >= 0 && slot_i < g_sni_regs.len else { return 0; }
+    return g_sni_regs[slot_i].value.count;
 }
 
 // Returns true if any active SNI entry in `reg` configures a per-SNI mTLS or custom-CA override.
 fn sni_registry_has_mtls_override(reg: const SniRegistry&) -> bool {
-    let regs = g_sni_regs[..];
-    let slot_i = reg.arena_slot;
-    guard sni_is_live_handle(reg) && slot_i >= 0 && slot_i < regs.len else { return false; }
-    let meta = &regs[slot_i];
+    let slot_i = sni_lookup_reg_slot(reg);
+    guard slot_i >= 0 && slot_i < g_sni_regs.len else { return false; }
+    let meta = &g_sni_regs[slot_i].value;
     let start = max(meta.slots_off, 0);
     let end = min(core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
     guard start < end else { return false; }
@@ -437,15 +487,11 @@ fn sni_registry_has_mtls_override(reg: const SniRegistry&) -> bool {
 // Zeroizes every private key span belonging to `reg`, marks its arena slot inactive for reuse,
 // and resets `reg` to an unallocated empty state. Ignores stale handles whose generation no longer matches.
 fn clear_sni_registry(reg: SniRegistry&) {
-    let regs = g_sni_regs[..];
-    let slot_i = reg.arena_slot;
-    if sni_is_live_handle(reg) && slot_i >= 0 && slot_i < regs.len {
-        let meta .= regs[slot_i];
+    let h = core::NestHandle { slot_idx: reg.arena_slot, generation: reg.generation };
+    let _ = core::nest_release_with(g_sni_regs[..], g_sni_regs_fs, h) { meta =>
         sni_clear_meta_slots(meta);
-        meta.active = false;
         meta.count = 0;
-        meta.generation = core::next_generation(g_sni_next_gen);
-    }
+    };
     reg.count = 0;
     reg.arena_slot = -1;
     reg.generation = 0;
@@ -506,10 +552,9 @@ fn add_sni_registry_entry_with_policy(
     } else {
         mtls_policy.ca_policy_hash
     };
-    let regs = g_sni_regs[..];
     let reg_slot = reg.arena_slot;
-    guard reg_slot >= 0 && reg_slot < regs.len else { return false; }
-    let meta .= regs[reg_slot];
+    guard reg_slot >= 0 && reg_slot < g_sni_regs.len else { return false; }
+    let meta .= g_sni_regs[reg_slot].value;
     let existing_idx = sni_find_exact_slot(meta, p_norm);
     let slots = g_sni_slots[..];
     if existing_idx >= 0 && existing_idx < slots.len {
@@ -597,10 +642,9 @@ fn set_sni_registry_ocsp_response(
     ocsp_der: const u8[:],
 ) -> bool {
     let p_norm = tls::x509_strip_trailing_dot(pattern);
-    let regs = g_sni_regs[..];
-    let reg_slot = reg.arena_slot;
-    guard p_norm.len > 0 && sni_is_live_handle(reg) && reg_slot >= 0 && reg_slot < regs.len else { return false; }
-    let idx = sni_find_exact_slot(regs[reg_slot], p_norm);
+    let reg_slot = sni_lookup_reg_slot(reg);
+    guard p_norm.len > 0 && reg_slot >= 0 && reg_slot < g_sni_regs.len else { return false; }
+    let idx = sni_find_exact_slot(g_sni_regs[reg_slot].value, p_norm);
     guard idx >= 0 && idx < g_sni_slots.len else { return false; }
     let slot .= g_sni_slots[idx];
     if tls::tls_ocsp_staple_is_valid(slot.ocsp_handle) {
@@ -628,10 +672,9 @@ fn lookup_sni_ocsp_handle(
 // Removes a registered SNI domain pattern from `reg` and zeroizes its key span in `g_sni_key_arena`.
 fn remove_sni_registry_entry(reg: SniRegistry&, pattern: const u8[:]) -> bool {
     let p_norm = tls::x509_strip_trailing_dot(pattern);
-    let regs = g_sni_regs[..];
-    let reg_slot = reg.arena_slot;
-    guard p_norm.len > 0 && sni_is_live_handle(reg) && reg_slot >= 0 && reg_slot < regs.len else { return false; }
-    let meta .= regs[reg_slot];
+    let reg_slot = sni_lookup_reg_slot(reg);
+    guard p_norm.len > 0 && reg_slot >= 0 && reg_slot < g_sni_regs.len else { return false; }
+    let meta .= g_sni_regs[reg_slot].value;
     guard meta.count > 0 else { return false; }
     let idx = sni_find_exact_slot(meta, p_norm);
     let slots = g_sni_slots[..];
@@ -644,11 +687,10 @@ fn remove_sni_registry_entry(reg: SniRegistry&, pattern: const u8[:]) -> bool {
 
 inline fn sni_resolve_slot_index(reg: const SniRegistry&, sni_hostname: const u8[:]) -> i64 {
     let h_norm = tls::x509_strip_trailing_dot(sni_hostname);
-    let regs = g_sni_regs[..];
-    let reg_slot = reg.arena_slot;
-    guard sni_is_live_handle(reg) && reg_slot >= 0 && reg_slot < regs.len &&
+    let reg_slot = sni_lookup_reg_slot(reg);
+    guard reg_slot >= 0 && reg_slot < g_sni_regs.len &&
         server_internal::is_valid_sni_hostname(h_norm) else { return -1; }
-    let meta = &regs[reg_slot];
+    let meta = &g_sni_regs[reg_slot].value;
     guard meta.count > 0 else { return -1; }
     let exact_idx = sni_find_exact_slot(meta, h_norm);
     if exact_idx >= 0 { return exact_idx; }

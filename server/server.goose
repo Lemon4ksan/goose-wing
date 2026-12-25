@@ -52,13 +52,11 @@ struct WsRouteEntry {
 
 // Thread-local lazy pools keep `HttpServer` compact without cutting pub/sub or WS deflate features.
 // Slots belong to `*_owner` (`current_pool_thread_tag()`); cross-thread copies fail closed or re-allocate.
-// Freed slots recycle via `g_server_*_free` stacks and `destroy_http_server` / `trim_server_thread_pools`.
-var g_server_topic_trees:       realtime::TopicTree[>..]          = [];
-var g_server_topic_tree_in_use: bool[>..]                         = [];
-var g_server_topic_tree_free:   i64[>..<]                         = [];
-var g_server_ws_compressors:    realtime::SharedWsCompressor[>..] = [];
-var g_server_ws_comp_in_use:    bool[>..]                         = [];
-var g_server_ws_comp_free:      i64[>..<]                         = [];
+// Freed slots recycle via `core::NestFreeState` and `destroy_http_server` / `trim_server_thread_pools`.
+var g_server_topic_trees:    core::NestSlot<realtime::TopicTree>[>..]          = [];
+var g_server_topic_trees_fs: core::NestFreeState                               = core::NestFreeState { .. };
+var g_server_ws_compressors: core::NestSlot<realtime::SharedWsCompressor>[>..] = [];
+var g_server_ws_comp_fs:     core::NestFreeState                               = core::NestFreeState { .. };
 
 inline fn reset_ws_compressor_in_place(comp: realtime::SharedWsCompressor&) {
     comp.compress_buf.clear();
@@ -69,127 +67,91 @@ inline fn reset_ws_compressor_in_place(comp: realtime::SharedWsCompressor&) {
     comp.reset_window = true;
 }
 
-inline fn ensure_server_topic_tree_slot(server: HttpServer&) -> i64 {
-    let cur_tag = server_internal::current_pool_thread_tag();
-    if server.topic_tree_owner == cur_tag &&
-        server.topic_tree_slot >= 0 && server.topic_tree_slot < g_server_topic_trees.len {
-        return server.topic_tree_slot;
-    }
-    var idx: i64 = -1;
-    while g_server_topic_tree_free.len > 0 {
-        let cand = g_server_topic_tree_free.pop();
-        if cand >= 0 && cand < g_server_topic_trees.len && cand < g_server_topic_tree_in_use.len &&
-            !g_server_topic_tree_in_use[cand] {
-            reset_topic_tree_in_place(g_server_topic_trees[cand]);
-            g_server_topic_tree_in_use[cand] = true;
-            idx = cand;
-            break;
-        }
-    }
-    if idx < 0 {
-        idx = g_server_topic_trees.len;
-        g_server_topic_trees.push(realtime::TopicTree { .. });
-        g_server_topic_tree_in_use.push(true);
-    }
-    server.topic_tree_slot = idx;
-    server.topic_tree_owner = cur_tag;
-    return idx;
-}
-
 inline fn server_topic_tree_slot(server: const HttpServer&) -> i64 {
-    let slot = server.topic_tree_slot;
     guard server.topic_tree_owner != 0 &&
-        server.topic_tree_owner == server_internal::current_pool_thread_tag() &&
-        slot >= 0 && slot < g_server_topic_trees.len &&
-        slot < g_server_topic_tree_in_use.len &&
-        g_server_topic_tree_in_use[slot] else {
+        server.topic_tree_owner == server_internal::current_pool_thread_tag() else {
         return -1;
     }
-    return slot;
+    return core::nest_lookup(
+        g_server_topic_trees[..],
+        core::NestHandle { slot_idx: server.topic_tree_slot, generation: server.topic_tree_gen },
+    );
+}
+
+inline fn ensure_server_topic_tree_slot(server: HttpServer&) -> i64 {
+    let cur_tag = server_internal::current_pool_thread_tag();
+    let live_idx = server_topic_tree_slot(server);
+    if live_idx >= 0 {
+        return live_idx;
+    }
+    let h, ok = core::nest_arena_acquire(
+        g_server_topic_trees, g_server_topic_trees_fs, 0, realtime::TopicTree { .. },
+    );
+    guard ok else { return -1; }
+    server.topic_tree_slot = h.slot_idx;
+    server.topic_tree_gen = h.generation;
+    server.topic_tree_owner = cur_tag;
+    return h.slot_idx;
+}
+
+inline fn server_ws_comp_slot(server: const HttpServer&) -> i64 {
+    guard server.ws_comp_owner != 0 &&
+        server.ws_comp_owner == server_internal::current_pool_thread_tag() else {
+        return -1;
+    }
+    return core::nest_lookup(
+        g_server_ws_compressors[..],
+        core::NestHandle { slot_idx: server.ws_comp_slot, generation: server.ws_comp_gen },
+    );
 }
 
 // Lazily allocates and returns the server's shared WebSocket permessage-deflate compressor.
 fn shared_ws_compressor(server: HttpServer&) -> realtime::SharedWsCompressor& {
     let cur_tag = server_internal::current_pool_thread_tag();
-    var idx = if server.ws_comp_owner == cur_tag { server.ws_comp_slot } else { -1 };
-    if idx < 0 || idx >= g_server_ws_compressors.len {
-        idx = -1;
-        while g_server_ws_comp_free.len > 0 {
-            let cand = g_server_ws_comp_free.pop();
-            if cand >= 0 && cand < g_server_ws_compressors.len && cand < g_server_ws_comp_in_use.len &&
-                !g_server_ws_comp_in_use[cand] {
-                reset_ws_compressor_in_place(g_server_ws_compressors[cand]);
-                g_server_ws_comp_in_use[cand] = true;
-                idx = cand;
-                break;
-            }
-        }
-        if idx < 0 {
-            idx = g_server_ws_compressors.len;
-            g_server_ws_compressors.push(realtime::SharedWsCompressor { .. });
-            g_server_ws_comp_in_use.push(true);
-        }
-        server.ws_comp_slot = idx;
-        server.ws_comp_owner = cur_tag;
+    let live_idx = server_ws_comp_slot(server);
+    if live_idx >= 0 && live_idx < g_server_ws_compressors.len {
+        return g_server_ws_compressors[live_idx].value;
     }
-    return g_server_ws_compressors[idx];
+    let h, ok = core::nest_arena_acquire(
+        g_server_ws_compressors, g_server_ws_comp_fs, 0, realtime::SharedWsCompressor { .. },
+    );
+    assert(ok && h.slot_idx >= 0 && h.slot_idx < g_server_ws_compressors.len);
+    server.ws_comp_slot = h.slot_idx;
+    server.ws_comp_gen = h.generation;
+    server.ws_comp_owner = cur_tag;
+    return g_server_ws_compressors[h.slot_idx].value;
 }
 
 // Idempotently resets and releases thread-local TopicTree and SharedWsCompressor slots owned by `server`.
 fn destroy_http_server(server: HttpServer&) {
     server.is_running = false;
     let cur_tag = server_internal::current_pool_thread_tag();
-    let tree_slot = server.topic_tree_slot;
-    if server.topic_tree_owner == cur_tag && tree_slot >= 0 &&
-        tree_slot < g_server_topic_trees.len && tree_slot < g_server_topic_tree_in_use.len &&
-        g_server_topic_tree_in_use[tree_slot] {
-        reset_topic_tree_in_place(g_server_topic_trees[tree_slot]);
-        g_server_topic_tree_in_use[tree_slot] = false;
-        g_server_topic_tree_free.push(tree_slot);
+    if server.topic_tree_owner == cur_tag {
+        let tree_h = core::NestHandle { slot_idx: server.topic_tree_slot, generation: server.topic_tree_gen };
+        let _ = core::nest_release_with(g_server_topic_trees[..], g_server_topic_trees_fs, tree_h) { tree =>
+            reset_topic_tree_in_place(tree);
+        };
     }
     server.topic_tree_slot = -1;
+    server.topic_tree_gen = 0;
     server.topic_tree_owner = 0;
 
-    let comp_slot = server.ws_comp_slot;
-    if server.ws_comp_owner == cur_tag && comp_slot >= 0 &&
-        comp_slot < g_server_ws_compressors.len && comp_slot < g_server_ws_comp_in_use.len &&
-        g_server_ws_comp_in_use[comp_slot] {
-        reset_ws_compressor_in_place(g_server_ws_compressors[comp_slot]);
-        g_server_ws_comp_in_use[comp_slot] = false;
-        g_server_ws_comp_free.push(comp_slot);
+    if server.ws_comp_owner == cur_tag {
+        let comp_h = core::NestHandle { slot_idx: server.ws_comp_slot, generation: server.ws_comp_gen };
+        let _ = core::nest_release_with(g_server_ws_compressors[..], g_server_ws_comp_fs, comp_h) { comp =>
+            reset_ws_compressor_in_place(comp);
+        };
     }
     server.ws_comp_slot = -1;
+    server.ws_comp_gen = 0;
     server.ws_comp_owner = 0;
 }
 
 // Reclaims trailing unused slots in thread-local TopicTree and SharedWsCompressor pools and rebuilds
 // their free-index stacks so freed indices cannot dangle past the trimmed length.
 fn trim_server_thread_pools() {
-    var tree_len = min(g_server_topic_trees.len, g_server_topic_tree_in_use.len);
-    while tree_len > 0 && !g_server_topic_tree_in_use[tree_len - 1] {
-        tree_len -= 1;
-    }
-    g_server_topic_trees.resize(tree_len);
-    g_server_topic_tree_in_use.resize(tree_len);
-    g_server_topic_tree_free.clear();
-    for i in tree_len {
-        if !g_server_topic_tree_in_use[i] {
-            g_server_topic_tree_free.push(i);
-        }
-    }
-
-    var comp_len = min(g_server_ws_compressors.len, g_server_ws_comp_in_use.len);
-    while comp_len > 0 && !g_server_ws_comp_in_use[comp_len - 1] {
-        comp_len -= 1;
-    }
-    g_server_ws_compressors.resize(comp_len);
-    g_server_ws_comp_in_use.resize(comp_len);
-    g_server_ws_comp_free.clear();
-    for i in comp_len {
-        if !g_server_ws_comp_in_use[i] {
-            g_server_ws_comp_free.push(i);
-        }
-    }
+    let _ = core::nest_arena_trim(g_server_topic_trees, g_server_topic_trees_fs);
+    let _ = core::nest_arena_trim(g_server_ws_compressors, g_server_ws_comp_fs);
 }
 
 struct HttpServer {
@@ -204,10 +166,12 @@ struct HttpServer {
     trust_proxy_headers:          bool                             = false,
     proxy_protocol_trusted_cidrs: u8[..64][..8]                    = [],
     topic_tree_slot:              i64                              = -1,
+    topic_tree_gen:               u64                              = 0,
     topic_tree_owner:             u64                              = 0,
     ws_routes:                    WsRouteEntry[..16]               = [WsRouteEntry { .. }; 16],
     ws_route_count:               i32                              = 0,
     ws_comp_slot:                 i64                              = -1,
+    ws_comp_gen:                  u64                              = 0,
     ws_comp_owner:                u64                              = 0,
     sni_registry:                 SniRegistry                      = SniRegistry { .. },
     cached_date:                  CachedHttpDate                   = CachedHttpDate { .. },
@@ -369,19 +333,20 @@ fn init_http_server_inplace(
     server.timer = server_internal::new_connection_timer(30000000000, 1000000000);
     server.is_running = true;
     server.requests_processed = 0;
-    let cur_tag = server_internal::current_pool_thread_tag();
-    let tree_slot = server.topic_tree_slot;
-    if server.topic_tree_owner == cur_tag && tree_slot >= 0 && tree_slot < g_server_topic_trees.len {
-        reset_topic_tree_in_place(g_server_topic_trees[tree_slot]);
+    let tree_slot = server_topic_tree_slot(server);
+    if tree_slot >= 0 && tree_slot < g_server_topic_trees.len {
+        reset_topic_tree_in_place(g_server_topic_trees[tree_slot].value);
     } else {
         server.topic_tree_slot = -1;
+        server.topic_tree_gen = 0;
         server.topic_tree_owner = 0;
     }
-    let comp_slot = server.ws_comp_slot;
-    if server.ws_comp_owner == cur_tag && comp_slot >= 0 && comp_slot < g_server_ws_compressors.len {
-        reset_ws_compressor_in_place(g_server_ws_compressors[comp_slot]);
+    let comp_slot = server_ws_comp_slot(server);
+    if comp_slot >= 0 && comp_slot < g_server_ws_compressors.len {
+        reset_ws_compressor_in_place(g_server_ws_compressors[comp_slot].value);
     } else {
         server.ws_comp_slot = -1;
+        server.ws_comp_gen = 0;
         server.ws_comp_owner = 0;
     }
     set_bounded_slice(server.host, host_str);
@@ -483,37 +448,37 @@ fn find_ws_route(server: const HttpServer&, path: const u8[:]) -> i32 {
 fn publish(server: HttpServer&, topic: const u8[:], message: const u8[:], opcode: u8 = rfc::WS_OPCODE_TEXT) -> i64 {
     let idx = server_topic_tree_slot(server);
     guard idx >= 0 && idx < g_server_topic_trees.len else { return 0; }
-    return g_server_topic_trees[idx].publish(topic, message, opcode);
+    return g_server_topic_trees[idx].value.publish(topic, message, opcode);
 }
 
 fn publish_text(server: HttpServer&, topic: const u8[:], text: const u8[:]) -> i64 {
     let idx = server_topic_tree_slot(server);
     guard idx >= 0 && idx < g_server_topic_trees.len else { return 0; }
-    return g_server_topic_trees[idx].publish_text(topic, text);
+    return g_server_topic_trees[idx].value.publish_text(topic, text);
 }
 
 fn publish_binary(server: HttpServer&, topic: const u8[:], data: const u8[:]) -> i64 {
     let idx = server_topic_tree_slot(server);
     guard idx >= 0 && idx < g_server_topic_trees.len else { return 0; }
-    return g_server_topic_trees[idx].publish_binary(topic, data);
+    return g_server_topic_trees[idx].value.publish_binary(topic, data);
 }
 
 fn subscribe(server: HttpServer&, sock_fd: i64, topic_pattern: const u8[:]) -> bool {
     let idx = ensure_server_topic_tree_slot(server);
     guard idx >= 0 && idx < g_server_topic_trees.len else { return false; }
-    return g_server_topic_trees[idx].subscribe(sock_fd, topic_pattern);
+    return g_server_topic_trees[idx].value.subscribe(sock_fd, topic_pattern);
 }
 
 fn unsubscribe(server: HttpServer&, sock_fd: i64, topic_pattern: const u8[:]) -> bool {
     let idx = server_topic_tree_slot(server);
     guard idx >= 0 && idx < g_server_topic_trees.len else { return false; }
-    return g_server_topic_trees[idx].unsubscribe(sock_fd, topic_pattern);
+    return g_server_topic_trees[idx].value.unsubscribe(sock_fd, topic_pattern);
 }
 
 fn unsubscribe_all(server: HttpServer&, sock_fd: i64) -> i32 {
     let idx = server_topic_tree_slot(server);
     guard idx >= 0 && idx < g_server_topic_trees.len else { return 0; }
-    return g_server_topic_trees[idx].unsubscribe_all(sock_fd);
+    return g_server_topic_trees[idx].value.unsubscribe_all(sock_fd);
 }
 
 fn find_subscribers(server: const HttpServer&, topic: const u8[:], out_fds: i64[..512]&) -> i64 {
@@ -522,7 +487,7 @@ fn find_subscribers(server: const HttpServer&, topic: const u8[:], out_fds: i64[
         out_fds.clear();
         return 0;
     }
-    return g_server_topic_trees[idx].find_subscribers(topic, out_fds);
+    return g_server_topic_trees[idx].value.find_subscribers(topic, out_fds);
 }
 
 fn subscribe_ex(
@@ -538,7 +503,7 @@ fn subscribe_ex(
         out_new = 0;
         return false;
     }
-    let old_cnt, new_cnt, ok = g_server_topic_trees[idx].subscribe_ex(sock_fd, topic_pattern);
+    let old_cnt, new_cnt, ok = g_server_topic_trees[idx].value.subscribe_ex(sock_fd, topic_pattern);
     out_old = old_cnt;
     out_new = new_cnt;
     return ok;
@@ -557,7 +522,7 @@ fn unsubscribe_ex(
         out_new = 0;
         return false;
     }
-    let old_cnt, new_cnt, ok = g_server_topic_trees[idx].unsubscribe_ex(sock_fd, topic_pattern);
+    let old_cnt, new_cnt, ok = g_server_topic_trees[idx].value.unsubscribe_ex(sock_fd, topic_pattern);
     out_old = old_cnt;
     out_new = new_cnt;
     return ok;
@@ -570,7 +535,7 @@ fn subscribe_with_hook<HookFn: fn(const u8[:], i32, i32, i64)>(
 ) -> bool {
     let idx = ensure_server_topic_tree_slot(server);
     guard idx >= 0 && idx < g_server_topic_trees.len else { return false; }
-    return realtime::subscribe_with_hook<HookFn>(g_server_topic_trees[idx], sock_fd, topic_pattern);
+    return realtime::subscribe_with_hook<HookFn>(g_server_topic_trees[idx].value, sock_fd, topic_pattern);
 }
 
 fn unsubscribe_with_hook<HookFn: fn(const u8[:], i32, i32, i64)>(
@@ -580,19 +545,19 @@ fn unsubscribe_with_hook<HookFn: fn(const u8[:], i32, i32, i64)>(
 ) -> bool {
     let idx = server_topic_tree_slot(server);
     guard idx >= 0 && idx < g_server_topic_trees.len else { return false; }
-    return realtime::unsubscribe_with_hook<HookFn>(g_server_topic_trees[idx], sock_fd, topic_pattern);
+    return realtime::unsubscribe_with_hook<HookFn>(g_server_topic_trees[idx].value, sock_fd, topic_pattern);
 }
 
 fn unsubscribe_all_with_hook<HookFn: fn(const u8[:], i32, i32, i64)>(server: HttpServer&, sock_fd: i64) -> i32 {
     let idx = server_topic_tree_slot(server);
     guard idx >= 0 && idx < g_server_topic_trees.len else { return 0; }
-    return realtime::unsubscribe_all_with_hook<HookFn>(g_server_topic_trees[idx], sock_fd);
+    return realtime::unsubscribe_all_with_hook<HookFn>(g_server_topic_trees[idx].value, sock_fd);
 }
 
 fn get_socket_topic_count(server: const HttpServer&, sock_fd: i64) -> i32 {
     let idx = server_topic_tree_slot(server);
     guard idx >= 0 && idx < g_server_topic_trees.len else { return 0; }
-    return g_server_topic_trees[idx].socket_subscription_count(sock_fd);
+    return g_server_topic_trees[idx].value.socket_subscription_count(sock_fd);
 }
 
 fn get_socket_topics(server: const HttpServer&, sock_fd: i64, out_topics: u8[..64][..32]&) -> i32 {
@@ -601,13 +566,13 @@ fn get_socket_topics(server: const HttpServer&, sock_fd: i64, out_topics: u8[..6
         out_topics.clear();
         return 0;
     }
-    return g_server_topic_trees[idx].get_socket_topics(sock_fd, out_topics);
+    return g_server_topic_trees[idx].value.get_socket_topics(sock_fd, out_topics);
 }
 
 fn iterate_socket_topics<IterFn: fn(const u8[:])>(server: const HttpServer&, sock_fd: i64) -> i32 {
     let idx = server_topic_tree_slot(server);
     guard idx >= 0 && idx < g_server_topic_trees.len else { return 0; }
-    return realtime::iterate_socket_topics<IterFn>(g_server_topic_trees[idx], sock_fd);
+    return realtime::iterate_socket_topics<IterFn>(g_server_topic_trees[idx].value, sock_fd);
 }
 
 // Asynchronous WebSocket Upgrade helpers (uWebSockets res->onAborted & res->upgrade pattern)
