@@ -103,6 +103,7 @@ fn reset_request(req: Request&) {
     req.is_http10 = false;
     req.body_prechunked = false;
     req.disallow_early_data = false;
+    req.is_https = false;
 }
 
 fn new_request(method: const u8[:], url: const u8[:]) -> Request {

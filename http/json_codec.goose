@@ -195,15 +195,25 @@ inline fn scan_and_validate_json_string(raw: const u8[:], pos: i64&) -> bool {
 }
 
 // Validates JSON depth (<= 64), number token length (<= 128), and UTF-8/surrogate string hygiene.
-fn prevalidate_json_document(raw: const u8[:]) -> bool {
+// When `stop_at_root` is true, stops as soon as a compound root value closes at depth 0 so callers
+// positioned at `r.pos > 0` inside an outer object/array stay valid.
+fn prevalidate_json_document(raw: const u8[:], start: i64 = 0, stop_at_root: bool = false) -> bool {
     var depth: i64 = 0;
-    var pos:   i64 = 0;
+    var pos = if start > 0 { skip_json_ws(raw, start) } else { 0 };
     let raw_len = raw.len;
+    if stop_at_root {
+        guard pos >= 0 && pos < raw_len else { return true; }
+        let first = raw[pos];
+        if first != '{' && first != '[' && first != '"' && first != '-' && !core::is_ascii_digit(first) {
+            return true;
+        }
+    }
     while pos < raw_len {
         guard pos >= 0 && pos < raw.len else { break; }
         let b = raw[pos];
         if b == '"' {
             guard scan_and_validate_json_string(raw, pos) else { return false; }
+            if stop_at_root && depth == 0 { return true; }
             continue;
         }
         if b == '{' || b == '[' {
@@ -216,16 +226,17 @@ fn prevalidate_json_document(raw: const u8[:]) -> bool {
             guard depth > 0 else { return false; }
             depth -= 1;
             pos += 1;
+            if stop_at_root && depth == 0 { return true; }
             continue;
         }
         if b == '-' || core::is_ascii_digit(b) {
-            let start = pos;
+            let num_start = pos;
             while pos < raw_len {
-                guard pos >= 0 && pos < raw.len else { break; }
-                if !is_json_num_byte(raw[pos]) { break; }
+                guard pos >= 0 && pos < raw.len && is_json_num_byte(raw[pos]) else { break; }
                 pos += 1;
             }
-            guard pos - start <= MAX_JSON_NUMBER_TOKEN_LEN else { return false; }
+            guard pos - num_start <= MAX_JSON_NUMBER_TOKEN_LEN else { return false; }
+            if stop_at_root && depth == 0 { return true; }
             continue;
         }
         pos += 1;
@@ -233,10 +244,15 @@ fn prevalidate_json_document(raw: const u8[:]) -> bool {
     return depth == 0;
 }
 
-// Prevalidates `r.text` once at document start; fails `r` on invalid or deeply nested JSON.
+// Prevalidates `r.text` at document start, or the active value when `r.pos > 0`.
+// Defense(json-preval-nonzero-pos): Closes depth/number/surrogate bypass for callers starting at r.pos > 0.
 fn ensure_json_document_valid(r: json::Reader&) -> bool {
-    if r.pos != 0 { return true; }
-    guard prevalidate_json_document(r.text) else {
+    let ok = if r.pos == 0 {
+        prevalidate_json_document(r.text)
+    } else {
+        prevalidate_json_document(r.text, r.pos, true)
+    };
+    guard ok else {
         json::fail(r, "invalid or deeply nested json");
         return false;
     }

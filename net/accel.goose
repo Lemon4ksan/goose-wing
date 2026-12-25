@@ -940,6 +940,13 @@ fn reactor_submit_accel_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64, wi
     return reactor_drain_cork_wire(conn, wire);
 }
 
+inline fn readiness_udata_slot(raw_udata: u64) -> i64 {
+    if (raw_udata & REACTOR_EXT_UDATA_BIT) != 0 {
+        return (raw_udata & REACTOR_EXT_SLOT_MASK) as i64;
+    }
+    return (raw_udata & REACTOR_ACCEL_SLOT_MASK) as i64;
+}
+
 fn filter_readiness_udata_gen(accel: const ReactorAccelRuntime&, raw_udata: u64) -> u64, bool {
     if raw_udata == EPOLL_LISTENER_TAG {
         return EPOLL_LISTENER_TAG, true;
@@ -954,7 +961,7 @@ fn filter_readiness_udata_gen(accel: const ReactorAccelRuntime&, raw_udata: u64)
         guard gen != 0 && gen == cur_gen else {
             return 0, false;
         }
-        return slot as u64, true;
+        return raw_udata, true;
     }
     let gen = ((raw_udata >> REACTOR_ACCEL_GEN_SHIFT) & REACTOR_ACCEL_GEN_MASK) as u16;
     guard gen != 0 else { return 0, false; }
@@ -963,7 +970,7 @@ fn filter_readiness_udata_gen(accel: const ReactorAccelRuntime&, raw_udata: u64)
         gen == accel.slot_gen[slot] else {
         return 0, false;
     }
-    return slot as u64, true;
+    return raw_udata, true;
 }
 
 inline fn reactor_wait_kqueue_events(

@@ -1795,7 +1795,7 @@ grpc/server_dispatch_internal.goose 1372 wirewing_wire::finalize_mux_local_end_s
 grpc/server_dispatch_internal.goose 1385 wirewing_wire::flush_one_mux_outbound_stream 196.00 0 0.00
 grpc/server_dispatch_internal.goose 1426 wirewing_wire::flush_mux_outbound_streams 4.00 0 0.00
 grpc/server_dispatch_internal.goose 1434 wirewing_wire::fail_mux_stream_status 9.00 0 0.00
-grpc/server_dispatch_internal.goose 1453 wirewing_wire::setup_mux_stream_route 400.00 0 0.00
+grpc/server_dispatch_internal.goose 1453 wirewing_wire::setup_mux_stream_route 576.00 0 0.00
 grpc/server_dispatch_internal.goose 1533 wirewing_wire::finish_mux_header_block 196.00 0 0.00
 grpc/server_dispatch_internal.goose 1587 wirewing_wire::handle_mux_headers_frame 169.00 0 0.00
 grpc/server_dispatch_internal.goose 1641 wirewing_wire::fail_mux_data_overflow 16.00 0 0.00
@@ -2584,7 +2584,7 @@ http/json_codec.goose 133 httpwing_http::read_json_bool 4.00 0 0.00
 http/json_codec.goose 146 httpwing_http::read_json_int 4.00 0 0.00
 http/json_codec.goose 158 httpwing_http::read_json_number 1.00 0 0.00
 http/json_codec.goose 176 httpwing_http::scan_and_validate_json_string 141.00 0 0.00
-http/json_codec.goose 198 httpwing_http::prevalidate_json_document 1546.00 0 0.00
+http/json_codec.goose 200 httpwing_http::prevalidate_json_document 2791.00 0 0.00
 http/json_codec.goose 237 httpwing_http::ensure_json_document_valid 4.00 0 0.00
 http/json_codec.goose 246 httpwing_http::check_json_number_token_len 175.00 0 0.00
 http/json_codec.goose 264 httpwing_http::skip_json_value_strict 301.00 0 0.00
@@ -2603,7 +2603,7 @@ http/json_codec.goose 508 httpwing_http::arr_tag 1.00 0 0.00
 http/json_codec.goose 510 httpwing_http::read_checked_json_int 36.00 0 0.00
 http/json_codec.goose 525 httpwing_http::json_decode 4.00 0 0.00
 http/json_codec.goose 534 httpwing_http::json_decode 9.00 0 0.00
-http/json_codec.goose 543 httpwing_http::json_decode 475.00 0 0.00
+http/json_codec.goose 559 httpwing_http::json_decode 475.00 0 0.00
 http/json_codec.goose 589 httpwing_http::json_decode 1.00 0 0.00
 http/json_codec.goose 594 httpwing_http::json_decode 1.00 0 0.00
 http/json_codec.goose 599 httpwing_http::json_decode 1.00 0 0.00
@@ -6493,7 +6493,7 @@ realtime/ws_pmd_internal.goose 110 securitywing_security::try_compress_outbound_
 realtime/ws_pmd_internal.goose 140 securitywing_security::append_pmd_or_raw_frame 64.00 0 0.00
 realtime/ws_pmd_internal.goose 168 securitywing_security::compress_outbound_ws_wire_pmd 379.00 0 0.00
 realtime/ws_pmd_internal.goose 200 securitywing_security::dispatch_ws_data_turn 169.00 0 0.00
-realtime/ws_pmd_internal.goose 265 securitywing_security::drain_ws_session_frames_pmd 361.00 0 0.00
+realtime/ws_pmd_internal.goose 265 securitywing_security::drain_ws_session_frames_pmd 466.00 0 0.00
 realtime/ws_pmd_internal.goose 315 securitywing_security::strip_pmd_sync_flush_tail 4.00 0 0.00
 realtime/ws_pmd_internal.goose 326 securitywing_security::update_dedicated_history 174.00 0 0.00
 realtime/ws_pmd_internal.goose 360 securitywing_security::unescape_pmd_quoted_val 346.00 0 0.00
@@ -7067,7 +7067,7 @@ server/h1_codec_internal.goose 923 server_profwing_server_prof::scan_crlfcrlf_in
 server/h1_codec_internal.goose 937 server_profwing_server_prof::strip_leading_h1_wire_crlf 100.00 0 0.00
 server/h1_codec_internal.goose 959 server_profwing_server_prof::inspect_h1_wire_header_limit 49.00 0 0.00
 server/h1_codec_internal.goose 977 server_profwing_server_prof::classify_partial_chunked_status 526.00 0 0.00
-server/h1_codec_internal.goose 1003 server_profwing_server_prof::parse_http1_wire_chunked_body_with_limit 81.00 0 0.00
+server/h1_codec_internal.goose 1003 server_profwing_server_prof::parse_http1_wire_chunked_body_with_limit 100.00 0 0.00
 server/h1_serialize_internal.goose 33 server_profwing_server_prof::wire_buf_avail 1.00 0 0.00
 server/h1_serialize_internal.goose 37 server_profwing_server_prof::wire_buf_avail 1.00 0 0.00
 server/h1_serialize_internal.goose 41 server_profwing_server_prof::wire_buf_avail 1.00 0 0.00
@@ -7537,7 +7537,7 @@ server/reactor_accel_internal.goose 1278 tlswing_tls::h3_consume_qpack_kind 1.00
 server/reactor_accel_internal.goose 1292 tlswing_tls::h3_drain_one_qpack_stream 199.00 0 0.00
 server/reactor_accel_internal.goose 1331 tlswing_tls::h3_drain_qpack_streams 1.00 0 0.00
 server/reactor_accel_internal.goose 1344 tlswing_tls::h3_encode_and_send_edge_response 64.00 0 0.00
-server/reactor_accel_internal.goose 1385 tlswing_tls::h3_copy_edge_non_pseudo_headers 100.00 0 0.00
+server/reactor_accel_internal.goose 1385 tlswing_tls::h3_copy_edge_non_pseudo_headers 169.00 0 0.00
 server/reactor_accel_internal.goose 1422 tlswing_tls::h3_dispatch_edge_pipeline 225.00 0 0.00
 server/reactor_accel_internal.goose 1476 tlswing_tls::h3_copy_edge_request_headers 16.00 0 0.00
 server/reactor_accel_internal.goose 1492 tlswing_tls::h3_find_active_stream_slot 16.00 0 0.00
@@ -7559,7 +7559,7 @@ server/reactor_accel_internal.goose 1918 tlswing_tls::h3_small_write_or_queue 36
 server/reactor_accel_internal.goose 1940 tlswing_tls::h3_small_drain_one_qpack_stream 199.00 0 0.00
 server/reactor_accel_internal.goose 1974 tlswing_tls::h3_small_send_uni_preambles 1.00 0 0.00
 server/reactor_accel_internal.goose 1993 tlswing_tls::h3_build_small_request 100.00 0 0.00
-server/reactor_accel_internal.goose 2013 tlswing_tls::h3_small_send_response 400.00 0 0.00
+server/reactor_accel_internal.goose 2015 tlswing_tls::h3_small_send_response 484.00 0 0.00
 server/reactor_accel_internal.goose 2075 tlswing_tls::h3_small_send_413_or_response 4.00 0 0.00
 server/reactor_accel_internal.goose 2098 tlswing_tls::h3_small_find_active_req 16.00 0 0.00
 server/reactor_accel_internal.goose 2108 tlswing_tls::h3_poll_small_edge_events 1741.00 0 0.00
@@ -12094,7 +12094,7 @@ http/cache/store_internal.goose 658 rfcwing_rfc::resolve_target_cache_name 4.00 
 http/cache/store_internal.goose 666 rfcwing_rfc::invalidate_scalable_matching_url 204.00 0 0.00
 http/cache/store_internal.goose 686 rfcwing_rfc::invalidate_scalable_group 126.00 0 0.00
 http/cache/store_internal.goose 709 rfcwing_rfc::invalidate_scalable_on_unsafe 289.00 0 0.00
-http/cache/store_internal.goose 745 rfcwing_rfc::freshen_304_entry_common 961.00 0 0.00
+http/cache/store_internal.goose 745 rfcwing_rfc::freshen_304_entry_common 1600.00 0 0.00
 http/cache/store_internal.goose 849 rfcwing_rfc::freshen_scalable_304_entry 81.00 0 0.00
 http/cache/store_internal.goose 891 rfcwing_rfc::store_scalable_response_with_ts 121.00 0 0.00
 http/cache/validators.goose 43 http_internalwing_http_internal::parse_etag 171.00 0 0.00

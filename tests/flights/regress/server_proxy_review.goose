@@ -684,11 +684,56 @@ fn test_wing_opt_invariants(t: lit::T&) {
     };
 }
 
+fn test_code_scan_residuals(t: lit::T&) {
+    t.run("#800 filter_readiness_udata_gen keeps packed gen bits and rejects reused slot") { sub =>
+        var accel = net::ReactorAccelRuntime { .. };
+        accel.slot_gen[3] = 5;
+        let udata_v5: u64 = ((5 as u64) << 16) | 3;
+        let kept, ok_v5 = net::filter_readiness_udata_gen(accel, udata_v5);
+        sub.assert_true(ok_v5, "live packed udata accepted");
+        sub.assert_eq(kept, udata_v5, "gen bits preserved across filter");
+        sub.assert_eq(net::readiness_udata_slot(kept), 3, "decoded slot matches");
+        accel.slot_gen[3] = 6;
+        let _, ok_stale = net::filter_readiness_udata_gen(accel, kept);
+        sub.assert_false(ok_stale, "reused slot rejects stale readiness udata");
+    };
+
+    t.run("#775 reset_request clears is_https") { sub =>
+        var req = http::new_request("GET", "/secret");
+        req.is_https = true;
+        http::reset_request(req);
+        sub.assert_false(req.is_https, "reset_request resets is_https");
+    };
+
+    t.run("#824 h3_build_small_request rejects duplicate/mismatched host and sets is_https") { sub =>
+        var rec = server_internal::H3EdgeSmallReq { .. };
+        let _ = rec.req_method.try_set("GET");
+        let _ = rec.req_path.try_set("/");
+        let _ = rec.req_authority.try_set("a.example");
+        let _ = http::append_header(rec.req_headers, "host", "b.example");
+        let _, ok_mismatch = server_internal::h3_build_small_request(rec);
+        sub.assert_false(ok_mismatch, "mismatched :authority and host rejected");
+
+        rec.req_authority.clear();
+        let _ = http::append_header(rec.req_headers, "host", "a.example");
+        let _, ok_dup = server_internal::h3_build_small_request(rec);
+        sub.assert_false(ok_dup, "duplicate host rejected when :authority empty");
+
+        rec.req_headers.clear();
+        let _ = rec.req_authority.try_set("ok.example");
+        let _ = http::append_header(rec.req_headers, "host", "ok.example");
+        let built, ok_good = server_internal::h3_build_small_request(rec);
+        sub.assert_true(ok_good && built.is_https, "valid H3 request marks is_https");
+        sub.assert_eq(built.headers.entries.len, 1, "matching host not duplicated");
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("cr-server-proxy Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Proxy CodeRabbit & #659 fixes", test_proxy_cr_fixes);
     lit::run_case(runner, "2. Server, H3, WS & #660 fixes", test_server_and_sni_fixes);
     lit::run_case(runner, "3. wing_server optimization invariants", test_wing_opt_invariants);
+    lit::run_case(runner, "4. Code-scan residual fixes (#800, #775, #824)", test_code_scan_residuals);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

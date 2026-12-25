@@ -1387,15 +1387,20 @@ fn h3_copy_edge_non_pseudo_headers(
     authority: const u8[:],
     req:       http::Request&,
 ) -> bool {
+    var seen_host = false;
     for &e in headers.entries {
         let k = http::entry_name(headers, e);
         if k.len > 0 && k[0] == ':' { continue; }
         let v = http::entry_value(headers, e);
-        // Defense(h3-host-authority-match): Rejects mismatched :authority and host and suppresses
-        // duplicate host (RFC 9114 Section 4.3.1).
-        if authority.len > 0 && k.eq_ascii_fold("host") {
-            guard v.eq_ascii_fold(authority) else { return false; }
-            continue;
+        // Defense(h3-host-authority-match): Rejects mismatched :authority/host and duplicate host
+        // even when :authority is absent (RFC 9110 Section 7.2, RFC 9114 Section 4.3.1).
+        if k.eq_ascii_fold("host") {
+            if authority.len > 0 {
+                guard v.eq_ascii_fold(authority) else { return false; }
+                continue;
+            }
+            guard !seen_host else { return false; }
+            seen_host = true;
         }
         let _ = http::append_header(req.headers, k, v);
         let known_id = http::identify_known_header(k);
@@ -1437,6 +1442,7 @@ fn h3_dispatch_edge_pipeline(
         if req_meta.method.len > 0 { req_meta.method } else { "GET" },
         if req_meta.path.len > 0 { req_meta.path } else { "/" },
     );
+    req.is_https = true;
     if req_meta.authority.len > 0 {
         let _ = http::append_header(req.headers, "host", req_meta.authority);
         req.presence_mask |= http::HDR_PRESENCE_HOST;
@@ -1990,22 +1996,18 @@ inline fn h3_small_send_uni_preambles(
     }
 }
 
-inline fn h3_build_small_request(req_rec: const H3EdgeSmallReq&) -> http::Request {
+fn h3_build_small_request(req_rec: const H3EdgeSmallReq&) -> http::Request, bool {
     var req = http::new_request(
         if req_rec.req_method.len > 0 { req_rec.req_method[..] } else { "GET" },
         if req_rec.req_path.len > 0 { req_rec.req_path[..] } else { "/" },
     );
+    req.is_https = true;
     if req_rec.req_authority.len > 0 {
         let _ = http::append_header(req.headers, "host", req_rec.req_authority[..]);
         req.presence_mask |= http::HDR_PRESENCE_HOST;
     }
-    for &e in req_rec.req_headers.entries {
-        let k = http::entry_name(req_rec.req_headers, e);
-        if k.len > 0 && k[0] == ':' { continue; }
-        let _ = http::append_header(req.headers, k, http::entry_value(req_rec.req_headers, e));
-        req.presence_mask |= http::header_id_to_bit(http::identify_known_header(k));
-    }
-    return req;
+    let ok_hdrs = h3_copy_edge_non_pseudo_headers(req_rec.req_headers, req_rec.req_authority[..], req);
+    return req, ok_hdrs;
 }
 
 // Defense(h3-sni-coalescing): Applies the same 421 Misdirected Request SNI/vhost
@@ -2020,8 +2022,11 @@ inline fn h3_small_send_response(
     resp_wire: u8[>..]&,
     qpack_tx:  u8[>..]&,
 ) {
-    var req = h3_build_small_request(req_rec);
-    let sni_conflict = if conn_slot.tls_sni.len > 0 {
+    var req, ok_req = h3_build_small_request(req_rec);
+    var res = http::Response { .. };
+    let sni_conflict = if !ok_req {
+        false
+    } else if conn_slot.tls_sni.len > 0 {
         server_internal::h2_stream_conflicts_with_sni(
             conn_slot.tls_sni[..], req_rec.req_authority[..], req.headers,
         )
@@ -2033,8 +2038,9 @@ inline fn h3_small_send_response(
     } else {
         false
     };
-    var res = http::Response { .. };
-    if sni_conflict {
+    if !ok_req {
+        res.status_code = rfc::STATUS_BAD_REQUEST;
+    } else if sni_conflict {
         res.status_code = rfc::STATUS_MISDIRECTED_REQUEST;
     } else {
         if server.trust_proxy_headers { server.pipeline.trust_proxy_headers = true; }

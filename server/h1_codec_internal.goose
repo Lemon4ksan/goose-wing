@@ -1036,6 +1036,12 @@ fn parse_http1_wire_chunked_body_with_limit<Req>(
         }
         return st, 0;
     }
+    if dec_err == http::ChunkedDecodeError.BodyTooLarge {
+        out_req.body.clear();
+        out_req.trailers.clear();
+        clear_request_headers_state(out_req);
+        return server::H1WireParseStatus.ContentTooLarge, 0;
+    }
     guard dec_err == http::ChunkedDecodeError.None else {
         out_req.body.clear();
         out_req.trailers.clear();

@@ -34,6 +34,7 @@ enum ChunkedDecodeError {
     BareLfInTrailer,
     InvalidChunkExtension,
     ChunkSizeOverflow,
+    BodyTooLarge,
     UnexpectedEof,
     MalformedChunkEnding,
     DisallowedTrailer,

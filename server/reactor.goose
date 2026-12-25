@@ -393,6 +393,7 @@ inline fn h3_build_legacy_request(
         if st.req_method.len > 0 { st.req_method[..] } else { "GET" },
         if st.req_path.len > 0 { st.req_path[..] } else { "/" },
     );
+    req.is_https = true;
     if st.req_authority.len > 0 {
         let _ = http::append_header(req.headers, "host", st.req_authority[..]);
         req.presence_mask |= http::HDR_PRESENCE_HOST;

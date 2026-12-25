@@ -787,6 +787,12 @@ fn freshen_304_entry_common(
         out_detach = false;
     };
     let target_name = resolve_target_cache_name(options);
+    var target_hdr: u8[..64] = [];
+    if target_name.len > 0 && !target_name.ends_with_fold("-cache-control") && target_name.len <= 48 {
+        if !(target_hdr.try_append(target_name) && target_hdr.try_append("-cache-control")) {
+            target_hdr.clear();
+        }
+    }
     let cc_parse_opts = http::CacheControlParseOptions {
         is_request:        false,
         ignore_cargo_cult: options.ignore_cargo_cult,
@@ -795,14 +801,19 @@ fn freshen_304_entry_common(
         resp_304_headers, target_name, cc_parse_opts,
     );
     let resp_has_cc = http::has_header(resp_304_headers, "cache-control");
+    // Defense(cache-304-target-suffix): Matches and strips both exact target_name and its suffixed header.
     let resp_has_targeted = (target_name.len > 0 &&
         http::has_header(resp_304_headers, target_name)) ||
+        (target_hdr.len > 0 && http::has_header(resp_304_headers, target_hdr[..])) ||
         http::has_header(resp_304_headers, "cdn-cache-control");
     guard entry.headers.try_merge_cached_headers_304(resp_304_headers) else { return false; }
     if resp_has_cc && !resp_has_targeted {
         let _ = http::remove_header(entry.headers, "cdn-cache-control");
         if target_name.len > 0 {
             let _ = http::remove_header(entry.headers, target_name);
+        }
+        if target_hdr.len > 0 {
+            let _ = http::remove_header(entry.headers, target_hdr[..]);
         }
     }
 
