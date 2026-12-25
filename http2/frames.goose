@@ -5,6 +5,15 @@
 // RFC 8336 (ORIGIN Frame), RFC 7838 (ALTSVC Frame)
 // Zero-allocation, wire-bounded codecs for HTTP/2 extension frames.
 
+// ============================================================================
+// HTTP/2 Extension Frames (http2/frames.goose, RFC 8336, RFC 7838)
+// ----------------------------------------------------------------------------
+//   ORIGIN (0x0C, stream 0): [u16 len][ASCII origin]*
+//   ALTSVC (0x0A):           [u16 origin_len][origin][alt-svc field value]
+//
+// Usage:
+//   let frame, err = http2::parse_altsvc_frame(payload, stream_id);
+// ============================================================================
 namespace wing_http2;
 
 import core;

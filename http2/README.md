@@ -148,3 +148,75 @@ for up to 64 KiB sections, and `h2_edge_poll_event_view` yields zero-copy
 `http::HeaderView` slices into the session staging buffer valid until the next
 poll, feed, or close. `h2_edge_send_headers_spill` serializes up to 64 KiB
 response headers across `HEADERS` and `CONTINUATION` frames.
+
+### Internal cross-file contracts
+
+Cross-file helpers shared inside `http2/` (between `connection`, `frames`,
+`framing`, `hpack`, `server_session`, and `*_internal.goose`):
+
+| Symbol | File | Namespace | Role |
+| :--- | :--- | :--- | :--- |
+| `ack_control_frame_flushed` | `http2/connection.goose` | `wing_http2` | Decrements pending queued control frame counter |
+| `compute_stream_send_quota` | `http2/connection.goose` | `wing_http2` | Computes effective min(conn, stream) send quota |
+| `is_conn_error_on_window_update` | `http2/connection.goose` | `wing_http2` | Flags connection-level `WINDOW_UPDATE` errors |
+| `release_active_stream_slot` | `http2/connection.goose` | `wing_http2` | Moves active stream slot to closed history |
+| `sync_stream_urgency_node` | `http2/connection.goose` | `wing_http2` | Keeps stream linked in RFC 9218 urgency bucket |
+| `try_open_stream` | `http2/connection.goose` | `wing_http2` | Allocates and initializes a new stream slot |
+| `calc_altsvc_payload_len` | `http2/frames_internal.goose` | `wing_h2_internal` | Computes validated `ALTSVC` frame payload size |
+| `decode_origin_slice` | `http2/frames_internal.goose` | `wing_h2_internal` | Reads length-prefixed `ORIGIN` entry slice |
+| `encode_altsvc_payload` | `http2/frames_internal.goose` | `wing_h2_internal` | Writes `ALTSVC` frame payload bytes |
+| `encode_origin_entry` | `http2/frames_internal.goose` | `wing_h2_internal` | Writes length-prefixed `ORIGIN` entry bytes |
+| `h2_read_be_u16` | `http2/frames_internal.goose` | `wing_h2_internal` | Reads big-endian `u16` from frame slice |
+| `h2_read_be_u24` | `http2/frames_internal.goose` | `wing_h2_internal` | Reads big-endian 24-bit frame length |
+| `h2_read_be_u32` | `http2/frames_internal.goose` | `wing_h2_internal` | Reads big-endian `u32` from frame slice |
+| `is_valid_h2_origin_entry` | `http2/frames_internal.goose` | `wing_h2_internal` | Validates RFC 8336 `ORIGIN` entry syntax |
+| `sum_origins_payload_len` | `http2/frames_internal.goose` | `wing_h2_internal` | Sums length-prefixed `ORIGIN` payload bytes |
+| `validate_frame_type_length` | `http2/frames_internal.goose` | `wing_h2_internal` | Checks RFC 9113 frame length constraints |
+| `decode_literal_field_slices` | `http2/hpack.goose` | `wing_http2` | Decodes HPACK literal name/value slices |
+| `evict_until` | `http2/hpack.goose` | `wing_http2` | Evicts dynamic table entries down to target |
+| `get_indexed_header_slices` | `http2/hpack.goose` | `wing_http2` | Resolves static/dynamic index to `(name, val)` |
+| `is_valid_path` | `http2/hpack.goose` | `wing_http2` | Validates `:path` pseudo-header bytes |
+| `validate_and_record_pseudo_header` | `http2/hpack.goose` | `wing_http2` | Validates and stores one pseudo-header field |
+| `validate_field_syntax` | `http2/hpack.goose` | `wing_http2` | Validates header field name and value syntax |
+| `validate_header_ordering_impl` | `http2/hpack.goose` | `wing_http2` | Enforces pseudo-before-regular header ordering |
+| `compact_hpack_arena` | `http2/hpack_internal.goose` | `wing_h2_internal` | Compacts live dynamic table bytes in arena |
+| `compute_hpack_hash_slot` | `http2/hpack_internal.goose` | `wing_h2_internal` | Computes 8-bit hash slot for `(name, val)` |
+| `decode_hpack_field_step_impl` | `http2/hpack_internal.goose` | `wing_h2_internal` | Decodes one HPACK field representation |
+| `decode_hpack_field_step_with_scratch` | `http2/hpack_internal.goose` | `wing_h2_internal` | Decodes one HPACK field using caller scratch |
+| `evict_oldest_entry` | `http2/hpack_internal.goose` | `wing_h2_internal` | Pops oldest entry from dynamic table ring |
+| `find_hpack_dynamic_field` | `http2/hpack_internal.goose` | `wing_h2_internal` | Scans dynamic table for matching `(name, val)` |
+| `get_indexed_header_name_slice` | `http2/hpack_internal.goose` | `wing_h2_internal` | Resolves static/dynamic index to name slice |
+| `hpack_hash_lookup` | `http2/hpack_internal.goose` | `wing_h2_internal` | Probes generation-stamped HPACK hash table |
+| `is_forbidden_authority_byte` | `http2/hpack_internal.goose` | `wing_h2_internal` | Flags invalid bytes in `:authority` values |
+| `is_forbidden_h2_trailer` | `http2/hpack_internal.goose` | `wing_h2_internal` | Rejects RFC 9113 forbidden trailer field names |
+| `is_forbidden_path_byte` | `http2/hpack_internal.goose` | `wing_h2_internal` | Flags invalid bytes in `:path` values |
+| `is_hpack_volatile_header` | `http2/hpack_internal.goose` | `wing_h2_internal` | Flags volatile headers excluded from indexing |
+| `is_valid_connect_authority` | `http2/hpack_internal.goose` | `wing_h2_internal` | Validates `host:port` for CONNECT `:authority` |
+| `is_valid_h2_token` | `http2/hpack_internal.goose` | `wing_h2_internal` | Checks RFC 9110 token character rules |
+| `join_existing_cookie_impl` | `http2/hpack_internal.goose` | `wing_h2_internal` | Concatenates duplicate `cookie` values with `; ` |
+| `lookup_dynamic_index` | `http2/hpack_internal.goose` | `wing_h2_internal` | Maps HPACK external index to dynamic entry |
+| `next_hpack_generation` | `http2/hpack_internal.goose` | `wing_h2_internal` | Advances hash generation skipping zero |
+| `pack_header_into_arena` | `http2/hpack_internal.goose` | `wing_h2_internal` | Copies `(name, val)` into dynamic table arena |
+| `validate_h2_field_by_origin` | `http2/hpack_internal.goose` | `wing_h2_internal` | Validates pseudo/regular header by origin kind |
+| `validate_h2_field_name` | `http2/hpack_internal.goose` | `wing_h2_internal` | Checks lowercase HTTP/2 field name rules |
+| `validate_h2_field_value` | `http2/hpack_internal.goose` | `wing_h2_internal` | Checks HTTP/2 field value byte rules |
+| `validate_pseudo_path` | `http2/hpack_internal.goose` | `wing_h2_internal` | Validates `:path` form against `:method` |
+| `validate_pseudo_status_code` | `http2/hpack_internal.goose` | `wing_h2_internal` | Parses and validates 3-digit `:status` code |
+| `validate_regular_header_slices` | `http2/hpack_internal.goose` | `wing_h2_internal` | Validates non-pseudo request/response headers |
+| `find_hpack_static_field` | `http2/hpack_tables_internal.goose` | `wing_h2_internal` | Finds exact/name index in RFC 7541 static table |
+| `get_hpack_static_field` | `http2/hpack_tables_internal.goose` | `wing_h2_internal` | Returns RFC 7541 static table entry by index |
+| `apply_stream_end_remote` | `http2/internal.goose` | `wing_h2_internal` | Transitions stream on inbound `END_STREAM` |
+| `apply_urgency_anti_starvation` | `http2/internal.goose` | `wing_h2_internal` | Yields high-urgency streak to lower buckets |
+| `check_h2_control_frame_flood` | `http2/internal.goose` | `wing_h2_internal` | Enforces `PING`/`SETTINGS` flood token buckets |
+| `handle_h2_headers_frame_header` | `http2/internal.goose` | `wing_h2_internal` | Opens/updates stream state on `HEADERS` frame |
+| `handle_h2_push_promise_frame_header` | `http2/internal.goose` | `wing_h2_internal` | Validates inbound `PUSH_PROMISE` frame header |
+| `handle_h2_rst_stream_header` | `http2/internal.goose` | `wing_h2_internal` | Enforces Rapid Reset bucket and closes stream |
+| `is_closed_stream_id` | `http2/internal.goose` | `wing_h2_internal` | Checks whether `stream_id` is already closed |
+| `link_stream_to_urgency_bucket` | `http2/internal.goose` | `wing_h2_internal` | Inserts stream index into urgency bucket list |
+| `record_idle_stream_priority` | `http2/internal.goose` | `wing_h2_internal` | Caches RFC 9218 priority for an idle stream |
+| `refresh_active_urgency_buckets` | `http2/internal.goose` | `wing_h2_internal` | Recomputes active urgency bitmask from streams |
+| `scan_urgency_mask_for_write` | `http2/internal.goose` | `wing_h2_internal` | Picks next writable stream in urgency bitmask |
+| `take_idle_stream_priority` | `http2/internal.goose` | `wing_h2_internal` | Pops cached priority when an idle stream opens |
+| `unlink_stream_from_urgency_bucket` | `http2/internal.goose` | `wing_h2_internal` | Removes stream index from urgency bucket list |
+| `validate_h2_continuation_state` | `http2/internal.goose` | `wing_h2_internal` | Enforces `CONTINUATION` frame sequencing rules |
+| `validate_h2_empty_frame_streak` | `http2/internal.goose` | `wing_h2_internal` | Bounds consecutive empty `DATA`/`HEADERS` frames |

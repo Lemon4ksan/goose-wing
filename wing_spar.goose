@@ -6,18 +6,7 @@
 namespace wing_spar;
 
 import std;
-import core.math.arithmetic;
-import core.math.bits;
-import core.math.ct;
-import core.math.random;
-import core.bytes.case;
-import core.bytes.trim;
-import core.bytes.search;
-import core.bytes.split;
-import core.bytes.parse;
-import core.bytes.format;
-import core.io.cursor;
-import core.ufcs_base;
+import core_base;
 import rfc.huffman_tables_internal;
 
 import spar.quill;

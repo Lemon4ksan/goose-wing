@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal extension frame and binary framing helpers for package http2.
+// ============================================================================
+// Internal HTTP/2 Frame Codecs & Checks (http2/frames_internal.goose)
+// ----------------------------------------------------------------------------
+//   BE readers: h2_read_be_{u16,u24,u32}
+//   ORIGIN:     decode_origin_slice / is_valid_h2_origin_entry / {sum,encode}_origin*
+//   ALTSVC:     calc_altsvc_payload_len / encode_altsvc_payload
+//   Framing:    validate_frame_type_length
+//
+// Usage:
+//   let len = h2_internal::h2_read_be_u24(buf);
+// ============================================================================
 namespace wing_h2_internal;
 
 import std;

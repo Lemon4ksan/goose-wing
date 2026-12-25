@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Canonical cookie data structure and serialization (RFC 6265bis, CHIPS).
+// ============================================================================
+// Canonical Cookie Model & Delta Jar (cookie/canonical.goose, RFC 6265bis)
+// ----------------------------------------------------------------------------
+//   CanonicalCookie (name/value/domain/path/timestamps/SameSite/CHIPS flags)
+//     -> builder helpers (with_*) -> matches_domain / matches_path / format
+//   ServerCookieDeltaJar -> add_original / add / remove -> flush_deltas
+//
+// Usage:
+//   var c = cookie::new_canonical_cookie("sid", "abc");
+//   let _ = c.with_domain("example.com").with_secure(true);
+// ============================================================================
 namespace wing_cookie;
 
 import std;

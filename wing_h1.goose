@@ -9,21 +9,7 @@ namespace wing_h1;
 
 import std;
 
-import core.bytes.case;
-import core.bytes.trim;
-import core.bytes.search;
-import core.bytes.split;
-import core.bytes.parse;
-import core.bytes.format;
-import core.bytes.utf8;
-import core.math.arithmetic;
-import core.math.bits;
-import core.math.ct;
-import core.io.types;
-import core.io.ring;
-import core.io.pipe;
-import core.io.reactor;
-import core.url.ip;
+import core_base;
 
 import h1.transport;
 import h1.wire;

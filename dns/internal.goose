@@ -2,6 +2,19 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers, constants, and LRU/wire mechanics for package `dns`.
+// ============================================================================
+// DNS Internal Wire, SVCB & LRU Mechanics (dns/internal.goose)
+// ----------------------------------------------------------------------------
+//   Wire:   strip_trailing_dot / is_valid_wire_domain / encode_clean_name
+//           decode_name_with_budget (<=127 hops) / serialize_{header,question}
+//           parse_{questions,answers,trailing_sections} / skip_*
+//   SVCB:   parse_https_svc_params_status (ascending SvcParamKey + mandatory)
+//   Cache:  find_cache_slot / detach_lru / place_entry_at_tail / init_slot
+//
+// Usage:
+//   let clean = dns_internal::strip_trailing_dot("example.com.");
+//   let ok = dns_internal::is_valid_wire_domain(clean);
+// ============================================================================
 namespace wing_dns_internal;
 
 import std;

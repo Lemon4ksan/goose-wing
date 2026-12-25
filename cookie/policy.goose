@@ -3,6 +3,16 @@
 
 // Cookie security and isolation policy: SameSite, prefixes, and Origin-Bound Cookies
 // (RFC 6265bis, CHIPS).
+// ============================================================================
+// Cookie Security & SameSite Policy (cookie/policy.goose, RFC 6265bis)
+// ----------------------------------------------------------------------------
+//   validate_security (__Secure-/__Host-/__Http-/Secure)
+//   is_schemeful_same_site / is_sendable_for_samesite / can_set_for_context
+//   site_for_cookies_from_url -> compute_site_for_cookies_with_ancestors
+//
+// Usage:
+//   let ok = cookie::validate_security(c, cookie::SourceOptions { .. });
+// ============================================================================
 namespace wing_cookie;
 
 import std;

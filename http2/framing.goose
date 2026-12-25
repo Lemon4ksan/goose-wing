@@ -3,6 +3,16 @@
 
 // HTTP/2 binary framing layer and RFC 9218 extensible prioritization (RFC 9113, RFC 9218).
 // Zero-allocation frame header parsing, stream ID validation, and Structured Field priority codecs.
+// ============================================================================
+// HTTP/2 9-Byte Framing & Priority (http2/framing.goose, RFC 9113, RFC 9218)
+// ----------------------------------------------------------------------------
+//   [24-bit len][u8 type][u8 flags][R:1 | 31-bit stream_id]
+//     -> parse_frame_header / encode_frame_header{,_to} / validate_*
+//     -> extract_{padded,headers}_frame_payload / {parse,encode}_priority_update_payload
+//
+// Usage:
+//   let hdr, err = http2::parse_frame_header(wire_buf, 16384);
+// ============================================================================
 namespace wing_http2;
 
 import std;

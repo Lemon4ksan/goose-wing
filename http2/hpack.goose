@@ -44,6 +44,9 @@ namespace rfc = wing_rfc;
 //   g_hpack_slots (grow-only core::NestSlot<PooledHpackState>[>..], cap 4096)
 //     +-> g_hpack_free (core::NestFreeState O(1) freelist & generation counter)
 //
+// Usage:
+//   var dt = http2::new_dynamic_table(4096);
+//   let err = http2::decode_hpack_to_map(dt, block, pseudo, headers);
 // =========================================================================
 
 // ---- hpack public constants ----------------------------------------------

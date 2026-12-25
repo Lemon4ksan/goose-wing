@@ -3,6 +3,16 @@
 
 // Internal Cookie storage limits, timing constants, eviction quotas, and shared
 // syntax validators (RFC 6265bis, CHIPS).
+// ============================================================================
+// Internal Cookie Limits & Syntax Validators (cookie/limits.goose)
+// ----------------------------------------------------------------------------
+//   Quotas/windows: 400d Max-Age, 4096 B name+val, 180/150 domain, 3300 global
+//   Validators: has_prohibited_ctl / is_cookie_octet / is_valid_cookie_{name,val,pair}
+//               is_valid_domain_attr / normalize_match_domain / remove_ordered_at
+//
+// Usage:
+//   let ok = cookie_internal::is_valid_cookie_pair(name, val);
+// ============================================================================
 namespace wing_cookie_internal;
 
 import std;

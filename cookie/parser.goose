@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Set-Cookie header parsing, date tokenization, and cookie URL models (RFC 6265bis).
+// ============================================================================
+// Set-Cookie & Cookie Header Parser (cookie/parser.goose, RFC 6265bis §5.5)
+// ----------------------------------------------------------------------------
+//   Set-Cookie header -> parse_canonical_set_cookie -> (CanonicalCookie, DeleteCause, ok)
+//   Cookie header     -> next_span -> zero-copy (span_name, span_value)
+//   Date / URL / %xx  -> parse_date_us / parse_canonical_cookie_url / {de,en}code_percent
+//
+// Usage:
+//   let c, cause, ok = cookie::parse_canonical_set_cookie(hdr, "example.com", "/", now_us);
+// ============================================================================
 namespace wing_cookie;
 
 import std;

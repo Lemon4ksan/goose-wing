@@ -337,6 +337,22 @@ name, path, partition_key, host_only, source_port)` and formats SQLite v24
 `import_json` / `export_json` serialize persistent cookies to Netscape
 `cookies.txt` and JSON formats.
 
+### Internal cross-file contracts
+
+`wing_cookie_internal` syntax validators and ordered-removal helper defined in
+`cookie/limits.goose` and called across `cookie/*.goose`:
+
+| Symbol | File | Namespace | Role |
+| :--- | :--- | :--- | :--- |
+| `has_prohibited_ctl` | `cookie/limits.goose` | `wing_cookie_internal` | Rejects `%x00-08`, `%x0A-1F`, and `%x7F` |
+| `is_cookie_octet` | `cookie/limits.goose` | `wing_cookie_internal` | Checks RFC 6265 `cookie-octet` membership |
+| `is_valid_cookie_name` | `cookie/limits.goose` | `wing_cookie_internal` | Validates non-empty cookie name bytes |
+| `is_valid_cookie_pair` | `cookie/limits.goose` | `wing_cookie_internal` | Validates combined name+value bounds and syntax |
+| `is_valid_cookie_val` | `cookie/limits.goose` | `wing_cookie_internal` | Validates cookie value length and octets |
+| `is_valid_domain_attr` | `cookie/limits.goose` | `wing_cookie_internal` | Validates `Domain` attribute syntax and bounds |
+| `normalize_match_domain` | `cookie/limits.goose` | `wing_cookie_internal` | Strips leading `.` and validates match domain |
+| `remove_ordered_at` | `cookie/limits.goose` | `wing_cookie_internal` | Shifts array elements left to erase at index |
+
 ## Invariants
 
 | Invariant | Limit / Rule |

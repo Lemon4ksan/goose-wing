@@ -4,6 +4,16 @@
 // DNS over TLS (DoT, RFC 7858) wire framing and generic <Io> stream exchange.
 // Uses RFC 1035 Section 4.2.2 2-octet big-endian length prefixes over any <Io> stream
 // (e.g. `tls::TlsIoStream<net::TcpIo>`) while keeping `dns` strictly in Layer 2.
+// ============================================================================
+// DNS over TLS Wire Framing & Stream Exchange (dns/dot.goose, RFC 7858)
+// ----------------------------------------------------------------------------
+//   [u16 BE len][DNS message] <-> encode_dot_frame / decode_dot_frame
+//   dot_exchange_stream<Io>: build_dot_query -> send -> recv frame -> parse
+//
+// Usage:
+//   var frame: u8[..514] = [];
+//   let ok = dns::build_dot_query("example.com", rfc::DNS_QTYPE_A, 1, frame);
+// ============================================================================
 namespace wing_dns;
 
 import std;

@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Public Suffix List rules, eTLD+1 extraction, and domain/path matching (RFC 6265 Section 5.1).
+// ============================================================================
+// Public Suffix List & Domain/Path Matching (cookie/psl.goose, RFC 6265 §5.1)
+// ----------------------------------------------------------------------------
+//   PslDatabase (DAFSA + dynamic PslRule[..64])
+//     -> normalize_domain -> find_public_suffix / extract_etld_plus_one
+//     -> domain_match / compute_default_path / path_match
+//
+// Usage:
+//   var etld: u8[..256] = [];
+//   cookie::extract_etld_plus_one("app.example.com", etld);
+// ============================================================================
 namespace wing_cookie;
 
 import std;
