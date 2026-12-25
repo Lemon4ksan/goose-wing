@@ -723,6 +723,17 @@ fn x509_find_valid_reordered_path(
     role:                   tls::CertValidationRole = tls::CertValidationRole.Server,
     expired_leaf_grace_sec: i64                     = 0,
 ) -> bool {
+    let n = min(chain_certs.len, raw_certs.len);
+    // Reject identical DER duplicates or any chain entry duplicating the leaf (RFC 5280 cycle)
+    // while keeping distinct cross-signed intermediates (different DER, same subject + SPKI).
+    for j in n {
+        for k in n {
+            if j < k && (raw_certs[j] == raw_certs[k] ||
+                (j == 0 && x509_is_cert_duplicate(raw_certs[0], chain_certs[0], raw_certs[k], chain_certs[k]))) {
+                return false;
+            }
+        }
+    }
     var edge_ok:    bool[64] = [false; 64];
     var can_anchor: bool[8]  = [false; 8];
     x509_precompute_reordered_graph(

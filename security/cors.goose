@@ -126,7 +126,8 @@ fn validate_cors_policy(policy: const CorsPolicy&) -> bool {
     }
     let allow_wild = !policy.allow_credentials;
     return security_internal::validate_cors_token_list(policy.allowed_methods[..], allow_wild) &&
-        security_internal::validate_cors_token_list(policy.allowed_headers[..], allow_wild);
+        security_internal::validate_cors_token_list(policy.allowed_headers[..], allow_wild) &&
+        security_internal::validate_cors_token_list(policy.expose_headers[..], allow_wild);
 }
 
 // Injects Vary: Origin header on dynamic CORS responses (RFC 9111 / WHATWG Fetch §3.2.4).

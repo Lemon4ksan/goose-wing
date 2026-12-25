@@ -267,9 +267,11 @@ fn quic_srv_fail(slot: QuicTlsServerSlot&, alert: Alert) -> QuicTlsStatus {
     slot.last_alert = alert;
     release_quic_srv_signing_creds(slot);
     slot.has_creds = false;
+    core::secure_zeroize_slice(slot.psk_secret[..]);
     core::secure_zeroize_slice(slot.pending_ch_msg[..]);
     core::secure_zeroize_slice(slot.rx_initial_buf[..]);
     core::secure_zeroize_slice(slot.rx_hs_buf[..]);
+    slot.psk_secret.clear();
     slot.pending_ch_msg.clear();
     slot.rx_initial_buf.clear();
     slot.rx_hs_buf.clear();
@@ -285,13 +287,17 @@ fn quic_cli_fail(slot: QuicTlsClientSlot&, alert: Alert) -> QuicTlsStatus {
     slot.last_alert = alert;
     core::secure_zeroize_32(slot.client_random);
     core::secure_zeroize_32(slot.eph_priv);
+    core::secure_zeroize_48(slot.p384_priv);
+    core::secure_zeroize_slice(slot.pq_priv[..]);
     core::secure_zeroize_slice(slot.eph_pub[..]);
+    core::secure_zeroize_slice(slot.psk_secret[..]);
     core::secure_zeroize_slice(slot.client_cfg.client_priv_seed[..]);
     core::secure_zeroize_slice(slot.peer_cert_body[..]);
     core::secure_zeroize_slice(slot.rx_initial_buf[..]);
     core::secure_zeroize_slice(slot.rx_hs_buf[..]);
     core::secure_zeroize_slice(slot.rx_app_buf[..]);
     slot.eph_pub.clear();
+    slot.psk_secret.clear();
     slot.peer_cert_body.clear();
     slot.rx_initial_buf.clear();
     slot.rx_hs_buf.clear();
@@ -2353,28 +2359,8 @@ fn handle_cli_wait_cv(slot: QuicTlsClientSlot&, msg_type: u8, msg_slice: const u
     return QuicTlsStatus.Ok;
 }
 
-fn emit_cli_cert_and_cv_if_requested(slot: QuicTlsClientSlot&) -> bool {
-    guard slot.got_cert_req else { return true; }
-    var cert_pay: u8[..4096] = [];
-    guard slot.negotiated_cli_rpk &&
-        slot.client_cfg.client_cert_type == CertificateType.RawPublicKey &&
-        slot.client_cfg.client_cert_der.len > 0 else {
-        return false;
-    }
-    defer core::secure_zeroize_32(slot.client_cfg.client_priv_seed);
-    var dummy_chain: u8[..4096][..1] = [];
-    guard tls_internal::encode_client_certificate_chain(
-        cert_pay, slot.cert_req_ctx[..], slot.client_cfg.client_cert_der[..], dummy_chain[..],
-    ) else {
-        return false;
-    }
-    var cert_msg: u8[..4096] = [];
-    guard tls_internal::frame_handshake_msg_4k(rfc::TLS_HS_CERTIFICATE, cert_pay[..], cert_msg) &&
-        slot.tx_hs_buf.try_append(cert_msg[..]) else {
-        return false;
-    }
-    tls_internal::transcript_update(slot.ts, cert_msg[..]);
-
+// RFC 8446 Section 4.4.3: Certificate Verify - signs the handshake transcript and appends CertificateVerify.
+fn emit_cli_cert_verify(slot: QuicTlsClientSlot&) -> bool {
     var h_to_cert: u8[..48] = [];
     tls_internal::transcript_current_hash(slot.ts, slot.ks.hash_id, h_to_cert);
     var cv_input: u8[160] = [0; 160];
@@ -2410,6 +2396,32 @@ fn emit_cli_cert_and_cv_if_requested(slot: QuicTlsClientSlot&) -> bool {
     }
     tls_internal::transcript_update(slot.ts, cv_msg[..]);
     return true;
+}
+
+fn emit_cli_cert_and_cv_if_requested(slot: QuicTlsClientSlot&) -> bool {
+    guard slot.got_cert_req else { return true; }
+    defer core::secure_zeroize_32(slot.client_cfg.client_priv_seed);
+    var cert_pay:    u8[..4096]      = [];
+    var dummy_chain: u8[..4096][..1] = [];
+    let send_rpk = slot.negotiated_cli_rpk &&
+        slot.client_cfg.client_cert_type == CertificateType.RawPublicKey &&
+        slot.client_cfg.client_cert_der.len > 0;
+    // RFC 8446 Section 4.4.2.4: Send an empty Certificate message (no CertificateVerify)
+    // when no matching client certificate is configured for a server CertificateRequest.
+    let cert_der = if send_rpk { slot.client_cfg.client_cert_der[..] } else { "" };
+    guard tls_internal::encode_client_certificate_chain(
+        cert_pay, slot.cert_req_ctx[..], cert_der, dummy_chain[..],
+    ) else {
+        return false;
+    }
+    var cert_msg: u8[..4096] = [];
+    guard tls_internal::frame_handshake_msg_4k(rfc::TLS_HS_CERTIFICATE, cert_pay[..], cert_msg) &&
+        slot.tx_hs_buf.try_append(cert_msg[..]) else {
+        return false;
+    }
+    tls_internal::transcript_update(slot.ts, cert_msg[..]);
+    if !send_rpk { return true; }
+    return emit_cli_cert_verify(slot);
 }
 
 fn step_cli_cv_or_fin(slot: QuicTlsClientSlot&, msg_type: u8, msg_slice: const u8[:]) -> QuicTlsStatus {

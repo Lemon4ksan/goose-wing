@@ -17,6 +17,7 @@ namespace wing_tls_internal;
 
 import std;
 import crypto.bignum.ec;
+import crypto.bignum.ed25519;
 import core;
 import .internal;
 import .asn1;
@@ -184,16 +185,30 @@ fn validate_x509_spki_alg_params(
 inline fn x509_check_cert_spki_policy(cert: const tls::ParsedCert&, raw_cert: const u8[:]) -> bool {
     let spki_oid = tls::span_slice(raw_cert, cert.spki_alg_oid);
     guard spki_oid.len > 0 else { return false; }
+    var spki_pk = tls::span_slice(raw_cert, cert.spki_pubkey);
+    if spki_pk.len >= 2 && spki_pk[0] == 0 {
+        spki_pk = spki_pk[1..];
+    }
     if spki_oid == rfc::OID_RSA_ENCRYPTION[..] {
-        var spki_pk = tls::span_slice(raw_cert, cert.spki_pubkey);
-        if spki_pk.len >= 2 && spki_pk[0] == 0 {
-            spki_pk = spki_pk[1..];
-        }
         return is_valid_rsa_pubkey_min_bits(spki_pk);
     }
-    return spki_oid == rfc::OID_SECP256R1[..] ||
-        spki_oid == rfc::OID_SECP384R1[..] ||
-        spki_oid == rfc::OID_ED25519[..];
+    if spki_oid == rfc::OID_SECP256R1[..] {
+        guard cert.spki_pubkey.length > 0 else { return true; }
+        let _, ok_p = core::decode_p256_public_key(spki_pk);
+        return ok_p;
+    }
+    if spki_oid == rfc::OID_SECP384R1[..] {
+        guard cert.spki_pubkey.length > 0 else { return true; }
+        let _, ok_p = core::decode_p384_public_key(spki_pk);
+        return ok_p;
+    }
+    if spki_oid == rfc::OID_ED25519[..] {
+        guard cert.spki_pubkey.length > 0 else { return true; }
+        guard spki_pk.len == 32 else { return false; }
+        let _, ok_vk = bignum::ed25519_verifying_key(spki_pk);
+        return ok_vk;
+    }
+    return false;
 }
 
 // Extracts raw public key bytes from DER SubjectPublicKeyInfo or raw key material.

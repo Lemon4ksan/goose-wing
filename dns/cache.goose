@@ -176,11 +176,11 @@ fn cache_response(cache: Cache&, resp: const Response&, now_sec: i64) -> bool {
     guard resp.is_response && !resp.truncated && resp.extended_rcode == resp.rcode else {
         return false;
     }
-    let has_positive_rr = resp.a_records.len > 0 || resp.aaaa_records.len > 0 ||
-        resp.https_records.len > 0 || resp.svcb_records.len > 0 ||
-        resp.txt_records.len > 0 || resp.srv_records.len > 0 ||
-        resp.mx_records.len > 0 || resp.ns_records.len > 0 ||
-        resp.ptr_records.len > 0 || resp.soa_records.len > 0;
+    let has_cacheable_rr = (resp.a_records.len | resp.aaaa_records.len | resp.https_records.len) > 0;
+    let has_positive_rr = has_cacheable_rr ||
+        (resp.svcb_records.len | resp.txt_records.len | resp.srv_records.len |
+         resp.mx_records.len | resp.ns_records.len | resp.ptr_records.len |
+         resp.soa_records.len) > 0;
     let is_nodata = resp.rcode == rfc::DNS_RCODE_NOERROR &&
         (resp.answer_count == 0 || (!resp.has_terminal_answer && !has_positive_rr));
     if resp.rcode == rfc::DNS_RCODE_NXDOMAIN || is_nodata {
@@ -192,7 +192,9 @@ fn cache_response(cache: Cache&, resp: const Response&, now_sec: i64) -> bool {
             resp.negative_ttl_sec, resp.negative_ttl_sec, now_sec,
         );
     }
-    guard resp.rcode == rfc::DNS_RCODE_NOERROR && resp.min_ttl_sec > 0 else { return false; }
+    guard has_cacheable_rr && resp.rcode == rfc::DNS_RCODE_NOERROR && resp.min_ttl_sec > 0 else {
+        return false;
+    }
     var entry = CacheEntry {
         qtype:           resp.qtype,
         rcode:           resp.rcode,
