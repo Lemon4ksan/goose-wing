@@ -13,13 +13,13 @@ client/session/h1_h2_internal.goose - Pooled H1/H2 Hop & Batch Mux Engine
 -------------------------------------------------------------------------
 
   dispatch_pooled_h1_hop              dispatch_pooled_h2_hop
-    |                                   |  (hpack_idx < 64 sidecar cap)
+    |                                   |  (hpack_idx < MAX_POOLED_HPACK_SLOTS)
     +-> keep-alive/101/rx_buf=0         +-> encode_h2_headers_block
           |                                   | (RFC 7541 size handshake)
           v                                   v
     pool.release / defer close          recv_h2_response_loop_with_state
                                               |
-  execute_h2_batch -> H2MuxBatchState         +-> g_h2_mux_*[64] sidecars
+  execute_h2_batch -> H2MuxBatchState         +-> g_h2_mux_*[>..] sidecars
     |                                         |   - local/peer max frame
     +-> mux_drain_rx_frames                   |   - pending_conn_wu batch
     |     +-> cont_stream_id lock (64 KiB)    |   - residual frame queue
@@ -122,6 +122,11 @@ Nest O(1) Intrusive Generational Pool (core/io/nest.goose)
     -> nest_acquire / nest_arena_acquire -> NestHandle(slot_idx, generation)
     -> nest_lookup / nest_begin_op{,_bit} / nest_begin_drain
     -> nest_finish_op{,_bit} -> nest_reclaim{,_with<T, F>} -> free_head
+    -> nest_release{,_with<T, F>} (1-step Live -> Free when inflight == 0 && mask == 0)
+    -> nest_arena_trim (drop trailing Free slots, preserve next_gen, rebuild free_head)
+
+  NestFifo intrusive queue sharing `next_idx`:
+    -> nest_fifo_push / nest_fifo_pop / nest_fifo_unlink / nest_fifo_unlink_if<T, F>
 
   next_idx dual use (disjoint by phase):
     Free  -> singly-linked intrusive freelist rooted at NestFreeState.free_head
@@ -251,7 +256,7 @@ reset_overflow_arena zeroizes spill_raw and spill_url before clearing.
 
 ## http2/hpack.goose
 
-Source: [http2/hpack.goose:22](../../http2/hpack.goose#L22)
+Source: [http2/hpack.goose:23](../../http2/hpack.goose#L23)
 
 ```text
 =========================================================================
@@ -267,16 +272,16 @@ http2/hpack.goose - HPACK Codec, Dynamic Table & Slot Pool (RFC 7541)
 
   decode_hpack_to_map_impl
     +-> decode_hpack_to_map_loop (<=16 size updates at block start only)
-    |     +-> insert_header mutates dt BEFORE error rollback boundary
+    |     +-> insert_header mutates dt (kept synced on stream PROTOCOL_ERROR)
     |     +-> cookie join sets HEADER_FLAG_SENSITIVE + secure_zeroize
-    +-> defer !committed clears out_pseudo/out_headers/out_arena ONLY
-        (caller must snapshot copy(dt) if inspecting dt after error)
+    +-> defer restores dt on COMPRESSION_ERROR/ENHANCE_YOUR_CALM and clears
+        out_pseudo/out_headers/out_arena on every error exit
 
   encode_hpack_field
     +-> NeverIndexed disables Huffman (eff_huffman = false)
 
-  g_hpack_slots (grow-only PooledHpackState[>..], cap 4096)
-    +-> g_hpack_slots_busy non-reentrant latch (asserts in getter)
+  g_hpack_slots (grow-only core::NestSlot<PooledHpackState>[>..], cap 4096)
+    +-> g_hpack_free (core::NestFreeState O(1) freelist & generation counter)
 
 =========================================================================
 ```
@@ -348,12 +353,12 @@ Source: [quic/endpoint.goose:36](../../quic/endpoint.goose#L36)
 quic/endpoint.goose - Bidirectional Sans-IO QUIC Endpoint (RFC 9000/9001)
 -------------------------------------------------------------------------
 
-  QuicEpEndpointSlot (<= 256)          QuicEpConnSlot (<= 1024 active)
-    +-> retry_secret / reset_secret      +-> 36 bool flags (see map below)
+  QuicEpEndpointSlot (Nest, <= 256)    QuicEpConnSlot (Nest, O(1) conn_id/CID maps)
+    +-> retry_secret / reset_secret      +-> 8 enum/mask fields + 13 bool flags
     +-> retry_seen_hashes[..64]          +-> role: Client | Server
-    +-> stateless_tx[..4]                +-> CID demux: Initial/Long/Short
-    +-> event FIFO (<= 4096 global)      +-> stream arena + slab freelist
-        addr <= 16, dgram <= 32/conn
+    +-> stateless_tx[..4]                +-> CID demux: O(1) open-addressed map
+    +-> NestFifo (<= 4096 global)        +-> stream arena + slab freelist
+        addr <= 16, dgram <= 32/conn + explicit drop telemetry
 
   Key Discard & Handshake Latches:
     Initial --(cli: 1st HS TX, srv: 1st HS RX)--> init_keys_discarded=true
