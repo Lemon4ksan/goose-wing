@@ -13,6 +13,8 @@
 // - cursor: ByteCursor zero-copy slice stream reader and bounded ByteBuilder.
 // - spsc_ring: Cache-line aligned lock-free SPSC ring queue.
 // - pool: Generic zero-copy slot pools, intrusive freelists, and FIFO queues.
+// - molt: Quarantine and generation-drain lifecycle gate for reusable slots.
+// - nest: O(1) intrusive generational pool and FIFO queue built on MoltSlot.
 namespace wing_core;
 
 import std;
@@ -28,6 +30,8 @@ import core.io.page_mem;
 import core.io.cursor;
 import core.io.spsc_ring;
 import core.io.pool;
+import core.io.molt;
+import core.io.nest;
 
 // Appends a 16-bit integer in Big-Endian wire order into any appendable buffer.
 fn append_u16_be<B>(out: B&, v: u16) {

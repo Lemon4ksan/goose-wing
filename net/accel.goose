@@ -338,6 +338,9 @@ fn reactor_accel_match_token(accel: const ReactorAccelRuntime&, token: u64) -> i
 }
 
 // Opens a listening TCP socket configured for OS completion accelerators when supported.
+// Defense(reuseport-prebind): `wing_tcp_listen` (shim/tcp.c:837) already sets SO_REUSEPORT = 1
+// before bind() on POSIX for multi-worker listeners; Windows sets SO_EXCLUSIVEADDRUSE = 1 in both
+// `wing_tcp_listen` (shim/tcp.c:832) and `wing_rio_listen` (shim/rio.c:1224, CWE-200).
 fn listen_accelerated_tcp(
     host:       const u8[:],
     port:       u16,
@@ -352,7 +355,7 @@ fn listen_accelerated_tcp(
             return fd;
         }
     }
-    return tcp_listen(host, port);
+    return tcp_listen(host, port, backlog);
 }
 
 inline fn next_reactor_slot_gen(cur: u16) -> u16 {
