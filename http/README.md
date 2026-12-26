@@ -433,6 +433,7 @@ the visibility boundary for cross-file calls inside `http/`.
 | `abort_writer` | `http/cache/engine.goose` | Marks an in-flight `CacheWriters` flight aborted and frees its slot |
 | `acquire_at` | `http/cache/engine.goose` | Acquires a stampede write lock slot, preempting expired or `GiveUp` locks |
 | `build_revalidation_headers` | `http/cache/engine.goose` | Builds `If-None-Match` and `If-Modified-Since` headers from a `CachedEntry` |
+| `build_revalidation_headers_into` | `http/cache/engine.goose` | Populates `If-None-Match` and `If-Modified-Since` headers into an existing `HeaderMap` |
 | `finish_writer` | `http/cache/engine.goose` | Marks an in-flight `CacheWriters` flight completed and frees its slot |
 | `invalidate_matching_url` | `http/cache/engine.goose` | Invalidates `Cache` entries matching `target_url` exactly or via No-Vary-Search |
 | `release_with_status` | `http/cache/engine.goose` | Releases a `CacheWriters` lock slot and records its terminal `CacheLockStatus` |
@@ -450,6 +451,7 @@ the visibility boundary for cross-file calls inside `http/`.
 | `compute_expires_lifetime` | `http/cache/internal.goose` | Computes freshness lifetime from `Expires` relative to `ref_sec` (RFC 9111) |
 | `compute_last_modified_heuristic` | `http/cache/internal.goose` | Computes heuristic lifetime from `Last-Modified` and `ref_sec` (RFC 9111) |
 | `entry_to_response` | `http/cache/internal.goose` | Copies a `CachedEntry` into `Response` and attaches a calculated `Age` header |
+| `evaluate_matched_cache_entry_into` | `http/cache/internal.goose` | Evaluates freshness, preconditions, and ranges into caller-owned response buffers |
 | `evaluate_stale_allowance` | `http/cache/internal.goose` | Checks whether `max-stale` or `stale-while-revalidate` permits stale serving |
 | `evaluate_stale_if_error` | `http/cache/internal.goose` | Checks whether `stale-if-error` permits serving stale content on error (RFC 5861) |
 | `extract_vary_value` | `http/cache/internal.goose` | Reads a combined request header value for `Vary` recording, flagging >512 B values |
@@ -472,6 +474,7 @@ the visibility boundary for cross-file calls inside `http/`.
 | `response_headers_to_map` | `http/cache/internal.goose` | Copies `Response.headers` into a `HeaderMap` with `status_code` populated |
 | `should_strip_from_cache` | `http/cache/internal.goose` | Decides whether a header must be stripped before cache storage |
 | `try_acquire_matching_slot` | `http/cache/internal.goose` | Acquires a matching `WriterSlot` if inactive, `GiveUp`, or expired `Waiting` |
+| `try_hash_canonical_cache_url` | `http/cache/internal.goose` | Validates an already-canonical cache URL and computes its FNV-1a hash in one pass |
 | `acquire_lookup_writer` | `http/cache/store_internal.goose` | Registers a writer flight for lookup and acquires its stampede lock slot |
 | `evaluate_matched_cache_entry` | `http/cache/store_internal.goose` | Evaluates freshness, conditional headers, and ranges for a matched cache entry |
 | `freshen_304_entry_common` | `http/cache/store_internal.goose` | Validates ETag match and merges a `304` response into a cached entry |

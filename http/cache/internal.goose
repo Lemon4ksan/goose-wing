@@ -22,6 +22,7 @@ import http.cache.engine;
 import http.cache.freshness;
 import http.cache.validators;
 import http.headers;
+import http.meta_internal;
 import http.novarysearch;
 import http.request;
 import http.response;
@@ -209,9 +210,99 @@ inline fn advance_monotonic_for_age(cur_ts: http::CacheTimestamps&, cur_now_sec:
     }
 }
 
-// Converts a CachedEntry to an application Response, attaching calculated Age header (RFC 9111 §5.1).
+const HASH_HDR_AGE:          u32 = 0x2C41499C;
+const HASH_HDR_CACHE_STATUS: u32 = 0x2F6EDF9A;
+const HASH_HDR_PRAGMA:       u32 = 0x19FA4625;
+const SLOT_AGE:              u8  = 22;
+
+// Appends a validated, known-safe cache response header ("Age" or "Cache-Status")
+// directly into `map` while keeping `inline_slots`, `header_contains_comma`, and `bloom` in sync.
+checkfree fn append_cache_known_header(
+    map:   http::HeaderMap&,
+    name:  const u8[:],
+    val:   const u8[:],
+    slot:  u8,
+    hname: u32,
+) -> bool {
+    let needed = core::add_sat_i64(name.len, val.len);
+    guard map.entries.len < 128 && core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else {
+        return false;
+    }
+    if slot < 64 && map.inline_slots[slot as i64] != 0xFF {
+        return false;
+    }
+    let n_begin = map.raw_buf.len as u16;
+    guard map.raw_buf.try_append(name) else { return false; }
+    let n_end = map.raw_buf.len as u16;
+    guard map.raw_buf.try_append(val) else { return false; }
+    let v_end = map.raw_buf.len as u16;
+    let new_idx = map.entries.len as u8;
+    if slot < 64 {
+        map.inline_slots[slot as i64] = new_idx;
+    }
+    guard map.entries.try_push(http::HeaderEntry {
+        name_begin:    n_begin,
+        name_end:      n_end,
+        values_begin:  n_end,
+        values_end:    v_end,
+        next_idx:      0xFF,
+        flags:         0,
+        well_known_id: slot,
+        reserved:      0,
+        name_hash:     hname,
+    }) else {
+        return false;
+    }
+    guard map.header_contains_comma.try_push(false) else { return false; }
+    map.bloom.add_header(name);
+    return true;
+}
+
+// Computes Response.presence_mask directly from copied well-known inline slots.
+checkfree fn compute_presence_mask_from_slots(map: const http::HeaderMap&) -> u16 {
+    var mask: u16 = 0;
+    if map.inline_slots[24] != 0xFF { mask |= http::RES_PRESENCE_DATE; }
+    if map.inline_slots[2] != 0xFF { mask |= http::RES_PRESENCE_CONTENT_LENGTH; }
+    if map.inline_slots[1] != 0xFF { mask |= http::RES_PRESENCE_CONTENT_TYPE; }
+    if map.inline_slots[36] != 0xFF { mask |= http::RES_PRESENCE_CONNECTION; }
+    if map.inline_slots[38] != 0xFF { mask |= http::RES_PRESENCE_TRANSFER_ENCODING; }
+    if map.inline_slots[43] != 0xFF { mask |= http::RES_PRESENCE_SERVER; }
+    return mask;
+}
+
+// Copies only the live prefix of a stored HeaderMap (which has no Age header) into dst.
+fn copy_cached_headers_fast(src: const http::HeaderMap&, dst: http::HeaderMap&) -> u16, bool {
+    let old_raw_len = dst.raw_buf.len;
+    let new_raw_len = src.raw_buf.len;
+    if old_raw_len > new_raw_len && new_raw_len >= 0 && old_raw_len <= dst.raw_buf.len {
+        core::secure_zeroize_slice(dst.raw_buf[new_raw_len..old_raw_len]);
+    }
+    dst.raw_buf.clear();
+    guard dst.raw_buf.try_append(src.raw_buf[..]) else { return 0, false; }
+    dst.entries.clear();
+    for &e in src.entries {
+        guard dst.entries.try_push(e) else { return 0, false; }
+    }
+    dst.header_contains_comma.clear();
+    for c in src.header_contains_comma {
+        guard dst.header_contains_comma.try_push(c) else { return 0, false; }
+    }
+    dst.inline_slots = src.inline_slots;
+    dst.bloom = src.bloom;
+    dst.status_code = src.status_code;
+    dst.http_major = src.http_major;
+    dst.http_minor = src.http_minor;
+    dst.valid = src.valid;
+    return compute_presence_mask_from_slots(dst), true;
+}
+
+// Converts a CachedEntry to an application Response using a precomputed Age value (RFC 9111 §5.1).
 // Returns false if buffer capacities are exceeded (Invariant 13).
-fn entry_to_response(entry: const http::CachedEntry&, cur_now_sec: i64, out_resp: http::Response&) -> bool {
+fn entry_to_response_with_age(
+    entry:    const http::CachedEntry&,
+    cur_age:  i64,
+    out_resp: http::Response&,
+) -> bool {
     guard entry.url.len <= out_resp.effective_url.cap &&
           entry.method.len <= out_resp.final_method.cap else {
         return false;
@@ -223,51 +314,71 @@ fn entry_to_response(entry: const http::CachedEntry&, cur_now_sec: i64, out_resp
     var committed = false;
     defer if !committed {
         out_resp.headers.clear();
-        out_resp.trailers.clear();
+        if out_resp.trailers.entries.len > 0 || out_resp.trailers.raw_buf.len > 0 {
+            out_resp.trailers.clear();
+        }
         out_resp.body.clear();
         out_resp.presence_mask = 0;
     };
     out_resp.status_code = entry.status_code;
     out_resp.body.clear();
     out_resp.body.append(entry.body[..]);
-    out_resp.headers.clear();
-    out_resp.trailers.clear();
-    out_resp.presence_mask = 0;
+    if out_resp.trailers.entries.len > 0 || out_resp.trailers.raw_buf.len > 0 {
+        out_resp.trailers.clear();
+    }
     out_resp.had_te_cl_conflict = false;
     out_resp.body_limit_exceeded = false;
 
-    for &h_entry in entry.headers.entries {
-        let h_name = http::entry_name(entry.headers, h_entry);
-        let h_val = http::entry_value(entry.headers, h_entry);
-        guard h_name.len > 0 else { continue; }
-        if !h_name.eq_ascii_fold("age") {
-            guard http::append_header(out_resp.headers, h_name, h_val) else {
-                return false;
-            }
+    let age_slot = http::well_known_to_slot(http::WellKnownHeader.Age) & 63;
+    if entry.headers.inline_slots[age_slot] == 0xFF {
+        let mask, ok_copy = copy_cached_headers_fast(entry.headers, out_resp.headers);
+        guard ok_copy else { return false; }
+        out_resp.presence_mask = mask;
+    } else {
+        out_resp.headers.clear();
+        out_resp.presence_mask = 0;
+        for &h_entry in entry.headers.entries {
+            let h_name = http::entry_name(entry.headers, h_entry);
+            let h_val = http::entry_value(entry.headers, h_entry);
+            guard h_name.len > 0 && !h_name.eq_ascii_fold("age") else { continue; }
+            guard http::append_header(out_resp.headers, h_name, h_val) else { return false; }
             http::update_response_presence(out_resp, h_name);
         }
     }
 
-    var cur_ts = entry.timestamps;
-    cur_ts.now_sec = cur_now_sec;
-    advance_monotonic_for_age(cur_ts, cur_now_sec, entry.timestamps.now_sec);
-    let date_raw = entry.headers.get_header("date");
-    var date_sec = cur_ts.response_sec;
-    if date_raw.len > 0 {
-        let d, ok_d = core::parse_http_date(date_raw);
-        if ok_d { date_sec = core::unix(d); }
-    }
-    let apparent_age = http::compute_apparent_age(cur_ts.response_sec, date_sec);
-    let orig_age = http::parse_age_header(entry.headers.get_header("age"));
-    let cur_age = http::compute_current_age(apparent_age, orig_age, cur_ts);
-
-    var age_str: u8[..64] = [];
-    format(age_str, cur_age);
-    guard http::append_header(out_resp.headers, "Age", age_str[..]) else {
+    var age_str: u8[..32] = [];
+    cur_age.format_i64_dec(age_str);
+    guard append_cache_known_header(out_resp.headers, "Age", age_str[..], SLOT_AGE, HASH_HDR_AGE) else {
         return false;
     }
     committed = true;
     return true;
+}
+
+// Converts a CachedEntry to an application Response, attaching calculated Age header (RFC 9111 §5.1).
+// Returns false if buffer capacities are exceeded (Invariant 13).
+fn entry_to_response(entry: const http::CachedEntry&, cur_now_sec: i64, out_resp: http::Response&) -> bool {
+    var cur_ts = entry.timestamps;
+    cur_ts.now_sec = cur_now_sec;
+    advance_monotonic_for_age(cur_ts, cur_now_sec, entry.timestamps.now_sec);
+    let date_slot = http::well_known_to_slot(http::WellKnownHeader.Date) & 63;
+    var date_sec = cur_ts.response_sec;
+    if entry.headers.inline_slots[date_slot] != 0xFF {
+        let date_raw = entry.headers.get_header("date");
+        if date_raw.len > 0 {
+            let d, ok_d = core::parse_http_date(date_raw);
+            if ok_d { date_sec = core::unix(d); }
+        }
+    }
+    let apparent_age = http::compute_apparent_age(cur_ts.response_sec, date_sec);
+    let age_slot = http::well_known_to_slot(http::WellKnownHeader.Age) & 63;
+    let orig_age = if entry.headers.inline_slots[age_slot] != 0xFF {
+        http::parse_age_header(entry.headers.get_header("age"))
+    } else {
+        0
+    };
+    let cur_age = http::compute_current_age(apparent_age, orig_age, cur_ts);
+    return entry_to_response_with_age(entry, cur_age, out_resp);
 }
 
 inline fn try_acquire_matching_slot(slot: http::WriterSlot&, now_ms: i64, eff_timeout: i64) -> bool {
@@ -364,8 +475,10 @@ fn lru_push_front(cache: http::Cache&, idx: i32) {
 
 // Promotes accessed entry to MRU head.
 fn lru_touch(cache: http::Cache&, idx: i64) {
-    lru_detach(cache, idx as i32);
-    lru_push_front(cache, idx as i32);
+    let idx_i32 = idx as i32;
+    if cache.lru_head == idx_i32 { return; }
+    lru_detach(cache, idx_i32);
+    lru_push_front(cache, idx_i32);
 }
 
 // Returns a copy of response headers with `status_code` populated.
@@ -501,11 +614,109 @@ fn canonicalize_cache_key_for_request(
     return true;
 }
 
-fn canonicalize_cache_url(raw_url: const u8[:], out: u8[..2048]&) -> bool {
-    out.clear();
-    guard raw_url.len > 0 && raw_url.len <= 2048 && !has_unsafe_target_encoding(raw_url) else {
+// Validates a lowercase ASCII DNS host while updating running FNV-1a hash in a single pass.
+checkfree fn is_simple_http_host_valid_hash(host: const u8[:], h: u32&) -> bool {
+    let n = host.len;
+    guard n > 0 && n <= 253 else { return false; }
+    guard host[0] != '.' && host[0] != '-' && host[n - 1] != '.' && host[n - 1] != '-' else {
         return false;
     }
+    var label_len: i64 = 0;
+    var label_has_alpha = false;
+    var prev: u8 = 0;
+    for i in n {
+        let b = host[i];
+        h = (h ^ b) * 16777619;
+        if b == '.' {
+            guard label_len > 0 && label_len <= 63 && prev != '-' else { return false; }
+            label_len = 0;
+            label_has_alpha = false;
+        } else if b >= 'a' && b <= 'z' {
+            let rem = host[i..];
+            if label_len == 0 && rem.len >= 4 && b == 'x' && rem[1] == 'n' && rem[2] == '-' && rem[3] == '-' {
+                return false;
+            }
+            label_len += 1;
+            label_has_alpha = true;
+        } else if (b >= '0' && b <= '9') || b == '-' {
+            guard !(label_len == 0 && b == '-') else { return false; }
+            label_len += 1;
+        } else {
+            return false;
+        }
+        prev = b;
+    }
+    return label_len > 0 && label_len <= 63 && label_has_alpha;
+}
+
+// Validates a clean ASCII path + optional query while updating running FNV-1a hash in a single pass.
+checkfree fn is_simple_http_path_query_valid_hash(pq: const u8[:], h: u32&) -> bool {
+    guard pq.len > 0 && pq[0] == '/' else { return false; }
+    var in_query = false;
+    var prev: u8 = 0;
+    for b in pq {
+        if b <= 0x20 || b >= 0x7F || b == '#' || b == '%' || b == '\\' ||
+            b == '"' || b == '<' || b == '>' || b == '`' {
+            return false;
+        }
+        if !in_query {
+            if b == '?' {
+                in_query = true;
+            } else if b == ';' || b == '{' || b == '}' || b == '^' || b == '|' || (b == '.' && prev == '/') {
+                return false;
+            }
+        } else if b == '\'' {
+            return false;
+        }
+        h = (h ^ b) * 16777619;
+        prev = b;
+    }
+    return true;
+}
+
+// Precomputed FNV-1a states after "https://" and "http://".
+const FNV1A_PREFIX_HTTPS: u32 = 0x7CA7277E;
+const FNV1A_PREFIX_HTTP:  u32 = 0x2136B54B;
+
+// Validates already-canonical cache URL and computes its FNV-1a hash in a single pass.
+checkfree fn try_hash_canonical_cache_url(raw_url: const u8[:], is_shared: bool) -> u32, bool {
+    guard raw_url.len > 0 && raw_url.len <= 2048 else { return 0, false; }
+    var auth_start: i64 = 0;
+    var h:          u32 = 2166136261;
+    if raw_url.starts_with("https://") {
+        auth_start = 8;
+        h = FNV1A_PREFIX_HTTPS;
+    } else if raw_url.starts_with("http://") {
+        auth_start = 7;
+        h = FNV1A_PREFIX_HTTP;
+    }
+    if auth_start > 0 {
+        guard auth_start <= raw_url.len else { return 0, false; }
+        let after_scheme = raw_url[auth_start..];
+        let rel_slash = after_scheme.index_of_byte('/');
+        guard rel_slash > 0 && rel_slash < after_scheme.len else { return 0, false; }
+        guard is_simple_http_host_valid_hash(after_scheme[..rel_slash], h) &&
+            is_simple_http_path_query_valid_hash(after_scheme[rel_slash..], h) else {
+            return 0, false;
+        }
+        return h, true;
+    }
+    if !is_shared && raw_url[0] == '/' && !(raw_url.len >= 2 && raw_url[1] == '/') {
+        if is_simple_http_path_query_valid_hash(raw_url, h) {
+            return h, true;
+        }
+    }
+    return 0, false;
+}
+
+fn canonicalize_cache_url(raw_url: const u8[:], out: u8[..2048]&) -> bool {
+    out.clear();
+    guard raw_url.len > 0 && raw_url.len <= 2048 else { return false; }
+    let _, is_canon = try_hash_canonical_cache_url(raw_url, false);
+    if is_canon {
+        return out.try_set(raw_url);
+    }
+    guard !has_unsafe_target_encoding(raw_url) else { return false; }
     if has_url_scheme_prefix(raw_url) {
         let parsed, err = core::parse_url(raw_url);
         guard err == core::UrlParseError.None && parsed.valid else { return false; }
@@ -622,10 +833,12 @@ fn matches_revalidated_entry(
 }
 
 inline fn is_fat_get_or_head_request(req: const http::Request&) -> bool {
-    if req.body.len > 0 || http::has_header(req.headers, rfc::HEADER_TRANSFER_ENCODING) {
-        return true;
-    }
-    if http::has_header(req.headers, rfc::HEADER_CONTENT_LENGTH) {
+    if req.body.len > 0 { return true; }
+    guard req.headers.entries.len > 0 else { return false; }
+    let te_slot = http::well_known_to_slot(http::WellKnownHeader.TransferEncoding) & 63;
+    if req.headers.inline_slots[te_slot] != 0xFF { return true; }
+    let cl_slot = http::well_known_to_slot(http::WellKnownHeader.ContentLength) & 63;
+    if req.headers.inline_slots[cl_slot] != 0xFF {
         let cl_raw = req.headers.get_header("content-length");
         let cl_val, ok_cl = http::validate_content_length_value(cl_raw);
         return !ok_cl || cl_val > 0;
@@ -638,6 +851,20 @@ fn request_has_authorization(req_headers: const http::HeaderMap&) -> bool {
     return req_headers.has_header("authorization") || req_headers.has_header("proxy-authorization");
 }
 
+// Reads and parses the stored Date header of a cached entry as Unix seconds, or 0 if absent/invalid.
+//
+// Example:
+//   entry with "Date: Thu, 01 Jan 1970 00:01:00 GMT"
+//   returns: 60
+inline fn parse_entry_date_unix(entry: const http::CachedEntry&) -> i64 {
+    let date_slot = http::well_known_to_slot(http::WellKnownHeader.Date) & 63;
+    guard entry.headers.inline_slots[date_slot] != 0xFF else { return 0; }
+    let date_raw = entry.headers.get_header("date");
+    guard date_raw.len > 0 else { return 0; }
+    let d_val, ok_d = core::parse_http_date(date_raw);
+    return if ok_d { core::unix(d_val) } else { 0 };
+}
+
 // Searches cache entries for matching URL and valid Vary variant.
 // Returns entry index or -1 on miss.
 fn find_matching_entry(
@@ -647,23 +874,30 @@ fn find_matching_entry(
     req_headers: const http::HeaderMap&,
     is_get:      bool,
 ) -> i64 {
-    var matched_idx:      i64 = -1;
+    var matched_idx: i64 = -1;
+    var has_newest_date = false;
     var newest_date_unix: i64 = core::I64_MIN;
 
     for &entry, idx in entries {
         if !entry.is_valid || entry.security_zeroed { continue; }
         let exact_match = entry.url_hash == req_hash && entry.url[..] == req_url;
-        if !exact_match && !http::are_urls_nvs_equivalent(entry.url[..], req_url, entry.nvs) { continue; }
-        if is_get && entry.head_only { continue; }
-        if entry.vary.has_star { continue; }
-        if !entry.vary.matches_vary(req_headers) { continue; }
-
-        let date_raw = entry.headers.get_header("date");
-        var d_unix: i64 = 0;
-        if date_raw.len > 0 {
-            let d_val, ok_d = core::parse_http_date(date_raw);
-            if ok_d { d_unix = core::unix(d_val); }
+        if !exact_match && (!entry.nvs.is_valid || !http::are_urls_nvs_equivalent(entry.url[..], req_url, entry.nvs)) {
+            continue;
         }
+        if is_get && entry.head_only { continue; }
+        if entry.vary.has_star || !entry.vary.valid { continue; }
+        if entry.vary.items.len > 0 && !entry.vary.matches_vary(req_headers) { continue; }
+
+        if matched_idx < 0 {
+            matched_idx = idx;
+            continue;
+        }
+        if !has_newest_date {
+            guard matched_idx >= 0 && matched_idx < entries.len else { break; }
+            newest_date_unix = parse_entry_date_unix(entries[matched_idx]);
+            has_newest_date = true;
+        }
+        let d_unix = parse_entry_date_unix(entry);
         // Defense(pre-1970-date): start at I64_MIN instead of -1 so valid
         // pre-1970 HTTP-dates (negative Unix seconds) are not dropped as cache misses.
         if d_unix >= newest_date_unix {
@@ -672,6 +906,217 @@ fn find_matching_entry(
         }
     }
     return matched_idx;
+}
+
+fn resolve_cached_lm_unix(entry: const http::CachedEntry&) -> i64, bool {
+    let lm_slot = http::well_known_to_slot(http::WellKnownHeader.LastModified) & 63;
+    guard entry.headers.inline_slots[lm_slot] != 0xFF else { return 0, false; }
+    let lm_raw = entry.headers.get_header("last-modified");
+    guard lm_raw.len > 0 else { return 0, false; }
+    if entry.last_modified_sec > 0 { return entry.last_modified_sec, true; }
+    let d_val, ok_d = core::parse_http_date(lm_raw);
+    guard ok_d else { return 0, false; }
+    return core::unix(d_val), true;
+}
+
+inline fn match_cached_etag_header(
+    req_headers: const http::HeaderMap&,
+    header_name: const u8[:],
+    entry:       const http::CachedEntry&,
+    is_none:     bool,
+) -> bool {
+    var buf: u8[..2048] = [];
+    guard http::get_combined(req_headers, header_name, buf, 2048) else { return false; }
+    let raw = buf[..].trim_lws();
+    if raw == "*" {
+        return entry.status_code != rfc::STATUS_NOT_FOUND && entry.status_code != rfc::STATUS_GONE;
+    }
+    return if is_none { http::match_if_none_match(raw, entry.etag) } else { http::match_if_match(raw, entry.etag) };
+}
+
+// RFC 9110 Section 13.2.2: Precedence - Evaluates client conditional headers on cache HIT (304, 412, or 0).
+fn evaluate_hit_conditional_headers(entry: const http::CachedEntry&, req: const http::Request&) -> i32 {
+    if req.headers.inline_slots[26] != 0xFF {
+        guard match_cached_etag_header(req.headers, "if-match", entry, false) else {
+            return rfc::STATUS_PRECONDITION_FAILED;
+        }
+    } else if req.headers.inline_slots[29] != 0xFF {
+        let ius_dt, ok_ius = core::parse_http_date(req.headers.get_header("if-unmodified-since"));
+        let lm_sec, has_lm = resolve_cached_lm_unix(entry);
+        if ok_ius && has_lm && lm_sec > core::unix(ius_dt) {
+            return rfc::STATUS_PRECONDITION_FAILED;
+        }
+    }
+    if req.headers.inline_slots[27] != 0xFF {
+        if match_cached_etag_header(req.headers, "if-none-match", entry, true) {
+            return rfc::STATUS_NOT_MODIFIED;
+        }
+        return 0;
+    }
+    if req.headers.inline_slots[28] != 0xFF {
+        let ims_dt, ok_ims = core::parse_http_date(req.headers.get_header("if-modified-since"));
+        let lm_sec, has_lm = resolve_cached_lm_unix(entry);
+        if ok_ims && has_lm && lm_sec <= core::unix(ims_dt) {
+            return rfc::STATUS_NOT_MODIFIED;
+        }
+    }
+    return 0;
+}
+
+inline fn apply_hit_preconditions_and_range_into(
+    matched_entry: const http::CachedEntry&,
+    req:           const http::Request&,
+    is_head:       bool,
+    out_resp:      http::Response&,
+) {
+    let has_cond_or_range = req.headers.entries.len > 0 && (
+        req.headers.inline_slots[26] != 0xFF ||
+        req.headers.inline_slots[27] != 0xFF ||
+        req.headers.inline_slots[28] != 0xFF ||
+        req.headers.inline_slots[29] != 0xFF ||
+        req.headers.inline_slots[33] != 0xFF
+    );
+    if has_cond_or_range {
+        let cond_status = evaluate_hit_conditional_headers(matched_entry, req);
+        if cond_status == rfc::STATUS_PRECONDITION_FAILED {
+            out_resp.status_code = rfc::STATUS_PRECONDITION_FAILED;
+            out_resp.body.clear();
+            out_resp.set_header("Content-Length", "0");
+            let _ = out_resp.remove_header("Content-Range");
+            return;
+        }
+        if cond_status == rfc::STATUS_NOT_MODIFIED {
+            out_resp.status_code = rfc::STATUS_NOT_MODIFIED;
+            out_resp.body.clear();
+            return;
+        }
+        if req.headers.inline_slots[33] != 0xFF {
+            apply_cached_range_if_requested(matched_entry, req, out_resp);
+        }
+    }
+    if is_head {
+        out_resp.body.clear();
+        let _ = out_resp.final_method.try_set(req.method[..]);
+    }
+}
+
+inline fn has_cache_status_header_fast(headers: const http::HeaderMap&) -> bool {
+    if headers.entries.len <= 16 {
+        for &e in headers.entries {
+            if e.name_hash == HASH_HDR_CACHE_STATUS &&
+                http::entry_name(headers, e).eq_ascii_fold("cache-status") {
+                return true;
+            }
+        }
+        return false;
+    }
+    return headers.has_header("cache-status");
+}
+
+fn attach_custom_target_cache_status(target_name: const u8[:], ttl: i64, resp: http::Response&) {
+    var cs_buf: u8[..160] = [];
+    guard append_status_target_name(cs_buf, target_name) && cs_buf.try_append("; hit") else {
+        return;
+    }
+    if ttl > 0 {
+        guard cs_buf.try_append("; ttl=") else { return; }
+        ttl.format_i64_dec(cs_buf);
+    }
+    if !has_cache_status_header_fast(resp.headers) {
+        let _ = http::append_header(resp.headers, "Cache-Status", cs_buf[..]);
+    } else {
+        resp.set_header("Cache-Status", cs_buf[..]);
+    }
+}
+
+inline fn attach_hit_cache_status_fast(
+    options: const http::CacheOptions&,
+    ttl:     i64,
+    resp:    http::Response&,
+) {
+    if options.target_name.len > 0 {
+        attach_custom_target_cache_status(options.target_name[..], ttl, resp);
+        return;
+    }
+    var cs_buf: u8[..48] = "GooseCache; hit";
+    if ttl > 0 {
+        guard cs_buf.try_append("; ttl=") else { return; }
+        ttl.format_i64_dec(cs_buf);
+    }
+    if !has_cache_status_header_fast(resp.headers) {
+        let _ = append_cache_known_header(
+            resp.headers, "Cache-Status", cs_buf[..], 0xFF, HASH_HDR_CACHE_STATUS,
+        );
+    } else {
+        resp.set_header("Cache-Status", cs_buf[..]);
+    }
+}
+
+// Evaluates a matched cache entry in place without constructing a 92 KiB LookupDecision.
+fn evaluate_matched_cache_entry_into(
+    matched_entry: const http::CachedEntry&,
+    options:       const http::CacheOptions&,
+    req:           const http::Request&,
+    req_cc:        const http::CacheControl&,
+    matched_idx:   i64,
+    cur_now_sec:   i64,
+    cur_mono_ns:   u64,
+    is_head:       bool,
+    out_resp:      http::Response&,
+    out_cond:      http::HeaderMap&,
+) -> http::LookupMeta {
+    var meta = http::LookupMeta { .. };
+    var ts = matched_entry.timestamps;
+    ts.now_sec = cur_now_sec;
+    if ts.has_monotonic && cur_mono_ns > 0 {
+        ts.now_mono_ns = cur_mono_ns;
+    } else {
+        advance_monotonic_for_age(ts, cur_now_sec, matched_entry.timestamps.now_sec);
+    }
+
+    let metrics = http::evaluate_freshness(
+        matched_entry.cc,
+        req_cc,
+        matched_entry.headers,
+        ts,
+        http::FreshnessPolicy { shared: options.shared, security_zeroed: matched_entry.security_zeroed },
+        options.heuristic_fraction,
+        options.immutable_min_ttl_sec,
+    );
+
+    let can_serve = (metrics.is_fresh || metrics.stale_allowed) && !metrics.requires_revalidation;
+    if can_serve {
+        if entry_to_response_with_age(matched_entry, metrics.current_age_sec, out_resp) {
+            apply_hit_preconditions_and_range_into(matched_entry, req, is_head, out_resp);
+            meta.kind = http::LookupResultKind.Hit;
+            meta.entry_idx = matched_idx;
+            meta.status_code = out_resp.status_code;
+            meta.revalidate_in_background = metrics.stale_while_revalidate_allowed;
+            let ttl = max(0, core::sub_sat_i64(metrics.freshness_lifetime_sec, metrics.current_age_sec));
+            attach_hit_cache_status_fast(options, ttl, out_resp);
+            return meta;
+        }
+        out_resp.status_code = 0;
+        out_resp.effective_url.clear();
+        if req_cc.is_only_if_cached() {
+            meta.kind = http::LookupResultKind.Fail504;
+            meta.status_code = rfc::STATUS_GATEWAY_TIMEOUT;
+            return meta;
+        }
+        meta.kind = http::LookupResultKind.Miss;
+        return meta;
+    }
+
+    if req_cc.is_only_if_cached() {
+        meta.kind = http::LookupResultKind.Fail504;
+        meta.status_code = rfc::STATUS_GATEWAY_TIMEOUT;
+        return meta;
+    }
+
+    meta.kind = http::LookupResultKind.Revalidate;
+    meta.entry_idx = matched_idx;
+    matched_entry.build_revalidation_headers_into(out_cond);
+    return meta;
 }
 
 fn evaluate_suffix_byte_range(end_str: const u8[:], total_len: i64) -> i32, i64, i64 {

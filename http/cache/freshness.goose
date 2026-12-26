@@ -212,12 +212,19 @@ fn evaluate_freshness(
 ) -> FreshnessMetrics {
     var metrics = FreshnessMetrics { .. };
 
-    let age_hdr = parse_age_header(get_header(resp_headers, "age"));
-    let date_raw = get_header(resp_headers, "date");
+    let age_slot = well_known_to_slot(WellKnownHeader.Age) & 63;
+    var age_hdr: i64 = 0;
+    if resp_headers.inline_slots[age_slot] != 0xFF {
+        age_hdr = parse_age_header(get_header(resp_headers, "age"));
+    }
+    let date_slot = well_known_to_slot(WellKnownHeader.Date) & 63;
     var date_sec = ts.response_sec;
-    if date_raw.len > 0 {
-        let d, ok_d = core::parse_http_date(date_raw);
-        if ok_d { date_sec = core::unix(d); }
+    if resp_headers.inline_slots[date_slot] != 0xFF {
+        let date_raw = get_header(resp_headers, "date");
+        if date_raw.len > 0 {
+            let d, ok_d = core::parse_http_date(date_raw);
+            if ok_d { date_sec = core::unix(d); }
+        }
     }
     let apparent_age = compute_apparent_age(ts.response_sec, date_sec);
 

@@ -86,6 +86,14 @@ enum LookupResultKind {
     Fail504,
 }
 
+// Slim metadata result for in-place cache lookup (`lookup_into`), avoiding ~92 KiB zeroing.
+struct LookupMeta {
+    kind:                     LookupResultKind = LookupResultKind.Miss,
+    entry_idx:                i64              = -1,
+    status_code:              i32              = 0,
+    revalidate_in_background: bool             = false,
+}
+
 // Result of a cache lookup operation.
 struct LookupDecision {
     kind:                     LookupResultKind = LookupResultKind.Miss,
@@ -272,22 +280,189 @@ fn is_same_origin_url(target_url: const u8[:], base_url_raw: const u8[:]) -> boo
 
 // ---- lookup logic (rfc 9111 section 4) -------------------------------------
 
-// Builds conditional request headers (If-None-Match and If-Modified-Since) for revalidation.
-fn build_revalidation_headers(entry: const CachedEntry&) -> HeaderMap {
-    var cond = HeaderMap { .. };
+const EMPTY_REQUEST_CC: const CacheControl = CacheControl { .. };
+
+// Builds conditional request headers (If-None-Match and If-Modified-Since) into `out_cond`.
+fn build_revalidation_headers_into(entry: const CachedEntry&, out_cond: HeaderMap&) {
+    if out_cond.entries.len > 0 || out_cond.raw_buf.len > 0 {
+        out_cond.clear();
+    }
     if entry.etag.valid {
         var etag_buf: u8[..160] = [];
         if entry.etag.is_weak { etag_buf.append("W/"); }
         etag_buf.push('"');
         etag_buf.append(entry.etag.tag[..]);
         etag_buf.push('"');
-        cond.append_header("If-None-Match", etag_buf[..]);
+        out_cond.append_header("If-None-Match", etag_buf[..]);
     }
-    let lm_raw = entry.headers.get_header("last-modified");
-    if lm_raw.len > 0 {
-        cond.append_header("If-Modified-Since", lm_raw);
+    let lm_slot = well_known_to_slot(WellKnownHeader.LastModified) & 63;
+    if entry.headers.inline_slots[lm_slot] != 0xFF {
+        let lm_raw = entry.headers.get_header("last-modified");
+        if lm_raw.len > 0 {
+            out_cond.append_header("If-Modified-Since", lm_raw);
+        }
     }
+}
+
+// Builds conditional request headers (If-None-Match and If-Modified-Since) for revalidation.
+fn build_revalidation_headers(entry: const CachedEntry&) -> HeaderMap {
+    var cond = HeaderMap { .. };
+    entry.build_revalidation_headers_into(cond);
     return cond;
+}
+
+inline fn request_has_cache_control_or_pragma(headers: const HeaderMap&) -> bool {
+    guard headers.entries.len > 0 else { return false; }
+    let cc_slot = well_known_to_slot(WellKnownHeader.CacheControl) & 63;
+    if headers.inline_slots[cc_slot] != 0xFF { return true; }
+    if headers.entries.len <= 8 {
+        for &e in headers.entries {
+            if e.name_hash == http_internal::HASH_HDR_PRAGMA &&
+                entry_name(headers, e).eq_ascii_fold("pragma") {
+                return true;
+            }
+        }
+        return false;
+    }
+    return headers.has_header("pragma");
+}
+
+fn lookup_with_req_cc_into(
+    cache:       Cache&,
+    req:         const Request&,
+    canon_url:   const u8[:],
+    req_hash:    u32,
+    req_cc:      const CacheControl&,
+    is_get:      bool,
+    cur_now_sec: i64,
+    cur_mono_ns: u64,
+    out_resp:    Response&,
+    out_cond:    HeaderMap&,
+) -> LookupMeta {
+    var meta = LookupMeta { .. };
+    if req_cc.is_no_store() {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+        return meta;
+    }
+
+    let now_ms = http_internal::resolve_cache_now_ms(cur_now_sec, cur_mono_ns);
+    let matched_idx = http_internal::find_matching_entry(cache.entries[..], canon_url, req_hash, req.headers, is_get);
+
+    if matched_idx < 0 {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+        if req_cc.is_only_if_cached() {
+            meta.kind = LookupResultKind.Fail504;
+            meta.status_code = rfc::STATUS_GATEWAY_TIMEOUT;
+            return meta;
+        }
+        let _ = http_internal::acquire_lookup_writer(cache.writers, canon_url, req_hash, now_ms, false);
+        return meta;
+    }
+
+    http_internal::lru_touch(cache, matched_idx);
+    guard matched_idx >= 0 && matched_idx < cache.entries.len else {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+        return meta;
+    }
+    let matched_entry .= cache.entries[matched_idx];
+    meta = http_internal::evaluate_matched_cache_entry_into(
+        matched_entry,
+        cache.options,
+        req,
+        req_cc,
+        matched_idx,
+        cur_now_sec,
+        cur_mono_ns,
+        !is_get,
+        out_resp,
+        out_cond,
+    );
+    if meta.kind == LookupResultKind.Hit {
+        if meta.revalidate_in_background {
+            meta.revalidate_in_background = http_internal::acquire_lookup_writer(
+                cache.writers, canon_url, req_hash, now_ms, true,
+            );
+        }
+        cache.total_hits = core::add_sat_i64(cache.total_hits, 1);
+    } else if meta.kind == LookupResultKind.Revalidate {
+        cache.total_revalidations = core::add_sat_i64(cache.total_revalidations, 1);
+        let _ = http_internal::acquire_lookup_writer(cache.writers, canon_url, req_hash, now_ms, false);
+    } else {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+    }
+    return meta;
+}
+
+inline fn lookup_resolved_key_into(
+    cache:       Cache&,
+    req:         const Request&,
+    canon_url:   const u8[:],
+    req_hash:    u32,
+    is_get:      bool,
+    cur_now_sec: i64,
+    cur_mono_ns: u64,
+    out_resp:    Response&,
+    out_cond:    HeaderMap&,
+) -> LookupMeta {
+    if !request_has_cache_control_or_pragma(req.headers) {
+        return lookup_with_req_cc_into(
+            cache, req, canon_url, req_hash, EMPTY_REQUEST_CC, is_get, cur_now_sec, cur_mono_ns, out_resp, out_cond,
+        );
+    } else {
+        let req_cc = parse_cache_control_headers(
+            req.headers,
+            CacheControlParseOptions { is_request: true, ignore_cargo_cult: cache.options.ignore_cargo_cult },
+        );
+        return lookup_with_req_cc_into(
+            cache, req, canon_url, req_hash, req_cc, is_get, cur_now_sec, cur_mono_ns, out_resp, out_cond,
+        );
+    }
+}
+
+fn lookup_canonicalized_into(
+    cache:       Cache&,
+    req:         const Request&,
+    is_get:      bool,
+    cur_now_sec: i64,
+    cur_mono_ns: u64,
+    out_resp:    Response&,
+    out_cond:    HeaderMap&,
+) -> LookupMeta {
+    var canon_buf: u8[..2048] = [];
+    guard http_internal::canonicalize_cache_key_for_request(cache.options, req, canon_buf) else {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+        return LookupMeta { .. };
+    }
+    let req_hash = http_internal::hash_fnv1a(canon_buf[..]);
+    return lookup_resolved_key_into(
+        cache, req, canon_buf[..], req_hash, is_get, cur_now_sec, cur_mono_ns, out_resp, out_cond,
+    );
+}
+
+// Performs in-place cache lookup (RFC 9111 Section 4), populating `out_resp` on Hit or `out_cond` on Revalidate.
+// Avoids ~92 KiB `LookupDecision` zeroing on every lookup.
+fn lookup_into(
+    cache:       Cache&,
+    req:         const Request&,
+    cur_now_sec: i64,
+    out_resp:    Response&,
+    out_cond:    HeaderMap&,
+    cur_mono_ns: u64 = 0,
+) -> LookupMeta {
+    let is_get = req.method[..].eq_ascii_fold("GET");
+    let is_head = !is_get && req.method[..].eq_ascii_fold("HEAD");
+    guard (is_get || is_head) && !http_internal::is_fat_get_or_head_request(req) else {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+        return LookupMeta { .. };
+    }
+    let req_hash, is_canon = http_internal::try_hash_canonical_cache_url(req.url[..], cache.options.shared);
+    if is_canon {
+        return lookup_resolved_key_into(
+            cache, req, req.url[..], req_hash, is_get, cur_now_sec, cur_mono_ns, out_resp, out_cond,
+        );
+    } else {
+        return lookup_canonicalized_into(cache, req, is_get, cur_now_sec, cur_mono_ns, out_resp, out_cond);
+    }
 }
 
 // Performs cache lookup for an incoming request (RFC 9111 Section 4).
@@ -299,82 +474,12 @@ fn lookup(
     cur_mono_ns: u64 = 0,
 ) -> LookupDecision {
     var dec = LookupDecision { .. };
-
-    let is_get = req.method[..].eq_ascii_fold("GET");
-    let is_head = req.method[..].eq_ascii_fold("HEAD");
-    guard (is_get || is_head) && !http_internal::is_fat_get_or_head_request(req) else {
-        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
-        dec.kind = LookupResultKind.Miss;
-        return dec;
-    }
-
-    var canon_buf: u8[..2048] = [];
-    guard http_internal::canonicalize_cache_key_for_request(cache.options, req, canon_buf) else {
-        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
-        dec.kind = LookupResultKind.Miss;
-        return dec;
-    }
-    let canon_url = canon_buf[..];
-
-    let req_cc = parse_cache_control_headers(
-        req.headers,
-        CacheControlParseOptions { is_request: true, ignore_cargo_cult: cache.options.ignore_cargo_cult },
-    );
-
-    if req_cc.is_no_store() {
-        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
-        dec.kind = LookupResultKind.Miss;
-        return dec;
-    }
-
-    let now_ms = http_internal::resolve_cache_now_ms(cur_now_sec, cur_mono_ns);
-    let req_hash = http_internal::hash_fnv1a(canon_url);
-    let matched_idx = http_internal::find_matching_entry(cache.entries[..], canon_url, req_hash, req.headers, is_get);
-
-    if matched_idx < 0 {
-        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
-        if req_cc.is_only_if_cached() {
-            dec.kind = LookupResultKind.Fail504;
-            dec.status_code = rfc::STATUS_GATEWAY_TIMEOUT;
-            return dec;
-        }
-        let _ = http_internal::acquire_lookup_writer(cache.writers, canon_url, req_hash, now_ms, false);
-        dec.kind = LookupResultKind.Miss;
-        return dec;
-    }
-
-    // Touch LRU on access
-    http_internal::lru_touch(cache, matched_idx);
-
-    guard matched_idx >= 0 && matched_idx < cache.entries.len else {
-        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
-        dec.kind = LookupResultKind.Miss;
-        return dec;
-    }
-    let matched_entry .= cache.entries[matched_idx];
-    var eval_dec = http_internal::evaluate_matched_cache_entry(
-        matched_entry,
-        cache.options,
-        req,
-        req_cc,
-        matched_idx,
-        cur_now_sec,
-        cur_mono_ns,
-    );
-    if eval_dec.kind == LookupResultKind.Hit {
-        if eval_dec.revalidate_in_background {
-            eval_dec.revalidate_in_background = http_internal::acquire_lookup_writer(
-                cache.writers, canon_url, req_hash, now_ms, true,
-            );
-        }
-        cache.total_hits = core::add_sat_i64(cache.total_hits, 1);
-    } else if eval_dec.kind == LookupResultKind.Revalidate {
-        cache.total_revalidations = core::add_sat_i64(cache.total_revalidations, 1);
-        let _ = http_internal::acquire_lookup_writer(cache.writers, canon_url, req_hash, now_ms, false);
-    } else {
-        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
-    }
-    return eval_dec;
+    let meta = cache.lookup_into(req, cur_now_sec, dec.cached_response, dec.conditional_headers, cur_mono_ns);
+    dec.kind = meta.kind;
+    dec.entry_idx = meta.entry_idx;
+    dec.status_code = meta.status_code;
+    dec.revalidate_in_background = meta.revalidate_in_background;
+    return dec;
 }
 
 // ---- on_response helpers ---------------------------------------------------
@@ -600,6 +705,142 @@ fn init_scalable_cache(
     cache.total_invalidations = 0;
 }
 
+fn lookup_scalable_with_req_cc_into(
+    cache:       ScalableCache&,
+    req:         const Request&,
+    canon_url:   const u8[:],
+    req_hash:    u32,
+    req_cc:      const CacheControl&,
+    is_get:      bool,
+    now_sec:     i64,
+    cur_mono_ns: u64,
+    out_resp:    Response&,
+    out_cond:    HeaderMap&,
+) -> LookupMeta {
+    var meta = LookupMeta { .. };
+    if req_cc.is_no_store() {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+        return meta;
+    }
+
+    let now_ms = http_internal::resolve_cache_now_ms(now_sec, cur_mono_ns);
+    let matched_idx = http_internal::find_matching_entry(cache.entries[..], canon_url, req_hash, req.headers, is_get);
+    if matched_idx < 0 {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+        if req_cc.is_only_if_cached() {
+            meta.kind = LookupResultKind.Fail504;
+            meta.status_code = rfc::STATUS_GATEWAY_TIMEOUT;
+            return meta;
+        }
+        let _ = http_internal::acquire_lookup_writer(cache.writers, canon_url, req_hash, now_ms, false);
+        return meta;
+    }
+
+    http_internal::touch_scalable_lru(cache, matched_idx as i32);
+    guard matched_idx >= 0 && matched_idx < cache.entries.len else {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+        return meta;
+    }
+    let matched_entry .= cache.entries[matched_idx];
+    meta = http_internal::evaluate_matched_cache_entry_into(
+        matched_entry,
+        cache.options,
+        req,
+        req_cc,
+        matched_idx,
+        now_sec,
+        cur_mono_ns,
+        !is_get,
+        out_resp,
+        out_cond,
+    );
+    if meta.kind == LookupResultKind.Hit {
+        if meta.revalidate_in_background {
+            meta.revalidate_in_background = http_internal::acquire_lookup_writer(
+                cache.writers, canon_url, req_hash, now_ms, true,
+            );
+        }
+        cache.total_hits = core::add_sat_i64(cache.total_hits, 1);
+    } else if meta.kind == LookupResultKind.Revalidate {
+        cache.total_revalidations = core::add_sat_i64(cache.total_revalidations, 1);
+        let _ = http_internal::acquire_lookup_writer(cache.writers, canon_url, req_hash, now_ms, false);
+    } else {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+    }
+    return meta;
+}
+
+inline fn lookup_scalable_resolved_key_into(
+    cache:       ScalableCache&,
+    req:         const Request&,
+    canon_url:   const u8[:],
+    req_hash:    u32,
+    is_get:      bool,
+    now_sec:     i64,
+    cur_mono_ns: u64,
+    out_resp:    Response&,
+    out_cond:    HeaderMap&,
+) -> LookupMeta {
+    if !request_has_cache_control_or_pragma(req.headers) {
+        return lookup_scalable_with_req_cc_into(
+            cache, req, canon_url, req_hash, EMPTY_REQUEST_CC, is_get, now_sec, cur_mono_ns, out_resp, out_cond,
+        );
+    } else {
+        let req_cc = parse_cache_control_headers(
+            req.headers,
+            CacheControlParseOptions { is_request: true, ignore_cargo_cult: cache.options.ignore_cargo_cult },
+        );
+        return lookup_scalable_with_req_cc_into(
+            cache, req, canon_url, req_hash, req_cc, is_get, now_sec, cur_mono_ns, out_resp, out_cond,
+        );
+    }
+}
+
+fn lookup_scalable_canonicalized_into(
+    cache:       ScalableCache&,
+    req:         const Request&,
+    is_get:      bool,
+    now_sec:     i64,
+    cur_mono_ns: u64,
+    out_resp:    Response&,
+    out_cond:    HeaderMap&,
+) -> LookupMeta {
+    var canon_buf: u8[..2048] = [];
+    guard http_internal::canonicalize_cache_key_for_request(cache.options, req, canon_buf) else {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+        return LookupMeta { .. };
+    }
+    let req_hash = http_internal::hash_fnv1a(canon_buf[..]);
+    return lookup_scalable_resolved_key_into(
+        cache, req, canon_buf[..], req_hash, is_get, now_sec, cur_mono_ns, out_resp, out_cond,
+    );
+}
+
+// Performs in-place RFC 9111 cache lookup on `ScalableCache`, avoiding ~92 KiB zeroing.
+fn lookup_into(
+    cache:       ScalableCache&,
+    req:         const Request&,
+    now_sec:     i64,
+    out_resp:    Response&,
+    out_cond:    HeaderMap&,
+    cur_mono_ns: u64 = 0,
+) -> LookupMeta {
+    let is_get = req.method[..].eq_ascii_fold("GET");
+    let is_head = !is_get && req.method[..].eq_ascii_fold("HEAD");
+    guard (is_get || is_head) && !http_internal::is_fat_get_or_head_request(req) else {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+        return LookupMeta { .. };
+    }
+    let req_hash, is_canon = http_internal::try_hash_canonical_cache_url(req.url[..], cache.options.shared);
+    if is_canon {
+        return lookup_scalable_resolved_key_into(
+            cache, req, req.url[..], req_hash, is_get, now_sec, cur_mono_ns, out_resp, out_cond,
+        );
+    } else {
+        return lookup_scalable_canonicalized_into(cache, req, is_get, now_sec, cur_mono_ns, out_resp, out_cond);
+    }
+}
+
 // Performs RFC 9111 cache lookup on `ScalableHttpCache` (compatible with `stage_client_cache_lookup<Cache>`).
 fn lookup(
     cache:       ScalableCache&,
@@ -608,76 +849,12 @@ fn lookup(
     cur_mono_ns: u64 = 0,
 ) -> LookupDecision {
     var dec = LookupDecision { .. };
-    let is_get = req.method[..].eq_ascii_fold("GET");
-    let is_head = req.method[..].eq_ascii_fold("HEAD");
-    guard (is_get || is_head) && !http_internal::is_fat_get_or_head_request(req) else {
-        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
-        dec.kind = LookupResultKind.Miss;
-        return dec;
-    }
-
-    var canon_buf: u8[..2048] = [];
-    guard http_internal::canonicalize_cache_key_for_request(cache.options, req, canon_buf) else {
-        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
-        dec.kind = LookupResultKind.Miss;
-        return dec;
-    }
-    let canon_url = canon_buf[..];
-
-    let req_cc = parse_cache_control_headers(
-        req.headers,
-        CacheControlParseOptions { is_request: true, ignore_cargo_cult: cache.options.ignore_cargo_cult },
-    );
-    if req_cc.is_no_store() {
-        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
-        dec.kind = LookupResultKind.Miss;
-        return dec;
-    }
-
-    let now_ms = http_internal::resolve_cache_now_ms(now_sec, cur_mono_ns);
-    let req_hash = http_internal::hash_fnv1a(canon_url);
-    let matched_idx = http_internal::find_matching_entry(cache.entries[..], canon_url, req_hash, req.headers, is_get);
-    if matched_idx < 0 {
-        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
-        if req_cc.is_only_if_cached() {
-            dec.kind = LookupResultKind.Fail504;
-            dec.status_code = rfc::STATUS_GATEWAY_TIMEOUT;
-            return dec;
-        }
-        let _ = http_internal::acquire_lookup_writer(cache.writers, canon_url, req_hash, now_ms, false);
-        dec.kind = LookupResultKind.Miss;
-        return dec;
-    }
-
-    http_internal::touch_scalable_lru(cache, matched_idx as i32);
-    guard matched_idx >= 0 && matched_idx < cache.entries.len else {
-        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
-        return dec;
-    }
-    let matched_entry .= cache.entries[matched_idx];
-    var eval_dec = http_internal::evaluate_matched_cache_entry(
-        matched_entry,
-        cache.options,
-        req,
-        req_cc,
-        matched_idx,
-        now_sec,
-        cur_mono_ns,
-    );
-    if eval_dec.kind == LookupResultKind.Hit {
-        if eval_dec.revalidate_in_background {
-            eval_dec.revalidate_in_background = http_internal::acquire_lookup_writer(
-                cache.writers, canon_url, req_hash, now_ms, true,
-            );
-        }
-        cache.total_hits = core::add_sat_i64(cache.total_hits, 1);
-    } else if eval_dec.kind == LookupResultKind.Revalidate {
-        cache.total_revalidations = core::add_sat_i64(cache.total_revalidations, 1);
-        let _ = http_internal::acquire_lookup_writer(cache.writers, canon_url, req_hash, now_ms, false);
-    } else {
-        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
-    }
-    return eval_dec;
+    let meta = cache.lookup_into(req, now_sec, dec.cached_response, dec.conditional_headers, cur_mono_ns);
+    dec.kind = meta.kind;
+    dec.entry_idx = meta.entry_idx;
+    dec.status_code = meta.status_code;
+    dec.revalidate_in_background = meta.revalidate_in_background;
+    return dec;
 }
 
 // Stores a cacheable HTTP response in `ScalableHttpCache` with O(1) LRU eviction at `max_entries`.
