@@ -54,7 +54,7 @@ struct InclusionOptions {
 struct CanonicalCookie {
     name:            u8[..256]    = [],
     value:           u8[..4096]   = [],
-    encrypted_value: u8[..4096]   = [],
+    encrypted_value: u8[..256]    = [],
     domain:          u8[..256]    = [],
     path:            u8[..1024]   = "/",
     creation_utc:    i64          = 0,
@@ -197,6 +197,7 @@ struct Span {
 }
 
 fn parse_canonical_set_cookie(header_val: const u8[:], default_domain: const u8[:], default_path: const u8[:], now_us: i64) -> CanonicalCookie, DeleteCause, bool
+fn parse_canonical_set_cookie_into(header_val: const u8[:], default_domain: const u8[:], default_path: const u8[:], now_us: i64, out: CanonicalCookie&) -> DeleteCause, bool
 fn parse_date_us(raw: const u8[:]) -> i64, bool
 fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL
 fn apply_parsed_path_attribute(cookie_ref: CanonicalCookie&, attr_val: const u8[:], default_path: const u8[:] = "")

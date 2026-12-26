@@ -83,6 +83,47 @@ fn new_psl_database() -> PslDatabase {
 
 // ---- public suffix query and matching engine -------------------------------
 
+// Validates a lowercase ASCII DNS host whose final label starts with [a-z] (cannot be IPv4/IPv6).
+checkfree fn wing_cookie_internal::is_simple_cookie_host(host: const u8[:]) -> bool {
+    let n = host.len;
+    guard n > 0 && n <= 253 else { return false; }
+    guard host[0] != '.' && host[0] != '-' && host[n - 1] != '.' && host[n - 1] != '-' else {
+        return false;
+    }
+    var label_len: i64 = 0;
+    var label_starts_alpha = false;
+    var prev: u8 = 0;
+    for i in n {
+        let b = host[i];
+        if b == '.' {
+            guard label_len > 0 && label_len <= 63 && prev != '-' else { return false; }
+            label_len = 0;
+            label_starts_alpha = false;
+        } else if b >= 'a' && b <= 'z' {
+            if label_len == 0 {
+                let rem = host[i..];
+                if rem.len >= 4 && b == 'x' && rem[1] == 'n' && rem[2] == '-' && rem[3] == '-' {
+                    return false;
+                }
+                label_starts_alpha = true;
+            }
+            label_len += 1;
+        } else if (b >= '0' && b <= '9') || b == '-' {
+            guard !(label_len == 0 && b == '-') else { return false; }
+            label_len += 1;
+        } else {
+            return false;
+        }
+        prev = b;
+    }
+    return label_len > 0 && label_len <= 63 && label_starts_alpha;
+}
+
+inline fn wing_cookie_internal::is_simple_public_suffix(dom: const u8[:]) -> bool {
+    let suffix, matched, _, _ = rfc_internal::dafsa_find_public_suffix(dom);
+    return if matched { suffix.len == dom.len } else { !dom.contains_byte('.') };
+}
+
 // Normalizes domain: strips leading/trailing dots and outer IPv6 brackets, then converts to lowercase or Punycode.
 //
 // Example:
@@ -106,10 +147,9 @@ fn normalize_domain<B>(domain: const u8[:], out: B&) -> bool {
     if !core::is_ip_address_literal(trimmed) {
         guard rfc_internal::has_valid_dns_label_lengths(trimmed) else { return false; }
     }
-    var lower_buf: u8[..256] = [];
-    guard lower_buf.try_set(trimmed) else { return false; }
-    to_lower(lower_buf[..]);
-    return out.try_set(lower_buf[..]);
+    guard out.try_set(trimmed) else { return false; }
+    to_lower(out[..]);
+    return true;
 }
 
 fn wing_cookie_internal::psl_match_exception(rule: const cookie::PslRule&, norm: const u8[:]) -> const u8[:] {
@@ -351,20 +391,59 @@ fn extract_etld_plus_one<B>(db: const PslDatabase&, host: const u8[:], out: B&) 
     let _ = out.try_set(cookie_internal::psl_find_registrable_domain(clean_host, suffix.len));
 }
 
-// Extracts eTLD+1 from host using the full compiled DAFSA automaton.
+fn wing_cookie_internal::extract_etld_plus_one_clean<B>(clean_host: const u8[:], out: B&) {
+    let dafsa_suf, dafsa_matched, _, _ = rfc_internal::dafsa_find_public_suffix(clean_host);
+    if !clean_host.contains_byte('.') {
+        if !(dafsa_matched && dafsa_suf.len == clean_host.len) {
+            let _ = out.try_set(clean_host);
+        }
+        return;
+    }
+
+    var suffix_len: i64 = 0;
+    if dafsa_matched {
+        suffix_len = dafsa_suf.len;
+    } else {
+        let _, tld, _ = clean_host.rsplit_once_byte('.');
+        suffix_len = tld.len;
+    }
+    guard suffix_len > 0 && suffix_len < clean_host.len else { return; }
+    let _ = out.try_set(cookie_internal::psl_find_registrable_domain(clean_host, suffix_len));
+}
+
+fn wing_cookie_internal::extract_etld_plus_one_slow<B>(host: const u8[:], out: B&) {
+    var norm_buf: u8[..256] = [];
+    guard cookie::normalize_domain(host, norm_buf) else { return; }
+    let clean_host = norm_buf[..];
+
+    if core::is_ip_address_literal(clean_host) {
+        let _ = out.try_set(clean_host);
+        return;
+    }
+    cookie_internal::extract_etld_plus_one_clean(clean_host, out);
+}
+
+// Extracts eTLD+1 from host using the full compiled DAFSA automaton directly (no PslDatabase/PslMatch alloc).
 //
 // Example:
 //   host = "api.example.co.uk"
 //   out = "example.co.uk"
 fn extract_etld_plus_one<B>(host: const u8[:], out: B&) {
-    let db = PslDatabase { use_dafsa: true, .. };
-    extract_etld_plus_one(db, host, out);
+    out.clear();
+    if cookie_internal::is_simple_cookie_host(host) {
+        cookie_internal::extract_etld_plus_one_clean(host, out);
+        return;
+    }
+    cookie_internal::extract_etld_plus_one_slow(host, out);
 }
 
 // ---- public suffix & rfc 6265 scoping api ----------------------------------
 
 // Whether domain is a public suffix (cannot set domain cookies for it).
 fn is_public_suffix_domain(domain: const u8[:]) -> bool {
+    if cookie_internal::is_simple_cookie_host(domain) {
+        return cookie_internal::is_simple_public_suffix(domain);
+    }
     let clean_domain = domain.trim_byte('.').trim_byte('[').trim_byte(']');
     guard clean_domain.len > 0 else { return false; }
     return rfc::is_public_suffix(clean_domain);
@@ -372,6 +451,9 @@ fn is_public_suffix_domain(domain: const u8[:]) -> bool {
 
 // Matches host against cookie domain (RFC 6265 Section 5.1.3).
 fn domain_match(host: const u8[:], cookie_domain: const u8[:]) -> bool {
+    if cookie_internal::is_simple_cookie_host(host) && cookie_internal::is_simple_cookie_host(cookie_domain) {
+        return host == cookie_domain || core::ends_with_dot_suffix(host, cookie_domain);
+    }
     let clean_host, ok_h = cookie_internal::normalize_match_domain(host);
     let clean_domain, ok_d = cookie_internal::normalize_match_domain(cookie_domain);
     guard ok_h && ok_d else { return false; }
