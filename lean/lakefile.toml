@@ -4,8 +4,14 @@ defaultTargets = ["WingProofs"]
 [[require]]
 name = "hiss"
 git = "https://github.com/Lemon4ksan/hiss"
-rev = "v0.5.0"
+rev = "v0.7.0"
 subDir = "lean"
 
 [[lean_lib]]
 name = "WingProofs"
+
+[[lean_lib]]
+name = "WingProofsGen"
+roots = ["WingProofs.Gen"]
+globs = ["WingProofs.Gen.+"]
+leanOptions = { linter.unusedVariables = false }

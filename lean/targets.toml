@@ -2,30 +2,29 @@
 # Copyright (c) 2026 Lemon4ksan
 
 # Declarative hiss Lean 4 target manifest for goose-wing (goose-dev verify-lean schema).
-# Covers all 175 modules under lean/WingProofs/Gen/:
-#   - 106 wired modules imported by lean/WingProofs.lean (matching tools/verify_lean.py)
-#   - 69 prove-protocols Wave 1+2 modules (69/69 lake build green; 52 exact-match hiss v0.5.0, 17 stale after 0.7.0 edits)
+# Covers all 162 wired modules under lean/WingProofs/Gen/ imported by lean/WingProofs.lean
+# (13 core/url/ssrf modules moved upstream into goose-core and goose-url).
 
 gen_dir = "lean/WingProofs/Gen"
 hiss_repo = "Lemon4ksan/hiss"
-hiss_version = "v0.5.0"
+hiss_version = "v0.7.0"
 lake_dir = "lean"
 lake_target = "WingProofs"
 
 [release_assets."Linux/x86_64"]
-asset = "hiss-v0.5.0-linux-x64.tar.gz"
-sha256 = "74e7e2c4f72bfd80a9e8205104560acd21d40cc9afd731d85e751d79df78c43e"
+asset = "hiss-v0.7.0-linux-x64.tar.gz"
+sha256 = "8672a3cc019cc6bca4e0dddaa4e75875f7f8199428a79982827ca4dfa25db978"
 
 [release_assets."Darwin/arm64"]
-asset = "hiss-v0.5.0-macos-arm64.tar.gz"
-sha256 = "0b2c8e848cb780312efa1d26e46f3a22d7c8976b2e18d5f4429c12a46d6ab1b1"
+asset = "hiss-v0.7.0-macos-arm64.tar.gz"
+sha256 = "1360f0d6cea410ded61ec539c118655acbbc30bc53b45e3a7732675f3c071b91"
 
 [release_assets."Windows/AMD64"]
-asset = "hiss-v0.5.0-windows-x64.zip"
-sha256 = "aab03c76f2d2b13aa6adf1356edb60c2de78babd480fb5eea032146e4fbaa46a"
+asset = "hiss-v0.7.0-windows-x64.zip"
+sha256 = "5fb3d32305f454e7dab4ed5143517b0651df668b2eb17ad8b0e8b77e52587497"
 
 # ============================================================================
-# Wired targets (106 modules imported by lean/WingProofs.lean)
+# Wired targets (93 core/tls/auth/net/server/wire modules)
 # ============================================================================
 
 [[targets]]
@@ -63,18 +62,6 @@ src = "http/headers/lexical.goose"
 namespace = "WingProofs.Gen.HttpLexical"
 out = "HttpLexical.lean"
 args = ["--follow-imports", "--fn", "swar_to_lower_64,hash_header_name,advance_crlf,scan_header_field_value_swar"]
-
-[[targets]]
-src = "core/math/arithmetic.goose"
-namespace = "WingProofs.Gen.MathArith"
-out = "MathArith.lean"
-args = ["--follow-imports", "--fn", "mul_wide_u64,wymum,sat_mask_u32,sat_mask_u64,add_sat_u32,add_sat_u64,sub_sat_u32,sub_sat_u64,mul_sat_u32,mul_sat_u64,shl_sat_u64,add_sat_i64,sub_sat_i64,add_checked_u64,mul_checked_i64,mul_sat_i64,div_rem_u64,safe_euclid_divisor,rem_euclid_i64,div_euclid_i64"]
-
-[[targets]]
-src = "core/math/ct.goose"
-namespace = "WingProofs.Gen.MathCt"
-out = "MathCt.lean"
-args = ["--follow-imports", "--fn", "ct_is_zero_u32,ct_is_zero_u64,ct_eq_u32,ct_lt_u32,ct_lt_u64,ct_mask_u32,ct_mask_u64,ct_select_u32,ct_select_u64,ct_min_u64,ct_max_u64,ct_min_i64,ct_max_i64,ct_abs_i64,clamp_i64"]
 
 [[targets]]
 src = "http3/qpack_codec.goose"
@@ -137,40 +124,16 @@ out = "TokenBucket.lean"
 args = ["--follow-imports", "--fn", "token_bucket_refill,token_bucket_consume"]
 
 [[targets]]
-src = "core/url/ip.goose"
-namespace = "WingProofs.Gen.UrlIp"
-out = "UrlIp.lean"
-args = ["--follow-imports", "--fn", "is_valid_ipv4_format,strip_ipv6_brackets,is_scoped_ipv6_for_zone_id,validate_zone_id,parse_ipv4_decimal_octet,parse_ipv6_hex_piece,is_ipv4_mapped_v6,normalize_ip_for_match,normalize_cidr_for_match,ip_addr_equals,match_cidr_prefix_bits,cidr_contains_ip,cidr_contains_cidr,validate_http_host_port,is_valid_http_host_regname"]
-
-[[targets]]
 src = "core/crypto/base64.goose"
 namespace = "WingProofs.Gen.WingBase64"
 out = "WingBase64.lean"
 args = ["--follow-imports", "--fn", "base64_encode_common_sextet,base64_decode_sextet,base64_unpadded_len,is_valid_base64_padded_common,base64url_val,is_valid_padded_base64url,is_valid_base64url,base64_val,is_valid_base64"]
 
 [[targets]]
-src = "core/math/bits.goose"
-namespace = "WingProofs.Gen.WingBits"
-out = "WingBits.lean"
-args = ["--follow-imports", "--fn", "rotl32,rotr32,rotl64,rotr64,is_pow2_u64,next_pow2_u64,read_le_u16,read_le_u24,read_le_u32,read_le_u64,read_be_u16,read_be_u24,read_be_u32,read_be_u64,write_le_u16,write_le_u32,write_le_u64,swar_eq_mask,swar_has_zero_byte,swar_has_byte,swar_has_ctl_or_del"]
-
-[[targets]]
 src = "core/compress/checksum.goose"
 namespace = "WingProofs.Gen.WingChecksum"
 out = "WingChecksum.lean"
 args = ["--follow-imports", "--fn", "xxh64_rotl,xxh64_round,xxh64_merge_round,xxh64_avalanche,xxh64,xxh64_digest_32"]
-
-[[targets]]
-src = "core/bytes/parse.goose"
-namespace = "WingProofs.Gen.WingParse"
-out = "WingParse.lean"
-args = ["--follow-imports", "--fn", "hex_digit_to_val,parse_dec_bounded,parse_u64_dec,parse_i64_dec,parse_u32_dec,parse_i32_dec"]
-
-[[targets]]
-src = "core/bytes/utf8.goose"
-namespace = "WingProofs.Gen.WingUtf8"
-out = "WingUtf8.lean"
-args = ["--follow-imports", "--fn", "is_pure_ascii,find_crlf,skip_utf8_dfa_ascii_run,validate_utf8,decode_utf8,decode_last_utf8,decode_utf8_lossy,decode_last_utf8_lossy"]
 
 [[targets]]
 src = "wire/budget.goose"
@@ -219,24 +182,6 @@ src = "core/time/airbrake.goose"
 namespace = "WingProofs.Gen.CoreAirbrake"
 out = "CoreAirbrake.lean"
 args = ["--follow-imports", "--fn", "airbrake_reset,airbrake_arm_header,airbrake_disarm_header,airbrake_header_expired,airbrake_note_cont,airbrake_note_empty"]
-
-[[targets]]
-src = "core/bytes/case.goose"
-namespace = "WingProofs.Gen.CoreBytesCase"
-out = "CoreBytesCase.lean"
-args = ["--fn", "is_ascii_lower,is_ascii_alpha,is_ascii_digit,is_ascii_alphanumeric,is_ascii_hexdigit,is_ascii_vchar,is_ascii_printable,is_tchar,is_uri_unreserved,to_lower_ascii_byte,swar_to_lower_64,swar_to_upper_64,to_lower_ascii"]
-
-[[targets]]
-src = "core/bytes/json.goose"
-namespace = "WingProofs.Gen.CoreBytesJson"
-out = "CoreBytesJson.lean"
-args = ["--fn", "is_json_plain_string,json_short_escape_seq,encode_utf8_scalar_bytes,pack_hex4_u32,combine_utf16_surrogates,map_json_short_escape"]
-
-[[targets]]
-src = "core/bytes/trim.goose"
-namespace = "WingProofs.Gen.CoreBytesTrim"
-out = "CoreBytesTrim.lean"
-args = ["--fn", "is_lws,is_ascii_space,trim_lws_start,trim_lws_end,trim_lws,trim_ascii_space_start,trim_ascii_space_end,trim_ascii_space,trim_start_byte,trim_end_byte,trim_byte"]
 
 [[targets]]
 src = "core/compress/brotli.goose"
@@ -317,12 +262,6 @@ out = "CoreTimeDuration.lean"
 args = ["--follow-imports", "--fn", "nanos,as_nanos,as_micros,as_millis,as_secs,abs,is_zero,is_negative,compare,round"]
 
 [[targets]]
-src = "core/url/idna.goose"
-namespace = "WingProofs.Gen.CoreUrlIdna"
-out = "CoreUrlIdna.lean"
-args = ["--fn", "punycode_adapt,has_valid_punycode_hyphens,uts46_is_label_separator,punycode_find_next_min_cp,punycode_base36_digit,is_valid_punycode_basic_prefix,punycode_decode_delta,is_valid_decoded_non_ascii_scalar"]
-
-[[targets]]
 src = "fingerprint/akamai_internal.goose"
 namespace = "WingProofs.Gen.FpAkamai"
 out = "FpAkamai.lean"
@@ -369,12 +308,6 @@ src = "security/privacypass_internal.goose"
 namespace = "WingProofs.Gen.SecurityPrivacyPass"
 out = "SecurityPrivacyPass.lean"
 args = ["--fn", "is_valid_quoted_pair_byte,is_valid_qdtext_byte,is_all_zero_bytes"]
-
-[[targets]]
-src = "security/ssrf.goose"
-namespace = "WingProofs.Gen.SecuritySsrf"
-out = "SecuritySsrf.lean"
-args = ["--fn", "new_ssrf_guard_policy,is_dangerous_service_port,is_reserved_ipv4_octets,is_ipv4_mapped_v6_octets,octets_all_zero,is_reserved_ipv6_octets,is_forbidden_proxy_port,is_udp_amplification_port"]
 
 [[targets]]
 src = "server/pool.goose"
@@ -652,23 +585,6 @@ namespace = "WingProofs.Gen.CoreIoTypes"
 out = "CoreIoTypes.lean"
 args = ["--follow-imports", "--fn", "io_link_is_valid,io_link_slot,io_link_gen,io_link_owner,wake_token_is_valid"]
 
-[[targets]]
-src = "core/math/random.goose"
-namespace = "WingProofs.Gen.CoreMathRandom"
-out = "CoreMathRandom.lean"
-args = ["--follow-imports", "--fn", "splitmix64,new_wyrand,next_u64,next_u32,fast_range_biased_u64"]
-
-[[targets]]
-src = "core/bytes/split.goose"
-namespace = "WingProofs.Gen.CoreBytesSplit"
-out = "CoreBytesSplit.lean"
-args = ["--follow-imports", "--fn", "make_byte_tokenizer,token_rest,find_unquoted_byte,split_once_unquoted_byte"]
-
-# ============================================================================
-# Unregistered prove-protocols Wave 1+2 targets (69 modules)
-# ============================================================================
-
-# status: stale-0.7.0 (DRIFT: +2/-0L (follow=True))
 [[targets]]
 src = "cookie/canonical.goose"
 namespace = "WingProofs.Gen.CookieCanonical"
