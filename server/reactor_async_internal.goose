@@ -158,6 +158,7 @@ struct ParkedHttpRequest {
     presence_mask: u32                    = 0,
     query_params:  http::QueryItem[..16]  = [],
     is_http10:     bool                   = false,
+    is_https:      bool                   = false,
     req_body_off:  i32                    = -1,
     req_body_cap:  i32                    = 0,
     req_body_len:  i32                    = 0,
@@ -343,6 +344,7 @@ inline fn copy_parked_req_meta<Dst, Src>(dst: Dst&, src: const Src&) {
         let _ = dst.query_params.try_push(q);
     }
     dst.is_http10 = src.is_http10;
+    dst.is_https = src.is_https;
 }
 
 fn stash_parked_request(

@@ -757,6 +757,7 @@ inline fn reset_server_request_fast(req: http::Request&) {
     req.query_params.clear();
     req.body.clear();
     req.is_http10 = false;
+    req.is_https = false;
 }
 
 // Extended server request context holding long header token arena (RFC 9112 Section 2.1).
@@ -801,6 +802,7 @@ inline fn prepare_turn_request_and_response<Stage, B>(
         );
     }
     if has_fast_req {
+        req.is_https = local_meta.transport == server_internal::H1TransportSecurity.Tls;
         return server_internal::finish_single_pipeline_turn(
             server, req, res, wire_out, stage, local_meta, turn,
         );
@@ -858,6 +860,7 @@ fn handle_wire_pipelined_stream_reused<Stage, B>(
     let rem_off = min(max(total_consumed, 0), raw_in.len);
     let saved_consumed = total_consumed;
     http::reset_request(req);
+    req.is_https = transport == server_internal::H1TransportSecurity.Tls;
     http::reset_response(res);
     let meta = server_internal::StreamTurnMeta {
         client_ip:        client_ip,

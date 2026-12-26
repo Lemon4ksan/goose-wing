@@ -555,6 +555,21 @@ inline fn load_h2_stream_body(
     return true;
 }
 
+fn h2_session_stream_sni_conflict(
+    sess:        const H2ServerSession&,
+    authority:   const u8[:],
+    req_headers: const http::HeaderMap&,
+) -> bool {
+    if sess.tls_sni.len > 0 {
+        return h2_stream_conflicts_with_sni(sess.tls_sni[..], authority, req_headers);
+    }
+    guard sess.is_tls_conn && server::sni_registry_count(sess.sni_registry) > 0 else { return false; }
+    let raw_h = if authority.len > 0 { authority } else { http::find_header(req_headers, rfc::HEADER_HOST) };
+    let norm_h = strip_authority_port_and_dot(raw_h);
+    let _, has_vhost = server::resolve_sni_registry(sess.sni_registry, norm_h);
+    return has_vhost;
+}
+
 fn execute_h2_stream_async<Stage, B>(
     sess:       H2ServerSession&,
     stream_idx: i64,
@@ -576,6 +591,8 @@ fn execute_h2_stream_async<Stage, B>(
     let st .= g_h2_srv_streams[p_idx].value;
     let target_stream_id = st.stream_id;
     server::reset_server_request_fast(out_req);
+    // Defense(h2-https-transport): Derive is_https from actual TLS transport (not peer-forged :scheme on h2c).
+    out_req.is_https = sess.is_tls_conn && !st.scheme[..].eq_ascii_fold("http");
     out_req.body_consumed = false;
     out_req.tainted_origin = false;
     let _ = out_req.method.try_set(st.method[..]);
@@ -592,21 +609,7 @@ fn execute_h2_stream_async<Stage, B>(
 
     server_internal::reset_server_response_fast(out_res);
     out_res.status_code = 0;
-    let sni_conflict = if sess.tls_sni.len > 0 {
-        h2_stream_conflicts_with_sni(sess.tls_sni[..], st.authority[..], out_req.headers)
-    } else if sess.is_tls_conn && server::sni_registry_count(sess.sni_registry) > 0 {
-        let raw_h = if st.authority.len > 0 {
-            st.authority[..]
-        } else {
-            http::find_header(out_req.headers, rfc::HEADER_HOST)
-        };
-        let norm_h = strip_authority_port_and_dot(raw_h);
-        let _, has_vhost = server::resolve_sni_registry(sess.sni_registry, norm_h);
-        has_vhost
-    } else {
-        false
-    };
-    if sni_conflict {
+    if h2_session_stream_sni_conflict(sess, st.authority[..], out_req.headers) {
         out_res.status_code = rfc::STATUS_MISDIRECTED_REQUEST;
         emit_h2_stream_response(sess, pipeline, stream_idx, st, target_stream_id, out_res, out_wire);
         return server::PipelineOutcome.Handled;
