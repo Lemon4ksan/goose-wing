@@ -1045,7 +1045,7 @@ fn emit_proxy_wire_framing<B>(
     if req.mode == WirePrepareMode.HeadOnly {
         return emit_proxy_wire_head_framing(in_headers, req, eff_ver, scan, needs_zero_cl, budget, out_wire);
     }
-    guard !scan.has_te && !budget.emitted_te else { return false; }
+    guard !budget.emitted_te else { return false; }
     if budget.emitted_cl {
         return scan.first_cl_val == req.body.len;
     }
@@ -1149,7 +1149,7 @@ fn emit_proxy_wire_via<B>(
             return ProxyPrepareStatus.BadRequest400;
         }
     }
-    let ex_t = existing.trim_lws_start();
+    let ex_t = if has_ps { existing.trim_lws_start() } else { existing.trim_lws() };
     let ps_t = if has_ps { pseudonym.trim_lws_end() } else { "" };
     let val_len = ex_t.len + (if has_ex && has_ps { 2 } else { 0 }) +
         (if has_ps { ver_str.len + 1 + ps_t.len } else { 0 });
