@@ -100,7 +100,7 @@ checkfree inline fn eq_hdr17(
 // Example:
 //   name = "Content-Length"
 //   returns: KnownHeaderId.ContentLength
-checkfree inline fn identify_known_header(name: const u8[:]) -> KnownHeaderId {
+checkfree fn identify_known_header(name: const u8[:]) -> KnownHeaderId {
     let n = name.len;
     guard n >= 4 && n <= 17 else { return KnownHeaderId.Unknown; }
     let key = ((n as u16) << 8) | (name[0] | 0x20);
