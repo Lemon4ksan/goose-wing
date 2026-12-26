@@ -1835,18 +1835,37 @@ fn prepare_edge_stream_frame_ctx(slot: H2EdgeSlot&, hdr: const FrameHeader&) -> 
         slot.conn.streams[ex_idx].headers_received;
 }
 
-inline fn cleanup_inactive_stream_tx_queues(slot: H2EdgeSlot&) {
-    guard slot.queued_tx_bytes > 0 else { return; }
-    for s_idx in 128 {
-        let is_active = s_idx < slot.conn.streams.len && slot.conn.streams[s_idx].active;
-        if !is_active && (slot.stream_tx_fifo[s_idx].head >= 0 || slot.stream_tx_end[s_idx]) {
-            clear_stream_tx_queue(slot, s_idx as i32);
+inline fn clear_closed_bitmap_tx_queues(slot: H2EdgeSlot&, closed_mask: u64, base_idx: i32) {
+    var m = closed_mask;
+    while m != 0 {
+        let bit = ctz(m) as i32;
+        let s_idx = base_idx + bit;
+        guard s_idx >= 0 && s_idx < 128 else { break; }
+        if slot.stream_tx_fifo[s_idx].head >= 0 || slot.stream_tx_end[s_idx] {
+            clear_stream_tx_queue(slot, s_idx);
         }
+        m &= m - 1;
+    }
+}
+
+// Defense(h2-tx-cleanup-o1): Skips scanning all 128 stream TX queues when no stream closed during
+// the frame; visits only newly cleared bits of active_stream_bitmap via ctz.
+inline fn cleanup_inactive_stream_tx_queues(slot: H2EdgeSlot&, prev_b0: u64, prev_b1: u64) {
+    let closed0 = prev_b0 & (~slot.conn.active_stream_bitmap[0]);
+    let closed1 = prev_b1 & (~slot.conn.active_stream_bitmap[1]);
+    guard (closed0 | closed1) != 0 && slot.queued_tx_bytes > 0 else { return; }
+    if closed0 != 0 {
+        clear_closed_bitmap_tx_queues(slot, closed0, 0);
+    }
+    if closed1 != 0 {
+        clear_closed_bitmap_tx_queues(slot, closed1, 64);
     }
 }
 
 fn dispatch_edge_frame(slot: H2EdgeSlot&, raw_frame: const u8[:], now_ms: u64) -> bool {
-    defer cleanup_inactive_stream_tx_queues(slot);
+    let prev_b0 = slot.conn.active_stream_bitmap[0];
+    let prev_b1 = slot.conn.active_stream_bitmap[1];
+    defer cleanup_inactive_stream_tx_queues(slot, prev_b0, prev_b1);
     guard raw_frame.len >= rfc::H2_FRAME_HEADER_LEN else {
         return fail_edge_connection(slot, rfc::H2_ERR_FRAME_SIZE_ERROR);
     }
@@ -2444,6 +2463,12 @@ fn reset_h2_connection_inplace(
         tokens:         h2_internal::DEFAULT_PRIORITY_UPDATE_BURST,
         burst:          h2_internal::DEFAULT_PRIORITY_UPDATE_BURST,
         rate_per_sec:   h2_internal::DEFAULT_PRIORITY_UPDATE_RATE,
+        last_refill_ms: now_ms,
+    };
+    conn.control_frame_limiter = core::TokenBucket {
+        tokens:         h2_internal::DEFAULT_CTRL_FRAME_BURST,
+        burst:          h2_internal::DEFAULT_CTRL_FRAME_BURST,
+        rate_per_sec:   h2_internal::DEFAULT_CTRL_FRAME_RATE,
         last_refill_ms: now_ms,
     };
     conn.empty_frame_streak = 0;
