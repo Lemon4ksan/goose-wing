@@ -41,13 +41,13 @@ theorem ring_empty_full_disjoint (rb : RingBuffer) :
   exact absurd hfull (by decide)
 
 theorem ring_clear_spec (rb : RingBuffer) :
-    let r := clear rb
+    let r := clear__RingBuffer rb
     r.head = 0 ∧ r.tail = 0 ∧ r.count = 0 ∧ r.storage = rb.storage ∧
     is_empty r = true ∧ is_full r = false := by
-  exact ⟨rfl, rfl, rfl, rfl, rfl, by unfold is_full clear; simp [Id.run, pure, Pure.pure]⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, by unfold is_full clear__RingBuffer; simp [Id.run, pure, Pure.pure]⟩
 
 theorem ring_clear_idempotent (rb : RingBuffer) :
-    clear (clear rb) = clear rb := rfl
+    clear__RingBuffer (clear__RingBuffer rb) = clear__RingBuffer rb := rfl
 
 theorem commit_written_neg_rejects_unchanged (rb : RingBuffer) (n : Int64) (hneg : n < 0) :
     commit_written rb n = (IoError.InvalidArgument, rb) := by

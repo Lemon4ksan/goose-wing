@@ -36,9 +36,9 @@ private theorem emod_i64_pos_exact (x : Int64) (d : Int64) (hd : 0 < d.toInt) (h
 -- `is_leap_year` is total across every `Int64` year and implements the exact Gregorian
 -- 4 / 100 / 400 divisibility rule.
 theorem is_leap_year_exact (y : Int64) :
-    is_leap_year y =
+    is_leap_year__i64 y =
       .ok (((y.toInt % 4 == 0) && (y.toInt % 100 != 0)) || (y.toInt % 400 == 0)) := by
-  unfold is_leap_year
+  unfold is_leap_year__i64
   obtain ⟨r4, hr4, h4i⟩ := emod_i64_pos_exact y 4 (by decide) (by decide)
   obtain ⟨r100, hr100, h100i⟩ := emod_i64_pos_exact y 100 (by decide) (by decide)
   obtain ⟨r400, hr400, h400i⟩ := emod_i64_pos_exact y 400 (by decide) (by decide)
@@ -148,10 +148,10 @@ theorem gregorian_cycle_vectors :
     days_in_month 2400 2 = .ok 29 := by
   decide
 
-#guard is_leap_year 2000 == .ok true
-#guard is_leap_year 1900 == .ok false
-#guard is_leap_year 2024 == .ok true
-#guard is_leap_year 2026 == .ok false
+#guard is_leap_year__i64 2000 == .ok true
+#guard is_leap_year__i64 1900 == .ok false
+#guard is_leap_year__i64 2024 == .ok true
+#guard is_leap_year__i64 2026 == .ok false
 #guard days_in_month 2026 0 == .ok 0
 #guard days_in_month 2026 13 == .ok 0
 #guard days_in_month 2026 4 == .ok 30

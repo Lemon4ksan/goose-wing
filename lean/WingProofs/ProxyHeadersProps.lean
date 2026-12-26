@@ -31,7 +31,6 @@ open WingProofs.Gen.ProxyHeaders
 #guard is_valid_accel_redirect_target "//evil.com/path".toUTF8.data == .ok false
 #guard is_valid_accel_redirect_target "http://evil.com/path".toUTF8.data == .ok false
 #guard is_valid_accel_redirect_target "/bad\r\npath".toUTF8.data == .ok false
-#guard should_forward_ws_upgrade_field "Sec-WebSocket-Key".toUTF8.data { upgrade_policy := UpgradePolicy.AllowWebSocket } true == .ok true
 
 theorem is_standard_h2_request_pseudo_iff (name : Array UInt8) :
     is_standard_h2_request_pseudo name = true ↔
@@ -53,43 +52,6 @@ theorem is_standard_h2_request_pseudo_iff (name : Array UInt8) :
 theorem is_standard_h2_request_pseudo_never_status :
     is_standard_h2_request_pseudo ":status".toUTF8.data = false := by
   decide
-
-theorem should_forward_ws_upgrade_strip_blocks (name : Array UInt8) (cfg : Config) (allow : Bool)
-    (h : cfg.upgrade_policy = UpgradePolicy.Strip ∨ allow = false) :
-    should_forward_ws_upgrade_field name cfg allow = .ok false := by
-  unfold should_forward_ws_upgrade_field
-  rcases h with hst | hal
-  · simp [hst, pure, Except.pure]
-  · simp [hal, pure, Except.pure]
-
-theorem should_forward_ws_upgrade_upgrade_header_stripped (cfg : Config)
-    (hpol : cfg.upgrade_policy = UpgradePolicy.AllowWebSocket)
-    (hstrip : cfg.strip_hop_by_hop = true) :
-    should_forward_ws_upgrade_field "Upgrade".toUTF8.data cfg true = .ok false := by
-  unfold should_forward_ws_upgrade_field
-  have hnsw : starts_with_fold "Upgrade".toUTF8.data
-      (#[115, 101, 99, 45, 119, 101, 98, 115, 111, 99, 107, 101, 116, 45] : Array UInt8) =
-      .ok false := by decide
-  simp only [hpol, hstrip, hnsw, beq_self_eq_true, Bool.and_self, Bool.not_true,
-    Bool.false_eq_true, ite_false, Hiss.bind_ok, pure, Except.pure]
-
-theorem should_forward_ws_upgrade_sec_ws_forwarded (cfg : Config)
-    (hpol : cfg.upgrade_policy = UpgradePolicy.AllowWebSocket) :
-    should_forward_ws_upgrade_field "sec-websocket-key".toUTF8.data cfg true = .ok true ∧
-    should_forward_ws_upgrade_field "sec-websocket-version".toUTF8.data cfg true = .ok true ∧
-    should_forward_ws_upgrade_field "sec-websocket-protocol".toUTF8.data cfg true = .ok true ∧
-    should_forward_ws_upgrade_field "sec-websocket-extensions".toUTF8.data cfg true = .ok true := by
-  unfold should_forward_ws_upgrade_field
-  have h1 : starts_with_fold "sec-websocket-key".toUTF8.data
-      (#[115, 101, 99, 45, 119, 101, 98, 115, 111, 99, 107, 101, 116, 45] : Array UInt8) = .ok true := by decide
-  have h2 : starts_with_fold "sec-websocket-version".toUTF8.data
-      (#[115, 101, 99, 45, 119, 101, 98, 115, 111, 99, 107, 101, 116, 45] : Array UInt8) = .ok true := by decide
-  have h3 : starts_with_fold "sec-websocket-protocol".toUTF8.data
-      (#[115, 101, 99, 45, 119, 101, 98, 115, 111, 99, 107, 101, 116, 45] : Array UInt8) = .ok true := by decide
-  have h4 : starts_with_fold "sec-websocket-extensions".toUTF8.data
-      (#[115, 101, 99, 45, 119, 101, 98, 115, 111, 99, 107, 101, 116, 45] : Array UInt8) = .ok true := by decide
-  simp only [hpol, h1, h2, h3, h4, beq_self_eq_true, Bool.and_self, Bool.not_true,
-    Bool.false_eq_true, ite_false, ite_true, Hiss.bind_ok, pure, Except.pure, and_self]
 
 theorem is_valid_h1_request_target_rejects_empty :
     is_valid_h1_request_target #[] = false := by

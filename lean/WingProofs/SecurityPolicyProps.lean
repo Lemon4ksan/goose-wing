@@ -2,11 +2,9 @@
 -- Copyright (c) 2026 Lemon4ksan
 
 -- Formal proofs over `WingProofs.Gen.SecurityPolicy`
--- (generated from security/policy_internal.goose) and cross-module parity with `SecuritySsrf`.
+-- (generated from security/policy_internal.goose).
 -- Pure kernel proofs (zero bv_decide / native axioms).
 import WingProofs.Gen.SecurityPolicy
-import WingProofs.Gen.SecuritySsrf
-import WingProofs.SecuritySsrfProps
 
 namespace WingProofs.SecurityPolicyProps
 
@@ -159,92 +157,7 @@ theorem private_ipv4_4octets_iff (o0 o1 o2 o3 : Int32) :
     · exact h4 c
     · exact h5 c
 
-private theorem cast_u8_i32_toInt (b : UInt8) :
-    (Hiss.cast b : Int32).toInt = (b.toNat : Int) := by
-  have hb : b.toNat < 256 := b.toBitVec.isLt
-  change (BitVec.ofInt 32 (b.toNat : Int)).toInt = (b.toNat : Int)
-  rw [BitVec.toInt_ofInt]
-  unfold Int.bmod
-  dsimp only
-  have hp : ((2 ^ 32 : Nat) : Int) = 4294967296 := rfl
-  rw [hp, Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left (by omega)]
-
-private theorem cast_u8_i32_eq_iff (b : UInt8) (k : UInt8) :
-    ((Hiss.cast b : Int32) = (Hiss.cast k : Int32)) ↔ b = k := by
-  constructor
-  · intro h
-    have hi := congrArg Int32.toInt h
-    rw [cast_u8_i32_toInt, cast_u8_i32_toInt] at hi
-    exact UInt8.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (Int.ofNat.inj hi))
-  · rintro rfl; rfl
-
-private theorem cast_u8_i32_le_iff (a b : UInt8) :
-    ((Hiss.cast a : Int32) ≤ (Hiss.cast b : Int32)) ↔ a ≤ b := by
-  rw [Int32.le_iff_toInt_le, UInt8.le_iff_toNat_le, cast_u8_i32_toInt, cast_u8_i32_toInt]
-  omega
-
--- Cross-module parity: `security/ssrf.goose` and `security/policy_internal.goose` classify
--- every 2^32 IPv4 address identically.
-theorem ssrf_policy_ipv4_exact_parity (b0 b1 b2 b3 : UInt8) :
-    WingProofs.Gen.SecuritySsrf.is_reserved_ipv4_octets #[b0, b1, b2, b3] =
-      .ok (is_private_ipv4_4octets
-        (Hiss.cast b0 : Int32) (Hiss.cast b1 : Int32)
-        (Hiss.cast b2 : Int32) (Hiss.cast b3 : Int32)) := by
-  have hiff :
-      WingProofs.Gen.SecuritySsrf.is_reserved_ipv4_octets #[b0, b1, b2, b3] = .ok true ↔
-      is_private_ipv4_4octets
-        (Hiss.cast b0 : Int32) (Hiss.cast b1 : Int32)
-        (Hiss.cast b2 : Int32) (Hiss.cast b3 : Int32) = true := by
-    rw [WingProofs.SecuritySsrfProps.is_reserved_ipv4_octets_iff,
-      private_ipv4_4octets_iff, private_ipv4_octets_iff]
-    have c0 : (0 : Int32) = Hiss.cast (0 : UInt8) := rfl
-    have c2 : (2 : Int32) = Hiss.cast (2 : UInt8) := rfl
-    have c10 : (10 : Int32) = Hiss.cast (10 : UInt8) := rfl
-    have c16 : (16 : Int32) = Hiss.cast (16 : UInt8) := rfl
-    have c18 : (18 : Int32) = Hiss.cast (18 : UInt8) := rfl
-    have c19 : (19 : Int32) = Hiss.cast (19 : UInt8) := rfl
-    have c31 : (31 : Int32) = Hiss.cast (31 : UInt8) := rfl
-    have c51 : (51 : Int32) = Hiss.cast (51 : UInt8) := rfl
-    have c64 : (64 : Int32) = Hiss.cast (64 : UInt8) := rfl
-    have c88 : (88 : Int32) = Hiss.cast (88 : UInt8) := rfl
-    have c99 : (99 : Int32) = Hiss.cast (99 : UInt8) := rfl
-    have c100 : (100 : Int32) = Hiss.cast (100 : UInt8) := rfl
-    have c113 : (113 : Int32) = Hiss.cast (113 : UInt8) := rfl
-    have c127 : (127 : Int32) = Hiss.cast (127 : UInt8) := rfl
-    have c168 : (168 : Int32) = Hiss.cast (168 : UInt8) := rfl
-    have c169 : (169 : Int32) = Hiss.cast (169 : UInt8) := rfl
-    have c172 : (172 : Int32) = Hiss.cast (172 : UInt8) := rfl
-    have c192 : (192 : Int32) = Hiss.cast (192 : UInt8) := rfl
-    have c198 : (198 : Int32) = Hiss.cast (198 : UInt8) := rfl
-    have c203 : (203 : Int32) = Hiss.cast (203 : UInt8) := rfl
-    have c224 : (224 : Int32) = Hiss.cast (224 : UInt8) := rfl
-    have c254 : (254 : Int32) = Hiss.cast (254 : UInt8) := rfl
-    simp only [c0, c2, c10, c16, c18, c19, c31, c51, c64, c88, c99, c100, c113, c127,
-      c168, c169, c172, c192, c198, c203, c224, c254,
-      cast_u8_i32_eq_iff, cast_u8_i32_le_iff, ge_iff_le]
-    constructor
-    · rintro (h | h | h | h | h | h | h | h | h | h | h | h | h) <;>
-        simp only [h, true_or, or_true, and_true, true_and]
-    · rintro ((h | h | h | h | h | h | h | h | h) | h | h | h | h) <;>
-        simp only [h, true_or, or_true, and_true, true_and]
-  have hok : ∃ r, WingProofs.Gen.SecuritySsrf.is_reserved_ipv4_octets #[b0, b1, b2, b3] = .ok r := by
-    unfold WingProofs.Gen.SecuritySsrf.is_reserved_ipv4_octets
-    have g0 : Hiss.get #[b0, b1, b2, b3] 0 = .ok b0 := rfl
-    have g1 : Hiss.get #[b0, b1, b2, b3] 1 = .ok b1 := rfl
-    have g2 : Hiss.get #[b0, b1, b2, b3] 2 = .ok b2 := rfl
-    rw [g0, g1, g2]
-    simp only [bind, Except.bind, pure, Except.pure]
-    repeat (split <;> try exact ⟨_, rfl⟩)
-  obtain ⟨r, hr⟩ := hok
-  rw [hr] at hiff ⊢
-  cases r <;> cases hp : is_private_ipv4_4octets
-      (Hiss.cast b0 : Int32) (Hiss.cast b1 : Int32)
-      (Hiss.cast b2 : Int32) (Hiss.cast b3 : Int32)
-  · rfl
-  · exfalso; have := hiff.mpr hp; cases this
-  · exfalso; have := hiff.mp rfl; rw [hp] at this; cases this
-  · rfl
-
+-- Cross-module parity with `url/ssrf.goose` lives in `goose-url` (`UrlProofs.SsrfProps`).
 theorem cloud_metadata_or_reserved_ipv4_iff (o0 o1 o2 o3 : Int32) :
     is_cloud_metadata_or_reserved_ipv4_4octets o0 o1 o2 o3 = true ↔
       o0 = 0 ∨ (o0 = 169 ∧ o1 = 254) ∨
@@ -289,12 +202,55 @@ theorem valid_ipv4_octet_state_bounds (len : Int64) (fz : Bool) (val : Int64)
     Int64.not_lt.mp (fun hgt => hn (Or.inr (Or.inr (Or.inr hgt)))),
     fun hfz => Int64.not_lt.mp (fun hgt => hn (Or.inr (Or.inl ⟨hgt, hfz⟩)))⟩
 
-theorem octets_all_zero_eq_ssrf (slice : Array UInt8) :
-    ipv6_octs_all_zero slice = WingProofs.Gen.SecuritySsrf.octets_all_zero slice := rfl
+private theorem forIn_octets_all_zero_iff (xs : List UInt8) :
+    (Id.run do
+      for b in xs do
+        if b != 0 then return false
+      return true) = true ↔ ∀ b ∈ xs, b = 0 := by
+  induction xs with
+  | nil => exact ⟨(fun _ _ h => nomatch h), (fun _ => rfl)⟩
+  | cons x rest ih =>
+    by_cases hzero : x = 0
+    · have hx : (x != 0) = false := by rw [hzero]; rfl
+      have hlhs :
+          (Id.run do
+            for b in x :: rest do
+              if b != 0 then return false
+            return true) =
+          (Id.run do
+            for b in rest do
+              if b != 0 then return false
+            return true) := by
+        simp only [Id.run, List.forIn_cons, hx, Bool.false_eq_true, ↓reduceIte,
+          bind, pure, Pure.pure]
+      rw [hlhs, ih]
+      constructor
+      · intro h b hb
+        rcases List.mem_cons.mp hb with rfl | hb'
+        · exact hzero
+        · exact h b hb'
+      · intro h b hb
+        exact h b (List.mem_cons_of_mem _ hb)
+    · have hx : (x != 0) = true := bne_iff_ne.mpr hzero
+      simp only [Id.run, List.forIn_cons, hx, ↓reduceIte, bind, pure, Pure.pure,
+        Bool.false_eq_true, false_iff]
+      intro hall
+      exact hzero (hall x List.mem_cons_self)
 
 theorem ipv6_octs_all_zero_iff (slice : Array UInt8) :
-    ipv6_octs_all_zero slice = true ↔ ∀ b ∈ slice, b = 0 :=
-  WingProofs.SecuritySsrfProps.octets_all_zero_iff slice
+    ipv6_octs_all_zero slice = true ↔ ∀ b ∈ slice, b = 0 := by
+  unfold ipv6_octs_all_zero
+  simp only [Id.run]
+  rw [← Array.forIn_toList (m := Id)]
+  have hiff := forIn_octets_all_zero_iff slice.toList
+  change (Id.run do
+    for b in slice.toList do
+      if b != 0 then return false
+    return true) = true ↔ _
+  rw [hiff]
+  constructor
+  · intro h b hb; exact h b (by simpa using hb)
+  · intro h b hb; exact h b (by simpa using hb)
 
 theorem pack_flexible_ipv4_rejects_bad_arity (nums : Array UInt64) (n : Int64) (octets : Array UInt8)
     (h1 : n ≠ 1) (h2 : n ≠ 2) (h3 : n ≠ 3) (h4 : n ≠ 4) :

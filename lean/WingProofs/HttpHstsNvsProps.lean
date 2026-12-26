@@ -98,11 +98,10 @@ theorem is_localhost_hsts_exempt_short_false (clean : Array UInt8) (hshort : cle
   simp only [hne9, Bool.not_false, ite_true, hlt10, decide_false, Hiss.bind_ok, pure, Except.pure,
     Bool.false_eq_true, ite_false]
 
-theorem is_localhost_hsts_exempt_exact_localhost :
-    is_localhost_hsts_exempt #[108, 111, 99, 97, 108, 104, 111, 115, 116] = .ok true := by
-  unfold is_localhost_hsts_exempt eq_ascii_fold
-  simp only [beq_self_eq_true, Bool.not_true, Bool.false_eq_true, ite_false, Bool.or_true,
-    ite_true, Hiss.bind_ok, pure, Except.pure]
+#guard is_localhost_hsts_exempt #[108, 111, 99, 97, 108, 104, 111, 115, 116] == .ok true
+#guard is_localhost_hsts_exempt "LOCALHOST".toUTF8.data == .ok true
+#guard is_localhost_hsts_exempt "app.localhost".toUTF8.data == .ok true
+#guard is_localhost_hsts_exempt "example.com".toUTF8.data == .ok false
 
 theorem try_decode_nvs_pct_octet_oob_transactional (raw : Array UInt8) (i : Int64)
     (hoob : ¬((i ≥ 0) ∧ (i < Hiss.len raw))) :

@@ -12,17 +12,17 @@ namespace WingProofs.CoreTimeDurationProps
 open Hiss
 open WingProofs.Gen.CoreTimeDuration
 
-#guard as_nanos (nanos 12345) == 12345
+#guard as_nanos__Duration (nanos 12345) == 12345
 #guard (abs (nanos DURATION_MIN_NANOS)).nanos == DURATION_MAX_NANOS
 #guard (abs (nanos (-42))).nanos == 42
-#guard compare (nanos (-5)) (nanos 5) == -1
-#guard compare (nanos 5) (nanos 5) == 0
-#guard compare (nanos 5) (nanos (-5)) == 1
+#guard compare__Duration__Duration (nanos (-5)) (nanos 5) == -1
+#guard compare__Duration__Duration (nanos 5) (nanos 5) == 0
+#guard compare__Duration__Duration (nanos 5) (nanos (-5)) == 1
 #guard round (nanos 1500) (nanos 1000) == .ok (nanos 2000)
 #guard round (nanos 1500) (nanos 0) == .ok (nanos 1500)
 
 theorem nanos_as_nanos_roundtrip (n : Int64) (d : Duration) :
-    as_nanos (nanos n) = n ∧ nanos (as_nanos d) = d := by
+    as_nanos__Duration (nanos n) = n ∧ nanos (as_nanos__Duration d) = d := by
   cases d
   exact ⟨rfl, rfl⟩
 
@@ -74,20 +74,20 @@ theorem abs_idempotent (d : Duration) :
       ↓reduceIte, hnot_neg]
 
 theorem is_zero_and_is_negative_disjoint (d : Duration) :
-    ¬(is_zero d = true ∧ is_negative d = true) := by
-  unfold is_zero is_negative
+    ¬(is_zero__Duration d = true ∧ is_negative d = true) := by
+  unfold is_zero__Duration is_negative
   dsimp only [Id.run, pure, Pure.pure]
   simp only [beq_iff_eq, decide_eq_true_eq]
   rintro ⟨hz, hneg⟩
   rw [hz] at hneg
   exact absurd hneg (by decide)
 
--- Strict total order laws for `compare`.
+-- Strict total order laws for `compare__Duration__Duration`.
 theorem compare_trichotomy (a b : Duration) :
-    (compare a b = -1 ↔ a.nanos < b.nanos) ∧
-    (compare a b = 0 ↔ a.nanos = b.nanos) ∧
-    (compare a b = 1 ↔ b.nanos < a.nanos) := by
-  unfold WingProofs.Gen.CoreTimeDuration.compare
+    (compare__Duration__Duration a b = -1 ↔ a.nanos < b.nanos) ∧
+    (compare__Duration__Duration a b = 0 ↔ a.nanos = b.nanos) ∧
+    (compare__Duration__Duration a b = 1 ↔ b.nanos < a.nanos) := by
+  unfold WingProofs.Gen.CoreTimeDuration.compare__Duration__Duration
   dsimp only [Id.run, pure, Pure.pure]
   by_cases hlt : a.nanos < b.nanos
   · have hnotgt : ¬(a.nanos > b.nanos) := Int64.not_lt.mpr (Int64.le_of_lt hlt)
@@ -100,10 +100,11 @@ theorem compare_trichotomy (a b : Duration) :
         Int64.le_antisymm (Int64.not_lt.mp hgt) (Int64.not_lt.mp hlt)
       simp [heq]
 
-theorem compare_refl (d : Duration) : compare d d = 0 :=
+theorem compare_refl (d : Duration) : compare__Duration__Duration d d = 0 :=
   (compare_trichotomy d d).2.1.mpr rfl
 
-theorem compare_antisymm (a b : Duration) : compare a b = -(compare b a) := by
+theorem compare_antisymm (a b : Duration) :
+    compare__Duration__Duration a b = -(compare__Duration__Duration b a) := by
   by_cases hlt : a.nanos < b.nanos
   · rw [(compare_trichotomy a b).1.mpr hlt, (compare_trichotomy b a).2.2.mpr hlt]
   · by_cases hgt : b.nanos < a.nanos

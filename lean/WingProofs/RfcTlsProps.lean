@@ -298,7 +298,7 @@ theorem decompression_ratio_spec (u c : UInt32) :
   by_cases hcond : ((c > 0 && u > 0) && u ≤ 65536) = true
   · have hcond_p : (c > 0 ∧ u > 0) ∧ u ≤ 65536 := by
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond; exact hcond
-    rw [if_neg (by
+    rw [ite_eq_right (by
       intro hneg
       rw [Bool.not_eq_true', Bool.and_eq_false_iff, Bool.and_eq_false_iff] at hneg
       rcases hneg with (hc | hu) | hle
@@ -310,9 +310,9 @@ theorem decompression_ratio_spec (u c : UInt32) :
       exact ⟨⟨UInt32.lt_iff_toBitVec_lt.mp hcond.1.1, UInt32.lt_iff_toBitVec_lt.mp hcond.1.2⟩,
         UInt32.le_iff_toBitVec_le.mp hcond.2⟩
     by_cases hlt : u >>> (10 : UInt32) < c
-    · rw [if_pos hlt]
+    · rw [ite_eq_left hlt]
       exact ⟨fun _ => (hbv u.toBitVec c.toBitVec).mp ⟨hc', Or.inl hlt⟩, fun _ => rfl⟩
-    · rw [if_neg hlt]
+    · rw [ite_eq_right hlt]
       have hcmp := hbv u.toBitVec c.toBitVec
       constructor
       · intro heq
@@ -323,7 +323,7 @@ theorem decompression_ratio_spec (u c : UInt32) :
         · exact absurd hlt' hlt
         · simp only [Bool.and_eq_true, beq_iff_eq]
           exact ⟨UInt32.toBitVec_inj.mp heq, UInt32.toBitVec_inj.mp hz⟩
-  · rw [if_pos (by
+  · rw [ite_eq_left (by
       rw [Bool.not_eq_true', Bool.and_eq_false_iff, Bool.and_eq_false_iff]
       simp only [Bool.and_eq_true, decide_eq_true_eq, not_and] at hcond
       by_cases hc0 : c > 0
@@ -432,12 +432,12 @@ theorem forbidden_cert_sig_alg_iff (oid : Array UInt8) :
           · simp only [↓reduceIte, Bool.false_or, Bool.false_eq_true]
             cases h6 : (oid == OID_SIG_SHA1_ECDSA)
             · simp only [↓reduceIte, Bool.false_or, Bool.false_eq_true]
-            · simp only [↓reduceIte, Bool.true_or, Bool.false_eq_true]
-          · simp only [↓reduceIte, Bool.true_or, Bool.false_eq_true]
-        · simp only [↓reduceIte, Bool.true_or, Bool.false_eq_true]
-      · simp only [↓reduceIte, Bool.true_or, Bool.false_eq_true]
-    · simp only [↓reduceIte, Bool.true_or, Bool.false_eq_true]
-  · simp only [↓reduceIte, Bool.true_or, Bool.false_eq_true]
+            · simp only [↓reduceIte, Bool.true_or]
+          · simp only [↓reduceIte, Bool.true_or]
+        · simp only [↓reduceIte, Bool.true_or]
+      · simp only [↓reduceIte, Bool.true_or]
+    · simp only [↓reduceIte, Bool.true_or]
+  · simp only [↓reduceIte, Bool.true_or]
 
 /-- RFC 8701 §2: GREASE values are exactly `0x?A?A` with matching upper and lower bytes (`16` values). -/
 theorem is_grease_u16_spec (val : UInt16) :

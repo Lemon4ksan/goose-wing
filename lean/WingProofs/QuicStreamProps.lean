@@ -96,7 +96,7 @@ private theorem ct_lt_u64_spec (a b : UInt64) :
 private theorem ct_max_u64_spec (a b : UInt64) :
     ct_max_u64 a b = if b < a then a else b := by
   unfold ct_max_u64 ct_mask_u64 ct_select_u64
-  simp only [ct_lt_u64_spec, id, Id.run, pure, Pure.pure]
+  simp only [ct_lt_u64_spec, Id.run, pure, Pure.pure]
   have hand0 : ∀ x : UInt64, x &&& 0 = 0 := fun x => by
     apply UInt64.eq_of_toBitVec_eq; exact BitVec.and_zero
   have hand1 : ∀ x : UInt64, x &&& 0xFFFFFFFFFFFFFFFF = x := fun x => by

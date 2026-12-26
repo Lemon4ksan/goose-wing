@@ -82,11 +82,10 @@ private theorem bv_getLsbD_rotl {w : Nat} (x : BitVec w) (k i : Nat) (hk : k < w
   rw [BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight]
   by_cases h0 : k = 0
   · subst h0
-    simp only [Nat.sub_zero, Nat.mod_self, Nat.add_zero, Nat.mod_eq_of_lt hi,
-      Nat.not_lt_zero, decide_false, Bool.false_and, hi, decide_true, Bool.true_and,
-      Bool.false_or]
+    simp only [Nat.sub_zero, Nat.mod_self,
+      Nat.not_lt_zero, decide_false, hi, decide_true, Bool.true_and]
     have hadd_mod : (i + w) % w = i := by rw [Nat.add_mod_right, Nat.mod_eq_of_lt hi]
-    simp [hadd_mod, Nat.not_lt.mpr (Nat.zero_le i)]
+    simp [hadd_mod]
   · have hinv : (w - k) % w = w - k := Nat.mod_eq_of_lt (by omega)
     rw [hinv]
     by_cases hlt : i < k
@@ -233,7 +232,7 @@ private theorem u64_shr_getLsbD (x : UInt64) (s i : Nat) (hs : s < 64) :
     (x >>> UInt64.ofNat s).toBitVec.getLsbD i = x.toBitVec.getLsbD (s + i) := by
   rw [UInt64.toBitVec_shiftRight, BitVec.ushiftRight_eq',
     show ((UInt64.ofNat s).toBitVec % 64).toNat = s by
-      rw [BitVec.toNat_umod]; simp [UInt64.toBitVec_ofNat, BitVec.toNat_ofNat]; omega,
+      rw [BitVec.toNat_umod]; simp [BitVec.toNat_ofNat]; omega,
     BitVec.getLsbD_ushiftRight]
 
 private theorem xorshift_inv_half (s : Nat) (hs_lo : 32 ≤ s) (hs_hi : s < 64) (x : UInt64) :
@@ -322,7 +321,7 @@ theorem xxh64_digest_32_eq_low32 (buf : Array UInt8) (h : UInt64)
   simp only [bind, Except.bind, pure, Except.pure, Except.ok.injEq, cast_u64_u32_eq]
   apply UInt32.toBitVec_inj.mp
   apply BitVec.eq_of_toNat_eq
-  simp only [UInt32.toBitVec_ofBitVec, BitVec.toNat_setWidth, UInt64.toBitVec_and, BitVec.toNat_and]
+  simp only [BitVec.toNat_setWidth, UInt64.toBitVec_and, BitVec.toNat_and]
   change (h.toNat &&& (2 ^ 32 - 1)) % 2 ^ 32 = h.toNat % 2 ^ 32
   rw [Nat.and_two_pow_sub_one_eq_mod, Nat.mod_mod]
 

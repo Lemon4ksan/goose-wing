@@ -2,7 +2,6 @@
 -- Copyright (c) 2026 Lemon4ksan
 
 -- Formal proofs over `WingProofs.Gen.WireBudget` (translated from goose-wing/wire/budget.goose).
-import Std.Tactic.BVDecide
 import WingProofs.Gen.WireBudget
 
 namespace WingProofs.WireBudgetProps

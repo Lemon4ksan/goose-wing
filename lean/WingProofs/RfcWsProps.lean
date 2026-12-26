@@ -107,7 +107,7 @@ private theorem ws_opcode_lut_low16 (k : Fin 16) :
         | 12, _ => rfl | 13, _ => rfl | 14, _ => rfl | 15, _ => rfl
         | _ + 16, hh => omega
   have hlt : k.val < WS_OPCODE_LUT.size := by rw [ws_opcode_lut_size]; omega
-  simpa [Array.getD, dif_pos hlt] using h
+  simpa [Array.getD, dite_eq_left hlt] using h
 
 set_option maxRecDepth 4096 in
 private theorem ws_opcode_lut_hi_false (k : Nat) (hlo : 16 ≤ k) (hhi : k < 256) :
@@ -119,7 +119,7 @@ private theorem ws_opcode_lut_hi_false (k : Nat) (hlo : 16 ≤ k) (hhi : k < 256
   have hk : 16 + (k - 16) / 16 * 16 + (k - 16) % 16 = k := by omega
   have hlt : k < WS_OPCODE_LUT.size := by rw [ws_opcode_lut_size]; exact hhi
   rw [hk] at h
-  simpa [Array.getD, dif_pos hlt] using h
+  simpa [Array.getD, dite_eq_left hlt] using h
 
 /-- `is_valid_ws_opcode` never aborts for any `UInt8`, because `WS_OPCODE_LUT.size = 256`. -/
 theorem is_valid_ws_opcode_total (opcode : UInt8) :
@@ -132,7 +132,7 @@ theorem is_valid_ws_opcode_total (opcode : UInt8) :
   rw [Hiss.get_of_bounds WS_OPCODE_LUT (Hiss.cast opcode : Int64) (by omega)
     (by rw [ws_opcode_lut_size]; omega)]
   have hidx : (Hiss.cast opcode : Int64).toInt.toNat = opcode.toNat := by omega
-  simp [hidx, pure, Except.pure]
+  simp [hidx]
 
 /-- RFC 6455 §5.2: the only valid defined opcodes are `0x0, 0x1, 0x2, 0x8, 0x9, 0xA`. -/
 theorem is_valid_ws_opcode_spec (opcode : UInt8) :

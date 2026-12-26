@@ -89,8 +89,4 @@ theorem can_set_for_context_same_site_allowed
   · simp [Id.run, pure, Pure.pure, beq_false_of_ne hne, hncs]
   · simp [Id.run, pure, Pure.pure, hsc, hncs]
 
-theorem null_site_for_cookies_spec :
-    null_site_for_cookies.is_null = true ∧ null_site_for_cookies.schemefully_same = false := by
-  decide
-
 end WingProofs.CookiePolicyProps

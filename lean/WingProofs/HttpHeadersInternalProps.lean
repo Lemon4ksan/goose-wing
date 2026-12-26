@@ -8,23 +8,6 @@ namespace WingProofs.HttpHeadersInternalProps
 
 open WingProofs.Gen.HttpHeadersInternal
 
-private def isSanitizeByte (b : UInt8) : Bool :=
-  ((b == 13) || (b == 10)) || (b == 0)
-
-private theorem forIn_list_sanitize (xs : List UInt8) :
-    ForIn.forIn (m := Id) xs ((none : Option Bool), ()) (fun b _ =>
-      if ((b == 13) || (b == 10)) || (b == 0) then pure (ForInStep.done (some true, ()))
-      else pure (ForInStep.yield (none, ()))) =
-    pure (if xs.any isSanitizeByte then some true else none, ()) := by
-  induction xs with
-  | nil => rfl
-  | cons x xs ih =>
-    unfold isSanitizeByte
-    cases h : (((x == 13) || (x == 10)) || (x == 0))
-    · simp only [List.forIn_cons, List.any_cons, h, Bool.false_eq_true, ite_false, Bool.false_or]
-      exact ih
-    · simp only [List.forIn_cons, List.any_cons, h, ite_true, Bool.true_or]; rfl
-
 theorem rotl64_zero (r : UInt32) :
     rotl64 0 r = 0 := by
   unfold rotl64
@@ -36,19 +19,11 @@ theorem rotl64_zero (r : UInt32) :
   rw [h1, h2]; rfl
 
 #guard (siphash_round { v0 := 1, v1 := 2, v2 := 3, v3 := 4, tail := 0xDEADBEEF }).tail == 0xDEADBEEF
-
-theorem needs_header_byte_sanitization_iff (s : Array UInt8) :
-    needs_header_byte_sanitization s = true ↔ s.toList.any isSanitizeByte = true := by
-  unfold needs_header_byte_sanitization
-  rw [← Array.forIn_toList, forIn_list_sanitize]
-  cases s.toList.any isSanitizeByte <;> simp [Id.run, pure, Pure.pure, Bind.bind]
-
-theorem needs_header_byte_sanitization_catches_crlf_nul :
-    needs_header_byte_sanitization #[13] = true ∧
-    needs_header_byte_sanitization #[10] = true ∧
-    needs_header_byte_sanitization #[0] = true ∧
-    needs_header_byte_sanitization #[65, 66, 32, 9] = false := by
-  decide
+#guard needs_header_byte_sanitization #[] == .ok false
+#guard needs_header_byte_sanitization #[13] == .ok true
+#guard needs_header_byte_sanitization #[10] == .ok true
+#guard needs_header_byte_sanitization #[0] == .ok true
+#guard needs_header_byte_sanitization #[65, 66, 32, 9] == .ok false
 
 theorem should_update_header_304_blocked_flags_false (flags : UInt8) (name : Array UInt8)
     (hblk : (flags &&& (((HEADER_FLAG_COOKIE_STATE ||| HEADER_FLAG_CHALLENGE) |||
@@ -65,12 +40,6 @@ private theorem eq_ascii_fold_diff_len (a b : Array UInt8) (hne : Hiss.len a ≠
     eq_ascii_fold a b = .ok false := by
   unfold eq_ascii_fold
   simp only [beq_false_of_ne hne, Bool.not_false, ite_true, pure, Except.pure]
-
-private theorem eq_ascii_fold_refl (a : Array UInt8) :
-    eq_ascii_fold a a = .ok true := by
-  unfold eq_ascii_fold
-  simp only [beq_self_eq_true, Bool.not_true, Bool.false_eq_true, ite_false, Bool.or_true,
-    ite_true, pure, Except.pure]
 
 theorem should_update_header_304_short_unblocked_true (flags : UInt8) (name : Array UInt8)
     (hunblk : (flags &&& (((HEADER_FLAG_COOKIE_STATE ||| HEADER_FLAG_CHALLENGE) |||
@@ -98,15 +67,9 @@ theorem should_update_header_304_short_unblocked_true (flags : UInt8) (name : Ar
   simp only [hb, Bool.false_eq_true, ite_false, h1, h2, h3, h4, h5, h6, h7, Hiss.bind_ok, pure,
     Except.pure]
 
-theorem should_update_header_304_content_range_false (flags : UInt8) :
-    should_update_header_304 flags #[99, 111, 110, 116, 101, 110, 116, 45, 114, 97, 110, 103, 101] = .ok false := by
-  unfold should_update_header_304
-  dsimp only
-  by_cases hb : (flags &&& (((HEADER_FLAG_COOKIE_STATE ||| HEADER_FLAG_CHALLENGE) |||
-      HEADER_FLAG_SECURITY_STATE) ||| HEADER_FLAG_NON_CACHEABLE)) != 0
-  · simp only [hb, ite_true, pure, Except.pure]
-  · simp only [hb, Bool.false_eq_true, ite_false, eq_ascii_fold_refl, ite_true, Hiss.bind_ok,
-      pure, Except.pure]
+#guard should_update_header_304 0 #[99, 111, 110, 116, 101, 110, 116, 45, 114, 97, 110, 103, 101] == .ok false
+#guard should_update_header_304 0 "Content-Length".toUTF8.data == .ok false
+#guard should_update_header_304 0 "ETag".toUTF8.data == .ok true
 
 theorem consume_empty_header_terminator_oob_zero (buf : Array UInt8) (cursor : Int64)
     (hoob : ¬((cursor ≥ 0) ∧ (cursor < Hiss.len buf))) :

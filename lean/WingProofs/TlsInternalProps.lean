@@ -6,18 +6,17 @@ import WingProofs.Gen.TlsInternal
 /-!
 Pure-kernel formal proofs for `tls/internal.goose` (`WingProofs.Gen.TlsInternal`).
 
-Proves RFC 4055 / RFC 5280 / RFC 6962 / RFC 7468 TLS leaf invariants and documents a proved
-defect counterexample:
+Proves RFC 4055 / RFC 5280 / RFC 6962 / RFC 7468 TLS leaf invariants:
 - `pss_expected_salt_len` exact mapping `{1 ↦ 32, 2 ↦ 48, 3 ↦ 64, _ ↦ 0}`.
 - `pack_sct_timestamp_ms` exact 64-bit `(hi << 32) | lo` value and injectivity.
 - `pem_is_ws` and `pem_is_label_char` exact character classes and pairwise disjointness.
 - `parse_2digit` out-of-bounds fail-closed rejection.
-- `is_leap_year`, `days_in_month`, `validate_time_fields`, and `civil_to_epoch_seconds` totality
+- `is_leap_year__i64`, `days_in_month`, `validate_time_fields`, and `civil_to_epoch_seconds` totality
   and calendar bounds.
-- Universal defect theorem (`is_valid_rsa_pubkey_min_bits_rejects_oversize_low_msb`):
-  `tls/internal.goose:148` checks `(n_be[0] & 0x80) != 0` unconditionally even when `n_be.len > 256`,
-  rejecting EVERY valid `≥ 2049`-bit RSA public key whose top byte lies in `0x01..0x7F` (e.g.
-  2049-bit, 3071-bit, 4095-bit RSA moduli) even though `core::parse_rsa_public_key_der` accepts them.
+- Positive safety theorem (`is_valid_rsa_pubkey_min_bits_accepts_oversize_low_msb`):
+  for EVERY valid `≥ 2049`-bit (`n_be.size ≥ 257`) RSA public key accepted by
+  `core::parse_rsa_public_key_der`, `is_valid_rsa_pubkey_min_bits` returns `.ok true` even when
+  `(n_be[0] & 0x80) = 0`.
 -/
 
 namespace WingProofs.TlsInternalProps
@@ -167,9 +166,9 @@ private theorem emod_i64_pos_ok (x : Int64) (d : Int64) (hd : 0 < d.toInt) :
   simp only [Hiss.goose_int_toInt_i64, hdz, Bool.false_eq_true, ↓reduceIte]
   exact ⟨_, rfl⟩
 
--- `is_leap_year` is total (never traps on division/modulo) for every `Int64` year.
-theorem is_leap_year_total (y : Int64) : ∃ b : Bool, is_leap_year y = .ok b := by
-  unfold is_leap_year
+-- `is_leap_year__i64` is total (never traps on division/modulo) for every `Int64` year.
+theorem is_leap_year_total (y : Int64) : ∃ b : Bool, is_leap_year__i64 y = .ok b := by
+  unfold is_leap_year__i64
   obtain ⟨r4, hr4⟩ := emod_i64_pos_ok y 4 (by decide)
   obtain ⟨r100, hr100⟩ := emod_i64_pos_ok y 100 (by decide)
   obtain ⟨r400, hr400⟩ := emod_i64_pos_ok y 400 (by decide)
@@ -291,26 +290,24 @@ theorem civil_to_epoch_seconds_rejects_invalid (y m d h mi s : Int64)
   unfold civil_to_epoch_seconds
   simp [hbad, bind, Except.bind, pure, Except.pure]
 
--- Universal bug characterization (`tls/internal.goose:148`): for EVERY DER RSA public key
--- accepted by `core::parse_rsa_public_key_der` whose modulus has `≥ 257` bytes (≥ 2049 bits,
--- strictly stronger than the 2048-bit minimum!) and top byte in `0x01..0x7F` (e.g., 2049-bit,
--- 3071-bit, or 4095-bit keys), `is_valid_rsa_pubkey_min_bits` erroneously returns `.ok false`
--- because it checks `(n_be[0] & 0x80) != 0` unconditionally even when `n_be.len > 256`.
-theorem is_valid_rsa_pubkey_min_bits_rejects_oversize_low_msb
+-- Positive safety theorem (upgraded after fix to `tls/internal.goose`):
+-- for EVERY DER RSA public key accepted by `core::parse_rsa_public_key_der` whose modulus
+-- has `≥ 257` bytes (≥ 2049 bits, strictly larger than the 256-byte minimum),
+-- `is_valid_rsa_pubkey_min_bits` returns `.ok true` regardless of the top bit of `n_be[0]`.
+theorem is_valid_rsa_pubkey_min_bits_accepts_oversize_low_msb
     (pubkey_der n_be e_be : Array UInt8)
     (hparse : parse_rsa_public_key_der pubkey_der = .ok (n_be, e_be, true))
-    (hge : 257 ≤ n_be.size) (hsz : n_be.size < 2 ^ 63)
-    (hmsb0 : (n_be[0] &&& 0x80) = 0) :
-    is_valid_rsa_pubkey_min_bits pubkey_der = .ok false := by
+    (hge : 257 ≤ n_be.size) (hsz : n_be.size < 2 ^ 63) :
+    is_valid_rsa_pubkey_min_bits pubkey_der = .ok true := by
   unfold is_valid_rsa_pubkey_min_bits
   have hlen : (Hiss.len n_be).toInt = (n_be.size : Int) := Hiss.int64_len_toInt n_be hsz
   have h256 : (MIN_RSA_MODULUS_BYTES).toInt = 256 := rfl
   have hok_len : decide (Hiss.len n_be ≥ MIN_RSA_MODULUS_BYTES) = true :=
     decide_eq_true (Int64.le_iff_toInt_le.mpr (by omega))
-  have hget0 : Hiss.get n_be 0 = .ok n_be[0] := by
-    rw [Hiss.get_of_bounds n_be 0 (by decide) (by change (0 : Int).toNat < _; omega)]; rfl
-  simp only [hparse, bind, Except.bind, pure, Except.pure, hok_len, Bool.true_and,
-    Bool.not_true, Bool.false_eq_true, ↓reduceIte, hget0, hmsb0, bne_self_eq_false]
+  have hgt_len : Hiss.len n_be > MIN_RSA_MODULUS_BYTES :=
+    Int64.lt_iff_toInt_lt.mpr (by omega)
+  simp only [hparse, bind, Except.bind, pure, Except.pure, hok_len, hgt_len, Bool.true_and,
+    Bool.not_true, Bool.false_eq_true, ↓reduceIte]
 
 #guard pss_expected_salt_len 1 == 32
 #guard pss_expected_salt_len 2 == 48

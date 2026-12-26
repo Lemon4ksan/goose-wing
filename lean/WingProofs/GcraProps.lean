@@ -92,7 +92,7 @@ private theorem ct_lt_u64_spec (a b : UInt64) :
 
 private theorem ct_mask_u64_spec (bit : UInt64) :
     ct_mask_u64 bit = if (bit &&& 1) == 1 then 0xFFFFFFFFFFFFFFFF else 0 := by
-  simp only [ct_mask_u64, id, Id.run, pure, Pure.pure]
+  simp only [ct_mask_u64, Id.run, pure, Pure.pure]
   have hmod : (bit &&& 1).toNat = bit.toNat % 2 := by
     rw [UInt64.toNat_and, show (1 : UInt64).toNat = 1 from rfl]
     exact Nat.and_two_pow_sub_one_eq_mod bit.toNat 1
@@ -132,11 +132,11 @@ private theorem add_sat_u64_toNat (a b : UInt64) :
   have hb : b.toNat < 2 ^ 64 := b.toBitVec.isLt
   by_cases hov : 2 ^ 64 ≤ a.toNat + b.toNat
   · have hlt : (a + b) < a := UInt64.lt_iff_toNat_lt.mpr (by rw [UInt64.toNat_add]; omega)
-    rw [if_pos hlt, show (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 by decide]
+    rw [ite_eq_left hlt, show (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 by decide]
     simp only [Nat.min_def]; split <;> omega
   · have hge : ¬ ((a + b) < a) := fun hl => by
       have := UInt64.lt_iff_toNat_lt.mp hl; rw [UInt64.toNat_add] at this; omega
-    rw [if_neg hge, UInt64.toNat_add]
+    rw [ite_eq_right hge, UInt64.toNat_add]
     simp only [Nat.min_def]; split <;> omega
 
 private theorem sub_sat_u64_toNat (a b : UInt64) :
@@ -156,9 +156,9 @@ private theorem sub_sat_u64_toNat (a b : UInt64) :
   have ha : a.toNat < 2 ^ 64 := a.toBitVec.isLt
   have hb : b.toNat < 2 ^ 64 := b.toBitVec.isLt
   by_cases hlt : a.toNat < b.toNat
-  · rw [if_pos (UInt64.lt_iff_toNat_lt.mpr hlt), UInt64.toNat_zero]; omega
+  · rw [ite_eq_left (UInt64.lt_iff_toNat_lt.mpr hlt), UInt64.toNat_zero]; omega
   · have hge : ¬ (a < b) := fun hl => hlt (UInt64.lt_iff_toNat_lt.mp hl)
-    rw [if_neg hge]
+    rw [ite_eq_right hge]
     change (a.toBitVec - b.toBitVec).toNat = a.toNat - b.toNat
     have ha' : a.toBitVec.toNat = a.toNat := rfl
     have hb' : b.toBitVec.toNat = b.toNat := rfl
@@ -226,12 +226,12 @@ theorem gcra_clamp_drift_preserves_floor (tat_old now_ns limit_window floor_tat 
   simp only [ct_max_u64_spec, Id.run, pure, Pure.pure]
   by_cases hcond : (!(tat_old > if floor_tat < add_sat_u64 now_ns (add_sat_u64 limit_window GCRA_MAX_CLOCK_DRIFT_NS)
       then add_sat_u64 now_ns (add_sat_u64 limit_window GCRA_MAX_CLOCK_DRIFT_NS) else floor_tat)) = true
-  · rw [if_pos hcond]; exact h
-  · rw [if_neg hcond]
+  · rw [ite_eq_left hcond]; exact h
+  · rw [ite_eq_right hcond]
     by_cases hlt : floor_tat < add_sat_u64 now_ns limit_window
-    · rw [if_pos hlt]
+    · rw [ite_eq_left hlt]
       exact UInt64.le_iff_toNat_le.mpr (Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp hlt))
-    · rw [if_neg hlt]
+    · rw [ite_eq_right hlt]
       exact UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)
 
 -- gcra_clamp_drift never increases tat_old.
@@ -241,8 +241,8 @@ theorem gcra_clamp_drift_le_tat_old (tat_old now_ns limit_window floor_tat : UIn
   simp only [ct_max_u64_spec, Id.run, pure, Pure.pure]
   by_cases hcond : (!(tat_old > if floor_tat < add_sat_u64 now_ns (add_sat_u64 limit_window GCRA_MAX_CLOCK_DRIFT_NS)
       then add_sat_u64 now_ns (add_sat_u64 limit_window GCRA_MAX_CLOCK_DRIFT_NS) else floor_tat)) = true
-  · rw [if_pos hcond]; exact UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)
-  · rw [if_neg hcond]
+  · rw [ite_eq_left hcond]; exact UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)
+  · rw [ite_eq_right hcond]
     have hgt : (if floor_tat < add_sat_u64 now_ns (add_sat_u64 limit_window GCRA_MAX_CLOCK_DRIFT_NS)
         then add_sat_u64 now_ns (add_sat_u64 limit_window GCRA_MAX_CLOCK_DRIFT_NS) else floor_tat) < tat_old := by
       apply Classical.byContradiction; intro hnl
@@ -256,17 +256,17 @@ theorem gcra_clamp_drift_le_tat_old (tat_old now_ns limit_window floor_tat : UIn
     have hmax := UInt64.lt_iff_toNat_lt.mp hgt
     apply UInt64.le_iff_toNat_le.mpr
     by_cases hlt : floor_tat < add_sat_u64 now_ns limit_window
-    · rw [if_pos hlt]
+    · rw [ite_eq_left hlt]
       by_cases hlt2 : floor_tat < add_sat_u64 now_ns (add_sat_u64 limit_window GCRA_MAX_CLOCK_DRIFT_NS)
-      · rw [if_pos hlt2] at hmax; omega
-      · rw [if_neg hlt2] at hmax
+      · rw [ite_eq_left hlt2] at hmax; omega
+      · rw [ite_eq_right hlt2] at hmax
         have : ¬ (floor_tat.toNat < (add_sat_u64 now_ns (add_sat_u64 limit_window GCRA_MAX_CLOCK_DRIFT_NS)).toNat) :=
           fun hx => hlt2 (UInt64.lt_iff_toNat_lt.mpr hx)
         have := UInt64.lt_iff_toNat_lt.mp hlt; omega
-    · rw [if_neg hlt]
+    · rw [ite_eq_right hlt]
       by_cases hlt2 : floor_tat < add_sat_u64 now_ns (add_sat_u64 limit_window GCRA_MAX_CLOCK_DRIFT_NS)
-      · rw [if_pos hlt2] at hmax; have := UInt64.lt_iff_toNat_lt.mp hlt2; omega
-      · rw [if_neg hlt2] at hmax; omega
+      · rw [ite_eq_left hlt2] at hmax; have := UInt64.lt_iff_toNat_lt.mp hlt2; omega
+      · rw [ite_eq_right hlt2] at hmax; omega
 
 -- new_gcra_rule never aborts and always produces emission_ns >= 1.
 theorem new_gcra_rule_total (rate_per_sec burst_capacity : UInt64) :
@@ -319,9 +319,12 @@ theorem gcra_eval_zero_cost (rule : GcraRule) (tat_ns now_ns floor_tat : UInt64)
   have hnot_gt0 : ∀ x : UInt64, decide ((0 : UInt64) > x) = false := fun x =>
     decide_eq_false (fun h => Nat.not_lt_zero x.toNat (UInt64.lt_iff_toNat_lt.mp h))
   have hmul0 : mul_sat_u64 0 rule.emission_ns = 0 := by
-    simp only [mul_sat_u64, Gen.Gcra.mul_wide_u64, Hiss.mulhi_u64, ct_is_zero_u64, sat_mask_u64,
-      shr_u64_63, Id.run, pure, Pure.pure, UInt64.zero_mul, UInt64.toNat_zero, Nat.zero_mul,
-      Nat.zero_div]
+    simp only [mul_sat_u64, Gen.Gcra.mul_wide_u64, ct_is_zero_u64, sat_mask_u64,
+      Id.run, pure, Pure.pure,
+      show (0 : UInt64) &&& 0xFFFFFFFF = 0 from rfl,
+      show Hiss.shr (0 : UInt64) 32 = 0 from rfl,
+      UInt64.zero_mul, UInt64.zero_add,
+      show Hiss.shl (0 : UInt64) 32 = 0 from rfl]
     decide
   simp only [h0f, hmul0, hnot_gt0, Bool.false_and, Bool.false_or, Bool.not_false, ↓reduceIte,
     beq_self_eq_true, pure, Except.pure]
@@ -368,7 +371,7 @@ theorem gcra_eval_allowed_iff_exact (rule : GcraRule) (tat_ns cost now_ns floor_
     have hf : (!(decide (sub_sat_u64 (ct_max_u64 now_ns tat_old) now_ns ≤
       sub_sat_u64 rule.limit_window_ns (mul_sat_u64 cost rule.emission_ns)))) = false := by
       simp [hallow]
-    rw [if_neg (by rw [hf]; exact Bool.false_ne_true)]
+    rw [ite_eq_right (by rw [hf]; exact Bool.false_ne_true)]
     simp only [bind, Except.bind, pure, Except.pure]
     split
     · rename_i e he
@@ -380,7 +383,7 @@ theorem gcra_eval_allowed_iff_exact (rule : GcraRule) (tat_ns cost now_ns floor_
     have ht : (!(decide (sub_sat_u64 (ct_max_u64 now_ns tat_old) now_ns ≤
       sub_sat_u64 rule.limit_window_ns (mul_sat_u64 cost rule.emission_ns)))) = true := by
       simp [hallow]
-    rw [if_pos ht]
+    rw [ite_eq_left ht]
     simp only [pure, Except.pure]
     exact ⟨_, _, rfl, ⟨fun hf => absurd hf Bool.false_ne_true, fun hd => absurd hd hdeny⟩⟩
 
@@ -410,21 +413,21 @@ theorem gcra_penalize_floor_monotone (rule : GcraRule) (tat_ns penalty_ns now_ns
   let new_tat := add_sat_u64 tat_base penalty_ns
   constructor
   · by_cases h0 : (!(decide ((0 : UInt64) < penalty_ns))) = true
-    · rw [if_pos h0]; exact UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)
-    · rw [if_neg h0]
+    · rw [ite_eq_left h0]; exact UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)
+    · rw [ite_eq_right h0]
       change floor_tat ≤ if new_tat < floor_tat then floor_tat else new_tat
       by_cases hfl : new_tat < floor_tat
-      · rw [if_pos hfl]; exact UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)
-      · rw [if_neg hfl]
+      · rw [ite_eq_left hfl]; exact UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)
+      · rw [ite_eq_right hfl]
         have hnotlt : ¬ (new_tat.toNat < floor_tat.toNat) := fun hl => hfl (UInt64.lt_iff_toNat_lt.mpr hl)
         exact UInt64.le_iff_toNat_le.mpr (by omega)
   · intro hp
     have hpos : ((0 : UInt64) < penalty_ns) := UInt64.lt_iff_toNat_lt.mpr hp
     have hnot : (!(decide ((0 : UInt64) < penalty_ns))) = false := by simp [hpos]
-    rw [if_neg (by rw [hnot]; exact Bool.false_ne_true)]
+    rw [ite_eq_right (by rw [hnot]; exact Bool.false_ne_true)]
     change new_tat ≤ if new_tat < floor_tat then floor_tat else new_tat
     by_cases hfl : new_tat < floor_tat
-    · rw [if_pos hfl]; exact UInt64.le_iff_toNat_le.mpr (Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp hfl))
-    · rw [if_neg hfl]; exact UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)
+    · rw [ite_eq_left hfl]; exact UInt64.le_iff_toNat_le.mpr (Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp hfl))
+    · rw [ite_eq_right hfl]; exact UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)
 
 end WingProofs.GcraProps

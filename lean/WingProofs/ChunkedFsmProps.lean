@@ -193,10 +193,10 @@ theorem feed_chunk_hex_char_overflow_guard (dec : ChunkFsmDecoder) (c : UInt8)
     bne_iff_ne.mpr hovf
   unfold feed_chunk_hex_char
   simp only [hle, h32, h9, h59, h13, h10, hnbws, hv, bind, Except.bind, pure, Except.pure,
-    Bool.or_false, Bool.false_eq_true, ↓reduceIte, beq_iff_eq, bne_self_eq_false]
+    Bool.or_false, Bool.false_eq_true, ↓reduceIte, bne_self_eq_false]
   split
   · rfl
-  · simp [hon]
+  · simp
 
 /-- `finish_chunk_ext_lf` prevents wrapping past `CHUNK_STATE_SIZE_MASK` when adding 2 for CRLF. -/
 theorem finish_chunk_ext_lf_overflow_guard (dec : ChunkFsmDecoder) (done : Bool)
@@ -222,7 +222,7 @@ theorem finish_chunk_ext_lf_sets_has_size (dec : ChunkFsmDecoder) (done : Bool)
   dsimp only [Id.run, pure, Pure.pure]
   have hle_b : decide ((dec.state &&& CHUNK_STATE_SIZE_MASK) ≤ CHUNK_STATE_SIZE_MASK - 2) = true :=
     decide_eq_true h
-  rw [if_neg (by simp [hle_b])]
+  rw [ite_eq_right (by simp [hle_b])]
   have hcur_le : (dec.state &&& CHUNK_STATE_SIZE_MASK).toNat ≤ 0x0000FFFFFFFFFFFD := by
     exact UInt64.le_iff_toNat_le.mp h
   have hadd_nat : ((dec.state &&& CHUNK_STATE_SIZE_MASK) + 2).toNat =
@@ -323,14 +323,14 @@ theorem feed_chunk_body_full_split_crlf_rejects_non_lf (dec : ChunkFsmDecoder)
   refine ⟨#[], { dec with state := CHUNK_STATE_IS_ERROR }, ?_, rfl⟩
   unfold feed_chunk_body_full
   dsimp only [bind, Except.bind]
-  rw [if_neg (by rw [hcond_ok]; decide)]
+  rw [ite_eq_right (by rw [hcond_ok]; decide)]
   rw [hst]
   dsimp only
-  rw [if_neg (by decide : ¬ ((1 : UInt64) > 2)), if_neg (by decide : ¬ ((1 : UInt64) == 2) = true)]
-  rw [if_neg (by intro h; exact absurd (decide_eq_true h) (by rw [htge1]; decide))]
+  rw [ite_eq_right (by decide : ¬ ((1 : UInt64) > 2)), ite_eq_right (by decide : ¬ ((1 : UInt64) == 2) = true)]
+  rw [ite_eq_right (by intro h; exact absurd (decide_eq_true h) (by rw [htge1]; decide))]
   rw [ht0]
   dsimp only [pure, Except.pure]
-  rw [if_pos hne, hs0]
+  rw [ite_eq_left hne, hs0]
 
 /-- Split CRLF invariant: with `size = 2` (expecting `\r\n`), first byte != `0x0D` latches Error. -/
 theorem feed_chunk_body_partial_size2_rejects_non_cr (dec : ChunkFsmDecoder)
@@ -383,15 +383,15 @@ theorem feed_chunk_body_partial_size2_rejects_non_cr (dec : ChunkFsmDecoder)
   dsimp only [bind, Except.bind]
   have hnot_cond : ¬ ((!((off >= 0 && off <= Hiss.len data) && (1 : Int64) >= 0 && (Hiss.cast (1 : Int64) : UInt64) <= 2)) = true) := by
     simp only [hge0_b, hle_b, h1ge, h1le2, Bool.and_self, Bool.not_true, Bool.false_eq_true, not_false_eq_true]
-  rw [if_neg hnot_cond]
+  rw [ite_eq_right hnot_cond]
   rw [hst]
   dsimp only
   rw [hs0]
   dsimp only
-  rw [if_neg (by decide : ¬ ((2 : UInt64) > 2)), if_pos (by decide : ((2 : UInt64) == 2) = true)]
-  rw [if_neg (by intro h; exact absurd (decide_eq_true h) (by rw [htge1]; decide))]
+  rw [ite_eq_right (by decide : ¬ ((2 : UInt64) > 2)), ite_eq_left (by decide : ((2 : UInt64) == 2) = true)]
+  rw [ite_eq_right (by intro h; exact absurd (decide_eq_true h) (by rw [htge1]; decide))]
   rw [ht0]
   dsimp only [pure, Except.pure]
-  rw [if_pos hne]
+  rw [ite_eq_left hne]
 
 end WingProofs.ChunkedFsmProps

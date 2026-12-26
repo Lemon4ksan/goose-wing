@@ -117,6 +117,8 @@ theorem dist_code_index_total_and_bounded (d : Int32) :
   dsimp only
   generalize (if (Hiss.cast d : UInt32) - 1 < 256 then (Hiss.cast d : UInt32) - 1
               else 256 + Hiss.shr ((Hiss.cast d : UInt32) - 1) 7) = idx
+  have hds := dist_sym_size
+  generalize DIST_SYM = tbl at hds ⊢
   have hmask : (idx &&& 511).toNat < 512 := by
     rw [UInt32.toNat_and, show (511 : UInt32).toNat = 2 ^ 9 - 1 from rfl,
       Nat.and_two_pow_sub_one_eq_mod _ 9]
@@ -125,16 +127,16 @@ theorem dist_code_index_total_and_bounded (d : Int32) :
     change (BitVec.ofInt 64 ((idx &&& 511).toNat : Int)).toInt = _
     rw [BitVec.ofInt_natCast]
     exact int64_toInt_ofNat_lt (by omega)
-  have hget := Hiss.get_of_bounds DIST_SYM
+  have hget := Hiss.get_of_bounds tbl
     (Hiss.cast (idx &&& 511) : Int64)
-    (by omega) (by rw [dist_sym_size]; omega)
+    (by omega) (by rw [hds]; omega)
   rw [hget]
   simp only [bind, Except.bind, pure, Except.pure]
   refine ⟨_, rfl, ?_⟩
   split
   · rename_i hlt
-    have hlt_n : (DIST_SYM[(Hiss.cast (idx &&& 511) : Int64).toInt.toNat]'(by
-      rw [dist_sym_size]; omega)).toNat < 30 := UInt8.lt_iff_toNat_lt.mp hlt
+    have hlt_n : (tbl[(Hiss.cast (idx &&& 511) : Int64).toInt.toNat]'(by
+      rw [hds]; omega)).toNat < 30 := UInt8.lt_iff_toNat_lt.mp hlt
     apply UInt32.le_iff_toNat_le.mpr
     rw [Hiss.cast_u8_u32_eq]
     change (BitVec.setWidth 32 _).toNat ≤ 29
@@ -143,7 +145,7 @@ theorem dist_code_index_total_and_bounded (d : Int32) :
   · decide
 
 -- RFC 1951 §3.2.5: `length_code_index` is monotone on all valid DEFLATE match lengths [3, 258].
-set_option maxRecDepth 4096 in
+set_option maxRecDepth 16384 in
 theorem length_code_index_monotone_valid :
     ∀ k : Fin 255,
       match length_code_index (Int32.ofNat (k.val + 3)),

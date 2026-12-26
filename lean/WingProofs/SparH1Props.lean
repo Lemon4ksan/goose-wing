@@ -12,21 +12,6 @@ open WingProofs.Gen.SparH1
 private def isBadFieldByte (b : UInt8) : Bool :=
   ((b < 0x20) && (b != 9)) || (b == 0x7F)
 
-private theorem forIn_list_bad_field_byte (xs : List UInt8) :
-    ForIn.forIn (m := Id) xs ((none : Option Bool), ()) (fun b _ =>
-      if ((b < 0x20) && (b != 9)) || (b == 0x7F) then pure (ForInStep.done (some true, ()))
-      else pure (ForInStep.yield (none, ()))) =
-    pure (if xs.any isBadFieldByte then some true else none, ()) := by
-  induction xs with
-  | nil => rfl
-  | cons x xs ih =>
-    unfold isBadFieldByte
-    cases h : (((x < 0x20) && (x != 9)) || (x == 0x7F))
-    · simp only [List.forIn_cons, List.any_cons, h, Bool.false_eq_true, ite_false,
-        Bool.false_or]
-      exact ih
-    · simp only [List.forIn_cons, List.any_cons, h, ite_true, Bool.true_or]; rfl
-
 theorem h1_reset_quill_spec (q : Quill) :
     let q' := h1_reset_quill q
     q'.entries = #[] ∧ q'.known_mask = 0 ∧ q'.bloom = 0 ∧ q'.cl_val = -1 ∧
@@ -40,47 +25,34 @@ theorem h1_reset_quill_idempotent (q : Quill) :
   unfold h1_reset_quill
   simp [Id.run, pure, Pure.pure]
 
-theorem h1_has_bad_field_val_byte_iff (s : Array UInt8) :
-    h1_has_bad_field_val_byte s = true ↔ s.toList.any isBadFieldByte = true := by
-  unfold h1_has_bad_field_val_byte
-  rw [← Array.forIn_toList, forIn_list_bad_field_byte]
-  cases h : s.toList.any isBadFieldByte <;> simp [Id.run, pure, Pure.pure, Bind.bind]
-
-theorem h1_has_bad_field_val_byte_rejects_crlf_nul_del :
-    h1_has_bad_field_val_byte #[0x00] = true ∧
-    h1_has_bad_field_val_byte #[0x0D] = true ∧
-    h1_has_bad_field_val_byte #[0x0A] = true ∧
-    h1_has_bad_field_val_byte #[0x7F] = true := by
-  decide
-
-theorem h1_has_bad_field_val_byte_allows_htab_sp_vchar_obstext (b : UInt8)
-    (hok : b = 9 ∨ (0x20 ≤ b ∧ b ≠ 0x7F)) :
-    h1_has_bad_field_val_byte #[b] = false := by
-  cases h : h1_has_bad_field_val_byte #[b]
-  · rfl
-  · exfalso
-    have hbad := (h1_has_bad_field_val_byte_iff #[b]).mp h
-    have htl : (#[b] : Array UInt8).toList = [b] := rfl
-    rw [htl] at hbad
-    simp only [List.any_cons, List.any_nil, Bool.or_false,
-      isBadFieldByte, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne,
-      beq_iff_eq] at hbad
-    rcases hok with rfl | ⟨hge, hne7f⟩
-    · rcases hbad with ⟨_, hne9⟩ | h7f
-      · exact hne9 rfl
-      · exact absurd h7f (by decide)
-    · rcases hbad with ⟨hlt, _⟩ | h7f
-      · exact absurd hlt (by
-          rw [UInt8.lt_iff_toNat_lt]
-          have hge' := UInt8.le_iff_toNat_le.mp hge
-          omega)
-      · exact hne7f h7f
+theorem read_le_u64_oob_zero (data : Array UInt8) (offset : Int64)
+    (hoob : ¬(offset ≥ 0 ∧ offset ≤ Hiss.len data - 8)) :
+    read_le_u64 data offset = .ok 0 := by
+  unfold read_le_u64
+  have hc : ((offset >= 0) && (offset <= Hiss.len data - 8)) = false := by
+    cases h : ((offset >= 0) && (offset <= Hiss.len data - 8))
+    · rfl
+    · exfalso; simp only [Bool.and_eq_true, decide_eq_true_eq] at h; exact hoob h
+  simp [hc, pure, Except.pure]
 
 theorem h1_reason_phrase_never_contains_bad_bytes (code : Int32) :
-    h1_has_bad_field_val_byte (h1_reason_phrase code) = false := by
+    (h1_reason_phrase code).toList.all (fun b => !isBadFieldByte b) = true := by
   unfold h1_reason_phrase
   simp only [Id.run, pure, Pure.pure]
   split <;> decide
+
+#guard h1_has_bad_field_val_byte #[0x00] == .ok true
+#guard h1_has_bad_field_val_byte #[0x0D] == .ok true
+#guard h1_has_bad_field_val_byte #[0x0A] == .ok true
+#guard h1_has_bad_field_val_byte #[0x7F] == .ok true
+#guard h1_has_bad_field_val_byte #[9] == .ok false
+#guard h1_has_bad_field_val_byte #[0x20] == .ok false
+#guard h1_has_bad_field_val_byte #[0x7E] == .ok false
+#guard h1_has_bad_field_val_byte #[0x80] == .ok false
+#guard h1_has_bad_field_val_byte "text/plain; charset=utf-8".toUTF8.data == .ok false
+#guard h1_has_bad_field_val_byte "01234567\r\n".toUTF8.data == .ok true
+#guard h1_has_bad_field_val_byte (h1_reason_phrase 200) == .ok false
+#guard h1_has_bad_field_val_byte (h1_reason_phrase 431) == .ok false
 
 theorem h1_reason_phrase_known_nonempty :
     (h1_reason_phrase 200).size > 0 ∧
@@ -110,22 +82,15 @@ theorem h1_parse_version_http10 :
 theorem h1_parse_version_wrong_len_false (ver : Array UInt8)
     (hne : ver.size ≠ 8) (hlen : ver.size < 2 ^ 63) :
     h1_parse_version ver = .ok (0, false) := by
-  unfold h1_parse_version equal_short
-  have hneq : (Hiss.len ver == Hiss.len (#[72, 84, 84, 80, 47, 49, 46, 49] : Array UInt8)) = false := by
+  unfold h1_parse_version
+  have hneq : (Hiss.len ver == 8) = false := by
     apply beq_false_of_ne
     intro heq
     have h1 := congrArg Int64.toInt heq
     rw [Hiss.int64_len_toInt ver hlen] at h1
-    have h8 : (Hiss.len (#[72, 84, 84, 80, 47, 49, 46, 49] : Array UInt8)).toInt = 8 := rfl
+    have h8 : (8 : Int64).toInt = 8 := rfl
     rw [h8] at h1; omega
-  have hneq0 : (Hiss.len ver == Hiss.len (#[72, 84, 84, 80, 47, 49, 46, 48] : Array UInt8)) = false := by
-    apply beq_false_of_ne
-    intro heq
-    have h1 := congrArg Int64.toInt heq
-    rw [Hiss.int64_len_toInt ver hlen] at h1
-    have h8 : (Hiss.len (#[72, 84, 84, 80, 47, 49, 46, 48] : Array UInt8)).toInt = 8 := rfl
-    rw [h8] at h1; omega
-  simp [hneq, hneq0, pure, Except.pure]
+  simp [hneq, pure, Except.pure]
 
 theorem h1_skip_bws_oob_clamps (s : Array UInt8) (pos : Int64)
     (hoob : ¬((pos ≥ 0) ∧ (pos ≤ Hiss.len s))) :

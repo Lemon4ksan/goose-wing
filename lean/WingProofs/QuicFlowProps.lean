@@ -66,7 +66,7 @@ theorem new_flow_control_initial_credit (r w : UInt64) :
         have hne : ¬ ((0 : UInt64).toNat < r.toNat) := fun hh => hr (UInt64.lt_iff_toNat_lt.mpr hh)
         have h0 : (0 : UInt64).toNat = 0 := by decide
         omega
-      simp [hr, hz]
+      simp [hz]
 
 -- ---- Credit conservation (RFC 9000 §4.1) ----
 
@@ -89,8 +89,7 @@ theorem calc_unspent_credit_conservation (limit consumed : UInt64)
       have h1 := UInt64.le_iff_toNat_le.mp h
       have h2 := UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hlt)
       omega
-    have hng : ¬ (limit > consumed) := hlt
-    simp [hng, heq]
+    simp [heq]
 
 theorem calc_unspent_credit_zero_of_ge (limit consumed : UInt64)
     (h : limit ≤ consumed) :
@@ -322,7 +321,7 @@ theorem check_conn_window_update_ok_spec (fc : QuicFlowControl)
       have hadv : fc.last_advertised_max_data <
           calc_advertised_window_candidate fc.bytes_read_total fc.local_window_size := by
         simpa using hgt_adv
-      simp only [hlt_thr, hgt_adv, ↓reduceIte]
+      simp only [hlt_thr, hgt_adv]
       exact ⟨hthr, hadv, calc_advertised_window_candidate_le_max _ _, rfl, rfl⟩
 
 theorem check_conn_window_update_monotone (fc : QuicFlowControl) :

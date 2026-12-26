@@ -218,37 +218,143 @@ theorem remaining_deadline_ms_expired (deadline now : Int64) (hexp : deadline �
     omega
   simp [Id.run, pure, Pure.pure, hnot]
 
+private theorem h1e_u64_and_mask32 (x : UInt64) :
+    (x &&& 0xFFFFFFFF).toNat = x.toNat % 2 ^ 32 := by
+  rw [UInt64.toNat_and, show (0xFFFFFFFF : UInt64).toNat = 2 ^ 32 - 1 from rfl,
+    Nat.and_two_pow_sub_one_eq_mod]
+
+private theorem h1e_u64_shr32 (x : UInt64) :
+    (Hiss.shr x 32).toNat = x.toNat / 2 ^ 32 := by
+  rw [Hiss.shr_u64_nat_eq, show UInt64.ofNat (32 % 64) = 32 from rfl,
+    UInt64.toNat_shiftRight, show (32 : UInt64).toNat % 64 = 32 from rfl,
+    Nat.shiftRight_eq_div_pow]
+
+private theorem h1e_mul_wide_hi_toNat (a b : UInt64) :
+    (WingProofs.Gen.WireH1Exchange.mul_wide_u64 a b).2.toNat = (a.toNat * b.toNat) / 2 ^ 64 := by
+  have ha : a.toNat < 2 ^ 64 := a.toBitVec.isLt
+  have hb : b.toNat < 2 ^ 64 := b.toBitVec.isLt
+  let a0 := a.toNat % 2 ^ 32
+  let a1 := a.toNat / 2 ^ 32
+  let b0 := b.toNat % 2 ^ 32
+  let b1 := b.toNat / 2 ^ 32
+  have ha0 : a0 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+  have hb0 : b0 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+  have ha1 : a1 < 2 ^ 32 := by dsimp only [a1]; omega
+  have hb1 : b1 < 2 ^ 32 := by dsimp only [b1]; omega
+  have hmul_lt : ∀ x y : Nat, x < 2 ^ 32 → y < 2 ^ 32 → x * y < 2 ^ 64 := fun x y hx hy => by
+    have hle : x * y ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
+      Nat.mul_le_mul (Nat.le_sub_one_of_lt hx) (Nat.le_sub_one_of_lt hy)
+    have hmax : (2 ^ 32 - 1) * (2 ^ 32 - 1) < 2 ^ 64 := by decide
+    omega
+  have hp0 : ((a &&& 0xFFFFFFFF) * (b &&& 0xFFFFFFFF)).toNat = a0 * b0 := by
+    rw [UInt64.toNat_mul, h1e_u64_and_mask32, h1e_u64_and_mask32, Nat.mod_eq_of_lt (hmul_lt a0 b0 ha0 hb0)]
+  have hp1 : ((a &&& 0xFFFFFFFF) * Hiss.shr b 32).toNat = a0 * b1 := by
+    rw [UInt64.toNat_mul, h1e_u64_and_mask32, h1e_u64_shr32, Nat.mod_eq_of_lt (hmul_lt a0 b1 ha0 hb1)]
+  have hp2 : (Hiss.shr a 32 * (b &&& 0xFFFFFFFF)).toNat = a1 * b0 := by
+    rw [UInt64.toNat_mul, h1e_u64_shr32, h1e_u64_and_mask32, Nat.mod_eq_of_lt (hmul_lt a1 b0 ha1 hb0)]
+  have hp3 : (Hiss.shr a 32 * Hiss.shr b 32).toNat = a1 * b1 := by
+    rw [UInt64.toNat_mul, h1e_u64_shr32, h1e_u64_shr32, Nat.mod_eq_of_lt (hmul_lt a1 b1 ha1 hb1)]
+  have hp0_le : a0 * b0 ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
+    Nat.mul_le_mul (Nat.le_sub_one_of_lt ha0) (Nat.le_sub_one_of_lt hb0)
+  have hp1_le : a0 * b1 ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
+    Nat.mul_le_mul (Nat.le_sub_one_of_lt ha0) (Nat.le_sub_one_of_lt hb1)
+  have hp2_le : a1 * b0 ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
+    Nat.mul_le_mul (Nat.le_sub_one_of_lt ha1) (Nat.le_sub_one_of_lt hb0)
+  have hp3_le : a1 * b1 ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
+    Nat.mul_le_mul (Nat.le_sub_one_of_lt ha1) (Nat.le_sub_one_of_lt hb1)
+  have hp0_hi : a0 * b0 / 2 ^ 32 ≤ 2 ^ 32 - 2 := by
+    have : (2 ^ 32 - 1) * (2 ^ 32 - 1) / 2 ^ 32 = 2 ^ 32 - 2 := by decide
+    omega
+  have hp1_lo : a0 * b1 % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+  have hp2_lo : a1 * b0 % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+  have hp1_hi : a0 * b1 / 2 ^ 32 ≤ 2 ^ 32 - 2 := by
+    have : (2 ^ 32 - 1) * (2 ^ 32 - 1) / 2 ^ 32 = 2 ^ 32 - 2 := by decide
+    omega
+  have hp2_hi : a1 * b0 / 2 ^ 32 ≤ 2 ^ 32 - 2 := by
+    have : (2 ^ 32 - 1) * (2 ^ 32 - 1) / 2 ^ 32 = 2 ^ 32 - 2 := by decide
+    omega
+  let mid_u : UInt64 :=
+    ((Hiss.shr ((a &&& 0xFFFFFFFF) * (b &&& 0xFFFFFFFF)) 32) +
+      (((a &&& 0xFFFFFFFF) * Hiss.shr b 32) &&& 0xFFFFFFFF)) +
+    ((Hiss.shr a 32 * (b &&& 0xFFFFFFFF)) &&& 0xFFFFFFFF)
+  have hmid : mid_u.toNat = a0 * b0 / 2 ^ 32 + a0 * b1 % 2 ^ 32 + a1 * b0 % 2 ^ 32 := by
+    dsimp only [mid_u]
+    rw [UInt64.toNat_add, UInt64.toNat_add, h1e_u64_shr32, h1e_u64_and_mask32, h1e_u64_and_mask32,
+      hp0, hp1, hp2, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  have hmid_hi : mid_u.toNat / 2 ^ 32 ≤ 2 := by rw [hmid]; omega
+  have hhi_sum_lt : a1 * b1 + a0 * b1 / 2 ^ 32 + a1 * b0 / 2 ^ 32 + mid_u.toNat / 2 ^ 32 < 2 ^ 64 := by
+    have : (2 ^ 32 - 1) * (2 ^ 32 - 1) + (2 ^ 32 - 2) + (2 ^ 32 - 2) + 2 < 2 ^ 64 := by decide
+    omega
+  have hhi :
+      ((((Hiss.shr a 32 * Hiss.shr b 32) +
+          Hiss.shr ((a &&& 0xFFFFFFFF) * Hiss.shr b 32) 32) +
+        Hiss.shr (Hiss.shr a 32 * (b &&& 0xFFFFFFFF)) 32) +
+       Hiss.shr mid_u 32).toNat =
+      a1 * b1 + a0 * b1 / 2 ^ 32 + a1 * b0 / 2 ^ 32 + mid_u.toNat / 2 ^ 32 := by
+    rw [UInt64.toNat_add, UInt64.toNat_add, UInt64.toNat_add,
+      hp3, h1e_u64_shr32, hp1, h1e_u64_shr32, hp2, h1e_u64_shr32]
+    rw [Nat.mod_eq_of_lt (by omega : a1 * b1 + a0 * b1 / 2 ^ 32 < 2 ^ 64)]
+    rw [Nat.mod_eq_of_lt (by omega : a1 * b1 + a0 * b1 / 2 ^ 32 + a1 * b0 / 2 ^ 32 < 2 ^ 64)]
+    rw [Nat.mod_eq_of_lt hhi_sum_lt]
+  have hlo_lt : a0 * b0 % 2 ^ 32 + (mid_u.toNat % 2 ^ 32) * 2 ^ 32 < 2 ^ 64 := by
+    have : a0 * b0 % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+    have : mid_u.toNat % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+    omega
+  have hprod :
+      (a0 * b0 % 2 ^ 32 + (mid_u.toNat % 2 ^ 32) * 2 ^ 32) +
+      (a1 * b1 + a0 * b1 / 2 ^ 32 + a1 * b0 / 2 ^ 32 + mid_u.toNat / 2 ^ 32) * 2 ^ 64 =
+      a.toNat * b.toNat := by
+    have ha_eq : a.toNat = a0 + a1 * 2 ^ 32 := by dsimp only [a0, a1]; omega
+    have hb_eq : b.toNat = b0 + b1 * 2 ^ 32 := by dsimp only [b0, b1]; omega
+    have hmul_exp : (a0 + a1 * 2 ^ 32) * (b0 + b1 * 2 ^ 32) =
+        a0 * b0 + (a0 * b1 + a1 * b0) * 2 ^ 32 + a1 * b1 * 2 ^ 64 := by
+      calc (a0 + a1 * 2 ^ 32) * (b0 + b1 * 2 ^ 32)
+          = a0 * (b0 + b1 * 2 ^ 32) + (a1 * 2 ^ 32) * (b0 + b1 * 2 ^ 32) := Nat.add_mul _ _ _
+        _ = (a0 * b0 + a0 * (b1 * 2 ^ 32)) + ((a1 * 2 ^ 32) * b0 + (a1 * 2 ^ 32) * (b1 * 2 ^ 32)) := by
+              rw [Nat.mul_add, Nat.mul_add]
+        _ = a0 * b0 + ((a0 * b1) * 2 ^ 32 + (a1 * b0) * 2 ^ 32) + (a1 * b1) * (2 ^ 32 * 2 ^ 32) := by
+              have h1 : a0 * (b1 * 2 ^ 32) = (a0 * b1) * 2 ^ 32 := (Nat.mul_assoc _ _ _).symm
+              have h2 : (a1 * 2 ^ 32) * b0 = (a1 * b0) * 2 ^ 32 := Nat.mul_right_comm _ _ _
+              have h3 : (a1 * 2 ^ 32) * (b1 * 2 ^ 32) = (a1 * b1) * (2 ^ 32 * 2 ^ 32) := by
+                rw [Nat.mul_assoc a1 (2 ^ 32), Nat.mul_left_comm (2 ^ 32) b1 (2 ^ 32), ← Nat.mul_assoc]
+              rw [h1, h2, h3]; omega
+        _ = a0 * b0 + (a0 * b1 + a1 * b0) * 2 ^ 32 + a1 * b1 * 2 ^ 64 := by
+              rw [← Nat.add_mul, show (2 ^ 32 * 2 ^ 32 : Nat) = 2 ^ 64 by decide]
+    rw [ha_eq, hb_eq, hmul_exp]
+    have h0 : a0 * b0 = a0 * b0 % 2 ^ 32 + (a0 * b0 / 2 ^ 32) * 2 ^ 32 := by omega
+    have h1 : a0 * b1 = a0 * b1 % 2 ^ 32 + (a0 * b1 / 2 ^ 32) * 2 ^ 32 := by omega
+    have h2 : a1 * b0 = a1 * b0 % 2 ^ 32 + (a1 * b0 / 2 ^ 32) * 2 ^ 32 := by omega
+    have hm : mid_u.toNat = mid_u.toNat % 2 ^ 32 + (mid_u.toNat / 2 ^ 32) * 2 ^ 32 := by omega
+    omega
+  unfold WingProofs.Gen.WireH1Exchange.mul_wide_u64
+  dsimp only [Id.run, pure, Pure.pure]
+  change ((((Hiss.shr a 32 * Hiss.shr b 32) +
+        Hiss.shr ((a &&& 0xFFFFFFFF) * Hiss.shr b 32) 32) +
+      Hiss.shr (Hiss.shr a 32 * (b &&& 0xFFFFFFFF)) 32) +
+     Hiss.shr mid_u 32).toNat = _
+  rw [hhi, ← hprod, Nat.add_mul_div_right _ _ (by decide : 0 < 2 ^ 64),
+    Nat.div_eq_of_lt hlo_lt, Nat.zero_add]
+
 /-- Exact Granlund-Montgomery reciprocal-multiplication proof for division by 1,000,000
 across the entire 64-bit unsigned range `[0, 2^64 - 1]`. -/
 theorem magic_div_1000000_exact (x : UInt64) :
     (Hiss.shr (mul_wide_u64 (Hiss.shr x 6) 9671406556917033398).2 13).toNat =
       x.toNat / 1000000 := by
-  unfold mul_wide_u64
-  simp only [Id.run, pure, Pure.pure, Hiss.shr_u64_nat_eq]
-  have hsh6 : (x >>> (UInt64.ofNat (6 % 64))).toNat = x.toNat / 64 := by
-    rw [UInt64.toNat_shiftRight]
+  have hsh6 : (Hiss.shr x 6).toNat = x.toNat / 64 := by
+    rw [Hiss.shr_u64_nat_eq, UInt64.toNat_shiftRight]
     have h6 : (UInt64.ofNat (6 % 64)).toNat % 64 = 6 := by decide
     rw [h6, Nat.shiftRight_eq_div_pow]
   have hxlt : x.toNat < 2 ^ 64 := x.toBitVec.isLt
-  let q := x >>> (UInt64.ofNat (6 % 64))
+  let q := Hiss.shr x 6
   have hq : q.toNat = x.toNat / 64 := hsh6
   have hqlt : q.toNat < 2 ^ 58 := by omega
-  have hmul := Hiss.mul_wide_u64_spec q 9671406556917033398
-  have hlo_lt : (Hiss.mul_wide_u64 q 9671406556917033398).1.toNat < 2 ^ 64 :=
-    (Hiss.mul_wide_u64 q 9671406556917033398).1.toBitVec.isLt
-  have hhi_def : (Hiss.mulhi_u64 q 9671406556917033398).toNat =
+  have hhi_def : (mul_wide_u64 q 9671406556917033398).2.toNat =
       (q.toNat * 9671406556917033398) / 2 ^ 64 := by
-    have hm : (9671406556917033398 : UInt64).toNat = 9671406556917033398 := rfl
-    have h2 : (Hiss.mul_wide_u64 q 9671406556917033398).2 = Hiss.mulhi_u64 q 9671406556917033398 := rfl
-    rw [h2, hm] at hmul
-    omega
-  have hsh13 : ((Hiss.mulhi_u64 q 9671406556917033398) >>> (UInt64.ofNat (13 % 64))).toNat =
-      (Hiss.mulhi_u64 q 9671406556917033398).toNat / 8192 := by
-    rw [UInt64.toNat_shiftRight]
-    have h13 : (UInt64.ofNat (13 % 64)).toNat % 64 = 13 := by decide
-    rw [h13, Nat.shiftRight_eq_div_pow]
-  change ((Hiss.mulhi_u64 q 9671406556917033398) >>> (UInt64.ofNat (13 % 64))).toNat = x.toNat / 1000000
-  rw [hsh13, hhi_def, Nat.div_div_eq_div_mul]
+    rw [h1e_mul_wide_hi_toNat]
+    rfl
+  rw [Hiss.shr_u64_nat_eq, UInt64.toNat_shiftRight]
+  have h13 : (UInt64.ofNat (13 % 64)).toNat % 64 = 13 := by decide
+  rw [h13, Nat.shiftRight_eq_div_pow, hhi_def, Nat.div_div_eq_div_mul]
   have hdiv : x.toNat / 1000000 = q.toNat / 15625 := by
     rw [hq, Nat.div_div_eq_div_mul]
   rw [hdiv]
