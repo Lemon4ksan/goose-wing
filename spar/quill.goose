@@ -51,11 +51,16 @@ const QUILL_SRC_STATIC_BOTH: u8 = 3; // name + val = HPACK static[static_idx]
 const QUILL_FLAG_NEVER_INDEX: u8 = 1 << 0; // authorization/cookie/set-cookie/HPACK 0001xxxx
 const QUILL_FLAG_HOP_BY_HOP:  u8 = 1 << 1; // connection/keep-alive/proxy-connection/upgrade/te
 
-const QUILL_MSG_HAS_SENSITIVE: u16 = 1 << 0; // triggers scratch zeroize on reset
-const QUILL_MSG_IS_TRAILER:    u16 = 1 << 1;
-const QUILL_MSG_HAS_REGULAR:   u16 = 1 << 2;
-const QUILL_MSG_CONN_CLOSE:    u16 = 1 << 3;
-const QUILL_MSG_TE_CHUNKED:    u16 = 1 << 4;
+const QUILL_MSG_HAS_SENSITIVE:  u16 = 1 << 0; // triggers scratch zeroize on reset
+const QUILL_MSG_IS_TRAILER:     u16 = 1 << 1;
+const QUILL_MSG_HAS_REGULAR:    u16 = 1 << 2;
+const QUILL_MSG_CONN_CLOSE:     u16 = 1 << 3;
+const QUILL_MSG_TE_CHUNKED:     u16 = 1 << 4;
+const QUILL_MSG_H1_WIRE:        u16 = 1 << 5; // strictly validated H1 wire buffer with contiguous lines
+const QUILL_MSG_H1_VER11:       u16 = 1 << 6; // H1 start-line version is HTTP/1.1
+const QUILL_MSG_CONN_CUSTOM:    u16 = 1 << 7; // Connection carried custom field-name token(s)
+const QUILL_MSG_METHOD_HEAD:    u16 = 1 << 8; // request :method == HEAD
+const QUILL_MSG_METHOD_CONNECT: u16 = 1 << 9; // request :method == CONNECT
 
 const KNOWN_ID_UNKNOWN:   u8  = 63; // sentinel for KnownId.Unknown (outside bits 0..37)
 const HPACK_STATIC_COUNT: i64 = 61; // RFC 7541 Appendix A entry count
@@ -88,6 +93,114 @@ const QCLS_FVAL:    u8 = 0x04;
 const QCLS_AUTH:    u8 = 0x08;
 const QCLS_TARGET:  u8 = 0x10;
 const QCLS_SCHEME:  u8 = 0x20;
+
+const QUILL_MPH_MUL: u32 = 0xEFA67B59;
+
+// Packed 32-byte word-verify spec for KnownId slots 0..37 (zero padding, 2 per cache line).
+struct KnownHdrSpec {
+    w0: u64 = 0, // LE u64@0 (n>=8), u32@0 (n=4..7), or u16@0 (n=2..3)
+    m0: u64 = 0, // case mask for w0 (0xDF on ASCII letters, 0xFF elsewhere)
+    w1: u64 = 0, // LE u64@(n-8) (n>=8), u32@(n-4) (n=4..7), or u8@(n-1) (n=2..3)
+    m1: u64 = 0, // case mask for w1
+}
+
+// 64-slot MPH metadata: (expected_len << 8) | slot; 0x003F marks empty buckets.
+const QUILL_MPH_META: const u16[64] = [
+    0x041B, 0x0F12, 0x0D22, 0x1021, 0x081C, 0x070E, 0x003F, 0x003F,
+    0x061D, 0x0A02, 0x0611, 0x0701, 0x0520, 0x003F, 0x003F, 0x041F,
+    0x0D24, 0x1108, 0x003F, 0x0905, 0x0D1A, 0x0A09, 0x0618, 0x003F,
+    0x003F, 0x003F, 0x0D13, 0x003F, 0x003F, 0x070B, 0x0A16, 0x003F,
+    0x003F, 0x0325, 0x003F, 0x100C, 0x060F, 0x1314, 0x003F, 0x0615,
+    0x020D, 0x003F, 0x003F, 0x0A17, 0x0C10, 0x003F, 0x003F, 0x0419,
+    0x071E, 0x003F, 0x003F, 0x0700, 0x0406, 0x0E07, 0x003F, 0x003F,
+    0x0D23, 0x003F, 0x003F, 0x0704, 0x003F, 0x003F, 0x0503, 0x0A0A,
+];
+
+const QUILL_KNOWN_SIDX: const u8[38] = [
+    2, 6, 1, 4, 8, 0, 38, 28, 57, 0,
+    0, 0, 0, 0, 0, 35, 31, 19, 16, 23,
+    49, 32, 55, 58, 54, 33, 24, 34, 46, 0,
+    51, 59, 50, 26, 30, 44, 41, 60,
+];
+
+const QUILL_KNOWN_SPEC: const KnownHdrSpec[38] = [
+    KnownHdrSpec { w0: 0x0000000074656D3A, m0: 0x00000000DFDFDFFF,
+        w1: 0x00000000646F6874, m1: 0x00000000DFDFDFDF }, // 0: :method
+    KnownHdrSpec { w0: 0x000000006863733A, m0: 0x00000000DFDFDFFF,
+        w1: 0x00000000656D6568, m1: 0x00000000DFDFDFDF }, // 1: :scheme
+    KnownHdrSpec { w0: 0x69726F687475613A, m0: 0xDFDFDFDFDFDFDFFF,
+        w1: 0x797469726F687475, m1: 0xDFDFDFDFDFDFDFDF }, // 2: :authority
+    KnownHdrSpec { w0: 0x000000007461703A, m0: 0x00000000DFDFDFFF,
+        w1: 0x0000000068746170, m1: 0x00000000DFDFDFDF }, // 3: :path
+    KnownHdrSpec { w0: 0x000000006174733A, m0: 0x00000000DFDFDFFF,
+        w1: 0x0000000073757461, m1: 0x00000000DFDFDFDF }, // 4: :status
+    KnownHdrSpec { w0: 0x6F636F746F72703A, m0: 0xDFDFDFDFDFDFDFFF,
+        w1: 0x6C6F636F746F7270, m1: 0xDFDFDFDFDFDFDFDF }, // 5: :protocol
+    KnownHdrSpec { w0: 0x0000000074736F68, m0: 0x00000000DFDFDFDF,
+        w1: 0x0000000074736F68, m1: 0x00000000DFDFDFDF }, // 6: host
+    KnownHdrSpec { w0: 0x2D746E65746E6F63, m0: 0xFFDFDFDFDFDFDFDF,
+        w1: 0x6874676E656C2D74, m1: 0xDFDFDFDFDFDFFFDF }, // 7: content-length
+    KnownHdrSpec { w0: 0x726566736E617274, m0: 0xDFDFDFDFDFDFDFDF,
+        w1: 0x676E69646F636E65, m1: 0xDFDFDFDFDFDFDFDF }, // 8: transfer-encoding
+    KnownHdrSpec { w0: 0x697463656E6E6F63, m0: 0xDFDFDFDFDFDFDFDF,
+        w1: 0x6E6F697463656E6E, m1: 0xDFDFDFDFDFDFDFDF }, // 9: connection
+    KnownHdrSpec { w0: 0x696C612D7065656B, m0: 0xDFDFDFFFDFDFDFDF,
+        w1: 0x6576696C612D7065, m1: 0xDFDFDFDFDFFFDFDF }, // 10: keep-alive
+    KnownHdrSpec { w0: 0x0000000072677075, m0: 0x00000000DFDFDFDF,
+        w1: 0x0000000065646172, m1: 0x00000000DFDFDFDF }, // 11: upgrade
+    KnownHdrSpec { w0: 0x6F632D79786F7270, m0: 0xDFDFFFDFDFDFDFDF,
+        w1: 0x6E6F697463656E6E, m1: 0xDFDFDFDFDFDFDFDF }, // 12: proxy-connection
+    KnownHdrSpec { w0: 0x0000000000006574, m0: 0x000000000000DFDF,
+        w1: 0x0000000000000065, m1: 0x00000000000000DF }, // 13: te
+    KnownHdrSpec { w0: 0x0000000069617274, m0: 0x00000000DFDFDFDF,
+        w1: 0x0000000072656C69, m1: 0x00000000DFDFDFDF }, // 14: trailer
+    KnownHdrSpec { w0: 0x0000000065707865, m0: 0x00000000DFDFDFDF,
+        w1: 0x0000000074636570, m1: 0x00000000DFDFDFDF }, // 15: expect
+    KnownHdrSpec { w0: 0x2D746E65746E6F63, m0: 0xFFDFDFDFDFDFDFDF,
+        w1: 0x657079742D746E65, m1: 0xDFDFDFDFFFDFDFDF }, // 16: content-type
+    KnownHdrSpec { w0: 0x0000000065636361, m0: 0x00000000DFDFDFDF,
+        w1: 0x0000000074706563, m1: 0x00000000DFDFDFDF }, // 17: accept
+    KnownHdrSpec { w0: 0x652D747065636361, m0: 0xDFFFDFDFDFDFDFDF,
+        w1: 0x676E69646F636E65, m1: 0xDFDFDFDFDFDFDFDF }, // 18: accept-encoding
+    KnownHdrSpec { w0: 0x7A69726F68747561, m0: 0xDFDFDFDFDFDFDFDF,
+        w1: 0x6E6F6974617A6972, m1: 0xDFDFDFDFDFDFDFDF }, // 19: authorization
+    KnownHdrSpec { w0: 0x75612D79786F7270, m0: 0xDFDFFFDFDFDFDFDF,
+        w1: 0x6E6F6974617A6972, m1: 0xDFDFDFDFDFDFDFDF }, // 20: proxy-authorization
+    KnownHdrSpec { w0: 0x000000006B6F6F63, m0: 0x00000000DFDFDFDF,
+        w1: 0x0000000065696B6F, m1: 0x00000000DFDFDFDF }, // 21: cookie
+    KnownHdrSpec { w0: 0x6B6F6F632D746573, m0: 0xDFDFDFDFFFDFDFDF,
+        w1: 0x65696B6F6F632D74, m1: 0xDFDFDFDFDFDFFFDF }, // 22: set-cookie
+    KnownHdrSpec { w0: 0x6567612D72657375, m0: 0xDFDFDFFFDFDFDFDF,
+        w1: 0x746E6567612D7265, m1: 0xDFDFDFDFDFFFDFDF }, // 23: user-agent
+    KnownHdrSpec { w0: 0x0000000076726573, m0: 0x00000000DFDFDFDF,
+        w1: 0x0000000072657672, m1: 0x00000000DFDFDFDF }, // 24: server
+    KnownHdrSpec { w0: 0x0000000065746164, m0: 0x00000000DFDFDFDF,
+        w1: 0x0000000065746164, m1: 0x00000000DFDFDFDF }, // 25: date
+    KnownHdrSpec { w0: 0x6F632D6568636163, m0: 0xDFDFFFDFDFDFDFDF,
+        w1: 0x6C6F72746E6F632D, m1: 0xDFDFDFDFDFDFDFFF }, // 26: cache-control
+    KnownHdrSpec { w0: 0x0000000067617465, m0: 0x00000000DFDFDFDF,
+        w1: 0x0000000067617465, m1: 0x00000000DFDFDFDF }, // 27: etag
+    KnownHdrSpec { w0: 0x6E6F697461636F6C, m0: 0xDFDFDFDFDFDFDFDF,
+        w1: 0x6E6F697461636F6C, m1: 0xDFDFDFDFDFDFDFDF }, // 28: location
+    KnownHdrSpec { w0: 0x000000006769726F, m0: 0x00000000DFDFDFDF,
+        w1: 0x000000006E696769, m1: 0x00000000DFDFDFDF }, // 29: origin
+    KnownHdrSpec { w0: 0x0000000065666572, m0: 0x00000000DFDFDFDF,
+        w1: 0x0000000072657265, m1: 0x00000000DFDFDFDF }, // 30: referer
+    KnownHdrSpec { w0: 0x0000000079726176, m0: 0x00000000DFDFDFDF,
+        w1: 0x0000000079726176, m1: 0x00000000DFDFDFDF }, // 31: vary
+    KnownHdrSpec { w0: 0x00000000676E6172, m0: 0x00000000DFDFDFDF,
+        w1: 0x0000000065676E61, m1: 0x00000000DFDFDFDF }, // 32: range
+    KnownHdrSpec { w0: 0x2D746E65746E6F63, m0: 0xFFDFDFDFDFDFDFDF,
+        w1: 0x676E69646F636E65, m1: 0xDFDFDFDFDFDFDFDF }, // 33: content-encoding
+    KnownHdrSpec { w0: 0x2D746E65746E6F63, m0: 0xFFDFDFDFDFDFDFDF,
+        w1: 0x65676E61722D746E, m1: 0xDFDFDFDFDFFFDFDF }, // 34: content-range
+    KnownHdrSpec { w0: 0x646F6D2D7473616C, m0: 0xDFDFDFFFDFDFDFDF,
+        w1: 0x6465696669646F6D, m1: 0xDFDFDFDFDFDFDFDF }, // 35: last-modified
+    KnownHdrSpec { w0: 0x2D656E6F6E2D6669, m0: 0xFFDFDFDFDFFFDFDF,
+        w1: 0x686374616D2D656E, m1: 0xDFDFDFDFDFFFDFDF }, // 36: if-none-match
+    KnownHdrSpec { w0: 0x0000000000006976, m0: 0x000000000000DFDF,
+        w1: 0x0000000000000061, m1: 0x00000000000000DF }, // 37: via
+];
 
 // Precomputed 2-bit folded FNV-1a Bloom masks for KnownId slots 0..37.
 const QUILL_KNOWN_BLOOM_LUT: const u64[38] = [
@@ -214,6 +327,8 @@ struct Quill {
     entries:     QuillEntry[..128] = [],
     known_mask:  u64               = 0,
     bloom:       u64               = 0,
+    hop_mask_lo: u64               = 0,
+    hop_mask_hi: u64               = 0,
     cl_val:      i64               = -1,
     status_code: i32               = 0,
     msg_flags:   u16               = 0,
@@ -232,6 +347,7 @@ struct QuillView {
     entries:     const QuillEntry[:] = EMPTY_QUILL[..0],
     known_mask:  u64                 = 0,
     bloom:       u64                 = 0,
+    hop_mask_lo: u64                 = 0,
     cl_val:      i64                 = -1,
     status_code: i32                 = 0,
     msg_flags:   u16                 = 0,
@@ -270,273 +386,60 @@ checkfree inline fn quill_case_mask(is_h2: bool) -> u64 {
     return if is_h2 { 0x2020202020202020 } else { 0 };
 }
 
-checkfree inline fn q_eq_u16(s: const u8[:], off: i64, exp: u16, mask: u16, cm64: u64) -> bool {
-    return ((core::read_le_u16(s, off) ^ exp) & (mask | (cm64 as! u16))) == 0;
-}
-
-checkfree inline fn q_eq_via(s: const u8[:], cm64: u64) -> bool {
-    guard s.len >= 3 else { return false; }
-    let m8:  u8  = 0xDF | (cm64 as! u8);
-    let m16: u16 = 0xDFDF | (cm64 as! u16);
-    return (((s[0] ^ 'v') & m8) | ((core::read_le_u16(s, 1) ^ 0x6169) & m16)) == 0;
-}
-
 checkfree inline fn q_eq_u32(s: const u8[:], off: i64, exp: u32, mask: u32, cm64: u64) -> bool {
     return ((core::read_le_u32(s, off) ^ exp) & (mask | (cm64 as! u32))) == 0;
-}
-
-checkfree inline fn q_eq2_u32(
-    s:    const u8[:],
-    o1:   i64,
-    e1:   u32,
-    m1:   u32,
-    o2:   i64,
-    e2:   u32,
-    m2:   u32,
-    cm64: u64,
-) -> bool {
-    let cm32 = cm64 as! u32;
-    return (((core::read_le_u32(s, o1) ^ e1) & (m1 | cm32)) |
-        ((core::read_le_u32(s, o2) ^ e2) & (m2 | cm32))) == 0;
 }
 
 checkfree inline fn q_eq_u64(s: const u8[:], off: i64, exp: u64, mask: u64) -> bool {
     return ((core::read_le_u64(s, off) ^ exp) & mask) == 0;
 }
 
-checkfree inline fn q_eq2_u64(
-    s:  const u8[:],
-    o1: i64,
-    e1: u64,
-    m1: u64,
-    o2: i64,
-    e2: u64,
-    m2: u64,
-) -> bool {
-    return (((core::read_le_u64(s, o1) ^ e1) & m1) |
-        ((core::read_le_u64(s, o2) ^ e2) & m2)) == 0;
-}
-
-checkfree inline fn q_eq3_u64(
-    s:  const u8[:],
-    e0: u64,
-    m0: u64,
-    e1: u64,
-    m1: u64,
-    o2: i64,
-    e2: u64,
-    m2: u64,
-) -> bool {
-    return (((core::read_le_u64(s, 0) ^ e0) & m0) |
-        ((core::read_le_u64(s, 8) ^ e1) & m1) |
-        ((core::read_le_u64(s, o2) ^ e2) & m2)) == 0;
-}
-
-// Dispatches well-known HTTP headers via (len, lower(first_byte)) and masked LE word compares.
-// Returns (slot 0..37 or KNOWN_ID_UNKNOWN, static_idx). Pass `cm64 = 0x2020202020202020` for
-// HTTP/2 exact lowercase or `0` for HTTP/1.1 case-insensitive matching.
+// Dispatches well-known HTTP headers via a 64-slot MPH on (len, b0, b1, b_last) and branchless
+// overlapping LE word verification. Pass `cm64 = 0x2020202020202020` for HTTP/2 exact lowercase
+// or `0` for HTTP/1.1 case-insensitive matching.
 //
 // Example:
 //   name = "Content-Length", cm64 = 0
 //   returns: slot = 7 (ContentLength), static_idx = 28
-inline fn lookup_known_header(name: const u8[:], cm64: u64) -> u8, u8 {
+checkfree inline fn lookup_known_header(name: const u8[:], cm64: u64) -> u8, u8 {
     let n = name.len;
     guard n >= 2 && n <= 19 else { return KNOWN_ID_UNKNOWN, 0; }
-    let key = ((n as u16) << 8) | core::to_lower_ascii_byte(name[0]);
-    match key {
-        0x0274 => {
-            if q_eq_u16(name, 0, 0x6574, 0xDFDF, cm64) { return QUILL_SLOT_TE_HDR, 0; }
-        },
-        0x0376 => {
-            if q_eq_via(name, cm64) { return 37, 60; }
-        },
-        0x0468 => {
-            if q_eq_u32(name, 0, 0x74736F68, 0xDFDFDFDF, cm64) { return QUILL_SLOT_HOST, 38; }
-        },
-        0x0464 => {
-            if q_eq_u32(name, 0, 0x65746164, 0xDFDFDFDF, cm64) { return 25, 33; }
-        },
-        0x0465 => {
-            if q_eq_u32(name, 0, 0x67617465, 0xDFDFDFDF, cm64) { return 27, 34; }
-        },
-        0x0476 => {
-            if q_eq_u32(name, 0, 0x79726176, 0xDFDFDFDF, cm64) { return 31, 59; }
-        },
-        0x053A => {
-            if q_eq2_u32(name, 0, 0x7461703A, 0xDFDFDFFF, 1, 0x68746170, 0xDFDFDFDF, cm64) {
-                return QUILL_SLOT_PATH, 4;
-            }
-        },
-        0x0572 => {
-            if q_eq2_u32(name, 0, 0x676E6172, 0xDFDFDFDF, 1, 0x65676E61, 0xDFDFDFDF, cm64) {
-                return 32, 50;
-            }
-        },
-        0x0661 => {
-            if q_eq2_u32(name, 0, 0x65636361, 0xDFDFDFDF, 2, 0x74706563, 0xDFDFDFDF, cm64) {
-                return 17, 19;
-            }
-        },
-        0x0663 => {
-            if q_eq2_u32(name, 0, 0x6B6F6F63, 0xDFDFDFDF, 2, 0x65696B6F, 0xDFDFDFDF, cm64) {
-                return QUILL_SLOT_COOKIE, 32;
-            }
-        },
-        0x0665 => {
-            if q_eq2_u32(name, 0, 0x65707865, 0xDFDFDFDF, 2, 0x74636570, 0xDFDFDFDF, cm64) {
-                return 15, 35;
-            }
-        },
-        0x066F => {
-            if q_eq2_u32(name, 0, 0x6769726F, 0xDFDFDFDF, 2, 0x6E696769, 0xDFDFDFDF, cm64) {
-                return 29, 0;
-            }
-        },
-        0x0673 => {
-            if q_eq2_u32(name, 0, 0x76726573, 0xDFDFDFDF, 2, 0x72657672, 0xDFDFDFDF, cm64) {
-                return 24, 54;
-            }
-        },
-        0x073A => {
-            if q_eq2_u32(name, 0, 0x74656D3A, 0xDFDFDFFF, 3, 0x646F6874, 0xDFDFDFDF, cm64) {
-                return QUILL_SLOT_METHOD, 2;
-            }
-            if q_eq2_u32(name, 0, 0x6863733A, 0xDFDFDFFF, 3, 0x656D6568, 0xDFDFDFDF, cm64) {
-                return QUILL_SLOT_SCHEME, 6;
-            }
-            if q_eq2_u32(name, 0, 0x6174733A, 0xDFDFDFFF, 3, 0x73757461, 0xDFDFDFDF, cm64) {
-                return QUILL_SLOT_STATUS, 8;
-            }
-        },
-        0x0772 => {
-            if q_eq2_u32(name, 0, 0x65666572, 0xDFDFDFDF, 3, 0x72657265, 0xDFDFDFDF, cm64) {
-                return 30, 51;
-            }
-        },
-        0x0774 => {
-            if q_eq2_u32(name, 0, 0x69617274, 0xDFDFDFDF, 3, 0x72656C69, 0xDFDFDFDF, cm64) {
-                return 14, 0;
-            }
-        },
-        0x0775 => {
-            if q_eq2_u32(name, 0, 0x72677075, 0xDFDFDFDF, 3, 0x65646172, 0xDFDFDFDF, cm64) {
-                return QUILL_SLOT_UPGRADE, 0;
-            }
-        },
-        0x086C => {
-            if q_eq_u64(name, 0, 0x6E6F697461636F6C, 0xDFDFDFDFDFDFDFDF | cm64) { return 28, 46; }
-        },
-        0x093A => {
-            if q_eq2_u64(
-                name, 0, 0x6F636F746F72703A, 0xDFDFDFDFDFDFDFFF | cm64,
-                1, 0x6C6F636F746F7270, 0xDFDFDFDFDFDFDFDF | cm64,
-            ) { return QUILL_SLOT_PROTOCOL, 0; }
-        },
-        0x0A3A => {
-            if q_eq2_u64(
-                name, 0, 0x69726F687475613A, 0xDFDFDFDFDFDFDFFF | cm64,
-                2, 0x797469726F687475, 0xDFDFDFDFDFDFDFDF | cm64,
-            ) { return QUILL_SLOT_AUTHORITY, 1; }
-        },
-        0x0A63 => {
-            if q_eq2_u64(
-                name, 0, 0x697463656E6E6F63, 0xDFDFDFDFDFDFDFDF | cm64,
-                2, 0x6E6F697463656E6E, 0xDFDFDFDFDFDFDFDF | cm64,
-            ) { return QUILL_SLOT_CONN, 0; }
-        },
-        0x0A6B => {
-            if q_eq2_u64(
-                name, 0, 0x696C612D7065656B, 0xDFDFDFFFDFDFDFDF | cm64,
-                2, 0x6576696C612D7065, 0xDFDFDFDFDFFFDFDF | cm64,
-            ) { return QUILL_SLOT_KEEP_ALIVE, 0; }
-        },
-        0x0A73 => {
-            if q_eq2_u64(
-                name, 0, 0x6B6F6F632D746573, 0xDFDFDFDFFFDFDFDF | cm64,
-                2, 0x65696B6F6F632D74, 0xDFDFDFDFDFDFFFDF | cm64,
-            ) { return QUILL_SLOT_SET_COOKIE, 55; }
-        },
-        0x0A75 => {
-            if q_eq2_u64(
-                name, 0, 0x6567612D72657375, 0xDFDFDFFFDFDFDFDF | cm64,
-                2, 0x746E6567612D7265, 0xDFDFDFDFDFFFDFDF | cm64,
-            ) { return 23, 58; }
-        },
-        0x0C63 => {
-            if q_eq2_u64(
-                name, 0, 0x2D746E65746E6F63, 0xFFDFDFDFDFDFDFDF | cm64,
-                4, 0x657079742D746E65, 0xDFDFDFDFFFDFDFDF | cm64,
-            ) { return 16, 31; }
-        },
-        0x0D61 => {
-            if q_eq2_u64(
-                name, 0, 0x7A69726F68747561, 0xDFDFDFDFDFDFDFDF | cm64,
-                5, 0x6E6F6974617A6972, 0xDFDFDFDFDFDFDFDF | cm64,
-            ) { return QUILL_SLOT_AUTH, 23; }
-        },
-        0x0D63 => {
-            if q_eq2_u64(
-                name, 0, 0x6F632D6568636163, 0xDFDFFFDFDFDFDFDF | cm64,
-                5, 0x6C6F72746E6F632D, 0xDFDFDFDFDFDFDFFF | cm64,
-            ) { return 26, 24; }
-            if q_eq2_u64(
-                name, 0, 0x2D746E65746E6F63, 0xFFDFDFDFDFDFDFDF | cm64,
-                5, 0x65676E61722D746E, 0xDFDFDFDFDFFFDFDF | cm64,
-            ) { return 34, 30; }
-        },
-        0x0D69 => {
-            if q_eq2_u64(
-                name, 0, 0x2D656E6F6E2D6669, 0xFFDFDFDFDFFFDFDF | cm64,
-                5, 0x686374616D2D656E, 0xDFDFDFDFDFFFDFDF | cm64,
-            ) { return 36, 41; }
-        },
-        0x0D6C => {
-            if q_eq2_u64(
-                name, 0, 0x646F6D2D7473616C, 0xDFDFDFFFDFDFDFDF | cm64,
-                5, 0x6465696669646F6D, 0xDFDFDFDFDFDFDFDF | cm64,
-            ) { return 35, 44; }
-        },
-        0x0E63 => {
-            if q_eq2_u64(
-                name, 0, 0x2D746E65746E6F63, 0xFFDFDFDFDFDFDFDF | cm64,
-                6, 0x6874676E656C2D74, 0xDFDFDFDFDFDFFFDF | cm64,
-            ) { return QUILL_SLOT_CL, 28; }
-        },
-        0x0F61 => {
-            if q_eq2_u64(
-                name, 0, 0x652D747065636361, 0xDFFFDFDFDFDFDFDF | cm64,
-                7, 0x676E69646F636E65, 0xDFDFDFDFDFDFDFDF | cm64,
-            ) { return 18, 16; }
-        },
-        0x1063 => {
-            if q_eq2_u64(
-                name, 0, 0x2D746E65746E6F63, 0xFFDFDFDFDFDFDFDF | cm64,
-                8, 0x676E69646F636E65, 0xDFDFDFDFDFDFDFDF | cm64,
-            ) { return 33, 26; }
-        },
-        0x1070 => {
-            if q_eq2_u64(
-                name, 0, 0x6F632D79786F7270, 0xDFDFFFDFDFDFDFDF | cm64,
-                8, 0x6E6F697463656E6E, 0xDFDFDFDFDFDFDFDF | cm64,
-            ) { return QUILL_SLOT_PROXY_CONN, 0; }
-        },
-        0x1174 => {
-            if q_eq3_u64(
-                name, 0x726566736E617274, 0xDFDFDFDFDFDFDFDF | cm64,
-                0x6E69646F636E652D, 0xDFDFDFDFDFDFDFFF | cm64,
-                9, 0x676E69646F636E65, 0xDFDFDFDFDFDFDFDF | cm64,
-            ) { return QUILL_SLOT_TE, 57; }
-        },
-        0x1370 => {
-            if q_eq3_u64(
-                name, 0x75612D79786F7270, 0xDFDFFFDFDFDFDFDF | cm64,
-                0x74617A69726F6874, 0xDFDFDFDFDFDFDFDF | cm64,
-                11, 0x6E6F6974617A6972, 0xDFDFDFDFDFDFDFDF | cm64,
-            ) { return QUILL_SLOT_PROXY_AUTH, 49; }
-        },
-        _ => {},
-    }
-    return KNOWN_ID_UNKNOWN, 0;
+    let w01 = (core::read_le_u16(name, 0) | 0x2020) as u32;
+    let bl = (name[n - 1] | 0x20) as u32;
+    let key: u32 = ((n as! u32) << 24) | (bl << 16) | w01;
+    let h = (((key * QUILL_MPH_MUL) >> 26) as i64) & 63;
+    let meta = QUILL_MPH_META[h];
+    guard (meta >> 8) == (n as! u16) else { return KNOWN_ID_UNKNOWN, 0; }
+    let slot = (meta & 0xFF) as! u8;
+    let si = slot as i64;
+    guard si >= 0 && si < 38 else { return KNOWN_ID_UNKNOWN, 0; }
+    let spec = QUILL_KNOWN_SPEC[si];
+    let matched = if n >= 8 {
+        let d0 = (core::read_le_u64(name, 0) ^ spec.w0) & (spec.m0 | cm64);
+        let d1 = (core::read_le_u64(name, n - 8) ^ spec.w1) & (spec.m1 | cm64);
+        if (d0 | d1) != 0 {
+            false
+        } else if n <= 16 {
+            true
+        } else if slot == QUILL_SLOT_TE {
+            name[8] == '-'
+        } else {
+            q_eq_u32(name, 8, 0x726F6874, 0xDFDFDFDF, cm64)
+        }
+    } else if n >= 4 {
+        let cm32 = cm64 as! u32;
+        let d0 = (core::read_le_u32(name, 0) ^ (spec.w0 as! u32)) & ((spec.m0 as! u32) | cm32);
+        let d1 = (core::read_le_u32(name, n - 4) ^ (spec.w1 as! u32)) & ((spec.m1 as! u32) | cm32);
+        (d0 | d1) == 0
+    } else {
+        let cm16 = cm64 as! u16;
+        let cm8 = cm64 as! u8;
+        let d0 = (core::read_le_u16(name, 0) ^ (spec.w0 as! u16)) & ((spec.m0 as! u16) | cm16);
+        let d1 = (name[n - 1] ^ (spec.w1 as! u8)) & ((spec.m1 as! u8) | cm8);
+        (d0 | d1) == 0
+    };
+    guard matched else { return KNOWN_ID_UNKNOWN, 0; }
+    return slot, QUILL_KNOWN_SIDX[si];
 }
 
 // Defense(Credential Remanence): wipes decoded scratch before reuse when any header carried
@@ -549,6 +452,8 @@ fn quill_reset(q: Quill&, scratch: u8[..16384]&) {
     q.entries.clear();
     q.known_mask = 0;
     q.bloom = 0;
+    q.hop_mask_lo = 0;
+    q.hop_mask_hi = 0;
     q.cl_val = -1;
     q.status_code = 0;
     q.msg_flags = 0;
@@ -569,6 +474,7 @@ inline fn quill_view(
         entries:     q.entries[..],
         known_mask:  q.known_mask,
         bloom:       q.bloom,
+        hop_mask_lo: q.hop_mask_lo,
         cl_val:      q.cl_val,
         status_code: q.status_code,
         msg_flags:   q.msg_flags,
@@ -603,6 +509,13 @@ checkfree inline fn quill_find_id(v: const QuillView&, id: KnownId) -> i64 {
     let slot = known_id_slot(id);
     guard slot < 38 else { return -1; }
     guard (v.known_mask & ((1 as u64) << slot)) != 0 else { return -1; }
+    if slot == QUILL_SLOT_METHOD && v.entries.len > 0 && v.entries[0].name_id == QUILL_SLOT_METHOD {
+        return 0;
+    }
+    if (slot == QUILL_SLOT_PATH || slot == QUILL_SLOT_AUTHORITY) &&
+       v.entries.len > 1 && v.entries[1].name_id == slot {
+        return 1;
+    }
     for e, i in v.entries {
         if e.name_id == slot { return i; }
     }
@@ -635,7 +548,7 @@ fn quill_scratch_append(scratch: u8[..16384]&, s: const u8[:]) -> u16, u16, bool
 
 // RFC 9110 Section 6.5.1: Limitations on Use of Trailers - rejects framing/routing/auth fields.
 // RFC 9112 Section 7.1.2: Chunked Trailer Section - matches H1 and H2 trailer exclusion rules.
-inline fn is_disallowed_trailer(name: const u8[:]) -> bool {
+fn is_disallowed_trailer(name: const u8[:]) -> bool {
     guard name.len > 0 && name[0] != ':' else { return true; }
     return match name.len {
         2 => core::eq_ascii_fold(name, "te"),
@@ -746,22 +659,33 @@ checkfree fn is_valid_h2_path(val: const u8[:]) -> bool {
     return true;
 }
 
-inline fn has_conn_close_token(val: const u8[:]) -> bool {
-    if val.len == 10 && q_eq_u64(val, 0, 0x696C612D7065656B, 0xDFDFDFFFDFDFDFDF) &&
-       q_eq_u64(val, 2, 0x6576696C612D7065, 0xDFDFDFDFDFFFDFDF) {
-        return false;
-    }
-    if val.len == 5 && q_eq_u32(val, 0, 0x736F6C63, 0xDFDFDFDF, 0) &&
-       ((val[4] ^ 'e') & 0xDF) == 0 {
-        return true;
-    }
+fn classify_conn_flags_slow(val: const u8[:]) -> u16 {
+    var flags: u16 = 0;
     var tok = core::make_byte_tokenizer(val, ',');
     while true {
         let part, ok = core::token_next(tok);
         guard ok else { break; }
-        if core::eq_ascii_fold(core::trim_lws(part), "close") { return true; }
+        let t = core::trim_lws(part);
+        if t.len == 0 || core::eq_ascii_fold(t, "keep-alive") { continue; }
+        if core::eq_ascii_fold(t, "close") {
+            flags |= QUILL_MSG_CONN_CLOSE;
+        } else {
+            flags |= QUILL_MSG_CONN_CUSTOM;
+        }
     }
-    return false;
+    return flags;
+}
+
+inline fn classify_conn_flags(val: const u8[:]) -> u16 {
+    if val.len == 10 && q_eq_u64(val, 0, 0x696C612D7065656B, 0xDFDFDFFFDFDFDFDF) &&
+       q_eq_u64(val, 2, 0x6576696C612D7065, 0xDFDFDFDFDFFFDFDF) {
+        return 0;
+    }
+    if val.len == 5 && q_eq_u32(val, 0, 0x736F6C63, 0xDFDFDFDF, 0) &&
+       ((val[4] ^ 'e') & 0xDF) == 0 {
+        return QUILL_MSG_CONN_CLOSE;
+    }
+    return classify_conn_flags_slow(val);
 }
 
 inline fn validate_quill_pseudo_value(slot: u8, val: const u8[:]) -> ProtoError {
@@ -827,8 +751,8 @@ inline fn validate_quill_regular(
         QUILL_SLOT_CONN, QUILL_SLOT_KEEP_ALIVE, QUILL_SLOT_UPGRADE, QUILL_SLOT_PROXY_CONN => {
             guard !is_h2 else { return cl, flags, mflags, ProtoError.ProtocolError; }
             flags |= QUILL_FLAG_HOP_BY_HOP;
-            if slot == QUILL_SLOT_CONN && has_conn_close_token(val) {
-                mflags |= QUILL_MSG_CONN_CLOSE;
+            if slot == QUILL_SLOT_CONN {
+                mflags |= classify_conn_flags(val);
             }
         },
         QUILL_SLOT_TE_HDR => {
@@ -938,6 +862,14 @@ inline fn quill_push_validated(
         _ => {},
     }
     q.entries.push(entry);
+    if (entry.flags & QUILL_FLAG_HOP_BY_HOP) != 0 {
+        let ei = idx16 as i64;
+        if ei >= 0 && ei < 64 {
+            q.hop_mask_lo |= (1 as u64) << (ei as u64);
+        } else if ei >= 64 && ei < 128 {
+            q.hop_mask_hi |= (1 as u64) << ((ei - 64) as u64);
+        }
+    }
     let slot_i = slot as i64;
     if slot_i >= 0 && slot_i < 38 {
         q.known_mask |= (1 as u64) << slot;
@@ -948,5 +880,153 @@ inline fn quill_push_validated(
     q.cl_val = next_cl;
     q.status_code = next_status;
     q.msg_flags = next_mflags;
+    return ProtoError.None;
+}
+
+// Validates and hashes an unknown HTTP/1.x header name in a single pass.
+checkfree inline fn quill_validate_and_bloom_tchar(name: const u8[:]) -> u64, bool {
+    var h = FNV_OFFSET_BASIS;
+    for b in name {
+        guard (QUILL_BYTE_CLS[b] & QCLS_TCHAR) != 0 else { return 0, false; }
+        let lc: u8 = if b >= 'A' && b <= 'Z' { b | 0x20 } else { b };
+        h = (h ^ lc) * FNV_PRIME;
+    }
+    return ((1 as u64) << (h & 63)) | ((1 as u64) << ((h >> 6) & 63)), true;
+}
+
+// Register-hoisted header accumulators synced back to Quill once per H1 message.
+struct QuillH1Acc {
+    known_mask:  u64 = 0,
+    bloom:       u64 = 0,
+    hop_mask_lo: u64 = 0,
+    hop_mask_hi: u64 = 0,
+    cl_val:      i64 = -1,
+    msg_flags:   u16 = 0,
+}
+
+// Cold non-inline validator for infrequent H1 framing/hop/trailer headers (CL, TE, trailers,
+// Keep-Alive, Upgrade, Proxy-Connection, TE-hdr, and custom multi-token Connection values).
+// Takes scalars by value so the hot parse loop keeps accumulators in registers (never address-taken).
+fn validate_h1_cold_header(
+    known_mask: u64,
+    cl_val:     i64,
+    msg_flags:  u16,
+    slot:       u8,
+    name:       const u8[:],
+    val:        const u8[:],
+) -> i64, u8, u16, ProtoError {
+    var cl = cl_val;
+    var flags: u8 = 0;
+    var mflags = msg_flags;
+    if (mflags & QUILL_MSG_IS_TRAILER) != 0 && is_disallowed_trailer(name) {
+        return cl, flags, mflags, ProtoError.InvalidHeader;
+    }
+    match slot {
+        QUILL_SLOT_CONN, QUILL_SLOT_KEEP_ALIVE, QUILL_SLOT_UPGRADE, QUILL_SLOT_PROXY_CONN => {
+            flags |= QUILL_FLAG_HOP_BY_HOP;
+            if slot == QUILL_SLOT_CONN { mflags |= classify_conn_flags(val); }
+        },
+        QUILL_SLOT_TE_HDR => {
+            flags |= QUILL_FLAG_HOP_BY_HOP;
+        },
+        QUILL_SLOT_TE => {
+            flags |= QUILL_FLAG_HOP_BY_HOP;
+            guard cl < 0 else { return cl, flags, mflags, ProtoError.SmuggleClTe; }
+            guard (mflags & QUILL_MSG_TE_CHUNKED) == 0 else {
+                return cl, flags, mflags, ProtoError.InvalidHeader;
+            }
+            guard core::eq_ascii_fold(core::trim_lws(val), "chunked") else {
+                return cl, flags, mflags, ProtoError.InvalidHeader;
+            }
+            mflags |= QUILL_MSG_TE_CHUNKED;
+        },
+        QUILL_SLOT_CL => {
+            guard (mflags & QUILL_MSG_TE_CHUNKED) == 0 else {
+                return cl, flags, mflags, ProtoError.SmuggleClTe;
+            }
+            let parsed, ok = core::parse_u64_dec(val);
+            guard ok && parsed <= MAX_CL_I64 else {
+                return cl, flags, mflags, ProtoError.InvalidHeader;
+            }
+            let cl_new = parsed as! i64;
+            guard cl < 0 || cl == cl_new else { return cl, flags, mflags, ProtoError.InvalidHeader; }
+            cl = cl_new;
+        },
+        QUILL_SLOT_HOST => {
+            let host_bit = (1 as u64) << QUILL_SLOT_HOST;
+            guard (known_mask & host_bit) == 0 else {
+                return cl, flags, mflags, ProtoError.DuplicateHost;
+            }
+            guard is_valid_authority(val) else {
+                return cl, flags, mflags, ProtoError.InvalidHeader;
+            }
+        },
+        _ => {},
+    }
+    return cl, flags, mflags, ProtoError.None;
+}
+
+// Fast-path H1 wire header push when the caller already proved `val` is RFC 9110 field-value
+// valid and `name` contains no `:` or CTL bytes during the single-pass SWAR line scan.
+// Inlines Host and Connection: keep-alive/close to avoid register spills in the header loop.
+//
+// Example:
+//   e = QuillEntry { name_off: 45, name_len: 4, val_off: 51, val_len: 15, src_kind: QUILL_SRC_WIRE }
+//   name = "Host", val = "api.example.com" -> ProtoError.None
+inline fn quill_push_h1_wire(
+    entries: QuillEntry[..128]&,
+    acc:     QuillH1Acc&,
+    e:       QuillEntry,
+    name:    const u8[:],
+    val:     const u8[:],
+) -> ProtoError {
+    let idx_i = entries.len;
+    guard idx_i < MAX_QUILL_HEADERS else { return ProtoError.HeadersTooLarge; }
+    let slot, auto_sidx = lookup_known_header(name, 0);
+    var bloom_bits: u64 = 0;
+    if slot < 38 {
+        bloom_bits = QUILL_KNOWN_BLOOM_LUT[slot as i64];
+    } else {
+        let bb, ok_n = quill_validate_and_bloom_tchar(name);
+        guard ok_n else { return ProtoError.InvalidHeader; }
+        bloom_bits = bb;
+    }
+    var extra_flags: u8 = 0;
+    acc.msg_flags |= QUILL_MSG_HAS_REGULAR;
+    let is_trailer = (acc.msg_flags & QUILL_MSG_IS_TRAILER) != 0;
+    if !is_trailer && slot == QUILL_SLOT_HOST {
+        guard (acc.known_mask & ((1 as u64) << QUILL_SLOT_HOST)) == 0 else {
+            return ProtoError.DuplicateHost;
+        }
+        guard is_valid_authority(val) else { return ProtoError.InvalidHeader; }
+    } else if !is_trailer && slot == QUILL_SLOT_CONN {
+        extra_flags = QUILL_FLAG_HOP_BY_HOP;
+        acc.msg_flags |= classify_conn_flags(val);
+    } else if is_trailer || slot <= QUILL_SLOT_TE_HDR {
+        let scl, sfl, smf, serr = validate_h1_cold_header(
+            acc.known_mask, acc.cl_val, acc.msg_flags, slot, name, val,
+        );
+        guard serr == ProtoError.None else { return serr; }
+        acc.cl_val = scl;
+        extra_flags = sfl;
+        acc.msg_flags = smf;
+    } else if slot >= QUILL_SLOT_AUTH && slot <= QUILL_SLOT_SET_COOKIE {
+        extra_flags = QUILL_FLAG_NEVER_INDEX;
+        acc.msg_flags |= QUILL_MSG_HAS_SENSITIVE;
+    }
+    var entry = e;
+    entry.flags |= extra_flags;
+    entry.name_id = slot;
+    if entry.static_idx == 0 { entry.static_idx = auto_sidx; }
+    entries.push(entry);
+    if (extra_flags & QUILL_FLAG_HOP_BY_HOP) != 0 {
+        if idx_i < 64 {
+            acc.hop_mask_lo |= (1 as u64) << (idx_i as u64);
+        } else if idx_i < 128 {
+            acc.hop_mask_hi |= (1 as u64) << ((idx_i - 64) as u64);
+        }
+    }
+    if slot < 38 { acc.known_mask |= (1 as u64) << slot; }
+    acc.bloom |= bloom_bits;
     return ProtoError.None;
 }
