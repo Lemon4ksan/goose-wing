@@ -70,6 +70,8 @@ namespace wire = wing_wire;
 const STREAM_ABORT_POLL_SLICE_MS: u32 = 50;
 
 const H2_STREAM_WU_THRESHOLD_FALLBACK: u32 = 32768;
+// RFC 9113 Section 6.10: CONTINUATION - Bounds CONTINUATION flood frames (CVE-2024-28182).
+const H2_STREAM_MAX_CONT_FRAMES: u32 = 16;
 
 struct H2StreamDataSpill {
     session_tag: u64 = 0,
@@ -299,19 +301,29 @@ fn validate_h1_framing_headers(
     return true;
 }
 
+fn headers_have_token(headers: const http::HeaderMap&, name: const u8[:], token: const u8[:]) -> bool {
+    for &entry in headers.entries {
+        guard http::entry_name(headers, entry).eq_ascii_fold(name) else { continue; }
+        if http::header_has_token(http::entry_value(headers, entry), token) {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn classify_h1_stream_framing(
     method:     const u8[:],
     resp:       const http::Response&,
     out_stream: client::ResponseStream&,
 ) -> bool {
-    let conn_hdr = http::find_header(resp.headers, "Connection");
+    let has_close = headers_have_token(resp.headers, "Connection", "close");
     let is_http10 = resp.protocol[..] == "HTTP/1.0";
     out_stream.keep_alive = if is_http10 {
-        conn_hdr.contains_fold("keep-alive")
+        !has_close && headers_have_token(resp.headers, "Connection", "keep-alive")
     } else {
-        !conn_hdr.contains_fold("close")
+        !has_close
     };
-    if resp.had_te_cl_conflict {
+    if resp.had_te_cl_conflict || resp.status_code == rfc::STATUS_SWITCHING_PROTOCOLS {
         out_stream.keep_alive = false;
     }
     let has_te, te_ok = validate_h1_response_te(resp.headers);
@@ -399,7 +411,8 @@ fn read_h1_response_head_abortable(
         conn.rx_buf.clear();
     }
     let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
-    var scratch: u8[4096] = [0; 4096];
+    var interim_count: i32      = 0;
+    var scratch:       u8[4096] = [0; 4096];
     loop {
         let sep = core::fast_find_crlfcrlf(out_stream.rx_buf[..]);
         if sep >= 0 && sep <= out_stream.rx_buf.len {
@@ -411,8 +424,13 @@ fn read_h1_response_head_abortable(
                 return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "malformed HTTP/1.1 response head");
             }
             out_stream.rx_buf.compact_wire_buffer(body_off);
-            if is_interim { continue; }
-            return http::Error { .. };
+            if !is_interim { return http::Error { .. }; }
+            // Defense(h1-1xx-cap): Cap consecutive interim 1xx responses at 5 (RFC 9110 Section 15.2).
+            interim_count += 1;
+            guard interim_count <= 5 else {
+                return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "excessive 1xx interim responses");
+            }
+            continue;
         }
         guard !signal.aborted else { return make_abort_error(signal); }
         let rem_ms, ok_t = wing::next_body_step_timeout_ms(deadline_ns, timeout_ms);
@@ -644,9 +662,12 @@ fn handle_h2_stream_control_frame(
     if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
         guard payload.len == 4 else { return false; }
         let inc = (core::read_be_u32(payload, 0) & 0x7FFFFFFF) as i64;
-        let next_win = core::add_sat_i64(conn.h2_peer_conn_send_window, inc);
-        guard inc > 0 && next_win <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
-        conn.h2_peer_conn_send_window = next_win;
+        guard inc > 0 else { return false; }
+        if hdr.stream_id == 0 {
+            let next_win = core::add_sat_i64(conn.h2_peer_conn_send_window, inc);
+            guard next_win <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
+            conn.h2_peer_conn_send_window = next_win;
+        }
         return true;
     }
     var dummy_state = H2RecvState { .. };
@@ -820,11 +841,15 @@ fn read_h2_header_block_abortable(
     if (first_hdr.flags & rfc::H2_FLAG_END_HEADERS) != 0 {
         return true, false;
     }
+    var cont_frames: u32 = 0;
     var cont_hdr = http2::FrameHeader { .. };
     var cont_pay: u8[..32768] = [];
     loop {
+        cont_frames += 1;
+        guard cont_frames <= H2_STREAM_MAX_CONT_FRAMES else { return false, false; }
         let ok_f, aborted = read_h2_frame_abortable(
             conn, stream, timeout_ms, signal, cont_hdr, cont_pay, deadline_ns,
+            H2FrameReadMode.MuxRawOnly,
         );
         guard !aborted else { return false, true; }
         guard ok_f && cont_hdr.frame_type == rfc::H2_FRAME_CONTINUATION &&
@@ -1945,15 +1970,13 @@ fn acquire_stream_pooled_conn_with_ctx(
     if needs_dns {
         let dns_err = resolve_and_validate_live_host(session, host_str, port_num, now_sec, dns_candidates, ech_list);
         guard http::ok(dns_err) else { return -1, dns_err; }
+    } else if is_https {
+        let ech_err = resolve_live_host_ech_only(session, host_str, now_sec, ech_list);
+        guard http::ok(ech_err) else { return -1, ech_err; }
     }
     guard !signal.aborted else { return -1, make_abort_error(signal); }
 
     let pool_key = build_live_hop_pool_key(session, ctx, host_str, port_num, is_https, proxy_chain, now_sec);
-    var first_ip_buf: u8[..256] = [];
-    for &dc in dns_candidates {
-        let _ = first_ip_buf.try_set(dc.ip[..]);
-        break;
-    }
     let dial_spec = PooledDialSpec {
         proxy_url:          proxy_url,
         host_str:           host_str,
@@ -1966,7 +1989,7 @@ fn acquire_stream_pooled_conn_with_ctx(
         now_ms:             now_ms,
         now_ns:             now_ns,
     };
-    let conn_id, has_pooled = session.pool.acquire_pooled_connection(pool_key, first_ip_buf[..], now_ns);
+    let conn_id, has_pooled = acquire_primary_pooled_connection(session, pool_key, dns_candidates[..], now_ns);
     if has_pooled { return conn_id, http::Error { .. }; }
     return establish_pooled_connection(session, pool_key, proxy_chain, dns_candidates[..], dial_spec);
 }

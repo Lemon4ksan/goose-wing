@@ -154,7 +154,10 @@ struct Connection {
     goaway_sent:           bool = false,
     goaway_received:       bool = false,
     goaway_last_stream_id: u32  = 0,
-    goaway_error_code:     u32  = 0,
+    // Sentinel 0xFFFFFFFF indicates unset (legacy callers updating only goaway_last_stream_id).
+    sent_goaway_last_stream_id: u32 = 0xFFFFFFFF,
+    recv_goaway_last_stream_id: u32 = 0,
+    goaway_error_code:          u32 = 0,
 }
 
 // Returns a default-initialized Connection with RFC 9113 & RFC 9218 baseline invariants.
@@ -296,7 +299,12 @@ fn insert_stream_descriptor(s: Connection&, new_stream: Stream) -> bool {
         new_stream.stream_id,
     );
     if res.found || res.bucket_idx < 0 {
-        release_active_stream_slot(s, slot_idx, new_stream.stream_id);
+        // Defense(h2-stream-slot-rollback): Roll back only the uncommitted slot/bitmap;
+        // release_active_stream_slot would decrement active_stream_count and evict existing SWAR keys.
+        if slot_idx < s.streams.len {
+            s.streams[slot_idx].active = false;
+        }
+        clear_stream_bitmap_bit(s, slot_idx);
         return false;
     }
     let _, _ = core::swar_index_commit_put(
@@ -501,17 +509,21 @@ fn apply_peer_initial_window_size_delta(s: Connection&, new_init_win: u32) -> u3
     return rfc::H2_ERR_NO_ERROR;
 }
 
-// RFC 9113 Section 6.8 & Go #82365: Ingests GOAWAY frame (last_stream_id and error_code).
+// RFC 9113 Section 6.8: GOAWAY - Ingests peer GOAWAY without clobbering local sent cutoff.
 fn apply_goaway(s: Connection&, last_stream_id: u32, error_code: u32) -> u32 {
     let sender_is_client = s.is_server;
     guard rfc::validate_goaway_last_stream_id(last_stream_id, sender_is_client) else {
         return rfc::H2_ERR_PROTOCOL_ERROR;
     }
     let clean_last_id = last_stream_id & 0x7FFFFFFF;
-    if s.goaway_received && clean_last_id > s.goaway_last_stream_id {
+    if s.goaway_received && clean_last_id > s.recv_goaway_last_stream_id {
         return rfc::H2_ERR_PROTOCOL_ERROR;
     }
+    if s.goaway_sent && s.sent_goaway_last_stream_id > rfc::H2_MAX_STREAM_ID {
+        s.sent_goaway_last_stream_id = s.goaway_last_stream_id & 0x7FFFFFFF;
+    }
     s.goaway_received = true;
+    s.recv_goaway_last_stream_id = clean_last_id;
     s.goaway_last_stream_id = clean_last_id;
     s.goaway_error_code = error_code;
     return rfc::H2_ERR_NO_ERROR;

@@ -388,10 +388,16 @@ fn acquire_primary_pooled_connection(
     dns_candidates: const net::DnsCandidate[:],
     now_ns:         i64,
 ) -> i32, bool {
-    for &cand in dns_candidates {
-        return session.pool.acquire_pooled_connection(pool_key, cand.ip[..], now_ns);
+    if dns_candidates.len == 0 {
+        return session.pool.acquire_pooled_connection(pool_key, "", now_ns);
     }
-    return session.pool.acquire_pooled_connection(pool_key, "", now_ns);
+    for &cand in dns_candidates {
+        let cid, ok = session.pool.acquire_pooled_connection(pool_key, cand.ip[..], now_ns);
+        if ok {
+            return cid, true;
+        }
+    }
+    return -1, false;
 }
 
 fn poll_tcp_race_events(
@@ -583,6 +589,9 @@ fn execute_live_network_hop(
     if needs_local_dns {
         let dns_err = resolve_and_validate_live_host(session, host_str, port_num, now_sec, dns_candidates, ech_list);
         guard http::ok(dns_err) else { return dns_err; }
+    } else if is_https {
+        let ech_err = resolve_live_host_ech_only(session, host_str, now_sec, ech_list);
+        guard http::ok(ech_err) else { return ech_err; }
     }
     if !proxy_chain.is_direct {
         net::sanitize_tunnel_headers_for_origin(ctx.headers);

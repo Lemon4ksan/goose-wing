@@ -1287,7 +1287,9 @@ checkfree fn parse_trailing_sections(
                 // Bounded to 2 SOA records; validated and skipped if over cap.
             }
             let rr_ttl: u32 = if (raw_ttl & 0x80000000) != 0 { 0 } else { raw_ttl };
-            let neg_ttl = min(rr_ttl, soa.minimum);
+            // RFC 2181 Section 8: Time to Live (TTL) - Treat SOA MINIMUM with MSB bit 31 set as 0.
+            let soa_min: u32 = if (soa.minimum & 0x80000000) != 0 { 0 } else { soa.minimum };
+            let neg_ttl = min(rr_ttl, soa_min);
             if !resp.has_negative_ttl || neg_ttl < resp.negative_ttl_sec {
                 resp.negative_ttl_sec = neg_ttl;
                 resp.has_negative_ttl = true;

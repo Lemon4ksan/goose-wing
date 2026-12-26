@@ -767,6 +767,56 @@ fn resolve_live_host_candidates_no_ech(
     );
 }
 
+// Extracts ECHConfigList from a fresh cached HTTPS SVCB record into `out_ech_list`.
+//
+// Example:
+//   host_str = "ech.example", now_sec = 1000
+//   returns: true (out_ech_list populated when fresh HTTPS record carries ECH)
+fn extract_cached_ech_config<B>(
+    session:      client::Session&,
+    host_str:     const u8[:],
+    now_sec:      i64,
+    out_ech_list: B&,
+) -> bool {
+    guard session.enable_ech || session.auto_ech_discovery else { return true; }
+    let https_entry, h_stat = session.dns_cache.lookup_mut(host_str, rfc::DNS_QTYPE_HTTPS, now_sec);
+    guard https_entry && h_stat == dns::CacheStatus.Fresh && https_entry.https_records.len > 0 else {
+        return true;
+    }
+    for &rec in https_entry.https_records {
+        guard rec.has_ech && out_ech_list.len == 0 else { continue; }
+        guard rec.ech_config_list.len > 0 && out_ech_list.try_set(rec.ech_config_list[..]) else {
+            out_ech_list.clear();
+            return false;
+        }
+    }
+    return true;
+}
+
+// Resolves ECHConfigList from HTTPS SVCB cache or ECH discovery without performing address DNS.
+fn resolve_live_host_ech_only<B>(
+    session:      client::Session&,
+    host_str:     const u8[:],
+    now_sec:      i64,
+    out_ech_list: B&,
+    require_ech:  bool = true,
+) -> http::Error {
+    out_ech_list.clear();
+    guard extract_cached_ech_config(session, host_str, now_sec, out_ech_list) else {
+        return http::make_error(
+            rfc::STATUS_FORBIDDEN, "ssrf_guard", "SSRF: HTTPS SVCB hint or ECH rejected",
+        );
+    }
+    if require_ech {
+        let ech_err = ensure_ech_config_if_required(session, host_str, now_sec, out_ech_list);
+        guard http::ok(ech_err) else {
+            out_ech_list.clear();
+            return ech_err;
+        }
+    }
+    return http::Error { .. };
+}
+
 fn resolve_and_validate_live_host<B>(
     session:        client::Session&,
     host_str:       const u8[:],
@@ -783,8 +833,11 @@ fn resolve_and_validate_live_host<B>(
 
     let has_override, ov_err = try_resolve_override_candidate(session, host_str, port_num, out_candidates);
     if has_override {
-        committed = http::ok(ov_err);
-        return ov_err;
+        guard http::ok(ov_err) else { return ov_err; }
+        let ech_err = resolve_live_host_ech_only(session, host_str, now_sec, out_ech_list, require_ech);
+        guard http::ok(ech_err) else { return ech_err; }
+        committed = true;
+        return http::Error { .. };
     }
 
     let now_ms = core::mul_sat_i64(now_sec, 1000);
@@ -1018,7 +1071,8 @@ struct DialResult {
 
 fn build_proxy_basic_auth(p_user: const u8[:], p_pass: const u8[:], out_auth: u8[..256]&) -> bool {
     out_auth.clear();
-    guard p_user.len > 0 else { return true; }
+    // RFC 7617 Section 2: Permit empty user-id when password is present (e.g. http://:secret@proxy).
+    guard p_user.len > 0 || p_pass.len > 0 else { return true; }
     var cred_raw: u8[..160] = [];
     defer core::secure_zeroize_slice(cred_raw[..]);
     guard cred_raw.try_append(p_user) && cred_raw.try_push(':') && cred_raw.try_append(p_pass) else {

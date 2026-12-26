@@ -692,35 +692,6 @@ fn is_h3_quic_blocked_by_ech(
         has_fresh_cached_https_ech_flag(session.dns_cache, host_str, now_sec);
 }
 
-fn h3_quic_start_tls_handshake(
-    _st:         H3QuicHopState&,
-    session:     client::Session&,
-    current_url: const core::Url&,
-    tp_wire:     const u8[:],
-    tls_tmo_ms:  u32,
-    now_sec:     i64,
-    crypto_buf:  u8[>..]&,
-) -> bool {
-    let host_str = current_url.hostname();
-    guard !is_h3_quic_blocked_by_ech(session, host_str, now_sec) else { return false; }
-    let host_is_hsts = session.enable_hsts && session.hsts.is_hsts_host(host_str, now_sec);
-    let eff_insecure = session.insecure_skip_verify && !host_is_hsts;
-    var tls_cfg = tls::ClientHandshakeConfig { .. };
-    defer core::secure_zeroize_32(tls_cfg.client_priv_seed);
-    defer release_pure_tls_client_config_handles(tls_cfg, session.trust_store);
-    let prep_err = prepare_pure_tls_client_config(
-        session, host_str, "", eff_insecure, tls_tmo_ms, now_sec, tls_cfg, "h3",
-        current_url.effective_port() as u16, session.h3_session_tag,
-    );
-    guard http::ok(prep_err) && tp_wire.len > 0 else { return false; }
-
-    var cli = tls::quic_tls_client_open_with_config(tls_cfg, "\x02h3", tp_wire);
-    defer tls::quic_tls_client_close(cli);
-    guard tls::quic_tls_client_start(cli) == tls::QuicTlsStatus.Ok else { return false; }
-    crypto_buf.clear();
-    return tls::quic_tls_client_drain_crypto(cli, tls::QuicTlsLevel.Initial, crypto_buf) > 0;
-}
-
 fn h3_hash_session_tls_policy(
     session:  const client::Session&,
     host_str: const u8[:] = "",
