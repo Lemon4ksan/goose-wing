@@ -4287,7 +4287,8 @@ checkfree inline fn psl_bloom_mask(h: u64) -> u64 {
 checkfree inline fn psl_pack_short7(s: const u8[:]) -> u64 {
     let n = s.len;
     guard n >= 1 && n <= 7 else { return 0; }
-    var v: u64 = 0x8000000000000000 | ((n as! u64) << 56);
+    let base_v: u64 = 0x8000000000000000 | ((n as! u64) << 56);
+    var v = base_v;
     if n >= 4 {
         v |= read_le_u32(s, 0);
         if n == 7 {
@@ -4306,7 +4307,7 @@ checkfree inline fn psl_pack_short7(s: const u8[:]) -> u64 {
 }
 
 // Probes the 4-way set-associative exact cache (32 B/set) for popular len <= 7 2-label rules.
-checkfree inline fn psl_lookup_2ld_cache(s2: const u8[:], h2: u64) -> i32, bool {
+checkfree fn psl_lookup_2ld_cache(s2: const u8[:], h2: u64) -> i32, bool {
     guard s2.len >= 3 && s2.len <= 7 else { return 0, false; }
     let key = psl_pack_short7(s2);
     let base = ((h2 & 127) << 2) as i64;
@@ -4364,7 +4365,7 @@ checkfree inline fn dafsa_get_next_offset(pos: i64&, offset: i64&) -> bool {
 //
 // Example:
 //   key = "uk", key_idx = 1, node_pos = 197 ('k' | 0x80, 0x80) -> step = 2, ret_val = 0
-checkfree inline fn dafsa_eval_node_ascii(
+checkfree fn dafsa_eval_node_ascii(
     key:      const u8[:],
     key_idx:  i64&,
     node_pos: i64&,
@@ -4436,7 +4437,7 @@ checkfree fn dafsa_lookup_string(key: const u8[:]) -> i32, bool {
 }
 
 // Exact O(1) lookup for 1-label TLDs: bitsets for 2/3-char [a-z] TLDs, Bloom + DAFSA for len >= 4.
-checkfree inline fn psl_lookup_1label(tld: const u8[:]) -> i32, bool {
+checkfree fn psl_lookup_1label(tld: const u8[:]) -> i32, bool {
     let n = tld.len;
     if n == 2 {
         let c0 = tld[0];
@@ -4484,7 +4485,7 @@ checkfree inline fn dafsa_scan_to_next_dot(norm: const u8[:], start: i64) -> i64
 //
 // Example:
 //   norm = "api.example.co.uk" -> (14, 11, 3, true)
-checkfree inline fn psl_scan_last_3_dots(norm: const u8[:]) -> i64, i64, i64, bool {
+checkfree fn psl_scan_last_3_dots(norm: const u8[:]) -> i64, i64, i64, bool {
     let n = norm.len;
     guard n > 0 && norm[0] != '.' && norm[n - 1] != '.' else { return -1, -1, -1, false; }
     var d1: i64 = -1;
@@ -4513,7 +4514,7 @@ checkfree inline fn psl_scan_last_3_dots(norm: const u8[:]) -> i64, i64, i64, bo
 //
 // Example:
 //   norm = "sub.www.ck", idx = 4, prev_dot = 0, flags = 1 -> returns "ck", true, true
-checkfree inline fn dafsa_resolve_rule_flags(
+checkfree fn dafsa_resolve_rule_flags(
     norm:     const u8[:],
     idx:      i64,
     prev_dot: i64,
