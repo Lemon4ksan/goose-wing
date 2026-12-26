@@ -1,0 +1,1152 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Lemon4ksan
+
+# Declarative hiss Lean 4 target manifest for goose-wing (goose-dev verify-lean schema).
+# Covers all 175 modules under lean/WingProofs/Gen/:
+#   - 106 wired modules imported by lean/WingProofs.lean (matching tools/verify_lean.py)
+#   - 69 prove-protocols Wave 1+2 modules (69/69 lake build green; 52 exact-match hiss v0.5.0, 17 stale after 0.7.0 edits)
+
+gen_dir = "lean/WingProofs/Gen"
+hiss_repo = "Lemon4ksan/hiss"
+hiss_version = "v0.5.0"
+lake_dir = "lean"
+lake_target = "WingProofs"
+
+[release_assets."Linux/x86_64"]
+asset = "hiss-v0.5.0-linux-x64.tar.gz"
+sha256 = "74e7e2c4f72bfd80a9e8205104560acd21d40cc9afd731d85e751d79df78c43e"
+
+[release_assets."Darwin/arm64"]
+asset = "hiss-v0.5.0-macos-arm64.tar.gz"
+sha256 = "0b2c8e848cb780312efa1d26e46f3a22d7c8976b2e18d5f4429c12a46d6ab1b1"
+
+[release_assets."Windows/AMD64"]
+asset = "hiss-v0.5.0-windows-x64.zip"
+sha256 = "aab03c76f2d2b13aa6adf1356edb60c2de78babd480fb5eea032146e4fbaa46a"
+
+# ============================================================================
+# Wired targets (106 modules imported by lean/WingProofs.lean)
+# ============================================================================
+
+[[targets]]
+src = "http/headers/chunked_fsm.goose"
+namespace = "WingProofs.Gen.ChunkedFsm"
+out = "ChunkedFsm.lean"
+args = ["--follow-imports", "--fn", "new_chunk_fsm_decoder,chunk_fsm_reset,record_chunk_fsm_overhead,chunk_fsm_size,chunk_fsm_has_size,fail_chunk_trailer,feed_chunk_hex_char,finish_chunk_ext_lf,feed_chunk_body_full,feed_chunk_body_partial,feed_chunk_body"]
+
+[[targets]]
+src = "core/time/gcra.goose"
+namespace = "WingProofs.Gen.Gcra"
+out = "Gcra.lean"
+args = ["--follow-imports", "--fn", "new_gcra_rule,gcra_clamp_drift,gcra_remaining_burst,gcra_eval,gcra_allow,gcra_peek,gcra_penalize"]
+
+[[targets]]
+src = "h1/wire.goose"
+namespace = "WingProofs.Gen.H1Wire"
+out = "H1Wire.lean"
+args = ["--follow-imports", "--fn", "is_valid_token,is_valid_field_value,has_bare_cr_or_lf,advance_h1_lws,advance_h1_tchar,scan_chunk_ext_val,is_valid_chunk_ext,verify_chunk_trailing_crlf,reset_response,is_empty_body_status,active_response_body"]
+
+[[targets]]
+src = "http2/framing.goose"
+namespace = "WingProofs.Gen.H2Framing"
+out = "H2Framing.lean"
+args = ["--follow-imports", "--fn", "parse_frame_header,validate_frame_header_rules,extract_padded_frame_payload,extract_headers_frame_payload,validate_settings_parameter"]
+
+[[targets]]
+src = "rfc/h3_quic.goose"
+namespace = "WingProofs.Gen.H3Quic"
+out = "H3Quic.lean"
+args = ["--follow-imports", "--fn", "is_h3_grease_frame,is_h2_reserved_frame_in_h3,is_allowed_on_control_stream,is_allowed_on_request_stream,is_h2_reserved_setting_in_h3,quic_varint_len,varint_read_2,varint_read_4,varint_read_8,decode_varint_cursor,decode_varint"]
+
+[[targets]]
+src = "http/headers/lexical.goose"
+namespace = "WingProofs.Gen.HttpLexical"
+out = "HttpLexical.lean"
+args = ["--follow-imports", "--fn", "swar_to_lower_64,hash_header_name,advance_crlf,scan_header_field_value_swar"]
+
+[[targets]]
+src = "core/math/arithmetic.goose"
+namespace = "WingProofs.Gen.MathArith"
+out = "MathArith.lean"
+args = ["--follow-imports", "--fn", "mul_wide_u64,wymum,sat_mask_u32,sat_mask_u64,add_sat_u32,add_sat_u64,sub_sat_u32,sub_sat_u64,mul_sat_u32,mul_sat_u64,shl_sat_u64,add_sat_i64,sub_sat_i64,add_checked_u64,mul_checked_i64,mul_sat_i64,div_rem_u64,safe_euclid_divisor,rem_euclid_i64,div_euclid_i64"]
+
+[[targets]]
+src = "core/math/ct.goose"
+namespace = "WingProofs.Gen.MathCt"
+out = "MathCt.lean"
+args = ["--follow-imports", "--fn", "ct_is_zero_u32,ct_is_zero_u64,ct_eq_u32,ct_lt_u32,ct_lt_u64,ct_mask_u32,ct_mask_u64,ct_select_u32,ct_select_u64,ct_min_u64,ct_max_u64,ct_min_i64,ct_max_i64,ct_abs_i64,clamp_i64"]
+
+[[targets]]
+src = "http3/qpack_codec.goose"
+namespace = "WingProofs.Gen.QpackCodec"
+out = "QpackCodec.lean"
+args = ["--follow-imports", "--fn", "qpack_decode_int,decode_ric,encode_ric,decode_base,encode_base,validate_qpack_field_val,validate_qpack_field_name"]
+
+[[targets]]
+src = "quic/flow_control.goose"
+namespace = "WingProofs.Gen.QuicFlow"
+out = "QuicFlow.lean"
+args = ["--follow-imports", "--fn", "new_flow_control,remaining_conn_credit,update_remote_max_data,check_conn_window_update"]
+
+[[targets]]
+src = "quic/packet.goose"
+namespace = "WingProofs.Gen.QuicPacket"
+out = "QuicPacket.lean"
+args = ["--follow-imports", "--fn", "is_client_stream,is_server_stream,is_bidi_stream,is_uni_stream,decode_packet_number_checked,decode_packet_number,can_send,on_bytes_received,on_bytes_sent,validate"]
+
+[[targets]]
+src = "security/rate_limit_internal.goose"
+namespace = "WingProofs.Gen.RateLimitLegacy"
+out = "RateLimitLegacy.lean"
+args = ["--follow-imports", "--fn", "clamp_clock_drift,calc_remaining_burst,ceil_ns_to_sec,clamp_edge_max_clients,calc_edge_bucket_cap"]
+
+[[targets]]
+src = "rfc/h2.goose"
+namespace = "WingProofs.Gen.RfcH2"
+out = "RfcH2.lean"
+args = ["--follow-imports", "--fn", "validate_stream_id_association,validate_goaway_last_stream_id"]
+
+[[targets]]
+src = "rfc/http.goose"
+namespace = "WingProofs.Gen.RfcHttp"
+out = "RfcHttp.lean"
+args = ["--follow-imports", "--fn", "is_empty_body_status,is_redirect_status,is_heuristically_cacheable_status,is_safe_for_early_data,is_valid_dpop_nonce,is_standard_jws_header_param,is_jwt_standard_claim_name,is_grease_token_type"]
+
+[[targets]]
+src = "rfc/tls.goose"
+namespace = "WingProofs.Gen.RfcTls"
+out = "RfcTls.lean"
+args = ["--follow-imports", "--fn", "is_valid_ccs_payload,is_known_tls_extension,is_permitted_cert_req_extension,is_forbidden_cert_req_extension,is_forbidden_nst_extension,is_forbidden_ch_extension,is_permitted_sh_extension,is_permitted_hrr_extension,is_permitted_ee_extension,is_forbidden_ee_extension,is_supported_tls13_cipher_suite,tls13_cipher_suite_key_len,tls13_cipher_suite_hash_len,is_valid_compression_algorithm,is_within_decompression_ratio,is_x25519_pq_group,is_post_quantum_group,is_forbidden_tls13_sig_scheme,is_forbidden_cert_signature_algorithm,is_grease_u16"]
+
+[[targets]]
+src = "rfc/ws.goose"
+namespace = "WingProofs.Gen.RfcWs"
+out = "RfcWs.lean"
+args = ["--follow-imports", "--fn", "is_ws_control_opcode,is_valid_ws_opcode,is_valid_ws_close_code"]
+
+[[targets]]
+src = "tls/asn1.goose"
+namespace = "WingProofs.Gen.TlsAsn1"
+out = "TlsAsn1.lean"
+args = ["--follow-imports", "--fn", "asn1_read_be_u16,asn1_read_be_u24,asn1_read_be_u32,validate_asn1_integer,span_slice,span_from_end"]
+
+[[targets]]
+src = "core/time/token_bucket.goose"
+namespace = "WingProofs.Gen.TokenBucket"
+out = "TokenBucket.lean"
+args = ["--follow-imports", "--fn", "token_bucket_refill,token_bucket_consume"]
+
+[[targets]]
+src = "core/url/ip.goose"
+namespace = "WingProofs.Gen.UrlIp"
+out = "UrlIp.lean"
+args = ["--follow-imports", "--fn", "is_valid_ipv4_format,strip_ipv6_brackets,is_scoped_ipv6_for_zone_id,validate_zone_id,parse_ipv4_decimal_octet,parse_ipv6_hex_piece,is_ipv4_mapped_v6,normalize_ip_for_match,normalize_cidr_for_match,ip_addr_equals,match_cidr_prefix_bits,cidr_contains_ip,cidr_contains_cidr,validate_http_host_port,is_valid_http_host_regname"]
+
+[[targets]]
+src = "core/crypto/base64.goose"
+namespace = "WingProofs.Gen.WingBase64"
+out = "WingBase64.lean"
+args = ["--follow-imports", "--fn", "base64_encode_common_sextet,base64_decode_sextet,base64_unpadded_len,is_valid_base64_padded_common,base64url_val,is_valid_padded_base64url,is_valid_base64url,base64_val,is_valid_base64"]
+
+[[targets]]
+src = "core/math/bits.goose"
+namespace = "WingProofs.Gen.WingBits"
+out = "WingBits.lean"
+args = ["--follow-imports", "--fn", "rotl32,rotr32,rotl64,rotr64,is_pow2_u64,next_pow2_u64,read_le_u16,read_le_u24,read_le_u32,read_le_u64,read_be_u16,read_be_u24,read_be_u32,read_be_u64,write_le_u16,write_le_u32,write_le_u64,swar_eq_mask,swar_has_zero_byte,swar_has_byte,swar_has_ctl_or_del"]
+
+[[targets]]
+src = "core/compress/checksum.goose"
+namespace = "WingProofs.Gen.WingChecksum"
+out = "WingChecksum.lean"
+args = ["--follow-imports", "--fn", "xxh64_rotl,xxh64_round,xxh64_merge_round,xxh64_avalanche,xxh64,xxh64_digest_32"]
+
+[[targets]]
+src = "core/bytes/parse.goose"
+namespace = "WingProofs.Gen.WingParse"
+out = "WingParse.lean"
+args = ["--follow-imports", "--fn", "hex_digit_to_val,parse_dec_bounded,parse_u64_dec,parse_i64_dec,parse_u32_dec,parse_i32_dec"]
+
+[[targets]]
+src = "core/bytes/utf8.goose"
+namespace = "WingProofs.Gen.WingUtf8"
+out = "WingUtf8.lean"
+args = ["--follow-imports", "--fn", "is_pure_ascii,find_crlf,skip_utf8_dfa_ascii_run,validate_utf8,decode_utf8,decode_last_utf8,decode_utf8_lossy,decode_last_utf8_lossy"]
+
+[[targets]]
+src = "wire/budget.goose"
+namespace = "WingProofs.Gen.WireBudget"
+out = "WireBudget.lean"
+args = ["--follow-imports", "--fn", "is_budget_within_envelope,h1_connection_ram_budget,h2_connection_ram_budget,h3_connection_ram_budget,tls_connection_ram_budget,dns_packet_ram_budget,verify_ingress_budget_bounds"]
+
+[[targets]]
+src = "wire/h1.goose"
+namespace = "WingProofs.Gen.WireH1"
+out = "WireH1.lean"
+args = ["--follow-imports", "--fn", "is_valid_h1_request_target,is_valid_h1_host_value,h1_request_framing_valid,h1_response_framing_valid,is_valid_h1_reason_phrase,scan_h1_wire_field_name,has_bare_cr_or_lf"]
+
+[[targets]]
+src = "auth/acme_wire.goose"
+namespace = "WingProofs.Gen.AuthAcme"
+out = "AuthAcme.lean"
+args = ["--fn", "parse_acme_order_status,parse_acme_challenge_status,parse_acme_authz_status,mark_acme_key_seen"]
+
+[[targets]]
+src = "auth/digest_internal.goose"
+namespace = "WingProofs.Gen.AuthDigest"
+out = "AuthDigest.lean"
+args = ["--fn", "try_mark_digest_param,digest_param_status_from_bool"]
+
+[[targets]]
+src = "auth/dpop_leaf_internal.goose"
+namespace = "WingProofs.Gen.AuthDpop"
+out = "AuthDpop.lean"
+args = ["--fn", "dpop_ec_curve_coord_len,is_asymmetric_dpop_alg,dpop_rsa_alg_bits"]
+
+[[targets]]
+src = "auth/jwe.goose"
+namespace = "WingProofs.Gen.AuthJwe"
+out = "AuthJwe.lean"
+args = ["--fn", "jwe_enc_key_len"]
+
+[[targets]]
+src = "auth/jwt_core.goose"
+namespace = "WingProofs.Gen.AuthJwt"
+out = "AuthJwt.lean"
+args = ["--follow-imports", "--fn", "parse_jwt_alg,split_jwt_parts,validate_jwt_expiration,validate_jwt_not_before,verify_jwt_algorithm"]
+
+[[targets]]
+src = "core/time/airbrake.goose"
+namespace = "WingProofs.Gen.CoreAirbrake"
+out = "CoreAirbrake.lean"
+args = ["--follow-imports", "--fn", "airbrake_reset,airbrake_arm_header,airbrake_disarm_header,airbrake_header_expired,airbrake_note_cont,airbrake_note_empty"]
+
+[[targets]]
+src = "core/bytes/case.goose"
+namespace = "WingProofs.Gen.CoreBytesCase"
+out = "CoreBytesCase.lean"
+args = ["--fn", "is_ascii_lower,is_ascii_alpha,is_ascii_digit,is_ascii_alphanumeric,is_ascii_hexdigit,is_ascii_vchar,is_ascii_printable,is_tchar,is_uri_unreserved,to_lower_ascii_byte,swar_to_lower_64,swar_to_upper_64,to_lower_ascii"]
+
+[[targets]]
+src = "core/bytes/json.goose"
+namespace = "WingProofs.Gen.CoreBytesJson"
+out = "CoreBytesJson.lean"
+args = ["--fn", "is_json_plain_string,json_short_escape_seq,encode_utf8_scalar_bytes,pack_hex4_u32,combine_utf16_surrogates,map_json_short_escape"]
+
+[[targets]]
+src = "core/bytes/trim.goose"
+namespace = "WingProofs.Gen.CoreBytesTrim"
+out = "CoreBytesTrim.lean"
+args = ["--fn", "is_lws,is_ascii_space,trim_lws_start,trim_lws_end,trim_lws,trim_ascii_space_start,trim_ascii_space_end,trim_ascii_space,trim_start_byte,trim_end_byte,trim_byte"]
+
+[[targets]]
+src = "core/compress/brotli.goose"
+namespace = "WingProofs.Gen.CoreCompressBrotli"
+out = "CoreCompressBrotli.lean"
+args = ["--fn", "bit_reverse_8,decode_cmd_code,push_brotli_dist_ring,compute_brotli_literal_context,resolve_literal_htree_idx,update_brotli_prev_bytes"]
+
+[[targets]]
+src = "core/compress/deflate.goose"
+namespace = "WingProofs.Gen.CoreCompressDeflate"
+out = "CoreCompressDeflate.lean"
+args = ["--fn", "reverse_bits_u32,length_code_index,dist_code_index,validate_incomplete_distance_codes"]
+
+[[targets]]
+src = "core/compress/zstd.goose"
+namespace = "WingProofs.Gen.CoreCompressZstd"
+out = "CoreCompressZstd.lean"
+args = ["--fn", "zstd_high_bit,decode_zstd_window_descriptor,lit_len_to_code,match_len_to_code,offset_to_code,is_valid_windowed_match"]
+
+[[targets]]
+src = "core/crypto/ct.goose"
+namespace = "WingProofs.Gen.CoreCryptoCt"
+out = "CoreCryptoCt.lean"
+args = ["--fn", "ct_is_zero_bit"]
+
+[[targets]]
+src = "core/crypto/ecdsa.goose"
+namespace = "WingProofs.Gen.CoreCryptoEcdsa"
+out = "CoreCryptoEcdsa.lean"
+args = ["--fn", "u256_cmp,limbs_sub,limbs_add_inplace,u384_cmp"]
+
+[[targets]]
+src = "core/crypto/rsa.goose"
+namespace = "WingProofs.Gen.CoreCryptoRsa"
+out = "CoreCryptoRsa.lean"
+args = ["--fn", "rsa_be_cmp,rsa_exp_is_nonzero_bit,is_valid_rsa_public_exponent,parse_der_tlv_header,parse_der_positive_int,parse_rsa_public_key_der"]
+
+[[targets]]
+src = "core/io/cork.goose"
+namespace = "WingProofs.Gen.CoreIoCork"
+out = "CoreIoCork.lean"
+args = ["--fn", "new_cork_buffer,cork_pending,cork_available,cork_is_empty,cork_is_full,cork_as_slice,cork_reset,clear,resize"]
+
+[[targets]]
+src = "core/io/cursor.goose"
+namespace = "WingProofs.Gen.CoreIoCursor"
+out = "CoreIoCursor.lean"
+args = ["--fn", "cursor_from,cursor_len,make_bit_reader,read_bits,builder_init,put_u8,put_u16,put_u24,put_u32,put_bytes"]
+
+[[targets]]
+src = "core/io/page_ring.goose"
+namespace = "WingProofs.Gen.CoreIoPageRing"
+out = "CoreIoPageRing.lean"
+args = ["--fn", "page_ring_available,page_ring_oldest_offset,page_ring_clear,ring_advance_cursor"]
+
+[[targets]]
+src = "core/io/ring.goose"
+namespace = "WingProofs.Gen.CoreIoRing"
+out = "CoreIoRing.lean"
+args = ["--follow-imports", "--fn", "new_ring_buffer,len,cap,available,is_empty,is_full,clear,read_slices,commit_written,contiguous_readable"]
+
+[[targets]]
+src = "core/io/molt.goose"
+namespace = "WingProofs.Gen.CoreMolt"
+out = "CoreMolt.lean"
+args = ["--fn", "molt_next_gen,molt_next_gen_u16,molt_has_op,molt_set_op,molt_clear_op,molt_mask_pending,molt_begin_drain_mask,molt_can_reclaim_mask,molt_arm,molt_begin_op,molt_cancel_op_bit,molt_begin_drain,molt_finish_op,molt_can_reclaim,molt_reclaim"]
+
+[[targets]]
+src = "core/math/flat_index.goose"
+namespace = "WingProofs.Gen.CoreMathFlatIndex"
+out = "CoreMathFlatIndex.lean"
+args = ["--follow-imports", "--fn", "flat_index_hash_u64,flat_index_clear,swar_tag_byte,swar_match_byte,swar_match_empty,swar_match_free,swar_slices_valid"]
+
+[[targets]]
+src = "core/time/duration.goose"
+namespace = "WingProofs.Gen.CoreTimeDuration"
+out = "CoreTimeDuration.lean"
+args = ["--follow-imports", "--fn", "nanos,as_nanos,as_micros,as_millis,as_secs,abs,is_zero,is_negative,compare,round"]
+
+[[targets]]
+src = "core/url/idna.goose"
+namespace = "WingProofs.Gen.CoreUrlIdna"
+out = "CoreUrlIdna.lean"
+args = ["--fn", "punycode_adapt,has_valid_punycode_hyphens,uts46_is_label_separator,punycode_find_next_min_cp,punycode_base36_digit,is_valid_punycode_basic_prefix,punycode_decode_delta,is_valid_decoded_non_ascii_scalar"]
+
+[[targets]]
+src = "fingerprint/akamai_internal.goose"
+namespace = "WingProofs.Gen.FpAkamai"
+out = "FpAkamai.lean"
+args = ["--fn", "format_akamai_pseudo_headers,pseudo_header_bit,has_all_four_pseudo_headers"]
+
+[[targets]]
+src = "fingerprint/profile.goose"
+namespace = "WingProofs.Gen.FpProfile"
+out = "FpProfile.lean"
+args = ["--fn", "is_allowed_tls_cipher,grease_u16_from_nibble"]
+
+[[targets]]
+src = "net/driver/af_xdp.goose"
+namespace = "WingProofs.Gen.NetAfXdp"
+out = "NetAfXdp.lean"
+args = ["--fn", "xsk_is_loopback_fd,xsk_validate_umem_span,xsk_validate_fill_offset,new_af_xdp_socket"]
+
+[[targets]]
+src = "net/tunnel_internal.goose"
+namespace = "WingProofs.Gen.NetTunnel"
+out = "NetTunnel.lean"
+args = ["--fn", "has_invalid_header_value_byte,is_valid_unbracketed_host,is_valid_connect_reason_phrase,has_ctrl_or_space_bytes,is_valid_socks_domain,is_forbidden_connect_udp_host_byte,host_mask_for_rem_bits,has_zero_host_bits,is_valid_ip_range,is_all_zero_ip_bytes"]
+
+[[targets]]
+src = "net/driver/uring.goose"
+namespace = "WingProofs.Gen.NetUring"
+out = "NetUring.lean"
+args = ["--fn", "uring_prep_send,uring_prep_recv,uring_prep_accept,uring_prep_cancel,uring_prep_accept_multishot,uring_prep_sqe_recv_multishot,uring_prep_recvmsg,uring_prep_poll_add,uring_prep_poll_remove,is_valid_pbuf_ring_entries,uring_buf_ring_recycle,extract_uring_cqe_buffer_id,is_terminal_uring_cqe"]
+
+[[targets]]
+src = "security/csrf.goose"
+namespace = "WingProofs.Gen.SecurityCsrf"
+out = "SecurityCsrf.lean"
+args = ["--fn", "is_nonzero_csrf_mask"]
+
+[[targets]]
+src = "security/policy_internal.goose"
+namespace = "WingProofs.Gen.SecurityPolicy"
+out = "SecurityPolicy.lean"
+args = ["--fn", "is_private_ipv4_octets,is_private_ipv4_4octets,pack_flexible_ipv4_octets,ipv6_octs_all_zero,is_ipv4_mapped_octs,is_siit_translated_octs,is_private_or_reserved_ipv6_octets,is_invalid_ipv4_octet_state,is_cloud_metadata_or_reserved_ipv4_4octets,is_aws_ipv6_imds_octs,is_cloud_metadata_or_reserved_ipv6_octets"]
+
+[[targets]]
+src = "security/privacypass_internal.goose"
+namespace = "WingProofs.Gen.SecurityPrivacyPass"
+out = "SecurityPrivacyPass.lean"
+args = ["--fn", "is_valid_quoted_pair_byte,is_valid_qdtext_byte,is_all_zero_bytes"]
+
+[[targets]]
+src = "security/ssrf.goose"
+namespace = "WingProofs.Gen.SecuritySsrf"
+out = "SecuritySsrf.lean"
+args = ["--fn", "new_ssrf_guard_policy,is_dangerous_service_port,is_reserved_ipv4_octets,is_ipv4_mapped_v6_octets,octets_all_zero,is_reserved_ipv6_octets,is_forbidden_proxy_port,is_udp_amplification_port"]
+
+[[targets]]
+src = "server/pool.goose"
+namespace = "WingProofs.Gen.ServerPool"
+out = "ServerPool.lean"
+args = ["--fn", "new_sync_head_release,mark_head_released,new_inline_handler_future,complete_inline_future,new_connection_timer,notify_request_start,notify_request_end,is_connection_tick_due"]
+
+[[targets]]
+src = "tls/handshake_internal.goose"
+namespace = "WingProofs.Gen.TlsHandshakeFsm"
+out = "TlsHandshakeFsm.lean"
+args = ["--follow-imports", "--fn", "client_wait_pre_transition,client_wait_cert_cr_transition,client_wait_cert_or_cv_transition,client_wait_post_transition,server_wait_initial_transition,server_wait_cert_step,server_wait_cv_step,server_wait_done_transition,has_consecutive_dots,is_sni_digit_or_dot,is_ip_literal_or_invalid,is_valid_sni_ldh_labels,validate_sni_host_bytes,is_http11_name,select_alpn_result,is_tls_grease_u16"]
+
+[[targets]]
+src = "tls/handshake_wire_internal.goose"
+namespace = "WingProofs.Gen.TlsHandshakeWire"
+out = "TlsHandshakeWire.lean"
+args = ["--fn", "validate_hrr_count,validate_hrr_cipher_suite,validate_server_early_data_cipher"]
+
+[[targets]]
+src = "tls/key_schedule.goose"
+namespace = "WingProofs.Gen.TlsKeySchedule"
+out = "TlsKeySchedule.lean"
+args = ["--fn", "strike_register_rotate,truncate_client_hello_for_binder,validate_psk_identities_and_binders_count"]
+
+[[targets]]
+src = "tls/pki_nc_san_internal.goose"
+namespace = "WingProofs.Gen.TlsPkiNc"
+out = "TlsPkiNc.lean"
+args = ["--fn", "x509_check_mask_byte,x509_is_ipv4_literal,x509_is_dn_unsupported_string_tag"]
+
+[[targets]]
+src = "tls/record.goose"
+namespace = "WingProofs.Gen.TlsRecord"
+out = "TlsRecord.lean"
+args = ["--fn", "slice_get_u8,slice_read_u8,slice_get_bytes,slice_get_u8_length_prefixed,increment_record_seq_num,ct_compare_tag16,validate_change_cipher_spec_record,quic_extract_hp_sample"]
+
+[[targets]]
+src = "tls/record_internal.goose"
+namespace = "WingProofs.Gen.TlsRecordInternal"
+out = "TlsRecordInternal.lean"
+args = ["--fn", "tls_be_u16_head,tls_be_u24_head,tls_be_u32_head,quic_crypto_offset_delta"]
+
+[[targets]]
+src = "tls/x509_san.goose"
+namespace = "WingProofs.Gen.TlsX509San"
+out = "TlsX509San.lean"
+args = ["--fn", "x509_strip_trailing_dot,match_ip_name_constraint"]
+
+[[targets]]
+src = "net/proxy_protocol_internal.goose"
+namespace = "WingProofs.Gen.NetProxyProtocol"
+out = "NetProxyProtocol.lean"
+args = ["--follow-imports", "--fn", "validate_proxy_v2_preamble,parse_proxy_v2_command,parse_proxy_v2_family_transport,pp2_is_zero_4,pp2_is_zero_16,pp2_is_ipv4_mapped_16,calc_proxy_v2_sub_tlv_len"]
+
+[[targets]]
+src = "net/pool_internal.goose"
+namespace = "WingProofs.Gen.NetPoolInternal"
+out = "NetPoolInternal.lean"
+args = ["--follow-imports", "--fn", "is_epoll_rdhup_signaled,is_pool_key_overflowed,pool_scheme_to_u64,is_all_numeric_dot_host,is_origin_group_unused,retry_after_sec_to_ms_sat"]
+
+[[targets]]
+src = "net/poller_internal.goose"
+namespace = "WingProofs.Gen.NetPoller"
+out = "NetPoller.lean"
+args = ["--follow-imports", "--fn", "poll_flags_to_interest,interest_to_epoll_flags,interest_to_uring_poll_mask,next_poller_reg_gen,poller_uring_user_data,is_coarse_timeout_expired,map_uring_revents_to_poll_flags,map_kevent_to_poll_flags,uring_events_to_poll_mask,uring_poll_mask_to_events"]
+
+[[targets]]
+src = "net/io_host_internal.goose"
+namespace = "WingProofs.Gen.NetIoHost"
+out = "NetIoHost.lean"
+args = ["--follow-imports", "--fn", "io_error_from_errno,io_error_from_uring_res,next_link_gen,host_uring_tag,host_rio_rx_offset,host_rio_tx_offset,desired_poll_mask,host_slot_has_inflight_ops"]
+
+[[targets]]
+src = "net/goose_io.goose"
+namespace = "WingProofs.Gen.NetGooseIo"
+out = "NetGooseIo.lean"
+args = ["--follow-imports", "--fn", "is_valid,is_listener,is_empty,failed,next_slot_gen,connect_failure_from_errno"]
+
+[[targets]]
+src = "net/accel.goose"
+namespace = "WingProofs.Gen.NetAccel"
+out = "NetAccel.lean"
+args = ["--follow-imports", "--fn", "next_reactor_slot_gen,reactor_slot_inflight_any,uring_tx_buf_span,reactor_accel_slot_token,reactor_accel_match_token,reactor_accel_match_any_token"]
+
+[[targets]]
+src = "net/retry.goose"
+namespace = "WingProofs.Gen.NetRetry"
+out = "NetRetry.lean"
+args = ["--follow-imports", "--fn", "new_backoff_config,uniform_random,new_host_circuit_breaker,new_adaptive_retry_budget,record_primary_request,allow_retry_budget"]
+
+[[targets]]
+src = "net/isolation.goose"
+namespace = "WingProofs.Gen.NetIsolation"
+out = "NetIsolation.lean"
+args = ["--follow-imports", "--fn", "network_anonymization_key_equals,has_invalid_partition_key_byte,network_isolation_key_equals,empty_network_isolation_key"]
+
+[[targets]]
+src = "client/acme.goose"
+namespace = "WingProofs.Gen.ClientAcme"
+out = "ClientAcme.lean"
+args = ["--follow-imports", "--fn", "is_valid_replay_nonce,order_reached_poll_target,is_pollable_order_status"]
+
+[[targets]]
+src = "client/replay_guard.goose"
+namespace = "WingProofs.Gen.ClientReplayGuard"
+out = "ClientReplayGuard.lean"
+args = ["--follow-imports", "--fn", "evaluate_early_data_request,evaluate_early_data_response"]
+
+[[targets]]
+src = "client/internal.goose"
+namespace = "WingProofs.Gen.ClientRedirect"
+out = "ClientRedirect.lean"
+args = ["--follow-imports", "--fn", "redirect_error_to_string,should_drop_referrer,is_origin_only_referrer,is_redirect_rewritten_payload_header"]
+
+[[targets]]
+src = "client/stream.goose"
+namespace = "WingProofs.Gen.ClientStream"
+out = "ClientStream.lean"
+args = ["--follow-imports", "--fn", "is_complete,has_error,client_window_on_ingress,client_window_can_receive,client_window_on_consume,reset_abort"]
+
+[[targets]]
+src = "server/router_internal.goose"
+namespace = "WingProofs.Gen.ServerRouter"
+out = "ServerRouter.lean"
+args = ["--follow-imports", "--fn", "pso_mask_to_srv_ingress,pso_mask_to_srv_egress,srv_masks_to_pso_mask,is_empty_root_node,has_valid_route_braces,is_dot_dot_segment,checked_route_u16_add,is_valid_route_pct_triplet,is_valid_canonical_path_component,is_already_canonical_route_path"]
+
+[[targets]]
+src = "server/internal.goose"
+namespace = "WingProofs.Gen.ServerInternal"
+out = "ServerInternal.lean"
+args = ["--follow-imports", "--fn", "classify_cache_age,advance_high_water_mark,is_valid_slot,soa_free_decode_l1,soa_table_columns_aligned"]
+
+[[targets]]
+src = "server/pipeline_internal.goose"
+namespace = "WingProofs.Gen.ServerPipeline"
+out = "ServerPipeline.lean"
+args = ["--follow-imports", "--fn", "csrf_target_scheme,cors_short_circuit_outcome"]
+
+[[targets]]
+src = "server/pipeline_ingress_internal.goose"
+namespace = "WingProofs.Gen.ServerPipelineIngress"
+out = "ServerPipelineIngress.lean"
+args = ["--follow-imports", "--fn", "is_valid_forwarded_port,has_custom_forwarding_header,is_canonical_ipv4_fast,resolve_auth_wall_ns"]
+
+[[targets]]
+src = "server/packed_router.goose"
+namespace = "WingProofs.Gen.ServerPackedRouter"
+out = "ServerPackedRouter.lean"
+args = ["--follow-imports", "--fn", "make_packed_meta,add_u16_len,calc_packed_catchall_span"]
+
+[[targets]]
+src = "server/stream_internal.goose"
+namespace = "WingProofs.Gen.ServerStream"
+out = "ServerStream.lean"
+args = ["--follow-imports", "--fn", "cork_flush_error_code,h3_max_data_payload_for_credit,calc_window_threshold"]
+
+[[targets]]
+src = "server/reply.goose"
+namespace = "WingProofs.Gen.ServerReply"
+out = "ServerReply.lean"
+args = ["--follow-imports", "--fn", "is_safe_redirect_location"]
+
+[[targets]]
+src = "tls/handshake.goose"
+namespace = "WingProofs.Gen.TlsHandshake"
+out = "TlsHandshake.lean"
+args = ["--follow-imports", "--fn", "validate_client_handshake_transition,is_hello_retry_request,validate_server_random_downgrade,parse_key_update"]
+
+[[targets]]
+src = "tls/ech_internal.goose"
+namespace = "WingProofs.Gen.TlsEch"
+out = "TlsEch.lean"
+args = ["--follow-imports", "--fn", "is_valid_dns_char,is_ipv4_numeric_label,validate_ech_dns_label,validate_ech_public_name_bytes,is_supported_ech_cipher,ech_config_allows_cipher,calc_ech_padding_len"]
+
+[[targets]]
+src = "tls/pki_crl_internal.goose"
+namespace = "WingProofs.Gen.TlsPkiCrl"
+out = "TlsPkiCrl.lean"
+args = ["--follow-imports", "--fn", "validate_crl_serial_length,crl_validate_temporal,crl_serials_equal_canonical"]
+
+[[targets]]
+src = "tls/pki_ocsp_internal.goose"
+namespace = "WingProofs.Gen.TlsPkiOcsp"
+out = "TlsPkiOcsp.lean"
+args = ["--follow-imports", "--fn", "x509_validate_ocsp_temporal"]
+
+[[targets]]
+src = "tls/internal.goose"
+namespace = "WingProofs.Gen.TlsInternal"
+out = "TlsInternal.lean"
+args = ["--follow-imports", "--fn", "parse_2digit,validate_time_fields,civil_to_epoch_seconds,pack_sct_timestamp_ms,pss_expected_salt_len,is_valid_rsa_pubkey_min_bits,pem_is_ws,pem_is_label_char,pem_is_valid_label"]
+
+[[targets]]
+src = "tls/sct.goose"
+namespace = "WingProofs.Gen.TlsSct"
+out = "TlsSct.lean"
+args = ["--follow-imports", "--fn", "sct_entry_wire_len,ct_quorum_satisfied"]
+
+[[targets]]
+src = "tls/x509_chain_internal.goose"
+namespace = "WingProofs.Gen.TlsX509Chain"
+out = "TlsX509Chain.lean"
+args = ["--follow-imports", "--fn", "validate_chain_cert_validity,x509_validate_anchor_validity"]
+
+[[targets]]
+src = "auth/pkce.goose"
+namespace = "WingProofs.Gen.AuthPkce"
+out = "AuthPkce.lean"
+args = ["--follow-imports", "--fn", "is_valid_code_verifier"]
+
+[[targets]]
+src = "auth/oauth_internal.goose"
+namespace = "WingProofs.Gen.AuthOauth"
+out = "AuthOauth.lean"
+args = ["--follow-imports", "--fn", "is_acme_base64url_chars,is_valid_acme_thumbprint,is_valid_acme_challenge_slot,mark_device_auth_key_seen,is_uri_unreserved_bytes,mark_introspection_key_seen"]
+
+[[targets]]
+src = "auth/device_grant.goose"
+namespace = "WingProofs.Gen.AuthDeviceGrant"
+out = "AuthDeviceGrant.lean"
+args = ["--follow-imports", "--fn", "step_device_poll_interval,parse_device_poll_error"]
+
+[[targets]]
+src = "auth/jwk_internal.goose"
+namespace = "WingProofs.Gen.AuthJwk"
+out = "AuthJwk.lean"
+args = ["--follow-imports", "--fn", "jwk_key_type_to_string,parse_jwk_key_type,classify_jwk_key_op"]
+
+[[targets]]
+src = "auth/jwt_internal.goose"
+namespace = "WingProofs.Gen.AuthJwtInternal"
+out = "AuthJwtInternal.lean"
+args = ["--follow-imports", "--fn", "max_jwt_header_json_len,max_jwt_claims_json_len,jwt_fits_stack_4096"]
+
+[[targets]]
+src = "auth/internal.goose"
+namespace = "WingProofs.Gen.AuthInternal"
+out = "AuthInternal.lean"
+args = ["--follow-imports", "--fn", "jwt_alg_to_string,hmac_min_key_len,is_valid_quoted_digest_byte,is_digest_token_delim,has_nonzero_byte_32"]
+
+[[targets]]
+src = "security/fetch_policy_internal.goose"
+namespace = "WingProofs.Gen.SecurityFetchPolicy"
+out = "SecurityFetchPolicy.lean"
+args = ["--follow-imports", "--fn", "is_valid_sf_param_key,is_valid_sf_quoted_val,is_valid_sf_bool,is_valid_sf_token,is_valid_sf_binary,is_valid_origin_port,strip_default_origin_port"]
+
+[[targets]]
+src = "security/crypto_jar.goose"
+namespace = "WingProofs.Gen.SecurityCryptoJar"
+out = "SecurityCryptoJar.lean"
+args = ["--follow-imports", "--fn", "active_key,set_active_key_id,find_key,needs_rotation,new_private_jar,new_signed_jar"]
+
+[[targets]]
+src = "core/crypto/blake3.goose"
+namespace = "WingProofs.Gen.CoreCryptoBlake3"
+out = "CoreCryptoBlake3.lean"
+args = ["--follow-imports", "--fn", "blake3_permute,blake3_first_8,blake3_new_chunk_state,blake3_chunk_len,blake3_chunk_start_flag,blake3_parent_output,blake3_new_internal,blake3_hasher_new"]
+
+[[targets]]
+src = "core/time/calendar.goose"
+namespace = "WingProofs.Gen.CoreTimeCalendar"
+out = "CoreTimeCalendar.lean"
+args = ["--follow-imports", "--fn", "is_leap_year,days_in_month"]
+
+[[targets]]
+src = "core/time/time.goose"
+namespace = "WingProofs.Gen.CoreTimeTime"
+out = "CoreTimeTime.lean"
+args = ["--follow-imports", "--fn", "unix,is_zero,compare,before,after,utc,tz_offset"]
+
+[[targets]]
+src = "core/io/types.goose"
+namespace = "WingProofs.Gen.CoreIoTypes"
+out = "CoreIoTypes.lean"
+args = ["--follow-imports", "--fn", "io_link_is_valid,io_link_slot,io_link_gen,io_link_owner,wake_token_is_valid"]
+
+[[targets]]
+src = "core/math/random.goose"
+namespace = "WingProofs.Gen.CoreMathRandom"
+out = "CoreMathRandom.lean"
+args = ["--follow-imports", "--fn", "splitmix64,new_wyrand,next_u64,next_u32,fast_range_biased_u64"]
+
+[[targets]]
+src = "core/bytes/split.goose"
+namespace = "WingProofs.Gen.CoreBytesSplit"
+out = "CoreBytesSplit.lean"
+args = ["--follow-imports", "--fn", "make_byte_tokenizer,token_rest,find_unquoted_byte,split_once_unquoted_byte"]
+
+# ============================================================================
+# Unregistered prove-protocols Wave 1+2 targets (69 modules)
+# ============================================================================
+
+# status: stale-0.7.0 (DRIFT: +2/-0L (follow=True))
+[[targets]]
+src = "cookie/canonical.goose"
+namespace = "WingProofs.Gen.CookieCanonical"
+out = "CookieCanonical.lean"
+args = ["--follow-imports", "--fn", "is_expired,payload_size,matches_path"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "cookie/limits.goose"
+namespace = "WingProofs.Gen.CookieLimits"
+out = "CookieLimits.lean"
+args = ["--follow-imports", "--fn", "has_prohibited_ctl,is_valid_cookie_name,is_cookie_octet,is_valid_cookie_val"]
+
+# status: stale-0.7.0 (DRIFT: +2/-10L (follow=True))
+[[targets]]
+src = "cookie/policy.goose"
+namespace = "WingProofs.Gen.CookiePolicy"
+out = "CookiePolicy.lean"
+args = ["--follow-imports", "--fn", "is_sendable_for_samesite,can_set_for_context"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "dns/internal.goose"
+namespace = "WingProofs.Gen.DnsInternal"
+out = "DnsInternal.lean"
+args = ["--follow-imports", "--fn", "effective_entry_ttl,eval_cache_entry_status,read_dns_u16,read_dns_u32,validate_svc_params_framing,is_valid_wire_label,is_u16_in_slice,has_ptr_in_range,is_supported_data_rr_type"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "grpc/connect_internal.goose"
+namespace = "WingProofs.Gen.GrpcConnect"
+out = "GrpcConnect.lean"
+args = ["--follow-imports", "--fn", "is_valid_percent_encoded_component,connect_error_http_status"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "grpc/framing.goose"
+namespace = "WingProofs.Gen.GrpcFraming"
+out = "GrpcFraming.lean"
+args = ["--follow-imports", "--fn", "decode_lpm_slice,pb_read_varint,pb_skip_field"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "grpc/internal.goose"
+namespace = "WingProofs.Gen.GrpcInternal"
+out = "GrpcInternal.lean"
+args = ["--follow-imports", "--fn", "merge_varint_septet,is_metadata_key_char,is_message_unencoded,convert_timeout_unit,protowire_varint_len,clamp_utf8_prefix_len,read_pb_tag,is_compressed_grpc_encoding,classify_compress_error"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "grpc/server_internal.goose"
+namespace = "WingProofs.Gen.GrpcServerInternal"
+out = "GrpcServerInternal.lean"
+args = ["--follow-imports", "--fn", "is_valid_path_segment,compute_safe_deadline,is_reserved_header,is_valid_bin_segment,is_supported_encoding,calc_grpc_gzip_limit"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "grpc/constants.goose"
+namespace = "WingProofs.Gen.GrpcStatus"
+out = "GrpcStatus.lean"
+args = ["--follow-imports", "--fn", "status_from_http,h2_error_to_status"]
+
+# status: stale-0.7.0 (DRIFT: +1/-100L (follow=True))
+[[targets]]
+src = "h1/fast.goose"
+namespace = "WingProofs.Gen.H1Fast"
+out = "H1Fast.lean"
+args = ["--follow-imports", "--fn", "classify_method,fast_incomplete_or_431,fast_wants_close,fast_status_line,rep_fail,rep_overflow,reset_req_reply"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "h1/router.goose"
+namespace = "WingProofs.Gen.H1Router"
+out = "H1Router.lean"
+args = ["--fn", "param_by_name,pop_last_path_segment,inspect_pattern_segment,is_better_route_candidate"]
+
+# status: stale-0.7.0 (DRIFT: +7/-0L (follow=True))
+[[targets]]
+src = "http2/connection.goose"
+namespace = "WingProofs.Gen.H2Conn"
+out = "H2Conn.lean"
+args = ["--follow-imports", "--fn", "validate_data_stream_state,ack_control_frame_flushed"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "http2/frames_internal.goose"
+namespace = "WingProofs.Gen.H2FramesInternal"
+out = "H2FramesInternal.lean"
+args = ["--follow-imports", "--fn", "h2_read_be_u16,h2_read_be_u24,h2_read_be_u32,is_valid_h2_origin_scheme,is_valid_h2_origin_port,calc_altsvc_payload_len,is_multiple_of_six,validate_fixed_frame_length,min_variable_frame_length,validate_frame_type_length"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "http2/hpack_internal.goose"
+namespace = "WingProofs.Gen.H2HpackInternal"
+out = "H2HpackInternal.lean"
+args = ["--follow-imports", "--fn", "validate_h2_field_name,is_forbidden_authority_byte,is_forbidden_path_byte,validate_pseudo_status_code,is_forbidden_h2_trailer,validate_h2_te_header,is_valid_connect_port"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "http2/internal.goose"
+namespace = "WingProofs.Gen.H2Internal"
+out = "H2Internal.lean"
+args = ["--follow-imports", "--fn", "should_keep_idle_priority,is_empty_frame_payload,calc_headers_hpack_len,calc_push_promise_hpack_len,ctz_urgency_mask"]
+
+# status: stale-0.7.0 (DRIFT: +1/-0L (follow=True))
+[[targets]]
+src = "http3/connection_internal.goose"
+namespace = "WingProofs.Gen.H3ConnInternal"
+out = "H3ConnInternal.lean"
+args = ["--follow-imports", "--fn", "has_opened_push_id,has_promised_push_id,h3_varint_wire_len,is_push_uni_stream,is_known_h3_control_frame,is_critical_uni_stream"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "http3/framing.goose"
+namespace = "WingProofs.Gen.H3Framing"
+out = "H3Framing.lean"
+args = ["--follow-imports", "--fn", "parse_frame_header,parse_goaway_frame,parse_cancel_push,parse_max_push_id,decode_h3_datagram,decode_wt_bidi_stream_header"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "http3/internal.goose"
+namespace = "WingProofs.Gen.H3Internal"
+out = "H3Internal.lean"
+args = ["--follow-imports", "--fn", "is_valid_ascii_origin,qpack_candidate_range,qpack_entry_cost,is_qpack_token_char,record_dynamic_abs_used,is_valid_authority_or_host,has_ctl_chars,is_forbidden_connection_header,is_valid_http_method_token,is_valid_uri_scheme"]
+
+# status: stale-0.7.0 (HISS_ERR: http3/qpack_internal.goose:138:11: hiss: unsupported calls skipped fn validate_qpack_field_val (in validate_literal_inputs))
+[[targets]]
+src = "http3/qpack_internal.goose"
+namespace = "WingProofs.Gen.H3QpackInternal"
+out = "H3QpackInternal.lean"
+args = ["--follow-imports", "--fn", "qpack_plan_eviction,validate_literal_inputs,resolve_qpack_dyn_abs"]
+
+# status: stale-0.7.0 (DRIFT: +1/-0L (follow=True))
+[[targets]]
+src = "http3/stream_internal.goose"
+namespace = "WingProofs.Gen.H3StreamInternal"
+out = "H3StreamInternal.lean"
+args = ["--follow-imports", "--fn", "validate_h3_pseudo_headers,validate_pseudo_status,validate_pseudo_method,validate_pseudo_scheme,validate_pseudo_path,validate_pseudo_protocol,is_connect_tunnel_success,is_valid_push_promise_id,is_h3_data_allowed,is_better_h3_tx_candidate"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "http/cache/cache_control.goose"
+namespace = "WingProofs.Gen.HttpCacheControl"
+out = "HttpCacheControl.lean"
+args = ["--follow-imports", "--fn", "is_no_store,is_no_cache,is_must_revalidate,is_proxy_revalidate,is_must_understand,is_private,is_public,is_immutable,is_only_if_cached,is_no_transform,has_invalid_freshness,has_max_age,has_s_maxage,has_max_stale,has_min_fresh,has_stale_while_revalidate,has_stale_if_error,parse_delta_seconds,has_unclosed_quote_cc"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "http/cache/freshness.goose"
+namespace = "WingProofs.Gen.HttpCacheFreshness"
+out = "HttpCacheFreshness.lean"
+args = ["--follow-imports", "--fn", "new_cache_timestamps,with_monotonic,compute_apparent_age,compute_corrected_initial_age"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "http/cache/internal.goose"
+namespace = "WingProofs.Gen.HttpCachePolicy"
+out = "HttpCachePolicy.lean"
+args = ["--follow-imports", "--fn", "is_valid_cache_host_header,evaluate_suffix_byte_range,evaluate_stale_allowance,evaluate_stale_if_error"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "http/cache/validators.goose"
+namespace = "WingProofs.Gen.HttpCacheValidators"
+out = "HttpCacheValidators.lean"
+args = ["--follow-imports", "--fn", "weak_eq,strong_eq"]
+
+# status: stale-0.7.0 (DRIFT: +25/-4L (follow=True))
+[[targets]]
+src = "http/headers/internal.goose"
+namespace = "WingProofs.Gen.HttpHeadersInternal"
+out = "HttpHeadersInternal.lean"
+args = ["--follow-imports", "--fn", "siphash_round,is_valid_reason_phrase,parse_icy_status_line,parse_http_status_line,calc_entry_match_bytes,can_insert_header,needs_header_byte_sanitization,should_update_header_304,consume_empty_header_terminator"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "http/headers.goose"
+namespace = "WingProofs.Gen.HttpHeadersMeta"
+out = "HttpHeadersMeta.lean"
+args = ["--follow-imports", "--fn", "is_ok,is_continuation,is_sensitive,is_cookie_state,is_challenge,is_security_state,is_non_cacheable,validate_host_header_conflict,header_count_spill,entry_byte_cost,is_persisted_header_excluded,is_protected_end_to_end_header"]
+
+# status: stale-0.7.0 (DRIFT: +3/-2L (follow=True))
+[[targets]]
+src = "http/headers/wire_internal.goose"
+namespace = "WingProofs.Gen.HttpHeadersWire"
+out = "HttpHeadersWire.lean"
+args = ["--follow-imports", "--fn", "skip_bws,parse_chunk_ext_name,parse_hex_chunk_value,validate_chunk_size_line_chars,scan_hex_digits,find_significant_hex_start,parse_cl_digits,is_valid_rfc9110_quoted_string,is_line_whitespace_only,has_no_comma_fold"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "http/hsts_nvs_internal.goose"
+namespace = "WingProofs.Gen.HttpHstsNvs"
+out = "HttpHstsNvs.lean"
+args = ["--follow-imports", "--fn", "accumulate_hsts_digit,parse_hsts_digits,parse_hsts_max_age,is_subdomain_of,host_matches_domain,is_localhost_hsts_exempt,try_decode_nvs_pct_octet"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "http/priority.goose"
+namespace = "WingProofs.Gen.HttpPriority"
+out = "HttpPriority.lean"
+args = ["--follow-imports", "--fn", "priority_default,priority_is_default,is_valid_urgency"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "http/problem.goose"
+namespace = "WingProofs.Gen.HttpProblem"
+out = "HttpProblem.lean"
+args = ["--fn", "location_wire_name,is_valid_problem"]
+
+# status: stale-0.7.0 (DRIFT: +9/-15L (follow=True))
+[[targets]]
+src = "http/sfv_sig_internal.goose"
+namespace = "WingProofs.Gen.HttpSfv"
+out = "HttpSfv.lean"
+args = ["--follow-imports", "--fn", "sf_skip_ws,sf_skip_sp,sf_check_escape,is_valid_sf_base64,sf_decode_pct_hex,sf_step_utf8_dfa"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "http/sig_internal.goose"
+namespace = "WingProofs.Gen.HttpSigInternal"
+out = "HttpSigInternal.lean"
+args = ["--follow-imports", "--fn", "is_default_port,is_valid_derived_sig_component,is_valid_component_base,count_component_transforms,expected_comp_param_mask,has_nonzero_bytes,is_valid_rsa_modulus_2048,validate_sign_params_timestamps"]
+
+# status: stale-0.7.0 (DRIFT: +4/-2L (follow=True))
+[[targets]]
+src = "proxy/load_balancer.goose"
+namespace = "WingProofs.Gen.ProxyBalancer"
+out = "ProxyBalancer.lean"
+args = ["--follow-imports", "--fn", "next_prng,evaluate_two_choice"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "proxy/h2_upstream.goose"
+namespace = "WingProofs.Gen.ProxyH2Up"
+out = "ProxyH2Up.lean"
+args = ["--fn", "find_h2_pool_entry"]
+
+# status: stale-0.7.0 (DRIFT: +0/-75L (follow=True))
+[[targets]]
+src = "proxy/headers_internal.goose"
+namespace = "WingProofs.Gen.ProxyHeaders"
+out = "ProxyHeaders.lean"
+args = ["--follow-imports", "--fn", "is_standard_h2_request_pseudo,is_cache_group_header,find_next_via_comma,has_balanced_via_comments,is_valid_accel_redirect_target"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "proxy/health_check.goose"
+namespace = "WingProofs.Gen.ProxyHealth"
+out = "ProxyHealth.lean"
+args = ["--follow-imports", "--fn", "new_health_check_config,record_probe_failure,enter_probing_state"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "proxy/internal.goose"
+namespace = "WingProofs.Gen.ProxyLb"
+out = "ProxyLb.lean"
+args = ["--follow-imports", "--fn", "is_valid_upstream_host,is_backend_routable,gcd_positive_i32,is_valid_probe_path,is_valid_probe_reason_phrase,is_target_concurrency_saturated"]
+
+# status: stale-0.7.0 (DRIFT: +63/-20L (follow=True))
+[[targets]]
+src = "proxy/reverse_proxy.goose"
+namespace = "WingProofs.Gen.ProxyReverse"
+out = "ProxyReverse.lean"
+args = ["--follow-imports", "--fn", "is_canonical_forwarded_metadata_header,can_use_kernel_splice,incoming_slice,advance_read,is_idempotent_http_method,resolve_stream_resp_body_mode"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "proxy/stream_relay.goose"
+namespace = "WingProofs.Gen.ProxyStreamRelay"
+out = "ProxyStreamRelay.lean"
+args = ["--follow-imports", "--fn", "is_sse_content_type,is_interim_1xx_status,calc_rate_limited_cap_for_elapsed"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "quic/AckFrame.goose"
+namespace = "WingProofs.Gen.QuicAck"
+out = "QuicAck.lean"
+args = ["--follow-imports", "--fn", "update_rtt,validate_ecn,compute_pto_duration"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "quic/bbr.goose"
+namespace = "WingProofs.Gen.QuicBbr"
+out = "QuicBbr.lean"
+args = ["--follow-imports", "--fn", "new_pacer,can_send,bbr_bdp,on_congestion_signal,check_startup_full_bandwidth,on_loss"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "quic/dplpmtud.goose"
+namespace = "WingProofs.Gen.QuicDplpmtud"
+out = "QuicDplpmtud.lean"
+args = ["--follow-imports", "--fn", "calc_dplpmtud_probe_payload_size,on_probe_acked,on_probe_lost,on_search_timer"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "quic/endpoint_core_internal.goose"
+namespace = "WingProofs.Gen.QuicEndpointCore"
+out = "QuicEndpointCore.lean"
+args = ["--follow-imports", "--fn", "ep_stream_is_tx_stopped,ep_is_matching_sibling_chunk,ep_calc_peer_stream_limit,ep_is_rx_slot_aborted,ep_is_rx_stream_aborted,ep_poll_rx_readable_signal,ep_calc_remaining_aa_budget,ep_calc_pn_len,ep_calc_drain_duration_ns,ep_calc_idle_deadline_ns,ep_calc_crypto_chunk_aa_need,ep_hash_conn_id_key"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "quic/frames_internal.goose"
+namespace = "WingProofs.Gen.QuicFrames"
+out = "QuicFrames.lean"
+args = ["--follow-imports", "--fn", "quic_valid_offset_len,build_stream_frame_type,decode_reset_stream_frame,decode_stop_sending_frame,decode_max_data_frame,decode_max_stream_data_frame,decode_retire_conn_id_frame,decode_path_challenge_frame,decode_path_response_frame,demux_ack_frequency_frame"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "quic/frames_demux_internal.goose"
+namespace = "WingProofs.Gen.QuicFramesDemux"
+out = "QuicFramesDemux.lean"
+args = ["--follow-imports", "--fn", "demux_flow_limit_frame,demux_stream_control_frame,demux_streams_limit_frame,demux_blocked_frame,demux_path_frame,is_nat_discovery_frame_type,nat_discovery_frame_spec,is_multipath_frame_type,demux_mp_ctrl_frame"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "quic/internal.goose"
+namespace = "WingProofs.Gen.QuicInternal"
+out = "QuicInternal.lean"
+args = ["--follow-imports", "--fn", "step_descending_ack_range,rtt_abs_diff,calc_space_loss_delay,is_sent_packet_lost,int_cbrt,cubic_compute_k,get_candidate_pmtu,path_amplification_limit,calc_unspent_credit,calc_advertised_window_candidate,calc_window_renewal_threshold,calc_safe_accumulate_bytes,quic_stream_type,quic_stream_can_send,quic_stream_can_recv,is_within_limit,validate_recv_final_size,is_peer_initiated_stream"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "quic/migration.goose"
+namespace = "WingProofs.Gen.QuicMigration"
+out = "QuicMigration.lean"
+args = ["--follow-imports", "--fn", "addr_eq,new_migration_manager,can_send,verify_path_response_token"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "quic/multipath.goose"
+namespace = "WingProofs.Gen.QuicMultipath"
+out = "QuicMultipath.lean"
+args = ["--follow-imports", "--fn", "mp_find_path_slot,mp_is_path_id_busy_in_slots,mp_skip_abandoned_ranges,mp_advance_past_busy_slot,mp_find_next_open_path_id,mp_is_slot_abandoned"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "quic/packet_internal.goose"
+namespace = "WingProofs.Gen.QuicPacketInternal"
+out = "QuicPacketInternal.lean"
+args = ["--follow-imports", "--fn", "quic_read_be_u16,quic_read_be_u32,quic_long_header_type,build_long_header_first_byte,toggle_first_byte_protection,validate_fin_constraints"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "quic/stream.goose"
+namespace = "WingProofs.Gen.QuicStream"
+out = "QuicStream.lean"
+args = ["--follow-imports", "--fn", "new_stream,on_send_data,on_send_reset,on_send_ack,check_recv_stream_frame,on_recv_reset,on_recv_stop_sending,on_app_read,on_app_read_reset,is_send_closed,is_recv_closed,is_terminal"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "quic/transport_params_internal.goose"
+namespace = "WingProofs.Gen.QuicTransportParams"
+out = "QuicTransportParams.lean"
+args = ["--follow-imports", "--fn", "decode_tp_exact_varint,mark_tp_seen"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "realtime/internal.goose"
+namespace = "WingProofs.Gen.RealtimeInternal"
+out = "RealtimeInternal.lean"
+args = ["--follow-imports", "--fn", "pack_ws_frame_b0,has_ws_header_ctl,check_ws_opcode_and_frag_error,check_ws_mask_and_rsv_error,check_ws_ext_len_error,is_ws_data_message,calc_ws_frame_len"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "realtime/pubsub_wt_internal.goose"
+namespace = "WingProofs.Gen.RealtimePubSub"
+out = "RealtimePubSub.lean"
+args = ["--follow-imports", "--fn", "parse_sse_retry,sse_clean_token_len,scan_topic_segment_end,is_valid_wildcard_char,hash_fd_bucket,write_varint,is_valid_webtransport_session_id,is_session_routable,read_varint"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "realtime/websocket.goose"
+namespace = "WingProofs.Gen.RealtimeWs"
+out = "RealtimeWs.lean"
+args = ["--follow-imports", "--fn", "parse_ws_frame_header,parse_close_payload,new_ws_behavior,new_websocket_session,set_max_payload_length,arm_heartbeat,disarm_heartbeat,ws_advance_lifetime,check_heartbeat,set_max_backpressure,notify_drained,enable_permessage_deflate,is_close_handshake_expired,is_ws_masking_valid"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "realtime/ws_pmd_internal.goose"
+namespace = "WingProofs.Gen.RealtimeWsPmd"
+out = "RealtimeWsPmd.lean"
+args = ["--follow-imports", "--fn", "pmd_window_bits_to_bytes,strip_pmd_sync_flush_tail,is_pmd_response_compatible_with_offer,is_valid_ws_token_slice,is_forbidden_h2_ws_header"]
+
+# status: stale-0.7.0 (DRIFT: +17/-14L (follow=True))
+[[targets]]
+src = "rfc/huffman.goose"
+namespace = "WingProofs.Gen.RfcHuffman"
+out = "RfcHuffman.lean"
+args = ["--follow-imports", "--fn", "huff_encoded_byte_len,hpack_decode_int"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "spar/effect.goose"
+namespace = "WingProofs.Gen.SparEffect"
+out = "SparEffect.lean"
+args = ["--follow-imports", "--fn", "is_fatal_proto_err,proto_err_to_h2_code,proto_err_to_http_status"]
+
+# status: stale-0.7.0 (DRIFT: +45/-63L (follow=True))
+[[targets]]
+src = "spar/h1.goose"
+namespace = "WingProofs.Gen.SparH1"
+out = "SparH1.lean"
+args = ["--follow-imports", "--fn", "h1_reset_quill,h1_has_bad_field_val_byte,h1_reason_phrase,h1_is_valid_target,h1_parse_version,h1_skip_bws,h1_scan_chunk_ext_quoted,h1_is_valid_chunk_ext"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "spar/h2.goose"
+namespace = "WingProofs.Gen.SparH2"
+out = "SparH2.lean"
+args = ["--follow-imports", "--fn", "h2_is_idle_stream,h2_alloc_stream,h2_mark_end,h2_status_is_interim,h2_response_has_no_body,h2_validate_headers_body_state,h2_strip_headers_prefix"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "spar/hpack.goose"
+namespace = "WingProofs.Gen.SparHpack"
+out = "SparHpack.lean"
+args = ["--follow-imports", "--fn", "hpack_decode_int,hpack_encode_int,hpack_check_mandatory_pseudos,hpack_is_volatile,hpack_bit_set,hpack_bit_get"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "spar/proxy.goose"
+namespace = "WingProofs.Gen.SparProxy"
+out = "SparProxy.lean"
+args = ["--follow-imports", "--fn", "proxy_queue_contains,proxy_queue_push,proxy_queue_pop,proxy_queue_remove,proxy_finish_active,proxy_activate_stream,proxy_should_defer_h2,proxy_h2_send_cap"]
+
+# status: stale-0.7.0 (DRIFT: +33/-21L (follow=True))
+[[targets]]
+src = "spar/quill.goose"
+namespace = "WingProofs.Gen.SparQuill"
+out = "SparQuill.lean"
+args = ["--follow-imports", "--fn", "quill_bloom_bits,is_disallowed_trailer,is_valid_quill_name,is_valid_quill_val,is_valid_authority"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "realtime/webtransport.goose"
+namespace = "WingProofs.Gen.WebTransport"
+out = "WebTransport.lean"
+args = ["--follow-imports", "--fn", "is_webtransport_negotiated,effective_webtransport_max_sessions,decode_webtransport_uni_stream_header,decode_webtransport_bidi_stream_header,webtransport_code_to_http_code,http_code_to_webtransport_code,decode_webtransport_drain_session,decode_webtransport_reset_stream,decode_webtransport_stop_sending"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "wire/h1_exchange.goose"
+namespace = "WingProofs.Gen.WireH1Exchange"
+out = "WireH1Exchange.lean"
+args = ["--follow-imports", "--fn", "parse_h1_status_code,is_valid_h1_reason_phrase,resolve_max_body_bytes,resolve_peer_keep_alive_budget,remaining_deadline_ms"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "wire/h2.goose"
+namespace = "WingProofs.Gen.WireH2"
+out = "WireH2.lean"
+args = ["--follow-imports", "--fn", "parse_frame_header,is_valid_wire_setting,format_urgency_byte,calc_priority_payload_len,select_data_frame_flags,calc_h2_headers_chunk_flags,decode_h2_frame_header"]
+
+# status: stale-0.7.0 (DRIFT: +8/-82L (follow=True))
+[[targets]]
+src = "wire/h3.goose"
+namespace = "WingProofs.Gen.WireH3"
+out = "WireH3.lean"
+args = ["--follow-imports", "--fn", "is_valid_h3_request_stream_id,is_valid_h3_request_pseudo_fields,is_valid_h3_pseudo_fields"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "wire/hpack.goose"
+namespace = "WingProofs.Gen.WireHpack"
+out = "WireHpack.lean"
+args = ["--follow-imports", "--fn", "hpack_prefix_mask,decode_hpack_int_multibyte,hpack_decode_int,is_forbidden_h2_trailer_field,init_hpack_state,make_h2_response_pseudo"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "wire/pipeline.goose"
+namespace = "WingProofs.Gen.WirePipeline"
+out = "WirePipeline.lean"
+args = ["--follow-imports", "--fn", "begin_pipeline,can_continue,step,is_user_stage_slot,is_valid_stage_id,clear_stage_bindings,is_ingress_stage_enabled,is_egress_stage_enabled"]
+
+# status: exact-match (hiss v0.5.0)
+[[targets]]
+src = "realtime/ws_deflate.goose"
+namespace = "WingProofs.Gen.WsDeflate"
+out = "WsDeflate.lean"
+args = ["--follow-imports", "--fn", "new_dedicated_ws_compressor,set_context_takeover,ws_should_reset_compressor,ws_should_reset_decompressor"]
