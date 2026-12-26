@@ -372,13 +372,16 @@ checkfree fn validate_h2_field_name(name: const u8[:]) -> bool {
 
     while i >= 0 && i + 8 <= n {
         let w = core::read_le_u64(name, i);
-        // Check if every byte is in 'a'..'z' (0x61..0x7A) or '-' (0x2D).
-        // `lo_a` sets MSB for bytes < 0x61; `hi_z` sets MSB for bytes > 0x7A (for ASCII < 0x80).
+        // Check if every byte is in 'a'..'z' (0x61..0x7A) or '-' (0x2D) without cross-lane borrows:
+        // using `lo7` (bit 7 = 0) guarantees zero carry/borrow between lanes so `'-'` in lane k
+        // can never mask an illegal `','` (0x2C) in lane k+1.
         let is_non_ascii = w & 0x8080808080808080;
-        let lo_a = (w - 0x6161616161616161) & (~w) & 0x8080808080808080;
-        let hi_z = ((w & 0x7F7F7F7F7F7F7F7F) + 0x0505050505050505) & 0x8080808080808080;
+        let lo7 = w & 0x7F7F7F7F7F7F7F7F;
+        let lo_a = (~(lo7 + 0x1F1F1F1F1F1F1F1F)) & 0x8080808080808080;
+        let hi_z = (lo7 + 0x0505050505050505) & 0x8080808080808080;
         let x_dash = w ^ 0x2D2D2D2D2D2D2D2D;
-        let is_dash = (x_dash - 0x0101010101010101) & (~x_dash) & 0x8080808080808080;
+        let is_dash = (~(((x_dash & 0x7F7F7F7F7F7F7F7F) + 0x7F7F7F7F7F7F7F7F) | x_dash)) &
+            0x8080808080808080;
         let bad = (is_non_ascii | lo_a | hi_z) & (~is_dash);
         if bad != 0 {
             let hit = i + (ctz(bad) >> 3);

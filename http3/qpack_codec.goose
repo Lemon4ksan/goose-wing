@@ -378,11 +378,15 @@ checkfree fn validate_qpack_field_name(name: const u8[:]) -> bool {
     var i: i64 = if name[0] == ':' { 1 } else { 0 };
     while i >= 0 && i + 8 <= n {
         let w = core::read_le_u64(name, i);
+        // Borrow-free SWAR check for 'a'..'z' and '-': `lo7` (bit 7 = 0) guarantees zero
+        // carry/borrow between lanes so `'-'` in lane k cannot mask `','` (0x2C) in lane k+1.
         let is_non_ascii = w & 0x8080808080808080;
-        let lo_a = (w - 0x6161616161616161) & (~w) & 0x8080808080808080;
-        let hi_z = ((w & 0x7F7F7F7F7F7F7F7F) + 0x0505050505050505) & 0x8080808080808080;
+        let lo7 = w & 0x7F7F7F7F7F7F7F7F;
+        let lo_a = (~(lo7 + 0x1F1F1F1F1F1F1F1F)) & 0x8080808080808080;
+        let hi_z = (lo7 + 0x0505050505050505) & 0x8080808080808080;
         let x_dash = w ^ 0x2D2D2D2D2D2D2D2D;
-        let is_dash = (x_dash - 0x0101010101010101) & (~x_dash) & 0x8080808080808080;
+        let is_dash = (~(((x_dash & 0x7F7F7F7F7F7F7F7F) + 0x7F7F7F7F7F7F7F7F) | x_dash)) &
+            0x8080808080808080;
         let bad = (is_non_ascii | lo_a | hi_z) & (~is_dash);
         if bad != 0 {
             let hit = i + (ctz(bad) >> 3);

@@ -1706,6 +1706,30 @@ fn test_hpack_huffman_and_indexing_policy() {
     assert(http2::select_hpack_indexing("etag", "\"v1\"", 4096) == http2::HpackIndexing.None);
     assert(http2::select_hpack_indexing("x-large", "012345678901234567890123456789", 48) == http2::HpackIndexing.None);
     assert(http2::select_hpack_indexing("x-custom", "ok", 4096) == http2::HpackIndexing.Incremental);
+
+    // SWAR cross-lane borrow regression: '-' (0x2D) followed by ',' (0x2C) must be rejected
+    assert(!h2_internal::validate_h2_field_name("-,bbbbbb"));
+    assert(!h2_internal::validate_h2_field_name("x-,bbbbb"));
+    assert(!h2_internal::validate_h2_field_name("foo-,bar"));
+    assert(h2_internal::validate_h2_field_name("a-b-c-de"));
+    assert(h2_internal::validate_h2_field_name("x-custom-1"));
+    let sw_bad_wire: const u8[13] = [
+        0x88, 0x00, 0x08, '-', ',', 'b', 'b', 'b', 'b', 'b', 'b', 0x01, '1',
+    ];
+    let sw_err = http2::decode_hpack_to_map(g_dt_rfc, sw_bad_wire[..], g_out_pseudo, g_out_list, 8192, true);
+    assert(sw_err == rfc::H2_ERR_PROTOCOL_ERROR);
+    let sw_bad_wire2: const u8[13] = [
+        0x88, 0x00, 0x08, 'x', '-', ',', 'b', 'b', 'b', 'b', 'b', 0x01, '1',
+    ];
+    assert(http2::decode_hpack_to_map(g_dt_rfc, sw_bad_wire2[..], g_out_pseudo, g_out_list, 8192, true) == rfc::H2_ERR_PROTOCOL_ERROR);
+    let sw_bad_wire3: const u8[13] = [
+        0x88, 0x40, 0x08, 'f', 'o', 'o', '-', ',', 'b', 'a', 'r', 0x01, '1',
+    ];
+    assert(http2::decode_hpack_to_map(g_dt_rfc, sw_bad_wire3[..], g_out_pseudo, g_out_list, 8192, true) == rfc::H2_ERR_PROTOCOL_ERROR);
+    let sw_ok_wire: const u8[13] = [
+        0x88, 0x00, 0x08, 'a', '-', 'b', '-', 'c', '-', 'd', 'e', 0x01, '1',
+    ];
+    assert(http2::decode_hpack_to_map(g_dt_rfc, sw_ok_wire[..], g_out_pseudo, g_out_list, 8192, true) == rfc::H2_ERR_NO_ERROR);
     print("TEST_HPACK_HUFF_AND_POLICY: OK\n");
 }
 
