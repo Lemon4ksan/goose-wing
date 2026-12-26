@@ -1120,6 +1120,38 @@ fn test_priority_update_rfc9218_edge_cases() {
     print("REGRESS_F005_PRIORITY_UPDATE: OK");
 }
 
+fn test_qpack_swar_borrow_regressions(settings: rfc::H3Settings) {
+    // SWAR cross-lane borrow regression: '-' (0x2D) followed by ',' (0x2C) must be rejected
+    assert(!http3::validate_qpack_field_name("-,bbbbbb"));
+    assert(!http3::validate_qpack_field_name("x-,bbbbb"));
+    assert(!http3::validate_qpack_field_name("foo-,bar"));
+    assert(http3::validate_qpack_field_name("a-b-c-de"));
+    assert(http3::validate_qpack_field_name("x-custom-1"));
+    let swar_bad_names: const u8[:][3] = ["-,bbbbbb", "x-,bbbbb", "foo-,bar"];
+    for bad_nm in swar_bad_names {
+        var sw_srv = http3::new_server_connection(settings);
+        var sw_qpack: u8[..128] = [0x00, 0x00];
+        http3::encode_qpack_field(sw_qpack, ":method", "GET");
+        http3::encode_qpack_field(sw_qpack, ":scheme", "https");
+        http3::encode_qpack_field(sw_qpack, ":authority", "example.com");
+        http3::encode_qpack_field(sw_qpack, ":path", "/");
+        http3::encode_qpack_field(sw_qpack, bad_nm, "1");
+        var sw_frame: u8[..160] = [];
+        assert(http3::encode_headers_frame(sw_frame, sw_qpack[..]));
+        assert(http3::handle_stream_data(sw_srv, 0, true, sw_frame[..], false) == rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED);
+    }
+    var sw_ok_srv = http3::new_server_connection(settings);
+    var sw_ok_qpack: u8[..128] = [0x00, 0x00];
+    http3::encode_qpack_field(sw_ok_qpack, ":method", "GET");
+    http3::encode_qpack_field(sw_ok_qpack, ":scheme", "https");
+    http3::encode_qpack_field(sw_ok_qpack, ":authority", "example.com");
+    http3::encode_qpack_field(sw_ok_qpack, ":path", "/");
+    http3::encode_qpack_field(sw_ok_qpack, "a-b-c-de", "1");
+    var sw_ok_frame: u8[..160] = [];
+    assert(http3::encode_headers_frame(sw_ok_frame, sw_ok_qpack[..]));
+    assert(http3::handle_stream_data(sw_ok_srv, 0, true, sw_ok_frame[..], false) == rfc::H3_ERR_NO_ERROR);
+}
+
 // F006, F007, F008: Settings narrowing / :protocol polarity, :method/:scheme lexical & wire map validation, 1xx Content-Length
 fn test_settings_and_lexical_and_1xx_regressions() {
     // F006: 62-bit qpack_blocked_streams must not panic on narrowing cast; client SETTINGS cannot enable :protocol on server
@@ -1156,6 +1188,8 @@ fn test_settings_and_lexical_and_1xx_regressions() {
     var bad_m_frame: u8[..160] = [];
     assert(http3::encode_headers_frame(bad_m_frame, bad_m_qpack[..]));
     assert(http3::handle_stream_data(bad_m_srv, 0, true, bad_m_frame[..], false) == rfc::H3_ERR_GENERAL_PROTOCOL);
+
+    test_qpack_swar_borrow_regressions(huge_settings);
 
     // F008: 1xx informational response with Content-Length rejected (RFC 9110 §8.6)
     var cli = http3::new_client_connection(huge_settings);
