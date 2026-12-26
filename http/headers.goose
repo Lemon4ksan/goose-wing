@@ -426,7 +426,7 @@ const WK_HEADER_HASH_SLOTS: const u8[256] = [
     63, 63, 63, 49, 63, 63, 63, 63, 63, 45, 63, 63, 63, 63, 63, 63,
 ];
 
-checkfree inline fn classify_well_known_slot(name: const u8[:]) -> i64 {
+checkfree fn classify_well_known_slot(name: const u8[:]) -> i64 {
     let n = name.len;
     guard n >= 2 && n <= 32 else { return 63; }
     let b0 = (name[0] | 32) as u32;
