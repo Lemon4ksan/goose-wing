@@ -27,6 +27,12 @@ namespace rfc = wing_rfc;
 namespace security = wing_security;
 namespace security_internal = wing_security_internal;
 namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
+extern fn test_ossl_srv_ctx_set_groups(ctx_handle: i64, groups: const u8[:]) -> i32 =
+    "wing_tls_server_ctx_set_groups";
+extern fn test_ossl_cli_ctx_set_groups(ctx_handle: i64, groups: const u8[:]) -> i32 =
+    "wing_tls_client_ctx_set_groups";
 
 const TEST_CR_RSA2048_N: const u8[256] = [
     0xB7, 0x9C, 0x1F, 0x3D, 0x5A, 0x81, 0x92, 0x4E, 0x63, 0xA4, 0x2C, 0x19, 0x77, 0xE5, 0x8B, 0x41,
@@ -492,12 +498,466 @@ fn test_h2_edge_and_nest_regressions(t: lit::T&) {
     };
 }
 
+fn wire_contains_h2_goaway(wire: const u8[:], want_err: u32) -> bool {
+    var off: i64 = 0;
+    while off + rfc::H2_FRAME_HEADER_LEN <= wire.len {
+        let hdr, err = http2::parse_frame_header(wire[off..off + rfc::H2_FRAME_HEADER_LEN], 16384);
+        guard err == rfc::H2_ERR_NO_ERROR else { return false; }
+        let pay_start = off + rfc::H2_FRAME_HEADER_LEN;
+        let pay_end = pay_start + hdr.length;
+        guard pay_end <= wire.len else { return false; }
+        if hdr.frame_type == rfc::H2_FRAME_GOAWAY && hdr.length >= 8 {
+            if core::read_be_u32(wire[pay_start..pay_end], 4) == want_err {
+                return true;
+            }
+        }
+        off = pay_end;
+    }
+    return false;
+}
+
+fn push_test_der_len(out: u8[>..]&, n: i64) {
+    if n < 128 {
+        out.push(n as u8);
+    } else if n < 256 {
+        out.push(0x81);
+        out.push(n as u8);
+    } else {
+        out.push(0x82);
+        out.push(((n >> 8) & 0xFF) as u8);
+        out.push((n & 0xFF) as u8);
+    }
+}
+
+fn build_test_rsa_pubkey_der(n_len: i64, msb: u8, out: u8[>..]&) {
+    out.clear();
+    var body: u8[>..] = [];
+    let lead_zero = if (msb & 0x80) != 0 { 1 } else { 0 };
+    body.push(0x02);
+    push_test_der_len(body, n_len + lead_zero);
+    if lead_zero == 1 { body.push(0x00); }
+    body.push(msb);
+    for i in 1..n_len {
+        body.push(if i == n_len - 1 { 0x01 } else { 0x55 });
+    }
+    body.append("\x02\x03\x01\x00\x01");
+    out.push(0x30);
+    push_test_der_len(out, body.len);
+    out.append(body[..]);
+}
+
+fn encode_test_pem(label: const u8[:], der: const u8[:], out: u8[>..]&) {
+    out.clear();
+    out.append("-----BEGIN ");
+    out.append(label);
+    out.append("-----\n");
+    var b64: u8[>..] = [];
+    core::base64_encode(der, b64);
+    out.append(b64[..]);
+    out.append("\n-----END ");
+    out.append(label);
+    out.append("-----\n");
+}
+
+fn make_test_p256_pem_pair(
+    priv_key: const u8[32]&,
+    dns_san:  const u8[:],
+    out_cert: u8[>..]&,
+    out_key:  u8[>..]&,
+) {
+    let pub65 = core::ecdsa_p256_public_key(priv_key);
+    let alg = "\x30\x0A\x06\x08\x2A\x86\x48\xCE\x3D\x04\x03\x02";
+    var tbs: u8[>..] = [];
+    tbs.append("\xA0\x03\x02\x01\x02\x02\x01\x07");
+    tbs.append(alg);
+    var name: u8[>..] = [];
+    name.push(0x30);
+    name.push((9 + dns_san.len) as u8);
+    name.push(0x31);
+    name.push((7 + dns_san.len) as u8);
+    name.push(0x30);
+    name.push((5 + dns_san.len) as u8);
+    name.append("\x06\x03\x55\x04\x03\x0C");
+    name.push(dns_san.len as u8);
+    name.append(dns_san);
+    tbs.append(name[..]);
+    tbs.append("\x30\x1E\x17\x0D240101000000Z\x17\x0D351231235959Z");
+    tbs.append(name[..]);
+    tbs.append("\x30\x59\x30\x13\x06\x07\x2A\x86\x48\xCE\x3D\x02\x01");
+    tbs.append("\x06\x08\x2A\x86\x48\xCE\x3D\x03\x01\x07\x03\x42\x00");
+    tbs.append(pub65[..]);
+
+    var tbs_seq: u8[>..] = [];
+    tbs_seq.push(0x30);
+    push_test_der_len(tbs_seq, tbs.len);
+    tbs_seq.append(tbs[..]);
+    let raw_sig = core::ecdsa_p256_sign(priv_key, tbs_seq[..]);
+    var der_sig: u8[..72] = [];
+    assert(core::ecdsa_p256_encode_der_sig(raw_sig, der_sig));
+    var cert_body: u8[>..] = [];
+    cert_body.append(tbs_seq[..]);
+    cert_body.append(alg);
+    cert_body.push(0x03);
+    cert_body.push((1 + der_sig.len) as u8);
+    cert_body.push(0x00);
+    cert_body.append(der_sig[..]);
+    var cert_der: u8[>..] = [];
+    cert_der.push(0x30);
+    push_test_der_len(cert_der, cert_body.len);
+    cert_der.append(cert_body[..]);
+    encode_test_pem("CERTIFICATE", cert_der[..], out_cert);
+
+    var ec_key: u8[>..] = [];
+    ec_key.append("\x02\x01\x01\x04\x20");
+    ec_key.append(priv_key[..]);
+    ec_key.append("\xA1\x44\x03\x42\x00");
+    ec_key.append(pub65[..]);
+    var ec_seq: u8[>..] = [];
+    ec_seq.push(0x30);
+    push_test_der_len(ec_seq, ec_key.len);
+    ec_seq.append(ec_key[..]);
+    var pki_body: u8[>..] = [];
+    pki_body.append("\x02\x01\x00\x30\x13\x06\x07\x2A\x86\x48\xCE\x3D\x02\x01");
+    pki_body.append("\x06\x08\x2A\x86\x48\xCE\x3D\x03\x01\x07\x04");
+    push_test_der_len(pki_body, ec_seq.len);
+    pki_body.append(ec_seq[..]);
+    var key_der: u8[>..] = [];
+    key_der.push(0x30);
+    push_test_der_len(key_der, pki_body.len);
+    key_der.append(pki_body[..]);
+    encode_test_pem("PRIVATE KEY", key_der[..], out_key);
+}
+
+fn pump_ossl_test_wire(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) {
+    var buf: u8[16384] = [0; 16384];
+    loop {
+        let n, st = tls::tls_endpoint_drain_wire(src, buf[..]);
+        if st != tls::TlsBackendStatus.Ok || n <= 0 { break; }
+        let fed, fst = tls::tls_endpoint_feed_wire(dst, buf[..n]);
+        if fst != tls::TlsBackendStatus.Ok || fed <= 0 { break; }
+    }
+}
+
+fn drive_ossl_pair_handshake(cli: tls::TlsEndpoint&, srv: tls::TlsEndpoint&) -> bool {
+    for _ in 32 {
+        let cst = tls::tls_endpoint_step_handshake(cli);
+        pump_ossl_test_wire(cli, srv);
+        let sst = tls::tls_endpoint_step_handshake(srv);
+        pump_ossl_test_wire(srv, cli);
+        if cst == tls::TlsBackendStatus.HandshakeError || cst == tls::TlsBackendStatus.VerifyError ||
+           sst == tls::TlsBackendStatus.HandshakeError || sst == tls::TlsBackendStatus.VerifyError {
+            return false;
+        }
+        if tls::tls_endpoint_is_established(cli) && tls::tls_endpoint_is_established(srv) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn test_h2_flood_and_tx_cleanup(t: lit::T&) {
+    t.run("#89-D: 20,000 drained PINGs emit GOAWAY(ENHANCE_YOUR_CALM) within <=256 frames") { sub =>
+        var sess = http2::h2_edge_open(128, 65535);
+        defer http2::h2_edge_close(sess);
+        var init_w: u8[>..] = [];
+        init_w.append(rfc::H2_CLIENT_PREFACE[..]);
+        append_h2_test_frame(init_w, rfc::H2_FRAME_SETTINGS, 0, 0, "");
+        let _, ok_init = http2::h2_edge_feed(sess, init_w[..]);
+        sub.assert_true(ok_init);
+        var out_w: u8[>..] = [];
+        let _ = http2::h2_edge_drain_wire(sess, out_w);
+
+        var ping_f: u8[>..] = [];
+        let opaque: u8[8] = [1, 2, 3, 4, 5, 6, 7, 8];
+        append_h2_test_frame(ping_f, rfc::H2_FRAME_PING, 0, 0, opaque[..]);
+
+        var failed_at: i64 = 0;
+        var saw_goaway = false;
+        for i in 20000 {
+            let _, ok = http2::h2_edge_feed(sess, ping_f[..]);
+            out_w.clear();
+            let _ = http2::h2_edge_drain_wire(sess, out_w);
+            if !ok {
+                failed_at = i + 1;
+                saw_goaway = wire_contains_h2_goaway(out_w[..], rfc::H2_ERR_ENHANCE_YOUR_CALM);
+                break;
+            }
+        }
+        sub.assert_true(failed_at > 0 && failed_at <= 256, "PING flood stopped within <=256 frames");
+        sub.assert_true(saw_goaway, "wire emitted GOAWAY(ENHANCE_YOUR_CALM)");
+        var ev = http2::H2EdgeEvent { .. };
+        sub.assert_true(
+            http2::h2_edge_poll_event(sess, ev) &&
+            ev.kind == http2::H2EdgeEventKind.ProtocolError &&
+            ev.error_code == rfc::H2_ERR_ENHANCE_YOUR_CALM,
+            "event queue reports ProtocolError(ENHANCE_YOUR_CALM)",
+        );
+    };
+
+    t.run("#89-D: drained SETTINGS flood trips ENHANCE_YOUR_CALM; spaced keepalives refill") { sub =>
+        var sess = http2::h2_edge_open(128, 65535);
+        defer http2::h2_edge_close(sess);
+        var init_w: u8[>..] = [];
+        init_w.append(rfc::H2_CLIENT_PREFACE[..]);
+        append_h2_test_frame(init_w, rfc::H2_FRAME_SETTINGS, 0, 0, "");
+        let _, ok_i = http2::h2_edge_feed(sess, init_w[..]);
+        sub.assert_true(ok_i);
+        var out_w: u8[>..] = [];
+        let _ = http2::h2_edge_drain_wire(sess, out_w);
+
+        var set_f: u8[>..] = [];
+        append_h2_test_frame(set_f, rfc::H2_FRAME_SETTINGS, 0, 0, "");
+        var failed_at: i64 = 0;
+        var saw_goaway = false;
+        for i in 1000 {
+            let _, ok = http2::h2_edge_feed(sess, set_f[..]);
+            out_w.clear();
+            let _ = http2::h2_edge_drain_wire(sess, out_w);
+            if !ok {
+                failed_at = i + 1;
+                saw_goaway = wire_contains_h2_goaway(out_w[..], rfc::H2_ERR_ENHANCE_YOUR_CALM);
+                break;
+            }
+        }
+        sub.assert_true(failed_at > 0 && failed_at <= 256 && saw_goaway, "SETTINGS flood emits GOAWAY");
+
+        // Spaced keepalives refill tokens and ACKs never consume tokens.
+        var conn = http2::new_h2_connection(1000);
+        let ping_hdr = http2::FrameHeader { length: 8, frame_type: rfc::H2_FRAME_PING, flags: 0, stream_id: 0 };
+        let ack_hdr = http2::FrameHeader {
+            length: 8, frame_type: rfc::H2_FRAME_PING, flags: rfc::H2_FLAG_ACK, stream_id: 0,
+        };
+        for _ in 200 {
+            sub.assert_eq(http2::on_ingress_frame_header(conn, ping_hdr, 1000), rfc::H2_ERR_NO_ERROR);
+            http2::ack_control_frame_flushed(conn);
+        }
+        for _ in 500 {
+            sub.assert_eq(http2::on_ingress_frame_header(conn, ack_hdr, 1000), rfc::H2_ERR_NO_ERROR);
+        }
+        for _ in 100 {
+            sub.assert_eq(http2::on_ingress_frame_header(conn, ping_hdr, 3000), rfc::H2_ERR_NO_ERROR);
+            http2::ack_control_frame_flushed(conn);
+        }
+    };
+
+    t.run("#89-B1: O(1) closed-stream TX queue cleanup preserves live sibling streams") { sub =>
+        var sess = http2::h2_edge_open(128, 65535);
+        defer http2::h2_edge_close(sess);
+        var dt = http2::new_dynamic_table(4096);
+        var hb: u8[..256] = [];
+        sub.assert_true(http2::encode_hpack_field(dt, hb, ":method", "GET"));
+        sub.assert_true(http2::encode_hpack_field(dt, hb, ":scheme", "https"));
+        sub.assert_true(http2::encode_hpack_field(dt, hb, ":authority", "ex.test"));
+        sub.assert_true(http2::encode_hpack_field(dt, hb, ":path", "/"));
+
+        var w: u8[>..] = [];
+        w.append(rfc::H2_CLIENT_PREFACE[..]);
+        append_h2_test_frame(w, rfc::H2_FRAME_SETTINGS, 0, 0, "");
+        let fl = rfc::H2_FLAG_END_HEADERS | rfc::H2_FLAG_END_STREAM;
+        append_h2_test_frame(w, rfc::H2_FRAME_HEADERS, fl, 1, hb[..]);
+        append_h2_test_frame(w, rfc::H2_FRAME_HEADERS, fl, 3, hb[..]);
+        let _, ok_o = http2::h2_edge_feed(sess, w[..]);
+        sub.assert_true(ok_o);
+
+        var empty_h = http::HeaderMap { .. };
+        sub.assert_true(http2::h2_edge_send_headers(sess, 1, 200, empty_h, false));
+        sub.assert_true(http2::h2_edge_send_headers(sess, 3, 200, empty_h, false));
+        let q1, ok_q1 = http2::h2_edge_queue_data(sess, 1, "stream1-payload", true);
+        let q3, ok_q3 = http2::h2_edge_queue_data(sess, 3, "stream3-payload", true);
+        sub.assert_true(ok_q1 && q1 == 15 && ok_q3 && q3 == 15);
+
+        // Non-closing PING + RST_STREAM on stream 1 only -> stream 3 payload survives intact.
+        var f2: u8[>..] = [];
+        let op:    u8[8] = [0; 8];
+        let rst_p: u8[4] = [0, 0, 0, 8];
+        append_h2_test_frame(f2, rfc::H2_FRAME_PING, 0, 0, op[..]);
+        append_h2_test_frame(f2, rfc::H2_FRAME_RST_STREAM, 0, 1, rst_p[..]);
+        let _, ok_f2 = http2::h2_edge_feed(sess, f2[..]);
+        sub.assert_true(ok_f2);
+        var out_w: u8[>..] = [];
+        let _ = http2::h2_edge_drain_wire(sess, out_w);
+        sub.assert_contains(out_w[..], "stream3-payload", "live stream 3 TX survives stream 1 RST");
+    };
+}
+
+fn test_lean_retry_rsa_and_ec_scrub(t: lit::T&) {
+    t.run("#96-1: net::uniform_random distributes across signed-crossing and full i64 ranges") { sub =>
+        var seed: u64 = 0x123456789ABCDEF0;
+        var saw_neg = false;
+        var saw_zero = false;
+        var saw_pos = false;
+        for _ in 200 {
+            let v = net::uniform_random(seed, -5, 5);
+            sub.assert_true(v >= -5 && v <= 5, "signed-crossing value stays in [-5, 5]");
+            if v < 0 { saw_neg = true; }
+            if v == 0 { saw_zero = true; }
+            if v > 0 { saw_pos = true; }
+        }
+        sub.assert_true(saw_neg && saw_zero && saw_pos, "[-5, 5] covers negative, zero, positive");
+
+        let lo_wide: i64 = -5000000000000000000;
+        let hi_wide: i64 = 5000000000000000000;
+        var w_neg = false;
+        var w_pos = false;
+        for _ in 100 {
+            let v = net::uniform_random(seed, lo_wide, hi_wide);
+            sub.assert_true(v >= lo_wide && v <= hi_wide, "wide span (>I64_MAX) stays in bounds");
+            if v < 0 { w_neg = true; }
+            if v > 0 { w_pos = true; }
+        }
+        sub.assert_true(w_neg && w_pos, "wide span covers negative and positive halves");
+
+        var f_neg = false;
+        var f_pos = false;
+        for _ in 64 {
+            let v = net::uniform_random(seed, core::I64_MIN, core::I64_MAX);
+            if v < 0 { f_neg = true; }
+            if v > 0 { f_pos = true; }
+        }
+        sub.assert_true(f_neg && f_pos, "full [I64_MIN, I64_MAX] range distributes safely");
+
+        let saved_seed = seed;
+        sub.assert_eq(net::uniform_random(seed, 10, 5), 10);
+        sub.assert_eq(seed, saved_seed, "degenerate range preserves seed");
+    };
+
+    t.run("#96-2: is_valid_rsa_pubkey_min_bits accepts >=2049-bit moduli with 0x01..0x7F MSB") { sub =>
+        var der: u8[>..] = [];
+        build_test_rsa_pubkey_der(128, 0x80, der);
+        sub.assert_false(tls_internal::is_valid_rsa_pubkey_min_bits(der[..]), "1024-bit rejected");
+        build_test_rsa_pubkey_der(256, 0x7F, der);
+        sub.assert_false(tls_internal::is_valid_rsa_pubkey_min_bits(der[..]), "2047-bit rejected");
+        build_test_rsa_pubkey_der(256, 0x80, der);
+        sub.assert_true(tls_internal::is_valid_rsa_pubkey_min_bits(der[..]), "2048-bit accepted");
+        build_test_rsa_pubkey_der(257, 0x01, der);
+        sub.assert_true(tls_internal::is_valid_rsa_pubkey_min_bits(der[..]), "2049-bit (257B/0x01) accepted");
+        build_test_rsa_pubkey_der(384, 0x7F, der);
+        sub.assert_true(tls_internal::is_valid_rsa_pubkey_min_bits(der[..]), "3071-bit (384B/0x7F) accepted");
+        build_test_rsa_pubkey_der(384, 0x80, der);
+        sub.assert_true(tls_internal::is_valid_rsa_pubkey_min_bits(der[..]), "3072-bit (384B/0x80) accepted");
+        build_test_rsa_pubkey_der(512, 0x7F, der);
+        sub.assert_true(tls_internal::is_valid_rsa_pubkey_min_bits(der[..]), "4095-bit (512B/0x7F) accepted");
+    };
+
+    t.run("#89-C: bounded EC stack scrub preserves P-384 and P-256 ECDH/ECDSA correctness") { sub =>
+        let sk_a: u8[48] = [0x17; 48];
+        let sk_b: u8[48] = [0x29; 48];
+        let pk_a, ok_pa = core::p384_ecdh_public_key(sk_a);
+        let pk_b, ok_pb = core::p384_ecdh_public_key(sk_b);
+        sub.assert_true(ok_pa && ok_pb && pk_a[0] == 0x04 && pk_b[0] == 0x04);
+        let ss_ab, ok_ab = core::p384_ecdh_shared_secret(sk_a, pk_b[..]);
+        let ss_ba, ok_ba = core::p384_ecdh_shared_secret(sk_b, pk_a[..]);
+        sub.assert_true(ok_ab && ok_ba && ss_ab[..] == ss_ba[..], "P-384 ECDH agreement matches");
+        let sig384 = core::ecdsa_p384_sign(sk_a, "edge-hardening-p384");
+        sub.assert_true(core::ecdsa_p384_verify_p1363(pk_a[..], "edge-hardening-p384", sig384[..]));
+
+        let p256_a: u8[32] = [0x31; 32];
+        let p256_b: u8[32] = [0x47; 32];
+        sub.assert_true(core::is_valid_p256_private_key(p256_a));
+        let q256_a = core::ecdsa_p256_public_key(p256_a);
+        let q256_b = core::ecdsa_p256_public_key(p256_b);
+        let s256_ab, ok_2ab = core::p256_ecdh_shared_secret(p256_a, q256_b[..]);
+        let s256_ba, ok_2ba = core::p256_ecdh_shared_secret(p256_b, q256_a[..]);
+        sub.assert_true(ok_2ab && ok_2ba && s256_ab[..] == s256_ba[..], "P-256 ECDH agreement matches");
+        let sig256 = core::ecdsa_p256_sign(p256_a, "edge-hardening-p256");
+        sub.assert_true(core::ecdsa_p256_verify_p1363(q256_a[..], "edge-hardening-p256", sig256[..]));
+    };
+}
+
+fn test_ossl_wbio_cap_and_set_groups(t: lit::T&) {
+    t.run("#89-D2: OpenSSL wbio 64 KiB backpressure cap and ctx_set_groups hooks") { sub =>
+        if !tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl) {
+            print("SKIP: SystemOpenSsl unavailable for #89-D2 test");
+            return;
+        }
+        let priv_k: u8[32] = [0x53; 32];
+        var cert_pem: u8[>..] = [];
+        var key_pem:  u8[>..] = [];
+        make_test_p256_pem_pair(priv_k, "wbio.test", cert_pem, key_pem);
+
+        let scfg = tls::TlsServerCtxConfig {
+            min_version:            tls::TlsMinVersion.Tls13,
+            enable_session_tickets: false,
+            ..
+        };
+        var sctx, sst = tls::tls_server_ctx_create(scfg);
+        sub.assert_true(sst == tls::TlsBackendStatus.Ok && sctx.native_id > 0);
+        defer tls::tls_server_ctx_close(sctx);
+        // Set groups BEFORE installing cert to verify ossl_build_server_ssl_ctx inherits sctx->groups.
+        sub.assert_eq(test_ossl_srv_ctx_set_groups(sctx.native_id, "P-256"), 0, "server set_groups P-256");
+        sub.assert_true(test_ossl_srv_ctx_set_groups(sctx.native_id, "") != 0, "empty groups fail closed");
+        sub.assert_true(
+            test_ossl_srv_ctx_set_groups(sctx.native_id, "NO_SUCH_GROUP") != 0,
+            "unknown group fails closed",
+        );
+        sub.assert_true(
+            tls::tls_server_ctx_set_default_cert_pem(sctx, cert_pem[..], key_pem[..]) == tls::TlsBackendStatus.Ok,
+        );
+
+        let ccfg = tls::TlsClientCtxConfig {
+            min_version:          tls::TlsMinVersion.Tls13,
+            insecure_skip_verify: true,
+            use_system_roots:     false,
+            enable_session_cache: false,
+            ..
+        };
+        var cctx, cst = tls::tls_client_ctx_create(ccfg);
+        sub.assert_true(cst == tls::TlsBackendStatus.Ok && cctx.native_id > 0);
+        defer tls::tls_client_ctx_close(cctx);
+        sub.assert_eq(test_ossl_cli_ctx_set_groups(cctx.native_id, "X25519:P-256"), 0);
+        sub.assert_true(test_ossl_cli_ctx_set_groups(cctx.native_id, "") != 0);
+
+        var srv, s_ep_st = tls::tls_server_ctx_open_endpoint(sctx);
+        var cli, c_ep_st = tls::tls_client_ctx_open_endpoint(cctx, "wbio.test");
+        sub.assert_true(s_ep_st == tls::TlsBackendStatus.Ok && c_ep_st == tls::TlsBackendStatus.Ok);
+        defer tls::tls_endpoint_close(srv);
+        defer tls::tls_endpoint_close(cli);
+        sub.assert_true(drive_ossl_pair_handshake(cli, srv), "handshake succeeds on shared P-256");
+        sub.assert_eq(tls::tls_endpoint_selected_group(srv), rfc::GROUP_SECP256R1, "negotiated P-256");
+
+        // Unread write flood must trip WantWrite at the 64 KiB wbio cap instead of growing heap.
+        let chunk: u8[16384] = [0x41; 16384];
+        var hit_want_write = false;
+        var writes_ok: i64 = 0;
+        for _ in 16 {
+            let wn, wst = tls::tls_endpoint_write_app(srv, chunk[..]);
+            if wst == tls::TlsBackendStatus.WantWrite && wn == 0 {
+                hit_want_write = true;
+                break;
+            }
+            sub.assert_true(wst == tls::TlsBackendStatus.Ok && wn > 0);
+            writes_ok += 1;
+        }
+        sub.assert_true(hit_want_write && writes_ok <= 8, "OpenSSL wbio caps pending wire at 64 KiB");
+        sub.assert_true(tls::tls_endpoint_pending_wire(srv) <= 82500, "pending wbio bounded");
+        var drain_buf: u8[16384] = [0; 16384];
+        while tls::tls_endpoint_pending_wire(srv) > 0 {
+            let dn, dst = tls::tls_endpoint_drain_wire(srv, drain_buf[..]);
+            if dst != tls::TlsBackendStatus.Ok || dn <= 0 { break; }
+        }
+        let wn_after, wst_after = tls::tls_endpoint_write_app(srv, "resumed");
+        sub.assert_true(wst_after == tls::TlsBackendStatus.Ok && wn_after == 7, "writes resume after drain");
+
+        // Disjoint group policies (server X25519 vs client P-256) must fail handshake.
+        sub.assert_eq(test_ossl_srv_ctx_set_groups(sctx.native_id, "X25519"), 0);
+        sub.assert_eq(test_ossl_cli_ctx_set_groups(cctx.native_id, "P-256"), 0);
+        var srv2, _ = tls::tls_server_ctx_open_endpoint(sctx);
+        var cli2, _ = tls::tls_client_ctx_open_endpoint(cctx, "wbio.test");
+        defer tls::tls_endpoint_close(srv2);
+        defer tls::tls_endpoint_close(cli2);
+        sub.assert_false(drive_ossl_pair_handshake(cli2, srv2), "disjoint groups fail handshake");
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("cr-core-auth Regression Suite");
     lit::run_case(runner, "1. Auth CR Fixes", test_auth_cr_fixes);
     lit::run_case(runner, "2. Core & Cookie CR Fixes", test_core_and_cookie_cr_fixes);
     lit::run_case(runner, "3. DNS, Net & Security CR Fixes", test_dns_net_sec_cr_fixes);
     lit::run_case(runner, "4. H2 Edge & Nest Regressions", test_h2_edge_and_nest_regressions);
+    lit::run_case(runner, "5. H2 Flood & TX Cleanup", test_h2_flood_and_tx_cleanup);
+    lit::run_case(runner, "6. Lean Retry, RSA & EC Scrub", test_lean_retry_rsa_and_ec_scrub);
+    lit::run_case(runner, "7. OpenSSL wbio Cap & Set Groups", test_ossl_wbio_cap_and_set_groups);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }
