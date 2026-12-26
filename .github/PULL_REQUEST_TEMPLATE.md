@@ -38,7 +38,7 @@ Fixes # (issue)
 - [ ] Zero dynamic memory allocation invariant is maintained on wire parsing and serialization hot paths
 - [ ] Commits follow Conventional Commits (`feat:`, `fix:`, `refactor:`, `perf:`, `chore:`) with a linear Git history (no merge commits)
 - [ ] Breaking changes include `!` in the commit prefix (`feat!:`) or a `BREAKING CHANGE:` footer for `release-please`
-- [ ] SPDX Apache-2.0 and Copyright headers are present in any new files (`python tools/licensing.py --check`)
+- [ ] SPDX Apache-2.0 and Copyright headers are present in any new files (`just license-check`)
 
 ## How has this been tested?
 
