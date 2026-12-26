@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ratchet import configure_goose_cc, find_or_build_goose_lit
+from wing_common import configure_goose_cc, find_or_build_goose_lit
 
 
 def print_colored(text: str, color: str = "") -> None:

@@ -13,6 +13,7 @@ concurrency:
 
 env:
   PYTHONUNBUFFERED: "1"
+  GOOSE_DEV_SPEC: "git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.0"
 
 jobs:
   changes:
@@ -59,6 +60,7 @@ jobs:
               - '**/*.goose'
               - 'shim/**'
               - '*.build'
+              - 'pyproject.toml'
               - 'tools/test_runner.py'
               - 'scripts/test_lit.py'
               - 'scripts/ci_select_tests.py'
@@ -219,7 +221,10 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
 
       - name: Install ruff
         run: |
@@ -227,7 +232,7 @@ jobs:
 
       - name: Check license headers
         run: |
-          python tools/licensing.py --check
+          uvx --from "$GOOSE_DEV_SPEC" goose-dev licensing --check --check-license-files
 
       - name: Run ruff, static invariant linter, README, RFC, and logbook checks
         run: |
@@ -235,7 +240,7 @@ jobs:
           python scripts/lint_invariants.py --strict-examples --check-dead-code
           python scripts/verify_readme_signatures.py
           python scripts/audit_rfc_citations.py
-          python scripts/gen_encyclopedia_docs.py --check
+          uvx --from "$GOOSE_DEV_SPEC" goose-dev logbook --check
           python scripts/check_module_isolation.py --pkg spar --pkg rfc --pkg h1 --pkg fingerprint --pkg wire --pkg dns --pkg cookie --pkg http2 --pkg security --pkg grpc --pkg realtime --pkg http3 --pkg proxy --pkg client --pkg quic --pkg net --pkg http --pkg auth --pkg server --pkg tls --files core/time/gcra.goose core/time/airbrake.goose core/io/molt.goose core/io/nest.goose --require-usage
           python scripts/verify_hiss_rfc.py check-axioms
           python -m unittest scripts/test_module_isolation.py scripts/test_verify_hiss_rfc.py
@@ -306,12 +311,12 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - name: Set up Goose compiler
         uses: ./.github/actions/setup-goose
 
-      - name: Compile all 12 C shims
+      - name: Compile all C shims
         shell: bash
         run: |
           CC_BIN="gcc"
@@ -324,20 +329,23 @@ jobs:
           done
           rm -rf .lit/cache/shim_check
 
-      - name: Enforce strict layer DAG and typecheck all 8 standalone entrypoints
+      - name: Enforce strict layer DAG and typecheck all 11 standalone entrypoints
         shell: bash
         run: |
           python scripts/check_layer_dag.py
           goose check core.goose
+          goose check core_base.goose
           goose check rfc.goose
+          goose check wing_spar.goose
           goose check wing_h1.goose
+          goose check wing_h1_crypto.goose
           goose check wing_dns.goose
           goose check wing_auth.goose
           goose check wing_http2.goose
           goose check wing_tls.goose
           goose check wing.goose
 
-      - name: External consumer smoke tests (core, wing_h1, wing in JIT and AOT)
+      - name: External consumer smoke tests (core_base, wing_h1, wing in JIT and AOT)
         shell: bash
         run: |
           REPO_DIR="$(pwd)"
@@ -355,20 +363,23 @@ jobs:
           rm -rf "$TMP_DIR"
           mkdir -p "$TMP_DIR"
 
-          cat > "$TMP_DIR/use_core.goose" <<EOF
+          cat > "$TMP_DIR/use_core_base.goose" <<EOF
           import std;
-          import crypto from "SorinS/goose-crypto@v1.0.0";
-          import core from "${REPO_DIR}";
+          import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+          import core_base from "${REPO_DIR}";
           fn main() {
-              let idx = wing_core::index_of_byte("hello-wing", '-');
+              let idx = "hello-wing".index_of_byte('-');
               assert(idx == 5);
-              print("CORE_OK");
+              let idx2 = goose_core::index_of_byte("hello-wing", '-');
+              assert(idx2 == 5);
+              print("CORE_BASE_OK");
           }
           EOF
 
           cat > "$TMP_DIR/use_h1.goose" <<EOF
           import std;
-          import crypto from "SorinS/goose-crypto@v1.0.0";
+          import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+          import url from "Lemon4ksan/goose-url@v0.1.0";
           import wing_h1 from "${REPO_DIR}";
           fn main() {
               var router = wing_h1::Router { .. };
@@ -381,6 +392,8 @@ jobs:
           cat > "$TMP_DIR/use_wing.goose" <<EOF
           import std;
           import crypto from "SorinS/goose-crypto@v1.0.0";
+          import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+          import url from "Lemon4ksan/goose-url@v0.1.0";
           import wing from "${REPO_DIR}";
           import crypto.tls.handshake;
           namespace server = wing_server;
@@ -396,7 +409,7 @@ jobs:
           }
           EOF
 
-          for name in use_core use_h1 use_wing; do
+          for name in use_core_base use_h1 use_wing; do
             echo "=== JIT $name ==="
             goose ${CC_FLAG} "$TMP_DIR/${name}.goose"
             echo "=== AOT $name ==="
@@ -444,7 +457,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - name: Set up Goose compiler
         uses: ./.github/actions/setup-goose
@@ -467,6 +480,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
 
       - name: Set up Goose compiler
         uses: ./.github/actions/setup-goose
@@ -493,7 +514,7 @@ jobs:
           cat .lit/cache/cov/auth.info .lit/cache/cov/http.info > .lit/cache/cov/merged.info
           goose-lit gate auth/pkce.goose 25 --require-cov
           goose-lit gate http/digest_fields.goose 25 --require-cov
-          python scripts/ratchet.py --delta 5.0 --require-cov
+          uvx --from "$GOOSE_DEV_SPEC" goose-dev ratchet --delta 5.0 --require-cov
           goose-lit sloc . --baseline .lit/sloc-baseline --bce --check-packing --check-smells --sloc-delta 0
 
   zero-bce-gate:
@@ -506,14 +527,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
       - name: Set up Goose compiler
         uses: ./.github/actions/setup-goose
 
       - name: Enforce zero kept bounds checks across all targets
         run: |
           goose fetch wing.goose
+          goose fetch cli/main.goose
           goose fetch tests/unit/security/security_pr36_test.goose
-          python scripts/check_zero_bce.py --all
+          uvx --from "$GOOSE_DEV_SPEC" goose-dev check-zero-bce --all
 
   unit-tests:
     name: Unit tests (shard ${{ matrix.shard }}/4)
@@ -575,7 +602,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - name: Set up Goose compiler
         uses: ./.github/actions/setup-goose
@@ -602,7 +629,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -663,7 +690,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - name: Set up Goose compiler
         uses: ./.github/actions/setup-goose

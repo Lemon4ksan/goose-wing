@@ -30,7 +30,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-from ratchet import configure_goose_cc, find_or_build_goose_lit, using_clutch
+from wing_common import configure_goose_cc, find_or_build_goose_lit, using_clutch
 
 DISPATCH_RE = re.compile(r'if\s+name\s*==\s*"([a-z0-9_]+)"')
 

@@ -2,6 +2,8 @@
 
 set windows-shell := ["powershell.exe", "-NoLogo", "-ExecutionPolicy", "Bypass", "-Command"]
 
+goose_dev := "uvx --from git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.0 goose-dev"
+
 # List available recipes
 default:
     @just --list
@@ -28,11 +30,11 @@ gate target max_gcrap="25":
 
 # Run Goose-Evolve analysis, verification gate, and Pareto evolution loop
 evolve *args:
-    python scripts/goose_evolve.py {{ args }}
+    {{ goose_dev }} evolve {{ args }}
 
 # Verify G-CRAP regression ratchet against baseline
-ratchet:
-    goose-lit crap . --baseline .lit/baseline --delta 5.0
+ratchet *args="--delta 5.0":
+    {{ goose_dev }} ratchet {{ args }}
 
 # Run static G-CRAP complexity radar
 crap target="." threshold="25.0":
@@ -64,7 +66,7 @@ lint-invariants target="":
 
 # Enforce hard 0-BCE (bounds-check elimination) gate on non-test shipping code
 bce-check *args="--staged":
-    python scripts/check_zero_bce.py {{ args }}
+    {{ goose_dev }} check-zero-bce {{ args }}
 
 # Format all Goose source files
 fmt:
@@ -74,13 +76,13 @@ fmt:
 fmt-check:
     goose format --check .
 
-# Check SPDX Apache-2.0 license headers
+# Check SPDX Apache-2.0 license headers, LICENSE, and NOTICE
 license-check:
-    python tools/licensing.py --check
+    {{ goose_dev }} licensing --check --check-license-files
 
 # Apply missing SPDX Apache-2.0 license headers
 license-fix:
-    python tools/licensing.py --fix
+    {{ goose_dev }} licensing --fix
 
 # Lint Python tooling with Ruff
 lint:
@@ -279,11 +281,15 @@ test-goose2rfc:
 
 # Generate docs/logbook Markdown from source tags and module diagrams
 logbook *args="":
-    python scripts/gen_encyclopedia_docs.py --lint {{ args }}
+    {{ goose_dev }} logbook --lint {{ args }}
 
 # Verify docs/logbook Markdown is up to date without writing files
 logbook-check *args="":
-    python scripts/gen_encyclopedia_docs.py --check {{ args }}
+    {{ goose_dev }} logbook --check {{ args }}
+
+# Generate or verify hiss-translated Lean 4 models from lean/targets.toml
+verify-lean *args="--check":
+    {{ goose_dev }} verify-lean {{ args }}
 
 # Check module isolation and README public API visibility for isolated packages and core machines
 isolation-check *args="--pkg spar --pkg rfc --pkg h1 --pkg fingerprint --pkg wire --pkg dns --pkg cookie --pkg http2 --pkg security --pkg grpc --pkg realtime --pkg http3 --pkg proxy --pkg client --pkg quic --pkg net --pkg http --pkg auth --pkg server --pkg tls --files core/time/gcra.goose core/time/airbrake.goose core/io/molt.goose core/io/nest.goose":

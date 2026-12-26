@@ -10,6 +10,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+env:
+  GOOSE_DEV_SPEC: "git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.0"
+
 jobs:
   lean-proofs:
     name: Build Lean 4 proofs and verify hiss provenance
@@ -21,11 +27,21 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
-      - name: Verify committed Gen modules match hiss v0.5.0
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
+
+      - name: Fetch external Goose packages for hiss v0.7.0
         run: |
-          python tools/verify_lean.py --check
+          goose fetch wing.goose
+
+      - name: Verify committed Gen modules match hiss v0.7.0
+        run: |
+          uvx --from "$GOOSE_DEV_SPEC" goose-dev verify-lean --check
 
       - name: Ensure no proof shortcuts or Mathlib imports
         run: |

@@ -35,7 +35,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from gen_encyclopedia_docs import IGNORED_DIRS, TagEntry, parse_file
+from wing_common import IGNORED_DIRS, TagEntry, parse_file
 
 ROOT = SCRIPTS_DIR.parent
 DEFAULT_TARGETS = Path("tools/hiss_verify/targets.json")
