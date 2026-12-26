@@ -166,8 +166,9 @@ fn ::compact_wire_buffer<B>(arr: B&, consumed: i64) { goose_core::compact_wire_b
 checkfree inline fn each_window<T, F>(xs: const T[:], width: i64) {
     guard width > 0 && width <= xs.len else { return; }
     for i in (xs.len - width) + 1 {
-        guard i >= 0 && i + width <= xs.len else { break; }
-        F(xs[i..i + width], i);
+        let end = i + width;
+        guard i >= 0 && end >= i && end <= xs.len else { break; }
+        F(xs[i..end], i);
     }
 }
 
