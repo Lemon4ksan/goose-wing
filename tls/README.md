@@ -458,6 +458,7 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `native_tls_client_ctx_open_endpoint` | `tls/backend_native_internal.goose` | FFI `wing_tls_client_ctx_open_endpoint`: opens endpoint from ctx |
 | `native_tls_client_ctx_retain` | `tls/backend_native_internal.goose` | FFI `wing_tls_client_ctx_retain`: keeps a native client context |
 | `native_tls_client_ctx_set_client_cert_pem` | `tls/backend_native_internal.goose` | FFI `wing_tls_client_ctx_set_client_cert_pem`: sets mTLS PEM |
+| `native_tls_client_ctx_set_groups` | `tls/backend_native_internal.goose` | FFI `wing_tls_client_ctx_set_groups`: sets client ctx groups |
 | `native_tls_openssl_supports_mlkem` | `tls/backend_native_internal.goose` | FFI `wing_tls_openssl_supports_mlkem`: probes ML-KEM support |
 | `native_tls_server_ctx_add_sni_cert_file` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_add_sni_cert_file`: loads SNI cert file |
 | `native_tls_server_ctx_add_sni_cert_pem` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_add_sni_cert_pem`: loads SNI cert PEM |
@@ -469,9 +470,11 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `native_tls_server_ctx_set_acme_cert_pem` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_set_acme_cert_pem`: sets ACME cert PEM |
 | `native_tls_server_ctx_set_default_cert_pem` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_set_default_cert_pem`: sets default PEM |
 | `native_tls_server_ctx_set_default_ocsp_response` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_set_default_ocsp_response`: sets OCSP |
+| `native_tls_server_ctx_set_groups` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_set_groups`: sets server ctx groups |
 | `native_tls_server_ctx_set_sni_ocsp_response` | `tls/backend_native_internal.goose` | FFI `wing_tls_server_ctx_set_sni_ocsp_response`: sets SNI OCSP |
 | `native_tls_set_process_ticket_keys` | `tls/backend_native_internal.goose` | FFI `wing_tls_set_process_ticket_keys`: installs STEK key bytes |
 | `normalize_native_server_name` | `tls/backend_native_internal.goose` | Strips brackets around IPv6 literals and flags IP server names |
+| `open_native_ossl_ep_with_groups` | `tls/backend_native_internal.goose` | Opens standalone OpenSSL endpoint with explicit `allowed_groups` |
 | `pack_client_ctx_flags` | `tls/backend_native_internal.goose` | Packs `TlsClientCtxConfig` booleans into native C-shim flag bits |
 | `pack_native_verify_flags` | `tls/backend_native_internal.goose` | Packs `TlsBackendConfig` verification options into flag bits |
 | `pack_server_ctx_flags` | `tls/backend_native_internal.goose` | Packs `TlsServerCtxConfig` options into native C-shim flag bits |
