@@ -169,16 +169,56 @@ fn append_opt_record<B>(opt: Edns0Options, out: B&) -> bool {
     return true;
 }
 
+// Validates and encodes a dot-trimmed DNS domain name in a single pass with rollback on failure.
+//
+// Example:
+//   clean = "example.com", out = []
+//   returns: true, out = "\x07example\x03com\x00"
+checkfree fn encode_validated_wire_name<B>(clean: const u8[:], out: B&) -> bool {
+    guard clean.len >= 0 && clean.len <= 253 else { return false; }
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    if clean.len == 0 {
+        guard out.try_push(0 as u8) else { return false; }
+        committed = true;
+        return true;
+    }
+    let clean_len = clean.len;
+    var pos: i64 = 0;
+    while pos >= 0 && pos < clean_len {
+        var end = pos;
+        while end >= 0 && end < clean_len && clean[end] != '.' {
+            let b = clean[end];
+            guard b > 0x20 && b < 0x7F else { return false; }
+            end += 1;
+        }
+        let llen = end - pos;
+        guard llen > 0 && llen <= 63 && end <= clean_len else { return false; }
+        guard out.try_push(llen as u8) && out.try_append(clean[pos..end]) else { return false; }
+        if end == clean_len { break; }
+        guard end + 1 < clean_len else { return false; }
+        pos = end + 1;
+    }
+    guard out.try_push(0 as u8) else { return false; }
+    committed = true;
+    return true;
+}
+
 // Builds a standard 12-byte header + question DNS query.
 // Leaves `out` unchanged on failure.
 fn build_query<B>(domain: const u8[:], qtype: u16, tx_id: u16, out: B&) -> bool {
     let clean = dns_internal::strip_trailing_dot(domain);
-    guard dns_internal::is_valid_wire_domain(clean) else { return false; }
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
     guard dns_internal::serialize_header(tx_id, 1, 0, rfc::DNS_FLAG_RD, out) else { return false; }
-    guard dns_internal::serialize_question(clean, qtype, rfc::DNS_QCLASS_IN, out) else { return false; }
+    guard encode_validated_wire_name(clean, out) else { return false; }
+    let qtail: const u8[4] = [
+        (qtype >> 8) as u8, (qtype & 0xFF) as u8,
+        (rfc::DNS_QCLASS_IN >> 8) as u8, (rfc::DNS_QCLASS_IN & 0xFF) as u8,
+    ];
+    guard out.try_append(qtail[..]) else { return false; }
     committed = true;
     return true;
 }
@@ -193,13 +233,325 @@ fn build_query_edns<B>(
     out:    B&,
 ) -> bool {
     let clean = dns_internal::strip_trailing_dot(domain);
-    guard dns_internal::is_valid_wire_domain(clean) else { return false; }
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
     guard dns_internal::serialize_header(tx_id, 1, 1, rfc::DNS_FLAG_RD, out) else { return false; }
-    guard dns_internal::serialize_question(clean, qtype, rfc::DNS_QCLASS_IN, out) else { return false; }
+    guard encode_validated_wire_name(clean, out) else { return false; }
+    let qtail: const u8[4] = [
+        (qtype >> 8) as u8, (qtype & 0xFF) as u8,
+        (rfc::DNS_QCLASS_IN >> 8) as u8, (rfc::DNS_QCLASS_IN & 0xFF) as u8,
+    ];
+    guard out.try_append(qtail[..]) else { return false; }
     guard append_opt_record(opt, out) else { return false; }
+    committed = true;
+    return true;
+}
+
+checkfree inline fn reset_dns_response(resp: Response&) {
+    resp.tx_id = 0;
+    resp.rcode = rfc::DNS_RCODE_NOERROR;
+    resp.extended_rcode = 0;
+    resp.is_response = false;
+    resp.truncated = false;
+    resp.has_edns = false;
+    resp.edns = Edns0Options { udp_payload_size: 0, .. };
+    resp.question_count = 0;
+    resp.answer_count = 0;
+    resp.authority_count = 0;
+    resp.additional_count = 0;
+    resp.qtype = 0;
+    resp.qclass = 0;
+    resp.qname.clear();
+    resp.a_records.clear();
+    resp.aaaa_records.clear();
+    resp.txt_records.clear();
+    resp.srv_records.clear();
+    resp.mx_records.clear();
+    resp.ns_records.clear();
+    resp.ptr_records.clear();
+    resp.soa_records.clear();
+    resp.svcb_records.clear();
+    resp.https_records.clear();
+    resp.min_ttl_sec = 0;
+    resp.negative_ttl_sec = 0;
+    resp.has_negative_ttl = false;
+    resp.has_terminal_answer = false;
+    resp.has_error_cname = false;
+}
+
+// Decodes an uncompressed DNS QNAME directly into `out`.
+// Returns `(ok, used_pointer)` so compressed QNAMEs fall back to the full pointer decoder.
+//
+// Example:
+//   raw = "\x03api\x07example\x03com\x00...", off = 0
+//   returns: ok = true, used_pointer = false, out = "api.example.com"
+checkfree fn decode_fast_qname(raw: const u8[:], off: i64&, out: u8[..255]&) -> bool, bool {
+    let saved_off = off;
+    out.clear();
+    let raw_len = raw.len;
+    var cur = off;
+    while cur >= 0 && cur < raw_len {
+        let b = raw[cur];
+        if b == 0 {
+            off = cur + 1;
+            return true, false;
+        }
+        if (b & rfc::DNS_POINTER_TAG) == rfc::DNS_POINTER_TAG {
+            off = saved_off;
+            out.clear();
+            return false, true;
+        }
+        guard (b & 0xC0) == 0 && b <= 63 else {
+            off = saved_off;
+            out.clear();
+            return false, false;
+        }
+        let llen = b as i64;
+        let start = cur + 1;
+        let end = start + llen;
+        guard end <= raw.len else {
+            off = saved_off;
+            out.clear();
+            return false, false;
+        }
+        for i in start..end {
+            let ch = raw[i];
+            guard ch > 0x20 && ch < 0x7F && ch != '.' else {
+                off = saved_off;
+                out.clear();
+                return false, false;
+            }
+        }
+        let sep_len: i64 = if out.len > 0 { 1 } else { 0 };
+        guard out.len + sep_len + llen <= 253 else {
+            off = saved_off;
+            out.clear();
+            return false, false;
+        }
+        if sep_len > 0 { out.push('.'); }
+        out.append(raw[start..end]);
+        cur = end;
+    }
+    off = saved_off;
+    out.clear();
+    return false, false;
+}
+
+checkfree inline fn push_fast_addr_rr(
+    raw:      const u8[:],
+    cur:      i64,
+    rdlength: i64,
+    rtype:    u16,
+    resp:     Response&,
+) -> bool {
+    guard cur >= 0 && cur <= raw.len else { return false; }
+    let rdata = raw[cur..];
+    guard rdlength >= 0 && rdlength <= rdata.len else { return false; }
+    if rtype == rfc::DNS_QTYPE_A {
+        guard rdlength == 4 else { return false; }
+        if resp.a_records.len < resp.a_records.cap {
+            resp.a_records.push(core::read_be_u32(rdata, 0));
+        } else {
+            // Bounded to 8 A records per response; extra records validated and skipped.
+        }
+        return true;
+    }
+    guard rdlength == 16 && rdata.len >= 16 else { return false; }
+    if resp.aaaa_records.len < resp.aaaa_records.cap {
+        var ip6: u8[16] = [0; 16];
+        let src16 = rdata[..16];
+        for i in 16 { ip6[i] = src16[i]; }
+        resp.aaaa_records.push(ip6);
+    } else {
+        // Bounded to 8 AAAA records per response; extra records validated and skipped.
+    }
+    return true;
+}
+
+// Fast-path answer decoder for A/AAAA responses with 0xC0 0x0C owner pointers (zero 32 KiB copies).
+// Returns `(ok, handled)`; falls back to `dns_internal::parse_answers` when `handled == false`.
+//
+// Example:
+//   raw = standard_49B_A_packet, off = 33, resp.qtype = DNS_QTYPE_A
+//   returns: ok = true, handled = true, resp.a_records = [0x5DB8D822]
+checkfree fn try_parse_fast_addr_answers(raw: const u8[:], off: i64&, resp: Response&) -> bool, bool {
+    let saved_off = off;
+    var has_ttl = false;
+    var saw_terminal = false;
+    var cur = off;
+    for _ in resp.answer_count {
+        guard cur >= 0 && cur <= raw.len else { return false, true; }
+        let rr_tail = raw[cur..];
+        guard rr_tail.len >= 12 else { return false, true; }
+        guard rr_tail[0] == 0xC0 && rr_tail[1] == 0x0C else {
+            off = saved_off;
+            resp.a_records.clear();
+            resp.aaaa_records.clear();
+            resp.min_ttl_sec = 0;
+            return false, false;
+        }
+        let rtype = dns_internal::read_dns_u16(rr_tail, 2);
+        let rclass = dns_internal::read_dns_u16(rr_tail, 4);
+        let raw_ttl = core::read_be_u32(rr_tail, 6);
+        let rdlength = dns_internal::read_dns_u16(rr_tail, 10) as i64;
+        cur += 12;
+        guard rdlength >= 0 && cur <= raw.len && rdlength <= raw.len - cur else {
+            return false, true;
+        }
+        if rclass != rfc::DNS_QCLASS_IN {
+            cur += rdlength;
+            continue;
+        }
+        if rtype == rfc::DNS_QTYPE_CNAME {
+            off = saved_off;
+            resp.a_records.clear();
+            resp.aaaa_records.clear();
+            resp.min_ttl_sec = 0;
+            return false, false;
+        }
+        guard rtype == resp.qtype else {
+            cur += rdlength;
+            continue;
+        }
+        guard push_fast_addr_rr(raw, cur, rdlength, rtype, resp) else { return false, true; }
+        let ttl: u32 = if (raw_ttl & 0x80000000) != 0 { 0 } else { raw_ttl };
+        if !has_ttl || ttl < resp.min_ttl_sec {
+            resp.min_ttl_sec = ttl;
+            has_ttl = true;
+        }
+        saw_terminal = true;
+        cur += rdlength;
+    }
+    resp.has_terminal_answer = saw_terminal;
+    off = cur;
+    return true, true;
+}
+
+checkfree fn parse_error_response_into(
+    raw:       const u8[:],
+    off:       i64&,
+    ns_count:  u16,
+    ar_count:  u16,
+    rem_jumps: i64&,
+    resp:      Response&,
+) -> bool {
+    if resp.question_count == 1 {
+        let qname, qtype, qclass, ok_q = dns_internal::parse_questions(
+            raw, off, resp.question_count, rem_jumps,
+        );
+        guard ok_q && resp.qname.try_set(qname[..]) else { return false; }
+        resp.qtype = qtype;
+        resp.qclass = qclass;
+    } else {
+        guard dns_internal::skip_questions(raw, off, resp.question_count, rem_jumps) else {
+            return false;
+        }
+    }
+    if resp.answer_count > 0 {
+        guard dns_internal::skip_records_detect_cname(
+            raw, off, resp.answer_count, rem_jumps, resp.has_error_cname,
+        ) else {
+            return false;
+        }
+    }
+    resp.answer_count = 0;
+    if ns_count > 0 || ar_count > 0 {
+        guard dns_internal::parse_trailing_sections(resp, raw, off, ns_count, ar_count, rem_jumps) else {
+            return false;
+        }
+    }
+    return off == raw.len;
+}
+
+// Parses a complete DNS response wire message directly into caller-owned `resp` without
+// zeroing unused record buffers (RFC 1035 Section 4.1.1, RFC 6891).
+// Resets `resp` on failure.
+//
+// Example:
+//   raw = "\x00\x01\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00...", resp = Response { .. }
+//   returns: true, resp.rcode = 0, resp.answer_count = 1
+checkfree fn parse_response_into(raw: const u8[:], resp: Response&) -> bool {
+    reset_dns_response(resp);
+    guard raw.len >= rfc::DNS_HEADER_LEN && raw.len <= rfc::DOH_MAX_MESSAGE_OCTETS else {
+        return false;
+    }
+    let flags = dns_internal::read_dns_u16(raw, 2);
+    let is_resp = ((flags >> 15) & 1) == 1;
+    // RFC 1035 Section 4.1.1: Header section format - OPCODE MUST be 0 (standard query)
+    guard is_resp && ((flags >> 11) & 0x0F) == 0 else { return false; }
+
+    let rcode_lo = (flags & 0x0F) as u8;
+    let qd_count = dns_internal::read_dns_u16(raw, 4);
+    let an_count = dns_internal::read_dns_u16(raw, 6);
+    let ns_count = dns_internal::read_dns_u16(raw, 8);
+    let ar_count = dns_internal::read_dns_u16(raw, 10);
+    let total_rrs = (qd_count as u32) + an_count + ns_count + ar_count;
+    guard total_rrs <= dns_internal::MAX_TOTAL_PACKET_RRS else { return false; }
+
+    var committed = false;
+    defer if !committed { reset_dns_response(resp); };
+
+    resp.tx_id = dns_internal::read_dns_u16(raw, 0);
+    resp.rcode = rcode_lo;
+    resp.extended_rcode = rcode_lo;
+    resp.is_response = true;
+    resp.truncated = (flags & DNS_FLAG_TC) != 0;
+    resp.question_count = qd_count;
+    resp.answer_count = an_count;
+    resp.authority_count = ns_count;
+    resp.additional_count = ar_count;
+
+    var rem_jumps = dns_internal::MAX_PACKET_POINTER_JUMPS;
+    var off = rfc::DNS_HEADER_LEN;
+    if rcode_lo != rfc::DNS_RCODE_NOERROR {
+        guard parse_error_response_into(raw, off, ns_count, ar_count, rem_jumps, resp) else {
+            return false;
+        }
+        committed = true;
+        return true;
+    }
+
+    guard qd_count == 1 else { return false; }
+    let ok_fq, used_ptr = decode_fast_qname(raw, off, resp.qname);
+    if ok_fq {
+        guard off >= 0 && off + 4 <= raw.len else { return false; }
+        let qtype = dns_internal::read_dns_u16(raw, off);
+        let qclass = dns_internal::read_dns_u16(raw, off + 2);
+        guard qclass == rfc::DNS_QCLASS_IN else { return false; }
+        resp.qtype = qtype;
+        resp.qclass = qclass;
+        off += 4;
+    } else if used_ptr {
+        let qname, qtype, qclass, ok_q = dns_internal::parse_questions(raw, off, qd_count, rem_jumps);
+        guard ok_q && resp.qname.try_set(qname[..]) else { return false; }
+        resp.qtype = qtype;
+        resp.qclass = qclass;
+    } else {
+        return false;
+    }
+
+    var answers_done = an_count == 0;
+    if !answers_done && (resp.qtype == rfc::DNS_QTYPE_A || resp.qtype == rfc::DNS_QTYPE_AAAA) {
+        let ok_fast, handled = try_parse_fast_addr_answers(raw, off, resp);
+        if handled {
+            guard ok_fast else { return false; }
+            answers_done = true;
+        }
+    }
+    if !answers_done {
+        var qname_copy: u8[..255] = [];
+        guard qname_copy.try_set(resp.qname[..]) else { return false; }
+        guard dns_internal::parse_answers(resp, raw, off, qname_copy[..], rem_jumps) else {
+            return false;
+        }
+    }
+    if ns_count > 0 || ar_count > 0 {
+        guard dns_internal::parse_trailing_sections(resp, raw, off, ns_count, ar_count, rem_jumps) else {
+            return false;
+        }
+    }
+    guard off == raw.len else { return false; }
     committed = true;
     return true;
 }
@@ -210,80 +562,7 @@ fn build_query_edns<B>(
 //   raw = "\x00\x01\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00..."
 //   returns: Response { rcode: 0, answer_count: 1, .. }, true
 checkfree fn parse_response(raw: const u8[:]) -> Response, bool {
-    guard raw.len >= rfc::DNS_HEADER_LEN && raw.len <= rfc::DOH_MAX_MESSAGE_OCTETS else {
-        return Response { .. }, false;
-    }
-    let flags = dns_internal::read_dns_u16(raw, 2);
-    let is_resp = ((flags >> 15) & 1) == 1;
-    // RFC 1035 Section 4.1.1: Header section format - OPCODE MUST be 0 (standard query)
-    guard is_resp && ((flags >> 11) & 0x0F) == 0 else {
-        return Response { .. }, false;
-    }
-
-    let rcode_lo = (flags & 0x0F) as u8;
-    let ns_count = dns_internal::read_dns_u16(raw, 8);
-    let ar_count = dns_internal::read_dns_u16(raw, 10);
-    var resp = Response {
-        tx_id:            dns_internal::read_dns_u16(raw, 0),
-        rcode:            rcode_lo,
-        extended_rcode:   rcode_lo,
-        is_response:      true,
-        truncated:        (flags & DNS_FLAG_TC) != 0,
-        question_count:   dns_internal::read_dns_u16(raw, 4),
-        answer_count:     dns_internal::read_dns_u16(raw, 6),
-        authority_count:  ns_count,
-        additional_count: ar_count,
-        ..
-    };
-    let total_rrs = (resp.question_count as u32) +
-        resp.answer_count +
-        ns_count +
-        ar_count;
-    guard total_rrs <= dns_internal::MAX_TOTAL_PACKET_RRS else { return Response { .. }, false; }
-
-    var rem_jumps = dns_internal::MAX_PACKET_POINTER_JUMPS;
-    var off = rfc::DNS_HEADER_LEN;
-    if resp.rcode != rfc::DNS_RCODE_NOERROR {
-        if resp.question_count == 1 {
-            let qname, qtype, qclass, ok_q = dns_internal::parse_questions(
-                raw, off, resp.question_count, rem_jumps,
-            );
-            guard ok_q && resp.qname.try_set(qname[..]) else { return Response { .. }, false; }
-            resp.qtype = qtype;
-            resp.qclass = qclass;
-        } else {
-            guard dns_internal::skip_questions(raw, off, resp.question_count, rem_jumps) else {
-                return Response { .. }, false;
-            }
-        }
-        if resp.answer_count > 0 {
-            guard dns_internal::skip_records_detect_cname(
-                raw, off, resp.answer_count, rem_jumps, resp.has_error_cname,
-            ) else {
-                return Response { .. }, false;
-            }
-        }
-        resp.answer_count = 0;
-        guard dns_internal::parse_trailing_sections(resp, raw, off, ns_count, ar_count, rem_jumps) else {
-            return Response { .. }, false;
-        }
-        guard off == raw.len else { return Response { .. }, false; }
-        return resp, true;
-    }
-
-    guard resp.question_count == 1 else { return Response { .. }, false; }
-    let qname, qtype, qclass, ok_q = dns_internal::parse_questions(
-        raw, off, resp.question_count, rem_jumps,
-    );
-    guard ok_q && resp.qname.try_set(qname[..]) else { return Response { .. }, false; }
-    resp.qtype = qtype;
-    resp.qclass = qclass;
-    guard dns_internal::parse_answers(resp, raw, off, qname[..], rem_jumps) else {
-        return Response { .. }, false;
-    }
-    guard dns_internal::parse_trailing_sections(resp, raw, off, ns_count, ar_count, rem_jumps) else {
-        return Response { .. }, false;
-    }
-    guard off == raw.len else { return Response { .. }, false; }
-    return resp, true;
+    var resp = Response { .. };
+    let ok = parse_response_into(raw, resp);
+    return resp, ok;
 }
