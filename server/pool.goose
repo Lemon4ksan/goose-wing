@@ -80,8 +80,11 @@ fn acquire_header_map(pool: HeaderMapPool&) -> i32 {
             pool.pool_slots[idx] = g_idx as i32;
         }
         guard g_idx >= 0 && g_idx < g_pooled_header_maps.len else { return -1; }
-        g_pooled_header_maps[g_idx].in_use = true;
-        g_pooled_header_maps[g_idx].headers.clear();
+        let slot .= g_pooled_header_maps[g_idx];
+        slot.in_use = true;
+        if slot.headers.entries.len > 0 || slot.headers.raw_buf.len > 0 || !slot.headers.valid {
+            slot.headers.clear();
+        }
         pool.in_use_mask |= bit;
         return idx as i32;
     }
@@ -474,7 +477,9 @@ inline fn advance_connection_tick(timer: ConnectionTimer&) -> bool {
         timer.missed_ticks = 0;
         return true;
     }
-    timer.missed_ticks += 1;
+    if timer.missed_ticks < 255 {
+        timer.missed_ticks += 1;
+    }
     return timer.missed_ticks < 2;
 }
 

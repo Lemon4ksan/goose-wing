@@ -137,13 +137,46 @@ fn release_route_cache_slot(h: core::NestHandle) {
     };
 }
 
-fn push_new_cache_entry_slot(c: HttpRouteCache&) -> i64 {
-    let h, ok = core::nest_arena_acquire(
+// Acquires a recycled route-cache slot in place (avoiding a 16.8 KiB CacheEntry by-value copy)
+// or appends a fresh slot when the freelist is empty.
+fn acquire_route_cache_slot_inplace() -> core::NestHandle, bool {
+    let fs .= g_route_cache_free_state;
+    guard fs.live_count >= 0 && fs.live_count < core::NEST_MAX_SLOTS && fs.hw_mark >= 0 else {
+        return core::NestHandle { .. }, false;
+    }
+    let use_free = fs.free_head >= 0;
+    if use_free || fs.hw_mark < g_route_cache_entries.len {
+        let idx = if use_free { fs.free_head as i64 } else { fs.hw_mark as i64 };
+        guard idx >= 0 && idx < g_route_cache_entries.len && idx < 0x7FFFFFFF else {
+            return core::NestHandle { .. }, false;
+        }
+        let slot .= g_route_cache_entries[idx];
+        let next_free = slot.next_idx;
+        let _, ok = core::molt_arm(slot.molt);
+        guard ok else { return core::NestHandle { .. }, false; }
+        let gen = max<u64>(fs.next_gen, 1);
+        slot.molt.generation = gen;
+        fs.next_gen = core::molt_next_gen(gen);
+        if use_free {
+            fs.free_head = next_free;
+        } else {
+            fs.hw_mark = (idx + 1) as! i32;
+        }
+        slot.next_idx = core::NEST_INVALID_IDX;
+        reset_cache_entry_in_place(slot.value);
+        fs.live_count += 1;
+        return core::NestHandle { slot_idx: idx, generation: gen }, true;
+    }
+    return core::nest_arena_acquire(
         g_route_cache_entries,
         g_route_cache_free_state,
         0,
         CacheEntry { prev_lru: -1, next_lru: -1, .. },
     );
+}
+
+fn push_new_cache_entry_slot(c: HttpRouteCache&) -> i64 {
+    let h, ok = acquire_route_cache_slot_inplace();
     guard ok else { return -1; }
     // Defense(route-cache-trim-s51): Defer nest_arena_trim to cache_invalidate because cache_store
     // runs inside drain_pipelined_stream_turns while `rem: const u8[:]` is still live (Goose §5.1).
@@ -240,7 +273,9 @@ fn cache_invalidate(c: HttpRouteCache&) {
             // HttpRouteCache handles fail ownership validation instead of double-freeing.
             release_route_cache_slot(h);
         }
-        let _ = core::nest_arena_trim(g_route_cache_entries, g_route_cache_free_state);
+        if g_route_cache_entries.len > 8 {
+            let _ = core::nest_arena_trim(g_route_cache_entries, g_route_cache_free_state);
+        }
     }
     c.entry_slots.clear();
     c.slot_gens.clear();

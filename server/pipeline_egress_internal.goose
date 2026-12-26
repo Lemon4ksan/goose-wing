@@ -561,16 +561,14 @@ fn stage_server_cache_store(
     // RFC 9111 Section 3 / 4.1: Skip unkeyed Vary, Set-Cookie, and private/no-store/no-cache responses.
     // Defense(route-cache-hdr-preserve): Skips caching responses carrying Content-Encoding, CSP,
     // Cache-Control, or CORS headers because HttpRouteCache stores only Content-Type and ETag.
-    var skip_priv = http::has_header(res.headers, rfc::HEADER_SET_COOKIE)
-        || http::has_header(res.headers, rfc::HEADER_VARY)
-        || http::has_header(res.headers, rfc::HEADER_CONTENT_ENCODING)
-        || http::has_header(res.headers, "content-security-policy")
-        || http::has_header(res.headers, "content-security-policy-report-only")
-        || http::has_header(res.headers, "access-control-allow-origin")
-        || http::has_header(res.headers, "access-control-allow-credentials");
-    if !skip_priv && http::get_inline(res.headers, http::WellKnownHeader.CacheControl).len > 0 {
-        skip_priv = true;
-    }
+    let skip_priv = http::has_inline_slot(res.headers, http::SLOT_SET_COOKIE)
+        || http::has_inline_slot(res.headers, http::SLOT_VARY)
+        || http::has_inline_slot(res.headers, http::SLOT_CONTENT_ENCODING)
+        || http::has_inline_slot(res.headers, http::SLOT_CSP)
+        || http::has_inline_slot(res.headers, http::SLOT_ACAO)
+        || http::has_inline_slot(res.headers, http::SLOT_ACAC)
+        || http::has_inline_slot(res.headers, http::SLOT_CACHE_CONTROL)
+        || http::has_header(res.headers, "content-security-policy-report-only");
     if !skip_priv && res.status_code == 200 && res.body.len > 0 && url_key.len > 0 {
         let ctype = http::get_inline(res.headers, http::WellKnownHeader.ContentType);
         let existing_etag = http::get_inline(res.headers, http::WellKnownHeader.ETag);

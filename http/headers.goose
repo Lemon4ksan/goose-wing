@@ -731,10 +731,15 @@ const SLOT_HOST:              u8 = 0;  // WellKnownHeader.Host
 const SLOT_CONTENT_TYPE:      u8 = 1;  // WellKnownHeader.ContentType
 const SLOT_CONTENT_LENGTH:    u8 = 2;  // WellKnownHeader.ContentLength
 const SLOT_CONTENT_ENCODING:  u8 = 4;  // WellKnownHeader.ContentEncoding
+const SLOT_SET_COOKIE:        u8 = 18; // WellKnownHeader.SetCookie
+const SLOT_CACHE_CONTROL:     u8 = 21; // WellKnownHeader.CacheControl
 const SLOT_ETAG:              u8 = 25; // WellKnownHeader.ETag
 const SLOT_VARY:              u8 = 34; // WellKnownHeader.Vary
 const SLOT_TRANSFER_ENCODING: u8 = 38; // WellKnownHeader.TransferEncoding
 const SLOT_HSTS:              u8 = 46; // WellKnownHeader.StrictTransportSecurity
+const SLOT_CSP:               u8 = 47; // WellKnownHeader.ContentSecurityPolicy
+const SLOT_ACAO:              u8 = 51; // WellKnownHeader.AccessControlAllowOrigin
+const SLOT_ACAC:              u8 = 52; // WellKnownHeader.AccessControlAllowCredentials
 
 checkfree inline fn has_inline_slot(map: const HeaderMap&, slot: u8) -> bool {
     let idx = map.inline_slots[slot & 63];

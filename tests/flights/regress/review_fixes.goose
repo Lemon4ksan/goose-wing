@@ -244,6 +244,42 @@ fn test_server_time_methods_h2_and_memo() {
     );
     assert(h2_ok2 && h2_rc2 == ping_frame.len && !h2_sess.conn.goaway_sent);
 
+    // 2a-ii. #36 item 1: PING/SETTINGS count once toward MAX_PENDING_CTRL_FRAMES (64), not twice (32)
+    var ping_batch_64: u8[..1200] = [];
+    for _ in 64 {
+        assert(ping_batch_64.try_append(ping_frame[..]));
+    }
+    h2_out.clear();
+    let rc_p64, ok_p64 = server_internal::handle_h2_server_ingress(
+        h2_sess,
+        h2_cfg,
+        h2_timer,
+        "127.0.0.1",
+        ping_batch_64[..],
+        now_ms_2,
+        h2_out,
+    );
+    assert(ok_p64 && rc_p64 == ping_batch_64.len && !h2_sess.conn.goaway_sent);
+    assert(ping_batch_64.try_append(ping_frame[..]));
+    h2_out.clear();
+    let _, ok_p65 = server_internal::handle_h2_server_ingress(
+        h2_sess,
+        h2_cfg,
+        h2_timer,
+        "127.0.0.1",
+        ping_batch_64[..],
+        now_ms_2,
+        h2_out,
+    );
+    assert(!ok_p65 && h2_out.len == 65 * 17 && h2_out[64 * 17 + 3] == rfc::H2_FRAME_GOAWAY);
+    assert(core::read_be_u32(h2_out[..], 64 * 17 + 13) == rfc::H2_ERR_ENHANCE_YOUR_CALM);
+
+    // 2a-iii. #17: ConnectionTimer.missed_ticks saturates at 255 instead of wrapping 255 -> 0
+    var sat_timer = server_internal::new_connection_timer(2000, 0);
+    sat_timer.missed_ticks = 254;
+    assert(!server_internal::check_connection_tick(sat_timer, 1000) && sat_timer.missed_ticks == 255);
+    assert(!server_internal::check_connection_tick(sat_timer, 2000) && sat_timer.missed_ticks == 255);
+
     // 2b. Custom / WebDAV methods in RadixRouter (MethodTree[..9])
     var router = server::new_radix_router();
     assert(router.trees.len == 9);

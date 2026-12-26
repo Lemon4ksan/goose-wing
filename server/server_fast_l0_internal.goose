@@ -329,14 +329,16 @@ fn try_fast_l0_static_turn<B>(
     guard ok_line && rest_offset >= 0 && rest_offset <= header_bytes.len else { return false; }
 
     let sp_idx = match_fast_l0_static_payload(server, path);
-    let payloads = server.pipeline.router.static_payloads[..];
-    guard sp_idx >= 0 && sp_idx < payloads.len else { return false; }
+    guard sp_idx >= 0 else { return false; }
 
     guard scan_fast_l0_static_headers(server, header_bytes[rest_offset..], out_close) else {
         return false;
     }
 
-    let sp = payloads[sp_idx as i64];
+    let payloads = server.pipeline.router.static_payloads[..];
+    let sp_i = sp_idx as i64;
+    guard sp_i >= 0 && sp_i < payloads.len else { return false; }
+    let sp .= payloads[sp_i];
     guard try_append_fast_l0_static_response(
         server,
         sp,
