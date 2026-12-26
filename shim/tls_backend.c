@@ -30,9 +30,6 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/stat.h>
-#if defined(__linux__)
-#include <sys/random.h>
-#endif
 #include <unistd.h>
 #endif
 
@@ -397,6 +394,12 @@ typedef struct {
     const void *(*EVP_aes_256_cbc)(void);
     int (*EVP_CipherInit_ex)(void *, const void *, void *, const unsigned char *, const unsigned char *, int);
     int (*EVP_MAC_CTX_set_params)(void *, const wing_ossl_param_t *);
+    const void *(*EVP_sha256)(void);
+    void *(*EVP_MD_CTX_new)(void);
+    void (*EVP_MD_CTX_free)(void *);
+    int (*EVP_DigestInit_ex)(void *, const void *, void *);
+    int (*EVP_DigestUpdate)(void *, const void *, size_t);
+    int (*EVP_DigestFinal_ex)(void *, unsigned char *, unsigned int *);
     int (*RAND_bytes)(unsigned char *, int);
     void (*ERR_clear_error)(void);
     int (*SSL_set_alpn_protos)(void *, const unsigned char *, unsigned int);
@@ -725,6 +728,16 @@ static void ossl_probe_impl(void) {
     (void)load_fn_sym(&g_ossl.EVP_aes_256_cbc, dyn_sym(clib, "EVP_aes_256_cbc"));
     (void)load_fn_sym(&g_ossl.EVP_CipherInit_ex, dyn_sym(clib, "EVP_CipherInit_ex"));
     (void)load_fn_sym(&g_ossl.EVP_MAC_CTX_set_params, dyn_sym(clib, "EVP_MAC_CTX_set_params"));
+    (void)load_fn_sym(&g_ossl.EVP_sha256, dyn_sym(clib, "EVP_sha256"));
+    void *sym_md_new = dyn_sym(clib, "EVP_MD_CTX_new");
+    if (sym_md_new == NULL) sym_md_new = dyn_sym(clib, "EVP_MD_CTX_create");
+    (void)load_fn_sym(&g_ossl.EVP_MD_CTX_new, sym_md_new);
+    void *sym_md_free = dyn_sym(clib, "EVP_MD_CTX_free");
+    if (sym_md_free == NULL) sym_md_free = dyn_sym(clib, "EVP_MD_CTX_destroy");
+    (void)load_fn_sym(&g_ossl.EVP_MD_CTX_free, sym_md_free);
+    (void)load_fn_sym(&g_ossl.EVP_DigestInit_ex, dyn_sym(clib, "EVP_DigestInit_ex"));
+    (void)load_fn_sym(&g_ossl.EVP_DigestUpdate, dyn_sym(clib, "EVP_DigestUpdate"));
+    (void)load_fn_sym(&g_ossl.EVP_DigestFinal_ex, dyn_sym(clib, "EVP_DigestFinal_ex"));
     (void)load_fn_sym(&g_ossl.RAND_bytes, dyn_sym(clib, "RAND_bytes"));
     (void)load_fn_sym(&g_ossl.ERR_clear_error, dyn_sym(clib, "ERR_clear_error"));
     ok &= load_fn_sym(&g_ossl.SSL_set_alpn_protos, dyn_sym(slib, "SSL_set_alpn_protos"));
@@ -1298,316 +1311,109 @@ static uint8_t g_ossl_prev_ticket_keys80[80];
 static int g_ossl_ticket_keys_init = 0;
 static int g_ossl_ticket_keys_has_prev = 0;
 
-#ifdef _WIN32
-typedef LONG(WINAPI *ossl_bcrypt_rng_fn)(void *, unsigned char *, unsigned long, unsigned long);
-typedef BOOLEAN(WINAPI *ossl_rtl_rng_fn)(void *, unsigned long);
-static INIT_ONCE g_ossl_win_rng_once = INIT_ONCE_STATIC_INIT;
-static ossl_bcrypt_rng_fn g_ossl_win_bcrypt = NULL;
-static ossl_rtl_rng_fn g_ossl_win_rtl = NULL;
-
-static BOOL CALLBACK ossl_win_rng_init_cb(PINIT_ONCE o, PVOID p, PVOID *c) {
-    (void)o;
-    (void)p;
-    (void)c;
-    HMODULE h_bcrypt = (HMODULE)dyn_open_system32("bcrypt.dll");
-    if (h_bcrypt != NULL) {
-        if (!load_fn_sym(&g_ossl_win_bcrypt, dyn_sym((void *)h_bcrypt, "BCryptGenRandom"))) {
-            FreeLibrary(h_bcrypt);
-        }
-    }
-    if (g_ossl_win_bcrypt == NULL) {
-        HMODULE h_adv = (HMODULE)dyn_open_system32("advapi32.dll");
-        if (h_adv != NULL) {
-            if (!load_fn_sym(&g_ossl_win_rtl, dyn_sym((void *)h_adv, "SystemFunction036"))) {
-                FreeLibrary(h_adv);
-            }
-        }
-    }
-    return TRUE;
-}
-#endif
-
-static int ossl_os_random_bytes(uint8_t *dst, size_t len) {
-    if (dst == NULL || len == 0) return 0;
-#ifdef _WIN32
-    InitOnceExecuteOnce(&g_ossl_win_rng_once, ossl_win_rng_init_cb, NULL, NULL);
-    ossl_bcrypt_rng_fn p_bcrypt = g_ossl_win_bcrypt;
-    ossl_rtl_rng_fn p_rtl = g_ossl_win_rtl;
-    size_t off = 0;
-    while (off < len) {
-        size_t rem = len - off;
-        unsigned long chunk = (rem > 0x40000000UL) ? 0x40000000UL : (unsigned long)rem;
-        if (p_bcrypt != NULL) {
-            if (p_bcrypt(NULL, dst + off, chunk, 0x00000002UL) != 0) return 0;
-        } else if (p_rtl != NULL) {
-            if (!p_rtl(dst + off, chunk)) return 0;
-        } else {
-            return 0;
-        }
-        off += (size_t)chunk;
-    }
-    return 1;
-#elif defined(__wasm__)
-    (void)dst;
-    (void)len;
-    return 0;
-#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
-    arc4random_buf(dst, len);
-    return 1;
-#elif defined(__linux__)
-    size_t off = 0;
-    while (off < len) {
-        ssize_t n = getrandom(dst + off, len - off, 0);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return 0;
-        }
-        if (n == 0) return 0;
-        off += (size_t)n;
-    }
-    return 1;
-#else
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    size_t off = 0;
-    while (off < len) {
-        ssize_t n = read(fd, dst + off, len - off);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            close(fd);
-            return 0;
-        }
-        if (n == 0) {
-            close(fd);
-            return 0;
-        }
-        off += (size_t)n;
-    }
-    close(fd);
-    return 1;
-#endif
+static int ossl_evp_sha256_ready(void) {
+    return g_ossl.EVP_sha256 != NULL && g_ossl.EVP_MD_CTX_new != NULL && g_ossl.EVP_MD_CTX_free != NULL &&
+           g_ossl.EVP_DigestInit_ex != NULL && g_ossl.EVP_DigestUpdate != NULL && g_ossl.EVP_DigestFinal_ex != NULL;
 }
 
-static inline uint32_t ossl_rotr32(uint32_t x, unsigned n) { return (x >> n) | (x << (32u - n)); }
-
-typedef struct {
-    uint32_t h[8];
-    uint64_t total_len;
-    uint8_t buf[64];
-    size_t buf_len;
-} ossl_sha256_ctx_t;
-
-static void ossl_sha256_compress(uint32_t h[8], const uint8_t blk[64]) {
-    static const uint32_t rk[64] = {
-        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
-    };
-    uint32_t w[64];
-    for (int i = 0; i < 16; i++) {
-        w[i] = ((uint32_t)blk[4 * i] << 24) | ((uint32_t)blk[4 * i + 1] << 16) | ((uint32_t)blk[4 * i + 2] << 8) |
-               (uint32_t)blk[4 * i + 3];
-    }
-    for (int i = 16; i < 64; i++) {
-        uint32_t s0 = ossl_rotr32(w[i - 15], 7) ^ ossl_rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-        uint32_t s1 = ossl_rotr32(w[i - 2], 17) ^ ossl_rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
-        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-    }
-    uint32_t a = h[0], b0 = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], h0 = h[7];
-    for (int i = 0; i < 64; i++) {
-        uint32_t s1 = ossl_rotr32(e, 6) ^ ossl_rotr32(e, 11) ^ ossl_rotr32(e, 25);
-        uint32_t ch = (e & f) ^ (~e & g);
-        uint32_t t1 = h0 + s1 + ch + rk[i] + w[i];
-        uint32_t s0 = ossl_rotr32(a, 2) ^ ossl_rotr32(a, 13) ^ ossl_rotr32(a, 22);
-        uint32_t maj = (a & b0) ^ (a & c) ^ (b0 & c);
-        uint32_t t2 = s0 + maj;
-        h0 = g;
-        g = f;
-        f = e;
-        e = d + t1;
-        d = c;
-        c = b0;
-        b0 = a;
-        a = t1 + t2;
-    }
-    h[0] += a;
-    h[1] += b0;
-    h[2] += c;
-    h[3] += d;
-    h[4] += e;
-    h[5] += f;
-    h[6] += g;
-    h[7] += h0;
-    wing_tls_zeroize(w, sizeof(w));
+static int ossl_sha256_parts(const void *p0, size_t l0, const void *p1, size_t l1, const void *p2, size_t l2,
+                             uint8_t out32[32]) {
+    if (!ossl_evp_sha256_ready()) return 0;
+    void *ctx = g_ossl.EVP_MD_CTX_new();
+    if (ctx == NULL) return 0;
+    unsigned int out_len = 0;
+    int ok = g_ossl.EVP_DigestInit_ex(ctx, g_ossl.EVP_sha256(), NULL) == 1 &&
+             (l0 == 0 || g_ossl.EVP_DigestUpdate(ctx, p0, l0) == 1) &&
+             (l1 == 0 || g_ossl.EVP_DigestUpdate(ctx, p1, l1) == 1) &&
+             (l2 == 0 || g_ossl.EVP_DigestUpdate(ctx, p2, l2) == 1) &&
+             g_ossl.EVP_DigestFinal_ex(ctx, out32, &out_len) == 1 && out_len == 32u;
+    g_ossl.EVP_MD_CTX_free(ctx);
+    return ok ? 1 : 0;
 }
 
-static void ossl_sha256_init(ossl_sha256_ctx_t *ctx) {
-    ctx->h[0] = 0x6a09e667u;
-    ctx->h[1] = 0xbb67ae85u;
-    ctx->h[2] = 0x3c6ef372u;
-    ctx->h[3] = 0xa54ff53au;
-    ctx->h[4] = 0x510e527fu;
-    ctx->h[5] = 0x9b05688cu;
-    ctx->h[6] = 0x1f83d9abu;
-    ctx->h[7] = 0x5be0cd19u;
-    ctx->total_len = 0;
-    ctx->buf_len = 0;
-}
-
-static void ossl_sha256_update(ossl_sha256_ctx_t *ctx, const uint8_t *data, size_t len) {
-    if (data == NULL || len == 0) return;
-    ctx->total_len += (uint64_t)len;
-    size_t off = 0;
-    if (ctx->buf_len > 0) {
-        size_t take = 64 - ctx->buf_len;
-        if (take > len) take = len;
-        memcpy(ctx->buf + ctx->buf_len, data, take);
-        ctx->buf_len += take;
-        off += take;
-        if (ctx->buf_len == 64) {
-            ossl_sha256_compress(ctx->h, ctx->buf);
-            ctx->buf_len = 0;
-        }
-    }
-    while (len - off >= 64) {
-        ossl_sha256_compress(ctx->h, data + off);
-        off += 64;
-    }
-    if (off < len) {
-        size_t rem = len - off;
-        memcpy(ctx->buf, data + off, rem);
-        ctx->buf_len = rem;
-    }
-}
-
-static void ossl_sha256_final(ossl_sha256_ctx_t *ctx, uint8_t out32[32]) {
-    uint64_t bits = ctx->total_len * 8ULL;
-    ctx->buf[ctx->buf_len++] = 0x80u;
-    if (ctx->buf_len > 56) {
-        memset(ctx->buf + ctx->buf_len, 0, 64 - ctx->buf_len);
-        ossl_sha256_compress(ctx->h, ctx->buf);
-        ctx->buf_len = 0;
-    }
-    memset(ctx->buf + ctx->buf_len, 0, 56 - ctx->buf_len);
-    for (size_t i = 0; i < 8; i++) {
-        ctx->buf[56 + i] = (uint8_t)(bits >> (56 - 8 * i));
-    }
-    ossl_sha256_compress(ctx->h, ctx->buf);
-    for (int i = 0; i < 8; i++) {
-        out32[4 * i] = (uint8_t)(ctx->h[i] >> 24);
-        out32[4 * i + 1] = (uint8_t)(ctx->h[i] >> 16);
-        out32[4 * i + 2] = (uint8_t)(ctx->h[i] >> 8);
-        out32[4 * i + 3] = (uint8_t)ctx->h[i];
-    }
-    wing_tls_zeroize(ctx, sizeof(*ctx));
-}
-
-static void ossl_sha256_domain(const char *tag, size_t tag_len, const uint8_t *key, size_t key_len, uint8_t out32[32]) {
-    ossl_sha256_ctx_t ctx;
-    ossl_sha256_init(&ctx);
-    ossl_sha256_update(&ctx, (const uint8_t *)tag, tag_len);
-    ossl_sha256_update(&ctx, key, key_len);
-    ossl_sha256_final(&ctx, out32);
-}
-
-static void ossl_sha256_domain2(const char *tag, size_t tag_len, const uint8_t *a, size_t a_len, const uint8_t *b,
-                                size_t b_len, uint8_t out32[32]) {
-    ossl_sha256_ctx_t ctx;
-    ossl_sha256_init(&ctx);
-    ossl_sha256_update(&ctx, (const uint8_t *)tag, tag_len);
-    ossl_sha256_update(&ctx, a, a_len);
-    ossl_sha256_update(&ctx, b, b_len);
-    ossl_sha256_final(&ctx, out32);
-}
-
-static void ossl_derive_policy_ticket_keys80(const uint8_t base80[80],
-                                             const uint8_t policy_hash[OSSL_MAX_SID_CTX_LENGTH], uint8_t out80[80]) {
+static int ossl_derive_policy_ticket_keys80(const uint8_t base80[80],
+                                            const uint8_t policy_hash[OSSL_MAX_SID_CTX_LENGTH], uint8_t out80[80]) {
     uint8_t name_digest[32];
-    ossl_sha256_domain2("wing-tls-tkt-name-v1", 20, base80, 16, policy_hash, OSSL_MAX_SID_CTX_LENGTH, name_digest);
-    memcpy(out80, name_digest, 16);
-    ossl_sha256_domain2("wing-tls-tkt-hmac-v1", 20, base80 + 16, 32, policy_hash, OSSL_MAX_SID_CTX_LENGTH, out80 + 16);
-    ossl_sha256_domain2("wing-tls-tkt-aes-v1", 19, base80 + 48, 32, policy_hash, OSSL_MAX_SID_CTX_LENGTH, out80 + 48);
+    int ok =
+        ossl_sha256_parts("wing-tls-tkt-name-v1", 20, base80, 16, policy_hash, OSSL_MAX_SID_CTX_LENGTH, name_digest) &&
+        ossl_sha256_parts("wing-tls-tkt-hmac-v1", 20, base80 + 16, 32, policy_hash, OSSL_MAX_SID_CTX_LENGTH,
+                          out80 + 16) &&
+        ossl_sha256_parts("wing-tls-tkt-aes-v1", 19, base80 + 48, 32, policy_hash, OSSL_MAX_SID_CTX_LENGTH, out80 + 48);
+    if (ok) memcpy(out80, name_digest, 16);
     wing_tls_zeroize(name_digest, sizeof(name_digest));
+    return ok;
 }
 
-static void ossl_derive_policy_ticket_keys48(const uint8_t base48[48],
-                                             const uint8_t policy_hash[OSSL_MAX_SID_CTX_LENGTH], uint8_t out48[48]) {
-    uint8_t digest[32];
-    ossl_sha256_domain2("wing-tls-tkt48-name-v1", 22, base48, 16, policy_hash, OSSL_MAX_SID_CTX_LENGTH, digest);
-    memcpy(out48, digest, 16);
-    ossl_sha256_domain2("wing-tls-tkt48-hmac-v1", 22, base48 + 16, 16, policy_hash, OSSL_MAX_SID_CTX_LENGTH, digest);
-    memcpy(out48 + 16, digest, 16);
-    ossl_sha256_domain2("wing-tls-tkt48-aes-v1", 21, base48 + 32, 16, policy_hash, OSSL_MAX_SID_CTX_LENGTH, digest);
-    memcpy(out48 + 32, digest, 16);
-    wing_tls_zeroize(digest, sizeof(digest));
+static int ossl_derive_policy_ticket_keys48(const uint8_t base48[48],
+                                            const uint8_t policy_hash[OSSL_MAX_SID_CTX_LENGTH], uint8_t out48[48]) {
+    uint8_t d0[32], d1[32], d2[32];
+    int ok =
+        ossl_sha256_parts("wing-tls-tkt48-name-v1", 22, base48, 16, policy_hash, OSSL_MAX_SID_CTX_LENGTH, d0) &&
+        ossl_sha256_parts("wing-tls-tkt48-hmac-v1", 22, base48 + 16, 16, policy_hash, OSSL_MAX_SID_CTX_LENGTH, d1) &&
+        ossl_sha256_parts("wing-tls-tkt48-aes-v1", 21, base48 + 32, 16, policy_hash, OSSL_MAX_SID_CTX_LENGTH, d2);
+    if (ok) {
+        memcpy(out48, d0, 16);
+        memcpy(out48 + 16, d1, 16);
+        memcpy(out48 + 32, d2, 16);
+    }
+    wing_tls_zeroize(d0, sizeof(d0));
+    wing_tls_zeroize(d1, sizeof(d1));
+    wing_tls_zeroize(d2, sizeof(d2));
+    return ok;
 }
 
 static int ossl_compute_server_policy_digest(int require_client_cert, int optional_client_cert, const char *ca_file,
                                              uint8_t out32[OSSL_MAX_SID_CTX_LENGTH]) {
     static const unsigned char tag[] = "wing-tls-srv-v1";
     uint8_t auth_mode = require_client_cert ? 2u : (optional_client_cert ? 1u : 0u);
-    ossl_sha256_ctx_t ctx;
-    ossl_sha256_init(&ctx);
-    ossl_sha256_update(&ctx, tag, sizeof(tag)); /* Includes terminating NUL separator. */
-    ossl_sha256_update(&ctx, &auth_mode, 1);
     if (auth_mode == 0u) {
-        uint8_t no_ca = 0u;
-        ossl_sha256_update(&ctx, &no_ca, 1);
-        ossl_sha256_final(&ctx, out32);
-        return 1;
+        uint8_t hdr[2] = {0u, 0u};
+        return ossl_sha256_parts(tag, sizeof(tag), hdr, sizeof(hdr), NULL, 0, out32);
     }
-    if (ca_file == NULL || ca_file[0] == '\0') {
-        wing_tls_zeroize(&ctx, sizeof(ctx));
-        return 0;
-    }
-    uint8_t has_ca = 1u;
-    ossl_sha256_update(&ctx, &has_ca, 1);
+    if (ca_file == NULL || ca_file[0] == '\0' || !ossl_evp_sha256_ready()) return 0;
     FILE *fp = fopen(ca_file, "rb");
-    if (fp == NULL) {
-        wing_tls_zeroize(&ctx, sizeof(ctx));
+    if (fp == NULL) return 0;
+    void *ctx = g_ossl.EVP_MD_CTX_new();
+    if (ctx == NULL) {
+        fclose(fp);
         return 0;
     }
+    uint8_t hdr[2] = {auth_mode, 1u};
+    int ok = g_ossl.EVP_DigestInit_ex(ctx, g_ossl.EVP_sha256(), NULL) == 1 &&
+             g_ossl.EVP_DigestUpdate(ctx, tag, sizeof(tag)) == 1 && g_ossl.EVP_DigestUpdate(ctx, hdr, sizeof(hdr)) == 1;
     uint8_t buf[4096];
     uint64_t total_bytes = 0;
-    int failed = 0;
-    for (;;) {
+    while (ok) {
         size_t n = fread(buf, 1, sizeof(buf), fp);
         if (n > 0) {
-            ossl_sha256_update(&ctx, buf, n);
+            ok = g_ossl.EVP_DigestUpdate(ctx, buf, n) == 1;
             total_bytes += (uint64_t)n;
         }
         if (n < sizeof(buf)) {
-            if (ferror(fp)) failed = 1;
+            if (ferror(fp)) ok = 0;
             break;
         }
     }
     wing_tls_zeroize(buf, sizeof(buf));
     fclose(fp);
-    if (failed || total_bytes == 0) {
-        wing_tls_zeroize(&ctx, sizeof(ctx));
-        return 0;
+    unsigned int out_len = 0;
+    if (ok && total_bytes > 0) {
+        uint8_t len_be[8];
+        for (size_t i = 0; i < 8; i++)
+            len_be[i] = (uint8_t)(total_bytes >> (56 - 8 * i));
+        ok = g_ossl.EVP_DigestUpdate(ctx, len_be, sizeof(len_be)) == 1 &&
+             g_ossl.EVP_DigestFinal_ex(ctx, out32, &out_len) == 1 && out_len == 32u;
+    } else {
+        ok = 0;
     }
-    uint8_t len_be[8];
-    for (size_t i = 0; i < 8; i++) {
-        len_be[i] = (uint8_t)(total_bytes >> (56 - 8 * i));
-    }
-    ossl_sha256_update(&ctx, len_be, sizeof(len_be));
-    ossl_sha256_final(&ctx, out32);
-    return 1;
+    g_ossl.EVP_MD_CTX_free(ctx);
+    return ok ? 1 : 0;
 }
 
 static int ossl_ensure_ticket_keys_locked(void) {
     if (g_ossl_ticket_keys_init) return 1;
     uint8_t raw[80];
     int ok = (g_ossl.RAND_bytes != NULL && g_ossl.RAND_bytes(raw, (int)sizeof(raw)) == 1);
-    if (!ok) {
-        ok = ossl_os_random_bytes(raw, sizeof(raw));
-    }
     if (!ok) {
         wing_tls_zeroize(raw, sizeof(raw));
         return 0;
@@ -1658,11 +1464,16 @@ static int ossl_ticket_key_evp_cb(void *ssl, unsigned char *key_name, unsigned c
     }
     uint8_t eff_cur80[80];
     uint8_t eff_prev80[80];
-    ossl_derive_policy_ticket_keys80(cur80, ep->ticket_policy_hash, eff_cur80);
+    int deriv_ok = ossl_derive_policy_ticket_keys80(cur80, ep->ticket_policy_hash, eff_cur80);
     wing_tls_zeroize(cur80, sizeof(cur80));
-    if (has_prev) {
-        ossl_derive_policy_ticket_keys80(prev80, ep->ticket_policy_hash, eff_prev80);
-        wing_tls_zeroize(prev80, sizeof(prev80));
+    if (deriv_ok && has_prev) {
+        deriv_ok = ossl_derive_policy_ticket_keys80(prev80, ep->ticket_policy_hash, eff_prev80);
+    }
+    wing_tls_zeroize(prev80, sizeof(prev80));
+    if (!deriv_ok) {
+        wing_tls_zeroize(eff_cur80, sizeof(eff_cur80));
+        wing_tls_zeroize(eff_prev80, sizeof(eff_prev80));
+        return -1;
     }
     uint8_t hmac_key[32];
     uint8_t aes_key[32];
@@ -1671,7 +1482,7 @@ static int ossl_ticket_key_evp_cb(void *ssl, unsigned char *key_name, unsigned c
         memcpy(key_name, eff_cur80, 16);
         memcpy(hmac_key, eff_cur80 + 16, 32);
         memcpy(aes_key, eff_cur80 + 48, 32);
-        int rng_ok = (g_ossl.RAND_bytes != NULL && g_ossl.RAND_bytes(iv, 16) == 1) || ossl_os_random_bytes(iv, 16);
+        int rng_ok = (g_ossl.RAND_bytes != NULL && g_ossl.RAND_bytes(iv, 16) == 1);
         ret = rng_ok ? 1 : -1;
     } else if (ossl_ct_eq_16(key_name, eff_cur80)) {
         memcpy(hmac_key, eff_cur80 + 16, 32);
@@ -1774,12 +1585,16 @@ static int ossl_apply_server_session_policy(void *ssl_ctx, int no_session_ticket
         }
         return 1;
     }
-    if (klen == 80) {
-        ossl_derive_policy_ticket_keys80(tmp, policy_hash, derived);
-    } else {
-        ossl_derive_policy_ticket_keys48(tmp, policy_hash, derived);
-    }
+    int deriv_ok = (klen == 80) ? ossl_derive_policy_ticket_keys80(tmp, policy_hash, derived)
+                                : ossl_derive_policy_ticket_keys48(tmp, policy_hash, derived);
     wing_tls_zeroize(tmp, sizeof(tmp));
+    if (!deriv_ok) {
+        wing_tls_zeroize(derived, sizeof(derived));
+        if (g_ossl.SSL_CTX_set_options != NULL) {
+            (void)g_ossl.SSL_CTX_set_options(ssl_ctx, OSSL_SSL_OP_NO_TICKET);
+        }
+        return 0;
+    }
     int set_ok = 0;
     if (g_ossl.SSL_CTX_set_tlsext_ticket_keys != NULL && (g_ossl.is_boringssl || g_ossl.SSL_CTX_ctrl == NULL)) {
         set_ok = (g_ossl.SSL_CTX_set_tlsext_ticket_keys(ssl_ctx, derived, (size_t)klen) == 1);
@@ -5645,11 +5460,17 @@ int32_t wing_tls_set_process_ticket_keys(wing_tls_ro keys) {
         memcpy(next48 + 16, keys.data + 16, 16);
         memcpy(next48 + 32, keys.data + 48, 16);
     } else {
+        if (!ossl_probe()) return 0;
         memcpy(next48, keys.data, 48);
         /* Expand 48B key into distinct domain-separated 32B HMAC and AES-256 keys. */
         memcpy(next80, keys.data, 16);
-        ossl_sha256_domain("wing-tls-ticket-hmac-v1", 23, keys.data, 48, next80 + 16);
-        ossl_sha256_domain("wing-tls-ticket-aes-v1", 22, keys.data, 48, next80 + 48);
+        int ok_exp = ossl_sha256_parts("wing-tls-ticket-hmac-v1", 23, keys.data, 48, NULL, 0, next80 + 16) &&
+                     ossl_sha256_parts("wing-tls-ticket-aes-v1", 22, keys.data, 48, NULL, 0, next80 + 48);
+        if (!ok_exp) {
+            wing_tls_zeroize(next80, sizeof(next80));
+            wing_tls_zeroize(next48, sizeof(next48));
+            return 0;
+        }
     }
     ticket_key_lock();
     if (g_ossl_ticket_keys_init) {
