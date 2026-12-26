@@ -4,6 +4,8 @@
 // Client command execution engine (`wing <URL>`) over `client::Client`.
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import goose_path from "Lemon4ksan/goose-path@v0.1.0";
 import cli from "Lemon4ksan/goose-cli@v0.1.0";
 import os;
@@ -33,9 +35,9 @@ fn apply_resolve_overrides(sess: client::Client&, cfg: const CliConfig&) -> bool
 
 fn apply_cli_no_proxy_rules(sess: client::Client&, cfg: const CliConfig&) -> bool {
     guard cfg.no_proxy.len > 0 else { return true; }
-    var tok = core::make_byte_tokenizer(cfg.no_proxy[..], ',');
+    var tok = goose_core::make_byte_tokenizer(cfg.no_proxy[..], ',');
     loop {
-        let item, has_item = core::token_next(tok);
+        let item, has_item = goose_core::token_next(tok);
         guard has_item else { break; }
         let clean = item.trim_ascii_space();
         guard clean.len > 0 else { continue; }
@@ -449,7 +451,7 @@ fn stream_download_chunks_to_file(
                 return true, false;
             }
             append_flag = true;
-            out_bytes = if out_bytes <= core::I64_MAX - n { out_bytes + n } else { core::I64_MAX };
+            out_bytes = goose_core::add_sat_i64(out_bytes, n);
             continue;
         }
         if st == client::ResponseStreamReadStatus.Eof {
@@ -587,7 +589,7 @@ fn execute_client_cmd(cfg: const CliConfig&) -> i64 {
         if !err.ok() { report_cli_error(cfg, err); return 1; }
     }
     let t1_ns = core::monotonic_now().as_nanos();
-    let delta_ns = (core::sub_sat_u64(t1_ns, t0_ns) & 0x7FFFFFFFFFFFFFFF) as i64;
+    let delta_ns = (goose_core::sub_sat_u64(t1_ns, t0_ns) & 0x7FFFFFFFFFFFFFFF) as i64;
     let elapsed_ms = max(0, core::nanos(delta_ns).as_millis()) as u64;
 
     let ok_jar = load_and_save_cookie_jars(sess, cfg, true);
