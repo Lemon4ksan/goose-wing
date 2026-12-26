@@ -252,7 +252,7 @@ fn process_ingress_settings<B>(
         }
     }
     // Defense(cve-2019-9515): Cap un-drained SETTINGS ACKs per ingress batch at MAX_PENDING_CTRL_FRAMES.
-    sess.conn.pending_control_frames = core::add_sat_u32(sess.conn.pending_control_frames, 1);
+    // Counter is already incremented in http2::on_ingress_frame_header; do not double-count.
     if sess.conn.pending_control_frames > http2::MAX_PENDING_CTRL_FRAMES {
         let _ = emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_ENHANCE_YOUR_CALM, out_wire);
         return false;

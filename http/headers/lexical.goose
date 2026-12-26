@@ -533,29 +533,12 @@ checkfree fn advance_crlf(
 // Example:
 //   src = "Host: example.com\r\n"
 //   returns: 4, ok = true (points to ':')
-// Defense(h1-swar-tchar): Guards 8-byte header-name fast path with is_valid_token_word_swar so
-// non-tchar delimiters cannot bypass RFC 9110 Section 5.6.2.
-fn scan_header_field_name_swar(src: const u8[:]) -> i64, bool {
-    let n = src.len;
-    guard n > 0 else { return 0, false; }
-    var i: i64 = 0;
-    while i >= 0 && i <= n && i + 8 <= n {
-        if !is_valid_token_word_swar(src, i) {
-            break;
-        }
-        i += 8;
-    }
-    while i >= 0 && i < n {
-        guard i >= 0 && i < src.len else { break; }
-        let b = src[i];
-        if b == ':' {
-            guard i > 0 else { return 0, false; }
-            return i, true;
-        }
-        guard core::is_tchar(b) else { return 0, false; }
-        i += 1;
-    }
-    return 0, false;
+// Defense(h1-swar-tchar): Validates every header-name byte against RFC 9110 Section 5.6.2
+// tchar classes so non-tchar delimiters cannot bypass header parsing.
+checkfree fn scan_header_field_name_swar(src: const u8[:]) -> i64, bool {
+    let i = scan_tchar_prefix_len(src);
+    guard i > 0 && i < src.len && src[i] == ':' else { return 0, false; }
+    return i, true;
 }
 
 // Scans header field value characters up to CRLF or LF, validating RFC 9110 field values.

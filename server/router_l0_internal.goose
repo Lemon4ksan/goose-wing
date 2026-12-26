@@ -226,9 +226,8 @@ inline fn build_static_route_payload_frames(
 const HASH_HDR_CONTENT_TYPE: u32 = 0xFCF70995; // "content-type"
 
 inline fn set_static_response_content_type(res: http::Response&, ct: const u8[:]) {
-    let ct_slot = http::well_known_to_slot(http::WellKnownHeader.ContentType);
-    if ct_slot >= 0 && ct_slot < res.headers.inline_slots.len
-        && res.headers.inline_slots[ct_slot] == 0xFF
+    let ct_slot = http::SLOT_CONTENT_TYPE as i64;
+    if res.headers.inline_slots[ct_slot] == 0xFF
         && res.headers.entries.len < 128
         && ct.len <= 8192 - 12
         && res.headers.raw_buf.len <= 8192 - 12 - ct.len {
@@ -245,12 +244,11 @@ inline fn set_static_response_content_type(res: http::Response&, ct: const u8[:]
             values_end:    v_end,
             next_idx:      0xFF,
             flags:         0,
-            well_known_id: ct_slot as u8,
+            well_known_id: http::SLOT_CONTENT_TYPE,
             reserved:      0,
             name_hash:     HASH_HDR_CONTENT_TYPE,
         });
         res.headers.header_contains_comma.push(false);
-        res.headers.bloom.add_header(rfc::HEADER_CONTENT_TYPE);
         res.presence_mask |= http::RES_PRESENCE_CONTENT_TYPE;
         return;
     }

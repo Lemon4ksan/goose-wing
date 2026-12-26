@@ -120,7 +120,7 @@ inline fn process_ingress_ping<B>(
     guard frame_payload.len == 8 else { return true; }
     if (hdr.flags & rfc::H2_FLAG_ACK) == 0 {
         // Defense(cve-2019-9512): Cap un-drained PING ACKs per ingress batch at MAX_PENDING_CTRL_FRAMES.
-        sess.conn.pending_control_frames = core::add_sat_u32(sess.conn.pending_control_frames, 1);
+        // Counter is already incremented in http2::on_ingress_frame_header; do not double-count.
         if sess.conn.pending_control_frames > http2::MAX_PENDING_CTRL_FRAMES {
             let _ = emit_goaway(sess, rfc::H2_ERR_ENHANCE_YOUR_CALM, out_wire);
             return false;

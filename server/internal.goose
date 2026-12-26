@@ -389,31 +389,24 @@ inline fn build_elapsed_wheel_mask(wheel: const core::TickTimerWheel&) -> u64[4]
     return mask;
 }
 
-inline fn step_wheel_bucket_node(
-    table: const server::SoAConnTable&, bucket: i64, out_expired: i64[:], cur: i64&, count: i64&) {
-    let c = cur;
-    let cnt = count;
-    guard c >= 0 && c < table.timer_links.len && c < table.fds.len &&
-        c < table.timeout_ticks.len && cnt >= 0 && cnt < out_expired.len else {
-        cur = -1;
-        return;
-    }
-    let next_s: i64 = table.timer_links[c].next;
-    if table.fds[c] > 0 && table.timeout_ticks[c] == (bucket as u8) {
-        out_expired[cnt] = c;
-        count = core::add_sat_i64(cnt, 1);
-    }
-    cur = next_s;
-}
-
-inline fn collect_wheel_bucket_expired(
+checkfree inline fn collect_wheel_bucket_expired(
     table: const server::SoAConnTable&, bucket: i64, out_expired: i64[:], expired_n: i64) -> i64 {
     guard bucket >= 0 && bucket < 240 && expired_n >= 0 else { return expired_n; }
+    let links = table.timer_links[..];
+    let fds = table.fds[..];
+    let ticks = table.timeout_ticks[..];
+    let n = min(links.len, min(fds.len, ticks.len));
+    let out_cap = out_expired.len;
+    let b_u8 = bucket as u8;
     var count = expired_n;
     var cur: i64 = table.wheel_heads[bucket];
-    let out_cap = out_expired.len;
-    while cur >= 0 && count < out_cap {
-        step_wheel_bucket_node(table, bucket, out_expired, cur, count);
+    while cur >= 0 && cur < n && count >= 0 && count < out_cap {
+        let next_s: i64 = links[cur].next;
+        if fds[cur] > 0 && ticks[cur] == b_u8 {
+            out_expired[count] = cur;
+            count += 1;
+        }
+        cur = next_s;
     }
     return count;
 }
