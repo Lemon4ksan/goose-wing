@@ -1,5 +1,72 @@
 # Changelog
 
+## [0.7.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.6.0...v0.7.0) (2026-12-26)
+
+
+### Features
+
+* **lean:** add 32 Wave 2 pure-kernel protocol proof modules (310 theorems) ([74f7e3b](https://github.com/Lemon4ksan/goose-wing/commit/74f7e3b626d06d4187e78c3c14e4058fee1cfbe7))
+* **lean:** add 37 pure-kernel protocol proof modules (343 theorems) ([fa7ecfc](https://github.com/Lemon4ksan/goose-wing/commit/fa7ecfc1368af979114381f2a6d6aad86aebc357))
+* **lean:** add 40 pure-kernel WingProofs modules for core, crypto, TLS, auth, security, net, and server ([af440bd](https://github.com/Lemon4ksan/goose-wing/commit/af440bdbf78757757585c73d512744486a27ddf4))
+* **lean:** add 40 Wave 2 pure-kernel WingProofs modules for net, client, server, TLS, auth, security, and core ([a23058e](https://github.com/Lemon4ksan/goose-wing/commit/a23058e6c665ae562997410968ba95f279cc26a5))
+* **lean:** integrate hiss v0.5.0 and add 26 WingProofs modules ([#61](https://github.com/Lemon4ksan/goose-wing/issues/61)) ([560f5c8](https://github.com/Lemon4ksan/goose-wing/commit/560f5c85f4ce302790d7104a177d96741e074fc4))
+* **tls:** wire OpenSSL allowed_groups for shared contexts and standalone endpoints ([edf484b](https://github.com/Lemon4ksan/goose-wing/commit/edf484bfb66633e1e8fe27e54de30b603cd8148f))
+
+
+### Bug Fixes
+
+* **ci,lint,lean:** clear dead-code hits, sat_loop smells, and verify_wing_gate entry resolution ([110462e](https://github.com/Lemon4ksan/goose-wing/commit/110462eee5b00aab5ffa18fe9dfdde40236d1c28))
+* **core:** keep ufcs each_window checkfree under -O0 ([b0cb601](https://github.com/Lemon4ksan/goose-wing/commit/b0cb6011e2cd0ae3076622a71a7c49da7c48bec5))
+* **h1,spar:** prove remaining BCE bounds across all 145 targets ([89e085d](https://github.com/Lemon4ksan/goose-wing/commit/89e085d51a52decc7b512cbffe0114c59ca15952))
+* **h1,url:** preserve buffered RX across peer EOF ([#36](https://github.com/Lemon4ksan/goose-wing/issues/36)), standalone ip.goose bounds, and README exports ([4893d9a](https://github.com/Lemon4ksan/goose-wing/commit/4893d9a1c7e5590f75901fbee7daaee62ecbc721))
+* **hpack,qpack:** eliminate SWAR cross-lane borrow bypass in field-name validators ([92ac325](https://github.com/Lemon4ksan/goose-wing/commit/92ac3256eda9f038e7ef24cf95c4c46932dba158))
+* **http2:** add TokenBucket PING/SETTINGS flood limiter and O(1) closed-stream TX cleanup ([c2ee298](https://github.com/Lemon4ksan/goose-wing/commit/c2ee2980a06b25738b4b602a7cb358376a986903))
+* **http3,test:** transactional open_webtransport_bidi_stream rollback and regression coverage ([f82c356](https://github.com/Lemon4ksan/goose-wing/commit/f82c3569bf5649e31d8b816618f0c3a2c23a237c))
+* **http:** remove AST-level inline on giant header dispatch switches to prevent -O2 compiler OOM ([69a4f1f](https://github.com/Lemon4ksan/goose-wing/commit/69a4f1fe0282650af48324d1c0bb8a8ada7f54c3))
+* **http:** use truncating cast for bounded SFV decimal rounding in debug builds ([d7ff677](https://github.com/Lemon4ksan/goose-wing/commit/d7ff6779e22ce53420b9652475bc39bb0d09d5c0))
+* **lean:** update 0.7.0 proofs, upgrade bug witnesses, clear all warnings ([d90f12a](https://github.com/Lemon4ksan/goose-wing/commit/d90f12a692c78600401c748693ebb183bf408dcd))
+* **net,http2,client,quic,dns,grpc,ws,bogo:** fix Batch 2-5 protocol, framing, and leak bugs ([0dbe273](https://github.com/Lemon4ksan/goose-wing/commit/0dbe2731f14f190feb5009f0c9325041a1cc0621))
+* **net,tls:** fix signed-crossing uniform_random and &gt;=2049-bit RSA min-bits check ([4fb7364](https://github.com/Lemon4ksan/goose-wing/commit/4fb736463e77aae9757a31ef4468440a924f4808))
+* **proxy:** fix i32 saturation, metadata strip, H2 leak/Max-Forwards, TE, and stream framing ([cbe93c9](https://github.com/Lemon4ksan/goose-wing/commit/cbe93c902069d18cfc37a0838299486f0c1b2d4f))
+* **proxy:** satisfy per-file lint depth/line limits, stripped-TE full framing, and Via OWS trim ([4e3f467](https://github.com/Lemon4ksan/goose-wing/commit/4e3f467ae9eeb1d3764a1c6267d7d7455c02df82))
+* **security:** close residual code-scan defects ([#800](https://github.com/Lemon4ksan/goose-wing/issues/800), [#771](https://github.com/Lemon4ksan/goose-wing/issues/771), [#775](https://github.com/Lemon4ksan/goose-wing/issues/775), [#776](https://github.com/Lemon4ksan/goose-wing/issues/776), [#780](https://github.com/Lemon4ksan/goose-wing/issues/780), [#793](https://github.com/Lemon4ksan/goose-wing/issues/793), [#798](https://github.com/Lemon4ksan/goose-wing/issues/798), [#824](https://github.com/Lemon4ksan/goose-wing/issues/824)) ([#60](https://github.com/Lemon4ksan/goose-wing/issues/60)) ([aaad609](https://github.com/Lemon4ksan/goose-wing/commit/aaad60914d4a42eb1e432be12d307b34713a780a))
+* **server,h3,conformance:** enable QUIC v2 on reactor and update h3spec/netem/blackbox harnesses ([d05db6b](https://github.com/Lemon4ksan/goose-wing/commit/d05db6bcd7c366160549d255d6ed18603c0f2084))
+* **server:** preserve and reset req.is_https across reused H1/H2 requests ([#880](https://github.com/Lemon4ksan/goose-wing/issues/880), [#881](https://github.com/Lemon4ksan/goose-wing/issues/881)) ([7c86136](https://github.com/Lemon4ksan/goose-wing/commit/7c86136e98770f1339b4a662bf090ecbd3649b8a))
+* **shim:** cap OpenSSL wbio pending bytes at 64 KiB and export ctx set_groups hooks ([ebb8311](https://github.com/Lemon4ksan/goose-wing/commit/ebb8311299b61036d8e68ee208956f2d26fd4e0c))
+* **shim:** reject wing_tls_server_ctx_set_groups after server ctx is published ([b247a54](https://github.com/Lemon4ksan/goose-wing/commit/b247a54d17f84830849078eb5fdc447251cc501b))
+* **tls,client,auth,security,dns,bench:** fix X.509 cycle/SPKI, QUIC TLS wipe/empty cert, mTLS binding, JWKS/CORS/DNS, and bench JwksKey ([c3cbb8d](https://github.com/Lemon4ksan/goose-wing/commit/c3cbb8d945c30c4e945cd752ac4ee209dc306519))
+* **tls,docs:** remove 21 redundant casts and bump README imports to v0.6.0 ([#58](https://github.com/Lemon4ksan/goose-wing/issues/58)) ([db898b6](https://github.com/Lemon4ksan/goose-wing/commit/db898b6f2d3dddaf8936907499fcd00f1eb18836))
+* **tls:** &gt;4 KiB ClientHello spill, read_app fatal alerts, -20 MB PureTlsSlot, O(1) IO freelist, RFC 8446 alerts, and allowed_groups ([ef5973b](https://github.com/Lemon4ksan/goose-wing/commit/ef5973b7b334f1c9e813c1f2105fcdd4180c1fa5))
+
+
+### Performance Improvements
+
+* **bytes,spsc:** 64-bit SWAR byteset &lt;=4 fast path, unified handle liveness in spsc.c, release-ordered wing_ht_release (-18L C) ([f3795ce](https://github.com/Lemon4ksan/goose-wing/commit/f3795ce2fe30b0235bb84defa9786888238228df))
+* **cookie:** shrink CanonicalCookie, add 256-bucket domain hash index, and fast-path PSL/Set-Cookie ([aab8cb9](https://github.com/Lemon4ksan/goose-wing/commit/aab8cb9c39544d97863a1f96fa2a93c2041dc666))
+* **core/bytes:** vectorize ASCII case/trim/search SWAR and fix [#15](https://github.com/Lemon4ksan/goose-wing/issues/15)/[#18](https://github.com/Lemon4ksan/goose-wing/issues/18)/[#20](https://github.com/Lemon4ksan/goose-wing/issues/20) ([2bd08b3](https://github.com/Lemon4ksan/goose-wing/commit/2bd08b30e8cf5f76442585a2f95624cdfa5b86bc))
+* **core/compress:** pure-Goose Deflate L1, 2-level Inflate, Zstd/Brotli 4K fast paths (-481L C) ([cd7e514](https://github.com/Lemon4ksan/goose-wing/commit/cd7e51417163d0f5b532fcdd3140ed1b7b424358))
+* **crypto,auth:** add pure 0-BCE Goose Fe9 Ed25519/X25519 engine and fix DPoP double basepoint mult ([30a0484](https://github.com/Lemon4ksan/goose-wing/commit/30a04845f6728bfd79e0d1eb18ba66a467d6d3fc))
+* **crypto,tls,quic:** bound stack scrubs, pure-Goose HKDF, fast zeroize (-20L C) ([f649aca](https://github.com/Lemon4ksan/goose-wing/commit/f649aca057f9376a45deb0f5b8e201216a1b4bba))
+* **crypto:** bound volatile stack scrubs on P-384 and P-256 EC operations ([19df363](https://github.com/Lemon4ksan/goose-wing/commit/19df36380a212ceb6d2edd6a70e45f200e5f00d8))
+* **dns:** add in-place parse_response_into and single-pass wire name encoder ([2da4932](https://github.com/Lemon4ksan/goose-wing/commit/2da493269ba702a9e15dd7318df5e90bb04e0e29))
+* **h1:** single-pass SWAR request/chunked parser and fast response serializer ([f586658](https://github.com/Lemon4ksan/goose-wing/commit/f586658bfb5f95c232091ea0b11c046a721c288f))
+* **http/cache:** add zero-copy lookup_into, slim LookupMeta, and single-pass canonical URL hash ([b862c63](https://github.com/Lemon4ksan/goose-wing/commit/b862c630c5588e22ef53d50095e0860dc097f58f))
+* **http:** masked-word header MPH, direct slot dispatch, and fast HeaderMap ([28c484a](https://github.com/Lemon4ksan/goose-wing/commit/28c484af5509be6b474229ff4f7f56ddc408859a))
+* **http:** zero-copy SFV bare-value params, in-place reuse, and bounds fix ([09c84e0](https://github.com/Lemon4ksan/goose-wing/commit/09c84e0531a010b6cb7cfe79b6eecda9eb00b3ea))
+* **huffman,hpack:** Variant-4 64-bit Huffman, 128-slot static MPH, 64-bit SWAR hash, and O(1) counting filter ([240160b](https://github.com/Lemon4ksan/goose-wing/commit/240160bb18504bb40e063a7869cc6d9485adf3ba))
+* **nest,huffman,hpack,qpack,h2,h3:** zero-copy Nest acquire_with, 12-bit Huffman LUT, eviction-aware HPACK undo, O(1) edge turns, and [#36](https://github.com/Lemon4ksan/goose-wing/issues/36)/[#81](https://github.com/Lemon4ksan/goose-wing/issues/81) H2 fixes ([2ddfcc2](https://github.com/Lemon4ksan/goose-wing/commit/2ddfcc2c53440ddbbf2d0e62320890385cb93578))
+* **net,shim:** lock-free O(1) hash UpstreamPool and mutex-free Linux epoll udata ([f46986e](https://github.com/Lemon4ksan/goose-wing/commit/f46986eebc632dbcfce0105469f5ff2a18f077b9))
+* **proxy:** single-pass header filter, O(1) Connection tokens, and direct H1 wire serialization ([0ec07a1](https://github.com/Lemon4ksan/goose-wing/commit/0ec07a1dc98be9465308e4d3b3916df28b09c059))
+* **psl,cookie:** hierarchical register-blocked Bloom filters, exact TLD bitsets, 4-way 2LD cache, and root-jump DAFSA ([240889d](https://github.com/Lemon4ksan/goose-wing/commit/240889d960be233b5852a75798089f05cd743516))
+* **qpack:** 128-slot static MPH, tiered stack scratch, SWAR validators, and static-index fast paths ([f8da3c0](https://github.com/Lemon4ksan/goose-wing/commit/f8da3c0fe967309dec674710c8ca69fa59c5ec7c))
+* **server:** pack SoAConnTable and ReactorWorkerContext columns (-31 data stacks) ([cd8ef55](https://github.com/Lemon4ksan/goose-wing/commit/cd8ef55653ba5e81a136306db7d3e79b2c3c80d8))
+* **server:** use append_validated_header and skip redundant HeaderMap clears ([290ba26](https://github.com/Lemon4ksan/goose-wing/commit/290ba263bcbf080ef3aaacfbda42c7a334a39912))
+* **server:** zero-copy L0 static reply, in-place route cache, SoA sweep, and [#17](https://github.com/Lemon4ksan/goose-wing/issues/17)/[#36](https://github.com/Lemon4ksan/goose-wing/issues/36) fixes ([a059707](https://github.com/Lemon4ksan/goose-wing/commit/a059707ed75bf05598ff1cf9c92da1c2ff5ee30e))
+* **spar:** 64-slot MPH header dispatch, SWAR single-pass H1 parse, and SSE2 bitmask span-coalescing forwarding ([189a9cc](https://github.com/Lemon4ksan/goose-wing/commit/189a9cccb84d027ad7f28a8d25f52e5af06bdc7e))
+* **spar:** single-pass SWAR H1 parser, masked Quill dispatch, Bloom LUT, and in-place proxy reset ([ec14db6](https://github.com/Lemon4ksan/goose-wing/commit/ec14db631703f301d4335621622e28470baffefa))
+* **tls:** 32B SSE2 record span copy and zero-copy in-place prepared AES-GCM sealing ([c06a6b0](https://github.com/Lemon4ksan/goose-wing/commit/c06a6b046d36eae6d256ebefba8de1c5d4e84588))
+* **url:** LUT/SWAR URL parser, direct IPv6 codec, and pure-ASCII IDNA fast path ([5a6ed17](https://github.com/Lemon4ksan/goose-wing/commit/5a6ed17d1ec858ade06ee55b6357274a4f030af6))
+
 ## [0.6.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.5.0...v0.6.0) (2026-12-25)
 
 
