@@ -56,6 +56,7 @@ const H1_HTTP11_LE:         u64 = 0x312E312F50545448; // "HTTP/1.1" in little-en
 const H1_HTTP10_LE:         u64 = 0x302E312F50545448; // "HTTP/1.0" in little-endian
 const H1_GET_SP_LE:         u32 = 0x20544547;         // "GET " in little-endian
 const H1_POST_LE:           u32 = 0x54534F50;         // "POST" in little-endian
+const H1_HEAD_LE:           u32 = 0x44414548;         // "HEAD" in little-endian
 const H1_CONN_KEEP_ALIVE:   u8  = 0;                  // No custom Connection tokens to strip
 const H1_CONN_ONLY_CLOSE:   u8  = 1;                  // Only "close" (plus optional "keep-alive")
 const H1_CONN_CUSTOM_TOKS:  u8  = 2;                  // Arbitrary Connection field-name tokens
@@ -107,6 +108,8 @@ inline fn h1_reset_quill(q: Quill&) {
     q.entries.clear();
     q.known_mask = 0;
     q.bloom = 0;
+    q.hop_mask_lo = 0;
+    q.hop_mask_hi = 0;
     q.cl_val = -1;
     q.status_code = 0;
     q.msg_flags = 0;
@@ -117,7 +120,7 @@ inline fn h1_reset_quill(q: Quill&) {
 }
 
 // Resets an H1Conn for reuse on a new TCP connection.
-fn h1_reset(s: H1Conn&, role: Role, strip_hop_by_hop: bool) {
+inline fn h1_reset(s: H1Conn&, role: Role, strip_hop_by_hop: bool) {
     s.role = role;
     s.phase = H1Phase.StartLine;
     h1_reset_quill(s.quill);
@@ -176,19 +179,53 @@ inline fn h1_view_method_is(view: const QuillView&, method: const u8[:]) -> bool
     return core::equal_short(quill_val(view, view.entries[idx]), method);
 }
 
+// Non-aliasing 32B/8B block copy via hoisted stack bounce so GCC SROA lowers slice copies
+// to SSE2 16B movdqu/movups instead of byte-at-a-time loops on aliasing u8[:] pointers.
+checkfree fn h1_copy_span(dst: u8[:], src: const u8[:]) {
+    let n = src.len;
+    guard n > 0 && dst.len >= n else { return; }
+    var i: i64 = 0;
+    if n >= 32 {
+        var blk: u8[32] = [0; 32];
+        let lim = n - 32;
+        while i >= 0 && i <= lim {
+            blk[..].copy_from(src[i..i + 32]);
+            dst[i..i + 32].copy_from(blk[..]);
+            i += 32;
+        }
+        if i < n {
+            blk[..].copy_from(src[lim..n]);
+            dst[lim..n].copy_from(blk[..]);
+        }
+        return;
+    }
+    var blk8: u8[8] = [0; 8];
+    let lim8 = n - 8;
+    while i >= 0 && i <= lim8 {
+        blk8[..].copy_from(src[i..i + 8]);
+        dst[i..i + 8].copy_from(blk8[..]);
+        i += 8;
+    }
+    if i < n { dst[i..n].copy_from(src[i..n]); }
+}
+
 // Appends `src` into `out` at `pos` without truncation; leaves `pos` unchanged on false.
 //
 // Example:
 //   out = [0; 8], pos = 2, src = "ab"
 //   returns: true, pos = 4 (out[2..4] == "ab")
-inline fn h1_write_bytes(out: u8[:], pos: i64&, src: const u8[:]) -> bool {
+checkfree inline fn h1_write_bytes(out: u8[:], pos: i64&, src: const u8[:]) -> bool {
     let p = pos;
     guard p >= 0 && p <= out.len && src.len >= 0 && src.len <= out.len - p else {
         return false;
     }
     let end = p + src.len;
     guard end >= p && end <= out.len else { return false; }
-    if src.len > 0 { out[p..end].copy_from(src); }
+    if src.len >= 8 {
+        h1_copy_span(out[p..end], src);
+    } else if src.len > 0 {
+        out[p..end].copy_from(src);
+    }
     pos = end;
     return true;
 }
@@ -383,9 +420,12 @@ fn parse_h1_request_line(s: H1Conn&, line: const u8[:]) -> ProtoError {
     let t_start = mlen + 1;
     let target = line[t_start..t_end];
     let is_connect = mlen == 7 && core::equal_short(line[..mlen], "CONNECT");
+    let is_head = mlen == 4 && core::read_le_u32(line, 0) == H1_HEAD_LE;
     let target_ok = if is_connect { is_valid_authority(target) } else { h1_is_valid_target(target) };
     guard target_ok else { return ProtoError.InvalidHeader; }
     s.http_minor = minor;
+    if is_connect { s.quill.msg_flags |= QUILL_MSG_METHOD_CONNECT; }
+    if is_head { s.quill.msg_flags |= QUILL_MSG_METHOD_HEAD; }
     h1_push_req_pseudos(s.quill, mlen, t_start, target.len, is_connect);
     return ProtoError.None;
 }
@@ -421,7 +461,7 @@ fn parse_h1_status_line(s: H1Conn&, line: const u8[:]) -> ProtoError {
     return ProtoError.None;
 }
 
-// Scans from `start` to the first CRLF using 8-byte SWAR; rejects bare CR/LF.
+// Scans from `start` to the first CRLF using 8-byte SWAR + CTZ; rejects bare CR/LF.
 // Returns (cr_pos, err) where err is None, Incomplete, or InvalidHeader.
 //
 // Example:
@@ -432,7 +472,20 @@ checkfree inline fn h1_scan_crlf_line(wire: const u8[:], start: i64) -> i64, Pro
     while p <= n - 8 {
         let w = core::read_le_u64(wire, p);
         let lt20 = (w - 0x2020202020202020) & ~w & 0x8080808080808080;
-        if lt20 != 0 { break; }
+        if lt20 != 0 {
+            let off = p + (ctz(lt20) >> 3);
+            guard off >= 0 && off < n else { return 0, ProtoError.Incomplete; }
+            let b = wire[off];
+            if b == '\r' {
+                let lf = off + 1;
+                guard lf < n else { return 0, ProtoError.Incomplete; }
+                guard wire[lf] == '\n' else { return 0, ProtoError.InvalidHeader; }
+                return off, ProtoError.None;
+            }
+            guard b != '\n' else { return 0, ProtoError.InvalidHeader; }
+            p = off + 1;
+            continue;
+        }
         p += 8;
     }
     while p < n && wire[p] != '\r' {
@@ -446,24 +499,159 @@ checkfree inline fn h1_scan_crlf_line(wire: const u8[:], start: i64) -> i64, Pro
     return p, ProtoError.None;
 }
 
-// Parses one CRLF-terminated header line at `off` into `q`, returning `(next_off, err)`.
+// Single-pass 8-byte SWAR scanner that finds the header value CRLF terminator while
+// simultaneously rejecting all RFC 9110 Section 5.5 invalid CTL/DEL bytes (< 0x20 except HTAB, 0x7F).
 //
 // Example:
-//   wire = "Host: a.local\r\n", off = 0 -> (15, ProtoError.None)
-inline fn h1_parse_one_hdr_line(q: Quill&, wire: const u8[:], off: i64) -> i64, ProtoError {
+//   wire = "api.example.com\r\n", start = 0 -> (15, ProtoError.None)
+checkfree inline fn h1_scan_hdr_val_crlf(wire: const u8[:], start: i64) -> i64, ProtoError {
+    let n = wire.len;
+    var p = start;
+    let limit = n - 8;
+    while p >= 0 && p <= limit {
+        let w = core::read_le_u64(wire, p);
+        let hit = ((w - 0x2020202020202020) |
+            ((w & 0x7F7F7F7F7F7F7F7F) + 0x0101010101010101)) & ~w & 0x8080808080808080;
+        if hit != 0 {
+            let off = p + (ctz(hit) >> 3);
+            guard off >= 0 && off < n else { return 0, ProtoError.Incomplete; }
+            let b = wire[off];
+            if b == '\r' {
+                let lf = off + 1;
+                guard lf < n else { return 0, ProtoError.Incomplete; }
+                guard wire[lf] == '\n' else { return 0, ProtoError.InvalidHeader; }
+                return off, ProtoError.None;
+            }
+            guard b == '\t' else { return 0, ProtoError.InvalidHeader; }
+            p = off + 1;
+            continue;
+        }
+        p += 8;
+    }
+    while p >= 0 && p < n {
+        let b = wire[p];
+        if b == '\r' {
+            let lf = p + 1;
+            guard lf < n else { return 0, ProtoError.Incomplete; }
+            guard wire[lf] == '\n' else { return 0, ProtoError.InvalidHeader; }
+            return p, ProtoError.None;
+        }
+        guard (b >= 0x20 && b != 0x7F) || b == '\t' else { return 0, ProtoError.InvalidHeader; }
+        p += 1;
+    }
+    return 0, ProtoError.Incomplete;
+}
+
+// Single-pass 8-byte SWAR scanner finding ':' while rejecting any byte <= 0x20 before ':'.
+//
+// Example:
+//   wire = "Host: a.local\r\n", off = 0 -> (4, ProtoError.None)
+checkfree inline fn h1_scan_hdr_colon(wire: const u8[:], off: i64) -> i64, ProtoError {
     let n = wire.len;
     var p = off;
+    let limit = n - 8;
+    while p >= 0 && p <= limit {
+        let w = core::read_le_u64(wire, p);
+        let d3a = w ^ 0x3A3A3A3A3A3A3A3A;
+        let eq3a = (d3a - 0x0101010101010101) & ~d3a & 0x8080808080808080;
+        let le20 = (w - 0x2121212121212121) & ~w & 0x8080808080808080;
+        let hit = eq3a | le20;
+        if hit != 0 {
+            let pos = p + (ctz(hit) >> 3);
+            guard pos >= 0 && pos < n else { return off, ProtoError.Incomplete; }
+            guard wire[pos] == ':' else { return off, ProtoError.InvalidHeader; }
+            return pos, ProtoError.None;
+        }
+        p += 8;
+    }
     while p >= 0 && p < n && wire[p] != ':' {
         guard wire[p] > 0x20 else { return off, ProtoError.InvalidHeader; }
         p += 1;
     }
-    guard p < n else { return off, ProtoError.Incomplete; }
-    guard p > off else { return off, ProtoError.InvalidHeader; }
-    let name = wire[off..p];
-    p += 1;
+    guard p >= 0 && p < n else { return off, ProtoError.Incomplete; }
+    return p, ProtoError.None;
+}
+
+// Single-pass SWAR fast path for HTTP/1.x GET/POST request lines.
+// Validates target bytes (>0x20, !=0x7F), HTTP/1.x version, and CRLF in one scan.
+// Returns (hdr_start_off, true) on hit, or (0, false) to defer to the general parser.
+//
+// Example:
+//   wire = "GET /api HTTP/1.1\r\nHost: a\r\n" -> (19, true)
+checkfree inline fn h1_fast_req_line(s: H1Conn&, wire: const u8[:]) -> i64, bool {
+    let n = wire.len;
+    guard n >= 16 && n <= MAX_QUILL_WIRE_BYTES else { return 0, false; }
+    let w0 = core::read_le_u32(wire, 0);
+    let mlen: i64 = if w0 == H1_GET_SP_LE {
+        3
+    } else if w0 == H1_POST_LE && wire[4] == ' ' {
+        4
+    } else {
+        return 0, false;
+    };
+    let t_start = mlen + 1;
+    var p = t_start;
+    let limit = n - 8;
+    var sp_pos: i64 = -1;
+    while p >= 0 && p <= limit {
+        let w = core::read_le_u64(wire, p);
+        let hit = ((w - 0x2121212121212121) |
+            ((w & 0x7F7F7F7F7F7F7F7F) + 0x0101010101010101)) & ~w & 0x8080808080808080;
+        if hit != 0 {
+            let off = p + (ctz(hit) >> 3);
+            guard off >= 0 && off < n && wire[off] == ' ' else { return 0, false; }
+            sp_pos = off;
+            break;
+        }
+        p += 8;
+    }
+    if sp_pos < 0 {
+        while p >= 0 && p < n {
+            let b = wire[p];
+            if b <= 0x20 || b == 0x7F {
+                guard b == ' ' else { return 0, false; }
+                sp_pos = p;
+                break;
+            }
+            p += 1;
+        }
+    }
+    guard sp_pos > t_start && sp_pos + 11 <= n else { return 0, false; }
+    let ver_w = core::read_le_u64(wire, sp_pos + 1);
+    let minor: u8 = if ver_w == H1_HTTP11_LE {
+        1
+    } else if ver_w == H1_HTTP10_LE {
+        0
+    } else {
+        return 0, false;
+    };
+    guard core::read_le_u16(wire, sp_pos + 9) == H1_CRLF_LE else { return 0, false; }
+    guard s.quill.entries.len <= MAX_QUILL_HEADERS - 2 else { return 0, false; }
+    s.http_minor = minor;
+    h1_push_req_pseudos(s.quill, mlen, t_start, sp_pos - t_start, false);
+    return sp_pos + 11, true;
+}
+
+// Parses one CRLF-terminated header line at `off` into `entries`/`acc`, returning `(next_off, err)`.
+//
+// Example:
+//   wire = "Host: a.local\r\n", off = 0 -> (15, ProtoError.None)
+inline fn h1_parse_one_hdr_line(
+    entries: QuillEntry[..128]&,
+    acc:     QuillH1Acc&,
+    wire:    const u8[:],
+    off:     i64,
+) -> i64, ProtoError {
+    let n = wire.len;
+    let colon, c_err = h1_scan_hdr_colon(wire, off);
+    guard c_err == ProtoError.None else { return off, c_err; }
+    guard colon > off && colon < n else { return off, ProtoError.InvalidHeader; }
+    let name = wire[off..colon];
+    var p = colon + 1;
+    if p < n && wire[p] == ' ' { p += 1; }
     while p < n && (wire[p] == ' ' || wire[p] == '\t') { p += 1; }
     let val_start = p;
-    let cr, l_err = h1_scan_crlf_line(wire, val_start);
+    let cr, l_err = h1_scan_hdr_val_crlf(wire, val_start);
     guard l_err == ProtoError.None else { return off, l_err; }
     var val_end = cr;
     while val_end > val_start && (wire[val_end - 1] == ' ' || wire[val_end - 1] == '\t') {
@@ -482,7 +670,7 @@ inline fn h1_parse_one_hdr_line(q: Quill&, wire: const u8[:], off: i64) -> i64, 
         src_kind: QUILL_SRC_WIRE,
         ..
     };
-    let err = quill_push_validated(q, e, name, val, false);
+    let err = quill_push_h1_wire(entries, acc, e, name, val);
     guard err == ProtoError.None else { return off, err; }
     return cr + 2, ProtoError.None;
 }
@@ -496,15 +684,29 @@ inline fn h1_parse_one_hdr_line(q: Quill&, wire: const u8[:], off: i64) -> i64, 
 fn parse_h1_hdr_lines(q: Quill&, wire: const u8[:], start_off: i64, end_off: i64&) -> ProtoError {
     let n = wire.len;
     var off = start_off;
+    var acc = QuillH1Acc {
+        known_mask:  q.known_mask,
+        bloom:       q.bloom,
+        hop_mask_lo: q.hop_mask_lo,
+        hop_mask_hi: q.hop_mask_hi,
+        cl_val:      q.cl_val,
+        msg_flags:   q.msg_flags,
+    };
     while off >= 0 && off < n {
         if wire[off] == '\r' {
             let lf = off + 1;
             guard lf < n else { return ProtoError.Incomplete; }
             guard wire[lf] == '\n' else { return ProtoError.InvalidHeader; }
+            q.known_mask = acc.known_mask;
+            q.bloom = acc.bloom;
+            q.hop_mask_lo = acc.hop_mask_lo;
+            q.hop_mask_hi = acc.hop_mask_hi;
+            q.cl_val = acc.cl_val;
+            q.msg_flags = acc.msg_flags;
             end_off = lf + 1;
             return ProtoError.None;
         }
-        let next_off, err = h1_parse_one_hdr_line(q, wire, off);
+        let next_off, err = h1_parse_one_hdr_line(q.entries, acc, wire, off);
         guard err == ProtoError.None else { return err; }
         off = next_off;
     }
@@ -571,7 +773,7 @@ fn h1_finalize_head(s: H1Conn&, view: const QuillView&) -> bool, ProtoError {
     }
     let st = s.quill.status_code;
     if s.role == Role.Server {
-        s.active_req_connect = h1_view_method_is(view, "CONNECT");
+        s.active_req_connect = (s.quill.msg_flags & QUILL_MSG_METHOD_CONNECT) != 0;
         guard !s.active_req_connect || (!is_chunked && s.quill.cl_val <= 0) else {
             return false, ProtoError.InvalidHeader;
         }
@@ -633,7 +835,7 @@ fn h1_finalize_head(s: H1Conn&, view: const QuillView&) -> bool, ProtoError {
     return false, ProtoError.None;
 }
 
-fn h1_on_start_line(
+fn h1_on_start_line_slow(
     s:        H1Conn&,
     data:     const u8[:],
     eof:      bool,
@@ -662,8 +864,8 @@ fn h1_on_start_line(
     guard l_err == ProtoError.None && rel_cr > 0 && rel_cr < head_buf.len else {
         return h1_fail(s, ProtoError.InvalidHeader, out);
     }
-    let start_line = head_buf[..rel_cr];
     h1_reset_quill(s.quill);
+    let start_line = head_buf[..rel_cr];
     let s_err = match s.role {
         Server => parse_h1_request_line(s, start_line),
         Client => parse_h1_status_line(s, start_line),
@@ -678,9 +880,59 @@ fn h1_on_start_line(
         return h1_fail(s, h_err, out);
     }
     core::airbrake_disarm_header(s.airbrake);
+    s.quill.msg_flags |= QUILL_MSG_H1_WIRE | (if s.http_minor == 1 { QUILL_MSG_H1_VER11 } else { 0 });
     let view = quill_view(s.quill, data[..head_end - 2], "");
     let end_stream, f_err = h1_finalize_head(s, view);
     guard f_err == ProtoError.None else { return h1_fail(s, f_err, out); }
+    consumed = head_end;
+    let ev = HttpEvent.Headers { stream_id: H1_STREAM_ID, head: view, end_stream: end_stream };
+    return Effect.Deliver { ev: ev };
+}
+
+fn h1_on_start_line(
+    s:        H1Conn&,
+    data:     const u8[:],
+    eof:      bool,
+    consumed: i64&,
+    out:      u8[:],
+    now_ns:   u64,
+) -> Effect {
+    guard s.role == Role.Server && data.len >= 16 else {
+        return h1_on_start_line_slow(s, data, eof, consumed, out, now_ns);
+    }
+    let cap_len = min(data.len, H1_MAX_HEAD_BYTES);
+    let head_buf = data[..cap_len];
+    if s.quill.entries.len != 0 || s.quill.msg_flags != 0 || s.quill.status_code != 0 {
+        h1_reset_quill(s.quill);
+    }
+    let hdr_start, ok_fast = h1_fast_req_line(s, head_buf);
+    guard ok_fast else { return h1_on_start_line_slow(s, data, eof, consumed, out, now_ns); }
+    var head_end: i64 = 0;
+    let h_err = parse_h1_hdr_lines(s.quill, head_buf, hdr_start, head_end);
+    if h_err == ProtoError.Incomplete {
+        return h1_wait_head_bytes(s, data, eof, H1_MAX_HEAD_BYTES, out, now_ns);
+    }
+    guard h_err == ProtoError.None && head_end >= 4 && head_end <= data.len else {
+        return h1_fail(s, h_err, out);
+    }
+    if s.airbrake.header_deadline_ns != 0 { core::airbrake_disarm_header(s.airbrake); }
+    s.quill.msg_flags |= QUILL_MSG_H1_WIRE | (if s.http_minor == 1 { QUILL_MSG_H1_VER11 } else { 0 });
+    let view = quill_view(s.quill, data[..head_end - 2], "");
+    let srv_fast = s.http_minor == 1 &&
+        (s.quill.msg_flags & (QUILL_MSG_TE_CHUNKED | QUILL_MSG_METHOD_CONNECT | QUILL_MSG_CONN_CLOSE)) == 0 &&
+        s.quill.cl_val <= 0 &&
+        (s.quill.known_mask & ((1 as u64) << QUILL_SLOT_HOST)) != 0;
+    var end_stream = true;
+    if srv_fast {
+        s.active_req_connect = false;
+        s.keep_alive = true;
+        s.body_rem = 0;
+        s.phase = H1Phase.StartLine;
+    } else {
+        let es, f_err = h1_finalize_head(s, view);
+        guard f_err == ProtoError.None else { return h1_fail(s, f_err, out); }
+        end_stream = es;
+    }
     consumed = head_end;
     let ev = HttpEvent.Headers { stream_id: H1_STREAM_ID, head: view, end_stream: end_stream };
     return Effect.Deliver { ev: ev };
@@ -946,7 +1198,7 @@ fn h1_on_chunk_data(s: H1Conn&, rest: const u8[:], eof: bool, consumed: i64&) ->
     return Effect.Deliver { ev: ev };
 }
 
-fn h1_on_bytes(
+fn h1_on_chunk_bytes(
     s:        H1Conn&,
     data:     const u8[:],
     eof:      bool,
@@ -954,13 +1206,6 @@ fn h1_on_bytes(
     out:      u8[:],
     now_ns:   u64,
 ) -> Effect {
-    if s.phase == H1Phase.StartLine {
-        return h1_on_start_line(s, data, eof, consumed, out, now_ns);
-    }
-    if s.phase == H1Phase.FixedBody { return h1_on_fixed_body(s, data, eof, consumed); }
-    if s.phase == H1Phase.Done || s.phase == H1Phase.Failed {
-        return Effect.Close { err: ProtoError.PeerClosed, wire_code: 0 };
-    }
     var off: i64 = 0;
     while true {
         guard off >= 0 && off <= data.len else {
@@ -984,6 +1229,24 @@ fn h1_on_bytes(
         }
     }
     return Effect.NeedBytes { min_bytes: 1 };
+}
+
+inline fn h1_on_bytes(
+    s:        H1Conn&,
+    data:     const u8[:],
+    eof:      bool,
+    consumed: i64&,
+    out:      u8[:],
+    now_ns:   u64,
+) -> Effect {
+    if s.phase == H1Phase.StartLine {
+        return h1_on_start_line(s, data, eof, consumed, out, now_ns);
+    }
+    if s.phase == H1Phase.FixedBody { return h1_on_fixed_body(s, data, eof, consumed); }
+    if s.phase == H1Phase.Done || s.phase == H1Phase.Failed {
+        return Effect.Close { err: ProtoError.PeerClosed, wire_code: 0 };
+    }
+    return h1_on_chunk_bytes(s, data, eof, consumed, out, now_ns);
 }
 
 // Writes `<name>: <val>\r\n` into `out` at `pos`, validating name tchar and value CTL absence.
@@ -1191,11 +1454,226 @@ fn h1_emit_send_headers(
     return emitted_cl, emitted_te, ProtoError.None;
 }
 
-fn h1_on_send_head(s: H1Conn&, view: QuillView, end_stream: bool, out: u8[:]) -> Effect {
-    guard !(view.cl_val >= 0 && (view.msg_flags & QUILL_MSG_TE_CHUNKED) != 0) else {
-        return Effect.Close { err: ProtoError.SmuggleClTe, wire_code: 0 };
+inline fn h1_mark_strip_bit(strip_lo: u64&, idx: i64) {
+    if idx >= 0 && idx < 64 { strip_lo |= (1 as u64) << (idx as u64); }
+}
+
+// Marks any dynamic strip bits (custom Connection tokens, conditional CL/TE) into `strip_lo`.
+inline fn h1_finalize_coalesce_mask(
+    s:         const H1Conn&,
+    view:      const QuillView&,
+    mode:      const H1SendMode&,
+    first_reg: i64,
+    n:         i64,
+) -> u64 {
+    var strip_lo: u64 = if s.strip_hop_by_hop { view.hop_mask_lo } else { 0 };
+    let need_te_strip = !s.strip_hop_by_hop && (mode.no_body_st || mode.end_stream) &&
+        (view.known_mask & ((1 as u64) << QUILL_SLOT_TE)) != 0;
+    let need_cl_strip = mode.forbid_cl_st &&
+        (view.known_mask & ((1 as u64) << QUILL_SLOT_CL)) != 0;
+    let need_conn_scan = s.strip_hop_by_hop &&
+        (view.msg_flags & (QUILL_MSG_CONN_CLOSE | QUILL_MSG_CONN_CUSTOM)) != 0;
+    if !need_te_strip && !need_cl_strip && !need_conn_scan { return strip_lo; }
+    let has_custom = (view.msg_flags & QUILL_MSG_CONN_CUSTOM) != 0;
+    for i in first_reg..n {
+        let e = view.entries[i];
+        if (strip_lo & ((1 as u64) << (i as u64))) != 0 { continue; }
+        if need_te_strip && e.name_id == QUILL_SLOT_TE { h1_mark_strip_bit(strip_lo, i); continue; }
+        if need_cl_strip && e.name_id == QUILL_SLOT_CL { h1_mark_strip_bit(strip_lo, i); continue; }
+        if need_conn_scan && e.name_id != QUILL_SLOT_HOST && e.name_id != QUILL_SLOT_CL {
+            let name = quill_name(view, e);
+            let drop = if has_custom {
+                h1_has_conn_token(view, name)
+            } else {
+                name.len == 5 && core::eq_ascii_fold(name, "close")
+            };
+            if drop { h1_mark_strip_bit(strip_lo, i); }
+        }
     }
-    var pos:    i64 = 0;
+    return strip_lo;
+}
+
+// Coalesces maximal contiguous kept header runs from `view.wire` into `out` via bitmask CTZ,
+// replacing per-header formatting and validation re-scans with 1-2 bulk slice copies.
+//
+// Example:
+//   view has 9 H1 headers with only Connection (bit 10) stripped -> 1 bulk copy_from of wire[0..298]
+checkfree inline fn h1_coalesce_wire_spans(
+    view:               const QuillView&,
+    first_reg:          i64,
+    n:                  i64,
+    strip_lo:           u64,
+    include_start_line: bool,
+    out:                u8[:],
+    pos:                i64&,
+) -> bool {
+    guard first_reg >= 0 && first_reg <= n && n <= 64 && n <= view.entries.len else { return false; }
+    let wlen = view.wire.len;
+    let valid_mask: u64 = if n == 64 {
+        0xFFFFFFFFFFFFFFFF
+    } else {
+        ((1 as u64) << (n as u64)) - 1
+    };
+    let eff_strip = strip_lo & valid_mask;
+    if first_reg == n {
+        if include_start_line && wlen > 0 { return h1_write_bytes(out, pos, view.wire); }
+        return true;
+    }
+    var cur_idx = first_reg;
+    var run_start: i64 = if include_start_line {
+        0
+    } else {
+        view.entries[first_reg].name_off
+    };
+    while cur_idx >= 0 && cur_idx < n {
+        let sbits = eff_strip & (0xFFFFFFFFFFFFFFFF << (cur_idx as u64));
+        if sbits == 0 {
+            guard run_start >= 0 && run_start <= wlen else { return false; }
+            return h1_write_bytes(out, pos, view.wire[run_start..wlen]);
+        }
+        let stop_idx = ctz(sbits);
+        guard stop_idx >= 0 && stop_idx >= cur_idx && stop_idx < n else { return false; }
+        let stop_off: i64 = view.entries[stop_idx].name_off;
+        guard run_start >= 0 && run_start <= stop_off && stop_off <= wlen else { return false; }
+        if stop_off > run_start {
+            guard h1_write_bytes(out, pos, view.wire[run_start..stop_off]) else { return false; }
+        }
+        let keep_bits = (~eff_strip) >> (stop_idx as u64);
+        let skip_cnt = if keep_bits == 0 { n - stop_idx } else { ctz(keep_bits) };
+        let next_idx = stop_idx + skip_cnt;
+        cur_idx = next_idx;
+        if next_idx >= 0 && next_idx < n {
+            run_start = view.entries[next_idx].name_off;
+        }
+    }
+    return true;
+}
+
+struct H1SendPlan {
+    mode:       H1SendMode = H1SendMode { .. },
+    status:     i32        = 0,
+    emitted_cl: bool       = false,
+    emitted_te: bool       = false,
+}
+
+// Fast-path H1 -> H1 forwarding: coalesces start-line + untouched headers directly from RX wire.
+//
+// Example:
+//   view has 9 H1 wire headers + Connection: keep-alive; pos = 0 -> fast_used = true, pos = 298
+fn h1_try_send_coalesced(
+    s:          H1Conn&,
+    view:       const QuillView&,
+    end_stream: bool,
+    out:        u8[:],
+    pos:        i64&,
+) -> H1SendPlan, bool, ProtoError {
+    var plan = H1SendPlan { .. };
+    let n = view.entries.len;
+    let is_h1_wire = (view.msg_flags & QUILL_MSG_H1_WIRE) != 0 &&
+        (view.msg_flags & QUILL_MSG_IS_TRAILER) == 0 &&
+        n <= 64 && view.wire.len > 0;
+    guard is_h1_wire else { return plan, false, ProtoError.None; }
+    let is_connect_req = s.role == Role.Client && (view.msg_flags & QUILL_MSG_METHOD_CONNECT) != 0;
+    guard !is_connect_req else { return plan, false, ProtoError.None; }
+
+    var first_reg: i64 = 0;
+    var inc_start = false;
+    if s.role == Role.Client {
+        guard (view.known_mask & ((1 as u64) << QUILL_SLOT_HOST)) != 0 && n >= 3 else {
+            return plan, false, ProtoError.None;
+        }
+        first_reg = 2;
+        if (view.msg_flags & QUILL_MSG_H1_VER11) != 0 {
+            inc_start = true;
+        } else {
+            let ok_s, s_err = h1_encode_req_start(view, out, pos);
+            guard ok_s else { return plan, true, s_err; }
+        }
+        s.active_req_head = (view.msg_flags & QUILL_MSG_METHOD_HEAD) != 0;
+        s.active_req_connect = false;
+    } else {
+        let st, ok_s, s_err = h1_encode_resp_start(view, out, pos);
+        guard ok_s else { return plan, true, s_err; }
+        plan.status = st;
+    }
+
+    let status = plan.status;
+    let connect_tunnel_resp = s.role == Role.Server && s.active_req_connect &&
+        status >= 200 && status < 300;
+    let no_body_st = s.role == Role.Server &&
+        ((status >= 100 && status <= 199) || status == 204 || status == 304 || connect_tunnel_resp);
+    let forbid_cl_st = s.role == Role.Server &&
+        ((status >= 100 && status <= 199) || status == 204 || connect_tunnel_resp);
+    plan.mode = H1SendMode {
+        no_body_st:     no_body_st,
+        forbid_cl_st:   forbid_cl_st,
+        is_connect_req: false,
+        end_stream:     end_stream,
+    };
+    let strip_lo = h1_finalize_coalesce_mask(s, view, plan.mode, first_reg, n);
+    guard h1_coalesce_wire_spans(view, first_reg, n, strip_lo, inc_start, out, pos) else {
+        return plan, true, ProtoError.OutputFull;
+    }
+    plan.emitted_cl = (view.known_mask & ((1 as u64) << QUILL_SLOT_CL)) != 0 && !forbid_cl_st;
+    plan.emitted_te = !s.strip_hop_by_hop && !no_body_st && !end_stream &&
+        (view.known_mask & ((1 as u64) << QUILL_SLOT_TE)) != 0;
+    return plan, true, ProtoError.None;
+}
+
+// Finalizes outbound H1 head framing (auto CL/TE + final CRLF) and returns Effect.Send.
+//
+// Example:
+//   plan = { emitted_cl: false, mode.end_stream: true }, pos = 298 -> Effect.Send(out[..300])
+fn h1_finish_send_head(
+    s:    H1Conn&,
+    view: const QuillView&,
+    plan: const H1SendPlan&,
+    out:  u8[:],
+    pos:  i64&,
+) -> Effect {
+    let no_body_st = plan.mode.no_body_st;
+    let is_connect_req = plan.mode.is_connect_req;
+    var next_chunked = false;
+    var next_rem: i64 = -1;
+    if !no_body_st && !is_connect_req && view.cl_val >= 0 {
+        let cl_ok = plan.emitted_cl || (h1_write_bytes(out, pos, "Content-Length: ") &&
+            h1_write_u64_dec(out, pos, view.cl_val as! u64) && h1_write_bytes(out, pos, "\r\n"));
+        guard cl_ok else { return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 }; }
+        next_rem = view.cl_val;
+    } else if !no_body_st && !is_connect_req && !plan.mode.end_stream {
+        let te_ok = plan.emitted_te || h1_write_bytes(out, pos, "Transfer-Encoding: chunked\r\n");
+        guard te_ok else { return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 }; }
+        next_chunked = true;
+    } else if !no_body_st && !is_connect_req && s.role == Role.Server {
+        guard h1_write_bytes(out, pos, "Content-Length: 0\r\n") else {
+            return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 };
+        }
+    }
+    guard h1_write_bytes(out, pos, "\r\n") else {
+        return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 };
+    }
+    s.tx_chunked = next_chunked;
+    s.tx_body_rem = next_rem;
+    if s.role == Role.Server && plan.status >= 200 { s.active_req_connect = false; }
+    let p = pos;
+    guard p >= 0 && p <= out.len else {
+        return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 };
+    }
+    return Effect.Send { data: out[..p] };
+}
+
+fn h1_on_send_head_slow(
+    s:          H1Conn&,
+    view:       const QuillView&,
+    end_stream: bool,
+    out:        u8[:],
+) -> Effect {
+    var pos: i64 = 0;
+    let f_plan, fast_used, f_err = h1_try_send_coalesced(s, view, end_stream, out, pos);
+    if fast_used {
+        guard f_err == ProtoError.None else { return Effect.Close { err: f_err, wire_code: 0 }; }
+        return h1_finish_send_head(s, view, f_plan, out, pos);
+    }
     var status: i32 = 0;
     let is_connect_req = s.role == Role.Client && h1_view_method_is(view, "CONNECT");
     if s.role == Role.Client {
@@ -1227,33 +1705,46 @@ fn h1_on_send_head(s: H1Conn&, view: QuillView, end_stream: bool, out: u8[:]) ->
     guard hdr_err == ProtoError.None else {
         return Effect.Close { err: hdr_err, wire_code: 0 };
     }
-    var next_chunked = false;
-    var next_rem: i64 = -1;
-    if !no_body_st && !is_connect_req && view.cl_val >= 0 {
-        let cl_ok = emitted_cl || (h1_write_bytes(out, pos, "Content-Length: ") &&
-            h1_write_u64_dec(out, pos, view.cl_val as! u64) && h1_write_bytes(out, pos, "\r\n"));
-        guard cl_ok else { return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 }; }
-        next_rem = view.cl_val;
-    } else if !no_body_st && !is_connect_req && !end_stream {
-        let te_ok = emitted_te || h1_write_bytes(out, pos, "Transfer-Encoding: chunked\r\n");
-        guard te_ok else { return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 }; }
-        next_chunked = true;
-    } else if !no_body_st && !is_connect_req && s.role == Role.Server {
-        guard h1_write_bytes(out, pos, "Content-Length: 0\r\n") else {
+    let plan = H1SendPlan {
+        mode:       mode,
+        status:     status,
+        emitted_cl: emitted_cl,
+        emitted_te: emitted_te,
+    };
+    return h1_finish_send_head(s, view, plan, out, pos);
+}
+
+const H1_FAST_REQ_MASK: u16 = QUILL_MSG_H1_WIRE | QUILL_MSG_H1_VER11 | QUILL_MSG_IS_TRAILER |
+    QUILL_MSG_METHOD_CONNECT | QUILL_MSG_TE_CHUNKED | QUILL_MSG_CONN_CLOSE | QUILL_MSG_CONN_CUSTOM;
+const H1_FAST_REQ_EXPECT: u16 = QUILL_MSG_H1_WIRE | QUILL_MSG_H1_VER11;
+
+inline fn h1_on_send_head(s: H1Conn&, view: const QuillView&, end_stream: bool, out: u8[:]) -> Effect {
+    guard !(view.cl_val >= 0 && (view.msg_flags & QUILL_MSG_TE_CHUNKED) != 0) else {
+        return Effect.Close { err: ProtoError.SmuggleClTe, wire_code: 0 };
+    }
+    let n = view.entries.len;
+    let fast_req = s.role == Role.Client &&
+        (view.msg_flags & H1_FAST_REQ_MASK) == H1_FAST_REQ_EXPECT &&
+        view.cl_val < 0 && end_stream && n >= 3 && n <= 64 &&
+        (view.known_mask & ((1 as u64) << QUILL_SLOT_HOST)) != 0 && view.wire.len > 0;
+    if fast_req {
+        var pos: i64 = 0;
+        let strip_lo = if s.strip_hop_by_hop { view.hop_mask_lo } else { 0 };
+        guard h1_coalesce_wire_spans(view, 2, n, strip_lo, true, out, pos) &&
+              h1_write_bytes(out, pos, "\r\n") else {
             return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 };
         }
+        s.active_req_head = (view.msg_flags & QUILL_MSG_METHOD_HEAD) != 0;
+        s.active_req_connect = false;
+        s.tx_chunked = false;
+        s.tx_body_rem = -1;
+        let p = pos;
+        guard p >= 0 && p <= out.len else {
+            return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 };
+        }
+        return Effect.Send { data: out[..p] };
     }
-    guard h1_write_bytes(out, pos, "\r\n") else {
-        return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 };
-    }
-    s.tx_chunked = next_chunked;
-    s.tx_body_rem = next_rem;
-    if s.role == Role.Server && status >= 200 { s.active_req_connect = false; }
-    let p = pos;
-    guard p >= 0 && p <= out.len else {
-        return Effect.Close { err: ProtoError.OutputFull, wire_code: 0 };
-    }
-    return Effect.Send { data: out[..p] };
+    return h1_on_send_head_slow(s, view, end_stream, out);
 }
 
 fn h1_on_send_data(s: H1Conn&, data: const u8[:], end_stream: bool, out: u8[:]) -> Effect {
@@ -1309,7 +1800,7 @@ fn h1_on_send_data(s: H1Conn&, data: const u8[:], end_stream: bool, out: u8[:]) 
 // Example:
 //   input = Input.Bytes { data: "GET / HTTP/1.1\r\nHost: a\r\n\r\n", eof: false }
 //   returns: Effect.Deliver { ev: HttpEvent.Headers { ... } }, consumed = 27
-fn h1_step(
+inline fn h1_step(
     s:        H1Conn&,
     input:    Input,
     consumed: i64&,

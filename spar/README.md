@@ -45,6 +45,7 @@ public; any omitted `fn` is private to its file).
 | `quill_reset` | `quill.goose` | Clears header entries and wipes scratch if marked sensitive |
 | `quill_scratch_append` | `quill.goose` | Appends bytes into `scratch` and returns `(off, len, ok)` |
 | `quill_push_validated` | `quill.goose` | Validates and records one header entry in `Quill` |
+| `quill_push_h1_wire` | `quill.goose` | Fast-path push for pre-scanned HTTP/1.x wire header lines |
 | `quill_view` | `quill.goose` | Builds a zero-copy `QuillView` over `wire` and `scratch` |
 | `quill_name` | `quill.goose` | Resolves an entry's header name slice from `QuillView` |
 | `quill_val` | `quill.goose` | Resolves an entry's header value slice from `QuillView` |
