@@ -673,6 +673,17 @@ fn test_h3_quic_v2_and_vn_regression() {
         srv, ep, "127.0.0.1", 51002, v2_probe[..], 1000000000, out_wire, dst_ip, dst_port,
     );
     assert(!got_v2_reply || goose_core::read_be_u32(out_wire[..], 1) != rfc::QUIC_VERSION_NEGOTIATION);
+
+    // Public handle_h3_quic_datagram wrapper matches short-drop and >=1200B VN behavior
+    assert(!server::handle_h3_quic_datagram(
+        srv, ep, "127.0.0.1", short_vn_probe[..], 1000000000, out_wire,
+    ));
+    assert(server::handle_h3_quic_datagram(
+        srv, ep, "127.0.0.1", full_vn_probe[..], 1000000000, out_wire,
+    ));
+    assert(out_wire.len == 31 && goose_core::read_be_u32(out_wire[..], 1) == rfc::QUIC_VERSION_NEGOTIATION);
+    assert(goose_core::read_be_u32(out_wire[..], 23) == rfc::QUIC_VERSION_1);
+    assert(goose_core::read_be_u32(out_wire[..], 27) == rfc::QUIC_VERSION_2);
 }
 
 struct IsHttpsProbeStage {

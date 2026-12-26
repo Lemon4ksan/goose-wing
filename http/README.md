@@ -476,7 +476,6 @@ the visibility boundary for cross-file calls inside `http/`.
 | `try_acquire_matching_slot` | `http/cache/internal.goose` | Acquires a matching `WriterSlot` if inactive, `GiveUp`, or expired `Waiting` |
 | `try_hash_canonical_cache_url` | `http/cache/internal.goose` | Validates an already-canonical cache URL and computes its FNV-1a hash in one pass |
 | `acquire_lookup_writer` | `http/cache/store_internal.goose` | Registers a writer flight for lookup and acquires its stampede lock slot |
-| `evaluate_matched_cache_entry` | `http/cache/store_internal.goose` | Evaluates freshness, conditional headers, and ranges for a matched cache entry |
 | `freshen_304_entry_common` | `http/cache/store_internal.goose` | Validates ETag match and merges a `304` response into a cached entry |
 | `freshen_scalable_304_entry` | `http/cache/store_internal.goose` | Freshens a `ScalableCache` entry from a `304` response and updates `ResponseDecision` |
 | `invalidate_scalable_on_unsafe` | `http/cache/store_internal.goose` | Invalidates matching URLs and groups in `ScalableCache` after an unsafe method |

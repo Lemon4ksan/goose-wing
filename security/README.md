@@ -450,25 +450,11 @@ the visibility boundary for cross-file calls inside `security/`.
 | `apply_cors_preflight_headers` | `policy_internal.goose` | Writes CORS preflight allow-methods/headers/max-age headers |
 | `find_unique_cors_header` | `policy_internal.goose` | Finds a single unambiguous CORS header in `HeaderMap` |
 | `find_unique_cors_header_spill` | `policy_internal.goose` | Finds a single unambiguous CORS header with overflow arena |
-| `has_hex_prefix` | `policy_internal.goose` | Detects `0x`/`0X` hex prefixes in host labels |
 | `has_wildcard_origin` | `policy_internal.goose` | Checks whether `CorsPolicy` contains `*` |
 | `header_list_has_token` | `policy_internal.goose` | Checks comma-separated CORS header list membership |
-| `is_all_digits_or_dots` | `policy_internal.goose` | Checks whether a host string contains only ASCII digits and dots |
-| `is_cloud_metadata_or_reserved_ipv4_4octets` | `policy_internal.goose` | Classifies cloud metadata and reserved IPv4 octets |
-| `is_cloud_metadata_or_reserved_ipv6_fallback` | `policy_internal.goose` | Fallback string check for metadata/reserved IPv6 literals |
-| `is_cloud_metadata_or_reserved_ipv6_octets` | `policy_internal.goose` | Classifies metadata and reserved 16-byte IPv6 addresses |
-| `is_forbidden_internal_domain` | `policy_internal.goose` | Matches reserved internal host suffixes (`.local`, `.internal`) |
-| `is_forbidden_ipv6` | `policy_internal.goose` | Checks IPv6 literals against forbidden SSRF ranges |
-| `is_invalid_ipv4_octet_state` | `policy_internal.goose` | Rejects leading zeros and out-of-range IPv4 octets |
-| `is_private_ipv4` | `policy_internal.goose` | Classifies loopback, RFC 1918, CGNAT, and reserved IPv4 literals |
-| `is_private_or_reserved_ipv6_fallback` | `policy_internal.goose` | Fallback string check for private/reserved IPv6 literals |
-| `is_private_or_reserved_ipv6_octets` | `policy_internal.goose` | Classifies private, ULA, NAT64, SIIT, and 6to4 IPv6 addresses |
 | `is_valid_cors_token` | `policy_internal.goose` | Validates HTTP token syntax for CORS methods and headers |
 | `match_cors_wildcard_host` | `policy_internal.goose` | Matches `*.example.com` CORS wildcard host patterns |
 | `merge_response_vary_tokens` | `policy_internal.goose` | Merges tokens into `Vary`, falling back to `*` past 2048 bytes |
-| `normalize_ssrf_ip_chars` | `policy_internal.goose` | Lowercases and validates IP literal bytes for SSRF checks |
-| `parse_flexible_ipv4` | `policy_internal.goose` | Parses dotted, decimal, octal, and hex IPv4 representations |
-| `strip_ssrf_ip_brackets_and_zone` | `policy_internal.goose` | Strips IPv6 `[...]` brackets and `%zone` identifiers |
 | `validate_cors_token_list` | `policy_internal.goose` | Validates a comma-separated CORS method or header token list |
 | `blind_rsa_blind_with_em` | `privacypass_internal.goose` | Blinds an encoded message with explicit blinding factor `r` |
 | `blind_rsa_emsa_pss_encode_digest` | `privacypass_internal.goose` | Encodes a SHA-384 digest using RFC 8017 EMSA-PSS |

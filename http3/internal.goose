@@ -5,7 +5,7 @@
 //
 // Module map:
 //   framing/settings -> append_h3_frame_parts / record_setting_identifier / apply_parsed_h3_setting
-//   QPACK pools      -> qpack_{alloc,free}_blocked_buf / qpack_entry_cost / qpack_candidate_range
+//   QPACK pools      -> qpack_{alloc,free}_blocked_buf / qpack_entry_cost
 //   field checks     -> is_valid_{authority_or_host,h3_path_bytes,http_method_token,uri_scheme}
 //
 // Usage:
@@ -149,8 +149,6 @@ inline fn is_valid_ascii_origin(entry: const u8[:]) -> bool {
 
 const QPACK_DEFAULT_MAX_TABLE:   u64 = 4096;
 const QPACK_MAX_BLOCKED_STREAMS: u32 = 128;
-const QPACK_MIN_STATIC_NAME_LEN: i64 = 3;
-const QPACK_MAX_STATIC_NAME_LEN: i64 = 32;
 
 struct DynamicEntryDesc {
     abs_index: u64 = 0,
@@ -335,54 +333,6 @@ const QPACK_STATIC_TABLE: QpackStaticRow[99] = [
     QpackStaticRow { name: "x-frame-options", val: "deny" }, // 97
     QpackStaticRow { name: "x-frame-options", val: "sameorigin" }, // 98
 ];
-
-// Candidate index slices in `QPACK_LENGTH_CANDIDATES` grouped by header name length (0..32).
-// Packed as `(offset << 8) | count`.
-const QPACK_NAME_BUCKET_OFFSETS: u16[33] = [
-    0x0000, 0x0000, 0x0000, 0x0001, 0x0105, 0x0602, 0x0805, 0x0D1A,
-    0x2702, 0x2902, 0x2B04, 0x2F00, 0x2F0B, 0x3A0A, 0x4401, 0x4505,
-    0x4A03, 0x4D01, 0x4E00, 0x4E02, 0x5000, 0x5000, 0x5001, 0x5101,
-    0x5200, 0x5204, 0x5600, 0x5601, 0x5706, 0x5D03, 0x6001, 0x6100,
-    0x6102,
-];
-
-// Static table indices (0..98) ordered by `name.len` and ascending static table index.
-const QPACK_LENGTH_CANDIDATES: u8[99] = [
-    2,
-    6, 7, 11, 59, 60,
-    1, 55,
-    5, 29, 30, 90, 92,
-    13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 63, 64, 65, 66, 67, 68, 69, 70, 71, 83, 91,
-    12, 89,
-    87, 88,
-    0, 14, 86, 95,
-    44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54,
-    9, 10, 32, 36, 37, 38, 39, 40, 41, 84,
-    4,
-    31, 72, 96, 97, 98,
-    42, 43, 62,
-    8,
-    3, 93,
-    61,
-    85,
-    56, 57, 58, 94,
-    35,
-    33, 34, 75, 76, 77, 78,
-    79, 81, 82,
-    80,
-    73, 74,
-];
-
-// Resolves the candidate slice bounds `[start, end)` in `QPACK_LENGTH_CANDIDATES` for `name_len`.
-fn qpack_candidate_range(name_len: i64) -> i64, i64 {
-    guard name_len >= QPACK_MIN_STATIC_NAME_LEN && name_len <= QPACK_MAX_STATIC_NAME_LEN else {
-        return 0, 0;
-    }
-    let bucket: u16 = QPACK_NAME_BUCKET_OFFSETS[name_len];
-    let start:  i64 = bucket >> 8;
-    let end:    i64 = goose_core::add_sat_i64(start, bucket & 0xFF);
-    return start, min(end, 99);
-}
 
 // Calculates RFC 9204 Section 3.2.1 protocol weight (+32 byte overhead).
 fn qpack_entry_cost(name_len: u64, val_len: u64) -> u64 {

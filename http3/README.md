@@ -182,7 +182,6 @@ the visibility boundary for cross-file calls inside `http3/`.
 | `parse_h3_priority_field_value` | `internal.goose` | Parses RFC 9218 `Priority` Structured Field value |
 | `qpack_alloc_blocked_buf` | `internal.goose` | Allocates a pooled buffer slot for a blocked field section |
 | `qpack_blocked_entry_data` | `internal.goose` | Returns the borrowed bytes slice for a blocked entry |
-| `qpack_candidate_range` | `internal.goose` | Looks up static-table candidate range for `name_len` |
 | `qpack_entry_cost` | `internal.goose` | Computes RFC 9204 entry size (`name_len + val_len + 32`) |
 | `qpack_free_blocked_buf` | `internal.goose` | Returns a blocked-stream buffer slot to the pool |
 | `record_dynamic_abs_used` | `internal.goose` | Tracks highest dynamic table absolute index referenced |

@@ -269,17 +269,6 @@ struct Cache {
     total_invalidations: i64               = 0,
 }
 
-// Checks whether target_url (which may be relative) shares origin with base_url (RFC 9111 §4.4).
-fn is_same_origin_url(target_url: const u8[:], base_url_raw: const u8[:]) -> bool {
-    let parsed_base, err_base = url::parse(base_url_raw);
-    guard err_base == url::ParseError.None && parsed_base.valid else { return false; }
-    let parsed_target, err_target = url::parse_with_base(target_url, parsed_base);
-    guard err_target == url::ParseError.None && parsed_target.valid else { return false; }
-    let orig_base = url::origin(parsed_base);
-    let orig_target = url::origin(parsed_target);
-    return url::is_same_origin(orig_base, orig_target);
-}
-
 // ---- lookup logic (rfc 9111 section 4) -------------------------------------
 
 const EMPTY_REQUEST_CC: const CacheControl = CacheControl { .. };

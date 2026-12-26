@@ -12,11 +12,76 @@ and optional test suites.
 
 import argparse
 import os
+import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 from wing_common import configure_goose_cc, find_or_build_goose_lit
+
+_MAIN_FN_RE = re.compile(r"^\s*(?:pub\s+)?fn\s+main\s*\(", re.MULTILINE)
+
+
+def resolve_typecheck_entry(root: Path, target_path: Path) -> Path:
+    """Resolve the package entry root for Phase 1 `goose check` of a target file."""
+    resolved_root = root.resolve()
+    resolved_target = target_path.resolve()
+    if resolved_target.parent == resolved_root:
+        return target_path
+
+    try:
+        src_text = target_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        src_text = ""
+    if _MAIN_FN_RE.search(src_text):
+        return target_path
+
+    try:
+        rel = resolved_target.relative_to(resolved_root).as_posix()
+    except ValueError:
+        return target_path
+
+    tool_cfg: dict = {}
+    pyproject = resolved_root / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            with pyproject.open("rb") as fp:
+                data = tomllib.load(fp)
+            raw_tool = data.get("tool", {}).get("goose-dev", {})
+            if isinstance(raw_tool, dict):
+                tool_cfg = raw_tool
+        except (OSError, tomllib.TOMLDecodeError):
+            tool_cfg = {}
+
+    ev_cfg = tool_cfg.get("evolve") if isinstance(tool_cfg.get("evolve"), dict) else {}
+    entry_map = ev_cfg.get("entry_map") if isinstance(ev_cfg.get("entry_map"), dict) else {}
+    for prefix, entry_rel in entry_map.items():
+        if (
+            isinstance(prefix, str)
+            and isinstance(entry_rel, str)
+            and (rel == prefix or rel.startswith(prefix.rstrip("/") + "/"))
+        ):
+            cand = resolved_root / entry_rel
+            if cand.is_file():
+                return cand
+
+    bce_cfg = tool_cfg.get("bce") if isinstance(tool_cfg.get("bce"), dict) else {}
+    non_shipping = bce_cfg.get("non_shipping_prefixes")
+    if isinstance(non_shipping, list) and any(
+        isinstance(p, str) and rel.startswith(p.rstrip("/") + "/") for p in non_shipping
+    ):
+        return target_path
+
+    default_entry = ev_cfg.get("default_entry", "wing.goose")
+    if isinstance(default_entry, str):
+        cand = resolved_root / default_entry
+        if cand.is_file():
+            return cand
+    wing_fallback = resolved_root / "wing.goose"
+    if wing_fallback.is_file():
+        return wing_fallback
+    return target_path
 
 
 def print_colored(text: str, color: str = "") -> None:
@@ -82,9 +147,15 @@ def main() -> int:
         print_colored(f"Run 'goose format {target_path}' to fix whitespace and styling.", "yellow")
         return 1
 
-    chk_res = subprocess.run(["goose", "check", str(target_path)], capture_output=True, text=True)
+    check_entry = resolve_typecheck_entry(root, target_path)
+    if check_entry.resolve() != target_path.resolve():
+        rel_entry = check_entry.resolve().relative_to(root.resolve()).as_posix()
+        print(f"  Checking {target_path.name} via package entry {rel_entry}...")
+    chk_res = subprocess.run(
+        ["goose", "check", str(check_entry)], cwd=root, capture_output=True, text=True
+    )
     if chk_res.returncode != 0:
-        print_colored(f"Typecheck failed in {target_path}.", "red")
+        print_colored(f"Typecheck failed in {target_path} (entry: {check_entry}).", "red")
         if chk_res.stdout or chk_res.stderr:
             sys.stdout.write(chk_res.stdout + chk_res.stderr)
         return 1

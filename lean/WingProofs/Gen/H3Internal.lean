@@ -3,17 +3,7 @@ import Hiss
 open Hiss
 namespace WingProofs.Gen.H3Internal
 
-def QPACK_MIN_STATIC_NAME_LEN : Int64 := 3
-
-def QPACK_MAX_STATIC_NAME_LEN : Int64 := 32
-
 def QPACK_ENTRY_OVERHEAD : UInt64 := 32
-
-def I64_MIN : Int64 := (-9223372036854775807) - 1
-
-def I64_MAX : Int64 := 9223372036854775807
-
-def QPACK_NAME_BUCKET_OFFSETS : Array UInt16 := #[0x0000, 0x0000, 0x0000, 0x0001, 0x0105, 0x0602, 0x0805, 0x0D1A, 0x2702, 0x2902, 0x2B04, 0x2F00, 0x2F0B, 0x3A0A, 0x4401, 0x4505, 0x4A03, 0x4D01, 0x4E00, 0x4E02, 0x5000, 0x5000, 0x5001, 0x5101, 0x5200, 0x5204, 0x5600, 0x5601, 0x5706, 0x5D03, 0x6001, 0x6100, 0x6102]
 
 def TCHAR_LUT : Array Bool := #[false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false, true, true, true, true, true, false, false, true, true, false, true, true, false, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, false, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false, false, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false, true, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
 
@@ -27,29 +17,6 @@ def is_valid_ascii_origin (entry : Array UInt8) : Bool := Id.run do
     if !(is_ascii_vchar b) then
       return false
   return true
-
-def sat_mask_u64 (bit : UInt64) : UInt64 := Id.run do
-  return 0 - (bit &&& 1)
-
-def ct_select_u64 (mask : UInt64) (if_true : UInt64) (if_false : UInt64) : UInt64 := Id.run do
-  return (if_false &&& (~~~mask)) ||| (if_true &&& mask)
-
-def add_sat_i64 (a : Int64) (b : Int64) : Int64 := Id.run do
-  let ua := (Hiss.cast a : UInt64)
-  let ub := (Hiss.cast b : UInt64)
-  let usum := ua + ub
-  let ovf_bit := (Hiss.shr ((ua ^^^ usum) &&& (ub ^^^ usum)) 63) &&& 1
-  let ovf_mask := sat_mask_u64 ovf_bit
-  let sat_val := ct_select_u64 (sat_mask_u64 ((Hiss.shr ua 63) &&& 1)) (Hiss.cast I64_MIN : UInt64) (Hiss.cast I64_MAX : UInt64)
-  return (Hiss.cast (ct_select_u64 ovf_mask sat_val usum) : Int64)
-
-def qpack_candidate_range (name_len : Int64) : Res (Int64 × Int64) := do
-  if !((name_len >= QPACK_MIN_STATIC_NAME_LEN) && (name_len <= QPACK_MAX_STATIC_NAME_LEN)) then
-    return (0, 0)
-  let bucket : UInt16 := (← Hiss.get QPACK_NAME_BUCKET_OFFSETS name_len)
-  let start : Int64 := (Hiss.cast (Hiss.shr bucket 8) : Int64)
-  let «end» : Int64 := add_sat_i64 start (Hiss.cast (bucket &&& 0xFF) : Int64)
-  return (start, Hiss.min «end» 99)
 
 def qpack_entry_cost (name_len : UInt64) (val_len : UInt64) : UInt64 := Id.run do
   return (name_len + val_len) + QPACK_ENTRY_OVERHEAD

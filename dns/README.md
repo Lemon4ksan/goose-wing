@@ -180,7 +180,6 @@ Cross-file helpers shared within `dns/` (public `build_query_edns` plus
 | `place_entry_at_tail` | `dns/internal.goose` | `wing_dns_internal` | Writes entry into slot and links at LRU tail |
 | `read_dns_u16` | `dns/internal.goose` | `wing_dns_internal` | Reads big-endian `u16` at offset |
 | `serialize_header` | `dns/internal.goose` | `wing_dns_internal` | Writes 12-byte RFC 1035 DNS header |
-| `serialize_question` | `dns/internal.goose` | `wing_dns_internal` | Writes DNS question section tuple |
 | `skip_questions` | `dns/internal.goose` | `wing_dns_internal` | Skips question section during CNAME scan |
 | `skip_records_detect_cname` | `dns/internal.goose` | `wing_dns_internal` | Skips records while flagging CNAME presence |
 | `strip_trailing_dot` | `dns/internal.goose` | `wing_dns_internal` | Strips one trailing `.` from a domain slice |

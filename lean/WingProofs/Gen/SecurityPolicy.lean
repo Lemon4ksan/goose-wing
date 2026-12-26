@@ -3,262 +3,200 @@ import Hiss
 open Hiss
 namespace WingProofs.Gen.SecurityPolicy
 
-def is_private_ipv4_octets (octet0 : Int32) (octet1 : Int32) : Bool := Id.run do
-  if octet0 == 0 then
-    return true
-  if octet0 == 10 then
-    return true
-  if octet0 == 127 then
-    return true
-  if (octet0 == 169) && (octet1 == 254) then
-    return true
-  if (octet0 == 172) && ((octet1 >= 16) && (octet1 <= 31)) then
-    return true
-  if (octet0 == 192) && (octet1 == 168) then
-    return true
-  if (octet0 == 198) && ((octet1 == 18) || (octet1 == 19)) then
-    return true
-  if (octet0 == 100) && ((octet1 >= 64) && (octet1 <= 127)) then
-    return true
-  if octet0 >= 224 then
-    return true
-  return false
+def I64_MIN : Int64 := (-9223372036854775807) - 1
 
-def is_private_ipv4_4octets (octet0 : Int32) (octet1 : Int32) (octet2 : Int32) (octet3 : Int32) : Bool := Id.run do
-  if is_private_ipv4_octets octet0 octet1 then
-    return true
-  if ((octet0 == 192) && (octet1 == 0)) && (octet2 == 0) then
-    return true
-  if ((octet0 == 192) && (octet1 == 0)) && (octet2 == 2) then
-    return true
-  if ((octet0 == 192) && (octet1 == 88)) && (octet2 == 99) then
-    return true
-  if ((octet0 == 198) && (octet1 == 51)) && (octet2 == 100) then
-    return true
-  if ((octet0 == 203) && (octet1 == 0)) && (octet2 == 113) then
-    return true
-  return false
+def I64_MAX : Int64 := 9223372036854775807
 
-def pack_flexible_ipv4_octets (nums : Array UInt64) (n : Int64) (octets : Array UInt8) : Res (Bool × Array UInt8) := do
-  let mut octets := octets
-  let mut ip_u32 := (0 : UInt64)
-  if n == 1 then
-    if !((← Hiss.get nums 0) <= 0xFFFFFFFF) then
-      return (false, octets)
-    ip_u32 := (← Hiss.get nums 0)
-  else
-    if n == 2 then
-      let _h0 ← Hiss.get (nums) (0)
-      let _h1 ← if (decide ((_h0) <= (0xFF))) then do
-        let _h2 ← Hiss.get (nums) (1)
-        pure ((decide ((_h2) <= (0xFFFFFF))) : Bool)
-      else pure false
-      if !(_h1) then
-        return (false, octets)
-      ip_u32 := (Hiss.shl (← Hiss.get nums 0) 24) ||| (← Hiss.get nums 1)
+def TCHAR_LUT : Array Bool := #[false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false, true, true, true, true, true, false, false, true, true, false, true, true, false, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, false, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false, false, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false, true, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+
+def sat_mask_u64 (bit : UInt64) : UInt64 := Id.run do
+  return 0 - (bit &&& 1)
+
+def ct_select_u64 (mask : UInt64) (if_true : UInt64) (if_false : UInt64) : UInt64 := Id.run do
+  return (if_false &&& (~~~mask)) ||| (if_true &&& mask)
+
+def sub_sat_i64 (a : Int64) (b : Int64) : Int64 := Id.run do
+  let ua := (Hiss.cast a : UInt64)
+  let ub := (Hiss.cast b : UInt64)
+  let udiff := ua - ub
+  let ovf_bit := (Hiss.shr ((ua ^^^ ub) &&& (ua ^^^ udiff)) 63) &&& 1
+  let ovf_mask := sat_mask_u64 ovf_bit
+  let sat_val := ct_select_u64 (sat_mask_u64 ((Hiss.shr ua 63) &&& 1)) (Hiss.cast I64_MIN : UInt64) (Hiss.cast I64_MAX : UInt64)
+  return (Hiss.cast (ct_select_u64 ovf_mask sat_val udiff) : Int64)
+
+def is_ascii_alpha (b : UInt8) : Bool := Id.run do
+  return ((b >= 97) && (b <= 122)) || ((b >= 65) && (b <= 90))
+
+def is_ascii_digit (b : UInt8) : Bool := Id.run do
+  return (b >= 48) && (b <= 57)
+
+def is_ascii_alphanumeric (b : UInt8) : Bool := Id.run do
+  return (is_ascii_alpha b) || (is_ascii_digit b)
+
+def validate_cors_subdomain (sub : Array UInt8) : Res Bool := do
+  let mut prev_dot := false
+  let last_idx := sub_sat_i64 (Hiss.len sub) 1
+  for _h0 in [0 : Hiss.rangeCount (0) (Hiss.len sub)] do
+    let i : Int64 := (0) + Int64.ofNat _h0
+    let b := (← Hiss.get sub i)
+    if b == 46 then
+      if (prev_dot || (i == 0)) || (i == last_idx) then
+        return false
+      prev_dot := true
     else
-      if n == 3 then
-        let _h3 ← Hiss.get (nums) (0)
-        let _h4 ← if (decide ((_h3) <= (0xFF))) then do
-          let _h5 ← Hiss.get (nums) (1)
-          pure ((decide ((_h5) <= (0xFF))) : Bool)
+      if b == 45 then
+        if (prev_dot || (i == 0)) || (i == last_idx) then
+          return false
+        let next_idx := i + 1
+        let _h1 ← if next_idx < (Hiss.len sub) then do
+          let _h2 ← Hiss.get (sub) (next_idx)
+          pure (((_h2) == (46)) : Bool)
         else pure false
-        let _h6 ← if _h4 then do
-          let _h7 ← Hiss.get (nums) (2)
-          pure ((decide ((_h7) <= (0xFFFF))) : Bool)
-        else pure false
-        if !(_h6) then
-          return (false, octets)
-        ip_u32 := ((Hiss.shl (← Hiss.get nums 0) 24) ||| (Hiss.shl (← Hiss.get nums 1) 16)) ||| (← Hiss.get nums 2)
+        if _h1 then
+          return false
+        prev_dot := false
       else
-        if n == 4 then
-          let _h8 ← Hiss.get (nums) (0)
-          let _h9 ← if (decide ((_h8) <= (0xFF))) then do
-            let _h10 ← Hiss.get (nums) (1)
-            pure ((decide ((_h10) <= (0xFF))) : Bool)
-          else pure false
-          let _h11 ← if _h9 then do
-            let _h12 ← Hiss.get (nums) (2)
-            pure ((decide ((_h12) <= (0xFF))) : Bool)
-          else pure false
-          let _h13 ← if _h11 then do
-            let _h14 ← Hiss.get (nums) (3)
-            pure ((decide ((_h14) <= (0xFF))) : Bool)
-          else pure false
-          if !(_h13) then
-            return (false, octets)
-          ip_u32 := (((Hiss.shl (← Hiss.get nums 0) 24) ||| (Hiss.shl (← Hiss.get nums 1) 16)) ||| (Hiss.shl (← Hiss.get nums 2) 8)) ||| (← Hiss.get nums 3)
+        if is_ascii_alphanumeric b then
+          prev_dot := false
         else
-          return (false, octets)
-  octets := (← Hiss.set octets (0) ((Hiss.cast ((Hiss.shr ip_u32 24) &&& 0xFF) : UInt8)))
-  octets := (← Hiss.set octets (1) ((Hiss.cast ((Hiss.shr ip_u32 16) &&& 0xFF) : UInt8)))
-  octets := (← Hiss.set octets (2) ((Hiss.cast ((Hiss.shr ip_u32 8) &&& 0xFF) : UInt8)))
-  octets := (← Hiss.set octets (3) ((Hiss.cast (ip_u32 &&& 0xFF) : UInt8)))
-  return (true, octets)
+          return false
+  return true
 
-def ipv6_octs_all_zero (slice : Array UInt8) : Bool := Id.run do
-  for b in slice do
-    if b != 0 then
+def swar_to_lower_64 (v : UInt64) : UInt64 := Id.run do
+  let ascii := v &&& 0x7F7F7F7F7F7F7F7F
+  let not_high := (~~~v) &&& 0x8080808080808080
+  let is_upper := ((ascii + 0x3F3F3F3F3F3F3F3F) &&& (~~~(ascii + 0x2525252525252525))) &&& not_high
+  return v ||| (Hiss.shr is_upper 2)
+
+def read_le_u64 (data : Array UInt8) (offset : Int64) : Res UInt64 := do
+  if !((offset >= 0) && (offset <= ((Hiss.len data) - 8))) then
+    return 0
+  let s := (← Hiss.slice data offset (offset + 8))
+  return (((((((Hiss.cast (← Hiss.get s 0) : UInt64) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 1) : UInt64) 8)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 2) : UInt64) 16)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 3) : UInt64) 24)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 4) : UInt64) 32)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 5) : UInt64) 40)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 6) : UInt64) 48)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 7) : UInt64) 56)
+
+def ascii_to_lower (c : UInt8) : UInt8 := Id.run do
+  if (c >= 65) && (c <= 90) then
+    return c + 32
+  return c
+
+def eq_ascii_fold (str_a : Array UInt8) (str_b : Array UInt8) : Res Bool := do
+  let n := Hiss.len str_a
+  if !(n == (Hiss.len str_b)) then
+    return false
+  if n == 0 then
+    return true
+  let mut i : Int64 := 0
+  while (i + 8) <= n do
+    let wa := swar_to_lower_64 (← read_le_u64 str_a i)
+    let wb := swar_to_lower_64 (← read_le_u64 str_b i)
+    if wa != wb then
+      return false
+    i := i + (8)
+  if !((i >= 0) && (i <= n)) then
+    return false
+  let ra := (← Hiss.slice str_a i (Hiss.len str_a))
+  let rb := (← Hiss.slice str_b i (Hiss.len str_b))
+  if !((Hiss.len ra) == (Hiss.len rb)) then
+    return false
+  for _h0 in [0 : Hiss.rangeCount (0) (Hiss.len ra)] do
+    let k : Int64 := (0) + Int64.ofNat _h0
+    if (ascii_to_lower (← Hiss.get ra k)) != (ascii_to_lower (← Hiss.get rb k)) then
       return false
   return true
 
-def is_ipv4_mapped_octs (octs : Array UInt8) : Res Bool := do
-  let _h0 ← Hiss.slice (octs) (0) (10)
-  let _h1 ← if (ipv6_octs_all_zero (_h0)) then do
-    let _h2 ← Hiss.get (octs) (10)
-    pure (((_h2) == (0xFF)) : Bool)
-  else pure false
-  let _h3 ← if _h1 then do
-    let _h4 ← Hiss.get (octs) (11)
-    pure (((_h4) == (0xFF)) : Bool)
-  else pure false
-  return _h3
+def starts_with_fold (s : Array UInt8) («prefix» : Array UInt8) : Res Bool := do
+  if !((Hiss.len s) >= (Hiss.len «prefix»)) then
+    return false
+  return (← eq_ascii_fold (← Hiss.slice s 0 (Hiss.len «prefix»)) «prefix»)
 
-def is_siit_translated_octs (octs : Array UInt8) : Res Bool := do
-  let _h0 ← Hiss.slice (octs) (0) (8)
-  let _h1 ← if (ipv6_octs_all_zero (_h0)) then do
-    let _h2 ← Hiss.get (octs) (8)
-    pure (((_h2) == (0xFF)) : Bool)
-  else pure false
-  let _h3 ← if _h1 then do
-    let _h4 ← Hiss.get (octs) (9)
-    pure (((_h4) == (0xFF)) : Bool)
-  else pure false
-  let _h5 ← if _h3 then do
-    let _h6 ← Hiss.get (octs) (10)
-    pure (((_h6) == (0)) : Bool)
-  else pure false
-  let _h7 ← if _h5 then do
-    let _h8 ← Hiss.get (octs) (11)
-    pure (((_h8) == (0)) : Bool)
-  else pure false
-  return _h7
+def swar_eq_mask_spread (w : UInt64) (spread : UInt64) : UInt64 := Id.run do
+  let x := w ^^^ spread
+  return (~~~(((x &&& 0x7F7F7F7F7F7F7F7F) + 0x7F7F7F7F7F7F7F7F) ||| x)) &&& 0x8080808080808080
 
-def is_private_or_reserved_ipv6_octets (octs : Array UInt8) : Res Bool := do
-  if (← is_ipv4_mapped_octs octs) then
-    return is_private_ipv4_4octets (Hiss.cast (← Hiss.get octs 12) : Int32) (Hiss.cast (← Hiss.get octs 13) : Int32) (Hiss.cast (← Hiss.get octs 14) : Int32) (Hiss.cast (← Hiss.get octs 15) : Int32)
-  let _h0 ← is_siit_translated_octs (octs)
-  let _h1 ← if _h0 then pure true else do
-    let _h2 ← Hiss.slice (octs) (0) (12)
-    pure ((ipv6_octs_all_zero (_h2)) : Bool)
-  if _h1 then
-    return true
-  let b0 := (← Hiss.get octs 0)
-  let b1 := (← Hiss.get octs 1)
-  if (((b0 &&& 0xFE) == 0xFC) || ((b0 == 0xFE) && (b1 >= 0x80))) || (b0 == 0xFF) then
-    return true
-  let _h3 ← if (b0 == 0x01) && (b1 == 0x00) then do
-    let _h4 ← Hiss.slice (octs) (2) (8)
-    pure ((ipv6_octs_all_zero (_h4)) : Bool)
-  else pure false
-  if _h3 then
-    return true
-  let _h5 ← if (b0 == 0x00) && (b1 == 0x64) then do
-    let _h6 ← Hiss.get (octs) (2)
-    pure (((_h6) == (0xFF)) : Bool)
-  else pure false
-  let _h7 ← if _h5 then do
-    let _h8 ← Hiss.get (octs) (3)
-    pure (((_h8) == (0x9B)) : Bool)
-  else pure false
-  if _h7 then
-    let _h9 ← Hiss.get (octs) (4)
-    let _h10 ← if ((_h9) == (0x00)) then do
-      let _h11 ← Hiss.get (octs) (5)
-      pure (((_h11) == (0x01)) : Bool)
-    else pure false
-    if _h10 then
-      return true
-    if ipv6_octs_all_zero (← Hiss.slice octs 4 12) then
-      return is_private_ipv4_4octets (Hiss.cast (← Hiss.get octs 12) : Int32) (Hiss.cast (← Hiss.get octs 13) : Int32) (Hiss.cast (← Hiss.get octs 14) : Int32) (Hiss.cast (← Hiss.get octs 15) : Int32)
-  let _h12 ← if (b0 == 0x20) && (b1 == 0x01) then do
-    let _h13 ← Hiss.get (octs) (2)
-    let _h14 ← if ((((_h13) &&& (0xFE))) == (0x00)) then pure true else do
-      let _h15 ← Hiss.get (octs) (2)
-      let _h16 ← if ((_h15) == (0x0D)) then do
-        let _h17 ← Hiss.get (octs) (3)
-        pure (((_h17) == (0xB8)) : Bool)
-      else pure false
-      pure (_h16 : Bool)
-    pure (_h14 : Bool)
-  else pure false
-  if _h12 then
-    return true
-  if (b0 == 0x20) && (b1 == 0x02) then
-    return is_private_ipv4_4octets (Hiss.cast (← Hiss.get octs 2) : Int32) (Hiss.cast (← Hiss.get octs 3) : Int32) (Hiss.cast (← Hiss.get octs 4) : Int32) (Hiss.cast (← Hiss.get octs 5) : Int32)
-  return false
+def first_quad_hit (i : Int64) (m0 : UInt64) (m1 : UInt64) (m2 : UInt64) (m3 : UInt64) : Int64 := Id.run do
+  if m0 != 0 then
+    return i + (Hiss.shr (Hiss.ctz m0) 3)
+  if m1 != 0 then
+    return (i + 8) + (Hiss.shr (Hiss.ctz m1) 3)
+  if m2 != 0 then
+    return (i + 16) + (Hiss.shr (Hiss.ctz m2) 3)
+  return (i + 24) + (Hiss.shr (Hiss.ctz m3) 3)
 
-def is_invalid_ipv4_octet_state (octet_len : Int64) (first_zero : Bool) (octet_val : Int64) : Bool := Id.run do
-  return (((octet_len == 0) || ((octet_len > 1) && first_zero)) || (octet_len > 3)) || (octet_val > 255)
+def index_of_byte (s : Array UInt8) (b : UInt8) : Res Int64 := do
+  let n := Hiss.len s
+  if !(n > 0) then
+    return -1
+  let spread := 0x0101010101010101 * (Hiss.cast b : UInt64)
+  let mut i : Int64 := 0
+  while (i + 32) <= n do
+    let m0 := swar_eq_mask_spread (← read_le_u64 s i) spread
+    let m1 := swar_eq_mask_spread (← read_le_u64 s (i + 8)) spread
+    let m2 := swar_eq_mask_spread (← read_le_u64 s (i + 16)) spread
+    let m3 := swar_eq_mask_spread (← read_le_u64 s (i + 24)) spread
+    if (((m0 ||| m1) ||| m2) ||| m3) != 0 then
+      return first_quad_hit i m0 m1 m2 m3
+    i := i + (32)
+  while (i + 8) <= n do
+    let hit := swar_eq_mask_spread (← read_le_u64 s i) spread
+    if hit != 0 then
+      return i + (Hiss.shr (Hiss.ctz hit) 3)
+    i := i + (8)
+  if !((i >= 0) && (i <= n)) then
+    return -1
+  for _h0 in ((← Hiss.slice s i (Hiss.len s))).zipIdx do
+    let c : UInt8 := _h0.1
+    let k : Int64 := Int64.ofNat _h0.2
+    if c == b then
+      return i + k
+  return -1
 
-def is_cloud_metadata_or_reserved_ipv4_4octets (o0 : Int32) (o1 : Int32) (o2 : Int32) (o3 : Int32) : Bool := Id.run do
-  return (((o0 == 0) || ((o0 == 169) && (o1 == 254))) || ((((o0 == 100) && (o1 == 100)) && (o2 == 100)) && (o3 == 200))) || (o0 >= 224)
+def contains_byte (s : Array UInt8) (b : UInt8) : Res Bool := do
+  return (← index_of_byte s b) >= 0
 
-def is_aws_ipv6_imds_octs (octs : Array UInt8) : Res Bool := do
-  let _h0 ← Hiss.get (octs) (0)
-  let _h1 ← if ((_h0) == (0xFD)) then do
-    let _h2 ← Hiss.get (octs) (1)
-    pure (((_h2) == (0x00)) : Bool)
-  else pure false
-  let _h3 ← if _h1 then do
-    let _h4 ← Hiss.get (octs) (2)
-    pure (((_h4) == (0x0E)) : Bool)
-  else pure false
-  let _h5 ← if _h3 then do
-    let _h6 ← Hiss.get (octs) (3)
-    pure (((_h6) == (0xC2)) : Bool)
-  else pure false
-  let _h7 ← if _h5 then do
-    let _h8 ← Hiss.slice (octs) (4) (14)
-    pure ((ipv6_octs_all_zero (_h8)) : Bool)
-  else pure false
-  let _h9 ← if _h7 then do
-    let _h10 ← Hiss.get (octs) (14)
-    pure (((_h10) == (0x02)) : Bool)
-  else pure false
-  let _h11 ← if _h9 then do
-    let _h12 ← Hiss.get (octs) (15)
-    pure (((_h12) == (0x54)) : Bool)
-  else pure false
-  return _h11
+def ends_with_fold (s : Array UInt8) (suffix : Array UInt8) : Res Bool := do
+  if !((Hiss.len s) >= (Hiss.len suffix)) then
+    return false
+  let start := (Hiss.len s) - (Hiss.len suffix)
+  if !((start >= 0) && (start <= (Hiss.len s))) then
+    return false
+  return (← eq_ascii_fold (← Hiss.slice s start (Hiss.len s)) suffix)
 
-def is_cloud_metadata_or_reserved_ipv6_octets (octs : Array UInt8) : Res Bool := do
-  let b0 := (← Hiss.get octs 0)
-  let b1 := (← Hiss.get octs 1)
-  let _h0 ← if (b0 == 0xFF) || ((b0 == 0xFE) && ((b1 &&& 0xC0) == 0x80)) then pure true else do
-    let _h1 ← is_aws_ipv6_imds_octs (octs)
+def match_cors_wildcard_host (cand_rest : Array UInt8) (pat_rest : Array UInt8) : Res Bool := do
+  let _h0 ← if (Hiss.len pat_rest) >= 2 then do
+    let _h1 ← starts_with_fold (pat_rest) ((#[42, 46] : Array UInt8))
     pure (_h1 : Bool)
-  if _h0 then
-    return true
-  let _h2 ← is_ipv4_mapped_octs (octs)
-  let _h3 ← if _h2 then pure true else do
-    let _h4 ← is_siit_translated_octs (octs)
-    pure (_h4 : Bool)
-  let _h5 ← if _h3 then pure true else do
-    let _h6 ← Hiss.slice (octs) (0) (12)
-    pure ((ipv6_octs_all_zero (_h6)) : Bool)
-  if _h5 then
-    return is_cloud_metadata_or_reserved_ipv4_4octets (Hiss.cast (← Hiss.get octs 12) : Int32) (Hiss.cast (← Hiss.get octs 13) : Int32) (Hiss.cast (← Hiss.get octs 14) : Int32) (Hiss.cast (← Hiss.get octs 15) : Int32)
-  let _h7 ← if (b0 == 0x00) && (b1 == 0x64) then do
-    let _h8 ← Hiss.get (octs) (2)
-    pure (((_h8) == (0xFF)) : Bool)
   else pure false
-  let _h9 ← if _h7 then do
-    let _h10 ← Hiss.get (octs) (3)
-    pure (((_h10) == (0x9B)) : Bool)
+  if !(_h0) then
+    return false
+  let domain_suffix := (← Hiss.slice pat_rest 2 (Hiss.len pat_rest))
+  if !((← contains_byte domain_suffix 46)) then
+    return false
+  let _h2 ← if (Hiss.len cand_rest) > (Hiss.len domain_suffix) then do
+    let _h3 ← ends_with_fold (cand_rest) (domain_suffix)
+    pure (_h3 : Bool)
   else pure false
-  if _h9 then
-    let _h11 ← Hiss.get (octs) (4)
-    let _h12 ← if ((_h11) == (0x00)) then do
-      let _h13 ← Hiss.get (octs) (5)
-      pure (((_h13) == (0x01)) : Bool)
-    else pure false
-    if _h12 then
-      return true
-    if ipv6_octs_all_zero (← Hiss.slice octs 4 12) then
-      return is_cloud_metadata_or_reserved_ipv4_4octets (Hiss.cast (← Hiss.get octs 12) : Int32) (Hiss.cast (← Hiss.get octs 13) : Int32) (Hiss.cast (← Hiss.get octs 14) : Int32) (Hiss.cast (← Hiss.get octs 15) : Int32)
-  if (b0 == 0x20) && (b1 == 0x02) then
-    return is_cloud_metadata_or_reserved_ipv4_4octets (Hiss.cast (← Hiss.get octs 2) : Int32) (Hiss.cast (← Hiss.get octs 3) : Int32) (Hiss.cast (← Hiss.get octs 4) : Int32) (Hiss.cast (← Hiss.get octs 5) : Int32)
-  return false
+  if !(_h2) then
+    return false
+  let prefix_len := sub_sat_i64 (Hiss.len cand_rest) (Hiss.len domain_suffix)
+  let dot_idx := sub_sat_i64 prefix_len 1
+  let _h4 ← if (dot_idx > 0) && (dot_idx < (Hiss.len cand_rest)) then do
+    let _h5 ← Hiss.get (cand_rest) (dot_idx)
+    pure (((_h5) == (46)) : Bool)
+  else pure false
+  if !(_h4) then
+    return false
+  let sub := (← Hiss.slice cand_rest 0 dot_idx)
+  return (← validate_cors_subdomain sub)
+
+def is_tchar (b : UInt8) : Res Bool := do
+  return (← Hiss.get TCHAR_LUT (Hiss.cast b : Int64))
+
+def is_valid_cors_token (tok : Array UInt8) : Res Bool := do
+  if !((Hiss.len tok) > 0) then
+    return false
+  for b in tok do
+    if !((← is_tchar b)) then
+      return false
+  return true
 
 end WingProofs.Gen.SecurityPolicy

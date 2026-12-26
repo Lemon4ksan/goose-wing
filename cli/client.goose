@@ -451,7 +451,8 @@ fn stream_download_chunks_to_file(
                 return true, false;
             }
             append_flag = true;
-            out_bytes = goose_core::add_sat_i64(out_bytes, n);
+            let rem_bytes = 0x7FFFFFFFFFFFFFFF - out_bytes;
+            out_bytes = if n > rem_bytes { 0x7FFFFFFFFFFFFFFF } else { out_bytes + n };
             continue;
         }
         if st == client::ResponseStreamReadStatus.Eof {

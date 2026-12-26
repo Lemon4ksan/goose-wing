@@ -561,20 +561,6 @@ fn serialize_header<B>(tx_id: u16, qd_count: u16, ar_count: u16, flags: u16, out
     return out.try_append(hdr[..]);
 }
 
-fn serialize_question<B>(clean: const u8[:], qtype: u16, qclass: u16, out: B&) -> bool {
-    let saved_len = out.len;
-    var committed = false;
-    defer if !committed { out.resize(saved_len); };
-    guard encode_clean_name(clean, out) else { return false; }
-    let tail: const u8[4] = [
-        (qtype >> 8) as u8, (qtype & 0xFF) as u8,
-        (qclass >> 8) as u8, (qclass & 0xFF) as u8,
-    ];
-    guard out.try_append(tail[..]) else { return false; }
-    committed = true;
-    return true;
-}
-
 checkfree inline fn apply_https_svc_params_tail(
     rec:        dns::HttpsRecord&,
     svc_params: const u8[:],
