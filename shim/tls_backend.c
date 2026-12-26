@@ -4531,15 +4531,18 @@ int32_t wing_tls_server_ctx_set_groups(int64_t ctx_handle, wing_tls_ro groups) {
     wing_ossl_srv_ctx_t *sctx = acquire_srv_ctx(ctx_handle);
     if (sctx == NULL) return WING_TLS_ST_CLOSED;
     srv_edit_lock(sctx);
-    void *def_ctx = wing_atomic_load_ptr(&sctx->default_ssl_ctx);
-    int ok = (def_ctx != NULL && ossl_ctx_set_groups(def_ctx, gbuf));
-    for (size_t i = 0; ok && i < sctx->owned_sni_len; i++) {
-        if (sctx->owned_sni_ctxs[i] != NULL) ok = ossl_ctx_set_groups(sctx->owned_sni_ctxs[i], gbuf);
-    }
-    if (ok) {
-        memcpy(sctx->groups, gbuf, sizeof(sctx->groups));
-    } else if (g_ossl.ERR_clear_error != NULL) {
-        g_ossl.ERR_clear_error();
+    int ok = 0;
+    if (wing_atomic_load_i32(&sctx->published) == 0) {
+        void *def_ctx = wing_atomic_load_ptr(&sctx->default_ssl_ctx);
+        ok = (def_ctx != NULL && ossl_ctx_set_groups(def_ctx, gbuf));
+        for (size_t i = 0; ok && i < sctx->owned_sni_len; i++) {
+            if (sctx->owned_sni_ctxs[i] != NULL) ok = ossl_ctx_set_groups(sctx->owned_sni_ctxs[i], gbuf);
+        }
+        if (ok) {
+            memcpy(sctx->groups, gbuf, sizeof(sctx->groups));
+        } else if (g_ossl.ERR_clear_error != NULL) {
+            g_ossl.ERR_clear_error();
+        }
     }
     srv_edit_unlock(sctx);
     ossl_srv_ctx_unref(sctx);
