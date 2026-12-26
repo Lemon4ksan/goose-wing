@@ -62,7 +62,49 @@ struct CanonicalCookieJar {
     access_update_threshold_us: i64  = cookie_internal::K_ACCESS_UPDATE_THRESHOLD_US,
 
     rejected_scratch: CanonicalCookie      = CanonicalCookie { .. },
+    domain_buckets:   i32[256]             = [-1; 256],
+    indexed_len:      i64                  = 0,
+    index_dirty:      bool                 = false,
     cookies:          CanonicalCookie[>..] = [],
+}
+
+checkfree inline fn wing_cookie_internal::cookie_domain_hash(dom: const u8[:]) -> u32 {
+    var h: u32 = 2166136261;
+    for b in dom {
+        let lc = if b >= 'A' && b <= 'Z' { b + 32 } else { b };
+        h ^= lc;
+        h *= 16777619;
+    }
+    return h;
+}
+
+fn wing_cookie_internal::rebuild_domain_index(jar: cookie::CanonicalCookieJar&) {
+    jar.domain_buckets = [-1; 256];
+    var i = core::sub_sat_i64(jar.cookies.len, 1);
+    while i >= 0 {
+        guard i < jar.cookies.len else { break; }
+        let slot .= jar.cookies[i];
+        let clean, ok = cookie_internal::normalize_match_domain(slot.domain[..]);
+        if ok {
+            let h = cookie_internal::cookie_domain_hash(clean);
+            let bucket = (h & 255) as i64;
+            slot.domain_hash = h;
+            slot.next_bucket = jar.domain_buckets[bucket];
+            jar.domain_buckets[bucket] = i as i32;
+        } else {
+            slot.domain_hash = 0;
+            slot.next_bucket = -1;
+        }
+        i -= 1;
+    }
+    jar.indexed_len = jar.cookies.len;
+    jar.index_dirty = false;
+}
+
+inline fn wing_cookie_internal::ensure_domain_index(jar: cookie::CanonicalCookieJar&) {
+    if jar.index_dirty || jar.indexed_len != jar.cookies.len {
+        cookie_internal::rebuild_domain_index(jar);
+    }
 }
 
 // Appends a new cookie directly to the jar for fluent chaining.
@@ -88,6 +130,7 @@ fn add(jar: CanonicalCookieJar&, name: const u8[:], val: const u8[:]) -> Canonic
     }
     new_cookie.creation_seq = jar.seq_counter;
     jar.seq_counter = core::add_sat_i64(jar.seq_counter, 1);
+    jar.index_dirty = true;
     return jar.cookies.push(new_cookie);
 }
 
@@ -96,6 +139,7 @@ fn purge_expired(jar: CanonicalCookieJar&, now_us: i64) -> i64 {
     let before_count = jar.cookies.len;
     jar.cookies.retain() { !it.is_expired(now_us) };
     let evicted_count = core::sub_sat_i64(before_count, jar.cookies.len);
+    if evicted_count > 0 { jar.index_dirty = true; }
     jar.evicted_expired_count = core::add_sat_i64(jar.evicted_expired_count, evicted_count);
     return evicted_count;
 }
@@ -152,7 +196,9 @@ fn wing_cookie_internal::cookie_matches_deletion_filter(
 fn delete_matching(jar: CanonicalCookieJar&, filter: const DeletionInfo&) -> i64 {
     let before_count = jar.cookies.len;
     jar.cookies.retain() { !cookie_internal::cookie_matches_deletion_filter(it, filter) };
-    return core::sub_sat_i64(before_count, jar.cookies.len);
+    let removed = core::sub_sat_i64(before_count, jar.cookies.len);
+    if removed > 0 { jar.index_dirty = true; }
+    return removed;
 }
 
 // Removes cookies with creation_utc in [start_utc, end_utc] (or >= start_utc when end_utc == 0).
@@ -161,7 +207,9 @@ fn delete_all_created_in_time_range(jar: CanonicalCookieJar&, start_utc: i64, en
     jar.cookies.retain() {
         !(it.creation_utc >= start_utc && (end_utc == 0 || it.creation_utc <= end_utc))
     };
-    return core::sub_sat_i64(before_count, jar.cookies.len);
+    let removed = core::sub_sat_i64(before_count, jar.cookies.len);
+    if removed > 0 { jar.index_dirty = true; }
+    return removed;
 }
 
 // Removes non-persistent session cookies (and optionally non-secure cookies) and returns the count removed.
@@ -174,7 +222,9 @@ fn delete_session_cookies(jar: CanonicalCookieJar&, purge_non_secure: bool = fal
             it.persistent
         }
     };
-    return core::sub_sat_i64(before_count, jar.cookies.len);
+    let removed = core::sub_sat_i64(before_count, jar.cookies.len);
+    if removed > 0 { jar.index_dirty = true; }
+    return removed;
 }
 
 // Safely inserts a pre-built CanonicalCookie through security validation, collision handling, and GC.
@@ -257,6 +307,7 @@ fn wing_cookie_internal::insert_fresh_cookie(
     now: i64,
 ) {
     let idx = jar.cookies.len;
+    let was_clean = !jar.index_dirty && jar.indexed_len == idx;
     jar.cookies.push(c);
     let slot .= jar.cookies[idx];
     if slot.creation_utc <= 0 { slot.creation_utc = now; }
@@ -264,6 +315,22 @@ fn wing_cookie_internal::insert_fresh_cookie(
     if slot.last_access_utc <= 0 { slot.last_access_utc = now; }
     slot.creation_seq = jar.seq_counter;
     jar.seq_counter = core::add_sat_i64(jar.seq_counter, 1);
+    if was_clean {
+        let clean, ok = cookie_internal::normalize_match_domain(slot.domain[..]);
+        if ok {
+            let h = cookie_internal::cookie_domain_hash(clean);
+            let bucket = (h & 255) as i64;
+            slot.domain_hash = h;
+            slot.next_bucket = jar.domain_buckets[bucket];
+            jar.domain_buckets[bucket] = idx as i32;
+        } else {
+            slot.domain_hash = 0;
+            slot.next_bucket = -1;
+        }
+        jar.indexed_len = jar.cookies.len;
+    } else {
+        jar.index_dirty = true;
+    }
 }
 
 // Inserts new_cookie into jar, enforcing prefix rules, origin security,
@@ -482,10 +549,20 @@ fn build_request_cookie_header<B>(
     now_us:        i64,
     out:           B&,
 ) {
+    let f_scheme, f_host, f_path, f_port, f_sec, fast_ok = cookie_internal::try_slice_simple_cookie_url(req_url);
+    var matched_indices: u16[..180] = [];
+    if fast_ok {
+        jar.get_canonical_cookies_for_request(
+            f_host, f_path, f_scheme, f_port,
+            SourceOptions { is_http_api: is_http_api, url_is_secure: f_sec },
+            partition_key, now_us, matched_indices,
+        );
+        cookie_internal::format_cookie_header_from_indices(jar, matched_indices[..], out);
+        return;
+    }
     let parsed_url = parse_canonical_cookie_url(req_url);
     guard cookie_internal::is_http_cookie_scheme(parsed_url.scheme[..])
         && parsed_url.host.len > 0 else { return; }
-    var matched_indices: u16[..180] = [];
     jar.get_canonical_cookies_for_request(
         parsed_url.host[..],
         parsed_url.path[..],
@@ -509,6 +586,15 @@ fn get_canonical_cookies_for_request(
     out_indices:   u16[..180]&,
     access:        AccessOptions = AccessOptions { .. },
 ) {
+    let f_scheme, f_host, f_path, f_port, f_sec, fast_ok = cookie_internal::try_slice_simple_cookie_url(req_url);
+    if fast_ok {
+        jar.get_canonical_cookies_for_request(
+            f_host, f_path, f_scheme, f_port,
+            SourceOptions { is_http_api: is_http_api, url_is_secure: f_sec },
+            partition_key, now_us, out_indices, access,
+        );
+        return;
+    }
     let parsed_url = parse_canonical_cookie_url(req_url);
     guard cookie_internal::is_http_cookie_scheme(parsed_url.scheme[..])
         && parsed_url.host.len > 0 else {
@@ -528,6 +614,62 @@ fn get_canonical_cookies_for_request(
     );
 }
 
+struct wing_cookie_internal::CookieMatchCtx {
+    host:             const u8[:]           = "",
+    path:             const u8[:]           = "/",
+    port:             i32                   = 80,
+    source:           cookie::SourceOptions = cookie::SourceOptions { .. },
+    partition_key:    const u8[:]           = "",
+    access:           cookie::AccessOptions = cookie::AccessOptions { .. },
+    now_us:           i64                   = 0,
+    scheme_is_https:  bool                  = false,
+    host_trustworthy: bool                  = false,
+}
+
+inline fn wing_cookie_internal::cookie_matches_request_after_domain(
+    c:   const cookie::CanonicalCookie&,
+    ctx: const cookie_internal::CookieMatchCtx&,
+) -> bool {
+    if c.is_expired(ctx.now_us) { return false; }
+    if !c.matches_path(ctx.path) { return false; }
+    if c.secure && !ctx.source.url_is_secure && !ctx.host_trustworthy { return false; }
+    if c.httponly && !ctx.source.is_http_api { return false; }
+    if !c.is_sendable_for_samesite(ctx.access, ctx.now_us) { return false; }
+    if c.source_scheme == cookie::SourceScheme.Secure && !ctx.scheme_is_https && !ctx.host_trustworthy {
+        return false;
+    }
+    if c.host_only && c.source_port > 0 && ctx.port > 0 && !ctx.host_trustworthy && c.source_port != ctx.port {
+        return false;
+    }
+    if c.partitioned && c.partition_key[..] != ctx.partition_key { return false; }
+    return true;
+}
+
+fn wing_cookie_internal::collect_bucket_matching_cookies(
+    jar:         const cookie::CanonicalCookieJar&,
+    suf:         const u8[:],
+    is_exact:    bool,
+    ctx:         const cookie_internal::CookieMatchCtx&,
+    out_indices: u16[..180]&,
+) {
+    let h = cookie_internal::cookie_domain_hash(suf);
+    var cur = jar.domain_buckets[(h & 255) as i64];
+    var steps: i64 = 0;
+    let max_steps = jar.cookies.len;
+    while cur >= 0 && steps < max_steps {
+        let idx = cur as i64;
+        guard idx >= 0 && idx < jar.cookies.len else { break; }
+        let c .= jar.cookies[idx];
+        cur = c.next_bucket;
+        steps += 1;
+        guard c.domain_hash == h && (is_exact || !c.host_only) else { continue; }
+        let c_dom, ok_d = cookie_internal::normalize_match_domain(c.domain[..]);
+        guard ok_d && c_dom.eq_ascii_fold(suf) else { continue; }
+        guard cookie_internal::cookie_matches_request_after_domain(c, ctx) else { continue; }
+        guard out_indices.try_push(idx as u16) else { return; }
+    }
+}
+
 fn wing_cookie_internal::collect_matching_cookie_indices(
     jar:           const cookie::CanonicalCookieJar&,
     host:          const u8[:],
@@ -541,14 +683,48 @@ fn wing_cookie_internal::collect_matching_cookie_indices(
     access:        cookie::AccessOptions = cookie::AccessOptions { .. },
 ) {
     out_indices.clear();
-    for &cookie_val, idx in jar.cookies {
-        if !cookie_internal::cookie_matches_request(
-            cookie_val, host, path, scheme, port,
-            source, partition_key, access, now_us,
-        ) {
-            continue;
+    guard jar.cookies.len > 0 else { return; }
+    if jar.index_dirty || jar.indexed_len != jar.cookies.len {
+        for &cookie_val, idx in jar.cookies {
+            if !cookie_internal::cookie_matches_request(
+                cookie_val, host, path, scheme, port,
+                source, partition_key, access, now_us,
+            ) {
+                continue;
+            }
+            guard out_indices.try_push(idx as u16) else { break; }
         }
-        guard out_indices.try_push(idx as u16) else { break; }
+        return;
+    }
+
+    let clean_host, ok_h = cookie_internal::normalize_match_domain(host);
+    guard ok_h else { return; }
+    let host_is_simple = cookie_internal::is_simple_cookie_host(clean_host);
+    let host_is_ip = !host_is_simple && core::is_ip_address_literal(clean_host);
+    let ctx = cookie_internal::CookieMatchCtx {
+        host:             host,
+        path:             path,
+        port:             port,
+        source:           source,
+        partition_key:    partition_key,
+        access:           access,
+        now_us:           now_us,
+        scheme_is_https:  scheme.eq_ascii_fold("https"),
+        host_trustworthy: cookie::is_trustworthy_non_crypto_host(clean_host),
+    };
+
+    cookie_internal::collect_bucket_matching_cookies(jar, clean_host, true, ctx, out_indices);
+    guard !host_is_ip else { return; }
+
+    var suf = clean_host;
+    while out_indices.len < out_indices.cap {
+        let dot = suf.index_of_byte('.');
+        guard dot >= 0 && dot < suf.len else { break; }
+        let next_off = dot + 1;
+        guard next_off > 0 && next_off < suf.len else { break; }
+        suf = suf[next_off..];
+        if !host_is_simple && core::is_ip_address_literal(suf) { continue; }
+        cookie_internal::collect_bucket_matching_cookies(jar, suf, false, ctx, out_indices);
     }
 }
 
@@ -589,7 +765,34 @@ fn wing_cookie_internal::stamp_accessed_cookies(jar: cookie::CanonicalCookieJar&
     }
 }
 
+fn wing_cookie_internal::insertion_sort_cookie_indices(
+    jar:         const cookie::CanonicalCookieJar&,
+    out_indices: u16[..180]&,
+) {
+    for i in 1..out_indices.len {
+        let key = out_indices[i];
+        var j = i;
+        while j > 0 {
+            let prev = out_indices[j - 1];
+            guard cookie_internal::cookie_pair_less_at(
+                jar, key, prev, cookie_internal::CookieSortOrder.RequestOrder,
+            ) else {
+                break;
+            }
+            out_indices[j] = prev;
+            j -= 1;
+        }
+        out_indices[j] = key;
+    }
+}
+
 fn wing_cookie_internal::sort_cookie_indices(jar: const cookie::CanonicalCookieJar&, out_indices: u16[..180]&) {
+    let n = out_indices.len;
+    guard n > 1 else { return; }
+    if n <= 24 {
+        cookie_internal::insertion_sort_cookie_indices(jar, out_indices);
+        return;
+    }
     out_indices.stable_sort() { idx_a, idx_b =>
         cookie_internal::cookie_pair_less_at(
             jar, idx_a as i64, idx_b as i64, cookie_internal::CookieSortOrder.RequestOrder,
@@ -610,6 +813,7 @@ fn get_canonical_cookies_for_request(
     out_indices:   u16[..180]&,
     access:        AccessOptions = AccessOptions { .. },
 ) {
+    cookie_internal::ensure_domain_index(jar);
     cookie_internal::collect_matching_cookie_indices(
         jar, host, path, scheme, port, source, partition_key, now_us, out_indices, access,
     );
@@ -631,6 +835,7 @@ fn encode_cookie_header_to_map(
     access:        AccessOptions,
     headers:       http::HeaderMap&,
 ) -> bool {
+    cookie_internal::ensure_domain_index(jar);
     var matched_indices: u16[..180] = [];
     cookie_internal::collect_matching_cookie_indices(
         jar, host, path, scheme, port, source, partition_key, now_us, matched_indices, access,
@@ -751,7 +956,9 @@ fn wing_cookie_internal::retain_without_creation_seqs(jar: cookie::CanonicalCook
     guard seqs.len > 0 else { return 0; }
     let before_count = jar.cookies.len;
     jar.cookies.retain() { !seqs.contains(it.creation_seq) };
-    return core::sub_sat_i64(before_count, jar.cookies.len);
+    let removed = core::sub_sat_i64(before_count, jar.cookies.len);
+    if removed > 0 { jar.index_dirty = true; }
+    return removed;
 }
 
 fn wing_cookie_internal::collect_chips_eviction_seqs(
@@ -912,6 +1119,7 @@ fn wing_cookie_internal::has_secure_shadowing_collision(
     new_cookie:    const cookie::CanonicalCookie&,
     url_is_secure: bool,
 ) -> bool {
+    guard !url_is_secure else { return false; }
     for &existing in jar.cookies {
         if cookie_internal::would_insecure_overwrite_secure(existing, new_cookie, url_is_secure) {
             return true;
@@ -1002,11 +1210,44 @@ fn wing_cookie_internal::canonical_cookie_collides(
 // Example:
 //   jar contains "sid=1" on example.com "/", new_cookie is "sid=2" on example.com "/"
 //   returns: idx = 0, found = true
+fn wing_cookie_internal::find_collision_in_bucket(
+    jar:              const cookie::CanonicalCookieJar&,
+    new_cookie:       const cookie::CanonicalCookie&,
+    clean_new_domain: const u8[:],
+    norm_dom:         const u8[:],
+) -> i64, bool {
+    let h = cookie_internal::cookie_domain_hash(norm_dom);
+    var cur = jar.domain_buckets[(h & 255) as i64];
+    var steps:    i64 = 0;
+    var best_idx: i64 = -1;
+    let max_steps = jar.cookies.len;
+    while cur >= 0 && steps < max_steps {
+        let idx = cur as i64;
+        guard idx >= 0 && idx < jar.cookies.len else { break; }
+        let existing .= jar.cookies[idx];
+        cur = existing.next_bucket;
+        steps += 1;
+        guard existing.domain_hash == h
+            && cookie_internal::canonical_cookie_collides(existing, new_cookie, clean_new_domain) else {
+            continue;
+        }
+        if best_idx < 0 || idx < best_idx { best_idx = idx; }
+    }
+    if best_idx >= 0 { return best_idx, true; }
+    return 0, false;
+}
+
 fn wing_cookie_internal::find_canonical_cookie_collision_index(
     jar:        const cookie::CanonicalCookieJar&,
     new_cookie: const cookie::CanonicalCookie&,
 ) -> i64, bool {
     let clean_new_domain = new_cookie.domain[..].trim_byte('.');
+    if !jar.index_dirty && jar.indexed_len == jar.cookies.len {
+        let norm_dom, ok_n = cookie_internal::normalize_match_domain(new_cookie.domain[..]);
+        if ok_n {
+            return cookie_internal::find_collision_in_bucket(jar, new_cookie, clean_new_domain, norm_dom);
+        }
+    }
     for &existing, cookie_idx in jar.cookies {
         if cookie_internal::canonical_cookie_collides(existing, new_cookie, clean_new_domain) {
             return cookie_idx, true;
@@ -1130,7 +1371,9 @@ fn wing_cookie_internal::evict_domain_matching(
         }
     }
     jar.cookies.resize(write_idx);
-    return before_count - jar.cookies.len;
+    let evicted = before_count - jar.cookies.len;
+    if evicted > 0 { jar.index_dirty = true; }
+    return evicted;
 }
 
 inline fn wing_cookie_internal::count_cookie_priority(
@@ -1303,7 +1546,9 @@ fn wing_cookie_internal::remove_colliding_cookies_from(
         write_idx += 1;
     }
     jar.cookies.resize(write_idx);
-    return core::sub_sat_i64(before_count, jar.cookies.len);
+    let removed = core::sub_sat_i64(before_count, jar.cookies.len);
+    if removed > 0 { jar.index_dirty = true; }
+    return removed;
 }
 
 fn wing_cookie_internal::overwrite_collision_slot(
@@ -1331,6 +1576,7 @@ fn wing_cookie_internal::overwrite_collision_slot(
     jar.cookies[collision_idx].creation_seq = orig_creation_seq;
     jar.cookies[collision_idx].last_update_utc = now_us;
     jar.cookies[collision_idx].last_access_utc = now_us;
+    jar.index_dirty = true;
     let extra_removed = cookie_internal::remove_colliding_cookies_from(
         jar, new_cookie, clean_new_domain, core::add_sat_i64(collision_idx, 1),
     );

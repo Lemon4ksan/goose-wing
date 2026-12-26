@@ -51,7 +51,7 @@ struct InclusionOptions {
 struct CanonicalCookie {
     name:            u8[..256]    = [],
     value:           u8[..4096]   = [],
-    encrypted_value: u8[..4096]   = [],
+    encrypted_value: u8[..256]    = [],
     domain:          u8[..256]    = [],
     path:            u8[..1024]   = "/",
     creation_utc:    i64          = 0,  // Microsecond UTC timestamp (immutable across overwrites)
@@ -71,6 +71,8 @@ struct CanonicalCookie {
     priority:        Priority     = Priority.Medium,
     source_scheme:   SourceScheme = SourceScheme.Unset,
     creation_seq:    i64          = 0,
+    domain_hash:     u32          = 0,
+    next_bucket:     i32          = -1,
 }
 
 // Constructs a CanonicalCookie, verifying that name and value do not exceed

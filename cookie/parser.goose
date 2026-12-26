@@ -27,17 +27,133 @@ namespace core = wing_core;
 
 // ---- ingestion pipeline & set-cookie parser --------------------------------
 
-fn wing_cookie_internal::normalize_default_domain(default_domain: const u8[:]) -> u8[..256], bool {
-    var out: u8[..256] = [];
+inline fn wing_cookie_internal::reset_canonical_cookie(c: cookie::CanonicalCookie&) {
+    c.name.clear();
+    c.value.clear();
+    if c.encrypted_value.len > 0 { c.encrypted_value.clear(); }
+    c.domain.clear();
+    let _ = c.path.try_set("/");
+    c.creation_utc = 0;
+    c.last_access_utc = 0;
+    c.last_update_utc = 0;
+    c.expires_utc = 0;
+    if c.partition_key.len > 0 { c.partition_key.clear(); }
+    c.source_port = -1;
+    c.host_only = true;
+    c.has_domain_attr = false;
+    c.has_path_attr = false;
+    c.persistent = false;
+    c.secure = false;
+    c.httponly = false;
+    c.partitioned = false;
+    c.same_site = cookie::SameSite.Default;
+    c.priority = cookie::Priority.Medium;
+    c.source_scheme = cookie::SourceScheme.Unset;
+    c.creation_seq = 0;
+    c.domain_hash = 0;
+    c.next_bucket = -1;
+}
+
+fn wing_cookie_internal::normalize_default_domain_into(default_domain: const u8[:], out: u8[..256]&) -> bool {
+    out.clear();
     let raw = default_domain.trim_byte('[').trim_byte(']');
-    guard raw.len > 0 else { return out, true; }
+    guard raw.len > 0 else { return true; }
     if !core::is_pure_ascii(raw) {
-        let ok = core::punycode_encode_domain(raw, out);
-        return out, ok;
+        return core::punycode_encode_domain(raw, out);
     }
-    guard out.try_set(raw) else { return out, false; }
+    guard out.try_set(raw) else { return false; }
     to_lower(out[..]);
-    return out, true;
+    return true;
+}
+
+fn wing_cookie_internal::parse_set_cookie_with_clean_default_into(
+    unparsed_attrs:   const u8[:],
+    clean_def_domain: const u8[:],
+    def_is_simple:    bool,
+    default_path:     const u8[:],
+    now_us:           i64,
+    out:              cookie::CanonicalCookie&,
+) -> cookie::DeleteCause, bool {
+    guard out.domain.try_set(clean_def_domain) else { return cookie::DeleteCause.UNKNOWN, false; }
+    let eff_default_path = if default_path.len > 0 && default_path[0] == '/' { default_path } else { "/" };
+    guard out.path.try_set(eff_default_path) else { return cookie::DeleteCause.UNKNOWN, false; }
+    out.host_only = true;
+    out.creation_utc = now_us;
+    out.last_access_utc = now_us;
+    out.last_update_utc = now_us;
+
+    var has_max_age = false;
+    if unparsed_attrs.len > 0 {
+        var tok = core::make_byte_tokenizer(unparsed_attrs, ';');
+        loop {
+            let raw_attr, has_attr = core::token_next(tok);
+            guard has_attr else { break; }
+            cookie_internal::apply_parsed_attribute(
+                out, raw_attr, has_max_age, clean_def_domain, eff_default_path, now_us,
+            );
+        }
+    }
+
+    guard cookie_internal::validate_parsed_domain(out, clean_def_domain, def_is_simple)
+        && cookie_internal::has_valid_prefix_attributes(out, out.name[..]) else {
+        return cookie::DeleteCause.UNKNOWN, false;
+    }
+
+    // RFC 6265bis Section 5.5.7 & CHIPS: SameSite=None and Partitioned require Secure
+    if (out.same_site == cookie::SameSite.None || out.partitioned) && !out.secure {
+        return cookie::DeleteCause.UNKNOWN, false;
+    }
+
+    return cookie::DeleteCause.UNKNOWN, true;
+}
+
+fn wing_cookie_internal::parse_set_cookie_slow_default_into(
+    unparsed_attrs: const u8[:],
+    default_domain: const u8[:],
+    default_path:   const u8[:],
+    now_us:         i64,
+    out:            cookie::CanonicalCookie&,
+) -> cookie::DeleteCause, bool {
+    var def_dom_buf: u8[..256] = [];
+    guard cookie_internal::normalize_default_domain_into(default_domain, def_dom_buf) else {
+        return cookie::DeleteCause.UNKNOWN, false;
+    }
+    return cookie_internal::parse_set_cookie_with_clean_default_into(
+        unparsed_attrs, def_dom_buf[..], false, default_path, now_us, out,
+    );
+}
+
+// Parses a Set-Cookie header value in place into `out` (RFC 6265bis Section 5.5),
+// avoiding ~6 KiB struct zeroing when callers reuse a `CanonicalCookie`.
+//
+// Example:
+//   header_val = "id=123; Secure; SameSite=Strict", out = CanonicalCookie { .. }
+//   populates out, returns: cause = UNKNOWN, ok = true
+fn parse_canonical_set_cookie_into(
+    header_val:     const u8[:],
+    default_domain: const u8[:],
+    default_path:   const u8[:],
+    now_us:         i64,
+    out:            CanonicalCookie&,
+) -> DeleteCause, bool {
+    cookie_internal::reset_canonical_cookie(out);
+
+    guard header_val.len > 0 else { return DeleteCause.UNKNOWN, false; }
+    if cookie_internal::has_prohibited_ctl(header_val) {
+        return DeleteCause.CONTROL_CHAR, false;
+    }
+
+    let unparsed_attrs, payload_ok = cookie_internal::parse_payload_pair(header_val, out);
+    guard payload_ok else { return DeleteCause.UNKNOWN, false; }
+
+    if cookie_internal::is_simple_cookie_host(default_domain) {
+        return cookie_internal::parse_set_cookie_with_clean_default_into(
+            unparsed_attrs, default_domain, true, default_path, now_us, out,
+        );
+    }
+    return cookie_internal::parse_set_cookie_slow_default_into(
+        unparsed_attrs, default_domain, default_path, now_us, out,
+    );
 }
 
 // Parses a Set-Cookie header value into a CanonicalCookie (RFC 6265bis Section 5.5).
@@ -53,59 +169,8 @@ fn parse_canonical_set_cookie(
     now_us:         i64,
 ) -> CanonicalCookie, DeleteCause, bool {
     var parsed_cookie = CanonicalCookie { .. };
-
-    guard header_val.len > 0 else {
-        return parsed_cookie, DeleteCause.UNKNOWN, false;
-    }
-    if cookie_internal::has_prohibited_ctl(header_val) {
-        return parsed_cookie, DeleteCause.CONTROL_CHAR, false;
-    }
-
-    let unparsed_attrs, payload_ok = cookie_internal::parse_payload_pair(header_val, parsed_cookie);
-    guard payload_ok else {
-        return parsed_cookie, DeleteCause.UNKNOWN, false;
-    }
-
-    let def_dom_buf, dom_ok = cookie_internal::normalize_default_domain(default_domain);
-    guard dom_ok else {
-        return parsed_cookie, DeleteCause.UNKNOWN, false;
-    }
-    let clean_def_domain = def_dom_buf[..];
-    guard parsed_cookie.domain.try_set(clean_def_domain) else {
-        return parsed_cookie, DeleteCause.UNKNOWN, false;
-    }
-    let eff_default_path = if default_path.len > 0 && default_path[0] == '/' { default_path } else { "/" };
-    guard parsed_cookie.path.try_set(eff_default_path) else {
-        return parsed_cookie, DeleteCause.UNKNOWN, false;
-    }
-    parsed_cookie.host_only = true;
-    parsed_cookie.creation_utc = now_us;
-    parsed_cookie.last_access_utc = now_us;
-    parsed_cookie.last_update_utc = now_us;
-
-    var has_max_age = false;
-    if unparsed_attrs.len > 0 {
-        var tok = core::make_byte_tokenizer(unparsed_attrs, ';');
-        loop {
-            let raw_attr, has_attr = core::token_next(tok);
-            guard has_attr else { break; }
-            cookie_internal::apply_parsed_attribute(
-                parsed_cookie, raw_attr, has_max_age, clean_def_domain, eff_default_path, now_us,
-            );
-        }
-    }
-
-    guard cookie_internal::validate_parsed_domain(parsed_cookie, clean_def_domain)
-        && cookie_internal::has_valid_prefix_attributes(parsed_cookie, parsed_cookie.name[..]) else {
-        return parsed_cookie, DeleteCause.UNKNOWN, false;
-    }
-
-    // RFC 6265bis Section 5.5.7 & CHIPS: SameSite=None and Partitioned require Secure
-    if (parsed_cookie.same_site == SameSite.None || parsed_cookie.partitioned) && !parsed_cookie.secure {
-        return parsed_cookie, DeleteCause.UNKNOWN, false;
-    }
-
-    return parsed_cookie, DeleteCause.UNKNOWN, true;
+    let cause, ok = parse_canonical_set_cookie_into(header_val, default_domain, default_path, now_us, parsed_cookie);
+    return parsed_cookie, cause, ok;
 }
 
 // ---- date parser -----------------------------------------------------------
@@ -154,6 +219,73 @@ struct CanonicalCookieURL {
 
 inline fn wing_cookie_internal::is_http_cookie_scheme(scheme: const u8[:]) -> bool {
     return scheme.eq_ascii_fold("http") || scheme.eq_ascii_fold("https");
+}
+
+// Validates a clean ASCII cookie URL path without dot-segments, backslashes, or percent-escapes.
+checkfree fn wing_cookie_internal::is_simple_cookie_path(path: const u8[:]) -> bool {
+    guard path.len > 0 && path.len <= 2048 && path[0] == '/' else { return false; }
+    var prev: u8 = 0;
+    for b in path {
+        if b <= 0x20 || b >= 0x7F || b == '%' || b == '\\' || b == '"' ||
+            b == '<' || b == '>' || b == '`' || b == '{' || b == '}' {
+            return false;
+        }
+        if b == '.' && prev == '/' { return false; }
+        prev = b;
+    }
+    return true;
+}
+
+// Zero-copy fast path slicing already-canonical lowercase http(s)://host[/path][?query][#frag]
+// without allocating CanonicalCookieURL (2.3 KiB) or core::Url (2.5 KiB).
+// Returns (scheme, host, path, port, is_secure, ok).
+checkfree fn wing_cookie_internal::try_slice_simple_cookie_url(
+    raw_url: const u8[:],
+) -> const u8[:], const u8[:], const u8[:], i32, bool, bool {
+    var scheme:     const u8[:] = "";
+    var auth_start: i64         = 0;
+    var port:       i32         = 80;
+    var is_secure = false;
+    if raw_url.starts_with("https://") {
+        scheme = "https";
+        auth_start = 8;
+        port = 443;
+        is_secure = true;
+    } else if raw_url.starts_with("http://") {
+        scheme = "http";
+        auth_start = 7;
+    } else {
+        return "", "", "", 0, false, false;
+    }
+    guard auth_start > 0 && auth_start <= raw_url.len else { return "", "", "", 0, false, false; }
+    let tail = raw_url[auth_start..];
+    var host_end = tail.len;
+    for i in tail.len {
+        let b = tail[i];
+        if b == '/' || b == '?' || b == '#' {
+            host_end = i;
+            break;
+        }
+    }
+    guard host_end > 0 && host_end <= tail.len else { return "", "", "", 0, false, false; }
+    let host = tail[..host_end];
+    guard cookie_internal::is_simple_cookie_host(host) else { return "", "", "", 0, false, false; }
+    if host_end == tail.len || tail[host_end] != '/' {
+        return scheme, host, "/", port, is_secure, true;
+    }
+    let path_tail = tail[host_end..];
+    var path_end = path_tail.len;
+    for i in path_tail.len {
+        let b = path_tail[i];
+        if b == '?' || b == '#' {
+            path_end = i;
+            break;
+        }
+    }
+    guard path_end > 0 && path_end <= path_tail.len else { return "", "", "", 0, false, false; }
+    let path = path_tail[..path_end];
+    guard cookie_internal::is_simple_cookie_path(path) else { return "", "", "", 0, false, false; }
+    return scheme, host, path, port, is_secure, true;
 }
 
 // Parses an HTTP/HTTPS URL into CanonicalCookieURL components, normalizing IPv6 brackets
@@ -462,14 +594,21 @@ fn wing_cookie_internal::has_valid_prefix_attributes(
 ) -> bool {
     if cookie_name.len == 0 {
         let cookie_value = cookie_val.value[..];
+        guard cookie_value.len >= 7 && cookie_value[0] == '_' && cookie_value[1] == '_' else {
+            return true;
+        }
         if cookie_value.starts_with_fold("__host-http-") ||
            cookie_value.starts_with_fold("__host-") ||
            cookie_value.starts_with_fold("__http-") ||
            cookie_value.starts_with_fold("__secure-") {
             return false;
         }
+        return true;
     }
 
+    guard cookie_name.len >= 7 && cookie_name[0] == '_' && cookie_name[1] == '_' else {
+        return true;
+    }
     if cookie_name.starts_with_fold("__host-http-") {
         return cookie_val.secure && cookie_val.httponly && !cookie_val.has_domain_attr
             && cookie_val.host_only && cookie_val.has_path_attr && cookie_val.path[..] == "/";
@@ -529,9 +668,12 @@ fn wing_cookie_internal::apply_parsed_attribute(
 
     let lhs, rhs, has_eq = clean_attr.split_once_byte('=');
     let attr_name = if has_eq { lhs.trim_lws() } else { clean_attr };
+    guard attr_name.len > 0 else { return; }
     let attr_val = if has_eq { rhs.trim_lws() } else { "" };
+    let first = attr_name[0] | 32;
 
-    if attr_name.eq_ascii_fold("domain") {
+    if first == 'd' {
+        guard attr_name.eq_ascii_fold("domain") else { return; }
         cookie_ref.has_domain_attr = true;
         if attr_val.len > cookie_internal::K_MAX_COOKIE_ATTR_VAL_LEN {
             cookie_ref.domain.clear();
@@ -544,28 +686,32 @@ fn wing_cookie_internal::apply_parsed_attribute(
 
     guard attr_val.len <= cookie_internal::K_MAX_COOKIE_ATTR_VAL_LEN else { return; }
 
-    if attr_name.eq_ascii_fold("httponly") {
-        cookie_ref.httponly = true;
-    } else if attr_name.eq_ascii_fold("secure") {
-        cookie_ref.secure = true;
-    } else if attr_name.eq_ascii_fold("partitioned") {
-        cookie_ref.partitioned = true;
-    } else if attr_name.eq_ascii_fold("samesite") {
-        let parsed_ss = cookie::parse_same_site(attr_val);
-        if parsed_ss != cookie::SameSite.Unknown {
-            cookie_ref.same_site = parsed_ss;
+    if first == 'h' {
+        if attr_name.eq_ascii_fold("httponly") { cookie_ref.httponly = true; }
+    } else if first == 's' {
+        if attr_name.eq_ascii_fold("secure") {
+            cookie_ref.secure = true;
+        } else if attr_name.eq_ascii_fold("samesite") {
+            let parsed_ss = cookie::parse_same_site(attr_val);
+            if parsed_ss != cookie::SameSite.Unknown { cookie_ref.same_site = parsed_ss; }
         }
-    } else if attr_name.eq_ascii_fold("priority") {
-        let parsed_prio = cookie::parse_priority(attr_val);
-        if parsed_prio != cookie::Priority.Unknown {
-            cookie_ref.priority = parsed_prio;
+    } else if first == 'p' {
+        if attr_name.eq_ascii_fold("path") {
+            cookie_ref.apply_parsed_path_attribute(attr_val, default_path);
+        } else if attr_name.eq_ascii_fold("partitioned") {
+            cookie_ref.partitioned = true;
+        } else if attr_name.eq_ascii_fold("priority") {
+            let parsed_prio = cookie::parse_priority(attr_val);
+            if parsed_prio != cookie::Priority.Unknown { cookie_ref.priority = parsed_prio; }
         }
-    } else if attr_name.eq_ascii_fold("path") {
-        cookie_ref.apply_parsed_path_attribute(attr_val, default_path);
-    } else if attr_name.eq_ascii_fold("max-age") {
-        cookie_internal::apply_parsed_max_age_attribute(cookie_ref, attr_val, has_max_age, now_us);
-    } else if attr_name.eq_ascii_fold("expires") {
-        cookie_internal::apply_parsed_expires_attribute(cookie_ref, attr_val, has_max_age, now_us);
+    } else if first == 'm' {
+        if attr_name.eq_ascii_fold("max-age") {
+            cookie_internal::apply_parsed_max_age_attribute(cookie_ref, attr_val, has_max_age, now_us);
+        }
+    } else if first == 'e' {
+        if attr_name.eq_ascii_fold("expires") {
+            cookie_internal::apply_parsed_expires_attribute(cookie_ref, attr_val, has_max_age, now_us);
+        }
     }
 }
 
@@ -584,12 +730,13 @@ fn wing_cookie_internal::apply_parsed_domain_attribute(
     // RFC 6265 Section 5.2.3: If domain still begins with '.', ignore the domain attribute
     guard clean_domain.len > 0 && clean_domain[0] != '.' else { return; }
     cookie_ref.host_only = false;
-    var ace_buf: u8[..256] = [];
-    let set_ok = if core::is_pure_ascii(clean_domain) {
-        cookie_ref.domain.try_set(clean_domain)
+    var set_ok = false;
+    if core::is_pure_ascii(clean_domain) {
+        set_ok = cookie_ref.domain.try_set(clean_domain);
     } else {
-        core::punycode_encode_domain(clean_domain, ace_buf) && cookie_ref.domain.try_set(ace_buf[..])
-    };
+        var ace_buf: u8[..256] = [];
+        set_ok = core::punycode_encode_domain(clean_domain, ace_buf) && cookie_ref.domain.try_set(ace_buf[..]);
+    }
     guard set_ok else {
         cookie_ref.domain.clear();
         return;
@@ -671,28 +818,46 @@ inline fn wing_cookie_internal::try_fallback_exact_host_only(
 fn wing_cookie_internal::validate_parsed_domain(
     cookie_ref:     cookie::CanonicalCookie&,
     default_domain: const u8[:],
+    def_is_simple:  bool = false,
 ) -> bool {
     guard !cookie_ref.host_only else { return true; }
 
-    if !cookie_internal::is_valid_domain_attr(cookie_ref.domain[..]) {
+    let dom = cookie_ref.domain[..];
+    if cookie_internal::is_simple_cookie_host(dom) {
+        if !def_is_simple && default_domain.len > 0 && core::is_ip_address_literal(default_domain) {
+            return cookie_internal::try_fallback_exact_host_only(cookie_ref, default_domain);
+        }
+        if cookie_internal::is_simple_public_suffix(dom) || !dom.contains_byte('.') {
+            return cookie_internal::try_fallback_exact_host_only(cookie_ref, default_domain);
+        }
+        if default_domain.len > 0 {
+            if def_is_simple {
+                return default_domain == dom || core::ends_with_dot_suffix(default_domain, dom);
+            }
+            return cookie::domain_match(default_domain, dom);
+        }
+        return true;
+    }
+
+    if !cookie_internal::is_valid_domain_attr(dom) {
         return false;
     }
 
-    if core::is_ip_address_literal(cookie_ref.domain[..])
+    if core::is_ip_address_literal(dom)
         || (default_domain.len > 0 && core::is_ip_address_literal(default_domain)) {
         return cookie_internal::try_fallback_exact_host_only(cookie_ref, default_domain);
     }
 
-    if cookie::is_public_suffix_domain(cookie_ref.domain[..]) {
+    if cookie::is_public_suffix_domain(dom) {
         return cookie_internal::try_fallback_exact_host_only(cookie_ref, default_domain);
     }
 
     // Single-label hosts without dots cannot set domain cookies
-    if cookie_ref.domain[..].count_byte('.') == 0 {
+    if !dom.contains_byte('.') {
         return cookie_internal::try_fallback_exact_host_only(cookie_ref, default_domain);
     }
 
-    if default_domain.len > 0 && !cookie::domain_match(default_domain, cookie_ref.domain[..]) {
+    if default_domain.len > 0 && !cookie::domain_match(default_domain, dom) {
         return false;
     }
 

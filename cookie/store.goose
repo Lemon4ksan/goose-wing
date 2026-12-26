@@ -555,7 +555,7 @@ fn wing_cookie_internal::format_json_cookie_object<B>(cookie_val: const cookie::
     var committed = false;
     defer if !committed { out.resize(saved_len); };
 
-    var enc_b64: u8[..6144] = [];
+    var enc_b64: u8[..512] = [];
     if cookie_val.encrypted_value.len > 0 {
         guard core::try_base64_encode(cookie_val.encrypted_value[..], enc_b64) else { return false; }
     }
@@ -1019,7 +1019,7 @@ fn wing_cookie_internal::read_json_cookie_string_member(
         return true;
     }
     if key == "encrypted_value_b64" {
-        var b64_tmp: u8[..6144] = [];
+        var b64_tmp: u8[..512] = [];
         if !core::read_json_string_into(json_reader, b64_tmp) ||
             !core::base64_decode(b64_tmp[..], cookie_ref.encrypted_value) {
             ok = false;
