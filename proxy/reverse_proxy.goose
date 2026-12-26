@@ -90,16 +90,27 @@ struct Config {
 }
 
 inline fn is_canonical_forwarded_metadata_header(name: const u8[:]) -> bool {
-    if name.starts_with_fold("x-forwarded-") { return true; }
-    if name.eq_ascii_fold("forwarded") { return true; }
-    if name.eq_ascii_fold("client-cert") { return true; }
-    if name.eq_ascii_fold("client-cert-chain") { return true; }
-    if name.eq_ascii_fold("via") { return true; }
-    if name.eq_ascii_fold("x-real-ip") { return true; }
-    if name.eq_ascii_fold("true-client-ip") { return true; }
-    if name.eq_ascii_fold("cf-connecting-ip") { return true; }
-    if name.eq_ascii_fold("x-client-ip") { return true; }
-    if name.eq_ascii_fold("x-original-forwarded-for") { return true; }
+    let n = name.len;
+    guard n >= 3 else { return false; }
+    let b0 = name[0] | 32;
+    if b0 == 'x' {
+        guard n >= 9 && name[1] == '-' else { return false; }
+        let b2 = name[2] | 32;
+        if b2 == 'f' { return n >= 12 && name.starts_with_fold("x-forwarded-"); }
+        if b2 == 'r' { return n == 9 && name.eq_ascii_fold("x-real-ip"); }
+        if b2 == 'c' { return n == 11 && name.eq_ascii_fold("x-client-ip"); }
+        if b2 == 'o' { return n == 24 && name.eq_ascii_fold("x-original-forwarded-for"); }
+        return false;
+    }
+    if b0 == 'c' {
+        if n == 11 { return name.eq_ascii_fold("client-cert"); }
+        if n == 17 { return name.eq_ascii_fold("client-cert-chain"); }
+        if n == 16 { return name.eq_ascii_fold("cf-connecting-ip"); }
+        return false;
+    }
+    if b0 == 'f' { return n == 9 && name.eq_ascii_fold("forwarded"); }
+    if b0 == 'v' { return n == 3 && name.eq_ascii_fold("via"); }
+    if b0 == 't' { return n == 14 && name.eq_ascii_fold("true-client-ip"); }
     return false;
 }
 
@@ -109,6 +120,11 @@ inline fn is_canonical_forwarded_metadata_header(name: const u8[:]) -> bool {
 // inject_via_header_spill appends the chained entry; otherwise raw and chained Via duplicate (RFC
 // 9110 Section 7.6.3).
 inline fn is_forwarded_metadata_header(name: const u8[:]) -> bool {
+    guard name.len >= 3 else { return false; }
+    let b0 = name[0] | 32;
+    guard b0 == 'x' || b0 == 'c' || b0 == 'f' || b0 == 'v' || b0 == 't' || b0 == 'p' else {
+        return false;
+    }
     if !name.contains_byte('_') {
         return is_canonical_forwarded_metadata_header(name);
     }
@@ -152,6 +168,22 @@ fn append_proxy_client_cert_spill(
     return true;
 }
 
+fn append_proxy_client_cert_stack(
+    config:      const Config&,
+    out_headers: http::HeaderMap&,
+) -> bool {
+    guard config.forward_client_cert else { return true; }
+    let cert_der_len = config.client_cert_der_len;
+    let actual_der_len = config.client_cert_der.len as i32;
+    let eff_der_len = if cert_der_len > 0 { min(cert_der_len, actual_der_len) } else { actual_der_len };
+    guard eff_der_len > 0 && eff_der_len <= http::CLIENT_CERT_MAX_DER_LEN else { return true; }
+    var enc: u8[..8192] = [];
+    if http::encode_client_cert(config.client_cert_der[..eff_der_len], enc) {
+        return http::append_header(out_headers, "Client-Cert", enc[..]);
+    }
+    return true;
+}
+
 enum ProxyPrepareStatus {
     Ok,
     LoopDetected508,
@@ -172,9 +204,10 @@ fn filter_and_forward_headers_status_impl(
     config:        const Config&,
     method:        const u8[:],
 ) -> ProxyPrepareStatus {
-    guard proxy_internal::has_consistent_framing_headers_slices(in_headers, spill_entries, spill_raw) else {
-        return ProxyPrepareStatus.BadRequest400;
-    }
+    var scan = proxy_internal::ProxyReqScan { .. };
+    guard proxy_internal::scan_proxy_request_headers(
+        in_headers, spill_entries, spill_raw, config, method, scan,
+    ) else { return ProxyPrepareStatus.BadRequest400; }
     http::reset_for_keep_alive(out_headers);
     http::reset_overflow_arena(out_arena);
     var committed = false;
@@ -183,18 +216,13 @@ fn filter_and_forward_headers_status_impl(
         http::reset_overflow_arena(out_arena);
     };
 
-    guard proxy_internal::copy_filtered_headers_spill(
-        in_headers, spill_entries, spill_raw, out_headers, out_arena, config, method,
+    guard proxy_internal::copy_filtered_headers_spill_scanned(
+        in_headers, spill_entries, spill_raw, out_headers, out_arena, config, scan, method,
     ) else { return ProxyPrepareStatus.BadRequest400; }
 
-    let allow_ws = proxy_internal::is_valid_websocket_upgrade_headers_slices(
-        in_headers, spill_entries, spill_raw, config, method,
-    );
-    if config.strip_hop_by_hop && allow_ws {
-        guard http::append_header_spill(out_headers, out_arena, "Connection", "Upgrade") else {
-            return ProxyPrepareStatus.BadRequest400;
-        }
-        guard http::append_header_spill(out_headers, out_arena, "Upgrade", "websocket") else {
+    if config.strip_hop_by_hop && scan.allow_ws {
+        guard http::append_header_spill(out_headers, out_arena, "Connection", "Upgrade") &&
+            http::append_header_spill(out_headers, out_arena, "Upgrade", "websocket") else {
             return ProxyPrepareStatus.BadRequest400;
         }
     }
@@ -248,7 +276,7 @@ fn filter_and_forward_headers_impl(
     return st == ProxyPrepareStatus.Ok;
 }
 
-// Filters incoming request headers and populates outgoing proxy request headers.
+// Filters incoming request headers and populates outgoing proxy request headers (stack-only fast path).
 fn filter_and_forward_headers(
     in_headers:    const http::HeaderMap&,
     out_headers:   http::HeaderMap&,
@@ -258,24 +286,54 @@ fn filter_and_forward_headers(
     config:        const Config&,
     method:        const u8[:] = "GET",
 ) -> bool {
-    var unused_arena = http::OverflowArena { .. };
+    var scan = proxy_internal::ProxyReqScan { .. };
+    guard proxy_internal::scan_proxy_request_headers(
+        in_headers, in_headers.entries[..0], "", config, method, scan,
+    ) else { return false; }
+
+    http::reset_for_keep_alive(out_headers);
+    out_headers.bloom = in_headers.bloom;
     var committed = false;
     defer if !committed { out_headers.clear(); };
-    guard filter_and_forward_headers_impl(
-        in_headers,
-        in_headers.entries[..0],
-        "",
-        out_headers,
-        unused_arena,
-        client_ip,
-        proto,
-        upstream_host,
-        config,
-        method,
+    let raw_buf_valid = proxy_internal::is_valid_header_value_swar(in_headers.raw_buf[..]);
+    var custom_hash_mask = 0 as u64;
+
+    guard proxy_internal::copy_filtered_entries_stack_fast(
+        in_headers, out_headers, config, scan, method, raw_buf_valid, custom_hash_mask,
     ) else { return false; }
-    guard unused_arena.spill_raw.len == 0 && unused_arena.spill_entries.len == 0 else {
-        return false;
+
+    if config.strip_hop_by_hop && scan.allow_ws {
+        guard proxy_internal::append_injected_header_fast(
+            out_headers, "Connection", "Upgrade", proxy_internal::WK_CONNECTION,
+            http::HEADER_FLAG_NON_CACHEABLE, proxy_internal::HASH_HDR_CONNECTION, false, custom_hash_mask,
+        ) && proxy_internal::append_injected_header_fast(
+            out_headers, "Upgrade", "websocket", proxy_internal::WK_UPGRADE,
+            http::HEADER_FLAG_NON_CACHEABLE, proxy_internal::HASH_HDR_UPGRADE, false, custom_hash_mask,
+        ) else { return false; }
     }
+
+    if config.forward_client_cert {
+        guard append_proxy_client_cert_stack(config, out_headers) else { return false; }
+    }
+
+    if !config.preserve_host && upstream_host.len > 0 {
+        guard proxy_internal::append_injected_header_fast(
+            out_headers, "Host", upstream_host, proxy_internal::WK_HOST, 0,
+            proxy_internal::HASH_HDR_HOST, !scan.seen_host, custom_hash_mask,
+        ) else { return false; }
+    }
+
+    if config.append_forwarded {
+        guard proxy_internal::inject_forwarded_metadata_stack_fast(
+            out_headers, in_headers, scan, client_ip, proto, config, raw_buf_valid, custom_hash_mask,
+        ) else { return false; }
+    }
+
+    let via_st = proxy_internal::inject_via_header_stack_fast(
+        out_headers, in_headers, scan, config.via_pseudonym[..], config.http_version[..],
+        raw_buf_valid, custom_hash_mask,
+    );
+    guard via_st == ProxyPrepareStatus.Ok else { return false; }
     committed = true;
     return true;
 }
@@ -306,6 +364,188 @@ fn filter_and_forward_headers_spill(
     );
 }
 
+inline fn is_common_h1_method(method: const u8[:]) -> bool {
+    return method == "GET" || method == "POST" || method == "HEAD" ||
+        method == "PUT" || method == "DELETE" || method == "PATCH" || method == "OPTIONS";
+}
+
+checkfree inline fn write_wire_req_line<B>(
+    out:        B&,
+    method:     const u8[:],
+    eff_target: const u8[:],
+    eff_ver:    const u8[:],
+) -> bool {
+    let pos = out.len;
+    let mlen = method.len;
+    let tlen = eff_target.len;
+    let vlen = eff_ver.len;
+    guard pos >= 0 && mlen >= 0 && tlen >= 0 && vlen >= 0 && pos <= out.cap &&
+        mlen <= out.cap - pos && tlen <= out.cap - pos - mlen &&
+        vlen + 4 <= out.cap - pos - mlen - tlen else { return false; }
+    out.append(method);
+    out.push(' ');
+    out.append(eff_target);
+    out.push(' ');
+    out.append(eff_ver);
+    out.push('\r');
+    out.push('\n');
+    return true;
+}
+
+inline fn write_wire_req_line(
+    out:        u8[>..]&,
+    method:     const u8[:],
+    eff_target: const u8[:],
+    eff_ver:    const u8[:],
+) -> bool {
+    out.append(method);
+    out.push(' ');
+    out.append(eff_target);
+    out.push(' ');
+    out.append(eff_ver);
+    out.push('\r');
+    out.push('\n');
+    return true;
+}
+
+checkfree inline fn write_wire_hdr_line<B>(out: B&, name: const u8[:], val: const u8[:]) -> bool {
+    let pos = out.len;
+    let nlen = name.len;
+    let vlen = val.len;
+    guard pos >= 0 && nlen >= 0 && vlen >= 0 && pos <= out.cap &&
+        nlen <= out.cap - pos && vlen + 4 <= out.cap - pos - nlen else { return false; }
+    out.append(name);
+    out.push(':');
+    out.push(' ');
+    out.append(val);
+    out.push('\r');
+    out.push('\n');
+    return true;
+}
+
+inline fn write_wire_hdr_line(out: u8[>..]&, name: const u8[:], val: const u8[:]) -> bool {
+    out.append(name);
+    out.push(':');
+    out.push(' ');
+    out.append(val);
+    out.push('\r');
+    out.push('\n');
+    return true;
+}
+
+checkfree inline fn write_wire_end_and_body<B>(out: B&, body: const u8[:]) -> bool {
+    let pos = out.len;
+    let blen = body.len;
+    guard pos >= 0 && blen >= 0 && pos <= out.cap && blen + 2 <= out.cap - pos else { return false; }
+    out.push('\r');
+    out.push('\n');
+    if blen > 0 {
+        out.append(body);
+    }
+    return true;
+}
+
+inline fn write_wire_end_and_body(out: u8[>..]&, body: const u8[:]) -> bool {
+    out.append("\r\n");
+    if body.len > 0 {
+        out.append(body);
+    }
+    return true;
+}
+
+checkfree inline fn write_wire_via_line<B>(
+    out:     B&,
+    ex_t:    const u8[:],
+    has_ex:  bool,
+    ver_str: const u8[:],
+    ps_t:    const u8[:],
+    has_ps:  bool,
+) -> bool {
+    let pos = out.len;
+    let ex_len = if has_ex { ex_t.len } else { 0 };
+    let sep_len: i64 = if has_ex && has_ps { 2 } else { 0 };
+    let ps_len = if has_ps { ver_str.len + 1 + ps_t.len } else { 0 };
+    guard pos >= 0 && ex_len >= 0 && ps_len >= 0 && pos <= out.cap &&
+        ex_len + sep_len + ps_len + 7 <= out.cap - pos else { return false; }
+    out.append("Via: ");
+    if has_ex { out.append(ex_t); }
+    if has_ex && has_ps {
+        out.push(',');
+        out.push(' ');
+    }
+    if has_ps {
+        out.append(ver_str);
+        out.push(' ');
+        out.append(ps_t);
+    }
+    out.push('\r');
+    out.push('\n');
+    return true;
+}
+
+inline fn write_wire_via_line(
+    out:     u8[>..]&,
+    ex_t:    const u8[:],
+    has_ex:  bool,
+    ver_str: const u8[:],
+    ps_t:    const u8[:],
+    has_ps:  bool,
+) -> bool {
+    out.append("Via: ");
+    if has_ex { out.append(ex_t); }
+    if has_ex && has_ps { out.append(", "); }
+    if has_ps {
+        out.append(ver_str);
+        out.push(' ');
+        out.append(ps_t);
+    }
+    out.append("\r\n");
+    return true;
+}
+
+struct UpstreamSerializeFlags {
+    has_host:      bool = false,
+    has_cl:        bool = false,
+    has_te:        bool = false,
+    raw_buf_valid: bool = false,
+    cl_val:        i64  = -1,
+}
+
+inline fn emit_one_serialized_header<B>(
+    headers: const http::HeaderMap&,
+    e:       const http::HeaderEntry&,
+    flags:   UpstreamSerializeFlags&,
+    out:     B&,
+) -> bool {
+    let name = http::entry_name(headers, e);
+    let val = http::entry_value(headers, e);
+    let wk = e.well_known_id;
+    guard (wk < 63 || http::is_valid_header_name(name)) &&
+        (flags.raw_buf_valid || proxy_internal::is_valid_header_value_swar(val)) else { return false; }
+    if wk <= proxy_internal::WK_TRANSFER_ENCODING {
+        if wk == proxy_internal::WK_HOST {
+            guard !flags.has_host && proxy_internal::is_valid_h1_host_value_fast(val.trim_lws()) else {
+                return false;
+            }
+            flags.has_host = true;
+        } else if wk == proxy_internal::WK_CONTENT_LENGTH {
+            guard !flags.has_te && !flags.has_cl else { return false; }
+            let trimmed_cl = val.trim_lws();
+            let parsed_cl, ok_cl = trimmed_cl.parse_i64_dec();
+            let _, ok_u = trimmed_cl.parse_u64_dec();
+            guard ok_cl && ok_u && parsed_cl >= 0 else { return false; }
+            flags.has_cl = true;
+            flags.cl_val = parsed_cl;
+        } else if wk == proxy_internal::WK_TRANSFER_ENCODING {
+            guard !flags.has_cl && !flags.has_te && http::validate_transfer_encoding_value(val) else {
+                return false;
+            }
+            flags.has_te = true;
+        }
+    }
+    return write_wire_hdr_line(out, name, val);
+}
+
 // Formats upstream wire HTTP/1.1 request buffer ready for transmission.
 fn serialize_upstream_request<B>(
     method:       const u8[:],
@@ -316,16 +556,42 @@ fn serialize_upstream_request<B>(
     http_version: const u8[:] = "HTTP/1.1",
 ) -> bool {
     out.clear();
-    return wire::encode_h1_request(
-        method,
-        uri,
-        "",
-        headers,
-        body,
-        wire::H1HeaderFilterMode.PreserveAll,
-        out,
-        http_version,
-    );
+    let eff_target = if uri.len > 0 { uri } else { "/" };
+    let eff_ver = if http_version.len > 0 { http_version } else { "HTTP/1.1" };
+    let valid_ver = eff_ver == "HTTP/1.1" || eff_ver == "HTTP/1.0";
+    let is_connect = method.len == 7 && method.eq_ascii_fold("CONNECT");
+    guard (is_common_h1_method(method) || http::is_valid_header_name(method)) &&
+        proxy_internal::is_valid_h1_request_target_fast(eff_target) &&
+        valid_ver &&
+        (!is_connect || (body.len == 0 && wire::is_valid_h1_authority_target(eff_target))) else {
+        return false;
+    }
+
+    var committed = false;
+    defer if !committed { out.clear(); };
+    guard write_wire_req_line(out, method, eff_target, eff_ver) else { return false; }
+
+    var flags = UpstreamSerializeFlags {
+        raw_buf_valid: proxy_internal::is_valid_header_value_swar(headers.raw_buf[..]),
+        ..
+    };
+    for &e in headers.entries {
+        guard emit_one_serialized_header(headers, e, flags, out) else { return false; }
+    }
+
+    guard !(is_connect && (flags.has_te || flags.has_cl)) else { return false; }
+    guard eff_ver != "HTTP/1.1" || flags.has_host else { return false; }
+    guard !(eff_ver == "HTTP/1.0" && flags.has_te) else { return false; }
+    guard !(flags.has_te && body.len > 0) else { return false; }
+    guard !(flags.has_cl && body.len > 0 && flags.cl_val != body.len) else { return false; }
+    if !flags.has_cl && !flags.has_te && body.len > 0 {
+        var cl_str: u8[..32] = [];
+        body.len.format_i64_dec(cl_str);
+        guard write_wire_hdr_line(out, "Content-Length", cl_str[..]) else { return false; }
+    }
+    guard write_wire_end_and_body(out, body) else { return false; }
+    committed = true;
+    return true;
 }
 
 // Formats upstream wire HTTP/1.1 request buffer resolving both stack `HeaderMap` and `OverflowArena`.
@@ -544,6 +810,396 @@ struct ProxyWireReq {
     rate_policy:   RateLimitPolicy   = RateLimitPolicy.Enforce,
 }
 
+struct WireEmitBudget {
+    stack_only:    bool = true,
+    raw_buf_valid: bool = false,
+    hdr_count:     i64  = 0,
+    hdr_bytes:     i64  = 0,
+    emitted_cl:    bool = false,
+    emitted_te:    bool = false,
+    emitted_mf:    bool = false,
+    has_host:      bool = false,
+}
+
+inline fn emit_proxy_wire_header_checked<B>(
+    out:    B&,
+    name:   const u8[:],
+    val:    const u8[:],
+    budget: WireEmitBudget&,
+) -> bool {
+    let clean = val.trim_lws();
+    if budget.stack_only {
+        let entry_bytes = core::add_sat_i64(name.len, clean.len);
+        let next_bytes = core::add_sat_i64(budget.hdr_bytes, entry_bytes);
+        guard budget.hdr_count < 128 && entry_bytes <= 2048 && next_bytes <= 8192 else {
+            return false;
+        }
+        budget.hdr_count += 1;
+        budget.hdr_bytes = next_bytes;
+    }
+    return write_wire_hdr_line(out, name, clean);
+}
+
+inline fn emit_proxy_wire_header<B>(
+    out:    B&,
+    name:   const u8[:],
+    val:    const u8[:],
+    budget: WireEmitBudget&,
+) -> bool {
+    let clean = val.trim_lws();
+    guard proxy_internal::is_valid_header_value_swar(clean) else { return false; }
+    return emit_proxy_wire_header_checked(out, name, clean, budget);
+}
+
+fn emit_filtered_entries_to_wire<B>(
+    entries:       const http::HeaderEntry[:],
+    in_headers:    const http::HeaderMap&,
+    spill_entries: const http::HeaderEntry[:],
+    spill_raw:     const u8[:],
+    config:        const Config&,
+    scan:          const proxy_internal::ProxyReqScan&,
+    is_mf_method:  bool,
+    budget:        WireEmitBudget&,
+    out_wire:      B&,
+) -> bool {
+    var mf_buf: u8[..24] = [];
+    if is_mf_method && scan.mf_hops > 0 {
+        (scan.mf_hops - 1).format_u64_dec(mf_buf);
+    }
+    for &entry in entries {
+        let name = http::resolve_entry_name_buf(in_headers.raw_buf[..], spill_raw, entry);
+        let val = http::resolve_entry_value_buf(in_headers.raw_buf[..], spill_raw, entry);
+        let wk = entry.well_known_id;
+        let val_prechecked = budget.raw_buf_valid && entry.reserved == http::HEADER_SRC_STACK;
+        if wk < 63 {
+            guard val_prechecked || proxy_internal::is_valid_header_value_swar(val) else { return false; }
+            if !proxy_internal::should_forward_wk_entry(wk, val, config, scan) { continue; }
+            if wk == proxy_internal::WK_HOST {
+                budget.has_host = true;
+            } else if wk == proxy_internal::WK_TRANSFER_ENCODING {
+                budget.emitted_te = true;
+            } else if wk == proxy_internal::WK_CONTENT_LENGTH {
+                if budget.emitted_cl { continue; }
+                var cl_buf: u8[..24] = [];
+                scan.first_cl_val.format_i64_dec(cl_buf);
+                guard emit_proxy_wire_header_checked(out_wire, name, cl_buf[..], budget) else { return false; }
+                budget.emitted_cl = true;
+                continue;
+            }
+            guard emit_proxy_wire_header_checked(out_wire, name, val, budget) else { return false; }
+            continue;
+        }
+        if name.len > 0 && name[0] == ':' {
+            if proxy_internal::is_standard_h2_request_pseudo(name) { continue; }
+            return false;
+        }
+        guard http::is_valid_header_name(name) &&
+            (val_prechecked || proxy_internal::is_valid_header_value_swar(val)) else { return false; }
+        if !proxy_internal::should_forward_custom_entry(
+            name, entry.name_hash, in_headers, spill_entries, spill_raw, config, scan, is_mf_method,
+        ) {
+            continue;
+        }
+        if is_mf_method && name.len == 12 && (name[0] | 32) == 'm' && name.eq_ascii_fold("max-forwards") {
+            if budget.emitted_mf { continue; }
+            guard emit_proxy_wire_header_checked(out_wire, "Max-Forwards", mf_buf[..], budget) else {
+                return false;
+            }
+            budget.emitted_mf = true;
+            continue;
+        }
+        guard emit_proxy_wire_header_checked(out_wire, name, val, budget) else { return false; }
+    }
+    return true;
+}
+
+fn emit_proxy_wire_chained_xff_slow<B>(
+    in_headers: const http::HeaderMap&,
+    req:        const ProxyWireReq&,
+    scan:       const proxy_internal::ProxyReqScan&,
+    budget:     WireEmitBudget&,
+    out_wire:   B&,
+) -> bool {
+    var existing_xff: u8[..1024] = [];
+    var chained:      u8[..1024] = [];
+    guard proxy_internal::collect_existing_xff_scanned(
+        in_headers, req.spill_entries, req.spill_raw, scan, existing_xff,
+    ) && proxy_internal::format_chained_xff(chained, existing_xff[..], req.client_ip) else { return false; }
+    return emit_proxy_wire_header(out_wire, "X-Forwarded-For", chained[..], budget);
+}
+
+fn emit_proxy_wire_rfc7239_slow<B>(
+    config:    const Config&,
+    req:       const ProxyWireReq&,
+    orig_host: const u8[:],
+    budget:    WireEmitBudget&,
+    out_wire:  B&,
+) -> bool {
+    var elem = http::ForwardedElement { .. };
+    guard elem.by.try_set(config.via_pseudonym[..]) &&
+        proxy_internal::populate_forwarded_for_node(elem, req.client_ip) &&
+        elem.host.try_set(orig_host) &&
+        elem.proto.try_set(req.proto) else { return false; }
+    var fwd_buf: u8[..1024] = [];
+    http::format_forwarded_element(elem, fwd_buf);
+    guard fwd_buf.len > 0 else { return false; }
+    return emit_proxy_wire_header(out_wire, rfc::HEADER_FORWARDED, fwd_buf[..], budget);
+}
+
+fn emit_proxy_wire_forwarded<B>(
+    in_headers: const http::HeaderMap&,
+    req:        const ProxyWireReq&,
+    config:     const Config&,
+    scan:       const proxy_internal::ProxyReqScan&,
+    budget:     WireEmitBudget&,
+    out_wire:   B&,
+) -> bool {
+    guard config.append_forwarded else { return true; }
+    let trust_xff = config.trust_incoming_xff && config.trusted_proxy_cidrs.len > 0 &&
+        req.client_ip.len > 0 && proxy_internal::is_trusted_proxy_peer(config, req.client_ip);
+    if req.client_ip.len > 0 {
+        if trust_xff && scan.xff_count > 0 {
+            guard emit_proxy_wire_chained_xff_slow(in_headers, req, scan, budget, out_wire) else {
+                return false;
+            }
+        } else {
+            guard emit_proxy_wire_header(out_wire, "X-Forwarded-For", req.client_ip, budget) else {
+                return false;
+            }
+        }
+    }
+    let orig_host = proxy_internal::resolve_scanned_value(
+        in_headers, req.spill_entries, req.spill_raw, scan.host_idx,
+    );
+    if req.proto.len > 0 {
+        if req.proto == "https" || req.proto == "http" {
+            guard emit_proxy_wire_header_checked(out_wire, "X-Forwarded-Proto", req.proto, budget) else {
+                return false;
+            }
+        } else {
+            guard emit_proxy_wire_header(out_wire, "X-Forwarded-Proto", req.proto, budget) else {
+                return false;
+            }
+        }
+    }
+    let existing_xfh = proxy_internal::resolve_scanned_value(
+        in_headers, req.spill_entries, req.spill_raw, scan.xfh_first_idx,
+    );
+    if trust_xff && existing_xfh.len > 0 {
+        guard emit_proxy_wire_header(out_wire, "X-Forwarded-Host", existing_xfh, budget) else { return false; }
+    } else if orig_host.len > 0 && !config.preserve_host {
+        let host_prechecked = budget.raw_buf_valid &&
+            scan.host_idx >= 0 && (scan.host_idx as i64) < in_headers.entries.len;
+        if host_prechecked {
+            guard emit_proxy_wire_header_checked(out_wire, "X-Forwarded-Host", orig_host, budget) else {
+                return false;
+            }
+        } else {
+            guard emit_proxy_wire_header(out_wire, "X-Forwarded-Host", orig_host, budget) else {
+                return false;
+            }
+        }
+    }
+    if config.emit_rfc7239_forwarded {
+        return emit_proxy_wire_rfc7239_slow(config, req, orig_host, budget, out_wire);
+    }
+    return true;
+}
+
+inline fn emit_proxy_wire_head_framing<B>(
+    in_headers:    const http::HeaderMap&,
+    req:           const ProxyWireReq&,
+    eff_ver:       const u8[:],
+    scan:          const proxy_internal::ProxyReqScan&,
+    needs_zero_cl: bool,
+    budget:        WireEmitBudget&,
+    out_wire:      B&,
+) -> bool {
+    if scan.has_te {
+        guard !budget.emitted_cl && !eff_ver.eq_ascii_fold("HTTP/1.0") else { return false; }
+        guard !budget.emitted_te else { return true; }
+        let te_val = proxy_internal::resolve_scanned_value(
+            in_headers, req.spill_entries, req.spill_raw, scan.te_idx,
+        ).trim_lws();
+        guard te_val.len > 0 &&
+            emit_proxy_wire_header(out_wire, "Transfer-Encoding", te_val, budget) else { return false; }
+        budget.emitted_te = true;
+        return true;
+    }
+    if !budget.emitted_cl && needs_zero_cl {
+        guard emit_proxy_wire_header(out_wire, "Content-Length", "0", budget) else { return false; }
+        budget.emitted_cl = true;
+    }
+    return true;
+}
+
+fn emit_proxy_wire_framing<B>(
+    in_headers: const http::HeaderMap&,
+    req:        const ProxyWireReq&,
+    eff_ver:    const u8[:],
+    scan:       const proxy_internal::ProxyReqScan&,
+    budget:     WireEmitBudget&,
+    out_wire:   B&,
+) -> bool {
+    let needs_zero_cl = req.method == "POST" || req.method == "PUT" || req.method == "PATCH";
+    if req.mode == WirePrepareMode.HeadOnly {
+        return emit_proxy_wire_head_framing(in_headers, req, eff_ver, scan, needs_zero_cl, budget, out_wire);
+    }
+    guard !scan.has_te && !budget.emitted_te else { return false; }
+    if budget.emitted_cl {
+        return scan.first_cl_val == req.body.len;
+    }
+    if req.body.len == 0 {
+        if needs_zero_cl {
+            guard emit_proxy_wire_header(out_wire, "Content-Length", "0", budget) else { return false; }
+            budget.emitted_cl = true;
+        }
+        return true;
+    }
+    var cl_buf: u8[..32] = [];
+    req.body.len.format_i64_dec(cl_buf);
+    guard emit_proxy_wire_header(out_wire, "Content-Length", cl_buf[..], budget) else { return false; }
+    budget.emitted_cl = true;
+    return true;
+}
+
+fn emit_proxy_wire_client_cert_slow<B>(
+    config:   const Config&,
+    budget:   WireEmitBudget&,
+    out_wire: B&,
+) -> bool {
+    let cert_der_len = config.client_cert_der_len;
+    let actual_der_len = config.client_cert_der.len as i32;
+    let eff_der_len = if cert_der_len > 0 { min(cert_der_len, actual_der_len) } else { actual_der_len };
+    guard eff_der_len > 0 && eff_der_len <= http::CLIENT_CERT_MAX_DER_LEN else { return true; }
+    var enc: u8[..8192] = [];
+    if http::encode_client_cert(config.client_cert_der[..eff_der_len], enc) {
+        return emit_proxy_wire_header(out_wire, "Client-Cert", enc[..], budget);
+    }
+    return true;
+}
+
+inline fn emit_proxy_wire_client_cert<B>(
+    config:   const Config&,
+    budget:   WireEmitBudget&,
+    out_wire: B&,
+) -> bool {
+    guard config.forward_client_cert else { return true; }
+    return emit_proxy_wire_client_cert_slow(config, budget, out_wire);
+}
+
+fn emit_proxy_wire_via_multi<B>(
+    rp:         const ReverseProxy&,
+    req:        const ProxyWireReq&,
+    in_headers: const http::HeaderMap&,
+    scan:       const proxy_internal::ProxyReqScan&,
+    budget:     WireEmitBudget&,
+    out_wire:   B&,
+) -> ProxyPrepareStatus {
+    var via_val: u8[..1024] = [];
+    let via_st = proxy_internal::build_via_header_value(
+        in_headers, req.spill_entries, req.spill_raw, scan,
+        rp.config.via_pseudonym[..], rp.config.http_version[..], via_val,
+    );
+    guard via_st == ProxyPrepareStatus.Ok else { return via_st; }
+    if via_val.len > 0 {
+        guard emit_proxy_wire_header(out_wire, "Via", via_val[..], budget) else {
+            return ProxyPrepareStatus.BadRequest400;
+        }
+    }
+    return ProxyPrepareStatus.Ok;
+}
+
+fn emit_proxy_wire_via<B>(
+    rp:         const ReverseProxy&,
+    req:        const ProxyWireReq&,
+    in_headers: const http::HeaderMap&,
+    scan:       const proxy_internal::ProxyReqScan&,
+    budget:     WireEmitBudget&,
+    out_wire:   B&,
+) -> ProxyPrepareStatus {
+    if scan.via_count > 1 {
+        return emit_proxy_wire_via_multi(rp, req, in_headers, scan, budget, out_wire);
+    }
+    let existing = if scan.via_count == 1 {
+        proxy_internal::resolve_scanned_value(in_headers, req.spill_entries, req.spill_raw, scan.via_first_idx)
+    } else {
+        ""
+    };
+    let pseudonym = rp.config.via_pseudonym[..];
+    if existing.len > 0 {
+        let via_prechecked = budget.raw_buf_valid &&
+            scan.via_first_idx >= 0 && (scan.via_first_idx as i64) < in_headers.entries.len;
+        let st = proxy_internal::validate_single_via_existing(existing, pseudonym, via_prechecked);
+        guard st == ProxyPrepareStatus.Ok else { return st; }
+    }
+    let ver_str = if rp.config.http_version[..] == "HTTP/1.1" {
+        "1.1"
+    } else {
+        proxy_internal::via_proto_version(rp.config.http_version[..])
+    };
+    let has_ex = existing.len > 0;
+    let has_ps = pseudonym.len > 0;
+    guard has_ex || has_ps else { return ProxyPrepareStatus.Ok; }
+    if has_ps {
+        let ver_ok = ver_str == "1.1" || ver_str == "1.0" ||
+            proxy_internal::is_valid_header_value_swar(ver_str);
+        guard ver_str.len + 1 + pseudonym.len <= 64 && ver_ok &&
+            proxy_internal::is_valid_header_value_swar(pseudonym) else {
+            return ProxyPrepareStatus.BadRequest400;
+        }
+    }
+    let ex_t = existing.trim_lws_start();
+    let ps_t = if has_ps { pseudonym.trim_lws_end() } else { "" };
+    let val_len = ex_t.len + (if has_ex && has_ps { 2 } else { 0 }) +
+        (if has_ps { ver_str.len + 1 + ps_t.len } else { 0 });
+    guard val_len <= 1024 else { return ProxyPrepareStatus.BadRequest400; }
+    if budget.stack_only {
+        let entry_bytes = core::add_sat_i64(3, val_len);
+        let next_bytes = core::add_sat_i64(budget.hdr_bytes, entry_bytes);
+        guard budget.hdr_count < 128 && entry_bytes <= 2048 && next_bytes <= 8192 else {
+            return ProxyPrepareStatus.BadRequest400;
+        }
+        budget.hdr_count += 1;
+        budget.hdr_bytes = next_bytes;
+    }
+    guard write_wire_via_line(out_wire, ex_t, has_ex, ver_str, ps_t, has_ps) else {
+        return ProxyPrepareStatus.BadRequest400;
+    }
+    return ProxyPrepareStatus.Ok;
+}
+
+fn emit_proxy_wire_injections<B>(
+    rp:         const ReverseProxy&,
+    req:        const ProxyWireReq&,
+    in_headers: const http::HeaderMap&,
+    host_buf:   const u8[:],
+    scan:       const proxy_internal::ProxyReqScan&,
+    budget:     WireEmitBudget&,
+    out_wire:   B&,
+) -> ProxyPrepareStatus {
+    if rp.config.strip_hop_by_hop && scan.allow_ws {
+        guard emit_proxy_wire_header_checked(out_wire, "Connection", "Upgrade", budget) &&
+            emit_proxy_wire_header_checked(out_wire, "Upgrade", "websocket", budget) else {
+            return ProxyPrepareStatus.BadRequest400;
+        }
+    }
+    guard emit_proxy_wire_client_cert(rp.config, budget, out_wire) else {
+        return ProxyPrepareStatus.BadRequest400;
+    }
+    if !rp.config.preserve_host && host_buf.len > 0 {
+        guard !budget.has_host && proxy_internal::is_valid_h1_host_value_fast(host_buf.trim_lws()) &&
+            emit_proxy_wire_header(out_wire, "Host", host_buf, budget) else {
+            return ProxyPrepareStatus.BadRequest400;
+        }
+        budget.has_host = true;
+    }
+    guard emit_proxy_wire_forwarded(in_headers, req, rp.config, scan, budget, out_wire) else {
+        return ProxyPrepareStatus.BadRequest400;
+    }
+    return emit_proxy_wire_via(rp, req, in_headers, scan, budget, out_wire);
+}
+
 fn build_and_serialize_proxy_wire<B>(
     rp:         const ReverseProxy&,
     target:     const UpstreamTarget&,
@@ -551,8 +1207,7 @@ fn build_and_serialize_proxy_wire<B>(
     in_headers: const http::HeaderMap&,
     out_wire:   B&,
 ) -> ProxyPrepareStatus {
-    var forward_headers = http::HeaderMap { .. };
-    var forward_arena = http::OverflowArena { .. };
+    out_wire.clear();
     var host_buf: u8[..160] = [];
     let up_scheme = if target.use_tls { proxy_internal::UpstreamScheme.Https } else {
         proxy_internal::UpstreamScheme.Http
@@ -560,37 +1215,70 @@ fn build_and_serialize_proxy_wire<B>(
     guard proxy_internal::format_upstream_authority(
         target.host[..], target.port, up_scheme, rp.config.preserve_host, host_buf,
     ) else { return ProxyPrepareStatus.BadRequest400; }
-    let hdr_st = filter_and_forward_headers_status_impl(
-        in_headers, req.spill_entries, req.spill_raw, forward_headers, forward_arena,
-        req.client_ip, req.proto, host_buf[..], rp.config, req.method,
-    );
-    guard hdr_st == ProxyPrepareStatus.Ok else { return hdr_st; }
-    let mf_st = proxy_internal::apply_max_forwards_policy_spill(req.method, forward_headers, forward_arena);
-    guard mf_st == ProxyPrepareStatus.Ok else { return mf_st; }
 
-    let ok_framing = if req.mode == WirePrepareMode.HeadOnly {
-        proxy_internal::ensure_forwarded_head_framing_spill(
-            in_headers, req.spill_entries, req.spill_raw, forward_headers, forward_arena,
-            req.method, rp.config.http_version[..],
-        )
-    } else {
-        proxy_internal::ensure_forwarded_body_framing_spill(forward_headers, forward_arena, req.body, req.method)
-    };
-    guard ok_framing else { return ProxyPrepareStatus.BadRequest400; }
-    if req.spill_policy == HeaderSpillPolicy.StackOnly {
-        guard forward_arena.spill_raw.len == 0 && forward_arena.spill_entries.len == 0 else {
-            return ProxyPrepareStatus.BadRequest400;
+    var scan = proxy_internal::ProxyReqScan { .. };
+    guard proxy_internal::scan_proxy_request_headers(
+        in_headers, req.spill_entries, req.spill_raw, rp.config, req.method, scan,
+    ) else { return ProxyPrepareStatus.BadRequest400; }
+
+    let is_mf_method = req.method.len >= 5 &&
+        (req.method.eq_ascii_fold("TRACE") || req.method.eq_ascii_fold("OPTIONS"));
+    if is_mf_method {
+        guard !scan.mf_bad else { return ProxyPrepareStatus.BadRequest400; }
+        // RFC 9110 Section 7.6.2: Max-Forwards - MUST NOT forward the request when Max-Forwards is zero.
+        guard !(scan.mf_found && scan.mf_hops == 0) else {
+            return ProxyPrepareStatus.MaxForwardsZeroLocal;
         }
     }
 
     let wire_body = if req.mode == WirePrepareMode.HeadOnly { "" } else { req.body };
-    return if serialize_upstream_request_spill(
-        req.method, req.uri, forward_headers, forward_arena, wire_body, out_wire, rp.config.http_version[..],
-    ) {
-        ProxyPrepareStatus.Ok
-    } else {
-        ProxyPrepareStatus.BadRequest400
+    let eff_target = if req.uri.len > 0 { req.uri } else { "/" };
+    let eff_ver = if rp.config.http_version.len > 0 { rp.config.http_version[..] } else { "HTTP/1.1" };
+    let valid_ver = eff_ver == "HTTP/1.1" || eff_ver == "HTTP/1.0";
+    let is_connect = req.method.len == 7 && req.method.eq_ascii_fold("CONNECT");
+    guard (is_common_h1_method(req.method) || http::is_valid_header_name(req.method)) &&
+        proxy_internal::is_valid_h1_request_target_fast(eff_target) &&
+        valid_ver &&
+        (!is_connect || (wire_body.len == 0 && wire::is_valid_h1_authority_target(eff_target))) else {
+        return ProxyPrepareStatus.BadRequest400;
+    }
+
+    var committed = false;
+    defer if !committed { out_wire.clear(); };
+    guard write_wire_req_line(out_wire, req.method, eff_target, eff_ver) else {
+        return ProxyPrepareStatus.BadRequest400;
+    }
+
+    var budget = WireEmitBudget {
+        stack_only:    req.spill_policy == HeaderSpillPolicy.StackOnly,
+        raw_buf_valid: proxy_internal::is_valid_header_value_swar(in_headers.raw_buf[..]),
+        ..
     };
+    guard emit_filtered_entries_to_wire(
+        in_headers.entries[..], in_headers, req.spill_entries, req.spill_raw,
+        rp.config, scan, is_mf_method, budget, out_wire,
+    ) else { return ProxyPrepareStatus.BadRequest400; }
+    if req.spill_entries.len > 0 {
+        guard emit_filtered_entries_to_wire(
+            req.spill_entries, in_headers, req.spill_entries, req.spill_raw,
+            rp.config, scan, is_mf_method, budget, out_wire,
+        ) else { return ProxyPrepareStatus.BadRequest400; }
+    }
+
+    let inj_st = emit_proxy_wire_injections(rp, req, in_headers, host_buf[..], scan, budget, out_wire);
+    guard inj_st == ProxyPrepareStatus.Ok else { return inj_st; }
+    guard emit_proxy_wire_framing(in_headers, req, eff_ver, scan, budget, out_wire) else {
+        return ProxyPrepareStatus.BadRequest400;
+    }
+    guard !(is_connect && (budget.emitted_te || budget.emitted_cl)) else {
+        return ProxyPrepareStatus.BadRequest400;
+    }
+    guard eff_ver != "HTTP/1.1" || budget.has_host else { return ProxyPrepareStatus.BadRequest400; }
+    guard write_wire_end_and_body(out_wire, wire_body) else {
+        return ProxyPrepareStatus.BadRequest400;
+    }
+    committed = true;
+    return ProxyPrepareStatus.Ok;
 }
 
 // Defense(proxy-drop-metric): Rolls back active_conns, clears out_wire, and increments
@@ -1116,11 +1804,14 @@ fn process_and_filter_upstream_response_headers<B>(
         accel.incremental_preferred = true;
         accel.disable_buffering = true;
     }
+    var resp_conn = proxy_internal::ProxyConnTokens { .. };
+    proxy_internal::collect_proxy_conn_tokens(in_headers, in_headers.entries[..0], "", resp_conn);
     var first_loc_entry_idx: i64 = -1;
     for entry_idx in in_headers.entries.len {
-        guard proxy_internal::filter_single_upstream_response_header(
+        guard proxy_internal::filter_single_upstream_response_header_with_conn(
             in_headers,
             entry_idx,
+            resp_conn,
             backend_url_prefix,
             public_url_prefix,
             out_headers,
