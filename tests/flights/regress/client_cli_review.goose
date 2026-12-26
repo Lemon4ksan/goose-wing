@@ -10,6 +10,8 @@ namespace flight_client_cli_review;
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_path from "Lemon4ksan/goose-path@v0.1.0";
+import cli from "Lemon4ksan/goose-cli@v0.1.0";
 import wing from "../../..";
 import wing.cli.args;
 import wing.cli.rules;
@@ -337,6 +339,58 @@ fn test_client_pipeline_and_cli_regressions(t: lit::T&) {
         var res_sse = http::Response { .. };
         sub.assert_true(handle_httpbin_sse("", req_sse, res_sse), "SSE overflow handled");
         sub.assert_eq(res_sse.status_code, 400, "SSE Last-Event-ID at u64::MAX rejected with 400 instead of repeating ID");
+    };
+
+    t.run("Phase A: goose-cli scanner flags and goose-path basename safety") { sub =>
+        var cfg1 = CliConfig { .. };
+        let argv1 = [
+            "wing", "-sSfL", "-XPUT", "--http1.1", "--connect-timeout=2.5",
+            "--max-redirs=5", "--retry=3", "--header=X-Trace: ok",
+            "--", "https://example.com/dir%2Freport%201.txt?dl=1",
+        ];
+        sub.assert_true(parse_cli_args(argv1[..], cfg1), "short clusters, --flag=val, and -- parsed");
+        sub.assert_true(cfg1.silent && cfg1.show_error && cfg1.fail_on_error && cfg1.follow_redirects, "cluster -sSfL applied");
+        sub.assert_bytes_eq(cfg1.method[..], "PUT", "attached short value -XPUT parsed");
+        sub.assert_true(cfg1.http1_1_only, "--http1.1 parsed");
+        sub.assert_eq(cfg1.connect_timeout_ms, 2500, "--connect-timeout=2.5 parsed 2500ms");
+        sub.assert_eq(cfg1.max_redirects, 5, "--max-redirs=5 parsed");
+        sub.assert_eq(cfg1.max_retries, 3, "--retry=3 parsed");
+        sub.assert_eq(cfg1.headers.len, 1, "--header=X-Trace: ok parsed");
+
+        var cfg_h10 = CliConfig { .. };
+        let argv_h10 = ["wing", "--http1.0", "-4", "-O", "https://example.com/a/b/file.bin"];
+        sub.assert_true(parse_cli_args(argv_h10[..], cfg_h10), "--http1.0 and -4 parsed");
+        sub.assert_true(cfg_h10.http1_0 && cfg_h10.ip_family == net::IpFamily.Ipv4Only, "http1.0 + ipv4");
+        sub.assert_bytes_eq(cfg_h10.output_file[..], "file.bin", "-O basename extracted");
+
+        var cfg_srv = CliConfig { .. };
+        let argv_srv = ["wing", "serve", "-p8081", "-r", "GET /ok -> 200 'ok'", "-f", "sc.txt", "--max-reqs=10"];
+        sub.assert_true(parse_cli_args(argv_srv[..], cfg_srv), "serve mode -p8081, -r, -f, -n parsed");
+        sub.assert_eq(cfg_srv.mode, CliMode.Serve, "serve mode active");
+        sub.assert_eq(cfg_srv.port, 8081, "-p8081 port parsed");
+        sub.assert_eq(cfg_srv.inline_routes.len, 1, "serve -r route added");
+        sub.assert_bytes_eq(cfg_srv.scenario_file[..], "sc.txt", "serve -f scenario path");
+
+        var cfg_bad = CliConfig { .. };
+        let argv_bad_bool = ["wing", "--verbose=1", "https://example.com"];
+        sub.assert_false(parse_cli_args(argv_bad_bool[..], cfg_bad), "inline value on bool flag rejected");
+
+        var cfg_nul = CliConfig { .. };
+        let argv_nul = ["wing", "https://example.com/a\x00b"];
+        sub.assert_false(parse_cli_args(argv_nul[..], cfg_nul), "embedded NUL in argv rejected");
+
+        var cfg_unk = CliConfig { .. };
+        let argv_unk = ["wing", "--no-such-flag"];
+        sub.assert_false(parse_cli_args(argv_unk[..], cfg_unk), "unknown trailing flag rejected");
+
+        sub.assert_bytes_eq(extract_remote_filename("https://ex.test/dir%2Fhello%20world.txt")[..], "hello world.txt", "percent-decoded safe basename");
+        sub.assert_bytes_eq(extract_remote_filename("https://ex.test/CON.txt")[..], "index.html", "Windows CON reserved device rejected");
+        sub.assert_bytes_eq(extract_remote_filename("https://ex.test/COM1")[..], "index.html", "Windows COM1 reserved device rejected");
+        sub.assert_bytes_eq(extract_remote_filename("https://ex.test/LPT\xC2\xB9.log")[..], "index.html", "Windows superscript LPT1 rejected");
+        sub.assert_bytes_eq(extract_remote_filename("https://ex.test/file:ads")[..], "index.html", "NTFS ADS colon rejected");
+        sub.assert_bytes_eq(extract_remote_filename("https://ex.test/.hidden")[..], "index.html", "leading dot hidden file rejected");
+        sub.assert_bytes_eq(extract_remote_filename("https://ex.test/a%00b.txt")[..], "index.html", "percent-encoded NUL rejected");
+        sub.assert_bytes_eq(extract_remote_filename("https://ex.test/bad%ZZ.txt")[..], "index.html", "malformed percent escape rejected");
     };
 }
 

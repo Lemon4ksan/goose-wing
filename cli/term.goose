@@ -4,6 +4,8 @@
 // Streaming ANSI terminal formatter for HTTP status lines, headers, and server logs.
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_path from "Lemon4ksan/goose-path@v0.1.0";
+import cli from "Lemon4ksan/goose-cli@v0.1.0";
 import os;
 import wing from "..";
 import args;

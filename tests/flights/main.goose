@@ -6,6 +6,8 @@
 // in an isolated OS subprocess via `--flight <name>`.
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_path from "Lemon4ksan/goose-path@v0.1.0";
+import cli from "Lemon4ksan/goose-cli@v0.1.0";
 import json;
 import wing from "../..";
 import wing.cli.args;

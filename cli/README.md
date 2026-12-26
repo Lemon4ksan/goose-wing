@@ -36,24 +36,24 @@ struct FormFieldSpec { .. }
 struct CliConfig { .. }
 
 fn parse_cli_args<S>(argv: const S[:], cfg: CliConfig&) -> bool
-fn step_cli_arg<S>(argv: const S[:], idx: i64&, cfg: CliConfig&) -> bool
-fn apply_cli_boolean_flag(arg: const u8[:], cfg: CliConfig&) -> bool
-fn apply_cli_string_opt<S>(argv: const S[:], idx: i64&, arg: const u8[:], cfg: CliConfig&) -> bool
-fn apply_cli_payload_opt<S>(argv: const S[:], idx: i64&, arg: const u8[:], cfg: CliConfig&) -> bool
-fn apply_cli_numeric_opt<S>(argv: const S[:], idx: i64&, arg: const u8[:], cfg: CliConfig&) -> bool
+fn step_cli_arg<S>(sc: cli::Scanner&, argv: const S[:], cfg: CliConfig&) -> bool, bool
+fn apply_cli_boolean_flag(tok: const cli::Token&, cfg: CliConfig&) -> bool, bool
+fn apply_cli_string_opt<S>(sc: cli::Scanner&, argv: const S[:], tok: const cli::Token&, cfg: CliConfig&) -> bool, bool
+fn apply_cli_payload_opt<S>(sc: cli::Scanner&, argv: const S[:], tok: const cli::Token&, cfg: CliConfig&) -> bool, bool
+fn apply_cli_numeric_opt<S>(sc: cli::Scanner&, argv: const S[:], tok: const cli::Token&, cfg: CliConfig&) -> bool, bool
 fn finalize_cli_config(cfg: CliConfig&) -> bool
-fn parse_header_flag(raw: const u8[:], out_pair: HeaderPair&) -> bool
-fn load_headers_from_text(text: const u8[:], cfg: CliConfig&) -> bool
-fn apply_header_or_file_flag(val: const u8[:], cfg: CliConfig&) -> bool
+fn parse_header_flag(raw: const u8[:], cfg: CliConfig&) -> bool
+fn load_headers_from_text(content: const u8[:], cfg: CliConfig&) -> bool
+fn apply_header_or_file_flag(raw: const u8[:], cfg: CliConfig&) -> bool
 fn parse_user_flag(raw: const u8[:], cfg: CliConfig&) -> bool
 fn normalize_noproxy_host(raw: const u8[:]) -> const u8[:]
 fn host_matches_noproxy_token(host: const u8[:], token: const u8[:]) -> bool
 fn parse_resolve_flag(raw: const u8[:], cfg: CliConfig&) -> bool
-fn parse_form_flag(raw: const u8[:], out_spec: FormFieldSpec&) -> bool
-fn load_data_arg(raw: const u8[:], out_buf: u8[>..]&) -> bool
-fn apply_data_urlencode_arg(raw: const u8[:], out_buf: u8[>..]&) -> bool
-fn extract_remote_filename(url_str: const u8[:]) -> const u8[:]
-fn apply_cookie_arg(val: const u8[:], cfg: CliConfig&)
+fn parse_form_flag(raw: const u8[:], cfg: CliConfig&, literal_only: bool = false) -> bool
+fn load_data_arg(raw: const u8[:], allow_at_file: bool, cfg: CliConfig&) -> bool
+fn apply_data_urlencode_arg(raw: const u8[:], cfg: CliConfig&) -> bool
+fn extract_remote_filename(url: const u8[:]) -> u8[..256]
+fn apply_cookie_arg(val: const u8[:], cfg: CliConfig&) -> bool
 fn apply_continue_at_opt(val: const u8[:], cfg: CliConfig&) -> bool
 fn assign_positional_url(arg: const u8[:], cfg: CliConfig&) -> bool
 ```
@@ -62,8 +62,11 @@ fn assign_positional_url(arg: const u8[:], cfg: CliConfig&) -> bool
 entries for `-H` flags, `ResolveEntry` overrides for `--resolve host:port:ip`,
 `FormFieldSpec` entries for `-F` multipart fields, body payload, authentication
 credentials, timeouts, TLS verification options, proxy settings, cookie jar
-paths, and server scenario options. On invalid flag syntax or missing option
-values, `parse_cli_args` returns `false`.
+paths, and server scenario options. Flag scanning uses
+`Lemon4ksan/goose-cli@v0.1.0` (`cli::Scanner`) and remote filename validation
+uses `Lemon4ksan/goose-path@v0.1.0` (`goose_path::basename`,
+`validate_out_vfs_segment`) after strict single-pass percent-decoding. On
+invalid flag syntax or missing option values, `parse_cli_args` returns `false`.
 
 ### HTTP Client Execution & Multipart Builder (`cli/client.goose`)
 
