@@ -531,14 +531,17 @@ func runHTTP3ServerSuite(rec *testRecorder, http3Exe string) {
 		}
 	}
 
-	// Baseline 2: QUIC v1 Initial (1200B)
+	// Baseline 2: Unencrypted / corrupted QUIC v1 Initial (1200B) MUST be discarded (RFC 9001 Section 5)
 	{
 		initPkt := buildQUICInitial(0x00000001, dcid, scid, nil, []byte{0x01, '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'}, 1200, 0xC0)
-		resp, err := sendUDPAndRecv(addr, initPkt, 1500*time.Millisecond)
-		if err == nil && len(resp) >= 30 && resp[0]&0xC0 == 0xC0 && binary.BigEndian.Uint32(resp[1:5]) == 1 {
-			rec.add("http3_srv", "quic_base", "quic_v1_initial_1200B", "PASS", "QUIC v1 Initial response", fmt.Sprintf("len=%d hex=%x", len(resp), resp[:minInt(len(resp), 28)]), "")
+		resp, err := sendUDPAndRecv(addr, initPkt, 300*time.Millisecond)
+		alive, deathNote := checkAliveOrRestart("unencrypted_quic_v1_initial_1200B")
+		if !alive {
+			rec.add("http3_srv", "quic_base", "quic_v1_initial_1200B", "FAIL", "discard unencrypted Initial and stay alive", deathNote, "")
+		} else if err != nil || len(resp) == 0 {
+			rec.add("http3_srv", "quic_base", "quic_v1_initial_1200B", "PASS", "discard unencrypted Initial (RFC 9001 Section 5)", "discarded (server alive)", "")
 		} else {
-			rec.add("http3_srv", "quic_base", "quic_v1_initial_1200B", "FAIL", "QUIC v1 Initial response", fmt.Sprintf("err=%v len=%d", err, len(resp)), "")
+			rec.add("http3_srv", "quic_base", "quic_v1_initial_1200B", "FAIL", "discard unencrypted Initial (RFC 9001 Section 5)", fmt.Sprintf("unexpected resp len=%d hex=%x", len(resp), resp[:minInt(len(resp), 28)]), "")
 		}
 	}
 

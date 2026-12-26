@@ -1508,13 +1508,17 @@ func runLegacyHTTP3NoiseSuite(rec *testRecorder, http3Exe string) {
 		{"udp_dns_query", dnsPkt, true, false, false, "silently discard DNS query"},
 		{"udp_stun_binding", stunPkt, true, false, false, "silently discard STUN (must not emit 4B frame)"},
 		{"udp_ntp_v4", ntpPkt, true, false, false, "silently discard NTP"},
-		{"udp_ssdp_msearch", ssdpPkt, true, false, false, "silently discard SSDP"},
+		// RFC 9000 Section 10.3: SSDP begins with 'M' (0x4D = 0b01001101, short-header Fixed Bit=1)
+		// and len > 42, so emitting a strictly shorter Stateless Reset OR silently discarding is valid.
+		{"udp_ssdp_msearch", ssdpPkt, false, false, false, "discard or emit strictly shorter Stateless Reset (RFC 9000 Section 10.3)"},
 		{"udp_snmpv1_get", snmpPkt, true, false, false, "silently discard SNMPv1"},
 		{"udp_quic_draft29_vn", buildQUICInitial(0xff00001d, dcid, scid, nil, []byte("d29"), 1200, 0xC0), false, true, false, "Version Negotiation for draft-29"},
 		{"udp_quic_mvfst_vn", buildQUICInitial(0xfaceb002, dcid, scid, nil, []byte("mv"), 1200, 0xC0), false, true, false, "Version Negotiation for mvfst"},
-		{"udp_quic_v2_initial", buildQUICInitial(0x6b3343cf, dcid, scid, nil, []byte("v2"), 1200, 0xC0), false, false, true, "Version Negotiation (RFC 9369) or discard without crash"},
+		{"udp_quic_v2_initial", buildQUICInitial(0x6b3343cf, dcid, scid, nil, []byte("v2"), 1200, 0xC0), false, false, false, "QUIC v2 (RFC 9369) invalid Initial discarded cleanly without crash"},
 		{"udp_quic_coalesced_2x", coalesced2x, false, false, false, "handle coalesced 2x packets without crash"},
-		{"udp_jumbo_4096B", bytes.Repeat([]byte{0x5A}, 4096), true, false, false, "discard oversized 4KB UDP datagram cleanly"},
+		// RFC 9000 Section 10.3: 0x5A has short-header Fixed Bit=1 (0b01011010) and len 4096 > 42,
+		// so emitting a strictly shorter Stateless Reset OR silently discarding is valid.
+		{"udp_jumbo_4096B", bytes.Repeat([]byte{0x5A}, 4096), false, false, false, "discard or emit strictly shorter Stateless Reset (RFC 9000 Section 10.3)"},
 		{"udp_1200B_zeros", make([]byte, 1200), true, false, false, "silently discard 1200B all-zeros (fixed-bit=0, RFC 9000)"},
 		{"udp_1200B_0xff", bytes.Repeat([]byte{0xff}, 1200), true, false, false, "silently discard 1200B all-0xff"},
 	}

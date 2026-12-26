@@ -594,13 +594,12 @@ fn serve_h3(server: HttpServer&, udp_fd: i64, max_datagrams: i64 = 1) -> i64 {
 // Public HTTP/3 and QUIC server endpoint state (RFC 9000, RFC 9114, RFC 9204).
 // Encapsulates TLS 1.3 encrypted `QuicServerEndpoint`, `H3EdgeSession` state, and credentials.
 struct H3ServerEndpoint {
-    conn:               http3::Connection                 = http3::Connection { .. },
-    quic_ep:            quic::QuicServerEndpoint          = quic::QuicServerEndpoint { .. },
-    allow_plaintext_h3: bool                              = false,
-    tls_sni:            u8[..255]                         = [],
-    cert_pem:           u8[..8192]                        = [],
-    key_pem:            u8[..4096]                        = [],
-    edge_state:         server_internal::H3EdgeSmallState = server_internal::H3EdgeSmallState { .. },
+    conn:       http3::Connection                 = http3::Connection { .. },
+    quic_ep:    quic::QuicServerEndpoint          = quic::QuicServerEndpoint { .. },
+    tls_sni:    u8[..255]                         = [],
+    cert_pem:   u8[..8192]                        = [],
+    key_pem:    u8[..4096]                        = [],
+    edge_state: server_internal::H3EdgeSmallState = server_internal::H3EdgeSmallState { .. },
 }
 
 fn new_h3_server_endpoint(
@@ -653,14 +652,18 @@ fn handle_h3_quic_datagram_peer<B>(
     guard datagram.len > 0 && eff_auth == tls::TlsClientAuthMode.None else { return false; }
     out_wire.clear();
 
-    if (datagram[0] & 0x80) != 0 {
-        let quic_hdr, ok_qhdr = quic::parse_header(datagram);
-        guard ok_qhdr else { return false; }
-        if quic_hdr.version != rfc::QUIC_VERSION_1 && quic_hdr.version != rfc::QUIC_VERSION_NEGOTIATION {
+    if datagram.len >= 5 && (datagram[0] & 0x80) != 0 {
+        let ver = core::read_be_u32(datagram, 1);
+        if ver == rfc::QUIC_VERSION_NEGOTIATION {
+            return false;
+        }
+        if ver != rfc::QUIC_VERSION_1 && ver != rfc::QUIC_VERSION_2 {
             // RFC 9000 Section 6.1: Version Negotiation - Only respond to packets >= 1200 bytes.
             guard datagram.len >= (rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN as i64) else {
                 return false;
             }
+            let quic_hdr, ok_qhdr = quic::parse_header(datagram);
+            guard ok_qhdr else { return false; }
             server_internal::encode_quic_version_negotiation(quic_hdr, out_wire);
             let _ = out_dst_ip.try_set(client_ip);
             out_dst_port = client_port;

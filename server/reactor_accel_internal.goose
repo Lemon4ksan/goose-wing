@@ -1560,8 +1560,10 @@ fn h3_poll_conn_edge_events(
         guard http3::h3_edge_poll_event(h3_sess, hev) else { break; }
         // Defense(h3-edge-event-filter): Handles control/reset events before allocating stream
         // slots and resets overflowed streams.
-        if hev.kind == http3::H3EdgeEventKind.GoAway || hev.kind == http3::H3EdgeEventKind.ProtocolError {
-            continue;
+        if hev.kind == http3::H3EdgeEventKind.GoAway { continue; }
+        if hev.kind == http3::H3EdgeEventKind.ProtocolError {
+            quic::quic_server_close_conn(qep, conn_id, hev.error_code, "h3 protocol error");
+            break;
         }
         let existing_only = hev.kind == http3::H3EdgeEventKind.RequestEnd ||
             hev.kind == http3::H3EdgeEventKind.StreamReset;
@@ -1601,8 +1603,6 @@ fn h3_poll_conn_edge_events(
             h3_dispatch_completed_edge_stream(
                 server, qep, state, conn_idx, conn_id, s_idx, now_ns, req_body_tmp, served,
             );
-        } else if hev.kind == http3::H3EdgeEventKind.StreamReset {
-            h3_release_stream_slot(state, s_idx);
         }
     }
 }
@@ -2123,8 +2123,12 @@ inline fn h3_poll_small_edge_events(
     qpack_tx:  u8[>..]&,
 ) {
     while http3::h3_edge_poll_event(conn_slot.h3_sess, hev) {
-        if hev.kind == http3::H3EdgeEventKind.GoAway || hev.kind == http3::H3EdgeEventKind.ProtocolError {
+        if hev.kind == http3::H3EdgeEventKind.GoAway {
             continue;
+        }
+        if hev.kind == http3::H3EdgeEventKind.ProtocolError {
+            quic::quic_server_close_conn(qep, conn_id, hev.error_code, "h3 protocol error");
+            break;
         }
         if hev.kind == http3::H3EdgeEventKind.RequestEnd || hev.kind == http3::H3EdgeEventKind.StreamReset {
             let found_r = h3_small_find_active_req(state, conn_id, hev.stream_id);
@@ -2251,15 +2255,27 @@ fn h3_step_small_quic_events(
     h3_small_flush_pending_tx(qep, state);
 }
 
+// Encodes an RFC 9000 Section 17.2.1 Version Negotiation packet advertising QUIC v1 and QUIC v2
+// (RFC 9369) into `out_wire` using checked capacity guards, clearing `out_wire` on overflow.
 fn encode_quic_version_negotiation<B>(hdr: const quic::QuicHeader&, out_wire: B&) {
     out_wire.clear();
-    out_wire.push(0xC0);
-    out_wire.append_u32_be(rfc::QUIC_VERSION_NEGOTIATION);
-    out_wire.push(hdr.scid.len as u8);
-    out_wire.append(hdr.scid[..]);
-    out_wire.push(hdr.dcid.len as u8);
-    out_wire.append(hdr.dcid[..]);
-    out_wire.append_u32_be(rfc::QUIC_VERSION_1);
+    var ver_buf: u8[..4] = [];
+    var v1_buf:  u8[..4] = [];
+    var v2_buf:  u8[..4] = [];
+    ver_buf.append_u32_be(rfc::QUIC_VERSION_NEGOTIATION);
+    v1_buf.append_u32_be(rfc::QUIC_VERSION_1);
+    v2_buf.append_u32_be(rfc::QUIC_VERSION_2);
+    let ok = out_wire.try_push(0xC0)
+        && out_wire.try_append(ver_buf[..])
+        && out_wire.try_push(hdr.scid.len as u8)
+        && out_wire.try_append(hdr.scid[..])
+        && out_wire.try_push(hdr.dcid.len as u8)
+        && out_wire.try_append(hdr.dcid[..])
+        && out_wire.try_append(v1_buf[..])
+        && out_wire.try_append(v2_buf[..]);
+    if !ok {
+        out_wire.clear();
+    }
 }
 
 // Defense(l2-ipv6-distinct-ip): Formats all 16 IPv6 bytes instead of a constant "ipv6-l2" tag so

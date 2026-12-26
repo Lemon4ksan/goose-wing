@@ -1721,7 +1721,40 @@ func runRound2BoGoClientFaults(rec *testRecorder, bogoShimExe string, pki *testP
 				nst = append(nst, 0x00, 0x00)                   // extensions
 				nstMsg := makeHandshakeMsg(HSNewSessionTicket, nst)
 				_, _ = conn.Write(apTx.sealRecord(RecHandshake, nstMsg))
-				out := classifyResponse(conn, apRx, nil, 1500*time.Millisecond)
+				// Drain optional middlebox CCS and Client Finished before reading the client's
+				// post-handshake fatal alert triggered by ticket_lifetime > 604800s.
+				var out wireOutcome
+				for step := 0; step < 4; step++ {
+					rec, rerr := readTLSRecord(conn, 1500*time.Millisecond)
+					if rerr != nil {
+						out = wireOutcome{kind: "EOF", detail: rerr.Error()}
+						break
+					}
+					if rec.typ == RecCCS {
+						continue
+					}
+					if rec.typ == RecAlert && len(rec.payload) >= 2 {
+						out = wireOutcome{kind: "ALERT", detail: fmt.Sprintf("plain Alert(%s)", alertName(rec.payload[1]))}
+						break
+					}
+					if rec.typ == RecAppData {
+						if it, pt, oerr := hsRx.openRecord(rec); oerr == nil {
+							if it == RecHandshake && len(pt) >= 4 && pt[0] == HSFinished {
+								continue
+							}
+							if it == RecAlert && len(pt) >= 2 {
+								out = wireOutcome{kind: "ENC_ALERT", detail: fmt.Sprintf("enc(hs) Alert(%s)", alertName(pt[1]))}
+								break
+							}
+						}
+						if it, pt, oerr := apRx.openRecord(rec); oerr == nil {
+							if it == RecAlert && len(pt) >= 2 {
+								out = wireOutcome{kind: "ENC_ALERT", detail: fmt.Sprintf("enc(app) Alert(%s)", alertName(pt[1]))}
+								break
+							}
+						}
+					}
+				}
 				done <- "client_resp:" + out.detail
 				return
 			}

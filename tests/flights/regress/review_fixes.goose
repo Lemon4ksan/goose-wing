@@ -14,6 +14,7 @@ namespace cookie = wing_cookie;
 namespace core = wing_core;
 namespace http = wing_http;
 namespace http_internal = wing_http_internal;
+namespace quic = wing_quic;
 namespace rfc = wing_rfc;
 namespace security = wing_security;
 namespace server = wing_server;
@@ -611,10 +612,72 @@ fn test_tls_crypto_x509_and_cipher_selection() {
     );
 }
 
+fn test_h3_quic_v2_and_vn_regression() {
+    var srv = server::new_http_server("127.0.0.1", 8443);
+    defer server::destroy_http_server(srv);
+    var ep = server::new_h3_server_endpoint();
+    defer server::close_h3_server_endpoint(ep);
+
+    // Build unknown-version QUIC long header packet (version 0x5A5A5A5A)
+    var short_vn_probe: u8[..64] = [];
+    assert(short_vn_probe.try_push(0xC0));
+    short_vn_probe.append_u32_be(0x5A5A5A5A);
+    assert(short_vn_probe.try_push(8));
+    assert(short_vn_probe.try_append("\x88\x77\x66\x55\x44\x33\x22\x11"));
+    assert(short_vn_probe.try_push(8));
+    assert(short_vn_probe.try_append("\x11\x22\x33\x44\x55\x66\x77\x88"));
+
+    var out_wire: u8[..2048] = [];
+    var dst_ip:   u8[..64]   = [];
+    var dst_port: u16        = 0;
+    // RFC 9000 Section 6.1: unknown version < 1200B MUST be silently discarded
+    assert(!server::handle_h3_quic_datagram_peer(
+        srv, ep, "127.0.0.1", 51000, short_vn_probe[..], 1000000000, out_wire, dst_ip, dst_port,
+    ));
+
+    // >= 1200B unknown version -> Version Negotiation advertising BOTH QUIC v1 and QUIC v2
+    var full_vn_probe: u8[..1200] = [];
+    assert(full_vn_probe.try_append(short_vn_probe[..]));
+    while full_vn_probe.len < 1200 {
+        let _ = full_vn_probe.try_push(0);
+    }
+    assert(server::handle_h3_quic_datagram_peer(
+        srv, ep, "127.0.0.1", 51001, full_vn_probe[..], 1000000000, out_wire, dst_ip, dst_port,
+    ));
+    assert(out_wire.len == 31 && (out_wire[0] & 0x80) != 0);
+    assert(core::read_be_u32(out_wire[..], 1) == rfc::QUIC_VERSION_NEGOTIATION);
+    assert(out_wire[5] == 8 && out_wire[6..14] == "\x11\x22\x33\x44\x55\x66\x77\x88");
+    assert(out_wire[14] == 8 && out_wire[15..23] == "\x88\x77\x66\x55\x44\x33\x22\x11");
+    assert(core::read_be_u32(out_wire[..], 23) == rfc::QUIC_VERSION_1);
+    assert(core::read_be_u32(out_wire[..], 27) == rfc::QUIC_VERSION_2);
+    assert(dst_ip[..] == "127.0.0.1" && dst_port == 51001);
+
+    // Checked capacity rollback on encode_quic_version_negotiation
+    let parsed_hdr, ok_hdr = quic::parse_header(full_vn_probe[..]);
+    assert(ok_hdr);
+    var tiny_out: u8[..16] = [];
+    server_internal::encode_quic_version_negotiation(parsed_hdr, tiny_out);
+    assert(tiny_out.len == 0);
+
+    // QUIC v2 (0x6B3343CF) with masked reserved bits (0x0C) must NOT emit Version Negotiation
+    var v2_probe: u8[..1200] = [];
+    assert(v2_probe.try_push(0xDF));
+    v2_probe.append_u32_be(rfc::QUIC_VERSION_2);
+    assert(v2_probe.try_append(short_vn_probe[5..]));
+    while v2_probe.len < 1200 {
+        let _ = v2_probe.try_push(0);
+    }
+    let got_v2_reply = server::handle_h3_quic_datagram_peer(
+        srv, ep, "127.0.0.1", 51002, v2_probe[..], 1000000000, out_wire, dst_ip, dst_port,
+    );
+    assert(!got_v2_reply || core::read_be_u32(out_wire[..], 1) != rfc::QUIC_VERSION_NEGOTIATION);
+}
+
 fn run() -> i32 {
     test_pipeline_64_slot_and_user_stages();
     test_server_time_methods_h2_and_memo();
     test_http_sfv_dcb_and_cache_lru();
     test_tls_crypto_x509_and_cipher_selection();
+    test_h3_quic_v2_and_vn_regression();
     return 0;
 }

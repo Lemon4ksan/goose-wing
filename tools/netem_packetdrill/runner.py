@@ -7,13 +7,13 @@
 tc netem & packetdrill verification runner for `goose-wing`.
 
 In `--local` mode (Windows/macOS/Linux):
-  1. Launches `tools/http3/server.goose` and `tools/http3/client.goose` through a
-     deterministic userspace UDP chaos proxy injecting packet loss, jittered
-     delay, packet duplication, and out-of-order reordering.
+  1. Launches `tools/http3/server.goose` and the encrypted QUIC/H3 UDP probe
+     client (`tools/h3spec/udp_probe.goose`) through a deterministic userspace
+     UDP chaos proxy injecting packet loss, jittered delay, packet duplication,
+     and out-of-order reordering.
   2. Parses and validates syntax, timing grammar, TCP flags, sequence ranges,
-     and protocol edge-case invariants of all three Google `packetdrill` `.pkt`
-     scripts (`tcp_syn_retransmit.pkt`, `tcp_rst_midstream.pkt`,
-     `tcp_zero_window.pkt`) and verifies `netem_quic_test.sh`.
+     and protocol edge-case invariants of all five Google `packetdrill` `.pkt`
+     scripts and verifies `netem_quic_test.sh`.
 
 In `--docker` mode (Linux with `--cap-add=NET_ADMIN`):
   Builds and executes `tools/netem_packetdrill/Dockerfile` running live kernel
@@ -25,7 +25,6 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import io
-import os
 import random
 import re
 import socket
@@ -60,10 +59,8 @@ ROOT_DIR = SUITE_DIR.parent.parent
 TOOLS_DIR = ROOT_DIR / "tools"
 
 
-def _load_http3_runner() -> Any:
-    spec = importlib.util.spec_from_file_location(
-        "http3_runner_for_netem", TOOLS_DIR / "http3" / "runner.py"
-    )
+def _load_module(name: str, path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -129,7 +126,12 @@ class DeterministicNetemProxy:
 
     def _forward_c2s(self, data: bytes) -> None:
         self._sleep_jitter()
-        self.back.sendto(data, self.target)
+        if not self._running:
+            return
+        try:
+            self.back.sendto(data, self.target)
+        except OSError:
+            return
 
     def _loop_c2s(self) -> None:
         while self._running:
@@ -157,9 +159,12 @@ class DeterministicNetemProxy:
                     self.reordered += 1
                 continue
             self._forward_c2s(data)
-            if idx in self.dup_indices:
-                self.back.sendto(data, self.target)
-                self.duplicated += 1
+            if idx in self.dup_indices and self._running:
+                try:
+                    self.back.sendto(data, self.target)
+                    self.duplicated += 1
+                except OSError:
+                    break
 
     def _loop_s2c(self) -> None:
         while self._running:
@@ -188,36 +193,35 @@ class DeterministicNetemProxy:
                 pass
 
 
-def _run_h3_client(client_exe: Path, port: int) -> tuple[bool, str]:
-    env = os.environ.copy()
-    env["WING_PORT"] = str(port)
-    env["PORT"] = str(port)
+def _run_probe(probe_exe: Path, *args: str, timeout: float = 20.0) -> tuple[int, str]:
     res = subprocess.run(
-        [str(client_exe)],
+        [str(probe_exe), *args],
         cwd=str(ROOT_DIR),
-        env=env,
         capture_output=True,
         text=True,
-        timeout=20.0,
+        timeout=timeout,
         check=False,
     )
-    out = res.stdout or ""
+    out = (res.stdout or "").strip()
+    return res.returncode, out
+
+
+def _run_h3_suite(probe_exe: Path, port: int) -> tuple[bool, str]:
+    rc, out = _run_probe(probe_exe, "suite", "127.0.0.1", str(port))
     ok = (
-        res.returncode == 0
+        rc == 0
         and "H3_NATIVE_GET_ROOT: PASS" in out
         and "H3_NATIVE_GET_QUERY: PASS" in out
         and "H3_NATIVE_POST_DATA: PASS" in out
     )
-    return ok, out.strip().replace("\n", " | ")
+    return ok, out.replace("\n", " | ")
 
 
 def run_udp_chaos_tests(rebuild: bool = False) -> tuple[int, int]:
-    h3_mod = _load_http3_runner()
+    h3_mod = _load_module("http3_runner_for_netem", TOOLS_DIR / "http3" / "runner.py")
+    h3spec_mod = _load_module("h3spec_runner_for_netem", TOOLS_DIR / "h3spec" / "runner.py")
     srv_exe = h3_mod.ensure_server_binary(force_rebuild=rebuild)
-    cli_exe = h3_mod.ensure_client_binary(force_rebuild=rebuild)
-    build_h3_get_frame = h3_mod.build_h3_get_frame
-    h3_root = build_h3_get_frame(b"/")
-    h3_info = build_h3_get_frame(b"/api/info")
+    probe_exe = h3spec_mod.ensure_probe_binary(force_rebuild=rebuild)
 
     srv = h3_mod.NativeHttp3Server(srv_exe)
     port = srv.start()
@@ -234,33 +238,25 @@ def run_udp_chaos_tests(rebuild: bool = False) -> tuple[int, int]:
             print(f"  [FAIL] [netem ] {name:38s} -> {detail}")
 
     try:
-        # 1. Packet Loss + Retransmission Recovery
+        # 1. Packet Loss + QUIC PTO Retransmission Recovery (drops first encrypted Initial)
         p_loss = DeterministicNetemProxy("127.0.0.1", port, drop_indices={0})
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.settimeout(0.2)
-                s.sendto(h3_root, ("127.0.0.1", p_loss.port))
-                timed_out = False
-                try:
-                    s.recvfrom(2048)
-                except TimeoutError:
-                    timed_out = True
-                s.settimeout(2.0)
-                s.sendto(h3_root, ("127.0.0.1", p_loss.port))
-                reply, _ = s.recvfrom(2048)
+            rc, out = _run_probe(probe_exe, "get", "127.0.0.1", str(p_loss.port), "/")
             record(
-                timed_out and p_loss.dropped == 1 and b"Hello from goose-wing HTTP/3!" in reply,
+                rc == 0
+                and p_loss.dropped == 1
+                and "GET_OK\t200\tHello from goose-wing HTTP/3!" in out,
                 "udp_loss_retransmit_recovery",
                 f"dropped={p_loss.dropped} recovered=true",
             )
         finally:
             p_loss.close()
 
-        # 2. Delay + Jitter (15ms +/- 5ms) with native http3_client
+        # 2. Delay + Jitter (15ms +/- 5ms) with encrypted HTTP/3 client suite
         p_jit = DeterministicNetemProxy("127.0.0.1", port, delay_ms=15.0, jitter_ms=5.0)
         try:
             t0 = time.monotonic()
-            cli_ok, _ = _run_h3_client(cli_exe, p_jit.port)
+            cli_ok, _ = _run_h3_suite(probe_exe, p_jit.port)
             elapsed_ms = (time.monotonic() - t0) * 1000.0
             record(
                 cli_ok and p_jit.delayed >= 3 and elapsed_ms >= 25.0,
@@ -270,10 +266,10 @@ def run_udp_chaos_tests(rebuild: bool = False) -> tuple[int, int]:
         finally:
             p_jit.close()
 
-        # 3. Packet Duplication with native http3_client
+        # 3. Packet Duplication with encrypted HTTP/3 client suite
         p_dup = DeterministicNetemProxy("127.0.0.1", port, dup_indices={0, 1, 2})
         try:
-            cli_ok, _ = _run_h3_client(cli_exe, p_dup.port)
+            cli_ok, _ = _run_h3_suite(probe_exe, p_dup.port)
             record(
                 cli_ok and p_dup.duplicated >= 3,
                 "udp_duplication_idempotence_h3_client",
@@ -282,27 +278,22 @@ def run_udp_chaos_tests(rebuild: bool = False) -> tuple[int, int]:
         finally:
             p_dup.close()
 
-        # 4. Out-of-Order Reordering
+        # 4. Out-of-Order Reordering across encrypted QUIC/H3 multi-stream transfer
         p_reord = DeterministicNetemProxy("127.0.0.1", port, reorder_pairs=True)
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.settimeout(2.0)
-                s.sendto(h3_root, ("127.0.0.1", p_reord.port))
-                s.sendto(h3_info, ("127.0.0.1", p_reord.port))
-                r1, _ = s.recvfrom(2048)
-                r2, _ = s.recvfrom(2048)
-            both = r1 + r2
+            rc, out = _run_probe(probe_exe, "multi-get", "127.0.0.1", str(p_reord.port))
             record(
-                p_reord.reordered == 1
-                and b"Hello from goose-wing HTTP/3!" in both
-                and b'{"protocol":"h3","engine":"goose-wing"}' in both,
+                rc == 0
+                and p_reord.reordered >= 1
+                and "Hello from goose-wing HTTP/3!" in out
+                and '{"protocol":"h3","engine":"goose-wing"}' in out,
                 "udp_reorder_out_of_order_recovery",
                 f"reordered={p_reord.reordered}",
             )
         finally:
             p_reord.close()
 
-        # 5. Combined Netem Profile (loss + jitter + duplicate + reorder) + native http3_client
+        # 5. Combined Netem Profile (loss + jitter + duplicate + reorder) + encrypted HTTP/3 suite
         p_all = DeterministicNetemProxy(
             "127.0.0.1",
             port,
@@ -312,36 +303,17 @@ def run_udp_chaos_tests(rebuild: bool = False) -> tuple[int, int]:
             jitter_ms=4.0,
         )
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.settimeout(0.2)
-                s.sendto(h3_root, ("127.0.0.1", p_all.port))
-                try:
-                    s.recvfrom(2048)
-                except TimeoutError:
-                    pass
-                s.settimeout(2.0)
-                s.sendto(h3_root, ("127.0.0.1", p_all.port))
-                r_rec, _ = s.recvfrom(2048)
-                # Flush duplicate reply if queued
-                s.settimeout(0.05)
-                try:
-                    s.recvfrom(2048)
-                except TimeoutError:
-                    pass
-
-                p_all.reorder_pairs = True
-                s.settimeout(2.0)
-                s.sendto(h3_root, ("127.0.0.1", p_all.port))
-                s.sendto(h3_info, ("127.0.0.1", p_all.port))
-                ra, _ = s.recvfrom(2048)
-                rb, _ = s.recvfrom(2048)
-                p_all.reorder_pairs = False
-
-            cli_ok, _ = _run_h3_client(cli_exe, p_all.port)
+            rc1, out1 = _run_probe(probe_exe, "get", "127.0.0.1", str(p_all.port), "/")
+            p_all.reorder_pairs = True
+            rc2, out2 = _run_probe(probe_exe, "multi-get", "127.0.0.1", str(p_all.port))
+            p_all.reorder_pairs = False
+            cli_ok, _ = _run_h3_suite(probe_exe, p_all.port)
             ok_all = (
-                cli_ok
-                and b"Hello from goose-wing HTTP/3!" in r_rec
-                and b'{"protocol":"h3","engine":"goose-wing"}' in (ra + rb)
+                rc1 == 0
+                and rc2 == 0
+                and cli_ok
+                and "Hello from goose-wing HTTP/3!" in out1
+                and '{"protocol":"h3","engine":"goose-wing"}' in out2
                 and p_all.dropped >= 1
                 and p_all.duplicated >= 2
                 and p_all.reordered >= 1
@@ -356,72 +328,45 @@ def run_udp_chaos_tests(rebuild: bool = False) -> tuple[int, int]:
         finally:
             p_all.close()
 
-        # 6. Burst Packet Loss (3 consecutive drops) + Recovery
+        # 6. Burst Packet Loss (3 consecutive drops) + QUIC PTO Recovery
         p_burst = DeterministicNetemProxy("127.0.0.1", port, drop_indices={0, 1, 2})
         try:
-            timeouts = 0
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.settimeout(0.15)
-                for _ in range(3):
-                    s.sendto(h3_root, ("127.0.0.1", p_burst.port))
-                    try:
-                        s.recvfrom(2048)
-                    except TimeoutError:
-                        timeouts += 1
-                s.settimeout(2.0)
-                s.sendto(h3_root, ("127.0.0.1", p_burst.port))
-                reply_burst, _ = s.recvfrom(2048)
+            rc, out = _run_probe(probe_exe, "get", "127.0.0.1", str(p_burst.port), "/", timeout=25.0)
             record(
-                timeouts == 3 and p_burst.dropped == 3 and b"Hello from goose-wing HTTP/3!" in reply_burst,
+                rc == 0
+                and p_burst.dropped == 3
+                and "GET_OK\t200\tHello from goose-wing HTTP/3!" in out,
                 "udp_burst_loss_3pkts_recovery",
-                f"dropped={p_burst.dropped} timeouts={timeouts}",
+                f"dropped={p_burst.dropped} recovered=true",
             )
         finally:
             p_burst.close()
 
-        # 7. Valid 1200B QUIC v1 Initial under Jitter + Duplication
-        quic_init = bytearray(
-            b"\xc0\x00\x00\x00\x01\x08\x88\x77\x66\x55\x44\x33\x22\x11"
-            b"\x08\x11\x22\x33\x44\x55\x66\x77\x88\x00\x0a\x010123456789"
-        )
-        quic_init.extend(b"\x00" * (1200 - len(quic_init)))
+        # 7. Valid 1200B Encrypted QUIC v2 Initial under Jitter + Duplication
         p_init = DeterministicNetemProxy("127.0.0.1", port, dup_indices={0}, delay_ms=10.0, jitter_ms=4.0)
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.settimeout(2.0)
-                s.sendto(bytes(quic_init), ("127.0.0.1", p_init.port))
-                r_init, _ = s.recvfrom(2048)
-                s.settimeout(0.1)
-                try:
-                    s.recvfrom(2048)
-                except TimeoutError:
-                    pass
-            ok_init = (
-                len(r_init) >= 30
-                and (r_init[0] & 0xC0) == 0xC0
-                and int.from_bytes(r_init[1:5], "big") == 1
-                and b"\x00\x04" in r_init
-                and b"\x21\x00" in r_init
-                and p_init.duplicated == 1
-            )
+            rc, out = _run_probe(probe_exe, "get", "127.0.0.1", str(p_init.port), "/", "v2")
             record(
-                ok_init,
+                rc == 0
+                and "GET_OK\t200\tHello from goose-wing HTTP/3!" in out
+                and p_init.duplicated >= 1
+                and p_init.delayed >= 1,
                 "udp_initial_1200b_jitter_dup_tolerance",
-                f"dup={p_init.duplicated} delay={p_init.delayed}",
+                f"quic=v2 dup={p_init.duplicated} delay={p_init.delayed}",
             )
         finally:
             p_init.close()
 
-        # 8. Interleaved Malformed Datagram + Reordered Healthy Request Recovery
+        # 8. Interleaved Malformed Datagram + Reordered Encrypted Request Recovery
         p_mal = DeterministicNetemProxy("127.0.0.1", port, reorder_pairs=True)
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.settimeout(2.0)
                 s.sendto(b"\x01\x40", ("127.0.0.1", p_mal.port))
-                s.sendto(h3_info, ("127.0.0.1", p_mal.port))
-                r_info, _ = s.recvfrom(2048)
+            rc, out = _run_probe(probe_exe, "get", "127.0.0.1", str(p_mal.port), "/api/info")
             record(
-                p_mal.reordered == 1 and b'{"protocol":"h3","engine":"goose-wing"}' in r_info,
+                rc == 0
+                and p_mal.reordered >= 1
+                and '{"protocol":"h3","engine":"goose-wing"}' in out,
                 "udp_malformed_dgram_interleaved_recovery",
                 f"reordered={p_mal.reordered}",
             )
@@ -576,7 +521,7 @@ def main() -> None:
     parser.add_argument(
         "--local",
         action="store_true",
-        help="Run userspace UDP chaos proxy over http3 server/client + validate .pkt scripts",
+        help="Run userspace UDP chaos proxy over encrypted http3 server/probe + validate .pkt scripts",
     )
     parser.add_argument(
         "--validate-pkt-only",

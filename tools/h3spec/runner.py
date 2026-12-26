@@ -7,11 +7,12 @@
 h3spec (RFC 9114 HTTP/3 & RFC 9000 QUIC conformance) runner for `goose-wing`.
 
 In `--local` mode, launches `tools/http3/server.goose` over live loopback UDP
-and executes QUIC/H3 protocol error-handling probes (invalid QUIC version,
-undersized Initial < 1200B, forbidden HTTP/2 SETTINGS, duplicate SETTINGS,
-DATA before HEADERS, malformed varint/frame length, GREASE tolerance) alongside
-native `http3::Connection` unidirectional/critical-stream probes
-(`H3_STREAM_CREATION_ERROR`, `H3_CLOSED_CRITICAL_STREAM`, `H3_MISSING_SETTINGS`).
+and executes encrypted QUIC v1/v2 + TLS 1.3 + HTTP/3 protocol error-handling
+probes (invalid QUIC version >= 1200B, undersized Initial < 1200B, forbidden
+HTTP/2 SETTINGS, duplicate SETTINGS, DATA before HEADERS, malformed
+varint/frame length, GREASE tolerance) alongside native `http3::Connection`
+unidirectional/critical-stream probes (`H3_STREAM_CREATION_ERROR`,
+`H3_CLOSED_CRITICAL_STREAM`, `H3_MISSING_SETTINGS`).
 
 In `--docker` mode, orchestrates `kazu-yamamoto/h3spec` against `http3-server`
 via `tools/h3spec/docker-compose.yml`.
@@ -22,6 +23,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import io
+import os
 import socket
 import struct
 import subprocess
@@ -51,11 +53,12 @@ if (
 SUITE_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SUITE_DIR.parent.parent
 TOOLS_DIR = ROOT_DIR / "tools"
+BIN_DIR = TOOLS_DIR / "bin"
+PROBE_SRC = SUITE_DIR / "udp_probe.goose"
+PROBE_EXE = BIN_DIR / ("h3spec_udp_probe.exe" if sys.platform == "win32" else "h3spec_udp_probe")
 
-# RFC 9114 Section 8.1 HTTP/3 Application Error Codes
-H3_ERR_FRAME_UNEXPECTED = 0x0105
-H3_ERR_FRAME_ERROR = 0x0106
-H3_ERR_SETTINGS_ERROR = 0x0109
+QUIC_VERSION_1 = 0x00000001
+QUIC_VERSION_2 = 0x6B3343CF
 
 
 def _load_module(name: str, path: Path) -> Any:
@@ -66,25 +69,37 @@ def _load_module(name: str, path: Path) -> Any:
     return mod
 
 
-def _decode_quic_varint(buf: bytes, off: int = 0) -> tuple[int, int]:
-    if off >= len(buf):
-        return -1, off
-    first = buf[off]
-    length = 1 << (first >> 6)
-    if off + length > len(buf):
-        return -1, off
-    val = first & 0x3F
-    for b in buf[off + 1 : off + length]:
-        val = (val << 8) | b
-    return val, off + length
+def ensure_probe_binary(force_rebuild: bool = False) -> Path:
+    BIN_DIR.mkdir(parents=True, exist_ok=True)
+    if (
+        not force_rebuild
+        and PROBE_EXE.is_file()
+        and PROBE_EXE.stat().st_mtime >= PROBE_SRC.stat().st_mtime
+    ):
+        return PROBE_EXE
 
-
-def _extract_h3_close_error(resp: bytes) -> int:
-    """Extracts the application error code from a QUIC CONNECTION_CLOSE (0x1D) frame."""
-    if len(resp) < 3 or resp[0] != 0x1D:
-        return -1
-    code, _ = _decode_quic_varint(resp, 1)
-    return code
+    print(f"[*] Building native h3spec UDP probe: {PROBE_SRC} -> {PROBE_EXE}...")
+    env = os.environ.copy()
+    opt_flag = "-O2"
+    if sys.platform == "win32":
+        opt_flag = "-O0"
+        if "GOOSE_CC" not in env:
+            stack_cc = ROOT_DIR / "tools" / "gcc_stack.bat"
+            if stack_cc.is_file():
+                env["GOOSE_CC"] = str(stack_cc)
+    cmd = ["goose", "build", str(PROBE_SRC), "-o", str(PROBE_EXE), opt_flag]
+    res = subprocess.run(
+        cmd, check=False, cwd=str(ROOT_DIR), capture_output=True, text=True, env=env
+    )
+    if res.returncode != 0:
+        print(f"[!] Failed to build h3spec UDP probe:", file=sys.stderr)
+        if res.stdout:
+            print(res.stdout, file=sys.stderr)
+        if res.stderr:
+            print(res.stderr, file=sys.stderr)
+        sys.exit(1)
+    print(f"[+] Successfully built {PROBE_EXE.name}")
+    return PROBE_EXE
 
 
 def _build_quic_initial(version: int, total_size: int) -> tuple[bytes, bytes]:
@@ -120,7 +135,42 @@ def _udp_exchange(
         return None
 
 
-def run_live_udp_probes(host: str, port: int, build_h3_get_frame: Any) -> tuple[int, int]:
+def _is_valid_vn_with_v1_v2(vn_res: bytes | None, expected_scid: bytes) -> bool:
+    if vn_res is None or len(vn_res) < 7 + len(expected_scid):
+        return False
+    if (vn_res[0] & 0x80) == 0 or struct.unpack(">I", vn_res[1:5])[0] != 0:
+        return False
+    dcid_len = vn_res[5]
+    if dcid_len != len(expected_scid) or vn_res[6 : 6 + dcid_len] != expected_scid:
+        return False
+    scid_off = 6 + dcid_len
+    if scid_off >= len(vn_res):
+        return False
+    scid_len = vn_res[scid_off]
+    vers_off = scid_off + 1 + scid_len
+    rem = vn_res[vers_off:]
+    if len(rem) < 8 or (len(rem) % 4) != 0:
+        return False
+    versions = {
+        struct.unpack(">I", rem[i : i + 4])[0] for i in range(0, len(rem), 4)
+    }
+    return QUIC_VERSION_1 in versions and QUIC_VERSION_2 in versions
+
+
+def _run_probe_get(probe_exe: Path, host: str, port: int, path: str) -> tuple[bool, str]:
+    res = subprocess.run(
+        [str(probe_exe), "get", host, str(port), path],
+        cwd=str(ROOT_DIR),
+        capture_output=True,
+        text=True,
+        timeout=20.0,
+        check=False,
+    )
+    out = (res.stdout or "").strip()
+    return res.returncode == 0 and out.startswith("GET_OK\t200\t"), out
+
+
+def run_live_udp_probes(host: str, port: int, probe_exe: Path) -> tuple[int, int]:
     passed = 0
     failed = 0
     addr = (host, port)
@@ -135,162 +185,81 @@ def run_live_udp_probes(host: str, port: int, build_h3_get_frame: Any) -> tuple[
             print(f"  [FAIL] [udp   ] {name:42s} {detail}")
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        # 1. Invalid QUIC version -> Version Negotiation (version == 0x00000000)
-        vn_pkt, scid = _build_quic_initial(0x5A5A5A5A, 64)
+        # 1. Invalid QUIC version (>= 1200B per RFC 9000 §6.1) -> Version Negotiation advertising v1 & v2
+        vn_pkt, scid = _build_quic_initial(0x5A5A5A5A, 1200)
         vn_res = _udp_exchange(sock, addr, vn_pkt, timeout=1.5)
-        vn_ok = (
-            vn_res is not None
-            and len(vn_res) >= 27
-            and (vn_res[0] & 0x80) != 0
-            and struct.unpack(">I", vn_res[1:5])[0] == 0
-            and vn_res[6 : 6 + len(scid)] == scid
+        check(
+            _is_valid_vn_with_v1_v2(vn_res, scid),
+            "invalid_quic_version_negotiation",
+            "-> Version Negotiation 0x00000000 (v1+v2)",
         )
-        check(vn_ok, "invalid_quic_version_negotiation", "-> Version Negotiation 0x00000000")
 
         # 2-3. Undersized QUIC Initial (< 1200B: 512B and 1199B) -> silently discarded
         for bad_len in (512, 1199):
-            short_init, _ = _build_quic_initial(0x00000001, bad_len)
+            short_init, _ = _build_quic_initial(QUIC_VERSION_1, bad_len)
             short_res = _udp_exchange(sock, addr, short_init, timeout=0.25)
             check(short_res is None, f"undersized_initial_{bad_len}b_discarded", "-> discarded")
 
-        # 4. Valid 1200B QUIC v1 Initial -> Server Initial + Control Stream + SETTINGS + GREASE
-        valid_init, _ = _build_quic_initial(0x00000001, 1200)
-        init_res = _udp_exchange(sock, addr, valid_init, timeout=1.5)
-        init_ok = (
-            init_res is not None
-            and len(init_res) >= 30
-            and (init_res[0] & 0xC0) == 0xC0
-            and struct.unpack(">I", init_res[1:5])[0] == 1
-            and b"\x00\x04" in init_res
-            and b"\x21\x00" in init_res
+        # 4-9, 11-17, 20-21. Real encrypted QUIC v1/v2 + HTTP/3 wire probes
+        enc_res = subprocess.run(
+            [str(probe_exe), "h3spec", host, str(port)],
+            cwd=str(ROOT_DIR),
+            capture_output=True,
+            text=True,
+            timeout=60.0,
+            check=False,
         )
-        check(init_ok, "valid_initial_1200b_control_and_grease", "-> Server Initial + GREASE 0x21")
-
-        # 5-6. Forbidden HTTP/2 SETTINGS (0x02 ENABLE_PUSH, 0x05 MAX_FRAME_SIZE) -> H3_SETTINGS_ERROR
-        for sid, label in ((0x02, "enable_push_0x02"), (0x05, "max_frame_size_0x05")):
-            resp = _udp_exchange(sock, addr, bytes([0x04, 0x02, sid, 0x01]), timeout=1.5)
-            code = _extract_h3_close_error(resp or b"")
+        probe_lines = [
+            ln.strip().split("\t")
+            for ln in (enc_res.stdout or "").splitlines()
+            if ln.startswith("PROBE\t")
+        ]
+        if enc_res.returncode != 0 or len(probe_lines) != 15:
             check(
-                code == H3_ERR_SETTINGS_ERROR,
-                f"forbidden_h2_settings_{label}",
-                f"-> err=0x{code:04x}" if code >= 0 else f"-> resp={resp!r}",
+                False,
+                "encrypted_quic_h3_probe_driver",
+                f"rc={enc_res.returncode} count={len(probe_lines)} err={enc_res.stderr!r}",
             )
+        else:
+            for cols in probe_lines:
+                name = cols[1]
+                verdict = cols[2] == "PASS"
+                detail = cols[3] if len(cols) > 3 else ""
+                check(verdict, name, detail)
 
-        # 7. Duplicate SETTINGS identifier (0x06 twice) -> H3_SETTINGS_ERROR
-        dup_set = bytes([0x04, 0x04, 0x06, 0x10, 0x06, 0x20])
-        resp = _udp_exchange(sock, addr, dup_set, timeout=1.5)
-        code = _extract_h3_close_error(resp or b"")
-        check(code == H3_ERR_SETTINGS_ERROR, "duplicate_settings_identifier", f"-> err=0x{code:04x}")
-
-        # 8. Truncated SETTINGS frame payload -> H3_FRAME_ERROR
-        trunc_set = bytes([0x04, 0x01, 0x06])
-        resp = _udp_exchange(sock, addr, trunc_set, timeout=1.5)
-        code = _extract_h3_close_error(resp or b"")
-        check(code == H3_ERR_FRAME_ERROR, "truncated_settings_payload", f"-> err=0x{code:04x}")
-
-        # 9. DATA before HEADERS on request stream -> H3_FRAME_UNEXPECTED (0x0105)
-        resp = _udp_exchange(sock, addr, b"\x00\x05early", timeout=1.5)
-        code = _extract_h3_close_error(resp or b"")
-        check(
-            code == H3_ERR_FRAME_UNEXPECTED,
-            "data_before_headers_request_stream",
-            f"-> err=0x{code:04x}",
-        )
-
-        # 10. Malformed varint / overlong frame length -> dropped safely, server stays healthy
+        # 10. Malformed varint / overlong frame length -> dropped safely, encrypted GET / stays healthy
         r_varint = _udp_exchange(sock, addr, b"\x01\x40", timeout=0.25)
         r_overlen = _udp_exchange(sock, addr, b"\x01\x3f\x00\x00", timeout=0.25)
-        h3_ok_resp = _udp_exchange(sock, addr, build_h3_get_frame(b"/"), timeout=1.5)
+        ok_get, get_out = _run_probe_get(probe_exe, host, port, "/")
         check(
             r_varint is None
             and r_overlen is None
-            and h3_ok_resp is not None
-            and b"Hello from goose-wing HTTP/3!" in h3_ok_resp,
+            and ok_get
+            and "Hello from goose-wing HTTP/3!" in get_out,
             "malformed_varint_and_overlong_frame_len",
-            "-> dropped + post-probe GET / 200 OK",
+            "-> dropped + encrypted GET / 200 OK",
         )
 
-        # 11. Unknown GREASE frames (0x21 and 0x40 = 0x1F*1+0x21) appended to valid HEADERS
-        grease_req = build_h3_get_frame(b"/") + b"\x21\x02\xaa\xbb" + b"\x40\x40\x00"
-        grease_res = _udp_exchange(sock, addr, grease_req, timeout=1.5)
-        check(
-            grease_res is not None
-            and grease_res[:1] == b"\x01"
-            and b"Hello from goose-wing HTTP/3!" in grease_res,
-            "unknown_grease_frames_tolerated",
-            "-> HTTP/3 200 OK",
-        )
-
-        # 12-13. Forbidden HTTP/2 SETTINGS (0x03 MAX_CONCURRENT_STREAMS, 0x04 INITIAL_WINDOW_SIZE) -> H3_SETTINGS_ERROR
-        for sid, label in ((0x03, "max_concurrent_streams_0x03"), (0x04, "initial_window_size_0x04")):
-            resp = _udp_exchange(sock, addr, bytes([0x04, 0x02, sid, 0x01]), timeout=1.5)
-            code = _extract_h3_close_error(resp or b"")
-            check(
-                code == H3_ERR_SETTINGS_ERROR,
-                f"forbidden_h2_settings_{label}",
-                f"-> err=0x{code:04x}" if code >= 0 else f"-> resp={resp!r}",
-            )
-
-        # 14. Duplicate SETTINGS identifier (0x07 QPACK_BLOCKED_STREAMS twice) -> H3_SETTINGS_ERROR
-        dup_blocked = bytes([0x04, 0x04, 0x07, 0x01, 0x07, 0x02])
-        resp = _udp_exchange(sock, addr, dup_blocked, timeout=1.5)
-        code = _extract_h3_close_error(resp or b"")
-        check(code == H3_ERR_SETTINGS_ERROR, "duplicate_settings_qpack_blocked_0x07", f"-> err=0x{code:04x}")
-
-        # 15. Truncated SETTINGS 2-byte varint value -> H3_FRAME_ERROR
-        trunc_varint = bytes([0x04, 0x02, 0x06, 0x40])
-        resp = _udp_exchange(sock, addr, trunc_varint, timeout=1.5)
-        code = _extract_h3_close_error(resp or b"")
-        check(code == H3_ERR_FRAME_ERROR, "truncated_settings_varint_value", f"-> err=0x{code:04x}")
-
-        # 16. SETTINGS frame on request stream -> H3_FRAME_UNEXPECTED (0x0105)
-        resp = _udp_exchange(sock, addr, build_h3_get_frame(b"/") + b"\x04\x00", timeout=1.5)
-        code = _extract_h3_close_error(resp or b"")
-        check(code == H3_ERR_FRAME_UNEXPECTED, "forbidden_settings_on_request_stream", f"-> err=0x{code:04x}")
-
-        # 17. GOAWAY frame on request stream -> H3_FRAME_UNEXPECTED (0x0105)
-        resp = _udp_exchange(sock, addr, build_h3_get_frame(b"/") + b"\x07\x01\x00", timeout=1.5)
-        code = _extract_h3_close_error(resp or b"")
-        check(code == H3_ERR_FRAME_UNEXPECTED, "forbidden_goaway_on_request_stream", f"-> err=0x{code:04x}")
-
-        # 18. Unknown QUIC version 0xFACEB00C -> Version Negotiation
+        # 18. Unknown QUIC version 0xFACEB00C (1200B) -> Version Negotiation advertising v1 & v2
         vn_fb, scid_fb = _build_quic_initial(0xFACEB00C, 1200)
         vn_fb_res = _udp_exchange(sock, addr, vn_fb, timeout=1.5)
-        vn_fb_ok = (
-            vn_fb_res is not None
-            and len(vn_fb_res) >= 27
-            and (vn_fb_res[0] & 0x80) != 0
-            and struct.unpack(">I", vn_fb_res[1:5])[0] == 0
-            and vn_fb_res[6 : 6 + len(scid_fb)] == scid_fb
+        check(
+            _is_valid_vn_with_v1_v2(vn_fb_res, scid_fb),
+            "invalid_quic_version_0xfaceb00c_negotiation",
+            "-> Version Negotiation 0x00000000 (v1+v2)",
         )
-        check(vn_fb_ok, "invalid_quic_version_0xfaceb00c_negotiation", "-> Version Negotiation 0x00000000")
 
-        # 19. Tiny garbage 1-byte datagrams dropped cleanly, followed by healthy GET /api/info
+        # 19. Tiny garbage 1-byte datagrams dropped cleanly, followed by encrypted GET /api/info
         r_g1 = _udp_exchange(sock, addr, b"\x7f", timeout=0.25)
         r_g2 = _udp_exchange(sock, addr, b"\x00", timeout=0.25)
-        info_res = _udp_exchange(sock, addr, build_h3_get_frame(b"/api/info"), timeout=1.5)
+        ok_info, info_out = _run_probe_get(probe_exe, host, port, "/api/info")
         check(
             r_g1 is None
             and r_g2 is None
-            and info_res is not None
-            and b"goose-wing" in info_res,
+            and ok_info
+            and "goose-wing" in info_out,
             "tiny_garbage_dgram_resilience",
-            "-> dropped + GET /api/info 200 OK",
-        )
-
-        # 20-21. Valid SETTINGS with GREASE ID 0x21 accepted, followed by duplicate SETTINGS -> H3_FRAME_UNEXPECTED
-        ok_set = _udp_exchange(sock, addr, b"\x04\x02\x21\x05", timeout=1.5)
-        check(
-            ok_set == b"\x04\x00",
-            "valid_settings_with_grease_id_0x21",
-            f"-> ack={ok_set!r}",
-        )
-        dup_frame = _udp_exchange(sock, addr, b"\x04\x00", timeout=1.5)
-        code = _extract_h3_close_error(dup_frame or b"")
-        check(
-            code == H3_ERR_FRAME_UNEXPECTED,
-            "duplicate_settings_frame_on_control",
-            f"-> err=0x{code:04x}",
+            "-> dropped + encrypted GET /api/info 200 OK",
         )
 
     return passed, failed
@@ -361,12 +330,13 @@ def main() -> None:
         sys.exit(subprocess.run(cmd, check=False, cwd=str(ROOT_DIR)).returncode)
 
     h3_mod = _load_module("http3_runner_for_h3spec", TOOLS_DIR / "http3" / "runner.py")
+    probe_exe = ensure_probe_binary(force_rebuild=args.rebuild)
     print("\nExecuting h3spec RFC 9114 & RFC 9000 Conformance Probes...")
     total_pass = 0
     total_fail = 0
 
     if args.port > 0:
-        p, f = run_live_udp_probes(args.host, args.port, h3_mod.build_h3_get_frame)
+        p, f = run_live_udp_probes(args.host, args.port, probe_exe)
         total_pass += p
         total_fail += f
     else:
@@ -374,7 +344,7 @@ def main() -> None:
         srv = h3_mod.NativeHttp3Server(srv_exe)
         port = srv.start()
         try:
-            p, f = run_live_udp_probes("127.0.0.1", port, h3_mod.build_h3_get_frame)
+            p, f = run_live_udp_probes("127.0.0.1", port, probe_exe)
             total_pass += p
             total_fail += f
         finally:
