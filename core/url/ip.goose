@@ -291,12 +291,14 @@ fn format_compressed_ipv6<B>(pieces: const u16[8]&, out: B&) {
     var format_idx: i64 = 0;
     while format_idx >= 0 && format_idx < 8 {
         if format_idx == best_start {
-            guard out.try_append("::") else { return; }
+            guard out.len >= 0 && out.len <= out.cap - 2 else { return; }
+            out.append("::");
             format_idx += best_len;
             continue;
         }
         if format_idx > 0 && format_idx != best_end {
-            guard out.try_push(':') else { return; }
+            guard out.len >= 0 && out.len < out.cap else { return; }
+            out.push(':');
         }
         append_ipv6_hextet(pieces[format_idx], out);
         format_idx += 1;
