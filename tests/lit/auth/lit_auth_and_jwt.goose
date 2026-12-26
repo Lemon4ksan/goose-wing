@@ -402,14 +402,15 @@ fn test_jwks_dpop_jwt_cross_rfc() {
     let pub_ed: u8[32] = [1; 32];
     let _ = auth::add_ed25519_key(jwks_v, "real-kid", pub_ed);
     var sentinel_hdr = auth::JwtHeader { alg: auth::JwtAlg.EdDSA, kid: "sentinel-kid", .. };
-    var sentinel_clm = auth::JwtClaims { .. };
+    var sentinel_clm = auth::JwtClaims { sub: "sentinel-sub", .. };
     let opts = auth::default_jwt_validation_options(auth::JwtAlg.EdDSA);
     let verr = auth::verify_jwt(
         jwks_v,
         "eyJhbGciOiJFZERTQSIsImtpZCI6Im1pc3Npbmcta2lkIn0.eyJzdWIiOiJ1MSIsImV4cCI6OTk5OTk5OTk5OX0.c2ln",
         opts, 1700000000, sentinel_hdr, sentinel_clm,
     );
-    let r13 = verr == auth::JwtError.KeyNotFound && sentinel_hdr.kid[..] == "sentinel-kid";
+    let r13 = verr == auth::JwtError.KeyNotFound && sentinel_hdr.kid.len == 0 &&
+              sentinel_hdr.alg == auth::JwtAlg.HS256 && sentinel_clm.sub.len == 0;
 
     // 9. DPoP: Header alg <-> jwk.kty mismatch, embedded jwk use="enc" / off-curve EC rejected
     let dpop_mismatch_hdr = "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\",\"y\":\"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\"}}";
