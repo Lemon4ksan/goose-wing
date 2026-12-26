@@ -1035,15 +1035,19 @@ fn open_webtransport_bidi_stream<B>(conn: Connection&, session_id: u64, out_hdr:
     guard conn.local_settings.enable_webtransport > 0 && conn.peer_settings.enable_webtransport > 0 else {
         return 0, false;
     }
+    let saved_out_len = out_hdr.len;
+    var committed = false;
+    defer if !committed { out_hdr.resize(saved_out_len); };
+    guard encode_wt_bidi_stream_header(out_hdr, session_id) else { return 0, false; }
     let sid, ok_sid = open_request_stream(conn);
     guard ok_sid else { return 0, false; }
-    guard encode_wt_bidi_stream_header(out_hdr, session_id) else { return 0, false; }
     let s_idx, found = find_stream_idx(conn, sid);
     if found && s_idx >= 0 && s_idx < conn.streams.len {
         conn.streams[s_idx].kind = StreamKind.WebTransport;
         conn.streams[s_idx].is_webtransport = true;
         conn.streams[s_idx].wt_session_id = session_id;
     }
+    committed = true;
     return sid, true;
 }
 
