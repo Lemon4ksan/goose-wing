@@ -288,6 +288,8 @@ fn tls_endpoint_write_app(ep: TlsEndpoint&, plaintext: const u8[:]) -> i64, TlsB
 fn tls_endpoint_read_app(ep: TlsEndpoint&, dst: u8[:]) -> i64, TlsBackendStatus
 fn tls_endpoint_selected_alpn(ep: const TlsEndpoint&) -> u8[..255]
 fn tls_endpoint_selected_group(ep: const TlsEndpoint&) -> u16
+fn parse_tls_groups_csv(csv: const u8[:], out: u16[..8]&) -> bool
+fn format_ossl_groups_list(groups: const u16[:], out: u8[..128]&) -> bool
 fn tls_endpoint_is_established(ep: const TlsEndpoint&) -> bool
 fn tls_endpoint_pending_wire(ep: const TlsEndpoint&) -> i64
 fn tls_endpoint_shutdown(ep: TlsEndpoint&) -> TlsBackendStatus
@@ -487,6 +489,8 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `is_live_pure_slot` | `tls/backend_pure_internal.goose` | Checks `NestSlot` liveness and generation match for `PureTlsSlot` |
 | `pure_accept_ccs_record` | `tls/backend_pure_internal.goose` | Validates a middlebox-compatibility CCS record (RFC 8446 §5) |
 | `pure_append_plaintext_hs` | `tls/backend_pure_internal.goose` | Appends plaintext handshake bytes into the PureGoose HS buffer |
+| `pure_clear_pending_ch` | `tls/backend_pure_internal.goose` | Clears staged ClientHello bytes from inline scratch or `PureTlsHsExt` |
+| `pure_commit_hs_plain_msg` | `tls/backend_pure_internal.goose` | Consumes a zero-copy encrypted handshake message span from `hs_plain` |
 | `pure_derive_hs_traffic_keys` | `tls/backend_pure_internal.goose` | Derives PureGoose client and server handshake traffic keys |
 | `pure_detach_cipher_slot` | `tls/backend_pure_internal.goose` | Detaches and returns the underlying `CipherSlot` index from `ep` |
 | `pure_endpoint_client_authenticated` | `tls/backend_pure_internal.goose` | Reports whether mTLS client auth succeeded on `ep` |
@@ -511,10 +515,16 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `pure_fail_with_alert` | `tls/backend_pure_internal.goose` | Records a fatal alert, queues it on the wire, and wipes secrets |
 | `pure_install_app_keys` | `tls/backend_pure_internal.goose` | Installs 1-RTT application traffic keys onto a `PureTlsSlot` |
 | `pure_next_encrypted_hs_msg_buf` | `tls/backend_pure_internal.goose` | Decrypts and extracts the next handshake message frame |
+| `pure_next_encrypted_hs_msg_span` | `tls/backend_pure_internal.goose` | Decrypts and returns a zero-copy span inside `hs_plain` |
 | `pure_peek_hs_msg_frame` | `tls/backend_pure_internal.goose` | Checks header length and returns one framed handshake message |
+| `pure_pending_ch_slice` | `tls/backend_pure_internal.goose` | Returns the staged ClientHello slice from scratch or `PureTlsHsExt` |
 | `pure_pop_plaintext_hs_msg_buf` | `tls/backend_pure_internal.goose` | Pops one complete plaintext handshake message from `wire_in` |
+| `pure_pop_server_ch_msg` | `tls/backend_pure_internal.goose` | Reassembles a server ClientHello up to 16 KiB with lazy ext spill |
 | `pure_queue_fatal_alert` | `tls/backend_pure_internal.goose` | Appends a plaintext or encrypted fatal alert record to `wire_out` |
 | `pure_seal_hs_to_wire` | `tls/backend_pure_internal.goose` | Encrypts a handshake message and appends it to `wire_out` |
+| `pure_set_pending_ch_locked` | `tls/backend_pure_internal.goose` | Stages a server ClientHello up to 16 KiB while slot lock is held |
+| `pure_set_pending_ch_mt` | `tls/backend_pure_internal.goose` | Thread-safely stages a server ClientHello up to 16 KiB |
+| `pure_store_client_ech_retry_configs` | `tls/backend_pure_internal.goose` | Persists client ECH retry configs in lazy `PurePeerCertSlot` |
 | `pure_take_wire_in_leftover` | `tls/backend_pure_internal.goose` | Copies trailing unread `wire_in` bytes to `out_dst` and clears |
 | `release_pure_hs_scratch_mt` | `tls/backend_pure_internal.goose` | Wipes and frees `PureTlsHsScratch` and ECH extension state |
 | `release_pure_peer_cert_mt` | `tls/backend_pure_internal.goose` | Releases the peer certificate slot owned by `PureTlsSlot` |
@@ -793,6 +803,7 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `ch_cipher_suites_slice` | `tls/session_codec_internal.goose` | Extracts the raw cipher suites vector from a ClientHello |
 | `compute_tls13_psk_binder_for_hash` | `tls/session_codec_internal.goose` | Computes a PSK binder tag over truncated ClientHello hash |
 | `decode_ch_legacy_preamble` | `tls/session_codec_internal.goose` | Reads ClientHello version, random, session ID, and suites |
+| `decode_ch_server_envelope` | `tls/session_codec_internal.goose` | Parses server ClientHello envelope and extensions before suite pick |
 | `decode_ch_server_preamble` | `tls/session_codec_internal.goose` | Parses server-side ClientHello preamble and picks suite |
 | `detect_cert_sig_scheme` | `tls/session_codec_internal.goose` | Infers TLS 1.3 SignatureScheme from leaf cert SPKI OID |
 | `detect_cert_sig_scheme_and_ed25519_pub` | `tls/session_codec_internal.goose` | Detects SignatureScheme and extracts Ed25519 public key |
@@ -802,7 +813,7 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `encode_psk_client_extensions` | `tls/session_codec_internal.goose` | Encodes `psk_key_exchange_modes` and `pre_shared_key` exts |
 | `eval_client_hello_psk_entry` | `tls/session_codec_internal.goose` | Evaluates one offered ClientHello PSK identity and binder |
 | `extract_ch_client_random` | `tls/session_codec_internal.goose` | Copies `ClientHello.random` (32 bytes) into `out_random` |
-| `extract_ch_mandatory_exts` | `tls/session_codec_internal.goose` | Extracts mandatory ClientHello exts and checks HRR need |
+| `extract_ch_mandatory_exts_alert` | `tls/session_codec_internal.goose` | Extracts mandatory CH exts enforcing `allowed_groups` and exact alerts |
 | `frame_handshake_msg_4k` | `tls/session_codec_internal.goose` | Frames a 4-byte header and payload up to 4 KiB into `out` |
 | `has_forbidden_extension` | `tls/session_codec_internal.goose` | Checks for forbidden TLS 1.3 extensions in `entries` |
 | `parse_psk_extension_lists` | `tls/session_codec_internal.goose` | Splits `pre_shared_key` into identities and binders slices |
@@ -811,6 +822,7 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `select_rsa_pss_scheme_from_ext` | `tls/session_codec_internal.goose` | Picks best RSA-PSS scheme from raw `signature_algorithms` |
 | `select_rsa_pss_scheme_from_list` | `tls/session_codec_internal.goose` | Picks best RSA-PSS scheme from a `u16` scheme slice |
 | `select_server_cert_comp_algo_from_entries` | `tls/session_codec_internal.goose` | Selects RFC 8879 cert compression algo from CH entries |
+| `select_server_preferred_cipher_suite` | `tls/session_codec_internal.goose` | Selects preferred TLS 1.3 cipher suite from offered list |
 | `validate_ch_sig_algorithms` | `tls/session_codec_internal.goose` | Checks `signature_algorithms` syntax and required scheme |
 | `validate_ee_solicited_extensions` | `tls/session_codec_internal.goose` | Rejects unsolicited extensions inside EncryptedExtensions |
 | `validate_live_client_sh` | `tls/session_codec_internal.goose` | Validates ServerHello session ID echo, suite, and share |

@@ -145,6 +145,7 @@ fn pure_client_build_initial_ch(
             share_sel:        ChShareSelection.Standard,
             legacy_sid:       slot.legacy_sid[..],
             offer_early_data: offer_early_data,
+            allowed_groups:   slot.allowed_groups,
             ..
         },
     );
@@ -173,8 +174,11 @@ fn pure_client_step_init(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTls
     ) else {
         return tls::TlsBackendStatus.HandshakeError;
     }
-    slot.offered_group = rfc::GROUP_X25519;
-    slot.offered_pq_ch = ext.client_cfg.enable_pq_hybrid;
+    let allow_pq = ext.client_cfg.enable_pq_hybrid &&
+        (slot.allowed_groups.len == 0 || slot.allowed_groups[..].contains(rfc::GROUP_X25519_MLKEM768));
+    let offer_x25519 = slot.allowed_groups.len == 0 || slot.allowed_groups[..].contains(rfc::GROUP_X25519);
+    slot.offered_group = if offer_x25519 { rfc::GROUP_X25519 } else { 0 };
+    slot.offered_pq_ch = allow_pq;
 
     var ch_msg: u8[..4096] = [];
     guard pure_client_build_initial_ch(slot, hs, ext, ch_msg) else {
@@ -315,12 +319,13 @@ fn pure_client_build_hrr_ch2(
             "",
             bypass_ch2,
             ClientHelloBuildOpts {
-                enable_pq:  slot.offered_pq_ch,
-                pq_pub:     pq_pub_slice,
-                hrr_cookie: sh.hrr_cookie[..],
-                p256_pub:   nist_pub,
-                share_sel:  share_sel,
-                legacy_sid: slot.legacy_sid[..],
+                enable_pq:      slot.offered_pq_ch,
+                pq_pub:         pq_pub_slice,
+                hrr_cookie:     sh.hrr_cookie[..],
+                p256_pub:       nist_pub,
+                share_sel:      share_sel,
+                legacy_sid:     slot.legacy_sid[..],
+                allowed_groups: slot.allowed_groups,
                 ..
             },
         );
@@ -351,6 +356,7 @@ fn pure_client_build_hrr_ch2(
             request_sct:    request_sct,
             share_sel:      share_sel,
             legacy_sid:     slot.legacy_sid[..],
+            allowed_groups: slot.allowed_groups,
             ..
         },
     );
@@ -387,9 +393,16 @@ fn pure_client_handle_hrr(
             rfc::GROUP_SECP256R1,
             rfc::GROUP_SECP384R1,
         ];
-        let init_shares: u16[2] = [rfc::GROUP_X25519_MLKEM768, rfc::GROUP_X25519];
-        let grp_start = if ext.client_cfg.enable_pq_hybrid { 0 } else { 1 };
-        guard validate_hrr_selected_group(sh.selected_group, all_groups[grp_start..], init_shares[grp_start..]) else {
+        var init_shares: u16[..2] = [];
+        if slot.offered_pq_ch { let _ = init_shares.try_push(rfc::GROUP_X25519_MLKEM768); }
+        if slot.offered_group != 0 { let _ = init_shares.try_push(slot.offered_group); }
+        let grp_start = if slot.offered_pq_ch { 0 } else { 1 };
+        let offered_grps = if slot.allowed_groups.len > 0 {
+            slot.allowed_groups[..]
+        } else {
+            all_groups[grp_start..]
+        };
+        guard validate_hrr_selected_group(sh.selected_group, offered_grps, init_shares[..]) else {
             return pure_fail_with_alert(slot, tls::Alert.IllegalParameter, tls::TlsBackendStatus.HandshakeError);
         }
     }
@@ -491,7 +504,12 @@ fn pure_client_step_sh(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTlsHs
     return tls::TlsBackendStatus.Ok;
 }
 
-fn pure_client_step_ee(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTlsHsExt&) -> tls::TlsBackendStatus {
+fn pure_client_step_ee(
+    slot:     PureTlsSlot&,
+    hs:       PureTlsHsScratch&,
+    ext:      PureTlsHsExt&,
+    msg_body: const u8[:],
+) -> tls::TlsBackendStatus {
     let active_sni = if ext.ech_state.active && ext.ech_state.fsm.mode != tls::EchHandshakeMode.Accepted {
         ext.ech_state.cfg.public_name[..]
     } else {
@@ -508,9 +526,9 @@ fn pure_client_step_ee(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTlsHs
     let allow_early = slot.early_data.state == tls::EarlyDataState.Offered;
     let early_pol = if allow_early { EeEarlyDataPolicy.Allow } else { EeEarlyDataPolicy.Reject };
     guard parse_encrypted_extensions_alpn(
-        ext.hs_msg_body[..], slot.selected_alpn, ee_alpn_csv, sni_st, allow_ech_retry, early_pol,
+        msg_body, slot.selected_alpn, ee_alpn_csv, sni_st, allow_ech_retry, early_pol,
     ) else {
-        let alert = classify_ee_failure_alert(ext.hs_msg_body[..]);
+        let alert = classify_ee_failure_alert(msg_body);
         return pure_fail_with_alert(slot, alert, tls::TlsBackendStatus.HandshakeError);
     }
     if slot.require_alpn_match && !allow_ech_retry && slot.selected_alpn.len == 0 {
@@ -519,7 +537,7 @@ fn pure_client_step_ee(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTlsHs
         );
     }
     var entries: tls::ExtensionEntry[..64] = [];
-    guard tls::parse_extensions_block(ext.hs_msg_body[..], entries) else {
+    guard tls::parse_extensions_block(msg_body, entries) else {
         return pure_fail_with_alert(slot, tls::Alert.DecodeError, tls::TlsBackendStatus.HandshakeError);
     }
     if allow_early {
@@ -545,29 +563,34 @@ fn pure_client_step_ee(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTlsHs
         }
         slot.ech_accepted = ext.ech_state.fsm.mode == tls::EchHandshakeMode.Accepted;
         if has_ech_ext {
-            let _ = slot.ech_retry_configs_raw.try_set(ech_ext_data);
+            pure_store_client_ech_retry_configs(slot, ech_ext_data);
         }
     } else if slot.ech_grease_sent {
         let ech_ext_data, has_ech_ext = tls::find_extension(entries, rfc::EXT_ENCRYPTED_CLIENT_HELLO);
         if has_ech_ext {
-            let _ = slot.ech_retry_configs_raw.try_set(ech_ext_data);
+            pure_store_client_ech_retry_configs(slot, ech_ext_data);
         }
     }
-    transcript_update_msg(slot.transcript, rfc::TLS_HS_ENCRYPTED_EXTENSIONS, ext.hs_msg_body[..]);
+    transcript_update_msg(slot.transcript, rfc::TLS_HS_ENCRYPTED_EXTENSIONS, msg_body);
     slot.stage = if slot.psk_resumed { PureHsStage.ClientWaitFinished } else { PureHsStage.ClientWaitCertCr };
     return tls::TlsBackendStatus.Ok;
 }
 
-fn pure_client_step_cert(slot: PureTlsSlot&, ext: PureTlsHsExt&, msg_t: u8) -> tls::TlsBackendStatus {
+fn pure_client_step_cert(
+    slot:     PureTlsSlot&,
+    ext:      PureTlsHsExt&,
+    msg_t:    u8,
+    msg_body: const u8[:],
+) -> tls::TlsBackendStatus {
     if msg_t == rfc::TLS_HS_COMPRESSED_CERTIFICATE {
-        transcript_update_msg(slot.transcript, msg_t, ext.hs_msg_body[..]);
+        transcript_update_msg(slot.transcript, msg_t, msg_body);
         let offered_comp: u16[3] = [
             rfc::CERT_COMPRESSION_BROTLI,
             rfc::CERT_COMPRESSION_ZSTD,
             rfc::CERT_COMPRESSION_ZLIB,
         ];
         guard decompress_incoming_certificate(
-            ext.hs_msg_body[..], ext.peer_cert_body, offered_comp[..],
+            msg_body, ext.peer_cert_body, offered_comp[..],
         ) else {
             return pure_fail_with_alert(slot, tls::Alert.BadCertificate, tls::TlsBackendStatus.VerifyError);
         }
@@ -577,28 +600,37 @@ fn pure_client_step_cert(slot: PureTlsSlot&, ext: PureTlsHsExt&, msg_t: u8) -> t
     guard msg_t == rfc::TLS_HS_CERTIFICATE else {
         return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
     }
-    guard ext.peer_cert_body.try_set(ext.hs_msg_body[..]) else {
+    guard ext.peer_cert_body.try_set(msg_body) else {
         return pure_fail_with_alert(slot, tls::Alert.DecodeError, tls::TlsBackendStatus.HandshakeError);
     }
-    transcript_update_msg(slot.transcript, msg_t, ext.hs_msg_body[..]);
+    transcript_update_msg(slot.transcript, msg_t, msg_body);
     slot.stage = PureHsStage.ClientWaitCV;
     return tls::TlsBackendStatus.Ok;
 }
 
-fn pure_client_step_cert_cr(slot: PureTlsSlot&, ext: PureTlsHsExt&, msg_t: u8) -> tls::TlsBackendStatus {
+fn pure_client_step_cert_cr(
+    slot:     PureTlsSlot&,
+    ext:      PureTlsHsExt&,
+    msg_t:    u8,
+    msg_body: const u8[:],
+) -> tls::TlsBackendStatus {
     if msg_t == rfc::TLS_HS_CERTIFICATE_REQUEST {
-        guard tls::parse_certificate_request(ext.hs_msg_body[..], false, ext.cert_req) else {
+        guard tls::parse_certificate_request(msg_body, false, ext.cert_req) else {
             return pure_fail_with_alert(slot, tls::Alert.DecodeError, tls::TlsBackendStatus.HandshakeError);
         }
-        transcript_update_msg(slot.transcript, msg_t, ext.hs_msg_body[..]);
+        transcript_update_msg(slot.transcript, msg_t, msg_body);
         slot.cert_req_received = true;
         slot.stage = PureHsStage.ClientWaitCert;
         return tls::TlsBackendStatus.Ok;
     }
-    return pure_client_step_cert(slot, ext, msg_t);
+    return pure_client_step_cert(slot, ext, msg_t, msg_body);
 }
 
-fn pure_client_verify_cv(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::TlsBackendStatus {
+fn pure_client_verify_cv(
+    slot:     PureTlsSlot&,
+    ext:      PureTlsHsExt&,
+    msg_body: const u8[:],
+) -> tls::TlsBackendStatus {
     var h_to_cert: u8[..48] = [];
     transcript_current_hash(slot.transcript, slot.ks.hash_id, h_to_cert);
 
@@ -618,7 +650,7 @@ fn pure_client_verify_cv(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::TlsBack
         }
     }
     let ok_v = verify_server_cert_and_signature(
-        ext.peer_cert_body[..], ext.hs_msg_body[..], h_to_cert[..], ext.client_cfg, 0xFFFF, cert_ext_offer,
+        ext.peer_cert_body[..], msg_body, h_to_cert[..], ext.client_cfg, 0xFFFF, cert_ext_offer,
     );
     let pc_i = if ok_v { alloc_pure_peer_cert_slot_mt(slot) } else { -1 };
     let ok_leaf = ok_v && pc_i >= 0 && pc_i < g_pure_peer_cert_pool.len &&
@@ -632,7 +664,7 @@ fn pure_client_verify_cv(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::TlsBack
         return pure_fail_with_alert(slot, cert_alert, tls::TlsBackendStatus.VerifyError);
     }
     ext.peer_cert_body.clear();
-    transcript_update_msg(slot.transcript, rfc::TLS_HS_CERTIFICATE_VERIFY, ext.hs_msg_body[..]);
+    transcript_update_msg(slot.transcript, rfc::TLS_HS_CERTIFICATE_VERIFY, msg_body);
     slot.stage = PureHsStage.ClientWaitFinished;
     return tls::TlsBackendStatus.Ok;
 }
@@ -710,13 +742,19 @@ fn pure_emit_finished_msg(
     return true;
 }
 
-fn pure_client_finish_hs(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTlsHsExt&) -> tls::TlsBackendStatus {
+fn pure_client_finish_hs(
+    slot:     PureTlsSlot&,
+    hs:       PureTlsHsScratch&,
+    ext:      PureTlsHsExt&,
+    fin_body: const u8[:],
+    msg_end:  i64,
+) -> tls::TlsBackendStatus {
     let hlen = slot.ks.hash_len as i64;
-    guard hlen >= 0 && hlen <= 48 && ext.hs_msg_body.len == hlen else {
+    guard hlen >= 0 && hlen <= 48 && fin_body.len == hlen else {
         return pure_fail_with_alert(slot, tls::Alert.DecryptError, tls::TlsBackendStatus.HandshakeError);
     }
     // RFC 8446 Section 5.1: Record Layer - No handshake bytes may cross the Finished key-change epoch.
-    guard slot.hs_plain_pos == ext.hs_plain.len else {
+    guard msg_end == ext.hs_plain.len else {
         return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
     }
     var h_to_cv: u8[..48] = [];
@@ -725,10 +763,10 @@ fn pure_client_finish_hs(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTls
     defer core::secure_zeroize_48(exp_srv_fin);
     guard ks_compute_finished_verify_data(
         slot.ks.hash_id, slot.ks.hash_len, slot.ks.server_hs_traffic[..hlen], h_to_cv[..], exp_srv_fin[..hlen],
-    ) && core::ct_eq_bytes(exp_srv_fin[..hlen], ext.hs_msg_body[..]) else {
+    ) && core::ct_eq_bytes(exp_srv_fin[..hlen], fin_body) else {
         return pure_fail_with_alert(slot, tls::Alert.DecryptError, tls::TlsBackendStatus.HandshakeError);
     }
-    transcript_update_msg(slot.transcript, rfc::TLS_HS_FINISHED, ext.hs_msg_body[..]);
+    transcript_update_msg(slot.transcript, rfc::TLS_HS_FINISHED, fin_body);
 
     // RFC 9849 Section 6.1.6: Abort with ech_required if ECH was offered and rejected by server.
     if ext.ech_state.active && ext.ech_state.fsm.mode != tls::EchHandshakeMode.Accepted {
@@ -769,32 +807,42 @@ fn pure_client_finish_hs(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTls
 }
 
 fn pure_client_step_encrypted(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTlsHsExt&) -> tls::TlsBackendStatus {
-    var msg_t: u8 = 0;
-    let st = pure_next_encrypted_hs_msg_buf(slot, ext.hs_plain, msg_t, ext.hs_msg_body);
+    var msg_t:      u8  = 0;
+    var body_start: i64 = 0;
+    var body_end:   i64 = 0;
+    let st = pure_next_encrypted_hs_msg_span(slot, ext.hs_plain, msg_t, body_start, body_end);
     guard st == tls::TlsBackendStatus.Ok else { return st; }
+    guard body_start >= 0 && body_start <= body_end && body_end <= ext.hs_plain.len else {
+        return pure_fail_with_alert(slot, tls::Alert.DecodeError, tls::TlsBackendStatus.HandshakeError);
+    }
 
+    if slot.stage == PureHsStage.ClientWaitFinished {
+        guard msg_t == rfc::TLS_HS_FINISHED else {
+            return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
+        }
+        return pure_client_finish_hs(slot, hs, ext, ext.hs_plain[body_start..body_end], body_end);
+    }
+
+    var res = tls::TlsBackendStatus.Ok;
     if slot.stage == PureHsStage.ClientWaitEE {
         guard msg_t == rfc::TLS_HS_ENCRYPTED_EXTENSIONS else {
             return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
         }
-        return pure_client_step_ee(slot, hs, ext);
-    }
-    if slot.stage == PureHsStage.ClientWaitCertCr {
-        return pure_client_step_cert_cr(slot, ext, msg_t);
-    }
-    if slot.stage == PureHsStage.ClientWaitCert {
-        return pure_client_step_cert(slot, ext, msg_t);
-    }
-    if slot.stage == PureHsStage.ClientWaitCV {
+        res = pure_client_step_ee(slot, hs, ext, ext.hs_plain[body_start..body_end]);
+    } else if slot.stage == PureHsStage.ClientWaitCertCr {
+        res = pure_client_step_cert_cr(slot, ext, msg_t, ext.hs_plain[body_start..body_end]);
+    } else if slot.stage == PureHsStage.ClientWaitCert {
+        res = pure_client_step_cert(slot, ext, msg_t, ext.hs_plain[body_start..body_end]);
+    } else {
         guard msg_t == rfc::TLS_HS_CERTIFICATE_VERIFY else {
             return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
         }
-        return pure_client_verify_cv(slot, ext);
+        res = pure_client_verify_cv(slot, ext, ext.hs_plain[body_start..body_end]);
     }
-    guard msg_t == rfc::TLS_HS_FINISHED else {
-        return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
+    if res == tls::TlsBackendStatus.Ok {
+        pure_commit_hs_plain_msg(ext.hs_plain, slot.hs_plain_pos, body_end);
     }
-    return pure_client_finish_hs(slot, hs, ext);
+    return res;
 }
 
 inline fn pure_server_emit_cert_req(slot: PureTlsSlot&) -> bool {
@@ -963,11 +1011,15 @@ fn pure_server_emit_encrypted_flight(slot: PureTlsSlot&, hs: const PureTlsHsScra
         ee_ext.append_u16_be(rfc::TLS_EXT_EARLY_DATA);
         ee_ext.append_u16_be(0);
     }
-    if !slot.ech_accepted && slot.ech_retry_configs_raw.len > 0 {
-        guard ee_ext.cap - ee_ext.len >= 4 + slot.ech_retry_configs_raw.len else { return false; }
-        ee_ext.append_u16_be(rfc::EXT_ENCRYPTED_CLIENT_HELLO);
-        ee_ext.append_u16_be(slot.ech_retry_configs_raw.len as u16);
-        guard ee_ext.try_append(slot.ech_retry_configs_raw[..]) else { return false; }
+    let ext_i = hs.ext_idx as i64;
+    if !slot.ech_accepted && slot.ech_send_retry_configs && ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len {
+        let rc .= g_pure_tls_hs_ext_pool[ext_i].ech_retry_configs;
+        if rc.len > 0 {
+            guard ee_ext.cap - ee_ext.len >= 4 + rc.len else { return false; }
+            ee_ext.append_u16_be(rfc::EXT_ENCRYPTED_CLIENT_HELLO);
+            ee_ext.append_u16_be(rc.len as u16);
+            guard ee_ext.try_append(rc[..]) else { return false; }
+        }
     }
     var ee_msg: u8[..1040] = [];
     guard ee_msg.try_push(rfc::TLS_HS_ENCRYPTED_EXTENSIONS) else { return false; }
@@ -1063,7 +1115,8 @@ fn pure_server_parse_ch(
     } else {
         ServerAlpnPolicy.RequireMatch
     };
-    let pq_policy = if slot.enable_pq_hybrid {
+    let pq_policy = if slot.enable_pq_hybrid ||
+        (slot.allowed_groups.len > 0 && slot.allowed_groups[..].contains(rfc::GROUP_X25519_MLKEM768)) {
         ServerPqPolicy.PreferX25519Mlkem768
     } else {
         ServerPqPolicy.Disabled
@@ -1082,8 +1135,9 @@ fn pure_server_parse_ch(
         hrr_prefix_tr:       slot.transcript,
         ca_policy_hash:      slot.ca_policy_hash,
         pq_policy:           pq_policy,
+        allowed_groups:      slot.allowed_groups,
     };
-    return parse_server_client_hello(hs.pending_ch_msg[..], opts, out_choice);
+    return parse_server_client_hello(pure_pending_ch_slice(hs), opts, out_choice);
 }
 
 fn pure_server_stash_deferred_sni(
@@ -1096,11 +1150,11 @@ fn pure_server_stash_deferred_sni(
     guard pure_server_parse_ch(
         slot, hs, 0, hrr_mode, ServerPskPolicy.DisableResumption, pre_ch,
     ) else {
-        hs.pending_ch_msg.clear();
+        pure_clear_pending_ch(hs);
         return pure_fail_ch_parse(slot, pre_ch.failure_alert);
     }
     guard slot.server_name.try_set(pre_ch.client_sni[..]) else {
-        hs.pending_ch_msg.clear();
+        pure_clear_pending_ch(hs);
         return tls::TlsBackendStatus.Error;
     }
     slot.client_hello_parsed = true;
@@ -1318,10 +1372,10 @@ fn pure_server_handle_ech_ch(
     if slot.hrr_sent {
         guard slot.ech_accepted else { return tls::TlsBackendStatus.Ok; }
         guard ext.ech_srv_hpke_active && try_decrypt_ech_ch2_with_ctx(
-            hs.pending_ch_msg[..], ext.ech_srv_hpke_ctx,
+            pure_pending_ch_slice(hs), ext.ech_srv_hpke_ctx,
             ext.ech_srv_cfg_id, ext.ech_srv_kdf_id, ext.ech_srv_aead_id, dec_ch,
-        ) && hs.pending_ch_msg.try_set(dec_ch[..]) else {
-            hs.pending_ch_msg.clear();
+        ) && pure_set_pending_ch_mt(hs, dec_ch[..]) else {
+            pure_clear_pending_ch(hs);
             return pure_fail_with_alert(slot, tls::Alert.IllegalParameter, tls::TlsBackendStatus.HandshakeError);
         }
         return tls::TlsBackendStatus.Ok;
@@ -1333,13 +1387,13 @@ fn pure_server_handle_ech_ch(
     var kdf_id:  u16 = 0;
     var aead_id: u16 = 0;
     let dec_ok = try_decrypt_ech_ch1_with_ctx(
-        hs.pending_ch_msg[..], ext.ech_server_config_der[..], ext.ech_server_priv_key,
+        pure_pending_ch_slice(hs), ext.ech_server_config_der[..], ext.ech_server_priv_key,
         dec_ch, offered_ech, hpke_ctx, cfg_id, kdf_id, aead_id, inner_invalid,
     );
     if dec_ok {
-        guard hs.pending_ch_msg.try_set(dec_ch[..]) else { return tls::TlsBackendStatus.Error; }
+        guard pure_set_pending_ch_mt(hs, dec_ch[..]) else { return tls::TlsBackendStatus.Error; }
         slot.ech_accepted = true;
-        slot.ech_retry_configs_raw.clear();
+        slot.ech_send_retry_configs = false;
         ext.ech_srv_hpke_active = true;
         ext.ech_srv_hpke_ctx = hpke_ctx;
         ext.ech_srv_cfg_id = cfg_id;
@@ -1352,34 +1406,26 @@ fn pure_server_handle_ech_ch(
             return pure_fail_with_alert(slot, tls::Alert.IllegalParameter, tls::TlsBackendStatus.HandshakeError);
         }
         if offered_ech && ext.ech_retry_configs.len > 0 {
-            let _ = slot.ech_retry_configs_raw.try_set(ext.ech_retry_configs[..]);
+            slot.ech_send_retry_configs = true;
         }
     }
     return tls::TlsBackendStatus.Ok;
 }
 
 fn pure_server_step_ch(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBackendStatus {
-    let ext_i = hs.ext_idx as i64;
-    if hs.pending_ch_msg.len == 0 {
+    if pure_pending_ch_slice(hs).len == 0 {
         slot.ch_ech_processed = false;
-        let st = if ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len {
-            pure_pop_plaintext_hs_msg_buf(slot, g_pure_tls_hs_ext_pool[ext_i].hs_plain, hs.pending_ch_msg)
-        } else {
-            pure_pop_plaintext_hs_msg_buf(slot, hs.hs_plain_small, hs.pending_ch_msg)
-        };
+        let st = pure_pop_server_ch_msg(slot, hs);
         guard st == tls::TlsBackendStatus.Ok else { return st; }
-        // RFC 8446 Section 5.1: Record Layer - No plaintext bytes may cross the ClientHello key-change epoch.
-        let plain_rem = if ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len {
-            g_pure_tls_hs_ext_pool[ext_i].hs_plain.len
-        } else {
-            hs.hs_plain_small.len
-        };
-        guard plain_rem == 0 else { return tls::TlsBackendStatus.HandshakeError; }
     }
 
+    let ext_i = hs.ext_idx as i64;
     if !slot.ch_ech_processed && ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len {
-        let ech_st = pure_server_handle_ech_ch(slot, hs, g_pure_tls_hs_ext_pool[ext_i]);
-        guard ech_st == tls::TlsBackendStatus.Ok else { return ech_st; }
+        let ext_ech .= g_pure_tls_hs_ext_pool[ext_i];
+        if ext_ech.ech_server_config_der.len > 0 || ext_ech.ech_retry_configs.len > 0 || slot.ech_accepted {
+            let ech_st = pure_server_handle_ech_ch(slot, hs, ext_ech);
+            guard ech_st == tls::TlsBackendStatus.Ok else { return ech_st; }
+        }
         slot.ch_ech_processed = true;
     }
 
@@ -1393,7 +1439,7 @@ fn pure_server_step_ch(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBac
     let has_cred = has_ext_cert ||
         (slot.cred_cache_idx >= 0 && slot.cred_cache_idx < g_pure_parsed_creds.len);
     guard has_cred else {
-        hs.pending_ch_msg.clear();
+        pure_clear_pending_ch(hs);
         return tls::TlsBackendStatus.HandshakeError;
     }
 
@@ -1401,11 +1447,11 @@ fn pure_server_step_ch(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBac
     defer zeroize_server_ch_choice(ch_choice);
     let req_sig = pure_server_resolve_req_sig(slot, hs);
     guard req_sig != 0 else {
-        hs.pending_ch_msg.clear();
+        pure_clear_pending_ch(hs);
         return pure_fail_with_alert(slot, tls::Alert.InternalError, tls::TlsBackendStatus.HandshakeError);
     }
     guard pure_server_parse_ch(slot, hs, req_sig, hrr_mode, slot.psk_policy, ch_choice) else {
-        hs.pending_ch_msg.clear();
+        pure_clear_pending_ch(hs);
         return pure_fail_ch_parse(slot, ch_choice.failure_alert);
     }
 
@@ -1418,13 +1464,13 @@ fn pure_server_step_ch(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBac
             slot.early_data.state = tls::EarlyDataState.Rejected;
             slot.early_data_skip_budget = MAX_EARLY_DATA_SKIPPED;
         }
-        transcript_update(slot.transcript, hs.pending_ch_msg[..]);
-        hs.pending_ch_msg.clear();
+        transcript_update(slot.transcript, pure_pending_ch_slice(hs));
+        pure_clear_pending_ch(hs);
         return pure_server_emit_hrr(slot, ch_choice);
     }
     if slot.hrr_sent {
         guard pure_server_matches_hrr_ch2(slot, hs, ch_choice) else {
-            hs.pending_ch_msg.clear();
+            pure_clear_pending_ch(hs);
             return pure_fail_with_alert(slot, tls::Alert.IllegalParameter, tls::TlsBackendStatus.HandshakeError);
         }
     }
@@ -1434,19 +1480,25 @@ fn pure_server_step_ch(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBac
     } else {
         HASH_SHA256
     };
-    transcript_update_for_hash(slot.transcript, ch_hid, hs.pending_ch_msg[..]);
-    hs.pending_ch_msg.clear();
+    transcript_update_for_hash(slot.transcript, ch_hid, pure_pending_ch_slice(hs));
+    pure_clear_pending_ch(hs);
     return pure_server_emit_sh_and_flight(slot, hs, ch_choice);
 }
 
 fn pure_server_step_client_cert(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::TlsBackendStatus {
-    var msg_t: u8 = 0;
-    let st = pure_next_encrypted_hs_msg_buf(slot, ext.hs_plain, msg_t, ext.hs_msg_body);
+    var msg_t:      u8  = 0;
+    var body_start: i64 = 0;
+    var body_end:   i64 = 0;
+    let st = pure_next_encrypted_hs_msg_span(slot, ext.hs_plain, msg_t, body_start, body_end);
     guard st == tls::TlsBackendStatus.Ok else { return st; }
-    guard msg_t == rfc::TLS_HS_CERTIFICATE && ext.peer_cert_body.try_set(ext.hs_msg_body[..]) else {
+    guard body_start >= 0 && body_start <= body_end && body_end <= ext.hs_plain.len else {
+        return pure_fail_with_alert(slot, tls::Alert.DecodeError, tls::TlsBackendStatus.HandshakeError);
+    }
+    let cert_body = ext.hs_plain[body_start..body_end];
+    guard msg_t == rfc::TLS_HS_CERTIFICATE && ext.peer_cert_body.try_set(cert_body) else {
         return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
     }
-    var cc = core::cursor_from(ext.hs_msg_body[..]);
+    var cc = core::cursor_from(cert_body);
     let req_ctx, ok_ctx = cc.read_u8_prefixed();
     let clist, ok_list = cc.read_u24_prefixed();
     guard ok_ctx && req_ctx.len == 0 && ok_list && cc.buf.len == 0 else {
@@ -1456,14 +1508,16 @@ fn pure_server_step_client_cert(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::
     if clist.len == 0 {
         ext.peer_cert_body.clear();
         if slot.client_auth_mode == tls::TlsClientAuthMode.Optional {
-            transcript_update_msg(slot.transcript, msg_t, ext.hs_msg_body[..]);
+            transcript_update_msg(slot.transcript, msg_t, cert_body);
+            pure_commit_hs_plain_msg(ext.hs_plain, slot.hs_plain_pos, body_end);
             slot.peer_cert_verified = false;
             slot.stage = PureHsStage.ServerWaitClientFinished;
             return tls::TlsBackendStatus.Ok;
         }
         return pure_fail_with_alert(slot, tls::Alert.CertificateRequired, tls::TlsBackendStatus.VerifyError);
     }
-    transcript_update_msg(slot.transcript, msg_t, ext.hs_msg_body[..]);
+    transcript_update_msg(slot.transcript, msg_t, cert_body);
+    pure_commit_hs_plain_msg(ext.hs_plain, slot.hs_plain_pos, body_end);
     slot.stage = PureHsStage.ServerWaitClientCV;
     return tls::TlsBackendStatus.Ok;
 }
@@ -1549,13 +1603,20 @@ fn pure_server_step_eoed(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::TlsBack
 }
 
 fn pure_server_step_client_cv(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::TlsBackendStatus {
-    var msg_t: u8 = 0;
-    let st = pure_next_encrypted_hs_msg_buf(slot, ext.hs_plain, msg_t, ext.hs_msg_body, 16384);
+    var msg_t:      u8  = 0;
+    var body_start: i64 = 0;
+    var body_end:   i64 = 0;
+    let st = pure_next_encrypted_hs_msg_span(slot, ext.hs_plain, msg_t, body_start, body_end, 16384);
     guard st == tls::TlsBackendStatus.Ok else { return st; }
+    guard body_start >= 0 && body_start <= body_end && body_end <= ext.hs_plain.len else {
+        ext.peer_cert_body.clear();
+        return pure_fail_with_alert(slot, tls::Alert.DecodeError, tls::TlsBackendStatus.HandshakeError);
+    }
     guard msg_t == rfc::TLS_HS_CERTIFICATE_VERIFY else {
         ext.peer_cert_body.clear();
         return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
     }
+    let cv_body = ext.hs_plain[body_start..body_end];
     var h_to_cert: u8[..48] = [];
     transcript_current_hash(slot.transcript, slot.ks.hash_id, h_to_cert);
     let now_unix = core::now().wall_sec;
@@ -1563,7 +1624,7 @@ fn pure_server_step_client_cv(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::Tl
     defer if has_ts { pki_trust_store_release(ext.client_cfg.trust_store); };
     let ok_cli = if has_ts && ts_i >= 0 && ts_i < g_tls_trust_stores.len {
         verify_client_cert_and_signature(
-            ext.peer_cert_body[..], ext.hs_msg_body[..], h_to_cert[..],
+            ext.peer_cert_body[..], cv_body, h_to_cert[..],
             g_tls_trust_stores[ts_i].value.store, now_unix,
         )
     } else {
@@ -1580,7 +1641,8 @@ fn pure_server_step_client_cv(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::Tl
         return pure_fail_with_alert(slot, tls::Alert.BadCertificate, tls::TlsBackendStatus.VerifyError);
     }
     slot.peer_cert_verified = true;
-    transcript_update_msg(slot.transcript, msg_t, ext.hs_msg_body[..]);
+    transcript_update_msg(slot.transcript, msg_t, cv_body);
+    pure_commit_hs_plain_msg(ext.hs_plain, slot.hs_plain_pos, body_end);
     slot.stage = PureHsStage.ServerWaitClientFinished;
     return tls::TlsBackendStatus.Ok;
 }
@@ -1881,6 +1943,7 @@ fn open_pure_endpoint_locked(
     slot.is_server = is_server;
     slot.defer_sni_credentials = is_server && cfg.defer_sni_credentials;
     slot.enable_pq_hybrid = cfg.enable_pq_hybrid;
+    slot.allowed_groups = cfg.allowed_groups;
     let eff_auth = tls::effective_client_auth_mode(cfg.client_auth_mode, cfg.require_client_cert);
     slot.client_auth_mode = eff_auth;
     slot.require_client_cert = eff_auth == tls::TlsClientAuthMode.Required;

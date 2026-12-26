@@ -435,3 +435,78 @@ fn parse_certificate_verify(payload: const u8[:]) -> u16, const u8[:], bool {
     }
     return sig_scheme, sig, true;
 }
+
+inline fn map_tls_group_name(tok: const u8[:]) -> u16 {
+    if tok.eq_ascii_fold("X25519MLKEM768") { return rfc::GROUP_X25519_MLKEM768; }
+    if tok.eq_ascii_fold("X25519") { return rfc::GROUP_X25519; }
+    if tok.eq_ascii_fold("P-256") || tok.eq_ascii_fold("secp256r1") || tok.eq_ascii_fold("prime256v1") {
+        return rfc::GROUP_SECP256R1;
+    }
+    if tok.eq_ascii_fold("P-384") || tok.eq_ascii_fold("secp384r1") { return rfc::GROUP_SECP384R1; }
+    return 0;
+}
+
+// Parses a comma- or colon-separated list of TLS 1.3 NamedGroup names into IANA group IDs.
+// Rejects unknown tokens, empty lists, or overflow past 8 groups (transactional on `out`).
+//
+// Example:
+//   csv = "X25519,P-256", out = []
+//   returns: true, out = [0x001D, 0x0017]
+fn parse_tls_groups_csv(csv: const u8[:], out: u16[..8]&) -> bool {
+    out.clear();
+    var committed = false;
+    defer if !committed { out.clear(); };
+    let n = csv.len;
+    var pos: i64 = 0;
+    while pos < n {
+        guard pos >= 0 && pos < n else { break; }
+        var end = pos;
+        while end >= 0 && end < n && csv[end] != ',' && csv[end] != ':' {
+            end += 1;
+        }
+        guard end >= pos && end <= n else { return false; }
+        let tok = csv[pos..end].trim_lws();
+        guard tok.len > 0 else { return false; }
+        let gid = map_tls_group_name(tok);
+        guard gid != 0 else { return false; }
+        if !out[..].contains(gid) {
+            guard out.try_push(gid) else { return false; }
+        }
+        pos = end + 1;
+    }
+    guard out.len > 0 else { return false; }
+    committed = true;
+    return true;
+}
+
+// Formats IANA TLS NamedGroup IDs into a colon-separated OpenSSL `SSL_CTX_set1_groups_list` string.
+//
+// Example:
+//   groups = [0x001D, 0x0017], out = []
+//   returns: true, out = "X25519:P-256"
+fn format_ossl_groups_list(groups: const u16[:], out: u8[..128]&) -> bool {
+    out.clear();
+    var committed = false;
+    defer if !committed { out.clear(); };
+    guard groups.len > 0 else { return false; }
+    for gid in groups {
+        let name = if gid == rfc::GROUP_X25519_MLKEM768 {
+            "X25519MLKEM768"
+        } else if gid == rfc::GROUP_X25519 {
+            "X25519"
+        } else if gid == rfc::GROUP_SECP256R1 {
+            "P-256"
+        } else if gid == rfc::GROUP_SECP384R1 {
+            "P-384"
+        } else {
+            ""
+        };
+        guard name.len > 0 else { return false; }
+        if out.len > 0 {
+            guard out.try_push(':') else { return false; }
+        }
+        guard out.try_append(name) else { return false; }
+    }
+    committed = true;
+    return true;
+}

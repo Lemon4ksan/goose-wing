@@ -773,6 +773,7 @@ struct TlsBackendConfig {
     enable_cert_compression:       bool              = false,
     enable_early_data:             bool              = false,
     max_early_data_size:           u32               = 0,
+    allowed_groups:                u16[..8]          = [],
 }
 
 struct TlsEndpoint {
@@ -811,6 +812,7 @@ struct TlsServerCtxConfig {
     cert_pem_file:          u8[..256]         = [],
     key_pem_file:           u8[..256]         = [],
     keylog_file:            u8[..256]         = [],
+    allowed_groups:         u16[..8]          = [],
 }
 
 struct TlsClientCtxConfig {
@@ -824,6 +826,7 @@ struct TlsClientCtxConfig {
     cert_pem_file:        u8[..256]     = [],
     key_pem_file:         u8[..256]     = [],
     keylog_file:          u8[..256]     = [],
+    allowed_groups:       u16[..8]      = [],
 }
 
 enum QuicTlsLevel {
