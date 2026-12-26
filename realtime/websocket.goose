@@ -1049,7 +1049,7 @@ fn serve_ws_session_buf<Stage, InBuf, FragBuf, OutBuf>(
     var timers = WsSessionTimerState { start_ns: t0, last_activity_ns: t0, last_ping_ns: t0 };
     loop {
         let consumed = realtime_internal::drain_ws_session_frames_pmd(
-            eff_tr, ws, stage, in_buf[..], frag_buf, pmd, out_wire,
+            eff_tr, ws, stage, in_buf[..], frag_buf, pmd, out_wire, close_on_exit,
         );
         if ws.is_closed {
             return;

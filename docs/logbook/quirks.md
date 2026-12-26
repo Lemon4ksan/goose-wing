@@ -81,7 +81,7 @@ not edit manually.
 
 ## legacy-shutdown-route
 
-- [grpc/server_dispatch_internal.goose:2557](../../grpc/server_dispatch_internal.goose#L2557) (`try_dispatch_connection_turn`):
+- [grpc/server_dispatch_internal.goose:2567](../../grpc/server_dispatch_internal.goose#L2567) (`try_dispatch_connection_turn`):
   Matches literal "GET /shutdown " on H1 input when server.allow_shutdown_route
   is enabled and sets server.is_running = false on HTTP 200 before falling
   through to serve_web_http1.

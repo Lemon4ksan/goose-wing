@@ -145,6 +145,7 @@ struct StreamEntry {
     tx_pending_bytes:     u64                 = 0,
     last_scheduled_cycle: u64                 = 0,
     req_method:           u8[..16]            = [],
+    req_scheme:           u8[..16]            = [],
     req_path:             u8[..1024]          = [],
     req_authority:        u8[..256]           = [],
     req_protocol:         u8[..64]            = [],

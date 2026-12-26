@@ -96,6 +96,7 @@ fn init_cipher_slot_for_test(
     slot.ktls_tx_active = false;
     slot.ktls_rx_active = false;
     slot.peer_closed = false;
+    slot.fatal_closed = false;
     slot.tx_seq = 0;
     slot.rx_seq = 0;
     core::secure_zeroize_32(slot.tx_key);
@@ -429,6 +430,7 @@ fn unseal_abort_error<B>(
     }
     out_plain.resize(saved_len);
     slot.peer_closed = true;
+    slot.fatal_closed = true;
     return consumed, tls::SliceUnsealStatus.Error;
 }
 
@@ -451,6 +453,7 @@ fn step_unseal_record_direct<B>(
     if avail < rec_body_len {
         if consumed > 0 || rec_body_len <= out_plain.cap { return 0, tls::SliceUnsealStatus.NeedMore; }
         slot.peer_closed = true;
+        slot.fatal_closed = true;
         return 0, tls::SliceUnsealStatus.Error;
     }
     let st = unseal_single_record_direct(

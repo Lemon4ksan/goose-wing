@@ -927,6 +927,7 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
     let rem_off = min(max(total_consumed, 0), raw_in.len);
     let saved_consumed = total_consumed;
     var req = http::new_request("GET", "");
+    req.is_https = transport == server_internal::H1TransportSecurity.Tls;
     var res = http::Response { .. };
     let meta = server_internal::StreamTurnMeta {
         client_ip:        client_ip,
@@ -1077,6 +1078,7 @@ inline fn drain_pipelined_pipe_http1<Stage, B>(
     while pipe.readable_len() > 0 {
         let stream = pipe.readable_slice();
         reset_server_request_fast(req);
+        req.is_https = transport == server_internal::H1TransportSecurity.Tls;
         let parse_st, consumed = parse_http1_wire_request_with_limits(
             stream, req, server.max_header_bytes, server.max_body_bytes,
         );

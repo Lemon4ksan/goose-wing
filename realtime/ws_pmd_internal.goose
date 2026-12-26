@@ -263,13 +263,14 @@ fn dispatch_ws_data_turn<Stage, OutBuf, ReplyBuf>(
 // Defense(ws-frag-buf-cap): Clamps eff_frag_cap to ws_buf_cap(frag_buf) so continuation frames
 // cannot overflow fixed fragment buffers.
 fn drain_ws_session_frames_pmd<Stage, FragBuf, OutBuf>(
-    tr:       net::Transport&,
-    ws:       realtime::WebSocketSession&,
-    stage:    Stage&,
-    in_slice: u8[:],
-    frag_buf: FragBuf&,
-    pmd:      WsPmdSessionState&,
-    out_wire: OutBuf&,
+    tr:            net::Transport&,
+    ws:            realtime::WebSocketSession&,
+    stage:         Stage&,
+    in_slice:      u8[:],
+    frag_buf:      FragBuf&,
+    pmd:           WsPmdSessionState&,
+    out_wire:      OutBuf&,
+    close_on_exit: bool = true,
 ) -> i64 {
     var cursor: i64        = 0;
     var reply:  u8[..1024] = [];
@@ -296,7 +297,8 @@ fn drain_ws_session_frames_pmd<Stage, FragBuf, OutBuf>(
             dispatch_ws_data_turn(tr, ws, stage, view, pmd, out_wire, reply);
         }
         if ws.is_closed {
-            ws_drain_and_close_transport(tr);
+            // Defense(ws-single-close): Drain unread bytes and half-close, skipping tr.close() when caller owns fd.
+            ws_drain_and_close_transport(tr, close_on_exit);
             break;
         }
     }

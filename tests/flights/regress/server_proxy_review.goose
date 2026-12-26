@@ -12,8 +12,10 @@ import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace auth = wing_auth;
 namespace core = wing_core;
 namespace http = wing_http;
+namespace http3 = wing_http3;
 namespace net = wing_net;
 namespace proxy = wing_proxy;
 namespace proxy_internal = wing_proxy_internal;
@@ -684,11 +686,230 @@ fn test_wing_opt_invariants(t: lit::T&) {
     };
 }
 
+fn test_code_scan_residuals(t: lit::T&) {
+    t.run("#800 filter_readiness_udata_gen keeps packed gen bits and rejects reused slot") { sub =>
+        var accel = net::ReactorAccelRuntime { .. };
+        accel.slot_gen[3] = 5;
+        let udata_v5: u64 = ((5 as u64) << 16) | 3;
+        let kept, ok_v5 = net::filter_readiness_udata_gen(accel, udata_v5);
+        sub.assert_true(ok_v5, "live packed udata accepted");
+        sub.assert_eq(kept, udata_v5, "gen bits preserved across filter");
+        sub.assert_eq(net::readiness_udata_slot(kept), 3, "decoded slot matches");
+        accel.slot_gen[3] = 6;
+        let _, ok_stale = net::filter_readiness_udata_gen(accel, kept);
+        sub.assert_false(ok_stale, "reused slot rejects stale readiness udata");
+    };
+
+    t.run("#775 reset_request clears is_https") { sub =>
+        var req = http::new_request("GET", "/secret");
+        req.is_https = true;
+        http::reset_request(req);
+        sub.assert_false(req.is_https, "reset_request resets is_https");
+    };
+
+    t.run("#824 h3_build_small_request rejects duplicate/mismatched host and sets is_https") { sub =>
+        var rec = server_internal::H3EdgeSmallReq { .. };
+        let _ = rec.req_method.try_set("GET");
+        let _ = rec.req_path.try_set("/");
+        let _ = rec.req_authority.try_set("a.example");
+        let _ = http::append_header(rec.req_headers, "host", "b.example");
+        let _, ok_mismatch = server_internal::h3_build_small_request(rec);
+        sub.assert_false(ok_mismatch, "mismatched :authority and host rejected");
+
+        rec.req_authority.clear();
+        let _ = http::append_header(rec.req_headers, "host", "a.example");
+        let _, ok_dup = server_internal::h3_build_small_request(rec);
+        sub.assert_false(ok_dup, "duplicate host rejected when :authority empty");
+
+        rec.req_headers.clear();
+        let _ = rec.req_authority.try_set("ok.example");
+        let _ = http::append_header(rec.req_headers, ":scheme", "https");
+        let _ = http::append_header(rec.req_headers, "host", "ok.example");
+        let built, ok_good = server_internal::h3_build_small_request(rec);
+        sub.assert_true(ok_good && built.is_https, "valid H3 https request marks is_https");
+        sub.assert_eq(built.headers.entries.len, 1, "matching host not duplicated");
+
+        rec.req_headers.clear();
+        let _ = http::append_header(rec.req_headers, ":scheme", "http");
+        let _ = http::append_header(rec.req_headers, "host", "ok.example");
+        let built_http, ok_http = server_internal::h3_build_small_request(rec);
+        sub.assert_true(ok_http && !built_http.is_https, "H3 small request preserves :scheme=http");
+    };
+
+    t.run("H3 legacy wire path preserves :scheme=http and :scheme=https for DPoP") { sub =>
+        let h3_cfg = rfc::H3Settings { .. };
+        var cli_h3 = http3::new_client_connection(h3_cfg);
+        var srv_h3 = http3::new_server_connection(h3_cfg);
+        defer http3::close_connection(cli_h3);
+        defer http3::close_connection(srv_h3);
+        let empty_hdrs = http::HeaderMap { .. };
+
+        let sid0, ok_open0 = http3::open_request_stream(cli_h3);
+        sub.assert_true(ok_open0, "open client stream 0");
+        var wire_http: u8[>..] = [];
+        sub.assert_true(
+            http3::send_request_headers(
+                cli_h3, sid0, "GET", "http", "ok.example", "/dpop", empty_hdrs, true, wire_http,
+            ),
+            "encode H3 :scheme=http request",
+        );
+        sub.assert_eq(
+            http3::handle_stream_data(srv_h3, sid0, true, wire_http[..], true),
+            rfc::H3_ERR_NO_ERROR,
+            "decode H3 :scheme=http request",
+        );
+        let s0, ok_s0 = http3::find_stream_idx(srv_h3, sid0);
+        sub.assert_true(ok_s0 && s0 >= 0 && s0 < srv_h3.streams.len, "locate stream 0");
+        sub.assert_eq(srv_h3.streams[s0].req_scheme[..], "http", "legacy stream stores req_scheme=http");
+        let req_http = server::h3_build_legacy_request(srv_h3, sid0, srv_h3.streams[s0]);
+        sub.assert_false(req_http.is_https, "h3_build_legacy_request sets is_https=false for http");
+
+        let sid4, ok_open4 = http3::open_request_stream(cli_h3);
+        sub.assert_true(ok_open4, "open client stream 4");
+        var wire_https: u8[>..] = [];
+        sub.assert_true(
+            http3::send_request_headers(
+                cli_h3, sid4, "GET", "https", "ok.example", "/dpop", empty_hdrs, true, wire_https,
+            ),
+            "encode H3 :scheme=https request",
+        );
+        sub.assert_eq(
+            http3::handle_stream_data(srv_h3, sid4, true, wire_https[..], true),
+            rfc::H3_ERR_NO_ERROR,
+            "decode H3 :scheme=https request",
+        );
+        let s4, ok_s4 = http3::find_stream_idx(srv_h3, sid4);
+        sub.assert_true(ok_s4 && s4 >= 0 && s4 < srv_h3.streams.len, "locate stream 4");
+        sub.assert_eq(srv_h3.streams[s4].req_scheme[..], "https", "legacy stream stores req_scheme=https");
+        let req_https = server::h3_build_legacy_request(srv_h3, sid4, srv_h3.streams[s4]);
+        sub.assert_true(req_https.is_https, "h3_build_legacy_request sets is_https=true for https");
+
+        var seed: u8[32] = [0x42; 32];
+        defer core::secure_zeroize_32(seed);
+        let pub_key = core::ed25519_public_key(seed);
+        var srv = server::new_http_server("127.0.0.1", 8080);
+        srv.pipeline.tls_enabled = false;
+        srv.pipeline.enable_rate_limiter = false;
+        srv.pipeline.enable_csrf_guard = false;
+        srv.pipeline.enable_cors = false;
+        sub.assert_true(srv.pipeline.dpop_public_key.try_set(pub_key[..]), "install DPoP key");
+        sub.assert_true(
+            server::add_static_route(srv.pipeline.router, "GET", "/dpop", "text/plain", "ok"),
+            "add /dpop route",
+        );
+
+        let now_sec: i64 = 1700000000;
+        let now_ns:  u64 = 1700000000000000000;
+        var dpop_http:  u8[..2048] = [];
+        var dpop_https: u8[..2048] = [];
+        var dpop_bad:   u8[..2048] = [];
+        sub.assert_true(
+            auth::create_dpop_proof(
+                seed[..], "GET", "http://ok.example/dpop", "", "", now_sec, "jti-h3-http", dpop_http,
+            ),
+            "sign http DPoP proof",
+        );
+        sub.assert_true(
+            auth::create_dpop_proof(
+                seed[..], "GET", "https://ok.example/dpop", "", "", now_sec, "jti-h3-https", dpop_https,
+            ),
+            "sign https DPoP proof",
+        );
+        sub.assert_true(
+            auth::create_dpop_proof(
+                seed[..], "GET", "https://ok.example/dpop", "", "", now_sec, "jti-h3-mismatch", dpop_bad,
+            ),
+            "sign mismatch DPoP proof",
+        );
+
+        var cli_d = http3::new_client_connection(h3_cfg);
+        var srv_d = http3::new_server_connection(h3_cfg);
+        defer http3::close_connection(cli_d);
+        defer http3::close_connection(srv_d);
+        var rx_d: u8[>..] = [];
+        var tx_d: u8[>..] = [];
+
+        let d0, ok_d0 = http3::open_request_stream(cli_d);
+        sub.assert_true(ok_d0, "open dpop stream 0");
+        var hdr_http = http::HeaderMap { .. };
+        sub.assert_true(http::append_header(hdr_http, "dpop", dpop_http[..]), "attach http dpop");
+        sub.assert_true(
+            http3::send_request_headers(cli_d, d0, "GET", "http", "ok.example", "/dpop", hdr_http, true, rx_d),
+            "encode dpop http H3 wire",
+        );
+        sub.assert_true(
+            server::handle_h3_server_datagram(srv, srv_d, d0, "127.0.0.1", rx_d[..], now_ns, tx_d),
+            "dispatch H3 :scheme=http with http DPoP",
+        );
+        sub.assert_eq(
+            http3::handle_stream_data(cli_d, d0, true, tx_d[..], true),
+            rfc::H3_ERR_NO_ERROR,
+            "decode resp 0",
+        );
+        let c0, ok_c0 = http3::find_stream_idx(cli_d, d0);
+        sub.assert_true(
+            ok_c0 && cli_d.streams[c0].status_code == rfc::STATUS_OK,
+            "H3 :scheme=http matches http DPoP (200)",
+        );
+
+        rx_d.clear();
+        tx_d.clear();
+        let d4, ok_d4 = http3::open_request_stream(cli_d);
+        sub.assert_true(ok_d4, "open dpop stream 4");
+        var hdr_https = http::HeaderMap { .. };
+        sub.assert_true(http::append_header(hdr_https, "dpop", dpop_https[..]), "attach https dpop");
+        sub.assert_true(
+            http3::send_request_headers(cli_d, d4, "GET", "https", "ok.example", "/dpop", hdr_https, true, rx_d),
+            "encode dpop https H3 wire",
+        );
+        sub.assert_true(
+            server::handle_h3_server_datagram(srv, srv_d, d4, "127.0.0.1", rx_d[..], now_ns, tx_d),
+            "dispatch H3 :scheme=https with https DPoP",
+        );
+        sub.assert_eq(
+            http3::handle_stream_data(cli_d, d4, true, tx_d[..], true),
+            rfc::H3_ERR_NO_ERROR,
+            "decode resp 4",
+        );
+        let c4, ok_c4 = http3::find_stream_idx(cli_d, d4);
+        sub.assert_true(
+            ok_c4 && cli_d.streams[c4].status_code == rfc::STATUS_OK,
+            "H3 :scheme=https matches https DPoP (200)",
+        );
+
+        rx_d.clear();
+        tx_d.clear();
+        let d8, ok_d8 = http3::open_request_stream(cli_d);
+        sub.assert_true(ok_d8, "open dpop stream 8");
+        var hdr_bad = http::HeaderMap { .. };
+        sub.assert_true(http::append_header(hdr_bad, "dpop", dpop_bad[..]), "attach mismatch dpop");
+        sub.assert_true(
+            http3::send_request_headers(cli_d, d8, "GET", "http", "ok.example", "/dpop", hdr_bad, true, rx_d),
+            "encode dpop mismatch H3 wire",
+        );
+        sub.assert_true(
+            server::handle_h3_server_datagram(srv, srv_d, d8, "127.0.0.1", rx_d[..], now_ns, tx_d),
+            "dispatch H3 :scheme=http with https DPoP",
+        );
+        sub.assert_eq(
+            http3::handle_stream_data(cli_d, d8, true, tx_d[..], true),
+            rfc::H3_ERR_NO_ERROR,
+            "decode resp 8",
+        );
+        let c8, ok_c8 = http3::find_stream_idx(cli_d, d8);
+        sub.assert_true(
+            ok_c8 && cli_d.streams[c8].status_code == rfc::STATUS_UNAUTHORIZED,
+            "H3 :scheme=http rejects https DPoP (401)",
+        );
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("cr-server-proxy Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Proxy CodeRabbit & #659 fixes", test_proxy_cr_fixes);
     lit::run_case(runner, "2. Server, H3, WS & #660 fixes", test_server_and_sni_fixes);
     lit::run_case(runner, "3. wing_server optimization invariants", test_wing_opt_invariants);
+    lit::run_case(runner, "4. Code-scan residual fixes (#800, #775, #824)", test_code_scan_residuals);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

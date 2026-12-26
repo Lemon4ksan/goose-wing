@@ -496,6 +496,7 @@ struct CipherSlot {
     exporter_secret:        u8[48]           = [0; 48],
     resumption_secret:      u8[48]           = [0; 48],
     peer_closed:            bool             = false,
+    fatal_closed:           bool             = false,
     resumed:                bool             = false,
     client_authenticated:   bool             = false,
     enable_session_tickets: bool             = true,

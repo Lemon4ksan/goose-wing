@@ -374,6 +374,65 @@ fn test_pki_sct_and_quic(t: lit::T&) {
         tls::quic_tls_client_close(qc1);
         tls::quic_tls_client_close(qc2);
     };
+
+    t.run("PR #60: graceful peer close_notify allows reciprocal close_notify; fatal closure blocks it") { sub =>
+        let slot_tx = tls::alloc_cipher_slot();
+        let slot_rx = tls::alloc_cipher_slot();
+        sub.assert_true(slot_tx != 0xFFFF && slot_rx != 0xFFFF, "alloc cipher slots");
+        defer tls::free_cipher_slot(slot_tx);
+        defer tls::free_cipher_slot(slot_rx);
+
+        let k16: u8[16] = [0x5A; 16];
+        let iv:  u8[12] = [0xA5; 12];
+        tls_internal::init_cipher_slot_for_test(slot_tx, rfc::TLS_CIPHER_AES_128_GCM_SHA256, k16[..], iv, k16[..], iv);
+        tls_internal::init_cipher_slot_for_test(slot_rx, rfc::TLS_CIPHER_AES_128_GCM_SHA256, k16[..], iv, k16[..], iv);
+
+        // Peer sends graceful close_notify; local side marks peer_closed but may still seal close_notify.
+        var cn_wire: u8[..128] = [];
+        sub.assert_true(tls::cipher_slot_seal_close_notify(slot_tx, cn_wire), "peer seals close_notify");
+        var plain: u8[..128] = [];
+        let consumed, st_cn = tls::cipher_slot_unseal_records(slot_rx, cn_wire[..], plain);
+        sub.assert_true(st_cn == tls::SliceUnsealStatus.Closed && consumed == cn_wire.len, "unseal graceful close_notify");
+        var app_out: u8[..128] = [];
+        sub.assert_false(tls::cipher_slot_seal_app_data(slot_rx, "after-close", app_out), "app data blocked after peer close");
+        var reply_cn: u8[..128] = [];
+        sub.assert_true(
+            tls::cipher_slot_seal_close_notify(slot_rx, reply_cn),
+            "reciprocal close_notify allowed after graceful peer close_notify",
+        );
+
+        // Fatal unseal error latches fatal_closed and blocks cipher_slot_seal_close_notify.
+        let slot_fatal = tls::alloc_cipher_slot();
+        sub.assert_true(slot_fatal != 0xFFFF, "alloc fatal test slot");
+        defer tls::free_cipher_slot(slot_fatal);
+        tls_internal::init_cipher_slot_for_test(slot_fatal, rfc::TLS_CIPHER_AES_128_GCM_SHA256, k16[..], iv, k16[..], iv);
+        var bad_rec: u8[..128] = [];
+        sub.assert_true(bad_rec.try_append(cn_wire[..]), "copy sealed record");
+        bad_rec[bad_rec.len - 1] ^= 0xFF;
+        plain.clear();
+        let _, st_err = tls::cipher_slot_unseal_records(slot_fatal, bad_rec[..], plain);
+        sub.assert_true(st_err == tls::SliceUnsealStatus.Error, "tampered record fails with Error");
+        reply_cn.clear();
+        sub.assert_false(
+            tls::cipher_slot_seal_close_notify(slot_fatal, reply_cn),
+            "close_notify blocked after fatal unseal error",
+        );
+
+        // Fatal alert via session_net_internal also latches fatal_closed.
+        let slot_alert = tls::alloc_cipher_slot();
+        sub.assert_true(slot_alert != 0xFFFF, "alloc alert test slot");
+        defer tls::free_cipher_slot(slot_alert);
+        tls_internal::init_cipher_slot_for_test(slot_alert, rfc::TLS_CIPHER_AES_128_GCM_SHA256, k16[..], iv, k16[..], iv);
+        let gen_a = tls::cipher_slot_generation(slot_alert);
+        let fatal_alert: u8[2] = [2, 20];
+        let _, act_f = tls_internal::apply_rx_alert_locked(slot_alert as i64, gen_a, fatal_alert[..]);
+        sub.assert_true(act_f == tls_internal::RxAlertAction.FatalLocal, "fatal alert returns FatalLocal");
+        reply_cn.clear();
+        sub.assert_false(
+            tls::cipher_slot_seal_close_notify(slot_alert, reply_cn),
+            "close_notify blocked after fatal rx alert",
+        );
+    };
 }
 
 fn run() -> i32 {

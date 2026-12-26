@@ -1005,7 +1005,7 @@ int32_t wing_tcp_get_peer_ip(int64_t sock_fd, wing_bytes_rw out_ip) {
 #ifdef _WIN32
     if (sock_fd <= 0) return -1;
 #else
-    if (sock_fd < 0) return -1;
+    if (sock_fd < 0 || sock_fd > (int64_t)INT_MAX) return -1;
 #endif
     struct sockaddr_storage ss;
 #ifdef _WIN32
@@ -1614,7 +1614,7 @@ int32_t wing_tcp_set_linger(int64_t sock_fd, int32_t onoff, int32_t linger_sec) 
 #ifdef _WIN32
     if (sock_fd <= 0) return -1;
 #else
-    if (sock_fd < 0) return -1;
+    if (sock_fd < 0 || sock_fd > (int64_t)INT_MAX) return -1;
 #endif
 #if defined(__wasm__)
     (void)onoff;

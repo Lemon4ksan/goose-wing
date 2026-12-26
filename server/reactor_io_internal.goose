@@ -1335,6 +1335,7 @@ fn reactor_try_upgrade_h1_slot<Stage>(
     guard parse_st == server::H1WireParseStatus.Ok && consumed > 0 else { return false; }
 
     let is_tls_slot = (slot < table.has_tls.len && table.has_tls[slot]) || reactor_slot_is_tls(wk, table, slot);
+    req.is_https = is_tls_slot;
     let h1_sec = if is_tls_slot {
         server_internal::H1TransportSecurity.Tls
     } else {
@@ -3050,10 +3051,12 @@ fn reactor_dispatch_events<Stage>(
             );
             continue;
         }
-        let slot = (udata & 0xFFFFFFFF) as i64;
-        let gen = ((udata >> 32) & 0xFFFFFFFF) as u32;
-        guard slot >= 0 && slot < table.generations.len else { continue; }
-        guard (gen == 0 || table.generations[slot] == gen) && is_active_slot(table, slot) else { continue; }
+        // Defense(reactor-udata-gen-recheck): Revalidates the packed 16-bit accel slot generation
+        // on dispatch so a slot closed and reused earlier in the same batch drops stale events.
+        let validated_udata, ok_gen = net::filter_readiness_udata_gen(wk.accel, udata);
+        guard ok_gen else { continue; }
+        let slot = net::readiness_udata_slot(validated_udata);
+        guard slot >= 0 && slot < table.generations.len && is_active_slot(table, slot) else { continue; }
         if slot < table.tx_lens.len && table.tx_lens[slot] > 0 {
             if !reactor_flush_slot_tx(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served) {
                 continue;

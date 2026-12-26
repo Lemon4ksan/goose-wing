@@ -22,6 +22,7 @@ namespace core = wing_core;
 namespace dto = wing_dto;
 namespace fp = wing_fingerprint;
 namespace http = wing_http;
+namespace http_internal = wing_http_internal;
 namespace http2 = wing_http2;
 namespace rfc = wing_rfc;
 namespace wire = wing_wire;
@@ -742,6 +743,101 @@ fn test_task6_http_mime_multipart_sfv_bind_misc(t: lit::T&) {
     };
 }
 
+fn test_http_scan_residuals(t: lit::T&) {
+    t.run("#776 freshen_304_entry_common strips <target>-cache-control on 304 Cache-Control") { sub =>
+        var opts = http::CacheOptions { shared: true, .. };
+        let _ = opts.target_name.try_set("fastly");
+        var entry = http::CachedEntry {
+            url_hash:    http_internal::hash_fnv1a("http://example.com/item"),
+            status_code: 200,
+            is_valid:    true,
+            ..
+        };
+        let _ = entry.url.try_set("http://example.com/item");
+        let _ = entry.method.try_set("GET");
+        let _ = http::append_header(entry.headers, "Fastly-Cache-Control", "max-age=600");
+        var resp304 = http::Response { status_code: 304, .. };
+        let _ = http::append_header(resp304.headers, "Cache-Control", "no-store");
+        let ts = http::CacheTimestamps { now_sec: 100, request_sec: 99, response_sec: 100, .. };
+        var should_detach = false;
+        var out_resp = http::Response { .. };
+        let empty_hdrs = http::HeaderMap { .. };
+        let ok = http_internal::freshen_304_entry_common(
+            entry, opts, resp304, ts, empty_hdrs, "http://example.com/item", "GET",
+            should_detach, out_resp,
+        );
+        sub.assert_true(ok, "304 freshen succeeded");
+        sub.assert_true(should_detach && !entry.is_valid, "no-store 304 evicts entry despite stale Fastly-Cache-Control");
+        sub.assert_false(http::has_header(entry.headers, "Fastly-Cache-Control"), "Fastly-Cache-Control stripped");
+
+        var entry_b = http::CachedEntry {
+            url_hash:    http_internal::hash_fnv1a("http://example.com/item"),
+            status_code: 200,
+            is_valid:    true,
+            ..
+        };
+        let _ = entry_b.url.try_set("http://example.com/item");
+        let _ = entry_b.method.try_set("GET");
+        let _ = http::append_header(entry_b.headers, "fastly", "max-age=600");
+        var resp304_b = http::Response { status_code: 304, .. };
+        let _ = http::append_header(resp304_b.headers, "Cache-Control", "max-age=60");
+        let _ = http::append_header(resp304_b.headers, "Fastly-Cache-Control", "max-age=10");
+        let ok_b = http_internal::freshen_304_entry_common(
+            entry_b, opts, resp304_b, ts, empty_hdrs, "http://example.com/item", "GET",
+            should_detach, out_resp,
+        );
+        sub.assert_true(ok_b && !http::has_header(entry_b.headers, "fastly"), "stale bare target header removed");
+        sub.assert_true(http::has_header(entry_b.headers, "Fastly-Cache-Control"), "new suffixed target header kept");
+
+        let shared_opts = http::CacheOptions { shared: true, .. };
+        var entry_c = http::CachedEntry {
+            url_hash:    http_internal::hash_fnv1a("http://example.com/item"),
+            status_code: 200,
+            is_valid:    true,
+            ..
+        };
+        let _ = entry_c.url.try_set("http://example.com/item");
+        let _ = entry_c.method.try_set("GET");
+        let _ = http::append_header(entry_c.headers, "Cache-Control", "max-age=600");
+        let _ = http::append_header(entry_c.headers, "CDN-Cache-Control", "max-age=10");
+        var resp304_c = http::Response { status_code: 304, .. };
+        let _ = http::append_header(resp304_c.headers, "CDN", "edge");
+        let ok_c = http_internal::freshen_304_entry_common(
+            entry_c, shared_opts, resp304_c, ts, empty_hdrs, "http://example.com/item", "GET",
+            should_detach, out_resp,
+        );
+        sub.assert_true(ok_c && !should_detach, "bare CDN 304 freshen succeeded");
+        sub.assert_true(
+            http::has_header(entry_c.headers, "CDN-Cache-Control"),
+            "bare CDN header does not strip CDN-Cache-Control",
+        );
+        sub.assert_eq(entry_c.cc.max_age, 10, "CDN-Cache-Control max-age=10 retained");
+    };
+
+    t.run("#780 ensure_json_document_valid validates r.pos > 0 and preserves nested callers") { sub =>
+        var bad_buf: u8[>..] = [];
+        bad_buf.append("x ");
+        for _ in 70 { bad_buf.push('['); }
+        for _ in 70 { bad_buf.push(']'); }
+        var r_bad = json::reader(bad_buf[..]);
+        r_bad.pos = 2;
+        sub.assert_false(http::ensure_json_document_valid(r_bad), "deep JSON at r.pos > 0 rejected");
+        sub.assert_true(r_bad.error.len > 0, "reader error populated");
+
+        var r_nested = json::reader("{\"a\":[1,2]}");
+        r_nested.pos = 5;
+        sub.assert_true(http::ensure_json_document_valid(r_nested), "nested array inside outer object accepted");
+    };
+
+    t.run("#793 consume_chunk_data distinguishes BodyTooLarge from ChunkSizeOverflow") { sub =>
+        var body: u8[>..] = [];
+        body.resize(http::MAX_CHUNKED_BODY_BYTES, 0);
+        var cur: i64 = 0;
+        let err = http_internal::consume_chunk_data("x\r\n", cur, 1, body);
+        sub.assert_eq(err, http::ChunkedDecodeError.BodyTooLarge, "exceeding MAX_CHUNKED_BODY_BYTES returns BodyTooLarge");
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("http-h2-fp Uncut Corners Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Task 1: fingerprint/", test_task1_fingerprint_presets_wire_and_p0f);
@@ -749,6 +845,7 @@ fn run() -> i32 {
     lit::run_case(runner, "4. Task 4 & 5: http2/ and wire/", test_task4_5_http2_and_wire);
     lit::run_case(runner, "5. Task 6: http/ core, bhttp, sigs, ohttp, dict", test_task6_http_core_bhttp_sig_ohttp_dict);
     lit::run_case(runner, "6. Task 6: http/ mime, multipart, sfv, bind, misc", test_task6_http_mime_multipart_sfv_bind_misc);
+    lit::run_case(runner, "7. Code-scan residual fixes (#776, #780, #793)", test_http_scan_residuals);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

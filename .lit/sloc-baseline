@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 470 241772 168309 2034066 22975 -1 0
+TOTAL 470 241855 168372 2034694 22985 -1 0
 DIR . 10 524 529 2780 78 0
 DIR auth 24 8306 6553 68622 1118 0
 DIR cli 6 2974 2319 23879 124 0
@@ -8,19 +8,19 @@ DIR cookie 8 4064 2807 32447 506 0
 DIR core 79 27974 17363 330669 2749 0
 DIR dns 6 1688 1285 13070 320 0
 DIR fingerprint 8 2435 1558 18050 353 0
-DIR grpc 11 8659 6240 68000 712 0
+DIR grpc 11 8668 6246 68082 713 0
 DIR h1 7 3728 2786 31606 490 0
-DIR http 57 23170 18124 187073 3326 0
+DIR http 57 23198 18146 187360 3330 0
 DIR http2 9 6182 4280 47509 574 0
-DIR http3 10 8652 5960 66426 637 0
-DIR net 42 20515 14950 166965 2004 0
+DIR http3 10 8655 5962 66475 637 0
+DIR net 42 20521 14954 167001 2004 0
 DIR proxy 7 8293 5321 61413 429 0
 DIR quic 21 19980 13015 154900 1398 0
-DIR realtime 10 6203 4440 48401 751 0
+DIR realtime 10 6206 4441 48421 752 0
 DIR rfc 11 2576 1532 25581 432 0
 DIR security 14 5749 4284 47093 662 0
-DIR server 38 27938 18163 220279 1929 0
-DIR tls 51 27745 20818 228872 2699 0
+DIR server 38 27954 18177 220375 1933 0
+DIR tls 51 27763 20832 228930 2699 0
 DIR wire 11 4184 2836 31783 590 0
 FILE core.goose 13 13 61 3 100 -1 0
 FILE core_base.goose 7 7 39 26 100 -1 0
@@ -116,7 +116,7 @@ FILE grpc/framing.goose 460 396 3878 96 86 -1 0
 FILE grpc/health.goose 221 178 1575 36 81 -1 0
 FILE grpc/internal.goose 673 546 5254 89 81 -1 0
 FILE grpc/server.goose 1775 1102 13287 100 62 -1 0
-FILE grpc/server_dispatch_internal.goose 2374 1721 19898 104 72 -1 0
+FILE grpc/server_dispatch_internal.goose 2383 1727 19980 105 72 -1 0
 FILE grpc/server_internal.goose 677 499 5372 35 74 -1 0
 FILE grpc/status.goose 257 225 2073 66 88 -1 0
 FILE h1/client.goose 411 316 3397 63 77 -1 0
@@ -143,7 +143,7 @@ FILE http/hsts.goose 204 144 1674 50 71 -1 0
 FILE http/hsts_nvs_internal.goose 613 534 4976 78 87 -1 0
 FILE http/incremental.goose 51 45 429 28 88 -1 0
 FILE http/internal.goose 474 363 3568 46 77 -1 0
-FILE http/json_codec.goose 788 683 6616 65 87 -1 0
+FILE http/json_codec.goose 801 694 6741 68 87 -1 0
 FILE http/json_helpers.goose 535 467 4362 72 87 -1 0
 FILE http/layers.goose 76 50 692 21 66 -1 0
 FILE http/message_internal.goose 498 422 3977 102 85 -1 0
@@ -156,7 +156,7 @@ FILE http/ohttp.goose 446 377 3812 98 85 -1 0
 FILE http/priority.goose 49 35 355 25 71 -1 0
 FILE http/problem.goose 239 180 1961 40 75 -1 0
 FILE http/range_resume.goose 65 62 533 25 95 -1 0
-FILE http/request.goose 385 307 3400 57 80 -1 0
+FILE http/request.goose 386 308 3406 57 80 -1 0
 FILE http/response.goose 486 357 3804 87 73 -1 0
 FILE http/resumable_upload.goose 220 184 1780 44 84 -1 0
 FILE http/secret.goose 94 76 895 38 81 -1 0
@@ -179,7 +179,7 @@ FILE http2/hpack_internal.goose 705 446 5550 58 63 -1 0
 FILE http2/hpack_tables_internal.goose 128 35 1157 15 27 -1 0
 FILE http2/internal.goose 633 503 4906 32 79 -1 0
 FILE http2/server_session.goose 2666 1934 21171 115 73 -1 0
-FILE http3/connection.goose 908 596 6838 55 66 -1 0
+FILE http3/connection.goose 910 598 6862 55 66 -1 0
 FILE http3/connection_internal.goose 881 628 6600 38 71 -1 0
 FILE http3/framing.goose 272 251 2776 94 92 -1 0
 FILE http3/internal.goose 453 220 3580 32 49 -1 0
@@ -187,9 +187,9 @@ FILE http3/qpack.goose 881 620 6391 116 70 -1 0
 FILE http3/qpack_codec.goose 234 184 1784 51 79 -1 0
 FILE http3/qpack_internal.goose 471 341 3977 46 72 -1 0
 FILE http3/server_session.goose 3296 2401 25018 137 73 -1 0
-FILE http3/stream_internal.goose 1054 693 8249 50 66 -1 0
-FILE http3/types.goose 202 26 1213 18 13 -1 0
-FILE net/accel.goose 960 752 7719 35 78 -1 0
+FILE http3/stream_internal.goose 1054 693 8263 50 66 -1 0
+FILE http3/types.goose 203 26 1224 18 13 -1 0
+FILE net/accel.goose 966 756 7755 35 78 -1 0
 FILE net/driver.goose 12 12 76 18 100 -1 0
 FILE net/dst.goose 740 411 5859 62 56 -1 0
 FILE net/dst_internal.goose 665 473 5712 13 71 -1 0
@@ -249,16 +249,16 @@ FILE quic/packet_internal.goose 545 476 4666 90 87 -1 0
 FILE quic/server_endpoint.goose 2903 1804 22512 70 62 -1 0
 FILE quic/stream.goose 374 217 2425 56 58 -1 0
 FILE quic/transport_params_internal.goose 427 375 3484 84 88 -1 0
-FILE realtime/internal.goose 576 417 4438 42 72 -1 0
+FILE realtime/internal.goose 578 418 4448 42 72 -1 0
 FILE realtime/pubsub_wt_internal.goose 938 695 7498 66 74 -1 0
 FILE realtime/sse.goose 183 125 1321 33 68 -1 0
 FILE realtime/topic_tree.goose 718 554 5961 111 77 -1 0
-FILE realtime/websocket.goose 891 579 7119 122 65 -1 0
+FILE realtime/websocket.goose 891 579 7121 122 65 -1 0
 FILE realtime/webtransport.goose 763 480 5245 148 63 -1 0
 FILE realtime/ws_deflate.goose 323 227 2388 47 70 -1 0
 FILE realtime/ws_handshake.goose 348 250 2703 65 72 -1 0
 FILE realtime/ws_live.goose 664 542 5541 62 82 -1 0
-FILE realtime/ws_pmd_internal.goose 799 571 6187 55 71 -1 0
+FILE realtime/ws_pmd_internal.goose 800 571 6195 56 71 -1 0
 FILE rfc/dafsa.goose 19 15 148 21 79 -1 0
 FILE rfc/dns.goose 27 27 193 45 100 -1 0
 FILE rfc/grpc.goose 29 29 271 25 100 -1 0
@@ -290,7 +290,7 @@ FILE server/cache.goose 206 126 1625 27 61 -1 0
 FILE server/cork.goose 224 197 1904 43 88 -1 0
 FILE server/edge_filter.goose 141 77 972 23 55 -1 0
 FILE server/h1_codec.goose 476 333 3517 80 70 -1 0
-FILE server/h1_codec_internal.goose 854 633 7237 124 74 -1 0
+FILE server/h1_codec_internal.goose 860 638 7277 124 74 -1 0
 FILE server/h1_serialize_internal.goose 566 390 4209 29 69 -1 0
 FILE server/h2_mux_frames_internal.goose 790 532 6022 58 67 -1 0
 FILE server/h2_mux_streams_internal.goose 1023 651 7777 75 64 -1 0
@@ -303,16 +303,16 @@ FILE server/pipeline_ingress_internal.goose 615 451 4798 52 73 -1 0
 FILE server/pipeline_internal.goose 736 421 5357 41 57 -1 0
 FILE server/pool.goose 390 306 3184 40 78 -1 0
 FILE server/prof_hooks.goose 5 5 44 12 100 -1 0
-FILE server/reactor.goose 646 408 5168 48 63 -1 0
-FILE server/reactor_accel_internal.goose 2224 1333 17876 110 60 -1 0
+FILE server/reactor.goose 647 409 5185 50 63 -1 0
+FILE server/reactor_accel_internal.goose 2230 1338 17898 110 60 -1 0
 FILE server/reactor_async_internal.goose 1360 884 11828 87 65 -1 0
 FILE server/reactor_conn_internal.goose 1062 678 8397 33 64 -1 0
-FILE server/reactor_io_internal.goose 3046 1882 24769 55 62 -1 0
+FILE server/reactor_io_internal.goose 3047 1883 24762 57 62 -1 0
 FILE server/reply.goose 217 140 2013 34 65 -1 0
 FILE server/router.goose 646 414 4960 82 64 -1 0
 FILE server/router_internal.goose 729 573 6324 54 79 -1 0
 FILE server/router_l0_internal.goose 400 255 3044 35 64 -1 0
-FILE server/server.goose 2069 1307 15712 114 63 -1 0
+FILE server/server.goose 2071 1309 15736 114 63 -1 0
 FILE server/server_fast_l0_internal.goose 1033 664 7557 70 64 -1 0
 FILE server/server_h1_internal.goose 887 514 6297 52 58 -1 0
 FILE server/server_transport_internal.goose 1617 1060 11886 50 66 -1 0
@@ -327,7 +327,7 @@ FILE tls/backend.goose 603 503 5126 72 83 -1 0
 FILE tls/backend_native_internal.goose 310 157 2377 32 51 -1 0
 FILE tls/backend_net_transport.goose 104 83 776 24 80 -1 0
 FILE tls/backend_pure_hs_internal.goose 1931 1353 16649 31 70 -1 0
-FILE tls/backend_pure_internal.goose 2231 1711 18370 63 77 -1 0
+FILE tls/backend_pure_internal.goose 2232 1712 18368 63 77 -1 0
 FILE tls/backend_transport_internal.goose 498 427 4136 15 86 -1 0
 FILE tls/cert_compression.goose 134 91 909 29 68 -1 0
 FILE tls/client_handshake.goose 35 38 233 14 109 -1 0
@@ -349,27 +349,27 @@ FILE tls/pki_crl_internal.goose 543 413 4747 51 76 -1 0
 FILE tls/pki_nc_san_internal.goose 641 521 5434 71 81 -1 0
 FILE tls/pki_ocsp_internal.goose 676 532 6362 34 79 -1 0
 FILE tls/pki_sig_internal.goose 551 407 4987 69 74 -1 0
-FILE tls/pki_slot_internal.goose 234 181 1975 29 77 -1 0
+FILE tls/pki_slot_internal.goose 234 181 1957 29 77 -1 0
 FILE tls/pki_x509_ext_internal.goose 717 510 5645 57 71 -1 0
 FILE tls/pq_mlkem_internal.goose 317 300 3235 70 95 -1 0
 FILE tls/pq_ntt_internal.goose 75 76 684 13 101 -1 0
-FILE tls/quic_handshake.goose 2687 2026 22574 114 75 -1 0
+FILE tls/quic_handshake.goose 2687 2026 22566 114 75 -1 0
 FILE tls/record.goose 825 526 6165 162 64 -1 0
 FILE tls/record_internal.goose 452 330 3822 27 73 -1 0
 FILE tls/sct.goose 521 398 4522 64 76 -1 0
 FILE tls/sct_logs_internal.goose 148 57 2906 43 39 -1 0
 FILE tls/server_handshake.goose 102 88 750 31 86 -1 0
-FILE tls/session.goose 446 386 3623 46 87 -1 0
+FILE tls/session.goose 447 386 3626 46 86 -1 0
 FILE tls/session_codec_internal.goose 850 651 6708 83 77 -1 0
 FILE tls/session_internal.goose 826 590 6869 40 71 -1 0
 FILE tls/session_net.goose 477 359 3725 24 75 -1 0
-FILE tls/session_net_internal.goose 718 495 5047 41 69 -1 0
-FILE tls/session_slot_internal.goose 575 408 4342 18 71 -1 0
+FILE tls/session_net_internal.goose 730 505 5114 41 69 -1 0
+FILE tls/session_slot_internal.goose 578 411 4360 18 71 -1 0
 FILE tls/session_wire_internal.goose 792 538 5803 91 68 -1 0
 FILE tls/stream.goose 219 205 1946 35 94 -1 0
 FILE tls/ticket.goose 223 130 1459 32 58 -1 0
 FILE tls/ticket_internal.goose 837 591 6434 22 71 -1 0
-FILE tls/types.goose 769 198 4742 32 26 -1 0
+FILE tls/types.goose 770 198 4740 32 26 -1 0
 FILE tls/x509.goose 286 237 2318 43 83 -1 0
 FILE tls/x509_chain_internal.goose 661 411 5195 39 62 -1 0
 FILE tls/x509_san.goose 266 246 2311 78 92 -1 0
@@ -474,9 +474,9 @@ FILE http/cache/cache_groups.goose 106 110 876 46 104 -1 0
 FILE http/cache/engine.goose 618 348 4321 59 56 -1 0
 FILE http/cache/freshness.goose 178 106 1272 46 60 -1 0
 FILE http/cache/internal.goose 824 702 6884 82 85 -1 0
-FILE http/cache/store_internal.goose 865 577 6608 32 67 -1 0
+FILE http/cache/store_internal.goose 878 587 6762 33 67 -1 0
 FILE http/cache/validators.goose 179 150 1365 49 84 -1 0
-FILE http/headers/chunked.goose 332 272 2488 78 82 -1 0
+FILE http/headers/chunked.goose 333 272 2490 78 82 -1 0
 FILE http/headers/chunked_fsm.goose 486 347 3143 65 71 -1 0
 FILE http/headers/internal.goose 779 555 5920 60 71 -1 0
 FILE http/headers/lexical.goose 464 373 3860 60 80 -1 0

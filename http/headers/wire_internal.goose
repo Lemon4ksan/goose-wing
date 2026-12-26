@@ -230,7 +230,7 @@ checkfree fn consume_chunk_data(
     }
     guard out_body.len >= 0 && out_body.len <= http::MAX_CHUNKED_BODY_BYTES &&
           csize <= core::sub_sat_i64(http::MAX_CHUNKED_BODY_BYTES, out_body.len) else {
-        return http::ChunkedDecodeError.ChunkSizeOverflow;
+        return http::ChunkedDecodeError.BodyTooLarge;
     }
 
     let after = tail[csize..];

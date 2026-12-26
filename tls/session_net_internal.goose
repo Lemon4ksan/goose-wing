@@ -203,13 +203,20 @@ fn prepare_encrypted_fatal_alert_locked(
     let slot .= tls::g_tls_cipher_slots[idx].value;
     if slot.ktls_tx_active {
         slot.peer_closed = true;
+        slot.fatal_closed = true;
         return 0, AlertSendAction.SendKtls;
     }
     guard !tls::aead_exceeds_hard_limit(slot.cipher_suite, slot.tx_seq) else {
+        slot.peer_closed = true;
+        slot.fatal_closed = true;
         return 0, AlertSendAction.None;
     }
     let klen = slot.key_len as i64;
-    guard klen >= 0 && klen <= slot.tx_key.len else { return 0, AlertSendAction.None; }
+    guard klen >= 0 && klen <= slot.tx_key.len else {
+        slot.peer_closed = true;
+        slot.fatal_closed = true;
+        return 0, AlertSendAction.None;
+    }
     let alert_data: u8[2] = [2, tls::alert_to_u8(alert)];
     let sealed_len, _, ok_seal = record_seal_prepared_into(
         slot.cipher_suite,
@@ -227,6 +234,7 @@ fn prepare_encrypted_fatal_alert_locked(
         out_len = sealed_len;
     }
     slot.peer_closed = true;
+    slot.fatal_closed = true;
     return out_len, if out_len > 0 { AlertSendAction.SendCiphertext } else { AlertSendAction.None };
 }
 
@@ -516,6 +524,7 @@ fn mark_slot_peer_closed_locked(idx: i64, expected_gen: u64) {
         return;
     }
     tls::g_tls_cipher_slots[idx].value.peer_closed = true;
+    tls::g_tls_cipher_slots[idx].value.fatal_closed = true;
 }
 
 fn unseal_rx_record_locked(
@@ -552,6 +561,7 @@ fn unseal_rx_record_locked(
     );
     guard ok_dec else {
         slot.peer_closed = true;
+        slot.fatal_closed = true;
         out_alert = alert_dec;
         return -1;
     }
@@ -672,6 +682,7 @@ fn apply_rx_alert_locked(
         return tls::Alert.CloseNotify, RxAlertAction.Continue;
     }
     slot.peer_closed = true;
+    slot.fatal_closed = true;
     if !ok_a {
         return alert_code, RxAlertAction.FatalSend;
     }
@@ -744,6 +755,7 @@ fn bump_empty_app_records_locked(idx: i64, expected_gen: u64) -> bool {
         return true;
     }
     slot.peer_closed = true;
+    slot.fatal_closed = true;
     return false;
 }
 

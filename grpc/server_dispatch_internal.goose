@@ -1503,12 +1503,18 @@ fn setup_mux_stream_route(
         return true;
     }
     if path_buf[..] == "/grpc.health.v1.Health/Watch" {
+        guard !is_cget else {
+            return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Internal, "HTTP method must be POST");
+        }
         slot.is_builtin_health_watch = true;
         slot.method_type = grpc::MethodType.ServerStreaming;
         return true;
     }
     if path_buf[..] == "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo"
         || path_buf[..] == "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo" {
+        guard !is_cget else {
+            return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Internal, "HTTP method must be POST");
+        }
         guard d.enable_reflection else {
             return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Unimplemented, "Reflection disabled");
         }
@@ -1522,6 +1528,10 @@ fn setup_mux_stream_route(
         return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Unimplemented, "Method not found");
     }
     let entry .= d.methods[m_idx];
+    // Defense(grpc-cget-unary-only): Connect GET omits POST/Content-Type checks and is restricted to unary RPCs.
+    guard !is_cget || entry.method_type == grpc::MethodType.Unary else {
+        return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Internal, "HTTP method must be POST");
+    }
     slot.method_type = entry.method_type;
     slot.handler_id = entry.handler_id;
     return true;

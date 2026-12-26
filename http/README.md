@@ -660,7 +660,7 @@ the visibility boundary for cross-file calls inside `http/`.
 | `decode_json_struct` | `http/json_codec.goose` | Decodes a JSON object into a struct via `const for` with duplicate-key checks |
 | `encode_json_field_val` | `http/json_codec.goose` | Dispatches JSON field encoding to `v.json_encode(out)` via UFCS |
 | `encode_json_struct` | `http/json_codec.goose` | Serializes a struct via `const for`, omitting absent `core::Opt<T>` fields |
-| `ensure_json_document_valid` | `http/json_codec.goose` | Runs `prevalidate_json_document` once when `r.pos == 0` |
+| `ensure_json_document_valid` | `http/json_codec.goose` | Prevalidates `r.text` at `r.pos == 0` or the active value at `r.pos > 0` |
 | `ensure_json_key_table_buckets` | `http/json_codec.goose` | Initializes or doubles the open-addressed hash table buckets in `JsonKeyTable` |
 | `ensure_json_key_table_seed` | `http/json_codec.goose` | Seeds `JsonKeyTable` SipHash keys from CSPRNG with `clock_ns()` fallback |
 | `format_query_field_val` | `http/json_codec.goose` | Dispatches query formatting to `val.query_format(out)` via UFCS |
