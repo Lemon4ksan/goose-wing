@@ -979,6 +979,7 @@ fn process_pipelined_stream_turn<Stage, B>(
     }
 
     server::reset_server_request_fast(req);
+    req.is_https = meta.transport == H1TransportSecurity.Tls;
     let parse_st, consumed = server::parse_http1_wire_request_with_limits(
         stream, req, server.max_header_bytes, server.max_body_bytes,
     );
@@ -1012,6 +1013,7 @@ fn drain_pipelined_stream_turns<Stage, B>(
             break;
         }
         server::reset_server_request_fast(req);
+        req.is_https = meta.transport == H1TransportSecurity.Tls;
         let parse_st, consumed = server::parse_http1_wire_request_with_limits(
             rem, req, server.max_header_bytes, server.max_body_bytes,
         );

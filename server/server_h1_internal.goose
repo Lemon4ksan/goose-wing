@@ -249,6 +249,7 @@ inline fn reset_server_request_fixed(req: http::Request&) {
     req.trailers.clear();
     req.query_params.clear();
     req.is_http10 = false;
+    req.is_https = false;
 }
 
 fn try_prepare_fixed_turn_req(
@@ -908,6 +909,7 @@ fn process_pipelined_pipe_step<Stage, B>(
 ) -> PipeStepResult {
     let stream = pipe.readable_slice();
     server::reset_server_request_fast(req);
+    req.is_https = transport == H1TransportSecurity.Tls;
     let parse_st, consumed = server::parse_http1_wire_request_with_limits(
         stream, req, server.max_header_bytes, server.max_body_bytes,
     );

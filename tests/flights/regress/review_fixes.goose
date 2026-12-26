@@ -673,11 +673,132 @@ fn test_h3_quic_v2_and_vn_regression() {
     assert(!got_v2_reply || core::read_be_u32(out_wire[..], 1) != rfc::QUIC_VERSION_NEGOTIATION);
 }
 
+struct IsHttpsProbeStage {
+    seen_count: i64      = 0,
+    seen_https: bool[16] = [false; 16],
+}
+
+fn wing_server::on_server_stage(
+    stage: flight_review_fixes::IsHttpsProbeStage&,
+    phase: wire::ServerHookPhase,
+    _cfg:  server::ServerPipelineConfig&,
+    req:   const http::Request&,
+    _ctx:  server::ServerStageCtx&,
+    _res:  http::Response&,
+) -> wire::StageVerdict {
+    if phase == wire::ServerHookPhase.PreRoute {
+        if stage.seen_count >= 0 && stage.seen_count < stage.seen_https.len {
+            stage.seen_https[stage.seen_count] = req.is_https;
+        }
+        stage.seen_count += 1;
+    }
+    return wire::StageVerdict.Continue;
+}
+
+fn append_test_h2_get_frame(out: u8[..256]&, stream_id: u32, https_scheme: bool) {
+    let scheme_byte: u8    = if https_scheme { 0x87 } else { 0x86 };
+    let hdr:         u8[9] = [0x00, 0x00, 0x10, 0x01, 0x05, 0x00, 0x00, 0x00, stream_id as u8];
+    let blk: u8[16] = [
+        0x82, 0x84, scheme_byte, 0x41, 0x0B,
+        'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm',
+    ];
+    assert(out.try_append(hdr[..]));
+    assert(out.try_append(blk[..]));
+}
+
+fn test_server_request_is_https_alerts_880_881() {
+    // 1. #881: reset_server_request_fast clears stale req.is_https
+    var req = http::new_request("GET", "/a");
+    req.is_https = true;
+    server::reset_server_request_fast(req);
+    assert(!req.is_https);
+
+    var srv = server::new_http_server("127.0.0.1", 8080);
+    defer server::destroy_http_server(srv);
+
+    var probe = IsHttpsProbeStage { .. };
+    var res = http::Response { .. };
+    var wire_out: u8[>..] = [];
+    let one_req = "GET /a HTTP/1.1\r\nHost: example.com\r\n\r\n";
+    let two_reqs = "GET /b HTTP/1.1\r\nHost: example.com\r\n\r\nGET /c HTTP/1.1\r\nHost: example.com\r\n\r\n";
+
+    // 2. #880: handle_wire_pipelined_stream_reused preserves is_https on TLS (single + 2x pipeline)
+    let h1, _, ok1, _, _ = server::handle_wire_pipelined_stream_reused(
+        srv, "127.0.0.1", one_req, 1000000000, req, res, wire_out, probe,
+        "example.com", false, server_internal::H1TransportSecurity.Tls,
+    );
+    assert(ok1 && h1 == 1 && probe.seen_count == 1 && probe.seen_https[0]);
+
+    wire_out.clear();
+    let h2, _, ok2, _, _ = server::handle_wire_pipelined_stream_reused(
+        srv, "127.0.0.1", two_reqs, 1000000000, req, res, wire_out, probe,
+        "example.com", false, server_internal::H1TransportSecurity.Tls,
+    );
+    assert(ok2 && h2 == 2 && probe.seen_count == 3 && probe.seen_https[1] && probe.seen_https[2]);
+
+    // 3. Reusing the same TLS-dirty req on Plaintext must NEVER leak is_https == true
+    wire_out.clear();
+    let h3, _, ok3, _, _ = server::handle_wire_pipelined_stream_reused(
+        srv, "127.0.0.1", two_reqs, 1000000000, req, res, wire_out, probe,
+        "", false, server_internal::H1TransportSecurity.Plaintext,
+    );
+    assert(ok3 && h3 == 2 && probe.seen_count == 5 && !probe.seen_https[3] && !probe.seen_https[4]);
+
+    // 4. #881: process_pipelined_pipe_step sets is_https on TLS and resets on Plaintext reuse
+    var pipe = core::PipeBuffer { .. };
+    var pipe_handled: i64 = 0;
+    wire_out.clear();
+    let _ = pipe.write(one_req);
+    let ps1 = server_internal::process_pipelined_pipe_step(
+        srv, "127.0.0.1", pipe, req, res, 1000000000, pipe_handled, wire_out, probe,
+        "example.com", server_internal::H1TransportSecurity.Tls,
+    );
+    assert(ps1 == server_internal::PipeStepResult.Continue && probe.seen_count == 6 && probe.seen_https[5]);
+
+    wire_out.clear();
+    let _ = pipe.write(one_req);
+    let ps2 = server_internal::process_pipelined_pipe_step(
+        srv, "127.0.0.1", pipe, req, res, 1000000000, pipe_handled, wire_out, probe,
+        "", server_internal::H1TransportSecurity.Plaintext,
+    );
+    assert(ps2 == server_internal::PipeStepResult.Continue && probe.seen_count == 7 && !probe.seen_https[6]);
+
+    // 5. #881: execute_h2_stream_async derives is_https from actual TLS transport + :scheme
+    var h2_tls = server_internal::new_h2_server_session("example.com", 1000);
+    defer server_internal::cleanup_h2_server_session(h2_tls, srv.pipeline);
+    h2_tls.is_tls_conn = true;
+    var h2_in: u8[..256] = [];
+    h2_in.append("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    let empty_settings: u8[9] = [0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
+    h2_in.append(empty_settings[..]);
+    append_test_h2_get_frame(h2_in, 1, true);
+    append_test_h2_get_frame(h2_in, 3, false);
+    wire_out.clear();
+    let _, ok_h2_tls = server_internal::handle_h2_server_ingress(
+        h2_tls, srv.pipeline, srv.timer, "127.0.0.1", h2_in[..], 1000, wire_out, probe,
+    );
+    assert(ok_h2_tls && probe.seen_count == 9 && probe.seen_https[7] && !probe.seen_https[8]);
+
+    // Cleartext h2c must not accept peer-forged :scheme: https as is_https == true
+    var h2_clear = server_internal::new_h2_server_session("example.com", 1000);
+    defer server_internal::cleanup_h2_server_session(h2_clear, srv.pipeline);
+    h2_in.clear();
+    h2_in.append("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    h2_in.append(empty_settings[..]);
+    append_test_h2_get_frame(h2_in, 1, true);
+    wire_out.clear();
+    let _, ok_h2_clr = server_internal::handle_h2_server_ingress(
+        h2_clear, srv.pipeline, srv.timer, "127.0.0.1", h2_in[..], 1000, wire_out, probe,
+    );
+    assert(ok_h2_clr && probe.seen_count == 10 && !probe.seen_https[9]);
+}
+
 fn run() -> i32 {
     test_pipeline_64_slot_and_user_stages();
     test_server_time_methods_h2_and_memo();
     test_http_sfv_dcb_and_cache_lru();
     test_tls_crypto_x509_and_cipher_selection();
     test_h3_quic_v2_and_vn_regression();
+    test_server_request_is_https_alerts_880_881();
     return 0;
 }

@@ -745,6 +745,7 @@ fn reactor_handle_h2_ingress<Stage>(
     );
     guard h2_idx >= 0 && h2_idx < wk.state.h2_sessions.len else { return false; }
     let sess .= wk.state.h2_sessions[h2_idx];
+    sess.is_tls_conn = reactor_slot_is_tls(wk, table, slot);
     if sess.tls_sni.len == 0 {
         let sni = server::soa_table_get_tls_sni(table, slot);
         if sni.len > 0 { let _ = sess.tls_sni.try_set(sni); }
