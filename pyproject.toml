@@ -46,3 +46,185 @@ extraPaths = [
   "tools/tls",
   "tools/toxiproxy",
 ]
+
+[tool.goose-dev]
+holder = "Lemon4ksan"
+spdx = "Apache-2.0"
+year = 2026
+
+[tool.goose-dev.licensing.path_headers]
+goosemarklint = [
+  "SPDX-License-Identifier: Apache-2.0",
+  "Copyright (c) 2026 Yujie Teo (yujieteo)",
+  "Copyright (c) 2026 Lemon4ksan",
+]
+
+[tool.goose-dev.bce]
+shipping_prefixes = [
+  "auth/",
+  "cli/",
+  "client/",
+  "cookie/",
+  "core/",
+  "dns/",
+  "fingerprint/",
+  "grpc/",
+  "h1/",
+  "http/",
+  "http2/",
+  "http3/",
+  "net/",
+  "proxy/",
+  "quic/",
+  "realtime/",
+  "rfc/",
+  "security/",
+  "server/",
+  "spar/",
+  "tls/",
+  "wire/",
+]
+non_shipping_prefixes = [
+  "tests/",
+  "examples/",
+  "bench/",
+  "tools/",
+  "vendor/",
+  ".gemini/",
+  "swarm/",
+]
+entries = [
+  "core.goose",
+  "wing.goose",
+  "wing_spar.goose",
+  "wing_h1.goose",
+  "wing_auth.goose",
+  "wing_dns.goose",
+  "wing_http2.goose",
+  "wing_tls.goose",
+  "cli/main.goose",
+]
+
+[tool.goose-dev.bce.package_targets]
+auth = ["tests/unit/auth/auth_test.goose", "tests/unit/auth/auth_deep_test.goose"]
+cli = ["cli/main.goose"]
+client = ["tests/unit/app/client_pipeline_test.goose", "tests/unit/app/compat_curl_test.goose"]
+cookie = ["tests/unit/auth/cookie_test.goose"]
+core = [
+  "tests/unit/core/core_primitives_test.goose",
+  "tests/unit/core/core_bytes_url_test.goose",
+  "tests/unit/core/core_compress_test.goose",
+  "tests/unit/core/core_compress_deep_test.goose",
+  "tests/unit/core/core_crypto_test.goose",
+  "tests/unit/core/crypto_aead_test.goose",
+  "tests/unit/core/core_io_deep_test.goose",
+  "tests/unit/core/core_time_io_test.goose",
+  "tests/unit/core/core_memory_test.goose",
+  "tests/unit/core/core_ufcs_sync_math_test.goose",
+  "tests/unit/core/core_url_test.goose",
+  "tests/unit/core/core_url_compress_edges_test.goose",
+]
+dns = ["tests/unit/net/net_transport_test.goose", "tests/unit/app/client_pipeline_test.goose"]
+fingerprint = ["tests/unit/net/fingerprint_test.goose"]
+grpc = ["tests/unit/net/grpc_test.goose"]
+h1 = ["tests/unit/http/http1_test.goose", "tests/unit/app/server_pipeline_test.goose"]
+http = [
+  "tests/unit/http/http1_test.goose",
+  "tests/unit/http/http_cache_test.goose",
+  "tests/unit/http/http_multipart_test.goose",
+  "tests/unit/http/http_ohttp_test.goose",
+  "tests/unit/app/client_pipeline_test.goose",
+  "tests/unit/app/server_pipeline_test.goose",
+]
+http2 = ["tests/unit/http/http2_test.goose", "tests/unit/security/wave4_security_audit_test.goose"]
+http3 = ["tests/unit/http/http3_test.goose"]
+net = [
+  "tests/unit/net/net_tcp_test.goose",
+  "tests/unit/net/net_transport_test.goose",
+  "tests/unit/net/net_proxy_test.goose",
+  "tests/unit/app/fuzz_test.goose",
+  "bench/driver_accel_benchmark.goose",
+]
+proxy = ["tests/unit/net/net_proxy_test.goose", "tests/unit/security/wave4_security_audit_test.goose"]
+quic = ["tests/unit/net/quic_test.goose"]
+realtime = [
+  "tests/unit/net/websocket_test.goose",
+  "tests/unit/app/compat_uwebsockets_test.goose",
+  "tests/unit/app/server_pipeline_test.goose",
+]
+rfc = [
+  "tests/unit/http/http1_test.goose",
+  "tests/unit/http/http2_test.goose",
+  "tests/unit/http/http_cache_test.goose",
+]
+security = [
+  "tests/unit/security/security_perimeter_test.goose",
+  "tests/unit/security/security_cve_test.goose",
+  "tests/unit/security/wave4_security_audit_test.goose",
+]
+server = ["tests/unit/app/server_pipeline_test.goose"]
+spar = ["wing_spar.goose"]
+tls = [
+  "tests/unit/tls/tls_test.goose",
+  "tests/unit/tls/tls_advanced_test.goose",
+  "tests/unit/tls/tls_crypto_pki_test.goose",
+]
+wire = [
+  "tests/unit/http/wire_deep_test.goose",
+  "tests/unit/http/http1_test.goose",
+  "tests/unit/http/http2_test.goose",
+]
+"wing_auth.goose" = ["tests/unit/auth/auth_test.goose", "tests/unit/auth/auth_deep_test.goose"]
+"wing_dns.goose" = ["tests/unit/net/net_transport_test.goose", "tests/unit/app/client_pipeline_test.goose"]
+"wing_h1.goose" = ["tests/unit/http/http1_test.goose", "tests/unit/app/server_pipeline_test.goose"]
+"wing_http2.goose" = ["tests/unit/http/http2_test.goose", "tests/unit/security/wave4_security_audit_test.goose"]
+"wing_spar.goose" = ["wing_spar.goose"]
+"wing_tls.goose" = [
+  "tests/unit/tls/tls_test.goose",
+  "tests/unit/tls/tls_advanced_test.goose",
+  "tests/unit/tls/tls_crypto_pki_test.goose",
+]
+
+[tool.goose-dev.evolve]
+default_entry = "wing.goose"
+
+[tool.goose-dev.evolve.entry_map]
+core = "core.goose"
+cli = "cli/main.goose"
+h1 = "wing_h1.goose"
+spar = "wing_spar.goose"
+
+[tool.goose-dev.lint]
+wing_rules = true
+check_mechanical_names = true
+check_auth_buf_min_cap = true
+auth_buf_min_cap = 1024
+check_header_bloom_sync = true
+
+[tool.goose-dev.logbook]
+out_dir = "docs/logbook"
+title_prefix = "Wing logbook"
+generator_label = "scripts/gen_encyclopedia_docs.py"
+packages = [
+  "auth",
+  "client",
+  "cookie",
+  "core",
+  "dns",
+  "fingerprint",
+  "grpc",
+  "h1",
+  "http",
+  "http2",
+  "http3",
+  "net",
+  "proxy",
+  "quic",
+  "realtime",
+  "rfc",
+  "security",
+  "server",
+  "spar",
+  "tls",
+  "wire",
+]
