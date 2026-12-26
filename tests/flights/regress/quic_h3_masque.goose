@@ -494,7 +494,6 @@ fn test_http3_qpack_uncut_fixes(t: lit::T&) {
 
     t.run("H3 Server Session: dynamic QPACK response + decoder instructions + trailers + preambles + settings") { sub =>
         var sess = http3::h3_edge_open();
-        defer http3::h3_edge_close(sess);
         let local_cfg = rfc::H3Settings {
             qpack_max_table_capacity: 4096,
             max_field_section_size:   16384,
@@ -546,6 +545,9 @@ fn test_http3_qpack_uncut_fixes(t: lit::T&) {
         sub.assert_true(http::append_header(tr, "x-trailer", "done"), "trailer header");
         var out_tr: u8[>..] = [];
         sub.assert_true(http3::h3_edge_encode_response_trailers(sess, tr, out_tr, 0), "encode resp trailers");
+        http3::h3_edge_close(sess);
+        sub.assert_true(http3::h3_edge_trim_pools(), "h3_edge_trim_pools reclaims warm edge pools to 0");
+        sub.assert_false(http3::h3_edge_trim_pools(), "h3_edge_trim_pools is idempotent when empty");
     };
 }
 

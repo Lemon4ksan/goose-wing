@@ -695,7 +695,9 @@ fn mp_detect_lost_path_packets(slot: QuicMpPathSlot&, now_us: u64) -> bool {
         if pkt_thresh || time_thresh {
             any_lost = true;
             if pkt.in_flight {
-                lost_in_flight = goose_core::add_sat_u64(lost_in_flight, pkt.size_bytes);
+                let sz = pkt.size_bytes;
+                let rem = 0xFFFFFFFFFFFFFFFF - lost_in_flight;
+                lost_in_flight = if sz > rem { 0xFFFFFFFFFFFFFFFF } else { lost_in_flight + sz };
             }
             continue;
         }

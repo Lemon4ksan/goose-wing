@@ -666,7 +666,8 @@ inline fn he_run_race_loop(
             let imm_fd = he_launch_next_attempt(poller, ordered, port, fds, next_idx, active_cnt, out_connected_ip);
             if imm_fd > 0 { return imm_fd; }
             let launch_ns = max(clock_ns(), 0) as u64;
-            next_launch_ns = goose_core::add_sat_u64(launch_ns, cad_ns);
+            let rem_u64 = 0xFFFFFFFFFFFFFFFF - launch_ns;
+            next_launch_ns = if cad_ns > rem_u64 { 0xFFFFFFFFFFFFFFFF } else { launch_ns + cad_ns };
         }
         guard active_cnt > 0 || next_idx < max_attempts else { break; }
         let wait_ms = he_compute_wait_ms(active_cnt, next_idx, max_attempts, next_launch_ns, deadline_ns);

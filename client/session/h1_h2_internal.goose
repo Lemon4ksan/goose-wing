@@ -292,11 +292,11 @@ fn mux_reset_slot(hpack_idx: i32) {
     }
     compact_h2_mux_wins();
     var any_frame_left = false;
-    var freed_bytes: i64 = 0;
+    var freed_any = false;
     for &f in g_h2_mux_frames {
         if f.slot == slot16 {
             if f.len > 0 {
-                freed_bytes = goose_core::add_sat_i64(freed_bytes, f.len);
+                freed_any = true;
             }
             f.slot = -1;
             f.sid = 0;
@@ -308,7 +308,7 @@ fn mux_reset_slot(hpack_idx: i32) {
     if !any_frame_left {
         g_h2_mux_frames.clear();
         g_h2_mux_frame_bytes.clear();
-    } else if freed_bytes > 0 {
+    } else if freed_any {
         mux_compact_frame_storage();
     }
     var any_raw_left = false;

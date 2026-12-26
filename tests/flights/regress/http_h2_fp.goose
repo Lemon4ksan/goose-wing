@@ -168,6 +168,12 @@ fn test_task4_5_http2_and_wire(t: lit::T&) {
         }
         sub.assert_true(slots[65] != slots[0], "Slot >=64 does not alias slot 0");
         for &sid in slots { http2::free_hpack_slot(sid); }
+        sub.assert_true(http2::hpack_pool_trim(), "hpack_pool_trim reclaims warm HPACK slot to 0");
+        sub.assert_false(http2::hpack_pool_trim(), "hpack_pool_trim is idempotent when empty");
+        let re_idx, re_ok = http2::alloc_hpack_slot();
+        sub.assert_true(re_ok && re_idx >= 0, "alloc_hpack_slot succeeds after trim");
+        http2::free_hpack_slot(re_idx);
+        sub.assert_true(http2::hpack_pool_trim(), "hpack_pool_trim reclaims after re-use");
     };
 
     t.run("H2EdgeSession CONNECT setting, trailers, PING/SETTINGS, 2-phase GOAWAY, stream IDs") { sub =>
@@ -245,6 +251,8 @@ fn test_task4_5_http2_and_wire(t: lit::T&) {
         sub.assert_true(http2::h2_edge_begin_graceful_shutdown(sess, 0), "Phase 1 graceful GOAWAY");
         sub.assert_true(http2::h2_edge_finish_graceful_shutdown(sess, 0), "Phase 2 final GOAWAY");
         http2::h2_edge_close(sess);
+        sub.assert_true(http2::h2_edge_trim_pools(), "h2_edge_trim_pools reclaims warm edge pools to 0");
+        sub.assert_false(http2::h2_edge_trim_pools(), "h2_edge_trim_pools is idempotent when empty");
     };
 
     t.run("wire >4KiB H1, >16KiB H2 CONTINUATION, reject 101 pseudo, RetryService reset/backoff") { sub =>
