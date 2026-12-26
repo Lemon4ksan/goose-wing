@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.6.0...v0.7.0) (2026-12-26)
+
+
+### Features
+
+* **lean:** integrate hiss v0.5.0 and add 26 WingProofs modules ([#61](https://github.com/Lemon4ksan/goose-wing/issues/61)) ([560f5c8](https://github.com/Lemon4ksan/goose-wing/commit/560f5c85f4ce302790d7104a177d96741e074fc4))
+
+
+### Bug Fixes
+
+* **security:** close residual code-scan defects ([#800](https://github.com/Lemon4ksan/goose-wing/issues/800), [#771](https://github.com/Lemon4ksan/goose-wing/issues/771), [#775](https://github.com/Lemon4ksan/goose-wing/issues/775), [#776](https://github.com/Lemon4ksan/goose-wing/issues/776), [#780](https://github.com/Lemon4ksan/goose-wing/issues/780), [#793](https://github.com/Lemon4ksan/goose-wing/issues/793), [#798](https://github.com/Lemon4ksan/goose-wing/issues/798), [#824](https://github.com/Lemon4ksan/goose-wing/issues/824)) ([#60](https://github.com/Lemon4ksan/goose-wing/issues/60)) ([aaad609](https://github.com/Lemon4ksan/goose-wing/commit/aaad60914d4a42eb1e432be12d307b34713a780a))
+* **tls,docs:** remove 21 redundant casts and bump README imports to v0.6.0 ([#58](https://github.com/Lemon4ksan/goose-wing/issues/58)) ([db898b6](https://github.com/Lemon4ksan/goose-wing/commit/db898b6f2d3dddaf8936907499fcd00f1eb18836))
+
 ## [0.6.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.5.0...v0.6.0) (2026-12-25)
 
 
