@@ -48,6 +48,27 @@ fn new_qpack_table(
     };
 }
 
+// Resets `tbl` in place in O(blocked) without zeroing the 16 KiB dynamic arena backing.
+fn reset_qpack_table_inplace(
+    tbl:              QpackTable&,
+    max_capacity:     u64 = 4096,
+    max_blocked:      u32 = 16,
+    initial_capacity: u64 = 4096,
+) {
+    qpack_release_all_blocked(tbl);
+    let eff_cap = min(initial_capacity, max_capacity);
+    tbl.capacity_bytes = eff_cap;
+    tbl.max_capacity_bytes = max_capacity;
+    tbl.used_bytes = 0;
+    tbl.insert_count = 0;
+    tbl.known_rcvd_count = 0;
+    tbl.draining_index = 0;
+    tbl.max_blocked = max_blocked;
+    tbl.unacked_sections.clear();
+    tbl.arena_write_pos = 0;
+    tbl.entries.clear();
+}
+
 // Updates dynamic table capacity via Set Dynamic Table Capacity instruction.
 fn qpack_set_capacity(tbl: QpackTable&, new_cap: u64) -> bool {
     guard new_cap <= tbl.max_capacity_bytes else { return false; }
@@ -115,28 +136,43 @@ fn qpack_duplicate(tbl: QpackTable&, rel_idx: u64) -> bool {
 
 // ---- Pinning, Unacked Section Tracking & Blocked Streams -------------------
 
-// Pins an entry in the dynamic table to prevent eviction while in active use (RFC 9204 §2.1.1).
-fn qpack_pin_entry(tbl: QpackTable&, abs_idx: u64) -> bool {
-    for &e in tbl.entries {
-        if e.abs_index == abs_idx {
-            e.ref_count++;
-            return true;
-        }
-    }
-    return false;
+// Pins an entry in the dynamic table in O(1) to prevent eviction while in active use (RFC 9204 §2.1.1).
+checkfree fn qpack_pin_entry(tbl: QpackTable&, abs_idx: u64) -> bool {
+    let n = tbl.entries.len;
+    guard n > 0 else { return false; }
+    let first_abs = tbl.entries[0].abs_index;
+    guard abs_idx >= first_abs else { return false; }
+    let diff = abs_idx - first_abs;
+    guard diff < (n as u64) else { return false; }
+    let pos = diff as i64;
+    guard pos >= 0 && pos < n && tbl.entries[pos].abs_index == abs_idx else { return false; }
+    tbl.entries[pos].ref_count += 1;
+    return true;
 }
 
-// Unpins an entry in the dynamic table after active reference is released.
-fn qpack_unpin_entry(tbl: QpackTable&, abs_idx: u64) -> bool {
-    for &e in tbl.entries {
-        if e.abs_index == abs_idx {
-            if e.ref_count > 0 {
-                e.ref_count--;
-            }
-            return true;
+// Unpins an entry in the dynamic table in O(1) after active reference is released.
+checkfree fn qpack_unpin_entry(tbl: QpackTable&, abs_idx: u64) -> bool {
+    let n = tbl.entries.len;
+    guard n > 0 else { return false; }
+    let first_abs = tbl.entries[0].abs_index;
+    guard abs_idx >= first_abs else { return false; }
+    let diff = abs_idx - first_abs;
+    guard diff < (n as u64) else { return false; }
+    let pos = diff as i64;
+    guard pos >= 0 && pos < n && tbl.entries[pos].abs_index == abs_idx else { return false; }
+    if tbl.entries[pos].ref_count > 0 {
+        tbl.entries[pos].ref_count -= 1;
+    }
+    return true;
+}
+
+checkfree fn qpack_can_track_stream_ref(tbl: const QpackTable&, stream_id: u64) -> bool {
+    for &sec in tbl.unacked_sections {
+        if sec.stream_id == stream_id && sec.ric == 0 {
+            return sec.ref_entries.len < sec.ref_entries.cap;
         }
     }
-    return false;
+    return tbl.unacked_sections.len < tbl.unacked_sections.cap;
 }
 
 // Tracks an unacknowledged stream section with its Required Insert Count (RFC 9204 §4.4.1).
@@ -452,11 +488,14 @@ fn decode_qpack_section<F>(
     var offset = fields_off as i64;
     var max_dyn_abs_used = 0 as u64;
     var used_any_dyn = false;
+    var name_buf: u8[..256]  = [];
+    var val_buf:  u8[..4096] = [];
 
     for _ in src.len {
         if offset >= src.len { break; }
         let f_err = h3_internal::decode_qpack_field_line(
-            tbl, src, offset, base, ric, budget, out_fields, max_dyn_abs_used, used_any_dyn,
+            tbl, src, offset, base, ric, budget, out_fields, name_buf, val_buf,
+            max_dyn_abs_used, used_any_dyn,
         );
         guard f_err == QpackError.None else {
             out_fields.clear();
@@ -494,17 +533,15 @@ fn decode_or_block_qpack_section<F>(
     return decode_qpack_section(tbl, src, out_fields, max_field_section);
 }
 
-fn reset_qpack_map_outputs(
+fn reset_qpack_map_outputs<A>(
     out_pseudo:  PseudoHeaders&,
     out_headers: http::HeaderMap&,
-    out_arena:   http::OverflowArena&,
+    out_arena:   A&,
     spill_mode:  h3_internal::QpackSpillMode,
 ) {
     h3_internal::clear_h3_pseudo_headers(out_pseudo, true);
     out_headers.clear();
-    if spill_mode == h3_internal::QpackSpillMode.AllowSpill {
-        http::reset_overflow_arena(out_arena);
-    }
+    h3_internal::reset_qpack_arena(out_arena, spill_mode);
 }
 
 // Decodes and validates the QPACK section prefix (RIC, Delta Base, Base).
@@ -542,12 +579,12 @@ fn decode_qpack_map_prefix(
 //
 // Example:
 //   src = [0x00, 0x00, 0xD1], decode_qpack_to_map(tbl, src, out_pseudo, out_headers, 16384)
-fn decode_qpack_to_map_impl<B>(
+fn decode_qpack_to_map_impl<A, B>(
     tbl:               const QpackTable&,
     src:               const u8[:],
     out_pseudo:        PseudoHeaders&,
     out_headers:       http::HeaderMap&,
-    out_arena:         http::OverflowArena&,
+    out_arena:         A&,
     spill_mode:        h3_internal::QpackSpillMode,
     val_buf:           B&,
     max_field_section: u64,
@@ -572,6 +609,7 @@ fn decode_qpack_to_map_impl<B>(
     var offset = fields_off as i64;
     var max_dyn_abs_used = 0 as u64;
     var used_any_dyn = false;
+    var name_buf: u8[..256] = [];
 
     let line_opts = h3_internal::QpackFieldLineOpts {
         src:        src,
@@ -589,6 +627,7 @@ fn decode_qpack_to_map_impl<B>(
             out_pseudo,
             out_headers,
             out_arena,
+            name_buf,
             val_buf,
             max_dyn_abs_used,
             used_any_dyn,
@@ -616,7 +655,7 @@ fn decode_qpack_to_map(
     max_field_section: u64  = 16384,
     strict_ric:        bool = false,
 ) -> QpackError {
-    var unused_arena = http::OverflowArena { .. };
+    var unused_arena = h3_internal::NoQpackArena { .. };
     var val_buf: u8[..8192] = [];
     return decode_qpack_to_map_impl(
         tbl,
@@ -691,6 +730,37 @@ inline fn track_qpack_blocked_prefix(
         return QpackError.StreamBlocked;
     }
     return QpackError.None;
+}
+
+// Decodes an Encoded Field Section using caller-supplied value scratch into `out_pseudo` and
+// `out_headers`, or tracks blocked stream RIC without copying `src`.
+//
+// Example:
+//   src = [0x00, 0x00, 0xD1], stream_id = 0, val_buf = []
+//   returns: QpackError.None, out_pseudo.method = "GET"
+fn decode_or_track_blocked_qpack_to_map_with_scratch<B>(
+    tbl:               QpackTable&,
+    stream_id:         u64,
+    src:               const u8[:],
+    out_pseudo:        PseudoHeaders&,
+    out_headers:       http::HeaderMap&,
+    val_buf:           B&,
+    max_field_section: u64 = 16384,
+) -> QpackError {
+    let track_err = track_qpack_blocked_prefix(tbl, stream_id, src);
+    guard track_err == QpackError.None else { return track_err; }
+    var unused_arena = h3_internal::NoQpackArena { .. };
+    return decode_qpack_to_map_impl(
+        tbl,
+        src,
+        out_pseudo,
+        out_headers,
+        unused_arena,
+        h3_internal::QpackSpillMode.StackOnly,
+        val_buf,
+        max_field_section,
+        false,
+    );
 }
 
 // Decodes an Encoded Field Section directly into `out_pseudo` and `out_headers`,
@@ -932,30 +1002,29 @@ fn encode_qpack_dynamic_insert<B>(
     guard tbl.capacity_bytes > 0 else { return 0, false; }
     let s_idx_name, has_static_name = find_qpack_static_name(name);
 
-    var ins_buf: u8[..4096] = [];
+    let saved_enc_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_enc_len); };
     if has_static_name {
-        let enc_ok = rfc::hpack_encode_int(ins_buf, s_idx_name as u64, 6, 0xC0) &&
-            rfc::encode_hpack_string_literal(ins_buf, val, use_huffman);
-        guard enc_ok else { return 0, false; }
+        guard rfc::hpack_encode_int(out, s_idx_name as u64, 6, 0xC0) &&
+              rfc::encode_hpack_string_literal(out, val, use_huffman) else {
+            return 0, false;
+        }
     } else {
         let huff_len = if use_huffman { rfc::huff_encoded_byte_len(name) } else { name.len as u64 };
         let is_huff = use_huffman && huff_len < (name.len as u64);
         var enc_ok = false;
         if is_huff {
-            enc_ok = rfc::hpack_encode_int(ins_buf, huff_len, 5, 0x60);
-            enc_ok = enc_ok && rfc::huff_encode_bytes(name, ins_buf);
+            enc_ok = rfc::hpack_encode_int(out, huff_len, 5, 0x60) &&
+                rfc::huff_encode_bytes(name, out);
         } else {
-            enc_ok = rfc::hpack_encode_int(ins_buf, name.len as u64, 5, 0x40);
-            enc_ok = enc_ok && ins_buf.try_append(name);
+            enc_ok = rfc::hpack_encode_int(out, name.len as u64, 5, 0x40) &&
+                out.try_append(name);
         }
-        guard enc_ok && rfc::encode_hpack_string_literal(ins_buf, val, use_huffman) else {
+        guard enc_ok && rfc::encode_hpack_string_literal(out, val, use_huffman) else {
             return 0, false;
         }
     }
-    let saved_enc_len = out.len;
-    var committed = false;
-    defer if !committed { out.resize(saved_enc_len); };
-    guard out.try_append(ins_buf[..]) else { return 0, false; }
     let ins_ok = if has_static_name {
         qpack_insert_named_static(tbl, s_idx_name as u64, val)
     } else {
@@ -980,24 +1049,36 @@ inline fn try_encode_qpack_dyn_line<B1, B2>(
 ) -> bool {
     guard tbl.capacity_bytes > 0 else { return false; }
     let dyn_abs, exact_d, _ = find_qpack_dynamic_field(tbl, name, val);
-    if exact_d && qpack_can_encoder_block_stream(tbl, stream_id, dyn_abs)
-        && qpack_track_stream_ref(tbl, stream_id, dyn_abs) {
-        h3_internal::record_dynamic_abs_used(dyn_abs, max_dyn_abs_used, used_any_dyn);
-        return h3_internal::encode_qpack_dyn_index_line(out_section, dyn_abs, base);
+    if exact_d && qpack_can_encoder_block_stream(tbl, stream_id, dyn_abs) &&
+       qpack_can_track_stream_ref(tbl, stream_id) {
+        var line_tmp: u8[..16] = [];
+        let saved_sec = out_section.len;
+        if h3_internal::encode_qpack_dyn_index_line(line_tmp, dyn_abs, base) &&
+           out_section.try_append(line_tmp[..]) {
+            if qpack_track_stream_ref(tbl, stream_id, dyn_abs) {
+                h3_internal::record_dynamic_abs_used(dyn_abs, max_dyn_abs_used, used_any_dyn);
+                return true;
+            }
+            out_section.resize(saved_sec);
+        }
+        return false;
     }
-    guard qpack_can_encoder_block_stream(tbl, stream_id, tbl.insert_count) else { return false; }
-    let saved_enc_len = out_enc_stream.len;
-    let saved_tbl = tbl;
+    guard qpack_can_encoder_block_stream(tbl, stream_id, tbl.insert_count) &&
+          qpack_can_track_stream_ref(tbl, stream_id) else {
+        return false;
+    }
+    let pred_abs = tbl.insert_count;
+    var line_tmp: u8[..16] = [];
+    guard h3_internal::encode_qpack_dyn_index_line(line_tmp, pred_abs, base) else { return false; }
+    let saved_sec = out_section.len;
+    guard out_section.try_append(line_tmp[..]) else { return false; }
     let new_abs, ins_ok = encode_qpack_dynamic_insert(tbl, name, val, out_enc_stream, use_huffman);
-    guard ins_ok else { return false; }
-    if qpack_track_stream_ref(tbl, stream_id, new_abs)
-        && h3_internal::encode_qpack_dyn_index_line(out_section, new_abs, base) {
-        h3_internal::record_dynamic_abs_used(new_abs, max_dyn_abs_used, used_any_dyn);
-        return true;
+    guard ins_ok && new_abs == pred_abs && qpack_track_stream_ref(tbl, stream_id, new_abs) else {
+        out_section.resize(saved_sec);
+        return false;
     }
-    out_enc_stream.resize(saved_enc_len);
-    tbl = saved_tbl;
-    return false;
+    h3_internal::record_dynamic_abs_used(new_abs, max_dyn_abs_used, used_any_dyn);
+    return true;
 }
 
 // RFC 9204 Section 3.2: Dynamic Table - Encodes a field line using Static Table, Dynamic Table lookup/insertion,
@@ -1014,50 +1095,27 @@ fn encode_qpack_field_dynamic<B1, B2>(
     used_any_dyn:     bool&,
     use_huffman:      bool = true,
 ) -> bool {
-    let saved_sec_len = out_section.len;
-    let saved_enc_len = out_enc_stream.len;
-    let saved_tbl = tbl;
-    let saved_max_dyn = max_dyn_abs_used;
-    let saved_used_dyn = used_any_dyn;
-    var committed = false;
-    defer if !committed {
-        out_section.resize(saved_sec_len);
-        out_enc_stream.resize(saved_enc_len);
-        tbl = saved_tbl;
-        max_dyn_abs_used = saved_max_dyn;
-        used_any_dyn = saved_used_dyn;
-    };
-
     let is_sensitive = name.eq_ascii_fold("authorization") ||
         name.eq_ascii_fold("proxy-authorization") ||
         name.eq_ascii_fold("cookie") ||
         name.eq_ascii_fold("set-cookie");
     if is_sensitive {
-        guard encode_qpack_field(out_section, name, val, false, QpackIndexingPolicy.NeverIndex) else {
-            return false;
-        }
-        committed = true;
-        return true;
+        return encode_qpack_field(out_section, name, val, false, QpackIndexingPolicy.NeverIndex);
     }
 
     let s_idx, exact_s = find_qpack_static_field(name, val);
     if exact_s {
-        guard rfc::hpack_encode_int(out_section, s_idx, 6, 0xC0) else { return false; }
-        committed = true;
-        return true;
+        return rfc::hpack_encode_int(out_section, s_idx, 6, 0xC0);
     }
 
     if try_encode_qpack_dyn_line(
         tbl, stream_id, base, name, val, out_section, out_enc_stream,
         max_dyn_abs_used, used_any_dyn, use_huffman,
     ) {
-        committed = true;
         return true;
     }
 
-    guard encode_qpack_field(out_section, name, val, use_huffman) else { return false; }
-    committed = true;
-    return true;
+    return encode_qpack_field(out_section, name, val, use_huffman);
 }
 
 // Encodes the QPACK Encoded Field Section prefix (`RIC` || `S|DeltaBase`) and tracks unacked sections.
@@ -1070,25 +1128,27 @@ fn prepend_qpack_section_prefix<B>(
     out:          B&,
 ) -> bool {
     let saved_len = out.len;
-    let saved_tbl = tbl;
-    var committed = false;
-    defer if !committed {
-        out.resize(saved_len);
-        tbl = saved_tbl;
-    };
     if used_any_dyn {
         // RFC 9204 Section 4.5.1.1: Required Insert Count = largest abs index referenced + 1.
         let ric = max_dyn_abs + 1;
-        guard qpack_track_unacked_stream(tbl, stream_id, ric) else { return false; }
+        var pfx: u8[..24] = [];
         let enc_ric = encode_ric(ric, tbl.max_capacity_bytes);
-        guard rfc::hpack_encode_int(out, enc_ric, 8, 0x00) else { return false; }
         let sign_bit, delta_base = encode_base(base, ric);
         let sign_mask: u8 = if sign_bit != 0 { 0x80 } else { 0x00 };
-        guard rfc::hpack_encode_int(out, delta_base, 7, sign_mask) else { return false; }
-        committed = true;
+        guard rfc::hpack_encode_int(pfx, enc_ric, 8, 0x00) &&
+              rfc::hpack_encode_int(pfx, delta_base, 7, sign_mask) &&
+              out.try_append(pfx[..]) else {
+            return false;
+        }
+        guard qpack_track_unacked_stream(tbl, stream_id, ric) else {
+            out.resize(saved_len);
+            return false;
+        }
         return true;
     }
-    guard out.try_push(0x00 as u8) && out.try_push(0x00 as u8) else { return false; }
-    committed = true;
+    guard out.try_push(0x00 as u8) && out.try_push(0x00 as u8) else {
+        out.resize(saved_len);
+        return false;
+    }
     return true;
 }

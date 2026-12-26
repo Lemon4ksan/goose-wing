@@ -236,16 +236,20 @@ fn decode_qpack_string<B>(src: const u8[:], offset: u64, prefix_bits: u8, out: B
 // ---- Field Syntax Validation & Dynamic Table Zero-Copy Lookup --------------
 
 checkfree fn validate_qpack_field_val(val: const u8[:]) -> bool {
-    for b in val {
-        if (b < 0x20 && b != '\t') || b == 0x7F {
-            return false;
-        }
+    let n = val.len;
+    guard n > 0 else { return true; }
+    let first = val[0];
+    let last = val[n - 1];
+    if first == ' ' || first == '\t' || last == ' ' || last == '\t' {
+        return false;
     }
-    if val.len > 0 {
-        let first = val[0];
-        let last = val[val.len - 1];
-        if first == ' ' || first == '\t' || last == ' ' || last == '\t' {
-            return false;
+    guard !val.contains_byte(0x7F) else { return false; }
+    let ctl_idx = core::swar_find_ctl(val);
+    if ctl_idx >= 0 && ctl_idx < n {
+        for b in val[ctl_idx..] {
+            if b < 0x20 && b != '\t' {
+                return false;
+            }
         }
     }
     return true;
@@ -265,20 +269,25 @@ fn validate_qpack_field_name(name: const u8[:]) -> bool {
     return true;
 }
 
-// Looks up an entry by absolute index in dynamic table, returning zero-copy slices into `tbl.arena`.
+// Looks up an entry by absolute index in dynamic table in O(1), returning zero-copy slices into `tbl.arena`.
 checkfree fn qpack_lookup_absolute(tbl: const QpackTable&, abs_idx: u64) -> const u8[:], const u8[:], bool {
-    for &e in tbl.entries {
-        if e.abs_index == abs_idx {
-            let n_start = e.name_off as i64;
-            let n_end = n_start + e.name_len;
-            let v_start = e.val_off as i64;
-            let v_end = v_start + e.val_len;
-            guard n_start >= 0 && n_start <= n_end && n_end <= 16384 else { return "", "", false; }
-            guard v_start >= 0 && v_start <= v_end && v_end <= 16384 else { return "", "", false; }
-            return tbl.arena[n_start..n_end], tbl.arena[v_start..v_end], true;
-        }
-    }
-    return "", "", false;
+    let n = tbl.entries.len;
+    guard n > 0 else { return "", "", false; }
+    let first_abs = tbl.entries[0].abs_index;
+    guard abs_idx >= first_abs else { return "", "", false; }
+    let diff = abs_idx - first_abs;
+    guard diff < (n as u64) else { return "", "", false; }
+    let pos = diff as i64;
+    guard pos >= 0 && pos < n else { return "", "", false; }
+    let e .= tbl.entries[pos];
+    guard e.abs_index == abs_idx else { return "", "", false; }
+    let n_start = e.name_off as i64;
+    let n_end = n_start + e.name_len;
+    let v_start = e.val_off as i64;
+    let v_end = v_start + e.val_len;
+    guard n_start >= 0 && n_start <= n_end && n_end <= 16384 else { return "", "", false; }
+    guard v_start >= 0 && v_start <= v_end && v_end <= 16384 else { return "", "", false; }
+    return tbl.arena[n_start..n_end], tbl.arena[v_start..v_end], true;
 }
 
 inline fn try_push_header_field<F>(out_fields: F&, field: const HeaderField&) -> bool {

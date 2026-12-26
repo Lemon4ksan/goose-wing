@@ -19,6 +19,7 @@ namespace cookie = wing_cookie;
 namespace core = wing_core;
 namespace dns = wing_dns;
 namespace http = wing_http;
+namespace http2 = wing_http2;
 namespace net = wing_net;
 namespace net_internal = wing_net_internal;
 namespace quic = wing_quic;
@@ -385,11 +386,118 @@ fn test_dns_net_sec_cr_fixes(t: lit::T&) {
     };
 }
 
+fn append_h2_test_frame(out: u8[>..]&, ftype: u8, flags: u8, sid: u32, payload: const u8[:]) {
+    let hdr = http2::FrameHeader {
+        length: payload.len as u32, frame_type: ftype, flags: flags, stream_id: sid,
+    };
+    http2::encode_frame_header_to(hdr, out);
+    out.append(payload);
+}
+
+fn test_h2_edge_and_nest_regressions(t: lit::T&) {
+    t.run("Nest: nest_arena_acquire_with and warm min_keep trim preserve ABA") { sub =>
+        var items: core::NestSlot<i64>[>..] = [];
+        var fs = core::NestFreeState { .. };
+        let h0, ok0 = core::nest_arena_acquire_with(items, fs, 0) { v => v = 101; };
+        let h1, ok1 = core::nest_arena_acquire_with(items, fs, 0) { v => v = 202; };
+        let h2, ok2 = core::nest_arena_acquire_with(items, fs, 0) { v => v = 303; };
+        sub.assert_true(ok0 && ok1 && ok2 && items.len == 3);
+        sub.assert_eq(items[h0.slot_idx].value, 101);
+        sub.assert_eq(items[h2.slot_idx].value, 303);
+        sub.assert_true(core::nest_release_with(items[..], fs, h2) { v => v = 0; });
+        sub.assert_true(core::nest_release_with(items[..], fs, h1) { v => v = 0; });
+        sub.assert_true(core::nest_release_with(items[..], fs, h0) { v => v = 0; });
+        let trimmed = core::nest_arena_trim(items, fs, 1);
+        sub.assert_eq(trimmed, 2);
+        sub.assert_eq(items.len, 1);
+        sub.assert_eq(core::nest_lookup(items[..], h0), -1);
+        let h0b, ok0b = core::nest_arena_acquire_with(items, fs, 0) { v => v = 404; };
+        sub.assert_true(ok0b && h0b.slot_idx == 0 && h0b.generation != h0.generation);
+        sub.assert_eq(items[0].value, 404);
+        sub.assert_true(core::nest_release(items[..], fs, h0b));
+        sub.assert_eq(core::nest_arena_trim(items, fs), 1);
+        sub.assert_eq(items.len, 0);
+    };
+
+    t.run("H2 edge (#36): closed-stream HEADERS, CONNECT+SNI, dup headers, trailer size") { sub =>
+        var pref: u8[>..] = [];
+        pref.append(rfc::H2_CLIENT_PREFACE[..]);
+        var sp: u8[..6] = [];
+        sp.append_u16_be(rfc::H2_SETTING_MAX_HEADER_LIST_SIZE);
+        sp.append_u32_be(50);
+        append_h2_test_frame(pref, rfc::H2_FRAME_SETTINGS, 0, 0, sp[..]);
+
+        // 1. Implicitly closed stream 1 after stream 3 -> connection GOAWAY(PROTOCOL_ERROR)
+        var s_imp = http2::h2_edge_open(128, 65535);
+        defer http2::h2_edge_close(s_imp);
+        var dt = http2::new_dynamic_table(4096);
+        var hb: u8[..256] = [];
+        sub.assert_true(http2::encode_hpack_field(dt, hb, ":method", "GET"));
+        sub.assert_true(http2::encode_hpack_field(dt, hb, ":scheme", "https"));
+        sub.assert_true(http2::encode_hpack_field(dt, hb, ":authority", "ex.test"));
+        sub.assert_true(http2::encode_hpack_field(dt, hb, ":path", "/"));
+        var w1: u8[>..] = [];
+        w1.append(pref[..]);
+        let fl = rfc::H2_FLAG_END_HEADERS | rfc::H2_FLAG_END_STREAM;
+        append_h2_test_frame(w1, rfc::H2_FRAME_HEADERS, fl, 3, hb[..]);
+        let _, ok_w1 = http2::h2_edge_feed(s_imp, w1[..]);
+        sub.assert_true(ok_w1);
+        var ev = http2::H2EdgeEvent { .. };
+        while http2::h2_edge_poll_event(s_imp, ev) {}
+        var w_imp: u8[>..] = [];
+        append_h2_test_frame(w_imp, rfc::H2_FRAME_HEADERS, fl, 1, hb[..]);
+        let _, ok_imp = http2::h2_edge_feed(s_imp, w_imp[..]);
+        sub.assert_false(ok_imp, "implicitly closed stream HEADERS must fail connection");
+        sub.assert_true(http2::h2_edge_poll_event(s_imp, ev) &&
+            ev.kind == http2::H2EdgeEventKind.ProtocolError &&
+            ev.error_code == rfc::H2_ERR_PROTOCOL_ERROR);
+
+        // 2. END_STREAM-closed stream -> connection GOAWAY(STREAM_CLOSED) + dup headers/trailer cap
+        var s_cls = http2::h2_edge_open(128, 65535);
+        defer http2::h2_edge_close(s_cls);
+        var w2: u8[>..] = [];
+        w2.append(pref[..]);
+        append_h2_test_frame(w2, rfc::H2_FRAME_HEADERS, fl, 1, hb[..]);
+        let _, ok_w2 = http2::h2_edge_feed(s_cls, w2[..]);
+        sub.assert_true(ok_w2);
+        var empty_h = http::HeaderMap { .. };
+        sub.assert_true(http2::h2_edge_send_headers(s_cls, 1, 200, empty_h, false));
+        sub.assert_false(http2::h2_edge_send_headers(s_cls, 1, 200, empty_h, false), "reject dup 200");
+        sub.assert_false(http2::h2_edge_send_headers(s_cls, 1, 103, empty_h, false), "reject 1xx after 200");
+        var tr = http::HeaderMap { .. };
+        sub.assert_true(http::append_header(tr, "x-tr", "ok")); // 4+2+32=38 <= 50 (fails if +42 added)
+        sub.assert_true(http2::h2_edge_send_trailers(s_cls, 1, tr), "trailer size excludes :status 42B");
+        while http2::h2_edge_poll_event(s_cls, ev) {}
+        let _, ok_reopen = http2::h2_edge_feed(s_cls, w_imp[..]);
+        sub.assert_false(ok_reopen, "END_STREAM-closed stream HEADERS must fail connection");
+        sub.assert_true(http2::h2_edge_poll_event(s_cls, ev) &&
+            ev.kind == http2::H2EdgeEventKind.ProtocolError &&
+            ev.error_code == rfc::H2_ERR_STREAM_CLOSED);
+
+        // 3. Standard CONNECT with TLS SNI pointing to proxy host must not 421
+        var s_con = http2::h2_edge_open(128, 65535);
+        defer http2::h2_edge_close(s_con);
+        sub.assert_true(http2::h2_edge_set_tls_sni(s_con, "proxy.example.com"));
+        var dt_c = http2::new_dynamic_table(4096);
+        var hb_c: u8[..256] = [];
+        sub.assert_true(http2::encode_hpack_field(dt_c, hb_c, ":method", "CONNECT"));
+        sub.assert_true(http2::encode_hpack_field(dt_c, hb_c, ":authority", "target.other.com:443"));
+        var w3: u8[>..] = [];
+        w3.append(pref[..]);
+        append_h2_test_frame(w3, rfc::H2_FRAME_HEADERS, rfc::H2_FLAG_END_HEADERS, 1, hb_c[..]);
+        let _, ok_c = http2::h2_edge_feed(s_con, w3[..]);
+        sub.assert_true(ok_c);
+        sub.assert_true(http2::h2_edge_poll_event(s_con, ev) &&
+            ev.kind == http2::H2EdgeEventKind.RequestHead && ev.stream_id == 1);
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("cr-core-auth Regression Suite");
     lit::run_case(runner, "1. Auth CR Fixes", test_auth_cr_fixes);
     lit::run_case(runner, "2. Core & Cookie CR Fixes", test_core_and_cookie_cr_fixes);
     lit::run_case(runner, "3. DNS, Net & Security CR Fixes", test_dns_net_sec_cr_fixes);
+    lit::run_case(runner, "4. H2 Edge & Nest Regressions", test_h2_edge_and_nest_regressions);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

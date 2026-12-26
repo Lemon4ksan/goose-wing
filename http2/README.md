@@ -172,13 +172,20 @@ Cross-file helpers shared inside `http2/` (between `connection`, `frames`,
 | `is_valid_h2_origin_entry` | `http2/frames_internal.goose` | `wing_h2_internal` | Validates RFC 8336 `ORIGIN` entry syntax |
 | `sum_origins_payload_len` | `http2/frames_internal.goose` | `wing_h2_internal` | Sums length-prefixed `ORIGIN` payload bytes |
 | `validate_frame_type_length` | `http2/frames_internal.goose` | `wing_h2_internal` | Checks RFC 9113 frame length constraints |
+| `decode_hpack_to_map_with_scratch` | `http2/hpack.goose` | `wing_http2` | Decodes HPACK block using caller-provided scratch buffers |
 | `decode_literal_field_slices` | `http2/hpack.goose` | `wing_http2` | Decodes HPACK literal name/value slices |
+| `encode_hpack_field_logged` | `http2/hpack.goose` | `wing_http2` | Encodes HPACK field while logging undoable dynamic inserts |
 | `evict_until` | `http2/hpack.goose` | `wing_http2` | Evicts dynamic table entries down to target |
 | `get_indexed_header_slices` | `http2/hpack.goose` | `wing_http2` | Resolves static/dynamic index to `(name, val)` |
+| `hpack_undo_begin` | `http2/hpack.goose` | `wing_http2` | Captures O(1) rollback checkpoint for `DynamicTable` |
+| `hpack_undo_rollback` | `http2/hpack.goose` | `wing_http2` | Restores `DynamicTable` to a prior `HpackUndoLog` state |
 | `is_valid_path` | `http2/hpack.goose` | `wing_http2` | Validates `:path` pseudo-header bytes |
+| `reset_dynamic_table_inplace` | `http2/hpack.goose` | `wing_http2` | Resets `DynamicTable` in O(live) without zeroing 115 KiB |
 | `validate_and_record_pseudo_header` | `http2/hpack.goose` | `wing_http2` | Validates and stores one pseudo-header field |
 | `validate_field_syntax` | `http2/hpack.goose` | `wing_http2` | Validates header field name and value syntax |
 | `validate_header_ordering_impl` | `http2/hpack.goose` | `wing_http2` | Enforces pseudo-before-regular header ordering |
+| `append_decoded_header_impl` | `http2/hpack_internal.goose` | `wing_h2_internal` | Accounts field size and validates one decoded HPACK field |
+| `append_hpack_regular_entry` | `http2/hpack_internal.goose` | `wing_h2_internal` | Appends a validated regular header to stack or spill arena |
 | `compact_hpack_arena` | `http2/hpack_internal.goose` | `wing_h2_internal` | Compacts live dynamic table bytes in arena |
 | `compute_hpack_hash_slot` | `http2/hpack_internal.goose` | `wing_h2_internal` | Computes 8-bit hash slot for `(name, val)` |
 | `decode_hpack_field_step_impl` | `http2/hpack_internal.goose` | `wing_h2_internal` | Decodes one HPACK field representation |
@@ -187,6 +194,7 @@ Cross-file helpers shared inside `http2/` (between `connection`, `frames`,
 | `find_hpack_dynamic_field` | `http2/hpack_internal.goose` | `wing_h2_internal` | Scans dynamic table for matching `(name, val)` |
 | `get_indexed_header_name_slice` | `http2/hpack_internal.goose` | `wing_h2_internal` | Resolves static/dynamic index to name slice |
 | `hpack_hash_lookup` | `http2/hpack_internal.goose` | `wing_h2_internal` | Probes generation-stamped HPACK hash table |
+| `hpack_spill_slices` | `http2/hpack_internal.goose` | `wing_h2_internal` | Projects spill entry/raw slices for stack or overflow arena |
 | `is_forbidden_authority_byte` | `http2/hpack_internal.goose` | `wing_h2_internal` | Flags invalid bytes in `:authority` values |
 | `is_forbidden_h2_trailer` | `http2/hpack_internal.goose` | `wing_h2_internal` | Rejects RFC 9113 forbidden trailer field names |
 | `is_forbidden_path_byte` | `http2/hpack_internal.goose` | `wing_h2_internal` | Flags invalid bytes in `:path` values |
@@ -197,6 +205,7 @@ Cross-file helpers shared inside `http2/` (between `connection`, `frames`,
 | `lookup_dynamic_index` | `http2/hpack_internal.goose` | `wing_h2_internal` | Maps HPACK external index to dynamic entry |
 | `next_hpack_generation` | `http2/hpack_internal.goose` | `wing_h2_internal` | Advances hash generation skipping zero |
 | `pack_header_into_arena` | `http2/hpack_internal.goose` | `wing_h2_internal` | Copies `(name, val)` into dynamic table arena |
+| `reset_hpack_arena` | `http2/hpack_internal.goose` | `wing_h2_internal` | Resets overflow arena when spill mode is active |
 | `validate_h2_field_by_origin` | `http2/hpack_internal.goose` | `wing_h2_internal` | Validates pseudo/regular header by origin kind |
 | `validate_h2_field_name` | `http2/hpack_internal.goose` | `wing_h2_internal` | Checks lowercase HTTP/2 field name rules |
 | `validate_h2_field_value` | `http2/hpack_internal.goose` | `wing_h2_internal` | Checks HTTP/2 field value byte rules |

@@ -187,6 +187,7 @@ the visibility boundary for cross-file calls inside `http3/`.
 | `qpack_free_blocked_buf` | `internal.goose` | Returns a blocked-stream buffer slot to the pool |
 | `record_dynamic_abs_used` | `internal.goose` | Tracks highest dynamic table absolute index referenced |
 | `record_setting_identifier` | `internal.goose` | Records seen `SETTINGS` IDs and rejects duplicates |
+| `decode_or_track_blocked_qpack_to_map_with_scratch` | `qpack.goose` | Decodes a field section with caller value scratch or tracks blocked stream RIC |
 | `decode_qpack_section_ric` | `qpack.goose` | Decodes Required Insert Count prefix from a field section |
 | `encode_qpack_insert_count_inc` | `qpack.goose` | Encodes QPACK Insert Count Increment instruction |
 | `encode_qpack_section_ack` | `qpack.goose` | Encodes QPACK Section Acknowledgment instruction |
@@ -197,6 +198,7 @@ the visibility boundary for cross-file calls inside `http3/`.
 | `qpack_release_all_blocked` | `qpack.goose` | Frees all pooled blocked-stream buffers on a `QpackTable` |
 | `qpack_unblock_stream` | `qpack.goose` | Removes and frees all blocked entries for `stream_id` |
 | `qpack_unpin_entry` | `qpack.goose` | Decrements pin count for a referenced dynamic entry |
+| `reset_qpack_table_inplace` | `qpack.goose` | Resets `QpackTable` in place without zeroing the 16 KiB dynamic arena |
 | `decode_base` | `qpack_codec.goose` | Decodes QPACK `Base` index from sign bit, delta, and RIC |
 | `decode_qpack_string` | `qpack_codec.goose` | Decodes raw or Huffman QPACK string literal |
 | `decode_ric` | `qpack_codec.goose` | Decodes QPACK Required Insert Count per RFC 9204 §4.5.1 |
@@ -219,6 +221,7 @@ the visibility boundary for cross-file calls inside `http3/`.
 | `qpack_lookup_name_absolute` | `qpack_internal.goose` | Reads only the name slice for an absolute dynamic entry |
 | `release_and_remove_unacked` | `qpack_internal.goose` | Unpins dynamic refs and removes unacked tracking for a stream |
 | `release_section_refs` | `qpack_internal.goose` | Decrements pin counts for a section's referenced entries |
+| `reset_qpack_arena` | `qpack_internal.goose` | Resets overflow arena when spill mode is active |
 | `validate_literal_inputs` | `qpack_internal.goose` | Validates name and value before dynamic table insertion |
 | `drain_stream_body_slice` | `stream_internal.goose` | Copies and drains buffered request/response body bytes |
 | `emit_or_queue_qpack_section_ack` | `stream_internal.goose` | Emits or queues a QPACK Section Acknowledgment |
