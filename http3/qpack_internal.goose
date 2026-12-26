@@ -597,6 +597,102 @@ struct QpackFieldLineOpts {
     spill_mode: QpackSpillMode = QpackSpillMode.StackOnly,
 }
 
+// Direct 1-byte static-indexed pseudo-header fast path for top RFC 9204 Appendix A entries
+// (`0xD1` `:method: GET`, `0xD4` `:method: POST`, `0xD6` `:scheme: http`, `0xD7` `:scheme: https`,
+// `0xC1` `:path: /`, `0xD9` `:status: 200`).
+inline fn try_decode_qpack_static_pseudo_fast(
+    b:          u8,
+    budget:     u64&,
+    out_pseudo: http3::PseudoHeaders&,
+) -> bool {
+    guard !out_pseudo.is_trailer && !out_pseudo.has_regular_header else { return false; }
+    if b == 0xD1 || b == 0xD4 {
+        let cost: u64 = if b == 0xD1 { 42 } else { 43 };
+        guard budget >= cost && !out_pseudo.has_method else { return false; }
+        let m: const u8[:] = if b == 0xD1 { "GET" } else { "POST" };
+        guard out_pseudo.method.try_set(m) else { return false; }
+        budget -= cost;
+        out_pseudo.has_method = true;
+        return true;
+    }
+    if b == 0xD7 || b == 0xD6 {
+        let cost: u64 = if b == 0xD7 { 44 } else { 43 };
+        guard budget >= cost && !out_pseudo.has_scheme else { return false; }
+        let s: const u8[:] = if b == 0xD7 { "https" } else { "http" };
+        guard out_pseudo.scheme.try_set(s) else { return false; }
+        budget -= cost;
+        out_pseudo.has_scheme = true;
+        return true;
+    }
+    if b == 0xC1 {
+        guard budget >= 38 && !out_pseudo.has_path && out_pseudo.path.try_set("/") else {
+            return false;
+        }
+        budget -= 38;
+        out_pseudo.has_path = true;
+        return true;
+    }
+    if b == 0xD9 {
+        guard budget >= 42 && !out_pseudo.has_status else { return false; }
+        budget -= 42;
+        out_pseudo.status = 200;
+        out_pseudo.has_status = true;
+        return true;
+    }
+    return false;
+}
+
+// Fast path for static name-reference `:authority` (`0x50`) and `:path` (`0x51`) field lines.
+//
+// Example:
+//   src = "\x51\x01/", idx = 0, b = 0x51 -> true, out_err = QpackError.None, idx = 3
+inline fn try_decode_qpack_static_auth_path_fast<B>(
+    src:        const u8[:],
+    idx:        i64&,
+    b:          u8,
+    budget:     u64&,
+    out_pseudo: http3::PseudoHeaders&,
+    val_buf:    B&,
+    out_err:    http3::QpackError&,
+) -> bool {
+    guard (b == 0x50 || b == 0x51) && !out_pseudo.is_trailer && !out_pseudo.has_regular_header else {
+        return false;
+    }
+    let next_off, ok_v = read_qpack_val_into(src, (idx + 1) as u64, val_buf, 65536);
+    guard ok_v else {
+        out_err = http3::QpackError.DecompressionFailed;
+        return true;
+    }
+    let val = val_buf[..];
+    guard http3::validate_qpack_field_val(val) else {
+        out_err = http3::QpackError.DecompressionFailed;
+        return true;
+    }
+    let nlen: u64 = if b == 0x50 { 10 } else { 5 };
+    let cost = qpack_entry_cost(nlen, val.len as u64);
+    guard budget >= cost else {
+        out_err = http3::QpackError.HeaderListTooLarge;
+        return true;
+    }
+    budget -= cost;
+    if b == 0x50 {
+        guard !out_pseudo.has_authority && is_valid_authority_or_host(val) && out_pseudo.authority.try_set(val) else {
+            out_err = http3::QpackError.MessageError;
+            return true;
+        }
+        out_pseudo.has_authority = true;
+    } else {
+        guard !out_pseudo.has_path && is_valid_h3_path_bytes(val) && out_pseudo.path.try_set(val) else {
+            out_err = http3::QpackError.MessageError;
+            return true;
+        }
+        out_pseudo.has_path = true;
+    }
+    idx = next_off as i64;
+    out_err = http3::QpackError.None;
+    return true;
+}
+
 // Decodes a single QPACK field line directly into `out_headers` and optional `out_arena` (RFC 9204 §4.5.2–4.5.6).
 // Advances `idx` past the decoded field line.
 //
@@ -616,12 +712,44 @@ fn decode_qpack_field_line_to_map<A, B>(
     max_dyn_abs_used: u64&,
     used_any_dyn:     bool&,
 ) -> http3::QpackError {
+    let cur = idx;
+    let src = opts.src;
+    let base = opts.base;
+    let ric = opts.ric;
+    let spill_mode = opts.spill_mode;
+    guard cur >= 0 && cur < src.len else { return http3::QpackError.DecompressionFailed; }
+    let b = src[cur];
+    if b >= 0xC1 && b <= 0xD9 && try_decode_qpack_static_pseudo_fast(b, budget, out_pseudo) {
+        idx = cur + 1;
+        return http3::QpackError.None;
+    }
+    if !out_pseudo.is_trailer && spill_mode == QpackSpillMode.StackOnly && (b & 0xC0) == 0xC0 {
+        let s_i = (b & 0x3F) as i64;
+        if s_i < 63 && http3::QPACK_STATIC_SAFE_REG[s_i] != 0 {
+            let row = QPACK_STATIC_TABLE[s_i];
+            let cost = qpack_entry_cost(row.name.len as u64, row.val.len as u64);
+            guard budget >= cost else { return http3::QpackError.HeaderListTooLarge; }
+            budget -= cost;
+            out_pseudo.has_regular_header = true;
+            guard http::append_header(out_headers, row.name, row.val) else {
+                return http3::QpackError.HeaderListTooLarge;
+            }
+            idx = cur + 1;
+            return http3::QpackError.None;
+        }
+    }
+    if b == 0x50 || b == 0x51 {
+        var err_ap = http3::QpackError.None;
+        if try_decode_qpack_static_auth_path_fast(src, idx, b, budget, out_pseudo, val_buf, err_ap) {
+            return err_ap;
+        }
+    }
     let n, v, never_idx, dyn_abs, dyn_used, next_off, ok = resolve_qpack_field_line(
-        tbl, opts.src, idx, opts.base, opts.ric, name_buf, val_buf, 65536,
+        tbl, src, cur, base, ric, name_buf, val_buf, 65536,
     );
     guard ok else { return http3::QpackError.DecompressionFailed; }
     let err = emit_qpack_field_to_map(
-        out_pseudo, out_headers, out_arena, opts.spill_mode, budget, n, v, never_idx,
+        out_pseudo, out_headers, out_arena, spill_mode, budget, n, v, never_idx,
     );
     guard err == http3::QpackError.None else { return err; }
     if dyn_used {
