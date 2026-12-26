@@ -195,10 +195,10 @@ theorem decode_ric_encode_ric_roundtrip (ric ti max_cap : UInt64)
   have henc : encode_ric ric max_cap = .ok e := by
     unfold encode_ric QPACK_ENTRY_OVERHEAD
     dsimp only [bind, Except.bind]
-    rw [if_neg (by rw [beq_iff_eq]; exact hric_ne), uint64_div_32]
+    rw [ite_eq_right (by rw [beq_iff_eq]; exact hric_ne), uint64_div_32]
     dsimp only
     rw [show UInt64.ofNat (max_cap.toNat / 32) = UInt64.ofNat me from rfl]
-    rw [if_neg (by rw [beq_iff_eq]; exact hfr_ne), uint64_emod_pos ric (2 * UInt64.ofNat me) hfr_ne]
+    rw [ite_eq_right (by rw [beq_iff_eq]; exact hfr_ne), uint64_emod_pos ric (2 * UInt64.ofNat me) hfr_ne]
     simp only [pure, Except.pure, hfr_u]
     rfl
   have hmv_u : (ti + UInt64.ofNat me).toNat = mv := by
@@ -314,7 +314,7 @@ theorem decode_ric_encode_ric_roundtrip (ric ti max_cap : UInt64)
     have hn_gt_ric : ¬ (ric > ti + UInt64.ofNat me) := by
       intro hgt; have hgt_n := UInt64.lt_iff_toNat_lt.mp hgt
       rw [hmv_u] at hgt_n; omega
-    simp only [hn_gt, hn_gt_ric, ↓reduceIte, hreq, hok, decide_true, Bool.not_true, Bool.false_eq_true]
+    simp only [hn_gt_ric, ↓reduceIte, hreq, hok, Bool.false_eq_true]
   · have h_gt : (UInt64.ofNat (mv / fr) * (2 * UInt64.ofNat me)) + e - 1 >
         ti + UInt64.ofNat me := by
       apply UInt64.lt_iff_toNat_lt.mpr; rw [hmv_u, hraw_u]; omega
@@ -387,7 +387,7 @@ theorem decode_base_encode_base_roundtrip (base ric : UInt64)
       rw [hge_dec]; rfl
     have hbmax_b : (!decide (base ≤ 0x3FFFFFFFFFFFFFFF)) = false := by
       rw [decide_eq_true (UInt64.le_iff_toNat_le.mpr hbmax)]; rfl
-    rw [if_neg (by rw [hno_ovf_f]; decide), hsum, if_neg (by rw [hbmax_b]; decide)]
+    rw [ite_eq_right (by rw [hno_ovf_f]; decide), hsum, ite_eq_right (by rw [hbmax_b]; decide)]
   · simp only [hrz, hge, Bool.false_eq_true, ↓reduceIte,
       show ((1 : UInt8) == 0) = false from rfl, show ((1 : UInt8) == 1) = true from rfl,
       Bool.false_or, Bool.not_true]
@@ -427,29 +427,29 @@ theorem decode_base_bounds (s : UInt8) (d r b : UInt64)
   unfold decode_base at h
   dsimp only [Id.run, pure, Pure.pure] at h
   by_cases hs : ((s == 0) || (s == 1)) = true
-  · rw [if_neg (by rw [hs]; decide)] at h
+  · rw [ite_eq_right (by rw [hs]; decide)] at h
     by_cases hr0 : (r == 0) = true
-    · rw [if_pos hr0] at h
+    · rw [ite_eq_left hr0] at h
       by_cases hs0 : (s == 0) = true
-      · rw [if_neg (by simp [hs0])] at h
+      · rw [ite_eq_right (by simp [hs0])] at h
         by_cases hd : decide (d ≤ 0x3FFFFFFFFFFFFFFF) = true
-        · rw [if_neg (by simp [hd])] at h
+        · rw [ite_eq_right (by simp [hd])] at h
           have heq := (Prod.mk.inj h).1; subst heq; exact of_decide_eq_true hd
-        · rw [if_pos (by simp [hd])] at h; cases h
-      · rw [if_pos (by simp [hs0])] at h; cases h
-    · rw [if_neg (by simp [hr0])] at h
+        · rw [ite_eq_left (by simp [hd])] at h; cases h
+      · rw [ite_eq_left (by simp [hs0])] at h; cases h
+    · rw [ite_eq_right (by simp [hr0])] at h
       by_cases hs0 : (s == 0) = true
-      · rw [if_pos hs0] at h
+      · rw [ite_eq_left hs0] at h
         by_cases hovf : decide ((0xFFFFFFFFFFFFFFFF - r) ≥ d) = true
-        · rw [if_neg (by simp [hovf])] at h
+        · rw [ite_eq_right (by simp [hovf])] at h
           by_cases hbd : decide (r + d ≤ 0x3FFFFFFFFFFFFFFF) = true
-          · rw [if_neg (by simp [hbd])] at h
+          · rw [ite_eq_right (by simp [hbd])] at h
             have heq := (Prod.mk.inj h).1; subst heq; exact of_decide_eq_true hbd
-          · rw [if_pos (by simp [hbd])] at h; cases h
-        · rw [if_pos (by simp [hovf])] at h; cases h
-      · rw [if_neg (by simp [hs0])] at h
+          · rw [ite_eq_left (by simp [hbd])] at h; cases h
+        · rw [ite_eq_left (by simp [hovf])] at h; cases h
+      · rw [ite_eq_right (by simp [hs0])] at h
         by_cases hgt : decide (r > d) = true
-        · rw [if_neg (by simp [hgt])] at h
+        · rw [ite_eq_right (by simp [hgt])] at h
           have heq := (Prod.mk.inj h).1; subst heq
           have hgt_n : d.toNat < r.toNat := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true hgt)
           have hrm_n : r.toNat ≤ 2 ^ 62 - 1 := UInt64.le_iff_toNat_le.mp hrmax
@@ -459,8 +459,8 @@ theorem decode_base_bounds (s : UInt8) (d r b : UInt64)
           have hsub2 : (r - d - 1).toNat = (r - d).toNat - 1 :=
             UInt64.toNat_sub_of_le (r - d) 1 (UInt64.le_iff_toNat_le.mpr (by rw [h1, hsub1]; omega))
           rw [hsub2, hsub1, hm]; omega
-        · rw [if_pos (by simp [hgt])] at h; cases h
-  · rw [if_pos (by simp [hs])] at h; cases h
+        · rw [ite_eq_left (by simp [hgt])] at h; cases h
+  · rw [ite_eq_left (by simp [hs])] at h; cases h
 
 /-- Bug witness in `http3/qpack_codec.goose::decode_base`: on `sign_bit = 1`, `ric` is not
 checked against `0x3FFFFFFFFFFFFFFF`, so `decode_base` can return a 63-bit Base with `QpackError.None`. -/
@@ -485,7 +485,7 @@ theorem qpack_decode_int_empty (off : UInt64) :
       have hz : (Int64.ofNat (#[] : Array UInt8).size).toInt = 0 := by decide
       omega
     omega
-  rw [if_pos (by rw [hnot]; decide)]
+  rw [ite_eq_left (by rw [hnot]; decide)]
   rfl
 
 /-- RFC 9204 §4.1.1: Prefix bit width outside `1..8` is rejected without advancing offset. -/
@@ -502,10 +502,10 @@ theorem qpack_decode_int_bad_prefix (src : Array UInt8) (off : UInt64) (p : UInt
       have h2 := UInt8.lt_iff_toNat_lt.mp hgt
       omega
   by_cases hok : ((Hiss.cast off : Int64) >= 0 && (Hiss.cast off : Int64) < Hiss.len src) = true
-  · rw [if_neg (by rw [hok]; decide), if_pos (by rw [hnp]; decide)]; rfl
+  · rw [ite_eq_right (by rw [hok]; decide), ite_eq_left (by rw [hnp]; decide)]; rfl
   · have hokf : ((Hiss.cast off : Int64) >= 0 && (Hiss.cast off : Int64) < Hiss.len src) = false :=
       Bool.eq_false_iff.mpr hok
-    rw [if_pos (by rw [hokf]; decide)]; rfl
+    rw [ite_eq_left (by rw [hokf]; decide)]; rfl
 
 /-- RFC 9204 §4.2 / RFC 9114: Uppercase ASCII letters are forbidden in QPACK token field names. -/
 theorem is_qpack_token_char_rejects_upper (c : UInt8) (h1 : 65 ≤ c) (h2 : c ≤ 90) :
@@ -522,7 +522,7 @@ theorem is_qpack_token_char_rejects_upper (c : UInt8) (h1 : 65 ≤ c) (h2 : c �
     have h0 : c.toNat ≤ 57 := UInt8.le_iff_toNat_le.mp ht.2; omega
   have hne : ∀ k : UInt8, c.toNat ≠ k.toNat → (c == k) = false :=
     fun k hk => beq_false_of_ne (fun heq => hk (congrArg UInt8.toNat heq))
-  rw [if_neg hn_az, if_neg hn_09]
+  rw [ite_eq_right hn_az, ite_eq_right hn_09]
   simp only [hne 33 (by change c.toNat ≠ 33; omega), hne 35 (by change c.toNat ≠ 35; omega),
     hne 36 (by change c.toNat ≠ 36; omega), hne 37 (by change c.toNat ≠ 37; omega),
     hne 38 (by change c.toNat ≠ 38; omega), hne 39 (by change c.toNat ≠ 39; omega),
@@ -553,7 +553,7 @@ theorem is_qpack_token_char_rejects_ctl (c : UInt8) (h : c < 0x20 ∨ c = 0x7F) 
     omega
   have hne : ∀ k : UInt8, c.toNat ≠ k.toNat → (c == k) = false :=
     fun k hk => beq_false_of_ne (fun heq => hk (congrArg UInt8.toNat heq))
-  rw [if_neg hn_az, if_neg hn_09]
+  rw [ite_eq_right hn_az, ite_eq_right hn_09]
   simp only [hne 33 (by change c.toNat ≠ 33; omega), hne 35 (by change c.toNat ≠ 35; omega),
     hne 36 (by change c.toNat ≠ 36; omega), hne 37 (by change c.toNat ≠ 37; omega),
     hne 38 (by change c.toNat ≠ 38; omega), hne 39 (by change c.toNat ≠ 39; omega),

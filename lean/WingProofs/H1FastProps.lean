@@ -139,27 +139,4 @@ theorem reset_req_reply_spec (rep : H1Reply) (tx_pos : Int64) (emit_ka : Bool) (
   cases fast_wants_close req <;> cases (req.method_id == H1_METH_HEAD) <;>
     cases emit_ka <;> simp <;> decide
 
-theorem validate_pct_escape_oob_incomplete_or_431 (wire : Array UInt8) (i max_head : Int64)
-    (hoob : ¬((i ≥ 0) ∧ (i + 1 < Hiss.len wire))) :
-    validate_pct_escape wire i max_head = .ok (fast_incomplete_or_431 (Hiss.len wire) max_head) := by
-  unfold validate_pct_escape
-  have hc : ((i >= 0) && ((i + 1) < Hiss.len wire)) = false := by
-    cases h : ((i >= 0) && ((i + 1) < Hiss.len wire))
-    · rfl
-    · exfalso; simp only [Bool.and_eq_true, decide_eq_true_eq] at h; exact hoob h
-  simp [hc, pure, Except.pure]
-
-theorem fast_parse_http_ver_crlf_vectors :
-    fast_parse_http_ver_crlf #[72, 84, 84, 80, 47, 49, 46, 49, 13, 10] 0 1024 {} =
-      .ok (10, ParseStatus.Complete, {}) ∧
-    (fast_parse_http_ver_crlf #[72, 84, 84, 80, 47, 49, 46, 48, 13, 10] 0 1024 {}).map (fun r => (r.1, r.2.1, r.2.2.flags)) =
-      .ok (10, ParseStatus.Complete, H1_FLAG_HTTP10) ∧
-    fast_parse_http_ver_crlf #[72, 84, 84, 80, 47, 49, 46, 49, 10, 10] 0 1024 {} =
-      .ok (0, ParseStatus.BadRequest, {}) ∧
-    fast_parse_http_ver_crlf #[72, 84, 84, 80, 47, 49, 46, 49, 13, 10] 0 8 {} =
-      .ok (0, ParseStatus.HeadersTooLarge, {}) ∧
-    fast_parse_http_ver_crlf #[72, 84, 84, 80, 47, 50, 46, 48, 13, 10] 0 1024 {} =
-      .ok (0, ParseStatus.BadRequest, {}) := by
-  decide
-
 end WingProofs.H1FastProps

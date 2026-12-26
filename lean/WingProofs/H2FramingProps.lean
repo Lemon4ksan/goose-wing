@@ -4,7 +4,6 @@
 -- Formal proofs over `WingProofs.Gen.H2Framing` (translated from goose-wing/http2/framing.goose).
 -- Covers RFC 9113 §4.1 (9-byte header parse), §4.2 (frame sizes, mod 6), §6.5.2 (SETTINGS),
 -- and padding/priority slice bounds safety.
-import Std.Tactic.BVDecide
 import WingProofs.Gen.H2Framing
 
 namespace WingProofs.H2FramingProps
@@ -390,8 +389,8 @@ theorem parse_frame_header_bounds_safe (buf : Array UInt8) (max_sz : UInt32)
     have hge9_b : decide (Hiss.len buf >= 9) = true := decide_eq_true hge9
     unfold parse_frame_header h2_read_be_u24 h2_read_be_u32 h2_read_be_u16
     dsimp only [bind, Except.bind]
-    rw [if_neg (by rw [hge9_b]; decide)]
-    rw [if_neg hn3, if_neg hn2]
+    rw [ite_eq_right (by rw [hge9_b]; decide)]
+    rw [ite_eq_right hn3, ite_eq_right hn2]
     have hg0 := Hiss.get_of_bounds buf 0 (by omega) (by omega)
     have hg1 := Hiss.get_of_bounds buf 1 (by omega) (by omega)
     have hg2 := Hiss.get_of_bounds buf 2 (by omega) (by omega)
@@ -403,9 +402,9 @@ theorem parse_frame_header_bounds_safe (buf : Array UInt8) (max_sz : UInt32)
     have hgs21 := Hiss.get_of_bounds ((buf.extract 5 buf.size).extract 2 (buf.extract 5 buf.size).size) 1 (by omega) (by omega)
     rw [hg0, hg1, hg2, hg3, hg4, hs5]
     dsimp only
-    rw [if_neg hn4, if_neg hsn2, hgs0, hgs1, hs2]
+    rw [ite_eq_right hn4, ite_eq_right hsn2, hgs0, hgs1, hs2]
     dsimp only
-    rw [if_neg hs2n2, hgs20, hgs21]
+    rw [ite_eq_right hs2n2, hgs20, hgs21]
     dsimp only [pure, Except.pure]
     have h0n : (0 : Int64).toInt.toNat = 0 := by decide
     have h1n : (1 : Int64).toInt.toNat = 1 := by decide
@@ -418,11 +417,7 @@ theorem parse_frame_header_bounds_safe (buf : Array UInt8) (max_sz : UInt32)
       (Hiss.cast ((Hiss.shl (Hiss.cast ((buf.extract 5 buf.size).extract 2 (buf.extract 5 buf.size).size)[0] : UInt16) 8) ||| (Hiss.cast ((buf.extract 5 buf.size).extract 2 (buf.extract 5 buf.size).size)[1] : UInt16)) : UInt32)) &&& 0x7FFFFFFF
     refine ⟨{ length := raw_len, frame_type := buf[3], flags := buf[4], stream_id := raw_sid },
       if raw_len > max_sz then H2_ERR_FRAME_SIZE_ERROR else H2_ERR_NO_ERROR, ?_, ?_, ?_, ?_⟩
-    · split
-      · rename_i hgt
-        simp only [raw_len, raw_sid, hgt, ↓reduceIte]
-      · rename_i hngt
-        simp only [raw_len, raw_sid, hngt, ↓reduceIte]
+    · split <;> simp only [raw_len, raw_sid]
     · have hb0 : buf[0].toNat < 256 := buf[0].toBitVec.isLt
       have hb1 : buf[1].toNat < 256 := buf[1].toBitVec.isLt
       have hb2 : buf[2].toNat < 256 := buf[2].toBitVec.isLt
@@ -543,17 +538,17 @@ theorem min_variable_frame_length_le_8 (hdr : FrameHeader) :
   by_cases h1 : hdr.frame_type = H2_FRAME_GOAWAY
   · simp [h1]
   by_cases h2 : hdr.frame_type = H2_FRAME_PRIORITY_UPDATE
-  · simp [h1, h2]; decide
+  · simp [h2]; decide
   by_cases h3 : hdr.frame_type = H2_FRAME_ALTSVC
-  · simp [h1, h2, h3]; decide
+  · simp [h3]; decide
   by_cases h4 : hdr.frame_type = H2_FRAME_PUSH_PROMISE
-  · simp only [h1, h2, h3, h4, beq_self_eq_true, ↓reduceIte, beq_iff_eq]
+  · simp only [h4, beq_self_eq_true, ↓reduceIte, beq_iff_eq]
     cases (hdr.flags &&& H2_FLAG_PADDED) != 0 <;> decide
   by_cases h5 : hdr.frame_type = H2_FRAME_DATA
-  · simp only [h1, h2, h3, h4, h5, beq_self_eq_true, ↓reduceIte, beq_iff_eq]
+  · simp only [h5, beq_self_eq_true, ↓reduceIte, beq_iff_eq]
     cases (hdr.flags &&& H2_FLAG_PADDED) != 0 <;> decide
   by_cases h6 : hdr.frame_type = H2_FRAME_HEADERS
-  · simp only [h1, h2, h3, h4, h5, h6, beq_self_eq_true, ↓reduceIte, beq_iff_eq]
+  · simp only [h6, beq_self_eq_true, ↓reduceIte, beq_iff_eq]
     cases (hdr.flags &&& H2_FLAG_PADDED) != 0 <;>
     cases (hdr.flags &&& H2_FLAG_PRIORITY) != 0 <;> decide
   · simp only [h1, h2, h3, h4, h5, h6, beq_iff_eq, ↓reduceIte]
@@ -621,16 +616,16 @@ theorem extract_padded_bounds_safe (hdr : FrameHeader) (payload : Array UInt8)
           (by omega) (by omega) (by omega)
         refine ⟨payload.extract 1 (Hiss.len payload - (Hiss.cast payload[0] : Int64)).toInt.toNat,
           H2_ERR_NO_ERROR, ?_, by rw [Array.size_extract]; omega⟩
-        rw [if_neg (by rw [hle_b]; decide)]
+        rw [ite_eq_right (by rw [hle_b]; decide)]
         have hheff_g : decide (Hiss.len payload - (Hiss.cast payload[0] : Int64) >= 1) = true := decide_eq_true heff_ge
         have hheff_l : decide (Hiss.len payload - (Hiss.cast payload[0] : Int64) <= Hiss.len payload) = true := decide_eq_true heff_le
-        rw [if_neg (by simp only [hheff_g, hheff_l, Bool.and_self, Bool.not_true, Bool.false_eq_true, not_false_eq_true])]
+        rw [ite_eq_right (by simp only [hheff_g, hheff_l, Bool.and_self, Bool.not_true, Bool.false_eq_true, not_false_eq_true])]
         rw [hsl]
         rfl
       · have hnle : ¬ ((1 : Int64) + (Hiss.cast payload[0] : Int64) <= Hiss.len payload) := by
           intro hh; have := Int64.le_iff_toInt_le.mp hh; omega
         refine ⟨payload, H2_ERR_PROTOCOL_ERROR, ?_, Nat.le_refl _⟩
-        rw [if_pos (by simp [hnle])]
+        rw [ite_eq_left (by simp [hnle])]
         rfl
 
 theorem extract_headers_unflagged (hdr : FrameHeader) (payload : Array UInt8) (nr : Bool)

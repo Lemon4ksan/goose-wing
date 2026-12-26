@@ -184,13 +184,13 @@ theorem get_candidate_pmtu_strictly_increasing :
 
 theorem on_probe_acked_mismatch_noop (d : Dplpmtud) (acked_size : UInt32) (now_ms : UInt64)
     (h : acked_size ≠ d.probed_size) :
-    on_probe_acked d acked_size now_ms = (false, d) := by
-  unfold on_probe_acked
+    on_probe_acked__Dplpmtud__u32__u64 d acked_size now_ms = (false, d) := by
+  unfold on_probe_acked__Dplpmtud__u32__u64
   simp [h]
 
 theorem on_probe_acked_current_pmtu_monotone (d : Dplpmtud) (acked_size : UInt32) (now_ms : UInt64) :
-    d.current_pmtu ≤ (on_probe_acked d acked_size now_ms).2.current_pmtu := by
-  unfold on_probe_acked Hiss.max
+    d.current_pmtu ≤ (on_probe_acked__Dplpmtud__u32__u64 d acked_size now_ms).2.current_pmtu := by
+  unfold on_probe_acked__Dplpmtud__u32__u64 Hiss.max
   simp only [Id.run, pure, Pure.pure]
   split
   · exact UInt32.le_refl _
@@ -211,9 +211,9 @@ theorem on_probe_acked_current_pmtu_monotone (d : Dplpmtud) (acked_size : UInt32
         · exact UInt32.le_refl _
 
 theorem on_probe_acked_resets_probe_count (d : Dplpmtud) (now_ms : UInt64) :
-    (on_probe_acked d d.probed_size now_ms).1 = true ∧
-    (on_probe_acked d d.probed_size now_ms).2.probe_count = 0 := by
-  unfold on_probe_acked
+    (on_probe_acked__Dplpmtud__u32__u64 d d.probed_size now_ms).1 = true ∧
+    (on_probe_acked__Dplpmtud__u32__u64 d d.probed_size now_ms).2.probe_count = 0 := by
+  unfold on_probe_acked__Dplpmtud__u32__u64
   simp only [beq_self_eq_true, Bool.not_true, Bool.false_eq_true, ite_false, Id.run, pure, Pure.pure]
   split
   · exact ⟨rfl, rfl⟩
@@ -223,16 +223,16 @@ theorem on_probe_acked_resets_probe_count (d : Dplpmtud) (now_ms : UInt64) :
 
 theorem on_probe_acked_base_to_search (d : Dplpmtud) (now_ms : UInt64)
     (hs : d.state = DplpmtudState.Base) :
-    let (_, d') := on_probe_acked d d.probed_size now_ms
+    let (_, d') := on_probe_acked__Dplpmtud__u32__u64 d d.probed_size now_ms
     d'.state = DplpmtudState.Search ∧ d'.probe_idx = 1 ∧ d'.probed_size = PMTU_IPV6_MIN := by
-  unfold on_probe_acked
+  unfold on_probe_acked__Dplpmtud__u32__u64
   simp [hs, get_candidate_pmtu]
 
 theorem on_probe_acked_search_completes (d : Dplpmtud) (now_ms : UInt64)
     (hs : d.state = DplpmtudState.Search) (hidx : d.probe_idx = 3) :
-    let (ok, d') := on_probe_acked d d.probed_size now_ms
+    let (ok, d') := on_probe_acked__Dplpmtud__u32__u64 d d.probed_size now_ms
     ok = true ∧ d'.state = DplpmtudState.SearchComplete ∧ now_ms ≤ d'.search_timer_ms := by
-  unfold on_probe_acked CANDIDATE_PMTU_COUNT
+  unfold on_probe_acked__Dplpmtud__u32__u64 CANDIDATE_PMTU_COUNT
   simp only [hs, hidx, beq_self_eq_true, Bool.not_true, Bool.false_eq_true, ite_false, ite_true,
     Id.run, pure, Pure.pure]
   have h4 : ¬ ((3 : UInt32) + 1 < 4) := by decide
@@ -242,8 +242,8 @@ theorem on_probe_acked_search_completes (d : Dplpmtud) (now_ms : UInt64)
 theorem on_probe_lost_unrelated_noop (d : Dplpmtud) (lost_size : UInt32) (now_ms : UInt64)
     (h1 : lost_size ≠ d.probed_size)
     (h2 : d.state ≠ DplpmtudState.SearchComplete ∨ lost_size ≠ d.current_pmtu) :
-    on_probe_lost d lost_size now_ms = (false, d) := by
-  unfold on_probe_lost
+    on_probe_lost__Dplpmtud__u32__u64 d lost_size now_ms = (false, d) := by
+  unfold on_probe_lost__Dplpmtud__u32__u64
   have hcond : ((lost_size == d.probed_size) ||
       ((d.state == DplpmtudState.SearchComplete) && (lost_size == d.current_pmtu))) = false := by
     cases h2 with
@@ -253,28 +253,28 @@ theorem on_probe_lost_unrelated_noop (d : Dplpmtud) (lost_size : UInt32) (now_ms
 
 theorem on_probe_lost_base_to_error (d : Dplpmtud) (now_ms : UInt64)
     (hs : d.state = DplpmtudState.Base) (hc : d.probe_count + 1 ≥ d.max_probes) :
-    let (cont, d') := on_probe_lost d d.probed_size now_ms
+    let (cont, d') := on_probe_lost__Dplpmtud__u32__u64 d d.probed_size now_ms
     cont = false ∧ d'.state = DplpmtudState.Error ∧ d'.probe_count = 0 := by
-  unfold on_probe_lost
+  unfold on_probe_lost__Dplpmtud__u32__u64
   simp [hs, hc]
 
 theorem on_probe_lost_search_to_complete (d : Dplpmtud) (now_ms : UInt64)
     (hs : d.state = DplpmtudState.Search) (hc : d.probe_count + 1 ≥ d.max_probes) :
-    let (cont, d') := on_probe_lost d d.probed_size now_ms
+    let (cont, d') := on_probe_lost__Dplpmtud__u32__u64 d d.probed_size now_ms
     cont = false ∧ d'.state = DplpmtudState.SearchComplete ∧
     d'.probed_size = d.current_pmtu ∧ d'.probe_count = 0 ∧ now_ms ≤ d'.search_timer_ms := by
-  unfold on_probe_lost
+  unfold on_probe_lost__Dplpmtud__u32__u64
   simp only [hs, hc, beq_self_eq_true, Bool.true_or, Bool.not_true, Bool.false_eq_true,
     ite_false, ite_true, Id.run, pure, Pure.pure]
   exact ⟨rfl, rfl, rfl, rfl, add_sat_u64_ge_left now_ms d.pmtu_raise_timer_ms⟩
 
 theorem on_probe_lost_blackhole_resets_to_base (d : Dplpmtud) (now_ms : UInt64)
     (hs : d.state = DplpmtudState.SearchComplete) (hc : d.probe_count + 1 ≥ d.max_probes) :
-    let (cont, d') := on_probe_lost d d.current_pmtu now_ms
+    let (cont, d') := on_probe_lost__Dplpmtud__u32__u64 d d.current_pmtu now_ms
     cont = false ∧ d'.state = DplpmtudState.Base ∧
     d'.current_pmtu = PMTU_BASE ∧ d'.probed_size = PMTU_BASE ∧
     d'.probe_idx = 0 ∧ d'.probe_count = 0 := by
-  unfold on_probe_lost
+  unfold on_probe_lost__Dplpmtud__u32__u64
   simp [hs, hc]
 
 theorem on_search_timer_non_complete_noop (d : Dplpmtud) (now_ms : UInt64)

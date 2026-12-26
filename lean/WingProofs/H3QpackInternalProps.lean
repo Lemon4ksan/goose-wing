@@ -54,15 +54,17 @@ theorem validate_qpack_field_name_rejects_empty_and_bare_colon :
     validate_qpack_field_name #[58] = .ok false := by
   decide
 
-theorem validate_qpack_field_val_rejects_edge_lws :
-    validate_qpack_field_val " hello".toUTF8.data = .ok false ∧
-    validate_qpack_field_val "hello ".toUTF8.data = .ok false ∧
-    validate_qpack_field_val "\thello".toUTF8.data = .ok false ∧
-    validate_qpack_field_val "hello\t".toUTF8.data = .ok false ∧
-    validate_qpack_field_val "he\rllo".toUTF8.data = .ok false ∧
-    validate_qpack_field_val "hello".toUTF8.data = .ok true ∧
-    validate_qpack_field_val "".toUTF8.data = .ok true := by
+theorem validate_qpack_field_val_empty_true :
+    validate_qpack_field_val #[] = .ok true := by
   decide
+
+#guard validate_qpack_field_val " hello".toUTF8.data == .ok false
+#guard validate_qpack_field_val "hello ".toUTF8.data == .ok false
+#guard validate_qpack_field_val "\thello".toUTF8.data == .ok false
+#guard validate_qpack_field_val "hello\t".toUTF8.data == .ok false
+#guard validate_qpack_field_val "he\rllo".toUTF8.data == .ok false
+#guard validate_qpack_field_val "hello".toUTF8.data == .ok true
+#guard validate_qpack_field_val "".toUTF8.data == .ok true
 
 theorem validate_literal_inputs_rejects_empty_name (val : Array UInt8) :
     validate_literal_inputs #[] val = .ok false := by

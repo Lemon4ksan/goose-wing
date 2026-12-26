@@ -678,7 +678,7 @@ private theorem swar_under_k_nat (n k w : Nat) (hk : 1 ≤ k) (hkl : k ≤ 128) 
         exact hlt
       · rintro ⟨i, hi, hlt⟩
         cases i with
-        | zero => simp [b] at hlt; omega
+        | zero => simp at hlt; omega
         | succ i =>
           refine ⟨i, by omega, ?_⟩
           rw [show 8 * (i + 1) = 8 + 8 * i by omega, Nat.pow_add, ← Nat.div_div_eq_div_mul] at hlt
@@ -972,10 +972,10 @@ theorem advance_crlf_eof (buf : Array UInt8) (cur : Int64) (allow : Bool)
     rw [hs, he]
   have hlen0 : (Hiss.len (#[] : Array UInt8) == 0) = true := by decide
   have heof_cond : (Hiss.len buf >= 0 && Hiss.len buf <= Hiss.len buf) = true := by
-    simp [hge0, hle]
+    simp [hge0]
   unfold advance_crlf
   dsimp only [bind, Except.bind]
-  rw [if_neg (by rw [heof_cond]; decide), hsl]
+  rw [ite_eq_right (by rw [heof_cond]; decide), hsl]
   simp only [hlen0, ↓reduceIte, pure, Except.pure]
 
 theorem advance_crlf_bare_lf_rejected (buf : Array UInt8) (cur le : Int64)
@@ -1008,16 +1008,16 @@ theorem advance_crlf_bare_lf_rejected (buf : Array UInt8) (cur le : Int64)
     have h := Hiss.get_of_bounds (buf.extract le.toInt.toNat buf.size) 0 (by omega) (by omega)
     rw [h]
     congr 1
-    simp only [Array.getElem_extract, h0, Nat.add_zero]
+    simp only [Array.getElem_extract, h0]
     exact hlf
   have hok_b : (le >= 0 && le <= Hiss.len buf) = true := by simp only [hge0, hle, Bool.and_self]
   unfold advance_crlf
   dsimp only [bind, Except.bind]
-  rw [if_neg (by rw [hok_b]; decide), hsl]
+  rw [ite_eq_right (by rw [hok_b]; decide), hsl]
   dsimp only
-  rw [if_neg (by rw [hnz]; decide), hg0]
+  rw [ite_eq_right (by rw [hnz]; decide), hg0]
   dsimp only
-  rw [if_neg (by decide : ¬ ((10 : UInt8) == 13) = true), if_pos (by decide : ((10 : UInt8) == 10) = true)]
+  rw [ite_eq_right (by decide : ¬ ((10 : UInt8) == 13) = true), ite_eq_left (by decide : ((10 : UInt8) == 10) = true)]
   rfl
 
 theorem read_le_u64_short (data : Array UInt8) (off : Int64)

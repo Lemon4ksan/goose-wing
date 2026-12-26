@@ -13,9 +13,9 @@ theorem is_lws_iff (b : UInt8) :
   unfold is_lws
   simp [Id.run, pure, Pure.pure]
 
-theorem to_lower_ascii_byte_upper (b : UInt8) (hlo : 65 ≤ b.toNat) (hhi : b.toNat ≤ 90) :
-    (to_lower_ascii_byte b).toNat = b.toNat + 32 := by
-  unfold to_lower_ascii_byte
+theorem ascii_to_lower_upper (b : UInt8) (hlo : 65 ≤ b.toNat) (hhi : b.toNat ≤ 90) :
+    (ascii_to_lower b).toNat = b.toNat + 32 := by
+  unfold ascii_to_lower
   simp only [Id.run, pure, Pure.pure]
   have h65 : (65 : UInt8).toNat = 65 := rfl
   have h90 : (90 : UInt8).toNat = 90 := rfl
@@ -27,9 +27,9 @@ theorem to_lower_ascii_byte_upper (b : UInt8) (hlo : 65 ≤ b.toNat) (hhi : b.to
   rw [h32] at hadd
   omega
 
-theorem to_lower_ascii_byte_non_upper (b : UInt8) (h : b.toNat < 65 ∨ 90 < b.toNat) :
-    to_lower_ascii_byte b = b := by
-  unfold to_lower_ascii_byte
+theorem ascii_to_lower_non_upper (b : UInt8) (h : b.toNat < 65 ∨ 90 < b.toNat) :
+    ascii_to_lower b = b := by
+  unfold ascii_to_lower
   simp only [Id.run, pure, Pure.pure]
   have h65 : (65 : UInt8).toNat = 65 := rfl
   have h90 : (90 : UInt8).toNat = 90 := rfl
@@ -43,14 +43,14 @@ theorem to_lower_ascii_byte_non_upper (b : UInt8) (h : b.toNat < 65 ∨ 90 < b.t
       simp [this]
   simp only [hcond, Bool.false_eq_true, ite_false]
 
-theorem to_lower_ascii_byte_idempotent (b : UInt8) :
-    to_lower_ascii_byte (to_lower_ascii_byte b) = to_lower_ascii_byte b := by
+theorem ascii_to_lower_idempotent (b : UInt8) :
+    ascii_to_lower (ascii_to_lower b) = ascii_to_lower b := by
   by_cases h : 65 ≤ b.toNat ∧ b.toNat ≤ 90
-  · have hval := to_lower_ascii_byte_upper b h.1 h.2
-    exact to_lower_ascii_byte_non_upper (to_lower_ascii_byte b) (Or.inr (by omega))
+  · have hval := ascii_to_lower_upper b h.1 h.2
+    exact ascii_to_lower_non_upper (ascii_to_lower b) (Or.inr (by omega))
   · have hdisj : b.toNat < 65 ∨ 90 < b.toNat := by omega
-    rw [to_lower_ascii_byte_non_upper b hdisj]
-    exact to_lower_ascii_byte_non_upper b hdisj
+    rw [ascii_to_lower_non_upper b hdisj]
+    exact ascii_to_lower_non_upper b hdisj
 
 theorem is_interim_1xx_status_iff (sc : Int32) :
     is_interim_1xx_status sc = true ↔
@@ -118,13 +118,12 @@ theorem calc_rate_limited_cap_never_errors
   unfold calc_rate_limited_cap_for_elapsed
   by_cases hrate : limit_rate_bps > 0
   · simp only [hrate, decide_true, Bool.not_true, Bool.false_eq_true, ite_false]
-    rcases u64_div_10_ok limit_rate_bps with ⟨q1, hq1⟩
-    rcases u64_div_1e9_ok (Hiss.max elapsed_ns 1) with ⟨q2, hq2⟩
-    rcases u64_emod_1e9_ok (Hiss.max elapsed_ns 1) with ⟨r2, hr2⟩
-    rcases u64_div_1e9_ok limit_rate_bps with ⟨q3, hq3⟩
-    rcases u64_emod_1e9_ok limit_rate_bps with ⟨r3, hr3⟩
-    rcases u64_div_1e9_ok (mul_sat_u64 r2 r3) with ⟨q4, hq4⟩
-    simp only [hq1, hq2, hr2, hq3, hr3, hq4, Hiss.bind_ok, pure, Except.pure]
+    rcases u64_div_10_ok limit_rate_bps with ⟨q1, hq1⟩; rw [hq1]; dsimp only [bind, Except.bind]
+    rcases u64_div_1e9_ok (Hiss.max elapsed_ns 1) with ⟨q2, hq2⟩; rw [hq2]; dsimp only [bind, Except.bind]
+    rcases u64_emod_1e9_ok (Hiss.max elapsed_ns 1) with ⟨r2, hr2⟩; rw [hr2]; dsimp only [bind, Except.bind]
+    rcases u64_div_1e9_ok limit_rate_bps with ⟨q3, hq3⟩; rw [hq3]; dsimp only [bind, Except.bind]
+    rcases u64_emod_1e9_ok limit_rate_bps with ⟨r3, hr3⟩; rw [hr3]; dsimp only [bind, Except.bind]
+    rcases u64_div_1e9_ok (mul_sat_u64 r2 r3) with ⟨q4, hq4⟩; rw [hq4]; dsimp only [bind, Except.bind, pure, Except.pure]
     split
     · exact ⟨0, rfl⟩
     · exact ⟨_, rfl⟩
@@ -173,13 +172,12 @@ theorem calc_rate_limited_cap_bounds
       0 ≤ cap.toInt ∧ cap.toInt ≤ slice_len.toInt ∧ cap.toInt ≤ 0x7FFFFFFF := by
   unfold calc_rate_limited_cap_for_elapsed
   simp only [hrate, decide_true, Bool.not_true, Bool.false_eq_true, ite_false]
-  rcases u64_div_10_ok limit_rate_bps with ⟨q1, hq1⟩
-  rcases u64_div_1e9_ok (Hiss.max elapsed_ns 1) with ⟨q2, hq2⟩
-  rcases u64_emod_1e9_ok (Hiss.max elapsed_ns 1) with ⟨r2, hr2⟩
-  rcases u64_div_1e9_ok limit_rate_bps with ⟨q3, hq3⟩
-  rcases u64_emod_1e9_ok limit_rate_bps with ⟨r3, hr3⟩
-  rcases u64_div_1e9_ok (mul_sat_u64 r2 r3) with ⟨q4, hq4⟩
-  simp only [hq1, hq2, hr2, hq3, hr3, hq4, Hiss.bind_ok, pure, Except.pure]
+  rcases u64_div_10_ok limit_rate_bps with ⟨q1, hq1⟩; rw [hq1]; dsimp only [bind, Except.bind]
+  rcases u64_div_1e9_ok (Hiss.max elapsed_ns 1) with ⟨q2, hq2⟩; rw [hq2]; dsimp only [bind, Except.bind]
+  rcases u64_emod_1e9_ok (Hiss.max elapsed_ns 1) with ⟨r2, hr2⟩; rw [hr2]; dsimp only [bind, Except.bind]
+  rcases u64_div_1e9_ok limit_rate_bps with ⟨q3, hq3⟩; rw [hq3]; dsimp only [bind, Except.bind]
+  rcases u64_emod_1e9_ok limit_rate_bps with ⟨r3, hr3⟩; rw [hr3]; dsimp only [bind, Except.bind]
+  rcases u64_div_1e9_ok (mul_sat_u64 r2 r3) with ⟨q4, hq4⟩; rw [hq4]; dsimp only [bind, Except.bind, pure, Except.pure]
   split
   · refine ⟨0, rfl, ?_, hsl, ?_⟩
     · decide
@@ -193,19 +191,18 @@ theorem calc_rate_limited_cap_max_sent_zero
     calc_rate_limited_cap_for_elapsed 0xFFFFFFFFFFFFFFFF limit_rate_bps elapsed_ns slice_len = .ok 0 := by
   unfold calc_rate_limited_cap_for_elapsed
   simp only [hrate, decide_true, Bool.not_true, Bool.false_eq_true, ite_false]
-  rcases u64_div_10_ok limit_rate_bps with ⟨q1, hq1⟩
-  rcases u64_div_1e9_ok (Hiss.max elapsed_ns 1) with ⟨q2, hq2⟩
-  rcases u64_emod_1e9_ok (Hiss.max elapsed_ns 1) with ⟨r2, hr2⟩
-  rcases u64_div_1e9_ok limit_rate_bps with ⟨q3, hq3⟩
-  rcases u64_emod_1e9_ok limit_rate_bps with ⟨r3, hr3⟩
-  rcases u64_div_1e9_ok (mul_sat_u64 r2 r3) with ⟨q4, hq4⟩
-  simp only [hq1, hq2, hr2, hq3, hr3, hq4, Hiss.bind_ok]
+  rcases u64_div_10_ok limit_rate_bps with ⟨q1, hq1⟩; rw [hq1]; dsimp only [bind, Except.bind]
+  rcases u64_div_1e9_ok (Hiss.max elapsed_ns 1) with ⟨q2, hq2⟩; rw [hq2]; dsimp only [bind, Except.bind]
+  rcases u64_emod_1e9_ok (Hiss.max elapsed_ns 1) with ⟨r2, hr2⟩; rw [hr2]; dsimp only [bind, Except.bind]
+  rcases u64_div_1e9_ok limit_rate_bps with ⟨q3, hq3⟩; rw [hq3]; dsimp only [bind, Except.bind]
+  rcases u64_emod_1e9_ok limit_rate_bps with ⟨r3, hr3⟩; rw [hr3]; dsimp only [bind, Except.bind]
+  rcases u64_div_1e9_ok (mul_sat_u64 r2 r3) with ⟨q4, hq4⟩; rw [hq4]; dsimp only [bind, Except.bind, pure, Except.pure]
   have hnotlt : ∀ allowed : UInt64, ¬((0xFFFFFFFFFFFFFFFF : UInt64) < allowed) := by
     intro allowed
     rw [UInt64.lt_iff_toNat_lt]
     have hlt : allowed.toNat < 2 ^ 64 := allowed.toBitVec.isLt
     change ¬(18446744073709551615 < allowed.toNat)
     omega
-  simp only [hnotlt, decide_false, Bool.not_false, ite_true, pure, Except.pure]
+  simp only [hnotlt, decide_false, Bool.not_false, ite_true]
 
 end WingProofs.ProxyStreamRelayProps

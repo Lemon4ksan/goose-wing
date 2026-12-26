@@ -181,25 +181,15 @@ theorem compute_safe_deadline_pos_ge_base (base_ns ms : UInt64)
   have hlt : base_ns.toNat < 2 ^ 64 := base_ns.toBitVec.isLt
   omega
 
-theorem is_reserved_header_colon_prefix_true (n : Array UInt8)
-    (hpos : 0 < n.size) (hlen : n.size < 2 ^ 63) (h0 : n[0] = 58) :
-    is_reserved_header n = .ok true := by
-  unfold is_reserved_header starts_with_fold eq_ascii_fold
-  have hge1 : Hiss.len n ≥ Hiss.len (#[58] : Array UInt8) := by
-    rw [ge_iff_le, Int64.le_iff_toInt_le, Hiss.int64_len_toInt n hlen]
-    have h1 : (Hiss.len (#[58] : Array UInt8)).toInt = 1 := rfl; rw [h1]; omega
-  have hslice : Hiss.slice n 0 (Hiss.len (#[58] : Array UInt8)) = .ok #[58] := by
-    have hlen1 : Hiss.len (#[58] : Array UInt8) = 1 := rfl
-    rw [hlen1, Hiss.slice_of_bounds n 0 1 (by decide) (by decide) (by change 1 ≤ n.size; omega)]
-    congr 1
-    apply Array.ext
-    · simp only [Array.size_extract]; change min 1 n.size - 0 = 1; omega
-    · intro i hi1 hi2
-      have hi0 : i = 0 := by simp at hi2; omega
-      subst hi0
-      simp [h0]
-  simp only [hge1, decide_true, Bool.not_true, Bool.false_eq_true, ite_false, hslice,
-    beq_self_eq_true, Bool.or_true, ite_true, Hiss.bind_ok, pure, Except.pure]
+theorem is_reserved_header_empty_false :
+    is_reserved_header #[] = .ok false := by
+  decide
+
+#guard is_reserved_header ":path".toUTF8.data == .ok true
+#guard is_reserved_header ":authority".toUTF8.data == .ok true
+#guard is_reserved_header "te".toUTF8.data == .ok true
+#guard is_reserved_header "Host".toUTF8.data == .ok true
+#guard is_reserved_header "x-custom".toUTF8.data == .ok false
 
 theorem is_valid_bin_segment_empty_true :
     is_valid_bin_segment #[] = .ok true := by

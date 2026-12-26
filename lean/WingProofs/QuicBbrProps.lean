@@ -128,8 +128,8 @@ theorem on_congestion_signal_never_errors (bbr : BbrState)
   · simp only [hloss, ite_true]
     cases hecn : ((pkts > 0) && (ce > 0))
     · simp only [Bool.false_eq_true, ite_false]
-      rcases hd100 _ with ⟨q4, hq4⟩; rw [hq4]; simp only [bind_ok]
-      rcases hd100 _ with ⟨q5, hq5⟩; rw [hq5]; simp only [bind_ok, pure, Except.pure]
+      rcases hd100 _ with ⟨q4, hq4⟩; rw [hq4]; dsimp only [bind, Except.bind]
+      rcases hd100 _ with ⟨q5, hq5⟩; rw [hq5]; dsimp only [bind, Except.bind, pure, Except.pure]
       cases hm : ((bbr.mode == BbrMode.ProbeBwCruise) || (bbr.mode == BbrMode.ProbeBwUp))
       · simp only [Bool.false_eq_true, ite_false]; exact ⟨_, rfl⟩
       · simp only [ite_true]; exact ⟨_, rfl⟩
@@ -140,12 +140,13 @@ theorem on_congestion_signal_never_errors (bbr : BbrState)
         have := UInt64.lt_iff_toNat_lt.mp hpkts_pos
         have h0 : (0 : UInt64).toNat = 0 := rfl; omega
       have hdf := Hiss.div_of_ne_zero_uint (mul_sat_u64 (Hiss.min ce pkts) 1024) pkts rfl hpkts_nz
-      simp only [ite_true, hdf, bind_ok]
-      rcases hd16 _ with ⟨q1, hq1⟩; rw [hq1]; simp only [bind_ok]
-      rcases hd2 _ with ⟨q2, hq2⟩; rw [hq2]; simp only [bind_ok]
-      rcases hd1024 _ with ⟨q3, hq3⟩; rw [hq3]; simp only [bind_ok]
-      rcases hd100 _ with ⟨q4, hq4⟩; rw [hq4]; simp only [bind_ok]
-      rcases hd100 _ with ⟨q5, hq5⟩; rw [hq5]; simp only [bind_ok, pure, Except.pure]
+      simp only [ite_true]
+      rw [hdf]; dsimp only [bind, Except.bind]
+      rcases hd16 _ with ⟨q1, hq1⟩; rw [hq1]; dsimp only [bind, Except.bind]
+      rcases hd2 _ with ⟨q2, hq2⟩; rw [hq2]; dsimp only [bind, Except.bind]
+      rcases hd1024 _ with ⟨q3, hq3⟩; rw [hq3]; dsimp only [bind, Except.bind]
+      rcases hd100 _ with ⟨q4, hq4⟩; rw [hq4]; dsimp only [bind, Except.bind]
+      rcases hd100 _ with ⟨q5, hq5⟩; rw [hq5]; dsimp only [bind, Except.bind, pure, Except.pure]
       cases hm : ((bbr.mode == BbrMode.ProbeBwCruise) || (bbr.mode == BbrMode.ProbeBwUp))
       · simp only [Bool.false_eq_true, ite_false]; exact ⟨_, rfl⟩
       · simp only [ite_true]; exact ⟨_, rfl⟩
@@ -160,10 +161,11 @@ theorem on_congestion_signal_never_errors (bbr : BbrState)
         have := UInt64.lt_iff_toNat_lt.mp hpkts_pos
         have h0 : (0 : UInt64).toNat = 0 := rfl; omega
       have hdf := Hiss.div_of_ne_zero_uint (mul_sat_u64 (Hiss.min ce pkts) 1024) pkts rfl hpkts_nz
-      simp only [ite_true, hdf, bind_ok]
-      rcases hd16 _ with ⟨q1, hq1⟩; rw [hq1]; simp only [bind_ok]
-      rcases hd2 _ with ⟨q2, hq2⟩; rw [hq2]; simp only [bind_ok]
-      rcases hd1024 _ with ⟨q3, hq3⟩; rw [hq3]; simp only [bind_ok]
+      simp only [ite_true]
+      rw [hdf]; dsimp only [bind, Except.bind]
+      rcases hd16 _ with ⟨q1, hq1⟩; rw [hq1]; dsimp only [bind, Except.bind]
+      rcases hd2 _ with ⟨q2, hq2⟩; rw [hq2]; dsimp only [bind, Except.bind]
+      rcases hd1024 _ with ⟨q3, hq3⟩; rw [hq3]; dsimp only [bind, Except.bind]
       exact ⟨_, rfl⟩
 
 theorem on_congestion_signal_loss_floors_and_down (bbr : BbrState)
@@ -178,8 +180,8 @@ theorem on_congestion_signal_loss_floors_and_down (bbr : BbrState)
   simp only [hloss, ite_true, hecn, Bool.false_eq_true, ite_false]
   have hd1 := Hiss.div_of_ne_zero_uint (mul_sat_u64 inflight BBR_BETA_NUM) 100 rfl (by decide)
   have hd2 := Hiss.div_of_ne_zero_uint (mul_sat_u64 bbr.bw_hi_bps BBR_BETA_NUM) 100 rfl (by decide)
-  rw [hd1]; simp only [bind_ok]
-  rw [hd2]; simp only [bind_ok]
+  rw [hd1]; dsimp only [bind, Except.bind]
+  rw [hd2]; dsimp only [bind, Except.bind]
   have hmode_b : ((bbr.mode == BbrMode.ProbeBwCruise) || (bbr.mode == BbrMode.ProbeBwUp)) = true := by
     rcases hmode with h | h <;> simp [h]
   simp only [hmode_b, ite_true]

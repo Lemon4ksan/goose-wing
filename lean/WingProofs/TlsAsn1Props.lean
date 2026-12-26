@@ -230,7 +230,7 @@ theorem validate_asn1_integer_minimal_zero_ok (val : Array UInt8)
   rw [Hiss.get_of_bounds val 1 (by omega) (by omega)]
   dsimp only [bind, Except.bind, pure, Except.pure]
   simp only [show val[(1 : Int64).toInt.toNat] = val[1] from rfl,
-             beq_iff_eq, hb1, ↓reduceIte, Bool.false_eq_true]
+             beq_iff_eq, hb1, ↓reduceIte]
 
 theorem validate_asn1_integer_minimal_ff_ok (val : Array UInt8)
     (h1 : 1 < val.size) (hsz : val.size < 2 ^ 63)
@@ -252,7 +252,7 @@ theorem validate_asn1_integer_minimal_ff_ok (val : Array UInt8)
   rw [Hiss.get_of_bounds val 1 (by omega) (by omega)]
   dsimp only [bind, Except.bind, pure, Except.pure]
   simp only [show val[(1 : Int64).toInt.toNat] = val[1] from rfl,
-             bne_iff_ne, ne_eq, hb1, not_true_eq_false, ↓reduceIte, Bool.false_eq_true]
+             bne_iff_ne, ne_eq, hb1, not_true_eq_false, ↓reduceIte]
 
 /-- Soundness of accepted DER integers: never empty, no redundant leading `0x00`/`0xFF`,
 and X.509 serial numbers are strictly positive and at most 20 content octets (21 with leading `0x00`). -/
@@ -305,7 +305,7 @@ theorem validate_asn1_integer_ok_sound (val : Array UInt8) (is_serial : Bool)
             have := Int64.lt_iff_toInt_lt.mp hgt
             omega
           have hg1 : Hiss.get val 1 = .ok (val[1]'h1lt) := Hiss.get_of_bounds val 1 (by omega) (by omega)
-          simp only [c2, ↓reduceIte, hg1, bind, Except.bind, pure, Except.pure] at hok
+          simp only [c2, ↓reduceIte, hg1] at hok
           cases hcd : (((val[1]'h1lt) &&& 0x80) != 0)
           · simp only [hcd, Bool.false_eq_true, ↓reduceIte, hc, Bool.not_false] at hok
             cases hok
@@ -344,7 +344,7 @@ theorem validate_asn1_integer_ok_sound (val : Array UInt8) (is_serial : Bool)
           rw [h21] at hle'
           omega
         · have hb0f : ((val[0]'h0_pos) == 0x00) = false := beq_eq_false_iff_ne.mpr hb0
-          rw [if_neg hb0] at hgt
+          rw [ite_eq_right hb0] at hgt
           simp only [hb0f, Bool.false_eq_true, ↓reduceIte] at hle'
           have h20 : (20 : Int64).toInt = 20 := by decide
           rw [h20] at hle'
@@ -354,7 +354,7 @@ theorem validate_asn1_integer_ok_sound (val : Array UInt8) (is_serial : Bool)
       simp only [hge1, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
                  hg0, bind, Except.bind, pure, Except.pure] at hok
       by_cases c1 : (((val[0]'h0_pos) == 0x00) && (Hiss.len val > 1)) = true
-      · simp only [c1, ↓reduceIte, hg1, bind, Except.bind, pure, Except.pure] at hok
+      · simp only [c1, ↓reduceIte, hg1] at hok
         cases hcd : (((val[1]'hgt1) &&& 0x80) == 0)
         · simp only [hcd, Bool.false_eq_true, ↓reduceIte, hpos_b, Bool.not_true,
                      hlen_ne1, decide_eq_false hlen_gt_max] at hok
@@ -362,7 +362,7 @@ theorem validate_asn1_integer_ok_sound (val : Array UInt8) (is_serial : Bool)
         · simp only [hcd, ↓reduceIte] at hok; cases hok
       · simp only [c1, Bool.false_eq_true, ↓reduceIte] at hok
         by_cases c2 : (((val[0]'h0_pos) == 0xFF) && (Hiss.len val > 1)) = true
-        · simp only [c2, ↓reduceIte, hg1, bind, Except.bind, pure, Except.pure] at hok
+        · simp only [c2, ↓reduceIte, hg1] at hok
           cases hcd : (((val[1]'hgt1) &&& 0x80) != 0)
           · simp only [hcd, Bool.false_eq_true, ↓reduceIte, hpos_b, Bool.not_true,
                        hlen_ne1, decide_eq_false hlen_gt_max] at hok
@@ -623,7 +623,7 @@ theorem span_from_end_ok_bounds (container_end rem_after elem_len : Int64)
       split at hne
       · simp at hne
       · rename_i hst
-        simp only [hcond, hend, hst, ↓reduceIte]
+        simp only [hcond, hend, hst]
         simp only [Bool.not_eq_true', Bool.and_eq_false_iff, decide_eq_false_iff_not, not_or,
                    Decidable.not_not] at hcond hend hst
         have hz : (0 : Int64).toInt = 0 := by decide

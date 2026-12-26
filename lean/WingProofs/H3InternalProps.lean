@@ -215,13 +215,31 @@ theorem has_ctl_chars_rejects_crlf_del_allows_htab :
     has_ctl_chars #[0x09, 0x20, 0x41] = false := by
   decide
 
-theorem is_forbidden_connection_header_rfc9114_vectors :
-    is_forbidden_connection_header #[117, 112, 103, 114, 97, 100, 101] #[] = .ok true ∧
-    is_forbidden_connection_header #[99, 111, 110, 110, 101, 99, 116, 105, 111, 110] #[] = .ok true ∧
-    is_forbidden_connection_header #[116, 101] #[116, 114, 97, 105, 108, 101, 114, 115] = .ok false ∧
-    is_forbidden_connection_header #[116, 101] #[103, 122, 105, 112] = .ok true ∧
-    is_forbidden_connection_header #[104, 111, 115, 116] #[101, 120] = .ok false := by
-  decide
+theorem is_forbidden_connection_header_unmatched_len_false (name val : Array UInt8)
+    (hlen : name.size < 2 ^ 63)
+    (hsz : name.size ≠ 2 ∧ name.size ≠ 7 ∧ name.size ≠ 10 ∧ name.size ≠ 16 ∧ name.size ≠ 17) :
+    is_forbidden_connection_header name val = .ok false := by
+  unfold is_forbidden_connection_header is_connection_specific_header eq_ascii_fold
+  have hl := Hiss.int64_len_toInt name hlen
+  have hne : ∀ k : Int64, name.size ≠ k.toInt.toNat → 0 ≤ k.toInt →
+      (Hiss.len name == k) = false := fun k hnk hk => by
+    apply beq_false_of_ne; intro heq
+    have := congrArg Int64.toInt heq
+    rw [hl] at this; omega
+  have h2 := hne 2 (by change name.size ≠ 2; exact hsz.1) (by decide)
+  have h7 := hne 7 (by change name.size ≠ 7; exact hsz.2.1) (by decide)
+  have h10 := hne 10 (by change name.size ≠ 10; exact hsz.2.2.1) (by decide)
+  have h16 := hne 16 (by change name.size ≠ 16; exact hsz.2.2.2.1) (by decide)
+  have h17 := hne 17 (by change name.size ≠ 17; exact hsz.2.2.2.2) (by decide)
+  simp only [h2, h7, h10, h16, h17,
+    show Hiss.len (#[116, 101] : Array UInt8) = 2 from rfl,
+    Bool.not_false, Bool.false_eq_true, ite_true, ite_false, Hiss.bind_ok, pure, Except.pure]
+
+#guard is_forbidden_connection_header #[117, 112, 103, 114, 97, 100, 101] #[] == .ok true
+#guard is_forbidden_connection_header #[99, 111, 110, 110, 101, 99, 116, 105, 111, 110] #[] == .ok true
+#guard is_forbidden_connection_header #[116, 101] #[116, 114, 97, 105, 108, 101, 114, 115] == .ok false
+#guard is_forbidden_connection_header #[116, 101] #[103, 122, 105, 112] == .ok true
+#guard is_forbidden_connection_header #[104, 111, 115, 116] #[101, 120] == .ok false
 
 #guard is_forbidden_connection_header #[107, 101, 101, 112, 45, 97, 108, 105, 118, 101] #[] == .ok true
 

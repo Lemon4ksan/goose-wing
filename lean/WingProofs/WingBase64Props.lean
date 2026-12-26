@@ -49,7 +49,7 @@ private theorem cast_u32_i32_eq' (x : UInt32) :
   change BitVec.ofInt 32 (x.toNat : Int) = x.toBitVec
   rw [BitVec.ofInt_natCast]
   apply BitVec.eq_of_toNat_eq
-  simp [BitVec.toNat_ofNat]
+  simp
 
 private def b64EncodeBv (x ch62 ch63 : BitVec 32) : BitVec 8 :=
   let x := x &&& 63#32
@@ -99,7 +99,7 @@ private theorem b64_decode_eq (ch : UInt8) (ch62 ch63 : UInt32) :
       simp [hbv]
   rw [hite]
   apply congrArg Int32.ofBitVec
-  simp only [UInt32.toBitVec_ofBitVec, UInt32.toBitVec_sub, UInt32.toBitVec_or,
+  simp only [UInt32.toBitVec_sub, UInt32.toBitVec_or,
     UInt32.toBitVec_and, UInt32.toBitVec_not, UInt32.toBitVec_shiftRight, UInt32.toBitVec_add]
   rfl
 
@@ -345,18 +345,18 @@ theorem base64_unpadded_len_mod4_eq_1_rejected (encoded : Array UInt8)
   have hne1 : ((Hiss.len encoded) &&& 3) = 1 :=
     Int64.toInt_inj.mp (by rw [hand3, show (1 : Int64).toInt = 1 by decide])
   unfold base64_unpadded_len
-  rw [if_neg (by rw [decide_eq_true hgt0]; decide)]
+  rw [ite_eq_right (by rw [decide_eq_true hgt0]; decide)]
   rw [Hiss.get_of_bounds encoded (Hiss.len encoded - 1) hsub_lo hsub_hi]
   dsimp only [bind, Except.bind, pure, Except.pure]
   have hlast_def : ∀ b : UInt8, b = 61 ∨ b ≠ 61 := fun b =>
     if h : b = 61 then Or.inl h else Or.inr h
   rcases hlast_def (encoded[(Hiss.len encoded - 1).toInt.toNat]'hsub_hi) with hlast | hlast
   · have hb : (encoded[(Hiss.len encoded - 1).toInt.toNat]'hsub_hi == 61) = true := beq_iff_eq.mpr hlast
-    rw [if_pos (by rw [hb]; decide),
-        if_pos (by rw [hne0]; simp)]
+    rw [ite_eq_left (by rw [hb]; decide),
+        ite_eq_left (by rw [hne0]; simp)]
   · have hb : (encoded[(Hiss.len encoded - 1).toInt.toNat]'hsub_hi == 61) = false := beq_false_of_ne hlast
-    rw [if_neg (by rw [hb]; decide),
-        if_pos (by rw [hne1]; decide)]
+    rw [ite_eq_right (by rw [hb]; decide),
+        ite_eq_left (by rw [hne1]; decide)]
 
 /-- `base64_unpadded_len` always returns a valid length `0 ≤ n ≤ encoded.size` when `ok = true`. -/
 theorem base64_unpadded_len_bounds (encoded : Array UInt8) (padded_only : Bool)
@@ -371,21 +371,21 @@ theorem base64_unpadded_len_bounds (encoded : Array UInt8) (padded_only : Bool)
       rw [hl, show (0 : Int64).toInt = 0 by decide] at this; omega
     have hsub1 : (Hiss.len encoded - 1).toInt = (encoded.size : Int) - 1 := by
       simpa [hl] using int64_sub_ofNat_toInt (Hiss.len encoded) 1 (by omega) (by omega)
-    rw [if_neg (by simp [hpos])] at h
+    rw [ite_eq_right (by simp [hpos])] at h
     rw [Hiss.get_of_bounds encoded (Hiss.len encoded - 1) (by omega) (by omega)] at h
     dsimp only [bind, Except.bind, pure, Except.pure] at h
     by_cases hpad : (padded_only || (encoded[(Hiss.len encoded - 1).toInt.toNat]'(by omega) == 61)) = true
-    · rw [if_pos hpad] at h
+    · rw [ite_eq_left hpad] at h
       by_cases hmult : ((Hiss.len encoded >= 4) && (((Hiss.len encoded) &&& 3) == 0)) = true
       · have hge4 : 4 ≤ encoded.size := by
           have := Int64.le_iff_toInt_le.mp (of_decide_eq_true (Bool.and_eq_true _ _ |>.mp hmult).1)
           rw [hl, show (4 : Int64).toInt = 4 by decide] at this; omega
-        rw [if_neg (by simp [hmult])] at h
+        rw [ite_eq_right (by simp [hmult])] at h
         by_cases hne : (encoded[(Hiss.len encoded - 1).toInt.toNat]'(by omega) != 61) = true
-        · rw [if_pos hne] at h
+        · rw [ite_eq_left hne] at h
           simp only [Except.ok.injEq, Prod.mk.injEq, and_true] at h
           rw [← h, hl]; omega
-        · rw [if_neg hne] at h
+        · rw [ite_eq_right hne] at h
           have hsub2 : (Hiss.len encoded - 2).toInt = (encoded.size : Int) - 2 := by
             simpa [hl] using int64_sub_ofNat_toInt (Hiss.len encoded) 2 (by omega) (by omega)
           rw [Hiss.get_of_bounds encoded (Hiss.len encoded - 2) (by omega) (by omega)] at h
@@ -396,13 +396,13 @@ theorem base64_unpadded_len_bounds (encoded : Array UInt8) (padded_only : Bool)
           · rw [hsub2]; omega
           · rw [hsub1]; omega
       · simp [hmult] at h
-    · rw [if_neg hpad] at h
+    · rw [ite_eq_right hpad] at h
       by_cases hrem : (((Hiss.len encoded) &&& 3) != 1) = true
-      · rw [if_neg (by simp [hrem])] at h
+      · rw [ite_eq_right (by simp [hrem])] at h
         simp only [Except.ok.injEq, Prod.mk.injEq, and_true] at h
         rw [← h, hl]; omega
       · simp [hrem] at h
-  · rw [if_pos (by simp [hpos])] at h
+  · rw [ite_eq_left (by simp [hpos])] at h
     simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq, and_true] at h
     rw [← h]; exact ⟨by decide, by rw [show (0 : Int64).toInt = 0 by decide]; omega⟩
 
@@ -437,7 +437,7 @@ theorem is_valid_base64_rejects_bad_len (src : Array UInt8)
       rw [Int64.toBitVec_and, BitVec.toNat_and, hto_len] at hnat
       change src.size &&& (2 ^ 2 - 1) = 0 at hnat
       rw [Nat.and_two_pow_sub_one_eq_mod] at hnat; omega
-  rw [if_neg (by simp [hgt0]), if_pos (by simp [hbad'])]
+  rw [ite_eq_right (by simp [hgt0]), ite_eq_left (by simp [hbad'])]
   rfl
 
 /-- `is_valid_base64url` rejects every input with `len % 4 = 1`. -/
@@ -464,22 +464,22 @@ theorem is_valid_base64url_rejects_mod4_eq_1 (src : Array UInt8)
       rw [Nat.and_two_pow_sub_one_eq_mod]; omega
     rw [Int64.toInt, BitVec.toInt_eq_toNat_cond, hand_nat]; decide
   unfold is_valid_base64url
-  rw [if_neg (by simp [hgt0])]
+  rw [ite_eq_right (by simp [hgt0])]
   rw [Hiss.get_of_bounds src (Hiss.len src - 1) hsub_lo hsub_hi]
   dsimp only [bind, Except.bind, pure, Except.pure]
   have hlast_def : ∀ b : UInt8, b = 61 ∨ b ≠ 61 := fun b =>
     if h : b = 61 then Or.inl h else Or.inr h
   rcases hlast_def (src[(Hiss.len src - 1).toInt.toNat]'hsub_hi) with hlast | hlast
   · have hb : (src[(Hiss.len src - 1).toInt.toNat]'hsub_hi == 61) = true := beq_iff_eq.mpr hlast
-    rw [if_pos hb]
+    rw [ite_eq_left hb]
     unfold is_valid_padded_base64url is_valid_base64_padded_common
     have hbad' : ((Hiss.len src >= 4) && (((Hiss.len src) &&& 3) == 0)) = false := by
       simp only [Bool.and_eq_false_iff, beq_eq_false_iff_ne]
       right; rw [hmod1]; decide
-    rw [if_neg (by simp [hgt0]), if_pos (by simp only [hbad', Bool.not_false])]
+    rw [ite_eq_right (by simp [hgt0]), ite_eq_left (by simp only [hbad', Bool.not_false])]
     rfl
   · have hb : (src[(Hiss.len src - 1).toInt.toNat]'hsub_hi == 61) = false := beq_false_of_ne hlast
-    rw [if_neg (by simp only [hb, Bool.false_eq_true, not_false_eq_true])]
-    rw [if_pos (by simp only [hmod1]; decide)]
+    rw [ite_eq_right (by simp only [hb, Bool.false_eq_true, not_false_eq_true])]
+    rw [ite_eq_left (by simp only [hmod1]; decide)]
 
 end WingProofs.WingBase64Props

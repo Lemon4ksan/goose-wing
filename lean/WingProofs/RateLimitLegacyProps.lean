@@ -95,7 +95,7 @@ private theorem ct_lt_u64_spec (a b : UInt64) :
 
 private theorem ct_mask_u64_spec (bit : UInt64) :
     ct_mask_u64 bit = if (bit &&& 1) == 1 then 0xFFFFFFFFFFFFFFFF else 0 := by
-  simp only [ct_mask_u64, id, Id.run, pure, Pure.pure]
+  simp only [ct_mask_u64, Id.run, pure, Pure.pure]
   have hmod : (bit &&& 1).toNat = bit.toNat % 2 := by
     rw [UInt64.toNat_and, show (1 : UInt64).toNat = 1 from rfl]
     exact Nat.and_two_pow_sub_one_eq_mod bit.toNat 1
@@ -135,11 +135,11 @@ private theorem add_sat_u64_toNat (a b : UInt64) :
   have hb : b.toNat < 2 ^ 64 := b.toBitVec.isLt
   by_cases hov : 2 ^ 64 ≤ a.toNat + b.toNat
   · have hlt : (a + b) < a := UInt64.lt_iff_toNat_lt.mpr (by rw [UInt64.toNat_add]; omega)
-    rw [if_pos hlt, show (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 by decide]
+    rw [ite_eq_left hlt, show (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 by decide]
     simp only [Nat.min_def]; split <;> omega
   · have hge : ¬ ((a + b) < a) := fun hl => by
       have := UInt64.lt_iff_toNat_lt.mp hl; rw [UInt64.toNat_add] at this; omega
-    rw [if_neg hge, UInt64.toNat_add]
+    rw [ite_eq_right hge, UInt64.toNat_add]
     simp only [Nat.min_def]; split <;> omega
 
 private theorem int_tdiv_nat_eq (a b : Nat) :
@@ -286,11 +286,11 @@ theorem ceil_ns_to_sec_spec (ns : UInt64) :
       rw [show (1000000000 : UInt64).toNat = 1000000000 by decide] at hdiv
       refine ⟨UInt64.ofNat ((add_sat_u64 ns 999999999).toNat / 1000000000), ?_, ?_⟩
       · have hgt : ¬ (ns ≤ 1000000000) := fun hx => h1 (by simpa using hx)
-        rw [if_neg h0, if_neg hgt]
-        simp only [hdiv, bind, Except.bind, pure, Except.pure]
+        rw [ite_eq_right h0, ite_eq_right hgt]
+        simp only [hdiv]
       · have hne0 : ns.toNat ≠ 0 := by omega
         have hlt64 : (add_sat_u64 ns 999999999).toNat < 2 ^ 64 := (add_sat_u64 ns 999999999).toBitVec.isLt
-        rw [if_neg hne0, UInt64.toNat_ofNat',
+        rw [ite_eq_right hne0, UInt64.toNat_ofNat',
           Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hlt64),
           add_sat_u64_toNat, show (999999999 : UInt64).toNat = 999999999 by decide]
 
@@ -303,25 +303,25 @@ theorem clamp_edge_max_clients_bounds (max_clients : Int64) :
   have hm : EDGE_MAX_CLIENTS_LIMIT.toInt = 1048576 := by decide
   constructor
   · by_cases ha : max_clients < 1
-    · rw [if_pos ha]
+    · rw [ite_eq_left ha]
       by_cases hb : EDGE_MAX_CLIENTS_LIMIT < 1
-      · rw [if_pos hb]; exact Int64.le_iff_toInt_le.mpr (by have h := Int64.lt_iff_toInt_lt.mp hb; rw [h1, hm] at h; omega)
-      · rw [if_neg hb]; exact Int64.le_iff_toInt_le.mpr (by rw [h1]; omega)
-    · rw [if_neg ha]
+      · rw [ite_eq_left hb]; exact Int64.le_iff_toInt_le.mpr (by have h := Int64.lt_iff_toInt_lt.mp hb; rw [h1, hm] at h; omega)
+      · rw [ite_eq_right hb]; exact Int64.le_iff_toInt_le.mpr (by rw [h1]; omega)
+    · rw [ite_eq_right ha]
       by_cases hb : EDGE_MAX_CLIENTS_LIMIT < max_clients
-      · rw [if_pos hb]; exact Int64.le_iff_toInt_le.mpr (by rw [h1, hm]; omega)
-      · rw [if_neg hb]; exact Int64.le_iff_toInt_le.mpr (by
+      · rw [ite_eq_left hb]; exact Int64.le_iff_toInt_le.mpr (by rw [h1, hm]; omega)
+      · rw [ite_eq_right hb]; exact Int64.le_iff_toInt_le.mpr (by
           have hge : ¬ (max_clients.toInt < 1) := fun hx => ha (Int64.lt_iff_toInt_lt.mpr (by rw [h1]; exact hx))
           rw [h1]; omega)
   · by_cases ha : max_clients < 1
-    · rw [if_pos ha]
+    · rw [ite_eq_left ha]
       by_cases hb : EDGE_MAX_CLIENTS_LIMIT < 1
-      · rw [if_pos hb]; exact Int64.le_iff_toInt_le.mpr (Int.le_refl _)
-      · rw [if_neg hb]; exact Int64.le_iff_toInt_le.mpr (by rw [h1, hm]; omega)
-    · rw [if_neg ha]
+      · rw [ite_eq_left hb]; exact Int64.le_iff_toInt_le.mpr (Int.le_refl _)
+      · rw [ite_eq_right hb]; exact Int64.le_iff_toInt_le.mpr (by rw [h1, hm]; omega)
+    · rw [ite_eq_right ha]
       by_cases hb : EDGE_MAX_CLIENTS_LIMIT < max_clients
-      · rw [if_pos hb]; exact Int64.le_iff_toInt_le.mpr (Int.le_refl _)
-      · rw [if_neg hb]; exact Int64.le_iff_toInt_le.mpr (by
+      · rw [ite_eq_left hb]; exact Int64.le_iff_toInt_le.mpr (Int.le_refl _)
+      · rw [ite_eq_right hb]; exact Int64.le_iff_toInt_le.mpr (by
           have hle : ¬ (EDGE_MAX_CLIENTS_LIMIT.toInt < max_clients.toInt) :=
             fun hx => hb (Int64.lt_iff_toInt_lt.mpr hx)
           omega)

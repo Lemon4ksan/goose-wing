@@ -13,13 +13,35 @@ theorem is_default_port_nonpos_true (scheme : Array UInt8) (port : Int32) (hle :
   unfold is_default_port
   simp [hle, pure, Except.pure]
 
-theorem is_default_port_rfc9421_vectors :
-    is_default_port #[104, 116, 116, 112] 80 = .ok true ∧
-    is_default_port #[104, 116, 116, 112] 443 = .ok false ∧
-    is_default_port #[104, 116, 116, 112, 115] 443 = .ok true ∧
-    is_default_port #[119, 115] 80 = .ok true ∧
-    is_default_port #[119, 115, 115] 443 = .ok true := by
-  decide
+theorem is_default_port_unknown_scheme_len_false (scheme : Array UInt8) (port : Int32)
+    (hpos : port > 0) (hlen : scheme.size < 2 ^ 63)
+    (hsz : scheme.size ≠ 2 ∧ scheme.size ≠ 3 ∧ scheme.size ≠ 4 ∧ scheme.size ≠ 5) :
+    is_default_port scheme port = .ok false := by
+  unfold is_default_port eq_ascii_fold
+  have hnotle : ¬(port ≤ 0) := Int32.not_le.mpr hpos
+  have hl := Hiss.int64_len_toInt scheme hlen
+  have hne : ∀ k : Int64, scheme.size ≠ k.toInt.toNat → 0 ≤ k.toInt →
+      (Hiss.len scheme == k) = false := fun k hnk hk => by
+    apply beq_false_of_ne; intro heq
+    have := congrArg Int64.toInt heq
+    rw [hl] at this; omega
+  have h2 := hne 2 (by change scheme.size ≠ 2; exact hsz.1) (by decide)
+  have h3 := hne 3 (by change scheme.size ≠ 3; exact hsz.2.1) (by decide)
+  have h4 := hne 4 (by change scheme.size ≠ 4; exact hsz.2.2.1) (by decide)
+  have h5 := hne 5 (by change scheme.size ≠ 5; exact hsz.2.2.2) (by decide)
+  simp only [hnotle, h2, h3, h4, h5,
+    show Hiss.len (#[104, 116, 116, 112] : Array UInt8) = 4 from rfl,
+    show Hiss.len (#[104, 116, 116, 112, 115] : Array UInt8) = 5 from rfl,
+    show Hiss.len (#[119, 115] : Array UInt8) = 2 from rfl,
+    show Hiss.len (#[119, 115, 115] : Array UInt8) = 3 from rfl,
+    Bool.not_false, Bool.false_and, Bool.false_eq_true, ite_true, ite_false,
+    Hiss.bind_ok, pure, Except.pure]
+
+#guard is_default_port #[104, 116, 116, 112] 80 == .ok true
+#guard is_default_port #[104, 116, 116, 112] 443 == .ok false
+#guard is_default_port #[104, 116, 116, 112, 115] 443 == .ok true
+#guard is_default_port #[119, 115] 80 == .ok true
+#guard is_default_port #[119, 115, 115] 443 == .ok true
 
 theorem is_valid_component_base_forbids_signature_params :
     is_valid_component_base

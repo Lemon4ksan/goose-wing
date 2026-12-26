@@ -93,7 +93,7 @@ private theorem bv_ct_is_zero_eq {w : Nat} (hw : 0 < w) (x : BitVec w) :
         rw [Nat.add_zero, Nat.mod_eq_of_lt (by omega)]
       rw [hneg]
       by_cases h1 : x.toNat ≥ 2 ^ (w - 1) <;> simp <;> omega
-    rw [if_pos hmsb, if_neg hx]
+    rw [ite_eq_left hmsb, ite_eq_right hx]
     simp
 
 private theorem ct_lt_u64_spec (a b : UInt64) :
@@ -127,14 +127,183 @@ private theorem ct_is_zero_u64_spec (x : UInt64) :
   · have hbv : x.toBitVec ≠ 0 := fun h => hx (UInt64.eq_of_toBitVec_eq h)
     rw [ite_eq_right hbv, beq_false_of_ne hx]; rfl
 
+private theorem tb_u64_and_mask32 (x : UInt64) :
+    (x &&& 0xFFFFFFFF).toNat = x.toNat % 2 ^ 32 := by
+  rw [UInt64.toNat_and, show (0xFFFFFFFF : UInt64).toNat = 2 ^ 32 - 1 from rfl,
+    Nat.and_two_pow_sub_one_eq_mod]
+
+private theorem tb_u64_shr32 (x : UInt64) :
+    (Hiss.shr x 32).toNat = x.toNat / 2 ^ 32 := by
+  rw [shr_u64_nat_eq, show UInt64.ofNat (32 % 64) = 32 from rfl,
+    UInt64.toNat_shiftRight, show (32 : UInt64).toNat % 64 = 32 from rfl,
+    Nat.shiftRight_eq_div_pow]
+
+private theorem tb_u64_shl32 (x : UInt64) :
+    (Hiss.shl x 32).toNat = (x.toNat % 2 ^ 32) * 2 ^ 32 := by
+  rw [shl_u64_nat_eq, show UInt64.ofNat (32 % 64) = 32 from rfl,
+    UInt64.toNat_shiftLeft, show (32 : UInt64).toNat % 64 = 32 from rfl, Nat.shiftLeft_eq]
+  have h1 : (x.toNat * 2 ^ 32) % (2 ^ 32 * 2 ^ 32) = (x.toNat % 2 ^ 32) * 2 ^ 32 := by
+    rw [Nat.mul_mod_mul_right]
+  simpa [show (2 ^ 64 : Nat) = 2 ^ 32 * 2 ^ 32 by decide] using h1
+
+private theorem tb_nat_or_disjoint_32 (a b : Nat) (ha : a < 2 ^ 32) :
+    a ||| (b * 2 ^ 32) = a + b * 2 ^ 32 := by
+  have hdisj : a &&& (b * 2 ^ 32) = 0 := by
+    apply Nat.eq_of_testBit_eq; intro i
+    rw [Nat.testBit_and, Nat.zero_testBit, Nat.testBit_mul_two_pow]
+    by_cases hi : i < 32
+    · simp [show ¬(32 ≤ i) by omega]
+    · rw [Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le ha (Nat.pow_le_pow_right (by decide) (by omega))),
+        Bool.false_and]
+  have hor_add : ∀ x y : Nat, x &&& y = 0 → x ||| y = x + y := by
+    intro x
+    induction x using Nat.strongRecOn with
+    | ind x ih =>
+      intro y h
+      by_cases hx : x = 0
+      · subst hx; simp
+      · have hhalf : (x / 2) &&& (y / 2) = 0 := by
+          apply Nat.eq_of_testBit_eq; intro j
+          have := congrArg (fun z => z.testBit (j + 1)) h
+          rw [Nat.testBit_and, Nat.testBit_succ, Nat.testBit_succ, Nat.zero_testBit] at this
+          rw [Nat.testBit_and, Nat.zero_testBit]; exact this
+        have hbit0 : ¬(x % 2 = 1 ∧ y % 2 = 1) := by
+          intro ⟨hx1, hy1⟩
+          have := congrArg (fun z => z.testBit 0) h
+          rw [Nat.testBit_and, Nat.testBit_zero, Nat.testBit_zero, Nat.zero_testBit, hx1, hy1] at this
+          exact Bool.noConfusion this
+        have hrec := ih (x / 2) (by omega) (y / 2) hhalf
+        apply Nat.eq_of_testBit_eq; intro i
+        cases i with
+        | zero =>
+          rw [Nat.testBit_or, Nat.testBit_zero, Nat.testBit_zero, Nat.testBit_zero]
+          have : x % 2 = 0 ∨ x % 2 = 1 := by omega
+          have : y % 2 = 0 ∨ y % 2 = 1 := by omega
+          rcases ‹x % 2 = 0 ∨ x % 2 = 1› with hA | hA <;>
+            rcases ‹y % 2 = 0 ∨ y % 2 = 1› with hB | hB <;>
+            simp_all [Nat.add_mod]
+        | succ k =>
+          rw [Nat.testBit_or, Nat.testBit_succ, Nat.testBit_succ, Nat.testBit_succ]
+          have hdiv : (x + y) / 2 = x / 2 + y / 2 := by omega
+          rw [hdiv, ← hrec, Nat.testBit_or]
+  exact hor_add a (b * 2 ^ 32) hdisj
+
 private theorem mul_wide_u64_eq_hiss (a b : UInt64) :
     Gen.TokenBucket.mul_wide_u64 a b = Hiss.mul_wide_u64 a b := by
-  unfold Gen.TokenBucket.mul_wide_u64 Hiss.mul_wide_u64 Hiss.mulhi_u64
+  have ha : a.toNat < 2 ^ 64 := a.toBitVec.isLt
+  have hb : b.toNat < 2 ^ 64 := b.toBitVec.isLt
+  let a0 := a.toNat % 2 ^ 32
+  let a1 := a.toNat / 2 ^ 32
+  let b0 := b.toNat % 2 ^ 32
+  let b1 := b.toNat / 2 ^ 32
+  have ha0 : a0 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+  have hb0 : b0 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+  have ha1 : a1 < 2 ^ 32 := by dsimp only [a1]; omega
+  have hb1 : b1 < 2 ^ 32 := by dsimp only [b1]; omega
+  have hmul_lt : ∀ x y : Nat, x < 2 ^ 32 → y < 2 ^ 32 → x * y < 2 ^ 64 := fun x y hx hy => by
+    have hle : x * y ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
+      Nat.mul_le_mul (Nat.le_sub_one_of_lt hx) (Nat.le_sub_one_of_lt hy)
+    have hmax : (2 ^ 32 - 1) * (2 ^ 32 - 1) < 2 ^ 64 := by decide
+    omega
+  have hp0 : ((a &&& 0xFFFFFFFF) * (b &&& 0xFFFFFFFF)).toNat = a0 * b0 := by
+    rw [UInt64.toNat_mul, tb_u64_and_mask32, tb_u64_and_mask32, Nat.mod_eq_of_lt (hmul_lt a0 b0 ha0 hb0)]
+  have hp1 : ((a &&& 0xFFFFFFFF) * Hiss.shr b 32).toNat = a0 * b1 := by
+    rw [UInt64.toNat_mul, tb_u64_and_mask32, tb_u64_shr32, Nat.mod_eq_of_lt (hmul_lt a0 b1 ha0 hb1)]
+  have hp2 : (Hiss.shr a 32 * (b &&& 0xFFFFFFFF)).toNat = a1 * b0 := by
+    rw [UInt64.toNat_mul, tb_u64_shr32, tb_u64_and_mask32, Nat.mod_eq_of_lt (hmul_lt a1 b0 ha1 hb0)]
+  have hp3 : (Hiss.shr a 32 * Hiss.shr b 32).toNat = a1 * b1 := by
+    rw [UInt64.toNat_mul, tb_u64_shr32, tb_u64_shr32, Nat.mod_eq_of_lt (hmul_lt a1 b1 ha1 hb1)]
+  have hp0_le : a0 * b0 ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
+    Nat.mul_le_mul (Nat.le_sub_one_of_lt ha0) (Nat.le_sub_one_of_lt hb0)
+  have hp1_le : a0 * b1 ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
+    Nat.mul_le_mul (Nat.le_sub_one_of_lt ha0) (Nat.le_sub_one_of_lt hb1)
+  have hp2_le : a1 * b0 ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
+    Nat.mul_le_mul (Nat.le_sub_one_of_lt ha1) (Nat.le_sub_one_of_lt hb0)
+  have hp3_le : a1 * b1 ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) :=
+    Nat.mul_le_mul (Nat.le_sub_one_of_lt ha1) (Nat.le_sub_one_of_lt hb1)
+  have hp0_hi : a0 * b0 / 2 ^ 32 ≤ 2 ^ 32 - 2 := by
+    have : (2 ^ 32 - 1) * (2 ^ 32 - 1) / 2 ^ 32 = 2 ^ 32 - 2 := by decide
+    omega
+  have hp1_lo : a0 * b1 % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+  have hp2_lo : a1 * b0 % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+  have hp1_hi : a0 * b1 / 2 ^ 32 ≤ 2 ^ 32 - 2 := by
+    have : (2 ^ 32 - 1) * (2 ^ 32 - 1) / 2 ^ 32 = 2 ^ 32 - 2 := by decide
+    omega
+  have hp2_hi : a1 * b0 / 2 ^ 32 ≤ 2 ^ 32 - 2 := by
+    have : (2 ^ 32 - 1) * (2 ^ 32 - 1) / 2 ^ 32 = 2 ^ 32 - 2 := by decide
+    omega
+  let mid_u : UInt64 :=
+    ((Hiss.shr ((a &&& 0xFFFFFFFF) * (b &&& 0xFFFFFFFF)) 32) +
+      (((a &&& 0xFFFFFFFF) * Hiss.shr b 32) &&& 0xFFFFFFFF)) +
+    ((Hiss.shr a 32 * (b &&& 0xFFFFFFFF)) &&& 0xFFFFFFFF)
+  have hmid : mid_u.toNat = a0 * b0 / 2 ^ 32 + a0 * b1 % 2 ^ 32 + a1 * b0 % 2 ^ 32 := by
+    dsimp only [mid_u]
+    rw [UInt64.toNat_add, UInt64.toNat_add, tb_u64_shr32, tb_u64_and_mask32, tb_u64_and_mask32,
+      hp0, hp1, hp2, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  have hmid_hi : mid_u.toNat / 2 ^ 32 ≤ 2 := by rw [hmid]; omega
+  have hlo : (((a &&& 0xFFFFFFFF) * (b &&& 0xFFFFFFFF) &&& 0xFFFFFFFF) ||| Hiss.shl mid_u 32).toNat =
+      a0 * b0 % 2 ^ 32 + (mid_u.toNat % 2 ^ 32) * 2 ^ 32 := by
+    rw [UInt64.toNat_or, tb_u64_and_mask32, hp0, tb_u64_shl32]
+    exact tb_nat_or_disjoint_32 _ _ (Nat.mod_lt _ (by decide))
+  have hhi_sum_lt : a1 * b1 + a0 * b1 / 2 ^ 32 + a1 * b0 / 2 ^ 32 + mid_u.toNat / 2 ^ 32 < 2 ^ 64 := by
+    have : (2 ^ 32 - 1) * (2 ^ 32 - 1) + (2 ^ 32 - 2) + (2 ^ 32 - 2) + 2 < 2 ^ 64 := by decide
+    omega
+  have hhi :
+      ((((Hiss.shr a 32 * Hiss.shr b 32) +
+          Hiss.shr ((a &&& 0xFFFFFFFF) * Hiss.shr b 32) 32) +
+        Hiss.shr (Hiss.shr a 32 * (b &&& 0xFFFFFFFF)) 32) +
+       Hiss.shr mid_u 32).toNat =
+      a1 * b1 + a0 * b1 / 2 ^ 32 + a1 * b0 / 2 ^ 32 + mid_u.toNat / 2 ^ 32 := by
+    rw [UInt64.toNat_add, UInt64.toNat_add, UInt64.toNat_add,
+      hp3, tb_u64_shr32, hp1, tb_u64_shr32, hp2, tb_u64_shr32]
+    rw [Nat.mod_eq_of_lt (by omega : a1 * b1 + a0 * b1 / 2 ^ 32 < 2 ^ 64)]
+    rw [Nat.mod_eq_of_lt (by omega : a1 * b1 + a0 * b1 / 2 ^ 32 + a1 * b0 / 2 ^ 32 < 2 ^ 64)]
+    rw [Nat.mod_eq_of_lt hhi_sum_lt]
+  have hprod :
+      (a0 * b0 % 2 ^ 32 + (mid_u.toNat % 2 ^ 32) * 2 ^ 32) +
+      (a1 * b1 + a0 * b1 / 2 ^ 32 + a1 * b0 / 2 ^ 32 + mid_u.toNat / 2 ^ 32) * 2 ^ 64 =
+      a.toNat * b.toNat := by
+    have ha_eq : a.toNat = a0 + a1 * 2 ^ 32 := by dsimp only [a0, a1]; omega
+    have hb_eq : b.toNat = b0 + b1 * 2 ^ 32 := by dsimp only [b0, b1]; omega
+    have hmul_exp : (a0 + a1 * 2 ^ 32) * (b0 + b1 * 2 ^ 32) =
+        a0 * b0 + (a0 * b1 + a1 * b0) * 2 ^ 32 + a1 * b1 * 2 ^ 64 := by
+      calc (a0 + a1 * 2 ^ 32) * (b0 + b1 * 2 ^ 32)
+          = a0 * (b0 + b1 * 2 ^ 32) + (a1 * 2 ^ 32) * (b0 + b1 * 2 ^ 32) := Nat.add_mul _ _ _
+        _ = (a0 * b0 + a0 * (b1 * 2 ^ 32)) + ((a1 * 2 ^ 32) * b0 + (a1 * 2 ^ 32) * (b1 * 2 ^ 32)) := by
+              rw [Nat.mul_add, Nat.mul_add]
+        _ = a0 * b0 + ((a0 * b1) * 2 ^ 32 + (a1 * b0) * 2 ^ 32) + (a1 * b1) * (2 ^ 32 * 2 ^ 32) := by
+              have h1 : a0 * (b1 * 2 ^ 32) = (a0 * b1) * 2 ^ 32 := (Nat.mul_assoc _ _ _).symm
+              have h2 : (a1 * 2 ^ 32) * b0 = (a1 * b0) * 2 ^ 32 := Nat.mul_right_comm _ _ _
+              have h3 : (a1 * 2 ^ 32) * (b1 * 2 ^ 32) = (a1 * b1) * (2 ^ 32 * 2 ^ 32) := by
+                rw [Nat.mul_assoc a1 (2 ^ 32), Nat.mul_left_comm (2 ^ 32) b1 (2 ^ 32), ← Nat.mul_assoc]
+              rw [h1, h2, h3]; omega
+        _ = a0 * b0 + (a0 * b1 + a1 * b0) * 2 ^ 32 + a1 * b1 * 2 ^ 64 := by
+              rw [← Nat.add_mul, show (2 ^ 32 * 2 ^ 32 : Nat) = 2 ^ 64 by decide]
+    rw [ha_eq, hb_eq, hmul_exp]
+    have h0 : a0 * b0 = a0 * b0 % 2 ^ 32 + (a0 * b0 / 2 ^ 32) * 2 ^ 32 := by omega
+    have h1 : a0 * b1 = a0 * b1 % 2 ^ 32 + (a0 * b1 / 2 ^ 32) * 2 ^ 32 := by omega
+    have h2 : a1 * b0 = a1 * b0 % 2 ^ 32 + (a1 * b0 / 2 ^ 32) * 2 ^ 32 := by omega
+    have hm : mid_u.toNat = mid_u.toNat % 2 ^ 32 + (mid_u.toNat / 2 ^ 32) * 2 ^ 32 := by omega
+    omega
+  have hlo_lt : a0 * b0 % 2 ^ 32 + (mid_u.toNat % 2 ^ 32) * 2 ^ 32 < 2 ^ 64 := by
+    have : a0 * b0 % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+    have : mid_u.toNat % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+    omega
+  unfold Gen.TokenBucket.mul_wide_u64 Hiss.mul_wide_u64
   simp only [Id.run, pure, Pure.pure]
   apply Prod.ext
   · apply UInt64.toNat_inj.mp
-    simp [UInt64.toNat_mul, UInt64.toNat_ofNat']
-  · rfl
+    rw [UInt64.toNat_ofNat']
+    change (((a &&& 0xFFFFFFFF) * (b &&& 0xFFFFFFFF) &&& 0xFFFFFFFF) ||| Hiss.shl mid_u 32).toNat = _
+    rw [hlo, ← hprod, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hlo_lt]
+  · apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_ofNat']
+    change ((((Hiss.shr a 32 * Hiss.shr b 32) +
+          Hiss.shr ((a &&& 0xFFFFFFFF) * Hiss.shr b 32) 32) +
+        Hiss.shr (Hiss.shr a 32 * (b &&& 0xFFFFFFFF)) 32) +
+       Hiss.shr mid_u 32).toNat = _
+    rw [hhi, ← hprod, Nat.add_mul_div_right _ _ (by decide : 0 < 2 ^ 64),
+      Nat.div_eq_of_lt hlo_lt, Nat.zero_add, Nat.mod_eq_of_lt hhi_sum_lt]
 
 private theorem add_sat_u64_toNat (a b : UInt64) :
     (add_sat_u64 a b).toNat = Nat.min (a.toNat + b.toNat) (2 ^ 64 - 1) := by
@@ -151,11 +320,11 @@ private theorem add_sat_u64_toNat (a b : UInt64) :
   have hb : b.toNat < 2 ^ 64 := b.toBitVec.isLt
   by_cases hov : 2 ^ 64 ≤ a.toNat + b.toNat
   · have hlt : (a + b) < a := UInt64.lt_iff_toNat_lt.mpr (by rw [UInt64.toNat_add]; omega)
-    rw [if_pos hlt, show (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 by decide]
+    rw [ite_eq_left hlt, show (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 by decide]
     simp only [Nat.min_def]; split <;> omega
   · have hge : ¬ ((a + b) < a) := fun hl => by
       have := UInt64.lt_iff_toNat_lt.mp hl; rw [UInt64.toNat_add] at this; omega
-    rw [if_neg hge, UInt64.toNat_add]
+    rw [ite_eq_right hge, UInt64.toNat_add]
     simp only [Nat.min_def]; split <;> omega
 
 private theorem sub_sat_u64_toNat (a b : UInt64) :
@@ -175,9 +344,9 @@ private theorem sub_sat_u64_toNat (a b : UInt64) :
   have ha : a.toNat < 2 ^ 64 := a.toBitVec.isLt
   have hb : b.toNat < 2 ^ 64 := b.toBitVec.isLt
   by_cases hlt : a.toNat < b.toNat
-  · rw [if_pos (UInt64.lt_iff_toNat_lt.mpr hlt), UInt64.toNat_zero]; omega
+  · rw [ite_eq_left (UInt64.lt_iff_toNat_lt.mpr hlt), UInt64.toNat_zero]; omega
   · have hge : ¬ (a < b) := fun hl => hlt (UInt64.lt_iff_toNat_lt.mp hl)
-    rw [if_neg hge]
+    rw [ite_eq_right hge]
     change (a.toBitVec - b.toBitVec).toNat = a.toNat - b.toNat
     have ha' : a.toBitVec.toNat = a.toNat := rfl
     have hb' : b.toBitVec.toNat = b.toNat := rfl
@@ -323,8 +492,8 @@ private theorem hiss_min_bounds (a b c : UInt64) (ha : c ≤ a) (hb : c ≤ b) :
     c ≤ Hiss.min a b ∧ Hiss.min a b ≤ a := by
   unfold Hiss.min
   by_cases h : b < a
-  · rw [if_pos h]; exact ⟨hb, UInt64.le_of_lt h⟩
-  · rw [if_neg h]; exact ⟨ha, UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)⟩
+  · rw [ite_eq_left h]; exact ⟨hb, UInt64.le_of_lt h⟩
+  · rw [ite_eq_right h]; exact ⟨ha, UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)⟩
 
 private theorem u64_le_of_not_ge (a b : UInt64) (h : ¬ (a >= b)) : a ≤ b := by
   have hnotle : ¬ (b.toNat ≤ a.toNat) := fun hle => h (UInt64.le_iff_toNat_le.mpr hle)
@@ -347,17 +516,17 @@ private theorem refill_tail_ok (tb : TokenBucket) (now_ms elapsed_ms added rem_1
           tb := { tb with last_refill_ms := Hiss.min now_ms (add_sat_u64 tb.last_refill_ms step_ms) }
       return tb) := by
   by_cases hadd : added > 0
-  · rw [if_pos hadd]
+  · rw [ite_eq_left hadd]
     by_cases hcap : add_sat_u64 tb.tokens added >= tb.burst
-    · rw [if_pos hcap]
+    · rw [ite_eq_left hcap]
       exact ⟨_, rfl, rfl, rfl, UInt64.le_iff_toNat_le.mpr (Nat.le_refl _),
         fun _ => ⟨UInt64.le_of_lt hlt_ms, UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)⟩⟩
-    · rw [if_neg hcap]
+    · rw [ite_eq_right hcap]
       obtain ⟨lm, lr, hdiv, _, _⟩ := div_rem_u64_pos rem_1000 tb.rate_per_sec hrate
       simp only [hdiv, bind, Except.bind, pure, Except.pure]
       exact ⟨_, rfl, rfl, rfl, u64_le_of_not_ge _ _ hcap,
         fun _ => hiss_min_bounds _ _ _ (UInt64.le_of_lt hlt_ms) (add_sat_u64_ge_left _ _)⟩
-  · rw [if_neg hadd]
+  · rw [ite_eq_right hadd]
     exact ⟨tb, rfl, rfl, rfl, htb,
       fun _ => ⟨UInt64.le_iff_toNat_le.mpr (Nat.le_refl _), UInt64.le_of_lt hlt_ms⟩⟩
 
@@ -393,10 +562,10 @@ private theorem refill_after_hi (tb : TokenBucket) (now_ms elapsed_ms prod_lo pr
           tb := { tb with last_refill_ms := Hiss.min now_ms (add_sat_u64 tb.last_refill_ms step_ms) }
       return tb) := by
   by_cases hhi : prod_hi >= 1000
-  · rw [if_pos hhi]
+  · rw [ite_eq_left hhi]
     exact ⟨_, rfl, rfl, rfl, UInt64.le_iff_toNat_le.mpr (Nat.le_refl _),
       fun _ => ⟨UInt64.le_of_lt hlt_ms, UInt64.le_iff_toNat_le.mpr (Nat.le_refl _)⟩⟩
-  · rw [if_neg hhi]
+  · rw [ite_eq_right hhi]
     have h1000 : 0 < (1000 : UInt64).toNat := by
       rw [show (1000 : UInt64).toNat = 1000 by decide]; exact Nat.zero_lt_succ 999
     apply div_rem_u64_bind_ok _ 1000 h1000 _ (refill_post tb now_ms)
@@ -419,10 +588,10 @@ theorem token_bucket_refill_invariant (tb : TokenBucket) (now_ms : UInt64)
   change refill_post tb now_ms (token_bucket_refill tb now_ms)
   unfold token_bucket_refill
   by_cases hcond : (!((now_ms > tb.last_refill_ms) && (tb.rate_per_sec > 0))) = true
-  · rw [if_pos hcond]
+  · rw [ite_eq_left hcond]
     exact ⟨tb, rfl, rfl, rfl, htb,
       fun hlt => ⟨UInt64.le_iff_toNat_le.mpr (Nat.le_refl _), UInt64.le_of_lt hlt⟩⟩
-  · rw [if_neg hcond]
+  · rw [ite_eq_right hcond]
     have htrue : ((now_ms > tb.last_refill_ms) && (tb.rate_per_sec > 0)) = true := by
       cases hc : ((now_ms > tb.last_refill_ms) && (tb.rate_per_sec > 0))
       · exact absurd (by simp [hc]) hcond

@@ -16,14 +16,11 @@ theorem validate_h2_field_name_rejects_empty_and_bare_colon :
     validate_h2_field_name #[58] = .ok false := by
   decide
 
-set_option maxRecDepth 2000 in
-theorem validate_h2_field_name_vectors :
-    validate_h2_field_name ":method".toUTF8.data = .ok true ∧
-    validate_h2_field_name "content-type".toUTF8.data = .ok true ∧
-    validate_h2_field_name "Content-Type".toUTF8.data = .ok false ∧
-    validate_h2_field_name ":METHOD".toUTF8.data = .ok false ∧
-    validate_h2_field_name "bad name".toUTF8.data = .ok false := by
-  decide
+#guard validate_h2_field_name ":method".toUTF8.data == .ok true
+#guard validate_h2_field_name "content-type".toUTF8.data == .ok true
+#guard validate_h2_field_name "Content-Type".toUTF8.data == .ok false
+#guard validate_h2_field_name ":METHOD".toUTF8.data == .ok false
+#guard validate_h2_field_name "bad name".toUTF8.data == .ok false
 
 theorem is_forbidden_authority_byte_rejects_ctl_del_and_delims (b : UInt8)
     (h : b ≤ 0x20 ∨ b ≥ 0x7F ∨ b = 47 ∨ b = 63 ∨ b = 35 ∨ b = 64 ∨ b = 44 ∨ b = 92) :

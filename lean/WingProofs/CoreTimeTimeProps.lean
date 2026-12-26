@@ -20,14 +20,14 @@ open Hiss
 open WingProofs.Gen.CoreTimeTime
 
 -- `compare` is reflexive.
-theorem compare_refl (t : Time) : Gen.CoreTimeTime.compare t t = 0 := by
-  unfold Gen.CoreTimeTime.compare
+theorem compare_refl (t : Time) : Gen.CoreTimeTime.compare__Time__Time t t = 0 := by
+  unfold Gen.CoreTimeTime.compare__Time__Time
   simp [Id.run, pure, Pure.pure]
 
 -- `compare` only ever produces `-1`, `0`, or `1`.
 theorem compare_range (a b : Time) :
-    Gen.CoreTimeTime.compare a b = -1 ∨ Gen.CoreTimeTime.compare a b = 0 ∨ Gen.CoreTimeTime.compare a b = 1 := by
-  unfold Gen.CoreTimeTime.compare
+    Gen.CoreTimeTime.compare__Time__Time a b = -1 ∨ Gen.CoreTimeTime.compare__Time__Time a b = 0 ∨ Gen.CoreTimeTime.compare__Time__Time a b = 1 := by
+  unfold Gen.CoreTimeTime.compare__Time__Time
   dsimp only [Id.run, pure, Pure.pure]
   split
   · split
@@ -42,8 +42,8 @@ theorem compare_range (a b : Time) :
 -- `compare a b = 0` iff `a` and `b` represent the same instant (`wall_sec` and `nsec` agree),
 -- independent of `tz_offset`.
 theorem compare_zero_iff (a b : Time) :
-    Gen.CoreTimeTime.compare a b = 0 ↔ a.wall_sec = b.wall_sec ∧ a.nsec = b.nsec := by
-  unfold Gen.CoreTimeTime.compare
+    Gen.CoreTimeTime.compare__Time__Time a b = 0 ↔ a.wall_sec = b.wall_sec ∧ a.nsec = b.nsec := by
+  unfold Gen.CoreTimeTime.compare__Time__Time
   dsimp only [Id.run, pure, Pure.pure]
   by_cases hw : a.wall_sec = b.wall_sec
   · simp only [hw, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
@@ -56,8 +56,8 @@ theorem compare_zero_iff (a b : Time) :
 
 -- `compare` is strictly antisymmetric (`compare a b = -compare b a`).
 theorem compare_antisymm (a b : Time) :
-    Gen.CoreTimeTime.compare a b = -Gen.CoreTimeTime.compare b a := by
-  unfold Gen.CoreTimeTime.compare
+    Gen.CoreTimeTime.compare__Time__Time a b = -Gen.CoreTimeTime.compare__Time__Time b a := by
+  unfold Gen.CoreTimeTime.compare__Time__Time
   dsimp only [Id.run, pure, Pure.pure]
   by_cases hw : a.wall_sec = b.wall_sec
   · simp only [hw, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
@@ -95,7 +95,7 @@ theorem compare_antisymm (a b : Time) :
 -- Exact lexicographic characterization of `before`.
 theorem before_iff (a b : Time) :
     before a b = true ↔ a.wall_sec < b.wall_sec ∨ (a.wall_sec = b.wall_sec ∧ a.nsec < b.nsec) := by
-  unfold before Gen.CoreTimeTime.compare
+  unfold before Gen.CoreTimeTime.compare__Time__Time
   dsimp only [Id.run, pure, Pure.pure]
   by_cases hw : a.wall_sec = b.wall_sec
   · simp only [hw, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
@@ -159,15 +159,15 @@ theorem before_after_duality (a b : Time) :
 theorem utc_invariants (t : Time) :
     tz_offset (utc t) = 0 ∧
     utc (utc t) = utc t ∧
-    Gen.CoreTimeTime.compare (utc t) t = 0 ∧
+    Gen.CoreTimeTime.compare__Time__Time (utc t) t = 0 ∧
     unix_1 (utc t) = unix_1 t ∧
-    is_zero (utc t) = is_zero t := by
+    is_zero__Time (utc t) = is_zero__Time t := by
   refine ⟨rfl, rfl, (compare_zero_iff (utc t) t).mpr ⟨rfl, rfl⟩, rfl, rfl⟩
 
-#guard Gen.CoreTimeTime.compare { wall_sec := 10, nsec := 5 } { wall_sec := 10, nsec := 6 } == -1
-#guard Gen.CoreTimeTime.compare { wall_sec := 10, nsec := 5, tz_offset := 3600 } { wall_sec := 10, nsec := 5, tz_offset := -3600 } == 0
+#guard Gen.CoreTimeTime.compare__Time__Time { wall_sec := 10, nsec := 5 } { wall_sec := 10, nsec := 6 } == -1
+#guard Gen.CoreTimeTime.compare__Time__Time { wall_sec := 10, nsec := 5, tz_offset := 3600 } { wall_sec := 10, nsec := 5, tz_offset := -3600 } == 0
 #guard before { wall_sec := 10, nsec := 5 } { wall_sec := 10, nsec := 6 } == true
 #guard after { wall_sec := 10, nsec := 6 } { wall_sec := 10, nsec := 5 } == true
-#guard is_zero { wall_sec := 0, nsec := 0, tz_offset := 3600 } == true
+#guard is_zero__Time { wall_sec := 0, nsec := 0, tz_offset := 3600 } == true
 
 end WingProofs.CoreTimeTimeProps

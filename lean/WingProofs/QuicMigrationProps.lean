@@ -60,14 +60,14 @@ theorem path_amplification_limit_exact (rx : UInt64) :
 
 theorem can_send_validated_always_true (path : QuicPath) (n : UInt64)
     (hv : path.state = PathValidationState.Validated) :
-    can_send path n = .ok true := by
-  unfold can_send
+    can_send__QuicPath__u64 path n = .ok true := by
+  unfold can_send__QuicPath__u64
   simp [hv, pure, Except.pure]
 
 theorem can_send_unvalidated_enforces_3x_no_overflow (path : QuicPath) (n : UInt64)
     (hunv : path.state ≠ PathValidationState.Validated) :
-    can_send path n = .ok (decide (path.bytes_sent.toNat + n.toNat ≤ min (3 * path.bytes_received.toNat) (2 ^ 64 - 1))) := by
-  unfold can_send
+    can_send__QuicPath__u64 path n = .ok (decide (path.bytes_sent.toNat + n.toNat ≤ min (3 * path.bytes_received.toNat) (2 ^ 64 - 1))) := by
+  unfold can_send__QuicPath__u64
   have hne : (path.state != PathValidationState.Validated) = true := bne_iff_ne.mpr hunv
   have hs : path.bytes_sent.toNat < 2 ^ 64 := path.bytes_sent.toBitVec.isLt
   have hn : n.toNat < 2 ^ 64 := n.toBitVec.isLt

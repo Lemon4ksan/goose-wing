@@ -30,10 +30,10 @@ open WingProofs.Gen.QuicPacket
 #guard decode_packet_number_checked (QUIC_MAX_PN + 1) 0 1 == (0, false)
 #guard decode_packet_number_checked QUIC_MAX_PN 0x00 1 == (0x4000000000000000, false)
 #guard decode_packet_number_checked (QUIC_MAX_PN - 1) 0xFF 1 == (QUIC_MAX_PN, true)
-#guard can_send { bytes_received := 1200, bytes_sent := 0, is_validated := false } 3600 == true
-#guard can_send { bytes_received := 1200, bytes_sent := 0, is_validated := false } 3601 == false
-#guard can_send { bytes_received := 0, bytes_sent := 0, is_validated := false } 1 == false
-#guard can_send { bytes_received := 0, bytes_sent := 0, is_validated := true } 0xFFFFFFFFFFFFFFFF == true
+#guard can_send__PathState__u64 { bytes_received := 1200, bytes_sent := 0, is_validated := false } 3600 == true
+#guard can_send__PathState__u64 { bytes_received := 1200, bytes_sent := 0, is_validated := false } 3601 == false
+#guard can_send__PathState__u64 { bytes_received := 0, bytes_sent := 0, is_validated := false } 1 == false
+#guard can_send__PathState__u64 { bytes_received := 0, bytes_sent := 0, is_validated := true } 0xFFFFFFFFFFFFFFFF == true
 #guard add_sat_u64 0xFFFFFFFFFFFFFFFF 1 == 0xFFFFFFFFFFFFFFFF
 #guard add_sat_u64 10 20 == 30
 
@@ -67,7 +67,7 @@ theorem stream_id_low_bits_spec (id : UInt64) :
         cases i' with
         | zero =>
             simp only [Nat.testBit_eq_decide_div_mod_eq, show (2 : Nat) / 2 ^ 1 % 2 = 1 by decide,
-                       decide_true, Bool.and_true, Nat.pow_one]
+                       decide_true, Bool.and_true]
             apply Bool.eq_iff_iff.mpr
             simp only [decide_eq_true_eq]
             omega
@@ -167,7 +167,7 @@ theorem ct_lt_u64_spec (a b : UInt64) :
                    Bool.true_or, true_iff]
         omega
       · simp only [hx_hi, hy_hi, show ¬ (2 ^ 63 ≤ (x - y).toNat) by omega,
-                   decide_true, decide_false, Bool.not_false, Bool.false_and, Bool.and_false,
+                   decide_false, Bool.not_false, Bool.and_false,
                    Bool.false_or, Bool.false_eq_true, false_iff]
         omega
     · have hlt : x.toNat < y.toNat := by
@@ -187,7 +187,7 @@ theorem ct_lt_u64_spec (a b : UInt64) :
                    Bool.true_or, true_iff]
         exact hlt
       · simp only [hx_hi, hy_hi, show 2 ^ 63 ≤ (x - y).toNat by omega,
-                   decide_true, decide_false, Bool.not_false, Bool.false_and, Bool.true_and,
+                   decide_true, decide_false, Bool.not_false, Bool.true_and,
                    Bool.false_or, Bool.true_xor, Bool.not_false, true_iff]
         exact hlt
   unfold ct_lt_u64
@@ -207,7 +207,7 @@ theorem add_sat_u64_spec (a b : UInt64) :
       omega
     simp only [h, hno, ↓reduceIte, show (0 : UInt64) - (0 &&& 1) = 0 by decide]
     apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
-    simp [BitVec.getLsbD_or, BitVec.getLsbD_zero]
+    simp
   · have hovf : a + b < a := by
       apply UInt64.lt_iff_toNat_lt.mpr
       rw [UInt64.toNat_add, Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)]
@@ -238,14 +238,14 @@ theorem add_sat_u64_ge_left (a b : UInt64) : a ≤ add_sat_u64 a b := by
 
 theorem can_send_validated (path : PathState) (n : UInt64)
     (hv : path.is_validated = true) :
-    can_send path n = true := by
-  simp [can_send, hv, Id.run, pure, Pure.pure]
+    can_send__PathState__u64 path n = true := by
+  simp [can_send__PathState__u64, hv, Id.run, pure, Pure.pure]
 
 theorem can_send_unvalidated_bound (path : PathState) (n : UInt64)
-    (huv : path.is_validated = false) (hok : can_send path n = true) :
+    (huv : path.is_validated = false) (hok : can_send__PathState__u64 path n = true) :
     path.bytes_sent.toNat + n.toNat < 2 ^ 64 ∧
     path.bytes_sent.toNat + n.toNat ≤ 3 * path.bytes_received.toNat := by
-  simp only [can_send, PATH_AMPLIFICATION_CAP, huv, Bool.false_eq_true, ↓reduceIte,
+  simp only [can_send__PathState__u64, PATH_AMPLIFICATION_CAP, huv, Bool.false_eq_true, ↓reduceIte,
              Id.run, pure, Pure.pure] at hok
   have hno_ovf : path.bytes_sent.toNat + n.toNat < 2 ^ 64 := by
     apply Classical.byContradiction
@@ -264,7 +264,7 @@ theorem can_send_unvalidated_bound (path : PathState) (n : UInt64)
     have hmax : (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 := by decide
     rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), hmax] at h1
     omega
-  simp only [hnot_lt, ↓reduceIte, decide_eq_true_eq] at hok
+  simp only [hnot_lt, ↓reduceIte] at hok
   have hsum : (path.bytes_sent + n).toNat = path.bytes_sent.toNat + n.toNat := by
     rw [UInt64.toNat_add, Nat.mod_eq_of_lt hno_ovf]
   refine ⟨hno_ovf, ?_⟩
@@ -286,7 +286,7 @@ theorem can_send_unvalidated_bound (path : PathState) (n : UInt64)
     exact hle
 
 theorem on_bytes_sent_preserves_3x (path : PathState) (n : UInt64)
-    (huv : path.is_validated = false) (hok : can_send path n = true) :
+    (huv : path.is_validated = false) (hok : can_send__PathState__u64 path n = true) :
     (on_bytes_sent path n).bytes_sent.toNat ≤ 3 * (on_bytes_sent path n).bytes_received.toNat := by
   obtain ⟨hno_ovf, h3x⟩ := can_send_unvalidated_bound path n huv hok
   simp only [on_bytes_sent, Id.run, pure, Pure.pure, add_sat_u64_spec, hno_ovf, ↓reduceIte]
@@ -301,13 +301,13 @@ theorem on_bytes_received_monotone (path : PathState) (rx : UInt64) :
   exact add_sat_u64_ge_left _ _
 
 theorem on_bytes_received_preserves_can_send (path : PathState) (rx n : UInt64)
-    (hok : can_send path n = true) :
-    can_send (on_bytes_received path rx) n = true := by
+    (hok : can_send__PathState__u64 path n = true) :
+    can_send__PathState__u64 (on_bytes_received path rx) n = true := by
   cases hv : path.is_validated
   · obtain ⟨hno_ovf, h3x⟩ := can_send_unvalidated_bound path n hv hok
     have ⟨hmono, hsent, hval⟩ := on_bytes_received_monotone path rx
     have hmono' := UInt64.le_iff_toNat_le.mp hmono
-    simp only [can_send, PATH_AMPLIFICATION_CAP, hval, hv, hsent, Bool.false_eq_true, ↓reduceIte,
+    simp only [can_send__PathState__u64, PATH_AMPLIFICATION_CAP, hval, hv, hsent, Bool.false_eq_true, ↓reduceIte,
                Id.run, pure, Pure.pure]
     have hnot_lt : ¬ (0xFFFFFFFFFFFFFFFF - path.bytes_sent < n) := by
       intro hlt
@@ -337,14 +337,14 @@ theorem on_bytes_received_preserves_can_send (path : PathState) (rx n : UInt64)
         rw [UInt64.toNat_mul, h3, Nat.mod_eq_of_lt (by omega)]
       rw [hsum, hmul]
       omega
-  · simp [can_send, on_bytes_received, hv, Id.run, pure, Pure.pure]
+  · simp [can_send__PathState__u64, on_bytes_received, hv, Id.run, pure, Pure.pure]
 
 theorem can_send_zero_rx_blocked (path : PathState) (n : UInt64)
     (huv : path.is_validated = false) (hrx : path.bytes_received = 0) (hn : 0 < n) :
-    can_send path n = false := by
+    can_send__PathState__u64 path n = false := by
   apply Classical.byContradiction
   intro hok
-  have hok' : can_send path n = true := by cases h : can_send path n <;> simp_all
+  have hok' : can_send__PathState__u64 path n = true := by cases h : can_send__PathState__u64 path n <;> simp_all
   have ⟨_, h3x⟩ := can_send_unvalidated_bound path n huv hok'
   rw [hrx] at h3x
   have hpos := UInt64.lt_iff_toNat_lt.mp hn
@@ -352,8 +352,8 @@ theorem can_send_zero_rx_blocked (path : PathState) (n : UInt64)
   omega
 
 theorem validate_enables_send (path : PathState) (n : UInt64) :
-    (validate path).is_validated = true ∧ can_send (validate path) n = true := by
-  simp [validate, can_send, Id.run, pure, Pure.pure]
+    (validate path).is_validated = true ∧ can_send__PathState__u64 (validate path) n = true := by
+  simp [validate, can_send__PathState__u64, Id.run, pure, Pure.pure]
 
 -- ---- Packet number reconstruction (RFC 9000 Appendix A.3) ----
 
@@ -473,35 +473,35 @@ private theorem pn_len_cases (pn_len : UInt8) (h : 1 ≤ pn_len ∧ pn_len ≤ 4
 private theorem shl_1_8 : Hiss.shl (1 : UInt64) 8 = 0x100 := by
   rw [shl_u64_nat_eq, show UInt64.ofNat (8 % 64) = 8 by decide]
   apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
-  simp [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+  simp
 private theorem shl_1_16 : Hiss.shl (1 : UInt64) 16 = 0x10000 := by
   rw [shl_u64_nat_eq, show UInt64.ofNat (16 % 64) = 16 by decide]
   apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
-  simp [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+  simp
 private theorem shl_1_24 : Hiss.shl (1 : UInt64) 24 = 0x1000000 := by
   rw [shl_u64_nat_eq, show UInt64.ofNat (24 % 64) = 24 by decide]
   apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
-  simp [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+  simp
 private theorem shl_1_32 : Hiss.shl (1 : UInt64) 32 = 0x100000000 := by
   rw [shl_u64_nat_eq, show UInt64.ofNat (32 % 64) = 32 by decide]
   apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
-  simp [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+  simp
 private theorem shl_cast_1_3 : Hiss.shl (Hiss.cast (1 : UInt8) : UInt64) 3 = 8 := by
   rw [shl_u64_nat_eq, cast_u8_u64_eq, show UInt64.ofNat (3 % 64) = 3 by decide]
   apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
-  simp [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+  simp
 private theorem shl_cast_2_3 : Hiss.shl (Hiss.cast (2 : UInt8) : UInt64) 3 = 16 := by
   rw [shl_u64_nat_eq, cast_u8_u64_eq, show UInt64.ofNat (3 % 64) = 3 by decide]
   apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
-  simp [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+  simp
 private theorem shl_cast_3_3 : Hiss.shl (Hiss.cast (3 : UInt8) : UInt64) 3 = 24 := by
   rw [shl_u64_nat_eq, cast_u8_u64_eq, show UInt64.ofNat (3 % 64) = 3 by decide]
   apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
-  simp [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+  simp
 private theorem shl_cast_4_3 : Hiss.shl (Hiss.cast (4 : UInt8) : UInt64) 3 = 32 := by
   rw [shl_u64_nat_eq, cast_u8_u64_eq, show UInt64.ofNat (3 % 64) = 3 by decide]
   apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
-  simp [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+  simp
 
 /-- When `decode_packet_number_checked` succeeds, the reconstructed PN keeps the truncated
 low `8 * pn_len` bits verbatim (RFC 9000 Appendix A.3). -/
@@ -533,7 +533,7 @@ private theorem add_sub_win_mod (x win : UInt64) (hwin_pos : 0 < win.toNat)
     have hxn : win.toNat ≤ x.toNat := UInt64.le_iff_toNat_le.mp hle
     rw [← Nat.add_mod_right (x.toNat - 2 ^ k) (2 ^ k), show x.toNat - 2 ^ k + 2 ^ k = x.toNat by omega]
 
-private theorem cand_and_mask (exp trunc win : UInt64) (k : Nat) (hk : k < 64)
+private theorem cand_and_mask (exp trunc win : UInt64) (k : Nat) (_hk : k < 64)
     (hwk : win.toNat = 2 ^ k) (ht : trunc < win) :
     ((exp &&& ~~~(win - 1)) ||| trunc) &&& (win - 1) = trunc := by
   have hm_nat : (win - 1).toNat = 2 ^ k - 1 := by
@@ -689,7 +689,7 @@ private theorem pn_roundtrip_alg (largest full_pn win : UInt64) (k : Nat)
       unfold QUIC_PN_LIMIT
       rw [shl_u64_nat_eq, show UInt64.ofNat (62 % 64) = 62 by decide]
       apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
-      simp [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+      simp
     rw [this]; decide
   have hwin_eq_2half : 2 ^ k = 2 * 2 ^ (k - 1) := by
     have hk_pow : 2 ^ k = 2 ^ ((k - 1) + 1) := congrArg (2 ^ ·) (by omega)
@@ -834,11 +834,11 @@ private theorem pn_roundtrip_alg (largest full_pn win : UInt64) (k : Nat)
         rw [hlow_n] at hle'
         omega
       simp only [hge, hnot_lo, hroom_up, hnot_hi, ↓reduceIte,
-                 Bool.false_and, Bool.false_eq_true, decide_true, decide_false]
+                 Bool.false_and, Bool.false_eq_true, decide_false]
       rw [hcf]
       simp only [hf, decide_true]
     · simp only [hge, hroom_up, hnot_hi, ↓reduceIte,
-                 Bool.false_and, Bool.false_eq_true, decide_true, decide_false]
+                 Bool.false_and, Bool.false_eq_true, decide_false]
       rw [hcf]
       simp only [hf, decide_true]
   · have hge : largest + 1 >= Hiss.shr win 1 := UInt64.le_iff_toNat_le.mpr (by omega)
@@ -878,7 +878,7 @@ private theorem pn_roundtrip_alg (largest full_pn win : UInt64) (k : Nat)
                  Bool.and_self, decide_true]
       rw [hres]; simp only [hf, decide_true]
 
-private theorem hhi_bits_for (win : UInt64) (k : Nat) (hk : k < 64)
+private theorem hhi_bits_for (win : UInt64) (k : Nat) (_hk : k < 64)
     (hwk : win.toNat = 2 ^ k) :
     ∀ x : UInt64, (x &&& ~~~(win - 1)).toNat = (x.toNat / 2 ^ k) * 2 ^ k := by
   intro x

@@ -456,7 +456,7 @@ theorem decode_varint_cursor_ok_spec (src : Array UInt8) (idx : Int64)
     refine ⟨v, idx + Int64.ofNat vl, ?_, hv_le, hnext_to, by omega⟩
     simp only [hvl, show (Int64.ofNat 8 == 1) = false by decide,
                show (Int64.ofNat 8 == 2) = false by decide,
-               show (Int64.ofNat 8 == 4) = false by decide, ↓reduceIte]
+               show (Int64.ofNat 8 == 4) = false by decide]
     rw [hv]
     rfl
 
