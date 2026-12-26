@@ -357,109 +357,128 @@ type wireOutcome struct {
 }
 
 func classifyResponse(conn net.Conn, hsRx *trafficState, appRx *trafficState, timeout time.Duration) wireOutcome {
-	_ = conn.SetReadDeadline(time.Now().Add(timeout))
-	buf := make([]byte, 8192)
-	n, err := conn.Read(buf)
-	if n == 0 {
-		if err == nil {
-			return wireOutcome{kind: "EOF", detail: "clean EOF (0 bytes)"}
-		}
-		if ne, ok := err.(net.Error); ok && ne.Timeout() {
+	// Skip valid RFC 8446 Section 4.6.1 server NewSessionTicket post-handshake records
+	// before classifying the peer's response (e.g. a following encrypted fatal Alert).
+	var pending []byte
+	deadline := time.Now().Add(timeout)
+	for attempts := 0; attempts < 8; attempts++ {
+		rem := time.Until(deadline)
+		if rem <= 0 {
 			return wireOutcome{kind: "TIMEOUT", detail: "read timeout (no response/close)"}
 		}
-		if errors.Is(err, io.EOF) {
-			return wireOutcome{kind: "EOF", detail: "clean EOF"}
-		}
-		return wireOutcome{kind: "RST", detail: fmt.Sprintf("read error: %v", err)}
-	}
-	raw := buf[:n]
-	// Parse first record if possible
-	if len(raw) >= 5 {
-		recTyp := raw[0]
-		recVer := binary.BigEndian.Uint16(raw[1:3])
-		recLen := int(binary.BigEndian.Uint16(raw[3:5]))
-		// Read rest of record if partial
-		for len(raw) < 5+recLen && recLen <= 18432 {
-			_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
-			more := make([]byte, 5+recLen-len(raw))
-			m, rerr := conn.Read(more)
-			if m > 0 {
-				raw = append(raw, more[:m]...)
+		if len(pending) < 5 {
+			_ = conn.SetReadDeadline(deadline)
+			buf := make([]byte, 8192)
+			n, err := conn.Read(buf)
+			if n == 0 {
+				if err == nil {
+					return wireOutcome{kind: "EOF", detail: "clean EOF (0 bytes)"}
+				}
+				if ne, ok := err.(net.Error); ok && ne.Timeout() {
+					return wireOutcome{kind: "TIMEOUT", detail: "read timeout (no response/close)"}
+				}
+				if errors.Is(err, io.EOF) {
+					return wireOutcome{kind: "EOF", detail: "clean EOF"}
+				}
+				return wireOutcome{kind: "RST", detail: fmt.Sprintf("read error: %v", err)}
 			}
-			if rerr != nil {
-				break
-			}
+			pending = append(pending, buf[:n]...)
 		}
-		if recTyp == RecAlert && recLen >= 2 && len(raw) >= 7 {
-			return wireOutcome{
-				raw:        raw,
-				kind:       "ALERT",
-				alertLevel: raw[5],
-				alertDesc:  raw[6],
-				detail:     fmt.Sprintf("plain Alert(level=%d, desc=%s) hex=%x", raw[5], alertName(raw[6]), raw[:minInt(len(raw), 16)]),
-			}
-		}
-		if recTyp == RecAppData && len(raw) >= 5+recLen {
-			rec := tlsRecord{typ: recTyp, ver: recVer, payload: raw[5 : 5+recLen]}
-			if appRx != nil {
-				if it, pt, oerr := appRx.openRecord(rec); oerr == nil {
-					if it == RecAlert && len(pt) >= 2 {
-						return wireOutcome{
-							raw:        raw,
-							kind:       "ENC_ALERT",
-							alertLevel: pt[0],
-							alertDesc:  pt[1],
-							detail:     fmt.Sprintf("enc(app) Alert(level=%d, desc=%s)", pt[0], alertName(pt[1])),
-						}
-					}
-					return wireOutcome{
-						raw:    raw,
-						kind:   "APPDATA",
-						detail: fmt.Sprintf("enc(app) innerType=%d len=%d preview=%q", it, len(pt), truncStr(string(pt), 60)),
-					}
+		raw := pending
+		// Parse first record if possible
+		if len(raw) >= 5 {
+			recTyp := raw[0]
+			recVer := binary.BigEndian.Uint16(raw[1:3])
+			recLen := int(binary.BigEndian.Uint16(raw[3:5]))
+			// Read rest of record if partial
+			for len(raw) < 5+recLen && recLen <= 18432 {
+				_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+				more := make([]byte, 5+recLen-len(raw))
+				m, rerr := conn.Read(more)
+				if m > 0 {
+					raw = append(raw, more[:m]...)
+				}
+				if rerr != nil {
+					break
 				}
 			}
-			if hsRx != nil {
-				if it, pt, oerr := hsRx.openRecord(rec); oerr == nil {
-					if it == RecAlert && len(pt) >= 2 {
-						return wireOutcome{
-							raw:        raw,
-							kind:       "ENC_ALERT",
-							alertLevel: pt[0],
-							alertDesc:  pt[1],
-							detail:     fmt.Sprintf("enc(hs) Alert(level=%d, desc=%s)", pt[0], alertName(pt[1])),
-						}
-					}
-					return wireOutcome{
-						raw:    raw,
-						kind:   "APPDATA",
-						detail: fmt.Sprintf("enc(hs) innerType=%d len=%d", it, len(pt)),
-					}
+			if recTyp == RecAlert && recLen >= 2 && len(raw) >= 7 {
+				return wireOutcome{
+					raw:        raw,
+					kind:       "ALERT",
+					alertLevel: raw[5],
+					alertDesc:  raw[6],
+					detail:     fmt.Sprintf("plain Alert(level=%d, desc=%s) hex=%x", raw[5], alertName(raw[6]), raw[:minInt(len(raw), 16)]),
 				}
 			}
-			return wireOutcome{
-				raw:    raw,
-				kind:   "APPDATA",
-				detail: fmt.Sprintf("opaque AppData record len=%d hex=%x", recLen, raw[:minInt(len(raw), 24)]),
+			if recTyp == RecAppData && len(raw) >= 5+recLen {
+				rec := tlsRecord{typ: recTyp, ver: recVer, payload: raw[5 : 5+recLen]}
+				tail := raw[5+recLen:]
+				if appRx != nil {
+					if it, pt, oerr := appRx.openRecord(rec); oerr == nil {
+						if it == RecHandshake && len(pt) >= 4 && pt[0] == HSNewSessionTicket {
+							pending = tail
+							continue
+						}
+						if it == RecAlert && len(pt) >= 2 {
+							return wireOutcome{
+								raw:        raw,
+								kind:       "ENC_ALERT",
+								alertLevel: pt[0],
+								alertDesc:  pt[1],
+								detail:     fmt.Sprintf("enc(app) Alert(level=%d, desc=%s)", pt[0], alertName(pt[1])),
+							}
+						}
+						return wireOutcome{
+							raw:    raw,
+							kind:   "APPDATA",
+							detail: fmt.Sprintf("enc(app) innerType=%d len=%d preview=%q", it, len(pt), truncStr(string(pt), 60)),
+						}
+					}
+				}
+				if hsRx != nil {
+					if it, pt, oerr := hsRx.openRecord(rec); oerr == nil {
+						if it == RecAlert && len(pt) >= 2 {
+							return wireOutcome{
+								raw:        raw,
+								kind:       "ENC_ALERT",
+								alertLevel: pt[0],
+								alertDesc:  pt[1],
+								detail:     fmt.Sprintf("enc(hs) Alert(level=%d, desc=%s)", pt[0], alertName(pt[1])),
+							}
+						}
+						return wireOutcome{
+							raw:    raw,
+							kind:   "APPDATA",
+							detail: fmt.Sprintf("enc(hs) innerType=%d len=%d", it, len(pt)),
+						}
+					}
+				}
+				return wireOutcome{
+					raw:    raw,
+					kind:   "APPDATA",
+					detail: fmt.Sprintf("opaque AppData record len=%d hex=%x", recLen, raw[:minInt(len(raw), 24)]),
+				}
+			}
+			if recTyp == RecHandshake {
+				hsType := byte(0xff)
+				if len(raw) >= 6 {
+					hsType = raw[5]
+				}
+				return wireOutcome{
+					raw:    raw,
+					kind:   "HANDSHAKE",
+					detail: fmt.Sprintf("Handshake(type=%d) recLen=%d total=%d hex=%x", hsType, recLen, len(raw), raw[:minInt(len(raw), 24)]),
+				}
 			}
 		}
-		if recTyp == RecHandshake {
-			hsType := byte(0xff)
-			if len(raw) >= 6 {
-				hsType = raw[5]
-			}
-			return wireOutcome{
-				raw:    raw,
-				kind:   "HANDSHAKE",
-				detail: fmt.Sprintf("Handshake(type=%d) recLen=%d total=%d hex=%x", hsType, recLen, len(raw), raw[:minInt(len(raw), 24)]),
-			}
+		return wireOutcome{
+			raw:    raw,
+			kind:   "OTHER",
+			detail: fmt.Sprintf("raw(%dB) hex=%x", len(raw), raw[:minInt(len(raw), 32)]),
 		}
 	}
-	return wireOutcome{
-		raw:    raw,
-		kind:   "OTHER",
-		detail: fmt.Sprintf("raw(%dB) hex=%x", len(raw), raw[:minInt(len(raw), 32)]),
-	}
+	return wireOutcome{kind: "TIMEOUT", detail: "only NewSessionTicket records received"}
 }
 
 func minInt(a, b int) int {
