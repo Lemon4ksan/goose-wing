@@ -63,6 +63,67 @@ const FNV_OFFSET_BASIS:   u64 = 0xCBF29CE484222325;
 const FNV_PRIME:          u64 = 0x00000100000001B3;
 const MAX_CL_I64:         u64 = 0x7FFFFFFFFFFFFFFF;
 
+const QUILL_SLOT_METHOD:     u8 = 0;
+const QUILL_SLOT_SCHEME:     u8 = 1;
+const QUILL_SLOT_AUTHORITY:  u8 = 2;
+const QUILL_SLOT_PATH:       u8 = 3;
+const QUILL_SLOT_STATUS:     u8 = 4;
+const QUILL_SLOT_PROTOCOL:   u8 = 5;
+const QUILL_SLOT_HOST:       u8 = 6;
+const QUILL_SLOT_CL:         u8 = 7;
+const QUILL_SLOT_TE:         u8 = 8;
+const QUILL_SLOT_CONN:       u8 = 9;
+const QUILL_SLOT_KEEP_ALIVE: u8 = 10;
+const QUILL_SLOT_UPGRADE:    u8 = 11;
+const QUILL_SLOT_PROXY_CONN: u8 = 12;
+const QUILL_SLOT_TE_HDR:     u8 = 13;
+const QUILL_SLOT_AUTH:       u8 = 19;
+const QUILL_SLOT_PROXY_AUTH: u8 = 20;
+const QUILL_SLOT_COOKIE:     u8 = 21;
+const QUILL_SLOT_SET_COOKIE: u8 = 22;
+
+const QCLS_TCHAR:   u8 = 0x01;
+const QCLS_H2_NAME: u8 = 0x02;
+const QCLS_FVAL:    u8 = 0x04;
+const QCLS_AUTH:    u8 = 0x08;
+const QCLS_TARGET:  u8 = 0x10;
+const QCLS_SCHEME:  u8 = 0x20;
+
+// Precomputed 2-bit folded FNV-1a Bloom masks for KnownId slots 0..37.
+const QUILL_KNOWN_BLOOM_LUT: const u64[38] = [
+    0x0000010000080000, 0x0000000020000400, 0x4000000001000000, 0x0020000000004000,
+    0x0088000000000000, 0x0020000020000000, 0x0020800000000000, 0x2200000000000000,
+    0x0000100000000001, 0x0000200002000000, 0x0000800100000000, 0x00C0000000000000,
+    0x0000000000004040, 0x0004000002000000, 0x0100000000000001, 0x0000080001000000,
+    0x0020000000000100, 0x0000100000000200, 0x0000002002000000, 0x0000000040400000,
+    0x0000000008040000, 0x8000000000000002, 0x0100000000000000, 0x0000400004000000,
+    0x0800000000040000, 0x0200000000001000, 0x0000040000002000, 0x8000000000000001,
+    0x0000804000000000, 0x0000000000088000, 0x0200004000000000, 0x4000002000000000,
+    0x0004000000000000, 0x0000000000000900, 0x0000840000000000, 0x0000000000080800,
+    0x2000000000800000, 0x0028000000000000,
+];
+
+// Single-byte class bitmask: QCLS_TCHAR | QCLS_H2_NAME | QCLS_FVAL | QCLS_AUTH | QCLS_TARGET |
+// QCLS_SCHEME.
+const QUILL_BYTE_CLS: const u8[256] = [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x04, 0x1F, 0x14, 0x17, 0x1F, 0x1F, 0x1F, 0x1F, 0x1C, 0x1C, 0x1F, 0x3F, 0x14, 0x3F, 0x3F, 0x14,
+    0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x1C, 0x1C, 0x14, 0x1C, 0x14, 0x14,
+    0x14, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D,
+    0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x1C, 0x14, 0x1C, 0x17, 0x1F,
+    0x17, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F,
+    0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x14, 0x17, 0x14, 0x1F, 0x00,
+    0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+    0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+    0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+    0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+    0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+    0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+    0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+    0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+];
+
 // Quirk(HPACK Static Table): index 0 is unused so RFC 7541 1-based indices map directly.
 //   Both quill.goose and hpack.goose share this single source of truth.
 const HPACK_STATIC_NAMES: const u8[:][62] = [
@@ -205,87 +266,277 @@ checkfree inline fn slice_u16_span(buf: const u8[:], off: u16, len: u16) -> cons
     return buf[start..end];
 }
 
-// Dispatches well-known HTTP headers via (len, lower(first_byte)) to (KnownId, static_idx).
+checkfree inline fn quill_case_mask(is_h2: bool) -> u64 {
+    return if is_h2 { 0x2020202020202020 } else { 0 };
+}
+
+checkfree inline fn q_eq_u16(s: const u8[:], off: i64, exp: u16, mask: u16, cm64: u64) -> bool {
+    return ((core::read_le_u16(s, off) ^ exp) & (mask | (cm64 as! u16))) == 0;
+}
+
+checkfree inline fn q_eq_via(s: const u8[:], cm64: u64) -> bool {
+    guard s.len >= 3 else { return false; }
+    let m8:  u8  = 0xDF | (cm64 as! u8);
+    let m16: u16 = 0xDFDF | (cm64 as! u16);
+    return (((s[0] ^ 'v') & m8) | ((core::read_le_u16(s, 1) ^ 0x6169) & m16)) == 0;
+}
+
+checkfree inline fn q_eq_u32(s: const u8[:], off: i64, exp: u32, mask: u32, cm64: u64) -> bool {
+    return ((core::read_le_u32(s, off) ^ exp) & (mask | (cm64 as! u32))) == 0;
+}
+
+checkfree inline fn q_eq2_u32(
+    s:    const u8[:],
+    o1:   i64,
+    e1:   u32,
+    m1:   u32,
+    o2:   i64,
+    e2:   u32,
+    m2:   u32,
+    cm64: u64,
+) -> bool {
+    let cm32 = cm64 as! u32;
+    return (((core::read_le_u32(s, o1) ^ e1) & (m1 | cm32)) |
+        ((core::read_le_u32(s, o2) ^ e2) & (m2 | cm32))) == 0;
+}
+
+checkfree inline fn q_eq_u64(s: const u8[:], off: i64, exp: u64, mask: u64) -> bool {
+    return ((core::read_le_u64(s, off) ^ exp) & mask) == 0;
+}
+
+checkfree inline fn q_eq2_u64(
+    s:  const u8[:],
+    o1: i64,
+    e1: u64,
+    m1: u64,
+    o2: i64,
+    e2: u64,
+    m2: u64,
+) -> bool {
+    return (((core::read_le_u64(s, o1) ^ e1) & m1) |
+        ((core::read_le_u64(s, o2) ^ e2) & m2)) == 0;
+}
+
+checkfree inline fn q_eq3_u64(
+    s:  const u8[:],
+    e0: u64,
+    m0: u64,
+    e1: u64,
+    m1: u64,
+    o2: i64,
+    e2: u64,
+    m2: u64,
+) -> bool {
+    return (((core::read_le_u64(s, 0) ^ e0) & m0) |
+        ((core::read_le_u64(s, 8) ^ e1) & m1) |
+        ((core::read_le_u64(s, o2) ^ e2) & m2)) == 0;
+}
+
+// Dispatches well-known HTTP headers via (len, lower(first_byte)) and masked LE word compares.
+// Returns (slot 0..37 or KNOWN_ID_UNKNOWN, static_idx). Pass `cm64 = 0x2020202020202020` for
+// HTTP/2 exact lowercase or `0` for HTTP/1.1 case-insensitive matching.
 //
 // Example:
-//   name = "Content-Length"
-//   returns: KnownId.ContentLength, static_idx = 28
-inline fn lookup_known_header(name: const u8[:]) -> KnownId, u8 {
+//   name = "Content-Length", cm64 = 0
+//   returns: slot = 7 (ContentLength), static_idx = 28
+inline fn lookup_known_header(name: const u8[:], cm64: u64) -> u8, u8 {
     let n = name.len;
-    guard n >= 2 && n <= 19 else { return KnownId.Unknown, 0; }
+    guard n >= 2 && n <= 19 else { return KNOWN_ID_UNKNOWN, 0; }
     let key = ((n as u16) << 8) | core::to_lower_ascii_byte(name[0]);
     match key {
-        0x0274 => { if core::eq_ascii_fold(name, "te") { return KnownId.TE, 0; } },
-        0x0376 => { if core::eq_ascii_fold(name, "via") { return KnownId.Via, 60; } },
-        0x0468 => { if core::eq_ascii_fold(name, "host") { return KnownId.Host, 38; } },
-        0x0464 => { if core::eq_ascii_fold(name, "date") { return KnownId.Date, 33; } },
-        0x0465 => { if core::eq_ascii_fold(name, "etag") { return KnownId.ETag, 34; } },
-        0x0476 => { if core::eq_ascii_fold(name, "vary") { return KnownId.Vary, 59; } },
-        0x053A => { if core::eq_ascii_fold(name, ":path") { return KnownId.Path, 4; } },
-        0x0572 => { if core::eq_ascii_fold(name, "range") { return KnownId.Range, 50; } },
-        0x0661 => { if core::eq_ascii_fold(name, "accept") { return KnownId.Accept, 19; } },
-        0x0663 => { if core::eq_ascii_fold(name, "cookie") { return KnownId.Cookie, 32; } },
-        0x0665 => { if core::eq_ascii_fold(name, "expect") { return KnownId.Expect, 35; } },
-        0x066F => { if core::eq_ascii_fold(name, "origin") { return KnownId.Origin, 0; } },
-        0x0673 => { if core::eq_ascii_fold(name, "server") { return KnownId.Server, 54; } },
+        0x0274 => {
+            if q_eq_u16(name, 0, 0x6574, 0xDFDF, cm64) { return QUILL_SLOT_TE_HDR, 0; }
+        },
+        0x0376 => {
+            if q_eq_via(name, cm64) { return 37, 60; }
+        },
+        0x0468 => {
+            if q_eq_u32(name, 0, 0x74736F68, 0xDFDFDFDF, cm64) { return QUILL_SLOT_HOST, 38; }
+        },
+        0x0464 => {
+            if q_eq_u32(name, 0, 0x65746164, 0xDFDFDFDF, cm64) { return 25, 33; }
+        },
+        0x0465 => {
+            if q_eq_u32(name, 0, 0x67617465, 0xDFDFDFDF, cm64) { return 27, 34; }
+        },
+        0x0476 => {
+            if q_eq_u32(name, 0, 0x79726176, 0xDFDFDFDF, cm64) { return 31, 59; }
+        },
+        0x053A => {
+            if q_eq2_u32(name, 0, 0x7461703A, 0xDFDFDFFF, 1, 0x68746170, 0xDFDFDFDF, cm64) {
+                return QUILL_SLOT_PATH, 4;
+            }
+        },
+        0x0572 => {
+            if q_eq2_u32(name, 0, 0x676E6172, 0xDFDFDFDF, 1, 0x65676E61, 0xDFDFDFDF, cm64) {
+                return 32, 50;
+            }
+        },
+        0x0661 => {
+            if q_eq2_u32(name, 0, 0x65636361, 0xDFDFDFDF, 2, 0x74706563, 0xDFDFDFDF, cm64) {
+                return 17, 19;
+            }
+        },
+        0x0663 => {
+            if q_eq2_u32(name, 0, 0x6B6F6F63, 0xDFDFDFDF, 2, 0x65696B6F, 0xDFDFDFDF, cm64) {
+                return QUILL_SLOT_COOKIE, 32;
+            }
+        },
+        0x0665 => {
+            if q_eq2_u32(name, 0, 0x65707865, 0xDFDFDFDF, 2, 0x74636570, 0xDFDFDFDF, cm64) {
+                return 15, 35;
+            }
+        },
+        0x066F => {
+            if q_eq2_u32(name, 0, 0x6769726F, 0xDFDFDFDF, 2, 0x6E696769, 0xDFDFDFDF, cm64) {
+                return 29, 0;
+            }
+        },
+        0x0673 => {
+            if q_eq2_u32(name, 0, 0x76726573, 0xDFDFDFDF, 2, 0x72657672, 0xDFDFDFDF, cm64) {
+                return 24, 54;
+            }
+        },
         0x073A => {
-            if core::eq_ascii_fold(name, ":method") { return KnownId.Method, 2; }
-            if core::eq_ascii_fold(name, ":scheme") { return KnownId.Scheme, 6; }
-            if core::eq_ascii_fold(name, ":status") { return KnownId.Status, 8; }
+            if q_eq2_u32(name, 0, 0x74656D3A, 0xDFDFDFFF, 3, 0x646F6874, 0xDFDFDFDF, cm64) {
+                return QUILL_SLOT_METHOD, 2;
+            }
+            if q_eq2_u32(name, 0, 0x6863733A, 0xDFDFDFFF, 3, 0x656D6568, 0xDFDFDFDF, cm64) {
+                return QUILL_SLOT_SCHEME, 6;
+            }
+            if q_eq2_u32(name, 0, 0x6174733A, 0xDFDFDFFF, 3, 0x73757461, 0xDFDFDFDF, cm64) {
+                return QUILL_SLOT_STATUS, 8;
+            }
         },
-        0x0772 => { if core::eq_ascii_fold(name, "referer") { return KnownId.Referer, 51; } },
-        0x0774 => { if core::eq_ascii_fold(name, "trailer") { return KnownId.Trailer, 0; } },
-        0x0775 => { if core::eq_ascii_fold(name, "upgrade") { return KnownId.Upgrade, 0; } },
-        0x086C => { if core::eq_ascii_fold(name, "location") { return KnownId.Location, 46; } },
-        0x093A => { if core::eq_ascii_fold(name, ":protocol") { return KnownId.Protocol, 0; } },
-        0x0A3A => { if core::eq_ascii_fold(name, ":authority") { return KnownId.Authority, 1; } },
+        0x0772 => {
+            if q_eq2_u32(name, 0, 0x65666572, 0xDFDFDFDF, 3, 0x72657265, 0xDFDFDFDF, cm64) {
+                return 30, 51;
+            }
+        },
+        0x0774 => {
+            if q_eq2_u32(name, 0, 0x69617274, 0xDFDFDFDF, 3, 0x72656C69, 0xDFDFDFDF, cm64) {
+                return 14, 0;
+            }
+        },
+        0x0775 => {
+            if q_eq2_u32(name, 0, 0x72677075, 0xDFDFDFDF, 3, 0x65646172, 0xDFDFDFDF, cm64) {
+                return QUILL_SLOT_UPGRADE, 0;
+            }
+        },
+        0x086C => {
+            if q_eq_u64(name, 0, 0x6E6F697461636F6C, 0xDFDFDFDFDFDFDFDF | cm64) { return 28, 46; }
+        },
+        0x093A => {
+            if q_eq2_u64(
+                name, 0, 0x6F636F746F72703A, 0xDFDFDFDFDFDFDFFF | cm64,
+                1, 0x6C6F636F746F7270, 0xDFDFDFDFDFDFDFDF | cm64,
+            ) { return QUILL_SLOT_PROTOCOL, 0; }
+        },
+        0x0A3A => {
+            if q_eq2_u64(
+                name, 0, 0x69726F687475613A, 0xDFDFDFDFDFDFDFFF | cm64,
+                2, 0x797469726F687475, 0xDFDFDFDFDFDFDFDF | cm64,
+            ) { return QUILL_SLOT_AUTHORITY, 1; }
+        },
         0x0A63 => {
-            if core::eq_ascii_fold(name, "connection") { return KnownId.Connection, 0; }
+            if q_eq2_u64(
+                name, 0, 0x697463656E6E6F63, 0xDFDFDFDFDFDFDFDF | cm64,
+                2, 0x6E6F697463656E6E, 0xDFDFDFDFDFDFDFDF | cm64,
+            ) { return QUILL_SLOT_CONN, 0; }
         },
-        0x0A6B => { if core::eq_ascii_fold(name, "keep-alive") { return KnownId.KeepAlive, 0; } },
-        0x0A73 => { if core::eq_ascii_fold(name, "set-cookie") { return KnownId.SetCookie, 55; } },
-        0x0A75 => { if core::eq_ascii_fold(name, "user-agent") { return KnownId.UserAgent, 58; } },
+        0x0A6B => {
+            if q_eq2_u64(
+                name, 0, 0x696C612D7065656B, 0xDFDFDFFFDFDFDFDF | cm64,
+                2, 0x6576696C612D7065, 0xDFDFDFDFDFFFDFDF | cm64,
+            ) { return QUILL_SLOT_KEEP_ALIVE, 0; }
+        },
+        0x0A73 => {
+            if q_eq2_u64(
+                name, 0, 0x6B6F6F632D746573, 0xDFDFDFDFFFDFDFDF | cm64,
+                2, 0x65696B6F6F632D74, 0xDFDFDFDFDFDFFFDF | cm64,
+            ) { return QUILL_SLOT_SET_COOKIE, 55; }
+        },
+        0x0A75 => {
+            if q_eq2_u64(
+                name, 0, 0x6567612D72657375, 0xDFDFDFFFDFDFDFDF | cm64,
+                2, 0x746E6567612D7265, 0xDFDFDFDFDFFFDFDF | cm64,
+            ) { return 23, 58; }
+        },
         0x0C63 => {
-            if core::eq_ascii_fold(name, "content-type") { return KnownId.ContentType, 31; }
+            if q_eq2_u64(
+                name, 0, 0x2D746E65746E6F63, 0xFFDFDFDFDFDFDFDF | cm64,
+                4, 0x657079742D746E65, 0xDFDFDFDFFFDFDFDF | cm64,
+            ) { return 16, 31; }
         },
         0x0D61 => {
-            if core::eq_ascii_fold(name, "authorization") { return KnownId.Authorization, 23; }
+            if q_eq2_u64(
+                name, 0, 0x7A69726F68747561, 0xDFDFDFDFDFDFDFDF | cm64,
+                5, 0x6E6F6974617A6972, 0xDFDFDFDFDFDFDFDF | cm64,
+            ) { return QUILL_SLOT_AUTH, 23; }
         },
         0x0D63 => {
-            if core::eq_ascii_fold(name, "cache-control") { return KnownId.CacheControl, 24; }
-            if core::eq_ascii_fold(name, "content-range") { return KnownId.ContentRange, 30; }
+            if q_eq2_u64(
+                name, 0, 0x6F632D6568636163, 0xDFDFFFDFDFDFDFDF | cm64,
+                5, 0x6C6F72746E6F632D, 0xDFDFDFDFDFDFDFFF | cm64,
+            ) { return 26, 24; }
+            if q_eq2_u64(
+                name, 0, 0x2D746E65746E6F63, 0xFFDFDFDFDFDFDFDF | cm64,
+                5, 0x65676E61722D746E, 0xDFDFDFDFDFFFDFDF | cm64,
+            ) { return 34, 30; }
         },
         0x0D69 => {
-            if core::eq_ascii_fold(name, "if-none-match") { return KnownId.IfNoneMatch, 41; }
+            if q_eq2_u64(
+                name, 0, 0x2D656E6F6E2D6669, 0xFFDFDFDFDFFFDFDF | cm64,
+                5, 0x686374616D2D656E, 0xDFDFDFDFDFFFDFDF | cm64,
+            ) { return 36, 41; }
         },
         0x0D6C => {
-            if core::eq_ascii_fold(name, "last-modified") { return KnownId.LastModified, 44; }
+            if q_eq2_u64(
+                name, 0, 0x646F6D2D7473616C, 0xDFDFDFFFDFDFDFDF | cm64,
+                5, 0x6465696669646F6D, 0xDFDFDFDFDFDFDFDF | cm64,
+            ) { return 35, 44; }
         },
         0x0E63 => {
-            if core::eq_ascii_fold(name, "content-length") { return KnownId.ContentLength, 28; }
+            if q_eq2_u64(
+                name, 0, 0x2D746E65746E6F63, 0xFFDFDFDFDFDFDFDF | cm64,
+                6, 0x6874676E656C2D74, 0xDFDFDFDFDFDFFFDF | cm64,
+            ) { return QUILL_SLOT_CL, 28; }
         },
         0x0F61 => {
-            if core::eq_ascii_fold(name, "accept-encoding") { return KnownId.AcceptEncoding, 16; }
+            if q_eq2_u64(
+                name, 0, 0x652D747065636361, 0xDFFFDFDFDFDFDFDF | cm64,
+                7, 0x676E69646F636E65, 0xDFDFDFDFDFDFDFDF | cm64,
+            ) { return 18, 16; }
         },
         0x1063 => {
-            if core::eq_ascii_fold(name, "content-encoding") { return KnownId.ContentEncoding, 26; }
+            if q_eq2_u64(
+                name, 0, 0x2D746E65746E6F63, 0xFFDFDFDFDFDFDFDF | cm64,
+                8, 0x676E69646F636E65, 0xDFDFDFDFDFDFDFDF | cm64,
+            ) { return 33, 26; }
         },
         0x1070 => {
-            if core::eq_ascii_fold(name, "proxy-connection") { return KnownId.ProxyConnection, 0; }
+            if q_eq2_u64(
+                name, 0, 0x6F632D79786F7270, 0xDFDFFFDFDFDFDFDF | cm64,
+                8, 0x6E6F697463656E6E, 0xDFDFDFDFDFDFDFDF | cm64,
+            ) { return QUILL_SLOT_PROXY_CONN, 0; }
         },
         0x1174 => {
-            if core::eq_ascii_fold(name, "transfer-encoding") {
-                return KnownId.TransferEncoding, 57;
-            }
+            if q_eq3_u64(
+                name, 0x726566736E617274, 0xDFDFDFDFDFDFDFDF | cm64,
+                0x6E69646F636E652D, 0xDFDFDFDFDFDFDFFF | cm64,
+                9, 0x676E69646F636E65, 0xDFDFDFDFDFDFDFDF | cm64,
+            ) { return QUILL_SLOT_TE, 57; }
         },
         0x1370 => {
-            if core::eq_ascii_fold(name, "proxy-authorization") {
-                return KnownId.ProxyAuthorization, 49;
-            }
+            if q_eq3_u64(
+                name, 0x75612D79786F7270, 0xDFDFFFDFDFDFDFDF | cm64,
+                0x74617A69726F6874, 0xDFDFDFDFDFDFDFDF | cm64,
+                11, 0x6E6F6974617A6972, 0xDFDFDFDFDFDFDFDF | cm64,
+            ) { return QUILL_SLOT_PROXY_AUTH, 49; }
         },
         _ => {},
     }
-    return KnownId.Unknown, 0;
+    return KNOWN_ID_UNKNOWN, 0;
 }
 
 // Defense(Credential Remanence): wipes decoded scratch before reuse when any header carried
@@ -421,78 +672,89 @@ inline fn is_disallowed_trailer(name: const u8[:]) -> bool {
 }
 
 // RFC 9110 Section 5.6.2 & RFC 9113 Section 8.2.1: validates header name bytes.
-inline fn is_valid_quill_name(name: const u8[:], is_h2: bool) -> bool {
+checkfree inline fn is_valid_quill_name(name: const u8[:], is_h2: bool) -> bool {
     guard name.len > 0 else { return false; }
     let start = if name[0] == ':' { 1 } else { 0 };
     guard start < name.len else { return false; }
+    let mask = if is_h2 { QCLS_H2_NAME } else { QCLS_TCHAR };
     for b in name[start..] {
-        guard core::is_tchar(b) else { return false; }
-        if is_h2 && b >= 'A' && b <= 'Z' { return false; }
+        guard (QUILL_BYTE_CLS[b] & mask) != 0 else { return false; }
     }
     return true;
 }
 
 // RFC 9110 Section 5.5: Field Values - rejects NUL, CR, LF, CTLs (except HTAB), and DEL.
-inline fn is_valid_quill_val(val: const u8[:], is_h2: bool) -> bool {
-    if is_h2 && val.len > 0 && (core::is_lws(val[0]) || core::is_lws(val[val.len - 1])) {
+checkfree inline fn is_valid_quill_val(val: const u8[:], is_h2: bool) -> bool {
+    let n = val.len;
+    if is_h2 && n > 0 && (core::is_lws(val[0]) || core::is_lws(val[n - 1])) {
         return false;
     }
-    for b in val {
-        guard (b >= 0x20 || b == '\t') && b != 0x7F else { return false; }
+    var i: i64 = 0;
+    while i <= n - 8 {
+        let w = core::read_le_u64(val, i);
+        let lt20 = (w - 0x2020202020202020) & ~w & 0x8080808080808080;
+        let d7f = w ^ 0x7F7F7F7F7F7F7F7F;
+        let eq7f = (d7f - 0x0101010101010101) & ~d7f & 0x8080808080808080;
+        if (lt20 | eq7f) != 0 { break; }
+        i += 8;
+    }
+    while i < n {
+        guard (QUILL_BYTE_CLS[val[i]] & QCLS_FVAL) != 0 else { return false; }
+        i += 1;
     }
     return true;
 }
 
 // RFC 9113 Section 8.3.1: rejects CTL, SP, DEL, userinfo ('@'), and URI delimiters in authority.
-checkfree inline fn is_forbidden_authority_byte(b: u8) -> bool {
-    return b <= 0x20 || b >= 0x7F || b == '/' || b == '?' || b == '#' || b == '@' || b == ','
-        || b == '\\' || b == '"' || b == '<' || b == '>' || b == '^' || b == '`'
-        || b == '{' || b == '|' || b == '}';
-}
-
 checkfree inline fn is_valid_authority(val: const u8[:]) -> bool {
     guard val.len > 0 else { return false; }
     for b in val {
-        guard !is_forbidden_authority_byte(b) else { return false; }
+        guard (QUILL_BYTE_CLS[b] & QCLS_AUTH) != 0 else { return false; }
     }
     return true;
 }
 
 // RFC 9113 Section 8.3.1: `:method` uses the HTTP token syntax.
-fn is_valid_h2_method(val: const u8[:]) -> bool {
+checkfree fn is_valid_h2_method(val: const u8[:]) -> bool {
     guard val.len > 0 else { return false; }
     for b in val {
-        guard core::is_tchar(b) else { return false; }
+        guard (QUILL_BYTE_CLS[b] & QCLS_TCHAR) != 0 else { return false; }
     }
     return true;
 }
 
 // RFC 3986 Section 3.1: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
-fn is_valid_h2_scheme(val: const u8[:]) -> bool {
+checkfree fn is_valid_h2_scheme(val: const u8[:]) -> bool {
     guard val.len > 0 else { return false; }
     let first = val[0];
     guard (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') else { return false; }
     for b in val[1..] {
-        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') ||
-            (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.';
-        guard ok else { return false; }
+        guard (QUILL_BYTE_CLS[b] & QCLS_SCHEME) != 0 else { return false; }
     }
     return true;
 }
 
 // RFC 9113 Section 8.3.1: `:path` is origin-form (absolute path plus optional query) or `*`.
 // Absolute-form targets are rejected so H2->H1 transcoding cannot emit a conflicting target.
-fn is_valid_h2_path(val: const u8[:]) -> bool {
+checkfree fn is_valid_h2_path(val: const u8[:]) -> bool {
     guard val.len > 0 else { return false; }
     if val.len == 1 && val[0] == '*' { return true; }
     guard val[0] == '/' else { return false; }
     for b in val {
-        guard b > 0x20 && b != 0x7F && b != '#' else { return false; }
+        guard (QUILL_BYTE_CLS[b] & QCLS_TARGET) != 0 && b != '#' else { return false; }
     }
     return true;
 }
 
 inline fn has_conn_close_token(val: const u8[:]) -> bool {
+    if val.len == 10 && q_eq_u64(val, 0, 0x696C612D7065656B, 0xDFDFDFFFDFDFDFDF) &&
+       q_eq_u64(val, 2, 0x6576696C612D7065, 0xDFDFDFDFDFFFDFDF) {
+        return false;
+    }
+    if val.len == 5 && q_eq_u32(val, 0, 0x736F6C63, 0xDFDFDFDF, 0) &&
+       ((val[4] ^ 'e') & 0xDF) == 0 {
+        return true;
+    }
     var tok = core::make_byte_tokenizer(val, ',');
     while true {
         let part, ok = core::token_next(tok);
@@ -502,14 +764,14 @@ inline fn has_conn_close_token(val: const u8[:]) -> bool {
     return false;
 }
 
-inline fn validate_quill_pseudo_value(id: KnownId, val: const u8[:]) -> ProtoError {
-    if id == KnownId.Method {
+inline fn validate_quill_pseudo_value(slot: u8, val: const u8[:]) -> ProtoError {
+    if slot == QUILL_SLOT_METHOD {
         return if is_valid_h2_method(val) { ProtoError.None } else { ProtoError.ProtocolError };
     }
-    if id == KnownId.Scheme {
+    if slot == QUILL_SLOT_SCHEME {
         return if is_valid_h2_scheme(val) { ProtoError.None } else { ProtoError.ProtocolError };
     }
-    if id == KnownId.Authority {
+    if slot == QUILL_SLOT_AUTHORITY {
         return if is_valid_authority(val) { ProtoError.None } else { ProtoError.ProtocolError };
     }
     return ProtoError.None;
@@ -518,7 +780,6 @@ inline fn validate_quill_pseudo_value(id: KnownId, val: const u8[:]) -> ProtoErr
 inline fn validate_quill_pseudo(
     q:     const Quill&,
     slot:  u8,
-    id:    KnownId,
     val:   const u8[:],
     is_h2: bool,
 ) -> i32, ProtoError {
@@ -531,9 +792,9 @@ inline fn validate_quill_pseudo(
     guard (q.known_mask & ((1 as u64) << slot)) == 0 else {
         return q.status_code, ProtoError.ProtocolError;
     }
-    let verr = validate_quill_pseudo_value(id, val);
+    let verr = validate_quill_pseudo_value(slot, val);
     guard verr == ProtoError.None else { return q.status_code, verr; }
-    if id != KnownId.Status { return q.status_code, ProtoError.None; }
+    if slot != QUILL_SLOT_STATUS { return q.status_code, ProtoError.None; }
     guard val.len == 3 else { return q.status_code, ProtoError.InvalidHeader; }
     let code, ok = core::parse_u64_dec(val);
     guard ok && code >= 100 && code <= 999 else { return q.status_code, ProtoError.InvalidHeader; }
@@ -542,7 +803,7 @@ inline fn validate_quill_pseudo(
 
 inline fn validate_quill_regular(
     q:     const Quill&,
-    id:    KnownId,
+    slot:  u8,
     name:  const u8[:],
     val:   const u8[:],
     is_h2: bool,
@@ -550,62 +811,66 @@ inline fn validate_quill_regular(
     var cl = q.cl_val;
     var flags: u8 = 0;
     var mflags = q.msg_flags | QUILL_MSG_HAS_REGULAR;
+    let bad_err = if is_h2 { ProtoError.ProtocolError } else { ProtoError.InvalidHeader };
     if (mflags & QUILL_MSG_IS_TRAILER) != 0 && is_disallowed_trailer(name) {
-        return cl, flags, mflags, if is_h2 { ProtoError.ProtocolError } else {
-            ProtoError.InvalidHeader
-        };
+        return cl, flags, mflags, bad_err;
+    }
+    if slot > QUILL_SLOT_TE_HDR {
+        if slot >= QUILL_SLOT_AUTH && slot <= QUILL_SLOT_SET_COOKIE {
+            flags = QUILL_FLAG_NEVER_INDEX;
+        }
+        return cl, flags, mflags, ProtoError.None;
     }
     // Defense(CL+TE Smuggling): reject conflicting Transfer-Encoding and Content-Length in H1,
     //   and reject RFC 9113 Section 8.2.2 connection-specific headers in H2.
-    if id == KnownId.Connection || id == KnownId.KeepAlive ||
-       id == KnownId.Upgrade || id == KnownId.ProxyConnection {
-        guard !is_h2 else { return cl, flags, mflags, ProtoError.ProtocolError; }
-        flags |= QUILL_FLAG_HOP_BY_HOP;
-        if id == KnownId.Connection && has_conn_close_token(val) {
-            mflags |= QUILL_MSG_CONN_CLOSE;
-        }
-    } else if id == KnownId.TE {
-        flags |= QUILL_FLAG_HOP_BY_HOP;
-        let status_bit = (1 as u64) << known_id_slot(KnownId.Status);
-        if is_h2 && ((q.known_mask & status_bit) != 0 || val != "trailers") {
-            return cl, flags, mflags, ProtoError.ProtocolError;
-        }
-    } else if id == KnownId.TransferEncoding {
-        flags |= QUILL_FLAG_HOP_BY_HOP;
-        guard !is_h2 else { return cl, flags, mflags, ProtoError.ProtocolError; }
-        guard cl < 0 else { return cl, flags, mflags, ProtoError.SmuggleClTe; }
-        guard (mflags & QUILL_MSG_TE_CHUNKED) == 0 else {
-            return cl, flags, mflags, ProtoError.InvalidHeader;
-        }
-        guard core::eq_ascii_fold(core::trim_lws(val), "chunked") else {
-            return cl, flags, mflags, ProtoError.InvalidHeader;
-        }
-        mflags |= QUILL_MSG_TE_CHUNKED;
-    } else if id == KnownId.ContentLength {
-        // RFC 9110 Section 8.6 & RFC 9112 Section 6.3: Message Body Length.
-        guard (mflags & QUILL_MSG_TE_CHUNKED) == 0 else {
-            return cl, flags, mflags, ProtoError.SmuggleClTe;
-        }
-        let parsed, ok = core::parse_u64_dec(val);
-        guard ok && parsed <= MAX_CL_I64 else {
-            return cl, flags, mflags, ProtoError.InvalidHeader;
-        }
-        let cl_new = parsed as! i64;
-        guard cl < 0 || cl == cl_new else { return cl, flags, mflags, ProtoError.InvalidHeader; }
-        cl = cl_new;
-    } else if id == KnownId.Host {
-        let host_bit = (1 as u64) << known_id_slot(KnownId.Host);
-        guard (q.known_mask & host_bit) == 0 else {
-            return cl, flags, mflags, ProtoError.DuplicateHost;
-        }
-        guard is_valid_authority(val) else {
-            return cl, flags, mflags, if is_h2 { ProtoError.ProtocolError } else {
-                ProtoError.InvalidHeader
-            };
-        }
-    } else if id == KnownId.Authorization || id == KnownId.ProxyAuthorization ||
-              id == KnownId.Cookie || id == KnownId.SetCookie {
-        flags |= QUILL_FLAG_NEVER_INDEX;
+    match slot {
+        QUILL_SLOT_CONN, QUILL_SLOT_KEEP_ALIVE, QUILL_SLOT_UPGRADE, QUILL_SLOT_PROXY_CONN => {
+            guard !is_h2 else { return cl, flags, mflags, ProtoError.ProtocolError; }
+            flags |= QUILL_FLAG_HOP_BY_HOP;
+            if slot == QUILL_SLOT_CONN && has_conn_close_token(val) {
+                mflags |= QUILL_MSG_CONN_CLOSE;
+            }
+        },
+        QUILL_SLOT_TE_HDR => {
+            flags |= QUILL_FLAG_HOP_BY_HOP;
+            let status_bit = (1 as u64) << QUILL_SLOT_STATUS;
+            if is_h2 && ((q.known_mask & status_bit) != 0 || val != "trailers") {
+                return cl, flags, mflags, ProtoError.ProtocolError;
+            }
+        },
+        QUILL_SLOT_TE => {
+            flags |= QUILL_FLAG_HOP_BY_HOP;
+            guard !is_h2 else { return cl, flags, mflags, ProtoError.ProtocolError; }
+            guard cl < 0 else { return cl, flags, mflags, ProtoError.SmuggleClTe; }
+            guard (mflags & QUILL_MSG_TE_CHUNKED) == 0 else {
+                return cl, flags, mflags, ProtoError.InvalidHeader;
+            }
+            guard core::eq_ascii_fold(core::trim_lws(val), "chunked") else {
+                return cl, flags, mflags, ProtoError.InvalidHeader;
+            }
+            mflags |= QUILL_MSG_TE_CHUNKED;
+        },
+        QUILL_SLOT_CL => {
+            // RFC 9110 Section 8.6 & RFC 9112 Section 6.3: Message Body Length.
+            guard (mflags & QUILL_MSG_TE_CHUNKED) == 0 else {
+                return cl, flags, mflags, ProtoError.SmuggleClTe;
+            }
+            let parsed, ok = core::parse_u64_dec(val);
+            guard ok && parsed <= MAX_CL_I64 else {
+                return cl, flags, mflags, ProtoError.InvalidHeader;
+            }
+            let cl_new = parsed as! i64;
+            guard cl < 0 || cl == cl_new else { return cl, flags, mflags, ProtoError.InvalidHeader; }
+            cl = cl_new;
+        },
+        QUILL_SLOT_HOST => {
+            let host_bit = (1 as u64) << QUILL_SLOT_HOST;
+            guard (q.known_mask & host_bit) == 0 else {
+                return cl, flags, mflags, ProtoError.DuplicateHost;
+            }
+            guard is_valid_authority(val) else { return cl, flags, mflags, bad_err; }
+        },
+        _ => {},
     }
     return cl, flags, mflags, ProtoError.None;
 }
@@ -616,7 +881,7 @@ inline fn validate_quill_regular(
 // Example:
 //   e = QuillEntry { name_off: 0, name_len: 4, val_off: 6, val_len: 7, src_kind: QUILL_SRC_WIRE }
 //   name = "Host", val = "a.local", is_h2 = false -> ProtoError.None
-fn quill_push_validated(
+inline fn quill_push_validated(
     q:     Quill&,
     e:     QuillEntry,
     name:  const u8[:],
@@ -635,27 +900,26 @@ fn quill_push_validated(
         return ProtoError.InvalidHeader;
     }
     let bad_err = if is_h2 { ProtoError.ProtocolError } else { ProtoError.InvalidHeader };
-    guard is_valid_quill_name(name, is_h2) && is_valid_quill_val(val, is_h2) else {
+    let slot, auto_sidx = lookup_known_header(name, quill_case_mask(is_h2));
+    guard (slot < 38 || is_valid_quill_name(name, is_h2)) && is_valid_quill_val(val, is_h2) else {
         return bad_err;
     }
-    let id, auto_sidx = lookup_known_header(name);
-    let slot = known_id_slot(id);
     var next_cl = q.cl_val;
     var next_status = q.status_code;
     var next_mflags = q.msg_flags;
     var entry = e;
     if name[0] == ':' {
-        let st, err = validate_quill_pseudo(q, slot, id, val, is_h2);
+        let st, err = validate_quill_pseudo(q, slot, val, is_h2);
         guard err == ProtoError.None else { return err; }
         next_status = st;
     } else {
-        let cl, extra_flags, mf, err = validate_quill_regular(q, id, name, val, is_h2);
+        let cl, extra_flags, mf, err = validate_quill_regular(q, slot, name, val, is_h2);
         guard err == ProtoError.None else { return err; }
         next_cl = cl;
         next_mflags = mf;
         entry.flags |= extra_flags;
     }
-    if is_h2 && id == KnownId.Host && q.auth_idx >= 0 {
+    if is_h2 && slot == QUILL_SLOT_HOST && q.auth_idx >= 0 {
         let auth_idx = q.auth_idx as i64;
         guard auth_idx >= 0 && auth_idx < q.entries.len else { return ProtoError.ProtocolError; }
         let qv = quill_view(q, buf, buf);
@@ -663,47 +927,26 @@ fn quill_push_validated(
         guard core::eq_ascii_fold(auth_val, val) else { return ProtoError.ProtocolError; }
     }
     if (entry.flags & QUILL_FLAG_NEVER_INDEX) != 0 { next_mflags |= QUILL_MSG_HAS_SENSITIVE; }
-    let saved_len = q.entries.len;
-    let saved_mask = q.known_mask;
-    let saved_bloom = q.bloom;
-    let saved_cl = q.cl_val;
-    let saved_status = q.status_code;
-    let saved_mflags = q.msg_flags;
-    let saved_method = q.method_idx;
-    let saved_path = q.path_idx;
-    let saved_auth = q.auth_idx;
-    let saved_scheme = q.scheme_idx;
-    var committed = false;
-    defer if !committed {
-        q.entries.resize(saved_len);
-        q.known_mask = saved_mask;
-        q.bloom = saved_bloom;
-        q.cl_val = saved_cl;
-        q.status_code = saved_status;
-        q.msg_flags = saved_mflags;
-        q.method_idx = saved_method;
-        q.path_idx = saved_path;
-        q.auth_idx = saved_auth;
-        q.scheme_idx = saved_scheme;
-    };
     entry.name_id = slot;
     if entry.static_idx == 0 { entry.static_idx = auto_sidx; }
     let idx16 = q.entries.len as! i16;
-    if id == KnownId.Method {
-        q.method_idx = idx16;
-    } else if id == KnownId.Path {
-        q.path_idx = idx16;
-    } else if id == KnownId.Authority {
-        q.auth_idx = idx16;
-    } else if id == KnownId.Scheme {
-        q.scheme_idx = idx16;
+    match slot {
+        QUILL_SLOT_METHOD => { q.method_idx = idx16; },
+        QUILL_SLOT_PATH => { q.path_idx = idx16; },
+        QUILL_SLOT_AUTHORITY => { q.auth_idx = idx16; },
+        QUILL_SLOT_SCHEME => { q.scheme_idx = idx16; },
+        _ => {},
     }
     q.entries.push(entry);
-    if slot < 38 { q.known_mask |= (1 as u64) << slot; }
-    q.bloom |= quill_bloom_bits(name);
+    let slot_i = slot as i64;
+    if slot_i >= 0 && slot_i < 38 {
+        q.known_mask |= (1 as u64) << slot;
+        q.bloom |= QUILL_KNOWN_BLOOM_LUT[slot_i];
+    } else {
+        q.bloom |= quill_bloom_bits(name);
+    }
     q.cl_val = next_cl;
     q.status_code = next_status;
     q.msg_flags = next_mflags;
-    committed = true;
     return ProtoError.None;
 }

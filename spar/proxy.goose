@@ -35,6 +35,7 @@ namespace wing_spar;
 
 import std;
 import core.bytes.case;
+import core.time.airbrake;
 import .quill;
 import .effect;
 import .h1;
@@ -77,9 +78,49 @@ struct ProxyBridge {
     queue:            u32[..16] = [],
 }
 
+inline fn proxy_reset_hpack_table(dt: HpackDynTable&) {
+    dt.head = 0;
+    dt.count = 0;
+    dt.write_pos = 0;
+    dt.used_bytes = 0;
+    dt.max_allowed = 4096;
+    dt.current_max = 4096;
+    dt.min_pending = 4096;
+    dt.size_upd_pend = false;
+}
+
+fn proxy_reset_h2(s: H2Conn&) {
+    s.role = Role.Server;
+    s.preface = H2PrefaceState.NeedClientPreface;
+    for &st in s.streams {
+        if st.id != 0 || st.state != H2StreamState.Idle || st.flags != 0 ||
+           st.send_win != H2_DEFAULT_WINDOW || st.recv_win != H2_DEFAULT_WINDOW {
+            st = H2Stream { .. };
+        }
+    }
+    s.conn_send_win = H2_DEFAULT_WINDOW;
+    s.conn_recv_win = H2_DEFAULT_WINDOW;
+    s.conn_recv_consumed = 0;
+    s.peer_init_win = H2_DEFAULT_WINDOW;
+    s.peer_max_frame = H2_DEFAULT_MAX_FRAME;
+    s.last_peer_sid = 0;
+    s.last_local_sid = 0;
+    s.cont_stream_id = 0;
+    s.cont_hdr_flags = 0;
+    core::airbrake_reset(s.airbrake);
+    s.hdr_accum.clear();
+    quill_reset(s.quill, s.scratch);
+    proxy_reset_hpack_table(s.hpack_enc);
+    proxy_reset_hpack_table(s.hpack_dec);
+    s.pending_close = ProtoError.None;
+    s.pending_wire_code = 0;
+    s.settings_sent = false;
+    s.preface_sent = false;
+}
+
 // Resets both protocol codecs and the stream queue for a fresh connection pair.
 fn proxy_reset(p: ProxyBridge&) {
-    p.h2 = H2Conn { role: Role.Server, .. };
+    proxy_reset_h2(p.h2);
     h1_reset(p.h1, Role.Client, true);
     p.active_h2_stream = 0;
     p.req_end_seen = false;
@@ -194,8 +235,7 @@ inline fn proxy_check_fwd_headers(view: const QuillView&, is_req: bool) -> Proto
         return ProtoError.SmuggleClTe;
     }
     if is_req {
-        if quill_might_have(view, "transfer-encoding") &&
-           quill_find_id(view, KnownId.TransferEncoding) >= 0 {
+        if quill_find_id(view, KnownId.TransferEncoding) >= 0 {
             return ProtoError.ProtocolError;
         }
         let serr = proxy_check_req_pseudo_syntax(view);
