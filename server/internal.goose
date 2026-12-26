@@ -399,7 +399,11 @@ checkfree inline fn collect_wheel_bucket_expired(
     let b_u8 = bucket as u8;
     var count = expired_n;
     var cur: i64 = table.wheel_heads[bucket];
-    while cur >= 0 && cur < links.len && cur < fds.len && cur < ticks.len && count >= 0 && count < out_cap {
+    loop {
+        guard cur >= 0 && cur < links.len && cur < fds.len && cur < ticks.len &&
+            count >= 0 && count < out_cap else {
+            break;
+        }
         let next_s: i64 = links[cur].next;
         if fds[cur] > 0 && ticks[cur] == b_u8 {
             out_expired[count] = cur;
