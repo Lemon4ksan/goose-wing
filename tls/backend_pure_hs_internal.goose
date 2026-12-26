@@ -1999,6 +1999,12 @@ fn open_pure_endpoint_locked(
 }
 
 fn open_pure_endpoint(cfg: const tls::TlsBackendConfig&, is_server: bool) -> tls::TlsEndpoint, tls::TlsBackendStatus {
+    if cfg.allowed_groups.len > 0 {
+        var grp_check: u8[..128] = [];
+        guard tls::format_ossl_groups_list(cfg.allowed_groups[..], grp_check) else {
+            return tls::TlsEndpoint { .. }, tls::TlsBackendStatus.Error;
+        }
+    }
     let has_pem = cfg.cert_pem_file.len > 0 && cfg.key_pem_file.len > 0;
     let half_pem = (cfg.cert_pem_file.len > 0) != (cfg.key_pem_file.len > 0);
     guard !half_pem else {
@@ -2041,32 +2047,51 @@ fn open_native_endpoint_checked(
     guard ok_sni else {
         return tls::TlsEndpoint { .. }, tls::TlsBackendStatus.VerifyError;
     }
-    var st_i32:     i32 = 0;
-    var active_i32: i32 = 0;
-    let nid = native_tls_backend_open(
-        open_kind,
-        if is_server { 1 } else { 0 },
-        pack_native_verify_flags(cfg, is_ip_sni),
-        min_version_to_native_i32(cfg.min_version),
-        clean_sni,
-        cfg.alpn_wire[..],
-        cfg.ca_file[..],
-        cfg.cert_pem_file[..],
-        cfg.key_pem_file[..],
-        st_i32,
-        active_i32,
-    );
-    guard nid > 0 && st_i32 == 0 else {
-        return tls::TlsEndpoint { .. }, native_i32_to_status(st_i32);
+    var nid:        i64 = -1;
+    var active_i32: i32 = open_kind;
+    if cfg.allowed_groups.len > 0 {
+        guard open_kind == NATIVE_KIND_OPENSSL else {
+            return tls::TlsEndpoint { .. }, tls::TlsBackendStatus.Unavailable;
+        }
+        var ossl_groups: u8[..128] = [];
+        guard tls::format_ossl_groups_list(cfg.allowed_groups[..], ossl_groups) else {
+            return tls::TlsEndpoint { .. }, tls::TlsBackendStatus.Error;
+        }
+        var grp_open_st = tls::TlsBackendStatus.Ok;
+        nid, grp_open_st = open_native_ossl_ep_with_groups(
+            cfg, is_server, clean_sni, is_ip_sni, ossl_groups[..],
+        );
+        guard nid > 0 && grp_open_st == tls::TlsBackendStatus.Ok else {
+            return tls::TlsEndpoint { .. }, grp_open_st;
+        }
+        active_i32 = NATIVE_KIND_OPENSSL;
+    } else {
+        var st_i32: i32 = 0;
+        nid = native_tls_backend_open(
+            open_kind,
+            if is_server { 1 } else { 0 },
+            pack_native_verify_flags(cfg, is_ip_sni),
+            min_version_to_native_i32(cfg.min_version),
+            clean_sni,
+            cfg.alpn_wire[..],
+            cfg.ca_file[..],
+            cfg.cert_pem_file[..],
+            cfg.key_pem_file[..],
+            st_i32,
+            active_i32,
+        );
+        guard nid > 0 && st_i32 == 0 else {
+            return tls::TlsEndpoint { .. }, native_i32_to_status(st_i32);
+        }
+        if cfg.keylog_file.len > 0 {
+            let _ = native_tls_backend_set_keylog(nid, cfg.keylog_file[..]);
+        }
     }
     let active_kind = native_i32_to_kind(active_i32);
     let disallow_st = cfg.kind == tls::TlsBackendKind.Auto || cfg.kind == tls::TlsBackendKind.SystemOnly;
     if disallow_st && active_kind == tls::TlsBackendKind.SystemSecureTransport {
         native_tls_backend_close(nid);
         return tls::TlsEndpoint { .. }, tls::TlsBackendStatus.Unavailable;
-    }
-    if cfg.keylog_file.len > 0 {
-        let _ = native_tls_backend_set_keylog(nid, cfg.keylog_file[..]);
     }
     if is_server && tls::tls_ocsp_staple_len(cfg.stapled_ocsp) > 0 {
         var ocsp_buf: u8[..4096] = [];

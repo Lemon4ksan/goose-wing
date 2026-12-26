@@ -140,6 +140,11 @@ extern fn native_tls_server_ctx_create(
     out_status:    i32&,
 ) -> i64 = "wing_tls_server_ctx_create";
 
+extern fn native_tls_server_ctx_set_groups(
+    ctx_handle: i64,
+    groups:     const u8[:],
+) -> i32 = "wing_tls_server_ctx_set_groups";
+
 extern fn native_tls_server_ctx_set_default_cert_pem(
     ctx_handle: i64,
     cert_pem:   const u8[:],
@@ -215,6 +220,11 @@ extern fn native_tls_client_ctx_create(
     out_status:    i32&,
 ) -> i64 = "wing_tls_client_ctx_create";
 
+extern fn native_tls_client_ctx_set_groups(
+    ctx_handle: i64,
+    groups:     const u8[:],
+) -> i32 = "wing_tls_client_ctx_set_groups";
+
 extern fn native_tls_client_ctx_add_ca_pem(
     ctx_handle: i64,
     ca_pem:     const u8[:],
@@ -281,7 +291,7 @@ fn server_cfg_requires_pure_backend(cfg: const tls::TlsBackendConfig&, is_auto: 
     if cfg.cert_der.len > 0 && cfg.cert_pem_file.len == 0 { return true; }
     if cfg.enable_pq_hybrid && !tls::tls_openssl_supports_mlkem() { return true; }
     let has_openssl = tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
-    if cfg.require_alpn_match && !has_openssl { return true; }
+    if (cfg.require_alpn_match || cfg.allowed_groups.len > 0) && !has_openssl { return true; }
     if is_auto && tls::tls_ocsp_staple_len(cfg.stapled_ocsp) > 0 && !has_openssl { return true; }
     let eff_auth = tls::effective_client_auth_mode(cfg.client_auth_mode, cfg.require_client_cert);
     if eff_auth != tls::TlsClientAuthMode.None {
@@ -303,12 +313,19 @@ fn client_cfg_requires_pure_backend(cfg: const tls::TlsBackendConfig&, is_auto: 
         cfg.require_alpn_match {
         return true;
     }
+    let has_openssl = tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
+    if cfg.allowed_groups.len > 0 && !has_openssl { return true; }
     guard !cfg.insecure_skip_verify else { return false; }
     if tls::trust_store_len(cfg.trust_store) > 0 && cfg.ca_file.len == 0 { return true; }
-    return is_auto && cfg.ca_file.len > 0 && !tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
+    return is_auto && cfg.ca_file.len > 0 && !has_openssl;
 }
 
 fn native_backend_rejects_cfg(cfg: const tls::TlsBackendConfig&, is_server: bool) -> bool {
+    if cfg.allowed_groups.len > 0 &&
+        (cfg.kind == tls::TlsBackendKind.SystemSchannel ||
+            cfg.kind == tls::TlsBackendKind.SystemSecureTransport) {
+            return true;
+        }
     return if is_server {
         server_cfg_requires_pure_backend(cfg, false)
     } else {
@@ -414,4 +431,61 @@ inline fn pack_client_ctx_flags(cfg: const tls::TlsClientCtxConfig&) -> i32 {
         NATIVE_FLAG_NO_SESSION_CACHE, NATIVE_FLAG_ENABLE_PQ_HYBRID,
     ];
     return pack_flag_bits(conds[..], masks[..]);
+}
+
+// Opens a standalone OpenSSL endpoint with an explicit `allowed_groups` policy by configuring a
+// temporary refcounted OpenSSL context (invoking `set_groups` before publish) and releasing the
+// context handle once the endpoint retains its own reference.
+fn open_native_ossl_ep_with_groups(
+    cfg:       const tls::TlsBackendConfig&,
+    is_server: bool,
+    clean_sni: const u8[:],
+    is_ip_sni: bool,
+    groups:    const u8[:],
+) -> i64, tls::TlsBackendStatus {
+    var st_i32: i32 = 0;
+    if is_server {
+        let srv_mask = NATIVE_FLAG_NO_SESSION_TICKETS | NATIVE_FLAG_REQUIRE_ALPN_MATCH |
+            NATIVE_FLAG_REQUIRE_CLIENT_CERT | NATIVE_FLAG_OPTIONAL_CLIENT_CERT |
+            NATIVE_FLAG_ENABLE_PQ_HYBRID;
+        let ctx_id = native_tls_server_ctx_create(
+            min_version_to_native_i32(cfg.min_version),
+            pack_native_verify_flags(cfg, false) & srv_mask,
+            cfg.alpn_wire[..],
+            cfg.ca_file[..],
+            cfg.cert_pem_file[..],
+            cfg.key_pem_file[..],
+            cfg.keylog_file[..],
+            st_i32,
+        );
+        guard ctx_id > 0 && st_i32 == 0 else { return -1, native_i32_to_status(st_i32); }
+        defer native_tls_server_ctx_close(ctx_id);
+        let grp_st = native_tls_server_ctx_set_groups(ctx_id, groups);
+        guard grp_st == 0 else { return -1, native_i32_to_status(grp_st); }
+        let nid = native_tls_server_ctx_open_endpoint(ctx_id, st_i32);
+        guard nid > 0 && st_i32 == 0 else { return -1, native_i32_to_status(st_i32); }
+        return nid, tls::TlsBackendStatus.Ok;
+    }
+    let cli_mask = NATIVE_FLAG_INSECURE_SKIP_VERIFY | NATIVE_FLAG_NO_SYSTEM_ROOTS |
+        NATIVE_FLAG_ENABLE_PQ_HYBRID;
+    var cli_flags = pack_native_verify_flags(cfg, false) & cli_mask;
+    if !cfg.enable_session_tickets { cli_flags |= NATIVE_FLAG_NO_SESSION_CACHE; }
+    let ctx_id = native_tls_client_ctx_create(
+        min_version_to_native_i32(cfg.min_version),
+        cli_flags,
+        cfg.alpn_wire[..],
+        cfg.ca_file[..],
+        cfg.cert_pem_file[..],
+        cfg.key_pem_file[..],
+        cfg.keylog_file[..],
+        st_i32,
+    );
+    guard ctx_id > 0 && st_i32 == 0 else { return -1, native_i32_to_status(st_i32); }
+    defer native_tls_client_ctx_close(ctx_id);
+    let grp_st = native_tls_client_ctx_set_groups(ctx_id, groups);
+    guard grp_st == 0 else { return -1, native_i32_to_status(grp_st); }
+    let ip_flag: i32 = if is_ip_sni { 1 } else { 0 };
+    let nid = native_tls_client_ctx_open_endpoint(ctx_id, clean_sni, ip_flag, cfg.alpn_wire[..], st_i32);
+    guard nid > 0 && st_i32 == 0 else { return -1, native_i32_to_status(st_i32); }
+    return nid, tls::TlsBackendStatus.Ok;
 }

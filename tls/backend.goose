@@ -497,6 +497,12 @@ fn tls_rotate_process_stek() -> bool {
 
 // Creates a shared refcounted OpenSSL server context with process-wide ticket keys and SNI/ACME dispatch.
 fn tls_server_ctx_create(cfg: const TlsServerCtxConfig&) -> TlsServerCtx, TlsBackendStatus {
+    var groups_wire: u8[..128] = [];
+    if cfg.allowed_groups.len > 0 {
+        guard format_ossl_groups_list(cfg.allowed_groups[..], groups_wire) else {
+            return TlsServerCtx { .. }, TlsBackendStatus.Error;
+        }
+    }
     var st_i32: i32 = 0;
     let id = tls_internal::native_tls_server_ctx_create(
         tls_internal::min_version_to_native_i32(cfg.min_version),
@@ -510,6 +516,14 @@ fn tls_server_ctx_create(cfg: const TlsServerCtxConfig&) -> TlsServerCtx, TlsBac
     );
     guard id > 0 && st_i32 == 0 else {
         return TlsServerCtx { .. }, tls_internal::native_i32_to_status(st_i32);
+    }
+    if groups_wire.len > 0 {
+        // Invariant(ossl-set-groups-pre-publish): Configure groups before any endpoint publishes `sctx`.
+        let grp_st = tls_internal::native_tls_server_ctx_set_groups(id, groups_wire[..]);
+        guard grp_st == 0 else {
+            tls_internal::native_tls_server_ctx_close(id);
+            return TlsServerCtx { .. }, tls_internal::native_i32_to_status(grp_st);
+        }
     }
     return TlsServerCtx { native_id: id, closed: false }, TlsBackendStatus.Ok;
 }
@@ -639,6 +653,12 @@ fn tls_server_ctx_close(ctx: TlsServerCtx&) {
 
 // Creates a shared refcounted OpenSSL client context with per-SNI session ticket caching.
 fn tls_client_ctx_create(cfg: const TlsClientCtxConfig&) -> TlsClientCtx, TlsBackendStatus {
+    var groups_wire: u8[..128] = [];
+    if cfg.allowed_groups.len > 0 {
+        guard format_ossl_groups_list(cfg.allowed_groups[..], groups_wire) else {
+            return TlsClientCtx { .. }, TlsBackendStatus.Error;
+        }
+    }
     var st_i32: i32 = 0;
     let id = tls_internal::native_tls_client_ctx_create(
         tls_internal::min_version_to_native_i32(cfg.min_version),
@@ -652,6 +672,13 @@ fn tls_client_ctx_create(cfg: const TlsClientCtxConfig&) -> TlsClientCtx, TlsBac
     );
     guard id > 0 && st_i32 == 0 else {
         return TlsClientCtx { .. }, tls_internal::native_i32_to_status(st_i32);
+    }
+    if groups_wire.len > 0 {
+        let grp_st = tls_internal::native_tls_client_ctx_set_groups(id, groups_wire[..]);
+        guard grp_st == 0 else {
+            tls_internal::native_tls_client_ctx_close(id);
+            return TlsClientCtx { .. }, tls_internal::native_i32_to_status(grp_st);
+        }
     }
     return TlsClientCtx { native_id: id, closed: false }, TlsBackendStatus.Ok;
 }

@@ -834,10 +834,348 @@ fn test_pure_tls_large_ch_and_app_alerts(t: lit::T&) {
     };
 }
 
+fn encode_test_pem_flight(label: const u8[:], der: const u8[:], out: u8[>..]&) {
+    out.clear();
+    out.append("-----BEGIN ");
+    out.append(label);
+    out.append("-----\n");
+    var b64: u8[>..] = [];
+    core::base64_encode(der, b64);
+    out.append(b64[..]);
+    out.append("\n-----END ");
+    out.append(label);
+    out.append("-----\n");
+}
+
+fn make_test_ed25519_pem_pair(
+    seed:         const u8[32]&,
+    host:         const u8[:],
+    out_der:      u8[..2048]&,
+    out_cert_pem: u8[>..]&,
+    out_key_pem:  u8[>..]&,
+) {
+    assert(tls::build_test_ed25519_cert_der(seed, host, host, "127.0.0.1", out_der));
+    encode_test_pem_flight("CERTIFICATE", out_der[..], out_cert_pem);
+    var pkcs8: u8[..64] = [];
+    assert(pkcs8.try_append("\x30\x2E\x02\x01\x00\x30\x05\x06\x03\x2B\x65\x70\x04\x22\x04\x20"));
+    assert(pkcs8.try_append(seed[..]));
+    encode_test_pem_flight("PRIVATE KEY", pkcs8[..], out_key_pem);
+}
+
+fn make_flight_temp_path(suffix: const u8[:], out: u8[..256]&) {
+    out.clear();
+    var tmp_dir: u8[>..] = [];
+    if !(env("TEMP", tmp_dir) || env("TMP", tmp_dir) || env("TMPDIR", tmp_dir)) {
+        tmp_dir.append("/tmp");
+    }
+    assert(out.try_append(tmp_dir[..]) && out.try_push('/') && out.try_append(suffix));
+}
+
+fn pump_pair_wire_nonfatal(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) {
+    var wire: u8[16384] = [0; 16384];
+    loop {
+        let n, st_d = tls::tls_endpoint_drain_wire(src, wire[..]);
+        if st_d != tls::TlsBackendStatus.Ok || n <= 0 { break; }
+        let fed, st_f = tls::tls_endpoint_feed_wire(dst, wire[..n]);
+        if st_f != tls::TlsBackendStatus.Ok || fed <= 0 { break; }
+    }
+}
+
+fn drive_pair_handshake_checked(cli: tls::TlsEndpoint&, srv: tls::TlsEndpoint&) -> bool {
+    for _ in 32 {
+        let cst = tls::tls_endpoint_step_handshake(cli);
+        pump_pair_wire_nonfatal(cli, srv);
+        let sst = tls::tls_endpoint_step_handshake(srv);
+        pump_pair_wire_nonfatal(srv, cli);
+        if cst == tls::TlsBackendStatus.HandshakeError ||
+            cst == tls::TlsBackendStatus.VerifyError ||
+            sst == tls::TlsBackendStatus.HandshakeError ||
+            sst == tls::TlsBackendStatus.VerifyError {
+            return false;
+        }
+        if tls::tls_endpoint_is_established(cli) && tls::tls_endpoint_is_established(srv) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn verify_pair_app_roundtrip(cli: tls::TlsEndpoint&, srv: tls::TlsEndpoint&, msg: const u8[:]) -> bool {
+    let nw, st_w = tls::tls_endpoint_write_app(cli, msg);
+    guard st_w == tls::TlsBackendStatus.Ok && nw == msg.len else { return false; }
+    pump_pair_wire_nonfatal(cli, srv);
+    var rx: u8[64] = [0; 64];
+    let nr, st_r = tls::tls_endpoint_read_app(srv, rx[..]);
+    return st_r == tls::TlsBackendStatus.Ok && nr == msg.len && rx[..nr] == msg;
+}
+
+fn assert_standalone_groups_matrix(
+    sub:        lit::T&,
+    srv_x_cfg:  const tls::TlsBackendConfig&,
+    srv_p3_cfg: const tls::TlsBackendConfig&,
+    cli_x_cfg:  const tls::TlsBackendConfig&,
+    cli_p3_cfg: const tls::TlsBackendConfig&,
+    want_kind:  tls::TlsBackendKind,
+    label:      const u8[:],
+) {
+    // 1. X25519-only server accepts X25519 client and round-trips app data.
+    var s_ok, st_s1 = tls::tls_endpoint_open(srv_x_cfg);
+    var c_ok, st_c1 = tls::tls_endpoint_open(cli_x_cfg);
+    sub.assert_true(st_s1 == tls::TlsBackendStatus.Ok && st_c1 == tls::TlsBackendStatus.Ok, label);
+    sub.assert_true(s_ok.active_kind == want_kind && c_ok.active_kind == want_kind, label);
+    defer tls::tls_endpoint_close(s_ok);
+    defer tls::tls_endpoint_close(c_ok);
+    sub.assert_true(drive_pair_handshake_checked(c_ok, s_ok), "X25519 server accepts X25519 client");
+    sub.assert_eq(tls::tls_endpoint_selected_group(s_ok), rfc::GROUP_X25519);
+    sub.assert_eq(tls::tls_endpoint_selected_group(c_ok), rfc::GROUP_X25519);
+    sub.assert_true(verify_pair_app_roundtrip(c_ok, s_ok, "grp-x25519"), "X25519 app roundtrip");
+
+    // 2. X25519-only server rejects P-384-only client.
+    var s_rej, st_s2 = tls::tls_endpoint_open(srv_x_cfg);
+    var c_rej, st_c2 = tls::tls_endpoint_open(cli_p3_cfg);
+    sub.assert_true(st_s2 == tls::TlsBackendStatus.Ok && st_c2 == tls::TlsBackendStatus.Ok, label);
+    sub.assert_true(s_rej.active_kind == want_kind && c_rej.active_kind == want_kind, label);
+    defer tls::tls_endpoint_close(s_rej);
+    defer tls::tls_endpoint_close(c_rej);
+    sub.assert_false(drive_pair_handshake_checked(c_rej, s_rej), "X25519 server rejects P-384 client");
+    sub.assert_false(tls::tls_endpoint_is_established(s_rej));
+    if want_kind == tls::TlsBackendKind.PureGoose {
+        sub.assert_true(tls::tls_endpoint_last_alert(s_rej) == tls::Alert.HandshakeFailure);
+    }
+
+    // 3. Positive control: P-384-only server accepts the same P-384-only client.
+    var s_p3, st_s3 = tls::tls_endpoint_open(srv_p3_cfg);
+    var c_p3, st_c3 = tls::tls_endpoint_open(cli_p3_cfg);
+    sub.assert_true(st_s3 == tls::TlsBackendStatus.Ok && st_c3 == tls::TlsBackendStatus.Ok, label);
+    defer tls::tls_endpoint_close(s_p3);
+    defer tls::tls_endpoint_close(c_p3);
+    sub.assert_true(drive_pair_handshake_checked(c_p3, s_p3), "P-384 server accepts P-384 client");
+    sub.assert_eq(tls::tls_endpoint_selected_group(s_p3), rfc::GROUP_SECP384R1);
+    sub.assert_eq(tls::tls_endpoint_selected_group(c_p3), rfc::GROUP_SECP384R1);
+}
+
+fn test_ossl_and_pure_allowed_groups_parity(t: lit::T&) {
+    t.run("allowed_groups: invalid/empty group names and unknown IANA IDs fail closed") { sub =>
+        var grps: u16[..8] = [];
+        sub.assert_false(tls::parse_tls_groups_csv("", grps), "empty CSV rejected");
+        sub.assert_false(tls::parse_tls_groups_csv("   ", grps), "whitespace CSV rejected");
+        sub.assert_false(tls::parse_tls_groups_csv("X25519,,P-256", grps), "empty token rejected");
+        sub.assert_false(tls::parse_tls_groups_csv("X25519:NO_SUCH_GROUP", grps), "unknown name rejected");
+        sub.assert_eq(grps.len, 0, "transactional clear on invalid CSV");
+
+        var ossl_str: u8[..128] = [];
+        let empty_ids: u16[0] = [];
+        sub.assert_false(tls::format_ossl_groups_list(empty_ids[..], ossl_str), "empty IDs rejected");
+        let bad_ids: u16[1] = [0x9999];
+        sub.assert_false(tls::format_ossl_groups_list(bad_ids[..], ossl_str), "unknown ID rejected");
+
+        var bad_sctx_cfg = tls::TlsServerCtxConfig { .. };
+        sub.assert_true(bad_sctx_cfg.allowed_groups.try_push(0x9999));
+        var bad_sctx, bad_sst = tls::tls_server_ctx_create(bad_sctx_cfg);
+        sub.assert_true(bad_sst == tls::TlsBackendStatus.Error && bad_sctx.native_id <= 0);
+        tls::tls_server_ctx_close(bad_sctx);
+
+        var bad_cctx_cfg = tls::TlsClientCtxConfig { insecure_skip_verify: true, .. };
+        sub.assert_true(bad_cctx_cfg.allowed_groups.try_push(0x9999));
+        var bad_cctx, bad_cst = tls::tls_client_ctx_create(bad_cctx_cfg);
+        sub.assert_true(bad_cst == tls::TlsBackendStatus.Error && bad_cctx.native_id <= 0);
+        tls::tls_client_ctx_close(bad_cctx);
+
+        var bad_pure = tls::TlsBackendConfig { kind: tls::TlsBackendKind.PureGoose, .. };
+        sub.assert_true(bad_pure.allowed_groups.try_push(0x9999));
+        var bp_ep, bp_st = tls::tls_endpoint_open(bad_pure);
+        sub.assert_true(bp_st == tls::TlsBackendStatus.Error);
+        tls::tls_endpoint_close(bp_ep);
+
+        var bad_auto = tls::TlsBackendConfig {
+            kind:                 tls::TlsBackendKind.Auto,
+            insecure_skip_verify: true,
+            ..
+        };
+        sub.assert_true(bad_auto.allowed_groups.try_push(0x9999));
+        var ba_ep, ba_st = tls::tls_endpoint_open(bad_auto);
+        sub.assert_true(ba_st == tls::TlsBackendStatus.Error);
+        tls::tls_endpoint_close(ba_ep);
+    };
+
+    t.run("allowed_groups: PureGoose and live OpenSSL 3 parity (shared ctx + standalone Auto)") { sub =>
+        let seed: u8[32] = [0x75; 32];
+        var cert_der: u8[..2048] = [];
+        var cert_pem: u8[>..]    = [];
+        var key_pem:  u8[>..]    = [];
+        make_test_ed25519_pem_pair(seed, "ossl-grp.example", cert_der, cert_pem, key_pem);
+
+        let trust, ok_th = tls::trust_store_alloc();
+        sub.assert_true(ok_th && tls::trust_store_add_cert_der(trust, cert_der[..]), "trust store");
+        defer tls::trust_store_release(trust);
+
+        // Part A: PureGoose standalone parity.
+        var pure_srv_x = tls::TlsBackendConfig {
+            kind:      tls::TlsBackendKind.PureGoose,
+            is_server: true,
+            priv_seed: seed,
+            ..
+        };
+        sub.assert_true(pure_srv_x.cert_der.try_set(cert_der[..]));
+        sub.assert_true(tls::parse_tls_groups_csv("X25519", pure_srv_x.allowed_groups));
+
+        var pure_srv_p3 = pure_srv_x;
+        sub.assert_true(tls::parse_tls_groups_csv("P-384", pure_srv_p3.allowed_groups));
+
+        var pure_cli_x = tls::TlsBackendConfig {
+            kind:        tls::TlsBackendKind.PureGoose,
+            is_server:   false,
+            trust_store: trust,
+            ..
+        };
+        sub.assert_true(pure_cli_x.server_name.try_set("ossl-grp.example"));
+        sub.assert_true(tls::parse_tls_groups_csv("X25519", pure_cli_x.allowed_groups));
+
+        var pure_cli_p3 = pure_cli_x;
+        sub.assert_true(tls::parse_tls_groups_csv("P-384", pure_cli_p3.allowed_groups));
+
+        assert_standalone_groups_matrix(
+            sub, pure_srv_x, pure_srv_p3, pure_cli_x, pure_cli_p3,
+            tls::TlsBackendKind.PureGoose, "PureGoose allowed_groups matrix",
+        );
+
+        // Part B: Live OpenSSL 3 parity (shared TlsServerCtx/TlsClientCtx + standalone Auto).
+        if !tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl) {
+            print("SKIP: SystemOpenSsl unavailable for allowed_groups OpenSSL parity test");
+            return;
+        }
+
+        var sctx_x_cfg = tls::TlsServerCtxConfig { enable_session_tickets: false, .. };
+        sub.assert_true(tls::parse_tls_groups_csv("X25519", sctx_x_cfg.allowed_groups));
+        var sctx_x, sx_st = tls::tls_server_ctx_create(sctx_x_cfg);
+        sub.assert_true(sx_st == tls::TlsBackendStatus.Ok && sctx_x.native_id > 0);
+        defer tls::tls_server_ctx_close(sctx_x);
+        sub.assert_true(
+            tls::tls_server_ctx_set_default_cert_pem(sctx_x, cert_pem[..], key_pem[..]) ==
+                tls::TlsBackendStatus.Ok,
+        );
+
+        var sctx_p3_cfg = tls::TlsServerCtxConfig { enable_session_tickets: false, .. };
+        sub.assert_true(tls::parse_tls_groups_csv("P-384", sctx_p3_cfg.allowed_groups));
+        var sctx_p3, sp3_st = tls::tls_server_ctx_create(sctx_p3_cfg);
+        sub.assert_true(sp3_st == tls::TlsBackendStatus.Ok && sctx_p3.native_id > 0);
+        defer tls::tls_server_ctx_close(sctx_p3);
+        sub.assert_true(
+            tls::tls_server_ctx_set_default_cert_pem(sctx_p3, cert_pem[..], key_pem[..]) ==
+                tls::TlsBackendStatus.Ok,
+        );
+
+        var cctx_x_cfg = tls::TlsClientCtxConfig {
+            use_system_roots:     false,
+            enable_session_cache: false,
+            ..
+        };
+        sub.assert_true(tls::parse_tls_groups_csv("X25519", cctx_x_cfg.allowed_groups));
+        var cctx_x, cx_st = tls::tls_client_ctx_create(cctx_x_cfg);
+        sub.assert_true(cx_st == tls::TlsBackendStatus.Ok && cctx_x.native_id > 0);
+        defer tls::tls_client_ctx_close(cctx_x);
+        sub.assert_true(tls::tls_client_ctx_add_ca_pem(cctx_x, cert_pem[..]) == tls::TlsBackendStatus.Ok);
+
+        var cctx_p3_cfg = tls::TlsClientCtxConfig {
+            use_system_roots:     false,
+            enable_session_cache: false,
+            ..
+        };
+        sub.assert_true(tls::parse_tls_groups_csv("P-384", cctx_p3_cfg.allowed_groups));
+        var cctx_p3, cp3_st = tls::tls_client_ctx_create(cctx_p3_cfg);
+        sub.assert_true(cp3_st == tls::TlsBackendStatus.Ok && cctx_p3.native_id > 0);
+        defer tls::tls_client_ctx_close(cctx_p3);
+        sub.assert_true(tls::tls_client_ctx_add_ca_pem(cctx_p3, cert_pem[..]) == tls::TlsBackendStatus.Ok);
+
+        // Shared ctx: X25519 server accepts X25519 client and rejects P-384-only client.
+        var sh_s1, sh_s1_st = tls::tls_server_ctx_open_endpoint(sctx_x);
+        var sh_c1, sh_c1_st = tls::tls_client_ctx_open_endpoint(cctx_x, "ossl-grp.example");
+        sub.assert_true(sh_s1_st == tls::TlsBackendStatus.Ok && sh_c1_st == tls::TlsBackendStatus.Ok);
+        defer tls::tls_endpoint_close(sh_s1);
+        defer tls::tls_endpoint_close(sh_c1);
+        sub.assert_true(drive_pair_handshake_checked(sh_c1, sh_s1), "shared ctx X25519 succeeds");
+        sub.assert_eq(tls::tls_endpoint_selected_group(sh_s1), rfc::GROUP_X25519);
+        sub.assert_eq(tls::tls_endpoint_selected_group(sh_c1), rfc::GROUP_X25519);
+
+        var sh_s2, _ = tls::tls_server_ctx_open_endpoint(sctx_x);
+        var sh_c2, _ = tls::tls_client_ctx_open_endpoint(cctx_p3, "ossl-grp.example");
+        defer tls::tls_endpoint_close(sh_s2);
+        defer tls::tls_endpoint_close(sh_c2);
+        sub.assert_false(drive_pair_handshake_checked(sh_c2, sh_s2), "shared ctx X25519 rejects P-384");
+
+        var sh_s3, _ = tls::tls_server_ctx_open_endpoint(sctx_p3);
+        var sh_c3, _ = tls::tls_client_ctx_open_endpoint(cctx_p3, "ossl-grp.example");
+        defer tls::tls_endpoint_close(sh_s3);
+        defer tls::tls_endpoint_close(sh_c3);
+        sub.assert_true(drive_pair_handshake_checked(sh_c3, sh_s3), "shared ctx P-384 accepts P-384");
+        sub.assert_eq(tls::tls_endpoint_selected_group(sh_s3), rfc::GROUP_SECP384R1);
+
+        // Standalone Auto (OpenSSL 3) endpoints via cert_pem_file / key_pem_file / ca_file.
+        var cpath: u8[..256] = [];
+        var kpath: u8[..256] = [];
+        make_flight_temp_path("wing_ossl_groups_cert.pem", cpath);
+        make_flight_temp_path("wing_ossl_groups_key.pem", kpath);
+        sub.assert_true(write_file(cpath[..], cert_pem[..]) && write_file(kpath[..], key_pem[..]));
+        defer {
+            let _ = delete_file(cpath[..]);
+            let _ = delete_file(kpath[..]);
+        };
+
+        var auto_srv_x = tls::TlsBackendConfig {
+            kind:                   tls::TlsBackendKind.Auto,
+            is_server:              true,
+            enable_session_tickets: false,
+            ..
+        };
+        sub.assert_true(auto_srv_x.cert_pem_file.try_set(cpath[..]));
+        sub.assert_true(auto_srv_x.key_pem_file.try_set(kpath[..]));
+        sub.assert_true(tls::parse_tls_groups_csv("X25519", auto_srv_x.allowed_groups));
+
+        var auto_srv_p3 = auto_srv_x;
+        sub.assert_true(tls::parse_tls_groups_csv("P-384", auto_srv_p3.allowed_groups));
+
+        var auto_cli_x = tls::TlsBackendConfig {
+            kind:                   tls::TlsBackendKind.Auto,
+            is_server:              false,
+            use_system_roots:       false,
+            enable_session_tickets: false,
+            ..
+        };
+        sub.assert_true(auto_cli_x.server_name.try_set("ossl-grp.example"));
+        sub.assert_true(auto_cli_x.ca_file.try_set(cpath[..]));
+        sub.assert_true(tls::parse_tls_groups_csv("X25519", auto_cli_x.allowed_groups));
+
+        var auto_cli_p3 = auto_cli_x;
+        sub.assert_true(tls::parse_tls_groups_csv("P-384", auto_cli_p3.allowed_groups));
+
+        assert_standalone_groups_matrix(
+            sub, auto_srv_x, auto_srv_p3, auto_cli_x, auto_cli_p3,
+            tls::TlsBackendKind.SystemOpenSsl, "Auto (OpenSSL 3) allowed_groups matrix",
+        );
+
+        // Cross-backend parity: Auto (OpenSSL 3) X25519 server vs PureGoose clients.
+        var xb_s1, xb_s1_st = tls::tls_endpoint_open(auto_srv_x);
+        var xb_c1, xb_c1_st = tls::tls_endpoint_open(pure_cli_x);
+        sub.assert_true(xb_s1_st == tls::TlsBackendStatus.Ok && xb_c1_st == tls::TlsBackendStatus.Ok);
+        sub.assert_true(xb_s1.active_kind == tls::TlsBackendKind.SystemOpenSsl);
+        defer tls::tls_endpoint_close(xb_s1);
+        defer tls::tls_endpoint_close(xb_c1);
+        sub.assert_true(drive_pair_handshake_checked(xb_c1, xb_s1), "OpenSSL X25519 accepts PureGoose X25519");
+        sub.assert_eq(tls::tls_endpoint_selected_group(xb_s1), rfc::GROUP_X25519);
+
+        var xb_s2, _ = tls::tls_endpoint_open(auto_srv_x);
+        var xb_c2, _ = tls::tls_endpoint_open(pure_cli_p3);
+        defer tls::tls_endpoint_close(xb_s2);
+        defer tls::tls_endpoint_close(xb_c2);
+        sub.assert_false(drive_pair_handshake_checked(xb_c2, xb_s2), "OpenSSL X25519 rejects PureGoose P-384");
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("CodeRabbit tls/shim Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. ClientHello, ECH, 0-RTT & Policy Hash", test_tls_ch_ech_and_early_data);
     lit::run_case(runner, "2. CRL IDP, SCT Quorum & QUIC Client Safety", test_pki_sct_and_quic);
     lit::run_case(runner, "3. PureGoose >4 KiB CH & Post-HS Fatal Alerts", test_pure_tls_large_ch_and_app_alerts);
+    lit::run_case(runner, "4. OpenSSL & PureGoose allowed_groups Parity", test_ossl_and_pure_allowed_groups_parity);
     return if lit::finish(runner) { 0 } else { 1 };
 }
