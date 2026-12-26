@@ -105,6 +105,178 @@ checkfree fn new_dynamic_table(max_allowed: u64 = 4096) -> DynamicTable {
     };
 }
 
+// Resets `dt` in place in O(live_entries) without zeroing the 115 KiB entries/arena backing.
+checkfree fn reset_dynamic_table_inplace(dt: DynamicTable&, max_allowed: u64 = 4096) {
+    evict_until(dt, 0);
+    let clamped = min(max_allowed, HPACK_MAX_ARENA_BYTES);
+    dt.head = 0;
+    dt.count = 0;
+    dt.arena_write_pos = 0;
+    dt.arena_head = 0;
+    dt.arena_tail = 0;
+    dt.next_generation = 1;
+    dt.used_bytes = 0;
+    dt.max_allowed_size = clamped;
+    dt.current_max_size = clamped;
+    dt.pending_size_update_req = false;
+    dt.pending_min_table_size = clamped;
+}
+
+struct HpackHashUndo {
+    slot:     u8  = 0,
+    prev_ref: u16 = 0,
+    prev_gen: u8  = 0,
+}
+
+// Lightweight O(1) rollback checkpoint for DynamicTable (352 B vs 115 KiB full snapshot).
+// Records both evictions and non-compacting inserts so decoders and encoders roll back on error
+// without copying the 64 KiB arena and 48 KiB entry ring on steady-state full-table blocks.
+struct HpackUndoLog {
+    head:                    u64                 = 0,
+    count:                   u64                 = 0,
+    arena_write_pos:         u32                 = 0,
+    arena_head:              u32                 = 0,
+    arena_tail:              u32                 = 0,
+    next_generation:         u8                  = 1,
+    used_bytes:              u64                 = 0,
+    current_max_size:        u64                 = 4096,
+    pending_size_update_req: bool                = false,
+    pending_min_table_size:  u64                 = 4096,
+    inserts:                 u64                 = 0,
+    hash_undo:               HpackHashUndo[..64] = [],
+}
+
+checkfree fn hpack_undo_begin(dt: const DynamicTable&) -> HpackUndoLog {
+    return HpackUndoLog {
+        head:                    dt.head,
+        count:                   dt.count,
+        arena_write_pos:         dt.arena_write_pos,
+        arena_head:              dt.arena_head,
+        arena_tail:              dt.arena_tail,
+        next_generation:         dt.next_generation,
+        used_bytes:              dt.used_bytes,
+        current_max_size:        dt.current_max_size,
+        pending_size_update_req: dt.pending_size_update_req,
+        pending_min_table_size:  dt.pending_min_table_size,
+        inserts:                 0,
+        hash_undo:               [],
+    };
+}
+
+// Returns true when inserting `(name, val)` (including any FIFO evictions) fits without
+// compacting the arena, wrapping onto pre-block ring entries, or overflowing `log.hash_undo`.
+checkfree fn hpack_can_fast_insert(
+    dt:   const DynamicTable&,
+    log:  const HpackUndoLog&,
+    name: const u8[:],
+    val:  const u8[:],
+) -> bool {
+    guard log.count + log.inserts < h2_internal::HPACK_MAX_RING_ENTRIES else {
+        return false;
+    }
+    let raw_u64 = (name.len as u64) + (val.len as u64);
+    let entry_weight = raw_u64 + rfc::HPACK_ENTRY_OVERHEAD;
+    guard entry_weight <= dt.current_max_size else { return false; }
+    let arena_limit = min(HPACK_MAX_ARENA_BYTES, max(4096, dt.max_allowed_size));
+    let eff_write_pos = max(dt.arena_write_pos, log.arena_write_pos);
+    guard eff_write_pos + raw_u64 <= arena_limit else { return false; }
+
+    let target_size = dt.current_max_size - entry_weight;
+    var sim_used = dt.used_bytes;
+    var sim_count = dt.count;
+    var sim_head = dt.head;
+    var sim_evict: i64 = 0;
+    let base_undo = log.hash_undo.len;
+    while sim_count > 0 && (sim_used > target_size || sim_count >= h2_internal::HPACK_MAX_RING_ENTRIES) {
+        let idx = (sim_head & h2_internal::HPACK_RING_MASK) as i64;
+        guard idx >= 0 && idx < dt.entries.len else { return false; }
+        let ms = dt.entries[idx].meta_size;
+        sim_used = if sim_used > ms { sim_used - ms } else { 0 };
+        sim_head = (sim_head + 1) & h2_internal::HPACK_RING_MASK;
+        sim_count -= 1;
+        sim_evict += 1;
+        guard base_undo + sim_evict + 1 <= 64 else { return false; }
+    }
+    return base_undo + sim_evict + 1 <= 64;
+}
+
+// Evicts oldest entries as needed (logging every hash slot mutation) and inserts `(name, val)`
+// strictly past `log.arena_write_pos` without overwriting pre-block arena or ring entries.
+checkfree fn hpack_insert_logged(
+    dt:          DynamicTable&,
+    log:         HpackUndoLog&,
+    name:        const u8[:],
+    val:         const u8[:],
+    never_index: bool = false,
+) {
+    let entry_weight = (name.len as u64) + (val.len as u64) + rfc::HPACK_ENTRY_OVERHEAD;
+    let target_size = dt.current_max_size - entry_weight;
+    while dt.count > 0 && (dt.used_bytes > target_size || dt.count >= h2_internal::HPACK_MAX_RING_ENTRIES) {
+        let head_i = (dt.head & h2_internal::HPACK_RING_MASK) as i64;
+        guard head_i >= 0 && head_i < dt.entries.len else { break; }
+        let oslot = dt.entries[head_i].hash_slot;
+        let _ = log.hash_undo.try_push(HpackHashUndo {
+            slot:     oslot,
+            prev_ref: dt.hash_table.slots[oslot],
+            prev_gen: dt.hash_table.generations[oslot],
+        });
+        h2_internal::evict_oldest_entry(dt);
+    }
+    if dt.arena_write_pos < log.arena_write_pos {
+        dt.arena_write_pos = log.arena_write_pos;
+    }
+    let head_i = (dt.head & h2_internal::HPACK_RING_MASK) as i64;
+    let insert_i = ((dt.head + dt.count) & h2_internal::HPACK_RING_MASK) as i64;
+    guard head_i >= 0 && head_i < dt.entries.len && insert_i >= 0 && insert_i < dt.entries.len else {
+        return;
+    }
+    let slot = h2_internal::compute_hpack_hash_slot(name, val);
+    let _ = log.hash_undo.try_push(HpackHashUndo {
+        slot:     slot,
+        prev_ref: dt.hash_table.slots[slot],
+        prev_gen: dt.hash_table.generations[slot],
+    });
+    let name_off, val_off = h2_internal::pack_header_into_arena(dt, name, val);
+    let gen = h2_internal::next_hpack_generation(dt);
+    dt.entries[insert_i] = HpackHeaderField {
+        name_off:    name_off,
+        name_len:    name.len as u16,
+        val_off:     val_off,
+        val_len:     val.len as u16,
+        meta_size:   entry_weight as u32,
+        generation:  gen,
+        never_index: never_index,
+        hash_slot:   slot,
+    };
+    dt.count += 1;
+    dt.used_bytes += entry_weight;
+    dt.arena_tail = dt.entries[head_i].name_off;
+    dt.hash_table.slots[slot] = (insert_i as u16) + 1;
+    dt.hash_table.generations[slot] = gen;
+    log.inserts += 1;
+}
+
+// Restores `dt` to the exact pre-block state captured in `log`.
+checkfree fn hpack_undo_rollback(dt: DynamicTable&, log: const HpackUndoLog&) {
+    var i = log.hash_undo.len - 1;
+    while i >= 0 {
+        let u = log.hash_undo[i];
+        dt.hash_table.slots[u.slot] = u.prev_ref;
+        dt.hash_table.generations[u.slot] = u.prev_gen;
+        i -= 1;
+    }
+    dt.head = log.head;
+    dt.count = log.count;
+    dt.arena_write_pos = log.arena_write_pos;
+    dt.arena_head = log.arena_head;
+    dt.arena_tail = log.arena_tail;
+    dt.next_generation = log.next_generation;
+    dt.used_bytes = log.used_bytes;
+    dt.current_max_size = log.current_max_size;
+    dt.pending_size_update_req = log.pending_size_update_req;
+    dt.pending_min_table_size = log.pending_min_table_size;
+}
+
 // Evicts oldest entries from head until used_bytes <= target_size.
 checkfree fn evict_until(dt: DynamicTable&, target_size: u64) {
     while dt.count > 0 && dt.used_bytes > target_size {
@@ -442,10 +614,10 @@ fn validate_and_record_pseudo_header(
     return if validate_http2_rules { rfc::H2_ERR_PROTOCOL_ERROR } else { rfc::H2_ERR_NO_ERROR };
 }
 
-fn validate_regular_field_rules(
+fn validate_regular_field_rules<A>(
     out_pseudo:           PseudoHeaders&,
     out_headers:          const http::HeaderMap&,
-    out_arena:            const http::OverflowArena&,
+    out_arena:            const A&,
     spill_mode:           h2_internal::HpackSpillMode,
     name:                 const u8[:],
     val:                  const u8[:],
@@ -455,49 +627,22 @@ fn validate_regular_field_rules(
         out_pseudo.has_regular_header = true;
         return rfc::H2_ERR_NO_ERROR;
     }
-    let spill_entries = if spill_mode == h2_internal::HpackSpillMode.AllowSpill {
-        out_arena.spill_entries[..]
-    } else {
-        out_headers.entries[..0]
-    };
-    let spill_raw = if spill_mode == h2_internal::HpackSpillMode.AllowSpill {
-        out_arena.spill_raw[..]
-    } else {
-        ""
-    };
+    let spill_entries, spill_raw = h2_internal::hpack_spill_slices(
+        out_arena, out_headers.entries[..], spill_mode,
+    );
     return h2_internal::validate_regular_header_slices(
         out_pseudo, out_headers, spill_entries, spill_raw, name, val,
     );
-}
-
-fn append_regular_entry_impl(
-    out_headers: http::HeaderMap&,
-    out_arena:   http::OverflowArena&,
-    spill_mode:  h2_internal::HpackSpillMode,
-    name:        const u8[:],
-    val:         const u8[:],
-    extra_flags: u8,
-) -> bool {
-    if spill_mode == h2_internal::HpackSpillMode.AllowSpill {
-        return http::append_validated_header_spill(out_headers, out_arena, name, val, extra_flags);
-    }
-    guard http::append_validated_header(out_headers, name, val) else { return false; }
-    if extra_flags != 0 && out_headers.entries.len > 0 {
-        let last_idx = core::sub_sat_i64(out_headers.entries.len, 1);
-        guard last_idx >= 0 && last_idx < out_headers.entries.len else { return false; }
-        out_headers.entries[last_idx].flags |= extra_flags;
-    }
-    return true;
 }
 
 // Defense(hpack-cookie-zeroize): Rolls back has_regular_header, has_content_length, and
 // content_length_val on error. Duplicate cookie fields join via join_existing_cookie_impl, which
 // propagates HEADER_FLAG_SENSITIVE and wipes cookie_buf via secure_zeroize_slice (unindexed
 // literal decoding also wipes val_buf).
-fn record_validated_regular_field<C>(
+fn record_validated_regular_field<A, C>(
     out_pseudo:           PseudoHeaders&,
     out_headers:          http::HeaderMap&,
-    out_arena:            http::OverflowArena&,
+    out_arena:            A&,
     spill_mode:           h2_internal::HpackSpillMode,
     cookie_buf:           C&,
     name:                 const u8[:],
@@ -535,7 +680,9 @@ fn record_validated_regular_field<C>(
         }
     }
 
-    guard append_regular_entry_impl(out_headers, out_arena, spill_mode, name, val, extra_flags) else {
+    guard h2_internal::append_hpack_regular_entry(
+        out_headers, out_arena, spill_mode, name, val, extra_flags,
+    ) else {
         return rfc::H2_ERR_ENHANCE_YOUR_CALM;
     }
     committed = true;
@@ -544,10 +691,10 @@ fn record_validated_regular_field<C>(
 
 // Invariant(hpack-connect-pseudo): Rejects :path and :scheme on standard CONNECT requests
 // (!has_protocol), allowing them only on RFC 8441 extended CONNECT when :protocol is present.
-fn validate_header_ordering_impl<C>(
+fn validate_header_ordering_impl<A, C>(
     out_pseudo:           PseudoHeaders&,
     out_headers:          http::HeaderMap&,
-    out_arena:            http::OverflowArena&,
+    out_arena:            A&,
     spill_mode:           h2_internal::HpackSpillMode,
     cookie_buf:           C&,
     name:                 const u8[:],
@@ -597,8 +744,8 @@ fn validate_header_ordering_and_rules(
     validate_http2_rules: bool        = true,
     origin:               FieldOrigin = FieldOrigin.Wire,
 ) -> u32 {
-    var unused_arena = http::OverflowArena { .. };
-    var ck: u8[..8192] = [];
+    var unused_arena = h2_internal::NoHpackArena { .. };
+    var ck = h2_internal::NoCookieBuf { .. };
     return validate_header_ordering_impl(
         out_pseudo,
         out_headers,
@@ -741,21 +888,21 @@ struct HpackLoopState {
     first_err:       u32  = 0,
 }
 
-// Continues decoding from the first HPACK instruction that may mutate `dt` (`01xxxxxx` or
-// `001xxxxx`), snapshotting `dt` only on that path so static/unindexed blocks stay zero-copy.
+// Continues decoding from the first HPACK instruction that evicts/compacts `dt` or updates
+// table size (`001xxxxx`), taking a full `dt` snapshot only on that cold path.
 // Restores `dt = saved_dt` on COMPRESSION_ERROR / ENHANCE_YOUR_CALM; keeps `dt` synchronized on
 // stream-level errors (e.g. PROTOCOL_ERROR) per Section 4.3 of RFC 9113.
 //
 // Example:
 //   src = [0x40, 0x03, 'f', 'o', 'o', 0x81] (truncated/invalid Huffman)
 //   returns: H2_ERR_COMPRESSION_ERROR, with `dt` restored to its pre-block state
-fn decode_hpack_loop_with_rollback<N, B, C>(
+fn decode_hpack_loop_with_rollback<A, N, B, C>(
     dt:                   DynamicTable&,
     src:                  const u8[:],
     st:                   HpackLoopState&,
     out_pseudo:           PseudoHeaders&,
     out_headers:          http::HeaderMap&,
-    out_arena:            http::OverflowArena&,
+    out_arena:            A&,
     spill_mode:           h2_internal::HpackSpillMode,
     name_buf:             N&,
     val_buf:              B&,
@@ -794,6 +941,110 @@ fn decode_hpack_loop_with_rollback<N, B, C>(
     return st.first_err;
 }
 
+// Handles one non-evicting incremental-indexed field (`01xxxxxx`) under the 208 B `undo` log.
+// Returns `(handled_without_snapshot, err)`. When `handled_without_snapshot` is false, the caller
+// delegates the remainder from `st.offset` to `decode_hpack_loop_with_rollback`.
+//
+// Example:
+//   src = [0x40, 0x03, 'f', 'o', 'o', 0x03, 'b', 'a', 'r'], st.offset = 0
+//   returns: (true, H2_ERR_NO_ERROR), logging 1 hash undo entry instead of copying 115 KiB
+fn decode_hpack_inc_fast_step<A, N, B, C>(
+    dt:                   DynamicTable&,
+    undo:                 HpackUndoLog&,
+    has_undo:             bool&,
+    src:                  const u8[:],
+    st:                   HpackLoopState&,
+    out_pseudo:           PseudoHeaders&,
+    out_headers:          http::HeaderMap&,
+    out_arena:            A&,
+    spill_mode:           h2_internal::HpackSpillMode,
+    name_buf:             N&,
+    val_buf:              B&,
+    cookie_buf:           C&,
+    max_header_list_size: u32,
+    validate_http2_rules: bool,
+) -> bool, u32 {
+    guard !dt.pending_size_update_req && dt.current_max_size <= dt.max_allowed_size else {
+        return true, rfc::H2_ERR_COMPRESSION_ERROR;
+    }
+    name_buf.clear();
+    val_buf.clear();
+    let val_next_off, name_slice, origin, err_dec = decode_literal_field_slices(
+        dt, src, st.offset as u64, 6, name_buf, val_buf,
+    );
+    guard err_dec == rfc::H2_ERR_NO_ERROR else { return true, err_dec; }
+    guard hpack_can_fast_insert(dt, undo, name_slice, val_buf[..]) else {
+        return false, rfc::H2_ERR_NO_ERROR;
+    }
+    st.updates_allowed = false;
+    hpack_insert_logged(dt, undo, name_slice, val_buf[..], false);
+    has_undo = true;
+    let err = h2_internal::append_decoded_header_impl(
+        out_pseudo, out_headers, out_arena, spill_mode, cookie_buf,
+        name_slice, val_buf[..], max_header_list_size, validate_http2_rules, origin,
+    );
+    if err != rfc::H2_ERR_NO_ERROR && st.first_err == rfc::H2_ERR_NO_ERROR {
+        st.first_err = err;
+    }
+    st.offset = val_next_off as i64;
+    return true, err;
+}
+
+// Decodes one HPACK instruction under the lightweight `undo` log; returns `(need_full_snap, err)`.
+//
+// Example:
+//   src = [0x82], st.offset = 0
+//   returns: (false, H2_ERR_NO_ERROR)
+fn decode_hpack_fast_loop_step<A, N, B, C>(
+    dt:                   DynamicTable&,
+    undo:                 HpackUndoLog&,
+    has_undo:             bool&,
+    src:                  const u8[:],
+    st:                   HpackLoopState&,
+    out_pseudo:           PseudoHeaders&,
+    out_headers:          http::HeaderMap&,
+    out_arena:            A&,
+    spill_mode:           h2_internal::HpackSpillMode,
+    name_buf:             N&,
+    val_buf:              B&,
+    cookie_buf:           C&,
+    max_header_list_size: u32,
+    validate_http2_rules: bool,
+) -> bool, u32 {
+    let off = st.offset;
+    guard off >= 0 && off < src.len else {
+        return false, rfc::H2_ERR_COMPRESSION_ERROR;
+    }
+    let b = src[off];
+    if (b & 0xE0) == 0x20 {
+        return true, rfc::H2_ERR_NO_ERROR;
+    }
+    if (b & 0xC0) == 0x40 {
+        let handled, inc_err = decode_hpack_inc_fast_step(
+            dt, undo, has_undo, src, st, out_pseudo, out_headers, out_arena, spill_mode,
+            name_buf, val_buf, cookie_buf, max_header_list_size, validate_http2_rules,
+        );
+        return !handled, inc_err;
+    }
+    let step = h2_internal::HpackStepOpts {
+        src:                  src,
+        offset:               st.offset as u64,
+        first_byte:           0,
+        spill_mode:           spill_mode,
+        max_header_list_size: max_header_list_size,
+        validate_http2_rules: validate_http2_rules,
+    };
+    let next_off, err = h2_internal::decode_hpack_field_step_impl(
+        dt, step, st.updates_allowed, st.update_count, out_pseudo, out_headers, out_arena,
+        name_buf, val_buf, cookie_buf,
+    );
+    if err != rfc::H2_ERR_NO_ERROR && st.first_err == rfc::H2_ERR_NO_ERROR {
+        st.first_err = err;
+    }
+    st.offset = next_off as i64;
+    return false, err;
+}
+
 // Decodes a complete HPACK block into `out_pseudo`, `out_headers`, and optional `out_arena`.
 //
 // Example:
@@ -802,12 +1053,12 @@ fn decode_hpack_loop_with_rollback<N, B, C>(
 // Invariant(hpack-size-update-gate): decode_hpack_table_size_update permits at most 16 size
 // updates at block start. Non-compression/non-calm errors latch in first_err so dt updates keep
 // decoding, and pending shrunk table acks are checked before returning.
-fn decode_hpack_to_map_loop<N, B, C>(
+fn decode_hpack_to_map_loop<A, N, B, C>(
     dt:                   DynamicTable&,
     src:                  const u8[:],
     out_pseudo:           PseudoHeaders&,
     out_headers:          http::HeaderMap&,
-    out_arena:            http::OverflowArena&,
+    out_arena:            A&,
     spill_mode:           h2_internal::HpackSpillMode,
     name_buf:             N&,
     val_buf:              B&,
@@ -815,43 +1066,41 @@ fn decode_hpack_to_map_loop<N, B, C>(
     max_header_list_size: u32,
     validate_http2_rules: bool,
 ) -> u32 {
+    let arena_limit = min(HPACK_MAX_ARENA_BYTES, max(4096, dt.max_allowed_size)) as u32;
+    let headroom = min(arena_limit >> 3, 384);
+    if dt.count > 0 && dt.arena_write_pos + headroom > arena_limit {
+        h2_internal::compact_hpack_arena(dt);
+    }
     var st = HpackLoopState { .. };
+    var undo = hpack_undo_begin(dt);
+    var has_undo = false;
     let src_len = src.len;
 
     while st.offset < src_len {
-        let off = st.offset;
-        guard off >= 0 && off < src.len else {
-            return rfc::H2_ERR_COMPRESSION_ERROR;
-        }
-        let b = src[off];
-        if (b & 0xC0) == 0x40 || (b & 0xE0) == 0x20 {
-            return decode_hpack_loop_with_rollback(
+        let need_snap, err = decode_hpack_fast_loop_step(
+            dt, undo, has_undo, src, st, out_pseudo, out_headers, out_arena, spill_mode,
+            name_buf, val_buf, cookie_buf, max_header_list_size, validate_http2_rules,
+        );
+        if need_snap {
+            let snap_err = decode_hpack_loop_with_rollback(
                 dt, src, st, out_pseudo, out_headers, out_arena, spill_mode,
                 name_buf, val_buf, cookie_buf, max_header_list_size, validate_http2_rules,
             );
+            let is_fatal = snap_err == rfc::H2_ERR_COMPRESSION_ERROR
+                || snap_err == rfc::H2_ERR_ENHANCE_YOUR_CALM;
+            if has_undo && is_fatal {
+                hpack_undo_rollback(dt, undo);
+            }
+            return snap_err;
         }
-        let step = h2_internal::HpackStepOpts {
-            src:                  src,
-            offset:               st.offset as u64,
-            first_byte:           0,
-            spill_mode:           spill_mode,
-            max_header_list_size: max_header_list_size,
-            validate_http2_rules: validate_http2_rules,
-        };
-        let next_off, err = h2_internal::decode_hpack_field_step_impl(
-            dt, step, st.updates_allowed, st.update_count, out_pseudo, out_headers, out_arena,
-            name_buf, val_buf, cookie_buf,
-        );
         if err == rfc::H2_ERR_COMPRESSION_ERROR || err == rfc::H2_ERR_ENHANCE_YOUR_CALM {
+            if has_undo { hpack_undo_rollback(dt, undo); }
             return err;
         }
-        if err != rfc::H2_ERR_NO_ERROR && st.first_err == rfc::H2_ERR_NO_ERROR {
-            st.first_err = err;
-        }
-        st.offset = next_off as i64;
     }
 
     guard !dt.pending_size_update_req && dt.current_max_size <= dt.max_allowed_size else {
+        if has_undo { hpack_undo_rollback(dt, undo); }
         return rfc::H2_ERR_COMPRESSION_ERROR;
     }
     return st.first_err;
@@ -862,17 +1111,16 @@ fn decode_hpack_to_map_loop<N, B, C>(
 // Example:
 //   src = [0x82, 0x86, 0x84], out_pseudo = PseudoHeaders { .. }, out_headers = http::HeaderMap { .. }
 //   returns: error_code = ERR_NO_ERROR, out_pseudo.method = "GET"
-// Invariant(hpack-dt-error-rollback): Lazily snapshots dt on the first mutating instruction
-// (`01xxxxxx` or `001xxxxx`) and restores it on COMPRESSION_ERROR / ENHANCE_YOUR_CALM so
-// half-decoded mutations never leak, while static/unindexed blocks stay zero-copy. Stream-level
-// errors (e.g. PROTOCOL_ERROR on an otherwise decodable block) keep dt synchronized per
-// Section 4.3 of RFC 9113 so subsequent streams on the same connection stay in sync.
-fn decode_hpack_to_map_impl<N, B, C>(
+// Invariant(hpack-dt-error-rollback): Logs non-evicting dynamic inserts in a 208 B HpackUndoLog
+// and falls back to a full dt snapshot only on eviction/compaction/size-update, restoring dt on
+// COMPRESSION_ERROR / ENHANCE_YOUR_CALM while keeping dt synced on stream-level PROTOCOL_ERROR
+// per Section 4.3 of RFC 9113.
+fn decode_hpack_to_map_impl<A, N, B, C>(
     dt:                   DynamicTable&,
     src:                  const u8[:],
     out_pseudo:           PseudoHeaders&,
     out_headers:          http::HeaderMap&,
-    out_arena:            http::OverflowArena&,
+    out_arena:            A&,
     spill_mode:           h2_internal::HpackSpillMode,
     name_buf:             N&,
     val_buf:              B&,
@@ -883,17 +1131,13 @@ fn decode_hpack_to_map_impl<N, B, C>(
     var committed = false;
     clear_pseudo_headers(out_pseudo, true);
     out_headers.clear();
-    if spill_mode == h2_internal::HpackSpillMode.AllowSpill {
-        http::reset_overflow_arena(out_arena);
-    }
+    h2_internal::reset_hpack_arena(out_arena, spill_mode);
     name_buf.clear();
     val_buf.clear();
     defer if !committed {
         clear_pseudo_headers(out_pseudo, true);
         out_headers.clear();
-        if spill_mode == h2_internal::HpackSpillMode.AllowSpill {
-            http::reset_overflow_arena(out_arena);
-        }
+        h2_internal::reset_hpack_arena(out_arena, spill_mode);
     };
 
     let err = decode_hpack_to_map_loop(
@@ -928,8 +1172,8 @@ fn decode_hpack_to_map_with_scratch<N, B>(
     max_header_list_size: u32  = 8192,
     validate_http2_rules: bool = true,
 ) -> u32 {
-    var unused_arena = http::OverflowArena { .. };
-    var ck: u8[..8192] = [];
+    var unused_arena = h2_internal::NoHpackArena { .. };
+    var ck = h2_internal::NoCookieBuf { .. };
     return decode_hpack_to_map_impl(
         dt,
         src,
@@ -1085,6 +1329,78 @@ fn encode_hpack_field<B>(
     return true;
 }
 
+// Encodes a single HTTP/2 header field into `out`, logging dynamic inserts into `undo` when
+// possible. Returns `(used_fast_log, ok)`; when `used_fast_log` is false and `ok` is true, the
+// caller must not assume `undo` alone can roll back `dt` (rare compaction/overflow path).
+fn encode_hpack_field_logged<B>(
+    dt:          DynamicTable&,
+    undo:        HpackUndoLog&,
+    out:         B&,
+    name:        const u8[:],
+    val:         const u8[:],
+    indexing:    HpackIndexing = HpackIndexing.Incremental,
+    use_huffman: bool          = true,
+) -> bool, bool {
+    let start_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(start_len); };
+    let is_never = (indexing == HpackIndexing.NeverIndexed);
+    let is_inc = (indexing == HpackIndexing.Incremental);
+    let eff_huffman = use_huffman && !is_never;
+
+    var s_idx = 0 as u64;
+    var d_match_idx = 0 as u64;
+    if !is_never {
+        let found_s, exact_s = h2_internal::find_hpack_static_field(name, val);
+        s_idx = found_s;
+        if s_idx > 0 && exact_s {
+            guard rfc::hpack_encode_int(out, s_idx, 7, 0x80) else { return true, false; }
+            committed = true;
+            return true, true;
+        }
+        let fast_idx, fast_ok = h2_internal::hpack_hash_lookup(dt, name, val);
+        if fast_ok && fast_idx >= 62 {
+            guard rfc::hpack_encode_int(out, fast_idx as u64, 7, 0x80) else { return true, false; }
+            committed = true;
+            return true, true;
+        }
+        let dyn_idx, d_exact = h2_internal::find_hpack_dynamic_field(dt, name, val);
+        d_match_idx = dyn_idx;
+        if d_exact {
+            guard rfc::hpack_encode_int(out, d_match_idx, 7, 0x80) else { return true, false; }
+            committed = true;
+            return true, true;
+        }
+    } else {
+        let found_s, _ = h2_internal::find_hpack_static_field(name, val);
+        s_idx = found_s;
+    }
+
+    if is_inc && !hpack_can_fast_insert(dt, undo, name, val) {
+        return false, false;
+    }
+
+    let prefix_mask: u8 = if is_inc { 0x40 } else if is_never { 0x10 } else { 0x00 };
+    let prefix_bits: u8 = if is_inc { 6 } else { 4 };
+    let name_ref_idx = if s_idx > 0 { s_idx } else { d_match_idx };
+    if name_ref_idx > 0 {
+        guard rfc::hpack_encode_int(out, name_ref_idx, prefix_bits, prefix_mask) else {
+            return true, false;
+        }
+    } else {
+        guard rfc::hpack_encode_int(out, 0, prefix_bits, prefix_mask) &&
+              rfc::encode_hpack_string_literal(out, name, eff_huffman) else {
+            return true, false;
+        }
+    }
+    guard rfc::encode_hpack_string_literal(out, val, eff_huffman) else { return true, false; }
+    if is_inc {
+        hpack_insert_logged(dt, undo, name, val, false);
+    }
+    committed = true;
+    return true, true;
+}
+
 // Selects the HPACK indexing representation for a header field (RFC 7541 §7.1).
 // Protects sensitive credentials with NeverIndexed and omits volatile or oversized entries from the dynamic table.
 // Defense(hpack-sensitive-policy): Classifies authorization, proxy-authorization, cookie, and
@@ -1183,11 +1499,18 @@ fn ensure_and_get_hpack_slot(slot_idx: i32) -> PooledHpackState& {
     return ns.value;
 }
 
-// Allocates a pooled HPACK dynamic table slot in O(1) with non-aliasing index bounds.
+checkfree fn reset_pooled_hpack_state_inplace(s: PooledHpackState&) {
+    reset_dynamic_table_inplace(s.enc, 4096);
+    reset_dynamic_table_inplace(s.dec, 4096);
+}
+
+// Allocates a pooled HPACK dynamic table slot in O(1) without copying 230 KiB on the stack.
 fn alloc_hpack_slot() -> i32, bool {
-    let h, ok = core::nest_arena_acquire(
-        g_hpack_slots, g_hpack_free, MAX_POOLED_HPACK_SLOTS as i32, PooledHpackState { .. },
-    );
+    let h, ok = core::nest_arena_acquire_with(
+        g_hpack_slots, g_hpack_free, MAX_POOLED_HPACK_SLOTS as i32,
+    ) { s =>
+        reset_pooled_hpack_state_inplace(s);
+    };
     guard ok else { return -1, false; }
     return h.slot_idx as i32, true;
 }
@@ -1199,9 +1522,12 @@ fn free_hpack_slot(slot_idx: i32) {
     let ns .= g_hpack_slots[idx];
     guard ns.molt.phase == core::MoltPhase.Live else { return; }
     let h = core::NestHandle { slot_idx: idx, generation: ns.molt.generation };
-    guard core::nest_release(g_hpack_slots[..], g_hpack_free, h) else { return; }
+    let ok_rel = core::nest_release_with(g_hpack_slots[..], g_hpack_free, h) { s =>
+        reset_pooled_hpack_state_inplace(s);
+    };
+    guard ok_rel else { return; }
     if g_hpack_free.live_count == 0 {
-        let _ = hpack_pool_trim();
+        let _ = core::nest_arena_trim(g_hpack_slots, g_hpack_free, 1);
     }
 }
 
@@ -1214,8 +1540,7 @@ fn hpack_pool_trim() -> bool {
 fn reset_hpack_slot(slot_idx: i32) {
     guard slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS else { return; }
     let slot .= ensure_and_get_hpack_slot(slot_idx);
-    slot.enc = new_dynamic_table(4096);
-    slot.dec = new_dynamic_table(4096);
+    reset_pooled_hpack_state_inplace(slot);
 }
 
 fn hpack_enc_slot(slot_idx: i32) -> DynamicTable& {

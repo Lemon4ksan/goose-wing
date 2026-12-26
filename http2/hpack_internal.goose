@@ -84,7 +84,16 @@ checkfree fn evict_oldest_entry(dt: http2::DynamicTable&) {
 checkfree inline fn hpack_arena_shift_left(dt: http2::DynamicTable&, dst_off: i64, src_off: i64, nbytes: i64) {
     let arena_len = dt.arena.len;
     guard dst_off < src_off && dst_off >= 0 && nbytes > 0 else { return; }
-    guard dst_off + nbytes <= arena_len && src_off + nbytes <= arena_len else { return; }
+    let dst_end = dst_off + nbytes;
+    let src_end = src_off + nbytes;
+    guard dst_end >= dst_off && dst_end <= arena_len &&
+          src_end >= src_off && src_end <= arena_len else {
+        return;
+    }
+    if dst_end <= src_off {
+        dt.arena[dst_off..dst_end].copy_from(dt.arena[src_off..src_end]);
+        return;
+    }
     for j in nbytes {
         let di = dst_off + j;
         let si = src_off + j;
@@ -125,17 +134,11 @@ checkfree fn pack_header_into_arena(dt: http2::DynamicTable&, name: const u8[:],
     guard name_off >= 0 && val_off >= name_off && end_off >= val_off && end_off <= dt.arena.len else {
         return 0, 0;
     }
-    let dst_name = dt.arena[name_off..val_off];
-    if dst_name.len == n_len {
-        for i in n_len {
-            dst_name[i] = name[i];
-        }
+    if n_len > 0 {
+        dt.arena[name_off..val_off].copy_from(name);
     }
-    let dst_val = dt.arena[val_off..end_off];
-    if dst_val.len == v_len {
-        for i in v_len {
-            dst_val[i] = val[i];
-        }
+    if v_len > 0 {
+        dt.arena[val_off..end_off].copy_from(val);
     }
     dt.arena_head = name_off as u32;
     dt.arena_write_pos = end_off as u32;
@@ -316,6 +319,87 @@ enum HpackSpillMode {
     AllowSpill,
 }
 
+// 1-byte placeholder avoiding 76 KiB http::OverflowArena stack zeroing on StackOnly HPACK paths.
+struct NoHpackArena {
+    _pad: u8 = 0,
+}
+
+// 1-byte placeholder deferring 8 KiB cookie join scratch allocation until duplicate cookies occur.
+struct NoCookieBuf {
+    _pad: u8 = 0,
+}
+
+inline fn reset_hpack_arena(a: http::OverflowArena&, spill_mode: HpackSpillMode) {
+    if spill_mode == HpackSpillMode.AllowSpill {
+        http::reset_overflow_arena(a);
+    }
+}
+
+inline fn reset_hpack_arena(a: NoHpackArena&, spill_mode: HpackSpillMode) {
+    let _ = a._pad;
+    let _ = spill_mode;
+}
+
+fn hpack_spill_slices(
+    a:          const http::OverflowArena&,
+    fallback:   const http::HeaderEntry[:],
+    spill_mode: HpackSpillMode,
+) -> const http::HeaderEntry[:], const u8[:] {
+    if spill_mode == HpackSpillMode.AllowSpill {
+        return a.spill_entries[..], a.spill_raw[..];
+    }
+    return fallback[..0], "";
+}
+
+fn hpack_spill_slices(
+    a:          const NoHpackArena&,
+    fallback:   const http::HeaderEntry[:],
+    spill_mode: HpackSpillMode,
+) -> const http::HeaderEntry[:], const u8[:] {
+    let _ = a._pad;
+    let _ = spill_mode;
+    return fallback[..0], "";
+}
+
+fn append_hpack_regular_entry(
+    out_headers: http::HeaderMap&,
+    out_arena:   http::OverflowArena&,
+    spill_mode:  HpackSpillMode,
+    name:        const u8[:],
+    val:         const u8[:],
+    extra_flags: u8,
+) -> bool {
+    if spill_mode == HpackSpillMode.AllowSpill {
+        return http::append_validated_header_spill(out_headers, out_arena, name, val, extra_flags);
+    }
+    guard http::append_validated_header(out_headers, name, val) else { return false; }
+    if extra_flags != 0 && out_headers.entries.len > 0 {
+        let last_idx = core::sub_sat_i64(out_headers.entries.len, 1);
+        guard last_idx >= 0 && last_idx < out_headers.entries.len else { return false; }
+        out_headers.entries[last_idx].flags |= extra_flags;
+    }
+    return true;
+}
+
+fn append_hpack_regular_entry(
+    out_headers: http::HeaderMap&,
+    out_arena:   NoHpackArena&,
+    spill_mode:  HpackSpillMode,
+    name:        const u8[:],
+    val:         const u8[:],
+    extra_flags: u8,
+) -> bool {
+    let _ = out_arena._pad;
+    let _ = spill_mode;
+    guard http::append_validated_header(out_headers, name, val) else { return false; }
+    if extra_flags != 0 && out_headers.entries.len > 0 {
+        let last_idx = core::sub_sat_i64(out_headers.entries.len, 1);
+        guard last_idx >= 0 && last_idx < out_headers.entries.len else { return false; }
+        out_headers.entries[last_idx].flags |= extra_flags;
+    }
+    return true;
+}
+
 fn validate_h2_host_header_slices(
     pseudo:        const http2::PseudoHeaders&,
     out_headers:   const http::HeaderMap&,
@@ -451,10 +535,63 @@ fn commit_coalesced_cookie_value<C>(
     return if ok { CookieJoinStatus.Joined } else { CookieJoinStatus.Overflow };
 }
 
+fn commit_coalesced_cookie_value<C>(
+    out_headers: http::HeaderMap&,
+    out_arena:   NoHpackArena&,
+    spill_mode:  HpackSpillMode,
+    cookie_buf:  C&,
+    ck_flags:    u8,
+) -> CookieJoinStatus {
+    let _ = out_arena._pad;
+    let _ = spill_mode;
+    let ok = http::insert_header(out_headers, "cookie", cookie_buf[..]);
+    if ok {
+        mark_cookie_sensitive_flags(out_headers, ck_flags);
+    }
+    if cookie_buf.len > 0 {
+        core::secure_zeroize_slice(cookie_buf[..]);
+    }
+    cookie_buf.clear();
+    return if ok { CookieJoinStatus.Joined } else { CookieJoinStatus.Overflow };
+}
+
+fn join_cookie_into_buf<A>(
+    out_headers: http::HeaderMap&,
+    out_arena:   A&,
+    spill_mode:  HpackSpillMode,
+    cookie_buf:  u8[>..]&,
+    prev:        const u8[:],
+    val:         const u8[:],
+    ck_flags:    u8,
+) -> CookieJoinStatus {
+    cookie_buf.clear();
+    cookie_buf.append(prev);
+    cookie_buf.append("; ");
+    cookie_buf.append(val);
+    return commit_coalesced_cookie_value(out_headers, out_arena, spill_mode, cookie_buf, ck_flags);
+}
+
+fn join_cookie_into_buf<A>(
+    out_headers: http::HeaderMap&,
+    out_arena:   A&,
+    spill_mode:  HpackSpillMode,
+    cookie_buf:  NoCookieBuf&,
+    prev:        const u8[:],
+    val:         const u8[:],
+    ck_flags:    u8,
+) -> CookieJoinStatus {
+    let _ = cookie_buf._pad;
+    var local_ck: u8[..8192] = [];
+    local_ck.append(prev);
+    local_ck.append("; ");
+    local_ck.append(val);
+    return commit_coalesced_cookie_value(out_headers, out_arena, spill_mode, local_ck, ck_flags);
+}
+
 // RFC 9113 Section 8.2.3: Compressing the Cookie Header Field - Concatenates extra cookie fields with "; ".
-fn join_existing_cookie_impl<C>(
+fn join_existing_cookie_impl<A, C>(
     out_headers:  http::HeaderMap&,
-    out_arena:    http::OverflowArena&,
+    out_arena:    A&,
     spill_mode:   HpackSpillMode,
     cookie_buf:   C&,
     name:         const u8[:],
@@ -462,12 +599,7 @@ fn join_existing_cookie_impl<C>(
     max_list_len: u32,
     extra_flags:  u8 = 0,
 ) -> CookieJoinStatus {
-    let spill_entries = if spill_mode == HpackSpillMode.AllowSpill {
-        out_arena.spill_entries[..]
-    } else {
-        out_headers.entries[..0]
-    };
-    let spill_raw = if spill_mode == HpackSpillMode.AllowSpill { out_arena.spill_raw[..] } else { "" };
+    let spill_entries, spill_raw = hpack_spill_slices(out_arena, out_headers.entries[..], spill_mode);
     guard name.eq_ascii_fold("cookie") &&
           http::has_header_slices(out_headers, spill_entries, spill_raw, "cookie") else {
         return CookieJoinStatus.NotCookie;
@@ -484,17 +616,13 @@ fn join_existing_cookie_impl<C>(
         has_sensitive_header_slices(out_headers, spill_entries, spill_raw, "cookie");
     let ck_flags: u8 = if keep_sens { http::HEADER_FLAG_SENSITIVE } else { 0 };
 
-    cookie_buf.clear();
-    cookie_buf.append(prev);
-    cookie_buf.append("; ");
-    cookie_buf.append(val);
-    return commit_coalesced_cookie_value(out_headers, out_arena, spill_mode, cookie_buf, ck_flags);
+    return join_cookie_into_buf(out_headers, out_arena, spill_mode, cookie_buf, prev, val, ck_flags);
 }
 
-fn append_decoded_header_impl<C>(
+fn append_decoded_header_impl<A, C>(
     out_pseudo:           http2::PseudoHeaders&,
     out_headers:          http::HeaderMap&,
-    out_arena:            http::OverflowArena&,
+    out_arena:            A&,
     spill_mode:           HpackSpillMode,
     cookie_buf:           C&,
     name:                 const u8[:],
@@ -581,12 +709,12 @@ struct HpackStepOpts {
 // Example:
 //   src = [0x10, 0x01, 'k', 0x01, 'v'], offset = 0
 //   returns: next_offset = 5, error_code = ERR_NO_ERROR (HEADER_FLAG_SENSITIVE set)
-fn decode_hpack_literal_unindexed<N, B, C>(
+fn decode_hpack_literal_unindexed<A, N, B, C>(
     dt:          const http2::DynamicTable&,
     step:        const HpackStepOpts&,
     out_pseudo:  http2::PseudoHeaders&,
     out_headers: http::HeaderMap&,
-    out_arena:   http::OverflowArena&,
+    out_arena:   A&,
     name_buf:    N&,
     val_buf:     B&,
     cookie_buf:  C&,
@@ -633,14 +761,14 @@ fn decode_hpack_literal_unindexed<N, B, C>(
 // Example:
 //   src = [0x82], offset = 0, name_buf = [], val_buf = []
 //   returns: next_offset = 1, error_code = ERR_NO_ERROR, out_pseudo.method = "GET"
-fn decode_hpack_field_step_impl<N, B, C>(
+fn decode_hpack_field_step_impl<A, N, B, C>(
     dt:              http2::DynamicTable&,
     step:            const HpackStepOpts&,
     updates_allowed: bool&,
     update_count:    u32&,
     out_pseudo:      http2::PseudoHeaders&,
     out_headers:     http::HeaderMap&,
-    out_arena:       http::OverflowArena&,
+    out_arena:       A&,
     name_buf:        N&,
     val_buf:         B&,
     cookie_buf:      C&,
@@ -750,8 +878,8 @@ fn decode_hpack_field_step_with_scratch<N, B>(
     name_buf:             N&,
     val_buf:              B&,
 ) -> u64, u32 {
-    var unused_arena = http::OverflowArena { .. };
-    var ck: u8[..8192] = [];
+    var unused_arena = NoHpackArena { .. };
+    var ck = NoCookieBuf { .. };
     let step = HpackStepOpts {
         src:                  src,
         offset:               offset,
@@ -803,14 +931,24 @@ fn is_valid_connect_authority(auth: const u8[:]) -> bool {
 fn find_hpack_dynamic_field(dt: const http2::DynamicTable&, name: const u8[:], val: const u8[:]) -> u64, bool {
     var d_match_idx: i64 = 0;
     let count = min(dt.count, HPACK_MAX_RING_ENTRIES) as i64;
+    let base_tail = core::sub_sat_u64(core::add_sat_u64(dt.head, dt.count), 1) & HPACK_RING_MASK;
     for i in count {
+        let pos = ((base_tail + HPACK_MAX_RING_ENTRIES - (i as u64)) & HPACK_RING_MASK) as i64;
+        guard pos >= 0 && pos < dt.entries.len else { continue; }
+        let entry .= dt.entries[pos];
+        guard !entry.never_index && entry.name_len == name.len else { continue; }
+        let n_off = entry.name_off as i64;
+        let n_end = n_off + entry.name_len;
+        guard n_off >= 0 && n_off <= n_end && n_end <= dt.arena.len else { continue; }
+        guard core::ct_eq_bytes(dt.arena[n_off..n_end], name) else { continue; }
         let ext_idx = (62 + i) as u64;
-        let entry, ok_e = lookup_dynamic_index(dt, ext_idx);
-        guard ok_e && !entry.never_index else { continue; }
-        let t_name, t_val, ok_get = http2::get_indexed_header_slices(dt, ext_idx);
-        guard ok_get && core::ct_eq_bytes(t_name, name) else { continue; }
-        if core::ct_eq_bytes(t_val, val) {
-            return ext_idx, true;
+        if entry.val_len == val.len {
+            let v_off = entry.val_off as i64;
+            let v_end = v_off + entry.val_len;
+            if v_off >= 0 && v_off <= v_end && v_end <= dt.arena.len &&
+               core::ct_eq_bytes(dt.arena[v_off..v_end], val) {
+                return ext_idx, true;
+            }
         }
         if d_match_idx == 0 {
             d_match_idx = 62 + i;

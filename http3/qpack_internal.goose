@@ -152,17 +152,22 @@ inline fn prepare_table_for_entry(tbl: http3::QpackTable&, cost: u64, raw_len: u
     return ensure_arena_capacity(tbl, raw_len);
 }
 
-// RFC 9204 Section 4.5.4: Literal Field Line with Name Reference - Reads only the field name from the referenced dynamic table entry.
+// RFC 9204 Section 4.5.4: Literal Field Line with Name Reference - Reads only the field name in O(1).
 checkfree fn qpack_lookup_name_absolute(tbl: const http3::QpackTable&, abs_idx: u64) -> const u8[:], bool {
-    for &e in tbl.entries {
-        if e.abs_index == abs_idx {
-            let n_start = e.name_off as i64;
-            let n_end = n_start + e.name_len;
-            guard n_start >= 0 && n_start <= n_end && n_end <= 16384 else { return "", false; }
-            return tbl.arena[n_start..n_end], true;
-        }
-    }
-    return "", false;
+    let n = tbl.entries.len;
+    guard n > 0 else { return "", false; }
+    let first_abs = tbl.entries[0].abs_index;
+    guard abs_idx >= first_abs else { return "", false; }
+    let diff = abs_idx - first_abs;
+    guard diff < (n as u64) else { return "", false; }
+    let pos = diff as i64;
+    guard pos >= 0 && pos < n else { return "", false; }
+    let e .= tbl.entries[pos];
+    guard e.abs_index == abs_idx else { return "", false; }
+    let n_start = e.name_off as i64;
+    let n_end = n_start + e.name_len;
+    guard n_start >= 0 && n_start <= n_end && n_end <= 16384 else { return "", false; }
+    return tbl.arena[n_start..n_end], true;
 }
 
 // ---- Unacked Section & Blocked Stream Helpers ------------------------------
@@ -215,7 +220,21 @@ fn qpack_count_blocked_streams(tbl: const http3::QpackTable&) -> u32 {
 
 checkfree fn clear_h3_pseudo_headers(pseudo: http3::PseudoHeaders&, preserve_is_trailer: bool = true) {
     let keep_trailer = if preserve_is_trailer { pseudo.is_trailer } else { false };
-    pseudo = http3::PseudoHeaders { is_trailer: keep_trailer, .. };
+    pseudo.method.clear();
+    pseudo.scheme.clear();
+    pseudo.authority.clear();
+    pseudo.path.clear();
+    pseudo.protocol.clear();
+    pseudo.status = 0;
+    pseudo.has_method = false;
+    pseudo.has_scheme = false;
+    pseudo.has_authority = false;
+    pseudo.has_path = false;
+    pseudo.has_protocol = false;
+    pseudo.has_status = false;
+    pseudo.has_regular_header = false;
+    pseudo.content_length = -1;
+    pseudo.is_trailer = keep_trailer;
 }
 
 fn resolve_qpack_dyn_abs(
@@ -340,7 +359,7 @@ fn resolve_qpack_field_line<B>(
     return name_buf[..], val_buf[..], (b & 0x10) != 0, 0, false, noff, true;
 }
 
-// Decodes a single QPACK field line representation.
+// Decodes a single QPACK field line representation using caller-provided scratch buffers.
 //
 // Example:
 //   src = [0xD1], idx = 0
@@ -353,11 +372,11 @@ fn decode_qpack_field_line<F>(
     ric:              u64,
     budget:           u64&,
     out_fields:       F&,
+    name_buf:         u8[..256]&,
+    val_buf:          u8[..4096]&,
     max_dyn_abs_used: u64&,
     used_any_dyn:     bool&,
 ) -> http3::QpackError {
-    var name_buf: u8[..256]  = [];
-    var val_buf:  u8[..4096] = [];
     let n, v, never_idx, dyn_abs, dyn_used, next_off, ok = resolve_qpack_field_line(
         tbl, src, idx, base, ric, name_buf, val_buf, 4096,
     );
@@ -432,10 +451,92 @@ enum QpackSpillMode {
     AllowSpill,
 }
 
-fn emit_qpack_field_to_map(
-    out_pseudo:  http3::PseudoHeaders&,
+// 1-byte placeholder avoiding 76 KiB http::OverflowArena stack zeroing on StackOnly QPACK paths.
+struct NoQpackArena {
+    _pad: u8 = 0,
+}
+
+inline fn reset_qpack_arena(a: http::OverflowArena&, spill_mode: QpackSpillMode) {
+    if spill_mode == QpackSpillMode.AllowSpill {
+        http::reset_overflow_arena(a);
+    }
+}
+
+inline fn reset_qpack_arena(a: NoQpackArena&, spill_mode: QpackSpillMode) {
+    let _ = a._pad;
+    let _ = spill_mode;
+}
+
+fn qpack_spill_slices(
+    a:          const http::OverflowArena&,
+    fallback:   const http::HeaderEntry[:],
+    spill_mode: QpackSpillMode,
+) -> const http::HeaderEntry[:], const u8[:] {
+    if spill_mode == QpackSpillMode.AllowSpill {
+        return a.spill_entries[..], a.spill_raw[..];
+    }
+    return fallback[..0], "";
+}
+
+fn qpack_spill_slices(
+    a:          const NoQpackArena&,
+    fallback:   const http::HeaderEntry[:],
+    spill_mode: QpackSpillMode,
+) -> const http::HeaderEntry[:], const u8[:] {
+    let _ = a._pad;
+    let _ = spill_mode;
+    return fallback[..0], "";
+}
+
+fn append_qpack_header_entry(
     out_headers: http::HeaderMap&,
     out_arena:   http::OverflowArena&,
+    spill_mode:  QpackSpillMode,
+    name:        const u8[:],
+    val:         const u8[:],
+    never_index: bool,
+) -> http3::QpackError {
+    let sens_flag: u8 = if never_index { http::HEADER_FLAG_SENSITIVE } else { 0 };
+    if spill_mode == QpackSpillMode.AllowSpill {
+        guard http::append_header_spill(out_headers, out_arena, name, val, sens_flag) else {
+            return http3::QpackError.HeaderListTooLarge;
+        }
+        return http3::QpackError.None;
+    }
+    guard http::append_header(out_headers, name, val) else {
+        return http3::QpackError.HeaderListTooLarge;
+    }
+    if never_index && out_headers.entries.len > 0 {
+        let last_idx = out_headers.entries.len - 1;
+        out_headers.entries[last_idx].flags = out_headers.entries[last_idx].flags | http::HEADER_FLAG_SENSITIVE;
+    }
+    return http3::QpackError.None;
+}
+
+fn append_qpack_header_entry(
+    out_headers: http::HeaderMap&,
+    out_arena:   NoQpackArena&,
+    spill_mode:  QpackSpillMode,
+    name:        const u8[:],
+    val:         const u8[:],
+    never_index: bool,
+) -> http3::QpackError {
+    let _ = out_arena._pad;
+    let _ = spill_mode;
+    guard http::append_header(out_headers, name, val) else {
+        return http3::QpackError.HeaderListTooLarge;
+    }
+    if never_index && out_headers.entries.len > 0 {
+        let last_idx = out_headers.entries.len - 1;
+        out_headers.entries[last_idx].flags = out_headers.entries[last_idx].flags | http::HEADER_FLAG_SENSITIVE;
+    }
+    return http3::QpackError.None;
+}
+
+fn emit_qpack_field_to_map<A>(
+    out_pseudo:  http3::PseudoHeaders&,
+    out_headers: http::HeaderMap&,
+    out_arena:   A&,
     spill_mode:  QpackSpillMode,
     budget_left: u64&,
     name:        const u8[:],
@@ -464,16 +565,7 @@ fn emit_qpack_field_to_map(
         }
     }
     if name == "host" {
-        let spill_entries = if spill_mode == QpackSpillMode.AllowSpill {
-            out_arena.spill_entries[..]
-        } else {
-            out_headers.entries[..0]
-        };
-        let spill_raw = if spill_mode == QpackSpillMode.AllowSpill {
-            out_arena.spill_raw[..]
-        } else {
-            ""
-        };
+        let spill_entries, spill_raw = qpack_spill_slices(out_arena, out_headers.entries[..], spill_mode);
         guard !http::has_header_slices(out_headers, spill_entries, spill_raw, "host") &&
               is_valid_authority_or_host(val) else {
             return http3::QpackError.MessageError;
@@ -495,21 +587,7 @@ fn emit_qpack_field_to_map(
         out_pseudo.content_length = cl;
     }
 
-    let sens_flag: u8 = if never_index { http::HEADER_FLAG_SENSITIVE } else { 0 };
-    if spill_mode == QpackSpillMode.AllowSpill {
-        guard http::append_header_spill(out_headers, out_arena, name, val, sens_flag) else {
-            return http3::QpackError.HeaderListTooLarge;
-        }
-        return http3::QpackError.None;
-    }
-    guard http::append_header(out_headers, name, val) else {
-        return http3::QpackError.HeaderListTooLarge;
-    }
-    if never_index && out_headers.entries.len > 0 {
-        let last_idx = out_headers.entries.len - 1;
-        out_headers.entries[last_idx].flags = out_headers.entries[last_idx].flags | http::HEADER_FLAG_SENSITIVE;
-    }
-    return http3::QpackError.None;
+    return append_qpack_header_entry(out_headers, out_arena, spill_mode, name, val, never_index);
 }
 
 struct QpackFieldLineOpts {
@@ -525,19 +603,19 @@ struct QpackFieldLineOpts {
 // Example:
 //   src = [0xD1], idx = 0 (static index 17: ":method: GET")
 //   returns: QpackError.None, idx = 1, out_pseudo.method = "GET"
-fn decode_qpack_field_line_to_map<B>(
+fn decode_qpack_field_line_to_map<A, B>(
     tbl:              const http3::QpackTable&,
     opts:             const QpackFieldLineOpts&,
     idx:              i64&,
     budget:           u64&,
     out_pseudo:       http3::PseudoHeaders&,
     out_headers:      http::HeaderMap&,
-    out_arena:        http::OverflowArena&,
+    out_arena:        A&,
+    name_buf:         u8[..256]&,
     val_buf:          B&,
     max_dyn_abs_used: u64&,
     used_any_dyn:     bool&,
 ) -> http3::QpackError {
-    var name_buf: u8[..256] = [];
     let n, v, never_idx, dyn_abs, dyn_used, next_off, ok = resolve_qpack_field_line(
         tbl, opts.src, idx, opts.base, opts.ric, name_buf, val_buf, 65536,
     );

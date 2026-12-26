@@ -5,7 +5,7 @@
 // Nest O(1) Intrusive Generational Pool (core/io/nest.goose)
 // ----------------------------------------------------------------------------
 //   NestSlot<T>[:] + NestFreeState (lazy hw_mark / O(1) free_head stack)
-//     -> nest_acquire / nest_arena_acquire -> NestHandle(slot_idx, generation)
+//     -> nest_acquire{,_with<T, F>} / nest_arena_acquire{,_with<T, F>} -> NestHandle
 //     -> nest_lookup / nest_begin_op{,_bit} / nest_begin_drain
 //     -> nest_finish_op{,_bit} -> nest_reclaim{,_with<T, F>} -> free_head
 //     -> nest_release{,_with<T, F>} (1-step Live -> Free when inflight == 0 && mask == 0)
@@ -149,6 +149,82 @@ checkfree fn nest_arena_acquire<T>(
     });
     fs.hw_mark = (idx + 1) as! i32;
     fs.live_count += 1;
+    return NestHandle { slot_idx: idx, generation: gen }, true;
+}
+
+// Acquires a slot in O(1) from `fs.free_head` or by lazily bumping `fs.hw_mark < slots.len`,
+// invoking `F(&slot.value)` in place without constructing or copying `T` on the stack.
+checkfree fn nest_acquire_with<T, F>(
+    slots: NestSlot<T>[:],
+    fs:    NestFreeState&,
+) -> NestHandle, bool {
+    guard fs.live_count >= 0 && fs.live_count < NEST_MAX_SLOTS else {
+        return NestHandle { .. }, false;
+    }
+    let use_free = fs.free_head >= 0;
+    let idx = if use_free { fs.free_head as i64 } else { fs.hw_mark as i64 };
+    guard idx >= 0 && idx < slots.len && idx < 0x7FFFFFFF else {
+        return NestHandle { .. }, false;
+    }
+    let slot .= slots[idx];
+    let next_free = slot.next_idx;
+    let _, ok = molt_arm(slot.molt);
+    guard ok else { return NestHandle { .. }, false; }
+    let gen = if fs.next_gen == 0 { 1 } else { fs.next_gen };
+    slot.molt.generation = gen;
+    fs.next_gen = molt_next_gen(gen);
+    if use_free {
+        fs.free_head = next_free;
+    } else {
+        fs.hw_mark = (idx + 1) as! i32;
+    }
+    slot.next_idx = NEST_INVALID_IDX;
+    F(&slot.value);
+    fs.live_count += 1;
+    return NestHandle { slot_idx: idx, generation: gen }, true;
+}
+
+// Acquires a slot in O(1) from a grow-only `NestSlot<T>[>..]` arena paired with `NestFreeState`,
+// invoking `F(&slot.value)` in place so large slab payloads avoid stack construction and copies.
+checkfree fn nest_arena_acquire_with<T, F>(
+    items:    NestSlot<T>[>..]&,
+    fs:       NestFreeState&,
+    max_live: i32,
+) -> NestHandle, bool {
+    if max_live > 0 && fs.live_count >= max_live {
+        return NestHandle { .. }, false;
+    }
+    guard fs.live_count >= 0 && fs.live_count < NEST_MAX_SLOTS && fs.hw_mark >= 0 else {
+        return NestHandle { .. }, false;
+    }
+    if fs.free_head >= 0 || (fs.hw_mark as i64) < items.len {
+        return nest_acquire_with(items[..], fs) { v => F(v); };
+    }
+    guard (fs.hw_mark as i64) == items.len else {
+        return NestHandle { .. }, false;
+    }
+    let idx = items.len;
+    guard idx >= 0 && idx < 0x7FFFFFFF else {
+        return NestHandle { .. }, false;
+    }
+    let gen = if fs.next_gen == 0 { 1 } else { fs.next_gen };
+    fs.next_gen = molt_next_gen(gen);
+    items.push(NestSlot<T> {
+        molt: MoltSlot {
+            generation:   gen,
+            inflight_ops: 0,
+            ops_mask:     0,
+            cancel_mask:  0,
+            phase:        MoltPhase.Live,
+        },
+        next_idx: NEST_INVALID_IDX,
+        value:    default<T>(),
+    });
+    fs.hw_mark = (idx + 1) as! i32;
+    fs.live_count += 1;
+    if idx < items.len {
+        F(&items[idx].value);
+    }
     return NestHandle { slot_idx: idx, generation: gen }, true;
 }
 
@@ -309,14 +385,19 @@ checkfree fn nest_release<T>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestH
 }
 
 // Defense(nest-trim-aba): Drops trailing Free slots from a grow-only `NestSlot<T>[>..]` arena
-// while preserving `fs.next_gen` so stale handles remain invalid after resize or clear.
-// Stops at any Live, Draining, or Ready slot and rebuilds `fs.free_head` over `0..new_len`.
-// Returns the number of trailing slots reclaimed (0 if empty or tail is non-Free).
-checkfree fn nest_arena_trim<T>(items: NestSlot<T>[>..]&, fs: NestFreeState&) -> i64 {
+// down to `min_keep` while preserving `fs.next_gen` so stale handles remain invalid after resize
+// or clear. Stops at any Live, Draining, or Ready slot and rebuilds `fs.free_head` over
+// `0..new_len`. Returns the number of trailing slots reclaimed (0 if tail is non-Free or <= min_keep).
+checkfree fn nest_arena_trim<T>(
+    items:    NestSlot<T>[>..]&,
+    fs:       NestFreeState&,
+    min_keep: i64 = 0,
+) -> i64 {
     let old_len = items.len;
-    guard old_len > 0 && old_len <= (NEST_MAX_SLOTS as i64) else { return 0; }
+    let keep_floor = max(0, min(min_keep, old_len));
+    guard old_len > keep_floor && old_len <= (NEST_MAX_SLOTS as i64) else { return 0; }
     var high = old_len;
-    while high > 0 && high <= items.len && items[high - 1].molt.phase == MoltPhase.Free {
+    while high > keep_floor && high > 0 && high <= items.len && items[high - 1].molt.phase == MoltPhase.Free {
         high -= 1;
     }
     guard high < old_len else { return 0; }

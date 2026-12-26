@@ -276,10 +276,13 @@ var g_h3_edge_ignored_uni_fs = core::NestFreeState { .. };
 var g_h3_edge_uni_bufs: core::NestSlot<H3EdgeUniBufs>[>..] = [];
 var g_h3_edge_uni_bufs_fs = core::NestFreeState { .. };
 
-var g_h3_edge_replay_scratch: u8[..16384] = [];
-var g_h3_edge_cookie_scratch: u8[>..]     = [];
-var g_h3_resp_qpack_scratch:  u8[>..]     = [];
-var g_h3_resp_fields_scratch: u8[>..]     = [];
+var g_h3_edge_replay_scratch: u8[..16384]     = [];
+var g_h3_edge_cookie_scratch: u8[>..]         = [];
+var g_h3_resp_qpack_scratch:  u8[>..]         = [];
+var g_h3_resp_fields_scratch: u8[>..]         = [];
+var g_h3_edge_dec_pseudo:     PseudoHeaders   = PseudoHeaders { .. };
+var g_h3_edge_dec_map:        http::HeaderMap = http::HeaderMap { .. };
+var g_h3_edge_dec_val:        u8[..8192]      = [];
 
 inline fn zero_clear<B>(buf: B&) {
     if buf.len > 0 { core::secure_zeroize_slice(buf[..]); }
@@ -295,9 +298,13 @@ fn resolve_h3_edge_slot(sess: const H3EdgeSession&) -> i64, bool {
 fn ensure_h3_uni_bufs(slot: H3EdgeSlot&) -> i64 {
     let cur = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
     if cur >= 0 { return cur; }
-    let h, ok = core::nest_arena_acquire(
-        g_h3_edge_uni_bufs, g_h3_edge_uni_bufs_fs, 0, H3EdgeUniBufs { .. },
-    );
+    let h, ok = core::nest_arena_acquire_with(g_h3_edge_uni_bufs, g_h3_edge_uni_bufs_fs, 0) { u =>
+        u.ctrl_payload_buf.clear();
+        u.qenc_rx_buf.clear();
+        u.qdec_rx_buf.clear();
+        u.qenc_tx_buf.clear();
+        u.qdec_tx_buf.clear();
+    };
     guard ok && h.slot_idx >= 0 && h.slot_idx < g_h3_edge_uni_bufs.len else { return -1; }
     slot.uni_bufs_h = h;
     return h.slot_idx;
@@ -316,14 +323,14 @@ fn release_h3_uni_bufs(slot: H3EdgeSlot&) {
 }
 
 fn alloc_h3_chunk() -> i64 {
-    let h, ok = core::nest_arena_acquire(
-        g_h3_edge_chunks, g_h3_edge_chunks_fs, H3_EDGE_MAX_GLOBAL_CHUNKS as i32, H3EdgeChunk { .. },
-    );
+    let h, ok = core::nest_arena_acquire_with(
+        g_h3_edge_chunks, g_h3_edge_chunks_fs, H3_EDGE_MAX_GLOBAL_CHUNKS as i32,
+    ) { ch =>
+        ch.next_chunk = -1;
+        ch.buf.clear();
+    };
     let idx = h.slot_idx;
     guard ok && idx >= 0 && idx < g_h3_edge_chunks.len else { return -1; }
-    let ch .= g_h3_edge_chunks[idx].value;
-    ch.next_chunk = -1;
-    ch.buf.clear();
     return idx;
 }
 
@@ -349,13 +356,13 @@ fn free_h3_chunk_chain(head: i64) {
 }
 
 fn alloc_h3_hdr_accum() -> i64 {
-    let h, ok = core::nest_arena_acquire(
-        g_h3_edge_hdr_accums, g_h3_edge_hdr_accums_fs,
-        H3_EDGE_MAX_GLOBAL_HDR_ACCUMS as i32, H3EdgeHdrAccum { .. },
-    );
+    let h, ok = core::nest_arena_acquire_with(
+        g_h3_edge_hdr_accums, g_h3_edge_hdr_accums_fs, H3_EDGE_MAX_GLOBAL_HDR_ACCUMS as i32,
+    ) { acc =>
+        acc.buf.clear();
+    };
     let idx = h.slot_idx;
     guard ok && idx >= 0 && idx < g_h3_edge_hdr_accums.len else { return -1; }
-    g_h3_edge_hdr_accums[idx].value.buf.clear();
     return idx;
 }
 
@@ -370,14 +377,14 @@ fn free_h3_hdr_accum(idx: i64) {
 }
 
 fn alloc_h3_hdr_buf() -> i64 {
-    let h, ok = core::nest_arena_acquire(
-        g_h3_edge_hdr_bufs, g_h3_edge_hdr_bufs_fs, H3_EDGE_MAX_GLOBAL_HDR_BUFS as i32, H3EdgeHdrBuf { .. },
-    );
+    let h, ok = core::nest_arena_acquire_with(
+        g_h3_edge_hdr_bufs, g_h3_edge_hdr_bufs_fs, H3_EDGE_MAX_GLOBAL_HDR_BUFS as i32,
+    ) { hb =>
+        hb.entries.clear();
+        hb.raw.clear();
+    };
     let idx = h.slot_idx;
     guard ok && idx >= 0 && idx < g_h3_edge_hdr_bufs.len else { return -1; }
-    let slot .= g_h3_edge_hdr_bufs[idx].value;
-    slot.entries.clear();
-    slot.raw.clear();
     return idx;
 }
 
@@ -531,35 +538,71 @@ fn wipe_h3_edge_slot_secrets(slot: H3EdgeSlot&) {
     release_h3_uni_bufs(slot);
     qpack_release_all_blocked(slot.qpack_dec_table);
     qpack_release_all_blocked(slot.qpack_enc_table);
-    core::secure_zeroize_slice(slot.qpack_dec_table.arena[..]);
-    core::secure_zeroize_slice(slot.qpack_enc_table.arena[..]);
+    let dec_n = min(slot.qpack_dec_table.arena_write_pos as i64, slot.qpack_dec_table.arena.len);
+    if dec_n > 0 && dec_n <= slot.qpack_dec_table.arena.len {
+        core::secure_zeroize_slice(slot.qpack_dec_table.arena[..dec_n]);
+    }
+    let enc_n = min(slot.qpack_enc_table.arena_write_pos as i64, slot.qpack_enc_table.arena.len);
+    if enc_n > 0 && enc_n <= slot.qpack_enc_table.arena.len {
+        core::secure_zeroize_slice(slot.qpack_enc_table.arena[..enc_n]);
+    }
 }
 
-fn reset_h3_edge_slot(slot_idx: i64) {
-    guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return; }
-    let slot .= g_h3_edge_slots[slot_idx].value;
+fn reset_h3_edge_slot_inplace(slot: H3EdgeSlot&) {
     wipe_h3_edge_slot_secrets(slot);
+    slot.conn_failed = false;
+    slot.has_peer_ctrl = false;
+    slot.peer_ctrl_stream_id = 0;
+    slot.has_peer_qenc = false;
+    slot.peer_qenc_stream_id = 0;
+    slot.has_peer_qdec = false;
+    slot.peer_qdec_stream_id = 0;
+    slot.peer_settings_received = false;
+    slot.peer_settings = rfc::H3Settings { .. };
+    slot.local_settings = rfc::H3Settings { .. };
+    slot.peer_goaway_seen = false;
+    slot.peer_goaway_id = 0;
+    slot.has_max_push_id = false;
+    slot.max_push_id = 0;
+    slot.ctrl_stage = H3EdgeCtrlStage.ReadHeader;
+    slot.ctrl_hdr_buf.clear();
+    slot.ctrl_frame_type = 0;
+    slot.ctrl_remaining = 0;
+    slot.ctrl_empty_streak = 0;
+    slot.ctrl_glitch_count = 0;
+    slot.uni_bufs_h = core::NestHandle { .. };
+    slot.pending_qpack_acks.clear();
+    slot.pending_qpack_ack_rics.clear();
+    slot.pending_qpack_cancels.clear();
+    slot.qpack_dec_acked_count = 0;
+    slot.allow_dynamic_qpack_enc = false;
+    slot.qpack_enc_activated = false;
+    slot.uni_pending.clear();
+    slot.ignored_uni_head = -1;
+    slot.ignored_uni_count = 0;
     // RFC 9204 Section 3.2.1: Dynamic Table Capacity - Initial decoder capacity MUST be 0 until instructed.
-    slot = H3EdgeSlot {
-        qpack_dec_table: QpackTable {
-            capacity_bytes:     0,
-            max_capacity_bytes: H3_EDGE_QPACK_DEFAULT_CAP,
-            max_blocked:        H3_EDGE_QPACK_DEFAULT_BLOCKED,
-            ..
-        },
-        qpack_enc_table: QpackTable {
-            capacity_bytes:     0,
-            max_capacity_bytes: H3_EDGE_QPACK_DEFAULT_CAP,
-            max_blocked:        H3_EDGE_QPACK_DEFAULT_BLOCKED,
-            ..
-        },
-        tiny_data_limiter: core::TokenBucket {
-            tokens:         H3_EDGE_TINY_DATA_BURST,
-            burst:          H3_EDGE_TINY_DATA_BURST,
-            rate_per_sec:   H3_EDGE_TINY_DATA_RATE,
-            last_refill_ms: current_h3_edge_ms(),
-        },
-        ..
+    reset_qpack_table_inplace(
+        slot.qpack_dec_table, H3_EDGE_QPACK_DEFAULT_CAP, H3_EDGE_QPACK_DEFAULT_BLOCKED, 0,
+    );
+    reset_qpack_table_inplace(
+        slot.qpack_enc_table, H3_EDGE_QPACK_DEFAULT_CAP, H3_EDGE_QPACK_DEFAULT_BLOCKED, 0,
+    );
+    slot.stream_head = -1;
+    slot.stream_count = 0;
+    slot.reset_bidi_ids.clear();
+    slot.has_reset_bidi_floor = false;
+    slot.reset_bidi_floor = 0;
+    slot.ev_fifo = core::NestFifo { .. };
+    slot.queued_events = 0;
+    slot.queued_data_chunks = 0;
+    slot.ev_data_h = core::NestHandle { .. };
+    slot.ev_hdr_h = core::NestHandle { .. };
+    slot.tls_sni.clear();
+    slot.tiny_data_limiter = core::TokenBucket {
+        tokens:         H3_EDGE_TINY_DATA_BURST,
+        burst:          H3_EDGE_TINY_DATA_BURST,
+        rate_per_sec:   H3_EDGE_TINY_DATA_RATE,
+        last_refill_ms: current_h3_edge_ms(),
     };
 }
 
@@ -742,50 +785,61 @@ fn find_or_create_h3_stream(slot_idx: i64, stream_id: u64) -> i64, bool {
     return st_h.slot_idx, true;
 }
 
-// Reclaims HTTP/3 edge arena backing storage for empty non-event-view pools while preserving
-// `next_gen` for ABA safety. `g_h3_edge_chunks` and `g_h3_edge_hdr_bufs` keep their arena
-// backing because callers may hold event slices across close (§5.1); their payloads are zeroized
-// and cleared on release.
-fn h3_edge_trim_pools() -> bool {
+// Reclaims HTTP/3 edge arena backing storage for empty non-event-view pools down to `min_keep`
+// while preserving `next_gen` for ABA safety. `g_h3_edge_chunks` and `g_h3_edge_hdr_bufs` keep
+// their arena backing because callers may hold event slices across close (§5.1).
+fn h3_edge_trim_pools_keep(min_keep: i64) -> bool {
     var trimmed = false;
     if g_h3_edge_slots_fs.live_count == 0 {
-        if core::nest_arena_trim(g_h3_edge_slots, g_h3_edge_slots_fs) > 0 { trimmed = true; }
+        if core::nest_arena_trim(g_h3_edge_slots, g_h3_edge_slots_fs, min_keep) > 0 {
+            trimmed = true;
+        }
         zero_clear(g_h3_edge_replay_scratch);
         zero_clear(g_h3_edge_cookie_scratch);
         zero_clear(g_h3_resp_qpack_scratch);
         zero_clear(g_h3_resp_fields_scratch);
     }
     if g_h3_edge_streams_fs.live_count == 0 {
-        if core::nest_arena_trim(g_h3_edge_streams, g_h3_edge_streams_fs) > 0 { trimmed = true; }
+        if core::nest_arena_trim(g_h3_edge_streams, g_h3_edge_streams_fs, min_keep) > 0 {
+            trimmed = true;
+        }
     }
     if g_h3_edge_events_fs.live_count == 0 {
-        if core::nest_arena_trim(g_h3_edge_events, g_h3_edge_events_fs) > 0 { trimmed = true; }
+        if core::nest_arena_trim(g_h3_edge_events, g_h3_edge_events_fs, min_keep) > 0 {
+            trimmed = true;
+        }
     }
     if g_h3_edge_hdr_accums_fs.live_count == 0 {
-        if core::nest_arena_trim(g_h3_edge_hdr_accums, g_h3_edge_hdr_accums_fs) > 0 {
+        if core::nest_arena_trim(g_h3_edge_hdr_accums, g_h3_edge_hdr_accums_fs, min_keep) > 0 {
             trimmed = true;
         }
     }
     if g_h3_edge_ignored_uni_fs.live_count == 0 {
-        if core::nest_arena_trim(g_h3_edge_ignored_uni, g_h3_edge_ignored_uni_fs) > 0 {
+        if core::nest_arena_trim(g_h3_edge_ignored_uni, g_h3_edge_ignored_uni_fs, min_keep) > 0 {
             trimmed = true;
         }
     }
     if g_h3_edge_uni_bufs_fs.live_count == 0 {
-        if core::nest_arena_trim(g_h3_edge_uni_bufs, g_h3_edge_uni_bufs_fs) > 0 { trimmed = true; }
+        if core::nest_arena_trim(g_h3_edge_uni_bufs, g_h3_edge_uni_bufs_fs, min_keep) > 0 {
+            trimmed = true;
+        }
     }
     return trimmed;
 }
 
+// Reclaims all empty HTTP/3 edge arena backing storage down to 0 slots while preserving `next_gen`.
+fn h3_edge_trim_pools() -> bool {
+    return h3_edge_trim_pools_keep(0);
+}
+
 // Opens a new streaming HTTP/3 server edge session.
 fn h3_edge_open() -> H3EdgeSession {
-    let h, ok = core::nest_arena_acquire(
-        g_h3_edge_slots, g_h3_edge_slots_fs, 0, H3EdgeSlot { .. },
-    );
+    let h, ok = core::nest_arena_acquire_with(g_h3_edge_slots, g_h3_edge_slots_fs, 0) { s =>
+        reset_h3_edge_slot_inplace(s);
+    };
     if !ok || h.slot_idx < 0 || h.slot_idx >= g_h3_edge_slots.len {
         return H3EdgeSession { slot_idx: -1, generation: 0 };
     }
-    reset_h3_edge_slot(h.slot_idx);
     return H3EdgeSession { slot_idx: h.slot_idx, generation: h.generation };
 }
 
@@ -893,11 +947,17 @@ fn h3_edge_close(sess: H3EdgeSession&) {
     clear_ignored_uni_streams(slot);
     let ok_rel = core::nest_release_with(g_h3_edge_slots[..], g_h3_edge_slots_fs, h) { v =>
         wipe_h3_edge_slot_secrets(v);
-        v = H3EdgeSlot { .. };
+        v.qpack_dec_table.entries.clear();
+        v.qpack_dec_table.unacked_sections.clear();
+        v.qpack_dec_table.arena_write_pos = 0;
+        v.qpack_enc_table.entries.clear();
+        v.qpack_enc_table.unacked_sections.clear();
+        v.qpack_enc_table.arena_write_pos = 0;
+        v.tls_sni.clear();
     };
     guard ok_rel else { return; }
     if g_h3_edge_slots_fs.live_count == 0 {
-        let _ = h3_edge_trim_pools();
+        let _ = h3_edge_trim_pools_keep(1);
     }
 }
 
@@ -1580,25 +1640,20 @@ fn coalesce_edge_cookie(val: const u8[:], cookie_buf: u8[>..]&, has_cookie: bool
     return true;
 }
 
-fn build_edge_request_entries(
-    raw_hdrs:  const http::HeaderMap&,
-    raw_arena: const http::OverflowArena&,
-    pseudo:    const PseudoHeaders&,
-    st_idx:    i64,
-    out_buf:   H3EdgeHdrBuf&,
-    has_host:  bool&,
+fn build_edge_request_entry_list(
+    entries:          const http::HeaderEntry[:],
+    raw_buf:          const u8[:],
+    spill_raw:        const u8[:],
+    pseudo:           const PseudoHeaders&,
+    st_idx:           i64,
+    out_buf:          H3EdgeHdrBuf&,
+    has_host:         bool&,
+    has_cookie:       bool&,
+    cookie_sensitive: bool&,
 ) -> u64 {
-    g_h3_edge_cookie_scratch.clear();
-    defer zero_clear(g_h3_edge_cookie_scratch);
-    var has_cookie = false;
-    var cookie_sensitive = false;
-
-    let total = http::header_count_spill(raw_hdrs, raw_arena);
-    for i in total {
-        let ent, ok = http::header_entry_at_spill(raw_hdrs, raw_arena, i);
-        guard ok else { return rfc::H3_ERR_MESSAGE_ERROR; };
-        let name = http::entry_name_spill(raw_hdrs, raw_arena, ent);
-        let val = http::entry_value_spill(raw_hdrs, raw_arena, ent);
+    for &ent in entries {
+        let name = http::resolve_entry_name_buf(raw_buf, spill_raw, ent);
+        let val = http::resolve_entry_value_buf(raw_buf, spill_raw, ent);
         let is_sens = http::is_sensitive(ent);
         guard validate_edge_req_field(name, val, pseudo, st_idx, has_host) else {
             return rfc::H3_ERR_MESSAGE_ERROR;
@@ -1616,6 +1671,35 @@ fn build_edge_request_entries(
             return rfc::H3_ERR_EXCESSIVE_LOAD;
         };
     }
+    return rfc::H3_ERR_NO_ERROR;
+}
+
+fn build_edge_request_entries(
+    raw_hdrs:      const http::HeaderMap&,
+    spill_entries: const http::HeaderEntry[:],
+    spill_raw:     const u8[:],
+    pseudo:        const PseudoHeaders&,
+    st_idx:        i64,
+    out_buf:       H3EdgeHdrBuf&,
+    has_host:      bool&,
+) -> u64 {
+    g_h3_edge_cookie_scratch.clear();
+    defer zero_clear(g_h3_edge_cookie_scratch);
+    var has_cookie = false;
+    var cookie_sensitive = false;
+
+    let err1 = build_edge_request_entry_list(
+        raw_hdrs.entries[..], raw_hdrs.raw_buf[..], spill_raw, pseudo, st_idx,
+        out_buf, has_host, has_cookie, cookie_sensitive,
+    );
+    guard err1 == rfc::H3_ERR_NO_ERROR else { return err1; }
+    if spill_entries.len > 0 {
+        let err2 = build_edge_request_entry_list(
+            spill_entries, raw_hdrs.raw_buf[..], spill_raw, pseudo, st_idx,
+            out_buf, has_host, has_cookie, cookie_sensitive,
+        );
+        guard err2 == rfc::H3_ERR_NO_ERROR else { return err2; }
+    }
     if has_cookie {
         guard append_h3_hdr_buf_entry(
             out_buf,
@@ -1630,12 +1714,13 @@ fn build_edge_request_entries(
 }
 
 fn validate_and_build_edge_request_headers(
-    slot:      const H3EdgeSlot&,
-    pseudo:    const PseudoHeaders&,
-    raw_hdrs:  const http::HeaderMap&,
-    raw_arena: const http::OverflowArena&,
-    st_idx:    i64,
-    out_buf:   H3EdgeHdrBuf&,
+    slot:          const H3EdgeSlot&,
+    pseudo:        const PseudoHeaders&,
+    raw_hdrs:      const http::HeaderMap&,
+    spill_entries: const http::HeaderEntry[:],
+    spill_raw:     const u8[:],
+    st_idx:        i64,
+    out_buf:       H3EdgeHdrBuf&,
 ) -> u64 {
     guard validate_h3_request_pseudo(slot, pseudo) else {
         return rfc::H3_ERR_MESSAGE_ERROR;
@@ -1646,7 +1731,8 @@ fn validate_and_build_edge_request_headers(
     var has_host = false;
     let entry_err = build_edge_request_entries(
         raw_hdrs,
-        raw_arena,
+        spill_entries,
+        spill_raw,
         pseudo,
         st_idx,
         out_buf,
@@ -1664,29 +1750,45 @@ fn validate_and_build_edge_request_headers(
     return rfc::H3_ERR_NO_ERROR;
 }
 
-fn validate_and_build_edge_trailers(
-    pseudo:    const PseudoHeaders&,
-    raw_hdrs:  const http::HeaderMap&,
-    raw_arena: const http::OverflowArena&,
+fn validate_and_build_edge_trailer_list(
+    entries:   const http::HeaderEntry[:],
+    raw_buf:   const u8[:],
+    spill_raw: const u8[:],
     out_buf:   H3EdgeHdrBuf&,
 ) -> u64 {
-    if pseudo.has_method || pseudo.has_scheme || pseudo.has_authority
-        || pseudo.has_path || pseudo.has_protocol || pseudo.has_status
-    {
-        return rfc::H3_ERR_MESSAGE_ERROR;
-    }
-    let total = http::header_count_spill(raw_hdrs, raw_arena);
-    for i in total {
-        let ent, ok = http::header_entry_at_spill(raw_hdrs, raw_arena, i);
-        guard ok else { return rfc::H3_ERR_MESSAGE_ERROR; };
-        let name = http::entry_name_spill(raw_hdrs, raw_arena, ent);
-        let val = http::entry_value_spill(raw_hdrs, raw_arena, ent);
+    for &ent in entries {
+        let name = http::resolve_entry_name_buf(raw_buf, spill_raw, ent);
+        let val = http::resolve_entry_value_buf(raw_buf, spill_raw, ent);
         guard is_valid_edge_field_common(name, val) else {
             return rfc::H3_ERR_MESSAGE_ERROR;
         }
         guard append_h3_hdr_buf_entry(out_buf, name, val, http::is_sensitive(ent)) else {
             return rfc::H3_ERR_EXCESSIVE_LOAD;
         };
+    }
+    return rfc::H3_ERR_NO_ERROR;
+}
+
+fn validate_and_build_edge_trailers(
+    pseudo:        const PseudoHeaders&,
+    raw_hdrs:      const http::HeaderMap&,
+    spill_entries: const http::HeaderEntry[:],
+    spill_raw:     const u8[:],
+    out_buf:       H3EdgeHdrBuf&,
+) -> u64 {
+    if pseudo.has_method || pseudo.has_scheme || pseudo.has_authority
+        || pseudo.has_path || pseudo.has_protocol || pseudo.has_status
+    {
+        return rfc::H3_ERR_MESSAGE_ERROR;
+    }
+    let err1 = validate_and_build_edge_trailer_list(
+        raw_hdrs.entries[..], raw_hdrs.raw_buf[..], spill_raw, out_buf,
+    );
+    guard err1 == rfc::H3_ERR_NO_ERROR else { return err1; }
+    if spill_entries.len > 0 {
+        return validate_and_build_edge_trailer_list(
+            spill_entries, raw_hdrs.raw_buf[..], spill_raw, out_buf,
+        );
     }
     return rfc::H3_ERR_NO_ERROR;
 }
@@ -1723,13 +1825,14 @@ fn enqueue_edge_headers_event(
 }
 
 fn deliver_edge_headers_section(
-    slot_idx:   i64,
-    st_idx:     i64,
-    pseudo:     const PseudoHeaders&,
-    raw_hdrs:   const http::HeaderMap&,
-    raw_arena:  const http::OverflowArena&,
-    role:       H3EdgeSectionRole,
-    at_msg_end: H3EdgeEndFlag,
+    slot_idx:      i64,
+    st_idx:        i64,
+    pseudo:        const PseudoHeaders&,
+    raw_hdrs:      const http::HeaderMap&,
+    spill_entries: const http::HeaderEntry[:],
+    spill_raw:     const u8[:],
+    role:          H3EdgeSectionRole,
+    at_msg_end:    H3EdgeEndFlag,
 ) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
         return false;
@@ -1742,10 +1845,12 @@ fn deliver_edge_headers_section(
     }
     let build_err = if role == H3EdgeSectionRole.Request {
         validate_and_build_edge_request_headers(
-            slot, pseudo, raw_hdrs, raw_arena, st_idx, g_h3_edge_hdr_bufs[h_idx].value,
+            slot, pseudo, raw_hdrs, spill_entries, spill_raw, st_idx, g_h3_edge_hdr_bufs[h_idx].value,
         )
     } else {
-        validate_and_build_edge_trailers(pseudo, raw_hdrs, raw_arena, g_h3_edge_hdr_bufs[h_idx].value)
+        validate_and_build_edge_trailers(
+            pseudo, raw_hdrs, spill_entries, spill_raw, g_h3_edge_hdr_bufs[h_idx].value,
+        )
     };
     if build_err != rfc::H3_ERR_NO_ERROR {
         free_h3_hdr_buf(h_idx);
@@ -1768,40 +1873,23 @@ fn deliver_edge_headers_section(
     return enqueue_edge_headers_event(slot_idx, st_idx, h_idx, role, end_now);
 }
 
-// Decodes a QPACK field section into `out_ev` request or trailer headers, blocking if dynamic
-// table entries have not yet arrived (RFC 9114 Section 4.1.2, RFC 9204 Section 2.2.1).
-//
-// Example:
-//   section = [0x00, 0x00, 0xD1, ...], role = Request, at_msg_end = Fin
-//   returns: blocked = false, ok = true (queues RequestHead with end_stream = true)
-fn decode_and_deliver_headers_section(
-    slot_idx:   i64,
-    st_idx:     i64,
-    section:    const u8[:],
-    role:       H3EdgeSectionRole,
-    at_msg_end: H3EdgeEndFlag,
+fn finish_decoded_h3_headers_section(
+    slot_idx:      i64,
+    st_idx:        i64,
+    section:       const u8[:],
+    qerr:          QpackError,
+    pseudo:        const PseudoHeaders&,
+    raw_hdrs:      const http::HeaderMap&,
+    spill_entries: const http::HeaderEntry[:],
+    spill_raw:     const u8[:],
+    role:          H3EdgeSectionRole,
+    at_msg_end:    H3EdgeEndFlag,
 ) -> bool, bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
         return false, false;
     }
     let slot .= g_h3_edge_slots[slot_idx].value;
     let st .= g_h3_edge_streams[st_idx].value;
-    var pseudo = PseudoHeaders { is_trailer: role == H3EdgeSectionRole.Trailers, .. };
-    var raw_hdrs = http::HeaderMap { .. };
-    var raw_arena = http::OverflowArena { .. };
-    defer {
-        http::reset_overflow_arena(raw_arena);
-        zero_clear(raw_hdrs.raw_buf);
-    };
-    let qerr = decode_or_track_blocked_qpack_to_map_spill(
-        slot.qpack_dec_table,
-        st.stream_id,
-        section,
-        pseudo,
-        raw_hdrs,
-        raw_arena,
-        slot.local_settings.max_field_section_size,
-    );
     if qerr == QpackError.StreamBlocked {
         return true, true;
     }
@@ -1831,7 +1919,97 @@ fn decode_and_deliver_headers_section(
         }
     }
     return false, deliver_edge_headers_section(
-        slot_idx, st_idx, pseudo, raw_hdrs, raw_arena, role, at_msg_end,
+        slot_idx, st_idx, pseudo, raw_hdrs, spill_entries, spill_raw, role, at_msg_end,
+    );
+}
+
+// Decodes an oversized (>4 KiB or >8 KiB expanded) QPACK field section using a 64 KiB
+// `http::OverflowArena` spill buffer and delivers request or trailer headers.
+//
+// Example:
+//   section = [0x00, 0x00, ... (>8 KiB)], role = Request, at_msg_end = Fin
+//   returns: blocked = false, ok = true (spills oversized entries into H3EdgeHdrBuf)
+fn decode_and_deliver_headers_section_spill(
+    slot_idx:   i64,
+    st_idx:     i64,
+    section:    const u8[:],
+    role:       H3EdgeSectionRole,
+    at_msg_end: H3EdgeEndFlag,
+) -> bool, bool {
+    guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
+        return false, false;
+    }
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let st .= g_h3_edge_streams[st_idx].value;
+    var pseudo = PseudoHeaders { is_trailer: role == H3EdgeSectionRole.Trailers, .. };
+    var raw_hdrs = http::HeaderMap { .. };
+    var raw_arena = http::OverflowArena { .. };
+    defer {
+        http::reset_overflow_arena(raw_arena);
+        zero_clear(raw_hdrs.raw_buf);
+    };
+    let qerr = decode_or_track_blocked_qpack_to_map_spill(
+        slot.qpack_dec_table,
+        st.stream_id,
+        section,
+        pseudo,
+        raw_hdrs,
+        raw_arena,
+        slot.local_settings.max_field_section_size,
+    );
+    return finish_decoded_h3_headers_section(
+        slot_idx, st_idx, section, qerr, pseudo, raw_hdrs,
+        raw_arena.spill_entries[..], raw_arena.spill_raw[..], role, at_msg_end,
+    );
+}
+
+// Decodes a QPACK field section into `out_ev` request or trailer headers, blocking if dynamic
+// table entries have not yet arrived (RFC 9114 Section 4.1.2, RFC 9204 Section 2.2.1).
+//
+// Example:
+//   section = [0x00, 0x00, 0xD1, ...], role = Request, at_msg_end = Fin
+//   returns: blocked = false, ok = true (queues RequestHead with end_stream = true)
+fn decode_and_deliver_headers_section(
+    slot_idx:   i64,
+    st_idx:     i64,
+    section:    const u8[:],
+    role:       H3EdgeSectionRole,
+    at_msg_end: H3EdgeEndFlag,
+) -> bool, bool {
+    guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len && st_idx >= 0 && st_idx < g_h3_edge_streams.len else {
+        return false, false;
+    }
+    if section.len > 4096 {
+        return decode_and_deliver_headers_section_spill(slot_idx, st_idx, section, role, at_msg_end);
+    }
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    let st .= g_h3_edge_streams[st_idx].value;
+    h3_internal::clear_h3_pseudo_headers(g_h3_edge_dec_pseudo, false);
+    g_h3_edge_dec_pseudo.is_trailer = role == H3EdgeSectionRole.Trailers;
+    g_h3_edge_dec_map.clear();
+    g_h3_edge_dec_val.clear();
+    defer {
+        zero_clear(g_h3_edge_dec_map.raw_buf);
+        g_h3_edge_dec_map.clear();
+        zero_clear(g_h3_edge_dec_val);
+        h3_internal::clear_h3_pseudo_headers(g_h3_edge_dec_pseudo, false);
+    };
+    let qerr = decode_or_track_blocked_qpack_to_map_with_scratch(
+        slot.qpack_dec_table,
+        st.stream_id,
+        section,
+        g_h3_edge_dec_pseudo,
+        g_h3_edge_dec_map,
+        g_h3_edge_dec_val,
+        slot.local_settings.max_field_section_size,
+    );
+    if (qerr == QpackError.HeaderListTooLarge || qerr == QpackError.DecompressionFailed) &&
+       slot.local_settings.max_field_section_size > 8192 {
+        return decode_and_deliver_headers_section_spill(slot_idx, st_idx, section, role, at_msg_end);
+    }
+    return finish_decoded_h3_headers_section(
+        slot_idx, st_idx, section, qerr, g_h3_edge_dec_pseudo, g_h3_edge_dec_map,
+        g_h3_edge_dec_map.entries[..0], "", role, at_msg_end,
     );
 }
 
@@ -2950,13 +3128,22 @@ fn stage_h3_event_data(slot: H3EdgeSlot&, ev: H3EdgeQueuedEvent&) -> const u8[:]
     return ch_buf[..blen];
 }
 
+inline fn clear_h3_edge_event_inplace(out_ev: H3EdgeEvent&) {
+    out_ev.kind = H3EdgeEventKind.None;
+    out_ev.stream_id = 0;
+    out_ev.headers.clear();
+    out_ev.data = "";
+    out_ev.end_stream = false;
+    out_ev.error_code = 0;
+}
+
 fn copy_header_view_to_stack_map(hv: const http::HeaderView&, out_map: http::HeaderMap&) -> bool {
-    out_map = http::HeaderMap { .. };
+    out_map.clear();
     for &ent in hv.entries {
         let name = http::header_view_name(hv, ent);
         let val = http::header_view_value(hv, ent);
         guard http::append_header(out_map, name, val) else {
-            out_map = http::HeaderMap { .. };
+            out_map.clear();
             return false;
         };
         if http::is_sensitive(ent) && out_map.entries.len > 0 {
@@ -2994,7 +3181,7 @@ fn finish_h3_poll_event(
     hdr_ok: bool,
 ) -> bool {
     if !hdr_ok {
-        out_ev = H3EdgeEvent { .. };
+        clear_h3_edge_event_inplace(out_ev);
         free_h3_event_node(ev_idx);
         return false;
     }
@@ -3005,7 +3192,7 @@ fn finish_h3_poll_event(
 
 // Polls the next queued HTTP/3 server event, leaving > 8 KiB / > 128-entry events queued and returning false.
 fn h3_edge_poll_event(sess: H3EdgeSession&, out_ev: H3EdgeEvent&) -> bool {
-    out_ev = H3EdgeEvent { .. };
+    clear_h3_edge_event_inplace(out_ev);
     guard can_legacy_poll_h3_head(sess) else { return false; }
     let slot_idx, ev_idx, ok = pop_h3_event_for_poll(sess);
     guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len &&
@@ -3190,6 +3377,92 @@ fn mark_edge_connect_tunnel_open(slot_idx: i64, stream_id: u64, status_code: i32
     }
 }
 
+fn h3_edge_encode_resp_headers_body(
+    slot_idx:      i64,
+    slot:          H3EdgeSlot&,
+    status_code:   i32,
+    headers:       const http::HeaderMap&,
+    spill_entries: const http::HeaderEntry[:],
+    spill_raw:     const u8[:],
+    out_wire:      u8[>..]&,
+    stream_id:     u64,
+    use_dyn:       bool,
+) -> bool {
+    var status_buf: u8[..8] = [];
+    (status_code as u32).format_u32_dec(status_buf);
+    g_h3_resp_fields_scratch.clear();
+    g_h3_resp_qpack_scratch.clear();
+    defer {
+        zero_clear(g_h3_resp_fields_scratch);
+        zero_clear(g_h3_resp_qpack_scratch);
+    };
+    let base = slot.qpack_enc_table.insert_count;
+    var max_dyn_abs = 0 as u64;
+    var used_any_dyn = false;
+    if use_dyn {
+        let ub_idx = ensure_h3_uni_bufs(slot);
+        guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return false; }
+        guard encode_qpack_field_dynamic(
+            slot.qpack_enc_table, stream_id, base, ":status", status_buf[..],
+            g_h3_resp_fields_scratch, g_h3_edge_uni_bufs[ub_idx].value.qenc_tx_buf,
+            max_dyn_abs, used_any_dyn, true,
+        ) else { return false; }
+    } else {
+        guard encode_qpack_field(g_h3_resp_fields_scratch, ":status", status_buf[..], true) else {
+            return false;
+        }
+    }
+    var field_section_size = core::add_sat_u64(H3_EDGE_STATUS_FIELD_OVERHEAD, status_buf.len as u64);
+    guard field_section_size <= max_h3_resp_section_size(slot) else { return false; };
+    guard encode_edge_resp_entries(
+        slot, stream_id, base, headers.entries[..], headers.raw_buf[..], spill_raw,
+        field_section_size, g_h3_resp_fields_scratch, max_dyn_abs, used_any_dyn, use_dyn,
+    ) && encode_edge_resp_entries(
+        slot, stream_id, base, spill_entries, headers.raw_buf[..], spill_raw,
+        field_section_size, g_h3_resp_fields_scratch, max_dyn_abs, used_any_dyn, use_dyn,
+    ) else { return false; };
+    guard prepend_qpack_section_prefix(
+        slot.qpack_enc_table, stream_id, base, max_dyn_abs, used_any_dyn, g_h3_resp_qpack_scratch,
+    ) && g_h3_resp_qpack_scratch.try_append(g_h3_resp_fields_scratch[..]) else {
+        return false;
+    }
+    guard encode_headers_frame(out_wire, g_h3_resp_qpack_scratch[..]) else { return false; };
+    mark_edge_connect_tunnel_open(slot_idx, stream_id, status_code);
+    return true;
+}
+
+fn h3_edge_encode_resp_headers_dyn_snap(
+    slot_idx:      i64,
+    slot:          H3EdgeSlot&,
+    status_code:   i32,
+    headers:       const http::HeaderMap&,
+    spill_entries: const http::HeaderEntry[:],
+    spill_raw:     const u8[:],
+    out_wire:      u8[>..]&,
+    stream_id:     u64,
+) -> bool {
+    let saved_len = out_wire.len;
+    let ub_pre = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    let saved_enc_len = if ub_pre >= 0 && ub_pre < g_h3_edge_uni_bufs.len {
+        g_h3_edge_uni_bufs[ub_pre].value.qenc_tx_buf.len
+    } else {
+        0
+    };
+    let saved_tbl = slot.qpack_enc_table;
+    if h3_edge_encode_resp_headers_body(
+        slot_idx, slot, status_code, headers, spill_entries, spill_raw, out_wire, stream_id, true,
+    ) {
+        return true;
+    }
+    out_wire.resize(saved_len);
+    let ub_rb = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    if ub_rb >= 0 && ub_rb < g_h3_edge_uni_bufs.len {
+        g_h3_edge_uni_bufs[ub_rb].value.qenc_tx_buf.resize(saved_enc_len);
+    }
+    slot.qpack_enc_table = saved_tbl;
+    return false;
+}
+
 fn h3_edge_encode_response_headers_slices(
     sess:          H3EdgeSession&,
     status_code:   i32,
@@ -3209,65 +3482,19 @@ fn h3_edge_encode_response_headers_slices(
     {
         return false;
     }
-    let saved_len = out_wire.len;
-    let ub_pre = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
-    let saved_enc_len = if ub_pre >= 0 && ub_pre < g_h3_edge_uni_bufs.len {
-        g_h3_edge_uni_bufs[ub_pre].value.qenc_tx_buf.len
-    } else {
-        0
-    };
-    let saved_tbl = slot.qpack_enc_table;
-    var committed = false;
-    defer if !committed {
-        out_wire.resize(saved_len);
-        let ub_rb = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
-        if ub_rb >= 0 && ub_rb < g_h3_edge_uni_bufs.len {
-            g_h3_edge_uni_bufs[ub_rb].value.qenc_tx_buf.resize(saved_enc_len);
-        }
-        slot.qpack_enc_table = saved_tbl;
-    };
-    var status_buf: u8[..8] = [];
-    (status_code as u32).format_u32_dec(status_buf);
-    g_h3_resp_fields_scratch.clear();
-    g_h3_resp_qpack_scratch.clear();
-    defer {
-        zero_clear(g_h3_resp_fields_scratch);
-        zero_clear(g_h3_resp_qpack_scratch);
-    };
-    let base = slot.qpack_enc_table.insert_count;
-    var max_dyn_abs = 0 as u64;
-    var used_any_dyn = false;
     if allow_dynamic && slot.qpack_enc_table.capacity_bytes > 0 {
-        let ub_idx = ensure_h3_uni_bufs(slot);
-        guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return false; }
-        guard encode_qpack_field_dynamic(
-            slot.qpack_enc_table, stream_id, base, ":status", status_buf[..],
-            g_h3_resp_fields_scratch, g_h3_edge_uni_bufs[ub_idx].value.qenc_tx_buf,
-            max_dyn_abs, used_any_dyn, true,
-        ) else { return false; }
-    } else {
-        guard encode_qpack_field(g_h3_resp_fields_scratch, ":status", status_buf[..], true) else {
-            return false;
-        }
+        return h3_edge_encode_resp_headers_dyn_snap(
+            slot_idx, slot, status_code, headers, spill_entries, spill_raw, out_wire, stream_id,
+        );
     }
-    var field_section_size = core::add_sat_u64(H3_EDGE_STATUS_FIELD_OVERHEAD, status_buf.len as u64);
-    guard field_section_size <= max_h3_resp_section_size(slot) else { return false; };
-    guard encode_edge_resp_entries(
-        slot, stream_id, base, headers.entries[..], headers.raw_buf[..], spill_raw,
-        field_section_size, g_h3_resp_fields_scratch, max_dyn_abs, used_any_dyn, allow_dynamic,
-    ) && encode_edge_resp_entries(
-        slot, stream_id, base, spill_entries, headers.raw_buf[..], spill_raw,
-        field_section_size, g_h3_resp_fields_scratch, max_dyn_abs, used_any_dyn, allow_dynamic,
-    ) else { return false; };
-    guard prepend_qpack_section_prefix(
-        slot.qpack_enc_table, stream_id, base, max_dyn_abs, used_any_dyn, g_h3_resp_qpack_scratch,
-    ) && g_h3_resp_qpack_scratch.try_append(g_h3_resp_fields_scratch[..]) else {
-        return false;
+    let saved_len = out_wire.len;
+    if h3_edge_encode_resp_headers_body(
+        slot_idx, slot, status_code, headers, spill_entries, spill_raw, out_wire, stream_id, false,
+    ) {
+        return true;
     }
-    guard encode_headers_frame(out_wire, g_h3_resp_qpack_scratch[..]) else { return false; };
-    mark_edge_connect_tunnel_open(slot_idx, stream_id, status_code);
-    committed = true;
-    return true;
+    out_wire.resize(saved_len);
+    return false;
 }
 
 // Encodes an HTTP/3 response HEADERS frame using static/literal QPACK (safe for any stream ID).
