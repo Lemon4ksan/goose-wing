@@ -435,9 +435,409 @@ fn test_pki_sct_and_quic(t: lit::T&) {
     };
 }
 
+fn build_padded_large_ch_msg(orig_hs_msg: const u8[:], pad_len: i64, out_hs: u8[>..]&) -> bool {
+    guard orig_hs_msg.len >= 42 && orig_hs_msg[0] == rfc::TLS_HS_CLIENT_HELLO else { return false; }
+    let body = orig_hs_msg[4..];
+    var pos: i64 = 2 + 32; // legacy_version + random
+    guard pos < body.len else { return false; }
+    let sid_len = body[pos] as i64;
+    pos += 1 + sid_len;
+    guard pos + 2 <= body.len else { return false; }
+    let cs_len = core::read_be_u16(body, pos) as i64;
+    pos += 2 + cs_len;
+    guard pos < body.len else { return false; }
+    let comp_len = body[pos] as i64;
+    pos += 1 + comp_len;
+    guard pos + 2 <= body.len else { return false; }
+    let old_ext_len = core::read_be_u16(body, pos) as i64;
+    let ext_data_start = pos + 2;
+    guard ext_data_start + old_ext_len == body.len else { return false; }
+
+    let add_len = 4 + pad_len;
+    let new_ext_len = old_ext_len + add_len;
+    let new_body_len = body.len + add_len;
+    out_hs.clear();
+    out_hs.push(rfc::TLS_HS_CLIENT_HELLO);
+    out_hs.append_u24_be(new_body_len as u32);
+    out_hs.append(body[..pos]);
+    out_hs.append_u16_be(new_ext_len as u16);
+    out_hs.append(body[ext_data_start..]);
+    out_hs.append_u16_be(rfc::TLS_EXT_PADDING);
+    out_hs.append_u16_be(pad_len as u16);
+    for _ in pad_len { out_hs.push(0); }
+    return true;
+}
+
+fn test_pure_tls_large_ch_and_app_alerts(t: lit::T&) {
+    t.run("PureGoose ClientHello > 4 KiB spills cleanly into PureTlsHsExt across multi-record ingress") { sub =>
+        let seed: u8[32] = [0x71; 32];
+        var cert_der: u8[..2048] = [];
+        sub.assert_true(
+            tls::build_test_ed25519_cert_der(seed, "bigch.example", "bigch.example", "127.0.0.1", cert_der),
+            "build test cert",
+        );
+        let trust, ok_th = tls::trust_store_alloc();
+        sub.assert_true(ok_th && tls::trust_store_add_cert_der(trust, cert_der[..]), "trust store");
+        defer tls::trust_store_release(trust);
+
+        let h2_wire: u8[3] = [0x02, 'h', '2'];
+        var cli_cfg = tls::TlsBackendConfig {
+            kind:        tls::TlsBackendKind.PureGoose,
+            is_server:   false,
+            trust_store: trust,
+            ..
+        };
+        sub.assert_true(cli_cfg.server_name.try_set("bigch.example") && cli_cfg.alpn_wire.try_set(h2_wire[..]));
+        var srv_cfg = tls::TlsBackendConfig {
+            kind:      tls::TlsBackendKind.PureGoose,
+            is_server: true,
+            priv_seed: seed,
+            ..
+        };
+        sub.assert_true(srv_cfg.cert_der.try_set(cert_der[..]) && srv_cfg.alpn_wire.try_set(h2_wire[..]));
+
+        var c, _ = tls::tls_endpoint_open(cli_cfg);
+        defer tls::tls_endpoint_close(c);
+        sub.assert_true(tls::tls_endpoint_step_handshake(c) == tls::TlsBackendStatus.WantRead, "client emits CH");
+        var ch_rec: u8[4096] = [0; 4096];
+        let ch_n, st_d = tls::tls_endpoint_drain_wire(c, ch_rec[..]);
+        sub.assert_true(st_d == tls::TlsBackendStatus.Ok && ch_n > 50, "drained CH record");
+        let orig_rec_len = core::read_be_u16(ch_rec[..ch_n], 3) as i64;
+        sub.assert_true(5 + orig_rec_len <= ch_n, "CH record fits inside drained flight");
+
+        var big_ch: u8[>..] = [];
+        sub.assert_true(
+            build_padded_large_ch_msg(ch_rec[5..5 + orig_rec_len], 6000, big_ch),
+            "build 6.3 KiB padded CH",
+        );
+        sub.assert_gt(big_ch.len, 6000, "CH exceeds legacy 4096B cap");
+
+        // Fragment the 6.3 KiB ClientHello across two TLS handshake records (3500B + remainder).
+        let split_at: i64 = 3500;
+        let rem_len = big_ch.len - split_at;
+        var wire_recs: u8[>..] = [];
+        wire_recs.push(rfc::TLS_CONTENT_HANDSHAKE);
+        wire_recs.append_u16_be(rfc::TLS_LEGACY_VERSION_1_0);
+        wire_recs.append_u16_be(split_at as u16);
+        wire_recs.append(big_ch[..split_at]);
+        wire_recs.push(rfc::TLS_CONTENT_HANDSHAKE);
+        wire_recs.append_u16_be(rfc::TLS_LEGACY_VERSION_1_0);
+        wire_recs.append_u16_be(rem_len as u16);
+        wire_recs.append(big_ch[split_at..]);
+
+        var s, _ = tls::tls_endpoint_open(srv_cfg);
+        defer tls::tls_endpoint_close(s);
+        let fed, st_f = tls::tls_endpoint_feed_wire(s, wire_recs[..]);
+        sub.assert_true(st_f == tls::TlsBackendStatus.Ok && fed == wire_recs.len, "feed 2-record 6.3 KiB CH");
+        let st_s = tls::tls_endpoint_step_handshake(s);
+        sub.assert_true(st_s == tls::TlsBackendStatus.WantRead, "server accepts >4 KiB CH and awaits Finished");
+        let sni_got = tls::tls_endpoint_client_sni(s);
+        let alpn_got = tls::tls_endpoint_selected_alpn(s);
+        sub.assert_eq(sni_got[..], "bigch.example", "SNI extracted from >4 KiB CH");
+        sub.assert_eq(alpn_got[..], "h2", "ALPN negotiated from >4 KiB CH");
+        sub.assert_true(tls::tls_endpoint_last_alert(s) == tls::Alert.CloseNotify, "no error alert raised");
+        var srv_flight: u8[16384] = [0; 16384];
+        let sf_n, st_sd = tls::tls_endpoint_drain_wire(s, srv_flight[..]);
+        sub.assert_true(st_sd == tls::TlsBackendStatus.Ok && sf_n > 200, "server emitted full SH..Finished flight");
+    };
+
+    t.run("PureGoose read_app sets last_alert and seals encrypted fatal alert on AEAD tamper and bad post-HS") { sub =>
+        let seed: u8[32] = [0x72; 32];
+        var cert_der: u8[..2048] = [];
+        sub.assert_true(
+            tls::build_test_ed25519_cert_der(seed, "alert.example", "alert.example", "127.0.0.1", cert_der),
+            "build cert",
+        );
+        let trust, ok_th = tls::trust_store_alloc();
+        sub.assert_true(ok_th && tls::trust_store_add_cert_der(trust, cert_der[..]), "trust store");
+        defer tls::trust_store_release(trust);
+
+        var cli_cfg = tls::TlsBackendConfig {
+            kind:        tls::TlsBackendKind.PureGoose,
+            is_server:   false,
+            trust_store: trust,
+            ..
+        };
+        sub.assert_true(cli_cfg.server_name.try_set("alert.example"));
+        var srv_cfg = tls::TlsBackendConfig {
+            kind:      tls::TlsBackendKind.PureGoose,
+            is_server: true,
+            priv_seed: seed,
+            ..
+        };
+        sub.assert_true(srv_cfg.cert_der.try_set(cert_der[..]));
+
+        // Case 1: Tampered AEAD tag on app record -> BadRecordMac alert recorded AND encrypted alert sent.
+        var c1, _ = tls::tls_endpoint_open(cli_cfg);
+        var s1, _ = tls::tls_endpoint_open(srv_cfg);
+        defer tls::tls_endpoint_close(c1);
+        defer tls::tls_endpoint_close(s1);
+        drive_pure_handshake(c1, s1);
+        sub.assert_true(tls::tls_endpoint_is_established(c1) && tls::tls_endpoint_is_established(s1), "HS 1 ok");
+        let nw, st_w = tls::tls_endpoint_write_app(c1, "tamper-me");
+        sub.assert_true(st_w == tls::TlsBackendStatus.Ok && nw == 9, "write app");
+        var bad_wire: u8[256] = [0; 256];
+        let wn, st_wd = tls::tls_endpoint_drain_wire(c1, bad_wire[..]);
+        sub.assert_true(st_wd == tls::TlsBackendStatus.Ok && wn > 20, "drain sealed app record");
+        bad_wire[wn - 1] ^= 0xFF;
+        let _, _ = tls::tls_endpoint_feed_wire(s1, bad_wire[..wn]);
+        var app_dst: u8[64] = [0; 64];
+        let _, st_r1 = tls::tls_endpoint_read_app(s1, app_dst[..]);
+        sub.assert_true(st_r1 == tls::TlsBackendStatus.Error, "tampered AEAD returns Error");
+        sub.assert_true(
+            tls::tls_endpoint_last_alert(s1) == tls::Alert.BadRecordMac,
+            "server sets last_alert = BadRecordMac",
+        );
+        var al_wire: u8[256] = [0; 256];
+        let an, st_ad = tls::tls_endpoint_drain_wire(s1, al_wire[..]);
+        sub.assert_true(st_ad == tls::TlsBackendStatus.Ok && an > 20, "server emits encrypted fatal alert");
+        let _, _ = tls::tls_endpoint_feed_wire(c1, al_wire[..an]);
+        let _, st_cr1 = tls::tls_endpoint_read_app(c1, app_dst[..]);
+        sub.assert_true(st_cr1 == tls::TlsBackendStatus.Error, "client receives fatal alert");
+        sub.assert_true(
+            tls::tls_endpoint_last_alert(c1) == tls::Alert.BadRecordMac,
+            "client decrypts server BadRecordMac fatal alert",
+        );
+
+        // Case 2: Malformed post-HS KeyUpdate (request_update = 2) -> IllegalParameter alert sent.
+        var c2, _ = tls::tls_endpoint_open(cli_cfg);
+        var s2, _ = tls::tls_endpoint_open(srv_cfg);
+        defer tls::tls_endpoint_close(c2);
+        defer tls::tls_endpoint_close(s2);
+        drive_pure_handshake(c2, s2);
+        sub.assert_true(tls::tls_endpoint_is_established(c2) && tls::tls_endpoint_is_established(s2), "HS 2 ok");
+        let c2_slot_i = c2.pure_slot as i64;
+        let c2_cs_id = tls_internal::g_pure_tls_slots[c2_slot_i].value.cipher_slot as i64;
+        let cs .= tls::g_tls_cipher_slots[c2_cs_id].value;
+        let klen = cs.key_len as i64;
+        let bad_ku: u8[5] = [rfc::TLS_HS_KEY_UPDATE, 0, 0, 1, 2];
+        var ku_rec: u8[64] = [0; 64];
+        let ku_len, _, ok_ku = tls_internal::record_seal_prepared_into(
+            cs.cipher_suite, cs.tx_key[..klen], cs.tx_aes_key, cs.tx_iv, cs.tx_seq,
+            rfc::TLS_CONTENT_HANDSHAKE, bad_ku[..], ku_rec[..],
+        );
+        sub.assert_true(ok_ku && ku_len > 20, "seal invalid post-HS KeyUpdate");
+        let _ = tls::increment_record_seq_num(cs.tx_seq);
+        let _, _ = tls::tls_endpoint_feed_wire(s2, ku_rec[..ku_len]);
+        let _, st_r2 = tls::tls_endpoint_read_app(s2, app_dst[..]);
+        sub.assert_true(st_r2 == tls::TlsBackendStatus.Error, "invalid KeyUpdate returns Error");
+        sub.assert_true(
+            tls::tls_endpoint_last_alert(s2) == tls::Alert.IllegalParameter,
+            "server sets last_alert = IllegalParameter",
+        );
+        let an2, st_ad2 = tls::tls_endpoint_drain_wire(s2, al_wire[..]);
+        sub.assert_true(st_ad2 == tls::TlsBackendStatus.Ok && an2 > 20, "server emits encrypted IllegalParameter");
+        let _, _ = tls::tls_endpoint_feed_wire(c2, al_wire[..an2]);
+        let _, st_cr2 = tls::tls_endpoint_read_app(c2, app_dst[..]);
+        sub.assert_true(
+            st_cr2 == tls::TlsBackendStatus.Error &&
+                tls::tls_endpoint_last_alert(c2) == tls::Alert.IllegalParameter,
+            "client decrypts server IllegalParameter alert",
+        );
+    };
+
+    t.run("#90-A: RFC 8446 ClientHello alerts (ProtocolVersion, HandshakeFailure, MissingExtension)") { sub =>
+        let seed: u8[32] = [0x73; 32];
+        var cert_der: u8[..2048] = [];
+        sub.assert_true(
+            tls::build_test_ed25519_cert_der(seed, "alertch.example", "alertch.example", "127.0.0.1", cert_der),
+            "build cert",
+        );
+        var srv_cfg = tls::TlsBackendConfig {
+            kind:      tls::TlsBackendKind.PureGoose,
+            is_server: true,
+            priv_seed: seed,
+            ..
+        };
+        sub.assert_true(srv_cfg.cert_der.try_set(cert_der[..]));
+
+        // 1. TLS 1.2-only ClientHello (no supported_versions, only TLS 1.2 suite 0xC02F) -> ProtocolVersion (70).
+        var ch12_body: u8[..256] = [];
+        ch12_body.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
+        for _ in 32 { ch12_body.push(0x42); }
+        ch12_body.push(0); // empty sid
+        ch12_body.append_u16_be(2);
+        ch12_body.append_u16_be(0xC02F); // TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+        ch12_body.push(1);
+        ch12_body.push(0);
+        ch12_body.append_u16_be(0); // 0 extensions
+        var ch12_rec: u8[..300] = [];
+        ch12_rec.push(rfc::TLS_CONTENT_HANDSHAKE);
+        ch12_rec.append_u16_be(rfc::TLS_LEGACY_VERSION_1_0);
+        ch12_rec.append_u16_be((4 + ch12_body.len) as u16);
+        ch12_rec.push(rfc::TLS_HS_CLIENT_HELLO);
+        ch12_rec.append_u24_be(ch12_body.len as u32);
+        sub.assert_true(ch12_rec.try_append(ch12_body[..]));
+
+        var s12, _ = tls::tls_endpoint_open(srv_cfg);
+        defer tls::tls_endpoint_close(s12);
+        let _, _ = tls::tls_endpoint_feed_wire(s12, ch12_rec[..]);
+        let st12 = tls::tls_endpoint_step_handshake(s12);
+        sub.assert_true(st12 == tls::TlsBackendStatus.HandshakeError, "TLS 1.2-only CH rejected");
+        sub.assert_true(
+            tls::tls_endpoint_last_alert(s12) == tls::Alert.ProtocolVersion,
+            "TLS 1.2-only CH raises ProtocolVersion (70) instead of IllegalParameter",
+        );
+
+        // 2. TLS 1.3 supported_versions present, but missing signature_algorithms -> MissingExtension (109).
+        var ch_miss_body: u8[..256] = [];
+        ch_miss_body.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
+        for _ in 32 { ch_miss_body.push(0x43); }
+        ch_miss_body.push(0);
+        ch_miss_body.append_u16_be(2);
+        ch_miss_body.append_u16_be(rfc::TLS_CIPHER_AES_128_GCM_SHA256);
+        ch_miss_body.push(1);
+        ch_miss_body.push(0);
+        ch_miss_body.append_u16_be(7); // extensions len
+        ch_miss_body.append_u16_be(rfc::TLS_EXT_SUPPORTED_VERSIONS);
+        ch_miss_body.append_u16_be(3);
+        ch_miss_body.push(2);
+        ch_miss_body.append_u16_be(rfc::TLS_VERSION_1_3);
+        var ch_miss_rec: u8[..300] = [];
+        ch_miss_rec.push(rfc::TLS_CONTENT_HANDSHAKE);
+        ch_miss_rec.append_u16_be(rfc::TLS_LEGACY_VERSION_1_0);
+        ch_miss_rec.append_u16_be((4 + ch_miss_body.len) as u16);
+        ch_miss_rec.push(rfc::TLS_HS_CLIENT_HELLO);
+        ch_miss_rec.append_u24_be(ch_miss_body.len as u32);
+        sub.assert_true(ch_miss_rec.try_append(ch_miss_body[..]));
+
+        var s_miss, _ = tls::tls_endpoint_open(srv_cfg);
+        defer tls::tls_endpoint_close(s_miss);
+        let _, _ = tls::tls_endpoint_feed_wire(s_miss, ch_miss_rec[..]);
+        sub.assert_true(
+            tls::tls_endpoint_step_handshake(s_miss) == tls::TlsBackendStatus.HandshakeError &&
+                tls::tls_endpoint_last_alert(s_miss) == tls::Alert.MissingExtension,
+            "TLS 1.3 CH missing sig_algs/key_share raises MissingExtension (109)",
+        );
+
+        // 3. TLS 1.3 supported_versions + mandatory exts, but unsupported cipher suite -> HandshakeFailure (40).
+        var ch_nc_body: u8[..256] = [];
+        ch_nc_body.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
+        for _ in 32 { ch_nc_body.push(0x44); }
+        ch_nc_body.push(0);
+        ch_nc_body.append_u16_be(2);
+        ch_nc_body.append_u16_be(0xC02F); // non-TLS13 suite
+        ch_nc_body.push(1);
+        ch_nc_body.push(0);
+        var exts_nc: u8[..128] = [];
+        exts_nc.append_u16_be(rfc::TLS_EXT_SUPPORTED_VERSIONS);
+        exts_nc.append_u16_be(3);
+        exts_nc.push(2);
+        exts_nc.append_u16_be(rfc::TLS_VERSION_1_3);
+        exts_nc.append_u16_be(rfc::TLS_EXT_SIGNATURE_ALGORITHMS);
+        exts_nc.append_u16_be(4);
+        exts_nc.append_u16_be(2);
+        exts_nc.append_u16_be(rfc::SIG_SCHEME_ED25519);
+        exts_nc.append_u16_be(rfc::TLS_EXT_SUPPORTED_GROUPS);
+        exts_nc.append_u16_be(4);
+        exts_nc.append_u16_be(2);
+        exts_nc.append_u16_be(rfc::GROUP_X25519);
+        exts_nc.append_u16_be(rfc::TLS_EXT_KEY_SHARE);
+        exts_nc.append_u16_be(38);
+        exts_nc.append_u16_be(36);
+        exts_nc.append_u16_be(rfc::GROUP_X25519);
+        exts_nc.append_u16_be(32);
+        for _ in 32 { exts_nc.push(0x55); }
+        ch_nc_body.append_u16_be(exts_nc.len as u16);
+        sub.assert_true(ch_nc_body.try_append(exts_nc[..]));
+        var ch_nc_rec: u8[..300] = [];
+        ch_nc_rec.push(rfc::TLS_CONTENT_HANDSHAKE);
+        ch_nc_rec.append_u16_be(rfc::TLS_LEGACY_VERSION_1_0);
+        ch_nc_rec.append_u16_be((4 + ch_nc_body.len) as u16);
+        ch_nc_rec.push(rfc::TLS_HS_CLIENT_HELLO);
+        ch_nc_rec.append_u24_be(ch_nc_body.len as u32);
+        sub.assert_true(ch_nc_rec.try_append(ch_nc_body[..]));
+
+        var s_nc, _ = tls::tls_endpoint_open(srv_cfg);
+        defer tls::tls_endpoint_close(s_nc);
+        let _, _ = tls::tls_endpoint_feed_wire(s_nc, ch_nc_rec[..]);
+        sub.assert_true(
+            tls::tls_endpoint_step_handshake(s_nc) == tls::TlsBackendStatus.HandshakeError &&
+                tls::tls_endpoint_last_alert(s_nc) == tls::Alert.HandshakeFailure,
+            "TLS 1.3 CH with no shared cipher suite raises HandshakeFailure (40)",
+        );
+    };
+
+    t.run("#90-B3 & #90-C: parse_tls_groups_csv, allowed_groups HRR/disjoint rejection, and IO freelist reuse") { sub =>
+        var grps: u16[..8] = [];
+        sub.assert_true(tls::parse_tls_groups_csv("X25519:P-256, secp384r1", grps), "parse mixed delim CSV");
+        sub.assert_eq(grps.len, 3, "3 distinct groups");
+        sub.assert_eq(grps[0] as i64, rfc::GROUP_X25519 as i64, "X25519 first");
+        sub.assert_eq(grps[1] as i64, rfc::GROUP_SECP256R1 as i64, "P-256 second");
+        sub.assert_eq(grps[2] as i64, rfc::GROUP_SECP384R1 as i64, "P-384 third");
+        var ossl_list: u8[..128] = [];
+        sub.assert_true(tls::format_ossl_groups_list(grps[..], ossl_list), "format ossl groups");
+        sub.assert_eq(ossl_list[..], "X25519:P-256:P-384", "colon-formatted OpenSSL list");
+        sub.assert_false(tls::parse_tls_groups_csv("X25519,bogus", grps), "reject unknown group");
+        sub.assert_eq(grps.len, 0, "transactional clear on invalid CSV");
+
+        let seed: u8[32] = [0x74; 32];
+        var cert_der: u8[..2048] = [];
+        sub.assert_true(
+            tls::build_test_ed25519_cert_der(seed, "grp.example", "grp.example", "127.0.0.1", cert_der),
+            "build cert",
+        );
+        let trust, ok_th = tls::trust_store_alloc();
+        sub.assert_true(ok_th && tls::trust_store_add_cert_der(trust, cert_der[..]), "trust store");
+        defer tls::trust_store_release(trust);
+
+        // Server allows ONLY P-256 -> client offers default [X25519, P-256, P-384] with X25519 share -> HRR to P-256!
+        var srv_p256 = tls::TlsBackendConfig {
+            kind:      tls::TlsBackendKind.PureGoose,
+            is_server: true,
+            priv_seed: seed,
+            ..
+        };
+        sub.assert_true(srv_p256.cert_der.try_set(cert_der[..]));
+        sub.assert_true(tls::parse_tls_groups_csv("P-256", srv_p256.allowed_groups));
+
+        var cli_def = tls::TlsBackendConfig {
+            kind:        tls::TlsBackendKind.PureGoose,
+            is_server:   false,
+            trust_store: trust,
+            ..
+        };
+        sub.assert_true(cli_def.server_name.try_set("grp.example"));
+
+        var c_hrr, _ = tls::tls_endpoint_open(cli_def);
+        var s_hrr, _ = tls::tls_endpoint_open(srv_p256);
+        defer tls::tls_endpoint_close(c_hrr);
+        defer tls::tls_endpoint_close(s_hrr);
+        drive_pure_handshake(c_hrr, s_hrr);
+        sub.assert_true(tls::tls_endpoint_is_established(c_hrr) && tls::tls_endpoint_is_established(s_hrr), "HRR to P-256 established");
+        sub.assert_eq(tls::tls_endpoint_selected_group(s_hrr) as i64, rfc::GROUP_SECP256R1 as i64, "server negotiated P-256");
+        sub.assert_eq(tls::tls_endpoint_selected_group(c_hrr) as i64, rfc::GROUP_SECP256R1 as i64, "client negotiated P-256");
+
+        // Exercise O(1) IO pool release + reacquire cycles across idle Established turns.
+        var app_rx: u8[32] = [0; 32];
+        for _ in 4 {
+            let nw, st_w = tls::tls_endpoint_write_app(c_hrr, "ping");
+            sub.assert_true(st_w == tls::TlsBackendStatus.Ok && nw == 4, "write ping");
+            pump_pure_wire(c_hrr, s_hrr);
+            let nr, st_r = tls::tls_endpoint_read_app(s_hrr, app_rx[..]);
+            sub.assert_true(st_r == tls::TlsBackendStatus.Ok && nr == 4 && app_rx[..4] == "ping", "read ping");
+        }
+
+        // Disjoint allowed_groups: client only offers X25519, server only allows P-256 -> HandshakeFailure (40).
+        var cli_xonly = cli_def;
+        sub.assert_true(tls::parse_tls_groups_csv("X25519", cli_xonly.allowed_groups));
+        var c_disj, _ = tls::tls_endpoint_open(cli_xonly);
+        var s_disj, _ = tls::tls_endpoint_open(srv_p256);
+        defer tls::tls_endpoint_close(c_disj);
+        defer tls::tls_endpoint_close(s_disj);
+        drive_pure_handshake(c_disj, s_disj);
+        sub.assert_false(tls::tls_endpoint_is_established(s_disj), "disjoint groups fail");
+        sub.assert_true(
+            tls::tls_endpoint_last_alert(s_disj) == tls::Alert.HandshakeFailure,
+            "disjoint allowed_groups raises HandshakeFailure (40)",
+        );
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("CodeRabbit tls/shim Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. ClientHello, ECH, 0-RTT & Policy Hash", test_tls_ch_ech_and_early_data);
     lit::run_case(runner, "2. CRL IDP, SCT Quorum & QUIC Client Safety", test_pki_sct_and_quic);
+    lit::run_case(runner, "3. PureGoose >4 KiB CH & Post-HS Fatal Alerts", test_pure_tls_large_ch_and_app_alerts);
     return if lit::finish(runner) { 0 } else { 1 };
 }

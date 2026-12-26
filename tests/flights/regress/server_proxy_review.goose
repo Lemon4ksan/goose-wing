@@ -904,12 +904,218 @@ fn test_code_scan_residuals(t: lit::T&) {
     };
 }
 
+fn test_proxy_edge_opt_and_h3_rollback(t: lit::T&) {
+    t.run("Proxy edge single-pass filter, direct wire equivalence, and RFC 9110/9112 invariants") { sub =>
+        var in_h = http::HeaderMap { .. };
+        sub.assert_true(http::append_header(in_h, "Host", "public.example.com"), "Host");
+        sub.assert_true(http::append_header(in_h, "Authorization", "Bearer tok-secret"), "Auth");
+        sub.assert_true(
+            http::append_header(in_h, "Connection", "keep-alive, X-Hop-Debug, Authorization, X-Hop-Two"),
+            "Connection",
+        );
+        sub.assert_true(http::append_header(in_h, "X-Hop-Debug", "strip-1"), "X-Hop-Debug");
+        sub.assert_true(http::append_header(in_h, "X-Hop-Two", "strip-2"), "X-Hop-Two");
+        sub.assert_true(http::append_header(in_h, "X-Request-Id", "req-42"), "X-Request-Id");
+        sub.assert_true(http::append_header(in_h, "X-Forwarded-For", "203.0.113.10"), "XFF");
+        sub.assert_true(
+            http::append_header(
+                in_h,
+                "X_Forwarded_Custom_Very_Long_Header_Name_Exceeding_Sixty_Four_Bytes_Total",
+                "spoof",
+            ),
+            "long underscore X_Forwarded_*",
+        );
+        sub.assert_true(http::append_header(in_h, "Via", "1.1 edge-01"), "Via");
+        sub.assert_true(http::append_header(in_h, "TE", "trailers"), "TE trailers");
+
+        var cfg = proxy::Config { .. };
+        var out_h = http::HeaderMap { .. };
+        sub.assert_true(
+            proxy::filter_and_forward_headers(
+                in_h, out_h, "198.51.100.7", "https", "backend.internal:8080", cfg, "GET",
+            ),
+            "filter_and_forward_headers succeeds",
+        );
+        var wire_a: u8[..2048] = [];
+        sub.assert_true(
+            proxy::serialize_upstream_request("GET", "/v1/items?p=1", out_h, "", wire_a),
+            "serialize_upstream_request succeeds",
+        );
+
+        var rp = proxy::new_reverse_proxy(proxy::LbPolicy.RoundRobin);
+        sub.assert_true(proxy::add_upstream_target(rp.cluster, "backend.internal", 8080, 1), "add target");
+        var wire_b: u8[..2048] = [];
+        let tidx, st_b = proxy::prepare_proxy_request_with_status_at(
+            rp, "GET", "/v1/items?p=1", in_h, "198.51.100.7", "https", "", "", wire_b, 1000000000,
+        );
+        sub.assert_true(tidx == 0 && st_b == proxy::ProxyPrepareStatus.Ok, "direct wire prepare ok");
+        proxy::release_upstream_connection(rp.cluster, tidx);
+        sub.assert_eq(wire_a[..], wire_b[..], "filter+serialize matches direct wire byte-for-byte");
+        sub.assert_true(core::contains(wire_b[..], "Authorization: Bearer tok-secret\r\n"), "protected E2E kept");
+        sub.assert_true(core::contains(wire_b[..], "TE: trailers\r\n"), "TE trailers kept");
+        sub.assert_true(core::contains(wire_b[..], "Via: 1.1 edge-01, 1.1 wing\r\n"), "Via chained");
+        sub.assert_true(core::contains(wire_b[..], "X-Forwarded-For: 198.51.100.7\r\n"), "untrusted XFF replaced");
+        sub.assert_false(core::contains(wire_b[..], "X-Hop-Debug"), "nominated custom hop-by-hop stripped");
+        sub.assert_false(core::contains(wire_b[..], "X-Hop-Two"), "second nominated hop-by-hop stripped");
+        sub.assert_false(core::contains(wire_b[..], "X_Forwarded_Custom"), ">64B underscore X_Forwarded stripped");
+
+        // Trusted proxy CIDR chains X-Forwarded-For directly in stack fast path.
+        var trust_cfg = proxy::Config { trust_incoming_xff: true, .. };
+        var cidr_buf: u8[..64] = [];
+        sub.assert_true(cidr_buf.try_set("198.51.100.0/24") && trust_cfg.trusted_proxy_cidrs.try_push(cidr_buf), "cidr");
+        sub.assert_true(
+            proxy::filter_and_forward_headers(
+                in_h, out_h, "198.51.100.7", "https", "backend.internal:8080", trust_cfg, "GET",
+            ),
+            "trusted XFF filter ok",
+        );
+        sub.assert_eq(http::get_header(out_h, "X-Forwarded-For"), "203.0.113.10, 198.51.100.7", "trusted XFF chained");
+
+        // Forbidden Connection options rejected.
+        var bad_conn = http::HeaderMap { .. };
+        sub.assert_true(http::append_header(bad_conn, "Host", "a.test"), "Host");
+        sub.assert_true(http::append_header(bad_conn, "Connection", "max-forwards"), "forbidden Connection");
+        sub.assert_false(
+            proxy::filter_and_forward_headers(bad_conn, out_h, "10.0.0.1", "http", "up:80", cfg, "GET"),
+            "Connection: max-forwards rejected",
+        );
+
+        // Via loop returns 508 in direct wire; Max-Forwards: 0 returns local halt; Max-Forwards: 3 decrements to 2.
+        var loop_h = http::HeaderMap { .. };
+        sub.assert_true(http::append_header(loop_h, "Host", "a.test"), "Host");
+        sub.assert_true(http::append_header(loop_h, "Via", "1.1 edge, 1.1 wing"), "loop Via");
+        let _, st_loop = proxy::prepare_proxy_request_with_status_at(
+            rp, "GET", "/", loop_h, "10.0.0.1", "http", "", "", wire_b, 1000000000,
+        );
+        sub.assert_true(st_loop == proxy::ProxyPrepareStatus.LoopDetected508, "Via loop -> 508");
+
+        var mf0_h = http::HeaderMap { .. };
+        sub.assert_true(http::append_header(mf0_h, "Host", "a.test"), "Host");
+        sub.assert_true(http::append_header(mf0_h, "Max-Forwards", "0"), "MF 0");
+        let _, st_mf0 = proxy::prepare_proxy_request_with_status_at(
+            rp, "TRACE", "/", mf0_h, "10.0.0.1", "http", "", "", wire_b, 1000000000,
+        );
+        sub.assert_true(st_mf0 == proxy::ProxyPrepareStatus.MaxForwardsZeroLocal, "Max-Forwards: 0 local halt");
+
+        var mf3_h = http::HeaderMap { .. };
+        sub.assert_true(http::append_header(mf3_h, "Host", "a.test"), "Host");
+        sub.assert_true(http::append_header(mf3_h, "Max-Forwards", "3"), "MF 3");
+        let t_mf, st_mf3 = proxy::prepare_proxy_request_with_status_at(
+            rp, "OPTIONS", "/", mf3_h, "10.0.0.1", "http", "", "", wire_b, 1000000000,
+        );
+        sub.assert_true(t_mf == 0 && st_mf3 == proxy::ProxyPrepareStatus.Ok, "Max-Forwards: 3 ok");
+        proxy::release_upstream_connection(rp.cluster, t_mf);
+        sub.assert_true(core::contains(wire_b[..], "Max-Forwards: 2\r\n"), "Max-Forwards decremented to 2");
+
+        // Valid WebSocket upgrade under AllowWebSocket forwards Upgrade + Sec-WebSocket-*.
+        var ws_h = http::HeaderMap { .. };
+        sub.assert_true(http::append_header(ws_h, "Host", "ws.test"), "Host");
+        sub.assert_true(http::append_header(ws_h, "Connection", "Upgrade"), "Conn Upgrade");
+        sub.assert_true(http::append_header(ws_h, "Upgrade", "websocket"), "Upgrade ws");
+        sub.assert_true(http::append_header(ws_h, "Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="), "WS key");
+        sub.assert_true(http::append_header(ws_h, "Sec-WebSocket-Version", "13"), "WS ver");
+        var ws_cfg = proxy::Config { upgrade_policy: proxy::UpgradePolicy.AllowWebSocket, .. };
+        sub.assert_true(
+            proxy::filter_and_forward_headers(ws_h, out_h, "10.0.0.1", "https", "ws-up:8080", ws_cfg, "GET"),
+            "valid WS upgrade allowed",
+        );
+        sub.assert_eq(http::get_header(out_h, "Upgrade"), "websocket", "Upgrade forwarded");
+        sub.assert_eq(http::get_header(out_h, "Sec-WebSocket-Version"), "13", "WS version forwarded");
+    };
+
+    t.run("UpstreamPool O(1) hash lookup, WorkerLocal/SharedLocked modes, and RDHUP eviction") { sub =>
+        var pool = net::UpstreamPool { .. };
+        for i in 64 {
+            var ep = net::OriginEndpoint { port: 8080, .. };
+            sub.assert_true(ep.host.try_append("up-"), "prefix");
+            (i as u64).format_u64_dec(ep.host);
+            sub.assert_true(ep.host.try_append(".internal"), "suffix");
+            sub.assert_true(net::register_upstream_conn(pool, 2000 + i, ep, 0xAA, 0xBB), "register 64 slots");
+        }
+        var extra_ep = net::OriginEndpoint { port: 8080, .. };
+        sub.assert_true(extra_ep.host.try_set("up-64.internal"), "extra host");
+        sub.assert_false(net::register_upstream_conn(pool, 2064, extra_ep, 0xAA, 0xBB), "full pool rejects 65th");
+
+        var ep31 = net::OriginEndpoint { port: 8080, .. };
+        sub.assert_true(ep31.host.try_set("UP-31.INTERNAL"), "uppercase host");
+        sub.assert_false(net::register_upstream_conn(pool, 2031, ep31, 0xAA, 0xBB), "duplicate active fd rejected");
+
+        let fd31, hit31 = net::acquire_upstream_conn(pool, ep31, 0xAA, 0xBB);
+        sub.assert_true(hit31 && fd31 == 2031, "case-insensitive O(1) hash hit");
+        let _, hit31_again = net::acquire_upstream_conn(pool, ep31, 0xAA, 0xBB);
+        sub.assert_false(hit31_again, "in-use slot not double-acquired");
+
+        // RDHUP while in_use defers eviction until release.
+        sub.assert_true(net::notify_upstream_epoll_events(pool, 2031, net::EPOLLRDHUP), "notify in_use RDHUP");
+        sub.assert_false(net::release_upstream_conn(pool, 2031, 0), "release evicts RDHUP-marked conn");
+        sub.assert_true(net::register_upstream_conn(pool, 3000, extra_ep, 0xAA, 0xBB), "evicted slot reused");
+        let fd_extra, hit_extra = net::acquire_upstream_conn(pool, extra_ep, 0xAA, 0xBB);
+        sub.assert_true(hit_extra && fd_extra == 3000, "reused slot acquires via hash");
+        sub.assert_true(net::release_upstream_conn(pool, 3000, 0), "clean release");
+
+        // RDHUP while idle evicts immediately.
+        sub.assert_true(net::notify_upstream_epoll_events(pool, 3000, net::EPOLLRDHUP), "notify idle RDHUP");
+        let _, hit_after_rdhup = net::acquire_upstream_conn(pool, extra_ep, 0xAA, 0xBB);
+        sub.assert_false(hit_after_rdhup, "idle RDHUP evicts immediately");
+
+        // SharedLocked mode and drain recovery work identically.
+        var shared_pool = net::UpstreamPool { lock_mode: net::UpstreamPoolLockMode.SharedLocked, .. };
+        sub.assert_true(net::register_upstream_conn(shared_pool, 4001, extra_ep, 1, 2), "shared register");
+        let sfd, shit = net::acquire_upstream_conn(shared_pool, extra_ep, 1, 2);
+        sub.assert_true(shit && sfd == 4001, "shared acquire");
+        sub.assert_true(net::release_upstream_conn(shared_pool, 4001, 0), "shared release");
+        proxy_internal::drain_warm_upstream_pool(shared_pool);
+        sub.assert_true(net::register_upstream_conn(shared_pool, 4002, extra_ep, 1, 2), "post-drain register");
+        let sfd2, shit2 = net::acquire_upstream_conn(shared_pool, extra_ep, 1, 2);
+        sub.assert_true(shit2 && sfd2 == 4002, "post-drain acquire");
+    };
+
+    t.run("H3 open_webtransport_bidi_stream transactional rollback on header/stream failure") { sub =>
+        let cfg = rfc::H3Settings { enable_webtransport: 1, .. };
+        var conn = http3::new_client_connection(cfg);
+        defer http3::close_connection(conn);
+        conn.peer_settings.enable_webtransport = 1;
+
+        // 1. Header buffer overflow fails BEFORE mutating conn.streams or next_bidi_stream_id.
+        var tiny_hdr: u8[..1] = [];
+        let streams_before = conn.streams.len;
+        let next_before = conn.next_bidi_stream_id;
+        let sid_tiny, ok_tiny = http3::open_webtransport_bidi_stream(conn, 4, tiny_hdr);
+        sub.assert_false(ok_tiny, "tiny out_hdr fails open_webtransport_bidi_stream");
+        sub.assert_eq(sid_tiny, 0, "failed sid is 0");
+        sub.assert_eq(conn.streams.len, streams_before, "conn.streams untouched on header overflow");
+        sub.assert_eq(conn.next_bidi_stream_id, next_before, "next_bidi_stream_id untouched on header overflow");
+        sub.assert_eq(tiny_hdr.len, 0, "tiny_hdr rolled back to empty");
+
+        // 2. GOAWAY causes open_request_stream failure AFTER header encode -> out_hdr rolled back (Rule 18).
+        conn.goaway_received = true;
+        var pre_hdr: u8[..32] = [];
+        sub.assert_true(pre_hdr.try_set("PRE"), "seed out_hdr");
+        let _, ok_goaway = http3::open_webtransport_bidi_stream(conn, 4, pre_hdr);
+        sub.assert_false(ok_goaway, "GOAWAY fails open_webtransport_bidi_stream");
+        sub.assert_eq(pre_hdr[..], "PRE", "out_hdr rolled back to saved_out_len");
+        sub.assert_eq(conn.streams.len, streams_before, "no stream leaked on GOAWAY");
+
+        // 3. Valid open succeeds and tags stream as WebTransport.
+        conn.goaway_received = false;
+        var ok_hdr: u8[..32] = [];
+        let sid_ok, ok_open = http3::open_webtransport_bidi_stream(conn, 4, ok_hdr);
+        sub.assert_true(ok_open && ok_hdr.len >= 2, "valid WT bidi open succeeds");
+        let s_idx, found = http3::find_stream_idx(conn, sid_ok);
+        sub.assert_true(
+            found && conn.streams[s_idx].is_webtransport && conn.streams[s_idx].wt_session_id == 4,
+            "stream tagged as WebTransport for session 4",
+        );
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("cr-server-proxy Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Proxy CodeRabbit & #659 fixes", test_proxy_cr_fixes);
     lit::run_case(runner, "2. Server, H3, WS & #660 fixes", test_server_and_sni_fixes);
     lit::run_case(runner, "3. wing_server optimization invariants", test_wing_opt_invariants);
     lit::run_case(runner, "4. Code-scan residual fixes (#800, #775, #824)", test_code_scan_residuals);
+    lit::run_case(runner, "5. Proxy edge opt, UpstreamPool & H3 WT rollback", test_proxy_edge_opt_and_h3_rollback);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }
