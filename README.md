@@ -23,7 +23,9 @@ Clang compiles C11 shims in `shim/`).
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import wing from "github.com/Lemon4ksan/goose-wing@v0.6.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
+import wing from "Lemon4ksan/goose-wing@v0.7.0";
 
 namespace client = wing_client;
 namespace fingerprint = wing_fingerprint;
@@ -51,7 +53,9 @@ fn main() {
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import wing from "github.com/Lemon4ksan/goose-wing@v0.6.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
+import wing from "Lemon4ksan/goose-wing@v0.7.0";
 
 namespace net = wing_net;
 namespace server = wing_server;
@@ -87,7 +91,11 @@ zero-crypto `wing_spar` slice. For opt-in `SO_REUSEPORT` multi-worker scaling
 ## Pick your entrypoint
 
 Every root entrypoint pairs with a `.build` file listing the C11 shims it
-compiles. Every root except `wing_spar.goose` requires
+compiles. Every root requires
+`import goose_core from "Lemon4ksan/goose-core@v0.1.0";`; all roots except
+`wing_spar.goose` and `core_base.goose` also require
+`import url from "Lemon4ksan/goose-url@v0.1.0";`; and all roots except
+`wing_spar.goose`, `wing_h1.goose`, and `core_base.goose` require
 `import crypto from "SorinS/goose-crypto@v1.0.0";`.
 
 | Entrypoint | Namespace | C shims | `goose-crypto` | Best for |
@@ -98,7 +106,8 @@ compiles. Every root except `wing_spar.goose` requires
 | [`wing_auth.goose`](wing_auth.goose) | `wing_auth` | 6 | Yes | JWT/JWS/JWE, JWKS, PKCE, DPoP, Digest, ACME |
 | [`wing_dns.goose`](wing_dns.goose) | `wing_dns` | 5 | Yes | DNS wire codec, SVCB/HTTPS, DoH, DoT, cache |
 | [`wing_http2.goose`](wing_http2.goose) | `wing_http2` | 5 | Yes | Sans-IO HTTP/2 framing, HPACK, stream FSM |
-| [`core.goose`](core.goose) | `wing_core` | 5 | Yes | Bytes, math, time, URLs, compression, rings |
+| [`core_base.goose`](core_base.goose) | `wing_core` | 1 | No | Zero-global I/O cursors, Nest, and UFCS bridges |
+| [`core.goose`](core.goose) | `wing_core` | 5 | Yes | I/O, compression, crypto, time, and rings |
 | [`rfc.goose`](rfc.goose) | `wing_rfc` | 0 | Yes | Wire constants and Huffman tables only |
 | [`wing_spar.goose`](wing_spar.goose) | `wing_spar` | 1 | No | Zero-global, zero-`[>..]` Sans-IO H1/H2 slice |
 
@@ -125,15 +134,15 @@ shorter calls.
 
 | Directory | Goose files | Contents |
 | :--- | ---: | :--- |
-| [`core/`](core/README.md) | 79 | Bytes, math, URLs, compression, crypto, rings |
-| [`rfc/`](rfc/README.md) | 11 | Wire constants, DAFSA, PSL, Huffman tables |
+| [`core/`](core/README.md) | 57 | I/O, compression, crypto, time, rings, UFCS |
+| [`rfc/`](rfc/README.md) | 10 | Wire constants, PSL bridge, Huffman tables |
 | [`http/`](http/README.md) | 57 | `HeaderMap`, scanners, cache, OHTTP/BHTTP |
 | [`http2/`](http2/README.md) | 9 | RFC 9113 framing, HPACK, session FSMs |
 | [`http3/`](http3/README.md) | 10 | RFC 9114 framing, QPACK, session FSMs |
 | [`quic/`](quic/README.md) | 21 | Packets, ACK tracker, BBR, migration |
 | [`tls/`](tls/README.md) | 51 | TLS 1.3, X.509/OCSP/CRL, ECH, ML-KEM-768 |
 | [`auth/`](auth/README.md) | 24 | JWT, JWS, JWE, JWKS, PKCE, DPoP, ACME |
-| [`security/`](security/README.md) | 14 | CORS, CSRF, `CryptoJar`, SSRF, GCRA |
+| [`security/`](security/README.md) | 13 | CORS, CSRF, `CryptoJar`, Privacy Pass, GCRA |
 | [`cookie/`](cookie/README.md) | 8 | RFC 6265bis jar, PSL, eviction, storage |
 | [`dns/`](dns/README.md) | 6 | Wire codec, SVCB/HTTPS, DoH, DoT, cache |
 | [`net/`](net/README.md) | 42 | TCP/UDP, poller, pool, SOCKS5, PROXY, DST |

@@ -5,16 +5,18 @@ imports verified against the source tree. See
 [caller_reference.md](caller_reference.md) for buffer limits and edge-case
 contracts.
 
-Every root entrypoint except [`wing_spar.goose`](../wing_spar.goose) pulls
-`SorinS/goose-crypto@v1.0.0` through `core.crypto`, so callers importing
-[`wing.goose`](../wing.goose), [`wing_h1.goose`](../wing_h1.goose),
-[`wing_auth.goose`](../wing_auth.goose), [`wing_dns.goose`](../wing_dns.goose),
-[`wing_http2.goose`](../wing_http2.goose),
-[`wing_tls.goose`](../wing_tls.goose), [`core.goose`](../core.goose), or
-[`rfc.goose`](../rfc.goose) must also declare:
+Every root entrypoint requires `Lemon4ksan/goose-core@v0.1.0`. All roots except
+[`wing_spar.goose`](../wing_spar.goose) and
+[`core_base.goose`](../core_base.goose) also require
+`Lemon4ksan/goose-url@v0.1.0`, and all roots except
+[`wing_spar.goose`](../wing_spar.goose), [`wing_h1.goose`](../wing_h1.goose),
+and [`core_base.goose`](../core_base.goose) require
+`SorinS/goose-crypto@v1.0.0`:
 
 ```goose
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 ```
 
 The recipes below assume a file located one directory below the repository root
@@ -31,6 +33,8 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
 namespace client = wing_client;
@@ -103,6 +107,8 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
 namespace http = wing_http;
@@ -178,6 +184,8 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
 namespace security = wing_security;
@@ -238,6 +246,8 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing` (or
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
 namespace tls = wing_tls;
@@ -330,6 +340,8 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), and `wing` (or
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
 namespace http = wing_http;
@@ -407,6 +419,8 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
 namespace realtime = wing_realtime;
@@ -462,6 +476,8 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
 namespace http = wing_http;
@@ -517,6 +533,8 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
 namespace client = wing_client;
@@ -576,8 +594,8 @@ fn main() {
 ```
 
 Gotcha: pure gRPC error replies are serialized as Trailers-Only in the initial
-response headers (`http::header(res, rfc::HEADER_GRPC_STATUS)`), but
-successful replies carry `grpc-status` in trailers
+response headers (`http::header(res, rfc::HEADER_GRPC_STATUS)`), but successful
+replies carry `grpc-status` in trailers
 (`http::trailer(res, rfc::HEADER_GRPC_STATUS)`). See
 [`examples/grpc_service.goose`](../examples/grpc_service.goose),
 [`grpc/client.goose`](../grpc/client.goose), and
@@ -595,6 +613,8 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), and `wing` (or
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
 namespace auth = wing_auth;
@@ -672,7 +692,8 @@ Gotcha: there is no struct named `CryptoJar` in code; the types inside
 [`security/crypto_jar.goose`](../security/crypto_jar.goose) are `PrivateJar`
 (XChaCha20-Poly1305 default, or HKDF-AES-GCM when `use_hkdf_aes` is `true`) and
 `SignedJar`. `security::add_key` rejects an all-zero `master_key`. See
-[`auth/jwks.goose`](../auth/jwks.goose), [`auth/pkce.goose`](../auth/pkce.goose),
+[`auth/jwks.goose`](../auth/jwks.goose),
+[`auth/pkce.goose`](../auth/pkce.goose),
 [`auth/dpop.goose`](../auth/dpop.goose), and
 [`examples/cookie_demo.goose`](../examples/cookie_demo.goose).
 
@@ -688,6 +709,8 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), and `wing` (or
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
 namespace dns = wing_dns;
@@ -739,13 +762,15 @@ streams, pass any `<Io>` transport implementing read/write to
 
 Goal: run Sans-IO HTTP/1.1, HTTP/2, and H2-to-H1 `ProxyBridge` over zero-copy
 `Quill` header tables with zero globals, zero `[>..]`, zero `goose-crypto`, and
-only the 163-line [`shim/core_base.c`](../shim/core_base.c) sidecar from
+only the 118-line [`shim/core_base.c`](../shim/core_base.c) sidecar from
 [`wing_spar.build`](../wing_spar.build).
 
-Root imports: `std`, `wing_spar` (no `import crypto` needed).
+Root imports: `std`, `goose_core` (`Lemon4ksan/goose-core@v0.1.0`), `wing_spar`
+(no `import crypto` or `import url` needed).
 
 ```goose
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import wing_spar from "..";
 
 namespace spar = wing_spar;
@@ -800,21 +825,23 @@ synthetic requests for deterministic tests, see `spar::tunnel_build_req`,
 
 ## 12. Common pitfalls checklist
 
-- Missing `import crypto from "SorinS/goose-crypto@v1.0.0";`: required in every
-  root file that imports `wing`, `wing_h1`, `wing_auth`, `wing_dns`,
-  `wing_http2`, `wing_tls`, `core`, or `rfc`. Omit it only with `wing_spar`.
-- `import core;` pulls mutable globals and heavy dependencies:
-  `g_sim` ([`core/time/sim.goose`](../core/time/sim.goose)),
-  `g_opaque_nonce_counter` ([`core/url/types.goose`](../core/url/types.goose)),
-  `G_BROTLI_DICT_IDX`
-  ([`core/compress/brotli.goose`](../core/compress/brotli.goose)),
-  and `G_CTABLES` ([`core/compress/zstd.goose`](../core/compress/zstd.goose)).
-  `import core.ufcs;` also pulls `core.crypto` and `core.url`
+- Missing external package declarations: every root file needs
+  `import goose_core from "Lemon4ksan/goose-core@v0.1.0";`. Roots other than
+  `wing_spar` and `core_base` also need
+  `import url from "Lemon4ksan/goose-url@v0.1.0";`, and roots other than
+  `wing_spar`, `wing_h1`, and `core_base` need
+  `import crypto from "SorinS/goose-crypto@v1.0.0";`.
+- `import core;` pulls mutable globals and heavy dependencies: `g_sim`
+  ([`core/time/sim.goose`](../core/time/sim.goose)), `g_opaque_nonce_counter`
+  (`Lemon4ksan/goose-url@v0.1.0`), `G_BROTLI_DICT_IDX`
+  ([`core/compress/brotli.goose`](../core/compress/brotli.goose)), and
+  `G_CTABLES` ([`core/compress/zstd.goose`](../core/compress/zstd.goose)).
+  `import core.ufcs;` also pulls `core.crypto` and `url`
   ([`core/ufcs.goose`](../core/ufcs.goose)), and `core::ByteBuilder` embeds
   `u8[>..]` ([`core/io/cursor.goose`](../core/io/cursor.goose)). For global-free
-  or crypto-free code, import granular modules such as `core.bytes.search`,
-  `core.math.bits`, `core.io.cursor`, and `core.ufcs_base`
-  ([`core/ufcs_base.goose`](../core/ufcs_base.goose)).
+  or crypto-free code, import `goose_core` and `core_base`
+  ([`core_base.goose`](../core_base.goose),
+  [`core/ufcs_base.goose`](../core/ufcs_base.goose)).
 - Silent buffer drops: never guard a push with `if buf.len < buf.cap` and no
   `else`. Check `guard buf.try_push(x) else { return ..., false; }`,
   `try_append`, or `try_set` instead.
@@ -822,9 +849,9 @@ synthetic requests for deterministic tests, see `spar::tunnel_build_req`,
   `http::set_header` (which update `HeaderBloomFilter` via `add_header` inside
   [`http/headers.goose`](../http/headers.goose)). Pushing directly onto
   `map.entries` leaves the 256-bit Bloom filter stale so lookups return misses.
-- `saved_dt` on `http2::decode_hpack_to_map`:
-  `decode_hpack_to_map_impl` clears `out_pseudo`, `out_headers`, and `out_arena`
-  on failure, but does not roll back `dt` after `insert_header` runs
+- `saved_dt` on `http2::decode_hpack_to_map`: `decode_hpack_to_map_impl` clears
+  `out_pseudo`, `out_headers`, and `out_arena` on failure, but does not roll
+  back `dt` after `insert_header` runs
   ([`http2/hpack.goose`](../http2/hpack.goose),
   [`logbook/quirks.md`](logbook/quirks.md)). Snapshot `let saved_dt = copy(dt);`
   and restore on error if a caller continues after a decode failure; the encoder
