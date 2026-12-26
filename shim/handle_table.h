@@ -24,6 +24,10 @@ static inline int64_t wing_ht_add_seq_i64(volatile int64_t *p, int64_t d) {
     *p += d;
     return *p;
 }
+static inline int64_t wing_ht_add_rel_i64(volatile int64_t *p, int64_t d) {
+    *p += d;
+    return *p;
+}
 #elif defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -50,12 +54,18 @@ static inline int64_t wing_ht_load_seq_i64(const volatile int64_t *p) {
 static inline int64_t wing_ht_add_seq_i64(volatile int64_t *p, int64_t d) {
     return (int64_t)InterlockedExchangeAdd64((volatile LONG64 *)p, (LONG64)d) + d;
 }
+static inline int64_t wing_ht_add_rel_i64(volatile int64_t *p, int64_t d) {
+    return (int64_t)InterlockedExchangeAdd64((volatile LONG64 *)p, (LONG64)d) + d;
+}
 #else
 static inline uint64_t wing_ht_load_seq_u64(const volatile uint64_t *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
 static inline void wing_ht_store_seq_u64(volatile uint64_t *p, uint64_t v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }
 static inline int64_t wing_ht_load_seq_i64(const volatile int64_t *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
 static inline int64_t wing_ht_add_seq_i64(volatile int64_t *p, int64_t d) {
     return __atomic_add_fetch(p, d, __ATOMIC_SEQ_CST);
+}
+static inline int64_t wing_ht_add_rel_i64(volatile int64_t *p, int64_t d) {
+    return __atomic_add_fetch(p, d, __ATOMIC_RELEASE);
 }
 #endif
 #else
@@ -71,6 +81,9 @@ static inline void wing_ht_store_seq_u64(volatile uint64_t *p, uint64_t v) { __a
 static inline int64_t wing_ht_load_seq_i64(const volatile int64_t *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
 static inline int64_t wing_ht_add_seq_i64(volatile int64_t *p, int64_t d) {
     return __atomic_add_fetch(p, d, __ATOMIC_SEQ_CST);
+}
+static inline int64_t wing_ht_add_rel_i64(volatile int64_t *p, int64_t d) {
+    return __atomic_add_fetch(p, d, __ATOMIC_RELEASE);
 }
 #endif
 
@@ -127,7 +140,7 @@ static inline void *wing_ht_acquire(wing_htable_t *tbl, uint64_t handle, wing_hs
     if (wing_ht_load_seq_u64(&slot->state_gen) != expected) return NULL;
     wing_ht_add_seq_i64(&slot->active_ops, 1);
     if (wing_ht_load_seq_u64(&slot->state_gen) != expected) {
-        wing_ht_add_seq_i64(&slot->active_ops, -1);
+        wing_ht_add_rel_i64(&slot->active_ops, -1);
         return NULL;
     }
     if (out_slot) *out_slot = slot;
@@ -135,7 +148,7 @@ static inline void *wing_ht_acquire(wing_htable_t *tbl, uint64_t handle, wing_hs
 }
 
 static inline void wing_ht_release(wing_hslot_t *slot) {
-    if (slot) wing_ht_add_seq_i64(&slot->active_ops, -1);
+    if (slot) wing_ht_add_rel_i64(&slot->active_ops, -1);
 }
 
 static inline void *wing_ht_take_for_close(wing_htable_t *tbl, uint64_t handle, wing_hslot_t **out_slot) {
