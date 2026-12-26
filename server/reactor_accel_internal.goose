@@ -162,12 +162,12 @@ fn reactor_dispatch_single_rio_result<Stage>(
             reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
             return;
         }
-        if slot < table.tx_lens.len && table.tx_lens[slot] > 0 {
+        if slot < table.meta.len && table.meta[slot].tx_len > 0 {
             let _ = reactor_flush_slot_tx(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
             return;
         }
         if !wk.accel.slot_tx_inflight[slot] &&
-            (wk.accel.slot_close_after_tx[slot] || (slot < table.close_after_tx.len && table.close_after_tx[slot])) {
+            (wk.accel.slot_close_after_tx[slot] || (slot < table.meta.len && table.meta[slot].close_after_tx)) {
             reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
         }
         return;
@@ -179,7 +179,7 @@ fn reactor_dispatch_single_rio_result<Stage>(
         return;
     }
     guard is_active_slot(table, slot) && !is_slot_closing_after_tx(wk, slot) &&
-        !(slot < table.close_after_tx.len && table.close_after_tx[slot]) else { return; }
+        !(slot < table.meta.len && table.meta[slot].close_after_tx) else { return; }
     if res.status != 0 || res.bytes_transferred == 0 {
         reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
         return;
@@ -194,7 +194,7 @@ fn reactor_dispatch_single_rio_result<Stage>(
         tls_config, turn, stage,
     );
     if is_active_slot(table, slot) && !is_slot_closing_after_tx(wk, slot) &&
-        !(slot < table.close_after_tx.len && table.close_after_tx[slot]) {
+        !(slot < table.meta.len && table.meta[slot].close_after_tx) {
         if !net::reactor_post_rio_slot_rx(wk.accel, slot) {
             reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, turn.total_served);
         }
@@ -381,14 +381,14 @@ inline fn reactor_dispatch_rio_batch<Stage>(
         var still_starved = false;
         let epfd = wk.accel.epfd;
         for s in net::REACTOR_RIO_SLOTS {
-            guard s < table.tx_lens.len && table.tx_lens[s] > 0 && is_active_slot(table, s) &&
+            guard s < table.meta.len && table.meta[s].tx_len > 0 && is_active_slot(table, s) &&
                 wk.accel.slot_accel[s] && wk.accel.slot_rio_tx_inflight[s] == 0 else {
                 continue;
             }
             if wk.accel.tx_small_free_len > 0 {
                 let _ = reactor_flush_slot_tx(wk, server, epfd, table, leftover_pool, s, slot_pool, turn.total_served);
             }
-            if s < table.tx_lens.len && table.tx_lens[s] > 0 && wk.accel.slot_rio_tx_inflight[s] == 0 {
+            if s < table.meta.len && table.meta[s].tx_len > 0 && wk.accel.slot_rio_tx_inflight[s] == 0 {
                 still_starved = true;
             }
         }
@@ -568,7 +568,7 @@ fn reactor_dispatch_uring_recv_cqe<Stage>(
     }
     guard is_active_slot(table, slot) else { return; }
     let slot_closing = is_slot_closing_after_tx(wk, slot) ||
-        (slot < table.close_after_tx.len && table.close_after_tx[slot]);
+        (slot < table.meta.len && table.meta[slot].close_after_tx);
     let epfd = wk.accel.epfd;
     if cqe.res == net_internal::URING_ERR_ENOBUFS || cqe.res == net_internal::URING_ERR_ECANCELED {
         if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 && !slot_closing && slot < table.fds.len {
@@ -584,10 +584,10 @@ fn reactor_dispatch_uring_recv_cqe<Stage>(
 
     pbuf_pending = false;
     let recv = CqeRecvMeta { slot: slot, has_buf: has_buf, bid: bid, res: cqe.res };
-    let is_tls_hs = slot < table.tls_hs_map.len && table.tls_hs_map[slot] != -1;
-    let is_tls = (slot < table.tls_ep_map.len && table.tls_ep_map[slot] >= 0) ||
-        (slot < table.has_tls.len && slot < table.tls_slots.len &&
-         table.has_tls[slot] && table.tls_slots[slot] != 0xFFFF);
+    let is_tls_hs = slot < table.meta.len && table.meta[slot].tls_hs != -1;
+    let is_tls = (slot < table.meta.len && table.meta[slot].tls_ep >= 0) ||
+        (slot < table.meta.len &&
+         table.meta[slot].has_tls && table.meta[slot].tls_slot != 0xFFFF);
     if is_tls || is_tls_hs {
         reactor_dispatch_uring_tls_recv_cqe(
             wk, server, table, leftover_pool, slot_pool, recv, tls_config, turn, stage,
@@ -599,7 +599,7 @@ fn reactor_dispatch_uring_recv_cqe<Stage>(
     }
 
     if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 && is_active_slot(table, slot) &&
-        !is_slot_closing_after_tx(wk, slot) && !(slot < table.close_after_tx.len && table.close_after_tx[slot]) &&
+        !is_slot_closing_after_tx(wk, slot) && !(slot < table.meta.len && table.meta[slot].close_after_tx) &&
         slot < table.fds.len {
         net::reactor_arm_uring_slot_rx(wk.accel, slot, table.fds[slot]);
     }
@@ -763,14 +763,14 @@ inline fn finish_wk_uring_send_notif(
     slot:          i64,
     total_served:  i64&,
 ) {
-    if slot < table.tx_lens.len && table.tx_lens[slot] > 0 && !wk.accel.slot_tx_inflight[slot] {
+    if slot < table.meta.len && table.meta[slot].tx_len > 0 && !wk.accel.slot_tx_inflight[slot] {
         let _ = reactor_flush_slot_tx(
             wk, server, wk.accel.epfd, table, leftover_pool, slot, slot_pool, total_served,
         );
         return;
     }
     let close_requested = wk.accel.slot_close_after_tx[slot] ||
-        (slot < table.close_after_tx.len && table.close_after_tx[slot]);
+        (slot < table.meta.len && table.meta[slot].close_after_tx);
     if close_requested && !wk.accel.slot_tx_inflight[slot] {
         reactor_close_and_inc(
             wk, server, wk.accel.epfd, table, leftover_pool, slot, slot_pool, total_served,
@@ -794,7 +794,7 @@ inline fn finish_wk_uring_send_data(
         );
         return;
     }
-    let has_tx = slot < table.tx_lens.len && table.tx_lens[slot] > 0;
+    let has_tx = slot < table.meta.len && table.meta[slot].tx_len > 0;
     if !wk.accel.slot_tx_notif_pending[slot] && has_tx {
         let _ = reactor_flush_slot_tx(
             wk, server, wk.accel.epfd, table, leftover_pool, slot, slot_pool, total_served,
@@ -802,7 +802,7 @@ inline fn finish_wk_uring_send_data(
         return;
     }
     let close_requested = wk.accel.slot_close_after_tx[slot] ||
-        (slot < table.close_after_tx.len && table.close_after_tx[slot]);
+        (slot < table.meta.len && table.meta[slot].close_after_tx);
     if close_requested && !wk.accel.slot_tx_notif_pending[slot] {
         reactor_close_and_inc(
             wk, server, wk.accel.epfd, table, leftover_pool, slot, slot_pool, total_served,

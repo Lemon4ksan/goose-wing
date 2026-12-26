@@ -708,7 +708,7 @@ fn test_round4_server_alerts(t: lit::T&) {
         var table = server::SoAConnTable { max_slots: 4, .. };
         let slot = server::soa_table_alloc(table, 1, 0);
         assert(slot >= 0);
-        table.has_tls[slot] = true;
+        table.meta[slot].has_tls = true;
         sub.assert_true(server::soa_table_set_tls_sni(table, slot, "a.example"), "set slot TLS SNI");
 
         var leftover_pool: slice_pool<u8> = slice_pool<u8> {};

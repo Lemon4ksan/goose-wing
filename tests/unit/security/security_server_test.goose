@@ -750,7 +750,7 @@ fn test_alert_381_reactor_proxy_protocol_h2(t: lit::T&) {
         defer { net::tcp_close(cli1); net::tcp_close(lis1); }
         sub.assert_true(server::soa_table_ensure_slot(table, 0), "slot 0 ensured");
         table.fds[0] = fd1;
-        table.generations[0] = 1;
+        table.meta[0].generation = 1;
         table.soa_table_set_peer_ip(0, "198.51.100.7");
         chunk.bytes[..h2_preface.len].copy_from(h2_preface);
         chunk.len = h2_preface.len;
@@ -758,7 +758,7 @@ fn test_alert_381_reactor_proxy_protocol_h2(t: lit::T&) {
         server_internal::reactor_process_slot_plaintext(
             wk, srv, table, leftover_pool, slot_pool, step0, chunk, cork_wire, total_served, noop,
         );
-        sub.assert_false(table.is_h2[0], "untrusted direct H2 preface blocked");
+        sub.assert_false(table.meta[0].is_h2, "untrusted direct H2 preface blocked");
         sub.assert_false(server_internal::is_active_slot(table, 0), "untrusted peer slot closed");
         sub.assert_eq(srv.requests_processed, 0 as u64, "no H2 ingress processed");
         sub.assert_true(core::contains(cork_wire[..], "400 Bad Request"), "emits 400 Bad Request");
@@ -768,7 +768,7 @@ fn test_alert_381_reactor_proxy_protocol_h2(t: lit::T&) {
         defer { net::tcp_close(cli2); net::tcp_close(lis2); }
         sub.assert_true(server::soa_table_ensure_slot(table, 1), "slot 1 ensured");
         table.fds[1] = fd2;
-        table.generations[1] = 2;
+        table.meta[1].generation = 2;
         table.soa_table_set_peer_ip(1, "10.0.0.5");
         chunk.bytes[..h2_preface.len].copy_from(h2_preface);
         chunk.len = h2_preface.len;
@@ -776,7 +776,7 @@ fn test_alert_381_reactor_proxy_protocol_h2(t: lit::T&) {
         server_internal::reactor_process_slot_plaintext(
             wk, srv, table, leftover_pool, slot_pool, step1, chunk, cork_wire, total_served, noop,
         );
-        sub.assert_false(table.is_h2[1], "trusted peer direct un-proxied H2 preface rejected");
+        sub.assert_false(table.meta[1].is_h2, "trusted peer direct un-proxied H2 preface rejected");
         sub.assert_false(server_internal::is_active_slot(table, 1), "missing PROXY header closes slot");
 
         let lis3, cli3, fd3 = open_loopback_pair();
@@ -784,7 +784,7 @@ fn test_alert_381_reactor_proxy_protocol_h2(t: lit::T&) {
         defer { net::tcp_close(fd3); net::tcp_close(cli3); net::tcp_close(lis3); }
         sub.assert_true(server::soa_table_ensure_slot(table, 2), "slot 2 ensured");
         table.fds[2] = fd3;
-        table.generations[2] = 3;
+        table.meta[2].generation = 3;
         table.soa_table_set_peer_ip(2, "10.0.0.5");
         let proxied_h2 = "PROXY TCP4 203.0.113.9 10.0.0.5 54321 443\r\nPRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
         chunk.bytes[..proxied_h2.len].copy_from(proxied_h2);
@@ -794,7 +794,7 @@ fn test_alert_381_reactor_proxy_protocol_h2(t: lit::T&) {
             wk, srv, table, leftover_pool, slot_pool, step2, chunk, cork_wire, total_served, noop,
         );
         sub.assert_true(server_internal::is_active_slot(table, 2), "trusted PROXY + H2 keeps slot open");
-        sub.assert_true(table.is_h2[2], "trusted PROXY + H2 enters H2 ingress");
+        sub.assert_true(table.meta[2].is_h2, "trusted PROXY + H2 enters H2 ingress");
         sub.assert_eq(table.soa_table_get_peer_ip(2), "203.0.113.9", "rewrites slot peer IP from PROXY header");
         sub.assert_eq(srv.requests_processed, 1 as u64, "H2 ingress processed once");
         sub.assert_gt(cork_wire.len, 0, "H2 server settings preface queued");
@@ -1089,14 +1089,14 @@ fn test_alert_476_reactor_tls_hs_over_16k(t: lit::T&) {
         defer { net::tcp_close(fd); net::tcp_close(cli); net::tcp_close(lis); }
         sub.assert_true(server::soa_table_ensure_slot(table, 0), "slot 0 ensured");
         table.fds[0] = fd;
-        table.generations[0] = 1;
+        table.meta[0].generation = 1;
 
         var hs_cfg = tls::ServerHandshakeConfig { .. };
         let ep, ok_ep = tls::server_handshake_start(hs_cfg);
         // Empty config should fail cleanly, whereas with valid in-memory handshake buffer slot we verify staging capacity.
         let _ = ep;
         let _ = ok_ep;
-        table.tls_hs_map[0] = server_internal::REACTOR_TLS_HS_WAIT_SNI;
+        table.meta[0].tls_hs = server_internal::REACTOR_TLS_HS_WAIT_SNI;
         // 17,000 bytes: partial ClientHello fragment across 16384B record + extra handshake bytes (<16380 msg_len)
         //Wait: pass an incomplete 16,384B TLS record header followed by 616 bytes? An incomplete 1st record (>rx_tmp.len=16648 total chunk) must check REACTOR_TLS_CT_CAP smoothly:
         chunk.bytes[0] = rfc::TLS_CONTENT_HANDSHAKE;
@@ -1314,14 +1314,14 @@ fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
         defer { net::tcp_close(fd); net::tcp_close(cli); net::tcp_close(lis); }
         sub.assert_true(server::soa_table_ensure_slot(table, 0), "slot 0 ensured");
         table.fds[0] = fd;
-        table.generations[0] = 1;
-        table.has_tls[0] = true;
+        table.meta[0].generation = 1;
+        table.meta[0].has_tls = true;
 
         let tslot = tls::alloc_cipher_slot();
         sub.assert_true(tslot != 0xFFFF, "cipher slot allocated");
         defer tls::free_cipher_slot(tslot);
-        table.tls_slots[0] = tslot;
-        table.tls_hs_map[0] = -1;
+        table.meta[0].tls_slot = tslot;
+        table.meta[0].tls_hs = -1;
 
         server_internal::ensure_wk_tls_hs_stage_buf(wk);
         let hs_stage .= wk.tls_hs_stage_buf;
@@ -1366,8 +1366,8 @@ fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
         let _ = cont;
         sub.assert_eq(wk.chunk.len, 9, "leftover reloaded without stale chunk duplicate");
         sub.assert_eq(wk.chunk.bytes[..9], "GET /tail", "chunk holds exact reloaded leftover");
-        sub.assert_eq(table.leftover_lens[0], 9, "incomplete TLS rx re-saves leftover length 9");
-        let saved_off = table.leftover_offs[0];
+        sub.assert_eq(table.meta[0].leftover_len, 9, "incomplete TLS rx re-saves leftover length 9");
+        let saved_off = table.meta[0].leftover_off;
         sub.assert_true(saved_off >= 0 && saved_off + 9 <= leftover_pool.items.len, "leftover offset in bounds");
         sub.assert_eq(
             leftover_pool.items[saved_off..saved_off + 9],
@@ -1400,8 +1400,8 @@ fn test_alert_500_tls_reactor_ignores_decrypted_proxy_protocol(t: lit::T&) {
         defer { net::tcp_close(fd); net::tcp_close(cli); net::tcp_close(lis); }
         sub.assert_true(server::soa_table_ensure_slot(table, 0), "slot 0 ensured");
         table.fds[0] = fd;
-        table.generations[0] = 1;
-        table.has_tls[0] = true;
+        table.meta[0].generation = 1;
+        table.meta[0].has_tls = true;
         table.soa_table_set_peer_ip(0, "10.0.0.5");
 
         let spoof = "PROXY TCP4 203.0.113.9 10.0.0.1 12345 443\r\nGET / HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -1411,7 +1411,7 @@ fn test_alert_500_tls_reactor_ignores_decrypted_proxy_protocol(t: lit::T&) {
         server_internal::reactor_process_slot_plaintext(
             wk, srv, table, leftover_pool, slot_pool, step, chunk, cork_wire, total_served, noop,
         );
-        sub.assert_eq(table.peer_ips[0][..], "10.0.0.5", "TLS decrypted payload cannot spoof peer_ips");
+        sub.assert_eq(table.peers[0].peer_ip[..], "10.0.0.5", "TLS decrypted payload cannot spoof peer_ips");
         sub.assert_false(
             server_internal::is_slot_proxy_verified(table, 0, fd),
             "TLS slot does not mark proxy_verified from app bytes",
@@ -1445,8 +1445,8 @@ fn test_pr46_fast_drain_deadline_and_ws_upgrade_rebase(t: lit::T&) {
         defer { net::tcp_close(fd); net::tcp_close(cli); net::tcp_close(lis); }
         sub.assert_true(server::soa_table_ensure_slot(table, 0), "slot 0 ensured");
         table.fds[0] = fd;
-        table.generations[0] = 1;
-        table.phase_deadlines_ms[0] = 12345;
+        table.meta[0].generation = 1;
+        table.meta[0].phase_deadline_ms = 12345;
 
         let now_ns: u64 = 1700000000000000000;
         let now_ms: i64 = 1700000000000;
@@ -1460,7 +1460,7 @@ fn test_pr46_fast_drain_deadline_and_ws_upgrade_rebase(t: lit::T&) {
             wk, srv, table, leftover_pool, slot_pool, step1, chunk, cork_wire, total_served, noop,
         );
         sub.assert_eq(
-            table.phase_deadlines_ms[0],
+            table.meta[0].phase_deadline_ms,
             now_ms + 5000,
             "completed fast GET cleared stale deadline before incomplete POST",
         );
@@ -1476,7 +1476,7 @@ fn test_pr46_fast_drain_deadline_and_ws_upgrade_rebase(t: lit::T&) {
         defer { net::tcp_close(fd2); net::tcp_close(cli2); net::tcp_close(lis2); }
         sub.assert_true(server::soa_table_ensure_slot(table2, 0), "slot 0 table2 ensured");
         table2.fds[0] = fd2;
-        table2.generations[0] = 1;
+        table2.meta[0].generation = 1;
 
         var ws_head: u8[..512] = [];
         ws_head.append("GET /plaintext HTTP/1.1\r\nHost: example.com\r\n\r\n");
@@ -1490,9 +1490,9 @@ fn test_pr46_fast_drain_deadline_and_ws_upgrade_rebase(t: lit::T&) {
         server_internal::reactor_process_slot_plaintext(
             wk2, srv, table2, leftover2, slot_pool2, step2, wk2.chunk, wk2.wire_cork, served2, noop,
         );
-        sub.assert_true(table2.is_ws[0], "pipelined WS upgrade promoted after drained GET");
+        sub.assert_true(table2.meta[0].is_ws, "pipelined WS upgrade promoted after drained GET");
         sub.assert_eq(table2.fds[0], fd2, "WS slot stays open after pipelined PING frame");
-        sub.assert_eq(table2.leftover_lens[0], 0, "no HTTP or WS frame bytes left in leftovers");
+        sub.assert_eq(table2.meta[0].leftover_len, 0, "no HTTP or WS frame bytes left in leftovers");
         var ws_rx:   u8[..4096] = [];
         var ws_part: u8[..1024] = [];
         let pong_frame: u8[2] = [0x8A, 0x00];
@@ -1511,8 +1511,8 @@ fn test_pr46_fast_drain_deadline_and_ws_upgrade_rebase(t: lit::T&) {
         }
         sub.assert_true(has_200 && has_101 && pong_cnt == 1, "received 200, 101, and exactly one PONG");
         assert(
-            table.phase_deadlines_ms[0] == now_ms + 5000 &&
-            table2.is_ws[0] && table2.fds[0] == fd2 && table2.leftover_lens[0] == 0 &&
+            table.meta[0].phase_deadline_ms == now_ms + 5000 &&
+            table2.meta[0].is_ws && table2.fds[0] == fd2 && table2.meta[0].leftover_len == 0 &&
             has_200 && has_101 && pong_cnt == 1,
         );
     };
