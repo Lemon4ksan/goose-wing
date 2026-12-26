@@ -1732,7 +1732,8 @@ int32_t wing_h1_loop_poll(uint64_t handle, h1_i32_rw out_slots, int32_t timeout_
             if ((evf & EPOLLOUT) != 0 && c->tx_len > c->tx_off) {
                 if (h1_epoll_flush_tx(lp, slot) != 0) continue;
             }
-            if ((evf & EPOLLIN) != 0 && (c->flags & H1_F_CLOSE_AFTER_SEND) == 0) {
+            if (((evf & EPOLLIN) != 0 || ((evf & (EPOLLHUP | EPOLLRDHUP)) != 0 && c->rx_len > 0)) &&
+                (c->flags & H1_F_CLOSE_AFTER_SEND) == 0) {
                 h1_lru_touch(lp, slot);
                 out_slots.data[out_n++] = slot;
                 continue;
@@ -1822,8 +1823,9 @@ int32_t wing_h1_loop_read_rx(uint64_t handle, int32_t idx_or_slot, h1_bytes_rw d
                 rn = recv(c->fd, c->rx_buf + c->rx_len, (size_t)chunk, 0);
             } while (rn < 0 && errno == EINTR);
             if (rn == 0) {
-                h1_epoll_on_peer_eof(lp, slot);
-                return 0;
+                c->flags |= H1_F_CLOSE_AFTER_SEND;
+                h1_epoll_set_want_out(lp, slot, c->tx_len > c->tx_off);
+                return -(int32_t)c->rx_len;
             }
             if (rn < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
                 h1_epoll_close_conn(lp, slot);
@@ -1841,12 +1843,21 @@ int32_t wing_h1_loop_read_rx(uint64_t handle, int32_t idx_or_slot, h1_bytes_rw d
             n = recv(c->fd, dst.data + c->rx_len, (size_t)avail, 0);
         } while (n < 0 && errno == EINTR);
         if (n == 0) {
+            if (c->rx_len > 0) {
+                int32_t pending = (int32_t)c->rx_len;
+                c->rx_len = 0;
+                c->flags |= H1_F_CLOSE_AFTER_SEND;
+                h1_epoll_set_want_out(lp, slot, c->tx_len > c->tx_off);
+                return pending;
+            }
             h1_epoll_on_peer_eof(lp, slot);
             return 0;
         }
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                return (int32_t)c->rx_len;
+                int32_t pending = (int32_t)c->rx_len;
+                c->rx_len = 0;
+                return pending;
             }
             h1_epoll_close_conn(lp, slot);
             return 0;
@@ -1943,6 +1954,9 @@ int32_t wing_h1_loop_commit(uint64_t handle, int32_t slot, h1_bytes_ro rx_tail, 
     int send_more = (!should_close && (commit_flags & H1_COMMIT_MORE) != 0);
     if (lp->backend == H1_BACKEND_URING && !send_more && (c->ext_flags & H1_EF_EOF_PENDING) != 0 &&
         !h1_uring_has_queued_rx(lp, lp->ready_cur + 1, slot, c->gen)) {
+        should_close = 1;
+    }
+    if (lp->backend == H1_BACKEND_EPOLL && !send_more && (c->flags & H1_F_CLOSE_AFTER_SEND) != 0) {
         should_close = 1;
     }
     int send_flags = MSG_NOSIGNAL | MSG_DONTWAIT | (send_more ? MSG_MORE : 0);

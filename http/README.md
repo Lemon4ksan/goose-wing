@@ -555,20 +555,24 @@ the visibility boundary for cross-file calls inside `http/`.
 | `update_altsvc_entry` | `http/ext_internal.goose` | Replaces endpoints on an `AltSvcOriginEntry` and clears expired failure state |
 | `add_header` | `http/headers.goose` | Sets Bloom filter bits for a header name in `HeaderBloomFilter` |
 | `classify_well_known_header` | `http/headers.goose` | Maps a header name slice to a `WellKnownHeader` enum variant |
+| `classify_well_known_slot` | `http/headers.goose` | Maps a header name slice directly to its 0..63 `inline_slots` index |
 | `entry_name` | `http/headers.goose` | Returns the stack `raw_buf` name slice for a `HeaderEntry` |
 | `entry_value` | `http/headers.goose` | Returns the stack `raw_buf` value slice for a `HeaderEntry` |
 | `find_header` | `http/headers.goose` | Returns the first header value matching `name` in `HeaderMap`, or empty |
 | `find_line_end_idx` | `http/headers.goose` | Scans `raw[start..]` for the first CR or LF byte using 64-bit SWAR |
 | `handle_obs_fold_arena` | `http/headers.goose` | Appends a validated `obs-fold` continuation line to a stack or spill entry |
 | `insert_header` | `http/headers.goose` | Replaces or inserts a header in `HeaderMap` with zero extra flags |
+| `is_empty` | `http/headers.goose` | Returns true when all 256 bits of `HeaderBloomFilter` are zero |
 | `is_heuristic_sensitive_header` | `http/headers.goose` | Checks whether a header name carries credentials, cookies, or signature state |
 | `is_ok` | `http/headers.goose` | Checks success status (`HeaderParseError`, `MultipartError`, or `RangeError`) |
+| `might_have_header` | `http/headers.goose` | Queries the 256-bit `HeaderBloomFilter` for a header name |
 | `next_header_value` | `http/headers.goose` | Iterates duplicate header values via intrusive `next_idx` chains |
 | `resolve_entry_name_buf` | `http/headers.goose` | Slices an entry name from `stack_raw` or `spill_raw` based on `entry.reserved` |
 | `resolve_entry_value_buf` | `http/headers.goose` | Slices an entry value from `stack_raw` or `spill_raw` based on `entry.reserved` |
 | `sanitize_header_bytes` | `http/headers.goose` | Appends bytes to `out` omitting CR, LF, and NUL, clamped to `out.cap` |
 | `sanitize_untrusted_for_error` | `http/headers.goose` | Replaces controls, non-printable bytes, backslash, and quotes with `?` |
 | `shift_raw_buf_left` | `http/headers.goose` | Compacts `HeaderMap.raw_buf` left while keeping entry name/value offsets valid |
+| `slot_to_well_known` | `http/headers.goose` | Maps a 0..63 `inline_slots` index back to its `WellKnownHeader` variant |
 | `try_merge_with_headers_304` | `http/headers.goose` | Merges `304` headers into `HeaderMap`, rolling back on capacity overflow |
 | `try_set_header` | `http/headers.goose` | Validates and sets a header (overloaded on `HeaderMap`, `Request`, `Response`) |
 | `validate_header_framing_conflicts` | `http/headers.goose` | Checks `Host`, `Content-Length`, and `Transfer-Encoding` conflicts on `HeaderMap` |
@@ -584,6 +588,7 @@ the visibility boundary for cross-file calls inside `http/`.
 | `connection_val_has_token` | `http/headers/internal.goose` | Checks comma-separated `Connection` header membership case-insensitively |
 | `find_entry_in_entries` | `http/headers/internal.goose` | Scans a `HeaderEntry` slice by name hash and case-folded name |
 | `find_first_header_index` | `http/headers/internal.goose` | Finds the first `HeaderMap` entry index matching `name` via slots or scan |
+| `link_header_entry_by_slot` | `http/headers/internal.goose` | Links a new `HeaderEntry` using its precomputed 0..63 `inline_slots` index |
 | `needs_header_byte_sanitization` | `http/headers/internal.goose` | Checks whether a slice contains CR, LF, or NUL bytes |
 | `parse_headers_body_validated` | `http/headers/internal.goose` | Parses a pre-validated NUL-free HTTP/1.x header block into `HeaderMap` |
 | `parse_http_status_line` | `http/headers/internal.goose` | Parses an HTTP/1.x (or `"ICY "` in compat mode) status line |
@@ -601,11 +606,14 @@ the visibility boundary for cross-file calls inside `http/`.
 | `is_valid_header_value_byte` | `http/headers/lexical.goose` | Checks one byte against `HEADER_VAL_LUT` |
 | `is_valid_token_swar` | `http/headers/lexical.goose` | Validates an HTTP token in 8-byte SWAR chunks using `TCHAR_LUT` |
 | `is_zero_qvalue` | `http/headers/lexical.goose` | Checks whether a parameter string contains `;q=0` or `;q=0.000` |
+| `scan_hdr_val_and_comma` | `http/headers/lexical.goose` | Validates header field-value bytes and reports whether a comma appeared |
+| `scan_tchar_prefix_len` | `http/headers/lexical.goose` | Returns the length of the leading RFC 9110 `tchar` prefix of a slice |
 | `swar_to_lower_64` | `http/headers/lexical.goose` | Lowercases 8 ASCII bytes in parallel inside a `u64` word |
 | `validate_content_length_value` | `http/headers/lexical.goose` | Validates single or identical comma-separated `Content-Length` values |
 | `validate_transfer_encoding_value` | `http/headers/lexical.goose` | Validates `Transfer-Encoding` list with `chunked` appearing once at the end |
 | `header_id_to_bit` | `http/headers/perfect_hash.goose` | Maps a `KnownHeaderId` variant to a 32-bit presence mask bit |
 | `identify_known_header` | `http/headers/perfect_hash.goose` | Classifies hot-path header names via `(len, lower(name[0]))` dispatch |
+| `append_to_entry_chain` | `http/headers/wire_internal.goose` | Appends a duplicate entry index onto an existing intrusive `next_idx` chain |
 | `consume_chunk_data` | `http/headers/wire_internal.goose` | Copies `chunk_size` bytes plus trailing CRLF into `out_body` with cap checks |
 | `find_significant_hex_start` | `http/headers/wire_internal.goose` | Skips leading `'0'` digits in a chunk-size hex prefix |
 | `h1_read_le_u32` | `http/headers/wire_internal.goose` | Reads a little-endian `u32` at offset 0 of a slice |
@@ -752,6 +760,7 @@ the visibility boundary for cross-file calls inside `http/`.
 | `sf_serialize_inner_list_body` | `http/sfv.goose` | Serializes an `SfItem` slice enclosed in parentheses with SP delimiters |
 | `sf_serialize_list` | `http/sfv.goose` | Serializes an `SfParameterizedItem` slice as an RFC 8941 List |
 | `sf_unescape_string` | `http/sfv.goose` | Unescapes an SF String body (`\"` and `\\`) with rollback on failure |
+| `alloc_sf_list_slot` | `http/sfv_sig_internal.goose` | Appends and returns an empty `SfParameterizedItem` slot in place |
 | `find_or_alloc_sf_dict_slot` | `http/sfv_sig_internal.goose` | Finds an existing `SfDictEntry` slot by key or appends a new slot |
 | `is_valid_sf_base64` | `http/sfv_sig_internal.goose` | Validates RFC 8941 Base64 length, alphabet, and trailing `=` padding |
 | `is_valid_sf_key` | `http/sfv_sig_internal.goose` | Validates RFC 8941 dictionary and parameter key character syntax |
@@ -765,6 +774,7 @@ the visibility boundary for cross-file calls inside `http/`.
 | `sf_parse_parameters` | `http/sfv_sig_internal.goose` | Parses `;key[=val]` SF parameters into `SfParameter[..8]` |
 | `sf_parse_single_list_entry` | `http/sfv_sig_internal.goose` | Parses one SF list entry (bare item or inner list) and its parameters |
 | `sf_parse_string` | `http/sfv_sig_internal.goose` | Parses a double-quoted SF String validating escape sequences |
+| `sf_reset_item` | `http/sfv_sig_internal.goose` | Clears an `SfItem` in place without constructing a zeroed stack copy |
 | `sf_skip_sp` | `http/sfv_sig_internal.goose` | Advances past ASCII space (`0x20`) bytes starting at `pos` |
 | `sf_skip_ws` | `http/sfv_sig_internal.goose` | Advances past linear whitespace (`SP`, `HTAB`) starting at `pos` |
 | `sf_step_utf8_dfa` | `http/sfv_sig_internal.goose` | Advances the UTF-8 validation DFA by one byte |

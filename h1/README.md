@@ -81,6 +81,17 @@ are shared across `h1/*.goose` files.
 | `header_value_has_token` | `wire.goose` | Matches comma-delimited header tokens (cross-file helper) |
 | `header_slice_name` | `wire.goose` | Resolves a `HeaderSlice` name from `raw` (cross-file helper) |
 | `header_slice_val` | `wire.goose` | Resolves a `HeaderSlice` value from `raw` (cross-file helper) |
+| `h1_scan_tchars` | `wire.goose` | Scans contiguous RFC 9110 token bytes (cross-file helper) |
+| `h1_skip_lws` | `wire.goose` | Skips SP/HTAB linear whitespace (cross-file helper) |
+| `h1_scan_field_val` | `wire.goose` | Scans RFC 9110 field-value octets to CR/LF via SWAR (cross-file helper) |
+| `h1_trim_lws_end` | `wire.goose` | Trims trailing SP/HTAB from a field value end offset (cross-file helper) |
+| `scan_origin_target` | `wire.goose` | Scans an origin-form request target to SP via SWAR (cross-file helper) |
+| `parse_http_ver_crlf` | `wire.goose` | Parses `HTTP/1.x\r\n` using a 64-bit word match (cross-file helper) |
+| `is_hdr_host` | `wire.goose` | Masked-word case-insensitive check for `Host` (cross-file helper) |
+| `is_hdr_connection` | `wire.goose` | Masked-word case-insensitive check for `Connection` (cross-file helper) |
+| `is_hdr_content_length` | `wire.goose` | Masked-word case-insensitive check for `Content-Length` (cross-file helper) |
+| `is_hdr_transfer_encoding` | `wire.goose` | Masked-word case-insensitive check for `Transfer-Encoding` (cross-file helper) |
+| `apply_connection_header` | `wire.goose` | Applies `Connection` keep-alive/close flags (cross-file helper) |
 | `header` | `wire.goose` | Case-insensitive header lookup on `RequestView` or `ResponseHeadView` |
 | `has_header` | `wire.goose` | Returns true when `RequestView` contains `name` |
 | `wants_close` | `wire.goose` | Checks HTTP/1.0 and `Connection: close` semantics |
