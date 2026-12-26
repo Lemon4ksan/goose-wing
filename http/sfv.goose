@@ -649,7 +649,7 @@ inline fn sf_serialize_item<Item, B>(kind: SfType.Decimal, item: const Item&, ou
         guard item.dec_val >= SF_MIN_DEC_FLOAT && item.dec_val <= SF_MAX_DEC_FLOAT else { return false; }
         let scaled = item.dec_val * 1000.0;
         let rounded = if scaled >= 0.0 { scaled + 0.5 } else { scaled - 0.5 };
-        milli = rounded as i64;
+        milli = rounded as! i64;
     }
     return serialize_sfv_decimal(milli, out);
 }
