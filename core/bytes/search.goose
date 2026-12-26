@@ -125,6 +125,68 @@ fn count_byte(s: const u8[:], b: u8) -> i64 {
 // Zero-initialized 256-byte membership table constant.
 const EMPTY_MEMBERS: u8[256] = [0; 256];
 
+// 64-bit SWAR fast path for small byte sets (1..4 bytes), avoiding the 256-byte table setup.
+checkfree inline fn byteset_find_small4(s: const u8[:], set: const u8[:], invert: bool) -> i64 {
+    let n = s.len;
+    let slen = set.len;
+    guard n > 0 && slen >= 1 && slen <= 4 else { return -1; }
+    let b0 = set[0];
+    let b1 = if slen > 1 { set[1] } else { b0 };
+    let b2 = if slen > 2 { set[2] } else { b0 };
+    let b3 = if slen > 3 { set[3] } else { b0 };
+    let sp0 = 0x0101010101010101 * (b0 as u64);
+    let sp1 = 0x0101010101010101 * (b1 as u64);
+    let sp2 = 0x0101010101010101 * (b2 as u64);
+    let sp3 = 0x0101010101010101 * (b3 as u64);
+    let xor_mask: u64 = if invert { 0 } else { 0x8080808080808080 };
+    var i: i64 = 0;
+    while i + 8 <= n {
+        let hit = swar_not_in4_mask(read_le_u64(s, i), sp0, sp1, sp2, sp3) ^ xor_mask;
+        if hit != 0 {
+            return i + (ctz(hit) >> 3);
+        }
+        i += 8;
+    }
+    while i >= 0 && i < n {
+        let c = s[i];
+        let in_set = c == b0 || c == b1 || c == b2 || c == b3;
+        if in_set != invert { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+// 64-bit SWAR reverse fast path for small byte sets (1..4 bytes).
+checkfree inline fn byteset_rfind_small4(s: const u8[:], set: const u8[:], invert: bool) -> i64 {
+    let slen = set.len;
+    guard s.len > 0 && slen >= 1 && slen <= 4 else { return -1; }
+    let b0 = set[0];
+    let b1 = if slen > 1 { set[1] } else { b0 };
+    let b2 = if slen > 2 { set[2] } else { b0 };
+    let b3 = if slen > 3 { set[3] } else { b0 };
+    let sp0 = 0x0101010101010101 * (b0 as u64);
+    let sp1 = 0x0101010101010101 * (b1 as u64);
+    let sp2 = 0x0101010101010101 * (b2 as u64);
+    let sp3 = 0x0101010101010101 * (b3 as u64);
+    let xor_mask: u64 = if invert { 0 } else { 0x8080808080808080 };
+    var i = s.len;
+    while i >= 8 {
+        let chunk_start = i - 8;
+        let hit = swar_not_in4_mask(read_le_u64(s, chunk_start), sp0, sp1, sp2, sp3) ^ xor_mask;
+        if hit != 0 {
+            return chunk_start + (7 - (clz(hit) >> 3));
+        }
+        i = chunk_start;
+    }
+    while i > 0 {
+        i -= 1;
+        let c = s[i];
+        let in_set = c == b0 || c == b1 || c == b2 || c == b3;
+        if in_set != invert { return i; }
+    }
+    return -1;
+}
+
 // Scans s forward for matching or non-matching bytes from set.
 fn byteset_find(s: const u8[:], set: const u8[:], invert: bool) -> i64 {
     guard s.len > 0 else { return -1; }
@@ -133,6 +195,9 @@ fn byteset_find(s: const u8[:], set: const u8[:], invert: bool) -> i64 {
     }
     if set.len == 1 && !invert {
         return index_of_byte(s, set[0]);
+    }
+    if set.len <= 4 {
+        return byteset_find_small4(s, set, invert);
     }
     var members = EMPTY_MEMBERS;
     for b in set { members[b] = 1; }
@@ -160,6 +225,9 @@ fn byteset_rfind(s: const u8[:], set: const u8[:], invert: bool) -> i64 {
     }
     if set.len == 1 && !invert {
         return last_index_of_byte(s, set[0]);
+    }
+    if set.len <= 4 {
+        return byteset_rfind_small4(s, set, invert);
     }
     var members = EMPTY_MEMBERS;
     for b in set { members[b] = 1; }
