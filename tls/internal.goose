@@ -142,10 +142,13 @@ inline fn pss_expected_salt_len(pss_hash_id: u8) -> i64 {
     return 0;
 }
 
+// Defense(rsa-min-bits): Moduli strictly longer than MIN_RSA_MODULUS_BYTES (256B = 2048 bits)
+// always have >= 2049 bits even when n_be[0] is in 0x01..0x7F; omitting the length check rejects
+// valid 2049/3071/4095-bit RSA keys.
 inline fn is_valid_rsa_pubkey_min_bits(pubkey_der: const u8[:]) -> bool {
     let n_be, _, ok = core::parse_rsa_public_key_der(pubkey_der);
     guard ok && n_be.len >= MIN_RSA_MODULUS_BYTES else { return false; }
-    return (n_be[0] & 0x80) != 0;
+    return n_be.len > MIN_RSA_MODULUS_BYTES || (n_be[0] & 0x80) != 0;
 }
 
 const PEM_PRE_EB:           const u8[:] = "-----BEGIN ";
