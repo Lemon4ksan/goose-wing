@@ -128,6 +128,12 @@ struct Connection {
         rate_per_sec:   h2_internal::DEFAULT_PRIORITY_UPDATE_RATE,
         last_refill_ms: 0,
     },
+    control_frame_limiter: core::TokenBucket = core::TokenBucket {
+        tokens:         h2_internal::DEFAULT_CTRL_FRAME_BURST,
+        burst:          h2_internal::DEFAULT_CTRL_FRAME_BURST,
+        rate_per_sec:   h2_internal::DEFAULT_CTRL_FRAME_RATE,
+        last_refill_ms: 0,
+    },
     empty_frame_streak:          u32 = 0,
     pending_control_frames:      u32 = 0,
     concurrency_violations:      u32 = 0,
@@ -184,6 +190,12 @@ fn new_h2_connection(
             tokens:         h2_internal::DEFAULT_PRIORITY_UPDATE_BURST,
             burst:          h2_internal::DEFAULT_PRIORITY_UPDATE_BURST,
             rate_per_sec:   h2_internal::DEFAULT_PRIORITY_UPDATE_RATE,
+            last_refill_ms: now_ms,
+        },
+        control_frame_limiter: core::TokenBucket {
+            tokens:         h2_internal::DEFAULT_CTRL_FRAME_BURST,
+            burst:          h2_internal::DEFAULT_CTRL_FRAME_BURST,
+            rate_per_sec:   h2_internal::DEFAULT_CTRL_FRAME_RATE,
             last_refill_ms: now_ms,
         },
         max_header_list_size: max_header_list,
@@ -464,7 +476,7 @@ fn on_ingress_frame_header(s: Connection&, hdr: const FrameHeader&, now_ms: u64)
         return h2_internal::handle_h2_push_promise_frame_header(s, hdr, now_ms);
     }
 
-    let ctrl_err = h2_internal::check_h2_control_frame_flood(s, hdr);
+    let ctrl_err = h2_internal::check_h2_control_frame_flood(s, hdr, now_ms);
     guard ctrl_err == rfc::H2_ERR_NO_ERROR else { return ctrl_err; }
 
     return validate_frame_header_rules(hdr, s.local_max_frame_size);

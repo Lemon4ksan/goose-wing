@@ -39,6 +39,8 @@ const DEFAULT_TINY_DATA_BURST:       u64 = 2048;           // Burst budget for l
 const DEFAULT_TINY_DATA_RATE:        u64 = 512;            // Sustained tiny DATA frames per second before calm close
 const DEFAULT_PRIORITY_UPDATE_BURST: u64 = 128; // Burst budget for RFC 9218 PRIORITY_UPDATE frames
 const DEFAULT_PRIORITY_UPDATE_RATE:  u64 = 32;  // Sustained PRIORITY_UPDATE frames per second
+const DEFAULT_CTRL_FRAME_BURST:      u64 = 256; // Burst budget for PING/SETTINGS flood defense
+const DEFAULT_CTRL_FRAME_RATE:       u64 = 64;  // Sustained non-ACK PING/SETTINGS frames per sec
 
 // Checks if the connection has capacity to store an additional active stream descriptor.
 fn has_free_stream_slot(s: const http2::Connection&) -> bool {
@@ -418,10 +420,20 @@ fn handle_h2_push_promise_frame_header(
     return rfc::H2_ERR_NO_ERROR;
 }
 
-fn check_h2_control_frame_flood(s: http2::Connection&, hdr: const http2::FrameHeader&) -> u32 {
+// Defense(h2-ctrl-flood): Enforces both a millisecond TokenBucket and un-flushed pending ACK cap
+// on non-ACK PING/SETTINGS frames so drained floods still emit GOAWAY(ENHANCE_YOUR_CALM)
+// (CVE-2019-9512 / CVE-2019-9515).
+fn check_h2_control_frame_flood(
+    s:      http2::Connection&,
+    hdr:    const http2::FrameHeader&,
+    now_ms: u64 = 0,
+) -> u32 {
     let is_ctrl = hdr.frame_type == rfc::H2_FRAME_PING || hdr.frame_type == rfc::H2_FRAME_SETTINGS;
     if is_ctrl && (hdr.flags & rfc::H2_FLAG_ACK) == 0 {
-        s.pending_control_frames++;
+        if !core::token_bucket_consume(s.control_frame_limiter, now_ms) {
+            return rfc::H2_ERR_ENHANCE_YOUR_CALM;
+        }
+        s.pending_control_frames = core::add_sat_u32(s.pending_control_frames, 1);
         if s.pending_control_frames > http2::MAX_PENDING_CTRL_FRAMES {
             return rfc::H2_ERR_ENHANCE_YOUR_CALM;
         }
