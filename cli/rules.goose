@@ -4,6 +4,8 @@
 // Scenario rule parser and built-in httpbin endpoint engine for `wing serve`.
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
 namespace cookie = wing_cookie;
@@ -154,8 +156,8 @@ fn parse_route_modifiers(trimmed: const u8[:], pos: i64&, out_rule: RouteRule&) 
 //   sets out_rule.body = "{\"ok\":true}", out_rule.content_type = "application/json"
 fn parse_route_body_spec(body_raw: const u8[:], out_rule: RouteRule&) -> bool {
     if body_raw.len >= 2 {
-        let is_dquote = core::starts_with(body_raw, "\"") && core::ends_with(body_raw, "\"");
-        let is_squote = core::starts_with(body_raw, "'") && core::ends_with(body_raw, "'");
+        let is_dquote = goose_core::starts_with(body_raw, "\"") && goose_core::ends_with(body_raw, "\"");
+        let is_squote = goose_core::starts_with(body_raw, "'") && goose_core::ends_with(body_raw, "'");
         if is_dquote || is_squote {
             guard out_rule.body.try_set(body_raw[1..^1]) else { return false; }
             return true;
@@ -207,9 +209,9 @@ fn parse_route_rule_line(line: const u8[:], out_rule: RouteRule&) -> bool {
 
 fn load_scenario_text(text: const u8[:], stage: ProgrammableServerStage&) -> i64 {
     var added: i64 = 0;
-    var tok = core::make_byte_tokenizer(text, '\n');
+    var tok = goose_core::make_byte_tokenizer(text, '\n');
     loop {
-        let line, has_more = core::token_next(tok);
+        let line, has_more = goose_core::token_next(tok);
         guard has_more else { break; }
         let trimmed = line.trim_end_byte('\r').trim_lws();
         if trimmed.len > 0 && trimmed[0] != '#' {
@@ -241,13 +243,13 @@ fn extract_query_string(url: const u8[:]) -> const u8[:] {
 // Returns true if `peer_ip` parses as an IPv4/IPv6 loopback address (`127.0.0.0/8` or `::1`).
 fn is_loopback_peer_ip(peer_ip: const u8[:]) -> bool {
     guard peer_ip.len > 0 else { return false; }
-    let raw_addr, ok = core::parse_ip_addr(peer_ip);
+    let raw_addr, ok = url::parse_ip_addr(peer_ip);
     guard ok else { return false; }
-    let addr = core::normalize_ip_for_match(raw_addr);
-    if addr.family == core::IpFamily.V4 {
+    let addr = url::normalize_ip_for_match(raw_addr);
+    if addr.family == url::IpFamily.V4 {
         return addr.bytes[0] == 127;
     }
-    if addr.family == core::IpFamily.V6 {
+    if addr.family == url::IpFamily.V6 {
         for i in 15 {
             if addr.bytes[i] != 0 { return false; }
         }
@@ -260,23 +262,23 @@ fn is_loopback_peer_ip(peer_ip: const u8[:]) -> bool {
 fn build_httpbin_reflection_json(req: const http::Request&, peer_ip: const u8[:], out: u8[>..]&) {
     out.clear();
     out.append("{\n  \"method\": \"");
-    core::escape_json_string(req.method[..], out);
+    goose_core::escape_json_string(req.method[..], out);
     out.append("\",\n  \"url\": \"");
-    core::escape_json_string(req.url[..], out);
+    goose_core::escape_json_string(req.url[..], out);
     out.append("\",\n  \"origin\": \"");
-    core::escape_json_string(if peer_ip.len > 0 { peer_ip } else { "127.0.0.1" }, out);
+    goose_core::escape_json_string(if peer_ip.len > 0 { peer_ip } else { "127.0.0.1" }, out);
     out.append("\",\n  \"headers\": {\n");
 
-    let n_hdrs = req.headers.entries.len;
-    let last_idx = core::sub_sat_i64(n_hdrs, 1);
-    for i in n_hdrs {
-        let e = req.headers.entries[i];
+    let entries = req.headers.entries[..];
+    let last_idx = goose_core::sub_sat_i64(entries.len, 1);
+    for i in entries.len {
+        let e = entries[i];
         let h_name = req.headers.entry_name(e);
         let h_val = req.headers.entry_value(e);
         out.append("    \"");
-        core::escape_json_string(h_name, out);
+        goose_core::escape_json_string(h_name, out);
         out.append("\": \"");
-        core::escape_json_string(h_val, out);
+        goose_core::escape_json_string(h_val, out);
         out.push('"');
         if i < last_idx {
             out.push(',');
@@ -284,21 +286,21 @@ fn build_httpbin_reflection_json(req: const http::Request&, peer_ip: const u8[:]
         out.push('\n');
     }
     out.append("  },\n  \"data\": \"");
-    core::escape_json_string(req.body[..], out);
+    goose_core::escape_json_string(req.body[..], out);
     out.append("\"\n}\n");
 }
 
 fn build_httpbin_headers_json(req: const http::Request&, out: u8[>..]&) {
     out.clear();
     out.append("{\n  \"headers\": {\n");
-    let n_hdrs = req.headers.entries.len;
-    let last_idx = core::sub_sat_i64(n_hdrs, 1);
-    for i in n_hdrs {
-        let e = req.headers.entries[i];
+    let entries = req.headers.entries[..];
+    let last_idx = goose_core::sub_sat_i64(entries.len, 1);
+    for i in entries.len {
+        let e = entries[i];
         out.append("    \"");
-        core::escape_json_string(req.headers.entry_name(e), out);
+        goose_core::escape_json_string(req.headers.entry_name(e), out);
         out.append("\": \"");
-        core::escape_json_string(req.headers.entry_value(e), out);
+        goose_core::escape_json_string(req.headers.entry_value(e), out);
         out.push('"');
         if i < last_idx { out.push(','); }
         out.push('\n');
@@ -307,7 +309,7 @@ fn build_httpbin_headers_json(req: const http::Request&, out: u8[>..]&) {
 }
 
 fn handle_httpbin_status_or_redirect(path: const u8[:], res: http::Response&) -> bool {
-    if core::starts_with(path, "/status/") && path.len > 8 {
+    if goose_core::starts_with(path, "/status/") && path.len > 8 {
         let code_u64, ok = path[8..].parse_u64_dec();
         guard ok && code_u64 >= 100 && code_u64 <= 599 else { return false; }
         res.status_code = code_u64 as i32;
@@ -320,7 +322,7 @@ fn handle_httpbin_status_or_redirect(path: const u8[:], res: http::Response&) ->
         return true;
     }
 
-    if core::starts_with(path, "/redirect/") && path.len > 10 {
+    if goose_core::starts_with(path, "/redirect/") && path.len > 10 {
         let n_hops, ok = path[10..].parse_u64_dec();
         guard ok else { return false; }
         res.status_code = 302;
@@ -329,7 +331,7 @@ fn handle_httpbin_status_or_redirect(path: const u8[:], res: http::Response&) ->
             let _ = loc.try_set("/get");
         } else {
             let _ = loc.try_set("/redirect/");
-            let rem_hops = core::sub_sat_u64(n_hops, 1);
+            let rem_hops = goose_core::sub_sat_u64(n_hops, 1);
             rem_hops.format_u64_dec(loc);
         }
         res.set_header("Location", loc[..]);
@@ -381,7 +383,7 @@ fn try_serve_range_slice(
     res.set_header("Accept-Ranges", "bytes");
     res.set_header("Content-Type", "application/octet-stream");
     res.body.clear();
-    let slice_end = min(total_len, core::add_sat_i64(r0.end_pos, 1));
+    let slice_end = min(total_len, goose_core::add_sat_i64(r0.end_pos, 1));
     let start_pos = r0.start;
     if start_pos >= 0 && start_pos < slice_end && slice_end <= full_buf.len {
         res.body.append(full_buf[start_pos..slice_end]);
@@ -394,8 +396,8 @@ fn handle_httpbin_range_or_bytes(
     req:  const http::Request&,
     res:  http::Response&,
 ) -> bool {
-    let is_bytes = core::starts_with(path, "/bytes/");
-    let is_range = core::starts_with(path, "/range/");
+    let is_bytes = goose_core::starts_with(path, "/bytes/");
+    let is_range = goose_core::starts_with(path, "/range/");
     guard (is_bytes || is_range) && path.len > 7 else { return false; }
 
     let n_raw, ok = path[7..].parse_u64_dec();
@@ -431,7 +433,7 @@ fn handle_httpbin_auth_routes(
             res.set_header("Content-Type", "application/json");
             res.body.clear();
             res.body.append("{\"authenticated\": true, \"token\": \"");
-            core::escape_json_string(tok, res.body);
+            goose_core::escape_json_string(tok, res.body);
             res.body.append("\"}\n");
             return true;
         }
@@ -441,7 +443,7 @@ fn handle_httpbin_auth_routes(
         return true;
     }
 
-    if core::starts_with(path, "/basic-auth/") && path.len > 12 {
+    if goose_core::starts_with(path, "/basic-auth/") && path.len > 12 {
         let exp_user, exp_pass, has_sl = path[12..].split_once_byte('/');
         guard has_sl && exp_user.len > 0 && exp_pass.len > 0 else { return false; }
 
@@ -464,7 +466,7 @@ fn handle_httpbin_auth_routes(
             res.set_header("Content-Type", "application/json");
             res.body.clear();
             res.body.append("{\"authenticated\": true, \"user\": \"");
-            core::escape_json_string(exp_user, res.body);
+            goose_core::escape_json_string(exp_user, res.body);
             res.body.append("\"}\n");
             return true;
         }
@@ -483,11 +485,11 @@ fn append_httpbin_cookie_pair(
 ) -> bool {
     var name_buf: u8[..128] = [];
     var val_buf:  u8[..256] = [];
-    guard core::percent_decode_query(raw_name, name_buf) && name_buf.len > 0 else { return false; }
+    guard url::percent_decode_query(raw_name, name_buf) && name_buf.len > 0 else { return false; }
     for b in name_buf[..] {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
-    guard core::percent_decode_query(raw_val, val_buf) else { return false; }
+    guard url::percent_decode_query(raw_val, val_buf) else { return false; }
     for b in val_buf[..] {
         guard b >= 0x21 && b <= 0x7E && b != ';' && b != ',' && b != '"' && b != '\\' else {
             return false;
@@ -508,9 +510,9 @@ fn handle_httpbin_cookies_set(
 ) -> bool {
     if path == "/cookies/set" && query.len > 0 {
         var added: i64 = 0;
-        var tok = core::make_byte_tokenizer(query, '&');
+        var tok = goose_core::make_byte_tokenizer(query, '&');
         loop {
-            let pair, has_more = core::token_next(tok);
+            let pair, has_more = goose_core::token_next(tok);
             guard has_more else { break; }
             let k, v, has_eq = pair.split_once_byte('=');
             if has_eq && k.len > 0 && append_httpbin_cookie_pair(res, k, v) {
@@ -522,7 +524,7 @@ fn handle_httpbin_cookies_set(
         res.set_header("Location", "/cookies");
         return true;
     }
-    if core::starts_with(path, "/cookies/set/") && path.len > 13 {
+    if goose_core::starts_with(path, "/cookies/set/") && path.len > 13 {
         let ck_name, ck_val, has_sl = path[13..].split_once_byte('/');
         guard has_sl && ck_name.len > 0 && append_httpbin_cookie_pair(res, ck_name, ck_val) else {
             return false;
@@ -540,7 +542,7 @@ fn handle_httpbin_sse(query: const u8[:], req: const http::Request&, res: http::
 
     var count = 3 as u64;
     var count_buf: u8[..32] = [];
-    if query.get_query_param_fast("count", count_buf) == core::QueryParamMatch.Value {
+    if query.get_query_param_fast("count", count_buf) == url::QueryParamMatch.Value {
         let parsed_cnt, ok_cnt = count_buf[..].parse_u64_dec();
         if ok_cnt && parsed_cnt >= 1 && parsed_cnt <= 32 {
             count = parsed_cnt;
@@ -607,10 +609,10 @@ fn handle_httpbin_dynamic_routes(
         return true;
     }
 
-    if core::starts_with(path, "/flaky/") && path.len > 7 {
+    if goose_core::starts_with(path, "/flaky/") && path.len > 7 {
         let fails, ok = path[7..].parse_u64_dec();
         guard ok && fails > 0 && fails <= 1000 else { return false; }
-        stage.flaky_counter = core::add_sat_u64(stage.flaky_counter, 1);
+        stage.flaky_counter = goose_core::add_sat_u64(stage.flaky_counter, 1);
         let attempt = stage.flaky_counter;
         if attempt <= fails {
             res.status_code = 503;
@@ -663,7 +665,7 @@ fn handle_builtin_httpbin(
         res.set_header("Content-Type", "application/json");
         res.body.clear();
         res.body.append("{\"origin\": \"");
-        core::escape_json_string(if peer_ip.len > 0 { peer_ip } else { "127.0.0.1" }, res.body);
+        goose_core::escape_json_string(if peer_ip.len > 0 { peer_ip } else { "127.0.0.1" }, res.body);
         res.body.append("\"}\n");
         return true;
     }
@@ -673,7 +675,7 @@ fn handle_builtin_httpbin(
         res.set_header("Content-Type", "application/json");
         res.body.clear();
         res.body.append("{\"user-agent\": \"");
-        core::escape_json_string(req.header("User-Agent"), res.body);
+        goose_core::escape_json_string(req.header("User-Agent"), res.body);
         res.body.append("\"}\n");
         return true;
     }
@@ -683,7 +685,7 @@ fn handle_builtin_httpbin(
         res.set_header("Content-Type", "application/json");
         res.body.clear();
         res.body.append("{\"cookies\": \"");
-        core::escape_json_string(req.header("Cookie"), res.body);
+        goose_core::escape_json_string(req.header("Cookie"), res.body);
         res.body.append("\"}\n");
         return true;
     }
@@ -700,7 +702,7 @@ fn apply_matched_scenario_rule(
     res:      http::Response&,
     out_note: u8[..64]&,
 ) {
-    r.calls = core::add_sat_u64(r.calls, 1);
+    r.calls = goose_core::add_sat_u64(r.calls, 1);
     res.set_header("Content-Type", r.content_type[..]);
 
     if r.fail_count > 0 && r.calls <= r.fail_count {
@@ -791,7 +793,7 @@ fn eval_programmable_server_stage(
         return handle_shutdown_request(stage, req, peer_ip, res, out_note);
     }
 
-    stage.served_reqs = core::add_sat_u64(stage.served_reqs, 1);
+    stage.served_reqs = goose_core::add_sat_u64(stage.served_reqs, 1);
     let is_head = req.method[..].eq_ascii_fold("HEAD");
 
     for &r in stage.rules {
@@ -817,7 +819,7 @@ fn eval_programmable_server_stage(
     res.set_header("Content-Type", "application/json");
     res.body.clear();
     res.body.append("{\"error\": \"route not found\", \"path\": \"");
-    core::escape_json_string(req_path, res.body);
+    goose_core::escape_json_string(req_path, res.body);
     res.body.append("\"}\n");
     finalize_programmable_response(stage, req, res);
     return wire::StageVerdict.ShortCircuit { status_code: 404 };
@@ -837,9 +839,9 @@ fn seed_inline_cookies_to_jar(
 ) {
     guard cookie_hdr.len > 0 && req_url.len > 0 else { return; }
     var set_str: u8[..1024] = [];
-    var tok = core::make_byte_tokenizer(cookie_hdr, ';');
+    var tok = goose_core::make_byte_tokenizer(cookie_hdr, ';');
     loop {
-        let raw_pair, has_more = core::token_next(tok);
+        let raw_pair, has_more = goose_core::token_next(tok);
         guard has_more else { break; }
         let pair = raw_pair.trim_lws();
         let key, _, has_eq = pair.split_once_byte('=');

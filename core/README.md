@@ -6,10 +6,13 @@ compression, hashing, concurrency, time, and UFCS bridges.
 Top-level sub-module aggregators (`core/io.goose`, `core/crypto.goose`,
 `core/compress.goose`, `core/math.goose`, `core/time.goose`) and UFCS method
 bridges (`core/ufcs.goose`, `core/ufcs_base.goose`) export into `wing_core`.
-Pure-Goose byte/math/SWAR/JSON/UTF-8 primitives live in
-`Lemon4ksan/goose-core@v0.1.0` (`namespace goose_core;`), and WHATWG URL, IDNA,
-NFC, PSL DAFSA, IP/CIDR, and 3-tier SSRF primitives live in
-`Lemon4ksan/goose-url@v0.1.0` (`namespace url;`).
+
+Namespace split: `core::` (`wing_core`) keeps I/O, compression, hashing, time,
+constant-time crypto (`ct_eq_bytes`, `ct_eq_tag*`, `secure_zeroize_*`), and UFCS
+bridges; `goose_core::` (`Lemon4ksan/goose-core@v0.1.0`) owns pure-Goose byte,
+math, SWAR, JSON, UTF-8, and Slice-by-8 CRC32 primitives; `url::`
+(`Lemon4ksan/goose-url@v0.1.0`) owns WHATWG URL, IDNA, NFC, PSL DAFSA, IP/CIDR,
+and 3-tier SSRF primitives.
 
 ```goose
 import crypto from "SorinS/goose-crypto@v1.0.0";

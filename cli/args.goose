@@ -4,6 +4,8 @@
 // Command-line argument structures and parser for the standalone wing CLI.
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import goose_path from "Lemon4ksan/goose-path@v0.1.0";
 import cli from "Lemon4ksan/goose-cli@v0.1.0";
 import os;
@@ -145,9 +147,9 @@ fn parse_header_flag(raw: const u8[:], cfg: CliConfig&) -> bool {
 }
 
 fn load_headers_from_text(content: const u8[:], cfg: CliConfig&) -> bool {
-    var tok = core::make_byte_tokenizer(content, '\n');
+    var tok = goose_core::make_byte_tokenizer(content, '\n');
     loop {
-        let line, has_more = core::token_next(tok);
+        let line, has_more = goose_core::token_next(tok);
         guard has_more else { break; }
         let trimmed = line.trim_end_byte('\r').trim_lws();
         if trimmed.len > 0 && trimmed[0] != '#' {
@@ -220,8 +222,8 @@ fn host_matches_noproxy_token(host: const u8[:], token: const u8[:]) -> bool {
     guard dom.len > 0 && norm_host.len > 0 else { return false; }
     if norm_host.eq_ascii_fold(dom) { return true; }
     if norm_host.len > dom.len {
-        let suffix_start = core::sub_sat_i64(norm_host.len, dom.len);
-        let dot_pos = core::sub_sat_i64(suffix_start, 1);
+        let suffix_start = goose_core::sub_sat_i64(norm_host.len, dom.len);
+        let dot_pos = goose_core::sub_sat_i64(suffix_start, 1);
         if norm_host[dot_pos] == '.' && norm_host[suffix_start..].eq_ascii_fold(dom) {
             return true;
         }
@@ -262,7 +264,7 @@ fn parse_resolve_flag(raw: const u8[:], cfg: CliConfig&) -> bool {
         return set_cli_error(cfg, "invalid --resolve format, expected 'host:port:ip'", raw);
     }
     let port_u64, ok_p = port_part.parse_u64_dec();
-    let _, ok_ip = core::parse_ip_addr(ip_part);
+    let _, ok_ip = url::parse_ip_addr(ip_part);
     guard ok_p && port_u64 > 0 && port_u64 <= 65535 && ok_ip else {
         return set_cli_error(cfg, "invalid port or IP address in --resolve", raw);
     }
@@ -386,11 +388,11 @@ fn load_data_arg(raw: const u8[:], allow_at_file: bool, cfg: CliConfig&) -> bool
 
 fn append_percent_encoded_bytes<B>(src: const u8[:], out: B&) {
     for &b in src {
-        if core::is_uri_unreserved(b) {
+        if goose_core::is_uri_unreserved(b) {
             out.push(b);
         } else {
             out.push('%');
-            core::format_u8_hex(b, out, true);
+            goose_core::format_u8_hex(b, out, true);
         }
     }
 }
@@ -452,8 +454,8 @@ fn single_percent_decode_strict<B>(raw: const u8[:], out: B&) -> bool {
                 out.clear();
                 return false;
             }
-            let hi = core::hex_digit_to_val(rem[1]);
-            let lo = core::hex_digit_to_val(rem[2]);
+            let hi = goose_core::hex_digit_to_val(rem[1]);
+            let lo = goose_core::hex_digit_to_val(rem[2]);
             guard hi >= 0 && lo >= 0 else {
                 out.clear();
                 return false;
@@ -487,7 +489,7 @@ fn is_safe_basename_segment(seg: const u8[:]) -> bool {
 //   returns: "notes.txt"
 fn extract_path_basename(clean: const u8[:]) -> u8[..256] {
     var fallback: u8[..256] = "index.html";
-    guard clean.len > 0 && !core::ends_with(clean, "/") && !core::ends_with(clean, "\\") else {
+    guard clean.len > 0 && !goose_core::ends_with(clean, "/") && !goose_core::ends_with(clean, "\\") else {
         return fallback;
     }
     var decoded: u8[..512] = [];
@@ -495,7 +497,7 @@ fn extract_path_basename(clean: const u8[:]) -> u8[..256] {
         return fallback;
     }
     let dec_view = decoded[..];
-    guard dec_view.len > 0 && !core::ends_with(dec_view, "/") && !core::ends_with(dec_view, "\\") else {
+    guard dec_view.len > 0 && !goose_core::ends_with(dec_view, "/") && !goose_core::ends_with(dec_view, "\\") else {
         return fallback;
     }
     for &b in decoded {
@@ -976,7 +978,7 @@ fn parse_seconds_to_ms(val: const u8[:]) -> i64, bool {
     var frac_ms: i64 = 0;
     var scale:   i64 = 100;
     for b in frac_part {
-        guard core::is_ascii_digit(b) else { return 0, false; }
+        guard goose_core::is_ascii_digit(b) else { return 0, false; }
         if scale > 0 {
             frac_ms += (b - '0') * scale;
             scale /= 10;

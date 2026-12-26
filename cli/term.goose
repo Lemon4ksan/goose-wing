@@ -4,6 +4,8 @@
 // Streaming ANSI terminal formatter for HTTP status lines, headers, and server logs.
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import goose_path from "Lemon4ksan/goose-path@v0.1.0";
 import cli from "Lemon4ksan/goose-cli@v0.1.0";
 import os;
@@ -11,7 +13,6 @@ import wing from "..";
 import args;
 
 namespace client = wing_client;
-namespace core = wing_core;
 namespace http = wing_http;
 namespace rfc = wing_rfc;
 
@@ -47,7 +48,7 @@ inline fn is_escaped_terminal_codepoint(cp: i64) -> bool {
 inline fn append_escaped_hex_bytes<B>(bytes: const u8[:], out: B&) {
     for &b in bytes {
         out.append("\\x");
-        core::format_u8_hex(b, out, true);
+        goose_core::format_u8_hex(b, out, true);
     }
 }
 
@@ -67,12 +68,12 @@ fn sanitize_terminal_text<B>(input: const u8[:], out: B&) {
                 out.push(b);
             } else {
                 out.append("\\x");
-                core::format_u8_hex(b, out, true);
+                goose_core::format_u8_hex(b, out, true);
             }
             rem = rem[1..];
             continue;
         }
-        let cp, size, valid = core::decode_utf8(rem);
+        let cp, size, valid = goose_core::decode_utf8(rem);
         let step = max(1, min(size, rem.len));
         guard step >= 1 && step <= rem.len else { break; }
         let seq = rem[..step];
@@ -251,10 +252,11 @@ fn resolve_write_out_timing_us(
 ) -> i64, bool {
     let t = sess.last_timings;
     let dns = max(t.dns_us, 0);
-    let conn = core::add_sat_i64(dns, max(t.connect_us, 0));
-    let app = core::add_sat_i64(conn, max(t.ssl_us, 0));
-    let pre = core::add_sat_i64(app, max(t.blocked_us, 0));
-    let ttfb = core::add_sat_i64(pre, core::add_sat_i64(max(t.send_us, 0), max(t.wait_us, 0)));
+    let conn = goose_core::add_sat_i64(dns, max(t.connect_us, 0));
+    let app = goose_core::add_sat_i64(conn, max(t.ssl_us, 0));
+    let pre = goose_core::add_sat_i64(app, max(t.blocked_us, 0));
+    let send_wait = goose_core::add_sat_i64(max(t.send_us, 0), max(t.wait_us, 0));
+    let ttfb = goose_core::add_sat_i64(pre, send_wait);
     if var_name == "time_namelookup" { return dns, true; }
     if var_name == "time_connect" { return conn, true; }
     if var_name == "time_appconnect" { return app, true; }
@@ -262,7 +264,7 @@ fn resolve_write_out_timing_us(
     if var_name == "time_starttransfer" { return ttfb, true; }
     if var_name == "time_redirect" { return max(sess.last_redirect_us, 0), true; }
     if var_name == "time_total" {
-        let fallback_us = core::mul_sat_u64(elapsed_ms, 1000) as i64;
+        let fallback_us = goose_core::mul_sat_u64(elapsed_ms, 1000) as i64;
         return if sess.last_total_us > 0 { sess.last_total_us } else { fallback_us }, true;
     }
     return 0, false;
@@ -330,7 +332,7 @@ fn append_write_out_var<B>(
     } else if var_name == "remote_ip" {
         append_cli_text(sess.last_remote_ip[..], raw_output, out);
     } else if var_name == "scheme" {
-        let pu, _ = core::parse_url(res.effective_url[..]);
+        let pu, _ = url::parse(res.effective_url[..]);
         append_cli_text(pu.scheme(), raw_output, out);
     }
 }

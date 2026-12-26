@@ -4,6 +4,8 @@
 // Standalone Goose-Wing CLI (`wing`): HTTP/1.1, HTTP/2, TLS 1.3 Client & Programmable Server.
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import goose_path from "Lemon4ksan/goose-path@v0.1.0";
 import cli from "Lemon4ksan/goose-cli@v0.1.0";
 import os;
