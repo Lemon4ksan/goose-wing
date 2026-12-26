@@ -5,7 +5,7 @@ manually.
 
 ## 1xx Desync
 
-- [spar/h1.goose:776](../../spar/h1.goose#L776):
+- [spar/h1.goose:778](../../spar/h1.goose#L778):
   RFC 9110 Section 15.2 & RFC 9112 Section 6.3 forbid bodies and 101 on
   H2-forwarded interim 1xx; keep_alive and active stream must stay intact.
 
@@ -1135,7 +1135,7 @@ manually.
 
 ## h1-head-no-body
 
-- [spar/h1.goose:802](../../spar/h1.goose#L802):
+- [spar/h1.goose:804](../../spar/h1.goose#L804):
   RFC 9112 Section 6.3 rule 1 forbids response bodies for HEAD; consuming
   Content-Length or chunk bytes would desync the next keep-alive response.
 
