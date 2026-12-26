@@ -1991,144 +1991,6 @@ int32_t wing_tcp_send2(int64_t sock_fd, wing_bytes_ro hdr, wing_bytes_ro payload
 
 #if defined(__linux__)
 #include <sys/epoll.h>
-
-typedef struct {
-    int fd;
-    uint8_t state; /* 0 = empty, 1 = occupied, 2 = tombstone */
-    uint64_t udata;
-} wing_linux_ep_kv;
-
-typedef struct wing_linux_ep_map {
-    int epfd;
-    wing_linux_ep_kv *buckets;
-    size_t cap;
-    size_t count;
-    size_t used;
-    struct wing_linux_ep_map *next;
-} wing_linux_ep_map;
-
-static pthread_mutex_t g_linux_ep_lock = PTHREAD_MUTEX_INITIALIZER;
-static wing_linux_ep_map *g_linux_ep_head = NULL;
-
-static wing_linux_ep_map *linux_ep_find_locked(int epfd) {
-    for (wing_linux_ep_map *m = g_linux_ep_head; m != NULL; m = m->next) {
-        if (m->epfd == epfd) return m;
-    }
-    return NULL;
-}
-
-static size_t linux_ep_hash(int fd, size_t mask) { return ((uint32_t)fd * 2654435761U) & mask; }
-
-static int linux_ep_rehash_locked(wing_linux_ep_map *m, size_t new_cap) {
-    wing_linux_ep_kv *nb = (wing_linux_ep_kv *)calloc(new_cap, sizeof(wing_linux_ep_kv));
-    if (!nb) return -1;
-    size_t mask = new_cap - 1U;
-    for (size_t i = 0; i < m->cap; i++) {
-        if (m->buckets[i].state == 1) {
-            size_t pos = linux_ep_hash(m->buckets[i].fd, mask);
-            while (nb[pos].state == 1)
-                pos = (pos + 1U) & mask;
-            nb[pos].fd = m->buckets[i].fd;
-            nb[pos].udata = m->buckets[i].udata;
-            nb[pos].state = 1;
-        }
-    }
-    free(m->buckets);
-    m->buckets = nb;
-    m->cap = new_cap;
-    m->used = m->count;
-    return 0;
-}
-
-static int linux_ep_find_idx_locked(const wing_linux_ep_map *m, int fd) {
-    if (!m || !m->buckets || m->cap == 0) return -1;
-    size_t mask = m->cap - 1U;
-    size_t pos = linux_ep_hash(fd, mask);
-    for (size_t step = 0; step < m->cap; step++) {
-        const wing_linux_ep_kv *kv = &m->buckets[pos];
-        if (kv->state == 0) return -1;
-        if (kv->state == 1 && kv->fd == fd) return (int)pos;
-        pos = (pos + 1U) & mask;
-    }
-    return -1;
-}
-
-static int linux_ep_reserve_for_fd_locked(wing_linux_ep_map *m, int fd) {
-    if (linux_ep_find_idx_locked(m, fd) >= 0) return 0;
-    if (!m->buckets || (m->used + 1U) * 10U >= m->cap * 7U) {
-        size_t next_cap = m->cap == 0 ? 64U : (m->count * 2U >= m->cap ? m->cap * 2U : m->cap);
-        if (linux_ep_rehash_locked(m, next_cap) != 0) return -1;
-    }
-    return 0;
-}
-
-static int linux_ep_put_locked(wing_linux_ep_map *m, int fd, uint64_t udata) {
-    int existing_pos = linux_ep_find_idx_locked(m, fd);
-    if (existing_pos >= 0) {
-        m->buckets[existing_pos].udata = udata;
-        return 0;
-    }
-    if (!m->buckets || (m->used + 1U) * 10U >= m->cap * 7U) {
-        size_t next_cap = m->cap == 0 ? 64U : (m->count * 2U >= m->cap ? m->cap * 2U : m->cap);
-        if (linux_ep_rehash_locked(m, next_cap) != 0) return -1;
-    }
-    size_t mask = m->cap - 1U;
-    size_t pos = linux_ep_hash(fd, mask);
-    size_t first_tomb = (size_t)-1;
-    for (size_t step = 0; step < m->cap; step++) {
-        wing_linux_ep_kv *kv = &m->buckets[pos];
-        if (kv->state == 0) {
-            size_t dst = (first_tomb != (size_t)-1) ? first_tomb : pos;
-            if (m->buckets[dst].state == 0) m->used++;
-            m->buckets[dst].fd = fd;
-            m->buckets[dst].udata = udata;
-            m->buckets[dst].state = 1;
-            m->count++;
-            return 0;
-        }
-        if (kv->state == 1 && kv->fd == fd) {
-            kv->udata = udata;
-            return 0;
-        }
-        if (kv->state == 2 && first_tomb == (size_t)-1) first_tomb = pos;
-        pos = (pos + 1U) & mask;
-    }
-    return -1;
-}
-
-static uint64_t linux_ep_get_locked(const wing_linux_ep_map *m, int fd, int *found) {
-    *found = 0;
-    if (!m || !m->buckets || m->cap == 0) return 0;
-    size_t mask = m->cap - 1U;
-    size_t pos = linux_ep_hash(fd, mask);
-    for (size_t step = 0; step < m->cap; step++) {
-        const wing_linux_ep_kv *kv = &m->buckets[pos];
-        if (kv->state == 0) return 0;
-        if (kv->state == 1 && kv->fd == fd) {
-            *found = 1;
-            return kv->udata;
-        }
-        pos = (pos + 1U) & mask;
-    }
-    return 0;
-}
-
-static void linux_ep_del_locked(wing_linux_ep_map *m, int fd) {
-    if (!m || !m->buckets || m->cap == 0) return;
-    size_t mask = m->cap - 1U;
-    size_t pos = linux_ep_hash(fd, mask);
-    for (size_t step = 0; step < m->cap; step++) {
-        wing_linux_ep_kv *kv = &m->buckets[pos];
-        if (kv->state == 0) return;
-        if (kv->state == 1 && kv->fd == fd) {
-            kv->state = 2;
-            m->count--;
-            return;
-        }
-        pos = (pos + 1U) & mask;
-    }
-}
-
 #elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||                     \
     defined(__DragonFly__)
 #include <sys/event.h>
@@ -2275,68 +2137,28 @@ int64_t wing_epoll_create(void) {
     int fd = epoll_create1(EPOLL_CLOEXEC);
     if (fd < 0) return -1;
     fd = wing_avoid_fd_zero(fd);
-    if (fd < 0) return -1;
-    wing_linux_ep_map *m = (wing_linux_ep_map *)calloc(1, sizeof(wing_linux_ep_map));
-    if (!m) {
-        close(fd);
-        return -1;
-    }
-    m->epfd = fd;
-    pthread_mutex_lock(&g_linux_ep_lock);
-    m->next = g_linux_ep_head;
-    g_linux_ep_head = m;
-    pthread_mutex_unlock(&g_linux_ep_lock);
-    return (int64_t)fd;
+    return fd < 0 ? -1 : (int64_t)fd;
 }
 
 int32_t wing_epoll_add(int64_t epfd, int64_t sock_fd, uint32_t events, uint64_t udata) {
     if (epfd < 0 || sock_fd <= 0) return -1;
     struct epoll_event ev;
     ev.events = events;
-    ev.data.u64 = (uint64_t)(uint32_t)sock_fd;
-    pthread_mutex_lock(&g_linux_ep_lock);
-    wing_linux_ep_map *m = linux_ep_find_locked((int)epfd);
-    if (m != NULL && linux_ep_reserve_for_fd_locked(m, (int)sock_fd) != 0) {
-        pthread_mutex_unlock(&g_linux_ep_lock);
-        return -1;
-    }
-    if (epoll_ctl((int)epfd, EPOLL_CTL_ADD, (int)sock_fd, &ev) != 0) {
-        pthread_mutex_unlock(&g_linux_ep_lock);
-        return -1;
-    }
-    if (m != NULL) (void)linux_ep_put_locked(m, (int)sock_fd, udata);
-    pthread_mutex_unlock(&g_linux_ep_lock);
-    return 0;
+    ev.data.u64 = udata;
+    return epoll_ctl((int)epfd, EPOLL_CTL_ADD, (int)sock_fd, &ev) == 0 ? 0 : -1;
 }
 
 int32_t wing_epoll_mod(int64_t epfd, int64_t sock_fd, uint32_t events, uint64_t udata) {
     if (epfd < 0 || sock_fd <= 0) return -1;
     struct epoll_event ev;
     ev.events = events;
-    ev.data.u64 = (uint64_t)(uint32_t)sock_fd;
-    pthread_mutex_lock(&g_linux_ep_lock);
-    wing_linux_ep_map *m = linux_ep_find_locked((int)epfd);
-    if (m != NULL && linux_ep_reserve_for_fd_locked(m, (int)sock_fd) != 0) {
-        pthread_mutex_unlock(&g_linux_ep_lock);
-        return -1;
-    }
-    if (epoll_ctl((int)epfd, EPOLL_CTL_MOD, (int)sock_fd, &ev) != 0) {
-        pthread_mutex_unlock(&g_linux_ep_lock);
-        return -1;
-    }
-    if (m != NULL) (void)linux_ep_put_locked(m, (int)sock_fd, udata);
-    pthread_mutex_unlock(&g_linux_ep_lock);
-    return 0;
+    ev.data.u64 = udata;
+    return epoll_ctl((int)epfd, EPOLL_CTL_MOD, (int)sock_fd, &ev) == 0 ? 0 : -1;
 }
 
 int32_t wing_epoll_del(int64_t epfd, int64_t sock_fd) {
     if (epfd < 0 || sock_fd <= 0) return -1;
-    pthread_mutex_lock(&g_linux_ep_lock);
-    int rc = epoll_ctl((int)epfd, EPOLL_CTL_DEL, (int)sock_fd, NULL);
-    wing_linux_ep_map *m = linux_ep_find_locked((int)epfd);
-    if (m != NULL) linux_ep_del_locked(m, (int)sock_fd);
-    pthread_mutex_unlock(&g_linux_ep_lock);
-    return rc == 0 ? 0 : -1;
+    return epoll_ctl((int)epfd, EPOLL_CTL_DEL, (int)sock_fd, NULL) == 0 ? 0 : -1;
 }
 
 static int32_t wing_epoll_wait_impl(int64_t epfd, wing_slice_i64 out_fds, wing_slice_u64 out_udata,
@@ -2351,16 +2173,11 @@ static int32_t wing_epoll_wait_impl(int64_t epfd, wing_slice_i64 out_fds, wing_s
     struct epoll_event evs[1024];
     int n = epoll_wait((int)epfd, evs, max_ev, timeout_ms);
     if (n <= 0) return 0;
-    pthread_mutex_lock(&g_linux_ep_lock);
-    wing_linux_ep_map *m = linux_ep_find_locked((int)epfd);
     for (int i = 0; i < n; i++) {
-        int fd = (int)(uint32_t)evs[i].data.u64;
-        int found = 0;
-        uint64_t ud = linux_ep_get_locked(m, fd, &found);
         if (out_fds.data != NULL && i < out_fds.len) {
-            out_fds.data[i] = (int64_t)fd;
+            out_fds.data[i] = -1;
         }
-        out_udata.data[i] = found ? ud : (uint64_t)fd;
+        out_udata.data[i] = evs[i].data.u64;
         if (has_events) {
             uint32_t mask = 0;
             if (evs[i].events & EPOLLIN) mask |= 1U;
@@ -2376,7 +2193,6 @@ static int32_t wing_epoll_wait_impl(int64_t epfd, wing_slice_i64 out_fds, wing_s
             out_events.data[i] = mask;
         }
     }
-    pthread_mutex_unlock(&g_linux_ep_lock);
     return n;
 }
 
@@ -2392,22 +2208,6 @@ int32_t wing_epoll_wait_events(int64_t epfd, wing_slice_i64 out_fds, wing_slice_
 
 void wing_epoll_close(int64_t epfd) {
     if (epfd < 0) return;
-    pthread_mutex_lock(&g_linux_ep_lock);
-    wing_linux_ep_map **pp = &g_linux_ep_head;
-    wing_linux_ep_map *victim = NULL;
-    while (*pp != NULL) {
-        if ((*pp)->epfd == (int)epfd) {
-            victim = *pp;
-            *pp = victim->next;
-            break;
-        }
-        pp = &(*pp)->next;
-    }
-    pthread_mutex_unlock(&g_linux_ep_lock);
-    if (victim != NULL) {
-        free(victim->buckets);
-        free(victim);
-    }
     close((int)epfd);
 }
 
