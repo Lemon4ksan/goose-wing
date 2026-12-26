@@ -22,6 +22,15 @@ extern fn native_p256_ecdsa_sign(priv: const u8[:], msg: const u8[:], out64: u8[
 let C_P256: bignum::Curve = bignum::p256();
 let C_P384: bignum::Curve = bignum::p384();
 
+// Defense(ec-stack-scrub): Bounded volatile stack scrubs sized above measured GCC -O2/-O3 peak
+// frame depths (scalar 176B, native P-256 <=2.6 KiB, bignum pubkey <=16.3 KiB, bignum ECDH/ECDSA
+// <=50.8 KiB) so secret limbs are wiped without paying 128 KiB memset on shallow EC paths.
+const EC_SCRUB_SCALAR_BYTES:        i64 = 2048;
+const EC_SCRUB_NATIVE_PUBKEY_BYTES: i64 = 4096;
+const EC_SCRUB_NATIVE_P256_BYTES:   i64 = 8192;
+const EC_SCRUB_BIGNUM_PUBKEY_BYTES: i64 = 32768;
+const EC_SCRUB_BIGNUM_EC_BYTES:     i64 = 65536;
+
 // ---- NIST P-256 (secp256r1) ------------------------------------------------
 
 struct U256 {
@@ -144,7 +153,7 @@ fn u256_reduce_order_bytes(priv_key: const u8[32]&) -> u8[32], bool {
 
 // Validates that a 32-byte big-endian private key lies strictly in `[1, P256_ORDER - 1]` (FIPS 186-5).
 fn is_valid_p256_private_key(priv_key: const u8[32]&) -> bool {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(EC_SCRUB_SCALAR_BYTES);
     var sc, ok = bignum::ec_scalar(C_P256, priv_key[..]);
     defer secure_zeroize_u32_slice(sc[..]);
     return ok;
@@ -193,7 +202,7 @@ fn p256_point_add(p1: P256Point, p2: P256Point) -> P256Point {
 }
 
 fn p256_scalar_mul(pt: P256Point, scalar: U256) -> P256Point {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(EC_SCRUB_BIGNUM_EC_BYTES);
     let ep, ok = p256_point_to_ec(pt);
     guard ok else { return P256Point { infinity: true, .. }; }
     return ec_to_p256_point(bignum::ec_mul(C_P256, scalar.v[..], ep));
@@ -248,21 +257,24 @@ fn ecdsa_p256_encode_der_sig(raw_sig: const u8[64]&, out: u8[..72]&) -> bool {
 
 // Derives the 65-byte uncompressed SEC1 public key (`0x04 || X || Y`) from a 32-byte P-256 private scalar.
 fn ecdsa_p256_public_key(priv_key: const u8[32]&) -> u8[65] {
-    defer secure_scrub_stack();
+    var scrub_bytes = EC_SCRUB_NATIVE_PUBKEY_BYTES;
+    defer secure_scrub_stack_bytes(scrub_bytes);
     var out: u8[65] = [0; 65];
     var reduced, ok_r = u256_reduce_order_bytes(priv_key);
     defer secure_zeroize_32(reduced);
     guard ok_r else { return out; }
-    if native_p256_pubkey(reduced[..], out[..]) > 0 {
+    if native_p256_pubkey(reduced[..], out[..]) != 0 {
         return out;
     }
+    scrub_bytes = EC_SCRUB_BIGNUM_PUBKEY_BYTES;
     let _ = bignum::ec_public_key_into(C_P256, reduced[..], out[..]);
     return out;
 }
 
 // Computes an RFC 8446 Section 4.2.8.2 NIST P-256 (secp256r1) ECDH 32-byte shared secret.
 fn p256_ecdh_shared_secret(priv_key: const u8[32]&, peer_pub: const u8[:]) -> u8[32], bool {
-    defer secure_scrub_stack();
+    var scrub_bytes = EC_SCRUB_NATIVE_P256_BYTES;
+    defer secure_scrub_stack_bytes(scrub_bytes);
     var out: u8[32] = [0; 32];
     guard peer_pub.len == 65 && peer_pub[0] == 0x04 else { return out, false; }
     var reduced, ok_r = u256_reduce_order_bytes(priv_key);
@@ -271,20 +283,23 @@ fn p256_ecdh_shared_secret(priv_key: const u8[32]&, peer_pub: const u8[:]) -> u8
     let rc = native_p256_ecdh(reduced[..], peer_pub, out[..]);
     if rc > 0 { return out, true; }
     if rc < 0 { return out, false; }
+    scrub_bytes = EC_SCRUB_BIGNUM_EC_BYTES;
     let ok = bignum::ecdh_shared_into(C_P256, reduced[..], peer_pub, out[..]);
     return out, ok;
 }
 
 // Deterministic RFC 6979 ECDSA P-256 SHA-256 signature generation returning 64-byte `r || s`.
 fn ecdsa_p256_sign(priv_key: const u8[32]&, message: const u8[:]) -> u8[64] {
-    defer secure_scrub_stack();
+    var scrub_bytes = EC_SCRUB_NATIVE_P256_BYTES;
+    defer secure_scrub_stack_bytes(scrub_bytes);
     var out: u8[64] = [0; 64];
     var reduced, ok_r = u256_reduce_order_bytes(priv_key);
     defer secure_zeroize_32(reduced);
     guard ok_r else { return out; }
-    if native_p256_ecdsa_sign(reduced[..], message, out[..]) > 0 {
+    if native_p256_ecdsa_sign(reduced[..], message, out[..]) != 0 {
         return out;
     }
+    scrub_bytes = EC_SCRUB_BIGNUM_EC_BYTES;
     let _ = bignum::ecdsa_sign_into(C_P256, reduced[..], message, out[..]);
     return out;
 }
@@ -444,7 +459,7 @@ fn p384_point_add(p1: P384Point, p2: P384Point) -> P384Point {
 }
 
 fn p384_scalar_mul(pt: P384Point, scalar: U384) -> P384Point {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(EC_SCRUB_BIGNUM_EC_BYTES);
     let ep, ok = p384_point_to_ec(pt);
     guard ok else { return P384Point { infinity: true, .. }; }
     return ec_to_p384_point(bignum::ec_mul(C_P384, scalar.v[..], ep));
@@ -489,7 +504,7 @@ fn ecdsa_p384_decode_der_sig(der_sig: const u8[:], out_raw: u8[96]&) -> bool {
 
 // Derives the 97-byte uncompressed SEC1 public key (`0x04 || X || Y`) from a 48-byte P-384 private scalar.
 fn ecdsa_p384_public_key(priv_key: const u8[48]&) -> u8[97] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(EC_SCRUB_BIGNUM_PUBKEY_BYTES);
     var out: u8[97] = [0; 97];
     var reduced, ok_r = u384_reduce_order_bytes(priv_key);
     defer secure_zeroize_48(reduced);
@@ -500,7 +515,7 @@ fn ecdsa_p384_public_key(priv_key: const u8[48]&) -> u8[97] {
 
 // Deterministic RFC 6979 ECDSA P-384 SHA-384 signature generation returning 96-byte `r || s`.
 fn ecdsa_p384_sign(priv_key: const u8[48]&, message: const u8[:]) -> u8[96] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(EC_SCRUB_BIGNUM_EC_BYTES);
     var out: u8[96] = [0; 96];
     var reduced, ok_r = u384_reduce_order_bytes(priv_key);
     defer secure_zeroize_48(reduced);
@@ -511,7 +526,7 @@ fn ecdsa_p384_sign(priv_key: const u8[48]&, message: const u8[:]) -> u8[96] {
 
 // Derives a 97-byte uncompressed SEC1 NIST P-384 (secp384r1) public key (`0x04 || X || Y`).
 fn p384_ecdh_public_key(priv_key: const u8[48]&) -> u8[97], bool {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(EC_SCRUB_BIGNUM_PUBKEY_BYTES);
     var out: u8[97] = [0; 97];
     var reduced, ok_r = u384_reduce_order_bytes(priv_key);
     defer secure_zeroize_48(reduced);
@@ -522,7 +537,7 @@ fn p384_ecdh_public_key(priv_key: const u8[48]&) -> u8[97], bool {
 
 // Computes an RFC 8446 Section 4.2.8.2 NIST P-384 (secp384r1) ECDH 48-byte shared secret.
 fn p384_ecdh_shared_secret(priv_key: const u8[48]&, peer_pub: const u8[:]) -> u8[48], bool {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(EC_SCRUB_BIGNUM_EC_BYTES);
     var out: u8[48] = [0; 48];
     guard peer_pub.len == 97 && peer_pub[0] == 0x04 else { return out, false; }
     var reduced, ok_r = u384_reduce_order_bytes(priv_key);
