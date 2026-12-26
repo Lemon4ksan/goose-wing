@@ -28,10 +28,54 @@ namespace rfc = wing_rfc;
 
 // ---- HPACK Dynamic Table & Validation Helpers ----------------------------
 
+// 8-byte word-at-a-time mixer (8 bytes/mul vs 1 byte/mul in FNV-1a) for HPACK hash buckets.
+checkfree inline fn hpack_fast_hash64(s: const u8[:]) -> u64 {
+    let n = s.len;
+    var h = (n as u64) * 0x9E3779B97F4A7C15;
+    if n >= 8 {
+        h ^= core::read_le_u64(s, 0);
+        h *= 0xBF58476D1CE4E5B9;
+        if n > 8 {
+            h ^= core::read_le_u64(s, n - 8);
+            h *= 0x94D049BB133111EB;
+        }
+        if n > 16 {
+            var i: i64 = 8;
+            while i >= 0 && i < n - 8 {
+                h ^= core::read_le_u64(s, i);
+                h *= 0x9E3779B97F4A7C15;
+                i += 8;
+            }
+        }
+        return h ^ (h >> 32);
+    }
+    if n >= 4 {
+        let w = core::read_le_u32(s, 0) | ((core::read_le_u32(s, n - 4) as u64) << 32);
+        h = (h ^ w) * 0xBF58476D1CE4E5B9;
+        return h ^ (h >> 32);
+    }
+    if n > 0 {
+        let w = s[0] | ((s[n >> 1] as u64) << 8) | ((s[n - 1] as u64) << 16);
+        h = (h ^ w) * 0xBF58476D1CE4E5B9;
+    }
+    return h ^ (h >> 32);
+}
+
+// Folds a 64-bit HPACK digest into an 8-bit bucket index (0..255).
+checkfree inline fn fold_hpack_hash8(h: u64) -> u8 {
+    return (((h ^ (h >> 16) ^ (h >> 8)) & 0xFF)) as u8;
+}
+
+// Computes an 8-bit direct-mapped pair slot from a precomputed name digest and value slice.
+checkfree inline fn compute_hpack_pair_slot(h_name: u64, val: const u8[:]) -> u8 {
+    let hv = hpack_fast_hash64(val);
+    let mix = (h_name ^ ((hv << 13) | (hv >> 51))) * 0x9E3779B97F4A7C15;
+    return ((mix >> 56) & 0xFF) as u8;
+}
+
 // Computes an 8-bit direct-mapped slot index (0..255) for an HPACK (name, val) pair.
 checkfree inline fn compute_hpack_hash_slot(name: const u8[:], val: const u8[:]) -> u8 {
-    let h = core::fnv1a_32(name) ^ core::rotl32(core::fnv1a_32(val), 13);
-    return ((h ^ (h >> 8) ^ (h >> 16)) & 0xFF) as u8;
+    return compute_hpack_pair_slot(hpack_fast_hash64(name), val);
 }
 
 // Advances the monotonic generation counter, skipping 0 (reserved for empty/invalidated slots).
@@ -64,7 +108,19 @@ checkfree fn evict_oldest_entry(dt: http2::DynamicTable&) {
     guard head_i >= 0 && head_i < dt.entries.len else { return; }
     let oldest .= dt.entries[head_i];
     let oldest_size = oldest.meta_size;
+    let oslot = oldest.hash_slot;
+    let onslot = oldest.name_slot;
     invalidate_hpack_hash_entry(dt, head_u, oldest);
+    let w_idx = head_i >> 6;
+    if w_idx >= 0 && w_idx < 32 {
+        dt.safe_reg_bits[w_idx] &= ~((1 as u64) << ((head_i & 63) as u32));
+    }
+    if dt.hash_table.slot_counts[oslot] > 0 {
+        dt.hash_table.slot_counts[oslot] -= 1;
+    }
+    if dt.hash_table.name_counts[onslot] > 0 {
+        dt.hash_table.name_counts[onslot] -= 1;
+    }
     dt.used_bytes = core::sub_sat_u64(dt.used_bytes, oldest_size);
     let next_u = core::add_sat_u64(head_u, 1) & HPACK_RING_MASK;
     dt.head = next_u;
@@ -81,6 +137,22 @@ checkfree fn evict_oldest_entry(dt: http2::DynamicTable&) {
     }
 }
 
+// Non-inline 32B stack-bounce copy so GCC `-O2` SROA lowers slice copies to SSE2 16B `movdqu`.
+checkfree fn hpack_copy_span(dst: u8[:], src: const u8[:]) {
+    let n = src.len;
+    guard n > 0 && n <= dst.len else { return; }
+    var blk: u8[32] = [0; 32];
+    var pos: i64    = 0;
+    while pos + 32 <= n {
+        blk[..].copy_from(src[pos..pos + 32]);
+        dst[pos..pos + 32].copy_from(blk[..]);
+        pos += 32;
+    }
+    if pos < n {
+        dst[pos..n].copy_from(src[pos..n]);
+    }
+}
+
 checkfree inline fn hpack_arena_shift_left(dt: http2::DynamicTable&, dst_off: i64, src_off: i64, nbytes: i64) {
     let arena_len = dt.arena.len;
     guard dst_off < src_off && dst_off >= 0 && nbytes > 0 else { return; }
@@ -91,7 +163,7 @@ checkfree inline fn hpack_arena_shift_left(dt: http2::DynamicTable&, dst_off: i6
         return;
     }
     if dst_end <= src_off {
-        dt.arena[dst_off..dst_end].copy_from(dt.arena[src_off..src_end]);
+        hpack_copy_span(dt.arena[dst_off..dst_end], dt.arena[src_off..src_end]);
         return;
     }
     for j in nbytes {
@@ -102,11 +174,62 @@ checkfree inline fn hpack_arena_shift_left(dt: http2::DynamicTable&, dst_off: i6
     }
 }
 
+// Shifts contiguous live arena bytes `[shift..write_pos)` left to `[0..live_len)` in 32B chunks.
+// Safe when `shift >= 32` because each forward 32B read lies strictly ahead of its write span.
+checkfree fn hpack_bulk_shift_arena_left(arena: u8[65536]&, shift: i64, live_len: i64) {
+    guard shift >= 32 && live_len > 0 && shift + live_len <= 65536 else { return; }
+    var blk: u8[32] = [0; 32];
+    var pos: i64    = 0;
+    while pos >= 0 && pos <= live_len - 32 {
+        let s = shift + pos;
+        guard s >= 0 && s <= 65504 && pos <= 65504 else { break; }
+        let src32 = arena[s..s + 32];
+        blk[..].copy_from(src32);
+        arena[pos..pos + 32].copy_from(blk[..]);
+        pos += 32;
+    }
+    while pos >= 0 && pos < live_len {
+        let s = shift + pos;
+        guard s >= 0 && s < 65536 && pos < 65536 else { break; }
+        arena[pos] = arena[s];
+        pos += 1;
+    }
+}
+
 // RFC 7541 Section 2.3.2: Dynamic Table - Compacts surviving ring entries left without evicting live data.
 checkfree fn compact_hpack_arena(dt: http2::DynamicTable&) {
+    let cnt = dt.count;
+    guard cnt > 0 else {
+        dt.arena_write_pos = 0;
+        dt.arena_tail = 0;
+        return;
+    }
+    let head_i = (dt.head & HPACK_RING_MASK) as i64;
+    let last_i = ((dt.head + cnt - 1) & HPACK_RING_MASK) as i64;
+    if head_i >= 0 && head_i < dt.entries.len && last_i >= 0 && last_i < dt.entries.len {
+        let shift = dt.entries[head_i].name_off as i64;
+        let last_end = (dt.entries[last_i].val_off as i64) + dt.entries[last_i].val_len;
+        let wp = dt.arena_write_pos as i64;
+        if shift >= 32 && last_end == wp && wp > shift && wp <= 65536 {
+            let live_len = wp - shift;
+            let shift_u32 = shift as u32;
+            hpack_bulk_shift_arena_left(dt.arena, shift, live_len);
+            for k in cnt {
+                let idx = ((dt.head + k) & HPACK_RING_MASK) as i64;
+                guard idx >= 0 && idx < dt.entries.len else { break; }
+                let n_o = dt.entries[idx].name_off;
+                let v_o = dt.entries[idx].val_off;
+                dt.entries[idx].name_off = if n_o >= shift_u32 { n_o - shift_u32 } else { 0 };
+                dt.entries[idx].val_off = if v_o >= shift_u32 { v_o - shift_u32 } else { 0 };
+            }
+            dt.arena_write_pos = live_len as u32;
+            dt.arena_tail = 0;
+            return;
+        }
+    }
     var new_pos: i64 = 0;
     let arena_len = dt.arena.len;
-    for k in dt.count {
+    for k in cnt {
         let idx = ((dt.head + k) & HPACK_RING_MASK) as i64;
         guard idx >= 0 && idx < dt.entries.len else { break; }
         let old_n = dt.entries[idx].name_off as i64;
@@ -134,10 +257,14 @@ checkfree fn pack_header_into_arena(dt: http2::DynamicTable&, name: const u8[:],
     guard name_off >= 0 && val_off >= name_off && end_off >= val_off && end_off <= dt.arena.len else {
         return 0, 0;
     }
-    if n_len > 0 {
+    if n_len >= 32 {
+        hpack_copy_span(dt.arena[name_off..val_off], name);
+    } else if n_len > 0 {
         dt.arena[name_off..val_off].copy_from(name);
     }
-    if v_len > 0 {
+    if v_len >= 32 {
+        hpack_copy_span(dt.arena[val_off..end_off], val);
+    } else if v_len > 0 {
         dt.arena[val_off..end_off].copy_from(val);
     }
     dt.arena_head = name_off as u32;
@@ -155,12 +282,14 @@ checkfree fn hpack_hash_lookup(tbl: const http2::HpackHashTable&, name: const u8
     return entry_ref, true;
 }
 
-// RFC 7541 Section 2.3.2: Dynamic Table - Verifies O(1) direct-mapped hash hit against the dynamic table
-// using constant-time byte equality (`core::ct_eq_bytes`) and generation validation, returning the
-// external HPACK index (>= 62) on exact match.
-fn hpack_hash_lookup(dt: const http2::DynamicTable&, name: const u8[:], val: const u8[:]) -> u16, bool {
+// Verifies a precomputed hash slot against the dynamic table using constant-time byte equality.
+fn hpack_hash_lookup_slot(
+    dt:   const http2::DynamicTable&,
+    slot: u8,
+    name: const u8[:],
+    val:  const u8[:],
+) -> u16, bool {
     guard dt.count > 0 else { return 0, false; }
-    let slot = compute_hpack_hash_slot(name, val);
     let entry_ref = dt.hash_table.slots[slot];
     let slot_gen = dt.hash_table.generations[slot];
     guard entry_ref > 0 && slot_gen > 0 else { return 0, false; }
@@ -172,6 +301,7 @@ fn hpack_hash_lookup(dt: const http2::DynamicTable&, name: const u8[:], val: con
 
     let entry .= dt.entries[ring_idx];
     guard entry.generation == slot_gen && !entry.never_index else { return 0, false; }
+    guard entry.name_len == name.len && entry.val_len == val.len else { return 0, false; }
 
     let n_off: i64 = entry.name_off;
     let v_off: i64 = entry.val_off;
@@ -190,6 +320,14 @@ fn hpack_hash_lookup(dt: const http2::DynamicTable&, name: const u8[:], val: con
 
     let offset_from_newest = core::sub_sat_u64(core::sub_sat_u64(dt.count, 1), dist);
     return core::add_sat_u64(62, offset_from_newest) as u16, true;
+}
+
+// RFC 7541 Section 2.3.2: Dynamic Table - Verifies O(1) direct-mapped hash hit against the dynamic table
+// using constant-time byte equality (`core::ct_eq_bytes`) and generation validation, returning the
+// external HPACK index (>= 62) on exact match.
+fn hpack_hash_lookup(dt: const http2::DynamicTable&, name: const u8[:], val: const u8[:]) -> u16, bool {
+    guard dt.count > 0 else { return 0, false; }
+    return hpack_hash_lookup_slot(dt, compute_hpack_hash_slot(name, val), name, val);
 }
 
 // Looks up an external dynamic index (idx >= 62).
@@ -223,38 +361,79 @@ checkfree fn get_indexed_header_name_slice(dt: const http2::DynamicTable&, idx: 
     return dt.arena[n_off..n_end], true;
 }
 
-fn validate_h2_field_name(name: const u8[:]) -> bool {
-    guard name.len > 0 else { return false; }
+// RFC 9113 Section 8.2.1: 8-byte SWAR fast-accept for lowercase ASCII letters ('a'..'z') and '-',
+// falling back to exact `core::is_tchar` check only when non-letter/hyphen bytes appear.
+checkfree fn validate_h2_field_name(name: const u8[:]) -> bool {
+    let n = name.len;
+    guard n > 0 else { return false; }
 
-    let start: i64 = if name[0] == ':' { 1 } else { 0 };
-    guard start < name.len else { return false; }
+    var i: i64 = if name[0] == ':' { 1 } else { 0 };
+    guard i < n else { return false; }
 
-    for c in name[start..] {
-        // Rejects uppercase 'A'..'Z' and non-tchar characters (RFC 9113 §8.2.1 & RFC 9110 §5.6.2)
+    while i >= 0 && i + 8 <= n {
+        let w = core::read_le_u64(name, i);
+        // Check if every byte is in 'a'..'z' (0x61..0x7A) or '-' (0x2D).
+        // `lo_a` sets MSB for bytes < 0x61; `hi_z` sets MSB for bytes > 0x7A (for ASCII < 0x80).
+        let is_non_ascii = w & 0x8080808080808080;
+        let lo_a = (w - 0x6161616161616161) & (~w) & 0x8080808080808080;
+        let hi_z = ((w & 0x7F7F7F7F7F7F7F7F) + 0x0505050505050505) & 0x8080808080808080;
+        let x_dash = w ^ 0x2D2D2D2D2D2D2D2D;
+        let is_dash = (x_dash - 0x0101010101010101) & (~x_dash) & 0x8080808080808080;
+        let bad = (is_non_ascii | lo_a | hi_z) & (~is_dash);
+        if bad != 0 {
+            let hit = i + (ctz(bad) >> 3);
+            guard hit >= 0 && hit < n else { return false; }
+            let c = name[hit];
+            if (c >= 'A' && c <= 'Z') || !core::is_tchar(c) {
+                return false;
+            }
+            i = hit + 1;
+            continue;
+        }
+        i += 8;
+    }
+    while i >= 0 && i < n {
+        let c = name[i];
         if (c >= 'A' && c <= 'Z') || !core::is_tchar(c) {
             return false;
         }
+        i += 1;
     }
     return true;
 }
 
-fn validate_h2_field_value(val: const u8[:]) -> bool {
-    guard val.len > 0 else { return true; }
+// RFC 9113 Section 8.2.1: Single-pass 8-byte SWAR validator rejecting leading/trailing OWS,
+// 0x7F (DEL), and 0x00..0x1F except HTAB (0x09).
+checkfree fn validate_h2_field_value(val: const u8[:]) -> bool {
+    let n = val.len;
+    guard n > 0 else { return true; }
     let head = val[0];
-    let last_idx = core::sub_sat_i64(val.len, 1);
-    guard last_idx >= 0 && last_idx < val.len else { return false; }
-    let tail = val[last_idx];
+    let tail = val[n - 1];
     if head == ' ' || head == '\t' || tail == ' ' || tail == '\t' {
         return false;
     }
-    guard !val.contains_byte(0x7F) else { return false; }
-    let ctl_idx = core::swar_find_ctl(val);
-    if ctl_idx >= 0 && ctl_idx < val.len {
-        for b in val[ctl_idx..] {
-            if b < 0x20 && b != '\t' {
+    var i: i64 = 0;
+    while i + 8 <= n {
+        let w = core::read_le_u64(val, i);
+        let lo7 = w & 0x7F7F7F7F7F7F7F7F;
+        let bad = ((lo7 - 0x2020202020202020) | (lo7 + 0x0101010101010101)) & (~w) & 0x8080808080808080;
+        if bad != 0 {
+            let hit = i + (ctz(bad) >> 3);
+            guard hit >= 0 && hit < n else { return false; }
+            if val[hit] != '\t' {
                 return false;
             }
+            i = hit + 1;
+            continue;
         }
+        i += 8;
+    }
+    while i >= 0 && i < n {
+        let b = val[i];
+        if (b < 0x20 && b != '\t') || b == 0x7F {
+            return false;
+        }
+        i += 1;
     }
     return true;
 }

@@ -188,12 +188,16 @@ Cross-file helpers shared inside `http2/` (between `connection`, `frames`,
 | `append_hpack_regular_entry` | `http2/hpack_internal.goose` | `wing_h2_internal` | Appends a validated regular header to stack or spill arena |
 | `compact_hpack_arena` | `http2/hpack_internal.goose` | `wing_h2_internal` | Compacts live dynamic table bytes in arena |
 | `compute_hpack_hash_slot` | `http2/hpack_internal.goose` | `wing_h2_internal` | Computes 8-bit hash slot for `(name, val)` |
+| `compute_hpack_pair_slot` | `http2/hpack_internal.goose` | `wing_h2_internal` | Computes 8-bit hash slot from name digest and value |
 | `decode_hpack_field_step_impl` | `http2/hpack_internal.goose` | `wing_h2_internal` | Decodes one HPACK field representation |
 | `decode_hpack_field_step_with_scratch` | `http2/hpack_internal.goose` | `wing_h2_internal` | Decodes one HPACK field using caller scratch |
 | `evict_oldest_entry` | `http2/hpack_internal.goose` | `wing_h2_internal` | Pops oldest entry from dynamic table ring |
 | `find_hpack_dynamic_field` | `http2/hpack_internal.goose` | `wing_h2_internal` | Scans dynamic table for matching `(name, val)` |
+| `fold_hpack_hash8` | `http2/hpack_internal.goose` | `wing_h2_internal` | Folds 64-bit HPACK digest into 8-bit bucket index |
 | `get_indexed_header_name_slice` | `http2/hpack_internal.goose` | `wing_h2_internal` | Resolves static/dynamic index to name slice |
+| `hpack_fast_hash64` | `http2/hpack_internal.goose` | `wing_h2_internal` | Computes 8-byte word-at-a-time 64-bit HPACK hash |
 | `hpack_hash_lookup` | `http2/hpack_internal.goose` | `wing_h2_internal` | Probes generation-stamped HPACK hash table |
+| `hpack_hash_lookup_slot` | `http2/hpack_internal.goose` | `wing_h2_internal` | Probes precomputed HPACK hash bucket with CT check |
 | `hpack_spill_slices` | `http2/hpack_internal.goose` | `wing_h2_internal` | Projects spill entry/raw slices for stack or overflow arena |
 | `is_forbidden_authority_byte` | `http2/hpack_internal.goose` | `wing_h2_internal` | Flags invalid bytes in `:authority` values |
 | `is_forbidden_h2_trailer` | `http2/hpack_internal.goose` | `wing_h2_internal` | Rejects RFC 9113 forbidden trailer field names |
