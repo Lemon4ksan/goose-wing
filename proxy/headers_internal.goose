@@ -1049,6 +1049,48 @@ inline fn append_copied_entry_fast(
     return true;
 }
 
+struct CopyStackState {
+    is_mf_method:     bool = false,
+    raw_buf_valid:    bool = false,
+    emitted_cl:       bool = false,
+    custom_hash_mask: u64  = 0,
+}
+
+inline fn copy_one_stack_entry_fast(
+    in_headers:  const http::HeaderMap&,
+    entry:       const http::HeaderEntry&,
+    empty_spill: const http::HeaderEntry[:],
+    out_headers: http::HeaderMap&,
+    config:      const proxy::Config&,
+    scan:        const ProxyReqScan&,
+    state:       CopyStackState&,
+) -> bool {
+    let name = http::entry_name(in_headers, entry);
+    let val = http::entry_value(in_headers, entry);
+    let wk = entry.well_known_id;
+    if wk < 63 {
+        guard state.raw_buf_valid || is_valid_header_value_swar(val) else { return false; }
+        guard should_forward_wk_entry(wk, val, config, scan) else { return true; }
+        if wk == WK_CONTENT_LENGTH {
+            return append_canonical_cl_fast(
+                out_headers, name, scan.first_cl_val, state.emitted_cl, state.custom_hash_mask,
+            );
+        }
+        return append_copied_entry_fast(in_headers, entry, out_headers, wk, state.custom_hash_mask);
+    }
+    if name.len > 0 && name[0] == ':' {
+        return is_standard_h2_request_pseudo(name);
+    }
+    // RFC 9113 Section 8.3: HTTP Control Data - reject non-standard or unstripped pseudo-headers.
+    guard http::is_valid_header_name(name) && (state.raw_buf_valid || is_valid_header_value_swar(val)) else {
+        return false;
+    }
+    guard should_forward_custom_entry(
+        name, entry.name_hash, in_headers, empty_spill, "", config, scan, state.is_mf_method,
+    ) else { return true; }
+    return append_copied_entry_fast(in_headers, entry, out_headers, 0xFF, state.custom_hash_mask);
+}
+
 fn copy_filtered_entries_stack_fast(
     in_headers:       const http::HeaderMap&,
     out_headers:      http::HeaderMap&,
@@ -1059,42 +1101,18 @@ fn copy_filtered_entries_stack_fast(
     custom_hash_mask: u64&,
 ) -> bool {
     let empty_spill = in_headers.entries[..0];
-    let is_mf_method = method.len >= 5 && (method.eq_ascii_fold("TRACE") || method.eq_ascii_fold("OPTIONS"));
-    var emitted_cl = false;
+    var state = CopyStackState {
+        is_mf_method:     method.len >= 5 && (method.eq_ascii_fold("TRACE") || method.eq_ascii_fold("OPTIONS")),
+        raw_buf_valid:    raw_buf_valid,
+        custom_hash_mask: custom_hash_mask,
+        ..
+    };
     for &entry in in_headers.entries {
-        let name = http::entry_name(in_headers, entry);
-        let val = http::entry_value(in_headers, entry);
-        let wk = entry.well_known_id;
-        if wk < 63 {
-            guard raw_buf_valid || is_valid_header_value_swar(val) else { return false; }
-            if !should_forward_wk_entry(wk, val, config, scan) { continue; }
-            if wk == WK_CONTENT_LENGTH {
-                guard append_canonical_cl_fast(
-                    out_headers, name, scan.first_cl_val, emitted_cl, custom_hash_mask,
-                ) else { return false; }
-                continue;
-            }
-            guard append_copied_entry_fast(in_headers, entry, out_headers, wk, custom_hash_mask) else {
-                return false;
-            }
-            continue;
-        }
-        if name.len > 0 && name[0] == ':' {
-            if is_standard_h2_request_pseudo(name) { continue; }
-            return false;
-        }
-        // RFC 9113 Section 8.3: HTTP Control Data - reject non-standard or unstripped pseudo-headers.
-        guard http::is_valid_header_name(name) &&
-            (raw_buf_valid || is_valid_header_value_swar(val)) else { return false; }
-        if !should_forward_custom_entry(
-            name, entry.name_hash, in_headers, empty_spill, "", config, scan, is_mf_method,
-        ) {
-            continue;
-        }
-        guard append_copied_entry_fast(in_headers, entry, out_headers, 0xFF, custom_hash_mask) else {
-            return false;
-        }
+        guard copy_one_stack_entry_fast(
+            in_headers, entry, empty_spill, out_headers, config, scan, state,
+        ) else { return false; }
     }
+    custom_hash_mask = state.custom_hash_mask;
     return true;
 }
 
@@ -1118,6 +1136,39 @@ struct CopySpillState {
     emitted_cl:   bool = false,
 }
 
+inline fn copy_one_spill_entry_scanned(
+    entry:         const http::HeaderEntry&,
+    in_headers:    const http::HeaderMap&,
+    spill_entries: const http::HeaderEntry[:],
+    spill_raw:     const u8[:],
+    out_headers:   http::HeaderMap&,
+    out_arena:     http::OverflowArena&,
+    config:        const proxy::Config&,
+    scan:          const ProxyReqScan&,
+    state:         CopySpillState&,
+) -> bool {
+    let name = http::resolve_entry_name_buf(in_headers.raw_buf[..], spill_raw, entry);
+    let val = http::resolve_entry_value_buf(in_headers.raw_buf[..], spill_raw, entry);
+    let wk = entry.well_known_id;
+    if wk < 63 {
+        guard is_valid_header_value_swar(val) else { return false; }
+        guard should_forward_wk_entry(wk, val, config, scan) else { return true; }
+        if wk == WK_CONTENT_LENGTH {
+            return append_canonical_cl_spill_once(out_headers, out_arena, name, scan.first_cl_val, state.emitted_cl);
+        }
+        return http::append_header_spill(out_headers, out_arena, name, val, entry.flags & http::HEADER_FLAG_SENSITIVE);
+    }
+    if name.len > 0 && name[0] == ':' {
+        return is_standard_h2_request_pseudo(name);
+    }
+    // RFC 9113 Section 8.3: HTTP Control Data - reject non-standard or unstripped pseudo-headers.
+    guard http::is_valid_header_name(name) && is_valid_header_value_swar(val) else { return false; }
+    guard should_forward_custom_entry(
+        name, entry.name_hash, in_headers, spill_entries, spill_raw, config, scan, state.is_mf_method,
+    ) else { return true; }
+    return http::append_header_spill(out_headers, out_arena, name, val, entry.flags & http::HEADER_FLAG_SENSITIVE);
+}
+
 fn copy_filtered_entries_spill_scanned(
     entries:       const http::HeaderEntry[:],
     in_headers:    const http::HeaderMap&,
@@ -1130,36 +1181,8 @@ fn copy_filtered_entries_spill_scanned(
     state:         CopySpillState&,
 ) -> bool {
     for &entry in entries {
-        let name = http::resolve_entry_name_buf(in_headers.raw_buf[..], spill_raw, entry);
-        let val = http::resolve_entry_value_buf(in_headers.raw_buf[..], spill_raw, entry);
-        let wk = entry.well_known_id;
-        if wk < 63 {
-            guard is_valid_header_value_swar(val) else { return false; }
-            if !should_forward_wk_entry(wk, val, config, scan) { continue; }
-            if wk == WK_CONTENT_LENGTH {
-                guard append_canonical_cl_spill_once(
-                    out_headers, out_arena, name, scan.first_cl_val, state.emitted_cl,
-                ) else { return false; }
-                continue;
-            }
-            guard http::append_header_spill(
-                out_headers, out_arena, name, val, entry.flags & http::HEADER_FLAG_SENSITIVE,
-            ) else { return false; }
-            continue;
-        }
-        if name.len > 0 && name[0] == ':' {
-            if is_standard_h2_request_pseudo(name) { continue; }
-            return false;
-        }
-        // RFC 9113 Section 8.3: HTTP Control Data - reject non-standard or unstripped pseudo-headers.
-        guard http::is_valid_header_name(name) && is_valid_header_value_swar(val) else { return false; }
-        if !should_forward_custom_entry(
-            name, entry.name_hash, in_headers, spill_entries, spill_raw, config, scan, state.is_mf_method,
-        ) {
-            continue;
-        }
-        guard http::append_header_spill(
-            out_headers, out_arena, name, val, entry.flags & http::HEADER_FLAG_SENSITIVE,
+        guard copy_one_spill_entry_scanned(
+            entry, in_headers, spill_entries, spill_raw, out_headers, out_arena, config, scan, state,
         ) else { return false; }
     }
     return true;
@@ -1427,51 +1450,38 @@ fn append_via_entry_direct(
     let has_ps = pseudonym.len > 0;
     guard has_ex || has_ps else { return true; }
     if has_ps {
-        let via_len = ver_str.len + 1 + pseudonym.len;
         let ver_ok = ver_str == "1.1" || ver_str == "1.0" || is_valid_header_value_swar(ver_str);
-        guard via_len <= 64 && ver_ok && is_valid_header_value_swar(pseudonym) else { return false; }
+        guard ver_str.len + 1 + pseudonym.len <= 64 && ver_ok && is_valid_header_value_swar(pseudonym) else {
+            return false;
+        }
     }
-    let ex_len = existing.len;
-    let ver_len = if has_ps { ver_str.len } else { 0 };
-    let ps_len = if has_ps { pseudonym.len } else { 0 };
-    let sep_len: i64 = if has_ex && has_ps { 2 } else { 0 };
-    let sp_len:  i64 = if has_ps { 1 } else { 0 };
-    let val_len = ex_len + sep_len + ver_len + sp_len + ps_len;
+    let ex_t = if has_ps { existing.trim_lws_start() } else { existing.trim_lws() };
+    let ps_t = if has_ps { pseudonym.trim_lws_end() } else { "" };
+    let val_len = ex_t.len + (if has_ex && has_ps { 2 } else { 0 }) +
+        (if has_ps { ver_str.len + 1 + ps_t.len } else { 0 });
     let pos = out.raw_buf.len;
     guard val_len <= 1024 && out.entries.len < 128 && pos >= 0 && pos <= 8192 &&
-        ex_len >= 0 && ver_len >= 0 && ps_len >= 0 && val_len + 3 <= 8192 - pos else { return false; }
+        val_len + 3 <= 8192 - pos else { return false; }
     let val_start = pos + 3;
     let end_v = val_start + val_len;
     out.raw_buf.append("Via");
-    if has_ex {
-        out.raw_buf.append(existing);
-    }
-    if has_ex && has_ps {
-        out.raw_buf.push(',');
-        out.raw_buf.push(' ');
-    }
+    if has_ex { out.raw_buf.append(ex_t); }
+    if has_ex && has_ps { out.raw_buf.append(", "); }
     if has_ps {
         out.raw_buf.append(ver_str);
         out.raw_buf.push(' ');
-        out.raw_buf.append(pseudonym);
+        out.raw_buf.append(ps_t);
     }
-    let buf_len = out.raw_buf.len;
-    var trim_s = val_start;
-    var trim_e = end_v;
-    while trim_s >= 0 && trim_s < trim_e && trim_e <= buf_len &&
-        (out.raw_buf[trim_s] == ' ' || out.raw_buf[trim_s] == '\t') { trim_s += 1; }
-    while trim_e > trim_s && trim_e <= buf_len &&
-        (out.raw_buf[trim_e - 1] == ' ' || out.raw_buf[trim_e - 1] == '\t') { trim_e -= 1; }
-    guard trim_s >= 0 && trim_s <= trim_e && trim_e <= buf_len else { return false; }
-    let has_comma = (has_ex && has_ps) || out.raw_buf[trim_s..trim_e].contains_byte(',');
+    guard val_start >= 0 && val_start <= end_v && end_v <= out.raw_buf.len else { return false; }
+    let has_comma = (has_ex && has_ps) || out.raw_buf[val_start..end_v].contains_byte(',');
     let flags: u8 = if has_comma { http::HEADER_FLAG_CONTAINS_COMMA } else { 0 };
     let new_idx = out.entries.len as u8;
     link_out_header_entry(out, WK_VIA, "Via", HASH_HDR_VIA, new_idx, custom_hash_mask);
     out.entries.push(http::HeaderEntry {
         name_begin:    pos as u16,
         name_end:      val_start as u16,
-        values_begin:  trim_s as u16,
-        values_end:    trim_e as u16,
+        values_begin:  val_start as u16,
+        values_end:    end_v as u16,
         next_idx:      0xFF,
         flags:         flags,
         well_known_id: WK_VIA,
@@ -1479,9 +1489,7 @@ fn append_via_entry_direct(
         name_hash:     HASH_HDR_VIA,
     });
     out.header_contains_comma.push(has_comma);
-    if add_bloom {
-        out.bloom.add_header("Via");
-    }
+    if add_bloom { out.bloom.add_header("Via"); }
     return true;
 }
 

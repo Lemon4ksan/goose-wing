@@ -1021,6 +1021,32 @@ fn test_proxy_edge_opt_and_h3_rollback(t: lit::T&) {
         );
         sub.assert_eq(http::get_header(out_h, "Upgrade"), "websocket", "Upgrade forwarded");
         sub.assert_eq(http::get_header(out_h, "Sec-WebSocket-Version"), "13", "WS version forwarded");
+
+        // Full-mode POST with incoming Transfer-Encoding: chunked stripped by strip_hop_by_hop emits Content-Length.
+        var te_h = http::HeaderMap { .. };
+        sub.assert_true(http::append_header(te_h, "Host", "a.test"), "Host");
+        sub.assert_true(http::append_header(te_h, "Transfer-Encoding", "chunked"), "TE chunked");
+        let t_te, st_te = proxy::prepare_proxy_request_with_status_at(
+            rp, "POST", "/upload", te_h, "10.0.0.1", "https", "", "hello", wire_b, 1000000000,
+        );
+        sub.assert_true(t_te == 0 && st_te == proxy::ProxyPrepareStatus.Ok, "stripped TE + buffered body succeeds");
+        proxy::release_upstream_connection(rp.cluster, t_te);
+        sub.assert_true(core::contains(wire_b[..], "Content-Length: 5\r\n"), "emits Content-Length after TE strip");
+        sub.assert_false(core::contains(wire_b[..], "Transfer-Encoding"), "stripped TE not forwarded");
+
+        // Empty via_pseudonym trims trailing OWS on existing Via header.
+        var rp_nops = proxy::new_reverse_proxy(proxy::LbPolicy.RoundRobin);
+        rp_nops.config.via_pseudonym.clear();
+        sub.assert_true(proxy::add_upstream_target(rp_nops.cluster, "backend.internal", 8080, 1), "add target");
+        var via_ows_h = http::HeaderMap { .. };
+        sub.assert_true(http::append_header(via_ows_h, "Host", "a.test"), "Host");
+        sub.assert_true(http::append_header(via_ows_h, "Via", "  1.1 edge-ows  \t "), "Via with OWS");
+        let t_v, st_v = proxy::prepare_proxy_request_with_status_at(
+            rp_nops, "GET", "/", via_ows_h, "10.0.0.1", "https", "", "", wire_b, 1000000000,
+        );
+        sub.assert_true(t_v == 0 && st_v == proxy::ProxyPrepareStatus.Ok, "empty pseudonym Via ok");
+        proxy::release_upstream_connection(rp_nops.cluster, t_v);
+        sub.assert_true(core::contains(wire_b[..], "Via: 1.1 edge-ows\r\n"), "Via OWS trimmed when pseudonym empty");
     };
 
     t.run("UpstreamPool O(1) hash lookup, WorkerLocal/SharedLocked modes, and RDHUP eviction") { sub =>
