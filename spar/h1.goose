@@ -647,11 +647,13 @@ inline fn h1_parse_one_hdr_line(
     let val_start = p;
     let cr, l_err = h1_scan_hdr_val_crlf(wire, val_start);
     guard l_err == ProtoError.None else { return off, l_err; }
-    var val_end = cr;
-    while val_end > val_start && (wire[val_end - 1] == ' ' || wire[val_end - 1] == '\t') {
-        val_end -= 1;
+    guard cr >= val_start && cr <= n else { return off, ProtoError.InvalidHeader; }
+    let raw_val = wire[val_start..cr];
+    var vlen = raw_val.len;
+    while vlen > 0 && (raw_val[vlen - 1] == ' ' || raw_val[vlen - 1] == '\t') {
+        vlen -= 1;
     }
-    let val = wire[val_start..val_end];
+    let val = raw_val[..vlen];
     guard off <= MAX_QUILL_WIRE_BYTES && name.len <= MAX_QUILL_WIRE_BYTES &&
           val_start <= MAX_QUILL_WIRE_BYTES && val.len <= MAX_QUILL_WIRE_BYTES else {
         return off, ProtoError.HeadersTooLarge;
@@ -1165,13 +1167,15 @@ fn h1_on_chunk_trailer(
     guard err == ProtoError.None && tr_end >= 4 && tr_end <= rest.len else {
         return h1_fail(s, err, out);
     }
+    let tr_cut = tr_end - 2;
+    guard tr_cut >= 0 && tr_cut <= rest.len else { return h1_fail(s, ProtoError.BadFrame, out); }
     core::airbrake_disarm_header(s.airbrake);
     s.trailer_bytes = tr_end as! u16;
     consumed += tr_end;
     h1_finish_msg(s);
     let ev = HttpEvent.Trailers {
         stream_id: H1_STREAM_ID,
-        trailers:  quill_view(s.quill, rest[..tr_end - 2], ""),
+        trailers:  quill_view(s.quill, rest[..tr_cut], ""),
     };
     return Effect.Deliver { ev: ev };
 }
@@ -1265,20 +1269,23 @@ inline fn h1_write_hdr_line(
     }
     let p = pos;
     let max_part = out.len - p;
-    guard p >= 0 && max_part >= 4 && nl <= max_part - 4 && vl <= max_part - 4 - nl else {
+    guard p >= 0 && p <= out.len && max_part >= 4 && nl <= max_part - 4 &&
+          vl <= max_part - 4 - nl else {
         return false, ProtoError.OutputFull;
     }
-    let dst = out[p..];
-    dst[..nl].copy_from(name);
-    let after_name = dst[nl..];
-    after_name[0] = ':';
-    after_name[1] = ' ';
-    let vdst = after_name[2..];
-    if vl > 0 { vdst[..vl].copy_from(val); }
-    let tail = vdst[vl..];
-    tail[0] = '\r';
-    tail[1] = '\n';
-    pos = p + nl + vl + 4;
+    let n_end = p + nl;
+    let v_start = n_end + 2;
+    let v_end = v_start + vl;
+    guard n_end >= p && n_end <= v_start - 2 && v_start <= v_end && v_end <= out.len - 2 else {
+        return false, ProtoError.OutputFull;
+    }
+    out[p..n_end].copy_from(name);
+    out[n_end] = ':';
+    out[n_end + 1] = ' ';
+    if vl > 0 { out[v_start..v_end].copy_from(val); }
+    out[v_end] = '\r';
+    out[v_end + 1] = '\n';
+    pos = v_end + 2;
     return true, ProtoError.None;
 }
 
@@ -1469,8 +1476,10 @@ inline fn h1_finalize_coalesce_mask(
         (view.msg_flags & (QUILL_MSG_CONN_CLOSE | QUILL_MSG_CONN_CUSTOM)) != 0;
     if !need_te_strip && !need_cl_strip && !need_conn_scan { return strip_lo; }
     let has_custom = (view.msg_flags & QUILL_MSG_CONN_CUSTOM) != 0;
+    let entries = view.entries;
+    guard first_reg >= 0 && first_reg <= n && n <= entries.len else { return strip_lo; }
     for i in first_reg..n {
-        let e = view.entries[i];
+        let e = entries[i];
         if (strip_lo & ((1 as u64) << (i as u64))) != 0 { continue; }
         if need_te_strip && e.name_id == QUILL_SLOT_TE { h1_mark_strip_bit(strip_lo, i); continue; }
         if need_cl_strip && e.name_id == QUILL_SLOT_CL { h1_mark_strip_bit(strip_lo, i); continue; }

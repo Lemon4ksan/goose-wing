@@ -965,6 +965,7 @@ fn parse_next_chunk_span(
     guard pos >= 0 && pos < n else { return 0, 0, ParseStatus.Incomplete; }
     let chunk_sz, data_start, head_st = scan_chunk_hex_head(src, pos, max_body_bytes);
     guard head_st == ParseStatus.Complete else { return 0, 0, head_st; }
+    guard data_start >= 0 && data_start <= n else { return 0, 0, ParseStatus.BadRequest; }
     if chunk_sz == 0 {
         if data_start <= n - 2 && src[data_start] == '\r' && src[data_start + 1] == '\n' {
             cursor = data_start + 2;
@@ -1303,6 +1304,7 @@ fn scan_view_request_line(wire: const u8[:], req: RequestView&) -> i64, bool, Pa
     let inc_st = view_incomplete_or_431(wire.len);
     let sp1, m_st = scan_view_method(wire, limit, inc_st);
     guard m_st == ParseStatus.Complete else { return 0, false, m_st; }
+    guard sp1 >= 0 && sp1 <= limit else { return 0, false, ParseStatus.BadRequest; }
     req.method = wire[..sp1];
 
     let t_start = sp1 + 1;
@@ -1372,7 +1374,7 @@ inline fn scan_view_one_header(wire: const u8[:], s: const u8[:], pos: i64&, req
     h1_skip_lws(s, p);
     let val_start = p;
     h1_scan_field_val(s, p, slen);
-    guard p >= val_start && p < slen else { return inc_st; }
+    guard val_start >= 0 && p >= val_start && p < slen else { return inc_st; }
     guard s[p] == '\r' else { return ParseStatus.BadRequest; }
     guard p <= wire.len - 2 else { return inc_st; }
     guard wire[p + 1] == '\n' else { return ParseStatus.BadRequest; }
