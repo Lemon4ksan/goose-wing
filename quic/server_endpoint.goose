@@ -2809,6 +2809,9 @@ fn quic_server_feed_datagram(
         let dcid = pkt[1..QUIC_SRV_SHORT_PKT_MIN_LEN];
         let c_idx = find_conn_by_dcid(ep_idx, eslot.generation, dcid, false);
         if c_idx < 0 {
+            // RFC 9000 Section 17.3.1: 1-RTT Packet - Drop unmatched packets with Fixed Bit = 0
+            // instead of emitting a Stateless Reset (preserves RFC 9287 grease_quic_bit on live conns).
+            guard (pkt[0] & 0x40) != 0 else { return false; }
             return maybe_queue_stateless_reset(eslot, pkt, dcid, peer_ip, peer_port, now_ns);
         }
         return process_conn_datagram_packets(eslot, c_idx, pkt, peer_ip, peer_port, now_ns, false);
@@ -2971,10 +2974,12 @@ inline fn calc_single_conn_deadline_ns(cslot: const QuicSrvConnSlot&) -> u64 {
     );
     let dec = eval_conn_pto(cslot, 0);
     let pto_dl = if dec.target_time_us > 0 { core::mul_sat_u64(dec.target_time_us, 1000) } else { 0 };
-    if idle_dl > 0 && pto_dl > 0 {
-        return min(idle_dl, pto_dl);
+    var earliest = if idle_dl > 0 && pto_dl > 0 { min(idle_dl, pto_dl) } else { max(idle_dl, pto_dl) };
+    if cslot.probe_deadline_ns > 0 {
+        let p = cslot.probe_deadline_ns;
+        earliest = if earliest > 0 { min(earliest, p) } else { p };
     }
-    return max(idle_dl, pto_dl);
+    return earliest;
 }
 
 // Returns the earliest absolute monotonic timeout deadline in nanoseconds across all connections, or 0.

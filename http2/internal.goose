@@ -106,12 +106,15 @@ fn take_idle_stream_priority(s: http2::Connection&, stream_id: u32) -> http::Pri
 }
 
 // Handles remote END_STREAM transition for an active stream.
-inline fn apply_stream_end_remote(s: http2::Connection&, s_idx: i32) {
+// Defers slot release until CONTINUATION END_HEADERS when `release_slot` is false.
+inline fn apply_stream_end_remote(s: http2::Connection&, s_idx: i32, release_slot: bool = true) {
     guard s_idx >= 0 && s_idx < s.streams.len else { return; }
     let st .= s.streams[s_idx];
     if st.state == http2::StreamState.HalfClosedLocal {
         st.state = http2::StreamState.Closed;
-        http2::release_active_stream_slot(s, s_idx, st.stream_id);
+        if release_slot {
+            http2::release_active_stream_slot(s, s_idx, st.stream_id);
+        }
     } else {
         st.state = http2::StreamState.HalfClosedRemote;
     }
@@ -267,7 +270,7 @@ fn handle_existing_headers_followup(s: http2::Connection&, s_idx: i32, flags: u8
         return rfc::H2_ERR_PROTOCOL_ERROR;
     }
     st.trailers_received = true;
-    apply_stream_end_remote(s, s_idx);
+    apply_stream_end_remote(s, s_idx, (flags & rfc::H2_FLAG_END_HEADERS) != 0);
     return rfc::H2_ERR_NO_ERROR;
 }
 
@@ -286,7 +289,7 @@ fn handle_existing_stream_headers(s: http2::Connection&, s_idx: i32, flags: u8) 
     if !st.headers_received {
         st.headers_received = true;
         if (flags & rfc::H2_FLAG_END_STREAM) != 0 {
-            apply_stream_end_remote(s, s_idx);
+            apply_stream_end_remote(s, s_idx, (flags & rfc::H2_FLAG_END_HEADERS) != 0);
         }
         return rfc::H2_ERR_NO_ERROR;
     }
@@ -297,10 +300,16 @@ fn open_incoming_peer_headers_stream(s: http2::Connection&, hdr: const http2::Fr
     if hdr.stream_id <= s.last_peer_stream_id {
         return rfc::H2_ERR_STREAM_CLOSED;
     }
-    // RFC 9113 Section 6.8 & Go #82365:
-    // After receiving or sending final GOAWAY, any new stream with ID > goaway_last_stream_id must be refused
-    if (s.goaway_received || s.goaway_sent) && hdr.stream_id > s.goaway_last_stream_id {
-        return rfc::H2_ERR_REFUSED_STREAM;
+    // RFC 9113 Section 6.8: GOAWAY - After sending final GOAWAY, refuse new peer streams above sent cutoff.
+    if s.goaway_sent {
+        let sent_last_id = if s.sent_goaway_last_stream_id <= rfc::H2_MAX_STREAM_ID {
+            s.sent_goaway_last_stream_id
+        } else {
+            s.goaway_last_stream_id & 0x7FFFFFFF
+        };
+        if hdr.stream_id > sent_last_id {
+            return rfc::H2_ERR_REFUSED_STREAM;
+        }
     }
     if s.active_stream_count >= s.max_concurrent_streams {
         s.concurrency_violations++;

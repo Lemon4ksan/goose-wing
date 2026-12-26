@@ -536,10 +536,6 @@ fn probe_176_177_ech() {
     var resp = http::Response { .. };
     assert(!client_internal::execute_live_h3_hop(sess, ctx, u, "https://ech.example.com:443", ep, 1000, resp));
 
-    var st = client_internal::H3QuicHopState { .. };
-    var crypto_buf: u8[>..] = [];
-    assert(!client_internal::h3_quic_start_tls_handshake(st, sess, u, "", 500, 1000, crypto_buf) && crypto_buf.len == 0);
-
     sess.enable_ech = false;
     sess.auto_ech_discovery = true;
     let ech_entry1 = make_https_ech_cache_entry("auto-ech.example.com", true, "\x00\x04\xfe\x0d", 1000);

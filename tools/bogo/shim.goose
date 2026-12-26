@@ -558,7 +558,8 @@ fn feed_ep_wire_once(fd: i64, ep: tls::TlsEndpoint&, rx: u8[:]) -> tls::TlsBacke
 
 fn drive_ep_handshake(fd: i64, ep: tls::TlsEndpoint&) -> tls::TlsBackendStatus {
     var rx: u8[16384] = [0; 16384];
-    for _ in 64 {
+    // Defense(tls-1byte-frag-budget): 1-byte server record fragmentation requires >4096 reads.
+    for _ in 32768 {
         let st = tls::tls_endpoint_step_handshake(ep);
         let _ = flush_ep_wire(fd, ep);
         if st == tls::TlsBackendStatus.Ok || tls::tls_endpoint_is_established(ep) {
@@ -642,8 +643,13 @@ fn run_ep_bogo_echo(fd: i64, ep: tls::TlsEndpoint&) -> i32 {
             return BOGO_EXIT_FAIL;
         }
         let _ = flush_ep_wire(fd, ep);
+        if st == tls::TlsBackendStatus.Ok { continue; }
         let rst = feed_ep_wire_once(fd, ep, rx[..]);
-        if rst == tls::TlsBackendStatus.Closed { return BOGO_EXIT_OK; }
+        // RFC 8446 Section 6.1: Closure Alerts - Require close_notify before TCP EOF.
+        if rst == tls::TlsBackendStatus.Closed {
+            emit_ep_failure(ep, rst, "BOGO_ERR: UNEXPECTED_EOF\n");
+            return BOGO_EXIT_FAIL;
+        }
         guard rst == tls::TlsBackendStatus.Ok else {
             emit_ep_failure(ep, rst, "BOGO_ERR: RECORD_ERROR\n");
             return BOGO_EXIT_FAIL;

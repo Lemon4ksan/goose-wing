@@ -228,7 +228,13 @@ fn compute_401_digest_header<B>(
         }
         active_chal = session.creds.last_digest;
     } else {
+        // RFC 7616 Section 3.4: Reset nonce counter to 1 when adopting a fresh challenge nonce.
+        let is_new_nonce = !session.creds.last_digest.valid ||
+            session.creds.last_digest.nonce[..] != chal.nonce[..];
         session.creds.last_digest = chal;
+        if is_new_nonce {
+            session.creds.nonce_counter = 1;
+        }
     }
     guard is_allowed_digest_challenge(session.allow_legacy_md5_digest, active_chal) else {
         return false;

@@ -380,9 +380,16 @@ inline fn probe_idle_conn_liveness(conn: PooledConnection&) -> bool {
         return synth_alive;
     }
     guard fd > 0 else { return true; }
+    let is_tls_outer = match conn.transport {
+        Tls _ => true,
+        TlsBackend _ => true,
+        _ => false,
+    };
     var peek_buf: u8[1] = [0];
     let rc = tcp_recv_peek(fd, peek_buf[..]);
-    if rc == 0 || rc == -1 || (rc > 0 && is_h1) {
+    // Defense(tls-control-record-idle): Unread bytes on TLS sockets may be post-handshake
+    // TLS 1.3 NewSessionTicket/KeyUpdate records, not unexpected HTTP/1.1 data.
+    if rc == 0 || rc == -1 || (rc > 0 && is_h1 && !is_tls_outer) {
         net_internal::close_pooled_conn_fields(conn);
         return false;
     }

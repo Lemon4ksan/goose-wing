@@ -18,6 +18,7 @@ namespace wing_client;
 import std;
 import core;
 import http.response;
+import http.headers.chunked;
 import http.hsts;
 import security.ssrf;
 import net.tcp;
@@ -704,32 +705,37 @@ fn sse_feed_into_queue(conn: SseConn&, data: const u8[:]) {
     }
 }
 
-// Parses a strict RFC 9112 Section 7.1 hexadecimal chunk size (ASCII hex digits only).
-//
-// Example:
-//   raw_hex = "1a" -> returns (26, true)
-fn parse_sse_chunk_size(raw_hex: const u8[:]) -> u64, bool {
-    guard raw_hex.len > 0 && raw_hex.len <= 16 else { return 0, false; }
-    for b in raw_hex {
-        guard core::is_ascii_hexdigit(b) else { return 0, false; }
-    }
-    return raw_hex.parse_u64_hex();
-}
-
 // Consumes one RFC 9112 chunk from `conn.chunk_buf`.
 // Returns: `1` = chunk decoded, `0` = need more bytes, `2` = terminating 0-chunk, `-1` = malformed.
 fn consume_one_sse_chunk(conn: SseConn&) -> i32 {
     let crlf = core::find_crlf(conn.chunk_buf[..]);
-    guard crlf >= 0 && crlf <= conn.chunk_buf.len else { return 0; }
-    let size_line = conn.chunk_buf[..crlf];
-    let hex_part, _, has_ext = size_line.split_once_byte(';');
-    let sz_u64, ok_sz = parse_sse_chunk_size((if has_ext { hex_part } else { size_line }).trim_lws());
-    guard ok_sz && sz_u64 <= SSE_MAX_CHUNK_BYTES else {
+    if crlf < 0 || crlf > conn.chunk_buf.len {
+        if conn.chunk_buf[..].contains_byte('\n') {
+            conn.failed = true;
+            conn.open = false;
+            return -1;
+        }
+        return 0;
+    }
+    // RFC 9112 Section 7.1: Forbid leading LWS before chunk-size and validate chunk extensions.
+    let sz_u64, sz_err = http::parse_chunk_size_hex(conn.chunk_buf[..crlf]);
+    guard sz_err == http::ChunkedDecodeError.None && sz_u64 <= SSE_MAX_CHUNK_BYTES else {
         conn.failed = true;
         conn.open = false;
         return -1;
     }
     if sz_u64 == 0 {
+        var tr_cur = crlf + 2;
+        let tr_err = http::parse_chunked_trailers(conn.chunk_buf[..], tr_cur);
+        if tr_err == http::ChunkedDecodeError.UnexpectedEof {
+            return 0;
+        }
+        guard tr_err == http::ChunkedDecodeError.None else {
+            conn.failed = true;
+            conn.open = false;
+            return -1;
+        }
+        conn.chunk_buf.compact_wire_buffer(tr_cur);
         conn.open = false;
         return 2;
     }
@@ -804,6 +810,55 @@ fn build_sse_request_wire(
     return true;
 }
 
+fn validate_sse_te_header_value(val: const u8[:], saw_chunked: bool&) -> bool {
+    var tok = core::make_byte_tokenizer(val, ',');
+    var any_tok = false;
+    loop {
+        let raw_part, ok_p = core::token_next(tok);
+        guard ok_p else { break; }
+        let clean = raw_part.trim_lws();
+        guard clean.len > 0 else { return false; }
+        any_tok = true;
+        guard !saw_chunked else { return false; }
+        if clean.eq_ascii_fold("chunked") {
+            saw_chunked = true;
+        } else {
+            guard clean.eq_ascii_fold("identity") else { return false; }
+        }
+    }
+    return any_tok;
+}
+
+fn validate_sse_transfer_encoding(head: const u8[:]) -> bool, bool {
+    let head_len = head.len;
+    var pos: i64 = 0;
+    let first_nl = core::find_crlf(head);
+    if first_nl >= 0 && first_nl <= head_len - 2 {
+        pos = first_nl + 2;
+    }
+    var has_te = false;
+    var saw_chunked = false;
+    while pos < head_len {
+        guard pos >= 0 && pos < head.len else { break; }
+        let rel = core::find_crlf(head[pos..]);
+        let end = if rel >= 0 && rel <= head_len - pos { pos + rel } else { head_len };
+        guard pos <= end && end <= head.len else { break; }
+        let k, v, ok_col = head[pos..end].split_once_byte(':');
+        if ok_col && k.eq_ascii_fold("Transfer-Encoding") {
+            has_te = true;
+            guard !saw_chunked && validate_sse_te_header_value(v, saw_chunked) else {
+                return true, false;
+            }
+        }
+        if rel < 0 || end > head_len - 2 { break; }
+        pos = end + 2;
+    }
+    if !has_te {
+        return false, true;
+    }
+    return true, saw_chunked;
+}
+
 fn validate_sse_response_head(head: const u8[:]) -> bool, bool {
     let status, ok_st = realtime::parse_http1_status_code(head, true);
     let ctype, ct_cnt = realtime::find_http1_header_counted(head, "Content-Type");
@@ -817,7 +872,13 @@ fn validate_sse_response_head(head: const u8[:]) -> bool, bool {
         let delim = ctype[sep_idx];
         guard delim == ';' || core::is_lws(delim) else { return false, false; }
     }
-    return true, realtime::http1_head_has_token(head, "Transfer-Encoding", "chunked");
+    // RFC 9112 Section 6.3: Reject TE + CL conflict, HTTP/1.0 TE, and non-final chunked coding.
+    let has_te, te_ok = validate_sse_transfer_encoding(head);
+    guard !has_te || te_ok else { return false, false; }
+    let _, cl_cnt = realtime::find_http1_header_counted(head, "Content-Length");
+    guard !(has_te && cl_cnt > 0) else { return false, false; }
+    guard !(has_te && head.starts_with("HTTP/1.0 ")) else { return false, false; }
+    return true, has_te;
 }
 
 // Dials a streaming HTTP/1.1 Server-Sent Events endpoint (`http://` or `https://`),
@@ -857,7 +918,12 @@ fn dial_sse(
     var tr, ok_d = dial_live_transport(sess, u.hostname(), eff_port as u16, use_tls);
     guard ok_d else { return false; }
     var committed = false;
-    defer if !committed { tr.close(); };
+    defer if !committed {
+        out_conn.tr = net::Transport.Disconnected;
+        out_conn.open = false;
+        sse_close(out_conn);
+        tr.close();
+    };
 
     var head:     u8[..8192] = [];
     var leftover: u8[>..]    = [];
@@ -875,8 +941,6 @@ fn dial_sse(
     out_conn.tr = tr;
     out_conn.open = true;
     if leftover.len > 0 && !sse_feed_decoded_bytes(out_conn, leftover[..]) {
-        out_conn.tr = net::Transport.Disconnected;
-        out_conn.open = false;
         return false;
     }
     committed = true;
@@ -901,7 +965,14 @@ fn read_sse_wire_chunk(conn: SseConn&, chunk: u8[2048]&, timeout_ms: u32) -> i32
         return if sse_feed_decoded_bytes(conn, chunk[..n]) { 1 } else { -1 };
     }
     if n == -2 { return -2; }
-    if n == 0 { realtime::sse_flush(conn.parser); }
+    if n == 0 {
+        if conn.is_chunked {
+            conn.failed = true;
+            conn.open = false;
+            return -1;
+        }
+        realtime::sse_flush(conn.parser);
+    }
     conn.open = false;
     return if n == 0 { 0 } else { -1 };
 }

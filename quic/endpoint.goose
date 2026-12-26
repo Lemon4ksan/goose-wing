@@ -2926,11 +2926,14 @@ fn accept_ep_new_initial(
     guard generate_ep_unique_cid(ep_idx, eslot.generation, scid) else { return false; }
     var reset_tok = derive_ep_reset_token(eslot, scid[..]);
     defer core::secure_zeroize_16(reset_tok);
-    let tls_srv, ok_tls = configure_ep_srv_tls(eslot, scid[..], orig_dcid[..], retry_scid[..], reset_tok);
+    var tls_srv, ok_tls = configure_ep_srv_tls(eslot, scid[..], orig_dcid[..], retry_scid[..], reset_tok);
     guard ok_tls else { return false; }
 
     let c_idx = alloc_ep_conn_slot();
-    guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return false; }
+    guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else {
+        tls::quic_tls_server_close(tls_srv);
+        return false;
+    }
     let cid = core::next_generation(g_quic_ep_next_conn_id);
     let cslot .= g_quic_ep_conns[c_idx].value;
     cslot = QuicEpConnSlot {
@@ -5181,7 +5184,10 @@ fn quic_endpoint_dial(
     guard tls_cli.generation != 0 else { return 0, false; }
 
     let c_idx = alloc_ep_conn_slot();
-    guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return 0, false; }
+    guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else {
+        tls::quic_tls_client_close(tls_cli);
+        return 0, false;
+    }
     let cid = core::next_generation(g_quic_ep_next_conn_id);
     let cslot .= g_quic_ep_conns[c_idx].value;
     cslot = QuicEpConnSlot {
@@ -5260,6 +5266,9 @@ fn quic_endpoint_feed_datagram(
             if try_handle_ep_stateless_reset(eslot, ep_idx, pkt, now_ns) {
                 return true;
             }
+            // RFC 9000 Section 17.3.1: 1-RTT Packet - Drop unmatched packets with Fixed Bit = 0
+            // instead of emitting a Stateless Reset (preserves RFC 9287 grease_quic_bit on live conns).
+            guard (pkt[0] & 0x40) != 0 else { return false; }
             return maybe_queue_ep_stateless_reset(eslot, pkt, dcid, peer_ip, peer_port, now_ns);
         }
         return process_ep_conn_datagram(eslot, c_idx, pkt, peer_ip, peer_port, now_ns, false);

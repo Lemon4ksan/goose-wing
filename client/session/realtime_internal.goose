@@ -191,7 +191,6 @@ fn prepare_ws_upgrade_request<B>(
         out_client_key.clear();
         return req, false;
     }
-    session.creds.nonce_counter = core::add_sat_u64(session.creds.nonce_counter as u64, 1) as u32;
     out_client_key.clear();
     realtime::generate_websocket_key(nonce, out_client_key);
     http::set_header(req, "Sec-WebSocket-Key", out_client_key[..]);
@@ -243,6 +242,9 @@ fn dial_live_stream_socket(
     if needs_dns {
         let derr = resolve_and_validate_live_host(session, host_str, port_num, now_sec, dns_cands, ech_list);
         guard http::ok(derr) else { return derr; }
+    } else if is_https {
+        let ech_err = resolve_live_host_ech_only(session, host_str, now_sec, ech_list);
+        guard http::ok(ech_err) else { return ech_err; }
     }
     let tmo_ms = calc_phase_timeout_ms(session.connect_timeout_ms, session.timeout_ms, 0);
     let dial_res, s_err = dial_live_tcp_or_proxy(

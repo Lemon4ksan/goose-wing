@@ -315,6 +315,57 @@ fn validate_ws_upgrade_headers(req_head: const u8[:], allowed_origin: const u8[:
     return key, true;
 }
 
+// Scans all `Sec-WebSocket-Protocol` lines in `head` for exact RFC 6455 Section 4.1 subprotocol token.
+fn http1_head_has_subprotocol(head: const u8[:], subprotocol: const u8[:]) -> bool {
+    let head_len = head.len;
+    var pos: i64 = 0;
+    let first_nl = core::find_crlf(head);
+    if first_nl >= 0 && first_nl <= head_len - 2 {
+        pos = first_nl + 2;
+    }
+    while pos < head_len {
+        guard pos >= 0 && pos < head.len else { break; }
+        let rel = core::find_crlf(head[pos..]);
+        let end = if rel >= 0 && rel <= head_len - pos { pos + rel } else { head_len };
+        guard pos <= end && end <= head.len else { break; }
+        let k, v, ok_col = head[pos..end].split_once_byte(':');
+        if ok_col && k.eq_ascii_fold("Sec-WebSocket-Protocol") &&
+            has_subprotocol_token(v.trim_lws(), subprotocol) {
+            return true;
+        }
+        if rel < 0 || end > head_len - 2 { break; }
+        pos = end + 2;
+    }
+    return false;
+}
+
+// Scans all `Sec-WebSocket-Extensions` lines in `head` and negotiates the first valid PMD offer.
+fn http1_head_negotiate_pmd(
+    head:    const u8[:],
+    pmd_cfg: const PerMessageDeflateConfig&,
+) -> PerMessageDeflateConfig, bool {
+    let head_len = head.len;
+    var pos: i64 = 0;
+    let first_nl = core::find_crlf(head);
+    if first_nl >= 0 && first_nl <= head_len - 2 {
+        pos = first_nl + 2;
+    }
+    while pos < head_len {
+        guard pos >= 0 && pos < head.len else { break; }
+        let rel = core::find_crlf(head[pos..]);
+        let end = if rel >= 0 && rel <= head_len - pos { pos + rel } else { head_len };
+        guard pos <= end && end <= head.len else { break; }
+        let k, v, ok_col = head[pos..end].split_once_byte(':');
+        if ok_col && k.eq_ascii_fold("Sec-WebSocket-Extensions") {
+            let parsed_pmd, ok_pmd = negotiate_permessage_deflate(v.trim_lws(), pmd_cfg);
+            if ok_pmd { return parsed_pmd, true; }
+        }
+        if rel < 0 || end > head_len - 2 { break; }
+        pos = end + 2;
+    }
+    return PerMessageDeflateConfig { .. }, false;
+}
+
 // Completes a server-side RFC 6455 handshake on a connected TCP or TLS 1.3 `net::Transport`.
 // Transfers ownership of `t` into `conn` on `true`; leaves `t` untouched on `false`.
 //
@@ -346,14 +397,11 @@ fn ws_accept_transport(
         resp.try_append(accept_key[..]) else {
         return false;
     }
-    if subprotocol.len > 0 {
-        let offered, off_cnt = find_http1_header_counted(req_head, "Sec-WebSocket-Protocol");
-        if off_cnt >= 1 && has_subprotocol_token(offered, subprotocol) {
-            guard neg_proto.try_set(subprotocol) &&
-                resp.try_append("\r\nSec-WebSocket-Protocol: ") &&
-                resp.try_append(subprotocol) else {
-                return false;
-            }
+    if subprotocol.len > 0 && http1_head_has_subprotocol(req_head, subprotocol) {
+        guard neg_proto.try_set(subprotocol) &&
+            resp.try_append("\r\nSec-WebSocket-Protocol: ") &&
+            resp.try_append(subprotocol) else {
+            return false;
         }
     }
 
@@ -361,9 +409,8 @@ fn ws_accept_transport(
     var use_pmd = false;
     if enable_pmd {
         let ua, _ = find_http1_header_counted(req_head, "User-Agent");
-        let ext_hdr, ext_cnt = find_http1_header_counted(req_head, "Sec-WebSocket-Extensions");
-        if ext_cnt >= 1 && !ws_has_broken_compression(ua) {
-            let parsed_pmd, ok_pmd = negotiate_permessage_deflate(ext_hdr, pmd_cfg);
+        if !ws_has_broken_compression(ua) {
+            let parsed_pmd, ok_pmd = http1_head_negotiate_pmd(req_head, pmd_cfg);
             if ok_pmd {
                 var ext_resp: u8[..192] = [];
                 append_permessage_deflate_response(parsed_pmd, ext_resp);
@@ -729,7 +776,12 @@ fn read_ws_wire_chunk(conn: WsConn&, chunk: u8[4096]&, rem_ms: u32) -> i32 {
     }
     if n == -2 { return -2; }
     conn.open = false;
-    return if n == 0 { 0 } else { -1 };
+    // RFC 6455 Section 7.1.5: The WebSocket Connection Close Code - TCP EOF without a prior
+    // Close frame, or with partial frame/fragment state, is an abnormal closure (1006), not clean.
+    if n == 0 && conn.rx_buf.len == 0 && conn.ws.frag_opcode == 0 && conn.ws.close_received {
+        return 0;
+    }
+    return -1;
 }
 
 // Receives the next TEXT or BINARY message (auto-replying to Ping and echoing Close).

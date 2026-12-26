@@ -345,6 +345,7 @@ invoked by sibling files):
 | `resolve_doh_bootstrap_candidates` | `client/session/dns_dial_internal.goose` | `wing_client_internal` | Resolves DoH bootstrap host candidates safely |
 | `resolve_effective_hop_proxy` | `client/session/dns_dial_internal.goose` | `wing_client_internal` | Selects proxy URL for hop honoring `NO_PROXY` |
 | `resolve_live_host_candidates_no_ech` | `client/session/dns_dial_internal.goose` | `wing_client_internal` | Resolves live candidates without ECH lookup |
+| `resolve_live_host_ech_only` | `client/session/dns_dial_internal.goose` | `wing_client_internal` | Resolves cached or discovered ECHConfigList without DNS |
 | `validate_resolved_ips_against_ssrf` | `client/session/dns_dial_internal.goose` | `wing_client_internal` | Rejects resolved IP sets violating SSRF policy |
 | `execute_request` | `client/session/exec.goose` | `wing_client` | Executes request through interceptors and retries |
 | `execute_request_with_arena` | `client/session/exec.goose` | `wing_client` | Executes request with spill headers in caller arena |

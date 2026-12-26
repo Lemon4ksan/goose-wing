@@ -321,7 +321,6 @@ inline fn is_frame_allowed_in_packet(ftype: QuicFrameType, htype: QuicHeaderType
             || ftype == QuicFrameType.HandshakeDone
             || ftype == QuicFrameType.NewToken
             || ftype == QuicFrameType.PathResponse
-            || ftype == QuicFrameType.RetireConnectionId
             || ftype == QuicFrameType.ImmediateAck
             || ftype == QuicFrameType.AckFrequency
             || ftype == QuicFrameType.ObservedAddress

@@ -160,10 +160,15 @@ fn try_build_http_request(
     serialized_msg: const u8[:],
     out_req:        http::Request&,
 ) -> bool {
-    let _ = out_req.method.try_set("POST");
+    var committed = false;
+    defer if !committed {
+        out_req.url.clear();
+        out_req.body.clear();
+    };
+    guard out_req.method.try_set("POST") else { return false; }
     out_req.timeout = cfg.timeout_ms as! i64;
 
-    let _ = out_req.url.try_set(base_url);
+    guard out_req.url.try_set(base_url) else { return false; }
     let need_slash = block {
         let u = out_req.url[..];
         guard u.len > 0 else { break true; }
@@ -172,11 +177,13 @@ fn try_build_http_request(
         break u[last_idx] != '/';
     };
     if need_slash {
-        let _ = out_req.url.try_push('/');
+        guard out_req.url.try_push('/') else { return false; }
     }
-    let _ = out_req.url.try_append(cfg.service[..]);
-    let _ = out_req.url.try_push('/');
-    let _ = out_req.url.try_append(cfg.method[..]);
+    guard out_req.url.try_append(cfg.service[..]) &&
+        out_req.url.try_push('/') &&
+        out_req.url.try_append(cfg.method[..]) else {
+        return false;
+    }
 
     out_req.headers.clear();
     out_req.presence_mask = 0;
@@ -213,16 +220,16 @@ fn try_build_http_request(
     if cfg.is_web_text {
         var raw_lpm: u8[>..] = [];
         guard try_encode_lpm(serialized_msg, raw_lpm, is_comp, comp_enc) else {
-            out_req.body.clear();
             return false;
         }
         encode_web_text(raw_lpm[..], out_req.body);
+        committed = true;
         return true;
     }
     guard try_encode_lpm(serialized_msg, out_req.body, is_comp, comp_enc) else {
-        out_req.body.clear();
         return false;
     }
+    committed = true;
     return true;
 }
 
@@ -882,7 +889,12 @@ inline fn handle_client_h2_ctrl_frame(
         let last_sid = core::read_be_u32(payload, 0) & 0x7FFFFFFF;
         let err_code = core::read_be_u32(payload, 4);
         if last_sid < stream.stream_id {
-            stream.status = h2_error_to_status(err_code);
+            // RFC 9113 Section 6.8: GOAWAY - Graceful NO_ERROR on unprocessed streams maps to Unavailable.
+            stream.status = if err_code == rfc::H2_ERR_NO_ERROR {
+                StatusCode.Unavailable
+            } else {
+                h2_error_to_status(err_code)
+            };
             stream.recv_closed = true;
             stream.is_active = false;
             return false;
