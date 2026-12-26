@@ -1,7 +1,7 @@
 # Wing logbook: module maps
 
-Generated from module-top `// ===` diagrams by
-`scripts/gen_encyclopedia_docs.py`. Do not edit manually.
+Generated from module-top `// ===` diagrams by `goose-dev logbook`. Do not edit
+manually.
 
 ## auth/acme.goose
 
@@ -665,7 +665,7 @@ Usage:
 
 ## client/session/h1_h2_internal.goose
 
-Source: [client/session/h1_h2_internal.goose:43](../../client/session/h1_h2_internal.goose#L43)
+Source: [client/session/h1_h2_internal.goose:45](../../client/session/h1_h2_internal.goose#L45)
 
 ```text
 =========================================================================
@@ -1142,10 +1142,10 @@ Source: [core/compress/deflate.goose:6](../../core/compress/deflate.goose#L6)
 ============================================================================
  Inflate: BitReader -> [BFINAL(1) | BTYPE(2)]
    00 stored  -> align, check LEN == ~NLEN, copy raw bytes
-   01 fixed   -> FIXED_{LIT,DIST}_DEC_TABLE -> decode_block_codes
-   10 dynamic -> code-len tree (19) -> lit/dist lens (<=320) -> fast/slow
-   Fast path: 9-bit table lookup while src_rem >= 16 B and out_room >= 260 B
- Deflate: level 0 stored | level 1 fast SIMD/single-pass | 2..9 LZ77 + Huff
+   01 fixed   -> FIXED_{LIT,DIST}_FAST -> decode_block_codes
+   10 dynamic -> 7-bit code-len LUT -> 2-level lit/dist LUTs -> fast/tail
+   Fast path: 64-bit refill + 2-level LUT while src_rem >= 8 B, room >= 260 B
+ Deflate: level 0 stored | level 1 pure-Goose SWAR single-pass | 2..9 LZ77
    Chunks capped at 16 MiB (`DEFLATE_MAX_LZ77_BLOCK_BYTES`) with 32 KiB window
 ============================================================================
 ```
@@ -1177,6 +1177,57 @@ Source: [core/crypto/blake3.goose:7](../../core/crypto/blake3.goose#L7)
                  ctx_key; phase 2 hashes IKM with DERIVE_KEY_MATERIAL (64)
  - Domain bits:  CHUNK_START (1), CHUNK_END (2), PARENT (4), ROOT (8)
 ============================================================================
+```
+
+## core/crypto/ed25519.goose
+
+Source: [core/crypto/ed25519.goose:7](../../core/crypto/ed25519.goose#L7)
+
+```text
+=== Ed25519 Signature Engine (core/crypto/ed25519.goose, RFC 8032) ===
+
+  seed -> ed25519_public_key / ed25519_sign / ed25519_sign_with_pub (CT Fe9 comb)
+  (pub, msg, sig) -> ed25519_verify (Straus wNAF + strict canonical/E[8] rejection)
+
+Usage:
+  let pk = core::ed25519_public_key(seed);
+  let sig = core::ed25519_sign_with_pub(seed, pk, msg);
+  let ok = core::ed25519_verify(pk, msg, sig);
+===
+```
+
+## core/crypto/fe25519_internal.goose
+
+Source: [core/crypto/fe25519_internal.goose:6](../../core/crypto/fe25519_internal.goose#L6)
+
+```text
+=== Pure-Goose Curve25519 Fe9 Engine (core/crypto/fe25519_internal.goose) ===
+
+  Fe9 (9 limbs: 29,28,28 x 3 = 255 bits; 3-way Karatsuba: 54M mul, 36M sqr)
+    -> GeP2 / GeP3 / GeP1P1 / GeCached / GePrecomp
+    -> CT 32x8 radix-16 signed comb (ed25519_public_key, ed25519_sign*, x25519_base)
+    -> Straus wNAF w=8/w=5 double-scalar mult (ed25519_verify, strict E[8] reject)
+    -> CT 16-bit Montgomery scalar arithmetic mod L (sc_reduce, sc_muladd)
+
+Usage:
+  let pk = ed25519_public_key_fe9(seed);
+===
+```
+
+## core/crypto/x25519.goose
+
+Source: [core/crypto/x25519.goose:6](../../core/crypto/x25519.goose#L6)
+
+```text
+=== X25519 Key Exchange (core/crypto/x25519.goose, RFC 7748) ===
+
+  scalar -> x25519_base_scalarmult (pure-Goose CT Fe9 comb, u = (Z+Y)/(Z-Y))
+  (scalar, point) -> x25519_scalarmult / x25519_shared_secret (rejects all-zero)
+
+Usage:
+  let pk = core::x25519_base_scalarmult(sk);
+  let ss, ok = core::x25519_shared_secret(sk, peer_pk);
+===
 ```
 
 ## core/io/molt.goose
@@ -1221,7 +1272,7 @@ Source: [core/io/nest.goose:4](../../core/io/nest.goose#L4)
 Nest O(1) Intrusive Generational Pool (core/io/nest.goose)
 ----------------------------------------------------------------------------
   NestSlot<T>[:] + NestFreeState (lazy hw_mark / O(1) free_head stack)
-    -> nest_acquire / nest_arena_acquire -> NestHandle(slot_idx, generation)
+    -> nest_acquire{,_with<T, F>} / nest_arena_acquire{,_with<T, F>} -> NestHandle
     -> nest_lookup / nest_begin_op{,_bit} / nest_begin_drain
     -> nest_finish_op{,_bit} -> nest_reclaim{,_with<T, F>} -> free_head
     -> nest_release{,_with<T, F>} (1-step Live -> Free when inflight == 0 && mask == 0)
@@ -1248,34 +1299,6 @@ Usage:
   let _ = core::nest_begin_drain(slots[..], h); let _ = core::nest_reclaim(slots[..], fs, h);
 
 Non-goals: locking, crypto imports, global `root struct` instances.
-============================================================================
-```
-
-## core/url/nfc.goose
-
-Source: [core/url/nfc.goose:6](../../core/url/nfc.goose#L6)
-
-```text
-============================================================================
- Embedded Unicode data tables (lines 24..795; sorted for binary search):
-   UTS46_MULTI_MAPS (17), UNICODE_CCC_TABLE (922), UNICODE_NFD_TABLE (2061),
-   UNICODE_NFC_TABLE (941), plus algorithmic Hangul constants (0xAC00..0xD7A3)
- Pipeline (lines 797..974):
-   cps -> push_nfd_iterative (stack 16, cap 64 steps) -> canonical_order_nfd
-       -> binary-search/Hangul composition -> out (u32[..256])
-============================================================================
-```
-
-## core/url/psl_dafsa.goose
-
-Source: [core/url/psl_dafsa.goose:7](../../core/url/psl_dafsa.goose#L7)
-
-```text
-============================================================================
- Generated table data: `PSL_DAFSA_GRAPH: u8[57142]` (lines 36..3615) holds
- the compiled Mozilla PSL graph; do not hand-edit byte rows.
- Interpreter (lines 3617..3872): `dafsa_lookup_string` walks offset/terminal
- opcodes; `dafsa_find_public_suffix` applies exact, wildcard, and `!` rules.
 ============================================================================
 ```
 
@@ -1388,7 +1411,7 @@ Usage:
 
 ## grpc/server_dispatch_internal.goose
 
-Source: [grpc/server_dispatch_internal.goose:46](../../grpc/server_dispatch_internal.goose#L46)
+Source: [grpc/server_dispatch_internal.goose:47](../../grpc/server_dispatch_internal.goose#L47)
 
 ```text
 =========================================================================
@@ -2416,7 +2439,7 @@ Usage:
 
 ## http2/hpack.goose
 
-Source: [http2/hpack.goose:23](../../http2/hpack.goose#L23)
+Source: [http2/hpack.goose:24](../../http2/hpack.goose#L24)
 
 ```text
 =========================================================================
@@ -3293,10 +3316,10 @@ Source: [proxy/headers_internal.goose:5](../../proxy/headers_internal.goose#L5)
 ============================================================================
 Proxy Header Internals (proxy/headers_internal.goose, RFC 9110, RFC 7239)
 ----------------------------------------------------------------------------
-  Request headers -> framing/WS checks -> copy_filtered_headers_spill
-    -> inject_via_header_spill (loop check) -> inject_forwarded_metadata_spill
-    -> ensure_forwarded_{head,body}_framing_spill -> apply_max_forwards_policy_spill
-  Response headers -> filter_single_upstream_response_header / accel checks
+  Request headers -> scan_proxy_request_headers -> copy_filtered_entries_stack_fast /
+    copy_filtered_headers_spill_scanned -> inject_via_header_* -> inject_forwarded_metadata_*
+    -> ensure_forwarded_head_framing_spill -> apply_max_forwards_policy
+  Response headers -> filter_single_upstream_response_header_with_conn / accel checks
 
 Usage:
   let ok = proxy_internal::has_consistent_framing_headers(in_headers);
@@ -3511,7 +3534,7 @@ Usage:
 
 ## quic/endpoint.goose
 
-Source: [quic/endpoint.goose:36](../../quic/endpoint.goose#L36)
+Source: [quic/endpoint.goose:38](../../quic/endpoint.goose#L38)
 
 ```text
 =========================================================================
@@ -4418,13 +4441,13 @@ Usage:
 
 ## server/soa_timer.goose
 
-Source: [server/soa_timer.goose:8](../../server/soa_timer.goose#L8)
+Source: [server/soa_timer.goose:9](../../server/soa_timer.goose#L9)
 
 ```text
 ============================================================================
 Structure-of-Arrays Connection & Timer Table (server/soa_timer.goose)
 ----------------------------------------------------------------------------
-  root struct SoAConnTable (lazy parallel fd, tick, peer_ip, sni columns)
+  root struct SoAConnTable (hot fd/tick/wheel + packed meta/peers + sparse sni)
     -> soa_table_alloc / soa_table_touch / soa_table_free
     -> soa_table_sweep_expired (1-byte tick wheel sweep)
 
