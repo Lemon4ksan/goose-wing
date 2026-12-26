@@ -209,20 +209,38 @@ listed above plus `wing_proxy_internal` routines invoked by sibling files):
 | `h2_pool_has_active_streams` | `proxy/h2_upstream.goose` | `wing_proxy` | Reports whether a pooled HTTP/2 slot has active streams |
 | `h2_pool_release_stream` | `proxy/h2_upstream.goose` | `wing_proxy` | Releases a stream lease on a pooled HTTP/2 slot |
 | `h2_upstream_execute_exchange` | `proxy/h2_upstream.goose` | `wing_proxy` | Runs one HTTP/2 exchange into `UpstreamResponse` |
+| `append_injected_header_fast` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Appends a pre-hashed injected header to stack `HeaderMap` |
 | `apply_max_forwards_policy` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Decrements `Max-Forwards` and halts zero-hop requests on stack `HeaderMap` |
-| `apply_max_forwards_policy_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Decrements `Max-Forwards` and halts zero-hop requests |
-| `copy_filtered_headers_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Copies allowed request headers into spill-backed map |
-| `ensure_forwarded_body_framing_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Writes framing headers for forwarded body requests |
+| `build_via_header_value` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Builds and validates the chained RFC 9110 `Via` field value |
+| `collect_existing_xff_scanned` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Collects incoming `X-Forwarded-For` values using pre-scanned index |
+| `collect_proxy_conn_tokens` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Parses `Connection` tokens once into `ProxyConnTokens` |
+| `copy_filtered_entries_stack_fast` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Copies allowed request headers into stack `HeaderMap` in one pass |
+| `copy_filtered_headers_spill_scanned` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Copies allowed spill headers reusing single-pass `ProxyReqScan` |
 | `ensure_forwarded_head_framing_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Writes framing headers for forwarded head-only requests |
-| `filter_single_upstream_response_header` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Filters and rewrites one upstream response header |
+| `filter_single_upstream_response_header_with_conn` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Filters one upstream response header using pre-collected `Connection` tokens |
+| `format_chained_xff` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Formats chained `X-Forwarded-For` value into stack buffer |
 | `has_consistent_framing_headers` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Validates framing header integrity before forwarding |
 | `has_consistent_framing_headers_slices` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Validates framing header slices before forwarding |
 | `inject_forwarded_metadata_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Appends `X-Forwarded-*` or RFC 7239 `Forwarded` fields |
+| `inject_forwarded_metadata_stack_fast` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Appends `X-Forwarded-*` fields into stack `HeaderMap` in fast path |
 | `inject_via_header_spill` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Checks `Via` loops and appends proxy pseudonym |
+| `inject_via_header_stack_fast` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Validates `Via` and appends chained `Via` into stack `HeaderMap` |
 | `is_cache_group_header` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Matches RFC 9875 cache-group field names |
+| `is_standard_h2_request_pseudo` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Matches standard RFC 9113 HTTP/2 request pseudo-header names |
+| `is_trusted_proxy_peer` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Checks whether `client_ip` matches configured trusted proxy CIDRs |
 | `is_valid_accel_redirect_target` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Validates `X-Accel-Redirect` internal path target |
+| `is_valid_h1_host_value_fast` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Validates HTTP/1.1 `Host` characters via 256-byte LUT |
+| `is_valid_h1_request_target_fast` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Validates HTTP/1.1 request-target bytes using 64-bit SWAR |
+| `is_valid_header_value_swar` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Validates HTTP header field values using 64-bit SWAR chunks |
 | `is_valid_websocket_upgrade_headers_slices` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Validates RFC 6455 WebSocket upgrade header slices |
 | `matches_backend_url_prefix` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Checks whether a URL matches the backend prefix |
+| `populate_forwarded_for_node` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Formats client IP (bracketing IPv6) for RFC 7239 `Forwarded` |
+| `resolve_scanned_value` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Resolves header value slice by absolute index from stack or spill |
+| `scan_proxy_request_headers` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Single-pass scan validating framing, `Connection`, WS, and metadata |
+| `should_forward_custom_entry` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Evaluates forwarding policy for a non-well-known request header |
+| `should_forward_wk_entry` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Evaluates forwarding policy for a well-known request header via bitmask |
+| `validate_single_via_existing` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Validates comment balance and loop absence on single `Via` header |
+| `via_proto_version` | `proxy/headers_internal.goose` | `wing_proxy_internal` | Extracts protocol version token (`1.1`, `1.0`) for `Via` header |
 | `record_passive_health_outcome` | `proxy/health_check.goose` | `wing_proxy` | Updates passive health without touching active probes |
 | `step_async_health_probes` | `proxy/health_check.goose` | `wing_proxy` | Advances due non-blocking active health probes |
 | `sync_cluster_targets_with_health_checker` | `proxy/health_check.goose` | `wing_proxy` | Aligns probe slots with cluster target entries |
