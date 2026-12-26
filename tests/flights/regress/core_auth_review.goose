@@ -938,10 +938,22 @@ fn test_ossl_wbio_cap_and_set_groups(t: lit::T&) {
         let wn_after, wst_after = tls::tls_endpoint_write_app(srv, "resumed");
         sub.assert_true(wst_after == tls::TlsBackendStatus.Ok && wn_after == 7, "writes resume after drain");
 
-        // Disjoint group policies (server X25519 vs client P-256) must fail handshake.
-        sub.assert_eq(test_ossl_srv_ctx_set_groups(sctx.native_id, "X25519"), 0);
+        // Post-publish server set_groups must fail closed (avoid mutating live lockless SSL_CTX).
+        sub.assert_true(
+            test_ossl_srv_ctx_set_groups(sctx.native_id, "X25519") != 0,
+            "post-publish server set_groups fails closed",
+        );
+
+        // Disjoint group policies (fresh server X25519 vs client P-256) must fail handshake.
+        var sctx2, sst2 = tls::tls_server_ctx_create(scfg);
+        sub.assert_true(sst2 == tls::TlsBackendStatus.Ok && sctx2.native_id > 0);
+        defer tls::tls_server_ctx_close(sctx2);
+        sub.assert_eq(test_ossl_srv_ctx_set_groups(sctx2.native_id, "X25519"), 0);
+        sub.assert_true(
+            tls::tls_server_ctx_set_default_cert_pem(sctx2, cert_pem[..], key_pem[..]) == tls::TlsBackendStatus.Ok,
+        );
         sub.assert_eq(test_ossl_cli_ctx_set_groups(cctx.native_id, "P-256"), 0);
-        var srv2, _ = tls::tls_server_ctx_open_endpoint(sctx);
+        var srv2, _ = tls::tls_server_ctx_open_endpoint(sctx2);
         var cli2, _ = tls::tls_client_ctx_open_endpoint(cctx, "wbio.test");
         defer tls::tls_endpoint_close(srv2);
         defer tls::tls_endpoint_close(cli2);
