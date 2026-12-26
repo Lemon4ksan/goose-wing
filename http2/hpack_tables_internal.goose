@@ -131,36 +131,36 @@ const HPACK_STATIC_VALS: const u8[:][16] = [
     "gzip, deflate",
 ];
 
-// Static table candidate 1-based indices grouped by name length (52 distinct static names).
-const HPACK_LEN_CANDIDATES: u8[52] = [
-    21, 60,                                         // len 3:  age, via
-    33, 34, 37, 38, 45, 59,                         // len 4:  date, etag, from, host, link, vary
-    4, 22, 50,                                      // len 5:  :path, allow, range
-    19, 32, 35, 54,                                 // len 6:  accept, cookie, expect, server
-    2, 6, 8, 36, 51, 52,                            // len 7:  :method, :scheme, :status, expires, referer, refresh
-    39, 42, 46,                                     // len 8:  if-match, if-range, location
-    1, 55, 58,                                      // len 10: :authority, set-cookie, user-agent
-    53,                                             // len 11: retry-after
-    31, 47,                                         // len 12: content-type, max-forwards
-    18, 23, 24, 30, 41, 44,                         // len 13 (6 names)
-    15, 28,                                         // len 14: accept-charset, content-length
-    16, 17,                                         // len 15: accept-encoding, accept-language
-    26, 27, 29, 61,                                 // len 16 (4 names)
-    40, 57,                                         // len 17: if-modified-since, transfer-encoding
-    48,                                             // len 18: proxy-authenticate
-    25, 43, 49,                                     // len 19 (3 names)
-    56,                                             // len 25: strict-transport-security
-    20,                                             // len 27: access-control-allow-origin
+// 128-slot Minimal Perfect Hash over all 52 distinct RFC 7541 Appendix A static names.
+// Entry format: (name_len << 8) | first_static_idx1 (0x0000 for empty slots).
+const HPACK_MPH_MUL: u32 = 0xA4CFD88B;
+
+const HPACK_MPH_META: u16[128] = [
+    0x0000, 0x0724, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0734,
+    0x0000, 0x0000, 0x0000, 0x101D, 0x0000, 0x0000, 0x0706, 0x0000,
+    0x0000, 0x0516, 0x0000, 0x0532, 0x0000, 0x033C, 0x1319, 0x0733,
+    0x0000, 0x132B, 0x0315, 0x0000, 0x0D18, 0x0425, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x082E, 0x0000,
+    0x0613, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0A37, 0x0C1F,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0827, 0x0000,
+    0x0000, 0x0702, 0x0000, 0x0000, 0x0000, 0x101A, 0x0C2F, 0x0000,
+    0x0620, 0x0000, 0x0000, 0x0D29, 0x0000, 0x0504, 0x0000, 0x0708,
+    0x0000, 0x0000, 0x0426, 0x1938, 0x1139, 0x0000, 0x0000, 0x042D,
+    0x0D17, 0x0000, 0x1128, 0x0F10, 0x0636, 0x0D2C, 0x0421, 0x0000,
+    0x0000, 0x1331, 0x0000, 0x0000, 0x0000, 0x103D, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x1B14, 0x101B, 0x0000, 0x0000, 0x0000, 0x043B,
+    0x0000, 0x0000, 0x0000, 0x0E1C, 0x1230, 0x0000, 0x0000, 0x0422,
+    0x0000, 0x0000, 0x0623, 0x0A01, 0x0000, 0x0D1E, 0x0000, 0x0000,
+    0x0D12, 0x0F11, 0x0000, 0x0000, 0x0E0F, 0x0A3A, 0x0B35, 0x082A,
 ];
 
-const HPACK_LEN_START: u8[28] = [
-    0, 0, 0, 0, 2, 8, 11, 15, 21, 24, 24, 27, 28, 30, 36, 38, 40, 44, 46, 47,
-    50, 50, 50, 50, 50, 50, 51, 51,
-];
-
-const HPACK_LEN_END: u8[28] = [
-    0, 0, 0, 2, 8, 11, 15, 21, 24, 24, 27, 28, 30, 36, 38, 40, 44, 46, 47, 50,
-    50, 50, 50, 50, 50, 51, 51, 52,
+// Marks RFC 7541 static indices 15..61 that are guaranteed valid regular non-trailer HTTP/2 headers
+// (excludes pseudo-headers 1..14, content-length 28, cookie 32, host 38, and transfer-encoding 57).
+const HPACK_STATIC_SAFE_REG: u8[62] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1,
+    0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1,
 ];
 
 checkfree fn match_hpack_static_multi_val(idx1: u64, val: const u8[:]) -> u64, bool {
@@ -195,22 +195,25 @@ checkfree fn match_hpack_static_multi_val(idx1: u64, val: const u8[:]) -> u64, b
     return idx1, val.len == 0;
 }
 
-// Searches static table via O(1) name-length bucket dispatch (RFC 7541 Appendix A).
+// Searches static table via O(1) 128-slot Minimal Perfect Hash (RFC 7541 Appendix A).
 // Returns (1-based index, exact_value_match).
 checkfree fn find_hpack_static_field(name: const u8[:], val: const u8[:]) -> u64, bool {
     let nlen = name.len;
     guard nlen >= 3 && nlen <= 27 else { return 0, false; }
-    let start = HPACK_LEN_START[nlen] as i64;
-    let end = HPACK_LEN_END[nlen] as i64;
-    guard start >= 0 && end >= start && end <= 52 else { return 0, false; }
-    let c0 = name[0];
-    for pos in start..end {
-        let idx1 = HPACK_LEN_CANDIDATES[pos] as i64;
-        guard idx1 >= 1 && idx1 <= 61 else { continue; }
-        let entry_name = HPACK_STATIC_NAMES[idx1 - 1];
-        if entry_name.len > 0 && entry_name[0] == c0 && entry_name == name {
-            return match_hpack_static_multi_val(idx1 as u64, val);
-        }
+    let key = ((nlen as u32) << 24)
+        | ((name[nlen >> 1] as u32) << 16)
+        | ((name[nlen - 1] as u32) << 8)
+        | name[0];
+    let slot = ((key * HPACK_MPH_MUL) >> 25) as i64;
+    guard slot >= 0 && slot < 128 else { return 0, false; }
+    let meta = HPACK_MPH_META[slot];
+    if (meta >> 8) != nlen {
+        return 0, false;
     }
-    return 0, false;
+    let idx1 = (meta & 0xFF) as i64;
+    guard idx1 >= 1 && idx1 <= 61 else { return 0, false; }
+    if HPACK_STATIC_NAMES[idx1 - 1] != name {
+        return 0, false;
+    }
+    return match_hpack_static_multi_val(idx1 as u64, val);
 }

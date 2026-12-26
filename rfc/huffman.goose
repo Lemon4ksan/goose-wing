@@ -214,8 +214,157 @@ checkfree fn huff_decode_packed_tail(
     return -1;
 }
 
-// Decodes RFC 7541 Appendix B Huffman-encoded `src` into `dst` using a 64-bit MSB bit-buffer
-// and 12-bit 2-symbol LUT (`HUFF_FAST12`) with canonical fallback for >= 13-bit codes and EOF.
+// Decodes up to 4 `HUFF_FAST12` lookups (4..8 output bytes) from a 64-bit MSB bit-reservoir.
+// Requires `bitbuf` to hold >= 48 valid MSB bits and `out_idx <= dst.len - 8`.
+// Advances `out_idx` and `bitpos`; returns true if a >= 13-bit canonical symbol was reached.
+checkfree inline fn huff_decode_4x_fast12(
+    dst:     u8[:],
+    out_idx: i64&,
+    bitpos:  i64&,
+    bitbuf:  u64,
+) -> bool {
+    let base_oi = out_idx;
+    let d_len = dst.len;
+    guard base_oi >= 0 && base_oi <= d_len - 8 else { return true; }
+    let d = dst[base_oi..base_oi + 8];
+    var bb = bitbuf;
+    var k:        i64 = 0;
+    var consumed: i64 = 0;
+
+    let e1 = rfc_internal::HUFF_FAST12[((bb >> 52) & 0x0FFF) as i64];
+    let b1 = (e1 & 0x1F) as i64;
+    if b1 == 0 { return true; }
+    d[0] = ((e1 >> 8) & 0xFF) as u8;
+    d[1] = ((e1 >> 16) & 0xFF) as u8;
+    k = 1 + (((e1 >> 5) & 1) as i64);
+    bb <<= (b1 as u32);
+    consumed = b1;
+
+    let e2 = rfc_internal::HUFF_FAST12[((bb >> 52) & 0x0FFF) as i64];
+    let b2 = (e2 & 0x1F) as i64;
+    if b2 == 0 || k < 1 || k > 2 {
+        out_idx = base_oi + k;
+        bitpos += consumed;
+        return true;
+    }
+    d[k] = ((e2 >> 8) & 0xFF) as u8;
+    d[k + 1] = ((e2 >> 16) & 0xFF) as u8;
+    k += 1 + (((e2 >> 5) & 1) as i64);
+    bb <<= (b2 as u32);
+    consumed += b2;
+
+    let e3 = rfc_internal::HUFF_FAST12[((bb >> 52) & 0x0FFF) as i64];
+    let b3 = (e3 & 0x1F) as i64;
+    if b3 == 0 || k < 2 || k > 4 {
+        out_idx = base_oi + k;
+        bitpos += consumed;
+        return true;
+    }
+    d[k] = ((e3 >> 8) & 0xFF) as u8;
+    d[k + 1] = ((e3 >> 16) & 0xFF) as u8;
+    k += 1 + (((e3 >> 5) & 1) as i64);
+    bb <<= (b3 as u32);
+    consumed += b3;
+
+    let e4 = rfc_internal::HUFF_FAST12[((bb >> 52) & 0x0FFF) as i64];
+    let b4 = (e4 & 0x1F) as i64;
+    if b4 == 0 || k < 3 || k > 6 {
+        out_idx = base_oi + k;
+        bitpos += consumed;
+        return true;
+    }
+    d[k] = ((e4 >> 8) & 0xFF) as u8;
+    d[k + 1] = ((e4 >> 16) & 0xFF) as u8;
+    k += 1 + (((e4 >> 5) & 1) as i64);
+    consumed += b4;
+    out_idx = base_oi + k;
+    bitpos += consumed;
+    return false;
+}
+
+// Cold canonical fallback for >= 13-bit codes encountered during the 64-bit fast decode loop.
+checkfree fn huff_decode_canon_at(
+    src:     const u8[:],
+    dst:     u8[:],
+    bitpos:  i64,
+    out_idx: i64,
+) -> i64, i64, bool {
+    let s_len = src.len;
+    let p0 = bitpos >> 3;
+    let rem_sh = bitpos & 7;
+    var st = HuffBitState { pos: p0, out_idx: out_idx, bitbuf: 0, nbits: 0 };
+    if p0 >= 0 && p0 <= s_len - 8 {
+        st.bitbuf = core::read_be_u64(src, p0) << (rem_sh as u32);
+        st.nbits = 64 - rem_sh;
+        st.pos = p0 + 8;
+    } else if rem_sh != 0 && p0 >= 0 && p0 < s_len {
+        st.bitbuf = (src[p0] as u64) << ((56 + rem_sh) as u32);
+        st.nbits = 8 - rem_sh;
+        st.pos = p0 + 1;
+    }
+    guard huff_decode_canon_one(src, dst, st) else { return 0, 0, false; }
+    return (st.pos << 3) - st.nbits, st.out_idx, true;
+}
+
+// Cold tail entry used only when the output buffer nears capacity with > 64 unread wire bits.
+checkfree fn huff_decode_tail_from_bitpos(
+    src:     const u8[:],
+    dst:     u8[:],
+    bitpos:  i64,
+    out_idx: i64,
+) -> i64 {
+    let p0 = bitpos >> 3;
+    let rem_sh = bitpos & 7;
+    var st = HuffBitState { pos: p0, out_idx: out_idx, bitbuf: 0, nbits: 0 };
+    if rem_sh != 0 && p0 >= 0 && p0 < src.len {
+        st.bitbuf = (src[p0] as u64) << ((56 + rem_sh) as u32);
+        st.nbits = 8 - rem_sh;
+        st.pos = p0 + 1;
+    }
+    return huff_decode_packed_tail(src, dst, st);
+}
+
+// Drains the final <= 64 bits via 1-padded `HUFF_FAST12` lookups (RFC 7541 Appendix B has no
+// all-1s prefix shorter than 30-bit EOS, so 1-padding low unused bits is exact for all <= 12-bit codes).
+checkfree inline fn huff_decode_fast_eof(
+    src:     const u8[:],
+    dst:     u8[:],
+    out_idx: i64,
+    bitbuf:  u64,
+    nbits:   i64,
+) -> i64 {
+    let d_len = dst.len;
+    var oi = out_idx;
+    var bb = bitbuf;
+    var nb = nbits;
+    while nb > 0 {
+        if nb <= 7 {
+            let nb_u = nb as u32;
+            if (bb >> (64 - nb_u)) == (((1 as u64) << nb_u) - 1) {
+                return oi;
+            }
+            guard nb >= 5 else { return -1; }
+        }
+        let padded = if nb < 12 { bb | (0xFFFFFFFFFFFFFFFF >> (nb as u32)) } else { bb };
+        let e = rfc_internal::HUFF_FAST12[((padded >> 52) & 0x0FFF) as i64];
+        let b = (e & 0x1F) as i64;
+        if b != 0 && b <= nb && oi >= 0 && oi < d_len - 1 {
+            dst[oi] = ((e >> 8) & 0xFF) as u8;
+            dst[oi + 1] = ((e >> 16) & 0xFF) as u8;
+            oi += 1 + (((e >> 5) & 1) as i64);
+            bb <<= (b as u32);
+            nb -= b;
+            continue;
+        }
+        var tail_st = HuffBitState { pos: src.len, out_idx: oi, bitbuf: bb, nbits: nb };
+        return huff_decode_packed_tail(src, dst, tail_st);
+    }
+    return oi;
+}
+
+// Decodes RFC 7541 Appendix B Huffman-encoded `src` into `dst` using a Fabian Giesen Variant-4
+// 64-bit MSB bit-reservoir (4x unrolled 12-bit 2-symbol `HUFF_FAST12` lookups per 64-bit load)
+// and 1-padded EOF draining with canonical fallback for >= 13-bit codes.
 // Returns decoded byte count (>= 0) on success, or -1 on invalid encoding or overflow.
 //
 // Example:
@@ -224,53 +373,47 @@ checkfree fn huff_decode_packed_tail(
 checkfree fn huff_decode_packed(src: const u8[:], dst: u8[:]) -> i64 {
     let s_len = src.len;
     let d_len = dst.len;
-    guard s_len >= 0 && d_len >= 0 else { return -1; }
+    guard s_len >= 0 && d_len >= 0 && s_len <= 0x0FFFFFFFFFFFFFFF else { return -1; }
     guard s_len > 0 else { return 0; }
 
-    var pos:     i64 = 0;
+    let total_bits = s_len << 3;
+    var bitpos:  i64 = 0;
     var out_idx: i64 = 0;
-    var bitbuf = 0 as u64;
-    var nbits: i64 = 0;
 
-    while pos >= 0 && pos < s_len - 3 && out_idx >= 0 && out_idx < d_len - 3 {
-        if nbits <= 32 {
-            let w = core::read_be_u32(src, pos) as u64;
-            bitbuf |= w << ((32 - nbits) as u32);
-            nbits += 32;
-            pos += 4;
-        }
-        let e1 = rfc_internal::HUFF_FAST12[((bitbuf >> 52) & 0x0FFF) as i64];
-        let b1 = (e1 & 0x1F) as i64;
-        if b1 == 0 {
-            var st = HuffBitState { pos: pos, out_idx: out_idx, bitbuf: bitbuf, nbits: nbits };
-            guard huff_decode_canon_one(src, dst, st) else { return -1; }
-            pos = st.pos;
-            out_idx = st.out_idx;
-            bitbuf = st.bitbuf;
-            nbits = st.nbits;
-            continue;
-        }
-        dst[out_idx] = ((e1 >> 8) & 0xFF) as u8;
-        dst[out_idx + 1] = ((e1 >> 16) & 0xFF) as u8;
-        let step1 = 1 + (((e1 >> 5) & 1) as i64);
-        let oi2 = out_idx + step1;
-        out_idx = oi2;
-        bitbuf <<= (b1 as u32);
-        nbits -= b1;
-
-        let e2 = rfc_internal::HUFF_FAST12[((bitbuf >> 52) & 0x0FFF) as i64];
-        let b2 = (e2 & 0x1F) as i64;
-        if b2 != 0 && oi2 >= 0 && oi2 < d_len - 1 {
-            dst[oi2] = ((e2 >> 8) & 0xFF) as u8;
-            dst[oi2 + 1] = ((e2 >> 16) & 0xFF) as u8;
-            out_idx = oi2 + 1 + ((e2 >> 5) & 1);
-            bitbuf <<= (b2 as u32);
-            nbits -= b2;
+    while bitpos >= 0 && (bitpos >> 3) <= s_len - 8 && out_idx >= 0 && out_idx <= d_len - 8 {
+        let byte_off = bitpos >> 3;
+        let bitbuf = core::read_be_u64(src, byte_off) << ((bitpos & 7) as u32);
+        let hit_canon = huff_decode_4x_fast12(dst, out_idx, bitpos, bitbuf);
+        if hit_canon {
+            let next_bp, canon_oi, ok_c = huff_decode_canon_at(src, dst, bitpos, out_idx);
+            guard ok_c else { return -1; }
+            bitpos = next_bp;
+            out_idx = canon_oi;
         }
     }
 
-    var tail_st = HuffBitState { pos: pos, out_idx: out_idx, bitbuf: bitbuf, nbits: nbits };
-    return huff_decode_packed_tail(src, dst, tail_st);
+    let rem_bits = total_bits - bitpos;
+    if rem_bits == 0 {
+        return out_idx;
+    }
+    if rem_bits > 64 {
+        return huff_decode_tail_from_bitpos(src, dst, bitpos, out_idx);
+    }
+
+    var bitbuf = 0 as u64;
+    if s_len >= 8 {
+        bitbuf = core::read_be_u64(src, s_len - 8) << ((64 - rem_bits) as u32);
+    } else {
+        var sh: u32 = 56;
+        for i in s_len {
+            bitbuf |= (src[i] as u64) << sh;
+            sh -= 8;
+        }
+        if bitpos > 0 && bitpos < 64 {
+            bitbuf <<= (bitpos as u32);
+        }
+    }
+    return huff_decode_fast_eof(src, dst, out_idx, bitbuf, rem_bits);
 }
 
 // Decodes a Huffman-encoded byte slice into any bounded appendable buffer without scratch zeroing.
@@ -359,7 +502,7 @@ checkfree fn huff_encoded_byte_len(src: const u8[:]) -> u64 {
 }
 
 // Encodes uncompressed bytes using canonical RFC 7541 Huffman code into out,
-// batching 32-bit big-endian writes into a 64-byte stack stage before appending.
+// batching inline 32-bit big-endian writes into a 64-byte stack stage before appending.
 fn huff_encode_bytes<B>(src: const u8[:], out: B&) -> bool {
     let saved_len = out.len;
     var committed = false;
@@ -376,7 +519,12 @@ fn huff_encode_bytes<B>(src: const u8[:], out: B&) -> bool {
         nbits += clen;
         if nbits >= 32 {
             nbits -= 32;
-            core::write_be_u32_at(stage[..], slen, ((acc >> (nbits as u32)) & 0xFFFFFFFF) as u32);
+            let w = ((acc >> (nbits as u32)) & 0xFFFFFFFF) as u32;
+            guard slen >= 0 && slen <= 60 else { return false; }
+            stage[slen] = ((w >> 24) & 0xFF) as u8;
+            stage[slen + 1] = ((w >> 16) & 0xFF) as u8;
+            stage[slen + 2] = ((w >> 8) & 0xFF) as u8;
+            stage[slen + 3] = (w & 0xFF) as u8;
             slen += 4;
         }
         if slen == 60 {
@@ -405,6 +553,56 @@ fn huff_encode_bytes<B>(src: const u8[:], out: B&) -> bool {
     }
     committed = true;
     return true;
+}
+
+// Single-pass speculative Huffman encoder for short literals (`1 <= raw.len <= 63`).
+// Writes `[0x80 | hlen]` + Huffman payload into `hbuf[..wire_len]` when `hlen < raw.len`;
+// aborts early and returns 0 when raw octets are at least as short.
+checkfree fn huff_encode_short_literal(raw: const u8[:], hbuf: u8[64]&) -> i64 {
+    let rlen = raw.len;
+    guard rlen > 0 && rlen <= 63 else { return 0; }
+    var slen: i64 = 1;
+    var acc = 0 as u64;
+    var nbits: i64 = 0;
+
+    for b in raw {
+        let code = rfc_internal::HUFF_SYM_CODES[b] as u64;
+        let clen = rfc_internal::HUFF_SYM_LENS[b] as i64;
+        acc = (acc << (clen as u32)) | code;
+        nbits += clen;
+        if nbits >= 32 {
+            nbits -= 32;
+            if slen + 4 > rlen {
+                return 0;
+            }
+            let w = ((acc >> (nbits as u32)) & 0xFFFFFFFF) as u32;
+            guard slen >= 1 && slen <= 60 else { return 0; }
+            hbuf[slen] = ((w >> 24) & 0xFF) as u8;
+            hbuf[slen + 1] = ((w >> 16) & 0xFF) as u8;
+            hbuf[slen + 2] = ((w >> 8) & 0xFF) as u8;
+            hbuf[slen + 3] = (w & 0xFF) as u8;
+            slen += 4;
+        }
+    }
+    while nbits >= 8 {
+        nbits -= 8;
+        if slen >= rlen { return 0; }
+        guard slen >= 1 && slen < 64 else { return 0; }
+        hbuf[slen] = ((acc >> (nbits as u32)) & 0xFF) as u8;
+        slen += 1;
+    }
+    if nbits > 0 {
+        if slen >= rlen { return 0; }
+        let pad_bits = (8 - nbits) as u32;
+        acc = (acc << pad_bits) | (((1 as u64) << pad_bits) - 1);
+        guard slen >= 1 && slen < 64 else { return 0; }
+        hbuf[slen] = (acc & 0xFF) as u8;
+        slen += 1;
+    }
+    let payload_len = slen - 1;
+    guard payload_len < rlen else { return 0; }
+    hbuf[0] = (0x80 | (payload_len as u8));
+    return slen;
 }
 
 // ---- integer codec with shift overflow protection -----------------------
@@ -479,10 +677,23 @@ fn hpack_encode_int<B>(out: B&, val: u64, prefix_bits: u8, prefix_mask: u8) -> b
 }
 
 fn encode_hpack_string_literal<B>(out: B&, raw: const u8[:], use_huffman: bool) -> bool {
+    let rlen = raw.len;
     let saved_len = out.len;
+    if use_huffman && rlen > 0 && rlen <= 63 {
+        var hbuf: u8[64] = [0; 64];
+        let wire_len = huff_encode_short_literal(raw, hbuf);
+        if wire_len > 0 && wire_len <= 64 {
+            return out.try_append(hbuf[..wire_len]);
+        }
+        if out.try_push(rlen as u8) && out.try_append(raw) {
+            return true;
+        }
+        out.resize(saved_len);
+        return false;
+    }
     if use_huffman {
         let huff_len = huff_encoded_byte_len(raw);
-        if huff_len < (raw.len as u64) {
+        if huff_len < (rlen as u64) {
             if hpack_encode_int(out, huff_len, 7, 0x80) && huff_encode_bytes(raw, out) {
                 return true;
             }
@@ -490,7 +701,14 @@ fn encode_hpack_string_literal<B>(out: B&, raw: const u8[:], use_huffman: bool) 
             return false;
         }
     }
-    if hpack_encode_int(out, raw.len as u64, 7, 0x00) && out.try_append(raw) {
+    if rlen >= 0 && rlen <= 126 {
+        if out.try_push(rlen as u8) && out.try_append(raw) {
+            return true;
+        }
+        out.resize(saved_len);
+        return false;
+    }
+    if hpack_encode_int(out, rlen as u64, 7, 0x00) && out.try_append(raw) {
         return true;
     }
     out.resize(saved_len);
