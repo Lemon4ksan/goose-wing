@@ -9,6 +9,8 @@
 import wing from "../..";
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http3 = wing_http3;
@@ -33,8 +35,8 @@ fn decode_hex_or_dash(hex_s: const u8[:], dst: u8[>..]&) -> bool {
     guard (hex_s.len % 2) == 0 else { return false; }
     var i: i64 = 0;
     while i + 1 < hex_s.len {
-        let hi = core::hex_digit_to_val(hex_s[i]);
-        let lo = core::hex_digit_to_val(hex_s[i + 1]);
+        let hi = goose_core::hex_digit_to_val(hex_s[i]);
+        let lo = goose_core::hex_digit_to_val(hex_s[i + 1]);
         guard hi >= 0 && lo >= 0 else {
             dst.clear();
             return false;
@@ -51,7 +53,7 @@ fn append_hex_or_dash(out: u8[>..]&, s: const u8[:]) {
         return;
     }
     for b in s {
-        core::format_u8_hex(b, out, false);
+        goose_core::format_u8_hex(b, out, false);
     }
 }
 
@@ -163,7 +165,7 @@ fn run_decode_batch(raw_batch: const u8[:]) {
             end += 1;
         }
         let line = raw_batch[pos..end].trim_end_byte('\r');
-        pos = core::add_sat_i64(end, 1);
+        pos = goose_core::add_sat_i64(end, 1);
         if line.len > 0 {
             handle_decode_line(line, tbl, cur_stream, raw_buf, fields_out, decoded);
         }
@@ -294,7 +296,7 @@ fn run_encode_batch(raw_batch: const u8[:], use_huff: bool) {
             end += 1;
         }
         let line = raw_batch[pos..end].trim_end_byte('\r');
-        pos = core::add_sat_i64(end, 1);
+        pos = goose_core::add_sat_i64(end, 1);
         if line.len > 0 {
             handle_encode_line(
                 line, tbl, cur_stream, items, use_huff,

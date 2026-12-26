@@ -16,6 +16,7 @@
 namespace wing_tls;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record;
@@ -88,8 +89,8 @@ fn snapshot_ktls_keys_locked(idx: i64) -> KtlsAttachSnapshot {
     snap.tx_iv = slot.tx_iv;
     snap.rx_key = slot.rx_key;
     snap.rx_iv = slot.rx_iv;
-    core::write_be_u64_at(snap.tx_seq_be[..], 0, slot.tx_seq);
-    core::write_be_u64_at(snap.rx_seq_be[..], 0, slot.rx_seq);
+    goose_core::write_be_u64_at(snap.tx_seq_be[..], 0, slot.tx_seq);
+    goose_core::write_be_u64_at(snap.rx_seq_be[..], 0, slot.rx_seq);
     snap.ok = true;
     return snap;
 }
@@ -266,7 +267,7 @@ fn send_new_session_ticket(
 
     var age_bytes: u8[4] = [0; 4];
     guard core::csprng_fill(age_bytes[..]) else { return false; }
-    let ticket_age_add = core::read_be_u32(age_bytes[..], 0);
+    let ticket_age_add = goose_core::read_be_u32(age_bytes[..], 0);
 
     var nst_body: u8[..2048] = [];
     guard tls_internal::encode_new_session_ticket(

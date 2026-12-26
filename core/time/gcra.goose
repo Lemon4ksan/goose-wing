@@ -19,8 +19,7 @@
 namespace wing_core;
 
 import std;
-import core.math.ct;
-import core.math.arithmetic;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 const GCRA_NS_PER_SEC:         u64 = 1000000000;
 const GCRA_MAX_CLOCK_DRIFT_NS: u64 = 5000000000; // 5 s backward clock-step clamp bound
@@ -49,8 +48,8 @@ struct GcraDecision {
 checkfree fn new_gcra_rule(rate_per_sec: u64, burst_capacity: u64) -> GcraRule {
     let r = max(rate_per_sec, 1);
     let t_ns = max(GCRA_NS_PER_SEC / r, 1);
-    let tau_ns = mul_sat_u64(t_ns, burst_capacity);
-    let win_ns = add_sat_u64(tau_ns, t_ns);
+    let tau_ns = goose_core::mul_sat_u64(t_ns, burst_capacity);
+    let win_ns = goose_core::add_sat_u64(tau_ns, t_ns);
     return GcraRule {
         emission_ns:     t_ns,
         tau_ns:          tau_ns,
@@ -67,18 +66,18 @@ checkfree fn gcra_clamp_drift(
     limit_window: u64,
     floor_tat:    u64 = 0,
 ) -> u64 {
-    let drift_threshold = add_sat_u64(limit_window, GCRA_MAX_CLOCK_DRIFT_NS);
-    let max_future = ct_max_u64(add_sat_u64(now_ns, drift_threshold), floor_tat);
+    let drift_threshold = goose_core::add_sat_u64(limit_window, GCRA_MAX_CLOCK_DRIFT_NS);
+    let max_future = goose_core::ct_max_u64(goose_core::add_sat_u64(now_ns, drift_threshold), floor_tat);
     guard tat_old > max_future else { return tat_old; }
     // Defense(gcra-floor-clamp): Never drop a penalized peer below floor_tat on backward clock steps.
-    return ct_max_u64(add_sat_u64(now_ns, limit_window), floor_tat);
+    return goose_core::ct_max_u64(goose_core::add_sat_u64(now_ns, limit_window), floor_tat);
 }
 
 checkfree inline fn gcra_remaining_burst(rule: const GcraRule&, tat_new: u64, now_ns: u64) -> u64 {
     let t_safe = max(rule.emission_ns, 1);
-    let baseline = add_sat_u64(now_ns, t_safe);
+    let baseline = goose_core::add_sat_u64(now_ns, t_safe);
     guard tat_new > baseline else { return rule.max_burst; }
-    let diff = sub_sat_u64(tat_new, baseline);
+    let diff = goose_core::sub_sat_u64(tat_new, baseline);
     guard rule.tau_ns > diff else { return 0; }
     return min((rule.tau_ns - diff) / t_safe, rule.max_burst);
 }
@@ -92,13 +91,13 @@ checkfree fn gcra_eval(
     now_ns:    u64,
     floor_tat: u64 = 0,
 ) -> GcraDecision, u64 {
-    let max_cells = add_sat_u64(rule.max_burst, 1);
-    let delta = mul_sat_u64(cost, rule.emission_ns);
+    let max_cells = goose_core::add_sat_u64(rule.max_burst, 1);
+    let delta = goose_core::mul_sat_u64(cost, rule.emission_ns);
     guard cost > 0 && cost <= max_cells && delta <= rule.limit_window_ns else {
         let over_retry = if cost == 0 {
             0
         } else {
-            max(sub_sat_u64(delta, rule.limit_window_ns), 1)
+            max(goose_core::sub_sat_u64(delta, rule.limit_window_ns), 1)
         };
         let dec = GcraDecision {
             allowed:               false,
@@ -111,13 +110,13 @@ checkfree fn gcra_eval(
         return dec, tat_ns;
     }
     let tat_old = gcra_clamp_drift(tat_ns, now_ns, rule.limit_window_ns, floor_tat);
-    let tat_base = ct_max_u64(now_ns, tat_old);
+    let tat_base = goose_core::ct_max_u64(now_ns, tat_old);
     // Defense(gcra-sat-bypass): compare owed <= headroom instead of sub_sat(add_sat(tat_base, delta), win)
     // so saturating tat_new or limit_window_ns at U64_MAX cannot collapse t_allow to 0 and fail open.
-    let owed = sub_sat_u64(tat_base, now_ns);
-    let headroom = sub_sat_u64(rule.limit_window_ns, delta);
+    let owed = goose_core::sub_sat_u64(tat_base, now_ns);
+    let headroom = goose_core::sub_sat_u64(rule.limit_window_ns, delta);
     guard owed <= headroom else {
-        let retry_after = sub_sat_u64(owed, headroom);
+        let retry_after = goose_core::sub_sat_u64(owed, headroom);
         let clamped_tat = if tat_old < tat_ns { tat_old } else { tat_ns };
         let dec = GcraDecision {
             allowed:               false,
@@ -129,9 +128,9 @@ checkfree fn gcra_eval(
         };
         return dec, clamped_tat;
     }
-    let tat_new = add_sat_u64(tat_base, delta);
+    let tat_new = goose_core::add_sat_u64(tat_base, delta);
     let rem = gcra_remaining_burst(rule, tat_new, now_ns);
-    let reset_after = sub_sat_u64(tat_new, now_ns);
+    let reset_after = goose_core::sub_sat_u64(tat_new, now_ns);
     let dec = GcraDecision {
         allowed:               true,
         remaining_burst:       rem,
@@ -177,8 +176,8 @@ checkfree fn gcra_penalize(
 ) {
     guard penalty_ns > 0 else { return; }
     let tat_old = gcra_clamp_drift(tat_ns, now_ns, rule.limit_window_ns, floor_tat);
-    let tat_base = ct_max_u64(now_ns, tat_old);
-    let new_tat = add_sat_u64(tat_base, penalty_ns);
+    let tat_base = goose_core::ct_max_u64(now_ns, tat_old);
+    let new_tat = goose_core::add_sat_u64(tat_base, penalty_ns);
     tat_ns = new_tat;
-    floor_tat = ct_max_u64(floor_tat, new_tat);
+    floor_tat = goose_core::ct_max_u64(floor_tat, new_tat);
 }

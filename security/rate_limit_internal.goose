@@ -16,6 +16,7 @@
 namespace wing_security_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 
@@ -29,10 +30,10 @@ const GCRA_U64_MAX:            u64 = 0xFFFFFFFFFFFFFFFF;
 
 // Clamps TAT if system clock drifted or jumped backward into the past, preserving explicit penalty floors.
 inline fn clamp_clock_drift(tat_old: u64, now_ns: u64, limit_window: u64, floor_tat: u64 = 0) -> u64 {
-    let drift_threshold = core::add_sat_u64(limit_window, GCRA_MAX_CLOCK_DRIFT_NS);
-    let max_future = core::ct_max_u64(core::add_sat_u64(now_ns, drift_threshold), floor_tat);
+    let drift_threshold = goose_core::add_sat_u64(limit_window, GCRA_MAX_CLOCK_DRIFT_NS);
+    let max_future = goose_core::ct_max_u64(goose_core::add_sat_u64(now_ns, drift_threshold), floor_tat);
     guard tat_old > max_future else { return tat_old; }
-    return core::add_sat_u64(now_ns, limit_window);
+    return goose_core::add_sat_u64(now_ns, limit_window);
 }
 
 // Calculates remaining burst allowance after admission without underflow or overflow hazards.
@@ -44,9 +45,9 @@ inline fn calc_remaining_burst(
     now_ns:    u64,
 ) -> u64 {
     let t_safe = max(t_ns, 1);
-    let baseline = core::add_sat_u64(now_ns, t_safe);
+    let baseline = goose_core::add_sat_u64(now_ns, t_safe);
     guard tat_new > baseline else { return max_burst; }
-    let diff = core::sub_sat_u64(tat_new, baseline);
+    let diff = goose_core::sub_sat_u64(tat_new, baseline);
     guard tau_ns > diff else { return 0; }
     return min((tau_ns - diff) / t_safe, max_burst);
 }
@@ -61,11 +62,11 @@ fn eval_gcra_config(
     let t = config.emission_interval_ns;
     let tau = config.tau_ns;
     let limit_window = config.limit_window_ns;
-    let max_cells = core::add_sat_u64(config.max_burst, 1);
-    let delta = core::mul_sat_u64(cost, t);
+    let max_cells = goose_core::add_sat_u64(config.max_burst, 1);
+    let delta = goose_core::mul_sat_u64(cost, t);
 
     guard cost > 0 && cost <= max_cells && delta <= limit_window else {
-        let over_retry = if cost == 0 { 0 } else { max(core::sub_sat_u64(delta, limit_window), 1) };
+        let over_retry = if cost == 0 { 0 } else { max(goose_core::sub_sat_u64(delta, limit_window), 1) };
         return security::GcraDecision {
             allowed:               false,
             remaining_burst:       0,
@@ -78,10 +79,10 @@ fn eval_gcra_config(
     }
 
     let tat_old = clamp_clock_drift(initial_tat, now_ns, limit_window, floor_tat);
-    let tat_base = core::ct_max_u64(now_ns, tat_old);
-    let tat_new = core::add_sat_u64(tat_base, delta);
-    let t_allow = core::sub_sat_u64(tat_new, limit_window);
-    let retry_after = core::sub_sat_u64(t_allow, now_ns);
+    let tat_base = goose_core::ct_max_u64(now_ns, tat_old);
+    let tat_new = goose_core::add_sat_u64(tat_base, delta);
+    let t_allow = goose_core::sub_sat_u64(tat_new, limit_window);
+    let retry_after = goose_core::sub_sat_u64(t_allow, now_ns);
 
     guard now_ns >= t_allow else {
         let clamped_tat = if tat_old < initial_tat { tat_old } else { initial_tat };
@@ -96,7 +97,7 @@ fn eval_gcra_config(
     }
 
     let rem = calc_remaining_burst(tau, t, config.max_burst, tat_new, now_ns);
-    let reset_after = core::sub_sat_u64(tat_new, now_ns);
+    let reset_after = goose_core::sub_sat_u64(tat_new, now_ns);
 
     return security::GcraDecision {
         allowed:         true,
@@ -153,7 +154,7 @@ fn push_new_client_slot(
     var new_entry = security::GatewayClientEntry { in_use: false, .. };
     guard populate_entry(new_entry, client_id, now_ns) else { return 0, false; }
     guard limiter.entries.try_push(new_entry) else { return 0, false; }
-    return core::sub_sat_i64(limiter.entries.len, 1), true;
+    return goose_core::sub_sat_i64(limiter.entries.len, 1), true;
 }
 
 // Defense(gcra-slot-reuse-reset): Reuses deactivated !in_use slots before growing
@@ -192,14 +193,14 @@ inline fn record_client_admission(
     dec:     const security::GcraDecision&,
 ) {
     if dec.allowed {
-        limiter.total_allowed = core::add_sat_u64(limiter.total_allowed, 1);
+        limiter.total_allowed = goose_core::add_sat_u64(limiter.total_allowed, 1);
         guard slot >= 0 && slot < limiter.entries.len else { return; }
         limiter.entries[slot].consecutive_rejects = 0;
     } else {
-        limiter.total_rejected = core::add_sat_u64(limiter.total_rejected, 1);
+        limiter.total_rejected = goose_core::add_sat_u64(limiter.total_rejected, 1);
         guard slot >= 0 && slot < limiter.entries.len else { return; }
         let entry .= limiter.entries[slot];
-        let next_rej = core::add_sat_u64(entry.consecutive_rejects, 1);
+        let next_rej = goose_core::add_sat_u64(entry.consecutive_rejects, 1);
         entry.consecutive_rejects = min(next_rej, 0xFFFFFFFF) as u32;
     }
 }
@@ -209,9 +210,9 @@ inline fn record_fallback_admission(
     dec:     const security::GcraDecision&,
 ) {
     if dec.allowed {
-        limiter.total_allowed = core::add_sat_u64(limiter.total_allowed, 1);
+        limiter.total_allowed = goose_core::add_sat_u64(limiter.total_allowed, 1);
     } else {
-        limiter.total_rejected = core::add_sat_u64(limiter.total_rejected, 1);
+        limiter.total_rejected = goose_core::add_sat_u64(limiter.total_rejected, 1);
     }
 }
 
@@ -221,7 +222,7 @@ inline fn should_evict_client(
     now_ns:      u64,
 ) -> bool {
     guard entry.in_use else { return false; }
-    let idle_time = core::sub_sat_u64(now_ns, entry.last_seen_ns);
+    let idle_time = goose_core::sub_sat_u64(now_ns, entry.last_seen_ns);
     return idle_time > max_idle_ns && entry.cell.tat_ns <= now_ns;
 }
 
@@ -261,7 +262,7 @@ fn allocate_shard_slot(shard: security::GcraShard&, now_ns: u64) -> i64, bool {
         }
     }
     if shard.slots.try_push(security::KeyedGcraSlot { active: false, .. }) {
-        return core::sub_sat_i64(shard.slots.len, 1), true;
+        return goose_core::sub_sat_i64(shard.slots.len, 1), true;
     }
     guard shard.slots.len > 0 else { return 0, false; }
     var idle_idx: i64 = -1;
@@ -286,11 +287,11 @@ fn admit_or_reject_new_rate_limit_slot(
     now_ns:    u64,
 ) -> security::RateLimitDecision {
     let t = max(limiter.quota.emission_interval_ns, 1);
-    let limit_window = core::add_sat_u64(limiter.quota.delay_tolerance_ns, t);
-    let max_cells = core::add_sat_u64(limiter.quota.burst, 1);
-    let delta = core::mul_sat_u64(cost_n, t);
+    let limit_window = goose_core::add_sat_u64(limiter.quota.delay_tolerance_ns, t);
+    let max_cells = goose_core::add_sat_u64(limiter.quota.burst, 1);
+    let delta = goose_core::mul_sat_u64(cost_n, t);
     if cost_n == 0 || cost_n > max_cells || delta > limit_window {
-        let excess = if cost_n == 0 { 0 } else { max(core::sub_sat_u64(delta, limit_window), 1) };
+        let excess = if cost_n == 0 { 0 } else { max(goose_core::sub_sat_u64(delta, limit_window), 1) };
         return security::RateLimitDecision.Rejected {
             retry_after_ns:        excess,
             current_tat_ns:        0,
@@ -315,7 +316,7 @@ fn admit_or_reject_new_rate_limit_slot(
     for &slot in shard.slots {
         min_tat = min(min_tat, slot.cell.tat_ns);
     }
-    let retry_ns = core::sub_sat_u64(min_tat, now_ns);
+    let retry_ns = goose_core::sub_sat_u64(min_tat, now_ns);
     return security::RateLimitDecision.Rejected {
         retry_after_ns: if retry_ns > 0 { retry_ns } else { limiter.quota.emission_interval_ns },
         current_tat_ns: min_tat,
@@ -325,24 +326,24 @@ fn admit_or_reject_new_rate_limit_slot(
 inline fn advance_probabilistic_sample_slot(pgcra: security::ProbabilisticGcra&, rate: u64) -> bool {
     if !pgcra.initialized || pgcra.rng_state == 0 {
         pgcra.rng_state = core::sim_entropy_u64() ^ 0x853c49e6748fea9b;
-        let init_mix = core::splitmix64(pgcra.rng_state);
+        let init_mix = goose_core::splitmix64(pgcra.rng_state);
         pgcra.window_pos = 0;
-        pgcra.window_target = core::fast_range_biased_u64(init_mix, rate);
+        pgcra.window_target = goose_core::fast_range_biased_u64(init_mix, rate);
         pgcra.initialized = true;
     } else if pgcra.window_pos >= rate {
-        let next_mix = core::splitmix64(pgcra.rng_state);
+        let next_mix = goose_core::splitmix64(pgcra.rng_state);
         pgcra.window_pos = 0;
-        pgcra.window_target = core::fast_range_biased_u64(next_mix, rate);
+        pgcra.window_target = goose_core::fast_range_biased_u64(next_mix, rate);
     }
     let sampled = pgcra.window_pos == pgcra.window_target;
-    pgcra.window_pos = core::add_sat_u64(pgcra.window_pos, 1);
+    pgcra.window_pos = goose_core::add_sat_u64(pgcra.window_pos, 1);
     return sampled;
 }
 
 inline fn ceil_ns_to_sec(ns: u64) -> u64 {
     if ns == 0 { return 0; }
     if ns <= 1000000000 { return 1; }
-    return core::add_sat_u64(ns, 999999999) / 1000000000;
+    return goose_core::add_sat_u64(ns, 999999999) / 1000000000;
 }
 
 fn find_header_hash_entry_idx(
@@ -379,7 +380,7 @@ inline fn try_overwrite_ratelimit_entry_same_len(
     let v_begin: i64 = e.values_begin;
     let v_end:   i64 = e.values_end;
     guard v_begin >= 0 && v_begin <= v_end && v_end <= map.raw_buf.len else { return false; }
-    guard core::sub_sat_i64(v_end, v_begin) == val_str.len else { return false; }
+    guard goose_core::sub_sat_i64(v_end, v_begin) == val_str.len else { return false; }
     if map.raw_buf[v_begin..v_end] == val_str {
         return true;
     }
@@ -395,10 +396,10 @@ fn set_ratelimit_u64_header(
     val:   u64,
 ) {
     let idx, found = find_header_hash_entry_idx(map, name, hname, wk_id);
-    let needed = core::add_sat_i64(name.len, 24);
+    let needed = goose_core::add_sat_i64(name.len, 24);
     if !found &&
         map.entries.len < 128 &&
-        core::add_sat_i64(map.raw_buf.len, needed) <= 8192 {
+        goose_core::add_sat_i64(map.raw_buf.len, needed) <= 8192 {
         let n_begin = map.raw_buf.len as u16;
         map.raw_buf.append(name);
         let n_end = map.raw_buf.len as u16;
@@ -439,11 +440,11 @@ fn sample_gcra_jitter_ns(jitter: const security::GcraJitter&, prng_state: u64&) 
         let seeded = core::sim_entropy_u64() ^ 0x853c49e6748fea9b;
         prng_state = if seeded != 0 { seeded } else { 0x853c49e6748fea9b };
     }
-    let mixed = core::splitmix64(prng_state);
-    let span = (core::sub_sat_i64(jitter.max_ns, min_val)) as u64;
-    let rem = core::fast_range_biased_u64(mixed, span);
+    let mixed = goose_core::splitmix64(prng_state);
+    let span = (goose_core::sub_sat_i64(jitter.max_ns, min_val)) as u64;
+    let rem = goose_core::fast_range_biased_u64(mixed, span);
     let offset = (min(rem, 0x7FFFFFFFFFFFFFFF)) as i64;
-    return core::add_sat_i64(min_val, offset);
+    return goose_core::add_sat_i64(min_val, offset);
 }
 
 // ---- EdgeRateLimiter thread-local arena & open-addressed hash table --------
@@ -481,7 +482,7 @@ var g_rl_thread_tag = 0 as u64;
 inline fn generate_rl_csprng_seed() -> u64 {
     let r, ok = core::csprng_u64();
     var seed = if ok { r } else { core::sim_entropy_u64() ^ core::as_nanos(core::monotonic_now()) };
-    seed = core::splitmix64(seed);
+    seed = goose_core::splitmix64(seed);
     return if seed != 0 { seed } else { 0x9e3779b97f4a7c15 };
 }
 
@@ -526,7 +527,7 @@ inline fn clamp_edge_max_clients(max_clients: i64) -> i64 {
 
 fn calc_edge_bucket_cap(eff_max: i64) -> i64 {
     let target = min((eff_max * 2) as u64, 0x20000000);
-    return max(EDGE_MIN_BUCKET_CAP, core::next_pow2_u64(target) as i64);
+    return max(EDGE_MIN_BUCKET_CAP, goose_core::next_pow2_u64(target) as i64);
 }
 
 fn clear_edge_arena_slot(slot_idx: i64) {
@@ -687,7 +688,7 @@ fn release_edge_arena_slot(slot_idx: i64, generation: u64, thread_tag: u64) {
 
 fn edge_hash_start_pos(client_id: const u8[:], hash_seed: u64, buckets_cap: i64) -> i64 {
     let cap_pos = max(buckets_cap, 1);
-    let mask = (core::sub_sat_i64(cap_pos, 1)) as u64;
+    let mask = (goose_core::sub_sat_i64(cap_pos, 1)) as u64;
     let masked = keyed_hash_u64(client_id, hash_seed) & mask;
     return (min(masked, 0x7FFFFFFFFFFFFFFF)) as i64;
 }
@@ -698,7 +699,7 @@ inline fn edge_bucket_matches(
     client_id: const u8[:],
 ) -> bool {
     guard b_val >= 0 && b_val < meta.entries_len else { return false; }
-    let e .= g_edge_rl_entries[core::add_sat_i64(meta.entries_offset, b_val)];
+    let e .= g_edge_rl_entries[goose_core::add_sat_i64(meta.entries_offset, b_val)];
     return e.in_use && e.client_id[..] == client_id;
 }
 
@@ -793,9 +794,9 @@ fn edge_pick_clock_victim(
 
 inline fn edge_write_bucket_slot(slot_idx: i64, bucket_rel: i64, local_idx: i64) {
     let meta .= g_edge_rl_slots[slot_idx].value;
-    let abs_b = core::add_sat_i64(meta.buckets_offset, bucket_rel);
+    let abs_b = goose_core::add_sat_i64(meta.buckets_offset, bucket_rel);
     if g_edge_rl_buckets[abs_b] == EDGE_BUCKET_TOMBSTONE {
-        meta.tombstones = core::sub_sat_i64(meta.tombstones, 1);
+        meta.tombstones = goose_core::sub_sat_i64(meta.tombstones, 1);
     }
     g_edge_rl_buckets[abs_b] = local_idx;
 }
@@ -817,7 +818,7 @@ fn edge_evict_and_insert(
     );
     limiter.next_evict_cursor = next_cur;
     guard found_idle else { return 0, false, false; }
-    let abs_victim = core::add_sat_i64(meta.entries_offset, victim_local);
+    let abs_victim = goose_core::add_sat_i64(meta.entries_offset, victim_local);
     edge_remove_bucket_key(slot_idx, g_edge_rl_entries[abs_victim].client_id[..]);
     guard populate_entry(g_edge_rl_entries[abs_victim], client_id, now_ns) else {
         return 0, false, false;
@@ -845,7 +846,7 @@ fn edge_lookup_or_insert(
 
     let local_idx, empty_pos, first_tomb, found = edge_probe_bucket(idx, client_id);
     if found {
-        return core::add_sat_i64(meta.entries_offset, local_idx), false, true;
+        return goose_core::add_sat_i64(meta.entries_offset, local_idx), false, true;
     }
 
     var ins_bucket = if first_tomb >= 0 { first_tomb } else { empty_pos };
@@ -859,12 +860,12 @@ fn edge_lookup_or_insert(
     let eff_max = min(limiter.max_clients, meta.entries_cap);
     if meta.entries_len < eff_max {
         let new_local = meta.entries_len;
-        let abs_entry = core::add_sat_i64(meta.entries_offset, new_local);
+        let abs_entry = goose_core::add_sat_i64(meta.entries_offset, new_local);
         guard populate_entry(g_edge_rl_entries[abs_entry], client_id, now_ns) else {
             return 0, false, false;
         }
         edge_write_bucket_slot(idx, ins_bucket, new_local);
-        meta.entries_len = core::add_sat_i64(meta.entries_len, 1);
+        meta.entries_len = goose_core::add_sat_i64(meta.entries_len, 1);
         return abs_entry, false, true;
     }
     return edge_evict_and_insert(limiter, idx, client_id, ins_bucket, eff_max, now_ns);
@@ -876,11 +877,11 @@ inline fn record_edge_admission(
     dec:       const security::GcraDecision&,
 ) {
     if dec.allowed {
-        limiter.total_allowed = core::add_sat_u64(limiter.total_allowed, 1);
+        limiter.total_allowed = goose_core::add_sat_u64(limiter.total_allowed, 1);
         g_edge_rl_entries[abs_entry].consecutive_rejects = 0;
     } else {
-        limiter.total_rejected = core::add_sat_u64(limiter.total_rejected, 1);
-        let next_rej = core::add_sat_u64(g_edge_rl_entries[abs_entry].consecutive_rejects, 1);
+        limiter.total_rejected = goose_core::add_sat_u64(limiter.total_rejected, 1);
+        let next_rej = goose_core::add_sat_u64(g_edge_rl_entries[abs_entry].consecutive_rejects, 1);
         g_edge_rl_entries[abs_entry].consecutive_rejects = min(next_rej, 0xFFFFFFFF) as u32;
     }
 }
@@ -890,9 +891,9 @@ inline fn record_edge_fallback_admission(
     dec:     const security::GcraDecision&,
 ) {
     if dec.allowed {
-        limiter.total_allowed = core::add_sat_u64(limiter.total_allowed, 1);
+        limiter.total_allowed = goose_core::add_sat_u64(limiter.total_allowed, 1);
     } else {
-        limiter.total_rejected = core::add_sat_u64(limiter.total_rejected, 1);
+        limiter.total_rejected = goose_core::add_sat_u64(limiter.total_rejected, 1);
     }
 }
 

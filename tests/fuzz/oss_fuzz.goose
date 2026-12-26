@@ -8,6 +8,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace cookie = wing_cookie;
@@ -42,13 +44,13 @@ fn new_fdp(data: const u8[:]) -> FuzzedDataProvider {
 
 inline fn fdp_remaining(fdp: const FuzzedDataProvider&) -> i64 {
     if fdp.pos >= fdp.data.len { return 0; }
-    return core::sub_sat_i64(fdp.data.len, fdp.pos);
+    return goose_core::sub_sat_i64(fdp.data.len, fdp.pos);
 }
 
 fn fdp_consume_u8(fdp: FuzzedDataProvider&) -> u8 {
     if fdp.pos >= fdp.data.len { return 0; }
     let v = fdp.data[fdp.pos];
-    fdp.pos = core::add_sat_i64(fdp.pos, 1);
+    fdp.pos = goose_core::add_sat_i64(fdp.pos, 1);
     return v;
 }
 
@@ -70,13 +72,13 @@ fn fdp_consume_u32(fdp: FuzzedDataProvider&) -> u32 {
 
 fn fdp_consume_u64_in_range(fdp: FuzzedDataProvider&, low: u64, high: u64) -> u64 {
     if low >= high { return low; }
-    let span = core::sub_sat_u64(high, low);
+    let span = goose_core::sub_sat_u64(high, low);
     let raw: u64 = fdp_consume_u32(fdp);
     let _ = fdp_consume_u32(fdp);
     if span == 0xFFFFFFFFFFFFFFFF { return raw; }
-    let modulus = core::add_sat_u64(span, 1);
-    let _, scaled = core::mul_wide_u64(raw, modulus);
-    return core::add_sat_u64(low, scaled);
+    let modulus = goose_core::add_sat_u64(span, 1);
+    let _, scaled = goose_core::mul_wide_u64(raw, modulus);
+    return goose_core::add_sat_u64(low, scaled);
 }
 
 fn fdp_consume_bytes(fdp: FuzzedDataProvider&, max_len: i64) -> const u8[:] {
@@ -84,7 +86,7 @@ fn fdp_consume_bytes(fdp: FuzzedDataProvider&, max_len: i64) -> const u8[:] {
     if rem <= 0 || max_len <= 0 { return ""; }
     let take = min(rem, max_len);
     let start = fdp.pos;
-    let end = core::add_sat_i64(start, take);
+    let end = goose_core::add_sat_i64(start, take);
     fdp.pos = end;
     return fdp.data[start..end];
 }
@@ -105,7 +107,7 @@ struct FuzzRng {
 
 fn new_fuzz_rng(seed: u64) -> FuzzRng {
     let clk = core::monotonic_now().nanos;
-    let mixed = seed ^ core::mul_sat_u64(clk, 0x9E3779B97F4A7C15) ^ 0xBF58476D1CE4E5B9;
+    let mixed = seed ^ goose_core::mul_sat_u64(clk, 0x9E3779B97F4A7C15) ^ 0xBF58476D1CE4E5B9;
     return FuzzRng { state: if mixed == 0 { 0x94D049BB133111EB } else { mixed } };
 }
 
@@ -115,12 +117,12 @@ fn fuzz_rng_next(rng: FuzzRng&) -> u64 {
     x = x ^ (x << 25);
     x = x ^ (x >> 27);
     rng.state = x;
-    return core::mul_sat_u64(x, 0x2545F4914F6CDD1D);
+    return goose_core::mul_sat_u64(x, 0x2545F4914F6CDD1D);
 }
 
 fn fuzz_rng_bound(rng: FuzzRng&, bound: u64) -> u64 {
     if bound <= 1 { return 0; }
-    let _, scaled = core::mul_wide_u64(fuzz_rng_next(rng), bound);
+    let _, scaled = goose_core::mul_wide_u64(fuzz_rng_next(rng), bound);
     return scaled;
 }
 
@@ -174,7 +176,7 @@ fn mutate_single_byte_in_place<B>(op: u64, rng: FuzzRng&, buf: B&) {
         buf[idx] = buf[idx] ^ delta;
         return;
     }
-    let next_idx = core::add_sat_i64(idx, 1);
+    let next_idx = goose_core::add_sat_i64(idx, 1);
     if buf.len >= 2 && next_idx < buf.len && (fuzz_rng_next(rng) & 1) != 0 {
         let v16 = INTERESTING_U16[fuzz_rng_bound(rng, 9) as i64];
         buf[idx] = (v16 >> 8) as u8;
@@ -221,7 +223,7 @@ fn libfuzzer_mutate_inplace<B>(rng: FuzzRng&, buf: B&) {
 
 // Mixes a parser state transition or progress milestone into a 64-bit feature signature.
 inline fn fuzz_mix_state(acc: u64, tag: u64) -> u64 {
-    return core::mul_sat_u64(acc ^ tag, 0x100000001B3);
+    return goose_core::mul_sat_u64(acc ^ tag, 0x100000001B3);
 }
 
 fn fuzz_http1_auth_and_headers(data: const u8[:], sig: u64) -> u64 {
@@ -331,7 +333,7 @@ fn fuzz_stateful_header_map(data: const u8[:]) -> u64 {
     var ser:   u8[>..] = [];
     var steps: i64     = 0;
     while fdp_remaining(fdp) > 0 && steps < 20 {
-        steps = core::add_sat_i64(steps, 1);
+        steps = goose_core::add_sat_i64(steps, 1);
         let op = fdp_consume_u8(fdp) & 7;
         let klen = ((fdp_consume_u8(fdp) & 0x1F) as i64) | 1;
         let key = fdp_consume_bytes(fdp, klen);
@@ -373,7 +375,7 @@ fn verify_chunk_fsm_split_parity(data: const u8[:], oneshot_body: const u8[:], c
     let src = data[..consumed_len];
     while pos < src.len {
         let step = ((pos & 7) + 1);
-        let end = min(src.len, core::add_sat_i64(pos, step));
+        let end = min(src.len, goose_core::add_sat_i64(pos, step));
         var sub = src[pos..end];
         pos = end;
         while sub.len > 0 {
@@ -462,15 +464,15 @@ fn fuzz_target_http2_hpack_and_frames(data: const u8[:]) -> u64 {
 
     var cur:   i64 = 0;
     var steps: i64 = 0;
-    while core::add_sat_i64(cur, 9) <= data.len && steps < 32 {
-        let hdr_end = core::add_sat_i64(cur, 9);
+    while goose_core::add_sat_i64(cur, 9) <= data.len && steps < 32 {
+        let hdr_end = goose_core::add_sat_i64(cur, 9);
         let fh, err_fh = http2::parse_frame_header(data[cur..hdr_end]);
         cur = hdr_end;
-        steps = core::add_sat_i64(steps, 1);
+        steps = goose_core::add_sat_i64(steps, 1);
         if err_fh != 0 { break; }
         sig = fuzz_mix_state(sig, 0x2010 ^ (fh.frame_type as u64));
         let plen = fh.length as i64;
-        let pay_end = core::add_sat_i64(cur, plen);
+        let pay_end = goose_core::add_sat_i64(cur, plen);
         if plen < 0 || pay_end > data.len { break; }
         let payload = data[cur..pay_end];
         cur = pay_end;
@@ -497,7 +499,7 @@ fn fuzz_target_http2_session(data: const u8[:]) -> u64 {
     with_preface.append(rfc::H2_CLIENT_PREFACE[..]);
     let set_hdr = http2::FrameHeader { length: 0, frame_type: rfc::H2_FRAME_SETTINGS, flags: 0, stream_id: 0 };
     http2::encode_frame_header_to(set_hdr, with_preface);
-    let rem_cap = core::sub_sat_i64(with_preface.cap, with_preface.len);
+    let rem_cap = goose_core::sub_sat_i64(with_preface.cap, with_preface.len);
     let take = min(data.len, rem_cap);
     with_preface.append(data[..take]);
 
@@ -528,7 +530,7 @@ fn fuzz_target_http3_qpack(data: const u8[:]) -> u64 {
         let next_off, err = http3::qpack_process_encoder_instruction(tbl, enc_bytes, off);
         assert(tbl.used_bytes <= tbl.capacity_bytes && tbl.capacity_bytes <= tbl.max_capacity_bytes);
         assert(tbl.draining_index <= tbl.insert_count);
-        steps = core::add_sat_i64(steps, 1);
+        steps = goose_core::add_sat_i64(steps, 1);
         if err != http3::QpackError.None || next_off <= off {
             break;
         }
@@ -558,7 +560,7 @@ fn fuzz_target_http3_conn(data: const u8[:]) -> u64 {
 
     var steps: i64 = 0;
     while fdp_remaining(fdp) > 0 && steps < 16 {
-        steps = core::add_sat_i64(steps, 1);
+        steps = goose_core::add_sat_i64(steps, 1);
         let stream_sel = (fdp_consume_u8(fdp) & 0x07) as i64;
         let fin = fdp_consume_bool(fdp);
         let chunk_len = ((fdp_consume_u8(fdp) & 0x7F) as i64) | 1;
@@ -591,7 +593,7 @@ fn fuzz_target_quic_packets_and_frames(data: const u8[:]) -> u64 {
     while cur < data.len && steps < 64 {
         let prev = cur;
         let _, ok = quic::decode_frame_cursor(data, cur);
-        steps = core::add_sat_i64(steps, 1);
+        steps = goose_core::add_sat_i64(steps, 1);
         if !ok || cur <= prev { break; }
         sig = fuzz_mix_state(sig, 0x6020 ^ (cur as u64));
     }
@@ -643,7 +645,7 @@ fn fuzz_target_quic_rob_and_streams(data: const u8[:]) -> u64 {
 
     var steps: i64 = 0;
     while fdp_remaining(fdp) > 0 && steps < 32 {
-        steps = core::add_sat_i64(steps, 1);
+        steps = goose_core::add_sat_i64(steps, 1);
         let op = fdp_consume_u8(fdp) & 0x07;
         let offset = (fdp_consume_u16(fdp) as u64) & 0x1FFF;
         let fin = fdp_consume_bool(fdp);
@@ -656,7 +658,7 @@ fn fuzz_target_quic_rob_and_streams(data: const u8[:]) -> u64 {
         }
         var read_out: u8[..256] = [];
         let n_read = quic::read_contiguous(rbuf, read_out);
-        assert(rbuf.consumed_offset == core::add_sat_u64(prev_consumed, n_read));
+        assert(rbuf.consumed_offset == goose_core::add_sat_u64(prev_consumed, n_read));
 
         quic::record_received_pn(ack_ranges, offset);
         let _, _ = quic::build_ack_frame(ack_ranges, 10, true);
@@ -725,7 +727,7 @@ fn fuzz_target_tls13_deframer_and_handshake(data: const u8[:]) -> u64 {
     let ext_type = fdp_consume_u16(fdp);
     let ext_val = fdp_consume_bytes(fdp, 16);
     var synth_ee: u8[..32] = [];
-    let ext_block_len = core::add_sat_i64(4, ext_val.len) as u16;
+    let ext_block_len = goose_core::add_sat_i64(4, ext_val.len) as u16;
     core::append_u16_be(synth_ee, ext_block_len);
     core::append_u16_be(synth_ee, ext_type);
     core::append_u16_be(synth_ee, ext_val.len as u16);
@@ -771,7 +773,7 @@ fn fuzz_x509_tamper_oracle(data: const u8[:]) {
     var tampered_der: u8[..2048] = [];
     tampered_der.append(valid_der[..]);
     let tbs_start = valid_cert.tbs_cert.offset as u64;
-    let last_idx = core::sub_sat_u64(tampered_der.len as u64, 1);
+    let last_idx = goose_core::sub_sat_u64(tampered_der.len as u64, 1);
     guard tbs_start <= last_idx else { return; }
     var fdp = new_fdp(data);
     let flip_idx = fdp_consume_u64_in_range(fdp, tbs_start, last_idx) as i64;
@@ -854,7 +856,7 @@ fn fuzz_masque_dns_proxy(data: const u8[:], sig: u64) -> u64 {
     if ok_dns {
         s = fuzz_mix_state(s, 0xB090 ^ (dns_res.a_records.len as u64) ^ (dns_res.https_records.len as u64));
     }
-    let _ = core::validate_idna_domain_bounds(data);
+    let _ = url::validate_idna_domain_bounds(data);
 
     let _, consumed_p, ok_p = net::parse_proxy_header(data);
     if ok_p {
@@ -870,7 +872,7 @@ fn drain_grpc_parser_messages(p: grpc::StreamParser&, out_acc: u8[>..]&) -> i64 
     while grpc::next_message(p, msg_buf, comp) {
         out_acc.push(if comp { 1 } else { 0 });
         out_acc.append(msg_buf[..]);
-        count = core::add_sat_i64(count, 1);
+        count = goose_core::add_sat_i64(count, 1);
         if count >= 16 { break; }
     }
     return count;
@@ -890,9 +892,9 @@ fn verify_grpc_stream_split_parity(data: const u8[:]) {
     var pos:       i64     = 0;
     while pos < data.len && cnt_split < 16 {
         let step = ((pos % 5) + 1);
-        let end = min(data.len, core::add_sat_i64(pos, step));
+        let end = min(data.len, goose_core::add_sat_i64(pos, step));
         assert(grpc::feed(p_split, data[pos..end]));
-        cnt_split = core::add_sat_i64(cnt_split, drain_grpc_parser_messages(p_split, acc_split));
+        cnt_split = goose_core::add_sat_i64(cnt_split, drain_grpc_parser_messages(p_split, acc_split));
         pos = end;
     }
     assert(cnt_split == cnt_full && acc_split[..] == acc_full[..]);
@@ -917,7 +919,7 @@ fn fuzz_target_websocket_and_grpc(data: const u8[:]) -> u64 {
     let _, reason_cls, ok_cls = realtime::parse_close_payload(data);
     if ok_cls {
         assert(reason_cls.len <= 123);
-        let _ = core::validate_utf8(reason_cls);
+        let _ = goose_core::validate_utf8(reason_cls);
         sig = fuzz_mix_state(sig, 0xB010);
     }
 
@@ -1052,13 +1054,13 @@ fn fuzz_stateful_cookie_jar(data: const u8[:]) -> u64 {
     var now_us:  i64        = 1700000000000000;
     var steps:   i64        = 0;
     while fdp_remaining(fdp) > 0 && steps < 16 {
-        steps = core::add_sat_i64(steps, 1);
+        steps = goose_core::add_sat_i64(steps, 1);
         let op = fdp_consume_u8(fdp) & 7;
         let arg = fdp_consume_u16(fdp);
         let clen = ((fdp_consume_u8(fdp) & 0x3F) as i64) | 1;
         let chunk = fdp_consume_bytes(fdp, clen);
-        let delta = core::mul_sat_i64(core::sub_sat_i64(arg, 32768), 1000000);
-        now_us = core::add_sat_i64(now_us, delta);
+        let delta = goose_core::mul_sat_i64(goose_core::sub_sat_i64(arg, 32768), 1000000);
+        now_us = goose_core::add_sat_i64(now_us, delta);
         step_stateful_cookie_jar_op(jar, op, arg, chunk, now_us, hdr_out, ser_out);
     }
     return 0xC0B0 ^ (hdr_out.len as u64) ^ (ser_out.len as u64);
@@ -1095,18 +1097,18 @@ fn fuzz_target_url_cookie_sfv_compress(data: const u8[:]) -> u64 {
         let _ = cookie::validate_security(ns_cookie);
         sig = fuzz_mix_state(sig, 0xC011);
     }
-    let _ = security::is_private_or_reserved_ip(data);
-    let _ = security::is_cloud_metadata_or_reserved_ip(data);
-    let _, ok_v6 = core::parse_ipv6_octets(data);
+    let _ = url::is_private_or_reserved_ip(data);
+    let _ = url::is_cloud_metadata_or_reserved_ip(data);
+    let _, ok_v6 = url::parse_ipv6_octets(data);
     if ok_v6 { sig = fuzz_mix_state(sig, 0xC012); }
 
-    let uview, _ = core::parse_url_view(data);
+    let uview, _ = url::parse_view(data);
     if uview.valid { sig = fuzz_mix_state(sig, 0xC020 ^ (uview.host.len as u64)); }
     var norm_url: u8[..1024] = [];
-    if core::normalize_http_target_uri(data, norm_url) {
+    if url::normalize_http_target_uri(data, norm_url) {
         assert(norm_url.len > 0);
         var norm_url2: u8[..1024] = [];
-        let ok_n2 = core::normalize_http_target_uri(norm_url[..], norm_url2);
+        let ok_n2 = url::normalize_http_target_uri(norm_url[..], norm_url2);
         assert(ok_n2 && norm_url2[..] == norm_url[..]);
         sig = fuzz_mix_state(sig, 0xC021);
     }
@@ -1151,7 +1153,7 @@ fn fuzz_target_compress_decoders(data: const u8[:]) -> u64 {
         var out_stream: u8[>..] = [];
         var pos:        i64     = 0;
         while pos < payload.len {
-            let end = min(payload.len, core::add_sat_i64(pos, chunk_step));
+            let end = min(payload.len, goose_core::add_sat_i64(pos, chunk_step));
             let _ = core::zstream_decompress_write_limit(zd, payload[pos..end], out_stream, 4096);
             pos = end;
         }
@@ -1319,32 +1321,32 @@ fn fuzz_target_jose_jwt_jwe_oauth(data: const u8[:]) -> u64 {
 fn fuzz_target_idna_psl_url_ip(data: const u8[:]) -> u64 {
     var sig:        u64       = 0x12000;
     var ace_domain: u8[..256] = [];
-    if core::punycode_encode_domain(data, ace_domain) {
+    if url::punycode_encode_domain(data, ace_domain) {
         assert(ace_domain.len > 0 && ace_domain.len <= 256);
-        let _ = core::validate_idna_domain_bounds(ace_domain[..]);
+        let _ = url::validate_idna_domain_bounds(ace_domain[..]);
         sig = fuzz_mix_state(sig, 0x12001 ^ (ace_domain.len as u64));
     }
-    if core::validate_host_punycode_labels(data) {
+    if url::validate_host_punycode_labels(data) {
         sig = fuzz_mix_state(sig, 0x12002);
     }
 
     var etld: u8[..256] = [];
-    core::extract_etld_plus_one(data, etld);
+    url::extract_etld_plus_one(data, etld);
     if etld.len > 0 { sig = fuzz_mix_state(sig, 0x12003 ^ (etld.len as u64)); }
 
     var ip6_comp:  u8[..64] = [];
     var ip6_comp2: u8[..64] = [];
-    if core::parse_and_compress_ipv6(data, ip6_comp) {
-        let ok2 = core::parse_and_compress_ipv6(ip6_comp[..], ip6_comp2);
+    if url::parse_and_compress_ipv6(data, ip6_comp) {
+        let ok2 = url::parse_and_compress_ipv6(ip6_comp[..], ip6_comp2);
         assert(ok2 && ip6_comp2[..] == ip6_comp[..]);
         sig = fuzz_mix_state(sig, 0x12005);
     }
-    if core::is_valid_ipv4_format(data) {
+    if url::is_valid_ipv4_format(data) {
         sig = fuzz_mix_state(sig, 0x12006);
     }
 
-    let _, err_u = core::parse_url(data);
-    if core::is_ok(err_u) {
+    let _, err_u = url::parse(data);
+    if url::is_ok(err_u) {
         sig = fuzz_mix_state(sig, 0x12007);
     }
     return sig;
@@ -1405,7 +1407,7 @@ fn fuzz_multipart_hostile_parts(fdp: FuzzedDataProvider&, w: http::MultipartWrit
     var sig:   u64 = 0;
     var steps: i64 = 0;
     while fdp_remaining(fdp) > 0 && steps < 8 {
-        steps = core::add_sat_i64(steps, 1);
+        steps = goose_core::add_sat_i64(steps, 1);
         let is_file = fdp_consume_bool(fdp);
         let name_len = ((fdp_consume_u8(fdp) & 0x1F) as i64) | 1;
         let name = fdp_consume_bytes(fdp, name_len);
@@ -1468,7 +1470,7 @@ fn fuzz_target_multipart_writer(data: const u8[:]) -> u64 {
     assert(w_rt.write_file("upload", "blob.bin", "application/octet-stream", payload));
     assert(w_rt.finish());
     let parsed_rt, err_rt = http::parse_multipart(w_rt.body[..], w_rt.boundary[..], mp_opts);
-    if !core::contains(payload, FUZZ_MULTIPART_BOUNDARY) {
+    if !goose_core::contains(payload, FUZZ_MULTIPART_BOUNDARY) {
         assert(err_rt == http::MultipartError.None && parsed_rt.parts.len == 2);
         assert(parsed_rt.parts[1].data == payload);
         sig = fuzz_mix_state(sig, 0x14003 ^ (parsed_rt.parts[1].data.len as u64));
@@ -1572,7 +1574,7 @@ fn fuzz_stateful_tls_stream(data: const u8[:], cli_cfg: const tls::TlsBackendCon
     var sig:    u64     = 0x15100;
     var steps:  i64     = 0;
     while fdp_remaining(fdp) > 0 && steps < 8 {
-        steps = core::add_sat_i64(steps, 1);
+        steps = goose_core::add_sat_i64(steps, 1);
         let op = fdp_consume_u8(fdp) & 7;
         let clen = ((fdp_consume_u8(fdp) & 0x3F) as i64) | 1;
         let chunk = fdp_consume_bytes(fdp, clen);
@@ -1626,7 +1628,7 @@ fn drain_stream_wire_all(stream: server::ResponseStream&, scratch: u8[:]) -> u64
     for _ in 16 {
         let n = server::stream_drain_wire(stream, scratch);
         if n <= 0 { break; }
-        total = core::add_sat_u64(total, n as u64);
+        total = goose_core::add_sat_u64(total, n as u64);
     }
     return total;
 }
@@ -1704,7 +1706,7 @@ fn fuzz_target_stream_flow_control(data: const u8[:]) -> u64 {
 
     var steps: i64 = 0;
     while fdp_remaining(fdp) > 0 && steps < 32 {
-        steps = core::add_sat_i64(steps, 1);
+        steps = goose_core::add_sat_i64(steps, 1);
         let d_conn = (fdp_consume_u16(fdp) as i64) & 0x0FFF;
         let d_strm = (fdp_consume_u16(fdp) as i64) & 0x0FFF;
         let consume = (fdp_consume_u16(fdp) as u64) & 0x0FFF;
@@ -1771,9 +1773,9 @@ fn dispatch_dst_fuzz_op(
     }
     if op == 4 {
         net::dst_jump_clock(world, ((arg as u64) & 0x3FF) * 1000);
-        let wall_delta = core::mul_sat_i64(core::sub_sat_i64(arg & 0xFF, 128), 1000000000);
+        let wall_delta = goose_core::mul_sat_i64(goose_core::sub_sat_i64(arg & 0xFF, 128), 1000000000);
         net::dst_step_wall_clock(world, wall_delta);
-        let skew = core::sub_sat_i64(arg & 0xFF, 128);
+        let skew = goose_core::sub_sat_i64(arg & 0xFF, 128);
         let _ = net::dst_set_endpoint_skew(world, ep_a, skew);
         return;
     }
@@ -1813,7 +1815,7 @@ fn run_dst_world_fuzz_pass(data: const u8[:], seed: u64) -> u64, u64, u64 {
     var rx_buf: u8[256] = [0; 256];
     var steps:  i64     = 0;
     while fdp_remaining(fdp) > 0 && steps < 16 {
-        steps = core::add_sat_i64(steps, 1);
+        steps = goose_core::add_sat_i64(steps, 1);
         let op = fdp_consume_u8(fdp) & 7;
         let dir = if fdp_consume_bool(fdp) { net::DstDir.BToA } else { net::DstDir.AToB };
         let arg = fdp_consume_u16(fdp);
@@ -1822,7 +1824,7 @@ fn run_dst_world_fuzz_pass(data: const u8[:], seed: u64) -> u64, u64, u64 {
         dispatch_dst_fuzz_op(world, ep_a, tcp_id, udp_id, op, dir, arg, chunk, rx_buf[..]);
     }
 
-    let _ = net::dst_run_until(world, core::add_sat_u64(world.now_ns, 50000000), 128);
+    let _ = net::dst_run_until(world, goose_core::add_sat_u64(world.now_ns, 50000000), 128);
     let digest = world.trace_digest;
     let ev_cnt = world.stats.events_dispatched;
     let end_ns = world.now_ns;
@@ -1837,7 +1839,7 @@ fn run_dst_world_fuzz_pass(data: const u8[:], seed: u64) -> u64, u64, u64 {
 fn fuzz_target_dst_world(data: const u8[:]) -> u64 {
     var seed: u64 = core::FNV1A_64_OFFSET;
     for b in data {
-        seed = core::mul_sat_u64(seed ^ b, 0x100000001B3);
+        seed = goose_core::mul_sat_u64(seed ^ b, 0x100000001B3);
     }
     let d1, e1, n1 = run_dst_world_fuzz_pass(data, seed);
     let d2, e2, n2 = run_dst_world_fuzz_pass(data, seed);
@@ -1882,7 +1884,7 @@ fn fuzz_target_ingress_budget(data: const u8[:]) -> u64 {
     while cursor < data.len && steps < 32 {
         let prev = cursor;
         let fhdr, pay, ok_f = wire::read_wire_h2_frame(data, cursor);
-        steps = core::add_sat_i64(steps, 1);
+        steps = goose_core::add_sat_i64(steps, 1);
         if !ok_f {
             assert(cursor == prev);
             break;
@@ -2213,7 +2215,7 @@ fn fuzz_http_sig_and_streaming_digest(data: const u8[:]) -> u64 {
     let _ = req.url.try_set("https://api.example.com/v1/pay");
     let half = data.len / 2;
     let s_in = data[..min(half, 512)];
-    let s_val = data[half..min(data.len, core::add_sat_i64(half, 512))];
+    let s_val = data[half..min(data.len, goose_core::add_sat_i64(half, 512))];
     http::set_header(req, "Host", "api.example.com");
     http::set_header(req, "Signature-Input", s_in);
     http::set_header(req, "Signature", s_val);

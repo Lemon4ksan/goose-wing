@@ -17,6 +17,8 @@
 namespace wing_auth_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import json;
 import core;
 import rfc.http;
@@ -37,7 +39,7 @@ const ACME_THUMBPRINT_LEN: i64 = 43;
 
 inline fn is_acme_base64url_chars(s: const u8[:]) -> bool {
     for b in s {
-        guard core::is_ascii_alphanumeric(b) || b == '-' || b == '_' else { return false; }
+        guard goose_core::is_ascii_alphanumeric(b) || b == '-' || b == '_' else { return false; }
     }
     return true;
 }
@@ -50,7 +52,7 @@ inline fn is_valid_acme_challenge_slot(ch: const auth::AcmeChallenge&) -> bool {
     let tok_len = ch.token.len;
     guard tok_len >= ACME_MIN_TOKEN_LEN && tok_len <= ACME_MAX_TOKEN_LEN else { return false; }
     guard is_acme_base64url_chars(ch.token[..]) else { return false; }
-    let thumb_idx = core::add_sat_i64(tok_len, 1);
+    let thumb_idx = goose_core::add_sat_i64(tok_len, 1);
     guard tok_len < ch.key_auth.len && thumb_idx >= 0 && thumb_idx < ch.key_auth.len else { return false; }
     guard ch.key_auth[..tok_len] == ch.token[..] else { return false; }
     guard ch.key_auth[tok_len] == '.' else { return false; }
@@ -70,7 +72,7 @@ inline fn read_required_oauth_str<B>(reader: json::Reader&, dst: B&, had_err: bo
         had_err = true;
         return;
     }
-    if !core::read_json_string_into(reader, dst) || dst.len == 0 {
+    if !goose_core::read_json_string_into(reader, dst) || dst.len == 0 {
         had_err = true;
     }
 }
@@ -84,7 +86,7 @@ inline fn read_nullable_oauth_str<B>(reader: json::Reader&, dst: B&, had_err: bo
     let p = json::peek(reader);
     if p == 'n' {
         json::skip(reader);
-    } else if p != '"' || !core::read_json_string_into(reader, dst) {
+    } else if p != '"' || !goose_core::read_json_string_into(reader, dst) {
         had_err = true;
     }
 }
@@ -96,7 +98,7 @@ inline fn read_nullable_oauth_str<B>(reader: json::Reader&, dst: B&, had_err: bo
 //   sets: dst = 1800, had_err = false
 inline fn read_positive_oauth_int(reader: json::Reader&, dst: i64&, had_err: bool&) {
     let p = json::peek(reader);
-    if core::is_ascii_digit(p) {
+    if goose_core::is_ascii_digit(p) {
         dst = json::read_int(reader);
         if dst <= 0 { had_err = true; }
     } else {
@@ -106,8 +108,8 @@ inline fn read_positive_oauth_int(reader: json::Reader&, dst: i64&, had_err: boo
 }
 
 inline fn is_valid_device_verification_uri(uri: const u8[:]) -> bool {
-    let parsed, err = core::parse_url(uri);
-    guard err == core::UrlParseError.None && parsed.hostname().len > 0 else { return false; }
+    let parsed, err = url::parse(uri);
+    guard err == url::ParseError.None && parsed.hostname().len > 0 else { return false; }
     // RFC 8628 Section 3.2 & Section 5.4: Device verification URIs MUST use HTTPS.
     return parsed.scheme().eq_ascii_fold("https");
 }
@@ -177,7 +179,7 @@ fn parse_device_auth_field(
 
 inline fn is_uri_unreserved_bytes(s: const u8[:]) -> bool {
     for b in s {
-        guard core::is_uri_unreserved(b) else { return false; }
+        guard goose_core::is_uri_unreserved(b) else { return false; }
     }
     return true;
 }
@@ -218,7 +220,7 @@ inline fn parse_introspection_aud(reader: json::Reader&, resp: auth::Introspecti
     let p = json::peek(reader);
     if p == '"' {
         var item: u8[..128] = [];
-        return core::read_json_string_into(reader, item) && item.len > 0 && resp.aud.try_push(item);
+        return goose_core::read_json_string_into(reader, item) && item.len > 0 && resp.aud.try_push(item);
     }
     guard p == '[' else {
         json::skip(reader);
@@ -231,7 +233,7 @@ inline fn parse_introspection_aud(reader: json::Reader&, resp: auth::Introspecti
             ok = false;
         } else {
             var item: u8[..128] = [];
-            if !core::read_json_string_into(reader, item) || item.len == 0 || !resp.aud.try_push(item) {
+            if !goose_core::read_json_string_into(reader, item) || item.len == 0 || !resp.aud.try_push(item) {
                 ok = false;
             }
         }
@@ -259,7 +261,7 @@ inline fn parse_introspection_str_field<B>(reader: json::Reader&, dst: B&, had_e
     if json::peek(reader) != '"' {
         json::skip(reader);
         had_err = true;
-    } else if !core::read_json_string_into(reader, dst) {
+    } else if !goose_core::read_json_string_into(reader, dst) {
         had_err = true;
     }
 }
@@ -271,7 +273,7 @@ inline fn parse_introspection_str_field<B>(reader: json::Reader&, dst: B&, had_e
 //   sets: dst = 1700000000, had_err = false
 inline fn parse_introspection_int_field(reader: json::Reader&, dst: i64&, had_err: bool&) {
     let p = json::peek(reader);
-    if core::is_ascii_digit(p) {
+    if goose_core::is_ascii_digit(p) {
         let num = json::read_number(reader);
         if num >= 0.0 && num <= 9223372036854774784.0 {
             dst = num as! i64;
@@ -400,7 +402,7 @@ fn parse_introspection_field(
 
 // RFC 7617 Section 2: User-id and password MUST NOT contain ASCII control characters (0x00..0x1F, 0x7F) and MUST be valid UTF-8.
 inline fn is_valid_basic_auth_credential(s: const u8[:]) -> bool {
-    return core::swar_find_ctl(s) == s.len && !s.contains_byte(0x7F) && s.validate_utf8();
+    return goose_core::swar_find_ctl(s) == s.len && !s.contains_byte(0x7F) && s.validate_utf8();
 }
 
 // Appends `s` as `application/x-www-form-urlencoded` bytes (RFC 6749 Appendix B), rejecting CTLs and invalid UTF-8.
@@ -409,12 +411,12 @@ fn append_form_urlencoded<B>(s: const u8[:], out: B&) -> bool {
     for b in s {
         if b == ' ' {
             guard out.try_push('+' as u8) else { return false; }
-        } else if core::is_form_urlencode_safe(b) {
+        } else if url::is_form_urlencode_safe(b) {
             guard out.try_push(b) else { return false; }
         } else {
             guard out.try_push('%' as u8) else { return false; }
-            guard out.try_push(core::UPPER_HEX_DIGITS[((b >> 4) & 0x0F) as i64]) else { return false; }
-            guard out.try_push(core::UPPER_HEX_DIGITS[(b & 0x0F) as i64]) else { return false; }
+            guard out.try_push(url::UPPER_HEX_DIGITS[((b >> 4) & 0x0F) as i64]) else { return false; }
+            guard out.try_push(url::UPPER_HEX_DIGITS[(b & 0x0F) as i64]) else { return false; }
         }
     }
     return true;

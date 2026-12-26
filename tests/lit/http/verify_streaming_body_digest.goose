@@ -7,6 +7,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -116,7 +118,7 @@ fn test_hashing_sink_and_zero_copy_streaming_fsm() {
     assert(st == http_internal::ChunkFsmStatus.Complete);
     assert(consumed == chunked_wire.len);
     assert(hsink.total_len == 15);
-    assert(core::equal_short(out_body[..], "Wikipedia rocks"));
+    assert(goose_core::equal_short(out_body[..], "Wikipedia rocks"));
 
     let sink_hash = http::finish_hashing_sink(hsink);
     let expected_hash = core::sha256("Wikipedia rocks");
@@ -139,7 +141,7 @@ fn test_hashing_sink_and_zero_copy_streaming_fsm() {
         assert(err == core::IoError.None && written == chunk.len);
         let readable = core::contiguous_readable_slice(ring);
         assert(http::update_streaming_digest(stream_ver, readable));
-        total_streamed = core::add_sat_u64(total_streamed, readable.len as! u64);
+        total_streamed = goose_core::add_sat_u64(total_streamed, readable.len as! u64);
         core::clear(ring);
     };
     assert(st_stream == http_internal::ChunkFsmStatus.Complete);

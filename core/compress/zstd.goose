@@ -6,8 +6,7 @@
 namespace wing_core;
 
 import std;
-import core.math.bits;
-import core.math.arithmetic;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.ufcs;
 import core.compress.checksum;
 import core.compress.deflate;
@@ -100,7 +99,7 @@ fn new_zstd_bit_reader(src: const u8[:]) -> ZstdBitReader {
 fn read_le_u64_partial(src: const u8[:], offset: i64, len: i64) -> u64 {
     let end = offset + len;
     guard offset >= 0 && len >= 0 && offset <= end && end <= src.len else { return 0; }
-    if len >= 8 { return read_le_u64(src, offset); }
+    if len >= 8 { return goose_core::read_le_u64(src, offset); }
     var chunk = 0 as u64;
     let seg = src[offset..end];
     for i in seg.len {
@@ -202,7 +201,7 @@ fn fwd_consume(r: ForwardBitReader&, n: i32) {
         return;
     }
     r.bit_buf >>= ((n & 63) as u64);
-    r.bit_count = (sub_sat_i64(r.bit_count, n) & 63) as i32;
+    r.bit_count = (goose_core::sub_sat_i64(r.bit_count, n) & 63) as i32;
 }
 
 fn fwd_read(r: ForwardBitReader&, n: i32) -> u32 {
@@ -627,11 +626,15 @@ fn record_fse_symbol_count(
     char_num:  i32&,
     previous0: bool&,
 ) {
-    let count = sub_sat_i64(raw_count, 1);
-    let rem_next = if count >= 0 { sub_sat_i64(remaining, count) } else { add_sat_i64(remaining, count) };
+    let count = goose_core::sub_sat_i64(raw_count, 1);
+    let rem_next = if count >= 0 {
+        goose_core::sub_sat_i64(remaining, count)
+    } else {
+        goose_core::add_sat_i64(remaining, count)
+    };
     remaining = if rem_next <= 0 { 0 } else { (rem_next & 1023) as i32 };
     counts[(char_num & 255) as i64] = if count < 0 { -1 as i16 } else { (count & 1023) as i16 };
-    char_num = (add_sat_i64(char_num, 1) & 511) as i32;
+    char_num = (goose_core::add_sat_i64(char_num, 1) & 511) as i32;
     previous0 = (count == 0);
 }
 
@@ -650,13 +653,13 @@ fn fse_read_ncount(
 ) -> bool {
     var r = new_forward_bit_reader(src, offset);
     let low4 = fwd_read(r, 4);
-    let log_u = add_sat_u32(low4, 5);
+    let log_u = goose_core::add_sat_u32(low4, 5);
     guard log_u <= 9 else { return false; }
 
     let init_thr = (1 as i32) << log_u;
-    var remaining: i32  = (add_sat_i64(init_thr, 1) & 1023) as i32;
+    var remaining: i32  = (goose_core::add_sat_i64(init_thr, 1) & 1023) as i32;
     var threshold: i32  = init_thr;
-    var nb_bits:   i32  = (add_sat_u32(log_u, 1) & 15) as i32;
+    var nb_bits:   i32  = (goose_core::add_sat_u32(log_u, 1) & 15) as i32;
     var char_num:  i32  = 0;
     var previous0: bool = false;
 
@@ -680,7 +683,7 @@ fn fse_read_ncount(
         return false;
     }
     table_log = (log_u & 15) as i32;
-    max_symbol = (sub_sat_i64(char_num, 1) & 255) as i32;
+    max_symbol = (goose_core::sub_sat_i64(char_num, 1) & 255) as i32;
     offset = consumed;
     return true;
 }
@@ -987,7 +990,7 @@ inline fn refill_huf_stream_container(
     ptr -= s;
     bits -= (s * 8) as u32;
     if ptr >= 0 && ptr <= src.len - 8 {
-        cont = read_le_u64(src, ptr);
+        cont = goose_core::read_le_u64(src, ptr);
     }
 }
 
@@ -1011,7 +1014,7 @@ inline fn init_huf_stream_reader(
     if stop == 8 && p > 0 { p--; b = 0; }
     ptr = p;
     bits = b;
-    cont = if p >= 0 && p <= src.len - 8 { read_le_u64(src, p) } else { 0 };
+    cont = if p >= 0 && p <= src.len - 8 { goose_core::read_le_u64(src, p) } else { 0 };
     return true;
 }
 
@@ -1048,12 +1051,12 @@ fn huf_decode_fast_4x(
         let s2 = (e2.symbol as u32) << 16;
         let s3 = (e3.symbol as u32) << 24;
         let sym32: u32 = s0 | s1 | s2 | s3;
-        write_le_u32_at(dst, decoded, sym32);
+        goose_core::write_le_u32_at(dst, decoded, sym32);
         decoded += 4;
 
         ptr -= bits_consumed >> 3;
         bits_consumed &= 7;
-        bit_container = read_le_u64(src, ptr);
+        bit_container = goose_core::read_le_u64(src, ptr);
     }
 }
 
@@ -1287,11 +1290,11 @@ fn parse_raw_rle_literals_header(
     } else if size_format == 1 {
         lh_size = 2;
         guard p + 2 <= block_end else { return false; }
-        regenerated_size = read_le_u16(src, p) >> 4;
+        regenerated_size = goose_core::read_le_u16(src, p) >> 4;
     } else {
         lh_size = 3;
         guard p + 3 <= block_end else { return false; }
-        regenerated_size = read_le_u24(src, p) >> 4;
+        regenerated_size = goose_core::read_le_u24(src, p) >> 4;
     }
     offset = p + lh_size;
     return true;
@@ -1317,20 +1320,20 @@ fn parse_compressed_literals_header(
     var lh_size: i64 = 3;
     if size_format <= 1 {
         guard p + 3 <= block_end else { return false; }
-        let val = read_le_u24(src, p);
+        let val = goose_core::read_le_u24(src, p);
         regenerated_size = (val >> 4) & 0x3FF;
         compressed_size = (val >> 14) & 0x3FF;
     } else if size_format == 2 {
         lh_size = 4;
         guard p + 4 <= block_end else { return false; }
-        let val = read_le_u32(src, p);
+        let val = goose_core::read_le_u32(src, p);
         regenerated_size = (val >> 4) & 0x3FFF;
         compressed_size = (val >> 18) & 0x3FFF;
     } else {
         lh_size = 5;
         let b4_idx = p + 4;
         guard p + 5 <= block_end && b4_idx >= 0 && b4_idx < src.len else { return false; }
-        let val = read_le_u32(src, p);
+        let val = goose_core::read_le_u32(src, p);
         let b4 = src[b4_idx] as u32;
         regenerated_size = (val >> 4) & 0x3FFFF;
         compressed_size = ((val >> 22) & 0x3FF) | (b4 << 10);
@@ -1356,9 +1359,9 @@ fn decode_huf_4streams_literals(
     huf_table:        const HufTable&,
 ) -> bool {
     guard offset + 6 <= c_end else { return false; }
-    let s1 = read_le_u16(src, offset) as i64;
-    let s2 = read_le_u16(src, offset + 2) as i64;
-    let s3 = read_le_u16(src, offset + 4) as i64;
+    let s1 = goose_core::read_le_u16(src, offset) as i64;
+    let s2 = goose_core::read_le_u16(src, offset + 2) as i64;
+    let s3 = goose_core::read_le_u16(src, offset + 4) as i64;
     offset += 6;
 
     let total_streams = c_end - offset;
@@ -1721,15 +1724,15 @@ inline fn execute_single_sequence<B>(
     let offset = compute_repeat_offset(offset_val, lit_len, rep0, rep1, rep2);
     guard offset != 0 else { return CompressError.CorruptedBitstream; }
 
-    let step_len = add_sat_i64(lit_len as i64, match_len as i64);
+    let step_len = goose_core::add_sat_i64(lit_len as i64, match_len as i64);
     if max_output_bytes >= 0 {
-        let cur_out = sub_sat_i64(out_buf.len, initial_out_len);
-        guard add_sat_i64(cur_out, step_len) <= max_output_bytes else {
+        let cur_out = goose_core::sub_sat_i64(out_buf.len, initial_out_len);
+        guard goose_core::add_sat_i64(cur_out, step_len) <= max_output_bytes else {
             return CompressError.OutputBufferOverflow;
         }
     }
     if block_out_limit >= 0 {
-        guard add_sat_i64(out_buf.len, step_len) <= block_out_limit else {
+        guard goose_core::add_sat_i64(out_buf.len, step_len) <= block_out_limit else {
             return CompressError.CorruptedBitstream;
         }
     }
@@ -1791,9 +1794,9 @@ fn decode_fast_seq_params(
         return 0, 0, 0, false;
     }
 
-    let lit_len = add_sat_u32(ll_entry.base_val, ll_extra);
-    let match_len = add_sat_u32(ml_entry.base_val, ml_extra);
-    let offset_val = add_sat_u32(of_entry.base_val, of_extra);
+    let lit_len = goose_core::add_sat_u32(ll_entry.base_val, ll_extra);
+    let match_len = goose_core::add_sat_u32(ml_entry.base_val, ml_extra);
+    let offset_val = goose_core::add_sat_u32(of_entry.base_val, of_extra);
     return lit_len, match_len, offset_val, true;
 }
 
@@ -2127,11 +2130,11 @@ fn append_trailing_literals<B>(
     let rem_lit = lit_buf.len - lit_ptr;
     guard rem_lit > 0 else { return CompressError.None; }
     if max_output_bytes >= 0 {
-        let total = add_sat_i64(sub_sat_i64(out_buf.len, initial_out_len), rem_lit);
+        let total = goose_core::add_sat_i64(goose_core::sub_sat_i64(out_buf.len, initial_out_len), rem_lit);
         guard total <= max_output_bytes else { return CompressError.OutputBufferOverflow; }
     }
     if block_out_limit >= 0 {
-        guard add_sat_i64(out_buf.len, rem_lit) <= block_out_limit else {
+        guard goose_core::add_sat_i64(out_buf.len, rem_lit) <= block_out_limit else {
             return CompressError.CorruptedBitstream;
         }
     }
@@ -2414,12 +2417,12 @@ fn parse_formatted_zstd_tables(dict: const u8[:], start_pos: i64, out_dict: Pars
         return false;
     }
 
-    let next_pos = add_sat_i64(pos, 12);
+    let next_pos = goose_core::add_sat_i64(pos, 12);
     guard next_pos <= dict.len else { return false; }
-    let r0 = read_le_u32(dict, pos);
-    let r1 = read_le_u32(dict, add_sat_i64(pos, 4));
-    let r2 = read_le_u32(dict, add_sat_i64(pos, 8));
-    let content_len = sub_sat_i64(dict.len, next_pos);
+    let r0 = goose_core::read_le_u32(dict, pos);
+    let r1 = goose_core::read_le_u32(dict, goose_core::add_sat_i64(pos, 4));
+    let r2 = goose_core::read_le_u32(dict, goose_core::add_sat_i64(pos, 8));
+    let content_len = goose_core::sub_sat_i64(dict.len, next_pos);
     guard r0 > 0 && r1 > 0 && r2 > 0 else { return false; }
     guard r0 <= content_len && r1 <= content_len && r2 <= content_len else {
         return false;
@@ -2448,12 +2451,12 @@ fn parse_zstd_dictionary(dict: const u8[:], out_dict: ParsedZstdDict&) -> Compre
     if dict.len == 0 {
         return CompressError.None;
     }
-    if dict.len < 4 || read_le_u32(dict, 0) != ZSTD_MAGIC_DICTIONARY {
+    if dict.len < 4 || goose_core::read_le_u32(dict, 0) != ZSTD_MAGIC_DICTIONARY {
         return CompressError.None;
     }
     // RFC 8878 Section 5: Dictionary Format - Dictionary_ID must be non-zero after 4-byte magic.
     guard dict.len >= 8 else { return CompressError.InvalidHeader; }
-    let dict_id = read_le_u32(dict, 4);
+    let dict_id = goose_core::read_le_u32(dict, 4);
     guard dict_id != 0 else { return CompressError.InvalidHeader; }
 
     guard parse_formatted_zstd_tables(dict, 8, out_dict) else {
@@ -2499,9 +2502,9 @@ fn parse_zstd_dict_id_field(
     if dict_id_flag == 1 {
         frame_dict_id = src[p];
     } else if dict_id_flag == 2 {
-        frame_dict_id = read_le_u16(src, p);
+        frame_dict_id = goose_core::read_le_u16(src, p);
     } else {
-        frame_dict_id = read_le_u32(src, p);
+        frame_dict_id = goose_core::read_le_u32(src, p);
     }
     pos = p + sz;
     return CompressError.None;
@@ -2532,11 +2535,11 @@ fn parse_zstd_fcs_field(
     if fcs_flag == 0 {
         frame_content_size = src[p];
     } else if fcs_flag == 1 {
-        frame_content_size = (read_le_u16(src, p) as i64) + 256;
+        frame_content_size = (goose_core::read_le_u16(src, p) as i64) + 256;
     } else if fcs_flag == 2 {
-        frame_content_size = read_le_u32(src, p);
+        frame_content_size = goose_core::read_le_u32(src, p);
     } else {
-        let raw_fcs = read_le_u64(src, p);
+        let raw_fcs = goose_core::read_le_u64(src, p);
         guard raw_fcs <= 0x7FFFFFFFFFFFFFFF else { return CompressError.CorruptedBitstream; }
         frame_content_size = (raw_fcs & 0x7FFFFFFFFFFFFFFF) as i64;
     }
@@ -2638,7 +2641,7 @@ fn decompress_compressed_zstd_block<B>(
     dict_content:     const u8[:],
 ) -> CompressError {
     let block_out_start = out_buf.len;
-    let block_out_limit = add_sat_u64(block_out_start as u64, block_max_size as u64) as i64;
+    let block_out_limit = goose_core::add_sat_u64(block_out_start as u64, block_max_size as u64) as i64;
     let lits = decode_literals(src, offset, block_end, lit_buf, state, block_max_size);
     guard lits.ok else { return CompressError.CorruptedBitstream; }
     let seq_err = decode_sequences(
@@ -2677,7 +2680,7 @@ fn decompress_zstd_block<B>(
     defer if !committed { offset = saved_offset; };
 
     if offset + 3 > src.len { return CompressError.InputBufferTruncated; }
-    let header_val = read_le_u24(src, offset);
+    let header_val = goose_core::read_le_u24(src, offset);
     offset += 3;
     last_block = (header_val & 1) != 0;
     let block_type = (header_val >> 1) & 3;
@@ -2687,14 +2690,14 @@ fn decompress_zstd_block<B>(
     var block_max_size: i64 = ZSTD_BLOCKSIZE_MAX;
     if window_size >= 0 && window_size < ZSTD_BLOCKSIZE_MAX { block_max_size = window_size; }
     if block_size > block_max_size { return CompressError.CorruptedBitstream; }
-    let produced_so_far = sub_sat_i64(out_buf.len, initial_out_len);
+    let produced_so_far = goose_core::sub_sat_i64(out_buf.len, initial_out_len);
     let need = if block_type == ZSTD_BLOCK_TYPE_RLE { 1 } else { block_size };
     let p = offset;
     guard p >= 0 && block_size >= 0 && p + need <= src.len else {
         return CompressError.InputBufferTruncated;
     }
     if block_type <= ZSTD_BLOCK_TYPE_RLE && max_output_bytes >= 0 &&
-       add_sat_i64(produced_so_far, block_size) > max_output_bytes {
+       goose_core::add_sat_i64(produced_so_far, block_size) > max_output_bytes {
         return CompressError.OutputBufferOverflow;
     }
 
@@ -2787,8 +2790,8 @@ fn zstd_decompress_frame_blocks<B>(
 //   returns: CompressError.None, offset = 6
 fn skip_zstd_skippable_frame(src: const u8[:], offset: i64&) -> CompressError {
     if offset + 4 > src.len { return CompressError.InputBufferTruncated; }
-    let skip_len = read_le_u32(src, offset) as i64;
-    if skip_len < 0 || add_sat_i64(offset + 4, skip_len) > src.len {
+    let skip_len = goose_core::read_le_u32(src, offset) as i64;
+    if skip_len < 0 || goose_core::add_sat_i64(offset + 4, skip_len) > src.len {
         return CompressError.InputBufferTruncated;
     }
     offset += 4 + skip_len;
@@ -2814,7 +2817,7 @@ fn decompress_single_zstd_frame<B>(
     max_window_size:   i64         = ZSTD_MAX_WINDOW_SIZE,
 ) -> CompressError {
     if offset + 4 > src.len { return CompressError.InputBufferTruncated; }
-    let magic = read_le_u32(src, offset);
+    let magic = goose_core::read_le_u32(src, offset);
     offset += 4;
 
     if magic >= ZSTD_MAGIC_SKIPPABLE_START && magic <= ZSTD_MAGIC_SKIPPABLE_END {
@@ -2841,9 +2844,9 @@ fn decompress_single_zstd_frame<B>(
         }
     }
 
-    let total_decoded = sub_sat_i64(out_buf.len, initial_out_len);
+    let total_decoded = goose_core::sub_sat_i64(out_buf.len, initial_out_len);
     if frame_content_size >= 0 && max_output_bytes >= 0 &&
-       add_sat_i64(total_decoded, frame_content_size) > max_output_bytes {
+       goose_core::add_sat_i64(total_decoded, frame_content_size) > max_output_bytes {
         return CompressError.OutputBufferOverflow;
     }
 
@@ -2865,7 +2868,7 @@ fn decompress_single_zstd_frame<B>(
 
     if content_checksum_flag != 0 {
         if offset + 4 > src.len { return CompressError.InputBufferTruncated; }
-        let expected_chk = read_le_u32(src, offset);
+        let expected_chk = goose_core::read_le_u32(src, offset);
         offset += 4;
         guard frame_start_out >= 0 && frame_start_out <= out_buf.len else {
             return CompressError.OutputBufferOverflow;
@@ -3351,18 +3354,18 @@ checkfree fn count_match_len(src: const u8[:], p: i64, curr: i64, n: i64) -> i64
     guard limit >= 0 && limit <= ps.len && limit <= cs.len else { return 0; }
     var m: i64 = 0;
     while m >= 0 && m + 32 <= limit {
-        let d0 = read_le_u64(ps, m) ^ read_le_u64(cs, m);
+        let d0 = goose_core::read_le_u64(ps, m) ^ goose_core::read_le_u64(cs, m);
         if d0 != 0 { return m + (ctz(d0) >> 3); }
-        let d1 = read_le_u64(ps, m + 8) ^ read_le_u64(cs, m + 8);
+        let d1 = goose_core::read_le_u64(ps, m + 8) ^ goose_core::read_le_u64(cs, m + 8);
         if d1 != 0 { return m + 8 + (ctz(d1) >> 3); }
-        let d2 = read_le_u64(ps, m + 16) ^ read_le_u64(cs, m + 16);
+        let d2 = goose_core::read_le_u64(ps, m + 16) ^ goose_core::read_le_u64(cs, m + 16);
         if d2 != 0 { return m + 16 + (ctz(d2) >> 3); }
-        let d3 = read_le_u64(ps, m + 24) ^ read_le_u64(cs, m + 24);
+        let d3 = goose_core::read_le_u64(ps, m + 24) ^ goose_core::read_le_u64(cs, m + 24);
         if d3 != 0 { return m + 24 + (ctz(d3) >> 3); }
         m += 32;
     }
     while m >= 0 && m + 8 <= limit {
-        let diff = read_le_u64(ps, m) ^ read_le_u64(cs, m);
+        let diff = goose_core::read_le_u64(ps, m) ^ goose_core::read_le_u64(cs, m);
         if diff != 0 {
             return m + (ctz(diff) >> 3);
         }
@@ -3396,7 +3399,7 @@ fn find_rep0_match(
     let rep0_i64 = rep0 as i64;
     guard rep0_i64 > 0 && curr >= rep0_i64 else { return 0, 0; }
     let p_rep = curr - rep0_i64;
-    guard read_le_u32(src, p_rep) == v4 else { return 0, 0; }
+    guard goose_core::read_le_u32(src, p_rep) == v4 else { return 0, 0; }
     let m = count_match_len(src, p_rep, curr, n);
     return m, rep0;
 }
@@ -3415,7 +3418,7 @@ fn find_hash_match(
     table[h as i64] = curr as i32;
 
     guard p >= 0 && (curr - p) <= 131072 else { return 0, 0; }
-    guard read_le_u32(src, p) == v4 else { return 0, 0; }
+    guard goose_core::read_le_u32(src, p) == v4 else { return 0, 0; }
     let m = count_match_len(src, p, curr, n);
     return m, (curr - p) as u32;
 }
@@ -3435,7 +3438,7 @@ fn find_matches(src: const u8[:], rep: u32[3]&, seqs: ZstdSeq[>..]&, lits: u8[>.
     var curr:   i64 = 0;
 
     while curr + 4 <= n {
-        let v4 = read_le_u32(src, curr);
+        let v4 = goose_core::read_le_u32(src, curr);
         var match_len: i64 = 0;
         var offset:    u32 = 0;
 
@@ -3818,7 +3821,7 @@ fn probe_small_hash_match(
     table[h] = (curr + 1) as u16;
     guard pe > 0 else { return 0, 0; }
     let p = (pe as i64) - 1;
-    guard read_le_u32(src, p) == v4 else { return 0, 0; }
+    guard goose_core::read_le_u32(src, p) == v4 else { return 0, 0; }
     return count_match_len(src, p, curr, n), (curr - p) as u32;
 }
 
@@ -3845,7 +3848,7 @@ fn find_matches_small(
     var anchor:  i64 = 0;
     var curr:    i64 = 0;
     while curr + 4 <= n {
-        let v4 = read_le_u32(src, curr);
+        let v4 = goose_core::read_le_u32(src, curr);
         var match_len: i64 = 0;
         var offset:    u32 = 0;
         if level >= 3 {
@@ -4163,7 +4166,7 @@ fn preindex_zstd_dict(
     var i: i64 = 0;
     let limit = min(dict_len, buf.len);
     while i + 4 <= limit {
-        let v4 = read_le_u32(buf, i);
+        let v4 = goose_core::read_le_u32(buf, i);
         let h = (((v4 * 2654435761) >> (32 - hash_log)) & hash_mask) & 65535;
         table[h as i64] = i as i32;
         i += 1;
@@ -4191,7 +4194,7 @@ fn find_windowed_rep0_match(
     guard r0 > 0 else { return 0, 0; }
     let p_rep = curr - r0;
     guard is_valid_windowed_match(p_rep, curr, src_base, window_size) else { return 0, 0; }
-    guard read_le_u32(buf, p_rep) == v4 else { return 0, 0; }
+    guard goose_core::read_le_u32(buf, p_rep) == v4 else { return 0, 0; }
     return count_match_len(buf, p_rep, curr, block_end), rep0;
 }
 
@@ -4210,7 +4213,7 @@ fn find_windowed_hash_match(
     let p = table[h as i64] as i64;
     table[h as i64] = curr as i32;
     guard is_valid_windowed_match(p, curr, src_base, window_size) else { return 0, 0; }
-    guard read_le_u32(buf, p) == v4 else { return 0, 0; }
+    guard goose_core::read_le_u32(buf, p) == v4 else { return 0, 0; }
     return count_match_len(buf, p, curr, block_end), (curr - p) as u32;
 }
 
@@ -4234,7 +4237,7 @@ fn find_matches_windowed(
     var curr = block_start;
 
     while curr + 4 <= block_end {
-        let v4 = read_le_u32(buf, curr);
+        let v4 = goose_core::read_le_u32(buf, curr);
         var match_len: i64 = 0;
         var offset:    u32 = 0;
         if level >= 3 {
@@ -4286,7 +4289,7 @@ fn emit_zstd_fcs_bytes<B>(total: i64, fcs_flag: u8, out_buf: B&) -> bool {
         return comp_try_write_le_u32(out_buf, total as u32);
     }
     guard comp_has_room(out_buf, 8) else { return false; }
-    write_le_u64(out_buf, total as u64);
+    goose_core::write_le_u64(out_buf, total as u64);
     return true;
 }
 

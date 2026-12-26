@@ -7,8 +7,8 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.io.types;
-import core.math.arithmetic;
 
 const PIPE_BUFFER_CAP: i64 = 65536; // 64 KB bounded inline storage
 
@@ -152,7 +152,7 @@ fn commit_write(p: PipeBuffer&, bytes_written: i64) -> IoError {
     guard bytes_written >= 0 else {
         return IoError.InvalidArgument;
     }
-    guard add_sat_i64(p.written, bytes_written) <= PIPE_BUFFER_CAP else {
+    guard goose_core::add_sat_i64(p.written, bytes_written) <= PIPE_BUFFER_CAP else {
         return IoError.BufferFull;
     }
     p.written += bytes_written;

@@ -16,6 +16,7 @@
 namespace wing_quic_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .packet;
 import .packet_internal;
@@ -62,7 +63,7 @@ fn record_space_sent_packet(space: quic::PnSpaceState&, meta: const quic::SentPa
         space.time_of_last_ack_eliciting_us = meta.time_sent_us;
     }
     if meta.ecn_marked {
-        space.tx_ect0_sent = core::add_sat_u64(space.tx_ect0_sent, 1);
+        space.tx_ect0_sent = goose_core::add_sat_u64(space.tx_ect0_sent, 1);
     }
     let _ = space.sent_packets.try_push(meta);
 }
@@ -121,12 +122,12 @@ inline fn record_acked_packet_stats(
     ecn_acked_pkts: u64&,
     any_ack_el:     bool&,
 ) {
-    new_acked_pkts = core::add_sat_u64(new_acked_pkts, 1);
-    if pkt.ecn_marked { ecn_acked_pkts = core::add_sat_u64(ecn_acked_pkts, 1); }
-    if pkt.in_flight { acked_bytes = core::add_sat_u64(acked_bytes, pkt.size_bytes); }
+    new_acked_pkts = goose_core::add_sat_u64(new_acked_pkts, 1);
+    if pkt.ecn_marked { ecn_acked_pkts = goose_core::add_sat_u64(ecn_acked_pkts, 1); }
+    if pkt.in_flight { acked_bytes = goose_core::add_sat_u64(acked_bytes, pkt.size_bytes); }
     if pkt.ack_eliciting { any_ack_el = true; }
     if pkt.pn == largest_target && is_new_largest {
-        largest_rtt_us = core::sub_sat_u64(now_us, pkt.time_sent_us);
+        largest_rtt_us = goose_core::sub_sat_u64(now_us, pkt.time_sent_us);
     }
 }
 
@@ -190,8 +191,8 @@ fn calc_lost_bytes_and_newest_sent(lost_pkts: const quic::SentPacketMeta[..128]&
     var newest_sent_us = 0 as u64;
     for &p in lost_pkts {
         if p.in_flight {
-            let rem_cap = core::U64_MAX - lost_bytes;
-            lost_bytes = if p.size_bytes > rem_cap { core::U64_MAX } else { lost_bytes + p.size_bytes };
+            let rem_cap = goose_core::U64_MAX - lost_bytes;
+            lost_bytes = if p.size_bytes > rem_cap { goose_core::U64_MAX } else { lost_bytes + p.size_bytes };
             if p.time_sent_us > newest_sent_us {
                 newest_sent_us = p.time_sent_us;
             }
@@ -207,7 +208,7 @@ inline fn update_bbr_sample_bw(
     round_done:  bool = false,
 ) {
     if acked_bytes > 0 && eff_rtt > 0 {
-        let sample_bw = core::mul_sat_u64(acked_bytes, 8000000) / eff_rtt;
+        let sample_bw = goose_core::mul_sat_u64(acked_bytes, 8000000) / eff_rtt;
         quic::record_bw_sample(bbr, sample_bw, round_done);
     } else if round_done {
         quic::record_bw_sample(bbr, 0, true);
@@ -235,9 +236,9 @@ inline fn update_bbr_on_ack(
                 conn.cubic, now_us, max(eff_rtt_us, 1000), in_flight_bytes, rfc::PMTU_BASE, acked_bytes,
             );
         }
-        let cwnd = core::mul_sat_u64(conn.cubic.cwnd_segments, rfc::PMTU_BASE);
-        conn.bbr.cwnd_bytes = max(cwnd, core::mul_sat_u64(2, rfc::PMTU_BASE));
-        let pacing_bps = core::mul_sat_u64(conn.bbr.cwnd_bytes, 8000000) / max(eff_rtt_us, 1000);
+        let cwnd = goose_core::mul_sat_u64(conn.cubic.cwnd_segments, rfc::PMTU_BASE);
+        conn.bbr.cwnd_bytes = max(cwnd, goose_core::mul_sat_u64(2, rfc::PMTU_BASE));
+        let pacing_bps = goose_core::mul_sat_u64(conn.bbr.cwnd_bytes, 8000000) / max(eff_rtt_us, 1000);
         pacer_set_rate(conn.pacer, pacing_bps);
         return;
     }
@@ -285,7 +286,7 @@ fn process_space_ack(
 
     if new_acked_pkts > 0 && latest_rtt_us > 0 {
         let exp = (if conn.peer_ack_delay_exponent <= 20 { conn.peer_ack_delay_exponent } else { 3 }) as u32;
-        let ack_delay_us = core::shl_sat_u64(ack_frame.ack_delay, exp);
+        let ack_delay_us = goose_core::shl_sat_u64(ack_frame.ack_delay, exp);
         let confirmed = is_app
             && (conn.state == quic::QuicConnState.Established || conn.state == quic::QuicConnState.Handshake);
         quic::update_rtt(conn.rtt, latest_rtt_us, ack_delay_us, confirmed, now_us);
@@ -303,7 +304,7 @@ fn process_space_ack(
         }
         round_done = space.largest_acked_pn >= conn.bbr.round_start_pn;
         if round_done {
-            conn.bbr.round_start_pn = core::add_sat_u64(space.largest_sent_pn, 1);
+            conn.bbr.round_start_pn = goose_core::add_sat_u64(space.largest_sent_pn, 1);
         }
     } else {
         round_done = space.largest_acked_pn >= space.largest_sent_pn;
@@ -499,7 +500,7 @@ fn resolve_inbound_stream_idx(conn: quic::QuicConnection&, stream_id: u64, requi
 
 fn retire_stopped_stream_recv(conn: quic::QuicConnection&, s: quic::QuicStream&) {
     guard s.stop_sending_sent else { return; }
-    let unread = core::sub_sat_u64(s.bytes_recv, s.recv_consumed);
+    let unread = goose_core::sub_sat_u64(s.bytes_recv, s.recv_consumed);
     if unread > 0 { quic::on_app_read(conn.flow_ctrl, s, unread); }
 }
 
@@ -876,7 +877,7 @@ inline fn handle_datagram_session_frame(
     let wire_len = if frame.wire_len > 0 {
         frame.wire_len
     } else {
-        core::add_sat_u64(1, frame.payload.len as u64)
+        goose_core::add_sat_u64(1, frame.payload.len as u64)
     };
     // RFC 9221 Section 3: Reject unnegotiated or oversized DATAGRAM frames with PROTOCOL_VIOLATION.
     guard conn.local_max_datagram_frame_size > 0 && wire_len <= conn.local_max_datagram_frame_size else {

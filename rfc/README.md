@@ -9,12 +9,14 @@ Top-level umbrella module `rfc.goose` (paired with `rfc.build`) re-exports
 `rfc/tls.goose`, `rfc/ws.goose`, and `rfc/grpc.goose` into the `wing_rfc`
 namespace.
 
-Because `rfc.goose` imports `core` (for `rfc/dafsa.goose` and `rfc/psl.goose`),
-external consumers importing `rfc` also declare `SorinS/goose-crypto` in their
-root file:
+Because `rfc.goose` imports `core` (and `goose_core`/`url` for `rfc/psl.goose`),
+external consumers importing `rfc` also declare `SorinS/goose-crypto`,
+`Lemon4ksan/goose-core`, and `Lemon4ksan/goose-url` in their root file:
 
 ```goose
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import rfc from "github.com/Lemon4ksan/goose-wing@v0.6.0";
 
 if wing_rfc::is_safe_http_method(wing_rfc::METHOD_GET) &&
@@ -27,13 +29,12 @@ if wing_rfc::is_safe_http_method(wing_rfc::METHOD_GET) &&
 
 `scripts/check_module_isolation.py` treats this table as the visibility boundary
 for cross-file calls inside `rfc/` (symbols in the `Function` column are public;
-any omitted `fn` is private to its file). This table lists the 2 cross-file
-calls inside `rfc/` (`dafsa_find_public_suffix` and `huff_decode_lookup`) and
-the 54 more `wing_rfc::*` entry functions called by other packages.
+any omitted `fn` is private to its file). This table lists the cross-file call
+inside `rfc/` (`huff_decode_lookup`) and the 54 more `wing_rfc::*` entry
+functions called by other packages.
 
 | Function | File | Description |
 | :--- | :--- | :--- |
-| `dafsa_find_public_suffix` | `dafsa.goose` | Delegates PSL DAFSA suffix lookup to `wing_core` (cross-file helper) |
 | `huff_decode_lookup` | `huffman_tables_internal.goose` | Unpacks one packed RFC 7541 Huffman transition (internal table helper) |
 | `is_public_suffix` | `psl.goose` | Validates domain syntax and checks Mozilla PSL membership |
 | `status_phrase` | `http.goose` | Returns the RFC 9110 reason phrase for an HTTP status code |

@@ -18,6 +18,7 @@
 namespace wing_tls;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record_internal;
@@ -863,7 +864,7 @@ inline fn encode_ciphertext_header<B>(out: B&, content_type: u8, ciphertext_len:
     guard content_type == rfc::TLS_CONTENT_APPLICATION_DATA else {
         return false;
     }
-    guard core::add_sat_i64(out.len, 5) <= out.cap else {
+    guard goose_core::add_sat_i64(out.len, 5) <= out.cap else {
         return false;
     }
     out.push(content_type);

@@ -17,6 +17,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .types;
@@ -57,7 +58,7 @@ var g_tls_ocsp_staples_fs: core::NestFreeState                 = core::NestFreeS
 
 fn sha256_update_trust_store(ctx: core::Sha256Ctx&, store: const tls::TrustAnchorStore&) {
     var hdr: u8[8] = [0; 8];
-    core::write_le_u64_at(hdr[..], 0, store.anchors.len as u64);
+    goose_core::write_le_u64_at(hdr[..], 0, store.anchors.len as u64);
     core::sha256_update(ctx, hdr[..]);
     for &a in store.anchors {
         let valid_b: u8[1] = [if a.is_valid { 1 } else { 0 }];
@@ -73,7 +74,7 @@ fn compute_trust_store_policy_hash(store: const tls::TrustAnchorStore&) -> u64 {
     var ctx = core::Sha256Ctx { .. };
     sha256_update_trust_store(ctx, store);
     let dig = core::sha256_final(ctx);
-    return core::read_le_u64(dig[..], 0);
+    return goose_core::read_le_u64(dig[..], 0);
 }
 
 // Validates a TrustStoreHandle against the live pool while caller holds `TLS_LOCK_PKI_SLOTS`.

@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import wire_kit from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -274,7 +276,7 @@ fn wing_validate_link_header_wire(buf: const u8[:]) -> i64 {
         guard links.len > 0 && links[0].uri.len > 0 else { return -3; }
         return links[0].uri.len;
     }
-    let end_idx = core::index_of_byte(buf, '>');
+    let end_idx = goose_core::index_of_byte(buf, '>');
     guard end_idx >= 0 else { return -1; }
     let uri_len = end_idx - 1;
     guard uri_len > 0 else { return -3; }
@@ -379,16 +381,16 @@ fn run_04_verify_http_incremental() {
     // 5. Intermediary incremental_refused Proxy-Status
     var ps_refused: u8[..128] = [];
     http::format_incremental_refused_proxy_status(ps_refused, "edge-proxy");
-    assert(core::contains(ps_refused[..], "edge-proxy"));
-    assert(core::contains(ps_refused[..], "error=incremental_refused"));
+    assert(goose_core::contains(ps_refused[..], "edge-proxy"));
+    assert(goose_core::contains(ps_refused[..], "error=incremental_refused"));
     print("PROXY_STATUS_REFUSED: 1");
     // CHECK: PROXY_STATUS_REFUSED: 1
 
     // 6. Intermediary connection_limit_reached Proxy-Status
     var ps_limited: u8[..128] = [];
     http::format_incremental_limit_reached_proxy_status(ps_limited, "edge-proxy");
-    assert(core::contains(ps_limited[..], "edge-proxy"));
-    assert(core::contains(ps_limited[..], "error=connection_limit_reached"));
+    assert(goose_core::contains(ps_limited[..], "edge-proxy"));
+    assert(goose_core::contains(ps_limited[..], "error=connection_limit_reached"));
     print("PROXY_STATUS_LIMITED: 1");
     // CHECK: PROXY_STATUS_LIMITED: 1
 
@@ -420,10 +422,10 @@ fn test_rfc9457_problem_details() {
     };
     var json_out: u8[..1024] = [];
     http::serialize_problem_details(prob, json_out);
-    assert(core::contains(json_out[..], "\"status\":403"));
-    assert(core::contains(json_out[..], "\"type\":\"https://example.com/probs/out-of-credit\""));
-    assert(core::contains(json_out[..], "\"title\":\"You do not have enough credit.\""));
-    assert(core::contains(json_out[..], "\"instance\":\"/account/12345/msgs/abc\""));
+    assert(goose_core::contains(json_out[..], "\"status\":403"));
+    assert(goose_core::contains(json_out[..], "\"type\":\"https://example.com/probs/out-of-credit\""));
+    assert(goose_core::contains(json_out[..], "\"title\":\"You do not have enough credit.\""));
+    assert(goose_core::contains(json_out[..], "\"instance\":\"/account/12345/msgs/abc\""));
     print("PROBLEM_SERIALIZE_OK: 1");
     // CHECK: PROBLEM_SERIALIZE_OK: 1
 
@@ -435,7 +437,7 @@ fn test_rfc9457_problem_details() {
     };
     var blank_out: u8[..512] = [];
     http::serialize_problem_details(blank_prob, blank_out);
-    assert(core::contains(blank_out[..], "\"type\":\"about:blank\""));
+    assert(goose_core::contains(blank_out[..], "\"type\":\"about:blank\""));
     print("PROBLEM_DEFAULT_TYPE_OK: 1");
     // CHECK: PROBLEM_DEFAULT_TYPE_OK: 1
 
@@ -467,9 +469,9 @@ fn test_rfc7239_forwarded() {
     };
     var fwd_buf: u8[..512] = [];
     http::format_forwarded_element(elem4, fwd_buf);
-    assert(core::contains(fwd_buf[..], "for=192.0.2.60"));
-    assert(core::contains(fwd_buf[..], "proto=https"));
-    assert(core::contains(fwd_buf[..], "host=api.example.com"));
+    assert(goose_core::contains(fwd_buf[..], "for=192.0.2.60"));
+    assert(goose_core::contains(fwd_buf[..], "proto=https"));
+    assert(goose_core::contains(fwd_buf[..], "host=api.example.com"));
     print("FORWARDED_IPV4_OK: 1");
     // CHECK: FORWARDED_IPV4_OK: 1
 
@@ -482,8 +484,8 @@ fn test_rfc7239_forwarded() {
     };
     var fwd_buf6: u8[..512] = [];
     http::format_forwarded_element(elem6, fwd_buf6);
-    assert(core::contains(fwd_buf6[..], "for=\"[2001:db8:cafe::17]:4711\""));
-    assert(core::contains(fwd_buf6[..], "by=203.0.113.43"));
+    assert(goose_core::contains(fwd_buf6[..], "for=\"[2001:db8:cafe::17]:4711\""));
+    assert(goose_core::contains(fwd_buf6[..], "by=203.0.113.43"));
     print("FORWARDED_IPV6_QUOTES_OK: 1");
     // CHECK: FORWARDED_IPV6_QUOTES_OK: 1
 
@@ -491,7 +493,7 @@ fn test_rfc7239_forwarded() {
     var headers = http::HeaderMap { .. };
     http::append_forwarded_header(headers, elem4);
     let h_val = http::get_header(headers, "Forwarded");
-    assert(core::contains(h_val, "for=192.0.2.60"));
+    assert(goose_core::contains(h_val, "for=192.0.2.60"));
     print("FORWARDED_HEADER_APPEND_OK: 1");
     // CHECK: FORWARDED_HEADER_APPEND_OK: 1
 
@@ -708,7 +710,7 @@ fn run_06_verify_smuggling_desync() {
     for i in out_p_same.entries.len {
         let entry = out_p_same.entries[i];
         let name = out_p_same.raw_buf[entry.name_begin..entry.name_end];
-        if core::eq_ascii_fold(name, "content-length") { p_cl_count++; }
+        if goose_core::eq_ascii_fold(name, "content-length") { p_cl_count++; }
     }
     assert(p_cl_count == 1);
     print("PROXY_DUP_CL_RESOLVED: PASS");
@@ -1015,7 +1017,7 @@ fn parse_chunk_size(buf: const u8[:]) -> i64 {
 // Section 2: DNS wire question parser wired to wing DNS decoder
 fn parse_dns_question(buf: const u8[:]) -> i64 {
     if buf.len < 12 { return -1; }
-    let qdcount = core::read_be_u16(buf, 4);
+    let qdcount = goose_core::read_be_u16(buf, 4);
     if qdcount == 0 { return -2; }
 
     var off: i64 = 12;
@@ -1046,8 +1048,8 @@ fn parse_dns_question(buf: const u8[:]) -> i64 {
         return -2;
     }
     if buf.len < decode_off + 4 { return -1; }
-    let qtype = core::read_be_u16(buf, decode_off);
-    let qclass = core::read_be_u16(buf, decode_off + 2);
+    let qtype = goose_core::read_be_u16(buf, decode_off);
+    let qclass = goose_core::read_be_u16(buf, decode_off + 2);
     if qclass != 1 && qclass != 255 { return -2; }
     return qtype;
 }

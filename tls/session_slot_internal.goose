@@ -17,6 +17,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record;
@@ -255,7 +256,7 @@ inline fn apply_unsealed_slot_handshake_control_with_aux(
         let rem = aux.post_hs_buf[pos..];
         if rem.len < 4 { break; }
         let msg_type = rem[0];
-        let msg_len = core::read_be_u24(rem, 1);
+        let msg_len = goose_core::read_be_u24(rem, 1);
         let full_len = 4 + (msg_len as i64);
         guard full_len <= aux.post_hs_buf.cap else {
             core::secure_zeroize_slice(aux.post_hs_buf[..]);
@@ -379,7 +380,7 @@ inline fn unseal_single_record_direct<B>(
     guard !tls::aead_exceeds_hard_limit(slot.cipher_suite, slot.rx_seq) else {
         return tls::SliceUnsealStatus.Error;
     }
-    let avail = core::sub_sat_i64(out_plain.cap, out_plain.len);
+    let avail = goose_core::sub_sat_i64(out_plain.cap, out_plain.len);
     guard avail >= rec_body.len else { return tls::SliceUnsealStatus.Error; }
     let start = out_plain.len;
     let cap_end = start + rec_body.len;
@@ -448,8 +449,8 @@ fn step_unseal_record_direct<B>(
         total_rec <= rem.len else {
         return 0, tls::SliceUnsealStatus.Error;
     }
-    let rec_body_len = core::sub_sat_i64(total_rec, rfc::TLS_RECORD_HEADER_LEN);
-    let avail = core::sub_sat_i64(out_plain.cap, out_plain.len);
+    let rec_body_len = goose_core::sub_sat_i64(total_rec, rfc::TLS_RECORD_HEADER_LEN);
+    let avail = goose_core::sub_sat_i64(out_plain.cap, out_plain.len);
     if avail < rec_body_len {
         if consumed > 0 || rec_body_len <= out_plain.cap { return 0, tls::SliceUnsealStatus.NeedMore; }
         slot.peer_closed = true;
@@ -572,12 +573,11 @@ fn tls_seal_app_data_direct<B>(
     let rec_cnt = if plain_in.len == 0 {
         0
     } else {
-        core::add_sat_i64(plain_in.len, 16383) >> 14
+        goose_core::add_sat_i64(plain_in.len, 16383) >> 14
     };
-    let app_wire_len = core::add_sat_i64(plain_in.len, core::mul_sat_u64(rec_cnt as u64, 22) as i64);
-    guard core::sub_sat_i64(out_cipher.cap, out_cipher.len) >= core::add_sat_i64(ku_wire_len, app_wire_len) else {
-        return false;
-    }
+    let app_wire_len = goose_core::add_sat_i64(plain_in.len, goose_core::mul_sat_u64(rec_cnt as u64, 22) as i64);
+    let avail = goose_core::sub_sat_i64(out_cipher.cap, out_cipher.len);
+    guard avail >= goose_core::add_sat_i64(ku_wire_len, app_wire_len) else { return false; }
 
     let saved_len = out_cipher.len;
     let saved_seq = slot.tx_seq;

@@ -19,6 +19,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace net = wing_net;
@@ -2030,20 +2032,20 @@ fn verify_quic_ack_and_padding_guards(ep: quic::QuicServerEndpoint&, conn_id: u6
         }));
         k += 2;
     }
-    let hdr_ov = core::add_sat_u64(
+    let hdr_ov = goose_core::add_sat_u64(
         28,
-        core::add_sat_u64(cs.conn.dcid.len as u64, cs.conn.scid.len as u64),
+        goose_core::add_sat_u64(cs.conn.dcid.len as u64, cs.conn.scid.len as u64),
     );
     var small_pkt: u8[..1500] = [];
     var dummy_el = false;
     cs.needs_ack_initial = true;
     assert(!quic::emit_crypto_space_packet(
-        cs, true, core::add_sat_u64(hdr_ov, 17), 1000, small_pkt, 0, dummy_el,
+        cs, true, goose_core::add_sat_u64(hdr_ov, 17), 1000, small_pkt, 0, dummy_el,
     ));
     assert(small_pkt.len == 0 && cs.needs_ack_initial);
     cs.needs_ack_hs = true;
     assert(!quic::emit_crypto_space_packet(
-        cs, false, core::add_sat_u64(hdr_ov - 1, 17), 1000, small_pkt, 0, dummy_el,
+        cs, false, goose_core::add_sat_u64(hdr_ov - 1, 17), 1000, small_pkt, 0, dummy_el,
     ));
     assert(small_pkt.len == 0 && cs.needs_ack_hs);
 
@@ -2060,7 +2062,7 @@ fn verify_quic_ack_and_padding_guards(ep: quic::QuicServerEndpoint&, conn_id: u6
     }
     cs.needs_ack_app = true;
     small_pkt.clear();
-    let app_budget = core::add_sat_u64(19, core::add_sat_u64(cs.conn.dcid.len as u64, 9));
+    let app_budget = goose_core::add_sat_u64(19, goose_core::add_sat_u64(cs.conn.dcid.len as u64, 9));
     assert(!quic::try_emit_app_packet(cs, cs_idx, app_budget, 1000, small_pkt, dummy_el));
     assert(small_pkt.len == 0 && cs.needs_ack_app);
     let _ = ep;

@@ -21,6 +21,8 @@
 namespace wing_realtime;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h3_quic;
@@ -99,8 +101,8 @@ fn format_webtransport_connect_request(
     http::set_header(req, "sec-webtransport-http3-draft", "draft16");
     http::set_header(req, rfc::MASQUE_CAPSULE_HEADER, rfc::MASQUE_CAPSULE_VALUE);
 
-    let view, err = core::parse_url_view(url_target);
-    if core::is_ok(err) && view.valid {
+    let view, err = url::parse_view(url_target);
+    if url::is_ok(err) && view.valid {
         http::set_header(req, ":scheme", view.scheme);
         if view.host.len > 0 {
             var auth_buf: u8[..512] = [];
@@ -160,8 +162,8 @@ fn is_webtransport_connect_request(req: const http::Request&) -> bool {
             return false;
         }
     }
-    let view, err = core::parse_url_view(req.url[..]);
-    if !core::is_ok(err) || !view.valid { return false; }
+    let view, err = url::parse_view(req.url[..]);
+    if !url::is_ok(err) || !view.valid { return false; }
     return view.scheme.eq_ascii_fold("https") && view.host.len > 0 && view.pathname.len > 0;
 }
 
@@ -364,7 +366,7 @@ fn decode_webtransport_datagram(
     guard idx >= 0 && idx <= wire.len else { return false; }
     guard out.payload.try_set(wire[idx..]) else { return false; }
 
-    out.session_id = core::mul_sat_u64(quarter_id, 4);
+    out.session_id = goose_core::mul_sat_u64(quarter_id, 4);
     return true;
 }
 
@@ -436,17 +438,17 @@ fn decode_quic_datagram_frame<B>(
     if frame_type == rfc::QUIC_FRAME_DATAGRAM_LEN {
         let len, ok_l = realtime_internal::read_varint(wire, idx);
         guard ok_l && idx >= 0 && idx <= wire.len else { return false; }
-        let rem_len = core::sub_sat_i64(wire.len, idx) as u64;
+        let rem_len = goose_core::sub_sat_i64(wire.len, idx) as u64;
         guard len == rem_len && len <= 0x7FFFFFFFFFFFFFFF else {
             return false;
         }
-        payload_end = core::add_sat_i64(idx, len as i64);
+        payload_end = goose_core::add_sat_i64(idx, len as i64);
     }
 
     let p_start = idx;
     let p_end = payload_end;
     guard p_start >= 0 && p_start <= p_end && p_end <= wire.len else { return false; }
-    guard core::sub_sat_i64(p_end, p_start) <= realtime_internal::ws_buf_cap(out_payload) else {
+    guard goose_core::sub_sat_i64(p_end, p_start) <= realtime_internal::ws_buf_cap(out_payload) else {
         return false;
     }
     out_payload.clear();
@@ -567,7 +569,7 @@ fn decode_webtransport_close_session(
     let reason = payload[4..];
     guard reason.validate_utf8() && out.reason.try_set(reason) else { return false; }
 
-    let code = core::read_be_u32(payload, 0);
+    let code = goose_core::read_be_u32(payload, 0);
     out.error_code = code;
     return true;
 }

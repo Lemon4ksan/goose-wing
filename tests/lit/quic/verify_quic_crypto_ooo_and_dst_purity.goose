@@ -10,6 +10,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -192,7 +194,7 @@ fn send_initial_crypto_chunk(
     assert(quic::seal_packet(q_cli.tx_initial_space, hdr, 2, plain[..], pkt));
     assert(pkt.len >= 1200);
     assert(net::dst_udp_send(world, uid, net::DstDir.AToB, pkt[..]));
-    next_pn = core::add_sat_u64(next_pn, 1);
+    next_pn = goose_core::add_sat_u64(next_pn, 1);
 }
 
 // 4. Live QUIC connection CRYPTO reassembly under DstFaultProfile.LossyQuic

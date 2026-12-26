@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -60,9 +62,9 @@ fn test_alert_358_sanitize_tunnel_headers(t: lit::T&) {
         sub.assert_true(http::has_header(hdrs, "Cookie"), "Cookie present");
         var wire: u8[>..] = [];
         http::serialize_headers(hdrs, wire);
-        sub.assert_true(core::contains(wire[..], "Host: api.example.org\r\n"), "serialized Host");
-        sub.assert_true(core::contains(wire[..], "Cookie: sid=abc; theme=dark\r\n") || core::contains(wire[..], "Cookie: sid=abc, theme=dark\r\n"), "serialized multi Cookie");
-        sub.assert_true(core::contains(wire[..], "X-Multi: v1, v2\r\n"), "serialized multi-value X-Multi chain");
+        sub.assert_true(goose_core::contains(wire[..], "Host: api.example.org\r\n"), "serialized Host");
+        sub.assert_true(goose_core::contains(wire[..], "Cookie: sid=abc; theme=dark\r\n") || goose_core::contains(wire[..], "Cookie: sid=abc, theme=dark\r\n"), "serialized multi Cookie");
+        sub.assert_true(goose_core::contains(wire[..], "X-Multi: v1, v2\r\n"), "serialized multi-value X-Multi chain");
     };
 
     t.run("Strips Proxy-Authorization and dynamic Connection tokens while compacting kept entries") { sub =>
@@ -82,7 +84,7 @@ fn test_alert_358_sanitize_tunnel_headers(t: lit::T&) {
         sub.assert_eq(http::get_header(hdrs, "Host"), "origin.example.com", "protected Host preserved");
         var wire: u8[>..] = [];
         http::serialize_headers(hdrs, wire);
-        sub.assert_true(core::contains(wire[..], "X-Keep: a, b\r\n"), "multi-value X-Keep chain rebuilt");
+        sub.assert_true(goose_core::contains(wire[..], "X-Keep: a, b\r\n"), "multi-value X-Keep chain rebuilt");
     };
 }
 

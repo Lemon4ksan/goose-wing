@@ -7,8 +7,7 @@
 namespace wing_core;
 
 import std;
-import core.math.bits;
-import core.math.arithmetic;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 // Largest power-of-two capacity whose bucket indices fit in signed `i32`.
 const FLAT_INDEX_MAX_CAP: u64 = 0x40000000;
@@ -30,9 +29,9 @@ struct FlatIndexResult {
 // SplitMix64 avalanche mixer for 64-bit integer keys (fd, tag, stream_id, pre-hashed keys).
 inline fn flat_index_hash_u64(key: u64) -> u64 {
     let z0 = key ^ (key >> 30);
-    let m0, _ = mul_wide_u64(z0, 0xBF58476D1CE4E5B9);
+    let m0, _ = goose_core::mul_wide_u64(z0, 0xBF58476D1CE4E5B9);
     let z1 = m0 ^ (m0 >> 27);
-    let m1, _ = mul_wide_u64(z1, 0x94D049BB133111EB);
+    let m1, _ = goose_core::mul_wide_u64(z1, 0x94D049BB133111EB);
     return m1 ^ (m1 >> 31);
 }
 
@@ -46,7 +45,7 @@ fn flat_index_get(buckets: const FlatIndexBucket[:], key: u64) -> FlatIndexResul
 // or `found = false` with `bucket_idx >= 0` pointing to the first free bucket for `flat_index_commit_put`.
 fn flat_index_get_or_put(buckets: const FlatIndexBucket[:], key: u64) -> FlatIndexResult {
     let cap = buckets.len as u64;
-    guard cap <= FLAT_INDEX_MAX_CAP && is_pow2_u64(cap) else { return FlatIndexResult { .. }; }
+    guard cap <= FLAT_INDEX_MAX_CAP && goose_core::is_pow2_u64(cap) else { return FlatIndexResult { .. }; }
     let mask = cap - 1;
     var pos = flat_index_hash_u64(key) & mask;
 
@@ -86,7 +85,7 @@ fn flat_index_commit_put(
     guard bucket_idx >= 0 && bucket_idx < buckets.len else { return 0, false; }
     let b .= buckets[bucket_idx];
     guard !b.occupied else { return 0, false; }
-    var next_gen = (add_sat_u64(b.gen, 1)) & 0xFFFF;
+    var next_gen = (goose_core::add_sat_u64(b.gen, 1)) & 0xFFFF;
     if next_gen == 0 {
         next_gen = 1;
     }
@@ -100,7 +99,7 @@ fn flat_index_commit_put(
 // Removes `key` using tombstone-free backward-shift deletion, preserving O(1) probe chains.
 fn flat_index_remove(buckets: FlatIndexBucket[:], key: u64) -> FlatIndexResult {
     let cap = buckets.len as u64;
-    guard cap <= FLAT_INDEX_MAX_CAP && is_pow2_u64(cap) else { return FlatIndexResult { .. }; }
+    guard cap <= FLAT_INDEX_MAX_CAP && goose_core::is_pow2_u64(cap) else { return FlatIndexResult { .. }; }
     let found_res = flat_index_get(buckets, key);
     guard found_res.found else { return found_res; }
     let init_h = found_res.bucket_idx as i64;
@@ -205,7 +204,7 @@ inline fn swar_slices_valid(
     guard ctrl_len >= 8 else { return false; }
     let cap = ctrl_len as u64;
     return cap <= FLAT_INDEX_MAX_CAP
-        && is_pow2_u64(cap)
+        && goose_core::is_pow2_u64(cap)
         && keys_len == ctrl_len
         && slots_len == ctrl_len
         && gens_len == ctrl_len;
@@ -230,7 +229,7 @@ fn swar_index_get(
 
     for _ in groups {
         let base = (g << 3) as i64;
-        let w = read_le_u64(ctrl, base);
+        let w = goose_core::read_le_u64(ctrl, base);
         let hit = swar_probe_group_hit(keys, slots, gens, w, tag, base, key);
         if hit.found {
             return hit;
@@ -264,7 +263,7 @@ fn swar_index_get_or_put(
 
     for _ in groups {
         let base = (g << 3) as i64;
-        let w = read_le_u64(ctrl, base);
+        let w = goose_core::read_le_u64(ctrl, base);
         let hit = swar_probe_group_hit(keys, slots, gens, w, tag, base, key);
         if hit.found {
             return hit;
@@ -306,7 +305,7 @@ fn swar_index_commit_put(
     guard bi >= 0 && bi < ctrl.len && (ctrl[bi] & SWAR_CTRL_EMPTY) != 0 else {
         return 0, false;
     }
-    var next_gen = add_sat_u64(gens[bi], 1) & 0xFFFF;
+    var next_gen = goose_core::add_sat_u64(gens[bi], 1) & 0xFFFF;
     if next_gen == 0 {
         next_gen = 1;
     }
@@ -337,7 +336,7 @@ fn swar_index_remove(
 
     for _ in groups {
         let base = (g << 3) as i64;
-        let w = read_le_u64(ctrl, base);
+        let w = goose_core::read_le_u64(ctrl, base);
         let hit = swar_probe_group_hit(keys, slots, gens, w, tag, base, key);
         if hit.found {
             let idx = hit.bucket_idx as i64;

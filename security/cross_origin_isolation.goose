@@ -19,6 +19,8 @@
 namespace wing_security;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import .fetch_policy_internal;
@@ -135,7 +137,7 @@ fn extract_hostname_from_origin(origin_or_url: const u8[:]) -> const u8[:] {
     } else {
         return "";
     }
-    let delim = core::find_byteset(s, "/?#");
+    let delim = goose_core::find_byteset(s, "/?#");
     let auth = if delim >= 0 && delim <= s.len { s[..delim] } else { s };
     guard auth.len > 0 && !auth.contains_byte('@') && !auth.contains_byte('\\') else { return ""; }
 
@@ -145,10 +147,10 @@ fn extract_hostname_from_origin(origin_or_url: const u8[:]) -> const u8[:] {
         guard security_internal::is_valid_ipv6_bracket_body(auth[1..close_idx]) else {
             return "";
         }
-        let end_bracket = core::add_sat_i64(close_idx, 1);
+        let end_bracket = goose_core::add_sat_i64(close_idx, 1);
         guard end_bracket > 0 && end_bracket <= auth.len else { return ""; }
         if end_bracket < auth.len {
-            let port_start = core::add_sat_i64(end_bracket, 1);
+            let port_start = goose_core::add_sat_i64(end_bracket, 1);
             guard port_start >= 0 && port_start <= auth.len else { return ""; }
             let port_part = auth[port_start..];
             guard auth[end_bracket] == ':' && security_internal::is_valid_origin_port(port_part) else {
@@ -160,7 +162,7 @@ fn extract_hostname_from_origin(origin_or_url: const u8[:]) -> const u8[:] {
     let colon_idx = auth.index_of_byte(':');
     if colon_idx >= 0 {
         guard colon_idx > 0 && colon_idx < auth.len else { return ""; }
-        let port_start = core::add_sat_i64(colon_idx, 1);
+        let port_start = goose_core::add_sat_i64(colon_idx, 1);
         guard port_start >= 0 && port_start <= auth.len else { return ""; }
         let port_part = auth[port_start..];
         guard security_internal::is_valid_origin_port(port_part) else { return ""; }
@@ -241,8 +243,8 @@ fn is_subresource_allowed(
         }
         var doc_etld: u8[..128] = [];
         var sub_etld: u8[..128] = [];
-        core::extract_etld_plus_one(doc_host, doc_etld);
-        core::extract_etld_plus_one(sub_host, sub_etld);
+        url::extract_etld_plus_one(doc_host, doc_etld);
+        url::extract_etld_plus_one(sub_host, sub_etld);
         return doc_etld.len > 0 && sub_etld.len > 0 && doc_etld[..].eq_ascii_fold(sub_etld[..]);
     }
 

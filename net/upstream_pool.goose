@@ -15,6 +15,7 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .pool;
 import .tcp;
@@ -81,7 +82,7 @@ checkfree inline fn upstream_partition_hash(
     h = (h ^ nik) * 0x94d049bb133111eb;
     var i: i64 = 0;
     while i >= 0 && i + 8 <= n {
-        let w = core::swar_to_lower_64(core::read_le_u64(host, i));
+        let w = goose_core::swar_to_lower_64(goose_core::read_le_u64(host, i));
         h = (h ^ w) * 0x9e3779b97f4a7c15;
         i += 8;
     }

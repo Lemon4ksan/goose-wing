@@ -16,6 +16,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -81,8 +82,8 @@ fn process_ingress_goaway<B>(
         emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_FRAME_SIZE_ERROR, out_wire);
         return false;
     }
-    let last_stream_id = core::read_be_u32(frame_payload, 0) & 0x7FFFFFFF;
-    let err_code = core::read_be_u32(frame_payload, 4);
+    let last_stream_id = goose_core::read_be_u32(frame_payload, 0) & 0x7FFFFFFF;
+    let err_code = goose_core::read_be_u32(frame_payload, 4);
     sess.conn.is_server = true;
     let ga_err = http2::apply_goaway(sess.conn, last_stream_id, err_code);
     guard ga_err == rfc::H2_ERR_NO_ERROR else {
@@ -103,7 +104,7 @@ inline fn process_ingress_priority<B>(
         // RFC 9113 §6.3: PRIORITY with length other than 5 is stream error FRAME_SIZE_ERROR
         return rst_and_terminate_stream(sess, pipeline, hdr.stream_id, rfc::H2_ERR_FRAME_SIZE_ERROR, out_wire);
     }
-    let dep_raw = core::read_be_u32(frame_payload, 0) & 0x7FFFFFFF;
+    let dep_raw = goose_core::read_be_u32(frame_payload, 0) & 0x7FFFFFFF;
     if !sess.conn.no_rfc7540_priorities && dep_raw == hdr.stream_id {
         // RFC 9113 §5.3.1: Stream cannot depend on itself -> stream error PROTOCOL_ERROR
         return rst_and_terminate_stream(sess, pipeline, hdr.stream_id, rfc::H2_ERR_PROTOCOL_ERROR, out_wire);
@@ -129,7 +130,7 @@ inline fn process_ingress_ping<B>(
         opaque[..].copy_from(frame_payload);
         return emit_ping_ack(opaque, out_wire);
     }
-    let rx_opaque = core::read_be_u64(frame_payload, 0);
+    let rx_opaque = goose_core::read_be_u64(frame_payload, 0);
     if sess.conn.shutdown_notice_sent && !sess.conn.goaway_sent && rx_opaque == sess.conn.shutdown_ping_opaque {
         let _ = emit_goaway(sess, rfc::H2_ERR_NO_ERROR, out_wire);
     }
@@ -615,7 +616,7 @@ fn execute_h2_stream_async<Stage, B>(
         return server::PipelineOutcome.Handled;
     }
     var future = server_internal::new_inline_handler_future(0);
-    let now_ns = core::mul_sat_u64(now_ms, 1000000);
+    let now_ns = goose_core::mul_sat_u64(now_ms, 1000000);
     out_sctx = server::ServerStageCtx { wake_token: wake_token, now_ns: now_ns, .. };
     let outcome = server::execute_server_pipeline_async(
         pipeline, timer, client_ip, out_req, now_ns, out_res, future, out_sctx, stage,
@@ -650,7 +651,7 @@ fn complete_pending_h2_stream_response<Stage, B>(
     st.pending_async = false;
 
     var res = http::Response { .. };
-    let now_ns = core::mul_sat_u64(now_ms, 1000000);
+    let now_ns = goose_core::mul_sat_u64(now_ms, 1000000);
     let _ = server::resume_server_pipeline_egress(pipeline, req, now_ns, sctx, res, stage);
     if res.status_code <= 0 {
         res.status_code = rfc::STATUS_INTERNAL_SERVER_ERROR;
@@ -705,7 +706,7 @@ fn check_ingress_preface<B>(sess: H2ServerSession&, wire: const u8[:], offset: i
         }
         guard wire[..24] == rfc::H2_CLIENT_PREFACE[..] else { return false; }
         sess.awaiting_h2c_preface = false;
-        offset = core::add_sat_i64(offset, 24);
+        offset = goose_core::add_sat_i64(offset, 24);
         return true;
     }
     guard !sess.preface_handled else { return true; }
@@ -716,16 +717,16 @@ fn check_ingress_preface<B>(sess: H2ServerSession&, wire: const u8[:], offset: i
         return false;
     }
     sess.preface_handled = true;
-    offset = core::add_sat_i64(offset, 24);
+    offset = goose_core::add_sat_i64(offset, 24);
     sess.server_settings_sent = true;
     sess.pending_settings_ack = true;
     return true;
 }
 
 inline fn h2c_csv_has_token(val: const u8[:], target: const u8[:]) -> bool {
-    var tok = core::make_byte_tokenizer(val, ',');
+    var tok = goose_core::make_byte_tokenizer(val, ',');
     loop {
-        let item, has = core::token_next(tok);
+        let item, has = goose_core::token_next(tok);
         guard has else { break; }
         if item.trim_lws().eq_ascii_fold(target) {
             return true;
@@ -890,7 +891,7 @@ inline fn accumulate_rejected_headers_block<B>(
     sess.conn.continuation_frames_cnt = 0;
     sess.conn.accumulated_header_size = hdr.length;
     sess.conn.continuation_start_ms = now_ms;
-    offset = core::add_sat_i64(offset, total_frame_len);
+    offset = goose_core::add_sat_i64(offset, total_frame_len);
     return true;
 }
 
@@ -992,7 +993,7 @@ fn handle_ingress_header_error<B>(
         }
     }
     guard rst_and_terminate_stream(sess, pipeline, hdr.stream_id, err, out_wire) else { return false; }
-    offset = core::add_sat_i64(offset, total_frame_len);
+    offset = goose_core::add_sat_i64(offset, total_frame_len);
     return true;
 }
 
@@ -1011,7 +1012,7 @@ fn skip_server_ignored_extension_frame<B>(
         return true, false;
     }
     if hdr.length == 0 {
-        sess.conn.empty_frame_streak = core::add_sat_u32(sess.conn.empty_frame_streak, 1);
+        sess.conn.empty_frame_streak = goose_core::add_sat_u32(sess.conn.empty_frame_streak, 1);
         if sess.conn.empty_frame_streak > http2::MAX_EMPTY_FRAME_STREAK {
             emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_ENHANCE_YOUR_CALM, out_wire);
             return true, false;

@@ -19,6 +19,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace net = wing_net;
@@ -607,14 +609,14 @@ fn test_arena_sni_registry(fx: const SniTestFixtures&) {
     let pre_upd, ok_pre = server::resolve_sni_registry(reg, "rotate.example.test");
     assert(ok_pre && pre_upd.key_pem == sentinel_key);
     assert(server::add_sni_registry_entry(reg, "rotate.example.test", fx.ed_cert_pem[..], fx.ed_key_pem[..]));
-    assert(core::find(server::g_sni_key_arena[..], "SENTINEL_SECRET_KEY_BYTES_999") < 0);
+    assert(goose_core::find(server::g_sni_key_arena[..], "SENTINEL_SECRET_KEY_BYTES_999") < 0);
 
     // Remove zeroizes key span
     let rem_secret = "-----BEGIN PRIVATE KEY-----\nREMOVE_ZEROIZE_CHECK_777\n-----END PRIVATE KEY-----\n";
     assert(server::add_sni_registry_entry(reg, "temp.example.test", fx.ed_cert_pem[..], rem_secret));
-    assert(core::find(server::g_sni_key_arena[..], "REMOVE_ZEROIZE_CHECK_777") >= 0);
+    assert(goose_core::find(server::g_sni_key_arena[..], "REMOVE_ZEROIZE_CHECK_777") >= 0);
     assert(server::remove_sni_registry_entry(reg, "temp.example.test"));
-    assert(core::find(server::g_sni_key_arena[..], "REMOVE_ZEROIZE_CHECK_777") < 0);
+    assert(goose_core::find(server::g_sni_key_arena[..], "REMOVE_ZEROIZE_CHECK_777") < 0);
     let _, ok_removed = server::resolve_sni_registry(reg, "temp.example.test");
     assert(!ok_removed);
 
@@ -628,7 +630,7 @@ fn test_arena_sni_registry(fx: const SniTestFixtures&) {
     assert(reg.count == 0 && reg.arena_slot == -1 && reg.generation == 0);
     assert(server::sni_registry_count(reg) == 0);
     assert(server::sni_registry_count(stale_before_clear) == 0);
-    assert(core::find(server::g_sni_key_arena[..], "CLEAR_ALL_SECRET_CHECK_888") < 0);
+    assert(goose_core::find(server::g_sni_key_arena[..], "CLEAR_ALL_SECRET_CHECK_888") < 0);
 
     // Stale handle before slot reuse cannot resolve, mutate, or remove
     let _, ok_stale_pre = server::resolve_sni_registry(stale_before_clear, "a.example.test");
@@ -932,7 +934,7 @@ fn do_https_get_with_trust(
     assert(tls::transport_send(fd, slot, req[..]) == req.len as i32);
     var rx: u8[2048] = [0; 2048];
     let nr = tls::transport_recv_slice(fd, slot, rx[..], 5000);
-    assert(nr > 0 && core::contains(rx[..nr], "sni-route-ok"));
+    assert(nr > 0 && goose_core::contains(rx[..nr], "sni-route-ok"));
 }
 
 fn test_blocking_prehandshake_sni(fx: const SniTestFixtures&) {

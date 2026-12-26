@@ -15,6 +15,8 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 
 namespace core = wing_core;
@@ -130,12 +132,12 @@ fn split_no_proxy_host_port(entry: const u8[:]) -> const u8[:], u16, bool {
 inline fn matches_ipv4_cidr_rule(host_ip: const u8[4]&, cidr_rule: const u8[:]) -> bool {
     let base_str, prefix_str, has_slash = cidr_rule.split_once_byte('/');
     guard has_slash else { return false; }
-    let base_ip, ok_base = core::parse_ipv4_octets(base_str);
+    let base_ip, ok_base = url::parse_ipv4_octets(base_str);
     let prefix_u32, ok_p = prefix_str.parse_u32_dec();
     guard ok_base && ok_p && prefix_u32 <= 32 else { return false; }
     if prefix_u32 == 0 { return true; }
-    let host_u32 = core::read_be_u32(host_ip[..], 0);
-    let net_u32 = core::read_be_u32(base_ip[..], 0);
+    let host_u32 = goose_core::read_be_u32(host_ip[..], 0);
+    let net_u32 = goose_core::read_be_u32(base_ip[..], 0);
     let shift: u32 = 32 - prefix_u32;
     let mask:  u32 = if shift >= 32 { 0 } else { (0xFFFFFFFF << shift) };
     return (host_u32 & mask) == (net_u32 & mask);
@@ -157,7 +159,7 @@ fn matches_no_proxy_rule(host: const u8[:], port: u16, rule_raw: const u8[:]) ->
     guard clean_host.len > 0 else { return false; }
 
     if pattern_raw.contains_byte('/') {
-        let host_ip4, is_v4 = core::parse_ipv4_octets(clean_host);
+        let host_ip4, is_v4 = url::parse_ipv4_octets(clean_host);
         guard is_v4 else { return false; }
         return matches_ipv4_cidr_rule(host_ip4, pattern_raw);
     }
@@ -174,9 +176,9 @@ fn matches_no_proxy_rule(host: const u8[:], port: u16, rule_raw: const u8[:]) ->
 // supporting `*`, domain suffix (`.example.com` or `example.com`), `host:port`, and IPv4 CIDRs.
 fn should_bypass_proxy(host: const u8[:], port: u16, no_proxy_list: const u8[:]) -> bool {
     guard host.len > 0 && no_proxy_list.len > 0 else { return false; }
-    var tok = core::make_byte_tokenizer(no_proxy_list, ',');
+    var tok = goose_core::make_byte_tokenizer(no_proxy_list, ',');
     for _ in 256 {
-        let item, more = core::token_next(tok);
+        let item, more = goose_core::token_next(tok);
         guard more else { break; }
         if matches_no_proxy_rule(host, port, item) {
             return true;

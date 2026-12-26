@@ -16,6 +16,8 @@
 namespace wing_client_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -219,7 +221,7 @@ fn release_live_rt_slot<T>(
 
 fn dial_live_stream_socket(
     session:       client::Session&,
-    url_val:       const core::Url&,
+    url_val:       const url::Url&,
     proxy_url:     const u8[:],
     proxy_chain:   const net::ProxyChain&,
     alpn_override: const u8[:],
@@ -368,13 +370,13 @@ fn release_h2_realtime_stream(
             }
         }
     }
-    let now_ns = core::mul_sat_i64(client::effective_clock_us(session), 1000);
+    let now_ns = goose_core::mul_sat_i64(client::effective_clock_us(session), 1000);
     let _ = session.pool.release_connection(conn_id, now_ns);
 }
 
 fn open_h2_extended_connect_stream(
     session:   client::Session&,
-    url_val:   const core::Url&,
+    url_val:   const url::Url&,
     headers:   const http::HeaderMap&,
     protocol:  const u8[:],
     conn_id:   i32&,
@@ -398,7 +400,7 @@ fn open_h2_extended_connect_stream(
     var sig = client::AbortSignal { .. };
     let cid, derr = acquire_stream_pooled_conn(
         session, req, p_url, proxy_url[..], proxy_chain,
-        div_euclid(now_us, 1000000), div_euclid(now_us, 1000), core::mul_sat_i64(now_us, 1000), sig,
+        div_euclid(now_us, 1000000), div_euclid(now_us, 1000), goose_core::mul_sat_i64(now_us, 1000), sig,
     );
     guard http::ok(derr) else { return derr; }
     var committed = false;
@@ -447,7 +449,7 @@ fn open_h2_extended_connect_stream(
         return http::make_error(rfc::STATUS_BAD_REQUEST, "connect", "failed to encode HTTP/2 Extended CONNECT");
     }
     let wr_dl = if session.write_timeout_ms > 0 {
-        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(session.write_timeout_ms, 1000000))
+        goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(session.write_timeout_ms, 1000000))
     } else {
         0
     };
@@ -456,7 +458,7 @@ fn open_h2_extended_connect_stream(
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "connect", "failed to send HTTP/2 Extended CONNECT");
     }
     mark_client_h2_preface_sent(conn, hpack_idx, shaping.h2);
-    let next_sid = core::add_sat_u64(sid, 2);
+    let next_sid = goose_core::add_sat_u64(sid, 2);
     if next_sid > rfc::H2_MAX_STREAM_ID {
         conn.next_h2_stream_id = 0x80000001;
         conn.no_new_exchanges = true;
@@ -490,7 +492,7 @@ fn open_h2_extended_connect_stream(
 
 fn open_h3_extended_connect_stream(
     session:   client::Session&,
-    url_val:   const core::Url&,
+    url_val:   const url::Url&,
     headers:   const http::HeaderMap&,
     protocol:  const u8[:],
     slot_idx:  i64&,
@@ -531,7 +533,7 @@ fn open_h3_extended_connect_stream(
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 dial failed");
     }
     if st == 0 {
-        let dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(hs_tmo, 1000000));
+        let dl = goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(hs_tmo, 1000000));
         let est, _ = h3_ep_drive_handshake_until(h3_idx, dl);
         guard est else {
             h3_ep_close_slot(h3_idx);
@@ -557,7 +559,7 @@ fn open_h3_extended_connect_stream(
         return http::make_error(rfc::STATUS_BAD_REQUEST, "http3", "invalid request target");
     }
     var auth_buf: u8[..300] = [];
-    core::format_outgoing_host(p_url, auth_buf);
+    url::format_outgoing_host(p_url, auth_buf);
     var hdr_wire: u8[>..] = [];
     guard http3::send_extended_connect_request(
         slot.h3_conn, q_sid, p_url.scheme(), auth_buf[..], path_buf[..],
@@ -618,7 +620,7 @@ fn strip_ws_proxy_headers(headers: http::HeaderMap&) {
 fn ws_perform_handshake_h1_live(
     session:    client::Session&,
     req:        http::Request&,
-    url_val:    const core::Url&,
+    url_val:    const url::Url&,
     client_key: const u8[:],
 ) -> realtime::WebSocketSession, http::Response, http::Error {
     var resp = http::Response { .. };
@@ -735,8 +737,8 @@ fn ws_perform_handshake(
         }
         return ws_sess, resp, http::Error { .. };
     }
-    let parsed, url_err = core::parse_url(req.url[..]);
-    guard url_err == core::UrlParseError.None && parsed.valid else {
+    let parsed, url_err = url::parse(req.url[..]);
+    guard url_err == url::ParseError.None && parsed.valid else {
         return realtime::new_websocket_session(true), http::Response { .. }, http::make_error(
             rfc::STATUS_BAD_REQUEST, "websocket_handshake", "invalid WebSocket URL",
         );
@@ -774,7 +776,7 @@ fn ws_perform_handshake(
             return realtime::new_websocket_session(true), resp3, tbl_err;
         }
         if h3_slot >= 0 && h3_slot < g_h3_ep_pool.len && is_live_h3_ep_slot(h3_slot, h3_gen) {
-            g_h3_ep_pool[h3_slot].value.in_use = core::add_sat_i64(g_h3_ep_pool[h3_slot].value.in_use, 1) as i32;
+            g_h3_ep_pool[h3_slot].value.in_use = goose_core::add_sat_i64(g_h3_ep_pool[h3_slot].value.in_use, 1) as i32;
         }
         g_live_ws_slots[ls_idx].value = LiveWsSlot {
             mode:        LIVE_MODE_H3, ws: ws3,
@@ -897,8 +899,8 @@ fn step_h2_realtime_frame<B>(
     let is_end = (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0;
     guard ok_d else { return -1; }
     if hdr.length > 0 {
-        pending_conn = core::add_sat_u32(pending_conn, hdr.length);
-        pending_strm = core::add_sat_u32(pending_strm, hdr.length);
+        pending_conn = goose_core::add_sat_u32(pending_conn, hdr.length);
+        pending_strm = goose_core::add_sat_u32(pending_strm, hdr.length);
         guard flush_h2_realtime_window_updates(conn, stream_id, pending_conn, pending_strm, is_end) else {
             return -1;
         }
@@ -1243,7 +1245,7 @@ fn sse_live_close(session: client::Session&, sub: realtime::SseSubscription&) {
 }
 
 inline fn is_masque_reg_name_char(b: u8) -> bool {
-    return core::is_uri_unreserved(b) ||
+    return goose_core::is_uri_unreserved(b) ||
            b == '!' || b == '$' || b == '&' || b == '\'' ||
            b == '(' || b == ')' || b == '*' || b == '+' ||
            b == ',' || b == ';' || b == '=';
@@ -1251,7 +1253,7 @@ inline fn is_masque_reg_name_char(b: u8) -> bool {
 
 inline fn append_masque_ipv6_encoded<B>(v6_raw: const u8[:], out: B&) -> bool {
     var comp_v6: u8[..64] = [];
-    guard core::parse_and_compress_ipv6(v6_raw, comp_v6) else { return false; }
+    guard url::parse_and_compress_ipv6(v6_raw, comp_v6) else { return false; }
     for b in v6_raw {
         let ok_b = if b == ':' { out.try_append("%3A") } else { out.try_push(b) };
         guard ok_b else { return false; }
@@ -1273,7 +1275,7 @@ fn encode_masque_target_host<B>(target_host: const u8[:], out: B&) -> bool {
     defer if !committed { out.clear(); };
     out.clear();
 
-    if core::starts_with(target_host, "[") || core::ends_with(target_host, "]") {
+    if goose_core::starts_with(target_host, "[") || goose_core::ends_with(target_host, "]") {
         let after_l, ok_l = target_host.strip_prefix("[");
         let inner, ok_r = after_l.strip_suffix("]");
         guard ok_l && ok_r && inner.len >= 2 && append_masque_ipv6_encoded(inner, out) else {
@@ -1304,8 +1306,8 @@ fn execute_masque_connect_live(
     req:        const http::Request&,
     reject_msg: const u8[:],
 ) -> net::MasqueTunnelSession, http::Response, http::Error {
-    let parsed, url_err = core::parse_url(full_url);
-    guard url_err == core::UrlParseError.None && parsed.valid else {
+    let parsed, url_err = url::parse(full_url);
+    guard url_err == url::ParseError.None && parsed.valid else {
         tunnel.state = net::MasqueTunnelState.Failed;
         return tunnel, http::Response { .. }, http::make_error(
             rfc::STATUS_BAD_REQUEST, "masque", "invalid proxy URL",
@@ -1349,7 +1351,8 @@ fn execute_masque_connect_live(
                 return tunnel, resp3, tbl_err;
             }
             if h3_slot >= 0 && h3_slot < g_h3_ep_pool.len && is_live_h3_ep_slot(h3_slot, h3_gen) {
-                g_h3_ep_pool[h3_slot].value.in_use = core::add_sat_i64(g_h3_ep_pool[h3_slot].value.in_use, 1) as i32;
+                let cur_in_use = g_h3_ep_pool[h3_slot].value.in_use;
+                g_h3_ep_pool[h3_slot].value.in_use = goose_core::add_sat_i64(cur_in_use, 1) as i32;
             }
             g_live_masque_slots[m_idx].value = LiveMasqueSlot {
                 mode:        LIVE_MODE_H3,
@@ -1547,8 +1550,8 @@ fn wt_live_connect(
 ) -> realtime::WebTransportSession, http::Response, http::Error {
     var wt = realtime::WebTransportSession { .. };
     var resp = http::Response { .. };
-    let parsed, url_err = core::parse_url(url);
-    guard url_err == core::UrlParseError.None && parsed.valid else {
+    let parsed, url_err = url::parse(url);
+    guard url_err == url::ParseError.None && parsed.valid else {
         return wt, resp, http::make_error(rfc::STATUS_BAD_REQUEST, "webtransport", "invalid WebTransport URL");
     }
     let w_h, ok_w = alloc_live_rt_slot(g_live_wt_slots, g_live_wt_fs);
@@ -1597,7 +1600,7 @@ fn wt_live_connect(
         );
     }
     let tmo = calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, 0);
-    slot.in_use = core::add_sat_i64(slot.in_use, 1) as i32;
+    slot.in_use = goose_core::add_sat_i64(slot.in_use, 1) as i32;
     g_live_wt_slots[w_idx].value = LiveWtSlot {
         h3_slot_idx:  h3_slot, h3_slot_gen: h3_gen,
         h3_stream_id: h3_sid, max_sessions: max_sess, timeout_ms: tmo, ..

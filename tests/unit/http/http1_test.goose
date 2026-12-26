@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -1318,12 +1320,12 @@ fn test_url_quadratic_backtrack_defense(t: lit::T&) {
         path_buf.append("/target");
 
         let sw = core::stopwatch();
-        let u = core::new_url(path_buf[..]);
+        let u, _ = url::parse(path_buf[..]);
         let dur = core::elapsed(sw);
         let elapsed_us = dur.nanos / 1000;
 
         sub.assert_true(u.valid, "URL with 100 backtrack segments must parse successfully");
-        sub.assert_bytes_eq(core::pathname(u), "/target", "Collapsed path must equal /target");
+        sub.assert_bytes_eq(url::pathname(u), "/target", "Collapsed path must equal /target");
         sub.assert_true(elapsed_us < 1000, "100 backtrack segments must execute in under 1ms (linear O(N))");
     };
 
@@ -1339,39 +1341,39 @@ fn test_url_quadratic_backtrack_defense(t: lit::T&) {
         path_buf.append("/root_target");
 
         let sw = core::stopwatch();
-        let u = core::new_url(path_buf[..]);
+        let u, _ = url::parse(path_buf[..]);
         let dur = core::elapsed(sw);
         let elapsed_us = dur.nanos / 1000;
 
         sub.assert_true(u.valid, "Nested 50 dir / 50 .. must parse successfully");
-        sub.assert_bytes_eq(core::pathname(u), "/root_target", "50 dirs collapsed back to root_target");
+        sub.assert_bytes_eq(url::pathname(u), "/root_target", "50 dirs collapsed back to root_target");
         sub.assert_true(elapsed_us < 1000, "50 nested + 50 backtrack must execute in under 1ms");
     };
 
     t.run("BACKTRACK-03: Root Directory Traversal Containment (Cannot Escape Root)") { sub =>
-        let u1 = core::new_url("https://example.com/../../../../../../../../");
+        let u1, _ = url::parse("https://example.com/../../../../../../../../");
         sub.assert_true(u1.valid, "Excessive root .. is valid");
-        sub.assert_bytes_eq(core::pathname(u1), "/", "Excessive .. contained at root /");
+        sub.assert_bytes_eq(url::pathname(u1), "/", "Excessive .. contained at root /");
 
-        let u2 = core::new_url("https://example.com/../../../../etc/passwd");
+        let u2, _ = url::parse("https://example.com/../../../../etc/passwd");
         sub.assert_true(u2.valid, "Traversal path parsed");
-        sub.assert_bytes_eq(core::pathname(u2), "/etc/passwd", "Path traversal contained at root");
+        sub.assert_bytes_eq(url::pathname(u2), "/etc/passwd", "Path traversal contained at root");
     };
 
     t.run("BACKTRACK-04: Percent-Encoded Dot Segments Normalization (%2e, %2E)") { sub =>
-        let u1 = core::new_url("https://example.com/a/%2e%2e/b/%2E%2E/c/%2e/d");
+        let u1, _ = url::parse("https://example.com/a/%2e%2e/b/%2E%2E/c/%2e/d");
         sub.assert_true(u1.valid, "Percent-encoded dot segments parsed");
-        sub.assert_bytes_eq(core::pathname(u1), "/c/d", "%2e%2e collapsed identically to ..");
+        sub.assert_bytes_eq(url::pathname(u1), "/c/d", "%2e%2e collapsed identically to ..");
 
-        let u2 = core::new_url("https://example.com/admin/%2e%2e/%2e%2e/public");
-        sub.assert_bytes_eq(core::pathname(u2), "/public", "Double percent-encoded dots collapsed to root");
+        let u2, _ = url::parse("https://example.com/admin/%2e%2e/%2e%2e/public");
+        sub.assert_bytes_eq(url::pathname(u2), "/public", "Double percent-encoded dots collapsed to root");
     };
 
     t.run("BACKTRACK-05: Path Backtrack via Relative Reference Resolution") { sub =>
-        let base = core::new_url("https://api.example.com/v1/users/profiles/");
-        let resolved = core::resolve_endpoint(base, "../../v2/billing");
+        let base, _ = url::parse("https://api.example.com/v1/users/profiles/");
+        let resolved = url::resolve_endpoint(base, "../../v2/billing");
         sub.assert_true(resolved.valid, "Relative endpoint resolved");
-        sub.assert_bytes_eq(core::pathname(resolved), "/v1/v2/billing", "Relative backtrack collapsed properly");
+        sub.assert_bytes_eq(url::pathname(resolved), "/v1/v2/billing", "Relative backtrack collapsed properly");
     };
 }
 
@@ -2998,9 +3000,9 @@ fn test_wave4_http_core_security_alerts(t: lit::T&) {
         sub.assert_true(http::append_vary(res, "Origin"), "append Origin");
         var combined: u8[..512] = [];
         sub.assert_true(http::get_combined(res.headers, "Vary", combined, 512), "get combined Vary");
-        sub.assert_true(core::contains_fold(combined[..], "Accept-Encoding"), "Accept-Encoding preserved");
-        sub.assert_true(core::contains_fold(combined[..], "Cookie"), "Cookie preserved");
-        sub.assert_true(core::contains_fold(combined[..], "Origin"), "Origin appended");
+        sub.assert_true(goose_core::contains_fold(combined[..], "Accept-Encoding"), "Accept-Encoding preserved");
+        sub.assert_true(goose_core::contains_fold(combined[..], "Cookie"), "Cookie preserved");
+        sub.assert_true(goose_core::contains_fold(combined[..], "Origin"), "Origin appended");
 
         // Second Vary header is '*' -> append_vary must NOT drop '*'.
         var res_star = http::Response { status_code: 200, .. };
@@ -3009,7 +3011,7 @@ fn test_wave4_http_core_security_alerts(t: lit::T&) {
         sub.assert_true(http::append_vary(res_star, "Origin"), "append_vary sees * in second Vary");
         var star_combined: u8[..128] = [];
         sub.assert_true(http::get_combined(res_star.headers, "Vary", star_combined, 128), "get star Vary");
-        sub.assert_true(core::contains(star_combined[..], "*"), "Vary * preserved");
+        sub.assert_true(goose_core::contains(star_combined[..], "*"), "Vary * preserved");
 
         // >256B existing Vary list must succeed without dropping tokens.
         var res_long = http::Response { status_code: 200, .. };
@@ -3023,7 +3025,7 @@ fn test_wave4_http_core_security_alerts(t: lit::T&) {
         sub.assert_true(http::append_header(res_long.headers, "Vary", long_hdr[..]), "add >256B Vary");
         sub.assert_true(http::append_vary(res_long, "Accept-Encoding"), "append_vary >256B succeeds");
         sub.assert_true(
-            core::contains_fold(http::header(res_long, "Vary"), "Accept-Encoding"),
+            goose_core::contains_fold(http::header(res_long, "Vary"), "Accept-Encoding"),
             "new token present in >256B Vary",
         );
     };

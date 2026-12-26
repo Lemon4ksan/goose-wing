@@ -13,6 +13,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import json;
 import .json_codec;
@@ -128,7 +129,7 @@ fn wing_core::query_format<S, B>(_s: const core::Secret<S>&, out: B&) -> bool {
 //   r positioned at `"topsecret"`, dst = core::Secret<u8[..32]> -> dst.val = "topsecret"
 fn wing_core::json_decode<B>(dst: core::Secret<B>&, r: json::Reader&) {
     core::zeroize(dst);
-    let ok = core::read_json_string_into(r, dst.val);
+    let ok = goose_core::read_json_string_into(r, dst.val);
     if !ok || r.error.len > 0 {
         dst.val.resize(dst.val.cap, 0);
         core::zeroize(dst);

@@ -15,6 +15,7 @@
 namespace wing_net_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 
 namespace core = wing_core;
@@ -77,7 +78,7 @@ fn driver_has_cap(caps: u32, cap: u32) -> bool {
 
 // Converts a millisecond poll timeout (`< 0` = infinite) to nanoseconds with saturation.
 fn timeout_ms_to_ns(timeout_ms: i64) -> i64 {
-    return if timeout_ms < 0 { -1 } else { core::mul_sat_i64(timeout_ms, 1000000) };
+    return if timeout_ms < 0 { -1 } else { goose_core::mul_sat_i64(timeout_ms, 1000000) };
 }
 
 // ---- Target Platform Probing --------------------------------------------

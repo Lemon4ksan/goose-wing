@@ -13,6 +13,8 @@
 namespace wing_http_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import http.forwarded;
 import http.headers;
@@ -40,7 +42,7 @@ fn append_quoted_node<B>(val: const u8[:], out: B&) -> bool {
     var needs_quotes = val.len == 0;
     for b in val {
         guard b >= 0x20 && b != 0x7F else { return false; }
-        if !core::is_tchar(b) {
+        if !goose_core::is_tchar(b) {
             needs_quotes = true;
         }
     }
@@ -63,10 +65,10 @@ fn append_quoted_node<B>(val: const u8[:], out: B&) -> bool {
 
 // Validates an RFC 7239 Section 5.4 URI scheme (`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`).
 fn is_valid_forwarded_proto(val: const u8[:]) -> bool {
-    guard val.len > 0 && core::is_ascii_alpha(val[0]) else { return false; }
+    guard val.len > 0 && goose_core::is_ascii_alpha(val[0]) else { return false; }
     for i in 1..val.len {
         let b = val[i];
-        guard core::is_ascii_alpha(b) || core::is_ascii_digit(b) || b == '+' || b == '-' || b == '.' else {
+        guard goose_core::is_ascii_alpha(b) || goose_core::is_ascii_digit(b) || b == '+' || b == '-' || b == '.' else {
             return false;
         }
     }
@@ -77,7 +79,7 @@ fn is_valid_obf_token(val: const u8[:]) -> bool {
     guard val.len >= 2 && val[0] == '_' else { return false; }
     for i in 1..val.len {
         let b = val[i];
-        guard core::is_ascii_alpha(b) || core::is_ascii_digit(b) || b == '.' || b == '_' || b == '-' else {
+        guard goose_core::is_ascii_alpha(b) || goose_core::is_ascii_digit(b) || b == '.' || b == '_' || b == '-' else {
             return false;
         }
     }
@@ -87,7 +89,7 @@ fn is_valid_obf_token(val: const u8[:]) -> bool {
 fn is_valid_decimal_port(port: const u8[:]) -> bool {
     guard port.len >= 1 && port.len <= 5 else { return false; }
     for b in port {
-        guard core::is_ascii_digit(b) else { return false; }
+        guard goose_core::is_ascii_digit(b) else { return false; }
     }
     let p_val, ok = port.parse_u32_dec();
     return ok && p_val <= 65535;
@@ -105,7 +107,7 @@ fn is_valid_ipv4_octet(oct: const u8[:]) -> bool {
     guard oct.len >= 1 && oct.len <= 3 else { return false; }
     guard oct.len == 1 || oct[0] != '0' else { return false; }
     for b in oct {
-        guard core::is_ascii_digit(b) else { return false; }
+        guard goose_core::is_ascii_digit(b) else { return false; }
     }
     let v, ok = oct.parse_u32_dec();
     return ok && v <= 255;
@@ -123,9 +125,9 @@ fn is_valid_ipv4_nodename(s: const u8[:]) -> bool {
 fn is_valid_ipv6_nodename(inner: const u8[:]) -> bool {
     guard inner.len >= 2 && inner.len <= 45 && inner.contains_byte(':') else { return false; }
     for b in inner {
-        guard core::is_ascii_hexdigit(b) || b == ':' || b == '.' else { return false; }
+        guard goose_core::is_ascii_hexdigit(b) || b == ':' || b == '.' else { return false; }
     }
-    let _, ok = core::parse_ipv6_octets(inner);
+    let _, ok = url::parse_ipv6_octets(inner);
     return ok;
 }
 
@@ -148,7 +150,7 @@ fn is_valid_forwarded_node(val: const u8[:]) -> bool {
 }
 
 fn is_valid_reg_name_byte(b: u8) -> bool {
-    return core::is_uri_unreserved(b) ||
+    return goose_core::is_uri_unreserved(b) ||
            b == '!' || b == '$' || b == '&' || b == '\'' || b == '(' || b == ')' ||
            b == '*' || b == '+' || b == ',' || b == ';' || b == '=' || b == '%';
 }

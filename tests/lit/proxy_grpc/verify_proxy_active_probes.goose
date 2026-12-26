@@ -10,6 +10,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace net = wing_net;
@@ -24,8 +26,8 @@ thread_fn mock_http_health_server(listener_fd: i64) {
         var rx: u8[1024] = [0; 1024];
         let n = net::tcp_recv_slice(conn, rx[..], 5000);
         assert(n > 0);
-        assert(core::starts_with(rx[..n], "GET /healthz HTTP/1.1\r\n"));
-        assert(core::contains(rx[..n], "Host: 127.0.0.1:"));
+        assert(goose_core::starts_with(rx[..n], "GET /healthz HTTP/1.1\r\n"));
+        assert(goose_core::contains(rx[..n], "Host: 127.0.0.1:"));
 
         if i < 3 {
             let resp = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -71,7 +73,7 @@ thread_fn mock_https_health_server(listener_fd: i64) {
     };
     var rx1: u8[1024] = [0; 1024];
     let n1 = t1.recv_slice(rx1[..], 5000);
-    assert(n1 > 0 && core::starts_with(rx1[..n1], "GET /ready HTTP/1.1\r\n"));
+    assert(n1 > 0 && goose_core::starts_with(rx1[..n1], "GET /ready HTTP/1.1\r\n"));
     let ok_resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
     assert(t1.send(ok_resp) == ok_resp.len as i32);
     t1.close();

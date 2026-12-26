@@ -11,8 +11,10 @@
 // RUN: %t.exe
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import core from "..";
+import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 
@@ -49,7 +51,7 @@ fn bench_bytes_equal_short_8x(suite: lit::BenchSuite&) {
             slots[16] = ('a' as u8) ^ toggle;
             for i in 8 {
                 let off = i * 32;
-                if !core::equal_short(slots[off..off + 14], pfx[..14]) { continue; }
+                if !goose_core::equal_short(slots[off..off + 14], pfx[..14]) { continue; }
                 checksum += (slots[off + 16] as u64) + 1;
             }
         }
@@ -62,12 +64,12 @@ fn bench_bytes_trim_byteset(suite: lit::BenchSuite&) {
     lit::bench(suite, "Bytes_Trim_Byteset") { b =>
         let sample: const u8[:] = " \t\r\n  \t\r\nHello World, Zero-Allocation Networking!\r\n \t\r\n ";
         let cutset: const u8[:] = " \t\r\n";
-        let expected = core::trim_bytes(sample, cutset).len as u64;
+        let expected = goose_core::trim_bytes(sample, cutset).len as u64;
         var checksum: u64 = 0;
         lit::bench_set_bytes(b, sample.len);
         lit::bench_reset_timer(b);
         for _ in b.n {
-            let res = core::trim_bytes(sample, cutset);
+            let res = goose_core::trim_bytes(sample, cutset);
             checksum += res.len as u64;
         }
         lit::bench_stop_timer(b);
@@ -89,7 +91,7 @@ fn bench_bytes_ascii_lower_64b(suite: lit::BenchSuite&) {
         for _ in b.n {
             buf[0] = 'H';
             buf[32] = 'A';
-            core::make_ascii_lowercase(buf[..original.len]);
+            goose_core::make_ascii_lowercase(buf[..original.len]);
             checksum += (buf[0] as u64) + (buf[32] as u64);
         }
         lit::bench_stop_timer(b);
@@ -114,8 +116,8 @@ fn bench_bytes_find_simd_hit_miss(suite: lit::BenchSuite&) {
         lit::bench_set_bytes(b, haystack.len * 2);
         lit::bench_reset_timer(b);
         for _ in b.n {
-            if core::find(haystack, needle_hit) >= 0 { hits += 1; }
-            if core::find(haystack, needle_miss) >= 0 { hits += 1; }
+            if goose_core::find(haystack, needle_hit) >= 0 { hits += 1; }
+            if goose_core::find(haystack, needle_miss) >= 0 { hits += 1; }
         }
         lit::bench_stop_timer(b);
         assert(hits == b.n);

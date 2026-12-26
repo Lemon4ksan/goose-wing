@@ -6,6 +6,7 @@
 namespace wing_spar;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core_base;
 import rfc.huffman_tables_internal;
 

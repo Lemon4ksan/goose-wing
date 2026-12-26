@@ -10,6 +10,8 @@ import crypto from "SorinS/goose-crypto@v1.0.0";
 import os;
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -381,9 +383,9 @@ fn test_async_upgrade_and_aborted(t: lit::T&) {
         sub.assert_eq(sess.user_data[..], "auth:user_jwt_token", "UserData passed to session");
 
         let wire_str = wire_out[..];
-        sub.assert_true(core::contains(wire_str, "HTTP/1.1 101 Switching Protocols\r\n"), "Status 101");
-        sub.assert_true(core::contains(wire_str, "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"), "Accept key");
-        sub.assert_true(core::contains(wire_str, "Sec-WebSocket-Protocol: v1.stream\r\n"), "Protocol echoed");
+        sub.assert_true(goose_core::contains(wire_str, "HTTP/1.1 101 Switching Protocols\r\n"), "Status 101");
+        sub.assert_true(goose_core::contains(wire_str, "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"), "Accept key");
+        sub.assert_true(goose_core::contains(wire_str, "Sec-WebSocket-Protocol: v1.stream\r\n"), "Protocol echoed");
     };
 
     t.run("2. Asynchronous Upgrade Aborted by Client Disconnect") { sub =>
@@ -797,15 +799,15 @@ fn test_handshake_and_date_and_swar_utf8(t: lit::T&) {
     t.run("3. 16-byte SWAR ASCII Skip UTF-8 Validator") { sub =>
         // Pure 7-bit ASCII (should fast-skip in 16-byte words)
         let ascii_text = "This is a 64-byte purely ASCII test payload for SWAR verification!";
-        sub.assert_true(core::validate_utf8(ascii_text), "ASCII text validated");
+        sub.assert_true(goose_core::validate_utf8(ascii_text), "ASCII text validated");
 
         // Mixed ASCII and multi-byte UTF-8 (Russian, CJK, Emoji)
         let mixed_text = "{\"user\": \"Иван\", \"status\": \"🚀 success\", \"code\": 200}";
-        sub.assert_true(core::validate_utf8(mixed_text), "Mixed ASCII and UTF-8 validated");
+        sub.assert_true(goose_core::validate_utf8(mixed_text), "Mixed ASCII and UTF-8 validated");
 
         // Invalid UTF-8 sequence (truncated byte)
         let invalid_utf8: u8[4] = [0xD0, 0x98, 0xD0, 0x00]; // 0xD0 followed by 0x00 is invalid
-        sub.assert_false(core::validate_utf8(invalid_utf8[..]), "Invalid multi-byte rejected");
+        sub.assert_false(goose_core::validate_utf8(invalid_utf8[..]), "Invalid multi-byte rejected");
     };
 }
 
@@ -818,24 +820,24 @@ fn test_fast_query_parser(t: lit::T&) {
 
         // 1. Direct targeted retrieval with percent decoding
         var search_val: u8[..64] = [];
-        let search_match = core::get_query_param_fast(query_str, "search", search_val);
-        sub.assert_true(search_match == core::QueryParamMatch.Value, "'search' matched with value");
+        let search_match = url::get_query_param(query_str, "search", search_val);
+        sub.assert_true(search_match == url::QueryParamMatch.Value, "'search' matched with value");
         sub.assert_bytes_eq(search_val[..], "hello+world!", "+ preserved verbatim per RFC 3986 and %21 to !");
 
         // 2. Valueless query parameter ("?debug") vs empty value ("?empty=")
         var debug_val: u8[..64] = [];
-        let debug_match = core::get_query_param_fast(query_str, "debug", debug_val);
-        sub.assert_true(debug_match == core::QueryParamMatch.Valueless, "'debug' correctly recognized as valueless parameter");
+        let debug_match = url::get_query_param(query_str, "debug", debug_val);
+        sub.assert_true(debug_match == url::QueryParamMatch.Valueless, "'debug' correctly recognized as valueless parameter");
 
         var empty_val: u8[..64] = [];
-        let empty_match = core::get_query_param_fast(query_str, "empty", empty_val);
-        sub.assert_true(empty_match == core::QueryParamMatch.Value, "'empty' has an empty value (not valueless)");
+        let empty_match = url::get_query_param(query_str, "empty", empty_val);
+        sub.assert_true(empty_match == url::QueryParamMatch.Value, "'empty' has an empty value (not valueless)");
         sub.assert_eq(empty_val.len, 0, "empty value length is 0");
 
         // 3. Fast existence checks
-        sub.assert_true(core::has_query_param_fast(query_str, "filter"), "Has filter");
-        sub.assert_true(core::has_query_param_fast(query_str, "limit"), "Has limit");
-        sub.assert_false(core::has_query_param_fast(query_str, "missing"), "Missing param returns false");
+        sub.assert_true(url::has_query_param(query_str, "filter"), "Has filter");
+        sub.assert_true(url::has_query_param(query_str, "limit"), "Has limit");
+        sub.assert_false(url::has_query_param(query_str, "missing"), "Missing param returns false");
     };
 }
 
@@ -934,17 +936,17 @@ fn test_swar_ctl_scanner(t: lit::T&) {
     t.run("1. SWAR hasLess 64-bit Parallel Control Character Scanning") { sub =>
         // Pure printable ASCII
         let clean = "Host: api.example.com:8080";
-        let offset_clean = core::swar_find_ctl(clean);
+        let offset_clean = goose_core::swar_find_ctl(clean);
         sub.assert_eq(offset_clean, clean.len, "No CTL found in clean string");
 
         // CRLF at offset 16 (on an 8-byte boundary)
         let crlf_16 = "1234567812345678\r\nRestOfHeader";
-        let offset_16 = core::swar_find_ctl(crlf_16);
+        let offset_16 = goose_core::swar_find_ctl(crlf_16);
         sub.assert_eq(offset_16, 16, "CRLF found at boundary offset 16");
 
         // CRLF at odd offset 7
         let crlf_7 = "1234567\r\nRestOfHeader";
-        let offset_7 = core::swar_find_ctl(crlf_7);
+        let offset_7 = goose_core::swar_find_ctl(crlf_7);
         sub.assert_eq(offset_7, 7, "CRLF found at offset 7");
 
         // Embedded NUL at offset 3
@@ -952,7 +954,7 @@ fn test_swar_ctl_scanner(t: lit::T&) {
         with_nul.append("abc");
         with_nul.push(0);
         with_nul.append("defgh");
-        let offset_nul = core::swar_find_ctl(with_nul[..]);
+        let offset_nul = goose_core::swar_find_ctl(with_nul[..]);
         sub.assert_eq(offset_nul, 3, "NUL byte detected at offset 3");
 
         // Long string (40 bytes) with CR at byte 33
@@ -960,7 +962,7 @@ fn test_swar_ctl_scanner(t: lit::T&) {
         for _ in 33 { long_str.push('a'); }
         long_str.push('\r');
         long_str.push('\n');
-        let offset_long = core::swar_find_ctl(long_str[..]);
+        let offset_long = goose_core::swar_find_ctl(long_str[..]);
         sub.assert_eq(offset_long, 33, "Long string scanned across 5 64-bit words finds CR at 33");
     };
 }
@@ -973,22 +975,22 @@ fn test_fast_integer_ascii_serializers(t: lit::T&) {
         var buf: u8[32] = [0; 32];
 
         // u64toa zero
-        let n0 = core::fast_u64toa(0, buf[..]);
+        let n0 = goose_core::fast_u64toa(0, buf[..]);
         sub.assert_eq(n0, 1, "0 length is 1");
         sub.assert_bytes_eq(buf[..n0], "0", "0 formatted");
 
         // u64toa small
-        let n42 = core::fast_u64toa(42, buf[..]);
+        let n42 = goose_core::fast_u64toa(42, buf[..]);
         sub.assert_eq(n42, 2, "42 length is 2");
         sub.assert_bytes_eq(buf[..n42], "42", "42 formatted");
 
         // u64toa HTTP Content-Length typical (8192)
-        let n_cl = core::fast_u64toa(8192, buf[..]);
+        let n_cl = goose_core::fast_u64toa(8192, buf[..]);
         sub.assert_eq(n_cl, 4, "8192 length is 4");
         sub.assert_bytes_eq(buf[..n_cl], "8192", "8192 formatted");
 
         // u64toa large
-        let n_large = core::fast_u64toa(1234567890123456789, buf[..]);
+        let n_large = goose_core::fast_u64toa(1234567890123456789, buf[..]);
         sub.assert_eq(n_large, 19, "Large int length is 19");
         sub.assert_bytes_eq(buf[..n_large], "1234567890123456789", "Large int matches");
     };
@@ -1576,20 +1578,20 @@ fn test_uweb_1944_query_lookup_encoded_and_valueless(t: lit::T&) {
     // Query parameter fast lookup must handle percent-encoded keys and valueless parameters.
     let query_str: const u8[:] = "?user%20id=42&flag&category%2Ftag=news";
 
-    t.assert_true(core::has_query_param_fast(query_str, "user id"), "Must find percent-encoded key 'user id'");
+    t.assert_true(url::has_query_param(query_str, "user id"), "Must find percent-encoded key 'user id'");
 
     var user_id_val: u8[..64] = [];
-    let match1 = core::get_query_param_fast(query_str, "user id", user_id_val);
-    t.assert_true(match1 == core::QueryParamMatch.Value, "'user id' has value");
+    let match1 = url::get_query_param(query_str, "user id", user_id_val);
+    t.assert_true(match1 == url::QueryParamMatch.Value, "'user id' has value");
     t.assert_eq(user_id_val[..], "42", "Decoded value of 'user id' is '42'");
 
     var flag_val: u8[..64] = [];
-    let match2 = core::get_query_param_fast(query_str, "flag", flag_val);
-    t.assert_true(match2 == core::QueryParamMatch.Valueless, "'flag' is valueless");
+    let match2 = url::get_query_param(query_str, "flag", flag_val);
+    t.assert_true(match2 == url::QueryParamMatch.Valueless, "'flag' is valueless");
 
     var cat_val: u8[..64] = [];
-    let match3 = core::get_query_param_fast(query_str, "category/tag", cat_val);
-    t.assert_true(match3 == core::QueryParamMatch.Value, "'category/tag' has value");
+    let match3 = url::get_query_param(query_str, "category/tag", cat_val);
+    t.assert_true(match3 == url::QueryParamMatch.Value, "'category/tag' has value");
     t.assert_eq(cat_val[..], "news", "Decoded value of 'category/tag' is 'news'");
 }
 
@@ -2058,7 +2060,7 @@ fn on_test_socket_writable(fd: i64, total_written: u64, tag: u64) -> bool {
 }
 
 fn test_missing_sni_fallback(hostname: const u8[:]) -> server::SniCredentials {
-    if core::contains(hostname, "fallback") {
+    if goose_core::contains(hostname, "fallback") {
         return server::SniCredentials {
             cert_pem: "FALLBACK_CERT_PEM",
             key_pem:  "FALLBACK_KEY_PEM",
@@ -2078,8 +2080,8 @@ fn test_uweb_end_without_body(t: lit::T&) {
     // 1. Standard end_without_body with reported Content-Length (HEAD request)
     server::end_without_body(res, "goose-wing", wire, 1048576, false);
     t.assert_gt(wire.len, 0, "Wire headers serialized");
-    t.assert_true(core::contains(wire[..], "Content-Length: 1048576\r\n"), "Content-Length present in header block");
-    t.assert_true(core::contains(wire[..], "\r\n\r\n"), "Double CRLF terminator present");
+    t.assert_true(goose_core::contains(wire[..], "Content-Length: 1048576\r\n"), "Content-Length present in header block");
+    t.assert_true(goose_core::contains(wire[..], "\r\n\r\n"), "Double CRLF terminator present");
 
     let sent_bytes = server::send_http1_end_without_body(0, res, "goose-wing", wire, 1048576, false);
     t.assert_eq(sent_bytes, 0, "send_http1_end_without_body returns 0 on non-positive fd");
@@ -2092,8 +2094,8 @@ fn test_uweb_end_without_body(t: lit::T&) {
     wire.clear();
     var res2 = http::Response { status_code: 304, .. };
     server::end_without_body(res2, "goose-wing", wire, -1, true);
-    t.assert_true(core::contains(wire[..], "Connection: close\r\n"), "Connection: close added");
-    t.assert_false(core::contains(wire[..], "Content-Length"), "Content-Length omitted when negative");
+    t.assert_true(goose_core::contains(wire[..], "Connection: close\r\n"), "Connection: close added");
+    t.assert_false(goose_core::contains(wire[..], "Content-Length"), "Content-Length omitted when negative");
 }
 
 // --- Test 54: Streaming Ingress onData / onDataV2 ---

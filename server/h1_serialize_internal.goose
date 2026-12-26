@@ -15,6 +15,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import http.headers;
@@ -39,7 +40,7 @@ inline fn wire_buf_avail(out: const core::CorkBuffer&) -> i64 {
 }
 
 inline fn wire_buf_avail<B>(out: const B&) -> i64 {
-    return core::sub_sat_i64(out.cap, out.len);
+    return goose_core::sub_sat_i64(out.cap, out.len);
 }
 
 inline fn wire_buf_try_append(out: u8[>..]&, data: const u8[:]) -> bool {
@@ -82,7 +83,7 @@ fn try_serialize_status_line<B>(status_code: i32, out: B&) -> bool {
         return wire_buf_try_append(out, pre);
     }
     var code_buf: u8[16] = [0; 16];
-    let n = core::fast_u64toa(status_code as u64, code_buf[..]);
+    let n = goose_core::fast_u64toa(status_code as u64, code_buf[..]);
     var num_str: u8[..24] = [];
     if n > 0 && n <= code_buf.len {
         let _ = num_str.try_set(code_buf[..n]);
@@ -271,7 +272,7 @@ fn try_serialize_content_length_header<B>(body_len: i64, out: B&) -> bool {
     for i in pfx.len {
         buf[i] = pfx[i];
     }
-    let n = core::fast_u64toa(body_len as u64, buf[16..]);
+    let n = goose_core::fast_u64toa(body_len as u64, buf[16..]);
     guard n >= 0 && n <= 30 else { return false; }
     let pos = 16 + n;
     buf[pos] = '\r';
@@ -495,9 +496,9 @@ fn response_has_chunked_te<Res>(res: const Res&) -> bool {
         guard http::entry_name(res.headers, e).eq_ascii_fold(rfc::HEADER_TRANSFER_ENCODING) else {
             continue;
         }
-        var tok = core::make_byte_tokenizer(http::entry_value(res.headers, e), ',');
+        var tok = goose_core::make_byte_tokenizer(http::entry_value(res.headers, e), ',');
         loop {
-            let item, ok = core::token_next(tok);
+            let item, ok = goose_core::token_next(tok);
             guard ok else { break; }
             let trimmed = item.trim_lws();
             if trimmed.len > 0 {

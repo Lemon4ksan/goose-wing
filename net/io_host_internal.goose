@@ -37,6 +37,7 @@
 namespace wing_net_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import net.driver;
 import .tcp;
@@ -200,8 +201,8 @@ fn host_match_any_link(host: const net::Host&, link: core::IoLink) -> i64, bool,
 }
 
 inline fn host_uring_tag(op: u64, gen: u16, slot: i64) -> u64 {
-    let hi = core::shl_sat_u64(op, HOST_URING_OP_SHIFT);
-    let mid = core::shl_sat_u64(gen, HOST_URING_GEN_SHIFT);
+    let hi = goose_core::shl_sat_u64(op, HOST_URING_OP_SHIFT);
+    let mid = goose_core::shl_sat_u64(gen, HOST_URING_GEN_SHIFT);
     return hi | mid | ((slot as u64) & 0xFFFFFFFF);
 }
 
@@ -224,11 +225,11 @@ fn host_match_any_uring_tag(host: const net::Host&, user_data: u64) -> u64, i64,
 }
 
 inline fn host_rio_rx_offset(slot: i64) -> u32 {
-    return (core::shl_sat_u64(slot as u64, 13)) as u32;
+    return (goose_core::shl_sat_u64(slot as u64, 13)) as u32;
 }
 
 inline fn host_rio_tx_offset(slot: i64) -> u32 {
-    return ((core::shl_sat_u64(slot as u64, 13)) | 4096) as u32;
+    return ((goose_core::shl_sat_u64(slot as u64, 13)) | 4096) as u32;
 }
 
 fn try_init_uring_backend(host: net::Host&, cfg: const TransportDriverConfig&) -> bool {
@@ -336,7 +337,7 @@ fn alloc_host_slot(host: net::Host&, owner: u16, tag: u64, kind: LinkKind) -> i6
         in_use: true,
         ..
     };
-    host.active_links = core::add_sat_i64(host.active_links, 1);
+    host.active_links = goose_core::add_sat_i64(host.active_links, 1);
     return slot;
 }
 
@@ -527,13 +528,13 @@ inline fn remove_slot_from_epoll_shard(host: net::Host&, slot: i64, fd: i64) {
             let _ = net::epoll_del(host.epfd_shards[sh].fd, fd);
         }
         if host.epfd_shards[sh].count > 0 {
-            host.epfd_shards[sh].count = core::sub_sat_i64(host.epfd_shards[sh].count, 1) as i32;
+            host.epfd_shards[sh].count = goose_core::sub_sat_i64(host.epfd_shards[sh].count, 1) as i32;
         }
     }
     host.links[slot].in_epfd = false;
     host.links[slot].epfd_shard = -1;
     if host.epfd_count > 0 {
-        host.epfd_count = core::sub_sat_i64(host.epfd_count, 1);
+        host.epfd_count = goose_core::sub_sat_i64(host.epfd_count, 1);
     }
 }
 
@@ -561,8 +562,8 @@ fn sync_epoll_slot_interest(
         if net::epoll_add(host.epfd_shards[sh].fd, fd, new_mask, udata) {
             host.links[slot].in_epfd = true;
             host.links[slot].epfd_shard = sh as i16;
-            host.epfd_shards[sh].count = core::add_sat_i64(host.epfd_shards[sh].count, 1) as i32;
-            host.epfd_count = core::add_sat_i64(host.epfd_count, 1);
+            host.epfd_shards[sh].count = goose_core::add_sat_i64(host.epfd_shards[sh].count, 1) as i32;
+            host.epfd_count = goose_core::add_sat_i64(host.epfd_count, 1);
             host.links[slot].epoll_mask = new_mask;
         }
         return;
@@ -752,8 +753,8 @@ fn rearm_uring_partial_tx(host: net::Host&, slot: i64) -> i32 {
     let rem = host.links[slot].tx_pending_len as i64;
     guard rem > 0 else { return 1; }
     let tx_base = host_rio_tx_offset(slot) as i64;
-    let tx_start = core::add_sat_i64(tx_base, host.links[slot].tx_sent_off);
-    let tx_end = core::add_sat_i64(tx_start, rem);
+    let tx_start = goose_core::add_sat_i64(tx_base, host.links[slot].tx_sent_off);
+    let tx_end = goose_core::add_sat_i64(tx_start, rem);
     guard tx_start >= 0 && tx_start <= tx_end && tx_end <= host.accel_slab.len && host.uring_fd >= 0 else {
         return -1;
     }
@@ -810,7 +811,7 @@ fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, co
     let chunk_len = min(data.len, NET_HOST_ACCEL_CHUNK);
     let tx_off_u32 = host_rio_tx_offset(slot);
     let tx_off = tx_off_u32 as i64;
-    let tx_end = core::add_sat_i64(tx_off, chunk_len);
+    let tx_end = goose_core::add_sat_i64(tx_off, chunk_len);
     guard tx_off >= 0 && tx_off <= tx_end && tx_end <= host.accel_slab.len &&
           chunk_len >= 0 && chunk_len <= data.len else {
         return 0, core::IoError.BufferFull;
@@ -886,7 +887,7 @@ fn clamp_host_timeout(host: const net::Host&, timeout_ms: i64, now_ns: u64) -> i
         return 0;
     }
     guard host.active_timers > 0 else { return timeout_ms; }
-    var earliest = core::U64_MAX;
+    var earliest = goose_core::U64_MAX;
     var found: bool = false;
     for i in host.timers.len {
         if host.timers[i].active {
@@ -898,7 +899,7 @@ fn clamp_host_timeout(host: const net::Host&, timeout_ms: i64, now_ns: u64) -> i
     if now_ns >= earliest {
         return 0;
     }
-    let rem_ns = min(core::add_sat_u64(core::sub_sat_u64(earliest, now_ns), 999999), NET_HOST_MAX_TMO_NS);
-    let rem_ms = min(core::mulhi_u64(rem_ns, NET_HOST_MULHI_RECIP), 2147483647) as i64;
+    let rem_ns = min(goose_core::add_sat_u64(goose_core::sub_sat_u64(earliest, now_ns), 999999), NET_HOST_MAX_TMO_NS);
+    let rem_ms = min(goose_core::mulhi_u64(rem_ns, NET_HOST_MULHI_RECIP), 2147483647) as i64;
     return if timeout_ms < 0 { rem_ms } else { min(timeout_ms, rem_ms) };
 }

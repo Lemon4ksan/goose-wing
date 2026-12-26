@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import os;
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace net = wing_net;
@@ -126,7 +128,7 @@ fn decode_alpn_wire_arg(
     var cur = core::cursor_from(raw);
     while cur.buf.len > 0 {
         let proto, ok_p = cur.read_u8_prefixed();
-        guard ok_p && proto.len > 0 && core::is_pure_ascii(proto) else { return false; }
+        guard ok_p && proto.len > 0 && goose_core::is_pure_ascii(proto) else { return false; }
         if out_csv.len > 0 {
             guard out_csv.try_push(',') else { return false; }
         }
@@ -160,9 +162,9 @@ fn parse_alpn_protos_arg(
     out_csv.clear();
     guard raw.len > 0 else { return false; }
 
-    var tok = core::make_byte_tokenizer(raw, ',');
+    var tok = goose_core::make_byte_tokenizer(raw, ',');
     loop {
-        let item, more = core::token_next(tok);
+        let item, more = goose_core::token_next(tok);
         guard more else { break; }
         let p = item.trim_lws();
         guard p.len > 0 && p.len <= 255 else { return false; }
@@ -427,16 +429,16 @@ fn parse_bogo_cli_args(a: u8[:][>..]&, cfg: BogoConfig&) -> i32 {
     while i < a.len {
         let flag = a[i];
         if parse_bogo_bool_flag(flag, cfg) {
-            i = core::add_sat_i64(i, 1);
+            i = goose_core::add_sat_i64(i, 1);
             continue;
         }
-        let next_i = core::add_sat_i64(i, 1);
+        let next_i = goose_core::add_sat_i64(i, 1);
         guard next_i < a.len else { return BOGO_EXIT_UNIMPLEMENTED; }
         let val_rc = parse_bogo_val_flag(flag, a[next_i], cfg);
         guard val_rc == 0 else {
             return if val_rc == 1 { BOGO_EXIT_UNIMPLEMENTED } else { BOGO_EXIT_FAIL };
         }
-        i = core::add_sat_i64(i, 2);
+        i = goose_core::add_sat_i64(i, 2);
     }
     return BOGO_EXIT_OK;
 }
@@ -473,7 +475,7 @@ fn check_bogo_policy_support(cfg: const BogoConfig&) -> i32 {
 
 fn write_bogo_shim_header(fd: i64, shim_id: u64) -> bool {
     var hdr: u8[8] = [0; 8];
-    core::write_le_u64_at(hdr[..], 0, shim_id);
+    goose_core::write_le_u64_at(hdr[..], 0, shim_id);
     return net::tcp_send(fd, hdr[..]) == 8;
 }
 
@@ -931,7 +933,7 @@ fn main() {
     }
 
     let host = if cfg.ipv6 { "::1" } else { "127.0.0.1" };
-    let total_conns = core::add_sat_u32(cfg.resume_count, 1);
+    let total_conns = goose_core::add_sat_u32(cfg.resume_count, 1);
     for conn_idx in total_conns {
         let fd = net::tcp_connect(host, cfg.port, BOGO_IO_TIMEOUT_MS);
         guard fd > 0 else {

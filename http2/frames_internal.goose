@@ -16,6 +16,7 @@
 namespace wing_h2_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h2;
 import .framing;
@@ -52,15 +53,15 @@ checkfree inline fn h2_read_be_u32(s: const u8[:]) -> u32 {
 checkfree fn decode_origin_slice(rem: const u8[:]) -> const u8[:], i64, bool {
     guard rem.len >= 2 else { return "", 0, false; }
     let len = h2_read_be_u16(rem) as i64;
-    let total = core::add_sat_i64(2, len);
+    let total = goose_core::add_sat_i64(2, len);
     guard total >= 2 && total <= rem.len else { return "", 0, false; }
     return rem[2..total], total, true;
 }
 
 inline fn is_valid_h2_origin_scheme(scheme: const u8[:]) -> bool {
-    guard scheme.len > 0 && core::is_ascii_alpha(scheme[0]) else { return false; }
+    guard scheme.len > 0 && goose_core::is_ascii_alpha(scheme[0]) else { return false; }
     for b in scheme {
-        let ok = (b >= 'a' && b <= 'z') || core::is_ascii_digit(b)
+        let ok = (b >= 'a' && b <= 'z') || goose_core::is_ascii_digit(b)
             || b == '+' || b == '-' || b == '.';
         guard ok else { return false; }
     }
@@ -72,7 +73,7 @@ inline fn is_valid_h2_origin_port(port_str: const u8[:]) -> bool {
         return false;
     }
     for b in port_str {
-        guard core::is_ascii_digit(b) else { return false; }
+        guard goose_core::is_ascii_digit(b) else { return false; }
     }
     let port, ok = port_str.parse_u32_dec();
     return ok && port >= 1 && port <= 65535;
@@ -82,7 +83,7 @@ inline fn is_valid_h2_origin_ipv6_authority(rest: const u8[:]) -> bool {
     let ipv6_body, tail, has_close = rest[1..].split_once_byte(']');
     guard has_close && ipv6_body.len > 0 else { return false; }
     for b in ipv6_body {
-        let ok = core::is_ascii_hexdigit(b) || b == ':' || b == '.';
+        let ok = goose_core::is_ascii_hexdigit(b) || b == ':' || b == '.';
         guard ok else { return false; }
     }
     if tail.len == 0 {
@@ -99,7 +100,7 @@ fn is_valid_h2_origin_entry(raw: const u8[:]) -> bool {
         return false;
     }
     for b in raw {
-        guard core::is_ascii_vchar(b) else { return false; }
+        guard goose_core::is_ascii_vchar(b) else { return false; }
     }
     if rest[0] == '[' {
         return is_valid_h2_origin_ipv6_authority(rest);
@@ -176,7 +177,7 @@ fn encode_altsvc_payload<B>(
 
 fn calc_altsvc_payload_len(origin_len: i64, alt_svc_len: i64, stream_id: u32) -> u32, bool {
     let eff_origin: u64 = if stream_id == 0 { origin_len as u64 } else { 0 };
-    let total = core::add_sat_u64(2, core::add_sat_u64(eff_origin, alt_svc_len as u64));
+    let total = goose_core::add_sat_u64(2, goose_core::add_sat_u64(eff_origin, alt_svc_len as u64));
     guard total <= 16384 else { return 0, false; }
     return total as u32, true;
 }
@@ -187,11 +188,11 @@ fn calc_altsvc_payload_len(origin_len: i64, alt_svc_len: i64, stream_id: u32) ->
 checkfree inline fn is_multiple_of_six(len: u32) -> bool {
     guard (len & 1) == 0 else { return false; }
     var x = len >> 1;
-    x = core::add_sat_u32(x & 0xFFFF, x >> 16);
-    x = core::add_sat_u32(x & 0xFF, x >> 8);
-    x = core::add_sat_u32(x & 0xF, x >> 4);
-    x = core::add_sat_u32(x & 0x3, x >> 2);
-    x = core::add_sat_u32(x & 0x3, x >> 2);
+    x = goose_core::add_sat_u32(x & 0xFFFF, x >> 16);
+    x = goose_core::add_sat_u32(x & 0xFF, x >> 8);
+    x = goose_core::add_sat_u32(x & 0xF, x >> 4);
+    x = goose_core::add_sat_u32(x & 0x3, x >> 2);
+    x = goose_core::add_sat_u32(x & 0x3, x >> 2);
     return x == 0 || x == 3 || x == 6;
 }
 
@@ -221,11 +222,11 @@ checkfree inline fn min_variable_frame_length(hdr: const http2::FrameHeader&) ->
     if hdr.frame_type == rfc::H2_FRAME_GOAWAY { return 8; }
     if hdr.frame_type == rfc::H2_FRAME_PRIORITY_UPDATE { return 4; }
     if hdr.frame_type == rfc::H2_FRAME_ALTSVC { return 2; }
-    if hdr.frame_type == rfc::H2_FRAME_PUSH_PROMISE { return core::add_sat_u32(4, pad_len); }
+    if hdr.frame_type == rfc::H2_FRAME_PUSH_PROMISE { return goose_core::add_sat_u32(4, pad_len); }
     if hdr.frame_type == rfc::H2_FRAME_DATA { return pad_len; }
     if hdr.frame_type == rfc::H2_FRAME_HEADERS {
         let prio_len: u32 = if (hdr.flags & rfc::H2_FLAG_PRIORITY) != 0 { 5 } else { 0 };
-        return core::add_sat_u32(pad_len, prio_len);
+        return goose_core::add_sat_u32(pad_len, prio_len);
     }
     return 0;
 }

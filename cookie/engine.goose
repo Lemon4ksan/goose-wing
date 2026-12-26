@@ -18,6 +18,8 @@
 namespace wing_cookie;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .limits;
 import .constants;
@@ -80,7 +82,7 @@ checkfree inline fn wing_cookie_internal::cookie_domain_hash(dom: const u8[:]) -
 
 fn wing_cookie_internal::rebuild_domain_index(jar: cookie::CanonicalCookieJar&) {
     jar.domain_buckets = [-1; 256];
-    var i = core::sub_sat_i64(jar.cookies.len, 1);
+    var i = goose_core::sub_sat_i64(jar.cookies.len, 1);
     while i >= 0 {
         guard i < jar.cookies.len else { break; }
         let slot .= jar.cookies[i];
@@ -112,24 +114,24 @@ inline fn wing_cookie_internal::ensure_domain_index(jar: cookie::CanonicalCookie
 fn add(jar: CanonicalCookieJar&, name: const u8[:], val: const u8[:]) -> CanonicalCookie& {
     let bad_name = name.len == 0 || !cookie_internal::is_valid_cookie_name(name);
     let bad_val = !cookie_internal::is_valid_cookie_val(val);
-    let too_long = core::add_sat_i64(name.len, val.len) > cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN;
+    let too_long = goose_core::add_sat_i64(name.len, val.len) > cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN;
     var new_cookie = CanonicalCookie { .. };
     if bad_name || bad_val || too_long || !new_cookie.name.try_set(name) || !new_cookie.value.try_set(val) {
-        jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, 1);
+        jar.rejected_security_count = goose_core::add_sat_i64(jar.rejected_security_count, 1);
         jar.rejected_scratch = CanonicalCookie { .. };
         return jar.rejected_scratch;
     }
     if jar.max_cookies_global > 0 && jar.cookies.len >= jar.max_cookies_global {
-        let now_us = core::mul_sat_i64(core::now().wall_sec, 1000000);
+        let now_us = goose_core::mul_sat_i64(core::now().wall_sec, 1000000);
         let _ = cookie_internal::reclaim_for_global_limit(jar, now_us);
         if jar.cookies.len >= jar.max_cookies_global {
-            jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, 1);
+            jar.rejected_security_count = goose_core::add_sat_i64(jar.rejected_security_count, 1);
             jar.rejected_scratch = CanonicalCookie { .. };
             return jar.rejected_scratch;
         }
     }
     new_cookie.creation_seq = jar.seq_counter;
-    jar.seq_counter = core::add_sat_i64(jar.seq_counter, 1);
+    jar.seq_counter = goose_core::add_sat_i64(jar.seq_counter, 1);
     jar.index_dirty = true;
     return jar.cookies.push(new_cookie);
 }
@@ -138,9 +140,9 @@ fn add(jar: CanonicalCookieJar&, name: const u8[:], val: const u8[:]) -> Canonic
 fn purge_expired(jar: CanonicalCookieJar&, now_us: i64) -> i64 {
     let before_count = jar.cookies.len;
     jar.cookies.retain() { !it.is_expired(now_us) };
-    let evicted_count = core::sub_sat_i64(before_count, jar.cookies.len);
+    let evicted_count = goose_core::sub_sat_i64(before_count, jar.cookies.len);
     if evicted_count > 0 { jar.index_dirty = true; }
-    jar.evicted_expired_count = core::add_sat_i64(jar.evicted_expired_count, evicted_count);
+    jar.evicted_expired_count = goose_core::add_sat_i64(jar.evicted_expired_count, evicted_count);
     return evicted_count;
 }
 
@@ -196,7 +198,7 @@ fn wing_cookie_internal::cookie_matches_deletion_filter(
 fn delete_matching(jar: CanonicalCookieJar&, filter: const DeletionInfo&) -> i64 {
     let before_count = jar.cookies.len;
     jar.cookies.retain() { !cookie_internal::cookie_matches_deletion_filter(it, filter) };
-    let removed = core::sub_sat_i64(before_count, jar.cookies.len);
+    let removed = goose_core::sub_sat_i64(before_count, jar.cookies.len);
     if removed > 0 { jar.index_dirty = true; }
     return removed;
 }
@@ -207,7 +209,7 @@ fn delete_all_created_in_time_range(jar: CanonicalCookieJar&, start_utc: i64, en
     jar.cookies.retain() {
         !(it.creation_utc >= start_utc && (end_utc == 0 || it.creation_utc <= end_utc))
     };
-    let removed = core::sub_sat_i64(before_count, jar.cookies.len);
+    let removed = goose_core::sub_sat_i64(before_count, jar.cookies.len);
     if removed > 0 { jar.index_dirty = true; }
     return removed;
 }
@@ -222,7 +224,7 @@ fn delete_session_cookies(jar: CanonicalCookieJar&, purge_non_secure: bool = fal
             it.persistent
         }
     };
-    let removed = core::sub_sat_i64(before_count, jar.cookies.len);
+    let removed = goose_core::sub_sat_i64(before_count, jar.cookies.len);
     if removed > 0 { jar.index_dirty = true; }
     return removed;
 }
@@ -314,7 +316,7 @@ fn wing_cookie_internal::insert_fresh_cookie(
     if slot.last_update_utc <= 0 { slot.last_update_utc = now; }
     if slot.last_access_utc <= 0 { slot.last_access_utc = now; }
     slot.creation_seq = jar.seq_counter;
-    jar.seq_counter = core::add_sat_i64(jar.seq_counter, 1);
+    jar.seq_counter = goose_core::add_sat_i64(jar.seq_counter, 1);
     if was_clean {
         let clean, ok = cookie_internal::normalize_match_domain(slot.domain[..]);
         if ok {
@@ -346,18 +348,18 @@ fn set_canonical_cookie(
     },
 ) -> bool {
     guard validate_security(new_cookie, opts) else {
-        jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, 1);
+        jar.rejected_security_count = goose_core::add_sat_i64(jar.rejected_security_count, 1);
         return false;
     }
     let inc_opts = InclusionOptions { is_main_frame: true, is_secure_channel: opts.url_is_secure };
     let _, ctx_ok = can_set_for_context(new_cookie, samesite_ctx, inc_opts);
     guard ctx_ok else {
-        jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, 1);
+        jar.rejected_security_count = goose_core::add_sat_i64(jar.rejected_security_count, 1);
         return false;
     }
 
     if !opts.is_http_api && cookie_internal::has_httponly_shadowing_collision(jar, new_cookie) {
-        jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, 1);
+        jar.rejected_security_count = goose_core::add_sat_i64(jar.rejected_security_count, 1);
         return false;
     }
 
@@ -375,12 +377,12 @@ fn set_canonical_cookie(
     }
 
     if new_cookie.is_expired(now_us) {
-        jar.evicted_expired_count = core::add_sat_i64(jar.evicted_expired_count, 1);
+        jar.evicted_expired_count = goose_core::add_sat_i64(jar.evicted_expired_count, 1);
         return true;
     }
 
     if cookie_internal::has_secure_shadowing_collision(jar, new_cookie, opts.url_is_secure) {
-        jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, 1);
+        jar.rejected_security_count = goose_core::add_sat_i64(jar.rejected_security_count, 1);
         return false;
     }
 
@@ -700,7 +702,7 @@ fn wing_cookie_internal::collect_matching_cookie_indices(
     let clean_host, ok_h = cookie_internal::normalize_match_domain(host);
     guard ok_h else { return; }
     let host_is_simple = cookie_internal::is_simple_cookie_host(clean_host);
-    let host_is_ip = !host_is_simple && core::is_ip_address_literal(clean_host);
+    let host_is_ip = !host_is_simple && url::is_ip_address_literal(clean_host);
     let ctx = cookie_internal::CookieMatchCtx {
         host:             host,
         path:             path,
@@ -723,7 +725,7 @@ fn wing_cookie_internal::collect_matching_cookie_indices(
         let next_off = dot + 1;
         guard next_off > 0 && next_off < suf.len else { break; }
         suf = suf[next_off..];
-        if !host_is_simple && core::is_ip_address_literal(suf) { continue; }
+        if !host_is_simple && url::is_ip_address_literal(suf) { continue; }
         cookie_internal::collect_bucket_matching_cookies(jar, suf, false, ctx, out_indices);
     }
 }
@@ -879,20 +881,20 @@ fn wing_cookie_internal::garbage_collect_per_domain(
 
     var total_evicted: i64 = 0;
     let expired_evicted = cookie_internal::evict_domain_matching(jar, etld_plus_one, now_us, true);
-    jar.evicted_expired_count = core::add_sat_i64(jar.evicted_expired_count, expired_evicted);
-    total_evicted = core::add_sat_i64(total_evicted, expired_evicted);
-    domain_count = core::sub_sat_i64(domain_count, expired_evicted);
+    jar.evicted_expired_count = goose_core::add_sat_i64(jar.evicted_expired_count, expired_evicted);
+    total_evicted = goose_core::add_sat_i64(total_evicted, expired_evicted);
+    domain_count = goose_core::sub_sat_i64(domain_count, expired_evicted);
 
     if jar.strict_secure_cookies {
         let non_sec_evicted = cookie_internal::evict_domain_matching(jar, etld_plus_one, 0, false);
-        jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, non_sec_evicted);
-        total_evicted = core::add_sat_i64(total_evicted, non_sec_evicted);
-        domain_count = core::sub_sat_i64(domain_count, non_sec_evicted);
+        jar.rejected_security_count = goose_core::add_sat_i64(jar.rejected_security_count, non_sec_evicted);
+        total_evicted = goose_core::add_sat_i64(total_evicted, non_sec_evicted);
+        domain_count = goose_core::sub_sat_i64(domain_count, non_sec_evicted);
     }
 
     guard domain_count > jar.target_cookies_per_domain else { return total_evicted; }
 
-    var need_to_evict = core::sub_sat_i64(domain_count, jar.target_cookies_per_domain);
+    var need_to_evict = goose_core::sub_sat_i64(domain_count, jar.target_cookies_per_domain);
     var low_excess:  i64 = 0;
     var med_excess:  i64 = 0;
     var high_excess: i64 = 0;
@@ -903,12 +905,12 @@ fn wing_cookie_internal::garbage_collect_per_domain(
     let prio_evicted = cookie_internal::purge_domain_priority_rounds(
         jar, etld_plus_one, need_to_evict, low_excess, med_excess, high_excess,
     );
-    total_evicted = core::add_sat_i64(total_evicted, prio_evicted);
+    total_evicted = goose_core::add_sat_i64(total_evicted, prio_evicted);
 
     if need_to_evict > 0 {
         let fallback_evicted = cookie_internal::purge_domain_fallback(jar, etld_plus_one, need_to_evict);
-        jar.evicted_domain_count = core::add_sat_i64(jar.evicted_domain_count, fallback_evicted);
-        total_evicted = core::add_sat_i64(total_evicted, fallback_evicted);
+        jar.evicted_domain_count = goose_core::add_sat_i64(jar.evicted_domain_count, fallback_evicted);
+        total_evicted = goose_core::add_sat_i64(total_evicted, fallback_evicted);
     }
 
     return total_evicted;
@@ -921,13 +923,13 @@ fn wing_cookie_internal::reclaim_for_global_limit(jar: cookie::CanonicalCookieJa
         return total_evicted;
     }
     guard jar.cookies.len > jar.target_cookies_global else { return total_evicted; }
-    let need_to_evict = core::sub_sat_i64(jar.cookies.len, jar.target_cookies_global);
+    let need_to_evict = goose_core::sub_sat_i64(jar.cookies.len, jar.target_cookies_global);
     var non_immune = cookie_internal::evict_global_non_immune_cookies(jar, need_to_evict, now_us);
     if non_immune == 0 {
         non_immune = cookie_internal::evict_global_lru_fallback_cookies(jar, need_to_evict);
     }
-    jar.evicted_global_count = core::add_sat_i64(jar.evicted_global_count, non_immune);
-    return core::add_sat_i64(total_evicted, non_immune);
+    jar.evicted_global_count = goose_core::add_sat_i64(jar.evicted_global_count, non_immune);
+    return goose_core::add_sat_i64(total_evicted, non_immune);
 }
 
 // Executes global garbage collection across jar when count exceeds max_cookies_global.
@@ -937,17 +939,17 @@ fn garbage_collect_global(jar: CanonicalCookieJar&, now_us: i64) -> i64 {
 
     var total_evicted: i64 = 0;
     let expired_evicted = jar.purge_expired(now_us);
-    total_evicted = core::add_sat_i64(total_evicted, expired_evicted);
+    total_evicted = goose_core::add_sat_i64(total_evicted, expired_evicted);
 
     guard jar.cookies.len > jar.target_cookies_global else { return total_evicted; }
 
-    let need_to_evict = core::sub_sat_i64(jar.cookies.len, jar.target_cookies_global);
+    let need_to_evict = goose_core::sub_sat_i64(jar.cookies.len, jar.target_cookies_global);
     var non_immune_evicted = cookie_internal::evict_global_non_immune_cookies(jar, need_to_evict, now_us);
     if non_immune_evicted == 0 {
         non_immune_evicted = cookie_internal::evict_global_lru_fallback_cookies(jar, need_to_evict);
     }
-    jar.evicted_global_count = core::add_sat_i64(jar.evicted_global_count, non_immune_evicted);
-    total_evicted = core::add_sat_i64(total_evicted, non_immune_evicted);
+    jar.evicted_global_count = goose_core::add_sat_i64(jar.evicted_global_count, non_immune_evicted);
+    total_evicted = goose_core::add_sat_i64(total_evicted, non_immune_evicted);
 
     return total_evicted;
 }
@@ -956,7 +958,7 @@ fn wing_cookie_internal::retain_without_creation_seqs(jar: cookie::CanonicalCook
     guard seqs.len > 0 else { return 0; }
     let before_count = jar.cookies.len;
     jar.cookies.retain() { !seqs.contains(it.creation_seq) };
-    let removed = core::sub_sat_i64(before_count, jar.cookies.len);
+    let removed = goose_core::sub_sat_i64(before_count, jar.cookies.len);
     if removed > 0 { jar.index_dirty = true; }
     return removed;
 }
@@ -1013,7 +1015,7 @@ fn wing_cookie_internal::enforce_chips_quota(
         jar, candidate_indices[..], max_part_bytes, total_bytes, rem_count, to_delete_seqs,
     );
     let evicted = cookie_internal::retain_without_creation_seqs(jar, to_delete_seqs[..]);
-    jar.evicted_chips_count = core::add_sat_i64(jar.evicted_chips_count, evicted);
+    jar.evicted_chips_count = goose_core::add_sat_i64(jar.evicted_chips_count, evicted);
     return evicted;
 }
 
@@ -1076,7 +1078,7 @@ fn wing_cookie_internal::run_domain_purge_round(
     cookie_internal::deduct_domain_priority_excess(
         target_prio, round_evicted, low_excess, med_excess, high_excess,
     );
-    need_to_evict = core::sub_sat_i64(need_to_evict, round_evicted);
+    need_to_evict = goose_core::sub_sat_i64(need_to_evict, round_evicted);
     return round_evicted;
 }
 
@@ -1095,7 +1097,7 @@ fn wing_cookie_internal::purge_domain_priority_rounds(
             jar, etld_plus_one, round_idx, need_to_evict, low_excess, med_excess, high_excess,
         );
     }
-    jar.evicted_domain_count = core::add_sat_i64(jar.evicted_domain_count, evicted_count);
+    jar.evicted_domain_count = goose_core::add_sat_i64(jar.evicted_domain_count, evicted_count);
     return evicted_count;
 }
 
@@ -1289,7 +1291,7 @@ fn wing_cookie_internal::count_domain_priority_buckets(
 
 fn wing_cookie_internal::count_domain_cookies(jar: const cookie::CanonicalCookieJar&, etld: const u8[:]) -> i64 {
     let low_count, med_count, high_count = cookie_internal::count_domain_priority_buckets(jar, etld);
-    return core::add_sat_i64(low_count, core::add_sat_i64(med_count, high_count));
+    return goose_core::add_sat_i64(low_count, goose_core::add_sat_i64(med_count, high_count));
 }
 
 fn wing_cookie_internal::domain_gc_candidate_less(
@@ -1383,9 +1385,9 @@ inline fn wing_cookie_internal::count_cookie_priority(
     high: i64&,
 ) {
     match prio {
-        Low => { low = core::add_sat_i64(low, 1); },
-        High => { high = core::add_sat_i64(high, 1); },
-        _ => { med = core::add_sat_i64(med, 1); },
+        Low => { low = goose_core::add_sat_i64(low, 1); },
+        High => { high = goose_core::add_sat_i64(high, 1); },
+        _ => { med = goose_core::add_sat_i64(med, 1); },
     };
 }
 
@@ -1397,9 +1399,9 @@ fn wing_cookie_internal::calculate_domain_priority_excesses(
     high_excess:   i64&,
 ) {
     let low_count, med_count, high_count = cookie_internal::count_domain_priority_buckets(jar, etld_plus_one);
-    low_excess = max(0, core::sub_sat_i64(low_count, jar.quota_low));
-    med_excess = max(0, core::sub_sat_i64(med_count, jar.quota_medium));
-    high_excess = max(0, core::sub_sat_i64(high_count, jar.quota_high));
+    low_excess = max(0, goose_core::sub_sat_i64(low_count, jar.quota_low));
+    med_excess = max(0, goose_core::sub_sat_i64(med_count, jar.quota_medium));
+    high_excess = max(0, goose_core::sub_sat_i64(high_count, jar.quota_high));
 }
 
 fn wing_cookie_internal::resolve_domain_purge_round_params(
@@ -1446,9 +1448,9 @@ fn wing_cookie_internal::deduct_domain_priority_excess(
     high_excess:   i64&,
 ) {
     match target_prio {
-        Low => { low_excess = core::sub_sat_i64(low_excess, evicted_count); },
-        Medium => { med_excess = core::sub_sat_i64(med_excess, evicted_count); },
-        _ => { high_excess = core::sub_sat_i64(high_excess, evicted_count); },
+        Low => { low_excess = goose_core::sub_sat_i64(low_excess, evicted_count); },
+        Medium => { med_excess = goose_core::sub_sat_i64(med_excess, evicted_count); },
+        _ => { high_excess = goose_core::sub_sat_i64(high_excess, evicted_count); },
     };
 }
 
@@ -1546,7 +1548,7 @@ fn wing_cookie_internal::remove_colliding_cookies_from(
         write_idx += 1;
     }
     jar.cookies.resize(write_idx);
-    let removed = core::sub_sat_i64(before_count, jar.cookies.len);
+    let removed = goose_core::sub_sat_i64(before_count, jar.cookies.len);
     if removed > 0 { jar.index_dirty = true; }
     return removed;
 }
@@ -1563,9 +1565,9 @@ fn wing_cookie_internal::overwrite_collision_slot(
         let removed = cookie_internal::remove_colliding_cookies_from(
             jar, new_cookie, clean_new_domain, collision_idx,
         );
-        jar.evicted_expired_count = core::add_sat_i64(jar.evicted_expired_count, removed);
-        jar.overwritten_count = core::add_sat_i64(jar.overwritten_count, removed);
-        jar.expired_overwrite_count = core::add_sat_i64(jar.expired_overwrite_count, removed);
+        jar.evicted_expired_count = goose_core::add_sat_i64(jar.evicted_expired_count, removed);
+        jar.overwritten_count = goose_core::add_sat_i64(jar.overwritten_count, removed);
+        jar.expired_overwrite_count = goose_core::add_sat_i64(jar.expired_overwrite_count, removed);
         return true;
     }
 
@@ -1578,10 +1580,10 @@ fn wing_cookie_internal::overwrite_collision_slot(
     jar.cookies[collision_idx].last_access_utc = now_us;
     jar.index_dirty = true;
     let extra_removed = cookie_internal::remove_colliding_cookies_from(
-        jar, new_cookie, clean_new_domain, core::add_sat_i64(collision_idx, 1),
+        jar, new_cookie, clean_new_domain, goose_core::add_sat_i64(collision_idx, 1),
     );
-    let total_overwritten = core::add_sat_i64(1, extra_removed);
-    jar.overwritten_count = core::add_sat_i64(jar.overwritten_count, total_overwritten);
+    let total_overwritten = goose_core::add_sat_i64(1, extra_removed);
+    jar.overwritten_count = goose_core::add_sat_i64(jar.overwritten_count, total_overwritten);
     return true;
 }
 
@@ -1597,7 +1599,7 @@ fn wing_cookie_internal::handle_cookie_collision(
     if cookie_internal::has_colliding_secure_overwrite(
         jar, new_cookie, clean_new_domain, collision_idx, url_is_secure,
     ) {
-        jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, 1);
+        jar.rejected_security_count = goose_core::add_sat_i64(jar.rejected_security_count, 1);
         return false;
     }
     return cookie_internal::overwrite_collision_slot(jar, collision_idx, new_cookie, now_us);

@@ -17,6 +17,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record;
@@ -178,7 +179,7 @@ fn release_cipher_slot_aux_locked(slot: tls::CipherSlot&) {
 
 inline fn append_pha_framed_msg(msg_type: u8, pay: const u8[:], out: u8[..16384]&) -> bool {
     guard pay.len >= 0 && pay.len <= rfc::MAX_HANDSHAKE_MSG_LEN &&
-        core::sub_sat_i64(out.cap, out.len) >= 4 + pay.len else {
+        goose_core::sub_sat_i64(out.cap, out.len) >= 4 + pay.len else {
         return false;
     }
     out.push(msg_type);
@@ -278,7 +279,7 @@ fn peek_ciphertext_record_len(rem: const u8[:]) -> i64, tls::SliceUnsealStatus {
         rec_len <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN else {
         return 0, tls::SliceUnsealStatus.Error;
     }
-    let total_rec = core::add_sat_i64(rfc::TLS_RECORD_HEADER_LEN, rec_len);
+    let total_rec = goose_core::add_sat_i64(rfc::TLS_RECORD_HEADER_LEN, rec_len);
     if rem.len < total_rec {
         return 0, tls::SliceUnsealStatus.NeedMore;
     }
@@ -293,7 +294,7 @@ fn select_tls_outbound_chunk_len(rem: i64, bytes_sent: u64) -> i64, u64 {
     };
     let chunk_len = min(rem, max_rec_len);
     let cur_i64 = (bytes_sent & 0x7FFFFFFFFFFFFFFF) as i64;
-    let next_i64 = core::add_sat_i64(cur_i64, chunk_len);
+    let next_i64 = goose_core::add_sat_i64(cur_i64, chunk_len);
     let next_bytes = (next_i64 & 0x7FFFFFFFFFFFFFFF) as u64;
     return chunk_len, next_bytes;
 }
@@ -715,7 +716,7 @@ fn random_bytes_32_checked(out: u8[32]&) -> bool {
         tls::g_tls_entropy_pool[i] ^= os_seed[i];
     }
 
-    tls::g_tls_entropy_counter = core::add_sat_u64(tls::g_tls_entropy_counter, 1);
+    tls::g_tls_entropy_counter = goose_core::add_sat_u64(tls::g_tls_entropy_counter, 1);
     let mono_ns = core::monotonic_now().nanos;
     let wall_now = core::now();
     let wall_sec = (max(0, wall_now.wall_sec) & 0x7FFFFFFFFFFFFFFF) as u64;
@@ -724,10 +725,10 @@ fn random_bytes_32_checked(out: u8[32]&) -> bool {
     var mix: u8[64] = [0; 64];
     defer core::secure_zeroize_64(mix);
     core::ct_copy_bytes(mix[0..32], tls::g_tls_entropy_pool[..]);
-    core::write_le_u64_at(mix[..], 32, tls::g_tls_entropy_counter);
-    core::write_le_u64_at(mix[..], 40, mono_ns);
-    core::write_le_u64_at(mix[..], 48, wall_sec);
-    core::write_le_u32_at(mix[..], 56, wall_nsec);
+    goose_core::write_le_u64_at(mix[..], 32, tls::g_tls_entropy_counter);
+    goose_core::write_le_u64_at(mix[..], 40, mono_ns);
+    goose_core::write_le_u64_at(mix[..], 48, wall_sec);
+    goose_core::write_le_u32_at(mix[..], 56, wall_nsec);
     mix[60] = 0x01;
     let out_bytes = core::sha256(mix[..]);
 

@@ -17,6 +17,7 @@ namespace wing_auth_internal;
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import crypto.bignum.ec;
 import json;
 import core;
@@ -86,7 +87,7 @@ inline fn hmac_min_key_len(alg: auth::JwtAlg) -> i64 {
 inline fn append_be32_prefixed_slice<B>(buf: B&, s: const u8[:]) -> bool {
     guard s.len >= 0 && s.len <= 0x7FFFFFFF else { return false; }
     var len_be: u8[4] = [0; 4];
-    core::write_be_u32_at(len_be[..], 0, (s.len & 0x7FFFFFFF) as u32);
+    goose_core::write_be_u32_at(len_be[..], 0, (s.len & 0x7FFFFFFF) as u32);
     return buf.try_append(len_be[..]) && buf.try_append(s);
 }
 
@@ -100,7 +101,7 @@ inline fn build_concat_kdf_input<B>(
 ) -> bool {
     var round_be: u8[4] = [0, 0, 0, 1];
     var bits_be:  u8[4] = [0; 4];
-    core::write_be_u32_at(bits_be[..], 0, key_bits);
+    goose_core::write_be_u32_at(bits_be[..], 0, key_bits);
     return buf.try_append(round_be[..]) &&
         buf.try_append(z) &&
         append_be32_prefixed_slice(buf, alg_id) &&
@@ -110,7 +111,7 @@ inline fn build_concat_kdf_input<B>(
 }
 
 inline fn read_jwe_str_field<B>(reader: json::Reader&, dst: B&, had_err: bool&) {
-    if json::peek(reader) != '"' || !core::read_json_string_into(reader, dst) || dst.len == 0 {
+    if json::peek(reader) != '"' || !goose_core::read_json_string_into(reader, dst) || dst.len == 0 {
         if json::peek(reader) != '"' { json::skip(reader); }
         dst.clear();
         had_err = true;
@@ -254,7 +255,7 @@ fn split_jwe_compact_parts(token: const u8[:]) -> JweParts, bool {
         }
     }
     let valid = parts.d1 > 0 && parts.d2 > parts.d1 && parts.d3 > parts.d2 &&
-        parts.d4 > parts.d3 && parts.d4 < core::sub_sat_i64(token.len, 1);
+        parts.d4 > parts.d3 && parts.d4 < goose_core::sub_sat_i64(token.len, 1);
     guard valid else { return JweParts { .. }, false; }
     return parts, true;
 }
@@ -262,7 +263,7 @@ fn split_jwe_compact_parts(token: const u8[:]) -> JweParts, bool {
 // ---- Digest Internal Helpers (RFC 7616) ----------------------------------
 
 inline fn is_valid_quoted_digest_byte(b: u8) -> bool {
-    return core::is_ascii_printable(b) || b >= 0x80;
+    return goose_core::is_ascii_printable(b) || b >= 0x80;
 }
 
 // Consumes one quoted-pair or unescaped character at `pos` into `out`.
@@ -276,12 +277,12 @@ inline fn try_consume_quoted_char<B>(s: const u8[:], pos: i64&, out: B&) -> bool
     let cur = pos;
     guard cur >= 0 && cur < s.len else { return false; }
     let b = s[cur];
-    let next_pos = core::add_sat_i64(cur, 1);
+    let next_pos = goose_core::add_sat_i64(cur, 1);
     if b == '\\' {
         guard next_pos >= 0 && next_pos < s.len else { return false; }
         let esc = s[next_pos];
         guard is_valid_quoted_digest_byte(esc) && out.try_push(esc) else { return false; }
-        pos = core::add_sat_i64(next_pos, 1);
+        pos = goose_core::add_sat_i64(next_pos, 1);
         return true;
     }
     guard is_valid_quoted_digest_byte(b) && out.try_push(b) else { return false; }
@@ -301,7 +302,7 @@ inline fn is_digest_token_delim(b: u8) -> bool {
 inline fn scan_digest_token_len(s: const u8[:]) -> i64 {
     var n: i64 = 0;
     for b in s {
-        if is_digest_token_delim(b) || !core::is_tchar(b) { break; }
+        if is_digest_token_delim(b) || !goose_core::is_tchar(b) { break; }
         n++;
     }
     return n;
@@ -315,7 +316,7 @@ inline fn scan_digest_token_len(s: const u8[:]) -> i64 {
 inline fn scan_qop_token_len(s: const u8[:]) -> i64 {
     var n: i64 = 0;
     for b in s {
-        if !core::is_tchar(b) { break; }
+        if !goose_core::is_tchar(b) { break; }
         n++;
     }
     return n;
@@ -404,7 +405,7 @@ inline fn is_valid_jwk_ec_p521_coords(x: const u8[:], y: const u8[:]) -> bool {
 
 inline fn is_canonical_jwk_rsa_params(n_be: const u8[:], e_be: const u8[:]) -> bool {
     guard n_be.len >= 256 && n_be.len <= 512 && e_be.len >= 1 && e_be.len <= 8 else { return false; }
-    let n_last = core::sub_sat_i64(n_be.len, 1);
+    let n_last = goose_core::sub_sat_i64(n_be.len, 1);
     guard n_last >= 0 && n_last < n_be.len else { return false; }
     guard (n_be[0] & 0x80) != 0 else { return false; }
     guard (n_be[n_last] & 1) == 1 else { return false; }
@@ -428,7 +429,7 @@ inline fn append_json_str_member<B>(
     guard val.len > 0 else { return true; }
     if !first { guard out.try_push(',' as u8) else { return false; } }
     first = false;
-    return core::try_format_json_key(out, key) && core::try_format_json_string(out, val);
+    return goose_core::try_format_json_key(out, key) && goose_core::try_format_json_string(out, val);
 }
 
 inline fn append_json_int_member<B>(
@@ -440,7 +441,7 @@ inline fn append_json_int_member<B>(
     guard val >= 0 else { return true; }
     if !first { guard out.try_push(',' as u8) else { return false; } }
     first = false;
-    return core::try_format_json_key(out, key) && core::try_format_i64_dec(val, out);
+    return goose_core::try_format_json_key(out, key) && goose_core::try_format_i64_dec(val, out);
 }
 
 inline fn serialize_audiences_member<B>(
@@ -454,7 +455,7 @@ inline fn serialize_audiences_member<B>(
         guard out.try_append("\"aud\":[") else { return false; }
         for &a, i in claims.audiences {
             if i > 0 { guard out.try_push(',' as u8) else { return false; } }
-            guard core::try_format_json_string(out, a[..]) else { return false; }
+            guard goose_core::try_format_json_string(out, a[..]) else { return false; }
         }
         return out.try_push(']' as u8);
     }
@@ -476,14 +477,14 @@ inline fn serialize_custom_claim<B>(
 ) -> bool {
     if !first { guard out.try_push(',' as u8) else { return false; } }
     first = false;
-    guard core::try_format_json_key(out, c.key[..]) else { return false; }
+    guard goose_core::try_format_json_key(out, c.key[..]) else { return false; }
     if c.is_num {
-        return core::try_format_i64_dec(c.val_num, out);
+        return goose_core::try_format_i64_dec(c.val_num, out);
     }
     if c.is_bool {
         return out.try_append(if c.val_bool { "true" } else { "false" });
     }
-    return core::try_format_json_string(out, c.val_str[..]);
+    return goose_core::try_format_json_string(out, c.val_str[..]);
 }
 
 // Appends a validated, non-standard, non-duplicate `crit` parameter name to `list` (RFC 7515 §4.1.11).
@@ -541,7 +542,7 @@ fn read_json_member_key(r: json::Reader&) -> const u8[:], bool {
         return "", false;
     }
     let key_slice = text[start..end];
-    if escaped && !core::validate_json_string_body(text, start, end) {
+    if escaped && !goose_core::validate_json_string_body(text, start, end) {
         json::fail(r, "bad string");
         return "", false;
     }

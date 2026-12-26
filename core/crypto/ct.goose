@@ -6,6 +6,7 @@ namespace wing_core;
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import crypto.bignum.ct;
 import core.io.cork;
 
@@ -42,7 +43,7 @@ fn ct_eq_bytes_bit(bytes_a: const u8[:], bytes_b: const u8[:]) -> u8 {
     var diff_accum: u32 = 0;
     for w in words {
         let off = w * 4;
-        diff_accum |= core::read_le_u32(bytes_a, off) ^ core::read_le_u32(bytes_b, off);
+        diff_accum |= goose_core::read_le_u32(bytes_a, off) ^ goose_core::read_le_u32(bytes_b, off);
     }
     let tail_off = words * 4;
     guard tail_off >= 0 && bytes_a.len == bytes_b.len else { return 0; }
@@ -62,8 +63,8 @@ fn ct_eq_bytes(bytes_a: const u8[:], bytes_b: const u8[:]) -> bool {
 
 // Constant-time 16-byte authentication tag comparison returning 1 if equal, 0 otherwise.
 inline fn ct_eq_tag16_bit(tag_a: const u8[16]&, tag_b: const u8[16]&) -> u8 {
-    let diff0 = core::read_le_u64(tag_a[..], 0) ^ core::read_le_u64(tag_b[..], 0);
-    let diff1 = core::read_le_u64(tag_a[..], 8) ^ core::read_le_u64(tag_b[..], 8);
+    let diff0 = goose_core::read_le_u64(tag_a[..], 0) ^ goose_core::read_le_u64(tag_b[..], 0);
+    let diff1 = goose_core::read_le_u64(tag_a[..], 8) ^ goose_core::read_le_u64(tag_b[..], 8);
     let diff = diff0 | diff1;
     let non_zero = (diff | (0 - diff)) >> 63;
     return (1 - non_zero) as u8;
@@ -87,10 +88,10 @@ inline fn ct_is_zero_bit(data: const u8[:]) -> u8 {
 
 // Constant-time 32-byte MAC comparison (HMAC-SHA256).
 fn ct_eq_tag32(tag_a: const u8[32]&, tag_b: const u8[32]&) -> bool {
-    let diff0 = core::read_le_u64(tag_a[..], 0) ^ core::read_le_u64(tag_b[..], 0);
-    let diff1 = core::read_le_u64(tag_a[..], 8) ^ core::read_le_u64(tag_b[..], 8);
-    let diff2 = core::read_le_u64(tag_a[..], 16) ^ core::read_le_u64(tag_b[..], 16);
-    let diff3 = core::read_le_u64(tag_a[..], 24) ^ core::read_le_u64(tag_b[..], 24);
+    let diff0 = goose_core::read_le_u64(tag_a[..], 0) ^ goose_core::read_le_u64(tag_b[..], 0);
+    let diff1 = goose_core::read_le_u64(tag_a[..], 8) ^ goose_core::read_le_u64(tag_b[..], 8);
+    let diff2 = goose_core::read_le_u64(tag_a[..], 16) ^ goose_core::read_le_u64(tag_b[..], 16);
+    let diff3 = goose_core::read_le_u64(tag_a[..], 24) ^ goose_core::read_le_u64(tag_b[..], 24);
     let diff = diff0 | diff1 | diff2 | diff3;
     let non_zero = (diff | (0 - diff)) >> 63;
     return non_zero == 0;
@@ -98,12 +99,12 @@ fn ct_eq_tag32(tag_a: const u8[32]&, tag_b: const u8[32]&) -> bool {
 
 // Constant-time 48-byte MAC comparison (HMAC-SHA384).
 fn ct_eq_tag48(tag_a: const u8[48]&, tag_b: const u8[48]&) -> bool {
-    let d0 = core::read_le_u64(tag_a[..], 0) ^ core::read_le_u64(tag_b[..], 0);
-    let d1 = core::read_le_u64(tag_a[..], 8) ^ core::read_le_u64(tag_b[..], 8);
-    let d2 = core::read_le_u64(tag_a[..], 16) ^ core::read_le_u64(tag_b[..], 16);
-    let d3 = core::read_le_u64(tag_a[..], 24) ^ core::read_le_u64(tag_b[..], 24);
-    let d4 = core::read_le_u64(tag_a[..], 32) ^ core::read_le_u64(tag_b[..], 32);
-    let d5 = core::read_le_u64(tag_a[..], 40) ^ core::read_le_u64(tag_b[..], 40);
+    let d0 = goose_core::read_le_u64(tag_a[..], 0) ^ goose_core::read_le_u64(tag_b[..], 0);
+    let d1 = goose_core::read_le_u64(tag_a[..], 8) ^ goose_core::read_le_u64(tag_b[..], 8);
+    let d2 = goose_core::read_le_u64(tag_a[..], 16) ^ goose_core::read_le_u64(tag_b[..], 16);
+    let d3 = goose_core::read_le_u64(tag_a[..], 24) ^ goose_core::read_le_u64(tag_b[..], 24);
+    let d4 = goose_core::read_le_u64(tag_a[..], 32) ^ goose_core::read_le_u64(tag_b[..], 32);
+    let d5 = goose_core::read_le_u64(tag_a[..], 40) ^ goose_core::read_le_u64(tag_b[..], 40);
     let diff = d0 | d1 | d2 | d3 | d4 | d5;
     let non_zero = (diff | (0 - diff)) >> 63;
     return non_zero == 0;

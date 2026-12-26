@@ -16,6 +16,7 @@
 namespace wing_realtime_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.ws;
 import rfc.h3_quic;
@@ -46,7 +47,7 @@ fn parse_sse_retry(field_val: const u8[:]) -> u32, bool {
     guard field_val.len > 0 else { return 0, false; }
     var num: u32 = 0;
     for b in field_val {
-        guard core::is_ascii_digit(b) else { return 0, false; }
+        guard goose_core::is_ascii_digit(b) else { return 0, false; }
         let digit = (b - '0') as u32;
         num = if num > (0xFFFFFFFF - digit) / 10 { 0xFFFFFFFF } else { num * 10 + digit };
     }
@@ -69,7 +70,7 @@ fn sse_process_field(
             let _ = p.cur_data.try_push('\n');
         }
         p.has_data = true;
-        let rem = core::sub_sat_i64(SSE_MAX_DATA_LEN, p.cur_data.len);
+        let rem = goose_core::sub_sat_i64(SSE_MAX_DATA_LEN, p.cur_data.len);
         let copy_len = min(field_val.len, rem);
         if copy_len > 0 && copy_len <= field_val.len {
             let _ = p.cur_data.try_append(field_val[..copy_len]);
@@ -222,19 +223,19 @@ fn scan_topic_segment_end(raw: const u8[:], start: i64) -> i64 {
 inline fn is_valid_wildcard_char(pattern: const u8[:], i: i64, b: u8) -> bool {
     guard b != 0 && i >= 0 && i < pattern.len else { return false; }
     if b == '#' {
-        guard i == core::sub_sat_i64(pattern.len, 1) else { return false; }
+        guard i == goose_core::sub_sat_i64(pattern.len, 1) else { return false; }
         if i > 0 {
-            let prev_i = core::sub_sat_i64(i, 1);
+            let prev_i = goose_core::sub_sat_i64(i, 1);
             guard prev_i >= 0 && prev_i < pattern.len && pattern[prev_i] == '/' else { return false; }
         }
         return true;
     }
     if b == '+' {
         if i > 0 {
-            let prev_i = core::sub_sat_i64(i, 1);
+            let prev_i = goose_core::sub_sat_i64(i, 1);
             guard prev_i >= 0 && prev_i < pattern.len && pattern[prev_i] == '/' else { return false; }
         }
-        let next_i = core::add_sat_i64(i, 1);
+        let next_i = goose_core::add_sat_i64(i, 1);
         if next_i >= 0 && next_i < pattern.len {
             guard pattern[next_i] == '/' else { return false; }
         }
@@ -418,8 +419,8 @@ fn release_subscription_node(
     release_subscriber_backpressure_if_last(tree, fd);
 
     let old_cnt = tree.buckets[b].subscriber_count;
-    tree.buckets[b].subscriber_count = core::sub_sat_i64(old_cnt, 1) as i32;
-    tree.active_subscriptions = core::sub_sat_i64(tree.active_subscriptions, 1) as i32;
+    tree.buckets[b].subscriber_count = goose_core::sub_sat_i64(old_cnt, 1) as i32;
+    tree.active_subscriptions = goose_core::sub_sat_i64(tree.active_subscriptions, 1) as i32;
     return next, old_cnt;
 }
 
@@ -428,7 +429,7 @@ fn reclaim_empty_bucket(tree: realtime::TopicTree&, b: i64) {
     if tree.buckets[b].subscriber_count <= 0 {
         tree.buckets[b].in_use = false;
         tree.buckets[b].head_sub = -1;
-        tree.active_buckets = core::sub_sat_i64(tree.active_buckets, 1) as i32;
+        tree.active_buckets = goose_core::sub_sat_i64(tree.active_buckets, 1) as i32;
     }
 }
 
@@ -438,8 +439,8 @@ inline fn hash_fd_bucket(fd: i64) -> u64 {
 }
 
 inline fn record_publish_stats(tree: realtime::TopicTree&, delivered: i64) {
-    tree.total_publishes = core::add_sat_u64(tree.total_publishes, 1);
-    tree.total_messages_delivered = core::add_sat_u64(tree.total_messages_delivered, delivered as u64);
+    tree.total_publishes = goose_core::add_sat_u64(tree.total_publishes, 1);
+    tree.total_messages_delivered = goose_core::add_sat_u64(tree.total_messages_delivered, delivered as u64);
 }
 
 const TOPIC_DEFAULT_MAX_BACKPRESSURE: u64 = 1048576;
@@ -536,7 +537,7 @@ fn flush_subscriber_backpressure_slot(
         bp.pending.compact_wire_buffer(off);
         let _, _, cur_buf, _, found = find_subscriber_endpoint_info(tree, sock_fd);
         if found {
-            sync_subscriber_buffered(tree, sock_fd, core::sub_sat_u64(cur_buf, off as u64));
+            sync_subscriber_buffered(tree, sock_fd, goose_core::sub_sat_u64(cur_buf, off as u64));
         }
     }
     guard slot_idx >= 0 && slot_idx < tree.backpressure_slots.len else { return off, false; }
@@ -557,19 +558,19 @@ fn queue_subscriber_tail(
 ) -> bool {
     let tail_u = tail.len as u64;
     if max_bp > 0 && (tail_u > max_bp || cur_buf > max_bp - tail_u) {
-        tree.dropped_messages_count = core::add_sat_u64(tree.dropped_messages_count, 1);
+        tree.dropped_messages_count = goose_core::add_sat_u64(tree.dropped_messages_count, 1);
         return false;
     }
     let slot_idx = find_backpressure_slot(tree, sock_fd, true);
     guard slot_idx >= 0 && slot_idx < tree.backpressure_slots.len else {
-        tree.dropped_messages_count = core::add_sat_u64(tree.dropped_messages_count, 1);
+        tree.dropped_messages_count = goose_core::add_sat_u64(tree.dropped_messages_count, 1);
         return false;
     }
     guard tree.backpressure_slots[slot_idx].pending.try_append(tail) else {
-        tree.dropped_messages_count = core::add_sat_u64(tree.dropped_messages_count, 1);
+        tree.dropped_messages_count = goose_core::add_sat_u64(tree.dropped_messages_count, 1);
         return false;
     }
-    sync_subscriber_buffered(tree, sock_fd, core::add_sat_u64(cur_buf, tail_u));
+    sync_subscriber_buffered(tree, sock_fd, goose_core::add_sat_u64(cur_buf, tail_u));
     return true;
 }
 
@@ -584,7 +585,7 @@ fn disconnect_desynced_subscriber(
         tree.backpressure_slots[bp_idx].sock_fd = -1;
         tree.backpressure_slots[bp_idx].pending.clear();
     }
-    tree.dropped_messages_count = core::add_sat_u64(tree.dropped_messages_count, 1);
+    tree.dropped_messages_count = goose_core::add_sat_u64(tree.dropped_messages_count, 1);
     for b in tree.buckets.len {
         guard b >= 0 && b < tree.buckets.len else { break; }
         guard tree.buckets[b].in_use else { continue; }
@@ -631,7 +632,7 @@ fn deliver_subscriber_wire(
     }
     let wire_u = wire.len as u64;
     if max_bp > 0 && (wire_u > max_bp || cur_buf > max_bp - wire_u) {
-        tree.dropped_messages_count = core::add_sat_u64(tree.dropped_messages_count, 1);
+        tree.dropped_messages_count = goose_core::add_sat_u64(tree.dropped_messages_count, 1);
         return false;
     }
     let wire_n = wire.len;
@@ -709,7 +710,7 @@ fn check_and_mark_batch_seen(
     let h = hash_fd_bucket(fd);
     let word_idx = (h >> 6) as i64;
     guard word_idx >= 0 && word_idx < seen_mask.len else { return BatchSeenResult.CapacityExceeded; }
-    let bit = core::shl_sat_u64(1, (h & 63) as u32);
+    let bit = goose_core::shl_sat_u64(1, (h & 63) as u32);
 
     if (seen_mask[word_idx] & bit) == 0 {
         guard seen_fds.try_push(fd) else { return BatchSeenResult.CapacityExceeded; }
@@ -768,7 +769,7 @@ fn queue_subscriber_batch(
     guard c_i64 >= 0 && c_i64 < tree.nodes.len else { return false; }
     let num: i64 = tree.nodes[c_i64].num_message_indices;
     if num > 0 {
-        let last_idx = core::sub_sat_i64(num, 1);
+        let last_idx = goose_core::sub_sat_i64(num, 1);
         if last_idx >= 0 && last_idx < 32 && tree.nodes[c_i64].message_indices[last_idx] == (msg_idx as u16) {
             already_queued = true;
         }
@@ -784,7 +785,7 @@ fn queue_subscriber_batch(
     let cur_num: i64 = tree.nodes[c_i64].num_message_indices;
     guard cur_num >= 0 && cur_num < 32 else { return false; }
     tree.nodes[c_i64].message_indices[cur_num] = msg_idx as u16;
-    tree.nodes[c_i64].num_message_indices = core::add_sat_i64(cur_num, 1) as u8;
+    tree.nodes[c_i64].num_message_indices = goose_core::add_sat_i64(cur_num, 1) as u8;
 
     if tree.nodes[c_i64].num_message_indices == 1 {
         link_drainable_head(tree, c_i64 as i32, c_i64);
@@ -837,7 +838,7 @@ inline fn enqueue_retained_to_subscriber(
     let opcode = if is_binary { rfc::WS_OPCODE_BINARY } else { rfc::WS_OPCODE_TEXT };
     let no_mask: u8[4] = [0, 0, 0, 0];
     realtime::encode_ws_frame(pal.wire, opcode, payload, false, no_mask, true);
-    tree.palette_len = (core::add_sat_i64(msg_idx, 1)) as i32;
+    tree.palette_len = (goose_core::add_sat_i64(msg_idx, 1)) as i32;
 
     var seen_fds:  i64[..512] = [];
     var seen_mask: u64[4]     = [0, 0, 0, 0];
@@ -851,7 +852,7 @@ fn add_distinct_subscriber(out_fds: i64[..512]&, seen_mask: u64[4]&, fd: i64) ->
     let h = hash_fd_bucket(fd);
     let word_idx = (h >> 6) as i64;
     guard word_idx >= 0 && word_idx < seen_mask.len else { return out_fds.len as i32, false; }
-    let bit = core::shl_sat_u64(1, (h & 63) as u32);
+    let bit = goose_core::shl_sat_u64(1, (h & 63) as u32);
 
     if (seen_mask[word_idx] & bit) == 0 {
         guard out_fds.try_push(fd) else { return out_fds.len as i32, false; }
@@ -999,17 +1000,17 @@ fn route_existing_stream(
 
     let s_idx, has_session = find_session_entry_index(demuxer, sid);
     guard has_session && s_idx >= 0 && s_idx < demuxer.sessions.len else {
-        demuxer.dropped_frames = core::add_sat_u64(demuxer.dropped_frames, 1);
+        demuxer.dropped_frames = goose_core::add_sat_u64(demuxer.dropped_frames, 1);
         return false;
     }
 
     let sess .= demuxer.sessions[s_idx];
     guard is_session_routable(sess.state) else {
-        demuxer.dropped_frames = core::add_sat_u64(demuxer.dropped_frames, 1);
+        demuxer.dropped_frames = goose_core::add_sat_u64(demuxer.dropped_frames, 1);
         return false;
     }
 
-    sess.frames_received = core::add_sat_u64(sess.frames_received, 1);
+    sess.frames_received = goose_core::add_sat_u64(sess.frames_received, 1);
     if fin {
         route.is_open = false;
     }
@@ -1020,9 +1021,9 @@ fn route_existing_stream(
     out.payload = wire;
     out.fin = fin;
 
-    sess.bytes_received = core::add_sat_u64(sess.bytes_received, wire.len as u64);
-    route.bytes_delivered = core::add_sat_u64(route.bytes_delivered, wire.len as u64);
-    demuxer.total_dispatched = core::add_sat_u64(demuxer.total_dispatched, 1);
+    sess.bytes_received = goose_core::add_sat_u64(sess.bytes_received, wire.len as u64);
+    route.bytes_delivered = goose_core::add_sat_u64(route.bytes_delivered, wire.len as u64);
+    demuxer.total_dispatched = goose_core::add_sat_u64(demuxer.total_dispatched, 1);
     return true;
 }
 
@@ -1036,19 +1037,19 @@ fn route_new_stream(
     let is_bidi = (stream_id & 0x02) == 0;
     let hdr, ok_hdr = demux_webtransport_stream_header(wire, is_bidi);
     guard ok_hdr else {
-        demuxer.dropped_frames = core::add_sat_u64(demuxer.dropped_frames, 1);
+        demuxer.dropped_frames = goose_core::add_sat_u64(demuxer.dropped_frames, 1);
         return false;
     }
 
     let s_idx, has_session = find_session_entry_index(demuxer, hdr.session_id);
     guard has_session && s_idx >= 0 && s_idx < demuxer.sessions.len else {
-        demuxer.dropped_frames = core::add_sat_u64(demuxer.dropped_frames, 1);
+        demuxer.dropped_frames = goose_core::add_sat_u64(demuxer.dropped_frames, 1);
         return false;
     }
 
     let sess .= demuxer.sessions[s_idx];
     guard sess.state == realtime::WebTransportSessionState.Active else {
-        demuxer.dropped_frames = core::add_sat_u64(demuxer.dropped_frames, 1);
+        demuxer.dropped_frames = goose_core::add_sat_u64(demuxer.dropped_frames, 1);
         return false;
     }
 
@@ -1058,14 +1059,14 @@ fn route_new_stream(
 
     if !fin {
         guard record_new_stream_route(demuxer, stream_id, hdr.session_id, hdr.kind, payload.len as u64) else {
-            demuxer.dropped_frames = core::add_sat_u64(demuxer.dropped_frames, 1);
+            demuxer.dropped_frames = goose_core::add_sat_u64(demuxer.dropped_frames, 1);
             return false;
         }
     }
 
-    sess.streams_count = core::add_sat_u32(sess.streams_count, 1);
-    sess.frames_received = core::add_sat_u64(sess.frames_received, 1);
-    sess.bytes_received = core::add_sat_u64(sess.bytes_received, payload.len as u64);
+    sess.streams_count = goose_core::add_sat_u32(sess.streams_count, 1);
+    sess.frames_received = goose_core::add_sat_u64(sess.frames_received, 1);
+    sess.bytes_received = goose_core::add_sat_u64(sess.bytes_received, payload.len as u64);
 
     out.kind = hdr.kind;
     out.stream_id = stream_id;
@@ -1073,7 +1074,7 @@ fn route_new_stream(
     out.payload = payload;
     out.fin = fin;
 
-    demuxer.total_dispatched = core::add_sat_u64(demuxer.total_dispatched, 1);
+    demuxer.total_dispatched = goose_core::add_sat_u64(demuxer.total_dispatched, 1);
     return true;
 }
 
@@ -1090,7 +1091,7 @@ fn read_varint(wire: const u8[:], idx: i64&) -> u64, bool {
     guard start_idx >= 0 && start_idx < wire.len else { return 0, false; }
     let first = wire[start_idx];
     let prefix = first >> 6;
-    let needed = core::shl_sat_u64(1, prefix) as i64;
+    let needed = goose_core::shl_sat_u64(1, prefix) as i64;
     guard needed >= 1 && needed <= wire.len - start_idx else { return 0, false; }
     let end_idx = start_idx + needed;
     guard start_idx <= end_idx && end_idx <= wire.len else { return 0, false; }

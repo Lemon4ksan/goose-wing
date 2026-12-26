@@ -17,6 +17,7 @@
 namespace wing_http3;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h3_quic;
 import http.priority;
@@ -322,7 +323,7 @@ fn parse_origin_frame(payload: const u8[:], out_origins: u8[..128][..16]&) -> bo
     var rem = payload;
     while rem.len > 0 {
         guard rem.len >= 2 else { return false; }
-        let olen = core::read_be_u16(rem, 0) as i64;
+        let olen = goose_core::read_be_u16(rem, 0) as i64;
         let after_hdr = rem[2..];
         guard olen > 0 && olen <= 128 && olen <= after_hdr.len else {
             return false;

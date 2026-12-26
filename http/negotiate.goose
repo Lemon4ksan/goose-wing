@@ -13,6 +13,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 
@@ -200,9 +201,9 @@ fn negotiate_accept(
 fn score_encoding_candidate(accept_enc: const u8[:], cand: const u8[:]) -> i32, u8 {
     var cand_spec: u8  = 0;
     var cand_q:    i32 = -1;
-    var tok = core::make_byte_tokenizer(accept_enc, ',');
+    var tok = goose_core::make_byte_tokenizer(accept_enc, ',');
     loop {
-        let item, has_more = core::token_next(tok);
+        let item, has_more = goose_core::token_next(tok);
         if !has_more { break; }
         let trimmed = item.trim_lws();
         if trimmed.len == 0 { continue; }
@@ -283,9 +284,9 @@ inline fn match_language_specificity(rng: const u8[:], cand: const u8[:]) -> u8 
 fn score_language_candidate(accept_lang: const u8[:], cand: const u8[:]) -> i32, u8 {
     var cand_spec: u8  = 0;
     var cand_q:    i32 = -1;
-    var tok = core::make_byte_tokenizer(accept_lang, ',');
+    var tok = goose_core::make_byte_tokenizer(accept_lang, ',');
     loop {
-        let item, has_more = core::token_next(tok);
+        let item, has_more = goose_core::token_next(tok);
         if !has_more { break; }
         let trimmed = item.trim_lws();
         if trimmed.len == 0 { continue; }

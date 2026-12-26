@@ -19,6 +19,7 @@
 namespace wing_proxy;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import core.io.molt;
 import rfc.http;
@@ -325,8 +326,8 @@ fn emit_up_frame(
     stream_id:  u32,
     payload:    const u8[:],
 ) -> bool {
-    let need = core::add_sat_i64(rfc::H2_FRAME_HEADER_LEN, payload.len);
-    if core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len) < need {
+    let need = goose_core::add_sat_i64(rfc::H2_FRAME_HEADER_LEN, payload.len);
+    if goose_core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len) < need {
         return false;
     }
     let saved_len = slot.wire_out.len;
@@ -365,7 +366,7 @@ fn emit_up_initial_preface(slot: H2UpSlot&) -> bool {
 }
 
 fn emit_up_goaway_wire(slot: H2UpSlot&, error_code: u32) -> bool {
-    if core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len) < H2_UP_GOAWAY_WIRE_LEN {
+    if goose_core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len) < H2_UP_GOAWAY_WIRE_LEN {
         return false;
     }
     var p: u8[..8] = [];
@@ -672,7 +673,7 @@ fn h2_upstream_validate_alpn(sess: const H2UpstreamSession&, alpn: const u8[:]) 
 fn record_local_rst_sid(slot: H2UpSlot&, sid: u32) {
     let head = slot.local_rst_head & 127;
     slot.local_rst_ring[head] = sid;
-    slot.local_rst_head = core::add_sat_i64(head, 1) & 127;
+    slot.local_rst_head = goose_core::add_sat_i64(head, 1) & 127;
 }
 
 fn is_in_local_rst_ring(slot: const H2UpSlot&, sid: u32) -> bool {
@@ -841,13 +842,13 @@ fn calc_up_request_list_size(
     header_filter: H2UpstreamHeaderFilter,
     proxy_cfg:     const Config&,
 ) -> i64 {
-    var total = core::add_sat_i64(H2_UP_PSEUDO_METHOD_BASE, method.len);
+    var total = goose_core::add_sat_i64(H2_UP_PSEUDO_METHOD_BASE, method.len);
     if method != "CONNECT" {
-        total = core::add_sat_i64(total, core::add_sat_i64(H2_UP_PSEUDO_SCHEME_BASE, scheme.len));
-        total = core::add_sat_i64(total, core::add_sat_i64(H2_UP_PSEUDO_PATH_BASE, path.len));
+        total = goose_core::add_sat_i64(total, goose_core::add_sat_i64(H2_UP_PSEUDO_SCHEME_BASE, scheme.len));
+        total = goose_core::add_sat_i64(total, goose_core::add_sat_i64(H2_UP_PSEUDO_PATH_BASE, path.len));
     }
     if authority.len > 0 {
-        total = core::add_sat_i64(total, core::add_sat_i64(H2_UP_PSEUDO_AUTH_BASE, authority.len));
+        total = goose_core::add_sat_i64(total, goose_core::add_sat_i64(H2_UP_PSEUDO_AUTH_BASE, authority.len));
     }
     for &e in src_hdrs.entries {
         let raw_name = http::entry_name(src_hdrs, e);
@@ -859,7 +860,7 @@ fn calc_up_request_list_size(
         }
     }
     if http::has_header(raw_hdrs, "te") {
-        total = core::add_sat_i64(total, H2_UP_TE_TRAILERS_SIZE);
+        total = goose_core::add_sat_i64(total, H2_UP_TE_TRAILERS_SIZE);
     }
     return total;
 }
@@ -1079,7 +1080,7 @@ fn open_up_stream_with_hdrs(
     guard ok_open && s_idx >= 0 && s_idx < 128 else {
         return 0, false;
     }
-    slot.next_client_sid = core::add_sat_u32(slot.next_client_sid, 2);
+    slot.next_client_sid = goose_core::add_sat_u32(slot.next_client_sid, 2);
     slot.stream_is_head[s_idx] = if method == "HEAD" { 1 } else { 0 };
     slot.stream_interim_cnt[s_idx] = 0;
     slot.stream_expected_cl[s_idx] = expected_cl;
@@ -1195,7 +1196,7 @@ fn send_up_empty_data(slot: H2UpSlot&, s_idx: i32, stream_id: u32, end_stream: b
             return 0, false;
         }
     }
-    let avail_wire = core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len);
+    let avail_wire = goose_core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len);
     guard avail_wire >= rfc::H2_FRAME_HEADER_LEN else {
         return 0, false;
     }
@@ -1230,9 +1231,9 @@ fn flush_up_data_chunks(
         sent = next_sent;
     }
     if sent > 0 {
-        slot.conn.conn_send_window = core::sub_sat_i64(slot.conn.conn_send_window, sent);
+        slot.conn.conn_send_window = goose_core::sub_sat_i64(slot.conn.conn_send_window, sent);
         if s_idx >= 0 && s_idx < slot.conn.streams.len {
-            slot.conn.streams[s_idx].send_window = core::sub_sat_i64(slot.conn.streams[s_idx].send_window, sent);
+            slot.conn.streams[s_idx].send_window = goose_core::sub_sat_i64(slot.conn.streams[s_idx].send_window, sent);
         }
         if end_stream && sent == data.len {
             finish_up_local_end(slot, s_idx, stream_id);
@@ -1264,24 +1265,24 @@ fn h2_upstream_send_data(
     }
     if s_idx >= 0 && s_idx < 128 && slot.stream_expected_cl[s_idx] >= 0 {
         let exp_cl = slot.stream_expected_cl[s_idx];
-        let next_total = core::add_sat_i64(slot.stream_tx_bytes[s_idx], data.len);
+        let next_total = goose_core::add_sat_i64(slot.stream_tx_bytes[s_idx], data.len);
         guard next_total <= exp_cl && (!end_stream || next_total == exp_cl) else {
             return 0, false;
         }
     }
-    let avail_wire = core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len);
+    let avail_wire = goose_core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len);
     if avail_wire <= rfc::H2_FRAME_HEADER_LEN {
         return 0, true;
     }
     let win_quota = http2::compute_stream_send_quota(slot.conn, stream_id);
-    let wire_quota = core::sub_sat_i64(avail_wire, rfc::H2_FRAME_HEADER_LEN);
+    let wire_quota = goose_core::sub_sat_i64(avail_wire, rfc::H2_FRAME_HEADER_LEN);
     let to_send = min(data.len, min(win_quota, wire_quota));
     if to_send == 0 {
         return 0, true;
     }
     let sent = flush_up_data_chunks(slot, s_idx, stream_id, data, end_stream, to_send);
     if sent > 0 && s_idx >= 0 && s_idx < 128 {
-        slot.stream_tx_bytes[s_idx] = core::add_sat_i64(slot.stream_tx_bytes[s_idx], sent);
+        slot.stream_tx_bytes[s_idx] = goose_core::add_sat_i64(slot.stream_tx_bytes[s_idx], sent);
     }
     return sent, true;
 }
@@ -1400,7 +1401,7 @@ fn h2_upstream_reset_stream(
     guard slot.conn.streams[s_idx].state != http2::StreamState.Closed else {
         return false;
     }
-    guard core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len) >= H2_UP_RST_WIRE_LEN else {
+    guard goose_core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len) >= H2_UP_RST_WIRE_LEN else {
         return false;
     }
     var p: u8[..4] = [];
@@ -1426,7 +1427,7 @@ fn h2_upstream_send_ping(sess: H2UpstreamSession&, opaque_data: const u8[:]) -> 
     guard !slot.protocol_failed && opaque_data.len == H2_UP_PING_LEN else {
         return false;
     }
-    guard core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len) >= H2_UP_PING_WIRE_LEN else {
+    guard goose_core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len) >= H2_UP_PING_WIRE_LEN else {
         return false;
     }
     return emit_up_frame(slot, rfc::H2_FRAME_PING, 0, 0, opaque_data);
@@ -1461,7 +1462,7 @@ fn mark_new_header_sensitive(out: http::HeaderMap&, prev_len: i64, prev_cookie_l
         return;
     }
     if out.entries.len > prev_len {
-        let last_idx = core::sub_sat_i64(out.entries.len, 1);
+        let last_idx = goose_core::sub_sat_i64(out.entries.len, 1);
         guard last_idx >= 0 && last_idx < out.entries.len else {
             return;
         }
@@ -1756,7 +1757,7 @@ fn handle_up_headers_or_cont(
         slot.cont_count = 0;
         slot.header_accum.clear();
     } else {
-        slot.cont_count = core::add_sat_u32(slot.cont_count, 1);
+        slot.cont_count = goose_core::add_sat_u32(slot.cont_count, 1);
         guard slot.cont_count <= http2::MAX_CONT_FRAMES_LIMIT else {
             return fail_up_conn(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
         }
@@ -1792,14 +1793,14 @@ fn replenish_up_recv_windows(
     if flow_len == 0 {
         return true;
     }
-    slot.conn.unclaimed_recv_window = core::add_sat_i64(slot.conn.unclaimed_recv_window, flow_len);
+    slot.conn.unclaimed_recv_window = goose_core::add_sat_i64(slot.conn.unclaimed_recv_window, flow_len);
     if slot.conn.unclaimed_recv_window >= H2_UP_MIN_REPLENISH {
         let conn_inc = min(slot.conn.unclaimed_recv_window, rfc::H2_MAX_WINDOW_SIZE);
         guard emit_up_win_update(slot, 0, conn_inc as u32) else {
             return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
         }
-        slot.conn.conn_recv_window = core::add_sat_i64(slot.conn.conn_recv_window, conn_inc);
-        slot.conn.unclaimed_recv_window = core::sub_sat_i64(slot.conn.unclaimed_recv_window, conn_inc);
+        slot.conn.conn_recv_window = goose_core::add_sat_i64(slot.conn.conn_recv_window, conn_inc);
+        slot.conn.unclaimed_recv_window = goose_core::sub_sat_i64(slot.conn.unclaimed_recv_window, conn_inc);
     }
     guard !end_stream && s_idx >= 0 && s_idx < 128 else {
         return true;
@@ -1808,7 +1809,7 @@ fn replenish_up_recv_windows(
         return true;
     }
     let thresh = max(1, min(H2_UP_MIN_REPLENISH, (slot.cfg.initial_window_size as i64) >> 1));
-    slot.stream_unclaimed_rx[s_idx] = core::add_sat_i64(slot.stream_unclaimed_rx[s_idx], flow_len);
+    slot.stream_unclaimed_rx[s_idx] = goose_core::add_sat_i64(slot.stream_unclaimed_rx[s_idx], flow_len);
     guard slot.stream_unclaimed_rx[s_idx] >= thresh else {
         return true;
     }
@@ -1820,8 +1821,8 @@ fn replenish_up_recv_windows(
         return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
     }
     let st .= slot.conn.streams[s_idx];
-    st.recv_window = core::add_sat_i64(st.recv_window, st_inc);
-    slot.stream_unclaimed_rx[s_idx] = core::sub_sat_i64(slot.stream_unclaimed_rx[s_idx], st_inc);
+    st.recv_window = goose_core::add_sat_i64(st.recv_window, st_inc);
+    slot.stream_unclaimed_rx[s_idx] = goose_core::sub_sat_i64(slot.stream_unclaimed_rx[s_idx], st_inc);
     return true;
 }
 
@@ -1835,7 +1836,7 @@ fn handle_up_closed_rst_data(slot: H2UpSlot&, sid: u32, flow_len: u32) -> bool {
     guard flow_len <= slot.conn.conn_recv_window else {
         return fail_up_conn(slot, rfc::H2_ERR_FLOW_CONTROL_ERROR);
     }
-    slot.conn.conn_recv_window = core::sub_sat_i64(slot.conn.conn_recv_window, flow_len);
+    slot.conn.conn_recv_window = goose_core::sub_sat_i64(slot.conn.conn_recv_window, flow_len);
     return replenish_up_recv_windows(slot, -1, sid, flow_len, true);
 }
 
@@ -1895,7 +1896,7 @@ fn validate_up_data_stream_state(
         return fail_up_conn(slot, rfc::H2_ERR_PROTOCOL_ERROR);
     }
     slot.empty_data_streak = if data_len == 0 && !end_stream {
-        core::add_sat_u32(slot.empty_data_streak, 1)
+        goose_core::add_sat_u32(slot.empty_data_streak, 1)
     } else {
         0
     };
@@ -1980,13 +1981,13 @@ fn handle_up_settings(slot: H2UpSlot&, hdr: const http2::FrameHeader&, payload: 
         }
         return true;
     }
-    guard core::rem_euclid_i64(payload.len, H2_UP_SETTINGS_PAIR_LEN) == 0 else {
+    guard goose_core::rem_euclid_i64(payload.len, H2_UP_SETTINGS_PAIR_LEN) == 0 else {
         return fail_up_conn(slot, rfc::H2_ERR_FRAME_SIZE_ERROR);
     }
     var rem = payload;
     while rem.len >= H2_UP_SETTINGS_PAIR_LEN {
-        let pid = core::read_be_u16(rem, 0);
-        let pval = core::read_be_u32(rem, 2);
+        let pid = goose_core::read_be_u16(rem, 0);
+        let pval = goose_core::read_be_u32(rem, 2);
         let err = apply_up_setting_pair(slot, pid, pval);
         if err != rfc::H2_ERR_NO_ERROR {
             return fail_up_conn(slot, err);
@@ -2029,8 +2030,8 @@ fn handle_up_goaway(slot: H2UpSlot&, hdr: const http2::FrameHeader&, payload: co
     guard payload.len >= H2_UP_GOAWAY_LEN else {
         return fail_up_conn(slot, rfc::H2_ERR_FRAME_SIZE_ERROR);
     }
-    let last_sid = core::read_be_u32(payload, 0) & rfc::H2_MAX_STREAM_ID;
-    let err_code = core::read_be_u32(payload, 4);
+    let last_sid = goose_core::read_be_u32(payload, 0) & rfc::H2_MAX_STREAM_ID;
+    let err_code = goose_core::read_be_u32(payload, 4);
     guard rfc::validate_goaway_last_stream_id(last_sid, false) else {
         return fail_up_conn(slot, rfc::H2_ERR_PROTOCOL_ERROR);
     }
@@ -2077,7 +2078,7 @@ fn handle_up_window_update(slot: H2UpSlot&, hdr: const http2::FrameHeader&, payl
         return fail_up_conn(slot, rfc::H2_ERR_FRAME_SIZE_ERROR);
     }
     let sid = hdr.stream_id;
-    let inc = core::read_be_u32(payload, 0) & rfc::H2_MAX_STREAM_ID;
+    let inc = goose_core::read_be_u32(payload, 0) & rfc::H2_MAX_STREAM_ID;
     let bad_target = sid != 0 && ((sid & 1) == 0 || http2::is_conn_error_on_window_update(slot.conn, sid));
     if inc == 0 {
         if sid == 0 || bad_target {
@@ -2114,7 +2115,7 @@ fn handle_up_rst_stream(slot: H2UpSlot&, hdr: const http2::FrameHeader&, payload
     guard payload.len == H2_UP_ERR_LEN else {
         return fail_up_conn(slot, rfc::H2_ERR_FRAME_SIZE_ERROR);
     }
-    let err_code = core::read_be_u32(payload, 0);
+    let err_code = goose_core::read_be_u32(payload, 0);
     let s_idx, found = http2::find_stream_idx(slot.conn, sid);
     if found && s_idx >= 0 {
         close_and_reset_up_stream(slot, s_idx, sid);
@@ -2287,7 +2288,7 @@ inline fn try_reuse_h2_pool_entry(
         guard !h2_upstream_is_draining(ent.sess) && h2_upstream_can_open_stream(ent.sess) else {
             return false;
         }
-        ent.active_streams = min(core::add_sat_i64(max(ent.active_streams, 0), 1), 2147483647) as i32;
+        ent.active_streams = min(goose_core::add_sat_i64(max(ent.active_streams, 0), 1), 2147483647) as i32;
         out_sess = ent.sess;
         return true;
     }
@@ -2478,7 +2479,7 @@ fn h2_pump_transport_step(
     }
     let now_ms = proxy_internal::current_monotonic_ms();
     guard deadline_ms <= 0 || now_ms < deadline_ms else { return false; }
-    let rem_ms = max(core::sub_sat_i64(deadline_ms, now_ms), 1);
+    let rem_ms = max(goose_core::sub_sat_i64(deadline_ms, now_ms), 1);
     let step_tmo = min(rem_ms, 25) as u32;
     var rx_buf: u8[16384] = [0; 16384];
     let recvd = trans.recv_slice(rx_buf[..], step_tmo);
@@ -2601,7 +2602,7 @@ fn h2_consume_stream_event(
     }
     if ev.kind == H2UpstreamEventKind.ResponseData {
         let max_b = proxy_cfg.max_buffered_body_bytes;
-        let next_len = core::add_sat_i64(out_upstream.resp.body.len, ev.data.len);
+        let next_len = goose_core::add_sat_i64(out_upstream.resp.body.len, ev.data.len);
         guard max_b <= 0 || next_len <= max_b else {
             out_upstream.resp.body_limit_exceeded = true;
             return false;
@@ -2745,7 +2746,7 @@ fn h2_upstream_execute_exchange(
     }
 
     var scratch_wire: u8[>..] = [];
-    let deadline_ms = core::add_sat_i64(
+    let deadline_ms = goose_core::add_sat_i64(
         proxy_internal::current_monotonic_ms(),
         max(req_meta.timeout_ms as i64, 1),
     );

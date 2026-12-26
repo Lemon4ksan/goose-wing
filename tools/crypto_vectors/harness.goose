@@ -7,6 +7,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace tls_internal = wing_tls_internal;
@@ -34,8 +36,8 @@ fn decode_hex_field(hex_str: const u8[:], out: u8[>..]&) -> bool {
     guard (hex_str.len & 1) == 0 else { return false; }
     var i: i64 = 0;
     while i < hex_str.len {
-        let next_i = core::add_sat_i64(i, 2);
-        let b, ok = core::parse_u8_hex(hex_str[i..next_i]);
+        let next_i = goose_core::add_sat_i64(i, 2);
+        let b, ok = goose_core::parse_u8_hex(hex_str[i..next_i]);
         guard ok else {
             out.clear();
             return false;
@@ -53,7 +55,7 @@ fn encode_hex_field(data: const u8[:], out: u8[>..]&) {
         return;
     }
     for i in data.len {
-        core::format_u64_hex_fixed(data[i], 2, out, false);
+        goose_core::format_u64_hex_fixed(data[i], 2, out, false);
     }
 }
 

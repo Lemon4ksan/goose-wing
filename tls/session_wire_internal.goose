@@ -17,6 +17,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record;
@@ -363,8 +364,8 @@ fn build_client_hello_payload<B>(
 
     if validate_sni_host_bytes(server_name) {
         ext_buf.append_u16_be(rfc::TLS_EXT_SERVER_NAME);
-        let sni_len = core::add_sat_i64(server_name.len, 3) as u16;
-        ext_buf.append_u16_be(core::add_sat_u64(sni_len as u64, 2) as u16);
+        let sni_len = goose_core::add_sat_i64(server_name.len, 3) as u16;
+        ext_buf.append_u16_be(goose_core::add_sat_u64(sni_len as u64, 2) as u16);
         ext_buf.append_u16_be(sni_len);
         ext_buf.push(0);
         ext_buf.append_u16_be(server_name.len as u16);
@@ -389,7 +390,7 @@ fn build_client_hello_payload<B>(
 fn has_complete_plaintext_handshake_msg(raw_msg: const u8[:]) -> bool {
     guard raw_msg.len >= 4 else { return false; }
     let _, msg_len, ok_m = tls::parse_handshake_header(raw_msg);
-    return ok_m && raw_msg.len >= core::add_sat_i64(4, msg_len);
+    return ok_m && raw_msg.len >= goose_core::add_sat_i64(4, msg_len);
 }
 
 // Parses ServerHello or HelloRetryRequest (RFC 8446 §4.1.3, §4.1.4).
@@ -587,9 +588,9 @@ fn alpn_wire_list_contains(list_bytes: const u8[:], target: const u8[:]) -> bool
 }
 
 fn find_preferred_server_alpn(list_bytes: const u8[:], server_alpn_csv: const u8[:]) -> const u8[:] {
-    var tok = core::make_byte_tokenizer(server_alpn_csv, ',');
+    var tok = goose_core::make_byte_tokenizer(server_alpn_csv, ',');
     loop {
-        let srv_proto, has_tok = core::token_next(tok);
+        let srv_proto, has_tok = goose_core::token_next(tok);
         if !has_tok { break; }
         if srv_proto.len >= 1 && srv_proto.len <= 255 && alpn_wire_list_contains(list_bytes, srv_proto) {
             return srv_proto;

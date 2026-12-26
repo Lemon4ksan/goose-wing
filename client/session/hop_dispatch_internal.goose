@@ -16,12 +16,13 @@
 namespace wing_client_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import http.response;
 import http.headers;
 import http.altsvc;
-import security.ssrf;
 import realtime.websocket;
 import net.pool;
 import net.isolation;
@@ -49,13 +50,12 @@ namespace http = wing_http;
 namespace net = wing_net;
 namespace realtime = wing_realtime;
 namespace rfc = wing_rfc;
-namespace security = wing_security;
 namespace tls = wing_tls;
 namespace wire = wing_wire;
 
 fn validate_mock_route_dns(
     route:        const client::MockExchange&,
-    guard_config: const security::SsrfGuardPolicy&,
+    guard_config: const url::SsrfPolicy&,
 ) -> client::RedirectError {
     if route.resolved_ips.len == 0 {
         return client::RedirectError.None;
@@ -69,7 +69,7 @@ fn validate_mock_route_dns(
 
 fn build_mock_response(
     route:        const client::MockExchange&,
-    current_url:  const core::Url&,
+    current_url:  const url::Url&,
     sent_headers: const http::HeaderMap&,
 ) -> http::Response {
     var resp = http::Response {
@@ -126,7 +126,7 @@ fn resolve_mock_protocol_racing(
 fn try_match_mock_route(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     has_h3:      bool,
     origin_buf:  const u8[:],
     curr_path:   const u8[:],
@@ -141,7 +141,7 @@ fn try_match_mock_route(
     var matched_idx: i64 = -1;
     for &route, i in session.mock_routes {
         let method_match = route.method.len == 0 || route.method[..].eq_ascii_fold(curr_method);
-        let url_match = route.pattern_url[..] == curr_href || core::starts_with(curr_href, route.pattern_url[..]);
+        let url_match = route.pattern_url[..] == curr_href || goose_core::starts_with(curr_href, route.pattern_url[..]);
         if method_match && url_match {
             matched_idx = i;
             break;
@@ -179,7 +179,7 @@ fn try_match_mock_route(
 fn try_race_live_h3_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     origin_buf:  const u8[:],
     h3_ep:       const http::AltSvcEndpoint&,
     now_sec:     i64,
@@ -318,7 +318,7 @@ fn dispatch_acquired_pooled_hop(
     session:     client::Session&,
     conn_id:     i32,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     is_https:    bool,
     origin_buf:  const u8[:],
     now_sec:     i64,
@@ -359,7 +359,7 @@ fn dispatch_acquired_pooled_hop(
     return http::Error { .. };
 }
 
-fn resolve_http_hop_port(url_val: const core::Url&) -> u16, bool {
+fn resolve_http_hop_port(url_val: const url::Url&) -> u16, bool {
     let eff_port = url_val.effective_port();
     guard url_val.is_http_or_https() && eff_port > 0 && eff_port <= 65535 else {
         return 0, false;
@@ -369,7 +369,7 @@ fn resolve_http_hop_port(url_val: const core::Url&) -> u16, bool {
 
 fn validate_live_hop_target(
     session:     const client::Session&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     host_str:    const u8[:],
 ) -> u16, http::Error {
     guard !is_ssrf_blocked_ip(session.ssrf_guard, host_str) else {
@@ -439,7 +439,7 @@ fn race_h3_and_tcp_until_winner(
 ) -> bool, i64, u8[..64] {
     var win_ip: u8[..64] = [];
     guard dns_candidates.len > 0 else {
-        let dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(eff_tmo_ms, 1000000));
+        let dl = goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(eff_tmo_ms, 1000000));
         let est, _ = h3_ep_drive_handshake_until(h3_slot, dl);
         return est, -1, win_ip;
     }
@@ -469,12 +469,12 @@ fn race_h3_and_tcp_until_winner(
     if tcp_st == 1 && tcp_fd > 0 {
         let _ = net::epoll_add(race_ep, tcp_fd, net::EPOLL_WRITE, 2);
     }
-    let deadline_ns = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(eff_tmo_ms, 1000000));
+    let deadline_ns = goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(eff_tmo_ms, 1000000));
     var active_tcp = tcp_st == 1 && tcp_fd > 0;
     loop {
         let now_ns = core::sim_now_ns();
         guard now_ns < deadline_ns else { break; }
-        let slice_dl = if now_ns <= core::I64_MAX - 50000000 { now_ns + 50000000 } else { core::I64_MAX };
+        let slice_dl = if now_ns <= goose_core::I64_MAX - 50000000 { now_ns + 50000000 } else { goose_core::I64_MAX };
         let step_dl = min(deadline_ns, slice_dl);
         let h3_est, h3_fail = h3_ep_drive_handshake_until(h3_slot, step_dl);
         if h3_est {
@@ -502,7 +502,7 @@ fn race_h3_and_tcp_until_winner(
 fn try_staggered_h3_race_hop(
     session:        client::Session&,
     ctx:            RequestExecutionContext&,
-    current_url:    const core::Url&,
+    current_url:    const url::Url&,
     origin_buf:     const u8[:],
     h3_ep:          const http::AltSvcEndpoint&,
     dns_candidates: const net::DnsCandidate[:],
@@ -520,7 +520,7 @@ fn try_staggered_h3_race_hop(
     }
     let delay_ms = max(session.quic_race_delay_ms, 0);
     let race_dl = if delay_ms > 0 {
-        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(delay_ms, 1000000))
+        goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(delay_ms, 1000000))
     } else {
         core::sim_now_ns()
     };
@@ -547,7 +547,7 @@ fn try_staggered_h3_race_hop(
     }
     if h3_ready {
         let eff_tmo = calc_effective_timeout_ms(session.timeout_ms, ctx.timeout_ms);
-        let req_dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(eff_tmo, 1000000));
+        let req_dl = goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(eff_tmo, 1000000));
         if h3_ep_exchange_on_slot(session, h3_slot, ctx, current_url, req_dl, resp) {
             session.altsvc.record_success(origin_buf);
             return true;
@@ -561,7 +561,7 @@ fn try_staggered_h3_race_hop(
 fn execute_live_network_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     is_https:    bool,
     origin_buf:  const u8[:],
     has_h3:      bool,
@@ -570,7 +570,7 @@ fn execute_live_network_hop(
     out_arena:   http::OverflowArena&,
 ) -> http::Error {
     let now_us = client::effective_clock_us(session);
-    let now_ns = core::mul_sat_i64(now_us, 1000);
+    let now_ns = goose_core::mul_sat_i64(now_us, 1000);
     let now_sec = div_euclid(now_us, 1000000);
     let now_ms = div_euclid(now_us, 1000);
     let host_str = current_url.hostname();
@@ -676,7 +676,7 @@ fn execute_live_network_hop(
 fn execute_mock_or_echo_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     out_arena:   http::OverflowArena&,
 ) -> http::Response, http::Error {
     var origin_buf: u8[..280] = [];

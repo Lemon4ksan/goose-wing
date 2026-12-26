@@ -17,6 +17,7 @@
 namespace wing_dns;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.dns;
 import .wire;
@@ -66,8 +67,8 @@ fn encode_dot_frame<B>(dns_msg: const u8[:], out: B&) -> bool {
 //   returns: dns_payload = wire[2..14], consumed = 14, ok = true
 fn decode_dot_frame(wire: const u8[:]) -> const u8[:], i64, bool {
     guard wire.len >= rfc::DOT_FRAME_LEN_PREFIX_BYTES else { return "", 0, false; }
-    let msg_len = core::read_be_u16(wire, 0) as i64;
-    let total = core::add_sat_i64(rfc::DOT_FRAME_LEN_PREFIX_BYTES, msg_len);
+    let msg_len = goose_core::read_be_u16(wire, 0) as i64;
+    let total = goose_core::add_sat_i64(rfc::DOT_FRAME_LEN_PREFIX_BYTES, msg_len);
     guard msg_len >= rfc::DNS_HEADER_LEN && total <= wire.len else {
         return "", 0, false;
     }
@@ -154,7 +155,7 @@ fn dot_exchange_stream<Io>(
     let deadline = core::deadline_after(core::Duration { nanos: (timeout_ms as i64) * 1000000 });
     var len_hdr: u8[2] = [0; 2];
     guard dot_read_exact_until(io, len_hdr[..], timeout_ms, deadline) else { return false; }
-    let resp_len = core::read_be_u16(len_hdr[..], 0) as i64;
+    let resp_len = goose_core::read_be_u16(len_hdr[..], 0) as i64;
     guard resp_len >= rfc::DNS_HEADER_LEN && resp_len <= DOT_STREAM_MAX_FRAME_BYTES else {
         return false;
     }

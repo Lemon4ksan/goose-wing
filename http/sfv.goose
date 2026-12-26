@@ -16,6 +16,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.sfv_sig_internal;
 import http.sfv_wire_internal;
@@ -142,7 +143,7 @@ fn sf_skip_ws_and_commas(src: const u8[:], pos: i64) -> i64 {
     let total = src.len;
     while p < total {
         let ch = src[p];
-        if core::is_lws(ch) || ch == ',' {
+        if goose_core::is_lws(ch) || ch == ',' {
             p = p + 1;
         } else {
             break;
@@ -210,7 +211,7 @@ fn sf_unescape_string<B>(raw: const u8[:], out: B&) -> bool {
             let esc = raw[i + 1];
             guard (esc == '"' || esc == '\\') && out.try_push(esc) else { return false; }
             i += 2;
-        } else if ch == '"' || !core::is_ascii_printable(ch) {
+        } else if ch == '"' || !goose_core::is_ascii_printable(ch) {
             return false;
         } else {
             guard out.try_push(ch) else { return false; }
@@ -312,7 +313,7 @@ inline fn sf_advance_member_comma(src: const u8[:], pos: i64&) -> bool {
         return true;
     }
     guard next_p >= 0 && src[next_p] == ',' else { return false; }
-    let after_comma = http_internal::sf_skip_ws(src, core::add_sat_i64(next_p, 1));
+    let after_comma = http_internal::sf_skip_ws(src, goose_core::add_sat_i64(next_p, 1));
     guard after_comma < src.len else { return false; }
     pos = after_comma;
     return true;
@@ -602,7 +603,7 @@ fn serialize_sfv_decimal<B>(scaled_milli: i64, out: B&) -> bool {
         guard out.try_push('-' as u8) else { return false; }
     }
     let abs_milli = if scaled_milli < 0 {
-        core::sub_sat_i64(0, scaled_milli)
+        goose_core::sub_sat_i64(0, scaled_milli)
     } else {
         scaled_milli
     };
@@ -670,7 +671,7 @@ inline fn serialize_sf_string_step<B>(s: const u8[:], i: i64&, out: B&) -> bool 
     let cur = i;
     guard cur >= 0 && cur < s.len else { return false; }
     let ch = s[cur];
-    guard core::is_ascii_printable(ch) else { return false; }
+    guard goose_core::is_ascii_printable(ch) else { return false; }
     if ch == '\\' {
         guard out.try_append("\\\\") else { return false; }
         i = cur + 1;
@@ -699,7 +700,7 @@ inline fn emit_raw_sf_string_step<B>(src: const u8[:], i: i64&, out: B&) -> bool
         i = cur + 2;
         return true;
     }
-    guard ch != '"' && core::is_ascii_printable(ch) && out.try_push(ch) else { return false; }
+    guard ch != '"' && goose_core::is_ascii_printable(ch) && out.try_push(ch) else { return false; }
     i = cur + 1;
     return true;
 }

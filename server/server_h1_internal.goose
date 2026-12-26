@@ -16,6 +16,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -116,7 +117,7 @@ fn try_reject_sni_host_mismatch<B>(
         rfc::STATUS_MISDIRECTED_REQUEST, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
     );
     if ok_ser {
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+        server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     }
     return true, ok_ser;
 }
@@ -131,7 +132,7 @@ fn try_reject_disallowed_trace<B>(
         rfc::STATUS_METHOD_NOT_ALLOWED, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
     );
     if ok_ser {
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+        server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     }
     return true, ok_ser;
 }
@@ -160,7 +161,7 @@ inline fn is_http1_ingress_ready_or_over_limit(
     }
     if pre == server::H1WireParseStatus.Ok && server.max_body_bytes >= 0
         && server.max_body_bytes < server::MAX_SERVER_BODY_LIMIT {
-        let hdr_end = core::fast_find_crlfcrlf(in_buf);
+        let hdr_end = goose_core::fast_find_crlfcrlf(in_buf);
         let eff_hdr = if server.max_header_bytes > 0 { server.max_header_bytes } else { 16384 };
         let probe = scan_h1_framing_probe(in_buf, hdr_end, eff_hdr);
         if probe.ok && probe.has_cl && probe.parsed_cl > server.max_body_bytes {
@@ -273,7 +274,7 @@ fn try_prepare_fixed_turn_req(
     let cl_len = if has_cl { presence_tracker.parsed_cl } else { 0 };
     let body_cap = if server.max_body_bytes >= 0 { server.max_body_bytes } else { server::MAX_SERVER_BODY_LIMIT };
     let b_start = body_start_idx;
-    let total_consumed = core::add_sat_i64(b_start, cl_len);
+    let total_consumed = goose_core::add_sat_i64(b_start, cl_len);
     let len_ok = if require_exact { total_consumed == raw_stream.len } else { total_consumed <= raw_stream.len };
     guard !has_te && b_start >= 0 && cl_len >= 0 && cl_len <= body_cap &&
         b_start <= total_consumed && total_consumed <= raw_stream.len && len_ok else {
@@ -307,7 +308,7 @@ inline fn serialize_ws_auth_denied<B>(
         res, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
     );
     if ok_ser {
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+        server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     }
     return ok_ser;
 }
@@ -375,7 +376,7 @@ fn try_reject_invalid_ws_upgrade<B>(
         rej, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
     );
     if ok_ser {
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+        server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     }
     return true, ok_ser;
 }
@@ -483,7 +484,7 @@ fn inspect_h1_expect_100_prebody(
     hdr_end:          i64,
     max_header_bytes: i64,
 ) -> i32 {
-    let head_end = core::add_sat_i64(hdr_end, 4);
+    let head_end = goose_core::add_sat_i64(hdr_end, 4);
     guard hdr_end >= 0 && head_end >= 0 && head_end <= raw.len else { return 0; }
     let eff_hdr = if max_header_bytes > 0 { max_header_bytes } else { 16384 };
     let probe = scan_h1_framing_probe(raw[..head_end], hdr_end, eff_hdr);
@@ -540,7 +541,7 @@ fn dispatch_h1_wire_turn_body<Stage, B>(
         resolve_server_header_policy(server),
     );
     if ok_ser {
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+        server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     }
     return outcome, ok_ser;
 }
@@ -594,7 +595,7 @@ fn is_possible_http_method_prefix(stream_in: const u8[:]) -> bool {
         if b == ' ' {
             return i > 0 && i <= 16;
         }
-        guard i < 16 && core::is_tchar(b) else { return false; }
+        guard i < 16 && goose_core::is_tchar(b) else { return false; }
     }
     return stream.len > 0;
 }
@@ -617,7 +618,7 @@ fn check_pipelined_content_length<B>(
         out_keep = false;
         return true;
     }
-    if stream.len < core::add_sat_i64(core::add_sat_i64(hdr_end, 4), cl_val) {
+    if stream.len < goose_core::add_sat_i64(goose_core::add_sat_i64(hdr_end, 4), cl_val) {
         out_keep = true;
         return true;
     }
@@ -666,7 +667,7 @@ fn check_pipelined_chunked_head<B>(
     wire_out:    B&,
     out_keep:    bool&,
 ) -> bool {
-    let body_start = core::add_sat_i64(hdr_end, 4);
+    let body_start = goose_core::add_sat_i64(hdr_end, 4);
     guard hdr_end >= 0 && body_start >= 4 && body_start <= stream.len else {
         out_keep = false;
         return false;
@@ -703,7 +704,7 @@ enum PipeStepResult {
 inline fn strip_pipelined_crlf(stream: const u8[:], consumed_crlf: i64&) -> const u8[:] {
     if stream.len >= 2 && stream[0] == '\r' && stream[1] == '\n' {
         if stream.len == 2 || (stream[2] != '\r' && stream[2] != '\n') {
-            consumed_crlf = core::add_sat_i64(consumed_crlf, 2);
+            consumed_crlf = goose_core::add_sat_i64(consumed_crlf, 2);
             return stream[2..];
         }
     }
@@ -775,7 +776,7 @@ fn dispatch_pipelined_request<Stage, B>(
     guard ok_ser else {
         return true, false;
     }
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     return wants_close || !server.is_running, true;
 }
 
@@ -835,7 +836,7 @@ inline fn finish_pipe_ws_attempt<B>(
         }
         return PipeStepResult.Error;
     }
-    total_handled = core::add_sat_i64(total_handled, 1);
+    total_handled = goose_core::add_sat_i64(total_handled, 1);
     return PipeStepResult.Stop;
 }
 
@@ -864,7 +865,7 @@ fn dispatch_parsed_pipe_step<Stage, B>(
             }
             return PipeStepResult.Error, empty_ws;
         }
-        total_handled = core::add_sat_i64(total_handled, 1);
+        total_handled = goose_core::add_sat_i64(total_handled, 1);
         return PipeStepResult.Stop, empty_ws;
     }
 
@@ -884,7 +885,7 @@ fn dispatch_parsed_pipe_step<Stage, B>(
         }
         return PipeStepResult.Error, empty_ws;
     }
-    total_handled = core::add_sat_i64(total_handled, 1);
+    total_handled = goose_core::add_sat_i64(total_handled, 1);
     pipe.advance_to(consumed, consumed);
 
     if req.method[..] == "CONNECT" || wants_close {
@@ -942,10 +943,10 @@ fn handle_pipelined_parse_failure<B>(
     wire_out:        B&,
     out_keep_stream: bool&,
 ) -> bool {
-    let hdr_end = core::fast_find_crlfcrlf(stream);
+    let hdr_end = goose_core::fast_find_crlfcrlf(stream);
     let is_valid_prefix = is_possible_http_method_prefix(stream);
 
-    if hdr_end >= 0 && core::add_sat_i64(hdr_end, 4) <= 8192 && is_valid_prefix && req.headers.entries.len > 0 {
+    if hdr_end >= 0 && goose_core::add_sat_i64(hdr_end, 4) <= 8192 && is_valid_prefix && req.headers.entries.len > 0 {
         let has_te = http::has_header(req, "transfer-encoding");
         let has_cl = http::has_header(req, "content-length");
         // If both TE and CL are present, reject immediately as smuggling attempt (RFC 9112 §6.1, §6.3)

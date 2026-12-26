@@ -18,6 +18,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .request;
 import .response;
@@ -533,7 +534,7 @@ fn sign_response_ed25519(
     guard ts_now > 0 else { return false; }
     var params = SignatureParams {
         created:            ts_now,
-        expires:            core::add_sat_i64(ts_now, DEFAULT_RESPONSE_SIG_MAX_AGE_SEC),
+        expires:            goose_core::add_sat_i64(ts_now, DEFAULT_RESPONSE_SIG_MAX_AGE_SEC),
         require_timestamps: true,
         ..
     };

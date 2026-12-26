@@ -6,6 +6,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -28,7 +30,7 @@ fn append_feed_post(out: u8[>..]&, post_idx: i64) {
         let mix = (post_idx as u64) * 0x9E3779B97F4A7C15 + (salt as u64) * 0xBF58476D1CE4E5B9;
         core::append_u64_be(seed_buf, mix);
         let h = core::xxh64(seed_buf[..], (salt as u64) + 1);
-        core::format_u64_hex_fixed(h, 16, out, false);
+        goose_core::format_u64_hex_fixed(h, 16, out, false);
     }
     out.append("\",\"body\":\"goose-wing simd gzip pipeline verification item\"}");
 }
@@ -46,7 +48,7 @@ fn build_json_feed(num_posts: i64, target_len: i64) -> u8[>..] {
     while out.len + closing.len < target_len {
         var hex_tmp: u8[..16] = [];
         let h = core::xxh64("pad-entropy", pad_idx);
-        core::format_u64_hex_fixed(h, 16, hex_tmp, false);
+        goose_core::format_u64_hex_fixed(h, 16, hex_tmp, false);
         let rem = target_len - (out.len + closing.len);
         let take = min(rem, hex_tmp.len);
         out.append(hex_tmp[..take]);

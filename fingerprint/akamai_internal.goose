@@ -17,6 +17,7 @@
 namespace wing_fingerprint_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h2;
 import http2.framing;
@@ -134,9 +135,9 @@ fn parse_akamai_settings(settings_part: const u8[:], fp: fingerprint::AkamaiFing
     var committed = false;
     defer if !committed { fp.settings.resize(saved_len); };
 
-    var tok = core::make_byte_tokenizer(settings_part, ';');
+    var tok = goose_core::make_byte_tokenizer(settings_part, ';');
     loop {
-        let item, has_more = core::token_next(tok);
+        let item, has_more = goose_core::token_next(tok);
         guard has_more else { break; }
         let setting, ok = parse_akamai_setting_token(item);
         guard ok && fp.settings.try_push(setting) else { return false; }
@@ -156,9 +157,9 @@ fn parse_akamai_priorities(prio_part: const u8[:], fp: fingerprint::AkamaiFinger
     var committed = false;
     defer if !committed { fp.priority_frames.resize(saved_len); };
 
-    var tok = core::make_byte_tokenizer(prio_part, ',');
+    var tok = goose_core::make_byte_tokenizer(prio_part, ',');
     loop {
-        let item, has_more = core::token_next(tok);
+        let item, has_more = goose_core::token_next(tok);
         guard has_more else { break; }
         let frame, ok = parse_priority_token(item);
         guard ok && fp.priority_frames.try_push(frame) else { return false; }
@@ -268,7 +269,7 @@ fn process_akamai_priority_frame(
     guard ok_dep && ok_w else { return false; }
     let exclusive = ((raw_dep >> 31) & 1) as u8;
     let dep_id = raw_dep & rfc::H2_MAX_STREAM_ID;
-    let weight = core::add_sat_u64(raw_weight, 1) as u16;
+    let weight = goose_core::add_sat_u64(raw_weight, 1) as u16;
     guard hdr.stream_id != dep_id else {
         return false;
     }
@@ -299,7 +300,7 @@ fn process_akamai_wire_frame(
         let inc = raw_inc & rfc::H2_MAX_STREAM_ID;
         guard ok_inc && inc > 0 else { return false; }
         if hdr.stream_id == 0 {
-            let next_wu = core::add_sat_u64(fp.window_update, inc);
+            let next_wu = goose_core::add_sat_u64(fp.window_update, inc);
             guard next_wu <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
             fp.window_update = next_wu as u32;
         }
@@ -327,7 +328,7 @@ fn step_akamai_wire_frame(
     if err != rfc::H2_ERR_NO_ERROR || http2::validate_frame_header_rules(hdr) != rfc::H2_ERR_NO_ERROR {
         return AkamaiWireStep.Invalid;
     }
-    let frame_total_len = core::add_sat_i64(rfc::H2_FRAME_HEADER_LEN, hdr.length);
+    let frame_total_len = goose_core::add_sat_i64(rfc::H2_FRAME_HEADER_LEN, hdr.length);
     guard cur.cursor_len() >= frame_total_len else { return AkamaiWireStep.Invalid; }
     if hdr.frame_type == rfc::H2_FRAME_HEADERS || hdr.frame_type == rfc::H2_FRAME_DATA {
         return AkamaiWireStep.StopAtRequest;
@@ -358,7 +359,7 @@ inline fn try_append_u16_be_buf<B>(val: u16, out: B&) -> bool {
 
 inline fn try_append_u32_be_buf<B>(val: u32, out: B&) -> bool {
     var raw: u8[4] = [0; 4];
-    core::write_be_u32_at(raw[..], 0, val);
+    goose_core::write_be_u32_at(raw[..], 0, val);
     return out.try_append(raw[..]);
 }
 
@@ -370,7 +371,7 @@ fn try_encode_akamai_settings_frame<B>(settings: const fingerprint::AkamaiSettin
         }
     }
     let settings_hdr = http2::FrameHeader {
-        length:     core::mul_sat_u64(valid_settings as u64, 6) as u32,
+        length:     goose_core::mul_sat_u64(valid_settings as u64, 6) as u32,
         frame_type: rfc::H2_FRAME_SETTINGS,
         flags:      0,
         stream_id:  0,
@@ -399,7 +400,7 @@ fn try_append_priority_frame<B>(p: const fingerprint::AkamaiPriorityFrame&, out:
     let excl_bit: u32 = if (p.exclusive & 1) != 0 { 0x80000000 } else { 0 };
     let dep = dep_id | excl_bit;
     let w_clamped = min(max(p.weight as u64, 1), 256);
-    let w_val = core::sub_sat_u64(w_clamped, 1);
+    let w_val = goose_core::sub_sat_u64(w_clamped, 1);
     guard w_val <= 255 else { return false; }
     let w_byte = w_val as u8;
     return try_append_frame_header(p_hdr, out)

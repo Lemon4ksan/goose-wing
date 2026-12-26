@@ -7,6 +7,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -24,8 +26,8 @@ fn decode_hex_bytes(hex_str: const u8[:], out: u8[>..]&) -> bool {
     guard (hex_str.len & 1) == 0 else { return false; }
     var i: i64 = 0;
     while i < hex_str.len {
-        let next_i = core::add_sat_i64(i, 2);
-        let b, ok = core::parse_u8_hex(hex_str[i..next_i]);
+        let next_i = goose_core::add_sat_i64(i, 2);
+        let b, ok = goose_core::parse_u8_hex(hex_str[i..next_i]);
         guard ok else {
             out.clear();
             return false;
@@ -40,7 +42,7 @@ fn append_hex_slice(src: const u8[:], out: u8[>..]&) {
     var tmp: u8[..4] = [];
     for b in src {
         tmp.clear();
-        core::format_u64_hex_fixed(b, 2, tmp, false);
+        goose_core::format_u64_hex_fixed(b, 2, tmp, false);
         out.append(tmp[..]);
     }
 }
@@ -267,9 +269,9 @@ fn process_hpack_batch(batch_raw: const u8[:]) {
     var dec_hex:  u8[>..] = [];
     var rt_hex:   u8[>..] = [];
 
-    var tok = core::make_byte_tokenizer(batch_raw, '\n');
+    var tok = goose_core::make_byte_tokenizer(batch_raw, '\n');
     loop {
-        let raw_line, has_more = core::token_next(tok);
+        let raw_line, has_more = goose_core::token_next(tok);
         guard has_more else { break; }
         let line = raw_line.trim_end_byte('\r');
         guard line.len > 0 else { continue; }

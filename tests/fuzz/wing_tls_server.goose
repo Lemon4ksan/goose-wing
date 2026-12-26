@@ -6,6 +6,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace net = wing_net;
@@ -22,7 +24,7 @@ fn print_cert_hex_line(cert_der: const u8[:]) {
     var hex_line: u8[..4200] = [];
     let _ = hex_line.try_append("CERT_HEX:");
     for b in cert_der {
-        core::format_u64_hex_fixed(b, 2, hex_line, false);
+        goose_core::format_u64_hex_fixed(b, 2, hex_line, false);
     }
     print(hex_line[..]);
 }
@@ -140,7 +142,7 @@ fn main() {
             net::tcp_close(conn);
             continue;
         }
-        ticket_seq = core::add_sat_u64(ticket_seq, 1);
+        ticket_seq = goose_core::add_sat_u64(ticket_seq, 1);
         issue_session_ticket(conn, slot_idx, ticket_seq);
         run_session_io(conn, slot_idx, server, pipe, cork, reactor_state);
     }

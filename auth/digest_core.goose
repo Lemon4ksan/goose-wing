@@ -16,6 +16,7 @@
 namespace wing_auth;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import .types;
@@ -35,7 +36,7 @@ fn parse_digest_param_key(raw: const u8[:], idx: i64&) -> const u8[:], bool {
     guard start >= 0 && start < raw.len else { return "", false; }
     var pos = start;
     for b in raw[start..] {
-        if !core::is_tchar(b) { break; }
+        if !goose_core::is_tchar(b) { break; }
         pos++;
     }
     guard start >= 0 && pos > start && pos <= raw.len else { return "", false; }
@@ -79,7 +80,7 @@ fn parse_digest_param_val<B>(raw: const u8[:], idx: i64&, out: B&) -> bool {
 
     var pos = s0;
     for b in raw[s0..] {
-        if !core::is_lws(b) { break; }
+        if !goose_core::is_lws(b) { break; }
         pos++;
     }
     guard pos >= 0 && pos < raw.len else { return false; }
@@ -88,7 +89,7 @@ fn parse_digest_param_val<B>(raw: const u8[:], idx: i64&, out: B&) -> bool {
     guard s1 >= 0 && s1 < raw.len else { return false; }
     pos = s1;
     for b in raw[s1..] {
-        if !core::is_lws(b) { break; }
+        if !goose_core::is_lws(b) { break; }
         pos++;
     }
     let val_start = pos;
@@ -97,13 +98,13 @@ fn parse_digest_param_val<B>(raw: const u8[:], idx: i64&, out: B&) -> bool {
     if raw[val_start] == '"' {
         let consumed, ok_q = parse_quoted_param(raw[val_start..], out);
         guard ok_q else { return false; }
-        idx = core::add_sat_i64(val_start, consumed);
+        idx = goose_core::add_sat_i64(val_start, consumed);
         committed = true;
         return true;
     }
     let tok_len = auth_internal::scan_digest_token_len(raw[val_start..]);
     guard tok_len > 0 else { return false; }
-    let end = core::add_sat_i64(val_start, tok_len);
+    let end = goose_core::add_sat_i64(val_start, tok_len);
     guard end >= val_start && end <= raw.len else { return false; }
     guard out.try_set(raw[val_start..end]) else { return false; }
     idx = end;
@@ -117,13 +118,13 @@ fn digest_hash_hex(algorithm: const u8[:], data: const u8[:]) -> u8[..64] {
     if algorithm.eq_ascii_fold(rfc::DIGEST_ALGO_MD5) || algorithm.eq_ascii_fold(rfc::DIGEST_ALGO_MD5_SESS) {
         var d = core::md5(data);
         defer core::secure_zeroize_16(d);
-        for b in d { core::format_u8_hex(b, out, false); }
+        for b in d { goose_core::format_u8_hex(b, out, false); }
         return out;
     }
     if algorithm.eq_ascii_fold(rfc::DIGEST_ALGO_SHA256) || algorithm.eq_ascii_fold(rfc::DIGEST_ALGO_SHA256_SESS) {
         var d = core::sha256(data);
         defer core::secure_zeroize_32(d);
-        for b in d { core::format_u8_hex(b, out, false); }
+        for b in d { goose_core::format_u8_hex(b, out, false); }
         return out;
     }
     if algorithm.eq_ascii_fold(rfc::DIGEST_ALGO_SHA512_256) ||
@@ -131,7 +132,7 @@ fn digest_hash_hex(algorithm: const u8[:], data: const u8[:]) -> u8[..64] {
         // RFC 7616 Section 3.9.2 & FIPS 180-4 §5.3.6.2: SHA-512/256 uses distinct IVs, not truncated SHA-512.
         var d = core::sha512_256(data);
         defer core::secure_zeroize_32(d);
-        for b in d { core::format_u8_hex(b, out, false); }
+        for b in d { goose_core::format_u8_hex(b, out, false); }
         return out;
     }
     return out;
@@ -147,9 +148,9 @@ fn calculate_digest_ha1(
     cnonce:   const u8[:],
 ) -> u8[..64] {
     guard username.len > 0 && realm.len > 0 else { return []; }
-    let a1_len = core::add_sat_i64(
-        core::add_sat_i64(username.len, realm.len),
-        core::add_sat_i64(password.len, 2),
+    let a1_len = goose_core::add_sat_i64(
+        goose_core::add_sat_i64(username.len, realm.len),
+        goose_core::add_sat_i64(password.len, 2),
     );
     var ha1_base: u8[..64] = [];
     defer core::secure_zeroize_slice(ha1_base[..]);
@@ -170,9 +171,9 @@ fn calculate_digest_ha1(
     }
 
     guard nonce.len > 0 && cnonce.len > 0 else { return []; }
-    let sess_len = core::add_sat_i64(
-        core::add_sat_i64(ha1_base.len, nonce.len),
-        core::add_sat_i64(cnonce.len, 2),
+    let sess_len = goose_core::add_sat_i64(
+        goose_core::add_sat_i64(ha1_base.len, nonce.len),
+        goose_core::add_sat_i64(cnonce.len, 2),
     );
     if sess_len <= auth_internal::DIGEST_STACK_FAST_CAP {
         var a1_sess: u8[..1024] = [];
@@ -197,11 +198,11 @@ fn calculate_digest_ha2(
     guard method.len > 0 && uri.len > 0 else { return []; }
     var body_hex: u8[..64] = [];
     defer core::secure_zeroize_slice(body_hex[..]);
-    var a2_len = core::add_sat_i64(core::add_sat_i64(method.len, uri.len), 1);
+    var a2_len = goose_core::add_sat_i64(goose_core::add_sat_i64(method.len, uri.len), 1);
     if is_auth_int {
         body_hex = digest_hash_hex(algo, body);
         guard body_hex.len > 0 else { return []; }
-        a2_len = core::add_sat_i64(a2_len, core::add_sat_i64(body_hex.len, 1));
+        a2_len = goose_core::add_sat_i64(a2_len, goose_core::add_sat_i64(body_hex.len, 1));
     }
     if a2_len <= auth_internal::DIGEST_STACK_FAST_CAP {
         var a2: u8[..1024] = [];
@@ -234,17 +235,17 @@ fn calculate_digest_response(
     ha2_hex:    const u8[:],
 ) -> u8[..64] {
     guard ha1_hex.len > 0 && nonce.len > 0 && ha2_hex.len > 0 else { return []; }
-    var kd_len = core::add_sat_i64(
-        core::add_sat_i64(ha1_hex.len, nonce.len),
-        core::add_sat_i64(ha2_hex.len, 2),
+    var kd_len = goose_core::add_sat_i64(
+        goose_core::add_sat_i64(ha1_hex.len, nonce.len),
+        goose_core::add_sat_i64(ha2_hex.len, 2),
     );
     if active_qop.len > 0 {
         guard nc_str.len > 0 && cnonce.len > 0 else { return []; }
-        let qop_extra = core::add_sat_i64(
-            core::add_sat_i64(nc_str.len, cnonce.len),
-            core::add_sat_i64(active_qop.len, 3),
+        let qop_extra = goose_core::add_sat_i64(
+            goose_core::add_sat_i64(nc_str.len, cnonce.len),
+            goose_core::add_sat_i64(active_qop.len, 3),
         );
-        kd_len = core::add_sat_i64(kd_len, qop_extra);
+        kd_len = goose_core::add_sat_i64(kd_len, qop_extra);
     }
     if kd_len <= auth_internal::DIGEST_STACK_FAST_CAP {
         var kd: u8[..1024] = [];
@@ -262,7 +263,7 @@ fn calculate_digest_response(
 fn append_digest_uri<B>(out: B&, uri: const u8[:]) -> bool {
     guard uri.len > 0 else { return false; }
     for b in uri {
-        guard core::is_ascii_vchar(b) && b != '"' && b != '\\' else { return false; }
+        guard goose_core::is_ascii_vchar(b) && b != '"' && b != '\\' else { return false; }
     }
     return out.try_append(uri);
 }
@@ -270,7 +271,7 @@ fn append_digest_uri<B>(out: B&, uri: const u8[:]) -> bool {
 // RFC 7616 Section 3.4.4: Computes H(username ":" realm) when `userhash=true` is negotiated.
 fn resolve_userhash(username: const u8[:], realm: const u8[:], algo: const u8[:]) -> u8[..64] {
     guard username.len > 0 && realm.len > 0 else { return []; }
-    let total_len = core::add_sat_i64(core::add_sat_i64(username.len, realm.len), 1);
+    let total_len = goose_core::add_sat_i64(goose_core::add_sat_i64(username.len, realm.len), 1);
     if total_len <= auth_internal::DIGEST_STACK_FAST_CAP {
         var buf: u8[..1024] = [];
         defer core::secure_zeroize_slice(buf[..]);

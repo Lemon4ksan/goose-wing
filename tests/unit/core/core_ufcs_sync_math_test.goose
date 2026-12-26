@@ -7,8 +7,10 @@
 // RUN: %t.exe
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import core from "../../..";
+import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 
@@ -83,25 +85,25 @@ fn test_math_edge_cases(t: lit::T&) {
     };
 
     t.run("Arithmetic, random, hash, bits edge paths") { sub =>
-        sub.assert_eq(core::mul_sat_i64(core::I64_MAX, -2), core::I64_MIN);
-        sub.assert_eq(core::mul_sat_i64(core::I64_MAX, 2), core::I64_MAX);
-        sub.assert_eq(core::rem_euclid_i64(core::I64_MIN, -1), 0);
-        sub.assert_eq(core::rem_euclid_i64(5, 0), 0);
-        sub.assert_eq(core::div_euclid_i64(core::I64_MIN, -1), core::I64_MAX);
-        sub.assert_eq(core::div_euclid_i64(5, 0), 0);
+        sub.assert_eq(goose_core::mul_sat_i64(goose_core::I64_MAX, -2), goose_core::I64_MIN);
+        sub.assert_eq(goose_core::mul_sat_i64(goose_core::I64_MAX, 2), goose_core::I64_MAX);
+        sub.assert_eq(goose_core::rem_euclid_i64(goose_core::I64_MIN, -1), 0);
+        sub.assert_eq(goose_core::rem_euclid_i64(5, 0), 0);
+        sub.assert_eq(goose_core::div_euclid_i64(goose_core::I64_MIN, -1), goose_core::I64_MAX);
+        sub.assert_eq(goose_core::div_euclid_i64(5, 0), 0);
 
-        var rng0 = core::new_wyrand(0);
-        sub.assert_eq(core::fast_range_unbiased_u32(rng0, 1), 0 as u32);
+        var rng0 = goose_core::new_wyrand(0);
+        sub.assert_eq(goose_core::fast_range_unbiased_u32(rng0, 1), 0 as u32);
         for _ in 32 {
-            let v = core::fast_range_unbiased_u32(rng0, 0x90000001 as u32);
+            let v = goose_core::fast_range_unbiased_u32(rng0, 0x90000001 as u32);
             sub.assert_lt(v, 0x90000001 as u32);
         }
 
         let data40 = "0123456789abcdefghijklmnopqrstuvwxyzABCD";
         sub.assert_eq(core::wy_read_small(data40, 0), 0 as u64);
 
-        sub.assert_eq(core::next_pow2_u64(0), 1 as u64);
-        sub.assert_eq(core::next_pow2_u64(0x8000000000000001), 0x8000000000000000);
+        sub.assert_eq(goose_core::next_pow2_u64(0), 1 as u64);
+        sub.assert_eq(goose_core::next_pow2_u64(0x8000000000000001), 0x8000000000000000);
     };
 }
 

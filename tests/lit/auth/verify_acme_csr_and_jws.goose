@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import json;
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace core = wing_core;
@@ -216,13 +218,13 @@ fn verify_jws_envelope(
     json::each_member(r) { key =>
         if key == "protected" {
             seen_mask |= 1;
-            assert(core::read_json_string_into(r, prot_b64));
+            assert(goose_core::read_json_string_into(r, prot_b64));
         } else if key == "payload" {
             seen_mask |= 2;
-            assert(core::read_json_string_into(r, pay_b64));
+            assert(goose_core::read_json_string_into(r, pay_b64));
         } else if key == "signature" {
             seen_mask |= 4;
-            assert(core::read_json_string_into(r, sig_b64));
+            assert(goose_core::read_json_string_into(r, sig_b64));
         } else {
             assert(false);
         }
@@ -243,14 +245,14 @@ fn verify_jws_envelope(
     assert(json::peek(pr) == '{');
     json::each_member(pr) { key =>
         if key == "alg" {
-            assert(core::read_json_string_into(pr, alg_val));
+            assert(goose_core::read_json_string_into(pr, alg_val));
         } else if key == "nonce" {
-            assert(core::read_json_string_into(pr, nonce_val));
+            assert(goose_core::read_json_string_into(pr, nonce_val));
         } else if key == "url" {
-            assert(core::read_json_string_into(pr, url_val));
+            assert(goose_core::read_json_string_into(pr, url_val));
         } else if key == "kid" {
             has_kid = true;
-            assert(core::read_json_string_into(pr, kid_val));
+            assert(goose_core::read_json_string_into(pr, kid_val));
         } else if key == "jwk" {
             has_jwk = true;
             assert(json::peek(pr) == '{');

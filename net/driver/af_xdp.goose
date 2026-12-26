@@ -16,6 +16,7 @@
 namespace wing_net_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import net.driver.types;
 
@@ -207,7 +208,7 @@ inline fn xsk_trim_umem_tail() {
 
 fn xsk_lb_free_umem(off: u64, cap: u64) {
     guard cap > 0 else { return; }
-    let end = core::add_sat_u64(off, cap);
+    let end = goose_core::add_sat_u64(off, cap);
     var left_idx:  i64 = -1;
     var right_idx: i64 = -1;
     for k in g_xsk_lb.free_runs.len {
@@ -223,18 +224,18 @@ fn xsk_lb_free_umem(off: u64, cap: u64) {
     if l >= 0 && r >= 0 {
         guard l >= 0 && l < g_xsk_lb.free_runs.len && r >= 0 && r < g_xsk_lb.free_runs.len else { return; }
         let r_cap = g_xsk_lb.free_runs[r].cap;
-        g_xsk_lb.free_runs[l].cap = core::add_sat_u64(
-            core::add_sat_u64(g_xsk_lb.free_runs[l].cap, cap),
+        g_xsk_lb.free_runs[l].cap = goose_core::add_sat_u64(
+            goose_core::add_sat_u64(g_xsk_lb.free_runs[l].cap, cap),
             r_cap,
         );
         xsk_remove_free_run(r);
     } else if l >= 0 {
         guard l >= 0 && l < g_xsk_lb.free_runs.len else { return; }
-        g_xsk_lb.free_runs[l].cap = core::add_sat_u64(g_xsk_lb.free_runs[l].cap, cap);
+        g_xsk_lb.free_runs[l].cap = goose_core::add_sat_u64(g_xsk_lb.free_runs[l].cap, cap);
     } else if r >= 0 {
         guard r >= 0 && r < g_xsk_lb.free_runs.len else { return; }
         g_xsk_lb.free_runs[r].off = off;
-        g_xsk_lb.free_runs[r].cap = core::add_sat_u64(g_xsk_lb.free_runs[r].cap, cap);
+        g_xsk_lb.free_runs[r].cap = goose_core::add_sat_u64(g_xsk_lb.free_runs[r].cap, cap);
     } else {
         let _ = g_xsk_lb.free_runs.try_push(XskUmemRun { off: off, cap: cap });
     }
@@ -264,7 +265,7 @@ fn xsk_lb_alloc_umem(need: i64) -> u64 {
         return base_off;
     }
     let base_off = g_xsk_lb.umem.len as u64;
-    g_xsk_lb.umem.resize(core::add_sat_i64(g_xsk_lb.umem.len, need), 0);
+    g_xsk_lb.umem.resize(goose_core::add_sat_i64(g_xsk_lb.umem.len, need), 0);
     return base_off;
 }
 
@@ -675,7 +676,7 @@ fn af_xdp_umem_write(sock: const AfXdpSocket&, addr: u64, data: const u8[:]) -> 
         guard xsk_validate_umem_span(s.umem_len, s.chunk_size, addr, data.len as u64) else {
             return false;
         }
-        let start = core::add_sat_u64(s.umem_off, addr) as i64;
+        let start = goose_core::add_sat_u64(s.umem_off, addr) as i64;
         let end = start + data.len;
         guard start >= 0 && end >= start && end <= g_xsk_lb.umem.len else { return false; }
         if data.len > 0 {
@@ -705,8 +706,8 @@ fn af_xdp_umem_read(
         guard xsk_validate_umem_span(s.umem_len, s.chunk_size, addr, frame_len) else {
             return false;
         }
-        let start = core::add_sat_u64(s.umem_off, addr) as i64;
-        let end = core::add_sat_i64(start, frame_len);
+        let start = goose_core::add_sat_u64(s.umem_off, addr) as i64;
+        let end = goose_core::add_sat_i64(start, frame_len);
         guard start >= 0 && start <= end && end <= g_xsk_lb.umem.len else { return false; }
         return out_frame.try_append(g_xsk_lb.umem[start..end]);
     }

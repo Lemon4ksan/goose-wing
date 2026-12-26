@@ -16,6 +16,8 @@
 namespace wing_cookie;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .limits;
 import .constants;
@@ -113,13 +115,13 @@ fn wing_cookie_internal::is_in_lax_allowing_unsafe_window(
         cookie_val.same_site != cookie::SameSite.Unknown {
         return false;
     }
-    let elapsed_us = core::sub_sat_i64(now_us, cookie_val.creation_utc);
+    let elapsed_us = goose_core::sub_sat_i64(now_us, cookie_val.creation_utc);
     return elapsed_us >= 0 && elapsed_us <= cookie_internal::K_LAX_ALLOWING_UNSAFE_WINDOW_US;
 }
 
 // Combined size of name and value in bytes (RFC 6265bis Section 5.5).
 fn payload_size(cookie_val: const CanonicalCookie&) -> i64 {
-    return core::add_sat_i64(cookie_val.name.len, cookie_val.value.len);
+    return goose_core::add_sat_i64(cookie_val.name.len, cookie_val.value.len);
 }
 
 // ---- fluent in-place builder methods (ufcs) --------------------------------
@@ -129,9 +131,9 @@ fn wing_cookie_internal::set_normalized_domain(
     clean_domain: const u8[:],
     host_only:    bool,
 ) -> bool {
-    if !core::is_pure_ascii(clean_domain) {
+    if !goose_core::is_pure_ascii(clean_domain) {
         var ace_buf: u8[..256] = [];
-        guard core::punycode_encode_domain(clean_domain, ace_buf)
+        guard url::punycode_encode_domain(clean_domain, ace_buf)
             && cookie_internal::is_valid_domain_attr(ace_buf[..])
             && cookie_ref.domain.try_set(ace_buf[..]) else {
             return false;
@@ -229,8 +231,8 @@ fn with_max_age_seconds(cookie_ref: CanonicalCookie&, seconds: i64, now_us: i64)
         return cookie_ref;
     }
     let capped_sec = min(seconds, cookie_internal::K_MAX_COOKIE_AGE_SEC);
-    let delta_us = core::mul_sat_i64(capped_sec, 1000000);
-    cookie_ref.expires_utc = core::add_sat_i64(now_us, delta_us);
+    let delta_us = goose_core::mul_sat_i64(capped_sec, 1000000);
+    cookie_ref.expires_utc = goose_core::add_sat_i64(now_us, delta_us);
     return cookie_ref;
 }
 
@@ -260,7 +262,7 @@ fn matches_domain(cookie_val: const CanonicalCookie&, host: const u8[:]) -> bool
 
     // RFC 6265 Section 5.1.3: If either host or cookie domain is an IP address,
     // domain-matching cannot be used; exact equality is required.
-    if core::is_ip_address_literal(clean_host) || core::is_ip_address_literal(clean_domain) {
+    if url::is_ip_address_literal(clean_host) || url::is_ip_address_literal(clean_domain) {
         return clean_domain.eq_ascii_fold(clean_host);
     }
 
@@ -380,7 +382,7 @@ fn format_with_now<B>(cookie_val: const CanonicalCookie&, now_us: i64, out: B&) 
     defer if !committed { out.resize(saved_len); };
     guard cookie_internal::try_format_cookie(cookie_val, out) else { return false; }
     if cookie_val.persistent && cookie_val.expires_utc > 0 {
-        let rem_us = core::sub_sat_i64(cookie_val.expires_utc, now_us);
+        let rem_us = goose_core::sub_sat_i64(cookie_val.expires_utc, now_us);
         let max_age_s = if rem_us > 0 { max(rem_us / 1000000, 1) } else { 0 };
         var age_buf: u8[..32] = [];
         max_age_s.format_i64_dec(age_buf);
@@ -485,7 +487,7 @@ fn remove(jar: ServerCookieDeltaJar&, c: CanonicalCookie) -> bool {
         if idx < jar.states.len { jar.states[idx] = cookie_internal::COOKIE_DELTA_REMOVED; }
         return true;
     }
-    let last_idx = core::sub_sat_i64(jar.cookies.len, 1);
+    let last_idx = goose_core::sub_sat_i64(jar.cookies.len, 1);
     if idx < last_idx && last_idx < jar.cookies.len && last_idx < jar.states.len {
         jar.cookies[idx] = jar.cookies[last_idx];
         if idx < jar.states.len && last_idx < jar.states.len {

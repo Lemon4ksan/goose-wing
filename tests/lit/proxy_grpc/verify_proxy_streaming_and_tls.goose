@@ -10,6 +10,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -23,15 +25,15 @@ fn send_all_plain(fd: i64, data: const u8[:]) -> bool {
     while sent_total < data.len {
         let n = net::tcp_send(fd, data[sent_total..]);
         guard n > 0 else { return false; }
-        sent_total = core::add_sat_i64(sent_total, n);
+        sent_total = goose_core::add_sat_i64(sent_total, n);
     }
     return true;
 }
 
 fn extract_mock_content_length(head: const u8[:]) -> i64 {
-    var tok = core::make_byte_tokenizer(head, '\n');
+    var tok = goose_core::make_byte_tokenizer(head, '\n');
     loop {
-        let raw_line, ok = core::token_next(tok);
+        let raw_line, ok = goose_core::token_next(tok);
         guard ok else { break; }
         let line = raw_line.trim_end_byte('\r');
         let name, val, has_col = line.split_once_byte(':');
@@ -53,7 +55,7 @@ fn read_http_request_and_echo_len(fd: i64) {
         let n = net::tcp_recv_slice(fd, chunk[..], 5000);
         assert(n > 0);
         buf.append(chunk[..n]);
-        hdr_end = core::fast_find_crlfcrlf(buf[..]);
+        hdr_end = goose_core::fast_find_crlfcrlf(buf[..]);
     }
     let body_start = hdr_end + 4;
     let cl_val = extract_mock_content_length(buf[..hdr_end]);
@@ -134,8 +136,8 @@ thread_fn mock_https_upstream_server(listener_fd: i64) {
         var rx1: u8[2048] = [0; 2048];
         let n1 = trans1.recv_slice(rx1[..], 5000);
         assert(n1 > 0);
-        assert(core::starts_with(rx1[..n1], "GET /tls-hello HTTP/1.1\r\n"));
-        assert(core::contains(rx1[..n1], "Host: 127.0.0.1:"));
+        assert(goose_core::starts_with(rx1[..n1], "GET /tls-hello HTTP/1.1\r\n"));
+        assert(goose_core::contains(rx1[..n1], "Host: 127.0.0.1:"));
         let ka_resp = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\ntls-ok-body";
         assert(wing::send_all(trans1, ka_resp));
     }
@@ -157,8 +159,8 @@ thread_fn mock_https_upstream_server(listener_fd: i64) {
     var rx2: u8[2048] = [0; 2048];
     let n2 = trans2.recv_slice(rx2[..], 5000);
     assert(n2 > 0);
-    assert(core::starts_with(rx2[..n2], "GET /tls-hello HTTP/1.1\r\n"));
-    assert(core::contains(rx2[..n2], "Host: 127.0.0.1:"));
+    assert(goose_core::starts_with(rx2[..n2], "GET /tls-hello HTTP/1.1\r\n"));
+    assert(goose_core::contains(rx2[..n2], "Host: 127.0.0.1:"));
     let close_resp = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\ntls-ok-body";
     assert(wing::send_all(trans2, close_resp));
     trans2.close();
@@ -178,7 +180,7 @@ fn count_active_tls_slots() -> i64 {
     var active: i64 = 0;
     for &slot in tls::g_tls_cipher_slots {
         if slot.molt.phase == core::MoltPhase.Live {
-            active = core::add_sat_i64(active, 1);
+            active = goose_core::add_sat_i64(active, 1);
         }
     }
     return active;
@@ -329,14 +331,14 @@ fn test_websocket_upgrade_policy_and_prepare_head() {
         1000000000,
     );
     assert(ok && t_idx == 0);
-    assert(core::contains(head_wire[..], "Connection: Upgrade\r\n"));
-    assert(core::contains(head_wire[..], "Upgrade: websocket\r\n"));
-    assert(core::contains(head_wire[..], "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"));
-    assert(core::contains(head_wire[..], "Sec-WebSocket-Version: 13\r\n"));
-    assert(core::contains(head_wire[..], "Sec-WebSocket-Protocol: chat\r\n"));
-    assert(!core::contains(head_wire[..], "X-Secret-Hop"));
-    assert(!core::contains(head_wire[..], "must-be-stripped"));
-    assert(!core::contains(head_wire[..], "Keep-Alive"));
+    assert(goose_core::contains(head_wire[..], "Connection: Upgrade\r\n"));
+    assert(goose_core::contains(head_wire[..], "Upgrade: websocket\r\n"));
+    assert(goose_core::contains(head_wire[..], "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"));
+    assert(goose_core::contains(head_wire[..], "Sec-WebSocket-Version: 13\r\n"));
+    assert(goose_core::contains(head_wire[..], "Sec-WebSocket-Protocol: chat\r\n"));
+    assert(!goose_core::contains(head_wire[..], "X-Secret-Hop"));
+    assert(!goose_core::contains(head_wire[..], "must-be-stripped"));
+    assert(!goose_core::contains(head_wire[..], "Keep-Alive"));
     proxy::release_upstream_connection(rp.cluster, t_idx);
 
     // Strip policy (default) strips Connection and Upgrade even on valid WS headers.
@@ -354,8 +356,8 @@ fn test_websocket_upgrade_policy_and_prepare_head() {
         1000000001,
     );
     assert(ok_strip && s_idx == 0);
-    assert(!core::contains(strip_wire[..], "Upgrade: websocket"));
-    assert(!core::contains(strip_wire[..], "Connection: Upgrade"));
+    assert(!goose_core::contains(strip_wire[..], "Upgrade: websocket"));
+    assert(!goose_core::contains(strip_wire[..], "Connection: Upgrade"));
     proxy::release_upstream_connection(rp.cluster, s_idx);
 
     // Invalid WebSocket version ("12") under AllowWebSocket strips Connection/Upgrade.
@@ -379,8 +381,8 @@ fn test_websocket_upgrade_policy_and_prepare_head() {
         1000000002,
     );
     assert(ok_bad && b_idx == 0);
-    assert(!core::contains(bad_wire[..], "Upgrade: websocket"));
-    assert(!core::contains(bad_wire[..], "Connection: Upgrade"));
+    assert(!goose_core::contains(bad_wire[..], "Upgrade: websocket"));
+    assert(!goose_core::contains(bad_wire[..], "Connection: Upgrade"));
     proxy::release_upstream_connection(rp.cluster, b_idx);
 
     // Strip policy MUST strip Upgrade and Sec-WebSocket-* even when strip_hop_by_hop == false.
@@ -391,8 +393,8 @@ fn test_websocket_upgrade_policy_and_prepare_head() {
         rp, "GET", "/ws", in_hdrs, "203.0.113.9", "https", "room-1", nohop_strip, 1000000003,
     );
     assert(ok_nh && nh_idx == 0);
-    assert(!core::contains(nohop_strip[..], "Upgrade:"));
-    assert(!core::contains(nohop_strip[..], "Sec-WebSocket-"));
+    assert(!goose_core::contains(nohop_strip[..], "Upgrade:"));
+    assert(!goose_core::contains(nohop_strip[..], "Sec-WebSocket-"));
     proxy::release_upstream_connection(rp.cluster, nh_idx);
 
     // AllowWebSocket with strip_hop_by_hop == false MUST strip non-WS Upgrade / Sec-WebSocket-*.
@@ -407,7 +409,7 @@ fn test_websocket_upgrade_policy_and_prepare_head() {
     let h2c_idx, ok_h2c = proxy::prepare_proxy_head_with_key_at(
         rp, "GET", "/h2c", h2c_hdrs, "203.0.113.9", "https", "room-1", h2c_wire, 1000000003,
     );
-    assert(ok_h2c && !core::contains(h2c_wire[..], "Upgrade:") && !core::contains(h2c_wire[..], "Sec-WebSocket-"));
+    assert(ok_h2c && !goose_core::contains(h2c_wire[..], "Upgrade:") && !goose_core::contains(h2c_wire[..], "Sec-WebSocket-"));
     proxy::release_upstream_connection(rp.cluster, h2c_idx);
     rp.config.strip_hop_by_hop = true;
 
@@ -418,7 +420,7 @@ fn test_websocket_upgrade_policy_and_prepare_head() {
     let dk_idx, ok_dk = proxy::prepare_proxy_head_with_key_at(
         rp, "GET", "/ws", dup_key_hdrs, "203.0.113.9", "https", "room-1", dup_wire, 1000000004,
     );
-    assert(ok_dk && !core::contains(dup_wire[..], "Upgrade:") && !core::contains(dup_wire[..], "Sec-WebSocket-"));
+    assert(ok_dk && !goose_core::contains(dup_wire[..], "Upgrade:") && !goose_core::contains(dup_wire[..], "Sec-WebSocket-"));
     proxy::release_upstream_connection(rp.cluster, dk_idx);
 
     var bad_key_hdrs = http::HeaderMap { .. };
@@ -431,14 +433,14 @@ fn test_websocket_upgrade_policy_and_prepare_head() {
     let bk_idx, ok_bk = proxy::prepare_proxy_head_with_key_at(
         rp, "GET", "/ws", bad_key_hdrs, "203.0.113.9", "https", "room-1", bk_wire, 1000000005,
     );
-    assert(ok_bk && !core::contains(bk_wire[..], "Upgrade:") && !core::contains(bk_wire[..], "Sec-WebSocket-"));
+    assert(ok_bk && !goose_core::contains(bk_wire[..], "Upgrade:") && !goose_core::contains(bk_wire[..], "Sec-WebSocket-"));
     proxy::release_upstream_connection(rp.cluster, bk_idx);
 
     var post_wire: u8[>..] = [];
     let p_idx, ok_pm = proxy::prepare_proxy_head_with_key_at(
         rp, "POST", "/ws", in_hdrs, "203.0.113.9", "https", "room-1", post_wire, 1000000006,
     );
-    assert(ok_pm && !core::contains(post_wire[..], "Upgrade:") && !core::contains(post_wire[..], "Sec-WebSocket-"));
+    assert(ok_pm && !goose_core::contains(post_wire[..], "Upgrade:") && !goose_core::contains(post_wire[..], "Sec-WebSocket-"));
     proxy::release_upstream_connection(rp.cluster, p_idx);
 
     var dup_ver_hdrs = in_hdrs;
@@ -447,7 +449,7 @@ fn test_websocket_upgrade_policy_and_prepare_head() {
     let dv_idx, ok_dv = proxy::prepare_proxy_head_with_key_at(
         rp, "GET", "/ws", dup_ver_hdrs, "203.0.113.9", "https", "room-1", dv_wire, 1000000007,
     );
-    assert(ok_dv && !core::contains(dv_wire[..], "Upgrade:") && !core::contains(dv_wire[..], "Sec-WebSocket-"));
+    assert(ok_dv && !goose_core::contains(dv_wire[..], "Upgrade:") && !goose_core::contains(dv_wire[..], "Sec-WebSocket-"));
     proxy::release_upstream_connection(rp.cluster, dv_idx);
 
     assert(rp.config.http_version.try_set("HTTP/1.0"));
@@ -455,7 +457,7 @@ fn test_websocket_upgrade_policy_and_prepare_head() {
     let h10_idx, ok_h10 = proxy::prepare_proxy_head_with_key_at(
         rp, "GET", "/ws", in_hdrs, "203.0.113.9", "https", "room-1", h10_wire, 1000000008,
     );
-    assert(ok_h10 && !core::contains(h10_wire[..], "Upgrade:") && !core::contains(h10_wire[..], "Sec-WebSocket-"));
+    assert(ok_h10 && !goose_core::contains(h10_wire[..], "Upgrade:") && !goose_core::contains(h10_wire[..], "Sec-WebSocket-"));
     proxy::release_upstream_connection(rp.cluster, h10_idx);
     assert(rp.config.http_version.try_set("HTTP/1.1"));
 
@@ -488,8 +490,8 @@ fn test_websocket_upgrade_policy_and_prepare_head() {
         1000000003,
     );
     assert(ok_st && st_idx == 0);
-    assert(core::contains(stream_head[..], "Content-Length: 65536\r\n"));
-    assert(core::ends_with(stream_head[..], "\r\n\r\n"));
+    assert(goose_core::contains(stream_head[..], "Content-Length: 65536\r\n"));
+    assert(goose_core::ends_with(stream_head[..], "\r\n\r\n"));
     proxy::release_upstream_connection(rp.cluster, st_idx);
 
     // Compound Transfer-Encoding (e.g. "gzip, chunked") is preserved on forwarded heads.
@@ -509,8 +511,8 @@ fn test_websocket_upgrade_policy_and_prepare_head() {
         1000000004,
     );
     assert(ok_te && te_idx == 0);
-    assert(core::contains(te_head[..], "Transfer-Encoding: gzip, chunked\r\n"));
-    assert(!core::contains(te_head[..], "Transfer-Encoding: chunked\r\n"));
+    assert(goose_core::contains(te_head[..], "Transfer-Encoding: gzip, chunked\r\n"));
+    assert(!goose_core::contains(te_head[..], "Transfer-Encoding: chunked\r\n"));
     proxy::release_upstream_connection(rp.cluster, te_idx);
 
     print("WS_UPGRADE_AND_PREPARE_HEAD: ok\n");
@@ -573,7 +575,7 @@ fn test_parse_upstream_response_head() {
     assert(res.is_chunked);
     assert(res.content_length == -1);
     assert(res.keep_alive);
-    assert(core::starts_with(sse_raw[res.body_offset..], "5\r\ndata\n\r\n"));
+    assert(goose_core::starts_with(sse_raw[res.body_offset..], "5\r\ndata\n\r\n"));
 
     // 4. Skipping 100 Continue + 103 Early Hints before 200 OK computes exact body_offset & hints.
     let hints_raw = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload; as=style\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 4\r\nX-Accel-Buffering: no\r\n\r\nPONG";
@@ -638,7 +640,7 @@ fn test_stream_relay_state_modes_and_wraparound() {
         if fed_c < payload.len {
             let acc, ok_f = proxy::relay_feed_client(st_fixed, payload[fed_c..]);
             assert(ok_f);
-            fed_c = core::add_sat_i64(fed_c, acc);
+            fed_c = goose_core::add_sat_i64(fed_c, acc);
         }
         let drain_slice = proxy::relay_drain_to_upstream(st_fixed);
         if drain_slice.len > 0 {
@@ -680,7 +682,7 @@ fn test_stream_relay_state_modes_and_wraparound() {
         if fed_u < big_chunk_wire.len {
             let acc, ok_fu = proxy::relay_feed_upstream(st_chunk, big_chunk_wire[fed_u..]);
             assert(ok_fu);
-            fed_u = core::add_sat_i64(fed_u, acc);
+            fed_u = goose_core::add_sat_i64(fed_u, acc);
         }
         let d = proxy::relay_drain_to_client(st_chunk);
         if d.len > 0 {
@@ -725,12 +727,12 @@ fn test_stream_relay_state_modes_and_wraparound() {
         if c2u_fed < c2u_in.len {
             let n, ok_c = proxy::relay_feed_client(st_tun, c2u_in[c2u_fed..]);
             assert(ok_c);
-            c2u_fed = core::add_sat_i64(c2u_fed, n);
+            c2u_fed = goose_core::add_sat_i64(c2u_fed, n);
         }
         if u2c_fed < u2c_in.len {
             let n, ok_u = proxy::relay_feed_upstream(st_tun, u2c_in[u2c_fed..]);
             assert(ok_u);
-            u2c_fed = core::add_sat_i64(u2c_fed, n);
+            u2c_fed = goose_core::add_sat_i64(u2c_fed, n);
         }
         let du = proxy::relay_drain_to_upstream(st_tun);
         if du.len > 0 {

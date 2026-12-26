@@ -19,15 +19,8 @@
 namespace wing_h1;
 
 import std;
-import core.bytes.case;
-import core.bytes.trim;
-import core.bytes.search;
-import core.bytes.split;
-import core.bytes.parse;
-import core.bytes.format;
-import core.bytes.utf8;
-import core.math.arithmetic;
-import core.url.ip;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import .transport;
 import .wire;
 
@@ -49,7 +42,7 @@ struct ResponseHeadView {
 fn header(res: const ResponseHeadView&, name: const u8[:]) -> const u8[:] {
     for i in res.headers.len {
         let hs = res.headers[i];
-        if core::eq_ascii_fold(header_slice_name(res.raw, hs), name) {
+        if goose_core::eq_ascii_fold(header_slice_name(res.raw, hs), name) {
             return header_slice_val(res.raw, hs);
         }
     }
@@ -65,23 +58,23 @@ enum ResponseFramingEnd {
 // with no empty lines (preventing request smuggling), no bare CR/LF, and no disallowed CTL bytes.
 fn is_valid_extra_headers_block(extra_hdrs: const u8[:]) -> bool {
     guard extra_hdrs.len > 0 else { return true; }
-    guard core::ends_with(extra_hdrs, "\r\n") && !has_bare_cr_or_lf(extra_hdrs) else {
+    guard goose_core::ends_with(extra_hdrs, "\r\n") && !has_bare_cr_or_lf(extra_hdrs) else {
         return false;
     }
     let total_len = extra_hdrs.len;
     var cursor: i64 = 0;
     while cursor >= 0 && cursor < total_len {
-        let rel = core::find_crlf(extra_hdrs[cursor..]);
+        let rel = goose_core::find_crlf(extra_hdrs[cursor..]);
         guard rel > 0 && rel <= total_len - cursor else { return false; }
         let line_end = cursor + rel;
         guard line_end > cursor && line_end <= extra_hdrs.len else { return false; }
-        let name, val, has_col = core::split_once_byte(extra_hdrs[cursor..line_end], ':');
+        let name, val, has_col = goose_core::split_once_byte(extra_hdrs[cursor..line_end], ':');
         guard has_col &&
               is_valid_token(name) &&
               is_valid_field_value(val) &&
-              !core::eq_ascii_fold(name, "host") &&
-              !core::eq_ascii_fold(name, "content-length") &&
-              !core::eq_ascii_fold(name, "transfer-encoding") else {
+              !goose_core::eq_ascii_fold(name, "host") &&
+              !goose_core::eq_ascii_fold(name, "content-length") &&
+              !goose_core::eq_ascii_fold(name, "transfer-encoding") else {
             return false;
         }
         cursor = line_end + 2;
@@ -106,7 +99,7 @@ fn encode_client_request<B>(
     let eff_target = if target.len > 0 { target } else { "/" };
     guard is_valid_token(method) &&
           is_valid_request_target(eff_target, method) &&
-          core::is_valid_http_host_header(host) &&
+          url::is_valid_http_host_header(host) &&
           is_valid_extra_headers_block(extra_hdrs) else {
         return false;
     }
@@ -126,7 +119,7 @@ fn encode_client_request<B>(
 
     if body.len > 0 {
         var cl_buf: u8[..24] = [];
-        core::format_i64_dec(body.len, cl_buf);
+        goose_core::format_i64_dec(body.len, cl_buf);
         guard buf_append(out, "Content-Length: ") &&
               buf_append(out, cl_buf[..]) &&
               buf_append(out, "\r\n") else {
@@ -150,12 +143,12 @@ fn encode_client_request<B>(
 //   returns: true, res.status_code = 200
 fn parse_status_line(line: const u8[:], res: ResponseHeadView&) -> bool {
     guard line.len >= 12 else { return false; }
-    let ver, rest, has_sp1 = core::split_once_byte(line, ' ');
+    let ver, rest, has_sp1 = goose_core::split_once_byte(line, ' ');
     guard has_sp1 && (ver == "HTTP/1.1" || ver == "HTTP/1.0") else { return false; }
-    let code_str, reason, has_sp2 = core::split_once_byte(rest, ' ');
+    let code_str, reason, has_sp2 = goose_core::split_once_byte(rest, ' ');
     let sc_part = if has_sp2 { code_str } else { rest };
     guard sc_part.len == 3 else { return false; }
-    let sc, ok_sc = core::parse_u32_dec(sc_part);
+    let sc, ok_sc = goose_core::parse_u32_dec(sc_part);
     guard ok_sc && sc >= 100 && sc <= 599 else { return false; }
     if has_sp2 {
         guard is_valid_field_value(reason) else { return false; }
@@ -177,23 +170,24 @@ fn record_response_header_line(
         return ParseStatus.BadRequest;
     }
     let line = wire[line_start..line_end];
-    let col = core::index_of_byte(line, ':');
+    let col = goose_core::index_of_byte(line, ':');
     guard col > 0 && col < line.len else { return ParseStatus.BadRequest; }
     let name = line[..col];
     guard is_valid_token(name) else { return ParseStatus.BadRequest; }
     let vs = col + 1;
     guard vs > 0 && vs <= line.len else { return ParseStatus.BadRequest; }
     let raw_val = line[vs..];
-    let lead = core::trim_lws_start(raw_val);
-    let trimmed = core::trim_lws_end(lead);
+    let lead = goose_core::trim_lws_start(raw_val);
+    let trimmed = goose_core::trim_lws_end(lead);
     guard is_valid_field_value(trimmed) else { return ParseStatus.BadRequest; }
 
-    let lead_skip = core::sub_sat_i64(raw_val.len, lead.len);
-    let v_start = core::add_sat_i64(core::add_sat_i64(line_start, core::add_sat_i64(col, 1)), lead_skip);
-    let v_end = core::add_sat_i64(v_start, trimmed.len);
+    let lead_skip = goose_core::sub_sat_i64(raw_val.len, lead.len);
+    let v_base = goose_core::add_sat_i64(line_start, goose_core::add_sat_i64(col, 1));
+    let v_start = goose_core::add_sat_i64(v_base, lead_skip);
+    let v_end = goose_core::add_sat_i64(v_start, trimmed.len);
     let hs = HeaderSlice {
         name_start: line_start as u16,
-        name_end:   core::add_sat_i64(line_start, col) as u16,
+        name_end:   goose_core::add_sat_i64(line_start, col) as u16,
         val_start:  v_start as u16,
         val_end:    v_end as u16,
     };
@@ -202,13 +196,13 @@ fn record_response_header_line(
 }
 
 fn apply_response_framing_header(name: const u8[:], val: const u8[:], res: ResponseHeadView&) -> ParseStatus {
-    if core::eq_ascii_fold(name, "content-length") {
+    if goose_core::eq_ascii_fold(name, "content-length") {
         return apply_content_length_header(val, res.flags, res.content_length);
     }
-    if core::eq_ascii_fold(name, "transfer-encoding") {
+    if goose_core::eq_ascii_fold(name, "transfer-encoding") {
         return apply_transfer_encoding_header(val, res.flags);
     }
-    if core::eq_ascii_fold(name, "connection") && header_value_has_token(val, "close") {
+    if goose_core::eq_ascii_fold(name, "connection") && header_value_has_token(val, "close") {
         res.flags = res.flags | H1_FLAG_CONN_CLOSE;
     }
     return ParseStatus.Complete;
@@ -224,7 +218,7 @@ fn collect_response_headers(wire: const u8[:], start: i64, hdr_end: i64, res: Re
     guard cursor >= 0 && hdr_end <= wire.len else { return ParseStatus.BadRequest; }
     while cursor >= 0 && cursor < hdr_end {
         let rem = hdr_end - cursor;
-        let rel = core::find_crlf(wire[cursor..hdr_end]);
+        let rel = goose_core::find_crlf(wire[cursor..hdr_end]);
         let line_end = if rel >= 0 && rel <= rem { cursor + rel } else { hdr_end };
         let st = record_response_header_line(wire, cursor, line_end, res);
         guard st == ParseStatus.Complete else { return st; }
@@ -249,7 +243,7 @@ fn resolve_response_body_bounds(
     if (res.flags & H1_FLAG_HAS_TE) != 0 && (res.flags & H1_FLAG_TE_CHUNKED) != 0 {
         let chunk_consumed, c_st = scan_chunked_framing(wire[body_start..]);
         guard c_st == ParseStatus.Complete else { return 0, c_st; }
-        let total = core::add_sat_i64(body_start, chunk_consumed);
+        let total = goose_core::add_sat_i64(body_start, chunk_consumed);
         guard chunk_consumed >= 0 && total >= body_start && total <= wire.len else {
             return 0, ParseStatus.BadRequest;
         }
@@ -257,7 +251,7 @@ fn resolve_response_body_bounds(
         return total, ParseStatus.Complete;
     }
     if (res.flags & H1_FLAG_HAS_CL) != 0 {
-        let total = core::add_sat_i64(body_start, res.content_length);
+        let total = goose_core::add_sat_i64(body_start, res.content_length);
         guard res.content_length >= 0 && total >= body_start && total <= wire.len else {
             return 0, ParseStatus.Incomplete;
         }
@@ -279,12 +273,12 @@ fn parse_response_head_block(wire: const u8[:], hdr_end: i64) -> ResponseHeadVie
     guard hdr_end >= 0 && hdr_end <= wire.len else { return empty, ParseStatus.BadRequest; }
     let head = wire[..hdr_end];
     guard !has_bare_cr_or_lf(head) else { return empty, ParseStatus.BadRequest; }
-    let sl_end = core::find_crlf(head);
+    let sl_end = goose_core::find_crlf(head);
     let status_line = if sl_end >= 0 && sl_end <= head.len { head[..sl_end] } else { head };
     var res = ResponseHeadView { raw: wire, .. };
     guard parse_status_line(status_line, res) else { return empty, ParseStatus.BadRequest; }
     if sl_end >= 0 {
-        let hdr_start = core::add_sat_i64(sl_end, 2);
+        let hdr_start = goose_core::add_sat_i64(sl_end, 2);
         let h_st = collect_response_headers(wire, hdr_start, hdr_end, res);
         guard h_st == ParseStatus.Complete else { return empty, h_st; }
     }
@@ -304,12 +298,12 @@ fn parse_response_view_with_end(
 ) -> ResponseHeadView, i64, ParseStatus {
     var empty = ResponseHeadView { .. };
     guard wire.len > 0 else { return empty, 0, ParseStatus.Incomplete; }
-    let hdr_end = core::fast_find_crlfcrlf(wire);
+    let hdr_end = goose_core::fast_find_crlfcrlf(wire);
     if hdr_end < 0 {
         let st = if wire.len > MAX_H1_HEAD_BYTES { ParseStatus.HeadersTooLarge } else { ParseStatus.Incomplete };
         return empty, 0, st;
     }
-    let body_start = core::add_sat_i64(hdr_end, 4);
+    let body_start = goose_core::add_sat_i64(hdr_end, 4);
     guard hdr_end <= wire.len && body_start <= MAX_H1_HEAD_BYTES else {
         return empty, 0, ParseStatus.HeadersTooLarge;
     }
@@ -413,7 +407,7 @@ fn peek_response_action(
     let is_ch = (res.flags & H1_FLAG_HAS_TE) != 0 &&
         (res.flags & H1_FLAG_TE_CHUNKED) != 0 &&
         !is_head && !is_empty_body_status(res.status_code);
-    let body_start = core::sub_sat_i64(consumed, res.body.len);
+    let body_start = goose_core::sub_sat_i64(consumed, res.body.len);
     return is_int, is_ch, body_start, consumed, res.flags, ParseStatus.Complete;
 }
 

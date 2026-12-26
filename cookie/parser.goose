@@ -15,6 +15,8 @@
 namespace wing_cookie;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .limits;
 import .constants;
@@ -58,8 +60,8 @@ fn wing_cookie_internal::normalize_default_domain_into(default_domain: const u8[
     out.clear();
     let raw = default_domain.trim_byte('[').trim_byte(']');
     guard raw.len > 0 else { return true; }
-    if !core::is_pure_ascii(raw) {
-        return core::punycode_encode_domain(raw, out);
+    if !goose_core::is_pure_ascii(raw) {
+        return url::punycode_encode_domain(raw, out);
     }
     guard out.try_set(raw) else { return false; }
     to_lower(out[..]);
@@ -84,9 +86,9 @@ fn wing_cookie_internal::parse_set_cookie_with_clean_default_into(
 
     var has_max_age = false;
     if unparsed_attrs.len > 0 {
-        var tok = core::make_byte_tokenizer(unparsed_attrs, ';');
+        var tok = goose_core::make_byte_tokenizer(unparsed_attrs, ';');
         loop {
-            let raw_attr, has_attr = core::token_next(tok);
+            let raw_attr, has_attr = goose_core::token_next(tok);
             guard has_attr else { break; }
             cookie_internal::apply_parsed_attribute(
                 out, raw_attr, has_max_age, clean_def_domain, eff_default_path, now_us,
@@ -199,11 +201,11 @@ fn parse_date_us(raw: const u8[:]) -> i64, bool {
     guard cookie_internal::is_valid_calendar_date(parts) else { return 0, false; }
 
     let total_days = core::civil_to_days(parts.year, parts.month, parts.day);
-    let days_sec = core::mul_sat_i64(total_days, 86400);
-    let min_sec = core::add_sat_i64(core::mul_sat_i64(parts.minute, 60), parts.second);
-    let hms_sec = core::add_sat_i64(core::mul_sat_i64(parts.hour, 3600), min_sec);
-    let total_sec = core::add_sat_i64(days_sec, hms_sec);
-    return core::mul_sat_i64(total_sec, 1000000), true; // Microseconds UTC
+    let days_sec = goose_core::mul_sat_i64(total_days, 86400);
+    let min_sec = goose_core::add_sat_i64(goose_core::mul_sat_i64(parts.minute, 60), parts.second);
+    let hms_sec = goose_core::add_sat_i64(goose_core::mul_sat_i64(parts.hour, 3600), min_sec);
+    let total_sec = goose_core::add_sat_i64(days_sec, hms_sec);
+    return goose_core::mul_sat_i64(total_sec, 1000000), true; // Microseconds UTC
 }
 
 // ---- url dissection & routing model --------------------------------------
@@ -299,7 +301,7 @@ checkfree fn wing_cookie_internal::try_slice_simple_cookie_url(
 // and orders query before fragment.
 fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL {
     var parsed_url = CanonicalCookieURL { .. };
-    let parsed, url_err = core::parse_url(raw_url);
+    let parsed, url_err = url::parse(raw_url);
     if parsed.valid {
         guard parsed.is_http_or_https() && parsed_url.scheme.try_set(parsed.scheme()) else {
             return CanonicalCookieURL { .. };
@@ -322,7 +324,7 @@ fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL {
         return parsed_url;
     }
 
-    guard url_err == core::UrlParseError.InputTooLong else {
+    guard url_err == url::ParseError.InputTooLong else {
         return CanonicalCookieURL { .. };
     }
 
@@ -352,7 +354,7 @@ fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL {
 
     let eff_path = if path_part.len > 0 { path_part } else { "/" };
     parsed_url.path.clear();
-    guard core::normalize_url_path(eff_path, parsed_url.path) else {
+    guard url::normalize_path(eff_path, parsed_url.path) else {
         return CanonicalCookieURL { .. };
     }
     parsed_url.port = port_val;
@@ -360,13 +362,13 @@ fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL {
 }
 
 fn wing_cookie_internal::split_url_host_and_path(rest_url: const u8[:]) -> const u8[:], const u8[:] {
-    let slash_idx = core::find_byteset(rest_url, "/\\?#");
+    let slash_idx = goose_core::find_byteset(rest_url, "/\\?#");
     guard slash_idx >= 0 && slash_idx < rest_url.len else { return rest_url, "/"; }
     let host_part = rest_url[..slash_idx];
     let sep = rest_url[slash_idx];
     guard sep == '/' || sep == '\\' else { return host_part, "/"; }
     let tail = rest_url[slash_idx..];
-    let rel_q = core::find_byteset(tail, "?#");
+    let rel_q = goose_core::find_byteset(tail, "?#");
     if rel_q >= 0 && rel_q <= tail.len {
         return host_part, tail[..rel_q];
     }
@@ -382,7 +384,7 @@ fn wing_cookie_internal::extract_url_host_and_port_slice(host_part: const u8[:],
     guard host_part.len > 0 else { return ""; }
     if host_part[0] == '[' {
         let ipv6_slice, after_bracket, has_close = host_part[1..].split_once_byte(']');
-        guard has_close && ipv6_slice.len > 0 && core::is_ip_address_literal(ipv6_slice) else {
+        guard has_close && ipv6_slice.len > 0 && url::is_ip_address_literal(ipv6_slice) else {
             return "";
         }
         if after_bracket.len == 0 {
@@ -394,7 +396,7 @@ fn wing_cookie_internal::extract_url_host_and_port_slice(host_part: const u8[:],
         port_out = port_val as i32;
         return ipv6_slice;
     }
-    if core::is_ip_address_literal(host_part) {
+    if url::is_ip_address_literal(host_part) {
         return host_part;
     }
     let host_slice, port_slice, has_colon = host_part.split_once_byte(':');
@@ -476,9 +478,9 @@ fn wing_cookie_internal::is_date_delimiter(char_byte: u8) -> bool {
 // Example:
 //   s = "09GMT" -> returns: 9, ok = true
 fn wing_cookie_internal::parse_1_2_digits(s: const u8[:]) -> i64, bool {
-    guard s.len >= 1 && core::is_ascii_digit(s[0]) else { return 0, false; }
-    if s.len >= 3 && core::is_ascii_digit(s[2]) { return 0, false; }
-    let digits = if s.len >= 2 && core::is_ascii_digit(s[1]) { s[..2] } else { s[..1] };
+    guard s.len >= 1 && goose_core::is_ascii_digit(s[0]) else { return 0, false; }
+    if s.len >= 3 && goose_core::is_ascii_digit(s[2]) { return 0, false; }
+    let digits = if s.len >= 2 && goose_core::is_ascii_digit(s[1]) { s[..2] } else { s[..1] };
     return digits.parse_i64_dec();
 }
 
@@ -488,11 +490,11 @@ fn wing_cookie_internal::parse_1_2_digits(s: const u8[:]) -> i64, bool {
 //   token = "08:49:37" -> returns: true, hour = 8, minute = 49, second = 37
 fn wing_cookie_internal::try_parse_time(token: const u8[:], hour: i64&, minute: i64&, second: i64&) -> bool {
     let h_str, rest1, ok1 = token.split_once_byte(':');
-    guard ok1 && h_str.len >= 1 && h_str.len <= 2 && core::is_ascii_digit(h_str[0]) else {
+    guard ok1 && h_str.len >= 1 && h_str.len <= 2 && goose_core::is_ascii_digit(h_str[0]) else {
         return false;
     }
     let m_str, sec_part, ok2 = rest1.split_once_byte(':');
-    guard ok2 && m_str.len >= 1 && m_str.len <= 2 && core::is_ascii_digit(m_str[0]) else {
+    guard ok2 && m_str.len >= 1 && m_str.len <= 2 && goose_core::is_ascii_digit(m_str[0]) else {
         return false;
     }
     let hour_val, hour_ok = h_str.parse_i64_dec();
@@ -535,7 +537,7 @@ fn wing_cookie_internal::try_parse_month(token: const u8[:], month: i64&) -> boo
 fn wing_cookie_internal::scan_year_digit_len(token: const u8[:]) -> i64 {
     var digit_len: i64 = 0;
     for b in token {
-        guard core::is_ascii_digit(b) else { break; }
+        guard goose_core::is_ascii_digit(b) else { break; }
         digit_len += 1;
         guard digit_len <= 4 else { return -1; }
     }
@@ -558,8 +560,8 @@ fn wing_cookie_internal::try_parse_year(token: const u8[:], year: i64&) -> bool 
 }
 
 fn wing_cookie_internal::normalize_year(year: i64) -> i64 {
-    if year >= 70 && year <= 99 { return core::add_sat_i64(year, 1900); }
-    if year >= 0 && year <= 69 { return core::add_sat_i64(year, 2000); }
+    if year >= 70 && year <= 99 { return goose_core::add_sat_i64(year, 1900); }
+    if year >= 0 && year <= 69 { return goose_core::add_sat_i64(year, 2000); }
     return year;
 }
 
@@ -731,11 +733,11 @@ fn wing_cookie_internal::apply_parsed_domain_attribute(
     guard clean_domain.len > 0 && clean_domain[0] != '.' else { return; }
     cookie_ref.host_only = false;
     var set_ok = false;
-    if core::is_pure_ascii(clean_domain) {
+    if goose_core::is_pure_ascii(clean_domain) {
         set_ok = cookie_ref.domain.try_set(clean_domain);
     } else {
         var ace_buf: u8[..256] = [];
-        set_ok = core::punycode_encode_domain(clean_domain, ace_buf) && cookie_ref.domain.try_set(ace_buf[..]);
+        set_ok = url::punycode_encode_domain(clean_domain, ace_buf) && cookie_ref.domain.try_set(ace_buf[..]);
     }
     guard set_ok else {
         cookie_ref.domain.clear();
@@ -767,7 +769,7 @@ fn wing_cookie_internal::apply_parsed_max_age_attribute(
     let digits = if is_neg { attr_val[1..] } else { attr_val };
     guard digits.len > 0 else { return; }
     for b in digits {
-        guard core::is_ascii_digit(b) else { return; }
+        guard goose_core::is_ascii_digit(b) else { return; }
     }
     let parsed_val, max_age_ok = attr_val.parse_i64_dec();
     let max_age_val = if max_age_ok {
@@ -781,12 +783,12 @@ fn wing_cookie_internal::apply_parsed_max_age_attribute(
     has_max_age = true;
     cookie_ref.persistent = true;
     if max_age_val <= 0 {
-        cookie_ref.expires_utc = core::sub_sat_i64(now_us, 1000000);
+        cookie_ref.expires_utc = goose_core::sub_sat_i64(now_us, 1000000);
         return;
     }
 
     let capped_sec = min(max_age_val, cookie_internal::K_MAX_COOKIE_AGE_SEC);
-    cookie_ref.expires_utc = core::add_sat_i64(now_us, core::mul_sat_i64(capped_sec, 1000000));
+    cookie_ref.expires_utc = goose_core::add_sat_i64(now_us, goose_core::mul_sat_i64(capped_sec, 1000000));
 }
 
 fn wing_cookie_internal::apply_parsed_expires_attribute(
@@ -801,7 +803,7 @@ fn wing_cookie_internal::apply_parsed_expires_attribute(
     guard expires_ok else { return; }
 
     cookie_ref.persistent = true;
-    cookie_ref.expires_utc = min(expires_us, core::add_sat_i64(now_us, cookie_internal::K_MAX_COOKIE_AGE_US));
+    cookie_ref.expires_utc = min(expires_us, goose_core::add_sat_i64(now_us, cookie_internal::K_MAX_COOKIE_AGE_US));
 }
 
 inline fn wing_cookie_internal::try_fallback_exact_host_only(
@@ -824,7 +826,7 @@ fn wing_cookie_internal::validate_parsed_domain(
 
     let dom = cookie_ref.domain[..];
     if cookie_internal::is_simple_cookie_host(dom) {
-        if !def_is_simple && default_domain.len > 0 && core::is_ip_address_literal(default_domain) {
+        if !def_is_simple && default_domain.len > 0 && url::is_ip_address_literal(default_domain) {
             return cookie_internal::try_fallback_exact_host_only(cookie_ref, default_domain);
         }
         if cookie_internal::is_simple_public_suffix(dom) || !dom.contains_byte('.') {
@@ -832,7 +834,7 @@ fn wing_cookie_internal::validate_parsed_domain(
         }
         if default_domain.len > 0 {
             if def_is_simple {
-                return default_domain == dom || core::ends_with_dot_suffix(default_domain, dom);
+                return default_domain == dom || cookie_internal::ends_with_dot_suffix(default_domain, dom);
             }
             return cookie::domain_match(default_domain, dom);
         }
@@ -843,8 +845,8 @@ fn wing_cookie_internal::validate_parsed_domain(
         return false;
     }
 
-    if core::is_ip_address_literal(dom)
-        || (default_domain.len > 0 && core::is_ip_address_literal(default_domain)) {
+    if url::is_ip_address_literal(dom)
+        || (default_domain.len > 0 && url::is_ip_address_literal(default_domain)) {
         return cookie_internal::try_fallback_exact_host_only(cookie_ref, default_domain);
     }
 
@@ -889,9 +891,9 @@ fn wing_cookie_internal::parse_kv_span_checked(
     }
 
     let no_lead = raw_pair.trim_lws_start();
-    let start = core::sub_sat_i64(pair_end, no_lead.len);
+    let start = goose_core::sub_sat_i64(pair_end, no_lead.len);
     let pair_slice = no_lead.trim_lws_end();
-    let end = core::add_sat_i64(start, pair_slice.len);
+    let end = goose_core::add_sat_i64(start, pair_slice.len);
 
     let name_raw, val_raw, has_eq = pair_slice.split_once_byte('=');
     if has_eq {
@@ -902,7 +904,7 @@ fn wing_cookie_internal::parse_kv_span_checked(
             && cookie_internal::is_valid_cookie_val(val_clean) else {
             return empty_span, false;
         }
-        let val_start = core::sub_sat_i64(end, val_clean.len);
+        let val_start = goose_core::sub_sat_i64(end, val_clean.len);
         return cookie::Span {
             name_pos: start as u16,
             name_len: name_clean.len as u16,
@@ -949,15 +951,15 @@ fn next_span(raw_header: const u8[:], cursor: i64&) -> Span, bool {
     let rem = raw_header[cur..].trim_start_bytes(" \t;");
     guard rem.len > 0 else { return empty_span, false; }
 
-    let pair_start = core::sub_sat_i64(raw_header.len, rem.len);
+    let pair_start = goose_core::sub_sat_i64(raw_header.len, rem.len);
     let pair_raw, rest, has_semi = rem.split_once_byte(';');
-    let next_cur = if has_semi { core::sub_sat_i64(raw_header.len, rest.len) } else { raw_header.len };
+    let next_cur = if has_semi { goose_core::sub_sat_i64(raw_header.len, rest.len) } else { raw_header.len };
 
     let pair_trimmed = pair_raw.trim_lws_end();
     guard pair_trimmed.len > 0 else { return empty_span, false; }
 
     let span, ok = cookie_internal::parse_kv_span_checked(
-        raw_header, pair_start, core::add_sat_i64(pair_start, pair_trimmed.len),
+        raw_header, pair_start, goose_core::add_sat_i64(pair_start, pair_trimmed.len),
     );
     guard ok else { return empty_span, false; }
     cursor = next_cur;
@@ -967,7 +969,7 @@ fn next_span(raw_header: const u8[:], cursor: i64&) -> Span, bool {
 // Extracts cookie value slice from raw wire header using span coordinates.
 inline fn span_value(raw: const u8[:], span: Span) -> const u8[:] {
     let start: i64 = span.val_pos;
-    let end = core::add_sat_i64(start, span.val_len);
+    let end = goose_core::add_sat_i64(start, span.val_len);
     guard start >= 0 && start <= end && end <= raw.len else { return ""; }
     return raw[start..end];
 }
@@ -975,7 +977,7 @@ inline fn span_value(raw: const u8[:], span: Span) -> const u8[:] {
 // Extracts cookie name slice from raw wire header using span coordinates.
 inline fn span_name(raw: const u8[:], span: Span) -> const u8[:] {
     let start: i64 = span.name_pos;
-    let end = core::add_sat_i64(start, span.name_len);
+    let end = goose_core::add_sat_i64(start, span.name_len);
     guard start >= 0 && start <= end && end <= raw.len else { return ""; }
     return raw[start..end];
 }
@@ -991,9 +993,9 @@ fn find_cookie_value(raw_header: const u8[:], name: const u8[:]) -> const u8[:],
         && name.len > 0 && cookie_internal::is_valid_cookie_name(name) else {
         return "", false;
     }
-    var tok = core::make_byte_tokenizer(raw_header, ';');
+    var tok = goose_core::make_byte_tokenizer(raw_header, ';');
     loop {
-        let pair, ok = core::token_next(tok);
+        let pair, ok = goose_core::token_next(tok);
         guard ok else { break; }
         let clean = pair.trim_lws();
         if clean.len == 0 { continue; }
@@ -1013,7 +1015,7 @@ fn find_cookie_value(raw_header: const u8[:], name: const u8[:]) -> const u8[:],
 //   returns: true, out = "hello world!"
 fn decode_percent<B>(src: const u8[:], out: B&) -> bool {
     var tmp: u8[..4096] = [];
-    guard core::percent_decode(src, tmp) && tmp[..].validate_utf8() else {
+    guard url::percent_decode(src, tmp) && tmp[..].validate_utf8() else {
         return false;
     }
     return out.try_set(tmp[..]);

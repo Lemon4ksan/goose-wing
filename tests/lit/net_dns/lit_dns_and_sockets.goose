@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import wire_kit from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace dns = wing_dns;
@@ -839,9 +841,9 @@ fn run_05_verify_net_audit() {
     print("F008_PROXY_OK: 1");
 
     // F009: DNS label validation, RFC 9460 mandatory SvcParam verification, and DnsResponse reuse
-    assert(!core::validate_idna_domain_bounds("-bad.example.com"));
-    assert(!core::validate_idna_domain_bounds("bad-.example.com"));
-    assert(!core::validate_idna_domain_bounds("bad space.example.com"));
+    assert(!url::validate_idna_domain_bounds("-bad.example.com"));
+    assert(!url::validate_idna_domain_bounds("bad-.example.com"));
+    assert(!url::validate_idna_domain_bounds("bad space.example.com"));
 
     // Mandatory key 0x0003 (port) declared in Key 0, but Key 3 is missing from SvcParams
     let missing_mandatory_params: const u8[6] = [0x00, 0x00, 0x00, 0x02, 0x00, 0x03];
@@ -984,7 +986,7 @@ fn run_05_verify_net_audit() {
 
     // F016: format_i64_dec formats negative integers correctly
     var drv_neg: u8[..32] = [];
-    core::format_i64_dec(-42, drv_neg);
+    goose_core::format_i64_dec(-42, drv_neg);
     assert(drv_neg[..] == "-42");
     print("F016_DRIVER_INT_NEG: 1");
 
@@ -1093,10 +1095,10 @@ fn test_r001_dns_rfc_edge_cases() {
     assert(out_zero == null && st_zero == dns::CacheStatus.Expired);
 
     // 7. RFC 5891 §4.2.3.1 & CVE-2026-39821 Punycode validation
-    assert(!core::validate_idna_domain_bounds("xn--test-.example.com"));
-    assert(!core::validate_idna_domain_bounds("xn---a.example.com"));
-    assert(!core::validate_idna_domain_bounds("xn--a_b.example.com"));
-    assert(!core::validate_idna_domain_bounds("ab--cd.example.com"));
+    assert(!url::validate_idna_domain_bounds("xn--test-.example.com"));
+    assert(!url::validate_idna_domain_bounds("xn---a.example.com"));
+    assert(!url::validate_idna_domain_bounds("xn--a_b.example.com"));
+    assert(!url::validate_idna_domain_bounds("ab--cd.example.com"));
     print("R001_DNS_RFC: 1");
 }
 

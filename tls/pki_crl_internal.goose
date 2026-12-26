@@ -16,6 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .crl;
 import .internal;
@@ -42,7 +43,7 @@ inline fn validate_crl_serial_length(serial_bytes: const u8[:]) -> bool {
     if serial_bytes.len > 1 && serial_bytes[0] == 0x00 {
         start = 1;
     }
-    let sig_len = core::sub_sat_i64(serial_bytes.len, start);
+    let sig_len = goose_core::sub_sat_i64(serial_bytes.len, start);
     return sig_len > 0 && sig_len <= 20;
 }
 
@@ -105,7 +106,7 @@ fn x509_crl_read_outer_sig(
     guard crl_seq.cursor_len() > 0 else { return false; }
     var outer_sig_alg = core::cursor_from(crl_seq.buf[..0]);
     guard tls::get_asn1_element(crl_seq, rfc::ASN1_TAG_SEQUENCE, outer_sig_alg) else { return false; }
-    let outer_sig_alg_end = core::sub_sat_i64(crl_seq_end, crl_seq.cursor_len());
+    let outer_sig_alg_end = goose_core::sub_sat_i64(crl_seq_end, crl_seq.cursor_len());
     let outer_sig_alg_raw = outer_sig_alg.buf;
     var outer_sig_oid = core::cursor_from(outer_sig_alg.buf[..0]);
     guard tls::get_asn1_element(outer_sig_alg, rfc::ASN1_TAG_OID, outer_sig_oid) &&
@@ -158,7 +159,7 @@ inline fn crl_validate_temporal(this_sec: i64, next_sec: i64, has_next: bool, no
         return tls::Alert.CloseNotify;
     }
     // RFC 5280 Section 5.1.2.5: Omitted nextUpdate MUST NOT grant eternal validity.
-    if core::sub_sat_i64(now_unix, this_sec) > MAX_REVOCATION_AGE_SECS {
+    if goose_core::sub_sat_i64(now_unix, this_sec) > MAX_REVOCATION_AGE_SECS {
         return tls::Alert.CertificateExpired;
     }
     return tls::Alert.CloseNotify;

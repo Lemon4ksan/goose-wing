@@ -16,6 +16,7 @@
 namespace wing_tls;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .asn1;
@@ -100,11 +101,11 @@ fn parse_sct_list(raw_list: const u8[:], out_scts: ParsedSct[..8]&) -> bool {
 fn sct_entry_wire_len(cert_der: const u8[:], is_precert: bool, issuer_key_hash: const u8[:]) -> i64, bool {
     if !is_precert {
         guard cert_der.len > 0 else { return 0, false; }
-        return core::add_sat_i64(5, cert_der.len), true;
+        return goose_core::add_sat_i64(5, cert_der.len), true;
     }
     // RFC 6962 Section 3.2: PreCert entries MUST provide an explicit 32-byte issuer_key_hash.
     guard issuer_key_hash.len == 32 && cert_der.len > 0 else { return 0, false; }
-    return core::add_sat_i64(37, cert_der.len), true;
+    return goose_core::add_sat_i64(37, cert_der.len), true;
 }
 
 inline fn append_sct_signed_entry<B>(
@@ -146,11 +147,11 @@ fn build_sct_signed_data<B>(
         return false;
     }
 
-    let total_len = core::add_sat_i64(
-        core::add_sat_i64(12, entry_len),
+    let total_len = goose_core::add_sat_i64(
+        goose_core::add_sat_i64(12, entry_len),
         ext_bytes.len,
     );
-    guard core::add_sat_i64(out.len, total_len) <= out.cap else { return false; }
+    guard goose_core::add_sat_i64(out.len, total_len) <= out.cap else { return false; }
 
     out.push(sct.version);
     out.push(rfc::SCT_SIG_TYPE_CERT_TIMESTAMP);
@@ -337,8 +338,8 @@ fn encode_sct_v1_entry<B>(
     defer if !committed { out.resize(saved); };
     let valid_alg = sig_alg == rfc::SCT_SIG_ALG_ECDSA || sig_alg == rfc::SCT_SIG_ALG_RSA;
     guard valid_alg && signature.len > 0 && signature.len <= 1024 else { return false; }
-    let wire_len = core::add_sat_i64(47, signature.len);
-    guard core::add_sat_i64(out.len, wire_len) <= out.cap else { return false; }
+    let wire_len = goose_core::add_sat_i64(47, signature.len);
+    guard goose_core::add_sat_i64(out.len, wire_len) <= out.cap else { return false; }
 
     out.push(rfc::SCT_VERSION_V1);
     out.append(log_id[..]);
@@ -595,7 +596,7 @@ fn verify_cert_ct_policy(
         res.meets_policy = true;
         return res;
     }
-    let now_ms: u64 = if now_sec > 0 { core::mul_sat_u64(now_sec as u64, 1000) } else { 0 };
+    let now_ms: u64 = if now_sec > 0 { goose_core::mul_sat_u64(now_sec as u64, 1000) } else { 0 };
     var seen_log_ids: u8[32][..24] = [];
     var seen_ops:     u16[..24]    = [];
 

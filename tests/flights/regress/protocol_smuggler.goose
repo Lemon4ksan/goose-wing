@@ -20,6 +20,7 @@ namespace flight_protocol_smuggler;
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace grpc = wing_grpc;
@@ -471,30 +472,30 @@ fn test_ps_c2_03_http_sfv_bhttp_headers() {
 // ---------------------------------------------------------------------------
 fn test_ps_c2_04_url_endpoint_and_view() {
     // 4a. parse_endpoint with malformed explicit-scheme URL must fail rather than joining as relative path
-    let base = core::new_url("https://api.internal.corp/v1");
+    let base, _ = url::parse("https://api.internal.corp/v1");
     assert(base.valid);
 
-    let bad_ep1, err_ep1 = core::parse_endpoint(base, "https://evil.com:99999/steal");
-    assert(!bad_ep1.valid && err_ep1 == core::UrlParseError.InvalidPort);
+    let bad_ep1, err_ep1 = url::parse_endpoint(base, "https://evil.com:99999/steal");
+    assert(!bad_ep1.valid && err_ep1 == url::ParseError.InvalidPort);
 
-    let bad_ep2, err_ep2 = core::parse_endpoint(base, "http:///missing-host");
-    assert(!bad_ep2.valid && err_ep2 == core::UrlParseError.MissingHost);
+    let bad_ep2, err_ep2 = url::parse_endpoint(base, "http:///missing-host");
+    assert(!bad_ep2.valid && err_ep2 == url::ParseError.MissingHost);
 
     // 4b. parse_url_view must reject unencoded spaces and C0/DEL control bytes in path/userinfo
-    let v_space_path, _ = core::parse_url_view("http://example.com/path with space");
+    let v_space_path, _ = url::parse_view("http://example.com/path with space");
     assert(!v_space_path.valid);
 
-    let v_ctl_path, _ = core::parse_url_view("http://example.com/path\x07bell");
+    let v_ctl_path, _ = url::parse_view("http://example.com/path\x07bell");
     assert(!v_ctl_path.valid);
 
-    let v_space_user, _ = core::parse_url_view("http://bad user@example.com/path");
+    let v_space_user, _ = url::parse_view("http://bad user@example.com/path");
     assert(!v_space_user.valid);
 
     // 4c. parse_url_view must reject explicit port and userinfo on file: scheme (matching parse_url / WHATWG)
-    let v_file_port, err_fp = core::parse_url_view("file://localhost:8080/etc/passwd");
-    assert(!v_file_port.valid && err_fp == core::UrlParseError.InvalidPort);
+    let v_file_port, err_fp = url::parse_view("file://localhost:8080/etc/passwd");
+    assert(!v_file_port.valid && err_fp == url::ParseError.InvalidPort);
 
-    let v_file_user, _ = core::parse_url_view("file://root:toor@localhost/etc/passwd");
+    let v_file_user, _ = url::parse_view("file://root:toor@localhost/etc/passwd");
     assert(!v_file_user.valid);
 
     print("PS-C2-04: PASS");

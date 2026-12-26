@@ -9,6 +9,8 @@ import std;
 import json;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -158,9 +160,9 @@ fn test_core_alerts_506_to_509_verified() {
     assert(core::intrusive_acquire(items, free_head) == (-1 as i8));
 
     // #508: branchless clamp_i64 extremes
-    assert(core::clamp_i64(core::I64_MIN, -10, 10) == -10);
-    assert(core::clamp_i64(core::I64_MAX, -10, 10) == 10);
-    assert(core::clamp_i64(5, -10, 10) == 5);
+    assert(goose_core::clamp_i64(goose_core::I64_MIN, -10, 10) == -10);
+    assert(goose_core::clamp_i64(goose_core::I64_MAX, -10, 10) == 10);
+    assert(goose_core::clamp_i64(5, -10, 10) == 5);
 
     // #509: flat_index SWAR capacity ceiling
     assert(core::swar_slices_valid(0x40000000, 0x40000000, 0x40000000, 0x40000000));

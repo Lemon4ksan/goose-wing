@@ -17,6 +17,7 @@
 namespace wing_client;
 
 import std;
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import cookie.constants;
 import cookie.policy;
@@ -119,7 +120,7 @@ struct RedirectSanitizeOptions {
 struct RedirectInfo {
     status_code:                  i32                  = 0,
     new_method:                   u8[..16]             = [],
-    new_url:                      core::Url            = core::Url { .. },
+    new_url:                      url::Url             = url::Url { .. },
     new_site_for_cookies:         http::SiteForCookies = http::SiteForCookies { .. },
     new_referrer:                 u8[..2048]           = [],
     new_referrer_policy:          ReferrerPolicy       = ReferrerPolicy.StrictOriginWhenCrossOrigin,
@@ -135,13 +136,13 @@ struct RedirectInfo {
 // ---- pure function compute_redirect_info -----------------------------------
 
 struct RedirectEvalCtx {
-    url_chain:                         const core::Url[:],
+    url_chain:                         const url::Url[:],
     response_referrer_policy_header:   const u8[:]              = "",
     current_referrer_policy:           ReferrerPolicy           = ReferrerPolicy.StrictOriginWhenCrossOrigin,
     current_referrer:                  const u8[:]              = "",
     current_site_for_cookies:          http::SiteForCookies     = http::SiteForCookies { .. },
     first_party_policy:                rfc::FirstPartyURLPolicy = rfc::FirstPartyURLPolicy.NEVER_CHANGE_FIRST_PARTY_URL,
-    initiator:                         core::Origin             = core::Origin { .. },
+    initiator:                         url::Origin              = url::Origin { .. },
     options:                           RedirectOptions          = RedirectOptions { .. },
     preserve_fragment_on_redirect_url: const u8[:]              = "",
 }
@@ -157,10 +158,10 @@ fn compute_redirect_info(
     current_referrer:        const u8[:],
     options:                 RedirectOptions = RedirectOptions { .. },
 ) -> RedirectInfo {
-    let cur_u = core::new_url(current_url_str);
+    let cur_u, _ = url::parse(current_url_str);
     let sfc = cookie::site_for_cookies_from_url(current_url_str);
-    var dummy_chain: core::Url[..1] = [];
-    var dummy_orig = core::new_opaque_origin();
+    var dummy_chain: url::Url[..1] = [];
+    var dummy_orig = url::new_opaque_origin();
     let eval_ctx = RedirectEvalCtx {
         url_chain:                dummy_chain[..],
         current_referrer_policy:  current_referrer_policy,
@@ -179,7 +180,7 @@ fn compute_redirect_info(
 fn compute_redirect_info(
     status_code:     i32,
     current_method:  const u8[:],
-    current_url:     const core::Url&,
+    current_url:     const url::Url&,
     location_header: const u8[:],
     eval_ctx:        const RedirectEvalCtx&,
 ) -> RedirectInfo {
@@ -221,7 +222,7 @@ fn compute_redirect_info(
     var ref_is_cross_origin = info.is_cross_origin;
     var ref_is_downgrade = info.is_scheme_downgrade;
     if eval_ctx.current_referrer.len > 0 {
-        let parsed_ref = core::new_url(eval_ctx.current_referrer);
+        let parsed_ref, _ = url::parse(eval_ctx.current_referrer);
         if parsed_ref.valid {
             ref_source = parsed_ref;
             let ref_rel = client_internal::classify_redirect_origin_relation(parsed_ref, info.new_url);

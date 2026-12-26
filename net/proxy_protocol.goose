@@ -17,6 +17,7 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .proxy_protocol_internal;
@@ -99,11 +100,11 @@ fn parse_proxy_v1(wire: const u8[:]) -> ProxyHeader, i64, bool {
     let body_end = min(wire.len, net_internal::PROXY_V1_MAX_LEN);
     guard body_end >= 6 else { return hdr, 0, false; }
     let body_window = wire[6..body_end];
-    let rel_crlf = core::find(body_window, "\r\n");
+    let rel_crlf = goose_core::find(body_window, "\r\n");
     guard rel_crlf >= 0 && rel_crlf <= body_window.len else { return hdr, 0, false; }
     let line = body_window[..rel_crlf];
     let consumed = rel_crlf + 8;
-    guard core::swar_find_ctl(line) == line.len && !line.contains_byte(0x7F) else {
+    guard goose_core::swar_find_ctl(line) == line.len && !line.contains_byte(0x7F) else {
         return hdr, 0, false;
     }
 
@@ -229,7 +230,7 @@ fn parse_proxy_v2_ssl_tlv(val: const u8[:], ssl: ProxySslInfo&) -> bool {
     var parsed = ProxySslInfo {
         has_ssl:       true,
         client_flags:  val[0],
-        verify_result: core::read_be_u32(val, 1),
+        verify_result: goose_core::read_be_u32(val, 1),
         ..
     };
 
@@ -238,7 +239,7 @@ fn parse_proxy_v2_ssl_tlv(val: const u8[:], ssl: ProxySslInfo&) -> bool {
     while sub_offset >= 0 && sub_offset <= val_len - 3 {
         guard sub_offset >= 0 && sub_offset <= val.len - 3 else { break; }
         let sub_type = val[sub_offset];
-        let sub_len = core::read_be_u16(val, sub_offset + 1) as i64;
+        let sub_len = goose_core::read_be_u16(val, sub_offset + 1) as i64;
         let sub_start = sub_offset + 3;
         guard sub_len >= 0 && sub_start >= 0 && sub_start <= val.len && sub_len <= val.len - sub_start else {
             return false;
@@ -281,15 +282,15 @@ fn parse_proxy_v2(wire: const u8[:]) -> ProxyHeader, i64, bool {
     hdr.family = fam;
     hdr.transport = trans;
 
-    let payload_len_u16 = core::read_be_u16(wire, 14);
+    let payload_len_u16 = goose_core::read_be_u16(wire, 14);
     let payload_len = payload_len_u16 as i64;
-    let total_required = core::add_sat_i64(16, payload_len);
+    let total_required = goose_core::add_sat_i64(16, payload_len);
     guard wire.len >= total_required else { return hdr, 0, false; }
 
     let addr_len, ok_addr = net_internal::parse_proxy_v2_addresses(wire, payload_len, hdr.family, hdr);
     guard ok_addr else { return hdr, 0, false; }
 
-    var tlv_offset = core::add_sat_i64(16, addr_len);
+    var tlv_offset = goose_core::add_sat_i64(16, addr_len);
     let tlv_limit = total_required;
 
     guard net_internal::parse_proxy_v2_tlvs(wire, tlv_offset, tlv_limit, hdr) else {
@@ -332,8 +333,8 @@ fn format_proxy_v2<B>(hdr: const ProxyHeader&, out: B&) -> bool {
     defer if !committed { out.resize(saved_len); };
 
     guard payload_buf.len <= 65535 else { return false; }
-    let total_needed = core::add_sat_i64(16, payload_buf.len);
-    guard core::add_sat_i64(out.len, total_needed) <= out.cap else { return false; }
+    let total_needed = goose_core::add_sat_i64(16, payload_buf.len);
+    guard goose_core::add_sat_i64(out.len, total_needed) <= out.cap else { return false; }
 
     guard out.try_append(net_internal::PROXY_V2_PREAMBLE[..]) else { return false; }
 
@@ -358,12 +359,12 @@ fn append_proxy_v2_crc32c<B>(out: B&) -> bool {
     var committed = false;
     defer if !committed { out.resize(saved_len); };
 
-    guard out.len >= 16 && core::add_sat_u64(out.len as u64, 7) <= (out.cap as u64) else {
+    guard out.len >= 16 && goose_core::add_sat_u64(out.len as u64, 7) <= (out.cap as u64) else {
         return false;
     }
-    let old_payload = core::read_be_u16(out[..], 14) as u64;
-    let expected_len = core::add_sat_u64(old_payload, 16);
-    let next_payload_u64 = core::add_sat_u64(old_payload, 7);
+    let old_payload = goose_core::read_be_u16(out[..], 14) as u64;
+    let expected_len = goose_core::add_sat_u64(old_payload, 16);
+    let next_payload_u64 = goose_core::add_sat_u64(old_payload, 7);
     guard expected_len == (out.len as u64) && next_payload_u64 <= 65535 else {
         return false;
     }

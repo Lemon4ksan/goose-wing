@@ -7,9 +7,5 @@ namespace wing_core;
 
 import std;
 
-import core.math.ct;
-import core.math.bits;
-import core.math.arithmetic;
-import core.math.random;
 import core.math.hash;
 import core.math.flat_index;

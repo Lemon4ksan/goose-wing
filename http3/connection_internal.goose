@@ -17,6 +17,7 @@
 namespace wing_h3_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h3_quic;
 import quic.packet;
@@ -336,7 +337,7 @@ inline fn check_control_frame_header_bounds(conn: http3::Connection&, hdr: const
     } else if hdr.frame_type == rfc::H3_FRAME_SETTINGS && hdr.payload_len > H3_MAX_SETTINGS_PAYLOAD_SIZE {
         return fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
     } else if is_known_h3_control_frame(hdr.frame_type)
-        && core::add_sat_u64(hdr.header_len, hdr.payload_len) > 16384 {
+        && goose_core::add_sat_u64(hdr.header_len, hdr.payload_len) > 16384 {
         return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
     }
     return rfc::H3_ERR_NO_ERROR;
@@ -366,7 +367,7 @@ fn step_peer_control_payload(conn: http3::Connection&, buf: const u8[:], offset:
         }
     }
     offset = next_pos;
-    conn.ctrl_remaining = core::sub_sat_u64(conn.ctrl_remaining, take as u64);
+    conn.ctrl_remaining = goose_core::sub_sat_u64(conn.ctrl_remaining, take as u64);
     guard conn.ctrl_remaining == 0 else { return rfc::H3_ERR_NO_ERROR, false; }
 
     conn.ctrl_stage = http3::H3CtrlRxStage.ReadHeader;

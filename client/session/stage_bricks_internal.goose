@@ -16,6 +16,7 @@
 namespace wing_client_internal;
 
 import std;
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import cookie.constants;
@@ -38,7 +39,6 @@ import http.hsts;
 import http.signatures;
 import security.cors;
 import security.cross_origin_isolation;
-import security.ssrf;
 import wire.pipeline;
 import client.redirect;
 import client.interceptor;
@@ -118,7 +118,7 @@ fn stage_cache_lookup<Cache>(
 // Loads matching cookies from `jar: Jar&` into `headers` via UFCS `jar.encode_cookie_header_to_map(...)`.
 fn stage_cookie_load<Jar>(
     headers:       http::HeaderMap&,
-    current_url:   const core::Url&,
+    current_url:   const url::Url&,
     samesite_eval: const cookie::SameSiteCookieContext&,
     is_main_frame: bool,
     part_key:      const u8[:],
@@ -244,18 +244,18 @@ fn check_client_corp_response(
 // across both stack headers and OverflowArena on cross-origin responses.
 fn validate_cors_and_corp_response(
     ctx:         const RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     resp:        const http::Response&,
     arena:       const http::OverflowArena&,
 ) -> http::Error {
     guard ctx.has_initiator else { return http::Error { .. }; }
-    let is_opaque = ctx.initiator.kind == core::OriginKind.Opaque;
+    let is_opaque = ctx.initiator.kind == url::OriginKind.Opaque;
     let is_tainted = ctx.tainted_origin || is_opaque;
-    let target_orig = core::origin_from_url(current_url);
+    let target_orig = url::origin(current_url);
     var init_orig_str:   u8[..320] = [];
     var target_orig_str: u8[..320] = [];
-    core::serialize_origin(ctx.initiator, init_orig_str);
-    core::serialize_origin(target_orig, target_orig_str);
+    url::serialize_origin(ctx.initiator, init_orig_str);
+    url::serialize_origin(target_orig, target_orig_str);
     guard !init_orig_str[..].eq_ascii_fold(target_orig_str[..]) || is_tainted else {
         return http::Error { .. };
     }
@@ -270,7 +270,7 @@ fn validate_cors_and_corp_response(
 fn verify_response_signature(
     session:     const client::Client&,
     req:         const http::Request&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     method:      const u8[:],
     headers:     const http::HeaderMap&,
     resp:        const http::Response&,
@@ -289,9 +289,9 @@ fn verify_response_signature(
 }
 
 fn stage_client_ssrf_guard(
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     https_only:  bool,
-    policy:      const security::SsrfGuardPolicy&,
+    policy:      const url::SsrfPolicy&,
 ) -> wire::StageVerdict {
     if https_only && current_url.scheme() != "https" {
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_REQUEST };
@@ -347,7 +347,7 @@ fn stage_client_auth_header(
 
 fn stage_client_cookie_store<Jar>(
     resp_headers:  const http::HeaderMap&,
-    current_url:   const core::Url&,
+    current_url:   const url::Url&,
     samesite_eval: const cookie::SameSiteCookieContext&,
     is_main_frame: bool,
     part_key:      const u8[:],
@@ -408,7 +408,7 @@ struct AltSvcStageCtx {
 
 fn stage_client_alt_svc(
     resp:        http::Response&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     ctx:         const AltSvcStageCtx&,
     altsvc:      http::AltSvcCache&,
     hsts:        http::HstsCache&,
@@ -497,7 +497,7 @@ fn stage_client_decompress(
 fn stage_client_auth_challenge(
     session:       client::Client&,
     ctx:           RequestExecutionContext&,
-    current_url:   const core::Url&,
+    current_url:   const url::Url&,
     samesite_eval: const cookie::SameSiteCookieContext&,
     safe_method:   bool,
     resp:          http::Response&,
@@ -525,7 +525,7 @@ fn stage_client_redirect(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
     resp:        http::Response&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     out_err:     http::Error&,
     arena:       const http::OverflowArena&,
 ) -> wire::StageVerdict {
@@ -583,7 +583,7 @@ fn check_response_body_size_limit(
 fn run_client_decompress_and_limit_stage(
     session:     const client::Client&,
     req:         const http::Request&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     ctx:         const RequestExecutionContext&,
     out_resp:    http::Response&,
     out_err:     http::Error&,
@@ -646,7 +646,7 @@ fn decode_stream_egress_body(
     out_err:  http::Error&,
 ) -> bool {
     var arena = http::OverflowArena { .. };
-    let cur_url, _ = core::parse_url(out_resp.effective_url[..]);
+    let cur_url, _ = url::parse(out_resp.effective_url[..]);
     let ctx = RequestExecutionContext { .. };
     let v = run_client_decompress_and_limit_stage(session, req, cur_url, ctx, out_resp, out_err, arena);
     return match v { Abort _ => false, _ => true };

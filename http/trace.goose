@@ -15,6 +15,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.meta_internal;
 
@@ -116,17 +117,17 @@ fn parse_traceparent(raw: const u8[:]) -> Traceparent, bool {
 
 // Formats a Traceparent struct into the standard 55-byte wire string
 fn format_traceparent<B>(tp: const Traceparent&, out: B&) {
-    core::format_u8_hex(tp.version, out);
+    goose_core::format_u8_hex(tp.version, out);
     out.push('-');
     for b in tp.trace_id {
-        core::format_u8_hex(b, out);
+        goose_core::format_u8_hex(b, out);
     }
     out.push('-');
     for b in tp.parent_id {
-        core::format_u8_hex(b, out);
+        goose_core::format_u8_hex(b, out);
     }
     out.push('-');
-    core::format_u8_hex(tp.trace_flags, out);
+    goose_core::format_u8_hex(tp.trace_flags, out);
 }
 
 // Constructs a new valid Traceparent

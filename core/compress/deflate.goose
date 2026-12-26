@@ -15,6 +15,7 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.ufcs;
 
 // ---- compression error codes -----------------------------------------------
@@ -46,7 +47,7 @@ inline fn ok(err: CompressError) -> bool {
 }
 
 inline fn comp_has_room<B>(out: B&, needed: i64) -> bool {
-    return needed >= 0 && out.len <= out.cap && needed <= sub_sat_i64(out.cap, out.len);
+    return needed >= 0 && out.len <= out.cap && needed <= goose_core::sub_sat_i64(out.cap, out.len);
 }
 
 inline fn comp_has_room(out: u8[>..]&, needed: i64) -> bool {
@@ -54,7 +55,7 @@ inline fn comp_has_room(out: u8[>..]&, needed: i64) -> bool {
 }
 
 inline fn comp_remaining_cap<B>(out: const B&) -> i64 {
-    return sub_sat_i64(out.cap, out.len);
+    return goose_core::sub_sat_i64(out.cap, out.len);
 }
 
 inline fn comp_remaining_cap(out: const u8[>..]&) -> i64 {
@@ -458,7 +459,7 @@ inline fn refill_bits_tail(r: BitReader&) {
     var pos = r.pos;
     guard pos >= 0 else { return; }
     if r.bit_count <= 32 && pos <= n - 4 {
-        let word = read_le_u32(r.src, pos) as u64;
+        let word = goose_core::read_le_u32(r.src, pos) as u64;
         r.bit_buf |= word << ((r.bit_count as! u32) & 63);
         r.pos = pos + 4;
         r.bit_count = ((r.bit_count as! u32) + 32) as! i32;
@@ -1098,7 +1099,7 @@ inline fn decode_fast_match_step<B>(
     bit_buf >>= d_cb + d_ex;
     bit_count -= d_cb + d_ex;
 
-    guard dist <= min(max_window_dist, sub_sat_i64(out.len, out_start_pos)) else {
+    guard dist <= min(max_window_dist, goose_core::sub_sat_i64(out.len, out_start_pos)) else {
         return CompressError.DistanceOutOfBounds;
     }
     copy_fast_match_room(out, dist, m_len);
@@ -1132,7 +1133,7 @@ fn decode_huffman_fast_loop<B>(
     // covering max 48-bit match+dist) and >=260 output/quota bytes per iteration.
     while pos >= 0 && pos <= src_limit && comp_has_room(out, 260) {
         if max_output_bytes >= 0 && (out.len - out_start_pos) + 260 > max_output_bytes { break; }
-        bit_buf |= read_le_u64(src, pos) << (bit_count & 63);
+        bit_buf |= goose_core::read_le_u64(src, pos) << (bit_count & 63);
         pos += ((63 - bit_count) >> 3) as i64;
         bit_count |= 56;
 
@@ -1273,8 +1274,8 @@ fn inflate_stored_block<B>(
     guard r.pos >= 0 && r.pos + 4 <= r.src.len else {
         return CompressError.InputBufferTruncated;
     }
-    let len = read_le_u16(r.src, r.pos) as u32;
-    let nlen = read_le_u16(r.src, r.pos + 2) as u32;
+    let len = goose_core::read_le_u16(r.src, r.pos) as u32;
+    let nlen = goose_core::read_le_u16(r.src, r.pos + 2) as u32;
     r.pos += 4;
     // Invariant(rfc1951-stored): Stored block header requires `NLEN == ~LEN`; skipping this check
     // accepts desynchronized streams and advances `r.pos` past arbitrary lengths.
@@ -2029,18 +2030,18 @@ checkfree fn match_len_nodict(src: const u8[:], pos: i64, cand: i64, max_l: i64)
     guard limit >= 0 && limit <= ps.len && limit <= cs.len else { return 0; }
     var l: i64 = 0;
     while l >= 0 && l + 32 <= limit {
-        let d0 = read_le_u64(ps, l) ^ read_le_u64(cs, l);
+        let d0 = goose_core::read_le_u64(ps, l) ^ goose_core::read_le_u64(cs, l);
         if d0 != 0 { return (l + (ctz(d0) >> 3)) as! i32; }
-        let d1 = read_le_u64(ps, l + 8) ^ read_le_u64(cs, l + 8);
+        let d1 = goose_core::read_le_u64(ps, l + 8) ^ goose_core::read_le_u64(cs, l + 8);
         if d1 != 0 { return (l + 8 + (ctz(d1) >> 3)) as! i32; }
-        let d2 = read_le_u64(ps, l + 16) ^ read_le_u64(cs, l + 16);
+        let d2 = goose_core::read_le_u64(ps, l + 16) ^ goose_core::read_le_u64(cs, l + 16);
         if d2 != 0 { return (l + 16 + (ctz(d2) >> 3)) as! i32; }
-        let d3 = read_le_u64(ps, l + 24) ^ read_le_u64(cs, l + 24);
+        let d3 = goose_core::read_le_u64(ps, l + 24) ^ goose_core::read_le_u64(cs, l + 24);
         if d3 != 0 { return (l + 24 + (ctz(d3) >> 3)) as! i32; }
         l += 32;
     }
     while l >= 0 && l + 8 <= limit {
-        let diff = read_le_u64(ps, l) ^ read_le_u64(cs, l);
+        let diff = goose_core::read_le_u64(ps, l) ^ goose_core::read_le_u64(cs, l);
         if diff != 0 {
             return (l + (ctz(diff) >> 3)) as! i32;
         }
@@ -2066,8 +2067,9 @@ fn finish_fast_l1_fixed<B>(
     drain_full_bytes(w, out);
     guard !w.overflow else { return false; }
 
-    let w_diff = sub_sat_i64(w.bit_count as i64, saved_w.bit_count as i64);
-    let emitted_bits = add_sat_i64(mul_sat_i64(sub_sat_i64(out.len, out_mark), 8), w_diff);
+    let w_diff = goose_core::sub_sat_i64(w.bit_count as i64, saved_w.bit_count as i64);
+    let out_bytes = goose_core::sub_sat_i64(out.len, out_mark);
+    let emitted_bits = goose_core::add_sat_i64(goose_core::mul_sat_i64(out_bytes, 8), w_diff);
     if emitted_bits >= stored_bits {
         out.resize(out_mark);
         w = saved_w;
@@ -2087,7 +2089,7 @@ checkfree inline fn l1_insert_anchor_u16(
     h_shift: u32,
     h_mask:  u32,
 ) {
-    let ah = (((read_le_u32(src, anchor) * LZ_HASH_MUL) >> (h_shift & 31)) & h_mask) as i64;
+    let ah = (((goose_core::read_le_u32(src, anchor) * LZ_HASH_MUL) >> (h_shift & 31)) & h_mask) as i64;
     guard ah >= 0 && ah < head.len else { return; }
     head[ah] = ((anchor as! u32) + 1) as! u16;
 }
@@ -2107,14 +2109,14 @@ fn run_fast_l1_u16_loop<B>(
     let h_len = head.len;
 
     while pos <= limit {
-        let v = read_le_u32(src, pos);
+        let v = goose_core::read_le_u32(src, pos);
         let h = (((v * LZ_HASH_MUL) >> (h_shift & 31)) & h_mask) as i64;
         guard h >= 0 && h < h_len else { break; }
         let cand_p1 = head[h] as i64;
         head[h] = ((pos as! u32) + 1) as! u16;
 
         let cand = cand_p1 - 1;
-        if cand_p1 > 0 && cand < pos && read_le_u32(src, cand) == v {
+        if cand_p1 > 0 && cand < pos && goose_core::read_le_u32(src, cand) == v {
             miss_counter = 32;
             matches_found += 1;
             let max_l = min(src.len - pos, 258);
@@ -2150,7 +2152,8 @@ fn deflate_fast_l1_u16_with<B>(
     let out_mark = out.len;
     let saved_w = w;
     let pad_bits = ((8 - (((saved_w.bit_count as! u32) + 3) & 7)) & 7) as i64;
-    let stored_bits = add_sat_i64(add_sat_i64(35, pad_bits), mul_sat_i64(src.len, 8));
+    let hdr_bits = goose_core::add_sat_i64(35, pad_bits);
+    let stored_bits = goose_core::add_sat_i64(hdr_bits, goose_core::mul_sat_i64(src.len, 8));
 
     var sb = StageBitWriter { bits: w.bit_buf, bc: w.bit_count as! u32, overflow: w.overflow, .. };
     let bfinal_bit: u32 = if is_final { 1 } else { 0 };
@@ -2192,14 +2195,14 @@ fn run_fast_l1_chunk_loop<B>(
     let probe_mark = chunk_start + 2048;
 
     while pos <= limit {
-        let v = read_le_u32(src, pos);
+        let v = goose_core::read_le_u32(src, pos);
         let h = ((v * LZ_HASH_MUL) >> 18) & 16383;
         let cand_p1 = head[h as i64] as i64;
         head[h as i64] = (pos as! u32) + 1;
 
         let cand = cand_p1 - 1;
         let dist = pos - cand;
-        if cand_p1 > 0 && dist > 0 && dist <= 32768 && read_le_u32(src, cand) == v {
+        if cand_p1 > 0 && dist > 0 && dist <= 32768 && goose_core::read_le_u32(src, cand) == v {
             miss_counter = 32;
             matches_found += 1;
             let max_l = min(chunk_end - pos, 258);
@@ -2208,7 +2211,7 @@ fn run_fast_l1_chunk_loop<B>(
             let next_pos = pos + (m_len as i64);
             if m_len <= 16 && next_pos <= limit {
                 let anchor = next_pos - 2;
-                let ah = ((read_le_u32(src, anchor) * LZ_HASH_MUL) >> 18) & 16383;
+                let ah = ((goose_core::read_le_u32(src, anchor) * LZ_HASH_MUL) >> 18) & 16383;
                 head[ah as i64] = (anchor as! u32) + 1;
             }
             pos = next_pos;
@@ -2299,7 +2302,7 @@ fn probe_cand_len_nodict(
     }
     if has_u32 {
         guard cand_i64 + 4 <= src.len else { return 0; }
-        let diff4 = read_le_u32(src, cand_i64) ^ target_u32;
+        let diff4 = goose_core::read_le_u32(src, cand_i64) ^ target_u32;
         if diff4 == 0 {
             return 4 + match_len_nodict(src, pos + 4, cand_i64 + 4, max_l - 4);
         }
@@ -2318,12 +2321,12 @@ fn find_longest_match_nodict(
     mask:      i64,
     max_dist:  i64 = 32768,
 ) -> i32, i32 {
-    let max_l = min(sub_sat_i64(src.len, pos), 258);
+    let max_l = min(goose_core::sub_sat_i64(src.len, pos), 258);
     guard max_l >= 3 && mask >= 0 && mask < prev.len else { return 0, 0; }
 
     let eff_nice = min(nice_len, 258);
     let has_u32 = max_l >= 4;
-    let target_u32 = if has_u32 { read_le_u32(src, pos) } else { 0 };
+    let target_u32 = if has_u32 { goose_core::read_le_u32(src, pos) } else { 0 };
     var cur_len:  i32 = 0;
     var cur_dist: i32 = 0;
     var cand = cand_init;
@@ -2405,7 +2408,7 @@ fn insert_skip_hashes_nodict(
     for k in k_start..k_end {
         let p = start_pos + k;
         if p >= limit { break; }
-        let h = ((read_le_u24(src, p) * LZ_HASH_MUL) >> hshift) & hmask;
+        let h = ((goose_core::read_le_u24(src, p) * LZ_HASH_MUL) >> hshift) & hmask;
         prev[p & mask] = head[h];
         head[h] = p as! i32;
     }
@@ -2485,11 +2488,11 @@ fn find_longest_match_u16(
     prev:      const u16[4096]&,
     max_dist:  i64,
 ) -> i32, i32 {
-    let max_l = min(sub_sat_i64(src.len, pos), 258);
+    let max_l = min(goose_core::sub_sat_i64(src.len, pos), 258);
     guard max_l >= 3 else { return 0, 0; }
     let eff_nice = min(nice_len, 258);
     let has_u32 = max_l >= 4;
-    let target_u32 = if has_u32 { read_le_u32(src, pos) } else { 0 };
+    let target_u32 = if has_u32 { goose_core::read_le_u32(src, pos) } else { 0 };
     var cur_len:  i32 = 0;
     var cur_dist: i32 = 0;
     var cand_p1 = cand_p1_0;
@@ -2530,7 +2533,7 @@ fn insert_skip_hashes_u16(
     for k in k_start..k_end {
         let p = start_pos + k;
         if p >= limit { break; }
-        let h = ((read_le_u24(src, p) * LZ_HASH_MUL) >> 21) & 2047;
+        let h = ((goose_core::read_le_u24(src, p) * LZ_HASH_MUL) >> 21) & 2047;
         prev[p & 4095] = head[h as i64];
         head[h as i64] = ((p as! u32) + 1) as! u16;
     }
@@ -2552,7 +2555,7 @@ fn lz77_find_matches_u16_4k(
     while pos >= 0 && pos < total {
         var cand_p1: u16 = 0;
         if pos + 2 < total {
-            let h = ((read_le_u24(src, pos) * LZ_HASH_MUL) >> 21) & 2047;
+            let h = ((goose_core::read_le_u24(src, pos) * LZ_HASH_MUL) >> 21) & 2047;
             cand_p1 = head[h as i64];
             prev[pos & 4095] = cand_p1;
             head[h as i64] = ((pos as! u32) + 1) as! u16;
@@ -2633,7 +2636,7 @@ fn lz77_run_nodict_tables(
     while pos >= 0 && pos < total {
         var cand: i32 = -1;
         if pos + 2 < total {
-            let h = ((read_le_u24(src, pos) * LZ_HASH_MUL) >> hshift) & hmask;
+            let h = ((goose_core::read_le_u24(src, pos) * LZ_HASH_MUL) >> hshift) & hmask;
             cand = head[h];
             prev[pos & mask] = cand;
             head[h] = pos as! i32;
@@ -2726,7 +2729,7 @@ fn match_len_at_offset_dict(
     let c_off = cand - dict_len;
     if c_off >= 0 {
         while l + 8 <= max_l {
-            let diff = read_le_u64(src, s_off + l) ^ read_le_u64(src, c_off + l);
+            let diff = goose_core::read_le_u64(src, s_off + l) ^ goose_core::read_le_u64(src, c_off + l);
             if diff != 0 {
                 l += ctz(diff) >> 3;
                 break;
@@ -3207,14 +3210,14 @@ fn finish_deflate_chunk_tokens<B>(
     let num_chunks = if src.len == 0 {
         1 as i64
     } else {
-        let q, _ = div_rem_u64(add_sat_u64(src.len as! u64, 65534), 65535);
+        let q, _ = goose_core::div_rem_u64(goose_core::add_sat_u64(src.len as! u64, 65534), 65535);
         q as! i64
     };
     let pad_bits = ((8 - (((w.bit_count as! u32) + 3) & 7)) & 7) as i64;
-    let chunk_overhead = mul_sat_i64(sub_sat_i64(num_chunks, 1), 40);
-    let stored_bits = add_sat_i64(
-        add_sat_i64(pad_bits, 35),
-        add_sat_i64(chunk_overhead, mul_sat_i64(src.len, 8)),
+    let chunk_overhead = goose_core::mul_sat_i64(goose_core::sub_sat_i64(num_chunks, 1), 40);
+    let stored_bits = goose_core::add_sat_i64(
+        goose_core::add_sat_i64(pad_bits, 35),
+        goose_core::add_sat_i64(chunk_overhead, goose_core::mul_sat_i64(src.len, 8)),
     );
     let fixed_bits = calc_fixed_bits_from_counts(lit_count, dist_count);
 
@@ -3266,7 +3269,7 @@ fn deflate_block_chunk<B>(
         let d_off = dict.len - eff_dist;
         let dict_slice = if eff_dist >= 0 && d_off > 0 && d_off <= dict.len { dict[d_off..] } else { dict };
         let dict_len = dict_slice.len;
-        let total_len = add_sat_i64(dict_len, src.len);
+        let total_len = goose_core::add_sat_i64(dict_len, src.len);
         lz77_find_matches_dict(
             src, dict_slice, dict_len, total_len, cfg,
             tokens, lit_count, dist_count,

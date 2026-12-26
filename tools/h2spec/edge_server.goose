@@ -5,6 +5,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -101,7 +103,7 @@ fn flush_slot_wire(slot: EdgeConnSlot&) -> bool {
     while sent_off < slot.tx_buf.len {
         let rc = net::tcp_send(slot.fd, slot.tx_buf[sent_off..]);
         if rc > 0 {
-            sent_off = core::add_sat_i64(sent_off, rc);
+            sent_off = goose_core::add_sat_i64(sent_off, rc);
         } else if rc == -2 {
             slot.tx_buf.compact_wire_buffer(sent_off);
             return true;
@@ -179,7 +181,7 @@ fn pump_stream_response(slot: EdgeConnSlot&, st: EdgeStreamState&) {
         st.data_buf.clear();
         return;
     }
-    st.resp_off = core::add_sat_i64(st.resp_off, sent);
+    st.resp_off = goose_core::add_sat_i64(st.resp_off, sent);
     if st.resp_off >= body.len {
         st.active = false;
         st.data_buf.clear();
@@ -289,7 +291,7 @@ fn begin_conn_linger_close(conn_idx: i64, slot: EdgeConnSlot&, now_ms: u64) {
         slot.shutdown_wr = true;
     }
     slot.closing = true;
-    slot.close_at_ms = core::add_sat_u64(now_ms, EDGE_CLOSE_LINGER_MS);
+    slot.close_at_ms = goose_core::add_sat_u64(now_ms, EDGE_CLOSE_LINGER_MS);
     free_conn_streams(conn_idx);
 }
 
@@ -325,7 +327,7 @@ fn open_conn_slot(fd: i64, now_ms: u64) -> bool {
 fn count_active_conns() -> i64 {
     var cnt: i64 = 0;
     for i in MAX_EDGE_CONNS {
-        if g_conns[i].active { cnt = core::add_sat_i64(cnt, 1); }
+        if g_conns[i].active { cnt = goose_core::add_sat_i64(cnt, 1); }
     }
     return cnt;
 }
@@ -336,7 +338,7 @@ fn handle_h1_shutdown_if_matched(conn_idx: i64, slot: EdgeConnSlot&, chunk: cons
     let _ = net::tcp_shutdown(slot.fd, net::SHUT_WR);
     g_running = false;
     slot.closing = true;
-    slot.close_at_ms = core::add_sat_u64(now_ms, EDGE_CLOSE_LINGER_MS);
+    slot.close_at_ms = goose_core::add_sat_u64(now_ms, EDGE_CLOSE_LINGER_MS);
     free_conn_streams(conn_idx);
     return true;
 }
@@ -373,7 +375,7 @@ fn step_conn_slot(conn_idx: i64, slot: EdgeConnSlot&, now_ms: u64) {
             close_conn_slot(conn_idx, slot);
             return;
         }
-        if slot.tx_buf.len == 0 && core::sub_sat_u64(now_ms, slot.last_rx_ms) >= EDGE_CONN_IDLE_MS {
+        if slot.tx_buf.len == 0 && goose_core::sub_sat_u64(now_ms, slot.last_rx_ms) >= EDGE_CONN_IDLE_MS {
             close_conn_slot(conn_idx, slot);
         }
         return;
@@ -411,7 +413,7 @@ fn accept_pending_conns(listener: i64, now_ms: u64) {
         if !open_conn_slot(conn, now_ms) {
             net::tcp_close(conn);
         }
-        accepted = core::add_sat_i64(accepted, 1);
+        accepted = goose_core::add_sat_i64(accepted, 1);
     }
 }
 

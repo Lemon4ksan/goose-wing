@@ -17,6 +17,7 @@
 namespace wing_quic;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h3_quic;
 import .frames;
@@ -46,7 +47,7 @@ fn encode_nat_addr_port_frame<B>(
     defer if !committed { out.resize(saved_len); };
     let ftype = if ip_bytes.len == 16 { type_v6 } else { type_v4 };
     var p2: u8[2] = [0; 2];
-    core::write_be_u16_at(p2[..], 0, port);
+    goose_core::write_be_u16_at(p2[..], 0, port);
     guard rfc::encode_varint(ftype, out)
         && rfc::encode_varint(seq_val, out)
         && out.try_append(ip_bytes)

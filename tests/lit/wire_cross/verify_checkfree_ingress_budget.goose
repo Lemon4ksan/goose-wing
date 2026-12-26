@@ -9,6 +9,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace dns = wing_dns;
@@ -92,7 +94,7 @@ fn test_h1_adversarial_bounds() {
         huge_url.push('a');
     }
     let uv, u_err = http::parse_url_with_overflow(huge_url[..], arena);
-    assert(!uv.valid && u_err == core::UrlParseError.InputTooLong && arena.spill_url.len == 0);
+    assert(!uv.valid && u_err == url::ParseError.InputTooLong && arena.spill_url.len == 0);
 
     // 5. RAM cap: parse_headers_with_overflow rejects > 128 + 512 (640) headers fail-closed
     var hmap = http::HeaderMap { .. };

@@ -16,6 +16,7 @@
 namespace wing_http;
 
 import std;
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import .headers;
@@ -73,8 +74,8 @@ fn on_request<Req, Res>(layer: HstsUpgradeLayer&, req: Req&, _res: Res&) -> core
         }
         return core::LayerVerdict.Continue;
     }
-    let parsed, err = core::parse_url(req.url[..]);
-    if err == core::UrlParseError.None && parsed.valid && !parsed.has_opaque_path &&
+    let parsed, err = url::parse(req.url[..]);
+    if err == url::ParseError.None && parsed.valid && !parsed.has_opaque_path &&
        parsed.scheme() == "http" && is_hsts_host(layer.cache, parsed.hostname(), cur_sec) {
         return core::LayerVerdict.Abort { err_code: rfc::STATUS_URI_TOO_LONG };
     }
@@ -83,8 +84,8 @@ fn on_request<Req, Res>(layer: HstsUpgradeLayer&, req: Req&, _res: Res&) -> core
 
 // Learns `Strict-Transport-Security` directives from HTTPS responses into `layer.cache`.
 fn on_response<Req, Res>(layer: HstsUpgradeLayer&, req: const Req&, res: Res&) -> core::LayerVerdict {
-    let parsed, err = core::parse_url(req.url[..]);
-    guard err == core::UrlParseError.None && parsed.scheme().eq_ascii_fold("https") else {
+    let parsed, err = url::parse(req.url[..]);
+    guard err == url::ParseError.None && parsed.scheme().eq_ascii_fold("https") else {
         return core::LayerVerdict.Continue;
     }
     let hdr = get_header(res.headers, rfc::HEADER_STRICT_TRANSPORT_SECURITY);

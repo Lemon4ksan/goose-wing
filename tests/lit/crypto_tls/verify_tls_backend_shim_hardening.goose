@@ -13,6 +13,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -60,7 +62,7 @@ fn encode_pem(label: const u8[:], der: const u8[:], out: u8[>..]&) {
     core::base64_encode(der, b64);
     var pos: i64 = 0;
     while pos < b64.len {
-        let end = min(core::add_sat_i64(pos, 64), b64.len);
+        let end = min(goose_core::add_sat_i64(pos, 64), b64.len);
         out.append(b64[pos..end]);
         out.push('\n');
         pos = end;
@@ -189,7 +191,7 @@ fn pump_wire(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) -> i64 {
         if st_d != tls::TlsBackendStatus.Ok || n <= 0 { break; }
         let fed, st_f = tls::tls_endpoint_feed_wire(dst, wire[..n]);
         if st_f != tls::TlsBackendStatus.Ok || fed <= 0 { break; }
-        total = core::add_sat_i64(total, n);
+        total = goose_core::add_sat_i64(total, n);
     }
     return total;
 }

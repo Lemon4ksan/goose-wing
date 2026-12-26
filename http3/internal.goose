@@ -16,6 +16,7 @@
 namespace wing_h3_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h2;
 import rfc.h3_quic;
@@ -41,8 +42,8 @@ inline fn append_h3_frame_parts(out: u8[>..]&, hdr: const u8[:], payload: const 
 }
 
 inline fn append_h3_frame_parts<B>(out: B&, hdr: const u8[:], payload: const u8[:]) -> bool {
-    let need = core::add_sat_i64(hdr.len, payload.len);
-    guard core::add_sat_i64(out.len, need) <= out.cap else { return false; }
+    let need = goose_core::add_sat_i64(hdr.len, payload.len);
+    guard goose_core::add_sat_i64(out.len, need) <= out.cap else { return false; }
     out.append(hdr);
     out.append(payload);
     return true;
@@ -139,7 +140,7 @@ fn parse_h3_priority_field_value(
 inline fn is_valid_ascii_origin(entry: const u8[:]) -> bool {
     guard entry.len > 0 else { return false; }
     for b in entry {
-        guard core::is_ascii_vchar(b) else { return false; }
+        guard goose_core::is_ascii_vchar(b) else { return false; }
     }
     return true;
 }
@@ -379,7 +380,7 @@ fn qpack_candidate_range(name_len: i64) -> i64, i64 {
     }
     let bucket: u16 = QPACK_NAME_BUCKET_OFFSETS[name_len];
     let start:  i64 = bucket >> 8;
-    let end:    i64 = core::add_sat_i64(start, bucket & 0xFF);
+    let end:    i64 = goose_core::add_sat_i64(start, bucket & 0xFF);
     return start, min(end, 99);
 }
 
@@ -390,7 +391,7 @@ fn qpack_entry_cost(name_len: u64, val_len: u64) -> u64 {
 
 inline fn is_qpack_token_char(c: u8) -> bool {
     if c >= 'a' && c <= 'z' { return true; }
-    if core::is_ascii_digit(c) { return true; }
+    if goose_core::is_ascii_digit(c) { return true; }
     return c == '!' || c == '#' || c == '$' || c == '%' || c == '&' ||
            c == '\'' || c == '*' || c == '+' || c == '-' || c == '.' ||
            c == '^' || c == '_' || c == '`' || c == '|' || c == '~';
@@ -464,8 +465,8 @@ inline fn is_valid_h3_path_bytes(val: const u8[:]) -> bool {
         }
         if b == '%' {
             guard i + 2 < n
-                && core::is_ascii_hexdigit(val[i + 1])
-                && core::is_ascii_hexdigit(val[i + 2]) else {
+                && goose_core::is_ascii_hexdigit(val[i + 1])
+                && goose_core::is_ascii_hexdigit(val[i + 2]) else {
                 return false;
             }
             i += 3;
@@ -510,7 +511,7 @@ fn is_forbidden_connection_header(name: const u8[:], value: const u8[:]) -> bool
 fn is_valid_http_method_token(val: const u8[:]) -> bool {
     guard val.len > 0 && val.len <= 16 else { return false; }
     for b in val {
-        if !core::is_tchar(b) {
+        if !goose_core::is_tchar(b) {
             return false;
         }
     }
@@ -519,9 +520,9 @@ fn is_valid_http_method_token(val: const u8[:]) -> bool {
 
 fn is_valid_uri_scheme(val: const u8[:]) -> bool {
     guard val.len > 0 && val.len <= 16 else { return false; }
-    guard core::is_ascii_alpha(val[0]) else { return false; }
+    guard goose_core::is_ascii_alpha(val[0]) else { return false; }
     for b in val {
-        if !core::is_ascii_alphanumeric(b) && b != '+' && b != '-' && b != '.' {
+        if !goose_core::is_ascii_alphanumeric(b) && b != '+' && b != '-' && b != '.' {
             return false;
         }
     }

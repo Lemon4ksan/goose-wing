@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import wire_kit from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
@@ -588,7 +590,7 @@ fn handle_tunnel_origin(req: const http::Request&, res: http::Response&) {
 
 fn handle_digest_protected(req: const http::Request&, res: http::Response&) {
     let auth = req.header("authorization");
-    if auth.len == 0 || !core::starts_with_fold(auth, "Digest ") {
+    if auth.len == 0 || !goose_core::starts_with_fold(auth, "Digest ") {
         res.status_code = 401;
         res.set_header(
             "WWW-Authenticate",
@@ -749,7 +751,7 @@ fn test_live_proxy_tunnels() {
     let proxy_chain = client_internal::resolve_hop_proxy_chain(g_e2e_client);
     var url_tun: u8[..128] = [];
     url_tun.append("http://127.0.0.1:");
-    core::format_u64_dec(srv_port, url_tun);
+    goose_core::format_u64_dec(srv_port, url_tun);
     url_tun.append("/tunnel-check");
 
     var req_tun = http::new_get(url_tun[..]);
@@ -883,7 +885,7 @@ fn test_live_digest_auth_and_cookies() {
 
     var url_auth: u8[..128] = [];
     url_auth.append("http://127.0.0.1:");
-    core::format_u64_dec(srv_port, url_auth);
+    goose_core::format_u64_dec(srv_port, url_auth);
     url_auth.append("/digest-protected");
 
     let req_auth = http::new_get(url_auth[..]);
@@ -983,7 +985,7 @@ fn test_live_http_cache_revalidation() {
 
     var url_cache: u8[..128] = [];
     url_cache.append("http://127.0.0.1:");
-    core::format_u64_dec(srv_port, url_cache);
+    goose_core::format_u64_dec(srv_port, url_cache);
     url_cache.append("/cache-item");
 
     // Step 1 (t = 1000s): Miss -> fetches 200 OK from socket and stores in cache
@@ -1114,7 +1116,7 @@ fn test_live_websocket_and_sse() {
     var sub = realtime::new_sse_subscription();
     var host_hdr: u8[..64] = [];
     host_hdr.append("127.0.0.1:");
-    core::format_u64_dec(port, host_hdr);
+    goose_core::format_u64_dec(port, host_hdr);
 
     var sse_wire1: u8[..512] = [];
     realtime::sse_build_request_headers(sub, host_hdr[..], "/events", sse_wire1);
@@ -1169,7 +1171,7 @@ fn test_live_websocket_and_sse() {
     var h2_ctx = client_internal::RequestExecutionContext { .. };
     h2_ctx.current_method.append("CONNECT");
     http::copy_headers(h2_ws_req.headers, h2_ctx.headers);
-    let h2_url = core::new_url("https://127.0.0.1/ws-h2");
+    let h2_url, _ = url::parse("https://127.0.0.1/ws-h2");
     var dt_cli = http2::new_dynamic_table(rfc::HPACK_DEFAULT_MAX_DYN_SIZE);
     var h2_wire: u8[..2048] = [];
     assert(client_internal::encode_h2_request("CONNECT", h2_url, true, h2_ctx, dt_cli, 1, false, h2_wire));
@@ -1369,7 +1371,7 @@ fn test_h3_query_and_trailers_seam() {
     assert(server::add_static_route(g_seam_server.pipeline.router, "POST", "/grpc.Echo/Call", "application/grpc", "H3_GRPC_BODY", 77));
 
     // Client builds HTTP/3 request for URL with query string "?trace=99&mode=fast"
-    let u = core::new_url("https://example.com/grpc.Echo/Call?trace=99&mode=fast");
+    let u, _ = url::parse("https://example.com/grpc.Echo/Call?trace=99&mode=fast");
     var ctx = client_internal::RequestExecutionContext { .. };
     ctx.current_method.append("POST");
     ctx.body.append("REQ_DATA");
@@ -1637,7 +1639,7 @@ fn test_h2_client_sliced_stream_recv_seam() {
 // must clear `Request.method` default `"GET"` before setting `curr_method` (not emit `"GETHEAD"`).
 fn test_h1_client_last_response_header_preserved_seam() {
     let raw_rx = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSet-Cookie: a=1\r\nConnection: close\r\n\r\nOK";
-    let hdr_end_idx = core::fast_find_crlfcrlf(raw_rx);
+    let hdr_end_idx = goose_core::fast_find_crlfcrlf(raw_rx);
     assert(hdr_end_idx > 0);
     var resp = http::Response { .. };
     assert(wing::parse_response_headers(raw_rx[..hdr_end_idx], resp));
@@ -1673,7 +1675,7 @@ fn test_h1_client_last_response_header_preserved_seam() {
     var tp: net::Transport = net::Transport.Tcp { fd: cli_fd };
     let cid = net::register_connection(g_seam_session.pool, pkey, net::NegotiatedProtocol.Http11, tp, "127.0.0.1", 1, 1000);
     var ctx = client_internal::RequestExecutionContext { .. };
-    let u = core::new_url("http://127.0.0.1/head-check");
+    let u, _ = url::parse("http://127.0.0.1/head-check");
     var hop_resp = http::Response { .. };
     var hop_arena = http::OverflowArena { .. };
     let ok_hop = client_internal::dispatch_pooled_h1_hop(
@@ -1686,7 +1688,7 @@ fn test_h1_client_last_response_header_preserved_seam() {
 
     assert(ok_hop);
     assert(n_req >= 16);
-    assert(core::starts_with(wire_req[..n_req], "HEAD /head-check HTTP/1.1\r\n"));
+    assert(goose_core::starts_with(wire_req[..n_req], "HEAD /head-check HTTP/1.1\r\n"));
     print("SEAM_H1_LAST_RESPONSE_HEADER: OK");
 }
 
@@ -1797,7 +1799,7 @@ fn test_proxy_cache_h2_extended_connect_seams() {
     g_seam_session = client::Client { .. };
     g_seam_session.virtual_clock_us = 1000000;
     g_seam_session.enable_cache = true;
-    let parsed_root = core::new_url("http://127.0.0.1:18080");
+    let parsed_root, _ = url::parse("http://127.0.0.1:18080");
     var req_root = http::new_request("GET", "http://127.0.0.1:18080");
     var cached_resp = http::Response { status_code: 200, .. };
     let _ = http::append_header(cached_resp.headers, "Cache-Control", "max-age=60");
@@ -1826,7 +1828,7 @@ fn test_proxy_cache_h2_extended_connect_seams() {
     realtime::format_h2_websocket_request(ws_req, "/ws", "127.0.0.1:18080", "http", "chat");
     var ws_ctx = client_internal::RequestExecutionContext { .. };
     http::copy_headers(ws_req.headers, ws_ctx.headers);
-    let u_ws = core::new_url("http://127.0.0.1:18080/ws");
+    let u_ws, _ = url::parse("http://127.0.0.1:18080/ws");
     var dt_cli = http2::new_dynamic_table(rfc::HPACK_DEFAULT_MAX_DYN_SIZE);
     var h2_wire: u8[..4096] = [];
     assert(client_internal::encode_h2_request("CONNECT", u_ws, false, ws_ctx, dt_cli, 1, false, h2_wire));
@@ -2057,12 +2059,12 @@ fn bench_crlfcrlf_throughput() {
 
     // Warm-up
     for _ in 100 {
-        let _ = core::fast_find_crlfcrlf(req);
+        let _ = goose_core::fast_find_crlfcrlf(req);
     }
 
     let t0 = core::monotonic_now().nanos;
     for _ in iters {
-        let off = core::fast_find_crlfcrlf(req);
+        let off = goose_core::fast_find_crlfcrlf(req);
         assert(off > 0);
     }
     let t1 = core::monotonic_now().nanos;
@@ -2397,7 +2399,7 @@ fn run_08_verify_wire_framing() {
     print("TLS_OVERFLOW_ALERT: ", tls_over_res);
 
     let http_msg = "POST /submit HTTP/1.1\r\nContent-Length: 0\r\n\r\nBODY";
-    let crlf_off = core::fast_find_crlfcrlf(http_msg);
+    let crlf_off = goose_core::fast_find_crlfcrlf(http_msg);
     assert(crlf_off == 40);
     print("CRLFCRLF_OFFSET: ", crlf_off);
 

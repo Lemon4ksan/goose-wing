@@ -6,8 +6,8 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.io.types;
-import core.bytes.search;
 
 // Native C shims (shim/page_mem.c)
 extern fn native_mmap_file_open(
@@ -52,7 +52,7 @@ struct MmapFile {
 
 // Maps a file into virtual address space for zero-copy read access.
 fn mmap_file_open(path: const u8[:]) -> MmapFile, bool {
-    guard path.len > 0 && path.len < 1024 && !contains_byte(path, 0) else {
+    guard path.len > 0 && path.len < 1024 && !goose_core::contains_byte(path, 0) else {
         return MmapFile {}, false;
     }
 
@@ -67,10 +67,10 @@ fn mmap_file_open(path: const u8[:]) -> MmapFile, bool {
 // Opens a regular file strictly jailed under `root_dir`, rejecting symlinks (`O_NOFOLLOW`) and canonical escapes.
 // Returns `(mf, 0)` on success, `(MmapFile {}, -2)` on symlink/jail escape, or negative error code otherwise.
 fn mmap_file_open_jailed(root_dir: const u8[:], rel_path: const u8[:]) -> MmapFile, i32 {
-    guard root_dir.len > 0 && root_dir.len < 1024 && !contains_byte(root_dir, 0) else {
+    guard root_dir.len > 0 && root_dir.len < 1024 && !goose_core::contains_byte(root_dir, 0) else {
         return MmapFile {}, -1;
     }
-    guard rel_path.len > 0 && rel_path.len < 1024 && !contains_byte(rel_path, 0) else {
+    guard rel_path.len > 0 && rel_path.len < 1024 && !goose_core::contains_byte(rel_path, 0) else {
         return MmapFile {}, -1;
     }
     var mf = MmapFile {};
@@ -134,7 +134,7 @@ fn disable_core_dumps() -> bool {
 
 // Writes `data` to `path` without following symlinks (`O_NOFOLLOW` / reparse-point check).
 fn write_file_nofollow(path: const u8[:], data: const u8[:], append: bool) -> bool {
-    guard path.len > 0 && path.len < 4096 && !contains_byte(path, 0) else {
+    guard path.len > 0 && path.len < 4096 && !goose_core::contains_byte(path, 0) else {
         return false;
     }
     return native_write_file_nofollow(path, data, if append { 1 } else { 0 }) == 0;

@@ -16,6 +16,8 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import json;
 import http.priority;
@@ -59,7 +61,7 @@ struct Request {
     tainted_origin:       bool                     = false,
     is_main_frame:        bool                     = true,
     is_reload:            bool                     = false,
-    initiator:            core::Origin             = core::Origin { .. },
+    initiator:            url::Origin              = url::Origin { .. },
     has_initiator:        bool                     = false,
     site_for_cookies:     SiteForCookies           = SiteForCookies { .. },
     has_site_for_cookies: bool                     = false,
@@ -92,7 +94,7 @@ fn reset_request(req: Request&) {
     req.is_main_frame = true;
     req.is_reload = false;
     if req.has_initiator {
-        req.initiator = core::Origin { .. };
+        req.initiator = url::Origin { .. };
         req.has_initiator = false;
     }
     if req.has_site_for_cookies {
@@ -244,7 +246,7 @@ inline fn clear_request_body_buffers(req: Request&) {
 fn bearer(req: Request&, token: const u8[:]) -> bool {
     var stack_val: u8[..4104] = "Bearer ";
     defer core::secure_zeroize_slice(stack_val[..]);
-    guard token.len > 0 && token.len <= 4096 && core::swar_find_ctl(token) == token.len &&
+    guard token.len > 0 && token.len <= 4096 && goose_core::swar_find_ctl(token) == token.len &&
           !token.contains_byte(0x7F) && stack_val.try_append(token) else {
         let _ = remove_header(req, "Authorization");
         return false;
@@ -295,8 +297,8 @@ fn json<T>(req: Request&, payload: const T&) {
 // Attaches RFC 7617 HTTP Basic authentication credentials marked sensitive and wipes stack temporaries.
 fn basic_auth(req: Request&, user: const u8[:], pass: const u8[:]) -> bool {
     guard user.len > 0 && !user.contains_byte(':')
-        && core::swar_find_ctl(user) == user.len && !user.contains_byte(0x7F) && user.validate_utf8()
-        && core::swar_find_ctl(pass) == pass.len && !pass.contains_byte(0x7F) && pass.validate_utf8() else {
+        && goose_core::swar_find_ctl(user) == user.len && !user.contains_byte(0x7F) && user.validate_utf8()
+        && goose_core::swar_find_ctl(pass) == pass.len && !pass.contains_byte(0x7F) && pass.validate_utf8() else {
         return false;
     }
     var cred: u8[..512] = [];
@@ -349,13 +351,13 @@ fn set_stream_body(req: Request&, stream_bytes: const u8[:], rewindable: bool = 
 }
 
 fn set_initiator(req: Request&, origin_url: const u8[:]) -> bool {
-    let parsed, err = core::parse_url(origin_url);
-    guard err == core::UrlParseError.None && parsed.valid else {
-        req.initiator = core::Origin { .. };
+    let parsed, err = url::parse(origin_url);
+    guard err == url::ParseError.None && parsed.valid else {
+        req.initiator = url::Origin { .. };
         req.has_initiator = false;
         return false;
     }
-    req.initiator = core::origin_from_url(parsed);
+    req.initiator = url::origin(parsed);
     req.has_initiator = true;
     return true;
 }
@@ -404,7 +406,7 @@ fn sign_hmac_sha256(req: Request&, secret_key: const u8[:]) {
     let mac = core::hmac_sha256(secret_key, body_bytes);
     var sig_hex: u8[..64] = [];
     for b in mac {
-        core::format_u8_hex(b, sig_hex);
+        goose_core::format_u8_hex(b, sig_hex);
     }
     set_header(req, "X-Signature-256", sig_hex[..]);
 }
@@ -448,7 +450,7 @@ fn query_param<B>(req: const Request&, key: const u8[:], out: B&) -> bool {
     let raw_q = extract_request_query(req.url[..]);
     guard raw_q.len > 0 else { return false; }
     out.clear();
-    guard raw_q.get_query_param_fast(key, out) != core::QueryParamMatch.Missing else { return false; }
+    guard raw_q.get_query_param_fast(key, out) != url::QueryParamMatch.Missing else { return false; }
     committed = true;
     return true;
 }

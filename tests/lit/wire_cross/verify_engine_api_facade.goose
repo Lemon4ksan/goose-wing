@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import wire_kit from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -82,8 +84,8 @@ fn test_client_ca_and_ssrf_facade() {
     assert(ok2 && cnt2 == 2 && !local_sess.insecure_skip_verify);
     assert(!local_sess.ssrf_guard.deny_local_network);
 
-    let parsed_local_url, url_err = core::parse_url("https://127.0.0.1:8443/health");
-    assert(url_err == core::UrlParseError.None);
+    let parsed_local_url, url_err = url::parse("https://127.0.0.1:8443/health");
+    assert(url_err == url::ParseError.None);
 
     var ssrf_strict = sess.ssrf_guard;
     ssrf_strict.enabled = true;

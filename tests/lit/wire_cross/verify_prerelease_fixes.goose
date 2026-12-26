@@ -7,6 +7,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -32,16 +34,16 @@ fn test_csprng_windows_and_posix() {
 
 fn test_query_helpers() {
     var b64: u8[..64] = [];
-    let ok64 = core::append_query_component("a&b=c+d#e%f g", b64);
+    let ok64 = url::append_query_component("a&b=c+d#e%f g", b64);
 
     var b1024: u8[..1024] = [];
-    let ok1024 = core::append_query_component("ok-1024", b1024);
+    let ok1024 = url::append_query_component("ok-1024", b1024);
 
     var bvec: u8[>..] = [];
-    let okvec = core::append_query_component("x=1&y=2", bvec);
+    let okvec = url::append_query_component("x=1&y=2", bvec);
 
     var bsmall: u8[..4] = "k=";
-    let ok_ovf = core::append_query_component("a&b", bsmall);
+    let ok_ovf = url::append_query_component("a&b", bsmall);
 
     print(
         "query_comp: ", ok64, " ", b64[..], " ", ok1024, " ", okvec, " ", bvec[..],
@@ -50,24 +52,24 @@ fn test_query_helpers() {
 
     let qs = "?k=hello%20world&flag&empty=&z=1";
     var out: u8[..64] = [];
-    let m_val = core::get_query_param_fast(qs, "k", out);
-    let val_ok = m_val == core::QueryParamMatch.Value && out[..] == "hello world";
+    let m_val = url::get_query_param(qs, "k", out);
+    let val_ok = m_val == url::QueryParamMatch.Value && out[..] == "hello world";
 
-    let m_flag = core::get_query_param_fast(qs, "flag", out);
-    let flag_ok = m_flag == core::QueryParamMatch.Valueless && out.len == 0;
+    let m_flag = url::get_query_param(qs, "flag", out);
+    let flag_ok = m_flag == url::QueryParamMatch.Valueless && out.len == 0;
 
-    let m_empty = core::get_query_param_fast(qs, "empty", out);
-    let empty_ok = m_empty == core::QueryParamMatch.Value && out.len == 0;
+    let m_empty = url::get_query_param(qs, "empty", out);
+    let empty_ok = m_empty == url::QueryParamMatch.Value && out.len == 0;
 
-    let m_miss = core::get_query_param_fast(qs, "nope", out);
-    let miss_ok = m_miss == core::QueryParamMatch.Missing;
+    let m_miss = url::get_query_param(qs, "nope", out);
+    let miss_ok = m_miss == url::QueryParamMatch.Missing;
 
     var tiny: u8[..4] = [];
-    let m_tiny = core::get_query_param_fast(qs, "k", tiny);
-    let tiny_ok = m_tiny == core::QueryParamMatch.Missing && tiny.len == 0;
+    let m_tiny = url::get_query_param(qs, "k", tiny);
+    let tiny_ok = m_tiny == url::QueryParamMatch.Missing && tiny.len == 0;
 
-    let alpha_ok = core::is_ascii_alphanumeric('Z') && !core::is_ascii_alphanumeric('-');
-    let case_ok = core::to_lower_ascii_byte('A') == 'a' && core::to_lower_ascii_byte('z') == 'z';
+    let alpha_ok = goose_core::is_ascii_alphanumeric('Z') && !goose_core::is_ascii_alphanumeric('-');
+    let case_ok = goose_core::ascii_to_lower('A') == 'a' && goose_core::ascii_to_lower('z') == 'z';
     print(
         "query_match: val=", val_ok, " flag=", flag_ok, " empty=", empty_ok,
         " miss=", miss_ok, " tiny=", tiny_ok, " ascii=", alpha_ok && case_ok,
@@ -195,12 +197,12 @@ fn test_refactored_subsystems() {
         out_map.get_header("accept-encoding") == "gzip, deflate" &&
         out_map.get_header("www-authenticate") == "Bearer";
 
-    let psl_ok = core::is_known_one_level_suffix("com") &&
-        core::is_known_one_level_suffix("local") &&
-        !core::is_known_one_level_suffix("zz") &&
-        core::is_known_two_level_suffix("co.uk") &&
-        core::is_known_two_level_suffix("state.us") &&
-        !core::is_known_two_level_suffix("foo.bar");
+    let psl_ok = url::is_known_one_level_suffix("com") &&
+        url::is_known_one_level_suffix("local") &&
+        !url::is_known_one_level_suffix("zz") &&
+        url::is_known_two_level_suffix("co.uk") &&
+        url::is_known_two_level_suffix("state.us") &&
+        !url::is_known_two_level_suffix("foo.bar");
 
     // 3. Lazy HPACK slot pool + 64-slot StreamPool reclamation
     var pool = net::new_stream_pool(64, 64, 64);
@@ -230,7 +232,7 @@ fn test_refactored_subsystems() {
         srv, "127.0.0.1", raw_req, 1700000000000000000, wire_out,
     );
     let pipe_ok = ok_pipe && handled == 2 && consumed == raw_req.len && wants_close &&
-        core::contains(wire_out[..], "pong");
+        goose_core::contains(wire_out[..], "pong");
 
     print(
         "refactored: zstd=", z_ok, " brotli=", b_ok, " deflate=", d_ok,

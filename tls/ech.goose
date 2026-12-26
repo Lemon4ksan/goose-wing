@@ -17,6 +17,7 @@
 namespace wing_tls;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record;
@@ -39,7 +40,7 @@ fn parse_ech_config(raw: const u8[:], out: EchConfig&) -> bool {
         out = EchConfig { .. };
         return false;
     }
-    let declared_len = core::read_be_u16(raw, 2);
+    let declared_len = goose_core::read_be_u16(raw, 2);
     let total_len = 4 + (declared_len as i64);
     guard total_len == raw.len else {
         out = EchConfig { .. };

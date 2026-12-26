@@ -10,6 +10,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace grpc = wing_grpc;
@@ -110,7 +112,7 @@ fn test_h2_up_preface_headers_and_sensitive() {
     var init_wire: u8[>..] = [];
     let init_n = proxy::h2_upstream_drain_wire(sess, init_wire);
     assert(init_n > 24);
-    assert(core::starts_with(init_wire[..], rfc::H2_CLIENT_PREFACE[..]));
+    assert(goose_core::starts_with(init_wire[..], rfc::H2_CLIENT_PREFACE[..]));
 
     var r_init = wire::new_wire_h2_frame_reader(init_wire[24..]);
     let sf_h, sf_p, ok_sf = wire::next_frame(r_init);
@@ -119,8 +121,8 @@ fn test_h2_up_preface_headers_and_sensitive() {
     var saw_disable_push = false;
     var off: i64 = 0;
     while off + 6 <= sf_p.len {
-        let pid = core::read_be_u16(sf_p, off);
-        let pval = core::read_be_u32(sf_p, off + 2);
+        let pid = goose_core::read_be_u16(sf_p, off);
+        let pval = goose_core::read_be_u32(sf_p, off + 2);
         if pid == rfc::H2_SETTING_ENABLE_PUSH {
             assert(pval == 0);
             saw_disable_push = true;
@@ -991,8 +993,8 @@ fn test_h2_up_config_clamp_and_conn_strip() {
     var saw_hdr_cap = false;
     var off: i64 = 0;
     while off + 6 <= sf_p.len {
-        let pid = core::read_be_u16(sf_p, off);
-        let pval = core::read_be_u32(sf_p, off + 2);
+        let pid = goose_core::read_be_u16(sf_p, off);
+        let pval = goose_core::read_be_u32(sf_p, off + 2);
         if pid == rfc::H2_SETTING_MAX_FRAME_SIZE {
             assert(pval == 16384);
             saw_frame_cap = true;
@@ -1433,9 +1435,9 @@ fn test_h2_up_window_coalesce_and_leaks() {
     let w1h, w1p, ok1 = wire::next_frame(wr);
     let w2h, w2p, ok2 = wire::next_frame(wr);
     assert(ok1 && w1h.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && w1h.stream_id == 0);
-    assert(core::read_be_u32(w1p, 0) == 16384);
+    assert(goose_core::read_be_u32(w1p, 0) == 16384);
     assert(ok2 && w2h.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && w2h.stream_id == sid);
-    assert(core::read_be_u32(w2p, 0) == 16384);
+    assert(goose_core::read_be_u32(w2p, 0) == 16384);
 
     // 2. Zero H2UpHeaderNode pool leak across failed header/trailer decodes
     probe_failed_hdr_or_trailer_decode(0);
@@ -1540,9 +1542,9 @@ fn test_h2_up_status_and_window_errors() {
     let rf1, rp1, ok_r1 = wire::next_frame(rr);
     let rf2, rp2, ok_r2 = wire::next_frame(rr);
     assert(ok_r1 && rf1.frame_type == rfc::H2_FRAME_RST_STREAM && rf1.stream_id == sw1);
-    assert(core::read_be_u32(rp1, 0) == rfc::H2_ERR_PROTOCOL_ERROR);
+    assert(goose_core::read_be_u32(rp1, 0) == rfc::H2_ERR_PROTOCOL_ERROR);
     assert(ok_r2 && rf2.frame_type == rfc::H2_FRAME_RST_STREAM && rf2.stream_id == sw3);
-    assert(core::read_be_u32(rp2, 0) == rfc::H2_ERR_FLOW_CONTROL_ERROR);
+    assert(goose_core::read_be_u32(rp2, 0) == rfc::H2_ERR_FLOW_CONTROL_ERROR);
 
     // 3. Idle/even WINDOW_UPDATE and idle/even DATA -> PROTOCOL_ERROR; reused-slot closed sid -> STREAM_CLOSED / ignored WU
     var wu_idle_p: u8[..4] = [];

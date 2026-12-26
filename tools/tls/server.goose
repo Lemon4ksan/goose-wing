@@ -6,6 +6,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace net = wing_net;
@@ -38,17 +40,17 @@ fn send_fatal_tls_alert(conn: i64, alert_desc: u8) {
 fn supported_versions_has_tls13(ext_raw: const u8[:]) -> bool {
     guard ext_raw.len >= 3 else { return false; }
     let list_len = ext_raw[0] as i64;
-    guard list_len >= 2 && (list_len & 1) == 0 && ext_raw.len >= core::add_sat_i64(1, list_len) else {
+    guard list_len >= 2 && (list_len & 1) == 0 && ext_raw.len >= goose_core::add_sat_i64(1, list_len) else {
         return false;
     }
     var i: i64 = 1;
-    let end_idx = core::add_sat_i64(1, list_len);
-    while core::add_sat_i64(i, 2) <= end_idx {
-        let ver = core::read_be_u16(ext_raw, i);
+    let end_idx = goose_core::add_sat_i64(1, list_len);
+    while goose_core::add_sat_i64(i, 2) <= end_idx {
+        let ver = goose_core::read_be_u16(ext_raw, i);
         if ver == TLS_VERSION_1_3_WIRE {
             return true;
         }
-        i = core::add_sat_i64(i, 2);
+        i = goose_core::add_sat_i64(i, 2);
     }
     return false;
 }
@@ -66,19 +68,19 @@ fn parse_client_hello_sni_alpn(
 ) -> u8 {
     guard ch_payload.len > 34 else { return TLS_ALERT_DECODE_ERROR; }
     let sess_id_len = ch_payload[34] as i64;
-    let mut_idx = core::add_sat_i64(35, sess_id_len);
-    guard ch_payload.len >= core::add_sat_i64(mut_idx, 2) else { return TLS_ALERT_DECODE_ERROR; }
+    let mut_idx = goose_core::add_sat_i64(35, sess_id_len);
+    guard ch_payload.len >= goose_core::add_sat_i64(mut_idx, 2) else { return TLS_ALERT_DECODE_ERROR; }
 
-    let cs_len = core::read_be_u16(ch_payload, mut_idx) as i64;
-    let comp_idx = core::add_sat_i64(core::add_sat_i64(mut_idx, 2), cs_len);
+    let cs_len = goose_core::read_be_u16(ch_payload, mut_idx) as i64;
+    let comp_idx = goose_core::add_sat_i64(goose_core::add_sat_i64(mut_idx, 2), cs_len);
     guard ch_payload.len > comp_idx else { return TLS_ALERT_DECODE_ERROR; }
 
     let comp_len = ch_payload[comp_idx] as i64;
-    let ext_start = core::add_sat_i64(core::add_sat_i64(comp_idx, 1), comp_len);
-    guard ch_payload.len >= core::add_sat_i64(ext_start, 2) else { return TLS_ALERT_DECODE_ERROR; }
+    let ext_start = goose_core::add_sat_i64(goose_core::add_sat_i64(comp_idx, 1), comp_len);
+    guard ch_payload.len >= goose_core::add_sat_i64(ext_start, 2) else { return TLS_ALERT_DECODE_ERROR; }
 
-    let ext_total_len = core::read_be_u16(ch_payload, ext_start) as i64;
-    let ext_end = core::add_sat_i64(core::add_sat_i64(ext_start, 2), ext_total_len);
+    let ext_total_len = goose_core::read_be_u16(ch_payload, ext_start) as i64;
+    let ext_end = goose_core::add_sat_i64(goose_core::add_sat_i64(ext_start, 2), ext_total_len);
     guard ch_payload.len >= ext_end else { return TLS_ALERT_DECODE_ERROR; }
 
     let exts_slice = ch_payload[ext_start..ext_end];
@@ -157,8 +159,8 @@ fn handle_tls_handshake_record(
         return;
     }
     let msg_type = record_payload[0];
-    let msg_len = core::read_be_u24(record_payload, 1) as i64;
-    let body_end = core::add_sat_i64(4, msg_len);
+    let msg_len = goose_core::read_be_u24(record_payload, 1) as i64;
+    let body_end = goose_core::add_sat_i64(4, msg_len);
     guard msg_type == rfc::TLS_HS_CLIENT_HELLO && record_payload.len >= body_end else {
         send_fatal_tls_alert(conn, TLS_ALERT_UNEXPECTED_MESSAGE);
         return;
@@ -275,7 +277,7 @@ fn try_handle_shutdown_request(
     out_wire: u8[..256]&,
 ) -> bool, bool {
     guard in_buf.len >= 14 && in_buf[..14] == "GET /shutdown " else { return false, false; }
-    let hdr_end = core::fast_find_crlfcrlf(in_buf);
+    let hdr_end = goose_core::fast_find_crlfcrlf(in_buf);
     guard hdr_end >= 0 else { return true, false; }
     out_wire.clear();
     let _ = server::handle_connection_wire(server, "127.0.0.1", in_buf, 0, out_wire);
@@ -303,13 +305,13 @@ fn collect_initial_tls_handshake(
 ) -> i32 {
     while in_buf.len >= 5 {
         let ct = in_buf[0];
-        let rec_ver = core::read_be_u16(in_buf[..], 1);
-        let rlen = core::read_be_u16(in_buf[..], 3) as i64;
+        let rec_ver = goose_core::read_be_u16(in_buf[..], 1);
+        let rlen = goose_core::read_be_u16(in_buf[..], 3) as i64;
         guard rlen > 0 && rlen <= 16384 else {
             send_fatal_tls_alert(conn, TLS_ALERT_ILLEGAL_PARAMETER);
             return -1;
         }
-        let tot = core::add_sat_i64(5, rlen);
+        let tot = goose_core::add_sat_i64(5, rlen);
         if in_buf.len < tot { return 0; }
 
         if ct != 0x16 {
@@ -333,12 +335,12 @@ fn collect_initial_tls_handshake(
         }
         shift_wire_buf(in_buf, tot, rem);
         if hs_buf.len >= 4 {
-            let msg_len = core::read_be_u24(hs_buf[..], 1) as i64;
+            let msg_len = goose_core::read_be_u24(hs_buf[..], 1) as i64;
             guard msg_len <= 16380 else {
                 send_fatal_tls_alert(conn, TLS_ALERT_DECODE_ERROR);
                 return -1;
             }
-            if hs_buf.len >= core::add_sat_i64(4, msg_len) {
+            if hs_buf.len >= goose_core::add_sat_i64(4, msg_len) {
                 return 1;
             }
         }
@@ -361,12 +363,12 @@ fn recv_initial_tls_chunk(
 ) -> i32 {
     var recv_cap: i32 = 4096;
     if in_buf.len < 5 {
-        recv_cap = core::sub_sat_i64(5, in_buf.len) as i32;
+        recv_cap = goose_core::sub_sat_i64(5, in_buf.len) as i32;
     } else if !is_shutdown_probe_prefix(in_buf, hs_len) {
-        let rlen = core::read_be_u16(in_buf, 3) as i64;
-        let tot = core::add_sat_i64(5, rlen);
+        let rlen = goose_core::read_be_u16(in_buf, 3) as i64;
+        let tot = goose_core::add_sat_i64(5, rlen);
         guard rlen > 0 && rlen <= 16384 && in_buf.len < tot else { return -1; }
-        recv_cap = min(4096, core::sub_sat_i64(tot, in_buf.len)) as i32;
+        recv_cap = min(4096, goose_core::sub_sat_i64(tot, in_buf.len)) as i32;
     }
     chunk.clear();
     return net::tcp_recv(conn, chunk, recv_cap, 500);
@@ -401,7 +403,7 @@ fn handle_tls_connection(
         if st < 0 { break; }
         if st == 0 { continue; }
         if st == 2 {
-            let tot = core::add_sat_i64(5, rlen);
+            let tot = goose_core::add_sat_i64(5, rlen);
             let should_break = dispatch_first_tls_record(conn, server, tls_cfg, ct, in_buf[5..tot]);
             if should_break { break; }
             shift_wire_buf(in_buf, tot, rem);
@@ -424,7 +426,7 @@ fn drain_ep_wire(conn: i64, ep: tls::TlsEndpoint&) -> bool {
         while sent_total < n {
             let sent = net::tcp_send(conn, wire[sent_total..n]) as i64;
             guard sent > 0 else { return false; }
-            sent_total = core::add_sat_i64(sent_total, sent);
+            sent_total = goose_core::add_sat_i64(sent_total, sent);
         }
     }
     return true;
@@ -590,14 +592,14 @@ fn find_sni_pair_colon(rest: const u8[:]) -> i64 {
     while i < rest.len {
         if rest[i] == ':' {
             let is_win_drive = i == 1 &&
-                core::is_ascii_alpha(rest[0]) &&
+                goose_core::is_ascii_alpha(rest[0]) &&
                 rest.len >= 3 &&
                 (rest[2] == '\\' || rest[2] == '/');
             if !is_win_drive {
                 return i;
             }
         }
-        i = core::add_sat_i64(i, 1);
+        i = goose_core::add_sat_i64(i, 1);
     }
     return -1;
 }
@@ -628,9 +630,9 @@ fn parse_sni_map_spec(
         key_s = pipe_key;
     } else {
         let sep_idx = find_sni_pair_colon(rest);
-        guard sep_idx > 0 && core::add_sat_i64(sep_idx, 1) < rest.len else { return false; }
+        guard sep_idx > 0 && goose_core::add_sat_i64(sep_idx, 1) < rest.len else { return false; }
         cert_s = rest[..sep_idx];
-        key_s = rest[core::add_sat_i64(sep_idx, 1)..];
+        key_s = rest[goose_core::add_sat_i64(sep_idx, 1)..];
     }
     guard cert_s.len > 0 && key_s.len > 0 else { return false; }
     guard out_domain.try_set(domain) &&
@@ -682,17 +684,17 @@ fn load_cli_sni_maps(
 
     var i: i64 = 1;
     while i < cli_args.len {
-        let next_i = core::add_sat_i64(i, 1);
+        let next_i = goose_core::add_sat_i64(i, 1);
         if cli_args[i] == "--port" {
-            i = core::add_sat_i64(i, 2);
+            i = goose_core::add_sat_i64(i, 2);
             continue;
         }
         guard cli_args[i] == "--sni-map" && next_i < cli_args.len else { return false; }
         guard load_one_sni_map(cli_args[next_i], server, cert_pem, key_pem) else {
             return false;
         }
-        sni_count = core::add_sat_i64(sni_count, 1);
-        i = core::add_sat_i64(i, 2);
+        sni_count = goose_core::add_sat_i64(sni_count, 1);
+        i = goose_core::add_sat_i64(i, 2);
     }
     return true;
 }
@@ -708,7 +710,7 @@ fn parse_cli_port_and_help(
             show_help = true;
             return true;
         }
-        let next_i = core::add_sat_i64(i, 1);
+        let next_i = goose_core::add_sat_i64(i, 1);
         guard (cli_args[i] == "--port" || cli_args[i] == "--sni-map") && next_i < cli_args.len else {
             return false;
         }
@@ -717,7 +719,7 @@ fn parse_cli_port_and_help(
             guard ok_p && p_u64 <= 65535 else { return false; }
             port_val = p_u64 as u16;
         }
-        i = core::add_sat_i64(i, 2);
+        i = goose_core::add_sat_i64(i, 2);
     }
     return true;
 }

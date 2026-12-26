@@ -18,6 +18,8 @@
 namespace wing_auth;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import json;
 import core;
 import rfc.http;
@@ -38,11 +40,11 @@ fn normalize_dpop_target_uri<B>(raw_uri: const u8[:], out: B&) -> bool {
     defer if !committed { out.resize(0); };
 
     for b in raw_uri {
-        guard b != '\\' && b != '"' && core::is_ascii_vchar(b) else { return false; }
+        guard b != '\\' && b != '"' && goose_core::is_ascii_vchar(b) else { return false; }
     }
-    let view, err = core::parse_url_view(raw_uri);
-    guard err == core::UrlParseError.None && view.valid && view.host.len > 0 else { return false; }
-    guard core::normalize_http_target_uri(raw_uri, out) else { return false; }
+    let view, err = url::parse_view(raw_uri);
+    guard err == url::ParseError.None && view.valid && view.host.len > 0 else { return false; }
+    guard url::normalize_http_target_uri(raw_uri, out) else { return false; }
     committed = true;
     return true;
 }
@@ -113,23 +115,24 @@ fn build_dpop_claims_json<B>(
     out.clear();
     guard out.try_append("{\"jti\":") else { return false; }
     if jti.len > 0 {
-        guard core::try_format_json_string(out, jti) else { return false; }
+        guard goose_core::try_format_json_string(out, jti) else { return false; }
     } else {
         var auto_jti: u8[..32] = [];
-        guard generate_dpop_jti(auto_jti) && core::try_format_json_string(out, auto_jti[..]) else { return false; }
+        guard generate_dpop_jti(auto_jti)
+            && goose_core::try_format_json_string(out, auto_jti[..]) else { return false; }
     }
-    guard out.try_append(",\"htm\":") && core::try_format_json_string(out, method) else { return false; }
-    guard out.try_append(",\"htu\":") && core::try_format_json_string(out, norm_uri) else { return false; }
-    guard out.try_append(",\"iat\":") && core::try_format_i64_dec(now_sec, out) else { return false; }
+    guard out.try_append(",\"htm\":") && goose_core::try_format_json_string(out, method) else { return false; }
+    guard out.try_append(",\"htu\":") && goose_core::try_format_json_string(out, norm_uri) else { return false; }
+    guard out.try_append(",\"iat\":") && goose_core::try_format_i64_dec(now_sec, out) else { return false; }
 
     if nonce.len > 0 {
         guard rfc::is_valid_dpop_nonce(nonce) else { return false; }
-        guard out.try_append(",\"nonce\":") && core::try_format_json_string(out, nonce) else { return false; }
+        guard out.try_append(",\"nonce\":") && goose_core::try_format_json_string(out, nonce) else { return false; }
     }
     if access_token.len > 0 {
         var ath: u8[..64] = [];
         guard compute_dpop_ath(access_token, ath) else { return false; }
-        guard out.try_append(",\"ath\":") && core::try_format_json_string(out, ath[..]) else { return false; }
+        guard out.try_append(",\"ath\":") && goose_core::try_format_json_string(out, ath[..]) else { return false; }
     }
     guard out.try_push('}' as u8) else { return false; }
     committed = true;
@@ -275,7 +278,7 @@ fn verify_dpop_method(claims_json: const u8[:], expected_method: const u8[:]) ->
 fn verify_dpop_uri(claims_json: const u8[:], expected_uri: const u8[:]) -> bool {
     var claims = DPoPClaims { .. };
     guard parse_dpop_claims(claims_json, claims) && claims.htu.len > 0 else { return false; }
-    guard core::find_byteset(claims.htu[..], "?#") == -1 else { return false; }
+    guard goose_core::find_byteset(claims.htu[..], "?#") == -1 else { return false; }
     var norm_expected: u8[..2048] = [];
     guard normalize_dpop_target_uri(expected_uri, norm_expected) else { return false; }
     var norm_htu: u8[..2048] = [];
@@ -288,8 +291,8 @@ fn verify_dpop_iat(claims_json: const u8[:], now_sec: i64, max_age_sec: i64, max
     guard now_sec > 0 && max_age_sec >= 0 && max_skew_sec >= 0 else { return false; }
     var claims = DPoPClaims { .. };
     guard parse_dpop_claims(claims_json, claims) && claims.has_iat && claims.iat > 0 else { return false; }
-    let min_allowed = core::sub_sat_i64(now_sec, max_age_sec);
-    let max_allowed = core::add_sat_i64(now_sec, max_skew_sec);
+    let min_allowed = goose_core::sub_sat_i64(now_sec, max_age_sec);
+    let max_allowed = goose_core::add_sat_i64(now_sec, max_skew_sec);
     return claims.iat >= min_allowed && claims.iat <= max_allowed;
 }
 
@@ -317,7 +320,7 @@ fn verify_dpop_claims(
     guard auth_internal::is_valid_dpop_method(expected_method) &&
         auth_internal::is_valid_dpop_method(claims.htm[..]) else { return false; }
     guard claims.htm[..] == expected_method else { return false; }
-    guard claims.htu.len > 0 && core::find_byteset(claims.htu[..], "?#") == -1 else { return false; }
+    guard claims.htu.len > 0 && goose_core::find_byteset(claims.htu[..], "?#") == -1 else { return false; }
 
     var norm_expected: u8[..2048] = [];
     var norm_htu:      u8[..2048] = [];
@@ -343,8 +346,8 @@ fn verify_dpop_claims(
     }
     guard now_sec > 0 && max_age_sec >= 0 && max_skew_sec >= 0 else { return false; }
     guard claims.has_iat && claims.iat > 0 else { return false; }
-    guard claims.iat <= core::add_sat_i64(now_sec, max_skew_sec) else { return false; }
-    return claims.iat >= core::sub_sat_i64(now_sec, max_age_sec);
+    guard claims.iat <= goose_core::add_sat_i64(now_sec, max_skew_sec) else { return false; }
+    return claims.iat >= goose_core::sub_sat_i64(now_sec, max_age_sec);
 }
 
 // RFC 7638 / RFC 9449: Verifies an Ed25519 public key against `expected_jkt` (and optional `claims_jkt`).

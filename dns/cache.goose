@@ -18,6 +18,7 @@
 namespace wing_dns;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.dns;
 import .svcb;
@@ -108,7 +109,7 @@ fn insert(cache: Cache&, entry: const CacheEntry&) {
     }
     dns_internal::invalidate_conflicting_cache_entries(cache, entry);
 
-    cache.lru_clock = core::add_sat_u64(cache.lru_clock, 1);
+    cache.lru_clock = goose_core::add_sat_u64(cache.lru_clock, 1);
     var norm = entry;
     norm.valid = true;
     norm.lru_tick = cache.lru_clock;

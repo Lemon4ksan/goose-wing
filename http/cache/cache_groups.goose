@@ -18,6 +18,7 @@
 namespace wing_http;
 
 import std;
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import http.sfv;
 import http.sfv_sig_internal;
@@ -156,7 +157,7 @@ fn invalidate_group(
     guard base_url.len > 0 else { return 0; }
     let parsed_base, base_is_rel, ok_base = http_internal::parse_cache_url_for_origin(base_url);
     guard ok_base else { return 0; }
-    let base_orig = core::origin_from_url(parsed_base);
+    let base_orig = url::origin(parsed_base);
     guard base_orig.scheme.len > 0 else { return 0; }
 
     var count: i64 = 0;

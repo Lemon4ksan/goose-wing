@@ -13,6 +13,7 @@
 namespace wing_http_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.sfv;
 
@@ -59,7 +60,7 @@ inline fn sf_skip_ws(src: const u8[:], pos: i64) -> i64 {
     guard pos >= 0 else { return pos; }
     var p = pos;
     let n = src.len;
-    while p < n && core::is_lws(src[p]) { p += 1; }
+    while p < n && goose_core::is_lws(src[p]) { p += 1; }
     return p;
 }
 
@@ -127,7 +128,7 @@ inline fn is_valid_sf_key(key: const u8[:]) -> bool {
 }
 
 inline fn is_valid_sf_token(tok: const u8[:]) -> bool {
-    guard tok.len > 0 && (core::is_ascii_alpha(tok[0]) || tok[0] == '*') else { return false; }
+    guard tok.len > 0 && (goose_core::is_ascii_alpha(tok[0]) || tok[0] == '*') else { return false; }
     for b in tok {
         guard (SF_CHAR_CLS[b] & 0x02) != 0 else { return false; }
     }
@@ -215,7 +216,7 @@ fn sf_decode_byte_sequence<B>(item: const http::SfItem&, out: B&) -> bool {
 // Parses an RFC 8941 Token: starts with alpha or *, followed by tchar, :, /
 fn sf_parse_token<Item>(src: const u8[:], pos: i64, out_item: Item&, out_next: i64&) -> bool {
     let n = src.len;
-    guard pos >= 0 && pos < n && (core::is_ascii_alpha(src[pos]) || src[pos] == '*') else { return false; }
+    guard pos >= 0 && pos < n && (goose_core::is_ascii_alpha(src[pos]) || src[pos] == '*') else { return false; }
     var p = pos + 1;
     while p < n && (SF_CHAR_CLS[src[p]] & 0x02) != 0 {
         p += 1;
@@ -240,7 +241,7 @@ fn sf_scan_digits(
     let n = src.len;
     var accum: i64 = 0;
     var count: i32 = 0;
-    while p < n && core::is_ascii_digit(src[p]) {
+    while p < n && goose_core::is_ascii_digit(src[p]) {
         count += 1;
         guard count <= max_digits else { return false; }
         accum = accum * 10 + (src[p] - '0');
@@ -265,29 +266,29 @@ fn sf_parse_fraction<Item>(
     var frac_accum: i64 = 0;
     var frac_count: i32 = 0;
     var frac_end:   i64 = 0;
-    guard sf_scan_digits(src, core::add_sat_i64(dot_pos, 1), 3, frac_accum, frac_count, frac_end) else {
+    guard sf_scan_digits(src, goose_core::add_sat_i64(dot_pos, 1), 3, frac_accum, frac_count, frac_end) else {
         return false;
     }
     var factor: f64 = 1.0;
     var scaled_frac = frac_accum;
     if frac_count == 1 {
         factor = 0.1;
-        scaled_frac = core::mul_sat_i64(frac_accum, 100);
+        scaled_frac = goose_core::mul_sat_i64(frac_accum, 100);
     } else if frac_count == 2 {
         factor = 0.01;
-        scaled_frac = core::mul_sat_i64(frac_accum, 10);
+        scaled_frac = goose_core::mul_sat_i64(frac_accum, 10);
     } else if frac_count == 3 {
         factor = 0.001;
     }
 
     let frac_f = frac_accum * factor;
     var total_f = int_accum + frac_f;
-    let abs_milli = core::add_sat_i64(core::mul_sat_i64(int_accum, 1000), scaled_frac);
+    let abs_milli = goose_core::add_sat_i64(goose_core::mul_sat_i64(int_accum, 1000), scaled_frac);
     if is_neg {
         total_f = -total_f;
     }
     out_item.kind = http::SfType.Decimal;
-    out_item.int_val = if is_neg { core::sub_sat_i64(0, abs_milli) } else { abs_milli };
+    out_item.int_val = if is_neg { goose_core::sub_sat_i64(0, abs_milli) } else { abs_milli };
     out_item.dec_val = total_f;
     out_next = frac_end;
     return true;
@@ -301,7 +302,7 @@ fn sf_parse_number<Item>(src: const u8[:], pos: i64, out_item: Item&, out_next: 
     if src[p] == '-' {
         is_neg = true;
         p += 1;
-        guard p < src.len && core::is_ascii_digit(src[p]) else { return false; }
+        guard p < src.len && goose_core::is_ascii_digit(src[p]) else { return false; }
     }
 
     var int_accum:  i64 = 0;
@@ -391,8 +392,8 @@ fn sf_parse_bare_item<Item>(src: const u8[:], pos: i64, out_item: Item&, out_nex
     guard pos >= 0 && pos < src.len else { return false; }
     let ch = src[pos];
     if ch == '"' { return sf_parse_string(src, pos, out_item, out_next); }
-    if ch == '-' || core::is_ascii_digit(ch) { return sf_parse_number(src, pos, out_item, out_next); }
-    if core::is_ascii_alpha(ch) || ch == '*' { return sf_parse_token(src, pos, out_item, out_next); }
+    if ch == '-' || goose_core::is_ascii_digit(ch) { return sf_parse_number(src, pos, out_item, out_next); }
+    if goose_core::is_ascii_alpha(ch) || ch == '*' { return sf_parse_token(src, pos, out_item, out_next); }
     if ch == '?' { return sf_parse_boolean(src, pos, out_item, out_next); }
     if ch == ':' { return sf_parse_binary(src, pos, out_item, out_next); }
     if ch == '@' { return sf_parse_date(src, pos, out_item, out_next); }

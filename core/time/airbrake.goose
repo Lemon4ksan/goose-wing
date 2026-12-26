@@ -24,7 +24,7 @@
 namespace wing_core;
 
 import std;
-import core.math.arithmetic;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.time.gcra;
 
 // Shared immutable flood-control policy referenced by `const AirbrakePolicy&` (0 B per conn).
@@ -68,7 +68,7 @@ checkfree fn airbrake_reset(ab: Airbrake&) {
 
 // Arms the header/trailer deadline at `now_ns + timeout_ns` (saturating) and resets `cont_count`.
 checkfree fn airbrake_arm_header(ab: Airbrake&, now_ns: u64, timeout_ns: u64) -> u64 {
-    let deadline = add_sat_u64(now_ns, timeout_ns);
+    let deadline = goose_core::add_sat_u64(now_ns, timeout_ns);
     ab.header_deadline_ns = deadline;
     ab.cont_count = 0;
     return deadline;

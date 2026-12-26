@@ -17,6 +17,7 @@
 namespace wing_http2;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import core.io.molt;
 import rfc.h2;
@@ -380,14 +381,14 @@ fn clear_stream_tx_queue(slot: H2EdgeSlot&, s_idx: i32) {
             let blen = g_h2_edge_tx_chunks[ch_idx].value.buf.len;
             if off >= 0 && off < blen {
                 let rem = blen - off;
-                dropped = if dropped <= core::I64_MAX - rem { dropped + rem } else { core::I64_MAX };
+                dropped = if dropped <= goose_core::I64_MAX - rem { dropped + rem } else { goose_core::I64_MAX };
             }
         }
         off = 0;
         free_edge_tx_chunk(cur_h);
         cur_h, has_ch = core::nest_fifo_pop(g_h2_edge_tx_chunks[..], slot.stream_tx_fifo[s_idx]);
     }
-    slot.queued_tx_bytes = core::sub_sat_i64(slot.queued_tx_bytes, dropped);
+    slot.queued_tx_bytes = goose_core::sub_sat_i64(slot.queued_tx_bytes, dropped);
     slot.stream_tx_off[s_idx] = 0;
     slot.stream_tx_end[s_idx] = false;
 }
@@ -493,10 +494,10 @@ fn enqueue_edge_event(
         error_code: error_code,
     };
     let _ = core::nest_fifo_push(g_h2_edge_events[..], slot.ev_fifo, ev_h);
-    slot.queued_events = core::add_sat_i64(slot.queued_events, 1);
+    slot.queued_events = goose_core::add_sat_i64(slot.queued_events, 1);
     if chunk_h.generation != 0 {
-        slot.queued_data_chunks = core::add_sat_i64(slot.queued_data_chunks, 1);
-        slot.pending_data_bytes = core::add_sat_i64(slot.pending_data_bytes, payload.len);
+        slot.queued_data_chunks = goose_core::add_sat_i64(slot.queued_data_chunks, 1);
+        slot.pending_data_bytes = goose_core::add_sat_i64(slot.pending_data_bytes, payload.len);
     }
     return true;
 }
@@ -512,11 +513,11 @@ fn coalesce_h2_tail_data_chunk(slot: H2EdgeSlot&, stream_id: u32, payload: const
         return 0;
     }
     let ch .= g_h2_edge_data_chunks[c_idx].value;
-    let free_space = core::sub_sat_i64(ch.buf.cap, ch.buf.len);
+    let free_space = goose_core::sub_sat_i64(ch.buf.cap, ch.buf.len);
     guard free_space > 0 else { return 0; }
     let take = min(free_space, payload.len);
     guard ch.buf.try_append(payload[..take]) else { return 0; }
-    slot.pending_data_bytes = core::add_sat_i64(slot.pending_data_bytes, take);
+    slot.pending_data_bytes = goose_core::add_sat_i64(slot.pending_data_bytes, take);
     return take;
 }
 
@@ -601,8 +602,8 @@ fn append_edge_frame(
     let wo_idx = ensure_edge_wire_out(slot);
     guard wo_idx >= 0 && wo_idx < g_h2_edge_wire_outs.len else { return false; }
     let out .= g_h2_edge_wire_outs[wo_idx].value.buf;
-    let needed = core::add_sat_i64(rfc::H2_FRAME_HEADER_LEN, payload.len);
-    guard core::sub_sat_i64(out.cap, out.len) >= needed else {
+    let needed = goose_core::add_sat_i64(rfc::H2_FRAME_HEADER_LEN, payload.len);
+    guard goose_core::sub_sat_i64(out.cap, out.len) >= needed else {
         if out.len == 0 { release_edge_wire_out(slot); }
         return false;
     }
@@ -619,7 +620,7 @@ fn append_edge_frame(
         stream_id:  stream_id & 0x7FFFFFFF,
     };
     encode_frame_header_to(hdr, out);
-    guard out.len == core::add_sat_i64(mark, rfc::H2_FRAME_HEADER_LEN) else {
+    guard out.len == goose_core::add_sat_i64(mark, rfc::H2_FRAME_HEADER_LEN) else {
         return false;
     }
     if payload.len > 0 {
@@ -667,9 +668,9 @@ fn emit_initial_conn_window_update(slot: H2EdgeSlot&) {
     let init_w = slot.conn.local_initial_window_size as u64;
     let def_w: u64 = rfc::H2_DEFAULT_WINDOW_SIZE;
     guard init_w > def_w else { return; }
-    let inc = core::sub_sat_u64(init_w, def_w);
+    let inc = goose_core::sub_sat_u64(init_w, def_w);
     if emit_edge_window_update(slot, 0, inc as u32) {
-        slot.conn.conn_recv_window = core::add_sat_i64(slot.conn.conn_recv_window, inc as i64);
+        slot.conn.conn_recv_window = goose_core::add_sat_i64(slot.conn.conn_recv_window, inc as i64);
     }
 }
 
@@ -781,9 +782,9 @@ fn append_edge_hdr_buf_entry(
     extra_flags: u8 = 0,
 ) -> bool {
     let trimmed = val.trim_lws();
-    let needed = core::add_sat_i64(name.len, trimmed.len);
+    let needed = goose_core::add_sat_i64(name.len, trimmed.len);
     guard out_hb.entries.len < H2_EDGE_MAX_HEADER_ENTRIES &&
-          core::add_sat_i64(out_hb.raw.len, needed) <= http::MAX_OVERFLOW_RAW_BYTES else {
+          goose_core::add_sat_i64(out_hb.raw.len, needed) <= http::MAX_OVERFLOW_RAW_BYTES else {
         return false;
     }
     let nb = out_hb.raw.len as u16;
@@ -1269,7 +1270,7 @@ inline fn headers_priority_self_dep_error(
         return rfc::H2_ERR_NO_ERROR;
     }
     let prio_off: i64 = if (hdr.flags & rfc::H2_FLAG_PADDED) != 0 { 1 } else { 0 };
-    let dep_raw = core::read_be_u32(payload, prio_off) & 0x7FFFFFFF;
+    let dep_raw = goose_core::read_be_u32(payload, prio_off) & 0x7FFFFFFF;
     return if dep_raw == hdr.stream_id { rfc::H2_ERR_PROTOCOL_ERROR } else { rfc::H2_ERR_NO_ERROR };
 }
 
@@ -1367,13 +1368,13 @@ fn apply_local_initial_window_size(conn: Connection&, new_win: i64) {
     let delta = new_win - conn.local_initial_window_size;
     conn.local_initial_window_size = new_win;
     if delta == 0 { return; }
-    let sat_bound = if delta > 0 { core::I64_MAX - delta } else { core::I64_MIN - delta };
+    let sat_bound = if delta > 0 { goose_core::I64_MAX - delta } else { goose_core::I64_MIN - delta };
     for &st in conn.streams {
         if st.active && (st.state == StreamState.Open || st.state == StreamState.HalfClosedLocal) {
             if delta > 0 {
-                st.recv_window = if st.recv_window > sat_bound { core::I64_MAX } else { st.recv_window + delta };
+                st.recv_window = if st.recv_window > sat_bound { goose_core::I64_MAX } else { st.recv_window + delta };
             } else {
-                st.recv_window = if st.recv_window < sat_bound { core::I64_MIN } else { st.recv_window + delta };
+                st.recv_window = if st.recv_window < sat_bound { goose_core::I64_MIN } else { st.recv_window + delta };
             }
         }
     }
@@ -1420,8 +1421,8 @@ fn ingest_edge_settings_frame(slot: H2EdgeSlot&, hdr: const FrameHeader&, payloa
     let plen = payload.len;
     var i: i64 = 0;
     while i <= plen - 6 {
-        let param_id = core::read_be_u16(payload, i);
-        let val = core::read_be_u32(payload, i + 2);
+        let param_id = goose_core::read_be_u16(payload, i);
+        let val = goose_core::read_be_u32(payload, i + 2);
         let err = apply_single_edge_setting(slot, param_id, val);
         if err != rfc::H2_ERR_NO_ERROR {
             return fail_edge_connection(slot, err);
@@ -1433,12 +1434,12 @@ fn ingest_edge_settings_frame(slot: H2EdgeSlot&, hdr: const FrameHeader&, payloa
     guard append_edge_frame(slot, rfc::H2_FRAME_SETTINGS, rfc::H2_FLAG_ACK, 0, "") else {
         return fail_edge_connection(slot, rfc::H2_ERR_INTERNAL_ERROR);
     }
-    slot.queued_control_acks = core::add_sat_u32(slot.queued_control_acks, 1);
+    slot.queued_control_acks = goose_core::add_sat_u32(slot.queued_control_acks, 1);
     return true;
 }
 
 fn ingest_edge_window_update(slot: H2EdgeSlot&, hdr: const FrameHeader&, payload: const u8[:]) -> bool {
-    let inc = core::read_be_u32(payload, 0) & 0x7FFFFFFF;
+    let inc = goose_core::read_be_u32(payload, 0) & 0x7FFFFFFF;
     let wu_err = apply_window_update(slot.conn, hdr.stream_id, inc);
     guard wu_err != rfc::H2_ERR_NO_ERROR else { return true; }
 
@@ -1460,8 +1461,8 @@ fn flush_edge_conn_recv_window(slot: H2EdgeSlot&) {
     guard slot.conn.unclaimed_recv_window >= thresh else { return; }
     let upd_i64 = min(slot.conn.unclaimed_recv_window, max_win);
     if upd_i64 > 0 && emit_edge_window_update(slot, 0, upd_i64 as u32) {
-        slot.conn.conn_recv_window = core::add_sat_i64(slot.conn.conn_recv_window, upd_i64);
-        slot.conn.unclaimed_recv_window = core::sub_sat_i64(slot.conn.unclaimed_recv_window, upd_i64);
+        slot.conn.conn_recv_window = goose_core::add_sat_i64(slot.conn.conn_recv_window, upd_i64);
+        slot.conn.unclaimed_recv_window = goose_core::sub_sat_i64(slot.conn.unclaimed_recv_window, upd_i64);
     }
 }
 
@@ -1482,8 +1483,8 @@ fn flush_edge_stream_recv_window(slot: H2EdgeSlot&, stream_id: u32) {
             return;
         }
         let st .= slot.conn.streams[s_idx];
-        st.recv_window = core::add_sat_i64(st.recv_window, s_upd);
-        slot.stream_unclaimed_rx[s_idx] = core::sub_sat_i64(next_u, s_upd);
+        st.recv_window = goose_core::add_sat_i64(st.recv_window, s_upd);
+        slot.stream_unclaimed_rx[s_idx] = goose_core::sub_sat_i64(next_u, s_upd);
     }
 }
 
@@ -1503,7 +1504,7 @@ fn flush_deferred_edge_recv_windows(slot: H2EdgeSlot&) {
 
 fn replenish_edge_conn_recv_window(slot: H2EdgeSlot&, consumed_len: u32) {
     guard consumed_len > 0 else { return; }
-    slot.conn.unclaimed_recv_window = core::add_sat_i64(slot.conn.unclaimed_recv_window, consumed_len);
+    slot.conn.unclaimed_recv_window = goose_core::add_sat_i64(slot.conn.unclaimed_recv_window, consumed_len);
     guard slot.pending_data_bytes <= H2_EDGE_MAX_UNPOLLED_REPLENISH_BYTES else { return; }
     flush_edge_conn_recv_window(slot);
 }
@@ -1519,7 +1520,7 @@ fn replenish_edge_recv_windows(slot: H2EdgeSlot&, hdr: const FrameHeader&) {
         slot.stream_unclaimed_id[s_idx] = hdr.stream_id;
         slot.stream_unclaimed_rx[s_idx] = 0;
     }
-    slot.stream_unclaimed_rx[s_idx] = core::add_sat_i64(slot.stream_unclaimed_rx[s_idx], hdr.length);
+    slot.stream_unclaimed_rx[s_idx] = goose_core::add_sat_i64(slot.stream_unclaimed_rx[s_idx], hdr.length);
     guard slot.pending_data_bytes <= H2_EDGE_MAX_UNPOLLED_REPLENISH_BYTES else { return; }
     flush_edge_stream_recv_window(slot, hdr.stream_id);
 }
@@ -1564,8 +1565,8 @@ fn ingest_edge_data_frame(slot: H2EdgeSlot&, hdr: const FrameHeader&, payload: c
 }
 
 fn ingest_edge_goaway_frame(slot: H2EdgeSlot&, payload: const u8[:]) -> bool {
-    let last_sid = core::read_be_u32(payload, 0);
-    let err_code = core::read_be_u32(payload, 4);
+    let last_sid = goose_core::read_be_u32(payload, 0);
+    let err_code = goose_core::read_be_u32(payload, 4);
     let g_err = apply_goaway(slot.conn, last_sid, err_code);
     if g_err != rfc::H2_ERR_NO_ERROR {
         return fail_edge_connection(slot, g_err);
@@ -1631,7 +1632,7 @@ fn step_refused_continuation(
     if hdr.length == 0 && (hdr.flags & rfc::H2_FLAG_END_HEADERS) == 0 {
         return fail_edge_connection(slot, rfc::H2_ERR_PROTOCOL_ERROR);
     }
-    if core::sub_sat_u64(now_ms, slot.refused_cont_start_ms) > slot.conn.max_header_block_duration_ms {
+    if goose_core::sub_sat_u64(now_ms, slot.refused_cont_start_ms) > slot.conn.max_header_block_duration_ms {
         return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
     }
     let acc_idx = ensure_edge_hdr_accum(slot);
@@ -1639,9 +1640,9 @@ fn step_refused_continuation(
         return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
     }
     let acc .= g_h2_edge_hdr_accums[acc_idx].value.buf;
-    let next_cnt = core::add_sat_u32(slot.refused_cont_frames_cnt, 1);
+    let next_cnt = goose_core::add_sat_u32(slot.refused_cont_frames_cnt, 1);
     let max_hdr: i64 = slot.conn.max_header_list_size;
-    let next_sz = core::add_sat_i64(acc.len, hdr.length);
+    let next_sz = goose_core::add_sat_i64(acc.len, hdr.length);
     if next_cnt > MAX_CONT_FRAMES_LIMIT || next_sz > max_hdr {
         return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
     }
@@ -1752,7 +1753,7 @@ fn ingest_edge_priority_frame(slot: H2EdgeSlot&, hdr: const FrameHeader&, payloa
     guard payload.len == 5 else {
         return reject_edge_stream(slot, hdr.stream_id, rfc::H2_ERR_FRAME_SIZE_ERROR);
     }
-    let dep_raw = core::read_be_u32(payload, 0) & 0x7FFFFFFF;
+    let dep_raw = goose_core::read_be_u32(payload, 0) & 0x7FFFFFFF;
     if !slot.conn.no_rfc7540_priorities && dep_raw == hdr.stream_id {
         return reject_edge_stream(slot, hdr.stream_id, rfc::H2_ERR_PROTOCOL_ERROR);
     }
@@ -1790,11 +1791,11 @@ fn ingest_edge_ping_frame(slot: H2EdgeSlot&, hdr: const FrameHeader&, payload: c
         guard append_edge_frame(slot, rfc::H2_FRAME_PING, rfc::H2_FLAG_ACK, 0, payload) else {
             return fail_edge_connection(slot, rfc::H2_ERR_INTERNAL_ERROR);
         }
-        slot.queued_control_acks = core::add_sat_u32(slot.queued_control_acks, 1);
+        slot.queued_control_acks = goose_core::add_sat_u32(slot.queued_control_acks, 1);
         return true;
     }
     guard slot.conn.shutdown_notice_sent && !slot.conn.goaway_sent else { return true; }
-    let ack_opaque = core::read_be_u64(payload, 0);
+    let ack_opaque = goose_core::read_be_u64(payload, 0);
     guard ack_opaque == slot.conn.shutdown_ping_opaque else { return true; }
     guard emit_edge_goaway(slot, slot.shutdown_error_code) else {
         return fail_edge_connection(slot, rfc::H2_ERR_INTERNAL_ERROR);
@@ -1903,7 +1904,7 @@ fn dispatch_edge_frame(slot: H2EdgeSlot&, raw_frame: const u8[:], now_ms: u64) -
     if hdr.frame_type == rfc::H2_FRAME_RST_STREAM {
         let no_hdr = core::NestHandle { .. };
         guard enqueue_edge_event(
-            slot, H2EdgeEventKind.StreamReset, hdr.stream_id, no_hdr, "", false, core::read_be_u32(payload, 0),
+            slot, H2EdgeEventKind.StreamReset, hdr.stream_id, no_hdr, "", false, goose_core::read_be_u32(payload, 0),
         ) else {
             return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
         }
@@ -2665,14 +2666,14 @@ fn pop_edge_event_head(
     guard has_ev && ev_idx >= 0 && ev_idx < g_h2_edge_events.len else { return false; }
 
     let node = g_h2_edge_events[ev_idx].value;
-    slot.queued_events = core::sub_sat_i64(slot.queued_events, 1);
+    slot.queued_events = goose_core::sub_sat_i64(slot.queued_events, 1);
     let c_idx = core::nest_lookup(g_h2_edge_data_chunks[..], node.chunk_h);
     if c_idx >= 0 && c_idx < g_h2_edge_data_chunks.len {
         let chunk_len = g_h2_edge_data_chunks[c_idx].value.buf.len;
         slot.ev_data_h = node.chunk_h;
         g_h2_edge_events[ev_idx].value.chunk_h = core::NestHandle { .. };
-        slot.queued_data_chunks = core::sub_sat_i64(slot.queued_data_chunks, 1);
-        slot.pending_data_bytes = core::sub_sat_i64(slot.pending_data_bytes, chunk_len);
+        slot.queued_data_chunks = goose_core::sub_sat_i64(slot.queued_data_chunks, 1);
+        slot.pending_data_bytes = goose_core::sub_sat_i64(slot.pending_data_bytes, chunk_len);
         if !slot.conn_failed && slot.pending_data_bytes <= H2_EDGE_MAX_UNPOLLED_REPLENISH_BYTES {
             flush_deferred_edge_recv_windows(slot);
         }
@@ -3027,8 +3028,8 @@ const H2_EDGE_CTRL_HEADROOM: i64 = 4096;
 
 fn send_edge_zero_data(slot: H2EdgeSlot&, stream_id: u32, end_stream: bool) -> i64, bool {
     guard end_stream else { return 0, true; }
-    let min_needed = core::add_sat_i64(H2_EDGE_CTRL_HEADROOM, rfc::H2_FRAME_HEADER_LEN);
-    guard core::sub_sat_i64(H2_EDGE_WIRE_OUT_CAP, edge_wire_out_len(slot)) >= min_needed else {
+    let min_needed = goose_core::add_sat_i64(H2_EDGE_CTRL_HEADROOM, rfc::H2_FRAME_HEADER_LEN);
+    guard goose_core::sub_sat_i64(H2_EDGE_WIRE_OUT_CAP, edge_wire_out_len(slot)) >= min_needed else {
         return 0, false;
     }
     guard append_edge_frame(slot, rfc::H2_FRAME_DATA, rfc::H2_FLAG_END_STREAM, stream_id, "") else {
@@ -3160,7 +3161,7 @@ fn emit_scheduled_stream_bytes(slot: H2EdgeSlot&, s_idx: i32, stream_id: u32, al
     guard s_idx >= 0 && s_idx < 128 && allowed > 0 else { return 0; }
     let head = slot.stream_tx_fifo[s_idx].head as i64;
     guard head >= 0 && head < g_h2_edge_tx_chunks.len else { return 0; }
-    let rem_first = core::sub_sat_i64(g_h2_edge_tx_chunks[head].value.buf.len, slot.stream_tx_off[s_idx]);
+    let rem_first = goose_core::sub_sat_i64(g_h2_edge_tx_chunks[head].value.buf.len, slot.stream_tx_off[s_idx]);
     if allowed <= rem_first {
         return emit_single_tx_chunk(slot, s_idx, stream_id, allowed);
     }
@@ -3260,7 +3261,7 @@ fn queue_stream_tx_chunks(
     if end_stream && off == data.len {
         slot.stream_tx_end[s_idx] = true;
     }
-    slot.queued_tx_bytes = core::add_sat_i64(slot.queued_tx_bytes, off);
+    slot.queued_tx_bytes = goose_core::add_sat_i64(slot.queued_tx_bytes, off);
     let _ = enqueue_stream_send_bytes(slot.conn, stream_id, off as u32);
     return off, true;
 }

@@ -7,6 +7,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -306,8 +308,8 @@ fn test_wire_h1_and_exchange(t: lit::T&) {
 
         var wire_out: u8[..4096] = [];
         sub.assert_true(wire::encode_h1_request("POST", "/api?a=1", "example.com", hdrs, "body", wire::H1HeaderFilterMode.StripHopByHop, wire_out), "encode H1 request StripHopByHop");
-        sub.assert_false(core::contains(wire_out[..], "x-hop:"), "hop-by-hop stripped");
-        sub.assert_true(core::contains(wire_out[..], "Content-Length: 4\r\n"), "auto Content-Length");
+        sub.assert_false(goose_core::contains(wire_out[..], "x-hop:"), "hop-by-hop stripped");
+        sub.assert_true(goose_core::contains(wire_out[..], "Content-Length: 4\r\n"), "auto Content-Length");
 
         // HTTP/1.1 without Host rejected; HTTP/1.0 with TE rejected; CRLF injection rejected
         let empty_h = http::HeaderMap { .. };
@@ -344,8 +346,8 @@ fn test_wire_h1_and_exchange(t: lit::T&) {
         sub.assert_false(bad_fn, "leading colon rejected");
 
         // serialize_h1_request (CONNECT, POST zero CL, TRACE with body rejected)
-        let url_val, uerr = core::parse_url("https://api.example.com/v1?q=2");
-        sub.assert_true(uerr == core::UrlParseError.None, "parse url");
+        let url_val, uerr = url::parse("https://api.example.com/v1?q=2");
+        sub.assert_true(uerr == url::ParseError.None, "parse url");
         var req = http::Request { method: "POST", .. };
         sub.assert_true(wing::serialize_h1_request(req, url_val, wire_out), "serialize POST 0 CL");
         var conn_req = http::Request { method: "CONNECT", .. };
@@ -445,7 +447,7 @@ fn test_h1_stream_connect_handoff(t: lit::T&) {
         var t1 = wire::H1StreamTransport<MockConnectIo> { io: io1, timeout_ms: 1000 };
         var res1 = http::Response { .. };
         sub.assert_true(is_layer_continue(wire::send_exchange(t1, req, res1)), "CONNECT 200 ok");
-        sub.assert_true(core::starts_with(t1.io.tx[..], "CONNECT tunnel.example.com:443 HTTP/1.1\r\n"), "request line");
+        sub.assert_true(goose_core::starts_with(t1.io.tx[..], "CONNECT tunnel.example.com:443 HTTP/1.1\r\n"), "request line");
         sub.assert_true(res1.status_code == 200 && res1.body.len == 0, "no banner leak into res.body");
         sub.assert_bytes_eq(t1.pending_tunnel_rx[..], "SSH-2.0-TUNNEL-BANNER\r\n", "post-header bytes retained");
 

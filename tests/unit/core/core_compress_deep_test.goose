@@ -8,8 +8,10 @@
 // RUN: %t.exe
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import core from "../../..";
+import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 
@@ -82,7 +84,7 @@ fn test_zstd_full_suite(t: lit::T&) {
         var out: u8[>..] = [];
         let ok_d, err_d = core::zstd_decompress_with_dict(ZSTD_DICT_FRAME[..], ZSTD_DICT[..], out);
         sub.assert_true(ok_d && core::ok(err_d));
-        sub.assert_true(core::starts_with(out[..], "the quick brown fox"));
+        sub.assert_true(goose_core::starts_with(out[..], "the quick brown fox"));
 
         out.clear();
         let ok_h, err_h = core::zstd_decompress(ZSTD_HUF_FRAME[..], out);
@@ -137,7 +139,7 @@ fn test_brotli_and_dict_transforms(t: lit::T&) {
         var out: u8[>..] = [];
         let ok_br, err_br = core::brotli_decompress(BR_Q9[..], out);
         sub.assert_true(ok_br && core::ok(err_br));
-        sub.assert_true(core::contains(out[..], "RANDOM_UPPERCASE_WORDS"));
+        sub.assert_true(goose_core::contains(out[..], "RANDOM_UPPERCASE_WORDS"));
 
         let ok_bomb, err_bomb = core::brotli_decompress_with_limit(BR_Q9[..], out, 16);
         sub.assert_false(ok_bomb);

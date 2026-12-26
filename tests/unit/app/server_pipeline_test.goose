@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace core = wing_core;
@@ -929,7 +931,7 @@ fn test_nginx_harmony_invariants(t: lit::T&) {
         var out3: u8[..1024] = [];
         let outcome3, _ = server::handle_connection_wire(server, "127.0.0.1", req3[..], 1000000000, out3);
         sub.assert_true(outcome3 == server::PipelineOutcome.RateLimited, "second request from 203.0.113.195 is rate-limited");
-        sub.assert_true(core::contains(out3[..], "429 Too Many Requests"), "response contains 429 status line");
+        sub.assert_true(goose_core::contains(out3[..], "429 Too Many Requests"), "response contains 429 status line");
     };
 
     t.run("2. X-Forwarded-For comma-separated list extraction") { sub =>
@@ -1016,8 +1018,8 @@ fn test_nginx_harmony_invariants(t: lit::T&) {
         var out: u8[..1024] = [];
         let _, ok = server::handle_connection_wire(server, "127.0.0.1", req[..], 1000000000, out);
         sub.assert_true(ok, "request processed");
-        sub.assert_true(core::contains(out[..], "Connection: close\r\n") || core::contains(out[..], "connection: close\r\n"), "response must contain Connection: close");
-        sub.assert_false(core::contains(out[..], "Connection: keep-alive\r\n"), "response must NOT contain Connection: keep-alive");
+        sub.assert_true(goose_core::contains(out[..], "Connection: close\r\n") || goose_core::contains(out[..], "connection: close\r\n"), "response must contain Connection: close");
+        sub.assert_false(goose_core::contains(out[..], "Connection: keep-alive\r\n"), "response must NOT contain Connection: keep-alive");
     };
 
     t.run("5. HTTP/1.0 without keep-alive echoes Connection: close") { sub =>
@@ -1029,8 +1031,8 @@ fn test_nginx_harmony_invariants(t: lit::T&) {
         var out: u8[..1024] = [];
         let _, ok = server::handle_connection_wire(server, "127.0.0.1", req[..], 1000000000, out);
         sub.assert_true(ok, "request processed");
-        sub.assert_true(core::contains(out[..], "Connection: close\r\n") || core::contains(out[..], "connection: close\r\n"), "HTTP/1.0 response must contain Connection: close");
-        sub.assert_false(core::contains(out[..], "Connection: keep-alive\r\n"), "HTTP/1.0 response must NOT contain Connection: keep-alive");
+        sub.assert_true(goose_core::contains(out[..], "Connection: close\r\n") || goose_core::contains(out[..], "connection: close\r\n"), "HTTP/1.0 response must contain Connection: close");
+        sub.assert_false(goose_core::contains(out[..], "Connection: keep-alive\r\n"), "HTTP/1.0 response must NOT contain Connection: keep-alive");
     };
 
     t.run("6. HTTP/1.0 with Connection: keep-alive maintains keep-alive") { sub =>
@@ -1042,7 +1044,7 @@ fn test_nginx_harmony_invariants(t: lit::T&) {
         var out: u8[..1024] = [];
         let _, ok = server::handle_connection_wire(server, "127.0.0.1", req[..], 1000000000, out);
         sub.assert_true(ok, "request processed");
-        sub.assert_true(core::contains(out[..], "Connection: keep-alive\r\n"), "explicit keep-alive preserved in HTTP/1.0");
+        sub.assert_true(goose_core::contains(out[..], "Connection: keep-alive\r\n"), "explicit keep-alive preserved in HTTP/1.0");
     };
 
     t.run("7. SSE init_response sets X-Accel-Buffering: no") { sub =>
@@ -1190,7 +1192,7 @@ fn test_server_audit_regressions(t: lit::T&) {
         let outcome_h, ok_h = server::handle_connection_wire(server, "127.0.0.1", head_req, 1000000000, head_out);
         sub.assert_true(ok_h && outcome_h == server::PipelineOutcome.Handled, "HEAD request handled");
         sub.assert_contains(head_out[..], "Content-Length: 13\r\n", "HEAD response preserves GET Content-Length: 13");
-        sub.assert_false(core::contains(head_out[..], "Content-Length: 0\r\n"), "HEAD response must NOT also emit Content-Length: 0");
+        sub.assert_false(goose_core::contains(head_out[..], "Content-Length: 0\r\n"), "HEAD response must NOT also emit Content-Length: 0");
 
         // F015: Rejected CORS preflight must short-circuit and NOT fall through to route handler
         let quota = security::new_gcra_quota(100, wing::secs(1), 10);
@@ -1258,7 +1260,7 @@ fn test_server_audit_regressions(t: lit::T&) {
         // F029: OPTIONS * on router with a single route in a method tree
         let m_star = server::match_route(router, "OPTIONS", "*", params);
         let ok_star = match m_star {
-            OptionsStar opt => core::contains(opt.allow_header[..], "POST"),
+            OptionsStar opt => goose_core::contains(opt.allow_header[..], "POST"),
             _ => false,
         };
         sub.assert_true(ok_star, "OPTIONS * returns OptionsStar including POST when POST tree has a single root route");
@@ -1285,7 +1287,7 @@ fn test_server_audit_regressions(t: lit::T&) {
         var custom_wire: u8[..512] = [];
         server::serialize_http1_response(res_custom, "goose-wing", custom_wire);
         sub.assert_contains(custom_wire[..], "X-Custom-Tag: my-val\r\n", "Custom header preserved");
-        sub.assert_false(core::contains(custom_wire[..], "Content-Type: my-val\r\n"), "Custom header not rewritten to Content-Type");
+        sub.assert_false(goose_core::contains(custom_wire[..], "Content-Type: my-val\r\n"), "Custom header not rewritten to Content-Type");
 
         // F048: handle_connection_pipe on invalid first request must emit exactly ONE HTTP/1.1 400 Bad Request
         var server = server::new_http_server("127.0.0.1", 8080);
@@ -1666,7 +1668,7 @@ fn test_srv_reg1_s3a(t: lit::T&) {
         let outcome_h, ok_h = server::handle_connection_wire(server, "127.0.0.1", head_req, 1000000000, head_out);
         sub.assert_true(ok_h && outcome_h == server::PipelineOutcome.Handled, "HEAD request handled");
         sub.assert_contains(head_out[..], "Content-Length: 13\r\n", "HEAD response preserves GET Content-Length: 13");
-        sub.assert_false(core::contains(head_out[..], "Content-Length: 0\r\n"), "HEAD response must NOT also emit Content-Length: 0");
+        sub.assert_false(goose_core::contains(head_out[..], "Content-Length: 0\r\n"), "HEAD response must NOT also emit Content-Length: 0");
     };
 }
 
@@ -1743,7 +1745,7 @@ fn test_srv_reg1_s4(t: lit::T&) {
         // F029: OPTIONS * on router with a single route in a method tree
         let m_star = server::match_route(router, "OPTIONS", "*", params);
         let ok_star = match m_star {
-            OptionsStar opt => core::contains(opt.allow_header[..], "POST"),
+            OptionsStar opt => goose_core::contains(opt.allow_header[..], "POST"),
             _ => false,
         };
         sub.assert_true(ok_star, "OPTIONS * returns OptionsStar including POST when POST tree has a single root route");
@@ -1775,7 +1777,7 @@ fn test_srv_reg1_s5a(t: lit::T&) {
         var custom_wire: u8[..512] = [];
         server::serialize_http1_response(res_custom, "goose-wing", custom_wire);
         sub.assert_contains(custom_wire[..], "X-Custom-Tag: my-val\r\n", "Custom header preserved");
-        sub.assert_false(core::contains(custom_wire[..], "Content-Type: my-val\r\n"), "Custom header not rewritten to Content-Type");
+        sub.assert_false(goose_core::contains(custom_wire[..], "Content-Type: my-val\r\n"), "Custom header not rewritten to Content-Type");
 
         // F051: serve_static_mmap_file on a file < 4096 bytes ("version.txt") must include the file body!
         var mmap_wire: u8[>..] = [];
@@ -1875,7 +1877,7 @@ fn srv_reg1_run_round2_part1b(t: lit::T&) {
         for h_i in 32 {
             var hname: u8[..64] = [];
             hname.append("x-custom-");
-            core::fast_u64toa(h_i as u64, hname);
+            goose_core::fast_u64toa(h_i as u64, hname);
             http::append_header(st_full.headers, hname[..], "v");
         }
         var req_h2_full = http::new_request("GET", "/test");
@@ -2136,7 +2138,7 @@ fn test_srv_reg2_r2_h2_multiplexer(t: lit::T&) {
         wire_out.clear();
         let _, ok_wu5 = server_internal::handle_h2_server_ingress(sess, pipeline, timer, "127.0.0.1", wu5[..], 1000, wire_out);
         sub.assert_true(ok_wu5, "Stream 5 WINDOW_UPDATE handled");
-        sub.assert_false(core::contains(wire_out[..], "LEAKED_REQ_BYTES"), "Request body must NEVER leak into response DATA");
+        sub.assert_false(goose_core::contains(wire_out[..], "LEAKED_REQ_BYTES"), "Request body must NEVER leak into response DATA");
         sub.assert_true(wire_out.len >= 9000, "Remaining 9000 response bytes flushed after WINDOW_UPDATE");
     };
 }
@@ -2220,7 +2222,7 @@ fn test_srv_reg2_r4_server_wire(t: lit::T&) {
 
         // F018: is_http1_request_ready must immediately return true on unsupported Transfer-Encoding: gzip
         let te_gzip = "POST /upload HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: gzip\r\n\r\n";
-        let te_hdr_end = core::find(te_gzip, "\r\n\r\n");
+        let te_hdr_end = goose_core::find(te_gzip, "\r\n\r\n");
         sub.assert_true(server::is_http1_request_ready(te_gzip, te_hdr_end), "Unsupported TE: gzip is immediately ready for 501/400 rejection");
 
         // F019: remove_header("Content-Type") must clear HDR_PRESENCE_CONTENT_TYPE so serialize_http1_headers does not corrupt header 0
@@ -2230,17 +2232,17 @@ fn test_srv_reg2_r4_server_wire(t: lit::T&) {
         http::set_header(res, "X-Custom", "MyVal");
         var wire_res: u8[..512] = [];
         server::serialize_http1_response(res, "goose-wing/1.0", wire_res);
-        sub.assert_true(core::contains(wire_res[..], "X-Custom: MyVal\r\n"), "X-Custom header preserved after remove_header(Content-Type)");
+        sub.assert_true(goose_core::contains(wire_res[..], "X-Custom: MyVal\r\n"), "X-Custom header preserved after remove_header(Content-Type)");
 
         // F021: is_http1_request_ready on chunked body with trailers and on chunked body containing "0\r\n\r\n" inside data
         let chunk_with_trailer_partial = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-Trailer: 1\r\n";
         let chunk_with_trailer_done = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-Trailer: 1\r\n\r\n";
-        let tr_hdr_end = core::find(chunk_with_trailer_partial, "\r\n\r\n");
+        let tr_hdr_end = goose_core::find(chunk_with_trailer_partial, "\r\n\r\n");
         sub.assert_false(server::is_http1_request_ready(chunk_with_trailer_partial, tr_hdr_end), "Incomplete chunked trailer not ready");
         sub.assert_true(server::is_http1_request_ready(chunk_with_trailer_done, tr_hdr_end), "Complete chunked trailer is ready");
 
         let chunk_embedded_zero = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n0\r\n\r\nabc";
-        let emb_hdr_end = core::find(chunk_embedded_zero, "\r\n\r\n");
+        let emb_hdr_end = goose_core::find(chunk_embedded_zero, "\r\n\r\n");
         sub.assert_false(server::is_http1_request_ready(chunk_embedded_zero, emb_hdr_end), "Embedded 0\\r\\n\\r\\n inside unfinished chunk data must not trigger ready");
     };
 }
@@ -2495,8 +2497,8 @@ fn test_srv_reg3_r4_server_wire(t: lit::T&) {
         http::set_header(res_304, "Server", "custom-srv");
         var wire_304: u8[..512] = [];
         server::end_without_body(res_304, "goose-wing/1.0", wire_304, 128);
-        sub.assert_true(core::contains(wire_304[..], "Content-Length: 128\r\n"), "304 response preserves explicit Content-Length from end_without_body");
-        sub.assert_false(core::contains(wire_304[..], "Server: goose-wing/1.0\r\n"), "Custom Server header suppresses duplicate default Server header");
+        sub.assert_true(goose_core::contains(wire_304[..], "Content-Length: 128\r\n"), "304 response preserves explicit Content-Length from end_without_body");
+        sub.assert_false(goose_core::contains(wire_304[..], "Server: goose-wing/1.0\r\n"), "Custom Server header suppresses duplicate default Server header");
 
         // F012d: accept_encoding_has_token must reject q=0 and response_wire_has_connection_close must detect close in 2nd pipelined response
         sub.assert_false(http::accept_encoding_has_token("dcz;q=0, gzip", "dcz"), "dcz;q=0 must not match accept_encoding_has_token");
@@ -2524,7 +2526,7 @@ fn test_srv_reg3_r4_server_wire(t: lit::T&) {
         let out_sec = server::execute_pipeline(cfg, timer, "127.0.0.1", req_sec, 1000000000, res_sec, fut);
         sub.assert_true(out_sec == server::PipelineOutcome.Handled, "security.txt request handled");
         sub.assert_eq(res_sec.status_code, 200, "security.txt returned 200");
-        sub.assert_true(core::contains(res_sec.text(), "Contact: mailto:sec@example.com"), "security.txt formatted body");
+        sub.assert_true(goose_core::contains(res_sec.text(), "Contact: mailto:sec@example.com"), "security.txt formatted body");
 
         // 2. Content-Digest mismatch emits RFC 9457 ProblemDetails 400 response
         var req_bad_dig = http::new_request("POST", "/submit");
@@ -2533,7 +2535,7 @@ fn test_srv_reg3_r4_server_wire(t: lit::T&) {
         var res_bad_dig = http::Response { .. };
         let _ = server::execute_pipeline(cfg, timer, "127.0.0.1", req_bad_dig, 2000000000, res_bad_dig, fut);
         sub.assert_eq(res_bad_dig.status_code, 400, "Invalid Content-Digest rejected with 400");
-        sub.assert_true(core::contains(res_bad_dig.text(), "Content-Digest verification failed"), "RFC 9457 ProblemDetails body emitted");
+        sub.assert_true(goose_core::contains(res_bad_dig.text(), "Content-Digest verification failed"), "RFC 9457 ProblemDetails body emitted");
 
         // 3. Route Not Found emits RFC 9457 ProblemDetails 404 response
         var req_404 = http::new_request("GET", "/nonexistent");

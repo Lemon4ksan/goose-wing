@@ -14,6 +14,8 @@
 namespace wing_http_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import http.cache.cache_control;
@@ -48,7 +50,7 @@ fn parse_field_names(raw_val: const u8[:], out_fields: u8[..64][..16]&, overflow
     }
 
     var added_any = false;
-    var tok = core::make_byte_tokenizer(s, ',');
+    var tok = goose_core::make_byte_tokenizer(s, ',');
     loop {
         let name_tok, ok = tok.token_next();
         guard ok else { break; }
@@ -202,10 +204,10 @@ fn hash_fnv1a(s: const u8[:]) -> u32 {
 
 inline fn advance_monotonic_for_age(cur_ts: http::CacheTimestamps&, cur_now_sec: i64, orig_now_sec: i64) {
     if cur_ts.has_monotonic {
-        let diff_sec = core::sub_sat_i64(cur_now_sec, orig_now_sec);
+        let diff_sec = goose_core::sub_sat_i64(cur_now_sec, orig_now_sec);
         if diff_sec > 0 {
-            let delta_ns = core::mul_sat_u64(diff_sec as u64, 1000000000);
-            cur_ts.now_mono_ns = core::add_sat_u64(cur_ts.now_mono_ns, delta_ns);
+            let delta_ns = goose_core::mul_sat_u64(diff_sec as u64, 1000000000);
+            cur_ts.now_mono_ns = goose_core::add_sat_u64(cur_ts.now_mono_ns, delta_ns);
         }
     }
 }
@@ -224,8 +226,8 @@ checkfree fn append_cache_known_header(
     slot:  u8,
     hname: u32,
 ) -> bool {
-    let needed = core::add_sat_i64(name.len, val.len);
-    guard map.entries.len < 128 && core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else {
+    let needed = goose_core::add_sat_i64(name.len, val.len);
+    guard map.entries.len < 128 && goose_core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else {
         return false;
     }
     if slot < 64 && map.inline_slots[slot as i64] != 0xFF {
@@ -383,7 +385,7 @@ fn entry_to_response(entry: const http::CachedEntry&, cur_now_sec: i64, out_resp
 
 inline fn try_acquire_matching_slot(slot: http::WriterSlot&, now_ms: i64, eff_timeout: i64) -> bool {
     if slot.active && slot.status == http::CacheLockStatus.Waiting {
-        let elapsed = core::sub_sat_i64(now_ms, slot.acquired_at_ms);
+        let elapsed = goose_core::sub_sat_i64(now_ms, slot.acquired_at_ms);
         guard elapsed >= slot.age_timeout_ms else { return false; }
         slot.status = http::CacheLockStatus.Waiting;
         slot.acquired_at_ms = now_ms;
@@ -504,8 +506,8 @@ inline fn has_unsafe_target_encoding(raw_url: const u8[:]) -> bool {
 }
 
 // Returns the normalized href of a parsed URL with any `#fragment` stripped.
-inline fn href_without_fragment(u: const core::Url&) -> const u8[:] {
-    let full = core::href(u);
+inline fn href_without_fragment(u: const url::Url&) -> const u8[:] {
+    let full = url::href(u);
     let hs = u.hash_start as i64;
     guard hs >= 0 && hs <= full.len else { return full; }
     return full[..hs];
@@ -513,11 +515,11 @@ inline fn href_without_fragment(u: const core::Url&) -> const u8[:] {
 
 // RFC 3986 Section 3.1: Scheme - Matches `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`.
 inline fn has_url_scheme_prefix(s: const u8[:]) -> bool {
-    guard s.len >= 2 && core::is_ascii_alpha(s[0]) else { return false; }
+    guard s.len >= 2 && goose_core::is_ascii_alpha(s[0]) else { return false; }
     for i in 1..s.len {
         let b = s[i];
         if b == ':' { return true; }
-        let ok_ch = core::is_ascii_alphanumeric(b) || b == '+' || b == '-' || b == '.';
+        let ok_ch = goose_core::is_ascii_alphanumeric(b) || b == '+' || b == '-' || b == '.';
         if !ok_ch { return false; }
     }
     return false;
@@ -525,20 +527,20 @@ inline fn has_url_scheme_prefix(s: const u8[:]) -> bool {
 
 inline fn canonicalize_relative_cache_url(raw_url: const u8[:], out: u8[..2048]&) -> bool {
     guard !(raw_url.len >= 2 && raw_url[1] == '\\') else { return false; }
-    let base_u, err_b = core::parse_url("http://cache.invalid");
-    guard err_b == core::UrlParseError.None && base_u.valid else { return false; }
-    let rel_u, err_r = core::parse_url_with_base(raw_url, base_u);
-    guard err_r == core::UrlParseError.None && rel_u.valid else { return false; }
-    let path_part = core::pathname(rel_u);
+    let base_u, err_b = url::parse("http://cache.invalid");
+    guard err_b == url::ParseError.None && base_u.valid else { return false; }
+    let rel_u, err_r = url::parse_with_base(raw_url, base_u);
+    guard err_r == url::ParseError.None && rel_u.valid else { return false; }
+    let path_part = url::pathname(rel_u);
     guard !path_part.contains_byte(';') else { return false; }
     if raw_url.len >= 2 && raw_url[1] == '/' {
         let clean = href_without_fragment(rel_u);
-        let strip_off = core::add_sat_i64(rel_u.scheme_end, 1);
+        let strip_off = goose_core::add_sat_i64(rel_u.scheme_end, 1);
         guard rel_u.scheme_end > 0 && strip_off >= 0 && strip_off <= clean.len else { return false; }
         return out.try_set(clean[strip_off..]);
     }
-    guard core::hostname(rel_u) == "cache.invalid" else { return false; }
-    if !out.try_append(path_part) || !out.try_append(core::search(rel_u)) {
+    guard url::hostname(rel_u) == "cache.invalid" else { return false; }
+    if !out.try_append(path_part) || !out.try_append(url::search(rel_u)) {
         out.clear();
         return false;
     }
@@ -567,12 +569,12 @@ fn scope_origin_cache_url_by_host(
     guard candidate.try_append(scheme) else { return false; }
     guard candidate.try_append(host_raw) else { return false; }
     guard candidate.try_append(origin_key) else { return false; }
-    let parsed, err = core::parse_url(candidate[..]);
-    guard err == core::UrlParseError.None && parsed.valid else { return false; }
-    guard core::username(parsed).len == 0 && core::password(parsed).len == 0 else {
+    let parsed, err = url::parse(candidate[..]);
+    guard err == url::ParseError.None && parsed.valid else { return false; }
+    guard url::username(parsed).len == 0 && url::password(parsed).len == 0 else {
         return false;
     }
-    guard !core::pathname(parsed).contains_byte(';') else { return false; }
+    guard !url::pathname(parsed).contains_byte(';') else { return false; }
     return out.try_set(href_without_fragment(parsed));
 }
 
@@ -718,9 +720,9 @@ fn canonicalize_cache_url(raw_url: const u8[:], out: u8[..2048]&) -> bool {
     }
     guard !has_unsafe_target_encoding(raw_url) else { return false; }
     if has_url_scheme_prefix(raw_url) {
-        let parsed, err = core::parse_url(raw_url);
-        guard err == core::UrlParseError.None && parsed.valid else { return false; }
-        guard !core::pathname(parsed).contains_byte(';') else { return false; }
+        let parsed, err = url::parse(raw_url);
+        guard err == url::ParseError.None && parsed.valid else { return false; }
+        guard !url::pathname(parsed).contains_byte(';') else { return false; }
         return out.try_set(href_without_fragment(parsed));
     }
     if raw_url[0] == '/' {
@@ -736,33 +738,33 @@ fn canonicalize_cache_url(raw_url: const u8[:], out: u8[..2048]&) -> bool {
 // Example:
 //   raw_url = "/items?x=1"
 //   returns: url(http://cache.invalid/items?x=1), is_rel = true, ok = true
-fn parse_cache_url_for_origin(raw_url: const u8[:]) -> core::Url, bool, bool {
+fn parse_cache_url_for_origin(raw_url: const u8[:]) -> url::Url, bool, bool {
     guard raw_url.len > 0 && raw_url.len <= 2048 else {
-        return core::Url { .. }, false, false;
+        return url::Url { .. }, false, false;
     }
     if has_url_scheme_prefix(raw_url) {
-        let parsed, err = core::parse_url(raw_url);
-        return parsed, false, err == core::UrlParseError.None && parsed.valid;
+        let parsed, err = url::parse(raw_url);
+        return parsed, false, err == url::ParseError.None && parsed.valid;
     }
     guard !(raw_url.len >= 2 && raw_url[0] == '/' && (raw_url[1] == '/' || raw_url[1] == '\\')) else {
-        return core::Url { .. }, false, false;
+        return url::Url { .. }, false, false;
     }
-    let base_u, err_b = core::parse_url("http://cache.invalid");
-    guard err_b == core::UrlParseError.None && base_u.valid else {
-        return core::Url { .. }, false, false;
+    let base_u, err_b = url::parse("http://cache.invalid");
+    guard err_b == url::ParseError.None && base_u.valid else {
+        return url::Url { .. }, false, false;
     }
-    let rel_u, err_r = core::parse_url_with_base(raw_url, base_u);
-    let ok_rel = err_r == core::UrlParseError.None && rel_u.valid && core::hostname(rel_u) == "cache.invalid";
+    let rel_u, err_r = url::parse_with_base(raw_url, base_u);
+    let ok_rel = err_r == url::ParseError.None && rel_u.valid && url::hostname(rel_u) == "cache.invalid";
     if !ok_rel {
-        return core::Url { .. }, false, false;
+        return url::Url { .. }, false, false;
     }
     return rel_u, true, true;
 }
 
 fn resolve_same_origin_invalidation_key(
     header_raw:  const u8[:],
-    base_url:    const core::Url&,
-    base_orig:   const core::Origin&,
+    base_url:    const url::Url&,
+    base_orig:   const url::Origin&,
     base_is_rel: bool,
     out_key:     u8[..2048]&,
 ) -> bool {
@@ -773,13 +775,13 @@ fn resolve_same_origin_invalidation_key(
     if base_is_rel && has_url_scheme_prefix(header_raw) {
         return false;
     }
-    let target_url, err = core::parse_url_with_base(header_raw, base_url);
-    guard err == core::UrlParseError.None && target_url.valid else { return false; }
-    let target_orig = core::origin_from_url(target_url);
-    guard core::is_same_origin(target_orig, base_orig) else { return false; }
+    let target_url, err = url::parse_with_base(header_raw, base_url);
+    guard err == url::ParseError.None && target_url.valid else { return false; }
+    let target_orig = url::origin(target_url);
+    guard url::is_same_origin(target_orig, base_orig) else { return false; }
     if base_is_rel {
-        guard out_key.try_append(core::pathname(target_url)) &&
-              out_key.try_append(core::search(target_url)) else {
+        guard out_key.try_append(url::pathname(target_url)) &&
+              out_key.try_append(url::search(target_url)) else {
             return false;
         }
         committed = true;
@@ -792,12 +794,12 @@ fn resolve_same_origin_invalidation_key(
 
 inline fn is_same_cache_origin_urls(
     entry_raw:   const u8[:],
-    base_orig:   const core::Origin&,
+    base_orig:   const url::Origin&,
     base_is_rel: bool,
 ) -> bool {
     let entry_url, entry_rel, ok_u = parse_cache_url_for_origin(entry_raw);
     guard ok_u && entry_rel == base_is_rel else { return false; }
-    return core::is_same_origin(core::origin_from_url(entry_url), base_orig);
+    return url::is_same_origin(url::origin(entry_url), base_orig);
 }
 
 fn has_nonempty_header_entry(map: const http::HeaderMap&, name: const u8[:]) -> bool {
@@ -876,7 +878,7 @@ fn find_matching_entry(
 ) -> i64 {
     var matched_idx: i64 = -1;
     var has_newest_date = false;
-    var newest_date_unix: i64 = core::I64_MIN;
+    var newest_date_unix: i64 = goose_core::I64_MIN;
 
     for &entry, idx in entries {
         if !entry.is_valid || entry.security_zeroed { continue; }
@@ -1092,7 +1094,7 @@ fn evaluate_matched_cache_entry_into(
             meta.entry_idx = matched_idx;
             meta.status_code = out_resp.status_code;
             meta.revalidate_in_background = metrics.stale_while_revalidate_allowed;
-            let ttl = max(0, core::sub_sat_i64(metrics.freshness_lifetime_sec, metrics.current_age_sec));
+            let ttl = max(0, goose_core::sub_sat_i64(metrics.freshness_lifetime_sec, metrics.current_age_sec));
             attach_hit_cache_status_fast(options, ttl, out_resp);
             return meta;
         }
@@ -1121,12 +1123,12 @@ fn evaluate_matched_cache_entry_into(
 
 fn evaluate_suffix_byte_range(end_str: const u8[:], total_len: i64) -> i32, i64, i64 {
     // Defense(rfc9110-range-syntax): parse_dec_bounded rejects '+' signs, whitespace, and > I64_MAX.
-    let raw_suffix, ok_s = core::parse_dec_bounded(end_str, 19, 922337203685477580, 7);
+    let raw_suffix, ok_s = goose_core::parse_dec_bounded(end_str, 19, 922337203685477580, 7);
     guard ok_s else { return 200, 0, 0; }
     let suffix_len = raw_suffix as i64;
     if suffix_len == 0 || total_len <= 0 { return 416, 0, 0; }
     let eff_suffix = min(suffix_len, total_len);
-    return 206, core::sub_sat_i64(total_len, eff_suffix), core::sub_sat_i64(total_len, 1);
+    return 206, goose_core::sub_sat_i64(total_len, eff_suffix), goose_core::sub_sat_i64(total_len, 1);
 }
 
 // Evaluates a single byte-range-spec (`bytes=first-last`, `bytes=first-`, `bytes=-suffix`)
@@ -1144,19 +1146,19 @@ fn evaluate_single_byte_range(raw_range: const u8[:], total_len: i64) -> i32, i6
     }
 
     // Defense(rfc9110-range-syntax): parse_dec_bounded rejects '+' signs, whitespace, and > I64_MAX.
-    let raw_first, ok_f = core::parse_dec_bounded(start_str, 19, 922337203685477580, 7);
+    let raw_first, ok_f = goose_core::parse_dec_bounded(start_str, 19, 922337203685477580, 7);
     guard ok_f else { return 200, 0, 0; }
     let first_pos = raw_first as i64;
-    var last_pos = core::sub_sat_i64(total_len, 1);
+    var last_pos = goose_core::sub_sat_i64(total_len, 1);
     if end_str.len > 0 {
-        let raw_last, ok_l = core::parse_dec_bounded(end_str, 19, 922337203685477580, 7);
+        let raw_last, ok_l = goose_core::parse_dec_bounded(end_str, 19, 922337203685477580, 7);
         guard ok_l && (raw_last as i64) >= first_pos else { return 200, 0, 0; }
         last_pos = raw_last as i64;
     }
     if total_len <= 0 || first_pos >= total_len {
         return 416, 0, 0;
     }
-    return 206, first_pos, min(last_pos, core::sub_sat_i64(total_len, 1));
+    return 206, first_pos, min(last_pos, goose_core::sub_sat_i64(total_len, 1));
 }
 
 // Defense(header-cap-rollback): stage framing headers in a copied HeaderMap before mutating
@@ -1175,10 +1177,10 @@ fn try_set_range_headers(resp: http::Response&, content_range: const u8[:], cont
 
 fn populate_cached_206_response(entry: const http::CachedEntry&, first_pos: i64, last_pos: i64, resp: http::Response&) {
     let total_len = entry.body.len;
-    let slice_end = core::add_sat_i64(last_pos, 1);
+    let slice_end = goose_core::add_sat_i64(last_pos, 1);
     guard first_pos >= 0 && slice_end >= first_pos && slice_end <= entry.body.len else { return; }
     let body_slice = entry.body[first_pos..slice_end];
-    let slice_len = core::sub_sat_i64(slice_end, first_pos);
+    let slice_len = goose_core::sub_sat_i64(slice_end, first_pos);
     var cr_206: u8[..80] = "bytes ";
     first_pos.format_i64_dec(cr_206);
     cr_206.push('-');
@@ -1237,7 +1239,7 @@ fn compute_expires_lifetime(resp_headers: const http::HeaderMap&, ref_sec: i64) 
         if ok_d { base_sec = core::unix(d_time); }
     }
 
-    let diff = core::sub_sat_i64(core::unix(exp_time), base_sec);
+    let diff = goose_core::sub_sat_i64(core::unix(exp_time), base_sec);
     return max(0, diff), true;
 }
 
@@ -1262,10 +1264,10 @@ fn compute_last_modified_heuristic(
         if ok_d { base_sec = core::unix(d_time); }
     }
 
-    let delta = core::sub_sat_i64(base_sec, core::unix(lm_time));
+    let delta = goose_core::sub_sat_i64(base_sec, core::unix(lm_time));
     guard delta > 0 else { return 0; }
 
-    let heuristic = core::mul_sat_i64(delta, heuristic_fraction) / 100;
+    let heuristic = goose_core::mul_sat_i64(delta, heuristic_fraction) / 100;
     return max(0, heuristic);
 }
 
@@ -1284,7 +1286,7 @@ fn evaluate_stale_allowance(
     guard !http::is_max_stale_blocked(resp_cc, policy) else { return false; }
     guard current_age >= lifetime else { return false; }
 
-    let stale_sec = core::sub_sat_i64(current_age, lifetime);
+    let stale_sec = goose_core::sub_sat_i64(current_age, lifetime);
 
     // 1. Client max-stale (RFC 9111 Section 5.2.1: Request Directives - Client max-stale directive)
     if http::has_max_stale(req_cc) {
@@ -1314,7 +1316,7 @@ fn evaluate_stale_if_error(
 ) -> bool {
     guard !http::is_max_stale_blocked(resp_cc, policy) else { return false; }
     guard current_age >= lifetime else { return false; }
-    let stale_sec = core::sub_sat_i64(current_age, lifetime);
+    let stale_sec = goose_core::sub_sat_i64(current_age, lifetime);
 
     var max_sie: i32 = -1;
     if http::has_stale_if_error(req_cc) && req_cc.stale_if_error >= 0 {

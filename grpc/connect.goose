@@ -17,6 +17,7 @@
 namespace wing_grpc;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import json;
 import core;
 import rfc.grpc;
@@ -107,13 +108,13 @@ fn decode_connect_stream_frame<B>(
         return 0, false;
     }
 
-    let len_val = core::read_be_u32(rem, 1);
+    let len_val = goose_core::read_be_u32(rem, 1);
     let body = rem[5..];
     guard len_val <= 0xFFFFFFFA && body.len >= (len_val as i64) else { return 0, false; }
     guard out.try_set(body[..(len_val as i64)]) else { return 0, false; }
     out_end_stream = (flag & rfc::CONNECT_FLAG_END_STREAM) != 0;
     out_compressed = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
-    return core::add_sat_u64(5, len_val) as u32, true;
+    return goose_core::add_sat_u64(5, len_val) as u32, true;
 }
 
 // Shared Connect EndStream (`flag = 0x02`) JSON envelope encoder.

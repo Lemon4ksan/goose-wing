@@ -18,6 +18,7 @@
 namespace wing_auth;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .types;
 import .internal;
@@ -276,11 +277,14 @@ inline fn jwe_format_compact<B>(
     core::base64url_encode(ct, ct_b64);
     core::base64url_encode(tag[..], tag_b64);
 
-    let total_len = core::add_sat_i64(
+    let total_len = goose_core::add_sat_i64(
         protected_b64.len,
-        core::add_sat_i64(
+        goose_core::add_sat_i64(
             enc_key_b64.len,
-            core::add_sat_i64(iv_b64.len, core::add_sat_i64(ct_b64.len, core::add_sat_i64(tag_b64.len, 4))),
+            goose_core::add_sat_i64(
+                iv_b64.len,
+                goose_core::add_sat_i64(ct_b64.len, goose_core::add_sat_i64(tag_b64.len, 4)),
+            ),
         ),
     );
     guard total_len <= MAX_JWT_TOKEN_LEN else { return false; }
@@ -671,7 +675,7 @@ inline fn jwe_build_ecdh_protected_b64(
 ) -> bool {
     var hdr_json: u8[..1024] = [];
     guard hdr_json.try_append("{\"alg\":\"ECDH-ES\",\"enc\":") &&
-        core::try_format_json_string(hdr_json, enc_alg) &&
+        goose_core::try_format_json_string(hdr_json, enc_alg) &&
         hdr_json.try_append(",\"epk\":") &&
         hdr_json.try_append(epk_json) else { return false; }
     guard apu.len <= 128 && apv.len <= 128 else { return false; }

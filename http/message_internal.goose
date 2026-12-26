@@ -13,6 +13,8 @@
 namespace wing_http_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import http.bind;
 import http.compression_dict;
@@ -45,7 +47,7 @@ fn normalize_field_to_header_name<B>(field_name: const u8[:], out: B&) -> bool {
     out.clear();
     guard field_name.len > 0 else { return false; }
     for b in field_name {
-        let lower_b: u8 = core::to_lower_ascii_byte(b);
+        let lower_b: u8 = goose_core::ascii_to_lower(b);
         let mapped:  u8 = if b == '_' { '-' } else { lower_b };
         guard out.try_push(mapped) else { return false; }
     }
@@ -64,9 +66,9 @@ fn find_raw_cookie_value(
     target_name: const u8[:],
 ) -> const u8[:], bool {
     guard cookie_hdr.len > 0 && target_name.len > 0 else { return "", false; }
-    var tok = core::make_byte_tokenizer(cookie_hdr, ';');
+    var tok = goose_core::make_byte_tokenizer(cookie_hdr, ';');
     loop {
-        let seg, ok = core::token_next(tok);
+        let seg, ok = goose_core::token_next(tok);
         if !ok { break; }
         let k, v, has_eq = seg.trim_lws().split_once_byte('=');
         if has_eq && k.trim_lws() == target_name {
@@ -196,7 +198,7 @@ fn parse_media_parameters(rem_in: const u8[:], mt: http::MediaType&) -> bool {
         guard parse_single_media_param(p_trim, p_item) else { return false; }
 
         // Go #82343: RFC 2231 extended boundary parameter (boundary*=) must not be accepted or override boundary
-        if core::starts_with(p_item.name[..], "boundary*") {
+        if goose_core::starts_with(p_item.name[..], "boundary*") {
             continue;
         }
 
@@ -232,7 +234,7 @@ fn read_problem_string_member<B>(reader: json::Reader&, dst: B&, out_err: bool&)
         json::skip(reader);
         return;
     }
-    if !core::read_json_string_into(reader, dst) {
+    if !goose_core::read_json_string_into(reader, dst) {
         out_err = true;
     }
 }
@@ -393,9 +395,9 @@ fn sync_request_header_presence(req: http::Request&, name: const u8[:]) {
 }
 
 inline fn is_rfc3986_scheme(s: const u8[:]) -> bool {
-    guard s.len > 0 && core::is_ascii_alpha(s[0]) else { return false; }
+    guard s.len > 0 && goose_core::is_ascii_alpha(s[0]) else { return false; }
     for b in s[1..] {
-        let ok = core::is_ascii_alphanumeric(b) || b == '+' || b == '-' || b == '.';
+        let ok = goose_core::is_ascii_alphanumeric(b) || b == '+' || b == '-' || b == '.';
         guard ok else { return false; }
     }
     return true;
@@ -465,7 +467,7 @@ fn classify_response_presence_bit(name: const u8[:]) -> u16 {
 inline fn is_valid_coding_token(tok: const u8[:]) -> bool {
     guard tok.len > 0 else { return false; }
     for b in tok {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
     return true;
 }
@@ -534,7 +536,7 @@ fn decode_single_standard_encoding(
     return false, false;
 }
 
-inline fn is_secure_dict_response_url(url_val: const core::Url&) -> bool {
+inline fn is_secure_dict_response_url(url_val: const url::Url&) -> bool {
     if url_val.is_secure_scheme() {
         return true;
     }
@@ -551,20 +553,20 @@ fn dict_entry_matches_response_origin(
     guard entry.valid && entry.ttl_sec > 0 else { return false; }
     if entry.inserted_at_sec > 0 {
         guard now_sec >= entry.inserted_at_sec &&
-            core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec else {
+            goose_core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec else {
             return false;
         }
     }
     guard eff_url.len > 0 else { return false; }
-    let u, err = core::parse_url(eff_url);
-    guard err == core::UrlParseError.None && u.valid && is_secure_dict_response_url(u) else {
+    let u, err = url::parse(eff_url);
+    guard err == url::ParseError.None && u.valid && is_secure_dict_response_url(u) else {
         return false;
     }
     guard entry.origin.len > 0 else { return false; }
-    if core::contains(entry.origin[..], "://") {
-        let eu, e_err = core::parse_url(entry.origin[..]);
-        guard e_err == core::UrlParseError.None && eu.valid else { return false; }
-        return core::is_same_origin(core::origin_from_url(eu), core::origin_from_url(u));
+    if goose_core::contains(entry.origin[..], "://") {
+        let eu, e_err = url::parse(entry.origin[..]);
+        guard e_err == url::ParseError.None && eu.valid else { return false; }
+        return url::is_same_origin(url::origin(eu), url::origin(u));
     }
     var hp_buf:   u8[..272] = [];
     var port_buf: u8[..24]  = [];
@@ -631,9 +633,9 @@ fn decode_single_dict_encoding(
 }
 
 inline fn vary_list_contains_token(existing: const u8[:], needle: const u8[:]) -> bool {
-    var tok = core::make_byte_tokenizer(existing, ',');
+    var tok = goose_core::make_byte_tokenizer(existing, ',');
     loop {
-        let item, ok = core::token_next(tok);
+        let item, ok = goose_core::token_next(tok);
         if !ok { return false; }
         if item.trim_lws().eq_ascii_fold(needle) {
             return true;

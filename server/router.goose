@@ -16,6 +16,7 @@
 namespace wing_server;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.bind;
 import wire.pipeline;
@@ -726,7 +727,7 @@ fn split_trailing_optional_param<B>(
     guard slash_idx >= 0 && pattern.len >= 3 && slash_idx < pattern.len - 2 else { return false; }
     let seg = pattern[slash_idx + 1..];
     let base_slice = if slash_idx == 0 { "/" } else { pattern[..slash_idx] };
-    if seg[0] == ':' && seg.len >= 3 && core::ends_with(seg, "?") {
+    if seg[0] == ':' && seg.len >= 3 && goose_core::ends_with(seg, "?") {
         let ok = base_out.try_append(base_slice) && full_out.try_append(pattern[..^1]);
         if !ok {
             base_out.resize(saved_base);
@@ -734,7 +735,7 @@ fn split_trailing_optional_param<B>(
         }
         return ok;
     }
-    if seg[0] == '{' && seg.len >= 4 && core::ends_with(seg, "?}") {
+    if seg[0] == '{' && seg.len >= 4 && goose_core::ends_with(seg, "?}") {
         let ok = base_out.try_append(base_slice)
             && full_out.try_append(pattern[..^2])
             && full_out.try_push('}');

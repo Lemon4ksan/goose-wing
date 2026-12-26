@@ -19,6 +19,8 @@
 namespace wing_proxy;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import tls.types;
 import tls.backend;
@@ -164,14 +166,14 @@ fn add_upstream_target(cluster: UpstreamCluster&, host: const u8[:], port: u16, 
 // health probes can connect without calling synchronous DNS inside the probe tick.
 fn set_upstream_target_resolved_ip(cluster: UpstreamCluster&, target_idx: i32, ip: const u8[:]) -> bool {
     guard target_idx >= 0 && target_idx < cluster.targets.len else { return false; }
-    let _, ok_ip = core::parse_ip_addr(ip);
+    let _, ok_ip = url::parse_ip_addr(ip);
     guard ok_ip else { return false; }
     return cluster.targets[target_idx].resolved_ip.try_set(ip);
 }
 
 // 64-bit LCG pseudo-random generator with Knuth MMIX multiplier.
 inline fn next_prng(state: u64&) -> u64 {
-    let lo, _ = core::mul_wide_u64(state, 6364136223846793005);
+    let lo, _ = goose_core::mul_wide_u64(state, 6364136223846793005);
     let s = lo ^ 1442695040888963407;
     state = s;
     return s;
@@ -187,8 +189,8 @@ inline fn evaluate_two_choice(
     let w2 = max(target2.weight as u64, 1);
     let c1 = max(target1.active_conns, 0) as u64;
     let c2 = max(target2.active_conns, 0) as u64;
-    let load1 = core::mul_sat_u64(c1, w2);
-    let load2 = core::mul_sat_u64(c2, w1);
+    let load1 = goose_core::mul_sat_u64(c1, w2);
+    let load2 = goose_core::mul_sat_u64(c2, w1);
     return if load1 <= load2 { r1 } else { r2 };
 }
 
@@ -329,7 +331,7 @@ fn remove_upstream_target(cluster: UpstreamCluster&, target_idx: i32) -> bool {
     if last == 0 {
         cluster.rr_index = 0;
     } else if cluster.rr_index > target_idx {
-        cluster.rr_index = core::sub_sat_i64(cluster.rr_index, 1) as i32;
+        cluster.rr_index = goose_core::sub_sat_i64(cluster.rr_index, 1) as i32;
     }
     if cluster.rr_index < 0 || cluster.rr_index >= (last as i32) {
         cluster.rr_index = 0;
@@ -582,7 +584,7 @@ fn recompute_balancer_ratios(bal: DynamicWeightBalancer&) {
 fn penalize_upstream_weight(bal: DynamicWeightBalancer&, idx: i64) {
     guard idx >= 0 && idx < bal.entries.len else { return; }
     let penalty = max(bal.error_penalty, 1);
-    let reduced = core::sub_sat_i64(bal.entries[idx].effective_weight, penalty);
+    let reduced = goose_core::sub_sat_i64(bal.entries[idx].effective_weight, penalty);
     bal.entries[idx].effective_weight = min(max(reduced, 1), 2147483647) as i32;
     recompute_balancer_ratios(bal);
 }
@@ -592,7 +594,7 @@ fn reward_upstream_weight(bal: DynamicWeightBalancer&, idx: i64) {
     guard idx >= 0 && idx < bal.entries.len else { return; }
     let step = max(bal.error_penalty, 1);
     let cap = max(bal.max_weight_per_server, 1);
-    let raised = core::add_sat_i64(bal.entries[idx].effective_weight, step);
+    let raised = goose_core::add_sat_i64(bal.entries[idx].effective_weight, step);
     bal.entries[idx].effective_weight = min(max(raised, 1), cap) as i32;
     recompute_balancer_ratios(bal);
 }
@@ -602,7 +604,8 @@ fn select_weighted_upstream(bal: DynamicWeightBalancer&) -> i64, bool {
     recompute_balancer_ratios(bal);
     let n = bal.entries.len;
     guard n > 0 && bal.max_effective_weight > 0 else { return -1, false; }
-    let max_iters = core::add_sat_u64(core::mul_sat_u64(n as u64, bal.max_effective_weight as u64), n as u64) as i64;
+    let prod = goose_core::mul_sat_u64(n as u64, bal.max_effective_weight as u64);
+    let max_iters = goose_core::add_sat_u64(prod, n as u64) as i64;
     for _ in max_iters {
         let idx = proxy_internal::step_weighted_round_robin(bal, n as i32);
         guard idx >= 0 && idx < bal.entries.len else { return -1, false; }

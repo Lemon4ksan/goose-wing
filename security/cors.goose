@@ -17,6 +17,7 @@
 namespace wing_security;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import .policy_internal;
@@ -145,9 +146,9 @@ fn are_cors_request_headers_allowed(
     allow_wildcard: bool = true,
 ) -> bool {
     var saw_token = false;
-    var tok_iter = core::make_byte_tokenizer(requested_list, ',');
+    var tok_iter = goose_core::make_byte_tokenizer(requested_list, ',');
     loop {
-        let item, ok = core::token_next(tok_iter);
+        let item, ok = goose_core::token_next(tok_iter);
         guard ok else { break; }
         let tok = item.trim_lws();
         guard security_internal::is_valid_cors_token(tok) else { return false; }

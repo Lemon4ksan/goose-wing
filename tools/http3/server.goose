@@ -8,6 +8,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -41,7 +43,7 @@ fn append_pem_block(label: const u8[:], der: const u8[:], out: u8[>..]&) {
     core::base64_encode(der, b64);
     var pos: i64 = 0;
     while pos < b64.len {
-        let end = min(core::add_sat_i64(pos, 64), b64.len);
+        let end = min(goose_core::add_sat_i64(pos, 64), b64.len);
         out.append(b64[pos..end]);
         out.push('\n');
         pos = end;
@@ -78,7 +80,7 @@ fn configure_self_signed_ed25519_creds(ep: server::H3ServerEndpoint&) -> bool {
 fn fill_deterministic_chunk(buf: u8[:], seed: u64) {
     var st: u64 = seed ^ 0x9E3779B97F4A7C15;
     for i in buf.len {
-        let v = core::splitmix64(st);
+        let v = goose_core::splitmix64(st);
         buf[i] = (v & 0xFF) as u8;
     }
 }
@@ -109,7 +111,7 @@ fn drain_h3_stream_to_udp(
         let n = server::stream_drain_wire(stream, wire[..]);
         if n <= 0 { return true; }
         guard send_stream_chunk_datagram(sock, peer_ip, peer_port, seq_no, wire[..n]) else { return false; }
-        seq_no = core::add_sat_u64(seq_no, 1);
+        seq_no = goose_core::add_sat_u64(seq_no, 1);
     }
     return true;
 }
@@ -187,10 +189,10 @@ fn pump_stream_chunk(
     var off: i64 = 0;
     while off < chunk_buf.len {
         let written, st = server::stream_write(stream, chunk_buf[off..]);
-        off = core::add_sat_i64(off, written);
+        off = goose_core::add_sat_i64(off, written);
         guard drain_h3_stream_to_udp(sock, peer_ip, peer_port, stream, seq_no) else { return false; }
         if st == server::StreamWriteStatus.WouldBlock {
-            bp_hits = core::add_sat_u64(bp_hits, 1);
+            bp_hits = goose_core::add_sat_u64(bp_hits, 1);
             guard await_quic_window_update(sock, peer_ip, peer_port, stream) else { return false; }
             continue;
         }
@@ -211,7 +213,7 @@ fn send_2mb_h3_stream(sock: i64, peer_ip: const u8[:], peer_port: u16) {
     var bp_hits:   u64       = 0;
 
     for idx in STREAM_NUM_CHUNKS {
-        let seed_idx = core::add_sat_u64(idx as u64, 1);
+        let seed_idx = goose_core::add_sat_u64(idx as u64, 1);
         fill_deterministic_chunk(chunk_buf[..], seed_idx);
         core::sha256_update(hasher, chunk_buf[..]);
         guard pump_stream_chunk(sock, peer_ip, peer_port, stream, chunk_buf[..], seq_no, bp_hits) else {
@@ -273,7 +275,7 @@ fn handle_migration_probe(
         if ok_resp {
             var ack: u8[..32] = [];
             let _ = ack.try_append("MIG_OK:");
-            core::format_u64_dec(mig.mgr.active_path.remote_addr.port, ack);
+            goose_core::format_u64_dec(mig.mgr.active_path.remote_addr.port, ack);
             let _ = net::udp_sendto_dual(sock, ack[..], peer_ip, peer_port);
         } else {
             let _ = net::udp_sendto_dual(sock, "MIG_REJECT", peer_ip, peer_port);
@@ -380,7 +382,7 @@ fn run_server_loop(
         }
         if !is_running { break; }
         if ep.quic_ep.slot_idx >= 0 &&
-            (last_timer_ns == 0 || core::sub_sat_u64(now_ns, last_timer_ns) >= H3_SERVER_TIMER_STEP_NS) {
+            (last_timer_ns == 0 || goose_core::sub_sat_u64(now_ns, last_timer_ns) >= H3_SERVER_TIMER_STEP_NS) {
             last_timer_ns = now_ns;
             quic::quic_server_on_timeout(ep.quic_ep, now_ns);
             drain_quic_tx(sock, ep, now_ns);
@@ -397,7 +399,7 @@ fn has_cli_flag(cli_args: u8[:][>..]&, flag: const u8[:]) -> bool {
         if cli_args[i] == flag {
             return true;
         }
-        i = core::add_sat_i64(i, 1);
+        i = goose_core::add_sat_i64(i, 1);
     }
     return false;
 }

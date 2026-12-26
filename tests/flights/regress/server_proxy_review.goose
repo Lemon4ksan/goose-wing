@@ -11,6 +11,7 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 namespace auth = wing_auth;
 namespace core = wing_core;
@@ -202,7 +203,7 @@ fn test_server_and_sni_fixes(t: lit::T&) {
             srv, "", req, out_421, server_internal::H1TransportSecurity.Tls,
         );
         sub.assert_true(mismatch && ok_421, "#660 empty SNI on TLS rejects vhost Host with 421");
-        sub.assert_true(core::contains(out_421[..], "421 Misdirected Request"), "421 status emitted");
+        sub.assert_true(goose_core::contains(out_421[..], "421 Misdirected Request"), "421 status emitted");
         server::clear_sni_registry(srv.sni_registry);
     };
 
@@ -251,7 +252,7 @@ fn test_server_and_sni_fixes(t: lit::T&) {
             srv, "127.0.0.1", pip_in[..], 100, pip_out, stage,
         );
         sub.assert_true(ok_pip && wants_close && handled == 2, "CR-181 handled 200 + 101 batch");
-        sub.assert_true(core::starts_with(pip_out[..], "HTTP/1.1 200 "), "batch starts with 200 OK");
+        sub.assert_true(goose_core::starts_with(pip_out[..], "HTTP/1.1 200 "), "batch starts with 200 OK");
         sub.assert_true(ws_h.upgraded, "CR-181 explicit upgrade handoff true even after 200 OK");
         let mat_ws = server_internal::materialize_ws_session(ws_h);
         sub.assert_eq(mat_ws.max_payload_length, 4096, "CR-179 preserved 4096 route max_payload_length");
@@ -394,47 +395,47 @@ fn test_wing_opt_invariants(t: lit::T&) {
 
     t.run("Zero-alloc scan_h1_framing_probe RFC 9112 smuggling and upgrade checks") { sub =>
         let r_get = "GET /ok HTTP/1.1\r\nHost: a\r\n\r\n";
-        let p_get = server_internal::scan_h1_framing_probe(r_get, core::fast_find_crlfcrlf(r_get), 4096);
+        let p_get = server_internal::scan_h1_framing_probe(r_get, goose_core::fast_find_crlfcrlf(r_get), 4096);
         sub.assert_true(p_get.ok && !p_get.has_cl && !p_get.has_te && !p_get.has_upgrade, "plain GET probe");
 
         let r_post = "POST /u HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n";
-        let p_post = server_internal::scan_h1_framing_probe(r_post, core::fast_find_crlfcrlf(r_post), 4096);
+        let p_post = server_internal::scan_h1_framing_probe(r_post, goose_core::fast_find_crlfcrlf(r_post), 4096);
         sub.assert_true(p_post.ok && p_post.has_cl && p_post.parsed_cl == 5 && p_post.expect_100, "POST expect-100");
 
         let r_bad_exp = "POST /u HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: bogus\r\n\r\n";
-        let p_bad_exp = server_internal::scan_h1_framing_probe(r_bad_exp, core::fast_find_crlfcrlf(r_bad_exp), 4096);
+        let p_bad_exp = server_internal::scan_h1_framing_probe(r_bad_exp, goose_core::fast_find_crlfcrlf(r_bad_exp), 4096);
         sub.assert_true(p_bad_exp.ok && p_bad_exp.expect_invalid, "invalid Expect flagged");
 
         let r_upg = "GET /ws HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\n\r\n";
-        let p_upg = server_internal::scan_h1_framing_probe(r_upg, core::fast_find_crlfcrlf(r_upg), 4096);
+        let p_upg = server_internal::scan_h1_framing_probe(r_upg, goose_core::fast_find_crlfcrlf(r_upg), 4096);
         sub.assert_true(p_upg.ok && p_upg.has_upgrade, "Upgrade detected");
 
         let r_smug = "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n";
-        let p_smug = server_internal::scan_h1_framing_probe(r_smug, core::fast_find_crlfcrlf(r_smug), 4096);
+        let p_smug = server_internal::scan_h1_framing_probe(r_smug, goose_core::fast_find_crlfcrlf(r_smug), 4096);
         sub.assert_false(p_smug.ok, "CL+TE rejected");
 
         let r_dup = "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nContent-Length: 5\r\n\r\n";
-        let p_dup = server_internal::scan_h1_framing_probe(r_dup, core::fast_find_crlfcrlf(r_dup), 4096);
+        let p_dup = server_internal::scan_h1_framing_probe(r_dup, goose_core::fast_find_crlfcrlf(r_dup), 4096);
         sub.assert_false(p_dup.ok, "mismatched dup CL rejected");
 
         let r_h10_te = "POST /x HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n";
-        let p_h10_te = server_internal::scan_h1_framing_probe(r_h10_te, core::fast_find_crlfcrlf(r_h10_te), 4096);
+        let p_h10_te = server_internal::scan_h1_framing_probe(r_h10_te, goose_core::fast_find_crlfcrlf(r_h10_te), 4096);
         sub.assert_false(p_h10_te.ok, "HTTP/1.0 TE rejected");
 
         let r_bad_tchar = "GET / HTTP/1.1\r\nHost: a\r\nBad@Name: 1\r\n\r\n";
-        let p_bad_t = server_internal::scan_h1_framing_probe(r_bad_tchar, core::fast_find_crlfcrlf(r_bad_tchar), 4096);
+        let p_bad_t = server_internal::scan_h1_framing_probe(r_bad_tchar, goose_core::fast_find_crlfcrlf(r_bad_tchar), 4096);
         sub.assert_false(p_bad_t.ok, "invalid tchar rejected");
 
         let r_no_sp = "GET /xXHTTP/1.1\r\nHost: a\r\nContent-Length: 500\r\n\r\n";
-        let p_no_sp = server_internal::scan_h1_framing_probe(r_no_sp, core::fast_find_crlfcrlf(r_no_sp), 4096);
+        let p_no_sp = server_internal::scan_h1_framing_probe(r_no_sp, goose_core::fast_find_crlfcrlf(r_no_sp), 4096);
         sub.assert_false(p_no_sp.ok, "missing SP before HTTP/1.1 rejected");
 
         let r_bad_host = "POST / HTTP/1.1\r\nHost: bad/host\r\nContent-Length: 5\r\n\r\n";
-        let p_bad_host = server_internal::scan_h1_framing_probe(r_bad_host, core::fast_find_crlfcrlf(r_bad_host), 4096);
+        let p_bad_host = server_internal::scan_h1_framing_probe(r_bad_host, goose_core::fast_find_crlfcrlf(r_bad_host), 4096);
         sub.assert_false(p_bad_host.ok, "invalid Host rejected by framing probe");
 
         let r_mix_exp = "POST /u HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: 100-continue\r\nExpect: bogus\r\n\r\n";
-        let exp_rc = server_internal::inspect_h1_expect_100_prebody(r_mix_exp, core::fast_find_crlfcrlf(r_mix_exp), 4096);
+        let exp_rc = server_internal::inspect_h1_expect_100_prebody(r_mix_exp, goose_core::fast_find_crlfcrlf(r_mix_exp), 4096);
         sub.assert_eq(exp_rc, -1, "mixed valid+invalid Expect returns 417");
     };
 
@@ -455,9 +456,9 @@ fn test_wing_opt_invariants(t: lit::T&) {
         );
         sub.assert_true(ok && handled == 1 && consumed == req_wire.len && !close_flag, "fast GET handled");
         sub.assert_eq(st.fast_hits, 1, "fast hook invoked");
-        sub.assert_true(core::contains(wire_out[..], "X-Uid: 42\r\n"), "param extracted zero-copy");
-        sub.assert_false(core::contains(wire_out[..], "Injected:"), "CRLF injection rejected in set_reply_header");
-        sub.assert_true(core::contains(wire_out[..], "fast-val"), "raw header lookup worked");
+        sub.assert_true(goose_core::contains(wire_out[..], "X-Uid: 42\r\n"), "param extracted zero-copy");
+        sub.assert_false(goose_core::contains(wire_out[..], "Injected:"), "CRLF injection rejected in set_reply_header");
+        sub.assert_true(goose_core::contains(wire_out[..], "fast-val"), "raw header lookup worked");
 
         var r_guard = server::ServerReply { .. };
         sub.assert_false(server::set_reply_header(r_guard, "Content-Length", "0"), "CL forbidden in set_reply_header");
@@ -479,16 +480,16 @@ fn test_wing_opt_invariants(t: lit::T&) {
         sub.assert_true(ok_ct && h_ct == 1 && c_ct == bad_ct_wire.len && cl_ct, "bad CT closes cleanly");
         sub.assert_eq(st.fast_hits, prev_fast_ct + 1, "bad CT handler ran once");
         sub.assert_eq(st.fallback_hits, prev_fb_ct, "bad CT did not double-execute fallback");
-        sub.assert_true(core::starts_with(wire_out[..], "HTTP/1.1 500 "), "bad CT emitted single 500");
-        sub.assert_false(core::contains(wire_out[..], "HTTP/1.1 200"), "bad CT emitted no partial 200 prefix");
-        sub.assert_false(core::contains(wire_out[..], "X-Injected:"), "bad CT CRLF rejected");
+        sub.assert_true(goose_core::starts_with(wire_out[..], "HTTP/1.1 500 "), "bad CT emitted single 500");
+        sub.assert_false(goose_core::contains(wire_out[..], "HTTP/1.1 200"), "bad CT emitted no partial 200 prefix");
+        sub.assert_false(goose_core::contains(wire_out[..], "X-Injected:"), "bad CT CRLF rejected");
 
         // Fixed 16-byte buffer cannot hold replacement 500 -> ReplyOverflow propagated.
         var tiny_out:      u8[..16] = [];
         var tiny_consumed: i64      = 0;
         var tiny_close = false;
         let tiny_st = server_internal::try_fast_server_req_turn(
-            srv, bad_ct_wire, core::fast_find_crlfcrlf(bad_ct_wire), 1700000000,
+            srv, bad_ct_wire, goose_core::fast_find_crlfcrlf(bad_ct_wire), 1700000000,
             tiny_out, st, tiny_consumed, tiny_close,
         );
         sub.assert_true(tiny_st == server_internal::FastTurnStatus.ReplyOverflow, "replacement 500 overflow propagated");
@@ -501,7 +502,7 @@ fn test_wing_opt_invariants(t: lit::T&) {
         var jwt_consumed: i64 = 0;
         var jwt_close = false;
         let jwt_st = server_internal::try_fast_server_req_turn(
-            srv, jwt_wire, core::fast_find_crlfcrlf(jwt_wire), 1700000000,
+            srv, jwt_wire, goose_core::fast_find_crlfcrlf(jwt_wire), 1700000000,
             wire_out, st, jwt_consumed, jwt_close,
         );
         sub.assert_true(jwt_st == server_internal::FastTurnStatus.Fallback, "JWT route falls back");
@@ -566,8 +567,8 @@ fn test_wing_opt_invariants(t: lit::T&) {
             srv, "127.0.0.1", head_wire, 1700000000000000000, wire_out, st,
         );
         sub.assert_true(ok_head && h_head == 1 && cl_head, "HEAD close handled");
-        sub.assert_true(core::contains(wire_out[..], "Content-Length: 6\r\n"), "HEAD kept Content-Length");
-        sub.assert_false(core::contains(wire_out[..], "dyn-ok"), "HEAD suppressed body");
+        sub.assert_true(goose_core::contains(wire_out[..], "Content-Length: 6\r\n"), "HEAD kept Content-Length");
+        sub.assert_false(goose_core::contains(wire_out[..], "dyn-ok"), "HEAD suppressed body");
 
         wire_out.clear();
         let fb_wire = "GET /fallback HTTP/1.1\r\nHost: example.com\r\n\r\n";
@@ -575,7 +576,7 @@ fn test_wing_opt_invariants(t: lit::T&) {
             srv, "127.0.0.1", fb_wire, 1700000000000000000, wire_out, st,
         );
         sub.assert_true(ok_fb && h_fb == 1 && st.fallback_hits == 1, "fallback reached on_server_stage");
-        sub.assert_true(core::contains(wire_out[..], "slow-fallback"), "fallback body emitted");
+        sub.assert_true(goose_core::contains(wire_out[..], "slow-fallback"), "fallback body emitted");
 
         var tiny_out: u8[..16] = [];
         let _, _, ok_ovf_i, cl_ovf_i, _ = server::handle_wire_pipelined_stream_inner(
@@ -622,7 +623,7 @@ fn test_wing_opt_invariants(t: lit::T&) {
         for i in 9 {
             var key: u8[..16] = [];
             key.append("/k");
-            core::format_u64_dec(i as u64, key);
+            goose_core::format_u64_dec(i as u64, key);
             sub.assert_true(server::cache_store(srv.pipeline.route_cache, (1000 + i) as u64, "ok", i as i32, "text/plain", key[..]), "cache store");
         }
         sub.assert_eq(server::cache_lookup(srv.pipeline.route_cache, 1010, 0, "/k0"), server::CacheLookup.Miss, "LRU victim evicted");
@@ -666,7 +667,7 @@ fn test_wing_opt_invariants(t: lit::T&) {
             srv, "127.0.0.1", req_wire, 1700000000000000000, wire_out, noop,
         );
         sub.assert_true(ok_v1, "default v1.0 L0 static handled");
-        sub.assert_true(core::contains(wire_out[..], "Server: goose-wing/1.0\r\n"), "emits goose-wing/1.0");
+        sub.assert_true(goose_core::contains(wire_out[..], "Server: goose-wing/1.0\r\n"), "emits goose-wing/1.0");
 
         let _ = srv.server_name.try_set("goose-wing");
         wire_out.clear();
@@ -674,7 +675,7 @@ fn test_wing_opt_invariants(t: lit::T&) {
             srv, "127.0.0.1", req_wire, 1700000000000000000, wire_out, noop,
         );
         sub.assert_true(ok_base, "base goose-wing L0 static handled");
-        sub.assert_true(core::contains(wire_out[..], "Server: goose-wing\r\n"), "emits goose-wing");
+        sub.assert_true(goose_core::contains(wire_out[..], "Server: goose-wing\r\n"), "emits goose-wing");
 
         let _ = srv.server_name.try_set("custom-edge/2.0");
         wire_out.clear();
@@ -682,7 +683,7 @@ fn test_wing_opt_invariants(t: lit::T&) {
             srv, "127.0.0.1", req_wire, 1700000000000000000, wire_out, noop,
         );
         sub.assert_true(ok_custom, "custom server_name L0 static fallback handled");
-        sub.assert_true(core::contains(wire_out[..], "Server: custom-edge/2.0\r\n"), "emits custom server_name");
+        sub.assert_true(goose_core::contains(wire_out[..], "Server: custom-edge/2.0\r\n"), "emits custom server_name");
     };
 }
 
@@ -951,13 +952,13 @@ fn test_proxy_edge_opt_and_h3_rollback(t: lit::T&) {
         sub.assert_true(tidx == 0 && st_b == proxy::ProxyPrepareStatus.Ok, "direct wire prepare ok");
         proxy::release_upstream_connection(rp.cluster, tidx);
         sub.assert_eq(wire_a[..], wire_b[..], "filter+serialize matches direct wire byte-for-byte");
-        sub.assert_true(core::contains(wire_b[..], "Authorization: Bearer tok-secret\r\n"), "protected E2E kept");
-        sub.assert_true(core::contains(wire_b[..], "TE: trailers\r\n"), "TE trailers kept");
-        sub.assert_true(core::contains(wire_b[..], "Via: 1.1 edge-01, 1.1 wing\r\n"), "Via chained");
-        sub.assert_true(core::contains(wire_b[..], "X-Forwarded-For: 198.51.100.7\r\n"), "untrusted XFF replaced");
-        sub.assert_false(core::contains(wire_b[..], "X-Hop-Debug"), "nominated custom hop-by-hop stripped");
-        sub.assert_false(core::contains(wire_b[..], "X-Hop-Two"), "second nominated hop-by-hop stripped");
-        sub.assert_false(core::contains(wire_b[..], "X_Forwarded_Custom"), ">64B underscore X_Forwarded stripped");
+        sub.assert_true(goose_core::contains(wire_b[..], "Authorization: Bearer tok-secret\r\n"), "protected E2E kept");
+        sub.assert_true(goose_core::contains(wire_b[..], "TE: trailers\r\n"), "TE trailers kept");
+        sub.assert_true(goose_core::contains(wire_b[..], "Via: 1.1 edge-01, 1.1 wing\r\n"), "Via chained");
+        sub.assert_true(goose_core::contains(wire_b[..], "X-Forwarded-For: 198.51.100.7\r\n"), "untrusted XFF replaced");
+        sub.assert_false(goose_core::contains(wire_b[..], "X-Hop-Debug"), "nominated custom hop-by-hop stripped");
+        sub.assert_false(goose_core::contains(wire_b[..], "X-Hop-Two"), "second nominated hop-by-hop stripped");
+        sub.assert_false(goose_core::contains(wire_b[..], "X_Forwarded_Custom"), ">64B underscore X_Forwarded stripped");
 
         // Trusted proxy CIDR chains X-Forwarded-For directly in stack fast path.
         var trust_cfg = proxy::Config { trust_incoming_xff: true, .. };
@@ -1005,7 +1006,7 @@ fn test_proxy_edge_opt_and_h3_rollback(t: lit::T&) {
         );
         sub.assert_true(t_mf == 0 && st_mf3 == proxy::ProxyPrepareStatus.Ok, "Max-Forwards: 3 ok");
         proxy::release_upstream_connection(rp.cluster, t_mf);
-        sub.assert_true(core::contains(wire_b[..], "Max-Forwards: 2\r\n"), "Max-Forwards decremented to 2");
+        sub.assert_true(goose_core::contains(wire_b[..], "Max-Forwards: 2\r\n"), "Max-Forwards decremented to 2");
 
         // Valid WebSocket upgrade under AllowWebSocket forwards Upgrade + Sec-WebSocket-*.
         var ws_h = http::HeaderMap { .. };
@@ -1031,8 +1032,8 @@ fn test_proxy_edge_opt_and_h3_rollback(t: lit::T&) {
         );
         sub.assert_true(t_te == 0 && st_te == proxy::ProxyPrepareStatus.Ok, "stripped TE + buffered body succeeds");
         proxy::release_upstream_connection(rp.cluster, t_te);
-        sub.assert_true(core::contains(wire_b[..], "Content-Length: 5\r\n"), "emits Content-Length after TE strip");
-        sub.assert_false(core::contains(wire_b[..], "Transfer-Encoding"), "stripped TE not forwarded");
+        sub.assert_true(goose_core::contains(wire_b[..], "Content-Length: 5\r\n"), "emits Content-Length after TE strip");
+        sub.assert_false(goose_core::contains(wire_b[..], "Transfer-Encoding"), "stripped TE not forwarded");
 
         // Empty via_pseudonym trims trailing OWS on existing Via header.
         var rp_nops = proxy::new_reverse_proxy(proxy::LbPolicy.RoundRobin);
@@ -1046,7 +1047,7 @@ fn test_proxy_edge_opt_and_h3_rollback(t: lit::T&) {
         );
         sub.assert_true(t_v == 0 && st_v == proxy::ProxyPrepareStatus.Ok, "empty pseudonym Via ok");
         proxy::release_upstream_connection(rp_nops.cluster, t_v);
-        sub.assert_true(core::contains(wire_b[..], "Via: 1.1 edge-ows\r\n"), "Via OWS trimmed when pseudonym empty");
+        sub.assert_true(goose_core::contains(wire_b[..], "Via: 1.1 edge-ows\r\n"), "Via OWS trimmed when pseudonym empty");
     };
 
     t.run("UpstreamPool O(1) hash lookup, WorkerLocal/SharedLocked modes, and RDHUP eviction") { sub =>

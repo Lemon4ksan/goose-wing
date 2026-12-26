@@ -8,11 +8,12 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace net = wing_net;
 namespace net_internal = wing_net_internal;
-namespace security = wing_security;
 namespace server = wing_server;
 namespace tls_internal = wing_tls_internal;
 
@@ -23,30 +24,30 @@ struct TestLineReq {
 }
 
 fn test_ip_cidr_and_ufcs() {
-    let ip4, ok4 = core::parse_ip_addr("185.10.40.7");
-    assert(ok4 && ip4.family == core::IpFamily.V4);
+    let ip4, ok4 = url::parse_ip_addr("185.10.40.7");
+    assert(ok4 && ip4.family == url::IpFamily.V4);
     assert(ip4.bytes[0] == 185 && ip4.bytes[3] == 7);
 
-    let _, bad_lz = core::parse_ipv4_octets("192.168.01.1");
+    let _, bad_lz = url::parse_ipv4_octets("192.168.01.1");
     assert(!bad_lz);
-    let u32_lo, ok_lo = core::parse_ipv4_u32("127.0.0.1");
+    let u32_lo, ok_lo = url::parse_ipv4_u32("127.0.0.1");
     assert(ok_lo && u32_lo == 0x7F000001);
 
-    let ip6, ok6 = core::parse_ip_addr("[2001:db8::1]");
-    assert(ok6 && ip6.family == core::IpFamily.V6);
+    let ip6, ok6 = url::parse_ip_addr("[2001:db8::1]");
+    assert(ok6 && ip6.family == url::IpFamily.V6);
 
-    let c4, ok_c4 = core::parse_cidr("185.10.40.0/24");
-    assert(ok_c4 && core::cidr_contains_ip(c4, ip4));
-    let sub4, ok_sub4 = core::parse_cidr("185.10.40.0/25");
-    assert(ok_sub4 && core::cidr_contains_cidr(c4, sub4));
-    assert(!core::cidr_contains_cidr(sub4, c4));
+    let c4, ok_c4 = url::parse_cidr("185.10.40.0/24");
+    assert(ok_c4 && url::cidr_contains_ip(c4, ip4));
+    let sub4, ok_sub4 = url::parse_cidr("185.10.40.0/25");
+    assert(ok_sub4 && url::cidr_contains_cidr(c4, sub4));
+    assert(!url::cidr_contains_cidr(sub4, c4));
 
-    let c6, ok_c6 = core::parse_cidr("2001:db8::/32");
-    assert(ok_c6 && core::cidr_contains_ip(c6, ip6));
+    let c6, ok_c6 = url::parse_cidr("2001:db8::/32");
+    assert(ok_c6 && url::cidr_contains_ip(c6, ip6));
 
     var fmt_buf: u8[..64] = [];
-    assert(core::format_ip_addr(ip6, fmt_buf) && fmt_buf[..] == "2001:db8::1");
-    assert(core::ip_addr_equals(ip4, ip4) && !core::ip_addr_equals(ip4, ip6));
+    assert(url::format_ip_addr(ip6, fmt_buf) && fmt_buf[..] == "2001:db8::1");
+    assert(url::ip_addr_equals(ip4, ip4) && !url::ip_addr_equals(ip4, ip6));
 
     var dyn_buf: u8[>..] = [];
     assert(dyn_buf.try_push('a') && dyn_buf.try_push('/') && dyn_buf[..] == "a/");
@@ -55,23 +56,23 @@ fn test_ip_cidr_and_ufcs() {
 }
 
 fn test_binary_ssrf_and_ports() {
-    let pub_ip, _ = core::parse_ip_addr("93.184.216.34");
-    let loop_ip, _ = core::parse_ip_addr("127.0.0.1");
-    let cgnat_ip, _ = core::parse_ip_addr("100.64.1.2");
-    let mapped_ip, _ = core::parse_ip_addr("::ffff:10.0.0.5");
-    let ula_ip, _ = core::parse_ip_addr("fd00::1");
+    let pub_ip, _ = url::parse_ip_addr("93.184.216.34");
+    let loop_ip, _ = url::parse_ip_addr("127.0.0.1");
+    let cgnat_ip, _ = url::parse_ip_addr("100.64.1.2");
+    let mapped_ip, _ = url::parse_ip_addr("::ffff:10.0.0.5");
+    let ula_ip, _ = url::parse_ip_addr("fd00::1");
 
-    assert(!security::is_reserved_ip_addr(pub_ip));
-    assert(security::is_reserved_ip_addr(loop_ip));
-    assert(security::is_reserved_ip_addr(cgnat_ip));
-    assert(security::is_reserved_ip_addr(mapped_ip));
-    assert(security::is_reserved_ip_addr(ula_ip));
-    assert(security::is_forbidden_proxy_port(25));
-    assert(security::is_forbidden_proxy_port(445));
-    assert(!security::is_forbidden_proxy_port(443));
-    assert(security::is_udp_amplification_port(123));
-    assert(security::is_udp_amplification_port(5353));
-    assert(!security::is_udp_amplification_port(53));
+    assert(!url::is_reserved_ip_addr(pub_ip));
+    assert(url::is_reserved_ip_addr(loop_ip));
+    assert(url::is_reserved_ip_addr(cgnat_ip));
+    assert(url::is_reserved_ip_addr(mapped_ip));
+    assert(url::is_reserved_ip_addr(ula_ip));
+    assert(url::is_forbidden_proxy_port(25));
+    assert(url::is_forbidden_proxy_port(445));
+    assert(!url::is_forbidden_proxy_port(443));
+    assert(url::is_udp_amplification_port(123));
+    assert(url::is_udp_amplification_port(5353));
+    assert(!url::is_udp_amplification_port(53));
     print("SSRF_PORTS_OK\n");
     // CHECK: SSRF_PORTS_OK
 }
@@ -96,7 +97,7 @@ fn test_socks_server_codecs() {
     let up_rep = net::encode_socks5_userpass_reply(true);
     assert(up_rep[0] == 0x01 && up_rep[1] == 0x00);
 
-    let bind_ip, _ = core::parse_ip_addr("127.0.0.1");
+    let bind_ip, _ = url::parse_ip_addr("127.0.0.1");
     var srv_rep: u8[..32] = [];
     assert(net::encode_socks5_server_reply(0x00, bind_ip, 1080, srv_rep) && srv_rep.len == 10);
     var udp_hdr_out: u8[..32] = [];

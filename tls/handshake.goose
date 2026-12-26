@@ -17,6 +17,7 @@
 namespace wing_tls;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record;
@@ -107,7 +108,7 @@ fn parse_handshake_header(data: const u8[:]) -> u8, u32, bool {
     guard msg_type != rfc::TLS_HS_MESSAGE_HASH else { return 0, 0, false; }
     let msg_len = msg_len_bits as u32;
     guard msg_len <= rfc::MAX_HANDSHAKE_MSG_LEN else { return 0, 0, false; }
-    guard core::sub_sat_i64(data.len, 4) >= msg_len else { return 0, 0, false; }
+    guard goose_core::sub_sat_i64(data.len, 4) >= msg_len else { return 0, 0, false; }
     return msg_type, msg_len, true;
 }
 
@@ -306,7 +307,7 @@ fn cache_session_ticket(cache: SessionTicketCache&, ticket: const NewSessionTick
     // RFC 8446 Section 4.6.1: ticket_lifetime == 0 indicates ticket should be discarded immediately,
     // while still counting toward the connection-wide post-handshake NST DoS budget.
     if ticket.ticket_lifetime == 0 {
-        cache.total_received = core::add_sat_u32(cache.total_received, 1);
+        cache.total_received = goose_core::add_sat_u32(cache.total_received, 1);
         return true;
     }
 
@@ -315,7 +316,7 @@ fn cache_session_ticket(cache: SessionTicketCache&, ticket: const NewSessionTick
     // and resumption PSK collisions in ks_derive_resumption_psk.
     guard !tls_internal::has_conflicting_ticket(cache, ticket) else { return false; }
 
-    cache.total_received = core::add_sat_u32(cache.total_received, 1);
+    cache.total_received = goose_core::add_sat_u32(cache.total_received, 1);
     if cache.tickets.len < cache.tickets.cap {
         cache.tickets.push(ticket);
         return true;
@@ -379,8 +380,8 @@ fn encode_certificate_request<B>(out: B&, context: const u8[:], sig_algorithms: 
     guard sig_algorithms.len >= 1 && sig_algorithms.len <= 64 else { return false; }
     var ext_buf: u8[..256] = [];
     tls_internal::encode_cert_req_ext_sig_algs(ext_buf, sig_algorithms);
-    let req_len = core::add_sat_i64(3, core::add_sat_i64(context.len, ext_buf.len));
-    guard core::add_sat_i64(out.len, req_len) <= out.cap else { return false; }
+    let req_len = goose_core::add_sat_i64(3, goose_core::add_sat_i64(context.len, ext_buf.len));
+    guard goose_core::add_sat_i64(out.len, req_len) <= out.cap else { return false; }
 
     out.push(context.len as u8);
     out.append(context);
@@ -392,7 +393,7 @@ fn encode_certificate_request<B>(out: B&, context: const u8[:], sig_algorithms: 
 // Encodes a client Certificate message (RFC 8446 §4.4.2).
 // When cert_der is empty, an empty certificate_list is encoded.
 fn encode_client_certificate<B>(out: B&, cert_context: const u8[:], cert_der: const u8[:]) -> bool {
-    let max_cert_len = core::sub_sat_i64((rfc::MAX_HANDSHAKE_MSG_LEN as i64) - 4, cert_context.len);
+    let max_cert_len = goose_core::sub_sat_i64((rfc::MAX_HANDSHAKE_MSG_LEN as i64) - 4, cert_context.len);
     guard cert_context.len <= 255 && cert_der.len <= max_cert_len else { return false; }
 
     var b = core::builder_init();
@@ -413,7 +414,7 @@ fn encode_client_certificate<B>(out: B&, cert_context: const u8[:], cert_der: co
 fn encode_client_certificate_verify<B>(out: B&, sig_scheme: u16, signature: const u8[:]) -> bool {
     guard !rfc::is_forbidden_tls13_sig_scheme(sig_scheme) else { return false; }
     guard signature.len > 0 && signature.len <= 1024 else { return false; }
-    guard core::add_sat_i64(out.len, core::add_sat_i64(4, signature.len)) <= out.cap else { return false; }
+    guard goose_core::add_sat_i64(out.len, goose_core::add_sat_i64(4, signature.len)) <= out.cap else { return false; }
     out.append_u16_be(sig_scheme);
     out.append_u16_be(signature.len as u16);
     out.append(signature);

@@ -17,6 +17,7 @@
 namespace wing_security;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import .gcra;
@@ -48,7 +49,7 @@ fn new_gcra_quota(limit: u64, period_ns: i64, burst: u64 = 0) -> GcraQuota {
     let p_ns = if period_ns > 0 { period_ns as u64 } else { core::SECOND as u64 };
     let l = max(limit, 1);
     let t_ns = max(p_ns / l, 1);
-    let tau_ns = core::mul_sat_u64(t_ns, burst);
+    let tau_ns = goose_core::mul_sat_u64(t_ns, burst);
 
     return GcraQuota {
         emission_interval_ns: t_ns,
@@ -79,33 +80,33 @@ fn gcra_check_n(quota: const GcraQuota&, cell: GcraCell&, cost_n: u64, now_ns: u
 
     let t = max(quota.emission_interval_ns, 1);
     let tau = quota.delay_tolerance_ns;
-    let delta = core::mul_sat_u64(cost_n, t);
-    let limit_window = core::add_sat_u64(tau, t);
-    let max_cells = core::add_sat_u64(quota.burst, 1);
+    let delta = goose_core::mul_sat_u64(cost_n, t);
+    let limit_window = goose_core::add_sat_u64(tau, t);
+    let max_cells = goose_core::add_sat_u64(quota.burst, 1);
     let tat_old = security_internal::clamp_clock_drift(cell.tat_ns, now_ns, limit_window, cell.penalty_until_ns);
-    let tat_base = core::ct_max_u64(now_ns, tat_old);
+    let tat_base = goose_core::ct_max_u64(now_ns, tat_old);
 
     if cost_n > max_cells || delta > limit_window {
-        let excess = max(core::sub_sat_u64(delta, limit_window), 1);
-        let base_wait = core::sub_sat_u64(tat_base, now_ns);
+        let excess = max(goose_core::sub_sat_u64(delta, limit_window), 1);
+        let base_wait = goose_core::sub_sat_u64(tat_base, now_ns);
         if tat_old < cell.tat_ns {
             cell.tat_ns = tat_old;
         }
         return RateLimitDecision.Rejected {
-            retry_after_ns:        core::add_sat_u64(base_wait, excess),
+            retry_after_ns:        goose_core::add_sat_u64(base_wait, excess),
             current_tat_ns:        cell.tat_ns,
             insufficient_capacity: true,
         };
     }
 
-    let tat_new = core::add_sat_u64(tat_base, delta);
-    let t_allow = core::sub_sat_u64(tat_new, limit_window);
+    let tat_new = goose_core::add_sat_u64(tat_base, delta);
+    let t_allow = goose_core::sub_sat_u64(tat_new, limit_window);
     if now_ns < t_allow {
         if tat_old < cell.tat_ns {
             cell.tat_ns = tat_old;
         }
         return RateLimitDecision.Rejected {
-            retry_after_ns: core::sub_sat_u64(t_allow, now_ns),
+            retry_after_ns: goose_core::sub_sat_u64(t_allow, now_ns),
             current_tat_ns: cell.tat_ns,
         };
     }
@@ -114,7 +115,7 @@ fn gcra_check_n(quota: const GcraQuota&, cell: GcraCell&, cost_n: u64, now_ns: u
     return RateLimitDecision.Allowed {
         remaining_burst: security_internal::calc_remaining_burst(tau, t, quota.burst, tat_new, now_ns),
         new_tat_ns:      tat_new,
-        reset_after_ns:  core::sub_sat_u64(tat_new, now_ns),
+        reset_after_ns:  goose_core::sub_sat_u64(tat_new, now_ns),
     };
 }
 
@@ -136,39 +137,39 @@ fn gcra_reserve_n(
 
     let t = max(quota.emission_interval_ns, 1);
     let tau = quota.delay_tolerance_ns;
-    let delta = core::mul_sat_u64(cost_n, t);
-    let limit_window = core::add_sat_u64(tau, t);
+    let delta = goose_core::mul_sat_u64(cost_n, t);
+    let limit_window = goose_core::add_sat_u64(tau, t);
     let tat_old = security_internal::clamp_clock_drift(cell.tat_ns, now_ns, limit_window, cell.penalty_until_ns);
-    let tat_base = core::ct_max_u64(now_ns, tat_old);
+    let tat_base = goose_core::ct_max_u64(now_ns, tat_old);
 
-    if delta > core::add_sat_u64(limit_window, max_wait_ns) {
+    if delta > goose_core::add_sat_u64(limit_window, max_wait_ns) {
         if tat_old < cell.tat_ns {
             cell.tat_ns = tat_old;
         }
-        let excess = core::sub_sat_u64(delta, limit_window);
-        let base_wait = core::sub_sat_u64(tat_base, now_ns);
+        let excess = goose_core::sub_sat_u64(delta, limit_window);
+        let base_wait = goose_core::sub_sat_u64(tat_base, now_ns);
         return RateLimitDecision.Rejected {
-            retry_after_ns:        core::add_sat_u64(base_wait, excess),
+            retry_after_ns:        goose_core::add_sat_u64(base_wait, excess),
             current_tat_ns:        cell.tat_ns,
             insufficient_capacity: true,
         };
     }
 
-    let tat_new = core::add_sat_u64(tat_base, delta);
-    let t_allow = core::sub_sat_u64(tat_new, limit_window);
+    let tat_new = goose_core::add_sat_u64(tat_base, delta);
+    let t_allow = goose_core::sub_sat_u64(tat_new, limit_window);
     if now_ns >= t_allow {
         cell.tat_ns = tat_new;
         return RateLimitDecision.Allowed {
             remaining_burst: security_internal::calc_remaining_burst(tau, t, quota.burst, tat_new, now_ns),
             new_tat_ns:      tat_new,
-            reset_after_ns:  core::sub_sat_u64(tat_new, now_ns),
+            reset_after_ns:  goose_core::sub_sat_u64(tat_new, now_ns),
         };
     }
 
-    let wait_time = core::sub_sat_u64(t_allow, now_ns);
+    let wait_time = goose_core::sub_sat_u64(t_allow, now_ns);
     if wait_time <= max_wait_ns {
         cell.tat_ns = tat_new;
-        cell.penalty_until_ns = core::ct_max_u64(cell.penalty_until_ns, tat_new);
+        cell.penalty_until_ns = goose_core::ct_max_u64(cell.penalty_until_ns, tat_new);
         return RateLimitDecision.Reserved {
             wait_ns:    wait_time,
             new_tat_ns: tat_new,
@@ -217,7 +218,7 @@ fn format_gcra_key(key_str: const u8[:], hash_seed: u64 = 0) -> u8[..64] {
     }
     let _ = out.try_set(key_str[..48]);
     let h = security_internal::keyed_hash_u64(key_str, hash_seed);
-    core::format_u64_hex_fixed(h, 16, out, false);
+    goose_core::format_u64_hex_fixed(h, 16, out, false);
     return out;
 }
 
@@ -266,14 +267,14 @@ struct ProbabilisticGcra {
 fn new_probabilistic_gcra(quota: GcraQuota, sample_rate: u64 = 20) -> ProbabilisticGcra {
     let rate = if sample_rate > 0 { sample_rate } else { 20 as u64 };
     var seed = core::sim_entropy_u64() ^ 0x853c49e6748fea9b;
-    let first_mix = core::splitmix64(seed);
+    let first_mix = goose_core::splitmix64(seed);
     return ProbabilisticGcra {
         quota:         quota,
         cell:          GcraCell { .. },
         sample_rate:   rate,
         rng_state:     seed,
         window_pos:    0,
-        window_target: core::fast_range_biased_u64(first_mix, rate),
+        window_target: goose_core::fast_range_biased_u64(first_mix, rate),
         initialized:   true,
     };
 }
@@ -289,9 +290,9 @@ fn check_rate_limit(pgcra: ProbabilisticGcra&, cost_n: u64, now_ns: u64) -> Rate
 
     let t = max(pgcra.quota.emission_interval_ns, 1);
     let tau = pgcra.quota.delay_tolerance_ns;
-    let limit_window = core::add_sat_u64(tau, t);
-    let max_cells = core::add_sat_u64(pgcra.quota.burst, 1);
-    let delta = core::mul_sat_u64(cost_n, t);
+    let limit_window = goose_core::add_sat_u64(tau, t);
+    let max_cells = goose_core::add_sat_u64(pgcra.quota.burst, 1);
+    let delta = goose_core::mul_sat_u64(cost_n, t);
     let tat_curr = security_internal::clamp_clock_drift(
         pgcra.cell.tat_ns, now_ns, limit_window, pgcra.cell.penalty_until_ns,
     );
@@ -300,11 +301,11 @@ fn check_rate_limit(pgcra: ProbabilisticGcra&, cost_n: u64, now_ns: u64) -> Rate
         if tat_curr < pgcra.cell.tat_ns {
             pgcra.cell.tat_ns = tat_curr;
         }
-        let tat_base = core::ct_max_u64(now_ns, tat_curr);
-        let excess = max(core::sub_sat_u64(delta, limit_window), 1);
-        let base_wait = core::sub_sat_u64(tat_base, now_ns);
+        let tat_base = goose_core::ct_max_u64(now_ns, tat_curr);
+        let excess = max(goose_core::sub_sat_u64(delta, limit_window), 1);
+        let base_wait = goose_core::sub_sat_u64(tat_base, now_ns);
         return RateLimitDecision.Rejected {
-            retry_after_ns:        core::add_sat_u64(base_wait, excess),
+            retry_after_ns:        goose_core::add_sat_u64(base_wait, excess),
             current_tat_ns:        pgcra.cell.tat_ns,
             insufficient_capacity: true,
         };
@@ -316,26 +317,26 @@ fn check_rate_limit(pgcra: ProbabilisticGcra&, cost_n: u64, now_ns: u64) -> Rate
     if sampled {
         let dec = gcra_check_n(pgcra.quota, pgcra.cell, cost_n, now_ns);
         guard is_allowed(dec) else { return dec; }
-        let extra_delta = core::mul_sat_u64(core::mul_sat_u64(cost_n, core::sub_sat_u64(rate, 1)), t);
-        let tat_new = core::add_sat_u64(pgcra.cell.tat_ns, extra_delta);
+        let extra_delta = goose_core::mul_sat_u64(goose_core::mul_sat_u64(cost_n, goose_core::sub_sat_u64(rate, 1)), t);
+        let tat_new = goose_core::add_sat_u64(pgcra.cell.tat_ns, extra_delta);
         pgcra.cell.tat_ns = tat_new;
-        pgcra.cell.penalty_until_ns = core::ct_max_u64(pgcra.cell.penalty_until_ns, tat_new);
+        pgcra.cell.penalty_until_ns = goose_core::ct_max_u64(pgcra.cell.penalty_until_ns, tat_new);
         return RateLimitDecision.Allowed {
             remaining_burst: security_internal::calc_remaining_burst(tau, t, pgcra.quota.burst, tat_new, now_ns),
             new_tat_ns:      tat_new,
-            reset_after_ns:  core::sub_sat_u64(tat_new, now_ns),
+            reset_after_ns:  goose_core::sub_sat_u64(tat_new, now_ns),
         };
     }
 
-    let tat_base = core::ct_max_u64(now_ns, tat_curr);
-    let tat_hyp = core::add_sat_u64(tat_base, delta);
-    let t_allow = core::sub_sat_u64(tat_hyp, limit_window);
+    let tat_base = goose_core::ct_max_u64(now_ns, tat_curr);
+    let tat_hyp = goose_core::add_sat_u64(tat_base, delta);
+    let t_allow = goose_core::sub_sat_u64(tat_hyp, limit_window);
     guard now_ns >= t_allow else {
         if tat_curr < pgcra.cell.tat_ns {
             pgcra.cell.tat_ns = tat_curr;
         }
         return RateLimitDecision.Rejected {
-            retry_after_ns: core::sub_sat_u64(t_allow, now_ns),
+            retry_after_ns: goose_core::sub_sat_u64(t_allow, now_ns),
             current_tat_ns: pgcra.cell.tat_ns,
         };
     }
@@ -343,7 +344,7 @@ fn check_rate_limit(pgcra: ProbabilisticGcra&, cost_n: u64, now_ns: u64) -> Rate
     return RateLimitDecision.Allowed {
         remaining_burst: security_internal::calc_remaining_burst(tau, t, pgcra.quota.burst, tat_curr, now_ns),
         new_tat_ns:      tat_curr,
-        reset_after_ns:  core::sub_sat_u64(tat_curr, now_ns),
+        reset_after_ns:  goose_core::sub_sat_u64(tat_curr, now_ns),
     };
 }
 
@@ -444,8 +445,8 @@ fn apply_jitter_to_decision(d: GcraDecision&, jitter: const GcraJitter&, prng_st
     guard !d.allowed || d.wait_ns > 0 else { return; }
     let offset = security_internal::sample_gcra_jitter_ns(jitter, prng_state);
     guard offset > 0 else { return; }
-    d.wait_ns = core::add_sat_i64(d.wait_ns, offset);
-    d.retry_after_ns = core::add_sat_u64(d.retry_after_ns, offset as u64);
+    d.wait_ns = goose_core::add_sat_i64(d.wait_ns, offset);
+    d.retry_after_ns = goose_core::add_sat_u64(d.retry_after_ns, offset as u64);
 }
 
 // Applies a random jitter offset directly to a `RateLimitDecision` (`Reserved` or `Rejected`).
@@ -461,13 +462,13 @@ fn apply_jitter_to_decision(d: RateLimitDecision&, jitter: const GcraJitter&, pr
         Allowed _ => {},
         Reserved r => {
             d = RateLimitDecision.Reserved {
-                wait_ns:    core::add_sat_u64(r.wait_ns, off_u),
+                wait_ns:    goose_core::add_sat_u64(r.wait_ns, off_u),
                 new_tat_ns: r.new_tat_ns,
             };
         },
         Rejected rej => {
             d = RateLimitDecision.Rejected {
-                retry_after_ns:        core::add_sat_u64(rej.retry_after_ns, off_u),
+                retry_after_ns:        goose_core::add_sat_u64(rej.retry_after_ns, off_u),
                 current_tat_ns:        rej.current_tat_ns,
                 insufficient_capacity: rej.insufficient_capacity,
             };

@@ -5,6 +5,7 @@
 namespace wing_grpc_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -117,7 +118,7 @@ fn validate_connect_unary_get_params<B>(
         return false;
     }
     let q_idx = req.url[..].index_of_byte('?');
-    let q_start = core::add_sat_i64(q_idx, 1);
+    let q_start = goose_core::add_sat_i64(q_idx, 1);
     let query_slice = if q_idx >= 0 && q_start > 0 && q_start <= req.url.len {
         req.url[q_start..]
     } else {
@@ -295,7 +296,7 @@ fn append_decompressed_stream_span(
     }
     let offset_start = wire_start as u32;
     if !span.compressed {
-        guard core::add_sat_u64(wire_start, raw_msg.len as u64) <= 0xFFFFFFFF else {
+        guard goose_core::add_sat_u64(wire_start, raw_msg.len as u64) <= 0xFFFFFFFF else {
             build_trailers_only_response(grpc::StatusCode.ResourceExhausted, "Stream exceeds 4 GiB", ctx, res);
             return false;
         }
@@ -389,7 +390,7 @@ inline fn run_server_pipeline_admission(
     server.pipeline.trust_proxy_headers = server.trust_proxy_headers;
     var future = server_internal::new_inline_handler_future(0);
     let outcome = server::execute_pipeline(server.pipeline, server.timer, client_ip, req, now_ns, res, future);
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     return outcome == server::PipelineOutcome.RouteNotFound ||
         (outcome == server::PipelineOutcome.Handled &&
             res.status_code == rfc::STATUS_OK &&
@@ -425,8 +426,8 @@ inline fn validate_h2_settings_payload(payload: const u8[:]) -> bool {
     let total = payload.len;
     while off <= total - 6 {
         let s = wire::WireSetting {
-            id:  core::read_be_u16(payload, off),
-            val: core::read_be_u32(payload, off + 2),
+            id:  goose_core::read_be_u16(payload, off),
+            val: goose_core::read_be_u32(payload, off + 2),
         };
         guard wire::is_valid_wire_setting(s) else { return false; }
         off += 6;
@@ -440,7 +441,7 @@ fn slice_h2_data_payload(payload: const u8[:], flags: u8) -> const u8[:], bool {
     }
     guard payload.len > 0 else { return "", false; }
     let pad_len = payload[0] as i64;
-    let data_end = core::sub_sat_i64(payload.len, pad_len);
+    let data_end = goose_core::sub_sat_i64(payload.len, pad_len);
     guard data_end >= 1 && data_end <= payload.len && pad_len < payload.len else { return "", false; }
     return payload[1..data_end], true;
 }
@@ -577,9 +578,9 @@ fn release_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
     }
     // Invariant(grpc-mux-tx-release): Remaining slab chain length equals
     // tx_total_len - (out_cursor - tx_slab_off), and is 0 when tx_head_slab < 0.
-    let popped = max(core::sub_sat_i64(slot.out_cursor, slot.tx_slab_off), 0);
-    let rem = max(core::sub_sat_i64(slot.tx_total_len, popped), 0);
-    mux.tx_active_bytes = max(core::sub_sat_i64(mux.tx_active_bytes, rem), 0);
+    let popped = max(goose_core::sub_sat_i64(slot.out_cursor, slot.tx_slab_off), 0);
+    let rem = max(goose_core::sub_sat_i64(slot.tx_total_len, popped), 0);
+    mux.tx_active_bytes = max(goose_core::sub_sat_i64(mux.tx_active_bytes, rem), 0);
     slot.tx_head_slab = -1;
     slot.tx_tail_slab = -1;
     slot.tx_slab_off = 0;
@@ -598,7 +599,7 @@ fn release_mux_rx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
         core::intrusive_release(mux.rx_slabs, mux.rx_free_slab, cur);
         cur = nxt;
     }
-    mux.rx_active_bytes = core::sub_sat_i64(mux.rx_active_bytes, slot.rx_total_len);
+    mux.rx_active_bytes = goose_core::sub_sat_i64(mux.rx_active_bytes, slot.rx_total_len);
     slot.rx_head_slab = -1;
     slot.rx_tail_slab = -1;
     slot.rx_slab_off = 0;
@@ -668,7 +669,7 @@ fn peek_mux_rx_bytes(
     guard need > 0 else { return true; }
     let slot .= mux.slots[slot_idx];
     if slot.rx_head_slab < 0 {
-        let end = core::add_sat_i64(start, need);
+        let end = goose_core::add_sat_i64(start, need);
         guard start >= 0 && need <= slot.rx_body.len - start && end >= start && end <= slot.rx_body.len else {
             return false;
         }
@@ -720,7 +721,7 @@ fn append_mux_rx_range(
     guard length > 0 else { return true; }
     let slot .= mux.slots[slot_idx];
     if slot.rx_head_slab < 0 {
-        let end = core::add_sat_i64(start, length);
+        let end = goose_core::add_sat_i64(start, length);
         guard start >= 0 && length <= slot.rx_body.len - start && end >= start && end <= slot.rx_body.len else {
             return false;
         }
@@ -757,7 +758,7 @@ fn append_to_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     // Defense(grpc-mux-tx-cap): Caps queued outbound slab bytes at GRPC_H2_MAX_CONN_TX_BYTES so
     // INITIAL_WINDOW_SIZE=0 peers cannot grow tx_slabs without bound.
-    guard core::add_sat_i64(mux.tx_active_bytes, data.len) <= GRPC_H2_MAX_CONN_TX_BYTES else {
+    guard goose_core::add_sat_i64(mux.tx_active_bytes, data.len) <= GRPC_H2_MAX_CONN_TX_BYTES else {
         return false;
     }
     let slot .= mux.slots[slot_idx];
@@ -792,10 +793,10 @@ fn append_to_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]
         }
         s.data[s_len..s_end].copy_from(data[off..d_end]);
         s.len += take;
-        slot.tx_total_len = if slot.tx_total_len <= core::I64_MAX - take {
+        slot.tx_total_len = if slot.tx_total_len <= goose_core::I64_MAX - take {
             slot.tx_total_len + take
         } else {
-            core::I64_MAX
+            goose_core::I64_MAX
         };
         mux.tx_active_bytes += take;
         off += take;
@@ -805,7 +806,7 @@ fn append_to_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]
 
 fn append_to_mux_rx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
-    guard core::add_sat_i64(mux.rx_active_bytes, data.len) <= GRPC_H2_MAX_CONN_RX_BYTES else {
+    guard goose_core::add_sat_i64(mux.rx_active_bytes, data.len) <= GRPC_H2_MAX_CONN_RX_BYTES else {
         return false;
     }
     let slot .= mux.slots[slot_idx];
@@ -840,10 +841,10 @@ fn append_to_mux_rx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]
         }
         s.data[s_len..s_end].copy_from(data[off..d_end]);
         s.len += take;
-        slot.rx_total_len = if slot.rx_total_len <= core::I64_MAX - take {
+        slot.rx_total_len = if slot.rx_total_len <= goose_core::I64_MAX - take {
             slot.rx_total_len + take
         } else {
-            core::I64_MAX
+            goose_core::I64_MAX
         };
         mux.rx_active_bytes += take;
         off += take;
@@ -858,7 +859,7 @@ fn append_mux_stream_rx(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) 
     if slot.rx_head_slab >= 0 {
         return append_to_mux_rx_slabs(mux, slot_idx, data);
     }
-    if core::add_sat_i64(slot.rx_body.len, data.len) <= slot.rx_body.cap {
+    if goose_core::add_sat_i64(slot.rx_body.len, data.len) <= slot.rx_body.cap {
         return slot.rx_body.try_append(data);
     }
     var spill_head: u8[32768] = [0; 32768];
@@ -1033,7 +1034,7 @@ fn flush_mux_window_updates(mux: GrpcH2MuxState&, trans: net::Transport&) -> boo
     var out: u8[..512] = [];
     if mux.pending_conn_wu > 0 {
         guard wire::encode_window_update_frame(0, mux.pending_conn_wu, out) else { return false; }
-        mux.conn.conn_recv_window = core::add_sat_i64(mux.conn.conn_recv_window, mux.pending_conn_wu);
+        mux.conn.conn_recv_window = goose_core::add_sat_i64(mux.conn.conn_recv_window, mux.pending_conn_wu);
         mux.pending_conn_wu = 0;
     }
     for &slot in mux.slots {
@@ -1046,7 +1047,7 @@ fn flush_mux_window_updates(mux: GrpcH2MuxState&, trans: net::Transport&) -> boo
         if found && s_idx >= 0 && s_idx < mux.conn.streams.len {
             let inc_i64 = inc as i64;
             let rw = mux.conn.streams[s_idx].recv_window;
-            let next_rw = if rw <= core::I64_MAX - inc_i64 { rw + inc_i64 } else { core::I64_MAX };
+            let next_rw = if rw <= goose_core::I64_MAX - inc_i64 { rw + inc_i64 } else { goose_core::I64_MAX };
             mux.conn.streams[s_idx].recv_window = next_rw;
         }
     }
@@ -1064,8 +1065,8 @@ fn apply_mux_client_settings(
     loop {
         guard off >= 0 && off + 6 <= payload.len else { break; }
         let s = wire::WireSetting {
-            id:  core::read_be_u16(payload, off),
-            val: core::read_be_u32(payload, off + 2),
+            id:  goose_core::read_be_u16(payload, off),
+            val: goose_core::read_be_u32(payload, off + 2),
         };
         guard wire::is_valid_wire_setting(s) else {
             return if s.id == rfc::H2_SETTING_INITIAL_WINDOW_SIZE {
@@ -1323,7 +1324,7 @@ fn advance_mux_tx_slab_cursor(mux: GrpcH2MuxState&, slot_idx: i32, chunk: i64) {
     let h_len = mux.tx_slabs[h_idx].len;
     guard slot.tx_slab_off >= h_len else { return; }
     let nxt = mux.tx_slabs[h_idx].next_idx;
-    mux.tx_active_bytes = core::sub_sat_i64(mux.tx_active_bytes, h_len);
+    mux.tx_active_bytes = goose_core::sub_sat_i64(mux.tx_active_bytes, h_len);
     mux.tx_slabs[h_idx].len = 0;
     core::intrusive_release(mux.tx_slabs, mux.tx_free_slab, h_idx);
     slot.tx_head_slab = nxt;
@@ -1655,7 +1656,7 @@ fn fail_mux_data_overflow(
     hdr:      const http2::FrameHeader&,
     msg:      const u8[:],
 ) -> bool {
-    mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);
+    mux.pending_conn_wu = goose_core::add_sat_u32(mux.pending_conn_wu, hdr.length);
     let _ = flush_mux_window_updates(mux, trans);
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     let was_end_recv = mux.slots[slot_idx].end_stream_recv;
@@ -1686,7 +1687,7 @@ fn handle_mux_data_frame(
     guard fc_err == rfc::H2_ERR_NO_ERROR else {
         if fc_err == rfc::H2_ERR_STREAM_CLOSED {
             send_h2_rst_stream(mux, trans, hdr.stream_id, rfc::H2_ERR_STREAM_CLOSED);
-            mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);
+            mux.pending_conn_wu = goose_core::add_sat_u32(mux.pending_conn_wu, hdr.length);
             return flush_mux_window_updates(mux, trans);
         }
         return send_h2_goaway(mux, trans, fc_err);
@@ -1694,37 +1695,37 @@ fn handle_mux_data_frame(
     let slot_idx = find_mux_slot(mux, hdr.stream_id);
     guard slot_idx >= 0 && slot_idx < mux.slots.len else {
         send_h2_rst_stream(mux, trans, hdr.stream_id, rfc::H2_ERR_STREAM_CLOSED);
-        mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);
+        mux.pending_conn_wu = goose_core::add_sat_u32(mux.pending_conn_wu, hdr.length);
         return flush_mux_window_updates(mux, trans);
     }
     let slot .= mux.slots[slot_idx];
     if slot.end_stream_sent {
         // Defense(grpc-mux-slot-drain): Response already ended before client END_STREAM; drop
         // post-response DATA, refund conn and stream WU, and release the slot on END_STREAM.
-        mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);
+        mux.pending_conn_wu = goose_core::add_sat_u32(mux.pending_conn_wu, hdr.length);
         if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {
             release_mux_slot(mux, slot_idx);
         } else {
-            slot.pending_wu = core::add_sat_u32(slot.pending_wu, hdr.length);
+            slot.pending_wu = goose_core::add_sat_u32(slot.pending_wu, hdr.length);
         }
         return flush_mux_window_updates(mux, trans);
     }
 
     let eff_max = if d.max_message_size > 0 { d.max_message_size } else { rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE };
-    let max_body = core::add_sat_u64(eff_max, rfc::GRPC_LPM_HEADER_LEN);
-    let max_stream_buf = min(max(core::mul_sat_u64(max_body, 16), 4194304), GRPC_H2_MAX_CONN_RX_BYTES as u64);
+    let max_body = goose_core::add_sat_u64(eff_max, rfc::GRPC_LPM_HEADER_LEN);
+    let max_stream_buf = min(max(goose_core::mul_sat_u64(max_body, 16), 4194304), GRPC_H2_MAX_CONN_RX_BYTES as u64);
     let cur_rx_len = mux_slot_rx_len(mux, slot_idx);
-    if core::add_sat_u64(cur_rx_len as u64, data_slice.len as u64) > max_stream_buf {
+    if goose_core::add_sat_u64(cur_rx_len as u64, data_slice.len as u64) > max_stream_buf {
         return fail_mux_data_overflow(mux, trans, slot_idx, hdr, "Stream buffer exceeded");
     }
     guard append_mux_stream_rx(mux, slot_idx, data_slice) else {
         return fail_mux_data_overflow(mux, trans, slot_idx, hdr, "Buffer exceeded");
     }
-    mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);
+    mux.pending_conn_wu = goose_core::add_sat_u32(mux.pending_conn_wu, hdr.length);
     if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {
         slot.end_stream_recv = true;
     } else {
-        slot.pending_wu = core::add_sat_u32(slot.pending_wu, hdr.length);
+        slot.pending_wu = goose_core::add_sat_u32(slot.pending_wu, hdr.length);
     }
     return flush_mux_window_updates(mux, trans);
 }
@@ -1753,7 +1754,7 @@ fn handle_mux_control_frame(
     }
     if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
         guard payload.len == 4 else { return send_h2_goaway(mux, trans, rfc::H2_ERR_FRAME_SIZE_ERROR); }
-        let inc = core::read_be_u32(payload, 0) & 0x7FFFFFFF;
+        let inc = goose_core::read_be_u32(payload, 0) & 0x7FFFFFFF;
         let wu_err = http2::apply_window_update(mux.conn, hdr.stream_id, inc);
         if wu_err != rfc::H2_ERR_NO_ERROR {
             if hdr.stream_id != 0 && !http2::is_conn_error_on_window_update(mux.conn, hdr.stream_id) {
@@ -1771,7 +1772,7 @@ fn handle_mux_control_frame(
     }
     if hdr.frame_type == rfc::H2_FRAME_GOAWAY {
         guard payload.len >= 8 else { return send_h2_goaway(mux, trans, rfc::H2_ERR_FRAME_SIZE_ERROR); }
-        let _ = http2::apply_goaway(mux.conn, core::read_be_u32(payload, 0), core::read_be_u32(payload, 4));
+        let _ = http2::apply_goaway(mux.conn, goose_core::read_be_u32(payload, 0), goose_core::read_be_u32(payload, 4));
         return true;
     }
     return true;
@@ -1798,7 +1799,7 @@ fn process_one_mux_frame(
         guard hdr.frame_type == rfc::H2_FRAME_CONTINUATION && hdr.stream_id == mux.cont_stream_id else {
             return send_h2_goaway(mux, trans, rfc::H2_ERR_PROTOCOL_ERROR);
         }
-        guard core::add_sat_i64(mux.cont_buf.len, payload.len) <= 65536
+        guard goose_core::add_sat_i64(mux.cont_buf.len, payload.len) <= 65536
             && mux.cont_buf.try_append(payload) else {
             return send_h2_goaway(mux, trans, rfc::H2_ERR_COMPRESSION_ERROR);
         }
@@ -1877,7 +1878,7 @@ inline fn mux_has_complete_lpm_message(mux: const GrpcH2MuxState&, slot_idx: i32
     guard cur >= 0 && cur < total_len && total_len - cur >= 5 else { return false; }
     var hdr: u8[5] = [0; 5];
     guard peek_mux_rx_bytes(mux, slot_idx, cur, hdr[..]) else { return false; }
-    let msg_len = core::read_be_u32(hdr[..], 1) as i64;
+    let msg_len = goose_core::read_be_u32(hdr[..], 1) as i64;
     return msg_len >= 0 && total_len - cur >= 5 + msg_len;
 }
 
@@ -1898,7 +1899,7 @@ fn next_mux_lpm_message(
     var hdr: u8[5] = [0; 5];
     guard peek_mux_rx_bytes(mux, slot_idx, cur, hdr[..]) else { return false, grpc::StatusCode.Internal; }
     let flag = hdr[0];
-    let msg_len = core::read_be_u32(hdr[..], 1) as i64;
+    let msg_len = goose_core::read_be_u32(hdr[..], 1) as i64;
     let max_sz = if d.max_message_size > 0 { d.max_message_size } else { rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE };
     guard msg_len >= 0 && msg_len <= max_sz else { return true, grpc::StatusCode.ResourceExhausted; }
     guard total_len - cur >= 5 + msg_len else { return false, grpc::StatusCode.Ok; }
@@ -2586,13 +2587,13 @@ fn try_dispatch_connection_turn<
     guard server::has_ready_http1_request(in_buf, hdr_scan_cursor) else {
         return false;
     }
-    if server.allow_shutdown_route && core::starts_with(in_buf, "GET /shutdown ") {
+    if server.allow_shutdown_route && goose_core::starts_with(in_buf, "GET /shutdown ") {
         var peer_ip: u8[..64] = [];
         net::tcp_get_peer_ip(conn_fd, peer_ip);
         var out_wire: u8[..4096] = [];
         let _, _ = server::handle_connection_wire(server, peer_ip[..], in_buf, 0, out_wire);
         let _ = net::tcp_send(conn_fd, out_wire[..]);
-        if core::starts_with(out_wire[..], "HTTP/1.1 200 ") {
+        if goose_core::starts_with(out_wire[..], "HTTP/1.1 200 ") {
             server.is_running = false;
         }
         return true;

@@ -15,6 +15,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import json;
 import .json_codec;
@@ -585,7 +586,7 @@ fn respond_redirect(
 fn is_valid_vary_token(clean: const u8[:]) -> bool {
     if clean == "*" { return true; }
     for b in clean {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
     return true;
 }

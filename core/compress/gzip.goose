@@ -5,6 +5,7 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.ufcs;
 import core.compress.checksum;
 import core.compress.deflate;
@@ -184,11 +185,11 @@ fn decompress_gzip_member<B>(
     }
 
     let decomp_slice = out[member_out_start..];
-    guard crc32(decomp_slice) == read_le_u32(src, trailer_offset) else {
+    guard crc32(decomp_slice) == goose_core::read_le_u32(src, trailer_offset) else {
         return 0, CompressError.ChecksumMismatch;
     }
     let actual_isize = ((decomp_slice.len as u64) & 0xFFFFFFFF) as u32;
-    guard actual_isize == read_le_u32(src, trailer_offset + 4) else {
+    guard actual_isize == goose_core::read_le_u32(src, trailer_offset + 4) else {
         return 0, CompressError.SizeMismatch;
     }
     return trailer_offset + 8, CompressError.None;

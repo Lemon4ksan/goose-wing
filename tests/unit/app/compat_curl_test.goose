@@ -10,6 +10,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace cookie = wing_cookie;
@@ -199,36 +201,36 @@ fn test_curl_cross_origin_sanitization(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_curl_location_url_resolution(t: lit::T&) {
     t.run("curl test1031: Location with relative query string (?page=2)") { sub =>
-        let base_url = core::new_url("https://example.com/search?page=1");
-        let target, err = core::parse_url_with_base("?page=2", base_url);
+        let base_url, _ = url::parse("https://example.com/search?page=1");
+        let target, err = url::parse_with_base("?page=2", base_url);
         sub.assert_true(target.valid, "URL parsed with query base");
-        sub.assert_bytes_eq(core::pathname(target), "/search", "path preserved");
-        sub.assert_bytes_eq(core::search(target), "?page=2", "query updated");
+        sub.assert_bytes_eq(url::pathname(target), "/search", "path preserved");
+        sub.assert_bytes_eq(url::search(target), "?page=2", "query updated");
     };
 
     t.run("curl test1314: Location with protocol-relative URL (//cdn.domain.org/path)") { sub =>
-        let base_url = core::new_url("https://example.com/landing");
-        let target, err = core::parse_url_with_base("//cdn.example.org/bundles/app.js", base_url);
+        let base_url, _ = url::parse("https://example.com/landing");
+        let target, err = url::parse_with_base("//cdn.example.org/bundles/app.js", base_url);
         sub.assert_true(target.valid, "Protocol-relative URL valid");
-        sub.assert_bytes_eq(core::scheme(target), "https", "inherits https scheme");
-        sub.assert_bytes_eq(core::hostname(target), "cdn.example.org", "target host derived");
-        sub.assert_bytes_eq(core::pathname(target), "/bundles/app.js", "target path derived");
+        sub.assert_bytes_eq(url::scheme(target), "https", "inherits https scheme");
+        sub.assert_bytes_eq(url::hostname(target), "cdn.example.org", "target host derived");
+        sub.assert_bytes_eq(url::pathname(target), "/bundles/app.js", "target path derived");
     };
 
     t.run("curl test49, test50, test52: Relative dot segment paths (../ and ./)") { sub =>
-        let base_url = core::new_url("http://example.com/dir/sub/current.html");
+        let base_url, _ = url::parse("http://example.com/dir/sub/current.html");
 
         // ./sibling.html
-        let target1, _ = core::parse_url_with_base("./sibling.html", base_url);
-        sub.assert_bytes_eq(core::pathname(target1), "/dir/sub/sibling.html", "./ resolves to same directory");
+        let target1, _ = url::parse_with_base("./sibling.html", base_url);
+        sub.assert_bytes_eq(url::pathname(target1), "/dir/sub/sibling.html", "./ resolves to same directory");
 
         // ../parent.html
-        let target2, _ = core::parse_url_with_base("../parent.html", base_url);
-        sub.assert_bytes_eq(core::pathname(target2), "/dir/parent.html", "../ pops one directory level");
+        let target2, _ = url::parse_with_base("../parent.html", base_url);
+        sub.assert_bytes_eq(url::pathname(target2), "/dir/parent.html", "../ pops one directory level");
 
         // ../../root.html
-        let target3, _ = core::parse_url_with_base("../../root.html", base_url);
-        sub.assert_bytes_eq(core::pathname(target3), "/root.html", "../../ pops two directory levels");
+        let target3, _ = url::parse_with_base("../../root.html", base_url);
+        sub.assert_bytes_eq(url::pathname(target3), "/root.html", "../../ pops two directory levels");
     };
 
     t.run("curl test1413: Location target fragment preserved") { sub =>
@@ -237,7 +239,7 @@ fn test_curl_location_url_resolution(t: lit::T&) {
             client::ReferrerPolicy.StrictOriginWhenCrossOrigin, "https://example.com/doc",
         );
         sub.assert_true(info.error == client::RedirectError.None, "clean redirect");
-        sub.assert_bytes_eq(core::hash(info.new_url), "#section3", "hash fragment preserved in target");
+        sub.assert_bytes_eq(url::hash(info.new_url), "#section3", "hash fragment preserved in target");
     };
 }
 
@@ -856,68 +858,68 @@ fn test_curl_chunked_trailing_headers(t: lit::T&) {
 fn test_curl_url_port_boundaries(t: lit::T&) {
     t.run("curl unit1653: valid port boundaries and default port stripping") { sub =>
         // Standard HTTP port 80
-        let u_80 = core::new_url("http://example.com:80/");
+        let u_80, _ = url::parse("http://example.com:80/");
         sub.assert_true(u_80.valid, "http port 80 is valid");
-        sub.assert_eq(core::effective_port(u_80), 80, "effective port is 80");
-        sub.assert_bytes_eq(core::port_str(u_80), "", "default http port stripped from wire port_str");
+        sub.assert_eq(url::effective_port(u_80), 80, "effective port is 80");
+        sub.assert_bytes_eq(url::port_str(u_80), "", "default http port stripped from wire port_str");
 
         // Non-default port 443 on HTTP
-        let u_443 = core::new_url("http://example.com:443/");
+        let u_443, _ = url::parse("http://example.com:443/");
         sub.assert_true(u_443.valid, "http port 443 is valid");
-        sub.assert_eq(core::effective_port(u_443), 443, "effective port is 443");
+        sub.assert_eq(url::effective_port(u_443), 443, "effective port is 443");
         sub.assert_eq(u_443.port, 443, "explicit non-default port is 443");
-        sub.assert_bytes_eq(core::port_str(u_443), "443", "port_str is 443");
+        sub.assert_bytes_eq(url::port_str(u_443), "443", "port_str is 443");
 
         // Maximum 16-bit integer port boundary: 65535
-        let u_max = core::new_url("http://example.com:65535/");
+        let u_max, _ = url::parse("http://example.com:65535/");
         sub.assert_true(u_max.valid, "max port 65535 is valid");
-        sub.assert_eq(core::effective_port(u_max), 65535, "effective port is 65535");
+        sub.assert_eq(url::effective_port(u_max), 65535, "effective port is 65535");
         sub.assert_eq(u_max.port, 65535, "url.port is 65535");
-        sub.assert_bytes_eq(core::port_str(u_max), "65535", "port_str is 65535");
+        sub.assert_bytes_eq(url::port_str(u_max), "65535", "port_str is 65535");
 
         // Minimum 16-bit integer port boundary: 0
-        let u_0 = core::new_url("http://example.com:0/");
+        let u_0, _ = url::parse("http://example.com:0/");
         sub.assert_true(u_0.valid, "port 0 is valid");
-        sub.assert_eq(core::effective_port(u_0), 0, "effective port is 0");
+        sub.assert_eq(url::effective_port(u_0), 0, "effective port is 0");
         sub.assert_eq(u_0.port, 0, "url.port is 0");
     };
 
     t.run("curl unit1653: invalid and overflowing port numbers rejected") { sub =>
         // Port exceeding uint16 ceiling (65536)
-        let u_65536, err_65536 = core::parse_url("http://example.com:65536/");
+        let u_65536, err_65536 = url::parse("http://example.com:65536/");
         sub.assert_false(u_65536.valid, "port 65536 must fail parsing");
-        sub.assert_true(err_65536 == core::UrlParseError.InvalidPort, "err is InvalidPort");
+        sub.assert_true(err_65536 == url::ParseError.InvalidPort, "err is InvalidPort");
 
         // Large decimal overflow (999999)
-        let u_999999, err_999999 = core::parse_url("http://example.com:999999/");
+        let u_999999, err_999999 = url::parse("http://example.com:999999/");
         sub.assert_false(u_999999.valid, "port 999999 must fail parsing");
-        sub.assert_true(err_999999 == core::UrlParseError.InvalidPort, "err is InvalidPort");
+        sub.assert_true(err_999999 == url::ParseError.InvalidPort, "err is InvalidPort");
 
         // Negative port (-1)
-        let u_neg, err_neg = core::parse_url("http://example.com:-1/");
+        let u_neg, err_neg = url::parse("http://example.com:-1/");
         sub.assert_false(u_neg.valid, "negative port must fail parsing");
-        sub.assert_true(err_neg == core::UrlParseError.InvalidPort, "err is InvalidPort");
+        sub.assert_true(err_neg == url::ParseError.InvalidPort, "err is InvalidPort");
 
         // Non-numeric port (:abc)
-        let u_abc, err_abc = core::parse_url("http://example.com:abc/");
+        let u_abc, err_abc = url::parse("http://example.com:abc/");
         sub.assert_false(u_abc.valid, "non-numeric port :abc must fail parsing");
-        sub.assert_true(err_abc == core::UrlParseError.InvalidPort, "err is InvalidPort");
+        sub.assert_true(err_abc == url::ParseError.InvalidPort, "err is InvalidPort");
     };
 
     t.run("curl unit1675: omitted default ports have correct effective ports") { sub =>
         // Omitted port on http scheme defaults to 80
-        let u_http = core::new_url("http://example.com");
+        let u_http, _ = url::parse("http://example.com");
         sub.assert_true(u_http.valid, "http URL without port is valid");
-        sub.assert_eq(core::effective_port(u_http), 80, "http effective port is 80");
+        sub.assert_eq(url::effective_port(u_http), 80, "http effective port is 80");
         sub.assert_true(u_http.port < 0, "omitted port field is negative / unassigned");
-        sub.assert_bytes_eq(core::port_str(u_http), "", "omitted port string is empty");
+        sub.assert_bytes_eq(url::port_str(u_http), "", "omitted port string is empty");
 
         // Omitted port on https scheme defaults to 443
-        let u_https = core::new_url("https://example.com");
+        let u_https, _ = url::parse("https://example.com");
         sub.assert_true(u_https.valid, "https URL without port is valid");
-        sub.assert_eq(core::effective_port(u_https), 443, "https effective port is 443");
+        sub.assert_eq(url::effective_port(u_https), 443, "https effective port is 443");
         sub.assert_true(u_https.port < 0, "omitted port field is negative / unassigned");
-        sub.assert_bytes_eq(core::port_str(u_https), "", "omitted port string is empty");
+        sub.assert_bytes_eq(url::port_str(u_https), "", "omitted port string is empty");
     };
 }
 
@@ -927,41 +929,41 @@ fn test_curl_url_port_boundaries(t: lit::T&) {
 fn test_curl_ipv6_addresses(t: lit::T&) {
     t.run("curl test 241 & 1230: numerical IPv6 host and custom port parsing") { sub =>
         // Loopback IPv6 with custom port
-        let u_loopback = core::new_url("http://[::1]:8080/path");
+        let u_loopback, _ = url::parse("http://[::1]:8080/path");
         sub.assert_true(u_loopback.valid, "IPv6 [::1]:8080 is valid");
-        sub.assert_bytes_eq(core::hostname(u_loopback), "[::1]", "hostname is bracketed [::1]");
-        sub.assert_eq(core::effective_port(u_loopback), 8080, "effective port is 8080");
+        sub.assert_bytes_eq(url::hostname(u_loopback), "[::1]", "hostname is bracketed [::1]");
+        sub.assert_eq(url::effective_port(u_loopback), 8080, "effective port is 8080");
         sub.assert_eq(u_loopback.port, 8080, "explicit port is 8080");
-        sub.assert_bytes_eq(core::pathname(u_loopback), "/path", "pathname is /path");
-        sub.assert_true(core::is_ip_address_literal(core::hostname(u_loopback)), "host is IP literal");
+        sub.assert_bytes_eq(url::pathname(u_loopback), "/path", "pathname is /path");
+        sub.assert_true(url::is_ip_address_literal(url::hostname(u_loopback)), "host is IP literal");
     };
 
     t.run("curl test 1056: scoped IPv6 with zone ID and IPv4-mapped addresses") { sub =>
         // Scoped link-local IPv6 with zone ID (%25eth0)
-        let u_scoped = core::new_url("http://[fe80::1%25eth0]:80/");
+        let u_scoped, _ = url::parse("http://[fe80::1%25eth0]:80/");
         sub.assert_true(u_scoped.valid, "scoped IPv6 with zone ID is valid");
-        sub.assert_bytes_eq(core::hostname(u_scoped), "[fe80::1%25eth0]", "zone ID preserved in hostname");
-        sub.assert_eq(core::effective_port(u_scoped), 80, "effective port is 80");
-        sub.assert_true(core::is_ip_address_literal(core::hostname(u_scoped)), "scoped host is IP literal");
+        sub.assert_bytes_eq(url::hostname(u_scoped), "[fe80::1%25eth0]", "zone ID preserved in hostname");
+        sub.assert_eq(url::effective_port(u_scoped), 80, "effective port is 80");
+        sub.assert_true(url::is_ip_address_literal(url::hostname(u_scoped)), "scoped host is IP literal");
 
         // IPv4-mapped IPv6 address
-        let u_mapped = core::new_url("http://[::ffff:192.168.1.1]:80/");
+        let u_mapped, _ = url::parse("http://[::ffff:192.168.1.1]:80/");
         sub.assert_true(u_mapped.valid, "IPv4-mapped IPv6 is valid");
-        sub.assert_bytes_eq(core::hostname(u_mapped), "[::ffff:c0a8:101]", "IPv4-mapped hex normalized");
-        sub.assert_eq(core::effective_port(u_mapped), 80, "effective port is 80");
-        sub.assert_true(core::is_ip_address_literal(core::hostname(u_mapped)), "mapped host is IP literal");
+        sub.assert_bytes_eq(url::hostname(u_mapped), "[::ffff:c0a8:101]", "IPv4-mapped hex normalized");
+        sub.assert_eq(url::effective_port(u_mapped), 80, "effective port is 80");
+        sub.assert_true(url::is_ip_address_literal(url::hostname(u_mapped)), "mapped host is IP literal");
     };
 
     t.run("curl test 241 error vectors: malformed and empty bracketed IPv6 rejected") { sub =>
         // Missing closing bracket
-        let u_unclosed, err_unclosed = core::parse_url("http://[::1/path");
+        let u_unclosed, err_unclosed = url::parse("http://[::1/path");
         sub.assert_false(u_unclosed.valid, "unclosed bracket MUST be rejected");
-        sub.assert_true(err_unclosed == core::UrlParseError.InvalidIpv6, "err is InvalidIpv6");
+        sub.assert_true(err_unclosed == url::ParseError.InvalidIpv6, "err is InvalidIpv6");
 
         // Empty brackets []
-        let u_empty, err_empty = core::parse_url("http://[]/");
+        let u_empty, err_empty = url::parse("http://[]/");
         sub.assert_false(u_empty.valid, "empty brackets [] MUST be rejected");
-        sub.assert_true(err_empty == core::UrlParseError.InvalidIpv6, "err is InvalidIpv6");
+        sub.assert_true(err_empty == url::ParseError.InvalidIpv6, "err is InvalidIpv6");
     };
 }
 
@@ -970,27 +972,27 @@ fn test_curl_ipv6_addresses(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_curl_path_and_search_normalization(t: lit::T&) {
     t.run("curl test 42: percent-encoding roundtrip in pathname") { sub =>
-        let u_space = core::new_url("http://example.com/test%20space");
+        let u_space, _ = url::parse("http://example.com/test%20space");
         sub.assert_true(u_space.valid, "URL with percent-encoded space is valid");
-        sub.assert_bytes_eq(core::pathname(u_space), "/test%20space", "percent encoding preserved in pathname");
-        sub.assert_bytes_eq(core::href(u_space), "http://example.com/test%20space", "href roundtrip matched");
+        sub.assert_bytes_eq(url::pathname(u_space), "/test%20space", "percent encoding preserved in pathname");
+        sub.assert_bytes_eq(url::href(u_space), "http://example.com/test%20space", "href roundtrip matched");
     };
 
     t.run("curl test 40: query string separation with multiple question marks") { sub =>
-        let u_query = core::new_url("http://example.com/path?a=1?b=2");
+        let u_query, _ = url::parse("http://example.com/path?a=1?b=2");
         sub.assert_true(u_query.valid, "URL with multiple question marks is valid");
-        sub.assert_bytes_eq(core::pathname(u_query), "/path", "pathname terminated at first question mark");
-        sub.assert_bytes_eq(core::search(u_query), "?a=1?b=2", "second ? preserved in search query");
+        sub.assert_bytes_eq(url::pathname(u_query), "/path", "pathname terminated at first question mark");
+        sub.assert_bytes_eq(url::search(u_query), "?a=1?b=2", "second ? preserved in search query");
     };
 
     t.run("curl test 1138: userinfo authority credentials accessible") { sub =>
-        let u_auth = core::new_url("http://user:pass@example.com/");
+        let u_auth, _ = url::parse("http://user:pass@example.com/");
         sub.assert_true(u_auth.valid, "URL with userinfo credentials is valid");
-        sub.assert_bytes_eq(core::username(u_auth), "user", "username parsed correctly");
-        sub.assert_bytes_eq(core::password(u_auth), "pass", "password parsed correctly");
-        sub.assert_true(core::has_credentials(u_auth), "has_credentials is true");
-        sub.assert_bytes_eq(core::hostname(u_auth), "example.com", "hostname isolated from authority");
-        sub.assert_bytes_eq(core::pathname(u_auth), "/", "pathname is root slash");
+        sub.assert_bytes_eq(url::username(u_auth), "user", "username parsed correctly");
+        sub.assert_bytes_eq(url::password(u_auth), "pass", "password parsed correctly");
+        sub.assert_true(url::has_credentials(u_auth), "has_credentials is true");
+        sub.assert_bytes_eq(url::hostname(u_auth), "example.com", "hostname isolated from authority");
+        sub.assert_bytes_eq(url::pathname(u_auth), "/", "pathname is root slash");
     };
 }
 
@@ -1044,7 +1046,7 @@ fn test_curl_427_cookie_header_8kb_limit(t: lit::T&) {
         sub.assert_contains(out_hdr[..], "long1=", "First matching cookie included");
         sub.assert_contains(out_hdr[..], "long2=", "Second matching cookie included");
         sub.assert_not_contains(out_hdr[..], "long3=", "Third cookie omitted due to 8KB buffer limit");
-        sub.assert_false(core::ends_with(out_hdr[..], "; "), "No dangling delimiter on truncation");
+        sub.assert_false(goose_core::ends_with(out_hdr[..], "; "), "No dangling delimiter on truncation");
     };
 }
 
@@ -1068,7 +1070,7 @@ fn test_curl_443_many_large_cookies_truncation(t: lit::T&) {
         sub.assert_true(out_hdr.len <= 8192, "Cookie header bounded within 8192 bytes");
         sub.assert_contains(out_hdr[..], "huge-0=", "Initial cookies included");
         sub.assert_not_contains(out_hdr[..], "huge-19=", "Overflow cookies omitted without panics");
-        sub.assert_false(core::ends_with(out_hdr[..], "; "), "No dangling delimiter on truncation");
+        sub.assert_false(goose_core::ends_with(out_hdr[..], "; "), "No dangling delimiter on truncation");
     };
 }
 
@@ -1088,7 +1090,7 @@ fn test_curl_442_cookie_count_buffer_boundary(t: lit::T&) {
         sub.assert_true(enterprise_buf.len <= 8192, "Bounded within 8192 bytes");
         sub.assert_contains(enterprise_buf[..], "c0=v", "Initial cookie present");
         sub.assert_contains(enterprise_buf[..], "c149=v", "High cookie count present");
-        sub.assert_false(core::ends_with(enterprise_buf[..], "; "), "No dangling delimiter");
+        sub.assert_false(goose_core::ends_with(enterprise_buf[..], "; "), "No dangling delimiter");
     };
 }
 

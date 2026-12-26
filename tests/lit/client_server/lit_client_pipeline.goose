@@ -10,6 +10,8 @@ import crypto from "SorinS/goose-crypto@v1.0.0";
 import goose_path from "Lemon4ksan/goose-path@v0.1.0";
 import cli from "Lemon4ksan/goose-cli@v0.1.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing.cli.args;
 import wing.cli.rules;
 
@@ -24,7 +26,6 @@ namespace http2 = wing_http2;
 namespace http_internal = wing_http_internal;
 namespace net = wing_net;
 namespace rfc = wing_rfc;
-namespace security = wing_security;
 namespace wire = wing_wire;
 
 // ============================================================================
@@ -63,7 +64,7 @@ fn test_b2_remote_filename_trailing_slash() {
 // B3: core::escape_json_string must preserve UTF-8 bytes (>= 0x80) and not silently strip them.
 fn test_b3_json_utf8_preservation() {
     var out: u8[>..] = [];
-    core::escape_json_string("Hello, Привет!", out);
+    goose_core::escape_json_string("Hello, Привет!", out);
     assert(out[..] == "Hello, Привет!");
     print("TEST_B3_JSON_UTF8: OK");
 }
@@ -90,14 +91,14 @@ fn test_b5_httpbin_reflection_escaping() {
     var res = http::Response { .. };
     let ok = handle_builtin_httpbin(stage, req, "127.0.0.1", res);
     assert(ok);
-    assert(core::contains(res.body[..], "\\\"TestBot\\\""));
+    assert(goose_core::contains(res.body[..], "\\\"TestBot\\\""));
 
     var req2 = http::new_request("GET", "/cookies");
     http::set_header(req2, "Cookie", "user=\"alice\"; session=\"xyz\"");
     var res2 = http::Response { .. };
     let ok2 = handle_builtin_httpbin(stage, req2, "127.0.0.1", res2);
     assert(ok2);
-    assert(core::contains(res2.body[..], "\\\"alice\\\""));
+    assert(goose_core::contains(res2.body[..], "\\\"alice\\\""));
     print("TEST_B5_HTTPBIN_ESCAPING: OK");
 }
 
@@ -144,7 +145,7 @@ fn test_b7_server_stage_head_and_max_reqs() {
     };
     assert(res_404.status_code == 404);
     assert(res_404.header("Connection") == "close");
-    assert(core::contains(res_404.body[..], "/bad\\\"path"));
+    assert(goose_core::contains(res_404.body[..], "/bad\\\"path"));
     print("TEST_B7_SERVER_STAGE_HEAD: OK");
 }
 
@@ -181,8 +182,8 @@ fn test_b9_inline_cookies_preserved_in_jar() {
         req.headers,
     );
     let ck = req.header("Cookie");
-    assert(core::contains(ck, "sid=abc"));
-    assert(core::contains(ck, "theme=dark"));
+    assert(goose_core::contains(ck, "sid=abc"));
+    assert(goose_core::contains(ck, "theme=dark"));
     print("TEST_B9_INLINE_COOKIES: OK");
 }
 
@@ -207,8 +208,8 @@ fn test_b10_multipart_form_edge_cases() {
     assert(http::finish(mw1) && http::finish(mw2));
     let ct1 = http::multipart_content_type(mw1);
     let ct2 = http::multipart_content_type(mw2);
-    assert(core::starts_with(ct1[..], "multipart/form-data; boundary="));
-    assert(core::starts_with(ct2[..], "multipart/form-data; boundary="));
+    assert(goose_core::starts_with(ct1[..], "multipart/form-data; boundary="));
+    assert(goose_core::starts_with(ct2[..], "multipart/form-data; boundary="));
     assert(ct1[..] != ct2[..]);
     print("TEST_B10_MULTIPART_EDGE: OK");
 }
@@ -246,7 +247,7 @@ fn test_b12_httpbin_and_validator_edges() {
     http::set_header(req_h, "X-Test", "quoted \"val\"");
     var res_h = http::Response { .. };
     assert(handle_builtin_httpbin(stage, req_h, "127.0.0.1", res_h));
-    assert(core::contains(res_h.body[..], "\\\"val\\\""));
+    assert(goose_core::contains(res_h.body[..], "\\\"val\\\""));
 
     var req_ba = http::new_request("GET", "/basic-auth/user/pass");
     http::set_header(req_ba, "Authorization", "basic dXNlcjpwYXNz");
@@ -259,7 +260,7 @@ fn test_b12_httpbin_and_validator_edges() {
     var res_br = http::Response { .. };
     assert(handle_builtin_httpbin(stage, req_br, "127.0.0.1", res_br));
     assert(res_br.status_code == 200);
-    assert(core::contains(res_br.body[..], "\"token\": \"my_tok\""));
+    assert(goose_core::contains(res_br.body[..], "\"token\": \"my_tok\""));
 
     var cfg_v = CliConfig { .. };
     assert(!parse_header_flag("   : value", cfg_v));
@@ -334,7 +335,7 @@ fn test_large_bearer_token() {
     client::apply_app_interceptors_request(pipe, req, 1000);
     let auth = http::header(req, "Authorization");
     assert(auth.len == 1507);
-    assert(core::starts_with(auth, "Bearer aaaaa"));
+    assert(goose_core::starts_with(auth, "Bearer aaaaa"));
     print("CHECK_BEARER_LARGE: OK");
 }
 
@@ -485,7 +486,7 @@ fn test_json_decode_bounds() {
     assert(http::ok(err_ok));
     assert(item.id == 2147483647);
     assert(item.name.len == 16);
-    assert(core::starts_with(item.name[..], "a_very_long_name"));
+    assert(goose_core::starts_with(item.name[..], "a_very_long_name"));
     print("CHECK_JSON_DECODE_BOUNDS: OK");
 }
 
@@ -611,7 +612,7 @@ fn test_f006_interceptor_bearer_and_log_bounds() {
     http::sensitive_header(req, "Authorization", "Bearer super-secret-jwt-value-that-must-not-appear-in-logs");
     client::apply_app_interceptors_request(pipe, req, 1);
     for i in pipe.log_entries.len {
-        assert(!core::contains(pipe.log_entries[i][..], "super-secret-jwt-value"));
+        assert(!goose_core::contains(pipe.log_entries[i][..], "super-secret-jwt-value"));
     }
     print("F006_INTERCEPTOR_BEARER_AND_LOG: OK");
 }
@@ -653,7 +654,7 @@ fn test_f010_samesite_cross_site_main_frame() {
     var jar = cookie::CanonicalCookieJar { .. };
     let now_us: i64 = 1700000000000000;
     assert(cookie::set_cookie_header(jar, "https://target.example.com/", "lax_sid=secret; Path=/; Secure; SameSite=Lax", now_us));
-    let target_u = core::new_url("https://target.example.com/api");
+    let target_u, _ = url::parse("https://target.example.com/api");
     let eval = cookie::SameSiteCookieContext {
         context_type:       cookie::SameSiteContextType.CrossSite,
         schemefully_same:   false,
@@ -662,7 +663,7 @@ fn test_f010_samesite_cross_site_main_frame() {
     };
     var hdrs = http::HeaderMap { .. };
     let _ = client_internal::stage_cookie_load(hdrs, target_u, eval, true, "", true, now_us, jar, true);
-    assert(!core::contains(http::find_header(hdrs, "Cookie"), "lax_sid=secret"));
+    assert(!goose_core::contains(http::find_header(hdrs, "Cookie"), "lax_sid=secret"));
     print("F010_SAMESITE_CROSS_SITE_MAIN_FRAME: OK");
 }
 
@@ -689,10 +690,10 @@ fn test_f011_exec_bounds_and_auth_retry_cookie() {
         ..
     };
     ctx.current_method.append("GET");
-    let curr_u = core::new_url("https://auth.example.com/resource");
+    let curr_u, _ = url::parse("https://auth.example.com/resource");
     let ss_eval = client_internal::compute_hop_samesite_context(ctx, curr_u, true);
     client_internal::prepare_hop_cookie_header(session, ctx, curr_u, ss_eval, true);
-    assert(core::contains(http::find_header(ctx.headers, "Cookie"), "sid=initial_token"));
+    assert(goose_core::contains(http::find_header(ctx.headers, "Cookie"), "sid=initial_token"));
 
     var resp_401 = http::Response { status_code: 401, .. };
     var empty_arena = http::OverflowArena { .. };
@@ -701,7 +702,7 @@ fn test_f011_exec_bounds_and_auth_retry_cookie() {
     client_internal::prepare_auth_retry_hop(
         session, ctx, curr_u, ss_eval, true, resp_401, empty_arena, "Basic YWxpY2U6c2VjcmV0",
     );
-    assert(!core::contains(http::find_header(ctx.headers, "Cookie"), "sid=initial_token"));
+    assert(!goose_core::contains(http::find_header(ctx.headers, "Cookie"), "sid=initial_token"));
     print("F011_EXEC_BOUNDS_AND_AUTH_COOKIE: OK");
 }
 
@@ -729,9 +730,9 @@ fn test_f013_ssrf_oversized_and_siit() {
     for i in 260 {
         long_ip.push('0');
     }
-    assert(security::is_private_or_reserved_ip(long_ip[..]));
-    assert(security::is_private_or_reserved_ip("::ffff:0:0.0.0.1"));
-    assert(security::is_private_or_reserved_ip("64:ff9b::0.0.0.1"));
+    assert(url::is_private_or_reserved_ip(long_ip[..]));
+    assert(url::is_private_or_reserved_ip("::ffff:0:0.0.0.1"));
+    assert(url::is_private_or_reserved_ip("64:ff9b::0.0.0.1"));
     print("F013_SSRF_OVERSIZED_AND_SIIT: OK");
 }
 
@@ -979,7 +980,7 @@ fn test_f005_auth_401_bounds_scheme_boundary_and_redirect_reset() {
     client::add_mock_header(c, "WWW-Authenticate", "Basic realm=\"app\"");
     let r_basic, e_basic = client::get(c, "https://example.com/long-basic");
     assert(http::ok(e_basic));
-    assert(core::starts_with_fold(http::sent_header(r_basic, "Authorization"), "Basic "));
+    assert(goose_core::starts_with_fold(http::sent_header(r_basic, "Authorization"), "Basic "));
 
     // 3. Same-origin redirect target challenging 401 resets auth_retried, while cross-origin never leaks creds
     var c_red = client::new_client();
@@ -990,7 +991,7 @@ fn test_f005_auth_401_bounds_scheme_boundary_and_redirect_reset() {
     client::add_mock_header(c_red, "WWW-Authenticate", "Basic realm=\"same\"");
     let r_red, e_red = client::get(c_red, "https://example.com/entry");
     assert(http::ok(e_red));
-    assert(core::starts_with_fold(http::sent_header(r_red, "Authorization"), "Basic "));
+    assert(goose_core::starts_with_fold(http::sent_header(r_red, "Authorization"), "Basic "));
 
     var c_xorig = client::new_client();
     assert(client::set_credentials(c_xorig, "admin", "secret"));
@@ -1149,7 +1150,7 @@ fn test_f020_f023_auth_retry_state_and_clear() {
     };
     ctx.body.append("post-data");
 
-    let u = core::new_url("https://example.com/api");
+    let u, _ = url::parse("https://example.com/api");
     let samesite = cookie::SameSiteCookieContext { .. };
     let resp = http::Response { status_code: 401, .. };
     var empty_arena = http::OverflowArena { .. };
@@ -1162,8 +1163,8 @@ fn test_f020_f023_auth_retry_state_and_clear() {
     dirty_header.append("STALE-DIRTY-PREFIX-");
     let ok_auth = client_internal::compute_401_auth_header(session, ctx, u, "Basic realm=\"api\"", dirty_header);
     assert(ok_auth);
-    assert(!core::starts_with(dirty_header[..], "STALE-DIRTY-PREFIX-"));
-    assert(core::starts_with(dirty_header[..], "Basic "));
+    assert(!goose_core::starts_with(dirty_header[..], "STALE-DIRTY-PREFIX-"));
+    assert(goose_core::starts_with(dirty_header[..], "Basic "));
     print("F020_F023_AUTH_RETRY_STATE_AND_CLEAR: OK");
 }
 
@@ -1193,18 +1194,18 @@ fn run_05_rfc_repro_client_round2_bug_hunter() {
 //
 
 fn test_ssrf_ipv6() {
-    assert(security::is_private_or_reserved_ip("64:ff9b:1::"));
-    assert(security::is_private_or_reserved_ip("64:ff9b:1::1"));
-    assert(security::is_private_or_reserved_ip("64:ff9b:1:abcd::1"));
-    assert(security::is_private_or_reserved_ip("64:ff9b:1::8.8.8.8"));
-    assert(!security::is_private_or_reserved_ip("64:ff9b::8.8.8.8"));
+    assert(url::is_private_or_reserved_ip("64:ff9b:1::"));
+    assert(url::is_private_or_reserved_ip("64:ff9b:1::1"));
+    assert(url::is_private_or_reserved_ip("64:ff9b:1:abcd::1"));
+    assert(url::is_private_or_reserved_ip("64:ff9b:1::8.8.8.8"));
+    assert(!url::is_private_or_reserved_ip("64:ff9b::8.8.8.8"));
 
-    assert(security::is_private_or_reserved_ip("2001:20::1"));
-    assert(security::is_private_or_reserved_ip("2001:2f::1"));
+    assert(url::is_private_or_reserved_ip("2001:20::1"));
+    assert(url::is_private_or_reserved_ip("2001:2f::1"));
     // RFC 6890 (`2001::/23`) and RFC 9374 (`2001:30::/28`) are non-globally reachable; `2001:200::/23` is public.
-    assert(security::is_private_or_reserved_ip("2001:30::1"));
-    assert(security::is_private_or_reserved_ip("2001:1ff::1"));
-    assert(!security::is_private_or_reserved_ip("2001:200::1"));
+    assert(url::is_private_or_reserved_ip("2001:30::1"));
+    assert(url::is_private_or_reserved_ip("2001:1ff::1"));
+    assert(!url::is_private_or_reserved_ip("2001:200::1"));
     print("CHECK_SSRF_IPV6: OK");
 }
 
@@ -1252,7 +1253,7 @@ fn test_traceparent_nonzero() {
     client::apply_app_interceptors_request(pipe, req_trace, 1000);
     let tp = http::header(req_trace, "traceparent");
     assert(tp.len > 0);
-    assert(!core::ends_with(tp, "-0000000000000000-00"));
+    assert(!goose_core::ends_with(tp, "-0000000000000000-00"));
     print("CHECK_TRACEPARENT_NONZERO: OK");
 }
 
@@ -1260,11 +1261,11 @@ fn test_chunked_no_cl() {
     var req_chunked = http::new_post("http://example.invalid");
     req_chunked.body.append("body");
     http::set_header(req_chunked, "Transfer-Encoding", "chunked");
-    let u = core::new_url("http://example.invalid");
+    let u, _ = url::parse("http://example.invalid");
     var hdr_buf: u8[..4096] = [];
     wing::serialize_h1_request(req_chunked, u, hdr_buf);
-    assert(!core::contains(hdr_buf[..], "Content-Length:"));
-    assert(core::contains(hdr_buf[..], "Transfer-Encoding: chunked"));
+    assert(!goose_core::contains(hdr_buf[..], "Content-Length:"));
+    assert(goose_core::contains(hdr_buf[..], "Transfer-Encoding: chunked"));
     print("CHECK_CHUNKED_NO_CL: OK");
 }
 
@@ -1288,7 +1289,7 @@ fn test_long_fragment() {
     qi.value.append("1");
     qitems.push(qi);
     client_internal::append_query_params_preserving_fragment(url_buf, qitems[..]);
-    assert(core::contains(url_buf[..], "?p=1#"));
+    assert(goose_core::contains(url_buf[..], "?p=1#"));
     assert(url_buf.len > 600);
     print("CHECK_LONG_FRAGMENT: OK");
 }
@@ -1340,7 +1341,7 @@ fn test_f001_samesite_lax_after_cross_site_redirect() {
     );
     assert(ok_set);
 
-    let curr_url = core::new_url("https://target.example.com/landing");
+    let curr_url, _ = url::parse("https://target.example.com/landing");
     var ctx = client_internal::RequestExecutionContext {
         site_for_cookies:   cookie::null_site_for_cookies(),
         is_main_frame:      true,
@@ -1362,7 +1363,7 @@ fn test_f001_samesite_lax_after_cross_site_redirect() {
         true,
     );
     let cookie_hdr = http::find_header(ctx.headers, "Cookie");
-    assert(!core::contains(cookie_hdr, "def_sid=abc123"));
+    assert(!goose_core::contains(cookie_hdr, "def_sid=abc123"));
     print("F001_SAMESITE_LAX_REDIRECT: OK");
 }
 
@@ -1378,7 +1379,7 @@ fn test_f002_h1_1xx_loop_bounded() {
     conn.rx_buf.append("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
 
     let req = http::new_get("http://example.com/");
-    let u = core::new_url("http://example.com/");
+    let u, _ = url::parse("http://example.com/");
     var resp = http::Response { .. };
     let ok_ex, _ = wing::execute_h1_exchange(conn, req, u, resp, 100);
     assert(!ok_ex);
@@ -1421,7 +1422,7 @@ fn test_f004_chunked_trailers_and_leftover() {
     let coalesced = "4\r\nWiki\r\n0\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
     let ok_chunk = wing::pump_h1_chunked_body(conn, dec2, coalesced, resp2, 100);
     assert(ok_chunk);
-    assert(core::starts_with(conn.rx_buf[..], "HTTP/1.1 200 OK"));
+    assert(goose_core::starts_with(conn.rx_buf[..], "HTTP/1.1 200 OK"));
     print("F004_CHUNKED_TRAILERS_LEFTOVER: OK");
 }
 
@@ -1434,7 +1435,7 @@ fn test_f005_serialize_h1_request_overflow_rejected() {
     }
     http::set_header(req, "X-Large-A", big_val[..]);
     http::set_header(req, "X-Large-B", big_val[..]);
-    let u = core::new_url("http://example.com/api");
+    let u, _ = url::parse("http://example.com/api");
     var out: u8[..4096] = [];
     let ok_ser = wing::serialize_h1_request(req, u, out);
     assert(!ok_ser);
@@ -1473,10 +1474,10 @@ fn test_f006_h2_oversize_frame_and_rst_stream() {
 // F007: execute_live_h3_hop must validate AltSvcEndpoint.host against session.ssrf_guard before sending UDP packets.
 fn test_f007_altsvc_h3_ssrf_guard() {
     var session = client::new_session();
-    session.ssrf_guard = security::new_ssrf_guard_policy();
+    session.ssrf_guard = url::default_ssrf_policy();
     var ctx = client_internal::RequestExecutionContext { .. };
     ctx.current_method.append("GET");
-    let curr_url = core::new_url("https://example.com/data");
+    let curr_url, _ = url::parse("https://example.com/data");
     var bad_ep = http::AltSvcEndpoint {
         port: 6379,
         ..
@@ -1630,15 +1631,15 @@ fn test_multihop_no_resurrect() {
 
 fn test_ssrf_6to4_three_octet() {
     // 2002:c000:0200:: = 192.0.2.0 (TEST-NET-1)
-    assert(security::is_private_or_reserved_ip("2002:c000:0200::1"));
+    assert(url::is_private_or_reserved_ip("2002:c000:0200::1"));
     // 2002:c633:6400:: = 198.51.100.0 (TEST-NET-2)
-    assert(security::is_private_or_reserved_ip("2002:c633:6400::1"));
+    assert(url::is_private_or_reserved_ip("2002:c633:6400::1"));
     // 2002:cb00:7100:: = 203.0.113.0 (TEST-NET-3)
-    assert(security::is_private_or_reserved_ip("2002:cb00:7100::1"));
+    assert(url::is_private_or_reserved_ip("2002:cb00:7100::1"));
     // 2002:c058:6300:: = 192.88.99.0 (6to4 Relay Anycast)
-    assert(security::is_private_or_reserved_ip("2002:c058:6300::1"));
+    assert(url::is_private_or_reserved_ip("2002:c058:6300::1"));
     // Public IP via 6to4: 8.8.8.8 = 0808:0808
-    assert(!security::is_private_or_reserved_ip("2002:0808:0808::1"));
+    assert(!url::is_private_or_reserved_ip("2002:0808:0808::1"));
     print("CHECK_SSRF_6TO4: OK");
 }
 
@@ -1646,7 +1647,7 @@ fn test_drain_rx_buf() {
     var rx: u8[..8192] = [];
     rx.append("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\n");
     rx.compact_wire_buffer(25);
-    assert(core::starts_with(rx[..], "HTTP/1.1 200 OK"));
+    assert(goose_core::starts_with(rx[..], "HTTP/1.1 200 OK"));
     print("CHECK_DRAIN_RX: OK");
 }
 

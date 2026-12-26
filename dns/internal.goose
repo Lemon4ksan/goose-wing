@@ -18,6 +18,7 @@
 namespace wing_dns_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.dns;
 import .svcb;
@@ -143,7 +144,7 @@ inline fn eval_cache_entry_status(e: const dns::CacheEntry&, now_sec: i64) -> dn
     if e.is_negative {
         return dns::CacheStatus.Expired;
     }
-    let total_ttl_u64 = core::add_sat_u64(ttl_u64, e.stale_ttl_sec);
+    let total_ttl_u64 = goose_core::add_sat_u64(ttl_u64, e.stale_ttl_sec);
     if elapsed < total_ttl_u64 {
         return dns::CacheStatus.Stale;
     }
@@ -192,7 +193,7 @@ fn invalidate_conflicting_cache_entries(cache: dns::Cache&, entry: const dns::Ca
 inline fn bump_cache_lru_tick(cache: dns::Cache&, idx: i32) {
     let slot: i64 = idx;
     guard slot >= 0 && slot < cache.entries.len else { return; }
-    cache.lru_clock = core::add_sat_u64(cache.lru_clock, 1);
+    cache.lru_clock = goose_core::add_sat_u64(cache.lru_clock, 1);
     cache.entries[slot].lru_tick = cache.lru_clock;
     touch_lru(cache, idx);
 }

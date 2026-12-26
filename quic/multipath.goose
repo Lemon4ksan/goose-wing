@@ -18,6 +18,7 @@
 namespace wing_quic;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h3_quic;
 import .packet;
@@ -567,8 +568,8 @@ fn mp_record_path_tx_packet(
     now_us:        u64,
     tx_key_gen:    u64 = 0,
 ) {
-    slot.bytes_tx = core::add_sat_u64(slot.bytes_tx, size_bytes);
-    slot.tx_encrypted_packets = core::add_sat_u64(slot.tx_encrypted_packets, 1);
+    slot.bytes_tx = goose_core::add_sat_u64(slot.bytes_tx, size_bytes);
+    slot.tx_encrypted_packets = goose_core::add_sat_u64(slot.tx_encrypted_packets, 1);
     if !slot.tx_has_phase_lowest_pn || slot.tx_key_phase_gen != tx_key_gen {
         slot.tx_key_phase_gen = tx_key_gen;
         slot.tx_phase_lowest_pn = pn;
@@ -589,7 +590,7 @@ fn mp_record_path_tx_packet(
     };
     let _ = slot.tx_sent_packets.try_push(meta);
     if ack_eliciting {
-        slot.bytes_in_flight = core::add_sat_u64(slot.bytes_in_flight, size_bytes);
+        slot.bytes_in_flight = goose_core::add_sat_u64(slot.bytes_in_flight, size_bytes);
     }
 }
 
@@ -648,7 +649,7 @@ fn mp_match_ack_ranges_in_path(
     if write_idx == 0 && slot.tx_has_sent && slot.tx_largest_acked_pn >= slot.tx_largest_sent_pn {
         slot.bytes_in_flight = 0;
     } else {
-        slot.bytes_in_flight = max(core::sub_sat_u64(slot.bytes_in_flight, out_acked), rem_in_flight);
+        slot.bytes_in_flight = max(goose_core::sub_sat_u64(slot.bytes_in_flight, out_acked), rem_in_flight);
     }
     return any_ack_el;
 }
@@ -670,11 +671,11 @@ fn mp_apply_path_ack(
     let any_ack_el = mp_match_ack_ranges_in_path(slot, ranges, now_us, acked_bytes, latest_rtt_us);
     if any_ack_el && latest_rtt_us > 0 {
         let exp = (if ack_delay_exp <= 20 { ack_delay_exp } else { 3 }) as u32;
-        let ack_delay_us = core::shl_sat_u64(ack_frame.ack_delay, exp);
+        let ack_delay_us = goose_core::shl_sat_u64(ack_frame.ack_delay, exp);
         update_rtt(slot.rtt, latest_rtt_us, ack_delay_us, true, now_us);
     }
     if acked_bytes > 0 {
-        slot.cwnd_bytes = min(core::add_sat_u64(slot.cwnd_bytes, acked_bytes), 262144);
+        slot.cwnd_bytes = min(goose_core::add_sat_u64(slot.cwnd_bytes, acked_bytes), 262144);
     }
     return true;
 }
@@ -682,7 +683,7 @@ fn mp_apply_path_ack(
 fn mp_detect_lost_path_packets(slot: QuicMpPathSlot&, now_us: u64) -> bool {
     guard slot.tx_has_acked else { return false; }
     let loss_delay = quic_internal::calc_space_loss_delay(slot.rtt);
-    let lost_send_time = core::sub_sat_u64(now_us, loss_delay);
+    let lost_send_time = goose_core::sub_sat_u64(now_us, loss_delay);
     var write_idx: i64 = 0;
     var rem_in_flight = 0 as u64;
     var lost_in_flight = 0 as u64;
@@ -694,8 +695,7 @@ fn mp_detect_lost_path_packets(slot: QuicMpPathSlot&, now_us: u64) -> bool {
         if pkt_thresh || time_thresh {
             any_lost = true;
             if pkt.in_flight {
-                let rem_cap = core::U64_MAX - lost_in_flight;
-                lost_in_flight = if pkt.size_bytes > rem_cap { core::U64_MAX } else { lost_in_flight + pkt.size_bytes };
+                lost_in_flight = goose_core::add_sat_u64(lost_in_flight, pkt.size_bytes);
             }
             continue;
         }
@@ -711,10 +711,10 @@ fn mp_detect_lost_path_packets(slot: QuicMpPathSlot&, now_us: u64) -> bool {
     if write_idx == 0 && slot.tx_has_sent && slot.tx_largest_acked_pn >= slot.tx_largest_sent_pn {
         slot.bytes_in_flight = 0;
     } else {
-        slot.bytes_in_flight = max(core::sub_sat_u64(slot.bytes_in_flight, lost_in_flight), rem_in_flight);
+        slot.bytes_in_flight = max(goose_core::sub_sat_u64(slot.bytes_in_flight, lost_in_flight), rem_in_flight);
     }
     if any_lost {
-        let reduced = core::mul_sat_u64(slot.cwnd_bytes, 7) / 10;
+        let reduced = goose_core::mul_sat_u64(slot.cwnd_bytes, 7) / 10;
         slot.cwnd_bytes = max(reduced, QUIC_MP_MIN_CWND);
     }
     return any_lost;

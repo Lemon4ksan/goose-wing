@@ -16,10 +16,11 @@
 namespace wing_cookie;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .constants;
 import .limits;
-import rfc.dafsa;
 import rfc.psl;
 
 namespace cookie = wing_cookie;
@@ -120,7 +121,7 @@ checkfree fn wing_cookie_internal::is_simple_cookie_host(host: const u8[:]) -> b
 }
 
 inline fn wing_cookie_internal::is_simple_public_suffix(dom: const u8[:]) -> bool {
-    let suffix, matched, _, _ = core::dafsa_find_public_suffix(dom);
+    let suffix, matched, _, _ = url::dafsa_find_public_suffix(dom);
     return if matched { suffix.len == dom.len } else { !dom.contains_byte('.') };
 }
 
@@ -135,16 +136,16 @@ fn normalize_domain<B>(domain: const u8[:], out: B&) -> bool {
         && !rfc_internal::is_invalid_psl_domain_syntax(trimmed) else {
         return false;
     }
-    if !core::is_pure_ascii(trimmed) {
+    if !goose_core::is_pure_ascii(trimmed) {
         var ace_buf: u8[..256] = [];
-        guard core::punycode_encode_domain(trimmed, ace_buf)
+        guard url::punycode_encode_domain(trimmed, ace_buf)
             && !rfc_internal::is_invalid_psl_domain_syntax(ace_buf[..])
             && rfc_internal::has_valid_dns_label_lengths(ace_buf[..]) else {
             return false;
         }
         return out.try_set(ace_buf[..]);
     }
-    if !core::is_ip_address_literal(trimmed) {
+    if !url::is_ip_address_literal(trimmed) {
         guard rfc_internal::has_valid_dns_label_lengths(trimmed) else { return false; }
     }
     guard out.try_set(trimmed) else { return false; }
@@ -157,7 +158,7 @@ fn wing_cookie_internal::psl_match_exception(rule: const cookie::PslRule&, norm:
         return "";
     }
     let pat = rule.pattern[..];
-    if norm != pat && !core::ends_with_dot_suffix(norm, pat) {
+    if norm != pat && !cookie_internal::ends_with_dot_suffix(norm, pat) {
         return "";
     }
     let _, tail, has_dot = pat.split_once_byte('.');
@@ -168,27 +169,27 @@ fn wing_cookie_internal::psl_match_exception(rule: const cookie::PslRule&, norm:
 }
 
 fn wing_cookie_internal::psl_match_normal(pat: const u8[:], norm: const u8[:]) -> i64, i32, bool {
-    guard norm == pat || core::ends_with_dot_suffix(norm, pat) else {
+    guard norm == pat || cookie_internal::ends_with_dot_suffix(norm, pat) else {
         return 0, 0, false;
     }
-    return pat.len, core::add_sat_i64(pat.count_byte('.'), 1) as i32, true;
+    return pat.len, goose_core::add_sat_i64(pat.count_byte('.'), 1) as i32, true;
 }
 
 fn wing_cookie_internal::psl_match_wildcard(pat: const u8[:], norm: const u8[:]) -> const u8[:], i32, bool {
-    guard norm != pat && norm.len > pat.len && core::ends_with_dot_suffix(norm, pat) else {
+    guard norm != pat && norm.len > pat.len && cookie_internal::ends_with_dot_suffix(norm, pat) else {
         return norm[0..0], 0, false;
     }
-    let prefix_len = core::sub_sat_i64(core::sub_sat_i64(norm.len, pat.len), 1);
+    let prefix_len = goose_core::sub_sat_i64(goose_core::sub_sat_i64(norm.len, pat.len), 1);
     guard prefix_len >= 0 && prefix_len <= norm.len else { return norm[0..0], 0, false; }
     let prefix = norm[..prefix_len];
     let last_dot = prefix.last_index_of_byte('.');
-    let matched_start = core::add_sat_i64(last_dot, 1);
+    let matched_start = goose_core::add_sat_i64(last_dot, 1);
     let matched = if last_dot >= 0 && matched_start >= 0 && matched_start <= norm.len {
         norm[matched_start..]
     } else {
         norm
     };
-    return matched, core::add_sat_i64(pat.count_byte('.'), 2) as i32, true;
+    return matched, goose_core::add_sat_i64(pat.count_byte('.'), 2) as i32, true;
 }
 
 fn wing_cookie_internal::psl_match_rule(rule: const cookie::PslRule&, norm: const u8[:]) -> i64, i32, bool {
@@ -221,7 +222,7 @@ fn wing_cookie_internal::psl_find_best_rule(
         }
     }
 
-    let start = core::sub_sat_i64(norm.len, best_len);
+    let start = goose_core::sub_sat_i64(norm.len, best_len);
     guard found && start >= 0 && start <= norm.len else {
         return norm[0..0], best_sec, false;
     }
@@ -265,7 +266,7 @@ fn wing_cookie_internal::psl_find_known_suffix(
     var dafsa_icann = false;
     var dafsa_is_exc = false;
     if db.use_dafsa || db.rules.len == 0 {
-        let ds, dm, di, de = rfc_internal::dafsa_find_public_suffix(norm);
+        let ds, dm, di, de = url::dafsa_find_public_suffix(norm);
         dafsa_suf = ds;
         dafsa_matched = dm;
         dafsa_icann = di;
@@ -294,7 +295,7 @@ fn wing_cookie_internal::match_public_suffix(
     var norm_buf: u8[..256] = [];
     guard cookie::normalize_domain(domain, norm_buf) else { return m, false; }
     let norm = norm_buf[..];
-    guard !core::is_ip_address_literal(norm) else { return m, false; }
+    guard !url::is_ip_address_literal(norm) else { return m, false; }
 
     let known_suf, matched_known, is_icann = cookie_internal::psl_find_known_suffix(db, norm);
     if matched_known {
@@ -323,7 +324,7 @@ fn is_known_public_suffix(db: const PslDatabase&, domain: const u8[:]) -> bool {
     var norm_buf: u8[..256] = [];
     guard normalize_domain(domain, norm_buf) else { return false; }
     let norm = norm_buf[..];
-    guard !core::is_ip_address_literal(norm) else { return false; }
+    guard !url::is_ip_address_literal(norm) else { return false; }
     let m, ok = cookie_internal::match_public_suffix(db, norm);
     guard ok && m.is_known && m.suffix.len > 0 else { return false; }
     return norm.eq_ascii_fold(m.suffix[..]);
@@ -334,7 +335,7 @@ fn is_public_suffix(db: const PslDatabase&, domain: const u8[:], is_icann_only: 
     var norm_buf: u8[..256] = [];
     guard normalize_domain(domain, norm_buf) else { return false; }
     let norm = norm_buf[..];
-    guard !core::is_ip_address_literal(norm) else { return false; }
+    guard !url::is_ip_address_literal(norm) else { return false; }
 
     var suffix: u8[..256] = [];
     let is_icann, ok = find_public_suffix(db, norm, suffix);
@@ -345,13 +346,13 @@ fn is_public_suffix(db: const PslDatabase&, domain: const u8[:], is_icann_only: 
 }
 
 fn wing_cookie_internal::psl_find_registrable_domain(clean_host: const u8[:], suffix_len: i64) -> const u8[:] {
-    let prefix_len = core::sub_sat_i64(core::sub_sat_i64(clean_host.len, suffix_len), 1);
+    let prefix_len = goose_core::sub_sat_i64(goose_core::sub_sat_i64(clean_host.len, suffix_len), 1);
     guard suffix_len >= 0 && prefix_len >= 0 && prefix_len <= clean_host.len else {
         return clean_host;
     }
     let prefix = clean_host[..prefix_len];
     let last_dot = prefix.last_index_of_byte('.');
-    let start = core::add_sat_i64(last_dot, 1);
+    let start = goose_core::add_sat_i64(last_dot, 1);
     if last_dot >= 0 && start >= 0 && start <= clean_host.len {
         return clean_host[start..];
     }
@@ -369,7 +370,7 @@ fn extract_etld_plus_one<B>(db: const PslDatabase&, host: const u8[:], out: B&) 
     guard normalize_domain(host, norm_buf) else { return; }
     let clean_host = norm_buf[..];
 
-    if core::is_ip_address_literal(clean_host) {
+    if url::is_ip_address_literal(clean_host) {
         let _ = out.try_set(clean_host);
         return;
     }
@@ -392,7 +393,7 @@ fn extract_etld_plus_one<B>(db: const PslDatabase&, host: const u8[:], out: B&) 
 }
 
 fn wing_cookie_internal::extract_etld_plus_one_clean<B>(clean_host: const u8[:], out: B&) {
-    let dafsa_suf, dafsa_matched, _, _ = core::dafsa_find_public_suffix(clean_host);
+    let dafsa_suf, dafsa_matched, _, _ = url::dafsa_find_public_suffix(clean_host);
     if !clean_host.contains_byte('.') {
         if !(dafsa_matched && dafsa_suf.len == clean_host.len) {
             let _ = out.try_set(clean_host);
@@ -416,7 +417,7 @@ fn wing_cookie_internal::extract_etld_plus_one_slow<B>(host: const u8[:], out: B
     guard cookie::normalize_domain(host, norm_buf) else { return; }
     let clean_host = norm_buf[..];
 
-    if core::is_ip_address_literal(clean_host) {
+    if url::is_ip_address_literal(clean_host) {
         let _ = out.try_set(clean_host);
         return;
     }
@@ -449,10 +450,19 @@ fn is_public_suffix_domain(domain: const u8[:]) -> bool {
     return rfc::is_public_suffix(clean_domain);
 }
 
+checkfree fn wing_cookie_internal::ends_with_dot_suffix(domain: const u8[:], suffix: const u8[:]) -> bool {
+    guard domain.len > suffix.len else { return false; }
+    let dot_idx = domain.len - suffix.len - 1;
+    guard dot_idx >= 0 && dot_idx < domain.len && domain[dot_idx] == '.' else { return false; }
+    let tail_start = dot_idx + 1;
+    guard tail_start >= 0 && tail_start <= domain.len else { return false; }
+    return domain[tail_start..].eq_ascii_fold(suffix);
+}
+
 // Matches host against cookie domain (RFC 6265 Section 5.1.3).
 fn domain_match(host: const u8[:], cookie_domain: const u8[:]) -> bool {
     if cookie_internal::is_simple_cookie_host(host) && cookie_internal::is_simple_cookie_host(cookie_domain) {
-        return host == cookie_domain || core::ends_with_dot_suffix(host, cookie_domain);
+        return host == cookie_domain || cookie_internal::ends_with_dot_suffix(host, cookie_domain);
     }
     let clean_host, ok_h = cookie_internal::normalize_match_domain(host);
     let clean_domain, ok_d = cookie_internal::normalize_match_domain(cookie_domain);
@@ -461,10 +471,10 @@ fn domain_match(host: const u8[:], cookie_domain: const u8[:]) -> bool {
     if clean_host.eq_ascii_fold(clean_domain) {
         return true;
     }
-    guard !core::is_ip_address_literal(clean_host) && !core::is_ip_address_literal(clean_domain) else {
+    guard !url::is_ip_address_literal(clean_host) && !url::is_ip_address_literal(clean_domain) else {
         return false;
     }
-    return core::ends_with_dot_suffix(clean_host, clean_domain);
+    return cookie_internal::ends_with_dot_suffix(clean_host, clean_domain);
 }
 
 // Overload taking an explicit PSL database: rejects cookie_domain if it is a public suffix.
@@ -499,7 +509,7 @@ fn path_match(req_path: const u8[:], cookie_path: const u8[:]) -> bool {
     let cpath = if cookie_path.len == 0 { "/" } else { cookie_path };
     let rest, ok = req.strip_prefix(cpath);
     guard ok else { return false; }
-    return rest.len == 0 || core::ends_with(cpath, "/") || rest[0] == '/';
+    return rest.len == 0 || goose_core::ends_with(cpath, "/") || rest[0] == '/';
 }
 
 // ---- runtime updatable psl database ----------------------------------------
@@ -507,7 +517,7 @@ fn path_match(req_path: const u8[:], cookie_path: const u8[:]) -> bool {
 fn wing_cookie_internal::strip_psl_line_comment_or_space(line: const u8[:]) -> const u8[:] {
     let before_comment, _, _ = line.split_once("//");
     for i in before_comment.len {
-        if core::is_ascii_space(before_comment[i]) {
+        if goose_core::is_ascii_space(before_comment[i]) {
             return before_comment[..i];
         }
     }
@@ -550,14 +560,14 @@ fn parse_rule_line(line: const u8[:], sec: PslSection) -> PslRule, bool {
 // Returns `false` if rule storage capacity is exceeded.
 fn update_with_list(db: PslDatabase&, psl_text: const u8[:]) -> bool {
     var current_section = PslSection.Icann;
-    var tok = core::make_byte_tokenizer(psl_text, '\n');
+    var tok = goose_core::make_byte_tokenizer(psl_text, '\n');
     loop {
-        let raw_line, ok = core::token_next(tok);
+        let raw_line, ok = goose_core::token_next(tok);
         guard ok else { break; }
         let line = raw_line.trim_ascii_space();
-        if core::starts_with(line, "// ===BEGIN ICANN DOMAINS===") {
+        if goose_core::starts_with(line, "// ===BEGIN ICANN DOMAINS===") {
             current_section = PslSection.Icann;
-        } else if core::starts_with(line, "// ===BEGIN PRIVATE DOMAINS===") {
+        } else if goose_core::starts_with(line, "// ===BEGIN PRIVATE DOMAINS===") {
             current_section = PslSection.Private;
         } else {
             let rule, rule_ok = parse_rule_line(line, current_section);

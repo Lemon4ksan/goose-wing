@@ -356,7 +356,7 @@ backward clock-drift clamp so NTP adjustments cannot lock out clients.
 formats `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and
 `Retry-After` headers.
 
-### 7. Gateway GCRA & SSRF Policy (`security/gcra.goose`, `security/ssrf.goose`)
+### 7. Gateway GCRA (`security/gcra.goose`)
 
 ```goose
 struct GcraConfig {
@@ -392,14 +392,6 @@ struct GatewayRateLimiter {
     total_rejected: u64                      = 0,
 }
 
-struct SsrfGuardPolicy {
-    enabled:            bool      = true,
-    https_only:         bool      = false,
-    deny_local_network: bool      = true,
-    allowed_ports:      i32[..16] = [],
-    denied_ports:       i32[..16] = [],
-}
-
 fn new_gcra_config(rate_per_sec: u64, burst_capacity: u64) -> GcraConfig
 fn gcra_check(config: const GcraConfig&, cell: GcraCell&, cost: u64, now_ns: u64) -> GcraDecision
 fn gcra_peek(config: const GcraConfig&, cell: const GcraCell&, cost: u64, now_ns: u64) -> GcraDecision
@@ -412,22 +404,12 @@ fn penalize_gateway_client(limiter: GatewayRateLimiter&, client_id: const u8[:],
 fn evict_idle_gateway_clients(limiter: GatewayRateLimiter&, max_idle_ns: u64, now_ns: u64) -> i32
 fn reset_gateway_rate_limiter(limiter: GatewayRateLimiter&)
 fn allow_service_key(limiter: GatewayRateLimiter&, key: const u8[:], now_ns: u64) -> bool
-fn new_ssrf_guard_policy() -> SsrfGuardPolicy
-fn is_localhost_name(host: const u8[:]) -> bool
-fn is_private_or_reserved_ip(ip_str: const u8[:]) -> bool
-inline fn is_non_canonical_ipv4(host: const u8[:]) -> bool
-inline fn is_cloud_metadata_domain(host: const u8[:]) -> bool
-inline fn is_forbidden_internal_host(host: const u8[:]) -> bool
-fn is_dangerous_service_port(port_num: i32) -> bool
-fn is_cloud_metadata_or_reserved_ip(ip_str: const u8[:]) -> bool
-inline fn is_valid_resolved_ip_literal(ip_str: const u8[:]) -> bool
 ```
 
 `security/gcra.goose` tracks per-client gateway arrival cells across 64 bounded
-LRU entries (`GatewayClientEntry[..64]`). `security/ssrf.goose` classifies
-loopback, RFC 1918, carrier-grade NAT, link-local, multicast, IPv6 ULA, and CIDR
-targets for client sessions and JWKS fetchers (RFC 9180 HPKE lives in
-`core/crypto/hpke.goose`).
+LRU entries (`GatewayClientEntry[..64]`). 3-tier SSRF policy and IP/host
+classifiers live in `Lemon4ksan/goose-url@v0.1.0` (`namespace url;`); RFC 9180
+HPKE lives in `core/crypto/hpke.goose`.
 
 ### Internal cross-file contracts
 

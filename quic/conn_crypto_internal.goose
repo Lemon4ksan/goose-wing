@@ -18,6 +18,7 @@
 namespace wing_quic_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .packet;
 import .packet_internal;
@@ -218,7 +219,7 @@ inline fn quic_commit_space_key_update(
     space.phase_lowest_pn = 0;
     space.has_phase_lowest_pn = false;
     space.phase_ack_confirmed = false;
-    space.key_update_count = core::add_sat_u64(space.key_update_count, 1);
+    space.key_update_count = goose_core::add_sat_u64(space.key_update_count, 1);
     space.aead_encrypted_packets = 0;
     return true;
 }
@@ -239,7 +240,7 @@ inline fn quic_commit_cached_next_keys(space: quic::PnSpaceState&) -> bool {
     space.phase_lowest_pn = 0;
     space.has_phase_lowest_pn = false;
     space.phase_ack_confirmed = false;
-    space.key_update_count = core::add_sat_u64(space.key_update_count, 1);
+    space.key_update_count = goose_core::add_sat_u64(space.key_update_count, 1);
     space.aead_encrypted_packets = 0;
     return true;
 }
@@ -410,7 +411,7 @@ fn calc_coalesced_packet_wire_len(pkt_slice: const u8[:], hdr: const quic::QuicH
     if hdr.header_type == quic::QuicHeaderType.Initial
         || hdr.header_type == quic::QuicHeaderType.ZeroRtt
         || hdr.header_type == quic::QuicHeaderType.Handshake {
-        let total_len = core::add_sat_i64(hdr.pn_offset, hdr.payload_length as i64);
+        let total_len = goose_core::add_sat_i64(hdr.pn_offset, hdr.payload_length as i64);
         guard total_len > 0 && total_len <= pkt_slice.len else { return 0, false; }
         return total_len, true;
     }
@@ -536,12 +537,12 @@ fn verify_unencrypted_test_packet(
         return rfc::QUIC_ERR_PROTOCOL_VIOLATION, false;
     }
     let saved_hdr = hdr;
-    let pn_len = core::add_sat_u32(pkt_slice[0] & 0x03, 1) as u8;
+    let pn_len = goose_core::add_sat_u32(pkt_slice[0] & 0x03, 1) as u8;
     let test_pn, test_pn_ok = decode_unencrypted_test_pn(space, pkt_slice[..pkt_wire_len], hdr.pn_offset, pn_len);
     guard test_pn_ok && !is_pn_already_received(space.recv_ranges, test_pn) else { return 0, false; }
     hdr.packet_number = test_pn;
     hdr.pn_length = pn_len;
-    hdr.header_len = core::add_sat_u32(hdr.pn_offset, pn_len);
+    hdr.header_len = goose_core::add_sat_u32(hdr.pn_offset, pn_len);
     let raw_pl = get_packet_payload(pkt_slice[..pkt_wire_len], hdr);
     guard !(hdr.payload_length > hdr.pn_length && raw_pl.len == 0) && out_plaintext.try_set(raw_pl) else {
         hdr = saved_hdr;
@@ -596,12 +597,12 @@ fn unprotect_packet_header_raw(
     }
     hdr.packet_number = full_pn;
     hdr.pn_length = pn_len;
-    hdr.header_len = core::add_sat_u32(hdr.pn_offset, pn_len);
+    hdr.header_len = goose_core::add_sat_u32(hdr.pn_offset, pn_len);
     return full_pn, unmasked_b0, true;
 }
 
 inline fn quic_record_aead_decrypt_failure(conn: quic::QuicConnection&, cipher_suite: u16) -> u64 {
-    conn.aead_failed_decrypts = core::add_sat_u64(conn.aead_failed_decrypts, 1);
+    conn.aead_failed_decrypts = goose_core::add_sat_u64(conn.aead_failed_decrypts, 1);
     if conn.aead_failed_decrypts >= quic_aead_integrity_limit(cipher_suite) {
         return rfc::QUIC_ERR_AEAD_LIMIT_REACHED;
     }
@@ -730,7 +731,7 @@ fn try_peer_key_update_open(
     set_path_phase_lowest_pn(conn, path_id, full_pn);
     if now_us > 0 {
         let pto_us = quic::compute_pto_duration(conn.rtt, 0, true);
-        conn.app_space.prev_keys_discard_us = core::add_sat_u64(now_us, core::mul_sat_u64(pto_us, 3));
+        conn.app_space.prev_keys_discard_us = goose_core::add_sat_u64(now_us, goose_core::mul_sat_u64(pto_us, 3));
     }
     if conn.tx_app_space.keys_installed && conn.tx_app_space.has_app_secret
         && conn.tx_app_space.key_update_count < conn.app_space.key_update_count {
@@ -1046,7 +1047,7 @@ fn quic_process_retry_packet(
 // Stateless Reset Token in constant time (RFC 9000 §10.3).
 fn is_stateless_reset_datagram(conn: const quic::QuicConnection&, dgram: const u8[:]) -> bool {
     guard dgram.len >= 21 && (dgram[0] & 0x80) == 0 else { return false; }
-    let tail_offset = core::sub_sat_u64(dgram.len as u64, 16) as i64;
+    let tail_offset = goose_core::sub_sat_u64(dgram.len as u64, 16) as i64;
     guard tail_offset >= 5 && tail_offset <= dgram.len else { return false; }
     let tail = dgram[tail_offset..];
     var matched = false;
@@ -1080,7 +1081,7 @@ fn parse_quic_packet_pre_hp(
     let raw_b0 = pkt_slice[0];
     if (raw_b0 & 0x80) != 0 {
         guard pkt_slice.len >= 5 else { return quic::QuicHeader { .. }, false; }
-        let ver = core::read_be_u32(pkt_slice, 1);
+        let ver = goose_core::read_be_u32(pkt_slice, 1);
         if ver == rfc::QUIC_VERSION_NEGOTIATION {
             return parse_quic_long_header(pkt_slice, raw_b0);
         }
@@ -1185,7 +1186,7 @@ fn process_single_coalesced_packet_with_plain(
         return 0, quic::ProcessResult { handled: false, needs_ack: false };
     }
 
-    conn.packets_rx = core::add_sat_u64(conn.packets_rx, 1);
+    conn.packets_rx = goose_core::add_sat_u64(conn.packets_rx, 1);
     bind_initial_server_cids(conn, hdr);
     if quic_conn_is_closing_or_closed(conn.state) {
         return pkt_wire_len, quic::ProcessResult { handled: true, needs_ack: false };
@@ -1226,7 +1227,7 @@ fn process_unencrypted_test_datagram(
     ack:    quic::AckFrame&,
 ) -> quic::ProcessResult {
     guard dgram.len > 0 else { return quic::ProcessResult { handled: false, needs_ack: false }; }
-    conn.bytes_received = core::add_sat_u64(conn.bytes_received, dgram.len as u64);
+    conn.bytes_received = goose_core::add_sat_u64(conn.bytes_received, dgram.len as u64);
 
     var rem = dgram;
     var any_handled = false;

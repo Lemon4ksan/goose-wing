@@ -5,6 +5,7 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.math;
 
 const TICK_TIMER_DISARMED:  u8 = 255;
@@ -28,8 +29,8 @@ inline fn tick_timer_arm(wheel: const TickTimerWheel&, delay_sec: u8 = 0) -> u8 
     let d:   u64 = clamp_tick_delta(raw);
     let cur: u64 = wheel.current_tick;
     let m:   u64 = TICK_TIMER_MODULO;
-    let sum = add_sat_u64(cur, d);
-    return (if sum >= m { sub_sat_u64(sum, m) } else { sum }) as u8;
+    let sum = goose_core::add_sat_u64(cur, d);
+    return (if sum >= m { goose_core::sub_sat_u64(sum, m) } else { sum }) as u8;
 }
 
 // Disarms a connection slot timeout.
@@ -44,7 +45,7 @@ fn tick_timer_advance(wheel: TickTimerWheel&, elapsed_seconds: u32 = 1) -> u8 {
     let cur: i64 = wheel.current_tick;
     let el:  i64 = elapsed_seconds;
     let m:   i64 = TICK_TIMER_MODULO;
-    wheel.current_tick = rem_euclid_i64(add_sat_i64(cur, el), m) as u8;
+    wheel.current_tick = goose_core::rem_euclid_i64(goose_core::add_sat_i64(cur, el), m) as u8;
     return wheel.current_tick;
 }
 
@@ -53,8 +54,8 @@ inline fn is_slot_in_elapsed_range(slot: u8, prev: u8, elapsed: u32) -> bool {
     guard elapsed < m else { return true; }
     let s = slot as u64;
     let p = prev as u64;
-    let raw = sub_sat_u64(add_sat_u64(s, m), p);
-    let dist = if raw >= m { sub_sat_u64(raw, m) } else { raw };
+    let raw = goose_core::sub_sat_u64(goose_core::add_sat_u64(s, m), p);
+    let dist = if raw >= m { goose_core::sub_sat_u64(raw, m) } else { raw };
     return dist > 0 && dist <= elapsed;
 }
 

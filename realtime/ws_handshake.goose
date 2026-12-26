@@ -17,6 +17,7 @@
 namespace wing_realtime;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import rfc.ws;
@@ -61,7 +62,7 @@ fn compute_websocket_accept<B>(client_key: const u8[:], out: B&) {
 
         var digest: u8[20] = [0; 20];
         for i in 5 {
-            core::write_be_u32_at(digest[..], i * 4, state[i]);
+            goose_core::write_be_u32_at(digest[..], i * 4, state[i]);
         }
         core::base64_encode(digest[..], out);
         return;
@@ -110,9 +111,9 @@ fn generate_websocket_key<B>(random_16: const u8[16]&, out: B&) {
 fn has_subprotocol_token(list: const u8[:], target: const u8[:]) -> bool {
     guard list.len > 0 && target.len > 0 else { return false; }
     for b in target {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
-    var tok = core::make_byte_tokenizer(list, ',');
+    var tok = goose_core::make_byte_tokenizer(list, ',');
     loop {
         let part, ok = tok.token_next();
         guard ok else { break; }

@@ -18,6 +18,7 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .tcp;
 import .internal;
@@ -544,7 +545,7 @@ fn http_connect_transport_handshake(
     guard build_http_connect_request(target_host, target_port, proxy_auth, user_agent, req_buf) else {
         return ConnectTunnelError.ConnectFailed;
     }
-    let deadline_ns = core::add_sat_i64(clock_ns(), core::mul_sat_i64(timeout_ms, 1000000));
+    let deadline_ns = goose_core::add_sat_i64(clock_ns(), goose_core::mul_sat_i64(timeout_ms, 1000000));
     guard req_buf.len > 0 && transport_send_all_connect(t, req_buf[..], deadline_ns, timeout_ms) else {
         return ConnectTunnelError.ConnectFailed;
     }
@@ -651,7 +652,7 @@ fn udp_filter_rem_ms(deadline_ns: u64, timeout_ms: u32) -> u32, bool {
     if timeout_ms == 0 { return 0, true; }
     let now_ns = max(clock_ns(), 0) as u64;
     guard now_ns < deadline_ns else { return 0, false; }
-    return max((core::sub_sat_u64(deadline_ns, now_ns) + 999999) / 1000000, 1) as u32, true;
+    return max((goose_core::sub_sat_u64(deadline_ns, now_ns) + 999999) / 1000000, 1) as u32, true;
 }
 
 fn recv_slice(t: Transport.Udp, dst: u8[:], timeout_ms: u32 = 5000) -> i32 {
@@ -662,7 +663,7 @@ fn recv_slice(t: Transport.Udp, dst: u8[:], timeout_ms: u32 = 5000) -> i32 {
         var any_port: u16 = 0;
         return udp_recvfrom(t.fd, dst, timeout_ms, any_ip4, any_port);
     }
-    let deadline_ns = core::add_sat_u64(max(clock_ns(), 0) as u64, core::mul_sat_u64(timeout_ms, 1000000));
+    let deadline_ns = goose_core::add_sat_u64(max(clock_ns(), 0) as u64, goose_core::mul_sat_u64(timeout_ms, 1000000));
     for _ in 64 {
         let rem_ms, has_time = udp_filter_rem_ms(deadline_ns, timeout_ms);
         guard has_time else { return -2; }

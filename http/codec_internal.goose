@@ -13,6 +13,8 @@
 namespace wing_http_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import rfc.h3_quic;
 import rfc.tls;
 import core;
@@ -566,9 +568,9 @@ inline fn is_valid_bhttp_authority(s: const u8[:]) -> bool {
 
 // RFC 9292 Section 3.4: Request Control Data - Scheme follows RFC 3986 ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
 inline fn is_valid_bhttp_scheme(s: const u8[:]) -> bool {
-    guard s.len > 0 && s.len <= 16 && core::is_ascii_alpha(s[0]) else { return false; }
+    guard s.len > 0 && s.len <= 16 && goose_core::is_ascii_alpha(s[0]) else { return false; }
     for b in s[1..] {
-        guard core::is_ascii_alpha(b) || core::is_ascii_digit(b) || b == '+' || b == '-' || b == '.' else {
+        guard goose_core::is_ascii_alpha(b) || goose_core::is_ascii_digit(b) || b == '+' || b == '-' || b == '.' else {
             return false;
         }
     }
@@ -581,7 +583,7 @@ fn resolve_bhttp_full_url_control(
     auth_out:   u8[..256]&,
     path_out:   u8[..2048]&,
 ) -> bool {
-    let view, _ = core::parse_url_view(raw_url);
+    let view, _ = url::parse_view(raw_url);
     guard view.valid && is_valid_bhttp_scheme(view.scheme) && scheme_out.try_set(view.scheme) else {
         return false;
     }
@@ -602,7 +604,7 @@ fn resolve_bhttp_connect_control(
     req:      const http::BhttpRequest&,
     auth_out: u8[..256]&,
 ) -> bool {
-    guard !core::contains(req.target[..], "://") else { return false; }
+    guard !goose_core::contains(req.target[..], "://") else { return false; }
     let auth_src = if req.authority.len > 0 {
         req.authority[..]
     } else if req.target.len > 0 {
@@ -873,7 +875,7 @@ fn dict_entry_matches_request(
 ) -> bool {
     guard entry.valid && entry.ttl_sec > 0 && entry.origin[..] == origin else { return false; }
     guard now_sec >= entry.inserted_at_sec &&
-        core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec else {
+        goose_core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec else {
         return false;
     }
     if entry.match_dest.len > 0 {
@@ -1149,9 +1151,9 @@ fn ohttp_suite_supported(kem_id: u16, kdf_id: u16, aead_id: u16) -> bool {
 // in network byte order (RFC 9458 Section 4.3 step 1).
 fn ohttp_build_hdr(cfg: const http::OhttpKeyConfig&, out: u8[7]&) {
     out[0] = cfg.key_id;
-    core::write_be_u16_at(out[..], 1, cfg.kem_id);
-    core::write_be_u16_at(out[..], 3, cfg.kdf_id);
-    core::write_be_u16_at(out[..], 5, cfg.aead_id);
+    goose_core::write_be_u16_at(out[..], 1, cfg.kem_id);
+    goose_core::write_be_u16_at(out[..], 3, cfg.kdf_id);
+    goose_core::write_be_u16_at(out[..], 5, cfg.aead_id);
 }
 
 // Builds info = "message/bhttp request" || 0x00 || hdr (RFC 9458 Section 4.3 step 2):
@@ -1213,7 +1215,7 @@ fn scan_supported_ohttp_sym_suite(
     out_aead: u16&,
 ) -> bool {
     let limit = sym_len as i64;
-    let sym_end = core::add_sat_i64(37, limit);
+    let sym_end = goose_core::add_sat_i64(37, limit);
     guard 37 <= sym_end && sym_end <= raw.len else { return false; }
     var cur = core::cursor_from(raw[37..sym_end]);
     while cur.buf.len >= 4 {
@@ -1251,7 +1253,7 @@ fn is_skippable_ohttp_key_config(raw: const u8[:]) -> bool {
 }
 
 inline fn is_ohttp_replay_stale(ts: i64, now_sec: i64, ttl_sec: i64) -> bool {
-    return now_sec >= ts && core::sub_sat_i64(now_sec, ts) > ttl_sec;
+    return now_sec >= ts && goose_core::sub_sat_i64(now_sec, ts) > ttl_sec;
 }
 
 fn ohttp_replay_cache_find_idx(
@@ -1326,7 +1328,7 @@ inline fn ohttp_strike_hash_bits(hash_key: const u8[32]&, enc_hash: const u8[32]
     defer core::secure_zeroize_32(mac);
     var bits: u32[4] = [0; 4];
     for i in 4 {
-        let idx: u32 = core::read_be_u16(mac[..], i * 2);
+        let idx: u32 = goose_core::read_be_u16(mac[..], i * 2);
         bits[i] = idx & 65535;
     }
     return bits;

@@ -16,6 +16,7 @@
 namespace wing_fingerprint;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .types;
 import .internal;
@@ -88,8 +89,8 @@ fn compute_ja4h<B>(
 ) {
     out.clear();
     if method.len >= 2 {
-        out.push(core::to_lower_ascii_byte(method[0]));
-        out.push(core::to_lower_ascii_byte(method[1]));
+        out.push(goose_core::ascii_to_lower(method[0]));
+        out.push(goose_core::ascii_to_lower(method[1]));
     } else {
         out.append("00");
     }

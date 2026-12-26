@@ -5,10 +5,7 @@
 namespace wing_core;
 
 import std;
-import core.math.arithmetic;
-import core.bytes.case;
-import core.bytes.trim;
-import core.bytes.search;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 // ---- codecs: RFC 3339 & RFC 9110 HTTP-Date (public API) --------------------
 
@@ -62,9 +59,12 @@ inline fn is_valid_rfc3339_clock(hour_val: i64, min_val: i64, sec_val: i64, offs
     guard hour_val >= 0 && hour_val <= 23 && min_val >= 0 && min_val <= 59 else { return false; }
     if sec_val >= 0 && sec_val < 60 { return true; }
     guard sec_val == 60 else { return false; }
-    let hm_secs = add_sat_i64(mul_sat_i64(hour_val, 3600), mul_sat_i64(min_val, 60));
-    let utc_hm = sub_sat_i64(hm_secs, offset_val);
-    return rem_euclid_i64(utc_hm, 86400) == 86340;
+    let hm_secs = goose_core::add_sat_i64(
+        goose_core::mul_sat_i64(hour_val, 3600),
+        goose_core::mul_sat_i64(min_val, 60),
+    );
+    let utc_hm = goose_core::sub_sat_i64(hm_secs, offset_val);
+    return goose_core::rem_euclid_i64(utc_hm, 86400) == 86340;
 }
 
 // Parses an RFC 3339 / ISO 8601 string into a Time.
@@ -102,9 +102,12 @@ fn parse_rfc3339(raw_str: const u8[:]) -> Time, bool {
     }
 
     let days_count = civil_to_days(year_val, month_val, day_val);
-    let hm_secs = add_sat_i64(mul_sat_i64(hour_val, 3600), mul_sat_i64(min_val, 60));
-    let clock_secs = sub_sat_i64(add_sat_i64(hm_secs, sec_val), offset_val);
-    let total_secs = add_sat_i64(mul_sat_i64(days_count, 86400), clock_secs);
+    let hm_secs = goose_core::add_sat_i64(
+        goose_core::mul_sat_i64(hour_val, 3600),
+        goose_core::mul_sat_i64(min_val, 60),
+    );
+    let clock_secs = goose_core::sub_sat_i64(goose_core::add_sat_i64(hm_secs, sec_val), offset_val);
+    let total_secs = goose_core::add_sat_i64(goose_core::mul_sat_i64(days_count, 86400), clock_secs);
 
     return Time {
         wall_sec:  total_secs,
@@ -145,17 +148,17 @@ fn format_http<B>(out: B&, time_val: Time) {
 // Defense(http-date-strict): Requires a single SP after ',' without trimming, full 6..9-byte
 // weekday names for RFC 850, and fixed 2-digit days per RFC 9110 Section 5.6.7.
 fn parse_http_date(raw_str: const u8[:]) -> Time, bool {
-    let text = trim_lws(raw_str);
+    let text = goose_core::trim_lws(raw_str);
     guard text.len >= 24 else { return Time { .. }, false; }
 
-    let comma_idx = index_of_byte(text, ',');
+    let comma_idx = goose_core::index_of_byte(text, ',');
     if comma_idx > 0 {
         guard comma_idx < text.len else { return Time { .. }, false; }
         let tail = text[comma_idx..];
         guard tail.len >= 2 && tail[1] == ' ' else { return Time { .. }, false; }
         let day_prefix = text[..comma_idx];
         let rest = tail[2..];
-        if contains_byte(rest, '-') {
+        if goose_core::contains_byte(rest, '-') {
             let expected_wday = parse_weekday_name(day_prefix);
             guard expected_wday >= 0 else { return Time { .. }, false; }
             return parse_rfc850_date(rest, expected_wday);
@@ -229,7 +232,7 @@ fn parse_weekday_short(token: const u8[:]) -> i64 {
     guard token.len == 3 else { return -1; }
     var idx: i64 = 0;
     const for <N, V> in variants<Weekday> {
-        if starts_with_fold(N, token) { return idx; }
+        if goose_core::starts_with_fold(N, token) { return idx; }
         idx += 1;
     }
     return -1;
@@ -242,7 +245,7 @@ fn parse_weekday_name(token: const u8[:]) -> i64 {
     guard token.len >= 6 && token.len <= 9 else { return -1; }
     var idx: i64 = 0;
     const for <N, V> in variants<Weekday> {
-        if eq_ascii_fold(token, N) { return idx; }
+        if goose_core::eq_ascii_fold(token, N) { return idx; }
         idx += 1;
     }
     return -1;
@@ -316,7 +319,7 @@ fn parse_month_name(token: const u8[:]) -> i64 {
     guard token.len == 3 else { return 0; }
     var idx: i64 = 1;
     const for <N, V> in variants<Month> {
-        if starts_with_fold(N, token) { return idx; }
+        if goose_core::starts_with_fold(N, token) { return idx; }
         idx += 1;
     }
     return 0;
@@ -340,11 +343,15 @@ fn make_validated_civil_time(
     guard sec_val < 60 || (hour_val == 23 && min_val == 59) else { return Time { .. }, false; }
 
     let days_count = civil_to_days(year_val, month_val, day_val);
-    let wday = rem_euclid_i64(add_sat_i64(rem_euclid_i64(days_count, 7), 4), 7);
+    let wday = goose_core::rem_euclid_i64(goose_core::add_sat_i64(goose_core::rem_euclid_i64(days_count, 7), 4), 7);
     guard wday == expected_wday else { return Time { .. }, false; }
 
-    let hm_secs = add_sat_i64(mul_sat_i64(hour_val, 3600), mul_sat_i64(min_val, 60));
-    let total_secs = add_sat_i64(mul_sat_i64(days_count, 86400), add_sat_i64(hm_secs, sec_val));
+    let hm_secs = goose_core::add_sat_i64(
+        goose_core::mul_sat_i64(hour_val, 3600),
+        goose_core::mul_sat_i64(min_val, 60),
+    );
+    let day_secs = goose_core::mul_sat_i64(days_count, 86400);
+    let total_secs = goose_core::add_sat_i64(day_secs, goose_core::add_sat_i64(hm_secs, sec_val));
     return unix(total_secs, 0), true;
 }
 
@@ -354,7 +361,7 @@ fn make_validated_civil_time(
 fn parse_imf_fixdate(rest: const u8[:], expected_wday: i64) -> Time, bool {
     guard rest.len == 24 else { return Time { .. }, false; }
     guard rest[2] == ' ' && rest[6] == ' ' && rest[11] == ' ' && rest[14] == ':' &&
-        rest[17] == ':' && eq_ascii_fold(rest[20..24], " GMT") else {
+        rest[17] == ':' && goose_core::eq_ascii_fold(rest[20..24], " GMT") else {
         return Time { .. }, false;
     }
     let day_val, ok_day = parse_digits(rest[..2]);
@@ -371,13 +378,13 @@ fn parse_imf_fixdate(rest: const u8[:], expected_wday: i64) -> Time, bool {
 }
 
 inline fn resolve_rfc850_two_digit_year(parsed_year: i64, ref_year: i64) -> i64 {
-    let century = mul_sat_i64(div_euclid_i64(ref_year, 100), 100);
-    let candidate = add_sat_i64(century, parsed_year);
-    if candidate > add_sat_i64(ref_year, 50) {
-        return sub_sat_i64(candidate, 100);
+    let century = goose_core::mul_sat_i64(goose_core::div_euclid_i64(ref_year, 100), 100);
+    let candidate = goose_core::add_sat_i64(century, parsed_year);
+    if candidate > goose_core::add_sat_i64(ref_year, 50) {
+        return goose_core::sub_sat_i64(candidate, 100);
     }
-    if candidate < sub_sat_i64(ref_year, 49) {
-        return add_sat_i64(candidate, 100);
+    if candidate < goose_core::sub_sat_i64(ref_year, 49) {
+        return goose_core::add_sat_i64(candidate, 100);
     }
     return candidate;
 }
@@ -388,7 +395,7 @@ inline fn resolve_rfc850_two_digit_year(parsed_year: i64, ref_year: i64) -> i64 
 fn parse_rfc850_date(rest: const u8[:], expected_wday: i64) -> Time, bool {
     guard rest.len == 22 else { return Time { .. }, false; }
     guard rest[2] == '-' && rest[6] == '-' && rest[9] == ' ' && rest[12] == ':' &&
-        rest[15] == ':' && eq_ascii_fold(rest[18..22], " GMT") else {
+        rest[15] == ':' && goose_core::eq_ascii_fold(rest[18..22], " GMT") else {
         return Time { .. }, false;
     }
     let day_val, ok_day = parse_digits(rest[..2]);

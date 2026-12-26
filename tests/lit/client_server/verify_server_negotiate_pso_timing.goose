@@ -6,6 +6,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -54,11 +56,11 @@ fn wing_server::on_server_stage(
             return wire::StageVerdict.Continue;
         },
         OnError => {
-            stage.on_error_calls = core::add_sat_i64(stage.on_error_calls, 1) as i32;
+            stage.on_error_calls = goose_core::add_sat_i64(stage.on_error_calls, 1) as i32;
             return wire::StageVerdict.Continue;
         },
         AfterResponse => {
-            stage.after_response_calls = core::add_sat_i64(stage.after_response_calls, 1) as i32;
+            stage.after_response_calls = goose_core::add_sat_i64(stage.after_response_calls, 1) as i32;
             return wire::StageVerdict.Continue;
         },
         _ => {

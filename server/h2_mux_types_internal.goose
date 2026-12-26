@@ -16,6 +16,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -404,7 +405,7 @@ inline fn wire_out_has_space(_out: const u8[>..]&, _need: i64) -> bool {
 }
 
 inline fn wire_out_has_space<B>(out: const B&, need: i64) -> bool {
-    return core::sub_sat_i64(out.cap, out.len) >= need;
+    return goose_core::sub_sat_i64(out.cap, out.len) >= need;
 }
 
 inline fn begin_ctrl_frame<B>(
@@ -575,7 +576,7 @@ fn encode_h2_response_headers_block<H>(
 inline fn calc_h2_headers_wire_len(block_len: i64, max_frame_sz: u32) -> i64 {
     let chunk_cap = max(max_frame_sz as i64, 16384);
     let n_frames = if block_len <= 0 { 1 } else { (block_len + chunk_cap - 1) / chunk_cap };
-    return core::add_sat_i64(core::mul_sat_i64(n_frames, rfc::H2_FRAME_HEADER_LEN), block_len);
+    return goose_core::add_sat_i64(goose_core::mul_sat_i64(n_frames, rfc::H2_FRAME_HEADER_LEN), block_len);
 }
 
 inline fn emit_headers_frame_payload<B>(
@@ -675,10 +676,10 @@ inline fn deduct_send_windows(
     found:    bool,
     send_len: i64,
 ) {
-    conn.conn_send_window = core::sub_sat_i64(conn.conn_send_window, send_len);
+    conn.conn_send_window = goose_core::sub_sat_i64(conn.conn_send_window, send_len);
     if found && c_idx >= 0 && c_idx < conn.streams.len {
         let cs .= conn.streams[c_idx];
-        cs.send_window = core::sub_sat_i64(cs.send_window, send_len);
+        cs.send_window = goose_core::sub_sat_i64(cs.send_window, send_len);
     }
 }
 
@@ -687,8 +688,8 @@ inline fn calc_wire_out_avail_payload(_out: const u8[>..]&) -> i64 {
 }
 
 inline fn calc_wire_out_avail_payload<B>(out: const B&) -> i64 {
-    let rem = core::sub_sat_i64(out.cap, out.len);
-    return core::sub_sat_i64(rem, rfc::H2_FRAME_HEADER_LEN);
+    let rem = goose_core::sub_sat_i64(out.cap, out.len);
+    return goose_core::sub_sat_i64(rem, rfc::H2_FRAME_HEADER_LEN);
 }
 
 fn emit_one_data_frame<B>(
@@ -885,7 +886,7 @@ fn lease_spill_slab_with_data(
         st.spill_slab_idx = slab_idx;
         st.spill_tail_idx = slab_idx;
         st.body_bytes_len = 0;
-        st.slab_lease_deadline_ns = core::add_sat_u64(core::monotonic_now().as_nanos(), 3000000000);
+        st.slab_lease_deadline_ns = goose_core::add_sat_u64(core::monotonic_now().as_nanos(), 3000000000);
         return true;
     }
     var head_idx: i32 = -1;
@@ -921,7 +922,7 @@ fn lease_spill_slab_with_data(
     st.spill_slab_idx = head_idx;
     st.spill_tail_idx = tail_idx;
     st.body_bytes_len = initial_data.len;
-    st.slab_lease_deadline_ns = core::add_sat_u64(core::monotonic_now().as_nanos(), 3000000000);
+    st.slab_lease_deadline_ns = goose_core::add_sat_u64(core::monotonic_now().as_nanos(), 3000000000);
     return true;
 }
 

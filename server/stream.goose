@@ -18,6 +18,7 @@
 namespace wing_server;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -225,13 +226,13 @@ fn stream_on_window_update(stream: ResponseStream&, conn_delta: i64, stream_delt
     if stream.protocol == StreamProtocol.Http2 {
         if conn_delta > 0 {
             stream.h2_conn_send_window = min(
-                core::add_sat_i64(stream.h2_conn_send_window, conn_delta),
+                goose_core::add_sat_i64(stream.h2_conn_send_window, conn_delta),
                 rfc::H2_MAX_WINDOW_SIZE,
             );
         }
         if stream_delta > 0 {
             stream.h2_stream_send_window = min(
-                core::add_sat_i64(stream.h2_stream_send_window, stream_delta),
+                goose_core::add_sat_i64(stream.h2_stream_send_window, stream_delta),
                 rfc::H2_MAX_WINDOW_SIZE,
             );
         }
@@ -240,14 +241,14 @@ fn stream_on_window_update(stream: ResponseStream&, conn_delta: i64, stream_delt
     if stream.protocol == StreamProtocol.Http3 {
         if conn_delta > 0 {
             let next_conn = min(
-                core::add_sat_u64(stream.quic_flow.max_data_remote, conn_delta as u64),
+                goose_core::add_sat_u64(stream.quic_flow.max_data_remote, conn_delta as u64),
                 rfc::QUIC_VARINT_MAX,
             );
             let _ = quic::update_remote_max_data(stream.quic_flow, next_conn);
         }
         if stream_delta > 0 {
             let next_strm = min(
-                core::add_sat_u64(stream.quic_stream.send_max_data, stream_delta as u64),
+                goose_core::add_sat_u64(stream.quic_stream.send_max_data, stream_delta as u64),
                 rfc::QUIC_VARINT_MAX,
             );
             let _ = quic::update_send_max_data(stream.quic_stream, next_strm);
@@ -274,10 +275,10 @@ fn stream_can_write(stream: const ResponseStream&) -> i64 {
         return min(min(conn_cr, strm_cr), 0x7FFFFFFF) as i64;
     }
     if !stream.h1_chunked && stream.h1_content_length >= 0 {
-        return core::sub_sat_i64(stream.h1_content_length, stream.body_bytes_sent as i64);
+        return goose_core::sub_sat_i64(stream.h1_content_length, stream.body_bytes_sent as i64);
     }
     if stream.cork.sock_fd <= 0 {
-        return max(0, core::sub_sat_i64(stream.cork.buffer.cork_available(), 12));
+        return max(0, goose_core::sub_sat_i64(stream.cork.buffer.cork_available(), 12));
     }
     return 0x7FFFFFFF;
 }

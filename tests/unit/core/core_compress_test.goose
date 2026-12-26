@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -2035,7 +2037,7 @@ fn test_zstandard_rfc8878_invariants(t: lit::T&) {
         // Frame Header Descriptor: single segment, no checksum, FCS = 2B
         frame.push(0x20 | 0x40);
         // Frame_Content_Size = 256 + 100 = 356 bytes
-        core::write_le_u16(frame, 100);
+        goose_core::write_le_u16(frame, 100);
 
         // Block Header: last_block=1, block_type=RLE(1), block_size=356
         let last_bit: u32 = 1;

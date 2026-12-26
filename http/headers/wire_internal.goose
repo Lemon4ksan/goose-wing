@@ -13,6 +13,7 @@
 namespace wing_http_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.headers.chunked;
 import http.headers.lexical;
@@ -25,11 +26,11 @@ namespace http = wing_http;
 // ---- http/headers/chunked.goose internal helpers ----
 
 checkfree inline fn h1_read_le_u32(s: const u8[:]) -> u32 {
-    return core::read_le_u32(s, 0);
+    return goose_core::read_le_u32(s, 0);
 }
 
 checkfree inline fn h1_read_le_u64(s: const u8[:]) -> u64 {
-    return core::read_le_u64(s, 0);
+    return goose_core::read_le_u64(s, 0);
 }
 
 checkfree fn skip_bws(s: const u8[:], cursor: i64&) {
@@ -53,7 +54,7 @@ checkfree fn parse_chunk_ext_name(s: const u8[:], cursor: i64&) -> bool {
     let total = s.len;
     guard pos >= 0 else { return false; }
     let name_start = pos;
-    while pos < total && core::is_tchar(s[pos]) {
+    while pos < total && goose_core::is_tchar(s[pos]) {
         pos += 1;
     }
     cursor = pos;
@@ -76,7 +77,7 @@ checkfree fn parse_chunk_ext_param_val(s: const u8[:], cursor: i64&) -> http::Ch
         return http::ChunkedDecodeError.None;
     }
     let val_start = pos;
-    while pos < total && core::is_tchar(s[pos]) {
+    while pos < total && goose_core::is_tchar(s[pos]) {
         pos += 1;
     }
     cursor = pos;
@@ -101,7 +102,7 @@ checkfree fn parse_chunk_ext_param(s: const u8[:], cursor: i64&) -> http::Chunke
     guard pos0 >= 0 && pos0 < s.len && s[pos0] == ';' else {
         return http::ChunkedDecodeError.InvalidChunkExtension;
     }
-    cursor = core::add_sat_i64(pos0, 1); // skip ';'
+    cursor = goose_core::add_sat_i64(pos0, 1); // skip ';'
     skip_bws(s, cursor);
 
     guard parse_chunk_ext_name(s, cursor) else {
@@ -116,7 +117,7 @@ checkfree fn parse_chunk_ext_param(s: const u8[:], cursor: i64&) -> http::Chunke
     }
 
     if pos1 >= 0 && pos1 < s.len && s[pos1] == '=' {
-        cursor = core::add_sat_i64(pos1, 1); // skip '='
+        cursor = goose_core::add_sat_i64(pos1, 1); // skip '='
         skip_bws(s, cursor);
         let val_err = parse_chunk_ext_param_val(s, cursor);
         guard val_err == http::ChunkedDecodeError.None else { return val_err; }
@@ -146,7 +147,7 @@ checkfree fn parse_hex_chunk_value(
     }
     var chunk_size: i64 = 0;
     for b in chunk_size_line[sig_start..hex_len] {
-        let val = core::hex_digit_to_val(b);
+        let val = goose_core::hex_digit_to_val(b);
         guard val >= 0 else {
             return http::ChunkedDecodeError.InvalidChunkSizeHex;
         }
@@ -186,7 +187,7 @@ checkfree fn scan_hex_digits(s: const u8[:], cursor: i64&) -> i64 {
     var pos = cursor;
     let total = s.len;
     guard pos >= 0 else { return pos; }
-    while pos < total && core::is_ascii_hexdigit(s[pos]) {
+    while pos < total && goose_core::is_ascii_hexdigit(s[pos]) {
         pos += 1;
     }
     cursor = pos;
@@ -229,7 +230,7 @@ checkfree fn consume_chunk_data(
         return http::ChunkedDecodeError.UnexpectedEof;
     }
     guard out_body.len >= 0 && out_body.len <= http::MAX_CHUNKED_BODY_BYTES &&
-          csize <= core::sub_sat_i64(http::MAX_CHUNKED_BODY_BYTES, out_body.len) else {
+          csize <= goose_core::sub_sat_i64(http::MAX_CHUNKED_BODY_BYTES, out_body.len) else {
         return http::ChunkedDecodeError.BodyTooLarge;
     }
 
@@ -245,7 +246,7 @@ checkfree fn consume_chunk_data(
     }
 
     out_body.append(tail[..csize]);
-    cursor = core::add_sat_i64(core::add_sat_i64(pos, csize), 2);
+    cursor = goose_core::add_sat_i64(goose_core::add_sat_i64(pos, csize), 2);
     return http::ChunkedDecodeError.None;
 }
 
@@ -273,7 +274,7 @@ fn parse_cl_digits(s: const u8[:], out_val: i64&) -> bool {
 //   v = "\"a\\\"b\"" -> true
 //   v = "\"a\\\""    -> false
 fn is_valid_rfc9110_quoted_string(v: const u8[:]) -> bool {
-    guard v.len >= 2 && v[0] == '"' && core::ends_with(v, "\"") else { return false; }
+    guard v.len >= 2 && v[0] == '"' && goose_core::ends_with(v, "\"") else { return false; }
     var escaped = false;
     for b in v[1..^1] {
         let prev_escaped = escaped;
@@ -439,8 +440,8 @@ fn handle_obs_fold_stack(
     }
     let orig_val = map.raw_buf[orig_begin..orig_end];
 
-    let needed = core::add_sat_i64(core::add_sat_i64(orig_val.len, 1), trimmed_continuation.len);
-    guard core::add_sat_i64(map.raw_buf.len, needed) <= map.raw_buf.cap else {
+    let needed = goose_core::add_sat_i64(goose_core::add_sat_i64(orig_val.len, 1), trimmed_continuation.len);
+    guard goose_core::add_sat_i64(map.raw_buf.len, needed) <= map.raw_buf.cap else {
         map.valid = false;
         return http::HeaderParseError.CapacityExceeded;
     }

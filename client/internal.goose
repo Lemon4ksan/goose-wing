@@ -17,6 +17,8 @@
 namespace wing_client_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import cookie.constants;
@@ -127,8 +129,8 @@ fn mutate_redirect_method<B>(
 }
 
 fn inherit_target_fragment(
-    target_url:                        core::Url&,
-    current_url:                       const core::Url&,
+    target_url:                        url::Url&,
+    current_url:                       const url::Url&,
     clean_loc:                         const u8[:],
     preserve_fragment_on_redirect_url: const u8[:],
 ) {
@@ -145,12 +147,12 @@ fn inherit_target_fragment(
 }
 
 fn compute_redirect_site_for_cookies(
-    current_url:              const core::Url&,
-    new_url:                  const core::Url&,
+    current_url:              const url::Url&,
+    new_url:                  const url::Url&,
     first_party_policy:       rfc::FirstPartyURLPolicy,
     current_site_for_cookies: const http::SiteForCookies&,
-    url_chain:                const core::Url[:],
-    initiator:                const core::Origin&,
+    url_chain:                const url::Url[:],
+    initiator:                const url::Origin&,
     options:                  RedirectSiteOptions,
 ) -> http::SiteForCookies, bool {
     let same_site_step = cookie::is_schemeful_same_site(
@@ -158,7 +160,7 @@ fn compute_redirect_site_for_cookies(
         new_url.scheme(), new_url.hostname(),
     );
     let initiator_ok = !options.has_initiator || (
-        initiator.kind != core::OriginKind.Opaque && cookie::is_schemeful_same_site(
+        initiator.kind != url::OriginKind.Opaque && cookie::is_schemeful_same_site(
             initiator.scheme[..], initiator.host[..],
             new_url.scheme(), new_url.hostname(),
         )
@@ -189,35 +191,35 @@ fn compute_redirect_site_for_cookies(
 
 fn validate_redirect_target(
     location_header: const u8[:],
-    current_url:     const core::Url&,
+    current_url:     const url::Url&,
     options:         client::RedirectOptions,
-) -> core::Url, client::RedirectError {
+) -> url::Url, client::RedirectError {
     let clean_loc = location_header.trim_ascii_space();
     guard clean_loc.len > 0 else {
-        return core::Url { .. }, client::RedirectError.MissingLocation;
+        return url::Url { .. }, client::RedirectError.MissingLocation;
     }
 
-    let parsed_target, _ = core::parse_url_with_base(clean_loc, current_url);
+    let parsed_target, _ = url::parse_with_base(clean_loc, current_url);
     guard parsed_target.valid else {
-        return core::Url { .. }, client::RedirectError.InvalidLocationUrl;
+        return url::Url { .. }, client::RedirectError.InvalidLocationUrl;
     }
 
     if !parsed_target.is_http_or_https() {
-        return core::Url { .. }, client::RedirectError.ForbiddenRedirectScheme;
+        return url::Url { .. }, client::RedirectError.ForbiddenRedirectScheme;
     }
 
     if parsed_target.has_credentials() {
-        return core::Url { .. }, client::RedirectError.CorsCredentialsInRedirectUrl;
+        return url::Url { .. }, client::RedirectError.CorsCredentialsInRedirectUrl;
     }
 
     return parsed_target, client::RedirectError.None;
 }
 
 fn classify_redirect_origin_relation(
-    current_url: const core::Url&,
-    target_url:  const core::Url&,
+    current_url: const url::Url&,
+    target_url:  const url::Url&,
 ) -> RedirectOriginRelation {
-    let same_orig = current_url.is_same_origin_url(target_url);
+    let same_orig = current_url.is_same_origin(target_url);
     let is_downgrade = current_url.scheme() == "https" && target_url.scheme() == "http";
     return RedirectOriginRelation {
         is_downgrade:    is_downgrade,
@@ -250,7 +252,7 @@ fn is_origin_only_referrer(policy: client::ReferrerPolicy, is_cross_origin: bool
     );
 }
 
-fn serialize_stripped_full_referrer<B>(source_url: const core::Url&, out: B&) {
+fn serialize_stripped_full_referrer<B>(source_url: const url::Url&, out: B&) {
     out.append(source_url.scheme());
     out.append("://");
     out.append(source_url.host());
@@ -259,8 +261,8 @@ fn serialize_stripped_full_referrer<B>(source_url: const core::Url&, out: B&) {
 }
 
 fn compute_new_referrer<B>(
-    source_url: const core::Url&,
-    target_url: const core::Url&,
+    source_url: const url::Url&,
+    target_url: const url::Url&,
     policy:     client::ReferrerPolicy,
     options:    RedirectReferrerOptions,
     out:        B&,
@@ -270,7 +272,7 @@ fn compute_new_referrer<B>(
         return;
     }
     if is_origin_only_referrer(policy, options.is_cross_origin) {
-        core::serialize_origin(core::origin_from_url(source_url), out);
+        url::serialize_origin(url::origin(source_url), out);
         return;
     }
     serialize_stripped_full_referrer(source_url, out);
@@ -310,7 +312,7 @@ fn remove_payload_and_conditional_headers(headers: http::HeaderMap&) {
 
 // Strips `Sec-Fetch-*` and `Sec-CH-*` headers when redirecting onto an untrustworthy HTTP origin
 // (Chromium `MaybeRemoveSecHeaders`, `sec_header_helpers.cc:310-331`).
-fn remove_sec_headers_on_downgrade(headers: http::HeaderMap&, target_url: const core::Url&) {
+fn remove_sec_headers_on_downgrade(headers: http::HeaderMap&, target_url: const url::Url&) {
     if cookie::is_trustworthy_non_crypto_host(target_url.hostname()) {
         return;
     }
@@ -376,10 +378,10 @@ fn generate_traceparent<B>(counter: u64, clock_us: i64, flag: const u8[:], out: 
     let hi = clock_us as! u64;
     let lo = counter ^ 0xa5a5a5a5a5a5a5a5;
     var trace_id: u8[16] = [0; 16];
-    core::write_be_u64_at(trace_id[..], 0, hi);
-    core::write_be_u64_at(trace_id[..], 8, lo);
+    goose_core::write_be_u64_at(trace_id[..], 0, hi);
+    goose_core::write_be_u64_at(trace_id[..], 8, lo);
     var parent_id: u8[8] = [0; 8];
-    core::write_be_u64_at(parent_id[..], 0, counter);
+    goose_core::write_be_u64_at(parent_id[..], 0, counter);
     var tp = http::new_traceparent(trace_id, parent_id, flag != "00");
     if flag.len == 2 {
         let parsed_f, ok_f = flag.parse_u8_hex();

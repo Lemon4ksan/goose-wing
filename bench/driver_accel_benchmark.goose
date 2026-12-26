@@ -7,6 +7,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -20,9 +22,9 @@ var g_drv_app: server::HttpServer = server::HttpServer { .. };
 
 fn format_x100<B>(val: i64, div_scale: i64, out: B&) {
     let clamped = max(val, 0);
-    let scaled = core::div_euclid_i64(clamped, div_scale);
-    let whole = core::div_euclid_i64(scaled, 100) as u64;
-    let frac = core::rem_euclid_i64(scaled, 100) as u64;
+    let scaled = goose_core::div_euclid_i64(clamped, div_scale);
+    let whole = goose_core::div_euclid_i64(scaled, 100) as u64;
+    let frac = goose_core::rem_euclid_i64(scaled, 100) as u64;
     whole.format_u64_dec(out);
     let _ = out.try_push('.');
     if frac < 10 {
@@ -38,7 +40,7 @@ fn count_substr(hay: const u8[:], needle: const u8[:]) -> i64 {
     var cnt: i64 = 0;
     var pos: i64 = 0;
     while pos + needle_len <= hay_len {
-        let hit = core::find(hay[pos..], needle);
+        let hit = goose_core::find(hay[pos..], needle);
         if hit < 0 { break; }
         cnt += 1;
         pos += hit + needle_len;
@@ -125,9 +127,9 @@ fn run_http1_client(port: u16, batches: i64, pipeline: i64) {
     sort(latencies[..]);
 
     let n = latencies.len;
-    let total_reqs = core::mul_sat_i64(n, pipeline);
-    let rps = core::div_euclid_i64(
-        core::mul_sat_u64(total_reqs as u64, 1000000000) as i64,
+    let total_reqs = goose_core::mul_sat_i64(n, pipeline);
+    let rps = goose_core::div_euclid_i64(
+        goose_core::mul_sat_u64(total_reqs as u64, 1000000000) as i64,
         elapsed_ns,
     );
     var p50_buf:  u8[..32] = [];
@@ -154,11 +156,11 @@ fn run_http1_client(port: u16, batches: i64, pipeline: i64) {
 fn emit_l2_metrics(name: const u8[:], packets: i64, elapsed_ns: i64, lat_ns: i64[>..]&) {
     sort(lat_ns[..]);
     let n = lat_ns.len;
-    let pps = core::div_euclid_i64(
-        core::mul_sat_u64(packets as u64, 1000000000) as i64,
+    let pps = goose_core::div_euclid_i64(
+        goose_core::mul_sat_u64(packets as u64, 1000000000) as i64,
         max(elapsed_ns, 1),
     );
-    let ns_per_pkt = core::div_euclid_i64(elapsed_ns, max(packets, 1));
+    let ns_per_pkt = goose_core::div_euclid_i64(elapsed_ns, max(packets, 1));
     var p50_us: u8[..32] = [];
     var p99_us: u8[..32] = [];
     format_x100(lat_ns[(n * 50) / 100], 10, p50_us);
@@ -215,7 +217,7 @@ fn bench_af_xdp_l2(
             let _, ok_c = net_internal::af_xdp_complete_pop(xsk);
             if !ok_c { break; }
         }
-        lats.push(core::div_euclid_i64(core::elapsed(t0).as_nanos(), batch));
+        lats.push(goose_core::div_euclid_i64(core::elapsed(t0).as_nanos(), batch));
     }
     emit_l2_metrics("af_xdp", rounds * batch, core::elapsed(watch).as_nanos(), lats);
 }
@@ -261,7 +263,7 @@ fn bench_dpdk_l2(
         let served = server::serve_h3_l2(g_drv_app, h3_ep, cfg_dpdk, xsk, batch);
         assert(served == batch);
         let _ = net_internal::dpdk_rx_burst_read(0, 0, replies);
-        lats.push(core::div_euclid_i64(core::elapsed(t0).as_nanos(), batch));
+        lats.push(goose_core::div_euclid_i64(core::elapsed(t0).as_nanos(), batch));
     }
     emit_l2_metrics("dpdk", rounds * batch, core::elapsed(watch).as_nanos(), lats);
 }
@@ -348,7 +350,7 @@ fn bench_udp_fallback_l2(
             h3_ep, quic_pkt, udp_srv, udp_cli, udp_port, batch,
             rx_pkt, tx_reply, peer_ip, peer_ipl, peer_pt, dst_ip, dst_port, rx_batch,
         );
-        lats.push(core::div_euclid_i64(core::elapsed(t0).as_nanos(), batch));
+        lats.push(goose_core::div_euclid_i64(core::elapsed(t0).as_nanos(), batch));
     }
     emit_l2_metrics("udp_fallback", rounds * batch, core::elapsed(watch).as_nanos(), lats);
 }

@@ -14,6 +14,7 @@
 namespace wing_h2_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h2;
 import http.headers;
@@ -33,16 +34,16 @@ checkfree inline fn hpack_fast_hash64(s: const u8[:]) -> u64 {
     let n = s.len;
     var h = (n as u64) * 0x9E3779B97F4A7C15;
     if n >= 8 {
-        h ^= core::read_le_u64(s, 0);
+        h ^= goose_core::read_le_u64(s, 0);
         h *= 0xBF58476D1CE4E5B9;
         if n > 8 {
-            h ^= core::read_le_u64(s, n - 8);
+            h ^= goose_core::read_le_u64(s, n - 8);
             h *= 0x94D049BB133111EB;
         }
         if n > 16 {
             var i: i64 = 8;
             while i >= 0 && i < n - 8 {
-                h ^= core::read_le_u64(s, i);
+                h ^= goose_core::read_le_u64(s, i);
                 h *= 0x9E3779B97F4A7C15;
                 i += 8;
             }
@@ -50,7 +51,7 @@ checkfree inline fn hpack_fast_hash64(s: const u8[:]) -> u64 {
         return h ^ (h >> 32);
     }
     if n >= 4 {
-        let w = core::read_le_u32(s, 0) | ((core::read_le_u32(s, n - 4) as u64) << 32);
+        let w = goose_core::read_le_u32(s, 0) | ((goose_core::read_le_u32(s, n - 4) as u64) << 32);
         h = (h ^ w) * 0xBF58476D1CE4E5B9;
         return h ^ (h >> 32);
     }
@@ -81,7 +82,7 @@ checkfree inline fn compute_hpack_hash_slot(name: const u8[:], val: const u8[:])
 // Advances the monotonic generation counter, skipping 0 (reserved for empty/invalidated slots).
 checkfree inline fn next_hpack_generation(dt: http2::DynamicTable&) -> u8 {
     let g = dt.next_generation;
-    let next_g: u8 = if g == 255 { 1 } else { core::add_sat_u32(g, 1) as u8 };
+    let next_g: u8 = if g == 255 { 1 } else { goose_core::add_sat_u32(g, 1) as u8 };
     dt.next_generation = next_g;
     return if g > 1 { g } else { 1 };
 }
@@ -93,7 +94,7 @@ checkfree inline fn invalidate_hpack_hash_entry(
     entry:    const http2::HpackHeaderField&,
 ) {
     let slot = entry.hash_slot;
-    let encoded_ref = core::add_sat_u64(ring_idx, 1) as u16;
+    let encoded_ref = goose_core::add_sat_u64(ring_idx, 1) as u16;
     if dt.hash_table.slots[slot] == encoded_ref && dt.hash_table.generations[slot] == entry.generation {
         dt.hash_table.slots[slot] = 0;
         dt.hash_table.generations[slot] = 0;
@@ -121,10 +122,10 @@ checkfree fn evict_oldest_entry(dt: http2::DynamicTable&) {
     if dt.hash_table.name_counts[onslot] > 0 {
         dt.hash_table.name_counts[onslot] -= 1;
     }
-    dt.used_bytes = core::sub_sat_u64(dt.used_bytes, oldest_size);
-    let next_u = core::add_sat_u64(head_u, 1) & HPACK_RING_MASK;
+    dt.used_bytes = goose_core::sub_sat_u64(dt.used_bytes, oldest_size);
+    let next_u = goose_core::add_sat_u64(head_u, 1) & HPACK_RING_MASK;
     dt.head = next_u;
-    dt.count = core::sub_sat_u64(dt.count, 1);
+    dt.count = goose_core::sub_sat_u64(dt.count, 1);
     if dt.count == 0 {
         dt.arena_head = 0;
         dt.arena_tail = 0;
@@ -252,8 +253,8 @@ checkfree fn pack_header_into_arena(dt: http2::DynamicTable&, name: const u8[:],
     let n_len = name.len;
     let v_len = val.len;
     let name_off = dt.arena_write_pos as i64;
-    let val_off = core::add_sat_i64(name_off, n_len);
-    let end_off = core::add_sat_i64(val_off, v_len);
+    let val_off = goose_core::add_sat_i64(name_off, n_len);
+    let end_off = goose_core::add_sat_i64(val_off, v_len);
     guard name_off >= 0 && val_off >= name_off && end_off >= val_off && end_off <= dt.arena.len else {
         return 0, 0;
     }
@@ -294,9 +295,10 @@ fn hpack_hash_lookup_slot(
     let slot_gen = dt.hash_table.generations[slot];
     guard entry_ref > 0 && slot_gen > 0 else { return 0, false; }
 
-    let ring_idx = core::sub_sat_u64(entry_ref, 1);
+    let ring_idx = goose_core::sub_sat_u64(entry_ref, 1);
     guard ring_idx < HPACK_MAX_RING_ENTRIES else { return 0, false; }
-    let dist = core::sub_sat_u64(core::add_sat_u64(ring_idx, HPACK_MAX_RING_ENTRIES), dt.head) & HPACK_RING_MASK;
+    let wrapped = goose_core::add_sat_u64(ring_idx, HPACK_MAX_RING_ENTRIES);
+    let dist = goose_core::sub_sat_u64(wrapped, dt.head) & HPACK_RING_MASK;
     guard dist < dt.count else { return 0, false; }
 
     let entry .= dt.entries[ring_idx];
@@ -305,8 +307,8 @@ fn hpack_hash_lookup_slot(
 
     let n_off: i64 = entry.name_off;
     let v_off: i64 = entry.val_off;
-    let n_end = core::add_sat_i64(n_off, entry.name_len);
-    let v_end = core::add_sat_i64(v_off, entry.val_len);
+    let n_end = goose_core::add_sat_i64(n_off, entry.name_len);
+    let v_end = goose_core::add_sat_i64(v_off, entry.val_len);
     guard n_off >= 0 && n_off <= n_end && n_end <= dt.arena.len &&
           v_off >= 0 && v_off <= v_end && v_end <= dt.arena.len else {
         return 0, false;
@@ -318,8 +320,8 @@ fn hpack_hash_lookup_slot(
         return 0, false;
     }
 
-    let offset_from_newest = core::sub_sat_u64(core::sub_sat_u64(dt.count, 1), dist);
-    return core::add_sat_u64(62, offset_from_newest) as u16, true;
+    let offset_from_newest = goose_core::sub_sat_u64(goose_core::sub_sat_u64(dt.count, 1), dist);
+    return goose_core::add_sat_u64(62, offset_from_newest) as u16, true;
 }
 
 // RFC 7541 Section 2.3.2: Dynamic Table - Verifies O(1) direct-mapped hash hit against the dynamic table
@@ -333,11 +335,11 @@ fn hpack_hash_lookup(dt: const http2::DynamicTable&, name: const u8[:], val: con
 // Looks up an external dynamic index (idx >= 62).
 checkfree fn lookup_dynamic_index(dt: const http2::DynamicTable&, external_idx: u64) -> http2::HpackHeaderField, bool {
     guard external_idx >= 62 else { return http2::HpackHeaderField { .. }, false; }
-    let offset = core::sub_sat_u64(external_idx, 62);
+    let offset = goose_core::sub_sat_u64(external_idx, 62);
     guard offset < dt.count else { return http2::HpackHeaderField { .. }, false; }
 
-    let tail = core::sub_sat_u64(core::add_sat_u64(dt.head, dt.count), 1);
-    let pos = (core::sub_sat_u64(tail, offset) & HPACK_RING_MASK) as i64;
+    let tail = goose_core::sub_sat_u64(goose_core::add_sat_u64(dt.head, dt.count), 1);
+    let pos = (goose_core::sub_sat_u64(tail, offset) & HPACK_RING_MASK) as i64;
     guard pos >= 0 && pos < dt.entries.len else { return http2::HpackHeaderField { .. }, false; }
     return dt.entries[pos], true;
 }
@@ -356,7 +358,7 @@ checkfree fn get_indexed_header_name_slice(dt: const http2::DynamicTable&, idx: 
     guard ok else { return "", false; }
 
     let n_off = entry.name_off as i64;
-    let n_end = core::add_sat_i64(n_off, entry.name_len);
+    let n_end = goose_core::add_sat_i64(n_off, entry.name_len);
     guard n_off >= 0 && n_off <= n_end && n_end <= dt.arena.len else { return "", false; }
     return dt.arena[n_off..n_end], true;
 }
@@ -371,7 +373,7 @@ checkfree fn validate_h2_field_name(name: const u8[:]) -> bool {
     guard i < n else { return false; }
 
     while i >= 0 && i + 8 <= n {
-        let w = core::read_le_u64(name, i);
+        let w = goose_core::read_le_u64(name, i);
         // Check if every byte is in 'a'..'z' (0x61..0x7A) or '-' (0x2D) without cross-lane borrows:
         // using `lo7` (bit 7 = 0) guarantees zero carry/borrow between lanes so `'-'` in lane k
         // can never mask an illegal `','` (0x2C) in lane k+1.
@@ -387,7 +389,7 @@ checkfree fn validate_h2_field_name(name: const u8[:]) -> bool {
             let hit = i + (ctz(bad) >> 3);
             guard hit >= 0 && hit < n else { return false; }
             let c = name[hit];
-            if (c >= 'A' && c <= 'Z') || !core::is_tchar(c) {
+            if (c >= 'A' && c <= 'Z') || !goose_core::is_tchar(c) {
                 return false;
             }
             i = hit + 1;
@@ -397,7 +399,7 @@ checkfree fn validate_h2_field_name(name: const u8[:]) -> bool {
     }
     while i >= 0 && i < n {
         let c = name[i];
-        if (c >= 'A' && c <= 'Z') || !core::is_tchar(c) {
+        if (c >= 'A' && c <= 'Z') || !goose_core::is_tchar(c) {
             return false;
         }
         i += 1;
@@ -417,7 +419,7 @@ checkfree fn validate_h2_field_value(val: const u8[:]) -> bool {
     }
     var i: i64 = 0;
     while i + 8 <= n {
-        let w = core::read_le_u64(val, i);
+        let w = goose_core::read_le_u64(val, i);
         let lo7 = w & 0x7F7F7F7F7F7F7F7F;
         let bad = ((lo7 - 0x2020202020202020) | (lo7 + 0x0101010101010101)) & (~w) & 0x8080808080808080;
         if bad != 0 {
@@ -455,7 +457,7 @@ checkfree inline fn is_forbidden_path_byte(b: u8) -> bool {
 fn is_valid_h2_token(val: const u8[:]) -> bool {
     guard val.len > 0 else { return false; }
     for b in val {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
     return true;
 }
@@ -556,7 +558,7 @@ fn append_hpack_regular_entry(
     }
     guard http::append_validated_header(out_headers, name, val) else { return false; }
     if extra_flags != 0 && out_headers.entries.len > 0 {
-        let last_idx = core::sub_sat_i64(out_headers.entries.len, 1);
+        let last_idx = goose_core::sub_sat_i64(out_headers.entries.len, 1);
         guard last_idx >= 0 && last_idx < out_headers.entries.len else { return false; }
         out_headers.entries[last_idx].flags |= extra_flags;
     }
@@ -575,7 +577,7 @@ fn append_hpack_regular_entry(
     let _ = spill_mode;
     guard http::append_validated_header(out_headers, name, val) else { return false; }
     if extra_flags != 0 && out_headers.entries.len > 0 {
-        let last_idx = core::sub_sat_i64(out_headers.entries.len, 1);
+        let last_idx = goose_core::sub_sat_i64(out_headers.entries.len, 1);
         guard last_idx >= 0 && last_idx < out_headers.entries.len else { return false; }
         out_headers.entries[last_idx].flags |= extra_flags;
     }
@@ -787,7 +789,7 @@ fn join_existing_cookie_impl<A, C>(
         return CookieJoinStatus.NotCookie;
     }
     let prev = http::get_header_slices(out_headers, spill_entries, spill_raw, "cookie");
-    let total_len = core::add_sat_i64(core::add_sat_i64(prev.len, 2), val.len);
+    let total_len = goose_core::add_sat_i64(goose_core::add_sat_i64(prev.len, 2), val.len);
     let max_bytes: i64 = if spill_mode == HpackSpillMode.AllowSpill {
         min(max_list_len as i64, http::MAX_OVERFLOW_RAW_BYTES)
     } else {
@@ -814,8 +816,8 @@ fn append_decoded_header_impl<A, C>(
     origin:               http2::FieldOrigin = http2::FieldOrigin.Wire,
     extra_flags:          u8                 = 0,
 ) -> u32 {
-    let field_size = core::add_sat_u64(core::add_sat_u64(name.len as u64, val.len as u64), 32);
-    let next_wireframe = core::add_sat_u64(out_pseudo.wireframe_size, field_size);
+    let field_size = goose_core::add_sat_u64(goose_core::add_sat_u64(name.len as u64, val.len as u64), 32);
+    let next_wireframe = goose_core::add_sat_u64(out_pseudo.wireframe_size, field_size);
     guard next_wireframe <= max_header_list_size else {
         out_pseudo.wireframe_size = min(next_wireframe, 0xFFFFFFFF) as u32;
         return rfc::H2_ERR_ENHANCE_YOUR_CALM;
@@ -865,7 +867,7 @@ fn decode_hpack_table_size_update(
     guard updates_allowed && update_count < 16 else {
         return offset, rfc::H2_ERR_COMPRESSION_ERROR;
     }
-    update_count = core::add_sat_u64(update_count, 1) as u32;
+    update_count = goose_core::add_sat_u64(update_count, 1) as u32;
 
     let new_size, next_off, ok_size = rfc::hpack_decode_int(src, offset, 5);
     guard ok_size && http2::update_dynamic_table_max_size(dt, new_size) else {
@@ -1078,7 +1080,7 @@ fn decode_hpack_field_step_with_scratch<N, B>(
 inline fn is_valid_connect_port(port_slice: const u8[:]) -> bool {
     guard port_slice.len >= 1 && port_slice.len <= 5 else { return false; }
     for c in port_slice {
-        guard core::is_ascii_digit(c) else { return false; }
+        guard goose_core::is_ascii_digit(c) else { return false; }
     }
     let port, ok = port_slice.parse_u32_dec();
     return ok && port >= 1 && port <= 65535;
@@ -1090,7 +1092,7 @@ inline fn is_valid_connect_ipv6_authority(auth: const u8[:]) -> bool {
         return false;
     }
     for b in ipv6_body {
-        let ok = core::is_ascii_hexdigit(b) || b == ':' || b == '.';
+        let ok = goose_core::is_ascii_hexdigit(b) || b == ':' || b == '.';
         guard ok else { return false; }
     }
     return is_valid_connect_port(tail[1..]);
@@ -1113,7 +1115,7 @@ fn is_valid_connect_authority(auth: const u8[:]) -> bool {
 fn find_hpack_dynamic_field(dt: const http2::DynamicTable&, name: const u8[:], val: const u8[:]) -> u64, bool {
     var d_match_idx: i64 = 0;
     let count = min(dt.count, HPACK_MAX_RING_ENTRIES) as i64;
-    let base_tail = core::sub_sat_u64(core::add_sat_u64(dt.head, dt.count), 1) & HPACK_RING_MASK;
+    let base_tail = goose_core::sub_sat_u64(goose_core::add_sat_u64(dt.head, dt.count), 1) & HPACK_RING_MASK;
     for i in count {
         let pos = ((base_tail + HPACK_MAX_RING_ENTRIES - (i as u64)) & HPACK_RING_MASK) as i64;
         guard pos >= 0 && pos < dt.entries.len else { continue; }

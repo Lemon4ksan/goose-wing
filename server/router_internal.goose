@@ -16,6 +16,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import .router;
@@ -572,16 +573,16 @@ fn match_catch_all_child(
 
 fn checked_route_u16_add(base: u16, delta: i64) -> u16, bool {
     guard delta >= 0 && delta <= 65535 else { return 0, false; }
-    let sum = core::add_sat_u64(base, delta as u64);
+    let sum = goose_core::add_sat_u64(base, delta as u64);
     guard sum <= 65535 else { return 0, false; }
     return sum as u16, true;
 }
 
 // Defense(router-pct-ctl): Rejects percent-encoded ASCII CTLs (0x00..0x1F, 0x7F) as well as '\', '/', ';'.
 inline fn is_valid_route_pct_triplet(h1: u8, h2: u8) -> bool {
-    guard core::is_ascii_hexdigit(h1) && core::is_ascii_hexdigit(h2) else { return false; }
-    let d1 = core::hex_digit_to_val(h1);
-    let d2 = core::hex_digit_to_val(h2);
+    guard goose_core::is_ascii_hexdigit(h1) && goose_core::is_ascii_hexdigit(h2) else { return false; }
+    let d1 = goose_core::hex_digit_to_val(h1);
+    let d2 = goose_core::hex_digit_to_val(h2);
     guard d1 >= 0 && d2 >= 0 else { return false; }
     let b = ((d1 << 4) | d2) as u8;
     return b >= 0x20 && b != 0x7F && b != 0x5C && b != 0x2F && b != 0x3B;

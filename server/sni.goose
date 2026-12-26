@@ -16,6 +16,7 @@
 namespace wing_server;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.headers;
 import tls.x509;
@@ -101,7 +102,7 @@ struct SniCredentials {
 inline fn sni_zeroize_slot_key(slot: SniCertSlot&) {
     let arena = g_sni_key_arena[..];
     let off = slot.key_off;
-    let end = core::add_sat_i64(off, slot.key_len);
+    let end = goose_core::add_sat_i64(off, slot.key_len);
     guard slot.key_len > 0 && off >= 0 && off <= end && end <= arena.len else { return; }
     core::secure_zeroize_slice(arena[off..end]);
 }
@@ -179,7 +180,7 @@ fn sni_arena_free_span(
     let f_cap = cap;
     off = 0;
     cap = 0;
-    guard f_cap > 0 && f_off >= 0 && core::add_sat_i64(f_off, f_cap) <= arena.len else { return; }
+    guard f_cap > 0 && f_off >= 0 && goose_core::add_sat_i64(f_off, f_cap) <= arena.len else { return; }
     var merged_off = f_off;
     var merged_cap = f_cap;
     var i: i64 = 0;
@@ -188,12 +189,20 @@ fn sni_arena_free_span(
         let sp = free_list[i];
         if sp.off >= 0 && sp.cap > 0 && sp.off <= merged_off && sp.cap == merged_off - sp.off {
             merged_off = sp.off;
-            merged_cap = if merged_cap <= core::I64_MAX - sp.cap { merged_cap + sp.cap } else { core::I64_MAX };
+            merged_cap = if merged_cap <= goose_core::I64_MAX - sp.cap {
+                merged_cap + sp.cap
+            } else {
+                goose_core::I64_MAX
+            };
             sni_free_list_swap_remove(free_list, i);
             continue;
         }
         if sp.off >= merged_off && sp.cap > 0 && merged_cap == sp.off - merged_off {
-            merged_cap = if merged_cap <= core::I64_MAX - sp.cap { merged_cap + sp.cap } else { core::I64_MAX };
+            merged_cap = if merged_cap <= goose_core::I64_MAX - sp.cap {
+                merged_cap + sp.cap
+            } else {
+                goose_core::I64_MAX
+            };
             sni_free_list_swap_remove(free_list, i);
             continue;
         }
@@ -223,7 +232,7 @@ fn sni_arena_alloc_span(
         let chosen = free_list[best_idx];
         sni_free_list_swap_remove(free_list, best_idx);
         let start_off = chosen.off;
-        let end_off = core::add_sat_i64(start_off, need);
+        let end_off = goose_core::add_sat_i64(start_off, need);
         if start_off >= 0 && end_off >= start_off && end_off <= arena.len {
             core::ct_copy_bytes(arena[start_off..end_off], bytes);
             let rem = chosen.cap - need;
@@ -253,7 +262,7 @@ inline fn sni_clear_slot(slot: SniCertSlot&) {
 
 fn sni_clear_meta_slots(meta: const SniRegistryMeta&) {
     let start = max(meta.slots_off, 0);
-    let end = min(core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
+    let end = min(goose_core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
     guard start < end else { return; }
     for &slot in g_sni_slots[start..end] {
         sni_clear_slot(slot);
@@ -369,7 +378,7 @@ fn sni_store_slot_pems(
 ) {
     sni_zeroize_slot_key(slot);
     let c_off = slot.cert_off;
-    let c_end = core::add_sat_i64(c_off, cert_pem.len);
+    let c_end = goose_core::add_sat_i64(c_off, cert_pem.len);
     if cert_pem.len <= slot.cert_cap && c_off >= 0 && c_off <= c_end && c_end <= g_sni_cert_arena.len {
         core::ct_copy_bytes(g_sni_cert_arena[c_off..c_end], cert_pem);
         slot.cert_len = cert_pem.len;
@@ -381,7 +390,7 @@ fn sni_store_slot_pems(
         slot.cert_cap = new_c_cap;
     }
     let k_off = slot.key_off;
-    let k_end = core::add_sat_i64(k_off, key_pem.len);
+    let k_end = goose_core::add_sat_i64(k_off, key_pem.len);
     if key_pem.len <= slot.key_cap && k_off >= 0 && k_off <= k_end && k_end <= g_sni_key_arena.len {
         core::ct_copy_bytes(g_sni_key_arena[k_off..k_end], key_pem);
         slot.key_len = key_pem.len;
@@ -398,9 +407,9 @@ inline fn sni_slot_credentials(slot: const SniCertSlot&) -> SniCredentials {
     let cert_arena = g_sni_cert_arena[..];
     let key_arena = g_sni_key_arena[..];
     let c_off = slot.cert_off;
-    let c_end = core::add_sat_i64(c_off, slot.cert_len);
+    let c_end = goose_core::add_sat_i64(c_off, slot.cert_len);
     let k_off = slot.key_off;
-    let k_end = core::add_sat_i64(k_off, slot.key_len);
+    let k_end = goose_core::add_sat_i64(k_off, slot.key_len);
     guard c_off >= 0 && slot.cert_len > 0 && c_off <= c_end && c_end <= cert_arena.len &&
         k_off >= 0 && slot.key_len > 0 && k_off <= k_end && k_end <= key_arena.len else {
         return SniCredentials { .. };
@@ -413,7 +422,7 @@ inline fn sni_slot_credentials(slot: const SniCertSlot&) -> SniCredentials {
 
 fn sni_find_exact_slot(meta: const SniRegistryMeta&, norm_name: const u8[:]) -> i64 {
     let start = max(meta.slots_off, 0);
-    let end = min(core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
+    let end = min(goose_core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
     guard start < end else { return -1; }
     for &slot, off in g_sni_slots[start..end] {
         if slot.in_use && tls::x509_strip_trailing_dot(slot.pattern[..]).eq_ascii_fold(norm_name) {
@@ -425,7 +434,7 @@ fn sni_find_exact_slot(meta: const SniRegistryMeta&, norm_name: const u8[:]) -> 
 
 fn sni_find_wildcard_slot(meta: const SniRegistryMeta&, norm_host: const u8[:]) -> i64 {
     let start = max(meta.slots_off, 0);
-    let end = min(core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
+    let end = min(goose_core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
     guard start < end else { return -1; }
     for &slot, off in g_sni_slots[start..end] {
         if slot.in_use {
@@ -440,7 +449,7 @@ fn sni_find_wildcard_slot(meta: const SniRegistryMeta&, norm_host: const u8[:]) 
 
 fn sni_find_free_slot(meta: const SniRegistryMeta&) -> i64 {
     let start = max(meta.slots_off, 0);
-    let end = min(core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
+    let end = min(goose_core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
     guard start < end else { return -1; }
     for &slot, off in g_sni_slots[start..end] {
         if !slot.in_use {
@@ -482,7 +491,7 @@ fn sni_registry_has_mtls_override(reg: const SniRegistry&) -> bool {
     guard slot_i >= 0 && slot_i < g_sni_regs.len else { return false; }
     let meta = &g_sni_regs[slot_i].value;
     let start = max(meta.slots_off, 0);
-    let end = min(core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
+    let end = min(goose_core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
     guard start < end else { return false; }
     for &ent in g_sni_slots[start..end] {
         let has_mtls = ent.has_mtls_override ||
@@ -596,7 +605,7 @@ fn add_sni_registry_entry_with_policy(
     sni_store_slot_pems(slot, cert_pem, key_pem);
     sni_store_mtls_policy(slot, mtls_policy, eff_hash);
     slot.in_use = true;
-    meta.count = core::add_sat_i64(meta.count, 1) as i32;
+    meta.count = goose_core::add_sat_i64(meta.count, 1) as i32;
     reg.count = meta.count;
     return true;
 }
@@ -699,7 +708,7 @@ fn remove_sni_registry_entry(reg: SniRegistry&, pattern: const u8[:]) -> bool {
     let slots = g_sni_slots[..];
     guard idx >= 0 && idx < slots.len else { return false; }
     sni_clear_slot(slots[idx]);
-    meta.count = core::sub_sat_i64(meta.count, 1) as i32;
+    meta.count = goose_core::sub_sat_i64(meta.count, 1) as i32;
     reg.count = meta.count;
     return true;
 }

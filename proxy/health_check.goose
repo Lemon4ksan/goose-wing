@@ -20,6 +20,7 @@
 namespace wing_proxy;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import net.tcp;
 import net.transport;
@@ -78,9 +79,9 @@ struct UpstreamHealth {
 // Transitions target state upon probe or request success.
 fn record_probe_success(health: UpstreamHealth&, rtt_us: u32, config: const HealthCheckConfig&) -> HealthState {
     health.consecutive_failures = 0;
-    let successes = core::add_sat_u32(health.consecutive_successes, 1);
+    let successes = goose_core::add_sat_u32(health.consecutive_successes, 1);
     health.consecutive_successes = successes;
-    health.total_probes = core::add_sat_u64(health.total_probes, 1);
+    health.total_probes = goose_core::add_sat_u64(health.total_probes, 1);
     health.last_rtt_us = rtt_us;
 
     if health.state == HealthState.Probing {
@@ -95,10 +96,10 @@ fn record_probe_success(health: UpstreamHealth&, rtt_us: u32, config: const Heal
 // Transitions target state upon probe or request failure.
 fn record_probe_failure(health: UpstreamHealth&, config: const HealthCheckConfig&) -> HealthState {
     health.consecutive_successes = 0;
-    let fails = core::add_sat_u32(health.consecutive_failures, 1);
+    let fails = goose_core::add_sat_u32(health.consecutive_failures, 1);
     health.consecutive_failures = fails;
-    health.total_probes = core::add_sat_u64(health.total_probes, 1);
-    health.failed_probes = core::add_sat_u64(health.failed_probes, 1);
+    health.total_probes = goose_core::add_sat_u64(health.total_probes, 1);
+    health.failed_probes = goose_core::add_sat_u64(health.failed_probes, 1);
 
     if fails >= config.unhealthy_threshold || health.state == HealthState.Probing {
         health.state = HealthState.Down;
@@ -420,7 +421,7 @@ fn execute_active_health_probe(
         return HealthState.Down;
     }
 
-    checker.total_checks_dispatched = core::add_sat_u64(checker.total_checks_dispatched, 1);
+    checker.total_checks_dispatched = goose_core::add_sat_u64(checker.total_checks_dispatched, 1);
     checker.slots[slot_idx].health.last_probe_time_ms = now_ms;
 
     let target .= cluster.targets[target_idx];
@@ -646,7 +647,7 @@ fn start_async_health_probe(
         return false;
     }
 
-    checker.total_checks_dispatched = core::add_sat_u64(checker.total_checks_dispatched, 1);
+    checker.total_checks_dispatched = goose_core::add_sat_u64(checker.total_checks_dispatched, 1);
     guard init_async_probe_slot(slot, target, fd, conn_state, now_ms, ca_store, upstream_tls) else {
         let _ = on_probe_failure(checker, cluster, target_idx);
         return false;

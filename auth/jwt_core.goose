@@ -17,6 +17,7 @@
 namespace wing_auth;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import .types;
@@ -68,23 +69,26 @@ fn serialize_jwt_header<B>(header: const JwtHeader&, out: B&) -> bool {
     var committed = false;
     defer if !committed { out.resize(saved_len); };
     guard out.try_append("{\"alg\":")
-        && core::try_format_json_string(out, auth_internal::jwt_alg_to_string(header.alg)) else {
+        && goose_core::try_format_json_string(out, auth_internal::jwt_alg_to_string(header.alg)) else {
         return false;
     }
     if header.typ.len > 0 {
-        guard out.try_append(",\"typ\":") && core::try_format_json_string(out, header.typ[..]) else { return false; }
+        guard out.try_append(",\"typ\":")
+            && goose_core::try_format_json_string(out, header.typ[..]) else { return false; }
     }
     if header.kid.len > 0 {
-        guard out.try_append(",\"kid\":") && core::try_format_json_string(out, header.kid[..]) else { return false; }
+        guard out.try_append(",\"kid\":")
+            && goose_core::try_format_json_string(out, header.kid[..]) else { return false; }
     }
     if header.cty.len > 0 {
-        guard out.try_append(",\"cty\":") && core::try_format_json_string(out, header.cty[..]) else { return false; }
+        guard out.try_append(",\"cty\":")
+            && goose_core::try_format_json_string(out, header.cty[..]) else { return false; }
     }
     if header.crit.len > 0 {
         guard out.try_append(",\"crit\":[") else { return false; }
         for &cp, i in header.crit {
             if i > 0 { guard out.try_push(',' as u8) else { return false; } }
-            guard core::try_format_json_string(out, cp.name[..]) else { return false; }
+            guard goose_core::try_format_json_string(out, cp.name[..]) else { return false; }
         }
         guard out.try_push(']' as u8) else { return false; }
     }
@@ -293,7 +297,7 @@ fn validate_jwt_expiration(exp: i64, require_exp: bool, leeway: i64, now_unix_se
     if exp == -1 { return !require_exp; }
     if exp < 0 { return false; }
     let safe_leeway = max(leeway, 0);
-    return core::sub_sat_i64(now_unix_sec, safe_leeway) < exp;
+    return goose_core::sub_sat_i64(now_unix_sec, safe_leeway) < exp;
 }
 
 // RFC 7519 Section 4.1.5: "nbf" (Not Before) Claim - checks activation time with bounded leeway.
@@ -302,7 +306,7 @@ fn validate_jwt_not_before(nbf: i64, require_nbf: bool, leeway: i64, now_unix_se
     if nbf == -1 { return !require_nbf; }
     if nbf < 0 { return false; }
     let safe_leeway = max(leeway, 0);
-    return core::add_sat_i64(now_unix_sec, safe_leeway) >= nbf;
+    return goose_core::add_sat_i64(now_unix_sec, safe_leeway) >= nbf;
 }
 
 // RFC 8725 Section 3.1: Verify the Algorithm - prevents alg="none" and algorithm confusion attacks.

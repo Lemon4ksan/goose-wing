@@ -7,6 +7,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace tls = wing_tls;
@@ -99,14 +101,14 @@ fn decode_hex_append(hex_str: const u8[:], arena: u8[>..]&) -> DerSpan, bool {
 
     var i: i64 = 0;
     while i < hex_str.len {
-        let next_i = core::add_sat_i64(i, 2);
-        let b, ok = core::parse_u8_hex(hex_str[i..next_i]);
+        let next_i = goose_core::add_sat_i64(i, 2);
+        let b, ok = goose_core::parse_u8_hex(hex_str[i..next_i]);
         guard ok else { return DerSpan { .. }, false; }
         arena.push(b);
         i = next_i;
     }
     committed = true;
-    return DerSpan { start: saved, len: core::sub_sat_i64(arena.len, saved) }, true;
+    return DerSpan { start: saved, len: goose_core::sub_sat_i64(arena.len, saved) }, true;
 }
 
 // Decodes comma-separated hex DER blobs into `arena`, recording spans in `out_spans`.
@@ -129,9 +131,9 @@ fn decode_hex_csv_spans(
         out_spans.clear();
     };
 
-    var tok = core::make_byte_tokenizer(csv, ',');
+    var tok = goose_core::make_byte_tokenizer(csv, ',');
     loop {
-        let item, more = core::token_next(tok);
+        let item, more = goose_core::token_next(tok);
         guard more else { break; }
         let trimmed = item.trim_lws();
         guard trimmed.len > 0 else { continue; }
@@ -233,10 +235,10 @@ fn load_anchors(
     var loaded: i64 = 0;
     for i in spans.len {
         let sp = spans[i];
-        let end = core::add_sat_i64(sp.start, sp.len);
+        let end = goose_core::add_sat_i64(sp.start, sp.len);
         guard sp.len > 0 && end <= arena.len else { continue; }
         if tls::add_trust_anchor_cert_der(store, arena[sp.start..end]) {
-            loaded = core::add_sat_i64(loaded, 1);
+            loaded = goose_core::add_sat_i64(loaded, 1);
         }
     }
     return loaded;
@@ -251,7 +253,7 @@ fn verify_chain_direct(
     role:        tls::CertValidationRole,
     leaf_out:    tls::ParsedCert&,
 ) -> tls::Alert {
-    let leaf_end = core::add_sat_i64(leaf_span.start, leaf_span.len);
+    let leaf_end = goose_core::add_sat_i64(leaf_span.start, leaf_span.len);
     guard leaf_span.len > 0 && leaf_end <= arena.len else { return tls::Alert.DecodeError; }
     let leaf_raw = arena[leaf_span.start..leaf_end];
     guard tls::parse_x509_certificate(leaf_raw, leaf_out) else { return tls::Alert.DecodeError; }
@@ -262,7 +264,7 @@ fn verify_chain_direct(
 
     for i in inter_spans.len {
         let sp = inter_spans[i];
-        let end = core::add_sat_i64(sp.start, sp.len);
+        let end = goose_core::add_sat_i64(sp.start, sp.len);
         guard sp.len > 0 && end <= arena.len else { return tls::Alert.DecodeError; }
         let raw_c = arena[sp.start..end];
         var parsed_c = tls::ParsedCert { .. };
@@ -298,7 +300,7 @@ inline fn next_non_self_issued_depth(
     let next_cnt = if is_self_issued_cert(cert, raw_cert) {
         non_si_cnt
     } else {
-        core::add_sat_i64(non_si_cnt, 1)
+        goose_core::add_sat_i64(non_si_cnt, 1)
     };
     return next_cnt, max_depth < 0 || next_cnt <= max_depth;
 }
@@ -319,7 +321,7 @@ recursive fn dfs_build_chain(
     if best == tls::Alert.CloseNotify || chain.len >= MAX_CHAIN_LEN {
         return best;
     }
-    let top_idx = core::sub_sat_i64(chain.len, 1);
+    let top_idx = goose_core::sub_sat_i64(chain.len, 1);
     let top_issuer = tls::span_slice(raws[top_idx], chain[top_idx].issuer_raw);
     let limit = min(pool_certs.len, MAX_INTERMEDIATES);
     for i in limit {
@@ -347,7 +349,7 @@ fn collect_intermediate_pool(
 ) {
     for i in inter_spans.len {
         let sp = inter_spans[i];
-        let end = core::add_sat_i64(sp.start, sp.len);
+        let end = goose_core::add_sat_i64(sp.start, sp.len);
         guard sp.len > 0 && end <= arena.len else { continue; }
         let raw_c = arena[sp.start..end];
         var parsed_c = tls::ParsedCert { .. };
@@ -366,7 +368,7 @@ fn verify_chain_build(
     max_depth:   i64,
     leaf_out:    tls::ParsedCert&,
 ) -> tls::Alert {
-    let leaf_end = core::add_sat_i64(leaf_span.start, leaf_span.len);
+    let leaf_end = goose_core::add_sat_i64(leaf_span.start, leaf_span.len);
     guard leaf_span.len > 0 && leaf_end <= arena.len else { return tls::Alert.DecodeError; }
     let leaf_raw = arena[leaf_span.start..leaf_end];
     guard tls::parse_x509_certificate(leaf_raw, leaf_out) else { return tls::Alert.DecodeError; }
@@ -426,7 +428,7 @@ fn handle_verify_cmd(rest: const u8[:], ctx: HarnessCtx&) {
         flush_stdout();
         return;
     }
-    let leaf_end = core::add_sat_i64(leaf_sp.start, leaf_sp.len);
+    let leaf_end = goose_core::add_sat_i64(leaf_sp.start, leaf_sp.len);
     guard check_peer_san(leaf_cert, ctx.arena[leaf_sp.start..leaf_end], cmd.peer) else {
         print("VERDICT\t", cmd.case_id, "\tFAIL\tHostnameMismatch");
         flush_stdout();
@@ -480,9 +482,9 @@ fn handle_crl_cmd(rest: const u8[:], ctx: HarnessCtx&) {
         flush_stdout();
         return;
     }
-    let l_end = core::add_sat_i64(leaf_sp.start, leaf_sp.len);
-    let i_end = core::add_sat_i64(iss_sp.start, iss_sp.len);
-    let c_end = core::add_sat_i64(crl_sp.start, crl_sp.len);
+    let l_end = goose_core::add_sat_i64(leaf_sp.start, leaf_sp.len);
+    let i_end = goose_core::add_sat_i64(iss_sp.start, iss_sp.len);
+    let c_end = goose_core::add_sat_i64(crl_sp.start, crl_sp.len);
     let st, reason = eval_crl_status(
         ctx.arena[leaf_sp.start..l_end],
         ctx.arena[iss_sp.start..i_end],
@@ -509,13 +511,13 @@ fn handle_ocsp_cmd(rest: const u8[:], ctx: HarnessCtx&) {
         flush_stdout();
         return;
     }
-    let leaf_raw = ctx.arena[leaf_sp.start..core::add_sat_i64(leaf_sp.start, leaf_sp.len)];
+    let leaf_raw = ctx.arena[leaf_sp.start..goose_core::add_sat_i64(leaf_sp.start, leaf_sp.len)];
     let iss_raw = if iss_sp.len > 0 {
-        ctx.arena[iss_sp.start..core::add_sat_i64(iss_sp.start, iss_sp.len)]
+        ctx.arena[iss_sp.start..goose_core::add_sat_i64(iss_sp.start, iss_sp.len)]
     } else {
         ""
     };
-    let ocsp_raw = ctx.arena[ocsp_sp.start..core::add_sat_i64(ocsp_sp.start, ocsp_sp.len)];
+    let ocsp_raw = ctx.arena[ocsp_sp.start..goose_core::add_sat_i64(ocsp_sp.start, ocsp_sp.len)];
     var leaf_cert = tls::ParsedCert { .. };
     guard tls::parse_x509_certificate(leaf_raw, leaf_cert) else {
         print("OCSP_VERDICT\t", cmd.case_id, "\tFAIL\tDecodeError");
@@ -560,9 +562,9 @@ fn main() {
             print("ERR:READ_FILE");
             exit(2);
         }
-        var tok = core::make_byte_tokenizer(batch[..], '\n');
+        var tok = goose_core::make_byte_tokenizer(batch[..], '\n');
         loop {
-            let ln, more = core::token_next(tok);
+            let ln, more = goose_core::token_next(tok);
             guard more else { break; }
             guard dispatch_line(ln, ctx) else { break; }
         }

@@ -19,7 +19,6 @@
 namespace wing_rfc;
 
 import std;
-import core.bytes.case;
 import core.ufcs_base;
 
 // ---- HTTP/2 Frame Types (RFC 9113 Section 6 & RFC 9218 Section 7.1) ------

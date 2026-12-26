@@ -16,6 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record;
@@ -218,7 +219,7 @@ fn has_consecutive_dots(raw: const u8[:]) -> bool {
 }
 
 inline fn is_sni_digit_or_dot(b: u8) -> bool {
-    return core::is_ascii_digit(b) || b == '.';
+    return goose_core::is_ascii_digit(b) || b == '.';
 }
 
 fn is_ip_literal_or_invalid(raw: const u8[:]) -> bool {
@@ -245,7 +246,7 @@ fn is_valid_sni_ldh_labels(raw: const u8[:]) -> bool {
             label_len = 0;
             prev_hyphen = false;
         } else {
-            guard core::is_ascii_alphanumeric(b) || b == '-' else { return false; }
+            guard goose_core::is_ascii_alphanumeric(b) || b == '-' else { return false; }
             guard label_len > 0 || b != '-' else { return false; }
             label_len += 1;
             guard label_len <= 63 else { return false; }
@@ -274,7 +275,7 @@ fn read_sni_entry(list_cursor: core::ByteCursor&, found_host_name: bool&, out_sn
         guard validate_sni_host_bytes(name_bytes.buf) else { return false; }
         out_sni.clear();
         for b in name_bytes.buf {
-            out_sni.push(core::to_lower_ascii_byte(b));
+            out_sni.push(goose_core::ascii_to_lower(b));
         }
         found_host_name = true;
     }
@@ -288,7 +289,7 @@ inline fn is_valid_alpn_proto(proto: const u8[:]) -> bool {
 }
 
 inline fn is_http11_name(proto: const u8[:]) -> bool {
-    return core::equal_short(proto, "http/1.1");
+    return goose_core::equal_short(proto, "http/1.1");
 }
 
 fn match_alpn_protocol(proto: const u8[:], has_h3: bool&, has_h2: bool&, has_http11: bool&) -> bool {

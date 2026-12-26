@@ -16,6 +16,8 @@
 namespace wing_client_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h3_quic;
@@ -85,7 +87,7 @@ struct H3QuicHopState {
     ep:                 i64                  = -1,
     dst_ip:             u8[..128]            = [],
     dst_port:           u16                  = 0,
-    expected_addr:      core::IpAddr         = core::IpAddr { .. },
+    expected_addr:      url::IpAddr          = url::IpAddr { .. },
     conn:               quic::QuicConnection = quic::QuicConnection { .. },
     tls_cli:            tls::QuicTlsClient   = tls::QuicTlsClient { .. },
     h3_conn:            http3::Connection    = http3::Connection { .. },
@@ -120,7 +122,7 @@ struct H3PooledEndpointSlot {
     origin_key:                 u8[..280]          = [],
     peer_ip:                    u8[..128]          = [],
     peer_port:                  u16                = 0,
-    expected_addr:              core::IpAddr       = core::IpAddr { .. },
+    expected_addr:              url::IpAddr        = url::IpAddr { .. },
     fd:                         i64                = -1,
     ep_poll:                    i64                = -1,
     qep:                        quic::QuicEndpoint = quic::QuicEndpoint { .. },
@@ -205,7 +207,7 @@ fn h3_quic_record_uni_stream(
     let idx = h3_quic_find_or_add_uni(st, stream_id);
     guard idx >= 0 && idx < st.uni_rx.len else { return; }
     let u .= st.uni_rx[idx];
-    let end_off = core::add_sat_u64(offset, data.len as u64);
+    let end_off = goose_core::add_sat_u64(offset, data.len as u64);
     if data.len > 0 {
         guard end_off <= (u.buf.cap as u64) && end_off <= st.rx_data_window else {
             st.protocol_error = true;
@@ -275,7 +277,7 @@ fn h3_quic_step_bidi_data_body(
     resp_buf: const u8[:],
     out_body: u8[>..]&,
 ) -> bool {
-    let avail = core::sub_sat_u64(st.bidi_rx.contig, st.bidi_rx.next_deliver);
+    let avail = goose_core::sub_sat_u64(st.bidi_rx.contig, st.bidi_rx.next_deliver);
     guard avail > 0 else { return false; }
     let take = min(avail, st.bidi_rx.data_rem);
     let s = st.bidi_rx.next_deliver as i64;
@@ -305,13 +307,13 @@ fn h3_quic_step_bidi_frame_hdr(
     let hdr, ok_h = http3::parse_frame_header(resp_buf[..contig_i], st.bidi_rx.next_deliver);
     guard ok_h else { return false; }
     if hdr.frame_type == rfc::H3_FRAME_DATA && hdr.payload_len > 0 {
-        st.bidi_rx.next_deliver = core::add_sat_u64(st.bidi_rx.next_deliver, hdr.header_len);
+        st.bidi_rx.next_deliver = goose_core::add_sat_u64(st.bidi_rx.next_deliver, hdr.header_len);
         st.bidi_rx.data_rem = hdr.payload_len;
         st.bidi_rx.in_data_frame = true;
         return true;
     }
-    let total = core::add_sat_u64(hdr.header_len, hdr.payload_len);
-    let frame_end = core::add_sat_u64(st.bidi_rx.next_deliver, total);
+    let total = goose_core::add_sat_u64(hdr.header_len, hdr.payload_len);
+    let frame_end = goose_core::add_sat_u64(st.bidi_rx.next_deliver, total);
     guard frame_end <= st.bidi_rx.contig else { return false; }
     let f_start = st.bidi_rx.next_deliver as i64;
     let f_end = frame_end as i64;
@@ -358,7 +360,7 @@ inline fn h3_quic_validate_bidi_bounds(
     fin:      bool,
 ) -> bool {
     let body_cap_u = if st.max_body_cap > 0 { st.max_body_cap as! u64 } else { 0 };
-    let max_wire = core::add_sat_u64(body_cap_u, 65536);
+    let max_wire = goose_core::add_sat_u64(body_cap_u, 65536);
     guard end_off <= st.rx_stream_window &&
           end_off <= st.rx_data_window &&
           end_off <= max_wire &&
@@ -378,7 +380,7 @@ fn h3_quic_record_bidi_stream(
     data:     const u8[:],
     fin:      bool,
 ) {
-    let end_off = core::add_sat_u64(offset, data.len as u64);
+    let end_off = goose_core::add_sat_u64(offset, data.len as u64);
     guard h3_quic_validate_bidi_bounds(st, resp_buf.len, end_off, fin) else {
         st.protocol_error = true;
         return;
@@ -400,7 +402,7 @@ fn h3_quic_record_bidi_stream(
             return;
         }
         if st.bidi_rx.contig > prev_contig {
-            st.rx_data_consumed = core::add_sat_u64(st.rx_data_consumed, st.bidi_rx.contig - prev_contig);
+            st.rx_data_consumed = goose_core::add_sat_u64(st.rx_data_consumed, st.bidi_rx.contig - prev_contig);
         }
     }
     if fin {
@@ -431,7 +433,7 @@ fn h3_quic_send_initial(st: H3QuicHopState&, crypto_bytes: const u8[:], now_us: 
     var plain: u8[..1350] = [];
     if crypto_bytes.len > 0 {
         guard quic::encode_crypto_frame(st.init_crypto_off, crypto_bytes, plain) else { return false; }
-        st.init_crypto_off = core::add_sat_u64(st.init_crypto_off, crypto_bytes.len as u64);
+        st.init_crypto_off = goose_core::add_sat_u64(st.init_crypto_off, crypto_bytes.len as u64);
     }
     let hdr_overhead = 7 + st.conn.dcid.len + st.conn.scid.len + 1 + 2 + 2 + 16;
     let min_plain = 1200 - hdr_overhead;
@@ -617,7 +619,7 @@ fn h3_quic_discarded_coalesced_len(
     let space_discarded = (hdr.header_type == quic::QuicHeaderType.Initial && !st.conn.initial_space.keys_installed)
         || (hdr.header_type == quic::QuicHeaderType.Handshake && !st.conn.handshake_space.keys_installed);
     guard space_discarded && hdr.payload_length <= (pkt_slice.len as u64) else { return 0, false; }
-    let total_len = core::add_sat_i64(hdr.pn_offset, hdr.payload_length as i64);
+    let total_len = goose_core::add_sat_i64(hdr.pn_offset, hdr.payload_length as i64);
     guard total_len > 0 && total_len < pkt_slice.len else { return 0, false; }
     return total_len, true;
 }
@@ -647,7 +649,7 @@ fn h3_quic_step_coalesced_packet(
         }
         let skip_len, ok_skip = h3_quic_discarded_coalesced_len(st, pkt_rem);
         guard ok_skip else { return false; }
-        off = core::add_sat_i64(cur_off, skip_len);
+        off = goose_core::add_sat_i64(cur_off, skip_len);
         return true;
     }
     h3_quic_dispatch_packet_space(st, resp_buf, out_body, pkt_rem, htype, res, plain[..]);
@@ -659,7 +661,7 @@ fn h3_quic_step_coalesced_packet(
         return false;
     }
     guard consumed <= pkt_rem.len else { return false; }
-    off = core::add_sat_i64(cur_off, consumed);
+    off = goose_core::add_sat_i64(cur_off, consumed);
     return true;
 }
 
@@ -788,8 +790,8 @@ fn has_pooled_h3_endpoint(
     isolation_hash: u64 = 0,
 ) -> bool {
     guard session.h3_session_tag > 0 && !session.enable_ech else { return false; }
-    let parsed_o, o_err = core::parse_url(origin_buf);
-    let host_str = if o_err == core::UrlParseError.None { parsed_o.hostname() } else { "" };
+    let parsed_o, o_err = url::parse(origin_buf);
+    let host_str = if o_err == url::ParseError.None { parsed_o.hostname() } else { "" };
     let eff_now_sec = if now_sec > 0 {
         now_sec
     } else {
@@ -894,7 +896,7 @@ fn h3_ep_find_pooled_slot(
     chosen_ip:      const u8[:] = "",
 ) -> i64 {
     let has_ip = chosen_ip.len > 0;
-    var c_addr = core::IpAddr { .. };
+    var c_addr = url::IpAddr { .. };
     var ok_c = false;
     if has_ip {
         c_addr, ok_c = net::canonicalize_udp_peer_ip(chosen_ip);
@@ -904,7 +906,7 @@ fn h3_ep_find_pooled_slot(
         let ns .= g_h3_ep_pool[i];
         guard ns.molt.phase == core::MoltPhase.Live else { continue; }
         let s .= ns.value;
-        let ip_ok = !has_ip || (ok_c && core::ip_addr_equals(s.expected_addr, c_addr)) ||
+        let ip_ok = !has_ip || (ok_c && url::ip_addr_equals(s.expected_addr, c_addr)) ||
             s.peer_ip[..] == chosen_ip;
         if s.established && s.session_tag == session_tag &&
             s.origin_key[..] == origin_key && s.policy_hash == policy_hash &&
@@ -959,7 +961,7 @@ fn h3_ep_recv_dgrams(slot: H3PooledEndpointSlot&, wait_ms: i32, now_ns: u64) -> 
         if got <= 0 || got > rx_buf.len { break; }
         guard peer_port == slot.peer_port && peer_len > 0 && peer_len <= 128 else { continue; }
         let actual, ok_a = net::canonicalize_udp_peer_ip(peer_ip[..peer_len]);
-        guard ok_a && core::ip_addr_equals(actual, slot.expected_addr) else { continue; }
+        guard ok_a && url::ip_addr_equals(actual, slot.expected_addr) else { continue; }
         let _ = quic::quic_endpoint_feed_datagram(
             slot.qep, rx_buf[..got], slot.peer_ip[..], slot.peer_port, now_ns,
         );
@@ -1021,11 +1023,11 @@ fn h3_ep_drain_events(
 }
 
 fn h3_ep_calc_wait_ms(slot: const H3PooledEndpointSlot&, now_ns: u64, deadline_ns: i64) -> i32 {
-    let rem_ms = div_euclid(core::sub_sat_i64(deadline_ns, now_ns as! i64), 1000000);
+    let rem_ms = div_euclid(goose_core::sub_sat_i64(deadline_ns, now_ns as! i64), 1000000);
     var cap_ms = min(max(rem_ms, 1), H3_QUIC_PTO_SLICE_MS);
     let q_tmo = quic::quic_endpoint_next_timeout_ns(slot.qep);
     if q_tmo > 0 {
-        let q_rem_ms = div_euclid(core::sub_sat_u64(q_tmo, now_ns), 1000000);
+        let q_rem_ms = div_euclid(goose_core::sub_sat_u64(q_tmo, now_ns), 1000000);
         cap_ms = min(cap_ms, max(q_rem_ms as i64, 1));
     }
     return max(cap_ms, 1) as i32;
@@ -1086,7 +1088,7 @@ fn h3_ep_send_preambles(slot: H3PooledEndpointSlot&) -> bool {
 
 fn h3_ep_open_and_dial_slot(
     session:        client::Session&,
-    current_url:    const core::Url&,
+    current_url:    const url::Url&,
     origin_buf:     const u8[:],
     chosen_ip:      const u8[:],
     target_port:    u16,
@@ -1226,7 +1228,7 @@ fn h3_ep_stream_write_all(
         );
         guard ok_w else { return false; }
         let adv = max(written, 0);
-        off = if off <= core::I64_MAX - adv { off + adv } else { core::I64_MAX };
+        off = if off <= goose_core::I64_MAX - adv { off + adv } else { goose_core::I64_MAX };
         if off >= payload.len {
             h3_ep_flush_tx(slot, max(core::sim_now_ns(), 0) as u64);
             return true;
@@ -1276,13 +1278,13 @@ fn h3_ep_send_request_stream(
     slot:        H3PooledEndpointSlot&,
     sid:         u64,
     ctx:         const RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     deadline_ns: i64,
 ) -> bool {
     var path_buf: u8[..2048] = [];
     guard format_h2_request_target_path(current_url, path_buf) else { return false; }
     var auth_buf: u8[..300] = [];
-    core::format_outgoing_host(current_url, auth_buf);
+    url::format_outgoing_host(current_url, auth_buf);
 
     var hop_hdrs = http::HeaderMap { .. };
     var unframed_body: u8[>..] = [];
@@ -1337,7 +1339,7 @@ fn h3_ep_exchange_on_slot(
     session:     client::Session&,
     slot_idx:    i64,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     deadline_ns: i64,
     resp:        http::Response&,
 ) -> bool {
@@ -1353,8 +1355,8 @@ fn h3_ep_exchange_on_slot(
     let send_t0 = core::sim_now_ns();
     guard h3_ep_send_request_stream(slot, q_sid, ctx, current_url, deadline_ns) else { return false; }
     let send_done = core::sim_now_ns();
-    ctx.timings.send_us = core::add_sat_i64(
-        ctx.timings.send_us, div_euclid(core::sub_sat_i64(send_done, send_t0), 1000),
+    ctx.timings.send_us = goose_core::add_sat_i64(
+        ctx.timings.send_us, div_euclid(goose_core::sub_sat_i64(send_done, send_t0), 1000),
     );
 
     let max_body = if session.max_response_body_bytes > 0 {
@@ -1379,9 +1381,9 @@ fn h3_ep_exchange_on_slot(
     let _ = http3::drain_response_body(slot.h3_conn, q_sid, out_body);
     guard out_body.len <= max_body else { return false; }
 
-    ctx.timings.wait_us = core::add_sat_i64(
+    ctx.timings.wait_us = goose_core::add_sat_i64(
         ctx.timings.wait_us,
-        div_euclid(core::sub_sat_i64(core::sim_now_ns(), send_done), 1000),
+        div_euclid(goose_core::sub_sat_i64(core::sim_now_ns(), send_done), 1000),
     );
     let _ = session.last_remote_ip.try_set(slot.peer_ip[..]);
     session.last_tls_used = true;
@@ -1397,7 +1399,7 @@ fn h3_ep_exchange_on_slot(
 // Status: `1` = established, `0` = still handshaking at `race_deadline_ns`, `-1` = failed.
 fn h3_begin_pooled_or_race(
     session:          client::Session&,
-    current_url:      const core::Url&,
+    current_url:      const url::Url&,
     origin_buf:       const u8[:],
     h3_ep:            const http::AltSvcEndpoint&,
     now_sec:          i64,
@@ -1443,7 +1445,7 @@ fn h3_begin_pooled_or_race(
     guard slot_idx >= 0 else { return -1, -1; }
 
     let now_ns = core::sim_now_ns();
-    let hs_dl = core::add_sat_i64(now_ns, core::mul_sat_i64(hs_tmo_ms, 1000000));
+    let hs_dl = goose_core::add_sat_i64(now_ns, goose_core::mul_sat_i64(hs_tmo_ms, 1000000));
     let step_dl = if race_deadline_ns > 0 { min(hs_dl, race_deadline_ns) } else { hs_dl };
     let est, failed = h3_ep_drive_handshake_until(slot_idx, step_dl);
     if est {
@@ -1460,7 +1462,7 @@ fn h3_begin_pooled_or_race(
 fn execute_encrypted_h3_quic_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     chosen_ip:   const u8[:],
     target_port: u16,
     now_sec:     i64,
@@ -1492,14 +1494,14 @@ fn execute_encrypted_h3_quic_hop(
             session, current_url, eff_origin[..], chosen_ip, target_port, hs_tmo, now_sec, iso_hash,
         );
         guard slot_idx >= 0 else { return false; }
-        let hs_dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(hs_tmo, 1000000));
+        let hs_dl = goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(hs_tmo, 1000000));
         let est, _ = h3_ep_drive_handshake_until(slot_idx, hs_dl);
         if !est {
             h3_ep_close_slot(slot_idx);
             return false;
         }
     }
-    let req_dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(eff_tmo, 1000000));
+    let req_dl = goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(eff_tmo, 1000000));
     let ok_ex = h3_ep_exchange_on_slot(session, slot_idx, ctx, current_url, req_dl, resp);
     if !ok_ex {
         h3_ep_close_slot(slot_idx);
@@ -1512,7 +1514,7 @@ fn execute_encrypted_h3_quic_hop(
 fn execute_live_h3_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     origin_buf:  const u8[:],
     h3_ep:       const http::AltSvcEndpoint&,
     now_sec:     i64,

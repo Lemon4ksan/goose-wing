@@ -16,6 +16,7 @@
 namespace wing_h2_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h2;
 import http.priority;
@@ -140,12 +141,12 @@ fn validate_h2_continuation_state(s: http2::Connection&, hdr: const http2::Frame
             }
         }
 
-        let next_cnt = core::add_sat_u32(s.continuation_frames_cnt, 1);
+        let next_cnt = goose_core::add_sat_u32(s.continuation_frames_cnt, 1);
         if next_cnt > http2::MAX_CONT_FRAMES_LIMIT {
             return rfc::H2_ERR_ENHANCE_YOUR_CALM, true;
         }
 
-        let next_size = core::add_sat_u32(s.accumulated_header_size, hdr.length);
+        let next_size = goose_core::add_sat_u32(s.accumulated_header_size, hdr.length);
         if next_size > s.max_header_list_size
             || next_size > MAX_HEADER_BLOCK_SIZE_LIMIT {
             return rfc::H2_ERR_ENHANCE_YOUR_CALM, true;
@@ -192,7 +193,7 @@ inline fn is_empty_frame_payload(hdr: const http2::FrameHeader&) -> bool {
 
 fn validate_h2_empty_frame_streak(s: http2::Connection&, hdr: const http2::FrameHeader&) -> u32 {
     if is_empty_frame_payload(hdr) {
-        s.empty_frame_streak = core::add_sat_u32(s.empty_frame_streak, 1);
+        s.empty_frame_streak = goose_core::add_sat_u32(s.empty_frame_streak, 1);
         if s.empty_frame_streak > http2::MAX_EMPTY_FRAME_STREAK {
             return rfc::H2_ERR_ENHANCE_YOUR_CALM;
         }
@@ -433,7 +434,7 @@ fn check_h2_control_frame_flood(
         if !core::token_bucket_consume(s.control_frame_limiter, now_ms) {
             return rfc::H2_ERR_ENHANCE_YOUR_CALM;
         }
-        s.pending_control_frames = core::add_sat_u32(s.pending_control_frames, 1);
+        s.pending_control_frames = goose_core::add_sat_u32(s.pending_control_frames, 1);
         if s.pending_control_frames > http2::MAX_PENDING_CTRL_FRAMES {
             return rfc::H2_ERR_ENHANCE_YOUR_CALM;
         }
@@ -541,7 +542,8 @@ fn record_idle_stream_priority(
             return rfc::H2_ERR_NO_ERROR;
         }
     }
-    let total_tracked = core::add_sat_i64(core::add_sat_i64(s.active_stream_count, s.idle_priorities.len), 1);
+    let tracked = goose_core::add_sat_i64(s.active_stream_count, s.idle_priorities.len);
+    let total_tracked = goose_core::add_sat_i64(tracked, 1);
     guard total_tracked <= s.max_concurrent_streams else {
         return rfc::H2_ERR_PROTOCOL_ERROR;
     }

@@ -14,7 +14,7 @@
 
 namespace wing_http3;
 
-import core.bytes;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.io.molt;
 import core.io.nest;
 import core.math;
@@ -455,9 +455,9 @@ fn enqueue_h3_event(
         error_code: error_code,
     };
 
-    slot.queued_events = core::add_sat_i64(slot.queued_events, 1);
+    slot.queued_events = goose_core::add_sat_i64(slot.queued_events, 1);
     if chunk_idx >= 0 {
-        slot.queued_data_chunks = core::add_sat_i64(slot.queued_data_chunks, 1);
+        slot.queued_data_chunks = goose_core::add_sat_i64(slot.queued_data_chunks, 1);
     }
     let ev_h = core::NestHandle { slot_idx: ev_idx, generation: ev_ns.molt.generation };
     let _ = core::nest_fifo_push(g_h3_edge_events[..], slot.ev_fifo, ev_h);
@@ -626,7 +626,7 @@ fn unlink_h3_stream_node(slot: H3EdgeSlot&, prev_idx: i64, target_idx: i64) {
     } else {
         slot.stream_head = next_id;
     }
-    slot.stream_count = core::sub_sat_i64(slot.stream_count, 1);
+    slot.stream_count = goose_core::sub_sat_i64(slot.stream_count, 1);
     free_h3_stream_slot(target_idx);
 }
 
@@ -745,8 +745,8 @@ fn record_reset_bidi_stream(slot: H3EdgeSlot&, stream_id: u64) -> bool {
     }
     let min_active, has_active = lowest_active_h3_stream_id(slot);
     let can_advance = !slot.has_reset_bidi_floor
-        || slot.reset_bidi_floor <= core::sub_sat_u64(rfc::QUIC_VARINT_MAX, 4);
-    let next_ord = if slot.has_reset_bidi_floor { core::add_sat_u64(slot.reset_bidi_floor, 4) } else { 0 };
+        || slot.reset_bidi_floor <= goose_core::sub_sat_u64(rfc::QUIC_VARINT_MAX, 4);
+    let next_ord = if slot.has_reset_bidi_floor { goose_core::add_sat_u64(slot.reset_bidi_floor, 4) } else { 0 };
     if can_advance && stream_id == next_ord && (!has_active || stream_id < min_active) {
         slot.reset_bidi_floor = stream_id;
         slot.has_reset_bidi_floor = true;
@@ -781,7 +781,7 @@ fn find_or_create_h3_stream(slot_idx: i64, stream_id: u64) -> i64, bool {
     let st_h, ok = core::nest_arena_acquire(g_h3_edge_streams, g_h3_edge_streams_fs, 0, init_st);
     guard ok && st_h.slot_idx >= 0 && st_h.slot_idx < g_h3_edge_streams.len else { return -1, false; }
     slot.stream_head = st_h.slot_idx;
-    slot.stream_count = core::add_sat_i64(slot.stream_count, 1);
+    slot.stream_count = goose_core::add_sat_i64(slot.stream_count, 1);
     return st_h.slot_idx, true;
 }
 
@@ -981,7 +981,7 @@ fn add_ignored_uni_stream(slot: H3EdgeSlot&, stream_id: u64) -> bool {
     );
     guard ok && node_h.slot_idx >= 0 && node_h.slot_idx < g_h3_edge_ignored_uni.len else { return false; }
     slot.ignored_uni_head = node_h.slot_idx;
-    slot.ignored_uni_count = core::add_sat_i64(slot.ignored_uni_count, 1);
+    slot.ignored_uni_count = goose_core::add_sat_i64(slot.ignored_uni_count, 1);
     return true;
 }
 
@@ -1041,7 +1041,7 @@ fn varint_encoded_len(first_byte: u8) -> i64 {
 
 fn update_h3_empty_streak(streak: u32&, payload_len: u64) -> bool {
     if payload_len == 0 {
-        streak = core::add_sat_u32(streak, 1);
+        streak = goose_core::add_sat_u32(streak, 1);
         return streak <= h3_internal::MAX_H3_EMPTY_FRAME_STREAK;
     }
     streak = 0;
@@ -1125,7 +1125,7 @@ fn continue_pending_uni_type(
     }
     guard pend.buf.len > 0 && cur >= 0 && cur <= data.len else { return 0, false, false; }
     let need = varint_encoded_len(pend.buf[0]);
-    let rem_need = core::sub_sat_i64(need, pend.buf.len);
+    let rem_need = goose_core::sub_sat_i64(need, pend.buf.len);
     let avail = data.len - cur;
     let take = min(rem_need, avail);
     if take > 0 {
@@ -1184,7 +1184,7 @@ fn read_varint_frame_hdr_step(
         let hdr, ok = parse_frame_header(data, cur as u64);
         if ok {
             out_hdr = hdr;
-            pos = core::add_sat_i64(cur, hdr.header_len as i64);
+            pos = goose_core::add_sat_i64(cur, hdr.header_len as i64);
             return H3HdrReadState.Ready;
         }
         let avail = data.len - cur;
@@ -1198,7 +1198,7 @@ fn read_varint_frame_hdr_step(
         return H3HdrReadState.NeedMore;
     }
     let old_len = hdr_buf.len;
-    let max_room = core::sub_sat_i64(H3_EDGE_VARINT_MAX_HEADER_BYTES, old_len);
+    let max_room = goose_core::sub_sat_i64(H3_EDGE_VARINT_MAX_HEADER_BYTES, old_len);
     let avail = data.len - cur;
     let room = min(max_room, avail);
     if room > 0 {
@@ -1212,12 +1212,12 @@ fn read_varint_frame_hdr_step(
         if hdr_buf.len >= H3_EDGE_VARINT_MAX_HEADER_BYTES {
             return H3HdrReadState.Error;
         }
-        pos = core::add_sat_i64(cur, room);
+        pos = goose_core::add_sat_i64(cur, room);
         return H3HdrReadState.NeedMore;
     }
     out_hdr = hdr;
-    let delta = core::sub_sat_i64(hdr.header_len as i64, old_len);
-    pos = core::add_sat_i64(cur, delta);
+    let delta = goose_core::sub_sat_i64(hdr.header_len as i64, old_len);
+    pos = goose_core::add_sat_i64(cur, delta);
     hdr_buf.clear();
     return H3HdrReadState.Ready;
 }
@@ -1423,7 +1423,7 @@ fn step_ctrl_payload_bytes(slot_idx: i64, data: const u8[:], pos: i64&) -> bool 
         };
     }
     pos = next_pos;
-    slot.ctrl_remaining = core::sub_sat_u64(slot.ctrl_remaining, take as u64);
+    slot.ctrl_remaining = goose_core::sub_sat_u64(slot.ctrl_remaining, take as u64);
     if slot.ctrl_remaining > 0 {
         return true;
     }
@@ -1464,7 +1464,7 @@ fn is_valid_token_tchar(s: const u8[:]) -> bool {
         return false;
     }
     for b in s {
-        if !core::is_tchar(b) {
+        if !goose_core::is_tchar(b) {
             return false;
         }
     }
@@ -1533,8 +1533,8 @@ fn append_h3_hdr_buf_entry(
 ) -> bool {
     guard hdr_buf.entries.len < H3_EDGE_MAX_HEADER_ENTRIES else { return false; };
     let trimmed = val.trim_lws();
-    let needed = core::add_sat_i64(name.len, trimmed.len);
-    let next_raw = core::add_sat_i64(hdr_buf.raw.len, needed);
+    let needed = goose_core::add_sat_i64(name.len, trimmed.len);
+    let next_raw = goose_core::add_sat_i64(hdr_buf.raw.len, needed);
     guard next_raw <= (H3_EDGE_COOKIE_BUF_CAP as i64) else { return false; };
     let saved_len = hdr_buf.raw.len;
     guard hdr_buf.raw.try_append(name) else { return false; };
@@ -1630,7 +1630,7 @@ fn validate_edge_req_field(
 fn coalesce_edge_cookie(val: const u8[:], cookie_buf: u8[>..]&, has_cookie: bool&) -> bool {
     // RFC 9114 Section 4.2.1: Field Compression - Coalesce split Cookie header fields with "; ".
     let sep_len: i64 = if has_cookie { 2 } else { 0 };
-    let next_len = core::add_sat_i64(cookie_buf.len, core::add_sat_i64(sep_len, val.len));
+    let next_len = goose_core::add_sat_i64(cookie_buf.len, goose_core::add_sat_i64(sep_len, val.len));
     guard (next_len as u64) <= H3_EDGE_COOKIE_BUF_CAP else { return false; };
     if has_cookie {
         guard cookie_buf.try_append("; ") else { return false; };
@@ -2063,7 +2063,7 @@ fn push_blocked_chunk_step(st_idx: i64, tail: const u8[:], off: i64&) -> bool {
 fn queue_stream_blocked_tail(st_idx: i64, tail: const u8[:], end_flag: H3EdgeEndFlag) -> bool {
     guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return false; }
     let st .= g_h3_edge_streams[st_idx].value;
-    guard core::add_sat_u64(st.blocked_bytes, tail.len as u64) <= H3_EDGE_MAX_BLOCKED_BYTES_PER_STREAM else {
+    guard goose_core::add_sat_u64(st.blocked_bytes, tail.len as u64) <= H3_EDGE_MAX_BLOCKED_BYTES_PER_STREAM else {
         return false;
     }
     var off, ok_tail = fill_blocked_tail_chunk(st_idx, tail);
@@ -2133,7 +2133,7 @@ fn begin_bidi_headers_accum(
     guard accum.buf.try_append(rem_data) else {
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
     };
-    st.frame_remaining = core::sub_sat_u64(payload_len, avail);
+    st.frame_remaining = goose_core::sub_sat_u64(payload_len, avail);
     st.stage = H3EdgeBidiStage.ReadHeadersPayload;
     return true;
 }
@@ -2203,7 +2203,7 @@ fn start_bidi_headers_frame(
         pos = data.len;
         return true;
     }
-    pos = core::add_sat_i64(cur, payload_len as i64);
+    pos = goose_core::add_sat_i64(cur, payload_len as i64);
     return deliver_bidi_headers_payload(slot_idx, st_idx, rem, payload_len, role, end_flag);
 }
 
@@ -2263,7 +2263,7 @@ fn parse_bidi_frame_header_step(
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
     }
     if hdr.frame_type == rfc::H3_FRAME_DATA {
-        let rem_avail = core::sub_sat_i64(data.len, pos) as u64;
+        let rem_avail = goose_core::sub_sat_i64(data.len, pos) as u64;
         return start_bidi_data_frame(slot_idx, st_idx, hdr.payload_len, rem_avail, end_flag);
     }
     if hdr.frame_type == rfc::H3_FRAME_HEADERS {
@@ -2491,7 +2491,7 @@ fn step_bidi_headers_payload(
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
     };
     pos = next_pos;
-    st.frame_remaining = core::sub_sat_u64(st.frame_remaining, take as u64);
+    st.frame_remaining = goose_core::sub_sat_u64(st.frame_remaining, take as u64);
     if st.frame_remaining > 0 {
         return true;
     }
@@ -2521,7 +2521,7 @@ fn step_bidi_body_or_skip(slot_idx: i64, st_idx: i64, data: const u8[:], pos: i6
         };
     }
     pos = next_pos;
-    st.frame_remaining = core::sub_sat_u64(st.frame_remaining, take as u64);
+    st.frame_remaining = goose_core::sub_sat_u64(st.frame_remaining, take as u64);
     if st.frame_remaining == 0 {
         st.stage = H3EdgeBidiStage.ReadHeader;
     }
@@ -2825,7 +2825,7 @@ fn feed_h3_qpack_stream_bytes<B>(
 ) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
     var rem_off: i64 = 0;
-    let max_iters = core::add_sat_i64(data.len, 2);
+    let max_iters = goose_core::add_sat_i64(data.len, 2);
     for _ in max_iters {
         if rem_off >= data.len && rx_buf.len == 0 { break; }
         let stop, ok = step_qpack_stream_chunk(slot_idx, rx_buf, data, rem_off, kind);
@@ -3101,9 +3101,9 @@ fn pop_h3_event_for_poll(sess: H3EdgeSession&) -> i64, i64, bool {
         return -1, -1, false;
     }
     let ev .= g_h3_edge_events[ev_idx].value;
-    slot.queued_events = core::sub_sat_i64(slot.queued_events, 1);
+    slot.queued_events = goose_core::sub_sat_i64(slot.queued_events, 1);
     if ev.chunk_idx >= 0 {
-        slot.queued_data_chunks = core::sub_sat_i64(slot.queued_data_chunks, 1);
+        slot.queued_data_chunks = goose_core::sub_sat_i64(slot.queued_data_chunks, 1);
     }
     release_h3_slot_ev_hdr(slot);
     release_h3_slot_ev_data(slot);
@@ -3309,9 +3309,9 @@ fn encode_edge_resp_header_entry(
     if lower_name[..] == "te" || h3_internal::is_forbidden_connection_header(lower_name[..], val) {
         return false;
     }
-    let name_val_len = core::add_sat_u64(lower_name.len as u64, val.len as u64);
-    let line_cost = core::add_sat_u64(name_val_len, H3_EDGE_FIELD_OVERHEAD);
-    field_section_size = core::add_sat_u64(field_section_size, line_cost);
+    let name_val_len = goose_core::add_sat_u64(lower_name.len as u64, val.len as u64);
+    let line_cost = goose_core::add_sat_u64(name_val_len, H3_EDGE_FIELD_OVERHEAD);
+    field_section_size = goose_core::add_sat_u64(field_section_size, line_cost);
     if field_section_size > max_h3_resp_section_size(slot) {
         return false;
     }
@@ -3412,7 +3412,7 @@ fn h3_edge_encode_resp_headers_body(
             return false;
         }
     }
-    var field_section_size = core::add_sat_u64(H3_EDGE_STATUS_FIELD_OVERHEAD, status_buf.len as u64);
+    var field_section_size = goose_core::add_sat_u64(H3_EDGE_STATUS_FIELD_OVERHEAD, status_buf.len as u64);
     guard field_section_size <= max_h3_resp_section_size(slot) else { return false; };
     guard encode_edge_resp_entries(
         slot, stream_id, base, headers.entries[..], headers.raw_buf[..], spill_raw,

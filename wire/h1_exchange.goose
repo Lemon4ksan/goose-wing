@@ -18,6 +18,8 @@
 namespace wing;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import http.response;
 import http.request;
@@ -39,18 +41,18 @@ namespace wire = wing_wire;
 
 fn format_request_target<B>(
     req:     const Request&,
-    url_val: const core::Url&,
+    url_val: const url::Url&,
     out:     B&,
 ) -> bool {
     if req.method == "CONNECT" {
         var host_buf: u8[..280] = [];
-        core::format_outgoing_host(url_val, host_buf);
+        url::format_outgoing_host(url_val, host_buf);
         guard host_buf.len > 0 && out.try_append(host_buf[..]) else { return false; }
         guard url_val.port < 0 else { return true; }
-        let eff_port = core::effective_port(url_val);
+        let eff_port = url::effective_port(url_val);
         guard eff_port > 0 && eff_port <= 65535 else { return false; }
         var port_buf: u8[..8] = [];
-        core::format_i64_dec(eff_port as i64, port_buf);
+        goose_core::format_i64_dec(eff_port as i64, port_buf);
         return out.try_push(':') && out.try_append(port_buf[..]);
     }
     let p = url_val.pathname();
@@ -86,7 +88,7 @@ fn validate_h1_outbound_te(headers: const http::HeaderMap&) -> bool, bool {
 
 fn serialize_h1_request<B>(
     req:     const Request&,
-    url_val: const core::Url&,
+    url_val: const url::Url&,
     out:     B&,
 ) -> bool {
     var committed = false;
@@ -113,7 +115,7 @@ fn serialize_h1_request<B>(
         guard http::append_header(hdrs, "Content-Length", cl_buf[..]) else { return false; }
     }
     var host_buf: u8[..280] = [];
-    core::format_outgoing_host(url_val, host_buf);
+    url::format_outgoing_host(url_val, host_buf);
     guard host_buf.len > 0 else { return false; }
     out.clear();
     guard wire::encode_h1_request(
@@ -385,8 +387,8 @@ inline fn resolve_max_body_bytes(max_body_bytes: u64) -> u64 {
 inline fn calc_body_deadline_ns(timeout_ms: u32) -> i64 {
     let now_ns = (core::as_nanos(core::monotonic_now()) & 0x7FFFFFFFFFFFFFFF) as i64;
     let eff_ms: u64 = if timeout_ms > 0 { timeout_ms } else { 30000 };
-    let budget_ns = min(core::mul_sat_u64(eff_ms, 1000000), 600000000000) as i64;
-    return core::add_sat_i64(now_ns, budget_ns);
+    let budget_ns = min(goose_core::mul_sat_u64(eff_ms, 1000000), 600000000000) as i64;
+    return goose_core::add_sat_i64(now_ns, budget_ns);
 }
 
 fn next_body_step_timeout_ms(deadline_ns: i64, timeout_ms: u32) -> u32, bool {
@@ -588,7 +590,7 @@ fn send_all(trans: net::Transport&, buf: const u8[:]) -> bool {
 fn send_h1_request(
     conn:    net::PooledConnection&,
     req:     const Request&,
-    url_val: const core::Url&,
+    url_val: const url::Url&,
 ) -> bool {
     let has_te, te_ok = validate_h1_outbound_te(req.headers);
     guard te_ok else { return false; }
@@ -616,7 +618,7 @@ inline fn feed_h1_header_guard(
     hdr_end_idx:  i64,
     now_ns:       i64,
 ) -> bool {
-    let inspect_end = if hdr_end_idx >= 0 { core::add_sat_i64(hdr_end_idx, 4) } else { rx_buf.len };
+    let inspect_end = if hdr_end_idx >= 0 { goose_core::add_sat_i64(hdr_end_idx, 4) } else { rx_buf.len };
     guard inspect_end > from_idx else { return true; }
     guard from_idx >= 0 && from_idx <= inspect_end && inspect_end <= rx_buf.len else { return false; }
     let fed = rx_buf[from_idx..inspect_end];
@@ -630,7 +632,7 @@ fn read_response_headers_into<B>(conn: net::PooledConnection&, dst: B&, timeout_
         net::SlowlorisDefenseConfig { response_header_timeout_ns: hdr_timeout_ns, .. },
         start_ns,
     );
-    var hdr_end_idx: i64 = core::fast_find_crlfcrlf(dst[..]);
+    var hdr_end_idx: i64 = goose_core::fast_find_crlfcrlf(dst[..]);
     guard feed_h1_header_guard(guard_reader, dst[..], 0, hdr_end_idx, start_ns) else {
         return 0, false;
     }
@@ -641,7 +643,7 @@ fn read_response_headers_into<B>(conn: net::PooledConnection&, dst: B&, timeout_
         let recvd = conn.transport.recv_slice(raw_recv[..], timeout_ms);
         guard recvd > 0 && recvd <= raw_recv.len else { return 0, false; }
         guard dst.try_append(raw_recv[..recvd]) else { return 0, false; }
-        hdr_end_idx = core::fast_find_crlfcrlf(dst[..]);
+        hdr_end_idx = goose_core::fast_find_crlfcrlf(dst[..]);
         let now_ns = (core::as_nanos(core::monotonic_now()) & 0x7FFFFFFFFFFFFFFF) as i64;
         guard feed_h1_header_guard(guard_reader, dst[..], prev_len, hdr_end_idx, now_ns) else {
             return 0, false;
@@ -800,7 +802,7 @@ fn collect_h1_response_te_spill(
 // and `2` when `chunked` is not final (requires close-delimited EOF framing).
 fn classify_h1_transfer_encoding(te: const u8[:]) -> i32 {
     let trimmed = te.trim_lws();
-    guard trimmed.len > 0 && !core::starts_with(trimmed, ",") && !core::ends_with(trimmed, ",") else {
+    guard trimmed.len > 0 && !goose_core::starts_with(trimmed, ",") && !goose_core::ends_with(trimmed, ",") else {
         return 0;
     }
     var rem = trimmed;
@@ -1114,7 +1116,7 @@ fn collect_early_hints_from_response(
 fn execute_h1_exchange(
     conn:           net::PooledConnection&,
     req:            const Request&,
-    url_val:        const core::Url&,
+    url_val:        const url::Url&,
     resp:           Response&,
     timeout_ms:     u32 = 5000,
     max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
@@ -1162,7 +1164,7 @@ fn execute_h1_exchange(
 fn execute_h1_exchange_spill(
     conn:           net::PooledConnection&,
     req:            const Request&,
-    url_val:        const core::Url&,
+    url_val:        const url::Url&,
     resp:           Response&,
     arena:          http::OverflowArena&,
     timeout_ms:     u32 = 5000,
@@ -1282,9 +1284,9 @@ fn resolve_peer_keep_alive_budget(
         let def_ns = min(max(cfg.keep_alive_default_ns, 0), max(cfg.keep_alive_max_ns, 0));
         return def_ns, def_ns > 0;
     }
-    let raw_ns_u64 = core::mul_sat_u64(hints.timeout_sec, 1000000000);
+    let raw_ns_u64 = goose_core::mul_sat_u64(hints.timeout_sec, 1000000000);
     let clamped_u64 = min(raw_ns_u64, 9223372036854775807);
-    let adjusted_ns = core::sub_sat_i64(clamped_u64 as i64, max(cfg.keep_alive_threshold_margin_ns, 0));
+    let adjusted_ns = goose_core::sub_sat_i64(clamped_u64 as i64, max(cfg.keep_alive_threshold_margin_ns, 0));
     guard adjusted_ns > 0 else { return 0, false; }
     let capped_ns = min(adjusted_ns, max(cfg.keep_alive_max_ns, 0));
     return capped_ns, capped_ns > 0;
@@ -1294,9 +1296,9 @@ fn resolve_peer_keep_alive_budget(
 // preventing 1-byte Slowloris server drips from extending `headers_timeout_ms`.
 fn remaining_deadline_ms(deadline_mono_ns: i64, now_mono_ns: i64) -> u32, bool {
     guard deadline_mono_ns > now_mono_ns else { return 0, false; }
-    let diff_ns = core::sub_sat_i64(deadline_mono_ns, now_mono_ns) as u64;
-    let rounded_ns = core::add_sat_u64(diff_ns, 999999);
-    let _, hi = core::mul_wide_u64(rounded_ns >> 6, 9671406556917033398);
+    let diff_ns = goose_core::sub_sat_i64(deadline_mono_ns, now_mono_ns) as u64;
+    let rounded_ns = goose_core::add_sat_u64(diff_ns, 999999);
+    let _, hi = goose_core::mul_wide_u64(rounded_ns >> 6, 9671406556917033398);
     let ms_u64 = hi >> 13;
     let clamped = min(max(ms_u64, 1), 4294967295);
     return clamped as u32, true;
@@ -1339,7 +1341,7 @@ fn on_headers(sink: BufferedBodySink&, head: const ResponseHead&) -> StreamSinkV
 
 fn on_data(sink: BufferedBodySink&, chunk: const u8[:]) -> StreamSinkVerdict {
     if sink.max_response_bytes > 0 {
-        let next_len = core::add_sat_u64(sink.resp.body.len as u64, chunk.len as u64);
+        let next_len = goose_core::add_sat_u64(sink.resp.body.len as u64, chunk.len as u64);
         guard next_len <= sink.max_response_bytes else {
             return StreamSinkVerdict.AbortExchange;
         }
@@ -1367,7 +1369,7 @@ fn stream_h1_fixed_body<Sink>(
     if leftover.len > init_len {
         guard conn.rx_buf.try_append(leftover[init_len..]) else { return false; }
     }
-    var remaining = core::sub_sat_u64(content_length, init_len as u64);
+    var remaining = goose_core::sub_sat_u64(content_length, init_len as u64);
     var raw_chunk: u8[4096] = [0; 4096];
     while remaining > 0 {
         let to_read = min(remaining, 4096) as i64;
@@ -1391,7 +1393,7 @@ fn drain_h1_fixed_body_bounded(
     timeout_ms:      u32,
 ) -> bool {
     guard content_length <= max_drain_bytes else { return false; }
-    var remaining = core::sub_sat_u64(content_length, leftover_len);
+    var remaining = goose_core::sub_sat_u64(content_length, leftover_len);
     var scratch: u8[4096] = [0; 4096];
     while remaining > 0 {
         let step = min(remaining, 4096) as i64;

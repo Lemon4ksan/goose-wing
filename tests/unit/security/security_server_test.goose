@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -174,7 +176,7 @@ fn count_occurrences(hay: const u8[:], needle: const u8[:]) -> i64 {
     var count: i64 = 0;
     var pos:   i64 = 0;
     while pos + needle.len <= hay.len {
-        let idx = core::find(hay[pos..], needle);
+        let idx = goose_core::find(hay[pos..], needle);
         if idx < 0 { break; }
         count += 1;
         pos += idx + needle.len;
@@ -761,7 +763,7 @@ fn test_alert_381_reactor_proxy_protocol_h2(t: lit::T&) {
         sub.assert_false(table.meta[0].is_h2, "untrusted direct H2 preface blocked");
         sub.assert_false(server_internal::is_active_slot(table, 0), "untrusted peer slot closed");
         sub.assert_eq(srv.requests_processed, 0 as u64, "no H2 ingress processed");
-        sub.assert_true(core::contains(cork_wire[..], "400 Bad Request"), "emits 400 Bad Request");
+        sub.assert_true(goose_core::contains(cork_wire[..], "400 Bad Request"), "emits 400 Bad Request");
 
         let lis2, cli2, fd2 = open_loopback_pair();
         sub.assert_true(lis2 > 0 && cli2 > 0 && fd2 > 0, "loopback pair 2 open");
@@ -832,7 +834,7 @@ fn test_alert_384_ws_upgrade_single_flush_and_no_double_close(t: lit::T&) {
         net::tcp_close(fd1);
         var rx1: u8[>..] = [];
         read_until_eof(cli1, rx1);
-        sub.assert_true(core::contains(rx1[..], "HTTP/1.1 401"), "401 Unauthorized sent");
+        sub.assert_true(goose_core::contains(rx1[..], "HTTP/1.1 401"), "401 Unauthorized sent");
         sub.assert_eq(count_occurrences(rx1[..], "HTTP/1.1 "), 1, "no duplicate 401 response");
 
         srv.pipeline.cors_policy.reject_non_matching_origin = true;
@@ -858,7 +860,7 @@ fn test_alert_384_ws_upgrade_single_flush_and_no_double_close(t: lit::T&) {
         net::tcp_close(fd2);
         var rx2: u8[>..] = [];
         read_until_eof(cli2, rx2);
-        sub.assert_true(core::contains(rx2[..], "HTTP/1.1 403"), "403 Forbidden sent");
+        sub.assert_true(goose_core::contains(rx2[..], "HTTP/1.1 403"), "403 Forbidden sent");
         sub.assert_eq(count_occurrences(rx2[..], "HTTP/1.1 "), 1, "no duplicate 403 response");
     };
 
@@ -899,7 +901,7 @@ fn test_alert_384_ws_upgrade_single_flush_and_no_double_close(t: lit::T&) {
         sub.assert_eq(net::tcp_getsockname_port(fd), 0 as u16, "caller single close closes fd cleanly");
         var rx: u8[>..] = [];
         read_until_eof(cli, rx);
-        sub.assert_true(core::contains(rx[..], "HTTP/1.1 101"), "101 Switching Protocols sent");
+        sub.assert_true(goose_core::contains(rx[..], "HTTP/1.1 101"), "101 Switching Protocols sent");
         sub.assert_eq(count_occurrences(rx[..], "HTTP/1.1 "), 1, "single HTTP/1.1 status line");
     };
 }
@@ -1505,8 +1507,8 @@ fn test_pr46_fast_drain_deadline_and_ws_upgrade_rebase(t: lit::T&) {
             if ws_n <= 0 { break; }
             guard ws_rx.try_append(ws_part[..ws_n]) else { break; }
             pong_cnt = count_occurrences(ws_rx[..], pong_frame[..]);
-            has_200 = core::contains(ws_rx[..], "HTTP/1.1 200 OK");
-            has_101 = core::contains(ws_rx[..], "HTTP/1.1 101");
+            has_200 = goose_core::contains(ws_rx[..], "HTTP/1.1 200 OK");
+            has_101 = goose_core::contains(ws_rx[..], "HTTP/1.1 101");
             if has_200 && has_101 && pong_cnt >= 1 { break; }
         }
         sub.assert_true(has_200 && has_101 && pong_cnt == 1, "received 200, 101, and exactly one PONG");

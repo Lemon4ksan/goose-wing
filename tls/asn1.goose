@@ -18,6 +18,7 @@
 namespace wing_tls;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 
@@ -265,11 +266,11 @@ checkfree inline fn span_from_end(container_end: i64, rem_after: i64, elem_len: 
     guard elem_len > 0 && elem_len <= 65535 && rem_after >= 0 && container_end >= rem_after else {
         return Span16 { offset: 0, length: 0 };
     }
-    let elem_end = core::sub_sat_i64(container_end, rem_after);
+    let elem_end = goose_core::sub_sat_i64(container_end, rem_after);
     guard elem_end >= elem_len && elem_end <= 65536 else {
         return Span16 { offset: 0, length: 0 };
     }
-    let start = core::sub_sat_i64(elem_end, elem_len);
+    let start = goose_core::sub_sat_i64(elem_end, elem_len);
     guard start <= 65535 else { return Span16 { offset: 0, length: 0 }; }
     return Span16 { offset: start as u16, length: elem_len as u16 };
 }
@@ -281,7 +282,7 @@ fn make_span(base: const u8[:], target: const u8[:], start_hint: i64 = 0) -> Spa
     guard base_len >= target_len && base_len <= 65536 else { return Span16 { .. }; }
     let start = max(0, start_hint);
     guard start <= base_len - target_len else { return Span16 { .. }; }
-    let rel = core::find(base[start..], target);
+    let rel = goose_core::find(base[start..], target);
     guard rel >= 0 else { return Span16 { .. }; }
     return Span16 { offset: (start + rel) as u16, length: target_len as u16 };
 }

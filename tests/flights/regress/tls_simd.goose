@@ -11,6 +11,7 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 namespace core = wing_core;
 namespace rfc = wing_rfc;
@@ -578,7 +579,7 @@ fn test_pure_hrr_ech_and_mtls(t: lit::T&) {
         let _, ok_pre = tls_internal::decode_ch_server_preamble(ch2_msg[..], ch2_sid, ch2_entries);
         let ks_ext, has_ks = tls::find_extension(ch2_entries, rfc::TLS_EXT_KEY_SHARE);
         sub.assert_true(ok_pre && has_ks && ks_ext.len == 2 + 4 + 1216);
-        sub.assert_eq(core::read_be_u16(ks_ext, 2), rfc::GROUP_X25519_MLKEM768);
+        sub.assert_eq(goose_core::read_be_u16(ks_ext, 2), rfc::GROUP_X25519_MLKEM768);
     };
 }
 

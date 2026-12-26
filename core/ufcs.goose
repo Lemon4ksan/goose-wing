@@ -8,10 +8,9 @@
 namespace wing_core;
 
 import std;
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core.math;
 import core.time;
-import core.url;
-import core.bytes;
 import core.crypto;
 import .ufcs_base;
 
@@ -26,12 +25,12 @@ fn ::append_u64_be<B>(out: B&, v: u64) { core::append_u64_be(out, v); }
 
 // ---- fast query lookup bridges (const u8[:]) -------------------------------
 
-fn ::get_query_param_fast<B>(raw_query: const u8[:], key: const u8[:], out: B&) -> core::QueryParamMatch {
-    return core::get_query_param_fast(raw_query, key, out);
+fn ::get_query_param_fast<B>(raw_query: const u8[:], key: const u8[:], out: B&) -> url::QueryParamMatch {
+    return url::get_query_param(raw_query, key, out);
 }
 
 fn ::has_query_param_fast(raw_query: const u8[:], key: const u8[:]) -> bool {
-    return core::has_query_param_fast(raw_query, key);
+    return url::has_query_param(raw_query, key);
 }
 
 // ---- base64 validation bridges (const u8[:]) -------------------------------

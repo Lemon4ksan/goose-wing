@@ -16,6 +16,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import slice_pool;
 import core;
 import rfc.http;
@@ -766,7 +767,7 @@ inline fn arm_slot_phase_deadline(
 ) {
     guard slot >= 0 && slot < table.meta.len && timeout_ms > 0 else { return; }
     if table.meta[slot].phase_deadline_ms == 0 {
-        table.meta[slot].phase_deadline_ms = core::add_sat_i64(now_ms, timeout_ms);
+        table.meta[slot].phase_deadline_ms = goose_core::add_sat_i64(now_ms, timeout_ms);
     }
 }
 
@@ -816,7 +817,7 @@ inline fn sweep_slot_deadlines(
     check_phase_limits: bool = true,
 ) {
     guard now_ms > 0 else { return; }
-    let now_ns = core::mul_sat_u64(now_ms as u64, 1000000);
+    let now_ns = goose_core::mul_sat_u64(now_ms as u64, 1000000);
     let limit = min(max(table.count, 0), table.fds.len);
     for s in limit {
         guard s < table.fds.len && table.fds[s] > 0 && s < table.meta.len &&
@@ -851,7 +852,7 @@ fn reactor_sweep_timeouts(
 ) {
     sweep_slot_deadlines(wk, server, epfd, table, leftover_pool, slot_pool, pipeline, now_ms, total_served, true);
     guard now_sec > last_sweep_sec else { return; }
-    let elapsed = if last_sweep_sec == 0 { 1 } else { core::sub_sat_i64(now_sec, last_sweep_sec) as u32 };
+    let elapsed = if last_sweep_sec == 0 { 1 } else { goose_core::sub_sat_i64(now_sec, last_sweep_sec) as u32 };
     last_sweep_sec = now_sec;
     core::tick_timer_advance(timer_wheel, elapsed);
 
@@ -867,7 +868,7 @@ fn reactor_sweep_timeouts(
         swept += exp_n;
         guard n_expired >= expired.len else { break; }
     }
-    total_served = core::add_sat_i64(total_served, swept);
+    total_served = goose_core::add_sat_i64(total_served, swept);
 }
 
 // Reclaims one expired connection slot during emergency saturation via fast SoA sweep.
@@ -884,7 +885,7 @@ fn reactor_evict_stale_slot(
     var expired: i64[1] = [0];
     guard table.soa_table_sweep_expired(timer_wheel, expired[..]) > 0 else { return -1; }
     reactor_cleanup_slot(wk, epfd, table, leftover_pool, expired[0], slot_pool, pipeline);
-    total_served = core::add_sat_i64(total_served, 1);
+    total_served = goose_core::add_sat_i64(total_served, 1);
     return alloc_reactor_conn_slot(slot_pool, table);
 }
 
@@ -973,7 +974,7 @@ fn reactor_accept_plain_fd(
     }
     guard net::reactor_bind_slot_backend(wk.accel, slot, client_fd) else {
         reactor_cleanup_slot(wk, epfd, table, leftover_pool, slot, slot_pool, server.pipeline);
-        total_served = core::add_sat_i64(total_served, 1);
+        total_served = goose_core::add_sat_i64(total_served, 1);
         return;
     }
     let now_ms = (core::monotonic_now().as_nanos() / 1000000) as i64;
@@ -1038,7 +1039,7 @@ fn reactor_step_drain_gate(
         for s in limit {
             reactor_emit_slot_goaway(wk, server, table, s, cork_wire);
         }
-        drain_deadline_ns = core::add_sat_u64(core::monotonic_now().as_nanos(), server.shutdown_grace_ns);
+        drain_deadline_ns = goose_core::add_sat_u64(core::monotonic_now().as_nanos(), server.shutdown_grace_ns);
     }
     guard draining else { return false; }
     return table.count <= 0 || core::monotonic_now().as_nanos() >= drain_deadline_ns;
@@ -1151,7 +1152,7 @@ inline fn resolve_reactor_slot_cap(server: const server::HttpServer&) -> i64 {
 
 inline fn clamp_reactor_timeout_sec(ms: u64, fallback: u8) -> u8 {
     guard ms > 0 else { return fallback; }
-    let sec = max(div_euclid(core::add_sat_u64(ms, 999), 1000), 1);
+    let sec = max(div_euclid(goose_core::add_sat_u64(ms, 999), 1000), 1);
     return min(sec, core::TICK_TIMER_MAX_DELTA) as u8;
 }
 

@@ -17,6 +17,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace quic = wing_quic;
@@ -38,10 +40,10 @@ fn seal_one_rtt_challenge_ping(
     assert(quic::encode_path_challenge_frame(challenge, plain));
     assert(quic::encode_ping_frame(plain));
     let hdr_est = (18 + dcid.len) as u64;
-    if pad_to_min && core::add_sat_u64(hdr_est, plain.len as u64) < rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN {
-        let need = core::sub_sat_u64(
+    if pad_to_min && goose_core::add_sat_u64(hdr_est, plain.len as u64) < rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN {
+        let need = goose_core::sub_sat_u64(
             rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN,
-            core::add_sat_u64(hdr_est, plain.len as u64),
+            goose_core::add_sat_u64(hdr_est, plain.len as u64),
         );
         assert(quic::encode_padding_frame(plain, need));
     }
@@ -625,7 +627,7 @@ fn test_crypto_zeroize_and_misc_fixes() {
     var ring_pos: u32       = 0xFFFFFFFF;
     var tok_buf:  u8[8]     = [0; 8];
     for k in 70 {
-        core::write_be_u64_at(tok_buf[..], 0, (k + 1) as u64);
+        goose_core::write_be_u64_at(tok_buf[..], 0, (k + 1) as u64);
         assert(quic_internal::ep_replay_cache_check_and_insert(hashes, ring_pos, tok_buf[..]));
     }
     assert(hashes.len == 64);

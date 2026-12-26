@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace cookie = wing_cookie;
@@ -1555,90 +1557,90 @@ fn test_host_and_secure_cookie_prefix_smuggling(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_ssrf_filter_bypasses(t: lit::T&) {
     t.run("SSRF-01: NAT64 prefix to 0.0.0.0 (64:ff9b:: and 64:ff9b::0.0.0.0) must be blocked") { sub =>
-        sub.assert_true(security::is_private_or_reserved_ip("64:ff9b::"), "NAT64 empty suffix (0.0.0.0) must be reserved");
-        sub.assert_true(security::is_private_or_reserved_ip("64:ff9b::0.0.0.0"), "NAT64 0.0.0.0 must be reserved");
-        sub.assert_true(security::is_private_or_reserved_ip("[64:ff9b::]"), "NAT64 bracketed empty suffix must be reserved");
+        sub.assert_true(url::is_private_or_reserved_ip("64:ff9b::"), "NAT64 empty suffix (0.0.0.0) must be reserved");
+        sub.assert_true(url::is_private_or_reserved_ip("64:ff9b::0.0.0.0"), "NAT64 0.0.0.0 must be reserved");
+        sub.assert_true(url::is_private_or_reserved_ip("[64:ff9b::]"), "NAT64 bracketed empty suffix must be reserved");
     };
 
     t.run("SSRF-02: IPv6 Multicast (ff00::/8) must be blocked") { sub =>
-        sub.assert_true(security::is_private_or_reserved_ip("ff02::1"), "IPv6 all-nodes multicast must be reserved");
-        sub.assert_true(security::is_private_or_reserved_ip("ff01::1"), "IPv6 node-local multicast must be reserved");
-        sub.assert_true(security::is_private_or_reserved_ip("[ff05::2]"), "IPv6 site-local multicast must be reserved");
+        sub.assert_true(url::is_private_or_reserved_ip("ff02::1"), "IPv6 all-nodes multicast must be reserved");
+        sub.assert_true(url::is_private_or_reserved_ip("ff01::1"), "IPv6 node-local multicast must be reserved");
+        sub.assert_true(url::is_private_or_reserved_ip("[ff05::2]"), "IPv6 site-local multicast must be reserved");
     };
 
     t.run("SSRF-03: IPv6 Site-Local (fec0::/10) must be blocked") { sub =>
-        sub.assert_true(security::is_private_or_reserved_ip("fec0::1"), "IPv6 site-local fec0::1 must be reserved");
-        sub.assert_true(security::is_private_or_reserved_ip("[feff::ffff]"), "IPv6 site-local feff::ffff must be reserved");
+        sub.assert_true(url::is_private_or_reserved_ip("fec0::1"), "IPv6 site-local fec0::1 must be reserved");
+        sub.assert_true(url::is_private_or_reserved_ip("[feff::ffff]"), "IPv6 site-local feff::ffff must be reserved");
     };
 
     t.run("SSRF-04: Trailing-dot IP literal (127.0.0.1. and 0.0.0.0.) must be blocked") { sub =>
-        sub.assert_true(security::is_private_or_reserved_ip("127.0.0.1."), "127.0.0.1. with trailing dot must be blocked");
-        sub.assert_true(security::is_private_or_reserved_ip("0.0.0.0."), "0.0.0.0. with trailing dot must be blocked");
-        sub.assert_true(security::is_private_or_reserved_ip("10.0.0.1."), "10.0.0.1. with trailing dot must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("127.0.0.1."), "127.0.0.1. with trailing dot must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("0.0.0.0."), "0.0.0.0. with trailing dot must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("10.0.0.1."), "10.0.0.1. with trailing dot must be blocked");
     };
 
     t.run("SSRF-05: IPv6 Zone ID / Scope ID Proxy Smuggling & SSRF Bypass (CVE-2025-22870)") { sub =>
         // In CVE-2025-22870, [::1%25.example.com]:80 bypassed proxy filters because .example.com was treated as host
         // Goose recognizes stripped base ::1 and fe80::1 as reserved/loopback/link-local:
-        sub.assert_true(security::is_private_or_reserved_ip("[::1%25.example.com]"), "Bracketed ::1 with %25 zone ID must be blocked");
-        sub.assert_true(security::is_private_or_reserved_ip("::1%25.example.com"), "Bare ::1 with %25 zone ID must be blocked");
-        sub.assert_true(security::is_private_or_reserved_ip("::1%eth0"), "Bare ::1 with %eth0 interface scope must be blocked");
-        sub.assert_true(security::is_private_or_reserved_ip("::1%lo"), "Bare ::1 with %lo interface scope must be blocked");
-        sub.assert_true(security::is_private_or_reserved_ip("[fe80::1%25eth0]"), "Link-local with %25 scope must be blocked");
-        sub.assert_true(security::is_private_or_reserved_ip("fe80::1%eth0"), "Link-local with interface scope must be blocked");
-        sub.assert_true(security::is_private_or_reserved_ip("ff02::1%eth0"), "Multicast with interface scope must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("[::1%25.example.com]"), "Bracketed ::1 with %25 zone ID must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("::1%25.example.com"), "Bare ::1 with %25 zone ID must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("::1%eth0"), "Bare ::1 with %eth0 interface scope must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("::1%lo"), "Bare ::1 with %lo interface scope must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("[fe80::1%25eth0]"), "Link-local with %25 scope must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("fe80::1%eth0"), "Link-local with interface scope must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("ff02::1%eth0"), "Multicast with interface scope must be blocked");
 
         // Public IPs with scope ID should not be misclassified as private:
-        sub.assert_false(security::is_private_or_reserved_ip("2606:4700:4700::1111%eth0"), "Public IPv6 with scope must not be blocked as private");
+        sub.assert_false(url::is_private_or_reserved_ip("2606:4700:4700::1111%eth0"), "Public IPv6 with scope must not be blocked as private");
     };
 
     t.run("SSRF-06: WHATWG URL parser invalidates bracketed IPv6 with zone ID, immune by design") { sub =>
-        let u1 = core::new_url("http://[::1%25.example.com]:80/api");
+        let u1, _ = url::parse("http://[::1%25.example.com]:80/api");
         sub.assert_false(u1.valid, "URL parser must invalidate [::1%25.example.com]");
 
-        let u2 = core::new_url("http://[::1%eth0]:80/api");
+        let u2, _ = url::parse("http://[::1%eth0]:80/api");
         sub.assert_false(u2.valid, "URL parser must invalidate [::1%eth0]");
     };
 
     t.run("SSRF-07: RFC 5737 / RFC 2544 / RFC 6890 Reserved Test & Benchmarking Networks") { sub =>
         // TEST-NET-1 (192.0.2.0/24)
-        sub.assert_true(security::is_private_or_reserved_ip("192.0.2.1"), "TEST-NET-1 must be blocked");
-        sub.assert_true(security::is_private_or_reserved_ip("192.0.2.254"), "TEST-NET-1 must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("192.0.2.1"), "TEST-NET-1 must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("192.0.2.254"), "TEST-NET-1 must be blocked");
 
         // TEST-NET-2 (198.51.100.0/24)
-        sub.assert_true(security::is_private_or_reserved_ip("198.51.100.1"), "TEST-NET-2 must be blocked");
-        sub.assert_true(security::is_private_or_reserved_ip("198.51.100.254"), "TEST-NET-2 must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("198.51.100.1"), "TEST-NET-2 must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("198.51.100.254"), "TEST-NET-2 must be blocked");
 
         // TEST-NET-3 (203.0.113.0/24)
-        sub.assert_true(security::is_private_or_reserved_ip("203.0.113.1"), "TEST-NET-3 must be blocked");
-        sub.assert_true(security::is_private_or_reserved_ip("203.0.113.254"), "TEST-NET-3 must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("203.0.113.1"), "TEST-NET-3 must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("203.0.113.254"), "TEST-NET-3 must be blocked");
 
         // Benchmarking (198.18.0.0/15)
-        sub.assert_true(security::is_private_or_reserved_ip("198.18.0.1"), "198.18.0.0/15 benchmarking must be blocked");
-        sub.assert_true(security::is_private_or_reserved_ip("198.19.255.254"), "198.19.255.254 benchmarking must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("198.18.0.1"), "198.18.0.0/15 benchmarking must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("198.19.255.254"), "198.19.255.254 benchmarking must be blocked");
 
         // 6to4 Relay Anycast (192.88.99.0/24)
-        sub.assert_true(security::is_private_or_reserved_ip("192.88.99.1"), "192.88.99.0/24 must be blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("192.88.99.1"), "192.88.99.0/24 must be blocked");
 
         // Legitimate public IPs must not be blocked:
-        sub.assert_false(security::is_private_or_reserved_ip("198.50.1.1"), "198.50.1.1 must not be blocked");
-        sub.assert_false(security::is_private_or_reserved_ip("203.1.1.1"), "203.1.1.1 must not be blocked");
+        sub.assert_false(url::is_private_or_reserved_ip("198.50.1.1"), "198.50.1.1 must not be blocked");
+        sub.assert_false(url::is_private_or_reserved_ip("203.1.1.1"), "203.1.1.1 must not be blocked");
     };
 
     t.run("SSRF-08: Flexible IPv4 Integer Overflow & Scoped Multicast SSRF Guard") { sub =>
         // Integer overflow defense: > 0xFFFFFFFF must not wrap around or be parsed as 0
-        sub.assert_false(security::is_private_or_reserved_ip("4294967296"), "4294967296 (2^32) must not wrap around");
-        sub.assert_false(security::is_private_or_reserved_ip("127.0.0.0x10000000000000001"), "u64 overflow must not parse as valid IPv4");
-        sub.assert_false(security::is_private_or_reserved_ip("127..0.1"), "Empty double-dot segment must not parse as valid IPv4");
+        sub.assert_false(url::is_private_or_reserved_ip("4294967296"), "4294967296 (2^32) must not wrap around");
+        sub.assert_false(url::is_private_or_reserved_ip("127.0.0.0x10000000000000001"), "u64 overflow must not parse as valid IPv4");
+        sub.assert_false(url::is_private_or_reserved_ip("127..0.1"), "Empty double-dot segment must not parse as valid IPv4");
 
         // IPv6 Scoped Multicast with Zone ID must be blocked by SSRF guard policy
-        var policy = security::SsrfGuardPolicy { enabled: true, .. };
-        let u_multi = core::new_url("http://[ff02::1%25eth0]/status");
+        var policy = url::SsrfPolicy { enabled: true, .. };
+        let u_multi, _ = url::parse("http://[ff02::1%25eth0]/status");
         sub.assert_true(u_multi.valid, "Scoped multicast URL is syntactically valid per RFC 6874");
         let err_multi = client::validate_url_against_ssrf(u_multi, policy);
         sub.assert_ne(err_multi, client::RedirectError.None, "Scoped multicast URL must be blocked by SSRF guard");
 
-        let u_node = core::new_url("http://[ff01::1%25eth0]/admin");
+        let u_node, _ = url::parse("http://[ff01::1%25eth0]/admin");
         sub.assert_true(u_node.valid, "Node-local multicast URL is syntactically valid per RFC 6874");
         let err_node = client::validate_url_against_ssrf(u_node, policy);
         sub.assert_ne(err_node, client::RedirectError.None, "Node-local multicast URL must be blocked by SSRF guard");
@@ -1650,45 +1652,45 @@ fn test_ssrf_filter_bypasses(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_dangerous_service_ports(t: lit::T&) {
     t.run("PORT-01: Dangerous service ports (Port 0, FTP 21, Telnet 23, MySQL 3306, Postgres 5432, MongoDB 27017)") { sub =>
-        sub.assert_true(security::is_dangerous_service_port(0), "Port 0 must be dangerous");
-        sub.assert_true(security::is_dangerous_service_port(21), "Port 21 (FTP) must be dangerous");
-        sub.assert_true(security::is_dangerous_service_port(23), "Port 23 (Telnet) must be dangerous");
-        sub.assert_true(security::is_dangerous_service_port(3306), "Port 3306 (MySQL) must be dangerous");
-        sub.assert_true(security::is_dangerous_service_port(5432), "Port 5432 (PostgreSQL) must be dangerous");
-        sub.assert_true(security::is_dangerous_service_port(27017), "Port 27017 (MongoDB) must be dangerous");
+        sub.assert_true(url::is_dangerous_service_port(0), "Port 0 must be dangerous");
+        sub.assert_true(url::is_dangerous_service_port(21), "Port 21 (FTP) must be dangerous");
+        sub.assert_true(url::is_dangerous_service_port(23), "Port 23 (Telnet) must be dangerous");
+        sub.assert_true(url::is_dangerous_service_port(3306), "Port 3306 (MySQL) must be dangerous");
+        sub.assert_true(url::is_dangerous_service_port(5432), "Port 5432 (PostgreSQL) must be dangerous");
+        sub.assert_true(url::is_dangerous_service_port(27017), "Port 27017 (MongoDB) must be dangerous");
     };
 
     t.run("PORT-02: validate_url_against_ssrf blocks Port 0 and Dangerous Ports") { sub =>
-        var policy = security::SsrfGuardPolicy { enabled: true, .. };
+        var policy = url::SsrfPolicy { enabled: true, .. };
 
         // Port 0 request
-        let u_p0 = core::new_url("http://example.com:0/api");
+        let u_p0, _ = url::parse("http://example.com:0/api");
         let err_p0 = client::validate_url_against_ssrf(u_p0, policy);
         sub.assert_ne(err_p0, client::RedirectError.None, "Port 0 URL must be blocked by SSRF guard");
 
         // Port 3306 request
-        let u_mysql = core::new_url("http://example.com:3306/db");
+        let u_mysql, _ = url::parse("http://example.com:3306/db");
         let err_mysql = client::validate_url_against_ssrf(u_mysql, policy);
         sub.assert_ne(err_mysql, client::RedirectError.None, "Port 3306 URL must be blocked by SSRF guard");
 
         // Trailing-dot loopback URL request
-        let u_dot = core::new_url("http://127.0.0.1./admin");
+        let u_dot, _ = url::parse("http://127.0.0.1./admin");
         let err_dot = client::validate_url_against_ssrf(u_dot, policy);
         sub.assert_ne(err_dot, client::RedirectError.None, "http://127.0.0.1./ with trailing dot must be blocked by SSRF guard");
     };
 
     t.run("PORT-03: validate_url_against_ssrf blocks Redis (6379), Memcached (11211), and Docker (2375)") { sub =>
-        var policy = security::SsrfGuardPolicy { enabled: true, .. };
+        var policy = url::SsrfPolicy { enabled: true, .. };
 
-        let u_redis = core::new_url("http://example.com:6379/");
+        let u_redis, _ = url::parse("http://example.com:6379/");
         let err_redis = client::validate_url_against_ssrf(u_redis, policy);
         sub.assert_ne(err_redis, client::RedirectError.None, "Redis 6379 must be blocked");
 
-        let u_mem = core::new_url("http://example.com:11211/");
+        let u_mem, _ = url::parse("http://example.com:11211/");
         let err_mem = client::validate_url_against_ssrf(u_mem, policy);
         sub.assert_ne(err_mem, client::RedirectError.None, "Memcached 11211 must be blocked");
 
-        let u_doc = core::new_url("http://example.com:2375/");
+        let u_doc, _ = url::parse("http://example.com:2375/");
         let err_doc = client::validate_url_against_ssrf(u_doc, policy);
         sub.assert_ne(err_doc, client::RedirectError.None, "Docker daemon 2375 must be blocked");
     };
@@ -1739,11 +1741,11 @@ fn test_public_suffix_boundary_attacks(t: lit::T&) {
 
     t.run("PSL-04: FQDN Trailing-dot normalization (industry benchmark)") { sub =>
         var etld1: u8[..128] = [];
-        core::extract_etld_plus_one("example.com.", etld1);
+        url::extract_etld_plus_one("example.com.", etld1);
         sub.assert_eq(etld1[..], "example.com", "example.com. with trailing dot must derive example.com");
 
         var etld2: u8[..128] = [];
-        core::extract_etld_plus_one("sub.example.com.", etld2);
+        url::extract_etld_plus_one("sub.example.com.", etld2);
         sub.assert_eq(etld2[..], "example.com", "sub.example.com. must derive example.com");
 
         let matches = cookie::domain_match("sub.example.com.", ".example.com.");
@@ -1752,7 +1754,7 @@ fn test_public_suffix_boundary_attacks(t: lit::T&) {
 
     t.run("PSL-05: IP address literal immunity (industry benchmark)") { sub =>
         var etld_ip: u8[..128] = [];
-        core::extract_etld_plus_one("127.0.0.1", etld_ip);
+        url::extract_etld_plus_one("127.0.0.1", etld_ip);
         sub.assert_eq(etld_ip[..], "127.0.0.1", "IP literal must not be parsed through PSL");
 
         // RFC 6265 Section 5.1.3: domain matching MUST NOT match suffixes on IP addresses
@@ -1762,7 +1764,7 @@ fn test_public_suffix_boundary_attacks(t: lit::T&) {
 
     t.run("PSL-06: Case insensitivity in PSL evaluations (industry benchmark)") { sub =>
         var etld_upper: u8[..128] = [];
-        core::extract_etld_plus_one("FOO.EXAMPLE.COM", etld_upper);
+        url::extract_etld_plus_one("FOO.EXAMPLE.COM", etld_upper);
         sub.assert_eq(etld_upper[..], "example.com", "Uppercase FOO.EXAMPLE.COM must derive lowercase example.com");
 
         sub.assert_true(cookie::is_public_suffix_domain("CO.UK"), "CO.UK must be recognized as public suffix");
@@ -2492,7 +2494,7 @@ fn test_cookie_import_cap_defense(t: lit::T&) {
         for i in 3500 {
             content.append("example.com\tTRUE\t/\tFALSE\t2000000000\tc");
             var num_buf: u8[..16] = [];
-            core::format_i64_dec(i, num_buf);
+            goose_core::format_i64_dec(i, num_buf);
             content.append(num_buf[..]);
             content.append("\tv\n");
         }

@@ -7,6 +7,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -18,9 +20,9 @@ namespace wire = wing_wire;
 
 fn format_ms_x100<B>(ns: i64, out: B&) {
     let clamped = max(ns, 0) as u64;
-    let scaled = core::div_euclid_i64(clamped as i64, 10000) as u64;
-    let whole = core::div_euclid_i64(scaled as i64, 100) as u64;
-    let frac = core::rem_euclid_i64(scaled as i64, 100) as u64;
+    let scaled = goose_core::div_euclid_i64(clamped as i64, 10000) as u64;
+    let whole = goose_core::div_euclid_i64(scaled as i64, 100) as u64;
+    let frac = goose_core::rem_euclid_i64(scaled as i64, 100) as u64;
     whole.format_u64_dec(out);
     let _ = out.try_push('.');
     if frac < 10 {
@@ -70,9 +72,9 @@ fn wing_server::on_server_stage(
 
     res.body.clear();
     res.body.append("{\"id\":");
-    core::format_json_string(res.body, uid);
+    goose_core::format_json_string(res.body, uid);
     res.body.append(",\"region\":");
-    core::format_json_string(res.body, region);
+    goose_core::format_json_string(res.body, region);
     if authed {
         res.body.append(",\"authenticated\":true");
     } else {
@@ -181,8 +183,8 @@ fn run_h2_tls_client(port: u16, iters: i64, path: const u8[:]) {
     let min_ns = latencies[0];
     let max_ns = latencies[n - 1];
 
-    let req_per_sec = core::div_euclid_i64(
-        core::mul_sat_u64(n as u64, 1000000000) as i64,
+    let req_per_sec = goose_core::div_euclid_i64(
+        goose_core::mul_sat_u64(n as u64, 1000000000) as i64,
         total_elapsed_ns,
     ) as u64;
 

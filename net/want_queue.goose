@@ -16,6 +16,7 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .pool_internal;
@@ -41,8 +42,8 @@ struct WantQueue {
 }
 
 fn queue_len(q: const WantQueue&) -> i64 {
-    let head_remaining = core::ct_max_i64(0, core::sub_sat_i64(q.head.len, q.head_pos));
-    return core::add_sat_i64(head_remaining, q.tail.len);
+    let head_remaining = goose_core::ct_max_i64(0, goose_core::sub_sat_i64(q.head.len, q.head_pos));
+    return goose_core::add_sat_i64(head_remaining, q.tail.len);
 }
 
 fn is_queue_empty(q: const WantQueue&) -> bool {

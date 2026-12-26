@@ -34,7 +34,7 @@
 namespace wing_spar;
 
 import std;
-import core.bytes.case;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.time.airbrake;
 import .quill;
 import .effect;
@@ -213,7 +213,7 @@ checkfree inline fn proxy_check_req_authority(view: const QuillView&) -> ProtoEr
         if h_idx >= 0 && h_idx < view.entries.len {
             let h_ent = view.entries[h_idx];
             let h_val = quill_val(view, h_ent);
-            guard is_valid_authority(h_val) && core::eq_ascii_fold(a_val, h_val) else {
+            guard is_valid_authority(h_val) && goose_core::eq_ascii_fold(a_val, h_val) else {
                 return ProtoError.ProtocolError;
             }
         }

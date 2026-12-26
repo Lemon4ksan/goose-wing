@@ -15,6 +15,7 @@
 namespace wing_net_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 
 namespace core = wing_core;
@@ -103,8 +104,8 @@ fn sum_be16_slice(acc_in: u64, data: const u8[:]) -> u64 {
 }
 
 inline fn fold_internet_checksum(acc: u64) -> u16 {
-    let f1 = core::add_sat_u64(acc & 0xFFFF, acc >> 16);
-    let f2 = core::add_sat_u64(f1 & 0xFFFF, f1 >> 16);
+    let f1 = goose_core::add_sat_u64(acc & 0xFFFF, acc >> 16);
+    let f2 = goose_core::add_sat_u64(f1 & 0xFFFF, f1 >> 16);
     return ((f2 ^ 0xFFFF) & 0xFFFF) as u16;
 }
 
@@ -116,13 +117,13 @@ fn calc_udp_pseudo_acc(
     if src.is_ipv6 {
         let s1 = sum_be16_slice(0, src.ip[..16]);
         let s2 = sum_be16_slice(s1, dst.ip[..16]);
-        let s3 = core::add_sat_u64(s2, udp_len);
-        return core::add_sat_u64(s3, IP_PROTO_UDP);
+        let s3 = goose_core::add_sat_u64(s2, udp_len);
+        return goose_core::add_sat_u64(s3, IP_PROTO_UDP);
     }
     let s1 = sum_be16_slice(0, src.ip[..4]);
     let s2 = sum_be16_slice(s1, dst.ip[..4]);
-    let s3 = core::add_sat_u64(s2, IP_PROTO_UDP);
-    return core::add_sat_u64(s3, udp_len);
+    let s3 = goose_core::add_sat_u64(s2, IP_PROTO_UDP);
+    return goose_core::add_sat_u64(s3, udp_len);
 }
 
 fn verify_udp_segment_checksum(
@@ -153,7 +154,7 @@ fn decode_udp_transport_tail(
     out_pkt: L2ParsedUdpFrame&,
 ) -> bool {
     guard l4_off >= 0 && l4_off <= ip_end &&
-          core::add_sat_i64(l4_off, UDP_HDR_LEN) <= ip_end &&
+          goose_core::add_sat_i64(l4_off, UDP_HDR_LEN) <= ip_end &&
           ip_end <= frame.len else {
         return false;
     }
@@ -165,7 +166,7 @@ fn decode_udp_transport_tail(
     guard ok_sp && ok_dp && ok_ul && ok_uc && udp_len >= UDP_HDR_LEN else {
         return false;
     }
-    let udp_end = core::add_sat_i64(l4_off, udp_len);
+    let udp_end = goose_core::add_sat_i64(l4_off, udp_len);
     guard l4_off >= 0 && l4_off <= udp_end && udp_end <= ip_end && udp_end <= frame.len else { return false; }
     out_pkt.src.is_ipv6 = is_ipv6;
     out_pkt.dst.is_ipv6 = is_ipv6;
@@ -174,8 +175,8 @@ fn decode_udp_transport_tail(
     guard verify_udp_segment_checksum(out_pkt.src, out_pkt.dst, frame[l4_off..udp_end], udp_csum, is_ipv6) else {
         return false;
     }
-    out_pkt.payload_offset = core::add_sat_i64(l4_off, UDP_HDR_LEN);
-    out_pkt.payload_len = core::sub_sat_i64(udp_len, UDP_HDR_LEN);
+    out_pkt.payload_offset = goose_core::add_sat_i64(l4_off, UDP_HDR_LEN);
+    out_pkt.payload_len = goose_core::sub_sat_i64(udp_len, UDP_HDR_LEN);
     return true;
 }
 
@@ -207,13 +208,13 @@ fn decode_ipv4_udp_body_at(
         return false;
     }
     let ihl_words = (ver_ihl & 0x0F) as u64;
-    let ihl_bytes = (core::shl_sat_u64(ihl_words, 2) as i32) as i64;
+    let ihl_bytes = (goose_core::shl_sat_u64(ihl_words, 2) as i32) as i64;
     guard (ver_ihl >> 4) == 4 && ihl_bytes >= IPV4_MIN_HDR_LEN && proto == IP_PROTO_UDP else {
         return false;
     }
     guard (flags_frag & IPV4_FRAG_MASK) == 0 else { return false; }
-    let ip_end = core::add_sat_i64(l3_off, total_len);
-    let l4_off = core::add_sat_i64(l3_off, ihl_bytes);
+    let ip_end = goose_core::add_sat_i64(l3_off, total_len);
+    let l4_off = goose_core::add_sat_i64(l3_off, ihl_bytes);
     guard l3_off <= l4_off && l4_off <= ip_end && ip_end <= frame.len && l4_off <= frame.len else {
         return false;
     }
@@ -250,8 +251,8 @@ fn decode_ipv6_udp_body_at(
     guard (vtf >> 28) == 6 && nh == IP_PROTO_UDP && plen >= UDP_HDR_LEN else {
         return false;
     }
-    let l4_off = core::add_sat_i64(l3_off, IPV6_HDR_LEN);
-    let ip_end = core::add_sat_i64(l4_off, plen);
+    let l4_off = goose_core::add_sat_i64(l3_off, IPV6_HDR_LEN);
+    let ip_end = goose_core::add_sat_i64(l4_off, plen);
     guard ip_end <= frame.len else { return false; }
     guard src_ip.len >= 16 && dst_ip.len >= 16 else { return false; }
     out_pkt.src.ip[..16].copy_from(src_ip[..16]);
@@ -365,7 +366,7 @@ fn append_l3_ip_header_proto(
         ok = true;
         return true;
     }
-    let ipv4_total = core::add_sat_i64(IPV4_MIN_HDR_LEN, payload_len) as u16;
+    let ipv4_total = goose_core::add_sat_i64(IPV4_MIN_HDR_LEN, payload_len) as u16;
     var ip4: u8[20] = [
         0x45,
         0x00,
@@ -399,7 +400,7 @@ fn append_udp_header_and_payload(
     let mark = out_frame.len;
     var ok = false;
     defer if !ok { out_frame.resize(mark); };
-    let udp_len_i64 = core::add_sat_i64(UDP_HDR_LEN, payload.len);
+    let udp_len_i64 = goose_core::add_sat_i64(UDP_HDR_LEN, payload.len);
     guard udp_len_i64 <= 65535 else { return false; }
     let udp_len = udp_len_i64 as u16;
     var udp_hdr_zero: u8[8] = [
@@ -441,8 +442,8 @@ fn encode_l2_udp_frame(
     out_frame.clear();
     guard src.is_ipv6 == dst.is_ipv6 else { return false; }
     let l3_len = if src.is_ipv6 { IPV6_HDR_LEN } else { IPV4_MIN_HDR_LEN };
-    let udp_total = core::add_sat_i64(UDP_HDR_LEN, payload.len);
-    let total_frame = core::add_sat_i64(ETH_HDR_LEN, core::add_sat_i64(l3_len, udp_total));
+    let udp_total = goose_core::add_sat_i64(UDP_HDR_LEN, payload.len);
+    let total_frame = goose_core::add_sat_i64(ETH_HDR_LEN, goose_core::add_sat_i64(l3_len, udp_total));
     guard total_frame <= L2_MAX_FRAME_BYTES else { return false; }
 
     var committed = false;
@@ -478,8 +479,8 @@ fn encode_l2_udp_vlan_frame(
     out_frame.clear();
     guard src.is_ipv6 == dst.is_ipv6 && vlan_id <= 4095 && vlan_pcp <= 7 else { return false; }
     let l3_len = if src.is_ipv6 { IPV6_HDR_LEN } else { IPV4_MIN_HDR_LEN };
-    let udp_total = core::add_sat_i64(UDP_HDR_LEN, payload.len);
-    let total_frame = core::add_sat_i64(ETH_HDR_LEN + VLAN_TAG_LEN, core::add_sat_i64(l3_len, udp_total));
+    let udp_total = goose_core::add_sat_i64(UDP_HDR_LEN, payload.len);
+    let total_frame = goose_core::add_sat_i64(ETH_HDR_LEN + VLAN_TAG_LEN, goose_core::add_sat_i64(l3_len, udp_total));
     guard total_frame <= L2_MAX_FRAME_BYTES else { return false; }
 
     var committed = false;
@@ -597,8 +598,8 @@ inline fn compute_l2_icmp_checksum(
     if src.is_ipv6 {
         let s1 = sum_be16_slice(0, src.ip[..16]);
         let s2 = sum_be16_slice(s1, dst.ip[..16]);
-        let s3 = core::add_sat_u64(s2, icmp_total as u64);
-        acc = core::add_sat_u64(s3, IP_PROTO_ICMPV6);
+        let s3 = goose_core::add_sat_u64(s2, icmp_total as u64);
+        acc = goose_core::add_sat_u64(s3, IP_PROTO_ICMPV6);
     }
     acc = sum_be16_slice(acc, hdr[..]);
     acc = sum_be16_slice(acc, payload);
@@ -616,8 +617,8 @@ fn encode_l2_icmp_frame(
     out_frame.clear();
     guard src.is_ipv6 == dst.is_ipv6 else { return false; }
     let l3_len = if src.is_ipv6 { IPV6_HDR_LEN } else { IPV4_MIN_HDR_LEN };
-    let icmp_total = core::add_sat_i64(ICMP_HDR_LEN, payload.len);
-    let total_frame = core::add_sat_i64(ETH_HDR_LEN, core::add_sat_i64(l3_len, icmp_total));
+    let icmp_total = goose_core::add_sat_i64(ICMP_HDR_LEN, payload.len);
+    let total_frame = goose_core::add_sat_i64(ETH_HDR_LEN, goose_core::add_sat_i64(l3_len, icmp_total));
     guard total_frame <= L2_MAX_FRAME_BYTES && icmp_total <= 65535 else { return false; }
     var committed = false;
     defer if !committed { out_frame.clear(); };
@@ -664,16 +665,16 @@ inline fn decode_icmp_tail(
     if is_ipv6 {
         let s1 = sum_be16_slice(0, pkt.src.ip[..16]);
         let s2 = sum_be16_slice(s1, pkt.dst.ip[..16]);
-        let s3 = core::add_sat_u64(s2, (ip_end - l4_off) as u64);
-        acc = core::add_sat_u64(s3, IP_PROTO_ICMPV6);
+        let s3 = goose_core::add_sat_u64(s2, (ip_end - l4_off) as u64);
+        acc = goose_core::add_sat_u64(s3, IP_PROTO_ICMPV6);
     }
     guard fold_internet_checksum(sum_be16_slice(acc, frame[l4_off..ip_end])) == 0 else { return false; }
     pkt.icmp_type = frame[l4_off];
     pkt.icmp_code = frame[l4_off + 1];
     pkt.identifier = ((frame[l4_off + 4] as u16) << 8) | frame[l4_off + 5];
     pkt.sequence = ((frame[l4_off + 6] as u16) << 8) | frame[l4_off + 7];
-    pkt.payload_offset = core::add_sat_i64(l4_off, ICMP_HDR_LEN);
-    pkt.payload_len = core::sub_sat_i64(ip_end, pkt.payload_offset);
+    pkt.payload_offset = goose_core::add_sat_i64(l4_off, ICMP_HDR_LEN);
+    pkt.payload_len = goose_core::sub_sat_i64(ip_end, pkt.payload_offset);
     return true;
 }
 
@@ -700,8 +701,8 @@ fn decode_l2_icmp_frame(frame: const u8[:]) -> L2IcmpPacket, bool {
         let ihl = ((frame[l3_off] & 0x0F) as i64) * 4;
         let tot = ((frame[l3_off + 2] as i64) << 8) | frame[l3_off + 3];
         let flags_frag = ((frame[l3_off + 6] as u16) << 8) | frame[l3_off + 7];
-        let l4_off = core::add_sat_i64(l3_off, ihl);
-        let ip_end = core::add_sat_i64(l3_off, tot);
+        let l4_off = goose_core::add_sat_i64(l3_off, ihl);
+        let ip_end = goose_core::add_sat_i64(l3_off, tot);
         // Defense(ipv4-fragment-bypass): Reject MF=1 or nonzero fragment offset,
         // matching decode_ipv4_udp_body_at, so partial ICMP fragments are not parsed.
         guard (frame[l3_off] >> 4) == 4 && ihl >= IPV4_MIN_HDR_LEN &&
@@ -728,8 +729,8 @@ fn decode_l2_icmp_frame(frame: const u8[:]) -> L2IcmpPacket, bool {
         pkt.is_ipv6 = true;
         pkt.src.is_ipv6 = true;
         pkt.dst.is_ipv6 = true;
-        let l4_off = core::add_sat_i64(l3_off, IPV6_HDR_LEN);
-        let ip_end = core::add_sat_i64(l4_off, plen);
+        let l4_off = goose_core::add_sat_i64(l3_off, IPV6_HDR_LEN);
+        let ip_end = goose_core::add_sat_i64(l4_off, plen);
         pkt.src.ip[..16].copy_from(frame[l3_off + 8..l3_off + 24]);
         pkt.dst.ip[..16].copy_from(frame[l3_off + 24..l3_off + 40]);
         guard decode_icmp_tail(frame, l4_off, ip_end, true, pkt) else { return L2IcmpPacket { .. }, false; }

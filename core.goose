@@ -6,11 +6,11 @@ namespace wing_core;
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
-import core.bytes;
 import core.math;
 import core.time;
-import core.url;
 import core.compress;
 import core.crypto;
 import core.io;

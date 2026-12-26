@@ -16,6 +16,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import json;
 import .json_codec;
@@ -46,9 +47,9 @@ fn truncate_utf8_safe(s: const u8[:], max_bytes: i64) -> const u8[:] {
 fn json_path(root: json::Node?, path: const u8[:]) -> json::Node? {
     var cur = root;
     guard path.len > 0 else { return cur; }
-    var tok = core::make_byte_tokenizer(path, '.');
+    var tok = goose_core::make_byte_tokenizer(path, '.');
     loop {
-        let seg, has = core::token_next(tok);
+        let seg, has = goose_core::token_next(tok);
         if !has { break; }
         guard seg.len > 0 else { return null; }
         let node = cur;
@@ -135,8 +136,8 @@ fn eq_json_key_loose(wire_key: const u8[:], field_name: const u8[:]) -> bool {
             return wi >= wk_len && fi >= fn_len;
         }
         guard wi < wire_key.len && fi < field_name.len else { return false; }
-        let wb = core::to_lower_ascii_byte(wire_key[wi]);
-        let fb = core::to_lower_ascii_byte(field_name[fi]);
+        let wb = goose_core::ascii_to_lower(wire_key[wi]);
+        let fb = goose_core::ascii_to_lower(field_name[fi]);
         guard wb == fb else { return false; }
         wi += 1;
         fi += 1;
@@ -165,7 +166,7 @@ fn read_lenient_i64(r: json::Reader&) -> i64, bool {
     let text_len = r.text.len;
     while scan < text_len {
         guard scan >= 0 && scan < r.text.len else { break; }
-        if !core::is_ascii_digit(r.text[scan]) { break; }
+        if !goose_core::is_ascii_digit(r.text[scan]) { break; }
         scan += 1;
     }
     let is_flt = scan >= 0 && scan < r.text.len &&
@@ -215,7 +216,7 @@ fn json_decode_lenient(dst: u64&, r: json::Reader&) {
         if ok { dst = 0; }
         return;
     }
-    guard core::is_ascii_digit(first_b) else {
+    guard goose_core::is_ascii_digit(first_b) else {
         skip_json_value_strict(r);
         return;
     }
@@ -223,7 +224,7 @@ fn json_decode_lenient(dst: u64&, r: json::Reader&) {
     var scan = at;
     guard at >= 0 && at <= r.text.len else { return; }
     for b in r.text[at..] {
-        guard core::is_ascii_digit(b) else { break; }
+        guard goose_core::is_ascii_digit(b) else { break; }
         scan += 1;
     }
     let is_flt = scan >= 0 && scan < r.text.len &&
@@ -249,32 +250,32 @@ fn json_decode_lenient(dst: u64&, r: json::Reader&) {
 
 fn json_decode_lenient(dst: i32&, r: json::Reader&) {
     let v, ok = read_lenient_i64(r);
-    if ok { dst = core::clamp_i64(v, -2147483648, 2147483647) as i32; }
+    if ok { dst = goose_core::clamp_i64(v, -2147483648, 2147483647) as i32; }
 }
 
 fn json_decode_lenient(dst: u32&, r: json::Reader&) {
     let v, ok = read_lenient_i64(r);
-    if ok { dst = core::clamp_i64(v, 0, 4294967295) as u32; }
+    if ok { dst = goose_core::clamp_i64(v, 0, 4294967295) as u32; }
 }
 
 fn json_decode_lenient(dst: i16&, r: json::Reader&) {
     let v, ok = read_lenient_i64(r);
-    if ok { dst = core::clamp_i64(v, -32768, 32767) as i16; }
+    if ok { dst = goose_core::clamp_i64(v, -32768, 32767) as i16; }
 }
 
 fn json_decode_lenient(dst: u16&, r: json::Reader&) {
     let v, ok = read_lenient_i64(r);
-    if ok { dst = core::clamp_i64(v, 0, 65535) as u16; }
+    if ok { dst = goose_core::clamp_i64(v, 0, 65535) as u16; }
 }
 
 fn json_decode_lenient(dst: i8&, r: json::Reader&) {
     let v, ok = read_lenient_i64(r);
-    if ok { dst = core::clamp_i64(v, -128, 127) as i8; }
+    if ok { dst = goose_core::clamp_i64(v, -128, 127) as i8; }
 }
 
 fn json_decode_lenient(dst: u8&, r: json::Reader&) {
     let v, ok = read_lenient_i64(r);
-    if ok { dst = core::clamp_i64(v, 0, 255) as u8; }
+    if ok { dst = goose_core::clamp_i64(v, 0, 255) as u8; }
 }
 
 fn json_decode_lenient(dst: f64&, r: json::Reader&) {
@@ -324,7 +325,7 @@ fn decode_lenient_tagged(_t: ByteBufTag, dst: u8[>..]&, r: json::Reader&) {
     let c = peek_json_byte(r);
     if c == '"' {
         guard validate_next_json_string_token(r) else { return; }
-        let _ = core::read_json_string_growable(r, dst);
+        let _ = goose_core::read_json_string_growable(r, dst);
         return;
     }
     if is_json_num_start(c) {
@@ -345,7 +346,7 @@ fn decode_lenient_tagged<B>(_t: ByteBufTag, dst: B&, r: json::Reader&) {
     if c == '"' {
         guard validate_next_json_string_token(r) else { return; }
         var scratch: u8[>..] = [];
-        if core::read_json_string_growable(r, scratch) {
+        if goose_core::read_json_string_growable(r, scratch) {
             let _ = dst.try_set(truncate_utf8_safe(scratch[..], dst.cap));
         }
         return;
@@ -441,7 +442,7 @@ inline fn lenient_member_hash(tbl: JsonKeyTable&, field_idx: i64, key: const u8[
 
 fn slice_trimmed_json_span(text: const u8[:], start: i64, end: i64) -> const u8[:], bool {
     guard start >= 0 && end >= start && end <= text.len else { return "", false; }
-    return core::trim_ascii_space(text[start..end]), true;
+    return goose_core::trim_ascii_space(text[start..end]), true;
 }
 
 fn check_lenient_member_conflict(
@@ -577,7 +578,7 @@ fn json_writer(out: u8[>..]&) -> JsonWriter {
 
 inline fn jw_comma(w: JsonWriter&) {
     guard w.depth > 0 && w.depth <= JSON_WRITER_MAX_DEPTH else { return; }
-    let idx = core::sub_sat_i64(w.depth, 1);
+    let idx = goose_core::sub_sat_i64(w.depth, 1);
     guard idx >= 0 && idx < JSON_WRITER_MAX_DEPTH else { return; }
     if w.need_comma[idx] {
         w.out.push(',');
@@ -591,7 +592,7 @@ inline fn jw_push_depth(w: JsonWriter&) {
     if d >= 0 && d < w.need_comma.len {
         w.need_comma[d] = false;
     }
-    w.depth = core::add_sat_i64(w.depth, 1);
+    w.depth = goose_core::add_sat_i64(w.depth, 1);
 }
 
 fn begin_obj(w: JsonWriter&) {
@@ -601,7 +602,7 @@ fn begin_obj(w: JsonWriter&) {
 }
 
 fn end_obj(w: JsonWriter&) {
-    if w.depth > 0 { w.depth = core::sub_sat_i64(w.depth, 1); }
+    if w.depth > 0 { w.depth = goose_core::sub_sat_i64(w.depth, 1); }
     w.out.push('}');
 }
 
@@ -612,28 +613,28 @@ fn begin_arr(w: JsonWriter&) {
 }
 
 fn end_arr(w: JsonWriter&) {
-    if w.depth > 0 { w.depth = core::sub_sat_i64(w.depth, 1); }
+    if w.depth > 0 { w.depth = goose_core::sub_sat_i64(w.depth, 1); }
     w.out.push(']');
 }
 
 fn key_obj(w: JsonWriter&, key: const u8[:]) {
     jw_comma(w);
-    core::format_json_key(w.out, key);
+    goose_core::format_json_key(w.out, key);
     w.out.push('{');
     jw_push_depth(w);
 }
 
 fn key_arr(w: JsonWriter&, key: const u8[:]) {
     jw_comma(w);
-    core::format_json_key(w.out, key);
+    goose_core::format_json_key(w.out, key);
     w.out.push('[');
     jw_push_depth(w);
 }
 
 fn field_str(w: JsonWriter&, key: const u8[:], val: const u8[:]) {
     jw_comma(w);
-    core::format_json_key(w.out, key);
-    core::format_json_string(w.out, val);
+    goose_core::format_json_key(w.out, key);
+    goose_core::format_json_string(w.out, val);
 }
 
 fn field_str_ne(w: JsonWriter&, key: const u8[:], val: const u8[:]) {
@@ -642,7 +643,7 @@ fn field_str_ne(w: JsonWriter&, key: const u8[:], val: const u8[:]) {
 
 fn field_i64(w: JsonWriter&, key: const u8[:], val: i64) {
     jw_comma(w);
-    core::format_json_key(w.out, key);
+    goose_core::format_json_key(w.out, key);
     json::format_int(w.out, val);
 }
 
@@ -652,7 +653,7 @@ fn field_i64_pos(w: JsonWriter&, key: const u8[:], val: i64) {
 
 fn field_bool(w: JsonWriter&, key: const u8[:], val: bool) {
     jw_comma(w);
-    core::format_json_key(w.out, key);
+    goose_core::format_json_key(w.out, key);
     json::format_bool(w.out, val);
 }
 

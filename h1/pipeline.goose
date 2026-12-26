@@ -19,9 +19,8 @@
 namespace wing_h1;
 
 import std;
-import core.bytes.case;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.io.ring;
-import core.math.arithmetic;
 import .transport;
 import .wire;
 import .router;
@@ -291,7 +290,7 @@ fn serve_stream<Io, Stage, Handler>(
     var wire_out:      u8[>..]  = [];
     var chunk:         u8[4096] = [0; 4096];
     var total_handled: i64      = 0;
-    let max_rx = core::add_sat_i64(MAX_H1_HEAD_BYTES, MAX_H1_BODY_BYTES);
+    let max_rx = goose_core::add_sat_i64(MAX_H1_HEAD_BYTES, MAX_H1_BODY_BYTES);
 
     loop {
         let recvd = io.recv_slice(chunk[..], timeout_ms);
@@ -308,10 +307,10 @@ fn serve_stream<Io, Stage, Handler>(
         );
         compact_wire_buf(rx_buf, consumed);
         if handled > 0 {
-            total_handled = if total_handled <= core::I64_MAX - handled {
+            total_handled = if total_handled <= goose_core::I64_MAX - handled {
                 total_handled + handled
             } else {
-                core::I64_MAX
+                goose_core::I64_MAX
             };
         }
         if wire_out.len > 0 {

@@ -14,6 +14,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace cookie = wing_cookie;
@@ -29,7 +31,6 @@ namespace quic = wing_quic;
 namespace realtime = wing_realtime;
 namespace realtime_internal = wing_realtime_internal;
 namespace rfc = wing_rfc;
-namespace security = wing_security;
 namespace server = wing_server;
 namespace server_internal = wing_server_internal;
 namespace tls = wing_tls;
@@ -44,7 +45,7 @@ fn feed_chunked_at_split(wire: const u8[:], split_at: i64, out_body: u8[>..]&) -
         var rem = if part_idx == 0 { wire[..split_at] } else { wire[split_at..] };
         while rem.len > 0 {
             let st, used, chunk = http_internal::chunk_fsm_feed(fsm, rem);
-            total_used = core::add_sat_i64(total_used, used);
+            total_used = goose_core::add_sat_i64(total_used, used);
             if chunk.len > 0 {
                 out_body.append(chunk);
             }
@@ -555,23 +556,23 @@ fn test_vendor_ocsp_multicert_and_unsigned(t: lit::T&) {
 // 11. SSRF Perimeter & DNS / SVCB Wire Hardening (curl, chromium, RFC 9460)
 fn test_vendor_ssrf_and_dns_wire(t: lit::T&) {
     t.run("SSRF: uppercase 0X hex, .internal domain & ::169.254.169.254 metadata blocked") { sub =>
-        sub.assert_true(security::is_non_canonical_ipv4("0X7f.0.0.1"), "uppercase 0X hex IPv4 flagged");
+        sub.assert_true(url::is_non_canonical_ipv4("0X7f.0.0.1"), "uppercase 0X hex IPv4 flagged");
         sub.assert_true(
-            security::is_cloud_metadata_or_reserved_ip("[::169.254.169.254]"),
+            url::is_cloud_metadata_or_reserved_ip("[::169.254.169.254]"),
             "IPv4-compatible ::169.254.169.254 blocked",
         );
         sub.assert_true(
-            security::is_cloud_metadata_or_reserved_ip("[::a9fe:a9fe]"),
+            url::is_cloud_metadata_or_reserved_ip("[::a9fe:a9fe]"),
             "hex ::a9fe:a9fe metadata IPv6 blocked",
         );
         sub.assert_true(
-            security::is_cloud_metadata_or_reserved_ip("fe80::1"),
+            url::is_cloud_metadata_or_reserved_ip("fe80::1"),
             "link-local fe80::1 blocked in metadata guard",
         );
 
-        let policy = security::SsrfGuardPolicy { enabled: true, deny_local_network: true, .. };
-        let u_int, err_u = core::parse_url("https://redis.prod.internal/keys");
-        sub.assert_true(err_u == core::UrlParseError.None, "parsed .internal URL");
+        let policy = url::SsrfPolicy { enabled: true, deny_local_network: true, .. };
+        let u_int, err_u = url::parse("https://redis.prod.internal/keys");
+        sub.assert_true(err_u == url::ParseError.None, "parsed .internal URL");
         let redir_err = client::validate_url_against_ssrf(u_int, policy);
         sub.assert_true(redir_err == client::RedirectError.SsrfBlockedIp, ".internal blocked by SSRF policy");
     };

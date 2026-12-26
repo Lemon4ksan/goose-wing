@@ -16,6 +16,7 @@
 namespace wing_security_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 
 namespace core = wing_core;
@@ -34,7 +35,7 @@ inline fn can_fit(buf: const u8[>..]&, needed: i64) -> bool {
 // Defense(jar-b64url-cap): Verifies 4 * raw_len <= 3 * buf.cap before base64url encoding so
 // bounded cookie buffers fail cleanly instead of truncating or aborting.
 inline fn can_fit_base64url<B>(buf: const B&, raw_len: i64) -> bool {
-    return core::mul_sat_i64(raw_len, 4) <= core::mul_sat_i64(buf.cap, 3);
+    return goose_core::mul_sat_i64(raw_len, 4) <= goose_core::mul_sat_i64(buf.cap, 3);
 }
 
 inline fn can_fit_base64url(buf: const u8[>..]&, raw_len: i64) -> bool {
@@ -168,10 +169,10 @@ fn generate_jar_entropy(
     } else {
         guard core::csprng_fill(entropy_in[0..32]) else { return [0; 32], false; }
     }
-    core::write_le_u64_at(entropy_in[..], 32, seed ^ domain ^ name_hash);
-    core::write_le_u64_at(entropy_in[..], 40, seq);
-    core::write_le_u64_at(entropy_in[..], 48, now_ns);
-    core::write_le_u64_at(entropy_in[..], 56, now_sec as u64);
+    goose_core::write_le_u64_at(entropy_in[..], 32, seed ^ domain ^ name_hash);
+    goose_core::write_le_u64_at(entropy_in[..], 40, seq);
+    goose_core::write_le_u64_at(entropy_in[..], 48, now_ns);
+    goose_core::write_le_u64_at(entropy_in[..], 56, now_sec as u64);
     return core::sha256(entropy_in[..]), true;
 }
 
@@ -197,7 +198,7 @@ inline fn init_hkdf_salt_nonce(
         return false;
     }
     salt = entropy1;
-    core::write_le_u64_at(salt[..], 8, now_sec as u64);
+    goose_core::write_le_u64_at(salt[..], 8, now_sec as u64);
     core::ct_copy_bytes(nonce12[..], entropy2[..12]);
     return true;
 }
@@ -215,7 +216,7 @@ fn seal_binary_hkdf_aes<B>(
 ) -> bool {
     guard now_sec > 0 && is_jar_key_valid_at(slot, now_sec) &&
         cookie_name.len > 0 && cookie_name.len <= MAX_COOKIE_NAME_LEN else { return false; }
-    guard can_fit(out, core::add_sat_i64(K_OVERHEAD_HKDF_AES_GCM, plaintext.len)) else { return false; }
+    guard can_fit(out, goose_core::add_sat_i64(K_OVERHEAD_HKDF_AES_GCM, plaintext.len)) else { return false; }
 
     var salt:    u8[32] = [0; 32];
     var nonce12: u8[12] = [0; 12];
@@ -237,7 +238,7 @@ fn seal_binary_hkdf_aes<B>(
     let aad_salt = if context.len > 0 { salt[..] } else { "" };
     build_cookie_aad(WIRE_VER_HKDF_AES_GCM, slot.key_id, now_sec as u64, cookie_name, aad_stack, context, aad_salt);
     let ct_start = out.len;
-    out.resize(core::add_sat_i64(ct_start, plaintext.len), 0);
+    out.resize(goose_core::add_sat_i64(ct_start, plaintext.len), 0);
     guard ct_start >= 0 && ct_start <= out.len else {
         core::secure_zeroize_slice(out[..]);
         out.clear();
@@ -269,7 +270,7 @@ fn seal_binary_xchacha20<B>(
 ) -> bool {
     guard now_sec > 0 && is_jar_key_valid_at(slot, now_sec) &&
         cookie_name.len > 0 && cookie_name.len <= MAX_COOKIE_NAME_LEN else { return false; }
-    guard can_fit(out, core::add_sat_i64(K_OVERHEAD_XCHACHA20, plaintext.len)) else { return false; }
+    guard can_fit(out, goose_core::add_sat_i64(K_OVERHEAD_XCHACHA20, plaintext.len)) else { return false; }
 
     var entropy, ok_ent = generate_jar_entropy(nonce_seed, now_sec, cookie_name, 0x7863686163686132);
     defer core::secure_zeroize_32(entropy);
@@ -320,10 +321,10 @@ fn open_binary_xchacha20<B>(
         return false;
     }
     let saved_len = out.len;
-    let ct_len = core::sub_sat_i64(raw_wire.len, K_OVERHEAD_XCHACHA20);
-    guard can_fit(out, core::add_sat_i64(saved_len, ct_len)) else { return false; }
+    let ct_len = goose_core::sub_sat_i64(raw_wire.len, K_OVERHEAD_XCHACHA20);
+    guard can_fit(out, goose_core::add_sat_i64(saved_len, ct_len)) else { return false; }
 
-    let ts = core::read_be_u64(raw_wire, 5);
+    let ts = goose_core::read_be_u64(raw_wire, 5);
     guard security::is_cookie_timestamp_valid(jar.store, ts, now_sec) else { return false; }
 
     var committed = false;
@@ -337,8 +338,8 @@ fn open_binary_xchacha20<B>(
     var nonce24: u8[24] = [0; 24];
     core::ct_copy_bytes(nonce24[..], raw_wire[13..37]);
 
-    let tag_off = core::add_sat_i64(37, ct_len);
-    let tag_end = core::add_sat_i64(tag_off, 16);
+    let tag_off = goose_core::add_sat_i64(37, ct_len);
+    let tag_end = goose_core::add_sat_i64(tag_off, 16);
     guard tag_off >= 37 && tag_off <= raw_wire.len && tag_end >= tag_off && tag_end <= raw_wire.len else {
         return false;
     }
@@ -353,7 +354,7 @@ fn open_binary_xchacha20<B>(
     guard core::xchacha20_poly1305_open(slot.encryption_key, nonce24, ct, aad_stack[..], tag, out) else {
         return false;
     }
-    guard core::sub_sat_i64(out.len, saved_len) == ct_len else { return false; }
+    guard goose_core::sub_sat_i64(out.len, saved_len) == ct_len else { return false; }
     committed = true;
     return true;
 }
@@ -372,12 +373,12 @@ fn open_binary_hkdf_aes<B>(
         return false;
     }
     let saved_len = out.len;
-    let ct_len = core::sub_sat_i64(raw_wire.len, K_OVERHEAD_HKDF_AES_GCM);
-    guard can_fit(out, core::add_sat_i64(saved_len, ct_len)) else { return false; }
+    let ct_len = goose_core::sub_sat_i64(raw_wire.len, K_OVERHEAD_HKDF_AES_GCM);
+    guard can_fit(out, goose_core::add_sat_i64(saved_len, ct_len)) else { return false; }
 
     var salt32: u8[32] = [0; 32];
     core::ct_copy_bytes(salt32[..], raw_wire[5..37]);
-    let ts = core::read_le_u64(salt32[..], 8);
+    let ts = goose_core::read_le_u64(salt32[..], 8);
     guard security::is_cookie_timestamp_valid(jar.store, ts, now_sec) else { return false; }
 
     var committed = false;
@@ -390,8 +391,8 @@ fn open_binary_hkdf_aes<B>(
 
     var nonce12: u8[12] = [0; 12];
     core::ct_copy_bytes(nonce12[..], raw_wire[37..49]);
-    let tag_off = core::add_sat_i64(49, ct_len);
-    let tag_end = core::add_sat_i64(tag_off, 16);
+    let tag_off = goose_core::add_sat_i64(49, ct_len);
+    let tag_end = goose_core::add_sat_i64(tag_off, 16);
     guard tag_off >= 49 && tag_off <= raw_wire.len && tag_end >= tag_off && tag_end <= raw_wire.len else {
         return false;
     }
@@ -407,7 +408,7 @@ fn open_binary_hkdf_aes<B>(
     guard core::hkdf_aes256_gcm_open(slot.encryption_key, salt32, nonce12, ct, aad_stack[..], tag, out) else {
         return false;
     }
-    guard core::sub_sat_i64(out.len, saved_len) == ct_len else { return false; }
+    guard goose_core::sub_sat_i64(out.len, saved_len) == ct_len else { return false; }
     committed = true;
     return true;
 }
@@ -421,7 +422,7 @@ fn compute_signed_jar_mac(
 ) -> u8[32] {
     var to_sign_stack: u8[..8320] = [];
     defer core::secure_zeroize_slice(to_sign_stack[..]);
-    let sign_len = core::add_sat_i64(19, core::add_sat_i64(cookie_name.len, payload.len));
+    let sign_len = goose_core::add_sat_i64(19, goose_core::add_sat_i64(cookie_name.len, payload.len));
     if sign_len <= to_sign_stack.cap {
         build_signed_to_sign(key_id, cookie_u, cookie_name, payload, to_sign_stack);
         return core::hmac_sha256(signing_key[..], to_sign_stack[..]);

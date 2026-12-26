@@ -18,6 +18,7 @@ namespace wing_security_internal;
 import std;
 import core;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import crypto.bignum;
 import crypto.bignum.rsa;
 import crypto.bignum.mont;
@@ -39,7 +40,7 @@ enum Token68SkipResult {
 
 // RFC 9577 Section 2.1.1.1: Server Name Encoding - Authority host[:port] without userinfo, path, or whitespace.
 inline fn is_valid_privacypass_server_name(s: const u8[:]) -> bool {
-    guard s.len > 0 && core::find_byteset(s, "@/?#\\ \t,") < 0 && core::swar_find_ctl(s) == s.len else {
+    guard s.len > 0 && goose_core::find_byteset(s, "@/?#\\ \t,") < 0 && goose_core::swar_find_ctl(s) == s.len else {
         return false;
     }
     var probe: u8[..272] = "https://";
@@ -49,9 +50,9 @@ inline fn is_valid_privacypass_server_name(s: const u8[:]) -> bool {
 
 inline fn is_valid_privacypass_origin_info(orig: const u8[:]) -> bool {
     if orig.len == 0 { return true; }
-    var tok = core::make_byte_tokenizer(orig, ',');
+    var tok = goose_core::make_byte_tokenizer(orig, ',');
     loop {
-        let item, ok = core::token_next(tok);
+        let item, ok = goose_core::token_next(tok);
         guard ok else { break; }
         guard is_valid_privacypass_server_name(item) else { return false; }
     }
@@ -120,22 +121,22 @@ fn parse_param_val<B>(rem: const u8[:], idx: i64&, out: B&) -> bool {
     let after_eq = after_key[1..].trim_lws_start();
     guard after_eq.len > 0 else { return false; }
 
-    let v_start = core::sub_sat_i64(rem.len, after_eq.len);
+    let v_start = goose_core::sub_sat_i64(rem.len, after_eq.len);
     if after_eq[0] == '"' {
         let consumed_q, ok_q = decode_auth_quoted_string(after_eq, out);
         guard ok_q else { return false; }
-        let next_idx = core::add_sat_i64(v_start, consumed_q);
+        let next_idx = goose_core::add_sat_i64(v_start, consumed_q);
         guard next_idx >= 0 && next_idx <= rem.len else { return false; }
         let tail = rem[next_idx..];
-        guard tail.len == 0 || core::is_lws(tail[0]) || tail[0] == ',' else { return false; }
+        guard tail.len == 0 || goose_core::is_lws(tail[0]) || tail[0] == ',' else { return false; }
         idx = next_idx;
         committed = true;
         return true;
     }
-    let delim = core::find_byteset(after_eq, ", \t");
+    let delim = goose_core::find_byteset(after_eq, ", \t");
     let val = if delim >= 0 && delim <= after_eq.len { after_eq[..delim] } else { after_eq };
     guard is_valid_cors_token(val) && out.try_set(val) else { return false; }
-    idx = core::add_sat_i64(v_start, val.len);
+    idx = goose_core::add_sat_i64(v_start, val.len);
     committed = true;
     return true;
 }
@@ -170,7 +171,7 @@ fn decode_token_key_param(val: const u8[:], temp_token_key: u8[..1024]&) -> bool
 //   rem = "challenge=\"xyz\""
 //   returns: "challenge"
 fn read_param_key(rem: const u8[:]) -> const u8[:] {
-    let delim = core::find_byteset(rem, "=, \t");
+    let delim = goose_core::find_byteset(rem, "=, \t");
     return if delim >= 0 && delim <= rem.len { rem[..delim] } else { rem };
 }
 
@@ -182,7 +183,7 @@ inline fn is_next_auth_challenge_start(rem: const u8[:]) -> bool {
     if rest.len == 0 || rest[0] == ',' {
         return true;
     }
-    guard core::is_lws(rest[0]) else { return false; }
+    guard goose_core::is_lws(rest[0]) else { return false; }
     let after_ws = rest.trim_lws_start();
     return after_ws.len == 0 || after_ws[0] != '=';
 }
@@ -196,11 +197,11 @@ inline fn consume_challenge_param_delimiter(params_str: const u8[:], idx: i64&) 
     let cur = idx;
     guard cur >= 0 && cur <= params_str.len else { return false; }
     let after_val = params_str[cur..].trim_lws_start();
-    let comma_pos = core::sub_sat_i64(params_str.len, after_val.len);
+    let comma_pos = goose_core::sub_sat_i64(params_str.len, after_val.len);
     idx = comma_pos;
     guard comma_pos < params_str.len else { return true; }
     guard comma_pos >= 0 && params_str[comma_pos] == ',' else { return false; }
-    let next_pos = core::add_sat_i64(comma_pos, 1);
+    let next_pos = goose_core::add_sat_i64(comma_pos, 1);
     guard next_pos >= 0 && next_pos <= params_str.len else { return false; }
     idx = next_pos;
     return params_str[next_pos..].trim_lws().len > 0;
@@ -309,7 +310,7 @@ inline fn is_valid_token68_slice(s: const u8[:]) -> bool {
             continue;
         }
         guard !seen_eq else { return false; }
-        let ok = core::is_ascii_alphanumeric(b) || b == '-' || b == '.' || b == '_' ||
+        let ok = goose_core::is_ascii_alphanumeric(b) || b == '-' || b == '.' || b == '_' ||
             b == '~' || b == '+' || b == '/';
         guard ok else { return false; }
     }
@@ -325,15 +326,15 @@ inline fn try_skip_token68_challenge_param(
     let flen = first_tok.len;
     guard flen >= 0 && flen <= rem_init.len else { return Token68SkipResult.Invalid; }
     let after_first = rem_init[flen..].trim_lws_start();
-    let cand_len = core::sub_sat_i64(rem_init.len, after_first.len);
+    let cand_len = goose_core::sub_sat_i64(rem_init.len, after_first.len);
     guard cand_len >= 0 && cand_len <= rem_init.len else { return Token68SkipResult.Invalid; }
     let tok68_cand = rem_init[..cand_len].trim_lws_end();
     let is_tok68 = after_first.len == 0 || (after_first[0] == ',' && is_valid_token68_slice(tok68_cand));
     guard is_tok68 else { return Token68SkipResult.NotToken68; }
-    let tok68_end = core::find_byteset(rem_init, ", \t");
+    let tok68_end = goose_core::find_byteset(rem_init, ", \t");
     let tok68_slice = if tok68_end >= 0 && tok68_end <= rem_init.len { rem_init[..tok68_end] } else { rem_init };
     guard is_valid_token68_slice(tok68_slice) else { return Token68SkipResult.Invalid; }
-    idx = core::add_sat_i64(idx, tok68_slice.len);
+    idx = goose_core::add_sat_i64(idx, tok68_slice.len);
     return if consume_challenge_param_delimiter(raw, idx) {
         Token68SkipResult.Skipped
     } else {
@@ -350,7 +351,7 @@ fn skip_other_auth_challenge_params(raw: const u8[:], idx: i64&) -> bool {
     let start_idx = idx;
     guard start_idx >= 0 && start_idx <= raw.len else { return false; }
     let rem_init = raw[start_idx..].trim_lws_start();
-    let cur_init = core::sub_sat_i64(raw.len, rem_init.len);
+    let cur_init = goose_core::sub_sat_i64(raw.len, rem_init.len);
     idx = cur_init;
     guard cur_init < raw.len else { return true; }
 
@@ -415,7 +416,7 @@ inline fn header_contains_private_token_scheme(raw: const u8[:]) -> bool {
     let clean = raw.trim_lws();
     let scheme_len = rfc::SCHEME_PRIVATE_TOKEN.len;
     if clean.len >= scheme_len && clean[..scheme_len].eq_ascii_fold(rfc::SCHEME_PRIVATE_TOKEN) {
-        if clean.len == scheme_len || core::is_lws(clean[scheme_len]) || clean[scheme_len] == ',' {
+        if clean.len == scheme_len || goose_core::is_lws(clean[scheme_len]) || clean[scheme_len] == ',' {
             return true;
         }
     }
@@ -563,7 +564,7 @@ inline fn append_der_len<B>(len: i64, out: B&) -> bool {
 inline fn append_der_pos_int<B>(val_be: const u8[:], out: B&) -> bool {
     guard val_be.len > 0 else { return false; }
     let needs_pad = (val_be[0] & 0x80) != 0;
-    let enc_len = core::add_sat_i64(val_be.len, if needs_pad { 1 } else { 0 });
+    let enc_len = goose_core::add_sat_i64(val_be.len, if needs_pad { 1 } else { 0 });
     guard out.try_push(ASN1_TAG_INTEGER) && append_der_len(enc_len, out) else { return false; }
     if needs_pad {
         guard out.try_push(0x00 as u8) else { return false; }
@@ -586,7 +587,7 @@ fn encode_blind_rsa_pss_spki_der<B>(n_be: const u8[:], e_be: const u8[:], out: B
         rsa_pub_seq.try_append(rsa_pub_body[..]) else {
         return false;
     }
-    let bs_len = core::add_sat_i64(1, rsa_pub_seq.len);
+    let bs_len = goose_core::add_sat_i64(1, rsa_pub_seq.len);
     var spki_body: u8[..512] = [];
     guard spki_body.try_append(BLIND_RSA_PSS_ALG_ID_DER[..]) &&
         spki_body.try_push(ASN1_TAG_BIT_STRING) &&
@@ -616,7 +617,7 @@ fn parse_blind_rsa_spki_der(spki_der: const u8[:]) -> const u8[:], const u8[:], 
         return spki_der[..0], spki_der[..0], false;
     }
     let alg_tag, alg_len, ok_alg = core::parse_der_tlv_header(spki_der, idx);
-    let alg_end = core::add_sat_i64(idx, alg_len);
+    let alg_end = goose_core::add_sat_i64(idx, alg_len);
     guard ok_alg && alg_tag == ASN1_TAG_SEQUENCE && alg_end <= spki_der.len else {
         return spki_der[..0], spki_der[..0], false;
     }
@@ -643,7 +644,7 @@ fn parse_blind_rsa_spki_der(spki_der: const u8[:]) -> const u8[:], const u8[:], 
 inline fn blind_rsa_modulus_bits(n_be: const u8[:]) -> i64 {
     guard n_be.len > 0 && n_be[0] != 0 else { return 0; }
     let lead_zeros = clz(n_be[0]) - 56;
-    return core::sub_sat_i64(core::mul_sat_i64(n_be.len, 8), lead_zeros);
+    return goose_core::sub_sat_i64(goose_core::mul_sat_i64(n_be.len, 8), lead_zeros);
 }
 
 // Encodes 48-byte `mhash` using EMSA-PSS-ENCODE with SHA-384, MGF1-SHA384, and 48-byte salt (RFC 8017 §9.1.1).

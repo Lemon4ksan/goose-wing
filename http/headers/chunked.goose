@@ -15,6 +15,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import http.headers;
@@ -48,7 +49,7 @@ const MAX_CHUNKED_BODY_BYTES:   i64 = 10 * 1024 * 1024; // 10 MiB hard decoded c
 // >75% of wire bytes to block micro-chunk/extension CPU DoS.
 inline fn is_chunk_overhead_excessive(total_read: i64, total_overhead: i64) -> bool {
     return total_overhead >= CHUNK_OVERHEAD_MIN_BYTES &&
-           core::sub_sat_i64(total_read, total_overhead) < (total_read >> 2);
+           goose_core::sub_sat_i64(total_read, total_overhead) < (total_read >> 2);
 }
 
 // RFC 9110 Section 5.6.4: Quoted Strings - Valid qdtext/quoted-pair byte (HTAB, SP..~ or obs-text).
@@ -352,7 +353,7 @@ fn decode_chunked_body(raw: const u8[:], out_body: u8[>..]&) -> ChunkedDecodeErr
 // ---- RFC 9112 Chunked Transfer Framing -------------------------------------
 
 inline fn has_chunk_buf_space<B>(buf: const B&, needed: i64) -> bool {
-    return needed >= 0 && core::sub_sat_i64(buf.cap, buf.len) >= needed;
+    return needed >= 0 && goose_core::sub_sat_i64(buf.cap, buf.len) >= needed;
 }
 
 inline fn has_chunk_buf_space(_buf: const u8[>..]&, needed: i64) -> bool {
@@ -374,14 +375,15 @@ fn measure_chunked_payload_wire_len(
     let full_chunks = div_euclid(body.len, step);
     let rem = body.len % step;
     if full_chunks > 0 {
-        let full_frame_len = core::add_sat_i64(count_chunk_hex_digits(step), core::add_sat_i64(step, 4));
-        total = core::add_sat_i64(
+        let full_frame_len = goose_core::add_sat_i64(count_chunk_hex_digits(step), goose_core::add_sat_i64(step, 4));
+        total = goose_core::add_sat_i64(
             total,
-            core::mul_sat_u64(full_chunks as u64, full_frame_len as u64) as i64,
+            goose_core::mul_sat_u64(full_chunks as u64, full_frame_len as u64) as i64,
         );
     }
     if rem > 0 {
-        total = core::add_sat_i64(total, core::add_sat_i64(count_chunk_hex_digits(rem), core::add_sat_i64(rem, 4)));
+        let chunk_sz = goose_core::add_sat_i64(count_chunk_hex_digits(rem), goose_core::add_sat_i64(rem, 4));
+        total = goose_core::add_sat_i64(total, chunk_sz);
     }
     for &e in trailers.entries {
         let tname = entry_name(trailers, e);
@@ -400,7 +402,7 @@ fn encode_chunk<B>(data: const u8[:], out: B&) -> bool {
     let chunk_len = data.len as! u64;
     var hex_buf: u8[..24] = [];
     chunk_len.format_u64_hex(hex_buf);
-    let needed = core::add_sat_i64(data.len, core::add_sat_i64(hex_buf.len, 4));
+    let needed = goose_core::add_sat_i64(data.len, goose_core::add_sat_i64(hex_buf.len, 4));
     guard has_chunk_buf_space(out, needed) else { return false; }
     return out.try_append(hex_buf[..]) && out.try_append("\r\n") &&
         out.try_append(data) && out.try_append("\r\n");
@@ -417,7 +419,7 @@ fn encode_chunk_trailer<B>(name: const u8[:], val: const u8[:], out: B&) -> bool
         !rfc::is_disallowed_trailer_field(name) else {
         return false;
     }
-    let needed = core::add_sat_i64(name.len, core::add_sat_i64(val.len, 4));
+    let needed = goose_core::add_sat_i64(name.len, goose_core::add_sat_i64(val.len, 4));
     guard has_chunk_buf_space(out, needed) else { return false; }
     return out.try_append(name) && out.try_append(": ") &&
         out.try_append(val) && out.try_append("\r\n");

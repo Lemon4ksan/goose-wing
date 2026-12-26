@@ -16,6 +16,8 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .internal;
 import .asn1;
@@ -49,7 +51,7 @@ fn x509_process_ipv4_char(
         digits = 0;
         return true;
     }
-    guard core::is_ascii_digit(b) else { return false; }
+    guard goose_core::is_ascii_digit(b) else { return false; }
     // RFC 3986 Section 3.2.2: Reject leading-zero decimal octets (e.g. "010.0.0.1") to prevent octal ambiguity.
     guard !(digits == 1 && current == 0) else { return false; }
     current = current * 10 + (b - '0');
@@ -78,7 +80,7 @@ fn parse_ipv4_literal(str: const u8[:], out_ip: u8[4]&) -> bool {
 }
 
 inline fn x509_is_dns_label_char(b: u8) -> bool {
-    let is_alnum = core::is_ascii_alphanumeric(b);
+    let is_alnum = goose_core::is_ascii_alphanumeric(b);
     return is_alnum || b == '-';
 }
 
@@ -98,13 +100,13 @@ inline fn x509_has_valid_uri_scheme(uri: const u8[:]) -> bool {
     let colon_idx = uri.index_of_byte(':');
     guard colon_idx > 0 && colon_idx < uri.len else { return false; }
     let first = uri[0];
-    guard core::is_ascii_alpha(first) else { return false; }
+    guard goose_core::is_ascii_alpha(first) else { return false; }
     for i in colon_idx {
         let b = uri[i];
         guard x509_is_dns_label_char(b) || b == '+' || b == '.' else { return false; }
     }
     // Reject unbracketed IPv6 literals (e.g. "fd00::1", "fe80::1") masquerading as URI schemes (PKI-03).
-    let _, is_v6 = core::parse_ipv6_octets(uri);
+    let _, is_v6 = url::parse_ipv6_octets(uri);
     guard !is_v6 else { return false; }
     return true;
 }
@@ -123,7 +125,7 @@ fn match_ip_san_text(san_ip: const u8[:], host: const u8[:]) -> bool {
         guard has_r else { return false; }
         h6 = inner;
     }
-    let ip6_octets, ok_v6 = core::parse_ipv6_octets(h6);
+    let ip6_octets, ok_v6 = url::parse_ipv6_octets(h6);
     return ok_v6 && san_ip == ip6_octets[..];
 }
 
@@ -143,11 +145,11 @@ inline fn x509_check_mask_byte(b: u8, seen_zero_bit: bool&) -> bool {
 
 inline fn x509_validate_dns_candidate(cand: const u8[:]) -> bool {
     guard cand.len > 0 && cand[0] != '.' else { return false; }
-    guard !cand.contains_byte('\\') && core::swar_find_ctl(cand) == cand.len &&
+    guard !cand.contains_byte('\\') && goose_core::swar_find_ctl(cand) == cand.len &&
         !cand.contains_byte(0x7F) && !cand.contains_byte(' ') else {
         return false;
     }
-    return core::find(cand, "..") < 0;
+    return goose_core::find(cand, "..") < 0;
 }
 
 inline fn x509_match_dns_dotted_constraint(cand: const u8[:], cons: const u8[:]) -> bool {
@@ -173,7 +175,7 @@ fn x509_extract_uri_authority(candidate_uri: const u8[:]) -> const u8[:] {
         if ok_https {
             s = r_https;
         } else {
-            let scheme_end = core::find(s, "://");
+            let scheme_end = goose_core::find(s, "://");
             guard scheme_end >= 0 else { return s[..0]; }
             let after_scheme = scheme_end + 3;
             guard after_scheme >= 0 && after_scheme <= s.len else { return s[..0]; }
@@ -181,7 +183,7 @@ fn x509_extract_uri_authority(candidate_uri: const u8[:]) -> const u8[:] {
         }
     }
 
-    let delim_idx = core::find_byteset(s, "/?#");
+    let delim_idx = goose_core::find_byteset(s, "/?#");
     let auth_end = if delim_idx >= 0 && delim_idx <= s.len { delim_idx } else { s.len };
     return s[..auth_end];
 }
@@ -314,7 +316,7 @@ inline fn x509_validate_san_uri(elem_buf: const u8[:]) -> bool {
     guard !elem_buf.contains_byte('%') && !elem_buf.contains_byte('\\') && !elem_buf.contains_byte(0) else {
         return false;
     }
-    return core::find(elem_buf, "://") > 0;
+    return goose_core::find(elem_buf, "://") > 0;
 }
 
 inline fn x509_classify_san_element(tag: u8, elem_buf: const u8[:], out_type: tls::SanType&) -> bool {
@@ -425,7 +427,7 @@ fn x509_canonicalize_dn_value(raw: const u8[:], out: u8[..256]&) -> bool {
             continue;
         }
         in_space = false;
-        guard out.try_push(core::to_lower_ascii_byte(b)) else { return false; }
+        guard out.try_push(goose_core::ascii_to_lower(b)) else { return false; }
     }
     return true;
 }
@@ -576,7 +578,7 @@ fn x509_dn_equal_canonical(a_inner: const u8[:], b_inner: const u8[:]) -> bool {
 }
 
 inline fn x509_match_host_constraint_3state(cand_host: const u8[:], cons_host: const u8[:]) -> NcMatchResult {
-    guard cons_host.len > 0 && core::find(cons_host, "..") < 0 else { return NcMatchResult.Invalid; }
+    guard cons_host.len > 0 && goose_core::find(cons_host, "..") < 0 else { return NcMatchResult.Invalid; }
     // RFC 5280 Section 4.2.1.10: Leading '.' matches subdomains; without '.' matches exact host.
     let matched = if cons_host[0] == '.' {
         x509_match_dns_dotted_constraint(cand_host, cons_host)
@@ -613,7 +615,7 @@ fn x509_match_uri_nc_3state(candidate_uri: const u8[:], constraint: const u8[:])
     let cand = tls::x509_strip_trailing_dot(host_part);
     guard x509_validate_dns_candidate(cand) else { return NcMatchResult.Invalid; }
     for b in cand {
-        guard core::is_ascii_alphanumeric(b) || b == '-' || b == '.' else { return NcMatchResult.Invalid; }
+        guard goose_core::is_ascii_alphanumeric(b) || b == '-' || b == '.' else { return NcMatchResult.Invalid; }
     }
     return x509_match_host_constraint_3state(cand, tls::x509_strip_trailing_dot(constraint));
 }

@@ -5,6 +5,8 @@
 namespace wing_client_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -259,7 +261,7 @@ fn mux_slot_queued_bytes(hpack_idx: i32) -> i64 {
     var total: i64 = 0;
     for &f in g_h2_mux_frames {
         if f.slot == slot16 && f.len > 0 {
-            total = if total <= core::I64_MAX - f.len { total + f.len } else { core::I64_MAX };
+            total = if total <= goose_core::I64_MAX - f.len { total + f.len } else { goose_core::I64_MAX };
         }
     }
     return total;
@@ -294,7 +296,7 @@ fn mux_reset_slot(hpack_idx: i32) {
     for &f in g_h2_mux_frames {
         if f.slot == slot16 {
             if f.len > 0 {
-                freed_bytes = if freed_bytes <= core::I64_MAX - f.len { freed_bytes + f.len } else { core::I64_MAX };
+                freed_bytes = goose_core::add_sat_i64(freed_bytes, f.len);
             }
             f.slot = -1;
             f.sid = 0;
@@ -412,12 +414,12 @@ fn mux_raw_rx_append(hpack_idx: i32, data: const u8[:]) -> bool {
     if handled { return ok_tail; }
     var prefix: u8[>..] = [];
     guard mux_extract_raw_slot_prefix(slot16, prefix) else { return false; }
-    let need = core::add_sat_i64(prefix.len, data.len);
+    let need = goose_core::add_sat_i64(prefix.len, data.len);
     guard need <= MAX_H2_MUX_SLOT_QUEUE_BYTES else { return false; }
-    if core::add_sat_i64(g_h2_mux_raw_bytes.len, need) > MAX_H2_MUX_QUEUE_BYTES {
+    if goose_core::add_sat_i64(g_h2_mux_raw_bytes.len, need) > MAX_H2_MUX_QUEUE_BYTES {
         mux_compact_raw_storage();
     }
-    guard core::add_sat_i64(g_h2_mux_raw_bytes.len, need) <= MAX_H2_MUX_QUEUE_BYTES else { return false; }
+    guard goose_core::add_sat_i64(g_h2_mux_raw_bytes.len, need) <= MAX_H2_MUX_QUEUE_BYTES else { return false; }
     let new_off = g_h2_mux_raw_bytes.len;
     g_h2_mux_raw_bytes.append(prefix[..]);
     g_h2_mux_raw_bytes.append(data);
@@ -524,8 +526,8 @@ fn mux_pop_single_frame_entry<B>(
 ) -> bool {
     let start = f.off;
     let flen = f.len;
-    let pay_start = core::add_sat_i64(start, rfc::H2_FRAME_HEADER_LEN);
-    let pay_end = core::add_sat_i64(start, flen);
+    let pay_start = goose_core::add_sat_i64(start, rfc::H2_FRAME_HEADER_LEN);
+    let pay_end = goose_core::add_sat_i64(start, flen);
     guard start >= 0 && flen >= rfc::H2_FRAME_HEADER_LEN &&
         pay_start >= start && pay_end >= pay_start &&
         pay_end <= g_h2_mux_frame_bytes.len else {
@@ -575,7 +577,7 @@ fn mux_add_stream_window(hpack_idx: i32, stream_id: u32, delta: i64) {
     let slot16 = hpack_idx as i16;
     for &w in g_h2_mux_wins {
         if w.slot == slot16 && w.sid == stream_id {
-            w.delta = if w.delta <= core::I64_MAX - delta { w.delta + delta } else { core::I64_MAX };
+            w.delta = if w.delta <= goose_core::I64_MAX - delta { w.delta + delta } else { goose_core::I64_MAX };
             return;
         }
     }
@@ -603,14 +605,14 @@ fn mux_queue_other_stream_frame(
     guard hpack_idx >= 0 && hpack_idx < http2::MAX_POOLED_HPACK_SLOTS && hdr.stream_id > 0 else {
         return false;
     }
-    let frame_len = core::add_sat_i64(9, payload.len);
-    guard core::add_sat_i64(mux_slot_queued_bytes(hpack_idx), frame_len) <= MAX_H2_MUX_SLOT_QUEUE_BYTES else {
+    let frame_len = goose_core::add_sat_i64(9, payload.len);
+    guard goose_core::add_sat_i64(mux_slot_queued_bytes(hpack_idx), frame_len) <= MAX_H2_MUX_SLOT_QUEUE_BYTES else {
         return false;
     }
-    if core::add_sat_i64(g_h2_mux_frame_bytes.len, frame_len) > MAX_H2_MUX_QUEUE_BYTES {
+    if goose_core::add_sat_i64(g_h2_mux_frame_bytes.len, frame_len) > MAX_H2_MUX_QUEUE_BYTES {
         mux_compact_frame_storage();
     }
-    let total_need = core::add_sat_i64(g_h2_mux_frame_bytes.len, frame_len);
+    let total_need = goose_core::add_sat_i64(g_h2_mux_frame_bytes.len, frame_len);
     guard total_need <= MAX_H2_MUX_QUEUE_BYTES else { return false; }
     let off = g_h2_mux_frame_bytes.len;
     let wf = wire::WireFrameHeader {
@@ -698,7 +700,7 @@ fn execute_http10_exchange_spill(
     curr_method:    const u8[:],
     headers:        const http::HeaderMap&,
     body:           const u8[:],
-    url_val:        const core::Url&,
+    url_val:        const url::Url&,
     resp:           http::Response&,
     arena:          http::OverflowArena&,
     eff_timeout:    u32,
@@ -710,7 +712,7 @@ fn execute_http10_exchange_spill(
     var req_target: u8[..2048] = [];
     guard format_h2_request_target_path(url_val, req_target) else { return false, false; }
     var host_buf: u8[..300] = [];
-    core::format_outgoing_host(url_val, host_buf);
+    url::format_outgoing_host(url_val, host_buf);
 
     var req_wire: u8[..65536] = [];
     guard wire::encode_h1_request(
@@ -720,7 +722,7 @@ fn execute_http10_exchange_spill(
         return false, false;
     }
     let wr_deadline = if write_tmo_ms > 0 {
-        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(write_tmo_ms, 1000000))
+        goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(write_tmo_ms, 1000000))
     } else {
         0
     };
@@ -755,7 +757,7 @@ fn dispatch_pooled_h1_hop(
     conn_id:     i32,
     curr_method: const u8[:],
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     is_https:    bool,
     origin_buf:  const u8[:],
     curr_path:   const u8[:],
@@ -799,9 +801,9 @@ fn dispatch_pooled_h1_hop(
             session.pool.conns[c_idx], hop_req, current_url, resp, out_arena, eff_timeout, max_body_bytes,
         );
     }
-    ctx.timings.wait_us = core::add_sat_i64(
+    ctx.timings.wait_us = goose_core::add_sat_i64(
         ctx.timings.wait_us,
-        div_euclid(core::sub_sat_i64(core::sim_now_ns(), send_t0), 1000),
+        div_euclid(goose_core::sub_sat_i64(core::sim_now_ns(), send_t0), 1000),
     );
     guard ok_ex else { return false; }
 
@@ -849,13 +851,13 @@ struct H2RecvState {
 
 fn build_h2_request_pseudo_headers(
     curr_method: const u8[:],
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     is_https:    bool,
     headers:     const http::HeaderMap&,
 ) -> http2::PseudoHeaders, bool {
     var pseudo = http2::PseudoHeaders { .. };
     var auth_buf: u8[..300] = [];
-    core::format_outgoing_host(current_url, auth_buf);
+    url::format_outgoing_host(current_url, auth_buf);
     let auth_str = auth_buf[..];
     let proto_hdr = http::find_header(headers, ":protocol");
     if curr_method.eq_ascii_fold("CONNECT") && proto_hdr.len == 0 {
@@ -1009,7 +1011,7 @@ fn encode_h2_preface_shaping<B>(
 
 fn encode_h2_headers_block<B>(
     curr_method:    const u8[:],
-    current_url:    const core::Url&,
+    current_url:    const url::Url&,
     is_https:       bool,
     headers:        const http::HeaderMap&,
     enc_dt:         http2::DynamicTable&,
@@ -1097,7 +1099,7 @@ inline fn mark_client_h2_preface_sent(
         }
         g_h2_mux_local_max_frame[hpack_idx] = local_mf;
         g_h2_mux_local_init_win[hpack_idx] = local_iw;
-        let total_cw = core::add_sat_u64(rfc::H2_DEFAULT_WINDOW_SIZE, conn_wu);
+        let total_cw = goose_core::add_sat_u64(rfc::H2_DEFAULT_WINDOW_SIZE, conn_wu);
         g_h2_mux_local_conn_win[hpack_idx] = min(total_cw, rfc::H2_MAX_WINDOW_SIZE) as u32;
     }
     conn.h2_preface_sent = true;
@@ -1124,7 +1126,7 @@ fn send_h2_trailers_block<B>(
 // On any error, defer clears out and restores saved_dt.
 fn encode_h2_request<B>(
     curr_method:     const u8[:],
-    current_url:     const core::Url&,
+    current_url:     const url::Url&,
     is_https:        bool,
     ctx:             const RequestExecutionContext&,
     enc_dt:          http2::DynamicTable&,
@@ -1249,8 +1251,8 @@ fn process_h2_control_frame<B>(
         var off: i64 = 0;
         loop {
             guard off >= 0 && off < payload.len else { break; }
-            let sid = core::read_be_u16(payload, off);
-            let sval = core::read_be_u32(payload, off + 2);
+            let sid = goose_core::read_be_u16(payload, off);
+            let sval = goose_core::read_be_u32(payload, off + 2);
             guard apply_h2_server_setting(sid, sval, conn, enc_dt, state) else { return false; }
             off += 6;
         }
@@ -1273,7 +1275,7 @@ fn process_h2_control_frame<B>(
 
 inline fn record_h2_rst_stream_error(payload: const u8[:], resp: http::Response&) {
     guard payload.len >= 4 else { return; }
-    let rst_code = core::read_be_u32(payload, 0);
+    let rst_code = goose_core::read_be_u32(payload, 0);
     var rst_buf: u8[..16] = [];
     rst_code.format_u64_dec(rst_buf);
     let _ = http::append_header(resp.trailers, "x-wing-h2-rst-code", rst_buf[..]);
@@ -1464,12 +1466,12 @@ inline fn credit_h2_slot_conn_window<B>(
     }
     let conn_thr = calc_h2_wu_threshold(g_h2_mux_local_conn_win[hpack_idx]);
     var cur = g_h2_mux_pending_conn_wu[hpack_idx];
-    let next = core::add_sat_u64(cur as u64, frame_len as u64);
+    let next = goose_core::add_sat_u64(cur as u64, frame_len as u64);
     if next > (rfc::H2_MAX_WINDOW_SIZE as u64) && cur > 0 {
         guard wire::encode_window_update_frame(0, cur, out_ctrl) else { return false; }
         cur = 0;
     }
-    var updated = core::add_sat_u64(cur as u64, frame_len as u64) as u32;
+    var updated = goose_core::add_sat_u64(cur as u64, frame_len as u64) as u32;
     if updated >= conn_thr {
         guard wire::encode_window_update_frame(0, updated, out_ctrl) else { return false; }
         updated = 0;
@@ -1501,14 +1503,14 @@ inline fn credit_h2_data_window<B>(
         }
         guard hidx >= 0 && hidx < g_h2_mux_local_init_win.len else { return false; }
         let strm_thr = calc_h2_wu_threshold(g_h2_mux_local_init_win[hidx]);
-        let next_s = core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64);
+        let next_s = goose_core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64);
         if next_s > (rfc::H2_MAX_WINDOW_SIZE as u64) && state.pending_stream_wu > 0 {
             guard wire::encode_window_update_frame(stream_id, state.pending_stream_wu, out_ctrl) else {
                 return false;
             }
             state.pending_stream_wu = 0;
         }
-        state.pending_stream_wu = core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64) as u32;
+        state.pending_stream_wu = goose_core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64) as u32;
         if state.pending_stream_wu >= strm_thr {
             guard wire::encode_window_update_frame(stream_id, state.pending_stream_wu, out_ctrl) else {
                 return false;
@@ -1527,16 +1529,16 @@ inline fn credit_h2_data_window<B>(
     if end_d {
         state.pending_stream_wu = 0;
     }
-    let next_conn = core::add_sat_u64(state.pending_conn_wu as u64, frame_len as u64);
-    let next_stream = if end_d { 0 } else { core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64) };
+    let next_conn = goose_core::add_sat_u64(state.pending_conn_wu as u64, frame_len as u64);
+    let next_stream = if end_d { 0 } else { goose_core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64) };
     if next_conn > (rfc::H2_MAX_WINDOW_SIZE as u64) || next_stream > (rfc::H2_MAX_WINDOW_SIZE as u64) {
         guard flush_h2_pending_window_updates(stream_id, state, out_ctrl) else { return false; }
     }
-    state.pending_conn_wu = core::add_sat_u64(state.pending_conn_wu as u64, frame_len as u64) as u32;
+    state.pending_conn_wu = goose_core::add_sat_u64(state.pending_conn_wu as u64, frame_len as u64) as u32;
     state.pending_stream_wu = if end_d {
         0
     } else {
-        core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64) as u32
+        goose_core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64) as u32
     };
     return true;
 }
@@ -1554,7 +1556,7 @@ fn process_h2_data_frame<B>(
     guard state.got_hdrs else { return H2RecvStatus.Error; }
     let d_slice, d_err = http2::extract_padded_frame_payload(hdr, payload);
     guard d_err == rfc::H2_ERR_NO_ERROR else { return H2RecvStatus.Error; }
-    let next_len = core::add_sat_u64(resp.body.len as u64, d_slice.len as u64);
+    let next_len = goose_core::add_sat_u64(resp.body.len as u64, d_slice.len as u64);
     guard next_len <= state.max_body_bytes else {
         resp.body.clear();
         return H2RecvStatus.BodyTooLarge;
@@ -1600,7 +1602,8 @@ fn process_h2_non_stream_frame<B>(
         return H2RecvStatus.Error, true;
     }
     if hdr.frame_type == rfc::H2_FRAME_GOAWAY {
-        guard hdr.stream_id == 0 && payload.len >= 8 && (core::read_be_u32(payload, 0) & 0x7FFFFFFF) >= stream_id else {
+        guard hdr.stream_id == 0 && payload.len >= 8
+            && (goose_core::read_be_u32(payload, 0) & 0x7FFFFFFF) >= stream_id else {
             return H2RecvStatus.Error, true;
         }
         state.saw_goaway = true;
@@ -1608,16 +1611,16 @@ fn process_h2_non_stream_frame<B>(
     }
     if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
         guard payload.len == 4 else { return H2RecvStatus.Error, true; }
-        let inc = (core::read_be_u32(payload, 0) & 0x7FFFFFFF) as i64;
+        let inc = (goose_core::read_be_u32(payload, 0) & 0x7FFFFFFF) as i64;
         guard inc > 0 else { return H2RecvStatus.Error, true; }
         if hdr.stream_id == 0 {
-            let next_win = core::add_sat_i64(conn.h2_peer_conn_send_window, inc);
+            let next_win = goose_core::add_sat_i64(conn.h2_peer_conn_send_window, inc);
             guard next_win <= rfc::H2_MAX_WINDOW_SIZE else {
                 return H2RecvStatus.Error, true;
             }
             conn.h2_peer_conn_send_window = next_win;
         } else if hdr.stream_id == stream_id {
-            let next_sw = core::add_sat_i64(state.peer_stream_wu_inc, inc);
+            let next_sw = goose_core::add_sat_i64(state.peer_stream_wu_inc, inc);
             guard next_sw <= rfc::H2_MAX_WINDOW_SIZE else { return H2RecvStatus.Error, true; }
             state.peer_stream_wu_inc = next_sw;
         } else {
@@ -1975,7 +1978,7 @@ fn pump_h2_flow_control_wait(
         guard st != H2RecvStatus.Error && st != H2RecvStatus.BodyTooLarge else { return false; }
         let q_wu = mux_take_stream_window(tx.hpack_idx, tx.stream_id);
         let inc_a = state.peer_stream_wu_inc;
-        let inc_total = if q_wu > 0 && inc_a > core::I64_MAX - q_wu { core::I64_MAX } else { inc_a + q_wu };
+        let inc_total = if q_wu > 0 && inc_a > goose_core::I64_MAX - q_wu { goose_core::I64_MAX } else { inc_a + q_wu };
         if inc_total > 0 {
             guard stream_win <= rfc::H2_MAX_WINDOW_SIZE - inc_total else { return false; }
             stream_win += inc_total;
@@ -2002,10 +2005,10 @@ fn send_h2_chunked_request_body(
     state:     H2RecvState&,
 ) -> bool {
     var stream_win: i64 = conn.h2_peer_initial_window_size;
-    stream_win = core::add_sat_i64(stream_win, mux_take_stream_window(tx.hpack_idx, tx.stream_id));
+    stream_win = goose_core::add_sat_i64(stream_win, mux_take_stream_window(tx.hpack_idx, tx.stream_id));
     let body_dl = wing::calc_body_deadline_ns(tx.eff_timeout);
     tx.deadline_ns = if tx.wr_tmo_ms > 0 {
-        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(tx.wr_tmo_ms, 1000000))
+        goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(tx.wr_tmo_ms, 1000000))
     } else {
         body_dl
     };
@@ -2063,7 +2066,7 @@ fn dispatch_pooled_h2_hop(
     conn_id:     i32,
     target:      const PooledH2HopTarget&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     resp:        http::Response&,
     out_arena:   http::OverflowArena&,
 ) -> bool {
@@ -2122,7 +2125,7 @@ fn dispatch_pooled_h2_hop(
     let send_t0 = core::sim_now_ns();
     let eff_timeout = calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, ctx.timeout_ms);
     let wr_dl = if session.write_timeout_ms > 0 {
-        core::add_sat_i64(send_t0, core::mul_sat_i64(session.write_timeout_ms, 1000000))
+        goose_core::add_sat_i64(send_t0, goose_core::mul_sat_i64(session.write_timeout_ms, 1000000))
     } else {
         0
     };
@@ -2168,7 +2171,7 @@ fn dispatch_pooled_h2_hop(
             return false;
         }
     }
-    let next_sid = core::add_sat_u64(stream_id, 2);
+    let next_sid = goose_core::add_sat_u64(stream_id, 2);
     if next_sid > rfc::H2_MAX_STREAM_ID {
         conn.next_h2_stream_id = 0x80000001;
         conn.no_new_exchanges = true;
@@ -2176,17 +2179,17 @@ fn dispatch_pooled_h2_hop(
         conn.next_h2_stream_id = next_sid as u32;
     }
     let send_done_ns = core::sim_now_ns();
-    ctx.timings.send_us = core::add_sat_i64(
-        ctx.timings.send_us, div_euclid(core::sub_sat_i64(send_done_ns, send_t0), 1000),
+    ctx.timings.send_us = goose_core::add_sat_i64(
+        ctx.timings.send_us, div_euclid(goose_core::sub_sat_i64(send_done_ns, send_t0), 1000),
     );
     guard recv_h2_response_loop_with_state(
         conn, stream_id, is_head, eff_timeout, resp, out_arena, state, rx_accum,
     ) else {
         return false;
     }
-    ctx.timings.wait_us = core::add_sat_i64(
+    ctx.timings.wait_us = goose_core::add_sat_i64(
         ctx.timings.wait_us,
-        div_euclid(core::sub_sat_i64(core::sim_now_ns(), send_done_ns), 1000),
+        div_euclid(goose_core::sub_sat_i64(core::sim_now_ns(), send_done_ns), 1000),
     );
     resp.effective_url = copy(current_url.href);
     http::copy_headers(ctx.headers, resp.sent_headers);
@@ -2232,7 +2235,7 @@ struct H2MuxBodyChunk {
 }
 
 struct BatchParsedReq {
-    url:          core::Url       = core::Url { .. },
+    url:          url::Url        = url::Url { .. },
     origin:       u8[..280]       = [],
     proxy_url:    u8[..256]       = [],
     proxy_chain:  net::ProxyChain = net::ProxyChain { .. },
@@ -2315,8 +2318,8 @@ fn mux_apply_peer_initial_window_delta(mux: H2MuxBatchState&, delta: i64) -> boo
         let is_live = s.phase == H2MuxStreamPhase.Sending || s.phase == H2MuxStreamPhase.Open;
         guard is_live else { continue; }
         guard delta <= 0 || s.peer_send_win <= rfc::H2_MAX_WINDOW_SIZE - delta else { return false; }
-        let next_w = if delta < 0 && s.peer_send_win < core::I64_MIN - delta {
-            core::I64_MIN
+        let next_w = if delta < 0 && s.peer_send_win < goose_core::I64_MIN - delta {
+            goose_core::I64_MIN
         } else {
             s.peer_send_win + delta
         };
@@ -2357,7 +2360,7 @@ fn mux_apply_goaway_frame(
     mux:     H2MuxBatchState&,
 ) -> bool {
     guard payload.len >= 8 else { return false; }
-    let last_sid = core::read_be_u32(payload, 0) & rfc::H2_MAX_STREAM_ID;
+    let last_sid = goose_core::read_be_u32(payload, 0) & rfc::H2_MAX_STREAM_ID;
     mux.saw_goaway = true;
     mux.goaway_last_id = min(mux.goaway_last_id, last_sid);
     conn.no_new_exchanges = true;
@@ -2394,8 +2397,8 @@ fn mux_handle_stream_zero_frame(
     }
     if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
         guard payload.len == 4 else { return false; }
-        let inc = (core::read_be_u32(payload, 0) & rfc::H2_MAX_STREAM_ID) as i64;
-        let next_w = core::add_sat_i64(conn.h2_peer_conn_send_window, inc);
+        let inc = (goose_core::read_be_u32(payload, 0) & rfc::H2_MAX_STREAM_ID) as i64;
+        let next_w = goose_core::add_sat_i64(conn.h2_peer_conn_send_window, inc);
         guard inc > 0 && next_w <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
         conn.h2_peer_conn_send_window = next_w;
         return true;
@@ -2548,14 +2551,14 @@ fn mux_credit_stream_data_window(
         H2_DEFAULT_CLIENT_INITIAL_WINDOW_SIZE
     };
     let strm_thr = calc_h2_wu_threshold(strm_win);
-    let next_s = core::add_sat_u64(slot.pending_stream_wu, frame_len);
+    let next_s = goose_core::add_sat_u64(slot.pending_stream_wu, frame_len);
     if next_s > rfc::H2_MAX_WINDOW_SIZE && slot.pending_stream_wu > 0 {
         guard wire::encode_window_update_frame(slot.stream_id, slot.pending_stream_wu, mux.ctrl_out) else {
             return false;
         }
         slot.pending_stream_wu = 0;
     }
-    slot.pending_stream_wu = core::add_sat_u64(slot.pending_stream_wu, frame_len) as u32;
+    slot.pending_stream_wu = goose_core::add_sat_u64(slot.pending_stream_wu, frame_len) as u32;
     if slot.pending_stream_wu >= strm_thr {
         guard wire::encode_window_update_frame(slot.stream_id, slot.pending_stream_wu, mux.ctrl_out) else {
             return false;
@@ -2587,7 +2590,7 @@ fn mux_handle_data_frame(
 
     let d_slice, derr = http2::extract_padded_frame_payload(hdr, payload);
     guard derr == rfc::H2_ERR_NO_ERROR else { return false; }
-    let next_len = core::add_sat_u64(slot.body_total_len, d_slice.len as u64);
+    let next_len = goose_core::add_sat_u64(slot.body_total_len, d_slice.len as u64);
     if next_len > max_body_bytes {
         let _ = wire::encode_rst_stream_frame(slot.stream_id, rfc::H2_ERR_CANCEL, mux.ctrl_out);
         guard r_idx >= 0 && r_idx < out_result.items.len else { return false; }
@@ -2631,7 +2634,7 @@ fn mux_handle_stream_frame(
     }
     if hdr.frame_type == rfc::H2_FRAME_RST_STREAM {
         guard payload.len == 4 else { return false; }
-        let rst_code = core::read_be_u32(payload, 0);
+        let rst_code = goose_core::read_be_u32(payload, 0);
         let slot_idx = mux_find_stream_slot(mux, hdr.stream_id);
         guard slot_idx >= 0 && slot_idx < mux.slots.len else { return true; }
         let slot .= mux.slots[slot_idx];
@@ -2649,11 +2652,11 @@ fn mux_handle_stream_frame(
     }
     if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
         guard payload.len == 4 else { return false; }
-        let inc = (core::read_be_u32(payload, 0) & rfc::H2_MAX_STREAM_ID) as i64;
+        let inc = (goose_core::read_be_u32(payload, 0) & rfc::H2_MAX_STREAM_ID) as i64;
         guard inc > 0 else { return false; }
         let slot_idx = mux_find_stream_slot(mux, hdr.stream_id);
         guard slot_idx >= 0 && slot_idx < mux.slots.len else { return true; }
-        let next_w = core::add_sat_i64(mux.slots[slot_idx].peer_send_win, inc);
+        let next_w = goose_core::add_sat_i64(mux.slots[slot_idx].peer_send_win, inc);
         guard next_w <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
         mux.slots[slot_idx].peer_send_win = next_w;
         return true;
@@ -2988,7 +2991,7 @@ fn run_h2_mux_attempt(
     } else { wing::DEFAULT_MAX_RESPONSE_BODY_BYTES };
     let eff_timeout = calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, 0);
     let wr_dl = if session.write_timeout_ms > 0 {
-        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(session.write_timeout_ms, 1000000))
+        goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(session.write_timeout_ms, 1000000))
     } else { 0 };
     let run_cfg = H2MuxRunConfig {
         hpack_idx:      hpack_idx, shaping: shaping.h2, eff_timeout: eff_timeout, wr_dl: wr_dl,
@@ -3202,8 +3205,8 @@ fn prepare_batch_requests(
         let parsed_slot .= parsed_reqs.push(BatchParsedReq { .. });
 
         build_effective_url(session.base_url[..], req.url[..], empty_q[..], eff_url_buf);
-        var u, u_err = core::parse_url(eff_url_buf[..]);
-        if u_err != core::UrlParseError.None || !u.valid || !u.is_http_or_https() {
+        var u, u_err = url::parse(eff_url_buf[..]);
+        if u_err != url::ParseError.None || !u.valid || !u.is_http_or_https() {
             item.err = http::make_error(rfc::STATUS_BAD_REQUEST, "url_parse", "invalid request url");
             continue;
         }
@@ -3258,7 +3261,7 @@ fn execute_h2_batch(
     let now_us = client::effective_clock_us(session);
     let now_sec = div_euclid(now_us, 1000000);
     let now_ms = div_euclid(now_us, 1000);
-    let now_ns = core::mul_sat_i64(now_us, 1000);
+    let now_ns = goose_core::mul_sat_i64(now_us, 1000);
 
     var parsed_reqs: BatchParsedReq[>..] = [];
     prepare_batch_requests(session, reqs, now_sec, parsed_reqs, out_result);

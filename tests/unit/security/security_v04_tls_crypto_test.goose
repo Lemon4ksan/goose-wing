@@ -22,6 +22,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -52,7 +54,7 @@ fn recv_slice(io: V04MockIo&, dst: u8[:], _timeout_ms: u32 = 5000) -> i32 {
     let take = min(avail.len, dst.len);
     guard take > 0 && take <= avail.len && take <= dst.len else { return 0; }
     core::ct_copy_bytes(dst[..take], avail[..take]);
-    io.rx_pos = core::add_sat_i64(pos, take);
+    io.rx_pos = goose_core::add_sat_i64(pos, take);
     return (take & 0x7FFFFFFF) as i32;
 }
 
@@ -300,7 +302,7 @@ fn test_tls_615_616_618_transport_and_fragment(t: lit::T&) {
 
 fn test_wire_619_multi_and_non_chunked_te(t: lit::T&) {
     t.run("#619 serialize_h1_request and send_h1_request enforce RFC 9112 TE framing") { sub =>
-        let url_val = core::new_url("http://example.invalid/upload");
+        let url_val, _ = url::parse("http://example.invalid/upload");
         var wire_out: u8[..4096] = [];
 
         // 1. Multiple Transfer-Encoding headers (gzip + chunked) MUST be rejected.
@@ -348,11 +350,11 @@ fn test_wire_619_multi_and_non_chunked_te(t: lit::T&) {
         let n = net::fd_recv(fd_srv, recv_buf[..], 500);
         sub.require_true(n > 0 && n <= recv_buf.len);
         sub.assert_true(
-            core::contains(recv_buf[..n], "Transfer-Encoding: chunked\r\n"),
+            goose_core::contains(recv_buf[..n], "Transfer-Encoding: chunked\r\n"),
             "#619 wire contains Transfer-Encoding: chunked",
         );
         sub.assert_true(
-            core::ends_with(recv_buf[..n], "\r\n\r\n0\r\n\r\n"),
+            goose_core::ends_with(recv_buf[..n], "\r\n\r\n0\r\n\r\n"),
             "#619 empty chunked request emits terminating 0\\r\\n\\r\\n chunk",
         );
     };

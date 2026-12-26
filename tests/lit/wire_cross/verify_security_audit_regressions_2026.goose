@@ -12,6 +12,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace client = wing_client;
@@ -44,17 +46,17 @@ fn probe_h2_c08_x509_uri_backslash() {
 // CHECK: H2_C08_URI_BACKSLASH_FIXED: true
 
 fn probe_h3_c02_ssrf_siit_ipv4_translated() {
-    let ip, ok = core::parse_ip_addr("::ffff:0:127.0.0.1");
+    let ip, ok = url::parse_ip_addr("::ffff:0:127.0.0.1");
     assert(ok);
-    let fixed = security::is_reserved_ip_addr(ip);
+    let fixed = url::is_reserved_ip_addr(ip);
     print("H3_C02_SSRF_SIIT_FIXED: ", fixed, "\n");
 }
 // AUDIT-FIXED(H3_C02): security/ssrf.goose blocks ::ffff:0:0:0/96
 // CHECK: H3_C02_SSRF_SIIT_FIXED: true
 
 fn probe_h3_c03_ssrf_cloud_metadata_ipv6() {
-    let blk_nat64 = security::is_cloud_metadata_or_reserved_ip("64:ff9b:1::169.254.169.254");
-    let blk_6to4 = security::is_cloud_metadata_or_reserved_ip("2002::1");
+    let blk_nat64 = url::is_cloud_metadata_or_reserved_ip("64:ff9b:1::169.254.169.254");
+    let blk_6to4 = url::is_cloud_metadata_or_reserved_ip("2002::1");
     let fixed = blk_nat64 && blk_6to4;
     print("H3_C03_CLOUD_METADATA_IPV6_FIXED: ", fixed, "\n");
 }
@@ -135,7 +137,7 @@ fn probe_h3_c07_edge_rate_limiter_active_eviction() {
     for i in lim.max_clients + 1 {
         key.clear();
         key.append("c");
-        core::format_i64_dec(i, key);
+        goose_core::format_i64_dec(i, key);
         let _ = security::check_edge_rate_limit(lim, key[..], 1, t0 + (i as u64));
     }
     let dec_c0 = security::check_edge_rate_limit(lim, "c0", 1, t0 + 10);
@@ -276,10 +278,10 @@ fn probe_h5_c01_deflate_l1_avx2_no_stack_overflow() {
 // CHECK: H5_C01_DEFLATE_L1_STACK_SAFE_FIXED: true
 
 fn probe_h5_c02_no_raw_udp_for_https(session: client::Session&) {
-    session.ssrf_guard = security::SsrfGuardPolicy { .. };
+    session.ssrf_guard = url::SsrfPolicy { .. };
     var ctx = client_internal::RequestExecutionContext { .. };
     ctx.current_method.append("GET");
-    let https_url = core::new_url("https://127.0.0.1:443/api");
+    let https_url, _ = url::parse("https://127.0.0.1:443/api");
     var ep = http::AltSvcEndpoint { port: 443, .. };
     ep.host.append("127.0.0.1");
     ep.proto.append("h3");
@@ -426,7 +428,7 @@ fn probe_h5_c07_secure_cookie_replaces_non_secure() {
 // CHECK: H5_C07_COOKIE_SCHEME_SHADOW_FIXED: true
 
 fn probe_h5_c10_svcb_dangerous_port_blocked(session: client::Session&) {
-    session.ssrf_guard = security::SsrfGuardPolicy { enabled: true, deny_local_network: true, .. };
+    session.ssrf_guard = url::SsrfPolicy { enabled: true, deny_local_network: true, .. };
 
     var hr = dns::HttpsRecord { priority: 1, port: 25, .. };
     assert(hr.ipv4_hints.try_push(0x5DB8D822));
@@ -451,12 +453,13 @@ fn probe_h5_c10_svcb_dangerous_port_blocked(session: client::Session&) {
 // CHECK: H5_C10_SVCB_PORT_SSRF_FIXED: true
 
 fn probe_h5_c03_cross_origin_401_no_auth_retry(session: client::Session&) {
-    session.ssrf_guard = security::SsrfGuardPolicy { .. };
+    session.ssrf_guard = url::SsrfPolicy { .. };
     assert(client::set_credentials(session, "alice", "secret123"));
     var ctx = client_internal::RequestExecutionContext { .. };
     assert(ctx.current_method.try_set("GET"));
-    assert(ctx.url_chain.try_push(core::new_url("https://origin-a.example/start")));
-    let url_b = core::new_url("https://origin-b.example/target");
+    let url_a, _ = url::parse("https://origin-a.example/start");
+    assert(ctx.url_chain.try_push(url_a));
+    let url_b, _ = url::parse("https://origin-b.example/target");
     assert(ctx.url_chain.try_push(url_b));
 
     var resp = http::Response { status_code: 401, .. };

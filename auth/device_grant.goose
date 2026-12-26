@@ -17,6 +17,7 @@
 namespace wing_auth;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import json;
 import core;
 import rfc.http;
@@ -68,8 +69,8 @@ fn step_device_poll_interval(
     let ceiling = max(max_backoff_sec, rfc::DEFAULT_DEVICE_POLL_INTERVAL_SEC);
     match status {
         AuthorizationPending => { return min(base, ceiling), true; },
-        SlowDown => { return min(core::add_sat_i64(base, rfc::DEVICE_SLOW_DOWN_INCREMENT_SEC), ceiling), true; },
-        TransportError => { return min(core::add_sat_i64(base, base), ceiling), true; },
+        SlowDown => { return min(goose_core::add_sat_i64(base, rfc::DEVICE_SLOW_DOWN_INCREMENT_SEC), ceiling), true; },
+        TransportError => { return min(goose_core::add_sat_i64(base, base), ceiling), true; },
         Granted => { return current_interval_sec, false; },
         AccessDenied => { return current_interval_sec, false; },
         ExpiredToken => { return current_interval_sec, false; },

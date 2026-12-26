@@ -5,6 +5,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -269,24 +271,24 @@ fn main() {
         srv, "127.0.0.1", "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n", 1000, wire_out, stage,
     );
     // CHECK: wire1_ok=true has_ok=true
-    print("wire1_ok=", h1_ok, " has_ok=", core::contains(wire_out[..], "\"status\":\"ok\""), "\n");
+    print("wire1_ok=", h1_ok, " has_ok=", goose_core::contains(wire_out[..], "\"status\":\"ok\""), "\n");
 
     // 3. GET //users//42?tag=vip -> canonicalized path param + dispatch_dto
     let _o2, h2_ok = server::handle_connection_wire(
         srv, "127.0.0.1", "GET //users//42?tag=vip HTTP/1.1\r\nHost: localhost\r\n\r\n", 2000, wire_out, stage,
     );
     // CHECK: wire2_ok=true has_u=true
-    print("wire2_ok=", h2_ok, " has_u=", core::contains(wire_out[..], "\"id\":42,\"tag\":\"vip\""), "\n");
+    print("wire2_ok=", h2_ok, " has_u=", goose_core::contains(wire_out[..], "\"id\":42,\"tag\":\"vip\""), "\n");
 
     // 4. PATCH /items/7 and GET /v1/ping
     let _o3, h3_ok = server::handle_connection_wire(
         srv, "127.0.0.1", "PATCH /items/7 HTTP/1.1\r\nHost: localhost\r\n\r\n", 3000, wire_out, stage,
     );
-    let patch_ok = h3_ok && core::contains(wire_out[..], "\"status\":\"patched\"");
+    let patch_ok = h3_ok && goose_core::contains(wire_out[..], "\"status\":\"patched\"");
     let _o4, h4_ok = server::handle_connection_wire(
         srv, "127.0.0.1", "GET /v1/ping HTTP/1.1\r\nHost: localhost\r\n\r\n", 4000, wire_out, stage,
     );
-    let ping_ok = h4_ok && core::contains(wire_out[..], "\"status\":\"pong\"");
+    let ping_ok = h4_ok && goose_core::contains(wire_out[..], "\"status\":\"pong\"");
     // CHECK: patch_ping=true true
     print("patch_ping=", patch_ok, " ", ping_ok, "\n");
 
@@ -300,7 +302,7 @@ fn main() {
         stage,
     );
     // CHECK: auth401=true
-    print("auth401=", core::contains(wire_out[..], "401 Unauthorized"), "\n");
+    print("auth401=", goose_core::contains(wire_out[..], "401 Unauthorized"), "\n");
 
     let _o6, _ = server::handle_connection_wire(
         srv,
@@ -311,7 +313,7 @@ fn main() {
         stage,
     );
     // CHECK: auth201=true
-    print("auth201=", core::contains(wire_out[..], "\"id\":9,\"tag\":\"saved\""), "\n");
+    print("auth201=", goose_core::contains(wire_out[..], "\"id\":9,\"tag\":\"saved\""), "\n");
 
     // 6. Contract-driven handle_empty, handle_json, handle_query (including resizable array ResBody)
     var h_res = http::Response { .. };
@@ -328,7 +330,7 @@ fn main() {
         wire_out,
         stage,
     );
-    let c_note_ok = core::contains(wire_out[..], "\"id\":77,\"tag\":\"abc\"");
+    let c_note_ok = goose_core::contains(wire_out[..], "\"id\":77,\"tag\":\"abc\"");
     let _o8, _ = server::handle_connection_wire(
         srv,
         "127.0.0.1",
@@ -337,21 +339,21 @@ fn main() {
         wire_out,
         stage,
     );
-    let c_q_ok = core::contains(wire_out[..], "\"tag\":\"hi\"");
+    let c_q_ok = goose_core::contains(wire_out[..], "\"tag\":\"hi\"");
     // CHECK: contract_srv=true true true
-    print("contract_srv=", core::contains(h_res.body[..], "\"ready\""), " ", c_note_ok, " ", c_q_ok, "\n");
+    print("contract_srv=", goose_core::contains(h_res.body[..], "\"ready\""), " ", c_note_ok, " ", c_q_ok, "\n");
 
     // 7. Compile-time const for API table (`mount_api`/`dispatch_api`) + dto::NonEmpty/Positive + fn validate
     let _a1, _ = server::handle_connection_wire(
         srv, "127.0.0.1", "GET /api/ping HTTP/1.1\r\nHost: localhost\r\n\r\n", 9000, wire_out, stage,
     );
     let api_ping_ok = demo_ok && demo_next == 503 && demo_cid == 502 &&
-        core::contains(wire_out[..], "\"status\":\"app\"");
+        goose_core::contains(wire_out[..], "\"status\":\"app\"");
 
     let _a2, _ = server::handle_connection_wire(
         srv, "127.0.0.1", "GET /api/search?q=go HTTP/1.1\r\nHost: localhost\r\n\r\n", 9100, wire_out, stage,
     );
-    let api_search_ok = core::contains(wire_out[..], "\"id\":5,\"tag\":\"go\"");
+    let api_search_ok = goose_core::contains(wire_out[..], "\"id\":5,\"tag\":\"go\"");
 
     let _a3, _ = server::handle_connection_wire(
         srv,
@@ -361,8 +363,8 @@ fn main() {
         wire_out,
         stage,
     );
-    let api_create_ok = core::contains(wire_out[..], "201 Created") &&
-        core::contains(wire_out[..], "\"id\":3,\"tag\":\"pen\"");
+    let api_create_ok = goose_core::contains(wire_out[..], "201 Created") &&
+        goose_core::contains(wire_out[..], "\"id\":3,\"tag\":\"pen\"");
 
     // Empty name, non-positive count, or custom validate() rejection -> 400
     let _b1, _ = server::handle_connection_wire(
@@ -373,7 +375,7 @@ fn main() {
         wire_out,
         stage,
     );
-    let rej_empty = core::contains(wire_out[..], "400 Bad Request");
+    let rej_empty = goose_core::contains(wire_out[..], "400 Bad Request");
 
     let _b2, _ = server::handle_connection_wire(
         srv,
@@ -383,7 +385,7 @@ fn main() {
         wire_out,
         stage,
     );
-    let rej_zero = core::contains(wire_out[..], "400 Bad Request");
+    let rej_zero = goose_core::contains(wire_out[..], "400 Bad Request");
 
     let _b3, _ = server::handle_connection_wire(
         srv,
@@ -393,8 +395,8 @@ fn main() {
         wire_out,
         stage,
     );
-    let rej_val = core::contains(wire_out[..], "400 Bad Request") &&
-        core::contains(wire_out[..], "\"title\":\"banned_name\"");
+    let rej_val = goose_core::contains(wire_out[..], "400 Bad Request") &&
+        goose_core::contains(wire_out[..], "\"title\":\"banned_name\"");
     let owns_ok = server::api_route_count<DemoApi>() == 3 &&
         server::api_owns_id<DemoApi>(500, 500) &&
         server::api_owns_id<DemoApi>(502, 500) &&
@@ -408,7 +410,7 @@ fn main() {
         wire_out,
         stage,
     );
-    let rej_missing = core::contains(wire_out[..], "400 Bad Request");
+    let rej_missing = goose_core::contains(wire_out[..], "400 Bad Request");
 
     // CHECK: const_api=true true true true true true true true
     print(

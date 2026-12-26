@@ -10,6 +10,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace client = wing_client;
@@ -119,7 +121,7 @@ fn recv_until_substr(fd: i64, buf: u8[>..]&, needle: const u8[:], max_ms: i64 = 
     var tmp: u8[4096] = [0; 4096];
     let t0 = core::monotonic_now();
     loop {
-        if core::contains(buf[..], needle) { return true; }
+        if goose_core::contains(buf[..], needle) { return true; }
         let elapsed = core::as_millis(core::duration_since(core::monotonic_now(), t0));
         guard elapsed < max_ms else { return false; }
         let n = net::tcp_recv_slice(fd, tmp[..], 50);
@@ -215,10 +217,10 @@ fn client_ws_exchange_two_frames(port: u16) {
 
     var rx: u8[>..] = [];
     assert(recv_until_substr(fd, rx, "\r\n\r\n"));
-    assert(core::contains(rx[..], "HTTP/1.1 101 Switching Protocols"));
+    assert(goose_core::contains(rx[..], "HTTP/1.1 101 Switching Protocols"));
 
     var ws_cli = realtime::new_websocket_session(true);
-    let hdr_end = core::fast_find_crlfcrlf(rx[..]);
+    let hdr_end = goose_core::fast_find_crlfcrlf(rx[..]);
     assert(hdr_end >= 0);
     var trail: u8[>..] = [];
     if hdr_end + 4 < rx.len {
@@ -234,7 +236,7 @@ fn client_ws_exchange_two_frames(port: u16) {
     assert(send_all_fd(fd, w2[..]));
 
     assert(recv_until_substr(fd, trail, "WS_SRV:beta"));
-    assert(core::contains(trail[..], "WS_SRV:alpha"));
+    assert(goose_core::contains(trail[..], "WS_SRV:alpha"));
 
     var wclose: u8[..64] = [];
     realtime::close(ws_cli, 1000, "done", wclose);
@@ -259,7 +261,7 @@ fn client_expect_100_and_big_tx_and_h2c(port: u16) {
     assert(send_all_fd(fd2, "GET /big HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"));
     var rx2: u8[>..] = [];
     assert(recv_until_eof_with_pause(fd2, rx2, 1));
-    let hend = core::fast_find_crlfcrlf(rx2[..]);
+    let hend = goose_core::fast_find_crlfcrlf(rx2[..]);
     assert(hend >= 0 && rx2.len - (hend + 4) == 196608);
     assert(rx2[hend + 4] == 'A' && rx2[rx2.len - 1] == ('A' + ((196607 % 26) as u8)));
     net::tcp_close(fd2);
@@ -271,7 +273,7 @@ fn client_expect_100_and_big_tx_and_h2c(port: u16) {
     assert(send_all_fd(fd3, req3));
     var rx3: u8[>..] = [];
     assert(recv_until_substr(fd3, rx3, "H2C_LIVE_OK:/h2c"));
-    assert(core::contains(rx3[..], "101 Switching Protocols"));
+    assert(goose_core::contains(rx3[..], "101 Switching Protocols"));
     net::tcp_close(fd3);
 }
 
@@ -365,10 +367,10 @@ thread_fn tls_proxy_alpn_client_worker(cfg: TlsProxyClientCfg) {
         let nr = tls::transport_recv_slice(fd, slot, tmp[..], 200);
         if nr > 0 {
             got.append(tmp[..nr]);
-            if core::contains(got[..], "TLS_PROXY_OK") { break; }
+            if goose_core::contains(got[..], "TLS_PROXY_OK") { break; }
         }
     }
-    assert(core::contains(got[..], "TLS_PROXY_OK"));
+    assert(goose_core::contains(got[..], "TLS_PROXY_OK"));
     tr.close();
 }
 
@@ -483,7 +485,7 @@ fn test_static_jail_sni_router_edge_filter(t: lit::T&) {
         var trav_req = http::new_request("GET", "/../AGENTS.md");
         var trav_wire: u8[>..] = [];
         sub.assert_false(server::serve_static_jailed("rfc", trav_req, "text/plain", trav_wire), "traversal rejected");
-        sub.assert_true(core::contains(trav_wire[..], "403 Forbidden"), "traversal emits 403");
+        sub.assert_true(goose_core::contains(trav_wire[..], "403 Forbidden"), "traversal emits 403");
 
         var pct_wire: u8[>..] = [];
         sub.assert_false(
@@ -494,12 +496,12 @@ fn test_static_jail_sni_router_edge_filter(t: lit::T&) {
         var ok_req = http::new_request("GET", "/http.goose");
         var ok_wire: u8[>..] = [];
         sub.assert_true(server::serve_static_jailed("rfc", ok_req, "text/plain", ok_wire), "jailed file 200");
-        sub.assert_true(core::contains(ok_wire[..], "HTTP/1.1 200 OK"), "200 OK header");
+        sub.assert_true(goose_core::contains(ok_wire[..], "HTTP/1.1 200 OK"), "200 OK header");
 
-        let tag_pos = core::find(ok_wire[..], "ETag: ");
+        let tag_pos = goose_core::find(ok_wire[..], "ETag: ");
         sub.assert_ge(tag_pos, 0, "ETag header present");
         let after_tag = ok_wire[tag_pos + 6..];
-        let tag_end = core::find(after_tag, "\r\n");
+        let tag_end = goose_core::find(after_tag, "\r\n");
         sub.assert_gt(tag_end, 2, "ETag line ends cleanly");
         let etag_slice = after_tag[..tag_end];
 
@@ -507,19 +509,19 @@ fn test_static_jail_sni_router_edge_filter(t: lit::T&) {
         http::set_header(cond_req, "If-None-Match", etag_slice);
         var cond_wire: u8[>..] = [];
         sub.assert_true(server::serve_static_jailed("rfc", cond_req, "text/plain", cond_wire), "conditional ok");
-        sub.assert_true(core::contains(cond_wire[..], "304 Not Modified"), "ETag triggers 304");
+        sub.assert_true(goose_core::contains(cond_wire[..], "304 Not Modified"), "ETag triggers 304");
 
         var rng_req = http::new_request("GET", "/http.goose");
         http::set_header(rng_req, "Range", "bytes=0-15");
         var rng_wire: u8[>..] = [];
         sub.assert_true(server::serve_static_jailed("rfc", rng_req, "text/plain", rng_wire), "range 206 ok");
-        sub.assert_true(core::contains(rng_wire[..], "206 Partial Content"), "Range triggers 206");
+        sub.assert_true(goose_core::contains(rng_wire[..], "206 Partial Content"), "Range triggers 206");
 
         var bad_rng_req = http::new_request("GET", "/http.goose");
         http::set_header(bad_rng_req, "Range", "bytes=9999999-");
         var bad_rng_wire: u8[>..] = [];
         sub.assert_true(server::serve_static_jailed("rfc", bad_rng_req, "text/plain", bad_rng_wire), "416 emitted");
-        sub.assert_true(core::contains(bad_rng_wire[..], "416 "), "unsatisfiable Range triggers 416");
+        sub.assert_true(goose_core::contains(bad_rng_wire[..], "416 "), "unsatisfiable Range triggers 416");
 
         let lfd = net::tcp_listen("127.0.0.1", 0, 4);
         sub.assert_gt(lfd, 0, "static jail listen");
@@ -568,7 +570,7 @@ fn test_static_jail_sni_router_edge_filter(t: lit::T&) {
 
         let m_opt = server::match_route(tree, "OPTIONS", "*", params, canon_buf);
         let ok_opt = match m_opt {
-            OptionsStar o => core::contains(o.allow_header[..], "OPTIONS"),
+            OptionsStar o => goose_core::contains(o.allow_header[..], "OPTIONS"),
             _ => false,
         };
         sub.assert_true(ok_opt, "OPTIONS * returns OptionsStar instead of 405");
@@ -907,8 +909,8 @@ fn test_grpc_uncut_streaming_and_codecs(t: lit::T&) {
         sub.assert_true(grpc::feed_lpm_reader(reader, raw_bidi[..]), "feed bidi");
         let bst = grpc::dispatch_bidi_streaming_stage(h2_st, stage, sctx, 4, reader, writer);
         sub.assert_eq(bst.code, grpc::StatusCode.Ok, "dispatch_bidi_streaming_stage ok");
-        sub.assert_true(core::contains(writer.wire_buf[..], "XFORM:hello"), "non-echo bidi transform");
-        sub.assert_true(core::contains(writer.wire_buf[..], "XFORM_END"), "on_bidi_end emitted");
+        sub.assert_true(goose_core::contains(writer.wire_buf[..], "XFORM:hello"), "non-echo bidi transform");
+        sub.assert_true(goose_core::contains(writer.wire_buf[..], "XFORM_END"), "on_bidi_end emitted");
 
         // Connect frame decode
         var c_wire: u8[..64] = [];

@@ -17,6 +17,8 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import os;
 import core;
 import .internal;
@@ -234,9 +236,9 @@ fn resolve_host_ips(
     let n: i64 = net_internal::native_net_resolve_host(host, fam_i32, raw_buf[..]);
     guard n > 0 && n <= raw_buf.len else { return false; }
 
-    var tok = core::make_byte_tokenizer(raw_buf[..n], '\n');
+    var tok = goose_core::make_byte_tokenizer(raw_buf[..n], '\n');
     for _ in 1024 {
-        let line, more = core::token_next(tok);
+        let line, more = goose_core::token_next(tok);
         guard more else { break; }
         guard line.len > 0 else { continue; }
         var ip_entry: u8[..64] = [];
@@ -354,14 +356,14 @@ fn tcp_send2(fd: i64, hdr: const u8[:], payload: const u8[:]) -> i32 {
         guard s1 == (hdr.len as i32) else { return s1; }
         let s2 = net_internal::wasm_tcp_send(fd, payload);
         guard s2 > 0 else { return s1; }
-        return min(core::add_sat_i64(s1, s2), 2147483647) as i32;
+        return min(goose_core::add_sat_i64(s1, s2), 2147483647) as i32;
     }
     if net_internal::rio_hs_is_active(fd) {
         let s1 = net_internal::rio_hs_send(fd, hdr);
         guard s1 == (hdr.len as i32) else { return s1; }
         let s2 = net_internal::rio_hs_send(fd, payload);
         guard s2 > 0 else { return s1; }
-        return min(core::add_sat_i64(s1, s2), 2147483647) as i32;
+        return min(goose_core::add_sat_i64(s1, s2), 2147483647) as i32;
     }
     return net_internal::native_tcp_send2(fd, hdr, payload);
 }
@@ -420,7 +422,7 @@ fn tcp_recv_shared(fd: i64, buf: u8[..65536]&, max_len: i32 = 65536, timeout_ms:
 //    -1 : socket error (e.g. connection reset)
 fn tcp_recv<B>(fd: i64, out: B&, max_len: i32 = 4096, timeout_ms: u32 = 5000) -> i32 {
     guard fd > 0 else { return -1; }
-    let avail = core::sub_sat_i64(out.cap, out.len);
+    let avail = goose_core::sub_sat_i64(out.cap, out.len);
     guard avail > 0 else { return -1; }
     var buf: u8[16384] = [0; 16384];
     let req_max = min(16384, max(1, max_len)) as i64;
@@ -623,7 +625,7 @@ struct BackPressure {
 }
 
 fn backpressure_len(bp: const BackPressure&) -> i64 {
-    return core::sub_sat_i64(bp.data.len, bp.pending_removal);
+    return goose_core::sub_sat_i64(bp.data.len, bp.pending_removal);
 }
 
 // Queries whether outbound flow control is active (unsent data buffered in backpressure).
@@ -640,16 +642,16 @@ fn backpressure_clear(bp: BackPressure&) {
 fn backpressure_append(bp: BackPressure&, bytes: const u8[:]) -> bool {
     guard bytes.len > 0 else { return true; }
 
-    if core::add_sat_i64(bp.data.len, bytes.len) > bp.data.cap {
+    if goose_core::add_sat_i64(bp.data.len, bytes.len) > bp.data.cap {
         net_internal::backpressure_compact(bp);
     }
 
     guard bp.data.try_append(bytes) else {
-        bp.drop_count = core::add_sat_u64(bp.drop_count, 1);
+        bp.drop_count = goose_core::add_sat_u64(bp.drop_count, 1);
         return false;
     }
 
-    bp.total_buffered = core::add_sat_u64(bp.total_buffered, bytes.len as u64);
+    bp.total_buffered = goose_core::add_sat_u64(bp.total_buffered, bytes.len as u64);
     return true;
 }
 
@@ -667,7 +669,7 @@ fn async_socket_write(
 ) -> i32, bool {
     guard fd > 0 && !bp.closed else { return 0, false; }
     guard !bp.write_shut && !bp.shutdown_pending else {
-        bp.drop_count = core::add_sat_u64(bp.drop_count, 1);
+        bp.drop_count = goose_core::add_sat_u64(bp.drop_count, 1);
         return 0, false;
     }
 
@@ -703,7 +705,7 @@ fn async_socket_uncork(fd: i64, cork: core::CorkBuffer&, bp: BackPressure&) -> i
         }
         if sent_bp > 0 {
             net_internal::backpressure_erase(bp, sent_bp);
-            total_sent = core::add_sat_i64(total_sent, sent_bp);
+            total_sent = goose_core::add_sat_i64(total_sent, sent_bp);
         }
     }
 
@@ -720,7 +722,7 @@ fn async_socket_uncork(fd: i64, cork: core::CorkBuffer&, bp: BackPressure&) -> i
     guard sent_cork >= 0 else {
         return sent_cork, needs_poll;
     }
-    return core::add_sat_i64(total_sent, sent_cork) as i32, needs_poll;
+    return goose_core::add_sat_i64(total_sent, sent_cork) as i32, needs_poll;
 }
 
 // Drains backpressure queue upon writable event (POLL_WRITE).
@@ -881,7 +883,7 @@ fn tcp_accept_nonblocking(listener_fd: i64) -> i64 {
 //    -1 : socket error / connection reset
 fn tcp_recv_nonblocking<B>(fd: i64, out: B&) -> i32 {
     guard fd > 0 else { return -1; }
-    let avail = core::sub_sat_i64(out.cap, out.len);
+    let avail = goose_core::sub_sat_i64(out.cap, out.len);
     guard avail > 0 else { return -1; }
     var buf: u8[16384] = [0; 16384];
     let eff_max = min(16384, avail);
@@ -1081,7 +1083,7 @@ fn drain_backpressure(bp: BackpressureSlot&, sock_fd: i64) -> i64, bool {
     let pending = bp.buf[bp.offset..bp.len];
     let sent = tcp_send(sock_fd, pending);
     guard sent > 0 else { return sent, false; }
-    bp.offset = core::add_sat_i64(bp.offset, sent);
+    bp.offset = goose_core::add_sat_i64(bp.offset, sent);
     guard bp.offset >= bp.len else { return sent, false; }
     clear_backpressure_slot(bp);
     return sent, true;
@@ -1306,10 +1308,10 @@ fn udp_recvfrom_dual(
 }
 
 // Canonicalizes an IPv4 or IPv6 literal, collapsing IPv4-mapped IPv6 (`::ffff:a.b.c.d`) to IPv4.
-fn canonicalize_udp_peer_ip(raw: const u8[:]) -> core::IpAddr, bool {
-    let addr, ok = core::parse_ip_addr(raw);
+fn canonicalize_udp_peer_ip(raw: const u8[:]) -> url::IpAddr, bool {
+    let addr, ok = url::parse_ip_addr(raw);
     guard ok else { return addr, false; }
-    guard addr.family == core::IpFamily.V6 else { return addr, true; }
+    guard addr.family == url::IpFamily.V6 else { return addr, true; }
     var is_v4_mapped = addr.bytes[10] == 0xFF && addr.bytes[11] == 0xFF;
     for i in 10 {
         if addr.bytes[i] != 0 {
@@ -1317,7 +1319,7 @@ fn canonicalize_udp_peer_ip(raw: const u8[:]) -> core::IpAddr, bool {
         }
     }
     guard is_v4_mapped else { return addr, true; }
-    var v4 = core::IpAddr { family: core::IpFamily.V4, .. };
+    var v4 = url::IpAddr { family: url::IpFamily.V4, .. };
     for i in 4 {
         v4.bytes[i] = addr.bytes[12 + i];
     }
@@ -1343,7 +1345,7 @@ fn udp_exchange_dual(
     let expected_addr, ok_expected = canonicalize_udp_peer_ip(send_ip);
     guard ok_expected else { return -1; }
     guard tcp_init() else { return -1; }
-    let flags: i32 = if core::contains_byte(send_ip, ':') { 2 } else { 0 };
+    let flags: i32 = if goose_core::contains_byte(send_ip, ':') { 2 } else { 0 };
     let sock_fd = udp_open_dual("", 0, flags);
     guard sock_fd > 0 else { return -1; }
     defer tcp_close(sock_fd);
@@ -1356,7 +1358,7 @@ fn udp_exchange_dual(
     defer epoll_close(ep);
     guard epoll_add(ep, sock_fd, EPOLL_READ, 1) else { return -1; }
 
-    let deadline_ns = core::add_sat_i64(clock_ns(), (timeout_ms as i64) * 1000000);
+    let deadline_ns = goose_core::add_sat_i64(clock_ns(), (timeout_ms as i64) * 1000000);
     var efds:      i64[4]  = [0; 4];
     var eud:       u64[4]  = [0; 4];
     var eev:       u32[4]  = [0; 4];
@@ -1383,7 +1385,7 @@ fn udp_exchange_dual(
             continue;
         }
         let actual_addr, ok_actual = canonicalize_udp_peer_ip(peer_ip[..plen]);
-        if ok_actual && core::ip_addr_equals(actual_addr, expected_addr) {
+        if ok_actual && url::ip_addr_equals(actual_addr, expected_addr) {
             return got;
         }
     }

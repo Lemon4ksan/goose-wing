@@ -15,6 +15,8 @@
 namespace wing_net_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import .slowloris;
@@ -40,7 +42,7 @@ fn check_slowloris_deadlines(reader: net::HeaderReader&, elapsed_ns: i64) -> net
 }
 
 inline fn detect_header_end_across_chunks(reader: net::HeaderReader&, chunk: const u8[:]) -> bool {
-    if core::find(chunk, "\r\n\r\n") >= 0 {
+    if goose_core::find(chunk, "\r\n\r\n") >= 0 {
         return true;
     }
     var window: u8[..6] = [];
@@ -49,7 +51,7 @@ inline fn detect_header_end_across_chunks(reader: net::HeaderReader&, chunk: con
     if take_head > 0 {
         window.append(chunk[..take_head]);
     }
-    if core::find(window[..], "\r\n\r\n") >= 0 {
+    if goose_core::find(window[..], "\r\n\r\n") >= 0 {
         return true;
     }
     var combined: u8[..6] = [];
@@ -96,11 +98,11 @@ inline fn is_valid_connect_host(host: const u8[:]) -> bool {
     guard host.len > 0 else { return false; }
     if host[0] == '[' {
         guard host.len >= 4 && host[host.len - 1] == ']' else { return false; }
-        let _, ok_v6 = core::parse_ipv6_addr(host[1..^1]);
+        let _, ok_v6 = url::parse_ipv6_addr(host[1..^1]);
         return ok_v6;
     }
     if host.contains_byte(':') {
-        let _, ok_v6 = core::parse_ipv6_addr(host);
+        let _, ok_v6 = url::parse_ipv6_addr(host);
         return ok_v6;
     }
     return is_valid_unbracketed_host(host);
@@ -148,7 +150,7 @@ inline fn is_valid_connect_reason_phrase(reason: const u8[:]) -> bool {
 inline fn is_valid_connect_header_name(name: const u8[:]) -> bool {
     guard name.len > 0 else { return false; }
     for b in name {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
     return true;
 }
@@ -160,7 +162,7 @@ fn validate_connect_response_headers(hdr_block: const u8[:], disallow_body_frami
     var pos: i64 = 0;
     while pos >= 0 && pos < block_len {
         guard pos < hdr_block.len else { break; }
-        let rel_crlf = core::find(hdr_block[pos..], "\r\n");
+        let rel_crlf = goose_core::find(hdr_block[pos..], "\r\n");
         let end = pos + rel_crlf;
         guard rel_crlf > 0 && end >= pos && end <= hdr_block.len else { return false; }
         let line = hdr_block[pos..end];
@@ -187,14 +189,14 @@ fn parse_connect_response_block(buf: const u8[:]) -> i32, i64, net::ConnectTunne
     guard buf.len >= 12 else { return 0, 0, net::ConnectTunnelError.InvalidStatusLine; }
     guard buf.starts_with("HTTP/1.") else { return 0, 0, net::ConnectTunnelError.InvalidStatusLine; }
 
-    let delim_idx = core::find(buf, "\r\n\r\n");
+    let delim_idx = goose_core::find(buf, "\r\n\r\n");
     guard delim_idx >= 0 && delim_idx <= buf.len - 4 else { return 0, 0, net::ConnectTunnelError.MalformedHeaders; }
     let header_end_pos = delim_idx + 4;
     guard header_end_pos >= 4 && header_end_pos <= buf.len else {
         return 0, 0, net::ConnectTunnelError.MalformedHeaders;
     }
 
-    let first_crlf = core::find(buf[..header_end_pos], "\r\n");
+    let first_crlf = goose_core::find(buf[..header_end_pos], "\r\n");
     guard first_crlf >= 12 && first_crlf <= buf.len else { return 0, 0, net::ConnectTunnelError.MalformedHeaders; }
 
     let minor_ver = buf[7];
@@ -205,7 +207,7 @@ fn parse_connect_response_block(buf: const u8[:]) -> i32, i64, net::ConnectTunne
     let d0 = buf[9];
     let d1 = buf[10];
     let d2 = buf[11];
-    guard core::is_ascii_digit(d0) && core::is_ascii_digit(d1) && core::is_ascii_digit(d2) else {
+    guard goose_core::is_ascii_digit(d0) && goose_core::is_ascii_digit(d1) && goose_core::is_ascii_digit(d2) else {
         return 0, 0, net::ConnectTunnelError.InvalidStatusLine;
     }
     // RFC 9112 Section 4: Status Line - 3-digit status-code MUST be followed by a single SP
@@ -233,7 +235,7 @@ fn parse_connect_response_block(buf: const u8[:]) -> i32, i64, net::ConnectTunne
 fn has_final_connect_header_terminator(buf: const u8[:]) -> bool {
     var cur = buf;
     for _ in 5 {
-        let delim = core::find(cur, "\r\n\r\n");
+        let delim = goose_core::find(cur, "\r\n\r\n");
         guard delim >= 0 && delim <= cur.len - 4 else { return false; }
         let block_end = delim + 4;
         guard block_end >= 0 && block_end <= cur.len else { return true; }
@@ -258,13 +260,13 @@ fn socks5_expected_frame_len_ct(buf: const u8[:]) -> u32 {
     let atyp = buf[3] as u32;
     let domain_len = buf[4] as u32;
 
-    let is_v5_mask = core::ct_mask_u32(core::ct_eq_u32(ver, 0x05));
-    let m_ipv4 = core::ct_mask_u32(core::ct_eq_u32(atyp, 0x01));
-    let m_domain = core::ct_mask_u32(core::ct_eq_u32(atyp, 0x03));
-    let m_ipv6 = core::ct_mask_u32(core::ct_eq_u32(atyp, 0x04));
+    let is_v5_mask = goose_core::ct_mask_u32(goose_core::ct_eq_u32(ver, 0x05));
+    let m_ipv4 = goose_core::ct_mask_u32(goose_core::ct_eq_u32(atyp, 0x01));
+    let m_domain = goose_core::ct_mask_u32(goose_core::ct_eq_u32(atyp, 0x03));
+    let m_ipv6 = goose_core::ct_mask_u32(goose_core::ct_eq_u32(atyp, 0x04));
 
     // Domain name must contain 1..255 characters
-    let valid_domain_mask = m_domain & (~core::ct_mask_u32(core::ct_is_zero_u32(domain_len)));
+    let valid_domain_mask = m_domain & (~goose_core::ct_mask_u32(goose_core::ct_is_zero_u32(domain_len)));
 
     let len_ipv4:   u32 = 10;             // 4 header + 4 IPv4 + 2 port
     let len_domain: u32 = 7 + domain_len; // 4 header + 1 len + domain + 2 port
@@ -393,7 +395,7 @@ fn parse_bracketed_authority(
     guard close_i > 1 && close_i < trimmed.len else { return host_out, 0, false; }
     let inner = trimmed[1..close_i];
     var comp_buf: u8[..64] = [];
-    guard core::parse_and_compress_ipv6(inner, comp_buf) && host_out.try_set(inner) else {
+    guard url::parse_and_compress_ipv6(inner, comp_buf) && host_out.try_set(inner) else {
         return host_out, 0, false;
     }
     let after_bracket = close_i + 1;
@@ -425,7 +427,7 @@ fn is_valid_socks_domain(dom: const u8[:]) -> bool {
 
 inline fn classify_and_assign_socks_domain(dom: const u8[:], out: net::SocksTarget&) -> bool {
     guard is_valid_socks_domain(dom) else { return false; }
-    let lit_ip, is_lit = core::parse_ip_addr(dom);
+    let lit_ip, is_lit = url::parse_ip_addr(dom);
     if is_lit {
         out.is_ip_literal = true;
         out.ip = lit_ip;
@@ -433,11 +435,11 @@ inline fn classify_and_assign_socks_domain(dom: const u8[:], out: net::SocksTarg
     }
     // Reject non-canonical IPv4 (octal/hex/short/integer), scoped IPv6 (%zone), or malformed colon/bracket forms.
     guard !dom.contains_byte(':') && !dom.contains_byte('[') && !dom.contains_byte(']') &&
-          !core::is_ip_address_literal(dom) else {
+          !url::is_ip_address_literal(dom) else {
         return false;
     }
     out.is_ip_literal = false;
-    out.ip = core::IpAddr { .. };
+    out.ip = url::IpAddr { .. };
     return out.host.try_set(dom);
 }
 
@@ -454,14 +456,14 @@ inline fn decode_socks5_atyp_ipv4(buf: const u8[:], addr_off: i64, out: net::Soc
     let o1 = buf[addr_off + 1];
     let o2 = buf[addr_off + 2];
     let o3 = buf[addr_off + 3];
-    out.ip = core::IpAddr {
-        family: core::IpFamily.V4,
+    out.ip = url::IpAddr {
+        family: url::IpFamily.V4,
         bytes:  [o0, o1, o2, o3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     };
     out.is_ip_literal = true;
-    out.port = core::read_be_u16(buf, addr_off + 4);
+    out.port = goose_core::read_be_u16(buf, addr_off + 4);
     out.consumed = total;
-    guard core::format_ip_addr(out.ip, out.host) else { return net::SocksParseStatus.Invalid; }
+    guard url::format_ip_addr(out.ip, out.host) else { return net::SocksParseStatus.Invalid; }
     return net::SocksParseStatus.Ok;
 }
 
@@ -474,15 +476,15 @@ inline fn decode_socks5_atyp_ipv6(buf: const u8[:], addr_off: i64, out: net::Soc
     guard addr_off >= 0 else { return net::SocksParseStatus.Invalid; }
     let total = addr_off + 18;
     guard total >= addr_off && buf.len >= total else { return net::SocksParseStatus.NeedMore; }
-    var ip = core::IpAddr { family: core::IpFamily.V6, .. };
+    var ip = url::IpAddr { family: url::IpFamily.V6, .. };
     for i in 16 {
         ip.bytes[i] = buf[addr_off + i];
     }
     out.ip = ip;
     out.is_ip_literal = true;
-    out.port = core::read_be_u16(buf, addr_off + 16);
+    out.port = goose_core::read_be_u16(buf, addr_off + 16);
     out.consumed = total;
-    guard core::format_ip_addr(out.ip, out.host) else { return net::SocksParseStatus.Invalid; }
+    guard url::format_ip_addr(out.ip, out.host) else { return net::SocksParseStatus.Invalid; }
     return net::SocksParseStatus.Ok;
 }
 
@@ -502,7 +504,7 @@ inline fn decode_socks5_atyp_domain(buf: const u8[:], addr_off: i64, out: net::S
 
     let dom = buf[d_start..p_off];
     guard classify_and_assign_socks_domain(dom, out) else { return net::SocksParseStatus.Invalid; }
-    out.port = core::read_be_u16(buf, p_off);
+    out.port = goose_core::read_be_u16(buf, p_off);
     out.consumed = total;
     return net::SocksParseStatus.Ok;
 }
@@ -515,7 +517,7 @@ inline fn decode_socks5_atyp_domain(buf: const u8[:], addr_off: i64, out: net::S
 fn decode_socks5_atyp_target(buf: const u8[:], atyp_off: i64, out: net::SocksTarget&) -> net::SocksParseStatus {
     guard atyp_off >= 0 && atyp_off < buf.len else { return net::SocksParseStatus.NeedMore; }
     let atyp = buf[atyp_off];
-    let addr_off = core::add_sat_i64(atyp_off, 1);
+    let addr_off = goose_core::add_sat_i64(atyp_off, 1);
 
     if atyp == rfc::SOCKS5_ATYP_IPV4 {
         return decode_socks5_atyp_ipv4(buf, addr_off, out);
@@ -529,11 +531,11 @@ fn decode_socks5_atyp_target(buf: const u8[:], atyp_off: i64, out: net::SocksTar
     return net::SocksParseStatus.Unsupported;
 }
 
-inline fn append_socks5_addr_and_port(ip: const core::IpAddr&, port: u16, out: u8[..32]&) -> bool {
-    if ip.family == core::IpFamily.V6 {
+inline fn append_socks5_addr_and_port(ip: const url::IpAddr&, port: u16, out: u8[..32]&) -> bool {
+    if ip.family == url::IpFamily.V6 {
         let _ = out.try_push(rfc::SOCKS5_ATYP_IPV6);
         let _ = out.try_append(ip.bytes[..]);
-    } else if ip.family == core::IpFamily.V4 {
+    } else if ip.family == url::IpFamily.V4 {
         let _ = out.try_push(rfc::SOCKS5_ATYP_IPV4);
         let _ = out.try_append(ip.bytes[..4]);
     } else {
@@ -547,7 +549,7 @@ inline fn append_socks5_addr_and_port(ip: const core::IpAddr&, port: u16, out: u
 
 fn find_null_byte_bounded(buf: const u8[:], start: i64, max_len: i64) -> i64 {
     guard start >= 0 && max_len >= 0 else { return -1; }
-    let limit = min(buf.len, core::add_sat_i64(start, max_len));
+    let limit = min(buf.len, goose_core::add_sat_i64(start, max_len));
     var pos = start;
     while pos >= 0 && pos < limit {
         if buf[pos] == 0 { return pos; }
@@ -563,7 +565,7 @@ inline fn read_socks4a_domain_target(
 ) -> net::SocksParseStatus {
     let dom_null = find_null_byte_bounded(buf, dom_start, 256);
     if dom_null < 0 {
-        if buf.len >= core::add_sat_i64(dom_start, 256) { return net::SocksParseStatus.Invalid; }
+        if buf.len >= goose_core::add_sat_i64(dom_start, 256) { return net::SocksParseStatus.Invalid; }
         return net::SocksParseStatus.NeedMore;
     }
     guard dom_start >= 0 && dom_start <= dom_null && dom_null < buf.len else {
@@ -573,7 +575,7 @@ inline fn read_socks4a_domain_target(
     guard classify_and_assign_socks_domain(dom, out) else {
         return net::SocksParseStatus.Invalid;
     }
-    out.consumed = core::add_sat_i64(dom_null, 1);
+    out.consumed = goose_core::add_sat_i64(dom_null, 1);
     return net::SocksParseStatus.Ok;
 }
 
@@ -605,8 +607,8 @@ inline fn decode_connect_udp_pct_octet(
           p1 <= p3 && p3 <= host_part.len else {
         return false;
     }
-    guard core::is_ascii_hexdigit(host_part[p1]) &&
-          core::is_ascii_hexdigit(host_part[p2]) else {
+    guard goose_core::is_ascii_hexdigit(host_part[p1]) &&
+          goose_core::is_ascii_hexdigit(host_part[p2]) else {
         return false;
     }
     let decoded, ok_hex = host_part[p1..p3].parse_u8_hex();
@@ -646,7 +648,7 @@ fn decode_connect_udp_target_host(host_part: const u8[:], out_host: u8[..256]&) 
     guard saved_len >= 0 && out_host.len > saved_len else { return false; }
     let decoded_host = out_host[saved_len..];
     if decoded_host.contains_byte(':') {
-        let _, ok_v6 = core::parse_ipv6_addr(decoded_host);
+        let _, ok_v6 = url::parse_ipv6_addr(decoded_host);
         guard ok_v6 else { return false; }
     }
     committed = true;

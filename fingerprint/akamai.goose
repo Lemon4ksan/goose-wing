@@ -18,6 +18,7 @@
 namespace wing_fingerprint;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h2;
 import http.headers;
@@ -60,7 +61,7 @@ fn compute_akamai_hash<B>(fp: const AkamaiFingerprint&, out: B&) {
     let digest = core::md5(raw[..]);
     out.clear();
     for &b in digest {
-        core::format_u8_hex(b, out, false);
+        goose_core::format_u8_hex(b, out, false);
     }
 }
 

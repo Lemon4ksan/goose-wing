@@ -6,6 +6,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace cookie = wing_cookie;
@@ -64,8 +66,8 @@ fn decode_hex_into(hex_str: const u8[:], out: u8[>..]&) -> bool {
     guard (hex_str.len & 1) == 0 else { return false; }
     var i: i64 = 0;
     while i < hex_str.len {
-        let next_i = core::add_sat_i64(i, 2);
-        let b, ok = core::parse_u8_hex(hex_str[i..next_i]);
+        let next_i = goose_core::add_sat_i64(i, 2);
+        let b, ok = goose_core::parse_u8_hex(hex_str[i..next_i]);
         guard ok else {
             out.clear();
             return false;
@@ -97,9 +99,9 @@ fn parse_header_lines(raw: const u8[:], headers: http::HeaderMap&) -> bool {
     headers.clear();
     var committed = false;
     defer if !committed { headers.clear(); };
-    var tok = core::make_byte_tokenizer(raw, '\n');
+    var tok = goose_core::make_byte_tokenizer(raw, '\n');
     loop {
-        let ln, more = core::token_next(tok);
+        let ln, more = goose_core::token_next(tok);
         guard more else { break; }
         let line = ln.trim_end_byte('\r').trim_lws();
         guard line.len > 0 else { continue; }
@@ -243,7 +245,7 @@ fn build_named_bundle(name: const u8[:]) -> ProfileBundle, bool {
 }
 
 fn append_u16_list_body(vals: const u16[:], out: u8[>..]&) {
-    let byte_len = core::mul_sat_u64(vals.len as u64, 2) as u16;
+    let byte_len = goose_core::mul_sat_u64(vals.len as u64, 2) as u16;
     out.append_u16_be(byte_len);
     for v in vals {
         out.append_u16_be(v);
@@ -259,7 +261,7 @@ fn append_ext_payload(
     body.clear();
     if ext_id == EXT_SNI {
         let sni_len = sni.len as u64;
-        body.append_u16_be(core::add_sat_u64(sni_len, 3) as u16);
+        body.append_u16_be(goose_core::add_sat_u64(sni_len, 3) as u16);
         body.push(0);
         body.append_u16_be(sni_len as u16);
         body.append(sni);
@@ -273,11 +275,11 @@ fn append_ext_payload(
     } else if ext_id == EXT_ALPN {
         let a = b.profile.tls.alpn[..];
         let a_len = a.len as u64;
-        body.append_u16_be(core::add_sat_u64(a_len, 1) as u16);
+        body.append_u16_be(goose_core::add_sat_u64(a_len, 1) as u16);
         body.push(a_len as u8);
         body.append(a);
     } else if ext_id == EXT_SUPP_VERSIONS {
-        let ver_bytes = core::mul_sat_u64(b.profile.tls.supported_versions.len as u64, 2) as u8;
+        let ver_bytes = goose_core::mul_sat_u64(b.profile.tls.supported_versions.len as u64, 2) as u8;
         body.push(ver_bytes);
         for v in b.profile.tls.supported_versions {
             body.append_u16_be(v);
@@ -563,9 +565,9 @@ fn handle_redirect_cmd(rest: const u8[:], st: HarnessState&) {
 
 fn populate_cors_origins(csv: const u8[:], pol: security::CorsPolicy&) {
     guard csv.len > 0 && csv != "-" else { return; }
-    var tok = core::make_byte_tokenizer(csv, ',');
+    var tok = goose_core::make_byte_tokenizer(csv, ',');
     loop {
-        let item, more = core::token_next(tok);
+        let item, more = goose_core::token_next(tok);
         guard more else { break; }
         let _ = security::add_allowed_origin(pol, item);
     }
@@ -721,9 +723,9 @@ fn main() {
             print("ERR:READ_FILE");
             exit(2);
         }
-        var tok = core::make_byte_tokenizer(batch[..], '\n');
+        var tok = goose_core::make_byte_tokenizer(batch[..], '\n');
         loop {
-            let ln, more = core::token_next(tok);
+            let ln, more = goose_core::token_next(tok);
             guard more else { break; }
             guard dispatch_line(ln, st) else { break; }
         }

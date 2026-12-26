@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -2003,7 +2005,7 @@ fn test_x509_critical_ext_server_connect_and_akamai(t: lit::T&) {
         sub.assert_true(wants_close, "CONNECT request must set wants_close");
         sub.assert_eq(count, 1, "Only the CONNECT request was processed");
         sub.assert_eq(total_consumed, wire_in.len, "All post-CONNECT tunnel bytes consumed to prevent HTTP/1 pipelining smuggling");
-        sub.assert_true(core::contains(wire_out[..], "connection: close") || core::contains(wire_out[..], "Connection: close"), "CONNECT response must contain Connection: close");
+        sub.assert_true(goose_core::contains(wire_out[..], "connection: close") || goose_core::contains(wire_out[..], "Connection: close"), "CONNECT response must contain Connection: close");
     };
 
     t.run("parse_akamai_fingerprint rejects > 16 settings") { sub =>

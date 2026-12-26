@@ -9,6 +9,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
@@ -36,7 +38,7 @@ fn read_until_crlfcrlf(fd: i64, buf: u8[..4096]&) -> bool {
     for _ in 64 {
         let n = net::fd_recv(fd, tmp[..], 3000);
         guard n > 0 && buf.try_append(tmp[..n]) else { return false; }
-        if core::fast_find_crlfcrlf(buf[..]) >= 0 { return true; }
+        if goose_core::fast_find_crlfcrlf(buf[..]) >= 0 { return true; }
     }
     return false;
 }
@@ -78,7 +80,7 @@ fn tls_read_exact(fd: i64, slot: u16, dst: u8[:]) -> bool {
     while got < dst.len {
         let n = tls::transport_recv_slice(fd, slot, dst[got..], 5000);
         guard n > 0 else { return false; }
-        got = core::add_sat_i64(got, n);
+        got = goose_core::add_sat_i64(got, n);
     }
     return true;
 }
@@ -166,7 +168,7 @@ thread_fn h2_stream_server_worker(listener_fd: i64) {
             continue;
         }
         if hdr.frame_type == rfc::H2_FRAME_RST_STREAM && hdr.stream_id == 3 && pay.len == 4 {
-            let code = core::read_be_u32(pay[..], 0);
+            let code = goose_core::read_be_u32(pay[..], 0);
             if code == rfc::H2_ERR_CANCEL {
                 saw_rst_cancel = true;
             }

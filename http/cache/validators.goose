@@ -17,6 +17,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.headers;
 import http.cache.cache_control;
@@ -68,14 +69,14 @@ fn parse_etag(raw: const u8[:]) -> EntityTag {
 // Opaque tags must match byte-for-byte; weakness flags are ignored.
 fn weak_eq(a: EntityTag, b: EntityTag) -> bool {
     guard a.valid && b.valid else { return false; }
-    return core::equal_short(a.tag[..], b.tag[..]);
+    return goose_core::equal_short(a.tag[..], b.tag[..]);
 }
 
 // Performs strong comparison of two entity tags (RFC 9110 §8.8.3.2).
 // Requires that neither tag is weak and opaque tags match byte-for-byte.
 fn strong_eq(a: EntityTag, b: EntityTag) -> bool {
     guard a.valid && b.valid && !a.is_weak && !b.is_weak else { return false; }
-    return core::equal_short(a.tag[..], b.tag[..]);
+    return goose_core::equal_short(a.tag[..], b.tag[..]);
 }
 
 // Checks if cached ETag matches an incoming If-None-Match header (RFC 9110 §13.1.2).

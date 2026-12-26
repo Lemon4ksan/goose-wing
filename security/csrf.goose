@@ -16,6 +16,7 @@
 namespace wing_security;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import .policy_internal;
@@ -209,8 +210,8 @@ fn subtle_equal_ascii_fold(a: const u8[:], b: const u8[:]) -> bool {
     guard a.len == b.len else { return false; }
     var diff: u32 = 0;
     for i in a.len {
-        let ca = core::to_lower_ascii_byte(a[i]);
-        let cb = core::to_lower_ascii_byte(b[i]);
+        let ca = goose_core::ascii_to_lower(a[i]);
+        let cb = goose_core::ascii_to_lower(b[i]);
         diff |= (ca ^ cb);
     }
     return diff == 0;
@@ -239,7 +240,7 @@ fn validate_csrf_token(cookie_token: const u8[:], request_token: const u8[:]) ->
 fn mask_csrf_token<B>(mask: const u8[:], raw_secret: const u8[:], out: B&) -> bool {
     guard mask.len >= MIN_CSRF_TOKEN_LEN && mask.len == raw_secret.len else { return false; }
     guard is_nonzero_csrf_mask(mask) else { return false; }
-    guard core::mul_sat_i64(mask.len, 2) <= out.cap else { return false; }
+    guard goose_core::mul_sat_i64(mask.len, 2) <= out.cap else { return false; }
     guard out.try_set(mask) else { return false; }
     for i in mask.len { out.push(raw_secret[i] ^ mask[i]); }
     return true;
@@ -267,7 +268,7 @@ fn generate_masked_csrf_token<B>(raw_secret: const u8[:], out: B&) -> bool {
 // Rejects tokens < 16 bytes and all-zero masks (AUTH-21).
 fn verify_masked_csrf_token(masked_token: const u8[:], expected_unmasked: const u8[:]) -> bool {
     let n = expected_unmasked.len;
-    guard n >= MIN_CSRF_TOKEN_LEN && n <= masked_token.len && masked_token.len == core::mul_sat_i64(n, 2) else {
+    guard n >= MIN_CSRF_TOKEN_LEN && n <= masked_token.len && masked_token.len == goose_core::mul_sat_i64(n, 2) else {
         return false;
     }
     let mask = masked_token[..n];
@@ -299,10 +300,10 @@ fn extract_origin_from_url(url_or_origin: const u8[:]) -> const u8[:] {
     };
     guard scheme_len > 0 && scheme_len <= s.len else { return s[..0]; }
     let rest = s[scheme_len..];
-    let delim = core::find_byteset(rest, "/?#");
+    let delim = goose_core::find_byteset(rest, "/?#");
     let end_idx = if delim >= 0 && delim <= rest.len { delim } else { rest.len };
 
-    let origin_end = core::add_sat_i64(scheme_len, end_idx);
+    let origin_end = goose_core::add_sat_i64(scheme_len, end_idx);
     guard origin_end >= scheme_len && origin_end <= s.len else { return s[..0]; }
     let origin = s[..origin_end];
     guard extract_hostname_from_origin(origin).len > 0 else {
@@ -310,7 +311,7 @@ fn extract_origin_from_url(url_or_origin: const u8[:]) -> const u8[:] {
     }
     guard scheme_len <= origin.len else { return s[..0]; }
     let norm_host = security_internal::strip_default_origin_port(origin[scheme_len..], scheme_len == 8);
-    let norm_end = core::add_sat_i64(scheme_len, norm_host.len);
+    let norm_end = goose_core::add_sat_i64(scheme_len, norm_host.len);
     guard norm_end >= scheme_len && norm_end <= origin.len else { return s[..0]; }
     return origin[..norm_end];
 }

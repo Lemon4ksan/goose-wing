@@ -16,6 +16,8 @@
 namespace wing_server;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -53,7 +55,7 @@ fn validate_host_header_structure(host_val: const u8[:]) -> bool {
     let close_idx = host_val.index_of_byte(']');
     guard close_idx > 1 && close_idx < host_val.len else { return false; }
     var comp_buf: u8[..64] = [];
-    guard core::parse_and_compress_ipv6(host_val[1..close_idx], comp_buf) else { return false; }
+    guard url::parse_and_compress_ipv6(host_val[1..close_idx], comp_buf) else { return false; }
     guard close_idx + 1 < host_val.len else { return true; }
     guard host_val[close_idx + 1] == ':' else { return false; }
     return server_internal::validate_optional_host_port(host_val[close_idx + 2..]);
@@ -85,7 +87,7 @@ fn parse_http1_request_line<Req>(
     defer server_prof::lit_prof_leave(_prof);
     guard req_line.len >= 14 else { return false; }
 
-    let w0 = core::read_le_u64(req_line, 0);
+    let w0 = goose_core::read_le_u64(req_line, 0);
     let m_len, _ = server_internal::match_swar_method(w0);
     var sp1:  i64               = m_len;
     var verb: RequestTargetVerb = RequestTargetVerb.Regular;
@@ -118,7 +120,7 @@ fn parse_http1_request_line<Req>(
     guard server_internal::validate_request_target_chars(path_slice) else { return false; }
     guard server_internal::validate_http1_request_target_for_mode(path_slice, verb, target_mode) else { return false; }
 
-    let proto_u64 = core::read_le_u64(req_line, sp2 + 1);
+    let proto_u64 = goose_core::read_le_u64(req_line, sp2 + 1);
     guard proto_u64 == rfc::HTTP_VERSION_1_1_U64 || proto_u64 == rfc::HTTP_VERSION_1_0_U64 else { return false; }
     let _ = out_req.method.try_set(method_slice);
     let _ = out_req.url.try_set(path_slice);
@@ -244,7 +246,7 @@ fn parse_http1_wire_request_with_limits<Req>(
         return H1WireParseStatus.ContentTooLarge, 0;
     }
     let b_start = body_start_idx;
-    let total_consumed = core::add_sat_i64(b_start, cl_len);
+    let total_consumed = goose_core::add_sat_i64(b_start, cl_len);
     guard b_start >= 0 && b_start <= total_consumed && total_consumed <= wire.len else {
         return H1WireParseStatus.Incomplete, 0;
     }
@@ -268,15 +270,15 @@ fn parse_http1_wire_request_with_limits<Req>(
 fn parse_http1_wire_response<Res>(wire: const u8[:], out_res: Res&) -> bool, i64 {
     guard wire.len >= 4 else { return false, 0; }
 
-    let hdr_end = core::fast_find_crlfcrlf(wire);
-    let header_end_idx = core::add_sat_i64(hdr_end, 4);
+    let hdr_end = goose_core::fast_find_crlfcrlf(wire);
+    let header_end_idx = goose_core::add_sat_i64(hdr_end, 4);
     guard hdr_end >= 0 && header_end_idx >= 4 && header_end_idx <= 8192 && header_end_idx <= wire.len else {
         return false, 0;
     }
     let header_bytes = wire[..header_end_idx];
 
-    let line_end = core::find_crlf(header_bytes);
-    let rest_start = core::add_sat_i64(line_end, 2);
+    let line_end = goose_core::find_crlf(header_bytes);
+    let rest_start = goose_core::add_sat_i64(line_end, 2);
     guard line_end > 0 && line_end <= header_bytes.len && rest_start >= 2 && rest_start <= header_bytes.len else {
         return false, 0;
     }
@@ -336,7 +338,7 @@ fn parse_http1_wire_response<Res>(wire: const u8[:], out_res: Res&) -> bool, i64
     }
 
     if framing.has_cl {
-        let body_end = core::add_sat_i64(header_end_idx, framing.cl_len);
+        let body_end = goose_core::add_sat_i64(header_end_idx, framing.cl_len);
         guard framing.cl_len >= 0 && framing.cl_len <= MAX_SERVER_BODY_LIMIT &&
               header_end_idx <= body_end && body_end <= wire.len else {
             return false, 0;
@@ -445,7 +447,7 @@ fn send_iovec_array_all(fd: i64, arr: core::IoVecArray&) -> i32 {
         let sent = net::tcp_sendv(fd, cur);
         guard sent > 0 else { return if sent < 0 { sent } else { -1 }; }
         let s = sent as i64;
-        total_sent = if total_sent <= core::I64_MAX - s { total_sent + s } else { core::I64_MAX };
+        total_sent = if total_sent <= goose_core::I64_MAX - s { total_sent + s } else { goose_core::I64_MAX };
     }
     return min(total_sent, 0x7FFFFFFF) as i32;
 }
@@ -471,7 +473,7 @@ fn send_http1_response_iov<Res, B>(
     for i in n {
         let chunk = body_iov.iovec_get(i);
         let clen = chunk.len;
-        iov_total = if iov_total <= core::I64_MAX - clen { iov_total + clen } else { core::I64_MAX };
+        iov_total = if iov_total <= goose_core::I64_MAX - clen { iov_total + clen } else { goose_core::I64_MAX };
     }
     if !is_empty_status && http::has_header(res.headers, rfc::HEADER_CONTENT_LENGTH) {
         let cl_val, ok_cl = http::get_header(res.headers, rfc::HEADER_CONTENT_LENGTH).trim_lws().parse_u64_dec();
@@ -492,7 +494,7 @@ fn send_http1_response_iov<Res, B>(
                 let sent = send_iovec_array_all(fd, arr);
                 guard sent >= 0 else { return sent; }
                 let s = sent as i64;
-                total_sent = if total_sent <= core::I64_MAX - s { total_sent + s } else { core::I64_MAX };
+                total_sent = if total_sent <= goose_core::I64_MAX - s { total_sent + s } else { goose_core::I64_MAX };
                 arr = core::new_iovec_array();
             }
             arr.iovec_push(chunk);
@@ -501,7 +503,7 @@ fn send_http1_response_iov<Res, B>(
     if arr.iovec_count() > 0 {
         let sent = send_iovec_array_all(fd, arr);
         guard sent >= 0 else { return sent; }
-        total_sent = core::add_sat_i64(total_sent, sent);
+        total_sent = goose_core::add_sat_i64(total_sent, sent);
     }
     return min(total_sent, 0x7FFFFFFF) as i32;
 }

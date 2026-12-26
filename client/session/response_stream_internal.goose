@@ -16,6 +16,8 @@
 namespace wing_client_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -27,7 +29,6 @@ import http.headers.chunked;
 import http.altsvc;
 import http.hsts;
 import cookie.engine;
-import security.ssrf;
 import net.pool;
 import net.proxy;
 import net.transport;
@@ -63,7 +64,6 @@ namespace http3 = wing_http3;
 namespace net = wing_net;
 namespace quic = wing_quic;
 namespace rfc = wing_rfc;
-namespace security = wing_security;
 namespace tls = wing_tls;
 namespace wire = wing_wire;
 
@@ -232,14 +232,14 @@ fn stream_drain_decoded_buf(stream: client::ResponseStream&, dst: u8[:]) -> i64 
     }
     if copied >= 0 && copied < dst.len && g_h2_stream_spill_entries.len > 0 {
         let extra = stream_drain_h2_spill(stream, dst[copied..]);
-        copied = core::add_sat_i64(copied, extra);
+        copied = goose_core::add_sat_i64(copied, extra);
     }
     return copied;
 }
 
 fn stream_record_body_bytes(stream: client::ResponseStream&, added: i64) -> bool {
     guard added >= 0 else { return false; }
-    let next_total = core::add_sat_u64(stream.bytes_read, added as! u64);
+    let next_total = goose_core::add_sat_u64(stream.bytes_read, added as! u64);
     guard stream.max_body_bytes == 0 || next_total <= stream.max_body_bytes else {
         return false;
     }
@@ -251,9 +251,9 @@ fn stream_record_body_bytes(stream: client::ResponseStream&, added: i64) -> bool
 fn validate_h1_te_header_value(val: const u8[:], saw_chunked: bool&) -> bool {
     let trimmed = val.trim_lws();
     guard trimmed.len > 0 && http::validate_transfer_encoding_value(trimmed) else { return false; }
-    var tok = core::make_byte_tokenizer(trimmed, ',');
+    var tok = goose_core::make_byte_tokenizer(trimmed, ',');
     loop {
-        let piece, ok_t = core::token_next(tok);
+        let piece, ok_t = goose_core::token_next(tok);
         guard ok_t else { break; }
         let clean = piece.trim_lws();
         guard clean.len > 0 && !saw_chunked else { return false; }
@@ -370,11 +370,11 @@ fn parse_h1_head_block_into_stream(
     method:     const u8[:],
     out_stream: client::ResponseStream&,
 ) -> bool, bool {
-    let crlf = core::find_crlf(head_bytes);
+    let crlf = goose_core::find_crlf(head_bytes);
     guard crlf > 0 && crlf <= head_bytes.len else { return false, false; }
     var tmp_resp = http::Response { .. };
     guard wing::parse_h1_status_line(head_bytes[..crlf], tmp_resp) else { return false, false; }
-    let hdr_start = core::add_sat_i64(crlf, 2);
+    let hdr_start = goose_core::add_sat_i64(crlf, 2);
     if hdr_start >= 0 && hdr_start < head_bytes.len {
         guard wing::parse_h1_header_block(head_bytes[hdr_start..], tmp_resp) else {
             return false, false;
@@ -414,7 +414,7 @@ fn read_h1_response_head_abortable(
     var interim_count: i32      = 0;
     var scratch:       u8[4096] = [0; 4096];
     loop {
-        let sep = core::fast_find_crlfcrlf(out_stream.rx_buf[..]);
+        let sep = goose_core::fast_find_crlfcrlf(out_stream.rx_buf[..]);
         if sep >= 0 && sep <= out_stream.rx_buf.len {
             let body_off = sep + 4;
             let is_interim, ok_head = parse_h1_head_block_into_stream(
@@ -464,7 +464,7 @@ fn validate_h1_request_te(headers: const http::HeaderMap&) -> bool, bool {
 
 fn prepare_h1_stream_wire(
     req:            const http::Request&,
-    url_val:        const core::Url&,
+    url_val:        const url::Url&,
     head_wire:      u8[..4096]&,
     chunk_wire:     u8[>..]&,
     use_chunk_wire: bool&,
@@ -488,7 +488,7 @@ fn prepare_h1_stream_wire(
 fn send_h1_stream_request(
     conn:             net::PooledConnection&,
     req:              const http::Request&,
-    url_val:          const core::Url&,
+    url_val:          const url::Url&,
     timeout_ms:       u32,
     write_timeout_ms: i64,
     is_http1_0:       bool,
@@ -508,7 +508,7 @@ fn send_h1_stream_request(
                 rfc::STATUS_BAD_REQUEST, "stream", "Transfer-Encoding: chunked is prohibited on HTTP/1.0",
             );
         }
-        let v_pos = core::find(head_wire[..], " HTTP/1.1\r\n");
+        let v_pos = goose_core::find(head_wire[..], " HTTP/1.1\r\n");
         let v_off = v_pos + 8;
         if v_pos >= 0 && v_off >= 0 && v_off < head_wire.len {
             head_wire[v_off] = '0';
@@ -516,7 +516,7 @@ fn send_h1_stream_request(
     }
     guard !signal.aborted else { return make_abort_error(signal); }
     let wr_dl = if write_timeout_ms > 0 {
-        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(write_timeout_ms, 1000000))
+        goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(write_timeout_ms, 1000000))
     } else {
         0
     };
@@ -537,7 +537,7 @@ fn send_h1_stream_request(
 fn open_h1_response_stream(
     conn:       net::PooledConnection&,
     req:        const http::Request&,
-    url_val:    const core::Url&,
+    url_val:    const url::Url&,
     timeout_ms: u32,
     signal:     const client::AbortSignal&,
     out_stream: client::ResponseStream&,
@@ -549,7 +549,7 @@ fn open_h1_response_stream(
     session:    client::Session&,
     conn:       net::PooledConnection&,
     ctx:        const RequestExecutionContext&,
-    url_val:    const core::Url&,
+    url_val:    const url::Url&,
     timeout_ms: u32,
     signal:     const client::AbortSignal&,
     out_stream: client::ResponseStream&,
@@ -622,12 +622,12 @@ fn strip_h2_headers_fragment(flags: u8, payload: const u8[:]) -> const u8[:], bo
         guard payload.len >= 1 else { return "", false; }
         let pad_len = payload[0] as i64;
         start = 1;
-        guard core::add_sat_i64(start, pad_len) <= end else { return "", false; }
-        end = core::sub_sat_i64(end, pad_len);
+        guard goose_core::add_sat_i64(start, pad_len) <= end else { return "", false; }
+        end = goose_core::sub_sat_i64(end, pad_len);
     }
     if (flags & rfc::H2_FLAG_PRIORITY) != 0 {
-        guard core::add_sat_i64(start, 5) <= end else { return "", false; }
-        start = core::add_sat_i64(start, 5);
+        guard goose_core::add_sat_i64(start, 5) <= end else { return "", false; }
+        start = goose_core::add_sat_i64(start, 5);
     }
     guard start >= 0 && start <= end && end <= payload.len else { return "", false; }
     return payload[start..end], true;
@@ -661,10 +661,10 @@ fn handle_h2_stream_control_frame(
     }
     if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
         guard payload.len == 4 else { return false; }
-        let inc = (core::read_be_u32(payload, 0) & 0x7FFFFFFF) as i64;
+        let inc = (goose_core::read_be_u32(payload, 0) & 0x7FFFFFFF) as i64;
         guard inc > 0 else { return false; }
         if hdr.stream_id == 0 {
-            let next_win = core::add_sat_i64(conn.h2_peer_conn_send_window, inc);
+            let next_win = goose_core::add_sat_i64(conn.h2_peer_conn_send_window, inc);
             guard next_win <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
             conn.h2_peer_conn_send_window = next_win;
         }
@@ -1008,7 +1008,7 @@ fn pump_h2_stream_send_window_abortable(
             continue;
         }
         if hdr.stream_id == out_stream.h2_stream_id && hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && pay.len == 4 {
-            let inc = (core::read_be_u32(pay[..], 0) & 0x7FFFFFFF) as i64;
+            let inc = (goose_core::read_be_u32(pay[..], 0) & 0x7FFFFFFF) as i64;
             guard inc > 0 && stream_win <= 2147483647 - inc else {
                 return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 invalid stream WINDOW_UPDATE");
             }
@@ -1038,7 +1038,7 @@ fn send_h2_stream_body_abortable(
     guard ensure_h2_mux_slot(hpack_idx) else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "invalid HPACK slot");
     }
-    var stream_win: i64 = core::add_sat_i64(
+    var stream_win: i64 = goose_core::add_sat_i64(
         conn.h2_peer_initial_window_size, mux_take_stream_window(hpack_idx, stream_id),
     );
     let body_n = body.len;
@@ -1085,7 +1085,7 @@ fn open_h2_response_stream(
     session:    client::Session&,
     conn:       net::PooledConnection&,
     ctx:        const RequestExecutionContext&,
-    url_val:    const core::Url&,
+    url_val:    const url::Url&,
     is_https:   bool,
     timeout_ms: u32,
     signal:     const client::AbortSignal&,
@@ -1142,7 +1142,7 @@ fn open_h2_response_stream(
     }
     guard !signal.aborted else { return make_abort_error(signal); }
     let wr_dl = if session.write_timeout_ms > 0 {
-        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(session.write_timeout_ms, 1000000))
+        goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(session.write_timeout_ms, 1000000))
     } else {
         0
     };
@@ -1150,7 +1150,7 @@ fn open_h2_response_stream(
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/2 request headers");
     }
     mark_client_h2_preface_sent(conn, hpack_idx, shaping.h2);
-    let next_sid = core::add_sat_u64(stream_id, 2);
+    let next_sid = goose_core::add_sat_u64(stream_id, 2);
     if next_sid > rfc::H2_MAX_STREAM_ID {
         conn.next_h2_stream_id = 0x80000001;
         conn.no_new_exchanges = true;
@@ -1201,7 +1201,7 @@ fn read_h1_fixed_chunk(
     signal: const client::AbortSignal&,
 ) -> i64, client::ResponseStreamReadStatus {
     let cl_u64 = max(0, stream.content_length) as u64;
-    let rem_u64 = core::sub_sat_u64(cl_u64, stream.bytes_read);
+    let rem_u64 = goose_core::sub_sat_u64(cl_u64, stream.bytes_read);
     if rem_u64 == 0 {
         stream.completed = true;
         return 0, client::ResponseStreamReadStatus.Eof;
@@ -1242,7 +1242,7 @@ fn pump_buffered_h1_chunked(
     );
     guard ok_dec else { return 0, client::ResponseStreamReadStatus.Error, true; }
     if consumed > 0 { stream.rx_buf.compact_wire_buffer(consumed); }
-    let emitted = core::sub_sat_i64(stream.decoded_buf.len, before);
+    let emitted = goose_core::sub_sat_i64(stream.decoded_buf.len, before);
     guard stream_record_body_bytes(stream, emitted) else {
         return 0, client::ResponseStreamReadStatus.Error, true;
     }
@@ -1332,7 +1332,7 @@ fn apply_h2_stream_data_frame(
         return false;
     }
     if data.len > 0 {
-        let free_cap = core::sub_sat_i64(stream.decoded_buf.cap, stream.decoded_buf.len);
+        let free_cap = goose_core::sub_sat_i64(stream.decoded_buf.cap, stream.decoded_buf.len);
         if data.len <= free_cap {
             guard stream.decoded_buf.try_append(data) else { return false; }
         } else {
@@ -1345,8 +1345,8 @@ fn apply_h2_stream_data_frame(
         }
     }
     if hdr.length > 0 {
-        stream.h2_pending_conn_wu = core::add_sat_u32(stream.h2_pending_conn_wu, hdr.length);
-        stream.h2_pending_strm_wu = core::add_sat_u32(stream.h2_pending_strm_wu, hdr.length);
+        stream.h2_pending_conn_wu = goose_core::add_sat_u32(stream.h2_pending_conn_wu, hdr.length);
+        stream.h2_pending_strm_wu = goose_core::add_sat_u32(stream.h2_pending_strm_wu, hdr.length);
     }
     if is_end {
         stream.completed = true;
@@ -1466,7 +1466,7 @@ fn close_redirect_hop_stream(session: client::Session&, stream: client::Response
         let can_reuse = !stream.h2_saw_goaway && !stream.h2_retire_conn && !conn.no_new_exchanges &&
             conn.rx_buf.try_set(stream.rx_buf[..]);
         if can_reuse {
-            let now_ns = core::mul_sat_i64(client::effective_clock_us(session), 1000);
+            let now_ns = goose_core::mul_sat_i64(client::effective_clock_us(session), 1000);
             session.pool.release_connection(conn_id, now_ns);
             return;
         }
@@ -1543,7 +1543,7 @@ fn read_h3_body_chunk(
             return 0, client::ResponseStreamReadStatus.Error;
         }
         let slice_ns = (STREAM_ABORT_POLL_SLICE_MS as i64) * 1000000;
-        let slice_dl = if now_ns <= core::I64_MAX - slice_ns { now_ns + slice_ns } else { core::I64_MAX };
+        let slice_dl = if now_ns <= goose_core::I64_MAX - slice_ns { now_ns + slice_ns } else { goose_core::I64_MAX };
         let step_dl = min(deadline_ns, slice_dl);
         guard h3_ep_step_io(slot, step_dl, stream.h3_stream_id, true) else {
             h3_ep_close_slot(s_idx);
@@ -1592,14 +1592,14 @@ fn populate_opened_h3_stream(
     session.last_tls_used = true;
     let _ = session.last_tls_alpn.try_set("h3");
     slot.last_used_ns = core::sim_now_ns();
-    slot.in_use = core::add_sat_i64(slot.in_use, 1) as i32;
+    slot.in_use = goose_core::add_sat_i64(slot.in_use, 1) as i32;
     return http::Error { .. };
 }
 
 fn open_h3_response_stream(
     session:    client::Session&,
     ctx:        const RequestExecutionContext&,
-    url_val:    const core::Url&,
+    url_val:    const url::Url&,
     slot_idx:   i64,
     timeout_ms: u32,
     signal:     const client::AbortSignal&,
@@ -1644,7 +1644,7 @@ fn open_h3_response_stream(
             return http::make_error(rfc::STATUS_GATEWAY_TIMEOUT, "http3", "HTTP/3 response header timeout");
         }
         let slice_ns = (STREAM_ABORT_POLL_SLICE_MS as i64) * 1000000;
-        let slice_dl = if now_ns <= core::I64_MAX - slice_ns { now_ns + slice_ns } else { core::I64_MAX };
+        let slice_dl = if now_ns <= goose_core::I64_MAX - slice_ns { now_ns + slice_ns } else { goose_core::I64_MAX };
         let step_dl = min(deadline_ns, slice_dl);
         guard h3_ep_step_io(slot, step_dl, q_sid, true) else {
             h3_ep_close_slot(slot_idx);
@@ -1656,7 +1656,7 @@ fn open_h3_response_stream(
 fn try_acquire_stream_h3_slot(
     session:     client::Session&,
     ctx:         const RequestExecutionContext&,
-    url_val:     const core::Url&,
+    url_val:     const url::Url&,
     proxy_chain: const net::ProxyChain&,
     now_sec:     i64,
     signal:      const client::AbortSignal&,
@@ -1683,7 +1683,7 @@ fn try_acquire_stream_h3_slot(
             return -1, true, http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 handshake failed");
         }
         if st == 0 {
-            let dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(hs_tmo_ms, 1000000));
+            let dl = goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(hs_tmo_ms, 1000000));
             let est, _ = h3_ep_drive_handshake_until(slot_idx, dl);
             if !est {
                 h3_ep_close_slot(slot_idx);
@@ -1700,7 +1700,7 @@ fn try_acquire_stream_h3_slot(
         return -1, false, http::Error { .. };
     }
     let delay_ms = max(session.quic_race_delay_ms, 0);
-    let race_dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(delay_ms, 1000000));
+    let race_dl = goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(delay_ms, 1000000));
     let slot_idx, st = h3_begin_pooled_or_race(
         session, url_val, origin_buf[..], target_h3, now_sec, hs_tmo_ms, race_dl, iso_hash,
     );
@@ -1715,14 +1715,14 @@ fn try_acquire_stream_h3_slot(
 fn open_single_stream_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
-    url_val:     const core::Url&,
+    url_val:     const url::Url&,
     proxy_url:   const u8[:],
     proxy_chain: const net::ProxyChain&,
     now_us:      i64,
     signal:      const client::AbortSignal&,
     out_stream:  client::ResponseStream&,
 ) -> http::Error {
-    let now_ns = core::mul_sat_i64(now_us, 1000);
+    let now_ns = goose_core::mul_sat_i64(now_us, 1000);
     let now_sec = div_euclid(now_us, 1000000);
     let now_ms = div_euclid(now_us, 1000);
     let read_tmo = calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, ctx.timeout_ms);
@@ -1740,13 +1740,13 @@ fn open_single_stream_hop(
     let h3_slot, used_h3, h3_err = try_acquire_stream_h3_slot(session, ctx, url_val, proxy_chain, now_sec, signal);
     if used_h3 {
         guard http::ok(h3_err) else { return h3_err; }
-        let h3_d_us = div_euclid(core::sub_sat_i64(core::sim_now_ns(), h3_t0), 1000);
-        ctx.timings.ssl_us = core::add_sat_i64(ctx.timings.ssl_us, h3_d_us);
+        let h3_d_us = div_euclid(goose_core::sub_sat_i64(core::sim_now_ns(), h3_t0), 1000);
+        ctx.timings.ssl_us = goose_core::add_sat_i64(ctx.timings.ssl_us, h3_d_us);
         let h3_w0 = core::sim_now_ns();
         let o_err = open_h3_response_stream(session, ctx, url_val, h3_slot, read_tmo, signal, out_stream);
         guard http::ok(o_err) else { return o_err; }
-        ctx.timings.wait_us = core::add_sat_i64(
-            ctx.timings.wait_us, div_euclid(core::sub_sat_i64(core::sim_now_ns(), h3_w0), 1000),
+        ctx.timings.wait_us = goose_core::add_sat_i64(
+            ctx.timings.wait_us, div_euclid(goose_core::sub_sat_i64(core::sim_now_ns(), h3_w0), 1000),
         );
         out_stream.active = true;
         return http::Error { .. };
@@ -1757,7 +1757,7 @@ fn open_single_stream_hop(
         session, ctx, url_val, proxy_url, proxy_chain, now_sec, now_ms, now_ns, signal,
     );
     guard http::ok(dial_err) else { return dial_err; }
-    let dial_us = div_euclid(core::sub_sat_i64(core::sim_now_ns(), dial_t0), 1000);
+    let dial_us = div_euclid(goose_core::sub_sat_i64(core::sim_now_ns(), dial_t0), 1000);
     var committed = false;
     defer if !committed {
         session.pool.close_pooled_connection(conn_id);
@@ -1771,9 +1771,9 @@ fn open_single_stream_hop(
     let conn .= session.pool.conns[c_idx];
     record_session_transport_meta(session, conn);
     if session.last_tls_used {
-        ctx.timings.ssl_us = core::add_sat_i64(ctx.timings.ssl_us, dial_us);
+        ctx.timings.ssl_us = goose_core::add_sat_i64(ctx.timings.ssl_us, dial_us);
     } else {
-        ctx.timings.connect_us = core::add_sat_i64(ctx.timings.connect_us, dial_us);
+        ctx.timings.connect_us = goose_core::add_sat_i64(ctx.timings.connect_us, dial_us);
     }
     let wait_t0 = core::sim_now_ns();
     let head_err = if conn.protocol == net::NegotiatedProtocol.Http2 {
@@ -1782,8 +1782,8 @@ fn open_single_stream_hop(
         open_h1_response_stream(session, conn, ctx, url_val, read_tmo, signal, out_stream)
     };
     guard http::ok(head_err) else { return head_err; }
-    ctx.timings.wait_us = core::add_sat_i64(
-        ctx.timings.wait_us, div_euclid(core::sub_sat_i64(core::sim_now_ns(), wait_t0), 1000),
+    ctx.timings.wait_us = goose_core::add_sat_i64(
+        ctx.timings.wait_us, div_euclid(goose_core::sub_sat_i64(core::sim_now_ns(), wait_t0), 1000),
     );
     if session.h3_session_tag == 0 {
         session.h3_session_tag = client::alloc_client_session_tag();
@@ -1798,7 +1798,7 @@ fn open_single_stream_hop(
 fn step_stream_pipeline_hop(
     session:    client::Session&,
     ctx:        RequestExecutionContext&,
-    url_val:    core::Url&,
+    url_val:    url::Url&,
     proxy_url:  u8[..256]&,
     signal:     const client::AbortSignal&,
     noop:       wire::NoOpStage&,
@@ -1857,8 +1857,8 @@ fn step_stream_pipeline_hop(
     close_redirect_hop_stream(session, out_stream);
     out_stream = client::ResponseStream { .. };
     guard follow else { return false, redir_err; }
-    ctx.redirect_us = core::add_sat_i64(
-        ctx.redirect_us, core::sub_sat_i64(client::effective_clock_us(session), hop_us),
+    ctx.redirect_us = goose_core::add_sat_i64(
+        ctx.redirect_us, goose_core::sub_sat_i64(client::effective_clock_us(session), hop_us),
     );
     guard ctx.url_chain.len > 0 else {
         return false, http::make_error(rfc::STATUS_BAD_REQUEST, "redirect", "redirect chain empty");
@@ -1879,7 +1879,7 @@ fn open_stream_with_pipeline(
     session.last_total_us = 0;
     guard !signal.aborted else { return make_abort_error(signal); }
     let now_us = client::effective_clock_us(session);
-    var url_val = core::Url { .. };
+    var url_val = url::Url { .. };
     var proxy_url: u8[..256] = [];
     var proxy_chain = net::ProxyChain { .. };
     let prep0 = prepare_stream_url_and_proxy(
@@ -1909,12 +1909,12 @@ fn prepare_stream_url_and_proxy(
     session:       client::Session&,
     req:           const http::Request&,
     now_sec:       i64,
-    out_url:       core::Url&,
+    out_url:       url::Url&,
     out_proxy_url: u8[..256]&,
     out_proxy:     net::ProxyChain&,
 ) -> http::Error {
-    var parsed, url_err = core::parse_url(req.url[..]);
-    guard url_err == core::UrlParseError.None && parsed.valid && parsed.is_http_or_https() else {
+    var parsed, url_err = url::parse(req.url[..]);
+    guard url_err == url::ParseError.None && parsed.valid && parsed.is_http_or_https() else {
         return http::make_error(rfc::STATUS_BAD_REQUEST, "stream", "invalid request URL");
     }
     if session.enable_hsts && parsed.scheme() == "http" && session.hsts.is_hsts_host(parsed.hostname(), now_sec) {
@@ -1947,7 +1947,7 @@ fn prepare_stream_url_and_proxy(
 fn acquire_stream_pooled_conn_with_ctx(
     session:     client::Session&,
     ctx:         const RequestExecutionContext&,
-    url_val:     const core::Url&,
+    url_val:     const url::Url&,
     proxy_url:   const u8[:],
     proxy_chain: const net::ProxyChain&,
     now_sec:     i64,
@@ -1997,7 +1997,7 @@ fn acquire_stream_pooled_conn_with_ctx(
 fn acquire_stream_pooled_conn(
     session:     client::Session&,
     req:         const http::Request&,
-    url_val:     const core::Url&,
+    url_val:     const url::Url&,
     proxy_url:   const u8[:],
     proxy_chain: const net::ProxyChain&,
     now_sec:     i64,
@@ -2016,7 +2016,7 @@ fn read_h1_mmap_response(
     conn:     net::PooledConnection&,
     conn_id:  i32,
     ctx:      const RequestExecutionContext&,
-    url_val:  const core::Url&,
+    url_val:  const url::Url&,
     out_resp: http::Response&,
     released: bool&,
 ) -> bool {
@@ -2065,8 +2065,8 @@ fn read_h1_mmap_response(
         http::copy_headers(ctx.headers, out_resp.sent_headers);
         if keep_alive && !session.http1_0 && conn.rx_buf.len == 0 && !conn.source_exhausted {
             let clk_us = client::effective_clock_us(session);
-            let rel_ns = if clk_us >= core::I64_MAX / 1000 {
-                core::I64_MAX
+            let rel_ns = if clk_us >= goose_core::I64_MAX / 1000 {
+                goose_core::I64_MAX
             } else if clk_us <= 0 {
                 0
             } else {
@@ -2084,7 +2084,7 @@ fn send_h1_mmap_upload(
     session:  client::Session&,
     conn_id:  i32,
     ctx:      const RequestExecutionContext&,
-    url_val:  const core::Url&,
+    url_val:  const url::Url&,
     mf:       const core::MmapFile&,
     out_resp: http::Response&,
 ) -> bool {
@@ -2104,7 +2104,7 @@ fn send_h1_mmap_upload(
     var req_target: u8[..2048] = [];
     guard format_h2_request_target_path(url_val, req_target) else { return false; }
     var host_buf: u8[..300] = [];
-    core::format_outgoing_host(url_val, host_buf);
+    url::format_outgoing_host(url_val, host_buf);
     var head_wire: u8[..65536] = [];
     let ver: const u8[:] = if session.http1_0 { "HTTP/1.0" } else { "HTTP/1.1" };
     guard wire::encode_h1_request(
@@ -2114,7 +2114,7 @@ fn send_h1_mmap_upload(
         return false;
     }
     let wr_dl = if session.write_timeout_ms > 0 {
-        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(session.write_timeout_ms, 1000000))
+        goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(session.write_timeout_ms, 1000000))
     } else {
         0
     };
@@ -2143,7 +2143,7 @@ fn send_h2_mmap_upload_chunks(
     mf:         const core::MmapFile&,
     out_stream: client::ResponseStream&,
 ) -> bool {
-    var stream_win: i64 = core::add_sat_i64(
+    var stream_win: i64 = goose_core::add_sat_i64(
         conn.h2_peer_initial_window_size, mux_take_stream_window(hpack_idx, stream_id),
     );
     var sig = client::AbortSignal { .. };
@@ -2187,7 +2187,7 @@ fn send_h2_mmap_upload(
     session:  client::Session&,
     conn_id:  i32,
     ctx:      const RequestExecutionContext&,
-    url_val:  const core::Url&,
+    url_val:  const url::Url&,
     mf:       const core::MmapFile&,
     out_resp: http::Response&,
 ) -> bool {
@@ -2225,7 +2225,7 @@ fn send_h2_mmap_upload(
     }
     let eff_tmo = calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, ctx.timeout_ms);
     let wr_dl = if session.write_timeout_ms > 0 {
-        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(session.write_timeout_ms, 1000000))
+        goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(session.write_timeout_ms, 1000000))
     } else {
         0
     };
@@ -2248,7 +2248,7 @@ fn send_h2_mmap_upload(
     guard send_h2_mmap_upload_chunks(session, conn, hpack_idx, stream_id, eff_tmo, wr_dl, mf, tmp_stream) else {
         return false;
     }
-    let next_sid = core::add_sat_u64(stream_id, 2);
+    let next_sid = goose_core::add_sat_u64(stream_id, 2);
     if next_sid > rfc::H2_MAX_STREAM_ID {
         conn.next_h2_stream_id = 0x80000001;
         conn.no_new_exchanges = true;
@@ -2267,7 +2267,7 @@ fn send_h2_mmap_upload(
     out_resp.effective_url = copy(url_val.href);
     http::copy_headers(ctx.headers, out_resp.sent_headers);
     if !conn.no_new_exchanges {
-        session.pool.release_connection(conn_id, core::mul_sat_i64(client::effective_clock_us(session), 1000));
+        session.pool.release_connection(conn_id, goose_core::mul_sat_i64(client::effective_clock_us(session), 1000));
         released = true;
     }
     return true;
@@ -2278,7 +2278,7 @@ fn wait_h3_mmap_response(
     slot:        H3PooledEndpointSlot&,
     q_sid:       u64,
     ctx:         const RequestExecutionContext&,
-    url_val:     const core::Url&,
+    url_val:     const url::Url&,
     deadline_ns: i64,
     out_resp:    http::Response&,
 ) -> bool {
@@ -2312,7 +2312,7 @@ fn send_h3_mmap_upload(
     session:  client::Session&,
     slot_idx: i64,
     ctx:      const RequestExecutionContext&,
-    url_val:  const core::Url&,
+    url_val:  const url::Url&,
     mf:       const core::MmapFile&,
     out_resp: http::Response&,
 ) -> bool {
@@ -2326,7 +2326,7 @@ fn send_h3_mmap_upload(
     var path_buf: u8[..2048] = [];
     guard format_h2_request_target_path(url_val, path_buf) else { return false; }
     var auth_buf: u8[..300] = [];
-    core::format_outgoing_host(url_val, auth_buf);
+    url::format_outgoing_host(url_val, auth_buf);
     var hop_hdrs = http::HeaderMap { .. };
     http::copy_headers(ctx.headers, hop_hdrs);
     http::remove_header_by_name(hop_hdrs, "transfer-encoding");
@@ -2370,7 +2370,7 @@ fn execute_file_upload_internal(
     defer core::mmap_file_close(mf);
 
     let now_us = client::effective_clock_us(session);
-    var url_val = core::Url { .. };
+    var url_val = url::Url { .. };
     var proxy_url: u8[..256] = [];
     var proxy_chain = net::ProxyChain { .. };
     let prep_err = prepare_stream_url_and_proxy(
@@ -2444,7 +2444,7 @@ fn execute_file_upload_internal(
 
     let conn_id, dial_err = acquire_stream_pooled_conn_with_ctx(
         session, ctx, url_val, proxy_url[..], proxy_chain,
-        div_euclid(now_us, 1000000), div_euclid(now_us, 1000), core::mul_sat_i64(now_us, 1000), empty_sig,
+        div_euclid(now_us, 1000000), div_euclid(now_us, 1000), goose_core::mul_sat_i64(now_us, 1000), empty_sig,
     );
     guard http::ok(dial_err) else { return resp, dial_err; }
     let c_idx = session.pool.find_connection_index(conn_id);

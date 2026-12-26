@@ -10,6 +10,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing.net.goose_io;
 
 namespace core = wing_core;
@@ -141,7 +143,7 @@ fn test_deferred_bad_address_dial() {
                 }
             },
             PassEnd => {
-                probe.pass_ends = core::add_sat_i64(probe.pass_ends, 1);
+                probe.pass_ends = goose_core::add_sat_i64(probe.pass_ends, 1);
                 if probe.closed_a_ok {
                     probe.stale_after_cls = (loop_ref.user(probe.lnk_a) == 0) &&
                         (loop_ref.send(probe.lnk_a, "x") == goose_io::SendStatus.Closed);
@@ -257,7 +259,7 @@ fn test_tcp_loopback_and_half_close() {
                 }
             },
             PassEnd => {
-                st.pass_ends = core::add_sat_i64(st.pass_ends, 1);
+                st.pass_ends = goose_core::add_sat_i64(st.pass_ends, 1);
             },
             _ => {},
         };
@@ -294,7 +296,7 @@ fn test_episode_writable_and_tick() {
     assert(ok_v && la.is_valid() && lb.is_valid());
     io.pause_reading(lb, true);
     let t0 = io.now_ms();
-    io.tick_by(core::add_sat_i64(t0, 5));
+    io.tick_by(goose_core::add_sat_i64(t0, 5));
 
     var probe = EpisodeProbe { tx_link: la, rx_link: lb, .. };
     var chunk_16k: u8[16384] = [0x5A; 16384];
@@ -329,12 +331,12 @@ fn test_episode_writable_and_tick() {
             },
             Data d => {
                 if d.link.same(probe.rx_link) {
-                    probe.rx_bytes = core::add_sat_i64(probe.rx_bytes, d.bytes.len);
+                    probe.rx_bytes = goose_core::add_sat_i64(probe.rx_bytes, d.bytes.len);
                 }
             },
             Writable w => {
                 if w.link.same(probe.tx_link) {
-                    probe.writable_cnt = core::add_sat_i64(probe.writable_cnt, 1);
+                    probe.writable_cnt = goose_core::add_sat_i64(probe.writable_cnt, 1);
                     probe.room_on_write = loop_ref.send_room(probe.tx_link);
                     loop_ref.reset(probe.tx_link);
                     loop_ref.reset(probe.rx_link);
@@ -388,14 +390,14 @@ fn fakepg_server_on_event<Io>(srv: FakePgServerLib&, io: Io&, ev: goose_io::Even
                 let line = srv.rx_buf[..nl];
                 let key, ok_q = line.strip_prefix("Q:");
                 if ok_q {
-                    srv.queries = core::add_sat_i64(srv.queries, 1);
+                    srv.queries = goose_core::add_sat_i64(srv.queries, 1);
                     var reply: u8[..128] = [];
                     let _ = reply.try_append("R:");
                     let _ = reply.try_append(key);
                     let _ = reply.try_append("=ok\n");
                     assert(io.send(srv.conn, reply[..]) == goose_io::SendStatus.Sent);
                 }
-                core::compact_wire_buffer(srv.rx_buf, core::add_sat_i64(nl, 1));
+                goose_core::compact_wire_buffer(srv.rx_buf, goose_core::add_sat_i64(nl, 1));
             }
         },
         _ => {},
@@ -482,7 +484,7 @@ fn fakepg_client_on_event<Io>(cli: FakePgClientLib&, io: Io&, ev: goose_io::Even
                         break;
                     }
                 }
-                core::compact_wire_buffer(cli.rx_buf, core::add_sat_i64(nl, 1));
+                goose_core::compact_wire_buffer(cli.rx_buf, goose_core::add_sat_i64(nl, 1));
             }
         },
         _ => {},
@@ -530,14 +532,14 @@ fn front_server_on_event<Io>(srv: FrontServerLib&, io: Io&, ev: goose_io::Event)
                     for i in 8 {
                         if !srv.pending_db[i].ready {
                             let tok = srv.next_token;
-                            srv.next_token = core::add_sat_u64(tok, 1) as u32;
+                            srv.next_token = goose_core::add_sat_u64(tok, 1) as u32;
                             srv.pending_db[i] = FrontRequestSlot { token: tok, ready: true, .. };
                             let _ = srv.pending_db[i].db_key.try_set(key);
                             break;
                         }
                     }
                 }
-                core::compact_wire_buffer(srv.rx_buf, core::add_sat_i64(nl, 1));
+                goose_core::compact_wire_buffer(srv.rx_buf, goose_core::add_sat_i64(nl, 1));
             }
         },
         _ => {},
@@ -607,7 +609,7 @@ fn test_multi_library_composition() {
                 },
                 Data d => {
                     let _ = app.ext_rx.try_append(d.bytes);
-                    if core::contains(app.ext_rx[..], "R:acct_1=ok\nR:acct_2=ok\n") && !app.finished {
+                    if goose_core::contains(app.ext_rx[..], "R:acct_1=ok\nR:acct_2=ok\n") && !app.finished {
                         app.finished = true;
                         loop_ref.close(app.ext_cli);
                         loop_ref.close(app.front.cli_conn);

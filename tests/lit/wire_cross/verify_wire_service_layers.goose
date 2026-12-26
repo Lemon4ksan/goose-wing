@@ -8,6 +8,7 @@ namespace wing_wire;
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import wing.wire.service;
 import wing.client.interceptor;
 import wing.http.request;
@@ -65,7 +66,7 @@ fn allow_service_key(lim: TokenBucketLimiter&, key: const u8[:], now_ns: u64) ->
     if now_ns > lim.last_ns {
         let elapsed_intervals = (now_ns - lim.last_ns) / 1000000000;
         if elapsed_intervals > 0 {
-            lim.tokens = min(lim.max_tokens, core::add_sat_i64(lim.tokens, elapsed_intervals as i64));
+            lim.tokens = min(lim.max_tokens, goose_core::add_sat_i64(lim.tokens, elapsed_intervals as i64));
             lim.last_ns = now_ns;
         }
     }
@@ -83,7 +84,7 @@ struct BinaryRpcBackend {
 }
 
 fn exchange(backend: BinaryRpcBackend&, req: const BinaryRpcRequest&, res: BinaryRpcResponse&) -> wire::StageVerdict {
-    backend.call_count = core::add_sat_u64(backend.call_count, 1);
+    backend.call_count = goose_core::add_sat_u64(backend.call_count, 1);
     res.status = 0;
     res.result.clear();
 

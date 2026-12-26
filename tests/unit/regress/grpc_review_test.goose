@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -189,22 +191,22 @@ fn test_cr_framing_web_and_connect(t: lit::T&) {
     var unary_json: u8[..1024] = [];
     grpc_internal::encode_connect_unary_error_json(st_c, unary_json);
     t.assert_true(
-        core::contains(unary_json[..], "\"type\":\"google.rpc.BadRequest\""),
+        goose_core::contains(unary_json[..], "\"type\":\"google.rpc.BadRequest\""),
         "CR-050: unary Connect error emits message name after slash",
     );
     t.assert_true(
-        core::contains(unary_json[..], "\"type\":\"google.rpc.DebugInfo\""),
+        goose_core::contains(unary_json[..], "\"type\":\"google.rpc.DebugInfo\""),
         "CR-050: preserves name without slash",
     );
     t.assert_false(
-        core::contains(unary_json[..], "type.googleapis.com/"),
+        goose_core::contains(unary_json[..], "type.googleapis.com/"),
         "CR-050: strips type.googleapis.com prefix",
     );
     var es_json: u8[..1024] = [];
     let empty_tr = http::HeaderMap { .. };
     t.assert_true(grpc::encode_connect_end_stream_with_status(st_c, empty_tr, es_json), "CR-050: end-stream encodes");
     t.assert_true(
-        core::contains(es_json[..], "\"type\":\"google.rpc.BadRequest\""),
+        goose_core::contains(es_json[..], "\"type\":\"google.rpc.BadRequest\""),
         "CR-050: EndStream Connect error emits message name",
     );
     let _ = st_five;
@@ -274,8 +276,8 @@ fn test_cr_client_validation_and_headers(t: lit::T&) {
         cfg_ok.try_build_http_request("https://example.com/gateway", "", probe_req),
         "CR-040: probe request built with gateway path",
     );
-    let parsed_u, u_err = core::parse_url(probe_req.url[..]);
-    t.assert_true(u_err == core::UrlParseError.None, "CR-040: URL parsed");
+    let parsed_u, u_err = url::parse(probe_req.url[..]);
+    t.assert_true(u_err == url::ParseError.None, "CR-040: URL parsed");
     var enc_dt = http2::new_dynamic_table(4096);
     var h2_hdr_wire: u8[..2048] = [];
     t.assert_true(
@@ -578,7 +580,7 @@ fn test_cr_client_deadlines_and_idle_read(t: lit::T&) {
     let cfd = net::tcp_connect("127.0.0.1", port2, 1000);
     t.assert_gt(cfd, 0, "CR-047: connected");
     var st2 = grpc::new_client_stream(1);
-    st2.deadline_mono_ns = core::add_sat_u64(core::as_nanos(core::monotonic_now()), 400000000);
+    st2.deadline_mono_ns = goose_core::add_sat_u64(core::as_nanos(core::monotonic_now()), 400000000);
     var pconn = net::PooledConnection {
         transport: net::Transport.Tcp { fd: cfd },
         protocol:  net::NegotiatedProtocol.Http2,
@@ -629,7 +631,7 @@ fn test_cr_health_reflection_and_compression(t: lit::T&) {
     let st_unreg = grpc::handle_builtin_reflection_message(d, ref_req_unreg[..], w_unreg);
     t.assert_eq(st_unreg.code, grpc::StatusCode.Ok, "CR-053: reflection message handled");
     t.assert_false(
-        core::contains(w_unreg.body[..], "google.protobuf.Empty"),
+        goose_core::contains(w_unreg.body[..], "google.protobuf.Empty"),
         "CR-053: never fabricates google.protobuf.Empty for unregistered schema",
     );
     let err_pay, is_err_comp, _, ok_unreg = grpc::decode_lpm_slice(w_unreg.body[..], 0);
@@ -672,8 +674,8 @@ fn test_cr_health_reflection_and_compression(t: lit::T&) {
     t.assert_true(ok_sp, "CR-070: decoded FileContainingSymbol LPM");
     let fd_resp, has_fd_resp = grpc::pb_read_bytes_field(sym_pay, 4);
     t.assert_true(has_fd_resp, "CR-070: returned FileDescriptorResponse (field 4)");
-    t.assert_true(core::contains(fd_resp, "service.proto"), "CR-070: resolved service.proto by symbol");
-    t.assert_true(core::contains(fd_resp, "common.proto"), "CR-054: included transitive dependency common.proto");
+    t.assert_true(goose_core::contains(fd_resp, "service.proto"), "CR-070: resolved service.proto by symbol");
+    t.assert_true(goose_core::contains(fd_resp, "common.proto"), "CR-054: included transitive dependency common.proto");
 
     // CR-071: Health/Watch returns Unimplemented cleanly.
     var hw_req = http::new_request("POST", "/grpc.health.v1.Health/Watch");
@@ -759,7 +761,7 @@ fn test_cr_mux_and_stage_regressions(t: lit::T&) {
     t.assert_true(grpc::try_encode_lpm("hello-connect-cs", cs_req.body, true, "gzip"), "CR-057: encode gzip");
     var cs_res = http::Response { .. };
     t.assert_true(grpc::dispatch_client_streaming_stage(d, stg, cs_req, 1000, cs_res), "CR-057: dispatch cs");
-    t.assert_true(core::contains(cs_res.body[..], "1:16"), "CR-057: decoded connect-content-encoding gzip");
+    t.assert_true(goose_core::contains(cs_res.body[..], "1:16"), "CR-057: decoded connect-content-encoding gzip");
 
     // CR-056 & CR-061: Two concurrent mux streams >32 KiB + multi-message > max_message_size cumulative.
     var mux = grpc_internal::GrpcH2MuxState { .. };

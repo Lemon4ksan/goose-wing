@@ -18,6 +18,7 @@
 namespace wing_quic;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .packet_internal;
 
@@ -264,11 +265,11 @@ checkfree fn can_send(path: const PathState&, packet_bytes: u64) -> bool {
 }
 
 fn on_bytes_received(path: PathState&, bytes: u64) {
-    path.bytes_received = core::add_sat_u64(path.bytes_received, bytes);
+    path.bytes_received = goose_core::add_sat_u64(path.bytes_received, bytes);
 }
 
 fn on_bytes_sent(path: PathState&, bytes: u64) {
-    path.bytes_sent = core::add_sat_u64(path.bytes_sent, bytes);
+    path.bytes_sent = goose_core::add_sat_u64(path.bytes_sent, bytes);
 }
 
 checkfree fn validate(path: PathState&) {

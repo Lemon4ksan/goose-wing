@@ -11,6 +11,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace rfc = wing_rfc;
@@ -210,8 +212,8 @@ fn build_p256_signed_ocsp<B>(
     let now_sec = core::now().wall_sec;
     var this_z: u8[..24] = [];
     var next_z: u8[..24] = [];
-    format_generalized_utc(core::sub_sat_i64(now_sec, 3600), this_z);
-    format_generalized_utc(core::add_sat_i64(now_sec, 86400), next_z);
+    format_generalized_utc(goose_core::sub_sat_i64(now_sec, 3600), this_z);
+    format_generalized_utc(goose_core::add_sat_i64(now_sec, 86400), next_z);
 
     var cid_body: u8[..128] = [];
     assert(cid_body.try_append("\x30\x0B\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01"));
@@ -275,7 +277,7 @@ fn append_pem_block(label: const u8[:], der: const u8[:], out: u8[>..]&) {
     core::base64_encode(der, b64);
     var pos: i64 = 0;
     while pos < b64.len {
-        let end = min(core::add_sat_i64(pos, 64), b64.len);
+        let end = min(goose_core::add_sat_i64(pos, 64), b64.len);
         out.append(b64[pos..end]);
         out.push('\n');
         pos = end;
@@ -319,7 +321,7 @@ fn make_temp_path(suffix: const u8[:], out: u8[..256]&) {
     var nonce_hex: u8[..16] = [];
     let nonce, ok = core::csprng_u64();
     assert(ok);
-    core::format_u64_hex_fixed(nonce, 16, nonce_hex, false);
+    goose_core::format_u64_hex_fixed(nonce, 16, nonce_hex, false);
     assert(out.try_append(tmp_dir[..]) && out.try_push('/'));
     assert(out.try_append(nonce_hex[..]) && out.try_push('_') && out.try_append(suffix));
 }
@@ -480,7 +482,7 @@ fn test_status_request_wire_parsing() {
     bad_pay[1] = ((new_body_len >> 16) & 0xFF) as u8;
     bad_pay[2] = ((new_body_len >> 8) & 0xFF) as u8;
     bad_pay[3] = (new_body_len & 0xFF) as u8;
-    let old_ext_len = core::read_be_u16(bad_pay[..], 45);
+    let old_ext_len = goose_core::read_be_u16(bad_pay[..], 45);
     let new_ext_len = old_ext_len + 6;
     bad_pay[45] = ((new_ext_len >> 8) & 0xFF) as u8;
     bad_pay[46] = (new_ext_len & 0xFF) as u8;
@@ -608,7 +610,7 @@ fn test_aia_ocsp_url_and_request() {
             tbs_seq.cursor_len() == 0 &&
             tls::get_asn1_element(list_seq, rfc::ASN1_TAG_SEQUENCE, one_req) &&
             list_seq.cursor_len() == 0 {
-            let one_end = core::sub_sat_i64(req_der.len, list_seq.cursor_len());
+            let one_end = goose_core::sub_sat_i64(req_der.len, list_seq.cursor_len());
             var dummy_resp = tls::ParsedOcspResponse { .. };
             if tls_internal::x509_parse_ocsp_cert_id(one_req, one_end, dummy_resp) &&
                 one_req.cursor_len() == 0 {

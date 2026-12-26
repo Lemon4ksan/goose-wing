@@ -18,6 +18,7 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import net.driver;
 import .tcp;
 import .internal;
@@ -347,8 +348,8 @@ fn add_timer(
 ) -> bool {
     guard timer_id != 0 else { return false; }
 
-    let delay_ns = core::mul_sat_u64(delay_ms, NANOS_PER_MILLI);
-    let deadline = core::add_sat_u64(now_ns, delay_ns);
+    let delay_ns = goose_core::mul_sat_u64(delay_ms, NANOS_PER_MILLI);
+    let deadline = goose_core::add_sat_u64(now_ns, delay_ns);
     let interval: u64 = if periodic { delay_ns } else { 0 };
 
     // Check existing timer
@@ -399,9 +400,9 @@ fn set_socket_timeout(p: Poller&, fd: i32, seconds: u32) -> bool {
     if seconds == 0 {
         p.registrations[idx].timeout = COARSE_TIMEOUT_DISABLED;
     } else {
-        let ticks_raw = core::add_sat_u64(seconds, 3) >> 2;
+        let ticks_raw = goose_core::add_sat_u64(seconds, 3) >> 2;
         let delta_ticks = min(max(ticks_raw, 1), 239);
-        p.registrations[idx].timeout = (core::add_sat_u64(p.global_coarse_tick, delta_ticks) % 240) as u8;
+        p.registrations[idx].timeout = (goose_core::add_sat_u64(p.global_coarse_tick, delta_ticks) % 240) as u8;
     }
     return true;
 }
@@ -486,7 +487,7 @@ fn poll_events(
     out_events: core::PollReadyEvent[..64]&,
 ) -> i32 {
     out_events.clear();
-    p.total_polls = core::add_sat_u64(p.total_polls, 1);
+    p.total_polls = goose_core::add_sat_u64(p.total_polls, 1);
     let eff_timeout = net_internal::clamp_timeout_to_timers(p, timeout_ms, now_ns);
     net_internal::poller_poll_native_drivers(p, eff_timeout, out_events);
     net_internal::check_wake_events(p, out_events);
@@ -579,7 +580,7 @@ fn uring_poll_add(up: UringPoller&, fd: i64, events: u32, udata: u64) -> bool {
     }
     guard fd < up.watches.len else { return false; }
     if up.watches[fd].active {
-        let old_tag = core::shl_sat_u64(up.watches[fd].gen, URING_POLL_GEN_SHIFT) | (fd as u64);
+        let old_tag = goose_core::shl_sat_u64(up.watches[fd].gen, URING_POLL_GEN_SHIFT) | (fd as u64);
         net_internal::poller_submit_uring_poll_remove(up.ring_fd, old_tag);
     }
     let gen = next_uring_watch_gen(up.watches[fd].gen);
@@ -598,7 +599,7 @@ fn uring_poll_mod(up: UringPoller&, fd: i64, events: u32, udata: u64) -> bool {
     guard up.ring_fd >= 0 && fd >= 0 && fd < up.watches.len && up.watches[fd].active else {
         return uring_poll_add(up, fd, events, udata);
     }
-    let old_tag = core::shl_sat_u64(up.watches[fd].gen, URING_POLL_GEN_SHIFT) | (fd as u64);
+    let old_tag = goose_core::shl_sat_u64(up.watches[fd].gen, URING_POLL_GEN_SHIFT) | (fd as u64);
     net_internal::poller_submit_uring_poll_remove(up.ring_fd, old_tag);
     let gen = next_uring_watch_gen(up.watches[fd].gen);
     up.watches[fd].events = events;
@@ -611,7 +612,7 @@ fn uring_poll_mod(up: UringPoller&, fd: i64, events: u32, udata: u64) -> bool {
 fn uring_poll_del(up: UringPoller&, fd: i64) -> bool {
     guard up.ring_fd >= 0 && fd >= 0 && fd < up.watches.len else { return false; }
     if up.watches[fd].active {
-        let old_tag = core::shl_sat_u64(up.watches[fd].gen, URING_POLL_GEN_SHIFT) | (fd as u64);
+        let old_tag = goose_core::shl_sat_u64(up.watches[fd].gen, URING_POLL_GEN_SHIFT) | (fd as u64);
         net_internal::poller_submit_uring_poll_remove(up.ring_fd, old_tag);
         up.watches[fd].active = false;
         up.watches[fd].gen = next_uring_watch_gen(up.watches[fd].gen);

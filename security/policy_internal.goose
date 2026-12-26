@@ -16,6 +16,8 @@
 namespace wing_security_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .cors;
 import rfc.http;
@@ -33,7 +35,7 @@ namespace security = wing_security;
 //   returns: true
 inline fn validate_cors_subdomain(sub: const u8[:]) -> bool {
     var prev_dot = false;
-    let last_idx = core::sub_sat_i64(sub.len, 1);
+    let last_idx = goose_core::sub_sat_i64(sub.len, 1);
     for i in sub.len {
         let b = sub[i];
         if b == '.' {
@@ -44,7 +46,7 @@ inline fn validate_cors_subdomain(sub: const u8[:]) -> bool {
             let next_idx = i + 1;
             if next_idx < sub.len && sub[next_idx] == '.' { return false; }
             prev_dot = false;
-        } else if core::is_ascii_alphanumeric(b) {
+        } else if goose_core::is_ascii_alphanumeric(b) {
             prev_dot = false;
         } else {
             return false;
@@ -63,8 +65,8 @@ inline fn match_cors_wildcard_host(cand_rest: const u8[:], pat_rest: const u8[:]
     let domain_suffix = pat_rest[2..];
     guard domain_suffix.contains_byte('.') else { return false; }
     guard cand_rest.len > domain_suffix.len && cand_rest.ends_with_fold(domain_suffix) else { return false; }
-    let prefix_len = core::sub_sat_i64(cand_rest.len, domain_suffix.len);
-    let dot_idx = core::sub_sat_i64(prefix_len, 1);
+    let prefix_len = goose_core::sub_sat_i64(cand_rest.len, domain_suffix.len);
+    let dot_idx = goose_core::sub_sat_i64(prefix_len, 1);
     guard dot_idx > 0 && dot_idx < cand_rest.len && cand_rest[dot_idx] == '.' else { return false; }
 
     let sub = cand_rest[..dot_idx];
@@ -84,16 +86,16 @@ fn has_wildcard_origin(policy: const security::CorsPolicy&) -> bool {
 inline fn is_valid_cors_token(tok: const u8[:]) -> bool {
     guard tok.len > 0 else { return false; }
     for b in tok {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
     return true;
 }
 
 inline fn validate_cors_token_list(list: const u8[:], allow_wildcard: bool) -> bool {
     guard list.trim_lws().len > 0 else { return true; }
-    var tok_iter = core::make_byte_tokenizer(list, ',');
+    var tok_iter = goose_core::make_byte_tokenizer(list, ',');
     loop {
-        let item, ok = core::token_next(tok_iter);
+        let item, ok = goose_core::token_next(tok_iter);
         guard ok else { break; }
         let trimmed = item.trim_lws();
         if trimmed == "*" {
@@ -110,9 +112,9 @@ inline fn header_list_has_token(
     token:          const u8[:],
     allow_wildcard: bool = true,
 ) -> bool {
-    var tok_iter = core::make_byte_tokenizer(header_val, ',');
+    var tok_iter = goose_core::make_byte_tokenizer(header_val, ',');
     loop {
-        let item, ok = core::token_next(tok_iter);
+        let item, ok = goose_core::token_next(tok_iter);
         guard ok else { break; }
         let trimmed = item.trim_lws();
         if (allow_wildcard && trimmed == "*") || trimmed.eq_ascii_fold(token) {
@@ -133,9 +135,9 @@ inline fn headers_vary_has_token<H>(headers: const H&, token: const u8[:]) -> bo
 }
 
 inline fn headers_vary_has_all_tokens<H>(headers: const H&, required_list: const u8[:]) -> bool {
-    var tok_iter = core::make_byte_tokenizer(required_list, ',');
+    var tok_iter = goose_core::make_byte_tokenizer(required_list, ',');
     loop {
-        let item, ok = core::token_next(tok_iter);
+        let item, ok = goose_core::token_next(tok_iter);
         guard ok else { break; }
         let tok = item.trim_lws();
         if tok.len > 0 && !headers_vary_has_token(headers, tok) {
@@ -150,9 +152,9 @@ inline fn append_missing_vary_tokens<H>(
     required_list: const u8[:],
     merged:        u8[..2048]&,
 ) -> bool {
-    var tok_iter = core::make_byte_tokenizer(required_list, ',');
+    var tok_iter = goose_core::make_byte_tokenizer(required_list, ',');
     loop {
-        let item, ok = core::token_next(tok_iter);
+        let item, ok = goose_core::token_next(tok_iter);
         guard ok else { break; }
         let tok = item.trim_lws();
         if tok.len == 0 || headers_vary_has_token(headers, tok) {
@@ -293,7 +295,7 @@ fn parse_ipv4_part(part: const u8[:]) -> u64, bool {
 
     var val = 0 as u64;
     for b in digits {
-        let hex = core::hex_digit_to_val(b);
+        let hex = goose_core::hex_digit_to_val(b);
         guard hex >= 0 else { return 0, false; }
         let digit = hex as u64;
         guard digit < base else { return 0, false; }
@@ -339,9 +341,9 @@ fn parse_flexible_ipv4(clean_ip: const u8[:], octets: u8[4]&) -> bool {
     }
     var nums:  u64[4] = [0, 0, 0, 0];
     var count: i64    = 0;
-    var tok = core::make_byte_tokenizer(clean_ip, '.');
+    var tok = goose_core::make_byte_tokenizer(clean_ip, '.');
     loop {
-        let part, has_tok = core::token_next(tok);
+        let part, has_tok = goose_core::token_next(tok);
         guard has_tok else { break; }
         guard part.len > 0 && count >= 0 && count < 4 else { return false; }
         let val, ok = parse_ipv4_part(part);
@@ -367,7 +369,7 @@ fn parse_ssrf_hex_u16(s: const u8[:]) -> u16, bool {
     guard s.len > 0 && s.len <= 4 else { return 0, false; }
     var val: u32 = 0;
     for b in s {
-        let h = core::hex_digit_to_val(b);
+        let h = goose_core::hex_digit_to_val(b);
         guard h >= 0 else { return 0, false; }
         val = (val << 4) | (h as u32);
     }
@@ -398,7 +400,7 @@ fn is_private_ipv4_mapped_hex(suffix: const u8[:]) -> bool {
 }
 
 fn is_private_6to4_prefix(eff_ip: const u8[:]) -> bool {
-    guard eff_ip.len >= 5 && core::starts_with(eff_ip, "2002:") else { return false; }
+    guard eff_ip.len >= 5 && goose_core::starts_with(eff_ip, "2002:") else { return false; }
     let rem = eff_ip[5..];
     let seg1, rem2, has_col = rem.split_once_byte(':');
     let p1 = if has_col { seg1 } else { rem };
@@ -485,10 +487,10 @@ fn is_private_or_reserved_ipv6_octets(octs: const u8[16]&) -> bool {
 //   eff_ip = "::ffff:127.0.0.1"
 //   returns: "127.0.0.1", true
 fn strip_ipv4_mapped_prefix(eff_ip: const u8[:]) -> const u8[:], bool {
-    if eff_ip.len >= 7 && core::starts_with(eff_ip, "::ffff:") {
+    if eff_ip.len >= 7 && goose_core::starts_with(eff_ip, "::ffff:") {
         return eff_ip[7..], true;
     }
-    if eff_ip.len >= 15 && core::starts_with(eff_ip, "0:0:0:0:0:ffff:") {
+    if eff_ip.len >= 15 && goose_core::starts_with(eff_ip, "0:0:0:0:0:ffff:") {
         return eff_ip[15..], true;
     }
     return eff_ip[..0], false;
@@ -497,26 +499,26 @@ fn strip_ipv4_mapped_prefix(eff_ip: const u8[:]) -> const u8[:], bool {
 fn is_private_or_reserved_ipv6_fallback(eff_ip: const u8[:]) -> bool {
     let raw_suffix, is_mapped = strip_ipv4_mapped_prefix(eff_ip);
     if is_mapped {
-        if core::starts_with(raw_suffix, "0:") {
+        if goose_core::starts_with(raw_suffix, "0:") {
             return true;
         }
         return is_private_ipv4(raw_suffix) || is_private_ipv4_mapped_hex(raw_suffix);
     }
     if eff_ip.contains_byte('.') {
         let last_colon = eff_ip.last_index_of_byte(':');
-        let next_col = core::add_sat_i64(last_colon, 1);
+        let next_col = goose_core::add_sat_i64(last_colon, 1);
         if last_colon >= 0 && next_col >= 0 && next_col < eff_ip.len && is_private_ipv4(eff_ip[next_col..]) {
             return true;
         }
     }
-    if eff_ip.len >= 2 && core::starts_with(eff_ip, "::") && !core::starts_with(eff_ip, "::ffff:") {
+    if eff_ip.len >= 2 && goose_core::starts_with(eff_ip, "::") && !goose_core::starts_with(eff_ip, "::ffff:") {
         let suffix = eff_ip[2..];
         return is_private_ipv4(suffix) || is_private_ipv4_mapped_hex(suffix);
     }
-    if core::starts_with(eff_ip, "64:ff9b:1:") || eff_ip == "64:ff9b:1::" {
+    if goose_core::starts_with(eff_ip, "64:ff9b:1:") || eff_ip == "64:ff9b:1::" {
         return true;
     }
-    if eff_ip.len >= 9 && core::starts_with(eff_ip, "64:ff9b::") {
+    if eff_ip.len >= 9 && goose_core::starts_with(eff_ip, "64:ff9b::") {
         let suffix = eff_ip[9..];
         if suffix.len == 0 { return true; }
         return is_private_ipv4(suffix) || is_private_ipv4_mapped_hex(suffix);
@@ -530,7 +532,7 @@ inline fn is_forbidden_ipv6(host: const u8[:]) -> bool {
     var lower_buf: u8[..256] = [];
     let norm, ok_norm = normalize_ssrf_ip_chars(clean, lower_buf);
     guard ok_norm else { return true; }
-    let octs, ok_v6 = core::parse_ipv6_octets(norm);
+    let octs, ok_v6 = url::parse_ipv6_octets(norm);
     if ok_v6 {
         return is_private_or_reserved_ipv6_octets(octs);
     }
@@ -540,7 +542,7 @@ inline fn is_forbidden_ipv6(host: const u8[:]) -> bool {
 inline fn is_all_digits_or_dots(host: const u8[:]) -> bool {
     guard host.len > 0 else { return false; }
     for b in host {
-        if b != '.' && !core::is_ascii_digit(b) {
+        if b != '.' && !goose_core::is_ascii_digit(b) {
             return false;
         }
     }
@@ -551,13 +553,13 @@ inline fn is_ipv4_numeric_or_hex_segment(seg: const u8[:]) -> bool {
     if seg.len >= 2 && seg[0] == '0' && (seg[1] == 'x' || seg[1] == 'X') {
         guard seg.len > 2 else { return false; }
         for b in seg[2..] {
-            guard core::is_ascii_hexdigit(b) else { return false; }
+            guard goose_core::is_ascii_hexdigit(b) else { return false; }
         }
         return true;
     }
     guard seg.len > 0 else { return false; }
     for b in seg {
-        guard core::is_ascii_digit(b) else { return false; }
+        guard goose_core::is_ascii_digit(b) else { return false; }
     }
     return true;
 }
@@ -567,9 +569,9 @@ inline fn has_hex_prefix(host: const u8[:]) -> bool {
     guard trimmed.len >= 3 else { return false; }
     var saw_hex = false;
     var seg_count: i64 = 0;
-    var tok = core::make_byte_tokenizer(trimmed, '.');
+    var tok = goose_core::make_byte_tokenizer(trimmed, '.');
     loop {
-        let seg, ok = core::token_next(tok);
+        let seg, ok = goose_core::token_next(tok);
         guard ok else { break; }
         guard seg_count < 4 && is_ipv4_numeric_or_hex_segment(seg) else { return false; }
         seg_count++;
@@ -626,7 +628,7 @@ fn is_cloud_metadata_ipv4_suffix(suffix: const u8[:]) -> bool {
 inline fn is_cloud_metadata_mapped_or_nat64_ipv6(eff_ip: const u8[:]) -> MetadataIpMatch {
     let raw_sfx, is_mapped = strip_ipv4_mapped_prefix(eff_ip);
     if is_mapped {
-        let suffix = if raw_sfx.len >= 2 && core::starts_with(raw_sfx, "0:") {
+        let suffix = if raw_sfx.len >= 2 && goose_core::starts_with(raw_sfx, "0:") {
             raw_sfx[2..]
         } else {
             raw_sfx
@@ -637,10 +639,10 @@ inline fn is_cloud_metadata_mapped_or_nat64_ipv6(eff_ip: const u8[:]) -> Metadat
             MetadataIpMatch.Allowed
         };
     }
-    if core::starts_with(eff_ip, "64:ff9b:1:") || eff_ip == "64:ff9b:1::" {
+    if goose_core::starts_with(eff_ip, "64:ff9b:1:") || eff_ip == "64:ff9b:1::" {
         return MetadataIpMatch.Blocked;
     }
-    if eff_ip.len >= 9 && core::starts_with(eff_ip, "64:ff9b::") {
+    if eff_ip.len >= 9 && goose_core::starts_with(eff_ip, "64:ff9b::") {
         let suffix = eff_ip[9..];
         let blocked = if suffix.len == 0 { true } else { is_cloud_metadata_ipv4_suffix(suffix) };
         return if blocked { MetadataIpMatch.Blocked } else { MetadataIpMatch.Allowed };
@@ -680,7 +682,7 @@ fn is_cloud_metadata_or_reserved_ipv6_fallback(eff_ip: const u8[:]) -> bool {
     if map_match != MetadataIpMatch.NotMatched {
         return map_match == MetadataIpMatch.Blocked;
     }
-    if eff_ip.len >= 2 && core::starts_with(eff_ip, "::") && !core::starts_with(eff_ip, "::ffff:") {
+    if eff_ip.len >= 2 && goose_core::starts_with(eff_ip, "::") && !goose_core::starts_with(eff_ip, "::ffff:") {
         let suffix = eff_ip[2..];
         if suffix.len > 0 && is_cloud_metadata_ipv4_suffix(suffix) {
             return true;
@@ -688,13 +690,13 @@ fn is_cloud_metadata_or_reserved_ipv6_fallback(eff_ip: const u8[:]) -> bool {
     }
     if eff_ip.contains_byte('.') {
         let last_colon = eff_ip.last_index_of_byte(':');
-        let next_col = core::add_sat_i64(last_colon, 1);
+        let next_col = goose_core::add_sat_i64(last_colon, 1);
         if last_colon >= 0 && next_col >= 0 && next_col < eff_ip.len &&
             is_cloud_metadata_ipv4_suffix(eff_ip[next_col..]) {
             return true;
         }
     }
-    if eff_ip.len >= 5 && core::starts_with(eff_ip, "2002:") {
+    if eff_ip.len >= 5 && goose_core::starts_with(eff_ip, "2002:") {
         let rem = eff_ip[5..];
         let p1, rem2, has_col = rem.split_once_byte(':');
         if !has_col || p1.len == 0 { return true; }

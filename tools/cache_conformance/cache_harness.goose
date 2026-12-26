@@ -7,6 +7,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -26,8 +28,8 @@ fn decode_hex_bytes(hex_str: const u8[:], out: u8[>..]&) -> bool {
     guard (hex_str.len & 1) == 0 else { return false; }
     var i: i64 = 0;
     while i < hex_str.len {
-        let next_i = core::add_sat_i64(i, 2);
-        let b, ok = core::parse_u8_hex(hex_str[i..next_i]);
+        let next_i = goose_core::add_sat_i64(i, 2);
+        let b, ok = goose_core::parse_u8_hex(hex_str[i..next_i]);
         guard ok else {
             out.clear();
             return false;
@@ -47,7 +49,7 @@ fn encode_hex_preview(data: const u8[:], out: u8[..260]&) {
     }
     let take = min(data.len, 128);
     for i in take {
-        core::format_u64_hex_fixed(data[i], 2, out, false);
+        goose_core::format_u64_hex_fixed(data[i], 2, out, false);
     }
 }
 
@@ -58,9 +60,9 @@ fn encode_hex_preview(data: const u8[:], out: u8[..260]&) {
 //   raw = "Cache-Control: max-age=60\nETag: \"v1\"\n"
 //   returns: true, headers populated with 2 entries
 fn parse_header_lines(raw: const u8[:], headers: http::HeaderMap&) -> bool {
-    var tok = core::make_byte_tokenizer(raw, '\n');
+    var tok = goose_core::make_byte_tokenizer(raw, '\n');
     loop {
-        let raw_line, has_more = core::token_next(tok);
+        let raw_line, has_more = goose_core::token_next(tok);
         guard has_more else { break; }
         let line = raw_line.trim_end_byte('\r').trim_lws();
         guard line.len > 0 else { continue; }
@@ -109,10 +111,10 @@ fn verify_proxy_forwarding_hygiene(req_headers: const http::HeaderMap&, shared: 
 
 fn build_origin_path(url: const u8[:], out: u8[..512]&) {
     out.clear();
-    let parsed, err = core::parse_url(url);
-    if err == core::UrlParseError.None && parsed.valid {
-        let p = core::pathname(parsed);
-        let q = core::search(parsed);
+    let parsed, err = url::parse(url);
+    if err == url::ParseError.None && parsed.valid {
+        let p = url::pathname(parsed);
+        let q = url::search(parsed);
         if p.len > 0 {
             let _ = out.try_append(p);
             if q.len > 0 {
@@ -369,9 +371,9 @@ fn process_scenarios(
     var tmp_buf:   u8[>..]   = [];
     var body_hex:  u8[..260] = [];
 
-    var tok = core::make_byte_tokenizer(raw_tsv, '\n');
+    var tok = goose_core::make_byte_tokenizer(raw_tsv, '\n');
     loop {
-        let raw_line, has_more = core::token_next(tok);
+        let raw_line, has_more = goose_core::token_next(tok);
         guard has_more else { break; }
         let line = raw_line.trim_end_byte('\r');
         guard line.len > 0 else { continue; }

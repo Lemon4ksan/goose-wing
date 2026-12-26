@@ -18,6 +18,7 @@
 namespace wing_server;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.headers;
 import .router;
@@ -97,7 +98,7 @@ fn edge_rule_scope_matches(
     };
     let path_slice = canon_path[..];
     let pfx_len = pfx.len;
-    let matched = path_slice.len >= pfx_len && core::starts_with(path_slice, pfx) &&
+    let matched = path_slice.len >= pfx_len && goose_core::starts_with(path_slice, pfx) &&
         (pfx == "/" || path_slice.len == pfx_len || path_slice[pfx_len] == '/');
     return matched, true;
 }
@@ -143,9 +144,9 @@ fn evaluate_edge_filter(
     payload_len: i64 = 0,
 ) -> EdgeFilterVerdict {
     guard filter.enabled else { return EdgeFilterVerdict.Pass; }
-    filter.total_inspected = core::add_sat_u64(filter.total_inspected, 1);
+    filter.total_inspected = goose_core::add_sat_u64(filter.total_inspected, 1);
     if filter.max_payload_bytes > 0 && payload_len > filter.max_payload_bytes {
-        filter.total_blocked = core::add_sat_u64(filter.total_blocked, 1);
+        filter.total_blocked = goose_core::add_sat_u64(filter.total_blocked, 1);
         return EdgeFilterVerdict.BlockForbidden;
     }
     var verdict = EdgeFilterVerdict.Pass;
@@ -170,7 +171,7 @@ fn evaluate_edge_filter(
         }
     }
     if verdict != EdgeFilterVerdict.Pass {
-        filter.total_blocked = core::add_sat_u64(filter.total_blocked, 1);
+        filter.total_blocked = goose_core::add_sat_u64(filter.total_blocked, 1);
     }
     return verdict;
 }

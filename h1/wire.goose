@@ -21,16 +21,8 @@
 namespace wing_h1;
 
 import std;
-import core.bytes.case;
-import core.bytes.trim;
-import core.bytes.search;
-import core.bytes.split;
-import core.bytes.parse;
-import core.bytes.format;
-import core.bytes.utf8;
-import core.math.arithmetic;
-import core.math.bits;
-import core.url.ip;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import .transport;
 
 namespace core = wing_core;
@@ -95,13 +87,13 @@ struct ResponseView {
 
 inline fn buf_append(dst: u8[>..]&, src: const u8[:]) -> bool {
     let max_cap = MAX_H1_HEAD_BYTES + MAX_H1_BODY_BYTES;
-    guard src.len >= 0 && core::add_sat_i64(dst.len, src.len) <= max_cap else { return false; }
+    guard src.len >= 0 && goose_core::add_sat_i64(dst.len, src.len) <= max_cap else { return false; }
     dst.append(src);
     return true;
 }
 
 inline fn buf_append<B>(dst: B&, src: const u8[:]) -> bool {
-    guard dst.len >= 0 && src.len >= 0 && core::add_sat_i64(dst.len, src.len) <= dst.cap else {
+    guard dst.len >= 0 && src.len >= 0 && goose_core::add_sat_i64(dst.len, src.len) <= dst.cap else {
         return false;
     }
     dst.append(src);
@@ -233,45 +225,45 @@ checkfree inline fn h1_scan_field_val(wire: const u8[:], p: i64&, limit: i64) {
     let slen = s.len;
     var i = p;
     guard i >= 0 else { return; }
-    while i <= slen - 8 && !core::swar_has_ctl_or_del(core::read_le_u64(s, i)) { i += 8; }
+    while i <= slen - 8 && !goose_core::swar_has_ctl_or_del(goose_core::read_le_u64(s, i)) { i += 8; }
     while i >= 0 && i < slen && (H1_BYTE_CLS[s[i]] & 0x04) != 0 { i += 1; }
     p = i;
 }
 
 // Exact masked-integer ASCII case-folded framing-header matchers (0x00 mask on '-').
 checkfree inline fn is_hdr_host(name: const u8[:]) -> bool {
-    return name.len == 4 && (core::read_le_u32(name, 0) | 0x20202020) == 0x74736F68;
+    return name.len == 4 && (goose_core::read_le_u32(name, 0) | 0x20202020) == 0x74736F68;
 }
 
 checkfree inline fn is_hdr_connection(name: const u8[:]) -> bool {
     return name.len == 10 &&
-        (core::read_le_u64(name, 0) | 0x2020202020202020) == 0x697463656E6E6F63 &&
-        (core::read_le_u16(name, 8) | 0x2020) == 0x6E6F;
+        (goose_core::read_le_u64(name, 0) | 0x2020202020202020) == 0x697463656E6E6F63 &&
+        (goose_core::read_le_u16(name, 8) | 0x2020) == 0x6E6F;
 }
 
 checkfree inline fn is_hdr_content_length(name: const u8[:]) -> bool {
     return name.len == 14 &&
-        (core::read_le_u64(name, 0) | 0x0020202020202020) == 0x2D746E65746E6F63 &&
-        (core::read_le_u64(name, 6) | 0x2020202020200020) == 0x6874676E656C2D74;
+        (goose_core::read_le_u64(name, 0) | 0x0020202020202020) == 0x2D746E65746E6F63 &&
+        (goose_core::read_le_u64(name, 6) | 0x2020202020200020) == 0x6874676E656C2D74;
 }
 
 checkfree inline fn is_hdr_transfer_encoding(name: const u8[:]) -> bool {
     return name.len == 17 &&
-        (core::read_le_u64(name, 0) | 0x2020202020202020) == 0x726566736E617274 &&
+        (goose_core::read_le_u64(name, 0) | 0x2020202020202020) == 0x726566736E617274 &&
         name[8] == '-' &&
-        (core::read_le_u64(name, 9) | 0x2020202020202020) == 0x676E69646F636E65;
+        (goose_core::read_le_u64(name, 9) | 0x2020202020202020) == 0x676E69646F636E65;
 }
 
 // Applies `Connection` header tokens (`close`, `keep-alive`) with O(1) exact fast paths.
 inline fn apply_connection_header(val: const u8[:], flags: u16&) {
     if val.len == 10 &&
-       (core::read_le_u64(val, 0) | 0x2020200020202020) == 0x696C612D7065656B &&
-       (core::read_le_u16(val, 8) | 0x2020) == 0x6576 {
+       (goose_core::read_le_u64(val, 0) | 0x2020200020202020) == 0x696C612D7065656B &&
+       (goose_core::read_le_u16(val, 8) | 0x2020) == 0x6576 {
         flags = flags | H1_FLAG_CONN_KEEP_ALIVE;
         return;
     }
     if val.len == 5 &&
-       (core::read_le_u32(val, 0) | 0x20202020) == 0x736F6C63 &&
+       (goose_core::read_le_u32(val, 0) | 0x20202020) == 0x736F6C63 &&
        (val[4] | 0x20) == 'e' {
         flags = flags | H1_FLAG_CONN_CLOSE;
         return;
@@ -296,23 +288,23 @@ checkfree fn is_valid_field_value(s: const u8[:]) -> bool {
 }
 
 inline fn absolute_target_scheme_len(target: const u8[:]) -> i64 {
-    if core::starts_with_fold(target, "http://") { return 7; }
-    if core::starts_with_fold(target, "https://") { return 8; }
+    if goose_core::starts_with_fold(target, "http://") { return 7; }
+    if goose_core::starts_with_fold(target, "https://") { return 8; }
     return 0;
 }
 
 // RFC 9112 Section 3.2.3: authority-form (`host:port`) for CONNECT requests.
 fn is_valid_authority_target(target: const u8[:]) -> bool {
-    guard target.len >= 3 && core::is_valid_http_host_header(target) else { return false; }
+    guard target.len >= 3 && url::is_valid_http_host_header(target) else { return false; }
     if target[0] == '[' {
-        let close_idx = core::index_of_byte(target, ']');
+        let close_idx = goose_core::index_of_byte(target, ']');
         let colon_idx = close_idx + 1;
         guard close_idx > 1 && colon_idx >= 0 && colon_idx < target.len && colon_idx + 1 < target.len else {
             return false;
         }
         return target[colon_idx] == ':';
     }
-    let col = core::index_of_byte(target, ':');
+    let col = goose_core::index_of_byte(target, ':');
     return col > 0 && col + 1 < target.len;
 }
 
@@ -321,15 +313,15 @@ fn is_valid_absolute_target(target: const u8[:]) -> bool {
     let scheme_len = absolute_target_scheme_len(target);
     guard scheme_len > 0 && scheme_len < target.len else { return false; }
     let rest = target[scheme_len..];
-    let sl = core::index_of_byte(rest, '/');
-    let qm = core::index_of_byte(rest, '?');
+    let sl = goose_core::index_of_byte(rest, '/');
+    let qm = goose_core::index_of_byte(rest, '?');
     var auth_end = rest.len;
     if sl >= 0 && sl < auth_end { auth_end = sl; }
     if qm >= 0 && qm < auth_end { auth_end = qm; }
     guard auth_end > 0 && auth_end <= rest.len else { return false; }
     let auth = rest[..auth_end];
     guard auth[auth_end - 1] != ':' else { return false; }
-    return core::is_valid_http_host_header(auth);
+    return url::is_valid_http_host_header(auth);
 }
 
 // RFC 9112 Section 3.2: Request Target - origin-form, absolute-form, authority-form, and asterisk-form.
@@ -339,8 +331,8 @@ fn is_valid_request_target(target: const u8[:], method: const u8[:]) -> bool {
         guard b >= 0x21 && b <= 0x7E && b != '#' && b != '\\' else { return false; }
         if b == '%' {
             let valid_pct = i + 2 < target.len &&
-                core::is_ascii_hexdigit(target[i + 1]) &&
-                core::is_ascii_hexdigit(target[i + 2]);
+                goose_core::is_ascii_hexdigit(target[i + 1]) &&
+                goose_core::is_ascii_hexdigit(target[i + 2]);
             guard valid_pct else { return false; }
         }
     }
@@ -369,8 +361,8 @@ fn has_bare_cr_or_lf(s: const u8[:]) -> bool {
 fn header_value_has_token(val: const u8[:], token: const u8[:]) -> bool {
     var rem = val;
     while rem.len > 0 {
-        let head, tail, has_comma = core::split_once_byte(rem, ',');
-        if core::eq_ascii_fold(core::trim_lws(head), token) {
+        let head, tail, has_comma = goose_core::split_once_byte(rem, ',');
+        if goose_core::eq_ascii_fold(goose_core::trim_lws(head), token) {
             return true;
         }
         if !has_comma { break; }
@@ -409,7 +401,7 @@ fn header(req: const RequestView&, name: const u8[:]) -> const u8[:] {
         let e = hs.name_end as i64;
         if s >= 0 && s < e && e <= raw_len && e - s == nlen &&
            (raw[s] | 0x20) == first_lo &&
-           core::eq_ascii_fold(raw[s..e], name) {
+           goose_core::eq_ascii_fold(raw[s..e], name) {
             return header_slice_val(raw, hs);
         }
     }
@@ -428,7 +420,7 @@ fn has_header(req: const RequestView&, name: const u8[:]) -> bool {
         let e = hs.name_end as i64;
         if s >= 0 && s < e && e <= raw_len && e - s == nlen &&
            (raw[s] | 0x20) == first_lo &&
-           core::eq_ascii_fold(raw[s..e], name) {
+           goose_core::eq_ascii_fold(raw[s..e], name) {
             return true;
         }
     }
@@ -468,7 +460,7 @@ fn decode_query_component<B>(raw: const u8[:], out: B&) -> bool {
         }
         if b == '%' {
             guard idx + 3 <= total else { return false; }
-            let dec_byte, ok_hex = core::parse_u8_hex(raw[idx + 1..idx + 3]);
+            let dec_byte, ok_hex = goose_core::parse_u8_hex(raw[idx + 1..idx + 3]);
             guard ok_hex && buf_push(out, dec_byte) else { return false; }
             idx += 3;
             continue;
@@ -485,9 +477,9 @@ fn query_param_raw(req: const RequestView&, key: const u8[:]) -> const u8[:], Qu
     guard key.len > 0 && req.query.len > 0 else { return "", QueryMatch.Missing; }
     var rem = req.query;
     while rem.len > 0 {
-        let pair, tail, has_amp = core::split_once_byte(rem, '&');
+        let pair, tail, has_amp = goose_core::split_once_byte(rem, '&');
         if pair.len > 0 {
-            let k, v, has_eq = core::split_once_byte(pair, '=');
+            let k, v, has_eq = goose_core::split_once_byte(pair, '=');
             if k == key {
                 if !has_eq { return "", QueryMatch.Valueless; }
                 return v, QueryMatch.Value;
@@ -516,9 +508,9 @@ fn query_param<B>(req: const RequestView&, key: const u8[:], out: B&) -> QueryMa
 //   head = " 1024 "
 //   returns: 1024, ParseStatus.Complete
 fn parse_cl_piece(head: const u8[:], max_body_bytes: i64 = MAX_H1_BODY_BYTES) -> i64, ParseStatus {
-    let piece = core::trim_lws(head);
+    let piece = goose_core::trim_lws(head);
     guard piece.len > 0 else { return 0, ParseStatus.BadRequest; }
-    let cl_u, ok_u = core::parse_u64_dec(piece);
+    let cl_u, ok_u = goose_core::parse_u64_dec(piece);
     guard ok_u else { return 0, ParseStatus.BadRequest; }
     guard max_body_bytes >= 0 && cl_u <= (max_body_bytes as u64) else {
         return 0, ParseStatus.PayloadTooLarge;
@@ -541,7 +533,7 @@ fn apply_content_length_header(
     var has_first = false;
     var first_cl: i64 = 0;
     while rem.len > 0 {
-        let head, tail, has_comma = core::split_once_byte(rem, ',');
+        let head, tail, has_comma = goose_core::split_once_byte(rem, ',');
         let cl_i, st = parse_cl_piece(head, max_body_bytes);
         guard st == ParseStatus.Complete else { return st; }
         if !has_first {
@@ -563,23 +555,23 @@ fn apply_content_length_header(
 }
 
 inline fn is_known_non_chunked_coding(name: const u8[:]) -> bool {
-    return core::eq_ascii_fold(name, "gzip") ||
-        core::eq_ascii_fold(name, "deflate") ||
-        core::eq_ascii_fold(name, "compress") ||
-        core::eq_ascii_fold(name, "br") ||
-        core::eq_ascii_fold(name, "zstd") ||
-        core::eq_ascii_fold(name, "identity");
+    return goose_core::eq_ascii_fold(name, "gzip") ||
+        goose_core::eq_ascii_fold(name, "deflate") ||
+        goose_core::eq_ascii_fold(name, "compress") ||
+        goose_core::eq_ascii_fold(name, "br") ||
+        goose_core::eq_ascii_fold(name, "zstd") ||
+        goose_core::eq_ascii_fold(name, "identity");
 }
 
 fn is_valid_h1_transfer_params(params: const u8[:]) -> bool {
     var rem = params;
     while rem.len > 0 {
-        let head, tail, has_semi = core::split_once_unquoted_byte(rem, ';');
-        let p_str = core::trim_lws(head);
+        let head, tail, has_semi = goose_core::split_once_unquoted_byte(rem, ';');
+        let p_str = goose_core::trim_lws(head);
         guard p_str.len > 0 else { return false; }
-        let k_raw, v_raw, has_eq = core::split_once_byte(p_str, '=');
-        let k = core::trim_lws(k_raw);
-        let v = core::trim_lws(v_raw);
+        let k_raw, v_raw, has_eq = goose_core::split_once_byte(p_str, '=');
+        let k = goose_core::trim_lws(k_raw);
+        let v = goose_core::trim_lws(v_raw);
         guard has_eq && is_valid_token(k) && v.len > 0 else { return false; }
         var v_pos: i64 = 0;
         guard scan_chunk_ext_val(v, v_pos) && v_pos == v.len else { return false; }
@@ -591,15 +583,15 @@ fn is_valid_h1_transfer_params(params: const u8[:]) -> bool {
 
 fn is_valid_h1_transfer_coding(coding: const u8[:]) -> bool, bool, bool {
     guard coding.len > 0 else { return false, false, false; }
-    let semi = core::find_unquoted_byte(coding, ';');
+    let semi = goose_core::find_unquoted_byte(coding, ';');
     guard semi >= 0 && semi <= coding.len else { return false, false, false; }
-    let name = core::trim_lws(coding[..semi]);
+    let name = goose_core::trim_lws(coding[..semi]);
     guard is_valid_token(name) else { return false, false, false; }
-    if core::eq_ascii_fold(name, "chunked") {
+    if goose_core::eq_ascii_fold(name, "chunked") {
         return semi == coding.len, true, false;
     }
     guard is_known_non_chunked_coding(name) else { return false, false, false; }
-    let non_ident = !core::eq_ascii_fold(name, "identity");
+    let non_ident = !goose_core::eq_ascii_fold(name, "identity");
     if semi < coding.len {
         return is_valid_h1_transfer_params(coding[semi + 1..]), false, non_ident;
     }
@@ -612,7 +604,7 @@ inline fn record_te_coding_piece(
     last_is_chunked: bool&,
     has_non_ident:   bool&,
 ) -> bool {
-    let piece = core::trim_lws(head);
+    let piece = goose_core::trim_lws(head);
     let ok_c, is_ch, non_ident = is_valid_h1_transfer_coding(piece);
     guard ok_c else { return false; }
     if is_ch {
@@ -634,7 +626,7 @@ fn apply_transfer_encoding_header(val: const u8[:], flags: u16&) -> ParseStatus 
         return ParseStatus.BadRequest;
     }
     guard (flags & H1_FLAG_TE_CHUNKED) == 0 else { return ParseStatus.BadRequest; }
-    let trimmed = core::trim_lws(val);
+    let trimmed = goose_core::trim_lws(val);
     guard trimmed.len > 0 && trimmed[0] != ',' && trimmed[trimmed.len - 1] != ',' else {
         return ParseStatus.BadRequest;
     }
@@ -643,7 +635,7 @@ fn apply_transfer_encoding_header(val: const u8[:], flags: u16&) -> ParseStatus 
     var last_is_chunked = false;
     var has_non_ident = false;
     while rem.len > 0 {
-        let head, tail, has_comma = core::split_once_unquoted_byte(rem, ',');
+        let head, tail, has_comma = goose_core::split_once_unquoted_byte(rem, ',');
         guard record_te_coding_piece(head, seen_chunked, last_is_chunked, has_non_ident) else {
             return ParseStatus.BadRequest;
         }
@@ -668,7 +660,7 @@ inline fn apply_request_framing_header(name: const u8[:], val: const u8[:], req:
     let first = name[0] | 0x20;
     if nlen == 4 && first == 'h' && is_hdr_host(name) {
         // RFC 9112 Section 3.2: Request Target - reject missing, malformed, or duplicate Host headers.
-        guard (req.flags & H1_FLAG_HAS_HOST) == 0 && core::is_valid_http_host_header(val) else {
+        guard (req.flags & H1_FLAG_HAS_HOST) == 0 && url::is_valid_http_host_header(val) else {
             return ParseStatus.BadRequest;
         }
         req.flags = req.flags | H1_FLAG_HAS_HOST;
@@ -697,7 +689,7 @@ fn advance_h1_lws(s: const u8[:], pos: i64&) {
     var p = pos;
     let n = s.len;
     guard p >= 0 && p < n else { return; }
-    while p < n && core::is_lws(s[p]) { p += 1; }
+    while p < n && goose_core::is_lws(s[p]) { p += 1; }
     pos = p;
 }
 
@@ -770,16 +762,16 @@ fn parse_chunk_size_and_ext(
     line:           const u8[:],
     max_body_bytes: i64 = MAX_H1_BODY_BYTES,
 ) -> i64, ParseStatus {
-    let sz_raw, ext_raw, has_semi = core::split_once_byte(line, ';');
-    let sz_clean = if has_semi { core::trim_lws_end(sz_raw) } else { sz_raw };
+    let sz_raw, ext_raw, has_semi = goose_core::split_once_byte(line, ';');
+    let sz_clean = if has_semi { goose_core::trim_lws_end(sz_raw) } else { sz_raw };
     guard sz_clean.len > 0 else { return 0, ParseStatus.BadRequest; }
     for b in sz_clean {
-        guard core::is_ascii_hexdigit(b) else { return 0, ParseStatus.BadRequest; }
+        guard goose_core::is_ascii_hexdigit(b) else { return 0, ParseStatus.BadRequest; }
     }
     if has_semi {
         guard is_valid_chunk_ext(ext_raw) else { return 0, ParseStatus.BadRequest; }
     }
-    let parsed, ok_hex = core::parse_u64_hex(sz_clean);
+    let parsed, ok_hex = goose_core::parse_u64_hex(sz_clean);
     guard ok_hex else { return 0, ParseStatus.BadRequest; }
     guard max_body_bytes >= 0 && parsed <= (max_body_bytes as u64) else {
         return 0, ParseStatus.PayloadTooLarge;
@@ -791,41 +783,41 @@ fn parse_chunk_size_and_ext(
 inline fn is_disallowed_h1_trailer_field(name: const u8[:]) -> bool {
     guard name.len > 0 && name[0] != ':' else { return true; }
     return match name.len {
-        2 => core::eq_ascii_fold(name, "te"),
-        3 => core::eq_ascii_fold(name, "age"),
-        4 => core::eq_ascii_fold(name, "host") || core::eq_ascii_fold(name, "vary") ||
-            core::eq_ascii_fold(name, "date"),
-        5 => core::eq_ascii_fold(name, "range"),
-        6 => core::eq_ascii_fold(name, "expect") || core::eq_ascii_fold(name, "pragma") ||
-            core::eq_ascii_fold(name, "cookie"),
-        7 => core::eq_ascii_fold(name, "trailer") || core::eq_ascii_fold(name, "upgrade") ||
-            core::eq_ascii_fold(name, "warning") || core::eq_ascii_fold(name, "expires"),
-        8 => core::eq_ascii_fold(name, "location") || core::eq_ascii_fold(name, "if-match") ||
-            core::eq_ascii_fold(name, "if-range"),
-        10 => core::eq_ascii_fold(name, "connection") || core::eq_ascii_fold(name, "keep-alive") ||
-            core::eq_ascii_fold(name, "set-cookie"),
-        11 => core::eq_ascii_fold(name, "retry-after"),
-        12 => core::eq_ascii_fold(name, "max-forwards") || core::eq_ascii_fold(name, "content-type"),
-        13 => core::eq_ascii_fold(name, "authorization") || core::eq_ascii_fold(name, "cache-control") ||
-            core::eq_ascii_fold(name, "content-range") || core::eq_ascii_fold(name, "if-none-match"),
-        14 => core::eq_ascii_fold(name, "content-length"),
-        16 => core::eq_ascii_fold(name, "proxy-connection") || core::eq_ascii_fold(name, "www-authenticate") ||
-            core::eq_ascii_fold(name, "content-encoding"),
-        17 => core::eq_ascii_fold(name, "transfer-encoding") || core::eq_ascii_fold(name, "if-modified-since"),
-        18 => core::eq_ascii_fold(name, "proxy-authenticate"),
-        19 => core::eq_ascii_fold(name, "proxy-authorization") || core::eq_ascii_fold(name, "if-unmodified-since"),
+        2 => goose_core::eq_ascii_fold(name, "te"),
+        3 => goose_core::eq_ascii_fold(name, "age"),
+        4 => goose_core::eq_ascii_fold(name, "host") || goose_core::eq_ascii_fold(name, "vary") ||
+            goose_core::eq_ascii_fold(name, "date"),
+        5 => goose_core::eq_ascii_fold(name, "range"),
+        6 => goose_core::eq_ascii_fold(name, "expect") || goose_core::eq_ascii_fold(name, "pragma") ||
+            goose_core::eq_ascii_fold(name, "cookie"),
+        7 => goose_core::eq_ascii_fold(name, "trailer") || goose_core::eq_ascii_fold(name, "upgrade") ||
+            goose_core::eq_ascii_fold(name, "warning") || goose_core::eq_ascii_fold(name, "expires"),
+        8 => goose_core::eq_ascii_fold(name, "location") || goose_core::eq_ascii_fold(name, "if-match") ||
+            goose_core::eq_ascii_fold(name, "if-range"),
+        10 => goose_core::eq_ascii_fold(name, "connection") || goose_core::eq_ascii_fold(name, "keep-alive") ||
+            goose_core::eq_ascii_fold(name, "set-cookie"),
+        11 => goose_core::eq_ascii_fold(name, "retry-after"),
+        12 => goose_core::eq_ascii_fold(name, "max-forwards") || goose_core::eq_ascii_fold(name, "content-type"),
+        13 => goose_core::eq_ascii_fold(name, "authorization") || goose_core::eq_ascii_fold(name, "cache-control") ||
+            goose_core::eq_ascii_fold(name, "content-range") || goose_core::eq_ascii_fold(name, "if-none-match"),
+        14 => goose_core::eq_ascii_fold(name, "content-length"),
+        16 => goose_core::eq_ascii_fold(name, "proxy-connection") || goose_core::eq_ascii_fold(name, "www-authenticate") ||
+            goose_core::eq_ascii_fold(name, "content-encoding"),
+        17 => goose_core::eq_ascii_fold(name, "transfer-encoding") || goose_core::eq_ascii_fold(name, "if-modified-since"),
+        18 => goose_core::eq_ascii_fold(name, "proxy-authenticate"),
+        19 => goose_core::eq_ascii_fold(name, "proxy-authorization") || goose_core::eq_ascii_fold(name, "if-unmodified-since"),
         _ => false,
     };
 }
 
 inline fn validate_chunk_trailer_line(t_line: const u8[:]) -> bool {
-    let col = core::index_of_byte(t_line, ':');
+    let col = goose_core::index_of_byte(t_line, ':');
     guard col > 0 && col < t_line.len else { return false; }
     let t_name = t_line[..col];
     guard is_valid_token(t_name) && !is_disallowed_h1_trailer_field(t_name) else {
         return false;
     }
-    let t_val = core::trim_lws(t_line[col + 1..]);
+    let t_val = goose_core::trim_lws(t_line[col + 1..]);
     return is_valid_field_value(t_val);
 }
 
@@ -835,16 +827,16 @@ inline fn validate_chunk_trailer_line(t_line: const u8[:]) -> bool {
 //   rem = "5;ext=1\r\nhello"
 //   returns: "5;ext=1", 9, ParseStatus.Complete
 fn scan_strict_crlf_line(rem: const u8[:]) -> const u8[:], i64, ParseStatus {
-    let crlf = core::find_crlf(rem);
+    let crlf = goose_core::find_crlf(rem);
     if crlf < 0 {
-        let check_slice, _ = core::strip_suffix(rem, "\r");
+        let check_slice, _ = goose_core::strip_suffix(rem, "\r");
         if has_bare_cr_or_lf(check_slice) { return "", 0, ParseStatus.BadRequest; }
         return "", 0, ParseStatus.Incomplete;
     }
     guard crlf <= rem.len else { return "", 0, ParseStatus.BadRequest; }
     let line = rem[..crlf];
     guard !has_bare_cr_or_lf(line) else { return "", 0, ParseStatus.BadRequest; }
-    let next_off = core::add_sat_i64(crlf, 2);
+    let next_off = goose_core::add_sat_i64(crlf, 2);
     guard next_off > crlf && next_off <= rem.len else { return "", 0, ParseStatus.Incomplete; }
     return line, next_off, ParseStatus.Complete;
 }
@@ -892,7 +884,7 @@ fn scan_chunk_ext_head(
     guard line_st == ParseStatus.Complete else { return 0, 0, line_st; }
     let ext_sz, sz_st = parse_chunk_size_and_ext(line, max_body_bytes);
     guard sz_st == ParseStatus.Complete else { return 0, 0, sz_st; }
-    let data_start = core::add_sat_i64(pos, hdr_end);
+    let data_start = goose_core::add_sat_i64(pos, hdr_end);
     guard data_start >= pos && data_start <= src.len else { return 0, 0, ParseStatus.BadRequest; }
     return ext_sz, data_start, ParseStatus.Complete;
 }
@@ -980,7 +972,7 @@ fn parse_next_chunk_span(
         }
         let tr_len, tr_st = parse_chunk_trailer_section(src[data_start..]);
         guard tr_st == ParseStatus.Complete else { return 0, 0, tr_st; }
-        cursor = core::add_sat_i64(data_start, tr_len);
+        cursor = goose_core::add_sat_i64(data_start, tr_len);
         return data_start, data_start, ParseStatus.Complete;
     }
     guard chunk_sz > 0 && chunk_sz <= n - data_start else { return 0, 0, ParseStatus.Incomplete; }
@@ -1064,10 +1056,10 @@ fn extract_target_path_query(
     let scheme_len = absolute_target_scheme_len(target);
     if scheme_len > 0 && scheme_len <= target.len {
         let rest = target[scheme_len..];
-        let sl = core::index_of_byte(rest, '/');
-        let qm = core::index_of_byte(rest, '?');
+        let sl = goose_core::index_of_byte(rest, '/');
+        let qm = goose_core::index_of_byte(rest, '?');
         if sl >= 0 && sl < rest.len && (qm < 0 || sl < qm) {
-            let p, q, _ = core::split_once_byte(rest[sl..], '?');
+            let p, q, _ = goose_core::split_once_byte(rest[sl..], '?');
             path_out = p;
             query_out = q;
             return;
@@ -1077,7 +1069,7 @@ fn extract_target_path_query(
         query_out = if qm >= 0 && q_off >= 0 && q_off <= rest.len { rest[q_off..] } else { "" };
         return;
     }
-    let p, q, _ = core::split_once_byte(target, '?');
+    let p, q, _ = goose_core::split_once_byte(target, '?');
     path_out = p;
     query_out = q;
 }
@@ -1091,8 +1083,8 @@ inline fn extract_absolute_target_authority(target: const u8[:], method: const u
     let scheme_len = absolute_target_scheme_len(target);
     guard scheme_len > 0 && scheme_len < target.len else { return ""; }
     let rest = target[scheme_len..];
-    let sl = core::index_of_byte(rest, '/');
-    let qm = core::index_of_byte(rest, '?');
+    let sl = goose_core::index_of_byte(rest, '/');
+    let qm = goose_core::index_of_byte(rest, '?');
     var auth_end = rest.len;
     if sl >= 0 && sl < auth_end { auth_end = sl; }
     if qm >= 0 && qm < auth_end { auth_end = qm; }
@@ -1232,13 +1224,13 @@ fn parse_http_ver_crlf(
         if p_st == ParseStatus.BadRequest { return 0, ParseStatus.BadRequest; }
         return 0, inc_st;
     }
-    let vw = core::read_le_u64(wire, v_start);
+    let vw = goose_core::read_le_u64(wire, v_start);
     if vw == H1_VER_10_LE {
         flags = flags | H1_FLAG_HTTP10;
     } else if vw != H1_VER_11_LE {
         return 0, ParseStatus.BadRequest;
     }
-    guard core::read_le_u16(wire, v_start + 8) == H1_CRLF_LE else {
+    guard goose_core::read_le_u16(wire, v_start + 8) == H1_CRLF_LE else {
         return 0, ParseStatus.BadRequest;
     }
     let hdr_start = v_start + 10;
@@ -1275,8 +1267,8 @@ fn scan_view_non_origin_target(
 // Example:
 //   wire = "GET / HTTP/1.1\r\n", limit = 16 -> 3, ParseStatus.Complete
 fn scan_view_method(wire: const u8[:], limit: i64, inc_st: ParseStatus) -> i64, ParseStatus {
-    if limit >= 4 && core::read_le_u32(wire, 0) == H1_GET_SP_LE { return 3, ParseStatus.Complete; }
-    if limit >= 5 && core::read_le_u32(wire, 0) == H1_POST_LE && wire[4] == ' ' {
+    if limit >= 4 && goose_core::read_le_u32(wire, 0) == H1_GET_SP_LE { return 3, ParseStatus.Complete; }
+    if limit >= 5 && goose_core::read_le_u32(wire, 0) == H1_POST_LE && wire[4] == ' ' {
         return 4, ParseStatus.Complete;
     }
     var sp1: i64 = 0;
@@ -1498,9 +1490,9 @@ fn write_body(res: ResponseView&, chunk: const u8[:]) -> bool {
 }
 
 inline fn is_forbidden_response_extra_header(name: const u8[:]) -> bool {
-    return core::eq_ascii_fold(name, "content-length") ||
-        core::eq_ascii_fold(name, "transfer-encoding") ||
-        core::eq_ascii_fold(name, "host");
+    return goose_core::eq_ascii_fold(name, "content-length") ||
+        goose_core::eq_ascii_fold(name, "transfer-encoding") ||
+        goose_core::eq_ascii_fold(name, "host");
 }
 
 // Appends a validated header line (`Name: Value\r\n`) to `res.extra_hdrs`. Rolls back on overflow.
@@ -1570,13 +1562,13 @@ inline fn append_cl_digits<B>(body_len: i64, out: B&) -> bool {
             buf_push(out, ('0' + (body_len % 10)) as! u8);
     }
     var num: u8[24] = [0; 24];
-    let n = core::fast_u64toa(body_len as u64, num[..]);
+    let n = goose_core::fast_u64toa(body_len as u64, num[..]);
     return n > 0 && n <= num.len && buf_append(out, num[..n]);
 }
 
 inline fn serialize_response_head_slow<B>(res: const ResponseView&, body_len: i64, out: B&) -> bool {
     var code_buf: u8[..8] = [];
-    core::format_u64_dec(res.status_code as u64, code_buf);
+    goose_core::format_u64_dec(res.status_code as u64, code_buf);
     guard buf_append(out, "HTTP/1.1 ") && buf_append(out, code_buf[..]) &&
           buf_append(out, " ") && buf_append(out, status_phrase(res.status_code)) &&
           buf_append(out, "\r\n") else {
@@ -1664,7 +1656,7 @@ fn send_response_vectored(s: TcpStream&, res: const ResponseView&, is_head_req: 
     let sent = send2(s, head_buf[..], body);
     guard sent > 0 else { return false; }
     let sent_i = sent as i64;
-    let total = core::add_sat_i64(head_buf.len, body.len);
+    let total = goose_core::add_sat_i64(head_buf.len, body.len);
     if sent_i == total {
         return true;
     }

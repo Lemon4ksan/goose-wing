@@ -14,6 +14,7 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .tcp;
 import .internal;
@@ -182,7 +183,7 @@ fn http_connect_client_handshake(
     guard build_http_connect_request(target_host, target_port, proxy_auth, user_agent, req_buf) else {
         return ConnectTunnelError.ConnectFailed;
     }
-    let deadline_ns = core::add_sat_i64(clock_ns(), core::mul_sat_i64(timeout_ms, 1000000));
+    let deadline_ns = goose_core::add_sat_i64(clock_ns(), goose_core::mul_sat_i64(timeout_ms, 1000000));
     guard req_buf.len > 0 && tcp_send_all_connect(sock_fd, req_buf[..], deadline_ns, timeout_ms) else {
         return ConnectTunnelError.ConnectFailed;
     }

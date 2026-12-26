@@ -16,6 +16,8 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import json;
 
@@ -42,7 +44,7 @@ fn json_encode(v: u32, out: u8[>..]&) { json::format_int(out, v); }
 fn json_encode(v: i64, out: u8[>..]&) { json::format_int(out, v); }
 fn json_encode(v: u64, out: u8[>..]&) { v.format_u64_dec(out); }
 fn json_encode(v: f64, out: u8[>..]&) { json::format_number(out, v); }
-fn json_encode(v: const u8[:], out: u8[>..]&) { core::format_json_string(out, v); }
+fn json_encode(v: const u8[:], out: u8[>..]&) { goose_core::format_json_string(out, v); }
 
 fn encode_json_field_val<T>(v: const T&, out: u8[>..]&) {
     v.json_encode(out);
@@ -57,7 +59,7 @@ fn wing_core::json_encode<T>(v: const core::Opt<T>&, out: u8[>..]&) {
 }
 
 fn encode_arr_by_tag(xs: const u8[:], out: u8[>..]&) {
-    core::format_json_string(out, xs);
+    goose_core::format_json_string(out, xs);
 }
 
 fn encode_arr_by_tag<E>(xs: const E[:], out: u8[>..]&) {
@@ -81,7 +83,7 @@ fn encode_json_struct<T>(obj: const T&, out: u8[>..]&) {
         if !obj.Acc.is_omitted_json_field() {
             if !first { out.push(','); }
             first = false;
-            core::format_json_key(out, Name);
+            goose_core::format_json_key(out, Name);
             obj.Acc.json_encode(out);
         }
     }
@@ -92,7 +94,7 @@ const MAX_JSON_NESTING_DEPTH:    i64 = 64;
 const MAX_JSON_NUMBER_TOKEN_LEN: i64 = 128;
 
 inline fn is_json_num_byte(b: u8) -> bool {
-    return core::is_ascii_digit(b) || b == '-' || b == '+' || b == '.' || b == 'e' || b == 'E';
+    return goose_core::is_ascii_digit(b) || b == '-' || b == '+' || b == '.' || b == 'e' || b == 'E';
 }
 
 fn skip_json_ws(text: const u8[:], pos: i64) -> i64 {
@@ -180,13 +182,13 @@ inline fn scan_and_validate_json_string(raw: const u8[:], pos: i64&) -> bool {
     let end, escaped = json::scan_string(raw, start);
     guard start >= 0 && end >= start && end < raw.len && raw[end] == '"' else { return false; }
     if escaped {
-        guard core::validate_json_string_body(raw, start, end) else {
+        guard goose_core::validate_json_string_body(raw, start, end) else {
             return false;
         }
     } else {
         // RFC 8259 Section 7: Strings - Unescaped control characters (U+0000..U+001F) are forbidden.
         let body = raw[start..end];
-        guard core::is_json_plain_string(body) && core::validate_utf8(body) else {
+        guard goose_core::is_json_plain_string(body) && goose_core::validate_utf8(body) else {
             return false;
         }
     }
@@ -204,7 +206,7 @@ fn prevalidate_json_document(raw: const u8[:], start: i64 = 0, stop_at_root: boo
     if stop_at_root {
         guard pos >= 0 && pos < raw_len else { return true; }
         let first = raw[pos];
-        if first != '{' && first != '[' && first != '"' && first != '-' && !core::is_ascii_digit(first) {
+        if first != '{' && first != '[' && first != '"' && first != '-' && !goose_core::is_ascii_digit(first) {
             return true;
         }
     }
@@ -229,7 +231,7 @@ fn prevalidate_json_document(raw: const u8[:], start: i64 = 0, stop_at_root: boo
             if stop_at_root && depth == 0 { return true; }
             continue;
         }
-        if b == '-' || core::is_ascii_digit(b) {
+        if b == '-' || goose_core::is_ascii_digit(b) {
             let num_start = pos;
             while pos < raw_len {
                 guard pos >= 0 && pos < raw.len && is_json_num_byte(raw[pos]) else { break; }
@@ -288,7 +290,7 @@ fn skip_json_value_strict(r: json::Reader&) {
         r.pos = pos;
         return;
     }
-    if c == '-' || core::is_ascii_digit(c) {
+    if c == '-' || goose_core::is_ascii_digit(c) {
         guard check_json_number_token_len(r) else { return; }
         let fv = read_json_number(r);
         if r.error.len == 0 && fv - fv != 0.0 {
@@ -319,9 +321,9 @@ fn json_obj_begin(r: json::Reader&) -> bool, bool {
         json::fail(r, "expected '{'");
         return false, false;
     }
-    r.pos = core::add_sat_i64(r.pos, 1);
+    r.pos = goose_core::add_sat_i64(r.pos, 1);
     if peek_json_byte(r) == '}' {
-        r.pos = core::add_sat_i64(r.pos, 1);
+        r.pos = goose_core::add_sat_i64(r.pos, 1);
         return false, true;
     }
     return true, true;
@@ -331,11 +333,11 @@ fn json_obj_next_or_end(r: json::Reader&) -> bool, bool {
     if r.error.len > 0 { return false, false; }
     let c = peek_json_byte(r);
     if c == ',' {
-        r.pos = core::add_sat_i64(r.pos, 1);
+        r.pos = goose_core::add_sat_i64(r.pos, 1);
         return true, true;
     }
     if c == '}' {
-        r.pos = core::add_sat_i64(r.pos, 1);
+        r.pos = goose_core::add_sat_i64(r.pos, 1);
         return false, true;
     }
     json::fail(r, "expected ',' or '}'");
@@ -354,14 +356,14 @@ inline fn validate_next_json_string_token(r: json::Reader&) -> bool {
 }
 
 fn json_obj_read_key(r: json::Reader&, key_out: u8[>..]&) -> bool {
-    guard validate_next_json_string_token(r) && core::read_json_string_growable(r, key_out) else {
+    guard validate_next_json_string_token(r) && goose_core::read_json_string_growable(r, key_out) else {
         return false;
     }
     if peek_json_byte(r) != ':' {
         json::fail(r, "expected ':'");
         return false;
     }
-    r.pos = core::add_sat_i64(r.pos, 1);
+    r.pos = goose_core::add_sat_i64(r.pos, 1);
     return true;
 }
 
@@ -393,19 +395,19 @@ struct JsonSipState {
 
 inline fn json_sip_round(st: JsonSipState&) {
     st.v0 += st.v1;
-    st.v1 = core::rotl64(st.v1, 13);
+    st.v1 = goose_core::rotl64(st.v1, 13);
     st.v1 ^= st.v0;
-    st.v0 = core::rotl64(st.v0, 32);
+    st.v0 = goose_core::rotl64(st.v0, 32);
     st.v2 += st.v3;
-    st.v3 = core::rotl64(st.v3, 16);
+    st.v3 = goose_core::rotl64(st.v3, 16);
     st.v3 ^= st.v2;
     st.v0 += st.v3;
-    st.v3 = core::rotl64(st.v3, 21);
+    st.v3 = goose_core::rotl64(st.v3, 21);
     st.v3 ^= st.v0;
     st.v2 += st.v1;
-    st.v1 = core::rotl64(st.v1, 17);
+    st.v1 = goose_core::rotl64(st.v1, 17);
     st.v1 ^= st.v2;
-    st.v2 = core::rotl64(st.v2, 32);
+    st.v2 = goose_core::rotl64(st.v2, 32);
 }
 
 inline fn ensure_json_key_table_seed(tbl: JsonKeyTable&) {
@@ -414,7 +416,7 @@ inline fn ensure_json_key_table_seed(tbl: JsonKeyTable&) {
     let r1, ok1 = core::csprng_u64();
     let fb = clock_ns() as! u64;
     tbl.seed0 = if ok0 { r0 } else { fb };
-    tbl.seed1 = if ok1 { r1 } else { core::rotl64(fb, 29) };
+    tbl.seed1 = if ok1 { r1 } else { goose_core::rotl64(fb, 29) };
     tbl.seeded = true;
 }
 
@@ -429,7 +431,7 @@ fn hash_json_key_keyed(tbl: JsonKeyTable&, key: const u8[:]) -> u64 {
 
     var rem = key;
     while rem.len >= 8 {
-        let m = core::read_le_u64(rem, 0);
+        let m = goose_core::read_le_u64(rem, 0);
         st.v3 ^= m;
         json_sip_round(st);
         json_sip_round(st);
@@ -567,7 +569,7 @@ fn json_decode(dst: u64&, r: json::Reader&) {
         json::fail(r, "negative unsigned integer");
         return;
     }
-    guard core::is_ascii_digit(r.text[at]) else {
+    guard goose_core::is_ascii_digit(r.text[at]) else {
         json::fail(r, "expected unsigned integer");
         return;
     }
@@ -575,7 +577,7 @@ fn json_decode(dst: u64&, r: json::Reader&) {
     let txt_len = r.text.len;
     while end < txt_len {
         guard end >= 0 && end < r.text.len else { break; }
-        if !core::is_ascii_digit(r.text[end]) { break; }
+        if !goose_core::is_ascii_digit(r.text[end]) { break; }
         end += 1;
     }
     guard !(end - at > 1 && r.text[at] == '0') else {
@@ -677,7 +679,7 @@ fn wing_core::json_decode<T>(dst: core::Opt<T>&, r: json::Reader&) {
 //   r positioned at `"wing"` -> dst = "wing"
 fn decode_tagged(_t: ByteBufTag, dst: u8[>..]&, r: json::Reader&) {
     guard validate_next_json_string_token(r) else { return; }
-    let _ = core::read_json_string_growable(r, dst);
+    let _ = goose_core::read_json_string_growable(r, dst);
 }
 
 // Decodes a JSON string into bounded byte buffer `dst`, failing `r` on capacity overflow.
@@ -686,7 +688,7 @@ fn decode_tagged(_t: ByteBufTag, dst: u8[>..]&, r: json::Reader&) {
 //   r positioned at `"ok"`, dst = u8[..8] -> dst = "ok"
 fn decode_tagged<B>(_t: ByteBufTag, dst: B&, r: json::Reader&) {
     guard validate_next_json_string_token(r) else { return; }
-    if !core::read_json_string_into(r, dst) && r.error.len == 0 {
+    if !goose_core::read_json_string_into(r, dst) && r.error.len == 0 {
         json::fail(r, "string exceeds capacity");
     }
 }
@@ -882,7 +884,7 @@ fn parse_query_field_val<T>(dst: T&, raw: const u8[:]) -> bool {
 
 fn query_bind_field<T>(dst: T&, raw_q: const u8[:], name: const u8[:]) -> bool {
     var val_buf: u8[..512] = [];
-    return raw_q.get_query_param_fast(name, val_buf) == core::QueryParamMatch.Value &&
+    return raw_q.get_query_param_fast(name, val_buf) == url::QueryParamMatch.Value &&
         dst.query_parse(val_buf[..]);
 }
 
@@ -894,7 +896,7 @@ fn wing_core::query_bind_field<T>(dst: core::Opt<T>&, raw_q: const u8[:], name: 
     }
     var val_buf: u8[..512] = [];
     let matched = raw_q.get_query_param_fast(name, val_buf);
-    guard matched == core::QueryParamMatch.Value else { return false; }
+    guard matched == url::QueryParamMatch.Value else { return false; }
     var parsed = default<T>();
     guard http::parse_query_field_val(parsed, val_buf[..]) else { return false; }
     dst.value = copy(parsed);

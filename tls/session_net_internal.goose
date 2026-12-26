@@ -16,6 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record;
@@ -473,7 +474,7 @@ fn dispatch_post_handshake_record(
         let rem = aux.post_hs_buf[pos..];
         if rem.len < 4 { break; }
         let msg_type = rem[0];
-        let msg_len = core::read_be_u24(rem, 1);
+        let msg_len = goose_core::read_be_u24(rem, 1);
         let full_len = 4 + (msg_len as i64);
         guard full_len <= aux.post_hs_buf.cap else {
             core::secure_zeroize_slice(aux.post_hs_buf[..]);

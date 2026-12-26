@@ -18,6 +18,8 @@ import wing.h1.router;
 import wing.h1.pipeline;
 import wing.h1.client;
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 import regress.anti_cut_corners;
 import regress.app_builder;
@@ -133,7 +135,7 @@ fn main() {
             exit(2);
         }
         target = argv[2];
-    } else if core::starts_with(flag, "--flight=") {
+    } else if goose_core::starts_with(flag, "--flight=") {
         target = flag[9..];
     } else {
         write_stderr("unknown flag: ");

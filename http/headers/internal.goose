@@ -14,6 +14,7 @@
 namespace wing_http_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.headers.lexical;
 import http.headers.perfect_hash;
@@ -38,7 +39,7 @@ fn init_bloom_key() {
     let r1, ok1 = core::csprng_u64();
     let fallback = clock_ns() as! u64;
     g_bloom_key.k0 = if ok0 { r0 } else { fallback };
-    g_bloom_key.k1 = if ok1 { r1 } else { core::rotl64(fallback, 29) };
+    g_bloom_key.k1 = if ok1 { r1 } else { goose_core::rotl64(fallback, 29) };
     g_bloom_key.init = true;
 }
 
@@ -52,35 +53,35 @@ struct SipHashState {
 
 inline fn siphash_round(s: SipHashState&) {
     s.v0 += s.v1;
-    s.v1 = core::rotl64(s.v1, 13);
+    s.v1 = goose_core::rotl64(s.v1, 13);
     s.v1 ^= s.v0;
-    s.v0 = core::rotl64(s.v0, 32);
+    s.v0 = goose_core::rotl64(s.v0, 32);
     s.v2 += s.v3;
-    s.v3 = core::rotl64(s.v3, 16);
+    s.v3 = goose_core::rotl64(s.v3, 16);
     s.v3 ^= s.v2;
     s.v0 += s.v3;
-    s.v3 = core::rotl64(s.v3, 21);
+    s.v3 = goose_core::rotl64(s.v3, 21);
     s.v3 ^= s.v0;
     s.v2 += s.v1;
-    s.v1 = core::rotl64(s.v1, 17);
+    s.v1 = goose_core::rotl64(s.v1, 17);
     s.v1 ^= s.v2;
-    s.v2 = core::rotl64(s.v2, 32);
+    s.v2 = goose_core::rotl64(s.v2, 32);
 }
 
 checkfree inline fn read_le_u64_lower(key: const u8[:], off: i64) -> u64 {
-    return core::swar_to_lower_64(core::read_le_u64(key, off));
+    return goose_core::swar_to_lower_64(goose_core::read_le_u64(key, off));
 }
 
 checkfree inline fn read_short_lower_u64(key: const u8[:]) -> u64 {
     let n = key.len;
     if n >= 4 {
-        let w0 = core::swar_to_lower_64(core::read_le_u32(key, 0));
-        let w1 = core::swar_to_lower_64(core::read_le_u32(key, n - 4));
+        let w0 = goose_core::swar_to_lower_64(goose_core::read_le_u32(key, 0));
+        let w1 = goose_core::swar_to_lower_64(goose_core::read_le_u32(key, n - 4));
         return w0 | (w1 << (((n - 4) << 3) as u32));
     }
-    let b0: u64 = if n > 0 { core::to_lower_ascii_byte(key[0]) } else { 0 };
-    let b1: u64 = if n > 1 { (core::to_lower_ascii_byte(key[1]) as u64) << 8 } else { 0 };
-    let b2: u64 = if n > 2 { (core::to_lower_ascii_byte(key[2]) as u64) << 16 } else { 0 };
+    let b0: u64 = if n > 0 { goose_core::ascii_to_lower(key[0]) } else { 0 };
+    let b1: u64 = if n > 1 { (goose_core::ascii_to_lower(key[1]) as u64) << 8 } else { 0 };
+    let b2: u64 = if n > 2 { (goose_core::ascii_to_lower(key[2]) as u64) << 16 } else { 0 };
     return b0 | b1 | b2;
 }
 
@@ -110,7 +111,7 @@ fn bloom_hash(key: const u8[:]) -> u64 {
     let rem = n & 7;
     if rem > 0 {
         if n >= 8 {
-            let w = core::swar_to_lower_64(core::read_le_u64(key, n - 8));
+            let w = goose_core::swar_to_lower_64(goose_core::read_le_u64(key, n - 8));
             s.tail |= w >> (((8 - rem) << 3) as u32);
         } else {
             s.tail |= read_short_lower_u64(key);
@@ -261,7 +262,7 @@ fn parse_single_header_line(
     }
     let raw_name = line[..name_len];
 
-    let after_colon = core::add_sat_i64(colon_pos, 1);
+    let after_colon = goose_core::add_sat_i64(colon_pos, 1);
     guard after_colon >= 0 && after_colon <= line.len else {
         map.valid = false;
         return http::HeaderParseError.InvalidHeaderValue;
@@ -320,8 +321,8 @@ fn append_overflow_spill_entry(
     }
     var spill_entry = entry;
     if spill_entry.reserved != http::HEADER_SRC_ARENA {
-        let needed = core::add_sat_i64(raw_name.len, val_trimmed.len);
-        guard core::add_sat_i64(arena.spill_raw.len, needed) <= http::MAX_OVERFLOW_RAW_BYTES else {
+        let needed = goose_core::add_sat_i64(raw_name.len, val_trimmed.len);
+        guard goose_core::add_sat_i64(arena.spill_raw.len, needed) <= http::MAX_OVERFLOW_RAW_BYTES else {
             map.valid = false;
             return http::HeaderParseError.CapacityExceeded;
         }
@@ -627,7 +628,7 @@ fn parse_http_status_line(
         return http::HeaderParseError.MalformedStatusLine;
     }
     let sc_val, ok_sc = status_line[sp_idx..sc_end].parse_i32_dec();
-    let reason_off = min<i64>(core::add_sat_i64(sp_idx, 4), status_line.len);
+    let reason_off = min<i64>(goose_core::add_sat_i64(sp_idx, 4), status_line.len);
     guard reason_off >= 0 && reason_off <= status_line.len &&
           ok_sc && sc_val >= 100 && sc_val <= 599 &&
           is_valid_reason_phrase(status_line[reason_off..]) else {
@@ -651,9 +652,9 @@ checkfree inline fn skip_single_preamble_empty_line(raw: const u8[:]) -> i64 {
 }
 
 fn connection_val_has_token(val: const u8[:], target_name: const u8[:]) -> bool {
-    var tok = core::make_byte_tokenizer(val, ',');
+    var tok = goose_core::make_byte_tokenizer(val, ',');
     loop {
-        let raw_tok, ok = core::token_next(tok);
+        let raw_tok, ok = goose_core::token_next(tok);
         guard ok else { break; }
         let token = raw_tok.trim_lws();
         if token.len > 0 && token.eq_ascii_fold(target_name) {
@@ -732,7 +733,7 @@ fn try_overwrite_single_header_in_place(
         return false;
     }
     let old_len = ve - vb;
-    let new_end = core::add_sat_i64(vb, trimmed.len);
+    let new_end = goose_core::add_sat_i64(vb, trimmed.len);
     guard trimmed.len <= old_len && new_end >= vb && new_end <= map.raw_buf.len else { return false; }
 
     map.raw_buf[vb..new_end].copy_from(trimmed);
@@ -761,7 +762,7 @@ checkfree inline fn needs_header_byte_sanitization(s: const u8[:]) -> bool {
     let n = s.len;
     var i: i64 = 0;
     while i >= 0 && i <= n - 8 {
-        if core::swar_has_ctl_or_del(core::read_le_u64(s, i)) { break; }
+        if goose_core::swar_has_ctl_or_del(goose_core::read_le_u64(s, i)) { break; }
         i += 8;
     }
     while i >= 0 && i < n {

@@ -18,14 +18,8 @@
 namespace wing_h1;
 
 import std;
-import core.bytes.case;
-import core.bytes.trim;
-import core.bytes.search;
-import core.bytes.split;
-import core.bytes.format;
-import core.math.arithmetic;
-import core.math.bits;
-import core.url.ip;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import .wire;
 
 namespace core = wing_core;
@@ -157,7 +151,7 @@ fn init_fast_ctx<Handler>(
     opts:       u32         = 0,
 ) -> H1FastCtx<Handler> {
     let srv_valid = server_hdr.len >= 9 &&
-        core::starts_with_fold(server_hdr, "server:") &&
+        goose_core::starts_with_fold(server_hdr, "server:") &&
         server_hdr[server_hdr.len - 2] == '\r' &&
         server_hdr[server_hdr.len - 1] == '\n' &&
         is_valid_field_value(server_hdr[7..server_hdr.len - 2]);
@@ -285,23 +279,23 @@ inline fn fast_incomplete_or_431(wire_len: i64, max_head: i64) -> ParseStatus {
 }
 
 inline fn fast_extract_abs_pq(target: const u8[:], req: H1Req&) {
-    let sl_off = if core::starts_with_fold(target, "https://") { 8 } else { 7 };
+    let sl_off = if goose_core::starts_with_fold(target, "https://") { 8 } else { 7 };
     guard sl_off >= 0 && sl_off <= target.len else { return; }
     let rest = target[sl_off..];
-    let sl = core::index_of_byte(rest, '/');
-    let qm = core::index_of_byte(rest, '?');
+    let sl = goose_core::index_of_byte(rest, '/');
+    let qm = goose_core::index_of_byte(rest, '?');
     var auth_end = rest.len;
     if sl >= 0 && sl < auth_end { auth_end = sl; }
     if qm >= 0 && qm < auth_end { auth_end = qm; }
     if auth_end > 0 && auth_end <= rest.len { req.host_override = rest[..auth_end]; }
     if sl >= 0 && sl < rest.len && (qm < 0 || sl < qm) {
-        let p, q, _ = core::split_once_byte(rest[sl..], '?');
+        let p, q, _ = goose_core::split_once_byte(rest[sl..], '?');
         req.path = p;
         req.query = q;
         return;
     }
     req.path = "/";
-    let q_off = core::add_sat_i64(qm, 1);
+    let q_off = goose_core::add_sat_i64(qm, 1);
     req.query = if qm >= 0 && q_off >= 0 && q_off <= rest.len { rest[q_off..] } else { "" };
 }
 
@@ -346,7 +340,7 @@ fn fast_parse_req_line(wire: const u8[:], max_head: i64, req: H1Req&) -> i64, Pa
     let limit = min(wire.len, max_head);
     let inc_st = fast_incomplete_or_431(wire.len, max_head);
     var sp1: i64 = 0;
-    if limit >= 4 && core::read_le_u32(wire, 0) == H1_GET_SP_LE {
+    if limit >= 4 && goose_core::read_le_u32(wire, 0) == H1_GET_SP_LE {
         req.method = wire[..3];
         req.method_id = H1_METH_GET;
         sp1 = 3;
@@ -391,7 +385,7 @@ inline fn fast_apply_host(
     val:       const u8[:],
     req:       H1Req&,
 ) -> ParseStatus {
-    guard (req.flags & H1_FLAG_HAS_HOST) == 0 && core::is_valid_http_host_header(val) else {
+    guard (req.flags & H1_FLAG_HAS_HOST) == 0 && url::is_valid_http_host_header(val) else {
         return ParseStatus.BadRequest;
     }
     let h_off = val_start - hdr_start;
@@ -656,27 +650,27 @@ inline fn fast_header(req: const H1Req&, name: const u8[:]) -> const u8[:] {
     let raw = req.headers_raw;
     let raw_len = raw.len;
     let nlen = name.len;
-    guard nlen > 0 && raw_len > 0 && core::index_of_byte(name, ':') < 0 else { return ""; }
-    let first_lo = core::to_lower_ascii_byte(name[0]);
+    guard nlen > 0 && raw_len > 0 && goose_core::index_of_byte(name, ':') < 0 else { return ""; }
+    let first_lo = goose_core::ascii_to_lower(name[0]);
     var pos: i64 = 0;
     while pos >= 0 && pos < raw_len {
         let rem = raw_len - pos;
         let name_end = pos + nlen;
         if name_end >= pos && name_end < raw_len &&
-           core::to_lower_ascii_byte(raw[pos]) == first_lo &&
+           goose_core::ascii_to_lower(raw[pos]) == first_lo &&
            raw[name_end] == ':' &&
-           core::eq_ascii_fold(raw[pos..name_end], name) {
+           goose_core::eq_ascii_fold(raw[pos..name_end], name) {
             let val_s = name_end + 1;
-            let rel_crlf = core::find_crlf(raw[val_s..]);
+            let rel_crlf = goose_core::find_crlf(raw[val_s..]);
             let val_e = if rel_crlf >= 0 && rel_crlf <= raw.len - val_s {
                 val_s + rel_crlf
             } else {
                 raw.len
             };
             guard val_s <= val_e && val_e <= raw.len else { return ""; }
-            return core::trim_lws(raw[val_s..val_e]);
+            return goose_core::trim_lws(raw[val_s..val_e]);
         }
-        let rel_crlf = core::find_crlf(raw[pos..]);
+        let rel_crlf = goose_core::find_crlf(raw[pos..]);
         if rel_crlf < 0 || rel_crlf > rem - 2 { break; }
         pos = pos + rel_crlf + 2;
     }
@@ -706,9 +700,9 @@ inline fn fast_wants_close(req: const H1Req&) -> bool {
 //   path = "/api/v1/users/42", prefix = "/api/v1/users/"
 //   returns: "42", true
 fn fast_match_param(path: const u8[:], prefix: const u8[:]) -> const u8[:], bool {
-    guard path.len > prefix.len && core::starts_with(path, prefix) else { return "", false; }
+    guard path.len > prefix.len && goose_core::starts_with(path, prefix) else { return "", false; }
     let seg = path[prefix.len..];
-    guard core::index_of_byte(seg, '/') < 0 && seg != "." && seg != ".." else { return "", false; }
+    guard goose_core::index_of_byte(seg, '/') < 0 && seg != "." && seg != ".." else { return "", false; }
     return seg, true;
 }
 
@@ -858,7 +852,7 @@ inline fn rep_write(rep: H1Reply&, src: const u8[:]) -> bool {
 fn rep_write_status_fallback(rep: H1Reply&, status: u16) -> bool {
     var buf: u8[..64] = [];
     let _ = buf_append(buf, "HTTP/1.1 ");
-    core::format_u64_dec(status, buf);
+    goose_core::format_u64_dec(status, buf);
     let _ = buf_append(buf, " ");
     let _ = buf_append(buf, status_phrase(status));
     let _ = buf_append(buf, "\r\n");
@@ -890,7 +884,7 @@ inline fn rep_write_cl_digits(rep: H1Reply&, body_len: i64) -> bool {
                 rep.pos = (p + 2) as u32;
                 return true;
             }
-            let n = core::fast_u64toa(body_len as u64, rep.tx[p..]);
+            let n = goose_core::fast_u64toa(body_len as u64, rep.tx[p..]);
             if n > 0 && n <= rep.tx.len - p && p + n <= 0x7FFFFFFF {
                 rep.pos = (p + n) as u32;
                 return true;
@@ -898,7 +892,7 @@ inline fn rep_write_cl_digits(rep: H1Reply&, body_len: i64) -> bool {
         }
     }
     var tmp: u8[32] = [0; 32];
-    let n = core::fast_u64toa(body_len as u64, tmp[..]);
+    let n = goose_core::fast_u64toa(body_len as u64, tmp[..]);
     guard n > 0 && n <= tmp.len else { return rep_fail(rep); }
     return rep_write(rep, tmp[..n]);
 }
@@ -1024,10 +1018,10 @@ fn fast_reply_begin(rep: H1Reply&, status: u16, content_type: const u8[:]) -> bo
 fn fast_reply_header(rep: H1Reply&, name: const u8[:], val: const u8[:]) -> bool {
     guard (rep.flags & H1_REP_FAILED) == 0 else { return false; }
     guard is_valid_token(name) && is_valid_field_value(val) else { return rep_fail(rep); }
-    let forbidden = core::eq_ascii_fold(name, "content-length") ||
-        core::eq_ascii_fold(name, "transfer-encoding") ||
-        core::eq_ascii_fold(name, "connection") ||
-        core::eq_ascii_fold(name, "host");
+    let forbidden = goose_core::eq_ascii_fold(name, "content-length") ||
+        goose_core::eq_ascii_fold(name, "transfer-encoding") ||
+        goose_core::eq_ascii_fold(name, "connection") ||
+        goose_core::eq_ascii_fold(name, "host");
     guard !forbidden else { return rep_fail(rep); }
     return rep_write(rep, name) &&
         rep_write(rep, ": ") &&

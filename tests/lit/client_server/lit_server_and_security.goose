@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import wire_kit from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -118,7 +120,7 @@ fn scan_ipv6_bracket_zone(buf: const u8[:]) -> i64 {
 fn scan_is_cte_header(buf: const u8[:]) -> i32 {
     let target = "content-transfer-encoding";
     guard buf.len >= target.len else { return 0; }
-    if core::eq_ascii_fold(buf[..target.len], target) {
+    if goose_core::eq_ascii_fold(buf[..target.len], target) {
         return 1;
     }
     return 0;
@@ -143,7 +145,7 @@ fn scan_final_coding_is_chunked(buf: const u8[:]) -> i32 {
     }
     let piece_len = end - start;
     guard piece_len == 7 else { return 0; }
-    if core::eq_ascii_fold(buf[start..end], "chunked") {
+    if goose_core::eq_ascii_fold(buf[start..end], "chunked") {
         return 1;
     }
     return 0;
@@ -1360,7 +1362,7 @@ fn wing_validate_http1_request_wire(buf: const u8[:]) -> i64 {
         return consumed;
     }
     guard buf.len >= 4 else { return -1; }
-    let crlf = core::fast_find_crlfcrlf(buf);
+    let crlf = goose_core::fast_find_crlfcrlf(buf);
     guard crlf >= 0 else { return -1; }
     return -2;
 }
@@ -1456,7 +1458,7 @@ fn run_08_verify_server_pipeline_edge() {
     let pf_tail = pf_out[(pf_out.len - 17)..];
     let ga_hdr, ga_err = http2::parse_frame_header(pf_tail[..9]);
     assert(ga_err == rfc::H2_ERR_NO_ERROR && ga_hdr.frame_type == rfc::H2_FRAME_GOAWAY);
-    assert(core::read_be_u32(pf_tail, 13) == rfc::H2_ERR_ENHANCE_YOUR_CALM);
+    assert(goose_core::read_be_u32(pf_tail, 13) == rfc::H2_ERR_ENHANCE_YOUR_CALM);
 
     print("ROUND2_SERVER_GUARDS: OK");
 }

@@ -16,6 +16,7 @@
 namespace wing_http2;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .frames_internal;
 
@@ -226,7 +227,7 @@ fn parse_priority_update_payload(
         return 0, p, rfc::H2_ERR_FRAME_SIZE_ERROR;
     }
 
-    let prioritized_stream_id = core::read_be_u32(payload, 0) & 0x7FFFFFFF;
+    let prioritized_stream_id = goose_core::read_be_u32(payload, 0) & 0x7FFFFFFF;
 
     guard prioritized_stream_id != 0 else {
         return 0, p, rfc::H2_ERR_PROTOCOL_ERROR;

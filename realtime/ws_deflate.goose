@@ -17,6 +17,7 @@
 namespace wing_realtime;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.ws;
 import .internal;
@@ -68,8 +69,8 @@ fn ws_deflate_message_slice(
 
     let eff_len = realtime_internal::strip_pmd_sync_flush_tail(shared.compress_buf[..]);
     guard eff_len >= 0 else { return "", false; }
-    shared.total_compressed = core::add_sat_u64(shared.total_compressed, eff_len as u64);
-    shared.total_uncompressed = core::add_sat_u64(shared.total_uncompressed, raw.len as u64);
+    shared.total_compressed = goose_core::add_sat_u64(shared.total_compressed, eff_len as u64);
+    shared.total_uncompressed = goose_core::add_sat_u64(shared.total_uncompressed, raw.len as u64);
     guard eff_len <= shared.compress_buf.len else { return "", false; }
 
     return shared.compress_buf[..eff_len], true;
@@ -83,7 +84,7 @@ fn ws_deflate_message<B>(
     reset_window: bool = true,
 ) -> bool {
     let comp_slice, ok = ws_deflate_message_slice(shared, raw, reset_window);
-    guard ok && core::add_sat_i64(out_wire.len, comp_slice.len) <= realtime_internal::ws_buf_cap(out_wire) else {
+    guard ok && goose_core::add_sat_i64(out_wire.len, comp_slice.len) <= realtime_internal::ws_buf_cap(out_wire) else {
         return false;
     }
     out_wire.append(comp_slice);
@@ -133,7 +134,7 @@ fn ws_inflate_message<B>(
         guard ok_raw else { return false; }
     }
 
-    shared.total_decompressed = core::add_sat_u64(shared.total_decompressed, out_plain.len as u64);
+    shared.total_decompressed = goose_core::add_sat_u64(shared.total_decompressed, out_plain.len as u64);
     if reset_window {
         shared.decompress_buf.clear();
         shared.compress_buf.clear();
@@ -175,7 +176,7 @@ fn deflate_message_dedicated<B>(
     defer if !committed { dedicated.compress_buf.clear(); };
 
     let win_bytes = if dedicated.window_kb > 0 {
-        min(core::mul_sat_i64(dedicated.window_kb, 1024), 32768)
+        min(goose_core::mul_sat_i64(dedicated.window_kb, 1024), 32768)
     } else {
         32768
     };
@@ -185,12 +186,12 @@ fn deflate_message_dedicated<B>(
 
     let eff_len = realtime_internal::strip_pmd_sync_flush_tail(dedicated.compress_buf[..]);
     guard eff_len >= 0 && eff_len <= dedicated.compress_buf.len else { return false; }
-    guard core::add_sat_i64(out_wire.len, eff_len) <= realtime_internal::ws_buf_cap(out_wire) else {
+    guard goose_core::add_sat_i64(out_wire.len, eff_len) <= realtime_internal::ws_buf_cap(out_wire) else {
         return false;
     }
     out_wire.append(dedicated.compress_buf[..eff_len]);
-    dedicated.total_compressed = core::add_sat_u64(dedicated.total_compressed, eff_len as u64);
-    dedicated.total_uncompressed = core::add_sat_u64(dedicated.total_uncompressed, raw.len as u64);
+    dedicated.total_compressed = goose_core::add_sat_u64(dedicated.total_compressed, eff_len as u64);
+    dedicated.total_uncompressed = goose_core::add_sat_u64(dedicated.total_uncompressed, raw.len as u64);
 
     if reset_window {
         dedicated.history.clear();
@@ -239,25 +240,25 @@ fn inflate_message_dedicated<B>(
         guard ok_raw else { return false; }
     }
 
-    dedicated.total_decompressed = core::add_sat_u64(dedicated.total_decompressed, out_plain.len as u64);
+    dedicated.total_decompressed = goose_core::add_sat_u64(dedicated.total_decompressed, out_plain.len as u64);
     if reset_window {
         dedicated.rx_history.clear();
         dedicated.decompress_buf.clear();
     } else {
         let win_bytes = if dedicated.window_kb > 0 {
-            min(core::mul_sat_i64(dedicated.window_kb, 1024), 32768)
+            min(goose_core::mul_sat_i64(dedicated.window_kb, 1024), 32768)
         } else {
             32768
         };
         let rx_plain = out_plain[..];
         if rx_plain.len >= win_bytes {
-            let tail_start = core::sub_sat_i64(rx_plain.len, win_bytes);
+            let tail_start = goose_core::sub_sat_i64(rx_plain.len, win_bytes);
             guard tail_start >= 0 && tail_start <= rx_plain.len else { return false; }
             let _ = dedicated.rx_history.try_set(rx_plain[tail_start..]);
         } else {
-            let total = core::add_sat_i64(dedicated.rx_history.len, rx_plain.len);
+            let total = goose_core::add_sat_i64(dedicated.rx_history.len, rx_plain.len);
             if total > win_bytes {
-                let drop_n = core::sub_sat_i64(total, win_bytes);
+                let drop_n = goose_core::sub_sat_i64(total, win_bytes);
                 dedicated.rx_history.compact_wire_buffer(drop_n);
             }
             let _ = dedicated.rx_history.try_append(rx_plain);
@@ -313,16 +314,16 @@ fn encode_ws_frame_compressed<B>(
 // Detects Safari 15.0 - 15.3 user-agents with broken permessage-deflate implementations (uWebSockets #1347).
 fn ws_has_broken_compression(user_agent: const u8[:]) -> bool {
     let marker = " Version/15.";
-    let pos = core::find(user_agent, marker);
+    let pos = goose_core::find(user_agent, marker);
     guard pos >= 0 else { return false; }
 
     let ua_len = user_agent.len;
-    var idx = core::add_sat_i64(pos, marker.len);
+    var idx = goose_core::add_sat_i64(pos, marker.len);
     guard idx >= 0 && idx < ua_len else { return false; }
 
     var minor: u32 = 0;
     var has_digits = false;
-    while idx < ua_len && core::is_ascii_digit(user_agent[idx]) {
+    while idx < ua_len && goose_core::is_ascii_digit(user_agent[idx]) {
         let digit = (user_agent[idx] - '0') as u32;
         minor = minor * 10 + digit;
         guard minor <= 3 else { return false; }
@@ -332,7 +333,7 @@ fn ws_has_broken_compression(user_agent: const u8[:]) -> bool {
     guard has_digits && idx < ua_len && user_agent[idx] == ' ' else { return false; }
 
     let safari_marker = " Safari/";
-    let safari_pos = core::find(user_agent[idx..], safari_marker);
+    let safari_pos = goose_core::find(user_agent[idx..], safari_marker);
     return safari_pos >= 0;
 }
 

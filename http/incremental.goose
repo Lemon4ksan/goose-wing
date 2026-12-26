@@ -15,6 +15,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .headers;
 import .sfv;
@@ -61,11 +62,11 @@ inline fn format_proxy_status_with_error<B>(
     proxy_name: const u8[:],
     err_code:   const u8[:],
 ) -> bool {
-    guard proxy_name.len > 0 && (core::is_ascii_alpha(proxy_name[0]) || proxy_name[0] == '*') else {
+    guard proxy_name.len > 0 && (goose_core::is_ascii_alpha(proxy_name[0]) || proxy_name[0] == '*') else {
         return false;
     }
     for b in proxy_name {
-        guard core::is_tchar(b) || b == ':' || b == '/' else { return false; }
+        guard goose_core::is_tchar(b) || b == ':' || b == '/' else { return false; }
     }
     let saved_len = out.len;
     var committed = false;

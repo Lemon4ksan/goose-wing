@@ -16,6 +16,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .headers;
 import .mime;
@@ -99,7 +100,7 @@ fn parse_forwarded_element(raw: const u8[:], out: ForwardedElement&) -> bool {
     };
 
     let trimmed = raw.trim_lws();
-    guard trimmed.len > 0 && !core::starts_with(trimmed, ";") && !core::ends_with(trimmed, ";") else {
+    guard trimmed.len > 0 && !goose_core::starts_with(trimmed, ";") && !goose_core::ends_with(trimmed, ";") else {
         return false;
     }
 
@@ -132,7 +133,7 @@ fn parse_forwarded_header(raw: const u8[:], out_elements: ForwardedElement[..8]&
     defer if !committed { out_elements.clear(); };
 
     let trimmed = raw.trim_lws();
-    guard trimmed.len > 0 && !core::starts_with(trimmed, ",") && !core::ends_with(trimmed, ",") else {
+    guard trimmed.len > 0 && !goose_core::starts_with(trimmed, ",") && !goose_core::ends_with(trimmed, ",") else {
         return 0;
     }
 

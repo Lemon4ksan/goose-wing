@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace client = wing_client;
@@ -117,7 +119,7 @@ fn test_quic_server_and_ws_alerts(t: lit::T&) {
         var trav_req = http::new_request("GET", "/../README.md");
         var wire_out: u8[>..] = [];
         sub.assert_false(server::serve_static_jailed("rfc", trav_req, "text/plain", wire_out), "403 rejected");
-        sub.assert_true(core::contains(wire_out[..], "403 "), "emits 403 status");
+        sub.assert_true(goose_core::contains(wire_out[..], "403 "), "emits 403 status");
     };
 
     t.run("#524 WS 101 detection ignores substrings inside HTTP body") { sub =>
@@ -222,7 +224,8 @@ fn test_proxy_grpc_and_client_alerts(t: lit::T&) {
     t.run("#536/#537/#538/#539/#540 Client security contracts") { sub =>
         var sess = client::new_session(client::Config { https_only: true, .. });
         defer sess.close();
-        var bad_url = core::new_url("http://169.254.169.254/latest");
+        let _parsed_bad_url, _ = url::parse("http://169.254.169.254/latest");
+        var bad_url = _parsed_bad_url;
         var hdrs = http::HeaderMap { .. };
         var h3_idx: i64 = -1;
         var h3_gen: u64 = 0;
@@ -245,7 +248,8 @@ fn test_proxy_grpc_and_client_alerts(t: lit::T&) {
         var dummy_conn = net::PooledConnection { .. };
         var dummy_stream = client::ResponseStream { .. };
         let sig = client::AbortSignal { .. };
-        var te_url = core::new_url("http://127.0.0.1:9/te");
+        let _parsed_te_url, _ = url::parse("http://127.0.0.1:9/te");
+        var te_url = _parsed_te_url;
         let h10_err = client_internal::send_h1_stream_request(
             dummy_conn, te_req, te_url, 500, 500, true, sig, dummy_stream,
         );
@@ -287,10 +291,10 @@ fn test_round2_alerts(t: lit::T&) {
             "#545 opens matching P-256 curve",
         );
 
-        sub.assert_eq(core::uts46_fold_codepoint(0x0482), 0x0482 as u32, "#562 0x0482 not shifted");
-        sub.assert_eq(core::uts46_fold_codepoint(0x04C0), 0x04CF as u32, "#562 palochka folds");
-        sub.assert_eq(core::uts46_fold_codepoint(0x04C1), 0x04C2 as u32, "#562 Zhe with breve folds");
-        sub.assert_eq(core::uts46_fold_codepoint(0xFF3B), 0xFF3B as u32, "#562 fullwidth '[' unchanged");
+        sub.assert_eq(url::uts46_fold_codepoint(0x0482), 0x0482 as u32, "#562 0x0482 not shifted");
+        sub.assert_eq(url::uts46_fold_codepoint(0x04C0), 0x04CF as u32, "#562 palochka folds");
+        sub.assert_eq(url::uts46_fold_codepoint(0x04C1), 0x04C2 as u32, "#562 Zhe with breve folds");
+        sub.assert_eq(url::uts46_fold_codepoint(0xFF3B), 0xFF3B as u32, "#562 fullwidth '[' unchanged");
 
         var jar = cookie::CanonicalCookieJar { .. };
         let j_in = "[{\"name\":\"enc\",\"value\":\"\",\"encrypted_value_b64\":\"AQID/w==\",\"domain\":\"example.com\",\"path\":\"/\",\"host_only\":true,\"expires_utc\":9999999999999999,\"creation_utc\":1}]";
@@ -298,7 +302,7 @@ fn test_round2_alerts(t: lit::T&) {
         sub.assert_eq(imported, 1, "#563 imports encrypted_value_b64");
         var j_out: u8[>..] = [];
         sub.assert_true(cookie::export_json(jar, j_out), "#563 exports encrypted_value_b64");
-        sub.assert_true(core::contains(j_out[..], "\"encrypted_value_b64\":\"AQID/w==\""), "#563 preserves raw binary b64");
+        sub.assert_true(goose_core::contains(j_out[..], "\"encrypted_value_b64\":\"AQID/w==\""), "#563 preserves raw binary b64");
     };
 
     t.run("#561 HTTP Sig URL sanitization & query preservation") { sub =>
@@ -403,7 +407,8 @@ fn test_round3_client_alerts(t: lit::T&) {
         sess.enable_ech = true;
         let p_ech = client_internal::h3_hash_session_tls_policy(sess, "hsts.example", 1001);
         sub.assert_true(p_ech != p_hsts, "#623 enable_ech changes H3 pool policy hash");
-        var ech_url = core::new_url("https://hsts.example:443/");
+        let _parsed_ech_url, _ = url::parse("https://hsts.example:443/");
+        var ech_url = _parsed_ech_url;
         let alt_ep = http::AltSvcEndpoint { port: 443, .. };
         let h3_slot_ech, st_ech = client_internal::h3_begin_pooled_or_race(
             sess, ech_url, "https://hsts.example:443", alt_ep, 1001, 500, 0,
@@ -722,7 +727,7 @@ fn test_round4_server_alerts(t: lit::T&) {
         assert(chunk.bytes.try_append("Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"));
         assert(chunk.bytes.try_append("Sec-WebSocket-Version: 13\r\n\r\n"));
         chunk.len = chunk.bytes.len;
-        let hdr_end = core::fast_find_crlfcrlf(chunk.bytes[..]);
+        let hdr_end = goose_core::fast_find_crlfcrlf(chunk.bytes[..]);
         let h1_step = server_internal::ReactorH1DispatchMeta {
             epfd:          -1,
             slot:          slot,
@@ -736,11 +741,11 @@ fn test_round4_server_alerts(t: lit::T&) {
         );
         sub.assert_true(handled, "#651 mismatched SNI/Host WS upgrade intercepted");
         sub.assert_true(
-            core::contains(cork_wire[..], "421 Misdirected Request"),
+            goose_core::contains(cork_wire[..], "421 Misdirected Request"),
             "#651 mismatched SNI/Host emits 421 instead of 101 Switching Protocols",
         );
         sub.assert_false(
-            core::contains(cork_wire[..], "101 Switching Protocols"),
+            goose_core::contains(cork_wire[..], "101 Switching Protocols"),
             "#651 mismatched SNI/Host must not upgrade to WebSocket",
         );
     };

@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum.mlkem;
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -533,7 +535,7 @@ fn test_crl_sha256_capacity_and_cipher_slots() {
     ];
     let s20_id, ok_s20 = tls::parse_asn1_serial_u64(serial_20b[..]);
     let expected_h = core::sha256(serial_20b[..]);
-    let expected_id = core::read_be_u64(expected_h[..], 0) | 0x8000000000000000;
+    let expected_id = goose_core::read_be_u64(expected_h[..], 0) | 0x8000000000000000;
     assert(ok_s20 && s20_id == expected_id);
 
     // Leading 0x00 sign pad + 20 significant bytes (21 bytes total) MUST hash the 20 significant bytes
@@ -545,7 +547,7 @@ fn test_crl_sha256_capacity_and_cipher_slots() {
     }
     let s21_id, ok_s21 = tls::parse_asn1_serial_u64(serial_21b_padded[..]);
     let exp21_h = core::sha256(serial_21b_padded[1..]);
-    let exp21_id = core::read_be_u64(exp21_h[..], 0) | 0x8000000000000000;
+    let exp21_id = goose_core::read_be_u64(exp21_h[..], 0) | 0x8000000000000000;
     assert(ok_s21 && s21_id == exp21_id && s21_id != s20_id);
 
     // Insert 1024 serials (> old 128 cap), verify lookups, verify 1025th fails closed

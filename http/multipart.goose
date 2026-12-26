@@ -15,6 +15,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import .request;
@@ -199,18 +200,18 @@ fn generate_multipart_boundary() -> u8[..70], bool {
     defer core::secure_zeroize_48(seed);
     if core::sim_rng_is_active() {
         guard core::sim_rng_fill(seed[0..32]) else { return [], false; }
-        core::write_le_u64_at(seed[..], 32, core::sim_now_ns() as u64);
+        goose_core::write_le_u64_at(seed[..], 32, core::sim_now_ns() as u64);
     } else {
         guard core::csprng_fill(seed[0..32]) else { return [], false; }
-        g_multipart_boundary_counter = core::add_sat_i64(g_multipart_boundary_counter, 1);
-        core::write_le_u64_at(seed[..], 32, core::sim_now_ns() as u64);
-        core::write_le_u64_at(seed[..], 40, g_multipart_boundary_counter as u64);
+        g_multipart_boundary_counter = goose_core::add_sat_i64(g_multipart_boundary_counter, 1);
+        goose_core::write_le_u64_at(seed[..], 32, core::sim_now_ns() as u64);
+        goose_core::write_le_u64_at(seed[..], 40, g_multipart_boundary_counter as u64);
     }
     let digest = core::sha256(seed[..]);
 
     var out: u8[..70] = "----GooseWing";
     for i in 16 {
-        core::format_u8_hex(digest[i], out, false);
+        goose_core::format_u8_hex(digest[i], out, false);
     }
     return out, true;
 }
@@ -238,12 +239,12 @@ fn new_multipart_writer(boundary: const u8[:] = "") -> MultipartWriter, bool {
 }
 
 inline fn ensure_noncolliding_boundary(w: MultipartWriter&, payload: const u8[:]) -> bool {
-    if !core::contains(payload, w.boundary[..]) { return true; }
+    if !goose_core::contains(payload, w.boundary[..]) { return true; }
     guard w.part_count == 0 && w.auto_boundary else { return false; }
     for _ in 4 {
         let gen, ok_gen = generate_multipart_boundary();
         guard ok_gen else { return false; }
-        if !core::contains(payload, gen[..]) {
+        if !goose_core::contains(payload, gen[..]) {
             w.boundary = gen;
             return true;
         }
@@ -261,7 +262,7 @@ fn multipart_content_type(w: const MultipartWriter&) -> u8[..128] {
     guard w.boundary.len > 0 else { return out; }
     var needs_quote = false;
     for b in w.boundary {
-        if !core::is_tchar(b) {
+        if !goose_core::is_tchar(b) {
             needs_quote = true;
             break;
         }
@@ -307,7 +308,7 @@ fn write_field(
     w.body.append("\r\n\r\n");
     w.body.append(value);
     w.body.append("\r\n");
-    w.part_count = core::add_sat_i64(w.part_count, 1);
+    w.part_count = goose_core::add_sat_i64(w.part_count, 1);
     committed = true;
     return true;
 }
@@ -343,7 +344,7 @@ fn write_file(
     w.body.append("\r\n\r\n");
     w.body.append(data);
     w.body.append("\r\n");
-    w.part_count = core::add_sat_i64(w.part_count, 1);
+    w.part_count = goose_core::add_sat_i64(w.part_count, 1);
     committed = true;
     return true;
 }
@@ -432,7 +433,7 @@ fn stream_part_begin<B>(
 fn stream_part_chunk<B>(sw: MultipartStreamWriter&, chunk: const u8[:], out: B&) -> bool {
     guard !sw.finished && sw.in_part else { return false; }
     if chunk.len == 0 { return true; }
-    guard !core::contains(chunk, sw.boundary[..]) else { return false; }
+    guard !goose_core::contains(chunk, sw.boundary[..]) else { return false; }
     let tail_keep = min(sw.boundary.len + 4, sw.overlap_tail.cap);
     if sw.overlap_tail.len > 0 {
         var bridge: u8[..160] = [];
@@ -441,7 +442,7 @@ fn stream_part_chunk<B>(sw: MultipartStreamWriter&, chunk: const u8[:], out: B&)
         if take > 0 && take <= chunk.len {
             let _ = bridge.try_append(chunk[..take]);
         }
-        guard !core::contains(bridge[..], sw.boundary[..]) else { return false; }
+        guard !goose_core::contains(bridge[..], sw.boundary[..]) else { return false; }
     }
     guard out.try_append(chunk) else { return false; }
     let keep = min(chunk.len, tail_keep);
@@ -468,7 +469,7 @@ fn stream_part_end<B>(sw: MultipartStreamWriter&, out: B&) -> bool {
     guard out.try_append("\r\n") else { return false; }
     sw.in_part = false;
     sw.overlap_tail.clear();
-    sw.part_count = core::add_sat_i64(sw.part_count, 1);
+    sw.part_count = goose_core::add_sat_i64(sw.part_count, 1);
     return true;
 }
 
@@ -554,7 +555,7 @@ fn feed_multipart_stream(p: MultipartStreamParser&, chunk: const u8[:]) -> Multi
         p.last_error = MultipartError.PrematureEOF;
         return p.last_error;
     }
-    let next_total = core::add_sat_i64(p.total_fed_bytes, chunk.len);
+    let next_total = goose_core::add_sat_i64(p.total_fed_bytes, chunk.len);
     guard next_total <= p.options.max_payload_bytes else {
         p.state = MultipartStreamState.Failed;
         p.last_error = MultipartError.ExceededMaxPayload;
@@ -616,7 +617,7 @@ fn step_stream_preamble(p: MultipartStreamParser&) -> MultipartStreamEvent {
 fn resolve_boundary_eol_skip(buf: const u8[:], max_pad: i64) -> i64, i32 {
     var lws_pad: i64 = 0;
     for b in buf {
-        guard core::is_lws(b) else { break; }
+        guard goose_core::is_lws(b) else { break; }
         lws_pad += 1;
     }
     guard lws_pad >= 0 && lws_pad <= max_pad else {
@@ -642,7 +643,7 @@ fn resolve_stream_closing_boundary(buf: const u8[:], max_pad: i64) -> i32 {
     var pos: i64 = 2;
     while pos < buf_len {
         guard pos < buf.len else { break; }
-        guard core::is_lws(buf[pos]) else { break; }
+        guard goose_core::is_lws(buf[pos]) else { break; }
         pos += 1;
     }
     guard pos - 2 <= max_pad else { return -1; }
@@ -679,7 +680,7 @@ fn find_stream_pending_boundary_candidate(
         var lws_pad: i64 = 0;
         while lws_pad < tail_len {
             guard lws_pad < tail.len else { break; }
-            guard core::is_lws(tail[lws_pad]) else { break; }
+            guard goose_core::is_lws(tail[lws_pad]) else { break; }
             lws_pad += 1;
         }
         let only_lws = lws_pad == tail_len && lws_pad <= max_pad;
@@ -772,7 +773,7 @@ inline fn flush_stream_body_prefix(
     guard flush_len > 0 && flush_len <= p.buf.len else {
         return if p.eof { stream_fail(p, MultipartError.PrematureEOF) } else { MultipartStreamEvent.NeedMore };
     }
-    p.cur_part_bytes = core::add_sat_i64(p.cur_part_bytes, flush_len);
+    p.cur_part_bytes = goose_core::add_sat_i64(p.cur_part_bytes, flush_len);
     if !p.cur_is_file && p.cur_part_bytes > p.options.max_non_file_field_bytes {
         return stream_fail(p, MultipartError.ExceededMaxMemory);
     }
@@ -791,7 +792,7 @@ fn step_stream_body(p: MultipartStreamParser&, out_data: u8[>..]&) -> MultipartS
         if data_end > 0 && data_end <= p.buf.len && p.buf[data_end - 1] == '\r' {
             data_end -= 1;
         }
-        p.cur_part_bytes = core::add_sat_i64(p.cur_part_bytes, data_end);
+        p.cur_part_bytes = goose_core::add_sat_i64(p.cur_part_bytes, data_end);
         if !p.cur_is_file && p.cur_part_bytes > p.options.max_non_file_field_bytes {
             return stream_fail(p, MultipartError.ExceededMaxMemory);
         }
@@ -1130,7 +1131,7 @@ fn validate_byterange_patch(content_range_val: const u8[:], body_len: i64) -> i6
 
     let rem = trimmed[6..];
     // RFC 9110 Section 14.4: Single SP after range-unit; interior LWS and unsatisfied '*' are rejected
-    guard rem.len > 0 && !core::is_lws(rem[0]) && rem[0] != '*' else { return 0, 0, false; }
+    guard rem.len > 0 && !goose_core::is_lws(rem[0]) && rem[0] != '*' else { return 0, 0, false; }
 
     let range_part, total_part, has_slash = rem.split_once_byte('/');
     guard has_slash && range_part.len > 0 && range_part != "*" && total_part.len > 0 else {
@@ -1248,7 +1249,7 @@ inline fn has_range_boundary_collision(
         let l = part_lens[i];
         let e = s + l;
         guard s >= 0 && e >= s && e <= all_parts.len else { return true; }
-        if core::contains(all_parts[s..e], boundary) {
+        if goose_core::contains(all_parts[s..e], boundary) {
             return true;
         }
     }

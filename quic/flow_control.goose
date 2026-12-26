@@ -18,6 +18,7 @@
 namespace wing_quic;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .frames_internal;
 import .stream;
@@ -90,8 +91,8 @@ fn can_send(
     let stream_ok = end_offset <= s.send_max_data;
 
     // Check connection-level flow control
-    let additional_conn_bytes = core::sub_sat_u64(end_offset, s.bytes_sent);
-    let projected_conn_total = core::add_sat_u64(fc.bytes_sent_total, additional_conn_bytes);
+    let additional_conn_bytes = goose_core::sub_sat_u64(end_offset, s.bytes_sent);
+    let projected_conn_total = goose_core::add_sat_u64(fc.bytes_sent_total, additional_conn_bytes);
     let conn_ok = (0xFFFFFFFFFFFFFFFF - fc.bytes_sent_total >= additional_conn_bytes)
         && (projected_conn_total <= fc.max_data_remote);
 
@@ -118,7 +119,7 @@ fn record_send(
         return false;
     }
 
-    let additional_conn_bytes = core::sub_sat_u64(end_offset, s.bytes_sent);
+    let additional_conn_bytes = goose_core::sub_sat_u64(end_offset, s.bytes_sent);
     guard 0xFFFFFFFFFFFFFFFF - fc.bytes_sent_total >= additional_conn_bytes else {
         fc.is_data_blocked = true;
         return false;
@@ -158,7 +159,7 @@ fn record_recv_stream(
     }
 
     // RFC 9000 §4.1: Connection-level flow control check
-    let additional_bytes = core::sub_sat_u64(end_offset, s.bytes_recv);
+    let additional_bytes = goose_core::sub_sat_u64(end_offset, s.bytes_recv);
     guard 0xFFFFFFFFFFFFFFFF - fc.bytes_recv_total >= additional_bytes else {
         return rfc::QUIC_ERR_FLOW_CONTROL, false;
     }
@@ -209,7 +210,7 @@ fn record_recv_reset(
     s.bytes_recv = final_size;
     fc.bytes_recv_total = projected_conn_recv;
     if s.recv_state == QuicRecvState.Receive || s.recv_state == QuicRecvState.SizeKnown {
-        let unread_retired = core::sub_sat_u64(final_size, s.recv_consumed);
+        let unread_retired = goose_core::sub_sat_u64(final_size, s.recv_consumed);
         s.recv_consumed = final_size;
         fc.bytes_read_total = quic_internal::calc_safe_accumulate_bytes(fc.bytes_read_total, unread_retired);
     }

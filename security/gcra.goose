@@ -19,6 +19,7 @@
 namespace wing_security;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .rate_limit_internal;
 
@@ -54,8 +55,8 @@ struct GcraDecision {
 fn new_gcra_config(rate_per_sec: u64, burst_capacity: u64) -> GcraConfig {
     let r = max(rate_per_sec, 1);
     let t_ns = max(1000000000 / r, 1);
-    let tau_ns = core::mul_sat_u64(t_ns, burst_capacity);
-    let win_ns = core::add_sat_u64(tau_ns, t_ns);
+    let tau_ns = goose_core::mul_sat_u64(t_ns, burst_capacity);
+    let win_ns = goose_core::add_sat_u64(tau_ns, t_ns);
 
     return GcraConfig {
         emission_interval_ns: t_ns,
@@ -90,10 +91,10 @@ fn gcra_penalize(config: const GcraConfig&, cell: GcraCell&, penalty_ns: u64, no
     let tat_old = security_internal::clamp_clock_drift(
         cell.tat_ns, now_ns, config.limit_window_ns, cell.penalty_until_ns,
     );
-    let tat_base = core::ct_max_u64(now_ns, tat_old);
-    let new_tat = core::add_sat_u64(tat_base, penalty_ns);
+    let tat_base = goose_core::ct_max_u64(now_ns, tat_old);
+    let new_tat = goose_core::add_sat_u64(tat_base, penalty_ns);
     cell.tat_ns = new_tat;
-    cell.penalty_until_ns = core::ct_max_u64(cell.penalty_until_ns, new_tat);
+    cell.penalty_until_ns = goose_core::ct_max_u64(cell.penalty_until_ns, new_tat);
 }
 
 // Resets single TAT cell state to zero.
@@ -209,9 +210,9 @@ fn allow_service_key(limiter: GatewayRateLimiter&, key: const u8[:], now_ns: u64
     if key.len == 0 {
         let dec = gcra_check(limiter.config, limiter.fallback_cell, 1, eff_now);
         if dec.allowed {
-            limiter.total_allowed = core::add_sat_u64(limiter.total_allowed, 1);
+            limiter.total_allowed = goose_core::add_sat_u64(limiter.total_allowed, 1);
         } else {
-            limiter.total_rejected = core::add_sat_u64(limiter.total_rejected, 1);
+            limiter.total_rejected = goose_core::add_sat_u64(limiter.total_rejected, 1);
         }
         return dec.allowed;
     }
@@ -279,7 +280,7 @@ fn check_edge_rate_limit(
             now_ns,
         );
         if evicted {
-            limiter.evictions = core::add_sat_u64(limiter.evictions, 1);
+            limiter.evictions = goose_core::add_sat_u64(limiter.evictions, 1);
         }
         if ok && abs_entry >= 0 && abs_entry < security_internal::g_edge_rl_entries.len {
             let entry .= security_internal::g_edge_rl_entries[abs_entry];
@@ -305,7 +306,7 @@ fn evict_idle_edge_clients(limiter: EdgeRateLimiter&, max_idle_ns: u64, now_ns: 
         now_ns,
     );
     if evicted > 0 {
-        limiter.evictions = core::add_sat_u64(limiter.evictions, evicted as u64);
+        limiter.evictions = goose_core::add_sat_u64(limiter.evictions, evicted as u64);
     }
     return evicted;
 }

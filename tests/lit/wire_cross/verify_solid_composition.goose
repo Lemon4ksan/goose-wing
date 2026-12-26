@@ -22,6 +22,8 @@ namespace solid_test;
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace core = wing_core;
@@ -44,13 +46,13 @@ fn send(io: MockWireIo&, data: const u8[:]) -> i32 {
 }
 
 fn recv_slice(io: MockWireIo&, dst: u8[:], _timeout_ms: u32 = 5000) -> i32 {
-    let rem = core::sub_sat_i64(io.rx_canned.len, io.rx_pos);
+    let rem = goose_core::sub_sat_i64(io.rx_canned.len, io.rx_pos);
     guard rem > 0 else { return 0; }
     let take = min(rem, dst.len);
     for i in take {
-        dst[i] = io.rx_canned[core::add_sat_i64(io.rx_pos, i)];
+        dst[i] = io.rx_canned[goose_core::add_sat_i64(io.rx_pos, i)];
     }
-    io.rx_pos = core::add_sat_i64(io.rx_pos, take);
+    io.rx_pos = goose_core::add_sat_i64(io.rx_pos, take);
     return (take & 0x7FFFFFFF) as i32;
 }
 
@@ -65,7 +67,7 @@ struct FlakyTransport {
 }
 
 fn send_exchange(t: FlakyTransport&, _req: const http::Request&, res: http::Response&) -> core::LayerVerdict {
-    t.attempts = core::add_sat_i64(t.attempts, 1) as i32;
+    t.attempts = goose_core::add_sat_i64(t.attempts, 1) as i32;
     if t.attempts <= t.fail_first {
         return core::LayerVerdict.Abort { err_code: -50 };
     }
@@ -204,8 +206,8 @@ fn test_solid_composed_wire_engine() {
     var res1 = http::Response { .. };
     let v1 = wire::execute(engine, req1, res1);
     assert(v1 == core::LayerVerdict.Continue && res1.status_code == 200 && res1.body[..] == "ok-solid");
-    let has_auth = core::contains(engine.transport.io.tx_captured[..], "Authorization: Bearer secret-jwt-token\r\n");
-    let has_hdr = core::contains(engine.transport.io.tx_captured[..], "X-Client: wing-solid\r\n");
+    let has_auth = goose_core::contains(engine.transport.io.tx_captured[..], "Authorization: Bearer secret-jwt-token\r\n");
+    let has_hdr = goose_core::contains(engine.transport.io.tx_captured[..], "X-Client: wing-solid\r\n");
     assert(has_auth && has_hdr);
     print("SOLID_H1_WIRE: ", res1.status_code, " ", res1.body[..], " auth=", has_auth, " hdr=", has_hdr);
 
@@ -264,7 +266,7 @@ fn verdict_abort_code(v: core::LayerVerdict) -> i32 {
 fn test_solid_security_regressions() {
     // 1. SSRF layer enforces allowed_ports, denied_ports, and cloud metadata/non-canonical IPv4
     //    even when deny_local_network is false.
-    var port_pol = security::SsrfGuardPolicy { .. };
+    var port_pol = url::SsrfPolicy { .. };
     let _ = port_pol.allowed_ports.try_push(443);
     let _ = port_pol.denied_ports.try_push(8443);
     var ssrf_ports = security::SsrfRequestLayer { policy: port_pol };
@@ -276,7 +278,7 @@ fn test_solid_security_regressions() {
     assert(verdict_short_circuit_status(ssrf_ports.on_request(req_p8443, res)) == 403);
     assert(ssrf_ports.on_request(req_p443, res) == core::LayerVerdict.Continue);
 
-    var open_lan = security::SsrfGuardPolicy { deny_local_network: false, .. };
+    var open_lan = url::SsrfPolicy { deny_local_network: false, .. };
     var ssrf_meta = security::SsrfRequestLayer { policy: open_lan };
     var req_meta_dom = http::new_get("http://metadata.google.internal/computeMetadata/v1/");
     var req_meta_ip = http::new_get("http://169.254.169.254/latest/meta-data/");

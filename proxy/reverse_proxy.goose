@@ -19,6 +19,7 @@
 namespace wing_proxy;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.headers;
 import http.client_cert;
@@ -782,14 +783,14 @@ inline fn check_proxy_ingress_rate_limit(rp: ReverseProxy&, client_ip: const u8[
         return true;
     }
     guard effective_now > 0 else {
-        rp.total_dropped = core::add_sat_u64(rp.total_dropped, 1);
+        rp.total_dropped = goose_core::add_sat_u64(rp.total_dropped, 1);
         return false;
     }
     let rate_key = if client_ip.len > 0 { client_ip } else { "__empty_ip__" };
     let dec = security::check_gateway_rate_limit(rp.rate_limiter, rate_key, 1, effective_now);
     if !dec.allowed {
-        rp.total_rate_limited = core::add_sat_u64(rp.total_rate_limited, 1);
-        rp.total_dropped = core::add_sat_u64(rp.total_dropped, 1);
+        rp.total_rate_limited = goose_core::add_sat_u64(rp.total_rate_limited, 1);
+        rp.total_dropped = goose_core::add_sat_u64(rp.total_dropped, 1);
         return false;
     }
     return true;
@@ -829,8 +830,8 @@ inline fn emit_proxy_wire_header_checked<B>(
 ) -> bool {
     let clean = val.trim_lws();
     if budget.stack_only {
-        let entry_bytes = core::add_sat_i64(name.len, clean.len);
-        let next_bytes = core::add_sat_i64(budget.hdr_bytes, entry_bytes);
+        let entry_bytes = goose_core::add_sat_i64(name.len, clean.len);
+        let next_bytes = goose_core::add_sat_i64(budget.hdr_bytes, entry_bytes);
         guard budget.hdr_count < 128 && entry_bytes <= 2048 && next_bytes <= 8192 else {
             return false;
         }
@@ -1155,8 +1156,8 @@ fn emit_proxy_wire_via<B>(
         (if has_ps { ver_str.len + 1 + ps_t.len } else { 0 });
     guard val_len <= 1024 else { return ProxyPrepareStatus.BadRequest400; }
     if budget.stack_only {
-        let entry_bytes = core::add_sat_i64(3, val_len);
-        let next_bytes = core::add_sat_i64(budget.hdr_bytes, entry_bytes);
+        let entry_bytes = goose_core::add_sat_i64(3, val_len);
+        let next_bytes = goose_core::add_sat_i64(budget.hdr_bytes, entry_bytes);
         guard budget.hdr_count < 128 && entry_bytes <= 2048 && next_bytes <= 8192 else {
             return ProxyPrepareStatus.BadRequest400;
         }
@@ -1293,7 +1294,7 @@ fn prepare_proxy_wire_impl<B>(
     if req.mode == WirePrepareMode.FullRequest &&
         rp.config.max_buffered_body_bytes > 0 &&
         req.body.len > rp.config.max_buffered_body_bytes {
-        rp.total_dropped = core::add_sat_u64(rp.total_dropped, 1);
+        rp.total_dropped = goose_core::add_sat_u64(rp.total_dropped, 1);
         out_wire.clear();
         return TARGET_NONE, ProxyPrepareStatus.BadRequest400;
     }
@@ -1306,19 +1307,19 @@ fn prepare_proxy_wire_impl<B>(
 
     let target_idx, ok = select_upstream_with_key(rp.cluster, req.hash_key);
     guard ok && target_idx >= 0 && target_idx < rp.cluster.targets.len else {
-        rp.total_dropped = core::add_sat_u64(rp.total_dropped, 1);
+        rp.total_dropped = goose_core::add_sat_u64(rp.total_dropped, 1);
         return TARGET_NONE, ProxyPrepareStatus.BadRequest400;
     }
     var committed = false;
     defer if !committed {
         release_upstream_connection(rp.cluster, target_idx);
-        rp.total_dropped = core::add_sat_u64(rp.total_dropped, 1);
+        rp.total_dropped = goose_core::add_sat_u64(rp.total_dropped, 1);
         out_wire.clear();
     };
 
     let target .= rp.cluster.targets[target_idx];
     if proxy_internal::is_target_concurrency_saturated(target, rp.config.max_active_conns_per_target) {
-        rp.total_overloaded = core::add_sat_u64(rp.total_overloaded, 1);
+        rp.total_overloaded = goose_core::add_sat_u64(rp.total_overloaded, 1);
         return TARGET_NONE, ProxyPrepareStatus.BadRequest400;
     }
 
@@ -1328,7 +1329,7 @@ fn prepare_proxy_wire_impl<B>(
     }
 
     committed = true;
-    rp.total_forwarded = core::add_sat_u64(rp.total_forwarded, 1);
+    rp.total_forwarded = goose_core::add_sat_u64(rp.total_forwarded, 1);
     return target_idx, ProxyPrepareStatus.Ok;
 }
 
@@ -1538,10 +1539,10 @@ fn incoming_slice(ring: const StreamRing&) -> const u8[:] {
 // Advances read cursor after downstream/upstream consumption, resetting when fully drained.
 fn advance_read(ring: StreamRing&, consumed: i64) -> bool {
     guard consumed >= 0 && ring.read_pos >= 0 && ring.read_pos <= ring.buf.len else { return false; }
-    let next_pos = core::add_sat_u64(ring.read_pos as u64, consumed as u64);
+    let next_pos = goose_core::add_sat_u64(ring.read_pos as u64, consumed as u64);
     guard next_pos <= (ring.buf.len as u64) else { return false; }
     ring.read_pos = next_pos as i64;
-    ring.total_sent = core::add_sat_u64(ring.total_sent, consumed as u64);
+    ring.total_sent = goose_core::add_sat_u64(ring.total_sent, consumed as u64);
     if ring.read_pos == ring.buf.len {
         ring.buf.clear();
         ring.read_pos = 0;
@@ -1559,12 +1560,12 @@ fn compact_stream_ring(ring: StreamRing&) {
 // Appends incoming payload chunk into the bounded 16 KB ring buffer.
 // Enforces Invariant 13: fails closed with explicit `false` on capacity overflow.
 fn feed_stream_chunk(ring: StreamRing&, chunk: const u8[:]) -> bool {
-    let needed = core::add_sat_u64(ring.buf.len as u64, chunk.len as u64);
+    let needed = goose_core::add_sat_u64(ring.buf.len as u64, chunk.len as u64);
     if needed > (ring.buf.cap as u64) {
         compact_stream_ring(ring);
     }
     guard ring.buf.try_append(chunk) else { return false; }
-    ring.total_read = core::add_sat_u64(ring.total_read, chunk.len as u64);
+    ring.total_read = goose_core::add_sat_u64(ring.total_read, chunk.len as u64);
     return true;
 }
 
@@ -1578,11 +1579,11 @@ fn forward_userspace_stream_chunk(
 ) -> i64, bool {
     let view = incoming_slice(src);
     guard view.len > 0 else { return 0, true; }
-    let needed = core::add_sat_u64(dst.buf.len as u64, view.len as u64);
+    let needed = goose_core::add_sat_u64(dst.buf.len as u64, view.len as u64);
     if needed > (dst.buf.cap as u64) {
         compact_stream_ring(dst);
     }
-    guard core::add_sat_u64(dst.buf.len as u64, view.len as u64) <= (dst.buf.cap as u64) else {
+    guard goose_core::add_sat_u64(dst.buf.len as u64, view.len as u64) <= (dst.buf.cap as u64) else {
         return 0, false;
     }
 
@@ -1601,7 +1602,7 @@ fn forward_userspace_stream_chunk(
     }
 
     let n = view.len;
-    dst.total_read = core::add_sat_u64(dst.total_read, n as u64);
+    dst.total_read = goose_core::add_sat_u64(dst.total_read, n as u64);
     let _ = advance_read(src, n);
     return n, true;
 }
@@ -1735,13 +1736,13 @@ fn parse_x_accel_control_header(name: const u8[:], val: const u8[:], accel: Upst
 }
 
 inline fn has_leading_url_scheme(s: const u8[:]) -> bool {
-    let sep = core::find(s, "://");
+    let sep = goose_core::find(s, "://");
     guard sep > 0 && sep <= s.len && s.len > 0 else { return false; }
-    guard core::is_ascii_alpha(s[0]) else { return false; }
+    guard goose_core::is_ascii_alpha(s[0]) else { return false; }
     for i in 1..sep {
         guard i >= 0 && i < s.len else { break; }
         let b = s[i];
-        guard core::is_ascii_alphanumeric(b) || b == '+' || b == '-' || b == '.' else {
+        guard goose_core::is_ascii_alphanumeric(b) || b == '+' || b == '-' || b == '.' else {
             return false;
         }
     }
@@ -1770,8 +1771,8 @@ fn try_rewrite_upstream_url<B>(
         guard b > 0x20 && b != 0x7F else { return "", false; }
     }
     if !has_leading_url_scheme(out[..]) {
-        guard !core::starts_with(out[..], "//") && !core::starts_with(out[..], "/\\")
-            && !core::starts_with(out[..], "\\/") && !core::starts_with(out[..], "\\\\") else {
+        guard !goose_core::starts_with(out[..], "//") && !goose_core::starts_with(out[..], "/\\")
+            && !goose_core::starts_with(out[..], "\\/") && !goose_core::starts_with(out[..], "\\\\") else {
             return "", false;
         }
     }
@@ -2043,7 +2044,7 @@ fn execute_unpooled_attempt_on_conn(
     };
     let prep_st = build_and_serialize_proxy_wire(rp, target, wire_spec, in_headers, wire_req);
     if prep_st != ProxyPrepareStatus.Ok {
-        rp.total_dropped = core::add_sat_u64(rp.total_dropped, 1);
+        rp.total_dropped = goose_core::add_sat_u64(rp.total_dropped, 1);
         release_unpooled_conn(rp, fallback, acq.warm_fd, true);
         release_upstream_connection(rp.cluster, target_idx);
         return false, false;
@@ -2104,7 +2105,7 @@ fn execute_pooled_attempt_on_conn(
         };
         let prep_st = build_and_serialize_proxy_wire(rp, target, wire_spec, in_headers, wire_req);
         if prep_st != ProxyPrepareStatus.Ok {
-            rp.total_dropped = core::add_sat_u64(rp.total_dropped, 1);
+            rp.total_dropped = goose_core::add_sat_u64(rp.total_dropped, 1);
             proxy_internal::finalize_proxy_upstream_conn(
                 rp, pool, acq.conn_id, c_idx, acq.warm_fd, true, attempt.now_i64,
             );
@@ -2163,7 +2164,7 @@ fn try_single_upstream_target(
     let target .= rp.cluster.targets[target_idx];
     if proxy_internal::is_target_concurrency_saturated(target, rp.config.max_active_conns_per_target) {
         release_upstream_connection(rp.cluster, target_idx);
-        rp.total_overloaded = core::add_sat_u64(rp.total_overloaded, 1);
+        rp.total_overloaded = goose_core::add_sat_u64(rp.total_overloaded, 1);
         return false, true;
     }
     for dial_pass in 2 {
@@ -2175,7 +2176,7 @@ fn try_single_upstream_target(
             complete_upstream_exchange(rp, target_idx, 0, false);
             return false, true;
         }
-        if rp.total_forwarded < core::U64_MAX {
+        if rp.total_forwarded < goose_core::U64_MAX {
             rp.total_forwarded += 1;
         }
         let valid, prep_ok = run_acquired_attempt(
@@ -2200,7 +2201,7 @@ fn execute_hop_with_failover(
     out_upstream: UpstreamResponse&,
 ) -> bool {
     var tried_mask: u32 = 0;
-    let max_attempts = core::add_sat_i64(1, max(rp.config.max_retries as i64, 0));
+    let max_attempts = goose_core::add_sat_i64(1, max(rp.config.max_retries as i64, 0));
     var has_response = false;
     var fallback_conn = net::PooledConnection { .. };
 
@@ -2278,7 +2279,7 @@ fn execute_proxy_exchange_with_key_full(
 ) -> bool {
     out_upstream = UpstreamResponse { .. };
     guard rp.config.max_buffered_body_bytes <= 0 || body.len <= rp.config.max_buffered_body_bytes else {
-        rp.total_dropped = core::add_sat_u64(rp.total_dropped, 1);
+        rp.total_dropped = goose_core::add_sat_u64(rp.total_dropped, 1);
         return false;
     }
     let effective_now = if now_ns > 0 { now_ns } else { core::as_nanos(core::monotonic_now()) };
@@ -2295,7 +2296,7 @@ fn execute_proxy_exchange_with_key_full(
     var cur_headers = http::HeaderMap { .. };
     guard cur_method.try_set(method) && cur_uri.try_set(uri) else { return false; }
 
-    let total_hops = core::add_sat_i64(max_redir, 1);
+    let total_hops = goose_core::add_sat_i64(max_redir, 1);
     for hop in total_hops {
         let attempt_ctx = ProxyAttemptCtx {
             method:     cur_method[..],
@@ -2570,9 +2571,9 @@ inline fn flush_initial_upstream_tail(
 inline fn has_websocket_upgrade_token(hdrs: const http::HeaderMap&) -> bool {
     for &entry in hdrs.entries {
         guard http::entry_name(hdrs, entry).eq_ascii_fold("upgrade") else { continue; }
-        var tok = core::make_byte_tokenizer(http::entry_value(hdrs, entry), ',');
+        var tok = goose_core::make_byte_tokenizer(http::entry_value(hdrs, entry), ',');
         loop {
-            let item, ok = core::token_next(tok);
+            let item, ok = goose_core::token_next(tok);
             guard ok else { break; }
             if item.trim_lws().eq_ascii_fold("websocket") {
                 return true;
@@ -2840,7 +2841,7 @@ fn execute_proxy_stream_with_key(
     var cur_headers = http::HeaderMap { .. };
     guard cur_method.try_set(method) && cur_uri.try_set(uri) else { return scratch.head_res, false; }
 
-    let total_hops = core::add_sat_i64(max_redir, 1);
+    let total_hops = goose_core::add_sat_i64(max_redir, 1);
     var hop_ctx = ProxyStreamHopCtx {
         method:          cur_method[..],
         uri:             cur_uri[..],

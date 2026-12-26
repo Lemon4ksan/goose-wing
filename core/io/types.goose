@@ -6,7 +6,10 @@
 namespace wing_core;
 
 import std;
-import core.math.arithmetic;
+
+extern fn ct_barrier_u32(val: u32) -> u32 = "wing_ct_barrier_u32";
+extern fn ct_barrier_u64(val: u64) -> u64 = "wing_ct_barrier_u64";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 enum IoError {
     None,
@@ -101,7 +104,7 @@ struct IoLink {
 }
 
 inline fn make_io_link(owner: u16, gen: u16, slot: u32) -> IoLink {
-    let packed = shl_sat_u64(owner, 48) | shl_sat_u64(gen, 32) | slot;
+    let packed = goose_core::shl_sat_u64(owner, 48) | goose_core::shl_sat_u64(gen, 32) | slot;
     return IoLink { raw: packed };
 }
 

@@ -13,8 +13,7 @@
 namespace wing_core;
 
 import std;
-import core.math.arithmetic;
-import core.math.bits;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.ufcs;
 import core.compress.checksum;
 import core.compress.deflate;
@@ -53,7 +52,7 @@ const ZSTREAM_MAX_BROTLI_SOURCE_BYTES: i64 = 15728640;
 // Auto-detects the container format of a compressed byte stream.
 fn detect_container_format(src: const u8[:]) -> ContainerFormat {
     if src.len >= 4 {
-        let magic = read_le_u32(src, 0);
+        let magic = goose_core::read_le_u32(src, 0);
         if magic == 0xFD2FB528 {
             return ContainerFormat.Zstd;
         }
@@ -272,7 +271,7 @@ fn zstream_write_brotli<B>(s: ZStreamCompressor&, chunk: const u8[:], out: B&, f
 
     s.header_written = true;
     guard chunk.len >= 0 &&
-        add_sat_i64(s.pending.len, chunk.len) <= ZSTREAM_MAX_BROTLI_SOURCE_BYTES &&
+        goose_core::add_sat_i64(s.pending.len, chunk.len) <= ZSTREAM_MAX_BROTLI_SOURCE_BYTES &&
         s.pending.try_append(chunk) else { return false; }
     s.total_in += chunk.len as u64;
     if flush == FlushMode.Finish {
@@ -417,8 +416,8 @@ fn try_resolve_auto_stream_format(d: ZStreamDecompressor&) -> bool {
     }
     let cmf = b0 as u32;
     let flg = b1 as u32;
-    let hdr_word = add_sat_u32(mul_sat_u32(cmf, 256), flg);
-    let _, rem = div_rem_u64(hdr_word, 31);
+    let hdr_word = goose_core::add_sat_u32(goose_core::mul_sat_u32(cmf, 256), flg);
+    let _, rem = goose_core::div_rem_u64(hdr_word, 31);
     if (b0 & 0x0F) == 8 && (b0 & 0xF0) <= 0x70 && rem == 0 && d.in_buf.len < 6 {
         return false;
     }
@@ -439,7 +438,7 @@ fn parse_zlib_stream_header(d: ZStreamDecompressor&) -> CompressError {
     }
     let cmf: u32 = d.in_buf[0];
     let flg: u32 = d.in_buf[1];
-    let hdr_word = add_sat_u32(mul_sat_u32(cmf, 256), flg);
+    let hdr_word = goose_core::add_sat_u32(goose_core::mul_sat_u32(cmf, 256), flg);
     // Defense(zlib-header): Validates RFC 1950 CMF/FLG mod-31 check, CM=8, and CINFO<=7 before
     // shifting `256 << cinfo`; skipping this allows invalid `max_window_dist` values over 32 KiB.
     guard hdr_word % 31 == 0 && (cmf & 0x0F) == 8 && (cmf >> 4) <= 7 else {
@@ -450,14 +449,14 @@ fn parse_zlib_stream_header(d: ZStreamDecompressor&) -> CompressError {
     if has_fdict {
         if d.in_buf.len < 6 { return CompressError.None; }
         guard d.dict.len > 0 else { return CompressError.NeedDictionary; }
-        guard adler32(d.dict) == read_be_u32(d.in_buf[..], 2) else {
+        guard adler32(d.dict) == goose_core::read_be_u32(d.in_buf[..], 2) else {
             return CompressError.DictionaryMismatch;
         }
         hdr_len = 6;
     }
     drain_in_buf(d, hdr_len);
     d.allow_dict = has_fdict;
-    d.max_window_dist = shl_sat_u64(256, cmf >> 4) as i64;
+    d.max_window_dist = goose_core::shl_sat_u64(256, cmf >> 4) as i64;
     d.header_parsed = true;
     return CompressError.None;
 }
@@ -525,7 +524,7 @@ fn zstream_decompress_zstd_step<B>(
     guard err == CompressError.None else { return err; }
     guard out.try_append(temp_out[..]) else { return CompressError.OutputBufferOverflow; }
 
-    d.total_out = add_sat_u64(d.total_out, temp_out.len as u64);
+    d.total_out = goose_core::add_sat_u64(d.total_out, temp_out.len as u64);
     drain_in_buf(d, consumed);
     if d.in_buf.len == 0 {
         d.deflate_finished = true;
@@ -553,7 +552,7 @@ fn zstream_decompress_brotli_step<B>(
         return CompressError.OutputBufferOverflow;
     }
 
-    d.total_out = add_sat_u64(d.total_out, temp_out.len as u64);
+    d.total_out = goose_core::add_sat_u64(d.total_out, temp_out.len as u64);
     drain_in_buf(d, d.in_buf.len);
     d.deflate_finished = true;
     d.is_finished = true;
@@ -568,7 +567,7 @@ fn validate_zstream_trailer(d: ZStreamDecompressor&, resume_next_member: bool&) 
             return CompressError.None;
         }
         guard d.in_buf.len == 4 else { return CompressError.CorruptedBitstream; }
-        let expected_adler = read_be_u32(d.in_buf[..], 0);
+        let expected_adler = goose_core::read_be_u32(d.in_buf[..], 0);
         guard d.adler == expected_adler else { return CompressError.ChecksumMismatch; }
         drain_in_buf(d, 4);
         d.is_finished = true;
@@ -578,12 +577,12 @@ fn validate_zstream_trailer(d: ZStreamDecompressor&, resume_next_member: bool&) 
         if d.in_buf.len < 8 {
             return CompressError.None;
         }
-        let expected_crc = read_le_u32(d.in_buf[..], 0);
-        let expected_isize = read_le_u32(d.in_buf[..], 4);
+        let expected_crc = goose_core::read_le_u32(d.in_buf[..], 0);
+        let expected_isize = goose_core::read_le_u32(d.in_buf[..], 4);
         guard d.crc == expected_crc else { return CompressError.ChecksumMismatch; }
         // Invariant(gzip-trailer): Compares ISIZE against bytes emitted since `member_start_out`
         // mod 2^32 so concatenated multi-member Gzip streams do not fail on prior member output.
-        let actual_isize = (sub_sat_u64(d.total_out, d.member_start_out) & 0xFFFFFFFF) as u32;
+        let actual_isize = (goose_core::sub_sat_u64(d.total_out, d.member_start_out) & 0xFFFFFFFF) as u32;
         guard actual_isize == expected_isize else { return CompressError.SizeMismatch; }
         drain_in_buf(d, 8);
         if d.in_buf.len == 0 {
@@ -635,7 +634,7 @@ fn zstream_decompress_deflate_step<B>(
         guard out.try_append(temp_out[..]) else {
             return CompressError.OutputBufferOverflow, false;
         }
-        d.total_out = add_sat_u64(d.total_out, temp_out.len as u64);
+        d.total_out = goose_core::add_sat_u64(d.total_out, temp_out.len as u64);
         if d.format == ContainerFormat.Zlib {
             d.adler = adler32_update(d.adler, temp_out[..]);
         } else if d.format == ContainerFormat.Gzip {
@@ -731,7 +730,7 @@ fn zstream_decompress_write_limit<B>(
         guard res_err == CompressError.None else { return res_err; }
     }
     let in_cap = if d.max_in_buf_bytes > 0 { d.max_in_buf_bytes } else { ZSTREAM_MAX_IN_BUF_BYTES };
-    guard chunk.len >= 0 && add_sat_i64(d.in_buf.len, chunk.len) <= in_cap else {
+    guard chunk.len >= 0 && goose_core::add_sat_i64(d.in_buf.len, chunk.len) <= in_cap else {
         return CompressError.CorruptedBitstream;
     }
     d.in_buf.append(chunk);

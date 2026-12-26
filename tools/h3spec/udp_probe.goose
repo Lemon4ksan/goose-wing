@@ -6,6 +6,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -123,7 +125,7 @@ fn step_probe_io(c: ProbeClient&, now_ns: u64) -> bool {
         }
     }
 
-    if c.last_timer_ns == 0 || core::sub_sat_u64(now_ns, c.last_timer_ns) >= PROBE_TIMER_NS {
+    if c.last_timer_ns == 0 || goose_core::sub_sat_u64(now_ns, c.last_timer_ns) >= PROBE_TIMER_NS {
         c.last_timer_ns = now_ns;
         quic::quic_endpoint_on_timeout(c.ep, now_ns);
     }
@@ -170,7 +172,7 @@ fn dial_h3_probe(host: const u8[:], port: u16, version: u32, c: ProbeClient&) ->
     }
     c.conn_id = cid;
 
-    let dl = core::add_sat_u64(start_ns, PROBE_TIMEOUT_NS);
+    let dl = goose_core::add_sat_u64(start_ns, PROBE_TIMEOUT_NS);
     while core::as_nanos(core::monotonic_now()) < dl {
         let now_ns = core::as_nanos(core::monotonic_now());
         let got = step_probe_io(c, now_ns);
@@ -193,7 +195,7 @@ fn open_client_ctrl_stream(c: ProbeClient&, first_payload: const u8[:]) -> bool 
 }
 
 fn wait_for_close_error(c: ProbeClient&, timeout_ns: u64) -> u64, bool {
-    let dl = core::add_sat_u64(core::as_nanos(core::monotonic_now()), timeout_ns);
+    let dl = goose_core::add_sat_u64(core::as_nanos(core::monotonic_now()), timeout_ns);
     while core::as_nanos(core::monotonic_now()) < dl {
         let now_ns = core::as_nanos(core::monotonic_now());
         let got = step_probe_io(c, now_ns);
@@ -204,7 +206,7 @@ fn wait_for_close_error(c: ProbeClient&, timeout_ns: u64) -> u64, bool {
 }
 
 fn wait_for_srv_ctrl_settings(c: ProbeClient&, timeout_ns: u64) -> bool {
-    let dl = core::add_sat_u64(core::as_nanos(core::monotonic_now()), timeout_ns);
+    let dl = goose_core::add_sat_u64(core::as_nanos(core::monotonic_now()), timeout_ns);
     while core::as_nanos(core::monotonic_now()) < dl {
         let now_ns = core::as_nanos(core::monotonic_now());
         let got = step_probe_io(c, now_ns);
@@ -257,8 +259,8 @@ fn decode_h3_response_frames(raw: const u8[:], out_body: u8[..65536]&) -> i32, b
     while off < raw.len {
         let fh, ok_h = http3::parse_frame_header(raw, off as u64);
         guard ok_h else { return 0, false; }
-        let p_start = core::add_sat_i64(off, fh.header_len as i64);
-        let p_end = core::add_sat_i64(p_start, fh.payload_len as i64);
+        let p_start = goose_core::add_sat_i64(off, fh.header_len as i64);
+        let p_end = goose_core::add_sat_i64(p_start, fh.payload_len as i64);
         guard p_start >= off && p_end >= p_start && p_end <= raw.len else { return 0, false; }
         let payload = raw[p_start..p_end];
         if fh.frame_type == rfc::H3_FRAME_HEADERS {
@@ -300,7 +302,7 @@ fn send_h3_request_and_wait(
     let _, ok_w = quic::quic_endpoint_stream_write(c.ep, c.conn_id, sid, wire[..], true);
     guard ok_w else { return 0, false; }
 
-    let dl = core::add_sat_u64(core::as_nanos(core::monotonic_now()), PROBE_TIMEOUT_NS);
+    let dl = goose_core::add_sat_u64(core::as_nanos(core::monotonic_now()), PROBE_TIMEOUT_NS);
     while core::as_nanos(core::monotonic_now()) < dl {
         let now_ns = core::as_nanos(core::monotonic_now());
         let got = step_probe_io(c, now_ns);
@@ -322,7 +324,7 @@ fn emit_err_probe(name: const u8[:], expected: u64, got: u64, saw_close: bool) {
     var det: u8[..64] = [];
     if saw_close {
         let _ = det.try_append("-> err=0x");
-        core::format_u64_hex_fixed(got, 4, det, false);
+        goose_core::format_u64_hex_fixed(got, 4, det, false);
     } else {
         let _ = det.try_append("-> no CONNECTION_CLOSE");
     }
@@ -561,7 +563,7 @@ fn run_concurrent_two_gets(host: const u8[:], port: u16) -> i32 {
     let _, _ = quic::quic_endpoint_stream_write(c.ep, c.conn_id, s1, w1[..], true);
     let _, _ = quic::quic_endpoint_stream_write(c.ep, c.conn_id, s2, w2[..], true);
 
-    let dl = core::add_sat_u64(core::as_nanos(core::monotonic_now()), PROBE_TIMEOUT_NS);
+    let dl = goose_core::add_sat_u64(core::as_nanos(core::monotonic_now()), PROBE_TIMEOUT_NS);
     while core::as_nanos(core::monotonic_now()) < dl {
         let now_ns = core::as_nanos(core::monotonic_now());
         let got = step_probe_io(c, now_ns);

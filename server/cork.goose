@@ -18,6 +18,7 @@
 namespace wing_server;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import http.headers;
@@ -75,7 +76,7 @@ fn cork_send_raw2(fd: i64, head: const u8[:], body: const u8[:]) -> i32 {
         if w1 <= 0 { return w1; }
         if w1 < head.len { return w1; }
         let w2 = net::virtual_fd_send(fd, body);
-        if w2 > 0 { return core::add_sat_i64(w1, w2) as i32; }
+        if w2 > 0 { return goose_core::add_sat_i64(w1, w2) as i32; }
         // Defense(cork-vfd-err): Propagates virtual-pipe body errors instead of returning partial w1 as success.
         if w2 < 0 { return w2; }
         return w1;
@@ -104,7 +105,7 @@ fn server_cork_write(sc: ServerCork&, data: const u8[:]) -> i32 {
 // Returns bytes written (>= 0), `-2` on non-blocking WouldBlock, or `-1` on socket error.
 fn server_cork_write2(sc: ServerCork&, head: const u8[:], body: const u8[:]) -> i32 {
     guard sc.sock_fd > 0 else { return 0; }
-    let total_len = core::add_sat_i64(head.len, body.len);
+    let total_len = goose_core::add_sat_i64(head.len, body.len);
     guard total_len > 0 else { return 0; }
     if total_len > sc.buffer.cork_available() {
         let fl = cork_ensure_flushed(sc);
@@ -178,9 +179,9 @@ fn cork_begin_http1_chunked(
     guard server_internal::try_serialize_http1_chunked_response(res, server_name, 4096, hdr_wire) else {
         return -1;
     }
-    let term_idx = core::fast_find_crlfcrlf(hdr_wire[..]);
+    let term_idx = goose_core::fast_find_crlfcrlf(hdr_wire[..]);
     guard term_idx >= 0 else { return -1; }
-    let hdr_end = min(core::add_sat_i64(term_idx, 4), hdr_wire.len);
+    let hdr_end = min(goose_core::add_sat_i64(term_idx, 4), hdr_wire.len);
     guard hdr_end >= 0 && hdr_end <= hdr_wire.len else { return -1; }
     return server_cork_write(sc, hdr_wire[..hdr_end]);
 }
@@ -197,7 +198,7 @@ fn cork_send_chunk_direct(
     // Defense(cork-chunk-partial): Buffers unsent chunk tail when it fits in sc.buffer so retries
     // never desync the HTTP/1.1 chunk stream; returns -1 on unrecoverable partial overflow.
     if w1 < head_body_len {
-        let unsent_total = core::add_sat_i64(head_body_len - w1, 2);
+        let unsent_total = goose_core::add_sat_i64(head_body_len - w1, 2);
         guard unsent_total <= sc.buffer.cork_available() else { return -1; }
         var skip = w1 as i64;
         if skip < chunk_hdr.len {
@@ -214,7 +215,7 @@ fn cork_send_chunk_direct(
     }
     let w2 = cork_send_raw(sc.sock_fd, "\r\n");
     if w2 == 2 {
-        return core::add_sat_i64(w1, 2) as i32;
+        return goose_core::add_sat_i64(w1, 2) as i32;
     }
     if w2 == CORK_WOULD_BLOCK || w2 == 0 {
         guard sc.buffer.cork_available() >= 2 else { return -1; }
@@ -238,8 +239,8 @@ fn cork_write_http1_chunk(sc: ServerCork&, payload: const u8[:]) -> i32 {
     var chunk_hdr: u8[..24] = [];
     (payload.len as u64).format_u64_hex(chunk_hdr, false);
     guard chunk_hdr.try_append("\r\n") else { return -1; }
-    let head_body_len = core::add_sat_i64(chunk_hdr.len, payload.len);
-    let frame_len = core::add_sat_i64(head_body_len, 2);
+    let head_body_len = goose_core::add_sat_i64(chunk_hdr.len, payload.len);
+    let frame_len = goose_core::add_sat_i64(head_body_len, 2);
     if frame_len > sc.buffer.cork_available() {
         let fl = cork_ensure_flushed(sc);
         guard fl == 0 else { return fl; }

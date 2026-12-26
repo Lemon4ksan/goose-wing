@@ -5,6 +5,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -22,8 +24,8 @@ fn decode_hex_bytes(hex_str: const u8[:], out: u8[>..]&) -> bool {
     guard (hex_str.len & 1) == 0 else { return false; }
     var i: i64 = 0;
     while i < hex_str.len {
-        let hi = core::hex_digit_to_val(hex_str[i]);
-        let lo = core::hex_digit_to_val(hex_str[i + 1]);
+        let hi = goose_core::hex_digit_to_val(hex_str[i]);
+        let lo = goose_core::hex_digit_to_val(hex_str[i + 1]);
         guard hi >= 0 && lo >= 0 else {
             out.clear();
             return false;
@@ -39,7 +41,7 @@ fn sha256_hex_digest(data: const u8[:]) -> u8[..64] {
     let raw = core::sha256(data);
     var out: u8[..64] = [];
     for b in raw {
-        core::format_u64_hex_fixed(b, 2, out, false);
+        goose_core::format_u64_hex_fixed(b, 2, out, false);
     }
     return out;
 }
@@ -51,9 +53,9 @@ fn sha256_hex_digest(data: const u8[:]) -> u8[..64] {
 //   raw_hdrs = "X-Req-Tag: alpha-99\n"
 //   returns: true, req has X-Req-Tag = "alpha-99"
 fn parse_header_lines_into_req(raw_hdrs: const u8[:], req: http::Request&) -> bool {
-    var tok = core::make_byte_tokenizer(raw_hdrs, '\n');
+    var tok = goose_core::make_byte_tokenizer(raw_hdrs, '\n');
     loop {
-        let raw_line, has_more = core::token_next(tok);
+        let raw_line, has_more = goose_core::token_next(tok);
         guard has_more else { break; }
         let line = raw_line.trim_lws();
         guard line.len > 0 else { continue; }
@@ -73,9 +75,9 @@ fn format_checked_headers(res: const http::Response&, hdr_csv: const u8[:], out:
         return;
     }
     var first = true;
-    var tok = core::make_byte_tokenizer(hdr_csv, ',');
+    var tok = goose_core::make_byte_tokenizer(hdr_csv, ',');
     loop {
-        let raw_name, has_more = core::token_next(tok);
+        let raw_name, has_more = goose_core::token_next(tok);
         guard has_more else { break; }
         let name = raw_name.trim_lws();
         guard name.len > 0 else { continue; }
@@ -208,9 +210,9 @@ fn main() {
     var body_buf: u8[>..]    = [];
     var hdr_out:  u8[..1024] = [];
 
-    var line_tok = core::make_byte_tokenizer(cases_raw[..], '\n');
+    var line_tok = goose_core::make_byte_tokenizer(cases_raw[..], '\n');
     loop {
-        let raw_line, has_more = core::token_next(line_tok);
+        let raw_line, has_more = goose_core::token_next(line_tok);
         guard has_more else { break; }
         let line = raw_line.trim_end_byte('\r');
         guard line.len > 0 else { continue; }

@@ -17,6 +17,7 @@
 namespace wing_tls;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record;
@@ -57,8 +58,8 @@ fn parse_x509_certificate(raw_cert: const u8[:], out: ParsedCert&) -> bool {
     let tbs_raw_start = cert_seq.buf;
     var tbs_seq = core::cursor_from(raw_cert[..0]);
     if !get_asn1_element(cert_seq, rfc::ASN1_TAG_SEQUENCE, tbs_seq) { return false; }
-    let tbs_tlv_len = core::sub_sat_i64(tbs_raw_start.len, cert_seq.buf.len);
-    let tbs_end = core::sub_sat_i64(cert_seq_end, cert_seq.buf.len);
+    let tbs_tlv_len = goose_core::sub_sat_i64(tbs_raw_start.len, cert_seq.buf.len);
+    let tbs_end = goose_core::sub_sat_i64(cert_seq_end, cert_seq.buf.len);
     out.tbs_cert = span_from_end(cert_seq_end, cert_seq.buf.len, tbs_tlv_len);
 
     let inner_sig_span, ok_tbs = tls_internal::x509_read_tbs_components(raw_cert, tbs_seq, tbs_end, out);

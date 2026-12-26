@@ -6,7 +6,7 @@
 namespace wing_core;
 
 import std;
-import core.math.arithmetic;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.ufcs;
 import core.compress.deflate;
 
@@ -237,13 +237,14 @@ fn brotli_transform_word<B>(
 // Checks whether `(distance, max_dist, copy_len)` designates a valid RFC 7932 static dictionary entry.
 fn is_valid_brotli_dict_word(distance: u32, max_dist: u32, copy_len: u32) -> bool {
     guard copy_len >= 4 && copy_len <= 24 && distance > max_dist else { return false; }
-    let word_id = sub_sat_u32(distance, add_sat_u32(max_dist, 1)) as u64;
+    let word_id = goose_core::sub_sat_u32(distance, goose_core::add_sat_u32(max_dist, 1)) as u64;
     let n_bits = BROTLI_DICT_NDBITS[copy_len as i64] as u32;
-    let scale = shl_sat_u64(1, n_bits);
-    let transform_id, index = div_rem_u64(word_id, scale);
+    let scale = goose_core::shl_sat_u64(1, n_bits);
+    let transform_id, index = goose_core::div_rem_u64(word_id, scale);
     guard transform_id < 121 else { return false; }
-    let offset = add_sat_u64(BROTLI_DICT_DOFFSET[copy_len as i64], mul_sat_u64(index, copy_len));
-    let end_offset = add_sat_u64(offset, copy_len);
+    let stride = goose_core::mul_sat_u64(index, copy_len);
+    let offset = goose_core::add_sat_u64(BROTLI_DICT_DOFFSET[copy_len as i64], stride);
+    let end_offset = goose_core::add_sat_u64(offset, copy_len);
     return end_offset <= 122784;
 }
 

@@ -16,6 +16,7 @@
 namespace wing_quic_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .packet;
 import .packet_internal;
@@ -35,12 +36,12 @@ namespace rfc = wing_rfc;
 // Computes the next descending ACK interval `[smallest, largest]` from `prev_smallest`, `gap`, and `ack_range`
 // per RFC 9000 Section 19.3.1, rejecting underflow.
 fn step_descending_ack_range(prev_smallest: u64, gap: u64, ack_range: u64) -> quic::AckInterval, bool {
-    guard prev_smallest >= 2 && core::sub_sat_u64(prev_smallest, 2) >= gap else {
+    guard prev_smallest >= 2 && goose_core::sub_sat_u64(prev_smallest, 2) >= gap else {
         return quic::AckInterval {}, false;
     }
-    let cur_largest = core::sub_sat_u64(core::sub_sat_u64(prev_smallest, 2), gap);
+    let cur_largest = goose_core::sub_sat_u64(goose_core::sub_sat_u64(prev_smallest, 2), gap);
     guard cur_largest >= ack_range else { return quic::AckInterval {}, false; }
-    let cur_smallest = core::sub_sat_u64(cur_largest, ack_range);
+    let cur_smallest = goose_core::sub_sat_u64(cur_largest, ack_range);
     return quic::AckInterval { smallest: cur_smallest, largest: cur_largest }, true;
 }
 
@@ -66,7 +67,7 @@ fn decode_ack_frame_ranges(
         ack.ranges.resize(saved_len);
     };
     guard range_cnt <= (src.len as u64) else { return false; }
-    var cur_smallest = core::sub_sat_u64(largest_acked, first_range);
+    var cur_smallest = goose_core::sub_sat_u64(largest_acked, first_range);
     for _ in (range_cnt as i64) {
         let gap, next_cur_g, okg = rfc::decode_varint(src, cur);
         guard okg else { return false; }
@@ -90,12 +91,12 @@ fn decode_ack_frame_ranges(
 }
 
 inline fn rtt_abs_diff(a: u64, b: u64) -> u64 {
-    return core::sub_sat_u64(max(a, b), min(a, b));
+    return goose_core::sub_sat_u64(max(a, b), min(a, b));
 }
 
 inline fn calc_space_loss_delay(rtt: const quic::RttState&) -> u64 {
     let max_rtt = max(rtt.latest_rtt_us, rtt.smoothed_rtt_us);
-    let scaled = core::mul_sat_u64(max_rtt, rfc::QUIC_LOSS_TIME_NUMERATOR) >> 3;
+    let scaled = goose_core::mul_sat_u64(max_rtt, rfc::QUIC_LOSS_TIME_NUMERATOR) >> 3;
     return max(scaled, rfc::QUIC_TIMER_GRANULARITY_US);
 }
 
@@ -105,7 +106,7 @@ inline fn is_sent_packet_lost(
     lost_send_time:   u64,
 ) -> bool {
     guard pkt.pn <= largest_acked_pn else { return false; }
-    let pkt_thresh = core::add_sat_u64(pkt.pn, rfc::QUIC_LOSS_PACKET_THRESHOLD);
+    let pkt_thresh = goose_core::add_sat_u64(pkt.pn, rfc::QUIC_LOSS_PACKET_THRESHOLD);
     return largest_acked_pn >= pkt_thresh || pkt.time_sent_us <= lost_send_time;
 }
 
@@ -115,7 +116,7 @@ inline fn update_space_next_loss_time(
     loss_delay: u64,
 ) {
     guard pkt.pn <= space.largest_acked_pn else { return; }
-    let next_loss_time = core::add_sat_u64(pkt.time_sent_us, loss_delay);
+    let next_loss_time = goose_core::add_sat_u64(pkt.time_sent_us, loss_delay);
     if space.loss_time_us == 0 || next_loss_time < space.loss_time_us {
         space.loss_time_us = next_loss_time;
     }
@@ -229,8 +230,8 @@ fn pacer_set_rate(pacer: quic::Pacer&, rate_bps: u64) {
 fn cubic_compute_k(w_max: u64) -> u64 {
     // K = cbrt((w_max * (1 - 0.7)) / 0.4) = cbrt((w_max * 3) / 4)
     // Multiplied by 10^9 before cbrt to obtain millisecond precision
-    let w_diff = core::mul_sat_u64(w_max, 3) / 4;
-    return int_cbrt(core::mul_sat_u64(w_diff, 1000000000));
+    let w_diff = goose_core::mul_sat_u64(w_max, 3) / 4;
+    return int_cbrt(goose_core::mul_sat_u64(w_diff, 1000000000));
 }
 
 // ---- DPLPMTUD Internal Helpers -------------------------------------------
@@ -455,7 +456,7 @@ inline fn quic_table_insert_stream(
 
 inline fn sweep_retired_contiguous_ordinals(tbl: quic::QuicStreamTable&, stype: i64) {
     loop {
-        let target_id = core::shl_sat_u64(tbl.retired_contiguous_ord[stype], 2) | (stype as u64);
+        let target_id = goose_core::shl_sat_u64(tbl.retired_contiguous_ord[stype], 2) | (stype as u64);
         var found_idx: i64 = -1;
         for i in tbl.evicted_closed_ids.len {
             if tbl.evicted_closed_ids[i] == target_id {
@@ -477,7 +478,7 @@ inline fn record_evicted_closed_stream(tbl: quic::QuicStreamTable&, stream_id: u
         return;
     }
     if ord == tbl.retired_contiguous_ord[stype] {
-        tbl.retired_contiguous_ord[stype] = core::add_sat_u64(ord, 1);
+        tbl.retired_contiguous_ord[stype] = goose_core::add_sat_u64(ord, 1);
         sweep_retired_contiguous_ordinals(tbl, stype);
         return;
     }

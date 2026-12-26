@@ -17,8 +17,7 @@
 namespace wing_core;
 
 import std;
-import core.math.ct;
-import core.math.bits;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.crypto.ct;
 import core.crypto.sha;
 
@@ -382,7 +381,7 @@ checkfree fn fe9_sqr(x: const Fe9&) -> Fe9 {
 
 // Constant-time conditional swap of Fe9 values driven by swap_bit in {0, 1}.
 checkfree inline fn fe9_cswap(a: Fe9&, b: Fe9&, swap_bit: u64) {
-    let mask = ct_mask_u64(swap_bit);
+    let mask = goose_core::ct_mask_u64(swap_bit);
     for i in 9 {
         let diff = (a.l[i] ^ b.l[i]) & mask;
         a.l[i] ^= diff;
@@ -392,10 +391,10 @@ checkfree inline fn fe9_cswap(a: Fe9&, b: Fe9&, swap_bit: u64) {
 
 // Unpacks 32 little-endian bytes into Fe9 (masking MSB bit 255 per RFC 7748 / RFC 8032).
 checkfree fn fe9_frombytes(s: const u8[32]&) -> Fe9 {
-    let w0 = read_le_u64(s[..], 0);
-    let w1 = read_le_u64(s[..], 8);
-    let w2 = read_le_u64(s[..], 16);
-    let w3 = read_le_u64(s[..], 24) & 0x7FFFFFFFFFFFFFFF;
+    let w0 = goose_core::read_le_u64(s[..], 0);
+    let w1 = goose_core::read_le_u64(s[..], 8);
+    let w2 = goose_core::read_le_u64(s[..], 16);
+    let w3 = goose_core::read_le_u64(s[..], 24) & 0x7FFFFFFFFFFFFFFF;
     return Fe9 {
         l: [
             w0 & FE9_M29,
@@ -450,10 +449,10 @@ checkfree fn fe9_tobytes(x: Fe9) -> u8[32] {
     let w2 = (h[4] >> 14) | (h[5] << 14) | (h[6] << 42);
     let w3 = (h[6] >> 22) | (h[7] << 7) | (h[8] << 35);
     var out: u8[32] = [0; 32];
-    write_le_u64_at(out[..], 0, w0);
-    write_le_u64_at(out[..], 8, w1);
-    write_le_u64_at(out[..], 16, w2);
-    write_le_u64_at(out[..], 24, w3);
+    goose_core::write_le_u64_at(out[..], 0, w0);
+    goose_core::write_le_u64_at(out[..], 8, w1);
+    goose_core::write_le_u64_at(out[..], 16, w2);
+    goose_core::write_le_u64_at(out[..], 24, w3);
     return out;
 }
 
@@ -519,10 +518,10 @@ checkfree fn fe9_inv(z: Fe9) -> Fe9 {
 
 // Checks whether encoded Edwards y-coordinate (ignoring bit 255) is strictly < 2^255 - 19.
 checkfree fn fe9_is_canonical_y(s: const u8[32]&) -> bool {
-    let w0 = read_le_u64(s[..], 0);
-    let w1 = read_le_u64(s[..], 8);
-    let w2 = read_le_u64(s[..], 16);
-    let w3 = read_le_u64(s[..], 24) & 0x7FFFFFFFFFFFFFFF;
+    let w0 = goose_core::read_le_u64(s[..], 0);
+    let w1 = goose_core::read_le_u64(s[..], 8);
+    let w2 = goose_core::read_le_u64(s[..], 16);
+    let w3 = goose_core::read_le_u64(s[..], 24) & 0x7FFFFFFFFFFFFFFF;
     if w3 < 0x7FFFFFFFFFFFFFFF { return true; }
     if w2 < 0xFFFFFFFFFFFFFFFF { return true; }
     if w1 < 0xFFFFFFFFFFFFFFFF { return true; }
@@ -531,10 +530,10 @@ checkfree fn fe9_is_canonical_y(s: const u8[32]&) -> bool {
 
 // Checks whether encoded y-coordinate (ignoring bit 255) matches any of the 8 small-order E[8] points.
 checkfree fn fe9_is_torsion_y(s: const u8[32]&) -> bool {
-    let w0 = read_le_u64(s[..], 0);
-    let w1 = read_le_u64(s[..], 8);
-    let w2 = read_le_u64(s[..], 16);
-    let w3 = read_le_u64(s[..], 24) & 0x7FFFFFFFFFFFFFFF;
+    let w0 = goose_core::read_le_u64(s[..], 0);
+    let w1 = goose_core::read_le_u64(s[..], 8);
+    let w2 = goose_core::read_le_u64(s[..], 16);
+    let w3 = goose_core::read_le_u64(s[..], 24) & 0x7FFFFFFFFFFFFFFF;
     if w1 == 0 && w2 == 0 && w3 == 0 && (w0 == 0 || w0 == 1) { return true; }
     if w0 == 0xFFFFFFFFFFFFFFEC && w1 == 0xFFFFFFFFFFFFFFFF &&
         w2 == 0xFFFFFFFFFFFFFFFF && w3 == 0x7FFFFFFFFFFFFFFF {
@@ -670,7 +669,7 @@ checkfree fn ge_select_base_ct(pos: i64, digit_i32: i32) -> GePrecomp {
     var out = GePrecomp { ypx: FE9_ONE, ymx: FE9_ONE, xy2d: FE9_ZERO };
     let row_base = (pos & 31) * 216;
     for j in 8 {
-        let eq64: u64 = ct_eq_u32(abs_d, (j + 1) as u32);
+        let eq64: u64 = goose_core::ct_eq_u32(abs_d, (j + 1) as u32);
         let m64 = 0 - eq64;
         let off = row_base + j * 27;
         guard off >= 0 && off + 27 <= 6912 else { break; }
@@ -881,10 +880,10 @@ checkfree inline fn u256_add(a: const u64[4]&, b: const u64[4]&) -> u64[4] {
 }
 
 checkfree inline fn u256_store_le(a: const u64[4]&, out: u8[32]&) {
-    write_le_u64_at(out[..], 0, a[0]);
-    write_le_u64_at(out[..], 8, a[1]);
-    write_le_u64_at(out[..], 16, a[2]);
-    write_le_u64_at(out[..], 24, a[3]);
+    goose_core::write_le_u64_at(out[..], 0, a[0]);
+    goose_core::write_le_u64_at(out[..], 8, a[1]);
+    goose_core::write_le_u64_at(out[..], 16, a[2]);
+    goose_core::write_le_u64_at(out[..], 24, a[3]);
 }
 
 checkfree inline fn u256_reduce_step(
@@ -922,10 +921,10 @@ checkfree fn sc_half_gcd_mod_8l(
 ) -> bool {
     var r0: u64[4] = SC_8L_U256;
     var r1: u64[4] = [
-        read_le_u64(h_bytes[..], 0),
-        read_le_u64(h_bytes[..], 8),
-        read_le_u64(h_bytes[..], 16),
-        read_le_u64(h_bytes[..], 24),
+        goose_core::read_le_u64(h_bytes[..], 0),
+        goose_core::read_le_u64(h_bytes[..], 8),
+        goose_core::read_le_u64(h_bytes[..], 16),
+        goose_core::read_le_u64(h_bytes[..], 24),
     ];
     if u256_bitlen(r1) == 0 {
         out_u = [0; 32];
@@ -975,8 +974,8 @@ checkfree fn sc_slide_wnaf_136(a: const u8[:], nbits: i64, width: i32, out: i8[1
     var w1 = 0 as u64;
     var w2 = 0 as u64;
     if a.len >= 16 {
-        w0 = read_le_u64(a, 0);
-        w1 = read_le_u64(a, 8);
+        w0 = goose_core::read_le_u64(a, 0);
+        w1 = goose_core::read_le_u64(a, 8);
         if a.len >= 17 {
             w2 = a[16];
         }
@@ -1244,7 +1243,7 @@ checkfree fn sc_sub_l_ct(t: u64[17]) -> u64[16] {
     }
     let diff16 = t[16] - borrow;
     let underflow = (diff16 >> 63) & 1;
-    let take_d = ct_mask_u64(1 ^ underflow);
+    let take_d = goose_core::ct_mask_u64(1 ^ underflow);
     var out: u64[16] = [0; 16];
     for i in 16 {
         out[i] = (t[i] & (~take_d)) | (d[i] & take_d);

@@ -16,6 +16,7 @@ namespace wing_auth_internal;
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import crypto.bignum.rsa;
 import json;
 import core;
@@ -46,7 +47,9 @@ inline fn parse_crit_header_elements(
     json::each_element(reader) {
         has_elem = true;
         var cp_item = auth::CritParam { .. };
-        if json::peek(reader) != '"' || !core::read_json_string_into(reader, cp_item.name) || cp_item.name.len == 0 {
+        if json::peek(reader) != '"'
+            || !goose_core::read_json_string_into(reader, cp_item.name)
+            || cp_item.name.len == 0 {
             if json::peek(reader) != '"' { json::skip(reader); }
             had_error = true;
         } else {
@@ -76,7 +79,7 @@ inline fn parse_jwt_header_str<B>(
         return;
     }
     seen = true;
-    if !core::read_json_string_into(reader, dst) || dst.len == 0 {
+    if !goose_core::read_json_string_into(reader, dst) || dst.len == 0 {
         had_error = true;
     }
 }
@@ -149,7 +152,7 @@ inline fn try_append_audience_element(reader: json::Reader&, claims: auth::JwtCl
         return false;
     }
     var item: u8[..128] = [];
-    guard core::read_json_string_into(reader, item) && item.len > 0 else { return false; }
+    guard goose_core::read_json_string_into(reader, item) && item.len > 0 else { return false; }
     guard claims.audiences.try_push(item) else { return false; }
     if claims.aud.len == 0 {
         guard claims.aud.try_set(item[..]) else { return false; }
@@ -170,7 +173,7 @@ inline fn parse_aud_claim(
     let p = json::peek(reader);
     if p == '"' {
         var aud_buf: u8[..128] = [];
-        if !core::read_json_string_into(reader, aud_buf) || aud_buf.len == 0 ||
+        if !goose_core::read_json_string_into(reader, aud_buf) || aud_buf.len == 0 ||
             !claims.aud.try_set(aud_buf[..]) || !claims.audiences.try_push(aud_buf) {
             had_error = true;
         }
@@ -203,7 +206,7 @@ inline fn parse_custom_claim_entry(
     let p = json::peek(reader);
     if p == '"' {
         var val_buf: u8[..256] = [];
-        if !core::read_json_string_into(reader, val_buf) || !auth::set_claim(claims, key, val_buf[..]) {
+        if !goose_core::read_json_string_into(reader, val_buf) || !auth::set_claim(claims, key, val_buf[..]) {
             had_error = true;
         }
         return;
@@ -213,7 +216,7 @@ inline fn parse_custom_claim_entry(
         if !auth::set_claim_bool(claims, key, bv) { had_error = true; }
         return;
     }
-    if p == '-' || core::is_ascii_digit(p) {
+    if p == '-' || goose_core::is_ascii_digit(p) {
         let num = json::read_number(reader);
         let in_range = num >= -9223372036854774784.0 && num <= 9223372036854774784.0;
         if !in_range || !auth::set_claim_int(claims, key, num as! i64) { had_error = true; }
@@ -234,7 +237,7 @@ inline fn parse_jwt_numeric_date_claim(
     had_error: bool&,
 ) {
     let p = json::peek(reader);
-    if seen || !core::is_ascii_digit(p) {
+    if seen || !goose_core::is_ascii_digit(p) {
         json::skip(reader);
         had_error = true;
         return;
@@ -260,7 +263,7 @@ inline fn read_unique_jwt_str<B>(
         return;
     }
     seen = true;
-    if !core::read_json_string_into(reader, dst) { had_error = true; }
+    if !goose_core::read_json_string_into(reader, dst) { had_error = true; }
 }
 
 // Parses an RFC 9449 Section 6.1 `cnf` confirmation claim object, extracting unique `cnf.jkt`.
@@ -292,7 +295,7 @@ inline fn parse_jwt_cnf_claim(
             had_error = true;
         } else {
             seen_jkt = true;
-            if !core::read_json_string_into(reader, claims.cnf_jkt) || claims.cnf_jkt.len == 0 {
+            if !goose_core::read_json_string_into(reader, claims.cnf_jkt) || claims.cnf_jkt.len == 0 {
                 had_error = true;
             }
         }
@@ -357,21 +360,21 @@ const JWT_JSON_STACK_CAP:     i64 = 2048;
 const JWT_COMBINED_STACK_CAP: i64 = 2400;
 
 inline fn max_jwt_header_json_len(header: const auth::JwtHeader&) -> i64 {
-    var str_bytes = core::add_sat_i64(
+    var str_bytes = goose_core::add_sat_i64(
         header.typ.len,
-        core::add_sat_i64(header.kid.len, header.cty.len),
+        goose_core::add_sat_i64(header.kid.len, header.cty.len),
     );
     for &cp in header.crit {
         guard str_bytes <= 1000000 else { break; }
         str_bytes += cp.name.len + 3;
     }
-    return core::add_sat_i64(96, core::mul_sat_i64(str_bytes, 6));
+    return goose_core::add_sat_i64(96, goose_core::mul_sat_i64(str_bytes, 6));
 }
 
 inline fn max_jwt_claims_json_len(claims: const auth::JwtClaims&) -> i64 {
-    var str_bytes = core::add_sat_i64(
+    var str_bytes = goose_core::add_sat_i64(
         claims.iss.len,
-        core::add_sat_i64(claims.sub.len, claims.jti.len),
+        goose_core::add_sat_i64(claims.sub.len, claims.jti.len),
     );
     if claims.audiences.len > 0 {
         for &a in claims.audiences {
@@ -379,13 +382,13 @@ inline fn max_jwt_claims_json_len(claims: const auth::JwtClaims&) -> i64 {
             str_bytes += a.len + 3;
         }
     } else {
-        str_bytes = core::add_sat_i64(str_bytes, claims.aud.len);
+        str_bytes = goose_core::add_sat_i64(str_bytes, claims.aud.len);
     }
     for &c in claims.custom_claims {
         guard str_bytes <= 1000000 else { break; }
         str_bytes += c.key.len + c.val_str.len + 32;
     }
-    return core::add_sat_i64(192, core::mul_sat_i64(str_bytes, 6));
+    return goose_core::add_sat_i64(192, goose_core::mul_sat_i64(str_bytes, 6));
 }
 
 inline fn jwt_fits_stack_4096(header: const auth::JwtHeader&, claims: const auth::JwtClaims&) -> bool {
@@ -393,7 +396,7 @@ inline fn jwt_fits_stack_4096(header: const auth::JwtHeader&, claims: const auth
     let clm_max = max_jwt_claims_json_len(claims);
     return hdr_max <= JWT_JSON_STACK_CAP &&
         clm_max <= JWT_JSON_STACK_CAP &&
-        core::add_sat_i64(hdr_max, clm_max) <= JWT_COMBINED_STACK_CAP;
+        goose_core::add_sat_i64(hdr_max, clm_max) <= JWT_COMBINED_STACK_CAP;
 }
 
 inline fn append_b64_jwt_header<B>(header: const auth::JwtHeader&, out: B&) -> bool {

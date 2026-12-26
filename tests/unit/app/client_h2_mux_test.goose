@@ -11,6 +11,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
@@ -114,8 +116,8 @@ thread_fn srv_large_window_worker(lst_fd: i64) {
         if hdr.frame_type == rfc::H2_FRAME_SETTINGS && (hdr.flags & rfc::H2_FLAG_ACK) == 0 {
             var off: i64 = 0;
             while off + 6 <= pay.len {
-                let id = core::read_be_u16(pay[..], off);
-                let val = core::read_be_u32(pay[..], off + 2);
+                let id = goose_core::read_be_u16(pay[..], off);
+                let val = goose_core::read_be_u32(pay[..], off + 2);
                 if id == rfc::H2_SETTING_ENABLE_PUSH && val == 0 { saw_push_zero = true; }
                 if id == rfc::H2_SETTING_INITIAL_WINDOW_SIZE && val == 4194304 { saw_4m_win = true; }
                 if id == rfc::H2_SETTING_MAX_FRAME_SIZE && val == 32768 { saw_32k_frame = true; }
@@ -128,7 +130,7 @@ thread_fn srv_large_window_worker(lst_fd: i64) {
             assert(wire::encode_frame_header(ah, ack));
             let _ = tls::transport_send(cfd, slot, ack[..]);
         } else if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && hdr.stream_id == 0 {
-            conn_wu_inc = core::read_be_u32(pay[..], 0) & rfc::H2_MAX_STREAM_ID;
+            conn_wu_inc = goose_core::read_be_u32(pay[..], 0) & rfc::H2_MAX_STREAM_ID;
         } else if hdr.frame_type == rfc::H2_FRAME_HEADERS {
             req_sid = hdr.stream_id;
         }
@@ -163,7 +165,7 @@ thread_fn srv_large_window_worker(lst_fd: i64) {
         if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
             wu_frames += 1;
             if hdr.stream_id == 0 && pay.len == 4 {
-                wu_bytes_conn += (core::read_be_u32(pay[..], 0) & rfc::H2_MAX_STREAM_ID);
+                wu_bytes_conn += (goose_core::read_be_u32(pay[..], 0) & rfc::H2_MAX_STREAM_ID);
             }
         }
     }
@@ -551,16 +553,16 @@ fn test_custom_h2_fingerprint_preserved_verbatim(t: lit::T&) {
         let sh, err_s = http2::parse_frame_header(wire_a[24..], 16384);
         sub.assert_eq(err_s, rfc::H2_ERR_NO_ERROR, "parse custom SETTINGS hdr");
         sub.assert_eq(sh.length, 24, "exact 4 settings emitted (no default overrides)");
-        sub.assert_eq(core::read_be_u16(wire_a[..], 33), 1, "setting 0 id == 1");
-        sub.assert_eq(core::read_be_u32(wire_a[..], 35), 8192, "setting 0 val == 8192");
-        sub.assert_eq(core::read_be_u16(wire_a[..], 45), 4, "setting 2 id == 4");
-        sub.assert_eq(core::read_be_u32(wire_a[..], 47), 131072, "setting 2 val == 131072 (not 4 MiB)");
-        sub.assert_eq(core::read_be_u16(wire_a[..], 51), 5, "setting 3 id == 5");
-        sub.assert_eq(core::read_be_u32(wire_a[..], 53), 16384, "setting 3 val == 16384 (not 32 KiB)");
+        sub.assert_eq(goose_core::read_be_u16(wire_a[..], 33), 1, "setting 0 id == 1");
+        sub.assert_eq(goose_core::read_be_u32(wire_a[..], 35), 8192, "setting 0 val == 8192");
+        sub.assert_eq(goose_core::read_be_u16(wire_a[..], 45), 4, "setting 2 id == 4");
+        sub.assert_eq(goose_core::read_be_u32(wire_a[..], 47), 131072, "setting 2 val == 131072 (not 4 MiB)");
+        sub.assert_eq(goose_core::read_be_u16(wire_a[..], 51), 5, "setting 3 id == 5");
+        sub.assert_eq(goose_core::read_be_u32(wire_a[..], 53), 16384, "setting 3 val == 16384 (not 32 KiB)");
         let wh, err_w = http2::parse_frame_header(wire_a[57..], 16384);
         sub.assert_eq(err_w, rfc::H2_ERR_NO_ERROR, "parse custom WU hdr");
         sub.assert_eq(wh.frame_type, rfc::H2_FRAME_WINDOW_UPDATE, "WINDOW_UPDATE present");
-        sub.assert_eq(core::read_be_u32(wire_a[..], 66), 98304, "exact custom window_update == 98304");
+        sub.assert_eq(goose_core::read_be_u32(wire_a[..], 66), 98304, "exact custom window_update == 98304");
 
         // Profile B: custom settings + window_update = 0 -> MUST NOT inject stream-0 WINDOW_UPDATE.
         var cfg_b = fingerprint::H2WireConfig { window_update: 0, .. };
@@ -584,12 +586,12 @@ thread_fn srv_h1_fallback_worker(lst_fd: i64) {
     var rx:      u8[>..]  = [];
     var scratch: u8[4096] = [0; 4096];
     for i in 4 {
-        while core::fast_find_crlfcrlf(rx[..]) < 0 {
+        while goose_core::fast_find_crlfcrlf(rx[..]) < 0 {
             let n = tls::transport_recv_slice(cfd, slot, scratch[..], 5000);
             guard n > 0 && n <= scratch.len else { return; }
             rx.append(scratch[..n]);
         }
-        let sep = core::fast_find_crlfcrlf(rx[..]);
+        let sep = goose_core::fast_find_crlfcrlf(rx[..]);
         rx.compact_wire_buffer(sep + 4);
         var resp: u8[..256] = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\nh1-";
         i.format_i64_dec(resp);

@@ -15,6 +15,7 @@
 namespace wing_quic_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .packet;
 import .frames;
@@ -193,7 +194,7 @@ fn encode_tp_extensions<B>(tp: const quic::QuicTransportParams&, out: B&) -> boo
         guard encode_tp_bytes(rfc::QUIC_TP_GREASE_QUIC_BIT, "", out) else { return false; }
     }
     if tp.min_ack_delay_us > 0 {
-        guard tp.min_ack_delay_us <= core::mul_sat_u64(tp.max_ack_delay, 1000) else { return false; }
+        guard tp.min_ack_delay_us <= goose_core::mul_sat_u64(tp.max_ack_delay, 1000) else { return false; }
         guard encode_tp_varint(rfc::QUIC_TP_MIN_ACK_DELAY, tp.min_ack_delay_us, out) else { return false; }
     }
     return encode_tp_qad_and_nat(tp, out);

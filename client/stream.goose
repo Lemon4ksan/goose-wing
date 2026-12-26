@@ -18,6 +18,7 @@
 namespace wing_client;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import http.request;
@@ -132,8 +133,8 @@ fn step_chunk_data<B>(
     };
     var to_take = min(avail, needed);
     if max_emit >= 0 {
-        let emitted = core::sub_sat_i64(out.len, initial_out_len);
-        let cap_rem = max(core::sub_sat_i64(max_emit, emitted), 0);
+        let emitted = goose_core::sub_sat_i64(out.len, initial_out_len);
+        let cap_rem = max(goose_core::sub_sat_i64(max_emit, emitted), 0);
         to_take = min(to_take, cap_rem);
     }
 
@@ -147,8 +148,8 @@ fn step_chunk_data<B>(
         return false;
     }
     cursor = end_pos;
-    dec.bytes_consumed_total = core::add_sat_u64(dec.bytes_consumed_total, to_take as! u64);
-    dec.chunk_bytes_remaining = core::sub_sat_u64(dec.chunk_bytes_remaining, to_take as! u64);
+    dec.bytes_consumed_total = goose_core::add_sat_u64(dec.bytes_consumed_total, to_take as! u64);
+    dec.chunk_bytes_remaining = goose_core::sub_sat_u64(dec.chunk_bytes_remaining, to_take as! u64);
 
     if dec.chunk_bytes_remaining == 0 {
         dec.state = ChunkedStreamState.ChunkDataCrlf;
@@ -316,7 +317,7 @@ fn read_all<B>(reader: StreamReader&, out: B&) -> u64 {
         let consumed, ok_dec = feed_chunked_stream(
             reader.chunk_decoder, reader.raw_data[cur..], out, -1,
         );
-        reader.cursor = core::add_sat_i64(cur, consumed);
+        reader.cursor = goose_core::add_sat_i64(cur, consumed);
         reader.finished = true;
         // RFC 9112 Section 7.1: Chunked Transfer Coding - Reject incomplete or malformed chunked stream and roll back out.
         guard ok_dec && is_complete(reader.chunk_decoder) else {
@@ -324,8 +325,8 @@ fn read_all<B>(reader: StreamReader&, out: B&) -> u64 {
             return 0;
         }
         committed = true;
-        let emitted = core::sub_sat_i64(out.len, prev_len) as! u64;
-        reader.bytes_read = core::add_sat_u64(reader.bytes_read, emitted);
+        let emitted = goose_core::sub_sat_i64(out.len, prev_len) as! u64;
+        reader.bytes_read = goose_core::add_sat_u64(reader.bytes_read, emitted);
         return emitted;
     }
 
@@ -334,7 +335,7 @@ fn read_all<B>(reader: StreamReader&, out: B&) -> u64 {
         return 0;
     }
     reader.cursor = reader.raw_data.len;
-    reader.bytes_read = core::add_sat_u64(reader.bytes_read, remaining as! u64);
+    reader.bytes_read = goose_core::add_sat_u64(reader.bytes_read, remaining as! u64);
     reader.finished = true;
     return remaining as! u64;
 }
@@ -390,7 +391,7 @@ fn make_client_stream_window(window_size: u64 = 65536, threshold_pct: u32 = 50) 
 // Records bytes arriving from the network without granting new peer send credit.
 fn client_window_on_ingress(win: ClientStreamWindow&, received: u64) -> bool {
     guard received > 0 else { return true; }
-    let next_rx = core::add_sat_u64(win.bytes_received, received);
+    let next_rx = goose_core::add_sat_u64(win.bytes_received, received);
     guard next_rx <= win.advertised_max else { return false; }
     win.bytes_received = next_rx;
     return true;
@@ -398,22 +399,22 @@ fn client_window_on_ingress(win: ClientStreamWindow&, received: u64) -> bool {
 
 // Returns how many more bytes the peer may send before the client receive window closes.
 fn client_window_can_receive(win: const ClientStreamWindow&) -> u64 {
-    return core::sub_sat_u64(win.advertised_max, win.bytes_received);
+    return goose_core::sub_sat_u64(win.advertised_max, win.bytes_received);
 }
 
 // Records application bytes pulled from the stream and returns `(credit_delta, should_replenish)`.
 fn client_window_on_consume(win: ClientStreamWindow&, consumed: u64) -> u64, bool {
     guard consumed > 0 else { return 0, false; }
-    let unread = core::sub_sat_u64(win.bytes_received, win.bytes_consumed);
+    let unread = goose_core::sub_sat_u64(win.bytes_received, win.bytes_consumed);
     let take = min(consumed, unread);
     guard take > 0 else { return 0, false; }
-    win.bytes_consumed = core::add_sat_u64(win.bytes_consumed, take);
-    win.unacked_bytes = core::add_sat_u64(win.unacked_bytes, take);
-    let scaled, _ = core::div_rem_u64(core::mul_sat_u64(win.window_size, win.threshold_pct), 100);
+    win.bytes_consumed = goose_core::add_sat_u64(win.bytes_consumed, take);
+    win.unacked_bytes = goose_core::add_sat_u64(win.unacked_bytes, take);
+    let scaled, _ = goose_core::div_rem_u64(goose_core::mul_sat_u64(win.window_size, win.threshold_pct), 100);
     let thresh = max(scaled, 1);
     guard win.unacked_bytes >= thresh else { return 0, false; }
     let delta = win.unacked_bytes;
-    win.advertised_max = core::add_sat_u64(win.advertised_max, delta);
+    win.advertised_max = goose_core::add_sat_u64(win.advertised_max, delta);
     win.unacked_bytes = 0;
     return delta, true;
 }

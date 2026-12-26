@@ -15,6 +15,7 @@
 namespace wing_net_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .transport;
 import .io_host;
@@ -97,38 +98,38 @@ fn dst_mix_event(
     world.trace_digest = h;
 }
 
-inline fn dst_roll_ppm(rng: core::WyRand&, prob_ppm: u32) -> bool {
+inline fn dst_roll_ppm(rng: goose_core::WyRand&, prob_ppm: u32) -> bool {
     if prob_ppm == 0 { return false; }
     if prob_ppm >= DST_PPM_SCALE { return true; }
-    return core::fast_range_unbiased_u32(rng, DST_PPM_SCALE) < prob_ppm;
+    return goose_core::fast_range_unbiased_u32(rng, DST_PPM_SCALE) < prob_ppm;
 }
 
-inline fn dst_sample_latency_ns(rng: core::WyRand&, min_ns: u64, max_ns: u64) -> u64 {
+inline fn dst_sample_latency_ns(rng: goose_core::WyRand&, min_ns: u64, max_ns: u64) -> u64 {
     guard max_ns > min_ns else { return min_ns; }
-    let span = core::sub_sat_u64(max_ns, min_ns);
-    let span_inc = core::add_sat_u64(span, 1);
-    let jitter = core::fast_range_biased_u64(core::next_u64(rng), span_inc);
-    return core::add_sat_u64(min_ns, jitter);
+    let span = goose_core::sub_sat_u64(max_ns, min_ns);
+    let span_inc = goose_core::add_sat_u64(span, 1);
+    let jitter = goose_core::fast_range_biased_u64(goose_core::next_u64(rng), span_inc);
+    return goose_core::add_sat_u64(min_ns, jitter);
 }
 
-inline fn dst_sample_frag_len(rng: core::WyRand&, cfg: const net::DstFaultConfig&, remaining: i64) -> i64 {
+inline fn dst_sample_frag_len(rng: goose_core::WyRand&, cfg: const net::DstFaultConfig&, remaining: i64) -> i64 {
     guard remaining > 0 else { return 0; }
     let lo = max(1, cfg.tcp_frag_min_bytes);
     let hi = if cfg.tcp_frag_max_bytes >= lo { cfg.tcp_frag_max_bytes } else { remaining };
     let capped_hi = min(hi, remaining);
     let capped_lo = min(lo, capped_hi);
     guard capped_hi > capped_lo else { return capped_lo; }
-    let span = core::add_sat_i64(core::sub_sat_i64(capped_hi, capped_lo), 1) as u64;
-    let delta = core::fast_range_biased_u64(core::next_u64(rng), span) as i64;
-    return core::add_sat_i64(capped_lo, delta);
+    let span = goose_core::add_sat_i64(goose_core::sub_sat_i64(capped_hi, capped_lo), 1) as u64;
+    let delta = goose_core::fast_range_biased_u64(goose_core::next_u64(rng), span) as i64;
+    return goose_core::add_sat_i64(capped_lo, delta);
 }
 
 inline fn dst_sync_clock(world: net::DstWorld&, target_ns: u64) {
     if target_ns > world.now_ns {
-        let skipped = core::sub_sat_u64(target_ns, world.now_ns);
-        world.stats.virtual_time_skipped_ns = core::add_sat_u64(world.stats.virtual_time_skipped_ns, skipped);
+        let skipped = goose_core::sub_sat_u64(target_ns, world.now_ns);
+        world.stats.virtual_time_skipped_ns = goose_core::add_sat_u64(world.stats.virtual_time_skipped_ns, skipped);
         let wall_delta = min(skipped, 0x7FFFFFFFFFFFFFFF) as i64;
-        world.wall_ns = core::add_sat_i64(world.wall_ns, wall_delta);
+        world.wall_ns = goose_core::add_sat_i64(world.wall_ns, wall_delta);
         world.now_ns = target_ns;
     }
     let clamped = min(world.now_ns, 0x7FFFFFFFFFFFFFFF) as i64;
@@ -168,10 +169,10 @@ fn dst_compact_payload_arena(world: net::DstWorld&) {
 
 fn dst_append_payload(world: net::DstWorld&, data: const u8[:]) -> i64, i32, bool {
     guard world.events.len < DST_MAX_EVENTS else { return 0, 0, false; }
-    if core::add_sat_i64(world.payload_arena.len, data.len) > DST_MAX_PAYLOAD_ARENA {
+    if goose_core::add_sat_i64(world.payload_arena.len, data.len) > DST_MAX_PAYLOAD_ARENA {
         dst_compact_payload_arena(world);
     }
-    guard core::add_sat_i64(world.payload_arena.len, data.len) <= DST_MAX_PAYLOAD_ARENA else {
+    guard goose_core::add_sat_i64(world.payload_arena.len, data.len) <= DST_MAX_PAYLOAD_ARENA else {
         return 0, 0, false;
     }
     let off = world.payload_arena.len;
@@ -207,9 +208,9 @@ inline fn dst_push_event(world: net::DstWorld&, ev: const DstEvent&) -> bool {
         item.pipe_gen = dst_capture_tcp_pipe_gen(world, ev);
     }
     item.seq = world.next_seq;
-    world.next_seq = core::add_sat_u64(world.next_seq, 1);
+    world.next_seq = goose_core::add_sat_u64(world.next_seq, 1);
     world.events.push(item);
-    world.stats.events_scheduled = core::add_sat_u64(world.stats.events_scheduled, 1);
+    world.stats.events_scheduled = goose_core::add_sat_u64(world.stats.events_scheduled, 1);
     return true;
 }
 
@@ -233,7 +234,7 @@ fn dst_pop_earliest_event(world: net::DstWorld&) -> DstEvent, bool {
     let idx = dst_find_earliest_event_idx(world);
     guard idx >= 0 && idx < world.events.len else { return DstEvent { .. }, false; }
     let ev = world.events[idx];
-    let last = core::sub_sat_i64(world.events.len, 1);
+    let last = goose_core::sub_sat_i64(world.events.len, 1);
     if idx != last && last >= 0 && last < world.events.len {
         world.events[idx] = world.events[last];
     }
@@ -262,8 +263,11 @@ fn dst_tcp_dir_avail_window(link: const net::DstTcpLink&, dir: net::DstDir) -> i
         } else {
             0
         };
-        let used = core::add_sat_i64(core::add_sat_i64(link.rx_b_to_a.count, pipe_used), link.inflight_b_to_a);
-        return max(0, core::sub_sat_i64(link.rx_window_b_to_a, used)), true;
+        let used = goose_core::add_sat_i64(
+            goose_core::add_sat_i64(link.rx_b_to_a.count, pipe_used),
+            link.inflight_b_to_a,
+        );
+        return max(0, goose_core::sub_sat_i64(link.rx_window_b_to_a, used)), true;
     }
     guard !link.rx_paused_a_to_b else { return 0, false; }
     let pipe_used: i64 = if has_pipe && pidx >= 0 && pidx < net::g_virtual_pipes.len {
@@ -271,8 +275,8 @@ fn dst_tcp_dir_avail_window(link: const net::DstTcpLink&, dir: net::DstDir) -> i
     } else {
         0
     };
-    let used = core::add_sat_i64(core::add_sat_i64(link.rx_a_to_b.count, pipe_used), link.inflight_a_to_b);
-    return max(0, core::sub_sat_i64(link.rx_window_a_to_b, used)), true;
+    let used = goose_core::add_sat_i64(goose_core::add_sat_i64(link.rx_a_to_b.count, pipe_used), link.inflight_a_to_b);
+    return max(0, goose_core::sub_sat_i64(link.rx_window_a_to_b, used)), true;
 }
 
 inline fn dst_tcp_next_fifo_ns(
@@ -287,7 +291,7 @@ inline fn dst_tcp_next_fifo_ns(
         world.tcp_links[idx].faults.min_latency_ns,
         world.tcp_links[idx].faults.max_latency_ns,
     );
-    let raw_ns = core::add_sat_u64(world.now_ns, delay);
+    let raw_ns = goose_core::add_sat_u64(world.now_ns, delay);
     if dir == net::DstDir.BToA {
         let prev = world.tcp_links[idx].last_sched_ns_b_to_a;
         let eff = max(raw_ns, prev);
@@ -356,20 +360,20 @@ fn dst_emit_single_tcp_chunk(
     }
     guard idx >= 0 && idx < world.tcp_links.len else { return false; }
     if dir == net::DstDir.BToA {
-        world.tcp_links[idx].inflight_b_to_a = core::add_sat_i64(world.tcp_links[idx].inflight_b_to_a, chunk.len);
-        world.tcp_links[idx].sent_bytes_b_to_a = core::add_sat_u64(
+        world.tcp_links[idx].inflight_b_to_a = goose_core::add_sat_i64(world.tcp_links[idx].inflight_b_to_a, chunk.len);
+        world.tcp_links[idx].sent_bytes_b_to_a = goose_core::add_sat_u64(
             world.tcp_links[idx].sent_bytes_b_to_a,
             chunk.len as u64,
         );
     } else {
-        world.tcp_links[idx].inflight_a_to_b = core::add_sat_i64(world.tcp_links[idx].inflight_a_to_b, chunk.len);
-        world.tcp_links[idx].sent_bytes_a_to_b = core::add_sat_u64(
+        world.tcp_links[idx].inflight_a_to_b = goose_core::add_sat_i64(world.tcp_links[idx].inflight_a_to_b, chunk.len);
+        world.tcp_links[idx].sent_bytes_a_to_b = goose_core::add_sat_u64(
             world.tcp_links[idx].sent_bytes_a_to_b,
             chunk.len as u64,
         );
     }
-    world.stats.tcp_segments_sent = core::add_sat_u64(world.stats.tcp_segments_sent, 1);
-    world.stats.tcp_bytes_sent = core::add_sat_u64(world.stats.tcp_bytes_sent, chunk.len as u64);
+    world.stats.tcp_segments_sent = goose_core::add_sat_u64(world.stats.tcp_segments_sent, 1);
+    world.stats.tcp_bytes_sent = goose_core::add_sat_u64(world.stats.tcp_bytes_sent, chunk.len as u64);
     dst_mix_event(world, DST_DIGEST_SCHED_TCP, link_id, dir, deliver_ns, chunk);
     return true;
 }
@@ -383,7 +387,7 @@ enum DstChunkRstAction {
 }
 
 inline fn dst_eval_tcp_chunk_rst(
-    rng:         core::WyRand&,
+    rng:         goose_core::WyRand&,
     cfg:         const net::DstFaultConfig&,
     sent_so_far: u64,
     take:        i64&,
@@ -392,7 +396,7 @@ inline fn dst_eval_tcp_chunk_rst(
         if sent_so_far >= cfg.tcp_rst_at_byte {
             return DstChunkRstAction.RstNow;
         }
-        let dist = core::sub_sat_u64(cfg.tcp_rst_at_byte, sent_so_far);
+        let dist = goose_core::sub_sat_u64(cfg.tcp_rst_at_byte, sent_so_far);
         if dist <= (take as u64) {
             take = dist as i64;
             return DstChunkRstAction.SendThenRst;
@@ -499,17 +503,19 @@ fn dst_dispatch_tcp_data(world: net::DstWorld&, ev: const DstEvent&) -> i32 {
     let idx = ev.link_id as i64;
     guard idx >= 0 && idx < world.tcp_links.len && world.tcp_links[idx].in_use else { return 0; }
     let plen = ev.payload_len as i64;
-    let end_off = core::add_sat_i64(ev.payload_off, plen);
+    let end_off = goose_core::add_sat_i64(ev.payload_off, plen);
     guard ev.payload_off >= 0 && plen > 0 && ev.payload_off <= end_off && end_off <= world.payload_arena.len else {
         return 0;
     }
 
     let is_b_to_a = ev.dir == net::DstDir.BToA;
     if is_b_to_a {
-        world.tcp_links[idx].inflight_b_to_a = max(0, core::sub_sat_i64(world.tcp_links[idx].inflight_b_to_a, plen));
+        let rem_ba = goose_core::sub_sat_i64(world.tcp_links[idx].inflight_b_to_a, plen);
+        world.tcp_links[idx].inflight_b_to_a = max(0, rem_ba);
         guard !world.tcp_links[idx].rst_recv_b_to_a else { return 0; }
     } else {
-        world.tcp_links[idx].inflight_a_to_b = max(0, core::sub_sat_i64(world.tcp_links[idx].inflight_a_to_b, plen));
+        let rem_ab = goose_core::sub_sat_i64(world.tcp_links[idx].inflight_a_to_b, plen);
+        world.tcp_links[idx].inflight_a_to_b = max(0, rem_ab);
         guard !world.tcp_links[idx].rst_recv_a_to_b else { return 0; }
     }
     let start_off = ev.payload_off;
@@ -527,8 +533,8 @@ fn dst_dispatch_tcp_data(world: net::DstWorld&, ev: const DstEvent&) -> i32 {
     } else {
         let _, _ = core::write(world.tcp_links[idx].rx_a_to_b, seg);
     }
-    world.stats.tcp_segments_delivered = core::add_sat_u64(world.stats.tcp_segments_delivered, 1);
-    world.stats.tcp_bytes_delivered = core::add_sat_u64(world.stats.tcp_bytes_delivered, plen as u64);
+    world.stats.tcp_segments_delivered = goose_core::add_sat_u64(world.stats.tcp_segments_delivered, 1);
+    world.stats.tcp_bytes_delivered = goose_core::add_sat_u64(world.stats.tcp_bytes_delivered, plen as u64);
     dst_mix_event(world, DST_DIGEST_DELIV_TCP, ev.link_id, ev.dir, ev.deliver_ns, seg);
     return ev.payload_len;
 }
@@ -540,11 +546,11 @@ inline fn dst_check_transient_io_fault(
 ) -> bool {
     io_op_seq = if io_op_seq == 0xFFFFFFFF { 1 } else { io_op_seq + 1 };
     if cfg.eintr_every_n > 0 && (io_op_seq % cfg.eintr_every_n) == 0 {
-        world.stats.eintr_injected = core::add_sat_u64(world.stats.eintr_injected, 1);
+        world.stats.eintr_injected = goose_core::add_sat_u64(world.stats.eintr_injected, 1);
         return true;
     }
     if cfg.uring_eagain && (io_op_seq & 1) == 1 {
-        world.stats.uring_eagains_injected = core::add_sat_u64(world.stats.uring_eagains_injected, 1);
+        world.stats.uring_eagains_injected = goose_core::add_sat_u64(world.stats.uring_eagains_injected, 1);
         return true;
     }
     return false;
@@ -558,13 +564,13 @@ inline fn dst_apply_ecn_fault(
     let base = ecn_in & 0x03;
     if cfg.ecn_bleach {
         if base != 0 {
-            world.stats.ecn_packets_modified = core::add_sat_u64(world.stats.ecn_packets_modified, 1);
+            world.stats.ecn_packets_modified = goose_core::add_sat_u64(world.stats.ecn_packets_modified, 1);
         }
         return 0;
     }
     if cfg.ecn_ce_all {
         if base != 3 {
-            world.stats.ecn_packets_modified = core::add_sat_u64(world.stats.ecn_packets_modified, 1);
+            world.stats.ecn_packets_modified = goose_core::add_sat_u64(world.stats.ecn_packets_modified, 1);
         }
         return 3;
     }
@@ -602,14 +608,14 @@ fn dst_dispatch_tcp_fin(world: net::DstWorld&, ev: const DstEvent&) {
         } else {
             world.tcp_links[idx].unclean_eof_recv_a_to_b = true;
         }
-        world.stats.unclean_eofs_injected = core::add_sat_u64(world.stats.unclean_eofs_injected, 1);
+        world.stats.unclean_eofs_injected = goose_core::add_sat_u64(world.stats.unclean_eofs_injected, 1);
     } else if is_b_to_a {
         world.tcp_links[idx].fin_recv_b_to_a = true;
     } else {
         world.tcp_links[idx].fin_recv_a_to_b = true;
     }
     dst_apply_fin_to_bridge(world.tcp_links[idx], ev.pipe_gen, ev.dir, is_unclean);
-    world.stats.tcp_fins_delivered = core::add_sat_u64(world.stats.tcp_fins_delivered, 1);
+    world.stats.tcp_fins_delivered = goose_core::add_sat_u64(world.stats.tcp_fins_delivered, 1);
     dst_mix_event(world, DST_DIGEST_FIN_TCP, ev.link_id, ev.dir, ev.deliver_ns, "");
 }
 
@@ -626,7 +632,7 @@ fn dst_dispatch_tcp_rst(world: net::DstWorld&, ev: const DstEvent&) {
     if dst_bridge_pipe_valid(pidx, ev.pipe_gen) {
         let _ = net::virtual_pipe_inject_rst(pidx as u16, is_b_to_a);
     }
-    world.stats.tcp_rsts_injected = core::add_sat_u64(world.stats.tcp_rsts_injected, 1);
+    world.stats.tcp_rsts_injected = goose_core::add_sat_u64(world.stats.tcp_rsts_injected, 1);
     dst_mix_event(world, DST_DIGEST_RST_TCP, ev.link_id, ev.dir, ev.deliver_ns, "");
 }
 
@@ -635,13 +641,13 @@ fn dst_maybe_rebind_udp_port(world: net::DstWorld&, ep_id: u16, prob_ppm: u32) {
     let idx = ep_id as i64;
     guard idx >= 0 && idx < world.endpoints.len && world.endpoints[idx].in_use else { return; }
     let cur = world.endpoints[idx].port;
-    let delta = core::fast_range_unbiased_u32(world.rng, DST_EPHEMERAL_SPAN);
-    var next_port = core::add_sat_u64(DST_MIN_EPHEMERAL, delta) as u16;
+    let delta = goose_core::fast_range_unbiased_u32(world.rng, DST_EPHEMERAL_SPAN);
+    var next_port = goose_core::add_sat_u64(DST_MIN_EPHEMERAL, delta) as u16;
     if next_port == cur {
-        next_port = if cur >= 65534 { DST_MIN_EPHEMERAL } else { core::add_sat_u64(cur, 1) as u16 };
+        next_port = if cur >= 65534 { DST_MIN_EPHEMERAL } else { goose_core::add_sat_u64(cur, 1) as u16 };
     }
     world.endpoints[idx].port = next_port;
-    world.stats.udp_nat_rebinds = core::add_sat_u64(world.stats.udp_nat_rebinds, 1);
+    world.stats.udp_nat_rebinds = goose_core::add_sat_u64(world.stats.udp_nat_rebinds, 1);
     dst_mix_event(world, DST_DIGEST_UDP_REBIND, ep_id, net::DstDir.AToB, next_port, "");
 }
 
@@ -659,12 +665,12 @@ fn dst_schedule_udp_copy(
     let off, plen, ok_pay = dst_append_payload(world, data);
     guard ok_pay else { return false; }
     if data.len > 0 && dst_roll_ppm(world.rng, corrupt_ppm) {
-        let byte_idx = core::fast_range_biased_u64(core::next_u64(world.rng), data.len as u64) as i64;
-        let bit_idx = (core::next_u32(world.rng) & 7) as i64;
-        let abs_idx = core::add_sat_i64(off, byte_idx);
+        let byte_idx = goose_core::fast_range_biased_u64(goose_core::next_u64(world.rng), data.len as u64) as i64;
+        let bit_idx = (goose_core::next_u32(world.rng) & 7) as i64;
+        let abs_idx = goose_core::add_sat_i64(off, byte_idx);
         if abs_idx >= 0 && abs_idx < world.payload_arena.len {
             world.payload_arena[abs_idx] = world.payload_arena[abs_idx] ^ DST_BIT_MASKS[bit_idx];
-            world.stats.udp_packets_corrupted = core::add_sat_u64(world.stats.udp_packets_corrupted, 1);
+            world.stats.udp_packets_corrupted = goose_core::add_sat_u64(world.stats.udp_packets_corrupted, 1);
             dst_mix_event(world, DST_DIGEST_UDP_CORRUPT, link_id, dir, abs_idx as u64, "");
         }
     }
@@ -684,7 +690,7 @@ fn dst_schedule_udp_copy(
         world.payload_arena.resize(off);
         return false;
     }
-    let end_off = core::add_sat_i64(off, plen);
+    let end_off = goose_core::add_sat_i64(off, plen);
     if off >= 0 && off <= end_off && end_off <= world.payload_arena.len {
         dst_mix_event(world, DST_DIGEST_UDP_SCHED, link_id, dir, deliver_ns, world.payload_arena[off..end_off]);
     }
@@ -696,7 +702,7 @@ fn dst_dispatch_udp_dgram(world: net::DstWorld&, ev: const DstEvent&) -> i32 {
     guard idx >= 0 && idx < world.udp_links.len && world.udp_links[idx].in_use else { return 0; }
     guard world.udp_inbox.len < DST_MAX_UDP_INBOX else { return 0; }
     let plen = ev.payload_len as i64;
-    let end_off = core::add_sat_i64(ev.payload_off, plen);
+    let end_off = goose_core::add_sat_i64(ev.payload_off, plen);
     guard ev.payload_off >= 0 && plen >= 0 && plen <= DST_MAX_UDP_PAYLOAD &&
           ev.payload_off <= end_off && end_off <= world.payload_arena.len else {
         return 0;
@@ -716,7 +722,7 @@ fn dst_dispatch_udp_dgram(world: net::DstWorld&, ev: const DstEvent&) -> i32 {
     let dgram = world.payload_arena[start_off..end_off];
     guard item.payload.try_set(dgram) else { return 0; }
     world.udp_inbox.push(item);
-    world.stats.udp_packets_delivered = core::add_sat_u64(world.stats.udp_packets_delivered, 1);
+    world.stats.udp_packets_delivered = goose_core::add_sat_u64(world.stats.udp_packets_delivered, 1);
     dst_mix_event(world, DST_DIGEST_UDP_DELIV, ev.link_id, ev.dir, ev.deliver_ns, dgram);
     return ev.payload_len;
 }

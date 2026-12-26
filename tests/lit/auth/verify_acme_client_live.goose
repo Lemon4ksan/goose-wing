@@ -9,13 +9,14 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import json;
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace client = wing_client;
 namespace core = wing_core;
 namespace http = wing_http;
 namespace net = wing_net;
-namespace security = wing_security;
 namespace tls = wing_tls;
 
 struct MockAcmeServerCfg {
@@ -116,7 +117,7 @@ fn append_pem(label: const u8[:], der: const u8[:], out: u8[>..]&) {
     core::base64_encode(der, b64);
     var pos: i64 = 0;
     while pos < b64.len {
-        let end = min(core::add_sat_i64(pos, 64), b64.len);
+        let end = min(goose_core::add_sat_i64(pos, 64), b64.len);
         out.append(b64[pos..end]);
         out.push('\n');
         pos = end;
@@ -259,7 +260,7 @@ fn read_mock_http_request(conn: i64, out_req: MockHttpReq&) -> bool {
         let n = net::tcp_recv_slice(conn, rx[..], 5000);
         guard n > 0 else { return false; }
         raw.append(rx[..n]);
-        hdr_end = core::fast_find_crlfcrlf(raw[..]);
+        hdr_end = goose_core::fast_find_crlfcrlf(raw[..]);
     }
     let body_start = hdr_end + 4;
     let head_block = raw[..hdr_end];
@@ -365,11 +366,11 @@ fn verify_acme_jws_request(
     assert(json::peek(r) == '{');
     json::each_member(r) { k =>
         if k == "protected" {
-            assert(core::read_json_string_into(r, prot_b64));
+            assert(goose_core::read_json_string_into(r, prot_b64));
         } else if k == "payload" {
-            assert(core::read_json_string_into(r, pay_b64));
+            assert(goose_core::read_json_string_into(r, pay_b64));
         } else if k == "signature" {
-            assert(core::read_json_string_into(r, sig_b64));
+            assert(goose_core::read_json_string_into(r, sig_b64));
         } else {
             assert(false);
         }
@@ -388,14 +389,14 @@ fn verify_acme_jws_request(
     assert(json::peek(pr) == '{');
     json::each_member(pr) { k =>
         if k == "alg" {
-            assert(core::read_json_string_into(pr, alg_v));
+            assert(goose_core::read_json_string_into(pr, alg_v));
         } else if k == "nonce" {
-            assert(core::read_json_string_into(pr, nonce_v));
+            assert(goose_core::read_json_string_into(pr, nonce_v));
         } else if k == "url" {
-            assert(core::read_json_string_into(pr, url_v));
+            assert(goose_core::read_json_string_into(pr, url_v));
         } else if k == "kid" {
             has_kid = true;
-            assert(core::read_json_string_into(pr, kid_v));
+            assert(goose_core::read_json_string_into(pr, kid_v));
         } else if k == "jwk" {
             has_jwk = true;
             json::skip(pr);
@@ -440,7 +441,7 @@ fn verify_csr_payload_der(payload_json: const u8[:]) {
     assert(json::peek(r) == '{');
     json::each_member(r) { k =>
         if k == "csr" {
-            assert(core::read_json_string_into(r, csr_b64));
+            assert(goose_core::read_json_string_into(r, csr_b64));
         } else {
             json::skip(r);
         }
@@ -507,8 +508,8 @@ thread_fn mock_acme_happy_server(cfg: MockAcmeServerCfg) {
             send_mock_http_resp(conn, "HTTP/1.1 200 OK\r\n", "", active_nonce[..], "", "", true);
         } else if req.path[..] == "/new-acct" {
             verify_acme_jws_request(req, cfg.acct_pub[..], u_acct[..], active_nonce[..], "", payload);
-            assert(core::contains(payload[..], "\"termsOfServiceAgreed\":true"));
-            assert(core::contains(payload[..], "\"mailto:ops@example.com\""));
+            assert(goose_core::contains(payload[..], "\"termsOfServiceAgreed\":true"));
+            assert(goose_core::contains(payload[..], "\"mailto:ops@example.com\""));
             assert(active_nonce.try_set("nonce-acct-2"));
             let body = "{\"status\":\"valid\"}";
             send_mock_http_resp(conn, "HTTP/1.1 201 Created\r\n", "application/json", active_nonce[..], u_acct1[..], body);
@@ -852,7 +853,7 @@ fn test_acme_client_boundary_guards() {
     let cert_priv = make_cert_priv();
     var sess = client::new_session();
     defer sess.close();
-    sess.ssrf_guard = security::SsrfGuardPolicy { .. };
+    sess.ssrf_guard = url::SsrfPolicy { .. };
 
     // Dirty URL clears out_dir / out_nonce transactionally
     var dir = auth::AcmeDirectory { new_nonce: "https://ex/n", .. };

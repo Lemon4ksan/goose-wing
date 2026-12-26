@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import wire_kit from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace quic = wing_quic;
@@ -891,7 +893,7 @@ fn test_f013_to_f022_frames_migration_packet() {
     var cur_off: u64 = 0;
     for _ in 64 {
         assert(quic::insert_fragment(rbuf, cur_off, "A", false));
-        cur_off = core::add_sat_u64(cur_off, 2);
+        cur_off = goose_core::add_sat_u64(cur_off, 2);
     }
     let prev_data_len = rbuf.arena.data_len;
     assert(!quic::insert_fragment(rbuf, 200, "B", false));
@@ -929,7 +931,7 @@ fn test_f023_to_f027_stream_invariants() {
     for _ in 17 {
         let _, ok_r = quic::on_recv_stream_frame(s_rx, rx_off, 1, false);
         assert(ok_r);
-        rx_off = core::add_sat_u64(rx_off, 2);
+        rx_off = goose_core::add_sat_u64(rx_off, 2);
     }
     assert(s_rx.recv_ranges.len == 17);
 
@@ -1665,7 +1667,7 @@ fn parse_quic_stream_header(
         cur = cur_len;
     } else {
         guard cur <= limit else { return 0, 0, 0, false, false, offset, false; }
-        data_len = core::sub_sat_u64(limit, cur);
+        data_len = goose_core::sub_sat_u64(limit, cur);
     }
 
     return stream_id, stream_off, data_len, is_fin, has_len, cur, true;
@@ -1680,17 +1682,17 @@ fn parse_quic_stream_frame(src: const u8[:], offset: u64, packet_end: u64 = 0) -
     guard ok else { return QuicStreamFrame {}, offset, false; }
 
     // RFC 9000 §4.5: Offset + Length cannot exceed 2^62 - 1
-    guard core::sub_sat_u64(0x3FFFFFFFFFFFFFFF, soff) >= dlen else {
+    guard goose_core::sub_sat_u64(0x3FFFFFFFFFFFFFFF, soff) >= dlen else {
         return QuicStreamFrame {}, offset, false;
     }
 
     // Truncation check: data_len must not exceed remaining bytes in packet
-    guard core::sub_sat_u64(limit, payload_off) >= dlen else {
+    guard goose_core::sub_sat_u64(limit, payload_off) >= dlen else {
         return QuicStreamFrame {}, offset, false;
     }
 
     let st_idx = payload_off as i64;
-    let end_off = core::add_sat_u64(payload_off, dlen);
+    let end_off = goose_core::add_sat_u64(payload_off, dlen);
     let en_idx = end_off as i64;
     guard st_idx >= 0 && en_idx >= st_idx && en_idx <= src.len else {
         return QuicStreamFrame {}, offset, false;

@@ -5,6 +5,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
@@ -98,7 +100,7 @@ fn main() {
     let _ = l_raw;
     var has_body_log = false;
     for &entry in c_sec.pipeline.log_entries {
-        if core::contains(entry[..], "--> (body") {
+        if goose_core::contains(entry[..], "--> (body") {
             has_body_log = true;
         }
     }

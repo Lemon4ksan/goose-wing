@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import wire_kit from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace core = wing_core;
@@ -264,14 +266,14 @@ fn test_jwt_strict_aud_and_transit_ttl() {
 fn test_rfind_two_way_long_needle() {
     let needle = "---boundary_token_longer_than_32_bytes_xyz---";
     let hay = "prefix---boundary_token_longer_than_32_bytes_xyz---mid---boundary_token_longer_than_32_bytes_xyz---suffix";
-    let pos = core::rfind(hay, needle);
+    let pos = goose_core::rfind(hay, needle);
     assert(pos == 54);
-    let direct_pos = core::rfind_two_way(hay, needle);
+    let direct_pos = goose_core::rfind_two_way(hay, needle);
     assert(direct_pos == 54);
 
     let per_needle = "abababababababababababababababababab";
     let per_hay = "xxababababababababababababababababababyyababababababababababababababababababzz";
-    assert(core::rfind(per_hay, per_needle) == 40);
+    assert(goose_core::rfind(per_hay, per_needle) == 40);
     print("AUTHJOSE_08_RFIND_TWO_WAY: PASS");
 }
 

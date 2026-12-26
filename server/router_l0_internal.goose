@@ -16,6 +16,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import http.headers;
@@ -35,7 +36,7 @@ inline fn pack_word_lane(path: const u8[:], offset: i64) -> u64 {
     guard offset >= 0 && offset < path.len else { return 0; }
     let rem = path.len - offset;
     if rem >= 8 {
-        return core::read_le_u64(path, offset);
+        return goose_core::read_le_u64(path, offset);
     }
     let tail = path[offset..];
     var w: i64 = 0;
@@ -344,7 +345,7 @@ fn build_allow_header(
 inline fn is_valid_method_token(method: const u8[:]) -> bool {
     guard method.len > 0 else { return false; }
     for b in method {
-        if !core::is_tchar(b) {
+        if !goose_core::is_tchar(b) {
             return false;
         }
     }

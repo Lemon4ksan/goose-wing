@@ -19,6 +19,7 @@ namespace wing_tls_internal;
 import std;
 import core;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import crypto.bignum.ec;
 import .internal;
 import .record;
@@ -56,9 +57,9 @@ namespace tls_internal = wing_tls_internal;
 fn encode_alpn_extension_from_csv<B>(out: B&, alpn_csv: const u8[:]) {
     guard alpn_csv.len > 0 && alpn_csv.len <= 255 else { return; }
     var proto_list: u8[..256] = [];
-    var tok = core::make_byte_tokenizer(alpn_csv, ',');
+    var tok = goose_core::make_byte_tokenizer(alpn_csv, ',');
     loop {
-        let item, ok = core::token_next(tok);
+        let item, ok = goose_core::token_next(tok);
         if !ok { break; }
         if item.len > 0 && item.len <= 255 {
             guard proto_list.try_push(item.len as u8) && proto_list.try_append(item) else { return; }
@@ -116,9 +117,10 @@ fn encode_psk_client_extensions<B>(
     out.push(1);
     guard psk_ticket.len > 0 && psk_ticket.len <= 1536 && (binder_len == 32 || binder_len == 48) else { return; }
 
-    let id_entry_len = core::add_sat_i64(psk_ticket.len, 6) as u16;
+    let id_entry_len = goose_core::add_sat_i64(psk_ticket.len, 6) as u16;
     let binders_entry_len: u16 = if binder_len == 48 { 49 } else { 33 };
-    let psk_ext_len = core::add_sat_i64(id_entry_len as i64, core::add_sat_i64(binders_entry_len as i64, 4)) as u16;
+    let binders_part = goose_core::add_sat_i64(binders_entry_len as i64, 4);
+    let psk_ext_len = goose_core::add_sat_i64(id_entry_len as i64, binders_part) as u16;
     out.append_u16_be(rfc::TLS_EXT_PRE_SHARED_KEY);
     out.append_u16_be(psk_ext_len);
     out.append_u16_be(id_entry_len);
@@ -135,9 +137,9 @@ inline fn alpn_csv_contains_proto(alpn_csv: const u8[:], target: const u8[:]) ->
         return true;
     }
     guard alpn_csv.len > 0 && target.len > 0 else { return false; }
-    var tok = core::make_byte_tokenizer(alpn_csv, ',');
+    var tok = goose_core::make_byte_tokenizer(alpn_csv, ',');
     loop {
-        let item, ok = core::token_next(tok);
+        let item, ok = goose_core::token_next(tok);
         if !ok { break; }
         if item == target { return true; }
     }
@@ -159,8 +161,8 @@ fn is_valid_ee_solicited_entry(
     if e.ext_type == rfc::TLS_EXT_SUPPORTED_GROUPS {
         // RFC 8446 Section 4.2.7: Supported Groups - Server may echo NamedGroupList in EncryptedExtensions.
         guard e.data.len >= 4 else { return false; }
-        let list_len = core::read_be_u16(e.data, 0) as i64;
-        return list_len >= 2 && (list_len & 1) == 0 && core::add_sat_i64(list_len, 2) == e.data.len;
+        let list_len = goose_core::read_be_u16(e.data, 0) as i64;
+        return list_len >= 2 && (list_len & 1) == 0 && goose_core::add_sat_i64(list_len, 2) == e.data.len;
     }
     if e.ext_type == rfc::TLS_EXT_ALPN {
         return offered_alpn_csv.len > 0;
@@ -279,7 +281,7 @@ fn frame_handshake_msg_4k<B>(msg_type: u8, payload: const u8[:], out_msg: B&) ->
         return false;
     }
     let payload_u32 = (payload.len & 0xFFFFFF) as u32;
-    let total_len = core::add_sat_i64(payload.len, 4);
+    let total_len = goose_core::add_sat_i64(payload.len, 4);
     guard total_len <= out_msg.cap else { return false; }
     var hdr: u8[4] = [0; 4];
     guard encode_handshake_header(msg_type, payload_u32, hdr) else { return false; }
@@ -369,7 +371,7 @@ fn try_match_single_psk_binder(
         );
     }
     guard ok_binder else { return false, false; }
-    let expected_age_ms = max(0, core::sub_sat_i64(cur_ms, open_meta.issued_ms));
+    let expected_age_ms = max(0, goose_core::sub_sat_i64(cur_ms, open_meta.issued_ms));
     guard validate_ticket_age(obfuscated_age, open_meta.age_add, expected_age_ms, 10000) else {
         return false, true;
     }
@@ -1015,16 +1017,16 @@ fn append_keylog_secret_line(
         out.resize(saved);
     };
     guard label.len > 0 && (secret.len == 32 || secret.len == 48) else { return false; }
-    let hex_secret_len = core::add_sat_i64(secret.len, secret.len);
-    let line_len = core::add_sat_i64(core::add_sat_i64(label.len, 67), hex_secret_len);
-    guard core::sub_sat_i64(out.cap, out.len) >= line_len else { return false; }
+    let hex_secret_len = goose_core::add_sat_i64(secret.len, secret.len);
+    let line_len = goose_core::add_sat_i64(goose_core::add_sat_i64(label.len, 67), hex_secret_len);
+    guard goose_core::sub_sat_i64(out.cap, out.len) >= line_len else { return false; }
     guard out.try_append(label) && out.try_push(' ') else { return false; }
     for b in client_random {
-        core::format_u8_hex(b, out, false);
+        goose_core::format_u8_hex(b, out, false);
     }
     guard out.try_push(' ') else { return false; }
     for b in secret {
-        core::format_u8_hex(b, out, false);
+        goose_core::format_u8_hex(b, out, false);
     }
     guard out.try_push('\n') else { return false; }
     committed = true;

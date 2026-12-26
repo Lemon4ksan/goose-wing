@@ -16,6 +16,8 @@
 namespace wing_client_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import cookie.constants;
@@ -46,15 +48,15 @@ namespace rfc = wing_rfc;
 namespace wire = wing_wire;
 
 struct RequestExecutionContext {
-    url_chain:          core::Url[..16]          = [],
+    url_chain:          url::Url[..16]           = [],
     current_method:     u8[..16]                 = [],
     headers:            http::HeaderMap          = http::HeaderMap { .. },
     rewindable:         bool                     = true,
     body_consumed:      bool                     = false,
     body_prechunked:    bool                     = false,
-    initiator:          core::Origin             = core::Origin { .. },
+    initiator:          url::Origin              = url::Origin { .. },
     has_initiator:      bool                     = false,
-    top_frame_origin:   core::Origin             = core::Origin { .. },
+    top_frame_origin:   url::Origin              = url::Origin { .. },
     site_for_cookies:   http::SiteForCookies     = http::SiteForCookies { .. },
     first_party_policy: rfc::FirstPartyURLPolicy =
         rfc::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT,
@@ -79,7 +81,7 @@ struct RequestExecutionContext {
 }
 
 // Extracts origin string from parsed Url, including scheme prefix for secure schemes.
-fn format_url_origin<B>(url_val: const core::Url&, out: B&) -> bool {
+fn format_url_origin<B>(url_val: const url::Url&, out: B&) -> bool {
     out.clear();
     var committed = false;
     defer if !committed { out.clear(); };
@@ -99,7 +101,7 @@ fn format_url_origin<B>(url_val: const core::Url&, out: B&) -> bool {
 
 fn target_has_scheme(target: const u8[:]) -> bool {
     guard target.len >= 4 else { return false; }
-    return core::find(target, "://") >= 0;
+    return goose_core::find(target, "://") >= 0;
 }
 
 fn resolve_target_origin<B>(target: const u8[:], out: B&) -> bool {
@@ -107,7 +109,7 @@ fn resolve_target_origin<B>(target: const u8[:], out: B&) -> bool {
     var committed = false;
     defer if !committed { out.clear(); };
     if target_has_scheme(target) {
-        let parsed, _ = core::parse_url(target);
+        let parsed, _ = url::parse(target);
         if parsed.valid {
             guard format_url_origin(parsed, out) else { return false; }
             committed = true;
@@ -121,7 +123,7 @@ fn resolve_target_origin<B>(target: const u8[:], out: B&) -> bool {
     return true;
 }
 
-inline fn format_h2_request_target_path<B>(current_url: const core::Url&, out_path: B&) -> bool {
+inline fn format_h2_request_target_path<B>(current_url: const url::Url&, out_path: B&) -> bool {
     let p_str = current_url.pathname();
     if p_str.len > 0 {
         guard out_path.try_append(p_str) else { return false; }
@@ -141,9 +143,9 @@ inline fn append_single_query_param<B>(
     out:        B&,
 ) -> bool {
     guard out.try_push(sep) else { return false; }
-    guard core::append_query_component(query_item.key[..], out) else { return false; }
+    guard url::append_query_component(query_item.key[..], out) else { return false; }
     guard out.try_push('=') else { return false; }
-    return core::append_query_component(query_item.value[..], out);
+    return url::append_query_component(query_item.value[..], out);
 }
 
 // Appends query parameters to a URL buffer, preserving trailing fragment if present (RFC 3986 Section 4.1).
@@ -183,7 +185,7 @@ fn build_effective_url<B>(
     out:          B&,
 ) {
     out.clear();
-    let parsed_base = core::new_url(base_url);
+    let parsed_base, _ = url::parse(base_url);
     if parsed_base.valid {
         let eff_url = parsed_base.resolve_endpoint(req_url);
         let _ = out.try_append(eff_url.href[..]);
@@ -191,7 +193,7 @@ fn build_effective_url<B>(
         let _ = out.try_append(req_url);
     } else {
         let _ = out.try_append(base_url);
-        if base_url.len > 0 && !core::ends_with(base_url, "/") && !core::starts_with(req_url, "/") {
+        if base_url.len > 0 && !goose_core::ends_with(base_url, "/") && !goose_core::starts_with(req_url, "/") {
             let _ = out.try_push('/');
         }
         let _ = out.try_append(req_url);
@@ -200,7 +202,7 @@ fn build_effective_url<B>(
     append_query_params_preserving_fragment(out, query_params);
 }
 
-fn validate_hop_prerequisites(session: const client::Session&, current_url: const core::Url&) -> http::Error {
+fn validate_hop_prerequisites(session: const client::Session&, current_url: const url::Url&) -> http::Error {
     if session.https_only && current_url.scheme() != "https" {
         return http::make_error(rfc::STATUS_BAD_REQUEST, "ssrf_guard", "https_only policy violated");
     }
@@ -256,10 +258,10 @@ fn merge_session_and_request_headers(
 fn sanitize_initial_request_referrer(
     session:        const client::Session&,
     ctx:            RequestExecutionContext&,
-    parsed_initial: const core::Url&,
+    parsed_initial: const url::Url&,
 ) {
     guard ctx.current_referrer.len > 0 else { return; }
-    let parsed_ref = core::new_url(ctx.current_referrer[..]);
+    let parsed_ref, _ = url::parse(ctx.current_referrer[..]);
     guard parsed_ref.valid else { return; }
     let rel = classify_redirect_origin_relation(parsed_ref, parsed_initial);
     var sanitized_ref: u8[..2048] = [];
@@ -284,12 +286,12 @@ fn sanitize_initial_request_referrer(
 fn init_execution_context(
     session:        const client::Session&,
     req:            const http::Request&,
-    parsed_initial: const core::Url&,
+    parsed_initial: const url::Url&,
 ) -> RequestExecutionContext {
     let eff_timeout_ms = if req.timeout > 0 { req.timeout } else { session.timeout_ms };
-    let now_ns = core::mul_sat_i64(client::effective_clock_us(session), 1000);
+    let now_ns = goose_core::mul_sat_i64(client::effective_clock_us(session), 1000);
     let eff_deadline_ns = if eff_timeout_ms > 0 {
-        core::add_sat_i64(now_ns, core::mul_sat_i64(eff_timeout_ms, 1000000))
+        goose_core::add_sat_i64(now_ns, goose_core::mul_sat_i64(eff_timeout_ms, 1000000))
     } else {
         0
     };
@@ -328,12 +330,12 @@ fn init_execution_context(
         ctx.initiator = copy(req.initiator);
         ctx.has_initiator = true;
     } else {
-        ctx.initiator = core::origin_from_url(parsed_initial);
+        ctx.initiator = url::origin(parsed_initial);
         ctx.has_initiator = true;
     }
 
     if ctx.top_frame_origin.host.len == 0 {
-        ctx.top_frame_origin = core::origin_from_url(parsed_initial);
+        ctx.top_frame_origin = url::origin(parsed_initial);
     }
 
     if req.has_site_for_cookies {
@@ -402,13 +404,13 @@ fn classify_subframe_samesite(
 // Computes the SameSite cookie context for a request hop.
 fn compute_hop_samesite_context(
     ctx:         const RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     safe_method: bool,
 ) -> cookie::SameSiteCookieContext {
     let is_first_p = !ctx.site_for_cookies.is_null &&
         cookie::is_first_party(ctx.site_for_cookies, current_url.href[..], true);
     let init_same_site = !ctx.has_initiator || (
-        ctx.initiator.kind != core::OriginKind.Opaque && cookie::is_schemeful_same_site(
+        ctx.initiator.kind != url::OriginKind.Opaque && cookie::is_schemeful_same_site(
             ctx.initiator.scheme[..], ctx.initiator.host[..],
             current_url.scheme(), current_url.hostname(),
         )
@@ -439,7 +441,7 @@ fn compute_hop_samesite_context(
 // relative to `site_for_cookies` can set `SameSite=Lax` and `SameSite=Strict` cookies.
 fn compute_hop_samesite_context_for_response(
     ctx:               const RequestExecutionContext&,
-    current_url:       const core::Url&,
+    current_url:       const url::Url&,
     req_samesite_eval: const cookie::SameSiteCookieContext&,
 ) -> cookie::SameSiteCookieContext {
     var resp_ctx = copy(req_samesite_eval);
@@ -476,7 +478,7 @@ fn append_site_partition_key<B>(
 //   returns: out = "https://example.com"
 fn compute_hop_partition_key<B>(
     ctx:         const RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     out:         B&,
 ) {
     var committed = false;
@@ -502,7 +504,7 @@ fn compute_hop_partition_key<B>(
 fn prepare_hop_cookie_header(
     session:       client::Session&,
     ctx:           RequestExecutionContext&,
-    current_url:   const core::Url&,
+    current_url:   const url::Url&,
     samesite_eval: const cookie::SameSiteCookieContext&,
     safe_method:   bool,
 ) {
@@ -534,7 +536,7 @@ fn prepare_hop_cookie_header(
 
 fn ingest_set_cookie_header_entry<Jar>(
     jar:           Jar&,
-    current_url:   const core::Url&,
+    current_url:   const url::Url&,
     def_path:      const u8[:],
     samesite_eval: const cookie::SameSiteCookieContext&,
     opts:          cookie::InclusionOptions,
@@ -561,7 +563,7 @@ fn ingest_set_cookie_header_entry<Jar>(
 fn ingest_hop_response_cookies(
     session:       client::Session&,
     ctx:           const RequestExecutionContext&,
-    current_url:   const core::Url&,
+    current_url:   const url::Url&,
     samesite_eval: const cookie::SameSiteCookieContext&,
     resp_headers:  const http::HeaderMap&,
     arena:         const http::OverflowArena&,
@@ -613,13 +615,13 @@ fn apply_redirect_transition(
     ctx.had_cross_site_hop = ctx.had_cross_site_hop || redirect_info.is_cross_site_tainted;
     if ctx.cors_mode && redirect_info.is_cross_origin && ctx.url_chain.len > 0 {
         let prev_idx = ctx.url_chain.len - 1;
-        let prev_orig = core::origin_from_url(ctx.url_chain[prev_idx]);
-        if !ctx.has_initiator || !core::is_same_origin(ctx.initiator, prev_orig) {
+        let prev_orig = url::origin(ctx.url_chain[prev_idx]);
+        if !ctx.has_initiator || !url::is_same_origin(ctx.initiator, prev_orig) {
             ctx.tainted_origin = true;
         }
     }
     if ctx.is_main_frame && ctx.first_party_policy == rfc::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT {
-        ctx.top_frame_origin = core::origin_from_url(redirect_info.new_url);
+        ctx.top_frame_origin = url::origin(redirect_info.new_url);
     }
     ctx.site_for_cookies = redirect_info.new_site_for_cookies;
     ctx.auth_retried = false;
@@ -685,14 +687,14 @@ fn collect_redirect_referrer_policy(
 
 fn try_upgrade_hsts_redirect_target(
     session:          const client::Session&,
-    current_url:      const core::Url&,
+    current_url:      const url::Url&,
     loc_hdr:          const u8[:],
     upgraded_loc_buf: u8[..2048]&,
 ) -> bool, bool {
     let hsts_stage_on = wire::is_ingress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_IN_URL_HSTS);
     guard session.enable_hsts && hsts_stage_on && loc_hdr.len > 0 else { return false, true; }
-    let prelim_target, prelim_err = core::parse_url_with_base(loc_hdr.trim_lws(), current_url);
-    guard prelim_err == core::UrlParseError.None && prelim_target.valid && prelim_target.scheme() == "http" else {
+    let prelim_target, prelim_err = url::parse_with_base(loc_hdr.trim_lws(), current_url);
+    guard prelim_err == url::ParseError.None && prelim_target.valid && prelim_target.scheme() == "http" else {
         return false, true;
     }
     let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
@@ -712,9 +714,9 @@ fn record_redirect_hop_cache_spill(
     guard arena.spill_raw.len > 0 else { return; }
     let cc_spill = http::header_spill(resp, arena, "Cache-Control");
     guard cc_spill.len > 0 else { return; }
-    var cc_tok = core::make_byte_tokenizer(cc_spill, ',');
+    var cc_tok = goose_core::make_byte_tokenizer(cc_spill, ',');
     loop {
-        let raw_dir, has_dir = core::token_next(cc_tok);
+        let raw_dir, has_dir = goose_core::token_next(cc_tok);
         guard has_dir else { break; }
         let d_name, _, _ = raw_dir.trim_lws().split_once_byte('=');
         let tok_trim = d_name.trim_lws();
@@ -734,7 +736,7 @@ fn process_redirect_hop(
     ctx:         RequestExecutionContext&,
     resp:        http::Response&,
     arena:       const http::OverflowArena&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     loc_hdr:     const u8[:],
 ) -> bool, http::Error {
     record_redirect_hop_cache_spill(ctx.cache_taint, resp, arena);
@@ -800,6 +802,6 @@ fn process_redirect_hop(
     guard http::ok(redirect_err) else { return false, redirect_err; }
 
     let _ = ctx.url_chain.try_push(redirect_info.new_url);
-    ctx.redirect_count = core::add_sat_i64(ctx.redirect_count, 1);
+    ctx.redirect_count = goose_core::add_sat_i64(ctx.redirect_count, 1);
     return true, http::Error { .. };
 }

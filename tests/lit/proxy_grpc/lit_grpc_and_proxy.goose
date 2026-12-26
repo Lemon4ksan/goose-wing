@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import wire_kit from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace grpc = wing_grpc;
@@ -331,7 +333,7 @@ fn test_gcra_burst_precision() {
     // Request 1: allowed, TAT becomes t0 + 100ms
     let d1 = security::gcra_check_n(quota, cell, 1, t0);
     assert(security::is_allowed(d1));
-    assert(cell.tat_ns == core::add_sat_u64(t0, 100000000));
+    assert(cell.tat_ns == goose_core::add_sat_u64(t0, 100000000));
 
     // Request 2: allowed, TAT becomes t0 + 200ms
     let d2 = security::gcra_check_n(quota, cell, 1, t0);
@@ -344,7 +346,7 @@ fn test_gcra_burst_precision() {
     // Request 4: allowed (burst capacity exhausted: TAT = t0 + 400ms = limit window boundary)
     let d4 = security::gcra_check_n(quota, cell, 1, t0);
     assert(security::is_allowed(d4));
-    assert(cell.tat_ns == core::add_sat_u64(t0, 400000000));
+    assert(cell.tat_ns == goose_core::add_sat_u64(t0, 400000000));
 
     // Request 5 at t0: REJECTED! TAT would exceed limit window
     let d5 = security::gcra_check_n(quota, cell, 1, t0);
@@ -352,13 +354,13 @@ fn test_gcra_burst_precision() {
 
     // Fractional clock recovery: advance clock by 50ms (half of T)
     // 50ms is insufficient to recover a 100ms token -> must still reject
-    let t_half = core::add_sat_u64(t0, 50000000);
+    let t_half = goose_core::add_sat_u64(t0, 50000000);
     let d_half = security::gcra_check_n(quota, cell, 1, t_half);
     assert(!security::is_allowed(d_half));
 
     // Full clock recovery: advance clock by full 100ms (t0 + 100ms)
     // 1 token has leaked out of bucket -> exactly 1 request allowed
-    let t_full = core::add_sat_u64(t0, 100000000);
+    let t_full = goose_core::add_sat_u64(t0, 100000000);
     let d_rec1 = security::gcra_check_n(quota, cell, 1, t_full);
     assert(security::is_allowed(d_rec1));
 
@@ -382,7 +384,7 @@ fn test_gcra_boundary_overflow_underflow() {
 
     // 2. High-value timestamp near u64::MAX (preventing arithmetic wrap-around)
     let q_sat = security::new_gcra_quota(1, wing::secs(1), 5);
-    let near_max: u64 = core::sub_sat_u64(U64_MAX_LIMIT, NEAR_MAX_OFFSET);
+    let near_max: u64 = goose_core::sub_sat_u64(U64_MAX_LIMIT, NEAR_MAX_OFFSET);
     var cell_sat = security::GcraCell { tat_ns: near_max };
 
     // Request consuming cost = 3 near u64 boundary
@@ -395,7 +397,7 @@ fn test_gcra_boundary_overflow_underflow() {
     var cell_cold = security::GcraCell { tat_ns: 0 };
     let d_cold = security::gcra_check_n(q_sat, cell_cold, 1, now_cold);
     assert(security::is_allowed(d_cold));
-    assert(cell_cold.tat_ns == core::add_sat_u64(now_cold, q_sat.emission_interval_ns));
+    assert(cell_cold.tat_ns == goose_core::add_sat_u64(now_cold, q_sat.emission_interval_ns));
 
     print("GCRA_ARITH_BOUNDS: div_zero_safe=true u64_sat_safe=true cold_start_ok=true");
 }
@@ -413,12 +415,12 @@ fn test_gcra_ntp_backward_jump() {
     assert(!security::is_allowed(dec));
 
     // Operational limit window is tau + T = 200ms + 100ms = 300ms
-    let lim_win = core::add_sat_u64(quota.delay_tolerance_ns, quota.emission_interval_ns);
-    let tat_clamped = core::add_sat_u64(now_skewed, lim_win);
+    let lim_win = goose_core::add_sat_u64(quota.delay_tolerance_ns, quota.emission_interval_ns);
+    let tat_clamped = goose_core::add_sat_u64(now_skewed, lim_win);
 
     // Synchronizing cell with clamped TAT restores service after retry interval
     cell.tat_ns = tat_clamped;
-    let now_recovered = core::add_sat_u64(now_skewed, 200000000);
+    let now_recovered = goose_core::add_sat_u64(now_skewed, 200000000);
     let dec_rec = security::gcra_check_n(quota, cell, 1, now_recovered);
     assert(security::is_allowed(dec_rec));
 
@@ -436,19 +438,19 @@ fn test_gcra_reservation_preemption() {
     // Normal cell at t=1.0s consumes immediate slot
     let d1 = security::gcra_check_n(quota, cell, 1, now);
     assert(security::is_allowed(d1));
-    assert(cell.tat_ns == core::add_sat_u64(now, 1000000000));
+    assert(cell.tat_ns == goose_core::add_sat_u64(now, 1000000000));
 
     // Heavy batch request arrives needing 3 tokens (cost_n = 3)
     let d_res = security::gcra_reserve_n(quota, cell, 3, now, 5000000000);
     assert(security::is_allowed(d_res));
-    assert(cell.tat_ns == core::add_sat_u64(now, 4000000000));
+    assert(cell.tat_ns == goose_core::add_sat_u64(now, 4000000000));
 
     // Light request (cost_n = 1) arrives 500ms later and tries to steal capacity
-    let d_steal = security::gcra_check_n(quota, cell, 1, core::add_sat_u64(now, 500000000));
+    let d_steal = security::gcra_check_n(quota, cell, 1, goose_core::add_sat_u64(now, 500000000));
     assert(!security::is_allowed(d_steal));
 
     // When the reservation delay passes (now + 4s), quota resumes
-    let now_resume = core::add_sat_u64(now, 4000000000);
+    let now_resume = goose_core::add_sat_u64(now, 4000000000);
     let d_resumed = security::gcra_check_n(quota, cell, 1, now_resume);
     assert(security::is_allowed(d_resumed));
 
@@ -738,8 +740,8 @@ fn verify_connect_end_stream() {
         wire,
     ));
     assert(wire[0] == rfc::CONNECT_FLAG_END_STREAM);
-    let json_len = core::read_be_u32(wire[..], 1) as i64;
-    let json_end = core::add_sat_i64(5, json_len);
+    let json_len = goose_core::read_be_u32(wire[..], 1) as i64;
+    let json_end = goose_core::add_sat_i64(5, json_len);
     let json_slice = wire[5..json_end];
 
     var out_status = grpc::StatusCode.Ok;
@@ -1204,7 +1206,7 @@ fn test_reverse_proxy_via_dedup() {
     for i in out_headers.entries.len {
         let entry = out_headers.entries[i];
         let name = out_headers.raw_buf[entry.name_begin..entry.name_end];
-        if core::eq_ascii_fold(name, "via") {
+        if goose_core::eq_ascii_fold(name, "via") {
             via_count++;
         }
     }
@@ -1362,7 +1364,7 @@ fn test_f003_connection_smuggle_and_ipv6_host() {
     var wire: u8[>..] = [];
     let _, ok_v6 = proxy::prepare_proxy_request_at(rp, "GET", "/v6", in_hdr, "192.0.2.1", "http", "", wire, 1000000000);
     assert(ok_v6);
-    assert(core::contains(wire[..], "Host: [2001:db8::1]:8080\r\n"));
+    assert(goose_core::contains(wire[..], "Host: [2001:db8::1]:8080\r\n"));
     print("F003_CONN_SMUGGLE_AND_IPV6_HOST: ok\n");
 }
 
@@ -1440,7 +1442,7 @@ fn test_srvproxy_01_02_early_hints_and_casper() {
     assert(!http::format_early_hints_http1(hints, "1", out_103));
     assert(out_103.len == 0);
     assert(http::format_early_hints_http1(hints, "", out_103));
-    assert(core::contains(out_103[..], "HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload; as=style; crossorigin\r\n"));
+    assert(goose_core::contains(out_103[..], "HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload; as=style; crossorigin\r\n"));
 
     var cset = http::CasperSet { .. };
     assert(!http::casper_lookup_and_insert(cset, "/style.css", "v1"));
@@ -1555,14 +1557,14 @@ fn test_srvproxy_05_06_07_08_headers_crc32c_and_memo() {
     assert(http::append_header(post_hdr, "Host", "edge.example.com"));
     var post_wire: u8[>..] = [];
     let _, ok_post = proxy::prepare_proxy_request_at(rp, "POST", "/empty", post_hdr, "192.0.2.1", "http", "", post_wire, 1000);
-    assert(ok_post && core::contains(post_wire[..], "Content-Length: 0\r\n"));
+    assert(ok_post && goose_core::contains(post_wire[..], "Content-Length: 0\r\n"));
 
     var res_304 = http::Response { status_code: 304, .. };
     res_304.set_header("Content-Length", "4096");
     res_304.set_header("ETag", "\"v1\"");
     var wire_304: u8[..512] = [];
     server::serialize_http1_response(res_304, "wing", wire_304);
-    assert(core::contains(wire_304[..], "Content-Length: 4096\r\n"));
+    assert(goose_core::contains(wire_304[..], "Content-Length: 4096\r\n"));
 
     var pp2_hdr = net::ProxyHeader {
         version:  net::ProxyProtocolVersion.V2,

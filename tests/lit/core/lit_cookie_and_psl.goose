@@ -8,6 +8,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
@@ -28,10 +30,10 @@ namespace rfc = wing_rfc;
 // F001: Cross-component IPv6 bracket handling across core::Url, SiteForCookies, trustworthy localhost, and Session cookie bridge.
 fn test_f001_ipv6_bracket_cross_component() {
     let now_us: i64 = 1700000000000000;
-    let u_v6 = core::new_url("http://[::1]:8080/api/v1/login");
+    let u_v6, _ = url::parse("http://[::1]:8080/api/v1/login");
     let sfc = cookie::site_for_cookies_from_parsed_url(u_v6);
     assert(cookie::is_first_party(sfc, "http://[::1]:8080/api/v1/login", true));
-    assert(cookie::is_trustworthy_non_crypto_host(core::hostname(u_v6)));
+    assert(cookie::is_trustworthy_non_crypto_host(url::hostname(u_v6)));
 
     var session = client::new_session();
     session.virtual_clock_us = now_us;
@@ -50,18 +52,18 @@ fn test_f001_ipv6_bracket_cross_component() {
     assert(session.jar.cookies.len == 1);
 
     client_internal::prepare_hop_cookie_header(session, ctx, u_v6, ss_eval, true);
-    assert(core::contains(http::find_header(ctx.headers, "Cookie"), "__Host-v6=tok_v6"));
+    assert(goose_core::contains(http::find_header(ctx.headers, "Cookie"), "__Host-v6=tok_v6"));
     print("F001_IPV6_CROSS_COMPONENT: OK");
 }
 
 // F002: Cross-component PSL agreement between client/redirect.goose and cookie/psl.goose DAFSA (e.g. onrender.com, co.za).
 fn test_f002_psl_dafsa_redirect_isolation() {
-    let u_a = core::new_url("https://tenant-a.onrender.com/start");
-    let u_b = core::new_url("https://tenant-b.onrender.com/finish");
-    let orig_a = core::origin_from_url(u_a);
-    assert(!core::is_same_origin(orig_a, core::origin_from_url(u_b)));
+    let u_a, _ = url::parse("https://tenant-a.onrender.com/start");
+    let u_b, _ = url::parse("https://tenant-b.onrender.com/finish");
+    let orig_a = url::origin(u_a);
+    assert(!url::is_same_origin(orig_a, url::origin(u_b)));
 
-    var chain: core::Url[..4] = [];
+    var chain: url::Url[..4] = [];
     chain.push(u_a);
     let sfc_a = cookie::site_for_cookies_from_parsed_url(u_a);
     let eval_ctx = client::RedirectEvalCtx {
@@ -99,14 +101,14 @@ fn test_f003_samesite_context_and_set_guard() {
 
     var jar = cookie::CanonicalCookieJar { .. };
     assert(cookie::set_cookie_header(jar, "https://bank.com/", "lax_sid=secret2; SameSite=Lax; Secure; Path=/", now_us));
-    let u_bank = core::new_url("https://bank.com/dashboard");
+    let u_bank, _ = url::parse("https://bank.com/dashboard");
     var hdrs = http::HeaderMap { .. };
     let _ = client_internal::stage_cookie_load(hdrs, u_bank, cross_ctx, true, "", true, now_us, jar, true);
-    assert(!core::contains(http::find_header(hdrs, "Cookie"), "lax_sid=secret2"));
+    assert(!goose_core::contains(http::find_header(hdrs, "Cookie"), "lax_sid=secret2"));
 
-    let u_evil = core::new_url("https://evil.com/");
+    let u_evil, _ = url::parse("https://evil.com/");
     let ctx_nav = client_internal::RequestExecutionContext {
-        initiator:          core::origin_from_url(u_evil),
+        initiator:          url::origin(u_evil),
         has_initiator:      true,
         site_for_cookies:   cookie::site_for_cookies_from_url("https://bank.com/"),
         first_party_policy: rfc::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT,
@@ -154,8 +156,8 @@ fn test_f005_long_url_path_and_partition_bounds() {
     long_url.append("/leaf");
 
     var def_path: u8[..256] = [];
-    let u_parsed = core::new_url(long_url[..]);
-    cookie::compute_default_path(core::pathname(u_parsed), def_path);
+    let u_parsed, _ = url::parse(long_url[..]);
+    cookie::compute_default_path(url::pathname(u_parsed), def_path);
     assert(def_path[..] == "/api");
 
     var jar = cookie::CanonicalCookieJar { .. };
@@ -282,7 +284,7 @@ fn run_02_rfc_repro_cookie_domain_gc_truncation() {
     assert(cookie::remove(djar, orig_c));
     var rem_fmt: u8[..256] = [];
     cookie::format(djar.cookies[0], rem_fmt);
-    assert(core::ends_with(rem_fmt[..], "; Max-Age=0"));
+    assert(goose_core::ends_with(rem_fmt[..], "; Max-Age=0"));
     assert(cookie::remove(djar, add_c));
 
     var enc_buf: u8[..4096] = [];
@@ -294,7 +296,7 @@ fn run_02_rfc_repro_cookie_domain_gc_truncation() {
 
     // COOKIERL-03 & COOKIERL-04: Punycode normalization & is_known_public_suffix
     var ace_dom: u8[..256] = [];
-    assert(core::punycode_encode_domain("Example.\xE4\xB8\xAD\xE5\x9B\xBD", ace_dom));
+    assert(url::punycode_encode_domain("Example.\xE4\xB8\xAD\xE5\x9B\xBD", ace_dom));
     assert(ace_dom[..] == "example.xn--fiqs8s");
     var psl_db = cookie::new_psl_database();
     cookie::add_rule(psl_db, "custom.tld", cookie::PslRuleType.Normal, cookie::PslSection.Icann);
@@ -493,7 +495,7 @@ fn test_h1_set_cookie_parsing() {
     let ok = wing::parse_response_headers(raw_resp[..], resp);
     assert(ok);
     assert(http::has_header(resp, "Set-Cookie"));
-    assert(core::contains(http::header(resp, "Set-Cookie"), "longtoken_abc123xyz456"));
+    assert(goose_core::contains(http::header(resp, "Set-Cookie"), "longtoken_abc123xyz456"));
     print("CHECK_H1_SET_COOKIE: OK");
 }
 

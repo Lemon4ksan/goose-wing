@@ -17,6 +17,7 @@
 namespace wing_fingerprint_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.tls;
 import .types;
@@ -117,7 +118,7 @@ fn sha256_update_sig_algos_csv(
 fn sha256_update_lower_ascii(ctx: core::Sha256Ctx&, s: const u8[:]) {
     var chunk: u8[..64] = [];
     for b in s {
-        let _ = chunk.try_push(core::to_lower_ascii_byte(b));
+        let _ = chunk.try_push(goose_core::ascii_to_lower(b));
         if chunk.len == 64 {
             core::sha256_update(ctx, chunk[..]);
             chunk.clear();
@@ -133,10 +134,10 @@ fn append_two_digits<B>(n: i64, out: B&) {
     guard d >= 0 && d <= 99 else { return; }
     let idx = d * 2;
     let next_idx = idx + 1;
-    guard idx >= 0 && idx < core::DIGITS_LUT.len else { return; }
-    guard next_idx >= 0 && next_idx < core::DIGITS_LUT.len else { return; }
-    out.push(core::DIGITS_LUT[idx]);
-    out.push(core::DIGITS_LUT[next_idx]);
+    guard idx >= 0 && idx < goose_core::DIGITS_LUT.len else { return; }
+    guard next_idx >= 0 && next_idx < goose_core::DIGITS_LUT.len else { return; }
+    out.push(goose_core::DIGITS_LUT[idx]);
+    out.push(goose_core::DIGITS_LUT[next_idx]);
 }
 
 // Finalizes SHA-256 and appends the first 12 lowercase hex characters (FoxIO truncation),
@@ -200,7 +201,7 @@ fn ja4_alpn_string<B>(alpn_protocol: const u8[:], out: B&) {
     let b_first = first_proto[0];
     let b_last = first_proto[last_idx];
 
-    if core::is_ascii_alphanumeric(b_first) && core::is_ascii_alphanumeric(b_last) {
+    if goose_core::is_ascii_alphanumeric(b_first) && goose_core::is_ascii_alphanumeric(b_last) {
         out.push(b_first);
         out.push(b_last);
     } else {
@@ -315,8 +316,8 @@ fn append_ja4h_language<B>(accept_lang: const u8[:], out: B&) {
     var count: i64 = 0;
     for b in accept_lang {
         if count == 4 || b == ',' || b == ';' { break; }
-        if core::is_ascii_alphanumeric(b) {
-            out.push(core::to_lower_ascii_byte(b));
+        if goose_core::is_ascii_alphanumeric(b) {
+            out.push(goose_core::ascii_to_lower(b));
             count += 1;
         }
     }

@@ -5,8 +5,8 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import os;
-import core.math.arithmetic;
 import core.time.sim;
 
 // ---- monotonic primitives: stopwatch & deadline ---------------------------
@@ -45,12 +45,12 @@ fn stopwatch() -> Stopwatch {
 }
 
 fn elapsed(watch: const Stopwatch&) -> Duration {
-    return Duration { nanos: sub_sat_i64(sim_now_ns(), watch.start_ns) };
+    return Duration { nanos: goose_core::sub_sat_i64(sim_now_ns(), watch.start_ns) };
 }
 
 fn restart(watch: Stopwatch&) -> Duration {
     let now_ns = sim_now_ns();
-    let elapsed_dur = Duration { nanos: sub_sat_i64(now_ns, watch.start_ns) };
+    let elapsed_dur = Duration { nanos: goose_core::sub_sat_i64(now_ns, watch.start_ns) };
     watch.start_ns = now_ns;
     return elapsed_dur;
 }
@@ -83,7 +83,7 @@ fn is_expired(deadline_val: const Deadline&) -> bool {
 
 fn remaining(deadline_val: const Deadline&) -> Duration {
     if !deadline_val.has_deadline { return Duration { nanos: 9223372036854775807 }; }
-    let diff_ns = sub_sat_i64(deadline_val.target_mono_ns, max(0, sim_now_ns()));
+    let diff_ns = goose_core::sub_sat_i64(deadline_val.target_mono_ns, max(0, sim_now_ns()));
     return Duration { nanos: max(0, diff_ns) };
 }
 

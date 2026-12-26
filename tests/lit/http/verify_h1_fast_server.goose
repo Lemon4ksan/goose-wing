@@ -10,6 +10,8 @@
 import std;
 import os;
 import wing_h1 from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace h1 = wing_h1;
@@ -83,14 +85,14 @@ thread_fn worker_entry(args: WorkerArgs) {
 fn env_u32(name: const u8[:], fallback: u32) -> u32 {
     var buf: u8[>..] = [];
     guard env(name, buf) && buf.len > 0 else { return fallback; }
-    let v, ok = core::parse_u32_dec(buf[..]);
+    let v, ok = goose_core::parse_u32_dec(buf[..]);
     return if ok { v } else { fallback };
 }
 
 fn env_i32(name: const u8[:], fallback: i32) -> i32 {
     var buf: u8[>..] = [];
     guard env(name, buf) && buf.len > 0 else { return fallback; }
-    let v, ok = core::parse_i32_dec(buf[..]);
+    let v, ok = goose_core::parse_i32_dec(buf[..]);
     return if ok { v } else { fallback };
 }
 
@@ -220,7 +222,7 @@ fn run_serve_mode(port: u16) {
     var srv_arr: u8[..96] = "Server: goose-wing\r\n";
     if env("H1_SERVER_HDR", srv_buf) && srv_buf.len > 0 && srv_buf.len <= srv_arr.cap - 2 {
         srv_arr.clear();
-        if h1::buf_append(srv_arr, srv_buf[..]) && !core::ends_with(srv_arr[..], "\r\n") {
+        if h1::buf_append(srv_arr, srv_buf[..]) && !goose_core::ends_with(srv_arr[..], "\r\n") {
             let _ = h1::buf_append(srv_arr, "\r\n");
         }
     }

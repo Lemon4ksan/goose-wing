@@ -15,6 +15,7 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.math;
 import core.crypto.ct;
 
@@ -75,13 +76,13 @@ checkfree inline fn blake3_g(
     my: u32,
 ) {
     s[a] = s[a] + s[b] + mx;
-    s[d] = rotr32(s[d] ^ s[a], 16);
+    s[d] = goose_core::rotr32(s[d] ^ s[a], 16);
     s[c] = s[c] + s[d];
-    s[b] = rotr32(s[b] ^ s[c], 12);
+    s[b] = goose_core::rotr32(s[b] ^ s[c], 12);
     s[a] = s[a] + s[b] + my;
-    s[d] = rotr32(s[d] ^ s[a], 8);
+    s[d] = goose_core::rotr32(s[d] ^ s[a], 8);
     s[c] = s[c] + s[d];
-    s[b] = rotr32(s[b] ^ s[c], 7);
+    s[b] = goose_core::rotr32(s[b] ^ s[c], 7);
 }
 
 checkfree fn blake3_round(s: u32[16]&, m: const u32[16]&) {
@@ -141,13 +142,13 @@ checkfree fn blake3_first_8(out: const u32[16]&) -> u32[8] {
 
 checkfree fn blake3_words16_from_le(src: const u8[64]&, dst: u32[16]&) {
     for i in 16 {
-        dst[i] = read_le_u32(src[..], i * 4);
+        dst[i] = goose_core::read_le_u32(src[..], i * 4);
     }
 }
 
 checkfree fn blake3_words8_from_le(src: const u8[32]&, dst: u32[8]&) {
     for i in 8 {
-        dst[i] = read_le_u32(src[..], i * 4);
+        dst[i] = goose_core::read_le_u32(src[..], i * 4);
     }
 }
 
@@ -175,7 +176,7 @@ fn blake3_output_root_bytes(o: const Blake3Output&, out: u8[:]) {
             o.block_len,
             o.flags | BLAKE3_ROOT,
         );
-        for i in 16 { write_le_u32_at(tmp[..], i * 4, words[i]); }
+        for i in 16 { goose_core::write_le_u32_at(tmp[..], i * 4, words[i]); }
         let take = min(64, out.len - off);
         for i in take { out[off + i] = tmp[i]; }
     }

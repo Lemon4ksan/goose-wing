@@ -11,6 +11,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import os;
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -26,9 +28,9 @@ fn decode_hex_input<B>(hex: const u8[:], out: B&) -> bool {
     out.clear();
     guard (hex.len & 1) == 0 else { return false; }
     var i: i64 = 0;
-    while core::add_sat_i64(i, 2) <= hex.len {
-        let end = core::add_sat_i64(i, 2);
-        let packed, ok = core::parse_u8_hex(hex[i..end]);
+    while goose_core::add_sat_i64(i, 2) <= hex.len {
+        let end = goose_core::add_sat_i64(i, 2);
+        let packed, ok = goose_core::parse_u8_hex(hex[i..end]);
         guard ok && out.try_push(packed) else {
             out.clear();
             return false;
@@ -40,8 +42,8 @@ fn decode_hex_input<B>(hex: const u8[:], out: B&) -> bool {
 
 fn append_hex_bytes<B>(src: const u8[:], out: B&) {
     for b in src {
-        guard core::add_sat_i64(out.len, 2) <= out.cap else { return; }
-        core::format_u8_hex(b, out, false);
+        guard goose_core::add_sat_i64(out.len, 2) <= out.cap else { return; }
+        goose_core::format_u8_hex(b, out, false);
     }
 }
 
@@ -164,8 +166,8 @@ fn eval_rsa_verify_op<B>(op: const u8[:], packed_key: const u8[:], msg: const u8
         out_line.append("ERR");
         return;
     }
-    let n_len = core::read_be_u16(packed_key, 0) as i64;
-    guard n_len > 0 && core::add_sat_i64(2, n_len) < packed_key.len else {
+    let n_len = goose_core::read_be_u16(packed_key, 0) as i64;
+    guard n_len > 0 && goose_core::add_sat_i64(2, n_len) < packed_key.len else {
         out_line.append("ERR");
         return;
     }
@@ -218,7 +220,7 @@ fn eval_hkdf_op<B>(
         out_line.append("ERR");
         return;
     }
-    let out_len = core::read_be_u16(len_info, 0);
+    let out_len = goose_core::read_be_u16(len_info, 0);
     let len_i64: i64 = out_len;
     guard len_i64 <= scratch.cap else {
         out_line.append("ERR");
@@ -260,7 +262,7 @@ fn unpack_key16_nonce12(kn: const u8[:], k: u8[16]&, n: u8[12]&) -> bool {
 
 fn unpack_ct_and_tag16(ct_tag: const u8[:], tag: u8[16]&) -> const u8[:], bool {
     guard ct_tag.len >= 16 else { return "", false; }
-    let ct_len = core::sub_sat_i64(ct_tag.len, 16);
+    let ct_len = goose_core::sub_sat_i64(ct_tag.len, 16);
     let tag_slice = ct_tag[ct_len..];
     for i in 16 { tag[i] = tag_slice[i]; }
     return ct_tag[..ct_len], true;
@@ -542,7 +544,7 @@ fn eval_http1_op<B>(op: const u8[:], payload: const u8[:], out_line: B&) -> bool
             out_line.append("none");
         }
         out_line.push(' ');
-        core::format_i64_dec(req.body.len, out_line);
+        goose_core::format_i64_dec(req.body.len, out_line);
         out_line.push(' ');
         append_hex_bytes(req.body[..], out_line);
         return true;
@@ -560,12 +562,12 @@ fn eval_http1_op<B>(op: const u8[:], payload: const u8[:], out_line: B&) -> bool
     append_hex_bytes(req.url[..], out_line);
     out_line.push(' ');
     let ver_minor: i64 = if req.is_http10 { 0 } else { 1 };
-    core::format_i64_dec(ver_minor, out_line);
+    goose_core::format_i64_dec(ver_minor, out_line);
     out_line.push(' ');
-    core::format_i64_dec(req.body.len, out_line);
+    goose_core::format_i64_dec(req.body.len, out_line);
     out_line.push(' ');
     let is_chunked: i64 = if (req.presence_mask & http::HDR_PRESENCE_TRANSFER_ENCODING) != 0 { 1 } else { 0 };
-    core::format_i64_dec(is_chunked, out_line);
+    goose_core::format_i64_dec(is_chunked, out_line);
     return true;
 }
 
@@ -579,7 +581,7 @@ fn process_multi_arg_line<B>(
     scratch:  u8[..16384]&,
     out_line: B&,
 ) {
-    let hex2, hex3, has_arg3 = core::split_once_byte(after1, ':');
+    let hex2, hex3, has_arg3 = goose_core::split_once_byte(after1, ':');
     if has_arg3 {
         let ok1 = decode_hex_input(hex1, arg1_buf);
         let ok2 = decode_hex_input(hex2, arg2_buf);
@@ -613,14 +615,14 @@ fn process_oracle_line<B>(
     out_line: B&,
 ) {
     out_line.clear();
-    let trimmed = core::trim_ascii_space(line);
+    let trimmed = goose_core::trim_ascii_space(line);
     guard trimmed.len > 0 else { return; }
 
-    let op_raw, rest_raw, has_sep = core::split_once_byte(trimmed, ' ');
+    let op_raw, rest_raw, has_sep = goose_core::split_once_byte(trimmed, ' ');
     let op = if has_sep { op_raw } else { trimmed };
-    let rest = if has_sep { core::trim_ascii_space(rest_raw) } else { "" };
+    let rest = if has_sep { goose_core::trim_ascii_space(rest_raw) } else { "" };
 
-    let hex1, after1, has_arg2 = core::split_once_byte(rest, ':');
+    let hex1, after1, has_arg2 = goose_core::split_once_byte(rest, ':');
     if has_arg2 {
         process_multi_arg_line(op, hex1, after1, arg1_buf, arg2_buf, arg3_buf, scratch, out_line);
         return;
@@ -642,7 +644,7 @@ fn process_oracle_line<B>(
 fn scan_line_end(buf: const u8[:], start: i64) -> i64 {
     var cur = start;
     while cur < buf.len && buf[cur] != '\n' {
-        cur = core::add_sat_i64(cur, 1);
+        cur = goose_core::add_sat_i64(cur, 1);
     }
     return cur;
 }
@@ -671,7 +673,7 @@ fn main() {
     while pos < total {
         let line_end = scan_line_end(raw_batch[..], pos);
         let line = raw_batch[pos..line_end];
-        pos = core::add_sat_i64(line_end, 1);
+        pos = goose_core::add_sat_i64(line_end, 1);
         process_oracle_line(line, arg1_buf, arg2_buf, arg3_buf, scratch, out_line);
         if out_line.len > 0 {
             print(out_line[..]);

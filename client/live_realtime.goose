@@ -16,11 +16,12 @@
 namespace wing_client;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import http.response;
 import http.headers.chunked;
 import http.hsts;
-import security.ssrf;
 import net.tcp;
 import net.happy_eyeballs;
 import net.socks5;
@@ -45,7 +46,6 @@ namespace core = wing_core;
 namespace http = wing_http;
 namespace net = wing_net;
 namespace realtime = wing_realtime;
-namespace security = wing_security;
 namespace tls = wing_tls;
 
 const LIVE_DEFAULT_TIMEOUT_MS: u32 = 10000;
@@ -57,13 +57,13 @@ const SSE_MAX_CHUNK_BUF_BYTES: i64 = 131072;
 type WsConn = realtime::WsConn;
 
 fn has_live_header_ctl(s: const u8[:]) -> bool {
-    return core::swar_find_ctl(s) < s.len || s.contains_byte(0x7F);
+    return goose_core::swar_find_ctl(s) < s.len || s.contains_byte(0x7F);
 }
 
 inline fn is_valid_live_request_target(target: const u8[:]) -> bool {
     guard target.len > 0 && target[0] == '/' else { return false; }
     for b in target {
-        guard core::is_ascii_vchar(b) else { return false; }
+        guard goose_core::is_ascii_vchar(b) else { return false; }
     }
     return true;
 }
@@ -71,7 +71,7 @@ inline fn is_valid_live_request_target(target: const u8[:]) -> bool {
 inline fn is_valid_live_host(host: const u8[:]) -> bool {
     guard host.len > 0 else { return false; }
     for b in host {
-        guard core::is_ascii_vchar(b) && b != '/' && b != '\\' && b != '?' && b != '#' && b != '@' else {
+        guard goose_core::is_ascii_vchar(b) && b != '/' && b != '\\' && b != '?' && b != '#' && b != '@' else {
             return false;
         }
     }
@@ -81,7 +81,7 @@ inline fn is_valid_live_host(host: const u8[:]) -> bool {
 inline fn is_valid_live_ws_key(key: const u8[:]) -> bool {
     guard key.len > 0 else { return false; }
     for b in key {
-        guard core::is_ascii_vchar(b) else { return false; }
+        guard goose_core::is_ascii_vchar(b) else { return false; }
     }
     return true;
 }
@@ -106,7 +106,7 @@ fn resolve_live_read_timeout_ms(sess: const Session&) -> u32 {
     return LIVE_DEFAULT_TIMEOUT_MS;
 }
 
-fn build_live_request_target(u: const core::Url&, out: u8[..1024]&) -> bool {
+fn build_live_request_target(u: const url::Url&, out: u8[..1024]&) -> bool {
     out.clear();
     let path = u.pathname();
     if path.len > 0 {
@@ -222,14 +222,14 @@ fn dial_live_http_connect_proxy(
 // Example:
 //   purl = "socks5h://u%3A1:p%40ss@127.0.0.1:1080" -> returns true, out_user = "u:1", out_pass = "p@ss"
 fn decode_proxy_credentials(
-    purl:     const core::Url&,
+    purl:     const url::Url&,
     out_user: u8[..128]&,
     out_pass: u8[..256]&,
 ) -> bool {
-    if purl.username().len > 0 && !core::percent_decode(purl.username(), out_user) {
+    if purl.username().len > 0 && !url::percent_decode(purl.username(), out_user) {
         return false;
     }
-    if purl.password().len > 0 && !core::percent_decode(purl.password(), out_pass) {
+    if purl.password().len > 0 && !url::percent_decode(purl.password(), out_pass) {
         return false;
     }
     return true;
@@ -254,8 +254,8 @@ fn dial_live_socks5_proxy(
     if !is_socks5h {
         // Defense(socks5-ssrf): Refuse unvalidated hostnames on local-DNS socks5:// so
         // net::socks5_client_handshake never falls back to raw system DNS.
-        let _, ok4 = core::parse_ipv4_octets(target_host);
-        let _, ok6 = core::parse_ipv6_octets(target_host);
+        let _, ok4 = url::parse_ipv4_octets(target_host);
+        let _, ok6 = url::parse_ipv6_octets(target_host);
         guard ok4 || ok6 else { net::tcp_close(pfd); return -1, false; }
     }
     let sk = if is_socks5h { net::ProxyScheme.Socks5h } else { net::ProxyScheme.Socks5 };
@@ -271,7 +271,7 @@ fn dial_live_via_proxy(
     target_port: u16,
     timeout_ms:  u32,
 ) -> i64, bool {
-    let purl, _ = core::parse_url(proxy_url);
+    let purl, _ = url::parse(proxy_url);
     let pscheme = purl.scheme();
     let is_socks = pscheme == "socks5" || pscheme == "socks5h";
     let is_http = pscheme == "http" || pscheme == "https";
@@ -327,7 +327,7 @@ fn dial_live_direct_fd(
     target_port: u16,
     timeout_ms:  u32,
 ) -> i64 {
-    let deadline_ns = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(timeout_ms, 1000000));
+    let deadline_ns = goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(timeout_ms, 1000000));
     let now_us = effective_clock_us(sess);
     let now_sec = div_euclid(now_us, 1000000);
     let now_ms = div_euclid(now_us, 1000);
@@ -348,7 +348,7 @@ fn dial_live_direct_fd(
         sess.local_bind_addr.len == 0 else {
         return -1;
     }
-    let rem_ns = core::sub_sat_i64(deadline_ns, core::sim_now_ns());
+    let rem_ns = goose_core::sub_sat_i64(deadline_ns, core::sim_now_ns());
     guard rem_ns > 0 else { return -1; }
     let rem_ms = min(max(div_euclid(rem_ns, 1000000), 1), timeout_ms) as u32;
     var win_ip: u8[..64] = [];
@@ -389,11 +389,11 @@ fn dial_live_transport(
         return net::Transport.Disconnected, false;
     }
     if sess.ssrf_guard.enabled {
-        guard !security::is_cloud_metadata_domain(target_host) else {
+        guard !url::is_cloud_metadata_domain(target_host) else {
             return net::Transport.Disconnected, false;
         }
         if sess.ssrf_guard.deny_local_network {
-            guard !security::is_forbidden_internal_host(target_host) else {
+            guard !url::is_forbidden_internal_host(target_host) else {
                 return net::Transport.Disconnected, false;
             }
         }
@@ -407,7 +407,7 @@ fn dial_live_transport(
     }
     let timeout_ms = resolve_live_connect_timeout_ms(sess);
     let conn_dl_ns = if sess.tls_handshake_timeout_ms <= 0 && sess.connect_timeout_ms > 0 {
-        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(timeout_ms, 1000000))
+        goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(timeout_ms, 1000000))
     } else {
         0
     };
@@ -418,7 +418,7 @@ fn dial_live_transport(
     }
     var tls_tmo_ms = timeout_ms;
     if conn_dl_ns > 0 {
-        let rem_ns = core::sub_sat_i64(conn_dl_ns, core::sim_now_ns());
+        let rem_ns = goose_core::sub_sat_i64(conn_dl_ns, core::sim_now_ns());
         guard rem_ns > 0 else { net::fd_close(fd); return net::Transport.Disconnected, false; }
         tls_tmo_ms = min(max(div_euclid(rem_ns, 1000000), 1), timeout_ms) as u32;
     }
@@ -440,7 +440,7 @@ fn is_reserved_ws_upgrade_hdr(name: const u8[:]) -> bool {
 fn append_valid_ws_extra_line<B>(line: const u8[:], out: B&) -> bool {
     let k, v, ok_col = line.split_once_byte(':');
     guard ok_col && k.len > 0 else { return false; }
-    for b in k { guard core::is_tchar(b) else { return false; } }
+    for b in k { guard goose_core::is_tchar(b) else { return false; } }
     guard !is_reserved_ws_upgrade_hdr(k) && !has_live_header_ctl(v) else { return false; }
     return out.try_append("\r\n") && out.try_append(k) && out.try_push(':') && out.try_append(v);
 }
@@ -450,7 +450,7 @@ fn append_valid_ws_extra_headers<B>(extra_headers: const u8[:], out: B&) -> bool
     var pos: i64 = 0;
     loop {
         guard pos >= 0 && pos < extra_headers.len else { break; }
-        let rel = core::find_crlf(extra_headers[pos..]);
+        let rel = goose_core::find_crlf(extra_headers[pos..]);
         let end = if rel >= 0 { pos + rel } else { extra_headers.len };
         guard end >= pos && end <= extra_headers.len else { return false; }
         guard append_valid_ws_extra_line(extra_headers[pos..end], out) else { return false; }
@@ -560,11 +560,11 @@ fn finalize_client_ws_conn(
 fn dial_ws_transport(
     sess:         Session&,
     url:          const u8[:],
-    out_url:      core::Url&,
+    out_url:      url::Url&,
     out_target:   u8[..1024]&,
     sni_override: const u8[:] = "",
 ) -> net::Transport, bool {
-    let u, _ = core::parse_url(url);
+    let u, _ = url::parse(url);
     out_url = u;
     let use_tls = u.scheme() == "wss";
     let eff_port = u.effective_port();
@@ -645,7 +645,7 @@ fn dial_ws(
     sni_override: const u8[:] = "",
 ) -> bool {
     realtime::ws_close(out_conn);
-    var parsed_u = core::Url { .. };
+    var parsed_u = url::Url { .. };
     var target: u8[..1024] = [];
     let tr, ok_tr = dial_ws_transport(sess, url, parsed_u, target, sni_override);
     guard ok_tr else { return false; }
@@ -708,7 +708,7 @@ fn sse_feed_into_queue(conn: SseConn&, data: const u8[:]) {
 // Consumes one RFC 9112 chunk from `conn.chunk_buf`.
 // Returns: `1` = chunk decoded, `0` = need more bytes, `2` = terminating 0-chunk, `-1` = malformed.
 fn consume_one_sse_chunk(conn: SseConn&) -> i32 {
-    let crlf = core::find_crlf(conn.chunk_buf[..]);
+    let crlf = goose_core::find_crlf(conn.chunk_buf[..]);
     if crlf < 0 || crlf > conn.chunk_buf.len {
         if conn.chunk_buf[..].contains_byte('\n') {
             conn.failed = true;
@@ -766,7 +766,7 @@ fn sse_feed_decoded_bytes(conn: SseConn&, raw: const u8[:]) -> bool {
         return true;
     }
     if raw.len > 0 {
-        guard core::add_sat_i64(conn.chunk_buf.len, raw.len) <= SSE_MAX_CHUNK_BUF_BYTES else {
+        guard goose_core::add_sat_i64(conn.chunk_buf.len, raw.len) <= SSE_MAX_CHUNK_BUF_BYTES else {
             conn.failed = true;
             conn.open = false;
             return false;
@@ -811,10 +811,10 @@ fn build_sse_request_wire(
 }
 
 fn validate_sse_te_header_value(val: const u8[:], saw_chunked: bool&) -> bool {
-    var tok = core::make_byte_tokenizer(val, ',');
+    var tok = goose_core::make_byte_tokenizer(val, ',');
     var any_tok = false;
     loop {
-        let raw_part, ok_p = core::token_next(tok);
+        let raw_part, ok_p = goose_core::token_next(tok);
         guard ok_p else { break; }
         let clean = raw_part.trim_lws();
         guard clean.len > 0 else { return false; }
@@ -832,7 +832,7 @@ fn validate_sse_te_header_value(val: const u8[:], saw_chunked: bool&) -> bool {
 fn validate_sse_transfer_encoding(head: const u8[:]) -> bool, bool {
     let head_len = head.len;
     var pos: i64 = 0;
-    let first_nl = core::find_crlf(head);
+    let first_nl = goose_core::find_crlf(head);
     if first_nl >= 0 && first_nl <= head_len - 2 {
         pos = first_nl + 2;
     }
@@ -840,7 +840,7 @@ fn validate_sse_transfer_encoding(head: const u8[:]) -> bool, bool {
     var saw_chunked = false;
     while pos < head_len {
         guard pos >= 0 && pos < head.len else { break; }
-        let rel = core::find_crlf(head[pos..]);
+        let rel = goose_core::find_crlf(head[pos..]);
         let end = if rel >= 0 && rel <= head_len - pos { pos + rel } else { head_len };
         guard pos <= end && end <= head.len else { break; }
         let k, v, ok_col = head[pos..end].split_once_byte(':');
@@ -870,7 +870,7 @@ fn validate_sse_response_head(head: const u8[:]) -> bool, bool {
         let sep_idx: i64 = 17;
         guard sep_idx >= 0 && sep_idx < ctype.len else { return false, false; }
         let delim = ctype[sep_idx];
-        guard delim == ';' || core::is_lws(delim) else { return false, false; }
+        guard delim == ';' || goose_core::is_lws(delim) else { return false, false; }
     }
     // RFC 9112 Section 6.3: Reject TE + CL conflict, HTTP/1.0 TE, and non-final chunked coding.
     let has_te, te_ok = validate_sse_transfer_encoding(head);
@@ -896,7 +896,7 @@ fn dial_sse(
     last_event_id: const u8[:] = "",
 ) -> bool {
     sse_close(out_conn);
-    let u, _ = core::parse_url(url);
+    let u, _ = url::parse(url);
     let use_tls = u.scheme() == "https";
     let eff_port = u.effective_port();
     guard u.valid && u.hostname().len > 0 && (use_tls || u.scheme() == "http") &&

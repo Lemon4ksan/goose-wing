@@ -18,6 +18,7 @@
 namespace wing_quic;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .packet;
 import .frames_internal;
@@ -137,7 +138,7 @@ fn on_send_data(
         s.send_state = QuicSendState.Send;
     }
 
-    s.bytes_sent = core::ct_max_u64(s.bytes_sent, end_offset);
+    s.bytes_sent = goose_core::ct_max_u64(s.bytes_sent, end_offset);
     return rfc::QUIC_ERR_NO_ERROR, true;
 }
 
@@ -238,7 +239,7 @@ fn on_recv_stream_frame(
         s.recv_state = QuicRecvState.SizeKnown;
     }
 
-    s.bytes_recv = core::ct_max_u64(s.bytes_recv, end_offset);
+    s.bytes_recv = goose_core::ct_max_u64(s.bytes_recv, end_offset);
 
     if s.has_recv_final_size && s.contiguous_recv_bytes == s.recv_final_size {
         s.recv_state = if s.stop_sending_sent { QuicRecvState.DataRead } else { QuicRecvState.DataRecvd };

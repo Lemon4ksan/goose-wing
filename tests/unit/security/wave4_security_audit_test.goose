@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace cookie = wing_cookie;
@@ -164,20 +166,20 @@ fn test_w4_security_csrf_gcra_ssrf_cors(sub: lit::T&) {
     sub.assert_true(gw_dec.allowed, "W4-SEC-02c fresh client after gateway reset is not penalized");
 
     // W4-SEC-03: SSRF blocks bracketed IPv6 with trailing dot, overlong >256B hex metadata, and RFC 6890 IPv6
-    sub.assert_true(security::is_private_or_reserved_ip("[::1]."), "W4-SEC-03 blocks [::1].");
-    sub.assert_true(security::is_forbidden_internal_host("[::1]."), "W4-SEC-03 forbidden_internal_host blocks [::1].");
-    sub.assert_true(security::is_cloud_metadata_or_reserved_ip("[fd00:ec2::254]."), "W4-SEC-03 blocks [fd00:ec2::254].");
-    sub.assert_true(security::is_private_or_reserved_ip("[fe80::1%25eth0]."), "W4-SEC-03 blocks [fe80::1%25eth0].");
-    sub.assert_true(security::is_private_or_reserved_ip("2001:1::1"), "W4-SEC-03 blocks RFC 6890 2001::/23");
-    sub.assert_true(security::is_private_or_reserved_ip("::ffff:0:8.8.8.8"), "W4-SEC-03 blocks RFC 6890 SIIT ::ffff:0:0:0/96");
+    sub.assert_true(url::is_private_or_reserved_ip("[::1]."), "W4-SEC-03 blocks [::1].");
+    sub.assert_true(url::is_forbidden_internal_host("[::1]."), "W4-SEC-03 forbidden_internal_host blocks [::1].");
+    sub.assert_true(url::is_cloud_metadata_or_reserved_ip("[fd00:ec2::254]."), "W4-SEC-03 blocks [fd00:ec2::254].");
+    sub.assert_true(url::is_private_or_reserved_ip("[fe80::1%25eth0]."), "W4-SEC-03 blocks [fe80::1%25eth0].");
+    sub.assert_true(url::is_private_or_reserved_ip("2001:1::1"), "W4-SEC-03 blocks RFC 6890 2001::/23");
+    sub.assert_true(url::is_private_or_reserved_ip("::ffff:0:8.8.8.8"), "W4-SEC-03 blocks RFC 6890 SIIT ::ffff:0:0:0/96");
     var long_hex: u8[..300] = [];
     let _ = long_hex.try_append("0x");
     for _ in 250 {
         let _ = long_hex.try_push('0');
     }
     let _ = long_hex.try_append("a9fea9fe.");
-    sub.assert_true(security::is_cloud_metadata_or_reserved_ip(long_hex[..]), "W4-SEC-03 fails closed on >256B metadata IP");
-    sub.assert_true(security::is_non_canonical_ipv4(long_hex[..]), "W4-SEC-03 detects trailing-dot hex IPv4");
+    sub.assert_true(url::is_cloud_metadata_or_reserved_ip(long_hex[..]), "W4-SEC-03 fails closed on >256B metadata IP");
+    sub.assert_true(url::is_non_canonical_ipv4(long_hex[..]), "W4-SEC-03 detects trailing-dot hex IPv4");
 
     // W4-SEC-04: CORS verify_client_cors_response enforces exact byte-for-byte origin match
     var ch = http::HeaderMap { .. };
@@ -192,11 +194,11 @@ fn test_w4_security_csrf_gcra_ssrf_cors(sub: lit::T&) {
 
 fn test_w4_cookie_auth_url_dns(sub: lit::T&) {
     // W4-COOKIE-01: core::is_ip_address_literal validates actual IPv6 syntax
-    sub.assert_false(core::is_ip_address_literal("example.com:8443"), "W4-COOKIE-01 host:port is not IP literal");
-    sub.assert_false(core::is_ip_address_literal("evil..com:8080"), "W4-COOKIE-01 evil..com:8080 is not IP literal");
-    sub.assert_true(core::is_ip_address_literal("::1"), "W4-COOKIE-01 ::1 is IP literal");
-    sub.assert_true(core::is_ip_address_literal("[2001:db8::1]"), "W4-COOKIE-01 [2001:db8::1] is IP literal");
-    sub.assert_true(core::is_ip_address_literal("127.0.0.1"), "W4-COOKIE-01 127.0.0.1 is IP literal");
+    sub.assert_false(url::is_ip_address_literal("example.com:8443"), "W4-COOKIE-01 host:port is not IP literal");
+    sub.assert_false(url::is_ip_address_literal("evil..com:8080"), "W4-COOKIE-01 evil..com:8080 is not IP literal");
+    sub.assert_true(url::is_ip_address_literal("::1"), "W4-COOKIE-01 ::1 is IP literal");
+    sub.assert_true(url::is_ip_address_literal("[2001:db8::1]"), "W4-COOKIE-01 [2001:db8::1] is IP literal");
+    sub.assert_true(url::is_ip_address_literal("127.0.0.1"), "W4-COOKIE-01 127.0.0.1 is IP literal");
     var long_url: u8[>..] = [];
     long_url.append("https://example.com:8443/api?");
     for _ in 2060 {
@@ -239,9 +241,9 @@ fn test_w4_cookie_auth_url_dns(sub: lit::T&) {
     sub.assert_false(http::basic_auth(breq, "alice", "pass\x07"), "W4-AUTH-03 basic_auth rejects CTLs in pass");
 
     // W4-URL-01: Overflowing IPv4 last label rejected instead of accepted as domain
-    let _, err_ov = core::parse_url("http://127.0.0.4294967296/");
+    let _, err_ov = url::parse("http://127.0.0.4294967296/");
     sub.assert_true(
-        err_ov != core::UrlParseError.None,
+        err_ov != url::ParseError.None,
         "W4-URL-01 rejects overflowing IPv4 numeric hostname",
     );
 
@@ -304,21 +306,21 @@ fn test_w4_grpc_wire_and_realtime(sub: lit::T&) {
     sub.assert_eq(gw_resp.payload.len, 0, "W4-GRPC-02 clears payload on malformed trailers");
 
     // W4-WIRE-01: serialize_h1_request rejects Content-Length != body.len and strips IPv6 ZoneID
-    let u_h1, _ = core::parse_url("http://example.com/submit");
+    let u_h1, _ = url::parse("http://example.com/submit");
     var sm_req = http::new_request("POST", "/submit");
     http::set_header(sm_req, "Content-Length", "5");
     sm_req.body.append("12345GET /admin HTTP/1.1\r\nHost: x\r\n\r\n");
     var wire_out: u8[..4096] = [];
     sub.assert_false(wing::serialize_h1_request(sm_req, u_h1, wire_out), "W4-WIRE-01 blocks Content-Length mismatch smuggling");
 
-    let u_z, _ = core::parse_url("http://[fe80::1%25eth0]:8080/ping");
+    let u_z, _ = url::parse("http://[fe80::1%25eth0]:8080/ping");
     var z_req = http::new_request("GET", "/ping");
     sub.assert_true(wing::serialize_h1_request(z_req, u_z, wire_out), "W4-WIRE-01 serializes link-local IPv6 request");
-    sub.assert_false(core::contains(wire_out[..], "%25eth0"), "W4-WIRE-01 strips IPv6 ZoneID from Host header");
+    sub.assert_false(goose_core::contains(wire_out[..], "%25eth0"), "W4-WIRE-01 strips IPv6 ZoneID from Host header");
     var conn_req = http::new_request("CONNECT", "/");
     sub.assert_true(wing::serialize_h1_request(conn_req, u_z, wire_out), "W4-WIRE-01b serializes CONNECT IPv6 request");
-    sub.assert_false(core::contains(wire_out[..], "%25eth0"), "W4-WIRE-01b strips IPv6 ZoneID from CONNECT target");
-    var bad_url = core::Url { .. };
+    sub.assert_false(goose_core::contains(wire_out[..], "%25eth0"), "W4-WIRE-01b strips IPv6 ZoneID from CONNECT target");
+    var bad_url = url::Url { .. };
     sub.assert_false(wing::serialize_h1_request(z_req, bad_url, wire_out), "W4-WIRE-01c fails closed on invalid Url");
 
     // W4-RT-01: SSE Last-Event-ID strips ASCII CTL bytes (0x0B, 0x0C, 0x7F)
