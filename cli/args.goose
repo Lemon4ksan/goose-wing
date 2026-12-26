@@ -4,6 +4,8 @@
 // Command-line argument structures and parser for the standalone wing CLI.
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_path from "Lemon4ksan/goose-path@v0.1.0";
+import cli from "Lemon4ksan/goose-cli@v0.1.0";
 import os;
 import wing from "..";
 
@@ -473,35 +475,9 @@ fn single_percent_decode_strict<B>(raw: const u8[:], out: B&) -> bool {
     return true;
 }
 
-fn is_windows_dos_device_name(seg: const u8[:]) -> bool {
-    let stem, _, _ = seg.split_once_byte('.');
-    let clean = stem.trim_end_byte(' ');
-    if clean.eq_ascii_fold("CON") || clean.eq_ascii_fold("PRN") ||
-       clean.eq_ascii_fold("AUX") || clean.eq_ascii_fold("NUL") ||
-       clean.eq_ascii_fold("CLOCK$") {
-        return true;
-    }
-    if clean.len == 4 && (clean[..3].eq_ascii_fold("COM") || clean[..3].eq_ascii_fold("LPT")) {
-        return core::is_ascii_digit(clean[3]);
-    }
-    if clean.len == 5 && (clean[..3].eq_ascii_fold("COM") || clean[..3].eq_ascii_fold("LPT")) {
-        return clean[3] == 0xC2 && (clean[4] == 0xB9 || clean[4] == 0xB2 || clean[4] == 0xB3);
-    }
-    return false;
-}
-
 fn is_safe_basename_segment(seg: const u8[:]) -> bool {
-    guard seg.len > 0 && seg != "." && seg != ".." else { return false; }
-    guard seg[0] != '.' && seg[0] != ' ' else { return false; }
-    let last_b = seg[seg.len - 1];
-    guard last_b != '.' && last_b != ' ' else { return false; }
-    for b in seg {
-        guard b >= 0x20 && b != 0x7F else { return false; }
-        if b == ':' || b == '<' || b == '>' || b == '*' || b == '?' || b == '"' || b == '|' {
-            return false;
-        }
-    }
-    return !is_windows_dos_device_name(seg);
+    guard seg.len > 0 && seg[0] != '.' && seg[0] != ' ' else { return false; }
+    return goose_path::validate_out_vfs_segment(seg, 256) == goose_path::Error.Ok;
 }
 
 // Decodes `%XX` once, strips directories up to the last `/` or `\`, and validates the basename.
@@ -522,17 +498,10 @@ fn extract_path_basename(clean: const u8[:]) -> u8[..256] {
     guard dec_view.len > 0 && !core::ends_with(dec_view, "/") && !core::ends_with(dec_view, "\\") else {
         return fallback;
     }
-    var last_slash: i64 = -1;
-    for i in dec_view.len {
-        if dec_view[i] == '/' || dec_view[i] == '\\' { last_slash = i; }
+    for &b in decoded {
+        if b == '\\' { b = '/'; }
     }
-    var seg = dec_view;
-    if last_slash >= 0 {
-        let next_seg = last_slash + 1;
-        if next_seg >= 0 && next_seg <= dec_view.len {
-            seg = dec_view[next_seg..];
-        }
-    }
+    let seg = goose_path::basename(decoded[..]);
     var out: u8[..256] = [];
     guard is_safe_basename_segment(seg) && out.try_set(seg) else {
         return fallback;
@@ -562,41 +531,37 @@ fn extract_remote_filename(url: const u8[:]) -> u8[..256] {
     return extract_path_basename(clean);
 }
 
-fn apply_cli_output_bool_flag(arg: const u8[:], cfg: CliConfig&) -> bool {
-    if arg == "-v" || arg == "--verbose" {
+fn apply_cli_output_bool_flag(tok: const cli::Token&, cfg: CliConfig&) -> bool {
+    if cli::match_flag(tok, "verbose", 'v') {
         cfg.verbose = true;
         cfg.show_headers = true;
         return true;
     }
-    if arg == "-i" || arg == "--include" {
+    if cli::match_flag(tok, "include", 'i') {
         cfg.show_headers = true;
         return true;
     }
-    if arg == "-I" || arg == "--head" {
+    if cli::match_flag(tok, "head", 'I') {
         cfg.head_only = true;
         cfg.show_headers = true;
         if !cfg.has_explicit_m { let _ = cfg.method.try_set("HEAD"); }
         return true;
     }
-    if arg == "-s" || arg == "--silent" {
+    if cli::match_flag(tok, "silent", 's') {
         cfg.silent = true;
         return true;
     }
-    if arg == "-S" || arg == "--show-error" {
+    if cli::match_flag(tok, "show-error", 'S') {
         cfg.show_error = true;
         return true;
     }
-    if arg == "-sS" || arg == "-Ss" {
-        cfg.silent = true;
-        cfg.show_error = true;
-        return true;
-    }
-    if (arg == "-f" && cfg.mode == CliMode.Client) || arg == "--fail" {
+    if (cfg.mode == CliMode.Client && cli::match_flag(tok, "", 'f')) ||
+        cli::match_flag(tok, "fail") {
         cfg.fail_on_error = true;
         cfg.fail_with_body = false;
         return true;
     }
-    if arg == "--fail-with-body" {
+    if cli::match_flag(tok, "fail-with-body") {
         cfg.fail_on_error = true;
         cfg.fail_with_body = true;
         return true;
@@ -604,12 +569,12 @@ fn apply_cli_output_bool_flag(arg: const u8[:], cfg: CliConfig&) -> bool {
     return false;
 }
 
-fn apply_cli_protocol_bool_flag(arg: const u8[:], cfg: CliConfig&) -> bool {
-    if arg == "-k" || arg == "--insecure" {
+fn apply_cli_protocol_bool_flag(tok: const cli::Token&, cfg: CliConfig&) -> bool {
+    if cli::match_flag(tok, "insecure", 'k') {
         cfg.insecure_tls = true;
         return true;
     }
-    if arg == "--h2c" || arg == "--http2-prior-knowledge" {
+    if cli::match_flag(tok, "h2c") || cli::match_flag(tok, "http2-prior-knowledge") {
         cfg.http2_prior = true;
         cfg.http2 = true;
         cfg.http1_0 = false;
@@ -617,7 +582,7 @@ fn apply_cli_protocol_bool_flag(arg: const u8[:], cfg: CliConfig&) -> bool {
         cfg.http3 = false;
         return true;
     }
-    if arg == "--http2" {
+    if cli::match_flag(tok, "http2") {
         cfg.http2 = true;
         cfg.http2_prior = false;
         cfg.http1_0 = false;
@@ -625,7 +590,7 @@ fn apply_cli_protocol_bool_flag(arg: const u8[:], cfg: CliConfig&) -> bool {
         cfg.http3 = false;
         return true;
     }
-    if arg == "--http1.1" {
+    if cli::match_flag(tok, "http1.1") {
         cfg.http1_1_only = true;
         cfg.http1_0 = false;
         cfg.http2 = false;
@@ -633,7 +598,7 @@ fn apply_cli_protocol_bool_flag(arg: const u8[:], cfg: CliConfig&) -> bool {
         cfg.http3 = false;
         return true;
     }
-    if arg == "-0" || arg == "--http1.0" {
+    if cli::match_flag(tok, "http1.0", '0') {
         cfg.http1_0 = true;
         cfg.http1_1_only = false;
         cfg.http2 = false;
@@ -641,7 +606,7 @@ fn apply_cli_protocol_bool_flag(arg: const u8[:], cfg: CliConfig&) -> bool {
         cfg.http3 = false;
         return true;
     }
-    if arg == "--http3" || arg == "--http3-only" {
+    if cli::match_flag(tok, "http3") || cli::match_flag(tok, "http3-only") {
         cfg.http3 = true;
         cfg.http1_0 = false;
         cfg.http1_1_only = false;
@@ -649,70 +614,107 @@ fn apply_cli_protocol_bool_flag(arg: const u8[:], cfg: CliConfig&) -> bool {
         cfg.http2_prior = false;
         return true;
     }
-    if arg == "-4" || arg == "--ipv4" {
+    if cli::match_flag(tok, "ipv4", '4') {
         cfg.ip_family = net::IpFamily.Ipv4Only;
         return true;
     }
-    if arg == "-6" || arg == "--ipv6" {
+    if cli::match_flag(tok, "ipv6", '6') {
         cfg.ip_family = net::IpFamily.Ipv6Only;
         return true;
     }
-    if arg == "--ech" {
+    if cli::match_flag(tok, "ech") {
         cfg.enable_ech = true;
         return true;
     }
-    if arg == "--compressed" || arg == "--no-compressed" {
-        cfg.compressed = (arg == "--compressed");
+    if cli::match_flag(tok, "compressed") || cli::match_flag(tok, "no-compressed") {
+        cfg.compressed = cli::match_flag(tok, "compressed");
         return true;
     }
-    if arg == "-L" || arg == "--location" || arg == "--no-follow" || arg == "--no-location" {
-        cfg.follow_redirects = (arg == "-L" || arg == "--location");
+    if cli::match_flag(tok, "location", 'L') || cli::match_flag(tok, "no-follow") ||
+        cli::match_flag(tok, "no-location") {
+        cfg.follow_redirects = cli::match_flag(tok, "location", 'L');
         return true;
     }
     return false;
 }
 
-fn apply_cli_behavior_bool_flag(arg: const u8[:], cfg: CliConfig&) -> bool {
-    if arg == "-G" || arg == "--get" {
+fn apply_cli_behavior_bool_flag(tok: const cli::Token&, cfg: CliConfig&) -> bool {
+    if cli::match_flag(tok, "get", 'G') {
         cfg.get_query_mode = true;
         if !cfg.has_explicit_m { let _ = cfg.method.try_set("GET"); }
         return true;
     }
-    if arg == "-O" || arg == "--remote-name" {
+    if cli::match_flag(tok, "remote-name", 'O') {
         cfg.remote_name = true;
         return true;
     }
-    if arg == "--no-color" {
+    if cli::match_flag(tok, "no-color") {
         cfg.no_color = true;
         return true;
     }
-    if arg == "--raw-profile" {
+    if cli::match_flag(tok, "raw-profile") {
         cfg.raw_profile = true;
         return true;
     }
-    if arg == "--raw" {
+    if cli::match_flag(tok, "raw") {
         cfg.raw_output = true;
         return true;
     }
-    if arg == "--ssrf-guard" {
+    if cli::match_flag(tok, "ssrf-guard") {
         cfg.ssrf_guard = true;
         return true;
     }
-    if arg == "--allow-loopback" {
+    if cli::match_flag(tok, "allow-loopback") {
         cfg.allow_loopback = true;
         return true;
     }
-    if arg == "--allow-remote-shutdown" {
+    if cli::match_flag(tok, "allow-remote-shutdown") {
         cfg.allow_remote_shutdown = true;
         return true;
     }
     return false;
 }
 
-fn apply_cli_boolean_flag(arg: const u8[:], cfg: CliConfig&) -> bool {
-    if apply_cli_output_bool_flag(arg, cfg) { return true; }
-    if apply_cli_protocol_bool_flag(arg, cfg) { return true; }
-    return apply_cli_behavior_bool_flag(arg, cfg);
+fn apply_cli_boolean_flag(tok: const cli::Token&, cfg: CliConfig&) -> bool, bool {
+    if !apply_cli_output_bool_flag(tok, cfg) &&
+        !apply_cli_protocol_bool_flag(tok, cfg) &&
+        !apply_cli_behavior_bool_flag(tok, cfg) {
+        return false, false;
+    }
+    if cli::expect_no_value(tok) != cli::Error.Ok {
+        return true, set_cli_error(cfg, "unexpected value for flag", tok.raw);
+    }
+    return true, true;
+}
+
+fn take_cli_opt_value<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    cfg:  CliConfig&,
+) -> const u8[:], bool {
+    let val, err = cli::take_value(sc, argv);
+    if err == cli::Error.Ok { return val, true; }
+    let msg = if err == cli::Error.MissingValue {
+        "missing value for option"
+    } else {
+        "invalid value for option"
+    };
+    let _ = set_cli_error(cfg, msg, tok.raw);
+    return "", false;
+}
+
+fn take_cli_str_opt<S, B>(
+    sc:      cli::Scanner&,
+    argv:    const S[:],
+    tok:     const cli::Token&,
+    cfg:     CliConfig&,
+    dst:     B&,
+    err_msg: const u8[:],
+) -> bool, bool {
+    let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
+    guard ok else { return true, false; }
+    return true, dst.try_set(val) || set_cli_error(cfg, err_msg);
 }
 
 fn apply_cookie_arg(val: const u8[:], cfg: CliConfig&) -> bool {
@@ -730,39 +732,54 @@ fn apply_cookie_arg(val: const u8[:], cfg: CliConfig&) -> bool {
     return cfg.cookie_jar_in.try_set(val) || set_cli_error(cfg, "cookie jar path too long");
 }
 
-fn apply_cli_io_string_opt(arg: const u8[:], val: const u8[:], cfg: CliConfig&) -> bool, bool {
-    if arg == "-o" || arg == "--output" {
-        return true, cfg.output_file.try_set(val) || set_cli_error(cfg, "output path too long");
+fn apply_cli_io_string_opt<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    cfg:  CliConfig&,
+) -> bool, bool {
+    if cli::match_flag(tok, "output", 'o') {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.output_file, "output path too long");
     }
-    if arg == "-D" || arg == "--dump-header" {
-        return true, cfg.dump_header_file.try_set(val) || set_cli_error(cfg, "dump-header path too long");
+    if cli::match_flag(tok, "dump-header", 'D') {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.dump_header_file, "dump-header path too long");
     }
-    if arg == "-b" || arg == "--cookie" {
-        return true, apply_cookie_arg(val, cfg);
+    if cli::match_flag(tok, "cookie", 'b') {
+        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
+        return true, ok && apply_cookie_arg(val, cfg);
     }
-    if arg == "-c" || arg == "--cookie-jar" {
-        return true, cfg.cookie_jar_out.try_set(val) || set_cli_error(cfg, "cookie-jar path too long");
+    if cli::match_flag(tok, "cookie-jar", 'c') {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.cookie_jar_out, "cookie-jar path too long");
     }
-    if arg == "-w" || arg == "--write-out" {
-        return true, cfg.write_out.try_set(val) || set_cli_error(cfg, "write-out format too long");
+    if cli::match_flag(tok, "write-out", 'w') {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.write_out, "write-out format too long");
     }
     return false, false;
 }
 
-fn apply_cli_req_meta_string_opt(arg: const u8[:], val: const u8[:], cfg: CliConfig&) -> bool, bool {
-    if arg == "-A" || arg == "--user-agent" {
-        return true, cfg.user_agent.try_set(val) || set_cli_error(cfg, "User-Agent too long");
+fn apply_cli_req_meta_string_opt<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    cfg:  CliConfig&,
+) -> bool, bool {
+    if cli::match_flag(tok, "user-agent", 'A') {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.user_agent, "User-Agent too long");
     }
-    if arg == "-e" || arg == "--referer" {
-        return true, cfg.referer.try_set(val) || set_cli_error(cfg, "Referer too long");
+    if cli::match_flag(tok, "referer", 'e') {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.referer, "Referer too long");
     }
-    if (arg == "-r" && cfg.mode == CliMode.Client) || arg == "--range" {
-        return true, cfg.range_spec.try_set(val) || set_cli_error(cfg, "Range spec too long");
+    if (cfg.mode == CliMode.Client && cli::match_flag(tok, "", 'r')) ||
+        cli::match_flag(tok, "range") {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.range_spec, "Range spec too long");
     }
-    if arg == "--resolve" {
-        return true, parse_resolve_flag(val, cfg);
+    if cli::match_flag(tok, "resolve") {
+        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
+        return true, ok && parse_resolve_flag(val, cfg);
     }
-    if arg == "-X" || arg == "--request" {
+    if cli::match_flag(tok, "request", 'X') {
+        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
+        guard ok else { return true, false; }
         guard cfg.method.try_set(val) else { return true, set_cli_error(cfg, "method too long"); }
         cfg.has_explicit_m = true;
         return true, true;
@@ -770,126 +787,204 @@ fn apply_cli_req_meta_string_opt(arg: const u8[:], val: const u8[:], cfg: CliCon
     return false, false;
 }
 
-fn apply_cli_auth_or_serve_string_opt(arg: const u8[:], val: const u8[:], cfg: CliConfig&) -> bool, bool {
-    if arg == "-H" || arg == "--header" {
-        return true, apply_header_or_file_flag(val, cfg);
+fn apply_cli_secret_file_opt(is_bearer: bool, val: const u8[:], cfg: CliConfig&) -> bool {
+    var raw: u8[>..] = [];
+    defer core::secure_zeroize_slice(raw[..]);
+    guard load_secret_file(val, raw, cfg) else { return false; }
+    let trimmed = raw[..].trim_end_bytes("\r\n");
+    if is_bearer {
+        guard trimmed.len > 0 else { return set_cli_error(cfg, "bearer token file is empty"); }
+        return cfg.bearer_token.try_set(trimmed) || set_cli_error(cfg, "token too long");
     }
-    if arg == "--bearer" {
-        return true, cfg.bearer_token.try_set(val) || set_cli_error(cfg, "token too long");
+    return parse_user_flag(trimmed, cfg);
+}
+
+fn apply_cli_auth_or_serve_string_opt<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    cfg:  CliConfig&,
+) -> bool, bool {
+    if cli::match_flag(tok, "header", 'H') {
+        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
+        return true, ok && apply_header_or_file_flag(val, cfg);
     }
-    if arg == "--bearer-file" {
-        var raw_tok: u8[>..] = [];
-        defer core::secure_zeroize_slice(raw_tok[..]);
-        guard load_secret_file(val, raw_tok, cfg) else { return true, false; }
-        let tok = raw_tok[..].trim_end_bytes("\r\n");
-        guard tok.len > 0 else { return true, set_cli_error(cfg, "bearer token file is empty"); }
-        return true, cfg.bearer_token.try_set(tok) || set_cli_error(cfg, "token too long");
+    if cli::match_flag(tok, "bearer") {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.bearer_token, "token too long");
     }
-    if arg == "-u" || arg == "--user" {
-        return true, parse_user_flag(val, cfg);
+    if cli::match_flag(tok, "bearer-file") || cli::match_flag(tok, "user-file") {
+        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
+        return true, ok && apply_cli_secret_file_opt(cli::match_flag(tok, "bearer-file"), val, cfg);
     }
-    if arg == "--user-file" {
-        var raw_cred: u8[>..] = [];
-        defer core::secure_zeroize_slice(raw_cred[..]);
-        guard load_secret_file(val, raw_cred, cfg) else { return true, false; }
-        let cred = raw_cred[..].trim_end_bytes("\r\n");
-        return true, parse_user_flag(cred, cfg);
+    if cli::match_flag(tok, "user", 'u') {
+        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
+        return true, ok && parse_user_flag(val, cfg);
     }
-    if arg == "-x" || arg == "--proxy" {
-        return true, cfg.proxy_url.try_set(val) || set_cli_error(cfg, "proxy URL too long");
+    if cli::match_flag(tok, "proxy", 'x') {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.proxy_url, "proxy URL too long");
     }
-    if arg == "--noproxy" {
-        return true, cfg.no_proxy.try_set(val) || set_cli_error(cfg, "noproxy list too long");
+    if cli::match_flag(tok, "noproxy") {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.no_proxy, "noproxy list too long");
     }
-    if arg == "--cacert" {
-        return true, cfg.cacert_file.try_set(val) || set_cli_error(cfg, "cacert path too long");
+    if cli::match_flag(tok, "cacert") {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.cacert_file, "cacert path too long");
     }
-    if arg == "--cert" {
-        return true, cfg.cert_file.try_set(val) || set_cli_error(cfg, "cert path too long");
+    if cli::match_flag(tok, "cert") {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.cert_file, "cert path too long");
     }
-    if arg == "--key" {
-        return true, cfg.key_file.try_set(val) || set_cli_error(cfg, "key path too long");
+    if cli::match_flag(tok, "key") {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.key_file, "key path too long");
     }
-    if arg == "--doh" {
+    if cli::match_flag(tok, "doh") {
+        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
+        guard ok else { return true, false; }
         cfg.enable_doh = true;
         guard val.len > 0 && val.len <= 256 else {
             return true, set_cli_error(cfg, "DoH URL invalid or exceeds 256 bytes");
         }
         return true, cfg.doh_url.try_set(val) || set_cli_error(cfg, "DoH URL too long");
     }
-    if arg == "--dot" {
+    if cli::match_flag(tok, "dot") {
+        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
+        guard ok else { return true, false; }
         cfg.enable_dot = true;
         guard val.len > 0 && val.len <= 128 else {
             return true, set_cli_error(cfg, "DoT host invalid or exceeds 128 bytes");
         }
         return true, cfg.dot_host.try_set(val) || set_cli_error(cfg, "DoT host too long");
     }
-    if arg == "--host" {
-        return true, cfg.bind_host.try_set(val) || set_cli_error(cfg, "host too long");
+    if cli::match_flag(tok, "host") {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.bind_host, "host too long");
     }
-    if (arg == "-f" && cfg.mode == CliMode.Serve) || arg == "--file" {
-        return true, cfg.scenario_file.try_set(val) || set_cli_error(cfg, "file path too long");
+    if (cfg.mode == CliMode.Serve && cli::match_flag(tok, "", 'f')) ||
+        cli::match_flag(tok, "file") {
+        return take_cli_str_opt(sc, argv, tok, cfg, cfg.scenario_file, "file path too long");
     }
     return false, false;
 }
 
-fn apply_cli_string_opt(arg: const u8[:], val: const u8[:], cfg: CliConfig&) -> bool, bool {
-    let m1, ok1 = apply_cli_io_string_opt(arg, val, cfg);
+fn apply_cli_string_opt<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    cfg:  CliConfig&,
+) -> bool, bool {
+    let m1, ok1 = apply_cli_io_string_opt(sc, argv, tok, cfg);
     if m1 { return true, ok1; }
-    let m2, ok2 = apply_cli_req_meta_string_opt(arg, val, cfg);
+    let m2, ok2 = apply_cli_req_meta_string_opt(sc, argv, tok, cfg);
     if m2 { return true, ok2; }
-    return apply_cli_auth_or_serve_string_opt(arg, val, cfg);
+    return apply_cli_auth_or_serve_string_opt(sc, argv, tok, cfg);
 }
 
-fn apply_cli_data_opt(arg: const u8[:], val: const u8[:], cfg: CliConfig&) -> bool, bool {
-    let is_data = arg == "-d" || arg == "--data" || arg == "--data-ascii" || arg == "--data-binary";
-    if is_data || arg == "--data-raw" {
-        guard load_data_arg(val, is_data, cfg) else { return true, false; }
-        if !cfg.has_explicit_m && !cfg.get_query_mode { let _ = cfg.method.try_set("POST"); }
-        return true, true;
+fn apply_cli_data_opt<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    cfg:  CliConfig&,
+) -> bool, bool {
+    let is_data = cli::match_flag(tok, "data", 'd') || cli::match_flag(tok, "data-ascii") ||
+        cli::match_flag(tok, "data-binary");
+    let is_raw = cli::match_flag(tok, "data-raw");
+    let is_enc = cli::match_flag(tok, "data-urlencode");
+    let is_json = cli::match_flag(tok, "json");
+    guard is_data || is_raw || is_enc || is_json else { return false, false; }
+    let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
+    guard ok else { return true, false; }
+    if is_enc { return true, apply_data_urlencode_arg(val, cfg); }
+    guard load_data_arg(val, !is_raw, cfg) else { return true, false; }
+    if !cfg.has_explicit_m && (is_json || !cfg.get_query_mode) {
+        let _ = cfg.method.try_set("POST");
     }
-    if arg == "--data-urlencode" {
-        return true, apply_data_urlencode_arg(val, cfg);
-    }
-    if arg == "--json" {
-        guard load_data_arg(val, true, cfg) else { return true, false; }
-        if !cfg.has_explicit_m { let _ = cfg.method.try_set("POST"); }
+    if is_json {
         return true, parse_header_flag("Content-Type: application/json", cfg) &&
             parse_header_flag("Accept: application/json", cfg);
     }
-    return false, false;
+    return true, true;
 }
 
-fn apply_cli_upload_or_route_opt(arg: const u8[:], val: const u8[:], cfg: CliConfig&) -> bool, bool {
-    if arg == "-F" || arg == "--form" || arg == "--form-string" {
-        return true, parse_form_flag(val, cfg, arg == "--form-string");
+fn apply_upload_file_opt(val: const u8[:], cfg: CliConfig&) -> bool {
+    let clean_val = val.trim_start_byte('@');
+    guard clean_val.len > 0 && cfg.upload_file.try_set(clean_val) else {
+        return set_cli_error(cfg, "upload-file path invalid or too long");
     }
-    if arg == "-T" || arg == "--upload-file" {
-        let clean_val = val.trim_start_byte('@');
-        guard clean_val.len > 0 && cfg.upload_file.try_set(clean_val) else {
-            return true, set_cli_error(cfg, "upload-file path invalid or too long");
-        }
-        if clean_val == "-" {
-            guard load_data_arg("@-", true, cfg) else { return true, false; }
-        }
-        if !cfg.has_explicit_m { let _ = cfg.method.try_set("PUT"); }
-        return true, true;
+    if clean_val == "-" {
+        guard load_data_arg("@-", true, cfg) else { return false; }
     }
-    if (arg == "-r" && cfg.mode == CliMode.Serve) || arg == "--route" {
-        var r_buf: u8[..512] = [];
-        guard r_buf.try_set(val) else { return true, set_cli_error(cfg, "route rule exceeds 512 chars"); }
-        guard cfg.inline_routes.try_push(r_buf) else {
-            return true, set_cli_error(cfg, "too many --route definitions (max 32)");
-        }
-        return true, true;
-    }
-    return false, false;
+    if !cfg.has_explicit_m { let _ = cfg.method.try_set("PUT"); }
+    return true;
 }
 
-fn apply_cli_payload_opt(arg: const u8[:], val: const u8[:], cfg: CliConfig&) -> bool, bool {
-    let m1, ok1 = apply_cli_data_opt(arg, val, cfg);
+fn apply_route_opt(val: const u8[:], cfg: CliConfig&) -> bool {
+    var r_buf: u8[..512] = [];
+    guard r_buf.try_set(val) else {
+        return set_cli_error(cfg, "route rule exceeds 512 chars");
+    }
+    guard cfg.inline_routes.try_push(r_buf) else {
+        return set_cli_error(cfg, "too many --route definitions (max 32)");
+    }
+    return true;
+}
+
+fn apply_cli_upload_or_route_opt<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    cfg:  CliConfig&,
+) -> bool, bool {
+    let is_form = cli::match_flag(tok, "form", 'F') || cli::match_flag(tok, "form-string");
+    let is_upload = cli::match_flag(tok, "upload-file", 'T');
+    let is_route = (cfg.mode == CliMode.Serve && cli::match_flag(tok, "", 'r')) ||
+        cli::match_flag(tok, "route");
+    guard is_form || is_upload || is_route else { return false, false; }
+    let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
+    guard ok else { return true, false; }
+    if is_form { return true, parse_form_flag(val, cfg, cli::match_flag(tok, "form-string")); }
+    if is_upload { return true, apply_upload_file_opt(val, cfg); }
+    return true, apply_route_opt(val, cfg);
+}
+
+fn apply_cli_payload_opt<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    cfg:  CliConfig&,
+) -> bool, bool {
+    let m1, ok1 = apply_cli_data_opt(sc, argv, tok, cfg);
     if m1 { return true, ok1; }
-    return apply_cli_upload_or_route_opt(arg, val, cfg);
+    return apply_cli_upload_or_route_opt(sc, argv, tok, cfg);
+}
+
+// Parses positive decimal seconds (`"2"`, `"2.5"`, `"0.25"`) into milliseconds (`1..i64::MAX`).
+//
+// Example:
+//   val = "2.5"
+//   returns: 2500, true
+fn parse_seconds_to_ms(val: const u8[:]) -> i64, bool {
+    let int_part, frac_part, has_dot = val.split_once_byte('.');
+    if !has_dot {
+        let secs, err = cli::parse_u64_range(val, 1, 9223372036854775);
+        guard err == cli::Error.Ok else { return 0, false; }
+        return (secs as i64) * 1000, true;
+    }
+    guard frac_part.len > 0 else { return 0, false; }
+    var secs: i64 = 0;
+    if int_part.len > 0 {
+        let parsed, err = cli::parse_u64_range(int_part, 0, 9223372036854775);
+        guard err == cli::Error.Ok else { return 0, false; }
+        secs = parsed as i64;
+    }
+    var frac_ms: i64 = 0;
+    var scale:   i64 = 100;
+    for b in frac_part {
+        guard core::is_ascii_digit(b) else { return 0, false; }
+        if scale > 0 {
+            frac_ms += (b - '0') * scale;
+            scale /= 10;
+        }
+    }
+    let ms = secs * 1000 + frac_ms;
+    guard ms > 0 else { return 0, false; }
+    return ms, true;
 }
 
 fn apply_continue_at_opt(val: const u8[:], cfg: CliConfig&) -> bool {
@@ -898,8 +993,8 @@ fn apply_continue_at_opt(val: const u8[:], cfg: CliConfig&) -> bool {
         cfg.resume_from = 0;
         return true;
     }
-    let off, ok_o = val.parse_u64_dec();
-    guard ok_o && off <= 0x7FFFFFFFFFFFFFFF else {
+    let off, err = cli::parse_u64_range(val, 0, 0x7FFFFFFFFFFFFFFF);
+    guard err == cli::Error.Ok else {
         return set_cli_error(cfg, "invalid -C offset", val);
     }
     cfg.auto_resume = false;
@@ -907,29 +1002,40 @@ fn apply_continue_at_opt(val: const u8[:], cfg: CliConfig&) -> bool {
     return true;
 }
 
-fn apply_parsed_numeric_val(arg: const u8[:], val: const u8[:], num: u64, cfg: CliConfig&) -> bool {
-    if arg == "--timeout" || arg == "-m" || arg == "--max-time" || arg == "--connect-timeout" {
-        guard num > 0 else { return set_cli_error(cfg, "invalid timeout value", val); }
-        let ms_scaled = if arg == "--timeout" { num } else { core::mul_sat_u64(num, 1000) };
-        guard ms_scaled <= 0x7FFFFFFFFFFFFFFF else { return set_cli_error(cfg, "timeout value exceeds maximum", val); }
-        if arg == "--connect-timeout" {
-            cfg.connect_timeout_ms = ms_scaled as i64;
+fn apply_parsed_numeric_val(tok: const cli::Token&, val: const u8[:], cfg: CliConfig&) -> bool {
+    if cli::match_flag(tok, "continue-at", 'C') {
+        return apply_continue_at_opt(val, cfg);
+    }
+    if cli::match_flag(tok, "max-time", 'm') || cli::match_flag(tok, "connect-timeout") {
+        let ms, ok = parse_seconds_to_ms(val);
+        guard ok else { return set_cli_error(cfg, "invalid timeout value", val); }
+        if cli::match_flag(tok, "connect-timeout") {
+            cfg.connect_timeout_ms = ms;
         } else {
-            cfg.timeout_ms = ms_scaled as i64;
+            cfg.timeout_ms = ms;
         }
         return true;
     }
-    if arg == "--retry" {
+    let num, err = cli::parse_u64(val);
+    guard err == cli::Error.Ok else { return set_cli_error(cfg, "invalid numeric option", val); }
+    if cli::match_flag(tok, "timeout") {
+        guard num > 0 && num <= 0x7FFFFFFFFFFFFFFF else {
+            return set_cli_error(cfg, "invalid timeout value", val);
+        }
+        cfg.timeout_ms = num as i64;
+        return true;
+    }
+    if cli::match_flag(tok, "retry") {
         guard num <= 16 else { return set_cli_error(cfg, "invalid retry count (0..16)", val); }
         cfg.max_retries = num as i32;
         return true;
     }
-    if arg == "--max-redirs" {
+    if cli::match_flag(tok, "max-redirs") {
         guard num <= 64 else { return set_cli_error(cfg, "invalid --max-redirs (0..64)", val); }
         cfg.max_redirects = num as i64;
         return true;
     }
-    if arg == "-p" || arg == "--port" {
+    if cli::match_flag(tok, "port", 'p') {
         guard num <= 65535 else { return set_cli_error(cfg, "invalid port (0..65535)", val); }
         cfg.port = num as u16;
         return true;
@@ -938,24 +1044,27 @@ fn apply_parsed_numeric_val(arg: const u8[:], val: const u8[:], num: u64, cfg: C
     return true;
 }
 
-fn is_numeric_cli_flag(arg: const u8[:]) -> bool {
-    if arg == "--timeout" || arg == "-m" || arg == "--max-time" || arg == "--connect-timeout" {
+fn is_numeric_cli_flag(tok: const cli::Token&) -> bool {
+    if cli::match_flag(tok, "continue-at", 'C') || cli::match_flag(tok, "timeout") ||
+        cli::match_flag(tok, "max-time", 'm') || cli::match_flag(tok, "connect-timeout") {
         return true;
     }
-    if arg == "--retry" || arg == "--max-redirs" {
+    if cli::match_flag(tok, "retry") || cli::match_flag(tok, "max-redirs") {
         return true;
     }
-    return arg == "-p" || arg == "--port" || arg == "-n" || arg == "--max-reqs";
+    return cli::match_flag(tok, "port", 'p') || cli::match_flag(tok, "max-reqs", 'n');
 }
 
-fn apply_cli_numeric_opt(arg: const u8[:], val: const u8[:], cfg: CliConfig&) -> bool, bool {
-    if arg == "-C" || arg == "--continue-at" {
-        return true, apply_continue_at_opt(val, cfg);
-    }
-    guard is_numeric_cli_flag(arg) else { return false, false; }
-    let num, ok = val.parse_u64_dec();
-    guard ok else { return true, set_cli_error(cfg, "invalid numeric option", val); }
-    return true, apply_parsed_numeric_val(arg, val, num, cfg);
+fn apply_cli_numeric_opt<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    cfg:  CliConfig&,
+) -> bool, bool {
+    guard is_numeric_cli_flag(tok) else { return false, false; }
+    let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
+    guard ok else { return true, false; }
+    return true, apply_parsed_numeric_val(tok, val, cfg);
 }
 
 fn assign_positional_url(arg: const u8[:], cfg: CliConfig&) -> bool {
@@ -972,51 +1081,36 @@ fn assign_positional_url(arg: const u8[:], cfg: CliConfig&) -> bool {
     return true;
 }
 
-// Consumes one CLI option (and its value if paired) or positional URL at `argv[idx]`, advancing `idx`.
+// Consumes one CLI option (and its value if paired) or positional URL from `sc`, returning `(done, ok)`.
 //
 // Example:
-//   argv = ["wing", "-X", "POST", "https://example.com"], idx = 1
-//   returns: true, idx = 3, cfg.method = "POST"
-fn step_cli_arg<S>(argv: const S[:], idx: i64&, cfg: CliConfig&) -> bool {
-    let cur_idx = idx;
-    guard cur_idx >= 0 && cur_idx < argv.len else { return false; }
-    let arg = argv[cur_idx];
-    if arg == "-h" || arg == "--help" {
+//   argv = ["wing", "-X", "POST", "https://example.com"], sc = new_scanner(1)
+//   returns: false, true, cfg.method = "POST"
+fn step_cli_arg<S>(sc: cli::Scanner&, argv: const S[:], cfg: CliConfig&) -> bool, bool {
+    let tok = cli::next(sc, argv);
+    if tok.kind == cli::TokenKind.End { return true, true; }
+    if tok.kind == cli::TokenKind.Error {
+        return true, set_cli_error(cfg, "invalid argument", tok.raw);
+    }
+    if tok.kind == cli::TokenKind.Positional {
+        return false, assign_positional_url(tok.raw, cfg);
+    }
+    if cli::match_flag(tok, "help", 'h') {
+        if cli::expect_no_value(tok) != cli::Error.Ok {
+            return true, set_cli_error(cfg, "unexpected value for flag", tok.raw);
+        }
         cfg.mode = CliMode.Help;
-        idx = argv.len;
-        return true;
+        return true, true;
     }
-    if apply_cli_boolean_flag(arg, cfg) {
-        idx = core::add_sat_i64(cur_idx, 1);
-        return true;
-    }
-    if arg.len > 0 && arg[0] == '-' {
-        let next_idx = core::add_sat_i64(cur_idx, 1);
-        guard next_idx >= 0 && next_idx < argv.len else {
-            return set_cli_error(cfg, "missing value for option", arg);
-        }
-        let val = argv[next_idx];
-        let after_val = core::add_sat_i64(cur_idx, 2);
-        let matched_s, ok_s = apply_cli_string_opt(arg, val, cfg);
-        if matched_s {
-            idx = after_val;
-            return ok_s;
-        }
-        let matched_p, ok_p = apply_cli_payload_opt(arg, val, cfg);
-        if matched_p {
-            idx = after_val;
-            return ok_p;
-        }
-        let matched_n, ok_n = apply_cli_numeric_opt(arg, val, cfg);
-        if matched_n {
-            idx = after_val;
-            return ok_n;
-        }
-        return set_cli_error(cfg, "unknown flag", arg);
-    }
-    guard assign_positional_url(arg, cfg) else { return false; }
-    idx = core::add_sat_i64(idx, 1);
-    return true;
+    let matched_b, ok_b = apply_cli_boolean_flag(tok, cfg);
+    if matched_b { return false, ok_b; }
+    let matched_s, ok_s = apply_cli_string_opt(sc, argv, tok, cfg);
+    if matched_s { return false, ok_s; }
+    let matched_p, ok_p = apply_cli_payload_opt(sc, argv, tok, cfg);
+    if matched_p { return false, ok_p; }
+    let matched_n, ok_n = apply_cli_numeric_opt(sc, argv, tok, cfg);
+    if matched_n { return false, ok_n; }
+    return true, set_cli_error(cfg, "unknown flag", tok.raw);
 }
 
 fn finalize_get_query_mode(cfg: CliConfig&) -> bool {
@@ -1091,7 +1185,7 @@ fn parse_cli_args<S>(argv: const S[:], cfg: CliConfig&) -> bool {
         cfg.no_color = true;
     }
 
-    var idx: i64 = 1;
+    var start_idx: i64 = 1;
     let first = argv[1];
     if first == "help" || first == "-h" || first == "--help" {
         cfg.mode = CliMode.Help;
@@ -1103,14 +1197,17 @@ fn parse_cli_args<S>(argv: const S[:], cfg: CliConfig&) -> bool {
     }
     if first == "serve" || first == "server" {
         cfg.mode = CliMode.Serve;
-        idx = 2;
+        start_idx = 2;
     } else {
         cfg.mode = CliMode.Client;
     }
 
-    let argc = argv.len;
-    while idx < argc {
-        guard step_cli_arg(argv, idx, cfg) else { return false; }
+    var sc = cli::new_scanner(start_idx);
+    var done = false;
+    while !done {
+        let step_done, ok = step_cli_arg(sc, argv, cfg);
+        guard ok else { return false; }
+        done = step_done;
     }
     return finalize_cli_config(cfg);
 }
