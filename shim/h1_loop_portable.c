@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Portable poll/WSAPoll fallback reactor shim for wing_h1 on Windows and macOS/BSD.
-// Exports the exact same ABI as shim/h1_loop_linux.c with zero external dependencies.
+// Thin OS syscall glue for wing_h1 on Windows and macOS/BSD (poll/WSAPoll).
+// Connection tables, buffers, LRU idle sweeps, and graceful drain live in h1/event_loop.goose.
 
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -29,11 +29,17 @@ typedef struct {
     int32_t *data;
     int64_t len;
 } h1_i32_rw;
+
+typedef struct {
+    const int64_t *data;
+    int64_t len;
+} h1_i64_ro;
 #pragma pack(pop)
 
 _Static_assert(sizeof(h1_bytes_ro) == sizeof(void *) + sizeof(int64_t), "h1_bytes_ro ABI mismatch");
 _Static_assert(sizeof(h1_bytes_rw) == sizeof(void *) + sizeof(int64_t), "h1_bytes_rw ABI mismatch");
 _Static_assert(sizeof(h1_i32_rw) == sizeof(void *) + sizeof(int64_t), "h1_i32_rw ABI mismatch");
+_Static_assert(sizeof(h1_i64_ro) == sizeof(void *) + sizeof(int64_t), "h1_i64_ro ABI mismatch");
 
 #ifdef _WIN32
 #ifndef _WIN32_WINNT
@@ -56,7 +62,6 @@ typedef WSAPOLLFD h1_pollfd_t;
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
-#include <pthread.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -71,85 +76,65 @@ typedef struct pollfd h1_pollfd_t;
 #endif
 
 #define H1_BACKEND_PORTABLE 3
-#define H1_MAX_LOOPS 256
-#define H1_INIT_CONNS 64
-#define H1_F_IN_USE (1U << 0)
-#define H1_F_CLOSE_AFTER_SEND (1U << 1)
-
-typedef struct {
-    h1_sock_t fd;
-    uint8_t *rx_buf;
-    uint32_t rx_len;
-    uint32_t rx_cap;
-    uint8_t *tx_buf;
-    uint32_t tx_off;
-    uint32_t tx_len;
-    uint32_t tx_cap;
-    int64_t last_active_sec;
-    uint8_t flags;
-} h1_pconn_t;
-
-typedef struct {
-    uint64_t handle;
-    h1_sock_t lis_fd;
-    int32_t max_conns;
-    int32_t conn_cap;
-    int32_t active_count;
-    int32_t tcp_nodelay;
-    int32_t stopping;
-    int32_t drain_started;
-    int64_t idle_timeout_sec;
-    int64_t drain_timeout_ms;
-    int64_t drain_deadline_ms;
-    int64_t max_rx_bytes;
-    int64_t now_sec;
-    int64_t now_mono_sec;
-    int64_t last_sweep_sec;
-    h1_pconn_t *conns;
-    h1_pollfd_t *pfds;
-    int32_t *pfd_slots;
-} h1_ploop_t;
+#define H1_EV_IN (1U << 0)
+#define H1_EV_OUT (1U << 1)
+#define H1_EV_ERR (1U << 2)
+#define H1_EV_HUP (1U << 3)
 
 static volatile sig_atomic_t g_h1p_stop = 0;
 static volatile sig_atomic_t g_h1p_sig_init = 0;
-static h1_ploop_t *g_h1p_loops[H1_MAX_LOOPS];
-static uint32_t g_h1p_next_gen = 1;
-
-#ifdef _WIN32
-static CRITICAL_SECTION g_h1p_lock;
-static INIT_ONCE g_h1p_once = INIT_ONCE_STATIC_INIT;
-static BOOL CALLBACK h1p_init_lock_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
-    (void)once;
-    (void)param;
-    (void)ctx;
-    InitializeCriticalSection(&g_h1p_lock);
-    WSADATA wsa;
-    (void)WSAStartup(MAKEWORD(2, 2), &wsa);
-    return TRUE;
-}
-static void h1p_lock(void) {
-    InitOnceExecuteOnce(&g_h1p_once, h1p_init_lock_cb, NULL, NULL);
-    EnterCriticalSection(&g_h1p_lock);
-}
-static void h1p_unlock(void) { LeaveCriticalSection(&g_h1p_lock); }
-static int h1p_would_block(void) {
-    int e = WSAGetLastError();
-    return e == WSAEWOULDBLOCK || e == WSAEINTR;
-}
-#else
-static pthread_mutex_t g_h1p_lock = PTHREAD_MUTEX_INITIALIZER;
-static void h1p_lock(void) { pthread_mutex_lock(&g_h1p_lock); }
-static void h1p_unlock(void) { pthread_mutex_unlock(&g_h1p_lock); }
-static int h1p_would_block(void) { return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR; }
-#endif
 
 static void h1p_on_stop(int sig) {
     (void)sig;
     g_h1p_stop = 1;
 }
 
-static void h1p_install_signals(void) {
-    if (g_h1p_sig_init) return;
+static int h1p_would_block(void) {
+#ifdef _WIN32
+    int e = WSAGetLastError();
+    return e == WSAEWOULDBLOCK || e == WSAEINTR;
+#else
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+}
+
+static int h1p_set_nonblock(h1_sock_t s) {
+#ifdef _WIN32
+    u_long nb = 1;
+    return ioctlsocket(s, FIONBIO, &nb);
+#else
+    int fl = fcntl(s, F_GETFL, 0);
+    return fl < 0 ? -1 : fcntl(s, F_SETFL, fl | O_NONBLOCK);
+#endif
+}
+
+static void h1p_set_cloexec(h1_sock_t s) {
+#ifndef _WIN32
+    int fl = fcntl(s, F_GETFD, 0);
+    if (fl >= 0) (void)fcntl(s, F_SETFD, fl | FD_CLOEXEC);
+#else
+    (void)s;
+#endif
+}
+
+static void h1p_set_nodelay(h1_sock_t s) {
+    int one = 1;
+    (void)setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
+}
+
+static int h1p_slice_to_cstr(h1_bytes_ro s, char *out, size_t max_out) {
+    if (max_out == 0) return -1;
+    out[0] = '\0';
+    if (s.len < 0 || (uint64_t)s.len >= (uint64_t)max_out) return -1;
+    if (s.len == 0) return 0;
+    if (!s.data || memchr(s.data, '\0', (size_t)s.len) != NULL) return -1;
+    memcpy(out, s.data, (size_t)s.len);
+    out[s.len] = '\0';
+    return 0;
+}
+
+int32_t wing_h1_loop_install_signals(void) {
+    if (g_h1p_sig_init) return 0;
     g_h1p_sig_init = 1;
 #ifdef _WIN32
     WSADATA wsa;
@@ -169,173 +154,9 @@ static void h1p_install_signals(void) {
     (void)sigaction(SIGTERM, &sa_stop, NULL);
     (void)sigaction(SIGINT, &sa_stop, NULL);
 #endif
-}
-
-static void h1p_update_clock(h1_ploop_t *lp) {
-    lp->now_sec = (int64_t)time(NULL);
-#ifdef _WIN32
-    lp->now_mono_sec = (int64_t)(GetTickCount64() / 1000ULL);
-#else
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) lp->now_mono_sec = (int64_t)ts.tv_sec;
-#endif
-}
-
-static int64_t h1p_now_ms(void) {
-#ifdef _WIN32
-    return (int64_t)GetTickCount64();
-#else
-    struct timespec ts;
-    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
-#endif
-}
-
-static int h1p_set_nonblock(h1_sock_t s) {
-#ifdef _WIN32
-    u_long nb = 1;
-    return ioctlsocket(s, FIONBIO, &nb);
-#else
-    int fl = fcntl(s, F_GETFL, 0);
-    return fl < 0 ? -1 : fcntl(s, F_SETFL, fl | O_NONBLOCK);
-#endif
-}
-
-static void h1p_set_nodelay(h1_sock_t s) {
-    int one = 1;
-    (void)setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
-}
-
-static h1_ploop_t *h1p_lookup(uint64_t handle) {
-    if (handle == 0) return NULL;
-    uint32_t idx = (uint32_t)(handle & 0xFFFFU);
-    if (idx == 0 || idx > H1_MAX_LOOPS) return NULL;
-    h1p_lock();
-    h1_ploop_t *lp = g_h1p_loops[idx - 1];
-    if (!lp || lp->handle != handle) lp = NULL;
-    h1p_unlock();
-    return lp;
-}
-
-static void h1p_close_conn(h1_ploop_t *lp, int32_t slot) {
-    h1_pconn_t *c = &lp->conns[slot];
-    if ((c->flags & H1_F_IN_USE) == 0) return;
-    if (c->rx_buf) free(c->rx_buf);
-    if (c->tx_buf) free(c->tx_buf);
-    if (c->fd != H1_INVALID_SOCK) h1_sock_close(c->fd);
-    memset(c, 0, sizeof(*c));
-    c->fd = H1_INVALID_SOCK;
-    if (lp->active_count > 0) lp->active_count--;
-}
-
-static int h1p_grow(h1_ploop_t *lp, int32_t new_cap) {
-    if (new_cap > lp->max_conns) new_cap = lp->max_conns;
-    if (new_cap <= lp->conn_cap) return -1;
-    h1_pconn_t *nc = (h1_pconn_t *)realloc(lp->conns, (size_t)new_cap * sizeof(h1_pconn_t));
-    h1_pollfd_t *np = (h1_pollfd_t *)realloc(lp->pfds, (size_t)(new_cap + 1) * sizeof(h1_pollfd_t));
-    int32_t *ns = (int32_t *)realloc(lp->pfd_slots, (size_t)(new_cap + 1) * sizeof(int32_t));
-    if (!nc || !np || !ns) {
-        if (nc) lp->conns = nc;
-        if (np) lp->pfds = np;
-        if (ns) lp->pfd_slots = ns;
-        return -1;
-    }
-    lp->conns = nc;
-    lp->pfds = np;
-    lp->pfd_slots = ns;
-    for (int32_t i = lp->conn_cap; i < new_cap; i++) {
-        memset(&lp->conns[i], 0, sizeof(h1_pconn_t));
-        lp->conns[i].fd = H1_INVALID_SOCK;
-    }
-    lp->conn_cap = new_cap;
     return 0;
 }
 
-static int h1p_append_buf(uint8_t **buf, uint32_t *len, uint32_t *cap, const uint8_t *src, uint32_t src_len,
-                          int64_t limit) {
-    if (src_len == 0) return 0;
-    if ((int64_t)(*len) + (int64_t)src_len > limit) return -1;
-    uint32_t need = *len + src_len;
-    if (*cap < need) {
-        uint32_t ncap = *cap > 0 ? *cap : 4096U;
-        while (ncap < need)
-            ncap = ncap > (UINT32_MAX / 2U) ? need : ncap * 2U;
-        uint8_t *nb = (uint8_t *)realloc(*buf, (size_t)ncap);
-        if (!nb) return -1;
-        *buf = nb;
-        *cap = ncap;
-    }
-    memcpy(*buf + *len, src, (size_t)src_len);
-    *len = need;
-    return 0;
-}
-
-static void h1p_set_cloexec(h1_sock_t s) {
-#ifndef _WIN32
-    int fl = fcntl(s, F_GETFD, 0);
-    if (fl >= 0) (void)fcntl(s, F_SETFD, fl | FD_CLOEXEC);
-#else
-    (void)s;
-#endif
-}
-
-static void h1p_on_peer_eof(h1_ploop_t *lp, int32_t slot) {
-    h1_pconn_t *c = &lp->conns[slot];
-    if ((c->flags & H1_F_IN_USE) == 0) return;
-    if (c->tx_len > c->tx_off) {
-        c->flags |= H1_F_CLOSE_AFTER_SEND;
-        return;
-    }
-    h1p_close_conn(lp, slot);
-}
-
-static int h1p_flush_tx(h1_ploop_t *lp, int32_t slot) {
-    h1_pconn_t *c = &lp->conns[slot];
-    while (c->tx_off < c->tx_len) {
-        uint32_t rem = c->tx_len - c->tx_off;
-        int chunk = rem > 0x3FFFFFFFU ? 0x3FFFFFFF : (int)rem;
-        int n = (int)send(c->fd, (const char *)(c->tx_buf + c->tx_off), chunk,
-#ifdef _WIN32
-                          0
-#else
-                          MSG_NOSIGNAL
-#endif
-        );
-        if (n > 0) {
-            c->tx_off += (uint32_t)n;
-            continue;
-        }
-        if (n < 0 && h1p_would_block()) return 0;
-        h1p_close_conn(lp, slot);
-        return -1;
-    }
-    free(c->tx_buf);
-    c->tx_buf = NULL;
-    c->tx_off = 0;
-    c->tx_len = 0;
-    c->tx_cap = 0;
-    if (c->flags & H1_F_CLOSE_AFTER_SEND) {
-        h1p_close_conn(lp, slot);
-        return 1;
-    }
-    return 0;
-}
-
-static int h1p_slice_to_cstr(h1_bytes_ro s, char *out, size_t max_out) {
-    if (max_out == 0) return -1;
-    out[0] = '\0';
-    if (s.len < 0 || (uint64_t)s.len >= (uint64_t)max_out) return -1;
-    if (s.len == 0) return 0;
-    if (!s.data || memchr(s.data, '\0', (size_t)s.len) != NULL) return -1;
-    memcpy(out, s.data, (size_t)s.len);
-    out[s.len] = '\0';
-    return 0;
-}
-
-int32_t wing_h1_loop_install_signals(void) {
-    h1p_install_signals();
-    return 0;
-}
 void wing_h1_loop_request_stop(void) { g_h1p_stop = 1; }
 void wing_h1_loop_reset_stop(void) { g_h1p_stop = 0; }
 int32_t wing_h1_loop_stop_requested(void) { return g_h1p_stop ? 1 : 0; }
@@ -344,8 +165,24 @@ int32_t wing_h1_loop_pin_cpu(int32_t cpu_id) {
     return 0;
 }
 
+void wing_h1_loop_now(int64_t *out_rt_sec, int64_t *out_mono_ms) {
+    if (out_rt_sec) *out_rt_sec = (int64_t)time(NULL);
+    if (out_mono_ms) {
+#ifdef _WIN32
+        *out_mono_ms = (int64_t)GetTickCount64();
+#else
+        struct timespec ts;
+        if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+            *out_mono_ms = (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+        } else {
+            *out_mono_ms = 0;
+        }
+#endif
+    }
+}
+
 int64_t wing_h1_loop_bind_listener(h1_bytes_ro host, uint16_t port, int32_t backlog, int32_t reuse_port) {
-    h1p_install_signals();
+    (void)wing_h1_loop_install_signals();
     if (backlog <= 0) backlog = 1024;
     char host_buf[256];
     if (h1p_slice_to_cstr(host, host_buf, sizeof(host_buf)) != 0) return -1;
@@ -381,15 +218,8 @@ int64_t wing_h1_loop_bind_listener(h1_bytes_ro host, uint16_t port, int32_t back
     (void)reuse_port;
 #endif
     h1p_set_nodelay(s);
-    if (h1p_set_nonblock(s) != 0) {
-        h1_sock_close(s);
-        return -1;
-    }
-    if (bind(s, (const struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        h1_sock_close(s);
-        return -1;
-    }
-    if (listen(s, (int)backlog) != 0) {
+    if (h1p_set_nonblock(s) != 0 || bind(s, (const struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+        listen(s, (int)backlog) != 0) {
         h1_sock_close(s);
         return -1;
     }
@@ -405,366 +235,148 @@ uint16_t wing_h1_loop_listener_port(int64_t lis_fd) {
     return ntohs(addr.sin_port);
 }
 
-void wing_h1_loop_close_listener(int64_t lis_fd) {
-    if (lis_fd >= 0) h1_sock_close((h1_sock_t)lis_fd);
+void wing_h1_loop_close_listener(int64_t fd) {
+    if (fd >= 0) h1_sock_close((h1_sock_t)fd);
 }
 
 int32_t wing_h1_loop_backend_available(int32_t backend) {
     return (backend == 0 || backend == H1_BACKEND_PORTABLE) ? 1 : 0;
 }
 
-uint64_t wing_h1_loop_create(int64_t lis_fd, int32_t backend, int32_t max_conns, uint32_t idle_timeout_ms,
-                             uint32_t drain_timeout_ms, int64_t max_rx_bytes, uint32_t ring_entries,
-                             uint32_t pbuf_entries, uint32_t pbuf_size, int32_t tcp_nodelay, int32_t *out_backend) {
-    (void)backend;
+int64_t wing_h1_loop_accept_nb(int64_t lis_fd, int32_t tcp_nodelay) {
+    if (lis_fd < 0) return -1;
+    h1_sock_t cfd = accept((h1_sock_t)lis_fd, NULL, NULL);
+    if (cfd == H1_INVALID_SOCK) return -1;
+    h1p_set_cloexec(cfd);
+    if (h1p_set_nonblock(cfd) != 0) {
+        h1_sock_close(cfd);
+        return -1;
+    }
+    if (tcp_nodelay) h1p_set_nodelay(cfd);
+    return (int64_t)cfd;
+}
+
+int32_t wing_h1_loop_recv_nb(int64_t fd, h1_bytes_rw dst) {
+    if (fd < 0 || !dst.data || dst.len <= 0) return -1;
+    int chunk = dst.len > 0x3FFFFFFF ? 0x3FFFFFFF : (int)dst.len;
+    int n = (int)recv((h1_sock_t)fd, (char *)dst.data, chunk, 0);
+    if (n >= 0) return n;
+    return h1p_would_block() ? -2 : -1;
+}
+
+int32_t wing_h1_loop_send_nb(int64_t fd, h1_bytes_ro src, int32_t send_more) {
+    (void)send_more;
+    if (fd < 0 || !src.data || src.len <= 0) return -1;
+    int chunk = src.len > 0x3FFFFFFF ? 0x3FFFFFFF : (int)src.len;
+    int n = (int)send((h1_sock_t)fd, (const char *)src.data, chunk,
+#ifdef _WIN32
+                      0
+#else
+                      MSG_NOSIGNAL
+#endif
+    );
+    if (n > 0) return n;
+    return (n < 0 && h1p_would_block()) ? -2 : -1;
+}
+
+int32_t wing_h1_loop_poll_fds(h1_i64_ro fds, h1_bytes_rw ev_io, int32_t nfds, int32_t timeout_ms) {
+    if (nfds <= 0 || !fds.data || !ev_io.data || fds.len < nfds || ev_io.len < nfds) return 0;
+    h1_pollfd_t stack_pfds[256];
+    h1_pollfd_t *pfds = stack_pfds;
+    if (nfds > 256) {
+        pfds = (h1_pollfd_t *)malloc((size_t)nfds * sizeof(h1_pollfd_t));
+        if (!pfds) return -1;
+    }
+    for (int32_t i = 0; i < nfds; i++) {
+        uint8_t m = ev_io.data[i];
+        short ev = 0;
+        if (m & H1_EV_IN) ev |= POLLIN;
+        if (m & H1_EV_OUT) ev |= POLLOUT;
+        pfds[i].fd = (h1_sock_t)fds.data[i];
+        pfds[i].events = ev;
+        pfds[i].revents = 0;
+    }
+    int pr = h1_poll_fn(pfds, (unsigned long)nfds, timeout_ms);
+    if (pr <= 0) {
+        if (pfds != stack_pfds) free(pfds);
+        return 0;
+    }
+    for (int32_t i = 0; i < nfds; i++) {
+        short re = pfds[i].revents;
+        uint8_t out = 0;
+        if (re & POLLIN) out |= H1_EV_IN;
+        if (re & POLLOUT) out |= H1_EV_OUT;
+        if (re & (POLLERR | POLLNVAL)) out |= H1_EV_ERR;
+        if (re & POLLHUP) out |= H1_EV_HUP;
+        ev_io.data[i] = out;
+    }
+    if (pfds != stack_pfds) free(pfds);
+    return pr;
+}
+
+// Linux-only epoll and io_uring stubs (unused on Windows/macOS).
+int64_t wing_h1_loop_ep_create(int64_t lis_fd, int32_t tcp_nodelay) {
+    (void)lis_fd;
+    (void)tcp_nodelay;
+    return -1;
+}
+int32_t wing_h1_loop_ep_ctl(int64_t epfd, int32_t op, int64_t fd, uint8_t ev_mask, int32_t slot) {
+    (void)epfd;
+    (void)op;
+    (void)fd;
+    (void)ev_mask;
+    (void)slot;
+    return -1;
+}
+int32_t wing_h1_loop_ep_wait(int64_t epfd, h1_i32_rw out_slots, h1_bytes_rw out_events, int32_t timeout_ms) {
+    (void)epfd;
+    (void)out_slots;
+    (void)out_events;
+    (void)timeout_ms;
+    return -1;
+}
+uint64_t wing_h1_uring_create(int64_t lis_fd, int32_t max_conns, uint32_t ring_entries, uint32_t pbuf_entries,
+                              uint32_t pbuf_size, int32_t tcp_nodelay, int32_t *out_inline_send) {
+    (void)lis_fd;
+    (void)max_conns;
     (void)ring_entries;
     (void)pbuf_entries;
     (void)pbuf_size;
-    h1p_install_signals();
-    if (out_backend) *out_backend = 0;
-    if (lis_fd < 0) return 0;
-    if (max_conns < 1) max_conns = 1024;
-    if (max_rx_bytes < 4096) max_rx_bytes = 10493952;
-    if (max_rx_bytes > 0x3FFFFFFF) max_rx_bytes = 0x3FFFFFFF;
-    h1_ploop_t *lp = (h1_ploop_t *)calloc(1, sizeof(h1_ploop_t));
-    if (!lp) return 0;
-    lp->lis_fd = (h1_sock_t)lis_fd;
-    lp->max_conns = max_conns;
-    lp->tcp_nodelay = tcp_nodelay ? 1 : 0;
-    lp->idle_timeout_sec = (int64_t)(((uint64_t)idle_timeout_ms + 999ULL) / 1000ULL);
-    lp->drain_timeout_ms = (int64_t)drain_timeout_ms;
-    lp->max_rx_bytes = max_rx_bytes;
-    h1p_update_clock(lp);
-    lp->last_sweep_sec = lp->now_mono_sec;
-    if (h1p_grow(lp, max_conns < H1_INIT_CONNS ? max_conns : H1_INIT_CONNS) != 0) {
-        free(lp->conns);
-        free(lp->pfds);
-        free(lp->pfd_slots);
-        free(lp);
-        return 0;
-    }
-    h1p_lock();
-    uint64_t handle = 0;
-    for (int i = 0; i < H1_MAX_LOOPS; i++) {
-        if (!g_h1p_loops[i]) {
-            uint32_t gen = g_h1p_next_gen++;
-            if (gen == 0U) gen = g_h1p_next_gen++;
-            handle = ((uint64_t)gen << 16) | (uint64_t)(i + 1);
-            lp->handle = handle;
-            g_h1p_loops[i] = lp;
-            break;
-        }
-    }
-    h1p_unlock();
-    if (handle == 0) {
-        free(lp->conns);
-        free(lp->pfds);
-        free(lp->pfd_slots);
-        free(lp);
-        return 0;
-    }
-    if (out_backend) *out_backend = H1_BACKEND_PORTABLE;
-    return handle;
-}
-
-void wing_h1_loop_destroy(uint64_t handle) {
-    if (handle == 0) return;
-    uint32_t idx = (uint32_t)(handle & 0xFFFFU);
-    if (idx == 0 || idx > H1_MAX_LOOPS) return;
-    h1p_lock();
-    h1_ploop_t *lp = g_h1p_loops[idx - 1];
-    if (lp && lp->handle == handle) {
-        g_h1p_loops[idx - 1] = NULL;
-    } else {
-        lp = NULL;
-    }
-    h1p_unlock();
-    if (!lp) return;
-    for (int32_t i = 0; i < lp->conn_cap; i++)
-        h1p_close_conn(lp, i);
-    free(lp->conns);
-    free(lp->pfds);
-    free(lp->pfd_slots);
-    free(lp);
-}
-
-static void h1p_accept_all(h1_ploop_t *lp) {
-    for (;;) {
-        h1_sock_t cfd = accept(lp->lis_fd, NULL, NULL);
-        if (cfd == H1_INVALID_SOCK) break;
-        h1p_set_cloexec(cfd);
-        (void)h1p_set_nonblock(cfd);
-        if (lp->tcp_nodelay) h1p_set_nodelay(cfd);
-        int32_t slot = -1;
-        for (int32_t i = 0; i < lp->conn_cap; i++) {
-            if ((lp->conns[i].flags & H1_F_IN_USE) == 0) {
-                slot = i;
-                break;
-            }
-        }
-        if (slot < 0 && lp->conn_cap < lp->max_conns) {
-            int32_t prev = lp->conn_cap;
-            if (h1p_grow(lp, lp->conn_cap * 2) == 0) slot = prev;
-        }
-        if (slot < 0) {
-            h1_sock_close(cfd);
-            break;
-        }
-        lp->conns[slot].fd = cfd;
-        lp->conns[slot].last_active_sec = lp->now_mono_sec;
-        lp->conns[slot].flags = H1_F_IN_USE;
-        lp->active_count++;
-    }
-}
-
-int32_t wing_h1_loop_poll(uint64_t handle, h1_i32_rw out_slots, int32_t timeout_ms, int64_t *out_now_sec) {
-    h1_ploop_t *lp = h1p_lookup(handle);
-    if (!lp || !out_slots.data || out_slots.len <= 0) return -1;
-    if (g_h1p_stop && !lp->drain_started) {
-        lp->drain_started = 1;
-        lp->stopping = 1;
-        lp->drain_deadline_ms = h1p_now_ms() + lp->drain_timeout_ms;
-        for (int32_t i = 0; i < lp->conn_cap; i++) {
-            h1_pconn_t *c = &lp->conns[i];
-            if ((c->flags & H1_F_IN_USE) == 0) continue;
-            if (c->tx_len > c->tx_off) {
-                c->flags |= H1_F_CLOSE_AFTER_SEND;
-            } else {
-                h1p_close_conn(lp, i);
-            }
-        }
-    }
-    if (lp->drain_started && (lp->active_count == 0 || h1p_now_ms() >= lp->drain_deadline_ms)) {
-        return -2;
-    }
-
-    int32_t nfds = 0;
-    if (!lp->stopping) {
-        lp->pfds[nfds].fd = lp->lis_fd;
-        lp->pfds[nfds].events = POLLIN;
-        lp->pfds[nfds].revents = 0;
-        lp->pfd_slots[nfds] = -1;
-        nfds++;
-    }
-    for (int32_t i = 0; i < lp->conn_cap; i++) {
-        h1_pconn_t *c = &lp->conns[i];
-        if ((c->flags & H1_F_IN_USE) == 0) continue;
-        short ev = 0;
-        if ((c->flags & H1_F_CLOSE_AFTER_SEND) == 0) ev |= POLLIN;
-        if (c->tx_len > c->tx_off) ev |= POLLOUT;
-        lp->pfds[nfds].fd = c->fd;
-        lp->pfds[nfds].events = ev;
-        lp->pfds[nfds].revents = 0;
-        lp->pfd_slots[nfds] = i;
-        nfds++;
-    }
-    if (nfds == 0) return 0;
-    int pr = h1_poll_fn(lp->pfds, (unsigned long)nfds, timeout_ms);
-    h1p_update_clock(lp);
-    if (out_now_sec) *out_now_sec = lp->now_sec;
-    if (pr < 0) return 0;
-
-    int32_t out_n = 0;
-    for (int32_t i = 0; i < nfds; i++) {
-        short re = lp->pfds[i].revents;
-        if (re == 0) continue;
-        int32_t slot = lp->pfd_slots[i];
-        if (slot < 0) {
-            if (!lp->stopping) h1p_accept_all(lp);
-            continue;
-        }
-        h1_pconn_t *c = &lp->conns[slot];
-        if ((c->flags & H1_F_IN_USE) == 0) continue;
-        if ((re & POLLOUT) != 0 && c->tx_len > c->tx_off) {
-            if (h1p_flush_tx(lp, slot) != 0) continue;
-        }
-        if ((re & POLLNVAL) != 0) {
-            h1p_close_conn(lp, slot);
-            continue;
-        }
-        if (((re & POLLIN) != 0 || ((re & POLLHUP) != 0 && c->rx_len > 0)) &&
-            (c->flags & H1_F_CLOSE_AFTER_SEND) == 0) {
-            if (out_n < out_slots.len) {
-                c->last_active_sec = lp->now_mono_sec;
-                out_slots.data[out_n++] = slot;
-            }
-            continue;
-        }
-        if ((re & POLLERR) != 0) {
-            h1p_close_conn(lp, slot);
-        } else if ((re & POLLHUP) != 0) {
-            h1p_on_peer_eof(lp, slot);
-        }
-    }
-    if (lp->idle_timeout_sec > 0 && lp->now_mono_sec != lp->last_sweep_sec) {
-        lp->last_sweep_sec = lp->now_mono_sec;
-        for (int32_t i = 0; i < lp->conn_cap; i++) {
-            h1_pconn_t *c = &lp->conns[i];
-            if ((c->flags & H1_F_IN_USE) != 0 && lp->now_mono_sec - c->last_active_sec >= lp->idle_timeout_sec) {
-                h1p_close_conn(lp, i);
-            }
-        }
-    }
-    return out_n;
-}
-
-int32_t wing_h1_loop_read_rx(uint64_t handle, int32_t slot, h1_bytes_rw dst, int32_t *out_slot) {
-    h1_ploop_t *lp = h1p_lookup(handle);
-    if (out_slot) *out_slot = slot;
-    if (!lp || !dst.data || dst.len <= 0 || slot < 0 || slot >= lp->conn_cap) return 0;
-    h1_pconn_t *c = &lp->conns[slot];
-    if ((c->flags & H1_F_IN_USE) == 0) return 0;
-    if ((int64_t)c->rx_len >= dst.len) {
-        int64_t room = lp->max_rx_bytes - (int64_t)c->rx_len;
-        if (room <= 0) {
-            h1p_close_conn(lp, slot);
-            return 0;
-        }
-        uint32_t chunk = (uint32_t)(room > 65536 ? 65536 : room);
-        uint32_t need = c->rx_len + chunk;
-        if (c->rx_cap < need) {
-            uint8_t *nb = (uint8_t *)realloc(c->rx_buf, (size_t)need);
-            if (!nb) {
-                h1p_close_conn(lp, slot);
-                return 0;
-            }
-            c->rx_buf = nb;
-            c->rx_cap = need;
-        }
-        int rn = (int)recv(c->fd, (char *)(c->rx_buf + c->rx_len), (int)chunk, 0);
-        if (rn == 0) {
-            c->flags |= H1_F_CLOSE_AFTER_SEND;
-            return -(int32_t)c->rx_len;
-        }
-        if (rn < 0 && !h1p_would_block()) {
-            h1p_close_conn(lp, slot);
-            return 0;
-        }
-        if (rn > 0) c->rx_len += (uint32_t)rn;
-        return -(int32_t)c->rx_len;
-    }
-    if (c->rx_len > 0) memcpy(dst.data, c->rx_buf, (size_t)c->rx_len);
-    int64_t avail = dst.len - (int64_t)c->rx_len;
-    int n = (int)recv(c->fd, (char *)(dst.data + c->rx_len), (int)avail, 0);
-    if (n == 0) {
-        if (c->rx_len > 0) {
-            int32_t pending = (int32_t)c->rx_len;
-            c->rx_len = 0;
-            c->flags |= H1_F_CLOSE_AFTER_SEND;
-            return pending;
-        }
-        h1p_on_peer_eof(lp, slot);
-        return 0;
-    }
-    if (n < 0) {
-        if (h1p_would_block()) {
-            int32_t pending = (int32_t)c->rx_len;
-            c->rx_len = 0;
-            return pending;
-        }
-        h1p_close_conn(lp, slot);
-        return 0;
-    }
-    int32_t total = (int32_t)c->rx_len + n;
-    c->rx_len = 0;
-    return total;
-}
-
-int32_t wing_h1_loop_get_pending_rx(uint64_t handle, int32_t slot, h1_bytes_rw dst) {
-    h1_ploop_t *lp = h1p_lookup(handle);
-    if (!lp || !dst.data || slot < 0 || slot >= lp->conn_cap) return -1;
-    h1_pconn_t *c = &lp->conns[slot];
-    if ((c->flags & H1_F_IN_USE) == 0 || c->rx_len == 0) return 0;
-    if ((int64_t)c->rx_len > dst.len) return -(int32_t)c->rx_len;
-    memcpy(dst.data, c->rx_buf, (size_t)c->rx_len);
-    int32_t n = (int32_t)c->rx_len;
-    c->rx_len = 0;
-    return n;
-}
-
-#define H1_COMMIT_CLOSE (1 << 0)
-#define H1_COMMIT_MORE (1 << 1)
-
-int32_t wing_h1_loop_commit(uint64_t handle, int32_t slot, h1_bytes_ro rx_tail, h1_bytes_ro tx_data,
-                            int32_t commit_flags) {
-    h1_ploop_t *lp = h1p_lookup(handle);
-    if (!lp || slot < 0 || slot >= lp->conn_cap || rx_tail.len < 0 || tx_data.len < 0) return -1;
-    h1_pconn_t *c = &lp->conns[slot];
-    if ((c->flags & H1_F_IN_USE) == 0) return 0;
-    int should_close = (commit_flags & H1_COMMIT_CLOSE) != 0;
-    int send_more = (!should_close && (commit_flags & H1_COMMIT_MORE) != 0);
-    if (!send_more && (c->flags & H1_F_CLOSE_AFTER_SEND) != 0) should_close = 1;
-    if (rx_tail.len < 0 || tx_data.len < 0 || rx_tail.len > lp->max_rx_bytes || tx_data.len > 0x3FFFFFFF) {
-        h1p_close_conn(lp, slot);
-        return -1;
-    }
-    if (!should_close && rx_tail.len > 0 && rx_tail.data != NULL) {
-        if (c->rx_buf && rx_tail.data >= c->rx_buf && rx_tail.data < c->rx_buf + c->rx_cap) {
-            size_t avail_tail = (size_t)((c->rx_buf + c->rx_cap) - rx_tail.data);
-            if ((size_t)rx_tail.len > avail_tail) {
-                h1p_close_conn(lp, slot);
-                return -1;
-            }
-            memmove(c->rx_buf, rx_tail.data, (size_t)rx_tail.len);
-            c->rx_len = (uint32_t)rx_tail.len;
-        } else {
-            c->rx_len = 0;
-            if (h1p_append_buf(&c->rx_buf, &c->rx_len, &c->rx_cap, rx_tail.data, (uint32_t)rx_tail.len,
-                               lp->max_rx_bytes) != 0) {
-                h1p_close_conn(lp, slot);
-                return -1;
-            }
-        }
-    } else if (c->rx_buf) {
-        free(c->rx_buf);
-        c->rx_buf = NULL;
-        c->rx_len = 0;
-        c->rx_cap = 0;
-    }
-    if (tx_data.len > 0 && tx_data.data != NULL) {
-        if (c->tx_len > c->tx_off) {
-            if (h1p_append_buf(&c->tx_buf, &c->tx_len, &c->tx_cap, tx_data.data, (uint32_t)tx_data.len, 67108864) !=
-                0) {
-                h1p_close_conn(lp, slot);
-                return -1;
-            }
-            if (should_close) c->flags |= H1_F_CLOSE_AFTER_SEND;
-            return h1p_flush_tx(lp, slot);
-        }
-        int64_t off = 0;
-        while (off < tx_data.len) {
-            int64_t rem = tx_data.len - off;
-            int chunk = rem > 0x3FFFFFFF ? 0x3FFFFFFF : (int)rem;
-            int n = (int)send(c->fd, (const char *)(tx_data.data + off), chunk,
-#ifdef _WIN32
-                              0
-#else
-                              MSG_NOSIGNAL
-#endif
-            );
-            if (n > 0) {
-                off += (int64_t)n;
-                continue;
-            }
-            if (n < 0 && h1p_would_block()) {
-                if (h1p_append_buf(&c->tx_buf, &c->tx_len, &c->tx_cap, tx_data.data + off,
-                                   (uint32_t)(tx_data.len - off), 67108864) != 0) {
-                    h1p_close_conn(lp, slot);
-                    return -1;
-                }
-                if (should_close) c->flags |= H1_F_CLOSE_AFTER_SEND;
-                return 0;
-            }
-            h1p_close_conn(lp, slot);
-            return -1;
-        }
-    }
-    if (should_close) {
-        if (c->tx_len > c->tx_off) {
-            c->flags |= H1_F_CLOSE_AFTER_SEND;
-        } else {
-            h1p_close_conn(lp, slot);
-        }
-    }
+    (void)tcp_nodelay;
+    if (out_inline_send) *out_inline_send = 1;
     return 0;
 }
+void wing_h1_uring_destroy(uint64_t handle) { (void)handle; }
+int32_t wing_h1_uring_bind_slot(uint64_t handle, int32_t slot, int64_t fd) {
+    (void)handle;
+    (void)slot;
+    (void)fd;
+    return -1;
+}
+int32_t wing_h1_uring_poll(uint64_t handle, h1_bytes_rw out_kinds, h1_i32_rw out_slots, h1_i32_rw out_aux,
+                           int32_t timeout_ms) {
+    (void)handle;
+    (void)out_kinds;
+    (void)out_slots;
+    (void)out_aux;
+    (void)timeout_ms;
+    return -1;
+}
+int32_t wing_h1_uring_take_rx(uint64_t handle, int32_t rx_idx, h1_bytes_rw dst) {
+    (void)handle;
+    (void)rx_idx;
+    (void)dst;
+    return -1;
+}
+int32_t wing_h1_uring_submit_send(uint64_t handle, int32_t slot, h1_bytes_ro data) {
+    (void)handle;
+    (void)slot;
+    (void)data;
+    return -1;
+}
+int32_t wing_h1_uring_close_slot(uint64_t handle, int32_t slot) {
+    (void)handle;
+    (void)slot;
+    return 1;
+}
+void wing_h1_uring_stop_accept(uint64_t handle) { (void)handle; }

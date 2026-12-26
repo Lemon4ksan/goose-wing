@@ -103,9 +103,49 @@ fn env_backend() -> h1::LoopBackend {
     return h1::LoopBackend.Auto;
 }
 
+fn run_split_rx_keepalive_probe(port: u16) -> bool {
+    var cli, ok_c = h1::tcp_connect("127.0.0.1", port, 2000);
+    guard ok_c else { return false; }
+    defer h1::close(cli);
+
+    guard h1::send_all(cli, "GET /plain") else { return false; }
+    sleep_ms(15);
+    guard h1::send_all(cli, "text HTTP/1.1\r\nHost: 127.0.0.1\r\n") else { return false; }
+    sleep_ms(15);
+    guard h1::send_all(cli, "\r\n") else { return false; }
+
+    var rx1:   u8[..1024] = [];
+    var chunk: u8[512]    = [0; 512];
+    var got_r1 = false;
+    for _ in 16 {
+        let got = h1::recv_slice(cli, chunk[..], 2000);
+        guard got > 0 && h1::buf_append(rx1, chunk[..got]) else { break; }
+        let r1, n1, s1 = h1::parse_response_view(rx1[..], false);
+        if s1 == h1::ParseStatus.Complete {
+            got_r1 = r1.status_code == 200 && r1.body == "Hello, World!" && n1 == rx1.len;
+            break;
+        }
+    }
+    guard got_r1 else { return false; }
+
+    guard h1::send_all(cli, "GET /json HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n") else {
+        return false;
+    }
+    var rx2: u8[..1024] = [];
+    loop {
+        let got = h1::recv_slice(cli, chunk[..], 2000);
+        if got <= 0 { break; }
+        guard h1::buf_append(rx2, chunk[..got]) else { break; }
+    }
+    let r2, n2, s2 = h1::parse_response_view(rx2[..], false);
+    return s2 == h1::ParseStatus.Complete && r2.status_code == 200 &&
+        r2.body == "{\"message\":\"Hello, World!\"}" && n2 == rx2.len;
+}
+
 fn run_self_test() {
     h1::reset_loop_stop();
-    let avail_ok = h1::loop_backend_available(h1::LoopBackend.Auto);
+    let backend = env_backend();
+    let avail_ok = h1::loop_backend_available(backend);
     let stop_before = h1::loop_stop_requested();
     let _ = h1::loop_pin_cpu(-1);
     var lis_fd = h1::bind_loop_listener("127.0.0.1", 0, 64, false);
@@ -119,7 +159,7 @@ fn run_self_test() {
     let wa = WorkerArgs {
         host:            "127.0.0.1",
         port:            port,
-        backend:         h1::LoopBackend.Auto,
+        backend:         backend,
         lis_fd:          lis_fd,
         opts:            h1::H1_CTX_MEMO,
         idle_timeout_ms: 5000,
@@ -151,13 +191,14 @@ fn run_self_test() {
         if got <= 0 { break; }
         guard h1::buf_append(rx, chunk[..got]) else { break; }
     }
+    let split_ok = run_split_rx_keepalive_probe(port);
     h1::request_loop_stop();
     thread_wait(tid);
 
     let r1, n1, s1 = h1::parse_response_view(rx[..], false);
     let r2, n2, s2 = h1::parse_response_view(rx[n1..], false);
     let r3, n3, s3 = h1::parse_response_view(rx[n1 + n2..], false);
-    let ok = sent && avail_ok && !stop_before &&
+    let ok = sent && split_ok && avail_ok && !stop_before &&
         s1 == h1::ParseStatus.Complete && r1.status_code == 200 && r1.body == "Hello, World!" &&
         s2 == h1::ParseStatus.Complete && r2.status_code == 200 &&
         r2.body == "{\"message\":\"Hello, World!\"}" &&
