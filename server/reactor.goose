@@ -194,16 +194,16 @@ fn ensure_worker_h2_session(
     max_streams: u32 = 0,
 ) -> i64 {
     guard slot >= 0 && slot < table.fds.len
-        && slot < table.h2_slot_map.len && slot < table.is_h2.len else { return -1; }
+        && slot < table.meta.len else { return -1; }
     let eff_max = resolve_worker_h2_cap(state);
-    var h2_idx = table.h2_slot_map[slot];
-    if !table.is_h2[slot] || h2_idx < 0 || h2_idx >= eff_max {
+    var h2_idx = table.meta[slot].h2_slot;
+    if !table.meta[slot].is_h2 || h2_idx < 0 || h2_idx >= eff_max {
         h2_idx = alloc_worker_h2_session(state, pipeline, server_name, now_ms, max_streams);
-        guard h2_idx >= 0 && slot < table.h2_slot_map.len && slot < table.is_h2.len else {
+        guard h2_idx >= 0 && slot < table.meta.len else {
             return -1;
         }
-        table.h2_slot_map[slot] = h2_idx;
-        table.is_h2[slot] = true;
+        table.meta[slot].h2_slot = h2_idx;
+        table.meta[slot].is_h2 = true;
     }
     return h2_idx;
 }
@@ -215,11 +215,11 @@ fn release_worker_h2_session(
     pipeline: ServerPipelineConfig&,
 ) {
     guard slot >= 0 && slot < table.fds.len
-        && slot < table.h2_slot_map.len && slot < table.is_h2.len else { return; }
-    let h2_idx = table.h2_slot_map[slot];
+        && slot < table.meta.len else { return; }
+    let h2_idx = table.meta[slot].h2_slot;
     if h2_idx >= 0 {
-        table.h2_slot_map[slot] = -1;
-        table.is_h2[slot] = false;
+        table.meta[slot].h2_slot = -1;
+        table.meta[slot].is_h2 = false;
         free_worker_h2_session(state, h2_idx, pipeline);
     }
 }
@@ -228,17 +228,17 @@ fn release_worker_h2_session(
 // Unifies plain TCP and TLS 1.3 record channels under Liskov Substitution (LSP).
 fn slot_transport(table: const SoAConnTable&, slot: i64) -> net::Transport {
     guard slot >= 0 && slot < table.fds.len && table.fds[slot] > 0
-        && slot < table.has_tls.len && slot < table.tls_slots.len else {
+        && slot < table.meta.len else {
         return net::Transport.Disconnected;
     }
     let fd = table.fds[slot];
-    if table.has_tls[slot] && table.tls_slots[slot] != 0xFFFF {
+    if table.meta[slot].has_tls && table.meta[slot].tls_slot != 0xFFFF {
         return net::Transport.Tls {
             fd:            fd,
             record_seq_rx: 0,
             record_seq_tx: 0,
-            cipher_slot:   table.tls_slots[slot],
-            cipher_gen:    tls::cipher_slot_generation(table.tls_slots[slot]),
+            cipher_slot:   table.meta[slot].tls_slot,
+            cipher_gen:    tls::cipher_slot_generation(table.meta[slot].tls_slot),
         };
     }
     return net::Transport.Tcp { fd: fd };

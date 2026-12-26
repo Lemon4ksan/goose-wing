@@ -360,11 +360,11 @@ fn test_soa_slot_encapsulation() {
 
     var reactor_state = server_internal::ReactorState { .. };
     let h2_idx = server::ensure_worker_h2_session(reactor_state, table, slot, pipeline, "wing-h2", 1000);
-    print(if h2_idx >= 0 && table.is_h2[slot] { "h2_session_bound" } else { "h2_session_fail" });
+    print(if h2_idx >= 0 && table.meta[slot].is_h2 { "h2_session_bound" } else { "h2_session_fail" });
     // CHECK: h2_session_bound
 
     server::release_worker_h2_session(reactor_state, table, slot, pipeline);
-    print(if !table.is_h2[slot] && table.h2_slot_map[slot] == -1 { "h2_session_released" } else { "h2_release_fail" });
+    print(if !table.meta[slot].is_h2 && table.meta[slot].h2_slot == -1 { "h2_session_released" } else { "h2_release_fail" });
     // CHECK: h2_session_released
 
     table.soa_table_free(slot);

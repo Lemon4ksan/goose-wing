@@ -395,12 +395,11 @@ checkfree inline fn collect_wheel_bucket_expired(
     let links = table.timer_links[..];
     let fds = table.fds[..];
     let ticks = table.timeout_ticks[..];
-    let n = min(links.len, min(fds.len, ticks.len));
     let out_cap = out_expired.len;
     let b_u8 = bucket as u8;
     var count = expired_n;
     var cur: i64 = table.wheel_heads[bucket];
-    while cur >= 0 && cur < n && count >= 0 && count < out_cap {
+    while cur >= 0 && cur < links.len && cur < fds.len && cur < ticks.len && count >= 0 && count < out_cap {
         let next_s: i64 = links[cur].next;
         if fds[cur] > 0 && ticks[cur] == b_u8 {
             out_expired[count] = cur;
@@ -411,129 +410,50 @@ checkfree inline fn collect_wheel_bucket_expired(
     return count;
 }
 
-// Verifies all 34 per-slot SoA columns and timer_links remain aligned with fds.len.
+// Verifies all 6 per-slot SoA columns remain aligned with fds.len.
 fn soa_table_columns_aligned(table: const server::SoAConnTable&) -> bool {
     let n = table.fds.len;
-    let io_ok = table.generations.len == n && table.timeout_ticks.len == n &&
-        table.half_close_deadlines_ms.len == n && table.tx_stall_deadlines_ms.len == n &&
-        table.phase_deadlines_ms.len == n && table.leftover_lens.len == n &&
-        table.leftover_offs.len == n && table.tls_ct_lens.len == n &&
-        table.tls_ct_offs.len == n && table.tx_offs.len == n &&
-        table.tx_caps.len == n && table.tx_lens.len == n &&
-        table.tx_write_armed.len == n && table.close_after_tx.len == n &&
-        table.conn_slots.len == n && table.timer_links.len == n;
-    let proto_ok = table.is_ws.len == n && table.ws_slot_map.len == n &&
-        table.proxy_verified.len == n && table.proxy_verified_gen.len == n &&
-        table.proxy_verified_conn.len == n && table.proxy_verified_hash.len == n &&
-        table.sent_100_continue.len == n && table.tls_ep_map.len == n &&
-        table.tls_alpn_is_h1.len == n && table.is_h2.len == n &&
-        table.h2_slot_map.len == n && table.has_tls.len == n &&
-        table.tls_slots.len == n && table.tls_hs_map.len == n &&
-        table.tls_sni_idx.len == n && table.has_peer_ip.len == n &&
-        table.peer_ip_hashes.len == n && table.peer_ips.len == n;
-    return io_ok && proto_ok;
+    return table.timeout_ticks.len == n && table.tx_stall_deadlines_ms.len == n &&
+        table.timer_links.len == n && table.meta.len == n && table.peers.len == n;
 }
 
-// Appends one inactive row across all 34 per-slot columns plus timer_links in exact lockstep
-// with reset_soa_slot_fields. Sparse tls_snis entries grow lazily in soa_table_set_tls_sni.
+// Appends one inactive row across all 6 per-slot columns in exact lockstep with
+// reset_soa_slot_fields. Sparse tls_snis entries grow lazily in soa_table_set_tls_sni.
 fn push_inactive_soa_slot(table: server::SoAConnTable&) {
     let slot = table.fds.len;
     table.fds.push(server::SOA_INVALID_FD);
-    table.generations.push(1);
     table.timeout_ticks.push(server::SOA_INVALID_TICK);
-    table.half_close_deadlines_ms.push(0);
     table.tx_stall_deadlines_ms.push(0);
-    table.phase_deadlines_ms.push(0);
-    table.leftover_lens.push(0);
-    table.leftover_offs.push(-1);
-    table.tls_ct_lens.push(0);
-    table.tls_ct_offs.push(-1);
-    table.tx_offs.push(-1);
-    table.tx_caps.push(0);
-    table.tx_lens.push(0);
-    table.tx_write_armed.push(false);
-    table.close_after_tx.push(false);
-    table.is_ws.push(false);
-    table.ws_slot_map.push(-1);
-    table.proxy_verified.push(false);
-    table.proxy_verified_gen.push(0);
-    table.proxy_verified_conn.push(-1);
-    table.proxy_verified_hash.push(0);
-    table.sent_100_continue.push(false);
-    table.tls_ep_map.push(-1);
-    table.tls_alpn_is_h1.push(false);
-    table.conn_slots.push(-1);
-    table.is_h2.push(false);
-    table.h2_slot_map.push(-1);
-    table.has_tls.push(false);
-    table.tls_slots.push(0xFFFF);
-    table.tls_hs_map.push(-1);
-    table.tls_sni_idx.push(-1);
-    table.has_peer_ip.push(false);
-    table.peer_ip_hashes.push(0);
-    table.peer_ips.push([]);
     table.timer_links.push(server::SoATimerLink { .. });
+    table.meta.push(server::SoAConnMeta { .. });
+    table.peers.push(server::SoAConnPeer { .. });
     soa_free_mark_free(table, slot);
 }
 
 inline fn reset_soa_slot_io_state(table: server::SoAConnTable&, slot: i64) {
-    guard slot >= 0 && slot < table.half_close_deadlines_ms.len && slot < table.tx_stall_deadlines_ms.len &&
-        slot < table.phase_deadlines_ms.len && slot < table.leftover_lens.len && slot < table.leftover_offs.len &&
-        slot < table.tls_ct_lens.len && slot < table.tls_ct_offs.len && slot < table.tx_offs.len &&
-        slot < table.tx_caps.len && slot < table.tx_lens.len && slot < table.tx_write_armed.len &&
-        slot < table.close_after_tx.len && slot < table.conn_slots.len else { return; }
-    table.half_close_deadlines_ms[slot] = 0;
+    guard slot >= 0 && slot < table.tx_stall_deadlines_ms.len && slot < table.meta.len else { return; }
     table.tx_stall_deadlines_ms[slot] = 0;
-    table.phase_deadlines_ms[slot] = 0;
-    table.leftover_lens[slot] = 0;
-    table.leftover_offs[slot] = -1;
-    table.tls_ct_lens[slot] = 0;
-    table.tls_ct_offs[slot] = -1;
-    table.tx_offs[slot] = -1;
-    table.tx_caps[slot] = 0;
-    table.tx_lens[slot] = 0;
-    table.tx_write_armed[slot] = false;
-    table.close_after_tx[slot] = false;
-    table.conn_slots[slot] = -1;
+    let prev_gen = table.meta[slot].generation;
+    let prev_sni = table.meta[slot].tls_sni_idx;
+    if prev_sni >= 0 && prev_sni < table.tls_snis.len {
+        table.tls_snis[prev_sni].clear();
+    }
+    table.meta[slot] = server::SoAConnMeta {
+        generation:  prev_gen,
+        tls_sni_idx: prev_sni,
+        ..
+    };
 }
 
 inline fn reset_soa_slot_tls_and_peer(table: server::SoAConnTable&, slot: i64) {
-    guard slot >= 0 && slot < table.is_h2.len && slot < table.h2_slot_map.len && slot < table.has_tls.len &&
-        slot < table.tls_slots.len && slot < table.tls_hs_map.len && slot < table.tls_sni_idx.len &&
-        slot < table.is_ws.len && slot < table.ws_slot_map.len && slot < table.proxy_verified.len &&
-        slot < table.proxy_verified_gen.len && slot < table.proxy_verified_conn.len &&
-        slot < table.proxy_verified_hash.len &&
-        slot < table.sent_100_continue.len && slot < table.tls_ep_map.len &&
-        slot < table.tls_alpn_is_h1.len &&
-        slot < table.has_peer_ip.len && slot < table.peer_ip_hashes.len &&
-        slot < table.peer_ips.len else { return; }
-    table.is_h2[slot] = false;
-    table.h2_slot_map[slot] = -1;
-    table.has_tls[slot] = false;
-    table.tls_slots[slot] = 0xFFFF;
-    table.tls_hs_map[slot] = -1;
-    let sni_idx = table.tls_sni_idx[slot] as i64;
-    if sni_idx >= 0 && sni_idx < table.tls_snis.len {
-        table.tls_snis[sni_idx].clear();
-    }
-    table.is_ws[slot] = false;
-    table.ws_slot_map[slot] = -1;
-    table.proxy_verified[slot] = false;
-    table.proxy_verified_gen[slot] = 0;
-    table.proxy_verified_conn[slot] = -1;
-    table.proxy_verified_hash[slot] = 0;
-    table.sent_100_continue[slot] = false;
-    table.tls_ep_map[slot] = -1;
-    table.tls_alpn_is_h1[slot] = false;
-    table.has_peer_ip[slot] = false;
-    table.peer_ip_hashes[slot] = 0;
-    table.peer_ips[slot].clear();
+    guard slot >= 0 && slot < table.peers.len else { return; }
+    table.peers[slot] = server::SoAConnPeer { .. };
 }
 
 inline fn reset_soa_slot_gen_and_fd(table: server::SoAConnTable&, slot: i64, fd: i64, timeout_tick: u8) {
-    guard slot >= 0 && slot < table.generations.len && slot < table.fds.len else { return; }
-    let next_gen = core::add_sat_u64(table.generations[slot], 1);
-    table.generations[slot] = if next_gen > 0xFFFFFFFF || next_gen == 0 { 1 } else { next_gen as u32 };
+    guard slot >= 0 && slot < table.meta.len && slot < table.fds.len else { return; }
+    let next_gen = core::add_sat_u64(table.meta[slot].generation, 1);
+    table.meta[slot].generation = if next_gen > 0xFFFFFFFF || next_gen == 0 { 1 } else { next_gen as u32 };
     table.fds[slot] = fd;
     if fd > 0 {
         soa_free_mark_used(table, slot);

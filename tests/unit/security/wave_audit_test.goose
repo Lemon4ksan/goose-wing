@@ -679,10 +679,10 @@ fn test_w3_bloom_and_router_invariants(sub: lit::T&) {
     sub.assert_false(server::add_route(rt, "GET", "/items/:other", 20), "WB1-005 duplicate route pattern rejected");
     var tbl = server::SoAConnTable { .. };
     let s0 = server::soa_table_alloc(tbl, 11, 1);
-    let g0 = tbl.generations[s0];
+    let g0 = tbl.meta[s0].generation;
     server::soa_table_free(tbl, s0);
     let s1 = server::soa_table_alloc(tbl, 12, 1);
-    sub.assert_true(s0 == s1 && tbl.generations[s1] != g0, "WB1-006 SoA slot generation bumps on reuse");
+    sub.assert_true(s0 == s1 && tbl.meta[s1].generation != g0, "WB1-006 SoA slot generation bumps on reuse");
 }
 
 fn test_w3_h2_headroom_and_quic_credits(sub: lit::T&) {
