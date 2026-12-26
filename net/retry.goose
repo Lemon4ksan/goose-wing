@@ -124,14 +124,19 @@ fn new_backoff_config(
 }
 
 // Pseudo-random uniform integer in range [min_val, max_val] using WyRand and Lemire fast-range.
+// Defense(retry-signed-range): Maps i64 bounds to order-preserving u64 via sign-bit XOR so
+// signed-crossing ranges (min_val < 0 <= max_val) and wide spans stay inside [min_val, max_val].
 inline fn uniform_random(seed: u64&, min_val: i64, max_val: i64) -> i64 {
     guard max_val > min_val else { return min_val; }
     seed += core::WYP0_V42;
     let rnd = core::wymum(seed ^ core::WYP1_V42, seed);
-    let diff = core::sub_sat_u64(max_val as u64, min_val as u64);
+    let sign_bit: u64 = 0x8000000000000000;
+    let u_min = (min_val as! u64) ^ sign_bit;
+    let u_max = (max_val as! u64) ^ sign_bit;
+    let diff = core::sub_sat_u64(u_max, u_min);
     let range = core::add_sat_u64(diff, 1);
-    let offset = core::fast_range_biased_u64(rnd, range) as! i64;
-    return core::add_sat_i64(min_val, offset);
+    let offset = core::fast_range_biased_u64(rnd, range);
+    return (core::add_sat_u64(u_min, offset) ^ sign_bit) as! i64;
 }
 
 // Computes backoff duration using specified Jitter algorithm (AWS Architecture parity).
