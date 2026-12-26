@@ -78,7 +78,7 @@ fn create_dpop_proof<B>(
     signing_input.push('.');
     core::base64url_encode(clm_json[..], signing_input);
 
-    var sig = core::ed25519_sign(seed, signing_input[..]);
+    var sig = core::ed25519_sign_with_pub(seed, pub_key, signing_input[..]);
     defer core::secure_zeroize_64(sig);
     var sig_b64: u8[..128] = [];
     defer core::secure_zeroize_slice(sig_b64[..]);
