@@ -206,6 +206,7 @@ the visibility boundary for cross-file calls inside `http3/`.
 | `encode_base` | `qpack_codec.goose` | Encodes QPACK `Base` relative to RIC as sign and delta |
 | `encode_ric` | `qpack_codec.goose` | Encodes QPACK Required Insert Count per RFC 9204 §4.5.1.1 |
 | `find_qpack_static_field` | `qpack_codec.goose` | Finds QPACK static table index by name and optional value |
+| `find_qpack_static_field_info` | `qpack_codec.goose` | Finds QPACK static index, exact-value match, and name presence via O(1) MPH |
 | `get_qpack_static_field` | `qpack_codec.goose` | Returns a QPACK static table entry at index `0..98` |
 | `qpack_decode_int` | `qpack_codec.goose` | Decodes RFC 9204 prefix-coded integer |
 | `validate_qpack_field_name` | `qpack_codec.goose` | Validates lowercase HTTP/3 field name bytes |

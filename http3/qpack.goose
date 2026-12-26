@@ -34,7 +34,7 @@ namespace rfc = wing_rfc;
 
 // ---- Dynamic Table Construction, Insertion & Eviction ----------------------
 
-fn new_qpack_table(
+inline fn new_qpack_table(
     max_capacity:     u64 = 4096,
     max_blocked:      u32 = 16,
     initial_capacity: u64 = 4096,
@@ -367,7 +367,46 @@ fn qpack_release_all_blocked(tbl: QpackTable&) {
 
 // ---- Encoder & Decoder Stream Instruction Processors -----------------------
 
+fn qpack_apply_enc_name_ref<B>(
+    tbl:       QpackTable&,
+    src:       const u8[:],
+    offset:    u64,
+    is_static: bool,
+    val_buf:   B&,
+) -> u64, QpackError {
+    let name_idx, val_off, ok_idx = qpack_decode_int(src, offset, 6);
+    guard ok_idx else { return offset, QpackError.EncoderStreamError; }
+    let end_off, ok_val = decode_qpack_string(src, val_off, 7, val_buf);
+    guard ok_val else { return offset, QpackError.EncoderStreamError; }
+    let ok_ins = if is_static {
+        qpack_insert_named_static(tbl, name_idx, val_buf[..])
+    } else {
+        qpack_insert_named_dynamic(tbl, name_idx, val_buf[..])
+    };
+    guard ok_ins else { return offset, QpackError.EncoderStreamError; }
+    return end_off, QpackError.None;
+}
+
+fn qpack_apply_enc_lit_name<N, B>(
+    tbl:      QpackTable&,
+    src:      const u8[:],
+    offset:   u64,
+    name_buf: N&,
+    val_buf:  B&,
+) -> u64, QpackError {
+    let val_start, ok_name = decode_qpack_string(src, offset, 5, name_buf);
+    guard ok_name else { return offset, QpackError.EncoderStreamError; }
+    let end_off, ok_val = decode_qpack_string(src, val_start, 7, val_buf);
+    guard ok_val else { return offset, QpackError.EncoderStreamError; }
+    guard qpack_insert_literal(tbl, name_buf[..], val_buf[..]) else {
+        return offset, QpackError.EncoderStreamError;
+    }
+    return end_off, QpackError.None;
+}
+
 // Parses and applies a single instruction from Encoder Stream (RFC 9204 Section 4.3).
+// Uses tiered stack scratch (`u8[..256]` when remaining input <= 128 B, since max Huffman
+// expansion is < 2x) to avoid zeroing 4 KiB per short encoder-stream instruction.
 fn qpack_process_encoder_instruction(tbl: QpackTable&, src: const u8[:], offset: u64) -> u64, QpackError {
     let off_i = offset as i64;
     guard off_i >= 0 && off_i < src.len else { return offset, QpackError.EncoderStreamError; }
@@ -383,38 +422,27 @@ fn qpack_process_encoder_instruction(tbl: QpackTable&, src: const u8[:], offset:
 
     // 2. Insert with Name Reference: 1Txxxxxx (6-bit prefix)
     guard tbl.capacity_bytes > 0 else { return offset, QpackError.EncoderStreamError; }
+    let rem = src.len - off_i;
     if (b & 0x80) != 0 {
         let is_static = (b & 0x40) != 0;
-        let name_idx, val_off, ok_idx = qpack_decode_int(src, offset, 6);
-        guard ok_idx else { return offset, QpackError.EncoderStreamError; }
-
-        var val_buf: u8[..4096] = [];
-        let end_off, ok_val = decode_qpack_string(src, val_off, 7, val_buf);
-        guard ok_val else { return offset, QpackError.EncoderStreamError; }
-
-        let ok_ins = if is_static {
-            qpack_insert_named_static(tbl, name_idx, val_buf[..])
-        } else {
-            qpack_insert_named_dynamic(tbl, name_idx, val_buf[..])
-        };
-        guard ok_ins else { return offset, QpackError.EncoderStreamError; }
-        return end_off, QpackError.None;
+        if rem <= 128 {
+            var val_small: u8[..256] = [];
+            return qpack_apply_enc_name_ref(tbl, src, offset, is_static, val_small);
+        }
+        var val_large: u8[..4096] = [];
+        return qpack_apply_enc_name_ref(tbl, src, offset, is_static, val_large);
     }
 
     // 3. Insert with Literal Name: 01Hxxxxx (5-bit prefix)
     if (b & 0xC0) == 0x40 {
-        var name_buf: u8[..256] = [];
-        let val_start, ok_name = decode_qpack_string(src, offset, 5, name_buf);
-        guard ok_name else { return offset, QpackError.EncoderStreamError; }
-
-        var val_buf: u8[..4096] = [];
-        let end_off, ok_val = decode_qpack_string(src, val_start, 7, val_buf);
-        guard ok_val else { return offset, QpackError.EncoderStreamError; }
-
-        guard qpack_insert_literal(tbl, name_buf[..], val_buf[..]) else {
-            return offset, QpackError.EncoderStreamError;
+        if rem <= 128 {
+            var name_small: u8[..256] = [];
+            var val_small:  u8[..256] = [];
+            return qpack_apply_enc_lit_name(tbl, src, offset, name_small, val_small);
         }
-        return end_off, QpackError.None;
+        var name_large: u8[..256]  = [];
+        var val_large:  u8[..4096] = [];
+        return qpack_apply_enc_lit_name(tbl, src, offset, name_large, val_large);
     }
 
     // 4. Duplicate: 000xxxxx (5-bit prefix)
@@ -554,6 +582,9 @@ fn decode_qpack_map_prefix(
     src: const u8[:],
 ) -> u64, u64, u64, QpackError {
     guard src.len >= 2 else { return 0, 0, 0, QpackError.DecompressionFailed; }
+    if src[0] == 0x00 && src[1] == 0x00 {
+        return 0, 0, 2, QpackError.None;
+    }
     let enc_ric, base_off, ok_ric = qpack_decode_int(src, 0, 8);
     guard ok_ric else { return 0, 0, 0, QpackError.DecompressionFailed; }
 
@@ -643,6 +674,8 @@ fn decode_qpack_to_map_impl<A, B>(
 }
 
 // Decodes an Encoded Field Section directly into `out_pseudo` and `out_headers`.
+// Uses tiered 512 B value scratch when `src.len <= 256` (max Huffman output <= 512 B) to avoid
+// zeroing 8 KiB on typical HTTP/3 request/response header sections.
 //
 // Example:
 //   src = [0x00, 0x00, 0xD1], tbl = QpackTable { .. }
@@ -656,6 +689,20 @@ fn decode_qpack_to_map(
     strict_ric:        bool = false,
 ) -> QpackError {
     var unused_arena = h3_internal::NoQpackArena { .. };
+    if src.len <= 256 {
+        var val_small: u8[..512] = [];
+        return decode_qpack_to_map_impl(
+            tbl,
+            src,
+            out_pseudo,
+            out_headers,
+            unused_arena,
+            h3_internal::QpackSpillMode.StackOnly,
+            val_small,
+            max_field_section,
+            strict_ric,
+        );
+    }
     var val_buf: u8[..8192] = [];
     return decode_qpack_to_map_impl(
         tbl,
@@ -819,16 +866,55 @@ enum QpackIndexingPolicy {
     NeverIndex,
 }
 
-fn find_qpack_static_name(name: const u8[:]) -> i64, bool {
-    let s_idx, _ = find_qpack_static_field(name, "");
-    let s_i = s_idx as i64;
-    guard s_i >= 0 && s_i < 99 && name == h3_internal::QPACK_STATIC_TABLE[s_i].name else {
-        return 0, false;
-    }
-    return s_i, true;
+checkfree inline fn is_qpack_sensitive_name(name: const u8[:]) -> bool {
+    return match name.len {
+        6 => name.eq_ascii_fold("cookie"),
+        10 => name.eq_ascii_fold("set-cookie"),
+        13 => name.eq_ascii_fold("authorization"),
+        19 => name.eq_ascii_fold("proxy-authorization"),
+        _ => false,
+    };
 }
 
-// Encodes a single field line with optional static index lookup, returning false on buffer overflow.
+checkfree fn find_qpack_static_name(name: const u8[:]) -> i64, bool {
+    let s_idx, _, found = find_qpack_static_field_info(name, "");
+    guard found else { return 0, false; }
+    return s_idx as i64, true;
+}
+
+// Encodes a QPACK literal name using single-pass speculative Huffman for `name.len <= 63`.
+inline fn encode_qpack_lit_name<B>(
+    out:         B&,
+    name:        const u8[:],
+    prefix_bits: u8,
+    huff_mask:   u8,
+    plain_mask:  u8,
+    eff_huffman: bool,
+) -> bool {
+    let nlen = name.len;
+    if eff_huffman && nlen > 0 && nlen <= 63 {
+        var hbuf: u8[64] = [0; 64];
+        let wire_len = rfc::huff_encode_short_literal(name, hbuf);
+        if wire_len > 1 && wire_len <= 64 {
+            let plen = (wire_len - 1) as u64;
+            return rfc::hpack_encode_int(out, plen, prefix_bits, huff_mask) &&
+                out.try_append(hbuf[1..wire_len]);
+        }
+        return rfc::hpack_encode_int(out, nlen as u64, prefix_bits, plain_mask) &&
+            out.try_append(name);
+    }
+    if eff_huffman {
+        let huff_len = rfc::huff_encoded_byte_len(name);
+        if huff_len < (nlen as u64) {
+            return rfc::hpack_encode_int(out, huff_len, prefix_bits, huff_mask) &&
+                rfc::huff_encode_bytes(name, out);
+        }
+    }
+    return rfc::hpack_encode_int(out, nlen as u64, prefix_bits, plain_mask) &&
+        out.try_append(name);
+}
+
+// Encodes a single field line with single O(1) static MPH lookup, returning false on buffer overflow.
 fn encode_qpack_field<B>(
     out:         B&,
     name:        const u8[:],
@@ -840,48 +926,37 @@ fn encode_qpack_field<B>(
     var committed = false;
     defer if !committed { out.resize(start_len); };
 
-    let is_sensitive = name.eq_ascii_fold("authorization") ||
-        name.eq_ascii_fold("proxy-authorization") ||
-        name.eq_ascii_fold("cookie") ||
-        name.eq_ascii_fold("set-cookie");
+    let is_sensitive = is_qpack_sensitive_name(name);
     let never_index = indexing == QpackIndexingPolicy.NeverIndex || is_sensitive;
     let eff_huffman = use_huffman && !is_sensitive;
-    if !never_index {
-        let s_idx, exact_s = find_qpack_static_field(name, val);
-        if exact_s {
+    let s_idx, exact_s, has_static_name = find_qpack_static_field_info(name, val);
+    if !never_index && exact_s {
+        if s_idx < 63 {
+            guard out.try_push((0xC0 | (s_idx as u8))) else { return false; }
+        } else {
             guard rfc::hpack_encode_int(out, s_idx, 6, 0xC0) else { return false; }
-            committed = true;
-            return true;
         }
+        committed = true;
+        return true;
     }
 
-    let s_idx_name, has_static_name = find_qpack_static_name(name);
     if has_static_name {
         let name_ref_mask: u8 = if never_index { 0x70 } else { 0x50 };
-        guard rfc::hpack_encode_int(out, s_idx_name as u64, 4, name_ref_mask) &&
-              rfc::encode_hpack_string_literal(out, val, eff_huffman) else {
+        let ok_hdr = if s_idx < 15 {
+            out.try_push(name_ref_mask | (s_idx as u8))
+        } else {
+            rfc::hpack_encode_int(out, s_idx, 4, name_ref_mask)
+        };
+        guard ok_hdr && rfc::encode_hpack_string_literal(out, val, eff_huffman) else {
             return false;
         }
         committed = true;
         return true;
     }
 
-    if eff_huffman {
-        let huff_len = rfc::huff_encoded_byte_len(name);
-        if huff_len < (name.len as u64) {
-            let lit_huff_mask: u8 = if never_index { 0x38 } else { 0x28 };
-            guard rfc::hpack_encode_int(out, huff_len, 3, lit_huff_mask) &&
-                  rfc::huff_encode_bytes(name, out) &&
-                  rfc::encode_hpack_string_literal(out, val, eff_huffman) else {
-                return false;
-            }
-            committed = true;
-            return true;
-        }
-    }
-    let lit_plain_mask: u8 = if never_index { 0x30 } else { 0x20 };
-    guard rfc::hpack_encode_int(out, name.len as u64, 3, lit_plain_mask) &&
-          out.try_append(name) &&
+    let huff_mask:  u8 = if never_index { 0x38 } else { 0x28 };
+    let plain_mask: u8 = if never_index { 0x30 } else { 0x20 };
+    guard encode_qpack_lit_name(out, name, 3, huff_mask, plain_mask, eff_huffman) &&
           rfc::encode_hpack_string_literal(out, val, eff_huffman) else {
         return false;
     }
@@ -1011,17 +1086,8 @@ fn encode_qpack_dynamic_insert<B>(
             return 0, false;
         }
     } else {
-        let huff_len = if use_huffman { rfc::huff_encoded_byte_len(name) } else { name.len as u64 };
-        let is_huff = use_huffman && huff_len < (name.len as u64);
-        var enc_ok = false;
-        if is_huff {
-            enc_ok = rfc::hpack_encode_int(out, huff_len, 5, 0x60) &&
-                rfc::huff_encode_bytes(name, out);
-        } else {
-            enc_ok = rfc::hpack_encode_int(out, name.len as u64, 5, 0x40) &&
-                out.try_append(name);
-        }
-        guard enc_ok && rfc::encode_hpack_string_literal(out, val, use_huffman) else {
+        guard encode_qpack_lit_name(out, name, 5, 0x60, 0x40, use_huffman) &&
+              rfc::encode_hpack_string_literal(out, val, use_huffman) else {
             return 0, false;
         }
     }
@@ -1095,16 +1161,15 @@ fn encode_qpack_field_dynamic<B1, B2>(
     used_any_dyn:     bool&,
     use_huffman:      bool = true,
 ) -> bool {
-    let is_sensitive = name.eq_ascii_fold("authorization") ||
-        name.eq_ascii_fold("proxy-authorization") ||
-        name.eq_ascii_fold("cookie") ||
-        name.eq_ascii_fold("set-cookie");
-    if is_sensitive {
+    if is_qpack_sensitive_name(name) {
         return encode_qpack_field(out_section, name, val, false, QpackIndexingPolicy.NeverIndex);
     }
 
-    let s_idx, exact_s = find_qpack_static_field(name, val);
+    let s_idx, exact_s, _ = find_qpack_static_field_info(name, val);
     if exact_s {
+        if s_idx < 63 {
+            return out_section.try_push((0xC0 | (s_idx as u8)));
+        }
         return rfc::hpack_encode_int(out_section, s_idx, 6, 0xC0);
     }
 
