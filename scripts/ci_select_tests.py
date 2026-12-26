@@ -28,11 +28,13 @@ FULL_RUN_PREFIXES = (
 
 FULL_RUN_ROOT_FILES = (
     "core.goose",
+    "core_base.goose",
     "rfc.goose",
     "wing.goose",
     "wing_auth.goose",
     "wing_dns.goose",
     "wing_h1.goose",
+    "wing_h1_crypto.goose",
     "wing_http2.goose",
     "wing_tls.goose",
 )

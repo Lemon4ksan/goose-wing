@@ -92,7 +92,7 @@ def ensure_probe_binary(force_rebuild: bool = False) -> Path:
         cmd, check=False, cwd=str(ROOT_DIR), capture_output=True, text=True, env=env
     )
     if res.returncode != 0:
-        print(f"[!] Failed to build h3spec UDP probe:", file=sys.stderr)
+        print("[!] Failed to build h3spec UDP probe:", file=sys.stderr)
         if res.stdout:
             print(res.stdout, file=sys.stderr)
         if res.stderr:

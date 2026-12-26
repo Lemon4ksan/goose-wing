@@ -20,7 +20,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from ratchet import configure_goose_cc, find_or_build_goose_lit, using_clutch
+from wing_common import configure_goose_cc, find_or_build_goose_lit, using_clutch
 
 
 def print_colored(text: str, color: str = "") -> None:

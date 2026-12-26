@@ -10,14 +10,14 @@
 
 Import [`wing_spar.goose`](../wing_spar.goose) (`namespace wing_spar;`). Its
 sidecar [`wing_spar.build`](../wing_spar.build) compiles only
-[`shim/core_base.c`](../shim/core_base.c) (163 lines: `wing_mulhi_u64`,
-`wing_memchr`, DSE-immune `wing_secure_zeroize*`, constant-time value barriers,
-and `wing_ct_copy_bytes`).
+[`shim/core_base.c`](../shim/core_base.c) (118 lines: DSE-immune
+`wing_secure_zeroize*`, constant-time value barriers `wing_ct_barrier_*`, and
+`wing_ct_copy_bytes`).
 
-To avoid pulling in `core::` globals (`g_sim`, `g_opaque_nonce_counter`,
-`G_BROTLI_DICT_IDX`, `G_CTABLES`) or `SorinS/goose-crypto@v1.0.0`,
-`wing_spar.goose` imports only granular `core.bytes.*`, `core.math.*`,
-`core.io.cursor`, `core.ufcs_base`, and `rfc.huffman_tables_internal`.
+To avoid pulling in `core::` globals (`g_sim`, `G_BROTLI_DICT_IDX`,
+`G_CTABLES`), `url::` (`g_opaque_nonce_counter`), or
+`SorinS/goose-crypto@v1.0.0`, `wing_spar.goose` imports only
+`Lemon4ksan/goose-core@v0.1.0`, `core_base`, and `rfc.huffman_tables_internal`.
 
 ## Files
 
@@ -85,8 +85,8 @@ Forwarders: `airbrake.goose` defines `SPAR_AIRBRAKE_POLICY` and imports
 - `Effect.Deliver` slices borrow `input.data` or codec `scratch` and
   `quill.entries`. Consume or forward them before the next `step()` call on that
   codec.
-- `Effect.Send` borrows caller-owned `out[..n]`. Drain or copy `out[..n]`
-  before reusing `out`.
+- `Effect.Send` borrows caller-owned `out[..n]`. Drain or copy `out[..n]` before
+  reusing `out`.
 - Fatal wire errors that require a reply store `pending_close`, return
   `Effect.Send` (HTTP/1.1 `4xx` or HTTP/2 `GOAWAY`), and emit `Effect.Close` on
   the next `Input.Flush` or `step()`.
@@ -100,11 +100,11 @@ goose check --bce-lines wing_spar.goose
 goose-lit tests/lit/wire_cross/verify_spar_dst.goose
 ```
 
-[`tests/lit/wire_cross/verify_spar_dst.goose`](../tests/lit/wire_cross/verify_spar_dst.goose) checks
-nine deterministic scenarios: muxed H2-to-H1 forwarding, 1-byte split reads,
-jittered coalescing, Slowloris timeouts, Rapid Reset, CL+TE and TE+CL smuggling
-rejection, H2 trailers, HPACK dynamic table size updates, and `molt`/`nest`/
-`airbrake` drain, ABA, and flood limits.
+[`tests/lit/wire_cross/verify_spar_dst.goose`](../tests/lit/wire_cross/verify_spar_dst.goose)
+checks nine deterministic scenarios: muxed H2-to-H1 forwarding, 1-byte split
+reads, jittered coalescing, Slowloris timeouts, Rapid Reset, CL+TE and TE+CL
+smuggling rejection, H2 trailers, HPACK dynamic table size updates, and
+`molt`/`nest`/ `airbrake` drain, ABA, and flood limits.
 
 See [`docs/architecture.md`](../docs/architecture.md) and
 [`README.md`](../README.md) for how `spar` fits alongside `wing` and `wing_h1`.

@@ -34,7 +34,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
-from ratchet import configure_goose_cc
+from wing_common import configure_goose_cc, parse_file
 
 RFC_REF_RE = re.compile(r"\bRFC\s+(\d+)\b")
 
@@ -274,9 +274,6 @@ def summarize_spec_ir(spec_ir: dict[str, Any]) -> dict[str, int]:
 
 
 def load_logbook_and_rfcs(src_file: Path, root: Path) -> tuple[int, int, int, int, list[int]]:
-    # Lazy import breaks the top-level cycle with gen_encyclopedia_docs.py.
-    from gen_encyclopedia_docs import parse_file
-
     tags, diagrams = parse_file(src_file, root)
     defenses = sum(1 for t in tags if t.kind == "Defense")
     invariants = sum(1 for t in tags if t.kind == "Invariant")

@@ -53,6 +53,17 @@ if ! command -v python >/dev/null 2>&1; then
     PYTHON_BIN="python3"
 fi
 
+GOOSE_DEV_SPEC="git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.0"
+run_goose_dev() {
+    if command -v goose-dev >/dev/null 2>&1; then
+        goose-dev "$@"
+    elif command -v uvx >/dev/null 2>&1; then
+        uvx --from "$GOOSE_DEV_SPEC" goose-dev "$@"
+    else
+        "$PYTHON_BIN" -m goose_dev "$@"
+    fi
+}
+
 if command -v "$PYTHON_BIN" >/dev/null 2>&1 && [ -f "scripts/lint_invariants.py" ]; then
     echo "[pre-commit] Checking code clarity, geometry, and anti-aliasing invariants..."
     if ! "$PYTHON_BIN" scripts/lint_invariants.py --staged --strict-examples; then
@@ -103,12 +114,15 @@ for file in $STAGED_FILES; do
     esac
 done
 
-if command -v "$PYTHON_BIN" >/dev/null 2>&1 && [ -f "scripts/check_zero_bce.py" ]; then
+if command -v goose-dev >/dev/null 2>&1 || command -v uvx >/dev/null 2>&1; then
     echo "[pre-commit] Enforcing hard 0-BCE gate on non-test shipping code..."
-    if ! "$PYTHON_BIN" scripts/check_zero_bce.py --staged; then
+    if ! run_goose_dev check-zero-bce --staged; then
         echo "[pre-commit] ZERO-BCE REJECTED: non-test shipping code contains kept bounds checks."
         exit 1
     fi
+else
+    echo "[pre-commit] ERROR: goose-dev or uvx is required for the 0-BCE gate." >&2
+    exit 1
 fi
 
 LIT_BIN="goose-lit"
